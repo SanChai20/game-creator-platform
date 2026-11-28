@@ -1,7 +1,7 @@
 // Clips (src/clips.js): short recordings players make while they play (Record clip under the game or in its menu), saved
 // here and shared by link. The game page lists a game's newest clips, /clip/<id> plays one, /clips lists your own.
 import { useEffect, useMemo, useState } from 'react';
-import { ago, api, ApiError, Fail, Link, loginUrl, navigate, num, t, useAct, useApp, useData } from './lib';
+import { ago, api, ApiError, errorMessage, Fail, Link, loginUrl, navigate, num, t, useAct, useApp, useData } from './lib';
 import { Badge, Button, Card, EmptyState, Input, Modal, PageHeader, Select } from './ui';
 import { SectionHead } from './store';
 import type { ClipTake } from './player';
@@ -19,7 +19,7 @@ async function upload(slug: string, take: ClipTake, title: string): Promise<Clip
   const q = new URLSearchParams({ ms: String(Math.round(take.ms)) }); if (title.trim()) q.set('title', title.trim());
   const r = await fetch(`/api/games/${encodeURIComponent(slug)}/clips?${q}`, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': take.type }, body: take.blob });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new ApiError(j.error || `${t('Request failed', '请求失败')} (${r.status})`, r.status, j.code, j.hint);
+  if (!r.ok) throw new ApiError(await errorMessage(j, r.status), r.status, j.code, j.hint, j.key, j.params);
   return j.clip as Clip;
 }
 
@@ -81,15 +81,14 @@ function ClipTile({ c, showGame = false }: { c: Clip; showGame?: boolean }) {
 }
 
 /** The game page's clips: the newest ones players saved. The creator can turn clips off for the game. */
-export function ClipsSection({ slug, owner, off }: { slug: string; owner: boolean; off: boolean }) {
-  const { busy, act } = useAct(), [isOff, setOff] = useState(off);
+/** settings: the console page where the creator switches clips on or off (only for the game's creator). */
+export function ClipsSection({ slug, owner, off: isOff, settings }: { slug: string; owner: boolean; off: boolean; settings?: string }) {
   const { data } = useData<{ clips: Clip[]; open: boolean }>(`/games/${encodeURIComponent(slug)}/clips`);
   if (!data || (!data.clips.length && !owner)) return null;
-  const toggle = () => act('off', async () => { const r = await api<{ clips_off: boolean }>(`/games/${encodeURIComponent(slug)}/clips`, { method: 'PUT', body: { on: isOff } }); setOff(r.clips_off); });
   return (
     <section className="stack l" id="clips">
       <SectionHead title={t('Clips', '精彩片段')} note={owner ? (isOff ? t('Players cannot record this game. Clips already saved stay until you hide them.', '玩家无法录制这款游戏。已保存的片段会保留，直到你隐藏它们。') : t('Players record up to 30 seconds while playing (Record clip under the game) and share the link.', '玩家在游玩时最多可录制 30 秒（游戏下方的“录制片段”），并分享链接。')) : t('Moments players recorded and shared.', '玩家录制并分享的精彩时刻。')} />
-      {owner && <div className="row"><Button size="sm" variant="ghost" onClick={() => void toggle()} disabled={busy === 'off'}>{isOff ? t('Let players record clips', '允许玩家录制片段') : t('Turn clips off', '关闭录制片段')}</Button></div>}
+      {settings && <div className="row"><Link to={settings} className="sig fs-sm">{t('Switch it on or off in the console', '在控制台中开启或关闭')}</Link></div>}
       {data.clips.length ? <div className="clip-grid">{data.clips.map((c) => <ClipTile key={c.id} c={c} />)}</div> : <p className="mute fs-sm">{t('No clips yet.', '还没有片段。')}</p>}
     </section>
   );

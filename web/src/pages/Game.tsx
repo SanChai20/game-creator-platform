@@ -229,6 +229,8 @@ export function Game({ slug }: { slug: string }) {
   if (error && !data) return <div className="wrap page">{error.status === 404 ? <EmptyState title={t('This game is not available', '该游戏暂不可用')} action={<Button to="/">{t('Browse games', '浏览游戏')}</Button>}>{t('It may have been taken offline by its creator.', '它可能已被创作者下线。')}</EmptyState> : <Fail error={error} retry={reload} />}</div>;
   if (loading && !data) return <GameSkeleton />;
   const g = data.game, live = g.status === 'live', paid = g.price_cents > 0, locked = paid && !data.owned;
+  // the creator switches the board, clips and level sharing on and off in the console
+  const settingsTo = data.is_owner ? `/console/p/${g.id}/community` : undefined;
   const soon = (live ? null : data.coming_soon) as { release_note: string | null } | null;
   const trial = locked ? data.trial as { minutes: number; used_seconds: number; remaining_seconds: number; over: boolean } | null : null;
   const canTry = !!trial && !trial.over, leftMin = trial ? Math.max(1, Math.ceil(trial.remaining_seconds / 60)) : 0, fresh = !!trial && trial.used_seconds === 0;
@@ -395,9 +397,9 @@ export function Game({ slug }: { slug: string }) {
               ) : !data.is_owner && <p className="mute">{!user ? <><Link to={loginUrl()} className="sig">{t('Sign in', '登录')}</Link> {t('and play to leave a review.', '并游玩后即可评价。')}</> : t('Play for at least {n} seconds to leave a review.', '游玩至少 {n} 秒后即可评价。', { n: config.settings.play_min_seconds })}</p>}
               <ReviewsList slug={slug} initial={data.reviews} total={data.reviews_total ?? data.reviews.length} owner={!!data.is_owner || user?.role === 'admin'} onChange={reload} />
             </section>
-            {live && <LevelsSection slug={slug} owner={!!data.is_owner || user?.role === 'admin'} onPlay={(id) => { levelRef.current = id; joinRef.current = null; watchRef.current = null; if (url) { setUrl(null); setTimeout(() => startRef.current(), 50); } else startRef.current(); window.scrollTo({ top: 0, behavior: 'smooth' }); }} />}
-            {live && <ClipsSection slug={slug} owner={!!data.is_owner} off={!!data.clips_off} />}
-            {live && <CommunityBoard slug={slug} off={!!data.board_off} />}
+            {live && <LevelsSection slug={slug} owner={!!data.is_owner || user?.role === 'admin'} settings={settingsTo} onPlay={(id) => { levelRef.current = id; joinRef.current = null; watchRef.current = null; if (url) { setUrl(null); setTimeout(() => startRef.current(), 50); } else startRef.current(); window.scrollTo({ top: 0, behavior: 'smooth' }); }} />}
+            {live && <ClipsSection slug={slug} owner={!!data.is_owner} off={!!data.clips_off} settings={settingsTo} />}
+            {live && <CommunityBoard slug={slug} settings={settingsTo} />}
             {take && <ClipSaveDialog slug={slug} take={take} onClose={() => setTake(null)} />}
             {user && live && !data.is_owner && <ReportGame slug={slug} />}
           </div>

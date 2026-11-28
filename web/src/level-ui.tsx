@@ -3,7 +3,7 @@
 // game with GCP.launch.level. Players who played a level rate it; anyone signed in reports one; the game's creator hides
 // levels or turns sharing off; makers delete their own.
 import { useEffect, useState } from 'react';
-import { ago, api, num, Star, t, useAct, useApp } from './lib';
+import { ago, api, Link, num, Star, t, useAct, useApp } from './lib';
 import { Badge, Button, Segmented, Select } from './ui';
 import { SectionHead } from './store';
 import './follow.css';
@@ -60,7 +60,8 @@ function LevelRow({ l, signedIn, onPlay, onChange, onGone }: { l: Level; signedI
 }
 
 /** The game page's level shelf. Shown when the live version supports levels, or when levels are already shared. */
-export function LevelsSection({ slug, owner, onPlay }: { slug: string; owner: boolean; onPlay: (id: string) => void }) {
+/** settings: the console page where the creator switches level sharing on or off (only for the game's creator). */
+export function LevelsSection({ slug, owner, settings, onPlay }: { slug: string; owner: boolean; settings?: string; onPlay: (id: string) => void }) {
   const { user, toast } = useApp(), { busy, act } = useAct();
   const [sort, setSort] = useState<Sort>('top'), [shelf, setShelf] = useState<Shelf | null>(null);
   const base = `/games/${encodeURIComponent(slug)}/levels`;
@@ -70,7 +71,6 @@ export function LevelsSection({ slug, owner, onPlay }: { slug: string; owner: bo
   };
   useEffect(() => { load(sort).catch(() => setShelf(null)); }, [slug, sort]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!shelf || (!shelf.supported && !shelf.levels.length && sort !== 'mine')) return null;
-  const toggle = () => act('off', async () => { const r = await api<{ off: boolean }>(base, { method: 'PUT', body: { on: shelf.off } }); setShelf({ ...shelf, off: r.off, open: !r.off && shelf.supported }); });
   const sorts: [Sort, string][] = [['top', t('Top rated', '评分最高')], ['new', t('Newest', '最新')], ['played', t('Most played', '最多游玩')], ...(user ? [['mine', t('Mine', '我的')] as [Sort, string]] : [])];
   const note = owner
     ? (shelf.off ? t('Sharing is off: players cannot share new levels. Levels already shared stay until you hide them.', '分享已关闭：玩家无法分享新关卡。已分享的关卡会保留，直到你隐藏它们。') : t('Levels players made in your game and shared. You can hide any of them.', '玩家在你的游戏中制作并分享的关卡。你可以隐藏其中任何一个。'))
@@ -80,7 +80,7 @@ export function LevelsSection({ slug, owner, onPlay }: { slug: string; owner: bo
       <SectionHead title={t('Player levels', '玩家关卡')} note={note} />
       <div className="row wrap-row">
         <Segmented wrap options={sorts} value={sort} onChange={(s) => setSort(s)} label={t('Sort levels', '关卡排序')} />
-        {owner && shelf.supported && <Button size="sm" variant="ghost" onClick={() => void toggle()} disabled={busy === 'off'}>{shelf.off ? t('Let players share levels', '允许玩家分享关卡') : t('Turn level sharing off', '关闭关卡分享')}</Button>}
+        {settings && shelf.supported && <Link to={settings} className="sig fs-sm">{t('Switch it on or off in the console', '在控制台中开启或关闭')}</Link>}
       </div>
       {shelf.levels.length ? (
         <ul className="lv-list">
