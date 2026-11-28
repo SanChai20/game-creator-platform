@@ -1134,7 +1134,11 @@ api.get('/console/projects/:id/tournaments', async (c) => {
   c.header('cache-control', 'private, no-store');
   const lv = p.live_version ? await getVersion(c.env, p.id, p.live_version) : null;
   let matches = false; try { matches = !!JSON.parse(lv?.manifest || '{}').hasMatch; } catch { /* old manifest */ }
-  return c.json({ tournaments: (await listTournaments(c.env.DB, { game: p.id, all: true })).map((x: any) => tourCard(c.get('origin'), x)), live: p.status === 'live', matches, admin: u.role === 'admin' });
+  // the game's modes, for the form's dropdown: the queues its matches used (most played first), and "default"
+  const seen = (await c.env.DB.prepare("SELECT queue, COUNT(*) AS n FROM matches WHERE project_id = ? AND created_at > ? GROUP BY queue ORDER BY n DESC LIMIT 20").bind(p.id, now() - 180 * 86400_000).all<{ queue: string; n: number }>()).results || [];
+  const queues = seen.map((r) => ({ queue: r.queue, matches: Number(r.n) }));
+  if (!queues.some((q) => q.queue === 'default')) queues.push({ queue: 'default', matches: 0 });
+  return c.json({ tournaments: (await listTournaments(c.env.DB, { game: p.id, all: true })).map((x: any) => tourCard(c.get('origin'), x)), live: p.status === 'live', matches, admin: u.role === 'admin', queues });
 });
 api.post('/console/projects/:id/tournaments', async (c) => {
   const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));

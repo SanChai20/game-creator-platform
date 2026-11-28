@@ -5,7 +5,7 @@
 
 /* ---- base --------------------------------------------------------------------------------------- */
 *, *::before, *::after { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; scroll-padding-top: calc(var(--nav-h) + 20px); }
+html { -webkit-text-size-adjust: 100%; scroll-padding-top: calc(var(--top-h, var(--nav-h)) + 20px); }
 body { margin: 0; background: var(--paper); color: var(--text); font: 400 var(--fs-md)/1.55 var(--font-sans); -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; text-rendering: optimizeLegibility; overflow-x: hidden; }
 #root { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
 main { flex: 1; min-width: 0; }

@@ -15,7 +15,7 @@
 @keyframes wb-pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .35; transform: scale(.75); } }
 @media (prefers-reduced-motion: reduce) { .wb-dot.pulse { animation: none; } }
 
-.linkish { color: var(--accent-text); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; background: none; border: 0; padding: 0; cursor: pointer; justify-self: start; }
+.linkish { color: var(--accent-text); font-weight: 600; background: none; border: 0; padding: 0; cursor: pointer; justify-self: start; }
 .wb-chip { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: var(--r-sm); background: var(--sunk); border: 1px solid var(--line); font-size: 12px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wb-kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 18px; margin: 0; }
 .wb-kv dt { color: var(--text-3); font: 700 11px/1.6 var(--font-display); letter-spacing: .08em; text-transform: uppercase; }
