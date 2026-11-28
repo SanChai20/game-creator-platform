@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { usePlayClock } from '../play-clock';
 import { ago, api, bytes, dateTime, Fail, genreName, navigate, num, playTime, series, Stars, t, usd, useAct, useApp, useData, count } from '../lib';
 import { withPlayLang, type Orientation, type StageCtl } from '../player';
-import { Badge, Bars, Button, Card, ChartBlock, CheckRow, EmptyState, Input, KeyValue, ListPager, Modal, Notice, PageHeader, Stat, StatGrid, StatusBadge, Switch, Table } from '../ui';
+import { Badge, Bars, Button, Card, ChartBlock, CheckRow, EmptyState, Input, Help, KeyValue, Label, ListPager, Modal, Notice, PageHeader, Stat, StatGrid, StatusBadge, Switch, Table } from '../ui';
 import { ProjectSkeleton } from '../skeletons';
 import { Stage } from './Game';
 import { defaultPreviewOrientation, resolvePreviewFrame, type PreviewDevice, type PreviewOrientation } from '../preview-viewport';
@@ -110,7 +110,7 @@ function BuildSkill({ id, p, skill, reload }: { id: string; p: any; skill: any; 
       <div className="stack">
         <label className="row" style={{ gap: 12, cursor: 'pointer' }}>
           <Switch checked={on} disabled={busy === 'impl'} onChange={(e) => void toggle(e.target.checked)} aria-label={t('Share this game\'s build skill', '分享这款游戏的构建技能')} />
-          <b>{on ? t('In the Creator Store', '已上架创作者商店') : t('Not shared', '未分享')}</b>
+          <Label help={t('When on, other developers can find this game in the Creator Store and copy its build skill: a written recipe their agents follow to make something similar. Your code is never shared.', '开启后，其他开发者可以在创作者商店找到这款游戏并复制它的构建技能：一份让他们的智能体照着做出类似作品的说明。你的代码永远不会被分享。')}><b>{on ? t('In the Creator Store', '已上架创作者商店') : t('Not shared', '未分享')}</b></Label>
           {on && <Badge dot={false} tone={paidSkill ? 'accent' : 'good'}>{paidSkill ? usd(skill.price_cents) : t('Free', '免费')}</Badge>}
         </label>
         <p className="mute fs-sm">{t('Your agent writes this game\'s build skill: how it is made, as an agent skill other developers\' agents can follow to build something similar. No source code is ever shared. Your agent updates it before each release, so it always matches the live game.', '你的智能体会为这款游戏编写构建技能：以智能体技能的形式说明它是如何做出来的，其他开发者的智能体可以按此做出类似的游戏。源代码永远不会被分享。智能体会在每次发布前更新它，使其始终与线上游戏一致。')}</p>
@@ -125,7 +125,7 @@ function BuildSkill({ id, p, skill, reload }: { id: string; p: any; skill: any; 
           ? t('Before version {n} can go live, ask your agent to update the build skill for it (build_skill). Publishing waits for it while the skill is shared.', '第 {n} 版上线前，请让你的智能体为它更新构建技能（build_skill）。技能分享期间，发布会等待技能就绪。', { n: skill.newest_version })
           : t('Before version {n} can go live, ask your agent to finish the missing build skill languages ({langs}) via build_skill.', '第 {n} 版上线前，请让你的智能体通过 build_skill 补齐构建技能缺失的语言（{langs}）。', { n: skill.newest_version, langs: newestMissing.join(', ') })}</Notice>}
         <div className="stack s">
-          <b className="fs-sm">{t('Skill price', '技能价格')}</b>
+          <Label help={t('What another developer pays to copy the build skill. Leave it free and anyone can read it in full; set a price and they buy it first.', '其他开发者复制构建技能需支付的价格。设为免费则任何人都能完整阅读；设定价格后需先购买。')}><b className="fs-sm">{t('Skill price', '技能价格')}</b></Label>
           {priceText === null ? (
             <div className="row"><span>{paidSkill ? usd(skill.price_cents) : t('Free', '免费')}</span>{s.paid_skills_enabled !== false && <Button size="sm" className="right" onClick={() => setPriceText(paidSkill ? (skill.price_cents / 100).toFixed(2) : '')}>{t('Change', '修改')}</Button>}{paidSkill && <Button size="sm" variant="ghost" onClick={() => void savePrice(0)} disabled={busy === 'sprice'}>{t('Make free', '改为免费')}</Button>}</div>
           ) : (
@@ -153,7 +153,7 @@ function FreeTrial({ id, paid, trial, max, reload }: { id: string; paid: boolean
   }, m ? t('Free trial set to {m} minutes.', '免费试玩已设为 {m} 分钟。', { m }) : t('Free trial turned off.', '已关闭免费试玩。'));
   const toggle = (next: boolean) => { if (next) setMins(String(trial.minutes || Math.min(30, max))); else if (trial.minutes) void save(0); else setMins(null); };
   return (
-    <Card title={t('Free trial', '免费试玩')} pad>
+    <Card title={<Label help={t('Lets players play a paid game for a few minutes before they buy. When the time runs out, they have to buy it to keep playing.', '让玩家在购买付费游戏前先免费玩几分钟。时间用完后，需要购买才能继续玩。')}>{t('Free trial', '免费试玩')}</Label>} pad>
       <div className="row">
         <span className="grow">{!paid ? t('Set a price first. A free game needs no trial.', '请先设置价格。免费游戏无需试玩。') : on ? <b>{trial.minutes === 1 ? t('1 minute before buying', '购买前可玩 1 分钟') : t('{minutes} minutes before buying', '购买前可玩 {minutes} 分钟', { minutes: trial.minutes })}</b> : t('Players must buy before playing.', '玩家需购买后才能游玩。')}</span>
         <Switch checked={on || mins !== null} disabled={!paid || busy === 'trial'} onChange={(e) => toggle(e.target.checked)} aria-label={t('Let players try it for free', '允许玩家免费试玩')} />
@@ -161,7 +161,7 @@ function FreeTrial({ id, paid, trial, max, reload }: { id: string; paid: boolean
       {mins !== null && (
         <div className="trial-edit">
           <Input mono inputMode="numeric" value={mins} onChange={(e) => setMins(e.target.value.replace(/[^0-9]/g, ''))} autoFocus aria-label={t('Trial length in minutes', '试玩时长（分钟）')} />
-          <span className="mute">{t('minutes', '分钟')}</span>
+          <Label help={t('How many minutes of play each player gets for free, counted across all their sessions.', '每位玩家可免费游玩的分钟数，累计计算所有游玩次数。')}><span className="mute">{t('minutes', '分钟')}</span></Label>
           <Button variant="primary" onClick={() => void save(Number(mins))} disabled={busy === 'trial' || !mins}>{t('Save', '保存')}</Button>
           <Button variant="ghost" onClick={() => setMins(null)}>{t('Cancel', '取消')}</Button>
         </div>
@@ -192,7 +192,7 @@ function SaleCard({ id, regular, sale, reload }: { id: string; regular: number; 
   const end = () => { if (confirm(t('End the sale now? The game goes back to {price} at once.', '确定现在结束特价吗？游戏将立即恢复为 {price}。', { price: usd(regular) }))) void act('sale', async () => { await api(`/console/projects/${id}`, { method: 'PATCH', body: { sale: null } }); await reload(); }, t('Sale ended.', '特价已结束。')); };
   const waiting = !run && sale.next_sale_at && sale.next_sale_at > Date.now() ? sale.next_sale_at : null;
   return (
-    <Card title={t('Limited-time sale', '限时特价')} pad>
+    <Card title={<Label help={t('A lower price for a set number of days. Players who wishlisted the game are told, and the regular price comes back by itself when the sale ends.', '在设定的天数内以更低价格出售。加入愿望单的玩家会收到通知，特价结束后自动恢复原价。')}>{t('Limited-time sale', '限时特价')}</Label>} pad>
       {!sale.enabled ? <p className="mute fs-sm">{t('Sales are turned off on this platform.', '平台暂未开放特价。')}</p>
         : !(regular > 0) ? <p className="mute fs-sm">{t('Set a price first. A free game cannot go on sale.', '请先设置价格。免费游戏无法设置特价。')}</p>
         : <>
@@ -204,8 +204,8 @@ function SaleCard({ id, regular, sale, reload }: { id: string; regular: number; 
           {!run && form === null && <div className="row"><span className="grow">{waiting ? t('The next sale can start {date}.', '下一次特价可于 {date} 开始。', { date: dateTime(waiting) }) : t('Not on sale.', '目前没有特价。')}</span><Button size="sm" variant="primary" onClick={open} disabled={!!waiting}>{t('Start a sale', '开始特价')}</Button></div>}
           {form !== null && (
             <div className="stack s">
-              <div className="price-edit"><span className="mute">$</span><Input mono inputMode="decimal" value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} autoFocus aria-label={t('Sale price in US dollars', '特价（美元）')} />
-                <Input mono inputMode="numeric" value={form.days} onChange={(e) => setForm({ ...form, days: e.target.value.replace(/[^0-9]/g, '') })} aria-label={t('Sale length in days', '特价天数')} /><span className="mute">{run ? t('days in total', '天（总计）') : t('days', '天')}</span></div>
+              <div className="price-edit"><span className="mute">$</span><Input mono inputMode="decimal" value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} autoFocus aria-label={t('Sale price in US dollars', '特价（美元）')} /><Help label={t('About the sale price', '关于特价')} text={t('What buyers pay during the sale, in US dollars. It has to be clearly below the regular price.', '特价期间买家支付的价格（美元），必须明显低于原价。')} />
+                <Input mono inputMode="numeric" value={form.days} onChange={(e) => setForm({ ...form, days: e.target.value.replace(/[^0-9]/g, '') })} aria-label={t('Sale length in days', '特价天数')} /><Label help={t('How many days the sale runs, counted from when it starts. After it ends, the next sale has to wait a while.', '特价持续的天数，从开始时计算。结束后需要间隔一段时间才能开始下一次特价。')}><span className="mute">{run ? t('days in total', '天（总计）') : t('days', '天')}</span></Label></div>
               <div className="row"><Button variant="primary" onClick={save} disabled={busy === 'sale'}>{run ? t('Save', '保存') : t('Start sale', '开始特价')}</Button><Button variant="ghost" onClick={() => setForm(null)}>{t('Cancel', '取消')}</Button></div>
               {run && <p className="dim fs-sm">{t('Counted from when the sale started, {days} days ago.', '从特价开始时计算，已进行 {days} 天。', { days: daysSoFar })}</p>}
             </div>
@@ -291,7 +291,7 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
           <p className="mute">{t('What the game costs and how it is sold: price, sales, discount codes, bundles, the free trial, its build skill in the Creator Store, and other storefronts.', '游戏的价格和销售方式：价格、特价、折扣码、捆绑包、免费试玩、在创作者商店出售的制作技能，以及其他平台。')}</p>
           <div className="cols">
             <div className="stack l">
-            <Card title={t('Price', '价格')} pad>
+            <Card title={<Label help={t('The regular price players pay to own the game, in US dollars. Free games can be played by anyone. The platform fee is taken from each sale.', '玩家购买这款游戏的原价（美元）。免费游戏任何人都能玩。平台服务费从每笔销售中扣除。')}>{t('Price', '价格')}</Label>} pad>
               {priceText === null ? (
                 <div className="row"><b className="price-big">{reg > 0 ? usd(reg) : t('Free', '免费')}</b>{s.paid_games_enabled && <Button size="sm" className="right" onClick={() => setPriceText((reg / 100).toFixed(2))} disabled={!!data.sale?.running} title={data.sale?.running ? t('End the sale to change the regular price.', '结束特价后才能修改原价。') : undefined}>{t('Change', '修改')}</Button>}</div>
               ) : (

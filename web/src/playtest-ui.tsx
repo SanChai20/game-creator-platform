@@ -2,7 +2,7 @@
 // preview and answer the creator's questions, and the console card where the creator opens one and reads the results.
 import { useEffect, useState } from 'react';
 import { api, date, Fail, Link, loginUrl, num, t, useAct, useApp, useData } from './lib';
-import { Badge, Button, Card, EmptyState, Input, PageHeader, Table, Textarea } from './ui';
+import { Badge, Button, Card, EmptyState, Field, Input, Label, PageHeader, Table, Textarea } from './ui';
 import { usePlayClock } from './play-clock';
 import { Stage, withPlayLang, type Orientation } from './player';
 import './follow.css';
@@ -135,12 +135,12 @@ export function PlaytestCard({ id }: { id: string }) {
           : <p className="dim fs-sm">{data.preview_version ? t('The preview has to pass verification first.', '预览版需要先通过验证。') : t('Deploy a preview first: testers play the preview version.', '请先部署预览版：测试者玩的是预览版本。')}</p>)}
         {form && (
           <div className="stack s">
-            <Input value={form.title} maxLength={80} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder={t('Title, such as Level 2 balance', '标题，例如：第 2 关平衡性')} aria-label={t('Title', '标题')} autoFocus />
-            <Textarea rows={3} maxLength={600} value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} placeholder={t('What should testers try?', '想请测试者试试什么？')} aria-label={t('What to try', '请试试这些')} />
-            <Textarea rows={3} value={form.questions} onChange={(e) => setForm({ ...form, questions: e.target.value })} placeholder={t('Questions for afterwards, one per line (up to 5)', '结束后要问的问题，每行一个（最多 5 个）')} aria-label={t('Questions', '问题')} />
+            <Field label={t('Title', '标题')} help={t('A short name for this round of testing. Testers see it on the invite page.', '这一轮测试的简短名称。测试者会在邀请页面上看到它。')}><Input value={form.title} maxLength={80} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder={t('Title, such as Level 2 balance', '标题，例如：第 2 关平衡性')} autoFocus /></Field>
+            <Field label={t('What to try', '请试试这些')} help={t('Instructions shown to testers before they play, such as which level to reach or what to look out for.', '测试者开始游玩前看到的说明，例如要玩到哪一关、留意哪些地方。')}><Textarea rows={3} maxLength={600} value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} placeholder={t('What should testers try?', '想请测试者试试什么？')} /></Field>
+            <Field label={t('Questions', '问题')} help={t('Asked when a tester finishes. Write one question per line, up to 5. You read their answers here.', '测试者结束游玩时会被问到。每行写一个问题，最多 5 个。你可以在这里查看他们的回答。')}><Textarea rows={3} value={form.questions} onChange={(e) => setForm({ ...form, questions: e.target.value })} placeholder={t('Questions for afterwards, one per line (up to 5)', '结束后要问的问题，每行一个（最多 5 个）')} /></Field>
             <div className="row">
-              <label className="row fs-sm">{t('Testers', '测试者')} <Input mono inputMode="numeric" value={form.seats} onChange={(e) => setForm({ ...form, seats: e.target.value.replace(/[^0-9]/g, '') })} style={{ width: '5em' }} /></label>
-              <label className="row fs-sm">{t('Days', '天数')} <Input mono inputMode="numeric" value={form.days} onChange={(e) => setForm({ ...form, days: e.target.value.replace(/[^0-9]/g, '') })} style={{ width: '4em' }} /></label>
+              <label className="row fs-sm"><Label help={t('How many players can join through the link, up to 500. The playtest is full after that.', '最多可通过链接加入的玩家人数，上限 500。满员后无法再加入。')}>{t('Testers', '测试者')}</Label> <Input mono inputMode="numeric" value={form.seats} onChange={(e) => setForm({ ...form, seats: e.target.value.replace(/[^0-9]/g, '') })} style={{ width: '5em' }} /></label>
+              <label className="row fs-sm"><Label help={t('How long the playtest stays open, from 1 to 30 days. You can close it early.', '试玩测试开放的天数，可设 1 到 30 天。你也可以提前关闭。')}>{t('Days', '天数')}</Label> <Input mono inputMode="numeric" value={form.days} onChange={(e) => setForm({ ...form, days: e.target.value.replace(/[^0-9]/g, '') })} style={{ width: '4em' }} /></label>
             </div>
             <div className="row"><Button size="sm" variant="primary" onClick={() => void create()} disabled={busy === 'pt' || !form.title.trim()}>{t('Open', '开放')}</Button><Button size="sm" variant="ghost" onClick={() => setForm(null)}>{t('Cancel', '取消')}</Button></div>
           </div>

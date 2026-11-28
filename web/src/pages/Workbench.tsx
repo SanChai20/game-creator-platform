@@ -4,7 +4,7 @@
 import { createPortal } from 'react-dom';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { ago, api, date, Fail, Link, navigate, num, query, t, useAct, useApp, useData, useLocation } from '../lib';
-import { Badge, Button, Card, Code, Modal, Notice, PageHeader } from '../ui';
+import { Badge, Button, Card, Code, Label, Modal, Notice, PageHeader } from '../ui';
 import { Sk, Skeleton, SkRows, SkText } from '../ui/skeleton';
 import { acpCommand } from './Creators';
 import { agentTitle, answer, cancel, fold, launchAgent, quitAgent, reconnectNow, restart, rpc, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type ToolCall } from '../workbench/store';
@@ -162,7 +162,7 @@ function PairApproval({ code, onDone }: { code: string; onDone: () => void }) {
         </dl>
         {p.elsewhere && <Notice tone="bad" title={t('This request comes from another country than you', '此请求来自与你不同的国家')}>{t('If you did not just run the command yourself, decline it.', '如果这不是你刚刚运行的命令，请拒绝。')}</Notice>}
         <fieldset className="wb-scope">
-          <legend>{t('Which games may its agents work on?', '它的智能体可以处理哪些游戏？')}</legend>
+          <legend><Label help={t('Limits what the agents on this computer can reach. They can read, change and deploy only these games, and cannot see your other ones.', '限制这台电脑上的智能体可访问的范围。它们只能读取、修改和部署这些游戏，看不到你的其他游戏。')}>{t('Which games may its agents work on?', '它的智能体可以处理哪些游戏？')}</Label></legend>
           <label className={scope === 'all' ? 'on' : ''}><input type="radio" name="scope" checked={scope === 'all'} onChange={() => setScope('all')} /><span><b>{t('All my games', '我的全部游戏')}</b><small>{t('Including games created later.', '包括之后创建的游戏。')}</small></span></label>
           <label className={scope === 'selected' ? 'on' : ''}><input type="radio" name="scope" checked={scope === 'selected'} onChange={() => setScope('selected')} disabled={!p.projects.length} /><span><b>{t('Only the games I pick', '仅我选择的游戏')}</b><small>{p.projects.length ? t('It cannot see or create other games.', '它无法查看或创建其他游戏。') : t('You have no games yet.', '你还没有游戏。')}</small></span></label>
           {scope === 'selected' && (
@@ -268,9 +268,9 @@ function AgentPicker({ ov, value, onChange, custom, setCustom, select = true }: 
       {select && <AgentSelect value={value} onChange={onChange} />}
       {isCustom && (
         <div className="wb-custom">
-          <label className="stack s"><span className="fs-sm"><b>{t('Command', '命令')}</b> <span className="dim">{t('starts the agent in ACP mode, as you would type it in a terminal', '以 ACP 模式启动智能体，与在终端中输入的一样')}</span></span>
+          <label className="stack s"><span className="fs-sm"><Label help={t('The exact command that starts your agent so it speaks ACP, the protocol the workbench uses to talk to it. The workbench runs it on this computer.', '启动智能体并使其使用 ACP 协议的完整命令，工作台通过 ACP 与它通信。工作台会在这台电脑上运行它。')}><b>{t('Command', '命令')}</b></Label> <span className="dim">{t('starts the agent in ACP mode, as you would type it in a terminal', '以 ACP 模式启动智能体，与在终端中输入的一样')}</span></span>
             <input className="input mono" placeholder="my-agent --acp" value={custom} onChange={(e) => setCustom(e.target.value)} autoFocus spellCheck={false} /></label>
-          <label className="stack s"><span className="fs-sm"><b>{t('Name', '名称')}</b> <span className="dim">{t('optional, shown in the workbench', '可选，显示在工作台中')}</span></span>
+          <label className="stack s"><span className="fs-sm"><Label help={t('What the workbench calls this agent in its list, so you can tell it apart from others.', '工作台列表中对这个智能体的称呼，方便与其他智能体区分。')}><b>{t('Name', '名称')}</b></Label> <span className="dim">{t('optional, shown in the workbench', '可选，显示在工作台中')}</span></span>
             <input className="input" placeholder={t('My agent', '我的智能体')} value={name} onChange={(e) => setName(e.target.value)} maxLength={60} /></label>
           <p className="dim fs-sm">{t('For example: npx -y @scope/agent-acp, uvx my-agent acp, or the path to a program. It talks ACP over its standard input and output; the agent\'s own docs say how to start it that way.', '例如：npx -y @scope/agent-acp、uvx my-agent acp，或某个程序的路径。它需要通过标准输入输出使用 ACP；具体启动方式见该智能体的文档。')}</p>
         </div>

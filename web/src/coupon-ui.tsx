@@ -2,7 +2,7 @@
 // the "Have a code?" field on a paid game's page, and the /redeem page where a key holder gets the game.
 import { useState } from 'react';
 import { api, date, Link, loginUrl, navigate, num, price, t, useAct, useApp, useData } from './lib';
-import { Badge, Button, Card, Input, PageHeader } from './ui';
+import { Badge, Button, Card, Input, Label, PageHeader } from './ui';
 import './follow.css';
 
 interface Discount { id: string; code: string; percent_off: number; max_uses: number; uses: number; note: string | null; expires_at: number | null; created_at: number; working: boolean }
@@ -45,12 +45,12 @@ export function CouponsCard({ id, paid }: { id: string; paid: boolean }) {
         {form && (
           <div className="stack s">
             <div className="row wrap-row">
-              <Input mono value={form.code} maxLength={24} onChange={(e) => setForm({ ...form, code: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '') })} placeholder={t('Code (made up if empty)', '折扣码（留空则自动生成）')} aria-label={t('Code', '折扣码')} autoFocus />
-              <label className="row fs-sm">{t('% off', '折扣 %')} <Input mono inputMode="numeric" value={form.pct} onChange={(e) => setForm({ ...form, pct: e.target.value.replace(/[^0-9]/g, '') })} style={{ width: '4em' }} /></label>
-              <label className="row fs-sm">{t('Uses', '次数')} <Input mono inputMode="numeric" value={form.uses} onChange={(e) => setForm({ ...form, uses: e.target.value.replace(/[^0-9]/g, '') })} style={{ width: '5em' }} /></label>
-              <label className="row fs-sm">{t('Days', '天数')} <Input mono inputMode="numeric" value={form.days} placeholder="∞" onChange={(e) => setForm({ ...form, days: e.target.value.replace(/[^0-9]/g, '') })} style={{ width: '4em' }} /></label>
+              <label className="row fs-sm"><Label help={t('What buyers type at checkout to get the discount. Letters and digits only. Leave it empty and one is made up for you.', '买家结账时输入此码即可享受折扣，只能用字母和数字。留空则自动生成。')}>{t('Code', '折扣码')}</Label> <Input mono value={form.code} maxLength={24} onChange={(e) => setForm({ ...form, code: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '') })} placeholder={t('Made up if empty', '留空则自动生成')} style={{ width: '13em' }} autoFocus /></label>
+              <label className="row fs-sm"><Label help={t('How much the code takes off the price, from 5% to 90%.', '此码减免的价格比例，可设 5% 到 90%。')}>{t('% off', '折扣 %')}</Label> <Input mono inputMode="numeric" value={form.pct} onChange={(e) => setForm({ ...form, pct: e.target.value.replace(/[^0-9]/g, '') })} style={{ width: '4em' }} /></label>
+              <label className="row fs-sm"><Label help={t('How many purchases can use this code before it stops working.', '此码最多可被用于多少次购买，用完后自动失效。')}>{t('Uses', '次数')}</Label> <Input mono inputMode="numeric" value={form.uses} onChange={(e) => setForm({ ...form, uses: e.target.value.replace(/[^0-9]/g, '') })} style={{ width: '5em' }} /></label>
+              <label className="row fs-sm"><Label help={t('How many days the code works for, counted from today. Leave it empty for no end date.', '此码从今天起的有效天数。留空则不设截止日期。')}>{t('Days', '天数')}</Label> <Input mono inputMode="numeric" value={form.days} placeholder="∞" onChange={(e) => setForm({ ...form, days: e.target.value.replace(/[^0-9]/g, '') })} style={{ width: '4em' }} /></label>
             </div>
-            <Input value={form.note} maxLength={80} onChange={(e) => setForm({ ...form, note: e.target.value })} placeholder={t('Who it is for (only you see this)', '用途备注（仅你可见）')} aria-label={t('Note', '备注')} />
+            <label className="stack s fs-sm"><Label help={t('A private reminder of who the code is for, such as a newsletter or a streamer. Buyers never see it.', '仅你可见的备注，记录此码发给了谁，例如邮件订阅者或某位主播。买家看不到。')}>{t('Note', '备注')}</Label><Input value={form.note} maxLength={80} onChange={(e) => setForm({ ...form, note: e.target.value })} placeholder={t('Who it is for (only you see this)', '用途备注（仅你可见）')} /></label>
             {Number(form.pct) >= 5 && Number(form.pct) <= 90 && <span className="dim fs-sm">{t('Buyers pay {price}.', '买家支付 {price}。', { price: price(Math.max(Math.min(50, data.price_cents), Math.round(data.price_cents * (100 - Number(form.pct)) / 100))) })}</span>}
             <div className="row"><Button size="sm" variant="primary" onClick={() => void create()} disabled={busy === 'cp' || !(Number(form.pct) >= 5 && Number(form.pct) <= 90)}>{t('Create', '创建')}</Button><Button size="sm" variant="ghost" onClick={() => setForm(null)}>{t('Cancel', '取消')}</Button></div>
           </div>
@@ -58,8 +58,8 @@ export function CouponsCard({ id, paid }: { id: string; paid: boolean }) {
         {keyForm && (
           <div className="stack s">
             <div className="row wrap-row">
-              <label className="row fs-sm">{t('How many', '数量')} <Input mono inputMode="numeric" value={keyForm.count} onChange={(e) => setKeyForm({ ...keyForm, count: e.target.value.replace(/[^0-9]/g, '') })} style={{ width: '5em' }} autoFocus /></label>
-              <Input value={keyForm.note} maxLength={80} onChange={(e) => setKeyForm({ ...keyForm, note: e.target.value })} placeholder={t('Who they are for, such as Streamers', '用途，例如：主播')} aria-label={t('Note', '备注')} />
+              <label className="row fs-sm"><Label help={t('How many keys to make at once, up to 100. Each key unlocks the game once, for free.', '一次生成的激活码数量，最多 100 个。每个激活码可免费解锁游戏一次。')}>{t('How many', '数量')}</Label> <Input mono inputMode="numeric" value={keyForm.count} onChange={(e) => setKeyForm({ ...keyForm, count: e.target.value.replace(/[^0-9]/g, '') })} style={{ width: '5em' }} autoFocus /></label>
+              <label className="row fs-sm grow"><Label help={t('A private reminder of who these keys are for. Players never see it.', '仅你可见的备注，记录这批激活码发给了谁。玩家看不到。')}>{t('Note', '备注')}</Label> <Input className="grow" value={keyForm.note} maxLength={80} onChange={(e) => setKeyForm({ ...keyForm, note: e.target.value })} placeholder={t('Who they are for, such as Streamers', '用途，例如：主播')} /></label>
             </div>
             <div className="row"><Button size="sm" variant="primary" onClick={() => void makeKeys()} disabled={busy === 'keys' || !(Number(keyForm.count) >= 1 && Number(keyForm.count) <= 100)}>{t('Make keys', '生成激活码')}</Button><Button size="sm" variant="ghost" onClick={() => setKeyForm(null)}>{t('Cancel', '取消')}</Button></div>
           </div>

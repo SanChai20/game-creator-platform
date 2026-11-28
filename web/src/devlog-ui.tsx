@@ -2,7 +2,7 @@
 // creator posts. A post on a live game is announced under the bell to the players who follow, keep, bought or played it.
 import { useEffect, useState } from 'react';
 import { api, date, num, t, useAct, useData } from './lib';
-import { Badge, Button, Card, Input, Textarea } from './ui';
+import { Badge, Button, Card, Field, Input, Textarea } from './ui';
 import { SectionHead } from './store';
 
 export interface Devlog { id: string; kind: 'post' | 'patch'; version: number | null; title: string; body: string; author: string; notified: number; created_at: number; edited_at?: number }
@@ -61,8 +61,8 @@ export function DevlogCard({ id, slug, live }: { id: string; live: boolean; slug
       {!live ? <p className="mute fs-sm">{t('Once the game is live, or its coming soon page is up, post news and updates here. Players who follow you, wishlisted, keep, bought or lately played the game are told under the bell. Your agent adds patch notes when it publishes an update.', '游戏上线或即将推出页面上线后，可在这里发布新闻和更新。关注你、加入愿望单、收藏、购买或最近玩过这款游戏的玩家会在通知中收到。智能体在发布更新时会附上更新说明。')}</p> : <>
         {writing ? (
           <div className="stack s">
-            <Input value={title} maxLength={120} onChange={(e) => setTitle(e.target.value)} placeholder={t('Headline', '标题')} aria-label={t('Headline', '标题')} autoFocus />
-            <Textarea value={body} maxLength={5000} rows={5} onChange={(e) => setBody(e.target.value)} placeholder={t('What is new, what is coming, what you would like players to try…', '有什么新内容、接下来的计划、想请玩家试试什么……')} aria-label={t('Post', '正文')} />
+            <Field label={t('Headline', '标题')} help={t('The title of the post. It is what players see in their notifications under the bell.', '这条动态的标题，玩家会在通知中看到它。')}><Input value={title} maxLength={120} onChange={(e) => setTitle(e.target.value)} placeholder={t('Headline', '标题')} autoFocus /></Field>
+            <Field label={t('Post', '正文')} help={t('The full post, shown on the game page under news. Plain text, up to 5,000 characters.', '动态的完整内容，显示在游戏页面的动态栏中。纯文本，最多 5,000 字。')}><Textarea value={body} maxLength={5000} rows={5} onChange={(e) => setBody(e.target.value)} placeholder={t('What is new, what is coming, what you would like players to try…', '有什么新内容、接下来的计划、想请玩家试试什么……')} /></Field>
             <div className="row"><span className="dim fs-sm grow">{t('Up to 3 posts a day.', '每天最多 3 条。')}</span><Button variant="ghost" onClick={() => setWriting(false)}>{t('Cancel', '取消')}</Button><Button variant="primary" onClick={() => void post()} disabled={busy === 'devlog' || !title.trim() || !body.trim()}>{t('Post to players', '发布给玩家')}</Button></div>
           </div>
         ) : <div className="row"><span className="mute fs-sm grow">{t('Tell players what changed or what is coming.', '告诉玩家有哪些变化或接下来的计划。')}</span><Button size="sm" onClick={() => setWriting(true)}>{t('Write a post', '撰写动态')}</Button></div>}

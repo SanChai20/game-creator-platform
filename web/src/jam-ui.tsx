@@ -2,7 +2,7 @@
 // with its entries, the entry picker, voting and the results, and the store's shelf for the featured event.
 import { useEffect, useState } from 'react';
 import { api, date, Fail, GameTile, Link, loginUrl, navigate, num, t, useAct, useApp, useData, type GameCard } from './lib';
-import { Badge, Button, Card, EmptyState, Input, PageHeader, Segmented, Textarea } from './ui';
+import { Badge, Button, Card, EmptyState, Field, Input, Label, PageHeader, Segmented, Textarea } from './ui';
 import { SectionHead, Shelf } from './store';
 import './follow.css';
 
@@ -52,17 +52,17 @@ function HostForm({ onDone }: { onDone: (slug: string) => void }) {
       <div className="stack s">
         <Segmented value={f.kind} onChange={(k) => setF({ ...f, kind: k })} options={[['jam', t('Jam', '游戏创作节')], ['festival', t('Festival', '游戏节')]]} />
         <p className="mute fs-sm">{f.kind === 'jam' ? t('A jam has a theme, kept secret until it starts. Creators make a game for it, then players who played the entries score them on your criteria.', '游戏创作节有一个主题，开始前保密。创作者为它制作游戏，然后玩过参赛作品的玩家按你的评分项打分。') : t('A festival shows live and coming soon games together for a few days, with no voting.', '游戏节会在几天内集中展示已上线和即将推出的游戏，不设投票。')}</p>
-        <Input value={f.title} maxLength={80} onChange={(e) => setF({ ...f, title: e.target.value })} placeholder={t('Title', '标题')} aria-label={t('Title', '标题')} />
-        {f.kind === 'jam' && <Input value={f.theme} maxLength={80} onChange={(e) => setF({ ...f, theme: e.target.value })} placeholder={t('Theme (hidden until it starts)', '主题（开始前隐藏）')} aria-label={t('Theme', '主题')} />}
-        <Textarea rows={3} maxLength={2000} value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} placeholder={t('Rules, prizes, anything entrants should know', '规则、奖品以及参与者需要知道的事')} aria-label={t('Description', '说明')} />
+        <Field label={t('Title', '标题')} help={t('The name of the event, shown on the events page and on every entry.', '活动名称，会显示在活动页面和每个参赛作品上。')}><Input value={f.title} maxLength={80} onChange={(e) => setF({ ...f, title: e.target.value })} placeholder={t('Title', '标题')} /></Field>
+        {f.kind === 'jam' && <Field label={t('Theme', '主题')} help={t('The idea every entry is built around, such as Only one button. It stays hidden until the jam starts, so nobody gets a head start.', '所有参赛作品围绕的创意，例如“只有一个按钮”。活动开始前保密，这样谁都不会提前准备。')}><Input value={f.theme} maxLength={80} onChange={(e) => setF({ ...f, theme: e.target.value })} placeholder={t('Theme (hidden until it starts)', '主题（开始前隐藏）')} /></Field>}
+        <Field label={t('Description', '说明')} help={t('Shown on the event page from the moment it is published: the rules, any prizes, and anything else entrants should know.', '活动发布后即显示在活动页面上：规则、奖品以及参与者需要知道的其他事项。')}><Textarea rows={3} maxLength={2000} value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} placeholder={t('Rules, prizes, anything entrants should know', '规则、奖品以及参与者需要知道的事')} /></Field>
         <div className="row wrap-row">
-          <label className="stack s fs-sm">{t('Starts', '开始')}<Input type="datetime-local" value={f.starts} onChange={(e) => setF({ ...f, starts: e.target.value })} /></label>
-          <label className="stack s fs-sm">{f.kind === 'jam' ? t('Entries close', '投稿截止') : t('Ends', '结束')}<Input type="datetime-local" value={f.ends} onChange={(e) => setF({ ...f, ends: e.target.value })} /></label>
-          {f.kind === 'jam' && <label className="stack s fs-sm">{t('Voting closes', '投票截止')}<Input type="datetime-local" value={f.voting} onChange={(e) => setF({ ...f, voting: e.target.value })} /></label>}
+          <label className="stack s fs-sm"><Label help={f.kind === 'jam' ? t('When the theme is revealed and creators can start entering games. In your local time.', '公布主题、创作者可以开始投稿的时间。按你的当地时间。') : t('When the festival opens to players. In your local time.', '游戏节向玩家开放的时间。按你的当地时间。')}>{t('Starts', '开始')}</Label><Input type="datetime-local" value={f.starts} onChange={(e) => setF({ ...f, starts: e.target.value })} /></label>
+          <label className="stack s fs-sm"><Label help={f.kind === 'jam' ? t('The last moment a creator can enter a game. Voting starts right after.', '创作者投稿的截止时间。投票随即开始。') : t('When the festival closes. Games stay on the platform afterwards.', '游戏节结束的时间。结束后游戏仍会留在平台上。')}>{f.kind === 'jam' ? t('Entries close', '投稿截止') : t('Ends', '结束')}</Label><Input type="datetime-local" value={f.ends} onChange={(e) => setF({ ...f, ends: e.target.value })} /></label>
+          {f.kind === 'jam' && <label className="stack s fs-sm"><Label help={t('When scoring ends and the results are published. Only players who played an entry can score it.', '评分结束并公布结果的时间。只有玩过参赛作品的玩家才能为其打分。')}>{t('Voting closes', '投票截止')}</Label><Input type="datetime-local" value={f.voting} onChange={(e) => setF({ ...f, voting: e.target.value })} /></label>}
         </div>
         {f.kind === 'jam' && <>
-          <label className="stack s fs-sm">{t('Criteria, one per line (up to 5)', '评分项，每行一个（最多 5 个）')}<Textarea rows={4} value={f.criteria} onChange={(e) => setF({ ...f, criteria: e.target.value })} /></label>
-          <label className="row fs-sm"><input type="checkbox" checked={f.new_only} onChange={(e) => setF({ ...f, new_only: e.target.checked })} />{t('Only games made for the jam', '只接受为本次活动制作的游戏')}</label>
+          <label className="stack s fs-sm"><Label help={t('What players score each entry on, such as Fun or Use of theme. Each criterion is scored 1 to 5 and the averages decide the ranking.', '玩家为每个参赛作品打分的维度，例如“趣味性”或“主题契合度”。每项打 1 到 5 分，平均分决定排名。')}>{t('Criteria, one per line (up to 5)', '评分项，每行一个（最多 5 个）')}</Label><Textarea rows={4} value={f.criteria} onChange={(e) => setF({ ...f, criteria: e.target.value })} /></label>
+          <label className="row fs-sm"><input type="checkbox" checked={f.new_only} onChange={(e) => setF({ ...f, new_only: e.target.checked })} /><Label help={t('When on, only games created after the jam starts can be entered, so older games cannot join.', '开启后，只有活动开始后创建的游戏才能投稿，已有的旧游戏不能参加。')}>{t('Only games made for the jam', '只接受为本次活动制作的游戏')}</Label></label>
         </>}
         <div><Button variant="primary" onClick={() => void go()} disabled={busy === 'host' || !f.title.trim() || (f.kind === 'jam' && !f.theme.trim())}>{t('Publish event', '发布活动')}</Button></div>
       </div>

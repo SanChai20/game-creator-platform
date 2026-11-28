@@ -3,7 +3,7 @@
 import { CoverUpload } from './cover-ui';
 import { useState } from 'react';
 import { api, date, GameTile, Link, loginUrl, num, t, useAct, useApp, useData, type GameCard } from './lib';
-import { Badge, Button, Card, Input } from './ui';
+import { Badge, Button, Card, Input, Label } from './ui';
 import { SectionHead, Shelf } from './store';
 
 /** Add to or take off the wishlist. Signed-out visitors are sent to sign in first. */
@@ -83,7 +83,8 @@ export function ComingSoonCard({ id, onChange }: { id: string; onChange?: () => 
       <div className="stack s">
         <p className="mute fs-sm">{t('Announce the game before it is out. Its page goes public with no Play button, players wishlist it and read your devlogs, and everyone who wishlisted it is told when you publish.', '在游戏推出前先公布。游戏页面会公开但没有开始按钮，玩家可以加入愿望单、阅读你的开发日志；发布时会通知所有加入愿望单的玩家。')}</p>
         <div className="row">
-          <Input value={value} maxLength={40} onChange={(e) => setNote(e.target.value)} placeholder={t('When, in your words: Spring 2027, Soon…', '何时推出，用你自己的话：2027 年春、即将……')} aria-label={t('Release note', '推出时间说明')} />
+          <Label help={t('Shown on the page where the Play button would be, so players know roughly when to expect the game. Up to 40 characters.', '显示在页面上原本开始按钮的位置，让玩家大致知道游戏何时推出。最多 40 个字。')}><span className="fs-sm">{t('Release note', '推出时间说明')}</span></Label>
+          <Input className="grow" value={value} maxLength={40} onChange={(e) => setNote(e.target.value)} placeholder={t('When, in your words: Spring 2027, Soon…', '何时推出，用你自己的话：2027 年春、即将……')} aria-label={t('Release note', '推出时间说明')} />
           {note !== null && note !== (data.release_note ?? '') && <Button size="sm" onClick={() => void save({ release_note: note }, t('Saved.', '已保存。'))} disabled={busy === 'soon'}>{t('Save', '保存')}</Button>}
         </div>
         {data.coming_soon ? (
