@@ -21,7 +21,7 @@ html[data-area="admin"] { --area: var(--warn); --area-rgb: var(--warn-rgb); }
 @media (max-width: 900px) { .area-sw { display: none; } }
 
 /* the bar under the header in Create and Admin: the area's name, who it is for, and its pages */
-.abar { background: rgb(var(--a-rgb) / .08); }
+.abar { position: relative; z-index: 1; background: linear-gradient(rgb(var(--a-rgb) / .08), rgb(var(--a-rgb) / .08)), rgb(var(--paper-rgb) / .94); -webkit-backdrop-filter: saturate(1.4) blur(16px); backdrop-filter: saturate(1.4) blur(16px); border-bottom: 1px solid var(--line); }   /* sticks under the header (main.tsx TopStack) */
 .abar-in { display: flex; align-items: center; gap: 16px; min-height: 52px; }
 .abar-tag { display: inline-flex; align-items: baseline; gap: 8px; flex: none; padding-right: 16px; border-right: 1px solid rgb(var(--a-rgb) / .3); }
 .abar-tag b { font: 800 14px/1 var(--font-display); letter-spacing: .08em; text-transform: uppercase; color: var(--a); }

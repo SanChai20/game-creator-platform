@@ -2,7 +2,8 @@
    sign-in, legal. Store pages are in store.css. Everything here uses the tokens and the pieces in ui/ui.css. */
 
 /* ---- top bar ------------------------------------------------------------------------------------ */
-.nav { position: sticky; top: 0; z-index: var(--z-nav); background: rgb(var(--paper-rgb) / .88); -webkit-backdrop-filter: saturate(1.4) blur(16px); backdrop-filter: saturate(1.4) blur(16px); border-bottom: 1px solid var(--line); box-shadow: 0 1px 0 rgb(var(--text-rgb) / .03), 0 8px 24px -18px rgb(0 0 0 / .22); }
+.topstack { position: sticky; top: 0; z-index: var(--z-nav); box-shadow: 0 8px 24px -18px rgb(0 0 0 / .22); }   /* the header and its bar stick together (main.tsx TopStack) */
+.nav { position: relative; z-index: 2; background: rgb(var(--paper-rgb) / .88); -webkit-backdrop-filter: saturate(1.4) blur(16px); backdrop-filter: saturate(1.4) blur(16px); border-bottom: 1px solid var(--line); }
 .nav-in { display: flex; align-items: center; gap: 10px; height: var(--nav-h); }
 .brand { display: inline-flex; align-items: center; gap: 10px; font: 800 19px/1 var(--font-display); font-stretch: 80%; letter-spacing: .01em; text-transform: uppercase; white-space: nowrap; flex: none; }
 .brand .logo { width: 30px; height: 30px; transition: transform var(--dur-slow) var(--ease); }
@@ -173,12 +174,12 @@
 
 /* ---- docs --------------------------------------------------------------------------------------- */
 .docs { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: clamp(28px, 5vw, 72px); align-items: start; }
-.docs-nav { position: sticky; top: calc(var(--nav-h) + 24px); display: grid; gap: 2px; }
+.docs-nav { position: sticky; top: calc(var(--top-h, var(--nav-h)) + 24px); display: grid; gap: 2px; }
 .docs-nav a { padding: 9px 12px; border-radius: var(--r-sm); color: var(--text-3); font: 700 13px/1.2 var(--font-display); letter-spacing: .06em; text-transform: uppercase; transition: color var(--dur-fast), border-color var(--dur-fast), background-color var(--dur-fast); }
 .docs-nav a:hover { color: var(--text); background: rgb(var(--text-rgb) / .06); }
 .docs-nav a.on { color: var(--text); border-color: var(--accent); background: rgb(var(--accent-rgb) / .09); }
 .docs-body { display: grid; gap: clamp(48px, 6vw, 80px); max-width: 860px; min-width: 0; }
-.docs-body section { display: grid; gap: 18px; min-width: 0; scroll-margin-top: calc(var(--nav-h) + 24px); }
+.docs-body section { display: grid; gap: 18px; min-width: 0; scroll-margin-top: calc(var(--top-h, var(--nav-h)) + 24px); }
 .docs-body section > * { min-width: 0; }
 .docs-body h2 { position: relative; padding-bottom: 4px; font: 800 var(--fs-3xl)/1 var(--font-display); font-stretch: 78%; letter-spacing: -.015em; text-transform: uppercase; }
 .docs-body section > p { color: var(--text-2); font-size: var(--fs-lg); max-width: 68ch; }
@@ -323,12 +324,12 @@
 .acct-avatar { flex: none; display: grid; place-items: center; width: clamp(56px, 9vw, 76px); aspect-ratio: 1; border-radius: 50%; background: var(--accent); color: var(--on-accent); font: 800 clamp(24px, 4vw, 34px)/1 var(--font-display); box-shadow: 4px 4px 0 rgb(var(--accent-rgb) / .3); }
 .acct-badges { gap: 6px; margin-top: 4px; }
 .acct-grid { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: clamp(20px, 4vw, 44px); align-items: start; }
-.acct-nav { position: sticky; top: calc(var(--nav-h, 64px) + 20px); display: grid; gap: 2px; }
+.acct-nav { position: sticky; top: calc(var(--top-h, var(--nav-h)) + 20px); display: grid; gap: 2px; }
 .acct-nav a { padding: 9px 12px; border-radius: var(--r-sm); color: var(--text-2); font-weight: 550; font-size: 14.5px; transition: color var(--dur-fast), background-color var(--dur-fast); }
 .acct-nav a:hover { color: var(--text); background: rgb(var(--text-rgb) / .05); }
 .acct-nav a.on { color: var(--text); background: rgb(var(--accent-rgb) / .09); font-weight: 650; }
 .acct-main { display: grid; gap: clamp(30px, 5vw, 48px); max-width: 760px; }
-.acct-sec { display: grid; gap: 14px; scroll-margin-top: calc(var(--nav-h, 64px) + 20px); }
+.acct-sec { display: grid; gap: 14px; scroll-margin-top: calc(var(--top-h, var(--nav-h)) + 20px); }
 .acct-sec > header { display: grid; gap: 4px; }
 .acct-sec > header h2 { font: 750 var(--fs-xl)/1.2 var(--font-display); }
 .acct-strength { display: flex; align-items: center; gap: 16px; padding: 14px 18px; border-radius: var(--r-md); background: var(--sunk); border: 1px solid var(--line); }

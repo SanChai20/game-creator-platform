@@ -91,7 +91,7 @@ function useSpy(ids: readonly string[]) {
   useEffect(() => {
     const pick = () => {
       if (Date.now() < lock.current) return;
-      const line = (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--nav-h')) || 64) + 60;
+      const cs = getComputedStyle(document.documentElement), line = (parseFloat(cs.getPropertyValue('--top-h')) || parseFloat(cs.getPropertyValue('--nav-h')) || 64) + 60;
       let cur = ids[0];
       for (const id of ids) { const el = document.getElementById('acct-' + id); if (el && el.getBoundingClientRect().top <= line) cur = id; }
       if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4) cur = ids[ids.length - 1];

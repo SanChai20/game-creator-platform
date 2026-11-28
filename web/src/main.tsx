@@ -246,6 +246,23 @@ function StoreBarSlot({ user }: { user: Me | null }) {
   return isStore(path) ? <StoreBar /> : area !== 'play' ? <AreaBar area={area} user={user} /> : null;
 }
 
+/**
+ * The header and the bar under it (the store's category bar, or the Create and Admin bar) stick to the top together.
+ * Their height goes to --top-h, so sticky side panels and anchored sections sit below both.
+ */
+function TopStack({ children }: { children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = ref.current, root = document.documentElement;
+    if (!el) return;
+    const set = () => root.style.setProperty('--top-h', `${Math.round(el.getBoundingClientRect().height)}px`);
+    set();
+    const ro = new ResizeObserver(set); ro.observe(el);
+    return () => { ro.disconnect(); root.style.removeProperty('--top-h'); };
+  }, []);
+  return <div className="topstack" ref={ref}>{children}</div>;
+}
+
 /** Each page enters like a new level: the wrapper is keyed on the path, so its entrance animation replays. */
 function RouteFrame({ children }: { children: ReactNode }) {
   const path = useLocation().split('?')[0];
@@ -363,8 +380,8 @@ function App() {
   const brand = state.config.settings.brand_name as string;
   return (
     <AppCtx.Provider value={{ ...state, refresh, toast }}>
-      {!bare && <><Nav user={state.user} brand={brand} onLogout={logout} />
-      <StoreBarSlot user={state.user} /></>}
+      {!bare && <TopStack><Nav user={state.user} brand={brand} onLogout={logout} />
+      <StoreBarSlot user={state.user} /></TopStack>}
       <main><RouteFrame><Routes user={state.user} /></RouteFrame></main>
       {!bare && <footer className="foot ink"><div className="wrap">
         <div className="foot-top">
