@@ -80,12 +80,22 @@ export function CollectionPage({ slug }: { slug: string }) {
   const drop = (id: string) => act('drop', async () => { await api(`${base}/games/${id}`, { method: 'DELETE' }); await reload(); });
   const move = (i: number, d: number) => act('move', async () => { const ids = data.games.map((g) => g.id); [ids[i], ids[i + d]] = [ids[i + d], ids[i]]; await api(`${base}/order`, { method: 'PUT', body: { ids } }); await reload(); });
   const saveNote = () => note && act('note', async () => { await api(`${base}/games`, { body: { game: note.id, note: note.text } }); setNote(null); await reload(); });
+  // the HearthCade team marks staff picks (the home page's Staff picks shelf) and takes lists down (src/routes/admin.ts)
+  const admin = user?.role === 'admin';
+  const moderate = (body: { staff_pick?: boolean; hidden?: boolean }, done: string) => act('mod', async () => { await api(`/admin/collections/${encodeURIComponent(l.slug)}`, { method: 'PUT', body }); await reload(); }, done);
   return (
     <div className="wrap page stack l">
       <PageHeader eyebrow={<Link to="/collections">{t('Lists', '清单')}</Link>} title={l.title}
         sub={<>{t('By', '作者')} <Link to={`/u/${encodeURIComponent(l.owner.id)}`}>{l.owner.name}</Link> · {l.games === 1 ? t('1 game', '1 款游戏') : t('{n} games', '{n} 款游戏', { n: num(l.games) })}{l.followers ? ` · ${l.followers === 1 ? t('1 follower', '1 位关注者') : t('{n} followers', '{n} 位关注者', { n: num(l.followers) })}` : ''}</>}
         badge={l.staff_pick ? <Badge tone="good">{t('Staff pick', '编辑精选')}</Badge> : !l.public ? <Badge>{t('Private', '私密')}</Badge> : undefined}
         actions={<div className="row">{!data.mine && <Button variant={data.following ? undefined : 'primary'} onClick={follow} disabled={busy === 'follow'}>{data.following ? t('Following', '已关注') : t('Follow', '关注')}</Button>}{l.public && <Button onClick={() => void share()}>{t('Share', '分享')}</Button>}{data.mine && !edit && <Button variant="ghost" onClick={() => setEdit({ title: l.title, description: l.description || '', public: l.public })}>{t('Edit', '编辑')}</Button>}</div>} />
+      {admin && !data.mine && (
+        <Card pad><div className="row wrap-row">
+          <span className="dim fs-sm grow">{t('Admin: staff picks appear on the home page.', '管理：编辑精选会显示在首页。')}</span>
+          {l.public && !l.hidden && <Button size="sm" onClick={() => void moderate({ staff_pick: !l.staff_pick }, l.staff_pick ? t('No longer a staff pick.', '已取消编辑精选。') : t('Marked as a staff pick.', '已设为编辑精选。'))} disabled={busy === 'mod'}>{l.staff_pick ? t('Remove staff pick', '取消编辑精选') : t('Make staff pick', '设为编辑精选')}</Button>}
+          <Button size="sm" variant="ghost" onClick={() => void moderate({ hidden: !l.hidden }, l.hidden ? t('The list is back up.', '清单已恢复。') : t('The list is taken down.', '清单已下架。'))} disabled={busy === 'mod'}>{l.hidden ? t('Put the list back up', '恢复清单') : t('Take the list down', '下架清单')}</Button>
+        </div></Card>
+      )}
       {l.hidden && <p className="bad fs-sm">{t('This list was taken down by the HearthCade team. Only you can see it.', '此清单已被 HearthCade 团队下架，只有你能看到。')}</p>}
       {edit ? (
         <Card pad><div className="stack s">

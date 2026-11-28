@@ -143,6 +143,8 @@ function Nav({ user, brand, onLogout }: { user: Me | null; brand: string; onLogo
     { to: '/', label: t('Store', '商店'), on: isStore(path) },
     ...(user ? [{ to: '/library', label: t('Library', '游戏库'), on: path.startsWith('/library') }] : []),
     { to: '/tournaments', label: t('Tournaments', '锦标赛'), on: path.startsWith('/tournaments') },
+    // game jams and festivals (src/jams.js): players vote and play the entries, creators enter and host
+    { to: '/jams', label: t('Events', '活动'), on: path.startsWith('/jams') },
   ];
   const fit = useNavFit(places.length, [lang, user?.id]);
   const inRow = places.slice(0, fit.shown), folded = places.slice(fit.shown);
@@ -204,6 +206,8 @@ function Nav({ user, brand, onLogout }: { user: Me | null; brand: string; onLogo
                     <Link to="/purchases">{t('Purchases and refunds', '购买记录与退款')}</Link>
                     <Link to="/gifts">{t('Gifts', '礼物')}</Link>
                     <Link to="/clips">{t('Your clips', '我的片段')}</Link>
+                    <Link to="/collections">{t('Your lists', '我的清单')}</Link>
+                    <Link to="/redeem">{t('Redeem a key', '兑换激活码')}</Link>
                     <span className="pop-h is-create">{t('Creating', '创作')}</span>
                     {user.makes_games ? <><Link to="/console">{t('Console', '控制台')}</Link><Link to="/console/earnings">{t('Earnings', '收益')}</Link></> : <Link to="/create">{t('Start creating', '开始创作')}</Link>}
                     <Link to="/team">{t('Team projects', '团队项目')}</Link>

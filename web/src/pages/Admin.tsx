@@ -518,6 +518,44 @@ function GameReports() {
   );
 }
 
+/** Clips and player-made levels that players reported (three reports hide one until an admin decides). */
+function ContentReports() {
+  const { busy, act } = useAct();
+  const clips = useData<{ clips: any[] }>('/admin/clips/reported'), levels = useData<{ levels: any[] }>('/admin/levels/reported');
+  const reload = async () => { await Promise.all([clips.reload(), levels.reload()]); };
+  const items = [
+    ...(clips.data?.clips || []).map((c) => ({ kind: 'clip' as const, ...c, open: `/clip/${encodeURIComponent(c.id)}`, base: `/clips/${encodeURIComponent(c.id)}` })),
+    ...(levels.data?.levels || []).map((l) => ({ kind: 'level' as const, ...l, open: `/g/${encodeURIComponent(l.game.slug)}`, base: `/levels/${encodeURIComponent(l.id)}` })),
+  ].sort((a, b) => b.reports - a.reports);
+  const hide = (x: any, hidden: boolean) => act(x.id, async () => { await api(`${x.base}/hidden`, { method: 'PUT', body: { hidden } }); await reload(); }, hidden ? t('Kept hidden.', '已保持隐藏。') : t('Shown again; its reports are cleared.', '已恢复显示，举报已清除。'));
+  const del = (x: any) => act(x.id, async () => { await api(x.base, { method: 'DELETE' }); await reload(); }, t('Deleted.', '已删除。'));
+  const failed = clips.error || levels.error;
+  return (
+    <>
+      <h2 className="h3">{t('Reported clips and levels', '被举报的片段和关卡')}</h2>
+      {failed && !clips.data && !levels.data ? <Fail error={failed} retry={reload} /> : !clips.data || !levels.data ? <AdminSkeleton tab="table" /> : !items.length ? <Card pad><span className="mute">{t('No reported clips or levels.', '没有被举报的片段或关卡。')}</span></Card> : (
+        <div className="stack s">{items.map((x) => (
+          <Card key={x.kind + x.id} pad><div className="stack s">
+            <div className="row wrap-row">
+              <Badge>{x.kind === 'clip' ? t('Clip', '片段') : t('Level', '关卡')}</Badge>
+              <Link to={x.open}><b>{x.title || t('Untitled', '未命名')}</b></Link>
+              <span className="mute fs-sm">{t('in {game} · by {name}', '{game} · 作者 {name}', { game: x.game.title, name: x.by.name })}</span>
+              <span className="grow" />
+              {x.hidden ? <Badge tone="bad">{t('Hidden by reports', '因举报已隐藏')}</Badge> : null}
+              <Badge>{t('{n} reports', '{n} 条举报', { n: x.reports })}</Badge>
+            </div>
+            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+              <Button size="sm" variant="secondary" disabled={busy === x.id} onClick={() => void hide(x, false)}>{t('Dismiss reports and show it', '驳回举报并恢复显示')}</Button>
+              <Button size="sm" variant="secondary" disabled={busy === x.id} onClick={() => void hide(x, true)}>{t('Keep it hidden', '保持隐藏')}</Button>
+              <Button size="sm" variant="danger" disabled={busy === x.id} onClick={() => void del(x)}>{t('Delete', '删除')}</Button>
+            </div>
+          </div></Card>
+        ))}</div>
+      )}
+    </>
+  );
+}
+
 function Reports() {
   const [closed, setClosed] = useState(false), [page, setPage] = useState(1), { busy, act } = useAct();
   useEffect(() => { setPage(1); }, [closed]);
@@ -528,6 +566,7 @@ function Reports() {
   return (
     <div className="stack l">
       <GameReports />
+      <ContentReports />
       <h2 className="h3">{t('Reported players', '被举报的玩家')}</h2>
       <div className="admin-tools row"><label className="row fs-sm"><Switch checked={closed} onChange={(e) => setClosed(e.target.checked)} /> {t('Show closed reports', '显示已处理的举报')}</label></div>
       {error && !data ? <Fail error={error} retry={reload} /> : loading && !data ? <AdminSkeleton tab="table" /> : !data.reports.length ? <Card pad><span className="mute">{closed ? t('No closed reports.', '没有已处理的举报。') : t('No open reports.', '没有待处理的举报。')}</span></Card> : (
