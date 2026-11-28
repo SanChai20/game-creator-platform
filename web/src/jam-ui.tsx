@@ -113,16 +113,77 @@ function VoteBox({ slug, e, criteria, onDone }: { slug: string; e: Entry; criter
   );
 }
 
+interface Pick { id: string; slug?: string; title: string; reason?: 'not_live' | 'too_old' | 'mature' | 'hidden' }
+interface JamData { jam: Jam; entries: Entry[]; eligible?: Pick[]; blocked?: Pick[]; my_entries?: number; limits: { min_votes: number; entries_per_creator: number } }
+
+/** Why one of the viewer's games cannot enter yet, and what to do about it. */
+const whyNot = (j: Jam, r: Pick['reason']) => ({
+  not_live: j.kind === 'festival' ? t('Publish it, or put up its coming soon page, to enter it.', '发布它，或开启它的即将推出页面，即可参加。') : t('Publish it first: voters play the live version.', '请先发布：投票者玩的是线上版本。'),
+  too_old: t('Made before the jam started. This jam takes only games made for it.', '在活动开始前创建。本活动只接受为它新做的游戏。'),
+  mature: t('Adults-only games cannot be entered.', '成人向游戏不能参加。'),
+  hidden: t('Hidden from the store, so it cannot be entered.', '已从商店隐藏，不能参加。'),
+}[r || 'not_live']);
+
+/**
+ * How to take part, at the top of the event page: signed out, a sign-in button; with a game that can enter, the
+ * picker; otherwise the steps that get a game there (a creator license, a new game, publishing it), never nothing.
+ */
+function EnterCard({ slug, data, open, reload }: { slug: string; data: JamData; open: boolean; reload: () => Promise<unknown> | void }) {
+  const { user } = useApp(), { busy, act } = useAct();
+  const [pick, setPick] = useState('');
+  const j = data.jam;
+  if (j.phase === 'cancelled' || j.phase === 'ended' || j.phase === 'results' || j.phase === 'voting') return null;
+  const title = j.kind === 'festival' ? t('Show your game in this festival', '让你的游戏参加本游戏节') : t('Take part in this jam', '参加本次游戏创作节');
+  if (!open) return (
+    <Card pad className="jam-enter"><div className="stack s">
+      <b className="jam-enter-h">{title}</b>
+      <p className="mute">{t('Entries open {date}. The theme is revealed then: make a new game for it and enter it here.', '{date} 开放投稿，届时公布主题：为它做一款新游戏，然后在这里参加。', { date: date(j.starts_at) })}</p>
+      {!user?.makes_games && <div className="row wrap-row"><Button to="/license" variant="primary">{t('Get a creator license', '获取创作者许可证')}</Button><span className="dim fs-sm">{t('You need one to publish a game.', '发布游戏需要许可证。')}</span></div>}
+    </div></Card>
+  );
+  if (!user) return (
+    <Card pad className="jam-enter"><div className="stack s">
+      <b className="jam-enter-h">{title}</b>
+      <p className="mute">{t('Sign in to enter one of your games, or to vote on the entries.', '登录后即可用你的游戏参加，或为参赛作品投票。')}</p>
+      <div><Button to={loginUrl()} variant="primary">{t('Sign in', '登录')}</Button></div>
+    </div></Card>
+  );
+  const max = data.limits.entries_per_creator, mine = data.my_entries || 0, eligible = data.eligible || [], blocked = data.blocked || [];
+  const enter = () => act('enter', async () => { await api(`/jams/${slug}/entries`, { body: { project: pick } }); setPick(''); await reload(); }, t('Your game is in.', '你的游戏已参加。'));
+  return (
+    <Card pad className="jam-enter"><div className="stack">
+      <div className="stack xs">
+        <b className="jam-enter-h">{title}</b>
+        <span className="mute fs-sm">{mine ? t('You have {n} of {max} entries in.', '你已提交 {n} 个参赛作品（最多 {max} 个）。', { n: mine, max }) : t('Each creator can enter up to {max} games.', '每位创作者最多可提交 {max} 款游戏。', { max })}</span>
+      </div>
+      {mine >= max ? null : eligible.length ? (
+        <div className="row wrap-row">
+          <select className="input" value={pick} onChange={(e) => setPick(e.target.value)} aria-label={t('Your game', '你的游戏')}><option value="">{t('Choose one of your games', '选择你的一款游戏')}</option>{eligible.map((g) => <option key={g.id} value={g.id}>{g.title}</option>)}</select>
+          <Button variant="primary" onClick={() => void enter()} disabled={!pick || busy === 'enter'}>{t('Enter this game', '用这款游戏参加')}</Button>
+        </div>
+      ) : (
+        <ol className="jam-steps">
+          {!user.makes_games && <li><b>{t('Get a creator license.', '获取创作者许可证。')}</b> <Link className="sig" to="/license">{t('See the licenses', '查看许可证')}</Link></li>}
+          <li><b>{j.kind === 'jam' && j.new_only ? t('Make a new game for the jam.', '为本次活动做一款新游戏。') : t('Make a game.', '做一款游戏。')}</b> {t('Your agent builds it; it appears in Your games.', '由你的智能体制作，完成后会出现在「我的游戏」里。')} <Link className="sig" to={user.makes_games ? '/console' : '/create'}>{user.makes_games ? t('Open Your games', '打开我的游戏') : t('How creating works', '了解如何创作')}</Link></li>
+          <li><b>{j.kind === 'festival' ? t('Publish it, or put up its coming soon page.', '发布它，或开启它的即将推出页面。') : t('Publish it.', '发布它。')}</b> {t('Then come back here: it shows in the picker.', '然后回到这里，它就会出现在选择列表中。')}</li>
+        </ol>
+      )}
+      {mine < max && !!blocked.length && <div className="stack xs">
+        <span className="dim fs-sm">{t('Your games that cannot enter yet', '你暂时不能参加的游戏')}</span>
+        <ul className="jam-blocked">{blocked.slice(0, 6).map((g) => <li key={g.id}><Link to={`/console/p/${g.id}`}>{g.title}</Link><span className="dim fs-sm">{whyNot(j, g.reason)}</span></li>)}</ul>
+      </div>}
+    </div></Card>
+  );
+}
+
 /** /jams/<slug>: one event. */
 export function JamPage({ slug }: { slug: string }) {
   const { user } = useApp(), { busy, act } = useAct();
-  const { data, error, loading, reload } = useData<{ jam: Jam; entries: Entry[]; eligible?: { id: string; title: string }[]; limits: { min_votes: number } }>(`/jams/${encodeURIComponent(slug)}`);
-  const [pick, setPick] = useState('');
+  const { data, error, loading, reload } = useData<JamData>(`/jams/${encodeURIComponent(slug)}`);
   useEffect(() => { if (data) document.title = data.jam.title; }, [data]);
   if (error && !data) return <div className="wrap page">{error.status === 404 ? <EmptyState title={t('No such event', '找不到该活动')} action={<Button to="/jams">{t('All jams and festivals', '全部活动')}</Button>} /> : <Fail error={error} retry={reload} />}</div>;
   if (loading || !data) return <div className="wrap page" aria-busy="true" />;
   const j = data.jam, open = j.kind === 'festival' ? j.phase === 'upcoming' || j.phase === 'running' : j.phase === 'entries';
-  const enter = () => act('enter', async () => { await api(`/jams/${slug}/entries`, { body: { project: pick } }); setPick(''); await reload(); }, t('Your game is in.', '你的游戏已参加。'));
   const leave = (pid: string) => act('leave', async () => { await api(`/jams/${slug}/entries/${pid}`, { method: 'DELETE' }); await reload(); }, t('Entry withdrawn.', '已撤回参赛。'));
   const cancel = () => act('cancel', async () => { await api(`/jams/${slug}`, { method: 'DELETE' }); await reload(); }, t('The event is cancelled.', '活动已取消。'));
   return (
@@ -131,6 +192,7 @@ export function JamPage({ slug }: { slug: string }) {
         <PageHeader eyebrow={j.kind === 'festival' ? t('Festival', '游戏节') : t('Game jam', '游戏创作节')} title={j.title} sub={t('Hosted by {name}', '主办：{name}', { name: j.host.name })} />
         <div className="row wrap-row"><Badge tone={tone(j.phase)}>{phaseLabel(j)}</Badge>{j.featured && <Badge tone="accent">{t('HearthCade event', 'HearthCade 官方活动')}</Badge>}</div>
       </div>
+      <EnterCard slug={slug} data={data} open={open} reload={reload} />
       {j.kind === 'jam' && <Card pad><div className="stack s">
         <span className="dim fs-sm">{t('Theme', '主题')}</span>
         <b className="jam-theme">{j.theme ?? t('Revealed when the jam starts', '活动开始时公布')}</b>
@@ -148,12 +210,6 @@ export function JamPage({ slug }: { slug: string }) {
         </ul>
         {j.is_host && j.phase !== 'results' && j.phase !== 'ended' && j.phase !== 'cancelled' && <div><Button size="sm" variant="ghost" onClick={() => void cancel()} disabled={busy === 'cancel'}>{t('Cancel event', '取消活动')}</Button></div>}
       </div></Card>
-      {open && (user ? (data.eligible?.length ? (
-        <Card title={t('Enter a game', '参加活动')} pad><div className="row wrap-row">
-          <select className="input" value={pick} onChange={(e) => setPick(e.target.value)} aria-label={t('Your game', '你的游戏')}><option value="">{t('Choose one of your games', '选择你的一款游戏')}</option>{data.eligible.map((g) => <option key={g.id} value={g.id}>{g.title}</option>)}</select>
-          <Button variant="primary" onClick={() => void enter()} disabled={!pick || busy === 'enter'}>{t('Enter', '参加')}</Button>
-        </div></Card>
-      ) : null) : <div><Button to={loginUrl()}>{t('Sign in to enter or vote', '登录以参加或投票')}</Button></div>)}
       <section className="stack">
         <SectionHead title={j.phase === 'results' ? t('Results', '结果') : t('Entries', '参赛作品')} note={data.entries.length === 1 ? t('1 entry', '1 个参赛作品') : t('{n} entries', '{n} 个参赛作品', { n: num(data.entries.length) })} />
         {!data.entries.length ? <p className="mute">{t('No entries yet.', '还没有参赛作品。')}</p> : (
@@ -179,4 +235,21 @@ export function JamShelf() {
   if (!data?.jam || !data.games.length) return null;
   const j = data.jam;
   return <Shelf title={j.title} note={j.kind === 'jam' ? (j.theme ? t('Game jam · theme: {theme}', '游戏创作节 · 主题：{theme}', { theme: j.theme }) : t('Game jam', '游戏创作节')) : t('Festival · until {date}', '游戏节 · 至 {date}', { date: date(j.ends_at) })} to={`/jams/${j.slug}`} games={data.games} />;
+}
+
+/** The console's way into jams and festivals: the events taking entries now, each with its way in, and the full list. */
+export function ConsoleJams() {
+  const { data } = useData<{ current: Jam[]; past: Jam[] }>('/jams');
+  if (!data) return null;
+  const open = data.current.filter((j) => j.phase === 'entries' || j.phase === 'running' || j.phase === 'upcoming').slice(0, 4);
+  return (
+    <Card title={t('Jams and festivals', '游戏创作节与游戏节')} aside={<Link className="sig fs-sm" to="/jams">{t('All events', '全部活动')} →</Link>} pad>
+      {open.length ? <div className="stack s">{open.map((j) => (
+        <div key={j.id} className="row wrap-row jam-c-row">
+          <div className="stack xs grow"><b>{j.title}</b><span className="dim fs-sm">{(j.kind === 'festival' ? t('Festival', '游戏节') : t('Game jam', '游戏创作节')) + ' · ' + phaseLabel(j)}</span></div>
+          <Button to={`/jams/${j.slug}`} size="sm" variant={j.phase === 'upcoming' ? undefined : 'primary'}>{j.phase === 'upcoming' ? t('See details', '查看详情') : t('Enter a game', '参加活动')}</Button>
+        </div>
+      ))}</div> : <p className="mute fs-sm">{t('No event is taking entries right now. When a jam or festival opens, it shows here with a button to enter your game.', '目前没有活动在接受投稿。有游戏创作节或游戏节开放时，会在这里显示，并附有参加按钮。')}</p>}
+    </Card>
+  );
 }
