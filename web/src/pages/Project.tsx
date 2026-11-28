@@ -19,6 +19,7 @@ import { TournamentsCard } from '../tournament-ui';
 import { BundlesCard } from '../bundle-ui';
 import { PublishElsewhereCard } from '../export-ui';
 import { CoverUpload } from '../cover-ui';
+import { PlayerFeaturesCard } from '../player-features-ui';
 
 /** What this version needs from a player's browser, checked against yours: the store page shows players the same. */
 const metaField = (f: string) => ({ genre: t('Genre', '类型'), tags: t('Tags from the platform list', '平台标签'), requirements: t('Compatibility requirements', '兼容性要求'), languages: t('Languages', '语言'), players: t('Players', '玩家'), content: t('Content descriptors (age rating)', '内容描述（年龄分级）') } as Record<string, string>)[f] ?? f;
@@ -312,7 +313,7 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
         </div>
       ) : section === 'community' ? (
         <div className="stack l">
-          <p className="mute">{t('Reaching and gathering players: tournaments, news posts, the coming soon page and playtests.', '吸引和聚集玩家：锦标赛、新闻动态、即将推出页面和试玩测试。')}</p>
+          <p className="mute">{t('Reaching and gathering players: tournaments, news posts, the coming soon page, playtests and what players can add to the game.', '吸引和聚集玩家：锦标赛、新闻动态、即将推出页面、试玩测试，以及玩家可以为游戏添加的内容。')}</p>
           <div className="cols">
             <div className="stack l">
             {p.status === 'live' && <TournamentsCard id={p.id} />}
@@ -321,6 +322,7 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
             <div className="stack l">
             {p.status !== 'removed' && <ComingSoonCard id={id} onChange={reload} />}
             {p.status !== 'removed' && <PlaytestCard id={id} />}
+            {p.status !== 'removed' && p.player_features && <PlayerFeaturesCard slug={p.slug} live={p.status === 'live'} initial={p.player_features} />}
             </div>
           </div>
         </div>

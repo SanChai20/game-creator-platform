@@ -5,6 +5,8 @@ import { phaseNotices as jamNotices } from './jams.js';
 import { AuthorizationError, CimdFetchError, OAuthProvider, type ConsentDescription } from '@cloudflare/workers-oauth-provider';
 import { Hono } from 'hono';
 import { AppError, type Env, type User } from './env';
+// @ts-ignore plain JS module
+import { describeError } from './error-catalog.js';
 import { sessionToken, userFromRequest } from './auth';
 import { gameBindings, rolloutRuntime } from './deploy';
 import { eachStmt, purgeOldVersions, purgeRemovedGameData, retireIdlePreviews } from './cleanup';
@@ -88,17 +90,19 @@ export function canonicalRedirect(env: Pick<Env, 'PUBLIC_ORIGIN'>, url: URL): Re
 }
 
 app.onError((e, c) => {
-  if (e instanceof AppError) return c.json({ error: e.message, code: e.code, hint: e.hint }, e.status as any);
+  // key and params: which message this is and the values in it (src/error-catalog.js), so the web app can show it in
+  // the reader's language; error stays the English text that agents and older pages read
+  if (e instanceof AppError) return c.json({ error: e.message, code: e.code, hint: e.hint, ...describeError(e.message) }, e.status as any);
   // A burst the database cannot take right now (D1 refuses work over a 10-second window): the page retries in a moment
   // (web/src/lib.tsx api), so a rush of players turns into a short wait instead of an error.
   if (/D1 DB is overloaded|D1_ERROR: .*(overloaded|Too many requests)/i.test(String((e as Error)?.message || ''))) {
     console.warn('busy', c.req.method, new URL(c.req.url).pathname);
     c.header('retry-after', '1');
-    return c.json({ error: 'The platform is very busy right now. Try again in a moment.', code: 'busy' }, 503);
+    return c.json({ error: 'The platform is very busy right now. Try again in a moment.', code: 'busy', key: 'platform.busy', params: {} }, 503);
   }
   // the message first: Workers Logs keep an Error's stack but not always its message
   console.error('unhandled', c.req.method, new URL(c.req.url).pathname, String((e as Error)?.message || e), (e as Error)?.stack);
-  return c.json({ error: 'Something went wrong on our side.', code: 'internal' }, 500);
+  return c.json({ error: 'Something went wrong on our side.', code: 'internal', key: 'platform.internal', params: {} }, 500);
 });
 
 app.use('*', async (c, next) => { c.set('origin', originOf(c.env, c.req.raw)); await next(); });
@@ -131,7 +135,7 @@ app.route('/api/collab', collab);   // working together on a game: people, branc
 app.route('/api', follows);   // creator profiles, following, the notification bell (src/routes/follows.ts)
 app.route('/api', api);
 app.route('/download/desktop', desktop);   // the desktop app's installers and updater manifest (src/desktop.ts)
-app.all('/api/*', (c) => c.json({ error: 'Not found', code: 'not_found' }, 404));
+app.all('/api/*', (c) => c.json({ error: 'Not found', code: 'not_found', key: 'platform.not_found_api', params: {} }, 404));
 
 // Device sign-in for agents that cannot open a browser. Tokens come from the provider's own token endpoint.
 const exchange: TokenExchange = async (env, ctx, origin, form) => {

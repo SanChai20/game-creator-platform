@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ago, api, bytes, date, dateTime, Fail, Link, num, playTime, series, t, tr, usd, useAct, useApp, useData, count } from '../lib';
-import { Badge, Bars, Button, Card, ChartBlock, CheckRow, Input, ListPager, PageHeader, SearchInput, Stat, StatGrid, StatusBadge, Switch, RowMenu, Table, useClientPage } from '../ui';
+import { Badge, Bars, Button, Card, ChartBlock, CheckRow, Input, ListPager, PageHeader, SearchInput, Stat, StatGrid, StatusBadge, Switch, RowMenu, Select, Table, useClientPage } from '../ui';
 import { AdminSkeleton } from '../skeletons';
 import { adminTabs } from '../areas';
 
@@ -291,6 +291,48 @@ function ReleasePanel({ game, onClose }: { game: any; onClose: () => void }) {
   );
 }
 
+/** The daily challenge (src/challenges.js): the platform picks one each day by itself; an admin can choose the game and
+ * leaderboard of today or any of the next six days, or hand a later day back to the automatic pick. */
+function DailyChallenges() {
+  const { busy, act } = useAct();
+  const { data, error, reload } = useData<{ days: { day: string; game: { id: string; slug: string; title: string } | null; board: string | null; picked_by: 'auto' | 'admin' | null }[]; games: { id: string; slug: string; title: string; boards: string[] }[] }>('/admin/challenges');
+  const [edit, setEdit] = useState<{ day: string; game: string; board: string } | null>(null);
+  if (error && !data) return <Fail error={error} retry={reload} />;
+  if (!data) return null;
+  const today = data.days[0]?.day;
+  const game = edit ? data.games.find((g) => g.id === edit.game) : null;
+  const save = () => edit && act('dc' + edit.day, async () => { await api(`/admin/challenges/${edit.day}`, { method: 'PUT', body: { project: edit.game, board: edit.board } }); setEdit(null); await reload(); }, t('The daily challenge is set.', '每日挑战已设置。'));
+  const auto = (day: string) => act('dc' + day, async () => { await api(`/admin/challenges/${day}`, { method: 'DELETE' }); await reload(); }, t('That day goes back to the automatic pick.', '该日已恢复为自动选择。'));
+  const label = (day: string) => (day === today ? t('Today', '今天') : date(Date.parse(day + 'T12:00:00Z')));
+  return (
+    <Card title={t('Daily challenge', '每日挑战')} pad>
+      <div className="stack s">
+        <p className="mute fs-sm">{t('Each day the platform picks a free game with a busy leaderboard by itself. Choose the game yourself for today or the next six days. Changing today starts its board over.', '平台每天会自动挑选一款排行榜活跃的免费游戏。你也可以为今天或之后六天亲自选择游戏。更改今天的挑战会让当天排行榜重新开始。')}</p>
+        {!data.games.length && <p className="mute fs-sm">{t('No free live game has a leaderboard yet, so there is nothing to pick.', '还没有带排行榜的已上线免费游戏，暂时无法选择。')}</p>}
+        {data.days.map((d) => (
+          <div key={d.day} className="stack s">
+            <div className="row wrap-row">
+              <b style={{ minWidth: 96 }}>{label(d.day)}</b>
+              <span className="grow">{d.game ? <><Link to={`/g/${d.game.slug}`}>{d.game.title}</Link> <span className="dim fs-sm">· {d.board}</span></> : <span className="dim">{d.day === today ? t('No game qualifies today', '今天没有符合条件的游戏') : t('Picked automatically on the day', '当天自动选择')}</span>}</span>
+              {d.picked_by && <Badge dot={false} tone={d.picked_by === 'admin' ? 'accent' : undefined}>{d.picked_by === 'admin' ? t('Picked by an admin', '管理员选择') : t('Automatic', '自动')}</Badge>}
+              {!!data.games.length && <Button size="sm" variant="secondary" disabled={busy === 'dc' + d.day} onClick={() => { const g = data.games.find((x) => x.id === d.game?.id) || data.games[0]; setEdit({ day: d.day, game: g.id, board: d.board && g.boards.includes(d.board) ? d.board : g.boards[0] }); }}>{t('Choose game', '选择游戏')}</Button>}
+              {d.picked_by === 'admin' && d.day !== today && <Button size="sm" variant="ghost" disabled={busy === 'dc' + d.day} onClick={() => void auto(d.day)}>{t('Back to automatic', '恢复自动')}</Button>}
+            </div>
+            {edit?.day === d.day && game && (
+              <div className="row wrap-row">
+                <Select value={edit.game} aria-label={t('Game', '游戏')} onChange={(e) => { const g = data.games.find((x) => x.id === e.target.value)!; setEdit({ ...edit, game: g.id, board: g.boards[0] }); }}>{data.games.map((g) => <option key={g.id} value={g.id}>{g.title}</option>)}</Select>
+                <Select value={edit.board} aria-label={t('Leaderboard', '排行榜')} onChange={(e) => setEdit({ ...edit, board: e.target.value })}>{game.boards.map((b) => <option key={b} value={b}>{b}</option>)}</Select>
+                <Button size="sm" variant="primary" disabled={busy === 'dc' + d.day} onClick={() => void save()}>{t('Save', '保存')}</Button>
+                <Button size="sm" variant="ghost" onClick={() => setEdit(null)}>{t('Cancel', '取消')}</Button>
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
 function Games() {
   const { config } = useApp(), defaultStorage = config.settings.bundle_max_bytes as number;
   const { busy, act } = useAct(), { q, setQ, pager, data, error, loading, reload } = useSearch('/admin/games');
@@ -307,6 +349,7 @@ function Games() {
     <div className="stack l">
       <Reviews onChange={reload} />
       <StorageRequests onChange={reload} />
+      <DailyChallenges />
       {release && <ReleasePanel key={release.id} game={release} onClose={() => { setRelease(null); void reload(); }} />}
       <div className="admin-tools"><SearchInput placeholder={t('Search by title, address or creator email', '按标题、地址或创作者邮箱搜索')} value={q} onChange={(e) => setQ(e.target.value)} /></div>
       {error && !data ? <Fail error={error} retry={reload} /> : loading && !data ? <AdminSkeleton tab="table" /> : (

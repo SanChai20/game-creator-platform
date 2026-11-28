@@ -2160,7 +2160,9 @@ api.get('/console/projects/:id', async (c) => {
     metadata,
     // the New shelf, hiding by reports and the weekly cap on new games (src/store-quality.ts)
     store: await storeStatus(c.env, s, p),
-    project: { ...card(origin, { ...p, author: u.name }), regular_price_cents: p.price_cents, open_implementation_at: p.open_implementation_at, description: p.description, controls: p.controls, live_version: p.live_version, preview_version: p.preview_version, removed_reason: p.removed_reason, created_at: p.created_at, updated_at: p.updated_at },
+    project: { ...card(origin, { ...p, author: u.name }), regular_price_cents: p.price_cents, open_implementation_at: p.open_implementation_at, description: p.description, controls: p.controls, live_version: p.live_version, preview_version: p.preview_version, removed_reason: p.removed_reason, created_at: p.created_at, updated_at: p.updated_at,
+      // what players can add to the game: the discussion board, clips and shared levels (the console's Community tab)
+      player_features: { board: !(p as any).board_off, clips: !(p as any).clips_off, levels: !(p as any).levels_off, levels_supported: supportsLevels((versions.results as any[]).find((v) => v.n === p.live_version)?.manifest || null) } },
     versions: versions.results.map((v) => { const g = storedGate(v); return { ...publicVersion(v, origin), eligible: versionEligible(v, s.verify_browser_required), current: currentChecks(v, s), release: g ? gateView(g) : null }; }),
     versions_total: vTot?.n || 0,
     events: events.results, events_total: evTot?.n || 0,

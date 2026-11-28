@@ -3,7 +3,7 @@ import { reported as reportedLevels } from '../levels.js';
 import { reportedClips } from '../clips.js';
 import { Hono } from 'hono';
 import { AppError, bad, notFound, type Env, type User } from '../env';
-import { setDaily } from '../challenges.js';
+import { ChallengeError, clearDaily, schedule as dailySchedule, setDaily } from '../challenges.js';
 import { requireAdmin } from '../auth';
 import { balanceOf, freeSkillShared, recordPurchase } from '../earnings';
 import { adminRefund, adminRefundRequests, adminRefundRequestsPage, decideRefund, setRefundReview, stripePay } from '../refunds';
@@ -37,11 +37,14 @@ admin.put('/collections/:slug', async (c) => {
   catch (e) { if (e instanceof CollectionError) throw new AppError((e as any).status, e.message, (e as any).code); throw e; }
 });
 
+const challengeErr = (e: unknown): never => { if (e instanceof ChallengeError) throw new AppError((e as any).status, e.message, (e as any).code); throw e; };
+admin.get('/challenges', async (c) => c.json(await dailySchedule(c.env.DB)));
 admin.put('/challenges/:day', async (c) => {
   const me = requireAdmin(c as any), b = await c.req.json<{ project?: string; board?: string }>().catch(() => ({} as { project?: string; board?: string }));
-  try { return c.json(await setDaily(c.env.DB, c.req.param('day'), String(b.project || ''), String(b.board || 'default'), me.id)); }
-  catch (e) { throw new AppError(400, (e as Error).message, 'bad_request'); }
+  return c.json(await setDaily(c.env.DB, c.req.param('day'), String(b.project || ''), String(b.board || 'default'), me.id).catch(challengeErr));
 });
+// a later day back to the automatic pick
+admin.delete('/challenges/:day', async (c) => c.json(await clearDaily(c.env.DB, c.req.param('day')).catch(challengeErr)));
 
 
 // Brings game Workers up to this build's runtime now, instead of waiting for the scheduled rollout (16 every 10 minutes).

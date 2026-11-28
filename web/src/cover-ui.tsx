@@ -1,7 +1,7 @@
 // The game's cover, uploaded from the console (PUT /api/console/projects/:id/cover): the picture of its store card, its
 // game page and its coming soon page. The agent can also set it (update_project's cover); either way it is the same one.
 import { useRef, useState } from 'react';
-import { t, useApp, useData } from './lib';
+import { errorMessage, t, useApp, useData } from './lib';
 import { Button } from './ui';
 import './follow.css';
 
@@ -16,7 +16,7 @@ export function CoverUpload({ id, onChange, compact }: { id: string; onChange?: 
     try {
       const r = await fetch(`/api/console/projects/${encodeURIComponent(id)}/cover`, { method: 'PUT', credentials: 'same-origin', headers: { 'content-type': f.type || 'application/octet-stream' }, body: f });
       const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(j.error || t('The upload failed. Try again.', '上传失败，请重试。'));
+      if (!r.ok) throw new Error(j.error ? await errorMessage(j, r.status) : t('The upload failed. Try again.', '上传失败，请重试。'));
       setNotes(j.notes || []); await reload(); onChange?.();
       toast(t('Cover uploaded.', '封面已上传。'));
     } catch (e) { toast((e as Error).message, true); } finally { setBusy(false); if (input.current) input.current.value = ''; }
