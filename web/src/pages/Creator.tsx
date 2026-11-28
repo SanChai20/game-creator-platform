@@ -6,10 +6,11 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { ago, api, blurb, CoverImg, count, date, Fail, GameTile, genreHue, genreName, Link, MatureTag, num, PriceTag, shown, t, useApp, useData, Verdict, artStyle, type GameCard } from '../lib';
 import { Button, EmptyState, ListPager, Notice, Segmented } from '../ui';
-import { Skeleton, Sk, SkText } from '../ui/skeleton';
+import { Skeleton, Sk } from '../ui/skeleton';
 import { SectionHead } from '../store';
 import { creatorPath, FollowButton, Monogram } from '../follow';
 import '../follow.css';
+import { CreatorPageSkeleton, SkGame, SpotlightSkeleton } from '../skeletons';
 
 interface Profile {
   creator: { id: string; name: string; joined_at: number; creator_since: number | null; followers: number; games: number; plays: number; playing: number; rating: number | null; rating_count: number; first_release: number | null; latest_release: number | null };
@@ -23,9 +24,11 @@ export function Creator({ id }: { id: string }) {
   const { data, error, loading, reload } = useData<Profile>(`/creators/${encodeURIComponent(id)}`);
   const [followers, setFollowers] = useState<number | null>(null), [copied, setCopied] = useState(false);
   // the lead's picture and the spotlight: the most played game and the newest one
-  const [top, setTop] = useState<GameCard[] | null>(null), [latest, setLatest] = useState<GameCard | null>(null);
+  // undefined while still loading, so the lead keeps room for its picture and the spotlight its cards (no jump when they land)
+  const [top, setTop] = useState<GameCard[] | null>(null), [latest, setLatest] = useState<GameCard | null | undefined>(undefined);
   useEffect(() => {
-    if (!data || !data.creator.games) { setTop([]); return; }
+    if (!data) return;
+    if (!data.creator.games) { setTop([]); setLatest(null); return; }
     api<{ games: GameCard[] }>(`/games?by=${encodeURIComponent(id)}&facets=0&sort=played&limit=1`).then((r) => setTop(r.games), () => setTop([]));
     api<{ games: GameCard[] }>(`/games?by=${encodeURIComponent(id)}&facets=0&sort=new&limit=1`).then((r) => setLatest(r.games[0] || null), () => setLatest(null));
   }, [data, id]);
@@ -34,9 +37,10 @@ export function Creator({ id }: { id: string }) {
   if (error && !data) return <div className="wrap page">{error.status === 404
     ? <EmptyState title={t('This creator is not here', '找不到这位创作者')} action={<Button to="/browse" variant="primary">{t('Browse games', '浏览游戏')}</Button>}>{t('The link may be old, or the account may have closed.', '链接可能已失效，或该账户已关闭。')}</EmptyState>
     : <Fail error={error} retry={reload} />}</div>;
-  if (loading && !data) return <CreatorSkeleton />;
+  if (loading && !data) return <CreatorPageSkeleton />;
   const { creator: c, viewer } = data!, fans = followers ?? c.followers;
   const best = top?.[0] ? shown(top[0]) : null, newest = latest ? shown(latest) : null;
+  const pending = !!c.games && (top === null || latest === undefined);
   const share = async () => {
     const url = location.origin + creatorPath(c.id);
     try {
@@ -49,7 +53,8 @@ export function Creator({ id }: { id: string }) {
     <div className="wrap page cp">
       <nav className="crumbs" aria-label={t('Breadcrumb', '导航路径')}><Link to="/">{t('Store', '商店')}</Link><i>/</i><span className="clip">{c.name}</span></nav>
 
-      <section className={'cp-hero ink' + (best ? ' has-art' : '')} style={{ '--h': h } as CSSProperties} aria-labelledby="cp-name">
+      <section className={'cp-hero ink' + (best || pending ? ' has-art' : '')} style={{ '--h': h } as CSSProperties} aria-labelledby="cp-name">
+        {pending && !best && <span className="cp-art" aria-hidden="true"><Sk kind="box" className="art" /></span>}
         {best && (
           <Link to={`/g/${best.slug}`} className="cp-art" tabIndex={-1} aria-hidden="true">
             <span className="art" style={best.cover ? undefined : artStyle(best.slug)}>{best.cover && <CoverImg g={best} src={best.cover} lazy={false} />}</span>
@@ -98,7 +103,7 @@ export function Creator({ id }: { id: string }) {
         </div>
       ) : (
         <>
-          {(newest || best) && <Spotlight newest={newest} best={best} />}
+          {pending ? <SpotlightSkeleton n={c.games > 1 ? 2 : 1} /> : (newest || best) && <Spotlight newest={newest} best={best} />}
           <AllGames id={c.id} total={c.games} />
         </>
       )}
@@ -134,6 +139,7 @@ function Spotlight({ newest, best }: { newest: GameCard | null; best: GameCard |
   );
 }
 
+
 /** Every live game of theirs, in the store's cards: most played, newest or best rated, 24 at a time. */
 function AllGames({ id, total }: { id: string; total: number }) {
   const [sort, setSort] = useState<Sort>('played'), [page, setPage] = useState(1);
@@ -153,24 +159,10 @@ function AllGames({ id, total }: { id: string; total: number }) {
       <SectionHead title={total === 1 ? t('Their game', 'TA 的游戏') : t('All {n} games', '全部 {n} 款游戏', { n: num(total) })}>
         {total > 1 && <Segmented label={t('Sort', '排序')} value={sort} onChange={setSort} options={[['played', t('Most played', '最多人玩')], ['new', t('Newest', '最新')], ['top', t('Top rated', '评分最高')]]} />}
       </SectionHead>
-      {games === null ? <Skeleton><div className="grid browse-grid">{Array.from({ length: Math.min(total, 8) }, (_, i) => <div key={i} className="stack s"><Sk h={150} /><SkText lines={2} /></div>)}</div></Skeleton>
+      {games === null ? <Skeleton><div className="grid browse-grid">{Array.from({ length: Math.min(total, 8) }, (_, i) => <SkGame key={i} />)}</div></Skeleton>
         : <div className="grid browse-grid" aria-busy={busy}>{games.map((g) => <GameTile key={g.id} g={g} />)}</div>}
       <ListPager page={page} total={totalCount} perPage={PAGE} onPage={go} />
     </section>
   );
 }
 
-function CreatorSkeleton() {
-  return (
-    <div className="wrap page cp">
-      <Skeleton>
-        <div className="cp-hero ink sk-cp">
-          <div className="cp-id"><Sk w={112} h={112} /><div className="stack s grow"><Sk w={90} h={12} /><Sk w="60%" h={56} /><Sk w="40%" h={14} /></div></div>
-          <div className="cp-acts"><Sk w={150} h={48} /><Sk w={96} h={48} /></div>
-          <div className="cp-hud">{[0, 1, 2, 3].map((i) => <div key={i}><Sk w={70} h={10} /><Sk w={56} h={32} /></div>)}</div>
-        </div>
-        <div className="grid browse-grid" style={{ marginTop: 40 }}>{[0, 1, 2, 3].map((i) => <div key={i} className="stack s"><Sk h={150} /><SkText lines={2} /></div>)}</div>
-      </Skeleton>
-    </div>
-  );
-}

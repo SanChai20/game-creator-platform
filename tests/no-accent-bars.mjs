@@ -48,7 +48,8 @@ test('no coloured stripe on one side of anything', () => {
       }
       if (/::?(before|after)/.test(sel) && /position:\s*absolute/.test(body) && /background(-color)?:\s*(var\(--|hsl|#|rgb|linear|repeating)/.test(body)) {
         const w = body.match(/(?:^|[;\s])width:\s*(\d*\.?\d+)px/), h = body.match(/(?:^|[;\s])height:\s*(\d*\.?\d+)px/);
-        if ((w && px(w[1]) >= 2 && px(w[1]) <= 6 && !(h && px(h[1]) <= 8)) || (h && px(h[1]) >= 2 && px(h[1]) <= 6 && !(w && px(w[1]) <= 8))) bad.push(`${at} ${sel}: a thin bar drawn by a pseudo-element`);
+        // a thin side (up to 10px) against a long one (a percentage or more than 16px) is a bar; dots and small bullets are not
+        if ((w && px(w[1]) >= 2 && px(w[1]) <= 10 && !(h && px(h[1]) <= 16)) || (h && px(h[1]) >= 2 && px(h[1]) <= 10 && !(w && px(w[1]) <= 16))) bad.push(`${at} ${sel}: a thin bar drawn by a pseudo-element`);
       }
     }
   }

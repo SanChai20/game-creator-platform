@@ -59,7 +59,7 @@ import { JamPage, JamsPage } from './jam-ui';
 import { InstallAppLink, InstallPrompt } from './install-tip';
 import { pushLanguage, startPwa } from './pwa';
 import { BigScreenPage, PadPrompt } from './bigscreen';
-import { AreaBar, areaHome, areaOf, AreaSwitch, useArea } from './areas';
+import { AreaBar, AreaBarSkeleton, areaHome, areaOf, AreaSwitch, useArea } from './areas';
 import { startPadNav } from './gamepad';
 
 /** Store pages get the store bar (categories menu, lists, queue, search) under the top bar. */
@@ -375,7 +375,11 @@ function App() {
   const toast = useCallback((msg: string, bad = false) => { setToast({ msg, bad }); clearTimeout(timer.current); timer.current = window.setTimeout(() => setToast(null), bad ? 5200 : 2600); }, []);
   useEffect(() => { if (state) document.title = `${state.config.settings.brand_name} — ${state.config.settings.tagline}`; }, [state]);
   if (failed) return <div className="wrap page"><EmptyState title={t('The site did not respond', '站点暂时无法响应')} action={<Button onClick={() => location.reload()}>{t('Reload', '刷新')}</Button>} /></div>;
-  if (!state) return bare ? <main><RouteSkeleton path={location.pathname.replace(/\/+$/, '')} /></main> : <AppSkeleton path={location.pathname.replace(/\/+$/, '') || '/'} />;
+  if (!state) {
+    const p = location.pathname.replace(/\/+$/, '') || '/', area = areaOf(p);
+    // the bar under the header has its real height from the first frame, so the page does not drop when the app starts
+    return bare ? <main><RouteSkeleton path={p} /></main> : <AppSkeleton path={p} bar={isStore(p) ? <StoreBar /> : area !== 'play' ? <AreaBarSkeleton area={area} /> : null} />;
+  }
   const logout = async () => { await api('/auth/logout', { method: 'POST' }).catch(() => {}); announceAuth(); await refresh(); navigate('/'); };
   const brand = state.config.settings.brand_name as string;
   return (

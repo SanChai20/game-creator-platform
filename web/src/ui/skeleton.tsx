@@ -16,8 +16,8 @@ export function SkText({ lines = 3, w = '100%' }: { lines?: number; w?: Size }) 
   return <span className="sk-text" style={{ width: px(w) }} aria-hidden="true">{Array.from({ length: lines }, (_, i) => <Sk key={i} w={i === lines - 1 ? '62%' : i % 2 ? '92%' : '100%'} />)}</span>;
 }
 /** The frame every skeleton sits in: announces "Loading" once and hides its blocks from screen readers. */
-export function Skeleton({ children, className = '' }: { children: ReactNode; className?: string }) {
-  return <div className={'skel ' + className} role="status" aria-busy="true" aria-label={t('Loading', '加载中')}>{children}</div>;
+export function Skeleton({ children, className = '', style }: { children: ReactNode; className?: string; style?: CSSProperties }) {
+  return <div className={'skel ' + className} style={style} role="status" aria-busy="true" aria-label={t('Loading', '加载中')}>{children}</div>;
 }
 
 /** A page header: eyebrow, title, optional line under it. */

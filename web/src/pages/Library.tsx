@@ -11,6 +11,7 @@ import { ContinueCard, useHide, type ContinueGame } from '../continue';
 import { SectionHead } from '../store';
 import { FollowingList } from '../follow';
 import type { GameCard } from '../lib';
+import { LibrarySkeleton } from '../skeletons';
 
 const CONT_PER = 12;
 const OWN_PER = 24;
@@ -93,7 +94,7 @@ export function Library() {
   // the bell's "Creators you follow" link lands on its section
   useEffect(() => { if (data && location.hash === '#following') document.getElementById('following')?.scrollIntoView({ block: 'start' }); }, [!!data]); // eslint-disable-line react-hooks/exhaustive-deps
   if (error && !data) return <div className="wrap page"><Fail error={error} retry={reload} /></div>;
-  if (loading && !data) return <div className="wrap page"><Skeleton><div className="cont-grid">{[0, 1, 2, 3].map((k) => <SkCard key={k} lines={3} />)}</div></Skeleton></div>;
+  if (loading && !data) return <LibrarySkeleton />;
 
   const played = playedList ?? data!.games;
   const kept = owned ?? data!.owned?.games ?? [];

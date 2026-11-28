@@ -6,6 +6,7 @@
 import { useEffect } from 'react';
 import { Link, t, useLocation, type Me } from './lib';
 import { Icon } from './ui/icons';
+import { Sk } from './ui/skeleton';
 import './areas.css';
 
 export type Area = 'play' | 'create' | 'admin';
@@ -85,6 +86,18 @@ export function AreaBar({ area, user }: { area: Area; user: Me | null }) {
         <nav className="abar-links" aria-label={area === 'admin' ? t('Admin pages', '管理页面') : t('Creator pages', '创作者页面')}>
           {places.map((p) => <Link key={p.to + p.label} to={p.to} className={'abar-a' + (p.on ? ' on' : '')} aria-current={p.on ? 'page' : undefined}>{p.label}</Link>)}
         </nav>
+      </div>
+    </div>
+  );
+}
+
+/** The area bar while the app starts and the account is not known yet: the same bar, its links still outlines. */
+export function AreaBarSkeleton({ area }: { area: Area }) {
+  return (
+    <div className={'abar is-' + area} aria-hidden="true">
+      <div className="wrap abar-in">
+        <span className="abar-tag"><b>{areaName(area)}</b><small>{areaWho(area)}</small></span>
+        <span className="abar-links">{[84, 76, 70, 96, 60].slice(0, area === 'admin' ? 6 : 5).map((w, i) => <Sk key={i} kind="slab" w={w} h={30} />)}</span>
       </div>
     </div>
   );

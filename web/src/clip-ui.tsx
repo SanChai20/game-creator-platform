@@ -6,6 +6,8 @@ import { Badge, Button, Card, EmptyState, Input, Modal, PageHeader, Select } fro
 import { SectionHead } from './store';
 import type { ClipTake } from './player';
 import './follow.css';
+import { ClipSkeleton } from './skeletons';
+import { Sk, Skeleton } from './ui/skeleton';
 
 export interface Clip {
   id: string; title: string | null; ms: number; type: string; bytes: number; views: number; created_at: number; video: string;
@@ -101,7 +103,7 @@ export function ClipPage({ id }: { id: string }) {
   const { user } = useApp(), { busy, act } = useAct(), [reason, setReason] = useState<string | null>(null);
   const { data, error, reload } = useData<{ clip: Clip }>(`/clips/${encodeURIComponent(id)}`);
   if (error) return <div className="wrap page"><Fail error={error} /></div>;
-  if (!data) return <div className="wrap page" />;
+  if (!data) return <ClipSkeleton />;
   const c = data.clip;
   const remove = () => act('del', async () => { await api(`/clips/${encodeURIComponent(c.id)}`, { method: 'DELETE' }); navigate(c.mine ? '/clips' : `/g/${encodeURIComponent(c.game.slug)}`); }, t('The clip is deleted.', '片段已删除。'));
   const hide = () => act('hide', async () => { await api(`/clips/${encodeURIComponent(c.id)}/hidden`, { method: 'PUT', body: { hidden: !c.hidden } }); await reload(); });
@@ -136,6 +138,7 @@ export function MyClipsPage() {
     <div className="wrap page stack l">
       <PageHeader title={t('Your clips', '我的片段')} sub={data ? t('{n} of {max} clips. Record one with Record clip while you play.', '已保存 {n}/{max} 个片段。游玩时点“录制片段”即可录制。', { n: data.clips.length, max: data.max }) : undefined} />
       {error && <Fail error={error} />}
+      {!data && !error && <Skeleton><div className="clip-grid">{[0, 1, 2, 3].map((i) => <div key={i} className="stack s"><Sk kind="art" /><Sk kind="title" w="60%" h={15} /></div>)}</div></Skeleton>}
       {data && (data.clips.length ? <div className="clip-grid">{data.clips.map((c) => <ClipTile key={c.id} c={c} showGame />)}</div>
         : <EmptyState title={t('No clips yet', '还没有片段')}>{t('While you play a game, press Record clip under it (or in its menu) to save up to 30 seconds and share the link.', '游玩时点游戏下方（或菜单里）的“录制片段”，即可保存最长 30 秒并分享链接。')}</EmptyState>)}
     </div>

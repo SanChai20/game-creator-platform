@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { api, Fail, GameTile, Link, loginUrl, num, price, t, useAct, useApp, useData, usd, type GameCard } from './lib';
 import { Badge, Button, Card, Field, Input, Label, PageHeader, Textarea } from './ui';
 import './follow.css';
+import { GamesPageSkeleton } from './skeletons';
 
 interface View {
   bundle: { slug: string; title: string; description: string | null; percent_off: number; owner: { id: string; name: string } };
@@ -15,7 +16,7 @@ export interface BundleLine { slug: string; title: string; percent_off: number; 
 export function BundlePage({ slug }: { slug: string }) {
   const { user } = useApp(), { data, error, reload } = useData<View>(`/bundles/${encodeURIComponent(slug)}`);
   if (error && !data) return <div className="wrap page"><Fail error={error} retry={reload} /></div>;
-  if (!data) return <div className="wrap page" />;
+  if (!data) return <GamesPageSkeleton panel />;
   const b = data.bundle, left = data.total - data.owned;
   return (
     <div className="wrap page stack l">
