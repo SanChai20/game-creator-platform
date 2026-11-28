@@ -2,7 +2,7 @@
 // where a creator groups their paid games. Owning one game of a bundle lowers the price of the rest.
 import { useState } from 'react';
 import { api, Fail, GameTile, Link, loginUrl, num, price, t, useAct, useApp, useData, usd, type GameCard } from './lib';
-import { Badge, Button, Card, Input, PageHeader, Textarea } from './ui';
+import { Badge, Button, Card, Field, Input, Label, PageHeader, Textarea } from './ui';
 import './follow.css';
 
 interface View {
@@ -90,9 +90,10 @@ export function BundlesCard({ id, paid }: { id: string; paid: boolean }) {
           : <p className="dim fs-sm">{t('A bundle needs at least 2 of your paid games.', '合集至少需要 2 款你的付费游戏。')}</p>)}
         {form && (
           <div className="stack s">
-            <Input value={form.title} maxLength={80} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder={t('Title, such as The Star Hop trilogy', '标题，例如：星跳三部曲')} aria-label={t('Title', '标题')} autoFocus />
-            <Textarea rows={2} maxLength={600} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} placeholder={t('What ties these games together? (optional)', '这些游戏有什么关联？（可选）')} aria-label={t('Description', '描述')} />
-            <label className="row fs-sm">{t('% off the rest', '其余游戏折扣 %')} <Input mono inputMode="numeric" value={form.pct} onChange={(e) => setForm({ ...form, pct: e.target.value.replace(/[^0-9]/g, '') })} style={{ width: '4em' }} /></label>
+            <Field label={t('Title', '标题')} help={t('The name of the bundle, shown on its page and on each game in it.', '合集的名称，会显示在合集页面和其中每款游戏的页面上。')}><Input value={form.title} maxLength={80} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder={t('Title, such as The Star Hop trilogy', '标题，例如：星跳三部曲')} autoFocus /></Field>
+            <Field label={t('Description', '描述')} help={t('A few lines for buyers on why these games belong together. Optional.', '给买家看的几句话，说明这些游戏为什么放在一起。可选。')}><Textarea rows={2} maxLength={600} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} placeholder={t('What ties these games together? (optional)', '这些游戏有什么关联？（可选）')} /></Field>
+            <label className="row fs-sm"><Label help={t('A buyer who owns some games in the bundle pays for the rest at this discount, from 5% to 60%.', '已拥有合集中部分游戏的买家，购买其余游戏时可享受此折扣，可设 5% 到 60%。')}>{t('% off the rest', '其余游戏折扣 %')}</Label> <Input mono inputMode="numeric" value={form.pct} onChange={(e) => setForm({ ...form, pct: e.target.value.replace(/[^0-9]/g, '') })} style={{ width: '4em' }} /></label>
+            <Label help={t('Tick 2 to 10 of your paid games. Each one shows the bundle on its page.', '勾选 2 到 10 款你的付费游戏。每款游戏的页面上都会显示这个合集。')}><span className="fs-sm">{t('Games in the bundle', '合集中的游戏')}</span></Label>
             <div className="stack s">{data.games.map((g) => (
               <label key={g.id} className="row fs-sm"><input type="checkbox" checked={form.games.includes(g.id)} onChange={() => toggle(g.id)} /><span className="grow clip">{g.title}</span><span className="dim">{price(g.price_cents)}{g.status !== 'live' ? ` · ${t('not live', '未上线')}` : ''}</span></label>
             ))}</div>

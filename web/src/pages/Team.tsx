@@ -3,7 +3,7 @@
 // /console/p/:id/team). Agents do the same through the collaborators, branches and change_requests MCP tools.
 import { useState } from 'react';
 import { ago, api, dateTime, Fail, navigate, t, useAct, useApp, useData } from '../lib';
-import { Badge, Button, Card, CheckRow, EmptyState, Field, Input, ListRow, Modal, Notice, PageHeader, Segmented, Select, Steps, Switch, Table, Textarea, type Tone } from '../ui';
+import { Badge, Button, Card, CheckRow, EmptyState, Field, Help, Input, Label, ListRow, Modal, Notice, PageHeader, Segmented, Select, Steps, Switch, Table, Textarea, type Tone } from '../ui';
 import { projectTabs } from './Analytics';
 
 type Role = 'read' | 'write' | 'maintain' | 'admin' | 'owner';
@@ -139,11 +139,11 @@ function NewChange({ id, branches, onClose, onDone }: { id: string; branches: an
     <Modal onClose={onClose}>
       <form className="stack m" onSubmit={(e) => { e.preventDefault(); void act('new', async () => { const r = await api(`/collab/projects/${id}/changes`, { body: { branch, title, body } }); onDone(r.number); }); }}>
         <h2>{t('New change request', '新建变更请求')}</h2>
-        <Field label={t('Branch', '分支')} hint={t('Its newest version is what gets reviewed and merged.', '审查和合并的是它的最新版本。')}>
+        <Field label={t('Branch', '分支')} help={t('The branch whose changes you want merged into main. Branches are separate copies of the game where work happens without touching the live version.', '你希望合并到 main 的分支。分支是游戏的独立副本，在其中工作不会影响线上版本。')} hint={t('Its newest version is what gets reviewed and merged.', '审查和合并的是它的最新版本。')}>
           <Select value={branch} onChange={(e) => setBranch(e.target.value)}>{branches.map((b) => <option key={b.name} value={b.name}>{b.name} · v{b.head_version}</option>)}</Select>
         </Field>
-        <Field label={t('Title', '标题')}><Input value={title} maxLength={120} required minLength={3} onChange={(e) => setTitle(e.target.value)} placeholder={t('What it changes, in a line', '一句话说明改动')} /></Field>
-        <Field label={t('Description', '描述')}><Textarea rows={5} value={body} maxLength={8000} onChange={(e) => setBody(e.target.value)} /></Field>
+        <Field label={t('Title', '标题')} help={t('A one-line summary of the change. Reviewers see it in the list of change requests.', '一句话概括这次改动。审查者会在变更请求列表中看到它。')}><Input value={title} maxLength={120} required minLength={3} onChange={(e) => setTitle(e.target.value)} placeholder={t('What it changes, in a line', '一句话说明改动')} /></Field>
+        <Field label={t('Description', '描述')} help={t('What changed and why, and anything reviewers should try. Optional, but it helps them review faster.', '改了什么、为什么改，以及希望审查者试试的地方。可选，但能帮助他们更快审查。')}><Textarea rows={5} value={body} maxLength={8000} onChange={(e) => setBody(e.target.value)} /></Field>
         <div className="row end"><Button type="button" variant="ghost" onClick={onClose}>{t('Cancel', '取消')}</Button><Button variant="primary" disabled={!!busy || !branch || title.trim().length < 3}>{t('Open change request', '发起变更请求')}</Button></div>
       </form>
     </Modal>
@@ -180,8 +180,8 @@ function ChangeDetail({ id, number, onClose }: { id: string; number: number; onC
                 {c.warnings.map((w: string, i: number) => <p key={i} className="dim fs-sm">{w}</p>)}
                 {c.you.may_merge && (c.mergeable || c.bypassable) && (
                   <div className="row wrap-row">
-                    {!c.mergeable && <label className="row fs-sm"><Switch checked={bypass} onChange={(e) => setBypass(e.target.checked)} /> {t('Merge without the missing approvals or verification (recorded)', '跳过缺少的批准或验证直接合并（会被记录）')}</label>}
-                    <label className="row fs-sm"><Switch checked={del} onChange={(e) => setDel(e.target.checked)} /> {t('Delete the branch after merging', '合并后删除分支')}</label>
+                    {!c.mergeable && <label className="row fs-sm"><Switch checked={bypass} onChange={(e) => setBypass(e.target.checked)} /> <Label help={t('Lets an admin merge even though the protection rules are not met yet. The bypass is written in the change request history so the team can see it.', '允许管理员在未满足保护规则时也能合并。这次跳过会被写入变更请求记录，团队成员都能看到。')}>{t('Merge without the missing approvals or verification (recorded)', '跳过缺少的批准或验证直接合并（会被记录）')}</Label></label>}
+                    <label className="row fs-sm"><Switch checked={del} onChange={(e) => setDel(e.target.checked)} /> <Label help={t('Removes the branch once its changes are in main, keeping the branch list tidy. Its versions stay in the history.', '变更合并到 main 后删除该分支，让分支列表保持整洁。它的版本仍保留在历史记录中。')}>{t('Delete the branch after merging', '合并后删除分支')}</Label></label>
                     <Button variant="primary" disabled={!!busy || (!c.mergeable && !bypass)} onClick={() => void post('merge', { bypass, delete_branch: del }, t('Merged: the new main version is being verified', '已合并：新的 main 版本正在验证'))}>{t('Merge into main', '合并到 main')}</Button>
                   </div>
                 )}
@@ -224,7 +224,7 @@ function ChangeDetail({ id, number, onClose }: { id: string; number: number; onC
               {c.status === 'open' && (
                 <form className="stack s" onSubmit={(e) => { e.preventDefault(); void post('review', { verdict, body: text }, t('Review sent', '审查已提交')).then((ok) => { if (ok) setText(''); }); }}>
                   <Segmented label={t('Your review', '你的审查')} options={[['comment', t('Comment', '评论')], ...(c.you.may_review ? [['approve', t('Approve', '批准')], ['request_changes', t('Ask for changes', '要求修改')]] as [typeof verdict, string][] : [])]} value={verdict} onChange={setVerdict} />
-                  <Textarea rows={3} value={text} maxLength={8000} onChange={(e) => setText(e.target.value)} placeholder={verdict === 'approve' ? t('Optional note', '可选备注') : t('What you think', '你的意见')} />
+                  <Textarea rows={3} value={text} maxLength={8000} onChange={(e) => setText(e.target.value)} placeholder={verdict === 'approve' ? t('Optional note', '可选备注') : t('What you think', '你的意见')} aria-label={t('Your review', '你的审查')} />
                   <div className="row end"><Button variant={verdict === 'approve' ? 'primary' : 'secondary'} disabled={!!busy || (verdict !== 'approve' && !text.trim())}>{t('Send review', '提交审查')}</Button></div>
                 </form>
               )}
@@ -271,7 +271,7 @@ function Branches({ id, role, data, reload }: { id: string; role: Role; data: an
         {data.branches.some((b: any) => b.conflicts.length) && <Notice tone="bad" title={t('Conflicts to resolve', '待解决的冲突')}>{t('Bringing main in left both sides of some lines in the files, between <<<<<<< and >>>>>>>. Ask your agent to fix them (branches {action: "status"} lists them), upload, and deploy the branch again.', '合入 main 后，部分文件里同时保留了双方的改动，位于 <<<<<<< 与 >>>>>>> 之间。请让你的智能体修复（branches {action: "status"} 会列出这些文件），上传后重新部署该分支。')}</Notice>}
         {atLeast(role, 'write') && (
           <form className="row wrap-row" onSubmit={(e) => { e.preventDefault(); void call('', { name }, t('Branch created', '分支已创建')).then((ok) => { if (ok) setName(''); }); }}>
-            <Input mono value={name} onChange={(e) => setName(e.target.value)} placeholder={t('e.g. boss-fight or anna/menus', '例如 boss-fight 或 anna/menus')} aria-label={t('New branch name', '新分支名称')} />
+            <Input mono value={name} onChange={(e) => setName(e.target.value)} placeholder={t('e.g. boss-fight or anna/menus', '例如 boss-fight 或 anna/menus')} aria-label={t('New branch name', '新分支名称')} /><Help label={t('About the branch name', '关于分支名称')} text={t('A short name for a new copy of main to work on, such as boss-fight. Lowercase letters, digits, dashes and slashes.', '在 main 的新副本上工作时使用的简短名称，例如 boss-fight。可用字母、数字、短横线和斜杠。')} />
             <Button variant="secondary" disabled={!!busy || name.trim().length < 2}>{t('Create branch from main', '从 main 创建分支')}</Button>
           </form>
         )}
@@ -320,8 +320,9 @@ function People({ id, role, data, reload }: { id: string; role: Role; data: any;
         {admin && (
           <form className="stack s" onSubmit={(e) => { e.preventDefault(); void act('invite', async () => { await api(`/collab/projects/${id}/invites`, { body: { email, role: newRole } }); setEmail(''); await reload(); }, t('Invitation sent', '邀请已发送')); }}>
             <div className="row wrap-row">
-              <Input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder={t('Email they sign in with', '对方登录所用的邮箱')} aria-label={t('Email', '邮箱')} />
+              <Input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder={t('Email they sign in with', '对方登录所用的邮箱')} aria-label={t('Email', '邮箱')} /><Help label={t('About the invitation', '关于邀请')} text={t('The email address of the person to invite, the one they use to sign in. They get an email and join once they accept it.', '要邀请的人的邮箱，即对方登录所用的邮箱。对方会收到邮件，接受后即可加入。')} />
               <Select value={newRole} onChange={(e) => setNewRole(e.target.value as Role)} aria-label={t('Role', '角色')}>{grantable.map((r) => <option key={r} value={r}>{roleName(r)}</option>)}</Select>
+              <Help label={t('About roles', '关于角色')} text={<>{ROLES.map((r) => <span key={r} style={{ display: 'block' }}><b>{roleName(r)}</b> · {roleText(r)}</span>)}</>} />
               <Button variant="primary" disabled={!!busy || !email}>{t('Invite', '邀请')}</Button>
             </div>
             <p className="dim fs-sm">{roleText(newRole)} {t('The invitation is emailed and open for 7 days.', '邀请将通过邮件发送，7 天内有效。')}</p>
@@ -339,13 +340,13 @@ function Protection({ id, data, reload }: { id: string; data: any; reload: () =>
   return (
     <Card title={t('main\'s protection', 'main 的保护规则')} aside={t('What a change needs before it reaches main', '改动进入 main 之前需要满足的条件')} pad>
       <form className="stack m" onSubmit={(e) => { e.preventDefault(); void act('prot', async () => { await api(`/collab/projects/${id}/protection`, { body: p }); await reload(); }, t('Protection saved', '保护规则已保存')); }}>
-        <Field label={t('Approvals needed', '所需批准数')} hint={t('From people other than the author. Never more than the people who can review.', '来自作者以外的人；不会超过可审查的人数。')}>
+        <Field label={t('Approvals needed', '所需批准数')} help={t('How many teammates must approve a change request before it can be merged into main. 0 means no review is required.', '变更请求合并到 main 前需要多少位队友批准。0 表示无需审查。')} hint={t('From people other than the author. Never more than the people who can review.', '来自作者以外的人；不会超过可审查的人数。')}>
           <Select value={p.required_approvals} onChange={(e) => set('required_approvals', Number(e.target.value))}>{[0, 1, 2, 3, 4, 5].map((n) => <option key={n} value={n}>{n}</option>)}</Select>
         </Field>
-        <label className="row"><Switch checked={p.require_verified} onChange={(e) => set('require_verified', e.target.checked)} /> {t('The proposed version must pass verification', '提交的版本必须通过验证')}</label>
-        <label className="row"><Switch checked={p.dismiss_stale} onChange={(e) => set('dismiss_stale', e.target.checked)} /> {t('An approval counts only for the version it reviewed', '批准只对其审查的版本有效')}</label>
-        <label className="row"><Switch checked={p.allow_bypass} onChange={(e) => set('allow_bypass', e.target.checked)} /> {t('Admins may merge without approvals or verification (recorded)', '管理员可跳过批准或验证直接合并（会被记录）')}</label>
-        <Field label={t('Who may change main directly', '谁可以直接修改 main')}>
+        <label className="row"><Switch checked={p.require_verified} onChange={(e) => set('require_verified', e.target.checked)} /> <Label help={t('A change can be merged only after the platform has checked its version: that it loads, runs and passes the automatic checks.', '只有在平台检查过该版本（能加载、能运行并通过自动检查）后，变更才能合并。')}>{t('The proposed version must pass verification', '提交的版本必须通过验证')}</Label></label>
+        <label className="row"><Switch checked={p.dismiss_stale} onChange={(e) => set('dismiss_stale', e.target.checked)} /> <Label help={t('If the branch changes after someone approved it, their approval no longer counts and they have to review the new version.', '如果分支在批准后又有改动，原来的批准将失效，需要重新审查新版本。')}>{t('An approval counts only for the version it reviewed', '批准只对其审查的版本有效')}</Label></label>
+        <label className="row"><Switch checked={p.allow_bypass} onChange={(e) => set('allow_bypass', e.target.checked)} /> <Label help={t('Gives admins and the owner an escape hatch for urgent fixes. Every bypass is recorded in the change request history.', '为管理员和所有者保留紧急修复的通道。每次跳过都会记录在变更请求历史中。')}>{t('Admins may merge without approvals or verification (recorded)', '管理员可跳过批准或验证直接合并（会被记录）')}</Label></label>
+        <Field label={t('Who may change main directly', '谁可以直接修改 main')} help={t('Who can upload to main without a change request. Everyone else works on a branch and asks for a merge.', '谁可以不经变更请求直接上传到 main。其他人需在分支上工作并申请合并。')}>
           <Select value={p.main_writers} onChange={(e) => set('main_writers', e.target.value)}>
             <option value="maintain">{t('Maintainers and above', '维护者及以上')}</option><option value="admin">{t('Admins and the owner', '管理员和所有者')}</option><option value="owner">{t('Only the owner', '仅所有者')}</option>
           </Select>

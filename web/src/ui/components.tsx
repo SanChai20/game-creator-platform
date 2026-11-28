@@ -237,8 +237,50 @@ export function Code({ text }: { text: string }) {
 }
 
 // ---- forms ------------------------------------------------------------------------------------
-export const Field = ({ label, hint, children }: { label: ReactNode; hint?: ReactNode; children: ReactNode }) =>
-  <label className="field"><span>{label}</span>{children}{hint && <small className="field-hint">{hint}</small>}</label>;
+/**
+ * A "?" next to a field's label that explains the field. The explanation shows while the pointer is over it or it has
+ * keyboard focus, and a tap pins it open (tap again, Escape or a tap elsewhere closes it). It is drawn in a layer above
+ * the page, kept inside the window, so a card's edge never cuts it off. Clicking it never reaches the field it labels.
+ * It is a span with a button role rather than a <button>, so a <label> around it still labels its input, not the "?".
+ */
+export function Help({ text, label }: { text: ReactNode; label?: string }) {
+  const btn = useRef<HTMLSpanElement>(null), tip = useRef<HTMLSpanElement>(null), id = useRef('help-' + Math.random().toString(36).slice(2, 9)).current;
+  const [hover, setHover] = useState(false), [focus, setFocus] = useState(false), [pinned, setPinned] = useState(false);
+  const open = hover || focus || pinned;
+  const [pos, setPos] = useState<{ left: number; top: number; below: boolean } | null>(null);
+  useEffect(() => {
+    if (!open) { setPos(null); return; }
+    const place = () => {
+      const b = btn.current?.getBoundingClientRect(), w = Math.min(280, innerWidth - 24), h = tip.current?.offsetHeight || 60;
+      if (!b) return;
+      const left = Math.max(12, Math.min(innerWidth - w - 12, b.left + b.width / 2 - w / 2)), below = b.top - h - 10 < 8;
+      setPos({ left, top: below ? b.bottom + 8 : b.top - h - 8, below });
+    };
+    place(); const r = requestAnimationFrame(place);
+    addEventListener('scroll', place, true); addEventListener('resize', place);
+    return () => { cancelAnimationFrame(r); removeEventListener('scroll', place, true); removeEventListener('resize', place); };
+  }, [open]);
+  useEffect(() => {
+    if (!pinned) return;
+    const away = (e: Event) => { if (!btn.current?.contains(e.target as Node) && !tip.current?.contains(e.target as Node)) setPinned(false); };
+    const esc = (e: globalThis.KeyboardEvent) => { if (e.key === 'Escape') setPinned(false); };
+    addEventListener('pointerdown', away); addEventListener('keydown', esc);
+    return () => { removeEventListener('pointerdown', away); removeEventListener('keydown', esc); };
+  }, [pinned]);
+  return (
+    <>
+      <span ref={btn} role="button" tabIndex={0} className={cx('help-q', open && 'on')} aria-label={label || t('What is this?', '这是什么？')} aria-describedby={open ? id : undefined} aria-expanded={pinned}
+        onClick={(e) => { e.preventDefault(); e.stopPropagation(); setPinned(!pinned); }}
+        onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)} onFocus={() => setFocus(true)} onBlur={() => setFocus(false)}
+        onKeyDown={(e) => { if (e.key === 'Escape') { setPinned(false); setFocus(false); } else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); setPinned(!pinned); } }}>?</span>
+      {open && createPortal(<span ref={tip} id={id} role="tooltip" className={cx('help-tip', pos?.below && 'below')} style={{ left: pos?.left ?? -9999, top: pos?.top ?? -9999, width: Math.min(280, innerWidth - 24) }}>{text}</span>, document.body)}
+    </>
+  );
+}
+/** A label with an optional "?" explanation, for labels written next to their control (rows of small inputs, switches). */
+export const Label = ({ children, help }: { children: ReactNode; help?: ReactNode }) => <span className="help-label">{children}{help && <Help text={help} />}</span>;
+export const Field = ({ label, hint, help, children }: { label: ReactNode; hint?: ReactNode; help?: ReactNode; children: ReactNode }) =>
+  <label className="field"><span className="help-label">{label}{help && <Help text={help} />}</span>{children}{hint && <small className="field-hint">{hint}</small>}</label>;
 export const Input = ({ className, mono, ...p }: InputHTMLAttributes<HTMLInputElement> & { mono?: boolean }) => <input className={cx('input', mono && 'mono', className)} {...p} />;
 export const Select = ({ className, ...p }: SelectHTMLAttributes<HTMLSelectElement>) => <select className={cx('input', className)} {...p} />;
 export const Textarea = ({ className, ...p }: TextareaHTMLAttributes<HTMLTextAreaElement>) => <textarea className={cx('input', className)} {...p} />;
