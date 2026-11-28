@@ -30,7 +30,6 @@
 .cp-hero { --pad: clamp(22px, 3.4vw, 48px); position: relative; isolation: isolate; overflow: hidden; border-radius: var(--r-2xl); box-shadow: inset 0 0 0 1px rgb(255 255 255 / .08), var(--shadow-2);
   display: grid; grid-template-columns: minmax(0, 1fr); gap: clamp(20px, 2.4vw, 30px); align-content: center; padding: var(--pad); min-height: clamp(360px, 34vw, 460px); }
 /* a flat facet of the creator's hue on the shade side, behind the name */
-.cp-hero::before { content: ""; position: absolute; left: 0; top: 0; width: 46%; height: 9px; z-index: 1; background: hsl(var(--h) 70% 55%); clip-path: polygon(0 0, 100% 0, calc(100% - 9px) 100%, 0 100%); }
 .cp-art { position: absolute; inset: 0 0 0 52%; z-index: 0; clip-path: polygon(22% 0, 100% 0, 100% 100%, 0 100%); }
 .cp-art .art { display: block; width: 100%; height: 100%; transition: transform 1.2s var(--ease); }
 .cp-art img { width: 100%; height: 100%; object-fit: cover; }
@@ -73,6 +72,10 @@
 .cp-more { justify-content: center; margin-top: 24px; }
 .cp-empty { margin-top: 28px; }
 .sk-cp { min-height: 360px; }
+.sk-mono { width: clamp(76px, 9vw, 116px); height: clamp(76px, 9vw, 116px); flex: none; transform: skewX(var(--skew)); }
+.cp-art > .sk.art { height: 100%; border-radius: 0; }
+.sk-feat, .sk-feat:hover { transform: none; box-shadow: var(--shadow-1); border-color: var(--line); }
+.sk-feat .art > .sk { position: absolute; inset: 0; height: 100%; border-radius: 0; }
 
 @media (max-width: 900px) {
   .cp-hero { padding-top: calc(var(--pad) + 4px); min-height: 0; }
@@ -83,7 +86,7 @@
   .cp-hero.has-art > .cp-id, .cp-hero.has-art > .cp-hud, .cp-hero.has-art > .cp-acts { max-width: none; }
   .cp-hero.has-art .cp-id { flex-direction: column; align-items: flex-start; gap: 14px; }
   .cp-hero.has-art .cp-id .mono-av { margin-top: calc(clamp(76px, 9vw, 116px) * -.5); }
-  .cp-hero::before { width: 60%; }
+  .cp-hero.has-art .cp-id .sk-mono { margin-top: calc(clamp(76px, 9vw, 116px) * -.5); }
   .cp-feat { grid-template-columns: minmax(0, 1fr); }
   .cp-feat .art { aspect-ratio: 16 / 9; min-height: 0; clip-path: polygon(0 0, 100% 0, 100% 86%, 0 100%); }
   .cp-feat-b { padding: 4px 18px 20px; }

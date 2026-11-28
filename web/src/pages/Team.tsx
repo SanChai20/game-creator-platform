@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { ago, api, dateTime, Fail, navigate, t, useAct, useApp, useData } from '../lib';
 import { Badge, Button, Card, CheckRow, EmptyState, Field, Help, Input, Label, ListRow, Modal, Notice, PageHeader, Segmented, Select, Steps, Switch, Table, Textarea, type Tone } from '../ui';
 import { projectTabs } from './Analytics';
+import { TeamSkeleton } from '../skeletons';
 
 type Role = 'read' | 'write' | 'maintain' | 'admin' | 'owner';
 const ROLES: Role[] = ['read', 'write', 'maintain', 'admin'];
@@ -40,7 +41,7 @@ export function Team() {
   const { busy, act } = useAct();
   const { data, error, reload } = useData<any>('/collab/mine');
   if (error && !data) return <div className="wrap page"><Fail error={error} retry={reload} /></div>;
-  if (!data) return <div className="wrap page"><div className="spinner" /></div>;
+  if (!data) return <TeamSkeleton />;
   const answer = (id: string, a: 'accept' | 'decline') => act(id + a, async () => {
     const r = await api(`/collab/invites/${id}/${a}`, { method: 'POST', body: {} });
     if (a === 'accept' && r.project) navigate(`/team/${r.project}`); else await reload();
@@ -86,7 +87,7 @@ export function TeamProject({ id, inConsole }: { id: string; inConsole?: boolean
   const { data, error, reload } = useData<any>(`/collab/projects/${id}`);
   const [tab, setTab] = useState<Tab>('changes');
   if (error && !data) return <div className="wrap page"><Fail error={error} retry={reload} /></div>;
-  if (!data) return <div className="wrap page"><div className="spinner" /></div>;
+  if (!data) return <TeamSkeleton />;
   const role: Role = data.role, p = data.project;
   const tabs: [Tab, string][] = [['changes', t('Change requests', '变更请求')], ['branches', t('Branches', '分支')], ['people', t('People', '成员')], ...(atLeast(role, 'admin') ? [['settings', t('Protection', '保护规则')] as [Tab, string]] : [])];
   return (

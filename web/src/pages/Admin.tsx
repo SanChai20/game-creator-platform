@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ago, api, bytes, date, dateTime, Fail, Link, num, playTime, series, t, tr, usd, useAct, useApp, useData, count } from '../lib';
 import { Badge, Bars, Button, Card, ChartBlock, CheckRow, Input, ListPager, PageHeader, SearchInput, Stat, StatGrid, StatusBadge, Switch, RowMenu, Select, Table, useClientPage } from '../ui';
 import { AdminSkeleton } from '../skeletons';
+import { Sk, Skeleton } from '../ui/skeleton';
 import { adminTabs } from '../areas';
 
 const MB = 1024 * 1024;
@@ -535,7 +536,7 @@ function GameReports() {
   useEffect(() => { if (data && page > data.pages) setPage(data.pages); }, [data, page]);
   const decide = (g: any, action: string, msg: string) => act(g.id, async () => { await api(`/admin/game-reports/${g.id}`, { body: { action } }); await reload(); }, msg);
   if (error && !data) return <Fail error={error} retry={reload} />;
-  if (loading && !data) return <AdminSkeleton tab="table" />;
+  if (loading && !data) return <section className="stack"><h2 className="h3">{t('Reported games', '被举报的游戏')}</h2><Skeleton><div className="card"><div className="pad"><Sk w="min(360px, 70%)" /></div></div></Skeleton></section>;
   return (
     <section className="stack">
       <h2 className="h3">{t('Reported games', '被举报的游戏')}</h2>
@@ -576,7 +577,7 @@ function ContentReports() {
   return (
     <>
       <h2 className="h3">{t('Reported clips and levels', '被举报的片段和关卡')}</h2>
-      {failed && !clips.data && !levels.data ? <Fail error={failed} retry={reload} /> : !clips.data || !levels.data ? <AdminSkeleton tab="table" /> : !items.length ? <Card pad><span className="mute">{t('No reported clips or levels.', '没有被举报的片段或关卡。')}</span></Card> : (
+      {failed && !clips.data && !levels.data ? <Fail error={failed} retry={reload} /> : !clips.data || !levels.data ? <Skeleton><div className="card"><div className="pad"><Sk w="min(360px, 70%)" /></div></div></Skeleton> : !items.length ? <Card pad><span className="mute">{t('No reported clips or levels.', '没有被举报的片段或关卡。')}</span></Card> : (
         <div className="stack s">{items.map((x) => (
           <Card key={x.kind + x.id} pad><div className="stack s">
             <div className="row wrap-row">

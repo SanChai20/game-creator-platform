@@ -52,7 +52,7 @@ export function Console() {
       <div className="stack l">
         {u.creator && !me?.two_factor && (
           <Notice tone="info" title={t('Protect your creator account', '保护你的创作者账户')} actions={<Button to="/account">{t('Turn on two-factor sign-in', '开启两步验证登录')}</Button>}>
-            {t('Your games, earnings and connected agents are behind your password. Two-factor sign-in adds a code from your phone.', '你的游戏、收益和已连接的智能体目前只受密码保护。两步验证登录会再增加一个手机验证码。')}
+            {t('Your games, earnings and connected agents are protected only by the code we email you. Two-factor sign-in adds a code from your phone.', '你的游戏、收益和已连接的智能体目前只靠邮箱验证码保护。两步验证登录会再增加一个手机验证码。')}
           </Notice>
         )}
 

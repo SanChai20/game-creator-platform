@@ -6,6 +6,7 @@ import { Badge, Button, Card, EmptyState, PageHeader, Stat, StatGrid } from '../
 import { SectionHead } from '../store';
 import { creatorPath, Monogram } from '../follow';
 import '../follow.css';
+import { ProfileSkeleton } from '../skeletons';
 
 interface ShowGame extends Pick<GameCard, 'id' | 'slug' | 'title' | 'tagline' | 'cover' | 'lang' | 'i18n' | 'age'> { minutes: number; achievements: number; last_played: number | null }
 interface ProfileData {
@@ -29,7 +30,7 @@ export function Profile({ id }: { id: string }) {
   const { data, error, loading, reload } = useData<ProfileData>(`/players/${encodeURIComponent(id)}?lang=${getLang()}`);
   useEffect(() => { if (data) document.title = t('{name} · Player', '{name} · 玩家', { name: data.name }); }, [data]);
   if (error && !data) return <div className="wrap page">{error.status === 404 ? <EmptyState title={t('No such player', '找不到这位玩家')} action={<Button to="/" variant="primary">{t('Back to the store', '返回商店')}</Button>}>{t('The link may be old, or the account may have closed.', '链接可能已失效，或该账户已关闭。')}</EmptyState> : <Fail error={error} retry={reload} />}</div>;
-  if (loading || !data) return <div className="wrap page" aria-busy="true" />;
+  if (loading || !data) return <ProfileSkeleton />;
   const p = data, s = p.stats;
   const head = (
     <div className="row prof-head">

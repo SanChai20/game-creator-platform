@@ -8,6 +8,8 @@ import { api, Fail, GameTile, Link, loginUrl, navigate, num, t, useAct, useApp, 
 import { Badge, Button, Card, EmptyState, Input, PageHeader, Textarea } from './ui';
 import { SectionHead } from './store';
 import './follow.css';
+import { GamesPageSkeleton, SkListCards, SkSection } from './skeletons';
+import { Skeleton } from './ui/skeleton';
 
 interface ListSum { id: string; slug: string; title: string; description: string | null; public: boolean; staff_pick: boolean; followers: number; owner: { id: string; name: string }; games: number; covers: { slug: string; title: string; cover: string | null }[]; hidden?: boolean }
 interface Browse { staff: ListSum[]; popular: ListSum[]; mine: ListSum[]; following: ListSum[] }
@@ -53,7 +55,7 @@ export function CollectionsPage() {
           <Button variant="primary" type="submit" disabled={busy === 'new' || !title.trim()}>{t('Create', '创建')}</Button><Button variant="ghost" onClick={() => setTitle(null)}>{t('Cancel', '取消')}</Button>
         </form>
       )}
-      {!data ? null : <>
+      {!data ? <Skeleton className="stack l"><section className="stack"><SkSection /><SkListCards /></section></Skeleton> : <>
         {!!data.mine.length && <section className="stack"><SectionHead title={t('Your lists', '你的清单')} /><ListGrid lists={data.mine} /></section>}
         {!!data.following.length && <section className="stack"><SectionHead title={t('Lists you follow', '你关注的清单')} /><ListGrid lists={data.following} /></section>}
         {!!data.staff.length && <section className="stack"><SectionHead title={t('Staff picks', '编辑精选')} /><ListGrid lists={data.staff} /></section>}
@@ -71,7 +73,7 @@ export function CollectionPage({ slug }: { slug: string }) {
   const { user, toast } = useApp(), { busy, act } = useAct(), { data, error, reload } = useData<ListView>(`/collections/${encodeURIComponent(slug)}`);
   const [edit, setEdit] = useState<{ title: string; description: string; public: boolean } | null>(null), [note, setNote] = useState<{ id: string; text: string } | null>(null);
   if (error && !data) return <div className="wrap page"><Fail error={error} retry={reload} /></div>;
-  if (!data) return <div className="wrap page" />;
+  if (!data) return <GamesPageSkeleton eyebrow={false} />;
   const l = data.collection, base = `/collections/${encodeURIComponent(slug)}`;
   const follow = () => { if (!user) return navigate(loginUrl(base)); void act('follow', async () => { await api(`${base}/follow`, { body: { on: !data.following } }); await reload(); }); };
   const share = async () => { const url = location.origin + base; try { if (typeof navigator.share === 'function') await navigator.share({ title: l.title, url }); else { await navigator.clipboard.writeText(url); toast(t('Link copied.', '链接已复制。')); } } catch { /* closed */ } };

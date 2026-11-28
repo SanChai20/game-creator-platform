@@ -5,6 +5,8 @@ import { api, Fail, Link, loginUrl, num, t, useAct, useApp, useData } from './li
 import { Badge, Button, Card, EmptyState, Field, Input, PageHeader, Select, Textarea } from './ui';
 import { SectionHead } from './store';
 import './follow.css';
+import { SkSection, SkTmRows, TournamentSkeleton } from './skeletons';
+import { Skeleton } from './ui/skeleton';
 
 interface Person { id: string; name: string; seed?: number | null }
 export interface Tournament {
@@ -62,6 +64,7 @@ export function TournamentsPage() {
     <div className="wrap page stack l">
       <PageHeader title={t('Tournaments', '锦标赛')} sub={t('Cups and brackets run by game creators and the platform. Sign up, then play the game as usual: your matches count.', '由游戏创作者和平台举办的积分杯和淘汰赛。报名后照常玩游戏，你的对局就会计入。')} />
       {error && <Fail error={error} />}
+      {!data && !error && <Skeleton className="stack m"><SkSection /><SkTmRows /></Skeleton>}
       {data && !data.tournaments.length && <EmptyState title={t('No tournaments right now', '目前没有锦标赛')}>{t('Creators of multiplayer games schedule them from their console. Check back soon.', '多人游戏的创作者会在控制台里安排锦标赛，请稍后再来看看。')}</EmptyState>}
       {groups.filter(([, l]) => l.length).map(([title, l]) => (
         <section key={title} className="stack m"><SectionHead title={title} /><div className="tm-list">{l.map((x) => <Row key={x.id} x={x} />)}</div></section>
@@ -92,7 +95,7 @@ export function TournamentPage({ slug }: { slug: string }) {
   const { user } = useApp(), { busy, act } = useAct();
   const { data, error, reload } = useData<{ tournament: Full }>(`/tournaments/${encodeURIComponent(slug)}`);
   if (error) return <div className="wrap page"><Fail error={error} /></div>;
-  if (!data) return <div className="wrap page" />;
+  if (!data) return <TournamentSkeleton />;
   const x = data.tournament, now = Date.now();
   const canJoin = x.kind === 'cup' ? (x.status === 'signup' || x.status === 'running') && now < (x.ends_at || 0) : x.status === 'signup';
   const join = () => act('join', async () => { await api(`/tournaments/${encodeURIComponent(x.slug)}/join`, { method: 'POST' }); await reload(); }, t('You are signed up.', '报名成功。'));

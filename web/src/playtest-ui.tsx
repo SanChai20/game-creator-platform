@@ -6,6 +6,7 @@ import { Badge, Button, Card, EmptyState, Field, Input, Label, PageHeader, Table
 import { usePlayClock } from './play-clock';
 import { Stage, withPlayLang, type Orientation } from './player';
 import './follow.css';
+import { PlaytestSkeleton } from './skeletons';
 
 interface Invite {
   title: string; note: string | null; questions: string[]; closes_at: number; open: boolean; full: boolean; owner: boolean;
@@ -46,7 +47,7 @@ export function PlaytestPage({ code }: { code: string }) {
   usePlayClock(play ? play.session : null, play ? play.clock : null);
   useEffect(() => { if (data) document.title = t('Playtest · {game}', '试玩测试 · {game}', { game: data.game.title }); }, [data]);
   if (error && !data) return <div className="wrap page">{error.status === 404 ? <EmptyState title={t('This playtest link does not work', '这个试玩测试链接无效')}>{t('Ask the creator for a new one.', '请向创作者索取新的链接。')}</EmptyState> : <Fail error={error} retry={reload} />}</div>;
-  if (loading || !data) return <div className="wrap page" aria-busy="true" />;
+  if (loading || !data) return <PlaytestSkeleton />;
   const d = data;
   const joinIt = () => act('join', async () => { await api(`/playtests/${code}/join`, { method: 'POST' }); await reload(); });
   const start = () => act('play', async () => {

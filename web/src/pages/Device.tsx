@@ -146,7 +146,7 @@ export function Device() {
         </div>
 
         <Ticks items={[t('Create and edit your game projects', '创建并编辑你的游戏项目'), t('Deploy previews and run verification', '部署预览并运行验证'), t('Publish, roll back and take games offline', '发布、回滚与下线游戏'), t('Set listing details and prices, and read your game stats', '设置上架信息与价格，查看游戏数据')]} />
-        <p className="mute">{t('It cannot withdraw money, change your password or see payment details.', '它无法提现、修改密码或查看支付信息。')}</p>
+        <p className="mute">{t('It cannot withdraw money, change your sign-in settings or see payment details.', '它无法提现、修改登录设置或查看支付信息。')}</p>
         {err && <Notice tone="bad" role="alert">{err}</Notice>}
         <div className="row">
           <Button type="button" size="lg" className="grow" disabled={busy} onClick={() => decide('deny')}>{t('Deny', '拒绝')}</Button>

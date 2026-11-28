@@ -1,10 +1,12 @@
 // Game jams and festivals (src/jams.js): the jams page (/jams) with the host form, one event's page (/jams/<slug>)
 // with its entries, the entry picker, voting and the results, and the store's shelf for the featured event.
 import { useEffect, useState } from 'react';
-import { api, date, Fail, GameTile, Link, loginUrl, navigate, num, t, useAct, useApp, useData, type GameCard } from './lib';
+import { api, date, Fail, GameTile, getLang, Link, loginUrl, navigate, num, t, useAct, useApp, useData, type GameCard } from './lib';
 import { Badge, Button, Card, EmptyState, Field, Input, Label, PageHeader, Segmented, Textarea } from './ui';
 import { SectionHead, Shelf } from './store';
 import './follow.css';
+import { JamSkeleton, SkJamRows, SkSection } from './skeletons';
+import { Skeleton } from './ui/skeleton';
 
 type Phase = 'upcoming' | 'entries' | 'voting' | 'results' | 'running' | 'ended' | 'cancelled';
 interface Jam {
@@ -83,7 +85,7 @@ export function JamsPage() {
       <PageHeader eyebrow={t('Events', '活动')} title={t('Jams and festivals', '游戏创作节与游戏节')} sub={t('Make a game on a theme in a few days, or find new games together for a festival.', '在几天内围绕主题制作游戏，或在游戏节一起发现新游戏。')} />
       {canHost && !host && <div><Button onClick={() => setHost(true)}>{t('Host an event', '主办活动')}</Button></div>}
       {host && <HostForm onDone={(slug) => navigate(`/jams/${slug}`)} />}
-      {!data ? <div aria-busy="true" /> : <>
+      {!data ? <Skeleton className="stack l"><section className="stack"><SkSection /><SkJamRows /></section></Skeleton> : <>
         <section className="stack">
           <SectionHead title={t('On now and coming up', '进行中与即将开始')} />
           {data.current.length ? <div className="stack s">{data.current.map((j) => <JamRow key={j.id} j={j} />)}</div> : <EmptyState title={t('Nothing on right now', '目前没有活动')}>{t('Check back soon, or host one.', '稍后再来看看，或者自己主办一个。')}</EmptyState>}
@@ -97,6 +99,9 @@ export function JamsPage() {
   );
 }
 
+/** A criterion's name: the platform's default criteria (set when a host gives none) read in the player's language. */
+const critName = (c: string) => ({ Fun: t('Fun', '趣味性'), Originality: t('Originality', '原创性'), Presentation: t('Presentation', '表现力'), Theme: t('Theme', '主题') } as Record<string, string>)[c] ?? c;
+
 function VoteBox({ slug, e, criteria, onDone }: { slug: string; e: Entry; criteria: string[]; onDone: () => void }) {
   const { busy, act } = useAct(), [s, setS] = useState<Record<string, number>>(e.my_scores || {});
   const done = criteria.every((c) => s[c]);
@@ -104,8 +109,8 @@ function VoteBox({ slug, e, criteria, onDone }: { slug: string; e: Entry; criter
   return (
     <div className="stack s jam-vote">
       {criteria.map((c) => (
-        <div key={c} className="row"><span className="fs-sm grow">{c}</span>
-          <span className="row pt-fun" role="radiogroup" aria-label={c}>{[1, 2, 3, 4, 5].map((n) => <button key={n} type="button" role="radio" aria-checked={s[c] === n} className={(s[c] || 0) >= n ? 'on' : ''} onClick={() => setS({ ...s, [c]: n })} aria-label={t('{n} of 5', '{n}/5', { n })}>★</button>)}</span>
+        <div key={c} className="row"><span className="fs-sm grow">{critName(c)}</span>
+          <span className="row pt-fun" role="radiogroup" aria-label={critName(c)}>{[1, 2, 3, 4, 5].map((n) => <button key={n} type="button" role="radio" aria-checked={s[c] === n} className={(s[c] || 0) >= n ? 'on' : ''} onClick={() => setS({ ...s, [c]: n })} aria-label={t('{n} of 5', '{n}/5', { n })}>★</button>)}</span>
         </div>
       ))}
       <div><Button size="sm" variant="primary" onClick={() => void send()} disabled={!done || busy === 'vote:' + e.game.id}>{e.my_scores ? t('Update vote', '更新投票') : t('Vote', '投票')}</Button></div>
@@ -182,7 +187,7 @@ export function JamPage({ slug }: { slug: string }) {
   const { data, error, loading, reload } = useData<JamData>(`/jams/${encodeURIComponent(slug)}`);
   useEffect(() => { if (data) document.title = data.jam.title; }, [data]);
   if (error && !data) return <div className="wrap page">{error.status === 404 ? <EmptyState title={t('No such event', '找不到该活动')} action={<Button to="/jams">{t('All jams and festivals', '全部活动')}</Button>} /> : <Fail error={error} retry={reload} />}</div>;
-  if (loading || !data) return <div className="wrap page" aria-busy="true" />;
+  if (loading || !data) return <JamSkeleton />;
   const j = data.jam, open = j.kind === 'festival' ? j.phase === 'upcoming' || j.phase === 'running' : j.phase === 'entries';
   const leave = (pid: string) => act('leave', async () => { await api(`/jams/${slug}/entries/${pid}`, { method: 'DELETE' }); await reload(); }, t('Entry withdrawn.', '已撤回参赛。'));
   const cancel = () => act('cancel', async () => { await api(`/jams/${slug}`, { method: 'DELETE' }); await reload(); }, t('The event is cancelled.', '活动已取消。'));
@@ -204,7 +209,7 @@ export function JamPage({ slug }: { slug: string }) {
           <li>{t('Starts {date}', '{date} 开始', { date: date(j.starts_at) })}</li>
           <li>{j.kind === 'jam' ? t('Entries close {date}', '{date} 投稿截止', { date: date(j.ends_at) }) : t('Ends {date}', '{date} 结束', { date: date(j.ends_at) })}</li>
           {j.voting_ends_at && <li>{t('Voting closes {date}', '{date} 投票截止', { date: date(j.voting_ends_at) })}</li>}
-          {j.kind === 'jam' && <li>{t('Scored on: {list}', '评分项：{list}', { list: j.criteria.join(', ') })}</li>}
+          {j.kind === 'jam' && <li>{t('Scored on: {list}', '评分项：{list}', { list: j.criteria.map(critName).join(getLang() === 'zh' || getLang() === 'zh-TW' || getLang() === 'ja' ? '、' : ', ') })}</li>}
           {j.kind === 'jam' && j.new_only && <li>{t('Only games created after the jam starts can enter.', '只有活动开始后创建的游戏才能参加。')}</li>}
           {j.kind === 'jam' && <li>{t('Only players who played a game can vote on it. An entry needs {n} voters to be ranked.', '只有玩过游戏的玩家才能为它投票。参赛作品需要 {n} 位投票者才会进入排名。', { n: data.limits.min_votes })}</li>}
         </ul>
@@ -217,7 +222,7 @@ export function JamPage({ slug }: { slug: string }) {
             <div key={e.game.id} className="stack s">
               {e.rank != null && <b className="jam-rank">#{e.rank}</b>}
               <GameTile g={e.game} />
-              {j.phase === 'results' && <span className="dim fs-sm">{e.overall != null ? `${e.overall.toFixed(2)} · ` : ''}{t('{n} voters', '{n} 位投票者', { n: num(e.voters) })}{e.scores && Object.keys(e.scores).length ? ` · ${j.criteria.map((c) => `${c} ${e.scores![c]?.toFixed(1) ?? '–'}`).join(' · ')}` : ''}</span>}
+              {j.phase === 'results' && <span className="dim fs-sm">{e.overall != null ? `${e.overall.toFixed(2)} · ` : ''}{t('{n} voters', '{n} 位投票者', { n: num(e.voters) })}{e.scores && Object.keys(e.scores).length ? ` · ${j.criteria.map((c) => `${critName(c)} ${e.scores![c]?.toFixed(1) ?? '–'}`).join(' · ')}` : ''}</span>}
               {j.phase === 'voting' && !e.mine && user && (e.played ? <VoteBox slug={slug} e={e} criteria={j.criteria} onDone={() => void reload()} /> : <span className="dim fs-sm">{t('Play it to vote.', '玩过后即可投票。')}</span>)}
               {j.phase === 'voting' && e.mine && <span className="dim fs-sm">{t('{n} voters so far', '目前 {n} 位投票者', { n: num(e.voters) })}</span>}
               {open && e.mine && <button type="button" className="linkish fs-sm" onClick={() => void leave(e.game.id)} disabled={busy === 'leave'}>{t('Withdraw', '撤回')}</button>}
