@@ -231,9 +231,20 @@ export async function phaseNotices(db, t = now()) {
 }
 
 /** The creator's games that could go into this event now (for the entry picker). */
-export async function eligibleGames(db, j, uid) {
-  const rows = (await db.prepare(`SELECT id, slug, title, status, live_version, coming_soon_at, published_at, created_at, age, hidden_at FROM projects WHERE owner_id = ? AND status != 'removed' AND hidden_at IS NULL
+/**
+ * The viewer's games for the entry picker: the ones that can enter, and the rest with the reason they cannot yet
+ * (reason codes: not_live, too_old, mature, hidden), so the event page can say what to do instead of showing nothing.
+ */
+export async function entryOptions(db, j, uid) {
+  const rows = (await db.prepare(`SELECT id, slug, title, status, live_version, coming_soon_at, published_at, created_at, age, hidden_at FROM projects WHERE owner_id = ? AND status != 'removed'
       AND id NOT IN (SELECT project_id FROM jam_entries WHERE jam_id = ?) ORDER BY updated_at DESC LIMIT 50`).bind(uid, j.id).all()).results;
-  return rows.filter((p) => (Number(p.age) || 0) < 18 && ((p.status === 'live' && p.live_version) || (j.kind === 'festival' && p.coming_soon_at && !p.published_at))
-    && !(j.kind === 'jam' && j.new_only && p.created_at < j.starts_at)).map((p) => ({ id: p.id, slug: p.slug, title: p.title }));
+  const eligible = [], blocked = [];
+  for (const p of rows) {
+    const reason = p.hidden_at ? 'hidden' : (Number(p.age) || 0) >= 18 ? 'mature' : (j.kind === 'jam' && j.new_only && p.created_at < j.starts_at) ? 'too_old'
+      : !((p.status === 'live' && p.live_version) || (j.kind === 'festival' && p.coming_soon_at && !p.published_at)) ? 'not_live' : null;
+    (reason ? blocked : eligible).push({ id: p.id, slug: p.slug, title: p.title, ...(reason ? { reason } : {}) });
+  }
+  const mine = (await db.prepare('SELECT COUNT(*) AS n FROM jam_entries WHERE jam_id = ? AND user_id = ?').bind(j.id, uid).first())?.n || 0;
+  return { eligible, blocked, entered: Number(mine), max: LIMITS.entries_per_creator };
 }
+export async function eligibleGames(db, j, uid) { return (await entryOptions(db, j, uid)).eligible.map(({ id, slug, title }) => ({ id, slug, title })); }

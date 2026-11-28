@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ago, api, artStyle, date, Fail, Link, num, price, Stars, t, usd, useAct, useApp, useData, count } from '../lib';
+import { ConsoleJams } from '../jam-ui';
 import { Badge, Button, Card, Code, ListPager, ListRow, Notice, PageHeader, Segmented, Stat, StatGrid, StatusBadge } from '../ui';
 import { ConsoleSkeleton } from '../skeletons';
 import { Skeleton, SkRows } from '../ui/skeleton';
@@ -62,6 +63,9 @@ export function Console() {
           <Stat to="/creator-store" label={t('Skill sales', '技能销量')} value={num(data.skill_sales?.n || 0)} sub={<>{usd(data.skill_sales?.net || 0)} {t('earned', '累计收益')} · {t('Creator Store', '创作者商店')} →</>} />
           <Stat tone="accent" to="/console/earnings" label={t('Available', '可提现')} value={usd(data.balance.available)} sub={<>{data.balance.pending > 0 ? `${usd(data.balance.pending)} ${t('pending', '待结算')}` : t('Open earnings', '查看收益')} →</>} />
         </StatGrid>
+
+        {/* jams and festivals taking entries, each with its way in (jam-ui.tsx) */}
+        <ConsoleJams />
 
         <div className="cols">
           <div className="stack l">

@@ -3493,6 +3493,7 @@
   "Give the game a title.": "給遊戲取個標題。",
   "Write a tagline: one line that says what the game is.": "寫一句簡介：用一句話說明這是什麼遊戲。",
   "Loading the conversation…": "正在載入對話…",
+<<<<<<< HEAD
  "Admin: staff picks appear on the home page.": "管理：編輯精選會顯示在首頁。",
  "No longer a staff pick.": "已取消編輯精選。",
  "Marked as a staff pick.": "已設為編輯精選。",
@@ -3514,4 +3515,33 @@
  "Hidden by reports": "因檢舉已隱藏",
  "Keep it hidden": "保持隱藏",
  "Tournaments run on server-run matches. Once a live version of this game has server/match.js and a matchmaking queue, you can schedule cups and brackets here.": "錦標賽基於伺服器執行的對局。當本遊戲的上線版本包含 server/match.js 和配對佇列後，即可在這裡安排積分盃和淘汰賽。"
+=======
+  "Publish it, or put up its coming soon page, to enter it.": "發布它，或開啟它的即將推出頁面，即可參加。",
+  "Publish it first: voters play the live version.": "請先發布：投票者玩的是線上版本。",
+  "Made before the jam started. This jam takes only games made for it.": "在活動開始前建立。本活動只接受為它新做的遊戲。",
+  "Adults-only games cannot be entered.": "成人向遊戲不能參加。",
+  "Hidden from the store, so it cannot be entered.": "已從商店隱藏，不能參加。",
+  "Show your game in this festival": "讓你的遊戲參加本遊戲節",
+  "Take part in this jam": "參加本次遊戲創作節",
+  "Entries open {date}. The theme is revealed then: make a new game for it and enter it here.": "{date} 開放投稿，屆時公布主題：為它做一款新遊戲，然後在這裡參加。",
+  "Get a creator license": "取得創作者授權",
+  "You need one to publish a game.": "發布遊戲需要授權。",
+  "Sign in to enter one of your games, or to vote on the entries.": "登入後即可用你的遊戲參加，或為參賽作品投票。",
+  "You have {n} of {max} entries in.": "你已提交 {n} 個參賽作品（最多 {max} 個）。",
+  "Each creator can enter up to {max} games.": "每位創作者最多可提交 {max} 款遊戲。",
+  "Enter this game": "用這款遊戲參加",
+  "Get a creator license.": "取得創作者授權。",
+  "See the licenses": "查看授權",
+  "Make a new game for the jam.": "為本次活動做一款新遊戲。",
+  "Make a game.": "做一款遊戲。",
+  "Your agent builds it; it appears in Your games.": "由你的智能體製作，完成後會出現在「我的遊戲」裡。",
+  "Open Your games": "打開我的遊戲",
+  "Publish it, or put up its coming soon page.": "發布它，或開啟它的即將推出頁面。",
+  "Publish it.": "發布它。",
+  "Then come back here: it shows in the picker.": "然後回到這裡，它就會出現在選擇清單中。",
+  "Your games that cannot enter yet": "你暫時不能參加的遊戲",
+  "All events": "全部活動",
+  "See details": "查看詳情",
+  "No event is taking entries right now. When a jam or festival opens, it shows here with a button to enter your game.": "目前沒有活動在接受投稿。有遊戲創作節或遊戲節開放時，會在這裡顯示，並附有參加按鈕。"
+>>>>>>> origin/main
 }

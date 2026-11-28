@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { bySlug, cancelJam, cleanSetup, eligibleGames, entriesOf, featuredNow, hostJam, listJams, phaseNotices, phaseOf, publicView, submit, vote, withdraw, LIMITS } from '../src/jams.js';
+import { bySlug, cancelJam, cleanSetup, eligibleGames, entryOptions, entriesOf, featuredNow, hostJam, listJams, phaseNotices, phaseOf, publicView, submit, vote, withdraw, LIMITS } from '../src/jams.js';
 
 function d1() {
   const sql = new DatabaseSync(':memory:');
@@ -71,6 +71,13 @@ test('entries: own live games, made for the jam, while entries are open', async 
   await assert.rejects(submit(db, j, 'u_c1', await P(db, 'new2'), T + 3 * H), /your own/);
   await assert.rejects(submit(db, j, 'u_c2', await P(db, 'soon'), T + 3 * H), /Publish the game/);
   assert.deepEqual((await eligibleGames(db, j, 'u_c1')).map((g) => g.id), ['new1']);
+  // the event page says why the others cannot enter, instead of leaving them out silently
+  const o = await entryOptions(db, j, 'u_c1');
+  assert.deepEqual(o.eligible.map((g) => g.id), ['new1']);
+  const why = Object.fromEntries(o.blocked.map((g) => [g.id, g.reason]));
+  assert.equal(why.old, 'too_old'); assert.equal(why.adult, 'mature');
+  assert.equal((await entryOptions(db, j, 'u_c2')).blocked.find((g) => g.id === 'soon')?.reason, 'not_live');
+  assert.equal(o.entered, 0); assert.equal(o.max, LIMITS.entries_per_creator);
   await submit(db, j, 'u_c1', await P(db, 'new1'), T + 3 * H);
   await submit(db, j, 'u_c1', await P(db, 'new1'), T + 3 * H);   // idempotent
   await submit(db, j, 'u_c2', await P(db, 'new2'), T + 3 * H);

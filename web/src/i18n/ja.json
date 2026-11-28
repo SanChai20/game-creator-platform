@@ -3472,6 +3472,7 @@
   "Give the game a title.": "ゲームにタイトルを付けてください。",
   "Write a tagline: one line that says what the game is.": "キャッチコピーを書いてください。どんなゲームかを一行で。",
   "Loading the conversation…": "会話を読み込んでいます…",
+<<<<<<< HEAD
  "Admin: staff picks appear on the home page.": "管理：スタッフのおすすめはホームページに表示されます。",
  "No longer a staff pick.": "スタッフのおすすめから外しました。",
  "Marked as a staff pick.": "スタッフのおすすめに設定しました。",
@@ -3493,4 +3494,33 @@
  "Hidden by reports": "報告により非表示",
  "Keep it hidden": "非表示のままにする",
  "Tournaments run on server-run matches. Once a live version of this game has server/match.js and a matchmaking queue, you can schedule cups and brackets here.": "トーナメントはサーバーで実行される対戦の上に成り立っています。このゲームの公開バージョンに server/match.js とマッチメイキングのキューが入ると、ここでカップ戦やトーナメント表を予定できます。"
+=======
+  "Publish it, or put up its coming soon page, to enter it.": "公開するか、近日公開ページを出すと参加できます。",
+  "Publish it first: voters play the live version.": "まず公開してください。投票者は公開版を遊びます。",
+  "Made before the jam started. This jam takes only games made for it.": "ジャム開始前に作られました。このジャムはジャムのために作ったゲームだけを受け付けます。",
+  "Adults-only games cannot be entered.": "成人向けゲームは参加できません。",
+  "Hidden from the store, so it cannot be entered.": "ストアで非表示のため参加できません。",
+  "Show your game in this festival": "このフェスティバルにゲームを出展する",
+  "Take part in this jam": "このジャムに参加する",
+  "Entries open {date}. The theme is revealed then: make a new game for it and enter it here.": "{date} に応募受付が始まり、テーマが発表されます。テーマに沿った新しいゲームを作り、ここから応募してください。",
+  "Get a creator license": "クリエイターライセンスを入手",
+  "You need one to publish a game.": "ゲームを公開するには必要です。",
+  "Sign in to enter one of your games, or to vote on the entries.": "ログインすると自分のゲームで参加したり、応募作品に投票したりできます。",
+  "You have {n} of {max} entries in.": "応募済み {n} 件（上限 {max} 件）。",
+  "Each creator can enter up to {max} games.": "クリエイター1人につき最大 {max} 作品まで応募できます。",
+  "Enter this game": "このゲームで参加",
+  "Get a creator license.": "クリエイターライセンスを入手する。",
+  "See the licenses": "ライセンスを見る",
+  "Make a new game for the jam.": "ジャム用に新しいゲームを作る。",
+  "Make a game.": "ゲームを作る。",
+  "Your agent builds it; it appears in Your games.": "エージェントが作り、「マイゲーム」に表示されます。",
+  "Open Your games": "マイゲームを開く",
+  "Publish it, or put up its coming soon page.": "公開するか、近日公開ページを出す。",
+  "Publish it.": "公開する。",
+  "Then come back here: it shows in the picker.": "その後ここに戻ると、選択肢に表示されます。",
+  "Your games that cannot enter yet": "まだ参加できないあなたのゲーム",
+  "All events": "すべてのイベント",
+  "See details": "詳細を見る",
+  "No event is taking entries right now. When a jam or festival opens, it shows here with a button to enter your game.": "現在応募を受け付けているイベントはありません。ジャムやフェスティバルが始まると、ここに参加ボタン付きで表示されます。"
+>>>>>>> origin/main
 }

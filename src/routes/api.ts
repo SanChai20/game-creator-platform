@@ -59,7 +59,7 @@ import { ProfileError, access, profileOf, publicIds, setSettings, settingsOf, sh
 import { dismiss, forYou } from '../recommend.js';
 // @ts-ignore plain JS module
 import { challengesView, recordPlay as recordDailyPlay } from '../challenges.js';
-import { JamError, LIMITS as JAM_LIMITS, bySlug as jamBySlug, cancelJam, eligibleGames, entriesOf, featuredNow, hostJam, listJams, publicView, submit, vote, withdraw } from '../jams.js';
+import { JamError, LIMITS as JAM_LIMITS, bySlug as jamBySlug, cancelJam, entryOptions, entriesOf, featuredNow, hostJam, listJams, publicView, submit, vote, withdraw } from '../jams.js';
 import { cancel as cancelTournament, create as createTournament, join as joinTournament, leave as leaveTournament, list as listTournaments, tick as tickTournaments, TournamentError, view as viewTournament } from '../tournaments.js';
 import { get as getLevel, LevelError, levelsOpen, list as listLevels, rate as rateLevel, remove as removeLevel, report as reportLevel, setHidden as setLevelHidden, setLevelsOff, supportsLevels } from '../levels.js';
 import { addClip, ClipError, clipsOf, clipsOpen, countView, deleteClip, getClip, LIMITS as CLIP_LIMITS, myClips, prepareClip, reportClip, setClipsOff, setHidden as setClipHidden } from '../clips.js';
@@ -1007,7 +1007,7 @@ api.get('/jams/:slug', async (c) => {
   return c.json({
     jam: publicView(j, u?.id),
     entries: list.map((e) => ({ ...e, game: card(origin, e.game) })),
-    ...(u ? { eligible: await eligibleGames(c.env.DB, j, u.id) } : {}),
+    ...(u ? await (async () => { const o = await entryOptions(c.env.DB, j, u.id); return { eligible: o.eligible, blocked: o.blocked, my_entries: o.entered }; })() : {}),
     limits: { min_votes: JAM_LIMITS.min_votes, entries_per_creator: JAM_LIMITS.entries_per_creator },
   });
 });
