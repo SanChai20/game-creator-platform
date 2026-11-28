@@ -65,16 +65,46 @@ export async function ensureWeekly(db, t = now()) {
   return db.prepare('SELECT * FROM weekly_goals WHERE week = ?').bind(week).first();
 }
 
+/** A refusal of an admin's pick, with its status and a code. */
+export class ChallengeError extends Error {
+  constructor(status, message, code) { super(message); this.status = status; this.code = code; }
+}
+
 /** An admin sets the game of a day (today or later), with the board the day's scores come from. */
 export async function setDaily(db, day, pid, board, adminId, t = now()) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day < dayOf(t)) throw new Error('Pick today or a later day (YYYY-MM-DD).');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day < dayOf(t)) throw new ChallengeError(400, 'Pick today or a later day (YYYY-MM-DD).', 'bad_day');
   const b = await db.prepare(`SELECT b.board, b.asc FROM boards b JOIN projects p ON p.id = b.project_id WHERE b.project_id = ? AND b.board = ? AND ${shown}`).bind(pid, board).first();
-  if (!b) throw new Error('That game is not a free, live game with that leaderboard.');
+  if (!b) throw new ChallengeError(400, 'That game is not a free, live game with that leaderboard.', 'not_eligible');
   await db.prepare(`INSERT INTO daily_challenges (day, project_id, board, asc, seed, picked_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(day) DO UPDATE SET project_id = excluded.project_id, board = excluded.board, asc = excluded.asc, seed = excluded.seed, picked_by = excluded.picked_by`)
     .bind(day, pid, b.board, b.asc ? 1 : 0, seedOf(day, pid), adminId, t).run();
   if (day === dayOf(t)) await db.prepare('DELETE FROM challenge_scores WHERE day = ?').bind(day).run();   // the old game's scores of today do not count for the new one
   return { ok: true };
+}
+
+/** An admin hands a later day back to the automatic pick (today's challenge, once players are on it, stays). */
+export async function clearDaily(db, day, t = now()) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day <= dayOf(t)) throw new ChallengeError(400, 'Only a later day can go back to the automatic pick.', 'bad_day');
+  await db.prepare('DELETE FROM daily_challenges WHERE day = ?').bind(day).run();
+  return { ok: true };
+}
+
+/** The admin's view: today and the next six days with their game (today's is picked now if it was not yet), and the
+ * games that can be picked: free, live, listed, not adults-only, with a leaderboard, most played first. */
+export async function schedule(db, t = now(), days = 7) {
+  await ensureDaily(db, t);
+  const from = dayOf(t), to = dayOf(t + (days - 1) * DAY);
+  const rows = (await db.prepare(`SELECT d.day, d.board, d.picked_by, p.id, p.slug, p.title FROM daily_challenges d LEFT JOIN projects p ON p.id = d.project_id
+      WHERE d.day >= ? AND d.day <= ? ORDER BY d.day`).bind(from, to).all()).results || [];
+  const byDay = new Map(rows.map((r) => [r.day, r]));
+  const list = [];
+  for (let i = 0; i < days; i++) {
+    const day = dayOf(t + i * DAY), r = byDay.get(day);
+    list.push({ day, game: r && r.id ? { id: r.id, slug: r.slug, title: r.title } : null, board: r?.board ?? null, picked_by: r ? (r.picked_by === 'auto' ? 'auto' : 'admin') : null });
+  }
+  const games = (await db.prepare(`SELECT p.id, p.slug, p.title, GROUP_CONCAT(b.board, char(31)) AS boards FROM projects p JOIN boards b ON b.project_id = p.id
+      WHERE ${shown} GROUP BY p.id ORDER BY p.plays DESC LIMIT 200`).all()).results || [];
+  return { days: list, games: games.map((g) => ({ id: g.id, slug: g.slug, title: g.title, boards: String(g.boards || '').split('\u001f').filter(Boolean) })) };
 }
 
 /** What a game's SDK gets from GCP.daily(): the seed of the day, and whether it is today's challenge (with its board). */

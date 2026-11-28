@@ -101,7 +101,13 @@ export const bytes = (n: number) => (n > 1048576 ? (n / 1048576).toFixed(1) + ' 
 export const playTime = (seconds: number) => { const m = Math.round((seconds || 0) / 60); return m >= 120 ? `${num(m / 60)} ${t('h', '小时')}` : `${num(m)} ${t('min', '分钟')}`; };
 
 // ---- API --------------------------------------------------------------------------------------
-export class ApiError extends Error { constructor(msg: string, public status: number, public code?: string, public hint?: string) { super(msg); } }
+export class ApiError extends Error { constructor(msg: string, public status: number, public code?: string, public hint?: string, public key?: string, public params?: Record<string, string>) { super(msg); } }
+/** An error response's message in the reader's language: the Worker sends a key and params (src/error-catalog.js) that
+ * web/src/errors.ts translates, loaded only when something fails. Its English text when the key is unknown. */
+export async function errorMessage(j: { error?: string; key?: string; params?: Record<string, string> }, status: number): Promise<string> {
+  if (j.key && lang !== 'en') { const m = await import('./errors').then((x) => x.errorText(j.key!, j.params), () => null); if (m) return m; }
+  return j.error || `${t('Request failed', '请求失败')} (${status})`;
+}
 export async function api<T = any>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
   let r: Response, j: any;
   // "busy" (503): the platform's database is taking a rush of players. Wait a moment and try again, a little longer each
@@ -115,7 +121,7 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
     if (r.status !== 503 || j.code !== 'busy' || attempt >= 4) break;
     await new Promise((ok) => setTimeout(ok, (500 << attempt) * (0.5 + Math.random())));
   }
-  if (!r.ok) throw new ApiError(j.error || `${t('Request failed', '请求失败')} (${r.status})`, r.status, j.code, j.hint);
+  if (!r.ok) throw new ApiError(await errorMessage(j, r.status), r.status, j.code, j.hint, j.key, j.params);
   return j as T;
 }
 export function useData<T = any>(path: string | null) {

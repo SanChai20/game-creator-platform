@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { challengesView, dailyFor, dayOf, ensureDaily, ensureWeekly, recordPlay, recordScore, seedOf, setDaily, streakOf, weekOf } from '../src/challenges.js';
+import { challengesView, clearDaily, dailyFor, dayOf, ensureDaily, schedule, ensureWeekly, recordPlay, recordScore, seedOf, setDaily, streakOf, weekOf } from '../src/challenges.js';
 
 function d1() {
   const sql = new DatabaseSync(':memory:');
@@ -72,6 +72,16 @@ test("the day's board: that board, that day, best per player (lower wins when th
   assert.equal((await challengesView(db, 'u_b', T + D)).daily.players, 0);
   await assert.rejects(setDaily(db, dayOf(T - D), 'g1', 'time', 'u_admin', T), /today or a later day/);
   await assert.rejects(setDaily(db, dayOf(T), 'paid', 'default', 'u_admin', T), /free, live/);
+  // the admin's week: who picked each day, the games that can be picked with their boards; a later day can go back to auto
+  const w = await schedule(db, T);
+  assert.equal(w.days.length, 7);
+  assert.deepEqual(w.days.slice(0, 2).map((d) => [d.day, d.game?.id, d.board, d.picked_by]), [[dayOf(T), 'g1', 'time', 'admin'], [dayOf(T + D), 'g1', 'time', 'admin']]);
+  assert.equal(w.days[2].game, null);
+  assert.ok(w.games.some((g) => g.id === 'g1' && g.boards.includes('time')));
+  assert.ok(!w.games.some((g) => g.id === 'paid'));
+  await clearDaily(db, dayOf(T + D), T);
+  assert.equal((await schedule(db, T)).days[1].game, null);
+  await assert.rejects(clearDaily(db, dayOf(T), T), (e) => e.code === 'bad_day');
 });
 
 test('streaks: days in a row on the challenge game', async () => {

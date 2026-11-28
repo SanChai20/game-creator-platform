@@ -192,7 +192,13 @@ export function TournamentsCard({ id }: { id: string }) {
   const queues = [...(data?.queues || [{ queue: 'default', matches: 0 }])];
   for (const x of data?.tournaments || []) if (!queues.some((q) => q.queue === x.queue)) queues.push({ queue: x.queue, matches: 0 });
   const [form, setForm] = useState<{ title: string; kind: 'cup' | 'bracket'; queue: string; start: string; end: string; round: string; max: string; prize: string; description: string; official: boolean } | null>(null);
-  if (!data || !data.live || !data.matches) return null;
+  if (!data || !data.live) return null;
+  // tournaments are built on server-run matches: say so instead of hiding the card, so a creator knows they exist
+  if (!data.matches) return (
+    <Card title={t('Tournaments', '锦标赛')} pad>
+      <p className="mute fs-sm">{t('Tournaments run on server-run matches. Once a live version of this game has server/match.js and a matchmaking queue, you can schedule cups and brackets here.', '锦标赛基于服务器运行的对局。当本游戏的上线版本包含 server/match.js 和匹配队列后，即可在这里安排积分杯和淘汰赛。')}</p>
+    </Card>
+  );
   const blank = () => { const s = Date.now() + 86400000; setOther(false); setForm({ title: '', kind: 'cup', queue: queues[0]?.queue || 'default', start: toLocal(s), end: toLocal(s + 2 * 86400000), round: '60', max: '', prize: '', description: '', official: false }); };
   const save = () => form && act('tm', async () => {
     await api(`/console/projects/${id}/tournaments`, { body: { title: form.title, kind: form.kind, queue: form.queue, starts_at: new Date(form.start).getTime(), ends_at: form.kind === 'cup' ? new Date(form.end).getTime() : undefined,
