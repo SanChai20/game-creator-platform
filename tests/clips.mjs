@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { addClip, clipsOf, clipsOpen, deleteClip, deleteStatements, getClip, keysOf, LIMITS, myClips, prepareClip, reportClip, setClipsOff, setHidden } from '../src/clips.js';
+import { addClip, clipsOf, clipsOpen, deleteClip, deleteStatements, getClip, keysOf, LIMITS, myClips, prepareClip, reportClip, reportedClips, setClipsOff, setHidden } from '../src/clips.js';
 
 function d1() {
   const sql = new DatabaseSync(':memory:');
@@ -74,6 +74,13 @@ test('hiding, reports, deleting and who sees what', async () => {
   await reportClip(db, c.id, 'u_e', 'spam');
   assert.equal(await getClip(db, c.id, null), null);
   assert.equal((await getClip(db, c.id, 'u_x', true)).hidden_by, 'reports');   // admins see it
+  // the admin's queue lists it until an admin decides; keeping it hidden or showing it again takes it off the queue
+  assert.deepEqual((await reportedClips(db)).map((x) => [x.id, x.reports, x.hidden]), [[c.id, 3, true]]);
+  await setHidden(db, c.id, 'u_x', true, true);
+  assert.equal((await reportedClips(db)).length, 0);
+  await setHidden(db, c.id, 'u_x', false, true);
+  assert.equal((await reportedClips(db)).length, 0);
+  assert.ok(await getClip(db, c.id, null));
   // only its maker or an admin deletes it
   await assert.rejects(deleteClip(db, c.id, 'u_c'), code('forbidden'));
   assert.equal(await deleteClip(db, c.id, 'u_a'), c.r2_key);

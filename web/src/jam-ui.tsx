@@ -42,7 +42,7 @@ const fromLocal = (s: string) => new Date(s).getTime();
 
 function HostForm({ onDone }: { onDone: (slug: string) => void }) {
   const { busy, act } = useAct(), day = 86400000, start = Math.ceil(Date.now() / 3600000) * 3600000 + day;
-  const [f, setF] = useState({ kind: 'jam' as 'jam' | 'festival', title: '', theme: '', description: '', criteria: 'Fun\nOriginality\nPresentation\nTheme', starts: toLocal(start), ends: toLocal(start + 2 * day), voting: toLocal(start + 9 * day), new_only: true });
+  const [f, setF] = useState({ kind: 'jam' as 'jam' | 'festival', title: '', theme: '', description: '', criteria: [t('Fun', '趣味性'), t('Originality', '原创性'), t('Presentation', '表现力'), t('Theme', '主题')].join('\n'), starts: toLocal(start), ends: toLocal(start + 2 * day), voting: toLocal(start + 9 * day), new_only: true });
   const go = () => act('host', async () => {
     const r = await api<{ slug: string }>('/jams', { body: { kind: f.kind, title: f.title, theme: f.theme, description: f.description, criteria: f.criteria.split('\n').map((x) => x.trim()).filter(Boolean), starts_at: fromLocal(f.starts), ends_at: fromLocal(f.ends), voting_ends_at: f.kind === 'jam' ? fromLocal(f.voting) : undefined, new_only: f.new_only } });
     onDone(r.slug);

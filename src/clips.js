@@ -79,6 +79,13 @@ export async function myClips(db, uid) {
   return rows.map((c) => view(c, uid, false));
 }
 
+/** Clips players reported that no admin has decided on yet (hidden by reports or still showing), most reported first, for
+ * the admin's Reports page. @param {any} db @param {number} [limit] @returns {Promise<any[]>} */
+export async function reportedClips(db, limit = 50) {
+  const rows = (await db.prepare(`${SELECT} WHERE c.reports > 0 AND (c.hidden_by IS NULL OR c.hidden_by = 'reports') ORDER BY c.reports DESC, c.created_at DESC LIMIT ?`).bind(Math.min(100, Math.max(1, limit))).all()).results || [];
+  return rows.map((c) => view(c, null, true));
+}
+
 /** A view of the clip's page (counted once per call; the API rate-limits per viewer). */
 export async function countView(db, id) { await db.prepare('UPDATE clips SET views = views + 1 WHERE id = ?').bind(id).run(); }
 
