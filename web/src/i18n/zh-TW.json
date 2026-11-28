@@ -3540,5 +3540,7 @@
  "in {game} · by {name}": "{game} · 作者 {name}",
  "Hidden by reports": "因檢舉已隱藏",
  "Keep it hidden": "保持隱藏",
- "Tournaments run on server-run matches. Once a live version of this game has server/match.js and a matchmaking queue, you can schedule cups and brackets here.": "錦標賽基於伺服器執行的對局。當本遊戲的上線版本包含 server/match.js 和配對佇列後，即可在這裡安排積分盃和淘汰賽。"
+ "Tournaments run on server-run matches. Once a live version of this game has server/match.js and a matchmaking queue, you can schedule cups and brackets here.": "錦標賽基於伺服器執行的對局。當本遊戲的上線版本包含 server/match.js 和配對佇列後，即可在這裡安排積分盃和淘汰賽。",
+ "Fun": "趣味性",
+ "Presentation": "表現力"
 }

@@ -3519,5 +3519,7 @@
  "in {game} · by {name}": "{game} · 만든 사람 {name}",
  "Hidden by reports": "신고로 숨겨짐",
  "Keep it hidden": "숨김 유지",
- "Tournaments run on server-run matches. Once a live version of this game has server/match.js and a matchmaking queue, you can schedule cups and brackets here.": "토너먼트는 서버에서 실행되는 매치를 기반으로 합니다. 이 게임의 라이브 버전에 server/match.js와 매치메이킹 대기열이 있으면 여기서 컵과 대진표를 예약할 수 있습니다."
+ "Tournaments run on server-run matches. Once a live version of this game has server/match.js and a matchmaking queue, you can schedule cups and brackets here.": "토너먼트는 서버에서 실행되는 매치를 기반으로 합니다. 이 게임의 라이브 버전에 server/match.js와 매치메이킹 대기열이 있으면 여기서 컵과 대진표를 예약할 수 있습니다.",
+ "Fun": "재미",
+ "Presentation": "표현"
 }

@@ -3519,5 +3519,7 @@
  "in {game} · by {name}": "{game} · 作成者 {name}",
  "Hidden by reports": "報告により非表示",
  "Keep it hidden": "非表示のままにする",
- "Tournaments run on server-run matches. Once a live version of this game has server/match.js and a matchmaking queue, you can schedule cups and brackets here.": "トーナメントはサーバーで実行される対戦の上に成り立っています。このゲームの公開バージョンに server/match.js とマッチメイキングのキューが入ると、ここでカップ戦やトーナメント表を予定できます。"
+ "Tournaments run on server-run matches. Once a live version of this game has server/match.js and a matchmaking queue, you can schedule cups and brackets here.": "トーナメントはサーバーで実行される対戦の上に成り立っています。このゲームの公開バージョンに server/match.js とマッチメイキングのキューが入ると、ここでカップ戦やトーナメント表を予定できます。",
+ "Fun": "面白さ",
+ "Presentation": "表現"
 }
