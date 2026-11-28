@@ -57,7 +57,6 @@ import { ClipPage, MyClipsPage } from './clip-ui';
 import { TournamentPage, TournamentsPage } from './tournament-ui';
 import { JamPage, JamsPage } from './jam-ui';
 import { InstallAppLink, InstallPrompt } from './install-tip';
-import { desktopShell } from './desktop-app';
 import { pushLanguage, startPwa } from './pwa';
 import { BigScreenPage, PadPrompt } from './bigscreen';
 import { AreaBar, areaHome, areaOf, AreaSwitch, useArea } from './areas';
@@ -144,7 +143,6 @@ function Nav({ user, brand, onLogout }: { user: Me | null; brand: string; onLogo
     { to: '/', label: t('Store', '商店'), on: isStore(path) },
     ...(user ? [{ to: '/library', label: t('Library', '游戏库'), on: path.startsWith('/library') }] : []),
     { to: '/tournaments', label: t('Tournaments', '锦标赛'), on: path.startsWith('/tournaments') },
-    ...(desktopShell() ? [] : [{ to: '/download', label: t('Get the app', '下载应用'), on: path === '/download' }]),
   ];
   const fit = useNavFit(places.length, [lang, user?.id]);
   const inRow = places.slice(0, fit.shown), folded = places.slice(fit.shown);

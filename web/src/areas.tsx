@@ -55,8 +55,11 @@ function createPlaces(path: string, user: Me | null): Place[] {
       { to: '/console/workbench', label: t('Workbench', '工作台'), on: path === '/console/workbench' },
       { to: '/console/earnings', label: t('Earnings', '收益'), on: path === '/console/earnings' },
     ] : [{ to: '/create', label: t('Start creating', '开始创作'), on: path === '/create' }]),
-    ...(user ? [{ to: '/team', label: t('Team projects', '团队项目'), on: path === '/team' || path.startsWith('/team/') }] : []),
-    { to: '/creator-store', label: t('Creator Store', '创作者商店'), on: path.startsWith('/creator-store') },
+    // team projects and the creator store are for creators: they appear once the account has a creator license (or games)
+    ...(maker ? [
+      { to: '/team', label: t('Team projects', '团队项目'), on: path === '/team' || path.startsWith('/team/') },
+      { to: '/creator-store', label: t('Creator Store', '创作者商店'), on: path.startsWith('/creator-store') },
+    ] : []),
     { to: '/docs', label: t('Docs', '文档'), on: path.startsWith('/docs') },
     ...(maker ? [{ to: '/create', label: t('About creating', '关于创作'), on: path === '/create' }] : []),
     ...(user ? [{ to: '/license', label: t('Creator license', '创作者许可证'), on: path === '/license' }] : []),
