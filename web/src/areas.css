@@ -21,16 +21,16 @@ html[data-area="admin"] { --area: var(--warn); --area-rgb: var(--warn-rgb); }
 @media (max-width: 900px) { .area-sw { display: none; } }
 
 /* the bar under the header in Create and Admin: the area's name, who it is for, and its pages */
-.abar { position: relative; z-index: 1; background: linear-gradient(rgb(var(--a-rgb) / .08), rgb(var(--a-rgb) / .08)), rgb(var(--paper-rgb) / .94); -webkit-backdrop-filter: saturate(1.4) blur(16px); backdrop-filter: saturate(1.4) blur(16px); border-bottom: 1px solid var(--line); }   /* sticks under the header (main.tsx TopStack) */
+.abar { position: relative; z-index: 1; background: rgb(var(--paper-rgb) / .92); -webkit-backdrop-filter: saturate(1.4) blur(16px); backdrop-filter: saturate(1.4) blur(16px); border-bottom: 1px solid var(--line); }   /* sticks under the header (main.tsx TopStack) */
 .abar-in { display: flex; align-items: center; gap: 16px; min-height: 52px; }
-.abar-tag { display: inline-flex; align-items: baseline; gap: 8px; flex: none; padding-right: 16px; border-right: 1px solid rgb(var(--a-rgb) / .3); }
+.abar-tag { display: inline-flex; align-items: baseline; gap: 8px; flex: none; padding-right: 16px; border-right: 1px solid var(--line); }
 .abar-tag b { font: 800 14px/1 var(--font-display); letter-spacing: .08em; text-transform: uppercase; color: var(--a); }
 .abar-tag small { font-size: 12.5px; color: var(--text-2); white-space: nowrap; }
 .abar-links { display: flex; align-items: center; gap: 4px; min-width: 0; overflow-x: auto; scrollbar-width: none; padding: 8px 4px; margin: 0 -4px; }   /* room for the current chip's ring, which the scroller would clip */
 .abar-links::-webkit-scrollbar { display: none; }
 .abar-a { display: inline-flex; align-items: center; height: 34px; padding: 0 14px; border-radius: 9px; font-size: 14px; font-weight: 600; color: var(--text-2); white-space: nowrap; transition: background-color var(--dur-fast), color var(--dur-fast); }
-.abar-a:hover { color: var(--text); background: rgb(var(--a-rgb) / .1); }
-.abar-a.on { color: var(--text); font-weight: 700; background: var(--rise); box-shadow: 0 1px 3px rgb(0 0 0 / .12), 0 0 0 1px rgb(var(--a-rgb) / .22); }
+.abar-a:hover { color: var(--text); background: rgb(var(--text-rgb) / .06); }
+.abar-a.on, .abar-a.on:hover { color: var(--paper); font-weight: 700; background: var(--text); }   /* the same filled plate as the store bar's current chip: the bar itself stays the page's own paper, untinted */
 .abar-a:focus-visible { outline: 2px solid var(--a); outline-offset: 1px; }
 @media (max-width: 640px) {
   .abar-in { gap: 10px; }

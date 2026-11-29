@@ -318,10 +318,11 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
             <div className="stack l">
             {p.status === 'live' && <TournamentsCard id={p.id} />}
             {p.status !== 'removed' && <DevlogCard id={id} slug={p.slug} live={p.status === 'live' || (!!p.coming_soon_at && !p.published_at)} />}
+            {p.status !== 'removed' && p.status !== 'live' && <PlaytestCard id={id} />}
             </div>
             <div className="stack l">
             {p.status !== 'removed' && <ComingSoonCard id={id} onChange={reload} />}
-            {p.status !== 'removed' && <PlaytestCard id={id} />}
+            {p.status === 'live' && <PlaytestCard id={id} />}
             {p.status !== 'removed' && p.player_features && <PlayerFeaturesCard slug={p.slug} live={p.status === 'live'} initial={p.player_features} />}
             </div>
           </div>
