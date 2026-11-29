@@ -100,8 +100,27 @@ export function requireAdmin(c: Ctx): User {
 
 /** The caller's network for rate limits: its IPv4 address, or the /64 an IPv6 address belongs to (one host has many). */
 export function clientNet(req: Request): string {
-  const ip = req.headers.get('cf-connecting-ip') || 'x';
-  return ip.includes(':') ? ip.split(':').slice(0, 4).join(':') + '::/64' : ip;
+  return netOf(req.headers.get('cf-connecting-ip') || 'x');
+}
+
+/** An address's rate-limit network: IPv4 as is, IPv6 as its /64. Compressed forms ("2001:db8::1") are expanded first,
+ *  so every address of one /64 lands on the same key however it is written; an IPv4-mapped address counts as its IPv4. */
+export function netOf(raw: string): string {
+  const ip = String(raw || 'x').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/%.*$/, '');
+  if (!ip.includes(':')) return ip;
+  const mapped = ip.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (mapped) return mapped[1];
+  let groups: string[];
+  const halves = ip.split('::');
+  if (halves.length > 2) return ip;
+  // an embedded IPv4 tail (::ffff:1.2.3.4 is handled above; 64:ff9b::1.2.3.4 here) counts as two groups
+  const parse = (s: string) => s ? s.split(':').flatMap((g) => /\./.test(g) ? ['0', '0'] : [g]) : [];
+  if (halves.length === 2) {
+    const head = parse(halves[0]), tail = parse(halves[1]);
+    groups = [...head, ...Array(Math.max(0, 8 - head.length - tail.length)).fill('0'), ...tail];
+  } else groups = parse(ip);
+  if (groups.length !== 8 || groups.some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return ip;
+  return groups.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(':') + '::/64';
 }
 
 /** Fixed-window rate limit stored in D1. Throws 429 when exceeded. */

@@ -11,6 +11,9 @@ import { availableRow } from './earnings';
  * by the daily automatic payout. Refuses (409) when another withdrawal is pending or the balance no longer covers it.
  */
 export async function startWithdrawal(env: Env, userId: string, amount: number, method: 'stripe' | 'manual', details = ''): Promise<{ id: string; result: 'paid' | 'failed' | 'unknown' | 'requested' }> {
+  // Only a whole, positive number of cents leaves the balance: a zero (an admin minimum of 0 on an empty balance) or a
+  // negative amount would write a credit or an empty transfer instead of a withdrawal.
+  if (!Number.isInteger(amount) || amount <= 0) throw new AppError(400, 'There is nothing to withdraw yet.', 'bad_request');
   if (await env.DB.prepare("SELECT 1 FROM withdrawals WHERE user_id = ? AND status = 'pending'").bind(userId).first()) throw new AppError(409, 'You already have a withdrawal in progress.', 'pending');
   const id = 'wd_' + rid(16), t = now();
   // One statement debits the ledger only if the available balance still covers it, so two requests cannot both succeed.

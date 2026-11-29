@@ -86,9 +86,11 @@ export async function join(db, uid, key, t = now()) {
   if (!tm || tm.status === 'cancelled') throw err(404, 'not_found', 'No such tournament.');
   const open = tm.kind === 'cup' ? (tm.status === 'signup' || tm.status === 'running') && t < tm.ends_at : tm.status === 'signup' && t < tm.starts_at;
   if (!open) throw err(409, 'closed', 'Sign-up for this tournament is closed.');
-  const n = (await db.prepare('SELECT COUNT(*) AS n FROM tournament_players WHERE tournament_id = ?').bind(tm.id).first())?.n || 0;
-  if (n >= tm.max_players) throw err(409, 'full', 'This tournament is full.');
-  await db.prepare('INSERT OR IGNORE INTO tournament_players (tournament_id, user_id, joined_at) VALUES (?, ?, ?)').bind(tm.id, uid, t).run();
+  if (await db.prepare('SELECT 1 AS x FROM tournament_players WHERE tournament_id = ? AND user_id = ?').bind(tm.id, uid).first()) return { joined: true };
+  // one statement counts and inserts, so a rush of sign-ups for the last places cannot take more than max_players
+  const r = await db.prepare(`INSERT OR IGNORE INTO tournament_players (tournament_id, user_id, joined_at)
+      SELECT ?1, ?2, ?3 WHERE (SELECT COUNT(*) FROM tournament_players WHERE tournament_id = ?1) < ?4`).bind(tm.id, uid, t, tm.max_players).run();
+  if (!r.meta?.changes && !(await db.prepare('SELECT 1 AS x FROM tournament_players WHERE tournament_id = ? AND user_id = ?').bind(tm.id, uid).first())) throw err(409, 'full', 'This tournament is full.');
   return { joined: true };
 }
 /** Leaves before it starts. */
@@ -246,7 +248,9 @@ export async function pairingFor(db, projectId, queue, uid, t = now()) {
 }
 
 /** A rated match ended (ranking: [[winner ids], [next], ...], ids only of real players). Scores cups and decides brackets. */
-export async function recordMatch(db, projectId, queue, ranking, matchId, t = now()) {
+export async function recordMatch(db, projectId, queue, rawRanking, matchId, t = now()) {
+  // each player counts once, at their best place: a ranking that names someone twice scores them once
+  const seen = new Set(), ranking = (Array.isArray(rawRanking) ? rawRanking : []).map((pl) => (Array.isArray(pl) ? pl : [pl]).filter((u) => typeof u === 'string' && u && !seen.has(u) && seen.add(u))).filter((pl) => pl.length);
   const ids = ranking.flat(), first = new Set(ranking[0] || []);
   if (ids.length < 2) return { cups: 0, brackets: 0 };
   const done = { cups: 0, brackets: 0 };
