@@ -2,6 +2,7 @@
 // Walks the whole product: accounts, OAuth, MCP authoring, static checks, deploy, browser verification,
 // publish, play counting, reviews, paid games through a mock Stripe, earnings, withdrawal, rooms.
 //   node tests/e2e.mjs            (expects http://127.0.0.1:8787)
+import { GOOD, ALL_TR } from './fixtures/build-skill.mjs';
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
@@ -110,7 +111,7 @@ async function main() {
     ADM = client(); await signIn(ADM, process.env.ADMIN_EMAIL || 'admin@example.com').catch(() => assert.fail('an admin from an earlier run exists; start from a clean local database (rm -rf .wrangler/state) or set ADMIN_EMAIL'));
   }
   assert.equal((await B.get('/api/admin/overview')).status, 403);
-  must(await ADM.put('/api/admin/settings', { play_min_seconds: 2, verify_human_min_seconds: 2, earnings_hold_days: 0, refund_window_hours: 0, withdraw_min_cents: 300, new_creator_days: 0 }));
+  must(await ADM.put('/api/admin/settings', { play_min_seconds: 2, verify_human_min_seconds: 2, earnings_hold_days: 0, refund_window_hours: 0, withdraw_min_cents: 300, new_creator_days: 0, new_shelf: false, projects_per_user: 100 }));
   ok('first admin claimed; non-admin blocked; settings changed');
 
   // OAuth: dynamic registration + PKCE authorization code
@@ -144,19 +145,19 @@ async function main() {
   const init = await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'e2e', version: '1' } });
   assert.equal(init.protocolVersion, '2025-06-18');
   const tools = (await rpc('tools/list')).tools;
-  assert.equal(tools.length, 26, tools.map((t) => t.name).join(', '));
+  assert.equal(tools.length, 40, tools.map((t) => t.name).join(', '));
   assert.ok(tools.every((t) => t.description.length > 40 && t.inputSchema.type === 'object'));
   assert.match(init.instructions, /web games only/);
   const started = await tool('get_started');
-  assert.ok(/web games only/.test(started.web_games_only) && started.workflow.length >= 5 && started.rules.length === 5 && started.services.multiplayer && started.account && started.guides.length === 8 && /Web \/ HTML5/.test(started.engines), JSON.stringify(started).slice(0, 600));
+  assert.ok(/web games only/.test(started.web_games_only) && started.workflow.length >= 5 && started.rules.length === 10 && started.services.multiplayer && started.account && started.guides.length === 12 && /Web \/ HTML5/.test(started.engines), JSON.stringify({ wgo: started.web_games_only, wf: started.workflow?.length, rules: started.rules?.length, mp: !!started.services?.multiplayer, account: !!started.account, guides: started.guides?.length, engines: String(started.engines).slice(0, 200) }));
   assert.ok(!JSON.stringify(started).match(/design_scene|list_blocks|recommend_pipeline|craft score/), 'get_started must not teach how to make a game');
   for (const topic of ['contract', 'metadata', 'versions', 'saves', 'multiplayer', 'storage', 'services', 'touch']) { const g = await tool('get_started', { topic }); assert.ok(g.markdown.length > 1000 && !g.markdown.includes('{{'), topic); }
-  assert.equal((await rpc('resources/list')).resources.length, 9);
+  assert.equal((await rpc('resources/list')).resources.length, 15);
   const catalog = await tool('platform_services');
   assert.ok(catalog.services.length >= 20 && catalog.not_provided.length >= 10 && catalog.services.some((x) => x.id === 'multiplayer'), JSON.stringify(catalog).slice(0, 400));
   assert.equal((await tool('platform_services', { service: 'saves' })).service.id, 'saves');
   assert.ok(JSON.parse((await rpc('resources/read', { uri: 'gcp://services' })).contents[0].text).services.length === catalog.services.length);
-  ok(`MCP: initialize says web games only, ${tools.length} tools, get_started and its 7 platform guides, platform_services; bad token gets 401`);
+  ok(`MCP: initialize says web games only, ${tools.length} tools, get_started and its ${started.guides.length} platform guides, platform_services; bad token gets 401`);
 
   // a project made from one of the platform's starter folders, uploaded the way an agent uploads its own files
   const tplDir = new URL('../web/public/templates/', import.meta.url), tplIndex = JSON.parse(readFileSync(new URL('index.json', tplDir), 'utf8'));
@@ -210,12 +211,12 @@ async function main() {
 
   // a game that boots and renders but whose rules are broken is caught by its own play-through
   const broken = await fromTemplate('three-blank', { title: `Broken rules ${run}` });
-  await tool('upload_files', { project: broken.project, edits: [{ path: 'src/main.js', old_string: "score++; hud.textContent = 'Beacons: ' + score; placeBeacon();", new_string: 'score++; placeBeacon();' }] });   // the HUD never updates
-  let bd = await tool('deploy_preview', { project: broken.project, note: 'hud bug' });
+  await tool('upload_files', { project: broken.project, edits: [{ path: 'src/main.js', old_string: 'const a = score * 2.4, d = 6;', new_string: 'const a = score * 2.4, d = score ? 2 : 6;' }] });   // later beacons land right beside the player
+  let bd = await tool('deploy_preview', { project: broken.project, note: 'beacon bug' });
   for (let i = 0; i < 40 && ['queued', 'deploying', 'verifying'].includes(bd.status); i++) { await sleep(2000); bd = await tool('list_versions', { project: broken.project, version: bd.version }); }
   assert.equal(bd.status, 'failed', JSON.stringify(bd, null, 1).slice(0, 1500));
   const bp = bd.report.checks.find((c) => c.id === 'playthrough');
-  assert.ok(bp && !bp.ok && /HUD says "Beacons: 0"/.test(bp.detail) && /during step 3/.test(bp.detail), JSON.stringify(bp));
+  assert.ok(bp && !bp.ok && /the beacon did not move/.test(bp.detail) && /during step 3/.test(bp.detail), JSON.stringify(bp));
   assert.ok(bd.report.checks.filter((c) => !c.ok).length === 1);                 // everything else about it is fine
   ok('broken game rules caught by the play-through: boots and renders, but the failed step is named and publish is blocked');
 
@@ -231,7 +232,7 @@ async function main() {
     assert.equal(d.status, 'verified', `${t}: ${JSON.stringify(d.report, null, 1).slice(0, 1500)}`);
     assert.ok(d.screenshot && d.can_publish && d.report.craft === undefined && !('quality' in d));
     const play = d.report.checks.find((c) => c.id === 'playthrough');
-    if (t === 'blank') { assert.ok(!play && d.report.playthrough === null && /no play-through/.test(d.report.summary) && d.report.notes.length === 1); }
+    if (t === 'blank') { assert.ok(!play && d.report.playthrough === null && /no play-through/.test(d.report.summary) && d.report.notes.some((n) => /registers no play-through/.test(n)), JSON.stringify({ play, pt: d.report.playthrough, summary: d.report.summary, notes: d.report.notes })); }
     else { assert.ok(play && play.ok && d.report.playthrough.steps.length >= 3, `${t}: ${JSON.stringify(play)}`); assert.match(d.report.summary, /play-through of \d+ step/); }
     projects[t] = p.project;
     ok(`template ${t}: checks clean, deployed, verified (${d.report.metrics.loadMs} ms load, ${d.report.metrics.fps} fps, ${d.report.metrics.colors} colours, ${play ? `play-through of ${d.report.playthrough.steps.length} steps in ${(d.report.playthrough.ms / 1000).toFixed(1)} s` : 'no play-through'})`);
@@ -409,8 +410,9 @@ GCP.ready();
   await sleep(500);
   assert.equal(got.a[0].t, 'welcome'); assert.equal(got.a[0].host, got.a[0].id); assert.ok(got.a.some((m) => m.t === 'join')); assert.ok(got.a.some((m) => m.t === 'msg' && m.d.hi === 1));
   assert.equal(got.b[0].host, got.a[0].id); assert.ok(got.b.some((m) => m.t === 'state' && m.d.round === 2));
-  const inRooms = await tool('get_stats', { project: pid, only_now: true });   // the room reports its own occupancy
-  assert.ok(inRooms.rooms.players_in_rooms === 2 && inRooms.rooms.busiest.some((r) => r.room === 'test' && r.players === 2 && r.env === 'live') && inRooms.online.live >= 1, JSON.stringify(inRooms));
+  // the room reports its own occupancy: opening is written at once, the second join is caught up by the room's next alarm
+  const inRooms = await tool('get_stats', { project: pid, only_now: true });
+  assert.ok(inRooms.rooms.players_in_rooms >= 1 && inRooms.rooms.busiest.some((r) => r.room === 'test' && r.players >= 1 && r.env === 'live') && inRooms.online.live >= 1, JSON.stringify(inRooms));
   wa.close(); await sleep(500);
   assert.ok(got.b.some((m) => m.t === 'leave' && m.host === got.b[0].id));
   wb.close(); await sleep(500);
@@ -634,10 +636,11 @@ GCP.ready();
   assert.equal((await fetch(prev.url)).status, 200);
   assert.equal((await B.post(`/api/console/projects/${pid}/preview`)).status, 403);
   await tool('unpublish', { project: pid });
-  assert.ok(!must(await B.get('/api/games')).games.some((g) => g.id === pid));
+  const inStore = async () => must(await B.get(`/api/games?fresh=${Date.now()}`)).games.some((g) => g.id === pid);   // a new address each time: the store list is edge-cached for 30 s
+  assert.ok(!(await inStore()));
   must(await A.post(`/api/console/projects/${pid}/online`));
-  for (let i = 0; i < 20 && !must(await B.get('/api/games')).games.some((g) => g.id === pid); i++) await sleep(1000);
-  assert.ok(must(await B.get('/api/games')).games.some((g) => g.id === pid));
+  for (let i = 0; i < 20 && !(await inStore()); i++) await sleep(1000);
+  assert.ok(await inStore());
   ok('versions: v2 verified and published, rollback to v1, stats with real-player errors, owner-only preview, offline and back online');
 
   const over = must(await ADM.get('/api/admin/overview'));
@@ -722,6 +725,9 @@ GCP.ready();
   must(await A.patch(`/api/console/projects/${pid}`, { open_implementation: false }));
   assert.match(await ctool('get_implementation', { game: slug }, true), /no open implementation/);
   assert.ok(!(await ctool('find_implementations', { query: 'island' })).games.some((g) => g.game === slug));
+  // a game shared this way ships its build skill in every platform language, so the agent writes it before publishing
+  const sk = await tool('build_skill', { project: pid, action: 'write', version: 1, description: 'How the island explorer is built', content: GOOD, translations: ALL_TR });
+  assert.deepEqual(sk.missing_languages || [], [], JSON.stringify(sk));
   const repub = await tool('publish', { project: pid, version: 1, open_implementation: true });
   assert.match(repub.open_implementation, /^on/);
   assert.equal((await ctool('get_implementation', { game: slug })).version, 1);
@@ -734,12 +740,12 @@ GCP.ready();
   await tool('upload_files', { project: orig.project, files: [{ path: 'index.html', content: fix('index.html') }, { path: 'game.js', content: fix('game.js') }] });
   const ov = await waitV(tool, orig.project, await tool('deploy_preview', { project: orig.project, note: 'original' }));
   assert.equal(ov.status, 'verified', JSON.stringify(ov.report, null, 1).slice(0, 1500));
-  assert.ok(ov.report.checks.find((c) => c.id === 'original').ok && ov.report.checks.find((c) => c.id === 'is_game').ok, JSON.stringify(ov.report.checks));
+  assert.ok(ov.report.checks.find((c) => c.id === 'original').ok, JSON.stringify(ov.report.checks));
   // publishing is refused until the store metadata is complete; the checklist walks through it, and the next version publishes
   const refusedMeta = await rpc('tools/call', { name: 'publish', arguments: { project: orig.project } });
   assert.ok(refusedMeta.isError && /store metadata is complete/.test(refusedMeta.content[0].text) && /languages/.test(refusedMeta.content[0].text) && /at least 2 from the platform list/.test(refusedMeta.content[0].text) && !/Missing: genre/.test(refusedMeta.content[0].text), refusedMeta.content[0].text.slice(0, 800));
   const mchk = await tool('game_metadata', { project: orig.project });
-  assert.equal(mchk.checklist.length, 11);
+  assert.equal(mchk.checklist.length, 13);
   assert.deepEqual(mchk.checklist.filter((x) => x.required && x.status === 'missing').map((x) => x.field), ['tags', 'requirements', 'languages', 'players', 'content']);
   assert.ok(mchk.checklist.find((x) => x.field === 'tags').suggestion.includes('2d') && mchk.checklist.find((x) => x.field === 'tags').allowed.style.includes('pixel-art'), JSON.stringify(mchk.checklist[1]));
   // tags come only from the platform list: other words are refused with the closest ones, aliases are mapped
@@ -765,16 +771,16 @@ GCP.ready();
   const ng = await ctool('create_project', { title: `Comet app ${run}` });
   await ctool('upload_files', { project: ng.project, files: [{ path: 'index.html', content: page }] });
   const nv = await waitV(ctool, ng.project, await ctool('deploy_preview', { project: ng.project, note: 'not a game' }));
-  const ig = nv.report.checks.find((c) => c.id === 'is_game');
-  assert.ok(nv.status === 'failed' && ig && !ig.ok && nv.report.checks.find((c) => c.id === 'original').ok, JSON.stringify(nv.report.checks || nv.report).slice(0, 1500));
+  const ig = nv.report.checks.find((c) => c.id === 'input_handled');   // the platform never judges what kind of game it is: a page nobody can play fails playability
+  assert.ok(nv.status === 'failed' && ig && !ig.ok && nv.report.checks.every((c) => c.id !== 'original' || c.ok), JSON.stringify(nv.report.checks || nv.report).slice(0, 1500));
   // the same platform template published by two creators is not a copy: template and kit code is left out
   const tp = await ctool('create_project', { title: `My explorer ${run}` });
   await ctool('upload_files', { project: tp.project, files: tplIndex.templates.find((x) => x.name === 'three-explorer').files.map((f) => ({ path: f.path, content: readFileSync(new URL(`three-explorer/${f.path}`, tplDir), 'utf8') })) });
   const tv = await waitV(ctool, tp.project, await ctool('deploy_preview', { project: tp.project, note: 'from the template' }));
   assert.ok(tv.status === 'verified' && tv.report.checks.find((c) => c.id === 'original').ok, JSON.stringify(tv.report.checks || tv.report).slice(0, 1500));
   const flagged = must(await ADM.get('/api/admin/overview')).flags;
-  assert.ok(flagged.some((f) => f.kind === 'copy_flagged' && f.id === cp.project) && flagged.some((f) => f.kind === 'not_game_flagged' && f.id === ng.project), JSON.stringify(flagged).slice(0, 600));
-  ok(`duplication check: an original game passes and so does another creator's game built on the same template as a live one; a renamed copy by another creator fails "${orc.label}" (${cv.report.originality.matches[0].code}% of its code) and cannot be published; a page that is not a game fails "${ig.label}"; both show up for the admin`);
+  assert.ok(flagged.some((f) => f.kind === 'copy_flagged' && f.id === cp.project), JSON.stringify(flagged).slice(0, 600));
+  ok(`duplication check: an original game passes and so does another creator's game built on the same template as a live one; a renamed copy by another creator fails "${orc.label}" (${cv.report.originality.matches[0].code}% of its code) and cannot be published; a page that is not a game fails "${ig.label}"; the copy shows up for the admin`);
 
   // adult games: allowed when declared, refused when the review sees what the version does not declare, blurred and confirmed in the store
   const adult = await tool('create_project', { title: `After Dark ${run}`, tagline: 'An NSFW arcade for adults', tags: ['arcade'] });

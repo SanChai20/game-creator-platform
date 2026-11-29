@@ -241,7 +241,8 @@ Declare them in `gcp.json` under `requirements`, or let the `compatibility` tool
     "memory_gb": 4,
     "browsers": { "safari": 17 },
     "known_issues": [{ "os": "ios", "severity": "degraded", "note": "Audio starts after the first tap." }],
-    "notes": "Plays best with a keyboard."
+    "notes": "Plays best with a keyboard.",
+    "notes_i18n": { "zh": "用键盘玩效果最好。" }
   }
 }
 ```
@@ -250,7 +251,7 @@ Declare them in `gcp.json` under `requirements`, or let the `compatibility` tool
 - `gpu`: `hardware` when the game is unplayable on a software renderer.
 - `features` must be present; `optional` are used when present. `wasm-threads` cannot be required: games are not served cross-origin isolated, so `SharedArrayBuffer` does not exist in the page.
 - `input` lists every way the game can be played (a player needs any one); `devices` the devices it plays on, which must be all three (`desktop`, `tablet`, `mobile`): a platform requirement.
-- Everything else is optional.
+- Everything else is optional. `notes` is a line for players in the game's own words; `notes_i18n` gives the same line in other platform languages (`en`, `zh`, `zh-TW`, `ja`, `ko`, `es`), and players reading the store in one of them see it instead.
 
 The platform also scans the code at every deploy. With no declaration, the store shows what it detected and says so. With one, the declaration wins; required features the code uses but the declaration never mentions are added, and anything that looks under-declared is reported as a warning.
 

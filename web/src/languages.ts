@@ -1,7 +1,9 @@
 // Game languages: which languages a game can be played in (interface text, voice, subtitles), declared by its creator,
 // detected from the code where possible, frozen with each version, and compared with the player's platform language.
-// No imports except the platform's language list, so the Worker, the web app and the tests share it.
+// No imports except the platform's language list and compat.ts's note reader (neither imports anything), so the Worker,
+// the web app and the tests share it.
 import { LANGS, matchLang, type Lang } from './i18n/langs.ts';
+import { parseNotesI18n, type NotesI18n } from './compat.ts';
 
 export interface GameLanguage { code: string; interface: boolean; audio: boolean; subtitles: boolean }
 export interface Languages {
@@ -9,6 +11,7 @@ export interface Languages {
   supported: GameLanguage[];       // every language the game offers, the default first
   follows_platform: boolean;       // the game starts in the player's platform language (GCP.lang) when it supports it
   notes: string;
+  notes_i18n?: NotesI18n;          // the notes in other platform languages
 }
 /** What is stored with a version (manifest.languages) and served to the store page. */
 export interface LanguagesRecord { v: 1; languages: Languages; declared: boolean; detected: Languages; evidence: Record<string, string> }
@@ -57,7 +60,7 @@ export function parseLanguages(raw: unknown): { value: Languages | null; issues:
   // shorthand: ["en", "ja"] means interface text in those languages, the first one the default
   if (Array.isArray(raw)) r = { supported: raw };
   if (!r || typeof r !== 'object') { e('languages', 'languages must be an object or a list of language codes.', 'Example: {"default": "en", "supported": [{"code": "en", "interface": true, "audio": true}, {"code": "ja", "interface": true, "subtitles": true}]} or simply ["en", "ja"].'); return { value: null, issues }; }
-  for (const k of Object.keys(r)) if (!['default', 'supported', 'follows_platform', 'notes'].includes(k)) e(k, `Unknown field "${k}".`, 'Fields: default, supported, follows_platform, notes.');
+  for (const k of Object.keys(r)) if (!['default', 'supported', 'follows_platform', 'notes', 'notes_i18n'].includes(k)) e(k, `Unknown field "${k}".`, 'Fields: default, supported, follows_platform, notes, notes_i18n.');
   const items = Array.isArray(r.supported) ? r.supported : [];
   if (!items.length) e('supported', 'supported must list at least one language.');
   if (items.length > 60) e('supported', 'At most 60 languages.');
@@ -78,7 +81,8 @@ export function parseLanguages(raw: unknown): { value: Languages | null; issues:
   if (r.notes !== undefined && String(r.notes).length > 300) e('notes', 'notes must be 300 characters or fewer.');
   if (issues.length) return { value: null, issues };
   const sorted = [...out.filter((x) => x.code === def), ...out.filter((x) => x.code !== def)];
-  return { value: { default: def!, supported: sorted, follows_platform: !!r.follows_platform, notes: String(r.notes ?? '').trim().slice(0, 300) }, issues };
+  const notesI18n = parseNotesI18n(r.notes_i18n, 'notes_i18n', e);
+  return { value: { default: def!, supported: sorted, follows_platform: !!r.follows_platform, notes: String(r.notes ?? '').trim().slice(0, 300), ...(notesI18n ? { notes_i18n: notesI18n } : {}) }, issues };
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -34,6 +34,8 @@ export const tr = (en: string, vars?: Record<string, string | number>) => fill(l
 /** The current language's BCP 47 tag, for Intl formatters. */
 export const locale = () => langTag(lang);
 export const getLang = () => lang;
+/** A creator's note in the reader's language when they gave one (notes_i18n), else as written. 繁體中文 falls back to 简体. */
+export const localNote = (notes: string, i18n?: Partial<Record<string, string>>) => i18n?.[lang] || (lang === 'zh-TW' ? i18n?.zh : undefined) || notes;
 const apply = (l: Lang) => {
   document.documentElement.lang = langTag(l);
   try { document.cookie = `gcp_lang=${l}; path=/; max-age=31536000; samesite=lax`; } catch { /* sandboxed */ }

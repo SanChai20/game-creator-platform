@@ -22,8 +22,9 @@ run(async (boot) => {
     ctx.font = '14px system-ui, sans-serif'; ctx.textBaseline = 'top'; ctx.fillStyle = '#e8e4da'; ctx.shadowColor = '#000'; ctx.shadowBlur = 3; ctx.shadowOffsetY = 1;
     ctx.fillText('Move the pointer', Math.max(12, safe.left), Math.max(12, safe.top)); ctx.shadowColor = 'transparent';
   }
-  // hand the platform the exact frame for feedback screenshots, and say where the game is
-  if (window.GCP) { GCP.test.onCapture(() => canvas); GCP.test.onState(() => ({ dot: { x: Math.round(dot.x), y: Math.round(dot.y) } })); }
+  // hand the platform the exact frame for feedback screenshots, and say what the player changes: where they point. The dot
+  // eases after it for a moment by itself, so its own position would look like it moves with nothing pressed.
+  if (window.GCP) { GCP.test.onCapture(() => canvas); GCP.test.onState(() => ({ aim: { x: Math.round(dot.tx), y: Math.round(dot.ty) } })); }
 
   update(0, 0);                                    // draw the first frame…
   if (window.GCP) GCP.ready();                     // …then tell the platform the game is playable

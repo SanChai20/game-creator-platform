@@ -3,7 +3,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { evaluate, type Compat, type Device, type Feature, type Graphics, type Input, type Requirements, type Row, type Verdict } from './compat';
 import { probe } from './compat-probe';
-import { t } from './lib';
+import { localNote, t } from './lib';
 import { Button } from './ui';
 
 export type GameCompat = Pick<Compat, 'requirements' | 'declared' | 'download_bytes'>;
@@ -87,7 +87,7 @@ export function CompatSection({ c, v }: { c: GameCompat; v: Verdict | null }) {
         ); })}
         {!v && <div className="crow s-info"><i className="cmark">…</i><div><b>{t('Checking your browser', '正在检测你的浏览器')}</b><span>{t('This takes a moment.', '请稍候。')}</span></div></div>}
       </div>
-      {r.notes && <p className="compat-notes"><span className="eyebrow">{t('From the creator', '来自作者')}</span> {r.notes}</p>}
+      {r.notes && <p className="compat-notes"><span className="eyebrow">{t('From the creator', '来自作者')}</span> {localNote(r.notes, r.notes_i18n)}</p>}
       <p className="dim fs-sm">{c.declared
         ? t('Requirements listed by the creator and checked by the platform against the game\'s code. Your browser was checked on this device just now; nothing was sent anywhere.', '要求由作者列出，并由平台对照游戏代码核对。刚才已在此设备上检测了你的浏览器，没有发送任何数据。')
         : t('Requirements detected by the platform from the game\'s code; the creator has not listed them yet. Your browser was checked on this device just now; nothing was sent anywhere.', '要求由平台根据游戏代码检测得出，作者尚未列出。刚才已在此设备上检测了你的浏览器，没有发送任何数据。')}</p>

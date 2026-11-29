@@ -74,6 +74,8 @@ function paint(time) {
 newRound();
 let before = performance.now();
 function frame(now) { const dt = Math.min(0.05, (now - before) / 1000); before = now; advance(dt); paint(now / 1000); requestAnimationFrame(frame); }
+// the comets and stars move by themselves, so tell the verifier what only the player changes: where the tug points
+if (window.GCP) GCP.test.onState(() => ({ heading: +tug.heading.toFixed(2) }));
 paint(0);
 if (window.GCP) GCP.ready();
 requestAnimationFrame(frame);
