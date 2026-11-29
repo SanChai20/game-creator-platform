@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ago, api, bytes, date, dateTime, Fail, Link, num, playTime, series, t, tr, usd, useAct, useApp, useData, count } from '../lib';
+import { ago, api, ApiError, bytes, date, dateTime, Fail, Link, num, playTime, series, t, tr, usd, useAct, useApp, useData, count } from '../lib';
 import { Badge, Bars, Button, Card, ChartBlock, CheckRow, Input, ListPager, PageHeader, SearchInput, Stat, StatGrid, StatusBadge, Switch, RowMenu, Select, Table, useClientPage } from '../ui';
 import { AdminSkeleton } from '../skeletons';
 import { Sk, Skeleton, SkText } from '../ui/skeleton';
@@ -391,7 +391,15 @@ function MoneyWithdrawals({ stamp, bump }: { stamp: number; bump: () => void }) 
   useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
   const settle = (w: any, action: 'paid' | 'reject') => {
     const note = prompt(action === 'paid' ? t('Reference for this payment (for your records)', '本次打款的参考编号（用于留档）') : t('Reason shown to the creator', '向创作者显示的原因')); if (note === null) return;
-    void act(w.id, async () => { await api(`/admin/withdrawals/${w.id}`, { body: { action, note } }); await reload(); bump(); }, action === 'paid' ? t('Marked as paid.', '已标记为已打款。') : t('Rejected. The balance was returned.', '已拒绝，余额已退回。'));
+    void act(w.id, async () => {
+      try { await api(`/admin/withdrawals/${w.id}`, { body: { action, note } }); }
+      catch (e) {
+        // a Stripe transfer that may already have gone through: rejected only once the admin checked Stripe
+        if (!(e instanceof ApiError && e.code === 'transfer_unconfirmed') || !confirm(`${e.message}\n\n${t('Reject it anyway? Only do this if the Stripe Dashboard shows no transfer for it.', '仍要拒绝吗？仅在 Stripe 后台确认没有这笔转账时才这样做。')}`)) throw e;
+        await api(`/admin/withdrawals/${w.id}`, { body: { action, note, force: true } });
+      }
+      await reload(); bump();
+    }, action === 'paid' ? t('Marked as paid.', '已标记为已打款。') : t('Rejected. The balance was returned.', '已拒绝，余额已退回。'));
   };
   const waiting = data?.waiting || 0;
   return (

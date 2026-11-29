@@ -4050,5 +4050,8 @@
   "Rules and anything else players should know, shown on the tournament page.": "ルールなどプレイヤーが知っておくべきことです。トーナメントページに表示されます。",
   "What is this?": "これは何？",
   "Shown on the page where the Play button would be, so players know roughly when to expect the game. Up to 40 characters.": "本来プレイボタンがある場所に表示され、プレイヤーがだいたいの発売時期を知ることができます。最大40文字。",
-  "Added": "追加済み"
+  "Added": "追加済み",
+  "Reject it anyway? Only do this if the Stripe Dashboard shows no transfer for it.": "それでも却下しますか？Stripe ダッシュボードにこの送金が見当たらない場合にのみ行ってください。",
+  "There is nothing to withdraw yet.": "まだ引き出せる金額がありません。",
+  "Stripe has not confirmed whether this transfer went through. It is retried every 10 minutes and settles by itself; check the transfer in the Stripe Dashboard before rejecting it.": "Stripe はこの送金が完了したかどうかをまだ確認していません。10 分ごとに再試行され、自動的に確定します。却下する前に Stripe ダッシュボードで送金を確認してください。"
 }

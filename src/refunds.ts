@@ -297,7 +297,8 @@ export async function adminRefund(env: Env, s: RefundSettings, adminId: string, 
     id = 'rfr_' + rid(16);
     // a purchase whose earlier request was denied gets its row reused: one row per purchase
     const prev = await env.DB.prepare('SELECT id FROM refund_requests WHERE purchase_id = ?').bind(p.id).first<{ id: string }>();
-    if (prev) { id = prev.id; await env.DB.prepare("UPDATE refund_requests SET status = 'pending' WHERE id = ?").bind(id).run(); }
+    // (the denial's time and note are cleared, so the record shows when and why it was refunded, not the old denial)
+    if (prev) { id = prev.id; await env.DB.prepare("UPDATE refund_requests SET status = 'pending', decided_at = NULL, decision_note = NULL, review_reason = 'admin' WHERE id = ?").bind(id).run(); }
     else await insertRequest(env, { id, p, status: 'pending', note: null, played: 0, review: 'admin', by: null, t: now() });
   }
   await env.DB.prepare('UPDATE refund_requests SET decided_by = ? WHERE id = ?').bind('admin:' + adminId, id).run();

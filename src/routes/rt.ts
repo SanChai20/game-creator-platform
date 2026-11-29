@@ -15,7 +15,7 @@ import { owns } from '../earnings';
 import { TRIAL_MIN_CHARGE_S, trialOpenStmts } from '../trials';
 import { clamp, now, readCapped, safeEqual } from '../util';
 import { regionHint } from '../placement';
-import { eloChanges, matchRequest } from '../match-making';
+import { cleanRanking, eloChanges, matchRequest } from '../match-making';
 import { getProject, getVersion, verKey } from '../projects';
 import { TICKET_TTL_S, matchTicketKey, type Seat } from '../matchmaker';
 import { newLobbyCode, readLobby, signLobby, type Lobby } from '../lobby';
@@ -453,7 +453,7 @@ rt.post('/match-result', async (c) => {
   // the verifier's throwaway sessions and preview test bots never move a rating
   const ranked = new Set(roster.filter((r) => r.k !== 'verify' && r.k !== 'bot').map((r) => r.id));
   const result = b.result && typeof b.result === 'object' ? b.result : {};
-  const ranking = Array.isArray(result.ranking) ? (result.ranking as unknown[]).map((pl) => (Array.isArray(pl) ? pl : [pl]).map(String).filter((u) => ranked.has(u))).filter((pl) => pl.length) : [];
+  const ranking = cleanRanking(result.ranking, ranked);   // each real player once, at their best place
   const done = await c.env.DB.prepare('UPDATE matches SET ended_at = ?, result = ? WHERE id = ? AND ended_at IS NULL').bind(t, JSON.stringify(result).slice(0, 16_000), id).run();
   if (!done.meta.changes) return c.json({ ok: true, already: true });
   if (result.aborted || ranking.length < 2) return c.json({ ok: true, rated: 0 });

@@ -349,10 +349,16 @@ admin.get('/money/payments', async (c) => {
 });
 
 admin.post('/withdrawals/:id', async (c) => {
-  const b = await c.req.json<{ action?: string; note?: string }>().catch(() => ({} as any));
-  const w = await c.env.DB.prepare('SELECT * FROM withdrawals WHERE id = ?').bind(c.req.param('id')).first<{ id: string; user_id: string; amount_cents: number; status: string }>();
+  const b = await c.req.json<{ action?: string; note?: string; force?: boolean }>().catch(() => ({} as any));
+  const w = await c.env.DB.prepare('SELECT w.*, u.stripe_account FROM withdrawals w LEFT JOIN users u ON u.id = w.user_id WHERE w.id = ?').bind(c.req.param('id')).first<{ id: string; user_id: string; amount_cents: number; status: string; method: string; error: string | null; stripe_account: string | null }>();
   if (!w) throw notFound();
   if (w.status !== 'pending') throw bad('Only a pending withdrawal can be settled.');
+  // A Stripe transfer that was sent but never confirmed may have gone through: rejecting it would put the money back on
+  // the balance while it is also on its way to the creator. The 10-minute retry resends it under the same idempotency key
+  // and learns which, so it settles by itself (unless the creator has no payout account left to retry against). An admin
+  // who checked the Stripe Dashboard and found no transfer can still reject it with force.
+  if (b.action === 'reject' && w.method === 'stripe' && w.stripe_account && b.force !== true)
+    throw new AppError(409, 'Stripe has not confirmed whether this transfer went through. It is retried every 10 minutes and settles by itself; check the transfer in the Stripe Dashboard before rejecting it.', 'transfer_unconfirmed');
   let done: boolean;
   if (b.action === 'paid') done = !!(await c.env.DB.prepare("UPDATE withdrawals SET status = 'paid', provider_ref = ?, settled_at = ? WHERE id = ? AND status = 'pending'").bind(String(b.note || 'manual').slice(0, 120), now(), w.id).run()).meta.changes;
   else if (b.action === 'reject') done = await reverseWithdrawal(c.env, w.id, w.user_id, w.amount_cents, 'rejected', String(b.note || 'Rejected by admin'));

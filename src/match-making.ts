@@ -48,6 +48,17 @@ export function assignTeams<T extends { rating: number }>(group: T[], teams: num
  * Rating changes after a match: every pair of ranked players is an Elo game (the better place wins, the same place is a
  * draw), each scaled by 1 / (players - 1) so a big match moves a rating about as much as a duel.
  */
+/**
+ * A match's reported ranking ([[winners], [next], ...]) cleaned for rating: only ids in `allowed` (the match's real
+ * players), each at its first (best) place only, empty places dropped. A game's server code reports the result, so a
+ * player named twice (or a lone player named in two places) must not be rated, or score tournament points, twice.
+ */
+export function cleanRanking(raw: unknown, allowed: Set<string>): string[][] {
+  const seen = new Set<string>();
+  if (!Array.isArray(raw)) return [];
+  return raw.map((pl) => (Array.isArray(pl) ? pl : [pl]).map(String).filter((u) => allowed.has(u) && !seen.has(u) && !!seen.add(u))).filter((pl) => pl.length);
+}
+
 export function eloChanges(ranking: string[][], ratings: Map<string, number>, k = 32): Map<string, number> {
   const place = new Map<string, number>();
   ranking.forEach((ids, i) => ids.forEach((id) => place.set(id, i)));
