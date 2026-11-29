@@ -124,7 +124,7 @@ export function Library() {
                 <div key={g.id} className="lib-tile">
                   <GameTile g={g} to={g.library.owned ? `/g/${g.slug}?play=1` : `/g/${g.slug}`} />
                   <div className="lib-tile-f">
-                    {g.library.source === 'bought' ? <Badge tone="good">{t('Bought', '已购买')}</Badge> : <Badge>{t('Free', '免费')}</Badge>}
+                    {g.library.source === 'bought' ? <Badge tone="good">{t('Bought', '已购买')}</Badge> : <Badge>{t('Added', '已添加')}</Badge>}
                     {g.library.source === 'bought' && <Link to="/purchases" className="fs-sm">{t('Refund', '退款')}</Link>}
                     {g.library.achievements && <span className="dim fs-sm lib-ach" title={t('Achievements', '成就')}>★ {g.library.achievements.unlocked}/{g.library.achievements.total}</span>}
                     {g.library.source === 'added' && <button type="button" className="linkish fs-sm" onClick={() => remove(g)}>{t('Remove', '移除')}</button>}

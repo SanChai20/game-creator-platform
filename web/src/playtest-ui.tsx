@@ -148,10 +148,11 @@ export function PlaytestCard({ id }: { id: string }) {
         )}
         {data.playtests.map((x) => (
           <div key={x.id} className="stack s pt-row">
-            <div className="row wrap-row">
-              <b className="grow">{x.title}</b>
-              <span className="dim fs-sm">{t('Preview v{n}', '预览版 v{n}', { n: x.version })} · {t('{n} of {seats} testers', '{n}/{seats} 位测试者', { n: num(x.testers), seats: num(x.seats) })} · {x.status === 'open' ? t('until {date}', '至 {date}', { date: date(x.closes_at) }) : t('closed {date}', '{date} 结束', { date: date(x.closed_at || x.closes_at) })}</span>
+            <div className="pt-head">
+              <b className="pt-title">{x.title}</b>
+              {x.status === 'open' ? <Badge tone="good">{t('Open until {date}', '开放至 {date}', { date: date(x.closes_at) })}</Badge> : <Badge>{t('Closed', '已结束')}</Badge>}
             </div>
+            <span className="dim fs-sm">{t('Preview v{n}', '预览版 v{n}', { n: x.version })} · {t('{n} of {seats} testers', '{n}/{seats} 位测试者', { n: num(x.testers), seats: num(x.seats) })}{x.status !== 'open' ? ` · ${t('closed {date}', '{date} 结束', { date: date(x.closed_at || x.closes_at) })}` : ''}</span>
             {x.status === 'open' && <div className="row"><Input mono readOnly value={x.link} onFocus={(e) => e.target.select()} aria-label={t('Invite link', '邀请链接')} /><Button size="sm" onClick={() => void copy(x.link)}>{t('Copy', '复制')}</Button><Button size="sm" variant="ghost" onClick={() => void close(x.id)} disabled={busy === 'ptc'}>{t('Close', '结束')}</Button></div>}
             <div><button type="button" className="linkish fs-sm" onClick={() => setShow(show === x.id ? null : x.id)}>{show === x.id ? t('Hide results', '隐藏结果') : t('Results', '结果')}</button></div>
             {show === x.id && <ResultsView pid={id} pt={x.id} />}

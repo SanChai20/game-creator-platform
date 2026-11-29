@@ -298,11 +298,14 @@ a.scope-tag:hover { border-color: var(--edge); color: var(--text); }
 /* ---- data --------------------------------------------------------------------------------------- */
 /* figures as HUD readouts: a lit tick, a label in capitals, a heavy number, a halftone corner */
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+@media (max-width: 560px) { .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; } .stat { padding: 16px; } }   /* phones: two figures a row, not one tall column */
 .stat { position: relative; overflow: hidden; display: grid; align-content: start; gap: 7px; padding: 20px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); box-shadow: var(--shadow-1); min-width: 0; transition: border-color var(--dur-fast), box-shadow var(--dur) var(--ease), transform var(--dur) var(--ease); }
 .stat::after { content: ""; position: absolute; right: 0; bottom: 0; width: 64px; height: 48px; color: rgb(var(--text-rgb) / .14); background: var(--dots) 0 0 / 7px 7px; -webkit-mask: linear-gradient(135deg, transparent 45%, #000); mask: linear-gradient(135deg, transparent 45%, #000); pointer-events: none; }
 .stat-l { font: 700 11.5px/1.3 var(--font-display); letter-spacing: .1em; text-transform: uppercase; color: var(--text-3); }
 .stat-v { font: 800 clamp(30px, 3vw, 40px)/1 var(--font-display); font-stretch: 80%; letter-spacing: -.02em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .stat small { font-size: 13px; color: var(--text-2); }
+/* a row of figures shares its label, number and note lines, so a label that wraps to two lines never pushes its number below its neighbours' */
+@supports (grid-template-rows: subgrid) { .stats { grid-auto-rows: auto auto auto; } .stat { grid-row: span 3; grid-template-rows: subgrid; row-gap: 7px; } .stat-l { align-self: end; } }
 .stat-accent .stat-v { color: var(--accent-text); }
 .stat.is-link:hover { border-color: var(--edge); box-shadow: var(--shadow-2); transform: translateY(-2px); }
 .kv { display: grid; }
@@ -328,6 +331,7 @@ a.scope-tag:hover { border-color: var(--edge); color: var(--text); }
 .tbl-wrap.dense .tbl th:first-child, .tbl-wrap.dense .tbl td:first-child { padding-left: 22px; }
 /* the last column (a row's actions) stays pinned to the right edge while the other columns scroll under it */
 .tbl-wrap.sticky-end .tbl tr > :last-child { position: sticky; right: 0; z-index: 1; background: var(--surface); text-align: right; white-space: nowrap; }
+.tbl-wrap.sticky-end .tbl thead tr > :last-child { background-image: linear-gradient(rgb(var(--text-rgb) / .022), rgb(var(--text-rgb) / .022)); }   /* the pinned head cell keeps the head row's shade */
 .tbl-wrap.sticky-end .tbl tbody tr:hover > :last-child { background-image: linear-gradient(rgb(var(--text-rgb) / .035), rgb(var(--text-rgb) / .035)); }
 .tbl-wrap.sticky-end.more-r { box-shadow: none; }
 .tbl-wrap.sticky-end.more-l { box-shadow: inset 14px 0 12px -12px rgb(0 0 0 / .28); }
@@ -370,10 +374,12 @@ a.scope-tag:hover { border-color: var(--edge); color: var(--text); }
 .notice.bad { --nt: var(--bad-rgb); }
 .notice.info { --nt: var(--info-rgb); }
 .notice.warn { --nt: var(--warn-rgb); }
-/* A notice: a soft tint of its tone with a hairline edge and a round icon by the title; no bar on the side. */
+/* A notice: the same surface and neutral hairline as a card, so it sits in the page in both themes; only the round icon
+   by the title carries its tone. No tinted wash, no coloured edge, no bar on the side. */
 .notice { border-radius: var(--r-md); }
-.notice::before { box-shadow: inset 0 0 0 1px rgb(var(--nt) / .22); clip-path: none; border-radius: inherit; background: rgb(var(--nt) / calc(var(--wash) * .55)); }
+.notice::before { box-shadow: inset 0 0 0 1px var(--line); clip-path: none; border-radius: inherit; background: var(--surface); }
 .notice::after { display: none; }
+.card .notice::before { background: rgb(var(--text-rgb) / .03); }   /* inside a card: a faint step from the card, still neutral */
 .notice-t::before { content: "i"; width: 18px; height: 18px; border-radius: 50%; clip-path: none; display: inline-grid; place-items: center; color: #fff; font: 800 11px/1 var(--font-sans); }
 .notice.bad .notice-t::before, .notice.warn .notice-t::before, .notice:not(.good):not(.info) .notice-t::before { content: "!"; }
 .notice.good .notice-t::before { content: "✓"; }

@@ -167,6 +167,9 @@
 .pt-note { white-space: pre-wrap; }
 .pt-cover { aspect-ratio: 16 / 9; max-width: 520px; border-radius: var(--r-md); background: var(--sunk) center / cover no-repeat; }
 .pt-row { padding-top: 12px; border-top: 1px solid var(--line); }
+/* a playtest: its name on its own line beside its state, the version and testers beneath */
+.pt-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-width: 0; }
+.pt-title { font-size: 15px; overflow-wrap: anywhere; min-width: 0; }
 .pt-answers { margin: 0; padding-left: 18px; display: grid; gap: 6px; }
 
 /* jams and festivals (jam-ui.tsx) */
