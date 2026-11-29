@@ -2045,7 +2045,7 @@ api.post('/billing/withdraw', async (c) => {
   const b = await c.req.json<{ method?: string; details?: string }>().catch(() => ({} as any));
   const method = b.method === 'manual' ? 'manual' : 'stripe';
   const bal = await balanceOf(env, u.id), amount = bal.available;
-  if (amount < s.withdraw_min_cents) throw bad(`You can withdraw once your available balance reaches $${(s.withdraw_min_cents / 100).toFixed(2)}.`);
+  if (amount <= 0 || amount < s.withdraw_min_cents) throw bad(`You can withdraw once your available balance reaches $${(Math.max(1, s.withdraw_min_cents) / 100).toFixed(2)}.`);
   if (method === 'stripe' && !(u.stripe_account && u.stripe_payouts_enabled)) throw bad('Finish setting up your payout account first.');
   if (method === 'manual') { if (!s.allow_manual_withdrawals) throw forbidden('Manual withdrawals are turned off.'); if (String(b.details || '').trim().length < 8) throw bad('Describe where the money should be sent.'); }
   const w = await startWithdrawal(env, u.id, amount, method, String(b.details || ''));
