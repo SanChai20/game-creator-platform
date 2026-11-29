@@ -1,4 +1,4 @@
-import { StrictMode, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { Component, StrictMode, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { TOKENS_CSS } from './ui/tokens';
 import './ui/ui.css';
@@ -61,6 +61,7 @@ import { pushLanguage, startPwa } from './pwa';
 import { BigScreenPage, PadPrompt } from './bigscreen';
 import { AreaBar, AreaBarSkeleton, areaHome, areaOf, AreaSwitch, useArea } from './areas';
 import { startPadNav } from './gamepad';
+import { ConfirmHost } from './confirm';
 
 /** Store pages get the store bar (categories menu, lists, queue, search) under the top bar. */
 /** Sign in and Create account stand alone: no top bar, store bar or footer, only the panel and a way home. */
@@ -266,8 +267,20 @@ function TopStack({ children }: { children: ReactNode }) {
 /** Each page enters like a new level: the wrapper is keyed on the path, so its entrance animation replays. */
 function RouteFrame({ children }: { children: ReactNode }) {
   const path = useLocation().split('?')[0];
-  return <div className="route" key={path}>{children}</div>;
+  return <div className="route" key={path}><RouteGuard>{children}</RouteGuard></div>;
 }
+/** A page that throws while rendering shows a way back instead of blanking the whole app (audit L9). */
+class RouteGuard extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  componentDidCatch(e: unknown) { console.error('page failed', e); }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return <div className="wrap page"><EmptyState title={t('Something went wrong.', '出了点问题。')} action={<Button to="/" variant="primary">{t('Back to the store', '返回商店')}</Button>} /></div>;
+  }
+}
+/** A path segment decoded, or as it is when its escapes are broken ("/c/%"), so a bad link cannot throw (audit L9). */
+const dec = (s: string) => { try { return decodeURIComponent(s); } catch { return s; } };
 
 /** Turns the effects on or off for this browser (on by default). Off leaves the plain CSS look. */
 function FxToggle() {
@@ -300,10 +313,10 @@ function Routes({ user }: { user: Me | null }) {
   if (path === '/browse') return <Browse />;
   if (path === '/categories') return <Categories />;
   if (path === '/queue') return <Queue />;
-  if ((m = path.match(/^\/c\/([^/]+)$/))) return <Category key={m[1]} tag={decodeURIComponent(m[1]).toLowerCase()} />;
-  if ((m = path.match(/^\/g\/([^/]+)$/))) return <Game key={m[1]} slug={decodeURIComponent(m[1])} />;
-  if ((m = path.match(/^\/creator\/([^/]+)$/))) return <Creator key={m[1]} id={decodeURIComponent(m[1])} />;
-  if ((m = path.match(/^\/u\/([^/]+)$/))) return <Profile key={m[1]} id={decodeURIComponent(m[1])} />;
+  if ((m = path.match(/^\/c\/([^/]+)$/))) return <Category key={m[1]} tag={dec(m[1]).toLowerCase()} />;
+  if ((m = path.match(/^\/g\/([^/]+)$/))) return <Game key={m[1]} slug={dec(m[1])} />;
+  if ((m = path.match(/^\/creator\/([^/]+)$/))) return <Creator key={m[1]} id={dec(m[1])} />;
+  if ((m = path.match(/^\/u\/([^/]+)$/))) return <Profile key={m[1]} id={dec(m[1])} />;
   if ((m = path.match(/^\/playtest\/([a-z0-9]{6,20})$/))) return <PlaytestPage key={m[1]} code={m[1]} />;
   if (path === '/redeem') return <RedeemPage />;
   if (path === '/collections') return <CollectionsPage />;
@@ -326,13 +339,13 @@ function Routes({ user }: { user: Me | null }) {
   if (path === '/gifts') return <Gifts />;
   if (path === '/create') return <Creators />;
   if (path === '/creator-store') return <CreatorStore />;
-  if ((m = path.match(/^\/creator-store\/([^/]+)$/))) return <SkillPage key={m[1]} slug={decodeURIComponent(m[1])} />;
+  if ((m = path.match(/^\/creator-store\/([^/]+)$/))) return <SkillPage key={m[1]} slug={dec(m[1])} />;
   if (path === '/docs') return <Docs />;
   if (path === '/download') return <Download />;
   if (path === '/license') return <License />;
   // Collaborators need no creator license: a project shared with you is worked on from /team.
   if (path === '/team') return <Team />;
-  if ((m = path.match(/^\/team\/([^/]+)$/))) return <TeamProject key={m[1]} id={decodeURIComponent(m[1])} />;
+  if ((m = path.match(/^\/team\/([^/]+)$/))) return <TeamProject key={m[1]} id={dec(m[1])} />;
   // The console is for creators only: without a valid license every console page is the Get License page.
   if (path.startsWith('/console') && !user!.creator) return <LicenseGate />;
   if (path === '/console') return <Console />;
@@ -373,7 +386,11 @@ function App() {
   useEffect(() => { refresh().catch(() => setFailed(true)); }, [refresh]);
   useAuthSync(state ? state.user?.id || null : null, refresh);   // another tab signed in or out: this one follows at once
   const toast = useCallback((msg: string, bad = false) => { setToast({ msg, bad }); clearTimeout(timer.current); timer.current = window.setTimeout(() => setToast(null), bad ? 5200 : 2600); }, []);
-  useEffect(() => { if (state) document.title = `${state.config.settings.brand_name} — ${state.config.settings.tagline}`; }, [state]);
+  // The page's title (audit M9): the server sends the right one for the first page (a game's, a jam's), so it is kept;
+  // after an in-app move the brand line is set first, as a layout effect, so a page that names itself (its own
+  // useEffect, which runs after every layout effect) has the last word.
+  const path = useLocation().split('?')[0], first = useRef(path);
+  useLayoutEffect(() => { if (state && path !== first.current) { first.current = ''; document.title = `${state.config.settings.brand_name} — ${state.config.settings.tagline}`; } }, [state, path]);
   if (failed) return <div className="wrap page"><EmptyState title={t('The site did not respond', '站点暂时无法响应')} action={<Button onClick={() => location.reload()}>{t('Reload', '刷新')}</Button>} /></div>;
   if (!state) {
     const p = location.pathname.replace(/\/+$/, '') || '/', area = areaOf(p);
@@ -407,6 +424,7 @@ function App() {
           <span className="foot-tools"><InstallAppLink /><ThemeSwitch label /><FxToggle /><LangPicker /></span></div>
       </div></footer>}
       <GuestProgressPrompt user={state.user} toast={toast} />
+      {state.user && <ConfirmHost />}
       {!bare && <SocialRoot />}
       {!bare && <InstallPrompt />}
       {!bare && <PadPrompt />}

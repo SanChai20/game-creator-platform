@@ -19,7 +19,7 @@ import { hostId, hostingProblems } from '../hosting';
 import { decideRequest, setGameStorage, MB } from '../storage';
 import { addDays, dayOf, now, rid } from '../util';
 import { currentPicks, JOBS } from '../rankings';
-import { reverseWithdrawal, takeOffline } from './api';
+import { requireConfirmed, reverseWithdrawal, takeOffline } from './api';
 import { grantLicense, isPlan, revokeLicense } from '../license';
 import { RULES, RULESET, gateView, recordGate, releaseGate, unwaive, waive } from '../release-gate';
 import { reportQueuePage, reviewReports, type ReviewAction } from '../store-quality';
@@ -27,7 +27,34 @@ import { pageMeta, parsePage } from '../paging';
 import { CollectionError, moderate as moderateList } from '../collections.js';
 
 export const admin = new Hono<{ Bindings: Env; Variables: { user: User | null; origin: string } }>();
-admin.use('*', async (c, next) => { requireAdmin(c as any); await next(); });
+// Every admin change is on record (audit M7): who, what, the request and how it ended, in admin_log (GET /admin/log).
+// Changes need an admin account with two-factor sign-in or a passkey (setting admin_strong_auth), and the ones that move
+// money, grant access or change who can do what need a fresh proof it is the admin, as a withdrawal does for a creator.
+const CONFIRM = [/^\/withdrawals\//, /^\/purchases\/[^/]+\/refund$/, /^\/refunds\//, /^\/grant-game$/, /^\/settings$/, /^\/users\/[^/]+$/];
+admin.use('*', async (c, next) => {
+  const me = requireAdmin(c as any);
+  if (c.req.method === 'GET' || c.req.method === 'HEAD' || c.req.method === 'OPTIONS') return next();
+  const path = new URL(c.req.url).pathname.replace(/^\/api\/admin/, '') || '/';
+  const s = await getSettings(c.env);
+  if (s.admin_strong_auth && !me.totp_enabled_at && !(await c.env.DB.prepare('SELECT 1 FROM passkeys WHERE user_id = ? LIMIT 1').bind(me.id).first()))
+    throw new AppError(403, 'Admin changes need two-factor sign-in or a passkey on your account. Add one on your account page, then try again.', 'admin_strong_auth');
+  if (CONFIRM.some((re) => re.test(path))) await requireConfirmed(c as any);
+  const body = (await c.req.text().catch(() => '')).slice(0, 4000);
+  let status = 500;
+  try { await next(); status = c.res.status; }
+  finally {
+    await c.env.DB.prepare('INSERT INTO admin_log (admin_id, method, path, body, status, created_at) VALUES (?, ?, ?, ?, ?, ?)').bind(me.id, c.req.method, path.slice(0, 300), body, status, now()).run()
+      .catch((e) => console.error('admin log failed', String(e)));
+  }
+});
+admin.get('/log', async (c) => {
+  const pg = parsePage((k) => c.req.query(k), 50, 200);
+  const [rows, tot] = await Promise.all([
+    c.env.DB.prepare('SELECT l.id, l.admin_id, u.email AS admin_email, l.method, l.path, l.body, l.status, l.created_at FROM admin_log l LEFT JOIN users u ON u.id = l.admin_id ORDER BY l.id DESC LIMIT ? OFFSET ?').bind(pg.limit, pg.offset).all(),
+    c.env.DB.prepare('SELECT COUNT(*) AS n FROM admin_log').first<{ n: number }>(),
+  ]);
+  return c.json({ log: rows.results, ...pageMeta(tot?.n || 0, pg.page, pg.per_page) });
+});
 // An admin picks the daily challenge of a day (src/challenges.js): a free, live game and one of its leaderboards.
 // Curated collections: mark a staff pick for the home page, or take a list down.
 admin.put('/collections/:slug', async (c) => {
@@ -140,7 +167,13 @@ admin.patch('/users/:id', async (c) => {
   if (b.status === 'active' || b.status === 'suspended') {
     if (id === me.id) throw bad('You cannot suspend yourself.');
     await c.env.DB.prepare('UPDATE users SET status = ? WHERE id = ?').bind(b.status, id).run();
-    if (b.status === 'suspended') await c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id).run();
+    // A suspension also takes the creator's games off the store (audit H6): unlisted and not for sale, still playable by
+    // the players who own them. Lifting it brings back only the games the suspension hid.
+    if (b.status === 'suspended') await c.env.DB.batch([
+      c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id),
+      c.env.DB.prepare("UPDATE projects SET hidden_at = ?, hidden_reason = 'owner_suspended' WHERE owner_id = ? AND hidden_at IS NULL AND status != 'removed'").bind(now(), id),
+    ]);
+    else await c.env.DB.prepare("UPDATE projects SET hidden_at = NULL, hidden_reason = NULL WHERE owner_id = ? AND hidden_reason = 'owner_suspended'").bind(id).run();
   }
   // For someone who lost both their authenticator and their recovery codes: after checking it is really them, an admin
   // turns two-factor off and they sign in with an email code alone (and can turn it on again from their account).
@@ -182,13 +215,17 @@ admin.patch('/games/:id', async (c) => {
   }
   if (b.action === 'offline' && p.status === 'live') await takeOffline(c.env, p, 'admin');
   if (b.action === 'remove') {
-    await c.env.DB.prepare("UPDATE projects SET status = 'removed', removed_reason = ?, updated_at = ? WHERE id = ?").bind(String(b.reason || 'Removed by the platform').slice(0, 300), now(), p.id).run();
+    // A removed game cannot be played, so its buyers are refunded (audit H6): every paid purchase that is not a gift, by
+    // the scheduled job a few at a time, each buyer emailed as with any admin refund. refund_buyers false keeps the sales
+    // (a game removed at its creator's request after a long life, say), and the admin says so in the reason.
+    const refund = b.refund_buyers !== false && p.price_cents > 0 ? 1 : 0;
+    await c.env.DB.prepare("UPDATE projects SET status = 'removed', removed_reason = ?, removal_refunds = ?, updated_at = ? WHERE id = ?").bind(String(b.reason || 'Removed by the platform').slice(0, 300), refund, now(), p.id).run();
     await undeployGame(c.env, p.id, 'live'); await undeployGame(c.env, p.id, 'preview');
     await logEvent(c.env, p.id, 'removed', String(b.reason || ''), null, 'admin');
   }
   // storage: a number of MB for this game, or null for the platform default
   if (b.storage_mb !== undefined) await setGameStorage(c.env, p, b.storage_mb === null || b.storage_mb === '' ? null : Math.round(Number(b.storage_mb) * MB), 'admin');
-  if (b.action === 'restore' && p.status === 'removed') await c.env.DB.prepare("UPDATE projects SET status = ?, removed_reason = NULL, deleted_at = NULL WHERE id = ?").bind(p.live_version ? 'offline' : 'draft', p.id).run();
+  if (b.action === 'restore' && p.status === 'removed') await c.env.DB.prepare("UPDATE projects SET status = ?, removed_reason = NULL, deleted_at = NULL, removal_refunds = 0 WHERE id = ?").bind(p.live_version ? 'offline' : 'draft', p.id).run();
   return c.json({ ok: true });
 });
 
@@ -396,8 +433,11 @@ admin.post('/grant-game', async (c) => {
   const u = await c.env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(String(b.email || '').toLowerCase()).first<{ id: string }>();
   const p = await getProject(c.env, String(b.slug || ''));
   if (!u || !p) throw notFound('User or game not found.');
+  // A grant never credits the creator (audit M7): money with no payment behind it would be withdrawable. A creator owed
+  // money gets a balance adjustment instead (PATCH /users/:id adjust_cents), which is on record with its note.
+  if (b.credit) throw bad('A grant credits the creator nothing. To pay a creator, adjust their balance with a note instead.');
   const s = await getSettings(c.env);
-  await recordPurchase(c.env, b.credit ? s : { ...s, platform_fee_percent: 100, sale_processing_percent: 0, sale_processing_fixed_cents: 0 }, { userId: u.id, projectId: p.id, ownerId: p.owner_id, title: p.title, priceCents: b.credit ? p.price_cents : 0, provider: 'admin', providerRef: 'grant:' + rid(12), openImplementation: freeSkillShared(p) });
+  await recordPurchase(c.env, { ...s, platform_fee_percent: 100, sale_processing_percent: 0, sale_processing_fixed_cents: 0 }, { userId: u.id, projectId: p.id, ownerId: p.owner_id, title: p.title, priceCents: 0, provider: 'admin', providerRef: 'grant:' + rid(12), openImplementation: freeSkillShared(p) });
   return c.json({ ok: true });
 });
 

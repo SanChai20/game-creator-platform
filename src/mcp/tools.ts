@@ -68,6 +68,7 @@ interface Tool {
 export { WEB_ONLY } from '../web-only.js';
 import { WEB_ONLY } from '../web-only.js';
 import { COVER, checkCover, coverRules } from '../cover-spec.js';
+import { guardCover } from '../originality-check';
 import { AREAS, STANDARDS, checkStandards, findingLine, renderStandards, standardById, standardsIndex } from '../standards.js';
 import { SPLIT, deviceProblems } from '../platform-requirements.js';
 import { storeStatus, storeText } from '../store-quality';
@@ -813,6 +814,7 @@ export const TOOLS: Tool[] = [
         if (!['png', 'jpg', 'jpeg', 'webp'].includes(ext)) throw bad(`The ${tag} cover must be a png, jpg or webp file.`);
         const { row, bytes } = await readFile(c.env, p.id, path);
         if (row.size > 2 * 1024 * 1024) throw bad(`The ${tag} cover must be under 2 MB.`);
+        await guardCover(c.env, p, bytes, tag);   // a released game's new cover is reviewed as a release is (audit H5)
         const chk = checkCover(bytes); coverChecks[tag] = { size: chk.size, ...(chk.notes.length ? { fix: chk.notes } : {}) };
         const key = `covers/${p.id}-${tag === 'main' ? '' : tag + '-'}${now().toString(36)}.${ext}`;
         await c.env.FILES.put(key, bytes, { httpMetadata: { contentType: row.ctype } });
@@ -838,6 +840,8 @@ export const TOOLS: Tool[] = [
       if (mainPath) {
         const key = await storeCover(mainPath, 'main');
         await c.env.DB.prepare('UPDATE projects SET cover_key = ? WHERE id = ?').bind(key, p.id).run();
+        // the replaced cover file is not kept (audit L5), unless a language or a screenshot still points at it
+        if (now1.cover_key && now1.cover_key !== key && now1.cover_key.startsWith('covers/') && !String(now1.listing_i18n || '').includes(now1.cover_key)) await c.env.FILES.delete(now1.cover_key).catch(() => {});
         cover = `${c.origin}/api/media/${key}`;
       }
       if (perLang.some(([l]) => l !== own)) {

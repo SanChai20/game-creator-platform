@@ -116,7 +116,7 @@ export function TournamentPage({ slug }: { slug: string }) {
             <div className="tm-stat"><span>{t('Players', '玩家')}</span><b>{num(x.players)} <small>/ {num(x.max_players)}</small></b>
               <i className="tm-meter" aria-hidden="true"><i style={{ width: `${Math.min(100, Math.round((x.players / Math.max(1, x.max_players)) * 100))}%` }} /></i></div>
             <div className="tm-stat"><span>{t('Format', '赛制')}</span><b>{kindName(x.kind)}</b></div>
-            {x.prize && <div className="tm-stat"><span>{t('Prize', '奖品')}</span><b>{x.prize}</b></div>}
+            {x.prize && <div className="tm-stat"><span>{t('Prize', '奖品')}</span><b>{x.prize}</b><small className="dim fs-sm">{x.official ? t('Offered by the platform', '由平台提供') : t('Promised by the host, who hands it out. The platform does not hold or pay it.', '由主办者承诺并自行发放，平台不保管也不发放。')}</small></div>}
           </div>
         </div>
         <div className="tm-entry-act">

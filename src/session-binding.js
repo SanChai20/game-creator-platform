@@ -39,6 +39,7 @@ export async function bindingProblem(db, tok, t = Date.now()) {
   if (guest && r.claimed) return { code: SESSION_ENDED, reason: 'signed_in', message: 'You signed in, so this guest session ended. Reopen the game to keep playing on your account.' };
   if (r.user_id !== tok.u) return unknown;
   if (guest) return null;
+  if (r.login_id === 'revoked') return { code: SESSION_ENDED, reason: 'not_owned', message: 'This game was refunded, so this session ended. Buy it again to keep playing.' };
   if (r.login_id == null) return null;    // sessions started before binding existed run out with their token (six hours at most)
   if (!r.login_user || r.login_user !== tok.u || !(r.login_expires > t)) {
     return { code: SESSION_ENDED, reason: 'signed_out', message: 'You signed out or switched accounts, so this game session ended. Reopen the game to keep playing.' };

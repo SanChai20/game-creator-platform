@@ -23,6 +23,8 @@ function world() {
   for (const u of ['u_a', 'u_b', 'u_c', 'u_d', 'u_e']) q("INSERT INTO users (id, email, name, pw_hash, status, created_at) VALUES (?, ?, ?, '', 'active', 1)", u, u + '@x', 'Name ' + u);
   const game = (id, status = 'live', age = null) => q('INSERT INTO projects (id, owner_id, slug, title, status, live_version, price_cents, age, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, 0, ?, 1, 1)', id, 'u_c', id, 'Game ' + id, status, age);
   game('g1'); game('draft', 'draft'); game('adult', 'live', 18);
+  // every account here has played every game (src/clips.js: only players clip or report a game); u_e has played none
+  for (const u of ['u_a', 'u_b', 'u_c', 'u_d']) for (const g of ['g1', 'draft', 'adult']) q("INSERT INTO plays (id, project_id, version, env, user_id, started_at, last_beat_at) VALUES (?, ?, 1, 'live', ?, 1, 1)", `ps_${u}_${g}`, g, u);
   const row = (id) => db.sql.prepare('SELECT * FROM projects WHERE id = ?').get(id);
   return { db, q, row };
 }
@@ -33,6 +35,7 @@ const save = async (db, uid, p, raw = ok, t) => addClip(db, await prepareClip(db
 test('only signed-in players, of live games that take clips, within the limits', async () => {
   const { db, row } = world();
   await assert.rejects(prepareClip(db, null, row('g1'), ok), code('unauthenticated'));
+  await assert.rejects(prepareClip(db, 'u_e', row('g1'), ok), code('not_played'));   // audit H7: only someone who played it
   await assert.rejects(prepareClip(db, 'u_a', row('draft'), ok), code('clips_off'));
   await assert.rejects(prepareClip(db, 'u_a', row('adult'), ok), code('clips_off'));
   assert.equal(clipsOpen(row('adult')), false);
@@ -71,8 +74,12 @@ test('hiding, reports, deleting and who sees what', async () => {
   await assert.rejects(reportClip(db, c.id, 'u_a', 'spam'), code('own'));
   await reportClip(db, c.id, 'u_b', 'spam'); await reportClip(db, c.id, 'u_b', 'spam'); await reportClip(db, c.id, 'u_d', 'spam');
   assert.ok(await getClip(db, c.id, null));
+  await assert.rejects(reportClip(db, c.id, 'u_e', 'spam'), code('not_played'));   // only players of the game report (audit M3)
+  db.sql.prepare("INSERT INTO plays (id, project_id, version, env, user_id, started_at, last_beat_at) VALUES ('ps_e', 'g1', 1, 'live', 'u_e', 1, 1)").run();
   await reportClip(db, c.id, 'u_e', 'spam');
   assert.equal(await getClip(db, c.id, null), null);
+  // hidden by reports: the creator cannot show it again, only an admin (audit M4)
+  await assert.rejects(setHidden(db, c.id, 'u_c', false));
   assert.equal((await getClip(db, c.id, 'u_x', true)).hidden_by, 'reports');   // admins see it
   // the admin's queue lists it until an admin decides; keeping it hidden or showing it again takes it off the queue
   assert.deepEqual((await reportedClips(db)).map((x) => [x.id, x.reports, x.hidden]), [[c.id, 3, true]]);

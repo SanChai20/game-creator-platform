@@ -254,7 +254,9 @@ export async function recordMatch(db, projectId, queue, rawRanking, matchId, t =
   const ids = ranking.flat(), first = new Set(ranking[0] || []);
   if (ids.length < 2) return { cups: 0, brackets: 0 };
   const done = { cups: 0, brackets: 0 };
-  const cups = (await db.prepare("SELECT id FROM tournaments WHERE project_id = ? AND queue = ? AND kind = 'cup' AND status = 'running' AND starts_at <= ? AND ends_at > ?").bind(projectId, queue, t, t).all()).results || [];
+  // a cup counts from its published start, whether or not the ten-minute tick has opened it yet (audit L3)
+  const cups = (await db.prepare("SELECT id, status FROM tournaments WHERE project_id = ? AND queue = ? AND kind = 'cup' AND status IN ('running', 'signup') AND starts_at <= ? AND ends_at > ?").bind(projectId, queue, t, t).all()).results || [];
+  for (const c of cups) if (c.status === 'signup') await db.prepare("UPDATE tournaments SET status = 'running', updated_at = ? WHERE id = ? AND status = 'signup'").bind(t, c.id).run();
   for (const c of cups) {
     for (const u of ids) {
       const win = first.has(u) ? 1 : 0;

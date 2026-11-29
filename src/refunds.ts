@@ -14,7 +14,7 @@
 // the sale (and, if their share was already transferred, that much of the Transfer is reversed); the platform gives back
 // its own cut; Stripe keeps its processing fee, which the platform absorbs or the creator bears (refund_fee_bearer).
 import { AppError, notFound, type Env } from './env';
-import type { Settings } from './settings';
+import { getSettings, type Settings } from './settings';
 import { refundPurchase, UNCONFIRMED_PLAY_S } from './earnings';
 import { refundDecidedMail, refundReceivedMail, saleRefundedMail } from './mail';
 import { stripe } from './stripe';
@@ -73,15 +73,21 @@ export function refundReasons(s: RS, p: Pick<PurchaseRow, 'status' | 'provider' 
 /** Whether a buyer's refunds have reached the limit: `count` refunds within the period. 0 turns the limit off. */
 export const overRefundLimit = (s: Limits, recentRefunds: number) => (s.refund_limit_count || 0) > 0 && recentRefunds >= (s.refund_limit_count || 0);
 
+/** Sessions with no check-in and no heartbeat at all that make a refund's play time unconfirmed (audit D5). */
+export const SILENT_SESSIONS = 3;
+
 /** Play time per game for one player, measured by the platform alone (see earnings.ts playedSeconds): the sum of each
  *  session from its start to the last check-in of the page showing it, and how far the game's own heartbeats ran past
  *  those check-ins (which never adds play time, but means the platform could not confirm it). */
 async function playTimes(env: Env, userId: string, projectIds: string[]): Promise<Map<string, { played: number; unconfirmed: number }>> {
   const out = new Map<string, { played: number; unconfirmed: number }>();
   if (!projectIds.length) return out;
-  const r = await env.DB.prepare(`SELECT project_id, COALESCE(SUM((COALESCE(seen_at, started_at) - started_at) / 1000), 0) AS played, COALESCE(SUM(MAX(0, last_beat_at - COALESCE(seen_at, started_at)) / 1000), 0) AS unconfirmed FROM plays WHERE user_id = ? AND env = 'live' AND project_id IN (${projectIds.map(() => '?').join(',')}) GROUP BY project_id`)
-    .bind(userId, ...projectIds).all<{ project_id: string; played: number; unconfirmed: number }>();
-  for (const x of r.results) out.set(x.project_id, { played: Math.round(x.played || 0), unconfirmed: Math.round(x.unconfirmed || 0) });
+  const r = await env.DB.prepare(`SELECT project_id, COALESCE(SUM((COALESCE(seen_at, started_at) - started_at) / 1000), 0) AS played, COALESCE(SUM(MAX(0, last_beat_at - COALESCE(seen_at, started_at)) / 1000), 0) AS unconfirmed,
+      SUM(CASE WHEN seen_at IS NULL AND last_beat_at <= started_at THEN 1 ELSE 0 END) AS silent FROM plays WHERE user_id = ? AND env = 'live' AND project_id IN (${projectIds.map(() => '?').join(',')}) GROUP BY project_id`)
+    .bind(userId, ...projectIds).all<{ project_id: string; played: number; unconfirmed: number; silent: number }>();
+  // Sessions that never reported in at all (the page and the game both blocked) cannot be measured, so a few of them make
+  // the play time unconfirmed and the refund goes to a person instead of being automatic (audit D5).
+  for (const x of r.results) out.set(x.project_id, { played: Math.round(x.played || 0), unconfirmed: (x.silent || 0) >= SILENT_SESSIONS ? Number.MAX_SAFE_INTEGER : Math.round(x.unconfirmed || 0) });
   return out;
 }
 
@@ -90,7 +96,7 @@ async function accountReview(env: Env, s: Limits, userId: string, at: number): P
   const u = await env.DB.prepare('SELECT refund_review_at FROM users WHERE id = ?').bind(userId).first<{ refund_review_at: number | null }>();
   if (u?.refund_review_at) return 'account';
   if (!((s.refund_limit_count || 0) > 0)) return null;
-  const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM purchases WHERE user_id = ? AND status = 'refunded' AND gifted_by IS NULL AND refunded_at > ?").bind(userId, at - Math.max(1, s.refund_limit_days || 30) * 86400000).first<{ n: number }>();
+  const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM purchases WHERE user_id = ? AND status = 'refunded' AND gifted_by IS NULL AND duplicate = 0 AND refunded_at > ?").bind(userId, at - Math.max(1, s.refund_limit_days || 30) * 86400000).first<{ n: number }>();
   return overRefundLimit(s, r?.n || 0) ? 'frequent' : null;
 }
 
@@ -104,8 +110,9 @@ export async function refundStates(env: Env, s: RS & Limits, userId: string, pur
   const [times, reqs, refunded, acct] = await Promise.all([
     playTimes(env, userId, pids),
     env.DB.prepare(`SELECT ${REQ_COLS} FROM refund_requests WHERE purchase_id IN (${purchases.map(() => '?').join(',')})`).bind(...purchases.map((p) => p.id)).all<RefundRequestInfo & { purchase_id: string }>(),
-    // a gift that was given back (a friend's duplicate payment, a Stripe-side refund) is not this player's own refund
-    env.DB.prepare(`SELECT id, project_id FROM purchases WHERE user_id = ? AND status = 'refunded' AND gifted_by IS NULL AND project_id IN (${pids.map(() => '?').join(',')})`).bind(userId, ...pids).all<{ id: string; project_id: string }>(),
+    // a gift that was given back (a friend's duplicate payment, a Stripe-side refund) is not this player's own refund, and
+    // neither is a second payment given back at once (duplicate = 1, audit H3)
+    env.DB.prepare(`SELECT id, project_id FROM purchases WHERE user_id = ? AND status = 'refunded' AND gifted_by IS NULL AND duplicate = 0 AND project_id IN (${pids.map(() => '?').join(',')})`).bind(userId, ...pids).all<{ id: string; project_id: string }>(),
     accountReview(env, s, userId, at),
   ]);
   const reqOf = new Map(reqs.results.map(({ purchase_id, ...r }) => [purchase_id, r]));
@@ -366,4 +373,24 @@ export async function adminRefundRequests(env: Env) {
 /** An admin gives an account its self-service refunds back (or takes them away). */
 export async function setRefundReview(env: Env, userId: string, on: boolean): Promise<void> {
   await env.DB.prepare('UPDATE users SET refund_review_at = ? WHERE id = ?').bind(on ? now() : null, userId).run();
+}
+
+/**
+ * Refunds the buyers of games the platform removed (audit H6), up to `max` purchases a run: every paid purchase that is
+ * not a gift, as an admin refund (the buyer and the creator are emailed). A game is done once none is left.
+ */
+export async function removalRefunds(env: Env, pay: RefundPay = stripePay(env), max = 40, origin?: string): Promise<number> {
+  const s = await getSettings(env);
+  const games = (await env.DB.prepare("SELECT id FROM projects WHERE status = 'removed' AND removal_refunds = 1 LIMIT 5").all<{ id: string }>()).results;
+  let n = 0;
+  for (const g of games) {
+    const rows = (await env.DB.prepare("SELECT id FROM purchases WHERE project_id = ? AND status = 'paid' AND gifted_by IS NULL AND provider = 'stripe' AND price_cents > 0 LIMIT ?").bind(g.id, max - n).all<{ id: string }>()).results;
+    for (const r of rows) {
+      try { await adminRefund(env, s, 'removal', r.id, pay, origin); n++; }
+      catch (e) { console.error('removal refund failed', r.id, String(e)); }   // tried again on the next run
+    }
+    if (!rows.length) await env.DB.prepare('UPDATE projects SET removal_refunds = 0 WHERE id = ?').bind(g.id).run();
+    if (n >= max) break;
+  }
+  return n;
 }

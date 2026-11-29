@@ -110,18 +110,27 @@ export async function errorMessage(j: { error?: string; key?: string; params?: R
   if (j.key && lang !== 'en') { const m = await import('./errors').then((x) => x.errorText(j.key!, j.params), () => null); if (m) return m; }
   return j.error || `${t('Request failed', '请求失败')} (${status})`;
 }
-export async function api<T = any>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
+/** Opens the "Confirm it is you" dialog (src/confirm.tsx ConfirmHost) and says whether it was given. */
+let confirmHandler: null | (() => Promise<boolean>) = null;
+export const setConfirmHandler = (fn: () => Promise<boolean>) => { confirmHandler = fn; };
+export async function api<T = any>(path: string, opts: { method?: string; body?: unknown; confirmed?: boolean } = {}): Promise<T> {
   let r: Response, j: any;
   // "busy" (503): the platform's database is taking a rush of players. Wait a moment and try again, a little longer each
   // time and at a slightly different moment for each player, so the rush spreads out instead of failing.
   for (let attempt = 0; ; attempt++) {
+    // a network failure says so in the player's language, not with the browser's own text (audit L12)
     r = await fetch('/api' + path, {
       method: opts.method || (opts.body !== undefined ? 'POST' : 'GET'), credentials: 'same-origin',
       headers: opts.body !== undefined ? { 'content-type': 'application/json' } : undefined, body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-    });
+    }).catch(() => { throw new ApiError(t('Could not reach the server. Check your connection and try again.', '无法连接服务器。请检查网络后重试。'), 0, 'network'); });
     j = await r.json().catch(() => ({}));
     if (r.status !== 503 || j.code !== 'busy' || attempt >= 4) break;
     await new Promise((ok) => setTimeout(ok, (500 << attempt) * (0.5 + Math.random())));
+  }
+  // a sensitive change asks for a fresh proof it is the owner: once given, the same request is sent again
+  if (r.status === 403 && j.code === 'confirm_required' && confirmHandler && !opts.confirmed) {
+    if (await confirmHandler()) return api<T>(path, { ...opts, confirmed: true });
+    throw new ApiError(t('Not confirmed. Nothing was changed.', '未确认，未做任何更改。'), 403, 'not_confirmed');
   }
   if (!r.ok) throw new ApiError(await errorMessage(j, r.status), r.status, j.code, j.hint, j.key, j.params);
   return j as T;

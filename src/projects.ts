@@ -1,4 +1,5 @@
 // Projects, workspace files, static checks and version snapshots. Used by the MCP tools and the console API.
+import { guardListing, reindexTitle } from './originality-check';
 import { parse } from 'acorn';
 import { AppError, bad, forbidden, notFound, type Env, type Project, type User, type Version } from './env';
 import { getSettings } from './settings';
@@ -133,9 +134,10 @@ export async function updateProjectMeta(env: Env, p: Project, input: Record<stri
     }
     if (price !== p.price_cents) {
       // The regular price is the struck-through "was" price of a running sale, so it stays put until the sale ends;
-      // a price that goes up starts the wait before the next sale (src/sales.ts).
+      // a price that goes up starts the wait before the next sale (src/sales.ts). That includes going from free to paid
+      // (audit H4): a price nobody was ever charged cannot be struck through as the "was" price the same day.
       if (saleOf(p)) throw bad('This game is on sale. End the sale before changing its regular price.');
-      if (price > p.price_cents && p.price_cents > 0) put('price_raised_at', now());
+      if (price > p.price_cents) put('price_raised_at', now());
     }
     put('price_cents', price);
   }
@@ -151,8 +153,29 @@ export async function updateProjectMeta(env: Env, p: Project, input: Record<stri
     put('trial_minutes', mins);
   }
   if (!sets.length) return;
+  // a released game's listing is checked before it changes, as a release checks it (audit H5)
+  const title = typeof input.title === 'string' && input.title.trim().length >= 2 ? input.title.trim().slice(0, 80) : undefined;
+  const tagline = typeof input.tagline === 'string' ? input.tagline.slice(0, 140) : undefined;
+  const description = typeof input.description === 'string' ? input.description.slice(0, 4000) : undefined;
+  const translations = input.listing_translations && typeof input.listing_translations === 'object'
+    ? Object.values(input.listing_translations as Record<string, Record<string, unknown> | null>).flatMap((v) => (v ? Object.values(v).filter((x) => typeof x === 'string') : [])).join(' · ') : undefined;
+  await guardListing(env, p, { title, tagline, description, translations });
   put('updated_at', now());
   await env.DB.prepare(`UPDATE projects SET ${sets.join(', ')} WHERE id = ?`).bind(...vals, p.id).run();
+  if ((title !== undefined && title !== p.title) || (tagline !== undefined && tagline !== p.tagline)) await reindexTitle(env, p, { title: title ?? p.title, tagline: tagline ?? p.tagline });
+  // A released free game that starts to cost money keeps everyone who already had it (audit M12): each signed-in player
+  // who played it or added it to their library gets it at no charge, as a $0 purchase on record (provider 'kept').
+  const price = input.price_cents !== undefined ? Math.round(Number(input.price_cents)) : p.price_cents;
+  if (price > 0 && !(p.price_cents > 0) && (p.live_version || p.published_at)) await keepFreePlayers(env, p);
+}
+
+/** The $0 purchases that keep a free game with the players who had it, when it becomes paid. */
+export async function keepFreePlayers(env: Env, p: Pick<Project, 'id' | 'owner_id'>, t = now()) {
+  const who = `SELECT user_id FROM player_games WHERE project_id = ?1 UNION SELECT user_id FROM library_games WHERE project_id = ?1`;
+  await env.DB.prepare(`INSERT OR IGNORE INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, status, created_at)
+      SELECT 'pur_k' || lower(hex(randomblob(9))), w.user_id, ?1, ?2, 0, 0, 0, 'kept', 'kept:' || ?1 || ':' || w.user_id, 'paid', ?3
+      FROM (${who}) w JOIN users u ON u.id = w.user_id
+      WHERE w.user_id != ?2 AND u.status = 'active' AND NOT EXISTS (SELECT 1 FROM purchases x WHERE x.user_id = w.user_id AND x.project_id = ?1 AND x.status = 'paid')`).bind(p.id, p.owner_id, t).run();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -567,11 +590,11 @@ export async function snapshot(env: Env, p: Project, manifest: Manifest, note: s
 export function versionEligible(v: Version, browserRequired: boolean): { ok: boolean; reason: string; review?: 'needed' | 'pending' | 'denied' } {
   const report = parseJson<{ ok?: boolean; gpuLimited?: boolean; browser?: string }>(v.report, {});
   if (v.status === 'verified' && report.ok) return { ok: true, reason: 'Automated browser check passed.' };
-  if (v.human_ok && !browserRequired) return { ok: true, reason: 'A clean real-browser preview session qualified this version.' };
-  // The verification browser could not run this version (it needs WebGPU, or no browser was available). The creator's
-  // own preview session proves little on its own (its heartbeats are plain requests anyone can script, and the content
-  // review saw no frames), so such a version also needs an admin's approval.
-  if (v.human_ok && (report.gpuLimited || report.browser === 'unavailable')) {
+  // The verification browser could not pass this version. The creator's own preview session proves little on its own
+  // (its heartbeats are plain requests anyone can script, and the content review saw no frames), so a version qualified
+  // only by it always needs an admin's approval too (audit L8: the owner can no longer self-grant the check).
+  void browserRequired;
+  if (v.human_ok && v.status !== 'queued' && v.status !== 'deploying' && v.status !== 'verifying') {
     if (v.review === 'approved') return { ok: true, reason: 'Qualified by a clean preview session and approved by the platform.' };
     if (v.review === 'denied') return { ok: false, review: 'denied', reason: `The platform did not approve version ${v.n}${v.review_note ? `: ${v.review_note}` : '.'}` };
     if (v.review === 'pending') return { ok: false, review: 'pending', reason: `Version ${v.n} is waiting for the platform to review it. The verification browser could not run it, so a person checks it before it goes live; it is published as soon as it is approved.` };

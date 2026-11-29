@@ -79,6 +79,21 @@ social.get('/summary', async (c) => {
   return c.json({ enabled: true, profile: R.profileView(p), me, counts, invites, limits: { message_max: R.LIMITS.message_max, friends_max: limitsOf(s).friends_max } });
 });
 
+// Sharing the friend list with one game (audit D4): GCP.friends.list() answers only for games the player shared it with.
+social.get('/friends/share/:slug', async (c) => {
+  const u = requireUser(c);
+  const p = await c.env.DB.prepare('SELECT id FROM projects WHERE slug = ?').bind(c.req.param('slug')).first<{ id: string }>();
+  if (!p) return c.json({ shared: false });
+  return c.json({ shared: !!(await c.env.DB.prepare('SELECT 1 FROM friend_shares WHERE user_id = ? AND project_id = ?').bind(u.id, p.id).first()) });
+});
+social.post('/friends/share/:slug', async (c) => {
+  const u = requireUser(c), b = await c.req.json<{ on?: boolean }>().catch(() => ({} as any));
+  const p = await c.env.DB.prepare("SELECT id FROM projects WHERE slug = ? AND status = 'live'").bind(c.req.param('slug')).first<{ id: string }>();
+  if (!p) return c.json({ error: 'No such game.', code: 'not_found' }, 404);
+  await (b.on ? c.env.DB.prepare('INSERT INTO friend_shares (user_id, project_id, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING').bind(u.id, p.id, Date.now())
+    : c.env.DB.prepare('DELETE FROM friend_shares WHERE user_id = ? AND project_id = ?').bind(u.id, p.id)).run();
+  return c.json({ shared: !!b.on });
+});
 social.get('/friends', async (c) => {
   const u = requireUser(c), s = await enabled(c.env);
   const list = await R.listFriends(c.env.DB, u.id, limitsOf(s).friends_max) as { id: string; name: string; since: number }[];
@@ -325,7 +340,8 @@ social.post('/party/signal', async (c) => {
 });
 // where voice connects through: public STUN, and TURN for strict networks when the platform has a key for it
 social.get('/party/ice', async (c) => {
-  requireUser(c); await partiesOn(c.env, true);
+  const u = requireUser(c); await partiesOn(c.env, true);
+  await rateLimit(c.env, 'partyice:' + u.id, 30, 3600);   // each answer mints relay credentials (audit L12)
   c.header('cache-control', 'private, no-store');
   const servers: Record<string, unknown>[] = [{ urls: ['stun:stun.cloudflare.com:3478'] }];
   if (c.env.TURN_KEY_ID && c.env.TURN_KEY_TOKEN) {

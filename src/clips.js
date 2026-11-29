@@ -3,10 +3,10 @@
 // and the page uploads it here. Plain JS over a D1-shaped database (tests/clips.mjs); the API stores the video in R2.
 //
 // Rules, enforced here and nowhere else:
-//   - Signed-in players only (not guests), of a live, listed game that is not adults-only and whose creator has not turned
-//     clips off. Video only, webm or mp4, 1 to 31 seconds, at most 25 MB. At most 30 clips per account and 20 a day.
+//   - Signed-in players only (not guests) who have played the game, of a live, listed game that is not adults-only and whose creator has not turned
+//     clips off. Video only, webm or mp4 (checked from the file's own first bytes), 1 to 31 seconds, at most 25 MB. At most 30 clips per account and 20 a day.
 //   - A clip is public by its link and listed on its game's page. Its maker or an admin deletes it; the game's creator
-//     hides it. Three reports by different players hide it until an admin looks at it.
+//     hides it. Three reports by different players of the game hide it until an admin looks at it.
 
 export const LIMITS = { bytes: 25 * 1024 * 1024, min_ms: 1000, max_ms: 31000, per_user: 30, per_day: 20, title: 80, reports_hide: 3 };
 export const TYPES = { 'video/webm': 'webm', 'video/mp4': 'mp4' };
@@ -21,12 +21,27 @@ const rid = () => 'clp_' + [...crypto.getRandomValues(new Uint8Array(10))].map((
 /** Whether a game takes clips: the game row (id, status, hidden_at, age, clips_off). Adults-only is age 18 and up. */
 export const clipsOpen = (p) => !!p && p.status === 'live' && !p.hidden_at && !((p.age || 0) >= 18) && !p.clips_off;
 
+/** Whether the account has a live play of the game. */
+export async function playedGame(db, projectId, uid) {
+  return !!(await db.prepare("SELECT 1 AS x FROM plays WHERE project_id = ? AND user_id = ? AND env = 'live' LIMIT 1").bind(projectId, uid).first());
+}
+/** The video type a file's first bytes show: WebM (EBML header) or MP4 (an ftyp box), else ''. */
+export function sniffVideo(head) {
+  const b = head instanceof Uint8Array ? head : new Uint8Array(head || []);
+  if (b.length >= 4 && b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3) return 'video/webm';
+  if (b.length >= 12 && b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) return 'video/mp4';
+  return '';
+}
 /** Checks an upload before it is stored, and returns the row to store: { id, r2_key, ... }. */
 export async function prepareClip(db, uid, p, raw = {}, t = now()) {
   if (!uid) throw new ClipError(401, 'Sign in to save clips.', 'unauthenticated');
   if (!clipsOpen(p)) throw new ClipError(403, 'This game does not take clips.', 'clips_off');
-  const type = String(raw.type || '').split(';')[0].trim().toLowerCase();
-  if (!TYPES[type]) throw new ClipError(415, 'A clip is a WebM or MP4 video.', 'bad_type');
+  // A clip is a recording of playing the game (audit H7): the account must have played it, and the file must really be
+  // the video it says it is (its first bytes), whatever the request's content type claims.
+  if (!(await playedGame(db, p.id, uid))) throw new ClipError(403, 'Play the game before you save clips of it.', 'not_played');
+  const said = String(raw.type || '').split(';')[0].trim().toLowerCase();
+  const type = raw.head ? sniffVideo(raw.head) : said;
+  if (!TYPES[type] || (said && TYPES[said] && said !== type)) throw new ClipError(415, 'A clip is a WebM or MP4 video.', 'bad_type');
   const bytes = Math.floor(+raw.bytes || 0), ms = Math.floor(+raw.ms || 0);
   if (bytes <= 0) throw new ClipError(400, 'The clip is empty.', 'empty');
   if (bytes > LIMITS.bytes) throw new ClipError(413, 'A clip can be at most 25 MB.', 'too_big');
@@ -104,6 +119,7 @@ export async function setHidden(db, id, uid, hidden, admin = false, t = now()) {
   if (!c) throw new ClipError(404, 'No such clip.', 'not_found');
   if (c.owner_id !== uid && !admin) throw new ClipError(403, 'Only the game\'s creator can hide its clips.', 'forbidden');
   if (!hidden && c.hidden_by === 'admin' && !admin) throw new ClipError(403, 'An admin hid this clip.', 'forbidden');
+  if (!hidden && c.hidden_by === 'reports' && !admin) throw new ClipError(403, 'Players reported this clip. An admin will look at it.', 'forbidden');   // audit M4
   if (hidden) await db.prepare('UPDATE clips SET hidden_at = COALESCE(hidden_at, ?), hidden_by = ? WHERE id = ?').bind(t, admin && c.owner_id !== uid ? 'admin' : 'creator', id).run();
   else await db.prepare('UPDATE clips SET hidden_at = NULL, hidden_by = NULL, reports = 0 WHERE id = ?').bind(id).run();
   if (!hidden) await db.prepare('DELETE FROM clip_reports WHERE clip_id = ?').bind(id).run();
@@ -112,9 +128,11 @@ export async function setHidden(db, id, uid, hidden, admin = false, t = now()) {
 /** A player reports a clip (once each); enough reports hide it. */
 export async function reportClip(db, id, uid, reason, t = now()) {
   if (!uid) throw new ClipError(401, 'Sign in to report.', 'unauthenticated');
-  const c = await db.prepare('SELECT id, user_id FROM clips WHERE id = ?').bind(id).first();
+  const c = await db.prepare('SELECT id, user_id, project_id FROM clips WHERE id = ?').bind(id).first();
   if (!c) throw new ClipError(404, 'No such clip.', 'not_found');
   if (c.user_id === uid) throw new ClipError(400, 'You cannot report your own clip.', 'own');
+  // only a player of the game reports its clips, so three throwaway accounts cannot hide any clip (audit M3)
+  if (!(await playedGame(db, c.project_id, uid))) throw new ClipError(403, 'Play the game before you report its clips.', 'not_played');
   const r = await db.prepare('INSERT OR IGNORE INTO clip_reports (clip_id, user_id, reason, created_at) VALUES (?, ?, ?, ?)').bind(id, uid, clean(reason, 200) || null, t).run();
   if (!r.meta?.changes) return { reported: true };
   await db.prepare('UPDATE clips SET reports = reports + 1 WHERE id = ?').bind(id).run();

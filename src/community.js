@@ -8,8 +8,12 @@
 //     not shown. Accounts that are not active cannot post.
 //   - The creator pins (at most 3) and locks threads, and hides or restores any post on their board; an admin can too.
 //     Authors edit their own posts and remove them. Hiding a thread hides its replies with it.
-//   - Players report a post once each; at 3 reports it is hidden until the creator or an admin restores it.
+//   - Players of the game report a post once each; at 3 reports it is hidden until the creator or an admin restores it
+//     (a post by the creator is never hidden by reports: an admin looks at it). What its author removed stays removed,
+//     and what an admin hid only an admin restores. Posts follow the content rules and carry no links but the creator's.
 //   - A thread's author hears about replies under the bell, once per thread until they look at it again.
+
+import { writingProblem } from './text-rules.js';
 
 export const LIMITS = { reply: 1000, title_min: 3, title: 100, body: 2000, per_hour: 20, pinned: 3, report_hide: 3, page: 20 };
 export const REPORT_REASONS = ['spam', 'harassment', 'hate', 'spoilers', 'off_topic', 'other'];
@@ -23,12 +27,21 @@ const line = (v, n) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 const rid = () => 'bp_' + [...crypto.getRandomValues(new Uint8Array(10))].map((b) => b.toString(36).padStart(2, '0')).join('').slice(0, 16);
 const isMod = (p, viewer) => !!viewer && (viewer.id === p.owner_id || viewer.role === 'admin');
 
+/** The content rules for what is posted (audit D9): no links but the game creator's, nothing never allowed. */
+function checkWriting(p, viewer, ...parts) {
+  const problem = writingProblem(parts.filter(Boolean).join('\n'), { links: !!viewer && (viewer.id === p.owner_id || viewer.role === 'admin'), adult: (p.age || 0) >= 18 });
+  if (problem) throw new CommunityError(400, problem, 'not_allowed');
+}
+/** Whether this account opened the game, which is what a report needs (audit M3). */
+const playedGame = async (db, pid, uid) => !!(await db.prepare("SELECT 1 AS x FROM plays WHERE project_id = ? AND user_id = ? AND env = 'live' LIMIT 1").bind(pid, uid).first());
+
 // ----- review replies -----------------------------------------------------------------------------------------------
 /** The creator's reply to one review: creates or changes it. */
 export async function replyToReview(db, p, viewer, reviewer, body, t = now()) {
   if (!isMod(p, viewer)) throw new CommunityError(403, 'Only the game\'s creator can reply to its reviews.', 'forbidden');
   const b = text(body, LIMITS.reply);
   if (!b) throw new CommunityError(400, 'Write a reply first.', 'bad_request');
+  checkWriting(p, viewer, b);
   const r = await db.prepare('SELECT hidden FROM reviews WHERE project_id = ? AND user_id = ?').bind(p.id, reviewer).first();
   if (!r) throw new CommunityError(404, 'No such review.', 'not_found');
   if (reviewer === viewer.id) throw new CommunityError(409, 'You cannot reply to your own review.', 'own');
@@ -70,6 +83,7 @@ export async function startThread(db, p, viewer, raw = {}, t = now()) {
   const title = line(raw.title, LIMITS.title), body = text(raw.body, LIMITS.body);
   if (title.length < LIMITS.title_min) throw new CommunityError(400, `A title has ${LIMITS.title_min} to ${LIMITS.title} characters.`, 'bad_request');
   if (!body) throw new CommunityError(400, 'Write something first.', 'bad_request');
+  checkWriting(p, viewer, title, body);
   const id = rid();
   await db.prepare('INSERT INTO board_posts (id, project_id, user_id, title, body, created_at, updated_at, last_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind(id, p.id, viewer.id, title, body, t, t, t).run();
   return { ok: true, id };
@@ -83,6 +97,7 @@ export async function reply(db, p, viewer, threadId, raw = {}, t = now()) {
   if (th.locked && !isMod(p, viewer)) throw new CommunityError(409, 'This thread is locked.', 'locked');
   const body = text(raw.body, LIMITS.body);
   if (!body) throw new CommunityError(400, 'Write something first.', 'bad_request');
+  checkWriting(p, viewer, body);
   const id = rid();
   await db.batch([
     db.prepare('INSERT INTO board_posts (id, project_id, thread_id, user_id, body, created_at, updated_at, last_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind(id, p.id, th.id, viewer.id, body, t, t, t),
@@ -130,6 +145,7 @@ export async function editPost(db, p, viewer, id, raw = {}, t = now()) {
   const body = raw.body !== undefined ? text(raw.body, LIMITS.body) : r.body;
   const title = r.thread_id ? null : raw.title !== undefined ? line(raw.title, LIMITS.title) : r.title;
   if (!body || (!r.thread_id && title.length < LIMITS.title_min)) throw new CommunityError(400, 'A post needs a title (threads) and some text.', 'bad_request');
+  checkWriting(p, viewer, title, body);
   await db.prepare('UPDATE board_posts SET title = ?, body = ?, updated_at = ? WHERE id = ?').bind(title, body, t, r.id).run();
   return { ok: true };
 }
@@ -161,6 +177,9 @@ export async function moderatePost(db, p, viewer, id, raw = {}, t = now()) {
   if (raw.pinned !== undefined) await db.prepare('UPDATE board_posts SET pinned = ? WHERE id = ?').bind(raw.pinned ? 1 : 0, r.id).run();
   if (raw.locked !== undefined) await db.prepare('UPDATE board_posts SET locked = ? WHERE id = ?').bind(raw.locked ? 1 : 0, r.id).run();
   if (raw.hidden !== undefined) {
+    // what its author removed stays removed, with its text, and what an admin hid only an admin restores (audit M4)
+    if (!raw.hidden && r.hidden_by === 'author') throw new CommunityError(403, 'Its author removed this post.', 'forbidden');
+    if (!raw.hidden && r.hidden_by === 'admin' && viewer.role !== 'admin') throw new CommunityError(403, 'An admin hid this post.', 'forbidden');
     await setHidden(db, r, !!raw.hidden, viewer.id === p.owner_id ? 'creator' : 'admin', t);
     if (!raw.hidden) await db.prepare('UPDATE board_posts SET reports = 0 WHERE id = ?').bind(r.id).run();
   }
@@ -174,10 +193,13 @@ export async function reportPost(db, p, viewer, id, reason, t = now()) {
   const r = await db.prepare('SELECT * FROM board_posts WHERE id = ? AND project_id = ?').bind(id, p.id).first();
   if (!r || r.hidden_at) throw new CommunityError(404, 'No such post.', 'not_found');
   if (r.user_id === viewer.id) throw new CommunityError(409, 'This is your own post.', 'own');
+  // only players of the game report its posts, so three throwaway accounts cannot hide any post (audit M3)
+  if (viewer.role !== 'admin' && !(await playedGame(db, p.id, viewer.id))) throw new CommunityError(403, 'Play the game before you report posts on its board.', 'not_played');
   const ins = await db.prepare('INSERT INTO board_reports (post_id, user_id, reason, created_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING').bind(r.id, viewer.id, reason, t).run();
   if (ins.meta?.changes) {
     await db.prepare('UPDATE board_posts SET reports = reports + 1 WHERE id = ?').bind(r.id).run();
-    if (r.reports + 1 >= LIMITS.report_hide) await setHidden(db, r, true, 'reports', t);
+    // the creator's own posts (announcements, patch notes) are not hidden by reports: they wait for an admin (audit M3)
+    if (r.reports + 1 >= LIMITS.report_hide && r.user_id !== p.owner_id) await setHidden(db, r, true, 'reports', t);
   }
   return { ok: true };
 }

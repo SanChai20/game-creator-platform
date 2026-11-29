@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, dateTime, Fail, Link, navigate, num, query, t, usd, useAct, useApp, useData } from '../lib';
 import { Badge, Button, Card, Field, Help, ListPager, ListRow, Modal, Notice, PageHeader, Select, Stat, StatGrid, StatusBadge, Table, Textarea } from '../ui';
 import { EarningsSkeleton } from '../skeletons';
+import { useConfirmGate } from '../confirm';
 
 // Countries where Stripe can pay out to a connected account. The creator picks where their bank is.
 const COUNTRIES = 'US United States,GB United Kingdom,CA Canada,AU Australia,NZ New Zealand,SG Singapore,HK Hong Kong,JP Japan,DE Germany,FR France,ES Spain,IT Italy,NL Netherlands,BE Belgium,AT Austria,CH Switzerland,IE Ireland,PT Portugal,SE Sweden,NO Norway,DK Denmark,FI Finland,PL Poland,CZ Czechia,RO Romania,BG Bulgaria,GR Greece,HU Hungary,HR Croatia,SK Slovakia,SI Slovenia,EE Estonia,LV Latvia,LT Lithuania,LU Luxembourg,MT Malta,CY Cyprus,MX Mexico,BR Brazil,TH Thailand,MY Malaysia,AE United Arab Emirates,IN India,ID Indonesia,PH Philippines,KR South Korea,TW Taiwan,VN Vietnam,TR Türkiye,ZA South Africa,IL Israel,CL Chile,CO Colombia,PE Peru,AR Argentina'.split(',').map((x) => [x.slice(0, 2), x.slice(3)]);
@@ -89,6 +90,7 @@ export function Earnings() {
   const { data, error, loading, reload } = useData<any>('/console/earnings?summary=1');
   const [stamp, setStamp] = useState(0);
   const [country, setCountry] = useState('US'), [manual, setManual] = useState(false), [details, setDetails] = useState('');
+  const gate = useConfirmGate();   // payouts and withdrawals need a fresh proof it is you (audit H2)
 
   useEffect(() => {
     const p = query().get('payout'); if (!p) return;
@@ -102,8 +104,9 @@ export function Earnings() {
   if (loading && !data) return <EarningsSkeleton />;
   const b = data.balance, u = data.user, ready = u.payouts_enabled, enough = b.available >= data.min_cents;
   const pending = !!data.has_pending_withdrawal;
-  const setup = () => act('acct', async () => { const r = await api<{ url: string }>('/billing/payout-account', { body: { country } }); location.href = r.url; });
-  const withdraw = (method: 'stripe' | 'manual') => act('wd', async () => { await api('/billing/withdraw', { body: { method, details } }); setManual(false); setDetails(''); await reload(); setStamp((n) => n + 1); },
+  const setup = () => act('acct', () => gate.run(async () => { const r = await api<{ url: string }>('/billing/payout-account', { body: { country } }); location.href = r.url; }));
+  const resetCountry = () => { if (confirm(t('Start the payout setup again with another country? What you entered with Stripe so far is dropped.', '要用其他国家/地区重新开始收款设置吗？你目前在 Stripe 填写的内容将被丢弃。'))) act('reset', () => gate.run(async () => { await api('/billing/payout-account/reset', { body: {} }); await reload(); }), t('Choose the country of your bank account, then set up payouts again.', '请选择银行账户所在的国家/地区，然后重新开始设置。')); };
+  const withdraw = (method: 'stripe' | 'manual') => act('wd', async () => { await gate.run(async () => { await api('/billing/withdraw', { body: { method, details } }); }); setManual(false); setDetails(''); await reload(); setStamp((n) => n + 1); },
     method === 'stripe' ? t('Withdrawal sent to your payout account.', '提现已发送至你的收款账户。') : t('Withdrawal requested. An administrator will send it.', '已提交提现申请，管理员将为你打款。'));
 
   return (
@@ -140,8 +143,9 @@ export function Earnings() {
                         <p className="mute fs-sm">{t('Payouts go to your bank account through Stripe, which verifies your identity. This takes a few minutes and is done once.', '款项将通过 Stripe 打入你的银行账户，Stripe 会核实你的身份。整个过程只需几分钟，且只需完成一次。')}</p>
                         <div className="row wrapx">
                           {!u.has_payout_account && <Select style={{ maxWidth: 260 }} value={country} onChange={(e) => setCountry(e.target.value)} aria-label={t('Country of your bank account', '银行账户所在国家/地区')}>{COUNTRIES.map(([c, n]) => <option key={c} value={c}>{n}</option>)}</Select>}
-                          {!u.has_payout_account && <Help label={t('About the country', '关于国家/地区')} text={t('The country where your bank account is. Stripe uses it to ask for the right identity and bank details, and it cannot be changed later.', '你的银行账户所在的国家/地区。Stripe 会据此要求相应的身份和银行信息，设置后无法更改。')} />}
+                          {!u.has_payout_account && <Help label={t('About the country', '关于国家/地区')} text={t('The country where your bank account is. Stripe uses it to ask for the right identity and bank details. You can change it until the setup is finished.', '你的银行账户所在的国家/地区。Stripe 会据此要求相应的身份和银行信息。在设置完成前可以更改。')} />}
                           <Button variant="primary" onClick={setup} disabled={busy === 'acct'}>{u.has_payout_account ? t('Continue setup', '继续设置') : t('Set up payouts', '开始设置')}</Button>
+                          {u.has_payout_account && <Button variant="ghost" onClick={resetCountry} disabled={busy === 'reset'}>{t('Change country', '更改国家/地区')}{u.payout_country ? ` (${u.payout_country})` : ''}</Button>}
                         </div>
                       </div>
                     ))}
@@ -169,6 +173,7 @@ export function Earnings() {
         <Field label={t('Where should it be sent?', '款项应汇往何处？')} help={t('The account an administrator sends the money to by hand. Give everything needed to pay you, such as your PayPal address, or the bank name, account holder, IBAN and SWIFT code.', '管理员人工打款的收款账户。请填写打款所需的全部信息，例如 PayPal 账号，或银行名称、账户持有人、IBAN 和 SWIFT 代码。')}><Textarea value={details} onChange={(e) => setDetails(e.target.value)} maxLength={500} placeholder={t('For example: PayPal name@example.com, or bank name, account holder, IBAN and SWIFT.', '例如：PayPal 账号 name@example.com，或银行名称、户名、账号与 SWIFT 代码。')} autoFocus /></Field>
         <div className="row"><Button variant="primary" disabled={details.trim().length < 8 || busy === 'wd'} onClick={() => withdraw('manual')}>{t('Send request', '提交申请')}</Button><Button variant="ghost" onClick={() => setManual(false)}>{t('Cancel', '取消')}</Button></div>
       </div></Modal>}
+      {gate.dialog}
     </div>
   );
 }

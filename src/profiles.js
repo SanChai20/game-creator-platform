@@ -97,7 +97,7 @@ export async function profileOf(db, uid, { self = false, lang = 'en' } = {}) {
     db.prepare(`SELECT COUNT(*) AS games, COALESCE(SUM(g.seconds), 0) AS seconds FROM player_games g JOIN projects p ON p.id = g.project_id WHERE g.user_id = ? AND ${shownGame(self)}`).bind(uid).first(),
     db.prepare(`SELECT COUNT(*) AS n FROM achievement_unlocks a JOIN projects p ON p.id = a.project_id WHERE a.user_id = ? AND ${shownGame(self)}`).bind(uid).first(),
     db.prepare(`SELECT COUNT(*) AS n FROM reviews r JOIN projects p ON p.id = r.project_id WHERE r.user_id = ? AND r.hidden = 0 AND ${shownGame(self)}`).bind(uid).first(),
-    db.prepare("SELECT 1 AS x FROM users u WHERE u.id = ? AND (u.creator = 1 OR EXISTS (SELECT 1 FROM projects p WHERE p.owner_id = u.id AND p.published_at IS NOT NULL))").bind(uid).first(),
+    db.prepare("SELECT 1 AS x FROM users u WHERE u.id = ?1 AND ((u.creator = 1 AND (u.creator_plan IS NOT 'term' OR u.creator_until > ?2)) OR EXISTS (SELECT 1 FROM projects p WHERE p.owner_id = u.id AND p.published_at IS NOT NULL))").bind(uid, Date.now()).first(),
     db.prepare('SELECT best, days FROM challenge_streaks WHERE user_id = ?').bind(uid).first(),   // daily challenges (src/challenges.js)
   ]);
   // the showcase: the games the owner picked, in their order, else the most played

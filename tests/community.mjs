@@ -23,6 +23,9 @@ function world() {
   const db = d1(), q = (s, ...a) => db.sql.prepare(s).run(...a);
   for (const u of ['u_c', 'u_a', 'u_b', 'u_d', 'u_e']) q("INSERT INTO users (id, email, name, pw_hash, status, created_at) VALUES (?, ?, ?, '', 'active', 1)", u, u + '@x', 'Name ' + u);
   q("INSERT INTO projects (id, owner_id, slug, title, status, live_version, price_cents, created_at, updated_at) VALUES ('g', 'u_c', 'g', 'Game', 'live', 1, 0, 1, 1)");
+  // u_a, u_b, u_d and u_e played the game: only players report its posts (audit M3); u_f signed up and never played
+  q("INSERT INTO users (id, email, name, pw_hash, status, created_at) VALUES ('u_f', 'u_f@x', 'Name u_f', '', 'active', 1)");
+  for (const u of ['u_a', 'u_b', 'u_d', 'u_e']) q("INSERT INTO plays (id, project_id, version, env, user_id, started_at, last_beat_at) VALUES (?, 'g', 1, 'live', ?, 1, 1)", 'ps_' + u, u);
   const game = () => db.sql.prepare("SELECT * FROM projects WHERE id = 'g'").get();
   const who = (id, role = 'player') => ({ id, role });
   const notes = (uid, kind) => db.sql.prepare('SELECT * FROM notifications WHERE user_id = ? AND kind = ?').all(uid, kind);
@@ -78,6 +81,7 @@ test('hiding, reports and removing: players see removed posts as empty, the crea
   const r1 = await reply(db, game(), who('u_b'), th.id, { body: 'spam spam' });
   await assert.rejects(reportPost(db, game(), who('u_b'), r1.id, 'spam'), code('own'));
   await assert.rejects(reportPost(db, game(), who('u_a'), r1.id, 'nope'), code('bad_request'));
+  await assert.rejects(reportPost(db, game(), who('u_f'), r1.id, 'spam'), code('not_played'));
   for (const u of ['u_a', 'u_a', 'u_d']) await reportPost(db, game(), who(u), r1.id, 'spam');
   let v = await thread(db, game(), null, th.id);
   assert.equal(v.posts[0].hidden, null);

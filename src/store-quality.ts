@@ -16,7 +16,8 @@
 //                   (engagementFactor), so low-effort games sink.
 //   reports         players who played a game can report it (broken, low effort, …). Enough reports from different
 //                   players hide it from the store; it stays playable by link and comes back by itself when a new
-//                   version goes live (reviveStmts). Admin review (Admin, Reports) is optional, never needed to move on.
+//                   version goes live (reviveStmts), unless a report says it phishes, is malicious, stolen or offensive:
+//                   those wait for an admin (Admin, Reports).
 //   self-tuning     the ranking's engagement scales follow what is typical in the store (tuneStmts), every 10 minutes.
 //
 // Every number comes from what the platform measures (player_games, src/play-clock.ts) and from player ratings.
@@ -128,13 +129,19 @@ export function tuneStmts(db: D1Database, t = now()): D1PreparedStatement[] {
  * admin hid stays hidden. Runs in the same batch that switches the live version (src/go-live.ts).
  */
 export function reviveStmts(db: D1Database, pid: string, n: number, t = now()): D1PreparedStatement[] {
+  // Only reports a new version can answer (it does not work, it is low effort, other) are closed by one. Reports that it
+  // phishes, is malicious, stolen or offensive are about the creator's conduct, not a bug: they stay open, and a game
+  // hidden while any of them is open waits for an admin (audit M4).
+  const serious = `EXISTS (SELECT 1 FROM game_reports WHERE project_id = ?1 AND status = 'open' AND reason IN (${SERIOUS_REPORTS.map((r) => `'${r}'`).join(', ')}))`;
   return [
+    db.prepare(`UPDATE game_reports SET status = 'superseded', resolved_at = ?3, resolved_by = 'system' WHERE project_id = ?1 AND status = 'open' AND COALESCE(version, -1) != ?2 AND reason NOT IN (${SERIOUS_REPORTS.map((r) => `'${r}'`).join(', ')})`).bind(pid, n, t),
     db.prepare(`INSERT INTO events (project_id, kind, detail, version, actor, created_at) SELECT ?1, 'reports_superseded', 'A new version went live: the reports about the older one are closed and the game is back in the store.', ?2, 'system', ?3
-      WHERE EXISTS (SELECT 1 FROM projects WHERE id = ?1 AND hidden_reason = 'reports')`).bind(pid, n, t),
-    db.prepare("UPDATE game_reports SET status = 'superseded', resolved_at = ?3, resolved_by = 'system' WHERE project_id = ?1 AND status = 'open' AND COALESCE(version, -1) != ?2").bind(pid, n, t),
-    db.prepare("UPDATE projects SET hidden_at = NULL, hidden_reason = NULL WHERE id = ?1 AND hidden_reason = 'reports'").bind(pid),
+      WHERE EXISTS (SELECT 1 FROM projects WHERE id = ?1 AND hidden_reason = 'reports') AND NOT ${serious}`).bind(pid, n, t),
+    db.prepare(`UPDATE projects SET hidden_at = NULL, hidden_reason = NULL WHERE id = ?1 AND hidden_reason = 'reports' AND NOT ${serious}`).bind(pid),
   ];
 }
+/** Report reasons about conduct rather than quality: a new version does not close them (reviveStmts). */
+export const SERIOUS_REPORTS = ['phishing', 'malicious', 'stolen', 'offensive'] as const;
 
 /** A player "came back" when their last session is at least this long after their first. */
 const RETURN_GAP_MS = 20 * 3600 * 1000;

@@ -191,7 +191,14 @@ rt.post('/renew', async (c) => {
   if (left > RENEW_WITHIN_S) return c.json({ token: null, expires_in: left });
   const p = await env.DB.prepare('SELECT price_cents, owner_id, status FROM projects WHERE id = ?').bind(tok.g).first<{ price_cents: number; owner_id: string; status: string }>();
   if (!p || (tok.e === 'live' && p.status !== 'live')) throw new AppError(409, 'This game is offline.', 'offline');
-  if (tok.k === 'player' && p.price_cents > 0 && !(await owns(env, tok.u, tok.g))) throw new AppError(402, 'Buy the game to keep playing.', 'not_owned');
+  // A preview session of a paid game is a playtest tester's (audit L7): it is renewed while their playtest is open, not
+  // on ownership of the live game, which a tester does not need.
+  if (tok.k === 'player' && p.price_cents > 0) {
+    const ok = tok.e === 'preview'
+      ? await env.DB.prepare("SELECT 1 FROM playtests pt JOIN playtest_testers tt ON tt.playtest_id = pt.id WHERE pt.project_id = ? AND tt.user_id = ? AND pt.status = 'open' AND pt.closes_at > ?").bind(tok.g, tok.u, now()).first()
+      : await owns(env, tok.u, tok.g);
+    if (!ok) throw new AppError(402, tok.e === 'preview' ? 'This playtest has closed.' : 'Buy the game to keep playing.', 'not_owned');
+  }
   const life = isGuestId(tok.u) ? GUEST_SESSION_S : PLAY_SESSION_S, x = Math.floor(now() / 1000) + life;
   const token = await signPlayToken({ g: tok.g, e: tok.e, u: tok.u, n: tok.n, k: tok.k, s: tok.s, x, ...(tok.dbg ? { dbg: 1 } : {}) }, await playKey(env, tok.g));
   return c.json({ token, expires_in: life });
@@ -262,6 +269,8 @@ rt.post('/daily', async (c) => {
   return c.json(tok.e === 'live' ? d : { ...d, challenge: false, board: null });
 });
 
+/** A first place on a board with this many other players needs a session open at least this long (audit D3). */
+export const TOP_SCORE_BOARD_MIN = 5, TOP_SCORE_MIN_SESSION_MS = 15_000;
 rt.post('/score', async (c) => {
   const b = await body(c), tok = await authPlay(c.env, b.t);
   const board = String(b.board || 'default').slice(0, 40), scope = scopeOf(tok.g, tok.e), me = playerOf(tok), db = c.env.DB;
@@ -282,6 +291,15 @@ rt.post('/score', async (c) => {
       const row = await db.prepare('SELECT asc FROM boards WHERE project_id = ? AND board = ?').bind(scope, board).first<{ asc: number }>();
       if (!row) throw bad(`This game already has ${MAX_BOARDS} leaderboards. Reuse one of them.`);
       asc = !!row.asc;
+    }
+    // A score that would take first place on a board other players are on must come from a session that has been open a
+    // while (by the platform's clock, not the game's): a script cannot start a session and post a record at once (audit D3).
+    if (keeps && tok.k === 'player') {
+      const top = await db.prepare(`SELECT COUNT(*) AS n, ${asc ? 'MIN' : 'MAX'}(score) AS best FROM scores WHERE project_id = ? AND board = ? AND user_id != ?`).bind(scope, board, me).first<{ n: number; best: number | null }>();
+      if (top && top.n >= TOP_SCORE_BOARD_MIN && top.best != null && (asc ? score < top.best : score > top.best)) {
+        const play = await db.prepare('SELECT started_at FROM plays WHERE id = ?').bind(tok.s).first<{ started_at: number }>();
+        if (!play || now() - play.started_at < TOP_SCORE_MIN_SESSION_MS) throw new AppError(409, 'A new first place needs a longer play session. Keep playing and submit it again.', 'score_too_soon');
+      }
     }
     if (keeps) await c.env.DB.prepare(`INSERT INTO scores (project_id, board, user_id, name, score, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(project_id, board, user_id) DO UPDATE SET score = ${asc ? 'MIN' : 'MAX'}(score, excluded.score), name = excluded.name, updated_at = excluded.updated_at`).bind(scope, board, me, tok.n, score, now()).run();
     const mine = await c.env.DB.prepare('SELECT score FROM scores WHERE project_id = ? AND board = ? AND user_id = ?').bind(scope, board, me).first<{ score: number }>();
@@ -441,23 +459,33 @@ rt.post('/match-check', async (c) => {
   return c.json({ ended });
 });
 
+/** Rated matches a day between exactly the same players (audit M11). */
+const PAIR_RATED_PER_DAY = 3;
 // A match reports its result once; ratings move for ranked players (never for the verifier's throwaway sessions).
 rt.post('/match-result', async (c) => {
   const { g, e } = await gameWorker(c), b = await body(c), t = now();
   const id = String(b.match || '');
   if (!/^[a-f0-9]{16,40}$/.test(id)) throw bad('Unknown match.');
-  const m = await c.env.DB.prepare('SELECT queue, roster, ended_at FROM matches WHERE id = ? AND project_id = ? AND env = ?').bind(id, g, e).first<{ queue: string; roster: string; ended_at: number | null }>();
+  const m = await c.env.DB.prepare('SELECT m.queue, m.roster, m.ended_at, m.lobby, p.owner_id FROM matches m JOIN projects p ON p.id = m.project_id WHERE m.id = ? AND m.project_id = ? AND m.env = ?').bind(id, g, e).first<{ queue: string; roster: string; ended_at: number | null; lobby: number; owner_id: string }>();
   if (!m) throw new AppError(404, 'Unknown match.', 'not_found');
   if (m.ended_at) return c.json({ ok: true, already: true });
   const roster = JSON.parse(m.roster || '[]') as { id: string; k?: string }[];
-  // the verifier's throwaway sessions and preview test bots never move a rating
-  const ranked = new Set(roster.filter((r) => r.k !== 'verify' && r.k !== 'bot').map((r) => r.id));
+  // The verifier's throwaway sessions and preview test bots never move a rating, and neither does the game's own creator,
+  // whose game server reports the result (audit M11).
+  const ranked = new Set(roster.filter((r) => r.k !== 'verify' && r.k !== 'bot' && r.id !== m.owner_id).map((r) => r.id));
   const result = b.result && typeof b.result === 'object' ? b.result : {};
   const ranking = cleanRanking(result.ranking, ranked);   // each real player once, at their best place
   const done = await c.env.DB.prepare('UPDATE matches SET ended_at = ?, result = ? WHERE id = ? AND ended_at IS NULL').bind(t, JSON.stringify(result).slice(0, 16_000), id).run();
   if (!done.meta.changes) return c.json({ ok: true, already: true });
   if (result.aborted || ranking.length < 2) return c.json({ ok: true, rated: 0 });
+  // Players who picked each other (a private lobby or a code) play unrated (audit M11). In a queue, the same group rates
+  // at most PAIR_RATED_PER_DAY matches together a day, so two accounts cannot trade wins for rating or cup points.
+  if (m.lobby) return c.json({ ok: true, rated: 0, unrated: 'lobby' });
   const ids = ranking.flat();
+  const key = [...ids].sort().join(',');
+  const together = await c.env.DB.prepare(`SELECT COUNT(*) AS n FROM matches WHERE project_id = ? AND env = ? AND queue = ? AND created_at > ? AND ended_at IS NOT NULL AND id != ? AND (CASE WHEN json_valid(result) THEN json_extract(result, '$.rated') END) = ?`).bind(g, e, m.queue, t - 86400_000, id, key).first<{ n: number }>();
+  if ((together?.n || 0) >= PAIR_RATED_PER_DAY) return c.json({ ok: true, rated: 0, unrated: 'same_players' });
+  await c.env.DB.prepare("UPDATE matches SET result = json_set(CASE WHEN json_valid(result) THEN result ELSE '{}' END, '$.rated', ?) WHERE id = ?").bind(key, id).run();
   const rows = await c.env.DB.prepare(`SELECT user_id, rating FROM match_ratings WHERE project_id = ? AND env = ? AND queue = ? AND user_id IN (${ids.map(() => '?').join(',')})`).bind(g, e, m.queue, ...ids).all<{ user_id: string; rating: number }>();
   const ratings = new Map(rows.results.map((r) => [r.user_id, r.rating]));
   const delta = eloChanges(ranking, ratings);
@@ -516,6 +544,11 @@ rt.post('/friends', async (c) => {
   if (isGuestId(tok.u)) return none('guest', 'Sign in to play with friends.');
   if (tok.k === 'verify') return none('verify', 'The verification browser has no friends.');
   if (b.op === 'list') {
+    // The friend list is the player's to give (audit D4): a live game sees it only after the player shared it with this
+    // game from the friends panel. Inviting through the panel (GCP.friends.open) works without sharing.
+    if (tok.e === 'live' && !(await env.DB.prepare('SELECT 1 FROM friend_shares WHERE user_id = ? AND project_id = ?').bind(tok.u, tok.g).first())) {
+      return none('not_shared', 'The player has not shared their friends with this game. GCP.friends.open() lets them invite friends from the platform.');
+    }
     const list = await listFriends(env.DB, tok.u, 500) as { id: string; name: string }[];
     const pres = env.SOCIAL && list.length ? await socialHub(env, tok.u).snapshot(list.map((f) => f.id)).catch(() => ({} as Record<string, unknown>)) : {};
     const rank: Record<string, number> = { online: 0, away: 1, busy: 2, offline: 3 };

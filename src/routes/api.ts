@@ -2,7 +2,10 @@
 import { actBots, botOptions, botStatus, inviteBotFor, startBots, stopBots } from '../bots';
 import { Hono } from 'hono';
 import { AppError, bad, forbidden, notFound, type Env, type Project, type User } from '../env';
-import { clearGuestCookie, clientNet, createSession, endPreviousLogin, existingGuestId, guestCookieId, guestIdentity, userFromRequest, isGuestId, loginIdOf, newUserId, rateLimit, requireUser, sessionCookie, sessionToken, type Ctx } from '../auth';
+import { guardCover } from '../originality-check';
+import { writingProblem } from '../text-rules.js';
+import { trustedVoter, VOTER_WAIT } from '../voter-trust.js';
+import { clearGuestCookie, clientNet, createSession, endPreviousLogin, existingGuestId, guestCookieId, guestIdentity, userFromRequest, isGuestId, loginIdOf, newUserId, rateLimit, setMark, hasMark, underLimit, requireUser, sessionCookie, sessionToken, type Ctx } from '../auth';
 import { CODE_TTL_MS, checkCode, cleanName, confirmedUntil, markConfirmed, newSignupLink, normEmail, peekSignupLink, safeNext, startCode, takeSignupLink, validEmail } from '../email-auth';
 import { ALGS, PASSKEY_CHALLENGE_TTL_MS, passkeyName, verifyAssertion, verifyRegistration, type AssertionJSON, type RegistrationJSON } from '../passkey';
 import { sendAuthMail } from '../auth-mail';
@@ -66,7 +69,7 @@ import { addClip, ClipError, clipsOf, clipsOpen, countView, deleteClip, getClip,
 import { CommunityError, editPost, moderatePost, removePost, removeReviewReply, reply as boardReply, replyToReview, reportPost, setBoard, startThread, thread as boardThread, threads as boardThreads, withReplies } from '../community.js';
 import { CollectionError, addGame as addToList, browse as browseLists, createCollection, deleteCollection, follow as followList, listsFor, removeGame as removeFromList, reorder as reorderList, staffPicks, updateCollection, view as listView } from '../collections.js';
 import { BundleError, LIMITS as BUNDLE_LIMITS, bundleable, bundleDiscount, bundlesOf, bundleView, createBundle, myBundles, removeBundle, updateBundle } from '../bundles.js';
-import { CouponError, LIMITS as COUPON_LIMITS, batchKeys, checkDiscount, countDiscountUse, createDiscount, createKeys, disable as disableCoupon, discounted, listCoupons, redeemKey } from '../coupons.js';
+import { CouponError, LIMITS as COUPON_LIMITS, HOLD_MS as COUPON_HOLD_MS, batchKeys, checkDiscount, countDiscountUse, createDiscount, createKeys, disable as disableCoupon, discounted, listCoupons, redeemKey } from '../coupons.js';
 import { LIMITS as PLAYTEST_LIMITS, PlaytestError, answer, byCode, canPlay, closeExpired, closePlaytest, inviteView, join, listPlaytests, openPlaytest, results } from '../playtests.js';
 import { WishError, addWish, announceIssues, canWish, comingSoonGames, isComingSoon, isWished, removeWish, setComingSoon, wishCount, wishlistOf } from '../wishlist.js';
 // @ts-ignore plain JS module
@@ -76,7 +79,7 @@ import { claimGuest, guestProgress } from '../session-binding.js';
 import { pushTo, socialHub } from '../social';
 import { askForGift, cancelGiftRequest, checkGift, declineGift, gameGiftState, giftDelivered, giftableFriends, giftOverview, giftsOn } from '../gifts';
 // @ts-ignore plain JS module
-import { ensureProfile, relation } from '../social-rules.js';
+import { ensureProfile, relation, renameStmt } from '../social-rules.js';
 import { LibraryError, addToLibrary, libraryCounts, libraryList, libraryState, removeFromLibrary } from '../library.js';
 import { deleteFacts, deleteProject, deleteVerdict } from '../project-delete';
 import { pageMeta, parsePage } from '../paging';
@@ -168,6 +171,9 @@ api.get('/auth/signup/link', async (c) => {
 api.post('/auth/signup/confirm', async (c) => {
   const b = await c.req.json<{ token?: string }>().catch(() => ({} as any));
   await rateLimit(c.env, 'signupconfirm:' + clientNet(c.req.raw), 30, 3600);
+  // Closed sign-ups are checked before the link is used up, so it still works once they open again (audit L12).
+  const peek = await peekSignupLink(c.env, String(b.token || ''));
+  if (peek && !(await getSettings(c.env)).signups_open && !(await c.env.DB.prepare("SELECT 1 FROM users WHERE email = ? AND status != 'deleted'").bind(peek.email).first())) throw forbidden('Sign-ups are closed right now. Your link keeps working until it expires, so try it again later.');
   const l = await takeSignupLink(c.env, String(b.token || ''));
   if (!l) throw new AppError(400, 'This link has expired or was already used. Create your account again to get a new link.', 'bad_token');
   const t = now();
@@ -190,16 +196,25 @@ api.post('/auth/signup/confirm', async (c) => {
   return c.json({ ok: true, created, next: l.next });
 });
 
+/** Sign-in codes one email gets in 6 hours from networks it has never signed in from. */
+export const LOGIN_MAIL_PER_6H = 40;
+/** How long a network that signed in to an email stays known to it (it is still served past LOGIN_MAIL_PER_6H). */
+const KNOWN_NET_S = 90 * 86400;
 // Signing in, step 1: a 6-digit code to the email. Every email gets a handle back; only an account's email gets a code
 // (others get an email saying no account uses them), so neither the answer nor its timing tells who has an account.
 api.post('/auth/login', async (c) => {
   const b = await c.req.json<{ email?: string; next?: string }>().catch(() => ({} as any));
   const email = normEmail(b.email), net = clientNet(c.req.raw);
   if (!validEmail(email)) throw bad('Enter a valid email address.');
-  // per network (many emails from one place), and per email: a few codes per quarter hour, so no inbox is flooded
+  // Per network (many emails from one place), and per email from this network: a few codes per quarter hour. The limits
+  // per email are counted per asking network (audit H1), so a stranger asking for someone's codes uses up only their
+  // own allowance, never the owner's. Across all networks an email gets at most LOGIN_MAIL_PER_6H codes, so no inbox
+  // is flooded; past that only a network that has signed in to this email before is still served.
   await rateLimit(c.env, 'loginnet:' + net, 60, 900);
-  await rateLimit(c.env, 'logincode:' + email, 5, 900);
-  await rateLimit(c.env, 'loginall:' + email, 20, 86400 / 4);
+  await rateLimit(c.env, 'logincode:' + email + '|' + net, 5, 900);
+  await rateLimit(c.env, 'loginall:' + email + '|' + net, 20, 86400 / 4);
+  try { await rateLimit(c.env, 'loginmail:' + email, LOGIN_MAIL_PER_6H, 86400 / 4); }
+  catch (e) { if (!(await hasMark(c.env, 'loginok:' + email + '|' + net))) throw e; }
   const u = await c.env.DB.prepare("SELECT id, name, status FROM users WHERE email = ? AND status != 'deleted'").bind(email).first<{ id: string; name: string; status: string }>();
   const lang = pageLang(c.req.raw), { handle, code } = await startCode(c.env, 'login', email, u?.id || null);
   if (testMailbox(c.env, c.req.raw, email)) return c.json({ ok: true, challenge: handle, expires_in: Math.round(CODE_TTL_MS / 1000), test_code: u ? code : null });
@@ -220,6 +235,7 @@ api.post('/auth/login/verify', async (c) => {
     : new AppError(401, 'That code is not right. Use the code in the latest email from us.', 'bad_email_code');
   const u = await c.env.DB.prepare('SELECT status FROM users WHERE id = ?').bind(r.userId).first<{ status: string }>();
   if (u?.status !== 'active') throw forbidden('This account is suspended.');
+  await setMark(c.env, 'loginok:' + r.email + '|' + clientNet(c.req.raw), KNOWN_NET_S);
   await c.env.DB.prepare('UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?').bind(now(), r.userId).run();
   if (await twoFactorOn(c.env, r.userId)) return c.json({ ok: true, two_factor: true, challenge: await startChallenge(c.env, r.userId) });
   return c.json(await signIn(c, r.userId, 'email'));
@@ -348,7 +364,7 @@ api.post('/guest-progress', async (c) => {
 // ----- account: sign-ins, passkeys, two-factor, deletion (security review, finding 8) ------------------------------
 // Sensitive changes need a fresh proof that the person at this sign-in is its owner: signing in counts for ten minutes,
 // and after that a code we email or one of the account's passkeys (src/email-auth.ts, confirmedUntil).
-async function requireConfirmed(c: Ctx) {
+export async function requireConfirmed(c: Ctx) {
   if (!(await confirmedUntil(c.env, await loginIdOf(c.req.raw)))) throw new AppError(403, 'Confirm it is you first.', 'confirm_required');
 }
 /** Ends every sign-in of this account except the one making the request. */
@@ -416,6 +432,54 @@ api.post('/account/confirm/passkey', async (c) => {
   const id = await loginIdOf(c.req.raw);
   if (id) await markConfirmed(c.env, id);
   return c.json({ ok: true, confirmed_until: await confirmedUntil(c.env, id) });
+});
+
+// Changing the display name and the email address (audit D1). The name is checked like any public text. A new email is
+// proved with a code sent to it, from a sign-in that confirmed it is the owner; the old address is told about the change.
+api.post('/account/name', async (c) => {
+  const u = requireUser(c), b = await c.req.json<{ name?: string }>().catch(() => ({} as any));
+  const name = cleanName(b.name);
+  if (name.length < 2) throw new AppError(400, 'Use a name of 2 to 40 characters.', 'bad_request');
+  const why = writingProblem(name, { links: false });
+  if (why) throw new AppError(400, why, 'name_refused');
+  if (name === u.name) return c.json({ ok: true, name });
+  await rateLimit(c.env, 'rename:' + u.id, 5, 86400);
+  await c.env.DB.batch([
+    c.env.DB.prepare('UPDATE users SET name = ? WHERE id = ?').bind(name, u.id),
+    renameStmt(c.env.DB, u.id, name),
+  ]);
+  return c.json({ ok: true, name });
+});
+api.post('/account/email/send', async (c) => {
+  const u = requireUser(c), b = await c.req.json<{ email?: string }>().catch(() => ({} as any));
+  await requireConfirmed(c);
+  const email = normEmail(b.email);
+  if (!validEmail(email)) throw new AppError(400, 'Enter a valid email address.', 'bad_email');
+  if (email === u.email) throw new AppError(409, 'Your account already uses this email.', 'same_email');
+  await rateLimit(c.env, 'emailchange:' + u.id, 5, 3600);
+  if (await c.env.DB.prepare("SELECT 1 FROM users WHERE email = ? AND status != 'deleted'").bind(email).first()) throw new AppError(409, 'Another account uses this email.', 'email_taken');
+  const { handle, code } = await startCode(c.env, 'email', email, u.id);
+  if (!(await sendAuthMail(c.env, email, pageLang(c.req.raw), { kind: 'email_change_code', name: u.name, code: code! }))) throw emailFailed();
+  return c.json({ ok: true, challenge: handle });
+});
+api.post('/account/email', async (c) => {
+  const u = requireUser(c), b = await c.req.json<{ challenge?: string; code?: string }>().catch(() => ({} as any));
+  await requireConfirmed(c);
+  await rateLimit(c.env, 'emailcheck:' + u.id, 20, 900);
+  const r = await checkCode(c.env, 'email', String(b.challenge || ''), String(b.code || ''));
+  if (!r.ok || r.userId !== u.id) throw r.ok || r.reason === 'bad_code'
+    ? new AppError(401, 'That code is not right. Use the code in the latest email from us.', 'bad_email_code')
+    : new AppError(401, 'This code has expired or had too many wrong tries. Ask for a new code.', 'code_expired');
+  const t = now();
+  const upd = await c.env.DB.prepare("UPDATE users SET email = ?, email_verified_at = ? WHERE id = ? AND NOT EXISTS (SELECT 1 FROM users WHERE email = ? AND id != ?)").bind(r.email, t, u.id, r.email, u.id).run().catch(() => null);
+  if (!upd?.meta.changes) throw new AppError(409, 'Another account uses this email.', 'email_taken');
+  // codes and links still on their way to the old address stop working
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM email_codes WHERE email = ?').bind(u.email),
+    c.env.DB.prepare('DELETE FROM signup_links WHERE email = ?').bind(u.email),
+  ]);
+  await sendAuthMail(c.env, u.email, pageLang(c.req.raw), { kind: 'email_changed', name: u.name, email: r.email }).catch(() => false);
+  return c.json({ ok: true, email: r.email });
 });
 
 // Adding a passkey: the options for navigator.credentials.create(), then the browser's answer.
@@ -616,7 +680,7 @@ api.get('/categories/:tag', (c) => edgeCached(c, 30, async () => {
     genreCounts(c, 14, tag),
     c.env.DB.prepare(`SELECT COUNT(*) AS games, COALESCE(SUM(price_cents = 0), 0) AS free, COALESCE(SUM(published_at > ?), 0) AS new_week,
         COALESCE(SUM(playing), 0) AS playing
-      FROM projects WHERE status = 'live' AND tags LIKE ? ESCAPE '\\'`).bind(t - 7 * 86400000, like).first<{ games: number; free: number; new_week: number; playing: number }>(),
+      FROM projects WHERE status = 'live' AND hidden_at IS NULL AND tags LIKE ? ESCAPE '\\'`).bind(t - 7 * 86400000, like).first<{ games: number; free: number; new_week: number; playing: number }>(),   // the games its list can show (audit L1)
   ]);
   c.header('cache-control', 'public, max-age=30');
   return c.json({ tag, games: nums?.games || 0, free: nums?.free || 0, new_week: nums?.new_week || 0, playing: nums?.playing || 0, related });
@@ -713,7 +777,13 @@ api.get('/games/:slug', async (c) => {
     {
       // a visit from a shared link or another site's embed card (src/share.ts) is counted apart as well
       const shared = ['share', 'embed'].includes(c.req.query('ref') || '') ? 1 : 0;
-      c.executionCtx.waitUntil(c.env.DB.prepare('INSERT INTO game_daily (project_id, day, views, shared_views) VALUES (?, ?, 1, ?) ON CONFLICT(project_id, day) DO UPDATE SET views = views + 1, shared_views = shared_views + excluded.shared_views').bind(p.id, dayOf(now()), shared).run().catch(() => {}));
+      // one view per visitor (the account, else the network) and game every 6 hours: refreshes do not count (audit L2)
+      const who = u?.id || clientNet(c.req.raw), t = now();
+      c.executionCtx.waitUntil((async () => {
+        const fresh = await c.env.DB.prepare('INSERT INTO rate_limits (k, n, reset_at) VALUES (?1, 0, ?2) ON CONFLICT(k) DO UPDATE SET reset_at = ?2 WHERE reset_at < ?3').bind(`view:${p.id}:${who}`, t + 6 * 3600_000, t).run();
+        if (!fresh.meta.changes) return;
+        await c.env.DB.prepare('INSERT INTO game_daily (project_id, day, views, shared_views) VALUES (?, ?, 1, ?) ON CONFLICT(project_id, day) DO UPDATE SET views = views + 1, shared_views = shared_views + excluded.shared_views').bind(p.id, dayOf(t), shared).run();
+      })().catch(() => {}));
     }
   }
   const s = await getSettings(c.env), trial = owned ? null : await trialState(c.env, p, s, u?.id || null);
@@ -749,8 +819,8 @@ api.get('/games/:slug', async (c) => {
     // Gifts between friends: null when gifts are off or the game is free; otherwise the open requests either way.
     gift,
     // Bundles the game is in (src/bundles.js), and the complete-the-set price this player gets when they own another game of one.
-    bundles: p.price_cents > 0 && p.status === 'live' ? await bundlesOf(c.env.DB, p.id, u?.id || null) : [],
-    bundle_offer: u && !owned && p.price_cents > 0 ? await bundleOffer(c.env.DB, p, u.id) : null,
+    bundles: p.price_cents > 0 && p.status === 'live' ? await bundlesOf(c.env.DB, p.id, u?.id || null, await bundleSettled(c.env)) : [],
+    bundle_offer: u && !owned && p.price_cents > 0 ? await bundleOffer(c.env.DB, p, u.id, await bundleSettled(c.env)) : null,
     // A paid game's free trial, for a player who has not bought it: minutes offered and the time this account has left.
     trial,
     // What the game needs from the player's browser; the page compares it with what this browser has before launch.
@@ -780,8 +850,10 @@ api.get('/games/:slug/reviews', async (c) => {
   });
 });
 
-async function startPlay(c: Ctx, p: Project, envName: 'live' | 'preview', version: number, u: User, trialSeconds?: number, lifeS = PLAY_SESSION_S) {
-  const kind = u.id === p.owner_id || u.role === 'admin' ? 'owner' : 'player', sid = 'ps_' + rid(16), t = now(), trial = trialSeconds !== undefined;
+/** New guests from one network whose sessions count toward one game's plays in a day (audit D6). */
+const GUEST_COUNTED_PER_DAY = 10;
+async function startPlay(c: Ctx, p: Project, envName: 'live' | 'preview', version: number, u: User, trialSeconds?: number, lifeS = PLAY_SESSION_S, rowKind?: 'guest_extra') {
+  const tokKind = u.id === p.owner_id || u.role === 'admin' ? 'owner' : 'player', kind = rowKind || tokKind, sid = 'ps_' + rid(16), t = now(), trial = trialSeconds !== undefined;
   // An account's session is bound to the sign-in that started it (session-binding.js): it ends when that sign-in does.
   const login = isGuestId(u.id) ? null : await loginIdOf(c.req.raw);
   // The session, its start time, its device (this request's User-Agent) and a trial's end are all the platform's own record.
@@ -803,7 +875,7 @@ async function startPlay(c: Ctx, p: Project, envName: 'live' | 'preview', versio
   }
   // A trial token lasts only as long as the trial time left (plus a little slack for the last heartbeat); a full one six hours.
   const life = trial ? trialSeconds + 20 : lifeS;
-  const token = await signPlayToken({ g: p.id, e: envName, u: u.id, n: u.name, k: kind, s: sid, x: Math.floor(t / 1000) + life, ...(trial ? { tr: 1 } : {}) }, await playKey(c.env, p.id));
+  const token = await signPlayToken({ g: p.id, e: envName, u: u.id, n: u.name, k: tokKind, s: sid, x: Math.floor(t / 1000) + life, ...(trial ? { tr: 1 } : {}) }, await playKey(c.env, p.id));
   return { url: `${await gameUrl(c.env, c.get('origin'), p.id, envName)}?gcp_t=${token}`, session: sid, clock: await clockTicket(c.env.SESSION_SECRET, sid, u.id, login), version, player: { id: u.id, name: u.name, guest: isGuestId(u.id) }, ...(trial ? { trial: { remaining_seconds: trialSeconds } } : {}) };
 }
 
@@ -830,7 +902,10 @@ api.post('/games/:slug/play', async (c) => {
     if (g.cookie) await rateLimit(c.env, 'guestnew:' + clientNet(c.req.raw), 60, 3600);
     else await rateLimit(c.env, 'guestplay:' + g.id, 240, 3600);
     if (g.cookie) c.header('set-cookie', g.cookie, { append: true });
-    return c.json(await startPlay(c, p, 'live', p.live_version, { id: g.id, name: g.name, role: 'player' } as unknown as User, undefined, GUEST_SESSION_S));
+    // New guests from one network count toward a game's plays and rankings only up to GUEST_COUNTED_PER_DAY a day
+    // (audit D6): past that they still play, but their sessions are not counted ('guest_extra').
+    const counted = !g.cookie || await underLimit(c.env, `guestcount:${clientNet(c.req.raw)}:${p.id}`, GUEST_COUNTED_PER_DAY, 86400);
+    return c.json(await startPlay(c, p, 'live', p.live_version, { id: g.id, name: g.name, role: 'player' } as unknown as User, undefined, GUEST_SESSION_S, counted ? undefined : 'guest_extra'));
   }
   const u = requireUser(c);
   await rateLimit(c.env, 'play:' + u.id, 240, 3600);
@@ -943,6 +1018,19 @@ api.put('/console/projects/:id/coming-soon', async (c) => {
   return c.json(v);
 });
 
+/** A request body of at most `max` bytes, read no further than that (audit L5), or a 413 with `tooBig`. */
+async function bodyCapped(req: Request, max: number, tooBig: string): Promise<Uint8Array> {
+  const b = await readCapped(req, max);
+  if (!b) throw new AppError(413, tooBig, 'too_big');
+  return b;
+}
+/** Removes a cover that was replaced, unless something else still uses the same file (a screenshot, another language). */
+async function dropOldCover(env: Env, oldKey: string | null | undefined, newKey: string) {
+  if (!oldKey || oldKey === newKey || !oldKey.startsWith('covers/')) return;
+  const used = await env.DB.prepare('SELECT 1 FROM projects WHERE cover_key = ? OR listing_i18n LIKE ? LIMIT 1').bind(oldKey, `%${oldKey}%`).first();
+  if (!used) await env.FILES.delete(oldKey).catch(() => {});
+}
+
 // The game's cover from the console (the agent sets it with update_project's cover): a png, jpg or webp under 2 MB,
 // 16:9 at 1920x1080 ideally. It is the picture of the store card, the game page and a coming soon page.
 api.get('/console/projects/:id/cover', async (c) => {
@@ -953,17 +1041,16 @@ api.get('/console/projects/:id/cover', async (c) => {
 api.put('/console/projects/:id/cover', async (c) => {
   const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
   await rateLimit(c.env, 'cover:' + u.id, 30, 3600);
-  const len = Number(c.req.header('content-length') || 0);
-  if (len > COVER.max_bytes) throw bad('The cover must be under 2 MB.');
-  const bytes = new Uint8Array(await c.req.arrayBuffer());
+  const bytes = await bodyCapped(c.req.raw, COVER.max_bytes, 'The cover must be under 2 MB.');
   if (!bytes.length) throw bad('Choose an image to upload.');
-  if (bytes.length > COVER.max_bytes) throw bad('The cover must be under 2 MB.');
   const size = imageSize(bytes);
   if (!size) throw bad('The cover must be a png, jpg or webp image.');
+  await guardCover(c.env, p, bytes);   // a released game's new cover is reviewed as a release is (audit H5)
   const ext = size.type === 'jpeg' ? 'jpg' : size.type, ctype = size.type === 'jpeg' ? 'image/jpeg' : `image/${size.type}`;
   const key = `covers/${p.id}-${now().toString(36)}.${ext}`;
   await c.env.FILES.put(key, bytes, { httpMetadata: { contentType: ctype } });
   await c.env.DB.prepare('UPDATE projects SET cover_key = ?, updated_at = ? WHERE id = ?').bind(key, now(), p.id).run();
+  await dropOldCover(c.env, p.cover_key, key);   // the replaced cover is not kept (audit L5)
   await logEvent(c.env, p.id, 'cover', 'Cover uploaded from the console', null, u.name || u.id).catch(() => {});
   const chk = checkCover(bytes);
   return c.json({ cover: `${c.get('origin')}/api/media/${key}`, size: chk.size, notes: chk.notes });
@@ -1094,7 +1181,9 @@ api.get('/tournaments', async (c) => {
 });
 api.get('/tournaments/:slug', async (c) => {
   c.header('cache-control', 'private, no-store');
-  await tickTournaments(c.env.DB).catch(() => null);   // a round or a cup that just ran out shows its result
+  // a round or a cup that just ran out shows its result; one page view at a time runs it, at most every 30 seconds, so
+  // two views at once never close the same round twice (audit L3)
+  if (await rateLimit(c.env, 'tourtick', 1, 30).then(() => true, () => false)) await tickTournaments(c.env.DB).catch(() => null);
   const v = viewerOf(c), x = await viewTournament(c.env.DB, c.req.param('slug'), v?.id || null);
   if (!x) throw notFound('No such tournament.');
   const owner = await c.env.DB.prepare('SELECT owner_id FROM projects WHERE id = ?').bind(x.game?.id || '').first<{ owner_id: string }>();
@@ -1163,11 +1252,9 @@ api.get('/games/:slug/clips', async (c) => {
 api.post('/games/:slug/clips', async (c) => {
   requireUser(c); const { p, v } = await boardGame(c);
   if (!v) throw new AppError(401, 'Sign in to save clips.', 'unauthenticated');
-  const len = Number(c.req.header('content-length') || 0);
-  if (len > CLIP_LIMITS.bytes) throw new AppError(413, 'A clip can be at most 25 MB.', 'too_big');
   await rateLimit(c.env, 'clip:' + v.id, 10, 600);
-  const body = await c.req.arrayBuffer();
-  const row = await prepareClip(c.env.DB, v.id, p, { type: c.req.header('content-type'), bytes: body.byteLength, ms: c.req.query('ms'), title: c.req.query('title') }).catch(clipErr);
+  const body = await bodyCapped(c.req.raw, CLIP_LIMITS.bytes, 'A clip can be at most 25 MB.');
+  const row = await prepareClip(c.env.DB, v.id, p, { type: c.req.header('content-type'), head: body.subarray(0, 16), bytes: body.byteLength, ms: c.req.query('ms'), title: c.req.query('title') }).catch(clipErr);
   await c.env.FILES.put(row.r2_key, body, { httpMetadata: { contentType: row.type } });
   await addClip(c.env.DB, row);
   return c.json({ clip: clipView(c.get('origin'), (await getClip(c.env.DB, row.id, v.id))!) });
@@ -1193,7 +1280,8 @@ api.get('/clips/:id/video', async (c) => {
   const key = `clips/${x.id}.${x.type === 'video/mp4' ? 'mp4' : 'webm'}`, range = c.req.header('range');
   const obj = await c.env.FILES.get(key, range ? { range: c.req.raw.headers } : {});
   if (!obj) throw notFound('No such clip.');
-  const h: Record<string, string> = { 'content-type': x.type, 'accept-ranges': 'bytes', 'cache-control': x.hidden ? 'private, no-store' : 'public, max-age=3600', etag: obj.httpEtag,
+  // revalidated on every play (a 304 is cheap), so a clip that was hidden or deleted stops at once (audit L4)
+  const h: Record<string, string> = { 'content-type': x.type, 'accept-ranges': 'bytes', 'cache-control': x.hidden ? 'private, no-store' : 'private, no-cache', etag: obj.httpEtag,
     'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; sandbox" };
   const r = (obj as R2ObjectBody & { range?: { offset?: number; length?: number } }).range;
   if (range && r && typeof r.offset === 'number') {
@@ -1315,15 +1403,17 @@ api.get('/me/lists', async (c) => {
 const bundleErr = (e: unknown): never => { if (e instanceof BundleError) throw new AppError((e as any).status, e.message, (e as any).code); throw e; };
 /** What a game costs with a percentage off its regular price: the lower of that and any sale, at least 50 cents. */
 const bundlePrice = (p: any, pct: number | null) => { const sale = saleOf(p); return pct ? discounted(p.price_cents, pct, sale ? sale.price_cents : null) : sale ? sale.price_cents : p.price_cents; };
-async function bundleOffer(db: D1Database, p: any, uid: string) {
-  const d = await bundleDiscount(db, p.id, uid);
+/** Purchases made before this can no longer be refunded by their buyer, so they earn a bundle's discount (audit M13). */
+async function bundleSettled(env: Env) { return now() - Math.max(0, (await getSettings(env)).refund_window_hours) * 3600_000; }
+async function bundleOffer(db: D1Database, p: any, uid: string, settledBefore = Infinity) {
+  const d = await bundleDiscount(db, p.id, uid, settledBefore);
   if (!d) return null;
   const price_cents = bundlePrice(p, d.percent_off), now_cents = bundlePrice(p, null);
   return price_cents < now_cents ? { ...d, price_cents } : null;
 }
 api.get('/bundles/:slug', async (c) => {
   c.header('cache-control', 'private, no-store');
-  const u = c.get('user'), v = await bundleView(c.env.DB, c.req.param('slug'), u?.id || null, bundlePrice).catch(bundleErr);
+  const u = c.get('user'), v = await bundleView(c.env.DB, c.req.param('slug'), u?.id || null, bundlePrice, await bundleSettled(c.env)).catch(bundleErr);
   return c.json({ ...v, games: v.games.map((x: any) => ({ ...x, game: card(c.get('origin'), x.game) })) });
 });
 api.get('/console/bundles', async (c) => {
@@ -1381,7 +1471,7 @@ api.get('/console/projects/:id/coupons/keys/:batch', async (c) => {
 api.get('/games/:slug/coupon', async (c) => {
   const u = requireUser(c), p = await liveGame(c, c.req.param('slug'));
   await rateLimit(c.env, 'couponpeek:' + u.id, 30, 600);
-  const cp = await checkDiscount(c.env.DB, c.req.query('code'), p, u.id).catch(couponErr);
+  const cp = await checkDiscount(c.env.DB, c.req.query('code'), p, u.id, now(), false).catch(couponErr);
   const sale = saleOf(p);
   return c.json({ code: cp.code, percent_off: cp.percent_off, regular_cents: p.price_cents, price_cents: discounted(p.price_cents, cp.percent_off, sale ? sale.price_cents : null) });
 });
@@ -1576,13 +1666,18 @@ api.post('/games/:slug/reviews', async (c) => {
   if (!(rating >= 1 && rating <= 5)) throw bad('Rating must be 1 to 5.');
   if (u.id === p.owner_id) throw forbidden('You cannot review your own game.');
   if (s.review_requires_play && !(await c.env.DB.prepare("SELECT 1 FROM plays WHERE project_id = ? AND user_id = ? AND env = 'live' AND counted = 1 LIMIT 1").bind(p.id, u.id).first())) throw forbidden(`Play the game for at least ${s.play_min_seconds} seconds before reviewing it.`);
+  if (!(await trustedVoter(c.env.DB, u.id))) throw forbidden(VOTER_WAIT);   // audit D8
   await rateLimit(c.env, 'review:' + u.id, 30, 3600);
-  const old = await c.env.DB.prepare('SELECT rating, hidden FROM reviews WHERE project_id = ? AND user_id = ?').bind(p.id, u.id).first<{ rating: number; hidden: number }>();
+  const problem = writingProblem(text, { adult: ((p as any).age || 0) >= 18 });   // audit D9
+  if (problem) throw bad(problem);
   const t = now();
+  // The game's totals move by the review as it is stored inside the same transaction, never by what was read before
+  // it, so parallel first reviews from one account count once (audit M2). A hidden review's rating is not in the totals.
+  const old = 'SELECT rating, hidden FROM reviews WHERE project_id = ?1 AND user_id = ?2';
   await c.env.DB.batch([
+    c.env.DB.prepare(`UPDATE projects SET rating_sum = rating_sum + COALESCE((SELECT CASE WHEN hidden THEN 0 ELSE ?3 - rating END FROM reviews WHERE project_id = ?1 AND user_id = ?2), ?3),
+        rating_count = rating_count + CASE WHEN EXISTS (${old}) THEN 0 ELSE 1 END WHERE id = ?1`).bind(p.id, u.id, rating),
     c.env.DB.prepare('INSERT INTO reviews (project_id, user_id, rating, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(project_id, user_id) DO UPDATE SET rating = excluded.rating, body = excluded.body, updated_at = excluded.updated_at').bind(p.id, u.id, rating, text, t, t),
-    old ? (old.hidden ? c.env.DB.prepare('SELECT 1') : c.env.DB.prepare('UPDATE projects SET rating_sum = rating_sum + ? WHERE id = ?').bind(rating - old.rating, p.id))
-      : c.env.DB.prepare('UPDATE projects SET rating_sum = rating_sum + ?, rating_count = rating_count + 1 WHERE id = ?').bind(rating, p.id),
   ]);
   return c.json({ ok: true });
 });
@@ -1621,6 +1716,11 @@ async function checkout(c: Ctx, u: User, name: string, amount: number, metadata:
   // A build skill is final once bought: it shows in full the moment the payment succeeds and is never refunded. So is a
   // gift (src/gifts.ts): the friend gets the game the moment the payment succeeds, and gifts are never refunded.
   const skill = metadata.kind === 'skill', gift = metadata.kind === 'gift';
+  // nothing of a suspended creator is sold (audit H6): their games stay with the players who own them, unlisted
+  if (metadata.project_id) {
+    const o = await c.env.DB.prepare('SELECT u.status FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.id = ?').bind(metadata.project_id).first<{ status: string }>();
+    if (o?.status !== 'active') throw new AppError(409, 'This game is not for sale right now.', 'not_for_sale');
+  }
   const origin = c.get('origin'), brand = (await getSettings(c.env)).brand_name || DEFAULT_BRAND;
   const session = await stripe<{ id: string; url: string }>(c.env, 'POST', '/checkout/sessions', {
     // HearthCade is the seller of record and pays creators through Connect, which Stripe's Managed Payments (Stripe as
@@ -1707,9 +1807,12 @@ api.post('/games/:slug/buy', async (c) => {
   const cp = b.coupon ? await checkDiscount(c.env.DB, b.coupon, p, u.id).catch(couponErr) : null;
   const sale = saleOf(p), base = sale ? sale.price_cents : p.price_cents;
   const withCode = cp ? discounted(p.price_cents, cp.percent_off, sale ? sale.price_cents : null) : base;
-  const offer = await bundleOffer(c.env.DB, p, u.id), useBundle = !!offer && offer.price_cents < withCode;
+  const offer = await bundleOffer(c.env.DB, p, u.id, await bundleSettled(c.env)), useBundle = !!offer && offer.price_cents < withCode;
   const amount = useBundle ? offer!.price_cents : withCode;
-  return checkout(c, u, p.title, amount, { kind: 'game', user_id: u.id, project_id: p.id, ...(sale ? { sale_regular_cents: String(sale.regular_cents), sale_ends_at: String(sale.ends_at) } : {}), ...(cp && !useBundle ? { coupon_id: cp.id } : {}), ...(useBundle ? { bundle_id: offer!.bundle_id } : {}) }, `/g/${p.slug}`, true, sale ? sale.ends_at : undefined);
+  // a checkout with a code closes within the hour its use is held for (src/coupons.js HOLD_MS), so a code switched off
+  // meanwhile is honoured for at most that hour
+  const closeBy = Math.min(sale ? sale.ends_at : Infinity, cp && !useBundle ? now() + COUPON_HOLD_MS : Infinity);
+  return checkout(c, u, p.title, amount, { kind: 'game', user_id: u.id, project_id: p.id, ...(sale ? { sale_regular_cents: String(sale.regular_cents), sale_ends_at: String(sale.ends_at) } : {}), ...(cp && !useBundle ? { coupon_id: cp.id } : {}), ...(useBundle ? { bundle_id: offer!.bundle_id } : {}) }, `/g/${p.slug}`, true, Number.isFinite(closeBy) ? closeBy : undefined);
 });
 
 // ----- gifts between friends (src/gifts.ts) -------------------------------------------------------------------------------
@@ -1902,7 +2005,7 @@ async function applySession(env: Env, session: any): Promise<string> {
       if (!/UNIQUE/i.test(String((e as Error).message))) throw e;
       if (await env.DB.prepare('SELECT 1 FROM purchases WHERE provider_ref = ?').bind(session.id).first()) return 'game';
       if (pi) await stripe(env, 'POST', '/refunds', { payment_intent: pi, reason: 'duplicate', metadata: { session: session.id } }, 'dup:' + session.id);
-      await env.DB.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?)")
+      await env.DB.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, duplicate) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, 1)")
         .bind('pur_' + rid(20), m.user_id, p.id, p.owner_id, sale.priceCents, session.id, pi, now(), now()).run();
       return 'duplicate_refunded';
     }
@@ -1918,7 +2021,7 @@ async function applySession(env: Env, session: any): Promise<string> {
       // the friend made the game (it changed hands while the checkout was open): nothing to give, the payment goes back
       if (await env.DB.prepare('SELECT 1 FROM purchases WHERE provider_ref = ?').bind(session.id).first()) return 'gift';
       if (pi) await stripe(env, 'POST', '/refunds', { payment_intent: pi, reason: 'duplicate', metadata: { session: session.id } }, 'dup:' + session.id);
-      await env.DB.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, gifted_by) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, ?)")
+      await env.DB.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, duplicate, gifted_by) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, 1, ?)")
         .bind('pur_' + rid(20), m.recipient_id, p.id, p.owner_id, sale.priceCents, session.id, pi, now(), now(), m.user_id).run();
       return 'duplicate_refunded';
     }
@@ -1929,7 +2032,7 @@ async function applySession(env: Env, session: any): Promise<string> {
       if (!/UNIQUE/i.test(String((e as Error).message))) throw e;
       if (await env.DB.prepare('SELECT 1 FROM purchases WHERE provider_ref = ?').bind(session.id).first()) return 'gift';
       if (pi) await stripe(env, 'POST', '/refunds', { payment_intent: pi, reason: 'duplicate', metadata: { session: session.id } }, 'dup:' + session.id);
-      await env.DB.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, gifted_by) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, ?)")
+      await env.DB.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, duplicate, gifted_by) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, 1, ?)")
         .bind('pur_' + rid(20), m.recipient_id, p.id, p.owner_id, sale.priceCents, session.id, pi, now(), now(), m.user_id).run();
       return 'duplicate_refunded';
     }
@@ -2003,8 +2106,12 @@ api.post('/stripe/webhook', async (c) => {
   return c.json({ received: true });
 });
 
+// Where earnings go and taking them out are money moves: both need a fresh proof it is the owner (audit H2), as passkeys,
+// two-factor and deleting the account do.
 api.post('/billing/payout-account', async (c) => {
   const u = requireUser(c), origin = c.get('origin');
+  await requireConfirmed(c);
+  await rateLimit(c.env, 'payoutacct:' + u.id, 10, 3600);
   const b = await c.req.json<{ country?: string }>().catch(() => ({} as any));
   let acct = u.stripe_account;
   if (!acct) {
@@ -2032,6 +2139,17 @@ api.post('/billing/payout-account', async (c) => {
   return c.json({ url: link.url });
 });
 
+// A payout account that never finished setting up can be dropped, so a creator who picked the wrong country (or moved)
+// starts again with the right one (audit D2). Once payouts are on, or money went to the account, it stays.
+api.post('/billing/payout-account/reset', async (c) => {
+  const u = requireUser(c);
+  await requireConfirmed(c);
+  await rateLimit(c.env, 'payoutreset:' + u.id, 5, 86400);
+  const r = await c.env.DB.prepare(`UPDATE users SET stripe_account = NULL, payout_country = NULL WHERE id = ?1 AND stripe_account IS NOT NULL AND COALESCE(stripe_payouts_enabled, 0) = 0
+      AND NOT EXISTS (SELECT 1 FROM withdrawals WHERE user_id = ?1 AND method = 'stripe' AND status IN ('pending', 'paid'))`).bind(u.id).run();
+  if (!r.meta.changes) throw new AppError(409, 'This payout account is already in use, so its country cannot be changed. Contact support to move it.', 'payout_in_use');
+  return c.json({ ok: true });
+});
 api.post('/billing/payout-account/refresh', async (c) => {
   const u = requireUser(c);
   if (!u.stripe_account) return c.json({ payouts_enabled: false });
@@ -2042,6 +2160,8 @@ api.post('/billing/payout-account/refresh', async (c) => {
 
 api.post('/billing/withdraw', async (c) => {
   const u = requireUser(c), s = await getSettings(c.env), env = c.env;
+  await requireConfirmed(c);
+  await rateLimit(env, 'withdraw:' + u.id, 5, 3600);
   const b = await c.req.json<{ method?: string; details?: string }>().catch(() => ({} as any));
   const method = b.method === 'manual' ? 'manual' : 'stripe';
   const bal = await balanceOf(env, u.id), amount = bal.available;

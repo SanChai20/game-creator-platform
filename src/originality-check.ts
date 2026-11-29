@@ -2,7 +2,7 @@
 // code, its files and its look, and compares them with the live games of other creators (only versions that existed
 // before this one). Code everyone starts from (templates, kits, libraries) is ignored. Clear copies and uploads
 // that are not games fail the check; Workers AI's decision models (Clef) are asked only about borderline cases, under a daily cap.
-import type { Env, Project, Version } from './env';
+import { AppError, type Env, type Project, type Version } from './env';
 import { ensureVersionMeta, logEvent, verKey } from './projects';
 import { getSettings } from './settings';
 import { aiDecide, type Question } from './ai';
@@ -14,7 +14,7 @@ import { JUDGE_QUESTIONS, PRINTS_VERSION, bundlePrints, compare, CLEF_COPY, FLAS
 // @ts-ignore plain JS module
 import { decodePng } from './craft-review.js';
 // @ts-ignore plain JS module
-import { contentCheck } from './content-check.js';
+import { contentCheck, contentRules } from './content-check.js';
 
 const ASSET = /\.(png|jpe?g|webp|gif|avif|ktx2|basis|mp3|ogg|wav|m4a|aac|opus|flac|glb|gltf|bin|obj|fbx|woff2?|ttf|otf|wasm|data|pck)$/i;
 const CODE = /\.(m?js|cjs|html?)$/i;
@@ -170,7 +170,7 @@ export const matchedText = (m: { why: string[] }) => m.why.join('; ') || 'parts 
 /** The named things two games share, for the creator to rename. */
 const namesText = (m: any) => m.kin?.name_examples?.length ? ` Names found in both: ${m.kin.name_examples.join(', ')}${m.kin.shared_names > m.kin.name_examples.length ? ` and ${m.kin.shared_names - m.kin.name_examples.length} more` : ''}.` : '';
 
-async function aiBudget(env: Env, purpose: string): Promise<boolean> {
+export async function aiBudget(env: Env, purpose: string): Promise<boolean> {
   const s = await getSettings(env), content = purpose.startsWith('content');
   if (!(content ? s.content_check : s.dup_ai) || !env.AI || env.DEPLOY_DRIVER === 'local') return false;
   const day = dayOf(now());
@@ -304,4 +304,63 @@ export async function publishGate(env: Env, p: Project, v: Version): Promise<str
   // the version going live is indexed under the title and tagline it goes live with (a refused one is not)
   if (!(top && top.verdict === 'copy')) await indexIdentity(env, p, v.n, me.names || [], me.look);
   return top && top.verdict === 'copy' ? `Version ${v.n} matches "${top.title}" (/g/${top.slug}) by another creator: ${matchedText(top)}.${namesText(top)} Publishing copies of other creators' games is not allowed: give it its own title, tagline and names, and your own code and look.` : null;
+}
+
+// ---- a live game's listing, changed after release (audit H5) ----------------------------------------------------------
+// The release gate checks a version's listing when it goes live. A listing changed later (title, tagline, description,
+// a cover) is checked here before it is stored: the content rules on the text, the title against other creators' live
+// games, and the cover by the content review when AI is available (otherwise it is logged for the admins to look at).
+const playedOnce = (p: Pick<Project, 'live_version' | 'published_at'>) => !!(p.live_version || (p as any).published_at);
+async function liveDeclared(env: Env, p: Project) {
+  const v = p.live_version ? await env.DB.prepare('SELECT * FROM versions WHERE project_id = ? AND n = ?').bind(p.id, p.live_version).first<Version>() : null;
+  return v ? await ensureVersionMeta(env, v).then((m) => m.meta.meta.content).catch(() => null) : null;
+}
+export interface ListingText { title?: string; tagline?: string; description?: string; translations?: string }
+/** Throws when the new listing text of a released game breaks the content rules or takes another live game's title. */
+export async function guardListing(env: Env, p: Project, next: ListingText): Promise<void> {
+  if (!playedOnce(p)) return;
+  const changed: string[] = (['title', 'tagline', 'description'] as const).filter((k) => next[k] !== undefined && next[k] !== (p as any)[k]);
+  if (next.translations) changed.push('listing_translations');
+  if (!changed.length) return;
+  const s = await getSettings(env);
+  const text = [next.title ?? p.title, next.tagline ?? p.tagline, next.description ?? p.description, next.translations].filter(Boolean).join(' · ');
+  if (s.content_check) {
+    const r = contentRules(text, (await liveDeclared(env, p)) as any) as { reason?: string; category?: string } | null;
+    if (r?.reason) {
+      await logEvent(env, p.id, 'content_flagged', `listing: ${r.category}: ${r.reason}`.slice(0, 300), p.live_version ?? null, 'content');
+      throw new AppError(409, `This listing change was not saved: ${r.reason} A live game's listing follows the same content rules as a release.`, 'listing_refused');
+    }
+  }
+  if (next.title !== undefined && next.title !== p.title && s.dup_check) {
+    const keys = identityKeys({ title: next.title, tagline: '', names: [], look: null }).strong;
+    if (keys.length) {
+      const other = await env.DB.prepare(`SELECT p.title, p.slug FROM id_index i CROSS JOIN projects p ON p.id = i.project_id AND p.live_version = i.version AND p.status = 'live' AND p.owner_id != ? WHERE i.h IN (${keys.map(() => '?').join(',')}) LIMIT 1`).bind(p.owner_id, ...keys).first<{ title: string; slug: string }>();
+      if (other) throw new AppError(409, `Another creator's live game is already called "${other.title}" (/g/${other.slug}). Give this game a title of its own.`, 'title_taken');
+    }
+  }
+  await logEvent(env, p.id, 'listing_changed', `Listing changed after release: ${changed.join(', ')}`, p.live_version ?? null, 'listing').catch(() => {});
+}
+/** After a released game's title or tagline changed: its identity keys follow, so a later copy of the new name is found. */
+export async function reindexTitle(env: Env, before: Pick<Project, 'id' | 'title' | 'tagline' | 'live_version'>, after: { title: string; tagline: string | null }) {
+  if (!before.live_version) return;
+  const old = identityKeys({ title: before.title, tagline: before.tagline, names: [], look: null }).strong;
+  const neu = identityKeys({ title: after.title, tagline: after.tagline, names: [], look: null }).strong;
+  const drop = old.filter((h) => !neu.includes(h)), add = neu.filter((h) => !old.includes(h));
+  const st: D1PreparedStatement[] = [];
+  if (drop.length) st.push(env.DB.prepare(`DELETE FROM id_index WHERE project_id = ? AND h IN (${drop.map(() => '?').join(',')})`).bind(before.id, ...drop));
+  for (const h of add) st.push(env.DB.prepare('INSERT OR IGNORE INTO id_index (h, project_id, version) VALUES (?, ?, ?)').bind(h, before.id, before.live_version));
+  if (st.length) await env.DB.batch(st).catch((e) => console.error('identity reindex failed', before.id, String(e)));
+}
+/** Throws when a released game's new cover is refused by the content review. Without AI it is logged for the admins. */
+export async function guardCover(env: Env, p: Project, bytes: Uint8Array, lang = 'main'): Promise<void> {
+  if (!playedOnce(p)) return;
+  const s = await getSettings(env);
+  if (!s.content_check) return;
+  const ai = (await aiBudget(env, 'content_cover')) ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 20000, extra) : null;
+  if (!ai) { await logEvent(env, p.id, 'cover_unreviewed', `Cover (${lang}) changed after release with no content review available`, p.live_version ?? null, 'content').catch(() => {}); return; }
+  const r = await contentCheck({ listing: { title: p.title, tagline: p.tagline, description: p.description }, shot: bytes, content: await liveDeclared(env, p), ai, threshold: s.content_ai_threshold / 100, matureAllowed: s.mature_allowed });
+  if (!r.ok && s.content_block) {
+    await logEvent(env, p.id, 'content_flagged', `cover (${lang}): ${r.category}: ${r.reason}`.slice(0, 300), p.live_version ?? null, 'content');
+    throw new AppError(409, `This cover was not saved: ${r.reason}`, 'cover_refused');
+  }
 }

@@ -13,6 +13,7 @@
 //   - Only a player who has played the live game may vote on it, never its owner, and only while voting is open; a
 //     vote scores every criterion from 1 to 5 and can be changed until voting closes.
 //   - An entry is ranked once it has at least `min_votes` voters; the others are listed unranked.
+import { trustedVoter, VOTER_WAIT } from './voter-trust.js';
 
 export const LIMITS = { title: 80, theme: 80, description: 2000, criteria: 5, criterion: 40, open_per_host: 3, entries_per_creator: 3, min_votes: 3,
   entry_days_max: 60, voting_days_max: 30, festival_days_max: 30, min_hours: 1 };
@@ -152,6 +153,7 @@ export async function vote(db, j, uid, pid, scores, t = now()) {
   if (!e) throw new JamError(404, 'No such entry.', 'not_found');
   if (e.user_id === uid || e.owner_id === uid) throw new JamError(403, 'You cannot vote on your own entry.', 'own_entry');
   if (!(await db.prepare("SELECT 1 AS x FROM plays WHERE user_id = ? AND project_id = ? AND env = 'live' LIMIT 1").bind(uid, pid).first())) throw new JamError(403, 'Play the game before you vote on it.', 'not_played');
+  if (!(await trustedVoter(db, uid, t))) throw new JamError(403, VOTER_WAIT, 'new_account');   // audit D8
   const criteria = parse(j.criteria, []), out = {};
   for (const c of criteria) {
     const v = Math.round(Number(scores?.[c]));
