@@ -111,7 +111,7 @@ async function main() {
     ADM = client(); await signIn(ADM, process.env.ADMIN_EMAIL || 'admin@example.com').catch(() => assert.fail('an admin from an earlier run exists; start from a clean local database (rm -rf .wrangler/state) or set ADMIN_EMAIL'));
   }
   assert.equal((await B.get('/api/admin/overview')).status, 403);
-  must(await ADM.put('/api/admin/settings', { play_min_seconds: 2, verify_human_min_seconds: 2, earnings_hold_days: 0, refund_window_hours: 0, withdraw_min_cents: 300, new_creator_days: 0, new_shelf: false }));
+  must(await ADM.put('/api/admin/settings', { play_min_seconds: 2, verify_human_min_seconds: 2, earnings_hold_days: 0, refund_window_hours: 0, withdraw_min_cents: 300, new_creator_days: 0, new_shelf: false, projects_per_user: 100 }));
   ok('first admin claimed; non-admin blocked; settings changed');
 
   // OAuth: dynamic registration + PKCE authorization code
