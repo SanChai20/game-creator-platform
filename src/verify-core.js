@@ -1129,7 +1129,7 @@ export function applyDeviceResults(report, results) {
     const label = `Plays on ${r.label} (touch screen, ${r.viewport})`;
     if (r.ok) report.checks.push({ id: 'device_' + r.id, ok: true, label, detail: `Started in ${r.loadMs} ms and kept running through taps and a drag${r.runtime && r.runtime.fixes ? `; platform fixes on: ${r.runtime.fixes.join(', ') || 'none'}` : ''}.`, hint: '' });
     else { failed.push(r); report.checks.push({ id: 'device_' + r.id, ok: false, label, detail: r.problems.join(' '), hint: `Platform requirement: every game must be playable on ${r.kind === 'mobile' ? 'phones' : 'tablets'}. ${deviceFix(r.problems[0])} Then deploy_preview again.` }); }
-    for (const n of r.notes) report.notes.push(`On ${r.label}: ${n}`);
+    for (const n of r.notes) report.notes.push(n.startsWith(`On ${r.label}`) ? n : `On ${r.label}: ${n}`);   // zone notes already name the device
     if (r.turn && !r.turn.ok) report.notes.push(`On ${r.label}, turned ${r.turn.to === 'portrait' ? 'upright' : 'sideways'} (${r.turn.viewport}): ${r.turn.problem}`);
   }
   if (failed.length) {

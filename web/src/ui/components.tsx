@@ -101,7 +101,10 @@ export function ListRow({ to, media, title, meta, tail, className }: { to?: stri
 
 // ---- data -------------------------------------------------------------------------------------
 /** One figure with its label and a line of context. The value rolls up when it first shows. Put several in a StatGrid. */
-export function Stat({ label, value, sub, tone, to }: { label: ReactNode; value: ReactNode; sub?: ReactNode; tone?: 'accent'; to?: string }) {
+/** A figure that is nothing yet: 0, $0.00, 0 h. It is never shown in the accent colour, which reads as an alarm. */
+const isZero = (v: ReactNode) => (typeof v === 'number' ? v === 0 : typeof v === 'string' && /\d/.test(v) && !/[1-9]/.test(v));
+export function Stat({ label, value, sub, tone: wanted, to }: { label: ReactNode; value: ReactNode; sub?: ReactNode; tone?: 'accent'; to?: string }) {
+  const tone = isZero(value) ? undefined : wanted;
   const body = <><span className="stat-l">{label}</span><b className="stat-v"><CountUp value={value} /></b>{sub && <small>{sub}</small>}</>;
   return to ? <Link to={to} className={cx('stat', 'is-link', tone && 'stat-accent')}>{body}</Link> : <div className={cx('stat', tone && 'stat-accent')}>{body}</div>;
 }

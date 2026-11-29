@@ -14,7 +14,7 @@ export const legalTitle = (d: LegalDoc) => ({
 }[d]);
 
 /** The date each text takes effect. Change it whenever that text changes in a meaningful way. */
-const EFFECTIVE: Record<LegalDoc, string> = { terms: '2026-11-22', privacy: '2026-11-22', cookies: '2026-11-19', refunds: '2026-11-22' };
+const EFFECTIVE: Record<LegalDoc, string> = { terms: '2026-11-22', privacy: '2026-11-29', cookies: '2026-11-19', refunds: '2026-11-22' };
 
 const S = ({ h, children }: { h: string; children: ReactNode }) => <section><h2>{h}</h2>{children}</section>;
 
@@ -117,7 +117,7 @@ export function Legal({ doc }: { doc: LegalDoc }) {
         </ul>
       </S>
       <S h={t('How long we keep it', '保存期限')}>
-        <P>{t('We keep account and gameplay data while your account is open. When you delete your account on your Account page, your email, name, password, saves, stats, scores and reviews are deleted at once. Purchase, payment and tax records are kept, no longer linked to your name or email, as long as the law requires, usually up to 7 years. Security logs are kept for a short time. When a game is removed from the Service, its players’ saves, stats and scores are deleted within 30 days.', '账户和游玩数据在你的账户存续期间保留。你在“账户”页面删除账户后，你的邮箱、名称、密码、存档、统计、分数和评价会立即删除。购买、支付和税务记录会保留，但不再与你的名称或邮箱关联，保留期限按法律要求，通常最长 7 年。安全日志仅短期保留。游戏从本服务中移除后，其玩家的存档、统计和分数会在 30 天内删除。')}</P>
+        <P>{t('We keep account and gameplay data while your account is open. When you delete your account on your Account page, your email, name, saves, stats, scores and reviews are deleted at once. Purchase, payment and tax records are kept, no longer linked to your name or email, as long as the law requires, usually up to 7 years. Security logs are kept for a short time. When a game is removed from the Service, its players’ saves, stats and scores are deleted within 30 days.', '账户和游玩数据在你的账户存续期间保留。你在“账户”页面删除账户后，你的邮箱、名称、存档、统计、分数和评价会立即删除。购买、支付和税务记录会保留，但不再与你的名称或邮箱关联，保留期限按法律要求，通常最长 7 年。安全日志仅短期保留。游戏从本服务中移除后，其玩家的存档、统计和分数会在 30 天内删除。')}</P>
         <P>{t('Chat messages are deleted {days} days after they are sent, and at once when you or the friend you chatted with deletes their account. Your friends, friend requests, blocks and invites are deleted with your account. Reports about abuse are kept so we can act on them.', '聊天消息在发送 {days} 天后删除；你或与你聊天的好友删除账户时会立即删除。你的好友、好友请求、屏蔽记录和邀请会随你的账户一并删除。关于滥用的举报会被保留，以便我们处理。', { days: Math.max(7, Number(s.dm_keep_days) || 365) })}</P>
       </S>
       <S h={t('Your rights', '你的权利')}>

@@ -59,6 +59,25 @@ export interface Requirements {
   browsers: Partial<Record<BrowserId, number>>; // minimum major versions, when the creator knows them
   known_issues: KnownIssue[];               // browsers or systems where it is known not to work well
   notes: string;                            // anything else, in the creator's words
+  notes_i18n?: NotesI18n;                   // the notes in other platform languages, shown to players reading in them
+}
+
+/** The platform languages a creator's note can be given in (web/src/i18n/langs.ts). */
+export const NOTE_LANGS = ['en', 'zh', 'zh-TW', 'ja', 'ko', 'es'] as const;
+export type NotesI18n = Partial<Record<(typeof NOTE_LANGS)[number], string>>;
+/** Reads {"zh": "…", "ja": "…"}: a note per platform language, each up to 300 characters. */
+export function parseNotesI18n(raw: unknown, field: string, e: (field: string, message: string, hint?: string) => void): NotesI18n | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'object' || Array.isArray(raw)) { e(field, `${field} must be an object of platform language to note.`, 'Example: {"zh": "鼠标或触屏。"}'); return undefined; }
+  const out: NotesI18n = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const lang = NOTE_LANGS.find((l) => l.toLowerCase() === k.toLowerCase());
+    if (!lang) { e(field, `"${k}" is not a platform language.`, `Languages: ${NOTE_LANGS.join(', ')}.`); continue; }
+    const n = String(v ?? '').trim();
+    if (n.length > 300) e(field, `${field}.${k} must be 300 characters or fewer.`);
+    if (n) out[lang] = n.slice(0, 300);
+  }
+  return Object.keys(out).length ? out : undefined;
 }
 
 /** What is stored with a version (manifest.compat) and served to the store page. */
@@ -100,7 +119,7 @@ export function parseRequirements(raw: unknown): { value: Partial<Requirements>;
   if (raw === undefined || raw === null) return { value, issues };
   if (typeof raw !== 'object' || Array.isArray(raw)) { e('requirements', 'requirements must be an object.', 'Example: {"graphics": "webgl2", "input": ["keyboard", "mouse", "touch"], "devices": ["desktop", "tablet", "mobile"]}'); return { value, issues }; }
   const r = raw as Record<string, unknown>;
-  const known = ['graphics', 'gpu', 'features', 'optional', 'input', 'devices', 'orientation', 'memory_gb', 'browsers', 'known_issues', 'notes'];
+  const known = ['graphics', 'gpu', 'features', 'optional', 'input', 'devices', 'orientation', 'memory_gb', 'browsers', 'known_issues', 'notes', 'notes_i18n'];
   for (const k of Object.keys(r)) if (!known.includes(k)) e(k, `Unknown field "${k}".`, `Fields: ${known.join(', ')}.`);
   if (r.graphics !== undefined) {
     const g = norm(r.graphics) as Graphics;
@@ -160,6 +179,7 @@ export function parseRequirements(raw: unknown): { value: Partial<Requirements>;
     value.known_issues = out;
   }
   if (r.notes !== undefined) { const n = String(r.notes ?? '').trim(); if (n.length > 300) e('notes', 'notes must be 300 characters or fewer.'); value.notes = n.slice(0, 300); }
+  if (r.notes_i18n !== undefined) { const n = parseNotesI18n(r.notes_i18n, 'notes_i18n', e); if (n) value.notes_i18n = n; }
   return { value, issues };
 }
 

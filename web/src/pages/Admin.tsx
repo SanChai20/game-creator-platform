@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ago, api, bytes, date, dateTime, Fail, Link, num, playTime, series, t, tr, usd, useAct, useApp, useData, count } from '../lib';
 import { Badge, Bars, Button, Card, ChartBlock, CheckRow, Input, ListPager, PageHeader, SearchInput, Stat, StatGrid, StatusBadge, Switch, RowMenu, Select, Table, useClientPage } from '../ui';
 import { AdminSkeleton } from '../skeletons';
-import { Sk, Skeleton } from '../ui/skeleton';
+import { Sk, Skeleton, SkText } from '../ui/skeleton';
 import { adminTabs } from '../areas';
 
 const MB = 1024 * 1024;
@@ -299,7 +299,12 @@ function DailyChallenges() {
   const { data, error, reload } = useData<{ days: { day: string; game: { id: string; slug: string; title: string } | null; board: string | null; picked_by: 'auto' | 'admin' | null }[]; games: { id: string; slug: string; title: string; boards: string[] }[] }>('/admin/challenges');
   const [edit, setEdit] = useState<{ day: string; game: string; board: string } | null>(null);
   if (error && !data) return <Fail error={error} retry={reload} />;
-  if (!data) return null;
+  // while it loads, the same card with seven day rows, so the search and the table below do not move when it arrives
+  if (!data) return (
+    <Card title={t('Daily challenge', '每日挑战')} pad>
+      <Skeleton className="stack s"><SkText lines={2} />{[0, 1, 2, 3, 4, 5, 6].map((i) => <div key={i} className="row"><Sk w={96} h={15} /><Sk w={`${30 + (i * 13) % 30}%`} h={15} /><Sk kind="slab" w={70} h={30} style={{ marginLeft: 'auto' }} /></div>)}</Skeleton>
+    </Card>
+  );
   const today = data.days[0]?.day;
   const game = edit ? data.games.find((g) => g.id === edit.game) : null;
   const save = () => edit && act('dc' + edit.day, async () => { await api(`/admin/challenges/${edit.day}`, { method: 'PUT', body: { project: edit.game, board: edit.board } }); setEdit(null); await reload(); }, t('The daily challenge is set.', '每日挑战已设置。'));

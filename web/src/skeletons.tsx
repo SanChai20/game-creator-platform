@@ -237,12 +237,12 @@ export const JamsSkeleton = () => <Skeleton className="wrap page stack l"><SkHea
 export const CollectionsSkeleton = () => <Skeleton className="wrap page stack l"><SkHead eyebrow={false} action /><section className="stack"><SkSection /><SkListCards /></section></Skeleton>;
 export const ClipsSkeleton = () => <Skeleton className="wrap page stack l"><SkHead eyebrow={false} /><div className="clip-grid">{times(4).map((i) => <div key={i} className="stack s"><Sk kind="art" /><Sk kind="title" w="60%" h={15} /></div>)}</div></Skeleton>;
 
-/** /u/<id>: monogram, name and joined line, the figures, then a panel. */
+/** /u/<id>: monogram, name and joined line, the friend button, then one panel: the height of a private profile (profiles
+ *  show only to friends by default), and a public one only adds its figures and showcase below, so nothing above them moves. */
 export const ProfileSkeleton = () => (
   <Skeleton className="wrap page stack xl">
     <div className="row prof-head"><Sk kind="box" className="sk-mono" /><div className="grow stack s"><SkHead /><div className="row"><Sk kind="slab" w={110} h={34} /></div></div></div>
-    <SkStats n={4} />
-    <SkCard lines={3} />
+    <div className="card"><div className="pad stack"><Sk w="min(320px, 70%)" h={15} /></div></div>
   </Skeleton>
 );
 /** /jams/<slug>: the header and its badges, the entry panel, the theme, the rules and the entries. */

@@ -363,6 +363,7 @@ function requirementsBlock(r: Requirements): Record<string, unknown> {
   if (Object.keys(r.browsers).length) out.browsers = r.browsers;
   if (r.known_issues.length) out.known_issues = r.known_issues;
   if (r.notes) out.notes = r.notes;
+  if (r.notes_i18n) out.notes_i18n = r.notes_i18n;
   return out;
 }
 /** How a version's compatibility reads in a tool answer. */
@@ -383,6 +384,7 @@ const REQUIREMENTS_SCHEMA = obj({
   browsers: { type: 'object', description: `Minimum major version per browser when known, e.g. {"safari": 17}. Browsers: ${BROWSERS.join(', ')}.`, additionalProperties: { type: 'integer' } },
   known_issues: { type: 'array', maxItems: 12, description: 'Where the game is known not to work well, shown to players there.', items: obj({ browser: { type: 'string', enum: [...BROWSERS] }, os: { type: 'string', enum: [...OSES] }, severity: { type: 'string', enum: ['broken', 'degraded'] }, note: { type: 'string', description: 'One sentence for players, under 200 characters.' } }, ['note']) },
   notes: { type: 'string', description: 'Anything else players should know, under 300 characters.' },
+  notes_i18n: { type: 'object', description: 'notes in other platform languages (en, zh, zh-TW, ja, ko, es), each under 300 characters, e.g. {"zh": "鼠标或触屏。"}. Players reading the store in one of them see that note instead of notes.', additionalProperties: { type: 'string' } },
 });
 
 /**
@@ -511,7 +513,7 @@ const metaIssueLine = (i: MetaIssue) => `${i.level.toUpperCase()} ${i.field}: ${
 const LISTING_FIELDS = ['title', 'tagline', 'description', 'controls', 'genre', 'genres', 'tags', 'listing_language', 'listing_translations'] as const;
 const LISTING_LANGUAGE_SCHEMA = { type: ['string', 'null'], description: 'The language the title, tagline, description, controls and cover are written in: en, zh (Simplified Chinese), zh-TW (Traditional Chinese), ja, ko, es, or another BCP 47 code. Worked out from the text when not set.' };
 const TRANSLATIONS_SCHEMA = { type: 'object', description: 'The listing in other platform languages: {"zh": {"title": "…", "tagline": "…", "description": "…", "controls": "…"}, "ja": {…}}. Languages: en, zh, zh-TW, ja, ko, es. A game played in several platform languages needs one for each of them (publish checks): players see the listing in their platform language when the game is played in it, else English, else the listing\'s own language. null for a language removes it. Translate faithfully; use the names the game itself uses in that language.' };
-const LANGUAGES_SCHEMA = { type: ['object', 'array'], description: 'Languages the game can be played in. {"default": "en", "supported": [{"code": "en", "interface": true, "audio": true, "subtitles": false}, {"code": "ja", "interface": true, "subtitles": true}], "follows_platform": true} or the shorthand ["en", "ja"] (interface text). Codes are BCP 47: en, ja, ko, es, zh-Hans, zh-Hant, fr, de, pt-BR… follows_platform: the game starts in GCP.lang (the player\'s platform language) when it has it.' };
+const LANGUAGES_SCHEMA = { type: ['object', 'array'], description: 'Languages the game can be played in. {"default": "en", "supported": [{"code": "en", "interface": true, "audio": true, "subtitles": false}, {"code": "ja", "interface": true, "subtitles": true}], "follows_platform": true} or the shorthand ["en", "ja"] (interface text). Codes are BCP 47: en, ja, ko, es, zh-Hans, zh-Hant, fr, de, pt-BR… follows_platform: the game starts in GCP.lang (the player\'s platform language) when it has it. notes: a line for players about the languages, with notes_i18n {"zh": "…"} for the same line in other platform languages (en, zh, zh-TW, ja, ko, es).' };
 const PLAYERS_SCHEMA = { type: 'object', description: `{"min": 1, "max": 4, "modes": ["single", "coop-online"]}. Modes: ${MODES.join(', ')}.` };
 const CONTENT_SCHEMA = { type: 'object', description: `Content descriptors; the platform derives the age rating from them. Each one left out means none. ${Object.entries(CONTENT_CHOICES).map(([k, v]) => `${k}: ${v.join(' | ')}`).join('; ')}. Pass {} for a game with none of them (rated 3+). flashing_lights is true when the game flashes or strobes bright light or alternating colours more than about three times a second (a photosensitivity warning); a single flash, a fade or a press highlight is false. Adults only (18+): sexual nudity or explicit, violence graphic, violence realistic with blood, or adult_themes; such games are allowed, shown blurred with a warning players confirm. Declare everything a player can see: the review plays the game, and undeclared nudity, sexual content or realistic or graphic violence fails it.` };
 // the allowed tags are the enum; the description names the groups only, so tools/list does not carry the list twice

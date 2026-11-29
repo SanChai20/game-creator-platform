@@ -120,3 +120,18 @@ test('platform-hosted modules count: @gcp/input.js brings every input, @gcp/craf
   assert.ok(r.features.includes('web-audio'));
   assert.equal(detect({ 'main.js': 'import { setupCanvas } from "@gcp/canvas2d.js"' }).graphics, 'canvas');
 });
+
+test('a note can be given in other platform languages, and only those', async () => {
+  const ok = parseRequirements({ notes: 'Mouse or touch.', notes_i18n: { zh: '鼠标或触屏。', 'ZH-tw': '滑鼠或觸控。' } });
+  assert.deepEqual(ok.issues, []);
+  assert.deepEqual(ok.value.notes_i18n, { zh: '鼠标或触屏。', 'zh-TW': '滑鼠或觸控。' });
+  const bad = parseRequirements({ notes_i18n: { fr: 'Souris.' } });
+  assert.equal(bad.issues[0].field, 'notes_i18n');
+  assert.equal(parseRequirements({ notes_i18n: 'zh' }).issues[0].field, 'notes_i18n');
+  // a merged version keeps the translated notes
+  assert.deepEqual(mergeRequirements(ok.value, emptyRequirements()).requirements.notes_i18n, { zh: '鼠标或触屏。', 'zh-TW': '滑鼠或觸控。' });
+  const { parseLanguages } = await import('../web/src/languages.ts');
+  const l = parseLanguages({ default: 'en', supported: ['en', 'zh-Hans'], notes: 'Change it in Settings.', notes_i18n: { zh: '也可以在设置中更改语言。' } });
+  assert.deepEqual(l.issues, []);
+  assert.deepEqual(l.value.notes_i18n, { zh: '也可以在设置中更改语言。' });
+});

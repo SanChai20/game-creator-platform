@@ -130,7 +130,7 @@ export function Earnings() {
                   <>
                     {data.payments && data.auto && <Notice tone="info">{t('Once your payout account is ready, your available balance is sent to it automatically every day when it reaches {min}. You can also withdraw it now.', '收款账户就绪后，可提现余额达到 {min} 时每天会自动转入该账户。你也可以现在提现。', { min: usd(data.min_cents) })}</Notice>}
                     {pending && <Notice tone="info">{t('A withdrawal is in progress. You can request another once it settles.', '有一笔提现正在处理中，完成后才能再次申请。')}</Notice>}
-                    {!enough && !pending && <Notice>{t('You can withdraw once your available balance reaches {min}. You are {available} away.', '可提现余额达到 {min} 后即可提现，还差 {available}。', { min: usd(data.min_cents), available: usd(Math.max(0, data.min_cents - b.available)) })}</Notice>}
+                    {!enough && !pending && <Notice tone="info">{t('You can withdraw once your available balance reaches {min}. You are {available} away.', '可提现余额达到 {min} 后即可提现，还差 {available}。', { min: usd(data.min_cents), available: usd(Math.max(0, data.min_cents - b.available)) })}</Notice>}
                     {data.payments && (ready ? (
                       <div className="row wrapx"><div className="grow"><b>{t('Bank payout through Stripe', '通过 Stripe 提现至银行账户')}</b><div className="mute fs-sm">{t('Your payout account is ready', '收款账户已就绪')}{u.payout_country ? ` · ${u.payout_country}` : ''}</div></div>
                         <Button variant="primary" disabled={!enough || pending || busy === 'wd'} onClick={() => withdraw('stripe')}>{t('Withdraw', '提现')} {usd(b.available)}</Button></div>

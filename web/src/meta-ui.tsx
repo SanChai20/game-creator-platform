@@ -5,7 +5,7 @@ import type { Access, Content, Mode, Players, Progress } from './gamemeta';
 import { genresOf, sessionBucket } from './gamemeta';
 import { tagsOnly } from './tags';
 import { inYourLanguage, languageName, languageRows, type Languages } from './languages';
-import { genreName, getLang, LANGS, Link, t, type Lang } from './lib';
+import { genreName, getLang, LANGS, Link, localNote, t, type Lang } from './lib';
 
 /** What the game page receives about the live version's build (see GET /api/games/:slug). */
 export interface GameMeta {
@@ -81,7 +81,7 @@ export function LanguagesSection({ l, declared, listings }: { l: Languages; decl
         ); })}</tbody>
       </table></div>
       {l.follows_platform && <p className="mute fs-sm">{t('The game opens in your platform language when it has it. Change it from the language menu at the top of the page.', '若游戏支持你的平台语言，将以该语言打开。可在页面顶部的语言菜单中更改。')}</p>}
-      {l.notes && <p className="compat-notes"><span className="eyebrow">{t('From the creator', '来自作者')}</span> {l.notes}</p>}
+      {l.notes && <p className="compat-notes"><span className="eyebrow">{t('From the creator', '来自作者')}</span> {localNote(l.notes, l.notes_i18n)}</p>}
       <p className="dim fs-sm">{declared ? t('Languages listed by the creator.', '语言由作者列出。') : t('Languages detected by the platform from the game\'s files; the creator has not listed them yet.', '语言由平台根据游戏文件检测得出，作者尚未列出。')}</p>
     </section>
   );
