@@ -133,4 +133,17 @@ export async function rateLimit(env: Env, key: string, max: number, windowS: num
   if (r && r.n > max) throw new AppError(429, 'Too many attempts. Try again later.', 'rate_limited');
 }
 
+/** Counts one more within the window and says whether it is still within max, without refusing anything. */
+export async function underLimit(env: Env, key: string, max: number, windowS: number): Promise<boolean> {
+  return rateLimit(env, key, max, windowS).then(() => true, (e) => { if (e instanceof AppError && e.code === 'rate_limited') return false; throw e; });
+}
+
+/** A remembered fact with an expiry, kept in rate_limits (n = 0, so it never counts as an attempt). */
+export async function setMark(env: Env, key: string, ttlS: number): Promise<void> {
+  await env.DB.prepare('INSERT INTO rate_limits (k, n, reset_at) VALUES (?1, 0, ?2) ON CONFLICT(k) DO UPDATE SET reset_at = ?2').bind(key, now() + ttlS * 1000).run();
+}
+export async function hasMark(env: Env, key: string): Promise<boolean> {
+  return !!(await env.DB.prepare('SELECT 1 FROM rate_limits WHERE k = ? AND reset_at > ?').bind(key, now()).first());
+}
+
 export const newUserId = () => 'u_' + rid(14);

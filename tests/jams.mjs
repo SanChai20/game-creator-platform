@@ -102,6 +102,11 @@ test('voting: players of the game, never the owner, every criterion; ranked resu
   await assert.rejects(vote(db, j, 'u_p1', 'new1', { Fun: 5, Art: 5 }, V), /Play the game/);
   play('u_c1', 'new1');
   await assert.rejects(vote(db, j, 'u_c1', 'new1', { Fun: 5, Art: 5 }, V), /own entry/);
+  // an account made an hour ago has no vote yet (audit D8); confirmed accounts a few days old do
+  q("INSERT INTO users (id, email, name, pw_hash, status, created_at, email_verified_at) VALUES ('u_new', 'n@x', 'New', '', 'active', ?, ?)", V - H, V - H);
+  play('u_new', 'new1');
+  await assert.rejects(vote(db, j, 'u_new', 'new1', { Fun: 5, Art: 5 }, V), (e) => e.code === 'new_account');
+  q("UPDATE users SET email_verified_at = 1 WHERE id LIKE 'u_p%'");
   for (const u of ['u_p1', 'u_p2', 'u_p3']) { play(u, 'new1'); await vote(db, j, u, 'new1', { Fun: 4, Art: 5 }, V); }
   await assert.rejects(vote(db, j, 'u_p1', 'new1', { Fun: 4 }, V), /missing: Art/);
   await vote(db, j, 'u_p1', 'new1', { Fun: 2, Art: 5 }, V + 1);   // changed

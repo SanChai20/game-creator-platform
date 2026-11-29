@@ -17,7 +17,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { Hono, type Context } from 'hono';
 import { AppError, bad, notFound, type Env, type User } from './env';
-import { rateLimit, requireUser, userById } from './auth';
+import { clientNet, rateLimit, requireUser, userById } from './auth';
 import { getSettings } from './settings';
 import { b64u, now, sha256, token } from './util';
 import { listSelectableProjects, parseStoredProjectIds, resolveAllowedProjects } from './mcp/scope';
@@ -100,7 +100,7 @@ export function acpMachine(exchange: TokenExchange) {
   // 1. The bridge asks to connect this machine: it gets a code to show and a secret to poll with.
   r.post('/pair', async (c) => {
     const p = await body(c), origin = c.get('origin');
-    await rateLimit(c.env, 'acppair:' + (c.req.header('cf-connecting-ip') || 'x'), 20, 600);
+    await rateLimit(c.env, 'acppair:' + clientNet(c.req.raw), 20, 600);
     const poll = token(32), t = now(), from = placeOf(c.req.raw);
     let code = '';
     for (let i = 0; i < 5 && !code; i++) {

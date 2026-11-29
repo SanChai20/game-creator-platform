@@ -8,10 +8,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const ROOT = new URL('../web/src/', import.meta.url).pathname;
-function files(dir, out = []) {
+// the server renders a few pages of its own (the agent consent page, emails' web views): their CSS lives in template
+// strings in src/, and is read the same way as a stylesheet
+const SERVER = new URL('../src/', import.meta.url).pathname;
+function files(dir, out = [], ext = /\.(css|tsx)$/) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     const p = path.join(dir, e.name);
-    if (e.isDirectory()) files(p, out); else if (/\.(css|tsx)$/.test(e.name)) out.push(p);
+    if (e.isDirectory()) { if (e.name !== 'generated') files(p, out, ext); } else if (ext.test(e.name)) out.push(p);
   }
   return out;
 }
@@ -27,7 +30,7 @@ const px = (v) => parseFloat(v) || 0;
 
 test('no coloured stripe on one side of anything', () => {
   const bad = [];
-  for (const f of files(ROOT)) {
+  for (const f of [...files(ROOT), ...files(SERVER, [], /\.(ts|js)$/)]) {
     if (f.endsWith('.tsx')) {
       // inline styles: borderLeft / borderBottom / … of 2px or more
       const src = fs.readFileSync(f, 'utf8');

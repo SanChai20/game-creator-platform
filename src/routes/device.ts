@@ -5,7 +5,8 @@
 // inside a grant that expires and can be revoked from the console. No permanent key is ever created.
 import { Hono, type Context } from 'hono';
 import { AppError, bad, notFound, type Env, type User } from '../env';
-import { rateLimit, requireUser, userById } from '../auth';
+import { clientNet, loginIdOf, rateLimit, requireUser, userById } from '../auth';
+import { confirmedUntil } from '../email-auth';
 import { getSettings } from '../settings';
 import { b64u, now, sha256, token } from '../util';
 import { listSelectableProjects, parseStoredProjectIds, resolveAllowedProjects } from '../mcp/scope';
@@ -52,7 +53,7 @@ export function deviceOAuth(exchange: TokenExchange) {
   // Step 1: the agent asks for a code.
   r.post('/', async (c) => {
     const p = await params(c.req.raw), origin = c.get('origin');
-    await rateLimit(c.env, 'device:' + (c.req.header('cf-connecting-ip') || 'x'), 20, 600);
+    await rateLimit(c.env, 'device:' + clientNet(c.req.raw), 20, 600);
     const name = (p.client_name || p.name || 'Agent').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 60) || 'Agent';
     const deviceCode = token(32), t = now();
     let userCode = '';
@@ -137,6 +138,8 @@ deviceApi.post('/:code', async (c) => {
   const row = await pendingByUserCode(c), u = requireUser(c as any);
   const b = await c.req.json<{ decision?: string; project_scope?: string; project_ids?: string[] }>().catch(() => ({} as { decision?: string; project_scope?: string; project_ids?: string[] }));
   const status = b.decision === 'approve' ? 'approved' : 'denied';
+  // An approved agent gets the whole account, so a fresh proof that this is the owner comes first (audit D10).
+  if (status === 'approved' && !(await confirmedUntil(c.env, await loginIdOf(c.req.raw)))) throw new AppError(403, 'Confirm it is you first.', 'confirm_required');
   let storedProjectIds: string | null = null;
   if (status === 'approved' && (b.project_scope === 'selected' || (b.project_scope !== 'all' && Array.isArray(b.project_ids)))) {
     const valid = await resolveAllowedProjects(c.env, u.id, b.project_ids);

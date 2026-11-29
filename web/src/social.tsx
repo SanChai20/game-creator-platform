@@ -34,7 +34,7 @@ const S = {
   toasts: [] as Toast[],
   chat: null as { peer: string; messages: Msg[]; more: boolean; relation: string } | null,
   activity: null as { slug: string; title: string; detail?: string; lobby?: string | null; label?: string; watch?: string | null } | null,
-  frame: null as Window | null, frameJoin: false,
+  frame: null as Window | null, frameJoin: false, frameOrigin: '',
   conn: 'off' as 'off' | 'connecting' | 'on',
   v: 0,
 };
@@ -72,7 +72,7 @@ function tellFrame() {
   if (!S.frame) return;
   const now = Date.now(); if (now - frameTold < 800) { setTimeout(tellFrame, 900); return; }
   frameTold = now;
-  try { S.frame.postMessage({ gcp: 'friends_changed' }, '*'); } catch { /* gone */ }
+  try { S.frame.postMessage({ gcp: 'friends_changed' }, S.frameOrigin || location.origin); } catch { /* gone */ }
 }
 
 // ---- the live connection --------------------------------------------------------------------------------------------
@@ -151,7 +151,7 @@ function onMessage(m: any) {
       break;
     }
     case 'invite_answer':
-      try { S.frame?.postMessage({ gcp: 'friends_answer', id: ev.id, accepted: ev.accepted, by: ev.by }, '*'); } catch { /* gone */ }
+      try { S.frame?.postMessage({ gcp: 'friends_answer', id: ev.id, accepted: ev.accepted, by: ev.by }, S.frameOrigin || location.origin); } catch { /* gone */ }
       if (S.chat && S.chat.peer === ev.by.id) void loadChat(ev.by.id);
       toast({ kind: 'answer', who: ev.by.name, title: ev.accepted ? t('{name} accepted your invite to {game}', '{name} 接受了你的 {game} 邀请', { name: ev.by.name, game: ev.game ? local(ev.game, 'title') : '' }) : t('{name} declined your invite', '{name} 拒绝了你的邀请', { name: ev.by.name }) });
       break;
@@ -209,7 +209,11 @@ export function setActivity(g: { slug: string; title: string } | null) {
   if (g) partyGame(g.slug);   // a party leader brings the party along
 }
 /** The running game's frame (to tell it about friends), and what it says through the SDK. */
-export function attachFrame(win: Window | null) { S.frame = win; S.frameJoin = false; }
+export function attachFrame(win: Window | null, url?: string | null) {
+  S.frame = win; S.frameJoin = false;
+  // messages go only to the game's own origin, never to whatever page the frame was navigated to (audit L12)
+  try { S.frameOrigin = win && url ? new URL(url, location.href).origin : ''; } catch { S.frameOrigin = ''; }
+}
 export function fromGame(d: { gcp: string; detail?: string; lobby?: string | null; label?: string; watch?: string | null; join?: boolean; data?: unknown }) {
   if (d.gcp === 'social_hooks') { S.frameJoin = d.join === true; return; }
   if (d.gcp === 'presence' && S.activity) { S.activity = { ...S.activity, detail: String(d.detail || '').slice(0, 60), lobby: typeof d.lobby === 'string' ? d.lobby : null, label: String(d.label || '').slice(0, 60), watch: typeof d.watch === 'string' && /^[A-Za-z0-9_.:-]{1,40}$/.test(d.watch) ? d.watch : null }; sendAct(); return; }
@@ -226,7 +230,7 @@ export function onLaunch(fn: (slug: string, join: Join) => boolean) { launchers.
 export const encodeJoin = (j: Join) => { const b = new TextEncoder().encode(JSON.stringify(j)); let s = ''; b.forEach((x) => { s += String.fromCharCode(x); }); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
 function launch(slug: string, join: Join) {
   closePanel();
-  if (S.activity?.slug === slug && S.frame && S.frameJoin) { try { S.frame.postMessage({ gcp: 'friends_join', join }, '*'); return; } catch { /* gone: reload below */ } }
+  if (S.activity?.slug === slug && S.frame && S.frameJoin) { try { S.frame.postMessage({ gcp: 'friends_join', join }, S.frameOrigin || location.origin); return; } catch { /* gone: reload below */ } }
   for (const fn of launchers) if (fn(slug, join)) return;
   navigate(`/g/${encodeURIComponent(slug)}?play=1&join=${encodeJoin(join)}`);
 }
@@ -351,7 +355,7 @@ function Panel() {
             <MyStatus />
             <button type="button" className="fr-x big" aria-label={t('Close', '关闭')} onClick={closePanel}>×</button>
           </header>
-          {o.invite && <div className="fr-inviting"><b>{t('Invite friends to {game}', '邀请好友一起玩 {game}', { game: o.invite.title })}</b><span>{o.invite.lobby ? t('They join your match when they accept.', '对方接受后会加入你的对局。') : t('They open the game when they accept.', '对方接受后会打开这款游戏。')} {t('Online, away and busy friends can be invited.', '可以邀请在线、离开和忙碌的好友。')}</span></div>}
+          {o.invite && <div className="fr-inviting"><b>{t('Invite friends to {game}', '邀请好友一起玩 {game}', { game: o.invite.title })}</b><span>{o.invite.lobby ? t('They join your match when they accept.', '对方接受后会加入你的对局。') : t('They open the game when they accept.', '对方接受后会打开这款游戏。')} {t('Online, away and busy friends can be invited.', '可以邀请在线、离开和忙碌的好友。')}</span><ShareFriends slug={o.invite.slug} /></div>}
           <Invites />
           <PartyBox />
           <nav className="fr-tabs" role="tablist">
@@ -657,3 +661,12 @@ export function FriendsSettings() {
   </div>;
 }
 export { ApiError };
+
+/** Whether the game in the invite picker may read the friend list itself (GCP.friends.list), which the player decides. */
+function ShareFriends({ slug }: { slug: string }) {
+  const [shared, setShared] = useState<boolean | null>(null);
+  useEffect(() => { let live = true; api<{ shared: boolean }>(`/social/friends/share/${encodeURIComponent(slug)}`).then((r) => { if (live) setShared(r.shared); }, () => {}); return () => { live = false; }; }, [slug]);
+  if (shared === null) return null;
+  const flip = async (on: boolean) => { try { setShared((await api<{ shared: boolean }>(`/social/friends/share/${encodeURIComponent(slug)}`, { body: { on } })).shared); } catch (e) { fail(e); } };
+  return <label className="row fs-sm"><input type="checkbox" checked={shared} onChange={(e) => void flip(e.target.checked)} /> {t('Let this game see my friends list (names and who is online)', '允许这款游戏查看我的好友列表（名称和在线状态）')}</label>;
+}

@@ -124,7 +124,7 @@ export function RouteSkeleton({ path }: { path: string }) {
   if (path === '/') return <HomeSkeleton />;
   if (path.startsWith('/g/')) return <GameSkeleton />;
   if (path === '/browse') return <BrowseSkeleton />;
-  if (path.startsWith('/c/')) return <CategoryPageSkeleton tag={decodeURIComponent(path.slice(3)).toLowerCase()} />;
+  if (path.startsWith('/c/')) return <CategoryPageSkeleton tag={(() => { try { return decodeURIComponent(path.slice(3)); } catch { return path.slice(3); } })().toLowerCase()} />;
   if (path.startsWith('/creator/')) return <CreatorPageSkeleton />;
   if (path.startsWith('/u/')) return <ProfileSkeleton />;
   if (path === '/tournaments') return <TournamentsSkeleton />;

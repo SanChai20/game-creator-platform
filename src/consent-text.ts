@@ -31,6 +31,8 @@ type Text = {
   sideKicker: string; sideTitle: string; sideBody: string;
   sideSteps: [[string, string], [string, string], [string, string]];
   sideFoot: string;
+  // Confirming it is the account's owner before an agent is approved (audit D10)
+  confirmTitle: string; confirmBody: (email: string) => string; confirmCode: string; confirmGo: string; confirmBad: string;
 };
 
 // Strings take HTML-escaped arguments; the <strong> markup is part of each sentence so word order can change.
@@ -64,6 +66,7 @@ export const TEXT: Record<Lang, Text> = {
     sideBody: 'HearthCade plugs into the agent you already use. It builds, tests and ships; you stay in charge of what goes live.',
     sideSteps: [['Build', 'Your agent creates the project and uploads its files.'], ['Check', 'Every version gets a private preview and automatic checks.'], ['Ship', 'Publish to the store, roll back or take it offline any time.']],
     sideFoot: 'You can see and revoke connected agents in your console.',
+    confirmTitle: 'Confirm it is you', confirmBody: (e) => `We emailed a 6-digit code to <strong>${e}</strong>. Enter it to continue connecting the agent. Your account gives it full access, so we check first.`, confirmCode: 'Code', confirmGo: 'Continue', confirmBad: 'That code is not right or has expired. We sent a new one.',
   },
   zh: {
     connect: (a) => `连接 ${a}`, heading: (a) => `允许 ${a} 为你发布网页游戏吗？`,
@@ -94,6 +97,7 @@ export const TEXT: Record<Lang, Text> = {
     sideBody: 'HearthCade 接入你正在使用的智能体。它负责构建、测试和发布，上线什么始终由你决定。',
     sideSteps: [['构建', '智能体创建项目并上传文件。'], ['检查', '每个版本都有私有预览和自动检查。'], ['发布', '随时上架到商店、回滚或下线。']],
     sideFoot: '你可以在控制台查看并撤销已连接的智能体。',
+    confirmTitle: '确认是你本人', confirmBody: (e) => `我们已向 <strong>${e}</strong> 发送 6 位验证码。输入后即可继续连接智能体。连接会让它完全访问你的账户，所以需要先确认。`, confirmCode: '验证码', confirmGo: '继续', confirmBad: '验证码不正确或已过期。我们已发送新的验证码。',
   },
   'zh-TW': {
     connect: (a) => `連接 ${a}`, heading: (a) => `允許 ${a} 為你發布網頁遊戲嗎？`,
@@ -124,6 +128,7 @@ export const TEXT: Record<Lang, Text> = {
     sideBody: 'HearthCade 接入你正在使用的智慧體。它負責建置、測試和發布，上線什麼始終由你決定。',
     sideSteps: [['建置', '智慧體建立專案並上傳檔案。'], ['檢查', '每個版本都有私人預覽和自動檢查。'], ['發布', '隨時上架到商店、回滾或下架。']],
     sideFoot: '你可以在控制台查看並撤銷已連接的智慧體。',
+    confirmTitle: '確認是你本人', confirmBody: (e) => `我們已寄送 6 位數驗證碼到 <strong>${e}</strong>。輸入後即可繼續連接 AI 代理。連接會讓它完整存取你的帳戶，所以需要先確認。`, confirmCode: '驗證碼', confirmGo: '繼續', confirmBad: '驗證碼不正確或已過期。我們已寄送新的驗證碼。',
   },
   ja: {
     connect: (a) => `${a} を接続`, heading: (a) => `${a} にWebゲームの公開を許可しますか？`,
@@ -154,6 +159,7 @@ export const TEXT: Record<Lang, Text> = {
     sideBody: 'HearthCade は普段使っているエージェントにつながります。ビルド、テスト、公開はエージェントが行い、何を公開するかはあなたが決めます。',
     sideSteps: [['作る', 'エージェントがプロジェクトを作成し、ファイルをアップロードします。'], ['確かめる', 'すべてのバージョンに非公開プレビューと自動チェックが付きます。'], ['届ける', 'ストアへの公開、ロールバック、非公開化はいつでも可能です。']],
     sideFoot: '接続中のエージェントはコンソールで確認・取り消しできます。',
+    confirmTitle: 'ご本人確認', confirmBody: (e) => `<strong>${e}</strong> に 6 桁のコードをお送りしました。入力するとエージェントの接続を続けられます。接続するとアカウントへのフルアクセスが与えられるため、先に確認します。`, confirmCode: 'コード', confirmGo: '続ける', confirmBad: 'コードが正しくないか期限切れです。新しいコードをお送りしました。',
   },
   ko: {
     connect: (a) => `${a} 연결`, heading: (a) => `${a}이(가) 웹 게임을 게시하도록 허용할까요?`,
@@ -184,6 +190,7 @@ export const TEXT: Record<Lang, Text> = {
     sideBody: 'HearthCade는 이미 쓰고 있는 에이전트에 연결됩니다. 빌드, 테스트, 배포는 에이전트가 하고, 무엇을 게시할지는 직접 정합니다.',
     sideSteps: [['빌드', '에이전트가 프로젝트를 만들고 파일을 업로드합니다.'], ['확인', '모든 버전에 비공개 미리보기와 자동 검사가 제공됩니다.'], ['출시', '언제든 스토어에 게시하고, 롤백하거나 비공개로 전환하세요.']],
     sideFoot: '연결된 에이전트는 콘솔에서 확인하고 취소할 수 있습니다.',
+    confirmTitle: '본인 확인', confirmBody: (e) => `<strong>${e}</strong>(으)로 6자리 코드를 보냈습니다. 입력하면 에이전트 연결을 계속할 수 있습니다. 연결하면 계정 전체에 접근할 수 있으므로 먼저 확인합니다.`, confirmCode: '코드', confirmGo: '계속', confirmBad: '코드가 올바르지 않거나 만료되었습니다. 새 코드를 보냈습니다.',
   },
   es: {
     connect: (a) => `Conectar ${a}`, heading: (a) => `¿Permitir que ${a} publique juegos web por ti?`,
@@ -214,5 +221,6 @@ export const TEXT: Record<Lang, Text> = {
     sideBody: 'HearthCade se conecta al agente que ya usas. Él construye, prueba y publica; tú decides qué sale en vivo.',
     sideSteps: [['Construir', 'Tu agente crea el proyecto y sube sus archivos.'], ['Revisar', 'Cada versión tiene una vista previa privada y comprobaciones automáticas.'], ['Publicar', 'Publica en la tienda, revierte o desconecta cuando quieras.']],
     sideFoot: 'Puedes ver y revocar los agentes conectados desde tu consola.',
+    confirmTitle: 'Confirma que eres tú', confirmBody: (e) => `Enviamos un código de 6 dígitos a <strong>${e}</strong>. Escríbelo para seguir conectando el agente. Le das acceso completo a tu cuenta, así que primero lo comprobamos.`, confirmCode: 'Código', confirmGo: 'Continuar', confirmBad: 'Ese código no es correcto o caducó. Te enviamos uno nuevo.',
   },
 };

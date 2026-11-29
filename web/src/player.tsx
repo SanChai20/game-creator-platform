@@ -495,7 +495,7 @@ export function Stage({ poster, seed, url, children, onTrialOver, onSessionEnded
   const clipStart = () => { if (recRef.current) return; const id = Math.random().toString(36).slice(2, 12); setRec({ id, at: Date.now(), on: false }); setMenu(false); toGame({ gcp: 'clip_start', id, max: 30000 }); frame.current?.focus(); };
   const clipStop = () => { const r = recRef.current; if (r) toGame({ gcp: 'clip_stop', id: r.id }); };
   // a new game page starts with no join listener; the friends panel talks to this frame while it runs
-  useEffect(() => { if (!social) return; attachFrame(url ? frame.current?.contentWindow || null : null); return () => attachFrame(null); }, [url, social]);
+  useEffect(() => { if (!social) return; attachFrame(url ? frame.current?.contentWindow || null : null, url); return () => attachFrame(null); }, [url, social]);
   const postLang = useCallback(() => { frame.current?.contentWindow?.postMessage({ gcp: 'lang', lang: getLang() }, '*'); }, []);
   useEffect(() => { postLang(); }, [lang, postLang]);
   useEffect(() => {

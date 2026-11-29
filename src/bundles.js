@@ -93,47 +93,51 @@ export async function myBundles(db, ownerId) {
   return list;
 }
 
-const ownedIn = async (db, uid, ids) => {
+/** The games of `ids` this player owns. With `settledBefore`, only purchases that can no longer be refunded by the
+ * buyer (bought before it, or never charged through Stripe) count: a bundle's discount is earned by a game kept, so
+ * buying one game, using its discount on the others and refunding the first does not work (audit M13). */
+const ownedIn = async (db, uid, ids, settledBefore = Infinity) => {
   if (!uid || !ids.length) return new Set();
-  const rows = (await db.prepare(`SELECT project_id FROM purchases WHERE user_id = ? AND status = 'paid' AND project_id IN (${ids.map(() => '?').join(',')})`).bind(uid, ...ids).all()).results;
+  const cut = Number.isFinite(settledBefore) ? settledBefore : 8.64e15;
+  const rows = (await db.prepare(`SELECT project_id FROM purchases WHERE user_id = ? AND status = 'paid' AND (created_at <= ? OR provider != 'stripe') AND project_id IN (${ids.map(() => '?').join(',')})`).bind(uid, cut, ...ids).all()).results;
   return new Set(rows.map((r) => r.project_id));
 };
 const liveGames = async (db, bundleId) => (await db.prepare("SELECT p.*, u.name AS author FROM bundle_games g JOIN projects p ON p.id = g.project_id JOIN users u ON u.id = p.owner_id WHERE g.bundle_id = ? AND p.status = 'live' AND p.hidden_at IS NULL AND p.price_cents > 0 ORDER BY g.position").bind(bundleId).all()).results;
 
 /** The best bundle discount this player has on this game: { bundle_id, slug, title, percent_off } or null. */
-export async function bundleDiscount(db, projectId, uid) {
+export async function bundleDiscount(db, projectId, uid, settledBefore = Infinity) {
   if (!uid) return null;
   const bs = (await db.prepare('SELECT b.id, b.slug, b.title, b.percent_off FROM bundle_games g JOIN bundles b ON b.id = g.bundle_id WHERE g.project_id = ? ORDER BY b.percent_off DESC').bind(projectId).all()).results;
   for (const b of bs) {
     const others = (await liveGames(db, b.id)).map((p) => p.id).filter((id) => id !== projectId);
-    if ((await ownedIn(db, uid, others)).size > 0) return { bundle_id: b.id, slug: b.slug, title: b.title, percent_off: b.percent_off };
+    if ((await ownedIn(db, uid, others, settledBefore)).size > 0) return { bundle_id: b.id, slug: b.slug, title: b.title, percent_off: b.percent_off };
   }
   return null;
 }
 
 /** The bundles a live game is shown in, for its page: each with how many of its games this player owns. */
-export async function bundlesOf(db, projectId, uid) {
+export async function bundlesOf(db, projectId, uid, settledBefore = Infinity) {
   const bs = (await db.prepare('SELECT b.id, b.slug, b.title, b.percent_off FROM bundle_games g JOIN bundles b ON b.id = g.bundle_id WHERE g.project_id = ? ORDER BY b.percent_off DESC LIMIT 5').bind(projectId).all()).results;
   const out = [];
   for (const b of bs) {
     const games = await liveGames(db, b.id);
     if (games.length < LIMITS.games_min || !games.some((p) => p.id === projectId)) continue;
-    const owned = await ownedIn(db, uid, games.map((p) => p.id));
-    out.push({ slug: b.slug, title: b.title, percent_off: b.percent_off, games: games.length, owned: owned.size, applies: [...owned].some((id) => id !== projectId) });
+    const owned = await ownedIn(db, uid, games.map((p) => p.id)), settled = await ownedIn(db, uid, games.map((p) => p.id), settledBefore);
+    out.push({ slug: b.slug, title: b.title, percent_off: b.percent_off, games: games.length, owned: owned.size, applies: [...settled].some((id) => id !== projectId) });
   }
   return out;
 }
 
 /** A bundle's public page: its live games, which this player owns, and what each of the rest costs them. */
-export async function bundleView(db, slug, uid, priceFor) {
+export async function bundleView(db, slug, uid, priceFor, settledBefore = Infinity) {
   const b = await db.prepare('SELECT b.*, u.name AS owner_name FROM bundles b JOIN users u ON u.id = b.owner_id WHERE b.slug = ?').bind(slug).first();
   if (!b) throw new BundleError(404, 'No such bundle.', 'not_found');
   const games = await liveGames(db, b.id);
   if (games.length < LIMITS.games_min) throw new BundleError(404, 'This bundle is not available now.', 'not_found');
-  const owned = await ownedIn(db, uid, games.map((p) => p.id));
+  const owned = await ownedIn(db, uid, games.map((p) => p.id)), settled = await ownedIn(db, uid, games.map((p) => p.id), settledBefore);
   const mine = uid === b.owner_id;
   const list = games.map((p) => {
-    const has = owned.has(p.id) || mine, applies = !has && [...owned].some((id) => id !== p.id);
+    const has = owned.has(p.id) || mine, applies = !has && [...settled].some((id) => id !== p.id);
     return { game: p, owned: has, discounted: applies, price_cents: has ? 0 : priceFor(p, applies ? b.percent_off : null) };
   });
   const rest = list.filter((x) => !x.owned);

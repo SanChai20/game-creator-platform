@@ -25,7 +25,7 @@ const friendKinds = FRIEND_KINDS.map((k) => `'${k}'`).join(', ');
 export async function creatorOf(db, id) {
   if (!validId(id)) return null;
   return db.prepare(`SELECT u.id, u.name, u.created_at, u.creator_since FROM users u WHERE u.id = ? AND u.status = 'active'
-      AND (u.creator = 1 OR EXISTS (SELECT 1 FROM projects p WHERE p.owner_id = u.id AND p.published_at IS NOT NULL))`).bind(id).first();
+      AND ((u.creator = 1 AND (u.creator_plan IS NOT 'term' OR u.creator_until > ?2)) OR EXISTS (SELECT 1 FROM projects p WHERE p.owner_id = u.id AND p.published_at IS NOT NULL))`).bind(id, Date.now()).first();
 }
 
 export async function followerCount(db, id) {

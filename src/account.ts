@@ -79,6 +79,23 @@ export async function deleteAccount(env: Env, userId: string): Promise<void> {
     ...(partyDeleteStmts(db, userId) as D1PreparedStatement[]),
     ...(tournamentDeleteStmts(db, userId) as D1PreparedStatement[]),
     ...(levelDeleteStmts(db, userId) as D1PreparedStatement[]),
+    // what else is about the person (audit M8): the browser of each play, push addresses and their settings, the words of
+    // its refund requests, game reports and storage requests, team places and invites, upload and download links. The
+    // rows that count something (a play, a report) stay, without the person in them. Entries in a cup already running
+    // stay too, so its bracket adds up; the name shown there is "Deleted account".
+    db.prepare('UPDATE plays SET ua = NULL WHERE user_id = ?').bind(userId),
+    db.prepare('DELETE FROM push_subscriptions WHERE user_id = ?').bind(userId),
+    db.prepare('DELETE FROM push_prefs WHERE user_id = ?').bind(userId),
+    db.prepare('UPDATE refund_requests SET note = NULL WHERE user_id = ?').bind(userId),
+    db.prepare('UPDATE game_reports SET detail = NULL WHERE user_id = ?').bind(userId),
+    db.prepare('UPDATE storage_requests SET reason = NULL, note = NULL WHERE user_id = ?').bind(userId),
+    db.prepare("UPDATE board_posts SET title = CASE WHEN title IS NULL THEN NULL ELSE '' END WHERE user_id = ?").bind(userId),
+    db.prepare('DELETE FROM project_members WHERE user_id = ?').bind(userId),
+    db.prepare('DELETE FROM project_invites WHERE user_id = ?1 OR invited_by = ?1 OR email = (SELECT email FROM users WHERE id = ?1)').bind(userId),
+    db.prepare('DELETE FROM uploads WHERE user_id = ?').bind(userId),
+    db.prepare('DELETE FROM downloads WHERE user_id = ?').bind(userId),
+    db.prepare('DELETE FROM coupon_holds WHERE user_id = ?').bind(userId),
+    db.prepare('DELETE FROM friend_shares WHERE user_id = ?').bind(userId),
     // gift requests to and from it (gifts already given stay: they are purchases)
     db.prepare('DELETE FROM gift_requests WHERE from_id = ?1 OR to_id = ?1').bind(userId),
     // the address is freed for a new account; the row stays so purchases and the ledger keep their owner

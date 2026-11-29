@@ -8,6 +8,7 @@ export const SETTING_DEFS = {
   support_email: { v: 'support@hearthcade.com', type: 'text', group: 'Brand', label: 'Support email address', public: true },
   signups_open: { v: true, type: 'bool', group: 'Access', label: 'Allow new sign-ups', public: true },
   require_login_to_play: { v: true, type: 'bool', group: 'Access', label: 'Require login to play', public: true },
+  admin_strong_auth: { v: true, type: 'bool', group: 'Access', label: 'Admins need two-factor sign-in or a passkey to make changes', public: false },
 
   // Creator licenses (src/license.ts): both one-time payments. 0 makes that license free: it is granted at once.
   license_term_cents: { v: 1000, type: 'cents', group: 'Creator license', label: 'Price of the time-limited creator license (one-time payment, not a subscription)', public: true },
@@ -30,7 +31,7 @@ export const SETTING_DEFS = {
   paid_games_enabled: { v: true, type: 'bool', group: 'Paid games', label: 'Allow creators to sell games', public: true },
   trials_enabled: { v: true, type: 'bool', group: 'Paid games', label: 'Allow creators to offer a free trial of a paid game (minutes of play before buying)', public: true },
   trial_max_minutes: { v: 120, type: 'int', group: 'Paid games', label: 'Longest free trial a creator can offer (minutes)', public: true },
-  new_creator_days: { v: 90, type: 'int', group: 'Paid games', label: 'A creator counts as new for this many days after signing up (0: nobody is new)', public: true },
+  new_creator_days: { v: 90, type: 'int', group: 'Paid games', label: 'A creator counts as new for this many days after their first sale (0: nobody is new)', public: true },
   new_creator_hold_days: { v: 30, type: 'int', group: 'Paid games', label: 'Days a new creator\'s sales are held before they can be withdrawn (card disputes can arrive weeks later)', public: true },
   earnings_hold_days: { v: 3, type: 'int', group: 'Paid games', label: 'Days a sale is held before the creator can withdraw it (never shorter than the refund window)', public: true },
   refund_window_hours: { v: 24, type: 'int', group: 'Paid games', label: 'Hours after paying that a buyer can ask for a refund of a game, once per game (0 turns refund requests off)', public: true },

@@ -81,7 +81,7 @@
  "Hours after paying that a buyer can refund a game themselves, once per game (0 turns self-serve refunds off)": "买家付款后可自行退款的小时数，每款游戏限一次（0 表示关闭自助退款）",
  "Most minutes a buyer can have played a game (trial included) and still refund it themselves": "买家仍可自行退款时，游戏最多可已游玩的分钟数（含试玩）",
  "Stop saving game data (saves, stats, scores, server store) once the database passes this many GB, so sign-in and purchases keep working (D1 stops at 10 GB; 0: never)": "数据库超过这么多 GB 后停止保存游戏数据（存档、统计、分数、服务器存储），以保证登录和购买仍可正常进行（D1 上限为 10 GB；0：从不停止）",
- "A creator counts as new for this many days after signing up (0: nobody is new)": "创作者注册后这么多天内视为新创作者（0：没有人算新创作者）",
+ "A creator counts as new for this many days after their first sale (0: nobody is new)": "创作者首次售出后这么多天内视为新创作者（0：没有人算新创作者）",
  "Days a new creator's sales are held before they can be withdrawn (card disputes can arrive weeks later)": "新创作者的销售款在可提现前保留的天数（信用卡争议可能在数周后才出现）",
  "Account": "账户",
  "Unknown device": "未知设备",
@@ -184,5 +184,7 @@
  "Reports that always hide a game, however many players it has": "无论玩家多少，一定会让游戏隐藏的举报数",
  "Let players buy a paid game for a friend, and ask friends to gift them one (gifts are non-refundable)": "允许玩家为好友购买付费游戏，以及请好友赠送游戏（赠送的游戏不可退款）",
   "Parties: groups of friends that move between games together": "派对：一起在游戏之间移动的好友小组",
-  "Voice chat in parties (peer to peer between members)": "派对语音聊天（成员之间点对点）"
+  "Voice chat in parties (peer to peer between members)": "派对语音聊天（成员之间点对点）",
+ "Admins need two-factor sign-in or a passkey to make changes": "管理员需开启两步验证或使用通行密钥才能进行更改",
+ "The country where your bank account is. Stripe uses it to ask for the right identity and bank details. You can change it until the setup is finished.": "你的银行账户所在的国家/地区。Stripe 会据此要求相应的身份和银行信息。在设置完成前可以更改。"
 }

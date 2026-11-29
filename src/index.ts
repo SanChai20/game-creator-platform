@@ -1,13 +1,16 @@
 // HearthCade platform Worker: web API, OAuth authorization server, MCP server, and static hosting
 // for the web app, the SDK, the kits and the vendored Three.js build.
 // @ts-ignore plain JS module
+import { removalRefunds } from './refunds';
 import { phaseNotices as jamNotices } from './jams.js';
 import { AuthorizationError, CimdFetchError, OAuthProvider, type ConsentDescription } from '@cloudflare/workers-oauth-provider';
 import { Hono } from 'hono';
 import { AppError, type Env, type User } from './env';
 // @ts-ignore plain JS module
 import { describeError } from './error-catalog.js';
-import { sessionToken, userFromRequest } from './auth';
+import { loginIdOf, rateLimit, sessionToken, userFromRequest } from './auth';
+import { checkCode, confirmedUntil, markConfirmed, startCode } from './email-auth';
+import { sendAuthMail } from './auth-mail';
 import { gameBindings, rolloutRuntime } from './deploy';
 import { eachStmt, purgeOldVersions, purgeRemovedGameData, retireIdlePreviews } from './cleanup';
 import { reapDebugSessions } from './debug';
@@ -202,12 +205,11 @@ app.all('/__game/:pid/:env/*', async (c) => {
 const PAGE_CSS = `*,*::before,*::after{box-sizing:border-box}html,body{min-height:100%;margin:0;background:var(--paper);color:var(--text);font:400 var(--fs-md)/1.6 var(--font-sans);-webkit-font-smoothing:antialiased}
 body{display:grid;place-items:center;padding:24px}
 main{position:relative;width:min(520px,100%);display:grid;gap:14px;background:var(--surface);border:1px solid var(--line-2);border-radius:var(--r-lg);padding:clamp(24px,5vw,34px);box-shadow:var(--shadow-3)}
-main::before{content:"";position:absolute;left:-1px;top:-1px;width:84px;height:5px;background:var(--accent);clip-path:polygon(0 0,100% 0,calc(100% - 5px) 100%,0 100%)}
 .mark{display:flex;align-items:center;gap:10px;font:800 15px/1 var(--font-display);font-stretch:82%;letter-spacing:.04em;text-transform:uppercase;margin-bottom:6px}.mark i{width:24px;height:24px;border-radius:50%;background:radial-gradient(circle at 34% 32%,var(--c-cream) 0 15%,transparent 16%),radial-gradient(circle at 26% 30%,var(--accent) 0 60%,var(--c-wine) 61%)}
 h1{font:800 27px/1.05 var(--font-display);font-stretch:80%;text-transform:uppercase;margin:0;text-wrap:balance}p{margin:0;color:var(--text-2)}strong{color:var(--text);font-weight:650}
 ul.can{margin:0;padding:14px 16px;list-style:none;display:grid;gap:9px;background:var(--sunk);border-radius:var(--r-sm);font-size:13.5px}ul.can li{padding-left:26px;position:relative}ul.can li::before{content:"";position:absolute;left:0;top:.5em;width:14px;height:7px;background:var(--accent);clip-path:polygon(4px 0,100% 0,calc(100% - 4px) 100%,0 100%)}
-.warn{border-left:4px solid var(--bad);background:rgb(var(--bad-rgb) / .09);border-radius:var(--r-sm);padding:12px 14px;color:var(--text)}
-.web-only{font-size:13px;padding-left:12px;border-left:2px solid var(--line-3)}
+.warn{background:rgb(var(--bad-rgb) / .1);border-radius:var(--r-sm);padding:12px 14px;color:var(--text);font-weight:550}
+.web-only{font-size:13px;padding:10px 12px;background:var(--sunk);border-radius:var(--r-sm)}
 .scope{display:grid;gap:8px;padding:14px;background:var(--sunk);border:1px solid var(--line);border-radius:var(--r-sm)}
 .scope-h{font:700 13px/1.3 var(--font-display);letter-spacing:.05em;text-transform:uppercase;color:var(--text)}
 .scope-opt{display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border-radius:var(--r-sm);border:1px solid var(--line);background:var(--surface);cursor:pointer;transition:border-color var(--dur-fast)}
@@ -261,7 +263,9 @@ body.split main{width:min(540px,100%);background:none;border:0;box-shadow:none;p
 body.split main::before{display:none}
 body.split main h1{font-size:clamp(27px,2.6vw,34px)}
 :lang(zh) .split-copy h2,:lang(ja) .split-copy h2,:lang(ko) .split-copy h2{letter-spacing:0;line-height:1.15}
-@media (max-width:900px){body.split{grid-template-columns:minmax(0,1fr);gap:12px;padding:12px}.split-side{position:relative;top:0;min-height:0;gap:14px;padding:22px}.split-side .split-copy{gap:10px}.split-copy h2{font-size:28px}.split-copy>p,ol.steps,.split-foot{display:none}.split-main{padding:4px 6px 20px}body.split main{background:var(--surface);border:1px solid var(--line-2);border-radius:var(--r-lg);padding:clamp(20px,5vw,30px);box-shadow:var(--shadow-3)}}`;
+@media (max-width:900px){body.split{grid-template-columns:minmax(0,1fr);gap:12px;padding:12px}.split-side{position:relative;top:0;min-height:0;gap:14px;padding:22px}.split-side .split-copy{gap:10px}.split-copy h2{font-size:28px}.split-copy>p,ol.steps,.split-foot{display:none}.split-main{padding:4px 6px 20px}body.split main{background:var(--surface);border:1px solid var(--line-2);border-radius:var(--r-lg);padding:clamp(20px,5vw,30px);box-shadow:var(--shadow-3)}}
+input[name=code]{display:block;width:100%;height:44px;margin:8px 0 16px;padding:0 12px;border:1px solid var(--line-2);border-radius:var(--r-sm,4px);background:var(--surface);color:var(--text);font:700 20px/1 var(--font-mono,monospace);letter-spacing:.3em}
+.err{color:var(--bad,#c0392b);font-weight:600}`;
 // The same start-up line as the web app: the visitor's chosen theme, or the system's.
 const THEME_JS = `try{var t=localStorage.getItem('gcp.theme');document.documentElement.dataset.theme=t==='day'||t==='night'?t:matchMedia('(prefers-color-scheme: dark)').matches?'night':'day'}catch(e){document.documentElement.dataset.theme='day'}`;
 function page(title: string, body: string, lang: Lang = 'en'): string {
@@ -353,10 +357,37 @@ app.all('/authorize', async (c) => {
   const env = c.env, req = c.req.raw, oauth = env.OAUTH_PROVIDER, s = await getSettings(env), lang = pageLang(req), T = TEXT[lang];
   try {
     const user = await userFromRequest(env, req);
+    // Approving an agent gives it the whole account, so the sign-in proves it is the owner first, as for any sensitive
+    // change (audit D10): a code to the account's email, checked here on the Worker's own page.
+    const loginId = user ? await loginIdOf(req) : null;
+    const confirmed = user ? (await confirmedUntil(env, loginId)) > 0 : false;
+    const askCode = async (back: string, bad: boolean) => {
+      let challenge = '';
+      try {
+        await rateLimit(env, 'consentcode:' + user!.id, 5, 900);
+        const r = await startCode(env, 'confirm', user!.email, user!.id);
+        if (await sendAuthMail(env, user!.email, lang, { kind: 'confirm_code', name: user!.name, code: r.code! })) challenge = r.handle;
+      } catch { /* too many codes: the form says to start again */ }
+      return c.html(page(T.confirmTitle, `<h1>${T.confirmTitle}</h1>${bad ? `<p class="err">${T.confirmBad}</p>` : ''}<p>${T.confirmBody(esc(user!.email))}</p>
+${challenge ? `<form method="post"><input type="hidden" name="decision" value="confirm"><input type="hidden" name="challenge" value="${esc(challenge)}"><input type="hidden" name="back" value="${esc(back)}">
+<label>${T.confirmCode} <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="8" required autofocus></label>
+<div class="row"><button class="go">${T.confirmGo}</button></div></form>` : `<p>${T.startAgain}</p>`}`, lang), challenge ? 200 : 429);
+    };
     if (req.method === 'POST') {
       if (!user) return c.html(page(T.signInAgain, `<h1>${T.sessionEnded}</h1><p>${T.sessionEndedBody}</p>`, lang), 401);
       const form = await req.formData(), handle = String(form.get('handle') || '');
+      if (form.get('decision') === 'confirm') {
+        const back = String(form.get('back') || '');
+        const safe = back.startsWith('/authorize?') && back.length <= 4000 ? back : null;
+        await rateLimit(env, 'consentcheck:' + user.id, 20, 900);
+        const r = await checkCode(env, 'confirm', String(form.get('challenge') || ''), String(form.get('code') || ''));
+        if (!r.ok || r.userId !== user.id) return askCode(safe || '/authorize', true);
+        if (loginId) await markConfirmed(env, loginId);
+        if (!safe) return c.html(page(T.cannotConnect, `<h1>${T.cannotContinue}</h1><p>${T.startAgain}</p>`, lang), 400);
+        return c.redirect(safe, 303);
+      }
       if (form.get('decision') !== 'approve') { const denied = await oauth.denyConsent(req, handle); return new Response(null, { status: 302, headers: denied.headers }); }
+      if (!confirmed) return c.html(page(T.cannotConnect, `<h1>${T.confirmTitle}</h1><p>${T.startAgain}</p>`, lang), 403);
       const projectScope = String(form.get('project_scope') || 'all');
       const projectIds = projectScope === 'selected'
         ? await resolveAllowedProjects(env, user.id, form.getAll('project_ids').map(String))
@@ -375,6 +406,7 @@ app.all('/authorize', async (c) => {
     }
     const authReq = await oauth.parseAuthRequest(req);
     if (!user) { const u = new URL(req.url); return c.redirect(`/login?next=${encodeURIComponent(u.pathname + u.search)}`, 302); }
+    if (!confirmed) { const u = new URL(req.url); return askCode(u.pathname + u.search, false); }
     const [details, consent, projects] = await Promise.all([
       oauth.describeConsent(authReq),
       oauth.beginConsent(authReq),
@@ -501,14 +533,24 @@ async function pageMeta(env: Env, origin: string, path: string): Promise<PageMet
   return st ? { ...st, jsonld: site } : null;
 }
 
+/** The addresses the web app has a page for (web/src/main.tsx Routes); anything else is a not-found page. */
+const APP_PATHS = /^\/(?:|browse|categories|queue|redeem|collections|clips|tv|tournaments|jams|login|signup|verify|forgot|reset|account|library|purchases|gifts|create|creator-store|docs|download|license|team|console|claim-admin|device|legal|admin|offline|welcome|share|install|settings|consent|authorize|playtest|clip|bundles|u|c|g|creator)(?:\/.*)?$/;
+const knownAppPath = (path: string) => APP_PATHS.test(path);
+
 // Anything else is the web app (served from static assets; unknown paths fall back to index.html), with the page's own
 // meta in its HTML for crawlers and link previews.
 app.all('*', async (c) => {
   const res = await c.env.ASSETS.fetch(c.req.raw);
   if (c.req.method !== 'GET' || res.status !== 200 || !(res.headers.get('content-type') || '').includes('text/html')) return res;
   const path = new URL(c.req.url).pathname.replace(/\/+$/, '') || '/';
-  const meta = await pageMeta(c.env, c.get('origin'), path).catch((e) => { console.warn('page meta', path, (e as Error).message); return null; });
-  if (!meta) return res;
+  const meta = await pageMeta(c.env, c.get('origin'), path).catch((e) => { console.warn('page meta', path, (e as Error).message); return 'error' as const; });
+  // An address the app has no page for, or a game or creator that does not exist, answers 404 with a do-not-index hint,
+  // so search engines never index empty "not found" pages (audit L10). The app still renders its own not-found page.
+  if (!meta && (!knownAppPath(path) || /^\/(g|creator)\//.test(path))) {
+    const h = new Headers(res.headers); h.set('x-robots-tag', 'noindex'); h.set('cache-control', 'no-store');
+    return new Response(res.body, { status: 404, headers: h });
+  }
+  if (!meta || meta === 'error') return res;
   const h = new Headers(res.headers); h.delete('content-length'); h.delete('etag');
   if (meta.noindex) h.set('x-robots-tag', 'noindex, nofollow');
   return new Response(injectMeta(await res.text(), c.get('origin'), meta), { status: 200, headers: h });
@@ -670,6 +712,8 @@ const handler = {
     job('jams', () => jamNotices(env.DB));
     // tournaments start, rounds whose time ran out close, cups finish (src/tournaments.js)
     job('tournaments', () => tickTournaments(env.DB));
+    // buyers of games the platform removed get their money back, a few at a time (src/refunds.ts, audit H6)
+    job('removal refunds', () => removalRefunds(env));
     // bring game Workers deployed with an older runtime up to this build's (a no-op once all are current)
     job('rollout', () => rolloutRuntime(env));
     // live games published before adult games were labelled get their age rating on the project (a no-op once all have one)
@@ -694,6 +738,7 @@ const handler = {
       env.DB.prepare('DELETE FROM email_codes WHERE expires_at < ?').bind(t),
       env.DB.prepare('DELETE FROM signup_links WHERE expires_at < ?').bind(t),
       env.DB.prepare('DELETE FROM passkey_challenges WHERE expires_at < ?').bind(t),
+      env.DB.prepare('DELETE FROM coupon_holds WHERE expires_at < ?').bind(t),
       env.DB.prepare("DELETE FROM plays WHERE kind = 'verify' AND started_at < ?").bind(t - 7 * 86400000),
       // preview test bots (src/bots.ts): a fleet removes its bots' sessions when it stops; these catch one that never did
       env.DB.prepare("DELETE FROM plays WHERE kind = 'bot' AND started_at < ?").bind(t - 86400000),

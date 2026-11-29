@@ -141,8 +141,9 @@ export class Matchmaker extends DurableObject<Env> {
     try {
       const at = Date.now();
       await this.env.DB.batch([
-        this.env.DB.prepare('INSERT INTO matches (id, project_id, env, queue, mode, roster, region, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-          .bind(id, first.g, first.e, first.q, first.mode, JSON.stringify(roster.map((r) => ({ id: r.id, name: r.name, team: r.team, rating: r.rating, k: live.find((x) => x.s.u === r.id)!.s.k }))), hint, at),
+        // lobby: players who chose each other (a code or a private lobby) are not rated (audit M11)
+        this.env.DB.prepare('INSERT INTO matches (id, project_id, env, queue, mode, roster, region, created_at, lobby) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+          .bind(id, first.g, first.e, first.q, first.mode, JSON.stringify(roster.map((r) => ({ id: r.id, name: r.name, team: r.team, rating: r.rating, k: live.find((x) => x.s.u === r.id)!.s.k }))), hint, at, first.code || first.priv ? 1 : 0),
         // where each player can be found again after a reload (GCP.match.rejoin, /api/rt/match-current)
         ...(seatStmts(this.env.DB, first.g, first.e, roster.map((r) => r.id), id, at) as D1PreparedStatement[]),
       ]);

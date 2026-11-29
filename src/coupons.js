@@ -108,18 +108,36 @@ export function discounted(regularCents, percentOff, saleCents = null) {
   return Math.max(Math.min(LIMITS.min_charge_cents, regularCents), Math.min(off, saleCents ?? Infinity));
 }
 
-/** Checks a discount code for this buyer and game before checkout. Returns the coupon row. */
-export async function checkDiscount(db, raw, p, uid, t = now()) {
+/** How long a checkout that carries a discount code stays open, and how long the code's use is held for it. */
+export const HOLD_MS = 60 * 60_000;
+
+/**
+ * Checks a discount code for this buyer and game before checkout, and holds one of its uses for them for HOLD_MS (audit
+ * M1): the uses paid for plus the uses held for other buyers never pass max_uses. Returns the coupon row.
+ */
+export async function checkDiscount(db, raw, p, uid, t = now(), hold = true) {
   const c = await lookup(db, raw, t);
   if (!c || c.kind !== 'discount' || c.project_id !== p.id) throw new CouponError(404, 'That code does not work for this game. It may have run out or ended.', 'bad_code');
   if (await db.prepare('SELECT 1 AS x FROM coupon_uses WHERE coupon_id = ? AND user_id = ?').bind(c.id, uid).first()) throw new CouponError(409, 'You already used this code.', 'used');
+  if (!hold) {   // a price preview: free uses left, holds of others counted, nothing held
+    const left = await db.prepare('SELECT (SELECT max_uses - uses FROM coupons WHERE id = ?1) - (SELECT COUNT(*) FROM coupon_holds WHERE coupon_id = ?1 AND user_id != ?2 AND expires_at > ?3) AS n').bind(c.id, uid, t).first();
+    if (!((left?.n ?? 0) > 0)) throw new CouponError(409, 'Every use of this code is taken right now. Try again in an hour, or buy without it.', 'bad_code');
+    return c;
+  }
+  const held = await db.prepare(`INSERT INTO coupon_holds (coupon_id, user_id, expires_at)
+      SELECT ?1, ?2, ?3 WHERE (SELECT uses FROM coupons WHERE id = ?1) + (SELECT COUNT(*) FROM coupon_holds WHERE coupon_id = ?1 AND user_id != ?2 AND expires_at > ?4) < (SELECT max_uses FROM coupons WHERE id = ?1)
+      ON CONFLICT (coupon_id, user_id) DO UPDATE SET expires_at = excluded.expires_at`).bind(c.id, uid, t + HOLD_MS + 5 * 60_000, t).run();
+  if (!held.meta?.changes) throw new CouponError(409, 'Every use of this code is taken right now. Try again in an hour, or buy without it.', 'bad_code');
   return c;
 }
 
-/** After a paid checkout that carried a discount code: the use is counted once per account. */
+/** After a paid checkout that carried a discount code: the use is counted once per account, and its hold ends. */
 export async function countDiscountUse(db, couponId, uid, ref, t = now()) {
   const r = await db.prepare('INSERT INTO coupon_uses (coupon_id, user_id, ref, at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING').bind(couponId, uid, ref, t).run();
-  if (r.meta?.changes) await db.prepare('UPDATE coupons SET uses = uses + 1 WHERE id = ?').bind(couponId).run();
+  await db.batch([
+    ...(r.meta?.changes ? [db.prepare('UPDATE coupons SET uses = uses + 1 WHERE id = ?').bind(couponId)] : []),
+    db.prepare('DELETE FROM coupon_holds WHERE coupon_id = ? AND (user_id = ? OR expires_at < ?)').bind(couponId, uid, t),
+  ]);
   return !!r.meta?.changes;
 }
 

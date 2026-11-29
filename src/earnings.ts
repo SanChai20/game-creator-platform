@@ -74,11 +74,17 @@ export async function unconfirmedSeconds(env: Env, userId: string, projectId: st
 
 export interface Balance { total: number; available: number; pending: number; held: number }
 
-/** SQL: whether a ledger row counts towards the withdrawable balance at time `t` (a bound parameter such as "?1"). Debits
- *  count at once; a credit counts once its hold has passed and no refund request for its sale is waiting for a decision,
- *  so a sale whose buyer asked for a refund is never paid out while the platform is still deciding (src/refunds.ts). */
+/** SQL: whether a credit row (alias `l`) has cleared at time `t`: its hold has passed and no refund request for its sale is
+ *  waiting for a decision, so a sale whose buyer asked for a refund is never paid out while the platform is still deciding. */
+const creditCleared = (l: string, t: string) =>
+  `(${l}.available_at <= ${t} AND NOT EXISTS (SELECT 1 FROM refund_requests rr WHERE rr.purchase_id = ${l}.ref AND rr.status = 'pending'))`;
+/** SQL: whether a ledger row counts towards the withdrawable balance at time `t` (a bound parameter such as "?1"). A credit
+ *  counts once it has cleared. A debit counts at once, except one that takes back a sale whose own credit has not cleared
+ *  yet (a refund, partial refund or dispute of a sale still on hold): it waits with that credit, so refunding a held sale
+ *  takes nothing out of money that had already cleared (audit H8). */
 export const availableRow = (l: string, t: string) =>
-  `(${l}.amount_cents < 0 OR (${l}.available_at <= ${t} AND NOT EXISTS (SELECT 1 FROM refund_requests rr WHERE rr.purchase_id = ${l}.ref AND rr.status = 'pending')))`;
+  `(${l}.amount_cents < 0 AND NOT EXISTS (SELECT 1 FROM ledger lc WHERE lc.ref = ${l}.ref AND lc.user_id = ${l}.user_id AND lc.amount_cents > 0 AND lc.kind IN ('sale', 'skill_sale') AND NOT ${creditCleared('lc', t)})`
+  + ` OR (${l}.amount_cents >= 0 AND ${creditCleared(l, t)}))`;
 
 export async function balanceOf(env: Env, userId: string): Promise<Balance> {
   const r = await env.DB.prepare(`SELECT COALESCE(SUM(l.amount_cents), 0) AS total, COALESCE(SUM(CASE WHEN ${availableRow('l', '?1')} THEN l.amount_cents ELSE 0 END), 0) AS available,
@@ -96,8 +102,10 @@ export async function recordPurchase(env: Env, s: Settings, a: { userId: string;
   if (await env.DB.prepare(`SELECT 1 FROM ${it.table} WHERE provider_ref = ?`).bind(a.providerRef).first()) return false;
   const { fee, net } = a.item === 'skill' ? splitSkillSale(a.priceCents, s) : splitSale(a.priceCents, s, !!a.openImplementation);
   const t = now(), id = (a.item === 'skill' ? 'spur_' : 'pur_') + crypto.randomUUID().replace(/-/g, '').slice(0, 20);
-  const owner = await env.DB.prepare('SELECT created_at FROM users WHERE id = ?').bind(a.ownerId).first<{ created_at: number }>();
-  const hold = holdMs(s, owner ? t - owner.created_at : Infinity);
+  // A creator is new by how long they have been selling, not how long the account exists (audit M5): an old player
+  // account that starts selling today gets the new creator's hold. The younger of the two counts.
+  const owner = await env.DB.prepare("SELECT created_at, (SELECT MIN(created_at) FROM ledger WHERE user_id = ?1 AND kind IN ('sale', 'skill_sale')) AS first_sale FROM users WHERE id = ?1").bind(a.ownerId).first<{ created_at: number; first_sale: number | null }>();
+  const hold = holdMs(s, owner ? t - Math.max(owner.created_at, owner.first_sale ?? t) : Infinity);
   await env.DB.batch([
     // a gift (a game only) is the recipient's purchase, with the friend who paid in gifted_by
     a.giftedBy && a.item !== 'skill'
@@ -142,6 +150,11 @@ async function reversePurchase(env: Env, item: Item, where: { paymentIntent?: st
     env.DB.prepare("UPDATE refund_requests SET status = ?, decided_at = ?, decided_by = COALESCE(decided_by, 'payment') WHERE purchase_id = ? AND status = 'pending' AND EXISTS (SELECT 1 FROM purchases WHERE id = ? AND refunded_at = ?)")
       .bind(kind === 'refund' ? 'refunded' : 'closed', t, p.id, p.id, t),
   ]);
+  // A refunded or disputed game ends the buyer's open play sessions at once (audit L7), unless they own it another way
+  // (a second purchase, a bundle or a kept free copy): the session binding refuses a play marked 'revoked'.
+  if (upd.meta.changes && item === 'game' && (p as any).user_id && !(await owns(env, (p as any).user_id, p.project_id))) {
+    await env.DB.prepare("UPDATE plays SET login_id = 'revoked' WHERE user_id = ? AND project_id = ? AND env = 'live' AND kind = 'player' AND last_beat_at > ?").bind((p as any).user_id, p.project_id, t - 7 * 3600_000).run().catch(() => {});
+  }
   return !!upd.meta.changes;
 }
 

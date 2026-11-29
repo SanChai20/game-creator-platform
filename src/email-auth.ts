@@ -17,7 +17,7 @@ export const LINK_TTL_MS = 24 * 60 * 60 * 1000;         // a sign-up link works 
 export const CODE_TTL_MS = 10 * 60 * 1000;              // a code works for 10 minutes
 export const CODE_TRIES = 5;                            // wrong codes before the handle is gone and a new code is needed
 export const CONFIRM_WINDOW_MS = 10 * 60 * 1000;        // how long a proof (sign-in, code, passkey) allows sensitive changes
-export type CodePurpose = 'login' | 'confirm';
+export type CodePurpose = 'login' | 'confirm' | 'email';
 
 export const normEmail = (raw: unknown) => String(raw || '').trim().toLowerCase().slice(0, 254);
 export const validEmail = (e: string) => e.length <= 200 && /^[^@\s]+@[^@\s.]+(\.[^@\s.]+)+$/.test(e);
@@ -56,17 +56,22 @@ export function newCode(): string {
 }
 const codeHash = (env: Env, handleId: string, code: string) => hmacHex(env.SESSION_SECRET, `email-code:${handleId}:${code}`);
 
+/** Live codes one email may have at once for a purpose: a new code no longer voids the one the person just got. */
+export const LIVE_CODES = 5;
 /**
  * Starts a code for this email. Returns the handle the browser keeps and the code to email; the code is null for an email
- * with no account, whose handle never accepts anything. A new code replaces the email's earlier one for the same purpose.
+ * with no account, whose handle never accepts anything. Earlier codes keep working (audit H1: a stranger asking for codes
+ * must not void the one the owner is typing); only the oldest beyond LIVE_CODES are dropped.
  */
 export async function startCode(env: Env, purpose: CodePurpose, email: string, userId: string | null, at = now()): Promise<{ handle: string; code: string | null }> {
   const handle = token(24), id = await sha256(handle), code = userId ? newCode() : null;
   // an account-less handle keeps a hash of a code nobody was sent, so it looks like any other row
   const hash = await codeHash(env, id, code || rid(24));
   await env.DB.batch([
-    env.DB.prepare('DELETE FROM email_codes WHERE (email = ? AND purpose = ?) OR expires_at < ?').bind(email, purpose, at),
+    env.DB.prepare('DELETE FROM email_codes WHERE expires_at < ?').bind(at),
     env.DB.prepare('INSERT INTO email_codes (id, purpose, email, user_id, code_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(id, purpose, email, userId, hash, at, at + CODE_TTL_MS),
+    env.DB.prepare(`DELETE FROM email_codes WHERE email = ?1 AND purpose = ?2 AND id NOT IN
+      (SELECT id FROM email_codes WHERE email = ?1 AND purpose = ?2 ORDER BY created_at DESC, rowid DESC LIMIT ?3)`).bind(email, purpose, LIVE_CODES),
   ]);
   return { handle, code };
 }
@@ -83,6 +88,8 @@ export async function checkCode(env: Env, purpose: CodePurpose, handle: string, 
   if (clean.length !== 6 || !safeEqual(await codeHash(env, id, clean), r.code_hash) || !r.user_id) return { ok: false, reason: 'bad_code' };
   const used = await env.DB.prepare('DELETE FROM email_codes WHERE id = ?').bind(id).run();
   if (!used.meta.changes) return { ok: false, reason: 'expired' };   // a parallel request with the same code got there first
+  // the other codes of this email for the same purpose have done their job
+  await env.DB.prepare('DELETE FROM email_codes WHERE email = ? AND purpose = ?').bind(r.email, purpose).run();
   return { ok: true, userId: r.user_id, email: r.email };
 }
 

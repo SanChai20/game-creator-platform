@@ -109,6 +109,9 @@ test('hiding, reports, deleting and account deletion', async () => {
   assert.equal((await list(db, 'g1', 'live')).levels.length, 0);
   await setHidden(db, a, 'u_c', false);
   await assert.rejects(report(db, a, 'u_a', 'spam'), code('own'));
+  // only someone who opened the level reports it (audit M3)
+  await assert.rejects(report(db, a, 'u_b', 'spam'), code('not_played'));
+  for (const u of ['u_b', 'u_d', 'u_e']) await recordPlay(db, a, u);
   for (const u of ['u_b', 'u_d']) await report(db, a, u, 'spam');
   await report(db, a, 'u_d', 'spam');
   assert.equal((await get(db, a)).hidden, false, 'one report each');

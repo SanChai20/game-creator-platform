@@ -8,7 +8,8 @@ import { FriendsSettings } from '../social';
 import { ProfileSettings } from '../profile-ui';
 import { PushSettings } from '../push-ui';
 import { authError } from './Auth';
-import { createPasskey, getPasskey, passkeyCancelled, passkeysSupported } from '../passkey';
+import { createPasskey, passkeyCancelled, passkeysSupported } from '../passkey';
+import { useConfirmGate } from '../confirm';
 
 interface TwoFactor { enabled: boolean; enabled_at: number | null; recovery_left: number }
 interface Passkey { id: string; name: string; created_at: number; last_used_at: number | null }
@@ -22,56 +23,6 @@ function deviceOf(ua: string) {
   return [b, os].filter(Boolean).join(' · ') || t('Unknown device', '未知设备');
 }
 const methodOf = (m: string | null) => m === 'passkey' ? t('with a passkey', '使用通行密钥') : m === 'link' ? t('with the sign-up link', '通过注册链接') : m === 'email' ? t('with an email code', '使用邮箱验证码') : '';
-
-// ---- confirming it is you ------------------------------------------------------------------------------------------
-/**
- * Sensitive changes (two-factor, passkeys, deleting the account) need a fresh proof that the person at this sign-in is
- * its owner: signing in counts for ten minutes, after that a passkey or a code we email. `run` tries the change and,
- * when the server asks for that proof, opens the dialog and tries again once it is given.
- */
-function useConfirmGate(hasPasskey: boolean, reload: () => Promise<void>) {
-  const [pending, setPending] = useState<null | { fn: () => Promise<void>; fail: (e: unknown) => void }>(null);
-  const run = (fn: () => Promise<void>) => new Promise<void>((resolve, reject) => {
-    fn().then(resolve, (e) => {
-      if (e instanceof ApiError && e.code === 'confirm_required') setPending({ fn: () => fn().then(resolve, reject), fail: reject });
-      else reject(e);
-    });
-  });
-  const dialog = pending && <ConfirmDialog hasPasskey={hasPasskey} onClose={() => { pending.fail(new Error(t('Not confirmed. Nothing was changed.', '未确认，未做任何更改。'))); setPending(null); }}
-    onConfirmed={async () => { const p = pending; setPending(null); void reload(); await p.fn(); }} />;
-  return { run, dialog };
-}
-
-function ConfirmDialog({ hasPasskey, onClose, onConfirmed }: { hasPasskey: boolean; onClose: () => void; onConfirmed: () => Promise<void> }) {
-  const { user } = useApp(), [handle, setHandle] = useState(''), [code, setCode] = useState(''), [err, setErr] = useState(''), [busy, setBusy] = useState('');
-  const passkey = async () => {
-    setErr(''); setBusy('passkey');
-    try { const o = await api<Parameters<typeof getPasskey>[0]>('/auth/passkey/options', { body: { purpose: 'confirm' } }); await api('/account/confirm/passkey', { body: { credential: await getPasskey(o) } }); await onConfirmed(); }
-    catch (x) { if (!passkeyCancelled(x)) setErr(authError(x)); setBusy(''); }
-  };
-  const send = async () => { setErr(''); setBusy('send'); try { setHandle((await api<{ challenge: string }>('/account/confirm/send', { body: {} })).challenge); setCode(''); } catch (x) { setErr(authError(x)); } setBusy(''); };
-  const check = async (e: FormEvent) => { e.preventDefault(); setErr(''); setBusy('check'); try { await api('/account/confirm', { body: { challenge: handle, code } }); await onConfirmed(); } catch (x) { setErr(authError(x)); setBusy(''); } };
-  return (
-    <Modal onClose={onClose}>
-      <div className="stack">
-        <h2>{t('Confirm it is you', '确认是你本人')}</h2>
-        <p className="mute">{t('This change protects your account, so we check it is really you first. After that you can make changes for 10 minutes.', '此更改关系到账户安全，所以我们需要先确认是你本人。确认后 10 分钟内可以继续更改。')}</p>
-        {handle ? <form onSubmit={check} className="stack">
-          <Field label={t('Code we emailed to {email}', '我们发送到 {email} 的验证码', { email: user?.email || '' })}><Input value={code} onChange={(e) => setCode(e.target.value.replace(/[^\d]/g, '').slice(0, 6))} required mono autoFocus inputMode="numeric" autoComplete="one-time-code" pattern="\d{6}" placeholder="123456" className="otp" /></Field>
-          {err && <Notice tone="bad" role="alert">{err}</Notice>}
-          <div className="row wrapx"><Button type="submit" variant="primary" disabled={!!busy || code.length !== 6}>{t('Confirm', '确认')}</Button><Button variant="ghost" onClick={() => void send()} disabled={!!busy}>{t('Send a new code', '重新发送验证码')}</Button></div>
-        </form> : <>
-          {err && <Notice tone="bad" role="alert">{err}</Notice>}
-          <div className="stack s">
-            {hasPasskey && passkeysSupported() && <Button variant="primary" block onClick={() => void passkey()} disabled={!!busy}>{t('Use a passkey', '使用通行密钥')}</Button>}
-            <Button variant={hasPasskey && passkeysSupported() ? undefined : 'primary'} block onClick={() => void send()} disabled={!!busy}>{busy === 'send' ? t('One moment…', '请稍候…') : t('Email me a code', '通过邮件发送验证码')}</Button>
-            <Button variant="ghost" block onClick={onClose}>{t('Cancel', '取消')}</Button>
-          </div>
-        </>}
-      </div>
-    </Modal>
-  );
-}
 
 // ---- the page ------------------------------------------------------------------------------------------------------
 const SECTIONS = [
@@ -148,6 +99,7 @@ export function Account() {
             <div className="acct-methods">
               <div className="acct-method"><span className="acct-mi" aria-hidden="true">@</span><div className="stack s grow"><b>{t('Email code', '邮箱验证码')}</b><span className="mute fs-sm">{t('A 6-digit code sent to {email} each time you sign in.', '每次登录时发送到 {email} 的 6 位验证码。', { email: user.email })}</span></div><Badge tone="good">{t('Always on', '始终开启')}</Badge></div>
             </div>
+            <NameEmailCard run={gate.run} />
             <PasskeysCard keys={data.passkeys} reload={reload} run={gate.run} />
             <TwoFactorCard state={data.two_factor} creator={user.creator} reload={reload} run={gate.run} />
           </Section>
@@ -174,6 +126,44 @@ export function Account() {
 }
 
 type Run = (fn: () => Promise<void>) => Promise<void>;
+
+/** The display name and the sign-in email. A new email gets a code, which moves the account to it. */
+function NameEmailCard({ run }: { run: Run }) {
+  const { user, refresh } = useApp();
+  const [name, setName] = useState(user?.name || ''), [email, setEmail] = useState(''), [code, setCode] = useState(''), [challenge, setChallenge] = useState('');
+  const [err, setErr] = useState(''), [msg, setMsg] = useState(''), [busy, setBusy] = useState('');
+  const act = async (key: string, fn: () => Promise<void>) => {
+    setErr(''); setMsg(''); setBusy(key);
+    try { await run(fn); } catch (x) { setErr(authError(x)); }
+    setBusy('');
+  };
+  const saveName = (e: FormEvent) => { e.preventDefault(); void act('name', async () => { await api('/account/name', { body: { name } }); await refresh(); setMsg(t('Name saved.', '名称已保存。')); }); };
+  const sendCode = (e: FormEvent) => { e.preventDefault(); void act('send', async () => { const r = await api<{ challenge: string }>('/account/email/send', { body: { email } }); setChallenge(r.challenge); setMsg(t('We sent a code to {email}.', '我们已向 {email} 发送验证码。', { email })); }); };
+  const useCode = (e: FormEvent) => { e.preventDefault(); void act('code', async () => { await api('/account/email', { body: { challenge, code } }); setChallenge(''); setCode(''); setEmail(''); await refresh(); setMsg(t('Your account now uses the new email.', '你的账户现在使用新的邮箱。')); }); };
+  return (
+    <Card title={t('Name and email', '名称与邮箱')} pad>
+      <form onSubmit={saveName} className="row wrapx">
+        <Field label={t('Display name', '显示名称')}><Input value={name} onChange={(e) => setName(e.target.value)} maxLength={40} /></Field>
+        <Button type="submit" disabled={busy === 'name' || name.trim() === user?.name}>{t('Save name', '保存名称')}</Button>
+      </form>
+      {!challenge ? (
+        <form onSubmit={sendCode} className="row wrapx">
+          <Field label={t('New email', '新邮箱')}><Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder={user?.email} autoComplete="email" /></Field>
+          <Button type="submit" disabled={busy === 'send' || !email.includes('@')}>{t('Send a code', '发送验证码')}</Button>
+        </form>
+      ) : (
+        <form onSubmit={useCode} className="row wrapx">
+          <Field label={t('Code from the new email', '新邮箱收到的验证码')}><Input value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" maxLength={8} autoFocus /></Field>
+          <Button type="submit" variant="primary" disabled={busy === 'code' || code.replace(/\D/g, '').length !== 6}>{t('Change email', '更改邮箱')}</Button>
+          <Button variant="ghost" onClick={() => { setChallenge(''); setCode(''); }}>{t('Cancel', '取消')}</Button>
+        </form>
+      )}
+      <p className="dim fs-sm">{t('Sign-in codes go to the new address once it is confirmed. We tell the old address about the change.', '新邮箱确认后，登录验证码会发送到新地址。我们会通知旧邮箱此项更改。')}</p>
+      {msg && <Notice tone="good" role="status">{msg}</Notice>}
+      {err && <Notice tone="bad" role="alert">{err}</Notice>}
+    </Card>
+  );
+}
 
 function PasskeysCard({ keys, reload, run }: { keys: Passkey[]; reload: () => Promise<void>; run: Run }) {
   const [err, setErr] = useState(''), [msg, setMsg] = useState(''), [busy, setBusy] = useState(''), [edit, setEdit] = useState<{ id: string; name: string } | null>(null);

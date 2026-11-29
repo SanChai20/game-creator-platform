@@ -12,8 +12,8 @@
 //     levels a player per game and 20 a day. The maker can publish a new version of their level under the same id.
 //   - A play counts once per player. Only players who opened a level rate it (1 to 5 stars, not their own); the shelf
 //     ranks by a rating pulled toward 3 stars until a level has a few ratings, so one 5-star vote does not top it.
-//   - The maker or an admin deletes a level; the game's creator hides it; three reports by different players hide it
-//     until an admin looks at it.
+//   - The maker or an admin deletes a level; the game's creator hides it; three reports by different players who opened it
+//     hide it until an admin looks at it (the creator cannot bring it back meanwhile).
 
 import { contentRules } from './content-check.js';
 
@@ -159,10 +159,12 @@ export async function rate(db, id, uid, stars, t = now()) {
   if (l.user_id === uid) throw new LevelError(400, 'You cannot rate your own level.', 'own');
   const p = await db.prepare('SELECT stars FROM level_plays WHERE level_id = ? AND user_id = ?').bind(id, uid).first();
   if (!p) throw new LevelError(403, 'Play a level before you rate it.', 'not_played');
+  // The totals move by what the stored rating is inside the same transaction, never by what was read before it, so
+  // parallel first ratings from one player count once (audit M2).
+  const old = 'SELECT stars FROM level_plays WHERE level_id = ?1 AND user_id = ?2';
   await db.batch([
-    db.prepare('UPDATE level_plays SET stars = ? WHERE level_id = ? AND user_id = ?').bind(s, id, uid),
-    p.stars ? db.prepare('UPDATE levels SET rating_sum = rating_sum + ? WHERE id = ?').bind(s - p.stars, id)
-      : db.prepare('UPDATE levels SET rating_sum = rating_sum + ?, ratings = ratings + 1 WHERE id = ?').bind(s, id),
+    db.prepare(`UPDATE levels SET rating_sum = rating_sum + ?3 - COALESCE((${old}), 0), ratings = ratings + CASE WHEN (${old}) IS NULL THEN 1 ELSE 0 END WHERE id = ?1`).bind(id, uid, s),
+    db.prepare('UPDATE level_plays SET stars = ?3 WHERE level_id = ?1 AND user_id = ?2').bind(id, uid, s),
   ]);
   const r = await db.prepare('SELECT rating_sum, ratings FROM levels WHERE id = ?').bind(id).first();
   return { stars: s, rating: r.ratings ? Math.round((r.rating_sum / r.ratings) * 10) / 10 : null, ratings: r.ratings, at: t };
@@ -174,6 +176,8 @@ export async function report(db, id, uid, reason, t = now()) {
   const l = await db.prepare('SELECT id, user_id FROM levels WHERE id = ?').bind(id).first();
   if (!l) throw new LevelError(404, 'No such level.', 'not_found');
   if (l.user_id === uid) throw new LevelError(400, 'You cannot report your own level.', 'own');
+  // only a player who opened the level reports it, so three throwaway accounts cannot hide any level (audit M3)
+  if (!(await db.prepare('SELECT 1 AS x FROM level_plays WHERE level_id = ? AND user_id = ?').bind(id, uid).first())) throw new LevelError(403, 'Open a level before you report it.', 'not_played');
   const r = await db.prepare('INSERT OR IGNORE INTO level_reports (level_id, user_id, reason, created_at) VALUES (?, ?, ?, ?)').bind(id, uid, line(reason, 200) || null, t).run();
   if (!r.meta?.changes) return { reported: true };
   await db.prepare('UPDATE levels SET reports = reports + 1 WHERE id = ?').bind(id).run();
@@ -187,6 +191,8 @@ export async function setHidden(db, id, uid, hidden, admin = false, t = now()) {
   if (!l) throw new LevelError(404, 'No such level.', 'not_found');
   if (l.owner_id !== uid && !admin) throw new LevelError(403, 'Only the game\'s creator can hide its levels.', 'forbidden');
   if (!hidden && l.hidden_by === 'admin' && !admin) throw new LevelError(403, 'An admin hid this level.', 'forbidden');
+  // players' reports hid it: an admin looks at it, the creator cannot clear the reports themselves (audit M4)
+  if (!hidden && l.hidden_by === 'reports' && !admin) throw new LevelError(403, 'Players reported this level. An admin will look at it.', 'forbidden');
   if (hidden) await db.prepare('UPDATE levels SET hidden_at = COALESCE(hidden_at, ?), hidden_by = ? WHERE id = ?').bind(t, admin && l.owner_id !== uid ? 'admin' : 'creator', id).run();
   else await db.batch([db.prepare('UPDATE levels SET hidden_at = NULL, hidden_by = NULL, reports = 0 WHERE id = ?').bind(id), db.prepare('DELETE FROM level_reports WHERE level_id = ?').bind(id)]);
 }

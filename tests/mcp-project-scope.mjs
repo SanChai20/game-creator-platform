@@ -249,17 +249,27 @@ test('device OAuth stores selected project_ids and forwards them into grant meta
   const info = await infoRes.json();
   assert.deepEqual(info.projects.map((p) => p.id), ['p1', 'p2']);
 
-  // 3. Rejects empty selection or unowned project
+  // 3. Approving needs a sign-in that confirmed it is the owner a moment ago (audit D10)
+  const noProof = await app.fetch(new Request(`https://hearthcade.com/api/device/${start.user_code}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ decision: 'approve', project_scope: 'all' }),
+  }), env, execCtx);
+  assert.equal(noProof.status, 403);
+  const tokHash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('tok_confirmed'))), (b) => b.toString(16).padStart(2, '0')).join('');
+  env.DB.sql.prepare("INSERT INTO sessions (id, user_id, created_at, expires_at, confirmed_at) VALUES (?, 'u_owner', ?, ?, ?)").run(tokHash, Date.now(), Date.now() + 3600_000, Date.now());
+  const proof = { 'content-type': 'application/json', cookie: '__Host-gcp_session=tok_confirmed' };
+
+  // Rejects empty selection or unowned project
   const badEmpty = await app.fetch(new Request(`https://hearthcade.com/api/device/${start.user_code}`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: proof,
     body: JSON.stringify({ decision: 'approve', project_scope: 'selected', project_ids: [] }),
   }), env, execCtx);
   assert.equal(badEmpty.status, 400);
 
   const badOther = await app.fetch(new Request(`https://hearthcade.com/api/device/${start.user_code}`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: proof,
     body: JSON.stringify({ decision: 'approve', project_scope: 'selected', project_ids: ['p_other'] }),
   }), env, execCtx);
   assert.equal(badOther.status, 403);
@@ -267,7 +277,7 @@ test('device OAuth stores selected project_ids and forwards them into grant meta
   // 4. Approves with specific project p1
   const okRes = await app.fetch(new Request(`https://hearthcade.com/api/device/${start.user_code}`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: proof,
     body: JSON.stringify({ decision: 'approve', project_scope: 'selected', project_ids: ['p1'] }),
   }), env, execCtx);
   assert.equal(okRes.status, 200);
@@ -297,7 +307,7 @@ test('device OAuth stores selected project_ids and forwards them into grant meta
   }), env, execCtx)).json();
   const ok2 = await app.fetch(new Request(`https://hearthcade.com/api/device/${start2.user_code}`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: proof,
     body: JSON.stringify({ decision: 'approve', project_scope: 'all' }),
   }), env, execCtx);
   assert.equal(ok2.status, 200);
