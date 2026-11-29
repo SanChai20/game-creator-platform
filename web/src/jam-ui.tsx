@@ -82,8 +82,8 @@ export function JamsPage() {
   const canHost = !!user && (user.creator || user.role === 'admin');
   return (
     <div className="wrap page stack l">
-      <PageHeader eyebrow={t('Events', '活动')} title={t('Jams and festivals', '游戏创作节与游戏节')} sub={t('Make a game on a theme in a few days, or find new games together for a festival.', '在几天内围绕主题制作游戏，或在游戏节一起发现新游戏。')} />
-      {canHost && !host && <div><Button onClick={() => setHost(true)}>{t('Host an event', '主办活动')}</Button></div>}
+      <PageHeader eyebrow={t('Events', '活动')} title={t('Jams and festivals', '游戏创作节与游戏节')} sub={t('Make a game on a theme in a few days, or find new games together for a festival.', '在几天内围绕主题制作游戏，或在游戏节一起发现新游戏。')}
+        actions={canHost && !host ? <Button size="sm" onClick={() => setHost(true)}>{t('Host an event', '主办活动')}</Button> : undefined} />
       {host && <HostForm onDone={(slug) => navigate(`/jams/${slug}`)} />}
       {!data ? <Skeleton className="stack l"><section className="stack"><SkSection /><SkJamRows /></section></Skeleton> : <>
         <section className="stack">

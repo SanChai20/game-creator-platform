@@ -62,7 +62,7 @@ export function TournamentsPage() {
   ] : [];
   return (
     <div className="wrap page stack l">
-      <PageHeader title={t('Tournaments', '锦标赛')} sub={t('Cups and brackets run by game creators and the platform. Sign up, then play the game as usual: your matches count.', '由游戏创作者和平台举办的积分杯和淘汰赛。报名后照常玩游戏，你的对局就会计入。')} />
+      <PageHeader eyebrow={t('Play', '游玩')} title={t('Tournaments', '锦标赛')} sub={t('Cups and brackets run by game creators and the platform. Sign up, then play the game as usual: your matches count.', '由游戏创作者和平台举办的积分杯和淘汰赛。报名后照常玩游戏，你的对局就会计入。')} />
       {error && <Fail error={error} />}
       {!data && !error && <Skeleton className="stack m"><SkSection /><SkTmRows /></Skeleton>}
       {data && !data.tournaments.length && <EmptyState title={t('No tournaments right now', '目前没有锦标赛')}>{t('Creators of multiplayer games schedule them from their console. Check back soon.', '多人游戏的创作者会在控制台里安排锦标赛，请稍后再来看看。')}</EmptyState>}

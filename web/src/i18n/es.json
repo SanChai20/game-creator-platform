@@ -4049,6 +4049,7 @@
   "Rules and anything else players should know, shown on the tournament page.": "Las reglas y todo lo que deben saber los jugadores, que se muestra en la página del torneo.",
   "What is this?": "¿Qué es esto?",
   "Shown on the page where the Play button would be, so players know roughly when to expect the game. Up to 40 characters.": "Se muestra donde iría el botón Jugar, para que los jugadores sepan más o menos cuándo esperar el juego. Hasta 40 caracteres.",
+  "Added": "Añadido",
   "Reject it anyway? Only do this if the Stripe Dashboard shows no transfer for it.": "¿Rechazarlo de todos modos? Hazlo solo si el panel de Stripe no muestra ninguna transferencia.",
   "There is nothing to withdraw yet.": "Todavía no hay nada que retirar.",
   "Stripe has not confirmed whether this transfer went through. It is retried every 10 minutes and settles by itself; check the transfer in the Stripe Dashboard before rejecting it.": "Stripe aún no ha confirmado si esta transferencia se realizó. Se reintenta cada 10 minutos y se resuelve sola; revisa la transferencia en el panel de Stripe antes de rechazarla."

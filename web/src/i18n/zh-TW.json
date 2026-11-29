@@ -4071,6 +4071,7 @@
   "Rules and anything else players should know, shown on the tournament page.": "規則以及玩家需要了解的其他事項，顯示在錦標賽頁面上。",
   "What is this?": "這是什麼？",
   "Shown on the page where the Play button would be, so players know roughly when to expect the game. Up to 40 characters.": "顯示在頁面上原本開始按鈕的位置，讓玩家大致知道遊戲何時推出。最多 40 個字。",
+  "Added": "已加入",
   "Reject it anyway? Only do this if the Stripe Dashboard shows no transfer for it.": "仍要拒絕嗎？僅在 Stripe 後台確認沒有這筆轉帳時才這樣做。",
   "There is nothing to withdraw yet.": "目前沒有可提領的金額。",
   "Stripe has not confirmed whether this transfer went through. It is retried every 10 minutes and settles by itself; check the transfer in the Stripe Dashboard before rejecting it.": "Stripe 尚未確認這筆轉帳是否成功。系統每 10 分鐘重試一次，會自動結算；拒絕前請先在 Stripe 後台核對這筆轉帳。"

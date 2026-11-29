@@ -81,7 +81,7 @@ export function Console() {
               {proj.loading && !proj.data ? <Skeleton><SkRows n={4} /></Skeleton> : null}
               {proj.data && totalOwned > 0 && !projects.length && <div className="pad mute">{t('No game matches that.', '没有符合条件的游戏。')}</div>}
               {projects.map((p) => (
-                <ListRow key={p.id} to={`/console/p/${p.id}`}
+                <ListRow key={p.id} className="proj-row" to={`/console/p/${p.id}`}
                   media={<div className="thumb" style={p.cover ? undefined : artStyle(p.slug)}>{p.cover && <img src={p.cover} alt="" loading="lazy" />}</div>}
                   title={<><b className="clip">{p.title}</b><StatusBadge status={p.status} /></>}
                   meta={<>{p.live_version ? `${t('live', '线上')} v${p.live_version}` : t('not published', '未发布')}{p.preview_version ? ` · ${t('preview', '预览')} v${p.preview_version}` : ''} · {t('updated', '更新于')} {ago(p.updated_at)}</>}

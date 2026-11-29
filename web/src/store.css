@@ -59,6 +59,11 @@
 .sh { position: relative; display: flex; align-items: flex-end; gap: 16px; margin: clamp(56px, 7vw, 96px) 0 26px; padding-bottom: 4px; }
 .sh h2 { display: flex; align-items: center; gap: 12px; font: 800 var(--fs-3xl)/1 var(--font-display); font-stretch: 78%; letter-spacing: -.015em; text-transform: uppercase; }
 .sh p { color: var(--text-2); margin-top: 8px; }
+/* the title keeps at least a phone's worth of width; the arrows and See all wrap under it instead of squeezing it into a narrow column */
+.sh { flex-wrap: wrap; row-gap: 12px; }
+.sh > .grow { flex: 1 1 260px; min-width: 0; }
+/* on a page that already spaces its sections (a stack), a section head adds only a little room above, not a store shelf's */
+.page.stack > section > .sh:first-child, .page.stack > .sh:first-child { margin-top: clamp(8px, 1.5vw, 16px); }
 .sh-all { display: inline-flex; align-items: center; gap: 7px; height: 36px; padding: 0 17px; font: 700 12.5px/1 var(--font-display); letter-spacing: .06em; text-transform: uppercase; white-space: nowrap; flex: none; }
 
 .sh-all em { transition: transform var(--dur) var(--ease); }
@@ -682,7 +687,8 @@ img.mature-blur { filter: blur(18px) saturate(.7) brightness(.8); transform: sca
 
 /* Coming soon pages and wishlists (web/src/wishlist-ui.tsx) */
 .soon-note { font-size: 1.15rem; }
-.game .price.soon { color: var(--accent, #e8243c); font-weight: 600; }
+.game .price.soon { color: var(--accent, #e8243c); font-weight: 600; display: block; height: auto; padding: 4px 0 0; max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; grid-column: 1 / -1; }
+/* a long release note takes its own line under the title, so the title is never cut short for it */
 
 /* For you shelf (web/src/foryou-ui.tsx) */
 .foryou .fy-why { display: flex; gap: 8px; align-items: baseline; justify-content: space-between; margin-top: 6px; min-width: 0; }

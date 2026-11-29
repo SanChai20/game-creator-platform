@@ -328,7 +328,7 @@
 .acct-nav a { padding: 9px 12px; border-radius: var(--r-sm); color: var(--text-2); font-weight: 550; font-size: 14.5px; transition: color var(--dur-fast), background-color var(--dur-fast); }
 .acct-nav a:hover { color: var(--text); background: rgb(var(--text-rgb) / .05); }
 .acct-nav a.on { color: var(--text); background: rgb(var(--accent-rgb) / .09); font-weight: 650; }
-.acct-main { display: grid; gap: clamp(30px, 5vw, 48px); max-width: 760px; }
+.acct-main { display: grid; gap: clamp(30px, 5vw, 48px); }   /* fills to the hero card's right edge, so the page has one right margin */
 .acct-sec { display: grid; gap: 14px; scroll-margin-top: calc(var(--top-h, var(--nav-h)) + 20px); }
 .acct-sec > header { display: grid; gap: 4px; }
 .acct-sec > header h2 { font: 750 var(--fs-xl)/1.2 var(--font-display); }
@@ -507,3 +507,8 @@ pre.diff > span { display: block; padding-inline: 12px; white-space: pre; min-wi
 pre.diff > span.add { background: rgba(var(--good-rgb), .14); }
 pre.diff > span.del { background: rgba(var(--bad-rgb), .14); }
 pre.diff > span.hunk { color: var(--text-3); }
+
+/* Console game list: price, plays and rating sit in fixed columns, so they line up from row to row */
+@media (min-width: 721px) {
+  .proj-row .list-tail { display: grid; grid-template-columns: 5.5em 7em 8em; gap: 12px; justify-items: end; }
+}
