@@ -15,7 +15,6 @@ import { DevlogCard } from '../devlog-ui';
 import { ComingSoonCard } from '../wishlist-ui';
 import { PlaytestCard } from '../playtest-ui';
 import { CouponsCard } from '../coupon-ui';
-import { TournamentsCard } from '../tournament-ui';
 import { BundlesCard } from '../bundle-ui';
 import { PublishElsewhereCard } from '../export-ui';
 import { CoverUpload } from '../cover-ui';
@@ -314,10 +313,9 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
         </div>
       ) : section === 'community' ? (
         <div className="stack l">
-          <p className="mute">{t('Reaching and gathering players: tournaments, news posts, the coming soon page, playtests and what players can add to the game.', '吸引和聚集玩家：锦标赛、新闻动态、即将推出页面、试玩测试，以及玩家可以为游戏添加的内容。')}</p>
+          <p className="mute">{t('Reaching and gathering players: news posts, the coming soon page, playtests and what players can add to the game.', '吸引和聚集玩家：新闻动态、即将推出页面、试玩测试，以及玩家可以为游戏添加的内容。')}</p>
           <div className="cols">
             <div className="stack l">
-            {p.status === 'live' && <TournamentsCard id={p.id} />}
             {p.status !== 'removed' && <DevlogCard id={id} slug={p.slug} live={p.status === 'live' || (!!p.coming_soon_at && !p.published_at)} />}
             {p.status !== 'removed' && p.status !== 'live' && <PlaytestCard id={id} />}
             </div>

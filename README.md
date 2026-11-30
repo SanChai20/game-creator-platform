@@ -158,7 +158,7 @@ Players add friends by name or by friend code (`XXXX-XXXX`); a request becomes a
 ## Play, Create and Admin areas
 
 The site has three areas, kept apart so each kind of user knows where they are (`web/src/areas.tsx`). **Play** is the
-player's side: the store, library, tournaments and account. **Create** is for developers: the console, workbench,
+player's side: the store, library, events and account. **Create** is for developers: the console, workbench,
 earnings, team projects, the Creator Store, docs and the creator license. **Admin** runs the platform. The header's
 row lists the player's places, and the area switch beside it (Play, Create, and Admin for admins) leads to the others.
 Each area has its own colour on `<html data-area>` (accent, `--info`, `--warn`), shown on the header's top edge, the
@@ -197,10 +197,6 @@ after playing, never your own) and removes. The game page shows the shelf (`GET 
 rating pulled toward 3 stars, newest or most played); its Play opens the game with `GCP.launch.level`. Three reports
 hide a level until an admin looks (`GET /api/admin/levels/reported`); the creator hides levels or turns sharing off
 (`PUT /api/games/:slug/levels`); makers delete their own; account deletion removes a player's levels, plays and ratings.
-
-## Tournaments
-
-Timed cups and single-elimination brackets on top of matchmaking, run by a game's creator (the console's Tournaments card on a live game with `server/match.js`, or the `tournaments` MCP tool) or by the platform (an admin marks one official). Players find them on `/tournaments` and the game page, and sign up. A cup scores every rated match in its queue during its window (1 point a match, 3 more a win). A bracket is seeded by rating when it starts and padded with byes; during each round a player's `GCP.match.find({ queue })` meets only their bracket opponent (`src/routes/rt.ts` pairs them in a matchmaker of their own), so games need no change. The match's ranking decides it; when the round's time runs out the player who searched goes through, else the better seed. The ten-minute cron starts tournaments, closes rounds and finishes cups, and players are told under the bell when their match is ready. Rules in `src/tournaments.js` (migration `0069_tournaments.sql`, tests in `tests/tournaments.mjs`).
 
 ## Clips
 

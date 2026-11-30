@@ -1,4 +1,4 @@
-// Backend audit: unit, boundary, stress and variant ("A/B") tests across money, licenses, tournaments, matches, rate
+// Backend audit: unit, boundary, stress and variant ("A/B") tests across money, licenses, matches, rate
 // limits and paging. The stress tests run on a racy D1: every statement first yields to the event loop for a random
 // moment, so concurrent requests interleave between a check and the write that follows it, the way requests do on a
 // Worker. A batch still runs as one transaction, as D1's does. Real migrations, in-memory SQLite, Stripe stubbed.
@@ -7,8 +7,7 @@
 //   - IPv6 rate limits: every address of one /64 shares a key, however it is written ("2001:db8::1" vs "2001:db8:0:0::2")
 //   - a withdrawal is a positive whole number of cents (an admin minimum of 0 no longer withdraws an empty balance)
 //   - two license checkouts completing at once grant one license; the other is reported for a refund
-//   - a tournament never takes more than max_players, however many sign up at once
-//   - a match result that names a player twice rates them, and scores their cup points, once
+//   - a match result that names a player twice rates them once
 //   - an admin refund after a denied request no longer keeps the denial's time and note
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -26,7 +25,6 @@ const { SETTING_DEFS } = await import('../src/settings.ts');
 const { cleanRanking, eloChanges } = await import('../src/match-making.ts');
 const { saleOf, priceNow, PRICE_NOW_SQL } = await import('../src/sales.ts');
 const { parsePage, pageMeta } = await import('../src/paging.ts');
-const { create: createTournament, join, recordMatch, tick } = await import('../src/tournaments.js');
 const { discounted, LIMITS: COUPON } = await import('../src/coupons.js');
 const { cleanSetup, phaseOf } = await import('../src/jams.js');
 
@@ -250,60 +248,6 @@ test('boundary: the hold is never shorter than the refund window, and longer for
   assert.equal(holdMs({ ...base, new_creator_days: 0 }, 0), 7 * D);
 });
 
-// ---- tournaments -------------------------------------------------------------------------------------------------------
-const H = 3600000, T0 = 1_000_000_000_000;
-function tWorld({ racy = false, players = 0 } = {}) {
-  const db = d1({ racy });
-  db.sql.prepare("INSERT INTO users (id, email, name, pw_hash, status, created_at) VALUES ('own', 'own@x', 'Own', '', 'active', 1)").run();
-  for (let i = 0; i < players; i++) db.sql.prepare("INSERT INTO users (id, email, name, pw_hash, status, created_at) VALUES (?, ?, ?, '', 'active', 1)").run('p' + i, 'p' + i + '@x', 'P' + i);
-  db.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, live_version, price_cents, created_at, updated_at) VALUES ('g', 'own', 'g', 'Game', 'live', 1, 0, 1, 1)").run();
-  return db;
-}
-const theGame = (db) => db.sql.prepare("SELECT * FROM projects WHERE id = 'g'").get();
-
-test('stress: 200 players signing up at once for 32 places: exactly 32 get in, the rest are told it is full', async () => {
-  const db = tWorld({ racy: true, players: 200 });
-  const { id } = await createTournament(db, { id: 'own' }, theGame(db), { title: 'Rush', kind: 'bracket', queue: 'duel', starts_at: T0 + H, max_players: 32 }, T0);
-  const out = await Promise.allSettled(Array.from({ length: 200 }, (_, i) => join(db, 'p' + i, id, T0)));
-  assert.equal(db.sql.prepare('SELECT COUNT(*) AS n FROM tournament_players').get().n, 32);
-  assert.equal(out.filter((r) => r.status === 'fulfilled').length, 32);
-  assert.ok(out.filter((r) => r.status === 'rejected').every((r) => r.reason.code === 'full'));
-  // someone already in stays in, even now that it is full; joining twice is still one place
-  const inside = db.sql.prepare('SELECT user_id FROM tournament_players LIMIT 1').get().user_id;
-  assert.deepEqual(await join(db, inside, id, T0), { joined: true });
-  assert.equal(db.sql.prepare('SELECT COUNT(*) AS n FROM tournament_players').get().n, 32);
-  // and the bracket it starts is a full 32-seat bracket with no byes
-  await tick(db, T0 + H);
-  assert.equal(db.sql.prepare("SELECT COUNT(*) AS n FROM tournament_matches WHERE round = 1 AND decided_by IS NULL").get().n, 16);
-});
-
-test('boundary: max_players 2 and 128 brackets, and sign-up for a cup that is still running', async () => {
-  const db = tWorld({ players: 3 });
-  const two = await createTournament(db, { id: 'own' }, theGame(db), { title: 'Duo', kind: 'bracket', queue: 'q', starts_at: T0 + H, max_players: 2 }, T0);
-  await join(db, 'p0', two.id, T0); await join(db, 'p1', two.id, T0);
-  await assert.rejects(join(db, 'p2', two.id, T0), (e) => e.code === 'full');
-  await assert.rejects(createTournament(db, { id: 'own' }, theGame(db), { title: 'Big', kind: 'bracket', queue: 'q', starts_at: T0 + H, max_players: 129 }, T0), (e) => e.code === 'bad_max');
-  await assert.rejects(createTournament(db, { id: 'own' }, theGame(db), { title: 'One', kind: 'bracket', queue: 'q', starts_at: T0 + H, max_players: 1 }, T0), (e) => e.code === 'bad_max');
-  const cup = await createTournament(db, { id: 'own' }, theGame(db), { title: 'Cup', kind: 'cup', queue: 'q', starts_at: T0 + H, ends_at: T0 + 3 * H }, T0);
-  await tick(db, T0 + H);
-  assert.deepEqual(await join(db, 'p2', cup.id, T0 + 2 * H), { joined: true });        // running: still open
-  await assert.rejects(join(db, 'p0', cup.id, T0 + 3 * H), (e) => e.code === 'closed'); // the end itself: closed
-});
-
-test('a match that names a player twice scores their cup points once', async () => {
-  const db = tWorld({ players: 3 });
-  const cup = await createTournament(db, { id: 'own' }, theGame(db), { title: 'Cup', kind: 'cup', queue: 'q', starts_at: T0 + H, ends_at: T0 + 3 * H }, T0);
-  for (const p of ['p0', 'p1', 'p2']) await join(db, p, cup.id, T0);
-  await tick(db, T0 + H);
-  await recordMatch(db, 'g', 'q', [['p0'], ['p0', 'p1']], 'm1', T0 + 2 * H);
-  const pts = Object.fromEntries(db.sql.prepare('SELECT user_id, points, played, wins FROM tournament_players').all().map((r) => [r.user_id, r]));
-  assert.deepEqual([pts.p0.points, pts.p0.played, pts.p0.wins], [4, 1, 1]);
-  assert.deepEqual([pts.p1.points, pts.p1.played, pts.p1.wins], [1, 1, 0]);
-  // a "match" of one player, named in two places, scores nothing at all
-  assert.deepEqual(await recordMatch(db, 'g', 'q', [['p2'], ['p2']], 'm2', T0 + 2 * H), { cups: 0, brackets: 0 });
-  assert.equal(db.sql.prepare("SELECT points FROM tournament_players WHERE user_id = 'p2'").get().points, 0);
-});
-
 // ---- match ratings -----------------------------------------------------------------------------------------------------
 test('cleanRanking: real players only, each once at their best place, empty places dropped', () => {
   const real = new Set(['a', 'b', 'c']);
@@ -377,7 +321,7 @@ test('A/B: ?page=&per_page= and ?offset=&limit= address the same rows; junk fall
 
 // ---- jams --------------------------------------------------------------------------------------------------------------
 test('boundary: jam windows at their exact limits', () => {
-  const t = T0, HOUR = 3600000, DAY = 86400000;
+  const t = 1_000_000_000_000, HOUR = 3600000, DAY = 86400000;
   const ok = { title: 'J', theme: 'Fire', starts_at: t, ends_at: t + HOUR, voting_ends_at: t + 2 * HOUR };
   assert.equal(cleanSetup(ok, t).ends_at, t + HOUR);
   assert.throws(() => cleanSetup({ ...ok, ends_at: t + HOUR - 1 }, t), /an hour/);

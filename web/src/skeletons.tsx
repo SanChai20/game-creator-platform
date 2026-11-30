@@ -127,8 +127,6 @@ export function RouteSkeleton({ path }: { path: string }) {
   if (path.startsWith('/c/')) return <CategoryPageSkeleton tag={(() => { try { return decodeURIComponent(path.slice(3)); } catch { return path.slice(3); } })().toLowerCase()} />;
   if (path.startsWith('/creator/')) return <CreatorPageSkeleton />;
   if (path.startsWith('/u/')) return <ProfileSkeleton />;
-  if (path === '/tournaments') return <TournamentsSkeleton />;
-  if (path.startsWith('/tournaments/')) return <TournamentSkeleton />;
   if (path === '/jams') return <JamsSkeleton />;
   if (path.startsWith('/jams/')) return <JamSkeleton />;
   if (path === '/collections') return <CollectionsSkeleton />;
@@ -227,12 +225,9 @@ export const SkHead = ({ eyebrow = true, sub = true, action }: { eyebrow?: boole
 export const SkSection = () => <div className="sh"><div className="grow"><Sk kind="big" w="min(300px, 60%)" h={30} /></div></div>;
 /** Rows of events (/jams). */
 export const SkJamRows = ({ n = 2 }: { n?: number }) => <div className="stack s">{times(n).map((i) => <div key={i} className="jam-row"><div className="grow stack s"><Sk kind="title" w={`${34 + i * 12}%`} h={16} /><Sk w={`${52 + i * 8}%`} /></div><Sk kind="tag" w={78} h={22} /></div>)}</div>;
-/** Rows of tournaments (/tournaments). */
-export const SkTmRows = ({ n = 3 }: { n?: number }) => <div className="tm-list">{times(n).map((i) => <div key={i} className="tm-row"><Sk kind="box" className="tm-fill" h="auto" /><span className="stack s grow"><Sk kind="title" w={`${30 + i * 10}%`} h={16} /><Sk w={`${48 + i * 6}%`} /></span><Sk kind="tag" w={86} h={22} /></div>)}</div>;
 /** Cards of lists (/collections). */
 export const SkListCards = ({ n = 4 }: { n?: number }) => <div className="list-grid">{times(n).map((i) => <div key={i} className="list-card"><Sk kind="art" /><Sk kind="title" w="70%" h={16} /><Sk w="50%" /></div>)}</div>;
 
-export const TournamentsSkeleton = () => <Skeleton className="wrap page stack l"><SkHead eyebrow={false} /><section className="stack m"><SkSection /><SkTmRows /></section></Skeleton>;
 export const JamsSkeleton = () => <Skeleton className="wrap page stack l"><SkHead /><section className="stack"><SkSection /><SkJamRows /></section></Skeleton>;
 export const CollectionsSkeleton = () => <Skeleton className="wrap page stack l"><SkHead eyebrow={false} action /><section className="stack"><SkSection /><SkListCards /></section></Skeleton>;
 export const ClipsSkeleton = () => <Skeleton className="wrap page stack l"><SkHead eyebrow={false} /><div className="clip-grid">{times(4).map((i) => <div key={i} className="stack s"><Sk kind="art" /><Sk kind="title" w="60%" h={15} /></div>)}</div></Skeleton>;
@@ -253,14 +248,6 @@ export const JamSkeleton = () => (
     <div className="card"><div className="pad stack"><Sk w={60} /><Sk kind="title" w="30%" h={26} /></div></div>
     <div className="card"><div className="pad stack"><SkText lines={5} /></div></div>
     <section className="stack"><SkSection /><div className="grid browse-grid">{times(4).map((i) => <SkGame key={i} />)}</div></section>
-  </Skeleton>
-);
-/** /tournaments/<slug>: the header, the entry panel and the standings. */
-export const TournamentSkeleton = () => (
-  <Skeleton className="wrap page stack l">
-    <SkHead />
-    <Sk kind="box" h={196} />
-    <section className="stack m"><SkSection /><SkRows n={4} thumb={false} /></section>
   </Skeleton>
 );
 /** A page of games under a header (a list, a bundle). */
