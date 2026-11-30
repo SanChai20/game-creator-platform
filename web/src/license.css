@@ -1,5 +1,5 @@
-/* Creator licenses: the Get License page in place of the console, the license picker (/license) and the license pass
-   in the console header (pages/License.tsx). Cel look: ink and paper, a hard edge, flare where the light catches. */
+/* Creator licenses: the Get License page in place of the console, the license picker (/license) and a creator's own
+   license on /license (pages/License.tsx). Cel look: ink and paper, a hard edge, flare where the light catches. */
 
 /* ---- in place of the console ---- */
 .lic-gate { min-height: clamp(420px, 56vh, 600px); }
@@ -34,19 +34,67 @@
   .lic-plan.featured { order: -1; }   /* the better deal first on phones */
 }
 
-/* ---- the pass in the console header ---- */
-.lic-pass { --lc: var(--accent); --lc-rgb: var(--accent-rgb); position: relative; overflow: hidden; display: flex; align-items: center; gap: 18px; min-width: min(100%, 340px); max-width: 100%; padding: 16px 22px 16px 16px; border-radius: var(--r-lg); border: 1px solid rgb(var(--lc-rgb) / .55); box-shadow: 0 0 0 3px rgb(var(--lc-rgb) / .14), 0 14px 30px -16px rgb(var(--lc-rgb) / .55);  /* an even halo, not an offset copy: it reads as one card */ isolation: isolate; }
-.lic-pass.life { --lc: #e8a317; --lc-rgb: 232 163 23; }
-/* foil: a slanted band and a dot screen, as on the store's rare cards */
-.lic-pass::before { content: ""; position: absolute; inset: 0; z-index: -1; background: linear-gradient(115deg, transparent 38%, rgb(var(--lc-rgb) / .16) 38% 54%, transparent 54% 60%, rgb(var(--lc-rgb) / .08) 60% 64%, transparent 64%); }
-.lic-pass::after { content: ""; position: absolute; inset: 0 0 0 auto; width: 38%; z-index: -1; color: rgb(var(--lc-rgb) / .35); background: var(--dots) 0 0 / 7px 7px; -webkit-mask: linear-gradient(90deg, transparent, #000); mask: linear-gradient(90deg, transparent, #000); }
+/* ---- a creator's own license (/license) ---- */
+.lic-own { display: grid; gap: clamp(26px, 3.4vw, 40px); }
+.lic-own > .page-h { margin-bottom: 0; }
+.lic-own-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: clamp(18px, 2.6vw, 30px); align-items: stretch; }
+
+/* the card: a foil credential, ink in both themes so the gold reads the same */
+.lic-card { --lc: var(--accent); --lc-rgb: var(--accent-rgb); position: relative; overflow: hidden; isolation: isolate; display: flex; flex-direction: column; gap: clamp(18px, 2.4vw, 26px); min-height: 300px; padding: clamp(22px, 3vw, 32px); border-radius: var(--r-2xl); border: 1px solid rgb(var(--lc-rgb) / .55); box-shadow: 0 0 0 4px rgb(var(--lc-rgb) / .12), 0 28px 60px -30px rgb(var(--lc-rgb) / .7), var(--shadow-2); }
+.lic-card.life { --lc: #e8a317; --lc-rgb: 232 163 23; }
+.lic-card::before { content: ""; position: absolute; inset: 0; z-index: -1; background:
+  radial-gradient(120% 90% at 100% 0%, rgb(var(--lc-rgb) / .22), transparent 55%),
+  linear-gradient(115deg, transparent 34%, rgb(var(--lc-rgb) / .16) 34% 50%, transparent 50% 57%, rgb(var(--lc-rgb) / .08) 57% 62%, transparent 62%); }
+.lic-card::after { content: ""; position: absolute; inset: 0 0 0 auto; width: 46%; z-index: -1; color: rgb(var(--lc-rgb) / .32); background: var(--dots) 0 0 / 8px 8px; -webkit-mask: linear-gradient(100deg, transparent 10%, #000); mask: linear-gradient(100deg, transparent 10%, #000); }
+.lic-card-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.lic-brand { font: 800 13px/1 var(--font-display); letter-spacing: .16em; text-transform: uppercase; color: var(--text-2); }
+.lic-card-mid { display: flex; align-items: center; gap: clamp(16px, 2.4vw, 24px); flex: 1; }
+.lic-card .lic-seal { width: clamp(64px, 8vw, 84px); height: clamp(64px, 8vw, 84px); }
+.lic-card .lic-seal svg { width: 46%; height: 46%; }
+.lic-card .lic-title { font-size: clamp(40px, 5.4vw, 64px); line-height: .92; }
+.lic-card .lic-meta { font-size: var(--fs-md, 15px); }
+.lic-card .lic-meter { height: 9px; margin: 0; }
+.lic-card-foot { display: grid; grid-template-columns: minmax(0, 1.4fr) repeat(2, minmax(0, 1fr)); gap: 14px; padding-top: 16px; border-top: 1px solid rgb(var(--lc-rgb) / .28); }
+.lic-card-foot > span { display: grid; gap: 4px; min-width: 0; }
+.lic-card-foot small { font: 600 10.5px/1 var(--font-mono); letter-spacing: .14em; text-transform: uppercase; color: var(--text-3); }
+.lic-card-foot b { font-weight: 700; font-variant-numeric: tabular-nums; }
+
+/* the facts beside it */
+.lic-facts { display: flex; flex-direction: column; }
+.lic-facts dl { display: grid; margin: 0; padding: 6px 22px 10px; flex: 1; align-content: space-evenly; }
+.lic-facts dl > div { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; }
+.lic-facts dl > div + div { border-top: 1px solid var(--line); }
+.lic-facts dt { color: var(--text-3); font-size: var(--fs-sm); }
+.lic-facts dd { margin: 0; font-weight: 650; text-align: right; min-width: 0; }
+
+/* what it opens */
+.lic-opens { display: grid; gap: 16px; }
+.lic-opens h2 { font: 800 15px/1.2 var(--font-display); font-stretch: 90%; letter-spacing: .05em; text-transform: uppercase; }
+.lic-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.lic-tile { display: grid; gap: 8px; align-content: start; padding: 20px; border-radius: var(--r-lg); background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow-1); color: var(--text); text-decoration: none; transition: transform var(--dur) var(--ease), border-color var(--dur-fast), box-shadow var(--dur) var(--ease); }
+.lic-tile:hover { transform: translateY(-2px); border-color: var(--line-3); box-shadow: var(--shadow-2); }
+.lic-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.lic-tile-i { display: grid; place-items: center; width: 40px; height: 40px; margin-bottom: 4px; border-radius: var(--r-md, 10px); color: var(--accent-text); background: rgb(var(--accent-rgb) / .1); }
+.lic-tile-i .ico { width: 21px; height: 21px; }
+.lic-tile b { font-weight: 750; }
+.lic-tile > span:last-child { color: var(--text-2); font-size: var(--fs-sm); }
+.lic-own-note { max-width: 70ch; }
+
+@media (max-width: 980px) { .lic-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 820px) { .lic-own-grid { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 520px) {
+  .lic-tiles { grid-template-columns: minmax(0, 1fr); }
+  .lic-card { min-height: 0; }
+  .lic-card-foot { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lic-card-foot > span:first-child { grid-column: 1 / -1; }
+}
+
+/* ---- parts shared by the card ---- */
 .lic-seal { flex: none; display: grid; place-items: center; width: 58px; height: 58px; border-radius: 4px; transform: skewX(var(--skew)); background: linear-gradient(145deg, rgb(var(--lc-rgb) / 1), rgb(var(--lc-rgb) / .62)); box-shadow: inset 0 0 0 1.5px rgb(255 255 255 / .35), 3px 3px 0 rgb(var(--lc-rgb) / .3); }
 .lic-seal svg { width: 30px; height: 30px; transform: skewX(calc(-1 * var(--skew))); fill: var(--ink); }
-.lic-body { display: grid; gap: 3px; min-width: 0; }
+.lic-body { display: grid; gap: 6px; min-width: 0; }
 .lic-eye { font: 600 11px/1.2 var(--font-mono); letter-spacing: .14em; text-transform: uppercase; color: var(--lc); }
 .lic-title { font: 800 28px/1 var(--font-display); font-stretch: 78%; text-transform: uppercase; letter-spacing: -.005em; }
 .lic-meta { font-size: var(--fs-sm); color: var(--text-2); font-weight: 550; }
-.lic-meter { display: block; height: 7px; margin: 5px 0 2px; background: rgb(var(--text-rgb) / .12); --cells: repeating-linear-gradient(90deg, #000 0 9px, transparent 9px 12px); -webkit-mask: var(--cells); mask: var(--cells); transform: skewX(var(--skew)); }
+.lic-meter { display: block; height: 7px; background: rgb(var(--text-rgb) / .12); --cells: repeating-linear-gradient(90deg, #000 0 9px, transparent 9px 12px); -webkit-mask: var(--cells); mask: var(--cells); transform: skewX(var(--skew)); }
 .lic-meter i { display: block; height: 100%; background: var(--lc); }
-.lic-holder { font-size: 12px; color: var(--text-3); }
-@media (max-width: 560px) { .lic-pass { width: 100%; } }

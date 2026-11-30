@@ -1,10 +1,11 @@
 // Creator licenses in the web app (the rules are in src/license.ts).
 //   LicenseGate  what /console and every page under it show to an account without a valid license: a Get License button
-//   License      /license, the two licenses side by side; choosing one opens Stripe Checkout, or grants a free one at once
-//   LicensePass  the license as the console shows it to a creator
+//   License      /license: for a creator, their license (the only place it is shown); otherwise the two licenses side by
+//                side, where choosing one opens Stripe Checkout, or grants a free one at once
 import { useEffect, useState } from 'react';
-import { api, date, navigate, query, t, usd, useApp, type License as Lic } from '../lib';
-import { Button, CelScene, Eyebrow, Notice, Spinner } from '../ui';
+import { api, date, Link, navigate, query, t, usd, useApp, type License as Lic } from '../lib';
+import { Badge, Button, CelScene, Eyebrow, Notice, PageHeader, Spinner } from '../ui';
+import { Icon, type IconKind } from '../ui/icons';
 import '../license.css';
 
 const DAY = 86400000;
@@ -86,14 +87,14 @@ function Plan({ plan, featured, cents, unit, name, pitch, perks, cta, busy, disa
   );
 }
 
-/** /license: both licenses side by side. */
+/** /license: the creator's own license, or both licenses side by side for everyone else. */
 export function License() {
   const { user, refresh, toast } = useApp(), offers = useOffers(), [busy, setBusy] = useState<Plan | 'confirm' | null>(null);
 
   // Back from Stripe: the license is granted from the paid session (the webhook does the same), then the console opens.
   useEffect(() => {
     const paid = query().get('paid');
-    if (!paid) { if (user?.creator) navigate('/console', true); return; }
+    if (!paid) return;
     setBusy('confirm');
     api<{ result: string }>('/billing/confirm', { body: { session_id: paid } }).then(async (r) => {
       await refresh();
@@ -103,7 +104,8 @@ export function License() {
     }, (e) => { setBusy(null); navigate('/license', true); toast((e as Error).message, true); });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (busy === 'confirm' || user?.creator) return <div className="wrap page lic-wait"><Spinner /><p className="mute">{t('Activating your license…', '正在激活许可…')}</p></div>;
+  if (user?.creator && busy !== 'confirm') return <MyLicense />;
+  if (busy === 'confirm') return <div className="wrap page lic-wait"><Spinner /><p className="mute">{t('Activating your license…', '正在激活许可…')}</p></div>;
 
   const pick = async (plan: Plan) => {
     setBusy(plan);
@@ -117,6 +119,7 @@ export function License() {
 
   return (
     <div className="wrap page lic-page">
+      {user?.license.expired && <Notice tone="info" title={t('Your license ended on {date}', '你的许可已于 {date} 到期', { date: date(user.license.until) })}>{t('Choose a license to open the console again. Your live games stay live.', '选择一种许可即可重新打开控制台。已上线的游戏会继续上线。')}</Notice>}
       <header className="lic-head">
         <Eyebrow tone="accent">{t('Creator license', '创作者许可')}</Eyebrow>
         <h1>{t('Choose your license', '选择你的许可')}</h1>
@@ -146,21 +149,93 @@ export function License() {
   );
 }
 
-/** The creator's license, as the console shows it. */
-export function LicensePass({ license, name }: { license: Lic; name: string }) {
-  const { config } = useApp(), life = license.plan === 'lifetime';
+/** How a creator's license stands now: days left and the share of the term still to run. */
+function standing(license: Lic, termDays: number) {
+  const life = license.plan === 'lifetime';
   const left = !life && license.until ? Math.max(0, Math.ceil((license.until - Date.now()) / DAY)) : 0;
-  const share = life ? 1 : Math.min(1, left / Math.max(1, Number(config.settings.license_term_days) || 365));
+  return { life, left, share: life ? 1 : Math.min(1, left / Math.max(1, termDays)) };
+}
+
+/** The license as a card: a foil credential with the plan, the holder and how long it runs. */
+function LicenseCard({ license, name, brand, termDays }: { license: Lic; name: string; brand: string; termDays: number }) {
+  const { life, left, share } = standing(license, termDays);
   return (
-    <div className={'lic-pass ink' + (life ? ' life' : '')} role="group" aria-label={t('Creator license', '创作者许可')}>
-      <div className="lic-seal" aria-hidden="true"><svg viewBox="0 0 40 40"><path d="M20 3l4.2 8.6 9.5 1.4-6.9 6.7 1.6 9.4L20 24.7l-8.4 4.4 1.6-9.4-6.9-6.7 9.5-1.4z" /></svg></div>
-      <div className="lic-body">
-        <span className="lic-eye">{t('Creator license', '创作者许可')}</span>
-        <b className="lic-title">{life ? t('Lifetime', '永久') : t('Time-limited', '限时')}</b>
-        <span className="lic-meta">{life ? t('Never expires', '永不过期') : t('Valid until {date} · {n} days left', '有效期至 {date} · 剩余 {n} 天', { date: date(license.until), n: left })}</span>
-        {!life && <span className="lic-meter" aria-hidden="true"><i style={{ width: `${Math.max(4, Math.round(share * 100))}%` }} /></span>}
-        <span className="lic-holder clip">{name}{license.since ? ` · ${t('since {date}', '始于 {date}', { date: date(license.since) })}` : ''}</span>
+    <div className={'lic-card ink' + (life ? ' life' : '')} role="group" aria-label={t('Creator license', '创作者许可')}>
+      <div className="lic-card-top">
+        <span className="lic-brand">{brand}</span>
+        <Badge tone="good">{t('Active', '有效')}</Badge>
       </div>
+      <div className="lic-card-mid">
+        <div className="lic-seal" aria-hidden="true"><svg viewBox="0 0 40 40"><path d="M20 3l4.2 8.6 9.5 1.4-6.9 6.7 1.6 9.4L20 24.7l-8.4 4.4 1.6-9.4-6.9-6.7 9.5-1.4z" /></svg></div>
+        <div className="lic-body">
+          <span className="lic-eye">{t('Creator license', '创作者许可')}</span>
+          <b className="lic-title">{life ? t('Lifetime', '永久') : t('Time-limited', '限时')}</b>
+          <span className="lic-meta">{life ? t('Never expires', '永不过期') : t('{n} days left', '剩余 {n} 天', { n: left })}</span>
+        </div>
+      </div>
+      {!life && <span className="lic-meter" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(share * 100)} aria-label={t('Time left', '剩余时间')}><i style={{ width: `${Math.max(4, Math.round(share * 100))}%` }} /></span>}
+      <div className="lic-card-foot">
+        <span><small>{t('Holder', '持有人')}</small><b className="clip">{name}</b></span>
+        <span><small>{t('Since', '起始')}</small><b>{date(license.since)}</b></span>
+        <span><small>{t('Valid until', '有效期至')}</small><b>{life ? t('Forever', '永久') : date(license.until)}</b></span>
+      </div>
+    </div>
+  );
+}
+
+/** /license for a creator: their license, what it opens, and the terms it was bought on. */
+function MyLicense() {
+  const { user, config } = useApp(), lic = user!.license;
+  const termDays = Math.max(1, Number(config.settings.license_term_days) || 365);
+  const { life, left } = standing(lic, termDays);
+  const brand = String(config.settings.brand_name || 'HearthCade');
+  const opens: [IconKind, string, string, string][] = [
+    ['desk', '/console', t('Creator console', '创作者控制台'), t('Follow your games, previews and players.', '管理你的游戏、预览与玩家。')],
+    ['wand', '/console/workbench', t('Publish without limits', '不限数量发布'), t('Make and ship as many games as you like.', '想做多少款游戏都可以发布。')],
+    ['spark', '/console/earnings', t('Sell and withdraw', '出售并提现'), t('Sell games and take out your earnings.', '出售游戏并提取你的收益。')],
+    ['store', '/creator-store', t('Creator Store', '创作者商店'), t('Share and sell the skills your agent builds.', '分享和出售你的智能体构建的技能。')],
+  ];
+  return (
+    <div className="wrap page lic-own">
+      <PageHeader eyebrow={t('Creator license', '创作者许可')} title={t('Your license', '你的许可')}
+        sub={life ? t('A lifetime license: it never expires and there is nothing to renew.', '永久许可：永不过期，无需续期。') : t('A time-limited license, valid until {date}.', '限时许可，有效期至 {date}。', { date: date(lic.until) })}
+        actions={<Button to="/console" variant="primary">{t('Open console', '打开控制台')} <em aria-hidden="true">→</em></Button>} />
+
+      <div className="lic-own-grid">
+        <LicenseCard license={lic} name={user!.name} brand={brand} termDays={termDays} />
+        <section className="card lic-facts" aria-label={t('License details', '许可详情')}>
+          <header><h3>{t('Details', '详情')}</h3></header>
+          <dl>
+            <div><dt>{t('Status', '状态')}</dt><dd><Badge tone="good">{t('Active', '有效')}</Badge></dd></div>
+            <div><dt>{t('Plan', '类型')}</dt><dd>{life ? t('Lifetime', '永久') : t('Time-limited · {len}', '限时 · {len}', { len: termLength(termDays) })}</dd></div>
+            <div><dt>{t('Started', '开始于')}</dt><dd>{date(lic.since)}</dd></div>
+            <div><dt>{t('Ends', '到期')}</dt><dd>{life ? t('Never', '永不') : <>{date(lic.until)} <span className="dim">· {t('{n} days left', '剩余 {n} 天', { n: left })}</span></>}</dd></div>
+            <div><dt>{t('Payment', '付款')}</dt><dd>{t('One-time, no subscription', '一次性，非订阅')}</dd></div>
+            <div><dt>{t('Renewal', '续期')}</dt><dd>{life ? t('Nothing to renew', '无需续期') : t('Never automatic', '从不自动续费')}</dd></div>
+          </dl>
+        </section>
+      </div>
+
+      {!life && left <= 30 && (
+        <Notice tone="info" title={t('Your license ends in {n} days', '你的许可将在 {n} 天后到期', { n: left })}>
+          {t('Once it ends, come back here to get a new one. Your live games stay live in the meantime.', '到期后回到这里即可获取新许可。在此期间，已上线的游戏会继续上线。')}
+        </Notice>
+      )}
+
+      <section className="lic-opens" aria-labelledby="lic-opens-h">
+        <h2 id="lic-opens-h">{t('What your license opens', '你的许可包含')}</h2>
+        <div className="lic-tiles">
+          {opens.map(([icon, to, title, text]) => (
+            <Link key={to} to={to} className="lic-tile">
+              <span className="lic-tile-i"><Icon kind={icon} /></span>
+              <b>{title}</b>
+              <span>{text}</span>
+            </Link>
+          ))}
+        </div>
+      </section>
+
+      <p className="dim fs-sm lic-own-note">{t('The two licenses cannot be converted into each other, and while one is valid you cannot buy the other. Payment by Stripe.', '两种许可不能互相转换；在一种许可有效期内，不能购买另一种。通过 Stripe 支付。')} <a href="/legal/refunds">{t('Refund policy', '退款政策')}</a></p>
     </div>
   );
 }
