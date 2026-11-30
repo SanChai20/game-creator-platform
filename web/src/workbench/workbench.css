@@ -225,15 +225,15 @@ html.chromeless, html.chromeless body { height: 100%; overflow: hidden; overscro
 .wb-top-prefs { display: none; }
 
 /* ---- narrower screens --------------------------------------------------------------------------------------------- */
-@media (max-width: 1180px) {
+@media (max-width: 1279px) {
   .wb, .wb.rail-off { grid-template-columns: 230px minmax(0, 1fr); }
   .wb.side-off, .wb.side-off.rail-off { grid-template-columns: minmax(0, 1fr); }
   .wb-rail { display: none; }
-  .wb.rail-open .wb-rail { display: flex; position: absolute; right: var(--gut, 16px); width: min(320px, 86vw); max-height: 70vh; margin-top: 64px; background: var(--surface); box-shadow: var(--shadow-3); border-radius: var(--r-lg); z-index: 3; }
+  .wb.rail-open .wb-rail { display: flex; position: absolute; z-index: 30; top: 0; right: 0; bottom: 0; width: min(320px, 86vw); border-left: 0; background: var(--surface); box-shadow: var(--shadow-3); }
 }
 /* a phone: the conversation fills the screen and the agent list, with everything it has on a computer (team mode, Team,
    Add an agent, sessions, language and theme), slides in from the left over it */
-@media (max-width: 760px) {
+@media (max-width: 767px) {
   .wb, .wb.side-off, .wb.rail-off, .wb.side-off.rail-off { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); height: calc(100vh - 150px); min-height: 520px; }
   .wb-side { position: fixed; z-index: 40; top: 0; bottom: 0; left: 0; width: min(320px, 86vw); border-right: 0; border-radius: 0 var(--r-card) var(--r-card) 0; transform: translateX(-104%); visibility: hidden; background: var(--surface); transition: transform var(--dur-fast, .16s) ease-out, visibility 0s linear var(--dur-fast, .16s); }
   .wb.side-open .wb-side { transform: none; visibility: visible; transition: transform var(--dur-fast, .16s) ease-out; }
@@ -241,7 +241,7 @@ html.chromeless, html.chromeless body { height: 100%; overflow: hidden; overscro
   .wb-hint { display: none; }
   .wb-top { flex-wrap: wrap; }
 }
-@media (max-width: 760px) and (prefers-reduced-motion: reduce) { .wb-side, .wb.side-open .wb-side { transition: none; } }
+@media (max-width: 767px) and (prefers-reduced-motion: reduce) { .wb-side, .wb.side-open .wb-side { transition: none; } }
 .wb-tog { position: relative; }
 .wb-tog-n { position: absolute; top: -6px; right: -8px; pointer-events: none; }
 
@@ -265,7 +265,7 @@ html.chromeless, html.chromeless body { height: 100%; overflow: hidden; overscro
 .wb-asel-list > div.on, .wb-asel-other.on { background: rgb(var(--text-rgb) / .06); }
 .wb-asel-list > div.on.hi, .wb-asel-other.on.hi { background: rgb(var(--text-rgb) / .09); }
 .wb-asel-list > div.on::after, .wb-asel-other.on::after { content: ""; flex: none; width: 10px; height: 5px; margin: 0 4px 3px 2px; border-left: 2px solid var(--accent); border-bottom: 2px solid var(--accent); transform: rotate(-45deg); }
-@media (max-width: 760px) { .wb-asel .dim { display: none; } .wb-asel b { max-width: none !important; flex: 1 !important; } }
+@media (max-width: 767px) { .wb-asel .dim { display: none; } .wb-asel b { max-width: none !important; flex: 1 !important; } }
 .wb-custom { display: grid; gap: 10px; padding: 12px 14px; border-radius: var(--r-card); background: rgb(var(--text-rgb) / .045); }
 .wb-custom p { margin: 0; }
 .wb-err-msg { white-space: pre-wrap; word-break: break-word; font-size: 12.5px; padding: 6px 8px; border-radius: var(--r-sm, 6px); background: rgb(var(--text-rgb) / .05); }
@@ -276,7 +276,7 @@ html.chromeless, html.chromeless body { height: 100%; overflow: hidden; overscro
 .wb-launch select { max-width: 100%; }
 .wb-more > summary { cursor: pointer; font-size: 13px; padding: 4px 0; }
 .wb-more[open] > summary { margin-bottom: 10px; }
-@media (max-width: 760px) { .wb-launch { flex-direction: column; align-items: stretch; } }
+@media (max-width: 767px) { .wb-launch { flex-direction: column; align-items: stretch; } }
 .wb-err pre { white-space: pre-wrap; word-break: break-word; }
 /* a folded log or block: room between its title and what it opens */
 .wb-log > summary { cursor: pointer; font-size: 13px; }
@@ -300,7 +300,7 @@ html.chromeless, html.chromeless body { height: 100%; overflow: hidden; overscro
 .wb-alink:hover { color: var(--text); background: rgb(var(--text-rgb) / .08); }
 .wb-asel-list { max-height: 380px; }
 .wb-asrc { margin: 0 4px; }
-@media (max-width: 760px) { .wb-asel .wb-adesc { display: -webkit-box; } }
+@media (max-width: 767px) { .wb-asel .wb-adesc { display: -webkit-box; } }
 .wb-asel-list { display: flex; flex-direction: column; }
 .wb-asel-list > div { flex: none; }
 /* the agent list floats over the page and any dialog (it is rendered into <body>), sized to the room on screen */
@@ -332,10 +332,11 @@ details.wb-agent-info[open] > summary h3::after { transform: rotate(45deg); }
 details.wb-agent-info > summary h3 .dim { font: 500 12px/1 var(--font-sans); letter-spacing: 0; text-transform: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 /* the files take the rail's spare height (at least four rows); the rail itself does not scroll on a usual screen */
-.wb-rail-in { flex: 1; min-height: 0; overflow: auto; padding: 12px; display: flex; flex-direction: column; scrollbar-width: none; }
+.wb-rail-in { flex: 1; min-height: 0; overflow: auto; padding: 12px; display: flex; flex-direction: column; }
 .wb-rail-in > * { flex: none; }
-.wb-rail-in > .wb-files-panel { flex: 1 1 0; min-height: calc(26px * 4 + 48px); grid-template-rows: auto 1fr; }
-.wb-files-box { min-height: calc(26px * 4); overflow: hidden; }
+.wb-rail-in > .wb-files-panel { flex: none; grid-template-rows: auto auto; }
+.wb-files-box { height: calc(26px * 8); overflow: hidden; }
+.wb-files-box:has(> .wb-empty-line) { height: auto; }
 
 /* ---- a session's history on the way (after a load or a refresh) ----------------------------------------------- */
 .wb-loading { display: grid; gap: 18px; padding-top: 4px; }
@@ -366,8 +367,6 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb ::-webkit-scrollbar-thumb, .wb-full ::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 99px; background: rgb(var(--text-rgb) / .2) padding-box; }
 .wb ::-webkit-scrollbar-thumb:hover, .wb-full ::-webkit-scrollbar-thumb:hover { background-color: rgb(var(--text-rgb) / .35); }
 .wb ::-webkit-scrollbar-corner, .wb-full ::-webkit-scrollbar-corner { background: transparent; }
-.wb-side, .wb-rail { scrollbar-width: none; }
-.wb-side::-webkit-scrollbar, .wb-rail::-webkit-scrollbar { display: none; }
 
 /* ---- the game preview beside the conversation ------------------------------------------------------------------------ */
 .wb-pv-drag { display: none; }
@@ -395,13 +394,13 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-pv-msg p { margin: 0; }
 .wb-pv-btn { display: inline-flex; align-items: center; width: auto; gap: 6px; padding: 0 9px; font-size: 13px; font-weight: 600; }
 .wb-pv-btn.on { background: rgb(var(--text-rgb) / .08); color: var(--text); }
-@media (max-width: 1180px) {
+@media (max-width: 1279px) {
   .wb.pv-tab .wb-main { display: none; }
   .wb.pv-tab .wb-pv { grid-column: -2 / -1; }
   .wb.pv-tab:not(.side-off) .wb-pv { grid-column: 2; }
   .wb-pv-b { padding: 12px; }
 }
-@media (max-width: 760px) {
+@media (max-width: 767px) {
   .wb.pv-tab { grid-template-rows: minmax(0, 1fr); }
   .wb.pv-tab .wb-side { display: none; }
   .wb.pv-tab .wb-pv { grid-column: 1; grid-row: 1; }
@@ -455,7 +454,7 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-msg.agent + .wb-work, .wb-work + .wb-msg.agent { margin-top: 2px; }
 
 /* the conversation's header and the preview's header are one line across the bench */
-@media (min-width: 761px) { .wb-top, .wb-pv-h { box-sizing: border-box; height: var(--wb-head); min-height: 0; padding-top: 0; padding-bottom: 0; } }
+@media (min-width: 768px) { .wb-top, .wb-pv-h { box-sizing: border-box; height: var(--wb-head); min-height: 0; padding-top: 0; padding-bottom: 0; } }
 
 /* keys that answer the agent: a small cap on each button */
 .wb-kbd { display: inline-grid; place-items: center; min-width: 16px; height: 16px; margin-left: 7px; padding: 0 3px; border-radius: 4px; background: rgb(var(--text-rgb) / .1); color: inherit; font: 600 10px/1 var(--font-mono); opacity: .75; }
@@ -567,7 +566,7 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-resize.side { left: calc(var(--side-w, 250px) - 5px); }
 .wb-resize.rail { right: calc(var(--rail-w, 290px) - 5px); }
 .wb.side-off .wb-resize.side, .wb.rail-off .wb-resize.rail, .wb.pv-on .wb-resize.rail { display: none; }
-@media (max-width: 1180px) { .wb-resize { display: none; } }
+@media (max-width: 1279px) { .wb-resize { display: none; } }
 .wb.resizing, .wb.resizing * { cursor: col-resize !important; user-select: none; }
 /* the start command, as three short steps: where to run it, the command, keep the window open */
 .wb-run { margin: 0; padding: 0 0 0 1.4em; display: grid; gap: 12px; list-style: decimal; }
@@ -580,14 +579,12 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-run .wb-alt { font-family: var(--font-mono); font-size: .95em; overflow-wrap: anywhere; }
 
 /* ---- the bench's frame: one header height and one footer height for all three columns, so the dividers run in a line */
-.wb { --wb-head: 44px; --wb-foot: 52px; }
+.wb { --wb-head: 44px; --wb-foot: 38px; }
 .wb-head { box-sizing: border-box; flex: none; height: var(--wb-head); border-bottom: 1px solid var(--line); }
 .wb-foot { box-sizing: border-box; flex: none; display: flex; align-items: center; gap: 8px; min-height: var(--wb-foot); border-top: 1px solid var(--line); }
 .wb-side-foot { position: sticky; bottom: 0; margin-top: auto; padding: 0 8px; background: var(--surface); }
 .wb-rail-foot { padding: 0 12px; }
 .wb-rail-h { display: flex; align-items: center; padding: 0 12px; }
-.wb-memberbar.wb-foot { flex-wrap: nowrap; margin: 0; padding: 6px clamp(12px, 3vw, 36px); line-height: 1.45; }
-.wb-memberbar.wb-foot > span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 
 /* ---- the left panel: Agents [Add], then each folder's team as a tree, then Sessions [New] ----------------------------
    Every row and header shares one grid: 8px from the panel edge to a row's plate, 16px to its text, and the buttons on
@@ -632,3 +629,79 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-role textarea { resize: vertical; }
 .wb-role .row { gap: 6px; }
 .wb-machine-note { margin: 0; padding: 10px 22px 14px; border-top: 1px solid var(--line); }
+
+/* ---- the 38px bottom line: a member's bar (who directs it, Stop, Step in), stepping in, and the side panels' feet --- */
+.wb-foot { padding-bottom: env(safe-area-inset-bottom, 0px); }
+.wb-memberbar.wb-foot { flex-wrap: nowrap; gap: 8px; max-width: none; margin: 0; padding: 0 16px; font-size: 12px; line-height: 1; }
+.wb-memberbar.wb-foot > .wb-dot { margin: 0; }
+.wb-memberbar-t, .wb-memberbar > .wb-memberbar-t { flex: 1; min-width: 0; max-width: none; color: var(--text-2); }
+.wb-bar-btn.btn-sm { flex: none; height: 26px; padding: 0 10px; font-size: 12px; }
+.wb-stop:hover { color: var(--bad); }
+.wb-stepbar { align-items: flex-end; gap: 6px; padding: 6px 16px; }
+.wb-stepbar-in { flex: 1; min-width: 0; min-height: 26px; max-height: 108px; field-sizing: content; resize: none; padding: 4px 0; border: 0; outline: 0; background: none; color: var(--text); font: 13px/1.4 var(--font-sans); }
+.wb-stepbar-in::placeholder { color: var(--text-3); }
+.wb-side-foot.wb-foot { padding: 0 8px; }
+.wb-side-foot .lang, .wb-side-foot .icon-btn { height: 26px; }
+.wb-side-foot .icon-btn { width: 26px; }
+.wb-rail-foot { gap: 8px; padding: 0 12px; font-size: 12px; }
+.wb-rail-foot .wb-dot { margin: 0; }
+
+/* ---- the right inspector: team tasks, plan, files, then the environment ------------------------------------------ */
+.tnum { font-variant-numeric: tabular-nums; }
+.wb-empty-line { display: flex; align-items: center; height: 28px; margin: 0; color: var(--text-3); font-size: 12px; }
+.wb-env dd { min-width: 0; }
+.wb-env-dir { display: flex; align-items: center; gap: 4px; }
+.wb-env-dir .mono { flex: 1; min-width: 0; font-size: 11.5px; }
+.wb-env-dir .wb-ico { width: 22px; height: 22px; }
+.wb-menu .wb-menu-danger { color: var(--bad); }
+
+/* thin scrollbars in all three columns */
+.wb-side, .wb-rail-in, .wb-scroll { scrollbar-width: thin; }
+.wb-side::-webkit-scrollbar, .wb-rail-in::-webkit-scrollbar, .wb-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+
+/* ---- the left panel's text buttons (Add, New): plain words, with a hover plate stronger than a selected row's --- */
+.wb-side-btn.btn { height: 24px; padding: 0 8px; border-radius: var(--r-sm, 6px); background: none; color: var(--text-2); font-size: 12.5px; font-weight: 600; }
+.wb-side-btn.btn:hover:not(:disabled), .wb-side-btn.btn[aria-expanded="true"] { background: var(--pill-hover); color: var(--text); }
+.wb-side-h { min-height: 32px; }
+.wb-side-foot { justify-content: space-between; }
+.wb-side-foot .wb-prefs { display: flex; align-items: center; gap: 2px; }
+.wb-devices { position: relative; }
+.wb-devices-pop { position: absolute; z-index: 20; bottom: calc(100% + 6px); left: 0; width: min(260px, 80vw); padding: 10px 12px; border-radius: var(--r-md); font-size: 12px; line-height: 1.45; color: var(--text-2); }
+.wb-devices-pop b { display: block; margin-bottom: 2px; color: var(--text); font-weight: 600; }
+.wb-console-link { display: none; }
+
+/* ---- the conversation, denser ------------------------------------------------------------------------------------- */
+.wb-mark.xs { width: 16px; height: 16px; font-size: 7.5px; }
+.wb-who { gap: 6px; margin: 2px 0 -4px; font-size: 12px; }
+.wb-who b { font-weight: 600; }
+.wb-work-h { height: 28px; font-size: 12.5px; font-weight: 500; }
+.wb-work-n { font-size: 11.5px; }
+.wb-work-bad { font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.wb-msg.task { padding: 10px 12px; font-size: 13px; line-height: 1.45; }
+.wb-task-h { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.wb-task-h .wb-task-from { flex: 1; margin: 0; }
+.wb-task-tog { flex: none; padding: 0; border: 0; background: none; color: var(--text-2); font-size: 11px; font-weight: 600; cursor: pointer; }
+.wb-task-tog:hover { color: var(--text); }
+.wb-task-b { max-height: calc(4 * 1.45em); overflow: hidden; }
+.wb-task-b.open { max-height: none; }
+.wb-task-b > * :is(p, ul, ol) { margin: 0 0 4px; }
+.wb-task-b :is(ul, ol) { padding-left: 18px; font-size: 12.5px; line-height: 1.45; }
+.wb-task-b li + li { margin-top: 2px; }
+.wb-handoff { display: grid; gap: 2px; margin-top: 8px; padding: 6px 12px; border-radius: var(--r-md); background: rgb(var(--good-rgb) / .08); font-size: 13px; line-height: 1.45; }
+.wb-handoff.bad { background: rgb(var(--bad-rgb) / .08); }
+.wb-handoff-h { color: var(--text-2); font-size: 11px; font-weight: 500; }
+.wb-artifacts { display: grid; margin-top: 4px; }
+.wb-artifact { display: flex; align-items: center; gap: 8px; height: 38px; min-width: 0; }
+.wb-artifact + .wb-artifact { border-top: 1px solid var(--line); }
+.wb-artifact-k { display: inline-grid; place-items: center; flex: none; width: 24px; height: 24px; border-radius: var(--r-sm, 6px); background: rgb(var(--text-rgb) / .07); color: var(--text-2); font: 600 8.5px/1 var(--font-mono); text-transform: uppercase; }
+.wb-artifact-t { display: grid; flex: 1; min-width: 0; }
+.wb-artifact-t .mono { font-size: 12px; color: var(--text); }
+.wb-artifact-t small { font-size: 11px; color: var(--text-3); }
+
+/* ---- a phone: the header keeps [agents] title [preview] [panel]; the way back to the console moves into the drawer */
+@media (max-width: 767px) {
+  .wb-top .wb-back { display: none; }
+  .wb-console-link { display: inline-flex; }
+}
+
+.wb-rail .wb-panel h3 { display: flex; align-items: center; gap: 6px; }
