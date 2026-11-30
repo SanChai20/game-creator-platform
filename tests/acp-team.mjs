@@ -301,7 +301,103 @@ test('the relay forwards only a page\'s own kinds of message to an agent, and ke
   const text = require_('src/acp.ts');
   assert.match(text, /VIEW_TO_BRIDGE = new Set\(\['hello', 'transcript', 'rpc', 'cancel', 'answer', 'restart', 'launch', 'quit'\]\)/);
   assert.match(text, /if \(!VIEW_TO_BRIDGE\.has\(m\.type\)\) return;/);
-  assert.match(text, /return String\(link\) \+ '\|' \+ folderKey\(meta\.cwd, meta\.os\)/);
+  assert.match(require_('src/acp-team.ts'), /return String\(link\) \+ '\|' \+ folderKey\(meta\.cwd, meta\.os\)/);
+  assert.match(text, /export const \{ teamPlace, memberKey, folderKey, agentPlaceKey \} = Team;/);
   assert.match(text, /if \(m\.type === 'teams' \|\| m\.type === 'team_error' \|\| m\.type === 'welcome' \|\| m\.type === 'bridges'\) return;/);
 });
 function require_(p) { return readFileSync(new URL('../' + p, import.meta.url), 'utf8'); }
+
+// ----- the review of 2026-11-30 ---------------------------------------------------------------------------------------
+test('places: a computer is its link, never its host name; the same path on two computers is two places', () => {
+  const m = (o) => ({ agent: 'Claude', agentId: 'claude-acp', host: 'MacBook-Pro', cwd: '/app', os: 'linux', ...o });
+  // the same path and host name on two computers: two teams, and no "already running" conflict between them
+  assert.notEqual(T.teamPlace('acl_one', m()), T.teamPlace('acl_two', m()));
+  assert.notEqual(T.agentPlaceKey('acl_one', m()), T.agentPlaceKey('acl_two', m()));
+  // one computer, one folder: one place whatever the host name says or how the path is spelt
+  assert.equal(T.agentPlaceKey('acl_one', m()), T.agentPlaceKey('acl_one', m({ host: 'renamed' })));
+  assert.equal(T.teamPlace('acl_w', m({ cwd: 'F:\\Games\\', os: 'win32' })), T.teamPlace('acl_w', m({ cwd: 'f:/games', os: 'win32' })));
+  assert.notEqual(T.teamPlace('acl_one', m()), T.teamPlace('acl_one', m({ cwd: '/app2' })));
+  // two custom agents whose names share the first 60 characters are one member, so they are one agent in a place too
+  const long = 'x'.repeat(60);
+  const a = m({ agentId: 'custom', agent: long + 'A' }), b = m({ agentId: 'custom', agent: long + 'B' });
+  assert.equal(T.memberKey(a), T.memberKey(b));
+  assert.equal(T.agentPlaceKey('acl_one', a), T.agentPlaceKey('acl_one', b));
+  assert.equal(T.agentPlaceKey(null, m()), null, 'no link, no place');
+  assert.equal(T.agentPlaceKey('acl_one', { cwd: '/app', starter: true }), T.teamPlace('acl_one', { cwd: '/app' }) + '|@starter');
+});
+
+test('an agent that has not started is no lead and takes no tasks', () => {
+  const { team, l } = setup(['claude', 'codex']);
+  l[1].ready = false;
+  const r = T.dispatch(team, l, 'claude', { to: 'codex', task: 'x' }, NOW);
+  assert.equal(r.code, 'busy'); assert.match(r.error, /not running yet/);
+  assert.equal(team.rounds, 0, 'a refusal uses no round');
+  l[0].ready = false;
+  assert.equal(T.isActive(team, l), false, 'a lead still starting does not lock the others');
+  assert.equal(T.view('p', team, l).members[1].ready, false);
+});
+
+test('members by the name the roster shows, and a member that is away is said to be away', () => {
+  const { team, l } = setup(['claude', 'codex', 'gemini']);
+  T.configure(team, l, { op: 'member', member: 'codex', name: 'Art' }, NOW);
+  assert.equal(T.resolveMember(team, l, 'Art (Codex)'), 'codex');
+  const away = T.dispatch(team, l.filter((x) => x.key !== 'gemini'), 'claude', { to: 'Gemini', task: 'x' }, NOW);
+  assert.equal(away.code, 'busy'); assert.match(away.error, /not connected now/);
+  const none = T.dispatch(team, l, 'claude', { to: 'nobody', task: 'x' }, NOW);
+  assert.match(none.error, /Art \(Codex\)/, 'the error lists names the lead can pass');
+});
+
+test('redos count the whole chain, and "continue" after a redo pause allows one more', () => {
+  const { team, l } = setup(['claude', 'codex']);
+  team.limits.maxRework = 1;
+  const t1 = T.dispatch(team, l, 'claude', { to: 'codex', task: 'draw' }, NOW).task;
+  T.taskUpdate(team, 'codex', { taskId: t1.id, status: 'done' }, NOW);
+  const t2 = T.dispatch(team, l, 'claude', { to: 'codex', task: 'again', revises: t1.id }, NOW).task;
+  assert.equal(t2.attempt, 2); assert.equal(t2.root, t1.id);
+  T.taskUpdate(team, 'codex', { taskId: t2.id, status: 'done' }, NOW);
+  // redoing the first attempt again does not start the count over
+  const t3 = T.dispatch(team, l, 'claude', { to: 'codex', task: 'again', revises: t1.id }, NOW);
+  assert.equal(t3.code, 'limit'); assert.ok(team.paused);
+  T.configure(team, l, { op: 'resume' }, NOW);
+  assert.equal(team.paused, null);
+  const t4 = T.dispatch(team, l, 'claude', { to: 'codex', task: 'again', revises: t2.id }, NOW);
+  assert.ok(t4.task, 'the creator let it go on: one more redo'); assert.equal(t4.task.attempt, 3);
+  T.taskUpdate(team, 'codex', { taskId: t4.task.id, status: 'done' }, NOW);
+  assert.equal(T.dispatch(team, l, 'claude', { to: 'codex', task: 'again', revises: t4.task.id }, NOW).code, 'limit', 'and only one');
+  // kept across a reload
+  T.creatorTurn(team, 'claude');
+  assert.equal(T.loadTeam(JSON.parse(JSON.stringify(team))).reworkExtra[t1.id], 2);
+});
+
+test('a member made the lead drops its own tasks; a forgotten agent\'s tasks end; a former lead in parallel mode cannot cancel', () => {
+  const { team, l } = setup(['claude', 'codex', 'gemini']);
+  const a = T.dispatch(team, l, 'claude', { to: 'codex', task: 'a' }, NOW).task;
+  const b = T.dispatch(team, l, 'claude', { to: 'gemini', task: 'b' }, NOW).task;
+  T.configure(team, l, { op: 'lead', member: 'codex' }, NOW);
+  assert.equal(a.status, 'cancelled', 'a lead takes no tasks'); assert.notEqual(a.by, a.to);
+  assert.equal(b.by, 'codex');
+  // gemini leaves and is forgotten: its task ends now, not at its deadline
+  const here = l.filter((x) => x.key !== 'gemini');
+  T.join(team, here, NOW);
+  assert.equal(T.configure(team, here, { op: 'forget', member: 'gemini' }, NOW), true);
+  assert.equal(b.status, 'failed');
+  // forgetting the lead: the next one that can lead takes over at once
+  const two = l.filter((x) => x.key !== 'codex');
+  T.join(team, two, NOW); T.configure(team, two, { op: 'forget', member: 'codex' }, NOW); T.join(team, two, NOW);
+  assert.equal(team.lead, 'claude');
+  T.configure(team, two, { op: 'mode', mode: 'parallel' }, NOW);
+  assert.equal(T.board(team, 'claude', { goal: 'x' }, NOW).code, 'not_lead');
+});
+
+test('a member reconnects: a task it never got is sent again, one that died with its old process ends', () => {
+  const { team, l } = setup(['claude', 'codex']);
+  const a = T.dispatch(team, l, 'claude', { to: 'codex', task: 'a' }, NOW).task;
+  const b = T.dispatch(team, l, 'claude', { to: 'codex', task: 'b' }, NOW).task;
+  const c = T.dispatch(team, l, 'claude', { to: 'codex', task: 'c' }, NOW).task;
+  T.taskUpdate(team, 'codex', { taskId: a.id, status: 'running' }, NOW);
+  const r = T.reconcile(team, 'codex', [c.id], NOW);
+  assert.deepEqual(r.resend.map((x) => x.id), [b.id]);
+  assert.deepEqual(r.ended.map((x) => x.id), [a.id]); assert.equal(a.status, 'failed');
+  assert.equal(c.status, 'queued', 'held: untouched');
+  assert.deepEqual(T.reconcile(team, 'claude', [], NOW), { resend: [], ended: [] }, 'only its own tasks');
+});

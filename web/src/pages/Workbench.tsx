@@ -435,7 +435,8 @@ function pickSession(b: BridgeState, sessions: SessionInfo[], blank: (x: Session
 // ----- the bench: agents, sessions, conversation --------------------------------------------------------------------
 function Bench({ bridges, starters, teams, teamError, ov, reloadOv }: { bridges: BridgeState[]; starters: BridgeState[]; teams: Team[]; teamError: { place: string; error: string; at: number } | null; ov: Overview | null; reloadOv: () => void }) {
   const { toast } = useApp();
-  useEffect(() => { if (teamError) toast(teamError.error, true); }, [teamError?.at]);
+  // only an error from just now: the page coming back to the workbench does not show an old one again
+  useEffect(() => { if (teamError && Date.now() - teamError.at < 5000) toast(teamError.error, true); }, [teamError?.at]);
   const [teamSet, setTeamSet] = useState<string | null>(null);
   const [sel, setSel] = useState<string>(() => { try { return sessionStorage.getItem('wb.bridge') || ''; } catch { return ''; } });
   const b = bridges.find((x) => x.info.id === sel) || bridges[bridges.length - 1];
@@ -661,7 +662,9 @@ const folderKey = (cwd: unknown, os: unknown) => {
   if (/^[a-z]:$/i.test(p)) p += '/';
   return os === 'win32' || os === 'darwin' || /^[a-z]:\//i.test(p) ? p.toLowerCase() : p;
 };
-const samePlace = (a: BridgeState, b: BridgeState) => (a.info.host || '').toLowerCase() === (b.info.host || '').toLowerCase() && folderKey(a.info.cwd, a.info.os) === folderKey(b.info.cwd, b.info.os);
+// one computer is one link (the connection the creator approved), never a host name two computers can share; the hub keys
+// places the same way (agentPlaceKey in src/acp-team.ts)
+const samePlace = (a: BridgeState, b: BridgeState) => !!a.info.link && a.info.link === b.info.link && folderKey(a.info.cwd, a.info.os) === folderKey(b.info.cwd, b.info.os);
 
 /** Another agent: started from here in a folder where one already runs, or by its command anywhere else. */
 function AddAgent({ ov, bridges, starters, current, onStarted }: { ov: Overview; bridges: BridgeState[]; starters: BridgeState[]; current: BridgeState; onStarted: (want: { agentId: string; host?: string; cwd?: string }) => void }) {
@@ -905,10 +908,12 @@ function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff,
   const enqueue = (blocks: any[]) => setQueue((q) => [...q, { id: Math.random().toString(36).slice(2), blocks }]);
   const lastEnd = [...items].reverse().find((x) => x.kind === 'end') as Extract<Item, { kind: 'end' }> | undefined;
   // after a turn that you stopped or that failed, the queue waits for you instead of carrying on by itself
-  const paused = !!lastEnd && lastEnd.stopReason !== 'end_turn' && !urgent.current;
+  // and while the team is paused at a limit: the next message would lift the pause, so it is the creator's to send
+  const paused = ((!!lastEnd && lastEnd.stopReason !== 'end_turn') || (tm?.role === 'lead' && !!tm.team.paused)) && !urgent.current;
   useEffect(() => { if (s?.running) sending.current = 0; }, [s?.running]);
   useEffect(() => {
-    if (!queue.length || s?.running || asks.length || b.status !== 'ready' || loading) return;
+    // a member's pane is read-only: what was queued waits until the creator steps in (the bridge would refuse it)
+    if (!queue.length || s?.running || asks.length || b.status !== 'ready' || loading || readOnly) return;
     if (sending.current && Date.now() - sending.current < 15000) return;
     const next = (urgent.current && queue.find((x) => x.id === urgent.current)) || (paused ? null : queue[0]);
     if (!next) return;
@@ -917,7 +922,8 @@ function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff,
     void send(next.blocks);
   });
   const sendNow = (id: string) => { urgent.current = id; if (s?.running) cancel(b.info.id, s.sessionId); else setQueue((q) => [...q]); };
-  const editQueued = (it: Queued) => { setQueue((q) => q.filter((x) => x.id !== it.id)); fill.current?.(it.blocks); };
+  // only with a message box to take it back into (a read-only member's pane has none)
+  const editQueued = (it: Queued) => { if (!fill.current) return; setQueue((q) => q.filter((x) => x.id !== it.id)); fill.current(it.blocks); };
 
   // the keyboard, when no field has it: Y, A or N answers the agent's question, Esc stops the turn
   useEffect(() => {
@@ -1195,8 +1201,10 @@ function ItemView({ it, cwd, b, mode }: { it: Item; cwd?: string; b?: BridgeStat
 
 /** The last <handoff> block of a member's message, taken out of the text. */
 function splitHandoff(text: string): { text: string; report: { status: string; summary: string; files: string[] } | null } {
-  const m = [...text.matchAll(/<handoff>([\s\S]*?)(?:<\/handoff>|$)/gi)].pop();
+  const m = [...text.matchAll(/<handoff\b[^>]*>([\s\S]*?)(?:<\/handoff\s*>|$)/gi)].pop();
   if (!m || m.index === undefined) return { text, report: null };
+  // a real report says how it went: a message that only mentions the tag (writing about the protocol) stays as written
+  if (!/^\s*status\s*:\s*(done|blocked|failed)\b/im.test(m[1])) return { text, report: null };
   const body = m[1], field = (n: string) => (body.match(new RegExp(`^\\s*${n}\\s*:\\s*([\\s\\S]*?)(?=^\\s*(?:status|summary|files)\\s*:|$(?![\\s\\S]))`, 'im'))?.[1] || '').trim();
   const files = field('files').split(/[,\n]/).map((x) => x.trim()).filter((x) => x && !/^(none|n\/a|-)$/i.test(x));
   return { text: (text.slice(0, m.index) + text.slice(m.index + m[0].length)).trim(), report: { status: field('status').toLowerCase().split(/\s/)[0] || '', summary: field('summary'), files } };

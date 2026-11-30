@@ -31,6 +31,8 @@ export interface BridgeState {
   answered: Map<string, string | null>;
   /** Sessions whose history the bridge is still sending (after this page said hello): they show as loading. */
   restoring: Set<string>;
+  /** This page said hello and waits for the full state (a bridge also sends its state unasked when it reconnects). */
+  asked: boolean;
 }
 export type Conn = 'connecting' | 'open' | 'closed' | 'unavailable';
 
@@ -63,7 +65,7 @@ const send = (m: unknown) => { if (ws && ws.readyState === 1) ws.send(JSON.strin
 function bridge(id: string): BridgeState {
   let b = bridges.get(id);
   if (!b) {
-    b = { info: { id, at: Date.now() }, ready: false, status: 'connecting', detail: '', since: null, progress: null, init: null, cwd: '', stderr: [], mcp: false, agent: null, sessions: new Map(), transcripts: new Map(), asks: new Map(), answered: new Map(), restoring: new Set() };
+    b = { info: { id, at: Date.now() }, ready: false, status: 'connecting', detail: '', since: null, progress: null, init: null, cwd: '', stderr: [], mcp: false, agent: null, sessions: new Map(), transcripts: new Map(), asks: new Map(), answered: new Map(), restoring: new Set(), asked: false };
     bridges.set(id, b);
   }
   return b;
@@ -75,12 +77,13 @@ function onList(list: BridgeInfo[]) {
     seen.add(info.id);
     const b = bridge(info.id), fresh = !b.info.agent && info.agent;
     b.info = info;
-    if (fresh || !b.ready) send({ b: info.id, type: 'hello' });
+    if (fresh || !b.ready) { b.asked = true; send({ b: info.id, type: 'hello' }); }
   }
   for (const id of [...bridges.keys()]) if (!seen.has(id)) {
     bridges.delete(id);
     for (const [k, p] of pending) if (k.startsWith(id + '|')) { pending.delete(k); p.reject(new Error('The agent disconnected.')); }
   }
+  changed();
 }
 
 function onMessage(m: any) {
@@ -108,16 +111,25 @@ function onMessage(m: any) {
       b.sessions = new Map((m.sessions || []).map((s: SessionInfo) => [s.sessionId, s]));
       b.asks = new Map((m.asks || []).map((a: Ask) => [a.key, a]));
       for (const sid of [...b.transcripts.keys()]) if (!b.sessions.has(sid)) b.transcripts.delete(sid);
-      // the bridge sends each session's history next; until it is all here, those sessions are loading
-      b.restoring = new Set(b.sessions.keys());
+      if (b.asked) {
+        // the answer to this page's hello: the bridge sends each session's history next; until it is all here, those
+        // sessions are loading
+        b.asked = false;
+        b.restoring = new Set(b.sessions.keys());
+      } else {
+        // sent unasked (the bridge reconnected): no history follows, so this page asks for what it does not have
+        b.restoring = new Set([...b.restoring].filter((sid) => b.sessions.has(sid)));
+        for (const sid of b.sessions.keys()) if (!b.transcripts.has(sid) && !b.restoring.has(sid)) { b.restoring.add(sid); send({ b: id, type: 'transcript', sessionId: sid }); }
+      }
       if (b.restoring.size) { const keep = b.restoring; setTimeout(() => { if (b.restoring === keep && keep.size) { keep.clear(); changed(); } }, 120_000); }
       break;
     case 'status':
       b.status = m.status; b.detail = m.detail || ''; b.since = m.since ?? b.since; b.progress = m.progress ?? null; if (m.init !== undefined) b.init = m.init; if (m.stderr) b.stderr = m.stderr;
       break;
     case 'progress': b.progress = m.progress ?? null; if (m.stderr) b.stderr = m.stderr; break;
-    case 'session': b.sessions.set(m.session.sessionId, m.session); break;
-    case 'session_closed': b.sessions.delete(m.sessionId); b.transcripts.delete(m.sessionId); b.restoring.delete(m.sessionId); break;
+    // a new Map each time, so the lists drawn from it (the side list's sessions) see the change
+    case 'session': b.sessions = new Map(b.sessions).set(m.session.sessionId, m.session); break;
+    case 'session_closed': b.sessions = new Map(b.sessions); b.sessions.delete(m.sessionId); b.transcripts.delete(m.sessionId); b.restoring.delete(m.sessionId); break;
     case 'transcript': {
       const cur = m.first || !b.transcripts.has(m.sessionId) ? [] : b.transcripts.get(m.sessionId)!;
       b.transcripts.set(m.sessionId, cur.concat(m.entries || []));
@@ -171,7 +183,7 @@ function subscribe(f: Listener) {
       if (users) return;
       clearTimeout(timer); clearInterval(ping); ping = 0;
       const s = ws; ws = null; try { s?.close(); } catch { /* closed */ }
-      bridges.clear(); teams = []; conn = 'closed';
+      bridges.clear(); teams = []; teamError = null; conn = 'closed';
     }, 3000);
   };
 }
@@ -232,6 +244,13 @@ const planOf = (list: any[]): { content: string; priority: string; status: strin
   const steps = list.filter((x) => x && typeof x === 'object').map((x) => ({ content: String(x.content ?? x.title ?? x.text ?? x.description ?? ''), priority: String(x.priority ?? 'medium'), status: stepStatus(x.status ?? (x.done || x.completed ? 'completed' : '')), ...(x.id != null ? { id: String(x.id) } : {}) }));
   return steps;
 };
+
+/** A message as the agent read it, without the team's framing (acp-bridge/team.mjs): the briefing, notes and a task's wrapper. */
+export function unframe(text: string): string {
+  if (!/<(workbench_team|creator_note|task)\b/.test(text)) return text;
+  return text.replace(/<workbench_team>[\s\S]*?<\/workbench_team>\s*/g, '').replace(/<creator_note>[\s\S]*?<\/creator_note>\s*/g, '')
+    .replace(/<task\b[^>]*>\n?([\s\S]*?)\n?<\/task>/g, '$1').trim();
+}
 
 export function fold(entries: Entry[]): { items: Item[]; plan: Plan | null; files: Map<string, string>; planStale: boolean } {
   const items: Item[] = [], tools = new Map<string, number>(), files = new Map<string, string>();
@@ -297,6 +316,14 @@ export function fold(entries: Entry[]): { items: Item[]; plan: Plan | null; file
       default: break;
     }
   });
+  // a session the agent replays (session/load) gives back what the agent read, team framing included: show the creator's
+  // or the lead's own words
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i];
+    if (it.kind !== 'user') continue;
+    it.blocks = it.blocks.map((c) => (c?.type === 'text' ? { ...c, text: unframe(String(c.text ?? '')) } : c)).filter((c) => c?.type !== 'text' || c.text);
+    if (!it.blocks.length) items.splice(i, 1);
+  }
   // a finished turn that left steps open, with no plan update after it: the agent did not keep its plan current
   const last = plan as Plan | null;
   const planStale = Array.isArray(last) && endAt > planAt && last.some((p) => p.status === 'pending' || p.status === 'in_progress');
