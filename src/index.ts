@@ -64,7 +64,6 @@ import { claimedGuestCleanupStmts } from './session-binding.js';
 import { oldSeatsStmt } from './match-seats.js';
 // @ts-ignore plain JS module
 import { cleanupStmts as socialCleanupStmts } from './social-rules.js';
-import { tick as tickTournaments } from './tournaments.js';
 
 import { recentStmt, refreshCatalog } from './catalog';
 import { giftCleanupStmts } from './gifts';
@@ -535,7 +534,7 @@ async function pageMeta(env: Env, origin: string, path: string): Promise<PageMet
 }
 
 /** The addresses the web app has a page for (web/src/main.tsx Routes); anything else is a not-found page. */
-const APP_PATHS = /^\/(?:|browse|categories|queue|redeem|collections|clips|tv|tournaments|jams|login|signup|verify|forgot|reset|account|library|purchases|gifts|create|creator-store|docs|download|license|team|console|claim-admin|device|legal|admin|offline|welcome|share|install|settings|consent|authorize|playtest|clip|bundles|u|c|g|creator)(?:\/.*)?$/;
+const APP_PATHS = /^\/(?:|browse|categories|queue|redeem|collections|clips|tv|jams|login|signup|verify|forgot|reset|account|library|purchases|gifts|create|creator-store|docs|download|license|team|console|claim-admin|device|legal|admin|offline|welcome|share|install|settings|consent|authorize|playtest|clip|bundles|u|c|g|creator)(?:\/.*)?$/;
 const knownAppPath = (path: string) => APP_PATHS.test(path);
 
 // Anything else is the web app (served from static assets; unknown paths fall back to index.html), with the page's own
@@ -715,8 +714,6 @@ const handler = {
     job('transfers', () => retryTransfers(env));
     // jam entrants hear when voting opens and when the results are out (src/jams.js)
     job('jams', () => jamNotices(env.DB));
-    // tournaments start, rounds whose time ran out close, cups finish (src/tournaments.js)
-    job('tournaments', () => tickTournaments(env.DB));
     // buyers of games the platform removed get their money back, a few at a time (src/refunds.ts, audit H6)
     job('removal refunds', () => removalRefunds(env));
     // bring game Workers deployed with an older runtime up to this build's (a no-op once all are current)

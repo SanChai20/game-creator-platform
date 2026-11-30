@@ -13,7 +13,6 @@ import { deleteStatements as collectionDeleteStmts } from './collections.js';
 import { deleteStatements as communityDeleteStmts } from './community.js';
 import { deleteStatements as clipDeleteStmts, keysOf as clipKeys } from './clips.js';
 import { deleteStatements as partyDeleteStmts } from './parties.js';
-import { deleteStatements as tournamentDeleteStmts } from './tournaments.js';
 import { deleteStatements as levelDeleteStmts } from './levels.js';
 
 /** Why this account cannot be deleted yet, or null when it can. Each reason is something the person can do first. */
@@ -77,12 +76,10 @@ export async function deleteAccount(env: Env, userId: string): Promise<void> {
     ...(communityDeleteStmts(db, userId) as D1PreparedStatement[]),
     ...(clipDeleteStmts(db, userId) as D1PreparedStatement[]),
     ...(partyDeleteStmts(db, userId) as D1PreparedStatement[]),
-    ...(tournamentDeleteStmts(db, userId) as D1PreparedStatement[]),
     ...(levelDeleteStmts(db, userId) as D1PreparedStatement[]),
     // what else is about the person (audit M8): the browser of each play, push addresses and their settings, the words of
     // its refund requests, game reports and storage requests, team places and invites, upload and download links. The
-    // rows that count something (a play, a report) stay, without the person in them. Entries in a cup already running
-    // stay too, so its bracket adds up; the name shown there is "Deleted account".
+    // rows that count something (a play, a report) stay, without the person in them.
     db.prepare('UPDATE plays SET ua = NULL WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM push_subscriptions WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM push_prefs WHERE user_id = ?').bind(userId),

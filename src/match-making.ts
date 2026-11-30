@@ -51,7 +51,7 @@ export function assignTeams<T extends { rating: number }>(group: T[], teams: num
 /**
  * A match's reported ranking ([[winners], [next], ...]) cleaned for rating: only ids in `allowed` (the match's real
  * players), each at its first (best) place only, empty places dropped. A game's server code reports the result, so a
- * player named twice (or a lone player named in two places) must not be rated, or score tournament points, twice.
+ * player named twice (or a lone player named in two places) must not be rated twice.
  */
 export function cleanRanking(raw: unknown, allowed: Set<string>): string[][] {
   const seen = new Set<string>();
