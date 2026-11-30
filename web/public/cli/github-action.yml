@@ -1,0 +1,34 @@
+# Deploy to HearthCade from GitHub Actions. Copy this file to .github/workflows/hearthcade.yml in the game's repository.
+#
+# 1. On your computer run:  curl -fsS https://hearthcade.com/cli/hearthcade.mjs -o hearthcade.mjs && node hearthcade.mjs login --ci
+#    and store what it prints as the repository secret HEARTHCADE_AUTH (Settings > Secrets and variables > Actions).
+#    It lasts 30 days; run login --ci again to renew it.
+# 2. Set HEARTHCADE_PROJECT below to the project's id or address (slug), or commit the hearthcade.json that init writes.
+# 3. Replace the export step with your engine's: GameCI's unity-builder (targetPlatform: WebGL), a Godot export
+#    (godot --headless --export-release "Web" build/web/index.html), a Cocos Creator build, or npm run build.
+#
+# Each push to main deploys a preview and waits for the browser check; the job fails when the version fails it.
+# Add --publish to the deploy line to make each verified version live, and --patch-notes "..." to tell players.
+name: Deploy to HearthCade
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      HEARTHCADE_AUTH: ${{ secrets.HEARTHCADE_AUTH }}
+      HEARTHCADE_PROJECT: my-game
+      BUILD_DIR: build/web
+    steps:
+      - uses: actions/checkout@v4
+      # - name: Export the game (replace with your engine's export; it must leave index.html in $BUILD_DIR)
+      #   run: ...
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Deploy a preview and verify it
+        run: |
+          curl -fsS https://hearthcade.com/cli/hearthcade.mjs -o "$RUNNER_TEMP/hearthcade.mjs"
+          node "$RUNNER_TEMP/hearthcade.mjs" deploy "$BUILD_DIR" --note "${GITHUB_SHA::7}: $(git log -1 --format=%s | cut -c1-150)"

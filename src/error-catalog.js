@@ -57,6 +57,8 @@ export const ERRORS = {
   "clips.admin_hid_clip": "An admin hid this clip.",
   "clips.sign_report": "Sign in to report.",
   "clips.cannot_report_own_clip": "You cannot report your own clip.",
+  "console.version_still_being_deployed": "Version {n} is still being deployed. Wait for it to finish first.",
+  "console.someone_deployed_newer_version": "Someone deployed a newer version meanwhile. Reload and upload again.",
   "collab.role_project_needs_higher": "Your role on this project is {role}, and {what} needs {need} or higher.",
   "collab.project_call_list_projects": "No project \"{idOrSlug}\". Call list_projects to see yours and the ones shared with you.",
   "collab.another_agent_writing_workspace": "Another agent is writing this workspace right now, so nothing was changed.",
