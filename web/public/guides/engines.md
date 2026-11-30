@@ -16,6 +16,24 @@ It compares the folder with the workspace by SHA-256 and sends only the files th
 
 Then call `deploy_preview`. Its static checks name the engine they found (`engine_report`), and what they recommend.
 
+## Without an agent
+
+**From the console.** On the project page, **Upload build** takes the export folder or a zip of it. The browser unpacks and hashes the files itself, sends only what changed, and deploys a preview that is checked like any other.
+
+**From a terminal or CI.** The `hearthcade` command line (Node 18+, no dependencies) signs in through the browser and does the upload, the deploy and the wait for the browser check in one command:
+
+```sh
+curl -fsS https://hearthcade.com/cli/hearthcade.mjs -o hearthcade.mjs
+node hearthcade.mjs login                       # opens a sign-in link; approve it in any browser
+node hearthcade.mjs init --engine godot         # links the folder to a project, adds the bridge files and gcp.json
+node hearthcade.mjs deploy build/web            # uploads what changed, deploys a preview, waits for the check
+node hearthcade.mjs deploy build/web --publish  # ...and makes the verified version live
+```
+
+`init` writes `hearthcade.json` (the project and the export folder), so later deploys need no arguments. A deploy fails (exit code 1) when the version fails verification, with each failed check and its fix.
+
+For GitHub Actions, run `node hearthcade.mjs login --ci` once, store what it prints as the secret `HEARTHCADE_AUTH`, and copy [the workflow template](https://hearthcade.com/cli/github-action.yml) to `.github/workflows/`. It runs after your engine's export step (GameCI for Unity, a headless Godot export, a Cocos Creator build) and deploys each push to main. The secret lasts 30 days; `login --ci` again renews it, and revoking "hearthcade CI" in the console's connected agents ends it at once. Other CI systems work the same way with the `HEARTHCADE_AUTH` and `HEARTHCADE_PROJECT` variables.
+
 ## What the platform does for an engine export
 
 - **Compressed files.** `Build/game.wasm.br`, `index.pck.gz` and the like are served with `Content-Encoding: br` or `gzip` and the type of the file inside (`application/wasm`), exactly as the engine expects. They count against storage at their compressed size. Unity's `.unityweb` (Decompression Fallback) works too.

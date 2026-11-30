@@ -87,6 +87,7 @@ export function UploadBuildCard({ id, onDeployed }: { id: string; onDeployed?: (
         <input ref={zip} type="file" accept=".zip,application/zip" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void run(() => fromZip(f)); }} />
       </div>
       {step && <span className="fs-sm" aria-live="polite">{step}</span>}
+      <span className="dim fs-sm">{t('From a terminal or a CI job (GitHub Actions and others), the hearthcade command line does the same in one command.', '在终端或 CI 任务（GitHub Actions 等）中，hearthcade 命令行工具一条命令即可完成同样的操作。')} <a href="/guides/engines.md#without-an-agent" target="_blank" rel="noreferrer">{t('How to use it', '使用方法')}</a></span>
       {refused.length > 0 && <Notice tone="info">{t('Left out:', '未上传：')} {refused.slice(0, 5).map((r) => `${r.path} (${r.reason})`).join('; ')}</Notice>}
       {result && !result.deployed && <Notice tone="bad">
         <div className="stack s"><strong>{t('The build did not pass the checks, so nothing was deployed.', '构建没有通过检查，因此没有部署。')}</strong>

@@ -155,9 +155,59 @@ return M
 `;
 const GCP_JSON = (extra = {}) => JSON.stringify({ requirements: { devices: ['desktop', 'tablet', 'mobile'], input: ['keyboard', 'mouse', 'touch'] }, engine: { auto_adapt: true }, ...extra }, null, 2) + '\n';
 
+// A Unity WebGL template that fills the window (Unity's Default template draws a fixed 960x600 canvas with a footer).
+// Player Settings > Resolution and Presentation > WebGL Template: HearthCade. It reports loading progress itself.
+const UNITY_TEMPLATE = `<!DOCTYPE html>
+<!-- Assets/WebGLTemplates/HearthCade/index.html: pick "HearthCade" in Player Settings > Resolution and Presentation. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, height=device-height, initial-scale=1, user-scalable=no">
+<title>{{{ PRODUCT_NAME }}}</title>
+<style>html, body { margin: 0; height: 100%; overflow: hidden; background: #000; } #unity-canvas { width: 100%; height: 100%; display: block; outline: none; touch-action: none; }</style>
+</head>
+<body>
+<canvas id="unity-canvas" tabindex="-1"></canvas>
+<script>
+  var config = {
+    dataUrl: "Build/{{{ DATA_FILENAME }}}",
+    frameworkUrl: "Build/{{{ FRAMEWORK_FILENAME }}}",
+#if USE_THREADS
+    workerUrl: "Build/{{{ WORKER_FILENAME }}}",
+#endif
+#if USE_WASM
+    codeUrl: "Build/{{{ CODE_FILENAME }}}",
+#endif
+#if MEMORY_FILENAME
+    memoryUrl: "Build/{{{ MEMORY_FILENAME }}}",
+#endif
+#if SYMBOLS_FILENAME
+    symbolsUrl: "Build/{{{ SYMBOLS_FILENAME }}}",
+#endif
+    streamingAssetsUrl: "StreamingAssets",
+    companyName: {{{ JSON.stringify(COMPANY_NAME) }}},
+    productName: {{{ JSON.stringify(PRODUCT_NAME) }}},
+    productVersion: {{{ JSON.stringify(PRODUCT_VERSION) }}},
+    matchWebGLToCanvasSize: true,
+    devicePixelRatio: Math.min(window.devicePixelRatio || 1, 2),
+    showBanner: function (msg, type) { console[type === "error" ? "error" : "warn"](msg); }
+  };
+  var script = document.createElement("script");
+  script.src = "Build/{{{ LOADER_FILENAME }}}";
+  script.onload = function () {
+    createUnityInstance(document.querySelector("#unity-canvas"), config, function (p) { if (window.GCP && GCP.progress) GCP.progress(p); })
+      .then(function (instance) { window.unityInstance = instance; })
+      .catch(function (e) { console.error(e); if (window.GCP && GCP.fatal) GCP.fatal(String(e && e.message || e)); });
+  };
+  document.body.appendChild(script);
+</script>
+</body>
+</html>
+`;
+
 /** @type {{ id: string, name: string, export: string, settings: string[], upload: string, bridge: { path: string, text: string }[], gcp_json?: string }[]} */
 export const ENGINE_KIT = [
-  { id: 'unity', name: 'Unity 2020+', export: 'File > Build Settings > Web (WebGL) > Build', settings: ['Any Compression Format; Brotli is smallest, and Decompression Fallback is not needed (the platform sends Content-Encoding).', 'Name Files As Hashes is fine. Leave Data Caching on: saved data and the cache survive between sessions.', 'Native C/C++ Multithreading only when the game needs it: the game is then served cross-origin isolated, which older iPhones lack.', 'A Development Build is larger and slower; publish a release build.'], upload: 'The folder with index.html, Build/ and TemplateData/.', bridge: [{ path: 'Assets/Plugins/WebGL/HearthCade.jslib', text: UNITY_JSLIB }, { path: 'Assets/Scripts/HearthCade.cs', text: UNITY_CS }] },
+  { id: 'unity', name: 'Unity 2020+', export: 'File > Build Settings > Web (WebGL) > Build', settings: ['WebGL Template: HearthCade (the bridge files include it) fills the window on every screen; Unity\'s Default template draws a fixed 960x600 canvas.', 'Any Compression Format; Brotli is smallest, and Decompression Fallback is not needed (the platform sends Content-Encoding).', 'Name Files As Hashes is fine. Leave Data Caching on: saved data and the cache survive between sessions.', 'Native C/C++ Multithreading only when the game needs it: the game is then served cross-origin isolated, which older iPhones lack.', 'A Development Build is larger and slower; publish a release build.'], upload: 'The folder with index.html, Build/ and TemplateData/.', bridge: [{ path: 'Assets/Plugins/WebGL/HearthCade.jslib', text: UNITY_JSLIB }, { path: 'Assets/Scripts/HearthCade.cs', text: UNITY_CS }, { path: 'Assets/WebGLTemplates/HearthCade/index.html', text: UNITY_TEMPLATE }] },
   { id: 'godot', name: 'Godot 4 (and 3)', export: 'Project > Export > Add > Web (Godot 3: HTML5) > Export Project', settings: ['Thread Support off unless the game needs it (Godot 4.3+); 4.0 to 4.2 always use threads, and the platform serves them cross-origin isolated.', 'Progressive Web App off: the platform caches the game.', 'Precompress the .wasm (brotli -k index.wasm, upload index.wasm.br, drop index.wasm) to stay well under the file limit.'], upload: 'The export folder: index.html, index.js, index.wasm (or .wasm.br), index.pck and the worklet files.', bridge: [{ path: 'hearthcade.gd', text: GODOT_GD }] },
   { id: 'cocos', name: 'Cocos Creator 2.4 / 3.x', export: 'Project > Build > Platform: Web Mobile (or Web Desktop) > Build', settings: ['MD5 Cache is fine.', 'Web Mobile fits phones and computers; pick the orientation in the build panel and declare it in gcp.json requirements.orientation.'], upload: 'build/web-mobile as it is.', bridge: [{ path: 'assets/scripts/HearthCade.ts', text: COCOS_TS }] },
   { id: 'construct', name: 'Construct 3', export: 'Menu > Project > Export > Web (HTML5)', settings: ['Worker mode is fine.', 'Offline support (its service worker) is not installed by the platform; leave it as it is.'], upload: 'The unzipped export.', bridge: [{ path: 'scripts/hearthcade.js', text: CONSTRUCT_JS }] },

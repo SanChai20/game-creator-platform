@@ -397,6 +397,7 @@ test('engine_kit: every engine has its export, settings and a gcp.json; bridges 
     for (const call of ['ready', 'save', 'unlock']) assert.match(all, new RegExp(call, 'i'), `${id} ${call}`);
   }
   assert.match(engineKit('unity').bridge[0].text, /mergeInto\(LibraryManager\.library/);
+  assert.match(engineKit('unity').bridge.find((b) => b.path.startsWith('Assets/WebGLTemplates/')).text, /createUnityInstance\(.*GCP\.progress/s, 'a full-window Unity template that reports loading');
   assert.match(engineKit('godot').bridge[0].text, /JavaScriptBridge\.create_callback/);
   assert.equal(engineKit('unreal'), null);
   const tools = readFileSync(new URL('../src/mcp/tools.ts', import.meta.url), 'utf8'), server = readFileSync(new URL('../src/mcp/server.ts', import.meta.url), 'utf8');
@@ -412,4 +413,97 @@ test('the console upload takes the folder that holds index.html, whatever it was
   const src = readFileSync(new URL('../src/console-deploy.ts', import.meta.url), 'utf8');
   assert.match(src, /checkProject\(env, p, origin, p\.id\)/); assert.match(src, /enqueue\(env, \{ kind: 'preview'/);
   assert.match(readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8'), /api\.post\('\/console\/projects\/:id\/upload-url'/);
+});
+
+// The hearthcade CLI (web/public/cli/hearthcade.mjs) against a stand-in server: the device sign-in, the MCP tools, and
+// the real folder sync (planSync / putStream / commitSync) behind /api/upload.
+test('the hearthcade CLI signs in, syncs only what changed, deploys, waits for the check and publishes', async () => {
+  const { createServer } = await import('node:http');
+  const { mkdtempSync, mkdirSync, writeFileSync, existsSync: has } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { planSync, putStream, commitSync } = await import('../src/upload-sync.ts');
+  const { env, p } = await project();
+  const calls = [], tokenPolls = { n: 0 };
+  let verification = 'passed', access = 'a1';
+  const server = createServer(async (req, res) => {
+    const chunks = []; for await (const c of req) chunks.push(c);
+    const body = Buffer.concat(chunks), url = new URL(req.url, 'http://x'), o = `http://127.0.0.1:${server.address().port}`;
+    const send = (status, j) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(j)); };
+    try {
+      if (url.pathname === '/oauth/device') return send(200, { device_code: 'dc', user_code: 'BCDF-GHJK', verification_uri_complete: `${o}/device?code=BCDF-GHJK`, interval: 0.01, expires_in: 60 });
+      if (url.pathname === '/oauth/token') {
+        const f = new URLSearchParams(body.toString());
+        if (f.get('grant_type') === 'refresh_token') { calls.push('refresh:' + f.get('refresh_token')); access = 'a2'; return send(200, { access_token: access, refresh_token: 'r2', expires_in: 3600 }); }
+        return ++tokenPolls.n < 2 ? send(400, { error: 'authorization_pending' }) : send(200, { access_token: access, refresh_token: 'r1', client_id: 'c1', expires_in: 3600 });
+      }
+      if (url.pathname === '/mcp') {
+        if (req.headers.authorization !== `Bearer ${access}`) return send(401, { error: 'invalid_token' });
+        const { id, params } = JSON.parse(body.toString()), a = params.arguments;
+        calls.push(params.name);
+        const out = {
+          create_upload_url: () => ({ sync_url: { plan: `${o}/api/upload/T/plan`, commit: `${o}/api/upload/T/commit` } }),
+          deploy_preview: () => ({ deployed: true, version: 1, verification: 'running', warnings: [] }),
+          list_versions: () => ({ version: a.version, verification, report: { summary: verification === 'passed' ? 'Boots and plays' : 'Nothing drawn', checks: [{ ok: verification === 'passed', label: 'Renders', hint: 'Draw something' }] }, preview_page: `${o}/console/projects/p1` }),
+          publish: () => ({ live: true, version: a.version, game_page: `${o}/g/p1` }),
+        }[params.name];
+        return send(200, { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(out()) }], isError: false } });
+      }
+      const m = url.pathname.match(/^\/api\/upload\/T(\/plan|\/commit)?$/);
+      if (m?.[1] === '/plan') { const j = JSON.parse(body.toString()); return send(200, await planSync(env, p, 'p1', j.files, j.clean)); }
+      if (m?.[1] === '/commit') { const j = JSON.parse(body.toString()); return send(200, await commitSync(env, 'p1', j.files, j.clean)); }
+      if (m && req.method === 'PUT') { await putStream(env, p, 'p1', url.searchParams.get('path'), new Request('https://x/', { method: 'PUT', body, headers: { 'content-length': String(body.byteLength) }, duplex: 'half' }), url.searchParams.get('sha')); return send(200, { ok: true }); }
+      send(404, {});
+    } catch (e) { send(400, { error: String(e.message) }); }
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const home = mkdtempSync(join(tmpdir(), 'hc-home-')), work = mkdtempSync(join(tmpdir(), 'hc-work-')), build = join(work, 'build', 'web');
+  mkdirSync(join(build, '.git'), { recursive: true });
+  writeFileSync(join(build, 'index.html'), '<!doctype html><canvas></canvas><script src="index.js"></script>');
+  writeFileSync(join(build, 'index.js'), 'GCP.ready()');
+  writeFileSync(join(build, '.git', 'HEAD'), 'ref');
+  const was = { cwd: process.cwd(), log: console.log, err: console.error }, printed = [];
+  Object.assign(process.env, { HEARTHCADE_URL: `http://127.0.0.1:${server.address().port}`, HEARTHCADE_HOME: home });
+  console.log = console.error = (...x) => printed.push(x.join(' '));
+  try {
+    const cli = await import('../web/public/cli/hearthcade.mjs');
+    process.chdir(work);
+    assert.equal(await cli.main(['login']), 0);
+    assert.ok(has(join(home, 'auth.json')), 'the sign-in is saved for this computer');
+    assert.equal(await cli.main(['deploy', 'build/web', '--project', 'p1', '--publish']), 0, printed.join('\n'));
+    assert.deepEqual(calls, ['create_upload_url', 'deploy_preview', 'list_versions', 'publish']);
+    assert.deepEqual((await env.DB.prepare('SELECT path FROM files ORDER BY path').all()).results.map((r) => r.path), ['index.html', 'index.js'], 'dot folders stay home');
+    assert.ok(printed.some((l) => /is live: .*\/g\/p1/.test(l)));
+    // a second deploy sends nothing unchanged, and a failed check fails the command with the fix
+    printed.length = 0; calls.length = 0; verification = 'failed';
+    assert.equal(await cli.main(['deploy', 'build/web', '--project', 'p1', '--publish']), 1);
+    assert.ok(printed.some((l) => /0 to upload/.test(l)), printed.join('\n'));
+    assert.ok(printed.some((l) => /fix: Draw something/.test(l)));
+    assert.ok(!calls.includes('publish'), 'a failed version is never published');
+    // CI: the secret from login --ci is refreshed each run and never written anywhere
+    const secret = cli.encodeCiAuth({ origin: process.env.HEARTHCADE_URL, client_id: 'c1', refresh_token: 'rci' });
+    process.env.HEARTHCADE_AUTH = secret; verification = 'passed'; calls.length = 0;
+    assert.equal(await cli.main(['deploy', 'build/web', '--project', 'p1']), 0, printed.join('\n'));
+    assert.equal(calls[0], 'refresh:rci');
+    assert.equal(cli.decodeCiAuth(secret).refresh_token, 'rci');
+    assert.throws(() => cli.decodeCiAuth('nonsense'), /login --ci/);
+    // a folder without index.html at its top is refused before anything is sent
+    assert.equal(await cli.main(['deploy', 'build', '--project', 'p1']), 1);
+    assert.ok(printed.some((l) => /no index\.html at its top/.test(l)));
+  } finally {
+    process.chdir(was.cwd); console.log = was.log; console.error = was.err;
+    for (const k of ['HEARTHCADE_URL', 'HEARTHCADE_HOME', 'HEARTHCADE_AUTH']) delete process.env[k];
+    server.close();
+  }
+});
+
+test('the CLI reads flags the way its help says, and knows where each engine exports', async () => {
+  const { parseArgs, BUILD_DIRS, reportLines } = await import('../web/public/cli/hearthcade.mjs');
+  assert.deepEqual(parseArgs(['deploy', 'out', '--publish', '--note', 'hi', '--project=p1']), { _: ['deploy', 'out'], publish: true, note: 'hi', project: 'p1' });
+  assert.deepEqual(parseArgs(['deploy', '--publish', 'out']), { _: ['deploy', 'out'], publish: true });
+  const { ENGINE_KIT } = await import('../src/engine-kit.js');
+  assert.deepEqual(Object.keys(BUILD_DIRS).sort(), ENGINE_KIT.map((e) => e.id).sort(), 'one default export folder per engine in the kit');
+  assert.match(reportLines({ version: 3, verification: 'failed', report: { summary: 'x', checks: [{ ok: false, label: 'Boots', hint: 'h' }] } }).join('\n'), /Version 3: verification failed: x\n {2}failed {2}Boots\n.*fix: h/);
+  const yml = readFileSync(new URL('../web/public/cli/github-action.yml', import.meta.url), 'utf8');
+  assert.match(yml, /secrets\.HEARTHCADE_AUTH/); assert.match(yml, /hearthcade\.mjs" deploy/);
 });
