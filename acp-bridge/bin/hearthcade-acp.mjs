@@ -92,12 +92,13 @@ function saveCred(v) {
 function forget() { const all = creds(); delete all[server]; try { if (Object.keys(all).length) writeFileSync(CRED_FILE, JSON.stringify(all, null, 1), { mode: 0o600 }); else if (existsSync(CRED_FILE)) unlinkSync(CRED_FILE); } catch { /* fine */ } }
 
 const UA = `hearthcade-acp/${PKG.version} (${platform()} ${release()}; node ${process.versions.node})`;
-async function call(path, body, secret) {
+async function call(path, body, secret, { tries = 6, timeout = 90_000, soft = false } = {}) {
   let r;
   for (let attempt = 1; ; attempt++) {
-    try { r = await fetch(server + path, { method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': UA, ...(secret ? { authorization: `Bearer ${secret}` } : {}) }, body: JSON.stringify(body || {}), signal: AbortSignal.timeout(90_000) }); break; }
+    try { r = await fetch(server + path, { method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': UA, ...(secret ? { authorization: `Bearer ${secret}` } : {}) }, body: JSON.stringify(body || {}), signal: AbortSignal.timeout(timeout) }); break; }
     catch (e) {
-      if (attempt >= 6) die(`Cannot reach ${server} (${e?.cause?.code || e?.cause?.message || e?.message || e}). Check the internet connection on this computer and run the command again.`);
+      if (attempt >= tries && soft) throw e;
+      if (attempt >= tries) die(`Cannot reach ${server} (${e?.cause?.code || e?.cause?.message || e?.message || e}). Check the internet connection on this computer and run the command again.`);
       await sleep(1000 * attempt);
     }
   }
@@ -211,7 +212,22 @@ async function teamServer(req, res) {
 
 // ----- the agent and the relay ------------------------------------------------------------------------------------------
 let ws = null, wsOpen = false;
-const sendWs = (m) => { if (wsOpen) { try { ws.send(JSON.stringify(m)); } catch { /* reconnecting */ } } };
+// what must reach the hub even when the connection is down for a moment: kept and sent once it is back (a member's
+// task reports are kept by the team itself and sent again then, see TeamAgent.resync)
+const KEEP = new Set(['intervened', 'creator_turn']);
+let outbox = [];
+const sendWs = (m) => {
+  if (wsOpen) { try { ws.send(JSON.stringify(m)); } catch { /* reconnecting */ } }
+  else if (KEEP.has(m.type)) { outbox.push(m); if (outbox.length > 50) outbox.shift(); }
+  // the hub lets the lead hand tasks only to an agent that has started: tell it when that changes
+  if (m.type === 'status' && wsOpen && readyOf() !== metaReady) sendMeta();
+};
+const readyOf = () => (core ? core.status === 'ready' : undefined);
+let metaReady;
+function sendMeta() {
+  metaReady = readyOf();
+  try { ws.send(JSON.stringify({ type: 'meta', meta: starter ? { host, cwd, os: platform(), version: PKG.version, startedAt, launch: true, starter: true } : { agent: agent.name, agentId: agent.id, host, cwd, os: platform(), version: PKG.version, startedAt, launch: !child, child, team: true, ready: metaReady } })); } catch { /* reconnecting */ }
+}
 if (!starter) core = new BridgeCore({
   agent, cwd, systemPrompt: S.system_prompt || '', readOnlyTools: Array.isArray(S.read_only_tools) ? S.read_only_tools.filter((n) => /^[\w-]{1,64}$/.test(n)) : [],
   mcp: proxyUrl ? { http: proxyUrl, stdio: { command: process.execPath, args: [fileURLToPath(import.meta.url), '--mcp-stdio', proxyUrl] } } : null,
@@ -247,6 +263,9 @@ function connect() {
     if (code === 4409) { say(red('✗ ') + `${agent.name} is already running in ${cwd} on this computer. Only one ${agent.name} can work in a folder: use that one, or run this in another folder.`); shutdown(1); return; }
     if (code === 4410) { say(red('✗ ') + 'This run of the bridge has ended. Run the command again to start it.'); shutdown(1); return; }
     if (code === 4401 || code === 4403) { forget(); say(red('✗ ') + 'This machine was disconnected in the console. Run the command again to connect it.'); shutdown(1); return; }
+    // trying again would only be turned away again (or push out the run that took this one's place)
+    if (code === 4029) { say(red('✗ ') + 'Too many agents are connected to your workbench at once. Stop one (in the console or its terminal) and run this again.'); shutdown(1); return; }
+    if (code === 4000) { say(red('✗ ') + 'The workbench refused this connection. Run the command again; if it keeps happening, run it with --new.'); shutdown(1); return; }
     const wait = Math.min(30_000, 500 * 2 ** attempt++) + Math.random() * 500;
     if (was || attempt === 1) say(dim('bridge │ ') + `Lost the connection to the console; reconnecting…`);
     setTimeout(connect, wait);
@@ -254,8 +273,10 @@ function connect() {
   ws = sock;
   ws.onopen = () => {
     wsOpen = true; attempt = 0;
-    ws.send(JSON.stringify({ type: 'meta', meta: starter ? { host, cwd, os: platform(), version: PKG.version, startedAt, launch: true, starter: true } : { agent: agent.name, agentId: agent.id, host, cwd, os: platform(), version: PKG.version, startedAt, launch: !child, child, team: true } }));
-    if (core) { core.send(core.state()); core.team?.sendCaps(true); }
+    sendMeta();
+    const kept = outbox; outbox = [];
+    for (const m of kept) sendWs(m);
+    if (core) { core.send(core.state()); core.team?.sendCaps(true); core.team?.resync(); }
     say(green('✓ ') + (starter
       ? `Connected. Pick an agent in the workbench page (${S.workbench}) to start it in ${cwd}. Leave this running while you work; press Ctrl+C to stop.`
       : 'Connected to the console. Leave this running while you work; press Ctrl+C to stop.'));
@@ -333,7 +354,8 @@ async function shutdown(code = 0) {
   for (const p of children.values()) { try { p.stdin.end(); } catch { /* gone */ } }
   core?.stop();
   try { ws?.close(1000, 'bye'); } catch { /* fine */ }
-  await call(`/acp/v1/bridges/${bridgeId}/stop`, {}, secret).catch(() => {});
+  // one quick try: Ctrl+C without a network should not hang (the site retires a run that never said it stopped)
+  await call(`/acp/v1/bridges/${bridgeId}/stop`, {}, secret, { tries: 1, timeout: 5000, soft: true }).catch(() => {});
   process.exit(code);
 }
 process.on('SIGINT', () => { say(''); say('Stopping…'); shutdown(0); });

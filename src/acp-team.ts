@@ -30,6 +30,8 @@ export interface TaskResult { summary: string; files: string[]; outside: string[
 export interface Task {
   id: string; to: string; by: string; title: string; text: string; status: TaskStatus; attempt: number; revises: string | null;
   createdAt: number; startedAt: number | null; endedAt: number | null; deadline: number; result: TaskResult | null; note: string;
+  /** The first task of a chain of redos (absent on a first attempt and on tasks stored before chains were kept). */
+  root?: string;
 }
 export interface Decision { at: number; by: string; kind: 'decision' | 'handoff' | 'intervention' | 'note'; text: string }
 export interface Team {
@@ -38,12 +40,17 @@ export interface Team {
   board: { goal: string; decisions: Decision[] };
   tasks: Task[]; rounds: number; paused: string | null; limits: Limits;
   offlineSince: Record<string, number>;
+  /** Redos the creator allowed beyond the limit, by chain (each "continue" after a redo pause allows one more). */
+  reworkExtra: Record<string, number>;
+  /** The chain whose redos paused the team, while it is paused for that. */
+  pausedRoot: string | null;
 }
-/** An agent connected now, as the hub knows it. */
-export interface Live { bridge: string; key: string; agent: string; agentId: string; caps: string[]; team: boolean; at: number }
+/** An agent connected now, as the hub knows it. `ready`: its agent has started (false while it downloads, starts, or after it exited). */
+export interface Live { bridge: string; key: string; agent: string; agentId: string; caps: string[]; team: boolean; at: number; ready?: boolean }
+const isReady = (l: Live) => l.ready !== false;
 
 export function newTeam(): Team {
-  return { v: 1, mode: 'lead', lead: null, epoch: 1, seq: 0, members: {}, order: [], board: { goal: '', decisions: [] }, tasks: [], rounds: 0, paused: null, limits: { ...DEFAULT_LIMITS }, offlineSince: {} };
+  return { v: 1, mode: 'lead', lead: null, epoch: 1, seq: 0, members: {}, order: [], board: { goal: '', decisions: [] }, tasks: [], rounds: 0, paused: null, limits: { ...DEFAULT_LIMITS }, offlineSince: {}, reworkExtra: {}, pausedRoot: null };
 }
 
 /** Text from an agent or a page: no control characters but newlines and tabs, trimmed, at most `max` characters. */
@@ -99,7 +106,45 @@ export function loadTeam(raw: unknown): Team {
   if (typeof r.paused === 'string') t.paused = r.paused;
   t.limits = cleanLimits(r.limits as any);
   if (r.offlineSince && typeof r.offlineSince === 'object') t.offlineSince = { ...r.offlineSince };
+  if (r.reworkExtra && typeof r.reworkExtra === 'object') for (const [k, v] of Object.entries(r.reworkExtra)) if (Number.isFinite(v) && t.tasks.some((x) => x.id === k || x.root === k)) t.reworkExtra[k] = Number(v);
+  if (typeof r.pausedRoot === 'string' && t.paused) t.pausedRoot = r.pausedRoot;
   return t;
+}
+
+// ----- where an agent is -----------------------------------------------------------------------------------------------
+// A computer is its link: the connection the creator approved for it, the server's own id. Never the host name the
+// bridge reports, which two computers can share (two laptops called "MacBook-Pro", containers with the same name). So
+// the same path on two computers is two places, never one team and never a conflict; the same folder on one computer
+// is one place, however its path is spelt.
+
+/** A team: the machine's link and the folder (the link is the server's, so another machine cannot join by naming the same folder). */
+export function teamPlace(link: unknown, meta: Record<string, unknown> | null | undefined): string | null {
+  if (!link || !meta || !meta.cwd) return null;
+  return String(link) + '|' + folderKey(meta.cwd, meta.os);
+}
+/** A member of a team: its agent (one of each agent per folder). */
+export function memberKey(meta: Record<string, unknown> | null | undefined): string | null {
+  if (!meta || !meta.agentId) return null;
+  return meta.agentId === 'custom' ? 'custom:' + String(meta.agent || '').toLowerCase().slice(0, 60) : String(meta.agentId).slice(0, 64);
+}
+
+/** A folder as the computer sees it: Windows and macOS ignore case, and F:\games, f:/games/ and F:/games are one folder. */
+export function folderKey(cwd: unknown, os: unknown): string {
+  let p = String(cwd ?? '').trim().replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+  if (p.length > 1) p = p.replace(/\/+$/, '');
+  if (/^[a-z]:$/i.test(p)) p += '/';
+  return os === 'win32' || os === 'darwin' || /^[a-z]:\//i.test(p) ? p.toLowerCase() : p;
+}
+/**
+ * One of each agent per folder per computer: the key two runs of the same agent in the same folder share. The computer is
+ * its link (the server's, as for teams), not the host name it reports, which two computers can share.
+ */
+export function agentPlaceKey(link: unknown, meta: Record<string, unknown> | null | undefined): string | null {
+  if (!link || !meta || !meta.cwd) return null;
+  // a starter (the bridge the one-line installers run, which only starts agents): one per folder too
+  if (meta.starter === true) return teamPlace(link, meta) + '|@starter';
+  const key = memberKey(meta);
+  return key ? teamPlace(link, meta) + '|' + key : null;
 }
 
 // ----- who is in the team ---------------------------------------------------------------------------------------------
@@ -118,10 +163,10 @@ export function join(team: Team, live: Live[], now: number): boolean {
   return changed;
 }
 
-/** The lead is in charge only with two or more agents here, in lead mode, and while the lead is connected and can lead. */
+/** The lead is in charge only with two or more agents here, in lead mode, and while the lead is connected, started and can lead. */
 export function isActive(team: Team, live: Live[]): boolean {
   if (team.mode !== 'lead' || live.length < 2 || !team.lead) return false;
-  return live.some((l) => l.key === team.lead && l.team);
+  return live.some((l) => l.key === team.lead && l.team && isReady(l));
 }
 
 export const displayName = (team: Team, key: string, live?: Live[]) => team.members[key]?.name || live?.find((l) => l.key === key)?.agent || key.replace(/^custom:/, '');
@@ -138,19 +183,31 @@ export function dispatch(team: Team, live: Live[], fromKey: string, args: { to?:
   const text = cleanText(args.task, MAX_TASK_TEXT);
   if (!text) return fail('bad', 'The task is empty. Say what the member should do and what to hand back.');
   const to = resolveMember(team, live, args.to);
-  if (!to) return fail('unknown', `No team member called "${cleanLine(args.to, 60)}". Members: ${team.order.filter((k) => k !== team.lead && live.some((l) => l.key === k)).map((k) => displayName(team, k, live)).join(', ') || 'none'}.`);
+  if (!to) {
+    const away = resolveMember(team, team.order.map((k, i) => ({ bridge: '', key: k, agent: k.replace(/^custom:/, ''), agentId: k, caps: [], team: true, at: i })), args.to);
+    if (away && !live.some((l) => l.key === away)) return fail('busy', `${displayName(team, away, live)} is not connected now. Give the task to another member, or do it yourself.`);
+    const here = team.order.filter((k) => k !== team.lead && live.some((l) => l.key === k));
+    return fail('unknown', `No team member called "${cleanLine(args.to, 60)}". Members (pass one of these as "to"): ${here.map((k) => memberLabel(team, k, live)).join(', ') || 'none'}.`);
+  }
   if (to === team.lead) return fail('bad', 'That is you. Do this part yourself.');
   const l = live.find((x) => x.key === to)!;
   if (!l.team) return fail('busy', `${displayName(team, to, live)} runs an older bridge that cannot take tasks. The creator can restart it to update it.`);
+  if (!isReady(l)) return fail('busy', `${displayName(team, to, live)} is not running yet (it is starting, or it stopped). Give the task to another member, or wait and try again.`);
   if (team.tasks.filter((x) => x.to === to && OPEN.has(x.status)).length >= MAX_OPEN_PER_MEMBER) return fail('busy', `${displayName(team, to, live)} already has ${MAX_OPEN_PER_MEMBER} tasks waiting. Wait for one to finish (team_wait).`);
-  let attempt = 1, revises: string | null = null;
+  let attempt = 1, revises: string | null = null, root: string | undefined;
   if (args.revises !== undefined && args.revises !== null && args.revises !== '') {
     const prev = team.tasks.find((x) => x.id === String(args.revises));
     if (!prev) return fail('unknown', `There is no task ${cleanLine(args.revises, 40)} to redo.`);
     if (OPEN.has(prev.status)) return fail('busy', `Task ${prev.id} is still ${prev.status}. Wait for it, or cancel it first.`);
-    revises = prev.id; attempt = prev.attempt + 1;
-    if (attempt - 1 > team.limits.maxRework) {
-      team.paused = `"${prev.title}" was redone ${prev.attempt - 1} time${prev.attempt - 1 === 1 ? '' : 's'}, the most the creator allows.`;
+    // the attempt counts the whole chain, so redoing an earlier attempt again does not start the count over
+    root = prev.root || prev.id;
+    const chain = team.tasks.filter((x) => x.id === root || x.root === root);
+    if (chain.some((x) => OPEN.has(x.status))) return fail('busy', `An attempt at "${prev.title}" is still open. Wait for it, or cancel it first.`);
+    revises = prev.id; attempt = Math.max(prev.attempt, ...chain.map((x) => x.attempt)) + 1;
+    const redos = attempt - 1, allowed = team.limits.maxRework + (team.reworkExtra[root] || 0);
+    if (redos > allowed) {
+      team.paused = `"${prev.title}" was redone ${redos - 1} time${redos - 1 === 1 ? '' : 's'}, the most the creator allows.`;
+      team.pausedRoot = root;
       return fail('limit', `${team.paused} Stop and ask the creator how to go on.`);
     }
   }
@@ -162,19 +219,26 @@ export function dispatch(team: Team, live: Live[], fromKey: string, args: { to?:
   const task: Task = {
     id: 'tk' + ++team.seq, to, by: team.lead!, title: cleanLine(args.title, MAX_TITLE) || cleanLine(text.split('\n')[0], MAX_TITLE),
     text, status: 'queued', attempt, revises, createdAt: now, startedAt: null, endedAt: null, deadline: now + team.limits.timeoutMin * 60_000, result: null, note: '',
+    ...(root ? { root } : {}),
   };
   team.tasks.push(task);
   trim(team);
   return { task };
 }
 
-/** A member named the way the lead wrote it: its key, its name, its agent's name, case and spaces aside. */
+/** A member as the briefing and the roster write it: "Art (Gemini CLI)", or the agent's name when it has none. */
+export const memberLabel = (team: Team, key: string, live?: Live[]) => {
+  const name = team.members[key]?.name, agent = live?.find((l) => l.key === key)?.agent || key.replace(/^custom:/, '');
+  return name ? `${name} (${agent})` : agent;
+};
+
+/** A member named the way the lead wrote it: its key, its name, its agent's name, or "name (agent)" as listed; case and spaces aside. */
 export function resolveMember(team: Team, live: Live[], raw: unknown): string | null {
-  const want = cleanLine(raw, 80).toLowerCase().replace(/\s+/g, ' ');
+  const want = cleanLine(raw, 120).toLowerCase().replace(/\s+/g, ' ');
   if (!want) return null;
   const here = live.map((l) => l.key);
   const hits = (f: (k: string) => string) => here.filter((k) => f(k).toLowerCase().replace(/\s+/g, ' ') === want);
-  for (const f of [(k: string) => k, (k: string) => team.members[k]?.name || '', (k: string) => live.find((l) => l.key === k)?.agent || '', (k: string) => live.find((l) => l.key === k)?.agentId || '']) {
+  for (const f of [(k: string) => k, (k: string) => memberLabel(team, k, live), (k: string) => team.members[k]?.name || '', (k: string) => live.find((l) => l.key === k)?.agent || '', (k: string) => live.find((l) => l.key === k)?.agentId || '']) {
     const h = hits(f);
     if (h.length === 1) return h[0];
   }
@@ -204,7 +268,7 @@ export function taskUpdate(team: Team, fromKey: string, u: { taskId?: unknown; s
 export function cancelTask(team: Team, taskId: unknown, by: { lead?: string; creator?: boolean }, now: number): Task | Fail {
   const task = team.tasks.find((x) => x.id === String(taskId || ''));
   if (!task) return fail('unknown', 'No such task.');
-  if (!by.creator && by.lead !== team.lead) return fail('not_lead', 'Only the lead or the creator can cancel a task.');
+  if (!by.creator && (by.lead !== team.lead || team.mode !== 'lead')) return fail('not_lead', 'Only the lead or the creator can cancel a task.');
   if (!OPEN.has(task.status)) return fail('bad', `Task ${task.id} already ended (${task.status}).`);
   task.status = 'cancelled'; task.endedAt = now; task.note = by.creator ? 'Cancelled by the creator.' : 'Cancelled by the lead.';
   return task;
@@ -234,13 +298,19 @@ export function nextDeadline(team: Team): number | null {
 export function creatorTurn(team: Team, fromKey: string): boolean {
   if (fromKey !== team.lead) return false;
   const changed = team.rounds !== 0 || team.paused !== null;
-  team.rounds = 0; team.paused = null;
+  unpause(team);
   return changed;
+}
+/** The creator lets the team go on: a new budget, and one more redo for the chain that paused it. */
+function unpause(team: Team) {
+  if (team.paused && team.pausedRoot) team.reworkExtra[team.pausedRoot] = (team.reworkExtra[team.pausedRoot] || 0) + 1;
+  team.rounds = 0; team.paused = null; team.pausedRoot = null;
+  for (const k of Object.keys(team.reworkExtra)) if (!team.tasks.some((x) => x.id === k || x.root === k)) delete team.reworkExtra[k];
 }
 
 /** The lead keeps the board: the goal, and decisions worth remembering across a change of lead. */
 export function board(team: Team, fromKey: string, args: { goal?: unknown; decision?: unknown }, now: number): true | Fail {
-  if (fromKey !== team.lead) return fail('not_lead', 'Only the lead keeps the board.');
+  if (fromKey !== team.lead || team.mode !== 'lead') return fail('not_lead', 'Only the lead keeps the board.');
   if (args.goal !== undefined) team.board.goal = cleanText(args.goal, 1000);
   const d = cleanText(args.decision, 500);
   if (d) addDecision(team, { at: now, by: fromKey, kind: 'decision', text: d });
@@ -263,8 +333,12 @@ export function setLead(team: Team, live: Live[], key: unknown, now: number): tr
   if (!live.some((l) => l.key === k && l.team)) return fail('busy', 'Only a connected agent with an up-to-date bridge can lead.');
   const from = team.lead;
   team.lead = k; team.epoch++;
-  for (const x of team.tasks) if (OPEN.has(x.status)) x.by = k;
-  team.rounds = 0; team.paused = null;
+  // tasks the new lead had as a member end (a lead takes no tasks); the others now report to it
+  for (const x of team.tasks) if (OPEN.has(x.status)) {
+    if (x.to === k) { x.status = 'cancelled'; x.endedAt = now; x.note = 'The creator made this agent the lead.'; }
+    else x.by = k;
+  }
+  team.rounds = 0; team.paused = null; team.pausedRoot = null;
   addDecision(team, { at: now, by: 'creator', kind: 'handoff', text: `The creator made ${displayName(team, k, live)} the lead${from ? ` instead of ${displayName(team, from, live)}` : ''}.` });
   return true;
 }
@@ -279,7 +353,7 @@ export function configure(team: Team, live: Live[], op: Record<string, unknown>,
       team.mode = m;
       // leaving lead mode ends the tasks still waiting; one already running finishes, and its report has no one to go to
       if (m === 'parallel') for (const x of team.tasks) if (x.status === 'queued') { x.status = 'cancelled'; x.endedAt = now; x.note = 'The creator switched to independent agents.'; }
-      team.rounds = 0; team.paused = null;
+      team.rounds = 0; team.paused = null; team.pausedRoot = null;
       return true;
     }
     case 'lead': return setLead(team, live, op.member, now);
@@ -296,15 +370,32 @@ export function configure(team: Team, live: Live[], op: Record<string, unknown>,
       if (!team.members[key]) return fail('unknown', 'That agent is not in this team.');
       if (live.some((l) => l.key === key)) return fail('busy', 'Stop the agent first.');
       delete team.members[key]; team.order = team.order.filter((k) => k !== key); delete team.offlineSince[key];
+      // its open tasks have no one to do them any more
+      for (const x of team.tasks) if (x.to === key && OPEN.has(x.status)) { x.status = 'failed'; x.endedAt = now; x.note = 'The creator removed this agent from the team.'; }
       if (team.lead === key) team.lead = null;
       return true;
     }
     case 'limits': team.limits = cleanLimits(op.limits as any, team.limits); return true;
-    case 'resume': team.rounds = 0; team.paused = null; return true;
+    case 'resume': unpause(team); return true;
     case 'goal': team.board.goal = cleanText(op.goal, 1000); return true;
     case 'clear': team.tasks = team.tasks.filter((x) => OPEN.has(x.status)); team.board.decisions = []; return true;
     default: return fail('bad', 'Unknown change.');
   }
+}
+
+/**
+ * A member's bridge (re)connected and says which tasks it holds (waiting or running). A task the hub still has open for it
+ * that it does not hold was lost: one still waiting is sent again, one that was running ended with the old process.
+ */
+export function reconcile(team: Team, fromKey: string, held: unknown, now: number): { resend: Task[]; ended: Task[] } {
+  const have = new Set((Array.isArray(held) ? held : []).map(String));
+  const resend: Task[] = [], ended: Task[] = [];
+  for (const x of team.tasks) {
+    if (x.to !== fromKey || !OPEN.has(x.status) || have.has(x.id)) continue;
+    if (x.status === 'queued') resend.push(x);
+    else { x.status = 'failed'; x.endedAt = now; x.note = 'The agent restarted while it worked on this task.'; ended.push(x); }
+  }
+  return { resend, ended };
 }
 
 /** The creator stepped in on a member: what changed goes on the board, where the lead reads it. */
@@ -328,7 +419,7 @@ function trim(team: Team) {
 // ----- what the views and the agents see ------------------------------------------------------------------------------
 export interface TeamView {
   place: string; mode: Mode; active: boolean; lead: string | null; epoch: number;
-  members: { key: string; name: string; agent: string; agentId: string; role: string; preset: string; scope: string[]; caps: string[]; online: boolean; bridge: string | null; canTeam: boolean }[];
+  members: { key: string; name: string; agent: string; agentId: string; role: string; preset: string; scope: string[]; caps: string[]; online: boolean; bridge: string | null; canTeam: boolean; ready: boolean }[];
   board: Team['board']; tasks: Task[]; rounds: number; paused: string | null; limits: Limits;
 }
 export function view(place: string, team: Team, live: Live[]): TeamView {
@@ -337,7 +428,7 @@ export function view(place: string, team: Team, live: Live[]): TeamView {
     place, mode: team.mode, active: isActive(team, live), lead: team.lead, epoch: team.epoch,
     members: keys.map((k) => {
       const l = live.find((x) => x.key === k), m = team.members[k];
-      return { key: k, name: m.name, agent: l?.agent || k.replace(/^custom:/, ''), agentId: l?.agentId || k, role: m.role, preset: m.preset, scope: m.scope, caps: l?.caps || [], online: !!l, bridge: l?.bridge || null, canTeam: !!l?.team };
+      return { key: k, name: m.name, agent: l?.agent || k.replace(/^custom:/, ''), agentId: l?.agentId || k, role: m.role, preset: m.preset, scope: m.scope, caps: l?.caps || [], online: !!l, bridge: l?.bridge || null, canTeam: !!l?.team, ready: !!l && isReady(l) };
     }),
     board: team.board, tasks: team.tasks, rounds: team.rounds, paused: team.paused, limits: team.limits,
   };
