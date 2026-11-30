@@ -270,6 +270,15 @@ function fontHrefs(env, base) {
   return Array.isArray(list) ? list.filter((p) => typeof p === 'string' && p && !p.includes('..')).slice(0, 8).map((p) => `${base}/${encodeURI(p.replace(/^\/+/, ''))}`) : [];
 }
 
+/** The engine adapters an export that never calls GCP.ready() gets (manifest.engine.autoAdapt, set at deploy): the shared
+    part, then the engine's own hooks where there are any (web/public/sdk/adapters/). They run before the engine's scripts. */
+export const ADAPTERS = ['unity', 'godot', 'cocos', 'construct', 'defold', 'gamemaker', 'playcanvas'];
+export function adapterScripts(engine, platform) {
+  if (!engine || !engine.autoAdapt) return '';
+  const own = ADAPTERS.includes(engine.id) ? `<script src="${platform}/sdk/adapters/${engine.id}.js"></script>` : '';
+  return `<script src="${platform}/sdk/adapters/generic-webgl.js"></script>${own}`;
+}
+
 /** The folder of a page path, with its slashes: '/index.html' → '/', '/sub/game.html' → '/sub/'. */
 function dirOf(path) { const p = String(path || '/'); return p.slice(0, p.lastIndexOf('/') + 1) || '/'; }
 
@@ -291,7 +300,8 @@ function inject(html, env, auth, token, base, page = '/') {
   const fonts = fontHrefs(env, base);
   if (fonts.length) cfg.fonts = fonts;
   let head = (tokenBase ? `<base href="${esc(tokenBase)}">` : '') + fonts.map((h) => `<link rel="preload" as="font" href="${esc(h)}" crossorigin data-gcp-font>`).join('')
-    + `<script>window.__GCP_CONFIG=${JSON.stringify(cfg).replace(/</g, '\\u003c')}</script><script src="${env.PLATFORM}/sdk/gcp.js"></script>`;
+    + `<script>window.__GCP_CONFIG=${JSON.stringify(cfg).replace(/</g, '\\u003c')}</script><script src="${env.PLATFORM}/sdk/gcp.js"></script>`
+    + adapterScripts(manifest.engine, env.PLATFORM);
   // One import map for the whole page. If the game wrote its own, leave it alone (browsers only honour the first).
   if (manifest.imports && Object.keys(manifest.imports).length && !/<script[^>]+type=["']importmap["']/i.test(html)) {
     head += `<script type="importmap">${JSON.stringify({ imports: manifest.imports }).replace(/</g, '\\u003c')}</script>`;

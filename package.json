@@ -26,6 +26,7 @@
     "test:responds": "node tests/responds-browser.mjs",
     "test:sandbox": "node tests/sandbox-browser.mjs",
     "test:isolation": "node tests/isolation-browser.mjs",
+    "test:adapters": "node tests/adapters-browser.mjs",
     "db:local": "wrangler d1 migrations apply gcp-db --local",
     "db:remote": "wrangler d1 migrations apply gcp-db --remote",
     "deploy": "npm run build && wrangler deploy"

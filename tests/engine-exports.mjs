@@ -351,3 +351,15 @@ test('an isolated game sends the isolation headers on its launch redirect and it
   assert.match(src, /status: 302, headers: \{[^}]*\.\.\.isolationHeaders\(env, true\)/);
   assert.match(src, /status: 401, headers: \{ 'content-type': TYPES\.html[^}]*\.\.\.isolationHeaders\(env, true\)/);
 });
+
+test('an export that never calls GCP.ready() gets the shared adapter and its engine\'s, served from the platform', async () => {
+  const { adapterScripts, ADAPTERS } = await import('../src/runtime/game-worker.js');
+  assert.equal(adapterScripts(null, 'https://p'), '');
+  assert.equal(adapterScripts({ id: 'unity', autoAdapt: false }, 'https://p'), '');
+  assert.equal(adapterScripts({ id: 'unity', autoAdapt: true }, 'https://p'), '<script src="https://p/sdk/adapters/generic-webgl.js"></script><script src="https://p/sdk/adapters/unity.js"></script>');
+  assert.equal(adapterScripts({ id: 'bevy', autoAdapt: true }, 'https://p'), '<script src="https://p/sdk/adapters/generic-webgl.js"></script>');
+  for (const id of [...ADAPTERS, 'generic-webgl']) {
+    const src = readFileSync(new URL(`../web/public/sdk/adapters/${id}.js`, import.meta.url), 'utf8');
+    assert.doesNotThrow(() => new Function(src), id);
+  }
+});
