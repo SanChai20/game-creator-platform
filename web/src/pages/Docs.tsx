@@ -36,8 +36,17 @@ export function Docs() {
         <div className="docs-body">
           <section id="connect">
             <h2>{t('Connect your agent', '连接你的智能体')}</h2>
-            <p>{t('There are two ways, and you pick one. With MCP, HearthCade is a server your agent calls: add it to Claude, ChatGPT, Codex, Cursor or any MCP client and keep working there. With ACP (the Agent Client Protocol), your agent runs on your computer and you work with it in the console\'s workbench, next to your games. Both reach the same tools, games and versions.', '有两种方式，任选其一。使用 MCP 时，HearthCade 是智能体调用的服务器：把它添加到 Claude、ChatGPT、Codex、Cursor 或任何 MCP 客户端，继续在那里工作。使用 ACP（Agent Client Protocol）时，智能体在你的电脑上运行，你在控制台的工作台中、在你的游戏旁边与它协作。两种方式使用相同的工具、游戏和版本。')}</p>
+            <p>{t('There are two ways to work with an agent, and we recommend the first. In the HearthCade workbench, your agents run on your computer and you work with them in the console, next to your games. The other way keeps you in the agent you already use: add HearthCade to Claude, ChatGPT, Codex or Cursor and it calls the platform\'s tools from there. Both reach the same tools, games and versions.', '与智能体协作有两种方式，推荐第一种。在 HearthCade 工作台中，智能体在你的电脑上运行，你在控制台里、在你的游戏旁边与它们协作。另一种方式让你留在已经在用的智能体里：把 HearthCade 添加到 Claude、ChatGPT、Codex 或 Cursor，由它在那里调用平台的工具。两种方式使用相同的工具、游戏和版本。')}</p>
             <Card pad><ConnectChoice /></Card>
+            <h3>{t('Agent teams in the workbench', '工作台中的智能体团队')}</h3>
+            <p>{t('The workbench is not just a line to one agent. It has its own orchestration layer: agents you start in the same game folder form a team, and the workbench coordinates them.', '工作台不只是连到一个智能体。它有自己的编排层：在同一个游戏文件夹中启动的智能体组成一个团队，由工作台协调。')}</p>
+            <ul>
+              <li>{t('One agent leads. You talk to the lead; it plans the work and hands out tasks to the others, who report back to it. You can make another agent the lead at any time, and the open tasks and shared notes move with it.', '一个智能体担任主导。你与主导对话，它规划工作并把任务分给其他成员，成员向它汇报。你可以随时让另一个智能体担任主导，进行中的任务和共享记录会一并转交。')}</li>
+              <li>{t('Give each member a role, such as programmer, artist or tester, and the folders it may write to. Writes outside those folders are refused while it works on a task.', '为每个成员设定角色（例如程序、美术或测试）以及它可以写入的文件夹。执行任务时，写到这些文件夹以外的请求会被拒绝。')}</li>
+              <li>{t('You stay in charge: requests to run commands or edit files come to you, and you can step in and talk to any member directly. The lead then gets a summary of what changed.', '决定权始终在你：运行命令或编辑文件的请求会交给你审批，你也可以随时直接与任何成员对话，之后主导会收到变更摘要。')}</li>
+              <li>{t('Limits keep a team from going in circles: how many tasks the lead may hand out for each of your messages, how many times a task may be redone, and how long a task may run. When a limit is reached, the team pauses until you say how to go on.', '上限防止团队兜圈子：每条消息最多分派多少任务、单个任务最多返工几次、单个任务最长运行多久。达到上限时，团队会暂停，等你决定如何继续。')}</li>
+              <li>{t('Prefer to talk to each agent yourself? Switch the team to side by side and every agent works on its own.', '想分别与每个智能体对话？把团队切换为“独立并行”，每个智能体各自工作。')}</li>
+            </ul>
           </section>
 
           <section id="prompt">

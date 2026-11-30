@@ -6,7 +6,7 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type C
 import { ago, api, date, Fail, getLang, Link, navigate, num, query, t, useAct, useApp, useData, useLocation } from '../lib';
 import { Badge, Button, Card, Code, Label, Modal, Notice, PageHeader } from '../ui';
 import { Sk, Skeleton, SkRows, SkText } from '../ui/skeleton';
-import { acpCommand } from './Creators';
+import { acpCommand, WAY_TEXT } from './Creators';
 import { agentTitle, answer, cancel, fold, launchAgent, quitAgent, reconnectNow, restart, rpc, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type ToolCall } from '../workbench/store';
 import { MemberBar, SteppingIn, TeamHeader, TeamPanel, TeamPaused, TeamSettings, memberName, shownTeams, teamOf } from '../workbench/team';
 import { Diff, diffLines, Markdown } from '../workbench/render';
@@ -141,7 +141,7 @@ export function Workbench() {
   return (
     <div className="wrap page">
       <PageHeader eyebrow={t('Console', '控制台')} title={t('Workbench', '工作台')}
-        sub={t('Your own coding agent, running on your computer, driven from here. Agent Client Protocol (ACP).', '你自己的编程智能体在你的电脑上运行，在这里操控。基于 Agent Client Protocol（ACP）。')} />
+        sub={t('Your coding agents run on your computer and work here as a team: one leads and hands out tasks, the others report back, and you stay in charge.', '你的编程智能体在你的电脑上运行，在这里组成团队协作：一个主导并分派任务，其他智能体向它汇报，决定权始终在你。')} />
       <div className="stack l">
         {pair && <PairApproval code={pair} onDone={() => { navigate('/console/workbench', true); void ov.reload(); }} />}
         {ov.error && !ov.data && <Fail error={ov.error} retry={ov.reload} />}
@@ -333,23 +333,24 @@ function Setup({ ov, conn, reloadOv }: { ov: Overview; conn: string; reloadOv: (
   );
 }
 
-/** MCP or ACP: one short card that says both exist and the creator picks one. */
+/** The two ways to work, in the creator's words (no protocol names): the workbench, which we recommend, and the creator's own agent. */
 export function ModeExplainer({ current }: { current: 'mcp' | 'acp' }) {
   return (
-    <Card title={t('Two ways to work, pick one', '两种工作方式，任选其一')} pad>
+    <Card title={t('Two ways to work', '两种工作方式')} pad>
       <div className="wb-modes">
-        <div className={current === 'mcp' ? 'on' : ''}>
-          <b>MCP</b><span>{t('HearthCade inside your agent', '把 HearthCade 接入你的智能体')}</span>
-          <p>{t('Keep using Claude, ChatGPT, Codex or Cursor where they are. They call HearthCade\'s tools.', '继续在原处使用 Claude、ChatGPT、Codex 或 Cursor，由它们调用 HearthCade 的工具。')}</p>
-          {current !== 'mcp' && <Link to="/console#connect" className="fs-sm">{t('Set up MCP', '设置 MCP')} →</Link>}
-        </div>
         <div className={current === 'acp' ? 'on' : ''}>
-          <b>ACP</b><span>{t('Your agent inside HearthCade', '把你的智能体接入 HearthCade')}</span>
-          <p>{t('Run your agent on your computer and work with it here, next to your games.', '在你的电脑上运行智能体，在这里、在你的游戏旁边与它协作。')}</p>
+          <span className="way-tag">{t('Recommended', '推荐')}</span><b>{WAY_TEXT.bench.title()}</b>
+          <p>{WAY_TEXT.bench.sub()}</p>
+          <p>{WAY_TEXT.team()}</p>
           {current !== 'acp' && <Link to="/console/workbench" className="fs-sm">{t('Open the workbench', '打开工作台')} →</Link>}
         </div>
+        <div className={current === 'mcp' ? 'on' : ''}>
+          <b>{WAY_TEXT.own.title()}</b>
+          <p>{WAY_TEXT.own.sub()}</p>
+          {current !== 'mcp' && <Link to="/console#connect" className="fs-sm">{t('Connect your own agent', '连接你自己的智能体')} →</Link>}
+        </div>
       </div>
-      <p className="dim fs-sm">{t('Both reach the same tools, games and versions. You can switch at any time.', '两种方式使用相同的工具、游戏和版本，随时可以切换。')}</p>
+      <p className="dim fs-sm">{WAY_TEXT.both()}</p>
     </Card>
   );
 }

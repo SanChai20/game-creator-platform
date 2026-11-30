@@ -11,30 +11,44 @@ export function acpCommand(origin: string, agent = 'claude-acp', custom?: string
 }
 
 type Way = 'mcp' | 'acp';
+/** The words for the two ways, shared by the console, the docs, the creators page and the workbench. */
+export const WAY_TEXT = {
+  bench: {
+    title: () => t('Work in the HearthCade workbench', '在 HearthCade 工作台中创作'),
+    sub: () => t('Bring Claude, Codex, Gemini CLI and other agents into the workbench. It runs them as a team, and each of them uses the platform\'s tools, games and versions.', '把 Claude、Codex、Gemini CLI 等智能体带进工作台。工作台把它们组成团队协作，每个智能体都能使用平台的工具、游戏和版本。'),
+  },
+  own: {
+    title: () => t('Use HearthCade from your own agent', '在你自己的智能体中使用 HearthCade'),
+    sub: () => t('Keep working in Claude, ChatGPT, Codex or Cursor. Connect it once and it can make and publish games with the platform\'s tools.', '继续在 Claude、ChatGPT、Codex 或 Cursor 中工作。连接一次，它就能用平台的工具制作和发布游戏。'),
+  },
+  team: () => t('The workbench is more than a connection: it coordinates your agents. Put several in one game folder and one of them leads, plans the work and hands out tasks; the others do them and report back. You approve what they do, set the limits, and can step in at any time.', '工作台不只是一个连接，它还负责协调你的智能体。把几个智能体放进同一个游戏文件夹，其中一个担任主导，规划工作并分派任务；其他智能体完成任务后向它汇报。你来审批它们的操作、设定上限，并可随时介入。'),
+  both: () => t('We recommend the workbench. Both ways reach the same tools, games and versions, and you can switch at any time.', '推荐使用工作台。两种方式使用相同的工具、游戏和版本，随时可以切换。'),
+};
 const WAY_KEY = 'gcp.way';
-/** The two ways to work with an agent, side by side: the creator picks one. MCP brings HearthCade into the agent they
-    already use; ACP brings their agent into HearthCade's workbench. Both reach the same tools and games. */
+/** The two ways to work with an agent, side by side: the creator picks one. The workbench (ACP underneath) brings their
+    agents into HearthCade, where our own orchestration runs them as a team; it is the one we recommend. The other (MCP
+    underneath) brings HearthCade's tools into the agent they already use. Neither protocol name is shown to creators. */
 export function ConnectChoice({ initial }: { initial?: Way }) {
   const { config } = useApp();
-  const [way, setWay] = useState<Way>(() => { if (initial) return initial; try { return (localStorage.getItem(WAY_KEY) as Way) || 'mcp'; } catch { return 'mcp'; } });
+  const [way, setWay] = useState<Way>(() => { if (initial) return initial; try { return (localStorage.getItem(WAY_KEY) as Way) || 'acp'; } catch { return 'acp'; } });
   const pick = (w: Way) => { setWay(w); try { localStorage.setItem(WAY_KEY, w); } catch { /* private mode */ } };
-  const ways: [Way, string, string, string][] = [
-    ['mcp', 'MCP', t('HearthCade in your agent', '把 HearthCade 接入你的智能体'), t('Keep working in Claude, ChatGPT, Codex or Cursor. They call HearthCade\'s tools.', '继续在 Claude、ChatGPT、Codex 或 Cursor 中工作，由它们调用 HearthCade 的工具。')],
-    ['acp', 'ACP', t('Your agent in HearthCade', '把你的智能体接入 HearthCade'), t('Run your agent on your computer and work with it in the console\'s workbench.', '在你的电脑上运行智能体，在控制台的工作台中与它协作。')],
+  const ways: [Way, string | null, string, string][] = [
+    ['acp', t('Recommended', '推荐'), WAY_TEXT.bench.title(), WAY_TEXT.bench.sub()],
+    ['mcp', null, WAY_TEXT.own.title(), WAY_TEXT.own.sub()],
   ];
   return (
     <div className="stack l">
       <div className="way-pick" role="radiogroup" aria-label={t('How you work with your agent', '你与智能体协作的方式')}>
         {ways.map(([k, tag, title, sub]) => (
           <button key={k} type="button" role="radio" aria-checked={way === k} className={way === k ? 'on' : ''} onClick={() => pick(k)}>
-            <span className="way-tag">{tag}</span><b>{title}</b><span>{sub}</span>
+            {tag && <span className="way-tag">{tag}</span>}<b>{title}</b><span>{sub}</span>
           </button>
         ))}
       </div>
-      <p className="dim fs-sm">{t('Pick one. Both reach the same tools, games and versions, and you can switch at any time.', '任选其一。两种方式使用相同的工具、游戏和版本，随时可以切换。')}</p>
+      <p className="dim fs-sm">{WAY_TEXT.both()}</p>
       {way === 'mcp' ? <ConnectAgent /> : (
         <div className="stack">
-          <p className="mute fs-sm">{t('Claude Agent, Codex, Gemini CLI, Copilot, Cursor or any other ACP agent. The workbench shows how to connect it.', 'Claude Agent、Codex、Gemini CLI、Copilot、Cursor 或任何其他 ACP 智能体。连接方法见工作台。')}</p>
+          <p className="mute fs-sm">{WAY_TEXT.team()}</p>
           <div className="row wrapx"><Button variant="primary" size="sm" to="/console/workbench">{t('Open the workbench', '打开工作台')} <em aria-hidden="true">→</em></Button></div>
         </div>
       )}
@@ -140,20 +154,21 @@ export function Creators() {
           <div className="ways">
             <Card tone="accent" pad>
               <div className="stack">
-                <div className="row"><span className="way-tag">MCP</span><b>{t('HearthCade in your agent', '把 HearthCade 接入你的智能体')}</b></div>
-                <Code text={`claude mcp add --transport http game-creator ${config.mcp_url}`} />
-                <span className="mute">{t('Claude, ChatGPT, Codex, Cursor, OpenCode or any MCP client. No API keys: you approve it by signing in.', 'Claude、ChatGPT、Codex、Cursor、OpenCode 或任何 MCP 客户端。无需 API 密钥，登录授权即可。')}</span>
+                <div className="row"><span className="way-tag">{t('Recommended', '推荐')}</span><b>{WAY_TEXT.bench.title()}</b></div>
+                <span className="mute">{WAY_TEXT.bench.sub()}</span>
+                <span className="mute">{t('Put several agents in one game folder and the workbench coordinates them: one leads and hands out tasks, the others report back, and you stay in charge.', '把几个智能体放进同一个游戏文件夹，工作台会协调它们：一个主导并分派任务，其他智能体向它汇报，决定权始终在你。')}</span>
+                <div className="row"><Button size="sm" to="/console/workbench">{t('Open the workbench', '打开工作台')} <em aria-hidden="true">→</em></Button></div>
               </div>
             </Card>
             <Card pad>
               <div className="stack">
-                <div className="row"><span className="way-tag">ACP</span><b>{t('Your agent in HearthCade', '把你的智能体接入 HearthCade')}</b></div>
-                <span className="mute">{t('Run Claude Agent, Codex, Gemini CLI, Copilot, Cursor or 30 more ACP agents on your computer and work with them in the console\'s workbench.', '在你的电脑上运行 Claude Agent、Codex、Gemini CLI、Copilot、Cursor 等 30 多个 ACP 智能体，在控制台的工作台中与它们协作。')}</span>
-                <div className="row"><Button size="sm" to="/console/workbench">{t('See the workbench for details', '详情见工作台')} <em aria-hidden="true">→</em></Button></div>
+                <b>{WAY_TEXT.own.title()}</b>
+                <Code text={`claude mcp add --transport http game-creator ${config.mcp_url}`} />
+                <span className="mute">{t('Works in Claude, ChatGPT, Codex, Cursor, OpenCode and other agents. No API keys: you approve it by signing in.', '适用于 Claude、ChatGPT、Codex、Cursor、OpenCode 等智能体。无需 API 密钥，登录授权即可。')}</span>
               </div>
             </Card>
           </div>
-          <div className="row wrapx"><span className="dim grow wide">{t('Pick one. Both reach the same tools, games and versions.', '任选其一。两种方式使用相同的工具、游戏和版本。')}</span><Button to="/docs#connect" size="sm">{t('Setup for every agent', '各智能体的设置方法')} <em aria-hidden="true">→</em></Button></div>
+          <div className="row wrapx"><span className="dim grow wide">{WAY_TEXT.both()}</span><Button to="/docs#connect" size="sm">{t('Setup for every agent', '各智能体的设置方法')} <em aria-hidden="true">→</em></Button></div>
         </section>
       </div>
     </>
