@@ -96,7 +96,7 @@ function onMessage(m: any) {
       for (const sid of [...b.transcripts.keys()]) if (!b.sessions.has(sid)) b.transcripts.delete(sid);
       // the bridge sends each session's history next; until it is all here, those sessions are loading
       b.restoring = new Set(b.sessions.keys());
-      if (b.restoring.size) { const keep = b.restoring; setTimeout(() => { if (b.restoring === keep && keep.size) { keep.clear(); changed(); } }, 20_000); }
+      if (b.restoring.size) { const keep = b.restoring; setTimeout(() => { if (b.restoring === keep && keep.size) { keep.clear(); changed(); } }, 120_000); }
       break;
     case 'status':
       b.status = m.status; b.detail = m.detail || ''; b.since = m.since ?? b.since; b.progress = m.progress ?? null; if (m.init !== undefined) b.init = m.init; if (m.stderr) b.stderr = m.stderr;
@@ -180,7 +180,7 @@ export function launchAgent(b: string, agentId: string): Promise<void> {
     const id = 'l' + ++rid, key = b + '|' + id;
     pending.set(key, { resolve, reject });
     send({ b, type: 'launch', id, agentId });
-    setTimeout(() => { if (pending.delete(key)) reject(new Error('That computer did not answer.')); }, 15_000);
+    setTimeout(() => { if (pending.delete(key)) reject(new Error('That computer did not answer.')); }, 90_000);
   });
 }
 /** Stops an agent that was started from the console. */

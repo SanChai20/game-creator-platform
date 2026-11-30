@@ -21,7 +21,7 @@ export function bundledRegistry(file = process.env.HEARTHCADE_ACP_AGENTS || join
 }
 
 /** The live registry from the site, or the bundled copy when it cannot be read. */
-export async function loadRegistry(server, { fetchImpl = fetch, timeoutMs = 6000 } = {}) {
+export async function loadRegistry(server, { fetchImpl = fetch, timeoutMs = 30_000 } = {}) {
   if (process.env.HEARTHCADE_ACP_AGENTS) return bundledRegistry();
   try {
     const r = await fetchImpl(`${server}/acp/registry.json`, { signal: AbortSignal.timeout(timeoutMs) });

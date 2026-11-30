@@ -24,9 +24,9 @@
 import { spawn as nodeSpawn } from 'node:child_process';
 import { watchNpxDownload } from './download.mjs';
 
-export const INIT_TIMEOUT = 30 * 60_000;
+export const INIT_TIMEOUT = 60 * 60_000;
 /** While starting, no new bytes and no output for this long: the console says it looks stuck and offers Retry. */
-export const STALL_MS = 120_000;
+export const STALL_MS = 300_000;
 export const PROTOCOL_VERSION = 1;
 /** What a page may ask the agent to do. Everything else (fs, terminals, raw initialize) is refused. */
 export const VIEW_METHODS = new Set(['session/new', 'session/load', 'session/resume', 'session/prompt', 'session/set_mode', 'session/set_config_option', 'session/set_model', 'session/list', 'session/close', 'authenticate', 'logout']);
@@ -50,7 +50,7 @@ export class BridgeCore {
     this.readOnlyTools = o.readOnlyTools || [];   // platform tools that only read (names on the hearthcade MCP server)
     this.stopAsked = new Map();          // sessionId → when a page asked to stop its turn
     this.progress = null;                 // while starting: { phase, bytes, total, line, stalled }
-    this.clientInfo = o.clientInfo || { name: 'hearthcade-workbench', title: 'HearthCade Workbench', version: '1.0.7' };
+    this.clientInfo = o.clientInfo || { name: 'hearthcade-workbench', title: 'HearthCade Workbench', version: '1.0.8' };
     this.status = 'idle'; this.statusDetail = '';
     this.init = null;                     // the agent's initialize result
     this.sessions = new Map();            // sessionId → session

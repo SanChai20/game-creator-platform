@@ -407,7 +407,7 @@ const REGISTRY_EXCLUDE = new Set(['github-copilot']);
 type RegistryAgent = { id: string; name: string; version: string; description?: string; distribution?: Record<string, unknown>; [k: string]: unknown };
 export async function acpRegistry(fetchImpl: typeof fetch = fetch): Promise<{ agents: RegistryAgent[]; live: boolean; snapshot?: string }> {
   try {
-    const r = await fetchImpl(REGISTRY_URL, { cf: { cacheTtl: 3600, cacheEverything: true }, signal: AbortSignal.timeout(5000) } as RequestInit);
+    const r = await fetchImpl(REGISTRY_URL, { cf: { cacheTtl: 3600, cacheEverything: true }, signal: AbortSignal.timeout(15_000) } as RequestInit);
     if (r.ok) {
       const j = await r.json() as { agents?: RegistryAgent[] };
       const agents = (Array.isArray(j.agents) ? j.agents : []).filter((a) => a && typeof a.id === 'string' && /^[a-z0-9-]{1,64}$/.test(a.id) && typeof a.name === 'string' && a.distribution && !REGISTRY_EXCLUDE.has(a.id) && !/\(legacy ID\)$/.test(a.name));

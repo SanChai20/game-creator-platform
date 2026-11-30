@@ -155,8 +155,10 @@
 .wb-locs { display: flex; flex-wrap: wrap; gap: 6px; }
 .wb-res > summary { cursor: pointer; font-size: 12px; }
 
-.wb-ask { display: grid; gap: 10px; padding: 12px 14px; border-radius: var(--r-md); background: rgb(var(--warn-rgb) / .12); }
-.wb-ask-h { display: flex; align-items: center; gap: 10px; }
+.wb-ask { display: grid; gap: 10px; min-width: 0; padding: 14px 16px; border-radius: 14px; background: rgb(var(--text-rgb) / .055); }
+.wb-ask-h { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+.wb-ask-h > b { min-width: 0; font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; word-break: break-word; }
+.wb-ask-h > .badge { margin-top: 1px; }
 
 .wb-welcome { margin: auto; max-width: 620px; display: grid; justify-items: center; gap: 12px; text-align: center; padding: 20px 0; }
 .wb-welcome h2 { margin: 6px 0 0; font: 800 var(--fs-xl)/1.1 var(--font-display); text-transform: uppercase; }
@@ -384,3 +386,71 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-sk-agent > .sk-text { flex: 1; }
 .wb-sk-rail { display: grid; gap: 10px; }
 .wb-sk-file { display: flex; align-items: center; gap: 8px; }
+
+/* ---- nothing pushes the conversation sideways: long paths, commands and titles wrap or end in "…" ------------------- */
+.wb-scroll { overflow-x: hidden; }
+.wb-thread > * { min-width: 0; max-width: 100%; }
+.wb-msg, .wb-md, .wb-md p, .wb-md li { overflow-wrap: anywhere; }
+.wb-md pre, .wb-md table { max-width: 100%; overflow-x: auto; }
+.wb-tool, .wb-tool-b, .wb-locs { min-width: 0; max-width: 100%; }
+.wb-chip { max-width: 100%; }
+.wb-diff { max-width: 100%; }
+
+/* ---- type: one calm scale for the conversation ------------------------------------------------------------------------ */
+.wb-thread { gap: 12px; }
+.wb-msg.agent { font-size: 14.5px; line-height: 1.7; color: var(--text); }
+.wb-tool { border-radius: 12px; }
+.wb-tool-h { padding: 8px 12px; font-weight: 550; color: var(--text-2); }
+.wb-tool-h .grow { color: var(--text); }
+.wb-who { margin-top: 6px; }
+
+/* ---- scrollbars: thin and quiet, the same in every pane of the bench ------------------------------------------------- */
+.wb-full, .wb-full *, .wb, .wb * { scrollbar-width: thin; scrollbar-color: rgb(var(--text-rgb) / .2) transparent; }
+.wb ::-webkit-scrollbar, .wb-full ::-webkit-scrollbar { width: 8px; height: 8px; }
+.wb ::-webkit-scrollbar-track, .wb-full ::-webkit-scrollbar-track { background: transparent; }
+.wb ::-webkit-scrollbar-thumb, .wb-full ::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 99px; background: rgb(var(--text-rgb) / .2) padding-box; }
+.wb ::-webkit-scrollbar-thumb:hover, .wb-full ::-webkit-scrollbar-thumb:hover { background-color: rgb(var(--text-rgb) / .35); }
+.wb ::-webkit-scrollbar-corner, .wb-full ::-webkit-scrollbar-corner { background: transparent; }
+.wb-side, .wb-rail { scrollbar-width: none; }
+.wb-side::-webkit-scrollbar, .wb-rail::-webkit-scrollbar { display: none; }
+
+/* ---- the game preview beside the conversation ------------------------------------------------------------------------ */
+.wb-pv-drag { display: none; }
+.wb.pv-on { grid-template-columns: 250px minmax(0, 1fr) 7px var(--pv-w, minmax(360px, 44%)); }
+.wb.pv-on.side-off { grid-template-columns: minmax(0, 1fr) 7px var(--pv-w, minmax(360px, 50%)); }
+.wb.pv-on .wb-rail { display: none; }
+.wb.pv-on.rail-open .wb-rail { display: block; position: absolute; top: 60px; right: 16px; width: min(320px, 86vw); max-height: 70vh; background: var(--surface); box-shadow: var(--shadow-3); border: 1px solid var(--line); border-radius: var(--r-lg); z-index: 3; }
+.wb.pv-on .wb-pv-drag { display: block; position: relative; cursor: col-resize; touch-action: none; }
+.wb.pv-on .wb-pv-drag::after { content: ""; position: absolute; inset: 0 3px; background: var(--line); transition: background var(--dur-fast); }
+.wb.pv-on .wb-pv-drag:hover::after, .wb.pv-on .wb-pv-drag:active::after { inset: 0 2px; background: var(--line-3); }
+.wb-pv { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--surface); }
+.wb-pv-h { display: flex; align-items: center; gap: 8px; min-height: 52px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.wb-pv-h .wb-tog svg { width: 16px; height: 16px; }
+.wb-pv-h a.wb-tog { color: var(--text-3); }
+.wb-pv-h a.wb-tog:hover { color: var(--text); text-decoration: none; }
+.wb-pv-pick { position: relative; display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 60%; height: 30px; padding: 0 10px; border-radius: 999px; background: rgb(var(--text-rgb) / .06); font-size: 13px; font-weight: 650; cursor: pointer; }
+.wb-pv-pick:hover { background: rgb(var(--text-rgb) / .1); }
+.wb-pv-pick svg { flex: none; width: 11px; height: 11px; color: var(--text-3); }
+.wb-pv-pick select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; font-size: 16px; }
+.wb-pv-ver { flex: none; color: var(--text-3); font: 600 12px/1 var(--font-mono); transition: color var(--dur); }
+.wb-pv-ver.new { color: var(--good); font-family: var(--font-sans); }
+.wb-pv-b { flex: 1; min-height: 0; overflow: auto; display: grid; align-content: center; padding: 18px; background: rgb(var(--text-rgb) / .025); }
+.wb-pv-stage { width: 100%; min-width: 0; }
+.wb-pv-stage .stage { border-radius: 12px; box-shadow: var(--shadow-2); }
+.wb-pv-msg { display: grid; justify-items: center; gap: 8px; max-width: 380px; margin: 0 auto; text-align: center; font-size: 14px; line-height: 1.55; }
+.wb-pv-msg p { margin: 0; }
+.wb-pv-btn { display: inline-flex; align-items: center; width: auto; gap: 6px; padding: 0 9px; font-size: 13px; font-weight: 600; }
+.wb-pv-btn.on { background: rgb(var(--text-rgb) / .08); color: var(--text); }
+@media (max-width: 1180px) {
+  .wb.pv-tab .wb-main { display: none; }
+  .wb.pv-tab .wb-pv { grid-column: -2 / -1; }
+  .wb.pv-tab:not(.side-off) .wb-pv { grid-column: 2; }
+  .wb-pv-b { padding: 12px; }
+}
+@media (max-width: 760px) {
+  .wb.pv-tab { grid-template-rows: minmax(0, 1fr); }
+  .wb.pv-tab .wb-side { display: none; }
+  .wb.pv-tab .wb-pv { grid-column: 1; grid-row: 1; }
+  .wb-pv-btn span { display: none; }
+  .wb-pv-btn { width: 28px; padding: 0; }
+}

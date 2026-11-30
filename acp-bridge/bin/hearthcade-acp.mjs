@@ -87,9 +87,9 @@ const UA = `hearthcade-acp/${PKG.version} (${platform()} ${release()}; node ${pr
 async function call(path, body, secret) {
   let r;
   for (let attempt = 1; ; attempt++) {
-    try { r = await fetch(server + path, { method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': UA, ...(secret ? { authorization: `Bearer ${secret}` } : {}) }, body: JSON.stringify(body || {}), signal: AbortSignal.timeout(30_000) }); break; }
+    try { r = await fetch(server + path, { method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': UA, ...(secret ? { authorization: `Bearer ${secret}` } : {}) }, body: JSON.stringify(body || {}), signal: AbortSignal.timeout(90_000) }); break; }
     catch (e) {
-      if (attempt >= 4) die(`Cannot reach ${server} (${e?.cause?.code || e?.cause?.message || e?.message || e}). Check the internet connection on this computer and run the command again.`);
+      if (attempt >= 6) die(`Cannot reach ${server} (${e?.cause?.code || e?.cause?.message || e?.message || e}). Check the internet connection on this computer and run the command again.`);
       await sleep(1000 * attempt);
     }
   }
@@ -240,7 +240,7 @@ function connect() {
   ws.onerror = () => {
     if (sock.readyState === WebSocket.OPEN) return;
     // ask over plain HTTP why: 401/403 means this machine was disconnected; anything else (or no answer) is temporary
-    fetch(S.ws.replace(/^ws/, 'http'), { headers: { authorization: `Bearer ${secret}`, 'user-agent': UA }, signal: AbortSignal.timeout(10_000) })
+    fetch(S.ws.replace(/^ws/, 'http'), { headers: { authorization: `Bearer ${secret}`, 'user-agent': UA }, signal: AbortSignal.timeout(30_000) })
       .then((r) => retry(r.status === 401 || r.status === 403 ? 4401 : r.status === 410 ? 4410 : 0), () => retry(0));
   };
 }
@@ -254,7 +254,7 @@ const slow = setInterval(() => {
   const p = core.progress || {}, mb = (n) => Math.round(n / 1e6);
   if (p.phase === 'downloading') say(dim('bridge │ ') + `First-time setup: downloading ${agent.name}, ${mb(p.bytes)} MB${p.total ? ` of about ${mb(p.total)} MB` : ''} (${took}).`);
   else say(dim('bridge │ ') + `Still starting ${agent.name} (${took}). The first run downloads it, which can take several minutes for a large agent.`);
-  if (p.stalled) say(dim('bridge │ ') + yellow('Nothing has changed for 2 minutes. If it stays stuck, press Retry in the console or Ctrl+C and run the command again.'));
+  if (p.stalled) say(dim('bridge │ ') + yellow('Nothing has changed for 5 minutes. If it stays stuck, press Retry in the console or Ctrl+C and run the command again.'));
 }, 20_000);
 slow.unref();
 core.start().then(() => {
