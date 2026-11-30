@@ -53,6 +53,8 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "clips.admin_hid_clip": (p) => t("An admin hid this clip.", "管理员隐藏了这个片段。", p),
   "clips.sign_report": (p) => t("Sign in to report.", "登录后才能举报。", p),
   "clips.cannot_report_own_clip": (p) => t("You cannot report your own clip.", "你不能举报自己的片段。", p),
+  "console.version_still_being_deployed": (p) => t("Version {n} is still being deployed. Wait for it to finish first.", "版本 {n} 仍在部署中，请等它完成。", p),
+  "console.someone_deployed_newer_version": (p) => t("Someone deployed a newer version meanwhile. Reload and upload again.", "在此期间有人部署了更新的版本。请刷新后重新上传。", p),
   "collab.role_project_needs_higher": (p) => t("Your role on this project is {role}, and {what} needs {need} or higher.", "你在此项目中的角色是 {role}，而{what}需要 {need} 或更高权限。", p),
   "collab.project_call_list_projects": (p) => t("No project \"{idOrSlug}\". Call list_projects to see yours and the ones shared with you.", "没有项目“{idOrSlug}”。调用 list_projects 查看你的项目和与你共享的项目。", p),
   "collab.another_agent_writing_workspace": (p) => t("Another agent is writing this workspace right now, so nothing was changed.", "另一个智能体正在写入此工作区，因此没有做任何更改。", p),

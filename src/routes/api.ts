@@ -1,5 +1,6 @@
 // The web app's API: accounts, marketplace, play sessions, purchases, the creator console and billing.
 import { deviceFilter } from '../go-live';
+import { consoleDeploy, consoleUploadUrl } from '../console-deploy';
 import { actBots, botOptions, botStatus, inviteBotFor, startBots, stopBots } from '../bots';
 import { Hono } from 'hono';
 import { AppError, bad, forbidden, notFound, type Env, type Project, type User } from '../env';
@@ -2402,6 +2403,16 @@ api.get('/console/projects/:id/online', async (c) => {
   return c.json(await onlineNow(c.env, p.id));
 });
 
+// Upload build (web/src/upload-build.tsx): an upload address for the browser's folder sync, then a deploy of main.
+api.post('/console/projects/:id/upload-url', async (c) => {
+  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
+  return c.json(await consoleUploadUrl(c.env, c.get('origin'), u, p));
+});
+api.post('/console/projects/:id/deploy', async (c) => {
+  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
+  const b = await c.req.json<{ note?: string }>().catch(() => ({} as { note?: string }));
+  return c.json(await consoleDeploy(c.env, c.get('origin'), u, p, b.note));
+});
 api.post('/console/projects/:id/preview', async (c) => {
   const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
   if (!p.preview_version) throw new AppError(409, 'No preview has been deployed yet. Ask your agent to run deploy_preview.', 'no_preview');

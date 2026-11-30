@@ -402,3 +402,14 @@ test('engine_kit: every engine has its export, settings and a gcp.json; bridges 
   const tools = readFileSync(new URL('../src/mcp/tools.ts', import.meta.url), 'utf8'), server = readFileSync(new URL('../src/mcp/server.ts', import.meta.url), 'utf8');
   assert.match(tools, /name: 'engine_kit'/); assert.match(server, /gcp:\/\/engines\//);
 });
+
+test('the console upload takes the folder that holds index.html, whatever it was zipped in', async () => {
+  const { rootFiles } = await import('../web/src/upload-files.ts');
+  const f = (...paths) => paths.map((path) => ({ path }));
+  assert.deepEqual(rootFiles(f('MyGame/index.html', 'MyGame/Build/a.wasm.br', 'MyGame/.DS_Store', '__MACOSX/MyGame/._index.html', 'readme.txt')), { root: 'MyGame/', files: f('index.html', 'Build/a.wasm.br') });
+  assert.deepEqual(rootFiles(f('index.html', 'js/game.js', 'docs/index.html')).root, '');
+  assert.equal(rootFiles(f('Build/a.wasm')), null);
+  const src = readFileSync(new URL('../src/console-deploy.ts', import.meta.url), 'utf8');
+  assert.match(src, /checkProject\(env, p, origin, p\.id\)/); assert.match(src, /enqueue\(env, \{ kind: 'preview'/);
+  assert.match(readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8'), /api\.post\('\/console\/projects\/:id\/upload-url'/);
+});

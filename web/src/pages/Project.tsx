@@ -19,6 +19,7 @@ import { TournamentsCard } from '../tournament-ui';
 import { BundlesCard } from '../bundle-ui';
 import { PublishElsewhereCard } from '../export-ui';
 import { CoverUpload } from '../cover-ui';
+import { UploadBuildCard } from '../upload-build';
 import { PlayerFeaturesCard } from '../player-features-ui';
 
 /** What this version needs from a player's browser, checked against yours: the store page shows players the same. */
@@ -357,6 +358,7 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
             {s.feedback_enabled !== false && <FeedbackQueue projectId={id} stamp={fbStamp} />}
             {data.store && <StoreStanding st={data.store} live={data.project.status === 'live'} />}
             {data.metadata && <StoreMetadata m={data.metadata} />}
+            {p.status !== 'removed' && <Card title={t('Upload build', '上传构建')} pad><UploadBuildCard id={id} onDeployed={() => void reload()} /></Card>}
             {p.status !== 'removed' && <Card title={t('Cover', '封面')} pad><CoverUpload id={id} onChange={() => void reload()} /></Card>}
             <Card title={t('Details', '详情')} pad>
               <KeyValue items={[
