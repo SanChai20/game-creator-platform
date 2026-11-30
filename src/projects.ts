@@ -555,6 +555,8 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
   for (const i of c.issues) (i.level === 'error' ? err : warn)({ file: 'gcp.json', message: `requirements${i.field === 'requirements' ? '' : '.' + i.field}: ${i.message}`, hint: i.hint });
   manifest.compat = c.compat;
   manifest.usesWebGPU = usesGPU || c.compat.requirements.graphics === 'webgpu';
+  // a game that declares it needs threads is served isolated even when the build does not show it (unless gcp.json says no)
+  if (c.compat.requirements.features?.includes('wasm-threads') && engineDeclared.isolation !== false && engineDeclared.isolation !== 'none') manifest.isolation = 'require-corp';
   // The rest of the game metadata that is true of this build: languages, players, session, progress, accessibility, content.
   const gm = buildMeta(gcpRaw, texts, [...paths]);
   for (const i of gm.issues) (i.level === 'error' ? err : warn)({ file: 'gcp.json', message: `${i.field}: ${i.message}`, hint: i.hint });

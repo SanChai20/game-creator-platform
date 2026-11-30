@@ -287,3 +287,48 @@ test('a Cocos Creator 3 page: its SystemJS import map names its bare imports', a
   assert.equal(r.manifest.engine.id, 'cocos');
   assert.equal(r.manifest.engine.autoAdapt, false);   // the game calls GCP.ready() itself
 });
+
+test('a page that plays a game needing threads is cross-origin isolated; other pages are not', async () => {
+  const { pageIsolation, withIsolation } = await import('../src/page-isolation.ts');
+  const DB = d1();
+  DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, live_version, preview_version, next_version, live_isolation, preview_isolation, created_at, updated_at) VALUES ('p1', 'u1', 'threaded', 'T', 'live', 1, 2, 3, 'require-corp', NULL, 0, 0), ('p2', 'u1', 'plain', 'P', 'live', 1, 2, 3, NULL, 'require-corp', 0, 0)");
+  DB.sql.exec("INSERT INTO playtests (id, project_id, version, code, title, created_at, closes_at, seats) VALUES ('t1', 'p2', 2, 'abcdef12', 'T', 0, 9999999999999, 10)");
+  const env = { DB };
+  assert.equal(await pageIsolation(env, '/g/threaded'), true);
+  assert.equal(await pageIsolation(env, '/g/plain'), false);
+  assert.equal(await pageIsolation(env, '/console/projects/p2'), true);    // the console plays the preview
+  assert.equal(await pageIsolation(env, '/console/projects/p1/analytics'), false);
+  assert.equal(await pageIsolation(env, '/playtest/abcdef12'), true);
+  assert.equal(await pageIsolation(env, '/browse'), false);
+  const r = withIsolation(new Response('<!doctype html>', { headers: { 'content-type': 'text/html' } }));
+  assert.equal(r.headers.get('cross-origin-opener-policy'), 'same-origin');
+  assert.equal(r.headers.get('cross-origin-embedder-policy'), 'require-corp');
+});
+
+test('the version pointers carry isolation and devices; the game Worker gets ISOLATION', async () => {
+  const { isolationOf, devicesOf, switchLive } = await import('../src/go-live.ts');
+  assert.equal(isolationOf(JSON.stringify({ isolation: 'require-corp' })), 'require-corp');
+  assert.equal(isolationOf('{}'), ''); assert.equal(isolationOf('not json'), '');
+  assert.equal(devicesOf(JSON.stringify({ compat: { requirements: { devices: ['desktop'] } } })), '["desktop"]');
+  assert.equal(devicesOf('{}'), null);
+  const DB = d1();
+  DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, live_version, next_version, created_at, updated_at) VALUES ('g1', 'u1', 'g', 'G', 'draft', NULL, 2, 0, 0)");
+  DB.sql.prepare("INSERT INTO versions (project_id, n, status, created_at, manifest) VALUES ('g1', 1, 'verified', 0, ?)").run(JSON.stringify({ isolation: 'require-corp', compat: { requirements: { devices: ['desktop'] } } }));
+  const p = DB.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get(), v = DB.sql.prepare('SELECT * FROM versions WHERE n = 1').get();
+  const h = await switchLive({ DB }, p, v, 'u', false, async () => ({ ok: true, detail: 'ok' }));
+  assert.equal(h.ok, true);
+  assert.deepEqual({ ...DB.sql.prepare("SELECT live_isolation, live_devices FROM projects WHERE id = 'g1'").get() }, { live_isolation: 'require-corp', live_devices: '["desktop"]' });
+  const src = readFileSync(new URL('../src/deploy.ts', import.meta.url), 'utf8');
+  assert.match(src, /ISOLATION: isolationOf\(v\.manifest\)/);
+  assert.match(readFileSync(new URL('../src/pipeline.ts', import.meta.url), 'utf8'), /preview_isolation = \?/);
+});
+
+test('the player frame may be cross-origin isolated, and the app reloads to enter or leave an isolated page', () => {
+  const player = readFileSync(new URL('../web/src/player.tsx', import.meta.url), 'utf8');
+  assert.match(player, /allow="[^"]*cross-origin-isolated/);
+  const lib = readFileSync(new URL('../web/src/lib.tsx', import.meta.url), 'utf8');
+  assert.match(lib, /if \(isolatedAt && !samePath\)/);
+  assert.match(lib, /export function needsIsolation/);
+  for (const f of ['pages/Game.tsx', 'pages/Project.tsx', 'playtest-ui.tsx']) assert.match(readFileSync(new URL('../web/src/' + f, import.meta.url), 'utf8'), /needsIsolation\(r\.isolated\)/, f);
+  assert.match(readFileSync(new URL('../web/src/compat.ts', import.meta.url), 'utf8'), /'wasm-threads': \{ label: '[^']+', platform: true \}/);
+});

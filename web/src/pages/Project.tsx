@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { usePlayClock } from '../play-clock';
-import { ago, api, bytes, dateTime, Fail, genreName, navigate, num, playTime, series, Stars, t, usd, useAct, useApp, useData, count } from '../lib';
+import { ago, api, bytes, needsIsolation, dateTime, Fail, genreName, navigate, num, playTime, series, Stars, t, usd, useAct, useApp, useData, count } from '../lib';
 import { withPlayLang, type Orientation, type StageCtl } from '../player';
 import { Badge, Bars, Button, Card, ChartBlock, CheckRow, EmptyState, Input, Help, KeyValue, Label, ListPager, Modal, Notice, PageHeader, Stat, StatGrid, StatusBadge, Switch, Table } from '../ui';
 import { ProjectSkeleton } from '../skeletons';
@@ -248,7 +248,8 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
   if (loading && !data) return <ProjectSkeleton />;
   const p = data.project, versions = data.versions as any[], reg: number = p.regular_price_cents ?? p.price_cents;   // the regular price; p.price_cents is the sale price during a sale
   const playPreview = () => act('pv', async () => {
-    const r = await api<{ url: string; session: string; clock?: string; orientation?: Orientation }>(`/console/projects/${id}/preview`, { method: 'POST' });
+    const r = await api<{ url: string; isolated?: boolean; session: string; clock?: string; orientation?: Orientation }>(`/console/projects/${id}/preview`, { method: 'POST' });
+    if (needsIsolation(r.isolated)) return;
     const orient = r.orientation ?? 'any';
     setPreviewSession(r.session); setPreviewClock(r.clock || null); setPreviewOrient(orient);
     setPvDevice('current'); setPvOrient(defaultPreviewOrientation('phone', orient));
