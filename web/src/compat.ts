@@ -26,7 +26,7 @@ export const OSES: readonly OsId[] = ['windows', 'macos', 'linux', 'chromeos', '
 export const FEATURES = {
   'webassembly': { label: 'WebAssembly', platform: true },
   'wasm-simd': { label: 'WebAssembly SIMD', platform: true },
-  'wasm-threads': { label: 'WebAssembly threads (SharedArrayBuffer)', platform: false },
+  'wasm-threads': { label: 'WebAssembly threads (SharedArrayBuffer)', platform: true },
   'webgpu': { label: 'WebGPU', platform: true },
   'web-audio': { label: 'Web Audio', platform: true },
   'audio-worklet': { label: 'Audio worklets', platform: true },

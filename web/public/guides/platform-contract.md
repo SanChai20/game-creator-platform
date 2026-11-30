@@ -249,7 +249,7 @@ Declare them in `gcp.json` under `requirements`, or let the `compatibility` tool
 
 - `graphics`: the weakest API the game still runs with: `none`, `canvas`, `webgl`, `webgl2` or `webgpu`. A WebGPU game with a WebGL 2 fallback is `webgl2` with `webgpu` under `optional`. three.js r163 and later needs `webgl2`.
 - `gpu`: `hardware` when the game is unplayable on a software renderer.
-- `features` must be present; `optional` are used when present. `wasm-threads` cannot be required: games are not served cross-origin isolated, so `SharedArrayBuffer` does not exist in the page.
+- `features` must be present; `optional` are used when present. Requiring `wasm-threads` serves the game cross-origin isolated, so `SharedArrayBuffer` exists in the page (a threaded build is detected without it). While isolated, everything the game loads from another host must send CORS or `Cross-Origin-Resource-Policy` headers; see `get_started {topic: "engines"}`.
 - `input` lists every way the game can be played (a player needs any one); `devices` the devices it plays on, which must be all three (`desktop`, `tablet`, `mobile`): a platform requirement.
 - Everything else is optional. `notes` is a line for players in the game's own words; `notes_i18n` gives the same line in other platform languages (`en`, `zh`, `zh-TW`, `ja`, `ko`, `es`), and players reading the store in one of them see it instead.
 

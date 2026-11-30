@@ -1,0 +1,353 @@
+// Engine web exports (docs/engine-exports.md): every file a mainstream engine's export writes is taken, precompressed
+// files are served with their Content-Encoding and the logical type, programs still cannot get in (not even gzipped),
+// and folders sync in pieces (plan → PUT → commit) with large files streamed.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { gzipSync } from 'node:zlib';
+import { createHash } from 'node:crypto';
+import { register } from 'node:module';
+
+register('./ts-hook.mjs', import.meta.url);
+const { parseAssetPath, cleanAssetPath, TYPES } = await import('../src/asset-path.js');
+const { nonWebContent, nonWebUpload } = await import('../src/web-only.js');
+const { handle, signPlayToken, assetOf, RUNTIME_TYPES, isolationHeaders } = await import('../src/runtime/game-worker.js');
+const { cleanPath, typeOf, isText } = await import('../src/util.ts');
+
+// What each engine's export writes, from its documented layout (one or two of each kind of file).
+const EXPORTS = {
+  'Unity (Brotli)': ['index.html', 'Build/Web.loader.js', 'Build/Web.framework.js.br', 'Build/Web.data.br', 'Build/Web.wasm.br', 'TemplateData/style.css', 'TemplateData/favicon.ico', 'StreamingAssets/aa/catalog.json', 'StreamingAssets/aa/WebGL/group_assets_all.bundle', 'StreamingAssets/aa/catalog.hash'],
+  'Unity (Gzip)': ['Build/Web.framework.js.gz', 'Build/Web.data.gz', 'Build/Web.wasm.gz'],
+  'Unity (fallback)': ['Build/Web.data.unityweb', 'Build/Web.wasm.unityweb', 'Build/Web.framework.js.unityweb'],
+  'Godot 4': ['index.html', 'index.js', 'index.wasm', 'index.pck', 'index.side.wasm', 'index.audio.worklet.js', 'index.audio.position.worklet.js', 'index.worker.js', 'index.service.worker.js', 'index.manifest.json', 'index.png', 'index.icon.png'],
+  'Cocos Creator 3': ['application.js', 'src/import-map.json', 'src/system.bundle.js', 'cocos-js/cc.js', 'cocos-js/assets/spine-1a2b.wasm', 'assets/main/import/0a/0a1b2c.cconb', 'assets/main/import/0a/0a1b.ccon', 'assets/resources/native/aa/hero.skel', 'assets/resources/native/bb/ui.plist', 'assets/resources/native/cc/font.fnt', 'assets/resources/native/dd/tex.astc', 'assets/resources/native/ee/tex.pkm', 'assets/resources/native/ff/tex.pvr', 'assets/resources/native/gg/hero.atlas'],
+  Defold: ['dmloader.js', 'mygame_wasm.js', 'mygame.wasm', 'archive/archive_files.json', 'archive/game.arcd0', 'archive/game.arci0', 'archive/game.dmanifest0', 'archive/game.projectc0', 'archive/game.public.der0', 'archive/game.arcd12'],
+  'Construct 3': ['data.json', 'sw.js', 'appmanifest.json', 'scripts/c3runtime.js', 'scripts/opus.wasm', 'media/jump.webm', 'images/shared-0-sheet0.webp'],
+  GameMaker: ['html5game/MyGame.js', 'options.ini', 'runner.js', 'runner.wasm', 'runner.data', 'game.unx', 'audiogroup1.dat'],
+  GDevelop: ['code0.js', 'data.js', 'assets/music.aac', 'assets/spine.atlas', 'assets/font.fnt'],
+  'RPG Maker MV/MZ': ['js/rmmz_core.js', 'data/Map001.json', 'img/faces/Actor1.png_', 'audio/bgm/Theme.ogg_', 'audio/bgm/Theme.m4a_', 'img/faces/Actor1.rpgmvp', 'audio/bgm/Theme.rpgmvo', 'effects/Hit.efkefc'],
+  LayaAir: ['libs/laya.core.js', 'scene/Main.ls', 'prefab/Hero.lh', 'mesh/Hero.lm', 'mat/Hero.lmat', 'anim/Run.lani', 'skel/Hero.sk'],
+  PlayCanvas: ['__start__.js', 'files/assets/1/1/tex.basis', 'files/assets/2/1/tex.dds', 'files/assets/3/1/model.glb'],
+  'Bevy / Rust': ['game_bg.wasm', 'assets/scene.ron', 'assets/hero.png.meta'],
+  'Haxe / libGDX': ['assets/data/level.tmx', 'assets/data/level.xml', 'assets/fonts/pixel.fnt', 'res.pak', 'html/0A1B.cache.js'],
+  'Three / Babylon': ['env/sky.exr', 'env/sky.hdr', 'models/old.fbx', 'models/old.obj', 'tex/a.ktx2', 'manifest.webmanifest'],
+};
+
+test('every file of a mainstream engine export is taken', () => {
+  for (const [engine, files] of Object.entries(EXPORTS)) for (const p of files) assert.equal(cleanPath(p), p, `${engine}: ${p}`);
+});
+
+test('the logical type and transfer encoding come from the path', () => {
+  assert.deepEqual(parseAssetPath('Build/Web.wasm.br'), { ext: 'wasm', encoding: 'br', type: 'application/wasm', allowed: true });
+  assert.deepEqual(parseAssetPath('Build/Web.framework.js.gz'), { ext: 'js', encoding: 'gzip', type: 'text/javascript', allowed: true });
+  assert.equal(parseAssetPath('Build/Web.data.br').type, 'application/octet-stream');
+  assert.equal(parseAssetPath('archive/game.arcd0').ext, 'arcd');
+  assert.equal(parseAssetPath('Build/Web.data.unityweb').encoding, null);   // Unity decompresses .unityweb itself
+  assert.equal(typeOf('Build/Web.wasm.br'), 'application/wasm');
+  assert.equal(isText('Build/Web.framework.js.br'), false);   // compressed text is binary to the checks and edits
+  assert.equal(isText('src/import-map.json'), true);
+});
+
+test('paths: what is refused', () => {
+  for (const p of ['game.br', 'game.gz', 'a.js.gz.br', 'setup.exe', 'game.apk', 'archive.zip', '.git/config', 'x/.DS_Store', '__MACOSX/a.png', 'Thumbs.db', 'a/../b.js', 'a?.js', 'a#b.js', 'a%20.js', 'x:y.js', 'a\u0007.js', 'x'.repeat(258) + '.js', ' lead.js'])
+    assert.equal(cleanAssetPath(p), null, p);
+  for (const p of ['关卡/第一关.json', 'assets/Hero (1).png', 'img/[sheet]~2.png', 'Ünïcödé/naïve.png', 'a b/c d.js'])
+    assert.equal(cleanAssetPath(p), p, p);
+  assert.equal(cleanAssetPath('x'.repeat(250) + '.js')?.length, 253);
+});
+
+test('gzip files are taken only under a .gz name, and what is inside is checked too', async () => {
+  const wasm = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, ...new Array(600).fill(7)]);
+  const gz = new Uint8Array(gzipSync(wasm));
+  assert.equal(nonWebContent(gz, 'Build/Web.wasm.gz'), null);
+  assert.equal(await nonWebUpload(gz, 'Build/Web.wasm.gz'), null);
+  assert.equal(await nonWebUpload(gz, 'Build/Web.wasm.unityweb'), null);
+  assert.match(nonWebContent(gz, 'Build/Web.data'), /compressed archive/);   // gzip under a name that does not say so
+  const exe = new Uint8Array(gzipSync(new Uint8Array([0x4d, 0x5a, 0x90, 0, 3, 0, ...new Array(2000).fill(1)])));
+  assert.match(await nonWebUpload(exe, 'Build/Web.data.gz'), /Windows program.*compressed with gzip/);
+  assert.match(await nonWebUpload(exe.subarray(0, 40), 'Build/Web.data.gz'), /Windows program/);   // only the start of it
+  assert.match(nonWebContent(new Uint8Array([1, 2, 3, 4, 5]), 'Build/Web.data.gz'), /not gzip data/);
+  assert.match(nonWebContent(new Uint8Array([0x50, 0x4b, 3, 4, 20, 0]), 'game.pck'), /zip archive/);   // zips stay out
+  assert.equal(nonWebContent(new TextEncoder().encode('RPGMV\0\0\0'), 'img/a.png_'), null);
+});
+
+test('the runtime keeps the same types as the upload rules', () => {
+  for (const [ext, t] of Object.entries(TYPES)) assert.equal(String(RUNTIME_TYPES[ext] || '').split(';')[0], t, ext);
+  assert.equal(Object.keys(RUNTIME_TYPES).length, Object.keys(TYPES).length);
+  assert.deepEqual(assetOf('/Build/Web.wasm.br'), { ext: 'wasm', encoding: 'br' });
+  assert.deepEqual(assetOf('/archive/game.dmanifest0'), { ext: 'dmanifest', encoding: null });
+});
+
+// ---- serving ---------------------------------------------------------------------------------------------------------
+const KEY = 'k', GAME = 'abc123';
+async function served(files, env = {}) {
+  const reads = [];
+  const store = { ...files };
+  const e = {
+    PREFIX: 'v/', GAME_ID: GAME, ENV: 'live', PLAY_KEY: KEY, PLATFORM: 'https://hearthcade.com', ...env,
+    FILES: { get: async (k, o) => { reads.push({ k, o }); const b = store[k.slice(2)]; if (b == null) return null; const body = typeof b === 'string' ? new TextEncoder().encode(b) : b; return { body, size: body.byteLength, httpEtag: '"e"', httpMetadata: {}, text: async () => new TextDecoder().decode(body), range: o?.range?.get?.('range') ? { offset: 0, length: 2 } : undefined }; } },
+  };
+  const tok = await signPlayToken({ u: 'u_1', n: 'A', s: 's1', k: 'verify', g: GAME, e: e.ENV, x: Math.floor(Date.now() / 1000) + 3600 }, KEY);
+  const get = (path, headers = {}) => handle(new Request(`https://gcp-${GAME}-${e.ENV}.hearthcade.app/~t/${tok}/${path}`, { headers }), e, { waitUntil() {} });
+  return { get, reads };
+}
+
+test('a precompressed file is sent as stored, with its Content-Encoding and the logical type, never in ranges', async () => {
+  const br = new Uint8Array([0x1b, 1, 2, 3]);
+  const { get, reads } = await served({ 'Build/Web.wasm.br': br, 'Build/Web.framework.js.gz': new Uint8Array(gzipSync('x')), 'Build/Web.data': 'abc', 'index.pck': 'pck', 'archive/game.arcd0': 'a' });
+  const w = await get('Build/Web.wasm.br', { range: 'bytes=0-1' });
+  assert.equal(w.status, 200);
+  assert.equal(w.headers.get('content-type'), 'application/wasm');
+  assert.equal(w.headers.get('content-encoding'), 'br');
+  assert.equal(w.headers.get('accept-ranges'), null);
+  assert.match(w.headers.get('vary'), /accept-encoding/);
+  assert.deepEqual(new Uint8Array(await w.arrayBuffer()), br);   // the bytes as stored (encodeBody: manual on Workers)
+  assert.equal(reads[0].o.range.get('range'), null);   // the range was not passed on
+  const j = await get('Build/Web.framework.js.gz');
+  assert.equal(j.headers.get('content-type'), 'text/javascript; charset=utf-8');
+  assert.equal(j.headers.get('content-encoding'), 'gzip');
+  const d = await get('Build/Web.data', { range: 'bytes=0-1' });
+  assert.equal(d.status, 206);   // an uncompressed file still streams in ranges
+  assert.equal(d.headers.get('content-encoding'), null);
+  assert.equal((await get('archive/game.arcd0')).headers.get('content-type'), 'application/octet-stream');
+});
+
+test('the preview never adds its worker helper to a compressed file, a worklet or an engine thread', async () => {
+  const pthread = 'var ENVIRONMENT_IS_PTHREAD = true; onmessage = function(){}';
+  const { get } = await served({ 'w.js': 'onmessage = () => {}', 'index.worker.js': pthread, 'w.js.gz': new Uint8Array(gzipSync('x')), 'index.audio.worklet.js': 'registerProcessor("a", class {})' }, { ENV: 'preview' });
+  assert.match(await (await get('w.js', { 'sec-fetch-dest': 'worker' })).text(), /__gcpw/);
+  assert.doesNotMatch(await (await get('index.worker.js', { 'sec-fetch-dest': 'worker' })).text(), /__gcpw/);
+  assert.doesNotMatch(await (await get('index.audio.worklet.js', { 'sec-fetch-dest': 'audioworklet' })).text(), /__gcpw/);
+  const z = await get('w.js.gz', { 'sec-fetch-dest': 'worker' });
+  assert.equal(z.headers.get('content-encoding'), 'gzip');
+  assert.equal((await z.arrayBuffer()).byteLength, gzipSync('x').byteLength);
+});
+
+test('cross-origin isolation headers only for a game that needs threads', async () => {
+  assert.deepEqual(isolationHeaders({}, true), {});
+  assert.deepEqual(isolationHeaders({ ISOLATION: 'require-corp' }, false), { 'cross-origin-resource-policy': 'cross-origin' });
+  const plain = await served({ 'index.wasm': 'x' });
+  assert.equal((await plain.get('index.wasm')).headers.get('cross-origin-resource-policy'), null);
+  const iso = await served({ 'index.wasm': 'x' }, { ISOLATION: 'require-corp' });
+  assert.equal((await iso.get('index.wasm')).headers.get('cross-origin-resource-policy'), 'cross-origin');
+});
+
+// ---- folder sync -----------------------------------------------------------------------------------------------------
+function d1() {
+  const sql = new DatabaseSync(':memory:');
+  const dir = new URL('../migrations/', import.meta.url);
+  for (const f of readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) sql.exec(readFileSync(new URL(f, dir), 'utf8'));
+  const stmt = (q, args = []) => ({
+    bind: (...a) => stmt(q, a), exec: () => sql.prepare(q).run(...args),
+    first: async () => sql.prepare(q).get(...args) ?? null, all: async () => ({ results: sql.prepare(q).all(...args) }),
+    run: async () => { const r = sql.prepare(q).run(...args); return { meta: { changes: Number(r.changes) } }; },
+  });
+  return { prepare: (q) => stmt(q), batch: async (l) => l.map((s) => s.exec()), sql };
+}
+function r2() {
+  const m = new Map();
+  return {
+    m,
+    put: async (k, v, o) => {
+      let bytes;
+      if (v instanceof Uint8Array) bytes = v;
+      else { const chunks = []; for await (const c of v) chunks.push(c); bytes = new Uint8Array(Buffer.concat(chunks)); }
+      m.set(k, { bytes, meta: o?.httpMetadata });
+    },
+    get: async (k) => { const o = m.get(k); return o ? { body: o.bytes, size: o.bytes.byteLength, text: async () => new TextDecoder().decode(o.bytes), arrayBuffer: async () => o.bytes.buffer.slice(o.bytes.byteOffset, o.bytes.byteOffset + o.bytes.byteLength), httpMetadata: o.meta } : null; },
+    delete: async (k) => { m.delete(k); },
+  };
+}
+// Workers-only stream classes, as small stand-ins: a pass-through of a stated length and a SHA-256 of what is written.
+globalThis.FixedLengthStream ??= class extends TransformStream { constructor(n) { let seen = 0; super({ transform(c, ctl) { seen += c.byteLength; ctl.enqueue(c); }, flush() { if (seen !== n) throw new Error('length mismatch'); } }); } };
+crypto.DigestStream ??= class extends WritableStream { constructor() { const h = createHash('sha256'); let done; const digest = new Promise((r) => { done = r; }); super({ write(c) { h.update(c); }, close() { done(new Uint8Array(h.digest()).buffer); } }); this.digest = digest; } };
+
+const shaHex = (b) => createHash('sha256').update(b).digest('hex');
+async function project() {
+  const DB = d1(), FILES = r2();
+  DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u1', 'u1@x.test', 'U', '', 'user', 'active', 0)").run();
+  DB.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, created_at, updated_at) VALUES ('p1', 'u1', 'p1', 'P', 'draft', 0, 0)").run();
+  const env = { DB, FILES };
+  const { getProject } = await import('../src/projects.ts');
+  return { env, p: await getProject(env, 'p1') };
+}
+
+test('a folder syncs in pieces: plan asks only for what changed, a big file streams, commit removes what is gone', async () => {
+  const { planSync, putStream, commitSync, STREAM_FROM } = await import('../src/upload-sync.ts');
+  const { env, p } = await project();
+  const big = new Uint8Array(STREAM_FROM + 12345).fill(3); big.set([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]);
+  const html = new TextEncoder().encode('<!doctype html><canvas></canvas>');
+  const files = [{ path: 'index.html', size: html.byteLength, sha: shaHex(html) }, { path: 'index.wasm', size: big.byteLength, sha: shaHex(big) }, { path: '.DS_Store', size: 4, sha: shaHex('x') }];
+  const plan = await planSync(env, p, 'p1', files, true);
+  assert.deepEqual(plan.upload.sort(), ['index.html', 'index.wasm']);
+  assert.deepEqual(plan.rejected.map((r) => r.path), ['.DS_Store']);
+  const put = (path, bytes, sha) => putStream(env, p, 'p1', path, new Request('https://x/', { method: 'PUT', body: bytes, headers: { 'content-length': String(bytes.byteLength) }, duplex: 'half' }), sha);
+  await put('index.html', html, shaHex(html));
+  const row = await put('index.wasm', big, shaHex(big));
+  assert.equal(row.sha, shaHex(big).slice(0, 32));
+  assert.equal(env.FILES.m.get('ws/p1/index.wasm').bytes.byteLength, big.byteLength);
+  assert.equal(env.FILES.m.get('ws/p1/index.wasm').meta.contentType, 'application/wasm');
+  // nothing changed: the next plan uploads nothing
+  const again = await planSync(env, p, 'p1', files.slice(0, 2), true);
+  assert.deepEqual(again.upload, []);
+  assert.deepEqual(again.skip.sort(), ['index.html', 'index.wasm']);
+  // a file left out of the folder is removed by a clean commit
+  const end = await commitSync(env, 'p1', files.slice(0, 1), true);
+  assert.deepEqual(end.removed, ['index.wasm']);
+  assert.equal(end.complete, true);
+});
+
+test('a streamed upload refuses a program, a wrong sha and a body longer than it said, and changes nothing', async () => {
+  const { putStream, STREAM_FROM } = await import('../src/upload-sync.ts');
+  const { env, p } = await project();
+  const exe = new Uint8Array(STREAM_FROM + 10); exe.set([0x4d, 0x5a, 0x90, 0]);
+  const req = (b, n = b.byteLength) => new Request('https://x/', { method: 'PUT', body: b, headers: { 'content-length': String(n) }, duplex: 'half' });
+  await assert.rejects(putStream(env, p, 'p1', 'Build/Web.data', req(exe)), /Windows program/);
+  const gz = new Uint8Array(gzipSync(exe));
+  await assert.rejects(putStream(env, p, 'p1', 'Build/Web.data.gz', req(gz)), /Windows program/);
+  const ok = new Uint8Array(STREAM_FROM + 10).fill(9);
+  await assert.rejects(putStream(env, p, 'p1', 'Build/Web.data', req(ok), 'ab'.repeat(16)), /do not match/);
+  assert.equal(env.FILES.m.has('ws/p1/Build/Web.data.gz'), false);
+  assert.equal(await env.DB.prepare('SELECT COUNT(*) AS n FROM files').first().then((r) => r.n), 0);
+});
+
+test('the new storage defaults: 100 MB a game, 50 MB a file, 3000 files, up to 500 MB on request', async () => {
+  const { SETTING_DEFS } = await import('../src/settings.ts');
+  assert.equal(SETTING_DEFS.bundle_max_bytes.v, 100 * 1048576);
+  assert.equal(SETTING_DEFS.file_max_bytes.v, 50 * 1048576);
+  assert.equal(SETTING_DEFS.bundle_max_files.v, 3000);
+  assert.equal(SETTING_DEFS.storage_max_bytes.v, 500 * 1048576);
+});
+
+// ---- engine detection and the static checks --------------------------------------------------------------------------
+const { detectEngine } = await import('../src/engine-detect.js');
+const list = (paths) => paths.map((path) => ({ path, size: /\.wasm/.test(path) ? 36 * 1048576 : 1000 }));
+
+test('the engine is named from its export, with its runtime files, compression and threads', () => {
+  const unity = detectEngine(list(EXPORTS['Unity (Brotli)']), { 'index.html': 'createUnityInstance(canvas, config)' });
+  assert.equal(unity.id, 'unity');
+  assert.deepEqual(unity.compression, ['br']);
+  assert.ok(unity.vendorPaths.has('Build/Web.framework.js.br') && unity.vendorPaths.has('Build/Web.wasm.br') && !unity.vendorPaths.has('Build/Web.data.br'));
+  const g4 = detectEngine(list(EXPORTS['Godot 4']), { 'index.html': 'const GODOT_CONFIG = {"ensureCrossOriginIsolationHeaders":true}; const GODOT_THREADS_ENABLED = true;' });
+  assert.equal(g4.id, 'godot'); assert.equal(g4.majorVersion, 'Godot 4'); assert.equal(g4.needsThreads, true);
+  assert.ok(g4.vendorPaths.has('index.wasm') && g4.vendorPaths.has('index.js') && !g4.vendorPaths.has('index.pck'));
+  const g43 = detectEngine(list(EXPORTS['Godot 4'].filter((p) => !/worker\.js$/.test(p))), { 'index.html': 'const GODOT_CONFIG = {}; const GODOT_THREADS_ENABLED = false;' });
+  assert.equal(g43.needsThreads, false);
+  assert.equal(detectEngine(list(EXPORTS['Godot 4']), { 'index.html': 'GODOT_THREADS_ENABLED = true' }, { isolation: 'none' }).needsThreads, false);
+  assert.ok(g4.diagnostics.some((d) => d.code === 'wasm_uncompressed'));
+  assert.ok(g4.diagnostics.some((d) => d.code === 'service_worker'));
+  for (const [paths, id] of [[EXPORTS['Cocos Creator 3'], 'cocos'], [EXPORTS['Construct 3'], 'construct'], [EXPORTS.Defold, 'defold'], [EXPORTS.GameMaker, 'gamemaker'], [EXPORTS['RPG Maker MV/MZ'], 'rpgmaker'], [EXPORTS.LayaAir, 'laya'], [['playcanvas-stable.min.js', '__start__.js'], 'playcanvas']])
+    assert.equal(detectEngine(list(paths), {}).id, id, id);
+  const c3 = detectEngine(list(EXPORTS['Construct 3']), {});
+  assert.ok(c3.vendorPaths.has('scripts/c3runtime.js') && c3.vendorPaths.has('sw.js') && !c3.vendorPaths.has('data.json'));
+  assert.equal(detectEngine(list(['index.html', 'game.js']), { 'index.html': '<canvas></canvas>' }).id, 'custom');
+});
+
+async function workspace(files) {
+  const { env, p } = await project();
+  const { putFile } = await import('../src/projects.ts');
+  for (const [path, body] of Object.entries(files)) await putFile(env, p, path, typeof body === 'string' ? new TextEncoder().encode(body) : body, false, 'p1');
+  return { env, p };
+}
+const wasmBytes = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]);
+
+test('an engine export passes the static checks as it is: no GCP.ready() call needed, Node branches and the runtime not parsed', async () => {
+  const { checkProject } = await import('../src/projects.ts');
+  const html = '<!doctype html><meta name="viewport" content="width=device-width"><canvas id="canvas"></canvas><script src="index.js"></script><script>const GODOT_CONFIG = {}; const GODOT_THREADS_ENABLED = false; new Engine(GODOT_CONFIG).startGame();</script>';
+  // Emscripten glue: a Node-only dynamic import, and syntax acorn would choke on if it parsed it
+  const glue = 'var Engine = function(){}; if (ENVIRONMENT_IS_NODE) { const fs = await import("fs"); } }}} broken {{';
+  const { env, p } = await workspace({ 'index.html': html, 'index.js': glue, 'index.wasm': wasmBytes, 'index.pck': new TextEncoder().encode('GDPC\x02\0\0\0') });
+  const r = await checkProject(env, p, 'https://hearthcade.com', 'p1');
+  assert.deepEqual(r.errors.map((e) => e.message), []);
+  assert.equal(r.manifest.engine.id, 'godot');
+  assert.equal(r.manifest.engine.autoAdapt, true);
+  assert.equal(r.manifest.isolation, undefined);
+  assert.ok(r.warnings.some((w) => /adapter starts it/.test(w.message)));
+});
+
+test('a threaded build is marked for cross-origin isolation; a plain page without GCP.ready() still fails', async () => {
+  const { checkProject } = await import('../src/projects.ts');
+  const html = '<!doctype html><canvas></canvas><script src="index.js"></script><script>const GODOT_CONFIG = {}; const GODOT_THREADS_ENABLED = true;</script>';
+  const a = await workspace({ 'index.html': html, 'index.js': 'var x = 1;', 'index.wasm': wasmBytes, 'index.pck': new TextEncoder().encode('GDPC'), 'index.worker.js': 'var y;' });
+  const r = await checkProject(a.env, a.p, 'https://hearthcade.com', 'p1');
+  assert.equal(r.manifest.isolation, 'require-corp');
+  assert.equal(r.manifest.engine.isolation, 'require-corp');
+  const b = await workspace({ 'index.html': '<!doctype html><p>hello</p><script>console.log(1)</script>' });
+  const r2 = await checkProject(b.env, b.p, 'https://hearthcade.com', 'p1');
+  assert.ok(r2.errors.some((e) => /never calls GCP\.ready/.test(e.message)));
+});
+
+test('a Cocos Creator 3 page: its SystemJS import map names its bare imports', async () => {
+  const { checkProject } = await import('../src/projects.ts');
+  const html = '<!doctype html><canvas id="GameCanvas"></canvas><script src="src/system.bundle.js"></script><script type="systemjs-importmap" src="src/import-map.json"></script><script type="module">import "cc"; GCP.ready();</script>';
+  const { env, p } = await workspace({ 'index.html': html, 'src/system.bundle.js': 'var System;', 'src/import-map.json': '{"imports":{"cc":"./cocos-js/cc.js"}}', 'cocos-js/cc.js': 'export const x = 1;', 'application.js': 'x', 'src/settings.json': '{}' });
+  const r = await checkProject(env, p, 'https://hearthcade.com', 'p1');
+  assert.deepEqual(r.errors.map((e) => e.message), []);
+  assert.equal(r.manifest.engine.id, 'cocos');
+  assert.equal(r.manifest.engine.autoAdapt, false);   // the game calls GCP.ready() itself
+});
+
+test('a page that plays a game needing threads is cross-origin isolated; other pages are not', async () => {
+  const { pageIsolation, withIsolation } = await import('../src/page-isolation.ts');
+  const DB = d1();
+  DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, live_version, preview_version, next_version, live_isolation, preview_isolation, created_at, updated_at) VALUES ('p1', 'u1', 'threaded', 'T', 'live', 1, 2, 3, 'require-corp', NULL, 0, 0), ('p2', 'u1', 'plain', 'P', 'live', 1, 2, 3, NULL, 'require-corp', 0, 0)");
+  DB.sql.exec("INSERT INTO playtests (id, project_id, version, code, title, created_at, closes_at, seats) VALUES ('t1', 'p2', 2, 'abcdef12', 'T', 0, 9999999999999, 10)");
+  const env = { DB };
+  assert.equal(await pageIsolation(env, '/g/threaded'), true);
+  assert.equal(await pageIsolation(env, '/g/plain'), false);
+  assert.equal(await pageIsolation(env, '/console/projects/p2'), true);    // the console plays the preview
+  assert.equal(await pageIsolation(env, '/console/projects/p1/analytics'), false);
+  assert.equal(await pageIsolation(env, '/playtest/abcdef12'), true);
+  assert.equal(await pageIsolation(env, '/browse'), false);
+  const r = withIsolation(new Response('<!doctype html>', { headers: { 'content-type': 'text/html' } }));
+  assert.equal(r.headers.get('cross-origin-opener-policy'), 'same-origin');
+  assert.equal(r.headers.get('cross-origin-embedder-policy'), 'require-corp');
+});
+
+test('the version pointers carry isolation and devices; the game Worker gets ISOLATION', async () => {
+  const { isolationOf, devicesOf, switchLive } = await import('../src/go-live.ts');
+  assert.equal(isolationOf(JSON.stringify({ isolation: 'require-corp' })), 'require-corp');
+  assert.equal(isolationOf('{}'), ''); assert.equal(isolationOf('not json'), '');
+  assert.equal(devicesOf(JSON.stringify({ compat: { requirements: { devices: ['desktop'] } } })), '["desktop"]');
+  assert.equal(devicesOf('{}'), null);
+  const DB = d1();
+  DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, live_version, next_version, created_at, updated_at) VALUES ('g1', 'u1', 'g', 'G', 'draft', NULL, 2, 0, 0)");
+  DB.sql.prepare("INSERT INTO versions (project_id, n, status, created_at, manifest) VALUES ('g1', 1, 'verified', 0, ?)").run(JSON.stringify({ isolation: 'require-corp', compat: { requirements: { devices: ['desktop'] } } }));
+  const p = DB.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get(), v = DB.sql.prepare('SELECT * FROM versions WHERE n = 1').get();
+  const h = await switchLive({ DB }, p, v, 'u', false, async () => ({ ok: true, detail: 'ok' }));
+  assert.equal(h.ok, true);
+  assert.deepEqual({ ...DB.sql.prepare("SELECT live_isolation, live_devices FROM projects WHERE id = 'g1'").get() }, { live_isolation: 'require-corp', live_devices: '["desktop"]' });
+  const src = readFileSync(new URL('../src/deploy.ts', import.meta.url), 'utf8');
+  assert.match(src, /ISOLATION: isolationOf\(v\.manifest\)/);
+  assert.match(readFileSync(new URL('../src/pipeline.ts', import.meta.url), 'utf8'), /preview_isolation = \?/);
+});
+
+test('the player frame may be cross-origin isolated, and the app reloads to enter or leave an isolated page', () => {
+  const player = readFileSync(new URL('../web/src/player.tsx', import.meta.url), 'utf8');
+  assert.match(player, /allow="[^"]*cross-origin-isolated/);
+  const lib = readFileSync(new URL('../web/src/lib.tsx', import.meta.url), 'utf8');
+  assert.match(lib, /if \(isolatedAt && !samePath\)/);
+  assert.match(lib, /export function needsIsolation/);
+  for (const f of ['pages/Game.tsx', 'pages/Project.tsx', 'playtest-ui.tsx']) assert.match(readFileSync(new URL('../web/src/' + f, import.meta.url), 'utf8'), /needsIsolation\(r\.isolated\)/, f);
+  assert.match(readFileSync(new URL('../web/src/compat.ts', import.meta.url), 'utf8'), /'wasm-threads': \{ label: '[^']+', platform: true \}/);
+});
+
+test('an engine export gets the token path as its <base>; other games and pages with a <base> do not', async () => {
+  const page = '<!doctype html><html><head><title>x</title></head><body></body></html>';
+  const engine = await served({ 'index.html': page, 'sub/game.html': page, 'own.html': '<html><head><base href="./"></head></html>' }, { MANIFEST: JSON.stringify({ engine: { id: 'unity', name: 'Unity' } }) });
+  const html = await (await engine.get('index.html')).text();
+  assert.match(html, /<head><base href="\/~t\/[^"]+\/">/);
+  assert.match(html, /"engine":"unity"/);
+  assert.match(await (await engine.get('sub/game.html')).text(), /<base href="\/~t\/[^"]+\/sub\/">/);
+  assert.doesNotMatch(await (await engine.get('own.html')).text(), /<base href="\/~t/);
+  const plain = await served({ 'index.html': page });
+  const ph = await (await plain.get('index.html')).text();
+  assert.doesNotMatch(ph, /<base /); assert.doesNotMatch(ph, /"engine"/);
+});
+
+test('an isolated game sends the isolation headers on its launch redirect and its sign-in gate too', async () => {
+  const src = readFileSync(new URL('../src/runtime/game-worker.js', import.meta.url), 'utf8');
+  assert.match(src, /status: 302, headers: \{[^}]*\.\.\.isolationHeaders\(env, true\)/);
+  assert.match(src, /status: 401, headers: \{ 'content-type': TYPES\.html[^}]*\.\.\.isolationHeaders\(env, true\)/);
+});

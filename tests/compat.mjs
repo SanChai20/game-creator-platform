@@ -16,10 +16,8 @@ test('a declaration is validated field by field', () => {
   assert.ok(bad.issues.every((i) => i.level === 'error'));
 });
 
-test('threads are refused: games are not cross-origin isolated', () => {
-  const r = parseRequirements({ features: ['wasm-threads'] });
-  assert.equal(r.issues.length, 1);
-  assert.match(r.issues[0].message, /SharedArrayBuffer/);
+test('threads can be required: such a game is served cross-origin isolated', () => {
+  assert.deepEqual(parseRequirements({ features: ['wasm-threads'] }).issues, []);
   assert.deepEqual(parseRequirements({ optional: ['wasm-threads'] }).issues, []);
 });
 

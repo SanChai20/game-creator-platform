@@ -3,7 +3,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import type { Env, Project, Version } from './env';
 import { deployGame, onSharedHost, playKey, undeployGame, waitHealthy } from './deploy';
-import { switchLive } from './go-live';
+import { isolationOf, switchLive } from './go-live';
 import { getProject, getVersion, logEvent } from './projects';
 import { browserVerify } from './verify';
 import { afterPublish } from './implementations';
@@ -72,7 +72,7 @@ async function runPreview(env: Env, job: Job, p: Project, v: Version): Promise<v
   const url = await deployGame(env, job.origin, p, v, 'preview');
   // deleted while this deployment ran: take down what was just deployed instead of keeping a preview nobody owns
   if ((await getProject(env, p.id))?.status === 'removed') { await undeployGame(env, p.id, 'preview'); await stage(env, v, 'failed', 'The project was deleted while this deployment ran.'); return; }
-  await env.DB.prepare('UPDATE projects SET preview_version = ?, updated_at = ? WHERE id = ?').bind(v.n, now(), p.id).run();
+  await env.DB.prepare('UPDATE projects SET preview_version = ?, preview_isolation = ?, updated_at = ? WHERE id = ?').bind(v.n, isolationOf(v.manifest) || null, now(), p.id).run();
   await stage(env, v, 'deploying', 'Waiting for the preview Worker to answer');
   const health = await waitHealthy(env, url, v.n);
   let report: Record<string, any>, shot: Uint8Array | null = null, frames: Uint8Array[] = [];

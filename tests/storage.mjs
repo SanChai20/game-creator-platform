@@ -74,7 +74,11 @@ test('every way in goes through the storage check', () => {
   assert.match(tools, /assertFits\(s, p, existing,/, 'zip import checks before unpacking');
   assert.match(read('src/release-gate.ts'), /overBudget\(s, p, v\.bytes, v\.file_count\)/, 'publish (the release gate)');
   for (const m of tools.matchAll(/putFile\([^)]*\)/g)) if (!/'gcp\.json'/.test(m[0])) assert.match(m[0], /, true(, [\w.]+)?\)$/, `${m[0]} skips the check only after checking`);
-  assert.match(upload, /putFile\(c\.env, project, path, buf, false, t\.ws\)/);
+  assert.match(upload, /putStream\(c\.env, project, t\.ws, path, c\.req\.raw, sha\)/, 'a single upload goes through putStream');
+  const sync = read('src/upload-sync.ts');
+  assert.match(sync, /return putFile\(env, p, path, bytes, false, ws\)/, 'a small file goes through putFile with its check');
+  assert.match(sync, /assertFits\(s, p, await listFiles\(env, ws\), \[\{ path, size: declared \}\]\)/, 'a streamed file is checked with its Content-Length first');
+  assert.match(sync, /assertFits\(s, p, existing, upload\.map/, 'a sync plan checks the whole folder');
 });
 
 test('agents are told: get_started, the tool, the catalog and the guides', () => {

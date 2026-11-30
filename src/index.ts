@@ -12,6 +12,7 @@ import { loginIdOf, rateLimit, sessionToken, userFromRequest } from './auth';
 import { checkCode, confirmedUntil, markConfirmed, startCode } from './email-auth';
 import { sendAuthMail } from './auth-mail';
 import { gameBindings, rolloutRuntime } from './deploy';
+import { pageIsolation, withIsolation } from './page-isolation';
 import { eachStmt, purgeOldVersions, purgeRemovedGameData, retireIdlePreviews } from './cleanup';
 import { reapDebugSessions } from './debug';
 import { purgeOldFeedback } from './feedback';
@@ -540,10 +541,14 @@ const knownAppPath = (path: string) => APP_PATHS.test(path);
 // Anything else is the web app (served from static assets; unknown paths fall back to index.html), with the page's own
 // meta in its HTML for crawlers and link previews.
 app.all('*', async (c) => {
-  const res = await c.env.ASSETS.fetch(c.req.raw);
-  if (c.req.method !== 'GET' || res.status !== 200 || !(res.headers.get('content-type') || '').includes('text/html')) return res;
+  const served = await c.env.ASSETS.fetch(c.req.raw);
+  if (c.req.method !== 'GET' || served.status !== 200 || !(served.headers.get('content-type') || '').includes('text/html')) return served;
   const path = new URL(c.req.url).pathname.replace(/\/+$/, '') || '/';
-  const meta = await pageMeta(c.env, c.get('origin'), path).catch((e) => { console.warn('page meta', path, (e as Error).message); return 'error' as const; });
+  const [meta, isolated] = await Promise.all([
+    pageMeta(c.env, c.get('origin'), path).catch((e) => { console.warn('page meta', path, (e as Error).message); return 'error' as const; }),
+    pageIsolation(c.env, path).catch(() => false),
+  ]);
+  const res = isolated ? withIsolation(served) : served;
   // An address the app has no page for, or a game or creator that does not exist, answers 404 with a do-not-index hint,
   // so search engines never index empty "not found" pages (audit L10). The app still renders its own not-found page.
   if (!meta && (!knownAppPath(path) || /^\/(g|creator)\//.test(path))) {

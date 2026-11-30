@@ -149,12 +149,34 @@ export function useData<T = any>(path: string | null) {
 
 // ---- router -----------------------------------------------------------------------------------
 const navSubs = new Set<() => void>();
-window.addEventListener('popstate', () => navSubs.forEach((f) => f()));
+// A page that plays a game needing threads is cross-origin isolated (src/index.ts withIsolation), and an isolated page
+// can frame only isolated games and load only its own files. So the app never stays isolated past that page: leaving it
+// loads the next page afresh, with the headers it has.
+const isolatedAt = (globalThis as { crossOriginIsolated?: boolean }).crossOriginIsolated ? location.pathname : null;
+if (isolatedAt) try { sessionStorage.removeItem('gcp.isolate.' + isolatedAt); } catch { /* private mode */ }
+window.addEventListener('popstate', () => {
+  if (isolatedAt && location.pathname !== isolatedAt) { location.reload(); return; }
+  navSubs.forEach((f) => f());
+});
 export function navigate(to: string, replace = false) {
   if (to === location.pathname + location.search) return;
   const samePath = to.split('?')[0] === location.pathname;
+  if (isolatedAt && !samePath) { if (replace) location.replace(to); else location.assign(to); return; }
   history[replace ? 'replaceState' : 'pushState'](null, '', to); navSubs.forEach((f) => f());
   if (!replace && !samePath) window.scrollTo(0, 0);
+}
+/** For a game that needs threads (the game's `isolated`): when this page is not cross-origin isolated yet (it was reached
+    inside the app, not loaded), it loads itself again, so the platform sends the headers. True when it does: the caller
+    stops there. Once per page, so a browser that cannot isolate still gets to try the game. */
+export function needsIsolation(isolated: boolean | undefined): boolean {
+  if (!isolated || (globalThis as { crossOriginIsolated?: boolean }).crossOriginIsolated) return false;
+  const key = 'gcp.isolate.' + location.pathname;
+  try { if (sessionStorage.getItem(key)) return false; sessionStorage.setItem(key, '1'); } catch { return false; }
+  location.assign(location.href);
+  return true;
+}
+export function useIsolation(isolated: boolean | undefined) {
+  useEffect(() => { needsIsolation(isolated); }, [isolated]);
 }
 export const useLocation = () => useSyncExternalStore((f) => { navSubs.add(f); return () => navSubs.delete(f); }, () => location.pathname + location.search);
 export const query = () => new URLSearchParams(location.search);

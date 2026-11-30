@@ -1,7 +1,7 @@
 // Playtests (src/playtests.js): the tester's page behind an invite link (/playtest/<code>), where they join, play the
 // preview and answer the creator's questions, and the console card where the creator opens one and reads the results.
 import { useEffect, useState } from 'react';
-import { api, date, Fail, Link, loginUrl, num, t, useAct, useApp, useData } from './lib';
+import { api, date, Fail, needsIsolation, Link, loginUrl, num, t, useAct, useApp, useData } from './lib';
 import { Badge, Button, Card, EmptyState, Field, Input, Label, PageHeader, Table, Textarea } from './ui';
 import { usePlayClock } from './play-clock';
 import { Stage, withPlayLang, type Orientation } from './player';
@@ -51,7 +51,8 @@ export function PlaytestPage({ code }: { code: string }) {
   const d = data;
   const joinIt = () => act('join', async () => { await api(`/playtests/${code}/join`, { method: 'POST' }); await reload(); });
   const start = () => act('play', async () => {
-    const r = await api<{ url: string; session: string; clock?: string; orientation?: Orientation; controls?: unknown }>(`/playtests/${code}/play`, { method: 'POST' });
+    const r = await api<{ url: string; isolated?: boolean; session: string; clock?: string; orientation?: Orientation; controls?: unknown }>(`/playtests/${code}/play`, { method: 'POST' });
+    if (needsIsolation(r.isolated)) return;
     setPlay({ url: withPlayLang(r.url), session: r.session, clock: r.clock || null, orientation: r.orientation || 'any', controls: r.controls ?? null });
   });
   const state = !d.open ? <Badge>{t('Closed', '已结束')}</Badge> : <Badge tone="good">{t('Open until {date}', '开放至 {date}', { date: date(d.closes_at) })}</Badge>;

@@ -806,6 +806,8 @@ api.get('/games/:slug', async (c) => {
     reviews_total: revTot?.n || 0,
     rating_dist: [1, 2, 3, 4, 5].map((n) => dist.results.find((d) => d.rating === n)?.n || 0),
     my_review: mine, played, owned, is_owner: !!u && u.id === p.owner_id,
+    // the live version needs threads: the page must be cross-origin isolated to play it (web/src/lib.tsx useIsolation)
+    isolated: p.live_isolation === 'require-corp',
     // a game announced before release (src/wishlist.js): its page has no Play button, and players wishlist it
     coming_soon: isComingSoon(p) ? { release_note: p.release_note || null, announced_at: p.coming_soon_at } : null,
     wished: u ? await isWished(c.env.DB, u.id, p.id) : false,
@@ -876,7 +878,7 @@ async function startPlay(c: Ctx, p: Project, envName: 'live' | 'preview', versio
   // A trial token lasts only as long as the trial time left (plus a little slack for the last heartbeat); a full one six hours.
   const life = trial ? trialSeconds + 20 : lifeS;
   const token = await signPlayToken({ g: p.id, e: envName, u: u.id, n: u.name, k: tokKind, s: sid, x: Math.floor(t / 1000) + life, ...(trial ? { tr: 1 } : {}) }, await playKey(c.env, p.id));
-  return { url: `${await gameUrl(c.env, c.get('origin'), p.id, envName)}?gcp_t=${token}`, session: sid, clock: await clockTicket(c.env.SESSION_SECRET, sid, u.id, login), version, player: { id: u.id, name: u.name, guest: isGuestId(u.id) }, ...(trial ? { trial: { remaining_seconds: trialSeconds } } : {}) };
+  return { url: `${await gameUrl(c.env, c.get('origin'), p.id, envName)}?gcp_t=${token}`, isolated: (envName === 'live' ? p.live_isolation : p.preview_isolation) === 'require-corp', session: sid, clock: await clockTicket(c.env.SESSION_SECRET, sid, u.id, login), version, player: { id: u.id, name: u.name, guest: isGuestId(u.id) }, ...(trial ? { trial: { remaining_seconds: trialSeconds } } : {}) };
 }
 
 api.post('/games/:slug/play', async (c) => {
@@ -1708,6 +1710,8 @@ api.get('/media/*', async (c) => {
   return new Response(obj.body, { headers: {
     'content-type': type, 'cache-control': published ? 'public, max-age=3600' : 'private, no-store', etag: obj.httpEtag,
     'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; sandbox",
+    // loadable by a cross-origin isolated page (a game that needs threads, src/index.ts withIsolation) and its frame
+    'cross-origin-resource-policy': published ? 'cross-origin' : 'same-origin',
   } });
 });
 

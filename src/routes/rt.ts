@@ -354,6 +354,8 @@ rt.get('/file/:n/*', async (c) => {
   try { obj = await c.env.FILES.get(key, opts); }
   catch (e) { if (!opts.onlyIf && !opts.range) throw e; console.warn('file read retried without conditions', key, String((e as Error).message || e)); obj = await c.env.FILES.get(key); }
   if (!obj) throw new AppError(404, 'Not found.', 'not_found');
+  // A precompressed file (.br, .gz) goes as stored and with no Content-Encoding here, so nothing decodes it on the way:
+  // the game Worker knows the encoding from the path (assetOf) and sends it to the browser with it.
   const headers = new Headers({ etag: obj.httpEtag, 'x-gcp-size': String(obj.size), 'cache-control': 'no-store' });
   if (obj.httpMetadata?.contentType) headers.set('x-gcp-type', obj.httpMetadata.contentType);
   if (!('body' in obj) || !(obj as R2ObjectBody).body) return new Response(null, { status: 304, headers });

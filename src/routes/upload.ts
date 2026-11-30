@@ -4,7 +4,8 @@ import { Hono } from 'hono';
 import { AppError, bad, type Env } from '../env';
 import { userById } from '../auth';
 import { importZip } from '../mcp/tools';
-import { putFile } from '../projects';
+import { listFiles } from '../projects';
+import { ZIP_MAX_BYTES, commitSync, planSync, putStream, type PlanFile } from '../upload-sync';
 import { accessProject, autoResolve, target, withLock } from '../collab';
 import { getSettings } from '../settings';
 import { now, readCapped, sha256 } from '../util';
@@ -34,21 +35,47 @@ upload.put('/:token', async (c) => {
   if (!path) throw bad('Add ?path=<file path>, e.g. ?path=index.html');
   const declared = Number(c.req.header('content-length') || 0);   // refuse an oversized file before reading it
   if (declared > s.file_max_bytes) throw new AppError(413, `${path} is ${mb(declared)}; the largest file a game can hold is ${mb(s.file_max_bytes)}.`, 'file_too_large', storageHint(s.storage_requests_open));
-  const buf = await readCapped(c.req.raw, s.file_max_bytes);   // also without a Content-Length (chunked), never more than the limit
-  if (!buf) throw new AppError(413, `${path} is larger than ${mb(s.file_max_bytes)}, the largest file a game can hold.`, 'file_too_large', storageHint(s.storage_requests_open));
-  const row = await withLock(c.env, t.ws, () => putFile(c.env, project, path, buf, false, t.ws));   // checks the file and the game's storage
+  const sha = c.req.query('sha') || undefined;
+  if (sha !== undefined && !/^[0-9a-fA-F]{32,64}$/.test(sha)) throw bad('sha must be the SHA-256 of the file in hex.');
+  // A sync (a plan came first, ?sha= says what is sent) PUTs several files at once: each is written atomically and
+  // needs no lease on the workspace, so they do not wait for one another. A single PUT keeps the lease, as before.
+  const write = () => putStream(c.env, project, t.ws, path, c.req.raw, sha);
+  const row = sha ? await write() : await withLock(c.env, t.ws, write, 30_000);
   const resolved = await autoResolve(c.env, t.branch, [row.path], t.ws);
-  return c.json({ ...(t.branch ? { branch: t.branch.name } : {}), written: [{ path: row.path, bytes: row.size }], ...(resolved.length ? { conflicts_resolved: resolved } : {}), storage: await storageLine(c.env, project) });
+  return c.json({ ...(t.branch ? { branch: t.branch.name } : {}), written: [{ path: row.path, bytes: row.size, sha: row.sha }], ...(resolved.length ? { conflicts_resolved: resolved } : {}), storage: await storageLine(c.env, project) });
+});
+
+// Folder sync (src/upload-sync.ts): plan → PUT each file it asks for (?path=&sha=, up to max_concurrency at once) → commit.
+upload.post('/:token/plan', async (c) => {
+  const { project, t } = await grant(c.env, c.req.param('token'));
+  const body = await c.req.json<{ files?: PlanFile[]; clean?: boolean }>().catch(() => { throw bad('The body must be JSON: { files: [{ path, size, sha }], clean }.'); });
+  const plan = await planSync(c.env, project, t.ws, body.files || [], !!body.clean);
+  const base = new URL(c.req.url); base.pathname = base.pathname.replace(/\/plan$/, '');
+  return c.json({ ...(t.branch ? { branch: t.branch.name } : {}), ...plan, put_url: `${base.origin}${base.pathname}?path=<path>&sha=<sha>`, commit_url: `${base.origin}${base.pathname}/commit`,
+    next: plan.upload.length ? `PUT each file in upload to put_url (URL-encode the path), at most ${plan.max_concurrency} at a time, then POST the same { files, clean } to commit_url.` : 'Nothing to upload: POST the same { files, clean } to commit_url.' });
+});
+
+upload.post('/:token/commit', async (c) => {
+  const { project, t } = await grant(c.env, c.req.param('token'));
+  const body = await c.req.json<{ files?: PlanFile[]; clean?: boolean }>().catch(() => { throw bad('The body must be JSON: { files: [{ path, size, sha }], clean }.'); });
+  return c.json(await withLock(c.env, t.ws, async () => {
+    const r = await commitSync(c.env, t.ws, body.files || [], !!body.clean);
+    const files = await listFiles(c.env, t.ws);
+    return { ...(t.branch ? { branch: t.branch.name } : {}), ...r, storage: await storageLine(c.env, project, files),
+      next: r.complete ? 'Call deploy_preview (dry_run: true runs only the static checks).' : 'Some files are missing or differ: PUT them again, then commit.' };
+  }, 30_000));
 });
 
 upload.post('/:token/zip', async (c) => {
   const { project, t } = await grant(c.env, c.req.param('token')), s = await getSettings(c.env);
   const room = budgetOf(project, s).bytes, declared = Number(c.req.header('content-length') || 0);
+  const cap = Math.min(room, ZIP_MAX_BYTES), sync = 'For a bigger folder, sync it instead: the sync_command from create_upload_url (plan, then PUT each file, then commit) sends only what changed.';
   // refused before the body is read; unpacking then goes by the sizes in the zip's directory, which importZip checks
   // first (fflate never writes more than an entry's declared size, so a zip that lies about its sizes cannot grow)
   if (declared > room) throw new AppError(413, `The zip is ${mb(declared)}; this game has ${mb(room)} of storage in all.`, 'storage_full', storageHint(s.storage_requests_open));
-  const buf = await readCapped(c.req.raw, room);
-  if (!buf || buf.byteLength > room) throw new AppError(413, `The zip is ${buf ? mb(buf.byteLength) : `over ${mb(room)}`}; this game has ${mb(room)} of storage in all.`, 'storage_full', storageHint(s.storage_requests_open));
+  if (declared > cap) throw new AppError(413, `The zip is ${mb(declared)}; a zip upload takes at most ${mb(cap)}.`, 'zip_too_large', sync);
+  const buf = await readCapped(c.req.raw, cap);
+  if (!buf || buf.byteLength > cap) throw new AppError(413, `The zip is ${buf ? mb(buf.byteLength) : `over ${mb(cap)}`}; a zip upload takes at most ${mb(cap)}.`, 'zip_too_large', sync);
   return c.json(await withLock(c.env, t.ws, async () => {
     const r = await importZip(c.env, project, buf, c.req.query('clean') === '1', t.ws);
     const resolved = await autoResolve(c.env, t.branch, r.written, t.ws);
