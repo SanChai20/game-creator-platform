@@ -204,12 +204,11 @@ test('members are read-only; stepping in reaches them and the lead hears what ch
     const ls = (await lead.rpc('session/new', {})).result.sessionId;
     await lead.say(ls, 'brief');
     assert.match(lead.last(ls), /Board notes[\s\S]*directly: You said: make the cape red/);
-    // side by side: everyone can be talked to, no briefing
+    // lead is the only mode: an older console asking for side by side leaves the member read-only
     hub.configure({ op: 'mode', mode: 'parallel' });
-    await until(() => art.core.team.role === 'solo', 3000, 'solo');
-    assert.equal((await art.say(s, 'hi again')).result.stopReason, 'end_turn');
-    await lead.say(ls, 'brief');
-    assert.equal(lead.last(ls), 'NOT BRIEFED');
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(art.core.team.role, 'member');
+    assert.equal((await art.say(s, 'hi again')).error.readOnly, true);
   } finally { stop(lead, art); }
 });
 

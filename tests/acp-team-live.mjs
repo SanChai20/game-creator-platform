@@ -191,13 +191,12 @@ async function main() {
   assert.match(lastSaid(v, L), /TOOL ERROR (Only the lead|That is you)/);
   ok('a new lead: the old one cannot hand out tasks any more');
 
-  // side by side: no lead, everyone can be talked to, no tasks
+  // lead is the only mode: an older console's switch to side by side is accepted and the team still has its lead
   v.send({ type: 'team', place: team.place, op: 'mode', mode: 'parallel' });
-  await v.until((m) => m.type === 'teams' && pl(m).mode === 'parallel' && !pl(m).active);
-  const free = await v.rpc(A, 'session/prompt', { sessionId: L, prompt: [{ type: 'text', text: 'team team_dispatch {"to":"Art","task":"x"}' }] });
-  assert.equal(free.result.stopReason, 'end_turn');
-  assert.match(lastSaid(v, L), /TOOL ERROR The creator switched this folder to independent agents/);
-  ok('side by side: each agent is talked to directly, and none hands out tasks');
+  await sleep(800);
+  const still = (await v.until((m) => m.type === 'teams')).teams.find((x) => x.place === team.place);
+  assert.equal(still.mode, 'lead'); assert.equal(still.active, true);
+  ok('lead is the only mode: asking for side by side changes nothing');
 
   // the member's bridge stops: the team is one agent again
   v.send({ b: B, type: 'quit' });

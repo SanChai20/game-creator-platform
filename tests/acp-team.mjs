@@ -44,10 +44,12 @@ test('active only with two agents, in lead mode, with the lead connected', () =>
   assert.equal(T.isActive(team, l), true);
   assert.equal(T.isActive(team, [l[0]]), false, 'one agent: silent');
   assert.equal(T.isActive(team, [l[1], live('gemini')]), false, 'the lead left');
-  T.configure(team, l, { op: 'mode', mode: 'parallel' }, NOW);
-  assert.equal(T.isActive(team, l), false);
+  // lead is the only mode: an older console's switch to side by side changes nothing, and a stored one loads as lead
+  assert.equal(T.configure(team, l, { op: 'mode', mode: 'parallel' }, NOW), true);
+  assert.equal(T.isActive(team, l), true);
   const v = T.view('p', team, l);
-  assert.equal(v.active, false); assert.equal(v.mode, 'parallel');
+  assert.equal(v.active, true); assert.equal(v.mode, 'lead');
+  assert.equal(T.loadTeam({ ...team, mode: 'parallel' }).mode, 'lead');
 });
 
 test('dispatch: only the lead, only to a member here that can take tasks, never to itself', () => {
@@ -62,8 +64,6 @@ test('dispatch: only the lead, only to a member here that can take tasks, never 
   assert.equal(T.dispatch(team, l, 'claude', { to: 'gemini', task: '   ' }, NOW).code, 'bad', 'empty task');
   assert.equal(T.dispatch(team, [l[0], { ...l[1], team: false }, l[2]], 'claude', { to: 'codex', task: 'x' }, NOW).code, 'busy', 'an old bridge takes no tasks');
   assert.equal(T.dispatch(team, [l[0]], 'claude', { to: 'codex', task: 'x' }, NOW).code, 'not_active', 'alone');
-  T.configure(team, l, { op: 'mode', mode: 'parallel' }, NOW);
-  assert.equal(T.dispatch(team, l, 'claude', { to: 'codex', task: 'x' }, NOW).code, 'not_active', 'side by side');
 });
 
 test('dispatch: a member is found by its key, its name, or its agent, but not when two match', () => {
@@ -212,8 +212,8 @@ test('the creator\'s settings: mode, names, roles, folders, limits, forgetting a
   const r = T.dispatch(team, l, 'claude', { to: 'gemini', task: 'running one' }, NOW).task;
   T.taskUpdate(team, 'gemini', { taskId: r.id, status: 'running' }, NOW);
   T.configure(team, l, { op: 'mode', mode: 'parallel' }, NOW + 5);
-  assert.equal(q.status, 'cancelled'); assert.equal(q.endedAt, NOW + 5);
-  assert.equal(r.status, 'running', 'a running task finishes');
+  assert.equal(q.status, 'queued', 'an old console asking for side by side ends nothing');
+  assert.equal(r.status, 'running');
   assert.equal(T.configure(team, l, { op: 'member', member: 'codex', name: 'x'.repeat(100), role: 'r'.repeat(1000), scope: ['assets/art', '/etc', 'C:\\x', '../up', 'a/../../b', '~/x', 'ok\\win', 'assets/art'] }, NOW), true);
   assert.equal(team.members.codex.name.length, T.MAX_NAME);
   assert.equal(team.members.codex.role.length, T.MAX_ROLE);
@@ -369,7 +369,7 @@ test('redos count the whole chain, and "continue" after a redo pause allows one 
   assert.equal(T.loadTeam(JSON.parse(JSON.stringify(team))).reworkExtra[t1.id], 2);
 });
 
-test('a member made the lead drops its own tasks; a forgotten agent\'s tasks end; a former lead in parallel mode cannot cancel', () => {
+test('a member made the lead drops its own tasks; a forgotten agent\'s tasks end; only the lead keeps the board', () => {
   const { team, l } = setup(['claude', 'codex', 'gemini']);
   const a = T.dispatch(team, l, 'claude', { to: 'codex', task: 'a' }, NOW).task;
   const b = T.dispatch(team, l, 'claude', { to: 'gemini', task: 'b' }, NOW).task;
@@ -385,8 +385,7 @@ test('a member made the lead drops its own tasks; a forgotten agent\'s tasks end
   const two = l.filter((x) => x.key !== 'codex');
   T.join(team, two, NOW); T.configure(team, two, { op: 'forget', member: 'codex' }, NOW); T.join(team, two, NOW);
   assert.equal(team.lead, 'claude');
-  T.configure(team, two, { op: 'mode', mode: 'parallel' }, NOW);
-  assert.equal(T.board(team, 'claude', { goal: 'x' }, NOW).code, 'not_lead');
+  assert.equal(T.board(team, 'gemini', { goal: 'x' }, NOW).code, 'not_lead');
 });
 
 test('a member reconnects: a task it never got is sent again, one that died with its old process ends', () => {
