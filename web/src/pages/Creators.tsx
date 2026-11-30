@@ -18,21 +18,43 @@ const OS_KEY = 'wb.os';
 export function StartCommand({ origin, custom, name }: { origin: string; custom?: string; name?: string }) {
   const [os, setOs] = useState<StartOs>(() => { try { const v = localStorage.getItem(OS_KEY); if (v === 'mac' || v === 'windows' || v === 'linux') return v; } catch { /* private */ } return guessOs(); });
   const pick = (v: StartOs) => { setOs(v); try { localStorage.setItem(OS_KEY, v); } catch { /* private */ } };
-  const script = `${origin}/acp/start.${os === 'windows' ? 'ps1' : 'sh'}`;
+  const script = `${origin}/acp/start.${os === 'windows' ? 'ps1' : 'sh'}`, cmd = startCommand(origin, os, custom, name);
+  // which window the command goes in, how to open it in the game's folder, and the one mistake each system invites
+  const how = os === 'windows' ? {
+    open: t('Open PowerShell in your game\'s folder', '在你的游戏文件夹中打开 PowerShell'),
+    where: t('In File Explorer, open the folder. On Windows 11, right-click an empty spot and choose Open in Terminal. On Windows 10, type powershell in the address bar and press Enter.', '在文件资源管理器中打开该文件夹。Windows 11：在空白处右键，选择“在终端中打开”。Windows 10：在地址栏输入 powershell 并回车。'),
+    note: t('This is a PowerShell command, not one for Command Prompt (cmd). If you see "irm is not recognized", type powershell, press Enter, and paste it again.', '这是 PowerShell 命令，不能在命令提示符（cmd）中运行。如果看到“无法将 irm 识别为…”，请输入 powershell 并回车，然后再次粘贴。'),
+  } : os === 'mac' ? {
+    open: t('Open Terminal in your game\'s folder', '在你的游戏文件夹中打开终端'),
+    where: t('In Finder, right-click the folder and choose Services, then New Terminal at Folder. Or open Terminal (Applications, then Utilities), type cd and a space, drag the folder into the window and press Return.', '在访达中右键点按该文件夹，选择“服务”→“新建位于文件夹位置的终端窗口”。或者打开“终端”（应用程序 → 实用工具），输入 cd 和一个空格，把文件夹拖进窗口后按回车。'),
+    note: t('It works in the shell Terminal opens (zsh or bash). curl and tar come with macOS.', '在终端默认的 shell（zsh 或 bash）中即可运行。curl 和 tar 是 macOS 自带的。'),
+  } : {
+    open: t('Open a terminal in your game\'s folder', '在你的游戏文件夹中打开终端'),
+    where: t('In your file manager, right-click the folder and choose Open in Terminal. Or open a terminal and cd into the folder.', '在文件管理器中右键点击该文件夹，选择“在终端中打开”。或者打开终端，用 cd 进入该文件夹。'),
+    note: t('Any shell works (bash, zsh, fish). It uses curl or wget, tar and sha256sum, which most systems have.', '任何 shell 都可以（bash、zsh、fish）。它会用到 curl 或 wget、tar 和 sha256sum，大多数系统都自带。'),
+  };
   return (
     <div className="stack s wb-startcmd">
       <p className="wb-ws-note surface-sub"><b>{t('The folder you run it in becomes the workspace.', '运行命令时所在的文件夹就是工作区。')}</b> {t('Every agent you start from this page works in that folder, with the files in it, and nowhere else.', '你从这个页面启动的每个智能体都会在这个文件夹中、使用其中的文件工作，不会去别处。')}</p>
       <Segmented<StartOs> label={t('Your computer', '你的电脑')} value={os} onChange={pick} options={[['mac', 'macOS'], ['windows', 'Windows'], ['linux', 'Linux']]} />
-      <Code text={startCommand(origin, os, custom, name)} />
-      <p className="dim fs-sm">
-        {os === 'windows'
-          ? t('Open PowerShell in your game\'s folder (in File Explorer, open the folder, type powershell in the address bar and press Enter) and paste this.', '在你的游戏文件夹中打开 PowerShell（在文件资源管理器中打开该文件夹，在地址栏输入 powershell 并回车），然后粘贴这行命令。')
-          : os === 'mac'
-            ? t('Open Terminal in your game\'s folder (in Finder, right-click the folder and choose New Terminal at Folder) and paste this.', '在你的游戏文件夹中打开终端（在访达中右键点按该文件夹，选择“新建位于文件夹位置的终端窗口”），然后粘贴这行命令。')
-            : t('Open a terminal in your game\'s folder and paste this.', '在你的游戏文件夹中打开终端，然后粘贴这行命令。')}{' '}
-        {t('Nothing to install first: it sets up what it needs in your home folder and checks every download.', '无需事先安装任何东西：它会把所需内容放在你的用户目录中，并校验每个下载文件。')}{' '}
-        <a href={script} target="_blank" rel="noreferrer">{t('See exactly what it runs', '查看它具体运行的内容')}</a>
-      </p>
+      <ol className="wb-run">
+        <li>
+          <b>{how.open}</b>
+          <span>{how.where}</span>
+        </li>
+        <li>
+          <b>{t('Paste this command and press Enter', '粘贴这行命令并按回车')}</b>
+          <Code text={cmd} />
+          <span>{how.note}</span>
+          {os === 'linux' && <span>{t('No curl on this computer? Use wget instead:', '这台电脑没有 curl？改用 wget：')} <code className="wb-alt">{cmd.replace(/^curl -fsSL (\S+) \|/, 'wget -qO- $1 |')}</code></span>}
+          <span>{t('Nothing to install first: it sets up what it needs in your home folder and checks every download.', '无需事先安装任何东西：它会把所需内容放在你的用户目录中，并校验每个下载文件。')}{' '}
+            <a href={script} target="_blank" rel="noreferrer">{t('See exactly what it runs', '查看它具体运行的内容')}</a></span>
+        </li>
+        <li>
+          <b>{t('Keep that window open while you work', '工作时保持这个窗口打开')}</b>
+          <span>{t('Your agents run in it. Press Ctrl+C there to stop them all.', '你的智能体在其中运行。在那里按 Ctrl+C 可全部停止。')}</span>
+        </li>
+      </ol>
     </div>
   );
 }
