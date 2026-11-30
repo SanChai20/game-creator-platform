@@ -51,7 +51,7 @@ export function TeamHeader({ team, onSettings }: { team: Team; onSettings: () =>
         <button role="radio" aria-checked={team.mode === 'lead'} className={team.mode === 'lead' ? 'on' : ''} onClick={() => teamOp(team.place, 'mode', { mode: 'lead' })} title={t('One agent leads and hands tasks to the others', '一个智能体主导，把任务分给其他智能体')}>{t('Lead', '主导编排')}</button>
         <button role="radio" aria-checked={team.mode === 'parallel'} className={team.mode === 'parallel' ? 'on' : ''} onClick={() => teamOp(team.place, 'mode', { mode: 'parallel' })} title={t('Each agent works on its own; you talk to each', '每个智能体各自工作，你分别与它们对话')}>{t('Side by side', '独立并行')}</button>
       </div>
-      <button className="btn btn-sm btn-ghost" onClick={onSettings}>{t('Team', '团队')}</button>
+      <button className="btn btn-sm btn-ghost" data-opens-panel onClick={onSettings}>{t('Team', '团队')}</button>
     </div>
   );
 }
@@ -73,8 +73,7 @@ export function TeamSettings({ team, onClose }: { team: Team; onClose: () => voi
   useEffect(() => setLimits(team.limits), [team.limits.maxRounds, team.limits.maxRework, team.limits.timeoutMin]);
   const online = team.members.filter((m) => m.online);
   return (
-    <div className="stack l pad-l wb-team-set">
-      <h2 className="wb-modal-h">{t('Team', '团队')}</h2>
+    <div className="stack l wb-team-set">
       <p className="mute">{t('The agents in this folder work as one team. The lead plans the work and hands tasks to the others; you talk to the lead, approve the members\' requests, and can step in on any of them.', '这个文件夹里的智能体组成一个团队。主导负责规划并把任务分给其他成员；你与主导对话，审批成员的请求，也可以随时直接介入任意成员。')}</p>
 
       <section className="stack">
@@ -107,7 +106,6 @@ export function TeamSettings({ team, onClose }: { team: Team; onClose: () => voi
         </div>
         <div className="row"><Button size="sm" onClick={() => teamOp(team.place, 'limits', { limits })} disabled={limits.maxRounds === team.limits.maxRounds && limits.maxRework === team.limits.maxRework && limits.timeoutMin === team.limits.timeoutMin}>{t('Save limits', '保存护栏')}</Button></div>
       </section>
-      <div className="row"><Button onClick={onClose}>{t('Done', '完成')}</Button></div>
     </div>
   );
 }
@@ -118,7 +116,7 @@ function MemberEdit({ team, m, presets, caps }: { team: Team; m: TeamMember; pre
   const save = (patch: Record<string, unknown>) => teamOp(team.place, 'member', { member: m.key, ...patch });
   const isLead = m.key === team.lead;
   return (
-    <div className="wb-member">
+    <div className="wb-member surface-sub">
       <div className="wb-member-h">
         <b className="clip">{m.agent}</b>
         {isLead && team.mode === 'lead' && <span className="wb-lead">{t('Lead', '主导')}</span>}

@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { onComputer } from '../device-kind';
 import { usePlayClock } from '../play-clock';
 import { ago, api, bytes, needsIsolation, dateTime, Fail, genreName, navigate, num, playTime, series, Stars, t, usd, useAct, useApp, useData, count } from '../lib';
 import { withPlayLang, type Orientation, type StageCtl } from '../player';
@@ -356,7 +357,7 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
             {s.feedback_enabled !== false && <FeedbackQueue projectId={id} stamp={fbStamp} />}
             {data.store && <StoreStanding st={data.store} live={data.project.status === 'live'} />}
             {data.metadata && <StoreMetadata m={data.metadata} />}
-            {p.status !== 'removed' && <Card title={t('Upload build', '上传构建')} pad><UploadBuildCard id={id} onDeployed={() => void reload()} /></Card>}
+            {p.status !== 'removed' && onComputer() && <Card title={t('Upload build', '上传构建')} pad><UploadBuildCard id={id} onDeployed={() => void reload()} /></Card>}
             {p.status !== 'removed' && <Card title={t('Cover', '封面')} pad><CoverUpload id={id} onChange={() => void reload()} /></Card>}
             <Card title={t('Details', '详情')} pad>
               <KeyValue items={[

@@ -1,12 +1,13 @@
 // The workbench: the creator's own coding agent, on their machine, used from the console over the Agent Client Protocol.
 // The platform hosts no agent. A bridge on the creator's machine (acp-bridge/) runs it and relays to this page; see
 // src/acp.ts for the platform side and web/src/workbench/store.ts for the live connection.
+import { onComputer } from '../device-kind';
 import { createPortal } from 'react-dom';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { ago, api, date, Fail, getLang, Link, navigate, num, query, t, useAct, useApp, useData, useLocation } from '../lib';
 import { Badge, Button, Card, Code, Label, Modal, Notice, PageHeader } from '../ui';
 import { Sk, Skeleton, SkRows, SkText } from '../ui/skeleton';
-import { acpCommand, WAY_TEXT } from './Creators';
+import { StartCommand } from './Creators';
 import { agentTitle, answer, cancel, fold, launchAgent, quitAgent, reconnectNow, restart, rpc, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type ToolCall } from '../workbench/store';
 import { MemberBar, SteppingIn, TeamHeader, TeamPanel, TeamPaused, TeamSettings, memberName, shownTeams, teamOf } from '../workbench/team';
 import { Diff, diffLines, Markdown } from '../workbench/render';
@@ -117,12 +118,36 @@ function AgentLinks({ a }: { a: RegAgent }) {
 
 // ----- the page ------------------------------------------------------------------------------------------------------
 export function Workbench() {
+  if (!onComputer()) return <WorkbenchOnComputer />;
+  return <WorkbenchPage />;
+}
+
+/** On a phone or tablet: the workbench runs agents on a computer, so this page only says where to open it. */
+function WorkbenchOnComputer() {
+  return (
+    <div className="wrap page">
+      <PageHeader eyebrow={t('Console', '控制台')} title={t('Workbench', '工作台')} />
+      <Card pad className="wb-oncomputer">
+        <div className="stack">
+          <h2>{t('Open the workbench on a computer', '请在电脑上打开工作台')}</h2>
+          <p className="mute">{t('Your agents run on a Windows, macOS or Linux computer, in the folder of your game, so the workbench works there. Open this page in a browser on that computer.', '你的智能体运行在 Windows、macOS 或 Linux 电脑上你的游戏文件夹中，所以工作台要在那台电脑上使用。请在那台电脑的浏览器中打开此页面。')}</p>
+          <p className="mute">{t('On this device you can still follow your games, their players and your earnings.', '在这台设备上，你仍可以查看你的游戏、玩家和收益。')}</p>
+          <div className="row wrapx"><Button to="/console">{t('Your games', '我的游戏')}</Button></div>
+        </div>
+      </Card>
+    </div>
+  );
+}
+
+function WorkbenchPage() {
   useRegistry();
   const loc = useLocation();
   const pair = query().get('pair');
   const wb = useWorkbench();
   const ov = useData<Overview>('/acp/overview');
-  const live = [...wb.bridges.values()].filter((b) => b.info.agent);
+  const live = [...wb.bridges.values()].filter((b) => b.info.agent && !b.info.starter);
+  // folders where the workbench runs with no agent of its own yet: agents start there from this page
+  const starters = [...wb.bridges.values()].filter((b) => b.info.starter);
   void loc;
   // While agents run, the bench is the whole page: it fills the window, without the site's header, bar or footer, and
   // its own header leads back to the console. Pairing a computer and the first setup stay ordinary console pages.
@@ -133,7 +158,7 @@ export function Workbench() {
     return (
       <div className="wb-full">
         {reconnecting}
-        <Bench bridges={live} teams={wb.teams} teamError={wb.teamError} ov={ov.data} reloadOv={ov.reload} />
+        <Bench bridges={live} starters={starters} teams={wb.teams} teamError={wb.teamError} ov={ov.data} reloadOv={ov.reload} />
       </div>
     );
   }
@@ -147,8 +172,8 @@ export function Workbench() {
         {ov.error && !ov.data && <Fail error={ov.error} retry={ov.reload} />}
         {reconnecting}
         {live.length
-          ? <Bench bridges={live} teams={wb.teams} teamError={wb.teamError} ov={ov.data} reloadOv={ov.reload} />
-          : ov.data ? <Setup ov={ov.data} conn={wb.conn} reloadOv={ov.reload} /> : <Skeleton><SkRows n={4} /></Skeleton>}
+          ? <Bench bridges={live} starters={starters} teams={wb.teams} teamError={wb.teamError} ov={ov.data} reloadOv={ov.reload} />
+          : ov.data ? <Setup ov={ov.data} conn={wb.conn} starters={starters} reloadOv={ov.reload} /> : <div className="wb-first"><Card pad><Skeleton><SkRows n={5} thumb={false} /></Skeleton></Card><div className="wb-first-aside"><Card pad><Skeleton><SkRows n={3} thumb={false} /></Skeleton></Card><Card pad><Skeleton><SkRows n={1} thumb={false} /></Skeleton></Card></div></div>}
       </div>
     </div>
   );
@@ -173,7 +198,7 @@ function PairApproval({ code, onDone }: { code: string; onDone: () => void }) {
         <p>{t('Check that the terminal shows the same code. Once connected, agents you start on this computer can work in the folder you start them in and use HearthCade for your account.', '请确认终端显示的是同一个代码。连接后，你在这台电脑上启动的智能体可以在启动时所在的文件夹中工作，并以你的账户使用 HearthCade。')}</p>
         <dl className="wb-kv">
           <dt>{t('Computer', '电脑')}</dt><dd>{p.host}{p.os ? <span className="dim"> · {p.os}</span> : null}</dd>
-          <dt>{t('Agent', '智能体')}</dt><dd>{p.agent}</dd>
+          {p.agent !== 'Workbench' && <><dt>{t('Agent', '智能体')}</dt><dd>{p.agent}</dd></>}
           {p.cwd && <><dt>{t('Folder', '文件夹')}</dt><dd className="mono clip">{p.cwd}</dd></>}
           {p.from && <><dt>{t('Requested from', '请求来源')}</dt><dd>{p.from}</dd></>}
         </dl>
@@ -274,12 +299,12 @@ function AgentSelect({ value, onChange, running }: { value: string; onChange: (i
   );
 }
 
-/** Pick an agent and get the one command that starts it. */
+/** An agent the page cannot start by itself (another computer or folder, or one outside the list): the one command that
+    starts the workbench there, and for an agent outside the list, its own command. */
 function AgentPicker({ ov, value, onChange, custom, setCustom, select = true }: { ov: Overview; value: string; onChange: (id: string) => void; custom: string; setCustom: (s: string) => void; select?: boolean }) {
   const [name, setName] = useState('');
   const a = agentById(value);
   const isCustom = value === 'custom';
-  const cmd = isCustom ? acpCommand(ov.server, '', custom.trim() || '<command>', name) : acpCommand(ov.server, value);
   return (
     <div className="stack">
       {select && <AgentSelect value={value} onChange={onChange} />}
@@ -292,65 +317,87 @@ function AgentPicker({ ov, value, onChange, custom, setCustom, select = true }: 
           <p className="dim fs-sm">{t('For example: npx -y @scope/agent-acp, uvx my-agent acp, or the path to a program. It talks ACP over its standard input and output; the agent\'s own docs say how to start it that way.', '例如：npx -y @scope/agent-acp、uvx my-agent acp，或某个程序的路径。它需要通过标准输入输出使用 ACP；具体启动方式见该智能体的文档。')}</p>
         </div>
       )}
-      <Code text={cmd} />
-      <p className="dim fs-sm">
-        {a && <>{startsHow(a)}{(a.website || a.repository) && <> <a href={(a.website || a.repository)!} target="_blank" rel="noreferrer">{t('About {name}', '关于 {name}', { name: a.name })}</a>.</>} </>}
-        {t('Run it in your game\'s folder. Needs Node.js 22 or newer. Sign in to the agent the way it asks (for example its own login or API key).', '在你的游戏文件夹中运行。需要 Node.js 22 或更高版本。按智能体自己的方式登录（例如它自带的登录或 API 密钥）。')}
-      </p>
+      <StartCommand origin={ov.server} custom={isCustom ? custom.trim() || 'my-agent --acp' : undefined} name={isCustom ? name : undefined} />
+      {a && <p className="dim fs-sm">{t('Then pick {name} here and start it.', '然后在这里选择 {name} 并启动它。', { name: a.name })}</p>}
     </div>
   );
 }
 
-function Setup({ ov, conn, reloadOv }: { ov: Overview; conn: string; reloadOv: () => void }) {
-  const [agent, setAgent] = useState(() => { try { return agentById(localStorage.getItem('wb.agent') || '')?.id || (localStorage.getItem('wb.agent') === 'custom' ? 'custom' : 'claude-acp'); } catch { return 'claude-acp'; } });
-  const [custom, setCustom] = useState('');
-  const pick = (id: string) => { setAgent(id); try { localStorage.setItem('wb.agent', id); } catch { /* private */ } };
+/** Before any agent runs: one command to start the workbench in a folder, then a pick and a click to start agents. */
+function Setup({ ov, conn, starters, reloadOv }: { ov: Overview; conn: string; starters: BridgeState[]; reloadOv: () => void }) {
   return (
-    <div className="cols wb-setup">
-      <Card title={t('Bring your agent into the console', '把你的智能体带进控制台')}>
-        <ol className="wb-steps">
-          <li>
-            <h3>{t('Pick your agent', '选择你的智能体')}</h3>
-            <p className="mute">{t('Any agent that speaks the Agent Client Protocol: the same ones Zed and JetBrains run.', '任何支持 Agent Client Protocol 的智能体，与 Zed 和 JetBrains 使用的相同。')}</p>
-            <AgentPicker ov={ov} value={agent} onChange={pick} custom={custom} setCustom={setCustom} />
-          </li>
-          <li>
-            <h3>{t('Run it in your game\'s folder', '在你的游戏文件夹中运行')}</h3>
-            <p className="mute">{t('Open a terminal in the folder you want the agent to work in, and run the command above. The agent runs on your computer with your files; this page is its window.', '在希望智能体工作的文件夹中打开终端，运行上面的命令。智能体在你的电脑上运行并使用你的文件，这个页面是它的窗口。')}</p>
-          </li>
-          <li>
-            <h3>{t('Approve the code', '确认代码')}</h3>
-            <p className="mute">{t('The first time, the terminal shows a code and opens this page to approve it. After that the computer is remembered: start any agent there and it appears here.', '首次运行时，终端会显示一个代码并打开此页面让你确认。之后这台电脑会被记住：在那里启动任何智能体都会出现在这里。')}</p>
-            <div className="wb-wait" role="status"><span className={`wb-dot ${conn === 'open' ? 'pulse' : 'warn'}`} />{conn === 'open' ? t('Waiting for an agent to connect…', '正在等待智能体连接…') : t('Connecting to the workbench…', '正在连接工作台…')}</div>
-          </li>
-        </ol>
-      </Card>
-      <div className="stack l">
-        <ModeExplainer current="acp" />
+    <div className="wb-first">
+      {starters.length ? <StartFirst starters={starters} /> : (
+        <Card pad className="wb-first-main">
+          <div className="stack">
+            <div className="wb-first-step"><span className="wb-first-n">1</span><div className="stack s grow">
+              <h2>{t('Start the workbench in your game\'s folder', '在你的游戏文件夹中启动工作台')}</h2>
+              <p className="mute">{t('Run this once. The first time, it shows a code: approve it on this page to connect the computer.', '运行一次即可。首次运行时会显示一个代码，在此页面确认即可连接这台电脑。')}</p>
+            </div></div>
+            <StartCommand origin={ov.server} />
+            <div className="wb-first-step"><span className="wb-first-n">2</span><div className="stack s grow">
+              <h2>{t('Pick your agents here', '在这里选择智能体')}</h2>
+              <p className="mute">{t('Claude, Codex, Gemini CLI and 30 more. Click to start one in that folder, add more the same way, and they work as a team.', 'Claude、Codex、Gemini CLI 等 30 多个。点击即可在该文件夹中启动一个，用同样方式添加更多，它们会组成团队协作。')}</p>
+            </div></div>
+            <div className="wb-wait surface-sub" role="status"><span className={`wb-dot ${conn === 'open' ? 'pulse' : 'warn'}`} />{conn === 'open' ? t('Waiting for your computer…', '正在等待你的电脑…') : t('Connecting to the workbench…', '正在连接工作台…')}</div>
+          </div>
+        </Card>
+      )}
+      <div className="wb-first-aside">
+        <Card title={t('How it works', '工作方式')} pad>
+          <ul className="wb-how">
+            <li><b>{t('On your computer', '在你的电脑上')}</b>{t('Agents run in the workspace folder with your files, and each signs in the way it usually does.', '智能体在工作区文件夹中使用你的文件运行，并用各自平常的方式登录。')}</li>
+            <li><b>{t('As a team', '组成团队')}</b>{t('One agent leads and hands out tasks; the others do them and report back.', '一个智能体主导并分派任务，其他智能体完成后向它汇报。')}</li>
+            <li><b>{t('You stay in charge', '决定权在你')}</b>{t('Commands and file changes wait for your approval. Ctrl+C in the terminal stops everything.', '运行命令和修改文件都要等你批准。在终端按 Ctrl+C 即可全部停止。')}</li>
+          </ul>
+        </Card>
         <Machines ov={ov} reload={reloadOv} />
       </div>
     </div>
   );
 }
 
-/** The two ways to work, in the creator's words (no protocol names): the workbench, which we recommend, and the creator's own agent. */
-export function ModeExplainer({ current }: { current: 'mcp' | 'acp' }) {
+/** The workbench runs in a folder with no agent yet: pick one and start it there. */
+function StartFirst({ starters }: { starters: BridgeState[] }) {
+  const [target, setTarget] = useState(starters[0].info.id);
+  const tb = starters.find((x) => x.info.id === target) || starters[0];
+  const [agent, setAgent] = useState(() => { try { return agentById(localStorage.getItem('wb.agent') || '')?.id || 'claude-acp'; } catch { return 'claude-acp'; } });
+  const [err, setErr] = useState(''), [sent, setSent] = useState('');
+  const { busy, act } = useAct();
+  const a = agentById(agent);
+  const start = () => act('launch', async () => {
+    if (!a) return;
+    setErr('');
+    try { localStorage.setItem('wb.agent', a.id); } catch { /* private */ }
+    try { await launchAgent(tb.info.id, a.id); setSent(a.name); } catch (e: any) { setErr(String(e?.message || e)); }
+  });
   return (
-    <Card title={t('Two ways to work', '两种工作方式')} pad>
-      <div className="wb-modes">
-        <div className={current === 'acp' ? 'on' : ''}>
-          <span className="way-tag">{t('Recommended', '推荐')}</span><b>{WAY_TEXT.bench.title()}</b>
-          <p>{WAY_TEXT.bench.sub()}</p>
-          <p>{WAY_TEXT.team()}</p>
-          {current !== 'acp' && <Link to="/console/workbench" className="fs-sm">{t('Open the workbench', '打开工作台')} →</Link>}
-        </div>
-        <div className={current === 'mcp' ? 'on' : ''}>
-          <b>{WAY_TEXT.own.title()}</b>
-          <p>{WAY_TEXT.own.sub()}</p>
-          {current !== 'mcp' && <Link to="/console#connect" className="fs-sm">{t('Connect your own agent', '连接你自己的智能体')} →</Link>}
-        </div>
+    <Card pad className="wb-first-main">
+      <div className="stack">
+        <div className="wb-first-step"><span className="wb-first-n done">✓</span><div className="stack s grow">
+          <h2>{t('Your computer is ready', '你的电脑已就绪')}</h2>
+          {starters.length > 1
+            ? <select className="input" value={tb.info.id} onChange={(e) => setTarget(e.target.value)} aria-label={t('Computer and folder', '电脑和文件夹')}>
+                {starters.map((x) => <option key={x.info.id} value={x.info.id}>{x.info.host} · {x.info.cwd}</option>)}
+              </select>
+            : <p className="mute">{t('Workspace', '工作区')}: <span className="mono">{tb.info.cwd}</span> <span className="dim">· {tb.info.host}</span></p>}
+          <p className="dim fs-sm">{t('The folder you ran the command in. Agents you start here work in it. To use another folder, run the command there too.', '这是你运行命令时所在的文件夹，在这里启动的智能体会在其中工作。要使用其他文件夹，在那里也运行一次命令。')}</p>
+        </div></div>
+        <div className="wb-first-step"><span className="wb-first-n">2</span><div className="stack s grow">
+          <h2>{t('Pick an agent to start', '选择要启动的智能体')}</h2>
+          <p className="mute">{t('It works in that folder with your files. Add more agents later and they work as a team.', '它会在该文件夹中使用你的文件工作。之后可以添加更多智能体，它们会组成团队协作。')}</p>
+        </div></div>
+        <AgentSelect value={agent} onChange={(id) => { setAgent(id); setErr(''); setSent(''); }} />
+        {agent === 'custom'
+          ? <p className="dim fs-sm">{t('An agent outside the list starts from a terminal: stop the workbench there with Ctrl+C and start it with that agent\'s command, as shown under "Another agent" when you add one later.', '列表之外的智能体需要在终端中启动：在终端按 Ctrl+C 停止工作台，再用该智能体的命令启动（之后添加智能体时，“其他智能体”下会给出命令）。')}</p>
+          : a && (
+            <div className="stack s">
+              <div className="row wrapx"><Button variant="primary" onClick={start} disabled={busy === 'launch' || !!sent}>{sent ? t('Starting {name}…', '正在启动 {name}…', { name: sent }) : t('Start {name}', '启动 {name}', { name: a.name })}</Button></div>
+              <p className="dim fs-sm">{startsHow(a)} {t('Sign in to it the way it asks, for example with its own login or an API key.', '按它要求的方式登录，例如它自带的登录或 API 密钥。')}</p>
+            </div>
+          )}
+        {err && <Notice tone="bad">{err}</Notice>}
       </div>
-      <p className="dim fs-sm">{WAY_TEXT.both()}</p>
     </Card>
   );
 }
@@ -388,7 +435,7 @@ function pickSession(b: BridgeState, sessions: SessionInfo[], blank: (x: Session
 }
 
 // ----- the bench: agents, sessions, conversation --------------------------------------------------------------------
-function Bench({ bridges, teams, teamError, ov, reloadOv }: { bridges: BridgeState[]; teams: Team[]; teamError: { place: string; error: string; at: number } | null; ov: Overview | null; reloadOv: () => void }) {
+function Bench({ bridges, starters, teams, teamError, ov, reloadOv }: { bridges: BridgeState[]; starters: BridgeState[]; teams: Team[]; teamError: { place: string; error: string; at: number } | null; ov: Overview | null; reloadOv: () => void }) {
   const { toast } = useApp();
   useEffect(() => { if (teamError) toast(teamError.error, true); }, [teamError?.at]);
   const [teamSet, setTeamSet] = useState<string | null>(null);
@@ -444,6 +491,8 @@ function Bench({ bridges, teams, teamError, ov, reloadOv }: { bridges: BridgeSta
     addEventListener('pointermove', move); addEventListener('pointerup', up);
   };
 
+  const side = useWidth('wb.side.w', 250, 200, 420), railW = useWidth('wb.rail.w', 290, 240, 480);
+
   const choose = (id: string) => { setSel(id); setSid(''); };
   const shown = shownTeams(teams), teamed = new Set(shown.flatMap((x) => x.members.map((m) => m.bridge).filter(Boolean) as string[]));
   const tm = teamOf(shown, b);
@@ -451,7 +500,9 @@ function Bench({ bridges, teams, teamError, ov, reloadOv }: { bridges: BridgeSta
 
   return (
     <div ref={benchRef} className={`wb${rail ? ' rail-open' : ''}${sideOff ? ' side-off' : ''}${railOff ? ' rail-off' : ''}${!isNarrow && pvOn ? ' pv-on' : ''}${isNarrow && pvTab ? ' pv-tab' : ''}`}
-      style={pvW ? { ['--pv-w' as string]: `${pvW}px` } : undefined}>
+      style={{ ...(pvW ? { ['--pv-w' as string]: `${pvW}px` } : {}), ['--side-w' as string]: `${side.w}px`, ['--rail-w' as string]: `${railW.w}px` }}>
+      <Resizer edge="side" width={side} box={benchRef} label={t('Resize the agent list', '调整智能体列表宽度')} />
+      <Resizer edge="rail" width={railW} box={benchRef} label={t('Resize the side panel', '调整侧边面板宽度')} />
       <aside className="wb-side" aria-label={t('Agents and sessions', '智能体与会话')}>
         <div className="wb-side-h">{t('Agents', '智能体')}{otherAsks > 0 && <Badge tone="accent">{otherAsks}</Badge>}</div>
         <div className="wb-bridges">
@@ -464,7 +515,7 @@ function Bench({ bridges, teams, teamError, ov, reloadOv }: { bridges: BridgeSta
             return (
               <div key={team.place} className="wb-team" role="group" aria-label={t('Agents in {folder}', '{folder} 中的智能体', { folder: base(first?.info.cwd || '') })}>
                 <div className="wb-team-top"><span className="clip dim fs-sm">{base(first?.info.cwd || '')}</span></div>
-                <TeamHeader team={team} onSettings={() => setTeamSet(team.place)} />
+                <TeamHeader team={team} onSettings={() => { setAdding(false); setTeamSet((v) => (v === team.place ? null : team.place)); }} />
                 {ordered.map((m) => { const x = bridges.find((y) => y.info.id === m.bridge)!; return <BridgeRow key={x.info.id} x={x} on={x === b} onClick={() => choose(x.info.id)} name={m.name || agentTitle(x)} sub={m.role ? m.role : `${agentTitle(x)}`} lead={m === lead} member={!!lead && m !== lead} />; })}
                 {team.mode === 'lead' && !team.active && <p className="dim fs-xs wb-team-note">{t('The lead is not connected: each agent works on its own until it is back, or choose another lead.', '主导未连接：在它回来或你选择新的主导之前，每个智能体独立工作。')}</p>}
               </div>
@@ -472,7 +523,7 @@ function Bench({ bridges, teams, teamError, ov, reloadOv }: { bridges: BridgeSta
           })}
           {bridges.filter((x) => !teamed.has(x.info.id)).map((x) => <BridgeRow key={x.info.id} x={x} on={x === b} onClick={() => choose(x.info.id)} name={agentTitle(x)} sub={`${x.info.host} · ${base(x.info.cwd || x.cwd || '')}`} />)}
         </div>
-        <button className="wb-add" onClick={() => setAdding(true)}>+ {t('Add an agent', '添加智能体')}</button>
+        <button className="wb-add" data-opens-panel onClick={() => { setTeamSet(null); setAdding((v) => !v); }}>+ {t('Add an agent', '添加智能体')}</button>
 
         <div className="wb-side-h">
           {t('Sessions', '会话')}
@@ -500,22 +551,94 @@ function Bench({ bridges, teams, teamError, ov, reloadOv }: { bridges: BridgeSta
       </aside>
 
       {teamSet && shown.find((x) => x.place === teamSet) && (
-        <Modal onClose={() => setTeamSet(null)} wide>
+        <SidePanel title={t('Team', '团队')} onClose={() => setTeamSet(null)}>
           <TeamSettings team={shown.find((x) => x.place === teamSet)!} onClose={() => setTeamSet(null)} />
-        </Modal>
+        </SidePanel>
       )}
       {adding && ov && (
-        <Modal onClose={() => setAdding(false)} wide>
-          <div className="stack l pad-l">
-            <h2 className="wb-modal-h">{t('Add an agent', '添加智能体')}</h2>
+        <SidePanel title={t('Add an agent', '添加智能体')} onClose={() => setAdding(false)}>
+          <div className="stack l">
             <p className="mute">{t('Run more agents side by side: one of each kind per folder. Each shows up in the list on the left.', '同时运行多个智能体：每个文件夹中每种智能体最多一个。每个都会出现在左侧列表中。')}</p>
-            <AddAgent ov={ov} bridges={bridges} current={b} onStarted={(want) => { setWant(want); setAdding(false); }} />
+            <AddAgent ov={ov} bridges={bridges} starters={starters} current={b} onStarted={(want) => { setWant(want); setAdding(false); }} />
             <Machines ov={ov} reload={reloadOv} />
-            <div className="row"><Button onClick={() => setAdding(false)}>{t('Done', '完成')}</Button></div>
           </div>
-        </Modal>
+        </SidePanel>
       )}
     </div>
+  );
+}
+
+/** A column width the creator drags, kept on this device, between a minimum and a maximum. */
+function useWidth(key: string, def: number, min: number, max: number) {
+  const clamp = (v: number) => Math.round(Math.min(max, Math.max(min, v)));
+  const [w, setW] = useState(() => { try { const v = Number(localStorage.getItem(key)); return v ? clamp(v) : def; } catch { return def; } });
+  const save = (v: number) => { try { localStorage.setItem(key, String(v)); } catch { /* private */ } };
+  return { w, min, max, def, set: (v: number) => setW(clamp(v)), save, reset: () => { setW(def); try { localStorage.removeItem(key); } catch { /* private */ } } };
+}
+/**
+ * The handle on the inner edge of the agent list or the right panel: drag it, or focus it and use the arrow keys
+ * (Shift for bigger steps); a double click puts the default width back. The conversation keeps at least 380px.
+ */
+function Resizer({ edge, width, box, label }: { edge: 'side' | 'rail'; width: ReturnType<typeof useWidth>; box: React.RefObject<HTMLDivElement | null>; label: string }) {
+  const [on, setOn] = useState(false);
+  const room = () => {
+    const el = box.current; if (!el) return width.max;
+    const cs = getComputedStyle(el), other = edge === 'side' ? parseFloat(cs.getPropertyValue('--rail-w')) || 0 : parseFloat(cs.getPropertyValue('--side-w')) || 0;
+    const otherShown = edge === 'side' ? !el.classList.contains('rail-off') && !el.classList.contains('pv-on') : !el.classList.contains('side-off');
+    return Math.max(width.min, el.clientWidth - 380 - (otherShown ? other : 0));
+  };
+  const down = (e: React.PointerEvent<HTMLDivElement>) => {
+    const el = box.current; if (!el || e.button !== 0) return;
+    e.preventDefault(); e.currentTarget.setPointerCapture(e.pointerId);
+    const r = el.getBoundingClientRect(), limit = room();
+    let w = width.w;
+    setOn(true); el.classList.add('resizing');
+    const move = (ev: PointerEvent) => { w = Math.min(limit, edge === 'side' ? ev.clientX - r.left : r.right - ev.clientX); width.set(w); };
+    const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); setOn(false); el.classList.remove('resizing'); width.save(Math.round(Math.min(width.max, Math.max(width.min, w)))); };
+    addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
+  };
+  const key = (e: KeyboardEvent<HTMLDivElement>) => {
+    const step = e.shiftKey ? 48 : 16, grow = edge === 'side' ? 'ArrowRight' : 'ArrowLeft', shrink = edge === 'side' ? 'ArrowLeft' : 'ArrowRight';
+    let v: number | null = null;
+    if (e.key === grow) v = width.w + step; else if (e.key === shrink) v = width.w - step;
+    else if (e.key === 'Home') v = width.min; else if (e.key === 'End') v = width.max;
+    if (v === null) return;
+    e.preventDefault();
+    v = Math.round(Math.min(room(), width.max, Math.max(width.min, v)));
+    width.set(v); width.save(v);
+  };
+  return <div className={`wb-resize ${edge}${on ? ' on' : ''}`} role="separator" aria-orientation="vertical" aria-label={label} aria-valuemin={width.min} aria-valuemax={width.max} aria-valuenow={width.w}
+    tabIndex={0} title={t('Drag to resize, double-click to reset', '拖动调整宽度，双击恢复默认')} onPointerDown={down} onKeyDown={key} onDoubleClick={width.reset} />;
+}
+
+/**
+ * A panel that slides in at the right edge, next to what opened it, instead of a dialog in the middle of the screen:
+ * the conversation stays in view. Escape, the close button or a click outside closes it (a list it opened, which floats
+ * outside it, counts as inside).
+ */
+function SidePanel({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLElement>(null);
+  const close = useRef(onClose); close.current = onClose;
+  useEffect(() => {
+    const back = document.activeElement as HTMLElement | null;
+    ref.current?.focus();
+    const key = (e: globalThis.KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented) close.current(); };
+    const down = (e: MouseEvent | TouchEvent) => {
+      const el = e.target as Element | null;
+      if (!el || !el.isConnected || ref.current?.contains(el) || el.closest('.wb-asel-pop, [data-opens-panel], .toast, .modal')) return;
+      close.current();
+    };
+    addEventListener('keydown', key); document.addEventListener('mousedown', down); document.addEventListener('touchstart', down);
+    return () => { removeEventListener('keydown', key); document.removeEventListener('mousedown', down); document.removeEventListener('touchstart', down); back?.focus?.(); };
+  }, []);
+  return createPortal(
+    <aside className="wb-sheet surface-side" ref={ref} tabIndex={-1} role="dialog" aria-label={title}>
+      <header className="wb-sheet-h">
+        <h2>{title}</h2>
+        <button type="button" className="wb-x" onClick={onClose} aria-label={t('Close', '关闭')}><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg></button>
+      </header>
+      <div className="wb-sheet-b">{children}</div>
+    </aside>, document.fullscreenElement || document.body,
   );
 }
 
@@ -529,9 +652,10 @@ const folderKey = (cwd: unknown, os: unknown) => {
 const samePlace = (a: BridgeState, b: BridgeState) => (a.info.host || '').toLowerCase() === (b.info.host || '').toLowerCase() && folderKey(a.info.cwd, a.info.os) === folderKey(b.info.cwd, b.info.os);
 
 /** Another agent: started from here in a folder where one already runs, or by its command anywhere else. */
-function AddAgent({ ov, bridges, current, onStarted }: { ov: Overview; bridges: BridgeState[]; current: BridgeState; onStarted: (want: { agentId: string; host?: string; cwd?: string }) => void }) {
+function AddAgent({ ov, bridges, starters, current, onStarted }: { ov: Overview; bridges: BridgeState[]; starters: BridgeState[]; current: BridgeState; onStarted: (want: { agentId: string; host?: string; cwd?: string }) => void }) {
   // the folders an agent can be started in from the console: where a bridge that can start others runs
-  const targets = bridges.filter((x) => x.info.launch);
+  // (the workbench itself where it runs, else an agent started from a terminal), one per folder
+  const targets = [...starters, ...bridges.filter((x) => x.info.launch)].filter((x, i, all) => all.findIndex((y) => samePlace(x, y)) === i);
   const [target, setTarget] = useState(() => (targets.find((x) => samePlace(x, current)) || targets[0])?.info.id || '');
   const tb = targets.find((x) => x.info.id === target) || targets[0];
   const here = (x: BridgeState) => !!tb && samePlace(x, tb);
@@ -575,7 +699,9 @@ function AddAgent({ ov, bridges, current, onStarted }: { ov: Overview; bridges: 
       {err && <Notice tone="bad">{err}</Notice>}
       <p className="dim fs-sm">
         {startsHow(a)}{' '}
-        {t('It stops when the first agent in that folder stops.', '该文件夹中的第一个智能体停止时，它也会停止。')}
+        {tb.info.starter
+          ? t('It stops when the workbench in that terminal stops (Ctrl+C).', '当该终端中的工作台停止时（Ctrl+C），它也会停止。')
+          : t('It stops when the first agent in that folder stops.', '该文件夹中的第一个智能体停止时，它也会停止。')}
       </p>
       <details className="wb-more">
         <summary>{t('Another computer or folder? Run it in a terminal', '其他电脑或文件夹？在终端中运行')}</summary>
@@ -929,7 +1055,7 @@ function Starting({ b }: { b: BridgeState }) {
 function ItemView({ it, cwd, b, mode }: { it: Item; cwd?: string; b?: BridgeState; mode?: { id: string; name: string } }) {
   switch (it.kind) {
     case 'user':
-      if (it.task) return <div className="wb-msg task"><div className="wb-task-from">{t('Task from {lead}', '{lead} 派发的任务', { lead: it.task.from })}{it.task.attempt && it.task.attempt > 1 ? ` · ${t('attempt {n}', '第 {n} 次', { n: it.task.attempt })}` : ''}</div>{it.blocks.map((c, i) => <Block key={i} c={c} />)}</div>;
+      if (it.task) return <div className="wb-msg task surface-sub"><div className="wb-task-from">{t('Task from {lead}', '{lead} 派发的任务', { lead: it.task.from })}{it.task.attempt && it.task.attempt > 1 ? ` · ${t('attempt {n}', '第 {n} 次', { n: it.task.attempt })}` : ''}</div>{it.blocks.map((c, i) => <Block key={i} c={c} />)}</div>;
       return <div className="wb-msg user">{it.intervene && <div className="wb-task-from">{t('You stepped in', '你的临时介入')}</div>}{it.blocks.map((c, i) => <Block key={i} c={c} />)}</div>;
     case 'notice': return <div className="wb-end labelled agent"><span>{it.text}</span></div>;
     case 'agent': {
