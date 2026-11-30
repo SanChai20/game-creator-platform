@@ -1,8 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ago, api, ApiError, bytes, date, dateTime, Fail, Link, num, playTime, series, t, tr, usd, useAct, useApp, useData, count } from '../lib';
 import { Badge, Bars, Button, Card, ChartBlock, CheckRow, Input, ListPager, PageHeader, SearchInput, Stat, StatGrid, StatusBadge, Switch, RowMenu, Select, Table, useClientPage } from '../ui';
-import { AdminSkeleton } from '../skeletons';
-import { Sk, Skeleton, SkText } from '../ui/skeleton';
+import { Sk, Skeleton, SkBars, SkLines, SkT, SkTable, SkText } from '../ui/skeleton';
 import { adminTabs } from '../areas';
 
 const MB = 1024 * 1024;
@@ -19,13 +18,92 @@ export function Admin({ tab }: { tab: string }) {
   );
 }
 
+// ---- outlines: each tab while it loads, in the tab's own cards with its real titles, labels and column names ----------
+const HEADS = {
+  flags: [[t('Game', '游戏'), t('Creator', '创作者'), t('Why', '原因'), t('When', '时间')], [3]],
+  wd: [[t('Creator', '创作者'), t('Amount', '金额'), t('Method', '方式'), t('Status', '状态'), t('Requested', '申请时间'), ''], [1]],
+  refunds: [[t('Game', '游戏'), t('Buyer', '买家'), t('Price', '价格'), t('Played', '已游玩'), t('Asked', '申请时间'), t('Status', '状态'), t('Books', '账目'), ''], [2]],
+  sales: [[t('Game', '游戏'), t('Buyer', '买家'), t('Creator', '创作者'), t('Price', '价格'), t('Platform', '平台'), t('Creator', '创作者'), t('Status', '状态'), t('When', '时间'), ''], [3, 4, 5]],
+  pay: [[t('User', '用户'), t('Amount', '金额'), t('Source', '来源'), t('When', '时间')], [1]],
+} as unknown as Record<string, [string[], number[]]>;
+/** Rows of a table on their way, under the table's real column names. */
+const TableSk = ({ h, rows = 3 }: { h: [ReactNode[], number[]]; rows?: number }) => <Skeleton><SkTable rows={rows} head={h[0]} num={h[1]} /></Skeleton>;
+const USERS_SEARCH = () => t('Search by email or name', '按邮箱或名称搜索');
+const GAMES_SEARCH = () => t('Search by title, address or creator email', '按标题、地址或创作者邮箱搜索');
+const SearchSk = ({ placeholder }: { placeholder: string }) => <div className="admin-tools"><SearchInput placeholder={placeholder} disabled /></div>;
+
+const OverviewSkeleton = () => (
+  <Skeleton className="stack l">
+    <StatGrid>{[t('Users', '用户'), t('Games live', '在线游戏'), t('Plays, 30 days', '近 30 天游玩'), t('Platform revenue', '平台收入'), t('Game sales', '游戏销售额'), t('Skill sales', '技能销售额'), t('Owed to creators', '应付创作者')].map((l, i) => <Stat key={i} tone={i === 3 ? 'accent' : undefined} label={l} value={<SkT w={40 + (i * 17) % 40} />} sub={<SkLines lines={i === 3 ? 3 : 2} />} />)}</StatGrid>
+    <div className="cols">
+      <Card title={t('Last 30 days', '近 30 天')} pad><div className="stack l">{[t('Plays per day', '每日游玩次数'), t('Sign-ups per day', '每日注册'), t('Sales per day (USD)', '每日销售额（美元）')].map((l, i) => <ChartBlock key={i} label={l}><SkBars /></ChartBlock>)}</div></Card>
+      <Card title={t('System', '系统状态')} pad><div>{[t('Game deployment', '游戏部署'), t('Browser verification', '浏览器验证'), t('Payments (Stripe)', '支付（Stripe）'), t('Stripe webhook', 'Stripe Webhook')].map((l, i) => <div key={i} className="check"><Sk kind="dot" className="sk-round" w={20} h={20} style={{ marginTop: 1 }} /><div><b>{l}</b><div className="mute fs-sm"><SkT w={90 + (i * 31) % 70} /></div></div></div>)}</div></Card>
+    </div>
+    <div className="cols">
+      <Card title={t('Scheduled jobs', '定时任务')} aside={t('They run on their own; nothing here needs doing', '自动运行，无需手动操作')} pad><div>{Object.values(JOB_LABEL()).map((l, i) => <div key={i} className="check"><Sk kind="dot" className="sk-round" w={20} h={20} style={{ marginTop: 1 }} /><div><b>{l}</b><div className="mute fs-sm"><SkT w={110} /></div></div></div>)}</div></Card>
+      <Card title={t('Today\'s picks', '今日推荐')} aside={t('Chosen every day from play numbers and ratings', '每天根据游玩数据与评分自动选出')} pad><SkText lines={3} /></Card>
+    </div>
+    <Card title={t('Flagged uploads', '被标记的上传')} aside={t('copies of other creators\' games and uploads that are not games, caught before publishing', '发布前拦截的抄袭作品与非游戏上传')}><TableSk h={HEADS.flags} /></Card>
+  </Skeleton>
+);
+
+const SettingsSkeleton = () => (
+  <Skeleton className="stack l" style={{ maxWidth: 900 }}>
+    {[3, 3, 5, 4, 4].map((n, g) => <Card key={g} title={<SkT w={90 + (g * 37) % 70} />}>{Array.from({ length: n }, (_, k) => <div key={k} className="set-row"><div><b><SkT w={140 + (k * 37) % 120} /></b><div className="dim mono fs-xs"><SkT w={110} /></div></div><div className="row"><input className="input" disabled /></div></div>)}</Card>)}
+  </Skeleton>
+);
+
+const USERS_HEAD = () => [t('User', '用户'), t('Status', '状态'), t('Games', '游戏'), t('Balance', '余额'), t('Bought', '已购'), t('Played', '游玩'), t('Joined', '注册'), t('Seen', '最近活跃'), ''];
+const GAMES_HEAD = () => [t('Game', '游戏'), t('Status', '状态'), t('Price', '价格'), t('Plays', '游玩'), t('7 days', '近 7 天'), t('Time', '时长'), t('Rating', '评分'), t('Sales', '销量'), t('Fees', '平台分成'), t('Errors', '错误'), t('Storage', '存储空间'), ''];
+const UsersTableSkeleton = () => <Card><Skeleton><SkTable dense sub rows={8} head={USERS_HEAD()} num={[2, 3, 4, 5]} /></Skeleton></Card>;
+const GamesTableSkeleton = () => <Card><Skeleton><SkTable dense sub rows={8} head={GAMES_HEAD()} num={[2, 3, 4, 5, 6, 7, 8, 9, 10]} /></Skeleton></Card>;
+
+function DailyChallengesSkeleton() {
+  return (
+    <Card title={t('Daily challenge', '每日挑战')} pad>
+      <Skeleton className="stack s"><SkText lines={2} />{[0, 1, 2, 3, 4, 5, 6].map((i) => <div key={i} className="row"><Sk w={96} h={15} /><Sk w={`${30 + (i * 13) % 30}%`} h={15} /><Sk kind="slab" w={70} h={30} style={{ marginLeft: 'auto' }} /></div>)}</Skeleton>
+    </Card>
+  );
+}
+
+const PlayerReportsSkeleton = () => <Skeleton className="stack">{[0, 1].map((i) => <Card key={i} pad><div className="stack s"><div className="row" style={{ justifyContent: 'space-between' }}><b><SkT w={160} /></b><span className="mute fs-sm"><SkT w={110} /></span></div><div><Sk kind="tag" className="sk-badge" w={110} /></div><p><SkLines lines={2} /></p></div></Card>)}</Skeleton>;
+const ReportsHead = ({ title }: { title: ReactNode }) => <h2 className="h3">{title}</h2>;
+const ReportListSkeleton = () => <Skeleton><div className="card"><div className="pad"><Sk w="min(360px, 70%)" /></div></div></Skeleton>;
+
+/** An admin tab while the app starts or the tab loads: the header and the tab's own outline. */
+export function AdminSkeleton({ tab }: { tab: string }) {
+  return (
+    <div className="wrap page">
+      <PageHeader eyebrow={t('Admin', '管理后台')} title={tabs().find(([k]) => k === tab)?.[1] || t('Admin', '管理后台')} />
+      {tab === 'overview' ? <OverviewSkeleton /> : tab === 'settings' ? <SettingsSkeleton />
+        : tab === 'users' ? <div className="stack l"><SearchSk placeholder={USERS_SEARCH()} /><UsersTableSkeleton /></div>
+        : tab === 'games' ? <div className="stack l"><DailyChallengesSkeleton /><SearchSk placeholder={GAMES_SEARCH()} /><GamesTableSkeleton /></div>
+        : tab === 'money' ? <div className="stack l">
+            <Card title={t('Withdrawals', '提现')}><TableSk h={HEADS.wd} /></Card>
+            <Card title={t('Refunds', '退款')}><TableSk h={HEADS.refunds} /></Card>
+            <Card title={t('Game sales', '游戏销售')}><TableSk h={HEADS.sales} /></Card>
+            <div className="cols"><Card title={t('Creator fee payments', '创作者费用')}><TableSk h={HEADS.pay} /></Card><Card title={t('Give a player a game', '赠送游戏')}><div className="pad stack"><p className="mute fs-sm">{GRANT_NOTE()}</p><Input type="email" disabled placeholder={t('Player email', '玩家邮箱')} /><Input mono disabled placeholder={t('Game address (the part after /g/) or project id', '游戏地址（/g/ 之后的部分）或项目 ID')} /><div><span className="btn btn-secondary" aria-disabled="true">{t('Grant access', '授予访问权限')}</span></div></div></Card></div>
+          </div>
+        : tab === 'reports' ? <div className="stack l">
+            <section className="stack"><ReportsHead title={t('Reported games', '被举报的游戏')} /><ReportListSkeleton /></section>
+            <section className="stack"><ReportsHead title={t('Reported clips and levels', '被举报的片段和关卡')} /><ReportListSkeleton /></section>
+            <ReportsHead title={t('Reported players', '被举报的玩家')} />
+            <div className="admin-tools row"><label className="row fs-sm"><Switch checked={false} disabled readOnly /> {t('Show closed reports', '显示已处理的举报')}</label></div>
+            <PlayerReportsSkeleton />
+          </div>
+        : null}
+    </div>
+  );
+}
+const GRANT_NOTE = () => t('For support cases and testing. No charge is made and the creator is not credited.', '用于客服或测试场景。不产生扣款，创作者也不会获得收益。');
+
 function FlaggedUploads() {
   const [page, setPage] = useState(1);
   const { data, error, loading, reload } = useData<any>(`/admin/flags?page=${page}&per_page=20`);
   return (
     <Card title={t('Flagged uploads', '被标记的上传')} aside={t('copies of other creators\' games and uploads that are not games, caught before publishing', '发布前拦截的抄袭作品与非游戏上传')}>
       {error && !data ? <div className="pad"><Fail error={error} retry={reload} /></div>
-        : loading && !data ? <div className="pad mute">{t('Loading…', '加载中…')}</div>
+        : loading && !data ? <TableSk h={HEADS.flags} />
         : data?.flags?.length ? (
           <>
             <Table><thead><tr><th>{t('Game', '游戏')}</th><th>{t('Creator', '创作者')}</th><th>{t('Why', '原因')}</th><th className="n">{t('When', '时间')}</th></tr></thead>
@@ -40,7 +118,7 @@ function FlaggedUploads() {
 function Overview() {
   const { data, error, loading, reload } = useData<any>('/admin/overview');
   if (error && !data) return <Fail error={error} retry={reload} />;
-  if (loading && !data) return <AdminSkeleton tab="overview" />;
+  if (loading && !data) return <OverviewSkeleton />;
   const h = data.health, items: [string, boolean, string][] = [
     [t('Game deployment', '游戏部署'), h.deploy, h.deploy ? `${t('driver', '驱动')}: ${h.driver}` : t('CF_API_TOKEN and CF_ACCOUNT_ID are not set', '未设置 CF_API_TOKEN 与 CF_ACCOUNT_ID')],
     [t('Browser verification', '浏览器验证'), h.browser, h.browser ? t('ready', '就绪') : t('no browser binding', '缺少浏览器绑定')],
@@ -101,7 +179,7 @@ function Settings() {
   useEffect(() => { setDraft({}); }, [data]);
   const groups = useMemo(() => { const g = new Map<string, string[]>(); for (const [k, d] of Object.entries(data?.defs || {})) g.set(d.group, [...(g.get(d.group) || []), k]); return [...g.entries()]; }, [data]);
   if (error && !data) return <Fail error={error} retry={reload} />;
-  if (loading && !data) return <AdminSkeleton tab="settings" />;
+  if (loading && !data) return <SettingsSkeleton />;
   const show = (k: string) => { const d = data!.defs[k], v = data!.values[k]; return k in draft ? draft[k] : d.type === 'cents' ? (v / 100).toFixed(2) : d.type === 'bytes' ? String(Math.round((v / MB) * 100) / 100) : d.type === 'bool' ? !!v : String(v); };
   const dirty = Object.keys(draft).length;
   const save = () => act('save', async () => {
@@ -155,8 +233,8 @@ function Users() {
   };
   return (
     <div className="stack l">
-      <div className="admin-tools"><SearchInput placeholder={t('Search by email or name', '按邮箱或名称搜索')} value={q} onChange={(e) => setQ(e.target.value)} /></div>
-      {error && !data ? <Fail error={error} retry={reload} /> : loading && !data ? <AdminSkeleton tab="table" /> : (
+      <div className="admin-tools"><SearchInput placeholder={USERS_SEARCH()} value={q} onChange={(e) => setQ(e.target.value)} /></div>
+      {error && !data ? <Fail error={error} retry={reload} /> : loading && !data ? <UsersTableSkeleton /> : (
         <Card><Table dense stickyEnd>
           <thead><tr><th>{t('User', '用户')}</th><th>{t('Status', '状态')}</th><th className="n">{t('Games', '游戏')}</th><th className="n">{t('Balance', '余额')}</th><th className="n">{t('Bought', '已购')}</th><th className="n">{t('Played', '游玩')}</th><th>{t('Joined', '注册')}</th><th>{t('Seen', '最近活跃')}</th><th /></tr></thead>
           <tbody>{data.users.map((u: any) => (
@@ -300,11 +378,7 @@ function DailyChallenges() {
   const [edit, setEdit] = useState<{ day: string; game: string; board: string } | null>(null);
   if (error && !data) return <Fail error={error} retry={reload} />;
   // while it loads, the same card with seven day rows, so the search and the table below do not move when it arrives
-  if (!data) return (
-    <Card title={t('Daily challenge', '每日挑战')} pad>
-      <Skeleton className="stack s"><SkText lines={2} />{[0, 1, 2, 3, 4, 5, 6].map((i) => <div key={i} className="row"><Sk w={96} h={15} /><Sk w={`${30 + (i * 13) % 30}%`} h={15} /><Sk kind="slab" w={70} h={30} style={{ marginLeft: 'auto' }} /></div>)}</Skeleton>
-    </Card>
-  );
+  if (!data) return <DailyChallengesSkeleton />;
   const today = data.days[0]?.day;
   const game = edit ? data.games.find((g) => g.id === edit.game) : null;
   const save = () => edit && act('dc' + edit.day, async () => { await api(`/admin/challenges/${edit.day}`, { method: 'PUT', body: { project: edit.game, board: edit.board } }); setEdit(null); await reload(); }, t('The daily challenge is set.', '每日挑战已设置。'));
@@ -357,8 +431,8 @@ function Games() {
       <StorageRequests onChange={reload} />
       <DailyChallenges />
       {release && <ReleasePanel key={release.id} game={release} onClose={() => { setRelease(null); void reload(); }} />}
-      <div className="admin-tools"><SearchInput placeholder={t('Search by title, address or creator email', '按标题、地址或创作者邮箱搜索')} value={q} onChange={(e) => setQ(e.target.value)} /></div>
-      {error && !data ? <Fail error={error} retry={reload} /> : loading && !data ? <AdminSkeleton tab="table" /> : (
+      <div className="admin-tools"><SearchInput placeholder={GAMES_SEARCH()} value={q} onChange={(e) => setQ(e.target.value)} /></div>
+      {error && !data ? <Fail error={error} retry={reload} /> : loading && !data ? <GamesTableSkeleton /> : (
         <Card><Table dense stickyEnd>
           <thead><tr><th>{t('Game', '游戏')}</th><th>{t('Status', '状态')}</th><th className="n">{t('Price', '价格')}</th><th className="n">{t('Plays', '游玩')}</th><th className="n">{t('7 days', '近 7 天')}</th><th className="n">{t('Time', '时长')}</th><th className="n">{t('Rating', '评分')}</th><th className="n">{t('Sales', '销量')}</th><th className="n">{t('Fees', '平台分成')}</th><th className="n">{t('Errors', '错误')}</th><th className="n">{t('Storage', '存储空间')}</th><th /></tr></thead>
           <tbody>{data.games.map((g: any) => (
@@ -405,7 +479,7 @@ function MoneyWithdrawals({ stamp, bump }: { stamp: number; bump: () => void }) 
   return (
     <Card title={t('Withdrawals', '提现')} actions={waiting > 0 ? <Badge tone="accent">{waiting} {t('waiting', '笔待处理')}</Badge> : undefined}>
       {error && !data ? <div className="pad"><Fail error={error} retry={reload} /></div>
-        : loading && !data ? <div className="pad mute">{t('Loading…', '加载中…')}</div>
+        : loading && !data ? <TableSk h={HEADS.wd} />
         : data?.withdrawals?.length ? (
           <>
             <Table stickyEnd><thead><tr><th>{t('Creator', '创作者')}</th><th className="n">{t('Amount', '金额')}</th><th>{t('Method', '方式')}</th><th>{t('Status', '状态')}</th><th>{t('Requested', '申请时间')}</th><th /></tr></thead>
@@ -447,7 +521,7 @@ function MoneyRefunds({ stamp, bump }: { stamp: number; bump: () => void }) {
   return (
     <Card title={t('Refunds', '退款')} actions={open > 0 ? <Badge tone="accent">{open} {t('waiting', '笔待处理')}</Badge> : undefined}>
       {error && !data ? <div className="pad"><Fail error={error} retry={reload} /></div>
-        : loading && !data ? <div className="pad mute">{t('Loading…', '加载中…')}</div>
+        : loading && !data ? <TableSk h={HEADS.refunds} />
         : data?.refunds?.length ? (
           <>
             <Table stickyEnd><thead><tr><th>{t('Game', '游戏')}</th><th>{t('Buyer', '买家')}</th><th className="n">{t('Price', '价格')}</th><th>{t('Played', '已游玩')}</th><th>{t('Asked', '申请时间')}</th><th>{t('Status', '状态')}</th><th>{t('Books', '账目')}</th><th /></tr></thead>
@@ -482,7 +556,7 @@ function MoneySales({ stamp, bump }: { stamp: number; bump: () => void }) {
   return (
     <Card title={t('Game sales', '游戏销售')}>
       {error && !data ? <div className="pad"><Fail error={error} retry={reload} /></div>
-        : loading && !data ? <div className="pad mute">{t('Loading…', '加载中…')}</div>
+        : loading && !data ? <TableSk h={HEADS.sales} />
         : data?.purchases?.length ? (
           <>
             <Table stickyEnd><thead><tr><th>{t('Game', '游戏')}</th><th>{t('Buyer', '买家')}</th><th>{t('Creator', '创作者')}</th><th className="n">{t('Price', '价格')}</th><th className="n">{t('Platform', '平台')}</th><th className="n">{t('Creator', '创作者')}</th><th>{t('Status', '状态')}</th><th>{t('When', '时间')}</th><th /></tr></thead>
@@ -502,7 +576,7 @@ function MoneyPayments({ stamp }: { stamp: number }) {
   return (
     <Card title={t('Creator fee payments', '创作者费用')}>
       {error && !data ? <div className="pad"><Fail error={error} retry={reload} /></div>
-        : loading && !data ? <div className="pad mute">{t('Loading…', '加载中…')}</div>
+        : loading && !data ? <TableSk h={HEADS.pay} />
         : data?.payments?.length ? (
           <>
             <Table><thead><tr><th>{t('User', '用户')}</th><th className="n">{t('Amount', '金额')}</th><th>{t('Source', '来源')}</th><th>{t('When', '时间')}</th></tr></thead>
@@ -528,7 +602,7 @@ function Money() {
       <div className="cols">
         <MoneyPayments stamp={stamp} />
         <Card title={t('Give a player a game', '赠送游戏')}><div className="pad stack">
-          <p className="mute fs-sm">{t('For support cases and testing. No charge is made and the creator is not credited.', '用于客服或测试场景。不产生扣款，创作者也不会获得收益。')}</p>
+          <p className="mute fs-sm">{GRANT_NOTE()}</p>
           <Input type="email" placeholder={t('Player email', '玩家邮箱')} value={grant.email} onChange={(e) => setGrant({ ...grant, email: e.target.value })} />
           <Input mono placeholder={t('Game address (the part after /g/) or project id', '游戏地址（/g/ 之后的部分）或项目 ID')} value={grant.slug} onChange={(e) => setGrant({ ...grant, slug: e.target.value })} />
           <div><Button disabled={!grant.email || !grant.slug || busy === 'grant'} onClick={doGrant}>{t('Grant access', '授予访问权限')}</Button></div>
@@ -626,7 +700,7 @@ function Reports() {
       <ContentReports />
       <h2 className="h3">{t('Reported players', '被举报的玩家')}</h2>
       <div className="admin-tools row"><label className="row fs-sm"><Switch checked={closed} onChange={(e) => setClosed(e.target.checked)} /> {t('Show closed reports', '显示已处理的举报')}</label></div>
-      {error && !data ? <Fail error={error} retry={reload} /> : loading && !data ? <AdminSkeleton tab="table" /> : !data.reports.length ? <Card pad><span className="mute">{closed ? t('No closed reports.', '没有已处理的举报。') : t('No open reports.', '没有待处理的举报。')}</span></Card> : (
+      {error && !data ? <Fail error={error} retry={reload} /> : loading && !data ? <PlayerReportsSkeleton /> : !data.reports.length ? <Card pad><span className="mute">{closed ? t('No closed reports.', '没有已处理的举报。') : t('No open reports.', '没有待处理的举报。')}</span></Card> : (
         <div className="stack">
           {data.reports.map((r: any) => (
             <Card key={r.id} pad>

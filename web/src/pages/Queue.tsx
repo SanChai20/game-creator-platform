@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { api, artStyle, blurb, shown, count, CoverImg, MatureTag, genreHue, genreName, Link, markSeen, navigate, num, price, RARITY, rarity, rarityHint, resetSeen, seenGames, t, Verdict, type GameCard } from '../lib';
 import { Button, EmptyState } from '../ui';
-import { RouteSkeleton } from '../skeletons';
+import { Sk, SkBtn, Skeleton, SkT } from '../ui/skeleton';
 
 export function Queue() {
   const [pool, setPool] = useState<GameCard[] | null>(null), [i, setI] = useState(0), [round, setRound] = useState(0);
@@ -24,14 +24,10 @@ export function Queue() {
     addEventListener('keydown', k); return () => removeEventListener('keydown', k);
   });
   const R = useMemo(() => (g ? RARITY[rarity(g)] : null), [g]);
-  if (!pool) return <RouteSkeleton path="/queue" />;
+  if (!pool) return <QueueSkeleton />;
   return (
     <div className="wrap page queue">
-      <header className="browse-h">
-        <nav className="crumbs" aria-label={t('Breadcrumb', '导航路径')}><Link to="/">{t('Store', '商店')}</Link><i>/</i><span>{t('Discovery queue', '探索队列')}</span></nav>
-        <h1>{t('Your discovery queue', '你的探索队列')}</h1>
-        <p className="mute">{matchMedia('(hover: none) and (pointer: coarse)').matches ? t('Games you have not opened yet, one at a time.', '一次一款你还没打开过的游戏。') : t('Games you have not opened yet, one at a time. Press → to move on and Enter to open.', '一次一款你还没打开过的游戏。按 → 跳过，按 Enter 打开。')}</p>
-      </header>
+      <QueueHead />
       {g && R ? (
         <>
           <div className="q-progress" aria-label={t('{i} of {total}', '第 {i} / {total} 款', { i: i + 1, total: pool.length })}>{pool.map((_, k) => <i key={k} className={k < i ? 'done' : k === i ? 'on' : ''} />)}<span className="num">{i + 1} / {pool.length}</span></div>
@@ -63,3 +59,29 @@ export function Queue() {
     </div>
   );
 }
+
+const QueueHead = () => (
+  <header className="browse-h">
+    <nav className="crumbs" aria-label={t('Breadcrumb', '导航路径')}><Link to="/">{t('Store', '商店')}</Link><i>/</i><span>{t('Discovery queue', '探索队列')}</span></nav>
+    <h1>{t('Your discovery queue', '你的探索队列')}</h1>
+    <p className="mute">{matchMedia('(hover: none) and (pointer: coarse)').matches ? t('Games you have not opened yet, one at a time.', '一次一款你还没打开过的游戏。') : t('Games you have not opened yet, one at a time. Press → to move on and Enter to open.', '一次一款你还没打开过的游戏。按 → 跳过，按 Enter 打开。')}</p>
+  </header>
+);
+
+/** The queue while its games are picked: the same head, the progress strip and one card of outlines. */
+export const QueueSkeleton = () => (
+  <Skeleton className="wrap page queue">
+    <QueueHead />
+    <div className="q-progress" aria-hidden="true">{Array.from({ length: 12 }, (_, k) => <i key={k} className={k ? '' : 'on'} />)}<span className="num"><SkT w={34} /></span></div>
+    <article className="q-card surface" aria-hidden="true">
+      <span className="q-art"><span className="art sk" /></span>
+      <div className="q-info">
+        <div className="hero-tags"><Sk kind="tag" className="sk-badge" /><Sk kind="tag" className="sk-badge" /><Sk kind="tag" className="sk-badge" /></div>
+        <h2><SkT w={300} /></h2>
+        <p className="lede"><SkT w={360} /><br /><SkT w={220} /></p>
+        <dl className="hero-facts">{[t('Players say', '玩家评价'), t('By', '作者'), t('Played', '游玩'), t('Price', '价格')].map((l, k) => <div key={k}><dt>{l}</dt><dd><SkT w={[86, 70, 64, 40][k]} /></dd></div>)}</dl>
+        <div className="row wrapx q-act"><SkBtn size="lg" w={130} /><SkBtn size="lg" w={150} /></div>
+      </div>
+    </article>
+  </Skeleton>
+);

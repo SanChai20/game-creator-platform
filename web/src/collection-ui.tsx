@@ -1,6 +1,6 @@
 // Curated collections (src/collections.js): the lists page (/collections), one list's page (/collections/:slug), the
 // game page's "Add to list" and the home page's staff picks.
-import { useState, type CSSProperties } from 'react';
+import { useState, type CSSProperties, type ReactNode } from 'react';
 
 // a stable colour for a game without a cover
 const hue = (s: string) => [...s].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) % 360, 7);
@@ -8,8 +8,8 @@ import { api, Fail, GameTile, Link, loginUrl, navigate, num, t, useAct, useApp, 
 import { Badge, Button, Card, EmptyState, Input, PageHeader, Textarea } from './ui';
 import { SectionHead } from './store';
 import './follow.css';
-import { GamesPageSkeleton, SkListCards, SkSection } from './skeletons';
-import { Skeleton } from './ui/skeleton';
+import { SkGame } from './skeletons';
+import { Skeleton, SkBtn, SkLines, SkT } from './ui/skeleton';
 
 interface ListSum { id: string; slug: string; title: string; description: string | null; public: boolean; staff_pick: boolean; followers: number; owner: { id: string; name: string }; games: number; covers: { slug: string; title: string; cover: string | null }[]; hidden?: boolean }
 interface Browse { staff: ListSum[]; popular: ListSum[]; mine: ListSum[]; following: ListSum[] }
@@ -47,15 +47,14 @@ export function CollectionsPage() {
   const create = () => title !== null && act('new', async () => { const r = await api<{ slug: string }>('/collections', { body: { title } }); navigate(`/collections/${r.slug}`); });
   return (
     <div className="wrap page stack l">
-      <PageHeader title={t('Lists', '清单')} sub={t('Games picked by players and staff, a few at a time. Follow the ones you like, or make your own.', '由玩家和编辑精心挑选的游戏清单。关注你喜欢的，或者自己整理一份。')}
-        actions={user ? (title === null ? <Button variant="primary" onClick={() => setTitle('')}>{t('New list', '新建清单')}</Button> : null) : <Button to={loginUrl('/collections')}>{t('Sign in to make a list', '登录后创建清单')}</Button>} />
+      <ListsHead actions={user ? (title === null ? <Button variant="primary" onClick={() => setTitle('')}>{t('New list', '新建清单')}</Button> : null) : <Button to={loginUrl('/collections')}>{t('Sign in to make a list', '登录后创建清单')}</Button>} />
       {title !== null && (
         <form className="row wrap-row" onSubmit={(e) => { e.preventDefault(); void create(); }}>
           <Input className="grow" value={title} maxLength={80} onChange={(e) => setTitle(e.target.value)} placeholder={t('Title, such as Best 10-minute puzzlers', '标题，例如：最佳十分钟解谜游戏')} aria-label={t('Title', '标题')} autoFocus />
           <Button variant="primary" type="submit" disabled={busy === 'new' || !title.trim()}>{t('Create', '创建')}</Button><Button variant="ghost" onClick={() => setTitle(null)}>{t('Cancel', '取消')}</Button>
         </form>
       )}
-      {!data ? <Skeleton className="stack l"><section className="stack"><SkSection /><SkListCards /></section></Skeleton> : <>
+      {!data ? <Skeleton className="stack l"><ListsBodySkeleton /></Skeleton> : <>
         {!!data.mine.length && <section className="stack"><SectionHead title={t('Your lists', '你的清单')} /><ListGrid lists={data.mine} /></section>}
         {!!data.following.length && <section className="stack"><SectionHead title={t('Lists you follow', '你关注的清单')} /><ListGrid lists={data.following} /></section>}
         {!!data.staff.length && <section className="stack"><SectionHead title={t('Staff picks', '编辑精选')} /><ListGrid lists={data.staff} /></section>}
@@ -73,7 +72,7 @@ export function CollectionPage({ slug }: { slug: string }) {
   const { user, toast } = useApp(), { busy, act } = useAct(), { data, error, reload } = useData<ListView>(`/collections/${encodeURIComponent(slug)}`);
   const [edit, setEdit] = useState<{ title: string; description: string; public: boolean } | null>(null), [note, setNote] = useState<{ id: string; text: string } | null>(null);
   if (error && !data) return <div className="wrap page"><Fail error={error} retry={reload} /></div>;
-  if (!data) return <GamesPageSkeleton eyebrow={false} />;
+  if (!data) return <CollectionSkeleton />;
   const l = data.collection, base = `/collections/${encodeURIComponent(slug)}`;
   const follow = () => { if (!user) return navigate(loginUrl(base)); void act('follow', async () => { await api(`${base}/follow`, { body: { on: !data.following } }); await reload(); }); };
   const share = async () => { const url = location.origin + base; try { if (typeof navigator.share === 'function') await navigator.share({ title: l.title, url }); else { await navigator.clipboard.writeText(url); toast(t('Link copied.', '链接已复制。')); } } catch { /* closed */ } };
@@ -155,3 +154,23 @@ export function AddToList({ slug }: { slug: string }) {
     </div>
   );
 }
+
+const ListsHead = ({ actions }: { actions?: ReactNode }) => <PageHeader title={t('Lists', '清单')} sub={t('Games picked by players and staff, a few at a time. Follow the ones you like, or make your own.', '由玩家和编辑精心挑选的游戏清单。关注你喜欢的，或者自己整理一份。')} actions={actions} />;
+/** A list's card (ListCard) with its words on the way. */
+const ListCardSkeleton = () => (
+  <div className="list-card surface">
+    <div className="list-covers">{[0, 1, 2, 3].map((i) => <span key={i} className="sk" />)}</div>
+    <div className="stack s"><b className="clip"><SkT w={150} /></b><span className="dim fs-sm"><SkT w={170} /></span></div>
+  </div>
+);
+const ListsBodySkeleton = () => <section className="stack"><SectionHead title={t('Most followed', '最受关注')} /><div className="list-grid">{[0, 1, 2, 3].map((i) => <ListCardSkeleton key={i} />)}</div></section>;
+/** /collections while the app starts: the head (its button as an outline, it depends on the account) and the lists. */
+export const CollectionsSkeleton = () => <Skeleton className="wrap page stack l"><ListsHead actions={<SkBtn w={100} />} /><ListsBodySkeleton /></Skeleton>;
+/** One list while it loads: its head, the line about it and its games. */
+export const CollectionSkeleton = () => (
+  <Skeleton className="wrap page stack l">
+    <PageHeader eyebrow={t('Lists', '清单')} title={<SkT w={340} />} sub={<SkT w={220} />} actions={<div className="row"><SkBtn w={86} /><SkBtn w={76} /></div>} />
+    <p className="mute" style={{ maxWidth: 720 }}><SkLines lines={2} /></p>
+    <div className="grid browse-grid">{[0, 1, 2, 3].map((i) => <div key={i} className="stack s"><SkGame /></div>)}</div>
+  </Skeleton>
+);

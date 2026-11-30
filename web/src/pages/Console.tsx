@@ -1,9 +1,8 @@
 import { useEffect, useState } from 'react';
 import { ago, api, artStyle, date, Fail, Link, num, price, Stars, t, usd, useAct, useApp, useData, count } from '../lib';
-import { ConsoleJams } from '../jam-ui';
+import { ConsoleJams, ConsoleJamsSkeleton } from '../jam-ui';
 import { Badge, Button, Card, Code, ListPager, ListRow, Notice, PageHeader, Segmented, Stat, StatGrid, StatusBadge } from '../ui';
-import { ConsoleSkeleton } from '../skeletons';
-import { Skeleton, SkRows } from '../ui/skeleton';
+import { Skeleton, SkBtn, SkRows, SkT } from '../ui/skeleton';
 import { ConnectChoice, starterPrompt } from './Creators';
 
 const PER = 20;
@@ -35,7 +34,7 @@ export function Console() {
   }, [agents.data, agentPage]);
 
   if (error && !data) return <div className="wrap page"><Fail error={error} retry={reload} /></div>;
-  if (loading && !data) return <ConsoleSkeleton />;
+  if (loading && !data) return <ConsoleSkeleton nag={!!me?.creator && !me?.two_factor} />;
 
   const u = data.user;
   const stats = data.stats || { total_games: 0, live_games: 0, total_plays: 0, total_minutes: 0, skills_shared: data.skills_shared || 0 };
@@ -54,11 +53,7 @@ export function Console() {
             {t('After that the console closes until you get a new license. Your live games stay live.', '之后控制台会关闭，直到你获取新许可。已上线的游戏会继续上线。')}
           </Notice>
         )}
-        {u.creator && !me?.two_factor && (
-          <Notice tone="info" title={t('Protect your creator account', '保护你的创作者账户')} actions={<Button to="/account">{t('Turn on two-factor sign-in', '开启两步验证登录')}</Button>}>
-            {t('Your games, earnings and connected agents are protected only by the code we email you. Two-factor sign-in adds a code from your phone.', '你的游戏、收益和已连接的智能体目前只靠邮箱验证码保护。两步验证登录会再增加一个手机验证码。')}
-          </Notice>
-        )}
+        {u.creator && !me?.two_factor && <ProtectNotice />}
 
         <StatGrid>
           <Stat label={t('Games', '游戏')} value={stats.total_games} sub={`${stats.live_games} ${t('live', '款已上线')}`} />
@@ -73,7 +68,7 @@ export function Console() {
 
         <div className="cols">
           <div className="stack l">
-            <Card title={t('Your games', '你的游戏')} aside={t('Created and updated by your agent · web games only', '由你的智能体创建和更新 · 仅支持网页游戏')}>
+            <Card title={t('Your games', '你的游戏')} aside={GAMES_ASIDE()}>
               {totalOwned > 6 && (
                 <div className="list-tools">
                   <input className="input" type="search" placeholder={t('Search {n} games', '搜索 {n} 款游戏', { n: totalOwned })} value={q} onChange={(e) => setQ(e.target.value)} aria-label={t('Search your games', '搜索你的游戏')} />
@@ -99,16 +94,9 @@ export function Console() {
           </div>
 
           <div className="stack l">
-            <Card title={t('Creator Store', '创作者商店')} pad>
-              <div className="stack">
-                <p className="mute fs-sm">{stats.skills_shared
-                  ? t('{n} of your live games share their build skill. Your agent keeps each one in step with every release.', '你有 {n} 款线上游戏分享了构建技能。智能体会在每次发布时同步更新。', { n: stats.skills_shared })
-                  : t('Share how your games are built as agent skills, free or for a price. A free skill lowers your game\'s platform cut.', '以智能体技能的形式分享游戏的制作方式，可免费或定价。免费技能会降低游戏的平台抽成。')}</p>
-                <div className="row wrapx"><Button size="sm" variant="primary" to="/creator-store">{t('Open the Creator Store', '打开创作者商店')}</Button><Button size="sm" to="/console/earnings">{t('Skill sales', '技能销量')}</Button></div>
-              </div>
-            </Card>
+            <CreatorStoreCard shared={stats.skills_shared} />
             <div id="connect"><Card title={t('Work with your agent', '与你的智能体协作')} pad><ConnectChoice /></Card></div>
-            <Card title={t('Connected agents', '已连接的智能体')} aside={agents.data && agents.data.total > 0 ? num(agents.data.total) : undefined}>
+            <Card title={AGENTS()} aside={agents.data && agents.data.total > 0 ? num(agents.data.total) : undefined}>
               {agents.data?.agents.length ? agents.data.agents.map((a) => {
                 const scoped = a.project_scope === 'selected';
                 const list = a.projects || [];
@@ -144,3 +132,46 @@ export function Console() {
     </div>
   );
 }
+
+const GAMES_ASIDE = () => t('Created and updated by your agent · web games only', '由你的智能体创建和更新 · 仅支持网页游戏');
+const AGENTS = () => t('Connected agents', '已连接的智能体');
+function CreatorStoreCard({ shared }: { shared: number }) {
+  return (
+    <Card title={t('Creator Store', '创作者商店')} pad>
+      <div className="stack">
+        <p className="mute fs-sm">{shared
+          ? t('{n} of your live games share their build skill. Your agent keeps each one in step with every release.', '你有 {n} 款线上游戏分享了构建技能。智能体会在每次发布时同步更新。', { n: shared })
+          : t('Share how your games are built as agent skills, free or for a price. A free skill lowers your game\'s platform cut.', '以智能体技能的形式分享游戏的制作方式，可免费或定价。免费技能会降低游戏的平台抽成。')}</p>
+        <div className="row wrapx"><Button size="sm" variant="primary" to="/creator-store">{t('Open the Creator Store', '打开创作者商店')}</Button><Button size="sm" to="/console/earnings">{t('Skill sales', '技能销量')}</Button></div>
+      </div>
+    </Card>
+  );
+}
+
+/** The console while it loads: the greeting, the five figures, the events, your games and the cards beside them. */
+/** The nudge to turn on two-factor sign-in, for a creator without it. */
+const ProtectNotice = () => (
+  <Notice tone="info" title={t('Protect your creator account', '保护你的创作者账户')} actions={<Button to="/account">{t('Turn on two-factor sign-in', '开启两步验证登录')}</Button>}>
+    {t('Your games, earnings and connected agents are protected only by the code we email you. Two-factor sign-in adds a code from your phone.', '你的游戏、收益和已连接的智能体目前只靠邮箱验证码保护。两步验证登录会再增加一个手机验证码。')}
+  </Notice>
+);
+
+/** The console while it loads. `nag`: the two-factor nudge shows above the figures (known once the session is). */
+export const ConsoleSkeleton = ({ nag }: { nag?: boolean }) => (
+  <Skeleton className="wrap page">
+    <PageHeader eyebrow={t('Console', '控制台')} title={<>{t('Hello', '你好')}, <SkT w={220} /></>} />
+    <div className="stack l">
+      {nag && <ProtectNotice />}
+      <StatGrid>{[t('Games', '游戏'), t('Plays', '游玩次数'), t('Game sales', '游戏销量'), t('Skill sales', '技能销量'), t('Available', '可提现')].map((l, k) => <Stat key={k} label={l} value={<SkT w={[30, 56, 30, 30, 70][k]} />} sub={<SkT w={[50, 110, 90, 140, 90][k]} />} />)}</StatGrid>
+      <ConsoleJamsSkeleton />
+      <div className="cols">
+        <div className="stack l"><Card title={t('Your games', '你的游戏')} aside={GAMES_ASIDE()}><SkRows n={6} /></Card></div>
+        <div className="stack l">
+          <CreatorStoreCard shared={0} />
+          <div id="connect"><Card title={t('Work with your agent', '与你的智能体协作')} pad><ConnectChoice pending /></Card></div>
+          <Card title={AGENTS()}><SkRows n={1} thumb={false} tail={false} /></Card>
+        </div>
+      </div>
+    </div>
+  </Skeleton>
+);

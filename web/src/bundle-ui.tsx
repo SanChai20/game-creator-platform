@@ -4,7 +4,8 @@ import { useState } from 'react';
 import { api, Fail, GameTile, Link, loginUrl, num, price, t, useAct, useApp, useData, usd, type GameCard } from './lib';
 import { Badge, Button, Card, Field, Input, Label, PageHeader, Textarea } from './ui';
 import './follow.css';
-import { GamesPageSkeleton } from './skeletons';
+import { SkGame } from './skeletons';
+import { Sk, Skeleton, SkLines, SkT } from './ui/skeleton';
 
 interface View {
   bundle: { slug: string; title: string; description: string | null; percent_off: number; owner: { id: string; name: string } };
@@ -16,7 +17,7 @@ export interface BundleLine { slug: string; title: string; percent_off: number; 
 export function BundlePage({ slug }: { slug: string }) {
   const { user } = useApp(), { data, error, reload } = useData<View>(`/bundles/${encodeURIComponent(slug)}`);
   if (error && !data) return <div className="wrap page"><Fail error={error} retry={reload} /></div>;
-  if (!data) return <GamesPageSkeleton panel />;
+  if (!data) return <BundleSkeleton />;
   const b = data.bundle, left = data.total - data.owned;
   return (
     <div className="wrap page stack l">
@@ -106,3 +107,13 @@ export function BundlesCard({ id, paid }: { id: string; paid: boolean }) {
     </Card>
   );
 }
+
+/** A bundle's page while it loads: its head and offer badge, the line about it, the price panel and its games. */
+export const BundleSkeleton = () => (
+  <Skeleton className="wrap page stack l">
+    <PageHeader eyebrow={t('Bundle', '合集')} title={<SkT w={340} />} sub={<SkT w={150} />} badge={<Sk kind="tag" className="sk-badge" style={{ width: 170 }} />} />
+    <p className="mute" style={{ maxWidth: 720 }}><SkLines lines={2} /></p>
+    <Card pad><div className="stack s"><b><SkT w={380} /></b><span className="dim fs-sm"><SkT w={260} /></span></div></Card>
+    <div className="grid browse-grid">{[0, 1, 2, 3].map((i) => <div key={i} className="stack s"><SkGame /><div className="row"><span className="dim fs-sm"><SkT w={44} /></span></div></div>)}</div>
+  </Skeleton>
+);

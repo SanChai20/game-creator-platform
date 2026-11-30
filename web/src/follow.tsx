@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type MouseEvent } from 'react';
 import { ago, api, ApiError, CoverImg, genreHue, Link, loginUrl, navigate, num, shown, t, useApp, type ListingI18n } from './lib';
 import { ListPager } from './ui';
+import { SkBtn, SkT } from './ui/skeleton';
 import './follow.css';
 
 // ---- following ------------------------------------------------------------------------------------------------------
@@ -186,7 +187,7 @@ export function FollowingList() {
     return () => { live = false; };
   }, [page, stamp]);
   if (err) return <p className="bad">{err}</p>;
-  if (!list) return <div className="fl-grid">{[0, 1, 2].map((i) => <div key={i} className="fl-card surface sk" />)}</div>;
+  if (!list) return <FollowingSkeleton />;
   if (!total && !list.length) return (
     <div className="fl-empty">
       <b>{t('You are not following anyone yet', '你还没有关注任何创作者')}</b>
@@ -208,3 +209,10 @@ export function FollowingList() {
     </>
   );
 }
+
+/** The creators followed, as FollowingList draws them, with their names on the way. */
+export const FollowingSkeleton = () => (
+  <div className="fl-grid" aria-hidden="true">{[0, 1, 2].map((i) => (
+    <div key={i} className="fl-card surface"><span className="fl-who"><span className="mono-av sk" /><span className="grow"><b className="clip"><SkT w={110} /></b><small className="dim"><SkT w={150} /></small></span></span><SkBtn size="sm" w={92} /></div>
+  ))}</div>
+);

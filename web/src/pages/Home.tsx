@@ -4,7 +4,8 @@
 import { useEffect, useState } from 'react';
 import { api, Fail, t, useApp, useData, type GameCard } from '../lib';
 import { Button, CelScene, Eyebrow } from '../ui';
-import { HomeSkeleton } from '../skeletons';
+import { SkSectionHead, SkShelf, SkSpotlight, SkTabbedLists, SkTile } from '../skeletons';
+import { Skeleton, SkT } from '../ui/skeleton';
 import { ContinueRow } from '../continue';
 import { ComingSoonShelf } from '../wishlist-ui';
 import { ForYouShelf } from '../foryou-ui';
@@ -45,10 +46,7 @@ export function Home() {
     <div className="store">
       <div className="wrap">
         <header className="store-top">
-          <div className="store-intro">
-            <h1>{t('Web games made by creators', '创作者与')} <span className="hl">{t('and their AI agents', 'AI 智能体打造的网页游戏')}</span></h1>
-            <p>{t('Every one runs in your browser. Nothing to install, nothing to wait for.', '每一款都在浏览器里运行，无需安装，即点即玩。')}</p>
-          </div>
+          <StoreIntro />
           <Stats s={d.stats} />
         </header>
         <Spotlight games={spot} />
@@ -59,7 +57,7 @@ export function Home() {
             game is seen before its release */}
         <ComingSoonShelf />
         <Cartridges list={d.genres} />
-        <TabbedLists title={t('New and noteworthy', '新鲜热门')} tabs={[
+        <TabbedLists title={NOTEWORTHY()} tabs={[
           { key: 'trending', label: t('Trending', '热门'), to: '/browse', games: more.length >= 5 ? more : sh.trending },
           { key: 'new', label: t('New releases', '新品'), to: '/browse?sort=new', games: sh.new },
           { key: 'top', label: t('Top rated', '好评'), to: '/browse?sort=top', games: sh.top },
@@ -80,16 +78,46 @@ export function Home() {
         {/* the New shelf: just released games still earning their place on the main store (src/store-quality.ts) */}
         {!!sh.new_shelf?.length && <Shelf title={t('New arrivals', '新上架')} note={t('Just released and still earning their place in the store. Play one and rate it.', '刚刚上架，仍在争取进入主商店。玩一款并为它评分吧。')} to="/browse?shelf=new" games={sh.new_shelf} freshSince={since} />}
 
-        <section className="pitch ink">
-          <CelScene seed={2} />
-          <div className="pitch-in">
-            <Eyebrow tone="accent">{t('For creators', '面向创作者')}</Eyebrow>
-            <h2>{t('Your agent builds it.', '智能体负责创作，')} <mark>{t('We ship it.', '我们负责上线。')}</mark></h2>
-            <p>{t('Web games only: games that run in a browser page.', '仅支持网页游戏：在浏览器页面中运行的游戏。')}</p>
-            <Button to="/create" variant="primary" size="lg">{t('Make a game', '创作游戏')} <em aria-hidden="true">→</em></Button>
-          </div>
-        </section>
+        <Pitch />
       </div>
     </div>
   );
 }
+
+const NOTEWORTHY = () => t('New and noteworthy', '新鲜热门');
+const StoreIntro = () => (
+  <div className="store-intro">
+    <h1>{t('Web games made by creators', '创作者与')} <span className="hl">{t('and their AI agents', 'AI 智能体打造的网页游戏')}</span></h1>
+    <p>{t('Every one runs in your browser. Nothing to install, nothing to wait for.', '每一款都在浏览器里运行，无需安装，即点即玩。')}</p>
+  </div>
+);
+const Pitch = () => (
+  <section className="pitch ink">
+    <CelScene seed={2} />
+    <div className="pitch-in">
+      <Eyebrow tone="accent">{t('For creators', '面向创作者')}</Eyebrow>
+      <h2>{t('Your agent builds it.', '智能体负责创作，')} <mark>{t('We ship it.', '我们负责上线。')}</mark></h2>
+      <p>{t('Web games only: games that run in a browser page.', '仅支持网页游戏：在浏览器页面中运行的游戏。')}</p>
+      <Button to="/create" variant="primary" size="lg">{t('Make a game', '创作游戏')} <em aria-hidden="true">→</em></Button>
+    </div>
+  </section>
+);
+
+/** The front page while /api/home is on its way: the same intro and key numbers, the carousel, the categories, the
+ *  tabbed lists and the shelves, in the order and size the loaded page has them. */
+export const HomeSkeleton = () => (
+  <Skeleton className="store"><div className="wrap">
+    <header className="store-top"><StoreIntro /><Stats /></header>
+    <SkSpotlight />
+    <section className="carts"><SkSectionHead title={t('Browse by category', '按分类浏览')} all={t('All categories', '全部分类')} /><div className="cart-grid">{Array.from({ length: 12 }, (_, i) => <SkTile key={i} />)}</div></section>
+    <SkTabbedLists title={NOTEWORTHY()} tabs={[t('Trending', '热门'), t('New releases', '新品'), t('Top rated', '好评'), t('Free', '免费')]} more={t('See more', '查看更多')} />
+    <SkShelf bare title={t('Playing right now', '正在热玩')} />
+    <SkShelf bare rank title={t('Trending this week', '本周热门')} />
+    <div className="qband ink" aria-hidden="true">
+      <span className="qband-fan">{[0, 1, 2].map((k) => <span key={k} className={'q' + k} />)}</span>
+      <span className="grow"><span className="eyebrow sig">{t('Your discovery queue', '你的探索队列')}</span><b><SkT w="min(420px, 80%)" /></b><small>{t('One at a time, with the facts that matter. Skip what you do not fancy.', '一次一款，只看重点，不喜欢就跳过。')}</small></span>
+      <span className="btn btn-primary">{t('Start the queue', '开始探索')} <em>→</em></span>
+    </div>
+    <Pitch />
+  </div></Skeleton>
+);

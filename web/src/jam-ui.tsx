@@ -1,12 +1,12 @@
 // Game jams and festivals (src/jams.js): the jams page (/jams) with the host form, one event's page (/jams/<slug>)
 // with its entries, the entry picker, voting and the results, and the store's shelf for the featured event.
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { api, date, Fail, GameTile, getLang, Link, loginUrl, navigate, num, t, useAct, useApp, useData, type GameCard } from './lib';
 import { Badge, Button, Card, EmptyState, Field, Input, Label, PageHeader, Segmented, Textarea } from './ui';
 import { SectionHead, Shelf } from './store';
 import './follow.css';
-import { JamSkeleton, SkJamRows, SkSection } from './skeletons';
-import { Skeleton } from './ui/skeleton';
+import { SkGame } from './skeletons';
+import { Sk, SkBtn, Skeleton, SkLines, SkT } from './ui/skeleton';
 
 type Phase = 'upcoming' | 'entries' | 'voting' | 'results' | 'running' | 'ended' | 'cancelled';
 interface Jam {
@@ -82,10 +82,9 @@ export function JamsPage() {
   const canHost = !!user && (user.creator || user.role === 'admin');
   return (
     <div className="wrap page stack l">
-      <PageHeader eyebrow={t('Events', '活动')} title={t('Jams and festivals', '游戏创作节与游戏节')} sub={t('Make a game on a theme in a few days, or find new games together for a festival.', '在几天内围绕主题制作游戏，或在游戏节一起发现新游戏。')}
-        actions={canHost && !host ? <Button size="sm" onClick={() => setHost(true)}>{t('Host an event', '主办活动')}</Button> : undefined} />
+      <JamsHead actions={canHost && !host ? <Button size="sm" onClick={() => setHost(true)}>{t('Host an event', '主办活动')}</Button> : undefined} />
       {host && <HostForm onDone={(slug) => navigate(`/jams/${slug}`)} />}
-      {!data ? <Skeleton className="stack l"><section className="stack"><SkSection /><SkJamRows /></section></Skeleton> : <>
+      {!data ? <Skeleton className="stack l"><JamsListSkeleton /></Skeleton> : <>
         <section className="stack">
           <SectionHead title={t('On now and coming up', '进行中与即将开始')} />
           {data.current.length ? <div className="stack s">{data.current.map((j) => <JamRow key={j.id} j={j} />)}</div> : <EmptyState title={t('Nothing on right now', '目前没有活动')}>{t('Check back soon, or host one.', '稍后再来看看，或者自己主办一个。')}</EmptyState>}
@@ -245,7 +244,7 @@ export function JamShelf() {
 /** The console's way into jams and festivals: the events taking entries now, each with its way in, and the full list. */
 export function ConsoleJams() {
   const { data } = useData<{ current: Jam[]; past: Jam[] }>('/jams');
-  if (!data) return null;
+  if (!data) return <ConsoleJamsSkeleton />;
   const open = data.current.filter((j) => j.phase === 'entries' || j.phase === 'running' || j.phase === 'upcoming').slice(0, 4);
   return (
     <Card title={t('Jams and festivals', '游戏创作节与游戏节')} aside={<Link className="sig fs-sm" to="/jams">{t('All events', '全部活动')} →</Link>} pad>
@@ -258,3 +257,39 @@ export function ConsoleJams() {
     </Card>
   );
 }
+
+const JamsHead = ({ actions }: { actions?: ReactNode }) => <PageHeader eyebrow={t('Events', '活动')} title={t('Jams and festivals', '游戏创作节与游戏节')} sub={t('Make a game on a theme in a few days, or find new games together for a festival.', '在几天内围绕主题制作游戏，或在游戏节一起发现新游戏。')} actions={actions} />;
+/** The events on now, as JamRow draws them, with their words on the way. */
+const JamsListSkeleton = () => (
+  <section className="stack">
+    <SectionHead title={t('On now and coming up', '进行中与即将开始')} />
+    <div className="stack s">{[0, 1].map((i) => (
+      <div key={i} className="jam-row surface">
+        <div className="grow stack s"><div className="row wrap-row"><b><SkT w={[180, 240][i]} /></b><Sk kind="tag" className="sk-badge" /></div><span className="dim fs-sm"><SkT w={[300, 260][i]} /></span></div>
+        <Sk kind="tag" className="sk-badge" style={{ width: 80 }} />
+      </div>
+    ))}</div>
+  </section>
+);
+/** /jams while the app starts or the events load. */
+export const JamsSkeleton = () => <Skeleton className="wrap page stack l"><JamsHead /><JamsListSkeleton /></Skeleton>;
+
+/** /jams/<slug> while it loads: the header and its badges, the entry panel, the theme, the rules and the entries. */
+export const JamSkeleton = () => (
+  <Skeleton className="wrap page stack l">
+    <div className="stack s">
+      <PageHeader eyebrow={<SkT w={70} />} title={<SkT w={360} />} sub={<SkT w={170} />} />
+      <div className="row wrap-row"><Sk kind="tag" className="sk-badge" style={{ width: 110 }} /></div>
+    </div>
+    <Card pad className="jam-enter"><div className="stack s"><b className="jam-enter-h"><SkT w={220} /></b><p className="mute"><SkLines lines={2} /></p><div><SkBtn w={90} /></div></div></Card>
+    <Card pad><div className="stack s"><span className="dim fs-sm">{t('Theme', '主题')}</span><b className="jam-theme"><SkT w={200} /></b></div></Card>
+    <Card pad><div className="stack s"><p className="pt-note"><SkLines lines={2} /></p><ul className="mute fs-sm jam-dates">{[150, 170, 160, 220].map((w, k) => <li key={k}><SkT w={w} /></li>)}</ul></div></Card>
+    <section className="stack">
+      <SectionHead title={t('Entries', '参赛作品')} note={<SkT w={70} />} />
+      <div className="grid browse-grid">{[0, 1, 2, 3].map((i) => <div key={i} className="stack s"><SkGame /></div>)}</div>
+    </section>
+  </Skeleton>
+);
+
+/** The console's events card while the events load. */
+export const ConsoleJamsSkeleton = () => <Card title={t('Jams and festivals', '游戏创作节与游戏节')} aside={<span className="sig fs-sm">{t('All events', '全部活动')} →</span>} pad><p className="mute fs-sm"><SkLines lines={2} /></p></Card>;

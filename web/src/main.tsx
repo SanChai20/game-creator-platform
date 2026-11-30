@@ -6,7 +6,8 @@ import './app.css';
 import './store.css';
 import { api, AppCtx, langReady, Link, loginUrl, navigate, setTrialRules, t, useLang, useLocation, type Config, type Me } from './lib';
 import { Button, CelScene, EmptyState } from './ui';
-import { AppSkeleton, RouteSkeleton } from './skeletons';
+import { RouteSkeleton } from './route-skeleton';
+import { Sk } from './ui/skeleton';
 
 // Pictures show a skeleton sheen until they arrive (ui.css): mark each one as it loads or fails. Load events do not
 // bubble, so listen in the capture phase.
@@ -59,7 +60,7 @@ import { JamPage, JamsPage } from './jam-ui';
 import { InstallAppLink, InstallPrompt } from './install-tip';
 import { pushLanguage, startPwa } from './pwa';
 import { BigScreenPage, PadPrompt } from './bigscreen';
-import { AreaBar, AreaBarSkeleton, areaHome, areaOf, AreaSwitch, useArea } from './areas';
+import { AreaBar, areaHome, areaOf, AreaSwitch, useArea } from './areas';
 import { startPadNav } from './gamepad';
 import { ConfirmHost } from './confirm';
 
@@ -103,7 +104,23 @@ function useNavFit(count: number, deps: unknown[]) {
   return { row, measure, ...fit };
 }
 
-function Nav({ user, brand, onLogout }: { user: Me | null; brand: string; onLogout: () => void }) {
+/** The header's shape from the last visit (signed in or not, which areas), kept so the header drawn before the session
+ *  arrives has the same items as the one after it. Nothing personal: no name, no email. */
+type Shell = { brand: string; signed: boolean; maker: boolean; admin: boolean };
+const SHELL_KEY = 'gcp.shell';
+function readShell(): Shell {
+  const none: Shell = { brand: 'HearthCade', signed: false, maker: false, admin: false };
+  try { return { ...none, ...JSON.parse(localStorage.getItem(SHELL_KEY) || '{}') }; } catch { return none; }
+}
+function saveShell(brand: string, user: Me | null) {
+  try { localStorage.setItem(SHELL_KEY, JSON.stringify({ brand, signed: !!user, maker: !!user?.makes_games, admin: user?.role === 'admin' } satisfies Shell)); } catch { /* private mode */ }
+}
+/** A stand-in account for the header before the session arrives: only what decides which items the header shows. */
+const shellUser = (s: Shell) => (s.signed ? { id: '', email: '', name: '', role: s.admin ? 'admin' : 'user', makes_games: s.maker } as Me : null);
+
+/** The header. `pending`: the session is on its way, so the parts that need it (alerts, friends, the account menu)
+ *  are outlines of the same size. */
+function Nav({ user, brand, onLogout, pending }: { user: Me | null; brand: string; onLogout: () => void; pending?: boolean }) {
   const loc = useLocation(), lang = useLang(), [open, setOpen] = useState(false), ref = useRef<HTMLDivElement>(null);
   const [moreOpen, setMoreOpen] = useState(false), moreRef = useRef<HTMLDivElement>(null);
   const [searchOpen, setSearchOpen] = useState(false), searchRef = useRef<HTMLDivElement>(null);
@@ -170,11 +187,11 @@ function Nav({ user, brand, onLogout }: { user: Me | null; brand: string; onLogo
           </div>
           <div className="nav-tools">
             <AreaSwitch area={area} user={user} />
-            {user && <NotificationsButton />}
-            {user && <FriendsButton />}
+            {user && (pending ? <span className="icon-btn" aria-hidden="true"><Sk kind="dot" className="sk-round" w={20} h={20} /></span> : <NotificationsButton />)}
+            {user && (pending ? <span className="icon-btn" aria-hidden="true"><Sk kind="dot" className="sk-round" w={20} h={20} /></span> : <FriendsButton />)}
             <ThemeSwitch />
             <LangPicker short />
-            {user ? (
+            {user && pending ? <Sk kind="dot" className="sk-round" w={36} h={36} /> : user ? (
               <div className="menu" ref={ref}>
                 <button className="avatar" onClick={() => setOpen(!open)} aria-haspopup="menu" aria-expanded={open} aria-label={t('Account menu', '账户菜单')}>{user.name.slice(0, 1).toUpperCase()}</button>
                 {open && (
@@ -356,7 +373,7 @@ function App() {
   const [toastMsg, setToast] = useState<{ msg: string; bad: boolean } | null>(null), timer = useRef(0);
   const refresh = useCallback(async () => {
     const [cfg, me] = await Promise.all([api<Config>('/config'), api<{ user: Me | null }>('/me')]);
-    setTrialRules(cfg.settings); setState({ user: me.user, config: cfg });
+    setTrialRules(cfg.settings); setState({ user: me.user, config: cfg }); saveShell(cfg.settings.brand_name as string, me.user);
   }, []);
   // notifications on this device follow the platform language (web/src/pwa.ts)
   const signedIn = !!state?.user;
@@ -373,7 +390,11 @@ function App() {
   if (!state) {
     const p = location.pathname.replace(/\/+$/, '') || '/', area = areaOf(p);
     // the bar under the header has its real height from the first frame, so the page does not drop when the app starts
-    return bare ? <main><RouteSkeleton path={p} /></main> : <AppSkeleton path={p} bar={isStore(p) ? <StoreBar /> : area !== 'play' ? <AreaBarSkeleton area={area} /> : null} />;
+    const shell = readShell();
+    if (bare) return <main><RouteSkeleton path={p} brand={shell.brand} /></main>;
+    // the real header and the bar under it, drawn from the last visit's shape, so nothing above the page moves when the session arrives
+    const hint = shellUser(shell);
+    return <><TopStack><Nav user={hint} brand={shell.brand} onLogout={() => {}} pending />{isStore(p) ? <StoreBar /> : area !== 'play' ? <AreaBar area={area} user={hint} /> : null}</TopStack><main><RouteSkeleton path={p} brand={shell.brand} /></main></>;
   }
   const logout = async () => { await api('/auth/logout', { method: 'POST' }).catch(() => {}); announceAuth(); await refresh(); navigate('/'); };
   const brand = state.config.settings.brand_name as string;
