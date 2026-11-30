@@ -11,6 +11,7 @@ import { agentTitle, answer, cancel, fold, launchAgent, quitAgent, reconnectNow,
 import { Diff, Markdown } from '../workbench/render';
 import REGISTRY from '../workbench/registry.json';
 import { useFillWindow } from '../chromeless';
+import { LangPicker, ThemeSwitch } from '../prefs-ui';
 import '../workbench/workbench.css';
 
 /** An agent of the official ACP Registry (github.com/agentclientprotocol/registry), the list Zed and JetBrains offer. */
@@ -430,6 +431,7 @@ function Bench({ bridges, ov, reloadOv }: { bridges: BridgeState[]; ov: Overview
             </button>
           )) : <p className="dim fs-sm pad-s">{t('No sessions yet.', '还没有会话。')}</p>}
         </div>
+        <div className="wb-prefs wb-side-foot"><LangPicker short /><ThemeSwitch /></div>
       </aside>
 
       <section className="wb-main" aria-label={t('Conversation', '对话')}>
@@ -573,6 +575,7 @@ function Conversation({ b, s, autoStart, onSession, onRail, onSide, sideOff, rai
           <b className="clip">{title}</b>
           <small className="dim clip">{agentTitle(b)}{b.init?.agentInfo?.version ? ` ${b.init.agentInfo.version}` : ''} · <span className="mono">{b.info.cwd || b.cwd}</span></small>
         </div>
+        <div className="wb-prefs wb-top-prefs"><LangPicker short /><ThemeSwitch /></div>
         <button className={`wb-tog${railOff ? '' : ' on'}`} onClick={onRail} aria-pressed={!railOff} title={t('Plan, files and agent', '计划、文件与智能体')}><PanelIcon side="right" /></button>
       </header>
 
