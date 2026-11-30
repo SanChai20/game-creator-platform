@@ -140,8 +140,12 @@ const S = started.json;   // { ws, user, workbench, mcp: { url, access_token, re
 // The local MCP proxy: the agent talks to 127.0.0.1, the proxy adds the access token and refreshes it when it expires.
 const mcpState = S.mcp ? { ...S.mcp, expiresAt: Date.now() + (S.mcp.expires_in || 3600) * 1000 } : null;
 const proxyPath = '/mcp/' + randomBytes(18).toString('base64url');
-let proxyUrl = null;
-if (mcpState) proxyUrl = await startProxy();
+// the "workbench" tools (acp-bridge/team.mjs) for working with the other agents in this folder: served here, on this
+// computer only, at a path no other program can guess
+const teamPath = '/team/' + randomBytes(18).toString('base64url');
+let core = null;
+const local = await startProxy();
+const proxyUrl = mcpState ? local + proxyPath : null, teamUrl = local + teamPath;
 
 async function refreshToken() {
   const form = new URLSearchParams({ grant_type: 'refresh_token', refresh_token: mcpState.refresh_token, client_id: mcpState.client_id });
@@ -157,7 +161,9 @@ const fresher = () => (refreshing ||= refreshToken().finally(() => { refreshing 
 function startProxy() {
   return new Promise((ok) => {
     const srv = createServer(async (req, res) => {
-      if (!req.url || req.url.split('?')[0] !== proxyPath) { res.writeHead(404).end(); return; }
+      const path = (req.url || '').split('?')[0];
+      if (path === teamPath) { await teamServer(req, res); return; }
+      if (path !== proxyPath || !mcpState) { res.writeHead(404).end(); return; }
       const chunks = []; for await (const ch of req) chunks.push(ch);
       const body = chunks.length ? Buffer.concat(chunks) : undefined;
       const pass = {};
@@ -176,15 +182,29 @@ function startProxy() {
         res.writeHead(502, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32603, message: `HearthCade is not reachable: ${e?.message || e}` } }));
       }
     });
-    srv.listen(0, '127.0.0.1', () => ok(`http://127.0.0.1:${srv.address().port}${proxyPath}`));
+    srv.listen(0, '127.0.0.1', () => ok(`http://127.0.0.1:${srv.address().port}`));
   });
+}
+
+/** The "workbench" MCP server: Streamable HTTP, answering each POST with JSON (no event stream). */
+async function teamServer(req, res) {
+  if (req.method !== 'POST') { res.writeHead(405, { allow: 'POST' }).end(); return; }
+  // a page in a browser on this computer cannot call it: no CORS, and only JSON bodies
+  if (req.headers.origin) { res.writeHead(403).end(); return; }
+  const chunks = []; let size = 0;
+  for await (const ch of req) { size += ch.length; if (size > 1_000_000) { res.writeHead(413).end(); return; } chunks.push(ch); }
+  let msg; try { msg = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })); return; }
+  const out = core?.team ? await core.team.mcp(msg) : { jsonrpc: '2.0', id: msg?.id ?? null, error: { code: -32603, message: 'Not ready.' } };
+  if (!out) { res.writeHead(202).end(); return; }
+  res.writeHead(200, { 'content-type': 'application/json', ...(msg?.method === 'initialize' ? { 'mcp-session-id': randomUUID() } : {}) }).end(JSON.stringify(out));
 }
 
 // ----- the agent and the relay ------------------------------------------------------------------------------------------
 let ws = null, wsOpen = false;
-const core = new BridgeCore({
+core = new BridgeCore({
   agent, cwd, systemPrompt: S.system_prompt || '', readOnlyTools: Array.isArray(S.read_only_tools) ? S.read_only_tools.filter((n) => /^[\w-]{1,64}$/.test(n)) : [],
   mcp: proxyUrl ? { http: proxyUrl, stdio: { command: process.execPath, args: [fileURLToPath(import.meta.url), '--mcp-stdio', proxyUrl] } } : null,
+  teamMcp: { http: teamUrl, stdio: { command: process.execPath, args: [fileURLToPath(import.meta.url), '--mcp-stdio', teamUrl] } },
   clientInfo: { name: 'hearthcade-workbench', title: 'HearthCade Workbench', version: PKG.version },
   send: (m) => { if (wsOpen) { try { ws.send(JSON.stringify(m)); } catch { /* reconnecting */ } } },
   log: (who, line) => { if (who === 'agent' && !verbose) return; say(dim(`${who === 'agent' ? agent.name : 'bridge'} │ `) + line); },
@@ -222,8 +242,9 @@ function connect() {
   ws = sock;
   ws.onopen = () => {
     wsOpen = true; attempt = 0;
-    ws.send(JSON.stringify({ type: 'meta', meta: { agent: agent.name, agentId: agent.id, host, cwd, os: platform(), version: PKG.version, startedAt, launch: !child, child } }));
+    ws.send(JSON.stringify({ type: 'meta', meta: { agent: agent.name, agentId: agent.id, host, cwd, os: platform(), version: PKG.version, startedAt, launch: !child, child, team: true } }));
     core.send(core.state());
+    core.team?.sendCaps(true);
     say(green('✓ ') + 'Connected to the console. Leave this running while you work; press Ctrl+C to stop.');
   };
   ws.onmessage = (ev) => {

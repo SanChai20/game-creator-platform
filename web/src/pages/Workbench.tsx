@@ -7,7 +7,8 @@ import { ago, api, date, Fail, getLang, Link, navigate, num, query, t, useAct, u
 import { Badge, Button, Card, Code, Label, Modal, Notice, PageHeader } from '../ui';
 import { Sk, Skeleton, SkRows, SkText } from '../ui/skeleton';
 import { acpCommand } from './Creators';
-import { agentTitle, answer, cancel, fold, launchAgent, quitAgent, reconnectNow, restart, rpc, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type ToolCall } from '../workbench/store';
+import { agentTitle, answer, cancel, fold, launchAgent, quitAgent, reconnectNow, restart, rpc, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type ToolCall } from '../workbench/store';
+import { MemberBar, SteppingIn, TeamHeader, TeamPanel, TeamPaused, TeamSettings, memberName, shownTeams, teamOf } from '../workbench/team';
 import { Diff, diffLines, Markdown } from '../workbench/render';
 import REGISTRY from '../workbench/registry.json';
 import { useFillWindow } from '../chromeless';
@@ -132,7 +133,7 @@ export function Workbench() {
     return (
       <div className="wb-full">
         {reconnecting}
-        <Bench bridges={live} ov={ov.data} reloadOv={ov.reload} />
+        <Bench bridges={live} teams={wb.teams} teamError={wb.teamError} ov={ov.data} reloadOv={ov.reload} />
       </div>
     );
   }
@@ -146,7 +147,7 @@ export function Workbench() {
         {ov.error && !ov.data && <Fail error={ov.error} retry={ov.reload} />}
         {reconnecting}
         {live.length
-          ? <Bench bridges={live} ov={ov.data} reloadOv={ov.reload} />
+          ? <Bench bridges={live} teams={wb.teams} teamError={wb.teamError} ov={ov.data} reloadOv={ov.reload} />
           : ov.data ? <Setup ov={ov.data} conn={wb.conn} reloadOv={ov.reload} /> : <Skeleton><SkRows n={4} /></Skeleton>}
       </div>
     </div>
@@ -386,7 +387,10 @@ function pickSession(b: BridgeState, sessions: SessionInfo[], blank: (x: Session
 }
 
 // ----- the bench: agents, sessions, conversation --------------------------------------------------------------------
-function Bench({ bridges, ov, reloadOv }: { bridges: BridgeState[]; ov: Overview | null; reloadOv: () => void }) {
+function Bench({ bridges, teams, teamError, ov, reloadOv }: { bridges: BridgeState[]; teams: Team[]; teamError: { place: string; error: string; at: number } | null; ov: Overview | null; reloadOv: () => void }) {
+  const { toast } = useApp();
+  useEffect(() => { if (teamError) toast(teamError.error, true); }, [teamError?.at]);
+  const [teamSet, setTeamSet] = useState<string | null>(null);
   const [sel, setSel] = useState<string>(() => { try { return sessionStorage.getItem('wb.bridge') || ''; } catch { return ''; } });
   const b = bridges.find((x) => x.info.id === sel) || bridges[bridges.length - 1];
   const sessions = useMemo(() => [...b.sessions.values()].sort((x, y) => y.createdAt - x.createdAt), [b.sessions, b.sessions.size]);
@@ -440,6 +444,8 @@ function Bench({ bridges, ov, reloadOv }: { bridges: BridgeState[]; ov: Overview
   };
 
   const choose = (id: string) => { setSel(id); setSid(''); };
+  const shown = shownTeams(teams), teamed = new Set(shown.flatMap((x) => x.members.map((m) => m.bridge).filter(Boolean) as string[]));
+  const tm = teamOf(shown, b);
   const otherAsks = bridges.filter((x) => x !== b && x.asks.size).length;
 
   return (
@@ -448,16 +454,22 @@ function Bench({ bridges, ov, reloadOv }: { bridges: BridgeState[]; ov: Overview
       <aside className="wb-side" aria-label={t('Agents and sessions', '智能体与会话')}>
         <div className="wb-side-h">{t('Agents', '智能体')}{otherAsks > 0 && <Badge tone="accent">{otherAsks}</Badge>}</div>
         <div className="wb-bridges">
-          {bridges.map((x) => (
-            <button key={x.info.id} className={`wb-bridge ${x === b ? 'on' : ''}`} onClick={() => choose(x.info.id)} aria-current={x === b}>
-              <AgentMark id={x.info.agentId || x.info.agent || ''} name={agentTitle(x)} />
-              <span className="grow stack">
-                <b className="clip">{agentTitle(x)}</b>
-                <small className="clip dim">{x.info.host} · {base(x.info.cwd || x.cwd || '')}</small>
-              </span>
-              <StatusDot b={x} />
-            </button>
-          ))}
+          {shown.map((team) => {
+            // a team: the lead on top, its members under it; side by side, all on one level
+            const rows = team.members.filter((m) => m.online && m.bridge && bridges.some((x) => x.info.id === m.bridge));
+            const lead = team.mode === 'lead' ? rows.find((m) => m.key === team.lead) : undefined;
+            const ordered = lead ? [lead, ...rows.filter((m) => m !== lead)] : rows;
+            const first = bridges.find((x) => x.info.id === rows[0]?.bridge);
+            return (
+              <div key={team.place} className="wb-team" role="group" aria-label={t('Agents in {folder}', '{folder} 中的智能体', { folder: base(first?.info.cwd || '') })}>
+                <div className="wb-team-top"><span className="clip dim fs-sm">{base(first?.info.cwd || '')}</span></div>
+                <TeamHeader team={team} onSettings={() => setTeamSet(team.place)} />
+                {ordered.map((m) => { const x = bridges.find((y) => y.info.id === m.bridge)!; return <BridgeRow key={x.info.id} x={x} on={x === b} onClick={() => choose(x.info.id)} name={m.name || agentTitle(x)} sub={m.role ? m.role : `${agentTitle(x)}`} lead={m === lead} member={!!lead && m !== lead} />; })}
+                {team.mode === 'lead' && !team.active && <p className="dim fs-xs wb-team-note">{t('The lead is not connected: each agent works on its own until it is back, or choose another lead.', '主导未连接：在它回来或你选择新的主导之前，每个智能体独立工作。')}</p>}
+              </div>
+            );
+          })}
+          {bridges.filter((x) => !teamed.has(x.info.id)).map((x) => <BridgeRow key={x.info.id} x={x} on={x === b} onClick={() => choose(x.info.id)} name={agentTitle(x)} sub={`${x.info.host} · ${base(x.info.cwd || x.cwd || '')}`} />)}
         </div>
         <button className="wb-add" onClick={() => setAdding(true)}>+ {t('Add an agent', '添加智能体')}</button>
 
@@ -477,15 +489,20 @@ function Bench({ bridges, ov, reloadOv }: { bridges: BridgeState[]; ov: Overview
       </aside>
 
       <section className="wb-main" aria-label={t('Conversation', '对话')}>
-        <Conversation key={b.info.id + '|' + (s?.sessionId || 'new')} b={b} s={s} autoStart={autoStart} onSession={setSid} onRail={toggleRail} onSide={() => setSideOff(!sideOff)} sideOff={sideOff} railOff={isNarrow ? !rail : pvOn || railOff} onPreview={togglePv} previewOn={pvShown} />
+        <Conversation key={b.info.id + '|' + (s?.sessionId || 'new')} b={b} s={s} tm={tm} autoStart={autoStart} onSession={setSid} onRail={toggleRail} onSide={() => setSideOff(!sideOff)} sideOff={sideOff} railOff={isNarrow ? !rail : pvOn || railOff} onPreview={togglePv} previewOn={pvShown} />
       </section>
       <div className="wb-pv-drag" role="separator" aria-orientation="vertical" aria-label={t('Resize the preview', '调整预览宽度')} onPointerDown={drag} onDoubleClick={() => { setPvW(0); try { localStorage.removeItem('wb.preview.w'); } catch { /* fine */ } }} />
       {pvShown && <PreviewPane onClose={() => (isNarrow ? setPvTab(false) : setPvOn(false))} closeIcon={isNarrow ? 'back' : 'x'} closeLabel={isNarrow ? t('Back to the conversation', '返回对话') : t('Close the preview', '关闭预览')} />}
 
       <aside className="wb-rail" aria-label={t('Plan and files', '计划与文件')}>
-        <Rail b={b} s={s} />
+        <Rail b={b} s={s} tm={tm} />
       </aside>
 
+      {teamSet && shown.find((x) => x.place === teamSet) && (
+        <Modal onClose={() => setTeamSet(null)} wide>
+          <TeamSettings team={shown.find((x) => x.place === teamSet)!} onClose={() => setTeamSet(null)} />
+        </Modal>
+      )}
       {adding && ov && (
         <Modal onClose={() => setAdding(false)} wide>
           <div className="stack l pad-l">
@@ -567,6 +584,19 @@ function AddAgent({ ov, bridges, current, onStarted }: { ov: Overview; bridges: 
   );
 }
 
+function BridgeRow({ x, on, onClick, name, sub, lead, member }: { x: BridgeState; on: boolean; onClick: () => void; name: string; sub: string; lead?: boolean; member?: boolean }) {
+  return (
+    <button className={`wb-bridge${on ? ' on' : ''}${member ? ' sub' : ''}`} onClick={onClick} aria-current={on}>
+      <AgentMark id={x.info.agentId || x.info.agent || ''} name={agentTitle(x)} size={member ? 's' : 'm'} />
+      <span className="grow stack">
+        <span className="wb-bridge-name"><b className="clip">{name}</b>{lead && <span className="wb-lead">{t('Lead', '主导')}</span>}</span>
+        <small className="clip dim">{sub}</small>
+      </span>
+      <StatusDot b={x} />
+    </button>
+  );
+}
+
 function StatusDot({ b }: { b: BridgeState }) {
   const busy = [...b.sessions.values()].some((s) => s.running), asks = b.asks.size;
   const [tone, label] = asks ? ['warn', t('Needs you', '需要你处理')] : b.status === 'ready' ? (busy ? ['pulse', t('Working', '工作中')] : ['good', t('Ready', '就绪')]) : b.status === 'starting' || b.status === 'connecting' ? ['pulse', t('Starting', '启动中')] : ['bad', b.status === 'exited' ? t('Stopped', '已停止') : t('Failed', '失败')];
@@ -574,7 +604,7 @@ function StatusDot({ b }: { b: BridgeState }) {
 }
 
 // ----- one conversation -------------------------------------------------------------------------------------------
-function Conversation({ b, s, autoStart, onSession, onRail, onSide, sideOff, railOff, onPreview, previewOn }: { b: BridgeState; s: SessionInfo | null; autoStart: boolean; onSession: (id: string) => void; onRail: () => void; onSide: () => void; sideOff: boolean; railOff: boolean; onPreview: () => void; previewOn: boolean }) {
+function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff, railOff, onPreview, previewOn }: { b: BridgeState; s: SessionInfo | null; tm: ReturnType<typeof teamOf>; autoStart: boolean; onSession: (id: string) => void; onRail: () => void; onSide: () => void; sideOff: boolean; railOff: boolean; onPreview: () => void; previewOn: boolean }) {
   const { toast } = useApp();
   const entries = (s && b.transcripts.get(s.sessionId)) || EMPTY;
   const { items, plan, planStale } = useMemo(() => fold(entries), [entries, entries.length]);
@@ -609,12 +639,16 @@ function Conversation({ b, s, autoStart, onSession, onRail, onSide, sideOff, rai
     started.current = true; void newSession();
   }, [autoStart, s, b.status]);
 
+  // a member of a team works for the lead: its pane is read-only until the creator steps in
+  const [stepIn, setStepIn] = useState(false);
+  const member = tm?.role === 'member', readOnly = member && !stepIn;
+  useEffect(() => { if (!member) setStepIn(false); }, [member]);
   const send = async (blocks: any[]) => {
     const id = s?.sessionId || await newSession();
     if (!id) return false;
     atBottom.current = true;
     // a failed turn shows in the conversation (the bridge records it); anything else is a short note
-    rpc(b.info.id, 'session/prompt', { sessionId: id, prompt: blocks }).catch((e) => { sending.current = 0; if (!e?.recorded) toast(e?.message || String(e), true); });
+    rpc(b.info.id, 'session/prompt', { sessionId: id, prompt: blocks, ...(member && stepIn ? { _intervene: true } : {}) }).catch((e) => { sending.current = 0; if (!e?.recorded) toast(e?.message || String(e), true); });
     return true;
   };
 
@@ -667,7 +701,7 @@ function Conversation({ b, s, autoStart, onSession, onRail, onSide, sideOff, rai
         <button className={`wb-tog${sideOff ? '' : ' on'}`} onClick={onSide} aria-pressed={!sideOff} title={sideOff ? t('Show agents and sessions', '显示智能体与会话') : t('Hide agents and sessions', '隐藏智能体与会话')}><PanelIcon side="left" /></button>
         <div className="grow stack s">
           <b className="clip">{title}</b>
-          <small className="dim clip">{agentTitle(b)}{b.init?.agentInfo?.version ? ` ${b.init.agentInfo.version}` : ''} · <span className="mono">{b.info.cwd || b.cwd}</span></small>
+          <small className="dim clip">{tm?.role === 'lead' ? `${t('Leads the team', '团队主导')} · ` : tm?.role === 'member' ? `${t('Works for {lead}', '为 {lead} 工作', { lead: memberName(tm.lead) })} · ` : ''}{tm?.me.name ? `${tm.me.name} · ` : ''}{agentTitle(b)}{b.init?.agentInfo?.version ? ` ${b.init.agentInfo.version}` : ''} · <span className="mono">{b.info.cwd || b.cwd}</span></small>
         </div>
         <div className="wb-prefs wb-top-prefs"><LangPicker short /><ThemeSwitch /></div>
         <button className={`wb-tog wb-pv-btn${previewOn ? ' on' : ''}`} onClick={onPreview} aria-pressed={previewOn} title={t('Game preview', '游戏预览')}>
@@ -684,10 +718,12 @@ function Conversation({ b, s, autoStart, onSession, onRail, onSide, sideOff, rai
           {failure && <AgentError b={b} f={failure} onRetry={() => void newSession()} />}
           {s?.trimmed && <p className="dim fs-sm wb-trim">{t('The start of this long session is not shown.', '这个长会话的开头部分未显示。')}</p>}
           {loading && <HistoryLoading />}
-          {!loading && (!s || !items.length) && b.status === 'ready' && authNeeded === null && !failure && <Welcome b={b} onPick={(text) => void send([{ type: 'text', text }])} busy={creating} />}
+          {!loading && (!s || !items.length) && b.status === 'ready' && authNeeded === null && !failure && (member
+            ? <div className="wb-welcome"><AgentMark id={b.info.agentId || ''} name={agentTitle(b)} size="l" /><h2>{t('{name} works for {lead}', '{name} 为 {lead} 工作', { name: memberName(tm!.me), lead: memberName(tm!.lead) })}</h2><p className="mute">{t('Tasks from the lead show up here as they run. Talk to the lead to get work done; step in here to adjust something yourself.', '主导派发的任务会在这里实时显示。要推进工作请与主导对话；需要亲自调整时可在这里临时介入。')}</p></div>
+            : <Welcome b={b} onPick={(text) => void send([{ type: 'text', text }])} busy={creating} />)}
           {!loading && rows.map((it, i) => (
             <Fragment key={it.key}>
-              {it.kind !== 'user' && it.kind !== 'end' && (i === 0 || rows[i - 1].kind === 'user') && <div className="wb-who"><AgentMark id={b.info.agentId || ''} name={agentTitle(b)} size="s" /><b>{agentTitle(b)}</b></div>}
+              {it.kind !== 'user' && it.kind !== 'end' && it.kind !== 'notice' && (i === 0 || rows[i - 1].kind === 'user') && <div className="wb-who"><AgentMark id={b.info.agentId || ''} name={agentTitle(b)} size="s" /><b>{agentTitle(b)}</b></div>}
               {it.kind === 'steps'
                 ? <Steps steps={it.steps} cwd={b.info.cwd} live={liveAt === i} />
                 : <ItemView it={it} cwd={b.info.cwd} b={b} mode={s?.modes?.availableModes?.find((m) => m.id === s.modes?.currentModeId)} />}
@@ -700,7 +736,13 @@ function Conversation({ b, s, autoStart, onSession, onRail, onSide, sideOff, rai
 
       {railOff && Array.isArray(plan) && plan.length > 0 && plan.some((p) => p.status === 'pending' || p.status === 'in_progress') && (s?.running || !planStale) && <PlanStrip plan={plan} />}
       {queue.length > 0 && <QueueList queue={queue} paused={paused && !s?.running} onSendNow={sendNow} onEdit={editQueued} onRemove={(id) => setQueue((q) => q.filter((x) => x.id !== id))} />}
-      <Composer b={b} s={s} onSend={send} onQueue={enqueue} fillRef={fill} queued={queue.length} disabled={b.status !== 'ready' || creating} />
+      {tm?.role === 'lead' && tm.team.paused && <div className="wb-team-paused-bar"><TeamPaused team={tm.team} /></div>}
+      {readOnly
+        ? <MemberBar team={tm!.team} me={tm!.me} lead={tm!.lead} running={!!s?.running} onStop={() => s && cancel(b.info.id, s.sessionId)} onStepIn={() => setStepIn(true)} />
+        : <>
+          {member && stepIn && <SteppingIn lead={tm!.lead} onDone={() => setStepIn(false)} />}
+          <Composer b={b} s={s} onSend={send} onQueue={enqueue} fillRef={fill} queued={queue.length} disabled={b.status !== 'ready' || creating} />
+        </>}
     </>
   );
 }
@@ -885,8 +927,15 @@ function Starting({ b }: { b: BridgeState }) {
 
 function ItemView({ it, cwd, b, mode }: { it: Item; cwd?: string; b?: BridgeState; mode?: { id: string; name: string } }) {
   switch (it.kind) {
-    case 'user': return <div className="wb-msg user">{it.blocks.map((c, i) => <Block key={i} c={c} />)}</div>;
-    case 'agent': return <div className="wb-msg agent"><Markdown text={it.text} />{it.blocks.map((c, i) => <Block key={i} c={c} />)}</div>;
+    case 'user':
+      if (it.task) return <div className="wb-msg task"><div className="wb-task-from">{t('Task from {lead}', '{lead} 派发的任务', { lead: it.task.from })}{it.task.attempt && it.task.attempt > 1 ? ` · ${t('attempt {n}', '第 {n} 次', { n: it.task.attempt })}` : ''}</div>{it.blocks.map((c, i) => <Block key={i} c={c} />)}</div>;
+      return <div className="wb-msg user">{it.intervene && <div className="wb-task-from">{t('You stepped in', '你的临时介入')}</div>}{it.blocks.map((c, i) => <Block key={i} c={c} />)}</div>;
+    case 'notice': return <div className="wb-end labelled agent"><span>{it.text}</span></div>;
+    case 'agent': {
+      // a team member's report to its lead (acp-bridge/team.mjs asks for it) shows as a short summary, not as raw tags
+      const h = splitHandoff(it.text);
+      return <div className="wb-msg agent"><Markdown text={h.text} />{h.report && <HandoffView r={h.report} />}{it.blocks.map((c, i) => <Block key={i} c={c} />)}</div>;
+    }
     case 'thought': case 'tool': return <Steps steps={[it]} cwd={cwd} live={false} />;
     case 'end':
       if (it.stopReason === 'end_turn') return <div className="wb-end" aria-hidden="true" />;
@@ -899,6 +948,25 @@ function ItemView({ it, cwd, b, mode }: { it: Item; cwd?: string; b?: BridgeStat
       return <div className="wb-end labelled"><span>{it.stopReason === 'cancelled' ? t('Stopped', '已停止') : it.stopReason === 'max_tokens' ? t('Stopped: the answer reached the agent\'s length limit', '已停止：回答达到智能体的长度上限') : it.stopReason === 'max_turn_requests' ? t('Stopped: the agent reached its step limit for one message', '已停止：智能体达到单条消息的步骤上限') : it.stopReason === 'refusal' ? t('The agent declined this request', '智能体拒绝了这个请求') : it.stopReason}</span></div>;
     default: return null;
   }
+}
+
+/** The last <handoff> block of a member's message, taken out of the text. */
+function splitHandoff(text: string): { text: string; report: { status: string; summary: string; files: string[] } | null } {
+  const m = [...text.matchAll(/<handoff>([\s\S]*?)(?:<\/handoff>|$)/gi)].pop();
+  if (!m || m.index === undefined) return { text, report: null };
+  const body = m[1], field = (n: string) => (body.match(new RegExp(`^\\s*${n}\\s*:\\s*([\\s\\S]*?)(?=^\\s*(?:status|summary|files)\\s*:|$(?![\\s\\S]))`, 'im'))?.[1] || '').trim();
+  const files = field('files').split(/[,\n]/).map((x) => x.trim()).filter((x) => x && !/^(none|n\/a|-)$/i.test(x));
+  return { text: (text.slice(0, m.index) + text.slice(m.index + m[0].length)).trim(), report: { status: field('status').toLowerCase().split(/\s/)[0] || '', summary: field('summary'), files } };
+}
+function HandoffView({ r }: { r: { status: string; summary: string; files: string[] } }) {
+  const label = r.status === 'blocked' ? t('Blocked', '受阻') : r.status === 'failed' ? t('Failed', '失败') : t('Done', '完成');
+  return (
+    <div className="wb-handoff">
+      <div className="wb-task-from">{t('Report to the lead', '向主导汇报')} · {label}</div>
+      {r.summary && <p>{r.summary}</p>}
+      {r.files.length > 0 && <p className="mono dim fs-sm clip2">{r.files.join(', ')}</p>}
+    </div>
+  );
 }
 
 function Block({ c }: { c: any }) {
@@ -1193,7 +1261,7 @@ function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled }: { b: Bri
 }
 
 // ----- the side rail: plan, files, agent ----------------------------------------------------------------------------
-function Rail({ b, s }: { b: BridgeState; s: SessionInfo | null }) {
+function Rail({ b, s, tm }: { b: BridgeState; s: SessionInfo | null; tm: ReturnType<typeof teamOf> }) {
   const entries = (s && b.transcripts.get(s.sessionId)) || EMPTY;
   const { plan, files, planStale } = useMemo(() => fold(entries), [entries, entries.length]);
   const loading = isRestoring(b, s);
@@ -1201,6 +1269,7 @@ function Rail({ b, s }: { b: BridgeState; s: SessionInfo | null }) {
   const [agentOpen, setAgentOpen] = useStored('wb.rail.agent');   // folded by default, so the plan and files keep their room
   return (
     <div className="stack wb-rail-in">
+      {tm && <TeamPanel team={tm.team} focus={tm.role === 'member' ? tm.me.key : undefined} />}
       <PlanView plan={plan} loading={loading} stale={planStale && !s?.running} />
       <FilesView files={files} cwd={b.info.cwd} loading={loading} />
       <details className="wb-panel wb-agent-info" open={agentOpen} onToggle={(e) => setAgentOpen((e.currentTarget as HTMLDetailsElement).open)}>

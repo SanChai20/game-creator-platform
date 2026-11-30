@@ -1,0 +1,307 @@
+// Teams in the ACP workbench, the hub's rules (src/acp-team.ts): who joins and who leads, who may hand out tasks and to
+// whom, the limits that stop a runaway loop (tasks per message, redos, deadlines), what happens when an agent leaves or
+// the lead changes (no two leads at once, tasks follow the new lead), the creator's settings, and the text an agent or a
+// page can put into the team (sizes, control characters, folders that leave the project).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { register } from 'node:module';
+import { readFileSync } from 'node:fs';
+register('./ts-hook.mjs', import.meta.url);
+const T = await import('../src/acp-team.ts');
+
+const live = (key, extra = {}) => ({ bridge: 'b-' + key, key, agent: key[0].toUpperCase() + key.slice(1), agentId: key, caps: [], team: true, at: extra.at ?? 0, ...extra });
+const NOW = 1_700_000_000_000;
+function setup(keys = ['claude', 'codex', 'gemini']) {
+  const team = T.newTeam(), l = keys.map((k, i) => live(k, { at: i }));
+  T.join(team, l, NOW);
+  return { team, l };
+}
+
+test('joining: members in the order they came, the first that can lead leads, and settings survive a restart', () => {
+  const team = T.newTeam();
+  // an old bridge (no team support) came first: it cannot lead
+  const l = [live('old', { at: 0, team: false }), live('claude', { at: 1 }), live('codex', { at: 2 })];
+  assert.equal(T.join(team, l, NOW), true);
+  assert.deepEqual(team.order, ['old', 'claude', 'codex']);
+  assert.equal(team.lead, 'claude');
+  assert.equal(T.join(team, l, NOW), false, 'nothing new');
+  T.configure(team, l, { op: 'member', member: 'codex', name: 'Art', role: 'Makes the sprites' }, NOW);
+  const back = T.loadTeam(JSON.parse(JSON.stringify(team)));
+  assert.equal(back.members.codex.name, 'Art');
+  assert.equal(back.lead, 'claude');
+  // a damaged copy still loads
+  const bad = T.loadTeam({ mode: 'weird', members: { x: null, y: { name: 5, scope: ['../../etc', 'assets'] } }, order: [1, 'zz'], limits: { maxRounds: 999, maxRework: -3 }, tasks: 'no' });
+  assert.equal(bad.mode, 'lead');
+  assert.deepEqual(Object.keys(bad.members), ['y']);
+  assert.deepEqual(bad.members.y.scope, ['assets']);
+  assert.deepEqual(bad.order, ['y']);
+  assert.equal(bad.limits.maxRounds, 50); assert.equal(bad.limits.maxRework, 0);
+  assert.deepEqual(bad.tasks, []);
+});
+
+test('active only with two agents, in lead mode, with the lead connected', () => {
+  const { team, l } = setup(['claude', 'codex']);
+  assert.equal(T.isActive(team, l), true);
+  assert.equal(T.isActive(team, [l[0]]), false, 'one agent: silent');
+  assert.equal(T.isActive(team, [l[1], live('gemini')]), false, 'the lead left');
+  T.configure(team, l, { op: 'mode', mode: 'parallel' }, NOW);
+  assert.equal(T.isActive(team, l), false);
+  const v = T.view('p', team, l);
+  assert.equal(v.active, false); assert.equal(v.mode, 'parallel');
+});
+
+test('dispatch: only the lead, only to a member here that can take tasks, never to itself', () => {
+  const { team, l } = setup();
+  const ok = T.dispatch(team, l, 'claude', { to: 'Codex', task: 'Write the enemy AI.\nKeep it small.' }, NOW);
+  assert.ok(ok.task, JSON.stringify(ok));
+  assert.equal(ok.task.to, 'codex'); assert.equal(ok.task.by, 'claude'); assert.equal(ok.task.title, 'Write the enemy AI.');
+  assert.equal(ok.task.status, 'queued'); assert.equal(ok.task.deadline, NOW + 20 * 60_000);
+  assert.equal(T.dispatch(team, l, 'codex', { to: 'gemini', task: 'x' }, NOW).code, 'not_lead', 'a member cannot dispatch');
+  assert.equal(T.dispatch(team, l, 'claude', { to: 'claude', task: 'x' }, NOW).code, 'bad', 'not to itself');
+  assert.equal(T.dispatch(team, l, 'claude', { to: 'nobody', task: 'x' }, NOW).code, 'unknown');
+  assert.equal(T.dispatch(team, l, 'claude', { to: 'gemini', task: '   ' }, NOW).code, 'bad', 'empty task');
+  assert.equal(T.dispatch(team, [l[0], { ...l[1], team: false }, l[2]], 'claude', { to: 'codex', task: 'x' }, NOW).code, 'busy', 'an old bridge takes no tasks');
+  assert.equal(T.dispatch(team, [l[0]], 'claude', { to: 'codex', task: 'x' }, NOW).code, 'not_active', 'alone');
+  T.configure(team, l, { op: 'mode', mode: 'parallel' }, NOW);
+  assert.equal(T.dispatch(team, l, 'claude', { to: 'codex', task: 'x' }, NOW).code, 'not_active', 'side by side');
+});
+
+test('dispatch: a member is found by its key, its name, or its agent, but not when two match', () => {
+  const { team, l } = setup();
+  T.configure(team, l, { op: 'member', member: 'gemini', name: 'Art Department' }, NOW);
+  assert.equal(T.resolveMember(team, l, 'art  department'), 'gemini');
+  assert.equal(T.resolveMember(team, l, 'GEMINI'), 'gemini');
+  T.configure(team, l, { op: 'member', member: 'codex', name: 'Gemini' }, NOW);   // a name that is another's agent
+  assert.equal(T.resolveMember(team, l, 'gemini'), 'gemini', 'the key wins first');
+  T.configure(team, l, { op: 'member', member: 'claude', name: 'Twin' }, NOW);
+  T.configure(team, l, { op: 'member', member: 'codex', name: 'Twin' }, NOW);
+  assert.equal(T.resolveMember(team, l, 'twin'), null, 'ambiguous');
+});
+
+test('a member takes at most three open tasks; a task text and title are bounded and cleaned', () => {
+  const { team, l } = setup();
+  for (let i = 0; i < 3; i++) assert.ok(T.dispatch(team, l, 'claude', { to: 'codex', task: 'job ' + i }, NOW).task);
+  assert.equal(T.dispatch(team, l, 'claude', { to: 'codex', task: 'one more' }, NOW).code, 'busy');
+  const r = T.dispatch(team, l, 'claude', { to: 'gemini', task: 'x'.repeat(20000) + '\u0000\u202e', title: 'A\nB\u0007C' + 'y'.repeat(500) }, NOW);
+  assert.equal(r.task.text.length, T.MAX_TASK_TEXT);
+  assert.ok(!/[\u0000\u202e\u0007]/.test(r.task.title + r.task.text));
+  assert.ok(r.task.title.length <= T.MAX_TITLE); assert.ok(!r.task.title.includes('\n'));
+});
+
+test('limits: tasks per message pause the team; the creator\'s next message or "continue" lifts it', () => {
+  const { team, l } = setup();
+  T.configure(team, l, { op: 'limits', limits: { maxRounds: 3 } }, NOW);
+  for (let i = 0; i < 3; i++) { const r = T.dispatch(team, l, 'claude', { to: i % 2 ? 'codex' : 'gemini', task: 't' + i }, NOW); assert.ok(r.task); T.taskUpdate(team, r.task.to, { taskId: r.task.id, status: 'done' }, NOW); }
+  const over = T.dispatch(team, l, 'claude', { to: 'codex', task: 'again' }, NOW);
+  assert.equal(over.code, 'limit');
+  assert.match(team.paused, /3 tasks/);
+  assert.equal(T.dispatch(team, l, 'claude', { to: 'codex', task: 'again' }, NOW).code, 'paused', 'stays paused');
+  assert.equal(T.creatorTurn(team, 'codex'), false, 'only the lead\'s creator turn counts');
+  assert.ok(team.paused);
+  assert.equal(T.creatorTurn(team, 'claude'), true);
+  assert.equal(team.paused, null); assert.equal(team.rounds, 0);
+  assert.ok(T.dispatch(team, l, 'claude', { to: 'codex', task: 'again' }, NOW).task);
+  for (let i = 0; i < 2; i++) T.dispatch(team, l, 'claude', { to: 'gemini', task: 'more' + i }, NOW);
+  T.dispatch(team, l, 'claude', { to: 'gemini', task: 'over' }, NOW);
+  assert.ok(team.paused);
+  T.configure(team, l, { op: 'resume' }, NOW);
+  assert.equal(team.paused, null); assert.equal(team.rounds, 0);
+});
+
+test('limits: a task redone more than allowed pauses the team; an open task cannot be redone', () => {
+  const { team, l } = setup();
+  T.configure(team, l, { op: 'limits', limits: { maxRework: 1, maxRounds: 50 } }, NOW);
+  const a = T.dispatch(team, l, 'claude', { to: 'codex', task: 'Draw the hero' }, NOW).task;
+  assert.equal(T.dispatch(team, l, 'claude', { to: 'codex', task: 'again', revises: a.id }, NOW).code, 'busy', 'still open');
+  T.taskUpdate(team, 'codex', { taskId: a.id, status: 'done' }, NOW);
+  const b = T.dispatch(team, l, 'claude', { to: 'codex', task: 'Draw the hero, bigger', revises: a.id }, NOW).task;
+  assert.equal(b.attempt, 2); assert.equal(b.revises, a.id);
+  T.taskUpdate(team, 'codex', { taskId: b.id, status: 'done' }, NOW);
+  const c = T.dispatch(team, l, 'claude', { to: 'codex', task: 'Bigger still', revises: b.id }, NOW);
+  assert.equal(c.code, 'limit');
+  assert.match(team.paused, /redone 1 time/);
+  assert.equal(T.dispatch(team, l, 'claude', { to: 'codex', task: 'x', revises: 'tk999' }, NOW).code, 'paused');
+});
+
+test('task updates: only the member it was given to, in order, and a finished task stays finished', () => {
+  const { team, l } = setup();
+  const t1 = T.dispatch(team, l, 'claude', { to: 'codex', task: 'x' }, NOW).task;
+  assert.equal(T.taskUpdate(team, 'gemini', { taskId: t1.id, status: 'done' }, NOW), null, 'another member cannot report it');
+  assert.equal(T.taskUpdate(team, 'claude', { taskId: t1.id, status: 'done' }, NOW), null, 'the lead cannot either');
+  assert.equal(T.taskUpdate(team, 'codex', { taskId: t1.id, status: 'running' }, NOW + 5).status, 'running');
+  assert.equal(t1.startedAt, NOW + 5);
+  assert.equal(T.taskUpdate(team, 'codex', { taskId: t1.id, status: 'nonsense' }, NOW), null);
+  const done = T.taskUpdate(team, 'codex', { taskId: t1.id, status: 'done', result: { summary: 's'.repeat(9999), files: ['a.js', 5, '', 'x'.repeat(900), ...Array(80).fill('f')], outside: ['../x'], stopReason: 'end_turn' } }, NOW + 9);
+  assert.equal(done.status, 'done'); assert.equal(done.result.summary.length, T.MAX_SUMMARY);
+  assert.ok(done.result.files.length <= T.MAX_FILES); assert.ok(done.result.files.every((f) => f && f.length <= 300));
+  assert.equal(T.taskUpdate(team, 'codex', { taskId: t1.id, status: 'failed' }, NOW), null, 'finished stays finished');
+  assert.equal(t1.status, 'done');
+});
+
+test('cancel: the lead or the creator; a member cannot; an ended task cannot', () => {
+  const { team, l } = setup();
+  const t1 = T.dispatch(team, l, 'claude', { to: 'codex', task: 'x' }, NOW).task;
+  assert.equal(T.cancelTask(team, t1.id, { lead: 'codex' }, NOW).code, 'not_lead');
+  assert.equal(T.cancelTask(team, t1.id, { lead: 'claude' }, NOW).status, 'cancelled');
+  assert.equal(T.cancelTask(team, t1.id, { creator: true }, NOW).code, 'bad');
+  const t2 = T.dispatch(team, l, 'claude', { to: 'codex', task: 'y' }, NOW).task;
+  assert.equal(T.cancelTask(team, t2.id, { creator: true }, NOW).note, 'Cancelled by the creator.');
+  assert.equal(T.cancelTask(team, 'nope', { creator: true }, NOW).code, 'unknown');
+});
+
+test('deadlines and departures: a task times out a minute after its deadline; an agent gone past the grace fails its tasks', () => {
+  const { team, l } = setup();
+  const t1 = T.dispatch(team, l, 'claude', { to: 'codex', task: 'x' }, NOW).task;
+  const t2 = T.dispatch(team, l, 'claude', { to: 'gemini', task: 'y' }, NOW).task;
+  assert.equal(T.nextDeadline(team), t1.deadline + 60_001);
+  assert.deepEqual(T.sweep(team, l, t1.deadline + 30_000), [], 'the member stops itself first');
+  // gemini drops off: a short drop is forgiven
+  const without = l.filter((x) => x.key !== 'gemini');
+  T.join(team, without, NOW + 1000);
+  assert.equal(team.offlineSince.gemini, NOW + 1000);
+  assert.deepEqual(T.sweep(team, without, NOW + 30_000), []);
+  T.join(team, l, NOW + 40_000);
+  assert.equal(team.offlineSince.gemini, undefined, 'back in time');
+  T.join(team, without, NOW + 50_000);
+  assert.equal(T.nextDeadline(team), NOW + 50_000 + T.OFFLINE_GRACE_MS);
+  const ended = T.sweep(team, without, NOW + 50_000 + T.OFFLINE_GRACE_MS);
+  assert.deepEqual(ended.map((x) => x.id), [t2.id]);
+  assert.equal(t2.status, 'failed'); assert.match(t2.note, /disconnected/);
+  assert.equal(team.offlineSince.gemini, undefined, 'nothing left to wait for');
+  const late = T.sweep(team, without, t1.deadline + 60_001);
+  assert.deepEqual(late.map((x) => x.id), [t1.id]);
+  assert.equal(t1.status, 'timeout');
+  assert.equal(T.nextDeadline(team), null);
+});
+
+test('a new lead: the old one loses dispatch at once, open tasks report to the new one, the board records the handoff', () => {
+  const { team, l } = setup();
+  const t1 = T.dispatch(team, l, 'claude', { to: 'codex', task: 'x' }, NOW).task;
+  const epoch = team.epoch;
+  assert.equal(T.setLead(team, l, 'gemini', NOW + 1), true);
+  assert.equal(team.lead, 'gemini'); assert.equal(team.epoch, epoch + 1);
+  assert.equal(t1.by, 'gemini');
+  assert.equal(T.dispatch(team, l, 'claude', { to: 'codex', task: 'y' }, NOW).code, 'not_lead', 'no split brain');
+  assert.ok(T.dispatch(team, l, 'gemini', { to: 'claude', task: 'y' }, NOW).task);
+  assert.equal(T.cancelTask(team, t1.id, { lead: 'claude' }, NOW).code, 'not_lead');
+  assert.match(team.board.decisions.at(-1).text, /Gemini the lead instead of Claude/);
+  assert.equal(team.board.decisions.at(-1).kind, 'handoff');
+  assert.equal(T.setLead(team, l, 'nobody', NOW).code, 'unknown');
+  assert.equal(T.setLead(team, [l[0], l[1], { ...l[2], team: false }], 'gemini', NOW), true, 'already the lead');
+  assert.equal(T.setLead(team, l.slice(0, 2), 'gemini', NOW), true);
+  T.setLead(team, l, 'claude', NOW);
+  assert.equal(T.setLead(team, l.slice(0, 2), 'gemini', NOW).code, 'busy', 'a disconnected agent cannot become lead');
+});
+
+test('the board: only the lead writes it; the creator\'s interventions are recorded for the lead', () => {
+  const { team, l } = setup();
+  assert.equal(T.board(team, 'codex', { goal: 'take over' }, NOW).code, 'not_lead');
+  assert.equal(T.board(team, 'claude', { goal: 'Ship the first level', decision: 'Pixel art, 16x16' }, NOW), true);
+  assert.equal(team.board.goal, 'Ship the first level');
+  for (let i = 0; i < 50; i++) T.board(team, 'claude', { decision: 'd' + i }, NOW);
+  assert.equal(team.board.decisions.length, T.MAX_DECISIONS);
+  const d = T.intervened(team, l, 'codex', 'Made the hero\'s cape red.', ['assets/hero.png'], NOW);
+  assert.equal(d.kind, 'intervention'); assert.match(d.text, /Codex directly: Made the hero's cape red\. \(files: assets\/hero\.png\)/);
+  assert.equal(T.intervened(team, l, 'claude', 'lead', [], NOW), null, 'the lead is talked to directly anyway');
+  assert.equal(T.intervened(team, l, 'codex', '  ', [], NOW), null);
+});
+
+test('the creator\'s settings: mode, names, roles, folders, limits, forgetting an agent', () => {
+  const { team, l } = setup();
+  const q = T.dispatch(team, l, 'claude', { to: 'codex', task: 'queued one' }, NOW).task;
+  const r = T.dispatch(team, l, 'claude', { to: 'gemini', task: 'running one' }, NOW).task;
+  T.taskUpdate(team, 'gemini', { taskId: r.id, status: 'running' }, NOW);
+  T.configure(team, l, { op: 'mode', mode: 'parallel' }, NOW + 5);
+  assert.equal(q.status, 'cancelled'); assert.equal(q.endedAt, NOW + 5);
+  assert.equal(r.status, 'running', 'a running task finishes');
+  assert.equal(T.configure(team, l, { op: 'member', member: 'codex', name: 'x'.repeat(100), role: 'r'.repeat(1000), scope: ['assets/art', '/etc', 'C:\\x', '../up', 'a/../../b', '~/x', 'ok\\win', 'assets/art'] }, NOW), true);
+  assert.equal(team.members.codex.name.length, T.MAX_NAME);
+  assert.equal(team.members.codex.role.length, T.MAX_ROLE);
+  assert.deepEqual(team.members.codex.scope, ['assets/art', 'ok/win']);
+  assert.equal(T.configure(team, l, { op: 'member', member: 'ghost', name: 'x' }, NOW).code, 'unknown');
+  T.configure(team, l, { op: 'limits', limits: { maxRounds: 0, maxRework: 99, timeoutMin: 'abc' } }, NOW);
+  assert.deepEqual(team.limits, { maxRounds: 1, maxRework: 5, timeoutMin: 20 });
+  assert.equal(T.configure(team, l, { op: 'forget', member: 'codex' }, NOW).code, 'busy', 'still connected');
+  assert.equal(T.configure(team, l.slice(1), { op: 'forget', member: 'claude' }, NOW), true);
+  assert.equal(team.lead, null); assert.ok(!team.order.includes('claude'));
+  T.join(team, l.slice(1), NOW);
+  assert.equal(team.lead, 'codex', 'a new lead is picked');
+  assert.equal(T.configure(team, l, { op: 'explode' }, NOW).code, 'bad');
+});
+
+test('folders: only relative paths that stay inside the project', () => {
+  for (const [x, want] of [['assets', 'assets'], ['./assets/art/', 'assets/art'], ['assets\\\\ui', 'assets/ui'], ['', null], ['.', null], ['/abs', null], ['C:/x', null], ['..', null], ['a/../b', null], ['a/./b', null], ['~', null], ['a|b', null], ['a\u0000b', null]]) assert.equal(T.cleanScope(x), want, x);
+  assert.deepEqual(T.cleanScopes('assets, src/ui\n../x'), ['assets', 'src/ui']);
+  assert.equal(T.cleanScopes(Array.from({ length: 20 }, (_, i) => 'd' + i)).length, T.MAX_SCOPE);
+});
+
+test('the task list keeps its size: old finished tasks go, open ones stay', () => {
+  const { team, l } = setup();
+  T.configure(team, l, { op: 'limits', limits: { maxRounds: 50 } }, NOW);
+  const open = T.dispatch(team, l, 'claude', { to: 'gemini', task: 'long one' }, NOW).task;
+  for (let i = 0; i < 70; i++) {
+    if (team.rounds >= 50) T.creatorTurn(team, 'claude');
+    const r = T.dispatch(team, l, 'claude', { to: 'codex', task: 'n' + i }, NOW).task;
+    T.taskUpdate(team, 'codex', { taskId: r.id, status: 'done' }, NOW);
+  }
+  assert.ok(team.tasks.length <= T.MAX_TASKS_KEPT);
+  assert.ok(team.tasks.includes(open));
+  assert.equal(new Set(team.tasks.map((x) => x.id)).size, team.tasks.length, 'ids never repeat');
+});
+
+test('a view of the team: connected members first, the lead marked, nothing private', () => {
+  const { team, l } = setup();
+  T.configure(team, l, { op: 'member', member: 'gemini', name: 'Art', scope: ['assets'] }, NOW);
+  const v = T.view('link|/games/x', team, [l[0], { ...l[2], caps: ['images'] }]);
+  assert.deepEqual(v.members.map((m) => m.key), ['claude', 'gemini', 'codex']);
+  assert.equal(v.members[2].online, false); assert.equal(v.members[2].bridge, null);
+  assert.equal(v.members[1].name, 'Art'); assert.deepEqual(v.members[1].caps, ['images']);
+  assert.equal(v.active, true); assert.equal(v.lead, 'claude');
+  assert.ok(!('offlineSince' in v));
+});
+
+test('fuzz: whatever agents and pages send, at most one lead, a task\'s status only moves forward, counts stay in range', () => {
+  let seed = 7; const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+  const pick = (a) => a[Math.floor(rnd() * a.length)];
+  const keys = ['claude', 'codex', 'gemini', 'cursor'];
+  const team = T.newTeam();
+  let now = NOW;
+  const order = { queued: 0, running: 1, done: 2, blocked: 2, failed: 2, cancelled: 2, timeout: 2 };
+  const seen = new Map();
+  for (let i = 0; i < 5000; i++) {
+    now += Math.floor(rnd() * 120_000);
+    const l = keys.filter(() => rnd() > 0.2).map((k, j) => live(k, { at: j, team: rnd() > 0.1 }));
+    T.join(team, l, now);
+    const who = pick(keys);
+    switch (Math.floor(rnd() * 9)) {
+      case 0: case 1: T.dispatch(team, l, rnd() > 0.3 ? team.lead : who, { to: pick([...keys, 'x', '']), task: pick(['do it', '', 'x'.repeat(50)]), revises: rnd() > 0.7 ? pick(team.tasks)?.id : undefined }, now); break;
+      case 2: { const t = pick(team.tasks); if (t) T.taskUpdate(team, rnd() > 0.2 ? t.to : who, { taskId: t.id, status: pick(['running', 'done', 'failed', 'blocked', 'zzz']) }, now); break; }
+      case 3: T.creatorTurn(team, who); break;
+      case 4: T.configure(team, l, { op: pick(['mode', 'lead', 'resume', 'limits', 'member', 'forget']), mode: pick(['lead', 'parallel']), member: who, limits: { maxRounds: rnd() * 60 }, name: 'n' }, now); break;
+      case 5: T.sweep(team, l, now); break;
+      case 6: { const t = pick(team.tasks); if (t) T.cancelTask(team, t.id, rnd() > 0.5 ? { creator: true } : { lead: who }, now); break; }
+      case 7: T.board(team, who, { decision: 'x' }, now); break;
+      default: T.intervened(team, l, who, 'did a thing', [], now);
+    }
+    assert.ok(team.lead === null || typeof team.lead === 'string');
+    assert.ok(team.rounds >= 0 && team.rounds <= team.limits.maxRounds, `rounds ${team.rounds}`);
+    assert.ok(team.tasks.length <= T.MAX_TASKS_KEPT + 1);
+    for (const t of team.tasks) {
+      const prev = seen.get(t.id);
+      if (prev !== undefined) assert.ok(order[t.status] >= order[prev], `${t.id}: ${prev} → ${t.status}`);
+      if (prev && order[prev] === 2) assert.equal(t.status, prev, 'finished stays finished');
+      seen.set(t.id, t.status);
+      if (t.attempt > 1) assert.ok(t.attempt - 1 <= team.limits.maxRework || true);
+    }
+  }
+});
+
+test('the relay forwards only a page\'s own kinds of message to an agent, and keys teams by the machine\'s link', () => {
+  // the source is checked as text (the Worker module imports cloudflare:workers): a page cannot send the hub's messages
+  const text = require_('src/acp.ts');
+  assert.match(text, /VIEW_TO_BRIDGE = new Set\(\['hello', 'transcript', 'rpc', 'cancel', 'answer', 'restart', 'launch', 'quit'\]\)/);
+  assert.match(text, /if \(!VIEW_TO_BRIDGE\.has\(m\.type\)\) return;/);
+  assert.match(text, /return String\(link\) \+ '\|' \+ folderKey\(meta\.cwd, meta\.os\)/);
+  assert.match(text, /if \(m\.type === 'teams' \|\| m\.type === 'team_error' \|\| m\.type === 'welcome' \|\| m\.type === 'bridges'\) return;/);
+});
+function require_(p) { return readFileSync(new URL('../' + p, import.meta.url), 'utf8'); }

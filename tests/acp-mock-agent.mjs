@@ -76,9 +76,43 @@ async function prompt({ sessionId, prompt: blocks }) {
   const s = sessions.get(sessionId);
   if (!s) throw new Error('Unknown session');
   s.cancel = false;
-  const text = blocks.filter((b) => b.type === 'text').map((b) => b.text).join(' ').trim();
+  let text = blocks.filter((b) => b.type === 'text').map((b) => b.text).join(' ').trim();
+  // a team's framing (acp-bridge/team.mjs): a task's text sits in <task>, and the lead's message follows its briefing
+  const briefed = blocks[0]?.type === 'text' && blocks[0].text.startsWith('<workbench_team>') ? blocks[0].text : null;
+  const taskIn = text.match(/<task [^>]*>\n([\s\S]*?)\n<\/task>/);
+  if (taskIn) text = taskIn[1].trim();
+  else if (briefed) text = blocks.slice(1).filter((b) => b.type === 'text').map((b) => b.text).join(' ').trim();
+  if (blocks[0]?.text?.startsWith('<creator_note>')) text = blocks.slice(1).filter((b) => b.type === 'text').map((b) => b.text).join(' ').trim();
   const say = async (t, msgId = 'm' + Date.now()) => { for (const part of t.match(/.{1,7}/gs) || []) { update(sessionId, { sessionUpdate: 'agent_message_chunk', messageId: msgId, content: { type: 'text', text: part } }); await sleep(1); } };
   update(sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Thinking about it.' } });
+  if (text === 'brief') { await say(briefed ? 'BRIEFED ' + briefed : 'NOT BRIEFED'); return { stopReason: 'end_turn' }; }
+  if (text.startsWith('report')) {   // a member's report: "report <summary>"
+    await say(`Done.\n<handoff>\nstatus: ${/blocked/.test(text) ? 'blocked' : 'done'}\nsummary: ${text.slice(7) || 'Drew the hero.'}\nfiles: assets/hero.png, ${s.cwd}/assets/hero-2.png\n</handoff>`);
+    return { stopReason: 'end_turn' };
+  }
+  if (/^team(\*\d)? /.test(text)) {   // "team[*N] <tool> <json args>": calls the workbench's team tools (N times in one turn), as a lead would
+    const [, times, tool, json] = text.match(/^team(?:\*(\d))? (\S+)\s*([\s\S]*)$/);
+    const srv = (s.mcp || []).find((x) => x.name === 'workbench' && x.type === 'http');
+    if (!srv) { await say('NO TEAM SERVER'); return { stopReason: 'end_turn' }; }
+    const out = [];
+    for (let i = 0; i < (Number(times) || 1); i++) {
+      const r = await fetch(srv.url, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 7 + i, method: 'tools/call', params: { name: tool, arguments: json ? JSON.parse(json) : {} } }) });
+      const j = await r.json();
+      out.push('TOOL ' + (j.result?.isError ? 'ERROR ' : '') + (j.result?.content?.[0]?.text ?? JSON.stringify(j)));
+    }
+    await say(out.join('\n---\n'));
+    return { stopReason: 'end_turn' };
+  }
+  if (text.startsWith('write ') || text.startsWith('quietly ')) {   // writes a file: asks first, or (quietly) as an agent in an auto mode does
+    const path = text.split(' ')[1], full = path.startsWith('/') ? path : s.cwd + '/' + path, id = 'w' + Date.now();
+    if (text.startsWith('write ')) {
+      const r = await ask('session/request_permission', { sessionId, toolCall: { toolCallId: id, title: 'Write ' + path, kind: 'edit', locations: [{ path: full }], rawInput: { file_path: full } }, options: [{ optionId: 'allow', name: 'Allow once', kind: 'allow_once' }, { optionId: 'reject', name: 'Reject', kind: 'reject_once' }] });
+      if (r?.outcome?.optionId !== 'allow') { update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: id, status: 'failed' }); await say('Left it.\n<handoff>\nstatus: blocked\nsummary: I was not allowed to write ' + path + '.\nfiles: none\n</handoff>'); return { stopReason: 'end_turn' }; }
+    }
+    update(sessionId, { sessionUpdate: 'tool_call', toolCallId: id, title: 'Write ' + path, kind: 'edit', status: 'completed', locations: [{ path: full }], content: [{ type: 'diff', path: full, oldText: null, newText: 'x' }] });
+    await say('Wrote ' + path + '.\n<handoff>\nstatus: done\nsummary: Wrote it.\nfiles: ' + path + '\n</handoff>');
+    return { stopReason: 'end_turn' };
+  }
   if (text === 'fail') { process.stderr.write('Error: EPERM: operation not permitted, open C:\\Windows\\System32\\.claude\n'); throw new Error('Internal error'); }
   if (text === 'give up') { update(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'call_9', title: 'list_files', kind: 'read', status: 'failed' }); return { stopReason: 'cancelled' }; }   // ends the turn itself, as Claude's Auto mode can
   if (text === 'crash') { setTimeout(() => process.exit(3), 10); return new Promise(() => {}); }
