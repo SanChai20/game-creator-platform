@@ -1,68 +1,74 @@
 // The outline of each page while it loads, built from the skeleton pieces in ui/skeleton.tsx and the same layout
 // classes the real page uses, so the content lands where its outline was.
 import type { CSSProperties, ReactNode } from 'react';
-import { genreHue } from './lib';
-import { Sk, SkBars, SkCard, Skeleton, SkHeader, SkRows, SkStats, SkTable, SkText } from './ui/skeleton';
+import { t } from './lib';
+import { Sk, SkBars, SkBtn, SkCard, Skeleton, SkHeader, SkLines, SkRows, SkStats, SkT, SkTable, SkText } from './ui/skeleton';
 
 const times = (n: number) => Array.from({ length: n }, (_, i) => i);
 
-/** A game card. */
+/** A game card, in GameTile's markup: the art, the title and the price, the line of facts. */
 export const SkGame = () => (
   <div className="game sk-game" aria-hidden="true">
-    <Sk kind="art" />
-    <div className="game-b"><Sk kind="title" w="62%" h={17} /><Sk kind="tag" w={58} /><div className="meta"><Sk w={64} /><Sk w={52} /><Sk w={44} style={{ marginLeft: 'auto' }} /></div></div>
+    <div className="art sk" />
+    <div className="game-b"><h3 className="clip"><SkT w="62%" /></h3><Sk kind="tag" className="sk-price" /><div className="meta"><span className="gen"><SkT w={`${40 + 0}%`} /></span><span className="plays"><SkT w={52} /></span></div></div>
   </div>
 );
-/** A grid of game cards (catalogue, search results). */
-export const SkGrid = ({ n = 12, className = 'grid browse-grid' }: { n?: number; className?: string }) => <Skeleton className={className}>{times(n).map((i) => <SkGame key={i} />)}</Skeleton>;
-/** A section head and a row of game cards. */
-export const SkShelf = ({ n = 5, bare }: { n?: number; bare?: boolean }) => {
-  const body = <><div className="sh"><div className="grow"><Sk kind="big" w="min(320px, 60%)" h={34} /></div><Sk kind="slab" w={104} h={36} /></div><div className="shelf-row sk-shelf">{times(n).map((i) => <div key={i} className="shelf-cell"><SkGame /></div>)}</div></>;
+/** A grid of game cards (catalogue, search results): a full page of them, so the footer does not jump up. */
+export const SkGrid = ({ n = 30, className = 'grid browse-grid' }: { n?: number; className?: string }) => <Skeleton className={className}>{times(n).map((i) => <SkGame key={i} />)}</Skeleton>;
+/** A section head, in SectionHead's markup. `title`: the real title when the page knows it, otherwise an outline;
+ *  `note`: lines of the note under it; `all`: the "See all" link on the right; `nav`: the shelf's arrows. */
+export const SkSectionHead = ({ title, note = 0, all, nav }: { title?: ReactNode; note?: number; all?: ReactNode | true; nav?: boolean }) => (
+  <header className="sh">
+    <div className="grow"><h2>{title ?? <SkT w="min(320px, 70%)" />}</h2>{note > 0 && <p><SkLines lines={note} w="min(440px, 90%)" /></p>}</div>
+    {nav && <div className="shelf-nav" aria-hidden="true"><button type="button" disabled tabIndex={-1}>‹</button><button type="button" disabled tabIndex={-1}>›</button></div>}
+    {all && <span className="sh-all" aria-hidden="true">{all === true ? <SkT w={52} /> : all} <em>→</em></span>}
+  </header>
+);
+/** A shelf: its head and a row of game cards (more than fit, as the real row runs off the edge). */
+export const SkShelf = ({ n = 6, bare, title, note = 1, rank }: { n?: number; bare?: boolean; title?: ReactNode; note?: number; rank?: boolean }) => {
+  const body = <section className={'shelf' + (rank ? ' ranked' : '')}><SkSectionHead title={title} note={note} all={t('See all', '查看全部')} nav /><div className="shelf-row more-r sk-shelf">{times(n).map((i) => <div key={i} className="shelf-cell">{rank && <span className="rank" aria-hidden="true">{i + 1}</span>}<SkGame /></div>)}</div></section>;
   return bare ? body : <Skeleton>{body}</Skeleton>;
 };
-/** Category tiles. */
-export const SkTiles = ({ n = 10, big }: { n?: number; big?: boolean }) => <Skeleton className={'cart-grid' + (big ? ' big' : '')}>{times(n).map((i) => <Sk key={i} kind="box" className="sk-cart" />)}</Skeleton>;
+/** Category tiles, in the cartridge grid: the label's two lines on the tile. */
+export const SkTiles = ({ n = 12, big }: { n?: number; big?: boolean }) => <Skeleton className={'cart-grid' + (big ? ' big' : '')}>{times(n).map((i) => <SkTile key={i} />)}</Skeleton>;
+export const SkTile = () => <div className="cart sk-cart" aria-hidden="true"><span className="cart-label"><b><SkT w="58%" /></b><small><SkT w={54} /></small></span></div>;
 /** Instant search results. */
 export const SkHits = ({ n = 3 }: { n?: number }) => <Skeleton>{times(n).map((i) => <div key={i} className="sbox-row"><Sk kind="art" className="thumb" /><span className="grow"><Sk kind="title" w={`${48 + i * 14}%`} h={14} /><Sk w="38%" style={{ marginTop: 7 }} /></span><Sk kind="tag" w={46} /></div>)}</Skeleton>;
-
-export const HomeSkeleton = () => (
-  <Skeleton className="wrap store">
-    <div className="store-top">
-      <div className="store-intro sk-stack" style={{ width: 'min(620px, 100%)' }}><Sk kind="big" w="62%" /><Sk kind="big" w="96%" /><Sk w="80%" style={{ marginTop: 16 }} /></div>
-      <div className="kpis">{times(4).map((i) => <div key={i} className="kpi"><Sk kind="title" w={56} h={36} /><Sk kind="tag" w={84} /></div>)}</div>
+/** The front page's carousel, in Spotlight's markup: the words on the left, the picture on the right, the strip of picks. */
+export const SkSpotlight = () => (
+  <section className="hero ink sk-hero" aria-hidden="true">
+    <span className="hero-art"><span className="art sk" /></span>
+    <div className="hero-body">
+      <Sk kind="tag" className="sk-stick" />
+      <h2><SkT w="min(420px, 90%)" /></h2>
+      <p className="lede"><SkLines lines={1} w="min(360px, 90%)" /></p>
+      <div className="hero-tags"><Sk kind="tag" className="sk-badge" /><Sk kind="tag" className="sk-badge" /></div>
+      <dl className="hero-facts">{times(3).map((i) => <div key={i}><dt><SkT w={[70, 24, 44][i]} /></dt><dd><SkT w={[86, 70, 64][i]} /></dd></div>)}</dl>
+      <div className="hero-buy"><SkBtn size="lg" w={136} /><span className="hero-price"><SkT w={44} /></span></div>
     </div>
-    <div className="sk-hero ink">
-      <div className="sk-stack"><Sk kind="tag" w={96} h={22} /><Sk kind="big" w="88%" h={64} /><Sk w="70%" /><div className="row"><Sk kind="tag" w={88} /><Sk kind="tag" w={72} /><Sk kind="tag" w={60} /></div><div className="row" style={{ marginTop: 14 }}><Sk kind="slab" w={170} h={54} /><Sk kind="title" w={80} h={28} /></div></div>
-    </div>
-    <div className="sh"><div className="grow"><Sk kind="big" w="min(340px, 60%)" h={34} /></div><Sk kind="slab" w={150} h={36} /></div>
-    <div className="cart-grid">{times(10).map((i) => <Sk key={i} kind="box" className="sk-cart" />)}</div>
-    <SkShelf bare /><SkShelf bare />
-  </Skeleton>
+    <div className="hero-picks"><div className="hero-strip">{times(6).map((i) => <span key={i} className="hero-pick held"><span className="thumb sk" /></span>)}</div><div className="hero-step"><button type="button" disabled tabIndex={-1}>‹</button><span className="num"><SkT w={34} /></span><button type="button" disabled tabIndex={-1}>›</button></div></div>
+  </section>
 );
-
-export const GameSkeleton = () => (
-  <Skeleton className="wrap page gpage">
-    <Sk w={220} />
-    <div className="gp-head"><div className="grow sk-stack"><Sk kind="big" w="min(560px, 80%)" h={72} /><Sk w="min(440px, 90%)" h={16} /></div></div>
-    <div className="gp-top">
-      <Sk kind="box" className="stage" />
-      <aside className="gp-cap surface sk-stack"><Sk kind="tag" w={130} /><Sk kind="big" w={130} h={44} /><Sk kind="slab" w="100%" h={54} /><Sk w="76%" /><div className="gp-facts">{times(3).map((i) => <div key={i}><Sk kind="tag" w={86} /><Sk w={96} /></div>)}</div><div className="row"><Sk kind="tag" w={80} /><Sk kind="tag" w={70} /><Sk kind="tag" w={56} /></div></aside>
-    </div>
-    <div className="gp">
-      <div className="stack l"><div className="sh"><Sk kind="big" w={260} h={28} /></div><SkText lines={5} w="min(720px, 100%)" /><Sk kind="box" h={84} /><div className="sh"><Sk kind="big" w={220} h={28} /></div><div className="compat-grid">{times(3).map((i) => <Sk key={i} kind="box" h={66} />)}</div></div>
-      <div className="stack"><SkStats n={4} /><SkCard lines={5} /><SkCard lines={4} /></div>
-    </div>
-  </Skeleton>
+/** A game as one line (GameRow), for long lists. */
+export const SkGameRow = ({ i = 0, rank }: { i?: number; rank?: boolean }) => (
+  <div className={'grow-row' + (rank ? ' has-rank' : '')} aria-hidden="true">
+    {rank && <span className="gr-rank num"><SkT w={14} /></span>}
+    <span className="thumb sk" />
+    <span className="gr-main"><b className="clip"><SkT w={`${38 + (i * 17) % 36}%`} /></b><span className="gr-tags"><i><SkT w={46} /></i><i><SkT w={58} /></i></span></span>
+    <span className="gr-meta"><span><SkT w={78} /></span><small><SkT w={48} /></small></span>
+    <span className="gr-buy"><span className="gr-price"><SkT w={36} /></span></span>
+  </div>
 );
-
-/** Shelves under a category's head. */
-export const CategorySkeleton = () => <Skeleton><SkShelf bare /><SkShelf bare /></Skeleton>;
-
-export const QueueSkeleton = () => (
-  <Skeleton>
-    <div className="q-progress">{times(12).map((i) => <i key={i} />)}</div>
-    <div className="q-card surface"><div className="q-art"><Sk kind="box" className="art" /></div><div className="q-info"><div className="row"><Sk kind="tag" w={96} /><Sk kind="tag" w={76} /></div><Sk kind="big" w="86%" h={52} /><Sk w="92%" /><div className="row"><Sk w={90} /><Sk w={90} /><Sk w={70} /></div><Sk kind="slab" w={210} h={54} /><Sk kind="slab" w={170} h={54} /></div></div>
-  </Skeleton>
+/** Tabbed lists (TabbedLists): the head, the tabs (real labels, the page knows them), ten rows and the preview. */
+export const SkTabbedLists = ({ title, tabs, more }: { title: ReactNode; tabs: ReactNode[]; more: ReactNode }) => (
+  <section className="tl" aria-hidden="true">
+    <SkSectionHead title={title} />
+    <div className="tl-tabs">{tabs.map((x, k) => <button key={k} type="button" disabled tabIndex={-1} className={k ? '' : 'on'}>{x}</button>)}<span className="sh-all tl-more">{more} <em>→</em></span></div>
+    <div className="tl-body">
+      <div className="tl-list">{times(10).map((i) => <SkGameRow key={i} i={i} />)}</div>
+      <div className="tl-prev surface"><span className="art sk" /><span className="tl-prev-b"><b><SkT w="70%" /></b><span className="mute fs-sm"><SkLines lines={2} /></span><span className="row s wrapx"><Sk kind="tag" className="sk-badge" /><Sk kind="tag" className="sk-badge" /></span><span className="tl-prev-v"><SkT w={110} /></span><span className="mute fs-sm"><SkT w={150} /></span></span></div>
+    </div>
+  </section>
 );
 
 export const ConsoleSkeleton = () => (
@@ -119,68 +125,6 @@ export const AdminSkeleton = ({ tab }: { tab: 'overview' | 'settings' | 'table' 
 /** A page whose shape is not known yet (a sign-in redirect, an unknown path). */
 export const PageSkeleton = () => <Skeleton className="wrap page"><SkHeader sub /><div className="stack l"><SkStats n={4} /><SkCard lines={6} /></div></Skeleton>;
 
-/** The outline for a path, used while the app itself starts and while a signed-in page waits for the session. */
-export function RouteSkeleton({ path }: { path: string }) {
-  if (path === '/') return <HomeSkeleton />;
-  if (path.startsWith('/g/')) return <GameSkeleton />;
-  if (path === '/browse') return <BrowseSkeleton />;
-  if (path.startsWith('/c/')) return <CategoryPageSkeleton tag={(() => { try { return decodeURIComponent(path.slice(3)); } catch { return path.slice(3); } })().toLowerCase()} />;
-  if (path.startsWith('/creator/')) return <CreatorPageSkeleton />;
-  if (path.startsWith('/u/')) return <ProfileSkeleton />;
-  if (path === '/jams') return <JamsSkeleton />;
-  if (path.startsWith('/jams/')) return <JamSkeleton />;
-  if (path === '/collections') return <CollectionsSkeleton />;
-  if (path.startsWith('/collections/')) return <GamesPageSkeleton eyebrow={false} />;
-  if (path.startsWith('/bundles/')) return <GamesPageSkeleton panel />;
-  if (path.startsWith('/clip/')) return <ClipSkeleton />;
-  if (path === '/clips') return <ClipsSkeleton />;
-  if (path.startsWith('/playtest/')) return <PlaytestSkeleton />;
-  if (path === '/library') return <LibrarySkeleton />;
-  if (path === '/team' || path.startsWith('/team/') || path.endsWith('/team')) return <TeamSkeleton />;
-  if (path === '/categories') return <div className="wrap page"><div className="browse-h"><Sk w={160} /><Sk kind="big" w="min(380px, 70%)" h={56} /></div><SkTiles n={12} big /></div>;
-  if (path === '/queue') return <div className="wrap page queue"><div className="browse-h"><Sk w={160} /><Sk kind="big" w="min(460px, 80%)" h={56} /></div><QueueSkeleton /></div>;
-  if (path === '/console') return <ConsoleSkeleton />;
-  if (path === '/console/earnings') return <EarningsSkeleton />;
-  if (path === '/console/workbench') return <div className="wrap page"><SkHeader tabs={3} /><SkRows n={4} /></div>;
-  if (path.endsWith('/analytics')) return <AnalyticsSkeleton />;
-  if (path.startsWith('/console/')) return <ProjectSkeleton />;
-  if (path.startsWith('/admin')) return <div className="wrap page"><SkHeader tabs={5} /><AdminSkeleton tab="overview" /></div>;
-  return <PageSkeleton />;
-}
-
-/** The whole window before the app has its session and settings: the top bar's outline, the bar under it (the store's
- *  shelves or the area's pages, passed in by main.tsx so it has the real bar's height) and the page's outline. */
-export const AppSkeleton = ({ path, bar }: { path: string; bar?: ReactNode }) => (
-  <>
-    <div className="topstack">
-      <header className="nav"><div className="wrap nav-in"><span className="brand"><i className="logo" aria-hidden="true" /></span><span className="nav-links"><Sk kind="slab" w={74} h={38} /><Sk kind="slab" w={120} h={38} /><Sk kind="slab" w={70} h={38} /></span><span className="nav-search"><Sk kind="box" h={42} /></span><span className="nav-tools"><Sk kind="slab" w={86} h={38} /></span></div></header>
-      {bar}
-    </div>
-    <main><RouteSkeleton path={path} /></main>
-  </>
-);
-
-/** /browse: the heading, the filter column and the grid (on a phone the filters are a drawer behind a button). */
-export const BrowseSkeleton = () => (
-  <Skeleton className="wrap page browse"><div className="catalog">
-    <header className="browse-h"><Sk w={110} h={12} /><Sk kind="big" w="min(380px, 70%)" h={56} /></header>
-    <div className="cat-layout">
-      <div className="filters-side sk-filters">{times(3).map((k) => <div key={k} className="fl-sec stack s"><Sk kind="title" w={70} h={13} />{times(k ? 4 : 1).map((i) => <Sk key={i} w={k ? `${50 + (i * 17) % 40}%` : '100%'} h={k ? 13 : 40} />)}</div>)}</div>
-      <div className="cat-main"><div className="cat-bar"><Sk kind="slab" w={84} h={34} className="fl-open" /><Sk w={120} /><Sk kind="box" w={150} h={38} style={{ marginLeft: 'auto' }} /></div><SkGrid className="grid browse-grid" /></div>
-    </div>
-  </div></Skeleton>
-);
-/** /c/<tag>: the category's ink band (crumbs, name, figures), then its shelves. */
-export const CategoryPageSkeleton = ({ tag }: { tag: string }) => (
-  <Skeleton className="catpage" style={{ '--h': genreHue(tag) } as CSSProperties}>
-    <section className="cat-hero"><div className="wrap cat-hero-in"><div className="grow stack s">
-      <Sk w={160} h={12} /><Sk kind="big" w="min(300px, 60%)" h={56} />
-      <div className="cat-facts">{times(4).map((k) => <span key={k} className="cat-fact"><Sk kind="title" w={44} h={30} /><Sk kind="tag" w={70} /></span>)}</div>
-      <div className="cat-rel">{times(4).map((k) => <Sk key={k} kind="tag" w={64} h={26} />)}</div>
-    </div></div></section>
-    <div className="wrap"><SkShelf bare /><SkShelf bare /></div>
-  </Skeleton>
-);
 /** /creator/<id> while the app starts: the lead, the spotlight and the games. */
 export const CreatorPageSkeleton = () => (
   <Skeleton className="wrap page cp">

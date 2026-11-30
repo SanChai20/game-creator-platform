@@ -508,18 +508,18 @@
 .ltag.you { --pl: rgb(var(--good-rgb) / var(--plate)); --bar: var(--good); padding-left: 11px; color: var(--good); }
 
 /* ---- outlines while the store loads (skeletons.tsx) --------------------------------------------- */
-.sk-game .sk-art { border-radius: 4px; }
-.sk-game .game-b { align-items: center; }
+/* The outlines use the real store classes (.game, .shelf, .hero, .cart, .grow-row), so only the fills are set here. */
+.sk-game .art { box-shadow: none; }
+.sk.sk-price { width: 42px; height: 22px; border-radius: 999px; transform: none; }
+.sk.sk-stick { width: 96px; height: 24px; border-radius: 999px; transform: none; }
 .sk-shelf { overflow: hidden; }
-.sk-cart { height: auto; aspect-ratio: 16 / 11; border-radius: var(--r-lg); }
-.sk-hero { display: grid; align-items: center; min-height: clamp(460px, 44vw, 600px); padding: clamp(24px, 3.6vw, 52px); border-radius: var(--r-2xl); }
-.sk-hero > .sk-stack { max-width: 46%; }
-.skel .stage { height: auto; aspect-ratio: 16 / 9; border-radius: var(--r-xl); }
+.cart.sk-cart { background: rgb(var(--text-rgb) / .09); box-shadow: none; }
+.cart.sk-cart:hover { transform: none; }
+.hero-pick .thumb.sk { transform: none; }
+.qband-fan > span:empty { background: rgb(var(--text-rgb) / .14); border-color: transparent; }
+.skel button:disabled { cursor: default; }
+.stage.sk-stage { background: rgb(var(--text-rgb) / .09); box-shadow: none; }
 .skel .gp-cap { position: relative; top: 0; }
-.skel .gp-facts > div { align-items: center; }
-.skel .q-art .sk { height: 100%; min-height: 300px; border-radius: 0; }
-.skel .kpi .sk-tag { margin-top: 4px; }
-@media (max-width: 900px) { .sk-hero { min-height: 420px; } .sk-hero > .sk-stack { max-width: 100%; } }
 .meta-missing { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 14px; font-weight: 600; }
 .meta-missing li::marker { color: var(--warn); }
 

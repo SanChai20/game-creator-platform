@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
 import { CountUp } from './ui/count';
 import { SkHits, SkShelf } from './skeletons';
+import { SkT } from './ui/skeleton';
 import { ago, api, artStyle, blurb, shown, count, CoverImg, GameTile, genreHue, genreName, lastVisit, Link, navigate, num, PriceTag, RARITY, rarity, rarityHint, recentPlays, SaleTag, seenGames, t, trialLabel, trialOf, MatureTag, useLocation, Verdict, type GameCard } from './lib';
 import { creatorPath } from './follow';
 
@@ -216,13 +217,16 @@ export function Spotlight({ games }: { games: GameCard[] }) {
 
 // ---- key numbers --------------------------------------------------------------------------------
 export interface StoreStats { games: number; new_week: number; playing: number; creators: number }
-export function Stats({ s }: { s: StoreStats }) {
+/** The store's key numbers. Without `s` (still loading) the figures are outlines under their real labels. */
+export function Stats({ s }: { s?: StoreStats }) {
+  const v = (n: number, w: number) => (s ? num(n) : <SkT w={w} />);
   const items: [ReactNode, string, string][] = [
-    [num(s.games), t('web games', '款网页游戏'), '/browse'],
-    [num(s.playing), t('playing now', '人正在玩'), '/browse?sort=playing'],
-    [num(s.new_week), t('new this week', '本周新上架'), '/browse?sort=new'],
-    [num(s.creators), t(s.creators === 1 ? 'creator' : 'creators', '位创作者'), '/create'],
+    [v(s?.games ?? 0, 40), t('web games', '款网页游戏'), '/browse'],
+    [v(s?.playing ?? 0, 22), t('playing now', '人正在玩'), '/browse?sort=playing'],
+    [v(s?.new_week ?? 0, 22), t('new this week', '本周新上架'), '/browse?sort=new'],
+    [v(s?.creators ?? 0, 22), t(s?.creators === 1 ? 'creator' : 'creators', '位创作者'), '/create'],
   ];
+  if (!s) return <div className="kpis" aria-hidden="true">{items.map(([b, l], k) => <span key={k} className="kpi"><b className="num">{b}</b><span>{l}</span></span>)}</div>;
   return (
     <div className="kpis">{items.map(([v, l, to], k) => (
       <Link key={k} to={to} className={'kpi' + (k === 1 && s.playing > 0 ? ' is-live' : '') + (k === 1 && !s.playing ? ' is-zero' : '')}><b className="num"><CountUp value={v} /></b><span>{l}</span></Link>
