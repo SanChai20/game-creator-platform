@@ -575,7 +575,7 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
   if (fun.steps.length) manifest.funnel = fun.steps;
   // player-made levels: the game shares levels players make (src/levels.js); gcp.json "levels": false keeps the shelf off
   if (gcpRaw.levels === true || (gcpRaw.levels !== false && [...texts.values()].some((src) => /\blevels\s*\.\s*publish\s*\(/.test(src)))) manifest.levels = true;
-  // Platform requirement: playable on computers, tablets and phones. publish refuses a version that is not
+  // Platform requirement: playable on computers, and by touch on the tablets and phones it lists. publish refuses a version that is not
   // (src/release-gate.ts, rule every_device); said here first so the agent fixes it before it deploys.
   for (const d of deviceProblems(manifest)) warn({ file: 'gcp.json', message: `REQUIRED to publish [every_device]: ${d.message}`, hint: d.fix });
   // The platform's standards (src/standards.js): the listing and the code against what the store and the player show.

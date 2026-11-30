@@ -231,7 +231,7 @@ export const STANDARDS = [
     ],
     do: ['Keep the bottom-left and bottom-right corners free of HUD when they show.', 'Better: make touch controls of your own and declare touch in requirements.input.'],
     dont: ['Show keyboard hints ("Space to jump") on touch screens.'],
-    required: `The game is playable by touch on phones and tablets (release rule every_device): with touch controls of its own (declare touch in requirements.input), or with the platform's on-screen controls pressing its keys (leave gcp.json "controls" touch on). Which of the two, and how its own controls look and where they sit, is the game's design choice.`,
+    required: `A game that lists phones or tablets in requirements.devices is playable by touch there (release rule every_device): with touch controls of its own (declare touch in requirements.input), or with the platform's on-screen controls pressing its keys (leave gcp.json "controls" touch on). Which of the two, and how its own controls look and where they sit, is the game's design choice.`,
     enforced: 'Not checked: look at the preview with debug_preview on a phone viewport.', checks: [], guide: '/guides/input.md#phones-and-tablets', template: '/guides/safe-area-template.png',
   },
   {
@@ -276,7 +276,7 @@ export const STANDARDS = [
     id: 'orientation', area: 'game', title: 'Orientation: landscape, portrait or both',
     where: 'Phones and tablets, fullscreen and the installed app; the store page\'s Compatibility section.',
     spec: [
-      'Which way up the game is played is the game\'s own design decision: landscape only, portrait only and both are all fine, and the platform never requires one. What the platform requires is that the game plays on computers, tablets and phones (release rule every_device), held the way it declares.',
+      'Which way up the game is played is the game\'s own design decision: landscape only, portrait only and both are all fine, and the platform never requires one. What the platform requires is that the game plays on computers, and on the tablets and phones it lists (release rule every_device), held the way it declares.',
       'Declare which way up the game is played, in gcp.json requirements.orientation (compatibility {action: "declare"}): "landscape", "portrait" or "both" ("any" means both). Declare the shapes the interface is designed for, not the ones it merely survives. Without a declaration the platform assumes both.',
       'landscape or portrait (one orientation): the platform locks the screen to it where the browser allows (Android in fullscreen). Where it cannot (iPhone, iPad, a locked rotation), the platform itself covers the game with a rotate-your-device prompt while the device is held the other way, pauses the game behind it, and lifts it as soon as the device is turned. The game does not draw a prompt of its own and needs no layout for the other orientation.',
       'A one-orientation game still survives the other shape without breaking: the player can dismiss the prompt ("Play this way") and the computer window is always 16:9. Then fit the game to the window whole (letterbox or pillarbox the designed shape, never crop the interface) and keep running.',

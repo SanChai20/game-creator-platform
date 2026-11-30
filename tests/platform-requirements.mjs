@@ -1,10 +1,10 @@
 // The line between platform requirements (mandatory) and design recommendations (advice): src/platform-requirements.js.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { REQUIRED_DEVICES, SPLIT, deviceProblems } from '../src/platform-requirements.js';
+import { DEVICES, SPLIT, deviceProblems } from '../src/platform-requirements.js';
 import { STANDARDS, renderStandards } from '../src/standards.js';
 
-const m = (r, controls = { mode: 'auto' }) => ({ compat: { requirements: { input: ['keyboard', 'mouse', 'touch'], devices: [...REQUIRED_DEVICES], orientation: 'any', ...r } }, controls });
+const m = (r, controls = { mode: 'auto' }) => ({ compat: { requirements: { input: ['keyboard', 'mouse', 'touch'], devices: [...DEVICES], orientation: 'any', ...r } }, controls });
 
 test('a game for every device with a way to play on each meets the device requirement', () => {
   assert.deepEqual(deviceProblems(m({})), []);
@@ -13,8 +13,10 @@ test('a game for every device with a way to play on each meets the device requir
 });
 
 test('each problem says what is wrong and the exact call that fixes it', () => {
-  const [d] = deviceProblems(m({ devices: ['desktop', 'tablet'] }));
-  assert.equal(d.id, 'devices'); assert.match(d.message, /phones \(mobile\)/); assert.match(d.fix, /"declare", requirements: \{devices: \["desktop", "tablet", "mobile"\]\}/);
+  const [d] = deviceProblems(m({ devices: ['tablet', 'mobile'] }));
+  assert.equal(d.id, 'devices'); assert.match(d.message, /computers \(desktop\)/); assert.match(d.fix, /"declare", requirements: \{devices: \["desktop"/);
+  // computers only is allowed (the store shows it only on computers), and needs no touch input
+  assert.deepEqual(deviceProblems(m({ devices: ['desktop'], input: ['keyboard'] }, { mode: 'none' })), []);
   assert.deepEqual(deviceProblems(m({ input: ['gamepad'] }, { mode: 'none' })).map((x) => x.id), ['computer-input', 'touch-input']);
   assert.equal(deviceProblems({})[0].id, 'requirements', 'a version with nothing on record is told to deploy again');
 });

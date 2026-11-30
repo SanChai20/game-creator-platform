@@ -363,3 +363,19 @@ test('an export that never calls GCP.ready() gets the shared adapter and its eng
     assert.doesNotThrow(() => new Function(src), id);
   }
 });
+
+test('the store offers a phone or tablet only the games that list it; computers see every game', async () => {
+  const { deviceFilter } = await import('../src/go-live.ts');
+  assert.equal(deviceFilter('desktop'), null); assert.equal(deviceFilter(undefined), null); assert.equal(deviceFilter('fridge'), null);
+  const DB = d1();
+  DB.sql.exec(`INSERT INTO projects (id, owner_id, slug, title, status, next_version, live_devices, created_at, updated_at) VALUES
+    ('a', 'u', 'a', 'A', 'live', 1, '["desktop"]', 0, 0), ('b', 'u', 'b', 'B', 'live', 1, '["desktop","tablet","mobile"]', 0, 0), ('c', 'u', 'c', 'C', 'live', 1, NULL, 0, 0), ('d', 'u', 'd', 'D', 'live', 1, '["desktop","tablet"]', 0, 0)`);
+  const ids = (device) => { const f = deviceFilter(device); return DB.sql.prepare(`SELECT id FROM projects p WHERE ${f.sql} ORDER BY id`).all(f.arg).map((r) => r.id); };
+  assert.deepEqual(ids('mobile'), ['b', 'c']);
+  assert.deepEqual(ids('tablet'), ['b', 'c', 'd']);
+  const lib = readFileSync(new URL('../web/src/lib.tsx', import.meta.url), 'utf8');
+  assert.match(lib, /fetch\('\/api' \+ forDevice\(path\)/);
+  const api = readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8');
+  assert.match(api, /device: qy\('device'\)/);
+  assert.equal((api.match(/listGames\(c, \{[^}]*, device \}\)/g) || []).length, 7, 'every shelf of the home page');
+});

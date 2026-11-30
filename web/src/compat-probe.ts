@@ -1,6 +1,7 @@
 // Measures what this browser and device can do, for the store page's compatibility verdict. Runs once per page load.
 // Everything here asks the browser directly (a real WebGPU adapter request, real WebGL contexts) rather than guessing
 // from the user agent; the user agent is used only to name the browser and system for minimum versions and known issues.
+import { deviceKind } from './device-kind';
 import { parseUA, type Device, type Feature, type Probe, type Tri } from './compat';
 
 const SIMD = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11]);
@@ -30,13 +31,7 @@ async function webgpu(): Promise<Tri> {
   try { return !!(await Promise.race([nav.gpu.requestAdapter(), new Promise((r) => setTimeout(() => r(undefined), 2500))])) || false; } catch { return false; }
 }
 
-function device(touch: boolean): Device {
-  const uad = (navigator as Navigator & { userAgentData?: { mobile?: boolean } }).userAgentData, ua = navigator.userAgent;
-  const short = Math.min(screen.width, screen.height), fine = matchMedia('(any-pointer: fine)').matches;
-  if (uad?.mobile || /iPhone|iPod|Android.+Mobile|Mobile Safari/.test(ua) && short < 600) return 'mobile';
-  if (/iPad|Tablet|Android(?!.+Mobile)/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) || (touch && !fine)) return short < 600 ? 'mobile' : 'tablet';
-  return 'desktop';
-}
+const device = (touch: boolean): Device => deviceKind(touch);
 
 let cached: Promise<Probe> | null = null;
 /** What this browser has. Resolves in well under a second; WebGPU's adapter request is the slow part and is capped. */

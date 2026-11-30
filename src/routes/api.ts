@@ -1,4 +1,5 @@
 // The web app's API: accounts, marketplace, play sessions, purchases, the creator console and billing.
+import { deviceFilter } from '../go-live';
 import { actBots, botOptions, botStatus, inviteBotFor, startBots, stopBots } from '../bots';
 import { Hono } from 'hono';
 import { AppError, bad, forbidden, notFound, type Env, type Project, type User } from '../env';
@@ -582,7 +583,7 @@ api.post('/account/delete', async (c) => {
 // ---- the catalogue -------------------------------------------------------------------------------
 // Built for tens of thousands of games: every list is paged (limit and offset, with the total), and the home
 // page gets all of its shelves in one request. "Playing now" counts players whose game page checked in during the last minute (src/play-clock.ts).
-type ListOpts = { sort?: string; q?: string; tag?: string; price?: string; limit?: number; offset?: number; newSince?: number; by?: string; minRating?: number; shelf?: string };
+type ListOpts = { sort?: string; q?: string; tag?: string; price?: string; limit?: number; offset?: number; newSince?: number; by?: string; minRating?: number; shelf?: string; device?: string };
 const ORDER: Record<string, string> = {
   new: 'p.published_at DESC',
   top: '(p.rating_sum + 3.5 * 3) * 1.0 / (p.rating_count + 3) DESC, p.rating_count DESC',
@@ -616,6 +617,9 @@ async function listGames(c: Ctx, o: ListOpts) {
   if (o.minRating) { where.push('p.rating_count > 0 AND p.rating_sum >= ? * p.rating_count'); args.push(Math.max(1, Math.min(5, o.minRating))); }
   if (o.newSince) { where.push('p.published_at > ?'); args.push(o.newSince); }
   if (o.by) { where.push('p.owner_id = ?'); args.push(String(o.by).slice(0, 64)); }   // one creator's games
+  // the games made for the visitor's kind of device (every game plays on computers; tablets and phones are its choice)
+  const dev = deviceFilter(o.device);
+  if (dev) { where.push(dev.sql); args.push(dev.arg); }
   const w = where.join(' AND ');
   // among free games, those that share their Open Implementation get a moderate lift (src/catalog.ts)
   const freeTrending = sort === 'trending' && o.price === 'free', boost = freeTrending ? (await getSettings(c.env)).open_impl_free_boost_percent : 0;
@@ -666,7 +670,7 @@ const num = (v: string | undefined) => (v && /^\d+$/.test(v) ? Number(v) : undef
 api.get('/games', (c) => edgeCached(c, 30, async () => {
   const qy = (k: string) => c.req.query(k);
   const [list, genres] = await Promise.all([
-    listGames(c, { sort: qy('sort'), q: qy('q'), tag: qy('tag'), price: qy('price'), limit: num(qy('limit')) || 60, offset: num(qy('offset')), newSince: num(qy('since')), by: qy('by'), minRating: Number(qy('rating')) || undefined, shelf: qy('shelf') }),
+    listGames(c, { sort: qy('sort'), q: qy('q'), tag: qy('tag'), price: qy('price'), limit: num(qy('limit')) || 60, offset: num(qy('offset')), newSince: num(qy('since')), by: qy('by'), minRating: Number(qy('rating')) || undefined, shelf: qy('shelf'), device: qy('device') }),
     num(qy('offset')) || qy('facets') === '0' ? Promise.resolve(null) : genreCounts(c),   // facets=0: just the games (instant search, shelves)
   ]);
   return c.json({ ...list, ...(genres && { tags: genres.map((g) => g.tag), genres }) });
@@ -702,17 +706,17 @@ async function edgeCached(c: Ctx, seconds: number, make: () => Promise<Response>
 
 api.get('/home', (c) => edgeCached(c, 20, () => homeData(c)));
 async function homeData(c: Ctx): Promise<Response> {
-  const t = now(), weekAgo = t - 7 * 86400000;
+  const t = now(), weekAgo = t - 7 * 86400000, device = c.req.query('device');
   const [picks, trending, playing, fresh, newShelf, top, free, sale, genres, stats] = await Promise.all([
     currentPicks(c.env.DB, t),
-    listGames(c, { sort: 'trending', limit: 16 }),
-    listGames(c, { sort: 'playing', limit: 12 }),
-    listGames(c, { sort: 'new', limit: 12 }),
+    listGames(c, { sort: 'trending', limit: 16, device }),
+    listGames(c, { sort: 'playing', limit: 12, device }),
+    listGames(c, { sort: 'new', limit: 12, device }),
     // the New shelf: games still earning their place on the main store, the most played first
-    listGames(c, { sort: 'trending', shelf: 'new', limit: 12 }),
-    listGames(c, { sort: 'top', limit: 12 }),
-    listGames(c, { sort: 'trending', price: 'free', limit: 12 }),
-    listGames(c, { sort: 'trending', price: 'sale', limit: 12 }),
+    listGames(c, { sort: 'trending', shelf: 'new', limit: 12, device }),
+    listGames(c, { sort: 'top', limit: 12, device }),
+    listGames(c, { sort: 'trending', price: 'free', limit: 12, device }),
+    listGames(c, { sort: 'trending', price: 'sale', limit: 12, device }),
     genreCounts(c, 18),
     c.env.DB.prepare(`SELECT
         (SELECT COUNT(*) FROM projects WHERE status = 'live') AS games,
