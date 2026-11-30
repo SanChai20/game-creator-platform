@@ -116,6 +116,7 @@
  "Used a tool": "도구 1개 사용",
  "Used {n} tools": "도구 {n}개 사용",
  "All steps done": "모든 단계 완료",
+ "The agent finished its turn without marking these steps, so this plan may be out of date.": "에이전트가 이 단계들을 표시하지 않고 차례를 마쳤으므로 이 계획은 최신이 아닐 수 있습니다.",
  "Back to the console": "콘솔로 돌아가기",
  "Resize the preview": "미리보기 너비 조절",
  "Back to the conversation": "대화로 돌아가기",

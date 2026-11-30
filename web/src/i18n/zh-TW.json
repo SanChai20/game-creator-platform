@@ -118,6 +118,7 @@
  "Used a tool": "使用了 1 個工具",
  "Used {n} tools": "使用了 {n} 個工具",
  "All steps done": "全部步驟已完成",
+ "The agent finished its turn without marking these steps, so this plan may be out of date.": "智能體結束了這一輪，但沒有勾選這些步驟，所以這個計劃可能已經過時。",
  "Back to the console": "返回控制台",
  "Resize the preview": "調整預覽寬度",
  "Back to the conversation": "返回對話",

@@ -568,7 +568,7 @@ function StatusDot({ b }: { b: BridgeState }) {
 function Conversation({ b, s, autoStart, onSession, onRail, onSide, sideOff, railOff, onPreview, previewOn }: { b: BridgeState; s: SessionInfo | null; autoStart: boolean; onSession: (id: string) => void; onRail: () => void; onSide: () => void; sideOff: boolean; railOff: boolean; onPreview: () => void; previewOn: boolean }) {
   const { toast } = useApp();
   const entries = (s && b.transcripts.get(s.sessionId)) || EMPTY;
-  const { items, plan } = useMemo(() => fold(entries), [entries, entries.length]);
+  const { items, plan, planStale } = useMemo(() => fold(entries), [entries, entries.length]);
   const rows = useMemo(() => groupSteps(items), [items]);
   const asks = [...b.asks.values()].filter((a) => s && a.sessionId === s.sessionId);
   // the steps the agent is taking right now: the last group, while the turn runs and nothing waits for an answer
@@ -666,7 +666,7 @@ function Conversation({ b, s, autoStart, onSession, onRail, onSide, sideOff, rai
         </div>
       </div>
 
-      {railOff && Array.isArray(plan) && plan.length > 0 && (s?.running || plan.some((p) => p.status !== 'completed')) && <PlanStrip plan={plan} />}
+      {railOff && Array.isArray(plan) && plan.length > 0 && (s?.running || (!planStale && plan.some((p) => p.status === 'pending' || p.status === 'in_progress'))) && <PlanStrip plan={plan} />}
       <Composer b={b} s={s} onSend={send} disabled={b.status !== 'ready' || creating} />
     </>
   );
@@ -1130,13 +1130,13 @@ function Composer({ b, s, onSend, disabled }: { b: BridgeState; s: SessionInfo |
 // ----- the side rail: plan, files, agent ----------------------------------------------------------------------------
 function Rail({ b, s }: { b: BridgeState; s: SessionInfo | null }) {
   const entries = (s && b.transcripts.get(s.sessionId)) || EMPTY;
-  const { plan, files } = useMemo(() => fold(entries), [entries, entries.length]);
+  const { plan, files, planStale } = useMemo(() => fold(entries), [entries, entries.length]);
   const loading = isRestoring(b, s);
   const caps = b.init?.agentCapabilities || {};
   const [agentOpen, setAgentOpen] = useStored('wb.rail.agent');   // folded by default, so the plan and files keep their room
   return (
     <div className="stack wb-rail-in">
-      <PlanView plan={plan} loading={loading} />
+      <PlanView plan={plan} loading={loading} stale={planStale && !s?.running} />
       <FilesView files={files} cwd={b.info.cwd} loading={loading} />
       <details className="wb-panel wb-agent-info" open={agentOpen} onToggle={(e) => setAgentOpen((e.currentTarget as HTMLDetailsElement).open)}>
         <summary><h3>{t('Agent', '智能体')} <span className="dim">{agentTitle(b)}</span></h3></summary>
@@ -1177,7 +1177,7 @@ function Pager({ at, pages, go, label }: { at: number; pages: number; go: (p: nu
   );
 }
 
-function PlanView({ plan, loading }: { plan: Plan | null; loading?: boolean }) {
+function PlanView({ plan, loading, stale }: { plan: Plan | null; loading?: boolean; stale?: boolean }) {
   const steps = Array.isArray(plan) ? plan : [];
   const now = steps.findIndex((p) => p.status !== 'completed');   // the page with the step in hand
   const pg = usePages(steps.length, PLAN_PAGE, now < 0 ? Math.max(0, Math.ceil(steps.length / PLAN_PAGE) - 1) : Math.floor(now / PLAN_PAGE));
@@ -1189,6 +1189,7 @@ function PlanView({ plan, loading }: { plan: Plan | null; loading?: boolean }) {
         : !plan ? <p className="dim fs-sm">{t('When the agent plans its work, the steps show up here.', '智能体规划工作时，步骤会显示在这里。')}</p>
         : !Array.isArray(plan) ? <div className="wb-plan-md"><Markdown text={plan.markdown} /></div>
         : <>
+            {stale && <p className="wb-plan-stale">{t('The agent finished its turn without marking these steps, so this plan may be out of date.', '智能体结束了这一轮，但没有勾选这些步骤，所以这个计划可能已经过时。')}</p>}
             <div className="wb-meter" aria-label={t('{done} of {n} steps done', '已完成 {done}/{n} 步', { done, n: steps.length })}><i style={{ width: `${steps.length ? (100 * done) / steps.length : 0}%` }} /></div>
             <ol className={`wb-plan paged${pg.pages > 1 ? ' fixed' : ''}`} start={pg.at * PLAN_PAGE + 1}>{pg.slice(steps).map((p, i) => <li key={pg.at * PLAN_PAGE + i} className={p.status} title={p.content}><span className="box" aria-hidden="true" /><span className="wb-two">{p.content}</span></li>)}</ol>
           </>}

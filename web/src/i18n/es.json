@@ -116,6 +116,7 @@
  "Used a tool": "Usó una herramienta",
  "Used {n} tools": "Usó {n} herramientas",
  "All steps done": "Todos los pasos completados",
+ "The agent finished its turn without marking these steps, so this plan may be out of date.": "El agente terminó su turno sin marcar estos pasos, así que este plan puede estar desactualizado.",
  "Back to the console": "Volver a la consola",
  "Resize the preview": "Cambiar el ancho de la vista previa",
  "Back to the conversation": "Volver a la conversación",

@@ -498,3 +498,6 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-planbar-m { position: relative; flex: none; width: 44px; height: 4px; border-radius: 99px; background: rgb(var(--text-rgb) / .1); overflow: hidden; }
 .wb-planbar-m i { position: absolute; inset: 0 auto 0 0; border-radius: inherit; background: var(--good); }
 .wb-planbar .wb-plan { max-height: 220px; overflow: auto; padding: 2px 12px 12px; }
+
+.wb-plan li.cancelled { color: var(--text-3); text-decoration: line-through; }
+.wb-plan-stale { margin: 0 0 8px; padding: 7px 10px; border-radius: 8px; background: rgb(var(--warn-rgb) / .1); color: var(--text-2); font-size: 12px; line-height: 1.45; }

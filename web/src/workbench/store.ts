@@ -204,9 +204,22 @@ export type Plan = { content: string; priority: string; status: string }[] | { m
 const textOf = (c: any) => (c && c.type === 'text' ? String(c.text ?? '') : '');
 
 /** Folds a transcript (the agent's session/update stream plus the bridge's own records) into items. */
-export function fold(entries: Entry[]): { items: Item[]; plan: Plan | null; files: Map<string, string> } {
+/** A plan step's state as agents spell it: "done" and "complete" are completed, "active" and "in-progress" in progress. */
+export function stepStatus(x: unknown): string {
+  const v = String(x ?? '').toLowerCase().replace(/[\s-]+/g, '_');
+  if (/^(completed?|done|finished|success(ful)?|checked|true)$/.test(v)) return 'completed';
+  if (/^(in_?progress|active|running|doing|started|current)$/.test(v)) return 'in_progress';
+  if (/^(cancell?ed|skipped|abandoned)$/.test(v)) return 'cancelled';
+  return 'pending';
+}
+const planOf = (list: any[]): { content: string; priority: string; status: string; id?: string }[] => {
+  const steps = list.filter((x) => x && typeof x === 'object').map((x) => ({ content: String(x.content ?? x.title ?? x.text ?? x.description ?? ''), priority: String(x.priority ?? 'medium'), status: stepStatus(x.status ?? (x.done || x.completed ? 'completed' : '')), ...(x.id != null ? { id: String(x.id) } : {}) }));
+  return steps;
+};
+
+export function fold(entries: Entry[]): { items: Item[]; plan: Plan | null; files: Map<string, string>; planStale: boolean } {
   const items: Item[] = [], tools = new Map<string, number>(), files = new Map<string, string>();
-  let plan: Plan | null = null;
+  let plan: Plan | null = null, planAt = -1, endAt = -1;
   const plans = new Map<string, Plan>();
   entries.forEach((e, i) => {
     const last = items[items.length - 1];
@@ -245,17 +258,32 @@ export function fold(entries: Entry[]): { items: Item[]; plan: Plan | null; file
         if (e.rawOutput != null) c.rawOutput = e.rawOutput;
         for (const l of c.locations) if (l?.path) files.set(l.path, c.kind);
         for (const x of c.content) if (x?.type === 'diff' && x.path) files.set(x.path, 'edit');
+        // a to-do tool (Cursor's todo_write, Claude's TodoWrite) is the agent's plan when it sends no plan updates;
+        // with merge it changes only the steps it names
+        const todos = c.rawInput && typeof c.rawInput === 'object' ? (c.rawInput as any).todos : null;
+        if (Array.isArray(todos) && e.rawInput != null) {
+          const next = planOf(todos);
+          if ((c.rawInput as any).merge && Array.isArray(plan)) {
+            const cur = (plan as any[]).map((x) => ({ ...x }));
+            for (const n of next) { const at = n.id != null ? cur.findIndex((x) => x.id === n.id) : -1; if (at >= 0) cur[at] = { ...cur[at], ...(n.content ? { content: n.content } : {}), status: n.status }; else if (n.content) cur.push(n); }
+            plan = cur;
+          } else plan = next;
+          planAt = i;
+        }
         break;
       }
-      case 'plan': plan = Array.isArray(e.entries) ? e.entries : null; break;
-      case 'plan_update': if (e.plan?.planId) { plans.set(e.plan.planId, e.plan.type === 'markdown' ? { markdown: String(e.plan.content || '') } : (e.plan.entries || [])); plan = plans.get(e.plan.planId)!; } break;
+      case 'plan': plan = Array.isArray(e.entries) ? planOf(e.entries) : null; planAt = i; break;
+      case 'plan_update': if (e.plan?.planId) { plans.set(e.plan.planId, e.plan.type === 'markdown' ? { markdown: String(e.plan.content || '') } : planOf(e.plan.entries || [])); plan = plans.get(e.plan.planId)!; planAt = i; } break;
       case 'plan_removed': plans.delete(e.planId); plan = [...plans.values()].pop() || null; break;
-      case '_turn_end': items.push({ kind: 'end', key: 'e' + i, stopReason: e.stopReason, by: e.by === 'you' || e.by === 'agent' ? e.by : undefined, error: e.error, code: e.code ?? null, log: e.log || [] }); break;
+      case '_turn_end': if (e.stopReason === 'end_turn') endAt = i; items.push({ kind: 'end', key: 'e' + i, stopReason: e.stopReason, by: e.by === 'you' || e.by === 'agent' ? e.by : undefined, error: e.error, code: e.code ?? null, log: e.log || [] }); break;
       case 'current_mode_update': break;
       default: break;
     }
   });
-  return { items, plan, files };
+  // a finished turn that left steps open, with no plan update after it: the agent did not keep its plan current
+  const last = plan as Plan | null;
+  const planStale = Array.isArray(last) && endAt > planAt && last.some((p) => p.status === 'pending' || p.status === 'in_progress');
+  return { items, plan, files, planStale };
 }
 
 /** The agent's name for people: what it reports, else the catalog's. */

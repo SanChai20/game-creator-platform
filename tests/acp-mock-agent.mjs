@@ -107,6 +107,19 @@ async function prompt({ sessionId, prompt: blocks }) {
     await say('All three steps are done.');
     return { stopReason: 'end_turn' };
   }
+  if (text === 'todo') {   // a plan kept with a to-do tool, as Cursor does, updated by merging the steps it names
+    const todos = [{ id: '1', content: 'Bake the UI atlas', status: 'in_progress' }, { id: '2', content: 'Draw the figures', status: 'pending' }];
+    update(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'td1' + Date.now(), title: 'todo_write', kind: 'other', status: 'completed', rawInput: { merge: false, todos } });
+    await sleep(200);
+    update(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'td2' + Date.now(), title: 'todo_write', kind: 'other', status: 'completed', rawInput: { merge: true, todos: [{ id: '1', status: 'done' }, { id: '2', status: 'completed' }] } });
+    await say('Both steps are done.');
+    return { stopReason: 'end_turn' };
+  }
+  if (text === 'stale') {   // a plan the agent never ticks off
+    update(sessionId, { sessionUpdate: 'plan', entries: [{ content: 'Bake the UI atlas', priority: 'medium', status: 'pending' }, { content: 'Draw the figures', priority: 'medium', status: 'pending' }] });
+    await say('Finished everything.');
+    return { stopReason: 'end_turn' };
+  }
   if (text === 'work') {   // a long turn of thinking and tool calls, paced, as a real agent builds and checks a game
     const run = Date.now().toString(36);
     const tool = async (id, title, kind, status = 'completed', extra = {}) => {
