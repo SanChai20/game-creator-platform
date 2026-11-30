@@ -23,6 +23,7 @@
 // Every message from a view carries `from` (its connection id, set by the relay, never by the page).
 import { spawn as nodeSpawn } from 'node:child_process';
 import { watchNpxDownload } from './download.mjs';
+import { TeamAgent, TEAM_SERVER, TEAM_TOOL_NAMES } from './team.mjs';
 
 export const INIT_TIMEOUT = 60 * 60_000;
 /** While starting, no new bytes and no output for this long: the console says it looks stuck and offers Retry. */
@@ -40,6 +41,7 @@ export class BridgeCore {
     this.agent = o.agent;                 // { id, name, command, args, env? }
     this.cwd = o.cwd;
     this.mcp = o.mcp || null;             // { http: url } and/or { stdio: { command, args } }: the platform's tools
+    this.teamMcp = o.teamMcp || null;     // the same shape: the "workbench" tools this bridge serves (team.mjs)
     this.systemPrompt = o.systemPrompt || '';
     this.send = o.send;                   // (msg) => void, to the relay
     this.log = o.log || (() => {});
@@ -50,7 +52,7 @@ export class BridgeCore {
     this.readOnlyTools = o.readOnlyTools || [];   // platform tools that only read (names on the hearthcade MCP server)
     this.stopAsked = new Map();          // sessionId → when a page asked to stop its turn
     this.progress = null;                 // while starting: { phase, bytes, total, line, stalled }
-    this.clientInfo = o.clientInfo || { name: 'hearthcade-workbench', title: 'HearthCade Workbench', version: '1.0.9' };
+    this.clientInfo = o.clientInfo || { name: 'hearthcade-workbench', title: 'HearthCade Workbench', version: '1.1.0' };
     this.status = 'idle'; this.statusDetail = '';
     this.init = null;                     // the agent's initialize result
     this.sessions = new Map();            // sessionId → session
@@ -60,6 +62,7 @@ export class BridgeCore {
     this.stderr = []; this.stderrTotal = 0;
     this.proc = null; this.buf = '';
     this.closed = false;
+    this.team = o.team === false ? null : new TeamAgent(this);   // working with the other agents in this folder
   }
 
   // ----- the agent process -------------------------------------------------------------------------
@@ -131,6 +134,7 @@ export class BridgeCore {
       }
       this.init = r;
       this.setStatus('ready', '');
+      this.team?.sendCaps();
     } catch (e) {
       if (this.proc === gen) { this.setStatus('failed', `The agent did not start: ${e?.message || e}`); this.kill(); }
     }
@@ -249,6 +253,14 @@ export class BridgeCore {
     const reply = (result, error) => { try { this.write(error ? { jsonrpc: '2.0', id: msg.id, error } : { jsonrpc: '2.0', id: msg.id, result }); } catch { /* gone */ } };
     if (msg.method === 'session/request_permission') {
       const params = msg.params || {};
+      // during a team task, a write outside the member's folders is turned down without asking
+      const no = this.team?.filterAsk(params);
+      if (no) {
+        if (params.toolCall?.toolCallId) this.record(params.sessionId, { sessionUpdate: 'tool_call_update', ...params.toolCall });
+        this.record(params.sessionId, { sessionUpdate: '_notice', text: no.note });
+        reply({ outcome: { outcome: 'selected', optionId: no.optionId } });
+        return;
+      }
       const key = 'a' + this.nextAsk++;
       this.asks.set(key, { agentId: msg.id, sessionId: params.sessionId, params, at: Date.now(), reply });
       // the tool call it is about shows up in the transcript as well, with its title and content
@@ -316,6 +328,7 @@ export class BridgeCore {
     }
     s.updatedAt = Date.now();
     this.send({ type: 'update', sessionId, seq, entry });
+    this.team?.onRecord(sessionId, entry);
   }
 
   // ----- the views -------------------------------------------------------------------------------
@@ -351,6 +364,10 @@ export class BridgeCore {
     const from = m.from;
     if (!m || typeof m.type !== 'string') return;
     switch (m.type) {
+      case 'team_state': case 'team_reply': case 'task': case 'task_cancel':
+        // only the hub sends these (it never forwards them from a page, and a page's message always carries `from`)
+        if (!from) this.team?.onHub(m);
+        return;
       case 'hello': {
         this.send({ ...this.state(), to: from });
         for (const s of this.sessions.values()) this.sendTranscript(from, s.sessionId);
@@ -390,6 +407,8 @@ export class BridgeCore {
     const caps = this.init?.agentCapabilities || {};
     if (this.mcp?.http && caps.mcpCapabilities?.http) servers.push({ type: 'http', name: 'hearthcade', url: this.mcp.http, headers: [] });
     else if (this.mcp?.stdio) servers.push({ name: 'hearthcade', command: this.mcp.stdio.command, args: this.mcp.stdio.args, env: [] });
+    if (this.teamMcp?.http && caps.mcpCapabilities?.http) servers.push({ type: 'http', name: TEAM_SERVER, url: this.teamMcp.http, headers: [] });
+    else if (this.teamMcp?.stdio) servers.push({ name: TEAM_SERVER, command: this.teamMcp.stdio.command, args: this.teamMcp.stdio.args, env: [] });
     p.mcpServers = servers;
     if (this.systemPrompt && caps.sessionCapabilities?.systemPrompt) p.systemPrompt = { mode: 'append', content: [{ type: 'text', text: this.systemPrompt }] };
     else delete p.systemPrompt;
@@ -399,7 +418,8 @@ export class BridgeCore {
     // games. The other agents ignore this _meta, as ACP asks of them.
     const meta = p._meta && typeof p._meta === 'object' ? { ...p._meta } : {};
     delete meta.claudeCode;
-    if (servers.length && this.readOnlyTools.length) meta.claudeCode = { options: { allowedTools: this.readOnlyTools.map((n) => `mcp__hearthcade__${n}`) } };
+    const allowed = [...(this.mcp ? this.readOnlyTools.map((n) => `mcp__hearthcade__${n}`) : []), ...(this.teamMcp ? TEAM_TOOL_NAMES.map((n) => `mcp__${TEAM_SERVER}__${n}`) : [])];
+    if (servers.length && allowed.length) meta.claudeCode = { options: { allowedTools: allowed } };
     if (Object.keys(meta).length) p._meta = meta; else delete p._meta;
     return p;
   }
@@ -421,24 +441,50 @@ export class BridgeCore {
       const s = this.sessions.get(sid);
       if (!s) return done(undefined, { code: -32602, message: 'Unknown session.' });
       if (s.running) return done(undefined, { code: -32603, message: 'The agent is still working on the last message. Stop it or wait.' });
-      this.stopAsked.delete(sid);
       const prompt = Array.isArray(params.prompt) ? params.prompt : [];
       if (!prompt.length) return done(undefined, { code: -32602, message: 'Empty message.' });
-      // the agent does not echo a live prompt back, so the bridge records it for every view
-      for (const block of prompt) this.record(sid, { sessionUpdate: 'user_message_chunk', content: block, _by: from, _final: true });
-      if (!s.title) { const first = prompt.find((b) => b?.type === 'text'); if (first) s.title = String(first.text).replace(/[*_`#>~]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 80); }
-      s.running = true; s.stopReason = null; s.updatedAt = Date.now(); this.emitSession(s);
+      const intervene = params._intervene === true;
+      const why = this.team?.mayPrompt(sid, intervene);
+      if (why) return done(undefined, { code: -32603, message: why, readOnly: true });
+      const { _intervene, prompt: _p, sessionId: _s, ...rest } = params; void _intervene; void _p; void _s;
+      const r = await this.prompt(sid, prompt, this.team ? this.team.beforePrompt(sid, prompt, { intervene }) : prompt, { by: from, intervene, params: rest });
+      if (r.error) return done(undefined, { ...(r.error.rpc || { code: -32603, message: String(r.error.message || r.error), log: this.stderr.slice(-12) }), recorded: true });
+      return done(r.result);
     }
     try {
       const result = await this.request(method, params);
       this.after(method, params, result);
       done(result);
     } catch (e) {
-      if (method === 'session/prompt') {
-        const s = this.sessions.get(sid);
-        if (s) { s.running = false; s.stopReason = 'error'; this.record(sid, { sessionUpdate: '_turn_end', stopReason: 'error', error: e?.rpc?.message || String(e?.message || e), code: e?.rpc?.code ?? null, log: e?.rpc?.log || this.stderr.slice(-12) }); this.emitSession(s); }
+      done(undefined, { ...(e?.rpc || { code: -32603, message: String(e?.message || e), log: this.stderr.slice(-12) }) });
+    }
+  }
+
+  /**
+   * One turn: `record` is what every view shows as the message (with who sent it), `send` what the agent reads (the
+   * team briefing or a task's framing around it). Resolves when the turn ends: { result, stopReason } or { error }.
+   */
+  async prompt(sid, record, send, o = {}) {
+    const s = this.sessions.get(sid);
+    if (!s) return { error: new Error('Unknown session.'), stopReason: 'error' };
+    if (s.running) return { error: new Error('The agent is still working on the last message.'), stopReason: 'error' };
+    this.stopAsked.delete(sid);
+    // the agent does not echo a live prompt back, so the bridge records it for every view
+    for (const block of record) this.record(sid, { sessionUpdate: 'user_message_chunk', content: block, _by: o.by ?? null, _final: true, ...(o.task ? { _task: o.task } : {}), ...(o.intervene ? { _intervene: true } : {}) });
+    if (!s.title) { const first = record.find((b) => b?.type === 'text'); if (first) s.title = String(first.text).replace(/[*_`#>~]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 80); }
+    s.running = true; s.stopReason = null; s.updatedAt = Date.now(); this.emitSession(s);
+    try {
+      const result = await this.request('session/prompt', { ...(o.params || {}), sessionId: sid, prompt: send });
+      this.after('session/prompt', { sessionId: sid }, result);
+      return { result, stopReason: s.stopReason };
+    } catch (e) {
+      if (this.sessions.get(sid) === s) {
+        s.running = false; s.stopReason = 'error';
+        this.record(sid, { sessionUpdate: '_turn_end', stopReason: 'error', error: e?.rpc?.message || String(e?.message || e), code: e?.rpc?.code ?? null, log: e?.rpc?.log || this.stderr.slice(-12) });
+        this.emitSession(s);
       }
-      done(undefined, { ...(e?.rpc || { code: -32603, message: String(e?.message || e), log: this.stderr.slice(-12) }), ...(method === 'session/prompt' && this.sessions.has(sid) ? { recorded: true } : {}) });
+      this.team?.onTurnEnd(sid, 'error', e);
+      return { error: e, stopReason: 'error' };
     }
   }
 
@@ -461,6 +507,7 @@ export class BridgeCore {
       this.stopAsked.delete(s.sessionId);
       this.record(s.sessionId, { sessionUpdate: '_turn_end', stopReason: s.stopReason, usage: result?.usage || null, ...(by ? { by } : {}) });
       this.emitSession(s);
+      this.team?.onTurnEnd(s.sessionId, s.stopReason, null);
     } else if (method === 'session/set_mode') {
       const s = this.sessions.get(params.sessionId);
       if (s?.modes) { s.modes = { ...s.modes, currentModeId: params.modeId }; this.emitSession(s); }

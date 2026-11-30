@@ -199,7 +199,9 @@ async function main() {
   v1.send({ b: C.id, type: 'hello' });
   await v1.until((m) => m.type === 'state' && m.b === C.id && m.status === 'ready', 20000).catch(async () => { v1.send({ b: C.id, type: 'hello' }); return v1.until((m) => m.b === C.id && m.type === 'status' && m.status === 'ready', 20000); });
   const cs = await v1.rpc(C.id, 'session/new', {});
-  assert.equal((await v1.rpc(C.id, 'session/prompt', { sessionId: cs.result.sessionId, prompt: [{ type: 'text', text: 'hi' }] })).result.stopReason, 'end_turn');
+  // two agents in a folder make a team: the second works for the first and is talked to by stepping in (tests/acp-team-live.mjs)
+  assert.match((await v1.rpc(C.id, 'session/prompt', { sessionId: cs.result.sessionId, prompt: [{ type: 'text', text: 'hi' }] })).error.message, /works for the lead now/);
+  assert.equal((await v1.rpc(C.id, 'session/prompt', { sessionId: cs.result.sessionId, prompt: [{ type: 'text', text: 'hi' }], _intervene: true })).result.stopReason, 'end_turn');
   v1.send({ b: B, type: 'launch', id: 'L2', agentId: 'mock2' });
   assert.match((await v1.until((m) => m.type === 'launch_result' && m.id === 'L2')).error, /already running/);
   v1.send({ b: B, type: 'launch', id: 'L3', agentId: 'not-in-the-list' });

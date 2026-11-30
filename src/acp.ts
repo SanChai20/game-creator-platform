@@ -25,6 +25,7 @@ import type { TokenExchange } from './routes/device';
 import BRIDGE_PKG from '../acp-bridge/package.json';
 import REGISTRY_SNAPSHOT from '../acp-bridge/registry.json';
 import { TOOLS } from './mcp/tools';
+import * as Team from './acp-team';
 
 export const BRIDGE_VERSION: string = BRIDGE_PKG.version;
 export const BRIDGE_FILE = `hearthcade-acp-${BRIDGE_VERSION}.tgz`;
@@ -292,7 +293,21 @@ export const acpCleanupStmts = (env: Env, t: number) => [
 ];
 
 // ----- the relay ---------------------------------------------------------------------------------------------------------
-type Tag = { kind: 'view' | 'bridge'; id: string; uid: string; link?: string; meta?: Record<string, unknown> | null; at: number; seen?: number };
+type Tag = { kind: 'view' | 'bridge'; id: string; uid: string; link?: string; meta?: Record<string, unknown> | null; at: number; seen?: number; caps?: string[] };
+/** What a page may send to an agent's bridge. Everything else from a page (a task, a team's state) is the hub's to send. */
+const VIEW_TO_BRIDGE = new Set(['hello', 'transcript', 'rpc', 'cancel', 'answer', 'restart', 'launch', 'quit']);
+/** What the hub tells agents about their capabilities: a fixed vocabulary, nothing an agent can make up. */
+const CAPS = new Set(['images', 'audio', 'context', 'resume', 'terminal', 'edits', 'web', 'search', 'makes_images', 'hearthcade']);
+/** A team: the machine's link and the folder (the link is the server's, so another machine cannot join by naming the same folder). */
+export function teamPlace(link: unknown, meta: Record<string, unknown> | null | undefined): string | null {
+  if (!link || !meta || !meta.cwd) return null;
+  return String(link) + '|' + folderKey(meta.cwd, meta.os);
+}
+/** A member of a team: its agent (one of each agent per folder). */
+export function memberKey(meta: Record<string, unknown> | null | undefined): string | null {
+  if (!meta || !meta.agentId) return null;
+  return meta.agentId === 'custom' ? 'custom:' + String(meta.agent || '').toLowerCase().slice(0, 60) : String(meta.agentId).slice(0, 64);
+}
 
 /** A folder as the computer sees it: Windows and macOS ignore case, and F:\games, f:/games/ and F:/games are one folder. */
 export function folderKey(cwd: unknown, os: unknown): string {
@@ -314,7 +329,9 @@ export class AcpHub extends DurableObject<Env> {
     return this.ctx.getWebSockets().map((ws) => ({ ws, t: ws.deserializeAttachment() as Tag })).filter((x) => x.t && x.t.kind);
   }
   private views() { return this.all().filter((x) => x.t.kind === 'view'); }
-  private bridges() { return this.all().filter((x) => x.t.kind === 'bridge'); }
+  /** Sockets closing in this turn, which getWebSockets still lists. */
+  private closing = new Set<WebSocket>();
+  private bridges() { return this.all().filter((x) => x.t.kind === 'bridge' && !this.closing.has(x.ws)); }
   private put(ws: WebSocket, data: string) { try { ws.send(data); } catch { /* closing */ } }
   private list() {
     return this.bridges().map(({ t }) => ({ id: t.id, link: t.link, at: t.at, ...(t.meta || {}) })).sort((a, b) => a.at - b.at);
@@ -345,6 +362,7 @@ export class AcpHub extends DurableObject<Env> {
       if (views.length >= MAX_VIEWS) { const oldest = views.sort((a, b) => a.t.at - b.t.at)[0]; try { oldest.ws.close(4003, 'Too many pages open'); } catch { /* closed */ } }
       pair[1].serializeAttachment({ kind, id, uid, at: Date.now() } satisfies Tag);
       this.put(pair[1], JSON.stringify({ type: 'welcome', id, bridges: this.list() }));
+      this.put(pair[1], JSON.stringify({ type: 'teams', teams: await this.teamViews() }));
       for (const b of this.bridges()) this.put(b.ws, JSON.stringify({ type: 'view_open', from: id }));
     }
     return new Response(null, { status: 101, webSocket: pair[0] });
@@ -368,6 +386,8 @@ export class AcpHub extends DurableObject<Env> {
 
     if (t.kind === 'view') {
       if (m.type === 'list') { this.put(ws, JSON.stringify({ type: 'bridges', bridges: this.list() })); return; }
+      if (m.type === 'team') { await this.fromView(ws, m); return; }
+      if (!VIEW_TO_BRIDGE.has(m.type)) return;
       const target = String(m.b || '');
       const b = this.bridges().find((x) => x.t.id === target);
       if (!b) {
@@ -384,7 +404,7 @@ export class AcpHub extends DurableObject<Env> {
       const meta = m.meta && typeof m.meta === 'object' ? m.meta as Record<string, unknown> : {};
       const safe: Record<string, unknown> = {};
       for (const k of ['agent', 'agentId', 'host', 'cwd', 'os', 'version', 'startedAt']) if (meta[k] !== undefined) safe[k] = typeof meta[k] === 'string' ? (meta[k] as string).slice(0, 300) : meta[k];
-      for (const k of ['launch', 'child']) if (meta[k] === true) safe[k] = true;   // it can start more agents / it was started by one
+      for (const k of ['launch', 'child', 'team']) if (meta[k] === true) safe[k] = true;   // it can start more agents / it was started by one / it can work in a team
       // one of each agent per folder: a second run of the same agent in the same folder on the same computer is turned
       // away, unless the first one has gone quiet (a computer that slept or crashed leaves its socket behind for a while)
       const key = agentPlaceKey(safe);
@@ -398,8 +418,18 @@ export class AcpHub extends DurableObject<Env> {
       }
       t.meta = safe; t.seen = Date.now(); ws.serializeAttachment(t);
       this.announce();
+      await this.syncTeams([teamPlace(t.link, safe)]);
       return;
     }
+    if (m.type === 'caps') {
+      t.caps = (Array.isArray(m.caps) ? m.caps : []).filter((x): x is string => typeof x === 'string' && CAPS.has(x)).slice(0, 12);
+      ws.serializeAttachment(t);
+      await this.syncTeams([teamPlace(t.link, t.meta)], false);
+      return;
+    }
+    if (m.type === 'team' || m.type === 'task_update' || m.type === 'creator_turn' || m.type === 'intervened') { await this.fromBridge(ws, t, m); return; }
+    // what only the hub tells the pages
+    if (m.type === 'teams' || m.type === 'team_error' || m.type === 'welcome' || m.type === 'bridges') return;
     const to = typeof m.to === 'string' ? m.to : null;
     delete m.to; m.b = t.id;
     const out = JSON.stringify(m);
@@ -410,7 +440,10 @@ export class AcpHub extends DurableObject<Env> {
     const t = ws.deserializeAttachment() as Tag | null;
     try { ws.close(code === 1005 || code === 1006 ? 1000 : code, 'closed'); } catch { /* already */ }
     if (!t) return;
-    if (t.kind === 'bridge') this.announce();
+    if (t.kind === 'bridge') {
+      this.closing.add(ws);
+      try { this.announce(); await this.syncTeams([teamPlace(t.link, t.meta)]); } finally { this.closing.delete(ws); }
+    }
     else for (const b of this.bridges()) this.put(b.ws, JSON.stringify({ type: 'view_close', from: t.id }));
   }
   async webSocketError(ws: WebSocket): Promise<void> { await this.webSocketClose(ws, 1011); }
@@ -424,6 +457,137 @@ export class AcpHub extends DurableObject<Env> {
     const msg = JSON.stringify({ type: 'bridges', bridges: left });
     for (const v of this.views()) this.put(v.ws, msg);
     return n;
+  }
+
+  // ----- teams: several agents in one folder, one of them leading (src/acp-team.ts has the rules) --------------------
+  private teamCache = new Map<string, Team.Team>();
+  private async team(place: string): Promise<Team.Team> {
+    let x = this.teamCache.get(place);
+    if (!x) { x = Team.loadTeam(await this.ctx.storage.get('team:' + place)); this.teamCache.set(place, x); }
+    return x;
+  }
+  private async saveTeam(place: string, team: Team.Team) {
+    this.teamCache.set(place, team);
+    await this.ctx.storage.put('team:' + place, team);
+    const places = new Set((await this.ctx.storage.get<string[]>('teams')) || []);
+    if (!places.has(place)) { places.add(place); await this.ctx.storage.put('teams', [...places].slice(-200)); }
+    const due = Team.nextDeadline(team);
+    if (due) { const cur = await this.ctx.storage.getAlarm(); if (!cur || cur > due) await this.ctx.storage.setAlarm(due); }
+  }
+  /** The agents connected now in a place, as the rules see them. Sockets closing in this turn are left out. */
+  private live(place: string, without?: WebSocket): (Team.Live & { ws: WebSocket })[] {
+    return this.bridges().filter((b) => b.ws !== without && b.t.meta && teamPlace(b.t.link, b.t.meta) === place && memberKey(b.t.meta)).map((b) => ({
+      ws: b.ws, bridge: b.t.id, key: memberKey(b.t.meta)!, agent: String(b.t.meta!.agent || 'Agent'), agentId: String(b.t.meta!.agentId || ''), caps: b.t.caps || [], team: b.t.meta!.team === true, at: b.t.at,
+    }));
+  }
+  private async teamViews(): Promise<Team.TeamView[]> {
+    const places = new Set<string>();
+    for (const b of this.bridges()) { const p = teamPlace(b.t.link, b.t.meta); if (p) places.add(p); }
+    const out: Team.TeamView[] = [];
+    for (const p of places) out.push(Team.view(p, await this.team(p), this.live(p)));
+    return out;
+  }
+  /** Tells the views and every agent of these places where the team stands. */
+  private async publish(places: (string | null)[]) {
+    for (const place of new Set(places.filter((p): p is string => !!p))) {
+      const team = await this.team(place), live = this.live(place), v = Team.view(place, team, live);
+      for (const l of live) this.put(l.ws, JSON.stringify({ type: 'team_state', you: l.key, role: !v.active ? 'solo' : l.key === team.lead ? 'lead' : 'member', team: v }));
+    }
+    const msg = JSON.stringify({ type: 'teams', teams: await this.teamViews() });
+    for (const v of this.views()) this.put(v.ws, msg);
+  }
+  /** After an agent came, changed or left: members join, tasks of agents gone too long end, and everyone hears of it. */
+  private async syncTeams(places: (string | null)[], persist = true) {
+    for (const place of new Set(places.filter((p): p is string => !!p))) {
+      const team = await this.team(place), live = this.live(place);
+      const changed = Team.join(team, live, Date.now());
+      const ended = Team.sweep(team, live, Date.now());
+      this.tellEnded(place, ended);
+      if ((changed || ended.length) && persist) await this.saveTeam(place, team);
+    }
+    await this.publish(places);
+  }
+  private tellEnded(place: string, ended: Team.Task[]) {
+    // a task the hub ended (deadline, cancel): the member stops working on it
+    for (const task of ended) for (const l of this.live(place)) if (l.key === task.to) this.put(l.ws, JSON.stringify({ type: 'task_cancel', taskId: task.id, status: task.status }));
+  }
+  async alarm(): Promise<void> {
+    const places = (await this.ctx.storage.get<string[]>('teams')) || [];
+    const touched: string[] = [];
+    for (const place of places) {
+      const team = await this.team(place);
+      const ended = Team.sweep(team, this.live(place), Date.now());
+      if (ended.length) { this.tellEnded(place, ended); touched.push(place); }
+      await this.saveTeam(place, team);
+    }
+    if (touched.length) await this.publish(touched);
+  }
+
+  private async fromBridge(ws: WebSocket, t: Tag, m: Record<string, unknown>) {
+    const place = teamPlace(t.link, t.meta), me = memberKey(t.meta);
+    const reply = (ok: boolean, body: Record<string, unknown>) => { if (m.type === 'team') this.put(ws, JSON.stringify({ type: 'team_reply', id: m.id ?? null, ok, ...body })); };
+    if (!place || !me) return reply(false, { error: 'This agent is not in a folder the workbench knows yet.' });
+    const team = await this.team(place), live = this.live(place), now = Date.now();
+    Team.join(team, live, now);
+    if (m.type === 'creator_turn') { if (Team.creatorTurn(team, me)) { await this.saveTeam(place, team); await this.publish([place]); } return; }
+    if (m.type === 'task_update') {
+      const task = Team.taskUpdate(team, me, m as any, now);
+      if (task) { await this.saveTeam(place, team); await this.publish([place]); }
+      return;
+    }
+    if (m.type === 'intervened') {
+      if (Team.intervened(team, live, me, m.summary, m.files, now)) { await this.saveTeam(place, team); await this.publish([place]); }
+      return;
+    }
+    // the lead's tools, from its bridge: the hub decides from the socket who is asking, never from what the message says
+    const args = (m.args && typeof m.args === 'object' ? m.args : {}) as Record<string, unknown>;
+    switch (m.op) {
+      case 'roster': return reply(true, { team: Team.view(place, team, live), you: me });
+      case 'dispatch': {
+        const r = Team.dispatch(team, live, me, args, now);
+        await this.saveTeam(place, team);   // a refusal can pause the team
+        if ('error' in r) { await this.publish([place]); return reply(false, r); }
+        const target = live.find((l) => l.key === r.task.to)!;
+        this.put(target.ws, JSON.stringify({ type: 'task', task: r.task }));
+        await this.publish([place]);
+        return reply(true, { task: r.task });
+      }
+      case 'cancel': {
+        const r = Team.cancelTask(team, args.task_id, { lead: me }, now);
+        if ('error' in r) return reply(false, r);
+        this.tellEnded(place, [r]);
+        await this.saveTeam(place, team); await this.publish([place]);
+        return reply(true, { task: r });
+      }
+      case 'board': {
+        const r = Team.board(team, me, args, now);
+        if (r !== true) return reply(false, r);
+        await this.saveTeam(place, team); await this.publish([place]);
+        return reply(true, { board: team.board });
+      }
+      default: return reply(false, { error: 'Unknown team operation.', code: 'bad' });
+    }
+  }
+
+  private async fromView(ws: WebSocket, m: Record<string, unknown>) {
+    const place = String(m.place || '');
+    const fail = (error: string) => this.put(ws, JSON.stringify({ type: 'team_error', place, error }));
+    // a page names a place, which must be one of this account's agents' places right now
+    if (!this.bridges().some((b) => teamPlace(b.t.link, b.t.meta) === place)) return fail('No agent is connected in that folder.');
+    const team = await this.team(place), live = this.live(place), now = Date.now();
+    Team.join(team, live, now);
+    if (m.op === 'cancel_task') {
+      const r = Team.cancelTask(team, m.task, { creator: true }, now);
+      if ('error' in r) return fail(r.error);
+      this.tellEnded(place, [r]);
+    } else {
+      const r = Team.configure(team, live, m, now);
+      if (r !== true) return fail(r.error);
+      // switching to independent agents: queued tasks were cancelled, so their members drop them
+      if (m.op === 'mode') this.tellEnded(place, team.tasks.filter((x) => x.status === 'cancelled' && x.endedAt === now));
+    }
+    await this.saveTeam(place, team);
+    await this.publish([place]);
   }
 }
 

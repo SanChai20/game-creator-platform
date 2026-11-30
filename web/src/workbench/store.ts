@@ -34,17 +34,29 @@ export interface BridgeState {
 }
 export type Conn = 'connecting' | 'open' | 'closed' | 'unavailable';
 
+/** A folder's team, as the hub keeps it (src/acp-team.ts): who leads, the members, the board and the tasks. */
+export interface TeamTask { id: string; to: string; by: string; title: string; text: string; status: 'queued' | 'running' | 'done' | 'blocked' | 'failed' | 'cancelled' | 'timeout'; attempt: number; revises: string | null; createdAt: number; startedAt: number | null; endedAt: number | null; deadline: number; result: { summary: string; files: string[]; outside: string[]; stopReason: string | null } | null; note: string }
+export interface TeamMember { key: string; name: string; agent: string; agentId: string; role: string; preset: string; scope: string[]; caps: string[]; online: boolean; bridge: string | null; canTeam: boolean }
+export interface Team {
+  place: string; mode: 'lead' | 'parallel'; active: boolean; lead: string | null; epoch: number; members: TeamMember[];
+  board: { goal: string; decisions: { at: number; by: string; kind: string; text: string }[] };
+  tasks: TeamTask[]; rounds: number; paused: string | null; limits: { maxRounds: number; maxRework: number; timeoutMin: number };
+}
+
 type Listener = () => void;
 let ws: WebSocket | null = null, conn: Conn = 'closed', attempt = 0, users = 0, timer = 0, rid = 0, ver = 0, frame = 0;
 const bridges = new Map<string, BridgeState>();
 const pending = new Map<string, { resolve: (v: any) => void; reject: (e: any) => void }>();
 const listeners = new Set<Listener>();
-let snapshot: { ver: number; conn: Conn; bridges: Map<string, BridgeState> } = { ver: 0, conn, bridges };
+let teams: Team[] = [];
+export type TeamError = { place: string; error: string; at: number } | null;
+let teamError: TeamError = null;
+let snapshot: { ver: number; conn: Conn; bridges: Map<string, BridgeState>; teams: Team[]; teamError: TeamError } = { ver: 0, conn, bridges, teams, teamError };
 
 function changed() {
   if (frame) return;
   // a fast stream sends hundreds of chunks a second: the page draws them once a frame
-  frame = requestAnimationFrame(() => { frame = 0; ver++; snapshot = { ver, conn, bridges }; listeners.forEach((f) => f()); });
+  frame = requestAnimationFrame(() => { frame = 0; ver++; snapshot = { ver, conn, bridges, teams, teamError }; listeners.forEach((f) => f()); });
 }
 const send = (m: unknown) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); };
 
@@ -74,6 +86,8 @@ function onList(list: BridgeInfo[]) {
 function onMessage(m: any) {
   if (m.type === 'welcome' || m.type === 'bridges') return onList(m.bridges || []);
   if (m.type === 'pong') return;
+  if (m.type === 'teams') { teams = Array.isArray(m.teams) ? m.teams : []; changed(); return; }
+  if (m.type === 'team_error') { teamError = { place: String(m.place || ''), error: String(m.error || ''), at: Date.now() }; changed(); return; }
   const id = m.b as string;
   if (!id) return;
   if (m.type === 'rpc_result') {
@@ -157,7 +171,7 @@ function subscribe(f: Listener) {
       if (users) return;
       clearTimeout(timer); clearInterval(ping); ping = 0;
       const s = ws; ws = null; try { s?.close(); } catch { /* closed */ }
-      bridges.clear(); conn = 'closed';
+      bridges.clear(); teams = []; conn = 'closed';
     }, 3000);
   };
 }
@@ -188,11 +202,13 @@ export const quitAgent = (b: string) => send({ b, type: 'quit' });
 export const answer = (b: string, key: string, optionId: string | null) => send({ b, type: 'answer', key, optionId });
 export const cancel = (b: string, sessionId: string) => send({ b, type: 'cancel', sessionId });
 export const restart = (b: string, force = false) => send({ b, type: 'restart', ...(force ? { force: true } : {}) });
+/** A change to a folder's team from the creator (src/acp-team.ts, configure): mode, lead, a member's name, role or folders, limits. */
+export const teamOp = (place: string, op: string, args: Record<string, unknown> = {}) => send({ type: 'team', place, op, ...args });
 export const reconnectNow = () => { if (!ws && users) { clearTimeout(timer); attempt = 0; open(); } };
 
 // ----- turning a transcript into what the page shows ----------------------------------------------------------------
 export type Item =
-  | { kind: 'user'; key: string; blocks: any[] }
+  | { kind: 'user'; key: string; blocks: any[]; task?: { id: string; title: string; from: string; attempt?: number }; intervene?: boolean }
   | { kind: 'agent'; key: string; text: string; blocks: any[] }
   | { kind: 'thought'; key: string; text: string }
   | { kind: 'tool'; key: string; call: ToolCall }
@@ -230,8 +246,9 @@ export function fold(entries: Entry[]): { items: Item[]; plan: Plan | null; file
           const lb = last.blocks[last.blocks.length - 1];
           if (!e._final && lb?.type === 'text' && e.content?.type === 'text') last.blocks[last.blocks.length - 1] = { ...lb, text: lb.text + e.content.text };
           else last.blocks.push(e.content);
-        } else items.push({ kind: 'user', key: 'u' + i, blocks: [e.content] });
+        } else items.push({ kind: 'user', key: 'u' + i, blocks: [e.content], ...(e._task && typeof e._task === 'object' ? { task: e._task } : {}), ...(e._intervene ? { intervene: true } : {}) });
         break;
+      case '_notice': items.push({ kind: 'notice', key: 'n' + i, text: String(e.text || '') }); break;
       case 'agent_message_chunk':
         if (last?.kind === 'agent' && (last as any).mid === (e.messageId ?? null)) { last.text += textOf(e.content); if (e.content?.type !== 'text') last.blocks.push(e.content); }
         else items.push({ kind: 'agent', key: 'a' + i, text: textOf(e.content), blocks: e.content?.type !== 'text' ? [e.content] : [], mid: e.messageId ?? null } as Item);
