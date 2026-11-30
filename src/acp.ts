@@ -292,7 +292,21 @@ export const acpCleanupStmts = (env: Env, t: number) => [
 ];
 
 // ----- the relay ---------------------------------------------------------------------------------------------------------
-type Tag = { kind: 'view' | 'bridge'; id: string; uid: string; link?: string; meta?: Record<string, unknown> | null; at: number };
+type Tag = { kind: 'view' | 'bridge'; id: string; uid: string; link?: string; meta?: Record<string, unknown> | null; at: number; seen?: number };
+
+/** A folder as the computer sees it: Windows and macOS ignore case, and F:\games, f:/games/ and F:/games are one folder. */
+export function folderKey(cwd: unknown, os: unknown): string {
+  let p = String(cwd ?? '').trim().replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+  if (p.length > 1) p = p.replace(/\/+$/, '');
+  if (/^[a-z]:$/i.test(p)) p += '/';
+  return os === 'win32' || os === 'darwin' || /^[a-z]:\//i.test(p) ? p.toLowerCase() : p;
+}
+/** One of each agent per folder per computer: the key two runs of the same agent in the same folder share. */
+export function agentPlaceKey(meta: Record<string, unknown> | null | undefined): string | null {
+  if (!meta || !meta.cwd || !meta.agentId) return null;
+  const agent = meta.agentId === 'custom' ? 'custom:' + String(meta.agent || '').toLowerCase() : String(meta.agentId);
+  return [String(meta.host || '').toLowerCase(), folderKey(meta.cwd, meta.os), agent].join('|');
+}
 
 /** One per account: connects its bridges (agents on the creator's machines) with its console pages. */
 export class AcpHub extends DurableObject<Env> {
@@ -346,7 +360,11 @@ export class AcpHub extends DurableObject<Env> {
     let m: Record<string, unknown>;
     try { m = JSON.parse(raw); } catch { return; }
     if (!m || typeof m !== 'object' || typeof m.type !== 'string') return;
-    if (m.type === 'ping') { this.put(ws, '{"type":"pong"}'); return; }
+    if (m.type === 'ping') {
+      this.put(ws, '{"type":"pong"}');
+      if (t.kind === 'bridge' && Date.now() - (t.seen || 0) > 20_000) { t.seen = Date.now(); ws.serializeAttachment(t); }
+      return;
+    }
 
     if (t.kind === 'view') {
       if (m.type === 'list') { this.put(ws, JSON.stringify({ type: 'bridges', bridges: this.list() })); return; }
@@ -367,7 +385,18 @@ export class AcpHub extends DurableObject<Env> {
       const safe: Record<string, unknown> = {};
       for (const k of ['agent', 'agentId', 'host', 'cwd', 'os', 'version', 'startedAt']) if (meta[k] !== undefined) safe[k] = typeof meta[k] === 'string' ? (meta[k] as string).slice(0, 300) : meta[k];
       for (const k of ['launch', 'child']) if (meta[k] === true) safe[k] = true;   // it can start more agents / it was started by one
-      t.meta = safe; ws.serializeAttachment(t);
+      // one of each agent per folder: a second run of the same agent in the same folder on the same computer is turned
+      // away, unless the first one has gone quiet (a computer that slept or crashed leaves its socket behind for a while)
+      const key = agentPlaceKey(safe);
+      if (key) {
+        for (const o of this.bridges()) {
+          if (o.t.id === t.id || agentPlaceKey(o.t.meta) !== key) continue;
+          if (Date.now() - Math.max(o.t.seen || 0, o.t.at) > 75_000) { try { o.ws.close(4009, 'Replaced'); } catch { /* closed */ } continue; }
+          try { ws.close(4409, `${String(safe.agent || 'This agent').slice(0, 60)} is already running in this folder on ${String(safe.host || 'this computer').slice(0, 60)}.`); } catch { /* closed */ }
+          return;
+        }
+      }
+      t.meta = safe; t.seen = Date.now(); ws.serializeAttachment(t);
       this.announce();
       return;
     }

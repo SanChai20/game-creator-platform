@@ -501,13 +501,22 @@ function Bench({ bridges, ov, reloadOv }: { bridges: BridgeState[]; ov: Overview
   );
 }
 
+/** A folder as its computer sees it (the hub's folderKey): F:\games, f:/games/ and F:/games are one folder on Windows. */
+const folderKey = (cwd: unknown, os: unknown) => {
+  let p = String(cwd ?? '').trim().replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+  if (p.length > 1) p = p.replace(/\/+$/, '');
+  if (/^[a-z]:$/i.test(p)) p += '/';
+  return os === 'win32' || os === 'darwin' || /^[a-z]:\//i.test(p) ? p.toLowerCase() : p;
+};
+const samePlace = (a: BridgeState, b: BridgeState) => (a.info.host || '').toLowerCase() === (b.info.host || '').toLowerCase() && folderKey(a.info.cwd, a.info.os) === folderKey(b.info.cwd, b.info.os);
+
 /** Another agent: started from here in a folder where one already runs, or by its command anywhere else. */
 function AddAgent({ ov, bridges, current, onStarted }: { ov: Overview; bridges: BridgeState[]; current: BridgeState; onStarted: (want: { agentId: string; host?: string; cwd?: string }) => void }) {
   // the folders an agent can be started in from the console: where a bridge that can start others runs
   const targets = bridges.filter((x) => x.info.launch);
-  const [target, setTarget] = useState(() => (targets.find((x) => x.info.host === current.info.host && x.info.cwd === current.info.cwd) || targets[0])?.info.id || '');
+  const [target, setTarget] = useState(() => (targets.find((x) => samePlace(x, current)) || targets[0])?.info.id || '');
   const tb = targets.find((x) => x.info.id === target) || targets[0];
-  const here = (x: BridgeState) => !!tb && x.info.host === tb.info.host && x.info.cwd === tb.info.cwd;
+  const here = (x: BridgeState) => !!tb && samePlace(x, tb);
   const running = new Set(bridges.filter(here).map((x) => { const id = x.info.agentId || ''; return older(x.info.version, '1.0.6') ? ALIASES[id] || id : id; }));
   const [agent, setAgent] = useState(() => (running.has('claude-acp') ? AGENTS.find((a) => !running.has(a.id))?.id : null) || 'claude-acp'), [custom, setCustom] = useState('');
   const { busy, act } = useAct();
@@ -605,9 +614,32 @@ function Conversation({ b, s, autoStart, onSession, onRail, onSide, sideOff, rai
     if (!id) return false;
     atBottom.current = true;
     // a failed turn shows in the conversation (the bridge records it); anything else is a short note
-    rpc(b.info.id, 'session/prompt', { sessionId: id, prompt: blocks }).catch((e) => { if (!e?.recorded) toast(e?.message || String(e), true); });
+    rpc(b.info.id, 'session/prompt', { sessionId: id, prompt: blocks }).catch((e) => { sending.current = 0; if (!e?.recorded) toast(e?.message || String(e), true); });
     return true;
   };
+
+  // messages written while the agent works wait here, in order, and go out one by one as each turn ends. ACP v1 runs
+  // one prompt per turn, so "Send now" stops the turn and sends that message first. Kept for the tab, so a reload keeps them.
+  const qKey = 'wb.queue.' + b.info.id + '|' + (s?.sessionId || 'new');
+  const [queue, setQueueState] = useState<Queued[]>(() => { try { return JSON.parse(sessionStorage.getItem(qKey) || '[]'); } catch { return []; } });
+  const setQueue = (f: (q: Queued[]) => Queued[]) => setQueueState((q) => { const n = f(q); try { if (n.length) sessionStorage.setItem(qKey, JSON.stringify(n)); else sessionStorage.removeItem(qKey); } catch { /* full or private */ } return n; });
+  const sending = useRef(0), urgent = useRef<string | null>(null), fill = useRef<((blocks: any[]) => void) | null>(null);
+  const enqueue = (blocks: any[]) => setQueue((q) => [...q, { id: Math.random().toString(36).slice(2), blocks }]);
+  const lastEnd = [...items].reverse().find((x) => x.kind === 'end') as Extract<Item, { kind: 'end' }> | undefined;
+  // after a turn that you stopped or that failed, the queue waits for you instead of carrying on by itself
+  const paused = !!lastEnd && lastEnd.stopReason !== 'end_turn' && !urgent.current;
+  useEffect(() => { if (s?.running) sending.current = 0; }, [s?.running]);
+  useEffect(() => {
+    if (!queue.length || s?.running || asks.length || b.status !== 'ready' || loading) return;
+    if (sending.current && Date.now() - sending.current < 15000) return;
+    const next = (urgent.current && queue.find((x) => x.id === urgent.current)) || (paused ? null : queue[0]);
+    if (!next) return;
+    urgent.current = null; sending.current = Date.now();
+    setQueue((q) => q.filter((x) => x.id !== next.id));
+    void send(next.blocks);
+  });
+  const sendNow = (id: string) => { urgent.current = id; if (s?.running) cancel(b.info.id, s.sessionId); else setQueue((q) => [...q]); };
+  const editQueued = (it: Queued) => { setQueue((q) => q.filter((x) => x.id !== it.id)); fill.current?.(it.blocks); };
 
   // the keyboard, when no field has it: Y, A or N answers the agent's question, Esc stops the turn
   useEffect(() => {
@@ -666,8 +698,9 @@ function Conversation({ b, s, autoStart, onSession, onRail, onSide, sideOff, rai
         </div>
       </div>
 
-      {railOff && Array.isArray(plan) && plan.length > 0 && (s?.running || (!planStale && plan.some((p) => p.status === 'pending' || p.status === 'in_progress'))) && <PlanStrip plan={plan} />}
-      <Composer b={b} s={s} onSend={send} disabled={b.status !== 'ready' || creating} />
+      {railOff && Array.isArray(plan) && plan.length > 0 && plan.some((p) => p.status === 'pending' || p.status === 'in_progress') && (s?.running || !planStale) && <PlanStrip plan={plan} />}
+      {queue.length > 0 && <QueueList queue={queue} paused={paused && !s?.running} onSendNow={sendNow} onEdit={editQueued} onRemove={(id) => setQueue((q) => q.filter((x) => x.id !== id))} />}
+      <Composer b={b} s={s} onSend={send} onQueue={enqueue} fillRef={fill} queued={queue.length} disabled={b.status !== 'ready' || creating} />
     </>
   );
 }
@@ -1029,6 +1062,28 @@ function keyOf(opts: AskOpt[], o: AskOpt): string {
 }
 const askKey = (opts: AskOpt[], k: string) => opts.find((o) => keyOf(opts, o).toLowerCase() === k);
 
+type Queued = { id: string; blocks: any[] };
+/** Messages waiting for the agent to finish its turn: each can go now (stopping the turn), go back to the box, or go away. */
+function QueueList({ queue, paused, onSendNow, onEdit, onRemove }: { queue: Queued[]; paused: boolean; onSendNow: (id: string) => void; onEdit: (q: Queued) => void; onRemove: (id: string) => void }) {
+  return (
+    <div className="wb-queue" role="list" aria-label={t('Queued messages', '排队中的消息')}>
+      <div className="wb-queue-h">{paused ? t('Queued · paused after the last turn stopped', '排队中 · 上一轮已停止，暂停发送') : t('Queued · sends when the agent finishes', '排队中 · 智能体完成后发送')}</div>
+      {queue.map((q, i) => {
+        const text = q.blocks.filter((x) => x?.type === 'text').map((x) => x.text).join(' ');
+        const pics = q.blocks.filter((x) => x?.type === 'image').length;
+        return (
+          <div key={q.id} className="wb-queue-row" role="listitem">
+            <span className="wb-queue-n">{i + 1}</span>
+            <button type="button" className="wb-queue-t clip" onClick={() => onEdit(q)} title={t('Edit', '编辑')}>{text || t('Picture', '图片')}{pics > 0 && <span className="dim"> · {t('{n} pictures', '{n} 张图片', { n: pics })}</span>}</button>
+            <button type="button" className="wb-queue-go" onClick={() => onSendNow(q.id)} title={paused ? t('Send it now', '立即发送') : t('Stop the current turn and send this now', '停止当前这一轮，立即发送这条')}>{t('Send now', '立即发送')}</button>
+            <button type="button" className="wb-queue-x" onClick={() => onRemove(q.id)} aria-label={t('Remove', '移除')} title={t('Remove', '移除')}><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 4.5 7 7M11.5 4.5l-7 7" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg></button>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 /** The plan, as one line above the message box while the side panel is closed: the step in hand, opening into all of them. */
 function PlanStrip({ plan }: { plan: { content: string; status: string }[] }) {
   const done = plan.filter((p) => p.status === 'completed').length;
@@ -1064,7 +1119,7 @@ function AskCard({ b, a }: { b: BridgeState; a: Ask }) {
 }
 
 // ----- writing to the agent ------------------------------------------------------------------------------------------
-function Composer({ b, s, onSend, disabled }: { b: BridgeState; s: SessionInfo | null; onSend: (blocks: any[]) => Promise<boolean>; disabled: boolean }) {
+function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled }: { b: BridgeState; s: SessionInfo | null; onSend: (blocks: any[]) => Promise<boolean>; onQueue: (blocks: any[]) => void; fillRef: { current: ((blocks: any[]) => void) | null }; queued: number; disabled: boolean }) {
   const { toast } = useApp();
   const [text, setText] = useState(''), [imgs, setImgs] = useState<{ mimeType: string; data: string; name: string }[]>([]), [menu, setMenu] = useState(0);
   const box = useRef<HTMLTextAreaElement>(null);
@@ -1072,6 +1127,13 @@ function Composer({ b, s, onSend, disabled }: { b: BridgeState; s: SessionInfo |
   const slash = text.match(/^\/(\S*)$/);
   const cmds = slash && s ? s.commands.filter((c) => c.name.toLowerCase().startsWith(slash[1].toLowerCase())).slice(0, 8) : [];
   useEffect(() => { box.current?.focus(); }, [s?.sessionId]);
+  // a queued message taken back for editing comes back here, pictures and all
+  fillRef.current = (blocks) => {
+    setText(blocks.filter((x) => x?.type === 'text').map((x) => x.text).join('\n'));
+    setImgs(blocks.filter((x) => x?.type === 'image').map((x, i) => ({ mimeType: x.mimeType, data: x.data, name: 'image-' + (i + 1) })));
+    requestAnimationFrame(() => box.current?.focus());
+  };
+  const busy = !!s?.running;
 
   const addFiles = async (files: FileList | File[]) => {
     for (const f of [...files]) {
@@ -1084,11 +1146,13 @@ function Composer({ b, s, onSend, disabled }: { b: BridgeState; s: SessionInfo |
   };
   const submit = async () => {
     const body = text.trim();
-    if ((!body && !imgs.length) || disabled || s?.running) return;
+    if ((!body && !imgs.length) || disabled) return;
     const blocks: any[] = [];
     if (body) blocks.push({ type: 'text', text: body });
     for (const i of imgs) blocks.push({ type: 'image', mimeType: i.mimeType, data: i.data });
     setText(''); setImgs([]);
+    // while the agent works, the message joins the queue
+    if (busy) { onQueue(blocks); return; }
     const ok = await onSend(blocks);
     if (!ok) { setText(body); }
   };
@@ -1117,12 +1181,13 @@ function Composer({ b, s, onSend, disabled }: { b: BridgeState; s: SessionInfo |
         {canImg && <label className="wb-icon" title={t('Add picture', '添加图片')}><input type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden onChange={(e) => { if (e.target.files) void addFiles(e.target.files); e.target.value = ''; }} /><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="4" width="15" height="12" rx="2" fill="none" stroke="currentColor" strokeWidth="1.5" /><circle cx="7" cy="8.5" r="1.5" fill="currentColor" /><path d="M3 14l4.5-4 3.5 3 2.5-2 3.5 3" fill="none" stroke="currentColor" strokeWidth="1.5" /></svg><span className="sr-only">{t('Add picture', '添加图片')}</span></label>}
         <div className="wb-pills">{s && <SessionControls b={b} s={s} />}</div>
         {s?.usage && s.usage.size > 0 && <span className="wb-usage" title={t('Context used', '已用上下文')}><i style={{ width: `${Math.min(100, (100 * s.usage.used) / s.usage.size)}%` }} />{Math.round((100 * s.usage.used) / s.usage.size)}%{s.usage.cost ? ` · ${s.usage.cost.amount.toFixed(2)} ${s.usage.cost.currency}` : ''}</span>}
+        {s?.running && (text.trim() || imgs.length > 0) && <button className="wb-send queue" onClick={() => void submit()} disabled={disabled} title={t('Queue: sends when the agent finishes', '排队：智能体完成后发送')} aria-label={t('Queue the message', '把消息加入队列')}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12M4 10h12M4 14h7" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /><path d="M14 12.5v4M12 14.5h4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg></button>}
         {s?.running
           ? <button className="wb-send stop" onClick={() => cancel(b.info.id, s.sessionId)} title={t('Stop', '停止')} aria-label={t('Stop', '停止')}><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="6" y="6" width="8" height="8" rx="1.5" fill="currentColor" /></svg></button>
           : <button className="wb-send" onClick={() => void submit()} disabled={disabled || (!text.trim() && !imgs.length)} title={t('Send', '发送')} aria-label={t('Send', '发送')}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4M4.5 9.5L10 4l5.5 5.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg></button>}
       </div>
       </div>
-      <p className="wb-hint">{t('Enter to send · Shift+Enter for a new line', 'Enter 发送 · Shift+Enter 换行')}</p>
+      <p className="wb-hint">{busy ? t('Enter to queue: it sends when the agent finishes · Esc to stop', 'Enter 加入队列，智能体完成后发送 · Esc 停止') : t('Enter to send · Shift+Enter for a new line', 'Enter 发送 · Shift+Enter 换行')}</p>
     </div>
   );
 }

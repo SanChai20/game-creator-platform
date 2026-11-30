@@ -212,6 +212,7 @@ function connect() {
   const retry = (code) => {
     if (retried || stopping) return; retried = true;
     const was = wsOpen && ws === sock; if (ws === sock) wsOpen = false;
+    if (code === 4409) { say(red('✗ ') + `${agent.name} is already running in ${cwd} on this computer. Only one ${agent.name} can work in a folder: use that one, or run this in another folder.`); shutdown(1); return; }
     if (code === 4410) { say(red('✗ ') + 'This run of the bridge has ended. Run the command again to start it.'); shutdown(1); return; }
     if (code === 4401 || code === 4403) { forget(); say(red('✗ ') + 'This machine was disconnected in the console. Run the command again to connect it.'); shutdown(1); return; }
     const wait = Math.min(30_000, 500 * 2 ** attempt++) + Math.random() * 500;
