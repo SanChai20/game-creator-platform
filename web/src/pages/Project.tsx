@@ -1,5 +1,4 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { onComputer } from '../device-kind';
 import { usePlayClock } from '../play-clock';
 import { ago, api, bytes, needsIsolation, dateTime, Fail, genreName, navigate, num, playTime, series, Stars, t, usd, useAct, useApp, useData, count } from '../lib';
 import { withPlayLang, type Orientation, type StageCtl } from '../player';
@@ -272,7 +271,7 @@ export const ProjectSkeleton = ({ id, section = 'overview' }: { id: string; sect
             <Card title={t('In the store', '在商店中')} pad><p><SkT w={140} /></p></Card>
             <Card title={t('Store page metadata', '商店页面元数据')} aside={<span className="dim fs-sm"><SkT w={18} /></span>} pad><SkText lines={3} /></Card>
             <Card title={t('Cover', '封面')} pad><CoverUploadSkeleton /></Card>
-            {onComputer() && <Card title={t('Upload build', '上传构建')} pad><div className="stack"><SkText lines={4} /><div className="row wrapx"><SkBtn size="sm" w={150} /><SkBtn size="sm" w={100} /></div><SkText lines={3} /></div></Card>}
+            {<Card title={t('Upload build', '上传构建')} pad><div className="stack"><SkText lines={4} /><div className="row wrapx"><SkBtn size="sm" w={150} /><SkBtn size="sm" w={100} /></div><SkText lines={3} /></div></Card>}
             <Card title={t('Details', '详情')} pad><KeyValue items={[t('Address', '地址'), t('Working files', '工作区文件'), t('Storage', '存储空间'), t('Tags', '标签'), t('Rating', '评分'), t('Project id', '项目 ID')].map((l, i) => [l, <SkT w={60 + (i * 23) % 60} />] as [string, ReactNode])} /></Card>
             <Card title={t('Delete project', '删除项目')} pad><p className="mute fs-sm"><SkLines lines={2} /></p><SkBtn size="sm" w={120} /></Card>
           </div>
@@ -422,7 +421,7 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
             {s.feedback_enabled !== false && <FeedbackQueue projectId={id} stamp={fbStamp} />}
             {data.store && <StoreStanding st={data.store} live={data.project.status === 'live'} />}
             {data.metadata && <StoreMetadata m={data.metadata} />}
-            {p.status !== 'removed' && onComputer() && <Card title={t('Upload build', '上传构建')} pad><UploadBuildCard id={id} onDeployed={() => void reload()} /></Card>}
+            {p.status !== 'removed' && <Card title={t('Upload build', '上传构建')} pad><UploadBuildCard id={id} onDeployed={() => void reload()} /></Card>}
             {p.status !== 'removed' && <Card title={t('Cover', '封面')} pad><CoverUpload id={id} onChange={() => void reload()} /></Card>}
             <Card title={t('Details', '详情')} pad>
               <KeyValue items={[
