@@ -30,7 +30,7 @@ node hearthcade.mjs deploy build/web            # uploads what changed, deploys 
 node hearthcade.mjs deploy build/web --publish  # ...and makes the verified version live
 ```
 
-`init` writes `hearthcade.json` (the project and the export folder), so later deploys need no arguments. A deploy fails (exit code 1) when the version fails verification, with each failed check and its fix.
+`init` writes `hearthcade.json` (the project and the export folder), so later deploys need no arguments. A deploy fails (exit code 1) when the version fails verification, with each failed check and its fix. [The command line](#the-command-line) below lists every command and option.
 
 For GitHub Actions, run `node hearthcade.mjs login --ci` once, store what it prints as the secret `HEARTHCADE_AUTH`, and copy [the workflow template](https://hearthcade.com/cli/github-action.yml) to `.github/workflows/`. It runs after your engine's export step (GameCI for Unity, a headless Godot export, a Cocos Creator build) and deploys each push to main. The secret lasts 30 days; `login --ci` again renews it, and revoking "hearthcade CI" in the console's connected agents ends it at once. Other CI systems work the same way with the `HEARTHCADE_AUTH` and `HEARTHCADE_PROJECT` variables.
 
@@ -69,6 +69,76 @@ The plugins need Node 18 or newer. When the editor cannot find it, set `HEARTHCA
 | RPG Maker MV / MZ | Web browsers | As exported; encrypted images and audio are fine. Large games need more storage (`game_storage`). |
 | Bevy, macroquad, Ebitengine, raylib, SDL, LÖVE (love.js), PICO-8 | wasm-bindgen / trunk, Emscripten, the engine's HTML export | Use relative paths (`trunk build --public-url ./`). |
 | Phaser, PixiJS, Three.js, Babylon.js | Your bundler's build | Relative paths (Vite: `base: './'`). Call `GCP.ready()` from your code. |
+
+## The command line
+
+`hearthcade.mjs` is one file with no dependencies. It needs Node 18 or newer and runs the same on Windows, macOS and Linux. It calls the tools an agent calls (`create_upload_url`, `deploy_preview`, `list_versions`, `publish`) with the same sign-in, so there are no API keys.
+
+```sh
+curl -fsS https://hearthcade.com/cli/hearthcade.mjs -o hearthcade.mjs
+node hearthcade.mjs help
+```
+
+| Command | What it does |
+| --- | --- |
+| `login` | Prints a sign-in link and a code. Approve it in any browser, on this computer or another one. The sign-in is saved in `~/.config/hearthcade/auth.json`, readable only by you, and renews itself. `--open` also opens the link in the browser. |
+| `login --ci` | Signs in for a CI job. It prints the `HEARTHCADE_AUTH` secret and saves nothing on the computer. |
+| `init` | Links the current folder to a project and writes `hearthcade.json`. Without `--project` it creates a project named after the folder (`--title` names it). With `--engine` it also adds that engine's bridge files, a `gcp.json` and, for Godot, Unity and Cocos Creator, the editor plugin. Files that exist are kept; `--force` replaces them. |
+| `deploy [folder]` | Uploads the files that changed, deploys a preview and waits for the browser check (one to two minutes). It prints the engine it found, each warning, each failed check with its fix, and the preview's address. |
+| `deploy --publish` | The same, and then makes the verified version live. A version that fails verification is never published. |
+| `status` | The project's status, its live and preview versions, and the result of its eight newest versions. |
+| `logout` | Removes the saved sign-in from this computer. To end the authorization everywhere, revoke "hearthcade CLI" in the console's connected agents. |
+| `help`, `version` | The commands, and the version of the file. |
+
+**Options.**
+
+| Option | Commands | Meaning |
+| --- | --- | --- |
+| `--engine <id>` | `init` | `unity`, `godot`, `cocos`, `construct`, `gamemaker`, `defold`, `playcanvas`, `rpgmaker`, `laya`, `gdevelop`, `emscripten` or `bevy`. |
+| `--project <id or slug>` | `init`, `deploy`, `status` | The game. `init` links to it instead of creating one; `deploy` and `status` use it instead of `hearthcade.json`. |
+| `--title <text>` | `init` | The name of the project `init` creates. |
+| `--build <folder>` | `init` | The export folder, when it is not the engine's usual one (Unity `Build/WebGL`, Godot `build/web`, Cocos Creator `build/web-mobile`, Construct, GameMaker and GDevelop `export`, Defold `build/default`, PlayCanvas and Emscripten `build`, RPG Maker `www`, LayaAir `release/web`, Bevy `dist`). |
+| `--note <text>` | `deploy` | What changed in this version, shown in the version list. A GitHub Actions run without it writes the commit. |
+| `--publish` | `deploy` | Make the version live once it is verified. |
+| `--patch-notes <text>` | `deploy --publish` | The notes players see for the new version. |
+| `--no-wait` | `deploy` | Return once the preview is deployed, without waiting for the browser check. `status` shows the result later. |
+| `--keep` | `deploy` | Leave workspace files that the folder no longer has. Without it they are removed (`gcp.json` is always kept). |
+| `--config <file>` | `deploy`, `status` | A `hearthcade.json` somewhere else. The editor plugins pass it. |
+
+**`hearthcade.json`** sits in the engine project, next to the folder the engine exports to. It holds no secret, so commit it with the game:
+
+```json
+{
+  "project": "my-game",
+  "engine": "godot",
+  "build": "build/web"
+}
+```
+
+`project` is the game's id or address, `build` is the folder `deploy` uploads when none is named, and `engine` is what `init` was given. The Godot plugin also reads `"deploy_on_export": false`, which keeps it from deploying after every export.
+
+**`gcp.json`.** When the export folder has no `gcp.json`, `deploy` sends the one `init` wrote to `.hearthcade/gcp.json`, so an engine that empties its export folder on every build keeps its settings.
+
+**Environment variables.**
+
+| Variable | Meaning |
+| --- | --- |
+| `HEARTHCADE_AUTH` | The secret from `login --ci`. When set, it is used instead of the saved sign-in. |
+| `HEARTHCADE_PROJECT` | The project, when there is no `--project` (it comes before `hearthcade.json`). |
+| `HEARTHCADE_HOME` | Where the sign-in is saved, instead of `~/.config/hearthcade`. |
+| `HEARTHCADE_NODE` | For the editor plugins: the path to Node, when the editor cannot find it. |
+
+**Exit codes.** 0 when the command did what it was asked. 1 when it could not: not signed in, nothing deployed, a version that failed verification, or a browser check that is still running after the wait. 2 for a command it does not know. A CI job therefore fails when the game does not pass.
+
+**What is left out of an upload.** Files and folders whose name starts with a dot (`.git`, `.DS_Store`), `node_modules`, `__MACOSX`, `Thumbs.db`, `desktop.ini` and debug symbols (`.pdb`, `.dSYM`).
+
+**Common messages.**
+
+- *Not signed in.* Run `node hearthcade.mjs login`. In CI, set `HEARTHCADE_AUTH`.
+- *Your sign-in ended or was revoked.* Run `login` again. In CI, run `login --ci` again and update the secret; it lasts 30 days.
+- *Which project?* Pass `--project`, set `HEARTHCADE_PROJECT`, or run `init` in the folder first.
+- *The folder does not exist.* Export the game first, or name the folder: `deploy <folder>`.
+- *Version N failed verification.* The lines above it name each failed check and its fix. `get_started {topic: "versions"}` (or [the troubleshooting guide](https://hearthcade.com/guides/troubleshooting.md)) explains each check.
 
 ## Limits
 

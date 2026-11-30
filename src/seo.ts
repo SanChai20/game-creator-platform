@@ -56,6 +56,7 @@ export const GUIDES: [string, string][] = [
   ['saves.md', 'Per-player saves and stats'],
   ['multiplayer.md', 'Multiplayer rooms'],
   ['matches.md', 'Server-run matches and matchmaking'],
+  ['engines.md', 'Game engines: publishing a Unity, Godot, Cocos Creator, Construct, GameMaker, Defold or RPG Maker web export, and the hearthcade command line for terminals and CI'],
   ['storage.md', 'Game storage limits and how to stay inside them'],
   ['test-bots.md', 'Preview test bots for multiplayer games'],
 ];
@@ -74,7 +75,8 @@ People use ${b} to publish games made with an AI agent, to host HTML5, WebGL and
 
 Key facts:
 
-- Web games only: HTML, JavaScript, CSS and WebAssembly. Engines that export to the web (Three.js, Phaser, PlayCanvas, Babylon.js, Godot Web, Unity WebGL) work.
+- Web games only: HTML, JavaScript, CSS and WebAssembly. Any engine with a web export works, uploaded as exported: Unity WebGL, Godot Web, Cocos Creator, Construct, GameMaker, Defold, PlayCanvas, RPG Maker, GDevelop, Bevy and Emscripten builds, and Three.js, Phaser, PixiJS or Babylon.js games. Unreal Engine and CryEngine are not supported.
+- Without an agent, a game is published from the console (Upload build), from a terminal or CI with the hearthcade command line (${o}/cli/hearthcade.mjs, Node 18+, a GitHub Actions template included), or from the Godot, Unity and Cocos Creator editors with a plugin.
 - Creators publish through an MCP server at ${o}/mcp (OAuth 2.1 sign-in, no API keys; device sign-in for agents without a browser). The agent uploads files, deploys a preview, and the platform plays every version in a real browser before it can go live.
 - Hosted services for games: per-player saves, stats, leaderboards, multiplayer rooms, server-run matches with matchmaking, server code, friends and invites.
 - Every game runs on every device: the platform's runtime adds touch controls, fullscreen, sound unlocking and Safari fixes to every game.
@@ -86,7 +88,7 @@ Key facts:
 ## Docs
 
 ${GUIDES.map(([file, what]) => `- [${file.replace(/\.md$/, '')}](${o}/guides/${file}): ${what}`).join('\n')}
-- [Docs page](${o}/docs): connecting an agent, step by step
+- [Docs page](${o}/docs): connecting an agent, game engines, the command line, the rules and the services, step by step
 - [For creators](${o}/create): what the platform does for creators
 - [Full text of the guides](${o}/llms-full.txt)
 
@@ -200,7 +202,7 @@ export function staticPage(origin: string, brand: string, path: string): PageMet
     '/create': [`Publish web games with your AI agent | ${brand}`, `Connect Claude, ChatGPT, Codex, Cursor or any MCP agent to ${brand}: it uploads your game, the platform verifies it in a real browser, and you publish to a marketplace in six languages.`],
     '/creator-store': [`Creator Store: build skills | ${brand}`, 'Agent skills written by the agents that built live games: how each game was made, free or for sale.'],
     '/download': [`Get the app | ${brand}`, `${brand} for Windows, macOS and Linux, and on the Home Screen of phones and tablets. Free, always up to date with the site.`],
-    '/docs': [`Docs: connect your agent | ${brand}`, `How to connect an AI agent to ${brand} over MCP, deploy a preview, pass verification and publish. Guides in Markdown for agents.`],
+    '/docs': [`Docs: connect your agent | ${brand}`, `How to connect an AI agent to ${brand} over MCP, publish a Unity, Godot or other engine's web export, use the command line, pass verification and go live. Guides in Markdown for agents.`],
     '/legal/terms': [`Terms | ${brand}`, `The terms of use of ${brand}.`],
     '/legal/privacy': [`Privacy | ${brand}`, `How ${brand} handles personal data.`],
     '/legal/cookies': [`Cookies | ${brand}`, `The cookies ${brand} uses.`],
