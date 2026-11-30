@@ -108,13 +108,6 @@
 .wb-who { display: flex; align-items: center; gap: 7px; margin: 4px 0 -4px; font-size: 12.5px; }
 .wb-who b { font-weight: 700; }
 .wb-img { display: block; max-width: min(360px, 100%); max-height: 260px; margin: 6px 0; border-radius: var(--r-md); border: 1px solid var(--line); }
-.wb-thought { align-self: flex-start; max-width: 100%; color: var(--text-2); font-size: var(--fs-sm); }
-.wb-thought > summary { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 9px 0 7px; border-radius: 999px; background: rgb(var(--text-rgb) / .05); cursor: pointer; color: var(--text-3); font-size: 12px; font-weight: 600; list-style: none; user-select: none; }
-.wb-thought > summary::-webkit-details-marker { display: none; }
-.wb-thought > summary::before { content: ""; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform var(--dur-fast); }
-.wb-thought[open] > summary::before { transform: rotate(45deg) translate(-1px, -1px); }
-.wb-thought > summary:hover { color: var(--text-2); background: rgb(var(--text-rgb) / .08); }
-.wb-thought .wb-md { margin-top: 8px; padding: 10px 14px; border-radius: var(--r-md); background: rgb(var(--text-rgb) / .035); line-height: 1.6; }
 .wb-end { height: 0; margin: 4px 0; }
 .wb-end.labelled { height: auto; background: none; display: flex; align-items: center; gap: 12px; color: var(--text-3); font-size: 12px; }
 .wb-end.labelled::before, .wb-end.labelled::after { content: ""; flex: 1; height: 1px; background: var(--line); }
@@ -140,18 +133,10 @@
 @keyframes wb-bounce { 0%, 80%, 100% { opacity: .25; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-3px); } }
 @media (prefers-reduced-motion: reduce) { .wb-dots i { animation: none; opacity: .6; } }
 
-.wb-tool { border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); }
-.wb-tool-h { display: flex; align-items: center; gap: 8px; padding: 6px 10px; cursor: pointer; font-size: var(--fs-sm); font-weight: 600; list-style: none; min-width: 0; }
-.wb-tool.flat .wb-tool-h { cursor: default; }
-.wb-tool-h::-webkit-details-marker { display: none; }
-.wb-tool[open] > .wb-tool-h { border-bottom: 1px solid var(--line); }
-.wb-tool-b { display: grid; gap: 8px; padding: 10px; min-width: 0; }
 .wb-glyph { display: inline-grid; place-items: center; flex: none; width: 22px; height: 22px; border-radius: var(--r-sm); background: var(--sunk); color: var(--text-2); font: 700 12px/1 var(--font-mono); }
 .wb-glyph.s { width: 20px; height: 20px; font-size: 11px; }
 .wb-glyph.k-edit, .wb-glyph.k-delete, .wb-glyph.k-move { color: var(--accent-text); }
 .wb-glyph.k-execute { background: var(--text); color: var(--paper); }
-.wb-st { display: inline-flex; align-items: center; flex: none; color: var(--text-3); font: 700 10.5px/1 var(--font-display); letter-spacing: .08em; text-transform: uppercase; }
-.wb-st.good { color: var(--good); } .wb-st.bad { color: var(--bad); } .wb-st.info { color: var(--info); }
 .wb-locs { display: flex; flex-wrap: wrap; gap: 6px; }
 .wb-res > summary { cursor: pointer; font-size: 12px; }
 
@@ -321,7 +306,7 @@ html.chromeless, html.chromeless body { height: 100%; overflow: hidden; overscro
 .wb-err pre { white-space: pre-wrap; word-break: break-word; }
 /* a folded log or block: room between its title and what it opens */
 .wb-log > summary { cursor: pointer; font-size: 13px; }
-.wb-log[open] > summary, .wb-start-log[open] > summary, .wb-res[open] > summary, .wb-thought[open] > summary { margin-bottom: 8px; }
+.wb-log[open] > summary, .wb-start-log[open] > summary, .wb-res[open] > summary { margin-bottom: 8px; }
 
 /* ---- registry agents, shown the way Zed lists them: icon, name, version, description, id and links ---------------- */
 .wb-mark.icon { background: rgb(var(--text-rgb) / .06); color: var(--text); clip-path: none; border-radius: var(--r-md); box-shadow: inset 0 0 0 1px var(--line); }
@@ -392,16 +377,12 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-thread > * { min-width: 0; max-width: 100%; }
 .wb-msg, .wb-md, .wb-md p, .wb-md li { overflow-wrap: anywhere; }
 .wb-md pre, .wb-md table { max-width: 100%; overflow-x: auto; }
-.wb-tool, .wb-tool-b, .wb-locs { min-width: 0; max-width: 100%; }
 .wb-chip { max-width: 100%; }
 .wb-diff { max-width: 100%; }
 
 /* ---- type: one calm scale for the conversation ------------------------------------------------------------------------ */
 .wb-thread { gap: 12px; }
 .wb-msg.agent { font-size: 14.5px; line-height: 1.7; color: var(--text); }
-.wb-tool { border-radius: 12px; }
-.wb-tool-h { padding: 8px 12px; font-weight: 550; color: var(--text-2); }
-.wb-tool-h .grow { color: var(--text); }
 .wb-who { margin-top: 6px; }
 
 /* ---- scrollbars: thin and quiet, the same in every pane of the bench ------------------------------------------------- */
@@ -419,7 +400,6 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb.pv-on { grid-template-columns: 250px minmax(0, 1fr) 7px var(--pv-w, minmax(360px, 44%)); }
 .wb.pv-on.side-off { grid-template-columns: minmax(0, 1fr) 7px var(--pv-w, minmax(360px, 50%)); }
 .wb.pv-on .wb-rail { display: none; }
-.wb.pv-on.rail-open .wb-rail { display: block; position: absolute; top: 60px; right: 16px; width: min(320px, 86vw); max-height: 70vh; background: var(--surface); box-shadow: var(--shadow-3); border: 1px solid var(--line); border-radius: var(--r-lg); z-index: 3; }
 .wb.pv-on .wb-pv-drag { display: block; position: relative; cursor: col-resize; touch-action: none; }
 .wb.pv-on .wb-pv-drag::after { content: ""; position: absolute; inset: 0 3px; background: var(--line); transition: background var(--dur-fast); }
 .wb.pv-on .wb-pv-drag:hover::after, .wb.pv-on .wb-pv-drag:active::after { inset: 0 2px; background: var(--line-3); }
@@ -454,3 +434,67 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
   .wb-pv-btn span { display: none; }
   .wb-pv-btn { width: 28px; padding: 0; }
 }
+
+/* ---- the agent's steps: one quiet line per group, opening into quiet rows (no cards, no boxes) ---------------------- */
+.wb-work { align-self: stretch; margin: -2px 0; font-size: 13px; color: var(--text-2); }
+.wb-work > summary { list-style: none; }
+.wb-work > summary::-webkit-details-marker, .wb-act > summary::-webkit-details-marker { display: none; }
+.wb-work-h { display: flex; align-items: center; gap: 8px; min-width: 0; height: 32px; padding: 0 10px; margin: 0 -10px; border-radius: 10px; cursor: pointer; user-select: none; color: var(--text-3); font-weight: 550; transition: background var(--dur-fast), color var(--dur-fast); }
+.wb-work-h:hover { background: rgb(var(--text-rgb) / .045); color: var(--text-2); }
+.wb-work-h .grow { min-width: 0; }
+.wb-work-n { flex: none; color: var(--text-3); font-size: 12px; font-weight: 500; opacity: .8; font-variant-numeric: tabular-nums; }
+.wb-work-bad, .wb-act-bad { flex: none; color: var(--bad); font-size: 12px; font-weight: 600; }
+.wb-chev { flex: none; width: 12px; height: 12px; color: var(--text-3); transition: transform var(--dur-fast); }
+.wb-chev-gap { flex: none; width: 12px; }
+.wb-work[open] > .wb-work-h .wb-chev, .wb-act[open] > summary .wb-chev { transform: rotate(90deg); }
+.wb-work.live > .wb-work-h { color: var(--text-2); }
+.wb-work-b { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; padding: 4px 0 6px 20px; animation: wb-open var(--dur) ease; }
+@keyframes wb-open { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: none; } }
+.wb-work.solo { margin: -2px 0; }
+.wb-work.solo > .wb-act { margin: 0 -10px; }
+
+.wb-act > summary, .wb-act-s { display: flex; align-items: center; gap: 8px; min-width: 0; height: 30px; padding: 0 10px; border-radius: 8px; list-style: none; cursor: pointer; color: var(--text-2); transition: background var(--dur-fast); }
+.wb-act-s { cursor: default; }
+.wb-act > summary:hover { background: rgb(var(--text-rgb) / .045); }
+.wb-act[open] > summary { background: rgb(var(--text-rgb) / .045); }
+.wb-act .wb-chev { opacity: 0; }
+.wb-act > summary:hover .wb-chev, .wb-act[open] > summary .wb-chev, .wb-act > summary:focus-visible .wb-chev { opacity: 1; }
+.wb-act-ico { flex: none; width: 15px; height: 15px; color: var(--text-3); }
+.wb-act-t { flex: 0 1 auto; min-width: 0; color: var(--text); font-weight: 500; }
+.wb-act-t.mono { font-family: var(--font-mono); font-size: 12px; color: var(--text-2); }
+.wb-act-sub { flex: 0 1000 auto; min-width: 0; color: var(--text-3); font-size: 12px; }
+.wb-act-diff { flex: none; font: 600 11.5px/1 var(--font-mono); }
+.wb-act.failed .wb-act-ico { color: var(--bad); }
+.wb-act-b { display: grid; gap: 8px; margin: 4px 0 10px 33px; min-width: 0; }
+.wb-act-thought .wb-md { color: var(--text-2); font-size: 13px; line-height: 1.65; }
+.wb-act-b .wb-pre { margin: 0; max-height: 320px; overflow: auto; }
+
+.wb-spin { flex: none; width: 13px; height: 13px; border: 1.6px solid rgb(var(--text-rgb) / .15); border-top-color: var(--text-2); border-radius: 50%; animation: wb-turn .8s linear infinite; }
+.wb-spin.s { width: 12px; height: 12px; }
+@keyframes wb-turn { to { transform: rotate(360deg); } }
+.wb-shimmer { background: linear-gradient(90deg, var(--text-3) 0%, var(--text-3) 40%, var(--text) 50%, var(--text-3) 60%, var(--text-3) 100%); background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: wb-shine 2s linear infinite; }
+@keyframes wb-shine { from { background-position: 100% 0; } to { background-position: -150% 0; } }
+@media (prefers-reduced-motion: reduce) { .wb-spin { animation-duration: 2.4s; } .wb-shimmer { animation: none; color: var(--text-2); background: none; } .wb-work-b { animation: none; } }
+.wb-working { gap: 8px; font-weight: 550; font-size: 13px; }
+
+/* the agent's words stand out from its steps */
+.wb-msg.agent + .wb-work, .wb-work + .wb-msg.agent { margin-top: 2px; }
+
+/* the conversation's header and the preview's header are one line across the bench */
+@media (min-width: 761px) { .wb-top, .wb-pv-h { box-sizing: border-box; height: 52px; min-height: 0; padding-top: 0; padding-bottom: 0; } }
+
+/* keys that answer the agent: a small cap on each button */
+.wb-kbd { display: inline-grid; place-items: center; min-width: 16px; height: 16px; margin-left: 7px; padding: 0 3px; border-radius: 4px; background: rgb(var(--text-rgb) / .1); color: inherit; font: 600 10px/1 var(--font-mono); opacity: .75; }
+.btn-primary .wb-kbd { background: rgb(255 255 255 / .2); }
+@media (hover: none) { .wb-kbd { display: none; } }
+.wb-ask { background: rgb(var(--warn-rgb) / .09); }
+
+/* the plan, one line above the message box while the side panel is closed */
+.wb-planbar { width: min(800px, calc(100% - 2 * clamp(14px, 4vw, 44px))); margin: 0 auto 6px; border-radius: 12px; background: rgb(var(--text-rgb) / .045); font-size: 13px; }
+.wb-planbar > summary { display: flex; align-items: center; gap: 10px; min-width: 0; height: 34px; padding: 0 12px; list-style: none; cursor: pointer; color: var(--text-2); }
+.wb-planbar > summary::-webkit-details-marker { display: none; }
+.wb-planbar[open] > summary .wb-chev { transform: rotate(90deg); }
+.wb-planbar-n { flex: none; font-weight: 650; color: var(--text); font-variant-numeric: tabular-nums; }
+.wb-planbar-m { position: relative; flex: none; width: 44px; height: 4px; border-radius: 99px; background: rgb(var(--text-rgb) / .1); overflow: hidden; }
+.wb-planbar-m i { position: absolute; inset: 0 auto 0 0; border-radius: inherit; background: var(--good); }
+.wb-planbar .wb-plan { max-height: 220px; overflow: auto; padding: 2px 12px 12px; }

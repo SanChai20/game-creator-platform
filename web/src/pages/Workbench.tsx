@@ -3,12 +3,12 @@
 // src/acp.ts for the platform side and web/src/workbench/store.ts for the live connection.
 import { createPortal } from 'react-dom';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
-import { ago, api, date, Fail, Link, navigate, num, query, t, useAct, useApp, useData, useLocation } from '../lib';
+import { ago, api, date, Fail, getLang, Link, navigate, num, query, t, useAct, useApp, useData, useLocation } from '../lib';
 import { Badge, Button, Card, Code, Label, Modal, Notice, PageHeader } from '../ui';
 import { Sk, Skeleton, SkRows, SkText } from '../ui/skeleton';
 import { acpCommand } from './Creators';
 import { agentTitle, answer, cancel, fold, launchAgent, quitAgent, reconnectNow, restart, rpc, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type ToolCall } from '../workbench/store';
-import { Diff, Markdown } from '../workbench/render';
+import { Diff, diffLines, Markdown } from '../workbench/render';
 import REGISTRY from '../workbench/registry.json';
 import { useFillWindow } from '../chromeless';
 import { LangPicker, ThemeSwitch } from '../prefs-ui';
@@ -414,7 +414,12 @@ function Bench({ bridges, ov, reloadOv }: { bridges: BridgeState[]; ov: Overview
   useEffect(() => { try { sessionStorage.setItem('wb.bridge', b.info.id); } catch { /* fine */ } }, [b.info.id]);
   useEffect(() => { if (sid !== NEW && !s && sessions.length) setSid(pickSession(b, sessions, blank).sessionId); }, [sid, s, sessions]);
   // on narrow screens the rail is a panel over the chat; on wide ones it is a column that can fold away
-  const toggleRail = () => { if (narrow() || (pvOn && !narrow())) setRail(!rail); else setRailOff(!railOff); };
+  // the plan and files and the game preview share the right side: opening one closes the other
+  const toggleRail = () => {
+    if (narrow()) { if (!rail) setPvTab(false); setRail(!rail); }
+    else if (pvOn) { setPvOn(false); setRailOff(false); }
+    else setRailOff(!railOff);
+  };
   // the game preview: a pane beside the conversation on wide screens (its width dragged and remembered), a tab of its
   // own on narrow ones
   const [pvOn, setPvOn] = useStored('wb.preview'), [pvTab, setPvTab] = useState(false);
@@ -472,7 +477,7 @@ function Bench({ bridges, ov, reloadOv }: { bridges: BridgeState[]; ov: Overview
       </aside>
 
       <section className="wb-main" aria-label={t('Conversation', '对话')}>
-        <Conversation key={b.info.id + '|' + (s?.sessionId || 'new')} b={b} s={s} autoStart={autoStart} onSession={setSid} onRail={toggleRail} onSide={() => setSideOff(!sideOff)} sideOff={sideOff} railOff={isNarrow || pvOn ? !rail : railOff} onPreview={togglePv} previewOn={pvShown} />
+        <Conversation key={b.info.id + '|' + (s?.sessionId || 'new')} b={b} s={s} autoStart={autoStart} onSession={setSid} onRail={toggleRail} onSide={() => setSideOff(!sideOff)} sideOff={sideOff} railOff={isNarrow ? !rail : pvOn || railOff} onPreview={togglePv} previewOn={pvShown} />
       </section>
       <div className="wb-pv-drag" role="separator" aria-orientation="vertical" aria-label={t('Resize the preview', '调整预览宽度')} onPointerDown={drag} onDoubleClick={() => { setPvW(0); try { localStorage.removeItem('wb.preview.w'); } catch { /* fine */ } }} />
       {pvShown && <PreviewPane onClose={() => (isNarrow ? setPvTab(false) : setPvOn(false))} closeIcon={isNarrow ? 'back' : 'x'} closeLabel={isNarrow ? t('Back to the conversation', '返回对话') : t('Close the preview', '关闭预览')} />}
@@ -563,8 +568,11 @@ function StatusDot({ b }: { b: BridgeState }) {
 function Conversation({ b, s, autoStart, onSession, onRail, onSide, sideOff, railOff, onPreview, previewOn }: { b: BridgeState; s: SessionInfo | null; autoStart: boolean; onSession: (id: string) => void; onRail: () => void; onSide: () => void; sideOff: boolean; railOff: boolean; onPreview: () => void; previewOn: boolean }) {
   const { toast } = useApp();
   const entries = (s && b.transcripts.get(s.sessionId)) || EMPTY;
-  const { items } = useMemo(() => fold(entries), [entries, entries.length]);
+  const { items, plan } = useMemo(() => fold(entries), [entries, entries.length]);
+  const rows = useMemo(() => groupSteps(items), [items]);
   const asks = [...b.asks.values()].filter((a) => s && a.sessionId === s.sessionId);
+  // the steps the agent is taking right now: the last group, while the turn runs and nothing waits for an answer
+  const liveAt = s?.running && !asks.length && rows.length && rows[rows.length - 1].kind === 'steps' ? rows.length - 1 : -1;
   const loading = isRestoring(b, s);
   const [authNeeded, setAuthNeeded] = useState<string | null>(null);
   const [failure, setFailure] = useState<AgentFail | null>(null);
@@ -601,6 +609,21 @@ function Conversation({ b, s, autoStart, onSession, onRail, onSide, sideOff, rai
     return true;
   };
 
+  // the keyboard, when no field has it: Y, A or N answers the agent's question, Esc stops the turn
+  useEffect(() => {
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing || (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)))) return;
+      if (e.key === 'Escape' && s?.running) { e.preventDefault(); cancel(b.info.id, s.sessionId); return; }
+      const a = asks[0], k = e.key.toLowerCase();
+      if (!a) return;
+      const o = askKey(a.params.options || [], k);
+      if (o) { e.preventDefault(); answer(b.info.id, a.key, o.optionId); }
+    };
+    addEventListener('keydown', onKey);
+    return () => removeEventListener('keydown', onKey);
+  });
+
   const title = s?.title || (s ? t('New session', '新会话') : t('Start a session', '开始会话'));
   return (
     <>
@@ -630,17 +653,20 @@ function Conversation({ b, s, autoStart, onSession, onRail, onSide, sideOff, rai
           {s?.trimmed && <p className="dim fs-sm wb-trim">{t('The start of this long session is not shown.', '这个长会话的开头部分未显示。')}</p>}
           {loading && <HistoryLoading />}
           {!loading && (!s || !items.length) && b.status === 'ready' && authNeeded === null && !failure && <Welcome b={b} onPick={(text) => void send([{ type: 'text', text }])} busy={creating} />}
-          {!loading && items.map((it, i) => (
+          {!loading && rows.map((it, i) => (
             <Fragment key={it.key}>
-              {it.kind !== 'user' && it.kind !== 'end' && (i === 0 || items[i - 1].kind === 'user') && <div className="wb-who"><AgentMark id={b.info.agentId || ''} name={agentTitle(b)} size="s" /><b>{agentTitle(b)}</b></div>}
-              <ItemView it={it} cwd={b.info.cwd} b={b} mode={s?.modes?.availableModes?.find((m) => m.id === s.modes?.currentModeId)} />
+              {it.kind !== 'user' && it.kind !== 'end' && (i === 0 || rows[i - 1].kind === 'user') && <div className="wb-who"><AgentMark id={b.info.agentId || ''} name={agentTitle(b)} size="s" /><b>{agentTitle(b)}</b></div>}
+              {it.kind === 'steps'
+                ? <Steps steps={it.steps} cwd={b.info.cwd} live={liveAt === i} />
+                : <ItemView it={it} cwd={b.info.cwd} b={b} mode={s?.modes?.availableModes?.find((m) => m.id === s.modes?.currentModeId)} />}
             </Fragment>
           ))}
           {asks.map((a) => <AskCard key={a.key} b={b} a={a} />)}
-          {s?.running && !asks.length && <div className="wb-working" role="status"><span className="wb-dots" aria-hidden="true"><i /><i /><i /></span>{t('Working…', '工作中…')}</div>}
+          {s?.running && !asks.length && liveAt < 0 && <div className="wb-working" role="status"><span className="wb-spin" aria-hidden="true" /><span className="wb-shimmer">{t('Working…', '工作中…')}</span></div>}
         </div>
       </div>
 
+      {railOff && Array.isArray(plan) && plan.length > 0 && (s?.running || plan.some((p) => p.status !== 'completed')) && <PlanStrip plan={plan} />}
       <Composer b={b} s={s} onSend={send} disabled={b.status !== 'ready' || creating} />
     </>
   );
@@ -828,8 +854,7 @@ function ItemView({ it, cwd, b, mode }: { it: Item; cwd?: string; b?: BridgeStat
   switch (it.kind) {
     case 'user': return <div className="wb-msg user">{it.blocks.map((c, i) => <Block key={i} c={c} />)}</div>;
     case 'agent': return <div className="wb-msg agent"><Markdown text={it.text} />{it.blocks.map((c, i) => <Block key={i} c={c} />)}</div>;
-    case 'thought': return <details className="wb-thought"><summary>{t('Thinking', '思考')}</summary><Markdown text={it.text} /></details>;
-    case 'tool': return <ToolView c={it.call} cwd={cwd} />;
+    case 'thought': case 'tool': return <Steps steps={[it]} cwd={cwd} live={false} />;
     case 'end':
       if (it.stopReason === 'end_turn') return <div className="wb-end" aria-hidden="true" />;
       // the agent ended the turn itself, without a stop from here: say so, and how to be asked first
@@ -852,31 +877,171 @@ function Block({ c }: { c: any }) {
   return null;
 }
 
-function ToolView({ c, cwd }: { c: ToolCall; cwd?: string }) {
+// ----- the steps an agent takes: thinking and tool calls, folded into one quiet group -----------------------------------
+type Step = Extract<Item, { kind: 'thought' | 'tool' }>;
+type Row = Item | { kind: 'steps'; key: string; steps: Step[] };
+
+/** Runs of thinking and tool calls between two messages become one group, so a long turn reads as a few lines. */
+function groupSteps(items: Item[]): Row[] {
+  const out: Row[] = [];
+  for (const it of items) {
+    if (it.kind !== 'thought' && it.kind !== 'tool') { out.push(it); continue; }
+    const last = out[out.length - 1];
+    if (last?.kind === 'steps') last.steps.push(it);
+    else out.push({ kind: 'steps', key: 'g' + it.key, steps: [it] });
+  }
+  return out;
+}
+
+const ICON: Record<string, string> = {
+  read: 'M5 2.5h4.5L13 6v7.5H5zM9.5 2.5V6H13M7 9h4M7 11h3',
+  edit: 'M10.5 3.5l2 2L6 12H4v-2zM9 5l2 2',
+  delete: 'M3.5 5h9M6.5 5V3.5h3V5M5 5l.6 8h4.8L11 5',
+  move: 'M3 6h9l-2.5-2.5M13 10H4l2.5 2.5',
+  search: 'M7 11.5a4.5 4.5 0 1 1 0-9 4.5 4.5 0 0 1 0 9zM10.3 10.3 13.5 13.5',
+  execute: 'M3.5 5l3 3-3 3M8 11.5h4.5',
+  think: 'M8 2.5v2M8 11.5v2M2.5 8h2M11.5 8h2M4.2 4.2l1.4 1.4M10.4 10.4l1.4 1.4M4.2 11.8l1.4-1.4M10.4 5.6l1.4-1.4',
+  fetch: 'M8 13.5a5.5 5.5 0 1 1 0-11 5.5 5.5 0 0 1 0 11zM2.5 8h11M8 2.5c-2 2.5-2 8.5 0 11M8 2.5c2 2.5 2 8.5 0 11',
+  switch_mode: 'M3 6h9l-2.5-2.5M13 10H4l2.5 2.5',
+  other: 'M9.5 3.2a3 3 0 0 0-3.9 3.9L2.8 9.9a1.3 1.3 0 0 0 1.8 1.8l2.8-2.8a3 3 0 0 0 3.9-3.9L9.5 6.8 8.2 5.5z',
+};
+const StepIcon = ({ kind }: { kind: string }) => (
+  <svg className="wb-act-ico" viewBox="0 0 16 16" aria-hidden="true"><path d={ICON[kind] || ICON.other} fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" /></svg>
+);
+const Chevron = () => <svg className="wb-chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 3 7.5 6l-3 3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>;
+
+/** A tool's name as people read it: "hearthcade-list_versions: list_versions" is list_versions, from hearthcade. */
+function toolName(c: ToolCall): { name: string; from: string | null; mono: boolean } {
+  const title = (c.title || c.toolCallId || '').trim();
+  if (c.kind === 'execute') return { name: title.replace(/^`|`$/g, ''), from: null, mono: true };
+  const m = title.match(/^([\w.@/-]+?)(?:[-_.]([\w.-]+))?:\s*([\w.-]+)$/);
+  if (m && (!m[2] || m[2] === m[3])) return { name: m[3], from: m[1], mono: false };
+  const mcp = title.match(/^mcp__([\w-]+)__([\w-]+)$/);
+  if (mcp) return { name: mcp[2], from: mcp[1], mono: false };
+  return { name: title, from: null, mono: false };
+}
+const diffCount = (c: ToolCall) => {
+  let add = 0, del = 0;
+  for (const d of c.content) if (d?.type === 'diff') for (const l of diffLines(d.oldText ?? null, String(d.newText ?? ''))) { if (l.t === '+') add++; else if (l.t === '-') del++; }
+  return { add, del };
+};
+
+/** What a finished group did, in a few words: "Edited 2 files, ran 3 commands". */
+function stepsSummary(steps: Step[]): string {
+  const n: Record<string, number> = {}, edited = new Set<string>();
+  let thoughts = 0;
+  for (const s of steps) {
+    if (s.kind === 'thought') { thoughts++; continue; }
+    const k = s.call.kind;
+    if (k === 'edit' || k === 'delete' || k === 'move') {
+      const paths = [...s.call.content.filter((x) => x?.type === 'diff').map((x) => x.path), ...s.call.locations.map((l) => l.path)].filter(Boolean);
+      if (paths.length) paths.forEach((p) => edited.add(p)); else edited.add(s.call.toolCallId);
+    } else n[k === 'execute' || k === 'read' || k === 'search' || k === 'fetch' ? k : 'other'] = (n[k === 'execute' || k === 'read' || k === 'search' || k === 'fetch' ? k : 'other'] || 0) + 1;
+  }
+  const parts: string[] = [];
+  const say = (count: number, one: [string, string], many: [string, string]) => { if (count) parts.push(count === 1 ? t(one[0], one[1]) : t(many[0], many[1], { n: count })); };
+  say(edited.size, ['Edited a file', '编辑了 1 个文件'], ['Edited {n} files', '编辑了 {n} 个文件']);
+  say(n.read || 0, ['Read a file', '读取了 1 个文件'], ['Read {n} files', '读取了 {n} 个文件']);
+  say(n.search || 0, ['Searched once', '搜索了 1 次'], ['Searched {n} times', '搜索了 {n} 次']);
+  say(n.execute || 0, ['Ran a command', '运行了 1 条命令'], ['Ran {n} commands', '运行了 {n} 条命令']);
+  say(n.fetch || 0, ['Fetched a page', '获取了 1 个网页'], ['Fetched {n} pages', '获取了 {n} 个网页']);
+  say(n.other || 0, ['Used a tool', '使用了 1 个工具'], ['Used {n} tools', '使用了 {n} 个工具']);
+  if (!parts.length) return thoughts ? t('Thought it through', '思考了一下') : '';
+  // later parts start in lower case in English: "Edited 2 files, ran 3 commands"
+  return parts.map((p, i) => (i && getLang() === 'en' ? p[0].toLowerCase() + p.slice(1) : p)).join(getLang() === 'en' ? ', ' : '，');
+}
+
+/** One group of steps: a single line that opens into the list. While the agent works, the line shows its current step. */
+function Steps({ steps, cwd, live }: { steps: Step[]; cwd?: string; live: boolean }) {
+  const failed = steps.filter((s) => s.kind === 'tool' && s.call.status === 'failed').length;
+  if (steps.length === 1 && !live) return <div className="wb-work solo"><StepRow it={steps[0]} cwd={cwd} /></div>;
+  const cur = steps[steps.length - 1];
+  const now = cur.kind === 'thought' ? t('Thinking', '思考中') : toolName(cur.call).name;
+  return (
+    <details className={`wb-work${live ? ' live' : ''}`}>
+      <summary className="wb-work-h">
+        {live ? <span className="wb-spin" aria-hidden="true" /> : <Chevron />}
+        {live
+          ? <span className="grow clip"><span className="wb-shimmer">{now}</span></span>
+          : <span className="grow clip">{stepsSummary(steps)}</span>}
+        {failed > 0 && <span className="wb-work-bad">{t('{n} failed', '{n} 个失败', { n: failed })}</span>}
+        <span className="wb-work-n">{t('{n} steps', '{n} 步', { n: steps.length })}</span>
+        {live && <Chevron />}
+      </summary>
+      <div className="wb-work-b">{steps.map((it) => <StepRow key={it.key} it={it} cwd={cwd} />)}</div>
+    </details>
+  );
+}
+
+/** One step, as a quiet line: an icon, what it did and, only when it matters, how it went. It opens into its details. */
+function StepRow({ it, cwd }: { it: Step; cwd?: string }) {
+  if (it.kind === 'thought') {
+    const first = it.text.trim().split('\n').find((l) => l.trim()) || '';
+    return (
+      <details className="wb-act">
+        <summary><StepIcon kind="think" /><span className="wb-act-t">{t('Thought', '思考')}</span><span className="wb-act-sub clip">{first.replace(/[*_`#>]/g, '')}</span><Chevron /></summary>
+        <div className="wb-act-b wb-act-thought"><Markdown text={it.text} /></div>
+      </details>
+    );
+  }
+  const c = it.call;
   const diffs = c.content.filter((x) => x?.type === 'diff');
   const rest = c.content.filter((x) => x?.type === 'content');
   const terms = c.content.filter((x) => x?.type === 'terminal');
   const has = diffs.length || rest.length || c.locations.length || c.rawInput != null || terms.length;
-  const tone = c.status === 'completed' ? 'good' : c.status === 'failed' ? 'bad' : c.status === 'in_progress' ? 'info' : '';
-  const label = c.status === 'completed' ? t('Done', '完成') : c.status === 'failed' ? t('Failed', '失败') : c.status === 'in_progress' ? t('Running', '运行中') : t('Pending', '等待中');
+  const { name, from, mono } = toolName(c);
+  const dc = diffs.length ? diffCount(c) : null;
   const head = (
     <>
-      <span className={`wb-glyph k-${c.kind}`} aria-hidden="true">{KIND_GLYPH[c.kind] || '•'}</span>
-      <span className="grow clip">{c.title || c.toolCallId}</span>
-      <span className={`wb-st ${tone}`}>{c.status === 'in_progress' && <span className="wb-dot pulse" />}{label}</span>
+      <StepIcon kind={c.kind} />
+      <span className={`wb-act-t clip${mono ? ' mono' : ''}`} title={c.title}>{name}</span>
+      {from && <span className="wb-act-sub clip">{from}</span>}
+      <span className="grow" />
+      {dc && <span className="wb-act-diff"><span className="good">+{dc.add}</span> <span className="bad">−{dc.del}</span></span>}
+      {c.status === 'in_progress' || c.status === 'pending' ? <span className="wb-spin s" title={c.status === 'pending' ? t('Pending', '等待中') : t('Running', '运行中')} />
+        : c.status === 'failed' ? <span className="wb-act-bad">{t('Failed', '失败')}</span> : null}
+      {has ? <Chevron /> : <span className="wb-chev-gap" />}
     </>
   );
-  if (!has) return <div className="wb-tool flat"><div className="wb-tool-h">{head}</div></div>;
+  if (!has) return <div className={`wb-act flat${c.status === 'failed' ? ' failed' : ''}`}><div className="wb-act-s">{head}</div></div>;
   return (
-    <details className="wb-tool" open={diffs.length > 0 && diffs.length <= 3}>
-      <summary className="wb-tool-h">{head}</summary>
-      <div className="wb-tool-b">
+    <details className={`wb-act${c.status === 'failed' ? ' failed' : ''}`}>
+      <summary>{head}</summary>
+      <div className="wb-act-b">
         {c.locations.length > 0 && <div className="wb-locs">{c.locations.slice(0, 20).map((l, i) => <span key={i} className="wb-chip mono">{base(l.path)}{l.line ? `:${l.line}` : ''}</span>)}</div>}
         {diffs.map((d, i) => <Diff key={i} path={rel(cwd, d.path)} oldText={d.oldText ?? null} newText={String(d.newText ?? '')} />)}
         {rest.map((x, i) => <Block key={i} c={x.content} />)}
         {terms.length > 0 && <p className="dim fs-sm">{t('Ran a command on your computer.', '在你的电脑上运行了一条命令。')}</p>}
         {!diffs.length && !rest.length && c.rawInput != null && <pre className="wb-pre small">{JSON.stringify(c.rawInput, null, 2).slice(0, 6000)}</pre>}
       </div>
+    </details>
+  );
+}
+
+type AskOpt = { optionId: string; name: string; kind: string };
+/** The key that answers with an option: Y allows once, A always allows, N declines (the first option of each kind). */
+function keyOf(opts: AskOpt[], o: AskOpt): string {
+  const first = (pred: (x: AskOpt) => boolean) => opts.find(pred) === o;
+  if (o.kind === 'allow_once' && first((x) => x.kind === 'allow_once')) return 'Y';
+  if (o.kind === 'allow_always' && first((x) => x.kind === 'allow_always')) return 'A';
+  if (o.kind.startsWith('reject') && first((x) => x.kind.startsWith('reject'))) return 'N';
+  return '';
+}
+const askKey = (opts: AskOpt[], k: string) => opts.find((o) => keyOf(opts, o).toLowerCase() === k);
+
+/** The plan, as one line above the message box while the side panel is closed: the step in hand, opening into all of them. */
+function PlanStrip({ plan }: { plan: { content: string; status: string }[] }) {
+  const done = plan.filter((p) => p.status === 'completed').length;
+  const cur = plan.find((p) => p.status === 'in_progress') || plan.find((p) => p.status !== 'completed');
+  return (
+    <details className="wb-planbar">
+      <summary>
+        <span className="wb-planbar-n">{t('Plan', '计划')} {done}/{plan.length}</span>
+        <span className="wb-planbar-m" aria-hidden="true"><i style={{ width: `${(100 * done) / plan.length}%` }} /></span>
+        <span className="grow clip">{cur ? cur.content : t('All steps done', '全部步骤已完成')}</span>
+        <Chevron />
+      </summary>
+      <ol className="wb-plan">{plan.map((p, i) => <li key={i} className={p.status}><span className="box" aria-hidden="true" /><span>{p.content}</span></li>)}</ol>
     </details>
   );
 }
@@ -892,7 +1057,7 @@ function AskCard({ b, a }: { b: BridgeState; a: Ask }) {
       {diffs.slice(0, 3).map((d: any, i: number) => <Diff key={i} path={rel(b.info.cwd, d.path)} oldText={d.oldText ?? null} newText={String(d.newText ?? '')} />)}
       {tc.rawInput && typeof tc.rawInput === 'object' && 'command' in tc.rawInput && <pre className="wb-pre small">{String((tc.rawInput as any).command)}</pre>}
       <div className="row wrapx">
-        {opts.map((o) => <Button key={o.optionId} size="sm" variant={o.kind.startsWith('allow') ? (o.kind === 'allow_once' ? 'primary' : undefined) : 'ghost'} onClick={() => answer(b.info.id, a.key, o.optionId)}>{o.name}</Button>)}
+        {opts.map((o) => { const k = keyOf(opts, o); return <Button key={o.optionId} size="sm" variant={o.kind.startsWith('allow') ? (o.kind === 'allow_once' ? 'primary' : undefined) : 'ghost'} onClick={() => answer(b.info.id, a.key, o.optionId)} aria-keyshortcuts={k || undefined}>{o.name}{k && <kbd className="wb-kbd">{k}</kbd>}</Button>; })}
       </div>
     </div>
   );

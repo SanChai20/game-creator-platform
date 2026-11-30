@@ -107,6 +107,33 @@ async function prompt({ sessionId, prompt: blocks }) {
     await say('All three steps are done.');
     return { stopReason: 'end_turn' };
   }
+  if (text === 'work') {   // a long turn of thinking and tool calls, paced, as a real agent builds and checks a game
+    const run = Date.now().toString(36);
+    const tool = async (id, title, kind, status = 'completed', extra = {}) => {
+      id = run + id;
+      update(sessionId, { sessionUpdate: 'tool_call', toolCallId: id, title, kind, status: 'in_progress', ...extra });
+      await sleep(350); if (s.cancel) return;
+      update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: id, status, ...(status === 'completed' ? { content: [{ type: 'content', content: { type: 'text', text: `${title} finished.` } }] } : {}) });
+    };
+    const think = async (t) => { update(sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: t } }); await sleep(250); };
+    await say("I'll build the scene, deploy a preview and check it.");
+    await tool('w1', 'hearthcade-upload_files: upload_files', 'other');
+    await think('**Deploying** the preview next.');
+    await tool('w2', 'hearthcade: deploy_preview', 'other');
+    await think('Check which versions exist.');
+    await tool('w3', 'hearthcade-list_versions: list_versions', 'other');
+    await tool('w4', 'hearthcade-list_versions: list_versions', 'other');
+    await tool('w5', '`$dest = "F:\\gametest\\starblaze\\shots"; New-Item -ItemType Directory -Force -Path $dest | Out-Null`', 'execute');
+    update(sessionId, { sessionUpdate: 'tool_call', toolCallId: run + 'w6', title: 'Edit src/ui2d.js', kind: 'edit', status: 'completed', locations: [{ path: s.cwd + '/src/ui2d.js' }], content: [{ type: 'diff', path: s.cwd + '/src/ui2d.js', oldText: 'const a = 1;\nconst b = 2;\n', newText: 'const a = 1;\nconst b = 3;\nconst c = 4;\n' }] });
+    await think('The HUD text overlaps; debug the preview.');
+    await tool('w7', 'hearthcade-debug_preview: debug_preview', 'other', 'failed');
+    await tool('w8', 'hearthcade: debug_preview', 'other');
+    await tool('w9', 'Read src/figures.js', 'read', 'completed', { locations: [{ path: s.cwd + '/src/figures.js' }] });
+    if (s.cancel) return { stopReason: 'cancelled' };
+    await sleep(Number(process.env.MOCK_WORK_HOLD || 0));
+    await say('The preview is up as **v3**. The HUD no longer overlaps, and the four unit types now face their target when they move.');
+    return { stopReason: 'end_turn' };
+  }
   if (text === 'slow') {
     for (let i = 0; i < 300; i++) { if (s.cancel) return { stopReason: 'cancelled' }; update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `${i} ` } }); await sleep(10); }
     return { stopReason: 'end_turn' };
