@@ -6,7 +6,7 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type C
 import { ago, api, date, Fail, getLang, Link, navigate, num, query, t, useAct, useApp, useData, useLocation } from '../lib';
 import { Badge, Button, Card, Code, Label, Modal, Notice, PageHeader } from '../ui';
 import { Sk, Skeleton, SkRows, SkText } from '../ui/skeleton';
-import { StartCommand, WAY_TEXT } from './Creators';
+import { StartCommand } from './Creators';
 import { agentTitle, answer, cancel, fold, launchAgent, quitAgent, reconnectNow, restart, rpc, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type ToolCall } from '../workbench/store';
 import { MemberBar, SteppingIn, TeamHeader, TeamPanel, TeamPaused, TeamSettings, memberName, shownTeams, teamOf } from '../workbench/team';
 import { Diff, diffLines, Markdown } from '../workbench/render';
@@ -150,7 +150,7 @@ export function Workbench() {
         {reconnecting}
         {live.length
           ? <Bench bridges={live} starters={starters} teams={wb.teams} teamError={wb.teamError} ov={ov.data} reloadOv={ov.reload} />
-          : ov.data ? <Setup ov={ov.data} conn={wb.conn} starters={starters} reloadOv={ov.reload} /> : <Skeleton><SkRows n={4} /></Skeleton>}
+          : ov.data ? <Setup ov={ov.data} conn={wb.conn} starters={starters} reloadOv={ov.reload} /> : <div className="wb-first"><Card pad><Skeleton><SkRows n={5} thumb={false} /></Skeleton></Card><div className="wb-first-aside"><Card pad><Skeleton><SkRows n={3} thumb={false} /></Skeleton></Card><Card pad><Skeleton><SkRows n={1} thumb={false} /></Skeleton></Card></div></div>}
       </div>
     </div>
   );
@@ -303,16 +303,16 @@ function AgentPicker({ ov, value, onChange, custom, setCustom, select = true }: 
 /** Before any agent runs: one command to start the workbench in a folder, then a pick and a click to start agents. */
 function Setup({ ov, conn, starters, reloadOv }: { ov: Overview; conn: string; starters: BridgeState[]; reloadOv: () => void }) {
   return (
-    <div className="wb-start">
+    <div className="wb-first">
       {starters.length ? <StartFirst starters={starters} /> : (
-        <Card pad className="wb-start-main">
+        <Card pad className="wb-first-main">
           <div className="stack">
-            <div className="wb-start-step"><span className="wb-start-n">1</span><div className="stack s grow">
+            <div className="wb-first-step"><span className="wb-first-n">1</span><div className="stack s grow">
               <h2>{t('Start the workbench in your game\'s folder', '在你的游戏文件夹中启动工作台')}</h2>
               <p className="mute">{t('Run this once. The first time, it shows a code: approve it on this page to connect the computer.', '运行一次即可。首次运行时会显示一个代码，在此页面确认即可连接这台电脑。')}</p>
             </div></div>
             <StartCommand origin={ov.server} />
-            <div className="wb-start-step"><span className="wb-start-n">2</span><div className="stack s grow">
+            <div className="wb-first-step"><span className="wb-first-n">2</span><div className="stack s grow">
               <h2>{t('Pick your agents here', '在这里选择智能体')}</h2>
               <p className="mute">{t('Claude, Codex, Gemini CLI and 30 more. Click to start one in that folder, add more the same way, and they work as a team.', 'Claude、Codex、Gemini CLI 等 30 多个。点击即可在该文件夹中启动一个，用同样方式添加更多，它们会组成团队协作。')}</p>
             </div></div>
@@ -320,8 +320,16 @@ function Setup({ ov, conn, starters, reloadOv }: { ov: Overview; conn: string; s
           </div>
         </Card>
       )}
-      <Machines ov={ov} reload={reloadOv} />
-      <p className="dim fs-sm wb-start-alt">{t('Rather keep working in Claude, ChatGPT, Codex or Cursor?', '更想继续在 Claude、ChatGPT、Codex 或 Cursor 中工作？')} <Link to="/console#connect">{WAY_TEXT.own.title()} →</Link></p>
+      <div className="wb-first-aside">
+        <Card title={t('How it works', '工作方式')} pad>
+          <ul className="wb-how">
+            <li><b>{t('On your computer', '在你的电脑上')}</b>{t('Agents run in the workspace folder with your files, and each signs in the way it usually does.', '智能体在工作区文件夹中使用你的文件运行，并用各自平常的方式登录。')}</li>
+            <li><b>{t('As a team', '组成团队')}</b>{t('One agent leads and hands out tasks; the others do them and report back.', '一个智能体主导并分派任务，其他智能体完成后向它汇报。')}</li>
+            <li><b>{t('You stay in charge', '决定权在你')}</b>{t('Commands and file changes wait for your approval. Ctrl+C in the terminal stops everything.', '运行命令和修改文件都要等你批准。在终端按 Ctrl+C 即可全部停止。')}</li>
+          </ul>
+        </Card>
+        <Machines ov={ov} reload={reloadOv} />
+      </div>
     </div>
   );
 }
@@ -341,9 +349,9 @@ function StartFirst({ starters }: { starters: BridgeState[] }) {
     try { await launchAgent(tb.info.id, a.id); setSent(a.name); } catch (e: any) { setErr(String(e?.message || e)); }
   });
   return (
-    <Card pad className="wb-start-main">
+    <Card pad className="wb-first-main">
       <div className="stack">
-        <div className="wb-start-step"><span className="wb-start-n done">✓</span><div className="stack s grow">
+        <div className="wb-first-step"><span className="wb-first-n done">✓</span><div className="stack s grow">
           <h2>{t('Your computer is ready', '你的电脑已就绪')}</h2>
           {starters.length > 1
             ? <select className="input" value={tb.info.id} onChange={(e) => setTarget(e.target.value)} aria-label={t('Computer and folder', '电脑和文件夹')}>
@@ -352,7 +360,7 @@ function StartFirst({ starters }: { starters: BridgeState[] }) {
             : <p className="mute">{t('Workspace', '工作区')}: <span className="mono">{tb.info.cwd}</span> <span className="dim">· {tb.info.host}</span></p>}
           <p className="dim fs-sm">{t('The folder you ran the command in. Agents you start here work in it. To use another folder, run the command there too.', '这是你运行命令时所在的文件夹，在这里启动的智能体会在其中工作。要使用其他文件夹，在那里也运行一次命令。')}</p>
         </div></div>
-        <div className="wb-start-step"><span className="wb-start-n">2</span><div className="stack s grow">
+        <div className="wb-first-step"><span className="wb-first-n">2</span><div className="stack s grow">
           <h2>{t('Pick an agent to start', '选择要启动的智能体')}</h2>
           <p className="mute">{t('It works in that folder with your files. Add more agents later and they work as a team.', '它会在该文件夹中使用你的文件工作。之后可以添加更多智能体，它们会组成团队协作。')}</p>
         </div></div>
@@ -367,28 +375,6 @@ function StartFirst({ starters }: { starters: BridgeState[] }) {
           )}
         {err && <Notice tone="bad">{err}</Notice>}
       </div>
-    </Card>
-  );
-}
-
-/** The two ways to work, in the creator's words (no protocol names): the workbench, which we recommend, and the creator's own agent. */
-export function ModeExplainer({ current }: { current: 'mcp' | 'acp' }) {
-  return (
-    <Card title={t('Two ways to work', '两种工作方式')} pad>
-      <div className="wb-modes">
-        <div className={current === 'acp' ? 'on' : ''}>
-          <span className="way-tag">{t('Recommended', '推荐')}</span><b>{WAY_TEXT.bench.title()}</b>
-          <p>{WAY_TEXT.bench.sub()}</p>
-          <p>{WAY_TEXT.team()}</p>
-          {current !== 'acp' && <Link to="/console/workbench" className="fs-sm">{t('Open the workbench', '打开工作台')} →</Link>}
-        </div>
-        <div className={current === 'mcp' ? 'on' : ''}>
-          <b>{WAY_TEXT.own.title()}</b>
-          <p>{WAY_TEXT.own.sub()}</p>
-          {current !== 'mcp' && <Link to="/console#connect" className="fs-sm">{t('Connect your own agent', '连接你自己的智能体')} →</Link>}
-        </div>
-      </div>
-      <p className="dim fs-sm">{WAY_TEXT.both()}</p>
     </Card>
   );
 }
@@ -482,6 +468,8 @@ function Bench({ bridges, starters, teams, teamError, ov, reloadOv }: { bridges:
     addEventListener('pointermove', move); addEventListener('pointerup', up);
   };
 
+  const side = useWidth('wb.side.w', 250, 200, 420), railW = useWidth('wb.rail.w', 290, 240, 480);
+
   const choose = (id: string) => { setSel(id); setSid(''); };
   const shown = shownTeams(teams), teamed = new Set(shown.flatMap((x) => x.members.map((m) => m.bridge).filter(Boolean) as string[]));
   const tm = teamOf(shown, b);
@@ -489,7 +477,9 @@ function Bench({ bridges, starters, teams, teamError, ov, reloadOv }: { bridges:
 
   return (
     <div ref={benchRef} className={`wb${rail ? ' rail-open' : ''}${sideOff ? ' side-off' : ''}${railOff ? ' rail-off' : ''}${!isNarrow && pvOn ? ' pv-on' : ''}${isNarrow && pvTab ? ' pv-tab' : ''}`}
-      style={pvW ? { ['--pv-w' as string]: `${pvW}px` } : undefined}>
+      style={{ ...(pvW ? { ['--pv-w' as string]: `${pvW}px` } : {}), ['--side-w' as string]: `${side.w}px`, ['--rail-w' as string]: `${railW.w}px` }}>
+      <Resizer edge="side" width={side} box={benchRef} label={t('Resize the agent list', '调整智能体列表宽度')} />
+      <Resizer edge="rail" width={railW} box={benchRef} label={t('Resize the side panel', '调整侧边面板宽度')} />
       <aside className="wb-side" aria-label={t('Agents and sessions', '智能体与会话')}>
         <div className="wb-side-h">{t('Agents', '智能体')}{otherAsks > 0 && <Badge tone="accent">{otherAsks}</Badge>}</div>
         <div className="wb-bridges">
@@ -553,6 +543,49 @@ function Bench({ bridges, starters, teams, teamError, ov, reloadOv }: { bridges:
       )}
     </div>
   );
+}
+
+/** A column width the creator drags, kept on this device, between a minimum and a maximum. */
+function useWidth(key: string, def: number, min: number, max: number) {
+  const clamp = (v: number) => Math.round(Math.min(max, Math.max(min, v)));
+  const [w, setW] = useState(() => { try { const v = Number(localStorage.getItem(key)); return v ? clamp(v) : def; } catch { return def; } });
+  const save = (v: number) => { try { localStorage.setItem(key, String(v)); } catch { /* private */ } };
+  return { w, min, max, def, set: (v: number) => setW(clamp(v)), save, reset: () => { setW(def); try { localStorage.removeItem(key); } catch { /* private */ } } };
+}
+/**
+ * The handle on the inner edge of the agent list or the right panel: drag it, or focus it and use the arrow keys
+ * (Shift for bigger steps); a double click puts the default width back. The conversation keeps at least 380px.
+ */
+function Resizer({ edge, width, box, label }: { edge: 'side' | 'rail'; width: ReturnType<typeof useWidth>; box: React.RefObject<HTMLDivElement | null>; label: string }) {
+  const [on, setOn] = useState(false);
+  const room = () => {
+    const el = box.current; if (!el) return width.max;
+    const cs = getComputedStyle(el), other = edge === 'side' ? parseFloat(cs.getPropertyValue('--rail-w')) || 0 : parseFloat(cs.getPropertyValue('--side-w')) || 0;
+    const otherShown = edge === 'side' ? !el.classList.contains('rail-off') && !el.classList.contains('pv-on') : !el.classList.contains('side-off');
+    return Math.max(width.min, el.clientWidth - 380 - (otherShown ? other : 0));
+  };
+  const down = (e: React.PointerEvent<HTMLDivElement>) => {
+    const el = box.current; if (!el || e.button !== 0) return;
+    e.preventDefault(); e.currentTarget.setPointerCapture(e.pointerId);
+    const r = el.getBoundingClientRect(), limit = room();
+    let w = width.w;
+    setOn(true); el.classList.add('resizing');
+    const move = (ev: PointerEvent) => { w = Math.min(limit, edge === 'side' ? ev.clientX - r.left : r.right - ev.clientX); width.set(w); };
+    const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); setOn(false); el.classList.remove('resizing'); width.save(Math.round(Math.min(width.max, Math.max(width.min, w)))); };
+    addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
+  };
+  const key = (e: KeyboardEvent<HTMLDivElement>) => {
+    const step = e.shiftKey ? 48 : 16, grow = edge === 'side' ? 'ArrowRight' : 'ArrowLeft', shrink = edge === 'side' ? 'ArrowLeft' : 'ArrowRight';
+    let v: number | null = null;
+    if (e.key === grow) v = width.w + step; else if (e.key === shrink) v = width.w - step;
+    else if (e.key === 'Home') v = width.min; else if (e.key === 'End') v = width.max;
+    if (v === null) return;
+    e.preventDefault();
+    v = Math.round(Math.min(room(), width.max, Math.max(width.min, v)));
+    width.set(v); width.save(v);
+  };
+  return <div className={`wb-resize ${edge}${on ? ' on' : ''}`} role="separator" aria-orientation="vertical" aria-label={label} aria-valuemin={width.min} aria-valuemax={width.max} aria-valuenow={width.w}
+    tabIndex={0} title={t('Drag to resize, double-click to reset', '拖动调整宽度，双击恢复默认')} onPointerDown={down} onKeyDown={key} onDoubleClick={width.reset} />;
 }
 
 /**
