@@ -1,6 +1,7 @@
 // The workbench: the creator's own coding agent, on their machine, used from the console over the Agent Client Protocol.
 // The platform hosts no agent. A bridge on the creator's machine (acp-bridge/) runs it and relays to this page; see
 // src/acp.ts for the platform side and web/src/workbench/store.ts for the live connection.
+import { onComputer } from '../device-kind';
 import { createPortal } from 'react-dom';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { ago, api, date, Fail, getLang, Link, navigate, num, query, t, useAct, useApp, useData, useLocation } from '../lib';
@@ -117,6 +118,28 @@ function AgentLinks({ a }: { a: RegAgent }) {
 
 // ----- the page ------------------------------------------------------------------------------------------------------
 export function Workbench() {
+  if (!onComputer()) return <WorkbenchOnComputer />;
+  return <WorkbenchPage />;
+}
+
+/** On a phone or tablet: the workbench runs agents on a computer, so this page only says where to open it. */
+function WorkbenchOnComputer() {
+  return (
+    <div className="wrap page">
+      <PageHeader eyebrow={t('Console', '控制台')} title={t('Workbench', '工作台')} />
+      <Card pad className="wb-oncomputer">
+        <div className="stack">
+          <h2>{t('Open the workbench on a computer', '请在电脑上打开工作台')}</h2>
+          <p className="mute">{t('Your agents run on a Windows, macOS or Linux computer, in the folder of your game, so the workbench works there. Open this page in a browser on that computer.', '你的智能体运行在 Windows、macOS 或 Linux 电脑上你的游戏文件夹中，所以工作台要在那台电脑上使用。请在那台电脑的浏览器中打开此页面。')}</p>
+          <p className="mute">{t('On this device you can still follow your games, their players and your earnings.', '在这台设备上，你仍可以查看你的游戏、玩家和收益。')}</p>
+          <div className="row wrapx"><Button to="/console">{t('Your games', '我的游戏')}</Button></div>
+        </div>
+      </Card>
+    </div>
+  );
+}
+
+function WorkbenchPage() {
   useRegistry();
   const loc = useLocation();
   const pair = query().get('pair');
@@ -316,7 +339,7 @@ function Setup({ ov, conn, starters, reloadOv }: { ov: Overview; conn: string; s
               <h2>{t('Pick your agents here', '在这里选择智能体')}</h2>
               <p className="mute">{t('Claude, Codex, Gemini CLI and 30 more. Click to start one in that folder, add more the same way, and they work as a team.', 'Claude、Codex、Gemini CLI 等 30 多个。点击即可在该文件夹中启动一个，用同样方式添加更多，它们会组成团队协作。')}</p>
             </div></div>
-            <div className="wb-wait" role="status"><span className={`wb-dot ${conn === 'open' ? 'pulse' : 'warn'}`} />{conn === 'open' ? t('Waiting for your computer…', '正在等待你的电脑…') : t('Connecting to the workbench…', '正在连接工作台…')}</div>
+            <div className="wb-wait surface-sub" role="status"><span className={`wb-dot ${conn === 'open' ? 'pulse' : 'warn'}`} />{conn === 'open' ? t('Waiting for your computer…', '正在等待你的电脑…') : t('Connecting to the workbench…', '正在连接工作台…')}</div>
           </div>
         </Card>
       )}
@@ -609,7 +632,7 @@ function SidePanel({ title, onClose, children }: { title: string; onClose: () =>
     return () => { removeEventListener('keydown', key); document.removeEventListener('mousedown', down); document.removeEventListener('touchstart', down); back?.focus?.(); };
   }, []);
   return createPortal(
-    <aside className="wb-sheet" ref={ref} tabIndex={-1} role="dialog" aria-label={title}>
+    <aside className="wb-sheet surface-side" ref={ref} tabIndex={-1} role="dialog" aria-label={title}>
       <header className="wb-sheet-h">
         <h2>{title}</h2>
         <button type="button" className="wb-x" onClick={onClose} aria-label={t('Close', '关闭')}><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg></button>
@@ -1032,7 +1055,7 @@ function Starting({ b }: { b: BridgeState }) {
 function ItemView({ it, cwd, b, mode }: { it: Item; cwd?: string; b?: BridgeState; mode?: { id: string; name: string } }) {
   switch (it.kind) {
     case 'user':
-      if (it.task) return <div className="wb-msg task"><div className="wb-task-from">{t('Task from {lead}', '{lead} 派发的任务', { lead: it.task.from })}{it.task.attempt && it.task.attempt > 1 ? ` · ${t('attempt {n}', '第 {n} 次', { n: it.task.attempt })}` : ''}</div>{it.blocks.map((c, i) => <Block key={i} c={c} />)}</div>;
+      if (it.task) return <div className="wb-msg task surface-sub"><div className="wb-task-from">{t('Task from {lead}', '{lead} 派发的任务', { lead: it.task.from })}{it.task.attempt && it.task.attempt > 1 ? ` · ${t('attempt {n}', '第 {n} 次', { n: it.task.attempt })}` : ''}</div>{it.blocks.map((c, i) => <Block key={i} c={c} />)}</div>;
       return <div className="wb-msg user">{it.intervene && <div className="wb-task-from">{t('You stepped in', '你的临时介入')}</div>}{it.blocks.map((c, i) => <Block key={i} c={c} />)}</div>;
     case 'notice': return <div className="wb-end labelled agent"><span>{it.text}</span></div>;
     case 'agent': {

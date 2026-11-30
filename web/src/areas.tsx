@@ -6,6 +6,7 @@
 import { useEffect } from 'react';
 import { Link, t, useLocation, type Me } from './lib';
 import { Icon } from './ui/icons';
+import { onComputer } from './device-kind';
 import { Sk } from './ui/skeleton';
 import './areas.css';
 
@@ -53,7 +54,8 @@ function createPlaces(path: string, user: Me | null): Place[] {
   return [
     ...(maker ? [
       { to: '/console', label: t('Your games', '我的游戏'), on: path === '/console' || path.startsWith('/console/p') || path.startsWith('/console/projects') },
-      { to: '/console/workbench', label: t('Workbench', '工作台'), on: path === '/console/workbench' },
+      // the workbench runs agents on a computer: phones and tablets do not list it
+      ...(onComputer() ? [{ to: '/console/workbench', label: t('Workbench', '工作台'), on: path === '/console/workbench' }] : []),
       { to: '/console/earnings', label: t('Earnings', '收益'), on: path === '/console/earnings' },
     ] : [{ to: '/create', label: t('Start creating', '开始创作'), on: path === '/create' }]),
     // team projects and the creator store are for creators: they appear once the account has a creator license (or games)

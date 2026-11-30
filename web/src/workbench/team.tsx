@@ -116,7 +116,7 @@ function MemberEdit({ team, m, presets, caps }: { team: Team; m: TeamMember; pre
   const save = (patch: Record<string, unknown>) => teamOp(team.place, 'member', { member: m.key, ...patch });
   const isLead = m.key === team.lead;
   return (
-    <div className="wb-member">
+    <div className="wb-member surface-sub">
       <div className="wb-member-h">
         <b className="clip">{m.agent}</b>
         {isLead && team.mode === 'lead' && <span className="wb-lead">{t('Lead', '主导')}</span>}
