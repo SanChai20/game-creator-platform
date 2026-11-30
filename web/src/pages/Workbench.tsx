@@ -1,15 +1,14 @@
 // The workbench: the creator's own coding agent, on their machine, used from the console over the Agent Client Protocol.
 // The platform hosts no agent. A bridge on the creator's machine (acp-bridge/) runs it and relays to this page; see
 // src/acp.ts for the platform side and web/src/workbench/store.ts for the live connection.
-import { onComputer } from '../device-kind';
 import { createPortal } from 'react-dom';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { ago, api, date, Fail, getLang, Link, navigate, num, query, t, useAct, useApp, useData, useLocation } from '../lib';
 import { Badge, Button, Card, Code, Label, Modal, Notice, PageHeader } from '../ui';
 import { Sk, Skeleton, SkBtn, SkRows, SkT, SkText } from '../ui/skeleton';
 import { StartCommand } from './Creators';
-import { agentTitle, answer, cancel, fold, launchAgent, quitAgent, reconnectNow, restart, rpc, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type ToolCall } from '../workbench/store';
-import { MemberBar, SteppingIn, TeamHeader, TeamPanel, TeamPaused, TeamSettings, memberName, shownTeams, teamOf } from '../workbench/team';
+import { agentTitle, answer, cancel, fold, launchAgent, quitAgent, reconnectNow, restart, rpc, teamOp, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type ToolCall } from '../workbench/store';
+import { MemberBar, PRESETS, SteppingIn, TeamHeader, TeamPanel, TeamPaused, TeamSettings, memberName, shownTeams, teamOf } from '../workbench/team';
 import { Diff, diffLines, Markdown } from '../workbench/render';
 import REGISTRY from '../workbench/registry.json';
 import { useFillWindow } from '../chromeless';
@@ -118,35 +117,15 @@ function AgentLinks({ a }: { a: RegAgent }) {
 
 // ----- the page ------------------------------------------------------------------------------------------------------
 export function Workbench() {
-  if (!onComputer()) return <WorkbenchOnComputer />;
   return <WorkbenchPage />;
-}
-
-/** On a phone or tablet: the workbench runs agents on a computer, so this page only says where to open it. */
-function WorkbenchOnComputer() {
-  return (
-    <div className="wrap page">
-      <PageHeader eyebrow={t('Console', '控制台')} title={t('Workbench', '工作台')} />
-      <Card pad className="wb-oncomputer">
-        <div className="stack">
-          <h2>{t('Open the workbench on a computer', '请在电脑上打开工作台')}</h2>
-          <p className="mute">{t('Your agents run on a Windows, macOS or Linux computer, in the folder of your game, so the workbench works there. Open this page in a browser on that computer.', '你的智能体运行在 Windows、macOS 或 Linux 电脑上你的游戏文件夹中，所以工作台要在那台电脑上使用。请在那台电脑的浏览器中打开此页面。')}</p>
-          <p className="mute">{t('On this device you can still follow your games, their players and your earnings.', '在这台设备上，你仍可以查看你的游戏、玩家和收益。')}</p>
-          <div className="row wrapx"><Button to="/console">{t('Your games', '我的游戏')}</Button></div>
-        </div>
-      </Card>
-    </div>
-  );
 }
 
 const WorkbenchHead = () => <PageHeader eyebrow={t('Console', '控制台')} title={t('Workbench', '工作台')}
   sub={t('Your coding agents run on your computer and work here as a team: one leads and hands out tasks, the others report back, and you stay in charge.', '你的编程智能体在你的电脑上运行，在这里组成团队协作：一个主导并分派任务，其他智能体向它汇报，决定权始终在你。')} />;
 
 /** The workbench while it starts: the first-run page itself (its words need no data), with the start command for this
- *  site and the list of connected computers still on its way. On a phone or tablet it is the page that says where to
- *  open it. While agents run the bench takes the whole window instead, which only the live connection can tell. */
+ *  site and the list of connected computers still on its way. While agents run the bench takes the whole window instead, which only the live connection can tell. */
 export function WorkbenchSkeleton() {
-  if (!onComputer()) return <WorkbenchOnComputer />;
   return <div className="wrap page"><WorkbenchHead /><div className="stack l"><Setup ov={null} conn="connecting" starters={[]} reloadOv={() => {}} /></div></div>;
 }
 
@@ -358,6 +337,7 @@ function Setup({ ov, conn, starters, reloadOv }: { ov: Overview | null; conn: st
           <ul className="wb-how">
             <li><b>{t('On your computer', '在你的电脑上')}</b>{t('Agents run in the workspace folder with your files, and each signs in the way it usually does.', '智能体在工作区文件夹中使用你的文件运行，并用各自平常的方式登录。')}</li>
             <li><b>{t('As a team', '组成团队')}</b>{t('One agent leads and hands out tasks; the others do them and report back.', '一个智能体主导并分派任务，其他智能体完成后向它汇报。')}</li>
+            <li><b>{t('From any device', '任何设备都能用')}</b>{t('One computer runs the agents. Once it is connected, open this page on your phone, tablet or another computer to start agents, lead them and approve their work.', '一台电脑负责运行智能体。连接后，在手机、平板或其他电脑上打开此页面，就能启动智能体、指挥它们并批准它们的工作。')}</li>
             <li><b>{t('You stay in charge', '决定权在你')}</b>{t('Commands and file changes wait for your approval. Ctrl+C in the terminal stops everything.', '运行命令和修改文件都要等你批准。在终端按 Ctrl+C 即可全部停止。')}</li>
           </ul>
         </Card>
@@ -431,12 +411,15 @@ function Machines({ ov, reload }: { ov: Overview; reload: () => void }) {
           <Button size="sm" variant="danger" onClick={() => remove(l.id)} disabled={busy === 'rm' + l.id}>{t('Disconnect', '断开')}</Button>
         </div>
       )) : <div className="pad mute fs-sm">{t('No computer is connected yet.', '还没有连接任何电脑。')}</div>}
+      {ov.links.length > 0 && <p className="wb-machine-note dim fs-sm">{t('Its agents keep running there: open the workbench on any of your devices, signed in to this account, to use them.', '它的智能体在那台电脑上持续运行：在你登录此账号的任何设备上打开工作台即可使用。')}</p>}
     </Card>
   );
 }
 
 // ----- which session to show ------------------------------------------------------------------------------------------
 const narrow = () => typeof window !== 'undefined' && window.matchMedia('(max-width: 1180px)').matches;
+const PHONE = '(max-width: 760px)';
+const phoneWide = () => typeof window !== 'undefined' && window.matchMedia(PHONE).matches;
 const SID_KEY = 'wb.sessions';
 function remembered(bridge: string): string { try { return JSON.parse(sessionStorage.getItem(SID_KEY) || '{}')[bridge] || ''; } catch { return ''; } }
 function rememberSession(bridge: string, sid: string) {
@@ -493,6 +476,10 @@ function Bench({ bridges, starters, teams, teamError, ov, reloadOv }: { bridges:
   const [pvW, setPvW] = useState(() => { try { return Number(localStorage.getItem('wb.preview.w')) || 0; } catch { return 0; } });
   const [isNarrow, setNarrow] = useState(narrow);
   useEffect(() => { const m = window.matchMedia('(max-width: 1180px)'), f = () => setNarrow(m.matches); m.addEventListener('change', f); return () => m.removeEventListener('change', f); }, []);
+  // on a phone the agent list is a drawer over the conversation, with everything the column has on a computer
+  const [isPhone, setPhone] = useState(phoneWide), [drawer, setDrawer] = useState(false);
+  useEffect(() => { const m = window.matchMedia(PHONE), f = () => { setPhone(m.matches); setDrawer(false); }; m.addEventListener('change', f); return () => m.removeEventListener('change', f); }, []);
+  useEffect(() => { if (!drawer) return; const k = (e: globalThis.KeyboardEvent) => { if (e.key === 'Escape') setDrawer(false); }; addEventListener('keydown', k); return () => removeEventListener('keydown', k); }, [drawer]);
   const pvShown = isNarrow ? pvTab : pvOn;
   const togglePv = () => { setRail(false); if (isNarrow) setPvTab(!pvTab); else setPvOn(!pvOn); };
   const benchRef = useRef<HTMLDivElement>(null);
@@ -508,55 +495,62 @@ function Bench({ bridges, starters, teams, teamError, ov, reloadOv }: { bridges:
 
   const side = useWidth('wb.side.w', 250, 200, 420), railW = useWidth('wb.rail.w', 290, 240, 480);
 
-  const choose = (id: string) => { setSel(id); setSid(''); };
+  const choose = (id: string) => { setSel(id); setSid(''); setDrawer(false); };
   const shown = shownTeams(teams), teamed = new Set(shown.flatMap((x) => x.members.map((m) => m.bridge).filter(Boolean) as string[]));
   const tm = teamOf(shown, b);
   const otherAsks = bridges.filter((x) => x !== b && x.asks.size).length;
 
   return (
-    <div ref={benchRef} className={`wb${rail ? ' rail-open' : ''}${sideOff ? ' side-off' : ''}${railOff ? ' rail-off' : ''}${!isNarrow && pvOn ? ' pv-on' : ''}${isNarrow && pvTab ? ' pv-tab' : ''}`}
+    <div ref={benchRef} className={`wb${rail ? ' rail-open' : ''}${sideOff ? ' side-off' : ''}${railOff ? ' rail-off' : ''}${!isNarrow && pvOn ? ' pv-on' : ''}${isNarrow && pvTab ? ' pv-tab' : ''}${isPhone && drawer ? ' side-open' : ''}`}
       style={{ ...(pvW ? { ['--pv-w' as string]: `${pvW}px` } : {}), ['--side-w' as string]: `${side.w}px`, ['--rail-w' as string]: `${railW.w}px` }}>
       <Resizer edge="side" width={side} box={benchRef} label={t('Resize the agent list', '调整智能体列表宽度')} />
       <Resizer edge="rail" width={railW} box={benchRef} label={t('Resize the side panel', '调整侧边面板宽度')} />
-      <aside className="wb-side" aria-label={t('Agents and sessions', '智能体与会话')}>
-        <div className="wb-side-h">{t('Agents', '智能体')}{otherAsks > 0 && <Badge tone="accent">{otherAsks}</Badge>}</div>
-        <div className="wb-bridges">
+      {isPhone && drawer && <div className="wb-scrim" onClick={() => setDrawer(false)} aria-hidden="true" />}
+      <aside className={`wb-side${isPhone ? ' surface-side' : ''}`} aria-label={t('Agents and sessions', '智能体与会话')}>
+        <div className="wb-side-h wb-head">
+          <span className="wb-side-t">{t('Agents', '智能体')}{otherAsks > 0 && <Badge tone="accent">{otherAsks}</Badge>}</span>
+          <button className="btn btn-sm wb-side-btn" data-opens-panel onClick={() => { setTeamSet(null); setDrawer(false); setAdding((v) => !v); }} aria-expanded={adding}>{t('Add', '添加')}</button>
+        </div>
+        <div className="wb-tree">
           {shown.map((team) => {
-            // a team: the lead on top, its members under it; side by side, all on one level
+            // a team: its folder, how it works, then the lead with its members under it (side by side: one level)
             const rows = team.members.filter((m) => m.online && m.bridge && bridges.some((x) => x.info.id === m.bridge));
             const lead = team.mode === 'lead' ? rows.find((m) => m.key === team.lead) : undefined;
             const ordered = lead ? [lead, ...rows.filter((m) => m !== lead)] : rows;
             const first = bridges.find((x) => x.info.id === rows[0]?.bridge);
+            const folder = first?.info.cwd || '';
             return (
-              <div key={team.place} className="wb-team" role="group" aria-label={t('Agents in {folder}', '{folder} 中的智能体', { folder: base(first?.info.cwd || '') })}>
-                <div className="wb-team-top"><span className="clip dim fs-sm">{base(first?.info.cwd || '')}</span></div>
-                <TeamHeader team={team} onSettings={() => { setAdding(false); setTeamSet((v) => (v === team.place ? null : team.place)); }} />
-                {ordered.map((m) => { const x = bridges.find((y) => y.info.id === m.bridge)!; return <BridgeRow key={x.info.id} x={x} on={x === b} onClick={() => choose(x.info.id)} name={m.name || agentTitle(x)} sub={m.role ? m.role : `${agentTitle(x)}`} lead={m === lead} member={!!lead && m !== lead} />; })}
-                {team.mode === 'lead' && !team.active && <p className="dim fs-xs wb-team-note">{t('The lead is not connected: each agent works on its own until it is back, or choose another lead.', '主导未连接：在它回来或你选择新的主导之前，每个智能体独立工作。')}</p>}
+              <div key={team.place} className="wb-group" role="group" aria-label={t('Agents in {folder}', '{folder} 中的智能体', { folder: base(folder) })}>
+                <div className="wb-group-h">
+                  <span className="wb-group-name clip" title={folder}>{base(folder)}</span>
+                  <button className="wb-ico" data-opens-panel onClick={() => { setAdding(false); setDrawer(false); setTeamSet((v) => (v === team.place ? null : team.place)); }} title={t('Team settings: limits and folders', '团队设置：护栏与文件夹')} aria-label={t('Team settings', '团队设置')}><GearIcon /></button>
+                </div>
+                <TeamHeader team={team} />
+                {ordered.map((m) => { const x = bridges.find((y) => y.info.id === m.bridge)!; return <AgentRow key={x.info.id} x={x} team={team} m={m} on={x === b} onClick={() => choose(x.info.id)} lead={m === lead} member={!!lead && m !== lead} />; })}
+                {team.mode === 'lead' && !team.active && <p className="wb-group-note">{t('The lead is not connected: each agent works on its own until it is back, or choose another lead.', '主导未连接：在它回来或你选择新的主导之前，每个智能体独立工作。')}</p>}
               </div>
             );
           })}
-          {bridges.filter((x) => !teamed.has(x.info.id)).map((x) => <BridgeRow key={x.info.id} x={x} on={x === b} onClick={() => choose(x.info.id)} name={agentTitle(x)} sub={`${x.info.host} · ${base(x.info.cwd || x.cwd || '')}`} />)}
+          {bridges.filter((x) => !teamed.has(x.info.id)).map((x) => { const own = teamOf(teams, x); return <AgentRow key={x.info.id} x={x} team={own?.team} m={own?.me} on={x === b} onClick={() => choose(x.info.id)} where={`${x.info.host} · ${base(x.info.cwd || x.cwd || '')}`} />; })}
         </div>
-        <button className="wb-add" data-opens-panel onClick={() => { setTeamSet(null); setAdding((v) => !v); }}>+ {t('Add an agent', '添加智能体')}</button>
 
         <div className="wb-side-h">
-          {t('Sessions', '会话')}
-          <button className="btn btn-sm btn-ghost" onClick={() => setSid(draft ? draft.sessionId : NEW)} disabled={b.status !== 'ready'}>+ {t('New', '新建')}</button>
+          <span className="wb-side-t">{t('Sessions', '会话')}</span>
+          <button className="btn btn-sm wb-side-btn" onClick={() => { setSid(draft ? draft.sessionId : NEW); setDrawer(false); }} disabled={b.status !== 'ready'}>{t('New', '新建')}</button>
         </div>
         <div className="wb-sessions">
           {sessions.some((x) => !blank(x) || x.sessionId === sid) ? sessions.filter((x) => !blank(x) || x.sessionId === sid).map((x) => (
-            <button key={x.sessionId} className={`wb-session ${x.sessionId === sid ? 'on' : ''}`} onClick={() => setSid(x.sessionId)}>
+            <button key={x.sessionId} className={`wb-session ${x.sessionId === sid ? 'on' : ''}`} onClick={() => { setSid(x.sessionId); setDrawer(false); }}>
               <span className="clip">{x.title || t('New session', '新会话')}</span>
               <small className="dim">{x.running ? <><span className="wb-dot pulse" />{t('working', '工作中')}</> : ago(x.updatedAt)}{[...b.asks.values()].some((a) => a.sessionId === x.sessionId) && <Badge tone="accent">{t('Needs you', '需要你处理')}</Badge>}</small>
             </button>
-          )) : <p className="dim fs-sm pad-s">{t('No sessions yet.', '还没有会话。')}</p>}
+          )) : <p className="wb-empty">{t('No sessions yet.', '还没有会话。')}</p>}
         </div>
-        <div className="wb-prefs wb-side-foot"><LangPicker short /><ThemeSwitch /></div>
+        <div className="wb-prefs wb-foot wb-side-foot"><LangPicker short /><ThemeSwitch /></div>
       </aside>
 
       <section className="wb-main" aria-label={t('Conversation', '对话')}>
-        <Conversation key={b.info.id + '|' + (s?.sessionId || 'new')} b={b} s={s} tm={tm} autoStart={autoStart} onSession={setSid} onRail={toggleRail} onSide={() => setSideOff(!sideOff)} sideOff={sideOff} railOff={isNarrow ? !rail : pvOn || railOff} onPreview={togglePv} previewOn={pvShown} />
+        <Conversation key={b.info.id + '|' + (s?.sessionId || 'new')} b={b} s={s} tm={tm} autoStart={autoStart} onSession={setSid} onRail={toggleRail} onSide={() => (isPhone ? setDrawer(!drawer) : setSideOff(!sideOff))} sideOff={isPhone ? !drawer : sideOff} otherAsks={otherAsks} railOff={isNarrow ? !rail : pvOn || railOff} onPreview={togglePv} previewOn={pvShown} />
       </section>
       <div className="wb-pv-drag" role="separator" aria-orientation="vertical" aria-label={t('Resize the preview', '调整预览宽度')} onPointerDown={drag} onDoubleClick={() => { setPvW(0); try { localStorage.removeItem('wb.preview.w'); } catch { /* fine */ } }} />
       {pvShown && <PreviewPane onClose={() => (isNarrow ? setPvTab(false) : setPvOn(false))} closeIcon={isNarrow ? 'back' : 'x'} closeLabel={isNarrow ? t('Back to the conversation', '返回对话') : t('Close the preview', '关闭预览')} />}
@@ -566,7 +560,7 @@ function Bench({ bridges, starters, teams, teamError, ov, reloadOv }: { bridges:
       </aside>
 
       {teamSet && shown.find((x) => x.place === teamSet) && (
-        <SidePanel title={t('Team', '团队')} onClose={() => setTeamSet(null)}>
+        <SidePanel title={t('Team settings', '团队设置')} onClose={() => setTeamSet(null)}>
           <TeamSettings team={shown.find((x) => x.place === teamSet)!} onClose={() => setTeamSet(null)} />
         </SidePanel>
       )}
@@ -726,16 +720,89 @@ function AddAgent({ ov, bridges, starters, current, onStarted }: { ov: Overview;
   );
 }
 
-function BridgeRow({ x, on, onClick, name, sub, lead, member }: { x: BridgeState; on: boolean; onClick: () => void; name: string; sub: string; lead?: boolean; member?: boolean }) {
+const GearIcon = () => <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M2.5 4.5h6M11.5 4.5h2M2.5 11.5h2M7.5 11.5h6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /><circle cx="10" cy="4.5" r="1.6" fill="none" stroke="currentColor" strokeWidth="1.4" /><circle cx="6" cy="11.5" r="1.6" fill="none" stroke="currentColor" strokeWidth="1.4" /></svg>;
+
+/**
+ * One agent in the left tree: pick it to open its conversation; its menu renames it, describes what it does in this
+ * game (the lead reads that to hand out tasks) and makes it the lead, right where it is listed. A double click on the
+ * name renames it too.
+ */
+function AgentRow({ x, team, m, on, onClick, lead, member, where }: { x: BridgeState; team?: Team; m?: TeamMember; on: boolean; onClick: () => void; lead?: boolean; member?: boolean; where?: string }) {
+  const [menu, setMenu] = useState(false), [edit, setEdit] = useState<'' | 'name' | 'role'>('');
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!menu) return;
+    const down = (e: MouseEvent | TouchEvent) => { if (!ref.current?.contains(e.target as Node)) setMenu(false); };
+    const key = (e: globalThis.KeyboardEvent) => { if (e.key === 'Escape') setMenu(false); };
+    document.addEventListener('mousedown', down); document.addEventListener('touchstart', down); addEventListener('keydown', key);
+    return () => { document.removeEventListener('mousedown', down); document.removeEventListener('touchstart', down); removeEventListener('keydown', key); };
+  }, [menu]);
+  const canEdit = !!(team && m && m.canTeam !== false);
+  const name = m ? memberName(m) : agentTitle(x);
+  const sub = where ?? (m?.role || agentTitle(x));
+  const save = (patch: Record<string, unknown>) => { if (team && m) teamOp(team.place, 'member', { member: m.key, ...patch }); };
+  const canLead = !!(team && m && team.mode === 'lead' && team.members.filter((y) => y.online).length > 1 && m.key !== team.lead && m.canTeam);
   return (
-    <button className={`wb-bridge${on ? ' on' : ''}${member ? ' sub' : ''}`} onClick={onClick} aria-current={on}>
-      <AgentMark id={x.info.agentId || x.info.agent || ''} name={agentTitle(x)} size={member ? 's' : 'm'} />
-      <span className="grow stack">
-        <span className="wb-bridge-name"><b className="clip">{name}</b>{lead && <span className="wb-lead">{t('Lead', '主导')}</span>}</span>
-        <small className="clip dim">{sub}</small>
-      </span>
+    <div className={`wb-row${on ? ' on' : ''}${member ? ' sub' : ''}${menu ? ' open' : ''}`} ref={ref}>
+      {edit === 'name' ? (
+        <div className="wb-row-main">
+          <AgentMark id={x.info.agentId || x.info.agent || ''} name={agentTitle(x)} size="s" />
+          <NameInput value={m?.name || ''} placeholder={agentTitle(x)} onDone={(v) => { setEdit(''); if (v !== null && v !== (m?.name || '')) save({ name: v }); }} />
+        </div>
+      ) : (
+        <button className="wb-row-main" onClick={onClick} aria-current={on} onDoubleClick={canEdit ? (e) => { e.preventDefault(); setEdit('name'); } : undefined}>
+          <AgentMark id={x.info.agentId || x.info.agent || ''} name={agentTitle(x)} size="s" />
+          <span className="wb-row-text">
+            <span className="wb-row-name"><b className="clip">{name}</b>{lead && <span className="wb-lead">{t('Lead', '主导')}</span>}</span>
+            <small className="clip" title={sub}>{sub}</small>
+          </span>
+        </button>
+      )}
       <StatusDot b={x} />
-    </button>
+      {canEdit && edit !== 'name' && (
+        <button className="wb-ico wb-row-more" onClick={() => setMenu(!menu)} aria-haspopup="menu" aria-expanded={menu} aria-label={t('Options for {name}', '{name} 的选项', { name })}>
+          <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><circle cx="3.5" cy="8" r="1.3" fill="currentColor" /><circle cx="8" cy="8" r="1.3" fill="currentColor" /><circle cx="12.5" cy="8" r="1.3" fill="currentColor" /></svg>
+        </button>
+      )}
+      {menu && (
+        <div className="wb-menu surface-float" role="menu">
+          <button role="menuitem" onClick={() => { setMenu(false); setEdit('name'); }}>{t('Rename', '重命名')}</button>
+          <button role="menuitem" onClick={() => { setMenu(false); setEdit('role'); }}>{m?.role ? t('Edit what it does', '编辑职责') : t('Describe what it does', '描述职责')}</button>
+          {canLead && <button role="menuitem" onClick={() => { setMenu(false); teamOp(team!.place, 'lead', { member: m!.key }); }}>{t('Make it the lead', '设为主导')}</button>}
+        </div>
+      )}
+      {edit === 'role' && team && m && <RoleEdit m={m} isLead={m.key === team.lead} onSave={(patch) => { save(patch); setEdit(''); }} onCancel={() => setEdit('')} />}
+    </div>
+  );
+}
+
+/** The name, edited in place: Enter or leaving the field keeps it, Escape puts it back. Empty goes back to the agent's own name. */
+function NameInput({ value, placeholder, onDone }: { value: string; placeholder: string; onDone: (v: string | null) => void }) {
+  const [v, setV] = useState(value), done = useRef(false);
+  const end = (x: string | null) => { if (done.current) return; done.current = true; onDone(x === null ? null : x.trim()); };
+  return <input className="wb-row-input" autoFocus value={v} maxLength={40} placeholder={placeholder} aria-label={t('Name', '名称')} onChange={(e) => setV(e.target.value)}
+    onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); end(v); } else if (e.key === 'Escape') { e.preventDefault(); end(null); } }} onBlur={() => end(v)} onFocus={(e) => e.currentTarget.select()} />;
+}
+
+/** What the agent does in this game, edited under its row: start from a common role or write your own. */
+function RoleEdit({ m, isLead, onSave, onCancel }: { m: TeamMember; isLead: boolean; onSave: (patch: Record<string, unknown>) => void; onCancel: () => void }) {
+  const presets = PRESETS();
+  const [role, setRole] = useState(m.role), [preset, setPreset] = useState(m.preset), [name, setName] = useState('');
+  return (
+    <form className="wb-role surface-sub" onSubmit={(e) => { e.preventDefault(); onSave({ role: role.trim(), preset, ...(name && !m.name ? { name } : {}) }); }}
+      onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); onCancel(); } }}>
+      <select className="input input-sm" value={preset} aria-label={t('Start from a role', '从角色模板开始')} onChange={(e) => { const p = presets.find((x) => x.id === e.target.value); setPreset(e.target.value); if (p) { setRole(p.role); setName(p.name); } }}>
+        <option value="">{t('Your own description', '自定义描述')}</option>
+        {presets.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+      </select>
+      <textarea className="input input-sm" rows={3} maxLength={600} autoFocus value={role} onChange={(e) => { setRole(e.target.value); setPreset(''); }} aria-label={t('What it does in this game', '在这个游戏项目中的职责')}
+        placeholder={isLead ? t('For example: plans the game and reviews the others\' work', '例如：规划游戏并审核其他成员的产出') : t('For example: makes the sprites and UI art', '例如：制作精灵图和界面美术')} />
+      <small className="dim">{t('The lead reads this to decide who gets which task.', '主导据此决定把任务分给谁。')}</small>
+      <div className="row">
+        <Button size="sm" variant="primary" type="submit">{t('Save', '保存')}</Button>
+        <Button size="sm" onClick={onCancel}>{t('Cancel', '取消')}</Button>
+      </div>
+    </form>
   );
 }
 
@@ -746,7 +813,7 @@ function StatusDot({ b }: { b: BridgeState }) {
 }
 
 // ----- one conversation -------------------------------------------------------------------------------------------
-function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff, railOff, onPreview, previewOn }: { b: BridgeState; s: SessionInfo | null; tm: ReturnType<typeof teamOf>; autoStart: boolean; onSession: (id: string) => void; onRail: () => void; onSide: () => void; sideOff: boolean; railOff: boolean; onPreview: () => void; previewOn: boolean }) {
+function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff, otherAsks = 0, railOff, onPreview, previewOn }: { b: BridgeState; s: SessionInfo | null; tm: ReturnType<typeof teamOf>; autoStart: boolean; onSession: (id: string) => void; onRail: () => void; onSide: () => void; sideOff: boolean; otherAsks?: number; railOff: boolean; onPreview: () => void; previewOn: boolean }) {
   const { toast } = useApp();
   const entries = (s && b.transcripts.get(s.sessionId)) || EMPTY;
   const { items, plan, planStale } = useMemo(() => fold(entries), [entries, entries.length]);
@@ -835,12 +902,12 @@ function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff,
   const title = s?.title || (s ? t('New session', '新会话') : t('Start a session', '开始会话'));
   return (
     <>
-      <header className="wb-top">
+      <header className="wb-top wb-head">
         <Link to="/console" className="wb-back" title={t('Back to the console', '返回控制台')} aria-label={t('Back to the console', '返回控制台')}>
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
           <span>{t('Console', '控制台')}</span>
         </Link>
-        <button className={`wb-tog${sideOff ? '' : ' on'}`} onClick={onSide} aria-pressed={!sideOff} title={sideOff ? t('Show agents and sessions', '显示智能体与会话') : t('Hide agents and sessions', '隐藏智能体与会话')}><PanelIcon side="left" /></button>
+        <button className={`wb-tog${sideOff ? '' : ' on'}`} onClick={onSide} aria-pressed={!sideOff} title={sideOff ? t('Show agents and sessions', '显示智能体与会话') : t('Hide agents and sessions', '隐藏智能体与会话')}><PanelIcon side="left" />{sideOff && otherAsks > 0 && <span className="wb-tog-n"><Badge tone="accent">{otherAsks}</Badge></span>}</button>
         <div className="grow stack s">
           <b className="clip">{title}</b>
           <small className="dim clip">{tm?.role === 'lead' ? `${t('Leads the team', '团队主导')} · ` : tm?.role === 'member' ? `${t('Works for {lead}', '为 {lead} 工作', { lead: memberName(tm.lead) })} · ` : ''}{tm?.me.name ? `${tm.me.name} · ` : ''}{agentTitle(b)}{b.init?.agentInfo?.version ? ` ${b.init.agentInfo.version}` : ''} · <span className="mono">{b.info.cwd || b.cwd}</span></small>
@@ -1410,6 +1477,8 @@ function Rail({ b, s, tm }: { b: BridgeState; s: SessionInfo | null; tm: ReturnT
   const caps = b.init?.agentCapabilities || {};
   const [agentOpen, setAgentOpen] = useStored('wb.rail.agent');   // folded by default, so the plan and files keep their room
   return (
+    <>
+    <div className="wb-rail-h wb-head"><span className="wb-side-t">{t('This session', '本会话')}</span></div>
     <div className="stack wb-rail-in">
       {tm && <TeamPanel team={tm.team} focus={tm.role === 'member' ? tm.me.key : undefined} />}
       <PlanView plan={plan} loading={loading} stale={planStale && !s?.running} />
@@ -1425,10 +1494,13 @@ function Rail({ b, s, tm }: { b: BridgeState; s: SessionInfo | null; tm: ReturnT
         </dl>
         {(b.status === 'exited' || b.status === 'failed') && <Button size="sm" onClick={() => restart(b.info.id, true)}>{t('Retry', '重试')}</Button>}
       </details>
-      {b.info.child
-        ? <div className="row"><Button size="sm" onClick={() => quitAgent(b.info.id)}>{t('Stop this agent', '停止这个智能体')}</Button></div>
-        : <p className="dim fs-sm">{t('To stop this agent, press Ctrl+C in its terminal.', '要停止这个智能体，请在它的终端中按 Ctrl+C。')}</p>}
     </div>
+    <div className="wb-foot wb-rail-foot">
+      {b.info.child
+        ? <Button size="sm" onClick={() => quitAgent(b.info.id)}>{t('Stop this agent', '停止这个智能体')}</Button>
+        : <span className="dim fs-sm">{t('To stop this agent, press Ctrl+C in its terminal.', '要停止这个智能体，请在它的终端中按 Ctrl+C。')}</span>}
+    </div>
+    </>
   );
 }
 

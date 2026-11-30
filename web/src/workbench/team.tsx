@@ -44,14 +44,13 @@ export const keyName = (team: Team, key: string) => memberName(team.members.find
 export const shownTeams = (teams: Team[]) => teams.filter((x) => x.members.filter((m) => m.online).length >= 2);
 
 // ----- the side list: the lead first, its members under it --------------------------------------------------------
-export function TeamHeader({ team, onSettings }: { team: Team; onSettings: () => void }) {
+export function TeamHeader({ team }: { team: Team }) {
   return (
-    <div className="wb-team-h">
+    <div className="wb-group-mode">
       <div className="wb-seg" role="radiogroup" aria-label={t('How the agents here work', '这里的智能体如何协作')}>
         <button role="radio" aria-checked={team.mode === 'lead'} className={team.mode === 'lead' ? 'on' : ''} onClick={() => teamOp(team.place, 'mode', { mode: 'lead' })} title={t('One agent leads and hands tasks to the others', '一个智能体主导，把任务分给其他智能体')}>{t('Lead', '主导编排')}</button>
         <button role="radio" aria-checked={team.mode === 'parallel'} className={team.mode === 'parallel' ? 'on' : ''} onClick={() => teamOp(team.place, 'mode', { mode: 'parallel' })} title={t('Each agent works on its own; you talk to each', '每个智能体各自工作，你分别与它们对话')}>{t('Side by side', '独立并行')}</button>
       </div>
-      <button className="btn btn-sm btn-ghost" data-opens-panel onClick={onSettings}>{t('Team', '团队')}</button>
     </div>
   );
 }
@@ -68,32 +67,17 @@ export function TeamPaused({ team }: { team: Team }) {
 
 // ----- the settings ----------------------------------------------------------------------------------------------------
 export function TeamSettings({ team, onClose }: { team: Team; onClose: () => void }) {
-  const presets = PRESETS(), caps = CAP_LABEL();
+  const caps = CAP_LABEL();
   const [limits, setLimits] = useState(team.limits);
   useEffect(() => setLimits(team.limits), [team.limits.maxRounds, team.limits.maxRework, team.limits.timeoutMin]);
-  const online = team.members.filter((m) => m.online);
   return (
     <div className="stack l wb-team-set">
       <p className="mute">{t('The agents in this folder work as one team. The lead plans the work and hands tasks to the others; you talk to the lead, approve the members\' requests, and can step in on any of them.', '这个文件夹里的智能体组成一个团队。主导负责规划并把任务分给其他成员；你与主导对话，审批成员的请求，也可以随时直接介入任意成员。')}</p>
 
       <section className="stack">
-        <h3 className="wb-set-h">{t('How they work', '协作方式')}</h3>
-        <div className="wb-choice">
-          <label><input type="radio" name="mode" checked={team.mode === 'lead'} onChange={() => teamOp(team.place, 'mode', { mode: 'lead' })} /><span><b>{t('One leads', '主导编排')}</b><small>{t('You talk to the lead. It splits the work and hands tasks to the others, who report back to it.', '你与主导对话。它拆分工作并把任务分给其他成员，成员向它汇报。')}</small></span></label>
-          <label><input type="radio" name="mode" checked={team.mode === 'parallel'} onChange={() => teamOp(team.place, 'mode', { mode: 'parallel' })} /><span><b>{t('Side by side', '独立并行')}</b><small>{t('No lead. Each agent works on its own and you talk to each one, for example to compare them.', '没有主导。每个智能体独立工作，你分别与它们对话，例如对比效果。')}</small></span></label>
-        </div>
-        {team.mode === 'lead' && (
-          <label className="stack s"><span className="fs-sm"><b>{t('Lead', '主导')}</b> <span className="dim">{t('the first agent to join leads until you choose another', '默认由最先加入的智能体主导，可随时更换')}</span></span>
-            <select className="input" value={team.lead || ''} onChange={(e) => teamOp(team.place, 'lead', { member: e.target.value })}>
-              {online.filter((m) => m.canTeam || m.key === team.lead).map((m) => <option key={m.key} value={m.key}>{memberName(m)}{m.name ? ` (${m.agent})` : ''}</option>)}
-            </select>
-          </label>
-        )}
-      </section>
-
-      <section className="stack">
         <h3 className="wb-set-h">{t('Members', '成员')}</h3>
-        {team.members.map((m) => <MemberEdit key={m.key} team={team} m={m} presets={presets} caps={caps} />)}
+        <p className="dim fs-sm">{t('Rename an agent, describe what it does or make it the lead from its menu in the list on the left.', '在左侧列表中通过智能体的菜单重命名、描述职责或设为主导。')}</p>
+        {team.members.map((m) => <MemberEdit key={m.key} team={team} m={m} caps={caps} />)}
       </section>
 
       <section className="stack">
@@ -110,35 +94,24 @@ export function TeamSettings({ team, onClose }: { team: Team; onClose: () => voi
   );
 }
 
-function MemberEdit({ team, m, presets, caps }: { team: Team; m: TeamMember; presets: ReturnType<typeof PRESETS>; caps: Record<string, string> }) {
-  const [name, setName] = useState(m.name), [role, setRole] = useState(m.role), [scope, setScope] = useState(m.scope.join(', '));
-  useEffect(() => { setName(m.name); setRole(m.role); setScope(m.scope.join(', ')); }, [m.name, m.role, m.scope.join(',')]);
-  const save = (patch: Record<string, unknown>) => teamOp(team.place, 'member', { member: m.key, ...patch });
-  const isLead = m.key === team.lead;
+function MemberEdit({ team, m, caps }: { team: Team; m: TeamMember; caps: Record<string, string> }) {
+  const [scope, setScope] = useState(m.scope.join(', '));
+  useEffect(() => { setScope(m.scope.join(', ')); }, [m.scope.join(',')]);
+  const isLead = m.key === team.lead && team.mode === 'lead';
   return (
     <div className="wb-member surface-sub">
       <div className="wb-member-h">
-        <b className="clip">{m.agent}</b>
-        {isLead && team.mode === 'lead' && <span className="wb-lead">{t('Lead', '主导')}</span>}
+        <b className="clip">{memberName(m)}</b>
+        {m.name && <span className="dim fs-sm clip">{m.agent}</span>}
+        {isLead && <span className="wb-lead">{t('Lead', '主导')}</span>}
         {!m.online && <span className="dim fs-sm">{t('not connected', '未连接')}</span>}
         {m.online && !m.canTeam && <span className="dim fs-sm">{t('restart it to update its connector', '重启它以更新连接程序')}</span>}
         <span className="grow" />
         {!m.online && <button className="linkish fs-sm" onClick={() => teamOp(team.place, 'forget', { member: m.key })}>{t('Forget', '移除')}</button>}
       </div>
-      <div className="wb-member-grid">
-        <label className="stack s"><span className="fs-sm">{t('Name', '名称')}</span>
-          <input className="input" value={name} maxLength={40} placeholder={m.agent} onChange={(e) => setName(e.target.value)} onBlur={() => name !== m.name && save({ name })} /></label>
-        <label className="stack s"><span className="fs-sm">{t('Starts from', '角色模板')}</span>
-          <select className="input" value={m.preset} onChange={(e) => { const p = presets.find((x) => x.id === e.target.value); save({ preset: e.target.value, ...(p ? { role: p.role, ...(!m.name ? { name: p.name } : {}) } : {}) }); }}>
-            <option value="">{t('Your own description', '自定义描述')}</option>
-            {presets.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-          </select></label>
-      </div>
-      <label className="stack s"><span className="fs-sm">{t('What it does in this game', '在这个游戏项目中的职责')} <span className="dim">{t('the lead reads this to decide who gets which task', '主导据此决定把任务分给谁')}</span></span>
-        <textarea className="input" rows={2} maxLength={600} value={role} onChange={(e) => setRole(e.target.value)} onBlur={() => role !== m.role && save({ role })} placeholder={isLead ? t('For example: plans the game and reviews the others\' work', '例如：规划游戏并审核其他成员的产出') : t('For example: makes the sprites and UI art', '例如：制作精灵图和界面美术')} /></label>
       {!isLead && (
         <label className="stack s"><span className="fs-sm">{t('Folders it may write in', '可写入的文件夹')} <span className="dim">{t('empty: anywhere in this folder. During a task, a request to write elsewhere is turned down.', '留空表示整个文件夹。执行任务时，写入其他位置的请求会被拒绝。')}</span></span>
-          <input className="input mono" value={scope} placeholder="assets/art, assets/ui" onChange={(e) => setScope(e.target.value)} onBlur={() => scope !== m.scope.join(', ') && save({ scope: scope.split(',').map((x) => x.trim()).filter(Boolean) })} /></label>
+          <input className="input mono" value={scope} placeholder="assets/art, assets/ui" onChange={(e) => setScope(e.target.value)} onBlur={() => scope !== m.scope.join(', ') && teamOp(team.place, 'member', { member: m.key, scope: scope.split(',').map((x) => x.trim()).filter(Boolean) })} /></label>
       )}
       {m.caps.length > 0 && <div className="wb-caps" aria-label={t('What it can do', '能力')}>{m.caps.map((c) => caps[c] && <span key={c} className="wb-tag">{caps[c]}</span>)}</div>}
     </div>
@@ -193,7 +166,7 @@ export function TeamPanel({ team, focus }: { team: Team; focus?: string }) {
 export function MemberBar({ team, me, lead, running, onStop, onStepIn }: { team: Team; me: TeamMember; lead: TeamMember | null; running: boolean; onStop: () => void; onStepIn: () => void }) {
   const open = team.tasks.filter((x) => x.to === me.key && (x.status === 'queued' || x.status === 'running')).length;
   return (
-    <div className="wb-memberbar">
+    <div className="wb-memberbar wb-foot">
       <span className="grow">{t('{lead} directs {name}. You answer its requests here and can stop it at any time.', '{name} 由 {lead} 指挥。你可以在这里审批它的请求，并随时停止它。', { lead: memberName(lead), name: memberName(me) })}{open ? ` ${t('{n} task(s) open.', '{n} 个任务进行中。', { n: open })}` : ''}</span>
       {running && <Button size="sm" onClick={onStop}>{t('Stop', '停止')}</Button>}
       <Button size="sm" onClick={onStepIn} title={t('Message this agent directly. When it finishes, the lead gets a summary of what changed.', '直接给这个智能体发消息。它完成后，主导会收到变更摘要。')}>{t('Step in', '临时介入')}</Button>
