@@ -6,7 +6,7 @@ import { Badge, Button, Card, EmptyState, Field, Input, Label, PageHeader, Table
 import { usePlayClock } from './play-clock';
 import { Stage, withPlayLang, type Orientation } from './player';
 import './follow.css';
-import { PlaytestSkeleton } from './skeletons';
+import { Sk, SkBtn, Skeleton, SkT } from './ui/skeleton';
 
 interface Invite {
   title: string; note: string | null; questions: string[]; closes_at: number; open: boolean; full: boolean; owner: boolean;
@@ -163,3 +163,19 @@ export function PlaytestCard({ id }: { id: string }) {
     </Card>
   );
 }
+
+/** /playtest/<code> while it loads: the head and its state, and the panel with the cover, the line and the button. */
+export const PlaytestSkeleton = () => (
+  <Skeleton className="wrap page stack l">
+    <div className="stack s">
+      <PageHeader eyebrow={t('Playtest', '试玩测试')} title={<SkT w={320} />} sub={<SkT w={260} />} />
+      <div className="row wrap-row"><Sk kind="tag" className="sk-badge" style={{ width: 130 }} /></div>
+    </div>
+    <Card pad><div className="stack">
+      <div className="pt-cover sk" />
+      <p className="mute"><SkT w={340} /></p>
+      <div><SkBtn w={150} /></div>
+      <p className="dim fs-sm"><SkT w="90%" /></p>
+    </div></Card>
+  </Skeleton>
+);

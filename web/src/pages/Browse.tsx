@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNod
 import { api, ApiError, Fail, GameTile, genreHue, genreName, tagGroupName, lastVisit, Link, navigate, num, query, t, useLang, useLocation, type GameCard } from '../lib';
 import { Button, EmptyState } from '../ui';
 import { SkGrid } from '../skeletons';
-import { Sk } from '../ui/skeleton';
+import { SkT } from '../ui/skeleton';
 import { Icon } from '../ui/icons';
 import { GameRow, Pager, SearchBox, useGenres, type Genre } from '../store';
 
@@ -23,7 +23,7 @@ const radio = <T extends string>(name: string, value: T, options: [T, ReactNode]
  * The catalogue engine. `pinned` is a genre fixed by the page (a category page); `base` is the page's own path;
  * `genres` replaces the genre list in the sidebar (a category page offers its related genres).
  */
-export function Catalogue({ pinned, base = '/browse', genres: own, head }: { pinned?: string; base?: string; genres?: Genre[]; head?: ReactNode }) {
+export function Catalogue({ pinned, base = '/browse', genres: own, head, pending }: { pinned?: string; base?: string; genres?: Genre[]; head?: ReactNode; pending?: boolean }) {
   const loc = useLocation(), q = query(), all = useGenres(), genres = own || all;
   const sort = q.get('sort') || 'trending', priceF = q.get('price') || '', search = q.get('q') || '', since = q.get('since') || '', rating = q.get('rating') || '';
   const shelf = q.get('shelf') === 'new' ? 'new' : '', by = q.get('by') || '', who = q.get('who') || '', view = q.get('view') === 'list' ? 'list' : 'grid', page = Math.max(1, Number(q.get('page')) || 1);
@@ -48,7 +48,7 @@ export function Catalogue({ pinned, base = '/browse', genres: own, head }: { pin
     const n = ++seq.current; setBusy(true); setError(null);
     api<Page>(`/games?${key}`).then((r) => { if (n === seq.current) { setRes(r); setBusy(false); } }, (e) => { if (n === seq.current) { setError(e); setBusy(false); } });
   };
-  useEffect(load, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!pending) load(); }, [key, pending]); // eslint-disable-line react-hooks/exhaustive-deps
   // a new page of results starts at the top of the results, not wherever the pager was
   useEffect(() => { if (first.current) { first.current = false; return; } const el = top.current; if (el && el.getBoundingClientRect().top < 0) el.scrollIntoView({ block: 'start' }); }, [page]);
   useEffect(() => { setDrawer(false); }, [loc]);
@@ -99,7 +99,7 @@ export function Catalogue({ pinned, base = '/browse', genres: own, head }: { pin
               </div>
             );
           })}
-          {!genres.length && !res && <div className="fl-sec"><div className="fl-genres">{[0, 1, 2, 3, 4, 5].map((k) => <span key={k} className="fl-g" aria-hidden="true"><Sk kind="dot" w={14} h={14} /><Sk w={`${40 + (k * 17) % 36}%`} /></span>)}</div></div>}
+          {!genres.length && !res && <div className="fl-sec" aria-hidden="true"><h4><SkT w={56} /></h4><div className="fl-genres">{Array.from({ length: 10 }, (_, k) => <span key={k} className="fl-g"><i /><span className="clip"><SkT w={`${40 + (k * 17) % 36}%`} /></span><small className="num"><SkT w={14} /></small></span>)}</div></div>}
           {!groups.length && !!gq && <div className="fl-sec"><span className="dim fs-sm">{t('No genre or tag by that name.', '没有这个类型或标签。')}</span><button type="button" className="fl-more" onClick={() => setGq('')}>{t('Clear', '清除')}</button></div>}
           {!pinned && <div className="fl-sec"><Link to="/categories" className="fl-more">{t('All categories', '全部分类')} →</Link></div>}
         </aside>
@@ -144,7 +144,8 @@ export function Catalogue({ pinned, base = '/browse', genres: own, head }: { pin
   );
 }
 
-export function Browse() {
+/** The browse page. `pending`: the app is still starting, so it shows the page with its results on the way. */
+export function Browse({ pending }: { pending?: boolean } = {}) {
   const q = query(), sort = q.get('sort') || '', tag = q.get('tag') || '', search = q.get('q') || '', since = q.get('since') || '', priceF = q.get('price') || '', who = q.get('who') || '', shelf = q.get('shelf') === 'new';
   const tags = tag.split(',').filter(Boolean);
   const title = search ? t('Results for “{search}”', '“{search}”的搜索结果', { search })
@@ -157,7 +158,7 @@ export function Browse() {
     : t('All games', '全部游戏');
   return (
     <div className="wrap page browse">
-      <Catalogue head={
+      <Catalogue pending={pending} head={
         <header className="browse-h">
           <nav className="crumbs" aria-label={t('Breadcrumb', '导航路径')}><Link to="/">{t('Store', '商店')}</Link><i>/</i><span>{t('Browse', '浏览')}</span></nav>
           <h1>{title}</h1>

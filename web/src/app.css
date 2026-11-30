@@ -324,6 +324,7 @@
 .acct-hero h1 { font: 800 var(--fs-3xl)/1 var(--font-display); font-stretch: 80%; letter-spacing: -.01em; text-transform: uppercase; overflow-wrap: anywhere; }
 .acct-hero p { overflow-wrap: anywhere; }
 .acct-avatar { flex: none; display: grid; place-items: center; width: clamp(56px, 9vw, 76px); aspect-ratio: 1; border-radius: 50%; background: var(--accent); color: var(--on-accent); font: 800 clamp(24px, 4vw, 34px)/1 var(--font-display); box-shadow: 4px 4px 0 rgb(var(--accent-rgb) / .3); }
+.acct-avatar.sk { height: auto; transform: none; box-shadow: none; background-color: rgb(var(--text-rgb) / .09); }
 .acct-badges { gap: 6px; margin-top: 4px; }
 .acct-grid { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: clamp(20px, 4vw, 44px); align-items: start; }
 .acct-nav { position: sticky; top: calc(var(--top-h, var(--nav-h)) + 20px); display: grid; gap: 2px; }

@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties, type Keyb
 import { usePlayClock } from '../play-clock';
 import { ago, api, blurb, needsIsolation, useIsolation, clock, count, date, dateTime, Fail, genreHue, genreName, Link, local, shown, loginUrl, markSeen, matureName, navigate, num, playTime, price, PriceTag, query, RARITY, rarity, rarityHint, rememberPlay, saleEnds, saleOn, SaleTag, Star, t, getLang, trialLabel, useAct, useApp, useData, Verdict } from '../lib';
 import { Badge, Button, Card, EmptyState, KeyValue, ListPager, Notice, PlayButton, Select, Stat, StatGrid, Textarea } from '../ui';
-import { GameSkeleton } from '../skeletons';
-import { Skeleton, SkCard } from '../ui/skeleton';
+import { SkShelf } from '../skeletons';
+import { Sk, SkBtn, Skeleton, SkCrumbs, SkLines, SkT } from '../ui/skeleton';
 import { MoreFrom, MoreLike, SectionHead } from '../store';
 import { creatorPath, FollowButton } from '../follow';
 import { CompatGate, CompatPill, CompatSection, useCompat } from '../compat-ui';
@@ -37,7 +37,7 @@ function MyProgress({ slug, playing }: { slug: string; playing: boolean }) {
   const { data, loading, reload } = useData<any>(`/games/${encodeURIComponent(slug)}/progress`);
   const [sure, setSure] = useState(false);
   useEffect(() => { if (!playing) void reload(); }, [playing]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (loading && !data) return <Skeleton><SkCard lines={4} /></Skeleton>;
+  // usually there is nothing to show, so nothing is held open for it while it loads
   if (!data || (!data.sessions && !data.saves.keys && !Object.keys(data.stats).length)) return null;
   const stats = Object.entries(data.stats as Record<string, number>).slice(0, 8), best = Object.entries(data.best as Record<string, number>).slice(0, 4);
   const reset = () => act('reset', async () => { await api(`/games/${encodeURIComponent(slug)}/progress`, { method: 'DELETE' }); setSure(false); await reload(); }, t('Your progress in this game was reset.', '你在这款游戏中的进度已重置。'));
@@ -545,3 +545,43 @@ function ReviewsList({ slug, initial, total, owner, onChange }: { slug: string; 
     </div>
   );
 }
+
+/** A game's page while it loads: the crumbs and title, the stage and the panel beside it, the sections under them
+ *  and the side column, in the loaded page's own classes, with the words and figures still outlines. */
+export const GameSkeleton = () => (
+  <Skeleton className="gpage">
+    <div className="wrap page">
+      <SkCrumbs n={3} />
+      <header className="gp-head"><div className="grow"><h1><SkT w="min(560px, 80%)" /></h1><p className="lede"><SkT w="min(460px, 90%)" /></p></div></header>
+      <div className="gp-top">
+        <div className="stage sk-stage" />
+        <aside className="gp-cap surface">
+          <div className="gp-buy">
+            <div className="gp-price-row"><span className="gp-price"><SkT w={70} /></span></div>
+            <div className="gp-buy-act"><SkBtn size="lg" w="100%" /></div>
+            <div className="gp-pills"><Sk kind="tag" className="sk-badge" style={{ width: 132 }} /><Sk kind="tag" className="sk-badge" style={{ width: 120 }} /></div>
+            <p className="gp-fine"><span>{t('Runs in your browser. Nothing to install.', '在浏览器中运行，无需安装。')}</span></p>
+          </div>
+          <dl className="gp-facts">{[t('Players say', '玩家评价'), t('Released', '发布'), t('Creator', '创作者')].map((l, k) => <div key={k}><dt>{l}</dt><dd><SkT w={[96, 84, 132][k]} /></dd></div>)}</dl>
+          <div className="gp-tags"><Sk kind="tag" className="sk-badge" /><Sk kind="tag" className="sk-badge" /></div>
+          <div className="seal"><i aria-hidden="true"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M2.5 6.3 5 8.6l4.5-5" /></svg></i><b>{t('Verified playable', '已验证可玩')}</b><span>{t('Every game here was run in a real browser and checked for playability before it went live.', '这里的每款游戏在上线前都在真实浏览器中运行并通过了可玩性验证。')}</span></div>
+        </aside>
+      </div>
+      <div className="gp">
+        <div className="stack xl">
+          <section className="stack l"><SectionHead title={t('About this game', '关于这款游戏')} /><div className="prose"><p><SkLines lines={4} /></p></div></section>
+          <section className="stack l glance"><h2 className="compat-title">{t('At a glance', '速览')}</h2><dl className="glance-grid">{[t('Genre', '类型'), t('Age rating', '年龄分级'), t('Players', '玩家'), t('Session', '单局时长'), t('Progress', '进度'), t('Accessibility', '无障碍')].map((l, k) => <div key={k}><dt>{l}</dt><dd><SkT w={[90, 70, 64, 76, 110, 70][k]} /></dd></div>)}</dl></section>
+          <section className="stack l"><SectionHead title={t('Ratings and reviews', '评分与评价')} note={<SkT w={110} />} /><p className="mute"><SkT w={240} /></p></section>
+        </div>
+        <aside className="stack l gp-side">
+          <StatGrid>{[t('Plays', '游玩次数'), t('Playing now', '正在玩'), t('Time played', '累计时长'), t('Rating', '评分')].map((l, k) => <Stat key={k} label={l} value={<SkT w={[52, 22, 64, 48][k]} />} />)}</StatGrid>
+          <Card title={t('Share', '分享')} pad><div className="stack s"><div className="row wrap-row"><SkBtn size="sm" w={86} /><SkBtn size="sm" w={66} /></div><div className="share-to fs-sm"><SkT w="80%" /></div></div></Card>
+          <Card title={t('What players think', '玩家怎么看')} aside={<SkT w={60} />} pad><div className="dist">{[5, 4, 3, 2, 1].map((n) => <div key={n}><span>{n}★</span><i /><span className="num"><SkT w={10} /></span></div>)}</div></Card>
+          <Card title={t('Details', '详细信息')} pad><dl className="kv">{[t('Rarity', '稀有度'), t('Version', '版本'), t('Updated', '更新于'), t('Released', '发布于'), t('Runs on', '运行平台')].map((l, k) => <div key={k}><dt>{l}</dt><dd><SkT w={[44, 22, 84, 84, 110][k]} /></dd></div>)}</dl></Card>
+        </aside>
+      </div>
+      <SkShelf bare note={0} />
+      <SkShelf bare note={0} />
+    </div>
+  </Skeleton>
+);

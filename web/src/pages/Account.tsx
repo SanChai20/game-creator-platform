@@ -3,7 +3,7 @@ import qrcode from 'qrcode-generator';
 import { announceAuth } from '../account-sync';
 import { ago, api, ApiError, navigate, t, useApp, useData } from '../lib';
 import { Badge, Button, Card, Field, Input, ListPager, Modal, Notice, useClientPage } from '../ui';
-import { PageSkeleton } from '../skeletons';
+import { Sk, Skeleton, SkBtn, SkLines, SkT, SkText } from '../ui/skeleton';
 import { FriendsSettings } from '../social';
 import { ProfileSettings } from '../profile-ui';
 import { PushSettings } from '../push-ui';
@@ -60,12 +60,47 @@ function Section({ id, title, sub, children }: { id: string; title: ReactNode; s
   return <section id={'acct-' + id} className="acct-sec"><header><h2>{title}</h2>{sub && <p className="mute">{sub}</p>}</header>{children}</section>;
 }
 
+const NO_PASSWORDS = () => t('There are no passwords. You sign in with a code we email you, or with a passkey.', '账户没有密码。你可以使用我们通过邮件发送的验证码登录，或使用通行密钥登录。');
+const PASSKEYS_NOTE = () => t('Sign in with your fingerprint, face or device PIN instead of a code. Passkeys are kept by your phone, computer or password manager, and work only on this site, so they cannot be phished.', '使用指纹、面容或设备 PIN 代替验证码登录。通行密钥保存在你的手机、电脑或密码管理器中，只能在本站使用，因此无法被钓鱼窃取。');
+
+/** The account page while it loads: the hero, the section list and the security section with its own words; what
+ *  depends on the account (name, email, badges, passkeys, sign-ins) is on its way. */
+export const AccountSkeleton = () => (
+  <Skeleton className="wrap page account">
+    <header className="acct-hero surface">
+      <Sk kind="dot" className="acct-avatar sk-round" />
+      <div className="stack s grow">
+        <h1><SkT w="min(280px, 70%)" /></h1>
+        <p className="mute"><SkT w={260} /></p>
+        <div className="row wrapx acct-badges"><Sk kind="tag" className="sk-badge" w={118} /><Sk kind="tag" className="sk-badge" w={90} /><Sk kind="tag" className="sk-badge" w={104} /></div>
+      </div>
+    </header>
+    <div className="acct-grid">
+      <nav className="acct-nav" aria-hidden="true">{SECTIONS.map(([id, label], i) => <a key={id} className={i ? '' : 'on'}>{label()}</a>)}</nav>
+      <div className="acct-main">
+        <Section id="security" title={t('Sign-in and security', '登录与安全')} sub={NO_PASSWORDS()}>
+          <div className="acct-strength surface-sub"><div className="acct-meter" aria-hidden="true"><i /><i /><i /></div><div className="stack s grow"><b><SkT w={220} /></b><span className="mute fs-sm"><SkT w="80%" /></span></div></div>
+          <div className="acct-methods"><div className="acct-method surface-sub"><span className="acct-mi" aria-hidden="true">@</span><div className="stack s grow"><b>{t('Email code', '邮箱验证码')}</b><span className="mute fs-sm"><SkT w={280} /></span></div><Badge tone="good">{t('Always on', '始终开启')}</Badge></div></div>
+          <Card title={t('Name and email', '名称与邮箱')} pad>
+            <div className="row wrapx"><Field label={t('Display name', '显示名称')}><Input disabled /></Field><SkBtn w={110} /></div>
+            <div className="row wrapx"><Field label={t('New email', '新邮箱')}><Input disabled /></Field><SkBtn w={120} /></div>
+            <p className="dim fs-sm">{t('Sign-in codes go to the new address once it is confirmed. We tell the old address about the change.', '新邮箱确认后，登录验证码会发送到新地址。我们会通知旧邮箱此项更改。')}</p>
+          </Card>
+          <Card title={t('Passkeys', '通行密钥')} aside={<Sk kind="tag" className="sk-badge" />} pad><p className="mute">{PASSKEYS_NOTE()}</p><div><SkBtn w={130} /></div></Card>
+          <Card title={t('Two-factor sign-in', '两步验证登录')} aside={<Sk kind="tag" className="sk-badge" />} pad><div className="stack"><p className="mute"><SkLines lines={2} /></p><div><SkBtn w={150} /></div></div></Card>
+        </Section>
+        <Section id="devices" title={t('Where you are signed in', '登录设备')}><Card pad><SkText lines={3} /></Card></Section>
+      </div>
+    </div>
+  </Skeleton>
+);
+
 /** The signed-in person's own account: how they sign in, where they are signed in, notifications, privacy, deleting it. */
 export function Account() {
   const { user } = useApp(), { data, reload } = useData<AccountData>('/account');
   const gate = useConfirmGate(!!data?.passkeys.length, reload);
   const [on, setOn] = useSpy(useMemo(() => SECTIONS.map(([id]) => id), []));
-  if (!user || !data) return <PageSkeleton />;
+  if (!user || !data) return <AccountSkeleton />;
   const tfa = data.two_factor.enabled, keys = data.passkeys.length;
   const level = tfa && keys ? 3 : tfa || keys ? 2 : 1;
   return (
@@ -88,7 +123,7 @@ export function Account() {
           {SECTIONS.map(([id, label]) => <a key={id} href={'#acct-' + id} className={on === id ? 'on' : ''} onClick={(e) => { e.preventDefault(); setOn(id); history.replaceState(null, '', '#acct-' + id); document.getElementById('acct-' + id)?.scrollIntoView(); }}>{label()}</a>)}
         </nav>
         <div className="acct-main">
-          <Section id="security" title={t('Sign-in and security', '登录与安全')} sub={t('There are no passwords. You sign in with a code we email you, or with a passkey.', '账户没有密码。你可以使用我们通过邮件发送的验证码登录，或使用通行密钥登录。')}>
+          <Section id="security" title={t('Sign-in and security', '登录与安全')} sub={NO_PASSWORDS()}>
             <div className={'acct-strength surface-sub l' + level}>
               <div className="acct-meter" aria-hidden="true"><i /><i /><i /></div>
               <div className="stack s">
@@ -179,7 +214,7 @@ function PasskeysCard({ keys, reload, run }: { keys: Passkey[]; reload: () => Pr
   const rename = (e: FormEvent) => { e.preventDefault(); if (!edit) return; const p = edit; setEdit(null); void act('ren', () => api(`/account/passkeys/${encodeURIComponent(p.id)}/rename`, { body: { name: p.name } }).then(() => {}), t('Passkey renamed.', '通行密钥已重命名。')); };
   return (
     <Card title={t('Passkeys', '通行密钥')} aside={keys.length ? <Badge tone="good">{keys.length}</Badge> : <Badge>{t('None yet', '尚未添加')}</Badge>} pad>
-      <p className="mute">{t('Sign in with your fingerprint, face or device PIN instead of a code. Passkeys are kept by your phone, computer or password manager, and work only on this site, so they cannot be phished.', '使用指纹、面容或设备 PIN 代替验证码登录。通行密钥保存在你的手机、电脑或密码管理器中，只能在本站使用，因此无法被钓鱼窃取。')}</p>
+      <p className="mute">{PASSKEYS_NOTE()}</p>
       {keys.length > 0 && (
         <>
           <ul className="acct-list acct-rows">

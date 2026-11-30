@@ -6,8 +6,7 @@ import { Badge, Button, Card, EmptyState, Input, Modal, PageHeader, Select } fro
 import { SectionHead } from './store';
 import type { ClipTake } from './player';
 import './follow.css';
-import { ClipSkeleton } from './skeletons';
-import { Sk, Skeleton } from './ui/skeleton';
+import { SkBtn, Skeleton, SkT } from './ui/skeleton';
 
 export interface Clip {
   id: string; title: string | null; ms: number; type: string; bytes: number; views: number; created_at: number; video: string;
@@ -136,11 +135,24 @@ export function MyClipsPage() {
   if (!user) { navigate(loginUrl('/clips'), true); return null; }
   return (
     <div className="wrap page stack l">
-      <PageHeader title={t('Your clips', '我的片段')} sub={data ? t('{n} of {max} clips. Record one with Record clip while you play.', '已保存 {n}/{max} 个片段。游玩时点“录制片段”即可录制。', { n: data.clips.length, max: data.max }) : undefined} />
+      <PageHeader title={t('Your clips', '我的片段')} sub={data ? t('{n} of {max} clips. Record one with Record clip while you play.', '已保存 {n}/{max} 个片段。游玩时点“录制片段”即可录制。', { n: data.clips.length, max: data.max }) : error ? undefined : <SkT w={360} />} />
       {error && <Fail error={error} />}
-      {!data && !error && <Skeleton><div className="clip-grid">{[0, 1, 2, 3].map((i) => <div key={i} className="stack s"><Sk kind="art" /><Sk kind="title" w="60%" h={15} /></div>)}</div></Skeleton>}
+      {!data && !error && <Skeleton><ClipGridSkeleton /></Skeleton>}
       {data && (data.clips.length ? <div className="clip-grid">{data.clips.map((c) => <ClipTile key={c.id} c={c} showGame />)}</div>
         : <EmptyState title={t('No clips yet', '还没有片段')}>{t('While you play a game, press Record clip under it (or in its menu) to save up to 30 seconds and share the link.', '游玩时点游戏下方（或菜单里）的“录制片段”，即可保存最长 30 秒并分享链接。')}</EmptyState>)}
     </div>
   );
 }
+
+/** Clip tiles (ClipTile) with their words on the way. */
+const ClipGridSkeleton = () => <div className="clip-grid">{[0, 1, 2, 3].map((i) => <div key={i} className="clip-tile"><span className="sk sk-clip" /><span className="stack clip-cap"><b className="clip"><SkT w={130} /></b><span className="dim fs-sm clip"><SkT w={150} /></span></span></div>)}</div>;
+/** /clips while the app starts. */
+export const ClipsSkeleton = () => <Skeleton className="wrap page stack l"><PageHeader title={t('Your clips', '我的片段')} sub={<SkT w={360} />} /><ClipGridSkeleton /></Skeleton>;
+/** /clip/<id> while it loads: the head, the video and the buttons under it. */
+export const ClipSkeleton = () => (
+  <Skeleton className="wrap page stack l">
+    <PageHeader title={<SkT w={320} />} sub={<SkT w={240} />} />
+    <span className="clip-video big sk sk-clip" />
+    <div className="row wrap-row"><SkBtn w={140} /><div className="row wrap-row"><SkBtn size="sm" w={86} /><span className="fs-sm"><SkT w={100} /></span></div></div>
+  </Skeleton>
+);

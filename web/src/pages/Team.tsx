@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { ago, api, dateTime, Fail, navigate, t, useAct, useApp, useData } from '../lib';
 import { Badge, Button, Card, CheckRow, EmptyState, Field, Help, Input, Label, ListRow, Modal, Notice, PageHeader, Segmented, Select, Steps, Switch, Table, Textarea, type Tone } from '../ui';
 import { projectTabs } from './Analytics';
-import { TeamSkeleton } from '../skeletons';
+import { Sk, SkBtn, Skeleton, SkRows, SkT, SkTable } from '../ui/skeleton';
 
 type Role = 'read' | 'write' | 'maintain' | 'admin' | 'owner';
 const ROLES: Role[] = ['read', 'write', 'maintain', 'admin'];
@@ -48,7 +48,7 @@ export function Team() {
   }, a === 'accept' ? t('You joined the team', '你已加入团队') : t('Invitation declined', '已拒绝邀请'));
   return (
     <div className="wrap page stack l">
-      <PageHeader eyebrow={t('Team', '团队')} title={t('Working together', '协作开发')} sub={t('Games other creators shared with you, and invitations waiting for an answer.', '其他创作者与你共享的游戏，以及待回复的邀请。')} />
+      <TeamHead />
       {data.invitations.length > 0 && (
         <Card title={t('Invitations', '邀请')} pad>
           <div className="stack s">
@@ -87,7 +87,7 @@ export function TeamProject({ id, inConsole }: { id: string; inConsole?: boolean
   const { data, error, reload } = useData<any>(`/collab/projects/${id}`);
   const [tab, setTab] = useState<Tab>('changes');
   if (error && !data) return <div className="wrap page"><Fail error={error} retry={reload} /></div>;
-  if (!data) return <TeamSkeleton />;
+  if (!data) return <TeamProjectSkeleton inConsole={inConsole} id={id} />;
   const role: Role = data.role, p = data.project;
   const tabs: [Tab, string][] = [['changes', t('Change requests', '变更请求')], ['branches', t('Branches', '分支')], ['people', t('People', '成员')], ...(atLeast(role, 'admin') ? [['settings', t('Protection', '保护规则')] as [Tab, string]] : [])];
   return (
@@ -125,7 +125,7 @@ function Changes({ id, role, data, reload }: { id: string; role: Role; data: any
               </tr>
             ))}</tbody>
           </Table></div>
-        ) : list.data ? <EmptyState compact title={t('No change requests here', '这里没有变更请求')}><HowItWorks /></EmptyState> : <div className="spinner" />}
+        ) : list.data ? <EmptyState compact title={t('No change requests here', '这里没有变更请求')}><HowItWorks /></EmptyState> : <Skeleton><SkTable rows={3} cols={6} /></Skeleton>}
       </div>
       {creating && <NewChange id={id} branches={free} onClose={() => setCreating(false)} onDone={(n) => { setCreating(false); void list.reload(); void reload(); setOpen(n); }} />}
       {open !== null && <ChangeDetail id={id} number={open} onClose={() => { setOpen(null); void list.reload(); void reload(); }} />}
@@ -357,3 +357,24 @@ function Protection({ id, data, reload }: { id: string; data: any; reload: () =>
     </Card>
   );
 }
+
+const TeamHead = () => <PageHeader eyebrow={t('Team', '团队')} title={t('Working together', '协作开发')} sub={t('Games other creators shared with you, and invitations waiting for an answer.', '其他创作者与你共享的游戏，以及待回复的邀请。')} />;
+/** /team while it loads: the head, the games shared with you and how it works. */
+export const TeamSkeleton = () => (
+  <Skeleton className="wrap page stack l">
+    <TeamHead />
+    <Card title={t('Shared with you', '与你共享')} pad><div className="stack s"><SkRows n={2} /></div></Card>
+    <Card title={t('How it works', '工作方式')} pad><HowItWorks /></Card>
+  </Skeleton>
+);
+/** One team game while it loads: its head, the project's tabs (in the console), the sections and the change requests. */
+export const TeamProjectSkeleton = ({ inConsole, id = '' }: { inConsole?: boolean; id?: string }) => (
+  <Skeleton className="wrap page stack l">
+    <PageHeader eyebrow={t('Team', '团队')} back={inConsole ? undefined : { to: '/team', label: t('Team', '团队') }} title={<SkT w={300} />} badge={<Sk kind="tag" className="sk-badge" />} sub={<SkT w={260} />} />
+    {inConsole && projectTabs(id, 'team')}
+    <span className="seg"><SkBtn size="sm" w={330} /></span>
+    <Card title={t('Change requests', '变更请求')} aside={t('A branch proposed for main, reviewed, then merged', '提交到 main 的分支：先审查，再合并')} actions={<SkBtn size="sm" w={150} />} pad>
+      <div className="stack m"><span className="seg"><SkBtn size="sm" w={250} /></span><SkTable rows={3} cols={6} /></div>
+    </Card>
+  </Skeleton>
+);

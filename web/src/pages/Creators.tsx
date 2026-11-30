@@ -1,3 +1,4 @@
+import { SkText } from '../ui/skeleton';
 import { useState } from 'react';
 import { onComputer } from '../device-kind';
 import { price, t, usd, useApp } from '../lib';
@@ -76,8 +77,9 @@ const WAY_KEY = 'gcp.way';
 /** The two ways to work with an agent, side by side: the creator picks one. The workbench (ACP underneath) brings their
     agents into HearthCade, where our own orchestration runs them as a team; it is the one we recommend. The other (MCP
     underneath) brings HearthCade's tools into the agent they already use. Neither protocol name is shown to creators. */
-export function ConnectChoice({ initial }: { initial?: Way }) {
-  const { config } = useApp();
+/** The two ways to work with an agent. `pending`: drawn in a skeleton before the app has its settings, so the MCP
+ *  instructions (which need them) are an outline. */
+export function ConnectChoice({ initial, pending }: { initial?: Way; pending?: boolean }) {
   const [way, setWay] = useState<Way>(() => { if (initial) return initial; try { return (localStorage.getItem(WAY_KEY) as Way) || 'acp'; } catch { return 'acp'; } });
   const pick = (w: Way) => { setWay(w); try { localStorage.setItem(WAY_KEY, w); } catch { /* private mode */ } };
   const ways: [Way, string | null, string, string][] = [
@@ -95,7 +97,7 @@ export function ConnectChoice({ initial }: { initial?: Way }) {
         ))}
       </div>
       <p className="dim fs-sm">{WAY_TEXT.both()}</p>
-      {way === 'mcp' ? <ConnectAgent /> : (
+      {way === 'mcp' ? (pending ? <SkText lines={4} /> : <ConnectAgent />) : (
         <div className="stack">
           <p className="mute fs-sm">{WAY_TEXT.team()}</p>
           {onComputer()

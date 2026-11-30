@@ -1,21 +1,21 @@
 import { useEffect, useState } from 'react';
 import { api, dateTime, Fail, Link, navigate, num, query, t, usd, useAct, useApp, useData } from '../lib';
 import { Badge, Button, Card, Field, Help, ListPager, ListRow, Modal, Notice, PageHeader, Select, Stat, StatGrid, StatusBadge, Table, Textarea } from '../ui';
-import { EarningsSkeleton } from '../skeletons';
+import { Skeleton, SkBtn, SkLines, SkRows, SkT, SkTable } from '../ui/skeleton';
 import { useConfirmGate } from '../confirm';
 
 // Countries where Stripe can pay out to a connected account. The creator picks where their bank is.
 const COUNTRIES = 'US United States,GB United Kingdom,CA Canada,AU Australia,NZ New Zealand,SG Singapore,HK Hong Kong,JP Japan,DE Germany,FR France,ES Spain,IT Italy,NL Netherlands,BE Belgium,AT Austria,CH Switzerland,IE Ireland,PT Portugal,SE Sweden,NO Norway,DK Denmark,FI Finland,PL Poland,CZ Czechia,RO Romania,BG Bulgaria,GR Greece,HU Hungary,HR Croatia,SK Slovakia,SI Slovenia,EE Estonia,LV Latvia,LT Lithuania,LU Luxembourg,MT Malta,CY Cyprus,MX Mexico,BR Brazil,TH Thailand,MY Malaysia,AE United Arab Emirates,IN India,ID Indonesia,PH Philippines,KR South Korea,TW Taiwan,VN Vietnam,TR Türkiye,ZA South Africa,IL Israel,CL Chile,CO Colombia,PE Peru,AR Argentina'.split(',').map((x) => [x.slice(0, 2), x.slice(3)]);
 
-function LedgerCard({ stamp }: { stamp: number }) {
+function LedgerCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
   const [page, setPage] = useState(1);
-  const { data, error, loading, reload } = useData<any>(`/console/earnings/ledger?page=${page}&per_page=20`);
+  const { data, error, loading, reload } = useData<any>(pending ? null : `/console/earnings/ledger?page=${page}&per_page=20`);
   useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
   const kinds: Record<string, string> = { sale: t('Game sale', '游戏销售'), skill_sale: t('Skill sale', '技能销售'), partial_refund: t('Partial refund', '部分退款'), dispute: t('Chargeback', '拒付'), dispute_won: t('Chargeback won', '拒付胜诉'), refund: t('Refund', '退款'), refund_fee: t('Refund payment fee', '退款手续费'), transfer_reversal: t('Taken back from a payout', '从已打款中收回'), withdrawal: t('Withdrawal', '提现'), withdrawal_reversal: t('Withdrawal returned', '提现退回'), adjustment: t('Adjustment', '调整') };
   return (
     <Card title={t('History', '收支记录')}>
       {error && !data ? <div className="pad"><Fail error={error} retry={reload} /></div>
-        : loading && !data ? <div className="pad mute">{t('Loading…', '加载中…')}</div>
+        : (pending || loading) && !data ? <Skeleton><SkTable rows={3} head={[t('When', '时间'), t('What', '类型'), t('Note', '说明'), t('Amount', '金额')]} num={[3]} /></Skeleton>
         : data?.ledger?.length ? (
           <>
             <Table><thead><tr><th>{t('When', '时间')}</th><th>{t('What', '类型')}</th><th>{t('Note', '说明')}</th><th className="n">{t('Amount', '金额')}</th></tr></thead>
@@ -27,14 +27,14 @@ function LedgerCard({ stamp }: { stamp: number }) {
   );
 }
 
-function ByGameCard({ stamp }: { stamp: number }) {
+function ByGameCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
   const [page, setPage] = useState(1);
-  const { data, error, loading, reload } = useData<any>(`/console/earnings/by-game?page=${page}&per_page=10`);
+  const { data, error, loading, reload } = useData<any>(pending ? null : `/console/earnings/by-game?page=${page}&per_page=10`);
   useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <Card title={t('Game sales by game', '按游戏统计游戏销售')}>
       {error && !data ? <div className="pad"><Fail error={error} retry={reload} /></div>
-        : loading && !data ? <div className="pad mute">{t('Loading…', '加载中…')}</div>
+        : (pending || loading) && !data ? <Skeleton><SkTable rows={3} head={[t('Game', '游戏'), t('Sales', '销量'), t('You earned', '你的收益')]} num={[1, 2]} /></Skeleton>
         : data?.by_game?.length ? (
           <>
             <Table><thead><tr><th>{t('Game', '游戏')}</th><th className="n">{t('Sales', '销量')}</th><th className="n">{t('You earned', '你的收益')}</th></tr></thead>
@@ -46,14 +46,14 @@ function ByGameCard({ stamp }: { stamp: number }) {
   );
 }
 
-function BySkillCard({ stamp }: { stamp: number }) {
+function BySkillCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
   const [page, setPage] = useState(1);
-  const { data, error, loading, reload } = useData<any>(`/console/earnings/by-skill?page=${page}&per_page=10`);
+  const { data, error, loading, reload } = useData<any>(pending ? null : `/console/earnings/by-skill?page=${page}&per_page=10`);
   useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <Card title={t('Skill sales by game', '按游戏统计技能销售')} aside={<Link to="/creator-store">{t('Creator Store', '创作者商店')}</Link>}>
       {error && !data ? <div className="pad"><Fail error={error} retry={reload} /></div>
-        : loading && !data ? <div className="pad mute">{t('Loading…', '加载中…')}</div>
+        : (pending || loading) && !data ? <Skeleton><SkTable rows={3} head={[t('Skill of', '技能所属游戏'), t('Copies', '复制次数'), t('Sales', '销量'), t('You earned', '你的收益')]} num={[1, 2, 3]} /></Skeleton>
         : data?.by_skill?.length ? (
           <>
             <Table><thead><tr><th>{t('Skill of', '技能所属游戏')}</th><th className="n">{t('Copies', '复制次数')}</th><th className="n">{t('Sales', '销量')}</th><th className="n">{t('You earned', '你的收益')}</th></tr></thead>
@@ -65,14 +65,14 @@ function BySkillCard({ stamp }: { stamp: number }) {
   );
 }
 
-function WithdrawalsCard({ stamp }: { stamp: number }) {
+function WithdrawalsCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
   const [page, setPage] = useState(1);
-  const { data, error, loading, reload } = useData<any>(`/console/earnings/withdrawals?page=${page}&per_page=10`);
+  const { data, error, loading, reload } = useData<any>(pending ? null : `/console/earnings/withdrawals?page=${page}&per_page=10`);
   useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <Card title={t('Withdrawals', '提现记录')}>
       {error && !data ? <div className="pad"><Fail error={error} retry={reload} /></div>
-        : loading && !data ? <div className="pad mute">{t('Loading…', '加载中…')}</div>
+        : (pending || loading) && !data ? <Skeleton><SkRows n={3} thumb={false} /></Skeleton>
         : data?.withdrawals?.length ? (
           <>
             {data.withdrawals.map((w: any) => (
@@ -84,6 +84,35 @@ function WithdrawalsCard({ stamp }: { stamp: number }) {
     </Card>
   );
 }
+
+/** Earnings while the summary loads: the page's own header, figures with their labels, the withdraw panel and the cards. */
+export const EarningsSkeleton = () => (
+  <Skeleton className="wrap page">
+    <PageHeader eyebrow={t('Console', '控制台')} title={t('Earnings', '收益')} />
+    <div className="stack l">
+      <StatGrid>
+        <Stat tone="accent" label={t('Available to withdraw', '可提现余额')} value={<SkT w={72} />} sub={<SkT w={90} />} />
+        <Stat label={t('Pending', '待结算')} value={<SkT w={64} />} sub={<SkT w={150} />} />
+        <Stat label={t('Your share', '你的分成')} value={<SkT w={44} />} sub={<SkLines lines={2} />} />
+      </StatGrid>
+      <StatGrid>
+        <Stat label={t('Game sales', '游戏销量')} value={<SkT w={36} />} sub={<SkT w={170} />} />
+        <Stat label={t('Skill sales', '技能销量')} value={<SkT w={36} />} sub={<SkT w={190} />} />
+      </StatGrid>
+      <div className="cols">
+        <div className="stack l">
+          <Card title={t('Withdraw', '提现')} pad><div className="stack l"><Notice tone="info"><SkT w="70%" /></Notice></div></Card>
+          <LedgerCard stamp={0} pending />
+        </div>
+        <div className="stack l">
+          <ByGameCard stamp={0} pending />
+          <BySkillCard stamp={0} pending />
+          <WithdrawalsCard stamp={0} pending />
+        </div>
+      </div>
+    </div>
+  </Skeleton>
+);
 
 export function Earnings() {
   const { toast, refresh } = useApp(), { busy, act } = useAct();

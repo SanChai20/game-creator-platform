@@ -2,11 +2,11 @@
 // the game's own development agent wrote about how it is built (never its code), kept in step with the live version.
 // Free skills show in full; a paid one shows its outline until it is bought. Copy skill puts a complete SKILL.md on the
 // clipboard for the reader's own agent. Served by src/skills.ts.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api, artStyle, date, shown, type ListingI18n, Fail, Link, loginUrl, navigate, num, query, t, usd, useAct, useApp, useData, useLang } from '../lib';
 import { LANGS } from '../i18n/langs';
 import { Badge, Button, Card, Crumbs, EmptyState, KeyValue, ListPager, Notice, PageHeader, Segmented, Stat, StatGrid, Steps, Ticks } from '../ui';
-import { Skeleton, SkRows } from '../ui/skeleton';
+import { Sk, Skeleton, SkBtn, SkLines, SkT, SkText } from '../ui/skeleton';
 import { SkillMarkdown } from '../skill-md';
 
 const PER = 24;
@@ -29,21 +29,35 @@ const syncTag = (e: SkillEntry) => (e.skill.in_sync
   : <span className="sig fs-sm">{t('Written for v{v} · live is v{live}', '写于 v{v} · 线上为 v{live}', { v: e.skill.version, live: e.game.live_version })}</span>);
 
 /** The skills list: search, free or paid, and order. */
-export function CreatorStore() {
+/** A skill card on its way, in SkillCard's markup. */
+const SkillCardSkeleton = ({ i }: { i: number }) => (
+  <div className="skill-card surface-sub">
+    <div className="thumb sk" />
+    <div className="skill-card-body">
+      <div className="row s"><b className="clip"><SkT w={110 + (i * 23) % 60} /></b><Sk kind="tag" className="sk-badge" /></div>
+      <span className="mono fs-sm mute clip"><SkT w={120} /></span>
+      <p className="mute fs-sm skill-desc"><SkLines lines={2} /></p>
+      <div className="row s wrapx"><span className="dim fs-sm"><SkT w={150} /></span></div>
+    </div>
+  </div>
+);
+
+/** The skills list. `pending`: drawn as the outline while the app starts, with no request made. */
+export function CreatorStore({ pending }: { pending?: boolean }) {
   const [q, setQ] = useState(query().get('q') || ''), [price, setPrice] = useState<'all' | 'free' | 'paid'>('all'), [sort, setSort] = useState('popular');
   const [page, setPage] = useState(() => Math.max(1, Number(query().get('page')) || 1));
   const [typed, setTyped] = useState(q);
   useEffect(() => { const h = setTimeout(() => setQ(typed.trim()), 250); return () => clearTimeout(h); }, [typed]);
   useEffect(() => { setPage(1); }, [q, price, sort]);
   const path = `/creator-store?${new URLSearchParams({ ...(q ? { q } : {}), ...(price !== 'all' ? { price } : {}), sort, page: String(page), per_page: String(PER) }).toString()}`;
-  const { data, error, loading, reload } = useData<{ total: number; page: number; per_page: number; pages: number; skills: SkillEntry[] }>(path);
+  const { data, error, loading, reload } = useData<{ total: number; page: number; per_page: number; pages: number; skills: SkillEntry[] }>(pending ? null : path);
   useEffect(() => { if (data && page > data.pages) setPage(data.pages); }, [data, page]);
-  const { user } = useApp();
+  const user = useApp()?.user;   // no app yet while it is the outline
   return (
     <div className="wrap page">
       <PageHeader eyebrow={t('Creator Store', '创作者商店')} title={t('Build skills from live games', '来自线上游戏的构建技能')}
         sub={t('Each skill is written by a game\'s own development agent and kept in step with its latest release. Drop one into your agent to build something similar. Skills hold practices, never source code.', '每个技能都由游戏自己的开发智能体编写，并与其最新发布版本保持同步。把它放进你的智能体，就能做出类似的游戏。技能只包含实践经验，从不包含源代码。')}
-        actions={user?.makes_games ? <Button to="/console">{t('Share your game\'s skill', '分享你的游戏技能')}</Button> : <Button to="/create">{t('Make a game', '创作游戏')}</Button>} />
+        actions={pending ? <SkBtn w={150} /> : user?.makes_games ? <Button to="/console">{t('Share your game\'s skill', '分享你的游戏技能')}</Button> : <Button to="/create">{t('Make a game', '创作游戏')}</Button>} />
       <div className="stack l">
         <Card>
           <div className="list-tools">
@@ -54,7 +68,7 @@ export function CreatorStore() {
             </select>
           </div>
           {error && !data ? <div className="pad"><Fail error={error} retry={reload} /></div>
-            : loading && !data ? <Skeleton><SkRows n={4} /></Skeleton>
+            : (pending || loading) && !data ? <Skeleton><div className="skill-grid">{[0, 1, 2, 3, 4, 5].map((i) => <SkillCardSkeleton key={i} i={i} />)}</div></Skeleton>
               : !data!.skills.length ? <div className="pad"><EmptyState compact title={q || price !== 'all' ? t('No skill matches that.', '没有符合条件的技能。') : t('No skills shared yet', '还没有分享的技能')}>{t('Creators share a skill by turning on Open Implementation for a live game.', '创作者为线上游戏开启开放实现后，即可分享技能。')}</EmptyState></div>
                 : <>
                   <div className="skill-grid">{data!.skills.map((e) => <SkillCard key={e.game.id} e={e} />)}</div>
@@ -92,6 +106,25 @@ function SkillCard({ e: raw }: { e: SkillEntry }) {
   );
 }
 
+/** One game's skill while it loads: the crumbs, the header with its buttons, the skill and the side panels. */
+export const SkillPageSkeleton = () => (
+  <Skeleton className="wrap page">
+    <Crumbs items={[{ to: '/creator-store', label: t('Creator Store', '创作者商店') }, <SkT w={90} />]} />
+    <PageHeader eyebrow={t('Build skill', '构建技能')} title={<SkT w="min(520px, 80vw)" />} sub={<SkLines lines={2} />} badge={<Sk kind="tag" className="sk-badge" />} actions={<><SkBtn w={100} /><SkBtn w={150} /></>} />
+    <div className="cols">
+      <div className="stack l"><Card pad className="skill-doc"><div className="stack"><h2><SkT w={220} /></h2><SkText lines={5} /><h3><SkT w={180} /></h3><SkText lines={4} /><h3><SkT w={160} /></h3><SkText lines={4} /></div></Card></div>
+      <div className="stack l">
+        <Card pad>
+          <div className="skill-game"><div className="thumb sk" /><div className="grow"><b><SkT w={120} /></b><div className="mute fs-sm"><SkT w="80%" /></div></div></div>
+          <KeyValue items={[t('Skill', '技能'), t('Matches', '对应版本'), t('Languages', '语言'), t('Updated', '更新于'), t('Price', '价格'), t('Used by', '使用次数')].map((l, i) => [l, <SkT w={50 + (i * 19) % 50} />] as [string, ReactNode])} />
+          <SkBtn w="100%" />
+        </Card>
+        <Card title={t('Use it with your agent', '配合你的智能体使用')} pad><SkText lines={5} /></Card>
+      </div>
+    </div>
+  </Skeleton>
+);
+
 /** One game's skill. */
 export function SkillPage({ slug }: { slug: string }) {
   const lang = useLang();
@@ -109,7 +142,7 @@ export function SkillPage({ slug }: { slug: string }) {
     api('/billing/confirm', { body: { session_id: paid } }).then(() => { toast(t('Purchase complete. The skill is yours.', '购买成功，技能已归你所有。')); void reload(); }, (e) => toast((e as Error).message, true));
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   if (error && !data) return <div className="wrap page"><Fail error={error} retry={reload} /></div>;
-  if (loading && !data) return <div className="wrap page"><Skeleton><SkRows n={6} /></Skeleton></div>;
+  if (loading && !data) return <SkillPageSkeleton />;
   const d = data!, g = shown(d.game), s = d.skill;
   const activeLang = d.active_lang || 'en';
   const trMeta = activeLang !== 'en' ? s.i18n?.[activeLang] : undefined;
