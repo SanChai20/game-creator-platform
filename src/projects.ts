@@ -553,6 +553,13 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
   // Compatibility: the creator's declared requirements, merged with what the code shows it uses.
   const c = buildCompat(declared, { texts, paths: [...paths], bareImports, orientation: manifest.orientation }, bytes);
   for (const i of c.issues) (i.level === 'error' ? err : warn)({ file: 'gcp.json', message: `requirements${i.field === 'requirements' ? '' : '.' + i.field}: ${i.message}`, hint: i.hint });
+  // An engine export reads its input inside the engine's runtime, which is not read here, so nothing shows: every engine
+  // with a web export takes the keyboard and the mouse on a computer (and turns a finger into the mouse on a touch
+  // screen). Said only when the creator declared no input of their own.
+  if (engine.id !== 'custom' && engine.id !== 'phaser' && engine.id !== 'three' && engine.id !== 'pixi' && engine.id !== 'babylon' && !c.compat.requirements.input?.length) {
+    c.compat.requirements.input = ['keyboard', 'mouse'];
+    c.compat.evidence = { ...(c.compat.evidence || {}), input: `${engine.name} export: the engine takes the keyboard and the mouse` } as typeof c.compat.evidence;
+  }
   manifest.compat = c.compat;
   manifest.usesWebGPU = usesGPU || c.compat.requirements.graphics === 'webgpu';
   // a game that declares it needs threads is served isolated even when the build does not show it (unless gcp.json says no)

@@ -847,6 +847,7 @@
  "Search your games": "搜尋你的遊戲",
  "Search {n} games": "搜尋 {n} 款遊戲",
  "Searching…": "搜尋中…",
+ "Seconds a WebAssembly engine export has to call GCP.ready()": "WebAssembly 引擎匯出的遊戲呼叫 GCP.ready() 的時限（秒）",
  "Seconds a game has to call GCP.ready()": "遊戲呼叫 GCP.ready() 的時限（秒）",
  "Seconds a game's own play-through script may take": "遊戲自帶試玩指令碼的最長執行時間（秒）",
  "Touch devices each version is also played on after it passes (emulated): iphone, ipad, android, comma separated; empty turns the device check off": "每個版本通過檢查後還會在這些觸控裝置上試玩（模擬）：iphone、ipad、android，以逗號分隔；留空則關閉裝置檢查",

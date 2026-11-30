@@ -264,6 +264,9 @@ test('an engine export passes the static checks as it is: no GCP.ready() call ne
   assert.equal(r.manifest.engine.autoAdapt, true);
   assert.equal(r.manifest.isolation, undefined);
   assert.ok(r.warnings.some((w) => /adapter starts it/.test(w.message)));
+  // the engine's input is inside its runtime: a computer player has the keyboard and the mouse, so it can be published
+  assert.deepEqual([...r.manifest.compat.requirements.input], ['keyboard', 'mouse']);
+  assert.ok(!r.warnings.some((w) => /every_device/.test(w.message)), r.warnings.filter((w) => /every_device/.test(w.message)).map((w) => w.message).join(' | '));
 });
 
 test('a threaded build is marked for cross-origin isolation; a plain page without GCP.ready() still fails', async () => {

@@ -831,6 +831,7 @@
  "Search your games": "Buscar en tus juegos",
  "Search {n} games": "Buscar entre {n} juegos",
  "Searching…": "Buscando…",
+ "Seconds a WebAssembly engine export has to call GCP.ready()": "Segundos que tiene una exportación de motor WebAssembly para llamar a GCP.ready()",
  "Seconds a game has to call GCP.ready()": "Segundos que tiene un juego para llamar a GCP.ready()",
  "Seconds a game's own play-through script may take": "Segundos que puede durar el script de partida completa del propio juego",
  "Touch devices each version is also played on after it passes (emulated): iphone, ipad, android, comma separated; empty turns the device check off": "Dispositivos táctiles en los que también se juega cada versión después de aprobar (emulados): iphone, ipad, android, separados por comas; vacío desactiva la comprobación de dispositivos",
