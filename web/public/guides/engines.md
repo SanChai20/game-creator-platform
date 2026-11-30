@@ -34,6 +34,16 @@ node hearthcade.mjs deploy build/web --publish  # ...and makes the verified vers
 
 For GitHub Actions, run `node hearthcade.mjs login --ci` once, store what it prints as the secret `HEARTHCADE_AUTH`, and copy [the workflow template](https://hearthcade.com/cli/github-action.yml) to `.github/workflows/`. It runs after your engine's export step (GameCI for Unity, a headless Godot export, a Cocos Creator build) and deploys each push to main. The secret lasts 30 days; `login --ci` again renews it, and revoking "hearthcade CI" in the console's connected agents ends it at once. Other CI systems work the same way with the `HEARTHCADE_AUTH` and `HEARTHCADE_PROJECT` variables.
 
+**From the editor.** `init --engine godot`, `unity` or `cocos` also adds a plugin that deploys with one click, using the command line it copies to `.hearthcade/`:
+
+- **Godot 4:** turn on HearthCade in Project Settings > Plugins. Each Web export is deployed as a preview; Project > Tools has sign in, deploy, and deploy and publish. `"deploy_on_export": false` in `hearthcade.json` keeps it to the menu.
+- **Unity:** HearthCade > Publish… applies the recommended WebGL settings (Brotli, the full-window HearthCade template), builds the WebGL player and deploys it, and publishes it when verified if you tick that.
+- **Cocos Creator 3.4+:** enable the hearthcade extension; the Web Mobile and Web Desktop build panels get Deploy to HearthCade and Publish when verified.
+
+The plugins need Node 18 or newer. When the editor cannot find it, set `HEARTHCADE_NODE` to its path.
+
+**Calling the platform from the game.** `engine_kit {action: "files", engine}` (or `init`) gives each engine's bridge to ready, progress, saves, leaderboards and achievements: Unity (jslib and C#), Godot (an autoload), Cocos Creator and LayaAir/Egret (TypeScript), Construct and PlayCanvas (scripts), GameMaker (an extension file), Defold (a Lua module), RPG Maker MZ (a plugin that also keeps saves on the player's account, so they follow the player to another device), GDevelop (JavaScript event snippets), Emscripten (a C header) and Rust/Bevy (a wasm-bindgen module).
+
 ## What the platform does for an engine export
 
 - **Compressed files.** `Build/game.wasm.br`, `index.pck.gz` and the like are served with `Content-Encoding: br` or `gzip` and the type of the file inside (`application/wasm`), exactly as the engine expects. They count against storage at their compressed size. Unity's `.unityweb` (Decompression Fallback) works too.
