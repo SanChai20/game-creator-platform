@@ -5,7 +5,6 @@ import { Badge, Button, Card, Code, ListPager, ListRow, Notice, PageHeader, Segm
 import { ConsoleSkeleton } from '../skeletons';
 import { Skeleton, SkRows } from '../ui/skeleton';
 import { ConnectChoice, starterPrompt } from './Creators';
-import { LicensePass } from './License';
 
 const PER = 20;
 const AGENT_PER = 8;
@@ -46,10 +45,15 @@ export function Console() {
 
   return (
     <div className="wrap page">
-      <PageHeader eyebrow={t('Console', '控制台')} title={<>{t('Hello', '你好')}, {u.name}</>}
-        actions={<LicensePass license={u.license} name={u.name} />} />
+      <PageHeader eyebrow={t('Console', '控制台')} title={<>{t('Hello', '你好')}, {u.name}</>} />
 
       <div className="stack l">
+        {/* the license itself lives on /license; the console only says so when a time-limited one is about to end */}
+        {u.license?.plan === 'term' && u.license.until && u.license.until - Date.now() < 30 * 86400000 && (
+          <Notice tone="info" title={t('Your creator license ends on {date}', '你的创作者许可将于 {date} 到期', { date: date(u.license.until) })} actions={<Button to="/license">{t('View license', '查看许可')}</Button>}>
+            {t('After that the console closes until you get a new license. Your live games stay live.', '之后控制台会关闭，直到你获取新许可。已上线的游戏会继续上线。')}
+          </Notice>
+        )}
         {u.creator && !me?.two_factor && (
           <Notice tone="info" title={t('Protect your creator account', '保护你的创作者账户')} actions={<Button to="/account">{t('Turn on two-factor sign-in', '开启两步验证登录')}</Button>}>
             {t('Your games, earnings and connected agents are protected only by the code we email you. Two-factor sign-in adds a code from your phone.', '你的游戏、收益和已连接的智能体目前只靠邮箱验证码保护。两步验证登录会再增加一个手机验证码。')}
