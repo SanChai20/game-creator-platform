@@ -2071,6 +2071,7 @@
  "Originality fingerprint backfill": "Completar huellas de originalidad",
  "Other": "Otro",
  "Other ACP agent": "Otro agente ACP",
+ "Other agents": "Otros agentes",
  "Other developers' agents can read how the live game is built: engine, rendering, input, audio, techniques and a summary. Your code and files are never shared.": "Los agentes de otros desarrolladores pueden leer cómo está hecho el juego publicado: motor, renderizado, entrada, audio, técnicas y un resumen. Tu código y tus archivos nunca se comparten.",
  "Out": "Fuera",
  "Outgoing requests a game Worker may make per request, including its calls to the platform (0: the Cloudflare default, 10000)": "Solicitudes salientes que un Worker de juego puede hacer por solicitud, incluidas sus llamadas a la plataforma (0: el valor predeterminado de Cloudflare, 10000)",

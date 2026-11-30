@@ -2072,6 +2072,7 @@
  "Originality fingerprint backfill": "독창성 지문 보완",
  "Other": "기타",
  "Other ACP agent": "기타 ACP 에이전트",
+ "Other agents": "다른 에이전트",
  "Other developers' agents can read how the live game is built: engine, rendering, input, audio, techniques and a summary. Your code and files are never shared.": "다른 개발자의 에이전트가 정식 버전의 제작 방식(엔진, 렌더링, 입력, 오디오, 기법, 요약)을 읽을 수 있습니다. 코드와 파일은 절대 공유되지 않습니다.",
  "Out": "퇴장",
  "Outgoing requests a game Worker may make per request, including its calls to the platform (0: the Cloudflare default, 10000)": "게임 Worker가 요청당 보낼 수 있는 외부 요청 수(플랫폼 호출 포함, 0: Cloudflare 기본값 10000)",

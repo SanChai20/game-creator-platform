@@ -609,26 +609,35 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-tree, .wb-sessions { display: grid; gap: 1px; padding: 0 8px; }
 .wb-sessions { flex: 1; align-content: start; padding-bottom: 10px; }
 .wb-empty { margin: 0; padding: 4px 8px; color: var(--text-3); font-size: 12.5px; }
-.wb-group { display: grid; gap: 1px; padding-bottom: 8px; }
+.wb-group { display: grid; gap: 1px; padding-bottom: 6px; }
 .wb-group + .wb-group, .wb-group + .wb-row, .wb-row + .wb-group { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--line); }
 .wb-group-h { display: flex; align-items: center; gap: 6px; min-height: 26px; padding-left: 8px; }
 .wb-group-name { flex: 1; min-width: 0; font-size: 12.5px; font-weight: 600; color: var(--text-2); }
 .wb-group-note { margin: 4px 0 0 8px; color: var(--text-3); font-size: 12px; line-height: 1.45; }
 .wb-ico { display: inline-grid; place-items: center; flex: none; width: 24px; height: 24px; padding: 0; border: 0; border-radius: var(--r-sm, 6px); background: none; color: var(--text-3); cursor: pointer; }
 .wb-ico:hover, .wb-ico[aria-expanded="true"] { background: var(--pill-hover); color: var(--text); }
-.wb-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; padding-right: 6px; }
-.wb-row-main { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; padding: 5px 0 5px 8px; border: 0; background: none; color: var(--text); text-align: left; cursor: pointer; }
-.wb-row.sub .wb-row-main { padding-left: 38px; }
-.wb-row-text { display: grid; gap: 0; min-width: 0; flex: 1; }
-.wb-row-name { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 13px; line-height: 1.35; }
-.wb-row-name b { font-weight: 600; }
-.wb-row-text small { font-size: 11.5px; line-height: 1.35; color: var(--text-3); }
-.wb-row .wb-lead { padding: 0 6px; font-size: 10.5px; line-height: 16px; }
-.wb-row > .wb-dot { flex: none; margin: 0; }
-.wb-row-more { visibility: hidden; }
-.wb-row-gap { flex: none; width: 24px; }
-.wb-row:hover .wb-row-more, .wb-row.on .wb-row-more, .wb-row.open .wb-row-more, .wb-row-more:focus-visible { visibility: visible; }
-@media (hover: none) { .wb-row-more { visibility: visible; } }
+/* an agent: one 32px line (a bare icon with its state on the corner, the name, a quiet word while it is busy), on the
+   same left edge as the sessions below; the more button takes the word's place on hover, 6px in from the edge */
+.wb-row { display: flex; flex-wrap: wrap; align-items: center; min-width: 0; }
+.wb-row-main { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; height: 32px; padding: 0 8px; border: 0; background: none; color: var(--text); text-align: left; cursor: pointer; }
+.wb-row-ico { position: relative; display: inline-grid; flex: none; width: 16px; height: 16px; }
+.wb-row-ico .wb-mark.xs { width: 16px; height: 16px; font-size: 7px; }
+.wb-row-ico .wb-mark.icon { background: none; box-shadow: none; border-radius: 0; }
+.wb-row-ico .wb-mark.icon > i { width: 100%; height: 100%; }
+.wb-row-ico .wb-dot { position: absolute; right: -2px; bottom: -2px; width: 6px; height: 6px; margin: 0; box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--text) 2%, var(--surface)); }
+.wb-row-name { flex: 1; min-width: 0; font-size: 13px; font-weight: 500; line-height: 32px; }
+.wb-row.on .wb-row-name { font-weight: 600; }
+.wb-row-st { flex: none; font-size: 11.5px; color: var(--text-3); }
+.wb-row-st.warn { color: var(--warn); }
+.wb-row-st.bad { color: var(--bad); }
+.wb-row-more { position: absolute; top: 4px; right: 6px; visibility: hidden; }
+.wb-row:hover .wb-row-more, .wb-row.open .wb-row-more, .wb-row-more:focus-visible { visibility: visible; }
+.wb-row:hover .wb-row-main, .wb-row.open .wb-row-main { padding-right: 36px; }
+.wb-row:hover .wb-row-st, .wb-row.open .wb-row-st { display: none; }
+@media (hover: none) { .wb-row-more { visibility: visible; } .wb-row .wb-row-main { padding-right: 36px; } .wb-row .wb-row-st { display: inline; } }
+/* the tiny headers over the lead and the members */
+.wb-mh { display: flex; align-items: center; justify-content: space-between; min-height: 24px; margin-top: 4px; padding: 0 0 0 8px; color: var(--text-3); font-size: 11px; font-weight: 500; }
+.wb-mh .wb-side-btn.btn { height: 22px; padding: 0 6px; font-size: 11.5px; }
 .wb-row-input { flex: 1; min-width: 0; height: 26px; padding: 0 6px; border: 0; border-radius: var(--r-sm, 6px); background: var(--surface); box-shadow: 0 0 0 1px var(--line-3); color: var(--text); font: 600 13px/1 var(--font-sans); outline: 0; }
 .wb-menu { position: absolute; z-index: 20; top: calc(100% - 2px); right: 0; display: grid; min-width: 180px; padding: 4px; border-radius: var(--r-md); }
 .wb-menu button { padding: 6px 10px; border: 0; border-radius: var(--r-sm, 6px); background: none; color: var(--text); font-size: 13px; text-align: left; cursor: pointer; }
@@ -647,8 +656,12 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-memberbar-t, .wb-memberbar > .wb-memberbar-t { flex: 1; min-width: 0; max-width: none; color: var(--text-2); }
 .wb-bar-btn.btn-sm { flex: none; height: 26px; padding: 0 10px; font-size: 12px; }
 .wb-stop:hover { color: var(--bad); }
-.wb-stepbar { align-items: flex-end; gap: 6px; padding: 6px 16px; }
-.wb-stepbar-in { flex: 1; min-width: 0; min-height: 26px; max-height: 108px; field-sizing: content; resize: none; padding: 4px 0; border: 0; outline: 0; background: none; color: var(--text); font: 13px/1.4 var(--font-sans); }
+/* stepping in keeps the bar's 38px and its divider on the line; only a wrapped message grows it, upward */
+.wb-stepbar { align-items: flex-end; gap: 6px; padding: 5px 16px; }
+.wb-stepbar-in { box-sizing: border-box; flex: 1; min-width: 0; height: 26px; min-height: 26px; max-height: 108px; field-sizing: content; resize: none; overflow-y: auto; padding: 3px 0; border: 0; outline: 0; background: none; color: var(--text); font: 13px/20px var(--font-sans); }
+@supports (field-sizing: content) { .wb-stepbar-in { height: auto; } }
+/* the hint never wraps, so an empty box stays one line however narrow the pane */
+.wb-stepbar-in:placeholder-shown { height: 26px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .wb-stepbar-in::placeholder { color: var(--text-3); }
 .wb-side-foot.wb-foot { padding: 0 8px; }
 .wb-side-foot .lang, .wb-side-foot .icon-btn { height: 26px; }

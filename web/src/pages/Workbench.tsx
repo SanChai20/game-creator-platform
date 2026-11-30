@@ -505,6 +505,9 @@ function Bench({ bridges, starters, teams, teamError, ov, reloadOv }: { bridges:
   const grouped = teams.filter((x) => x.members.length >= 2 && x.members.some((m) => m.online && m.bridge && bridges.some((y) => y.info.id === m.bridge)));
   const teamed = new Set(grouped.flatMap((x) => x.members.map((m) => m.bridge).filter(Boolean) as string[]));
   const otherAsks = bridges.filter((x) => x !== b && x.asks.size).length;
+  // "Add" sits on the Members header of a team, or in the panel's head while there is no team yet
+  const addBtn = <button className="btn btn-sm btn-ghost wb-side-btn" data-opens-panel onClick={() => { setTeamSet(null); setDrawer(false); setAdding((v) => !v); }} aria-expanded={adding}>{t('Add', '添加')}</button>;
+  const row = (m: TeamMember, team: Team) => { const x = bridges.find((y) => y.info.id === m.bridge)!; return <AgentRow key={x.info.id} x={x} team={team} m={m} on={x === b} onClick={() => choose(x.info.id)} lead={m.key === team.lead} />; };
 
   return (
     <div ref={benchRef} className={`wb${rail ? ' rail-open' : ''}${sideOff ? ' side-off' : ''}${railOff ? ' rail-off' : ''}${!isNarrow && pvOn ? ' pv-on' : ''}${isNarrow && pvTab ? ' pv-tab' : ''}${isPhone && drawer ? ' side-open' : ''}`}
@@ -515,14 +518,13 @@ function Bench({ bridges, starters, teams, teamError, ov, reloadOv }: { bridges:
       <aside className={`wb-side${isPhone ? ' surface-side' : ''}`} aria-label={t('Agents and sessions', '智能体与会话')}>
         <div className="wb-side-h wb-head">
           <span className="wb-side-t">{t('Agents', '智能体')}{otherAsks > 0 && <Badge tone="accent">{otherAsks}</Badge>}</span>
-          <button className="btn btn-sm btn-ghost wb-side-btn" data-opens-panel onClick={() => { setTeamSet(null); setDrawer(false); setAdding((v) => !v); }} aria-expanded={adding}>{t('Add', '添加')}</button>
+          {!grouped.length && addBtn}
         </div>
         <div className="wb-tree">
           {grouped.map((team) => {
             // a team: its folder, then the lead with its members under it (one level while the lead is away)
             const rows = team.members.filter((m) => m.online && m.bridge && bridges.some((x) => x.info.id === m.bridge));
             const lead = team.mode === 'lead' ? rows.find((m) => m.key === team.lead) : undefined;
-            const ordered = lead ? [lead, ...rows.filter((m) => m !== lead)] : rows;
             const first = bridges.find((x) => x.info.id === rows[0]?.bridge);
             const folder = first?.info.cwd || '';
             return (
@@ -531,11 +533,15 @@ function Bench({ bridges, starters, teams, teamError, ov, reloadOv }: { bridges:
                   <span className="wb-group-name clip" title={folder}>{base(folder)}</span>
                   <button className="wb-ico" data-opens-panel onClick={() => { setAdding(false); setDrawer(false); setTeamSet((v) => (v === team.place ? null : team.place)); }} title={t('Team settings: limits and folders', '团队设置：护栏与文件夹')} aria-label={t('Team settings', '团队设置')}><GearIcon /></button>
                 </div>
-                {ordered.map((m) => { const x = bridges.find((y) => y.info.id === m.bridge)!; return <AgentRow key={x.info.id} x={x} team={team} m={m} on={x === b} onClick={() => choose(x.info.id)} lead={m === lead} member={!!lead && m !== lead} />; })}
+                {lead && <div className="wb-mh">{t('Lead', '主导')}</div>}
+                {lead && row(lead, team)}
+                <div className="wb-mh"><span>{lead ? t('Members', '成员') : t('Agents', '智能体')}</span>{addBtn}</div>
+                {rows.filter((m) => m !== lead).map((m) => row(m, team))}
                 {team.mode === 'lead' && !team.active && <p className="wb-group-note">{t('The lead is not connected: each agent works on its own until it is back, or choose another lead.', '主导未连接：在它回来或你选择新的主导之前，每个智能体独立工作。')}</p>}
               </div>
             );
           })}
+          {grouped.length > 0 && bridges.some((x) => !teamed.has(x.info.id)) && <div className="wb-mh">{t('Other agents', '其他智能体')}</div>}
           {bridges.filter((x) => !teamed.has(x.info.id)).map((x) => { const own = teamOf(teams, x); return <AgentRow key={x.info.id} x={x} team={own?.team} m={own?.me} on={x === b} onClick={() => choose(x.info.id)} where={`${x.info.host} · ${base(x.info.cwd || x.cwd || '')}`} />; })}
         </div>
 
@@ -737,7 +743,7 @@ const GearIcon = () => <svg viewBox="0 0 16 16" width="15" height="15" aria-hidd
  * game (the lead reads that to hand out tasks) and makes it the lead, right where it is listed. A double click on the
  * name renames it too.
  */
-function AgentRow({ x, team, m, on, onClick, lead, member, where }: { x: BridgeState; team?: Team; m?: TeamMember; on: boolean; onClick: () => void; lead?: boolean; member?: boolean; where?: string }) {
+function AgentRow({ x, team, m, on, onClick, lead, where }: { x: BridgeState; team?: Team; m?: TeamMember; on: boolean; onClick: () => void; lead?: boolean; where?: string }) {
   const [menu, setMenu] = useState(false), [edit, setEdit] = useState<'' | 'name' | 'role'>('');
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -749,27 +755,25 @@ function AgentRow({ x, team, m, on, onClick, lead, member, where }: { x: BridgeS
   }, [menu]);
   const canEdit = !!(team && m && m.canTeam !== false);
   const name = m ? memberName(m) : agentTitle(x);
-  const sub = where ?? (m?.role || agentTitle(x));
+  // one line per agent: what it does, which agent it is and where it runs go in the tooltip (and the right panel)
+  const tip = [name, lead ? t('Lead', '主导') : '', m?.role || '', agentTitle(x) !== name ? agentTitle(x) : '', where || ''].filter(Boolean).join(' · ');
+  const st = agentStatus(x);
   const save = (patch: Record<string, unknown>) => { if (team && m) teamOp(team.place, 'member', { member: m.key, ...patch }); };
   const canLead = !!(team && m && team.mode === 'lead' && team.members.filter((y) => y.online).length > 1 && m.key !== team.lead && m.canTeam);
   return (
-    <div className={`wb-row${on ? ' on' : ''}${member ? ' sub' : ''}${menu ? ' open' : ''}`} ref={ref}>
+    <div className={`wb-row${on ? ' on' : ''}${menu ? ' open' : ''}`} ref={ref}>
       {edit === 'name' ? (
         <div className="wb-row-main">
-          <AgentMark id={x.info.agentId || x.info.agent || ''} name={agentTitle(x)} size="s" />
+          <RowIcon x={x} tone={st.tone} label={st.label} />
           <NameInput value={m?.name || ''} placeholder={agentTitle(x)} onDone={(v) => { setEdit(''); if (v !== null && v !== (m?.name || '')) save({ name: v }); }} />
         </div>
       ) : (
-        <button className="wb-row-main" onClick={onClick} aria-current={on} onDoubleClick={canEdit ? (e) => { e.preventDefault(); setEdit('name'); } : undefined}>
-          <AgentMark id={x.info.agentId || x.info.agent || ''} name={agentTitle(x)} size="s" />
-          <span className="wb-row-text">
-            <span className="wb-row-name"><b className="clip">{name}</b>{lead && <span className="wb-lead">{t('Lead', '主导')}</span>}</span>
-            <small className="clip" title={sub}>{sub}</small>
-          </span>
+        <button className="wb-row-main" onClick={onClick} aria-current={on} title={tip} onDoubleClick={canEdit ? (e) => { e.preventDefault(); setEdit('name'); } : undefined}>
+          <RowIcon x={x} tone={st.tone} label={st.label} />
+          <span className="wb-row-name clip">{name}</span>
+          {st.tone !== 'good' && <span className={`wb-row-st${st.tone === 'warn' || st.tone === 'bad' ? ' ' + st.tone : ''}`}>{st.label}</span>}
         </button>
       )}
-      <StatusDot b={x} />
-      {!(canEdit || x.info.child) && edit !== 'name' && <span className="wb-row-gap" aria-hidden="true" />}
       {(canEdit || x.info.child) && edit !== 'name' && (
         <button className="wb-ico wb-row-more" onClick={() => setMenu(!menu)} aria-haspopup="menu" aria-expanded={menu} aria-label={t('Options for {name}', '{name} 的选项', { name })}>
           <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><circle cx="3.5" cy="8" r="1.3" fill="currentColor" /><circle cx="8" cy="8" r="1.3" fill="currentColor" /><circle cx="12.5" cy="8" r="1.3" fill="currentColor" /></svg>
@@ -849,10 +853,19 @@ function CopyIcon({ text, label }: { text: string; label: string }) {
   </button>;
 }
 
-function StatusDot({ b }: { b: BridgeState }) {
+/** An agent's state as a dot tone and a word. */
+function agentStatus(b: BridgeState): { tone: string; label: string } {
   const busy = [...b.sessions.values()].some((s) => s.running), asks = b.asks.size;
   const [tone, label] = asks ? ['warn', t('Needs you', '需要你处理')] : b.status === 'ready' ? (busy ? ['pulse', t('Working', '工作中')] : ['good', t('Ready', '就绪')]) : b.status === 'starting' || b.status === 'connecting' ? ['pulse', t('Starting', '启动中')] : ['bad', b.status === 'exited' ? t('Stopped', '已停止') : t('Failed', '失败')];
+  return { tone, label };
+}
+function StatusDot({ b }: { b: BridgeState }) {
+  const { tone, label } = agentStatus(b);
   return <span className={`wb-dot ${tone}`} title={label} aria-label={label} />;
+}
+/** The agent's bare icon with its state as a small dot on the corner. */
+function RowIcon({ x, tone, label }: { x: BridgeState; tone: string; label: string }) {
+  return <span className="wb-row-ico"><AgentMark id={x.info.agentId || x.info.agent || ''} name={agentTitle(x)} size="xs" /><span className={`wb-dot ${tone}`} role="img" aria-label={label} /></span>;
 }
 
 // ----- one conversation -------------------------------------------------------------------------------------------
