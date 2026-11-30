@@ -348,7 +348,7 @@ function Panel() {
   const c = s.summary?.counts, setTab = (tab: Tab) => { S.open = { ...o, tab, peer: null }; S.chat = null; emit(); };
   return (
     <div className="fr-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) closePanel(); }}>
-      <aside className="fr-panel" role="dialog" aria-modal="true" aria-label={t('Friends', '好友')} tabIndex={-1} ref={box}>
+      <aside className="fr-panel surface-side" role="dialog" aria-modal="true" aria-label={t('Friends', '好友')} tabIndex={-1} ref={box}>
         {o.peer ? <Chat peer={o.peer} /> : <>
           <header className="fr-head">
             <b className="fr-title">{t('Friends', '好友')}</b>
@@ -485,7 +485,7 @@ function ReportDialog({ who }: { who: { id: string; name: string; messages?: num
   };
   return (
     <div className="fr-sheet" role="dialog" aria-modal="true" aria-label={t('Report {name}', '举报 {name}', { name: who.name })}>
-      <form onSubmit={send} className="fr-sheet-in">
+      <form onSubmit={send} className="fr-sheet-in surface-side">
         <b>{t('Report {name}', '举报 {name}', { name: who.name })}</b>
         <Field label={t('What happened?', '发生了什么？')}>
           <Select value={reason} onChange={(e) => setReason(e.target.value)}>

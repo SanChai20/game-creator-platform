@@ -16,7 +16,7 @@ interface Browse { staff: ListSum[]; popular: ListSum[]; mine: ListSum[]; follow
 
 function ListCard({ l }: { l: ListSum }) {
   return (
-    <Link to={`/collections/${l.slug}`} className="list-card">
+    <Link to={`/collections/${l.slug}`} className="list-card surface">
       <div className="list-covers" aria-hidden="true">{[0, 1, 2, 3].map((i) => { const c = l.covers[i]; return c?.cover ? <img key={i} src={c.cover} alt="" loading="lazy" /> : c ? <span key={i} className="list-fill" style={{ '--h': hue(c.slug) } as CSSProperties}>{c.title.slice(0, 1)}</span> : <span key={i} />; })}</div>
       <div className="stack s">
         <b className="clip">{l.title}</b>
@@ -144,7 +144,7 @@ export function AddToList({ slug }: { slug: string }) {
     <div className="stack s">
       <Button block onClick={() => setOpen(!open)} aria-expanded={open}>{t('Add to list', '加入清单')}</Button>
       {open && (
-        <div className="stack s list-pick">
+        <div className="stack s list-pick surface-sub">
           {data?.lists.map((l) => <label key={l.id} className="row fs-sm"><input type="checkbox" checked={l.has} disabled={busy === 't' + l.slug} onChange={() => void toggle(l)} /><span className="grow clip">{l.title}</span>{!l.public && <span className="dim">{t('Private', '私密')}</span>}</label>)}
           <form className="row" onSubmit={(e) => { e.preventDefault(); if (title.trim()) void create(); }}>
             <Input className="grow" value={title} maxLength={80} onChange={(e) => setTitle(e.target.value)} placeholder={t('New list', '新建清单')} aria-label={t('New list title', '新清单标题')} />

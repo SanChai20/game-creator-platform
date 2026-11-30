@@ -21,7 +21,7 @@ export function ContinueCard({ g: raw, onHide }: { g: ContinueGame; onHide?: (sl
   const g = shown(raw), p = g.progress, go = p.owned ? `/g/${g.slug}?play=1` : `/g/${g.slug}`, title = g.title, genre = g.tags[0];
   const pct = p.resume?.progress != null ? Math.round(p.resume.progress * 100) : null;
   return (
-    <article className="cont" style={{ '--h': genre ? genreHue(genre) : 350 } as CSSProperties}>
+    <article className="cont surface" style={{ '--h': genre ? genreHue(genre) : 350 } as CSSProperties}>
       <Link to={go} className="cont-art" style={g.cover ? undefined : artStyle(g.slug)} aria-label={p.owned ? t('Continue {title}', '继续游玩 {title}', { title }) : title}>
         {g.cover ? <CoverImg g={g} src={g.cover} /> : <span className="mono-title">{title}</span>}
         <MatureTag g={g} />

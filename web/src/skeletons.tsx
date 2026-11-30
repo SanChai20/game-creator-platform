@@ -46,7 +46,7 @@ export const GameSkeleton = () => (
     <div className="gp-head"><div className="grow sk-stack"><Sk kind="big" w="min(560px, 80%)" h={72} /><Sk w="min(440px, 90%)" h={16} /></div></div>
     <div className="gp-top">
       <Sk kind="box" className="stage" />
-      <aside className="gp-cap sk-stack"><Sk kind="tag" w={130} /><Sk kind="big" w={130} h={44} /><Sk kind="slab" w="100%" h={54} /><Sk w="76%" /><div className="gp-facts">{times(3).map((i) => <div key={i}><Sk kind="tag" w={86} /><Sk w={96} /></div>)}</div><div className="row"><Sk kind="tag" w={80} /><Sk kind="tag" w={70} /><Sk kind="tag" w={56} /></div></aside>
+      <aside className="gp-cap surface sk-stack"><Sk kind="tag" w={130} /><Sk kind="big" w={130} h={44} /><Sk kind="slab" w="100%" h={54} /><Sk w="76%" /><div className="gp-facts">{times(3).map((i) => <div key={i}><Sk kind="tag" w={86} /><Sk w={96} /></div>)}</div><div className="row"><Sk kind="tag" w={80} /><Sk kind="tag" w={70} /><Sk kind="tag" w={56} /></div></aside>
     </div>
     <div className="gp">
       <div className="stack l"><div className="sh"><Sk kind="big" w={260} h={28} /></div><SkText lines={5} w="min(720px, 100%)" /><Sk kind="box" h={84} /><div className="sh"><Sk kind="big" w={220} h={28} /></div><div className="compat-grid">{times(3).map((i) => <Sk key={i} kind="box" h={66} />)}</div></div>
@@ -61,7 +61,7 @@ export const CategorySkeleton = () => <Skeleton><SkShelf bare /><SkShelf bare />
 export const QueueSkeleton = () => (
   <Skeleton>
     <div className="q-progress">{times(12).map((i) => <i key={i} />)}</div>
-    <div className="q-card"><div className="q-art"><Sk kind="box" className="art" /></div><div className="q-info"><div className="row"><Sk kind="tag" w={96} /><Sk kind="tag" w={76} /></div><Sk kind="big" w="86%" h={52} /><Sk w="92%" /><div className="row"><Sk w={90} /><Sk w={90} /><Sk w={70} /></div><Sk kind="slab" w={210} h={54} /><Sk kind="slab" w={170} h={54} /></div></div>
+    <div className="q-card surface"><div className="q-art"><Sk kind="box" className="art" /></div><div className="q-info"><div className="row"><Sk kind="tag" w={96} /><Sk kind="tag" w={76} /></div><Sk kind="big" w="86%" h={52} /><Sk w="92%" /><div className="row"><Sk w={90} /><Sk w={90} /><Sk w={70} /></div><Sk kind="slab" w={210} h={54} /><Sk kind="slab" w={170} h={54} /></div></div>
   </Skeleton>
 );
 
@@ -201,7 +201,7 @@ export function SpotlightSkeleton({ n, bare }: { n: number; bare?: boolean }) {
   return (
     <Wrap bare={bare} className="cp-spot">
       {Array.from({ length: n }, (_, i) => (
-        <div key={i} className="cp-feat sk-feat"><span className="art"><Sk kind="box" /></span>
+        <div key={i} className="cp-feat surface sk-feat"><span className="art"><Sk kind="box" /></span>
           <span className="cp-feat-b"><Sk kind="tag" w={78} h={22} /><Sk kind="big" w="80%" h={30} /><Sk w="92%" /><Sk w="60%" /><Sk kind="slab" w={130} h={36} /></span>
         </div>
       ))}
@@ -224,9 +224,9 @@ export const SkHead = ({ eyebrow = true, sub = true, action }: { eyebrow?: boole
 /** A section head, like SectionHead. */
 export const SkSection = () => <div className="sh"><div className="grow"><Sk kind="big" w="min(300px, 60%)" h={30} /></div></div>;
 /** Rows of events (/jams). */
-export const SkJamRows = ({ n = 2 }: { n?: number }) => <div className="stack s">{times(n).map((i) => <div key={i} className="jam-row"><div className="grow stack s"><Sk kind="title" w={`${34 + i * 12}%`} h={16} /><Sk w={`${52 + i * 8}%`} /></div><Sk kind="tag" w={78} h={22} /></div>)}</div>;
+export const SkJamRows = ({ n = 2 }: { n?: number }) => <div className="stack s">{times(n).map((i) => <div key={i} className="jam-row surface"><div className="grow stack s"><Sk kind="title" w={`${34 + i * 12}%`} h={16} /><Sk w={`${52 + i * 8}%`} /></div><Sk kind="tag" w={78} h={22} /></div>)}</div>;
 /** Cards of lists (/collections). */
-export const SkListCards = ({ n = 4 }: { n?: number }) => <div className="list-grid">{times(n).map((i) => <div key={i} className="list-card"><Sk kind="art" /><Sk kind="title" w="70%" h={16} /><Sk w="50%" /></div>)}</div>;
+export const SkListCards = ({ n = 4 }: { n?: number }) => <div className="list-grid">{times(n).map((i) => <div key={i} className="list-card surface"><Sk kind="art" /><Sk kind="title" w="70%" h={16} /><Sk w="50%" /></div>)}</div>;
 
 export const JamsSkeleton = () => <Skeleton className="wrap page stack l"><SkHead /><section className="stack"><SkSection /><SkJamRows /></section></Skeleton>;
 export const CollectionsSkeleton = () => <Skeleton className="wrap page stack l"><SkHead eyebrow={false} action /><section className="stack"><SkSection /><SkListCards /></section></Skeleton>;

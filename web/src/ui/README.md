@@ -13,23 +13,26 @@ Everything the platform's pages look like comes from this folder. Pages compose 
 | `../app.css` | The shell (top bar, phone tab bar, footer) and the pages outside the store. |
 | `../store.css` | The store: search, shelves, categories, the catalogue, the queue and the game page. |
 
-Fonts (Bricolage Grotesque for titles, figures and labels; Geist for text; Geist Mono for code; all OFL) are self-hosted from `web/public/fonts/`. Chinese, Japanese and Korean text falls back to the system CJK fonts.
+Fonts (Bricolage Grotesque for page headings and the brand; Geist for text; Geist Mono for code; all OFL) are self-hosted from `web/public/fonts/`. Chinese, Japanese and Korean text falls back to the system CJK fonts.
 
 ## The look
 
-"Cel": the page is shaded the way a toon renderer shades a model. Two tones and a hard edge: **paper** is the lit side, **ink** (any block with the `.ink` class, which re-points the same token names at the ink tones) is the shade side, and **flare** (`--accent`) is the one hot colour, kept for the thing to do and the thing that is live. Where one tone meets another it does so through a slanted cut or a halftone screen (`--dots`), never a soft glow. There are two themes, day and night; `.ink` blocks look the same in both.
+Quiet and neutral, like a modern dashboard. Pages sit on **paper**; everything boxed sits on a fill one step lighter, with soft corners and no edge line. The night theme is neutral dark grey (paper `#1c1c1c`, surface `#262626`, raised `#303030`); the day theme is warm paper with white cards. **Ink** (`.ink`) blocks are the dark art blocks (the hero, the lead) and look the same in both themes. **Flare** (`--accent`) is kept for links that matter, live things and the brand; status colours (good, bad, warn, info) mean state, never decoration. Page headings and the hero art keep the display face and their cut shapes; nothing else slants (`--skew` is `0deg`).
 
-The structure is a web platform's: a top bar with search, sections, a sidebar of filters, cards, tables. The pieces inside it take their shapes from current stylized games, and that is the rule for anything new:
+Reuse these shared pieces instead of drawing a box, a button or a label in a page stylesheet. A page rule adds layout and spacing only.
 
-- **Slabs.** Buttons, chips, tabs and segmented controls are a straight label on a slanted plate (`--skew`). The plate is a pseudo-element, so text, hit area and focus ring stay square. The primary action is flare with a hard-edged shade facet that slides on hover and an echo plate behind it.
-- **Capitals.** Titles, labels, buttons and figures are Bricolage Grotesque, condensed, heavy and upper case. Running text is Geist in sentence case.
-- **Menu headings.** A section opens with a title over a rule that has a lit, slanted segment (`.section-h`, `.sh`); a panel title carries a slanted pip.
-- **HUD readouts.** Figures (`Stat`, the store's counters) are a lit tick, a small label, a heavy number and a halftone corner. Bars that show a share are segmented meters.
-- **Selection.** A game cover lifts off a halftone shadow and four corner brackets close in on it; rows and menu items light a marker on their leading edge.
-- **Labels.** Every tag, badge, chip and status line is one shape, borrowed from the buttons: a 20 to 28px slanted plate (`--skew`) behind a straight label, with a flat fill and no edge line. The plate is `::after` and takes its fill from `--pl` and a solid bar on its leading edge from `--bar`. A label that reports a state lights that bar in its tone, like a menu row in focus; a descriptive one is a plain neutral plate that lights an accent bar on hover. Colour means state (good, bad, warn, info, accent), never decoration. Status labels (`Badge`, `StatusBadge`, `.trial-tag`, `.ltag`) are capitals (`dot={false}` drops the bar but keeps the tint); descriptive labels (`.gtag`, `.glance-chips`, `.act-chip`, `.price`) are sentence case and neutral; labels over a picture (`.ovl`, `.live-pill`, `.art-trial`, `.mature-tag`, `.stage-badge`) are a dark plate; verdict lines (`.cpill`) add a round mark in the state's colour beside words in the text colour. `.stick` ("Featured") is the one solid fill. Rarity keeps its diamond pip, "what players think" its signal bars, and the age rating is a monochrome tile that only takes a colour at 16+ and 18+. Callouts (`Notice`, `.seal`, `.glance-warn`, `.mature-note`) read like an unlock banner: a wash of their tone that fades across the panel, a solid bar on the leading edge, a cut top-right corner and a halftone screen in the far corner, set by `--nt`. No hairline edges on any of them.
-- **Genre colour.** Every category has a hue (`--h`), used as a flat facet on an ink tile (tags stay neutral).
+- **Surfaces** (`ui.css`, "surfaces"). Every boxed thing is one of four, added as a class next to the page's own class:
+  - `.surface`: a card or panel on the page (`Card`, `Stat` and `Notice` use the same values). Radius `--r-card` (12px), `var(--surface)` fill, no border, no shadow. A link or button surface lightens to `--rise` on hover.
+  - `.surface-sub`: a box inside a surface (an option, a sign-in method, a nested list): a faint neutral step (`rgb(var(--text-rgb) / .045)`).
+  - `.surface-float`: a menu, popover or search result list above the page (`.pop` is one): the raised fill and `--shadow-3`.
+  - `.surface-side`: a panel or sheet that slides in from an edge: the surface fill and `--shadow-3`, no edge line.
+- **Pills.** `Button` (`.btn`), `.chip`, `Segmented` (`.seg`), `.tool-btn`, page steps and the store's place and tab rows are neutral pills (`--pill-fill`, `--pill-hover`). The primary button is filled in the text colour with `--on-text` on it (it flips correctly inside `.ink`); danger is a soft red pill. The current item in a segmented control is a stronger neutral plate (`rgb(var(--text-rgb) / .15)`); a current chip or nav plate is filled in the text colour.
+- **Type roles** (`ui.css`, "shared type"). A small muted label over a value; a panel title (text face, 600, sentence case); a nav place; a small tag. Add a selector to the role's list rather than setting a face, case and tracking in a page rule. Figures (`Stat`) are large in the text face, not heavy display type.
+- **Labels.** `Badge`, `StatusBadge`, `.gtag`, `.trial-tag`, `.ltag`, `.price` and the rest are round pills with a tinted fill (`--pl`); colour means state. Labels over a picture (`.ovl`, `.live-pill`, `.art-trial`, `.mature-tag`, `.stage-badge`) are a dark pill. `.stick` ("Featured") is the one solid fill.
+- **Callouts.** `Notice` is a neutral surface with a round icon in its tone; `.seal`, `.glance-warn` and `.mature-note` are a soft rounded wash of their tone (`--nt`). No bars on any side (see `tests/no-accent-bars.mjs`).
+- **Data.** Tables have a plain muted head row and 1px neutral dividers; share bars are thin rounded lines.
 
-Motion is small and tied to the pointer: a plate slides, a cover lifts, a marker grows. Nothing moves on its own beside the content. Keep pages short: details belong on `/docs`.
+Motion is small: a fill lightens on hover, a pill presses. Keep pages short: details belong on `/docs`.
 
 ## Effects (`fx/`)
 

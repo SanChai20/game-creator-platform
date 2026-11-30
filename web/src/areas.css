@@ -40,7 +40,7 @@ html[data-area="admin"] { --area: var(--warn); --area-rgb: var(--warn-rgb); }
 
 /* the account menu, in sections: playing, creating, admin */
 .pop-acct { max-height: calc(100vh - var(--nav-h) - 24px); overflow-y: auto; }
-.pop-h { display: flex; align-items: center; gap: 7px; padding: 10px 12px 4px; font: 700 11px/1 var(--font-display); letter-spacing: .09em; text-transform: uppercase; color: var(--a); }
+.pop-h { display: flex; align-items: center; gap: 7px; padding: 10px 12px 4px; color: var(--a); }
 .pop-h::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--a); }
 .pop-sep { display: block; height: 1px; margin: 6px 4px; background: var(--line); }
 

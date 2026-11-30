@@ -21,3 +21,12 @@ badges, quotes, heading underlines, list rows and selected items. Show state ano
 
 Neutral 1px dividers between regions are fine. Triangles, chevrons, ticks and spinners drawn with borders are shapes,
 not bars. `tests/no-accent-bars.mjs` reads every stylesheet and component and fails if a stripe comes back.
+
+## Shared surfaces and pills (standing design rule)
+
+The owner wants one look reused everywhere: soft, borderless rounded boxes and neutral pills, like a modern dashboard.
+Never draw a box, button or label in a page stylesheet. Add the shared class next to the page's own class and keep the
+page rule to layout and spacing: `.surface` (a card or panel), `.surface-sub` (a box inside one), `.surface-float` (a
+menu or popover), `.surface-side` (a panel from an edge), and `Button`, `Segmented`, `Badge`, `Card`, `Stat`, `Notice`
+from `web/src/ui/components.tsx`. No hairline borders around boxes, no slanted shapes (`--skew` is 0), no uppercase
+display type outside page headings. See [web/src/ui/README.md](web/src/ui/README.md) "The look".

@@ -30,7 +30,7 @@ export function ChallengesCard() {
       <SectionHead title={t('Daily challenge', '每日挑战')} note={t('One game for everyone today. Come back tomorrow to keep your streak.', '今天大家玩同一款游戏。明天再来，保持连续记录。')} />
       <div className="chal">
         {d && (
-          <div className="chal-day">
+          <div className="chal-day surface">
             <GameTile g={d.game} />
             <div className="stack s">
               <div className="row wrap-row">
@@ -49,7 +49,7 @@ export function ChallengesCard() {
           </div>
         )}
         {w && (
-          <div className="chal-week stack s">
+          <div className="chal-week surface stack s">
             <b>{t('Weekly goal', '每周目标')}</b>
             <span className="fs-sm">{t('Play {game} together: {goal} minutes by everyone this week.', '一起玩 {game}：本周大家共同完成 {goal} 分钟。', { game: local(w.game, 'title'), goal: num(w.goal_minutes) })}</span>
             <div className="chal-bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}><b style={{ width: `${pct}%` }} /></div>
