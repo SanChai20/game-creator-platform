@@ -32,6 +32,19 @@ em { font-style: normal; }
 /* The shade side: a block on ink. tokens.ts points the same names at the ink tones inside it. */
 .ink { background: var(--ink); color: var(--text); --on-text: var(--ink); }
 
+/* ---- scrollbars ----------------------------------------------------------------------------------- */
+/* One quiet scrollbar for the whole site, so no default browser bar shows anywhere (page, side panels, popovers,
+   drawers, code, tables, the Workbench): thin, no track, a muted rounded thumb that darkens on hover. WebKit and
+   Blink draw it from the pseudo-elements, which allow the hover state; Firefox, which has no pseudo-elements, gets the
+   standard thin bar in the same colour. Rows that scroll sideways keep hiding theirs, and phones hide them all (below). */
+@supports not selector(::-webkit-scrollbar) { * { scrollbar-width: thin; scrollbar-color: rgb(var(--text-rgb) / .2) transparent; } }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-thumb { border: 3px solid transparent; border-radius: 999px; background: rgb(var(--text-rgb) / .2) padding-box; }
+::-webkit-scrollbar-thumb:hover { background-color: rgb(var(--text-rgb) / .38); }
+::-webkit-scrollbar-thumb:active { background-color: rgb(var(--text-rgb) / .5); }
+::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+
 /* ---- utilities ---------------------------------------------------------------------------------- */
 .wrap { width: 100%; max-width: calc(var(--wrap) + 2 * var(--gut)); margin-inline: auto; padding-inline: var(--gut); }
 .page { padding-block: clamp(24px, 3.4vw, 44px) clamp(64px, 8vw, 112px); }
