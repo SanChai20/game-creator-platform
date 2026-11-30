@@ -390,10 +390,11 @@ function App() {
   if (!state) {
     const p = location.pathname.replace(/\/+$/, '') || '/', area = areaOf(p);
     // the bar under the header has its real height from the first frame, so the page does not drop when the app starts
-    if (bare) return <main><RouteSkeleton path={p} /></main>;
+    const shell = readShell();
+    if (bare) return <main><RouteSkeleton path={p} brand={shell.brand} /></main>;
     // the real header and the bar under it, drawn from the last visit's shape, so nothing above the page moves when the session arrives
-    const shell = readShell(), hint = shellUser(shell);
-    return <><TopStack><Nav user={hint} brand={shell.brand} onLogout={() => {}} pending />{isStore(p) ? <StoreBar /> : area !== 'play' ? <AreaBar area={area} user={hint} /> : null}</TopStack><main><RouteSkeleton path={p} /></main></>;
+    const hint = shellUser(shell);
+    return <><TopStack><Nav user={hint} brand={shell.brand} onLogout={() => {}} pending />{isStore(p) ? <StoreBar /> : area !== 'play' ? <AreaBar area={area} user={hint} /> : null}</TopStack><main><RouteSkeleton path={p} brand={shell.brand} /></main></>;
   }
   const logout = async () => { await api('/auth/logout', { method: 'POST' }).catch(() => {}); announceAuth(); await refresh(); navigate('/'); };
   const brand = state.config.settings.brand_name as string;

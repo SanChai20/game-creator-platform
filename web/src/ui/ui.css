@@ -502,10 +502,13 @@ select.input option { background: var(--surface); color: var(--text); }
 .sk-dot { width: 28px; height: 28px; transform: rotate(45deg); }
 .sk-text { min-width: 0; }
 /* text on its way sits inside the element that will hold it, so the line is that element's own height */
+/* on a dark band the outline needs a little more light to show */
+.ink .sk { background-color: rgb(var(--text-rgb) / .15); }
 .sk.sk-t { display: inline-block; vertical-align: middle; height: .72em; min-width: 12px; border-radius: 4px; transform: none; }
 .sk.sk-btn { display: inline-flex; padding: 0; color: transparent; border-radius: 999px; transform: none; }
 .sk.sk-btn::before { display: none; }
 .sk.sk-round { border-radius: 50%; transform: none; }
+.sk.sk-clip { width: 100%; height: auto; aspect-ratio: 16 / 9; border-radius: 12px; }
 .sk.sk-badge { width: 54px; height: 22px; border-radius: 999px; transform: none; }
 .sk-stack { display: grid; gap: 14px; align-content: start; justify-items: start; min-width: 0; width: 100%; }
 /* A chart skeleton is a .bars row: it fills its panel (skeleton stacks align their children to the start, which

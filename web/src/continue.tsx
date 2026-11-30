@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { ago, api, artStyle, CoverImg, genreHue, Link, shown, MatureTag, num, playTime, t, useAct, type GameCard } from './lib';
 import { SectionHead } from './store';
+import { SkBtn, SkT } from './ui/skeleton';
 
 export interface ContinueInfo { first_played: number; last_played: number; sessions: number; seconds: number; saved_at: number | null; resume: { label: string; detail?: string; progress?: number; at: number } | null; owned: boolean }
 export type ContinueGame = GameCard & { progress: ContinueInfo };
@@ -71,3 +72,12 @@ export function ContinueRow({ onEmpty }: { onEmpty?: () => void }) {
     </section>
   );
 }
+
+/** A Continue card (ContinueCard) with its words on the way. */
+export const ContinueCardSkeleton = () => (
+  <article className="cont surface" aria-hidden="true">
+    <span className="cont-art sk" />
+    <div className="cont-b"><span className="cont-t clip"><SkT w={140} /></span><p className="cont-where clip"><SkT w={120} /></p><p className="cont-meta"><SkT w={150} /></p></div>
+    <div className="cont-act"><SkBtn size="sm" w={92} /></div>
+  </article>
+);

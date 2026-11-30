@@ -42,7 +42,7 @@ export function Skeleton({ children, className = '', style }: { children: ReactN
 
 /** A page header with its words still on the way, in PageHeader's own markup: the eyebrow (or `crumbs`: how many),
  *  the title, the lines under it (`sub`) and the buttons on the right (`actions`: their widths). */
-export function SkHeader({ eyebrow = true, crumbs = 0, title = 'min(420px, 70%)', sub = 0, actions, badge }: { eyebrow?: boolean; crumbs?: number; title?: Size; sub?: number; actions?: Size[]; badge?: boolean }) {
+export function SkHeader({ eyebrow = true, crumbs = 0, title = 'min(420px, 70vw)', sub = 0, actions, badge }: { eyebrow?: boolean; crumbs?: number; title?: Size; sub?: number; actions?: Size[]; badge?: boolean }) {
   return (
     <header className="page-h">
       <div className="stack s grow">
@@ -76,16 +76,25 @@ export function SkRows({ n = 5, thumb = true, meta = true, tail = 64 }: { n?: nu
     </div>
   ))}</>;
 }
-/** A table: the real table, a head row and rows of cells. `widths` are the share of each column's cell to fill. */
-export function SkTable({ rows = 6, cols = 5, head = true }: { rows?: number; cols?: number; head?: boolean }) {
+/** A table: the real table, a head row and rows of cells. `head` is the real column names when the page knows them
+ *  (then `cols` follows from it), true for placeholder names, or false for none; `num` marks right-aligned columns,
+ *  `dense` is Table's dense, and `sub` gives the first cell a second line under it, as lists of people and games have. */
+export function SkTable({ rows = 6, cols = 5, head = true, num = [], dense, sub }: { rows?: number; cols?: number; head?: boolean | ReactNode[]; num?: number[]; dense?: boolean; sub?: boolean }) {
+  if (Array.isArray(head)) cols = head.length;
+  const cls = (c: number) => (num.includes(c) ? 'n' : undefined);
   return (
-    <div className="tbl-wrap"><table className="tbl">
-      {head && <thead><tr>{times(cols).map((c) => <th key={c}><SkT w={c ? 44 : 70} /></th>)}</tr></thead>}
-      <tbody>{times(rows).map((r) => <tr key={r}>{times(cols).map((c) => <td key={c}><SkT w={c ? `${46 + ((r + c) * 17) % 40}%` : `${60 + (r * 11) % 30}%`} /></td>)}</tr>)}</tbody>
+    <div className={'tbl-wrap' + (dense ? ' dense' : '')}><table className="tbl">
+      {Array.isArray(head) ? <thead><tr>{head.map((h, c) => <th key={c} className={cls(c)}>{h}</th>)}</tr></thead>
+        : head && <thead><tr>{times(cols).map((c) => <th key={c}><SkT w={c ? 44 : 70} /></th>)}</tr></thead>}
+      <tbody>{times(rows).map((r) => <tr key={r}>{times(cols).map((c) => <td key={c} className={cls(c)}><SkT w={c ? `${46 + ((r + c) * 17) % 40}%` : `${60 + (r * 11) % 30}%`} />{sub && !c && <div className="mute fs-sm"><SkT w={`${70 + (r * 7) % 25}%`} /></div>}</td>)}</tr>)}</tbody>
     </table></div>
   );
 }
-/** A chart: bars of uneven height. */
-export function SkBars({ n = 30 }: { n?: number }) {
-  return <div className="bars sk-bars" aria-hidden="true">{times(n).map((i) => <div key={i} className="sk" style={{ height: `${28 + ((i * 37) % 60)}%` }} />)}</div>;
+/** A chart: bars of uneven height, in Bars' box (`height` as the real chart's). */
+export function SkBars({ n = 30, height }: { n?: number; height?: number }) {
+  return <div className="bars sk-bars" style={height ? { height } : undefined} aria-hidden="true">{times(n).map((i) => <div key={i} className="sk" style={{ height: `${28 + ((i * 37) % 60)}%` }} />)}</div>;
+}
+/** Parts of a whole on their way, in Share's markup: `names` are the real row names when the page knows them. */
+export function SkShare({ n = 4, names }: { n?: number; names?: ReactNode[] }) {
+  return <div className="share" aria-hidden="true">{(names || times(n)).map((x, k) => <div className="share-row" key={k}><span className="clip">{names ? x : <SkT w={56 + (k * 19) % 40} />}</span><div className="share-bar" /><span className="num"><SkT w={28 + (k * 11) % 20} /></span></div>)}</div>;
 }

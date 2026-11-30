@@ -266,3 +266,6 @@
 .jam-blocked li { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; padding: 8px 12px; border-radius: var(--r-md); background: var(--sunk); }
 .jam-blocked a { font-weight: 650; }
 .jam-c-row { padding: 10px 12px; border-radius: var(--r-md); background: var(--sunk); }
+.sk.mono-av { background: rgb(var(--text-rgb) / .15); }
+.pt-cover.sk { background: rgb(var(--text-rgb) / .09); }
+.cover-up-art.sk { height: auto; }

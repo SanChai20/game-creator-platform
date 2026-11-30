@@ -1,13 +1,13 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { onComputer } from '../device-kind';
 import { usePlayClock } from '../play-clock';
 import { ago, api, bytes, needsIsolation, dateTime, Fail, genreName, navigate, num, playTime, series, Stars, t, usd, useAct, useApp, useData, count } from '../lib';
 import { withPlayLang, type Orientation, type StageCtl } from '../player';
 import { Badge, Bars, Button, Card, ChartBlock, CheckRow, EmptyState, Input, Help, KeyValue, Label, ListPager, Modal, Notice, PageHeader, Stat, StatGrid, StatusBadge, Switch, Table } from '../ui';
-import { ProjectSkeleton } from '../skeletons';
+import { Sk, Skeleton, SkBars, SkBtn, SkLines, SkRows, SkT, SkText } from '../ui/skeleton';
 import { Stage } from './Game';
 import { defaultPreviewOrientation, resolvePreviewFrame, type PreviewDevice, type PreviewOrientation } from '../preview-viewport';
-import { CaptureButtons, FeedbackEditor, FeedbackQueue, type Shot } from '../feedback';
+import { CaptureButtons, FeedbackEditor, FeedbackQueue, FeedbackQueueSkeleton, type Shot } from '../feedback';
 import { projectTabs } from './Analytics';
 import { CompatSection, useCompat, type GameCompat } from '../compat-ui';
 import { AgeBadge, ageLabel } from '../meta-ui';
@@ -18,7 +18,7 @@ import { PlaytestCard } from '../playtest-ui';
 import { CouponsCard } from '../coupon-ui';
 import { BundlesCard } from '../bundle-ui';
 import { PublishElsewhereCard } from '../export-ui';
-import { CoverUpload } from '../cover-ui';
+import { CoverUpload, CoverUploadSkeleton } from '../cover-ui';
 import { UploadBuildCard } from '../upload-build';
 import { PlayerFeaturesCard } from '../player-features-ui';
 
@@ -217,6 +217,71 @@ function SaleCard({ id, regular, sale, reload }: { id: string; regular: number; 
   );
 }
 
+const SELLING_NOTE = () => t('What the game costs and how it is sold: price, sales, discount codes, bundles, the free trial, its build skill in the Creator Store, and other storefronts.', '游戏的价格和销售方式：价格、特价、折扣码、捆绑包、免费试玩、在创作者商店出售的制作技能，以及其他平台。');
+const COMMUNITY_NOTE = () => t('Reaching and gathering players: news posts, the coming soon page, playtests and what players can add to the game.', '吸引和聚集玩家：新闻动态、即将推出页面、试玩测试，以及玩家可以为游戏添加的内容。');
+const VERSIONS_ASIDE = () => t('Your agent deploys, verifies and publishes', '由智能体部署、验证并发布');
+
+/** A version row on its way, in ProjectVersionsCard's markup; the first one opens, as the page opens the newest. */
+const SkVersion = ({ open }: { open?: boolean }) => (
+  <div className={'ver' + (open ? ' open' : '')}>
+    <button type="button" disabled tabIndex={-1}><span className="chev" aria-hidden="true" /><b className="mono"><SkT w={22} /></b><Sk kind="tag" className="sk-badge" /><span className="mute clip grow fs-sm"><SkT w="40%" /></span><span className="dim fs-sm"><SkT w={70} /></span></button>
+    {open && <div className="body"><div className="stack"><p><SkLines lines={2} /></p></div><div className="stack"><Sk kind="box" className="sk-clip" /><KeyValue items={[[t('Files', '文件'), <SkT w={60} />], [t('Created', '创建于'), <SkT w={110} />], [t('Published', '发布于'), <SkT w={110} />]]} /></div></div>}
+  </div>
+);
+
+/** A project page while it loads: the header, the tabs and the section's own cards and labels. */
+export const ProjectSkeleton = ({ id, section = 'overview' }: { id: string; section?: 'overview' | 'selling' | 'community' }) => (
+  <Skeleton className="wrap page">
+    <PageHeader back={{ to: '/console', label: t('Console', '控制台') }} title={<SkT w="min(360px, 70vw)" />} badge={<Sk kind="tag" className="sk-badge" />} sub={<SkT w="min(380px, 80%)" />} actions={<><SkBtn w={130} /><SkBtn w={100} /><SkBtn w={104} /></>} />
+    {projectTabs(id, section)}
+    {section === 'selling' ? (
+      <div className="stack l">
+        <p className="mute">{SELLING_NOTE()}</p>
+        <div className="cols">
+          <div className="stack l">
+            <Card title={t('Price', '价格')} pad><div className="row"><b className="price-big"><SkT w={70} /></b></div><p className="mute fs-sm"><SkLines lines={2} /></p></Card>
+            <Card title={t('Free trial', '免费试玩')} pad><SkText lines={3} /></Card>
+          </div>
+          <div className="stack l">
+            <Card title={t('Build skill', '构建技能')} aside={<span className="dim fs-sm">{t('Open implementation', '开放实现')}</span>} pad><SkText lines={4} /></Card>
+          </div>
+        </div>
+      </div>
+    ) : section === 'community' ? (
+      <div className="stack l">
+        <p className="mute">{COMMUNITY_NOTE()}</p>
+        <div className="cols"><div className="stack l"><Card title={<SkT w={110} />} pad><SkText lines={4} /></Card></div><div className="stack l"><Card title={<SkT w={130} />} pad><SkText lines={3} /></Card></div></div>
+      </div>
+    ) : (
+      <div className="stack l">
+        <StatGrid>
+          {[t('Online now', '当前在线'), t('Plays', '游玩次数'), t('Time played', '游玩时长'), t('Rating', '评分'), t('Game sales', '游戏销量'), t('Skill sales', '技能销量')].map((l, i) => <Stat key={i} tone={i ? undefined : 'accent'} label={l} value={<SkT w={30 + (i * 13) % 30} />} sub={i === 4 ? <SkLines lines={2} /> : <SkT w={70 + (i * 17) % 40} />} />)}
+        </StatGrid>
+        <div className="cols">
+          <div className="stack l">
+            <Card title={t('Versions', '版本')} aside={VERSIONS_ASIDE()}><SkVersion open /><SkVersion /><SkVersion /></Card>
+            <Card title={t('Last 30 days', '近 30 天')} pad>
+              <div className="stack l">
+                <ChartBlock label={t('Plays per day', '每日游玩次数')} value={<SkT w={30} />}><SkBars /></ChartBlock>
+                <ChartBlock label={t('Minutes played per day', '每日游玩分钟数')} value={<SkT w={50} />}><SkBars /></ChartBlock>
+              </div>
+            </Card>
+          </div>
+          <div className="stack l">
+            <FeedbackQueueSkeleton />
+            <Card title={t('In the store', '在商店中')} pad><p><SkT w={140} /></p></Card>
+            <Card title={t('Store page metadata', '商店页面元数据')} aside={<span className="dim fs-sm"><SkT w={18} /></span>} pad><SkText lines={3} /></Card>
+            <Card title={t('Cover', '封面')} pad><CoverUploadSkeleton /></Card>
+            {onComputer() && <Card title={t('Upload build', '上传构建')} pad><div className="stack"><SkText lines={4} /><div className="row wrapx"><SkBtn size="sm" w={150} /><SkBtn size="sm" w={100} /></div><SkText lines={3} /></div></Card>}
+            <Card title={t('Details', '详情')} pad><KeyValue items={[t('Address', '地址'), t('Working files', '工作区文件'), t('Storage', '存储空间'), t('Tags', '标签'), t('Rating', '评分'), t('Project id', '项目 ID')].map((l, i) => [l, <SkT w={60 + (i * 23) % 60} />] as [string, ReactNode])} /></Card>
+            <Card title={t('Delete project', '删除项目')} pad><p className="mute fs-sm"><SkLines lines={2} /></p><SkBtn size="sm" w={120} /></Card>
+          </div>
+        </div>
+      </div>
+    )}
+  </Skeleton>
+);
+
 export function Project({ id, section = 'overview' }: { id: string; section?: 'overview' | 'selling' | 'community' }) {
   const { config } = useApp(), { busy, act } = useAct(), s = config.settings;
   const { data, error, loading, reload } = useData<any>(`/console/projects/${id}`);
@@ -246,7 +311,7 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
   useEffect(() => { if (data && open === null && data.versions[0]) setOpen(data.versions[0].version); }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (error && !data) return <div className="wrap page"><Fail error={error} retry={reload} /></div>;
-  if (loading && !data) return <ProjectSkeleton />;
+  if (loading && !data) return <ProjectSkeleton id={id} section={section} />;
   const p = data.project, versions = data.versions as any[], reg: number = p.regular_price_cents ?? p.price_cents;   // the regular price; p.price_cents is the sale price during a sale
   const playPreview = () => act('pv', async () => {
     const r = await api<{ url: string; isolated?: boolean; session: string; clock?: string; orientation?: Orientation }>(`/console/projects/${id}/preview`, { method: 'POST' });
@@ -290,7 +355,7 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
 
       {section === 'selling' ? (
         <div className="stack l">
-          <p className="mute">{t('What the game costs and how it is sold: price, sales, discount codes, bundles, the free trial, its build skill in the Creator Store, and other storefronts.', '游戏的价格和销售方式：价格、特价、折扣码、捆绑包、免费试玩、在创作者商店出售的制作技能，以及其他平台。')}</p>
+          <p className="mute">{SELLING_NOTE()}</p>
           <div className="cols">
             <div className="stack l">
             <Card title={<Label help={t('The regular price players pay to own the game, in US dollars. Free games can be played by anyone. The platform fee is taken from each sale.', '玩家购买这款游戏的原价（美元）。免费游戏任何人都能玩。平台服务费从每笔销售中扣除。')}>{t('Price', '价格')}</Label>} pad>
@@ -315,7 +380,7 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
         </div>
       ) : section === 'community' ? (
         <div className="stack l">
-          <p className="mute">{t('Reaching and gathering players: news posts, the coming soon page, playtests and what players can add to the game.', '吸引和聚集玩家：新闻动态、即将推出页面、试玩测试，以及玩家可以为游戏添加的内容。')}</p>
+          <p className="mute">{COMMUNITY_NOTE()}</p>
           <div className="cols">
             <div className="stack l">
             {p.status !== 'removed' && <DevlogCard id={id} slug={p.slug} live={p.status === 'live' || (!!p.coming_soon_at && !p.published_at)} />}
@@ -464,7 +529,7 @@ function ProjectVersionsCard({ id, project: p, initial, total, open, setOpen }: 
   }, [id, page, initial, total]);
 
   return (
-    <Card title={t('Versions', '版本')} aside={t('Your agent deploys, verifies and publishes', '由智能体部署、验证并发布')}>
+    <Card title={t('Versions', '版本')} aside={VERSIONS_ASIDE()}>
       <div aria-busy={loading}>
         {rows.length ? rows.map((v) => (
           <div className={'ver' + (open === v.version ? ' open' : '')} key={v.version}>

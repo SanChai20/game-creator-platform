@@ -3,10 +3,10 @@
 import { useEffect, useState } from 'react';
 import { api, date, Fail, getLang, Link, num, playTime, shown, t, useAct, useApp, useData, type GameCard } from '../lib';
 import { Badge, Button, Card, EmptyState, PageHeader, Stat, StatGrid } from '../ui';
+import { Skeleton, SkBtn, SkT } from '../ui/skeleton';
 import { SectionHead } from '../store';
 import { creatorPath, Monogram } from '../follow';
 import '../follow.css';
-import { ProfileSkeleton } from '../skeletons';
 
 interface ShowGame extends Pick<GameCard, 'id' | 'slug' | 'title' | 'tagline' | 'cover' | 'lang' | 'i18n' | 'age'> { minutes: number; achievements: number; last_played: number | null }
 interface ProfileData {
@@ -85,3 +85,19 @@ export function Profile({ id }: { id: string }) {
     </div>
   );
 }
+
+/** A player's page while it loads: monogram, name and joined line, the friend button, then one panel: the height of a
+ *  private profile (profiles show only to friends by default); a public one only adds its figures and showcase below,
+ *  so nothing above them moves. */
+export const ProfileSkeleton = () => (
+  <Skeleton className="wrap page stack xl">
+    <div className="row prof-head">
+      <span className="mono-av xl sk" />
+      <div className="grow stack s">
+        <PageHeader eyebrow={t('Player', '玩家')} title={<SkT w={260} />} sub={<SkT w={150} />} />
+        <div className="row wrap-row"><SkBtn size="sm" w={96} /></div>
+      </div>
+    </div>
+    <Card pad><p className="mute"><SkT w={330} /></p></Card>
+  </Skeleton>
+);

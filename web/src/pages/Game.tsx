@@ -554,7 +554,7 @@ export const GameSkeleton = () => (
       <SkCrumbs n={3} />
       <header className="gp-head"><div className="grow"><h1><SkT w="min(560px, 80%)" /></h1><p className="lede"><SkT w="min(460px, 90%)" /></p></div></header>
       <div className="gp-top">
-        <div className="stage ink sk-stage" />
+        <div className="stage sk-stage" />
         <aside className="gp-cap surface">
           <div className="gp-buy">
             <div className="gp-price-row"><span className="gp-price"><SkT w={70} /></span></div>

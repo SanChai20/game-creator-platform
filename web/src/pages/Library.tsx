@@ -2,16 +2,15 @@
 // played, most recently played first (the full Continue row, paged), and the games they keep: every paid game they
 // bought (in the library from the moment the payment succeeds) and every free game they added from its page. Only
 // their own, from their account.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api, Fail, GameTile, Link, t, useAct, useData } from '../lib';
 import { WishlistSection } from '../wishlist-ui';
 import { Badge, Button, EmptyState, ListPager, PageHeader, Segmented } from '../ui';
-import { Skeleton, SkCard } from '../ui/skeleton';
-import { ContinueCard, useHide, type ContinueGame } from '../continue';
+import { Skeleton } from '../ui/skeleton';
+import { ContinueCard, ContinueCardSkeleton, useHide, type ContinueGame } from '../continue';
 import { SectionHead } from '../store';
-import { FollowingList } from '../follow';
+import { FollowingList, FollowingSkeleton } from '../follow';
 import type { GameCard } from '../lib';
-import { LibrarySkeleton } from '../skeletons';
 
 const CONT_PER = 12;
 const OWN_PER = 24;
@@ -101,7 +100,7 @@ export function Library() {
 
   return (
     <div className="wrap page">
-      <PageHeader eyebrow={t('Library', '游戏库')} title={t('Your games', '我的游戏')} actions={<Button to="/purchases" size="sm">{t('Purchases and refunds', '购买记录与退款')}</Button>} sub={t('The games you bought, the free games you added, and everything you played. Continue opens a game where you left off, on any device.', '你购买的游戏、你加入的免费游戏，以及你玩过的所有游戏。点“继续游戏”即可在任何设备上从上次离开的地方继续。')} />
+      <LibraryHead />
       {!contTotal && !played.length && !counts.all ? (
         <EmptyState title={t('Nothing here yet', '这里还是空的')} action={<Button to="/" variant="primary">{t('Find a game', '去找游戏')}</Button>}>{t('Games you buy are added here automatically. Add free games from their page, and games you play show up here with where you left off.', '你购买的游戏会自动出现在这里。免费游戏可以在游戏页面加入游戏库，玩过的游戏也会出现在这里，并记录你上次玩到哪里。')}</EmptyState>
       ) : (
@@ -139,10 +138,24 @@ export function Library() {
       {/* games coming soon, and paid games to buy later (src/wishlist.js) */}
       <WishlistSection />
       {/* the creators this player follows: their new games show up under the bell (web/src/follow.tsx) */}
-      <section id="following" className="lib-following">
-        <SectionHead title={t('Creators you follow', '你关注的创作者')} note={t('When one of them publishes a new game, it shows up under the bell.', '他们发布新游戏时，会出现在通知中。')} />
-        <FollowingList />
-      </section>
+      <FollowingSection list={<FollowingList />} />
     </div>
   );
 }
+
+const LibraryHead = () => <PageHeader eyebrow={t('Library', '游戏库')} title={t('Your games', '我的游戏')} actions={<Button to="/purchases" size="sm">{t('Purchases and refunds', '购买记录与退款')}</Button>} sub={t('The games you bought, the free games you added, and everything you played. Continue opens a game where you left off, on any device.', '你购买的游戏、你加入的免费游戏，以及你玩过的所有游戏。点“继续游戏”即可在任何设备上从上次离开的地方继续。')} />;
+/* the creators this player follows: their new games show up under the bell (web/src/follow.tsx) */
+const FollowingSection = ({ list }: { list: ReactNode }) => (
+  <section id="following" className="lib-following">
+    <SectionHead title={t('Creators you follow', '你关注的创作者')} note={t('When one of them publishes a new game, it shows up under the bell.', '他们发布新游戏时，会出现在通知中。')} />
+    {list}
+  </section>
+);
+/** The library while it loads: the same head, a row of Continue cards and the creators followed. */
+export const LibrarySkeleton = () => (
+  <Skeleton className="wrap page">
+    <LibraryHead />
+    <div className="stack xl library"><section><SectionHead title={t('Continue playing', '继续游玩')} /><div className="cont-grid">{[0, 1, 2, 3].map((i) => <ContinueCardSkeleton key={i} />)}</div></section></div>
+    <FollowingSection list={<FollowingSkeleton />} />
+  </Skeleton>
+);

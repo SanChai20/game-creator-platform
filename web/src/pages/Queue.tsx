@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { api, artStyle, blurb, shown, count, CoverImg, MatureTag, genreHue, genreName, Link, markSeen, navigate, num, price, RARITY, rarity, rarityHint, resetSeen, seenGames, t, Verdict, type GameCard } from '../lib';
 import { Button, EmptyState } from '../ui';
-import { Sk, SkBtn, Skeleton, SkLines, SkT } from '../ui/skeleton';
+import { Sk, SkBtn, Skeleton, SkT } from '../ui/skeleton';
 
 export function Queue() {
   const [pool, setPool] = useState<GameCard[] | null>(null), [i, setI] = useState(0), [round, setRound] = useState(0);
@@ -77,8 +77,8 @@ export const QueueSkeleton = () => (
       <span className="q-art"><span className="art sk" /></span>
       <div className="q-info">
         <div className="hero-tags"><Sk kind="tag" className="sk-badge" /><Sk kind="tag" className="sk-badge" /><Sk kind="tag" className="sk-badge" /></div>
-        <h2><SkT w="80%" /></h2>
-        <p className="lede"><SkLines lines={2} /></p>
+        <h2><SkT w={300} /></h2>
+        <p className="lede"><SkT w={360} /><br /><SkT w={220} /></p>
         <dl className="hero-facts">{[t('Players say', '玩家评价'), t('By', '作者'), t('Played', '游玩'), t('Price', '价格')].map((l, k) => <div key={k}><dt>{l}</dt><dd><SkT w={[86, 70, 64, 40][k]} /></dd></div>)}</dl>
         <div className="row wrapx q-act"><SkBtn size="lg" w={130} /><SkBtn size="lg" w={150} /></div>
       </div>

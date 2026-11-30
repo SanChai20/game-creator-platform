@@ -6,7 +6,7 @@ import { createPortal } from 'react-dom';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { ago, api, date, Fail, getLang, Link, navigate, num, query, t, useAct, useApp, useData, useLocation } from '../lib';
 import { Badge, Button, Card, Code, Label, Modal, Notice, PageHeader } from '../ui';
-import { Sk, Skeleton, SkRows, SkText } from '../ui/skeleton';
+import { Sk, Skeleton, SkBtn, SkRows, SkT, SkText } from '../ui/skeleton';
 import { StartCommand } from './Creators';
 import { agentTitle, answer, cancel, fold, launchAgent, quitAgent, reconnectNow, restart, rpc, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type ToolCall } from '../workbench/store';
 import { MemberBar, SteppingIn, TeamHeader, TeamPanel, TeamPaused, TeamSettings, memberName, shownTeams, teamOf } from '../workbench/team';
@@ -139,6 +139,17 @@ function WorkbenchOnComputer() {
   );
 }
 
+const WorkbenchHead = () => <PageHeader eyebrow={t('Console', '控制台')} title={t('Workbench', '工作台')}
+  sub={t('Your coding agents run on your computer and work here as a team: one leads and hands out tasks, the others report back, and you stay in charge.', '你的编程智能体在你的电脑上运行，在这里组成团队协作：一个主导并分派任务，其他智能体向它汇报，决定权始终在你。')} />;
+
+/** The workbench while it starts: the first-run page itself (its words need no data), with the start command for this
+ *  site and the list of connected computers still on its way. On a phone or tablet it is the page that says where to
+ *  open it. While agents run the bench takes the whole window instead, which only the live connection can tell. */
+export function WorkbenchSkeleton() {
+  if (!onComputer()) return <WorkbenchOnComputer />;
+  return <div className="wrap page"><WorkbenchHead /><div className="stack l"><Setup ov={null} conn="connecting" starters={[]} reloadOv={() => {}} /></div></div>;
+}
+
 function WorkbenchPage() {
   useRegistry();
   const loc = useLocation();
@@ -165,15 +176,14 @@ function WorkbenchPage() {
 
   return (
     <div className="wrap page">
-      <PageHeader eyebrow={t('Console', '控制台')} title={t('Workbench', '工作台')}
-        sub={t('Your coding agents run on your computer and work here as a team: one leads and hands out tasks, the others report back, and you stay in charge.', '你的编程智能体在你的电脑上运行，在这里组成团队协作：一个主导并分派任务，其他智能体向它汇报，决定权始终在你。')} />
+      <WorkbenchHead />
       <div className="stack l">
         {pair && <PairApproval code={pair} onDone={() => { navigate('/console/workbench', true); void ov.reload(); }} />}
         {ov.error && !ov.data && <Fail error={ov.error} retry={ov.reload} />}
         {reconnecting}
         {live.length
           ? <Bench bridges={live} starters={starters} teams={wb.teams} teamError={wb.teamError} ov={ov.data} reloadOv={ov.reload} />
-          : ov.data ? <Setup ov={ov.data} conn={wb.conn} starters={starters} reloadOv={ov.reload} /> : <div className="wb-first"><Card pad><Skeleton><SkRows n={5} thumb={false} /></Skeleton></Card><div className="wb-first-aside"><Card pad><Skeleton><SkRows n={3} thumb={false} /></Skeleton></Card><Card pad><Skeleton><SkRows n={1} thumb={false} /></Skeleton></Card></div></div>}
+          : <Setup ov={ov.data} conn={wb.conn} starters={starters} reloadOv={ov.reload} />}
       </div>
     </div>
   );
@@ -324,7 +334,7 @@ function AgentPicker({ ov, value, onChange, custom, setCustom, select = true }: 
 }
 
 /** Before any agent runs: one command to start the workbench in a folder, then a pick and a click to start agents. */
-function Setup({ ov, conn, starters, reloadOv }: { ov: Overview; conn: string; starters: BridgeState[]; reloadOv: () => void }) {
+function Setup({ ov, conn, starters, reloadOv }: { ov: Overview | null; conn: string; starters: BridgeState[]; reloadOv: () => void }) {
   return (
     <div className="wb-first">
       {starters.length ? <StartFirst starters={starters} /> : (
@@ -334,7 +344,7 @@ function Setup({ ov, conn, starters, reloadOv }: { ov: Overview; conn: string; s
               <h2>{t('Start the workbench in your game\'s folder', '在你的游戏文件夹中启动工作台')}</h2>
               <p className="mute">{t('Run this once. The first time, it shows a code: approve it on this page to connect the computer.', '运行一次即可。首次运行时会显示一个代码，在此页面确认即可连接这台电脑。')}</p>
             </div></div>
-            <StartCommand origin={ov.server} />
+            <StartCommand origin={ov?.server ?? location.origin} />
             <div className="wb-first-step"><span className="wb-first-n">2</span><div className="stack s grow">
               <h2>{t('Pick your agents here', '在这里选择智能体')}</h2>
               <p className="mute">{t('Claude, Codex, Gemini CLI and 30 more. Click to start one in that folder, add more the same way, and they work as a team.', 'Claude、Codex、Gemini CLI 等 30 多个。点击即可在该文件夹中启动一个，用同样方式添加更多，它们会组成团队协作。')}</p>
@@ -351,7 +361,7 @@ function Setup({ ov, conn, starters, reloadOv }: { ov: Overview; conn: string; s
             <li><b>{t('You stay in charge', '决定权在你')}</b>{t('Commands and file changes wait for your approval. Ctrl+C in the terminal stops everything.', '运行命令和修改文件都要等你批准。在终端按 Ctrl+C 即可全部停止。')}</li>
           </ul>
         </Card>
-        <Machines ov={ov} reload={reloadOv} />
+        {ov ? <Machines ov={ov} reload={reloadOv} /> : <MachinesSkeleton />}
       </div>
     </div>
   );
@@ -401,6 +411,11 @@ function StartFirst({ starters }: { starters: BridgeState[] }) {
     </Card>
   );
 }
+
+/** Connected computers on their way: the card's title and one computer's row. */
+const MachinesSkeleton = () => (
+  <Card title={t('Connected computers', '已连接的电脑')}><Skeleton><div className="wb-machine"><div className="grow stack s"><b className="clip"><SkT w={120} /></b><span className="dim fs-sm"><SkT w="80%" /></span></div><SkBtn size="sm" w={92} /></div></Skeleton></Card>
+);
 
 function Machines({ ov, reload }: { ov: Overview; reload: () => void }) {
   const { busy, act } = useAct();
@@ -560,7 +575,7 @@ function Bench({ bridges, starters, teams, teamError, ov, reloadOv }: { bridges:
           <div className="stack l">
             <p className="mute">{t('Run more agents side by side: one of each kind per folder. Each shows up in the list on the left.', '同时运行多个智能体：每个文件夹中每种智能体最多一个。每个都会出现在左侧列表中。')}</p>
             <AddAgent ov={ov} bridges={bridges} starters={starters} current={b} onStarted={(want) => { setWant(want); setAdding(false); }} />
-            <Machines ov={ov} reload={reloadOv} />
+            {ov ? <Machines ov={ov} reload={reloadOv} /> : <MachinesSkeleton />}
           </div>
         </SidePanel>
       )}

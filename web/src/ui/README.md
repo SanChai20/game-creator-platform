@@ -42,7 +42,15 @@ Tiers (`fx/gl.ts`): **live** (WebGL 2: the shader animates slowly), **still** (r
 
 ## Loading (`skeleton.tsx`, `../skeletons.tsx`)
 
-Nothing that waits on the network shows a spinner. `skeleton.tsx` has the pieces (`Sk`, `SkText`, `SkStats`, `SkCard`, `SkRows`, `SkTable`, `SkBars`, inside a `Skeleton` frame that announces "Loading" once); `../skeletons.tsx` composes them into the outline of each page with the page's own layout classes, so content lands where its outline was. `RouteSkeleton` picks the outline for a path and `AppSkeleton` adds the top bar's, for the moment before the app has its session. Parts that load on their own (search results, shelves, a player's progress, connected agents, filter lists) carry their own outline, and a picture shows the same sheen until it arrives. A new page that loads data returns its skeleton while `loading && !data`. With reduced motion the sheen stands still.
+Nothing that waits on the network shows a spinner, and nothing jumps when the data lands: every skeleton is the loaded page with only the data missing. `skeleton.tsx` has the pieces, inside a `Skeleton` frame that announces "Loading" once. The rules:
+
+- **Build it from the page's own markup.** Each page exports its skeleton next to itself (`HomeSkeleton`, `GameSkeleton`, `ProjectSkeleton`, …) and builds it from the same components and classes (`PageHeader`, `Card`, `Stat`, `ListRow`, `Table`, the page's layout classes). Pull a static part out (`QueueHead`, `GAMES_ASIDE`) rather than copy it, so the two cannot drift.
+- **Only the data is a placeholder.** Headings, labels, column names, tab names, help text and buttons that do not depend on the data are drawn as the real thing. Text on its way is an `SkT` placed inside the element that will hold it (an `h1`, a `dt`, a `td`), so it is exactly one line of that element's type at every width; `SkLines`/`SkText` for paragraphs, `SkBtn` for a button, `SkTable` (with the real column names) for a table, `SkShare`, `SkBars` for charts. Do not size text with fixed heights. Inside a box that shrinks to fit its content, give `SkT` a width in px, not %.
+- **The same counts.** A grid shows as many placeholders as the page shows on its first page (or the known total, if smaller), so the footer does not move.
+- **A part that loads on its own carries its own outline**, the same card with its title (feedback queue, cover, a card's table), instead of rendering nothing and then pushing the page down.
+- **Before the app has its session**, `RouteSkeleton` (`../route-skeleton.tsx`) draws the outline for a path under the real `Nav` (drawn `pending`, from the last visit's shape kept in `gcp.shell`) and the real area bar. Its branches are the pages' own skeletons, or the page itself drawn with `pending` (no requests) where the page needs no app state (`Browse`, `Categories`, `Category`, `CreatorStore`). A skeleton used there must not call `useApp`.
+
+A new page that loads data returns its skeleton while `loading && !data`, and adds its branch to `RouteSkeleton`. With reduced motion the sheen stands still.
 
 ## The store (`../store.tsx`, `../store.css`)
 

@@ -518,6 +518,8 @@
 .hero-pick .thumb.sk { transform: none; }
 .qband-fan > span:empty { background: rgb(var(--text-rgb) / .14); border-color: transparent; }
 .skel button:disabled { cursor: default; }
+.cont-art.sk { background: rgb(var(--text-rgb) / .09); }
+.cont-art.sk::after { display: none; }
 .stage.sk-stage { background: rgb(var(--text-rgb) / .09); box-shadow: none; }
 .skel .gp-cap { position: relative; top: 0; }
 .meta-missing { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 14px; font-weight: 600; }

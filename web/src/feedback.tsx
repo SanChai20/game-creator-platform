@@ -13,6 +13,7 @@
 import { Component, useCallback, useEffect, useRef, useState, type ReactNode, type DragEvent as RDragEvent, type PointerEvent as RPointerEvent } from 'react';
 import { ago, api, bytes, t, useAct, useData } from './lib';
 import { Badge, Button, Card, EmptyState, ListPager, Segmented, Textarea } from './ui';
+import { Skeleton, SkLines, SkT } from './ui/skeleton';
 import type { GameCapture } from './player';
 
 export type Tool = 'circle' | 'arrow' | 'box' | 'pen';
@@ -369,6 +370,11 @@ interface Item { id: string; version: number | null; note: string; marks: Mark[]
 
 /** The queue on the project page: what is waiting for the agent, with Remove. */
 const FB_PER = 10;
+/** The feedback card while its queue loads: its title, a few lines and the note under it. */
+export const FeedbackQueueSkeleton = () => (
+  <Card title={t('Feedback for your agent', '给智能体的反馈')}><Skeleton><div className="pad"><EmptyState compact title={<SkT w={130} />}><SkLines lines={3} w="90%" last="60%" /></EmptyState></div><p className="dim fs-sm pad" style={{ paddingTop: 0 }}><SkLines lines={2} /></p></Skeleton></Card>
+);
+
 export function FeedbackQueue({ projectId, stamp }: { projectId: string; stamp: number }) {
   const [page, setPage] = useState(1);
   const { data, reload } = useData<{ enabled: boolean; max_pending: number; keep_days: number; total?: number; pages?: number; items: Item[] }>(`/console/projects/${projectId}/feedback?page=${page}&per_page=${FB_PER}`);
@@ -378,7 +384,8 @@ export function FeedbackQueue({ projectId, stamp }: { projectId: string; stamp: 
   // the agent takes items off while the creator watches: keep the list fresh
   useEffect(() => { const i = setInterval(() => { if (document.visibilityState === 'visible') void reload(); }, 15000); return () => clearInterval(i); }, [reload]);
   const remove = useCallback((id: string) => act('rm' + id, async () => { await api(`/console/projects/${projectId}/feedback/${id}`, { method: 'DELETE' }); await reload(); }), [act, projectId, reload]);
-  if (!data || (!data.enabled && !(data.total || data.items.length))) return null;
+  if (!data) return <FeedbackQueueSkeleton />;
+  if (!data.enabled && !(data.total || data.items.length)) return null;
   const items = data.items;
   const total = data.total ?? items.length;
   return (

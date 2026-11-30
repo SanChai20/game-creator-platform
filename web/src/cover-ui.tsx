@@ -3,9 +3,18 @@
 import { useRef, useState } from 'react';
 import { errorMessage, t, useApp, useData } from './lib';
 import { Button } from './ui';
+import { Sk, SkBtn, SkLines } from './ui/skeleton';
 import './follow.css';
 
 type CoverState = { cover: string | null; spec: { width: number; height: number; max_bytes: number } };
+
+/** The cover panel while it loads: the picture's frame, the note beside it and the button. */
+export const CoverUploadSkeleton = ({ compact }: { compact?: boolean }) => (
+  <div className={'cover-up' + (compact ? ' compact' : '')} aria-hidden="true">
+    <Sk kind="box" className="cover-up-art" />
+    <div className="stack s"><span className="dim fs-sm"><SkLines lines={3} /></span><div className="row wrap-row"><SkBtn size="sm" w={110} /></div></div>
+  </div>
+);
 
 export function CoverUpload({ id, onChange, compact }: { id: string; onChange?: () => void; compact?: boolean }) {
   const { toast } = useApp(), { data, reload } = useData<CoverState>(`/console/projects/${id}/cover`);
@@ -21,7 +30,7 @@ export function CoverUpload({ id, onChange, compact }: { id: string; onChange?: 
       toast(t('Cover uploaded.', '封面已上传。'));
     } catch (e) { toast((e as Error).message, true); } finally { setBusy(false); if (input.current) input.current.value = ''; }
   };
-  if (!data) return null;
+  if (!data) return <CoverUploadSkeleton compact={compact} />;
   return (
     <div className={'cover-up' + (compact ? ' compact' : '')}>
       <div className="cover-up-art">{data.cover ? <img src={data.cover} alt={t('Current cover', '当前封面')} /> : <span>{t('No cover yet', '还没有封面')}</span>}</div>

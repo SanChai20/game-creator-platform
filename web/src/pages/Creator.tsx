@@ -6,11 +6,11 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { ago, api, blurb, CoverImg, count, date, Fail, GameTile, genreHue, genreName, Link, MatureTag, num, PriceTag, shown, t, useApp, useData, Verdict, artStyle, type GameCard } from '../lib';
 import { Button, EmptyState, ListPager, Notice, Segmented } from '../ui';
-import { Skeleton, Sk } from '../ui/skeleton';
+import { Skeleton, Sk, SkBtn, SkCrumbs, SkT } from '../ui/skeleton';
 import { SectionHead } from '../store';
 import { creatorPath, FollowButton, Monogram } from '../follow';
 import '../follow.css';
-import { CreatorPageSkeleton, SkGame, SpotlightSkeleton } from '../skeletons';
+import { SkGame } from '../skeletons';
 
 interface Profile {
   creator: { id: string; name: string; joined_at: number; creator_since: number | null; followers: number; games: number; plays: number; playing: number; rating: number | null; rating_count: number; first_release: number | null; latest_release: number | null };
@@ -159,10 +159,48 @@ function AllGames({ id, total }: { id: string; total: number }) {
       <SectionHead title={total === 1 ? t('Their game', 'TA 的游戏') : t('All {n} games', '全部 {n} 款游戏', { n: num(total) })}>
         {total > 1 && <Segmented label={t('Sort', '排序')} value={sort} onChange={setSort} options={[['played', t('Most played', '最多人玩')], ['new', t('Newest', '最新')], ['top', t('Top rated', '评分最高')]]} />}
       </SectionHead>
-      {games === null ? <Skeleton><div className="grid browse-grid">{Array.from({ length: Math.min(total, 8) }, (_, i) => <SkGame key={i} />)}</div></Skeleton>
+      {games === null ? <Skeleton><div className="grid browse-grid">{Array.from({ length: Math.min(total, PAGE) }, (_, i) => <SkGame key={i} />)}</div></Skeleton>
         : <div className="grid browse-grid" aria-busy={busy}>{games.map((g) => <GameTile key={g.id} g={g} />)}</div>}
       <ListPager page={page} total={totalCount} perPage={PAGE} onPage={go} />
     </section>
   );
 }
 
+
+/** The spotlight's outline while its games load: the same cards, art on the left and lines on the right. */
+function SpotlightSkeleton({ n, bare }: { n: number; bare?: boolean }) {
+  const cards = Array.from({ length: n }, (_, i) => (
+    <div key={i} className="cp-feat surface sk-feat">
+      <span className="art sk" />
+      <span className="cp-feat-b">
+        <Sk kind="tag" className="sk-stick" />
+        <b className="cp-feat-t"><SkT w={180} /></b>
+        <span className="cp-feat-l"><SkT w={240} /><br /><SkT w={160} /></span>
+        <span className="cp-feat-m"><SkT w={60} /><Sk kind="tag" className="sk-badge" /><SkT w={56} /></span>
+        <span className="cp-feat-cta"><SkBtn size="sm" w={96} /><span className="cp-feat-p"><SkT w={34} /></span></span>
+      </span>
+    </div>
+  ));
+  return bare ? <section className="cp-spot">{cards}</section> : <Skeleton className="cp-spot">{cards}</Skeleton>;
+}
+
+/** A creator's page while it loads: the band with their name and figures, the two highlights and their games. */
+export const CreatorPageSkeleton = () => (
+  <Skeleton className="wrap page cp">
+    <SkCrumbs n={2} />
+    <section className="cp-hero ink has-art">
+      <span className="cp-art"><span className="art sk" /></span>
+      <div className="cp-id">
+        <span className="mono-av xl sk" />
+        <div className="cp-who"><span className="eyebrow sig">{t('Creator', '创作者')}</span><h1><SkT w={300} /></h1><p className="cp-since"><span><SkT w={130} /></span><span><SkT w={150} /></span></p></div>
+      </div>
+      <div className="cp-acts"><SkBtn size="lg" w={120} /><SkBtn w={80} /></div>
+      <dl className="cp-hud">{[t('Followers', '关注者'), t('Games', '游戏'), t('Plays', '游玩次数'), t('Players say', '玩家评价')].map((l, k) => <div key={k}><dt>{l}</dt><dd className="num"><SkT w={[24, 24, 52, 70][k]} /></dd></div>)}</dl>
+    </section>
+    <SpotlightSkeleton n={2} bare />
+    <section className="cp-games">
+      <header className="sh"><div className="grow"><h2><SkT w={220} /></h2></div><span className="seg"><SkBtn size="sm" w={210} /></span></header>
+      <div className="grid browse-grid">{Array.from({ length: 8 }, (_, i) => <SkGame key={i} />)}</div>
+    </section>
+  </Skeleton>
+);

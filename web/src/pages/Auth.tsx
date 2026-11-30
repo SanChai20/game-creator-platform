@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { announceAuth } from '../account-sync';
 import { api, ApiError, artStyle, shown, Link, navigate, num, query, t, useApp, useData, type GameCard } from '../lib';
 import { Button, CelScene, Eyebrow, Field, Input, Notice } from '../ui';
-import { PageSkeleton } from '../skeletons';
+import { SkBtn, SkLines, SkT } from '../ui/skeleton';
 import { getPasskey, passkeyAutofill, passkeyCancelled, passkeysSupported } from '../passkey';
 import { legalTitle } from './Legal';
 
@@ -42,6 +42,30 @@ function useCooldown(): [number, () => void] {
  * code when two-factor is on), or a passkey. Signing up: a display name and the email, then the link we email, which
  * creates the account when it is opened (the Verify page).
  */
+/** The sign-in and sign-up pages while the app starts: the same split, the scene (it needs no session) and the form
+ *  with its words; only the app's own name waits for the settings, and the last visit's name stands in for it. */
+export function AuthSkeleton({ mode, tools, brand }: { mode: 'login' | 'signup'; tools?: ReactNode; brand: string }) {
+  const forAgent = safeNext(query().get('next')).startsWith('/authorize') || safeNext(query().get('next')).startsWith('/device');
+  return (
+    <div className={'auth split' + (forAgent ? ' solo' : '')} aria-busy="true">
+      {!forAgent && <Showcase />}
+      <div className="auth-side">
+        <div className="auth-top"><Link to="/" className="brand" aria-label={brand}><i className="logo" aria-hidden="true" /><span>{brand}</span></Link><span className="auth-tools">{tools}</span></div>
+        <div className="auth-card">
+          <div className="stack"><Eyebrow tone="accent">{brand}</Eyebrow><h1>{mode === 'login' ? t('Welcome back', '欢迎回来') : t('Create your account', '创建账户')}</h1><p className="mute"><SkLines lines={1} /></p></div>
+          {mode === 'signup' && <Field label={t('Display name', '显示名称')}><Input disabled /></Field>}
+          <Field label={t('Email', '邮箱')} hint={mode === 'login' ? t('We email you a code to sign in. There are no passwords.', '我们会通过邮件发送登录验证码，无需密码。') : t('We email you a link to confirm it. There are no passwords.', '我们会通过邮件发送确认链接，无需密码。')}><Input type="email" disabled /></Field>
+          <Button variant="primary" size="lg" block disabled>{mode === 'login' ? t('Email me a code', '通过邮件发送验证码') : t('Email me a link', '通过邮件发送链接')}</Button>
+          {mode === 'signup' && <p className="auth-terms">{t('By creating an account you agree to the {terms} and the {privacy}.', '创建账户即表示你同意{terms}和{privacy}。').split(/(\{terms\}|\{privacy\})/).map((part, i) => part === '{terms}' ? <a key={i} href="/legal/terms" target="_blank" rel="noopener">{legalTitle('terms')}</a> : part === '{privacy}' ? <a key={i} href="/legal/privacy" target="_blank" rel="noopener">{legalTitle('privacy')}</a> : part)}</p>}
+          {mode === 'login' && passkeysSupported() && <><div className="auth-or" aria-hidden="true"><span>{t('or', '或')}</span></div><Button size="lg" block disabled icon={<KeyIcon />}>{t('Sign in with a passkey', '使用通行密钥登录')}</Button></>}
+          <p className="mute switch-line">{mode === 'login' ? t('New here?', '还没有账户？') : t('Already have an account?', '已有账户？')} <span className="sig">{mode === 'login' ? t('Create an account', '立即注册') : t('Sign in', '登录')}</span></p>
+        </div>
+        <Link to="/" className="auth-home"><span aria-hidden="true">←</span> {t('Back to the store', '返回商店')}</Link>
+      </div>
+    </div>
+  );
+}
+
 export function Auth({ mode, tools }: { mode: 'login' | 'signup'; tools?: ReactNode }) {
   const { user, config } = useApp(), next = safeNext(query().get('next'));
   useEffect(() => { if (user) go(next); }, [user]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -215,7 +239,7 @@ export function Verify() {
         <p className="mute">{tk ? authError(error) : t('The link is missing its token.', '链接缺少令牌参数。')}</p>
         <Button to="/signup" variant="primary" size="lg" block>{t('Get a new link', '获取新的链接')}</Button>
         <p className="mute switch-line">{t('Already have an account?', '已有账户？')} <Link to="/login" className="sig">{t('Sign in', '登录')}</Link></p>
-      </> : !data ? <PageSkeleton /> : <>
+      </> : !data ? <><h1><SkT w="70%" /></h1><p className="mute"><SkLines lines={2} /></p><SkBtn size="lg" w="100%" /></> : <>
         <h1>{data.exists ? t('Sign in to your account', '登录你的账户') : t('Create your account', '创建账户')}</h1>
         <p className="mute">{data.exists
           ? t('{email} already has an account. This link signs you in to it.', '{email} 已经有账户了。此链接会让你登录该账户。', { email: data.email })
@@ -292,7 +316,7 @@ export function ClaimAdmin() {
     try { await api('/claim-admin', { body: { token } }); await refresh(); setState('done'); }
     catch (e) { setMsg((e as Error).message); setState('fail'); }
   };
-  if (!user) return <PageSkeleton />;
+  if (!user) return <div className="auth"><div className="auth-card wide" aria-busy="true"><Eyebrow tone="accent">{t('Platform setup', '平台初始化')}</Eyebrow><h1>{t('Claim the admin console', '认领管理后台')}</h1><p className="mute"><SkLines lines={2} /></p><SkBtn size="lg" w="100%" /></div></div>;
   return (
     <div className="auth"><div className="auth-card wide">
       <Eyebrow tone="accent">{t('Platform setup', '平台初始化')}</Eyebrow>
