@@ -130,7 +130,7 @@ export function PadPrompt() {
   }), []);
   if (!show) return null;
   return (
-    <div className="tv-prompt" role="dialog" aria-modal="true" aria-label={t('Controller connected', '已连接手柄')}>
+    <div className="tv-prompt surface-float" role="dialog" aria-modal="true" aria-label={t('Controller connected', '已连接手柄')}>
       <b>{t('Controller connected', '已连接手柄')}</b>
       <span>{t('Browse and play with it in big-screen mode.', '在大屏模式下用手柄浏览和游玩。')}</span>
       <span className="row">

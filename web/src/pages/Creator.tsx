@@ -119,7 +119,7 @@ function Spotlight({ newest, best }: { newest: GameCard | null; best: GameCard |
   return (
     <section className="cp-spot" aria-label={t('Highlights', '精选')}>
       {cards.map(([g, label]) => (
-        <Link key={g.id} to={`/g/${g.slug}`} className="cp-feat" style={{ '--h': g.tags[0] ? genreHue(g.tags[0]) : 350 } as CSSProperties}>
+        <Link key={g.id} to={`/g/${g.slug}`} className="cp-feat surface" style={{ '--h': g.tags[0] ? genreHue(g.tags[0]) : 350 } as CSSProperties}>
           <span className="art" style={g.cover ? undefined : artStyle(g.slug)}>{g.cover ? <CoverImg g={g} src={g.cover} /> : <span className="mono-title">{g.title}</span>}<MatureTag g={g} /></span>
           <span className="cp-feat-b">
             <span className="stick">{label}</span>

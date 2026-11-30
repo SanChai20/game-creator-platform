@@ -55,7 +55,7 @@ export function GiftDialog({ mode, slug, title, cents, gift, preselect, onClose,
             {!pg.slice.length ? <p className="mute fs-sm">{t('No friends match.', '没有匹配的好友。')}</p> : (
               <ul className="gift-friends" role="radiogroup" aria-label={t('Friends', '好友')}>{pg.slice.map((f) => {
                 const ok = usable(f);
-                return <li key={f.id}><label className={'gift-friend' + (ok ? '' : ' off')}>
+                return <li key={f.id}><label className={'gift-friend surface-sub' + (ok ? '' : ' off')}>
                   <input type="radio" name="gift-friend" value={f.id} checked={pick === f.id} disabled={!ok} onChange={() => setPick(f.id)} />
                   <span className="grow clip"><b>{f.name}</b></span>
                   {mode === 'give' && f.owned ? <span className="dim fs-sm">{t('Already has it', '已拥有')}</span>

@@ -79,7 +79,7 @@ export function SearchBox({ initial = '', autoFocus, big, hotkey, onSubmit }: { 
         role="combobox" aria-expanded={show} aria-controls={id} aria-autocomplete="list" aria-activedescendant={sel >= 0 ? `${id}-${sel}` : undefined} aria-label={t('Search games', '搜索游戏')} />
       {(big || hotkey) && !q && <kbd className="sbox-k" aria-hidden="true">/</kbd>}
       {show && (
-        <div className="sbox-pop" id={id} role="listbox">
+        <div className="sbox-pop surface-float" id={id} role="listbox">
           {hits.map(shown).map((g, i) => (
             <Link key={g.id} to={`/g/${g.slug}`} className={'sbox-row' + (i === sel ? ' on' : '')} onClick={() => setOpen(false)}>
               <span className="thumb" id={`${id}-${i}`} role="option" aria-selected={i === sel} style={g.cover ? undefined : artStyle(g.slug)}>{g.cover && <CoverImg g={g} src={g.cover} />}</span>
@@ -121,7 +121,7 @@ export function StoreBar() {
             <i className="sbar-grid" aria-hidden="true" />{t('Categories', '分类')}<em className="caret" aria-hidden="true" />
           </button>
           {open && (
-            <div className="mega" role="menu">
+            <div className="mega surface-float" role="menu">
               <div className="mega-h"><b>{t('Browse by category', '按分类浏览')}</b><Link to="/categories" className="sh-all">{t('All categories', '全部分类')} <em>→</em></Link></div>
               <div className="mega-grid">
                 {genres.slice(0, 30).map((g) => <Link key={g.tag} to={`/c/${encodeURIComponent(g.tag)}`} className="mega-i" style={hue(g.tag)}><i aria-hidden="true" /><span className="clip">{genreName(g.tag)}</span><small className="num">{num(g.n)}</small></Link>)}
@@ -252,7 +252,7 @@ export function GameRow({ g: raw, onFocus, active, rank }: { g: GameCard; onFocu
 function Preview({ g: raw }: { g: GameCard }) {
   const g = shown(raw), R = RARITY[rarity(g)];
   return (
-    <Link to={`/g/${g.slug}`} className="tl-prev" key={g.id} style={hue(g.tags[0])}>
+    <Link to={`/g/${g.slug}`} className="tl-prev surface" key={g.id} style={hue(g.tags[0])}>
       <span className="art" style={g.cover ? undefined : artStyle(g.slug)}>{g.cover && <CoverImg g={g} src={g.cover} />}<MatureTag g={g} /></span>
       <span className="tl-prev-b">
         <b>{g.title}</b>
@@ -341,7 +341,7 @@ export function Since({ newCount, since, recent: showRecent = true }: { newCount
   return (
     <div className="since">
       {recent.length > 0 && (
-        <div className="since-recent">
+        <div className="since-recent surface">
           <span className="since-h">{t('Jump back in', '继续玩')}</span>
           <div className="since-list">{recent.map(shown).map((r) => (
             <Link key={r.slug} to={`/g/${r.slug}`} className="since-item">
