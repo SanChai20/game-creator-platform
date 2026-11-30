@@ -4,7 +4,7 @@
 // requests waiting for an answer.
 import { useSyncExternalStore } from 'react';
 
-export interface BridgeInfo { id: string; link?: string; at: number; agent?: string; agentId?: string; host?: string; cwd?: string; os?: string; version?: string; startedAt?: number; launch?: boolean; child?: boolean }
+export interface BridgeInfo { id: string; link?: string; at: number; agent?: string; agentId?: string; host?: string; cwd?: string; os?: string; version?: string; startedAt?: number; launch?: boolean; child?: boolean; starter?: boolean }
 export interface SessionInfo {
   sessionId: string; title: string; cwd: string; createdAt: number; updatedAt: number; running: boolean; attached: boolean; stopReason: string | null; trimmed?: boolean;
   modes: { currentModeId: string; availableModes: { id: string; name: string; description?: string }[] } | null;

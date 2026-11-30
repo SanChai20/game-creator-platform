@@ -1,13 +1,39 @@
 import { useState } from 'react';
+import { onComputer } from '../device-kind';
 import { price, t, usd, useApp } from '../lib';
 import { Button, Card, CelScene, Code, Eyebrow, Segmented, Steps } from '../ui';
 import BRIDGE_PKG from '../../../acp-bridge/package.json';
+import { guessOs, startCommand, type StartOs } from '../workbench/start-command';
 
 /** The command that starts the workbench's bridge with an agent (src/acp.ts bridgeCommand says the same). */
 export function acpCommand(origin: string, agent = 'claude-acp', custom?: string, name?: string) {
   const base = `npx -y ${origin}/acp/hearthcade-acp-${BRIDGE_PKG.version}.tgz`, server = origin === 'https://hearthcade.com' ? '' : ` --server ${origin}`;
   const label = name && name.trim() ? ` --name "${name.trim().replace(/["\\$`]/g, '')}"` : '';
   return custom !== undefined ? `${base}${server}${label} -- ${custom}` : `${base} ${agent}${server}`;
+}
+
+const OS_KEY = 'wb.os';
+/** The start command with a tab per system, the right one picked, and what it does. */
+export function StartCommand({ origin, custom, name }: { origin: string; custom?: string; name?: string }) {
+  const [os, setOs] = useState<StartOs>(() => { try { const v = localStorage.getItem(OS_KEY); if (v === 'mac' || v === 'windows' || v === 'linux') return v; } catch { /* private */ } return guessOs(); });
+  const pick = (v: StartOs) => { setOs(v); try { localStorage.setItem(OS_KEY, v); } catch { /* private */ } };
+  const script = `${origin}/acp/start.${os === 'windows' ? 'ps1' : 'sh'}`;
+  return (
+    <div className="stack s wb-startcmd">
+      <p className="wb-ws-note surface-sub"><b>{t('The folder you run it in becomes the workspace.', '运行命令时所在的文件夹就是工作区。')}</b> {t('Every agent you start from this page works in that folder, with the files in it, and nowhere else.', '你从这个页面启动的每个智能体都会在这个文件夹中、使用其中的文件工作，不会去别处。')}</p>
+      <Segmented<StartOs> label={t('Your computer', '你的电脑')} value={os} onChange={pick} options={[['mac', 'macOS'], ['windows', 'Windows'], ['linux', 'Linux']]} />
+      <Code text={startCommand(origin, os, custom, name)} />
+      <p className="dim fs-sm">
+        {os === 'windows'
+          ? t('Open PowerShell in your game\'s folder (in File Explorer, open the folder, type powershell in the address bar and press Enter) and paste this.', '在你的游戏文件夹中打开 PowerShell（在文件资源管理器中打开该文件夹，在地址栏输入 powershell 并回车），然后粘贴这行命令。')
+          : os === 'mac'
+            ? t('Open Terminal in your game\'s folder (in Finder, right-click the folder and choose New Terminal at Folder) and paste this.', '在你的游戏文件夹中打开终端（在访达中右键点按该文件夹，选择“新建位于文件夹位置的终端窗口”），然后粘贴这行命令。')
+            : t('Open a terminal in your game\'s folder and paste this.', '在你的游戏文件夹中打开终端，然后粘贴这行命令。')}{' '}
+        {t('Nothing to install first: it sets up what it needs in your home folder and checks every download.', '无需事先安装任何东西：它会把所需内容放在你的用户目录中，并校验每个下载文件。')}{' '}
+        <a href={script} target="_blank" rel="noreferrer">{t('See exactly what it runs', '查看它具体运行的内容')}</a>
+      </p>
+    </div>
+  );
 }
 
 type Way = 'mcp' | 'acp';
@@ -50,7 +76,9 @@ export function ConnectChoice({ initial }: { initial?: Way }) {
       {way === 'mcp' ? <ConnectAgent /> : (
         <div className="stack">
           <p className="mute fs-sm">{WAY_TEXT.team()}</p>
-          <div className="row wrapx"><Button variant="primary" size="sm" to="/console/workbench">{t('Open the workbench', '打开工作台')} <em aria-hidden="true">→</em></Button></div>
+          {onComputer()
+            ? <div className="row wrapx"><Button variant="primary" size="sm" to="/console/workbench">{t('Open the workbench', '打开工作台')} <em aria-hidden="true">→</em></Button></div>
+            : <p className="dim fs-sm">{t('The workbench runs on a computer: open this page on Windows, macOS or Linux to start.', '工作台需要在电脑上使用：请在 Windows、macOS 或 Linux 上打开此页面开始。')}</p>}
         </div>
       )}
     </div>
@@ -158,7 +186,9 @@ export function Creators() {
                 <div className="row"><span className="way-tag">{t('Recommended', '推荐')}</span><b>{WAY_TEXT.bench.title()}</b></div>
                 <span className="mute">{WAY_TEXT.bench.sub()}</span>
                 <span className="mute">{t('Put several agents in one game folder and the workbench coordinates them: one leads and hands out tasks, the others report back, and you stay in charge.', '把几个智能体放进同一个游戏文件夹，工作台会协调它们：一个主导并分派任务，其他智能体向它汇报，决定权始终在你。')}</span>
-                <div className="row"><Button size="sm" to="/console/workbench">{t('Open the workbench', '打开工作台')} <em aria-hidden="true">→</em></Button></div>
+                {onComputer()
+                  ? <div className="row"><Button size="sm" to="/console/workbench">{t('Open the workbench', '打开工作台')} <em aria-hidden="true">→</em></Button></div>
+                  : <span className="dim fs-sm">{t('The workbench runs on a computer: open this page on Windows, macOS or Linux to start.', '工作台需要在电脑上使用：请在 Windows、macOS 或 Linux 上打开此页面开始。')}</span>}
               </div>
             </Card>
             <Card pad>

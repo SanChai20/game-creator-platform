@@ -71,6 +71,7 @@ import { ensurePicks, oldPicksStmt, runJob } from './rankings';
 import { engagementStmt, graduate, tuneStmts } from './store-quality';
 import { desktop } from './desktop';
 import { acpApi, acpCleanupStmts, acpMachine, acpRegistry, BRIDGE_FILE } from './acp';
+import { serveInstaller } from '../acp-bridge/install/fill.mjs';
 export { GameRoom } from './room';
 export { Matchmaker } from './matchmaker';
 export { BotFleet } from './bots';
@@ -155,6 +156,18 @@ app.get('/acp/:file{hearthcade-acp-[0-9.]+\\.tgz}', async (c) => {
   const r = await c.env.ASSETS.fetch(new Request(new URL(`/acp/${BRIDGE_FILE}`, c.req.url)));
   if (!r.ok) return c.text('Not found', 404);
   return new Response(r.body, { headers: { 'content-type': 'application/gzip', 'cache-control': current ? 'public, max-age=86400' : 'no-cache', 'access-control-allow-origin': '*' } });
+});
+
+// The one command per system that starts the workbench on a creator's computer (acp-bridge/install, filled in by
+// scripts/prepare.mjs): it downloads Node.js if needed and the bridge, checks both against the SHA-256 sums written in
+// it, and runs the bridge. Pinned to this site's own address, which is filled in here.
+app.get('/acp/:file{start\\.[a-z0-9]+}', async (c) => {
+  const file = c.req.param('file');
+  if (file !== 'start.sh' && file !== 'start.ps1') return c.text('Not found', 404);
+  const r = await c.env.ASSETS.fetch(new Request(new URL(`/acp/${file}`, c.req.url)));
+  const text = r.ok ? serveInstaller(await r.text(), c.get('origin')) : null;
+  if (text === null) return c.text('Not found', 404);
+  return c.body(text, 200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff' });
 });
 
 // The ACP Registry the workbench follows: the page lists it, the bridge starts agents from it.
