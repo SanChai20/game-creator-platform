@@ -3,6 +3,8 @@
 #
 #   curl -fsSL __SERVER__/acp/start.sh | sh
 #
+# (Without curl, as on some Linux installs: wget -qO- __SERVER__/acp/start.sh | sh)
+#
 # What it does, and nothing else:
 #   1. Uses Node.js 22 or newer if this computer has it. If not, downloads Node.js __NODE_VERSION__ from nodejs.org once,
 #      checks its SHA-256 against the sum written below, and keeps it in ~/.hearthcade/runtime (nothing is installed
@@ -25,7 +27,9 @@ main() {
 
   say() { printf '%s\n' "$*"; }
   die() { printf '\033[31mx\033[0m %s\n' "$*" >&2; exit 1; }
-  command -v curl >/dev/null 2>&1 || die "This needs curl."
+  if command -v curl >/dev/null 2>&1; then fetch=curl
+  elif command -v wget >/dev/null 2>&1; then fetch=wget
+  else die "This needs curl or wget. Install one with your package manager (for example apt install curl), then run this again."; fi
   command -v tar >/dev/null 2>&1 || die "This needs tar."
   sum() {
     if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d ' ' -f 1
@@ -34,8 +38,14 @@ main() {
   }
   # $1 url, $2 file, $3 the SHA-256 it must have
   get() {
-    case "$1" in https://*) proto='=https' ;; *) proto='=http,https' ;; esac
-    curl -fSL --proto "$proto" --retry 3 --progress-bar -o "$2" "$1" || die "Could not download $1"
+    if [ "$fetch" = curl ]; then
+      case "$1" in https://*) proto='=https' ;; *) proto='=http,https' ;; esac
+      curl -fSL --proto "$proto" --retry 3 --progress-bar -o "$2" "$1" || die "Could not download $1"
+    else
+      # GNU wget can refuse a redirect to plain http; BusyBox wget has neither option
+      opts=''; case "$1" in https://*) wget --help 2>&1 | grep -q https-only && opts='--https-only --tries=3' ;; esac
+      wget -q $opts -O "$2" "$1" || die "Could not download $1"
+    fi
     got=$(sum "$2")
     [ "$got" = "$3" ] || { rm -f "$2"; die "The download of $1 does not match its checksum (got $got). Nothing was run. Try again later."; }
   }
