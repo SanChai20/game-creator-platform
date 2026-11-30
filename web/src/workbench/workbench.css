@@ -587,3 +587,12 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb.resizing, .wb.resizing * { cursor: col-resize !important; user-select: none; }
 .wb-oncomputer { max-width: 640px; }
 .wb-oncomputer h2, .wb-oncomputer p { margin: 0; }
+/* the start command, as three short steps: where to run it, the command, keep the window open */
+.wb-run { margin: 0; padding: 0 0 0 1.4em; display: grid; gap: 12px; list-style: decimal; }
+.wb-run li { display: list-item; padding-left: 2px; }
+.wb-run li > * { display: block; }
+.wb-run li > * + * { margin-top: 6px; }
+.wb-run li::marker { color: var(--text-3); font-weight: 600; font-size: var(--fs-sm); }
+.wb-run li > b { font-weight: 600; color: var(--text); }
+.wb-run li > span { font-size: var(--fs-sm); color: var(--text-2); line-height: 1.5; }
+.wb-run .wb-alt { font-family: var(--font-mono); font-size: .95em; overflow-wrap: anywhere; }

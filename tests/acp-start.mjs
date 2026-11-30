@@ -4,7 +4,7 @@
 // the bridge once, refuses a tampered download without running anything, and starts the bridge in the folder it runs in.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, mkdtempSync, existsSync, readdirSync, realpathSync } from 'node:fs';
+import { readFileSync, mkdtempSync, existsSync, readdirSync, realpathSync, symlinkSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
@@ -130,9 +130,9 @@ function bridgeTgz() {
   blocks.push(Buffer.alloc(1024));
   return gzipSync(Buffer.concat(blocks));
 }
-function runSh(script, cwd, home) {
+function runSh(script, cwd, home, path = process.env.PATH) {
   return new Promise((ok) => {
-    const p = spawn('sh', [], { cwd, env: { PATH: process.env.PATH, HOME: home, HEARTHCADE_HOME: join(home, '.hearthcade'), HEARTHCADE_NO_BROWSER: '1' } });
+    const p = spawn('sh', [], { cwd, env: { PATH: path, HOME: home, HEARTHCADE_HOME: join(home, '.hearthcade'), HEARTHCADE_NO_BROWSER: '1' } });
     let out = ''; p.stdout.on('data', (d) => { out += d; }); p.stderr.on('data', (d) => { out += d; });
     p.on('exit', (code) => ok({ code, out }));
     p.stdin.end(script);
@@ -158,6 +158,24 @@ test('start.sh for real: downloads and checks the bridge once, then starts it in
     assert.equal(s.hits.tgz, 1);
     assert.equal(s.hits.pair, 2);
   } finally { s.close(); }
+});
+
+test('start.sh without curl uses wget (some Linux installs have only wget), and still checks the download', async (t) => {
+  if (!['/usr/bin/wget', '/bin/wget'].some((f) => existsSync(f))) return t.skip('no wget here');
+  // a PATH with every tool the script needs except curl
+  const bin = mkdtempSync(join(tmpdir(), 'no-curl-'));
+  for (const c of ['wget', 'tar', 'gzip', 'sha256sum', 'cut', 'rm', 'mkdir', 'touch', 'find', 'grep', 'cat', 'uname', 'sh']) { const at = ['/usr/bin/', '/bin/'].map((d) => d + c).find((f) => existsSync(f)); if (at) symlinkSync(at, join(bin, c)); }
+  symlinkSync(process.execPath, join(bin, 'node'));
+  const tgz = bridgeTgz(), sha = createHash('sha256').update(tgz).digest('hex');
+  for (const [body, good] of [[tgz, true], [(() => { const b = Buffer.from(tgz); b[b.length - 30] ^= 0xff; return b; })(), false]]) {
+    const s = await site(body);
+    try {
+      const home = mkdtempSync(join(tmpdir(), 'hc-home-')), game = realpathSync(mkdtempSync(join(tmpdir(), 'game-')));
+      const r = await runSh(serveInstaller(filled(SH, sha), s.origin), game, home, bin);
+      if (good) { assert.equal(s.hits.pair, 1, 'the bridge ran: ' + r.out); assert.equal(s.hits.pairBody.cwd, game); }
+      else { assert.match(r.out, /does not match its checksum/); assert.equal(s.hits.pair, 0); }
+    } finally { s.close(); }
+  }
 });
 
 test('start.sh refuses a download that does not match its sum, and runs nothing', async () => {
