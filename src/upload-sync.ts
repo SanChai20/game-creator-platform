@@ -6,7 +6,7 @@
 import { AppError, bad, type Env, type Project } from './env';
 import { deleteFile, listFiles, putFile, storedMetadata, wsKey, type FileRow } from './projects';
 import { getSettings } from './settings';
-import { assertFits, budgetOf, type Pending } from './storage';
+import { assertFits, budgetOf, limitOf, type Pending } from './storage';
 import { cleanPath, now, readCapped, sha256 } from './util';
 // @ts-ignore plain JS module
 import { UPLOAD_HEAD, nonWebUpload } from './upload-check.js';
@@ -113,6 +113,9 @@ export async function putStream(env: Env, p: Project, ws: string, rawPath: strin
   // the total is looked at again; if the workspace no longer fits, the file that just arrived is the one that goes.
   const settle = async (row: FileRow) => {
     if (!expectSha || size <= had) return row;
+    const now = await env.DB.prepare('SELECT COALESCE(SUM(size), 0) AS bytes, COUNT(*) AS files FROM files WHERE project_id = ?').bind(ws).first<{ bytes: number; files: number }>();
+    const limit = limitOf(s, p, pending);
+    if (!now || (now.bytes <= limit.bytes && now.files <= limit.files)) return row;
     try { assertFits(s, p, (await listFiles(env, ws)).filter((f) => f.path !== path), [{ path, size }], [], pending); }
     catch (e) { await deleteFile(env, ws, path); throw e; }
     return row;

@@ -22,14 +22,20 @@ export interface StorageRequest {
 /** What a folder sync's commit will delete: those files are still in the workspace while the new ones arrive. */
 export interface Pending { bytes: number; files: number }
 
+/** What the workspace may hold right now: the game's storage, plus what a sync under way is about to delete, at most twice the storage. */
+export function limitOf(s: Settings, p: Project, pending?: Pending) {
+  const b = budgetOf(p, s);
+  if (!pending || !(pending.bytes > 0 || pending.files > 0)) return b;
+  return { ...b, bytes: Math.min(b.bytes + Math.max(0, pending.bytes), b.bytes * 2), files: Math.min(b.files + Math.max(0, pending.files), b.files * 2) };
+}
+
 /**
  * Throws a clear, actionable refusal when writing `writes` and deleting `deletes` would not fit the game's storage.
  * `pending`: a folder sync is under way and its commit deletes that much, so the workspace may hold the old and the
  * new files until then, never more than twice the game's storage.
  */
 export function assertFits(s: Settings, p: Project, files: FileSize[], writes: FileSize[], deletes: string[] = [], pending?: Pending) {
-  const b = budgetOf(p, s), room = pending && (pending.bytes > 0 || pending.files > 0);
-  const limit = room ? { ...b, bytes: Math.min(b.bytes + Math.max(0, pending.bytes), b.bytes * 2), files: Math.min(b.files + Math.max(0, pending.files), b.files * 2) } : b;
+  const b = budgetOf(p, s), room = pending && (pending.bytes > 0 || pending.files > 0), limit = limitOf(s, p, pending);
   const r = checkChange(files, writes, deletes, limit);
   if (!r) return;
   const hint = storageHint(s.storage_requests_open);
