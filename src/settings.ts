@@ -54,6 +54,8 @@ export const SETTING_DEFS = {
   review_requires_play: { v: true, type: 'bool', group: 'Reviews', label: 'Only players with a counted play can rate and review', public: true },
 
   verify_ready_timeout_s: { v: 30, type: 'int', group: 'Verification', label: 'Seconds a game has to call GCP.ready()' },
+  // an engine export downloads and compiles tens of megabytes of WebAssembly in a browser without a GPU first
+  verify_wasm_ready_timeout_s: { v: 75, type: 'int', group: 'Verification', label: 'Seconds a WebAssembly engine export has to call GCP.ready()' },
   verify_min_frames: { v: 6, type: 'int', group: 'Verification', label: 'Frames that must render in the observation window (the check runs on a software GPU, so keep this low)' },
   verify_observe_s: { v: 3, type: 'int', group: 'Verification', label: 'Observation window after ready (seconds)' },
   verify_playthrough_s: { v: 30, type: 'int', group: 'Verification', label: "Seconds a game's own play-through script may take" },

@@ -237,17 +237,19 @@ test('a game played in several platform languages lists itself in each of them b
 const withManifest = (m) => world({ version: { manifest: JSON.stringify(m) } });
 const req = (r, controls = { mode: 'auto' }) => ({ compat: { requirements: { input: ['keyboard', 'mouse', 'touch'], devices: ['desktop', 'tablet', 'mobile'], orientation: 'any', ...r } }, controls });
 
-test('platform requirement: a game that leaves phones or tablets out cannot be published, and is told exactly what to fix', async () => {
-  const g = await gate(withManifest(req({ devices: ['desktop'] })));
+test('platform requirement: a game that leaves computers out cannot be published, and is told exactly what to fix', async () => {
+  const g = await gate(withManifest(req({ devices: ['tablet', 'mobile'] })));
   assert.equal(g.ok, false);
   const r = g.rules.find((x) => x.id === 'every_device');
   assert.equal(r.status, 'fail'); assert.equal(r.waivable, false, 'a platform requirement cannot be waived');
-  assert.match(r.reason, /leaves out tablets \(tablet\) and phones \(mobile\)/);
-  assert.match(r.fix, /compatibility \{project, action: "declare", requirements: \{devices: \["desktop", "tablet", "mobile"\]\}\}/);
+  assert.match(r.reason, /leaves out computers \(desktop\)/);
+  assert.match(r.fix, /compatibility \{project, action: "declare", requirements: \{devices: \["desktop"/);
   assert.match(r.fix, /deploy_preview again/);
   const e = gateError(g);
   assert.equal(e.code, 'devices_unsupported');
-  assert.match(e.message, /playable on computers, tablets and phones \[every_device\]/);
+  assert.match(e.message, /playable on computers, and by touch on the tablets and phones it lists \[every_device\]/);
+  // computers only (an engine export built for a keyboard) may go live; the store shows it only on computers
+  assert.equal(statusOf(await gate(withManifest(req({ devices: ['desktop'] }))), 'every_device'), 'pass');
 });
 
 test('platform requirement: computers need a keyboard or a mouse, touch screens need touch or the platform controls', async () => {

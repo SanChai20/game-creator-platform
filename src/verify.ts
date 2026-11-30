@@ -14,11 +14,13 @@ export interface VerifyOutcome { report: Record<string, any>; shot: Uint8Array |
  *  device: the version's orientation for the device pass (and its listed devices, for the record: every game must pass
  *  on phones and tablets, whatever it lists).
  *  live: the game is live (players have it); only then does a failed capture check fail the version. */
-export interface DeviceTarget { devices: string[]; orientation: string }
+/** wasm: the build starts an engine's WebAssembly (manifest.engine.usesWasm), which gets verify_wasm_ready_timeout_s to start. */
+export interface DeviceTarget { devices: string[]; orientation: string; wasm?: boolean }
 export async function browserVerify(env: Env & { VERIFIER_URL?: string }, url: string, usesWebGPU: boolean, platformOrigin = '', guestUrl = '', device: DeviceTarget = { devices: ['desktop', 'tablet', 'mobile'], orientation: 'any' }, live = true): Promise<VerifyOutcome> {
   const s = await getSettings(env);
   const profiles = String(s.verify_devices || '').split(',').map((x) => x.trim()).filter(Boolean);
-  const opts = { readyTimeoutS: s.verify_ready_timeout_s, minFrames: s.verify_min_frames, observeS: s.verify_observe_s, playthroughS: Math.min(45, Math.max(3, s.verify_playthrough_s)), captureRequired: s.verify_capture_required !== false && live, playability: s.verify_playability_required !== false, botPlayS: Math.min(180, Math.max(5, s.verify_bot_play_s)), usesWebGPU, platformOrigin, guestUrl, devices: { profiles, ...device } };
+  const readyS = device.wasm ? Math.max(s.verify_ready_timeout_s, Number(s.verify_wasm_ready_timeout_s) || 0) : s.verify_ready_timeout_s;
+  const opts = { readyTimeoutS: readyS, minFrames: s.verify_min_frames, observeS: s.verify_observe_s, playthroughS: Math.min(45, Math.max(3, s.verify_playthrough_s)), captureRequired: s.verify_capture_required !== false && live, playability: s.verify_playability_required !== false, botPlayS: Math.min(180, Math.max(5, s.verify_bot_play_s)), usesWebGPU, platformOrigin, guestUrl, devices: { profiles, ...device } };
   if (env.VERIFIER_URL) { // local development: a Playwright process runs the same check
     const r = await fetch(env.VERIFIER_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url, opts }) });
     if (!r.ok) return { report: { ok: false, browser: 'unavailable', summary: `Local verifier error ${r.status}`, checks: [], errors: [] }, shot: null, frames: [] };
@@ -42,7 +44,7 @@ export async function browserVerify(env: Env & { VERIFIER_URL?: string }, url: s
         await dp.setViewport({ width: vp.width, height: vp.height, deviceScaleFactor: p.deviceScaleFactor, isMobile: true, hasTouch: true, isLandscape: vp.width > vp.height });
         return dp;
       };
-      try { applyDeviceResults(report, await verifyDevices(openDevicePage, url, { profiles, orientation: device.orientation, readyTimeoutS: s.verify_ready_timeout_s })); }
+      try { applyDeviceResults(report, await verifyDevices(openDevicePage, url, { profiles, orientation: device.orientation, readyTimeoutS: readyS })); }
       catch (e) { (report.notes as string[]).push('The phone and tablet check could not run: ' + String((e as Error).message || e).slice(0, 160)); }
     }
     const shot: Uint8Array | null = shots.length ? new Uint8Array(shots[0]) : null;   // the full-quality portrait when there is one, otherwise the first picture of the game in play past its loading screen

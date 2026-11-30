@@ -832,6 +832,7 @@
  "Search your games": "내 게임 검색",
  "Search {n} games": "게임 {n}개 검색",
  "Searching…": "검색 중…",
+ "Seconds a WebAssembly engine export has to call GCP.ready()": "WebAssembly 엔진으로 내보낸 게임이 GCP.ready()를 호출해야 하는 시간(초)",
  "Seconds a game has to call GCP.ready()": "게임이 GCP.ready()를 호출해야 하는 제한 시간(초)",
  "Seconds a game's own play-through script may take": "게임 자체 플레이스루 스크립트에 허용되는 시간(초)",
  "Touch devices each version is also played on after it passes (emulated): iphone, ipad, android, comma separated; empty turns the device check off": "각 버전이 통과한 뒤 추가로 플레이해 보는 터치 기기(에뮬레이션): iphone, ipad, android를 쉼표로 구분. 비워 두면 기기 검사를 끕니다",

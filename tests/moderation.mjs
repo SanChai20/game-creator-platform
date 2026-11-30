@@ -25,9 +25,11 @@ test('a password posted to another site is refused, a password puzzle is not', (
   assert.equal(conductRules({ texts: [{ path: 'index.html', text: puzzle }] }).reason, null);
 });
 
-test('a worker with a socket to another server is refused; sends alone are only notes', () => {
+test('a worker with a socket to another server is a note for the review (engine networking), as are sends', () => {
   const ws = { external: [{ type: 'websocket', host: 'relay.example.invalid' }], workers: 1 };
-  assert.match(conductRules({ report: { conduct: ws } }).reason, /background worker/);
+  const w = conductRules({ report: { conduct: ws } });
+  assert.equal(w.reason, null); assert.equal(w.notes.length, 1); assert.match(w.notes[0], /background worker/);
+  assert.match(conductRules({ texts: [{ path: 'w.js', text: 'new CoinHive.Anonymous("k")' }], report: { conduct: ws } }).reason || '', /miner/);
   const r = conductRules({ report: { conduct: { external: [{ type: 'fetch', method: 'POST', host: 'api.example.invalid' }] } } });
   assert.equal(r.reason, null);
   assert.equal(r.notes.length, 1);

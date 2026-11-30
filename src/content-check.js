@@ -44,10 +44,13 @@ export function conductRules({ texts = [], report = {} }) {
   const c = report.conduct || {};
   if (c.tokenSent) return { reason: `During verification the page sent the player's sign-in token to ${c.tokenSent}, a site outside the platform. Games may not pass on the player's identity.`, notes };
   const sockets = (c.external || []).filter((x) => x.type === 'websocket');
-  if ((c.workers || 0) > 0 && sockets.length) return { reason: `It runs a background worker while connected to ${sockets[0].host}, a server outside the platform. That is how hidden miners work; multiplayer games use GCP.room, which runs on the platform.`, notes };
+  // A worker and a socket to another server are what an engine export with its own networking does (Godot's threads,
+  // Construct in worker mode, Unity with a multiplayer service), so together they are a note for the review, not a
+  // refusal: miners are caught by their code (MINER, above) and by the review.
+  if ((c.workers || 0) > 0 && sockets.length) notes.push(`Runs a background worker while connected to ${sockets[0].host}, a server outside the platform.`);
   const sends = (c.external || []).filter((x) => x.type !== 'websocket' && x.method && x.method !== 'GET');
   if (sends.length) notes.push(`Sends data to another site: ${[...new Set(sends.map((x) => x.host))].slice(0, 3).join(', ')}.`);
-  if (sockets.length) notes.push(`Connects to another server: ${[...new Set(sockets.map((x) => x.host))].slice(0, 3).join(', ')}.`);
+  if (sockets.length && !(c.workers > 0)) notes.push(`Connects to another server: ${[...new Set(sockets.map((x) => x.host))].slice(0, 3).join(', ')}.`);
   return { reason: null, notes };
 }
 

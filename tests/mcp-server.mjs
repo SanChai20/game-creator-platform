@@ -93,7 +93,7 @@ test('get_started keeps platform requirements and design recommendations apart',
   const s = entry('get_started');
   assert.match(s, /platform_requirements: \{/);
   assert.match(s, /design_recommendations: SPLIT\.recommendations/);
-  assert.match(s, /Be playable on computers, tablets and phones/);
+  assert.match(s, /Be playable on computers with a keyboard or a mouse\. Tablets and phones are your choice/);
 });
 
 test('tools/list does not carry the tag list twice', () => {

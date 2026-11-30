@@ -264,6 +264,9 @@ test('an engine export passes the static checks as it is: no GCP.ready() call ne
   assert.equal(r.manifest.engine.autoAdapt, true);
   assert.equal(r.manifest.isolation, undefined);
   assert.ok(r.warnings.some((w) => /adapter starts it/.test(w.message)));
+  // the engine's input is inside its runtime: a computer player has the keyboard and the mouse, so it can be published
+  assert.deepEqual([...r.manifest.compat.requirements.input], ['keyboard', 'mouse']);
+  assert.ok(!r.warnings.some((w) => /every_device/.test(w.message)), r.warnings.filter((w) => /every_device/.test(w.message)).map((w) => w.message).join(' | '));
 });
 
 test('a threaded build is marked for cross-origin isolation; a plain page without GCP.ready() still fails', async () => {
@@ -350,4 +353,52 @@ test('an isolated game sends the isolation headers on its launch redirect and it
   const src = readFileSync(new URL('../src/runtime/game-worker.js', import.meta.url), 'utf8');
   assert.match(src, /status: 302, headers: \{[^}]*\.\.\.isolationHeaders\(env, true\)/);
   assert.match(src, /status: 401, headers: \{ 'content-type': TYPES\.html[^}]*\.\.\.isolationHeaders\(env, true\)/);
+});
+
+test('an export that never calls GCP.ready() gets the shared adapter and its engine\'s, served from the platform', async () => {
+  const { adapterScripts, ADAPTERS } = await import('../src/runtime/game-worker.js');
+  assert.equal(adapterScripts(null, 'https://p'), '');
+  assert.equal(adapterScripts({ id: 'unity', autoAdapt: false }, 'https://p'), '');
+  assert.equal(adapterScripts({ id: 'unity', autoAdapt: true }, 'https://p'), '<script src="https://p/sdk/adapters/generic-webgl.js"></script><script src="https://p/sdk/adapters/unity.js"></script>');
+  assert.equal(adapterScripts({ id: 'bevy', autoAdapt: true }, 'https://p'), '<script src="https://p/sdk/adapters/generic-webgl.js"></script>');
+  for (const id of [...ADAPTERS, 'generic-webgl']) {
+    const src = readFileSync(new URL(`../web/public/sdk/adapters/${id}.js`, import.meta.url), 'utf8');
+    assert.doesNotThrow(() => new Function(src), id);
+  }
+});
+
+test('the store offers a phone or tablet only the games that list it; computers see every game', async () => {
+  const { deviceFilter } = await import('../src/go-live.ts');
+  assert.equal(deviceFilter('desktop'), null); assert.equal(deviceFilter(undefined), null); assert.equal(deviceFilter('fridge'), null);
+  const DB = d1();
+  DB.sql.exec(`INSERT INTO projects (id, owner_id, slug, title, status, next_version, live_devices, created_at, updated_at) VALUES
+    ('a', 'u', 'a', 'A', 'live', 1, '["desktop"]', 0, 0), ('b', 'u', 'b', 'B', 'live', 1, '["desktop","tablet","mobile"]', 0, 0), ('c', 'u', 'c', 'C', 'live', 1, NULL, 0, 0), ('d', 'u', 'd', 'D', 'live', 1, '["desktop","tablet"]', 0, 0)`);
+  const ids = (device) => { const f = deviceFilter(device); return DB.sql.prepare(`SELECT id FROM projects p WHERE ${f.sql} ORDER BY id`).all(f.arg).map((r) => r.id); };
+  assert.deepEqual(ids('mobile'), ['b', 'c']);
+  assert.deepEqual(ids('tablet'), ['b', 'c', 'd']);
+  const lib = readFileSync(new URL('../web/src/lib.tsx', import.meta.url), 'utf8');
+  assert.match(lib, /fetch\('\/api' \+ forDevice\(path\)/);
+  const api = readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8');
+  assert.match(api, /device: qy\('device'\)/);
+  assert.equal((api.match(/listGames\(c, \{[^}]*, device \}\)/g) || []).length, 7, 'every shelf of the home page');
+});
+
+test('engine_kit: every engine has its export, settings and a gcp.json; bridges for the scripted engines', async () => {
+  const { ENGINE_KIT, engineKit, engineMarkdown, engineKitIndex } = await import('../src/engine-kit.js');
+  assert.ok(engineKitIndex().length >= 12);
+  for (const e of ENGINE_KIT) {
+    assert.ok(e.export && e.settings.length && e.upload, e.id);
+    const g = JSON.parse(e.gcp_json); assert.equal(g.engine.auto_adapt, true); assert.ok(g.requirements.devices.includes('desktop'));
+    const md = engineMarkdown(e, 'https://hearthcade.com');
+    for (const b of e.bridge) assert.ok(md.includes(b.path), `${e.id} ${b.path}`);
+  }
+  for (const id of ['unity', 'godot', 'cocos', 'construct', 'gamemaker', 'defold']) {
+    const all = engineKit(id).bridge.map((b) => b.text).join('\n');
+    for (const call of ['ready', 'save', 'unlock']) assert.match(all, new RegExp(call, 'i'), `${id} ${call}`);
+  }
+  assert.match(engineKit('unity').bridge[0].text, /mergeInto\(LibraryManager\.library/);
+  assert.match(engineKit('godot').bridge[0].text, /JavaScriptBridge\.create_callback/);
+  assert.equal(engineKit('unreal'), null);
+  const tools = readFileSync(new URL('../src/mcp/tools.ts', import.meta.url), 'utf8'), server = readFileSync(new URL('../src/mcp/server.ts', import.meta.url), 'utf8');
+  assert.match(tools, /name: 'engine_kit'/); assert.match(server, /gcp:\/\/engines\//);
 });

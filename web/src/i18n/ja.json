@@ -832,6 +832,7 @@
  "Search your games": "自分のゲームを検索",
  "Search {n} games": "{n} 本のゲームを検索",
  "Searching…": "検索中…",
+ "Seconds a WebAssembly engine export has to call GCP.ready()": "WebAssembly エンジン書き出しのゲームが GCP.ready() を呼ぶまでの秒数",
  "Seconds a game has to call GCP.ready()": "ゲームが GCP.ready() を呼び出すまでの制限時間（秒）",
  "Seconds a game's own play-through script may take": "ゲーム独自のプレイスルースクリプトにかけられる秒数",
  "Touch devices each version is also played on after it passes (emulated): iphone, ipad, android, comma separated; empty turns the device check off": "各バージョンが合格した後に追加でプレイするタッチ端末（エミュレーション）：iphone、ipad、android をカンマ区切りで。空欄にすると端末チェックをオフにします",

@@ -52,6 +52,7 @@
  "Require the fee before creating projects at all": "创建项目前就须支付费用",
  "Require the fee before publishing (preview stays free)": "发布前须支付费用（预览仍然免费）",
  "Reviews": "评价",
+ "Seconds a WebAssembly engine export has to call GCP.ready()": "WebAssembly 引擎导出的游戏调用 GCP.ready() 的时限（秒）",
  "Seconds a game has to call GCP.ready()": "游戏调用 GCP.ready() 的时限（秒）",
  "Seconds a game's own play-through script may take": "游戏自带试玩脚本的最长运行时间（秒）",
  "Touch devices each version is also played on after it passes (emulated): iphone, ipad, android, comma separated; empty turns the device check off": "每个版本通过检查后还会在这些触屏设备上试玩（模拟）：iphone、ipad、android，用逗号分隔；留空则关闭设备检查",

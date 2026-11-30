@@ -5,6 +5,8 @@ import { rateLimit, userById } from '../auth';
 import { getSettings } from '../settings';
 import { PLATFORM_GUIDES, TEMPLATES, TOOLS, WEB_ONLY, WithImages, guideText, type ToolCtx } from './tools';
 import { b64 } from '../util';
+// @ts-ignore plain JS module
+import { ENGINE_KIT, engineKit, engineMarkdown } from '../engine-kit.js';
 import { DISCOVERY, NOT_PROVIDED, platformServices } from './services';
 import { checkArgs, listed, missingArgs, normalizeArgs, signature } from './schema';
 import { SCOPE, toolLines } from './overview';
@@ -82,6 +84,7 @@ async function dispatch(msg: any, c: ToolCtx): Promise<unknown | null> {
         { uri: 'gcp://services', name: 'services', title: 'Platform services catalog', description: 'Every service games and agents can use, with SDK calls, MCP tools, limits and guidelines, and what the platform does not provide. JSON.', mimeType: 'application/json' },
         ...PLATFORM_GUIDES.map((g) => ({ uri: `gcp://guides/${g.topic}`, name: g.topic, title: g.title, description: g.summary, mimeType: 'text/markdown' })),
         ...TEMPLATES.map((t) => ({ uri: `gcp://templates/${t.name}`, name: `${t.name}-template`, title: t.title, description: t.description, mimeType: 'image/png' })),
+        ...ENGINE_KIT.map((e: { id: string; name: string; export: string }) => ({ uri: `gcp://engines/${e.id}`, name: `engine-${e.id}`, title: `${e.name}: publishing its web export`, description: `Export (${e.export}), settings, gcp.json and bridge files for ${e.name}.`, mimeType: 'text/markdown' })),
       ] });
     case 'resources/read': {
       if (params?.uri === 'gcp://services') {
@@ -94,6 +97,8 @@ async function dispatch(msg: any, c: ToolCtx): Promise<unknown | null> {
         if (!r.ok) return rpcError(id, -32002, 'Resource not found');
         return ok({ contents: [{ uri: params.uri, mimeType: 'image/png', blob: b64(new Uint8Array(await r.arrayBuffer())) }] });
       }
+      const em = String(params?.uri || '').match(/^gcp:\/\/engines\/([a-z0-9\-]+)$/), kit = em && engineKit(em[1]);
+      if (kit) return ok({ contents: [{ uri: params.uri, mimeType: 'text/markdown', text: engineMarkdown(kit, c.origin) }] });
       const m = String(params?.uri || '').match(/^gcp:\/\/guides\/([a-z0-9\-]+)$/);
       const g = m && await guideText(c.env, c.origin, m[1]);
       if (!g) return rpcError(id, -32002, 'Resource not found');

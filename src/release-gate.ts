@@ -22,7 +22,7 @@ import { deviceProblems } from './platform-requirements.js';
 import { capGate } from './store-quality';
 
 /** The ruleset's version. Bump it whenever a rule is added or tightened; each stored outcome names the one it used. */
-export const RULESET = '2026-11-23.2';
+export const RULESET = '2026-11-30.1';
 
 export type GateMode = 'publish' | 'rollback' | 'restore';
 export type RuleStatus = 'pass' | 'fail' | 'waived' | 'skipped';
@@ -49,7 +49,7 @@ export const RULES: { id: string; title: string; modes: GateMode[]; waivable: bo
   { id: 'files_intact', title: 'The files are the ones that were verified', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'Every file of the version is present, the size it was frozen at, and unchanged since.' },
   { id: 'verified', title: 'It passed verification', modes: ['publish', 'rollback', 'restore'], waivable: true, what: 'The automated browser check passed (boots with GCP.ready(), keeps answering, a real picture, survives input, serves every file, no uncaught errors, stays on the page, keeps running on an emulated iPhone and iPad through taps and a drag, and is playable: it reacts to the player\'s input, keeps running through bot play (random keys, clicks, drags and taps); a score or an ending is optional and only lifts its ranking), or a person approved a version the browser could not run. An admin can waive only checks a verifier can get wrong; boot, conduct, originality and content failures stand.' },
   { id: 'current_checks', title: 'It was verified against today\'s requirements', modes: ['publish'], waivable: true, what: 'A new release must have been checked by every verification check the platform runs today: the frame hand-over (capture, advice only), the phone and tablet pass, and the rest. A version verified before a check existed is deployed again first.' },
-  { id: 'every_device', title: 'It is playable on computers, tablets and phones', modes: ['publish'], waivable: false, what: 'Every game on the platform must be playable on every kind of device it supports. requirements.devices lists desktop, tablet and mobile; a computer player can play with a keyboard or a mouse; a phone or tablet player can play by touch (touch controls of the game\'s own, or the platform\'s on-screen controls standing in for its keys). Which way up the game is played (landscape, portrait or both) is the game\'s own design choice and is not part of this.' },
+  { id: 'every_device', title: 'It is playable on computers, and by touch on the tablets and phones it lists', modes: ['publish'], waivable: false, what: 'Every game on the platform must be playable on computers: requirements.devices lists desktop, and a computer player can play with a keyboard or a mouse. Tablets and phones are the game\'s choice; when it lists them, a phone or tablet player can play by touch (touch controls of the game\'s own, or the platform\'s on-screen controls standing in for its keys). The store shows a game only to players on a device it lists. Which way up the game is played (landscape, portrait or both) is the game\'s own design choice and is not part of this.' },
   { id: 'metadata', title: 'Its store metadata is complete', modes: ['publish'], waivable: true, what: 'Genre, 2 to 8 tags, requirements, languages, players and content descriptors are on record.' },
   { id: 'listing_languages', title: 'Its store listing is in every language it is played in', modes: ['publish'], waivable: true, what: 'Everything about the game outside the game follows the player\'s platform language. For every platform language (English, Simplified and Traditional Chinese, Japanese, Korean, Spanish) the version declares in languages, the store listing has the title, and the tagline and description when the game\'s own listing has them, in that language (game_metadata listing_translations; a cover per language is optional, update_project covers).' },
   { id: 'publish_cap', title: 'It fits the creator\'s weekly cap on new games', modes: ['publish'], waivable: true, what: 'A creator can put a few new games live in any 7 days (3 by default), one more for each of their live games that players rate well (5 or more ratings averaging 4 stars), up to 10. Updates to games that are already live are never limited.' },
@@ -182,7 +182,7 @@ export async function releaseGate(env: Env, p: Project, v: Version, input: GateI
 
   if (has('every_device')) {
     const dp = deviceProblems(parseJson<Record<string, unknown>>(v.manifest, {}));
-    rule('every_device', dp.length ? { code: 'devices_unsupported', http: 409, missing: dp.map((x) => x.id), reason: `Version ${v.n} is not playable on every kind of device: ${dp.map((x, i) => `(${i + 1}) ${x.message}`).join(' ')}`, fix: `${dp.map((x, i) => `(${i + 1}) ${x.fix}`).join(' ')} Then publish the new version. Orientation and layout stay your choice.` } : null);
+    rule('every_device', dp.length ? { code: 'devices_unsupported', http: 409, missing: dp.map((x) => x.id), reason: `Version ${v.n} is not playable on the devices it must play on: ${dp.map((x, i) => `(${i + 1}) ${x.message}`).join(' ')}`, fix: `${dp.map((x, i) => `(${i + 1}) ${x.fix}`).join(' ')} Then publish the new version. Orientation and layout stay your choice.` } : null);
   } else rule('every_device', null);
 
   if (has('metadata') && s.metadata_required) {

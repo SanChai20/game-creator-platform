@@ -52,3 +52,10 @@ export function devicesOf(manifest: string | null | undefined): string | null {
 export function isolationOf(manifest: string | null | undefined): string {
   try { return JSON.parse(manifest || '{}')?.isolation === 'require-corp' ? 'require-corp' : ''; } catch { return ''; }
 }
+
+/** Live games that list a phone or a tablet (projects.live_devices, migration 0072), for a visitor on one. A game with
+ *  nothing on record (live before the column) is shown everywhere, as it was. */
+export function deviceFilter(device: string | undefined): { sql: string; arg: string } | null {
+  if (device !== 'mobile' && device !== 'tablet') return null;
+  return { sql: "(p.live_devices IS NULL OR p.live_devices LIKE ? ESCAPE '\\')", arg: `%"${device}"%` };
+}

@@ -4,6 +4,7 @@ import { Button, Notice } from './ui/components';
 import { detectLang, langTag, matchLang, type Lang } from './i18n/langs';
 import { offeredListings, pickListing } from './languages';
 import { hue as tone } from './ui/tokens';
+import { deviceKind } from './device-kind';
 // Components that used to live here; kept as re-exports so existing imports keep working. New code imports from './ui'.
 export { Bars, Code, Modal, Spinner, StatusBadge } from './ui/components';
 
@@ -113,13 +114,19 @@ export async function errorMessage(j: { error?: string; key?: string; params?: R
 /** Opens the "Confirm it is you" dialog (src/confirm.tsx ConfirmHost) and says whether it was given. */
 let confirmHandler: null | (() => Promise<boolean>) = null;
 export const setConfirmHandler = (fn: () => Promise<boolean>) => { confirmHandler = fn; };
+/** The store's lists are of the games made for this kind of device (a computer-only game is not offered on a phone). */
+const storeDevice = (() => { try { return deviceKind(); } catch { return 'desktop'; } })();
+export function forDevice(path: string, device: string = storeDevice): string {
+  if (device === 'desktop' || !/^\/(games|home)(\?|$)/.test(path)) return path;
+  return path + (path.includes('?') ? '&' : '?') + 'device=' + device;
+}
 export async function api<T = any>(path: string, opts: { method?: string; body?: unknown; confirmed?: boolean } = {}): Promise<T> {
   let r: Response, j: any;
   // "busy" (503): the platform's database is taking a rush of players. Wait a moment and try again, a little longer each
   // time and at a slightly different moment for each player, so the rush spreads out instead of failing.
   for (let attempt = 0; ; attempt++) {
     // a network failure says so in the player's language, not with the browser's own text (audit L12)
-    r = await fetch('/api' + path, {
+    r = await fetch('/api' + forDevice(path), {
       method: opts.method || (opts.body !== undefined ? 'POST' : 'GET'), credentials: 'same-origin',
       headers: opts.body !== undefined ? { 'content-type': 'application/json' } : undefined, body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
     }).catch(() => { throw new ApiError(t('Could not reach the server. Check your connection and try again.', '无法连接服务器。请检查网络后重试。'), 0, 'network'); });
