@@ -58,7 +58,7 @@ interface Overview {
 
 const hue = (s: string) => { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h % 360; };
 const initials = (name: string) => name.replace(/[^\p{L}\p{N} ]/gu, ' ').trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase() || '·';
-export function AgentMark({ id, name, size = 'm' }: { id: string; name: string; size?: 's' | 'm' | 'l' }) {
+export function AgentMark({ id, name, size = 'm' }: { id: string; name: string; size?: 'xs' | 's' | 'm' | 'l' }) {
   const rid = ICONS.has(id) ? id : ALIASES[id] || id;
   if (ICONS.has(rid)) return <span className={`wb-mark ${size} icon`} aria-hidden="true"><i style={{ ['--icon' as string]: `url(/acp-icons/${rid}.svg)` }} /></span>;
   return <span className={`wb-mark ${size}`} style={{ ['--h' as string]: hue(id || name) }} aria-hidden="true">{initials(name)}</span>;
@@ -417,8 +417,8 @@ function Machines({ ov, reload }: { ov: Overview; reload: () => void }) {
 }
 
 // ----- which session to show ------------------------------------------------------------------------------------------
-const narrow = () => typeof window !== 'undefined' && window.matchMedia('(max-width: 1180px)').matches;
-const PHONE = '(max-width: 760px)';
+const narrow = () => typeof window !== 'undefined' && window.matchMedia('(max-width: 1279px)').matches;
+const PHONE = '(max-width: 767px)';
 const phoneWide = () => typeof window !== 'undefined' && window.matchMedia(PHONE).matches;
 const SID_KEY = 'wb.sessions';
 function remembered(bridge: string): string { try { return JSON.parse(sessionStorage.getItem(SID_KEY) || '{}')[bridge] || ''; } catch { return ''; } }
@@ -475,7 +475,7 @@ function Bench({ bridges, starters, teams, teamError, ov, reloadOv }: { bridges:
   const [pvOn, setPvOn] = useStored('wb.preview'), [pvTab, setPvTab] = useState(false);
   const [pvW, setPvW] = useState(() => { try { return Number(localStorage.getItem('wb.preview.w')) || 0; } catch { return 0; } });
   const [isNarrow, setNarrow] = useState(narrow);
-  useEffect(() => { const m = window.matchMedia('(max-width: 1180px)'), f = () => setNarrow(m.matches); m.addEventListener('change', f); return () => m.removeEventListener('change', f); }, []);
+  useEffect(() => { const m = window.matchMedia('(max-width: 1279px)'), f = () => setNarrow(m.matches); m.addEventListener('change', f); return () => m.removeEventListener('change', f); }, []);
   // on a phone the agent list is a drawer over the conversation, with everything the column has on a computer
   const [isPhone, setPhone] = useState(phoneWide), [drawer, setDrawer] = useState(false);
   useEffect(() => { const m = window.matchMedia(PHONE), f = () => { setPhone(m.matches); setDrawer(false); }; m.addEventListener('change', f); return () => m.removeEventListener('change', f); }, []);
@@ -509,7 +509,7 @@ function Bench({ bridges, starters, teams, teamError, ov, reloadOv }: { bridges:
       <aside className={`wb-side${isPhone ? ' surface-side' : ''}`} aria-label={t('Agents and sessions', '智能体与会话')}>
         <div className="wb-side-h wb-head">
           <span className="wb-side-t">{t('Agents', '智能体')}{otherAsks > 0 && <Badge tone="accent">{otherAsks}</Badge>}</span>
-          <button className="btn btn-sm wb-side-btn" data-opens-panel onClick={() => { setTeamSet(null); setDrawer(false); setAdding((v) => !v); }} aria-expanded={adding}>{t('Add', '添加')}</button>
+          <button className="btn btn-sm btn-ghost wb-side-btn" data-opens-panel onClick={() => { setTeamSet(null); setDrawer(false); setAdding((v) => !v); }} aria-expanded={adding}>{t('Add', '添加')}</button>
         </div>
         <div className="wb-tree">
           {shown.map((team) => {
@@ -536,7 +536,7 @@ function Bench({ bridges, starters, teams, teamError, ov, reloadOv }: { bridges:
 
         <div className="wb-side-h">
           <span className="wb-side-t">{t('Sessions', '会话')}</span>
-          <button className="btn btn-sm wb-side-btn" onClick={() => { setSid(draft ? draft.sessionId : NEW); setDrawer(false); }} disabled={b.status !== 'ready'}>{t('New', '新建')}</button>
+          <button className="btn btn-sm btn-ghost wb-side-btn" onClick={() => { setSid(draft ? draft.sessionId : NEW); setDrawer(false); }} disabled={b.status !== 'ready'}>{t('New', '新建')}</button>
         </div>
         <div className="wb-sessions">
           {sessions.some((x) => !blank(x) || x.sessionId === sid) ? sessions.filter((x) => !blank(x) || x.sessionId === sid).map((x) => (
@@ -546,7 +546,10 @@ function Bench({ bridges, starters, teams, teamError, ov, reloadOv }: { bridges:
             </button>
           )) : <p className="wb-empty">{t('No sessions yet.', '还没有会话。')}</p>}
         </div>
-        <div className="wb-prefs wb-foot wb-side-foot"><LangPicker short /><ThemeSwitch /></div>
+        <div className="wb-foot wb-side-foot">
+          <DevicesHint />
+          <div className="wb-prefs"><Link to="/console" className="btn btn-sm btn-ghost wb-side-btn wb-console-link">{t('Console', '控制台')}</Link><LangPicker short /><ThemeSwitch /></div>
+        </div>
       </aside>
 
       <section className="wb-main" aria-label={t('Conversation', '对话')}>
@@ -759,16 +762,17 @@ function AgentRow({ x, team, m, on, onClick, lead, member, where }: { x: BridgeS
         </button>
       )}
       <StatusDot b={x} />
-      {canEdit && edit !== 'name' && (
+      {(canEdit || x.info.child) && edit !== 'name' && (
         <button className="wb-ico wb-row-more" onClick={() => setMenu(!menu)} aria-haspopup="menu" aria-expanded={menu} aria-label={t('Options for {name}', '{name} 的选项', { name })}>
           <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><circle cx="3.5" cy="8" r="1.3" fill="currentColor" /><circle cx="8" cy="8" r="1.3" fill="currentColor" /><circle cx="12.5" cy="8" r="1.3" fill="currentColor" /></svg>
         </button>
       )}
       {menu && (
         <div className="wb-menu surface-float" role="menu">
-          <button role="menuitem" onClick={() => { setMenu(false); setEdit('name'); }}>{t('Rename', '重命名')}</button>
-          <button role="menuitem" onClick={() => { setMenu(false); setEdit('role'); }}>{m?.role ? t('Edit what it does', '编辑职责') : t('Describe what it does', '描述职责')}</button>
+          {canEdit && <button role="menuitem" onClick={() => { setMenu(false); setEdit('name'); }}>{t('Rename', '重命名')}</button>}
+          {canEdit && <button role="menuitem" onClick={() => { setMenu(false); setEdit('role'); }}>{m?.role ? t('Edit what it does', '编辑职责') : t('Describe what it does', '描述职责')}</button>}
           {canLead && <button role="menuitem" onClick={() => { setMenu(false); teamOp(team!.place, 'lead', { member: m!.key }); }}>{t('Make it the lead', '设为主导')}</button>}
+          {x.info.child && <button role="menuitem" className="wb-menu-danger" onClick={() => { setMenu(false); quitAgent(x.info.id); }}>{t('Stop this agent', '停止这个智能体')}</button>}
         </div>
       )}
       {edit === 'role' && team && m && <RoleEdit m={m} isLead={m.key === team.lead} onSave={(patch) => { save(patch); setEdit(''); }} onCancel={() => setEdit('')} />}
@@ -790,20 +794,51 @@ function RoleEdit({ m, isLead, onSave, onCancel }: { m: TeamMember; isLead: bool
   const [role, setRole] = useState(m.role), [preset, setPreset] = useState(m.preset), [name, setName] = useState('');
   return (
     <form className="wb-role surface-sub" onSubmit={(e) => { e.preventDefault(); onSave({ role: role.trim(), preset, ...(name && !m.name ? { name } : {}) }); }}
-      onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); onCancel(); } }}>
+      onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); onCancel(); } else if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && (e.target as HTMLElement).tagName === 'TEXTAREA') { e.preventDefault(); onSave({ role: role.trim(), preset, ...(name && !m.name ? { name } : {}) }); } }}>
       <select className="input input-sm" value={preset} aria-label={t('Start from a role', '从角色模板开始')} onChange={(e) => { const p = presets.find((x) => x.id === e.target.value); setPreset(e.target.value); if (p) { setRole(p.role); setName(p.name); } }}>
         <option value="">{t('Your own description', '自定义描述')}</option>
         {presets.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
       </select>
       <textarea className="input input-sm" rows={3} maxLength={600} autoFocus value={role} onChange={(e) => { setRole(e.target.value); setPreset(''); }} aria-label={t('What it does in this game', '在这个游戏项目中的职责')}
         placeholder={isLead ? t('For example: plans the game and reviews the others\' work', '例如：规划游戏并审核其他成员的产出') : t('For example: makes the sprites and UI art', '例如：制作精灵图和界面美术')} />
-      <small className="dim">{t('The lead reads this to decide who gets which task.', '主导据此决定把任务分给谁。')}</small>
+      <small className="dim">{t('The lead reads this to decide who gets which task. Enter saves, Esc cancels.', '主导据此决定把任务分给谁。Enter 保存，Esc 取消。')}</small>
       <div className="row">
         <Button size="sm" variant="primary" type="submit">{t('Save', '保存')}</Button>
         <Button size="sm" onClick={onCancel}>{t('Cancel', '取消')}</Button>
       </div>
     </form>
   );
+}
+
+/** One computer runs the agents; every device signed in to the account can use them. Said where the creator works. */
+function DevicesHint() {
+  const [open, setOpen] = useState(false), ref = useRef<HTMLDivElement>(null);
+  const text = t('Your agents run on the computer where you ran the command. Open the workbench on your phone, tablet or another computer, signed in to this account, to start agents, lead them and approve their work there.', '你的智能体运行在你运行命令的那台电脑上。在登录此账号的手机、平板或其他电脑上打开工作台，就能在那里启动智能体、指挥它们并批准它们的工作。');
+  useEffect(() => {
+    if (!open) return;
+    const down = (e: MouseEvent | TouchEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
+    const key = (e: globalThis.KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    document.addEventListener('mousedown', down); document.addEventListener('touchstart', down); addEventListener('keydown', key);
+    return () => { document.removeEventListener('mousedown', down); document.removeEventListener('touchstart', down); removeEventListener('keydown', key); };
+  }, [open]);
+  return (
+    <div className="wb-devices" ref={ref}>
+      <button className="btn btn-sm btn-ghost wb-side-btn" onClick={() => setOpen(!open)} aria-expanded={open} title={text}>{t('Any device', '多设备')}</button>
+      {open && <div className="wb-devices-pop surface-float" role="note"><b>{t('Use it from any device', '在任何设备上使用')}</b>{text}</div>}
+    </div>
+  );
+}
+
+function statusLabel(b: BridgeState) {
+  const busy = [...b.sessions.values()].some((s) => s.running);
+  return b.asks.size ? t('Needs you', '需要你处理') : b.status === 'ready' ? (busy ? t('Working', '工作中') : t('Ready', '就绪')) : b.status === 'starting' || b.status === 'connecting' ? t('Starting', '启动中') : b.status === 'exited' ? t('Stopped', '已停止') : t('Failed', '失败');
+}
+/** A small copy button with the copied text as its tooltip. */
+function CopyIcon({ text, label }: { text: string; label: string }) {
+  const { toast } = useApp();
+  return <button className="wb-ico" title={text} aria-label={label} onClick={() => { void navigator.clipboard?.writeText(text).then(() => toast(t('Copied', '已复制'))); }}>
+    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.3" /><path d="M10.5 3.5v-.5A1.5 1.5 0 0 0 9 1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.5" fill="none" stroke="currentColor" strokeWidth="1.3" /></svg>
+  </button>;
 }
 
 function StatusDot({ b }: { b: BridgeState }) {
@@ -932,7 +967,7 @@ function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff,
             : <Welcome b={b} onPick={(text) => void send([{ type: 'text', text }])} busy={creating} />)}
           {!loading && rows.map((it, i) => (
             <Fragment key={it.key}>
-              {it.kind !== 'user' && it.kind !== 'end' && it.kind !== 'notice' && (i === 0 || rows[i - 1].kind === 'user') && <div className="wb-who"><AgentMark id={b.info.agentId || ''} name={agentTitle(b)} size="s" /><b>{agentTitle(b)}</b></div>}
+              {it.kind !== 'user' && it.kind !== 'end' && it.kind !== 'notice' && (i === 0 || rows[i - 1].kind === 'user') && <div className="wb-who"><AgentMark id={b.info.agentId || ''} name={agentTitle(b)} size="xs" /><b>{agentTitle(b)}</b></div>}
               {it.kind === 'steps'
                 ? <Steps steps={it.steps} cwd={b.info.cwd} live={liveAt === i} />
                 : <ItemView it={it} cwd={b.info.cwd} b={b} mode={s?.modes?.availableModes?.find((m) => m.id === s.modes?.currentModeId)} />}
@@ -948,10 +983,9 @@ function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff,
       {tm?.role === 'lead' && tm.team.paused && <div className="wb-team-paused-bar"><TeamPaused team={tm.team} /></div>}
       {readOnly
         ? <MemberBar team={tm!.team} me={tm!.me} lead={tm!.lead} running={!!s?.running} onStop={() => s && cancel(b.info.id, s.sessionId)} onStepIn={() => setStepIn(true)} />
-        : <>
-          {member && stepIn && <SteppingIn lead={tm!.lead} onDone={() => setStepIn(false)} />}
-          <Composer b={b} s={s} onSend={send} onQueue={enqueue} fillRef={fill} queued={queue.length} disabled={b.status !== 'ready' || creating} />
-        </>}
+        : member && stepIn
+          ? <SteppingIn lead={tm!.lead} running={!!s?.running} onSend={(text) => send([{ type: 'text', text }])} onStop={() => s && cancel(b.info.id, s.sessionId)} onDone={() => setStepIn(false)} />
+          : <Composer b={b} s={s} onSend={send} onQueue={enqueue} fillRef={fill} queued={queue.length} disabled={b.status !== 'ready' || creating} />}
     </>
   );
 }
@@ -1137,7 +1171,7 @@ function Starting({ b }: { b: BridgeState }) {
 function ItemView({ it, cwd, b, mode }: { it: Item; cwd?: string; b?: BridgeState; mode?: { id: string; name: string } }) {
   switch (it.kind) {
     case 'user':
-      if (it.task) return <div className="wb-msg task surface-sub"><div className="wb-task-from">{t('Task from {lead}', '{lead} 派发的任务', { lead: it.task.from })}{it.task.attempt && it.task.attempt > 1 ? ` · ${t('attempt {n}', '第 {n} 次', { n: it.task.attempt })}` : ''}</div>{it.blocks.map((c, i) => <Block key={i} c={c} />)}</div>;
+      if (it.task) return <TaskCard from={it.task.from} attempt={it.task.attempt}>{it.blocks.map((c, i) => <Block key={i} c={c} />)}</TaskCard>;
       return <div className="wb-msg user">{it.intervene && <div className="wb-task-from">{t('You stepped in', '你的临时介入')}</div>}{it.blocks.map((c, i) => <Block key={i} c={c} />)}</div>;
     case 'notice': return <div className="wb-end labelled agent"><span>{it.text}</span></div>;
     case 'agent': {
@@ -1170,10 +1204,39 @@ function splitHandoff(text: string): { text: string; report: { status: string; s
 function HandoffView({ r }: { r: { status: string; summary: string; files: string[] } }) {
   const label = r.status === 'blocked' ? t('Blocked', '受阻') : r.status === 'failed' ? t('Failed', '失败') : t('Done', '完成');
   return (
-    <div className="wb-handoff">
-      <div className="wb-task-from">{t('Report to the lead', '向主导汇报')} · {label}</div>
+    <div className={`wb-handoff ${r.status === 'blocked' || r.status === 'failed' ? 'bad' : 'good'}`}>
+      <div className="wb-handoff-h">{t('Report to the lead', '向主导汇报')} · {label}</div>
       {r.summary && <p>{r.summary}</p>}
-      {r.files.length > 0 && <p className="mono dim fs-sm clip2">{r.files.join(', ')}</p>}
+      {r.files.length > 0 && <div className="wb-artifacts">{r.files.map((f) => <ArtifactRow key={f} path={f} />)}</div>}
+    </div>
+  );
+}
+
+/** A file an agent made or changed, as one 38px row: its kind, its name, where it is, and a button that copies the full path. */
+function ArtifactRow({ path }: { path: string }) {
+  const name = base(path), dir = path.slice(0, Math.max(0, path.length - name.length)).replace(/[\\/]+$/, '');
+  const ext = (name.match(/\.([a-z0-9]+)$/i)?.[1] || '').toLowerCase();
+  const kind = /^(png|jpe?g|gif|webp|svg|avif)$/.test(ext) ? 'img' : /^(mp3|wav|ogg|m4a|flac)$/.test(ext) ? 'audio' : 'file';
+  return (
+    <div className="wb-artifact" title={path}>
+      <span className={`wb-artifact-k k-${kind}`} aria-hidden="true">{ext ? ext.slice(0, 4) : '•'}</span>
+      <span className="wb-artifact-t"><span className="mono clip">{name}</span>{dir && <small className="clip">{dir}</small>}</span>
+      <CopyIcon text={path} label={t('Copy the path of {name}', '复制 {name} 的路径', { name })} />
+    </div>
+  );
+}
+
+/** A task the lead handed out: a quiet card that shows its first four lines and opens to the rest. */
+function TaskCard({ from, attempt, children }: { from: string; attempt?: number; children: ReactNode }) {
+  const body = useRef<HTMLDivElement>(null), [long, setLong] = useState(false), [open, setOpen] = useState(false);
+  useLayoutEffect(() => { const el = body.current; if (el) setLong(el.scrollHeight > el.clientHeight + 2); }, [children]);
+  return (
+    <div className="wb-msg task surface-sub">
+      <div className="wb-task-h">
+        <span className="wb-task-from">{t('Task from {lead}', '{lead} 派发的任务', { lead: from })}{attempt && attempt > 1 ? ` · ${t('attempt {n}', '第 {n} 次', { n: attempt })}` : ''}</span>
+        {(long || open) && <button className="wb-task-tog" onClick={() => setOpen(!open)} aria-expanded={open}>{open ? t('Show less', '收起') : t('Show more', '展开')}</button>}
+      </div>
+      <div className={`wb-task-b${open ? ' open' : ''}`} ref={body}>{children}</div>
     </div>
   );
 }
@@ -1474,8 +1537,6 @@ function Rail({ b, s, tm }: { b: BridgeState; s: SessionInfo | null; tm: ReturnT
   const entries = (s && b.transcripts.get(s.sessionId)) || EMPTY;
   const { plan, files, planStale } = useMemo(() => fold(entries), [entries, entries.length]);
   const loading = isRestoring(b, s);
-  const caps = b.init?.agentCapabilities || {};
-  const [agentOpen, setAgentOpen] = useStored('wb.rail.agent');   // folded by default, so the plan and files keep their room
   return (
     <>
     <div className="wb-rail-h wb-head"><span className="wb-side-t">{t('This session', '本会话')}</span></div>
@@ -1483,22 +1544,21 @@ function Rail({ b, s, tm }: { b: BridgeState; s: SessionInfo | null; tm: ReturnT
       {tm && <TeamPanel team={tm.team} focus={tm.role === 'member' ? tm.me.key : undefined} />}
       <PlanView plan={plan} loading={loading} stale={planStale && !s?.running} />
       <FilesView files={files} cwd={b.info.cwd} loading={loading} />
-      <details className="wb-panel wb-agent-info" open={agentOpen} onToggle={(e) => setAgentOpen((e.currentTarget as HTMLDetailsElement).open)}>
-        <summary><h3>{t('Agent', '智能体')} <span className="dim">{agentTitle(b)}</span></h3></summary>
+      <section className="wb-panel wb-env">
+        <h3>{t('Environment', '环境')}</h3>
         <dl className="wb-kv small">
-          <dt>{t('Name', '名称')}</dt><dd>{agentTitle(b)}{b.init?.agentInfo?.version ? ` ${b.init.agentInfo.version}` : ''}</dd>
-          <dt>{t('Computer', '电脑')}</dt><dd>{b.info.host}</dd>
-          <dt>{t('Folder', '文件夹')}</dt><dd className="mono clip" title={b.info.cwd}>{b.info.cwd}</dd>
-          <dt>HearthCade</dt><dd>{b.mcp ? <Badge tone="good">{t('Tools connected', '工具已连接')}</Badge> : <Badge>{t('Not connected', '未连接')}</Badge>}</dd>
-          <dt>ACP</dt><dd>v{b.init?.protocolVersion ?? 1}{caps.promptCapabilities?.image ? ` · ${t('pictures', '图片')}` : ''}{caps.loadSession ? ` · ${t('resumes sessions', '可恢复会话')}` : ''}</dd>
+          <dt>{t('Agent', '智能体')}</dt><dd className="clip" title={agentTitle(b)}>{agentTitle(b)}{b.init?.agentInfo?.version ? ` ${b.init.agentInfo.version}` : ''}</dd>
+          {tm && <><dt>{t('Role', '角色')}</dt><dd className="clip" title={tm.me.role || undefined}>{tm.role === 'lead' ? t('Lead', '主导') : tm.role === 'member' ? t('Works for {lead}', '为 {lead} 工作', { lead: memberName(tm.lead) }) : t('On its own', '独立工作')}{tm.me.role ? ` · ${tm.me.role}` : ''}</dd></>}
+          <dt>{t('Computer', '电脑')}</dt><dd className="clip" title={b.info.host}>{b.info.host}</dd>
+          <dt>{t('Folder', '文件夹')}</dt><dd className="wb-env-dir"><span className="mono clip" title={b.info.cwd}>{b.info.cwd}</span><CopyIcon text={b.info.cwd || ''} label={t('Copy the folder path', '复制文件夹路径')} /></dd>
+          <dt>{t('Tools', '工具')}</dt><dd>{b.mcp ? t('HearthCade connected', 'HearthCade 已连接') : t('HearthCade not connected', 'HearthCade 未连接')}</dd>
         </dl>
-        {(b.status === 'exited' || b.status === 'failed') && <Button size="sm" onClick={() => restart(b.info.id, true)}>{t('Retry', '重试')}</Button>}
-      </details>
+        {(b.status === 'exited' || b.status === 'failed') && <div><Button size="sm" onClick={() => restart(b.info.id, true)}>{t('Retry', '重试')}</Button></div>}
+      </section>
     </div>
     <div className="wb-foot wb-rail-foot">
-      {b.info.child
-        ? <Button size="sm" onClick={() => quitAgent(b.info.id)}>{t('Stop this agent', '停止这个智能体')}</Button>
-        : <span className="dim fs-sm">{t('To stop this agent, press Ctrl+C in its terminal.', '要停止这个智能体，请在它的终端中按 Ctrl+C。')}</span>}
+      <StatusDot b={b} />
+      <span className="clip dim" title={b.info.child ? undefined : t('To stop this agent, press Ctrl+C in its terminal.', '要停止这个智能体，请在它的终端中按 Ctrl+C。')}>{statusLabel(b)} · {agentTitle(b)}</span>
     </div>
     </>
   );
@@ -1534,7 +1594,7 @@ function PlanView({ plan, loading, stale }: { plan: Plan | null; loading?: boole
     <section className="wb-panel">
       <h3><span className="grow">{t('Plan', '计划')}{steps.length > 0 && <span className="dim"> {done}/{steps.length}</span>}</span><Pager {...pg} label={t('Plan pages', '计划分页')} /></h3>
       {loading ? <Skeleton className="wb-sk-rail"><Sk h={6} /><Sk w="86%" /><Sk w="70%" /><Sk w="78%" /></Skeleton>
-        : !plan ? <p className="dim fs-sm">{t('When the agent plans its work, the steps show up here.', '智能体规划工作时，步骤会显示在这里。')}</p>
+        : !plan ? <p className="wb-empty-line" title={t('When the agent plans its work, the steps show up here.', '智能体规划工作时，步骤会显示在这里。')}>{t('No plan steps yet', '暂无规划步骤')}</p>
         : !Array.isArray(plan) ? <div className="wb-plan-md"><Markdown text={plan.markdown} /></div>
         : <>
             {stale && <p className="wb-plan-stale">{t('The agent finished its turn without marking these steps, so this plan may be out of date.', '智能体结束了这一轮，但没有勾选这些步骤，所以这个计划可能已经过时。')}</p>}
@@ -1564,7 +1624,7 @@ function FilesView({ files, cwd, loading }: { files: Map<string, string>; cwd?: 
       <div className="wb-files-box" ref={box}>
         {loading ? <Skeleton className="wb-sk-rail">{[64, 52, 72, 46, 58].map((w, i) => <span key={i} className="wb-sk-file"><Sk kind="dot" w={18} h={18} /><Sk w={`${w}%`} /></span>)}</Skeleton>
           : list.length ? <ul className="wb-files paged">{pg.slice(list).map(([p, k]) => <li key={p} title={rel(cwd, p)}><span className={`wb-glyph s k-${k}`} aria-hidden="true">{KIND_GLYPH[k] || '•'}</span><span className="mono clip">{base(p)}</span></li>)}</ul>
-          : <p className="dim fs-sm">{t('Files the agent reads or changes show up here.', '智能体读取或修改的文件会显示在这里。')}</p>}
+          : <p className="wb-empty-line" title={t('Files the agent reads or changes show up here.', '智能体读取或修改的文件会显示在这里。')}>{t('No files yet', '暂无文件')}</p>}
       </div>
     </section>
   );

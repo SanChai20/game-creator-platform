@@ -127,7 +127,7 @@ export function TeamPanel({ team, focus }: { team: Team; focus?: string }) {
   const notes = team.board.decisions.slice(-5).reverse();
   return (
     <section className="wb-panel wb-team-panel">
-      <h3>{t('Team tasks', '团队任务')} {team.active && <span className="dim">{t('{n} of {max} this message', '本条消息 {n}/{max}', { n: team.rounds, max: team.limits.maxRounds })}</span>}</h3>
+      <h3><span className="grow">{t('Team tasks', '团队任务')}</span>{team.active && <span className="dim tnum" title={t('Tasks handed out for your last message, out of the limit', '你上一条消息派出的任务数 / 上限')}>{team.rounds}/{team.limits.maxRounds}</span>}</h3>
       <TeamPaused team={team} />
       {team.board.goal && <p className="fs-sm"><span className="dim">{t('Goal', '目标')} · </span>{team.board.goal}</p>}
       {list.length ? (
@@ -151,7 +151,7 @@ export function TeamPanel({ team, focus }: { team: Team; focus?: string }) {
             </li>
           ))}
         </ul>
-      ) : <p className="dim fs-sm">{team.active ? t('No tasks yet. Ask the lead for something and it hands parts to the others.', '还没有任务。向主导提出需求，它会把部分工作分给其他成员。') : t('Lead mode is off: each agent works on its own.', '主导编排已关闭：每个智能体独立工作。')}</p>}
+      ) : <p className="wb-empty-line" title={team.active ? t('Ask the lead for something and it hands parts to the others.', '向主导提出需求，它会把部分工作分给其他成员。') : undefined}>{team.active ? t('No tasks yet', '暂无任务') : t('Lead mode is off: each agent works on its own.', '主导编排已关闭：每个智能体独立工作。')}</p>}
       {notes.length > 0 && (
         <details className="wb-notes">
           <summary className="fs-sm">{t('Board notes', '任务板记录')}</summary>
@@ -162,22 +162,32 @@ export function TeamPanel({ team, focus }: { team: Team; focus?: string }) {
   );
 }
 
-/** Instead of the message box, in a member's pane: who directs it, and the way to step in. */
+/** Instead of the message box, in a member's pane: one 38px line with who directs it, and Stop and Step in. */
 export function MemberBar({ team, me, lead, running, onStop, onStepIn }: { team: Team; me: TeamMember; lead: TeamMember | null; running: boolean; onStop: () => void; onStepIn: () => void }) {
   const open = team.tasks.filter((x) => x.to === me.key && (x.status === 'queued' || x.status === 'running')).length;
+  const text = t('{name} directed by {lead} · you can approve, step in or stop at any time', '{name} 由 {lead} 指挥 · 你可随时审批、介入或停止', { lead: memberName(lead), name: memberName(me) }) + (open ? ` · ${t('{n} task(s) open', '{n} 个任务进行中', { n: open })}` : '');
   return (
     <div className="wb-memberbar wb-foot">
-      <span className="grow">{t('{lead} directs {name}. You answer its requests here and can stop it at any time.', '{name} 由 {lead} 指挥。你可以在这里审批它的请求，并随时停止它。', { lead: memberName(lead), name: memberName(me) })}{open ? ` ${t('{n} task(s) open.', '{n} 个任务进行中。', { n: open })}` : ''}</span>
-      {running && <Button size="sm" onClick={onStop}>{t('Stop', '停止')}</Button>}
-      <Button size="sm" onClick={onStepIn} title={t('Message this agent directly. When it finishes, the lead gets a summary of what changed.', '直接给这个智能体发消息。它完成后，主导会收到变更摘要。')}>{t('Step in', '临时介入')}</Button>
+      <span className={`wb-dot ${running ? 'pulse' : 'good'}`} aria-hidden="true" />
+      <span className="wb-memberbar-t clip" title={text}>{text}</span>
+      {running && <button className="btn btn-sm btn-ghost wb-bar-btn wb-stop" onClick={onStop}>{t('Stop', '停止')}</button>}
+      <button className="btn btn-sm btn-primary wb-bar-btn" onClick={onStepIn} title={t('Message this agent directly. When it finishes, the lead gets a summary of what changed.', '直接给这个智能体发消息。它完成后，主导会收到变更摘要。')}>{t('Step in', '临时介入')}</button>
     </div>
   );
 }
-export function SteppingIn({ lead, onDone }: { lead: TeamMember | null; onDone: () => void }) {
+
+/** Stepping in: a compact message line in the bar's place, with Send and the way to hand the agent back to its lead. */
+export function SteppingIn({ lead, running, onSend, onStop, onDone }: { lead: TeamMember | null; running: boolean; onSend: (text: string) => Promise<boolean>; onStop: () => void; onDone: () => void }) {
+  const [text, setText] = useState('');
+  const go = async () => { const v = text.trim(); if (!v) return; if (await onSend(v)) setText(''); };
   return (
-    <div className="wb-stepin" role="status">
-      <span className="grow">{t('You are stepping in: your messages go straight to this agent, and {lead} gets a summary of what changed.', '你正在临时介入：消息直接发给这个智能体，{lead} 会收到变更摘要。', { lead: memberName(lead) })}</span>
-      <button className="linkish" onClick={onDone}>{t('Done', '完成')}</button>
+    <div className="wb-stepbar wb-foot">
+      <textarea className="wb-stepbar-in" rows={1} autoFocus value={text} onChange={(e) => setText(e.target.value)}
+        placeholder={t('Message this agent directly; {lead} gets a summary of what changed', '直接给这个智能体发消息；{lead} 会收到变更摘要', { lead: memberName(lead) })}
+        onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void go(); } else if (e.key === 'Escape') { e.preventDefault(); if (running) onStop(); else onDone(); } }} />
+      {running && <button className="btn btn-sm btn-ghost wb-bar-btn wb-stop" onClick={onStop}>{t('Stop', '停止')}</button>}
+      <button className="btn btn-sm btn-ghost wb-bar-btn" onClick={onDone}>{t('Hand back to the lead', '交还主导')}</button>
+      <button className="btn btn-sm btn-primary wb-bar-btn" onClick={() => void go()} disabled={!text.trim()}>{t('Send', '发送')}</button>
     </div>
   );
 }
