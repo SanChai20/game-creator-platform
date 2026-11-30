@@ -345,3 +345,9 @@ test('an engine export gets the token path as its <base>; other games and pages 
   const ph = await (await plain.get('index.html')).text();
   assert.doesNotMatch(ph, /<base /); assert.doesNotMatch(ph, /"engine"/);
 });
+
+test('an isolated game sends the isolation headers on its launch redirect and its sign-in gate too', async () => {
+  const src = readFileSync(new URL('../src/runtime/game-worker.js', import.meta.url), 'utf8');
+  assert.match(src, /status: 302, headers: \{[^}]*\.\.\.isolationHeaders\(env, true\)/);
+  assert.match(src, /status: 401, headers: \{ 'content-type': TYPES\.html[^}]*\.\.\.isolationHeaders\(env, true\)/);
+});

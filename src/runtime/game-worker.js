@@ -206,7 +206,7 @@ function gate(env) {
 main{height:100%;display:grid;place-items:center;text-align:center;padding:24px}h1{font-size:28px;margin:0 0 8px}p{color:rgba(232,228,218,.64);margin:0 0 20px}
 a{display:inline-block;background:#ffb347;color:#1b1203;font-weight:700;text-decoration:none;padding:11px 20px;border-radius:10px}</style>
 <main><div><h1>${esc(env.TITLE)}</h1><p>This game is played from its page on the platform.</p><a href="${esc(link)}" target="_top">Play on the game page</a></div></main><script>${go}</script>`,
-    { status: 401, headers: { 'content-type': TYPES.html, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
+    { status: 401, headers: { 'content-type': TYPES.html, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', ...isolationHeaders(env, true) } });
 }
 
 /**
@@ -391,7 +391,8 @@ export async function handle(request, env, ctx, base = '') {
     if (fromUrl) {
       const q = new URLSearchParams(url.search); q.delete('gcp_t');
       const to = `${root}/~t/${fromUrl}${encodeURI(asked)}${q.toString() ? '?' + q : ''}`;
-      return new Response(null, { status: 302, headers: { location: to, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'set-cookie': tokenCookie(fromUrl, root, secure, Math.max(60, Math.floor(auth.x - Date.now() / 1000))) } });
+      // a frame of an isolated page refuses a step without the isolation headers, the redirect included
+      return new Response(null, { status: 302, headers: { location: to, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'set-cookie': tokenCookie(fromUrl, root, secure, Math.max(60, Math.floor(auth.x - Date.now() / 1000))), ...isolationHeaders(env, true) } });
     }
     const obj = await readFile(env, rel);
     if (!obj || typeof obj.text !== 'function') return new Response('Not found', { status: 404 });
