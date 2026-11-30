@@ -37,7 +37,7 @@
   //     behaviour only on the devices that need it);
   //   - it never throws: a fix that cannot be applied is skipped, and the game runs as it would without it;
   //   - a game that handles something itself wins (its own CSS, its own touch controls, its own context-loss handling).
-  var RT = S.runtime = { version: '2.19.0', fixes: {} };
+  var RT = S.runtime = { version: '2.19.1', fixes: {} };
   function fix(id, active) { RT.fixes[id] = !!active; return !!active; }
 
   // ---- Fonts before the first frame. A game draws its loading screen at once, often in a canvas, while its fonts are
@@ -133,6 +133,8 @@
   // token path in the page's <base>, so every relative address still carries it, the address bar drops it, and requests
   // the engine makes to the game's own site from root paths or from that address (fetch, XMLHttpRequest, workers,
   // worklets) get it back on the way out. Anything else on the site still has the play cookie where browsers keep it.
+  // Only when that <base> is there: a page with a <base> of its own gets none from the Worker, and its relative
+  // addresses carry the token only as long as the page's own address does, so that page keeps its address.
   (function () {
     var base = cfg && cfg.base || '', m = /^(.*)\/~t\/[^/]+$/.exec(base);
     if (!m || !cfg.engine || standalone || !window.history || typeof URL !== 'function') return;
@@ -140,6 +142,9 @@
     try {
       var p = location.pathname;
       if (p.indexOf(base + '/') !== 0) return;
+      // this script runs right after the Worker's <base>, before anything of the page's own is parsed
+      var el = document.querySelector('base[href]'), href = el && new URL(el.getAttribute('href'), location.href);
+      if (!href || href.origin !== location.origin || href.pathname.indexOf(base + '/') !== 0) return;
       history.replaceState(history.state, '', root + p.slice(base.length) + location.search + location.hash);
     } catch (e) { return; }
     fix('stable-url', true);
@@ -147,6 +152,7 @@
       try {
         if (a == null || (typeof a !== 'string' && !(a instanceof URL))) return a;
         var u = new URL(String(a), document.baseURI);
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') return a;   // blob:, data: and the like are not files of the game's site
         if (u.origin !== location.origin || u.pathname.indexOf(base + '/') === 0) return a;
         var rest = root && u.pathname.indexOf(root + '/') === 0 ? u.pathname.slice(root.length) : u.pathname;
         if (/^\/~t\//.test(rest)) return a;
@@ -179,6 +185,18 @@
       var WL = window.Worklet && Worklet.prototype.addModule;
       if (WL) Worklet.prototype.addModule = function (url, opts) { return WL.call(this, withToken(url), opts); };
     } catch (e) { /* worklets as they are */ }
+    // With a <base>, a link to a place on the page itself (<a href="#top">, the bare "#" of a menu button) points at the
+    // base address instead, and following it would load the game again. It stays what it was written as: a move on
+    // this page. Only when the page's own handlers left the click alone.
+    try {
+      window.addEventListener('click', function (e) {
+        if (e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        var a = e.target && e.target.closest ? e.target.closest('a[href]') : null, h = a && a.getAttribute('href');
+        if (!h || h.charAt(0) !== '#' || (a.target && a.target !== '_self')) return;
+        e.preventDefault();
+        if (h.length > 1) location.hash = h; else if (location.hash) history.replaceState(history.state, '', location.pathname + location.search);
+      });
+    } catch (e) { /* links as they are */ }
   })();
 
   // ---- An engine's own service worker is not installed (Construct, Godot's PWA export, GDevelop): the platform caches

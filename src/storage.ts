@@ -19,14 +19,30 @@ export interface StorageRequest {
   status: 'pending' | 'approved' | 'denied' | 'withdrawn'; granted_bytes: number | null; note: string | null; decided_by: string | null; decided_at: number | null; created_at: number;
 }
 
-/** Throws a clear, actionable refusal when writing `writes` and deleting `deletes` would not fit the game's storage. */
-export function assertFits(s: Settings, p: Project, files: FileSize[], writes: FileSize[], deletes: string[] = []) {
-  const r = checkChange(files, writes, deletes, budgetOf(p, s));
+/** What a folder sync's commit will delete: those files are still in the workspace while the new ones arrive. */
+export interface Pending { bytes: number; files: number }
+
+/** What the workspace may hold right now: the game's storage, plus what a sync under way is about to delete, at most twice the storage. */
+export function limitOf(s: Settings, p: Project, pending?: Pending) {
+  const b = budgetOf(p, s);
+  if (!pending || !(pending.bytes > 0 || pending.files > 0)) return b;
+  return { ...b, bytes: Math.min(b.bytes + Math.max(0, pending.bytes), b.bytes * 2), files: Math.min(b.files + Math.max(0, pending.files), b.files * 2) };
+}
+
+/**
+ * Throws a clear, actionable refusal when writing `writes` and deleting `deletes` would not fit the game's storage.
+ * `pending`: a folder sync is under way and its commit deletes that much, so the workspace may hold the old and the
+ * new files until then, never more than twice the game's storage.
+ */
+export function assertFits(s: Settings, p: Project, files: FileSize[], writes: FileSize[], deletes: string[] = [], pending?: Pending) {
+  const b = budgetOf(p, s), room = pending && (pending.bytes > 0 || pending.files > 0), limit = limitOf(s, p, pending);
+  const r = checkChange(files, writes, deletes, limit);
   if (!r) return;
   const hint = storageHint(s.storage_requests_open);
   if (r.kind === 'file') throw new AppError(413, r.message, 'file_too_large', `Split it, compress it, generate it from code, or load it at run time from a host you control. ${hint}`);
-  if (r.kind === 'files') throw new AppError(413, r.message, 'too_many_files', 'Merge small files (an atlas for sprites, one module bundle for code) or delete unused ones with upload_files {delete}.');
-  throw new AppError(413, r.message, 'storage_full', hint);
+  const commit = 'Another sync of this game is still under way, or one never reached its commit. Run the sync again from its start (plan, PUT, commit): a plan first clears what an unfinished sync left behind.';
+  if (r.kind === 'files') throw new AppError(413, room ? `This would bring the game to ${r.after} files before the sync's commit removes the old ones; a game that can hold ${b.files} takes at most ${limit.files} during a sync.` : r.message, 'too_many_files', room ? commit : 'Merge small files (an atlas for sprites, one module bundle for code) or delete unused ones with upload_files {delete}.');
+  throw new AppError(413, room ? `This would bring the game's files to ${mb(r.after)} before the sync's commit removes the old ones; a game with ${mb(b.bytes)} of storage takes at most ${mb(limit.bytes)} during a sync.` : r.message, 'storage_full', room ? `${commit} ${hint}` : hint);
 }
 
 /** The refusal for a version or workspace that is already over (deploy_preview, publish). Null when it fits. */

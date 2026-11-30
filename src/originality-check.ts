@@ -16,7 +16,11 @@ import { JUDGE_QUESTIONS, PRINTS_VERSION, bundlePrints, compare, CLEF_COPY, FLAS
 // @ts-ignore plain JS module
 import { decodePng } from './craft-review.js';
 // @ts-ignore plain JS module
-import { contentCheck, contentRules } from './content-check.js';
+import { contentCheck, contentRules, minerWord } from './content-check.js';
+// @ts-ignore plain JS module
+import { inflateText } from './upload-check.js';
+// @ts-ignore plain JS module
+import { parseAssetPath } from './asset-path.js';
 
 const ASSET = /\.(png|jpe?g|webp|gif|avif|ktx2|basis|mp3|ogg|wav|m4a|aac|opus|flac|glb|gltf|bin|obj|fbx|woff2?|ttf|otf|wasm|data|pck|unityweb|bundle|arcd\d*|cconb|astc|rpgmvp|png_|ogg_|m4a_)(\.(br|gz))?$/i;
 const CODE = /\.(m?js|cjs|html?)$/i;
@@ -41,27 +45,46 @@ function baseNamesOf(env: Env): Promise<Set<string>> {
 
 /** The files of a version, with the text of code and markup files (up to a budget), and the engine that exported it.
     An engine's own runtime (Godot's index.wasm and index.js, Cocos's cocos-js/, Construct's c3runtime.js, RPG Maker's
-    rmmz_*.js…) is byte-for-byte the same in every game made with that engine version, so it is never read here and
-    never counted as the creator's work: otherwise the second game of an engine would be judged a copy of the first. */
-async function readTexts(env: Env, pid: string, n: number, list: { path: string; size: number }[]) {
-  const texts: { path: string; size: number; text: string | null }[] = [];
+    rmmz_*.js…) is byte-for-byte the same in every game made with that engine version, so it is never counted as the
+    creator's work: otherwise the second game of an engine would be judged a copy of the first. It is still what the
+    player's browser runs, and a file is "the engine's" by its name alone, so those files are scanned for miner code
+    (`flagged`, with scanRuntime: the version being checked), without being kept.
+    Code uploaded precompressed (game.js.br, game.js.gz) is read as the code it holds and listed under that name, so
+    compressing a file takes it out of neither the copy check nor the conduct check. */
+async function readTexts(env: Env, pid: string, n: number, list: { path: string; size: number }[], scanRuntime = false) {
+  const texts: { path: string; size: number; text: string | null }[] = [], flagged: { path: string; text: string }[] = [];
   const index = list.find((f) => f.path === 'index.html');
   const indexText = index && index.size <= 2 * 1024 * 1024 ? await env.FILES.get(verKey(pid, n, index.path)).then((o) => (o ? o.text() : null)) : null;
   const engine = detectEngine(list, { 'index.html': indexText || '' }) as { vendorPaths: Set<string> };
-  let budget = 4 * 1024 * 1024;
+  const read = async (path: string, encoding: 'br' | 'gzip' | null, cap: number): Promise<string | null> => {
+    const o = await env.FILES.get(verKey(pid, n, path));
+    return !o ? null : encoding ? inflateText(new Uint8Array(await o.arrayBuffer()), encoding, cap) : o.text();
+  };
+  let budget = 4 * 1024 * 1024, scan = 32 * 1024 * 1024, scanned = 0;
   for (const f of list) {
-    let text: string | null = null;
+    let text: string | null = null, path = f.path;
+    const a = parseAssetPath(f.path) as { ext: string; encoding: 'br' | 'gzip' | null }, plain = a.encoding ? f.path.replace(/\.(br|gz)$/i, '') : f.path;
     if (f === index) text = indexText;
-    else if (!engine.vendorPaths.has(f.path) && READABLE(f.path) && f.size <= 2 * 1024 * 1024 && f.size <= budget) { const o = await env.FILES.get(verKey(pid, n, f.path)); if (o) { text = await o.text(); budget -= f.size; } }
-    texts.push({ path: f.path, size: f.size, text });
+    else if (engine.vendorPaths.has(f.path)) {
+      // the engine's runtime: looked at for miner code only, a few megabytes at a time, and nothing of it is kept
+      if (scanRuntime && /^(m?js|cjs|html?)$/.test(a.ext) && f.size <= 8 * 1024 * 1024 && f.size <= scan && scanned < 80) {
+        const t = await read(f.path, a.encoding, 8 * 1024 * 1024).catch(() => null), word = t && minerWord(t);
+        scan -= Math.max(f.size, t ? t.length : 0); scanned++;   // counted as read: a compressed runtime is many times its size
+        if (t && word) { const at = t.indexOf(word); flagged.push({ path: f.path, text: t.slice(Math.max(0, at - 200), at + 200) }); }
+      }
+    } else if (READABLE(plain) && f.size <= 2 * 1024 * 1024 && f.size <= budget) {
+      text = await read(f.path, a.encoding, 2 * 1024 * 1024).catch(() => null);
+      if (text !== null) { budget -= Math.max(f.size, a.encoding ? text.length : 0); path = plain; }
+    }
+    texts.push({ path, size: f.size, text });
   }
-  return Object.assign(texts, { engine });
+  return Object.assign(texts, { engine, flagged });
 }
 
 /** Fingerprints one version and stores them with its candidate-index entries. */
 export async function printVersion(env: Env, p: Project, v: Version): Promise<Built> {
   const list = parseJson<{ path: string; size: number; sha: string }[]>(v.files, []);
-  const texts = await readTexts(env, p.id, v.n, list);
+  const texts = await readTexts(env, p.id, v.n, list, true);
   const own = texts.filter((t) => t.text !== null && CODE.test(t.path) && !/^server\//.test(t.path) && !isVendor(t.path, t.text) && !texts.engine.vendorPaths.has(t.path)) as { path: string; text: string }[];
   const base = await baselineOf(env), prints: number[] = bundlePrints(own, base);
   // files copied from a template or kit say nothing about copying another creator, so only distinct files count
@@ -76,7 +99,8 @@ export async function printVersion(env: Env, p: Project, v: Version): Promise<Bu
     env.DB.prepare('DELETE FROM fp_index WHERE project_id = ? AND version = ?').bind(p.id, v.n),
     ...keys.map((h) => env.DB.prepare('INSERT OR IGNORE INTO fp_index (h, project_id, version) VALUES (?, ?, ?)').bind(h, p.id, v.n)),
   ]);
-  const readable = texts.filter((t) => t.text !== null && /\.(m?js|cjs|html?|json|css)$/i.test(t.path)) as { path: string; text: string }[];
+  // what the conduct check reads: the game's own files, and the lines of an engine runtime file that name a miner
+  const readable = [...texts.filter((t) => t.text !== null && /\.(m?js|cjs|html?|json|css)$/i.test(t.path)) as { path: string; text: string }[], ...texts.flagged];
   // the frames the verification browser took while it played the game, for the content review
   const frames: Uint8Array[] = [];
   for (const k of (parseJson<{ frames?: string[] }>(v.report, {}).frames || []).slice(0, 8)) { const o = await env.FILES.get(k); if (o) frames.push(new Uint8Array(await o.arrayBuffer())); }

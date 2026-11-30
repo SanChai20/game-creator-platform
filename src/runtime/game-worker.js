@@ -343,7 +343,9 @@ export async function handle(request, env, ctx, base = '') {
   env = I.own(env);
   const url = new URL(request.url);
   let path;
-  try { path = decodeURIComponent(url.pathname.slice(base.length)) || '/'; } catch { return new Response('Bad path', { status: 400 }); }
+  // Files are stored under composed names (NFC, src/asset-path.js); a page written on a Mac may ask with the decomposed
+  // spelling of the same name (é as e + accent, Hangul as its parts), which is the same file.
+  try { path = (decodeURIComponent(url.pathname.slice(base.length)) || '/').normalize('NFC'); } catch { return new Response('Bad path', { status: 400 }); }
   if (path.includes('..') || path.includes('\0')) return new Response('Bad path', { status: 400 });
   if (path === '/__gcp/health') return Response.json({ ok: true, game: env.GAME_ID, version: Number(env.VERSION), env: env.ENV });
 
@@ -386,7 +388,7 @@ export async function handle(request, env, ctx, base = '') {
   const ext = (path.match(/\.([a-z0-9]+)$/i) || [])[1]?.toLowerCase() || '';
   const rel = path.slice(1);
 
-  if (ext === 'html') {
+  if (ext === 'html' || ext === 'htm') {   // a page, whichever way its name is written: it gets the runtime and the sign-in gate
     const auth = await verifyPlayToken(token, env.PLAY_KEY, env.GAME_ID, env.ENV);
     if (!auth) return gate(env);
     // A token from the address bar was signed a moment ago for this launch. One kept in this origin's cookie (a reload, a

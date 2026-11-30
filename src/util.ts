@@ -60,6 +60,8 @@ export const typeOf = (path: string) => parseAssetPath(path).type;
 /** "br" or "gzip" for a precompressed file, else null. */
 export const encodingOf = (path: string) => parseAssetPath(path).encoding;
 export const isText = (path: string) => { const a = parseAssetPath(path); return !a.encoding && TEXT_EXT.has(a.ext); };
+/** The extension of what a file holds once the browser has it: "js" for game.js and for game.js.br. */
+export const kindOfText = (path: string) => parseAssetPath(path).ext;
 export const ALLOWED_EXT = [...ALLOWED];
 
 /** Normalises a bundle path; returns null if it is not allowed. */

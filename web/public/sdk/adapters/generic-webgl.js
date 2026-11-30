@@ -6,7 +6,8 @@
 //     (bytes of finished requests over the sizes announced so far), never going back;
 //   - GCP.ready(): once the page has drawn frames (WebGL or 2D draw calls in DRAWN_FRAMES animation frames) and the
 //     engine's own start, where its adapter waits for one, is over. A canvas drawn from a worker cannot be seen, so then
-//     the page counts as up once it has loaded and no request has been open for IDLE_MS;
+//     the page counts as up once it has loaded and no request has been open for IDLE_MS (NO_CANVAS_MS for a page with
+//     no canvas at all);
 //   - GCP.fatal(): when the engine's start fails, or an error typical of a failed WebAssembly start reaches the page
 //     before it is ready;
 //   - GCP.test.onCapture(): the page's largest canvas, unless the game registers its own hook.
@@ -16,11 +17,14 @@
   'use strict';
   var G = window.GCP, S = window.__GCP;
   if (!G || !S || window.__GCP_ADAPT) return;
-  var DRAWN_FRAMES = 3, IDLE_MS = 1500, PROGRESS_MS = 250;
+  var DRAWN_FRAMES = 3, IDLE_MS = 1500, NO_CANVAS_MS = 8000, PROGRESS_MS = 250;
   var A = window.__GCP_ADAPT = { engine: 'generic', waits: 0, done: false, own: false, draws: 0, offscreen: false };
   var restore = [];
+  // A wrapper is taken off again only while it is still the one in place: when the engine or a library wrapped the
+  // same function after this (its own fetch hook, a WebGL debugger), putting the original back would throw theirs away.
+  // Left in the chain, the wrappers here pass straight through once the adapter is done.
   function patch(obj, key, wrap) {
-    try { var orig = obj && obj[key]; if (typeof orig !== 'function') return; obj[key] = wrap(orig); restore.push(function () { obj[key] = orig; }); } catch (e) { /* left as it is */ }
+    try { var orig = obj && obj[key]; if (typeof orig !== 'function') return; var mine = wrap(orig); obj[key] = mine; restore.push(function () { if (obj[key] === mine) obj[key] = orig; }); } catch (e) { /* left as it is */ }
   }
   var ready = G.ready;
   function finish() { if (A.done) return; A.done = true; for (var i = 0; i < restore.length; i++) try { restore[i](); } catch (e) { /* gone */ } restore = []; }
@@ -98,6 +102,8 @@
     if (!A.waits && frames >= DRAWN_FRAMES) { A.ready('frames'); return; }
     // drawn where the page cannot see it (a worker), or by something the counters miss: up once the page is quiet
     if (!A.waits && loaded && open === 0 && (A.offscreen || A.draws === 0 && hasCanvas()) && performance.now() - lastBusy > IDLE_MS && !S.fatal) { A.ready('idle'); return; }
+    // no canvas at all (a WebAssembly app that builds its page from elements): up once it has been quiet for a good while
+    if (!A.waits && loaded && open === 0 && A.draws === 0 && performance.now() - lastBusy > NO_CANVAS_MS && !S.fatal) { A.ready('idle'); return; }
     if (raf) raf.call(window, tick); else setTimeout(tick, 16);
   }
   function hasCanvas() { try { return !!document.querySelector('canvas'); } catch (e) { return false; } }

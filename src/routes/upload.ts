@@ -5,7 +5,7 @@ import { AppError, bad, type Env } from '../env';
 import { userById } from '../auth';
 import { importZip } from '../mcp/tools';
 import { listFiles } from '../projects';
-import { ZIP_MAX_BYTES, commitSync, planSync, putStream, type PlanFile } from '../upload-sync';
+import { ZIP_MAX_BYTES, clearForPlan, commitSync, planSync, putStream, type PlanFile } from '../upload-sync';
 import { accessProject, autoResolve, target, withLock } from '../collab';
 import { getSettings } from '../settings';
 import { now, readCapped, sha256 } from '../util';
@@ -16,7 +16,8 @@ import { readSourceFile, sourceFiles, sourceName, zipStream, type Source } from 
 export const upload = new Hono<{ Bindings: Env }>();
 
 async function grant(env: Env, token: string) {
-  const g = await env.DB.prepare('SELECT project_id, user_id, expires_at, ws FROM uploads WHERE token_hash = ?').bind(await sha256(token)).first<{ project_id: string; user_id: string; expires_at: number; ws: string | null }>();
+  const hash = await sha256(token);
+  const g = await env.DB.prepare('SELECT project_id, user_id, expires_at, ws, plan_bytes, plan_files FROM uploads WHERE token_hash = ?').bind(hash).first<{ project_id: string; user_id: string; expires_at: number; ws: string | null; plan_bytes: number | null; plan_files: number | null }>();
   if (!g || g.expires_at < now()) throw new AppError(401, 'This upload URL has expired. Call create_upload_url again.', 'expired');
   const user = await userById(env, g.user_id);
   if (!user || user.status !== 'active') throw new AppError(403, 'Account not active.');
@@ -26,11 +27,14 @@ async function grant(env: Env, token: string) {
   const name = branchId ? (await env.DB.prepare("SELECT name FROM branches WHERE id = ? AND status = 'open'").bind(branchId).first<{ name: string }>())?.name : null;
   if (branchId && !name) throw new AppError(410, 'The branch this upload URL was made for was deleted.', 'branch_gone');
   const t = await target(env, p, role, name || null, 'write');
-  return { user, project: p, t };
+  // what the last plan's commit will delete: the sync's PUTs may fill that room before the commit frees it
+  const pending = { bytes: g.plan_bytes || 0, files: g.plan_files || 0 };
+  const setPending = (bytes: number, files: number) => env.DB.prepare('UPDATE uploads SET plan_bytes = ?, plan_files = ? WHERE token_hash = ?').bind(bytes, files, hash).run();
+  return { user, project: p, t, pending, setPending };
 }
 
 upload.put('/:token', async (c) => {
-  const { project, t } = await grant(c.env, c.req.param('token')), s = await getSettings(c.env);
+  const { project, t, pending } = await grant(c.env, c.req.param('token')), s = await getSettings(c.env);
   const path = c.req.query('path');
   if (!path) throw bad('Add ?path=<file path>, e.g. ?path=index.html');
   const declared = Number(c.req.header('content-length') || 0);   // refuse an oversized file before reading it
@@ -39,7 +43,7 @@ upload.put('/:token', async (c) => {
   if (sha !== undefined && !/^[0-9a-fA-F]{32,64}$/.test(sha)) throw bad('sha must be the SHA-256 of the file in hex.');
   // A sync (a plan came first, ?sha= says what is sent) PUTs several files at once: each is written atomically and
   // needs no lease on the workspace, so they do not wait for one another. A single PUT keeps the lease, as before.
-  const write = () => putStream(c.env, project, t.ws, path, c.req.raw, sha);
+  const write = () => putStream(c.env, project, t.ws, path, c.req.raw, sha, sha ? pending : undefined);
   const row = sha ? await write() : await withLock(c.env, t.ws, write, 30_000);
   const resolved = await autoResolve(c.env, t.branch, [row.path], t.ws);
   return c.json({ ...(t.branch ? { branch: t.branch.name } : {}), written: [{ path: row.path, bytes: row.size, sha: row.sha }], ...(resolved.length ? { conflicts_resolved: resolved } : {}), storage: await storageLine(c.env, project) });
@@ -47,19 +51,24 @@ upload.put('/:token', async (c) => {
 
 // Folder sync (src/upload-sync.ts): plan → PUT each file it asks for (?path=&sha=, up to max_concurrency at once) → commit.
 upload.post('/:token/plan', async (c) => {
-  const { project, t } = await grant(c.env, c.req.param('token'));
+  const { project, t, setPending } = await grant(c.env, c.req.param('token'));
   const body = await c.req.json<{ files?: PlanFile[]; clean?: boolean }>().catch(() => { throw bad('The body must be JSON: { files: [{ path, size, sha }], clean }.'); });
-  const plan = await planSync(c.env, project, t.ws, body.files || [], !!body.clean);
+  const full = await planSync(c.env, project, t.ws, body.files || [], !!body.clean), { pending, over, ...plan } = full;
+  // normally the old files stay until the commit and count as room for the new ones; a workspace already over its
+  // storage has no such room, so there they go first
+  const cleared = over ? await withLock(c.env, t.ws, () => clearForPlan(c.env, t.ws, full), 30_000) : [];
+  await setPending(cleared.length ? 0 : pending.bytes, cleared.length ? 0 : pending.files);
   const base = new URL(c.req.url); base.pathname = base.pathname.replace(/\/plan$/, '');
   return c.json({ ...(t.branch ? { branch: t.branch.name } : {}), ...plan, put_url: `${base.origin}${base.pathname}?path=<path>&sha=<sha>`, commit_url: `${base.origin}${base.pathname}/commit`,
     next: plan.upload.length ? `PUT each file in upload to put_url (URL-encode the path), at most ${plan.max_concurrency} at a time, then POST the same { files, clean } to commit_url.` : 'Nothing to upload: POST the same { files, clean } to commit_url.' });
 });
 
 upload.post('/:token/commit', async (c) => {
-  const { project, t } = await grant(c.env, c.req.param('token'));
+  const { project, t, setPending } = await grant(c.env, c.req.param('token'));
   const body = await c.req.json<{ files?: PlanFile[]; clean?: boolean }>().catch(() => { throw bad('The body must be JSON: { files: [{ path, size, sha }], clean }.'); });
   return c.json(await withLock(c.env, t.ws, async () => {
     const r = await commitSync(c.env, t.ws, body.files || [], !!body.clean);
+    await setPending(0, 0);   // the commit deleted what the plan set aside
     const files = await listFiles(c.env, t.ws);
     return { ...(t.branch ? { branch: t.branch.name } : {}), ...r, storage: await storageLine(c.env, project, files),
       next: r.complete ? 'Call deploy_preview (dry_run: true runs only the static checks).' : 'Some files are missing or differ: PUT them again, then commit.' };

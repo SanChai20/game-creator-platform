@@ -18,6 +18,9 @@
 /** Names that only crypto-miner code carries (libraries, pool protocols, algorithms). */
 const MINER = /\b(?:coinhive|coin-hive|cryptonight|cryptoloot|crypto-loot|coinimp|webminepool|jsecoin|minero\.cc|deepminer|webminerpool|xmrig|monerominer|cryptonight_hash|stratum\+(?:tcp|ssl))\b/i;
 
+/** The miner name a text carries, or null: for files that are scanned but not kept (an engine's runtime). */
+export const minerWord = (text) => MINER.exec(text)?.[0] || null;
+
 const hostOf = (u) => { try { return new URL(u).host; } catch { return ''; } };
 
 /** Forms that post a password to another site, found in the bundle's HTML and scripts. */
