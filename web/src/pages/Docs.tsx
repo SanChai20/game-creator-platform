@@ -4,7 +4,10 @@ import { termLength } from './License';
 import { Card, Code, PageHeader, Ticks } from '../ui';
 import { ConnectChoice, starterPrompt } from './Creators';
 
-const DOC_IDS = ['connect', 'prompt', 'rules', 'features', 'progress', 'metadata', 'services', 'storage', 'money'] as const;
+/** The engines `hearthcade init --engine` knows (BUILD_DIRS in web/public/cli/hearthcade.mjs; tests/engine-exports.mjs keeps them the same). */
+export const CLI_ENGINES = 'unity, godot, cocos, construct, gamemaker, defold, playcanvas, rpgmaker, laya, gdevelop, emscripten, bevy';
+
+const DOC_IDS = ['connect', 'prompt', 'rules', 'engines', 'cli', 'features', 'progress', 'metadata', 'services', 'storage', 'money'] as const;
 
 /** The details behind the creators page: setup per agent, the rules a game must follow, what it gets, and money. */
 export function Docs() {
@@ -22,7 +25,7 @@ export function Docs() {
     return () => io.disconnect();
   }, []);
   const sections: [string, string][] = [
-    ['connect', t('Connect your agent', '连接智能体')], ['prompt', t('Your first prompt', '第一句指令')], ['rules', t('The rules', '规则')],
+    ['connect', t('Connect your agent', '连接智能体')], ['prompt', t('Your first prompt', '第一句指令')], ['rules', t('The rules', '规则')], ['engines', t('Game engines', '游戏引擎')], ['cli', t('Command line', '命令行')],
     ['features', t('What every game gets', '每款游戏自带的能力')], ['progress', t('Player progress', '玩家进度')], ['metadata', t('Game metadata', '游戏元数据')], ['services', t('Platform services', '平台服务')], ['storage', t('Game storage', '游戏存储空间')], ['money', t('Pricing and payouts', '费用与收益')],
   ];
   return (
@@ -55,6 +58,69 @@ export function Docs() {
               <div><span className="ico">文</span><h3>{t('List it in its languages', '用它的语言上架')}</h3><p>{t('For every platform language the game is played in, the store listing is in that language too.', '游戏支持的每种平台语言，商店信息也要提供该语言的版本。')}</p></div>
             </div>
             <p><a className="sig" href="/guides/platform-contract.md" target="_blank" rel="noreferrer">{t('Read the full platform contract', '阅读完整的平台约定')} →</a></p>
+          </section>
+
+          <section id="engines">
+            <h2>{t('Game engines', '游戏引擎')}</h2>
+            <p>{t('Any engine with a web export can publish here. Export the game to Web, HTML5 or WebGL in its engine and upload the export folder as it is: compressed builds, threaded builds and large WebAssembly files are taken, and you do not edit the export\'s index.html. Unreal Engine and CryEngine are not supported, because neither has a maintained web export.', '任何能导出网页版本的引擎都可以在这里发布。在引擎中把游戏导出为 Web、HTML5 或 WebGL，然后原样上传导出文件夹：压缩构建、多线程构建和大型 WebAssembly 文件都可以，也不需要修改导出的 index.html。不支持 Unreal Engine 与 CryEngine，因为两者都没有仍在维护的网页导出。')}</p>
+            <div className="tbl-wrap"><table className="tbl">
+              <thead><tr><th>{t('Engine', '引擎')}</th><th>{t('Export', '导出')}</th><th>{t('Settings', '设置')}</th></tr></thead>
+              <tbody>{([
+                ['Unity 2020+', 'WebGL', t('Any Compression Format; Brotli is the smallest. Name Files As Hashes is fine.', '任意 Compression Format，Brotli 体积最小。可以开启 Name Files As Hashes。')],
+                ['Godot 3, 4', 'Web · HTML5', t('Thread Support off unless the game needs it. Turn off Progressive Web App.', '除非游戏需要，否则关闭 Thread Support。关闭 Progressive Web App。')],
+                ['Cocos Creator 2.4, 3.x', 'Web Mobile · Web Desktop', t('As exported. MD5 Cache is fine.', '按导出结果上传。可以开启 MD5 Cache。')],
+                ['Construct 3', 'Web (HTML5)', t('As exported.', '按导出结果上传。')],
+                ['GameMaker', 'HTML5 · GX.games', t('Unzip a GX.games export and upload the folder.', '解压 GX.games 的导出包，上传解压后的文件夹。')],
+                ['Defold · PlayCanvas · LayaAir · Egret · GDevelop', 'HTML5 · Web', t('As exported.', '按导出结果上传。')],
+                ['RPG Maker MV, MZ', 'Web browsers', t('As exported; encrypted images and audio are fine.', '按导出结果上传；加密的图片和音频也可以。')],
+                ['Bevy · macroquad · Ebitengine · raylib · SDL · LÖVE · PICO-8', 'wasm-bindgen · Emscripten', t('Use relative paths.', '使用相对路径。')],
+                ['Phaser · PixiJS · Three.js · Babylon.js', t('Your bundler\'s build', '打包工具的构建产物'), t('Relative paths, and call GCP.ready() from your code.', '使用相对路径，并在代码中调用 GCP.ready()。')],
+              ] as [string, string, string][]).map(([engine, target, notes]) => <tr key={engine}><td>{engine}</td><td>{target}</td><td>{notes}</td></tr>)}</tbody>
+            </table></div>
+            <div className="tri quad">
+              <div><span className="ico">1</span><h3>{t('With your agent', '通过智能体')}</h3><p>{t('Your agent runs the sync command from create_upload_url in the export folder. Only the files that changed are sent.', '智能体在导出文件夹中运行 create_upload_url 给出的同步命令，只发送有变化的文件。')}</p></div>
+              <div><span className="ico">2</span><h3>{t('From the console', '在控制台')}</h3><p>{t('On the project page, Upload build takes the export folder or its zip, sends what changed and deploys a preview.', '在项目页面，“上传构建”接受导出文件夹或它的 zip 压缩包，发送有变化的文件并部署预览。')}</p></div>
+              <div><span className="ico">3</span><h3>{t('From a terminal or CI', '在终端或 CI 中')}</h3><p>{t('The hearthcade command line uploads, deploys and waits for the browser check in one command. The next section shows how.', 'hearthcade 命令行用一条命令完成上传、部署并等待浏览器验证。用法见下一节。')}</p></div>
+              <div><span className="ico">4</span><h3>{t('From the editor', '在编辑器中')}</h3><p>{t('Plugins for Godot 4, Unity and Cocos Creator 3.4+ deploy with one click from inside the editor. The command line\'s init adds them.', 'Godot 4、Unity 与 Cocos Creator 3.4+ 的插件可在编辑器内一键部署，由命令行的 init 添加。')}</p></div>
+            </div>
+            <Ticks items={[
+              t('Compressed files (.br, .gz and Unity\'s .unityweb) are served the way the engine expects, and count against storage at their compressed size.', '压缩文件（.br、.gz 与 Unity 的 .unityweb）会按引擎期望的方式提供，并按压缩后的大小计入存储空间。'),
+              t('A game that never calls GCP.ready() is started by the platform\'s adapter for its engine once the first frames are drawn.', '从不调用 GCP.ready() 的游戏，会在画出最初几帧后由平台为该引擎准备的适配器启动。'),
+              t('A threaded build that needs SharedArrayBuffer is detected and served cross-origin isolated.', '需要 SharedArrayBuffer 的多线程构建会被自动识别，并以跨源隔离的方式提供。'),
+              t('Saves, leaderboards and achievements are reached through a bridge for each engine, which your agent\'s engine_kit tool or the command line\'s init adds.', '存档、排行榜与成就通过各引擎的桥接文件调用，由智能体的 engine_kit 工具或命令行的 init 添加。'),
+              t('An engine export follows the same rules as every game: the browser check, the storage limits, and no programs or installers, compressed ones included.', '引擎导出的游戏与所有游戏遵守相同的规则：浏览器验证、存储空间限制，以及不得包含程序或安装包（压缩后的也不行）。'),
+            ]} />
+            <p><a className="sig" href="/guides/engines.md" target="_blank" rel="noreferrer">{t('Read the engines guide', '阅读引擎指南')} →</a></p>
+          </section>
+
+          <section id="cli">
+            <h2>{t('Command line', '命令行')}</h2>
+            <p>{t('The hearthcade command line publishes a game from a terminal or a CI job, without an agent. It is one file with no dependencies and needs Node 18 or newer. It signs in through your browser, as an agent does: there are no API keys.', 'hearthcade 命令行无需智能体，就能从终端或 CI 任务发布游戏。它只有一个文件，没有依赖，需要 Node 18 或更高版本。它和智能体一样通过浏览器登录：不存在 API 密钥。')}</p>
+            <Code text={`curl -fsS ${config.origin}/cli/hearthcade.mjs -o hearthcade.mjs
+node hearthcade.mjs login                # approve the link in any browser
+node hearthcade.mjs init --engine godot  # link the engine project to a game
+node hearthcade.mjs deploy               # upload, preview, wait for the check
+node hearthcade.mjs deploy --publish     # ...and go live once verified`} />
+            <div className="tbl-wrap"><table className="tbl">
+              <thead><tr><th>{t('Command', '命令')}</th><th>{t('What it does', '作用')}</th></tr></thead>
+              <tbody>{([
+                ['login', t('Shows a sign-in link and a code to approve in any browser. The sign-in is saved on this computer.', '显示登录链接和验证码，可在任意浏览器中批准。登录信息保存在这台电脑上。')],
+                ['login --ci', t('Signs in for a CI job: prints the HEARTHCADE_AUTH secret and saves nothing.', '为 CI 任务登录：输出 HEARTHCADE_AUTH 密钥，不保存任何内容。')],
+                ['init --engine <engine>', t('Links the folder to a project, creating one if needed. Writes hearthcade.json and adds the engine\'s bridge files, gcp.json and editor plugin.', '把文件夹关联到一个项目，没有项目时会新建。写入 hearthcade.json，并添加该引擎的桥接文件、gcp.json 与编辑器插件。')],
+                ['deploy [folder]', t('Uploads the files that changed, deploys a preview and waits for the browser check. When the version fails, it lists each failed check with its fix and exits with code 1.', '上传有变化的文件，部署预览并等待浏览器验证。版本未通过时，会列出每项未通过的检查及修复方法，并以退出码 1 结束。')],
+                ['deploy --publish', t('The same, and then makes the verified version live.', '同上，并在验证通过后让该版本上线。')],
+                ['status', t('Shows which version is live, which is in preview, and the results of the latest versions.', '显示当前上线的版本、预览中的版本，以及最近几个版本的结果。')],
+                ['logout', t('Removes the saved sign-in from this computer.', '从这台电脑上移除已保存的登录信息。')],
+              ] as [string, string][]).map(([cmd, what]) => <tr key={cmd}><td><code>{cmd.split(' ').flatMap((w, i) => [i ? ' ' : '', <span key={i} style={{ whiteSpace: 'nowrap' }}>{w}</span>])}</code></td><td>{what}</td></tr>)}</tbody>
+            </table></div>
+            <Ticks items={[
+              t('Engines for init: {list}.', 'init 支持的引擎：{list}。', { list: CLI_ENGINES }),
+              t('hearthcade.json holds the project and the export folder, so later deploys need no arguments. It holds no secret, so commit it with the game.', 'hearthcade.json 记录项目与导出文件夹，之后的部署不需要任何参数。其中没有密钥，可以和游戏一起提交到仓库。'),
+              t('Options for deploy: --project picks the game, --note describes the version, --patch-notes goes with --publish, --no-wait returns before the check ends, and --keep leaves files the folder no longer has.', 'deploy 的选项：--project 指定游戏，--note 描述该版本，--patch-notes 配合 --publish 使用，--no-wait 不等验证结束就返回，--keep 保留文件夹中已不存在的文件。'),
+              t('For GitHub Actions, store what login --ci prints as the secret HEARTHCADE_AUTH and copy the workflow template to .github/workflows/. The secret lasts 30 days. Other CI systems use the HEARTHCADE_AUTH and HEARTHCADE_PROJECT variables the same way.', '在 GitHub Actions 中，把 login --ci 输出的内容保存为密钥 HEARTHCADE_AUTH，并把工作流模板复制到 .github/workflows/。密钥有效期 30 天。其他 CI 系统以同样的方式使用 HEARTHCADE_AUTH 与 HEARTHCADE_PROJECT 变量。'),
+              t('To end a sign-in everywhere, revoke "hearthcade CLI" or "hearthcade CI" under connected agents in the console.', '要在所有地方结束登录，请在控制台的“已连接的智能体”中撤销“hearthcade CLI”或“hearthcade CI”。'),
+            ]} />
+            <p><a className="sig" href="/guides/engines.md" target="_blank" rel="noreferrer">{t('Read the command line reference', '阅读命令行参考')} →</a> · <a className="sig" href="/cli/github-action.yml" target="_blank" rel="noreferrer">{t('Open the GitHub Actions template', '打开 GitHub Actions 模板')} →</a></p>
           </section>
 
           <section id="features">

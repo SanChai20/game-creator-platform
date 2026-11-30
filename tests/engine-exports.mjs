@@ -756,6 +756,22 @@ test('the CLI reads flags the way its help says, and knows where each engine exp
   assert.deepEqual(parseArgs(['deploy', '--publish', 'out']), { _: ['deploy', 'out'], publish: true });
   const { ENGINE_KIT } = await import('../src/engine-kit.js');
   assert.deepEqual(Object.keys(BUILD_DIRS).sort(), ENGINE_KIT.map((e) => e.id).sort(), 'one default export folder per engine in the kit');
+  // the Docs page and the engines guide name the same engines for init, and document every command and option
+  const page = readFileSync(new URL('../web/src/pages/Docs.tsx', import.meta.url), 'utf8'), guide = readFileSync(new URL('../web/public/guides/engines.md', import.meta.url), 'utf8');
+  assert.equal(/CLI_ENGINES = '([^']+)'/.exec(page)?.[1], Object.keys(BUILD_DIRS).join(', '), 'the Docs page lists the engines init takes');
+  for (const id of ['engines', 'cli']) assert.match(page, new RegExp(`<section id="${id}">`), `the Docs page has a ${id} section`);
+  const ref = guide.slice(guide.indexOf('## The command line'));
+  assert.ok(ref.length > 1000, 'the engines guide has the command line reference');
+  for (const e of Object.keys(BUILD_DIRS)) assert.ok(ref.includes('`' + e + '`'), `the reference names the engine ${e}`);
+  for (const [e, dir] of Object.entries(BUILD_DIRS)) assert.ok(ref.includes('`' + dir + '`'), `the reference names ${e}'s export folder ${dir}`);
+  for (const w of ['login', 'login --ci', 'init', 'deploy [folder]', 'deploy --publish', 'status', 'logout', '--engine <id>', '--project <id or slug>', '--title <text>', '--build <folder>', '--note <text>', '--publish', '--patch-notes <text>', '--no-wait', '--keep', '--config <file>', '--force', '--open', 'HEARTHCADE_AUTH', 'HEARTHCADE_PROJECT', 'HEARTHCADE_HOME', 'HEARTHCADE_NODE', 'hearthcade.json']) {
+    assert.ok(ref.includes(w), `the reference documents ${w}`);
+    if (!w.startsWith('--')) assert.ok(page.includes(w.split(' <')[0]) || /HOME|NODE/.test(w), `the Docs page mentions ${w}`);
+  }
+  const listed = JSON.parse(readFileSync(new URL('../web/public/guides/index.json', import.meta.url), 'utf8')).guides.map((g) => g.topic);
+  assert.ok(listed.includes('engines'), 'the engines guide is in the guide list');
+  const { GUIDES } = await import('../src/seo.ts');
+  assert.ok(GUIDES.some(([f]) => f === 'engines.md'), 'the engines guide is in llms.txt and the sitemap');
   assert.match(reportLines({ version: 3, verification: 'failed', report: { summary: 'x', checks: [{ ok: false, label: 'Boots', hint: 'h' }] } }).join('\n'), /Version 3: verification failed: x\n {2}failed {2}Boots\n.*fix: h/);
   const yml = readFileSync(new URL('../web/public/cli/github-action.yml', import.meta.url), 'utf8');
   assert.match(yml, /secrets\.HEARTHCADE_AUTH/); assert.match(yml, /hearthcade\.mjs" deploy/);

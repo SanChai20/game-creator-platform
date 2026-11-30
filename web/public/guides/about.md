@@ -11,7 +11,7 @@ A creator connects their AI agent (Claude, ChatGPT, Codex, Claude Code, Cursor, 
 ## Who it is for
 
 - **People who make games with AI agents.** No engine or hosting setup: the agent does the uploading and deploying through MCP, and the platform tells it exactly what to fix when a version does not pass.
-- **Developers of HTML5, WebGL and WebAssembly games.** Anything that runs in a browser page works: plain JavaScript, Three.js, Phaser, PlayCanvas, Babylon.js, and web exports from Godot and Unity.
+- **Developers of HTML5, WebGL and WebAssembly games.** Anything that runs in a browser page works: plain JavaScript, Three.js, Phaser, PixiJS and Babylon.js games, and the web export of any engine that has one, uploaded as exported: Unity, Godot, Cocos Creator, Construct, GameMaker, Defold, PlayCanvas, RPG Maker, GDevelop, Bevy and Emscripten builds. They publish with an agent, from the console, from a terminal or CI with the `hearthcade` command line, or from the Godot, Unity and Cocos Creator editors ([the engines guide](https://hearthcade.com/guides/engines.md)).
 - **Players.** Free and paid browser games that run on every device, with saves that follow the account, friends, invites, leaderboards and multiplayer.
 
 ## What the platform provides
