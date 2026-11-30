@@ -10,6 +10,7 @@ import { acpCommand } from './Creators';
 import { agentTitle, answer, cancel, fold, launchAgent, quitAgent, reconnectNow, restart, rpc, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type ToolCall } from '../workbench/store';
 import { Diff, Markdown } from '../workbench/render';
 import REGISTRY from '../workbench/registry.json';
+import { useFillWindow } from '../chromeless';
 import '../workbench/workbench.css';
 
 /** An agent of the official ACP Registry (github.com/agentclientprotocol/registry), the list Zed and JetBrains offer. */
@@ -120,6 +121,19 @@ export function Workbench() {
   const ov = useData<Overview>('/acp/overview');
   const live = [...wb.bridges.values()].filter((b) => b.info.agent);
   void loc;
+  // While agents run, the bench is the whole page: it fills the window, without the site's header, bar or footer, and
+  // its own header leads back to the console. Pairing a computer and the first setup stay ordinary console pages.
+  const full = live.length > 0 && !pair;
+  useFillWindow(full);
+  const reconnecting = wb.conn !== 'open' && live.length > 0 && <div className="wb-conn" role="status"><span className="wb-dot warn" />{t('Reconnecting to your agents…', '正在重新连接你的智能体…')} <button className="linkish" onClick={reconnectNow}>{t('Retry now', '立即重试')}</button></div>;
+  if (full) {
+    return (
+      <div className="wb-full">
+        {reconnecting}
+        <Bench bridges={live} ov={ov.data} reloadOv={ov.reload} />
+      </div>
+    );
+  }
 
   return (
     <div className="wrap page">
@@ -128,7 +142,7 @@ export function Workbench() {
       <div className="stack l">
         {pair && <PairApproval code={pair} onDone={() => { navigate('/console/workbench', true); void ov.reload(); }} />}
         {ov.error && !ov.data && <Fail error={ov.error} retry={ov.reload} />}
-        {wb.conn !== 'open' && live.length > 0 && <div className="wb-conn" role="status"><span className="wb-dot warn" />{t('Reconnecting to your agents…', '正在重新连接你的智能体…')} <button className="linkish" onClick={reconnectNow}>{t('Retry now', '立即重试')}</button></div>}
+        {reconnecting}
         {live.length
           ? <Bench bridges={live} ov={ov.data} reloadOv={ov.reload} />
           : ov.data ? <Setup ov={ov.data} conn={wb.conn} reloadOv={ov.reload} /> : <Skeleton><SkRows n={4} /></Skeleton>}
@@ -550,6 +564,10 @@ function Conversation({ b, s, autoStart, onSession, onRail, onSide, sideOff, rai
   return (
     <>
       <header className="wb-top">
+        <Link to="/console" className="wb-back" title={t('Back to the console', '返回控制台')} aria-label={t('Back to the console', '返回控制台')}>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
+          <span>{t('Console', '控制台')}</span>
+        </Link>
         <button className={`wb-tog${sideOff ? '' : ' on'}`} onClick={onSide} aria-pressed={!sideOff} title={sideOff ? t('Show agents and sessions', '显示智能体与会话') : t('Hide agents and sessions', '隐藏智能体与会话')}><PanelIcon side="left" /></button>
         <div className="grow stack s">
           <b className="clip">{title}</b>

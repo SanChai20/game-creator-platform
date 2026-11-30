@@ -30,6 +30,7 @@ import { Analytics } from './pages/Analytics';
 import { Team, TeamProject } from './pages/Team';
 import { Earnings } from './pages/Earnings';
 import { Workbench } from './pages/Workbench';
+import { useChromeless } from './chromeless';
 import { Admin } from './pages/Admin';
 import { Device } from './pages/Device';
 import { Docs } from './pages/Docs';
@@ -369,7 +370,8 @@ function App() {
   // A new platform language re-renders the whole app in place. Nothing is remounted, so a running game keeps running
   // (its frame is told the new language through the SDK: GCP.lang, GCP.onLang), and forms and scroll positions stay as they were.
   const lang = useLang();
-  const bare = isBare(useLocation().split('?')[0]);
+  const chromeless = useChromeless();
+  const bare = isBare(useLocation().split('?')[0]) || chromeless;
   const [state, setState] = useState<{ user: Me | null; config: Config } | null>(null), [failed, setFailed] = useState(false);
   const [toastMsg, setToast] = useState<{ msg: string; bad: boolean } | null>(null), timer = useRef(0);
   const refresh = useCallback(async () => {
