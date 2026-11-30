@@ -12,6 +12,7 @@ import { Diff, Markdown } from '../workbench/render';
 import REGISTRY from '../workbench/registry.json';
 import { useFillWindow } from '../chromeless';
 import { LangPicker, ThemeSwitch } from '../prefs-ui';
+import { PreviewPane } from '../workbench/preview';
 import '../workbench/workbench.css';
 
 /** An agent of the official ACP Registry (github.com/agentclientprotocol/registry), the list Zed and JetBrains offer. */
@@ -370,6 +371,20 @@ function Machines({ ov, reload }: { ov: Overview; reload: () => void }) {
   );
 }
 
+// ----- which session to show ------------------------------------------------------------------------------------------
+const narrow = () => typeof window !== 'undefined' && window.matchMedia('(max-width: 1180px)').matches;
+const SID_KEY = 'wb.sessions';
+function remembered(bridge: string): string { try { return JSON.parse(sessionStorage.getItem(SID_KEY) || '{}')[bridge] || ''; } catch { return ''; } }
+function rememberSession(bridge: string, sid: string) {
+  try { const m = JSON.parse(sessionStorage.getItem(SID_KEY) || '{}'); m[bridge] = sid; sessionStorage.setItem(SID_KEY, JSON.stringify(m)); } catch { /* fine */ }
+}
+/** The session to open: one that waits for an answer, then one still working, then the one shown last, then the newest with messages. */
+function pickSession(b: BridgeState, sessions: SessionInfo[], blank: (x: SessionInfo) => boolean): SessionInfo {
+  const asking = new Set([...b.asks.values()].map((a) => a.sessionId)), last = remembered(b.info.id);
+  return sessions.find((x) => asking.has(x.sessionId)) || sessions.find((x) => x.running) || sessions.find((x) => x.sessionId === last)
+    || sessions.find((x) => !blank(x)) || sessions[0];
+}
+
 // ----- the bench: agents, sessions, conversation --------------------------------------------------------------------
 function Bench({ bridges, ov, reloadOv }: { bridges: BridgeState[]; ov: Overview | null; reloadOv: () => void }) {
   const [sel, setSel] = useState<string>(() => { try { return sessionStorage.getItem('wb.bridge') || ''; } catch { return ''; } });
@@ -380,6 +395,9 @@ function Bench({ bridges, ov, reloadOv }: { bridges: BridgeState[]; ov: Overview
   // session nobody wrote in yet is reused rather than piling up, and is listed only while it is open.
   const [sid, setSid] = useState<string>('');
   const s = b.sessions.get(sid) || null;
+  // the session shown is remembered per agent, so a reload or a trip to another page comes back to it, and a session
+  // that is still working (or waiting for an answer) wins over a newer, idle one
+  useEffect(() => { if (s && sid !== NEW) rememberSession(b.info.id, s.sessionId); }, [b.info.id, s?.sessionId]);
   const blank = (x: SessionInfo) => !x.title && !x.running && !(b.transcripts.get(x.sessionId)?.length);
   const draft = sessions.find(blank);
   useEffect(() => { if (sid === NEW && draft) setSid(draft.sessionId); }, [sid, draft]);
@@ -394,15 +412,34 @@ function Bench({ bridges, ov, reloadOv }: { bridges: BridgeState[]; ov: Overview
   }, [want, bridges]);
   const [sideOff, setSideOff] = useStored('wb.side-off'), [railOff, setRailOff] = useStored('wb.rail-off');
   useEffect(() => { try { sessionStorage.setItem('wb.bridge', b.info.id); } catch { /* fine */ } }, [b.info.id]);
-  useEffect(() => { if (sid !== NEW && !s && sessions.length) setSid(sessions[0].sessionId); }, [sid, s, sessions]);
+  useEffect(() => { if (sid !== NEW && !s && sessions.length) setSid(pickSession(b, sessions, blank).sessionId); }, [sid, s, sessions]);
   // on narrow screens the rail is a panel over the chat; on wide ones it is a column that can fold away
-  const toggleRail = () => { if (window.matchMedia('(max-width: 1180px)').matches) setRail(!rail); else setRailOff(!railOff); };
+  const toggleRail = () => { if (narrow() || (pvOn && !narrow())) setRail(!rail); else setRailOff(!railOff); };
+  // the game preview: a pane beside the conversation on wide screens (its width dragged and remembered), a tab of its
+  // own on narrow ones
+  const [pvOn, setPvOn] = useStored('wb.preview'), [pvTab, setPvTab] = useState(false);
+  const [pvW, setPvW] = useState(() => { try { return Number(localStorage.getItem('wb.preview.w')) || 0; } catch { return 0; } });
+  const [isNarrow, setNarrow] = useState(narrow);
+  useEffect(() => { const m = window.matchMedia('(max-width: 1180px)'), f = () => setNarrow(m.matches); m.addEventListener('change', f); return () => m.removeEventListener('change', f); }, []);
+  const pvShown = isNarrow ? pvTab : pvOn;
+  const togglePv = () => { setRail(false); if (isNarrow) setPvTab(!pvTab); else setPvOn(!pvOn); };
+  const benchRef = useRef<HTMLDivElement>(null);
+  const drag = (e: React.PointerEvent) => {
+    const box = benchRef.current; if (!box) return;
+    e.preventDefault(); (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    const right = box.getBoundingClientRect().right;
+    let w = 0;
+    const move = (ev: PointerEvent) => { w = Math.round(Math.min(Math.max(right - ev.clientX, 320), box.clientWidth - (sideOff ? 380 : 630))); setPvW(w); };
+    const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); if (w) try { localStorage.setItem('wb.preview.w', String(w)); } catch { /* fine */ } };
+    addEventListener('pointermove', move); addEventListener('pointerup', up);
+  };
 
   const choose = (id: string) => { setSel(id); setSid(''); };
   const otherAsks = bridges.filter((x) => x !== b && x.asks.size).length;
 
   return (
-    <div className={`wb${rail ? ' rail-open' : ''}${sideOff ? ' side-off' : ''}${railOff ? ' rail-off' : ''}`}>
+    <div ref={benchRef} className={`wb${rail ? ' rail-open' : ''}${sideOff ? ' side-off' : ''}${railOff ? ' rail-off' : ''}${!isNarrow && pvOn ? ' pv-on' : ''}${isNarrow && pvTab ? ' pv-tab' : ''}`}
+      style={pvW ? { ['--pv-w' as string]: `${pvW}px` } : undefined}>
       <aside className="wb-side" aria-label={t('Agents and sessions', '智能体与会话')}>
         <div className="wb-side-h">{t('Agents', '智能体')}{otherAsks > 0 && <Badge tone="accent">{otherAsks}</Badge>}</div>
         <div className="wb-bridges">
@@ -435,8 +472,10 @@ function Bench({ bridges, ov, reloadOv }: { bridges: BridgeState[]; ov: Overview
       </aside>
 
       <section className="wb-main" aria-label={t('Conversation', '对话')}>
-        <Conversation key={b.info.id + '|' + (s?.sessionId || 'new')} b={b} s={s} autoStart={autoStart} onSession={setSid} onRail={toggleRail} onSide={() => setSideOff(!sideOff)} sideOff={sideOff} railOff={(typeof window !== 'undefined' && window.matchMedia('(max-width: 1180px)').matches) ? !rail : railOff} />
+        <Conversation key={b.info.id + '|' + (s?.sessionId || 'new')} b={b} s={s} autoStart={autoStart} onSession={setSid} onRail={toggleRail} onSide={() => setSideOff(!sideOff)} sideOff={sideOff} railOff={isNarrow || pvOn ? !rail : railOff} onPreview={togglePv} previewOn={pvShown} />
       </section>
+      <div className="wb-pv-drag" role="separator" aria-orientation="vertical" aria-label={t('Resize the preview', '调整预览宽度')} onPointerDown={drag} onDoubleClick={() => { setPvW(0); try { localStorage.removeItem('wb.preview.w'); } catch { /* fine */ } }} />
+      {pvShown && <PreviewPane onClose={() => (isNarrow ? setPvTab(false) : setPvOn(false))} closeIcon={isNarrow ? 'back' : 'x'} closeLabel={isNarrow ? t('Back to the conversation', '返回对话') : t('Close the preview', '关闭预览')} />}
 
       <aside className="wb-rail" aria-label={t('Plan and files', '计划与文件')}>
         <Rail b={b} s={s} />
@@ -521,7 +560,7 @@ function StatusDot({ b }: { b: BridgeState }) {
 }
 
 // ----- one conversation -------------------------------------------------------------------------------------------
-function Conversation({ b, s, autoStart, onSession, onRail, onSide, sideOff, railOff }: { b: BridgeState; s: SessionInfo | null; autoStart: boolean; onSession: (id: string) => void; onRail: () => void; onSide: () => void; sideOff: boolean; railOff: boolean }) {
+function Conversation({ b, s, autoStart, onSession, onRail, onSide, sideOff, railOff, onPreview, previewOn }: { b: BridgeState; s: SessionInfo | null; autoStart: boolean; onSession: (id: string) => void; onRail: () => void; onSide: () => void; sideOff: boolean; railOff: boolean; onPreview: () => void; previewOn: boolean }) {
   const { toast } = useApp();
   const entries = (s && b.transcripts.get(s.sessionId)) || EMPTY;
   const { items } = useMemo(() => fold(entries), [entries, entries.length]);
@@ -576,6 +615,10 @@ function Conversation({ b, s, autoStart, onSession, onRail, onSide, sideOff, rai
           <small className="dim clip">{agentTitle(b)}{b.init?.agentInfo?.version ? ` ${b.init.agentInfo.version}` : ''} · <span className="mono">{b.info.cwd || b.cwd}</span></small>
         </div>
         <div className="wb-prefs wb-top-prefs"><LangPicker short /><ThemeSwitch /></div>
+        <button className={`wb-tog wb-pv-btn${previewOn ? ' on' : ''}`} onClick={onPreview} aria-pressed={previewOn} title={t('Game preview', '游戏预览')}>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="4" width="15" height="11" rx="2" fill="none" stroke="currentColor" strokeWidth="1.5" /><path d="M8.5 7.5v4l3.5-2z" fill="currentColor" /><path d="M7 17.5h6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
+          <span>{t('Preview', '预览')}</span>
+        </button>
         <button className={`wb-tog${railOff ? '' : ' on'}`} onClick={onRail} aria-pressed={!railOff} title={t('Plan, files and agent', '计划、文件与智能体')}><PanelIcon side="right" /></button>
       </header>
 
@@ -772,7 +815,7 @@ function Starting({ b }: { b: BridgeState }) {
       {p?.line && <p className="mono dim fs-sm clip wb-start-line" title={p.line}>{p.line}</p>}
       {p?.stalled && (
         <div className="wb-start-stall">
-          <span>{t('Nothing has changed for 2 minutes. It may be stuck: check the network on that computer, then retry.', '已经 2 分钟没有进展，可能卡住了。请检查那台电脑的网络，然后重试。')}</span>
+          <span>{t('Nothing has changed for 5 minutes. It may be stuck: check the network on that computer, then retry.', '已经 5 分钟没有进展，可能卡住了。请检查那台电脑的网络，然后重试。')}</span>
           <Button size="sm" variant="primary" onClick={() => restart(b.info.id, true)}>{t('Retry', '重试')}</Button>
         </div>
       )}

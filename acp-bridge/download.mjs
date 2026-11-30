@@ -45,7 +45,7 @@ export async function newestNpxDir(cacheDir, since) {
  * and the optional dependencies built for this platform (the big native binaries), a few levels deep. An estimate:
  * ranges resolve to the latest version. null when the registry cannot be reached.
  */
-export async function estimateSize(spec, { registry = process.env.npm_config_registry || 'https://registry.npmjs.org', platform = process.platform, arch = process.arch, fetchImpl = fetch, maxRequests = 80, timeoutMs = 8000 } = {}) {
+export async function estimateSize(spec, { registry = process.env.npm_config_registry || 'https://registry.npmjs.org', platform = process.platform, arch = process.arch, fetchImpl = fetch, maxRequests = 80, timeoutMs = 30_000 } = {}) {
   const base = registry.replace(/\/+$/, '');
   const seen = new Set();
   let requests = 0;
