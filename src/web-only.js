@@ -5,9 +5,9 @@
 export const WEB_ONLY = 'This platform hosts web games only: HTML, JavaScript, CSS and WebAssembly that run in a browser page. Native, mobile, console and desktop builds (exe, apk, ipa, dmg, msi and the like), archives of them, and pages that send players to a download or an app store are refused.';
 
 /** What every refusal of a non-web upload says to do instead. */
-export const WEB_ONLY_HINT = 'Upload the web build of the game: index.html plus the HTML, JavaScript, CSS, WebAssembly and media files it loads. From an engine, use its Web / HTML5 / WebGL export (Unity: set Compression Format to Disabled) and upload that folder.';
+export const WEB_ONLY_HINT = 'Upload the web build of the game: index.html plus the HTML, JavaScript, CSS, WebAssembly and media files it loads. From an engine, use its Web / HTML5 / WebGL export and upload that folder as it is (compressed .br and .gz files included).';
 
-const TEXT = new Set(['html', 'js', 'mjs', 'css', 'json', 'txt', 'md', 'svg', 'wgsl', 'glsl', 'map']);
+import { TEXT, parseAssetPath } from './asset-path.js';
 
 /**
  * Names what a file really is when its first bytes say it is a program, an installer or an archive, whatever its
@@ -23,14 +23,52 @@ export function nonWebContent(b, path) {
   if (at(0, 0xfe, 0xed, 0xfa) || at(1, 0xfa, 0xed, 0xfe) || at(0, 0xca, 0xfe, 0xba, 0xbe)) return 'a macOS or iOS program (Mach-O) or a Java class';
   if (ascii(0, 'dex\n')) return 'Android bytecode (dex)';
   if (at(0, 0x50, 0x4b, 0x03, 0x04) || at(0, 0x50, 0x4b, 0x05, 0x06)) return 'a zip archive (zip, apk, ipa, jar or similar)';
-  if (ascii(0, 'Rar!') || at(0, 0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c) || at(0, 0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00) || ascii(0, 'BZh') || at(0, 0x1f, 0x8b)) return 'a compressed archive (rar, 7z, xz, bzip2 or gzip)';
+  const asset = parseAssetPath(path);
+  // gzip is how engines precompress their files (Build/game.wasm.gz, .unityweb): taken only under a name that says so
+  // and what it holds. What is inside is checked too (nonWebUpload), so a program cannot hide in game.data.gz.
+  const gzipNamed = asset.encoding === 'gzip' || asset.ext === 'unityweb';
+  if (ascii(0, 'Rar!') || at(0, 0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c) || at(0, 0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00) || ascii(0, 'BZh') || (at(0, 0x1f, 0x8b) && !gzipNamed)) return 'a compressed archive (rar, 7z, xz, bzip2 or gzip)';
+  if (asset.encoding === 'gzip' && !at(0, 0x1f, 0x8b)) return 'not gzip data, though its name ends in .gz (it would be served as gzip-compressed and fail to load)';
   if (at(0, 0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1)) return 'a Windows installer or Office file (msi, doc)';
   if (ascii(0, '!<arch>')) return 'a Debian package or static library';
   if (at(0, 0xed, 0xab, 0xee, 0xdb)) return 'an RPM package';
   if (b.length > 512 && ascii(b.length - 512, 'koly')) return 'a macOS disk image (dmg)';
-  const ext = (path.match(/\.([a-z0-9]+)$/i)?.[1] || '').toLowerCase();
-  if (!TEXT.has(ext) && ascii(0, '#!')) return 'a shell script';
+  if (!(TEXT.has(asset.ext) && !asset.encoding) && ascii(0, '#!')) return 'a shell script';
   return null;
+}
+
+/**
+ * nonWebContent for an upload, plus what a gzip file holds: its first bytes are decompressed and checked again under
+ * the name without .gz, so malware.exe compressed as game.data.gz is still refused. `head` is the start of the file
+ * (64 KB is plenty). Brotli cannot be looked into here (Workers have no Brotli decoder); a .br file is served only as
+ * the logical type its name gives, with Content-Encoding br.
+ * @param {Uint8Array} head @param {string} path @returns {Promise<string | null>}
+ */
+export async function nonWebUpload(head, path) {
+  const what = nonWebContent(head, path);
+  if (what || !(head.length >= 2 && head[0] === 0x1f && head[1] === 0x8b)) return what;
+  const inner = await gunzipHead(head, 512);
+  if (!inner) return 'gzip data that cannot be decompressed';
+  const innerPath = String(path).replace(/\.gz$/i, '');
+  const got = nonWebContent(inner, innerPath);
+  return got ? `${got}, compressed with gzip` : null;
+}
+
+/** The first `want` bytes of a gzip stream, from the start of it only (the rest is never needed). null if it is not gzip. */
+export async function gunzipHead(head, want = 512) {
+  try {
+    const ds = new DecompressionStream('gzip'), w = ds.writable.getWriter(), r = ds.readable.getReader();
+    w.write(head).catch(() => {}); w.close().catch(() => {});
+    const out = new Uint8Array(want); let n = 0;
+    while (n < want) {
+      let chunk;
+      try { chunk = await r.read(); } catch { break; }   // the head ends mid-stream: what came out so far is enough
+      if (chunk.done) break;
+      const v = chunk.value.subarray(0, want - n); out.set(v, n); n += v.length;
+    }
+    r.cancel().catch(() => {});
+    return n ? out.subarray(0, n) : null;
+  } catch { return null; }
 }
 
 const NATIVE_LINK = /["'(=]\s*([^"'()\s<>]+\.(?:exe|msi|msix|appx|apk|aab|xapk|ipa|dmg|pkg|deb|rpm|appimage))(?:[?#][^"'()\s<>]*)?\s*["')]/gi;

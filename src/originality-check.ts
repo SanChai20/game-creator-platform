@@ -9,6 +9,8 @@ import { aiDecide, type Question } from './ai';
 import { dayOf, now, parseJson, sha256 } from './util';
 // @ts-ignore plain JS modules
 import { READABLE, analyzeBundle, isVendor } from './implementation.js';
+// @ts-ignore plain JS module
+import { detectEngine } from './engine-detect.js';
 // @ts-ignore plain JS modules
 import { JUDGE_QUESTIONS, PRINTS_VERSION, bundlePrints, compare, CLEF_COPY, FLASH_SURE, contentNames, distinctFile, facts4ai, gameness, identityKeys, IDENTITY_TITLE_WEIGHT, judgeState, kinship, lookOf, sketchOf, traitsOf } from './originality.js';
 // @ts-ignore plain JS module
@@ -16,7 +18,7 @@ import { decodePng } from './craft-review.js';
 // @ts-ignore plain JS module
 import { contentCheck, contentRules } from './content-check.js';
 
-const ASSET = /\.(png|jpe?g|webp|gif|avif|ktx2|basis|mp3|ogg|wav|m4a|aac|opus|flac|glb|gltf|bin|obj|fbx|woff2?|ttf|otf|wasm|data|pck)$/i;
+const ASSET = /\.(png|jpe?g|webp|gif|avif|ktx2|basis|mp3|ogg|wav|m4a|aac|opus|flac|glb|gltf|bin|obj|fbx|woff2?|ttf|otf|wasm|data|pck|unityweb|bundle|arcd\d*|cconb|astc|rpgmvp|png_|ogg_|m4a_)(\.(br|gz))?$/i;
 const CODE = /\.(m?js|cjs|html?)$/i;
 
 interface Print { prints: number[]; files: string[]; assets: string[]; look: { dhash: string; palette: number[] } | null }
@@ -37,28 +39,35 @@ function baseNamesOf(env: Env): Promise<Set<string>> {
   return baseNames;
 }
 
-/** The files of a version, with the text of code and markup files (up to a budget). */
+/** The files of a version, with the text of code and markup files (up to a budget), and the engine that exported it.
+    An engine's own runtime (Godot's index.wasm and index.js, Cocos's cocos-js/, Construct's c3runtime.js, RPG Maker's
+    rmmz_*.js…) is byte-for-byte the same in every game made with that engine version, so it is never read here and
+    never counted as the creator's work: otherwise the second game of an engine would be judged a copy of the first. */
 async function readTexts(env: Env, pid: string, n: number, list: { path: string; size: number }[]) {
   const texts: { path: string; size: number; text: string | null }[] = [];
+  const index = list.find((f) => f.path === 'index.html');
+  const indexText = index && index.size <= 2 * 1024 * 1024 ? await env.FILES.get(verKey(pid, n, index.path)).then((o) => (o ? o.text() : null)) : null;
+  const engine = detectEngine(list, { 'index.html': indexText || '' }) as { vendorPaths: Set<string> };
   let budget = 4 * 1024 * 1024;
   for (const f of list) {
     let text: string | null = null;
-    if (READABLE(f.path) && f.size <= 2 * 1024 * 1024 && f.size <= budget) { const o = await env.FILES.get(verKey(pid, n, f.path)); if (o) { text = await o.text(); budget -= f.size; } }
+    if (f === index) text = indexText;
+    else if (!engine.vendorPaths.has(f.path) && READABLE(f.path) && f.size <= 2 * 1024 * 1024 && f.size <= budget) { const o = await env.FILES.get(verKey(pid, n, f.path)); if (o) { text = await o.text(); budget -= f.size; } }
     texts.push({ path: f.path, size: f.size, text });
   }
-  return texts;
+  return Object.assign(texts, { engine });
 }
 
 /** Fingerprints one version and stores them with its candidate-index entries. */
 export async function printVersion(env: Env, p: Project, v: Version): Promise<Built> {
   const list = parseJson<{ path: string; size: number; sha: string }[]>(v.files, []);
   const texts = await readTexts(env, p.id, v.n, list);
-  const own = texts.filter((t) => t.text !== null && CODE.test(t.path) && !/^server\//.test(t.path) && !isVendor(t.path, t.text)) as { path: string; text: string }[];
+  const own = texts.filter((t) => t.text !== null && CODE.test(t.path) && !/^server\//.test(t.path) && !isVendor(t.path, t.text) && !texts.engine.vendorPaths.has(t.path)) as { path: string; text: string }[];
   const base = await baselineOf(env), prints: number[] = bundlePrints(own, base);
   // files copied from a template or kit say nothing about copying another creator, so only distinct files count
   const ownPaths = new Set(own.filter((t) => distinctFile(t.path, t.text, base)).map((t) => t.path));
   const files = list.filter((f) => ownPaths.has(f.path) && f.size > 512).map((f) => f.sha);
-  const assets = [...new Set(list.filter((f) => ASSET.test(f.path) && f.size > 2048).map((f) => f.sha))];
+  const assets = [...new Set(list.filter((f) => ASSET.test(f.path) && f.size > 2048 && !texts.engine.vendorPaths.has(f.path)).map((f) => f.sha))];
   let look = null, shot: Uint8Array | null = null;
   if (v.screenshot_key) { const o = await env.FILES.get(v.screenshot_key); if (o) { shot = new Uint8Array(await o.arrayBuffer()); try { look = lookOf(decodePng(shot)); } catch { look = null; } } }
   const keys = [...new Set([...sketchOf(prints), ...assets.slice(0, 30).map((s) => parseInt(s.slice(0, 8), 16) | 0)])];
@@ -98,7 +107,7 @@ export async function backfillIdentity(env: Env, max = 10) {
 /** The names in a version's own code and how it is built, read from its files (for games found by their listing). */
 async function identityOf(env: Env, pid: string, n: number, filesJson: string, reportJson: string | null): Promise<Identity> {
   const texts = await readTexts(env, pid, n, parseJson<{ path: string; size: number }[]>(filesJson, []));
-  const own = texts.filter((t) => t.text !== null && CODE.test(t.path) && !/^server\//.test(t.path) && !isVendor(t.path, t.text)) as { path: string; text: string }[];
+  const own = texts.filter((t) => t.text !== null && CODE.test(t.path) && !/^server\//.test(t.path) && !isVendor(t.path, t.text) && !texts.engine.vendorPaths.has(t.path)) as { path: string; text: string }[];
   return { names: contentNames(own, await baseNamesOf(env)), traits: traitsOf(analyzeBundle(texts, parseJson(reportJson, {}))) };
 }
 

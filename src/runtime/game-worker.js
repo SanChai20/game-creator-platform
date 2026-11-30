@@ -20,14 +20,33 @@ import { MatchCore, normalizeDef } from './match-core.js';
 import userServer from './server/index.js';
 import userMatch from './server/match.js';
 
+// The Content-Type of each logical extension: the same map as src/asset-path.js (tests/asset-path.mjs checks it), with
+// a charset on text. Kept here because this module runs on its own in a game's Worker.
+const TEXT_TYPE = (t) => t + '; charset=utf-8';
 const TYPES = {
-  html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', mjs: 'text/javascript; charset=utf-8',
-  css: 'text/css; charset=utf-8', json: 'application/json; charset=utf-8', map: 'application/json', txt: 'text/plain; charset=utf-8',
-  svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif', ico: 'image/x-icon',
-  wasm: 'application/wasm', glb: 'model/gltf-binary', gltf: 'model/gltf+json', bin: 'application/octet-stream', ktx2: 'image/ktx2', hdr: 'application/octet-stream',
-  mp3: 'audio/mpeg', ogg: 'audio/ogg', wav: 'audio/wav', m4a: 'audio/mp4', mp4: 'video/mp4', webm: 'video/webm',
-  woff: 'font/woff', woff2: 'font/woff2', ttf: 'font/ttf', otf: 'font/otf', wgsl: 'text/plain; charset=utf-8', glsl: 'text/plain; charset=utf-8',
+  html: TEXT_TYPE('text/html'), htm: TEXT_TYPE('text/html'), js: TEXT_TYPE('text/javascript'), mjs: TEXT_TYPE('text/javascript'), cjs: TEXT_TYPE('text/javascript'), css: TEXT_TYPE('text/css'),
+  json: TEXT_TYPE('application/json'), webmanifest: 'application/manifest+json', importmap: 'application/importmap+json', map: 'application/json',
+  txt: TEXT_TYPE('text/plain'), md: TEXT_TYPE('text/markdown'), xml: TEXT_TYPE('application/xml'), csv: TEXT_TYPE('text/csv'), ini: TEXT_TYPE('text/plain'), yaml: TEXT_TYPE('text/yaml'), yml: TEXT_TYPE('text/yaml'),
+  ron: TEXT_TYPE('text/plain'), toml: TEXT_TYPE('text/plain'), svg: 'image/svg+xml',
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif', ico: 'image/x-icon',
+  bmp: 'image/bmp', ktx: 'image/ktx', ktx2: 'image/ktx2', exr: 'image/x-exr',
+  wasm: 'application/wasm', glb: 'model/gltf-binary', gltf: 'model/gltf+json', obj: 'model/obj', mtl: 'model/mtl', stl: 'model/stl',
+  mp3: 'audio/mpeg', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', wav: 'audio/wav', m4a: 'audio/mp4', aac: 'audio/aac',
+  flac: 'audio/flac', caf: 'audio/x-caf', mp4: 'video/mp4', webm: 'video/webm',
+  woff: 'font/woff', woff2: 'font/woff2', ttf: 'font/ttf', otf: 'font/otf',
+  wgsl: TEXT_TYPE('text/plain'), glsl: TEXT_TYPE('text/plain'), vert: TEXT_TYPE('text/plain'), frag: TEXT_TYPE('text/plain'), vs: TEXT_TYPE('text/plain'), fs: TEXT_TYPE('text/plain'),
 };
+export { TYPES as RUNTIME_TYPES };
+/** The logical extension and transfer encoding of a requested file: Build/game.wasm.br is wasm, sent with
+    Content-Encoding: br; archive/game.arcd0 is arcd. */
+export function assetOf(path) {
+  let name = String(path).split('/').pop() || '', encoding = null;
+  const last = (n) => (n.match(/\.([a-z0-9_]+)$/i) || [])[1]?.toLowerCase() || '';
+  const outer = last(name);
+  if (outer === 'br' || outer === 'gz') { encoding = outer === 'br' ? 'br' : 'gzip'; name = name.slice(0, -(outer.length + 1)); }
+  const ext = last(name).replace(/^(arcd|arci|dmanifest|projectc|der)\d+$/, '$1');
+  return { ext, encoding };
+}
 // Added to the end of the preview's worker scripts (a request the browser marks Sec-Fetch-Dest: worker), so the creator's
 // feedback pictures can show a canvas the game draws in a Web Worker: the page cannot read such a canvas, only the worker
 // can. The helper notes the OffscreenCanvas objects the page hands over, says hello to the SDK (which hides that from the
@@ -377,6 +396,7 @@ export async function handle(request, env, ctx, base = '') {
       // The token lives only as long as it is valid; the address-bar copy is removed by the SDK and never sent on.
       'set-cookie': tokenCookie(token, root, secure, Math.max(60, Math.floor(auth.x - Date.now() / 1000))),
       'referrer-policy': 'strict-origin-when-cross-origin',
+      ...isolationHeaders(env, true),
     });
     return new Response(inject(await obj.text(), env, auth, token, base), { headers });
   }
@@ -384,29 +404,59 @@ export async function handle(request, env, ctx, base = '') {
   // Every other file needs the same play token as the page (the page's cookie comes along with its own requests), so a
   // paid game's code and assets cannot be fetched without a session, and a trial that ended stops loading them.
   if (!(await verifyPlayToken(token, env.PLAY_KEY, env.GAME_ID, env.ENV))) return new Response('A play session is needed.', { status: 401, headers: { 'cache-control': 'no-store' } });
+  const asset = assetOf(path);
   // a worker script of the preview: whole, with the feedback-picture helper at its end (see WORKER_HELPER). The browser
   // marks a worker's script Sec-Fetch-Dest: worker; the SDK also adds ?__gcpw=1 to the scripts the page starts workers
-  // with, for browsers that leave the header out
-  const asWorker = request.headers.get('sec-fetch-dest') === 'worker' || url.searchParams.get('__gcpw') === '1';
-  if (env.ENV === 'preview' && (ext === 'js' || ext === 'mjs') && asWorker && request.method !== 'HEAD') {
+  // with, for browsers that leave the header out. Never a precompressed file (text added to a compressed stream breaks
+  // it), an audio or paint worklet, or an engine's thread worker (an Emscripten pthread starts with its own handshake).
+  const dest = request.headers.get('sec-fetch-dest') || '';
+  const asWorker = (dest === 'worker' || url.searchParams.get('__gcpw') === '1') && !/worklet/i.test(dest) && !/worklet/i.test(path);
+  if (env.ENV === 'preview' && !asset.encoding && (ext === 'js' || ext === 'mjs') && asWorker && request.method !== 'HEAD') {
     const whole = await readFile(env, rel);
     if (!whole || typeof whole.text !== 'function') return new Response('Not found: ' + path, { status: 404 });
-    return new Response((await whole.text()) + WORKER_HELPER, { headers: { 'content-type': TYPES[ext], 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', vary: 'cookie, sec-fetch-dest' } });
+    const text = await whole.text();
+    const helper = /ENVIRONMENT_IS_PTHREAD|\bpthread\b|emscripten/i.test(text) ? '' : WORKER_HELPER;
+    return new Response(text + helper, { headers: { 'content-type': TYPES[ext], 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', vary: 'cookie, sec-fetch-dest', ...isolationHeaders(env, false) } });
   }
-  const obj = await readFile(env, rel, request);
+  // A precompressed file is sent as stored with its Content-Encoding, whole: a range of a compressed stream cannot be
+  // decoded on its own, so ranges are only for files stored as they are.
+  const obj = await readFile(env, rel, asset.encoding ? withoutRange(request) : request);
   if (!obj) return new Response('Not found: ' + path, { status: 404 });
   const headers = new Headers({
-    'content-type': TYPES[ext] || obj.httpMetadata?.contentType || 'application/octet-stream', etag: obj.httpEtag,
-    'cache-control': env.ENV === 'live' ? 'private, max-age=300' : 'no-cache', 'x-content-type-options': 'nosniff', 'accept-ranges': 'bytes',
-    vary: env.ENV === 'preview' && (ext === 'js' || ext === 'mjs') ? 'cookie, sec-fetch-dest' : 'cookie',
+    'content-type': TYPES[asset.ext] || obj.httpMetadata?.contentType || 'application/octet-stream', etag: obj.httpEtag,
+    'cache-control': env.ENV === 'live' ? 'private, max-age=300' : 'no-cache', 'x-content-type-options': 'nosniff',
+    vary: env.ENV === 'preview' && (ext === 'js' || ext === 'mjs') ? 'cookie, sec-fetch-dest' : asset.encoding ? 'accept-encoding, cookie' : 'cookie',
+    ...isolationHeaders(env, false),
   });
+  if (asset.encoding) headers.set('content-encoding', asset.encoding);
+  else headers.set('accept-ranges', 'bytes');
   if (!('body' in obj) || !obj.body) return new Response(null, { status: 304, headers });
-  if (obj.range && request.headers.has('range')) {
+  // encodeBody "manual": the bytes are already encoded, so Cloudflare must pass them on as they are instead of encoding
+  // them again (or decoding them) on the way out. Ignored outside Workers.
+  const init = (status) => (asset.encoding ? { status, headers, encodeBody: 'manual' } : { status, headers });
+  if (!asset.encoding && obj.range && request.headers.has('range')) {
     const off = obj.range.offset ?? 0, len = obj.range.length ?? obj.size - off;
     headers.set('content-range', `bytes ${off}-${off + len - 1}/${obj.size}`);
-    return new Response(obj.body, { status: 206, headers });
+    return new Response(obj.body, init(206));
   }
-  return new Response(request.method === 'HEAD' ? null : obj.body, { headers });
+  return new Response(request.method === 'HEAD' ? null : obj.body, init(200));
+}
+
+/** The request without its Range header (a precompressed file is always sent whole). */
+function withoutRange(request) {
+  if (!request.headers.has('range')) return request;
+  const h = new Headers(request.headers); h.delete('range');
+  return new Request(request.url, { method: request.method, headers: h });
+}
+
+/** Cross-origin isolation for a game that needs threads (env.ISOLATION = "require-corp", from the version's manifest).
+    The page gets COOP and COEP, which make it cross-origin isolated (SharedArrayBuffer) inside a frame whose page is
+    isolated too; every file gets CORP, so an isolated page of the platform may embed it. Nothing for other games. */
+export function isolationHeaders(env, page) {
+  if (!env || env.ISOLATION !== 'require-corp') return {};
+  return page
+    ? { 'cross-origin-opener-policy': 'same-origin', 'cross-origin-embedder-policy': 'require-corp', 'cross-origin-resource-policy': 'cross-origin' }
+    : { 'cross-origin-resource-policy': 'cross-origin' };
 }
 
 // ----- server-run matches -------------------------------------------------------------------------------------------

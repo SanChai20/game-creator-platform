@@ -7,9 +7,11 @@ import { saleOf } from './sales';
 import { assertFits, overBudget } from './storage';
 import { THREE_VERSION } from './generated/runtime-source';
 import { hasConflictMarkers } from './collab-core';
-import { cleanPath, extOf, isText, now, parseJson, rid, sha256, slugify, typeOf } from './util';
+import { cleanPath, encodingOf, extOf, isText, now, parseJson, rid, sha256, slugify, typeOf } from './util';
 
-import { WEB_ONLY_HINT, nonWebContent, nonWebPage } from './web-only.js';
+import { WEB_ONLY_HINT, nonWebPage, nonWebUpload } from './web-only.js';
+// @ts-ignore plain JS module
+import { detectEngine, engineRecord } from './engine-detect.js';
 import { regionBlockedRefs, regionWarning } from './region-hosts.js';
 // @ts-ignore plain JS module
 import { botContract, botIssues } from './bot-contract.js';
@@ -195,17 +197,24 @@ export async function putFile(env: Env, p: Project, rawPath: string, bytes: Uint
   const s = await getSettings(env);
   const path = cleanPath(rawPath);
   if (!path) throw bad(`Path not allowed: "${rawPath}".`, `Use relative paths like "index.html" or "src/game.js" with a web file extension (html, js, css, json, png, jpg, webp, svg, mp3, ogg, wav, glb, wasm, woff2, data, pck, …). ${WEB_ONLY_HINT}`);
-  const what = nonWebContent(bytes, path);
+  const what = await nonWebUpload(bytes.subarray(0, 65536), path);
   if (what) throw bad(`${path} is ${what}, not a web file. This platform hosts web games only.`, WEB_ONLY_HINT);
   if (!budgetChecked) assertFits(s, p, await listFiles(env, ws), [{ path, size: bytes.byteLength }]);
   const row: FileRow = { path, size: bytes.byteLength, sha: (await sha256(bytes)).slice(0, 32), ctype: typeOf(path) || 'application/octet-stream', updated_at: now() };
-  await env.FILES.put(wsKey(ws, path), bytes, { httpMetadata: { contentType: row.ctype } });
+  await env.FILES.put(wsKey(ws, path), bytes, { httpMetadata: storedMetadata(path) });
   await env.DB.batch([
     env.DB.prepare('INSERT INTO files (project_id, path, size, sha, ctype, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(project_id, path) DO UPDATE SET size = excluded.size, sha = excluded.sha, ctype = excluded.ctype, updated_at = excluded.updated_at')
       .bind(ws, path, row.size, row.sha, row.ctype, row.updated_at),
     env.DB.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').bind(row.updated_at, p.id),
   ]);
   return row;
+}
+
+/** How a workspace file is stored: its logical Content-Type, and the Content-Encoding of a precompressed file (served as
+    is; the runtime takes both from the path, this keeps the bucket self-describing). */
+export function storedMetadata(path: string): { contentType: string; contentEncoding?: string } {
+  const enc = encodingOf(path);
+  return { contentType: typeOf(path) || 'application/octet-stream', ...(enc ? { contentEncoding: enc } : {}) };
 }
 
 export async function readFile(env: Env, pid: string, path: string): Promise<{ row: FileRow; bytes: Uint8Array }> {
@@ -255,6 +264,10 @@ export interface Manifest {
   funnel?: string[];
   /** Player-made levels (src/levels.js): gcp.json "levels": true, or code that calls GCP.levels.publish. */
   levels?: boolean;
+  /** The engine that exported the build (src/engine-detect.js): autoAdapt when the runtime adapter hooks GCP.ready() for it. */
+  engine?: { id: string; name: string; majorVersion?: string; autoAdapt: boolean; isolation: 'none' | 'require-corp'; usesWasm: boolean; compression: string[]; usesServiceWorker?: boolean; wasmBytes?: number };
+  /** "require-corp": the game needs threads, so it and its play page are served cross-origin isolated (COOP/COEP). */
+  isolation?: 'none' | 'require-corp';
   achievements?: { id: string; name: string | Record<string, string>; description?: string | Record<string, string>; hidden?: boolean; stat?: string; goal?: number }[];
 }
 
@@ -292,13 +305,17 @@ function frameOf(src: string, line: number, col: number): string {
   return `${l.slice(start, start + 140)}\n${' '.repeat(Math.min(col, 60))}^`;
 }
 
+const NODE_BUILTIN = /^(node:.+|fs|fs\/promises|path|module|url|crypto|os|util|ws|worker_threads|child_process|perf_hooks|vm|stream|buffer|events|process|http|https|zlib|readline|tty|net)$/;
+
 function collectImports(ast: unknown, out: { spec: string; line: number }[]) {
   const visit = (n: any) => {
     if (!n || typeof n !== 'object') return;
     if (Array.isArray(n)) { for (const x of n) visit(x); return; }
     if (typeof n.type === 'string') {
       if ((n.type === 'ImportDeclaration' || n.type === 'ExportNamedDeclaration' || n.type === 'ExportAllDeclaration') && n.source && typeof n.source.value === 'string') out.push({ spec: n.source.value, line: n.loc?.start.line || 0 });
-      if (n.type === 'ImportExpression' && n.source?.type === 'Literal' && typeof n.source.value === 'string') out.push({ spec: n.source.value, line: n.loc?.start.line || 0 });
+      // Emscripten glue (Unity 6, Godot 4, Defold, Bevy, raylib…) imports Node's modules only when it runs under Node
+      // (if (ENVIRONMENT_IS_NODE) await import('fs')): never in a browser, so not an import the page needs
+      if (n.type === 'ImportExpression' && n.source?.type === 'Literal' && typeof n.source.value === 'string' && !NODE_BUILTIN.test(n.source.value)) out.push({ spec: n.source.value, line: n.loc?.start.line || 0 });
     }
     for (const k in n) { if (k !== 'loc' && k !== 'start' && k !== 'end') { const v = n[k]; if (v && typeof v === 'object') visit(v); } }
   };
@@ -335,11 +352,21 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
   if (over) err({ message: over.message, hint: over.hint });
   if (files.length && !paths.has('index.html')) err({ message: 'index.html is missing.', hint: 'The game document must be index.html at the bundle root.' });
 
+  // The engine that exported the build, first from the file names and index.html: its own runtime files (Unity's
+  // framework, Cocos's cc.js, Construct's c3runtime.js…) are not the game's code, so they are not read or checked.
   const texts = new Map<string, string>();
-  for (const f of files) {
-    if (!isText(f.path) || f.size > 6 * 1024 * 1024) continue;
-    const obj = await env.FILES.get(wsKey(ws, f.path));
-    if (obj) texts.set(f.path, await obj.text());
+  const readText = async (path: string) => { const obj = await env.FILES.get(wsKey(ws, path)); if (obj) texts.set(path, await obj.text()); };
+  const indexRow = files.find((f) => f.path === 'index.html');
+  if (indexRow && indexRow.size <= 6 * 1024 * 1024) await readText('index.html');
+  const early = detectEngine(files, texts) as { vendorPaths: Set<string> };
+  // Engine exports can have thousands of text files (Cocos's import/*.json, RPG Maker's data/): the game's own code
+  // comes first, and at most TEXTS_MAX are read.
+  const TEXTS_MAX = 800;
+  const order = (f: FileRow) => (/\.(html?|m?js|cjs)$/.test(f.path) ? 0 : f.path === 'gcp.json' ? -1 : 1);
+  for (const f of [...files].sort((a, b) => order(a) - order(b))) {
+    if (texts.has(f.path) || !isText(f.path) || f.size > 6 * 1024 * 1024 || early.vendorPaths.has(f.path) && f.path !== 'gcp.json') continue;
+    if (texts.size >= TEXTS_MAX) break;
+    await readText(f.path);
   }
   // a merge from main leaves both sides of a conflicting change in the file between git's markers (src/collab.ts)
   for (const [path, text] of texts) if (hasConflictMarkers(text)) err({ file: path, message: `${path} still has merge conflict markers (<<<<<<<, =======, >>>>>>>).`, hint: 'Keep the right lines from each side, delete the markers, upload the file, then deploy again. branches {action: "status"} lists the conflicts.' });
@@ -347,6 +374,19 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
   if (texts.has('gcp.json')) {
     try { const raw = JSON.parse(texts.get('gcp.json')!); manifest = resolveManifest(raw, origin); if (raw && typeof raw === 'object' && !Array.isArray(raw)) gcpRaw = raw; declared = gcpRaw.requirements; }
     catch (e) { err({ file: 'gcp.json', message: `gcp.json is not valid JSON: ${(e as Error).message}` }); }
+  }
+  const engineDeclared = gcpRaw.engine && typeof gcpRaw.engine === 'object' ? gcpRaw.engine as Record<string, unknown> : {};
+  const engine = detectEngine(files, texts, engineDeclared) as { id: string; name: string; majorVersion?: string; vendorPaths: Set<string>; adapterEligible: boolean; needsThreads: boolean; usesWasm: boolean; diagnostics: { level: string; code: string; message: string; hint?: string }[] };
+  const vendor = (path: string) => engine.vendorPaths.has(path);
+  // Cocos Creator 3 loads its modules with SystemJS and an import map of its own (src/import-map.json)
+  const systemMap: string[] = [];
+  for (const [file, src] of texts) {
+    if (extOf(file) !== 'html') continue;
+    for (const m of src.matchAll(/<script\b([^>]*type=["']systemjs-importmap["'][^>]*)>([\s\S]*?)<\/script>/gi)) {
+      const srcAttr = m[1].match(/src=["']([^"']+)["']/i)?.[1];
+      const json = srcAttr ? texts.get(srcAttr.startsWith('/') ? srcAttr.slice(1) : resolveRel(file, srcAttr)) : m[2];
+      try { systemMap.push(...Object.keys(JSON.parse(json || '{}').imports || {})); } catch { /* checked as JSON below */ }
+    }
   }
   const importKeys = Object.keys(manifest.imports);
   const mapped = (spec: string, extra: string[]) => [...importKeys, ...extra].some((k) => (k.endsWith('/') ? spec.startsWith(k) : spec === k));
@@ -412,6 +452,7 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
   for (const [file, src] of texts) {
     const ext = extOf(file);
     if (file.startsWith('server/')) continue;
+    if (vendor(file)) continue;   // the engine's own runtime: not parsed (it is large and its Node branches and old syntax are the engine's)
     // web games only: the page is the game, not a way to a native download, an app store or another site
     if (ext === 'html' || ext === 'js' || ext === 'mjs') for (const i of nonWebPage(src)) err({ file, line: src.slice(0, i.index).split('\n').length, message: i.message, hint: i.hint });
     // hosts some regions block (Google Fonts, YouTube, analytics…): the game would fail there, so say what to bundle instead
@@ -419,7 +460,7 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
     if (ext === 'js' || ext === 'mjs') {
       // A file is a module if anything imports it or it uses import/export; parse as module first.
       const isModule = moduleFiles.has(file) || /^\s*(import|export)\b/m.test(src);
-      checkJs(file, src, isModule ? 'module' : 'script', 0, []);
+      checkJs(file, src, isModule ? 'module' : 'script', 0, systemMap);
     } else if (ext === 'json' && file !== 'gcp.json') {
       try { JSON.parse(src); } catch (e) { err({ file, message: `Invalid JSON: ${(e as Error).message}` }); }
     } else if (ext === 'html') {
@@ -441,9 +482,9 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
           else { const target = srcAttr.startsWith('/') ? srcAttr.slice(1).split(/[?#]/)[0] : resolveRel(file, srcAttr); if (!paths.has(target)) err({ file, line: line + 1, message: `Script not found: "${srcAttr}".`, hint: 'Upload the file or fix the src.' }); }
           continue;
         }
-        if (type === 'importmap' || type.includes('json') || type.includes('template') || type.includes('shader') || type.startsWith('x-')) continue;
+        if (type === 'importmap' || type === 'systemjs-importmap' || type.includes('json') || type.includes('template') || type.includes('shader') || type.startsWith('x-')) continue;
         if (!body.trim()) continue;
-        checkJs(file, body, type === 'module' ? 'module' : 'script', line, inlineMap);
+        checkJs(file, body, type === 'module' ? 'module' : 'script', line, [...inlineMap, ...systemMap]);
       }
       const ref = /<(?:link|img|audio|video|source)\b[^>]*?(?:href|src)=["']([^"'#?]+)[^"']*["']/gi;
       while ((m = ref.exec(src))) {
@@ -461,7 +502,14 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
   }
 
   if (pauseSeen.esc && pauseSeen.menu && !pauseSeen.contract) warn({ file: pauseSeen.esc, message: 'The game seems to open a pause menu of its own on Esc, but never tells the platform (GCP.pauseMenu, GCP.setPaused). In fullscreen, players can then get two menus at once, and the platform\'s Resume can run the game under its own menu.', hint: 'At boot call GCP.pauseMenu(() => openPause()); call GCP.setPaused(true) when your pause menu opens and GCP.setPaused(false) when it closes; freeze the game on GCP.onPause / GCP.paused, never open your menu from it. See the input guide, "One pause owner".' });
-  if (files.length && !sawReady) err({ message: 'The game never calls GCP.ready().', hint: 'Call GCP.ready() once, right after the first playable frame is drawn (stage.run() from @gcp/craft.js or @gcp/craft2d.js does it for you, unless you pass { ready: false }). An engine export can call it from its index.html or a small JS plugin once the first scene is running. The platform uses it to know the game booted. See get_started {topic: "contract"}.' });
+  // An engine export (or any WebGL/WASM page) that does not call GCP.ready() is started by the runtime's adapter for
+  // its engine (/sdk/adapters/<engine>.js), which calls GCP.ready() once the first frames are drawn.
+  const autoAdapt = files.length > 0 && !sawReady && engine.adapterEligible;
+  if (engine.id !== 'custom' || engine.usesWasm || autoAdapt) manifest.engine = engineRecord(engine, autoAdapt) as Manifest['engine'];
+  if (engine.needsThreads) manifest.isolation = 'require-corp';
+  if (autoAdapt) warn({ message: `NOTE: The game never calls GCP.ready(), so the platform's ${engine.id === 'custom' ? 'generic WebGL' : engine.name} adapter starts it: it calls GCP.ready() once the first frames are drawn (and GCP.progress() while the engine loads).`, hint: `Nothing to do for the game to run and pass verification. For cloud saves, leaderboards and multiplayer, and the exact moment the game is playable, call the platform from the engine: get_started {topic: "engines"}. gcp.json "engine": {"auto_adapt": false} turns the adapter off.` });
+  for (const d of engine.diagnostics) warn({ message: `${d.level === 'info' ? 'NOTE: ' : ''}${engine.name}: ${d.message}`, hint: d.hint });
+  if (files.length && !sawReady && !autoAdapt) err({ message: 'The game never calls GCP.ready().', hint: 'Call GCP.ready() once, right after the first playable frame is drawn (stage.run() from @gcp/craft.js or @gcp/craft2d.js does it for you, unless you pass { ready: false }). An engine export can call it from its index.html or a small JS plugin once the first scene is running. The platform uses it to know the game booted. See get_started {topic: "contract"}.' });
 
   const server = files.filter((f) => f.path.startsWith('server/'));
   // server/bot.js (and what it imports) is not server code: it runs only in the test bots' sandbox (src/bots.ts), so a

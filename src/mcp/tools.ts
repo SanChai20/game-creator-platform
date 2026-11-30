@@ -43,6 +43,7 @@ import { isLang } from '../../web/src/i18n/langs';
 import { listingCoverage } from '../listing';
 import { OPERATOR } from '../../web/src/operator';
 import type { Project, Version } from '../env';
+import { ZIP_MAX_BYTES } from '../upload-sync';
 import { addDays, clamp, cleanPath, dayOf, extOf, isText, now, parseJson, sha256, token as randomToken, unb64, usd } from '../util';
 import { actDebug, closeDebug, openDebug, type DebugResult } from '../debug';
 import { userById } from '../auth';
@@ -80,7 +81,20 @@ import { deleteProject } from '../project-delete';
 import { publishDevlog } from '../devlog-news';
 // @ts-ignore plain JS module
 import { DevlogError, cleanPatchNotes, deleteDevlog, editDevlog, listDevlogs } from '../devlogs.js';
-export const ENGINE_EXPORTS = 'Any engine with a web export works: export to Web / HTML5 / WebGL and upload the exported folder (Unity: set Compression Format to Disabled; Godot\'s Web export and Phaser, PlayCanvas, Babylon.js, Three.js or plain canvas games upload as they are). The export must call GCP.ready() once it is playable.';
+/** What deploy_preview says about the engine that exported the build (src/engine-detect.js), when one was found. */
+function engineReport(check: { manifest: { engine?: Record<string, any>; isolation?: string }; warnings: { message: string }[] }) {
+  const e = check.manifest.engine;
+  if (!e) return {};
+  return { engine_report: {
+    engine: e.name, ...(e.majorVersion ? { major_version: e.majorVersion } : {}), compression: e.compression, isolation: e.isolation,
+    uses_wasm: e.usesWasm, ...(e.wasmBytes ? { wasm_mb: Math.round(e.wasmBytes / 104857.6) / 10 } : {}),
+    auto_adapt: { active: !!e.autoAdapt, adapter: e.autoAdapt ? (e.id === 'custom' ? 'generic-webgl' : e.id) : null },
+    diagnostics: check.warnings.filter((w) => w.message.startsWith(`${e.name}: `) || w.message.startsWith(`NOTE: ${e.name}: `)).map((w) => w.message),
+    guide: 'get_started {topic: "engines"}',
+  } };
+}
+
+export const ENGINE_EXPORTS = 'Any engine with a web export works: Unity (any Compression Format, Brotli included), Godot 3 and 4 (threaded builds too), Cocos Creator, Construct, GameMaker, Defold, PlayCanvas, LayaAir, Egret, GDevelop, RPG Maker, Bevy and other Emscripten or wasm-bindgen builds, Phaser, PixiJS, Three.js and Babylon.js. Export to Web / HTML5 / WebGL and upload the folder as it is with the sync_command from create_upload_url; compressed files, engine file types and large WebAssembly are taken, and a build that needs threads is served cross-origin isolated. An export that never calls GCP.ready() is started by the platform\'s adapter for its engine. Unreal Engine and CryEngine have no web export. get_started {topic: "engines"}.';
 
 /** The platform guides an agent can read: how the platform behaves, not how to make a game. */
 export const PLATFORM_GUIDES: { topic: string; file: string; title: string; summary: string }[] = [
@@ -92,6 +106,7 @@ export const PLATFORM_GUIDES: { topic: string; file: string; title: string; summ
   { topic: 'matches', file: 'matches', title: 'Server-run matches', summary: 'Competitive real-time games (shooters, fighting games, sports, racing): server/match.js runs the match at a fixed tick on the platform, with matchmaking by region and rating, private lobbies, client prediction, smooth playback and lag-compensated hit checks.' },
   { topic: 'testing', file: 'testing', title: 'Testing and feedback', summary: 'Every way to test a game here and hear back about it, in the order a build uses them: static checks, the real-browser verification (each check, the iPhone and iPad pass, your own play-through), reading reports, debug_preview (screenshots, PNG and zoom, viewports, steps, state), creator_feedback, test bots for online games, standards checks, the publish dry run, and analytics and player errors after release.' },
   { topic: 'bots', file: 'test-bots', title: 'Testing online games with bots', summary: 'The bot contract every online game follows: the platform\'s test bots connect, matchmake, enter rooms and accept invites like real players, and the game\'s server/bot.js does everything that needs its rules (hello, ready, picks, moves; think, room, invite hooks). Also following the creator, invites as friends in the preview, network profiles, drops and reloads, the numbers per bot, limits. Read before building or testing any multiplayer game.' },
+  { topic: 'engines', file: 'engines', title: 'Engine exports', summary: 'Publishing a Unity, Godot, Cocos Creator, Construct, GameMaker, Defold, RPG Maker, PlayCanvas, LayaAir, GDevelop, Bevy or Emscripten web export as it is: uploading the folder with the sync command, compressed files, threads (cross-origin isolation), the adapter that starts an export without code, the export settings for each engine and the limits.' },
   { topic: 'storage', file: 'storage', title: 'Game storage', summary: 'How much a game\'s files may add up to, how uploads, deploys and publishing enforce it, how to keep a game small (generate content from code, load large or optional content at run time from your own host with CORS, compress what ships), and how to ask for more. Read before adding large assets.' },
   { topic: 'touch', file: 'input', title: 'Phones, tablets and input', summary: 'What the platform does so every game plays on touch screens (on-screen controls from the game\'s keys, mouse from the finger, pointer lock, taps, pixel density), gcp.json "controls" and GCP.controls, and what makes touch controls of your own good.' },
   { topic: 'standards', file: 'standards', title: 'Game standards', summary: 'Everything a game or its agent provides, as the platform shows it: the cover and its crops, title, tagline, description and controls text with how the store renders them, what the store draws over the cover, what it does not take (trailers, icons, logos, achievements), the splash, the platform menu button, safe areas, on-screen controls, orientation, interface scale, quality, hooks, the friends picker and languages. Exact sizes, limits, dos and don\'ts, and what is checked. Read the entry before making the thing.' },
@@ -943,7 +958,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'create_upload_url', title: 'Get a direct upload URL',
-    description: 'Returns a short-lived URL for uploading files straight from a shell with curl, without passing their contents through this conversation. Use it for large or binary files, or a whole folder as a zip (an engine\'s web export folder, for example). Valid for 30 minutes.',
+    description: 'Returns a short-lived URL for uploading files straight from a shell, without passing their contents through this conversation: sync_command syncs a whole folder (only changed files, large files streamed; use it for an engine\'s web export), one_file PUTs a file, whole_folder sends a small folder as a zip. Valid for 30 minutes.',
     inputSchema: obj({ project: PROJECT, branch: BRANCH_ARG }, ['project']),
     run: async (a, c) => {
       const p = await scopedProject(c, a.project), w = await wsTarget(c, p, a.branch, 'write'), t = randomToken(24);
@@ -951,10 +966,11 @@ export const TOOLS: Tool[] = [
       const base = `${c.origin}/api/upload/${t}`;
       return {
         expires_in_minutes: 30,
-        file_url: `${base}?path=`, zip_url: `${base}/zip`,
+        file_url: `${base}?path=`, zip_url: `${base}/zip`, sync_url: { plan: `${base}/plan`, put: `${base}?path=<path>&sha=<sha>`, commit: `${base}/commit` },
+        sync_command: `curl -fsS ${c.origin}/cli/sync.mjs -o /tmp/hearthcade-sync.mjs && node /tmp/hearthcade-sync.mjs . "${base}" --clean`,
         one_file: `curl -fsS -X PUT --data-binary @index.html "${base}?path=index.html"`,
         whole_folder: `zip -qr /tmp/game.zip . -x '.*' && curl -fsS -X POST --data-binary @/tmp/game.zip "${base}/zip"`,
-        note: 'file_url and zip_url are the bare URLs for scripts (append the workspace path, URL-encoded, to file_url; PUT one file there, or POST a zip to zip_url). one_file and whole_folder are ready-to-run commands. Run whole_folder inside the folder that holds index.html. Paths inside the zip become paths in the workspace. Add ?clean=1 to the zip URL to delete workspace files that are not in the zip (gcp.json, which holds the declared build metadata, is kept; a gcp.json in the zip replaces it but keeps any build field it leaves out). Each call prints JSON listing what was written.',
+        note: `For a whole folder, and always for an engine's web export (Unity, Godot, Cocos Creator, Defold, Construct, GameMaker, RPG Maker…, uploaded as exported, compressed .br/.gz files included), run sync_command inside the folder that holds index.html: it sends only files that changed, streams large ones, and with --clean deletes workspace files the folder no longer has (gcp.json is kept). It needs Node 18+. The sync is three calls, for your own scripts: POST {files: [{path, size, sha}], clean} to sync_url.plan (sha: SHA-256 hex), PUT each file it lists in upload to sync_url.put (path URL-encoded, at most max_concurrency at once), then POST the same body to sync_url.commit. whole_folder zips the folder and POSTs it (zips up to ${Math.round(ZIP_MAX_BYTES / 1048576)} MB; add ?clean=1 to delete files not in the zip). one_file PUTs one file. Each call prints JSON listing what was written.`,
       };
     },
   },
@@ -1175,8 +1191,8 @@ The whole set as one page: get_started {topic: "standards"}.`,
       const check = await checkProject(c.env, p, c.origin, t.ws);
       const storage = await storageLine(c.env, p, await listFiles(c.env, t.ws));
       const where = t.branch ? { branch: t.branch.name } : {};
-      if (a.dry_run) return { ...where, ok: check.ok, files: check.files, bytes: check.bytes, storage, errors: check.errors.map(issueLine), warnings: check.warnings.map(issueLine), next: check.ok ? 'No errors. Call deploy_preview without dry_run.' : 'Fix the errors above, then check again.' };
-      if (!check.ok) return { ...where, deployed: false, reason: 'Static checks failed, so nothing was deployed.', storage, errors: check.errors.map(issueLine), warnings: check.warnings.map(issueLine), next: 'Fix the errors, then call deploy_preview again.' };
+      if (a.dry_run) return { ...where, ok: check.ok, files: check.files, bytes: check.bytes, storage, ...engineReport(check), errors: check.errors.map(issueLine), warnings: check.warnings.map(issueLine), next: check.ok ? 'No errors. Call deploy_preview without dry_run.' : 'Fix the errors above, then check again.' };
+      if (!check.ok) return { ...where, deployed: false, reason: 'Static checks failed, so nothing was deployed.', storage, ...engineReport(check), errors: check.errors.map(issueLine), warnings: check.warnings.map(issueLine), next: 'Fix the errors, then call deploy_preview again.' };
       const busy = await c.env.DB.prepare("SELECT n FROM versions WHERE project_id = ?2 AND status IN ('queued','deploying','verifying') AND created_at > ?3 AND ((?1 IS NULL AND branch IS NULL) OR branch = ?1)")
         .bind(t.branch?.id ?? null, p.id, now() - 10 * 60000).first<{ n: number }>();
       if (busy) throw new AppError(409, `Version ${busy.n} of ${t.label} is still being deployed.`, 'busy', `Call list_versions {project, version: ${busy.n}} and wait for it to finish first.`);
@@ -1192,11 +1208,11 @@ The whole set as one page: get_started {topic: "standards"}.`,
       if (!v) { const q = await fresh(c, p.id), now2 = t.branch ? (await c.env.DB.prepare('SELECT head_version FROM branches WHERE id = ?').bind(bid).first<{ head_version: number | null }>())?.head_version ?? 0 : await mainHead(c.env, p.id); return await baseConflict(c, q, base!, checkBase(base!, now2, await versionsAfter(c.env, p.id, base!, bid))); }
       await logEvent(c.env, p.id, 'preview_requested', `${t.branch ? `[${t.branch.name}] ` : ''}${String(a.note || '')}`, v.n, c.client);
       await enqueue(c.env, { kind: 'preview', pid: p.id, n: v.n, origin: c.origin, actor: c.client });
-      return { v, storage, warnings: check.warnings.map(issueLine) };
+      return { v, storage, warnings: check.warnings.map(issueLine), engine: engineReport(check).engine_report };
       }).then(async (r: any) => {
         if (!r || !r.v) return r;
         const done = await waitVersion(c, p.id, r.v.n, waitMs(a.wait_seconds, DEPLOY_WAIT_MS));
-        return { deployed: true, ...(t.branch ? { branch: t.branch.name, next_step: `When it is verified, propose it for main: change_requests {project, action: "open", branch: "${t.branch.name}", title}. An open change request picks up each new version of the branch by itself.` } : {}), storage: r.storage, warnings: r.warnings, ...waitNote(a.wait_seconds), ...(await versionReport(c, p, r.v.n, done)) };
+        return { deployed: true, ...(r.engine ? { engine_report: r.engine } : {}), ...(t.branch ? { branch: t.branch.name, next_step: `When it is verified, propose it for main: change_requests {project, action: "open", branch: "${t.branch.name}", title}. An open change request picks up each new version of the branch by itself.` } : {}), storage: r.storage, warnings: r.warnings, ...waitNote(a.wait_seconds), ...(await versionReport(c, p, r.v.n, done)) };
       });
     },
   },

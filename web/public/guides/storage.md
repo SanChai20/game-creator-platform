@@ -8,9 +8,9 @@ The numbers below are the defaults. The platform's administrators can change the
 
 | Limit | Default | What counts |
 | --- | --- | --- |
-| Storage per game | 50 MB | Every file in the game's workspace, added up. Platform-hosted Three.js and `@gcp/` modules do not count. |
-| Largest file | 20 MB | One file. |
-| Files per game | 300 | Every file in the workspace. |
+| Storage per game | 100 MB | Every file in the game's workspace, added up. Platform-hosted Three.js and `@gcp/` modules do not count. |
+| Largest file | 50 MB | One file, at the size it is stored: a precompressed `.br` or `.gz` file counts compressed. |
+| Files per game | 3000 | Every file in the workspace. |
 
 Each deployed version keeps its own frozen copy of the files, so a version is always the size the workspace was when it was deployed.
 
@@ -68,7 +68,7 @@ game_storage {project, action: "request", megabytes: 120,
   reason: "Voiced dialogue in 4 languages (about 70 MB as Opus at 48 kbps). It must be there offline from the first scene, so it cannot be streamed."}
 ```
 
-- `megabytes` is the new total for the game, not an amount to add. Creators can ask for up to 200 MB per game by default; an admin can set more.
+- `megabytes` is the new total for the game, not an amount to add. Creators can ask for up to 500 MB per game by default; an admin can set more.
 - `reason` (at least 40 characters) says what needs the space and why generating it or loading it at run time does not work for it.
 - Ask the developer before requesting. One request per game is open at a time; a new one replaces it.
 - An admin reviews each request, unless the platform approves small ones at once. `game_storage {project}` shows the status and the answer; the game can use the new storage as soon as it is approved.
