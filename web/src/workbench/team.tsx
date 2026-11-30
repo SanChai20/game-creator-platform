@@ -44,17 +44,6 @@ export const keyName = (team: Team, key: string) => memberName(team.members.find
 export const shownTeams = (teams: Team[]) => teams.filter((x) => x.members.filter((m) => m.online).length >= 2);
 
 // ----- the side list: the lead first, its members under it --------------------------------------------------------
-export function TeamHeader({ team }: { team: Team }) {
-  return (
-    <div className="wb-group-mode">
-      <div className="wb-seg" role="radiogroup" aria-label={t('How the agents here work', '这里的智能体如何协作')}>
-        <button role="radio" aria-checked={team.mode === 'lead'} className={team.mode === 'lead' ? 'on' : ''} onClick={() => teamOp(team.place, 'mode', { mode: 'lead' })} title={t('One agent leads and hands tasks to the others', '一个智能体主导，把任务分给其他智能体')}>{t('Lead', '主导编排')}</button>
-        <button role="radio" aria-checked={team.mode === 'parallel'} className={team.mode === 'parallel' ? 'on' : ''} onClick={() => teamOp(team.place, 'mode', { mode: 'parallel' })} title={t('Each agent works on its own; you talk to each', '每个智能体各自工作，你分别与它们对话')}>{t('Side by side', '独立并行')}</button>
-      </div>
-    </div>
-  );
-}
-
 export function TeamPaused({ team }: { team: Team }) {
   if (!team.paused) return null;
   return (

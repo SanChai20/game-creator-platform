@@ -8,7 +8,7 @@ import { Badge, Button, Card, Code, Label, Modal, Notice, PageHeader } from '../
 import { Sk, Skeleton, SkBtn, SkRows, SkT, SkText } from '../ui/skeleton';
 import { StartCommand } from './Creators';
 import { agentTitle, answer, cancel, fold, launchAgent, quitAgent, reconnectNow, restart, rpc, teamOp, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type ToolCall } from '../workbench/store';
-import { MemberBar, PRESETS, SteppingIn, TeamHeader, TeamPanel, TeamPaused, TeamSettings, memberName, shownTeams, teamOf } from '../workbench/team';
+import { MemberBar, PRESETS, SteppingIn, TeamPanel, TeamPaused, TeamSettings, memberName, shownTeams, teamOf } from '../workbench/team';
 import { Diff, diffLines, Markdown } from '../workbench/render';
 import REGISTRY from '../workbench/registry.json';
 import { useFillWindow } from '../chromeless';
@@ -452,7 +452,9 @@ function Bench({ bridges, starters, teams, teamError, ov, reloadOv }: { bridges:
   const blank = (x: SessionInfo) => !x.title && !x.running && !(b.transcripts.get(x.sessionId)?.length);
   const draft = sessions.find(blank);
   useEffect(() => { if (sid === NEW && draft) setSid(draft.sessionId); }, [sid, draft]);
-  const autoStart = b.ready && !s && !draft && (sid === NEW || !sessions.length);
+  // a member's work arrives in the lead's "Tasks from …" session, so its pane opens on the welcome note, not a blank session
+  const isMember = teamOf(shownTeams(teams), b)?.role === 'member';
+  const autoStart = b.ready && !s && !draft && (sid === NEW || (!sessions.length && !isMember));
   const [adding, setAdding] = useState(false), [rail, setRail] = useState(false);
   // an agent started from "Add an agent": it is selected as soon as it shows up
   const [want, setWant] = useState<{ agentId: string; host?: string; cwd?: string } | null>(null);
@@ -497,8 +499,11 @@ function Bench({ bridges, starters, teams, teamError, ov, reloadOv }: { bridges:
   const side = useWidth('wb.side.w', 250, 200, 420), railW = useWidth('wb.rail.w', 290, 240, 480);
 
   const choose = (id: string) => { setSel(id); setSid(''); setDrawer(false); };
-  const shown = shownTeams(teams), teamed = new Set(shown.flatMap((x) => x.members.map((m) => m.bridge).filter(Boolean) as string[]));
-  const tm = teamOf(shown, b);
+  // the tree groups a folder's agents while the team has more than one member, even if only one is online now, so its
+  // tasks, settings and Forget stay in reach; who leads whom still follows the online members
+  const shown = shownTeams(teams), tm = teamOf(shown, b);
+  const grouped = teams.filter((x) => x.members.length >= 2 && x.members.some((m) => m.online && m.bridge && bridges.some((y) => y.info.id === m.bridge)));
+  const teamed = new Set(grouped.flatMap((x) => x.members.map((m) => m.bridge).filter(Boolean) as string[]));
   const otherAsks = bridges.filter((x) => x !== b && x.asks.size).length;
 
   return (
@@ -513,8 +518,8 @@ function Bench({ bridges, starters, teams, teamError, ov, reloadOv }: { bridges:
           <button className="btn btn-sm btn-ghost wb-side-btn" data-opens-panel onClick={() => { setTeamSet(null); setDrawer(false); setAdding((v) => !v); }} aria-expanded={adding}>{t('Add', '添加')}</button>
         </div>
         <div className="wb-tree">
-          {shown.map((team) => {
-            // a team: its folder, how it works, then the lead with its members under it (side by side: one level)
+          {grouped.map((team) => {
+            // a team: its folder, then the lead with its members under it (one level while the lead is away)
             const rows = team.members.filter((m) => m.online && m.bridge && bridges.some((x) => x.info.id === m.bridge));
             const lead = team.mode === 'lead' ? rows.find((m) => m.key === team.lead) : undefined;
             const ordered = lead ? [lead, ...rows.filter((m) => m !== lead)] : rows;
@@ -526,7 +531,6 @@ function Bench({ bridges, starters, teams, teamError, ov, reloadOv }: { bridges:
                   <span className="wb-group-name clip" title={folder}>{base(folder)}</span>
                   <button className="wb-ico" data-opens-panel onClick={() => { setAdding(false); setDrawer(false); setTeamSet((v) => (v === team.place ? null : team.place)); }} title={t('Team settings: limits and folders', '团队设置：护栏与文件夹')} aria-label={t('Team settings', '团队设置')}><GearIcon /></button>
                 </div>
-                <TeamHeader team={team} />
                 {ordered.map((m) => { const x = bridges.find((y) => y.info.id === m.bridge)!; return <AgentRow key={x.info.id} x={x} team={team} m={m} on={x === b} onClick={() => choose(x.info.id)} lead={m === lead} member={!!lead && m !== lead} />; })}
                 {team.mode === 'lead' && !team.active && <p className="wb-group-note">{t('The lead is not connected: each agent works on its own until it is back, or choose another lead.', '主导未连接：在它回来或你选择新的主导之前，每个智能体独立工作。')}</p>}
               </div>
@@ -560,18 +564,18 @@ function Bench({ bridges, starters, teams, teamError, ov, reloadOv }: { bridges:
       {pvShown && <PreviewPane onClose={() => (isNarrow ? setPvTab(false) : setPvOn(false))} closeIcon={isNarrow ? 'back' : 'x'} closeLabel={isNarrow ? t('Back to the conversation', '返回对话') : t('Close the preview', '关闭预览')} />}
 
       <aside className="wb-rail" aria-label={t('Plan and files', '计划与文件')}>
-        <Rail b={b} s={s} tm={tm} />
+        <Rail b={b} s={s} tm={tm ?? teamOf(grouped, b)} />
       </aside>
 
-      {teamSet && shown.find((x) => x.place === teamSet) && (
+      {teamSet && grouped.find((x) => x.place === teamSet) && (
         <SidePanel title={t('Team settings', '团队设置')} onClose={() => setTeamSet(null)}>
-          <TeamSettings team={shown.find((x) => x.place === teamSet)!} onClose={() => setTeamSet(null)} />
+          <TeamSettings team={grouped.find((x) => x.place === teamSet)!} onClose={() => setTeamSet(null)} />
         </SidePanel>
       )}
       {adding && ov && (
         <SidePanel title={t('Add an agent', '添加智能体')} onClose={() => setAdding(false)}>
           <div className="stack l">
-            <p className="mute">{t('Run more agents side by side: one of each kind per folder. Each shows up in the list on the left.', '同时运行多个智能体：每个文件夹中每种智能体最多一个。每个都会出现在左侧列表中。')}</p>
+            <p className="mute">{t('Run more agents in the same folder and the first one leads: one of each kind per folder. Each shows up in the list on the left.', '在同一文件夹中运行更多智能体，第一个担任主导：每个文件夹中每种智能体最多一个。每个都会出现在左侧列表中。')}</p>
             <AddAgent ov={ov} bridges={bridges} starters={starters} current={b} onStarted={(want) => { setWant(want); setAdding(false); }} />
             {ov ? <Machines ov={ov} reload={reloadOv} /> : <MachinesSkeleton />}
           </div>
@@ -765,6 +769,7 @@ function AgentRow({ x, team, m, on, onClick, lead, member, where }: { x: BridgeS
         </button>
       )}
       <StatusDot b={x} />
+      {!(canEdit || x.info.child) && edit !== 'name' && <span className="wb-row-gap" aria-hidden="true" />}
       {(canEdit || x.info.child) && edit !== 'name' && (
         <button className="wb-ico wb-row-more" onClick={() => setMenu(!menu)} aria-haspopup="menu" aria-expanded={menu} aria-label={t('Options for {name}', '{name} 的选项', { name })}>
           <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><circle cx="3.5" cy="8" r="1.3" fill="currentColor" /><circle cx="8" cy="8" r="1.3" fill="currentColor" /><circle cx="12.5" cy="8" r="1.3" fill="currentColor" /></svg>
@@ -1108,21 +1113,47 @@ function Welcome({ b, onPick, busy }: { b: BridgeState; onPick: (text: string) =
 
 function SessionControls({ b, s }: { b: BridgeState; s: SessionInfo }) {
   const { toast } = useApp();
+  const main: ReactNode[] = [], rest: ReactNode[] = [];
   const setOpt = (o: ConfigOption, value: string) => rpc(b.info.id, 'session/set_config_option', { sessionId: s.sessionId, configId: o.id, value }).catch((e) => toast(e.message, true));
-  const controls: ReactNode[] = [];
   if (s.configOptions?.length) {
     for (const o of s.configOptions) {
       if (o.type !== 'select' || !o.options) continue;
       const flat = o.options.flatMap((x: any) => (x.options ? x.options.map((y: any) => ({ ...y, group: x.name })) : [x]));
       // the model and the mode speak for themselves; other settings ("Fast mode: Off") keep their name
       const named = o.category !== 'model' && o.category !== 'mode';
-      controls.push(<Pill key={o.id} label={o.name} named={named} title={o.description || o.name} value={String(o.currentValue)} onChange={(v) => void setOpt(o, v)} options={flat.map((x: any) => ({ value: x.value, name: x.group ? `${x.group} · ${x.name}` : x.name }))} />);
+      (o.category === 'model' ? main : rest).push(<Pill key={o.id} label={o.name} named={named} title={o.description || o.name} value={String(o.currentValue)} onChange={(v) => void setOpt(o, v)} options={flat.map((x: any) => ({ value: x.value, name: x.group ? `${x.group} · ${x.name}` : x.name }))} />);
     }
   } else {
-    if (s.models?.availableModels?.length) controls.push(<Pill key="model" label={t('Model', '模型')} value={s.models.currentModelId} onChange={(v) => rpc(b.info.id, 'session/set_model', { sessionId: s.sessionId, modelId: v }).catch((er) => toast(er.message, true))} options={s.models.availableModels.map((m) => ({ value: m.modelId, name: m.name }))} />);
-    if (s.modes?.availableModes?.length) controls.push(<Pill key="mode" label={t('Mode', '模式')} value={s.modes.currentModeId} onChange={(v) => rpc(b.info.id, 'session/set_mode', { sessionId: s.sessionId, modeId: v }).catch((er) => toast(er.message, true))} options={s.modes.availableModes.map((m) => ({ value: m.id, name: m.name }))} />);
+    if (s.models?.availableModels?.length) main.push(<Pill key="model" label={t('Model', '模型')} value={s.models.currentModelId} onChange={(v) => rpc(b.info.id, 'session/set_model', { sessionId: s.sessionId, modelId: v }).catch((er) => toast(er.message, true))} options={s.models.availableModels.map((m) => ({ value: m.modelId, name: m.name }))} />);
+    if (s.modes?.availableModes?.length) rest.push(<Pill key="mode" label={t('Mode', '模式')} value={s.modes.currentModeId} onChange={(v) => rpc(b.info.id, 'session/set_mode', { sessionId: s.sessionId, modeId: v }).catch((er) => toast(er.message, true))} options={s.modes.availableModes.map((m) => ({ value: m.id, name: m.name }))} />);
   }
-  return <>{controls}</>;
+  if (!main.length && rest.length) main.push(rest.shift());
+  // a wide composer shows every setting as a pill; a narrow one keeps the model and folds the rest into one menu
+  return (
+    <>
+      {main}
+      {rest.length > 0 && <span className="wb-pills-rest">{rest}</span>}
+      {rest.length > 0 && <MoreSettings>{rest}</MoreSettings>}
+    </>
+  );
+}
+
+/** The session's other settings in one small menu, for a composer too narrow to show them all. */
+function MoreSettings({ children }: { children: ReactNode }) {
+  const [open, setOpen] = useState(false), ref = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const down = (e: MouseEvent | TouchEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
+    const key = (e: globalThis.KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    document.addEventListener('mousedown', down); document.addEventListener('touchstart', down); addEventListener('keydown', key);
+    return () => { document.removeEventListener('mousedown', down); document.removeEventListener('touchstart', down); removeEventListener('keydown', key); };
+  }, [open]);
+  return (
+    <span className="wb-set" ref={ref}>
+      <button type="button" className="wb-pill wb-set-btn" onClick={() => setOpen(!open)} aria-expanded={open} aria-haspopup="true" title={t('More settings', '更多设置')}><GearIcon /><b>{t('Settings', '设置')}</b></button>
+      {open && <span className="wb-set-pop surface-float" role="group" aria-label={t('More settings', '更多设置')}>{children}</span>}
+    </span>
+  );
 }
 
 /** A setting as a small pill: the native menu opens on it, so it works with keyboards, screen readers and phones. */
@@ -1528,7 +1559,7 @@ function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled }: { b: Bri
       <div className="wb-compose-bar">
         {canImg && <label className="wb-icon" title={t('Add picture', '添加图片')}><input type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden onChange={(e) => { if (e.target.files) void addFiles(e.target.files); e.target.value = ''; }} /><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="4" width="15" height="12" rx="2" fill="none" stroke="currentColor" strokeWidth="1.5" /><circle cx="7" cy="8.5" r="1.5" fill="currentColor" /><path d="M3 14l4.5-4 3.5 3 2.5-2 3.5 3" fill="none" stroke="currentColor" strokeWidth="1.5" /></svg><span className="sr-only">{t('Add picture', '添加图片')}</span></label>}
         <div className="wb-pills">{s && <SessionControls b={b} s={s} />}</div>
-        {s?.usage && s.usage.size > 0 && <span className="wb-usage" title={t('Context used', '已用上下文')}><i style={{ width: `${Math.min(100, (100 * s.usage.used) / s.usage.size)}%` }} />{Math.round((100 * s.usage.used) / s.usage.size)}%{s.usage.cost ? ` · ${s.usage.cost.amount.toFixed(2)} ${s.usage.cost.currency}` : ''}</span>}
+        {s?.usage && s.usage.size > 0 && <span className="wb-usage" title={t('Context used', '已用上下文')}><i style={{ width: `${Math.min(100, (100 * s.usage.used) / s.usage.size)}%` }} />{Math.round((100 * s.usage.used) / s.usage.size)}%{s.usage.cost ? <span className="wb-usage-cost">{` · ${s.usage.cost.amount.toFixed(2)} ${s.usage.cost.currency}`}</span> : ''}</span>}
         {s?.running && (text.trim() || imgs.length > 0) && <button className="wb-send queue" onClick={() => void submit()} disabled={disabled} title={t('Queue: sends when the agent finishes', '排队：智能体完成后发送')} aria-label={t('Queue the message', '把消息加入队列')}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12M4 10h12M4 14h7" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /><path d="M14 12.5v4M12 14.5h4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg></button>}
         {s?.running
           ? <button className="wb-send stop" onClick={() => cancel(b.info.id, s.sessionId)} title={t('Stop', '停止')} aria-label={t('Stop', '停止')}><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="6" y="6" width="8" height="8" rx="1.5" fill="currentColor" /></svg></button>

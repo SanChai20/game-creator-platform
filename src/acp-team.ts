@@ -12,7 +12,9 @@
 // The state belongs to the workbench, not to an agent: a team is keyed by the machine's link and the folder, and its
 // members by agent (one of each agent per folder), so names, roles and the board survive restarts of the agents.
 
-export type Mode = 'lead' | 'parallel';
+/** Lead mode is the only way a team works. Teams once had a 'parallel' mode; a stored one loads as lead, and an older
+ *  console that asks for it changes nothing. The field stays in the view so older consoles keep reading it. */
+export type Mode = 'lead';
 export type TaskStatus = 'queued' | 'running' | 'done' | 'blocked' | 'failed' | 'cancelled' | 'timeout';
 export const OPEN: ReadonlySet<TaskStatus> = new Set(['queued', 'running']);
 
@@ -93,7 +95,6 @@ export function loadTeam(raw: unknown): Team {
   const t = newTeam();
   if (!raw || typeof raw !== 'object') return t;
   const r = raw as Partial<Team>;
-  if (r.mode === 'parallel') t.mode = 'parallel';
   if (typeof r.lead === 'string') t.lead = r.lead;
   if (Number.isFinite(r.epoch)) t.epoch = Number(r.epoch);
   if (Number.isFinite(r.seq)) t.seq = Number(r.seq);
@@ -177,7 +178,7 @@ const fail = (code: Fail['code'], error: string): Fail => ({ error, code });
 
 /** A task from the lead to a member. Only the current lead may dispatch, only to a member that is here and can take tasks. */
 export function dispatch(team: Team, live: Live[], fromKey: string, args: { to?: unknown; task?: unknown; title?: unknown; revises?: unknown }, now: number): { task: Task } | Fail {
-  if (!isActive(team, live)) return fail('not_active', team.mode === 'parallel' ? 'The creator switched this folder to independent agents: there is no lead now, so do the work yourself.' : 'There is no team here now (only one agent is connected): do the work yourself.');
+  if (!isActive(team, live)) return fail('not_active', 'There is no team here now (only one agent is connected): do the work yourself.');
   if (fromKey !== team.lead) return fail('not_lead', `Only the lead (${displayName(team, team.lead!, live)}) hands out tasks. You are a member: do your own task and report back.`);
   if (team.paused) return fail('paused', `The team is paused: ${team.paused} Stop handing out tasks; tell the creator where things stand and let them decide.`);
   const text = cleanText(args.task, MAX_TASK_TEXT);
@@ -347,15 +348,8 @@ export function setLead(team: Team, live: Live[], key: unknown, now: number): tr
 export function configure(team: Team, live: Live[], op: Record<string, unknown>, now: number): true | Fail {
   const key = String(op.member || '');
   switch (op.op) {
-    case 'mode': {
-      const m = op.mode === 'parallel' ? 'parallel' : 'lead';
-      if (team.mode === m) return true;
-      team.mode = m;
-      // leaving lead mode ends the tasks still waiting; one already running finishes, and its report has no one to go to
-      if (m === 'parallel') for (const x of team.tasks) if (x.status === 'queued') { x.status = 'cancelled'; x.endedAt = now; x.note = 'The creator switched to independent agents.'; }
-      team.rounds = 0; team.paused = null; team.pausedRoot = null;
-      return true;
-    }
+    // the only mode is lead; an older console's switch to 'parallel' is accepted and changes nothing
+    case 'mode': return true;
     case 'lead': return setLead(team, live, op.member, now);
     case 'member': {
       const m = team.members[key];

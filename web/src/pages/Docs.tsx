@@ -47,7 +47,6 @@ export function Docs() {
               <li>{t('You stay in charge: requests to run commands or edit files come to you, and you can step in and talk to any member directly. The lead then gets a summary of what changed.', '决定权始终在你：运行命令或编辑文件的请求会交给你审批，你也可以随时直接与任何成员对话，之后主导会收到变更摘要。')}</li>
               <li>{t('Use it from any device. One computer runs the agents and the connection to HearthCade; every other device is a remote control for it. Open the workbench on your phone, tablet or another computer, signed in to the same account, and you get the same agents, sessions, approvals and team tasks, with the same features. Keep the command window open on the computer that runs them. The \'Any device\' button at the bottom of the workbench\'s left panel explains this too.', '在任何设备上使用。由一台电脑运行智能体并保持与 HearthCade 的连接，其他设备都是它的遥控器。在手机、平板或另一台电脑上登录同一账号并打开工作台，就能看到同样的智能体、会话、审批和团队任务，功能完全相同。运行智能体的那台电脑上，命令窗口要保持打开。工作台左侧面板底部的“多设备”按钮也会说明这一点。')}</li>
               <li>{t('Limits keep a team from going in circles: how many tasks the lead may hand out for each of your messages, how many times a task may be redone, and how long a task may run. When a limit is reached, the team pauses until you say how to go on.', '上限防止团队兜圈子：每条消息最多分派多少任务、单个任务最多返工几次、单个任务最长运行多久。达到上限时，团队会暂停，等你决定如何继续。')}</li>
-              <li>{t('Prefer to talk to each agent yourself? Switch the team to side by side and every agent works on its own.', '想分别与每个智能体对话？把团队切换为“独立并行”，每个智能体各自工作。')}</li>
             </ul>
           </section>
 

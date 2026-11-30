@@ -60,7 +60,15 @@
 .wb-session > span { font-weight: 600; font-size: 13px; }
 .wb-session small { display: flex; align-items: center; gap: 6px; }
 
-.wb-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.wb-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; container: center / inline-size; }
+/* the conversation squeezed by the preview or a small screen: the header keeps icons only, so the title keeps its room */
+@container center (max-width: 520px) {
+  .wb-top { gap: 4px; padding: 0 8px; }
+  .wb-back { width: 28px; height: 28px; padding: 0; justify-content: center; }
+  .wb-back span, .wb-pv-btn span { display: none; }
+  .wb-pv-btn { width: 28px; padding: 0; justify-content: center; }
+  .wb-scroll, .wb-compose { padding-left: 12px; padding-right: 12px; }
+}
 .wb-top { display: flex; align-items: center; gap: 8px; padding: 0 10px 0 12px; border-bottom: 1px solid var(--line); }
 .wb-top .stack { gap: 1px; }
 .wb-top b { font-size: 13.5px; }
@@ -128,7 +136,7 @@
 .wb-suggest button { padding: 9px 12px; border-radius: var(--r-card); background: rgb(var(--text-rgb) / .045); color: var(--text); text-align: left; font-size: var(--fs-sm); line-height: 1.45; cursor: pointer; }
 .wb-suggest button:hover { border-color: var(--line-3); background: rgb(var(--text-rgb) / .04); }
 
-.wb-compose { position: relative; display: grid; gap: 4px; padding: 8px clamp(12px, 3vw, 40px) 10px; background: linear-gradient(to bottom, transparent, var(--surface) 14px); }
+.wb-compose { position: relative; container: compose / inline-size; display: grid; gap: 4px; padding: 8px clamp(12px, 3vw, 40px) 10px; background: linear-gradient(to bottom, transparent, var(--surface) 14px); }
 .wb-compose > * { width: 100%; max-width: 800px; margin: 0 auto; }
 .wb-box { display: grid; gap: 2px; padding: 4px 6px 6px; border-radius: 16px; background: rgb(var(--text-rgb) / .045); transition: border-color var(--dur-fast), box-shadow var(--dur-fast); }
 .wb-box:focus-within { border-color: var(--line-3); box-shadow: var(--shadow-2, var(--shadow-1)); }
@@ -137,6 +145,22 @@
 .wb-box textarea:disabled { cursor: not-allowed; }
 .wb-compose-bar { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .wb-pills { display: flex; flex-wrap: wrap; gap: 6px; flex: 1; min-width: 0; }
+.wb-pills > .wb-pill { min-width: 0; flex: 0 1 auto; }
+.wb-pills-rest { display: contents; }
+.wb-set { position: relative; display: none; min-width: 0; }
+.wb-set-btn { border: 0; font: inherit; font-size: 12px; cursor: pointer; }
+.wb-pill.wb-set-btn svg { width: 14px; height: 14px; color: var(--text-2); }
+.wb-set-pop { position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 20; display: grid; gap: 4px; min-width: 200px; max-width: min(280px, 80vw); padding: 6px; }
+.wb-set-pop .wb-pill { max-width: none; justify-content: space-between; }
+/* a narrow composer (a phone, or the pane squeezed by the preview): the model stays, the other settings fold into one menu,
+   and the usage keeps its percentage */
+@container compose (max-width: 560px) {
+  .wb-pills-rest { display: none; }
+  .wb-set { display: inline-flex; }
+  .wb-pills { flex-wrap: nowrap; }
+}
+@container compose (max-width: 380px) { .wb-usage-cost { display: none; } }
+@container compose (max-width: 300px) { .wb-set-btn b { display: none; } }
 .wb-pill { position: relative; display: inline-flex; align-items: center; gap: 4px; height: 24px; max-width: 200px; padding: 0 8px 0 9px; border-radius: 999px; background: rgb(var(--text-rgb) / .05); color: var(--text); font-size: 12px; white-space: nowrap; cursor: pointer; transition: background var(--dur-fast); }
 .wb-pill:hover { background: rgb(var(--text-rgb) / .09); }
 .wb-pill:focus-within { outline: 2px solid rgb(var(--accent-rgb) / .5); outline-offset: 1px; }
@@ -360,14 +384,6 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-msg.agent { font-size: 14.5px; line-height: 1.7; color: var(--text); }
 .wb-who { margin-top: 6px; }
 
-/* ---- scrollbars: thin and quiet, the same in every pane of the bench ------------------------------------------------- */
-.wb-full, .wb-full *, .wb, .wb * { scrollbar-width: thin; scrollbar-color: rgb(var(--text-rgb) / .2) transparent; }
-.wb ::-webkit-scrollbar, .wb-full ::-webkit-scrollbar { width: 8px; height: 8px; }
-.wb ::-webkit-scrollbar-track, .wb-full ::-webkit-scrollbar-track { background: transparent; }
-.wb ::-webkit-scrollbar-thumb, .wb-full ::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 99px; background: rgb(var(--text-rgb) / .2) padding-box; }
-.wb ::-webkit-scrollbar-thumb:hover, .wb-full ::-webkit-scrollbar-thumb:hover { background-color: rgb(var(--text-rgb) / .35); }
-.wb ::-webkit-scrollbar-corner, .wb-full ::-webkit-scrollbar-corner { background: transparent; }
-
 /* ---- the game preview beside the conversation ------------------------------------------------------------------------ */
 .wb-pv-drag { display: none; }
 .wb.pv-on { grid-template-columns: var(--side-w, 250px) minmax(0, 1fr) 7px var(--pv-w, minmax(360px, 44%)); }
@@ -492,10 +508,6 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 @media (hover: none) { .wb-queue-row { height: 38px; } }
 
 /* ---- teams: several agents in one folder, one leading (web/src/workbench/team.tsx) ----------------------------------- */
-.wb-seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: 999px; background: var(--pill-fill); }
-.wb-seg button { border: 0; background: none; padding: 3px 10px; border-radius: 999px; color: var(--text-2); font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; }
-.wb-seg button:hover { color: var(--text); }
-.wb-seg button.on { background: rgb(var(--text-rgb) / .15); color: var(--text); }
 .wb-lead { flex: none; padding: 2px 8px; border-radius: 999px; background: var(--text); color: var(--on-text); }
 .wb-team-paused { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: var(--fs-sm); color: var(--text-2); }
 .wb-team-paused b { color: var(--text); }
@@ -601,13 +613,10 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-group + .wb-group, .wb-group + .wb-row, .wb-row + .wb-group { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--line); }
 .wb-group-h { display: flex; align-items: center; gap: 6px; min-height: 26px; padding-left: 8px; }
 .wb-group-name { flex: 1; min-width: 0; font-size: 12.5px; font-weight: 600; color: var(--text-2); }
-.wb-group-mode { padding: 2px 0 6px 8px; }
-.wb-group-mode .wb-seg { display: flex; width: 100%; }
-.wb-group-mode .wb-seg button { flex: 1; padding: 3px 8px; }
 .wb-group-note { margin: 4px 0 0 8px; color: var(--text-3); font-size: 12px; line-height: 1.45; }
 .wb-ico { display: inline-grid; place-items: center; flex: none; width: 24px; height: 24px; padding: 0; border: 0; border-radius: var(--r-sm, 6px); background: none; color: var(--text-3); cursor: pointer; }
 .wb-ico:hover, .wb-ico[aria-expanded="true"] { background: var(--pill-hover); color: var(--text); }
-.wb-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.wb-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; padding-right: 6px; }
 .wb-row-main { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; padding: 5px 0 5px 8px; border: 0; background: none; color: var(--text); text-align: left; cursor: pointer; }
 .wb-row.sub .wb-row-main { padding-left: 38px; }
 .wb-row-text { display: grid; gap: 0; min-width: 0; flex: 1; }
@@ -617,6 +626,7 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-row .wb-lead { padding: 0 6px; font-size: 10.5px; line-height: 16px; }
 .wb-row > .wb-dot { flex: none; margin: 0; }
 .wb-row-more { visibility: hidden; }
+.wb-row-gap { flex: none; width: 24px; }
 .wb-row:hover .wb-row-more, .wb-row.on .wb-row-more, .wb-row.open .wb-row-more, .wb-row-more:focus-visible { visibility: visible; }
 @media (hover: none) { .wb-row-more { visibility: visible; } }
 .wb-row-input { flex: 1; min-width: 0; height: 26px; padding: 0 6px; border: 0; border-radius: var(--r-sm, 6px); background: var(--surface); box-shadow: 0 0 0 1px var(--line-3); color: var(--text); font: 600 13px/1 var(--font-sans); outline: 0; }
@@ -654,10 +664,6 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-env-dir .mono { flex: 1; min-width: 0; font-size: 11.5px; }
 .wb-env-dir .wb-ico { width: 22px; height: 22px; }
 .wb-menu .wb-menu-danger { color: var(--bad); }
-
-/* thin scrollbars in all three columns */
-.wb-side, .wb-rail-in, .wb-scroll { scrollbar-width: thin; }
-.wb-side::-webkit-scrollbar, .wb-rail-in::-webkit-scrollbar, .wb-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
 
 /* ---- the left panel's text buttons (Add, New): plain words, with a hover plate stronger than a selected row's --- */
 .wb-side-btn.btn { height: 24px; padding: 0 8px; border-radius: var(--r-sm, 6px); background: none; color: var(--text-2); font-size: 12.5px; font-weight: 600; }

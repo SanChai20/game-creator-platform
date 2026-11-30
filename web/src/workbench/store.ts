@@ -40,7 +40,7 @@ export type Conn = 'connecting' | 'open' | 'closed' | 'unavailable';
 export interface TeamTask { id: string; to: string; by: string; title: string; text: string; status: 'queued' | 'running' | 'done' | 'blocked' | 'failed' | 'cancelled' | 'timeout'; attempt: number; revises: string | null; createdAt: number; startedAt: number | null; endedAt: number | null; deadline: number; result: { summary: string; files: string[]; outside: string[]; stopReason: string | null } | null; note: string }
 export interface TeamMember { key: string; name: string; agent: string; agentId: string; role: string; preset: string; scope: string[]; caps: string[]; online: boolean; bridge: string | null; canTeam: boolean }
 export interface Team {
-  place: string; mode: 'lead' | 'parallel'; active: boolean; lead: string | null; epoch: number; members: TeamMember[];
+  place: string; mode: 'lead'; active: boolean; lead: string | null; epoch: number; members: TeamMember[];
   board: { goal: string; decisions: { at: number; by: string; kind: string; text: string }[] };
   tasks: TeamTask[]; rounds: number; paused: string | null; limits: { maxRounds: number; maxRework: number; timeoutMin: number };
 }
