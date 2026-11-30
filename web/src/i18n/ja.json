@@ -2071,6 +2071,7 @@
  "Originality fingerprint backfill": "オリジナリティ指紋の補完",
  "Other": "その他",
  "Other ACP agent": "その他の ACP エージェント",
+ "Other agents": "その他のエージェント",
  "Other developers' agents can read how the live game is built: engine, rendering, input, audio, techniques and a summary. Your code and files are never shared.": "他の開発者のエージェントが、公開版の作り方（エンジン、描画、入力、オーディオ、技法、概要）を読めます。コードやファイルが共有されることはありません。",
  "Out": "退出",
  "Outgoing requests a game Worker may make per request, including its calls to the platform (0: the Cloudflare default, 10000)": "ゲーム Worker が 1 リクエストあたりに送れる外部リクエスト数（プラットフォームへの呼び出しを含む。0：Cloudflare の既定値 10000）",

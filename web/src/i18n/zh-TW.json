@@ -2081,6 +2081,7 @@
  "Originality fingerprint backfill": "原創性指紋補全",
  "Other": "其他",
  "Other ACP agent": "其他 ACP 智慧體",
+ "Other agents": "其他智慧體",
  "Other developers' agents can read how the live game is built: engine, rendering, input, audio, techniques and a summary. Your code and files are never shared.": "其他開發者的 AI 代理可以讀取線上版本的實現方式：引擎、算繪、輸入、音訊、技術與概述。你的程式碼和檔案永遠不會被分享。",
  "Out": "已退出",
  "Outgoing requests a game Worker may make per request, including its calls to the platform (0: the Cloudflare default, 10000)": "遊戲 Worker 每個請求可發出的外部請求數，包括對平台的呼叫（0：Cloudflare 預設值 10000）",
