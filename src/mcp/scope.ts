@@ -36,7 +36,7 @@ export interface ScopedCtx {
  * branch themselves (src/collab.ts target), and tools with owner-only parts (prices, sales) check those parts.
  */
 export const TOOL_ROLES: Record<string, Role> = {
-  list_projects: 'read', list_files: 'read', list_versions: 'read', pull_version: 'read', diff_versions: 'read', game_standards: 'read',
+  list_projects: 'read', list_files: 'read', list_versions: 'read', pull_version: 'read', diff_versions: 'read', game_standards: 'read', engine_kit: 'read',
   game_storage: 'read', upload_files: 'read', create_upload_url: 'read', checkout_version: 'read', deploy_preview: 'read',
   game_metadata: 'read', compatibility: 'read', collaborators: 'read', branches: 'read', change_requests: 'read',
   debug_preview: 'write',

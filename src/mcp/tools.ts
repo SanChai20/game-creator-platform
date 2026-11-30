@@ -44,6 +44,8 @@ import { listingCoverage } from '../listing';
 import { OPERATOR } from '../../web/src/operator';
 import type { Project, Version } from '../env';
 import { ZIP_MAX_BYTES } from '../upload-sync';
+// @ts-ignore plain JS module
+import { ENGINE_KIT, engineKit, engineKitIndex, engineMarkdown } from '../engine-kit.js';
 import { addDays, clamp, cleanPath, dayOf, extOf, isText, now, parseJson, sha256, token as randomToken, unb64, usd } from '../util';
 import { actDebug, closeDebug, openDebug, type DebugResult } from '../debug';
 import { userById } from '../auth';
@@ -1002,6 +1004,27 @@ export const TOOLS: Tool[] = [
         tell_the_developer: 'Share this with the developer when planning assets: how much storage the game has, what uses it, and the plan to stay inside it.',
         guide: 'get_started {topic: "storage"}',
       };
+    },
+  },
+  {
+    name: 'engine_kit', title: 'How to publish an engine\'s web export',
+    description: `Read-only. Per engine (Unity, Godot, Cocos Creator, Construct, GameMaker, Defold, PlayCanvas, RPG Maker, LayaAir, GDevelop, Emscripten, Bevy and other wasm builds): where the web export is in the editor, the settings that matter, what to upload, a gcp.json to start from, and bridge files that call the platform (ready, progress, saves, leaderboards, achievements) from the engine's scripting.
+- list: one line per engine.
+- guide {engine}: the export, settings, upload and what the platform does, as Markdown (also the resource gcp://engines/<engine>).
+- files {engine}: the bridge files and gcp.json, each with the path to put it at in the engine project. Writes nothing: you add them to the user's project.
+${ENGINE_EXPORTS}`,
+    inputSchema: obj({
+      action: { type: 'string', enum: ['list', 'guide', 'files'], description: 'Default "list", or "guide" when engine is given.' },
+      engine: { type: 'string', enum: ENGINE_KIT.map((e: { id: string }) => e.id), description: 'guide and files: the engine.' },
+    }), annotations: { readOnlyHint: true },
+    run: async (a, c) => {
+      const action = a.action || (a.engine ? 'guide' : 'list');
+      if (action === 'list') return { engines: engineKitIndex(), next: 'engine_kit {action: "guide", engine} for one; then create_upload_url and its sync_command in the export folder, and deploy_preview.' };
+      const e = engineKit(String(a.engine || ''));
+      if (!e) throw bad(`No engine "${a.engine}".`, `engines: ${ENGINE_KIT.map((x: { id: string }) => x.id).join(', ')}`);
+      if (action === 'guide') return { engine: e.id, name: e.name, markdown: engineMarkdown(e, c.origin), resource: `gcp://engines/${e.id}` };
+      if (action !== 'files') throw bad('action must be "list", "guide" or "files".');
+      return { engine: e.id, files: [{ path: 'gcp.json (in the export folder, next to index.html)', text: e.gcp_json }, ...e.bridge], note: e.bridge.length ? 'Add the bridge files to the engine project, call HearthCade.ready() once the first scene is playable, and set "auto_adapt": false in gcp.json; without that the platform\'s adapter starts the game.' : 'No bridge for this engine: call window.GCP from its JavaScript, or let the platform\'s adapter start the game.' };
     },
   },
   {

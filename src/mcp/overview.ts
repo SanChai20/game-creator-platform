@@ -16,6 +16,7 @@ export const TOOL_GROUPS: ToolGroup[] = [
   { id: 'start', title: 'Start and reference', tools: [
     ['get_started', 'call first: rules, workflow, account and license, limits, the SDK overview; topic returns one guide in full'],
     ['platform_services', 'every hosted service (saves, leaderboards, rooms, matches, server code, friends, display…) with SDK calls, tools, live limits, and what is not provided'],
+    ['engine_kit', 'publishing an engine\'s web export (Unity, Godot, Cocos, Construct and more): export settings, gcp.json and bridge files per engine'],
     ['game_standards', 'how the platform\'s own surfaces behave (cover crops, listing text, menu button, safe areas, loading hand-off) and a check of a game against them; advice only'],
     ['find_implementations', 'search how other creators\' live games were built, when they chose to share it (never code)'],
     ['get_implementation', 'one shared game\'s build card, and its build skill when free'],
@@ -23,7 +24,7 @@ export const TOOL_GROUPS: ToolGroup[] = [
   { id: 'hosting', title: 'Hosting and release', tools: [
     ['create_project', 'one project per game; returns the id every other tool takes'],
     ['upload_files', 'write, edit (exact text replace) or delete workspace files, up to 40 in one call'],
-    ['create_upload_url', 'a curl URL for big or binary files, or a whole folder as a zip'],
+    ['create_upload_url', 'a curl URL for big or binary files, a whole folder as a zip, or a folder sync (sync_command) that sends only what changed: the way to upload an engine export'],
     ['list_files', 'the workspace with sizes and hashes'],
     ['game_storage', 'how much storage the game uses and has, how to stay inside it, asking for more'],
     ['deploy_preview', 'static checks, then a new numbered version on the private preview, verified in a real browser (dry_run: static checks only)'],

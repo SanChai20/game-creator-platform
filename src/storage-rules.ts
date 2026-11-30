@@ -77,7 +77,7 @@ export const RUNTIME_LOADING = {
   boot: 'Call GCP.ready() once the core game is playable, then stream the rest with GCP.progress(f, label) or an in-game loading state. The verification browser loads everything the game requests and fails on requests that return errors, so the host must be reliable and every URL must work at verification time.',
   cache: 'Cache downloads with the Cache Storage API or IndexedDB keyed by a versioned URL, so returning players do not download them again; use immutable, versioned file names.',
   fallback: 'Handle a failed or slow download: retry, fall back to generated content, or show a clear message with GCP.fatal() if the game cannot run without it.',
-  rules: 'Content loaded at run time is part of the game: the same content rules apply. Load data and media with plain GET requests, not scripts (the static checks warn about imports from other hosts). Never put the player\'s play token or identity in those requests, and do not hold a WebSocket to another server from a background worker: the publish checks refuse both.',
+  rules: 'Content loaded at run time is part of the game: the same content rules apply. Load data and media with plain GET requests, not scripts (the static checks warn about imports from other hosts). Never put the player\'s play token or identity in those requests: the publish checks refuse it. A connection to a server of your own (an engine\'s multiplayer service) is noted for the review.',
 };
 
 /** Share of a game's storage at which every answer starts warning the agent (and, through it, the developer). */

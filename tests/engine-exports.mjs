@@ -382,3 +382,23 @@ test('the store offers a phone or tablet only the games that list it; computers 
   assert.match(api, /device: qy\('device'\)/);
   assert.equal((api.match(/listGames\(c, \{[^}]*, device \}\)/g) || []).length, 7, 'every shelf of the home page');
 });
+
+test('engine_kit: every engine has its export, settings and a gcp.json; bridges for the scripted engines', async () => {
+  const { ENGINE_KIT, engineKit, engineMarkdown, engineKitIndex } = await import('../src/engine-kit.js');
+  assert.ok(engineKitIndex().length >= 12);
+  for (const e of ENGINE_KIT) {
+    assert.ok(e.export && e.settings.length && e.upload, e.id);
+    const g = JSON.parse(e.gcp_json); assert.equal(g.engine.auto_adapt, true); assert.ok(g.requirements.devices.includes('desktop'));
+    const md = engineMarkdown(e, 'https://hearthcade.com');
+    for (const b of e.bridge) assert.ok(md.includes(b.path), `${e.id} ${b.path}`);
+  }
+  for (const id of ['unity', 'godot', 'cocos', 'construct', 'gamemaker', 'defold']) {
+    const all = engineKit(id).bridge.map((b) => b.text).join('\n');
+    for (const call of ['ready', 'save', 'unlock']) assert.match(all, new RegExp(call, 'i'), `${id} ${call}`);
+  }
+  assert.match(engineKit('unity').bridge[0].text, /mergeInto\(LibraryManager\.library/);
+  assert.match(engineKit('godot').bridge[0].text, /JavaScriptBridge\.create_callback/);
+  assert.equal(engineKit('unreal'), null);
+  const tools = readFileSync(new URL('../src/mcp/tools.ts', import.meta.url), 'utf8'), server = readFileSync(new URL('../src/mcp/server.ts', import.meta.url), 'utf8');
+  assert.match(tools, /name: 'engine_kit'/); assert.match(server, /gcp:\/\/engines\//);
+});
