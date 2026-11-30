@@ -52,7 +52,7 @@ export class BridgeCore {
     this.readOnlyTools = o.readOnlyTools || [];   // platform tools that only read (names on the hearthcade MCP server)
     this.stopAsked = new Map();          // sessionId → when a page asked to stop its turn
     this.progress = null;                 // while starting: { phase, bytes, total, line, stalled }
-    this.clientInfo = o.clientInfo || { name: 'hearthcade-workbench', title: 'HearthCade Workbench', version: '1.2.0' };
+    this.clientInfo = o.clientInfo || { name: 'hearthcade-workbench', title: 'HearthCade Workbench', version: '1.3.0' };
     this.status = 'idle'; this.statusDetail = '';
     this.init = null;                     // the agent's initialize result
     this.sessions = new Map();            // sessionId → session
@@ -101,7 +101,7 @@ export class BridgeCore {
       if (this.proc !== gen) return;
       this.proc = null;
       this.failAll(new Error('The agent exited.'));
-      for (const [key, a] of this.asks) { this.asks.delete(key); this.send({ type: 'answered', key, optionId: null, by: null }); void a; }
+      this.dropAsks();
       for (const s of this.sessions.values()) if (s.running) { s.running = false; this.emitSession(s); }
       if (this.closed || this.status === 'failed') return;
       if (this.status === 'starting') {
@@ -177,6 +177,11 @@ export class BridgeCore {
     this.progressTimer.unref?.();
   }
 
+  /** Permission requests no one can answer any more (the agent stopped, or the session closed): the pages drop them. */
+  dropAsks(sessionId = null) {
+    for (const key of [...this.asks.keys()]) if (!sessionId || this.asks.get(key).sessionId === sessionId) { this.asks.delete(key); this.send({ type: 'answered', key, optionId: null, by: null }); }
+  }
+
   kill() {
     const p = this.proc; this.proc = null;
     if (!p) return;
@@ -188,7 +193,8 @@ export class BridgeCore {
   /** Start again; with force, also when the agent is still running (a start that looks stuck). */
   async restart(force = false) {
     if (this.proc && !force) return;
-    if (this.proc) { this.endWatch(); this.kill(); this.failAll(new Error('Restarted.')); }
+    // kill() lets go of the process first, so its exit handler does nothing: the requests it left end here
+    if (this.proc) { this.endWatch(); this.kill(); this.failAll(new Error('Restarted.')); this.dropAsks(); }
     this.init = null; this.stderr = [];
     // the sessions stay listed: an agent that can load sessions picks them up again (session/load)
     for (const s of this.sessions.values()) { s.attached = false; s.running = false; this.emitSession(s); }
@@ -352,7 +358,7 @@ export class BridgeCore {
     const s = this.sessions.get(sessionId);
     if (!s) return;
     const all = s.entries;
-    if (!all.length) return this.send({ type: 'transcript', to, sessionId, entries: [], done: true, trimmed: !!s.trimmed });
+    if (!all.length) return this.send({ type: 'transcript', to, sessionId, entries: [], first: true, done: true, trimmed: !!s.trimmed });
     for (let i = 0; i < all.length; i += TRANSCRIPT_BATCH) {
       const part = all.slice(i, i + TRANSCRIPT_BATCH);
       this.send({ type: 'transcript', to, sessionId, entries: part, first: i === 0, done: i + TRANSCRIPT_BATCH >= all.length, trimmed: !!s.trimmed });
@@ -388,6 +394,9 @@ export class BridgeCore {
     if (optionId !== null && !opts.some((o) => o.optionId === optionId)) return;   // only an option the agent offered
     this.asks.delete(key);
     a.reply({ outcome: optionId === null ? { outcome: 'cancelled' } : { outcome: 'selected', optionId } });
+    // turned down: what the tool call would have written is not counted as written
+    const kind = optionId === null ? 'reject' : String(opts.find((o) => o.optionId === optionId)?.kind || '');
+    if (kind.startsWith('reject')) this.team?.onRejected(a.sessionId, a.params?.toolCall?.toolCallId);
     this.send({ type: 'answered', key, optionId, by: by || null });
   }
 
@@ -519,7 +528,7 @@ export class BridgeCore {
       if (s?.models) { s.models = { ...s.models, currentModelId: params.modelId }; this.emitSession(s); }
     } else if (method === 'session/close') {
       const s = this.sessions.get(params.sessionId);
-      if (s) { this.sessions.delete(s.sessionId); this.send({ type: 'session_closed', sessionId: s.sessionId }); }
+      if (s) { this.sessions.delete(s.sessionId); this.dropAsks(s.sessionId); this.send({ type: 'session_closed', sessionId: s.sessionId }); }
     }
   }
 }

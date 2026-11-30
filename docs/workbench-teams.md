@@ -38,6 +38,11 @@ decisions, which survive a lead change).
 | File write conflicts | Each member can have a folder scope. During a task, a permission ask to write outside it is rejected automatically, and quiet writes outside it are flagged in the report. Git worktrees are a later step. |
 | Split brain during a lead change | Only the creator changes the lead. The hub checks who leads on every tool call, so the old lead loses the right to dispatch at once; the epoch goes up, open tasks report to the new lead, and the change is written on the board for the new lead to read. |
 | Offline agents | A member that drops keeps its tasks for 90 seconds, then they end as failed ("The agent disconnected.") and the lead hears about it. |
+| Lost messages on a reconnect | A member keeps its last 20 reports and sends them again when its connection comes back (the hub ignores one it has), then says which tasks it holds (`tasks_held`): the hub sends again a task that never arrived and ends one that was running in a process that is gone. A lead's `creator_turn` and a member's `intervened` wait in an outbox while the connection is down. |
+| Clocks | No clock on the creator's computer is compared with the hub's. `team_wait` returns each report and each piece of news once (the bridge remembers what it returned); a task's deadline is turned into this computer's time with the hub's clock sent along with the task. |
+| Agents still starting | From bridge 1.3.0 the bridge tells the hub whether its agent has started (`meta.ready`, sent again when it changes). One that has not is shown as starting, takes no tasks and cannot be the active lead. |
+| A lead that drops for a moment | Its members keep their waiting tasks (the hub still has them open) and run them when the lead is back. A member made the lead has its own open tasks cancelled. |
+| Places | A place is the computer's link (the connection the creator approved, the server's id) plus the folder. The host name a bridge reports is never part of it, so the same path on two computers is two places, and two computers with the same name never conflict. |
 
 ## Tests
 
@@ -45,4 +50,5 @@ decisions, which survive a lead change).
 - `tests/acp-team-bridge.mjs`: real bridges with mock agents and an in-process hub.
 - `tests/acp-team-live.mjs` (in `npm run test:acp`): the full path through `wrangler dev`.
 
-Bridges older than 1.1.0 still work as solo agents; they need a restart to join a team.
+Bridges older than 1.1.0 still work as solo agents; they need a restart to join a team. Bridges older than 1.3.0 work in
+teams but without the reconnect and clock fixes above; running the start command again updates them.

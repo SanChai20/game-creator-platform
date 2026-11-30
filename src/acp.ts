@@ -145,8 +145,10 @@ export function acpMachine(exchange: TokenExchange) {
     const running = await c.env.DB.prepare('SELECT COUNT(*) AS n FROM acp_bridges WHERE user_id = ? AND stopped_at IS NULL AND created_at > ?').bind(user.id, now() - 7 * 86400_000).first<{ n: number }>();
     if ((running?.n || 0) >= 50) {
       // bridges that died without saying so: retire the oldest so the account never piles up grants
-      const old = await c.env.DB.prepare('SELECT id FROM acp_bridges WHERE user_id = ? AND stopped_at IS NULL ORDER BY created_at LIMIT 10').bind(user.id).all<{ id: string }>();
-      for (const o of old.results) await revokeBridgeGrant(c.env, o.id, user.id);
+      // (never one still connected: a long-running agent keeps its access)
+      const connected = new Set(c.env.ACP ? await acpHub(c.env, user.id).connectedBridges().catch(() => [] as string[]) : []);
+      const old = await c.env.DB.prepare('SELECT id FROM acp_bridges WHERE user_id = ? AND stopped_at IS NULL ORDER BY created_at LIMIT 40').bind(user.id).all<{ id: string }>();
+      for (const o of old.results.filter((x) => !connected.has(x.id)).slice(0, 10)) await revokeBridgeGrant(c.env, o.id, user.id);
     }
     const agent = clean(p.agent, 60) || 'Agent', host = clean(p.host, 60) || link.host;
     if (p.starter === true) {
@@ -306,32 +308,8 @@ type Tag = { kind: 'view' | 'bridge'; id: string; uid: string; link?: string; me
 const VIEW_TO_BRIDGE = new Set(['hello', 'transcript', 'rpc', 'cancel', 'answer', 'restart', 'launch', 'quit']);
 /** What the hub tells agents about their capabilities: a fixed vocabulary, nothing an agent can make up. */
 const CAPS = new Set(['images', 'audio', 'context', 'resume', 'terminal', 'edits', 'web', 'search', 'makes_images', 'hearthcade']);
-/** A team: the machine's link and the folder (the link is the server's, so another machine cannot join by naming the same folder). */
-export function teamPlace(link: unknown, meta: Record<string, unknown> | null | undefined): string | null {
-  if (!link || !meta || !meta.cwd) return null;
-  return String(link) + '|' + folderKey(meta.cwd, meta.os);
-}
-/** A member of a team: its agent (one of each agent per folder). */
-export function memberKey(meta: Record<string, unknown> | null | undefined): string | null {
-  if (!meta || !meta.agentId) return null;
-  return meta.agentId === 'custom' ? 'custom:' + String(meta.agent || '').toLowerCase().slice(0, 60) : String(meta.agentId).slice(0, 64);
-}
-
-/** A folder as the computer sees it: Windows and macOS ignore case, and F:\games, f:/games/ and F:/games are one folder. */
-export function folderKey(cwd: unknown, os: unknown): string {
-  let p = String(cwd ?? '').trim().replace(/\\/g, '/').replace(/\/{2,}/g, '/');
-  if (p.length > 1) p = p.replace(/\/+$/, '');
-  if (/^[a-z]:$/i.test(p)) p += '/';
-  return os === 'win32' || os === 'darwin' || /^[a-z]:\//i.test(p) ? p.toLowerCase() : p;
-}
-/** One of each agent per folder per computer: the key two runs of the same agent in the same folder share. */
-export function agentPlaceKey(meta: Record<string, unknown> | null | undefined): string | null {
-  // a starter (the bridge the one-line installers run, which only starts agents): one per folder too
-  if (meta && meta.cwd && meta.starter === true) return [String(meta.host || '').toLowerCase(), folderKey(meta.cwd, meta.os), '@starter'].join('|');
-  if (!meta || !meta.cwd || !meta.agentId) return null;
-  const agent = meta.agentId === 'custom' ? 'custom:' + String(meta.agent || '').toLowerCase() : String(meta.agentId);
-  return [String(meta.host || '').toLowerCase(), folderKey(meta.cwd, meta.os), agent].join('|');
-}
+// where an agent is (its computer, by the server's link, and its folder), in src/acp-team.ts so the tests run them
+export const { teamPlace, memberKey, folderKey, agentPlaceKey } = Team;
 
 /** One per account: connects its bridges (agents on the creator's machines) with its console pages. */
 export class AcpHub extends DurableObject<Env> {
@@ -343,6 +321,10 @@ export class AcpHub extends DurableObject<Env> {
   private closing = new Set<WebSocket>();
   private bridges() { return this.all().filter((x) => x.t.kind === 'bridge' && !this.closing.has(x.ws)); }
   private put(ws: WebSocket, data: string) { try { ws.send(data); } catch { /* closing */ } }
+  /** Closes a socket this turn: it leaves the lists at once (getWebSockets still has it until webSocketClose runs). */
+  private retire(ws: WebSocket, code: number, reason: string) { this.closing.add(ws); try { ws.close(code, reason); } catch { /* closed */ } }
+  /** The bridges connected now (their ids), for the grant clean-up in /acp/v1/bridges. */
+  async connectedBridges(): Promise<string[]> { return this.bridges().map((b) => b.t.id); }
   private list() {
     return this.bridges().map(({ t }) => ({ id: t.id, link: t.link, at: t.at, ...(t.meta || {}) })).sort((a, b) => a.at - b.at);
   }
@@ -362,11 +344,13 @@ export class AcpHub extends DurableObject<Env> {
     if (!id || !uid || (stored && stored !== uid)) { pair[1].close(4000, 'Bad request'); return new Response(null, { status: 101, webSocket: pair[0] }); }
     if (kind === 'bridge') {
       // the same run reconnecting replaces its old socket
-      for (const b of this.bridges()) if (b.t.id === id) { try { b.ws.close(4009, 'Replaced'); } catch { /* closed */ } }
+      const was = this.bridges().filter((b) => b.t.id === id);
+      for (const b of was) this.retire(b.ws, 4009, 'Replaced');
       if (this.bridges().filter((b) => b.t.id !== id).length >= MAX_BRIDGES) { pair[1].close(4029, `At most ${MAX_BRIDGES} agents can be connected at once.`); return new Response(null, { status: 101, webSocket: pair[0] }); }
       pair[1].serializeAttachment({ kind, id, uid, link: q.get('link') || '', meta: null, at: Date.now() } satisfies Tag);
       this.announce();
       for (const v of this.views()) this.put(pair[1], JSON.stringify({ type: 'view_open', from: v.t.id }));
+      if (was.length) await this.syncTeams(was.map((b) => teamPlace(b.t.link, b.t.meta)));
     } else {
       const views = this.views();
       if (views.length >= MAX_VIEWS) { const oldest = views.sort((a, b) => a.t.at - b.t.at)[0]; try { oldest.ws.close(4003, 'Too many pages open'); } catch { /* closed */ } }
@@ -415,22 +399,24 @@ export class AcpHub extends DurableObject<Env> {
       const safe: Record<string, unknown> = {};
       for (const k of ['agent', 'agentId', 'host', 'cwd', 'os', 'version', 'startedAt']) if (meta[k] !== undefined) safe[k] = typeof meta[k] === 'string' ? (meta[k] as string).slice(0, 300) : meta[k];
       for (const k of ['launch', 'child', 'team']) if (meta[k] === true) safe[k] = true;   // it can start more agents / it was started by one / it can work in a team
+      if (typeof meta.ready === 'boolean') safe.ready = meta.ready;   // its agent has started (bridges from 1.3.0 say so, and again when it changes)
       // a starter runs no agent of its own: it is never an agent, a member of a team or started by another bridge
-      if (meta.starter === true) { for (const k of ['agent', 'agentId', 'child', 'team']) delete safe[k]; safe.starter = true; safe.launch = true; }
+      if (meta.starter === true) { for (const k of ['agent', 'agentId', 'child', 'team', 'ready']) delete safe[k]; safe.starter = true; safe.launch = true; }
       // one of each agent per folder: a second run of the same agent in the same folder on the same computer is turned
       // away, unless the first one has gone quiet (a computer that slept or crashed leaves its socket behind for a while)
-      const key = agentPlaceKey(safe);
+      const key = agentPlaceKey(t.link, safe), gone: (string | null)[] = [];
       if (key) {
         for (const o of this.bridges()) {
-          if (o.t.id === t.id || agentPlaceKey(o.t.meta) !== key) continue;
-          if (Date.now() - Math.max(o.t.seen || 0, o.t.at) > 75_000) { try { o.ws.close(4009, 'Replaced'); } catch { /* closed */ } continue; }
+          if (o.t.id === t.id || agentPlaceKey(o.t.link, o.t.meta) !== key) continue;
+          if (Date.now() - Math.max(o.t.seen || 0, o.t.at) > 75_000) { this.retire(o.ws, 4009, 'Replaced'); gone.push(teamPlace(o.t.link, o.t.meta)); continue; }
           try { ws.close(4409, `${String(safe.agent || (safe.starter ? 'The workbench' : 'This agent')).slice(0, 60)} is already running in this folder on ${String(safe.host || 'this computer').slice(0, 60)}.`); } catch { /* closed */ }
           return;
         }
       }
+      const before = teamPlace(t.link, t.meta);
       t.meta = safe; t.seen = Date.now(); ws.serializeAttachment(t);
       this.announce();
-      await this.syncTeams([teamPlace(t.link, safe)]);
+      await this.syncTeams([teamPlace(t.link, safe), before, ...gone]);
       return;
     }
     if (m.type === 'caps') {
@@ -439,7 +425,7 @@ export class AcpHub extends DurableObject<Env> {
       await this.syncTeams([teamPlace(t.link, t.meta)], false);
       return;
     }
-    if (m.type === 'team' || m.type === 'task_update' || m.type === 'creator_turn' || m.type === 'intervened') { await this.fromBridge(ws, t, m); return; }
+    if (m.type === 'team' || m.type === 'task_update' || m.type === 'creator_turn' || m.type === 'intervened' || m.type === 'tasks_held') { await this.fromBridge(ws, t, m); return; }
     // what only the hub tells the pages
     if (m.type === 'teams' || m.type === 'team_error' || m.type === 'welcome' || m.type === 'bridges') return;
     const to = typeof m.to === 'string' ? m.to : null;
@@ -462,13 +448,11 @@ export class AcpHub extends DurableObject<Env> {
 
   /** A machine was disconnected in the console: its bridges stop at once. */
   async dropLink(linkId: string): Promise<number> {
-    let n = 0;
-    for (const b of this.bridges()) if (b.t.link === linkId) { n++; try { b.ws.close(4401, 'This machine was disconnected.'); } catch { /* closed */ } }
-    // getWebSockets still lists a socket closing in this turn: announce without them
-    const left = this.list().filter((x) => x.link !== linkId);
-    const msg = JSON.stringify({ type: 'bridges', bridges: left });
-    for (const v of this.views()) this.put(v.ws, msg);
-    return n;
+    const drop = this.bridges().filter((b) => b.t.link === linkId);
+    for (const b of drop) this.retire(b.ws, 4401, 'This machine was disconnected.');
+    this.announce();
+    if (drop.length) await this.syncTeams(drop.map((b) => teamPlace(b.t.link, b.t.meta)));
+    return drop.length;
   }
 
   // ----- teams: several agents in one folder, one of them leading (src/acp-team.ts has the rules) --------------------
@@ -490,6 +474,7 @@ export class AcpHub extends DurableObject<Env> {
   private live(place: string, without?: WebSocket): (Team.Live & { ws: WebSocket })[] {
     return this.bridges().filter((b) => b.ws !== without && b.t.meta && teamPlace(b.t.link, b.t.meta) === place && memberKey(b.t.meta)).map((b) => ({
       ws: b.ws, bridge: b.t.id, key: memberKey(b.t.meta)!, agent: String(b.t.meta!.agent || 'Agent'), agentId: String(b.t.meta!.agentId || ''), caps: b.t.caps || [], team: b.t.meta!.team === true, at: b.t.at,
+      ready: b.t.meta!.ready !== false,
     }));
   }
   private async teamViews(): Promise<Team.TeamView[]> {
@@ -526,12 +511,15 @@ export class AcpHub extends DurableObject<Env> {
   async alarm(): Promise<void> {
     const places = (await this.ctx.storage.get<string[]>('teams')) || [];
     const touched: string[] = [];
+    let next = Infinity;
     for (const place of places) {
       const team = await this.team(place);
       const ended = Team.sweep(team, this.live(place), Date.now());
-      if (ended.length) { this.tellEnded(place, ended); touched.push(place); }
-      await this.saveTeam(place, team);
+      // only a team that changed is written again
+      if (ended.length) { this.tellEnded(place, ended); touched.push(place); await this.saveTeam(place, team); }
+      next = Math.min(next, Team.nextDeadline(team) ?? Infinity);
     }
+    if (Number.isFinite(next)) { const cur = await this.ctx.storage.getAlarm(); if (!cur || cur > next) await this.ctx.storage.setAlarm(next); }
     if (touched.length) await this.publish(touched);
   }
 
@@ -551,16 +539,25 @@ export class AcpHub extends DurableObject<Env> {
       if (Team.intervened(team, live, me, m.summary, m.files, now)) { await this.saveTeam(place, team); await this.publish([place]); }
       return;
     }
+    if (m.type === 'tasks_held') {
+      // the member's bridge (re)connected: a task it never got is sent again, one that died with its old process ends
+      const r = Team.reconcile(team, me, m.ids, now);
+      for (const task of r.resend) this.put(ws, JSON.stringify({ type: 'task', task, now: Date.now() }));
+      if (r.ended.length) { await this.saveTeam(place, team); await this.publish([place]); }
+      return;
+    }
     // the lead's tools, from its bridge: the hub decides from the socket who is asking, never from what the message says
     const args = (m.args && typeof m.args === 'object' ? m.args : {}) as Record<string, unknown>;
     switch (m.op) {
-      case 'roster': return reply(true, { team: Team.view(place, team, live), you: me });
+      case 'roster': { const v = Team.view(place, team, live); return reply(true, { team: v, you: me, role: !v.active ? 'solo' : me === team.lead ? 'lead' : 'member' }); }
       case 'dispatch': {
         const r = Team.dispatch(team, live, me, args, now);
         await this.saveTeam(place, team);   // a refusal can pause the team
         if ('error' in r) { await this.publish([place]); return reply(false, r); }
-        const target = live.find((l) => l.key === r.task.to)!;
-        this.put(target.ws, JSON.stringify({ type: 'task', task: r.task }));
+        // the member as connected now (it may have reconnected while the team was saved); a member away gets the task
+        // when its bridge comes back (tasks_held), or the task fails after the grace period
+        const target = this.live(place).find((l) => l.key === r.task.to);
+        if (target) this.put(target.ws, JSON.stringify({ type: 'task', task: r.task, now: Date.now() }));
         await this.publish([place]);
         return reply(true, { task: r.task });
       }
@@ -588,16 +585,17 @@ export class AcpHub extends DurableObject<Env> {
     if (!this.bridges().some((b) => teamPlace(b.t.link, b.t.meta) === place)) return fail('No agent is connected in that folder.');
     const team = await this.team(place), live = this.live(place), now = Date.now();
     Team.join(team, live, now);
+    const open = new Set(team.tasks.filter((x) => Team.OPEN.has(x.status)).map((x) => x.id));
     if (m.op === 'cancel_task') {
       const r = Team.cancelTask(team, m.task, { creator: true }, now);
       if ('error' in r) return fail(r.error);
-      this.tellEnded(place, [r]);
     } else {
       const r = Team.configure(team, live, m, now);
       if (r !== true) return fail(r.error);
-      // switching to independent agents: queued tasks were cancelled, so their members drop them
-      if (m.op === 'mode') this.tellEnded(place, team.tasks.filter((x) => x.status === 'cancelled' && x.endedAt === now));
+      Team.join(team, live, now);   // an agent forgotten while it led: the next one that can lead takes over
     }
+    // tasks this change ended (a cancel, independent agents, a member made the lead): their members stop them
+    this.tellEnded(place, team.tasks.filter((x) => open.has(x.id) && !Team.OPEN.has(x.status)));
     await this.saveTeam(place, team);
     await this.publish([place]);
   }

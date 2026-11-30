@@ -2,7 +2,7 @@
 // The rules live on the site (src/acp-team.ts) and next to each agent (acp-bridge/team.mjs); this is what the creator
 // sees and changes: who leads, what each member is called and is for, the folders it may write in, the limits, and the
 // tasks as they run.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ago, t } from '../lib';
 import { Button } from '../ui';
 import { teamOp, type BridgeState, type Team, type TeamMember, type TeamTask } from './store';
@@ -97,6 +97,11 @@ export function TeamSettings({ team, onClose }: { team: Team; onClose: () => voi
 function MemberEdit({ team, m, caps }: { team: Team; m: TeamMember; caps: Record<string, string> }) {
   const [scope, setScope] = useState(m.scope.join(', '));
   useEffect(() => { setScope(m.scope.join(', ')); }, [m.scope.join(',')]);
+  // saved when the field loses focus, on Enter, and when the panel closes with it still changed (a click outside closes
+  // the panel before the field would hear of it)
+  const save = () => { if (scope !== m.scope.join(', ')) teamOp(team.place, 'member', { member: m.key, scope: scope.split(',').map((x) => x.trim()).filter(Boolean) }); };
+  const saveRef = useRef(save); saveRef.current = save;
+  useEffect(() => () => saveRef.current(), []);
   const isLead = m.key === team.lead && team.mode === 'lead';
   return (
     <div className="wb-member surface-sub">
@@ -111,7 +116,7 @@ function MemberEdit({ team, m, caps }: { team: Team; m: TeamMember; caps: Record
       </div>
       {!isLead && (
         <label className="stack s"><span className="fs-sm">{t('Folders it may write in', '可写入的文件夹')} <span className="dim">{t('empty: anywhere in this folder. During a task, a request to write elsewhere is turned down.', '留空表示整个文件夹。执行任务时，写入其他位置的请求会被拒绝。')}</span></span>
-          <input className="input mono" value={scope} placeholder="assets/art, assets/ui" onChange={(e) => setScope(e.target.value)} onBlur={() => scope !== m.scope.join(', ') && teamOp(team.place, 'member', { member: m.key, scope: scope.split(',').map((x) => x.trim()).filter(Boolean) })} /></label>
+          <input className="input mono" value={scope} placeholder="assets/art, assets/ui" onChange={(e) => setScope(e.target.value)} onBlur={save} onKeyDown={(e) => { if (e.key === 'Enter') save(); }} /></label>
       )}
       {m.caps.length > 0 && <div className="wb-caps" aria-label={t('What it can do', '能力')}>{m.caps.map((c) => caps[c] && <span key={c} className="wb-tag">{caps[c]}</span>)}</div>}
     </div>
