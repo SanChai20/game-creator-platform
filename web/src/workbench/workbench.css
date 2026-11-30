@@ -50,7 +50,7 @@
 .wb-agents button { display: flex; align-items: center; gap: 10px; min-width: 0; height: 44px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); color: var(--text); font-weight: 600; font-size: var(--fs-sm); text-align: left; cursor: pointer; transition: border-color var(--dur-fast), background var(--dur-fast); }
 .wb-agents button:hover { border-color: var(--line-3); background: var(--sunk); }
 .wb-agents button.on { border-color: transparent; background: rgb(var(--text-rgb) / .075); }
-.wb-wait { display: flex; align-items: center; padding: 12px 14px; border-radius: var(--r-md); background: var(--sunk); border: 1px dashed var(--line-3); color: var(--text-2); font-weight: 600; }
+.wb-wait { display: flex; align-items: center; padding: 12px 14px; border-radius: var(--r-md); background: var(--sunk); color: var(--text-2); font-weight: 600; }
 
 .wb-modes { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
 .wb-modes > div { display: grid; align-content: start; gap: 4px; padding: 14px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); }
@@ -566,3 +566,26 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
   .wb-team-top, .wb-team-h, .wb-team-note { display: none; }
   .wb-bridge.sub { padding-left: 8px; }
 }
+
+/* ----- side panel (team settings, add an agent): slides in at the right edge, the conversation stays in view ----- */
+.wb-sheet { position: fixed; z-index: var(--z-modal, 50); top: 0; right: 0; bottom: 0; width: min(460px, 100vw); display: flex; flex-direction: column; background: var(--surface); border-left: 1px solid var(--line); box-shadow: -18px 0 40px rgb(0 0 0 / .14); outline: none; animation: wb-sheet-in var(--dur-fast, .16s) ease-out; }
+@keyframes wb-sheet-in { from { transform: translateX(24px); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .wb-sheet { animation: none; } }
+.wb-sheet-h { flex: none; display: flex; align-items: center; gap: 10px; padding: 14px 14px 12px 20px; border-bottom: 1px solid var(--line); }
+.wb-sheet-h h2 { flex: 1; margin: 0; font: 800 var(--fs-lg)/1.1 var(--font-display); text-transform: uppercase; letter-spacing: .01em; }
+.wb-sheet-b { flex: 1; min-height: 0; overflow-y: auto; padding: 18px 20px 28px; }
+.wb-sheet .wb-team-set { max-width: none; }
+.wb-sheet .wb-limits { grid-template-columns: 1fr; }
+.wb-x { display: grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: var(--r-md); background: none; color: var(--text-2); cursor: pointer; }
+.wb-x:hover { background: var(--sunk); color: var(--text); }
+
+/* ----- before an agent runs: one command, then pick and start ------------------------------------------------------ */
+.wb-start { display: grid; gap: 20px; max-width: 760px; }
+.wb-start-main h2 { margin: 0; font: 800 var(--fs-lg)/1.2 var(--font-display); }
+.wb-start-main p { margin: 0; }
+.wb-start-step { display: flex; gap: 14px; align-items: flex-start; }
+.wb-start-n { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--sunk); color: var(--text-2); font: 800 14px/1 var(--font-display); }
+.wb-start-n.done { background: var(--text); color: var(--paper); }
+.wb-startcmd .seg { justify-self: start; }
+.wb-ws-note { padding: 10px 12px; border-radius: var(--r-md); background: var(--sunk); font-size: var(--fs-sm); }
+.wb-start-alt { margin: 0; }

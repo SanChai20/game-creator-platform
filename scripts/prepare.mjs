@@ -86,7 +86,15 @@ writeFileSync(join(pub, 'kits/baseline-names.json'), JSON.stringify([...baseName
   blocks.push(Buffer.alloc(1024));
   rmSync(join(pub, 'acp'), { recursive: true, force: true });
   mkdirSync(join(pub, 'acp'), { recursive: true });
-  writeFileSync(join(pub, 'acp', `hearthcade-acp-${pkg.version}.tgz`), gzipSync(Buffer.concat(blocks), { level: 9 }));
+  const tgz = gzipSync(Buffer.concat(blocks), { level: 9 });
+  writeFileSync(join(pub, 'acp', `hearthcade-acp-${pkg.version}.tgz`), tgz);
+  // the one command per system that sets it all up (acp-bridge/install): the versions and SHA-256 sums written in here,
+  // the site's address filled in when it is served (src/index.ts)
+  const { createHash } = await import('node:crypto');
+  const node = JSON.parse(readFileSync(join(pkgDir, 'install', 'node.json'), 'utf8'));
+  const { fillInstaller } = await import('../acp-bridge/install/fill.mjs');
+  const fill = (text) => fillInstaller(text, { bridgeVersion: pkg.version, bridgeSha256: createHash('sha256').update(tgz).digest('hex'), node });
+  for (const f of ['start.sh', 'start.ps1']) writeFileSync(join(pub, 'acp', f), fill(readFileSync(join(pkgDir, 'install', f), 'utf8')));
 }
 
 mkdirSync(join(root, 'src/generated'), { recursive: true });

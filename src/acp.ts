@@ -149,6 +149,14 @@ export function acpMachine(exchange: TokenExchange) {
       for (const o of old.results) await revokeBridgeGrant(c.env, o.id, user.id);
     }
     const agent = clean(p.agent, 60) || 'Agent', host = clean(p.host, 60) || link.host;
+    if (p.starter === true) {
+      // a starter only starts agents (each asks for its own access when it starts), so it gets no access of its own
+      await c.env.DB.batch([
+        c.env.DB.prepare('INSERT OR REPLACE INTO acp_bridges (id, link_id, user_id, grant_id, agent, cwd, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(bridgeId, link.id, user.id, null, 'Workbench', clean(p.cwd, 300) || null, now()),
+        c.env.DB.prepare('UPDATE acp_links SET last_used_at = ?, host = ? WHERE id = ?').bind(now(), host, link.id),
+      ]);
+      return c.json({ ws: `${origin.replace(/^http/, 'ws')}/acp/v1/ws?bridge=${encodeURIComponent(bridgeId)}`, workbench: `${origin}/console/workbench`, user: user.name, starter: true }, 200, noStore);
+    }
     const projectIds = parseStoredProjectIds(link.project_ids);
     // keep the scope to projects that still exist and are still the creator's
     const allowed = projectIds === null ? null : (await listSelectableProjects(c.env, user.id)).filter((x) => projectIds.includes(x.id));
@@ -318,6 +326,8 @@ export function folderKey(cwd: unknown, os: unknown): string {
 }
 /** One of each agent per folder per computer: the key two runs of the same agent in the same folder share. */
 export function agentPlaceKey(meta: Record<string, unknown> | null | undefined): string | null {
+  // a starter (the bridge the one-line installers run, which only starts agents): one per folder too
+  if (meta && meta.cwd && meta.starter === true) return [String(meta.host || '').toLowerCase(), folderKey(meta.cwd, meta.os), '@starter'].join('|');
   if (!meta || !meta.cwd || !meta.agentId) return null;
   const agent = meta.agentId === 'custom' ? 'custom:' + String(meta.agent || '').toLowerCase() : String(meta.agentId);
   return [String(meta.host || '').toLowerCase(), folderKey(meta.cwd, meta.os), agent].join('|');
@@ -405,6 +415,8 @@ export class AcpHub extends DurableObject<Env> {
       const safe: Record<string, unknown> = {};
       for (const k of ['agent', 'agentId', 'host', 'cwd', 'os', 'version', 'startedAt']) if (meta[k] !== undefined) safe[k] = typeof meta[k] === 'string' ? (meta[k] as string).slice(0, 300) : meta[k];
       for (const k of ['launch', 'child', 'team']) if (meta[k] === true) safe[k] = true;   // it can start more agents / it was started by one / it can work in a team
+      // a starter runs no agent of its own: it is never an agent, a member of a team or started by another bridge
+      if (meta.starter === true) { for (const k of ['agent', 'agentId', 'child', 'team']) delete safe[k]; safe.starter = true; safe.launch = true; }
       // one of each agent per folder: a second run of the same agent in the same folder on the same computer is turned
       // away, unless the first one has gone quiet (a computer that slept or crashed leaves its socket behind for a while)
       const key = agentPlaceKey(safe);
@@ -412,7 +424,7 @@ export class AcpHub extends DurableObject<Env> {
         for (const o of this.bridges()) {
           if (o.t.id === t.id || agentPlaceKey(o.t.meta) !== key) continue;
           if (Date.now() - Math.max(o.t.seen || 0, o.t.at) > 75_000) { try { o.ws.close(4009, 'Replaced'); } catch { /* closed */ } continue; }
-          try { ws.close(4409, `${String(safe.agent || 'This agent').slice(0, 60)} is already running in this folder on ${String(safe.host || 'this computer').slice(0, 60)}.`); } catch { /* closed */ }
+          try { ws.close(4409, `${String(safe.agent || (safe.starter ? 'The workbench' : 'This agent')).slice(0, 60)} is already running in this folder on ${String(safe.host || 'this computer').slice(0, 60)}.`); } catch { /* closed */ }
           return;
         }
       }
@@ -482,7 +494,7 @@ export class AcpHub extends DurableObject<Env> {
   }
   private async teamViews(): Promise<Team.TeamView[]> {
     const places = new Set<string>();
-    for (const b of this.bridges()) { const p = teamPlace(b.t.link, b.t.meta); if (p) places.add(p); }
+    for (const b of this.bridges()) { const p = memberKey(b.t.meta) && teamPlace(b.t.link, b.t.meta); if (p) places.add(p); }
     const out: Team.TeamView[] = [];
     for (const p of places) out.push(Team.view(p, await this.team(p), this.live(p)));
     return out;

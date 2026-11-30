@@ -1,6 +1,10 @@
 #!/usr/bin/env node
 // HearthCade workbench bridge: connects an Agent Client Protocol (ACP) agent on this machine to the HearthCade console.
 //
+//   curl -fsSL <site>/acp/start.sh | sh                 (Windows: irm <site>/acp/start.ps1 | iex) the usual way: sets
+//                                                        up Node.js if needed, then runs this with no agent, and the
+//                                                        creator picks and starts agents in the workbench page
+//   npx -y <site>/acp/hearthcade-acp.tgz                 the same, with Node.js 22+ already installed
 //   npx -y <site>/acp/hearthcade-acp.tgz claude          start Claude Agent here and open it in the console
 //   npx -y <site>/acp/hearthcade-acp.tgz codex --cwd ~/games/star-keeper
 //   npx -y <site>/acp/hearthcade-acp.tgz -- my-agent --acp   any other ACP agent, by its command
@@ -49,22 +53,26 @@ const server = (opt('--server') || process.env.HEARTHCADE_SERVER || DEFAULT_SERV
 const cwdArg = opt('--cwd');
 const fresh = flag('--new');
 const verbose = flag('--verbose');
-const nameArg = opt('--name');
+// an agent outside the list, set by the one-line installers (a command line cannot carry arguments through "| iex")
+const envCommand = String(process.env.HEARTHCADE_AGENT_COMMAND || '').trim();
+const nameArg = opt('--name') || (envCommand ? process.env.HEARTHCADE_AGENT_NAME || null : null);
 // started by another bridge from the console ("Add an agent"): it stops with that bridge and never pairs on its own
 const child = flag('--child');
 const cmd = args[0] || '';
+const customCmd = custom && custom.length ? custom : !cmd && envCommand ? [envCommand] : null;
+// no agent named: the workbench page picks and starts them here (launch below); this one runs none itself
+const starter = !cmd && !customCmd;
 
 // the agents of the ACP Registry, as the site serves it now (HEARTHCADE_ACP_AGENTS: another file, for the tests)
 const CATALOG = await loadRegistry(server);
 if (cmd === 'list') { listAgents(); process.exit(0); }
 if (cmd === 'logout') { forget(); say(green('✓ ') + `This machine is no longer connected to ${server}.`); process.exit(0); }
 
-let agent;
-if (custom && custom.length) {
-  const parts = custom.length === 1 ? splitCommand(custom[0]) : custom;
+let agent = null;
+if (customCmd) {
+  const parts = customCmd.length === 1 ? splitCommand(customCmd[0]) : customCmd;
   agent = { id: 'custom', name: (nameArg && nameArg.trim().slice(0, 60)) || (cmd && cmd !== 'custom' ? cmd : parts[0].split(/[\\/]/).pop()), command: parts[0], args: parts.slice(1) };
-} else {
-  if (!cmd) { help(); process.exit(1); }
+} else if (!starter) {
   const e = findAgent(CATALOG, cmd);
   if (!e) die(`Unknown agent "${cmd}". Run with "list" to see the agents of the ACP Registry, or start any ACP agent with: -- <its command>`);
   agent = agentFrom(e);
@@ -101,7 +109,7 @@ process.on('unhandledRejection', (e) => die(String(e?.message || e)));
 const host = hostname().replace(/\.local$/, '').slice(0, 60);
 
 async function pair() {
-  const r = await call('/acp/v1/pair', { host, agent: agent.name, cwd, os: platform() });
+  const r = await call('/acp/v1/pair', { host, agent: agent ? agent.name : 'Workbench', cwd, os: platform() });
   if (r.status !== 200) die(r.json.error || `The site answered ${r.status}.`);
   const { code, poll, url, interval = 3, expires_in = 900 } = r.json;
   say('');
@@ -132,8 +140,10 @@ if (fresh) forget();
 if (child) { process.stdin.on('end', () => shutdown(0)); process.stdin.on('error', () => shutdown(0)); process.stdin.resume(); }
 let secret = creds()[server]?.secret || (child ? die('This computer is not connected any more. Run the command again in a terminal.') : await pair());
 const bridgeId = randomUUID();
-let started = await call('/acp/v1/bridges', { bridge: bridgeId, agent: agent.name, agent_id: agent.id, host, cwd, os: platform(), version: PKG.version }, secret);
-if (started.status === 401) { if (child) die('This computer was disconnected in the console.'); forget(); secret = await pair(); started = await call('/acp/v1/bridges', { bridge: bridgeId, agent: agent.name, agent_id: agent.id, host, cwd, os: platform(), version: PKG.version }, secret); }
+// a starter runs no agent, so it asks for no access to HearthCade's tools: each agent it starts gets its own
+const startBody = () => (starter ? { bridge: bridgeId, starter: true, agent: 'Workbench', host, cwd, os: platform(), version: PKG.version } : { bridge: bridgeId, agent: agent.name, agent_id: agent.id, host, cwd, os: platform(), version: PKG.version });
+let started = await call('/acp/v1/bridges', startBody(), secret);
+if (started.status === 401) { if (child) die('This computer was disconnected in the console.'); forget(); secret = await pair(); started = await call('/acp/v1/bridges', startBody(), secret); }
 if (started.status !== 200) die(started.json.error || `The site answered ${started.status}.`);
 const S = started.json;   // { ws, user, workbench, mcp: { url, access_token, refresh_token, client_id, token_endpoint, expires_in }, system_prompt, scope }
 
@@ -168,7 +178,7 @@ function startProxy() {
       const body = chunks.length ? Buffer.concat(chunks) : undefined;
       const pass = {};
       for (const h of ['content-type', 'accept', 'mcp-session-id', 'mcp-protocol-version', 'last-event-id']) if (req.headers[h]) pass[h] = String(req.headers[h]);
-      const go = () => fetch(mcpState.url, { method: req.method, headers: { ...pass, 'user-agent': `${UA} via ${agent.name}`, authorization: `Bearer ${mcpState.access_token}` }, body: req.method === 'GET' || req.method === 'HEAD' ? undefined : body });
+      const go = () => fetch(mcpState.url, { method: req.method, headers: { ...pass, 'user-agent': `${UA} via ${agent?.name || 'workbench'}`, authorization: `Bearer ${mcpState.access_token}` }, body: req.method === 'GET' || req.method === 'HEAD' ? undefined : body });
       try {
         if (Date.now() > mcpState.expiresAt - 60_000) await fresher().catch(() => {});
         let r = await go();
@@ -201,20 +211,21 @@ async function teamServer(req, res) {
 
 // ----- the agent and the relay ------------------------------------------------------------------------------------------
 let ws = null, wsOpen = false;
-core = new BridgeCore({
+const sendWs = (m) => { if (wsOpen) { try { ws.send(JSON.stringify(m)); } catch { /* reconnecting */ } } };
+if (!starter) core = new BridgeCore({
   agent, cwd, systemPrompt: S.system_prompt || '', readOnlyTools: Array.isArray(S.read_only_tools) ? S.read_only_tools.filter((n) => /^[\w-]{1,64}$/.test(n)) : [],
   mcp: proxyUrl ? { http: proxyUrl, stdio: { command: process.execPath, args: [fileURLToPath(import.meta.url), '--mcp-stdio', proxyUrl] } } : null,
   teamMcp: { http: teamUrl, stdio: { command: process.execPath, args: [fileURLToPath(import.meta.url), '--mcp-stdio', teamUrl] } },
   clientInfo: { name: 'hearthcade-workbench', title: 'HearthCade Workbench', version: PKG.version },
-  send: (m) => { if (wsOpen) { try { ws.send(JSON.stringify(m)); } catch { /* reconnecting */ } } },
+  send: sendWs,
   log: (who, line) => { if (who === 'agent' && !verbose) return; say(dim(`${who === 'agent' ? agent.name : 'bridge'} │ `) + line); },
 });
 
 say('');
 say(`  ${bold('HearthCade workbench')} ${dim('v' + PKG.version)}`);
-say(`  ${dim('agent ')} ${agent.name}${agent.version ? dim(' v' + agent.version) : ''} ${dim('(' + (agent.command ? [agent.command, ...agent.args].join(' ') : 'its build for this computer, downloaded once') + ')')}`);
-say(`  ${dim('folder')} ${cwd}`);
-say(`  ${dim('tools ')} ${proxyUrl ? 'HearthCade MCP' + (S.scope ? dim(' · ' + S.scope) : '') : 'none'}`);
+if (agent) say(`  ${dim('agent ')} ${agent.name}${agent.version ? dim(' v' + agent.version) : ''} ${dim('(' + (agent.command ? [agent.command, ...agent.args].join(' ') : 'its build for this computer, downloaded once') + ')')}`);
+say(`  ${dim(starter ? 'workspace' : 'folder')} ${cwd}${starter ? dim('  (this folder: every agent you start from the page works here)') : ''}`);
+if (agent) say(`  ${dim('tools ')} ${proxyUrl ? 'HearthCade MCP' + (S.scope ? dim(' · ' + S.scope) : '') : 'none'}`);
 say(`  ${dim('open  ')} ${accent(S.workbench)}`);
 say('');
 if (systemFolder(cwd)) {
@@ -232,6 +243,7 @@ function connect() {
   const retry = (code) => {
     if (retried || stopping) return; retried = true;
     const was = wsOpen && ws === sock; if (ws === sock) wsOpen = false;
+    if (code === 4409 && starter) { say(red('✗ ') + `The workbench is already running in ${cwd} on this computer. Use that one, or run this in another folder.`); shutdown(1); return; }
     if (code === 4409) { say(red('✗ ') + `${agent.name} is already running in ${cwd} on this computer. Only one ${agent.name} can work in a folder: use that one, or run this in another folder.`); shutdown(1); return; }
     if (code === 4410) { say(red('✗ ') + 'This run of the bridge has ended. Run the command again to start it.'); shutdown(1); return; }
     if (code === 4401 || code === 4403) { forget(); say(red('✗ ') + 'This machine was disconnected in the console. Run the command again to connect it.'); shutdown(1); return; }
@@ -242,10 +254,11 @@ function connect() {
   ws = sock;
   ws.onopen = () => {
     wsOpen = true; attempt = 0;
-    ws.send(JSON.stringify({ type: 'meta', meta: { agent: agent.name, agentId: agent.id, host, cwd, os: platform(), version: PKG.version, startedAt, launch: !child, child, team: true } }));
-    core.send(core.state());
-    core.team?.sendCaps(true);
-    say(green('✓ ') + 'Connected to the console. Leave this running while you work; press Ctrl+C to stop.');
+    ws.send(JSON.stringify({ type: 'meta', meta: starter ? { host, cwd, os: platform(), version: PKG.version, startedAt, launch: true, starter: true } : { agent: agent.name, agentId: agent.id, host, cwd, os: platform(), version: PKG.version, startedAt, launch: !child, child, team: true } }));
+    if (core) { core.send(core.state()); core.team?.sendCaps(true); }
+    say(green('✓ ') + (starter
+      ? `Connected. Pick an agent in the workbench page (${S.workbench}) to start it in ${cwd}. Leave this running while you work; press Ctrl+C to stop.`
+      : 'Connected to the console. Leave this running while you work; press Ctrl+C to stop.'));
   };
   ws.onmessage = (ev) => {
     let m; try { m = JSON.parse(String(ev.data)); } catch { return; }
@@ -254,6 +267,7 @@ function connect() {
     if (m.type === 'view_close') return;
     if (m.type === 'launch') { launch(m); return; }
     if (m.type === 'quit') { if (child) { say(dim('bridge │ ') + 'Stopped from the console.'); shutdown(0); } return; }
+    if (!core) return;   // a starter has no agent to talk to
     if (m.type === 'rpc' && m.method === 'session/prompt') say(dim('bridge │ ') + 'Message from the console');
     core.onView(m).catch((e) => say(dim('bridge │ ') + red(String(e?.message || e))));
   };
@@ -270,7 +284,7 @@ const startedAt = Date.now();
 connect();
 setInterval(() => { if (wsOpen) try { ws.send('{"type":"ping"}'); } catch { /* ignore */ } }, 25_000).unref();
 // the first run of an npx or uvx agent downloads it first, silently: say so, so a long wait does not look stuck
-const slow = setInterval(() => {
+const slow = core && setInterval(() => {
   if (core.status !== 'starting') { clearInterval(slow); return; }
   const sec = Math.round((Date.now() - core.startedAt) / 1000), took = sec >= 60 ? `${Math.floor(sec / 60)} min ${sec % 60} s` : `${sec} s`;
   const p = core.progress || {}, mb = (n) => Math.round(n / 1e6);
@@ -278,8 +292,8 @@ const slow = setInterval(() => {
   else say(dim('bridge │ ') + `Still starting ${agent.name} (${took}). The first run downloads it, which can take several minutes for a large agent.`);
   if (p.stalled) say(dim('bridge │ ') + yellow('Nothing has changed for 5 minutes. If it stays stuck, press Retry in the console or Ctrl+C and run the command again.'));
 }, 20_000);
-slow.unref();
-core.start().then(() => {
+slow?.unref();
+core?.start().then(() => {
   clearInterval(slow);
   if (core.status === 'ready') say(green('✓ ') + `${core.init?.agentInfo?.title || core.init?.agentInfo?.name || agent.name} is ready.`);
   else {
@@ -295,11 +309,11 @@ core.start().then(() => {
 // the catalog (a page cannot make this computer run a command of its choosing).
 const children = new Map();   // agent id → child process
 function launch(m) {
-  const reply = (ok, error) => core.send({ type: 'launch_result', to: m.from, id: m.id ?? null, agentId: m.agentId ?? null, ok, ...(error ? { error } : {}) });
+  const reply = (ok, error) => sendWs({ type: 'launch_result', to: m.from, id: m.id ?? null, agentId: m.agentId ?? null, ok, ...(error ? { error } : {}) });
   if (child) return reply(false, 'Start other agents from the first agent in this folder.');
   const e = findAgent(CATALOG, String(m.agentId || ''));
   if (!e) return reply(false, 'Unknown agent. Agents outside the list start from a terminal.');
-  if (e.id === agent.id || children.has(e.id)) return reply(false, `${e.name} is already running in this folder.`);
+  if (e.id === agent?.id || children.has(e.id)) return reply(false, `${e.name} is already running in this folder.`);
   const plan = launchPlan(e);
   if (plan.error) return reply(false, plan.error);
   const p = spawn(process.execPath, [fileURLToPath(import.meta.url), e.id, '--cwd', cwd, '--server', server, '--child', ...(verbose ? ['--verbose'] : [])], { cwd, env: { ...process.env, HEARTHCADE_NO_BROWSER: '1' }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
@@ -317,7 +331,7 @@ function launch(m) {
 async function shutdown(code = 0) {
   if (stopping) return; stopping = true;
   for (const p of children.values()) { try { p.stdin.end(); } catch { /* gone */ } }
-  core.stop();
+  core?.stop();
   try { ws?.close(1000, 'bye'); } catch { /* fine */ }
   await call(`/acp/v1/bridges/${bridgeId}/stop`, {}, secret).catch(() => {});
   process.exit(code);
@@ -329,6 +343,7 @@ process.on('SIGTERM', () => shutdown(0));
 function help() {
   say(`${bold('hearthcade-acp')} ${PKG.version}: use your own coding agent in the HearthCade console (Agent Client Protocol).
 
+  hearthcade-acp [--cwd <folder>]               start the workbench here; pick and start agents in the page
   hearthcade-acp <agent> [--cwd <folder>]       start a known agent (see "list")
   hearthcade-acp [--name <name>] -- <command…>   start any ACP agent by its command
   hearthcade-acp list                            the agents it knows
