@@ -1010,7 +1010,7 @@ export const TOOLS: Tool[] = [
     description: `Read-only. Per engine (Unity, Godot, Cocos Creator, Construct, GameMaker, Defold, PlayCanvas, RPG Maker, LayaAir, GDevelop, Emscripten, Bevy and other wasm builds): where the web export is in the editor, the settings that matter, what to upload, a gcp.json to start from, and bridge files that call the platform (ready, progress, saves, leaderboards, achievements) from the engine's scripting.
 - list: one line per engine.
 - guide {engine}: the export, settings, upload and what the platform does, as Markdown (also the resource gcp://engines/<engine>).
-- files {engine}: the bridge files and gcp.json, each with the path to put it at in the engine project. Writes nothing: you add them to the user's project.
+- files {engine}: the bridge files, gcp.json and (Godot, Unity, Cocos Creator) the editor plugin that deploys each export with one click, each with the path to put it at in the engine project. Writes nothing: you add them to the user's project.
 ${ENGINE_EXPORTS}`,
     inputSchema: obj({
       action: { type: 'string', enum: ['list', 'guide', 'files'], description: 'Default "list", or "guide" when engine is given.' },
@@ -1023,7 +1023,7 @@ ${ENGINE_EXPORTS}`,
       if (!e) throw bad(`No engine "${a.engine}".`, `engines: ${ENGINE_KIT.map((x: { id: string }) => x.id).join(', ')}`);
       if (action === 'guide') return { engine: e.id, name: e.name, markdown: engineMarkdown(e, c.origin), resource: `gcp://engines/${e.id}` };
       if (action !== 'files') throw bad('action must be "list", "guide" or "files".');
-      return { engine: e.id, files: [{ path: 'gcp.json (in the export folder, next to index.html)', text: e.gcp_json }, ...e.bridge], note: e.bridge.length ? 'Add the bridge files to the engine project, call HearthCade.ready() once the first scene is playable, and set "auto_adapt": false in gcp.json; without that the platform\'s adapter starts the game.' : 'No bridge for this engine: call window.GCP from its JavaScript, or let the platform\'s adapter start the game.' };
+      return { engine: e.id, files: [{ path: 'gcp.json (in the export folder, next to index.html)', text: e.gcp_json }, ...e.bridge, ...(e.plugin ? e.plugin.files : [])], ...(e.plugin ? { editor_plugin: { files: e.plugin.files.map((f: { path: string }) => f.path), how: e.plugin.how, runs: 'The plugin runs the hearthcade command line at .hearthcade/hearthcade.mjs with hearthcade.json in the engine project: the user sets both up with  curl -fsS ' + c.origin + '/cli/hearthcade.mjs -o hearthcade.mjs && node hearthcade.mjs init --engine ' + e.id + '  and signs in with  node hearthcade.mjs login.' } } : {}), note: e.bridge.length ? 'Add the bridge files to the engine project, call HearthCade.ready() once the first scene is playable, and set "auto_adapt": false in gcp.json; without that the platform\'s adapter starts the game.' : 'No bridge for this engine: call window.GCP from its JavaScript, or let the platform\'s adapter start the game.' };
     },
   },
   {

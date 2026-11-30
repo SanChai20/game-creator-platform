@@ -21,7 +21,8 @@ import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { spawn } from 'node:child_process';
 
 export const VERSION = '1.0.0';
 const UA = `hearthcade-cli/${VERSION} (node ${process.versions.node})`;
@@ -46,7 +47,7 @@ export function parseArgs(argv) {
     if (!a.startsWith('--')) { out._.push(a); continue; }
     const eq = a.indexOf('='), key = (eq > 0 ? a.slice(2, eq) : a.slice(2));
     if (eq > 0) out[key] = a.slice(eq + 1);
-    else if (['publish', 'ci', 'no-wait', 'help', 'keep', 'force', 'dry-run'].includes(key) || i + 1 >= argv.length || argv[i + 1].startsWith('--')) out[key] = true;
+    else if (['publish', 'ci', 'open', 'no-wait', 'help', 'keep', 'force', 'dry-run'].includes(key) || i + 1 >= argv.length || argv[i + 1].startsWith('--')) out[key] = true;
     else out[key] = argv[++i];
   }
   return out;
@@ -61,11 +62,20 @@ async function form(url, body) {
 }
 
 /** The device-code sign-in (RFC 8628): shows a link, waits for the person to approve it in a browser. */
-export async function deviceLogin(clientName, show = say) {
+/** Opens a link in the default browser (login --open, which the editor plugins use). Never fails the sign-in. */
+function openBrowser(url) {
+  try {
+    const [cmd, args] = process.platform === 'darwin' ? ['open', [url]] : process.platform === 'win32' ? ['cmd', ['/c', 'start', '', url]] : ['xdg-open', [url]];
+    spawn(cmd, args, { stdio: 'ignore', detached: true }).on('error', () => {}).unref();
+  } catch {}
+}
+
+export async function deviceLogin(clientName, show = say, open = false) {
   const o = origin(), start = await form(`${o}/oauth/device`, { client_name: clientName });
   if (!start.ok) throw new CliError(`Could not start the sign-in (${start.status}): ${start.body.error_description || start.body.error || ''}`);
   const d = start.body;
   show(`\nOpen this link in any browser, sign in and choose Allow:\n\n  ${d.verification_uri_complete}\n\nThe code is ${d.user_code}. Waiting for you to approve it…`);
+  if (open) openBrowser(d.verification_uri_complete);
   let interval = (d.interval || 5) * 1000;
   const until = Date.now() + (d.expires_in || 900) * 1000;
   while (Date.now() < until) {
@@ -146,8 +156,8 @@ async function call(url, init) {
 }
 
 /** Sends a folder to the upload address: only files that changed; clean deletes workspace files the folder lacks. */
-export async function syncFolder(folder, base, { clean = true, log = say } = {}) {
-  const local = await walk(folder);
+export async function syncFolder(folder, base, { clean = true, log = say, extra = [] } = {}) {
+  const local = [...(await walk(folder)), ...extra];
   if (!local.length) throw new CliError(`No files in ${folder}.`);
   if (!local.some((f) => f.path === 'index.html')) throw new CliError(`${folder} has no index.html at its top. Point deploy at the folder the engine exported (the one with index.html).`);
   const files = [];
@@ -178,8 +188,10 @@ export async function syncFolder(folder, base, { clean = true, log = say } = {})
 
 // ---------- the project link (hearthcade.json) ----------
 
-async function readConfig(dir = process.cwd()) {
-  try { return JSON.parse(await readFile(join(dir, CONFIG), 'utf8')); } catch { return {}; }
+/** hearthcade.json: in the current folder, or the file --config names (the editor plugins pass it). dir is its folder. */
+async function readConfig(flags = {}) {
+  const file = resolve(String(flags.config || CONFIG));
+  try { return { ...JSON.parse(await readFile(file, 'utf8')), dir: dirname(file) }; } catch { return { dir: dirname(file) }; }
 }
 function projectOf(flags, cfg) {
   const p = flags.project || process.env.HEARTHCADE_PROJECT || cfg.project;
@@ -191,11 +203,11 @@ function projectOf(flags, cfg) {
 
 async function cmdLogin(flags) {
   if (flags.ci) {
-    const a = await deviceLogin('hearthcade CI');
+    const a = await deviceLogin('hearthcade CI', say, !!flags.open);
     say(`\nSigned in for CI. Store this as the secret HEARTHCADE_AUTH (GitHub: Settings > Secrets and variables > Actions):\n\n${encodeCiAuth(a)}\n\nIt lasts 30 days, until you run login --ci again or revoke "hearthcade CI" in the console's connected agents.`);
     return;
   }
-  const a = await deviceLogin('hearthcade CLI');
+  const a = await deviceLogin('hearthcade CLI', say, !!flags.open);
   await saveAuth(a);
   say(`\nSigned in to ${a.origin}. Saved in ${authFile()}.`);
 }
@@ -206,7 +218,7 @@ async function cmdLogout() {
 }
 
 async function cmdInit(flags) {
-  const tool = client(await loadAuth()), cfg = await readConfig(), engine = flags.engine ? String(flags.engine) : cfg.engine;
+  const tool = client(await loadAuth()), { dir: _d, ...cfg } = await readConfig(), engine = flags.engine ? String(flags.engine) : cfg.engine;
   let project = flags.project || cfg.project;
   if (project) {
     const p = await tool('list_projects', { project: String(project) });
@@ -223,12 +235,17 @@ async function cmdInit(flags) {
   if (engine) {
     const kit = await tool('engine_kit', { action: 'files', engine });
     for (const f of kit.files || []) {
-      const isGcp = /^gcp\.json\b/.test(f.path), target = isGcp ? join(build, 'gcp.json') : f.path;
+      const isGcp = /^gcp\.json\b/.test(f.path), target = isGcp ? (existsSync(build) ? join(build, 'gcp.json') : join('.hearthcade', 'gcp.json')) : f.path.split(' (')[0];
       if (existsSync(target) && !flags.force) { say(`kept     ${target} (it exists; --force replaces it)`); continue; }
-      if (isGcp && !existsSync(build)) { await mkdir('hearthcade', { recursive: true }); await writeFile(join('hearthcade', 'gcp.json'), f.text); say(`wrote    hearthcade/gcp.json (copy it next to index.html in ${build}/ after exporting)`); continue; }
       await mkdir(dirname(target), { recursive: true });
       await writeFile(target, f.text);
-      say(`wrote    ${target}`);
+      say(`wrote    ${target}${isGcp && !existsSync(build) ? ' (deploy adds it to each export)' : ''}`);
+    }
+    if (kit.editor_plugin) {
+      // the editor plugin runs this very file: keep a copy beside hearthcade.json
+      await mkdir('.hearthcade', { recursive: true });
+      await writeFile(join('.hearthcade', 'hearthcade.mjs'), await readFile(fileURLToPath(import.meta.url)));
+      say(`wrote    .hearthcade/hearthcade.mjs (the command line the editor plugin runs)\n\nEditor plugin: ${kit.editor_plugin.how}`);
     }
     if (kit.note) say(`\n${kit.note}`);
     const guide = await tool('engine_kit', { action: 'guide', engine });
@@ -248,13 +265,14 @@ export function reportLines(r) {
 }
 
 async function cmdDeploy(flags) {
-  const cfg = await readConfig(), project = projectOf(flags, cfg), tool = client(await loadAuth());
-  const folder = resolve(String(flags._[1] || cfg.build || '.'));
+  const cfg = await readConfig(flags), project = projectOf(flags, cfg), tool = client(await loadAuth());
+  const folder = flags._[1] ? resolve(String(flags._[1])) : resolve(cfg.dir, String(cfg.build || '.'));
   if (!existsSync(folder)) throw new CliError(`${folder} does not exist. Export the game there first, or name the folder: deploy <folder>.`);
   const up = await tool('create_upload_url', { project });
   const base = up.sync_url.plan.replace(/\/plan$/, '');
   say(`Uploading ${relative(process.cwd(), folder) || '.'} …`);
-  const sync = await syncFolder(folder, base, { clean: !flags.keep });
+  const own = join(cfg.dir, '.hearthcade', 'gcp.json'), extra = !existsSync(join(folder, 'gcp.json')) && existsSync(own) ? [{ path: 'gcp.json', full: own }] : [];
+  const sync = await syncFolder(folder, base, { clean: !flags.keep, extra });
   const note = String(flags.note || process.env.GITHUB_SHA && `CI ${String(process.env.GITHUB_SHA).slice(0, 7)}` || 'Deployed with the hearthcade CLI').slice(0, 200);
   say(`Uploaded ${sync.uploaded} of ${sync.files} files. Deploying a preview and checking it in a browser (one to two minutes)…`);
   let r = await tool('deploy_preview', { project, note, wait_seconds: 55, by: process.env.CI ? 'ci' : 'cli' });
@@ -275,7 +293,7 @@ async function cmdDeploy(flags) {
 }
 
 async function cmdStatus(flags) {
-  const cfg = await readConfig(), project = projectOf(flags, cfg), tool = client(await loadAuth());
+  const cfg = await readConfig(flags), project = projectOf(flags, cfg), tool = client(await loadAuth());
   const l = await tool('list_versions', { project });
   say(`Status ${l.status}; live version ${l.live_version ?? '-'}; preview version ${l.preview_version ?? '-'}`);
   for (const v of (l.versions || []).slice(0, 8)) say(`  v${v.version}  ${String(v.status).padEnd(9)} ${v.summary || ''}${v.live ? '  (live)' : ''}`);
@@ -283,9 +301,9 @@ async function cmdStatus(flags) {
 
 const HELP = `HearthCade CLI ${VERSION}: publish a web game or an engine's web export.
 
-  login [--ci]          sign in (--ci prints the HEARTHCADE_AUTH secret for a CI job)
+  login [--ci] [--open] sign in (--ci prints the HEARTHCADE_AUTH secret for a CI job; --open opens the browser)
   init [--engine <id>] [--project <id|slug>] [--title <t>] [--build <folder>]
-  deploy [folder] [--project <id|slug>] [--note <text>] [--publish] [--patch-notes <text>] [--no-wait] [--keep]
+  deploy [folder] [--project <id|slug>] [--note <text>] [--publish] [--patch-notes <text>] [--no-wait] [--keep] [--config <hearthcade.json>]
   status [--project <id|slug>]
   logout
 

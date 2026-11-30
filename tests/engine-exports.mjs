@@ -424,6 +424,7 @@ test('the hearthcade CLI signs in, syncs only what changed, deploys, waits for t
   const { join } = await import('node:path');
   const { planSync, putStream, commitSync } = await import('../src/upload-sync.ts');
   const { env, p } = await project();
+  const kit = await import('../src/engine-kit.js');
   const calls = [], tokenPolls = { n: 0 };
   let verification = 'passed', access = 'a1';
   const server = createServer(async (req, res) => {
@@ -446,6 +447,8 @@ test('the hearthcade CLI signs in, syncs only what changed, deploys, waits for t
           deploy_preview: () => ({ deployed: true, version: 1, verification: 'running', warnings: [] }),
           list_versions: () => ({ version: a.version, verification, report: { summary: verification === 'passed' ? 'Boots and plays' : 'Nothing drawn', checks: [{ ok: verification === 'passed', label: 'Renders', hint: 'Draw something' }] }, preview_page: `${o}/console/projects/p1` }),
           publish: () => ({ live: true, version: a.version, game_page: `${o}/g/p1` }),
+          list_projects: () => ({ project: 'p1', slug: 'p1', title: 'P' }),
+          engine_kit: () => { const e = kit.engineKit(a.engine); return a.action === 'guide' ? { markdown: kit.engineMarkdown(e) } : { files: [{ path: 'gcp.json (in the export folder, next to index.html)', text: e.gcp_json }, ...e.bridge, ...(e.plugin ? e.plugin.files : [])], ...(e.plugin ? { editor_plugin: { how: e.plugin.how } } : {}) }; },
         }[params.name];
         return send(200, { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(out()) }], isError: false } });
       }
@@ -487,6 +490,20 @@ test('the hearthcade CLI signs in, syncs only what changed, deploys, waits for t
     assert.equal(calls[0], 'refresh:rci');
     assert.equal(cli.decodeCiAuth(secret).refresh_token, 'rci');
     assert.throws(() => cli.decodeCiAuth('nonsense'), /login --ci/);
+    // init for an engine with an editor plugin: the bridge, the plugin, a copy of the CLI for it, and gcp.json kept
+    // beside hearthcade.json until there is an export; deploy then finds everything from hearthcade.json alone
+    delete process.env.HEARTHCADE_AUTH;
+    const proj = mkdtempSync(join(tmpdir(), 'hc-godot-'));
+    process.chdir(proj);
+    assert.equal(await cli.main(['init', '--engine', 'godot', '--project', 'p1']), 0, printed.join('\n'));
+    for (const f of ['hearthcade.json', 'hearthcade.gd', 'addons/hearthcade/plugin.cfg', 'addons/hearthcade/plugin.gd', 'addons/hearthcade/export_plugin.gd', '.hearthcade/hearthcade.mjs', '.hearthcade/gcp.json']) assert.ok(has(join(proj, f)), f);
+    assert.deepEqual(JSON.parse(readFileSync(join(proj, 'hearthcade.json'), 'utf8')), { project: 'p1', engine: 'godot', build: 'build/web' });
+    mkdirSync(join(proj, 'build', 'web'), { recursive: true });
+    writeFileSync(join(proj, 'build', 'web', 'index.html'), '<!doctype html><canvas></canvas>');
+    process.chdir(tmpdir());
+    assert.equal(await cli.main(['deploy', '--config', join(proj, 'hearthcade.json')]), 0, printed.join('\n'));
+    assert.deepEqual((await env.DB.prepare('SELECT path FROM files ORDER BY path').all()).results.map((r) => r.path), ['gcp.json', 'index.html'], 'the kept gcp.json goes up with the export');
+    process.chdir(work);
     // a folder without index.html at its top is refused before anything is sent
     assert.equal(await cli.main(['deploy', 'build', '--project', 'p1']), 1);
     assert.ok(printed.some((l) => /no index\.html at its top/.test(l)));
@@ -506,4 +523,94 @@ test('the CLI reads flags the way its help says, and knows where each engine exp
   assert.match(reportLines({ version: 3, verification: 'failed', report: { summary: 'x', checks: [{ ok: false, label: 'Boots', hint: 'h' }] } }).join('\n'), /Version 3: verification failed: x\n {2}failed {2}Boots\n.*fix: h/);
   const yml = readFileSync(new URL('../web/public/cli/github-action.yml', import.meta.url), 'utf8');
   assert.match(yml, /secrets\.HEARTHCADE_AUTH/); assert.match(yml, /hearthcade\.mjs" deploy/);
+});
+
+// Phase 3: the editor plugins and the long-tail bridges (src/engine-plugins.js).
+test('the editor plugins hang together: their files point at each other and call the CLI with flags it knows', async () => {
+  const { engineKit } = await import('../src/engine-kit.js');
+  const { parseArgs } = await import('../web/public/cli/hearthcade.mjs');
+  const godot = engineKit('godot').plugin, files = Object.fromEntries(godot.files.map((f) => [f.path, f.text]));
+  assert.match(files['addons/hearthcade/plugin.cfg'], /script="plugin\.gd"/);
+  assert.match(files['addons/hearthcade/plugin.gd'], /preload\("res:\/\/addons\/hearthcade\/export_plugin\.gd"\)/);
+  assert.match(files['addons/hearthcade/export_plugin.gd'], /func _export_begin\(features: PackedStringArray, is_debug: bool, path: String, flags: int\)/);
+  assert.doesNotMatch(files['addons/hearthcade/export_plugin.gd'], /var plugin: EditorPlugin/, 'an untyped plugin, so its own methods can be called');
+  for (const id of ['godot', 'unity', 'cocos']) {
+    const all = engineKit(id).plugin.files.map((f) => f.text).join('\n');
+    assert.match(all, /\.hearthcade/, `${id}: runs the CLI init put in .hearthcade/`);
+    assert.match(all, /--config/, `${id}: tells the CLI where hearthcade.json is`);
+    assert.match(all, /HEARTHCADE_NODE/, `${id}: node can be named when the editor has no PATH to it`);
+  }
+  // every flag a plugin passes is one the CLI reads
+  const f = parseArgs(['deploy', '/x/build/web', '--project', 'p1', '--config', '/x/hearthcade.json', '--note', 'Built', '--publish']);
+  assert.deepEqual(f, { _: ['deploy', '/x/build/web'], project: 'p1', config: '/x/hearthcade.json', note: 'Built', publish: true });
+  assert.deepEqual(parseArgs(['login', '--open']), { _: ['login'], open: true });
+  // Cocos: the package names its builder, the builder its hooks, and the hooks deploy result.dest after a web build
+  const cocos = Object.fromEntries(engineKit('cocos').plugin.files.map((x) => [x.path, x.text]));
+  const pkg = JSON.parse(cocos['extensions/hearthcade/package.json']);
+  assert.equal(pkg.contributions.builder, './builder.js'); assert.equal(pkg.main, './main.js');
+  const load = (text, extra = {}) => { const module = { exports: {} }; new Function('module', 'exports', 'require', ...Object.keys(extra), text)(module, module.exports, (await0) => extra.req(await0), ...Object.values(extra)); return module.exports; };
+  const builder = load(cocos['extensions/hearthcade/builder.js']);
+  assert.deepEqual(Object.keys(builder.configs), ['web-mobile', 'web-desktop']);
+  assert.equal(builder.configs['web-mobile'].hooks, './hooks.js');
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs'), { tmpdir } = await import('node:os'), { join } = await import('node:path');
+  const root = mkdtempSync(join(tmpdir(), 'hc-cocos-'));
+  mkdirSync(join(root, '.hearthcade')); writeFileSync(join(root, '.hearthcade', 'hearthcade.mjs'), ''); writeFileSync(join(root, 'hearthcade.json'), '{"project":"p9"}');
+  const spawned = [], fake = { on() { return fake; }, stdout: { on() {} }, stderr: { on() {} } };
+  const real = { fs: await import('node:fs'), path: await import('node:path') };
+  const hooks = load(cocos['extensions/hearthcade/hooks.js'], { Editor: { Project: { path: root } }, req: (m) => (m === 'child_process' ? { spawn: (cmd, args) => { spawned.push(args); return fake; } } : real[m]) });
+  const was = console.log; console.log = () => {};
+  try {
+    await hooks.onAfterBuild({ packages: { hearthcade: { deploy: true, publish: true } } }, { dest: '/b/web-mobile' });
+    await hooks.onAfterBuild({ packages: { hearthcade: { deploy: false } } }, { dest: '/b/web-mobile' });
+  } finally { console.log = was; }
+  assert.equal(spawned.length, 1, 'only when Deploy to HearthCade is on');
+  assert.deepEqual(spawned[0].slice(1, 4), ['deploy', '/b/web-mobile', '--project']);
+  assert.equal(spawned[0][4], 'p9'); assert.ok(spawned[0].includes('--publish'));
+});
+
+test('the RPG Maker MZ plugin keeps saves on the account, lists them on another device, and starts the game once', async () => {
+  const { engineKit } = await import('../src/engine-kit.js');
+  const text = engineKit('rpgmaker').bridge.find((b) => b.path === 'js/plugins/HearthCade.js').text;
+  assert.match(text, /@target MZ/);
+  const cloud = new Map([['rmmz:index', ['file2']], ['rmmz:file2', 'ZIP2']]), sent = [], local = new Map();
+  const GCP = {
+    save: { get: async (k) => cloud.get(k) ?? null, set: async (k, v) => { cloud.set(k, v); return true; }, remove: async (k) => { cloud.delete(k); return true; } },
+    leaderboard: { submit: (...a) => sent.push(['submit', ...a]) }, achievements: { unlock: (id) => sent.push(['unlock', id]) }, ready: () => sent.push(['ready']),
+  };
+  const StorageManager = {
+    saveZip: async (n, z) => { local.set(n, z); }, loadZip: async (n) => (local.has(n) ? local.get(n) : null),
+    exists: (n) => local.has(n), remove: (n) => { local.delete(n); },
+  };
+  const scene = () => { const S = function () {}; S.prototype.start = function () {}; S.prototype.isReady = () => true; return S; };
+  const Scene_Boot = scene(), Scene_Title = scene(), Scene_Map = scene(), commands = {};
+  const PluginManager = { registerCommand: (p, n, fn) => { commands[n] = fn; } }, $gameVariables = { value: (id) => (id === 3 ? 1200 : 0) };
+  new Function('window', 'StorageManager', 'Scene_Boot', 'Scene_Title', 'Scene_Map', 'PluginManager', '$gameVariables', text)({ GCP }, StorageManager, Scene_Boot, Scene_Title, Scene_Map, PluginManager, $gameVariables);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(new Scene_Boot().isReady(), true, 'boot goes on once the save index is in');
+  assert.equal(StorageManager.exists('file2'), true, 'a save made on another device is listed');
+  assert.equal(await StorageManager.loadZip('file2'), 'ZIP2', '...and loads from the account');
+  await StorageManager.saveZip('file1', 'ZIP1');
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(local.get('file1'), 'ZIP1'); assert.equal(cloud.get('rmmz:file1'), 'ZIP1');
+  assert.deepEqual(cloud.get('rmmz:index').sort(), ['file1', 'file2']);
+  new Scene_Title().start(); new Scene_Map().start();
+  commands.submitScore({ board: 'main', variableId: '3', lowerIsBetter: 'false' }); commands.unlock({ id: 'boss' });
+  assert.deepEqual(sent, [['ready'], ['submit', 'main', 1200, 'desc'], ['unlock', 'boss']]);
+  StorageManager.remove('file2');
+  assert.equal(cloud.has('rmmz:file2'), false);
+});
+
+test('the long-tail bridges parse, and each engine without one before has one now', async () => {
+  const { engineKit } = await import('../src/engine-kit.js');
+  const { transformSync } = await import('esbuild');
+  for (const id of ['rpgmaker', 'playcanvas', 'laya', 'gdevelop', 'emscripten', 'bevy']) assert.ok(engineKit(id).bridge.length, id);
+  new Function('pc', 'window', engineKit('playcanvas').bridge[0].text)({ createScript: () => function () {} }, {});
+  new Function('runtimeScene', 'window', engineKit('gdevelop').bridge[0].text)({}, {});
+  transformSync(engineKit('laya').bridge[0].text, { loader: 'ts' });
+  assert.match(engineKit('emscripten').bridge[0].text, /EM_ASYNC_JS\(char \*, hc_load/);
+  assert.match(engineKit('bevy').bridge[0].text, /#\[wasm_bindgen\(inline_js/);
+  assert.match(engineKit('defold').bridge[0].text, /function M\.result\(key\)/, 'Defold can load saves too');
+  const { engineMarkdown } = await import('../src/engine-kit.js');
+  assert.match(engineMarkdown(engineKit('godot')), /## Publish from the editor[\s\S]*init --engine godot/);
+  assert.doesNotMatch(engineMarkdown(engineKit('playcanvas')), /## Publish from the editor/);
 });

@@ -3,6 +3,8 @@
 // the engine's scripting. Served by the read-only MCP tool engine_kit and the resources gcp://engines/<id>; the long
 // form is the engines guide (web/public/guides/engines.md). Plain JavaScript, shared by the Worker and the tests.
 
+import { EDITOR_PLUGINS, LONG_TAIL_BRIDGES } from './engine-plugins.js';
+
 /** The platform calls a bridge wraps, the same in every engine: started, progress, saves, leaderboards, achievements. */
 const CALLS = 'ready(), progress(f), fatal(msg), save get/set (JSON text), leaderboard submit, achievement unlock';
 
@@ -151,6 +153,15 @@ function M.progress(f) js("window.GCP && GCP.progress(" .. tonumber(f) .. ")") e
 function M.save(key, tbl) js("window.GCP && GCP.save.set(" .. str(key) .. ", " .. json.encode(tbl) .. ")") end
 function M.submit_score(board, score, lower_is_better) js("window.GCP && GCP.leaderboard.submit(" .. str(board) .. ", " .. tonumber(score) .. ", '" .. (lower_is_better and "asc" or "desc") .. "')") end
 function M.unlock(id) js("window.GCP && GCP.achievements.unlock(" .. str(id) .. ")") end
+--- Loads in the background: call M.request(key) once, then M.result(key) each frame until it is not "pending".
+--- It is nil when nothing is saved, else the saved table.
+function M.request(key) js("(window.__gcpSaves = window.__gcpSaves || {})[" .. str(key) .. "] = 'pending'; window.GCP ? GCP.save.get(" .. str(key) .. ").then(function (v) { __gcpSaves[" .. str(key) .. "] = v == null ? '' : JSON.stringify(v); }, function () { __gcpSaves[" .. str(key) .. "] = ''; }) : (__gcpSaves[" .. str(key) .. "] = '')") end
+function M.result(key)
+  local s = js("(window.__gcpSaves || {})[" .. str(key) .. "] || ''")
+  if s == "pending" then return "pending" end
+  if s == nil or s == "" then return nil end
+  return json.decode(s)
+end
 return M
 `;
 const GCP_JSON = (extra = {}) => JSON.stringify({ requirements: { devices: ['desktop', 'tablet', 'mobile'], input: ['keyboard', 'mouse', 'touch'] }, engine: { auto_adapt: true }, ...extra }, null, 2) + '\n';
@@ -205,7 +216,7 @@ const UNITY_TEMPLATE = `<!DOCTYPE html>
 </html>
 `;
 
-/** @type {{ id: string, name: string, export: string, settings: string[], upload: string, bridge: { path: string, text: string }[], gcp_json?: string }[]} */
+/** @type {{ id: string, name: string, export: string, settings: string[], upload: string, bridge: { path: string, text: string }[], gcp_json?: string, plugin?: { how: string, files: { path: string, text: string }[] } | null }[]} */
 export const ENGINE_KIT = [
   { id: 'unity', name: 'Unity 2020+', export: 'File > Build Settings > Web (WebGL) > Build', settings: ['WebGL Template: HearthCade (the bridge files include it) fills the window on every screen; Unity\'s Default template draws a fixed 960x600 canvas.', 'Any Compression Format; Brotli is smallest, and Decompression Fallback is not needed (the platform sends Content-Encoding).', 'Name Files As Hashes is fine. Leave Data Caching on: saved data and the cache survive between sessions.', 'Native C/C++ Multithreading only when the game needs it: the game is then served cross-origin isolated, which older iPhones lack.', 'A Development Build is larger and slower; publish a release build.'], upload: 'The folder with index.html, Build/ and TemplateData/.', bridge: [{ path: 'Assets/Plugins/WebGL/HearthCade.jslib', text: UNITY_JSLIB }, { path: 'Assets/Scripts/HearthCade.cs', text: UNITY_CS }, { path: 'Assets/WebGLTemplates/HearthCade/index.html', text: UNITY_TEMPLATE }] },
   { id: 'godot', name: 'Godot 4 (and 3)', export: 'Project > Export > Add > Web (Godot 3: HTML5) > Export Project', settings: ['Thread Support off unless the game needs it (Godot 4.3+); 4.0 to 4.2 always use threads, and the platform serves them cross-origin isolated.', 'Progressive Web App off: the platform caches the game.', 'Precompress the .wasm (brotli -k index.wasm, upload index.wasm.br, drop index.wasm) to stay well under the file limit.'], upload: 'The export folder: index.html, index.js, index.wasm (or .wasm.br), index.pck and the worklet files.', bridge: [{ path: 'hearthcade.gd', text: GODOT_GD }] },
@@ -220,9 +231,10 @@ export const ENGINE_KIT = [
   { id: 'emscripten', name: 'Emscripten, raylib, SDL, LÖVE (love.js), PICO-8', export: 'emcc ... -o index.html (or the engine\'s HTML export)', settings: ['-pthread only when needed: the game is then served cross-origin isolated.', 'Relative paths; precompress large .wasm and .data files (.br or .gz).'], upload: 'The output folder.', bridge: [] },
   { id: 'bevy', name: 'Bevy, macroquad, Ebitengine (Rust and Go to wasm)', export: 'trunk build --release --public-url ./ (or wasm-bindgen / wasm_exec.js)', settings: ['Relative paths (--public-url ./).', 'Precompress the .wasm.'], upload: 'dist/ as it is.', bridge: [] },
 ];
+for (const e of ENGINE_KIT) { e.bridge = [...e.bridge, ...(LONG_TAIL_BRIDGES[e.id] || [])]; e.plugin = EDITOR_PLUGINS[e.id] || null; }
 for (const e of ENGINE_KIT) e.gcp_json = GCP_JSON(e.id === 'godot' ? { requirements: { devices: ['desktop', 'tablet', 'mobile'], input: ['keyboard', 'mouse', 'touch'], orientation: 'landscape' } } : {});
 
-export const engineKitIndex = () => ENGINE_KIT.map((e) => ({ id: e.id, name: e.name, export: e.export, bridge: e.bridge.map((b) => b.path) }));
+export const engineKitIndex = () => ENGINE_KIT.map((e) => ({ id: e.id, name: e.name, export: e.export, bridge: e.bridge.map((b) => b.path), ...(e.plugin ? { editor_plugin: e.plugin.files.map((f) => f.path) } : {}) }));
 export const engineKit = (id) => ENGINE_KIT.find((e) => e.id === id) || null;
 
 /** One engine as Markdown, for gcp://engines/<id>. */
@@ -231,5 +243,6 @@ export function engineMarkdown(e, origin = '') {
     '## What the platform does', '', '- Compressed files (.br, .gz) are served with Content-Encoding; engine file types are taken as they are.', '- A build that needs threads is served cross-origin isolated.', '- An export that never calls GCP.ready() is started by the platform\'s adapter for its engine.', '- The engine\'s runtime is not checked as your code, and two games of the same engine are never taken for copies.', '',
     '## gcp.json', '', '```json', e.gcp_json.trim(), '```', '',
     ...(e.bridge.length ? ['## Calling the platform from the engine', '', `The bridge wraps ${CALLS}. Call ready() yourself only together with "auto_adapt": false.`, '', ...e.bridge.flatMap((b) => [`### ${b.path}`, '', '```', b.text.trim(), '```', ''])] : []),
+    ...(e.plugin ? ['## Publish from the editor', '', `${e.plugin.how} Add it with the hearthcade command line: node hearthcade.mjs init --engine ${e.id} (it also links the project and adds the command line the plugin runs), or take the files from engine_kit {action: "files", engine: "${e.id}"}: ${e.plugin.files.map((f) => f.path).join(', ')}.`, ''] : []),
     `More: get_started {topic: "engines"}${origin ? ` (${origin}/guides/engines.md)` : ''}.`, ''].join('\n');
 }
