@@ -186,7 +186,7 @@ export function FollowingList() {
     return () => { live = false; };
   }, [page, stamp]);
   if (err) return <p className="bad">{err}</p>;
-  if (!list) return <div className="fl-grid">{[0, 1, 2].map((i) => <div key={i} className="fl-card sk" />)}</div>;
+  if (!list) return <div className="fl-grid">{[0, 1, 2].map((i) => <div key={i} className="fl-card surface sk" />)}</div>;
   if (!total && !list.length) return (
     <div className="fl-empty">
       <b>{t('You are not following anyone yet', '你还没有关注任何创作者')}</b>
@@ -198,7 +198,7 @@ export function FollowingList() {
     <>
       <div className="fl-grid">
         {list.map((c) => (
-          <div key={c.id} className="fl-card">
+          <div key={c.id} className="fl-card surface">
             <Link to={creatorPath(c.id)} className="fl-who"><Monogram id={c.id} name={c.name} /><span className="grow"><b className="clip">{c.name}</b><small className="dim">{c.games === 1 ? t('1 game', '1 款游戏') : t('{n} games', '{n} 款游戏', { n: num(c.games) })} · {t('followed {when}', '关注于{when}', { when: ago(c.since) })}</small></span></Link>
             <FollowButton id={c.id} name={c.name} state size="sm" onChange={(on) => { if (!on) setStamp((n) => n + 1); }} />
           </div>

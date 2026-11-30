@@ -59,7 +59,7 @@ export function CommunityBoard({ slug, settings }: { slug: string; settings?: st
         </div></Card>
       )}
       {data.threads.length ? (
-        <div className="board">
+        <div className="board surface">
           {data.threads.map((th) => (
             <div key={th.id} className={'board-row' + (th.hidden ? ' off' : '')}>
               <button type="button" className="board-head" onClick={() => setOpen(open === th.id ? null : th.id)} aria-expanded={open === th.id}>

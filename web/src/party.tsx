@@ -190,12 +190,12 @@ export function PartyBox() {
           <div className="row" style={{ gap: 6 }}><Button size="sm" variant="primary" onClick={() => void answer(i.id, true)}>{t('Join', '加入')}</Button><Button size="sm" variant="ghost" onClick={() => void answer(i.id, false)}>{t('Decline', '拒绝')}</Button></div>
         </div>))}
       {!p ? (
-        <div className="pt-start">
+        <div className="pt-start surface-sub">
           <span className="grow"><b>{t('Party', '派对')}</b><small>{t('Group up with friends, follow the leader into games and talk in voice chat.', '和好友组队，跟着队长进入游戏，并在语音里聊天。')}</small></span>
           <Button size="sm" onClick={() => void startParty()}>{t('Start a party', '创建派对')}</Button>
         </div>
       ) : (
-        <div className="pt-party">
+        <div className="pt-party surface-sub">
           <div className="pt-head">
             <b className="grow">{t('Your party', '你的派对')} <span className="dim">{p.members.length}/{v.max}</span></b>
             {v.voice !== false && (s.on

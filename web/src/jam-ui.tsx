@@ -29,7 +29,7 @@ const tone = (p: Phase) => (p === 'entries' || p === 'voting' || p === 'running'
 
 function JamRow({ j }: { j: Jam }) {
   return (
-    <Link to={`/jams/${j.slug}`} className="jam-row">
+    <Link to={`/jams/${j.slug}`} className="jam-row surface">
       <div className="grow stack s">
         <div className="row wrap-row"><b>{j.title}</b>{j.featured && <Badge tone="accent">{t('HearthCade event', 'HearthCade 官方活动')}</Badge>}<Badge>{j.kind === 'festival' ? t('Festival', '游戏节') : t('Jam', '游戏创作节')}</Badge></div>
         <span className="dim fs-sm">{j.theme ? t('Theme: {theme}', '主题：{theme}', { theme: j.theme }) + ' · ' : ''}{t('Hosted by {name}', '主办：{name}', { name: j.host.name })} · {j.entries === 1 ? t('1 entry', '1 个参赛作品') : t('{n} entries', '{n} 个参赛作品', { n: num(j.entries || 0) })}</span>
@@ -107,7 +107,7 @@ function VoteBox({ slug, e, criteria, onDone }: { slug: string; e: Entry; criter
   const done = criteria.every((c) => s[c]);
   const send = () => act('vote:' + e.game.id, async () => { await api(`/jams/${slug}/votes/${e.game.id}`, { method: 'PUT', body: { scores: s } }); onDone(); }, t('Vote saved.', '投票已保存。'));
   return (
-    <div className="stack s jam-vote">
+    <div className="stack s jam-vote surface-sub">
       {criteria.map((c) => (
         <div key={c} className="row"><span className="fs-sm grow">{critName(c)}</span>
           <span className="row pt-fun" role="radiogroup" aria-label={critName(c)}>{[1, 2, 3, 4, 5].map((n) => <button key={n} type="button" role="radio" aria-checked={s[c] === n} className={(s[c] || 0) >= n ? 'on' : ''} onClick={() => setS({ ...s, [c]: n })} aria-label={t('{n} of 5', '{n}/5', { n })}>★</button>)}</span>

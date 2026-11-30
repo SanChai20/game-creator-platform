@@ -80,7 +80,7 @@ function SkillCard({ e: raw }: { e: SkillEntry }) {
   const desc = tr?.description || e.skill.description || e.game.tagline;
   const sections = tr?.sections?.length ? tr.sections : e.skill.sections;
   return (
-    <Link to={`/creator-store/${e.game.slug}`} className="skill-card">
+    <Link to={`/creator-store/${e.game.slug}`} className="skill-card surface-sub">
       <div className="thumb" style={e.game.cover ? undefined : artStyle(e.game.slug)}>{e.game.cover && <img src={e.game.cover} alt="" loading="lazy" />}</div>
       <div className="skill-card-body">
         <div className="row s"><b className="clip">{e.game.title}</b>{priceTag(e.skill)}{e.skill.owned && <Badge tone="good" dot={false}>{t('Yours', '已拥有')}</Badge>}</div>

@@ -35,7 +35,7 @@
 @media (prefers-reduced-motion: reduce) { .tv-art, .tv-rows { transition: none; scroll-behavior: auto; } .tv-tile:focus .tv-art, .tv-tile:hover .tv-art { transform: none; } }
 
 /* the "controller connected" offer on ordinary pages */
-.tv-prompt { position: fixed; right: 16px; bottom: 16px; z-index: 80; max-width: min(360px, calc(100vw - 32px)); display: grid; gap: 8px; padding: 14px 16px; border-radius: 14px; background: var(--surface); color: var(--text); box-shadow: 0 10px 40px rgb(0 0 0 / .25); border: 1.5px solid var(--line-2); }
+.tv-prompt { position: fixed; right: 16px; bottom: 16px; z-index: 80; max-width: min(360px, calc(100vw - 32px)); display: grid; gap: 8px; padding: 14px 16px; color: var(--text); }
 
 /* the focus ring while a controller (or the arrow keys on /tv) moves the focus */
 .pad-nav :focus { outline: 3px solid var(--accent); outline-offset: 3px; }

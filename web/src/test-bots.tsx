@@ -200,7 +200,7 @@ function InvitePicker({ projectId, picker, st, limit, reload, onClose, onStarted
   };
   return createPortal(
     <div className="fr-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <aside className="fr-panel" role="dialog" aria-modal="true" aria-label={t('Invite test players', '邀请测试玩家')} tabIndex={-1}>
+      <aside className="fr-panel surface-side" role="dialog" aria-modal="true" aria-label={t('Invite test players', '邀请测试玩家')} tabIndex={-1}>
         <header className="fr-head"><b className="fr-title">{t('Invite test players', '邀请测试玩家')}</b><button type="button" className="fr-x big" aria-label={t('Close', '关闭')} onClick={onClose}>×</button></header>
         <div className="fr-inviting"><b>{t('Your friends cannot join a preview', '好友无法加入预览')}</b><span>{t('Here your test players stand in for them: invite one as a player invites a friend, and it answers and joins through the real invite path.', '这里由测试玩家代替好友：像玩家邀请好友一样邀请它们，它们会通过真实的邀请流程回复并加入。')} {picker.lobby ? t('They join your match when they accept.', '对方接受后会加入你的对局。') : t('They open the game when they accept.', '对方接受后会打开这款游戏。')}</span></div>
         <div className="fr-body">

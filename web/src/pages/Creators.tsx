@@ -14,15 +14,15 @@ type Way = 'mcp' | 'acp';
 /** The words for the two ways, shared by the console, the docs, the creators page and the workbench. */
 export const WAY_TEXT = {
   bench: {
-    title: () => t('Work in the HearthCade workbench', '在 HearthCade 工作台中创作'),
-    sub: () => t('Bring Claude, Codex, Gemini CLI and other agents into the workbench. It runs them as a team, and each of them uses the platform\'s tools, games and versions.', '把 Claude、Codex、Gemini CLI 等智能体带进工作台。工作台把它们组成团队协作，每个智能体都能使用平台的工具、游戏和版本。'),
+    title: () => t('Work in the workbench', '在工作台中创作'),
+    sub: () => t('Run Claude, Codex and others as a team.', '让 Claude、Codex 等智能体组队协作。'),
   },
   own: {
-    title: () => t('Use HearthCade from your own agent', '在你自己的智能体中使用 HearthCade'),
-    sub: () => t('Keep working in Claude, ChatGPT, Codex or Cursor. Connect it once and it can make and publish games with the platform\'s tools.', '继续在 Claude、ChatGPT、Codex 或 Cursor 中工作。连接一次，它就能用平台的工具制作和发布游戏。'),
+    title: () => t('Use your own agent', '用你自己的智能体'),
+    sub: () => t('Connect Claude, ChatGPT or Cursor once.', '连接一次 Claude、ChatGPT 或 Cursor。'),
   },
-  team: () => t('The workbench is more than a connection: it coordinates your agents. Put several in one game folder and one of them leads, plans the work and hands out tasks; the others do them and report back. You approve what they do, set the limits, and can step in at any time.', '工作台不只是一个连接，它还负责协调你的智能体。把几个智能体放进同一个游戏文件夹，其中一个担任主导，规划工作并分派任务；其他智能体完成任务后向它汇报。你来审批它们的操作、设定上限，并可随时介入。'),
-  both: () => t('We recommend the workbench. Both ways reach the same tools, games and versions, and you can switch at any time.', '推荐使用工作台。两种方式使用相同的工具、游戏和版本，随时可以切换。'),
+  team: () => t('One agent leads and hands out tasks. You approve their work and can step in any time.', '一个智能体主导并分派任务，你来审批，随时可以介入。'),
+  both: () => t('Both use the same games and tools. Switch any time.', '两种方式共享游戏和工具，随时可以切换。'),
 };
 const WAY_KEY = 'gcp.way';
 /** The two ways to work with an agent, side by side: the creator picks one. The workbench (ACP underneath) brings their
@@ -41,7 +41,8 @@ export function ConnectChoice({ initial }: { initial?: Way }) {
       <div className="way-pick" role="radiogroup" aria-label={t('How you work with your agent', '你与智能体协作的方式')}>
         {ways.map(([k, tag, title, sub]) => (
           <button key={k} type="button" role="radio" aria-checked={way === k} className={way === k ? 'on' : ''} onClick={() => pick(k)}>
-            {tag && <span className="way-tag">{tag}</span>}<b>{title}</b><span>{sub}</span>
+            {/* every card keeps the tag's row, so titles and text line up whether or not a card is tagged */}
+            <span className={tag ? 'way-tag' : 'way-tag none'} aria-hidden={tag ? undefined : true}>{tag}</span><b>{title}</b><span>{sub}</span>
           </button>
         ))}
       </div>

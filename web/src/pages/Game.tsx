@@ -335,7 +335,7 @@ export function Game({ slug }: { slug: string }) {
                 : <><PlayButton onClick={() => { wantCont.current = true; play(); }} disabled={busy === 'play'}>{busy === 'play' ? t('Starting…', '启动中…') : cont ? t('Continue', '继续游戏') : t('Play', '开始游戏')}</PlayButton>{cont && <span className="mute fs-sm stage-resume">{resumeLine(cont)}</span>}{!user && <span className="mute fs-sm">{guestOk ? t('Playing as a guest. Sign in to keep your progress on every device.', '正在以访客身份游玩。登录后进度可在所有设备上保留。') : t('Sign in to play. It takes a few seconds.', '登录后即可游玩，只需几秒。')}</span>}</>}
             </div>
           </Stage>
-          <aside className="gp-cap">
+          <aside className="gp-cap surface">
             {live ? (
               <div className="gp-buy">
                 <div className="gp-price-row"><PriceTag g={g} className="gp-price" /><SaleTag g={g} />{trial && locked && <span className="trial-tag">{trial.over ? t('Free trial used', '已用完免费试玩') : trialLabel(trial.minutes)}</span>}{paid && data.owned && !data.is_owner && <Badge tone="good">{t('Owned', '已拥有')}</Badge>}</div>
@@ -469,7 +469,7 @@ function BuyMenu({ label, price: amount, disabled, onBuy, onAsk }: { label: Reac
       onClick={() => setOpen(!open)} onKeyDown={(e) => { if (e.key === 'ArrowDown' && !open) { e.preventDefault(); setOpen(true); } }}>
       <span>{label}</span><span className="buy-menu-caret" aria-hidden="true" />
     </button>
-    {open && <div ref={menu} className="buy-menu-list" role="menu" aria-label={t('Buy game', '购买游戏')} onKeyDown={keys}>
+    {open && <div ref={menu} className="buy-menu-list surface-float" role="menu" aria-label={t('Buy game', '购买游戏')} onKeyDown={keys}>
       <button type="button" role="menuitem" onClick={pick(onBuy)}><b>{t('Buy for myself', '为自己购买')}</b><span>{t('{price}, goes straight to your library', '{price}，直接加入你的游戏库', { price: amount })}</span></button>
       <button type="button" role="menuitem" onClick={pick(onAsk)}><b>{t('Ask a friend to gift it', '请好友赠送')}</b><span>{t('Send a request to a friend', '向好友发送请求')}</span></button>
     </div>}

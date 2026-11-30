@@ -70,7 +70,7 @@ export function Account() {
   const level = tfa && keys ? 3 : tfa || keys ? 2 : 1;
   return (
     <div className="wrap page account">
-      <header className="acct-hero">
+      <header className="acct-hero surface">
         <span className="acct-avatar" aria-hidden="true">{(user.name || '?').trim().charAt(0).toUpperCase()}</span>
         <div className="stack s grow">
           <h1>{user.name}</h1>
@@ -89,7 +89,7 @@ export function Account() {
         </nav>
         <div className="acct-main">
           <Section id="security" title={t('Sign-in and security', '登录与安全')} sub={t('There are no passwords. You sign in with a code we email you, or with a passkey.', '账户没有密码。你可以使用我们通过邮件发送的验证码登录，或使用通行密钥登录。')}>
-            <div className={'acct-strength l' + level}>
+            <div className={'acct-strength surface-sub l' + level}>
               <div className="acct-meter" aria-hidden="true"><i /><i /><i /></div>
               <div className="stack s">
                 <b>{level === 3 ? t('Your account is well protected', '你的账户保护得很好') : level === 2 ? t('Your account is protected', '你的账户已受到保护') : t('Add a passkey or two-factor sign-in', '添加通行密钥或两步验证')}</b>
@@ -97,7 +97,7 @@ export function Account() {
               </div>
             </div>
             <div className="acct-methods">
-              <div className="acct-method"><span className="acct-mi" aria-hidden="true">@</span><div className="stack s grow"><b>{t('Email code', '邮箱验证码')}</b><span className="mute fs-sm">{t('A 6-digit code sent to {email} each time you sign in.', '每次登录时发送到 {email} 的 6 位验证码。', { email: user.email })}</span></div><Badge tone="good">{t('Always on', '始终开启')}</Badge></div>
+              <div className="acct-method surface-sub"><span className="acct-mi" aria-hidden="true">@</span><div className="stack s grow"><b>{t('Email code', '邮箱验证码')}</b><span className="mute fs-sm">{t('A 6-digit code sent to {email} each time you sign in.', '每次登录时发送到 {email} 的 6 位验证码。', { email: user.email })}</span></div><Badge tone="good">{t('Always on', '始终开启')}</Badge></div>
             </div>
             <NameEmailCard run={gate.run} />
             <PasskeysCard keys={data.passkeys} reload={reload} run={gate.run} />
@@ -279,7 +279,7 @@ function RecoveryCodes({ codes, onDone }: { codes: string[]; onDone: () => void 
   return (
     <div className="stack">
       <Notice tone="info" title={t('Save your recovery codes', '保存你的恢复码')}>{t('If you lose your phone, each of these codes signs you in once instead of the authenticator. Keep them somewhere safe, like a password manager. This is the only time they are shown.', '如果手机丢失，每个恢复码都可以代替身份验证器登录一次。请把它们保存在安全的地方，例如密码管理器。恢复码只会显示这一次。')}</Notice>
-      <ol className="rc-list mono">{codes.map((c) => <li key={c}>{c}</li>)}</ol>
+      <ol className="rc-list surface-sub mono">{codes.map((c) => <li key={c}>{c}</li>)}</ol>
       <div className="row wrapx"><Button onClick={copy}>{copied ? t('Copied', '已复制') : t('Copy', '复制')}</Button><Button onClick={download}>{t('Download', '下载')}</Button></div>
       <label className="row fs-sm"><input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} /> {t('I saved my recovery codes.', '我已保存恢复码。')}</label>
       <div><Button variant="primary" disabled={!saved} onClick={onDone}>{t('Done', '完成')}</Button></div>

@@ -226,7 +226,7 @@ function MyLicense() {
         <h2 id="lic-opens-h">{t('What your license opens', '你的许可包含')}</h2>
         <div className="lic-tiles">
           {opens.map(([icon, to, title, text]) => (
-            <Link key={to} to={to} className="lic-tile">
+            <Link key={to} to={to} className="lic-tile surface">
               <span className="lic-tile-i"><Icon kind={icon} /></span>
               <b>{title}</b>
               <span>{text}</span>
