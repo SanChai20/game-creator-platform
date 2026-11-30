@@ -26,9 +26,11 @@ export const day: Theme = {
   good: '#0b7d57', bad: '#cf2a1b', warn: '#a8590a', info: '#5a47d6',
 };
 export const night: Theme = {
-  paper: '#111015', surface: '#1b1a21', sunk: '#0a090d', rise: '#24222b',
-  text: '#f6f4ee', text2: '#c1bccb', text3: '#958fa3', edge: '#f6f4ee',
-  ink: '#08070a', ink2: '#1b1a21', ink3: '#2d2a36', onInk: '#f6f4ee', onInk2: '#c1bccb', onInk3: '#958fa3',
+  // neutral dark grey, no blue or violet cast: the page, a slightly lighter fill for cards, and a lighter one again for
+  // raised pieces (menus, the current segment)
+  paper: '#1c1c1c', surface: '#262626', sunk: '#151515', rise: '#303030',
+  text: '#f2f2f2', text2: '#c4c4c4', text3: '#969696', edge: '#f2f2f2',
+  ink: '#121212', ink2: '#262626', ink3: '#333333', onInk: '#f2f2f2', onInk2: '#c4c4c4', onInk3: '#969696',
   accent: '#ff3d60', accentHi: '#ff7089', accentLo: '#d81f45', accentText: '#ff5c7a', onAccent: '#ffffff',
   good: '#3ecf9a', bad: '#ff6b5e', warn: '#f0a548', info: '#a99bff',
 };
