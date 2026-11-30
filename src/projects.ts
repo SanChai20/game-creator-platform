@@ -7,9 +7,11 @@ import { saleOf } from './sales';
 import { assertFits, overBudget } from './storage';
 import { THREE_VERSION } from './generated/runtime-source';
 import { hasConflictMarkers } from './collab-core';
-import { cleanPath, encodingOf, extOf, isText, now, parseJson, rid, sha256, slugify, typeOf } from './util';
+import { cleanPath, encodingOf, isText, kindOfText, now, parseJson, rid, sha256, slugify, typeOf } from './util';
 
-import { WEB_ONLY_HINT, nonWebPage, nonWebUpload } from './web-only.js';
+import { WEB_ONLY_HINT, nonWebPage, nonWebTail } from './web-only.js';
+// @ts-ignore plain JS module
+import { UPLOAD_HEAD, inflateText, nonWebUpload } from './upload-check.js';
 // @ts-ignore plain JS module
 import { detectEngine, engineRecord } from './engine-detect.js';
 import { regionBlockedRefs, regionWarning } from './region-hosts.js';
@@ -197,7 +199,8 @@ export async function putFile(env: Env, p: Project, rawPath: string, bytes: Uint
   const s = await getSettings(env);
   const path = cleanPath(rawPath);
   if (!path) throw bad(`Path not allowed: "${rawPath}".`, `Use relative paths like "index.html" or "src/game.js" with a web file extension (html, js, css, json, png, jpg, webp, svg, mp3, ogg, wav, glb, wasm, woff2, data, pck, …). ${WEB_ONLY_HINT}`);
-  const what = await nonWebUpload(bytes.subarray(0, 65536), path);
+  // the start of the file says what it is (also inside .gz and .br); a disk image is known by how it ends
+  const what = await nonWebUpload(bytes.subarray(0, UPLOAD_HEAD), path, bytes.byteLength <= UPLOAD_HEAD) || (bytes.byteLength > UPLOAD_HEAD ? nonWebTail(bytes.subarray(-512)) : null);
   if (what) throw bad(`${path} is ${what}, not a web file. This platform hosts web games only.`, WEB_ONLY_HINT);
   if (!budgetChecked) assertFits(s, p, await listFiles(env, ws), [{ path, size: bytes.byteLength }]);
   const row: FileRow = { path, size: bytes.byteLength, sha: (await sha256(bytes)).slice(0, 32), ctype: typeOf(path) || 'application/octet-stream', updated_at: now() };
@@ -355,16 +358,26 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
   // The engine that exported the build, first from the file names and index.html: its own runtime files (Unity's
   // framework, Cocos's cc.js, Construct's c3runtime.js…) are not the game's code, so they are not read or checked.
   const texts = new Map<string, string>();
-  const readText = async (path: string) => { const obj = await env.FILES.get(wsKey(ws, path)); if (obj) texts.set(path, await obj.text()); };
+  // Code and markup uploaded precompressed (game.js.br, game.js.gz) reaches the browser as the script it holds, so it
+  // is read and checked like any other: compressing a file is not a way around the checks.
+  const readText = async (path: string) => {
+    const obj = await env.FILES.get(wsKey(ws, path)); if (!obj) return;
+    const enc = encodingOf(path);
+    if (!enc) { texts.set(path, await obj.text()); return; }
+    const text = await inflateText(new Uint8Array(await obj.arrayBuffer()), enc, 6 * 1024 * 1024) as string | null;
+    if (text !== null) texts.set(path, text);
+  };
+  const ZIPPED_CODE = new Set(['html', 'htm', 'js', 'mjs', 'cjs', 'css']);
+  const readable = (f: FileRow) => isText(f.path) ? f.size <= 6 * 1024 * 1024 : !!encodingOf(f.path) && ZIPPED_CODE.has(kindOfText(f.path)) && f.size <= 2 * 1024 * 1024;
   const indexRow = files.find((f) => f.path === 'index.html');
   if (indexRow && indexRow.size <= 6 * 1024 * 1024) await readText('index.html');
   const early = detectEngine(files, texts) as { vendorPaths: Set<string> };
   // Engine exports can have thousands of text files (Cocos's import/*.json, RPG Maker's data/): the game's own code
   // comes first, and at most TEXTS_MAX are read.
   const TEXTS_MAX = 800;
-  const order = (f: FileRow) => (/\.(html?|m?js|cjs)$/.test(f.path) ? 0 : f.path === 'gcp.json' ? -1 : 1);
+  const order = (f: FileRow) => (/\.(html?|m?js|cjs)(\.(br|gz))?$/.test(f.path) ? 0 : f.path === 'gcp.json' ? -1 : 1);
   for (const f of [...files].sort((a, b) => order(a) - order(b))) {
-    if (texts.has(f.path) || !isText(f.path) || f.size > 6 * 1024 * 1024 || early.vendorPaths.has(f.path) && f.path !== 'gcp.json') continue;
+    if (texts.has(f.path) || !readable(f) || early.vendorPaths.has(f.path) && f.path !== 'gcp.json') continue;
     if (texts.size >= TEXTS_MAX) break;
     await readText(f.path);
   }
@@ -381,7 +394,7 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
   // Cocos Creator 3 loads its modules with SystemJS and an import map of its own (src/import-map.json)
   const systemMap: string[] = [];
   for (const [file, src] of texts) {
-    if (extOf(file) !== 'html') continue;
+    if (kindOfText(file) !== 'html') continue;
     for (const m of src.matchAll(/<script\b([^>]*type=["']systemjs-importmap["'][^>]*)>([\s\S]*?)<\/script>/gi)) {
       const srcAttr = m[1].match(/src=["']([^"']+)["']/i)?.[1];
       const json = srcAttr ? texts.get(srcAttr.startsWith('/') ? srcAttr.slice(1) : resolveRel(file, srcAttr)) : m[2];
@@ -433,8 +446,8 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
   {
     const queue: string[] = [];
     for (const [file, src] of texts) {
-      if (extOf(file) === 'mjs') queue.push(file);
-      if (extOf(file) !== 'html') continue;
+      if (kindOfText(file) === 'mjs') queue.push(file);
+      if (kindOfText(file) !== 'html') continue;
       for (const m of src.matchAll(/<script\b([^>]*)>/gi)) {
         const type = (m[1].match(/type=["']?([^"'\s>]+)/i)?.[1] || '').toLowerCase(), srcAttr = m[1].match(/src=["']([^"']+)["']/i)?.[1];
         if (type === 'module' && srcAttr && !/^(https?:)?\/\/|^data:|^blob:/.test(srcAttr)) queue.push(srcAttr.startsWith('/') ? srcAttr.slice(1).split(/[?#]/)[0] : resolveRel(file, srcAttr));
@@ -450,7 +463,7 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
   }
 
   for (const [file, src] of texts) {
-    const ext = extOf(file);
+    const ext = kindOfText(file);   // what the browser gets: "js" for game.js and for game.js.br
     if (file.startsWith('server/')) continue;
     if (vendor(file)) continue;   // the engine's own runtime: not parsed (it is large and its Node branches and old syntax are the engine's)
     // web games only: the page is the game, not a way to a native download, an app store or another site
@@ -631,11 +644,19 @@ export async function snapshot(env: Env, p: Project, manifest: Manifest, note: s
   const n = (res[res.length - 1].results?.[0] as { n?: number } | undefined)?.n;
   if (!n) return null;
   try {
-    for (const f of files) {
-      const obj = await env.FILES.get(wsKey(ws, f.path));
-      if (!obj) throw new AppError(500, `Workspace file vanished: ${f.path}`);
-      await env.FILES.put(verKey(p.id, n, f.path), obj.body, { httpMetadata: { contentType: f.ctype } });
-    }
+    // An engine export has thousands of files (Cocos's import/, RPG Maker's img/ and audio/), so they are copied three
+    // at a time: each copy holds a read and a write open, and a Worker has six connections.
+    let next = 0;
+    const copy = async () => {
+      for (let f = files[next++]; f; f = files[next++]) {
+        const obj = await env.FILES.get(wsKey(ws, f.path));
+        if (!obj) { next = files.length; throw new AppError(500, `Workspace file vanished: ${f.path}`); }
+        await env.FILES.put(verKey(p.id, n, f.path), obj.body, { httpMetadata: { contentType: f.ctype } }).catch((e) => { next = files.length; throw e; });
+      }
+    };
+    const done = await Promise.allSettled([copy(), copy(), copy()]);
+    const failed = done.find((d) => d.status === 'rejected') as PromiseRejectedResult | undefined;
+    if (failed) throw failed.reason;
   } catch (e) {
     await env.DB.prepare("UPDATE versions SET status = 'failed', stage = ? WHERE project_id = ? AND n = ?").bind(`Failed: ${String((e as Error).message || e).slice(0, 200)}`, p.id, n).run();
     throw e;

@@ -489,6 +489,7 @@
  "Game Workers": "ゲーム Worker",
  "CPU time a game Worker may use per request, in milliseconds (0: the Cloudflare default, 30000; at most 300000)": "ゲーム Worker が 1 リクエストあたりに使える CPU 時間（ミリ秒。0：Cloudflare の既定値 30000、最大 300000）",
  "No index.html in it. Pick the folder the engine exported (the one with index.html), or its zip.": "index.html がありません。エンジンが書き出したフォルダ（index.html のあるもの）か、その zip を選んでください。",
+ "This zip is too large to open in the browser. Unzip it and choose the folder instead, or use the hearthcade command line.": "この zip は大きすぎて、ブラウザでは開けません。展開してフォルダを選ぶか、hearthcade コマンドラインを使ってください。",
  "Outgoing requests a game Worker may make per request, including its calls to the platform (0: the Cloudflare default, 10000)": "ゲーム Worker が 1 リクエストあたりに送れる外部リクエスト数（プラットフォームへの呼び出しを含む。0：Cloudflare の既定値 10000）",
  "Hosts game server code may not call, comma-separated (enforced by the outbound Worker once games run on Workers for Platforms)": "ゲームのサーバーコードが呼び出せないホスト（カンマ区切り。ゲームが Workers for Platforms に移行した後、アウトバウンド Worker が適用）",
  "Most Workers AI originality calls per day (Clef decision models, about $0.00002 to $0.00013 each; past the cap the rules decide)": "1日あたりの Workers AI オリジナリティ判定の上限回数（Clef 判定モデル、1回約 $0.00002〜$0.00013。上限を超えるとルールで判定）",

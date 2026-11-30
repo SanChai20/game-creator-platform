@@ -5,7 +5,7 @@
 import { useRef, useState } from 'react';
 import { api, bytes, errorMessage, t, useApp } from './lib';
 import { Button, Notice } from './ui';
-import { rootFiles } from './upload-files';
+import { ZIP_MAX_BYTES, byPlanPath, rootFiles, zipFilter } from './upload-files';
 
 type Picked = { path: string; size: number; blob: Blob };
 type Issue = { file: string | null; message: string; hint: string | null };
@@ -16,10 +16,16 @@ async function shaOf(b: Blob): Promise<string> {
   return [...d].map((x) => x.toString(16).padStart(2, '0')).join('');
 }
 
+// A zip is unpacked in the page's memory, so there is a size it is not opened above, and what it leaves out anyway
+// (.git, node_modules, __MACOSX) is never unpacked.
 async function fromZip(f: File): Promise<Picked[]> {
+  const tooLarge = () => new Error(t('This zip is too large to open in the browser. Unzip it and choose the folder instead, or use the hearthcade command line.', '这个 zip 太大，无法在浏览器中打开。请解压后选择文件夹，或使用 hearthcade 命令行工具。'));
+  if (f.size > ZIP_MAX_BYTES) throw tooLarge();
   const { unzipSync } = await import('fflate');
-  const out = unzipSync(new Uint8Array(await f.arrayBuffer()));
-  return Object.entries(out).filter(([p]) => !p.endsWith('/')).map(([p, data]) => ({ path: p, size: data.byteLength, blob: new Blob([data]) }));
+  let out: ReturnType<typeof unzipSync>;
+  try { out = unzipSync(new Uint8Array(await f.arrayBuffer()), { filter: zipFilter() }); }
+  catch (e) { if ((e as Error).message === 'too_large') throw tooLarge(); throw e; }
+  return Object.entries(out).map(([p, data]) => ({ path: p, size: data.byteLength, blob: new Blob([data]) }));
 }
 const fromFolder = (list: FileList): Picked[] => [...list].map((f) => ({ path: (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name, size: f.size, blob: f }));
 
@@ -38,7 +44,8 @@ export function UploadBuildCard({ id, onDeployed }: { id: string; onDeployed?: (
       const manifest: { path: string; size: number; sha: string }[] = [];
       for (let i = 0; i < files.length; i++) {
         if (i % 20 === 0) setStep(t('Checking files {n} of {total}…', '正在校验文件 {n}/{total}…', { n: i + 1, total: files.length }));
-        manifest.push({ path: files[i].path, size: files[i].size, sha: await shaOf(files[i].blob) });
+        // a file far over anything a game can hold is not read into memory to hash it: the plan refuses it by its size
+        manifest.push({ path: files[i].path, size: files[i].size, sha: files[i].size > 1024 ** 3 ? '' : await shaOf(files[i].blob) });
       }
       const u = await api<{ base: string }>(`/console/projects/${encodeURIComponent(id)}/upload-url`, { method: 'POST', body: {} });
       const post = async <T,>(url: string, body: unknown): Promise<T> => {
@@ -49,11 +56,13 @@ export function UploadBuildCard({ id, onDeployed }: { id: string; onDeployed?: (
       };
       const plan = await post<{ upload: string[]; skip: string[]; delete: string[]; rejected: { path: string; reason: string }[]; bytes_to_upload: number; max_concurrency: number }>(`${u.base}/plan`, { files: manifest, clean: true });
       setRefused(plan.rejected || []);
-      const byPath = new Map(files.map((f, i) => [f.path, { f, sha: manifest[i].sha }]));
+      const find = byPlanPath(files.map((f, i) => ({ path: f.path, f, sha: manifest[i].sha })));
       const queue = [...plan.upload]; let done = 0, sent = 0;
       const worker = async () => {
         for (let path; (path = queue.shift());) {
-          const { f, sha } = byPath.get(path)!;
+          const hit = find(path);
+          if (!hit) continue;   // not a file of this folder: the commit names it as missing
+          const { f, sha } = hit;
           for (let attempt = 0; ; attempt++) {
             const r = await fetch(`${u.base}?path=${encodeURIComponent(path)}&sha=${sha}`, { method: 'PUT', body: f.blob }).catch(() => null);
             if (r?.ok) break;

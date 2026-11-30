@@ -25,7 +25,7 @@ export function nonWebContent(b, path) {
   if (at(0, 0x50, 0x4b, 0x03, 0x04) || at(0, 0x50, 0x4b, 0x05, 0x06)) return 'a zip archive (zip, apk, ipa, jar or similar)';
   const asset = parseAssetPath(path);
   // gzip is how engines precompress their files (Build/game.wasm.gz, .unityweb): taken only under a name that says so
-  // and what it holds. What is inside is checked too (nonWebUpload), so a program cannot hide in game.data.gz.
+  // and what it holds. What is inside is checked too (src/upload-check.js), so a program cannot hide in game.data.gz.
   const gzipNamed = asset.encoding === 'gzip' || asset.ext === 'unityweb';
   if (ascii(0, 'Rar!') || at(0, 0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c) || at(0, 0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00) || ascii(0, 'BZh') || (at(0, 0x1f, 0x8b) && !gzipNamed)) return 'a compressed archive (rar, 7z, xz, bzip2 or gzip)';
   if (asset.encoding === 'gzip' && !at(0, 0x1f, 0x8b)) return 'not gzip data, though its name ends in .gz (it would be served as gzip-compressed and fail to load)';
@@ -37,39 +37,13 @@ export function nonWebContent(b, path) {
   return null;
 }
 
-/**
- * nonWebContent for an upload, plus what a gzip file holds: its first bytes are decompressed and checked again under
- * the name without .gz, so malware.exe compressed as game.data.gz is still refused. `head` is the start of the file
- * (64 KB is plenty). Brotli cannot be looked into here (Workers have no Brotli decoder); a .br file is served only as
- * the logical type its name gives, with Content-Encoding br.
- * @param {Uint8Array} head @param {string} path @returns {Promise<string | null>}
- */
-export async function nonWebUpload(head, path) {
-  const what = nonWebContent(head, path);
-  if (what || !(head.length >= 2 && head[0] === 0x1f && head[1] === 0x8b)) return what;
-  const inner = await gunzipHead(head, 512);
-  if (!inner) return 'gzip data that cannot be decompressed';
-  const innerPath = String(path).replace(/\.gz$/i, '');
-  const got = nonWebContent(inner, innerPath);
-  return got ? `${got}, compressed with gzip` : null;
+/** The trailer every macOS disk image ends with, for a caller that holds only the end of a large file. */
+export function nonWebTail(tail) {
+  return tail.length >= 512 && [0x6b, 0x6f, 0x6c, 0x79].every((x, k) => tail[tail.length - 512 + k] === x) ? 'a macOS disk image (dmg)' : null;
 }
 
-/** The first `want` bytes of a gzip stream, from the start of it only (the rest is never needed). null if it is not gzip. */
-export async function gunzipHead(head, want = 512) {
-  try {
-    const ds = new DecompressionStream('gzip'), w = ds.writable.getWriter(), r = ds.readable.getReader();
-    w.write(head).catch(() => {}); w.close().catch(() => {});
-    const out = new Uint8Array(want); let n = 0;
-    while (n < want) {
-      let chunk;
-      try { chunk = await r.read(); } catch { break; }   // the head ends mid-stream: what came out so far is enough
-      if (chunk.done) break;
-      const v = chunk.value.subarray(0, want - n); out.set(v, n); n += v.length;
-    }
-    r.cancel().catch(() => {});
-    return n ? out.subarray(0, n) : null;
-  } catch { return null; }
-}
+// What a compressed upload holds (.gz, .br, .unityweb) is checked on the server, in src/upload-check.js: it needs
+// node:zlib, and this file is also part of the web app.
 
 const NATIVE_LINK = /["'(=]\s*([^"'()\s<>]+\.(?:exe|msi|msix|appx|apk|aab|xapk|ipa|dmg|pkg|deb|rpm|appimage))(?:[?#][^"'()\s<>]*)?\s*["')]/gi;
 // Only a real link counts: a URL or path (it has a slash or a scheme), or a bare name given to href, download, src, a

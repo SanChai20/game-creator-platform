@@ -5,13 +5,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { gzipSync } from 'node:zlib';
+import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { register } from 'node:module';
 
 register('./ts-hook.mjs', import.meta.url);
 const { parseAssetPath, cleanAssetPath, TYPES } = await import('../src/asset-path.js');
-const { nonWebContent, nonWebUpload } = await import('../src/web-only.js');
+const { nonWebContent, nonWebTail } = await import('../src/web-only.js');
+const { nonWebUpload, inflateStart, inflateText } = await import('../src/upload-check.js');
 const { handle, signPlayToken, assetOf, RUNTIME_TYPES, isolationHeaders } = await import('../src/runtime/game-worker.js');
 const { cleanPath, typeOf, isText } = await import('../src/util.ts');
 
@@ -70,6 +71,55 @@ test('gzip files are taken only under a .gz name, and what is inside is checked 
   assert.match(nonWebContent(new Uint8Array([1, 2, 3, 4, 5]), 'Build/Web.data.gz'), /not gzip data/);
   assert.match(nonWebContent(new Uint8Array([0x50, 0x4b, 3, 4, 20, 0]), 'game.pck'), /zip archive/);   // zips stay out
   assert.equal(nonWebContent(new TextEncoder().encode('RPGMV\0\0\0'), 'img/a.png_'), null);
+});
+
+test('what a .br file holds is checked like a .gz: Brotli it must be, and no program inside', async () => {
+  const program = new Uint8Array([0x4d, 0x5a, 0x90, 0, 3, 0, ...new Array(2000).fill(1)]);
+  const wasm = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, ...new Array(600).fill(7)]);
+  assert.match(await nonWebUpload(new Uint8Array(brotliCompressSync(program)), 'Build/Web.data.br'), /Windows program.*compressed with Brotli/);
+  assert.equal(await nonWebUpload(new Uint8Array(brotliCompressSync(wasm)), 'Build/Web.wasm.br'), null);
+  const long = new Uint8Array(300000).map((_, i) => (i * 7919) % 251); long.set(wasm.subarray(0, 8));
+  assert.equal(await nonWebUpload(new Uint8Array(brotliCompressSync(long)).subarray(0, 3000), 'Build/Web.wasm.br', false), null);   // only the start of it
+  assert.match(await nonWebUpload(wasm, 'Build/Web.wasm.br'), /not Brotli data/);   // it would be served as Brotli and fail to load
+  assert.match(await nonWebUpload(new Uint8Array(gzipSync(wasm)), 'Build/Web.wasm.br'), /compressed archive/);
+  assert.equal(await nonWebUpload(new Uint8Array(brotliCompressSync(new Uint8Array(0))), 'empty.json.br'), null);
+  // a hashbang in compressed JavaScript is still JavaScript; in compressed data it is a script
+  assert.equal(await nonWebUpload(new Uint8Array(brotliCompressSync('#!/usr/bin/env node\n1')), 'tool.js.br'), null);
+  assert.match(await nonWebUpload(new Uint8Array(brotliCompressSync('#!/bin/sh\nrm -rf /')), 'tool.data.br'), /shell script/);
+});
+
+test('compression cannot hide a program: not twice over, not behind padding, not in Unity\'s .unityweb', async () => {
+  const program = new Uint8Array([0x4d, 0x5a, 0x90, 0, 3, 0, ...new Array(2000).fill(1)]);
+  const gz = new Uint8Array(gzipSync(program));
+  // gzip inside gzip under .unityweb: the inner name no longer says gzip
+  assert.match(await nonWebUpload(new Uint8Array(gzipSync(gz)), 'Build/Web.data.unityweb'), /compressed archive.*compressed with gzip/);
+  assert.match(await nonWebUpload(new Uint8Array(gzipSync(gz)), 'Build/Web.data.gz'), /compressed archive.*compressed with gzip/);
+  // Unity 2019 wrote Brotli under .unityweb too
+  assert.match(await nonWebUpload(new Uint8Array(brotliCompressSync(program)), 'Build/Web.data.unityweb'), /Windows program.*Brotli/);
+  assert.equal(await nonWebUpload(new TextEncoder().encode('UnityWebData1.0\0' + 'x'.repeat(900)), 'Build/Web.data.unityweb'), null);   // and uncompressed
+  // an empty first member, then the program: tools join the members, so the check does too
+  assert.match(await nonWebUpload(new Uint8Array(Buffer.concat([gzipSync(new Uint8Array(0)), gz])), 'Build/Web.data.gz'), /Windows program/);
+  // 70 KB of file-name padding in the gzip header push the data past the bytes that are looked at: refused unseen
+  const header = Buffer.from(gz.subarray(0, 10)); header[3] |= 8;
+  const padded = new Uint8Array(Buffer.concat([header, Buffer.alloc(70000, 0x61), Buffer.from([0]), gz.subarray(10)]));
+  assert.match(await nonWebUpload(padded.subarray(0, 65536), 'Build/Web.data.gz', false), /decompress to nothing/);
+  // a disk image is known by its last 512 bytes
+  const dmg = new Uint8Array(1024); dmg.set([0x6b, 0x6f, 0x6c, 0x79], 512);
+  assert.match(nonWebTail(dmg.subarray(-512)), /disk image/);
+  assert.equal(nonWebTail(new Uint8Array(512)), null);
+});
+
+test('looking inside a compressed file stops at the bytes it needs, so a decompression bomb costs nothing', async () => {
+  const bomb = new Uint8Array(gzipSync(new Uint8Array(64 * 1048576), { level: 9 }));   // 64 MB of zeros in about 64 KB
+  const before = process.memoryUsage().arrayBuffers;
+  const r = await inflateStart(bomb.subarray(0, 65536), 'gzip', { want: 512, whole: false });
+  assert.equal(r.bytes.length, 512);
+  assert.equal(r.full, true);
+  assert.ok(process.memoryUsage().arrayBuffers - before < 8 * 1048576, 'the bomb was not inflated');
+  assert.equal(await inflateText(bomb, 'gzip', 1048576), null);   // text over the cap is not read
+  assert.equal(await inflateText(new Uint8Array(brotliCompressSync('GCP.ready(); // héllo')), 'br', 1000), 'GCP.ready(); // héllo');
+  assert.equal(await inflateText(new Uint8Array(gzipSync('x'.repeat(1000))), 'gzip', 1000), 'x'.repeat(1000));
+  assert.equal(await inflateText(new TextEncoder().encode('not compressed'), 'gzip', 1000), null);
 });
 
 test('the runtime keeps the same types as the upload rules', () => {
@@ -198,18 +248,106 @@ test('a folder syncs in pieces: plan asks only for what changed, a big file stre
   assert.equal(end.complete, true);
 });
 
-test('a streamed upload refuses a program, a wrong sha and a body longer than it said, and changes nothing', async () => {
+test('a streamed upload refuses a program, a wrong sha and a body longer than it said, and keeps none of it', async () => {
   const { putStream, STREAM_FROM } = await import('../src/upload-sync.ts');
   const { env, p } = await project();
   const exe = new Uint8Array(STREAM_FROM + 10); exe.set([0x4d, 0x5a, 0x90, 0]);
   const req = (b, n = b.byteLength) => new Request('https://x/', { method: 'PUT', body: b, headers: { 'content-length': String(n) }, duplex: 'half' });
+  const count = () => env.DB.prepare('SELECT COUNT(*) AS n FROM files').first().then((r) => r.n);
   await assert.rejects(putStream(env, p, 'p1', 'Build/Web.data', req(exe)), /Windows program/);
   const gz = new Uint8Array(gzipSync(exe));
   await assert.rejects(putStream(env, p, 'p1', 'Build/Web.data.gz', req(gz)), /Windows program/);
+  const br = new Uint8Array(STREAM_FROM + 10); br.set(brotliCompressSync(exe.subarray(0, 4096)));
+  await assert.rejects(putStream(env, p, 'p1', 'Build/Web.data.br', req(br)), /Windows program.*Brotli/);
+  assert.equal(env.FILES.m.size, 0);
+  // the sha is known only when the last byte is in, and by then the bucket has the object: it is taken out again
   const ok = new Uint8Array(STREAM_FROM + 10).fill(9);
   await assert.rejects(putStream(env, p, 'p1', 'Build/Web.data', req(ok), 'ab'.repeat(16)), /do not match/);
-  assert.equal(env.FILES.m.has('ws/p1/Build/Web.data.gz'), false);
-  assert.equal(await env.DB.prepare('SELECT COUNT(*) AS n FROM files').first().then((r) => r.n), 0);
+  assert.equal(env.FILES.m.has('ws/p1/Build/Web.data'), false);
+  assert.equal(await count(), 0);
+  // so is a disk image, known by its last 512 bytes
+  const dmg = new Uint8Array(STREAM_FROM + 1024).fill(9); dmg.set([0x6b, 0x6f, 0x6c, 0x79], dmg.length - 512);
+  await assert.rejects(putStream(env, p, 'p1', 'Build/Web.data', req(dmg)), /disk image/);
+  assert.equal(env.FILES.m.has('ws/p1/Build/Web.data'), false);
+  // a good file that a bad upload then replaces is gone too (its bytes were overwritten), never listed with the old sha
+  await putStream(env, p, 'p1', 'Build/Web.data', req(ok), shaHex(ok));
+  assert.equal(await count(), 1);
+  const other = new Uint8Array(STREAM_FROM + 20).fill(8);
+  await assert.rejects(putStream(env, p, 'p1', 'Build/Web.data', req(other), shaHex(ok)), /do not match/);
+  assert.equal(env.FILES.m.has('ws/p1/Build/Web.data'), false);
+  assert.equal(await count(), 0);
+});
+
+test('a build whose file names change every time syncs again: the old files count as room until the commit removes them', async () => {
+  const { planSync, putStream, commitSync, STREAM_FROM } = await import('../src/upload-sync.ts');
+  const { env, p } = await project();
+  env.DB.sql.prepare("UPDATE projects SET storage_bytes = ? WHERE id = 'p1'").run(STREAM_FROM * 2.5);
+  const { getProject } = await import('../src/projects.ts');
+  const game = await getProject(env, 'p1');
+  const build = (n) => { const b = new Uint8Array(STREAM_FROM * 2).fill(n); b.set([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]); return b; };
+  const put = (path, bytes, pending) => putStream(env, game, 'p1', path, new Request('https://x/', { method: 'PUT', body: bytes, headers: { 'content-length': String(bytes.byteLength) }, duplex: 'half' }), shaHex(bytes), pending);
+  const first = build(1), second = build(2), third = build(3);
+  const one = [{ path: 'Build/a1b2.wasm', size: first.byteLength, sha: shaHex(first) }];
+  await put('Build/a1b2.wasm', first, (await planSync(env, game, 'p1', one, true)).pending);
+  await commitSync(env, 'p1', one, true);
+  // the second build: the plan fits (the first is deleted at commit), and so must its PUT, which comes before the commit
+  const two = [{ path: 'Build/c3d4.wasm', size: second.byteLength, sha: shaHex(second) }];
+  const plan = await planSync(env, game, 'p1', two, true);
+  assert.deepEqual(plan.delete, ['Build/a1b2.wasm']);
+  assert.deepEqual(plan.pending, { bytes: first.byteLength, files: 1 });
+  await assert.rejects(put('Build/c3d4.wasm', second), (e) => e.code === 'storage_full');   // without the plan there is no room
+  await put('Build/c3d4.wasm', second, plan.pending);
+  // never more than twice the game's storage, whatever a plan sets aside: a third build before any commit is refused
+  await assert.rejects(put('Build/e5f6.wasm', third, { bytes: 1e12, files: 1e6 }), (e) => e.code === 'storage_full' && /during a sync/.test(e.message));
+  assert.equal(env.FILES.m.has('ws/p1/Build/e5f6.wasm'), false);
+  // a sync that never reached its commit leaves both builds behind, over the game's storage. The next plan clears what
+  // its commit would delete anyway, so a third build can still go up
+  const { clearForPlan } = await import('../src/upload-sync.ts');
+  const three = [{ path: 'Build/e5f6.wasm', size: third.byteLength, sha: shaHex(third) }];
+  const stuck = await planSync(env, game, 'p1', three, true);
+  assert.equal(stuck.over, true);
+  assert.deepEqual((await clearForPlan(env, 'p1', stuck)).sort(), ['Build/a1b2.wasm', 'Build/c3d4.wasm']);
+  await put('Build/e5f6.wasm', third);
+  const end = await commitSync(env, 'p1', three, true);
+  assert.deepEqual(end.removed, []);
+  assert.equal(end.complete, true);
+  assert.deepEqual([...env.FILES.m.keys()], ['ws/p1/Build/e5f6.wasm']);
+  // a workspace inside its storage is never cleared by a plan: the old build stays until the commit
+  const four = [{ path: 'Build/g7h8.wasm', size: first.byteLength, sha: shaHex(first) }];
+  const calm = await planSync(env, game, 'p1', four, true);
+  assert.equal(calm.over, false);
+  assert.deepEqual(await clearForPlan(env, 'p1', calm), []);
+  assert.ok(env.FILES.m.has('ws/p1/Build/e5f6.wasm'));
+});
+
+test('files that arrive at once cannot fill more than the game holds: the one that no longer fits is taken out', async () => {
+  const { putStream, STREAM_FROM } = await import('../src/upload-sync.ts');
+  const { env, p } = await project();
+  env.DB.sql.prepare("UPDATE projects SET storage_bytes = ? WHERE id = 'p1'").run(STREAM_FROM * 3);
+  const game = await (await import('../src/projects.ts')).getProject(env, 'p1');
+  const file = (n) => new Uint8Array(STREAM_FROM * 2).fill(n);
+  const put = (path, bytes) => putStream(env, game, 'p1', path, new Request('https://x/', { method: 'PUT', body: bytes, headers: { 'content-length': String(bytes.byteLength) }, duplex: 'half' }), shaHex(bytes));
+  // each fits on its own and both start before either is written
+  const done = await Promise.allSettled([put('a.data', file(1)), put('b.data', file(2))]);
+  const total = await env.DB.prepare('SELECT COALESCE(SUM(size), 0) AS n FROM files').first().then((r) => r.n);
+  assert.ok(total <= STREAM_FROM * 3, `the workspace holds ${total} bytes`);
+  assert.ok(done.some((d) => d.status === 'rejected' && d.reason.code === 'storage_full'));
+  assert.equal(env.FILES.m.size, total / (STREAM_FROM * 2));   // the bucket holds what the workspace lists
+});
+
+test('the plan answers in the spelling the manifest used: a Mac\'s decomposed names find their own files', async () => {
+  const { planSync, putStream, commitSync } = await import('../src/upload-sync.ts');
+  const { env, p } = await project();
+  const nfd = 'img/' + 'café 게임.png'.normalize('NFD'), nfc = nfd.normalize('NFC');
+  assert.notEqual(nfd, nfc);
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  const files = [{ path: nfd, size: png.byteLength, sha: shaHex(png) }];
+  const plan = await planSync(env, p, 'p1', files, true);
+  assert.deepEqual(plan.upload, [nfd]);   // what the client looks up in its own list
+  await putStream(env, p, 'p1', plan.upload[0], new Request('https://x/', { method: 'PUT', body: png, headers: { 'content-length': String(png.byteLength) }, duplex: 'half' }), shaHex(png));
+  assert.ok(env.FILES.m.has('ws/p1/' + nfc));   // stored composed, as browsers ask for it
+  assert.deepEqual((await planSync(env, p, 'p1', files, true)).skip, [nfd]);
+  assert.equal((await commitSync(env, 'p1', files, true)).complete, true);
 });
 
 test('the new storage defaults: 100 MB a game, 50 MB a file, 3000 files, up to 500 MB on request', async () => {
@@ -281,6 +419,52 @@ test('a threaded build is marked for cross-origin isolation; a plain page withou
   assert.ok(r2.errors.some((e) => /never calls GCP\.ready/.test(e.message)));
 });
 
+test('code uploaded precompressed is checked as the code it holds', async () => {
+  const { checkProject } = await import('../src/projects.ts');
+  const page = '<!doctype html><meta name="viewport" content="width=device-width"><p>hi</p><button>go</button><script src="game.js.br"></script>';
+  // the game's only GCP.ready() call is inside game.js.br: it counts
+  const a = await workspace({ 'index.html': page, 'game.js.br': new Uint8Array(brotliCompressSync('addEventListener("keydown", () => {}); GCP.ready();')) });
+  const ok = await checkProject(a.env, a.p, 'https://hearthcade.com', 'p1');
+  assert.deepEqual(ok.errors.map((e) => e.message), []);
+  // and so does what the checks refuse: a page that forwards the player elsewhere, a syntax error
+  const b = await workspace({ 'index.html': page.replace('game.js.br', 'game.js.gz'), 'game.js.gz': new Uint8Array(gzipSync('GCP.ready();\nlocation.href = "https://elsewhere.example/play";')) });
+  const away = await checkProject(b.env, b.p, 'https://hearthcade.com', 'p1');
+  assert.ok(away.errors.some((e) => e.file === 'game.js.gz' && e.line === 2 && /another site/.test(e.message)), JSON.stringify(away.errors));
+  const c = await workspace({ 'index.html': page, 'game.js.br': new Uint8Array(brotliCompressSync('GCP.ready(); function (')) });
+  const broken = await checkProject(c.env, c.p, 'https://hearthcade.com', 'p1');
+  assert.ok(broken.errors.some((e) => e.file === 'game.js.br' && /syntax error/.test(e.message)));
+});
+
+test('the conduct check reads compressed code, and looks for miner code in the engine\'s runtime files too', async () => {
+  const { printVersion } = await import('../src/originality-check.ts');
+  const { conductRules } = await import('../src/content-check.js');
+  const { verKey } = await import('../src/projects.ts');
+  const version = async (files) => {
+    const { env, p } = await project();
+    env.ASSETS = { fetch: async () => new Response('', { status: 404 }) };
+    const list = [];
+    for (const [path, body] of Object.entries(files)) {
+      const bytes = typeof body === 'string' ? new TextEncoder().encode(body) : body;
+      await env.FILES.put(verKey('p1', 1, path), bytes); list.push({ path, size: bytes.byteLength, sha: shaHex(bytes).slice(0, 32) });
+    }
+    return printVersion(env, p, { project_id: 'p1', n: 1, files: JSON.stringify(list), screenshot_key: null, report: '{}' });
+  };
+  const unity = '<!doctype html><canvas id="unity-canvas"></canvas><script src="Build/Web.loader.js"></script><script>createUnityInstance(document.querySelector("canvas"), {})</script>';
+  const runtime = 'var unityFramework = function () {};\n' + '// padding\n'.repeat(5000);
+  // a clean Unity export: its runtime is not the creator's code and nothing is flagged
+  const clean = await version({ 'index.html': unity, 'Build/Web.loader.js': 'function createUnityInstance() {}', 'Build/Web.framework.js.br': new Uint8Array(brotliCompressSync(runtime)), 'Build/Web.wasm.br': new Uint8Array(brotliCompressSync(wasmBytes)) });
+  assert.deepEqual(clean.texts.map((t) => t.path), ['index.html']);
+  assert.equal(conductRules({ texts: clean.texts }).reason, null);
+  // a miner inside "the engine's runtime", compressed: the name of a file does not keep it from being read
+  const mined = await version({ 'index.html': unity, 'Build/Web.loader.js': 'function createUnityInstance() {}', 'Build/Web.framework.js.br': new Uint8Array(brotliCompressSync(runtime + 'new CoinHive.Anonymous("key").start();\n' + runtime)), 'Build/Web.wasm.br': new Uint8Array(brotliCompressSync(wasmBytes)) });
+  assert.match(conductRules({ texts: mined.texts }).reason, /Build\/Web\.framework\.js\.br contains crypto-miner code/);
+  assert.ok(mined.texts.find((t) => t.path === 'Build/Web.framework.js.br').text.length <= 400, 'only the lines around it are kept');
+  // the game's own code, gzipped: read under the name of what it holds, so the miner and the copy checks see it
+  const own = await version({ 'index.html': '<!doctype html><canvas></canvas><script src="game.js.gz"></script>', 'game.js.gz': new Uint8Array(gzipSync('GCP.ready(); const pool = "stratum+tcp://pool.example:3333";')) });
+  assert.ok(own.texts.some((t) => t.path === 'game.js'));
+  assert.match(conductRules({ texts: own.texts }).reason, /game\.js contains crypto-miner code/);
+});
+
 test('a Cocos Creator 3 page: its SystemJS import map names its bare imports', async () => {
   const { checkProject } = await import('../src/projects.ts');
   const html = '<!doctype html><canvas id="GameCanvas"></canvas><script src="src/system.bundle.js"></script><script type="systemjs-importmap" src="src/import-map.json"></script><script type="module">import "cc"; GCP.ready();</script>';
@@ -349,6 +533,18 @@ test('an engine export gets the token path as its <base>; other games and pages 
   assert.doesNotMatch(ph, /<base /); assert.doesNotMatch(ph, /"engine"/);
 });
 
+test('a file asked for in a Mac\'s decomposed spelling is found, and a .htm page is a page', async () => {
+  const name = 'img/café 게임.png', page = '<!doctype html><html><head></head><body></body></html>';
+  const game = await served({ [name]: new Uint8Array([0x89, 0x50, 0x4e, 0x47]), 'index.html': page, 'help.htm': page });
+  const r = await game.get(encodeURI(name.normalize('NFD')));
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get('content-type'), 'image/png');
+  const htm = await game.get('help.htm');
+  assert.match(htm.headers.get('content-type'), /^text\/html/);
+  assert.match(await htm.text(), /sdk\/gcp\.js/);   // the runtime is in it, as in any page of the game
+  assert.match(htm.headers.get('content-security-policy'), /frame-ancestors/);
+});
+
 test('an isolated game sends the isolation headers on its launch redirect and its sign-in gate too', async () => {
   const src = readFileSync(new URL('../src/runtime/game-worker.js', import.meta.url), 'utf8');
   assert.match(src, /status: 302, headers: \{[^}]*\.\.\.isolationHeaders\(env, true\)/);
@@ -410,6 +606,16 @@ test('the console upload takes the folder that holds index.html, whatever it was
   assert.deepEqual(rootFiles(f('MyGame/index.html', 'MyGame/Build/a.wasm.br', 'MyGame/.DS_Store', '__MACOSX/MyGame/._index.html', 'readme.txt')), { root: 'MyGame/', files: f('index.html', 'Build/a.wasm.br') });
   assert.deepEqual(rootFiles(f('index.html', 'js/game.js', 'docs/index.html')).root, '');
   assert.equal(rootFiles(f('Build/a.wasm')), null);
+  assert.equal(rootFiles(f('index.htm', 'game.js')), null);   // the platform serves index.html: say so here, not after the upload
+  // a zip is unpacked in the page's memory: leftovers are never unpacked, and there is a size it stops at
+  const { zipFilter, byPlanPath } = await import('../web/src/upload-files.ts');
+  const { zipSync, unzipSync } = await import('fflate');
+  const zipped = zipSync({ 'MyGame/index.html': new Uint8Array(10), 'MyGame/node_modules/x/big.js': new Uint8Array(5000), '__MACOSX/._x': new Uint8Array(3), 'MyGame/Build/': new Uint8Array(0), 'MyGame/Build/a.data': new Uint8Array(2000) });
+  assert.deepEqual(Object.keys(unzipSync(zipped, { filter: zipFilter() })).sort(), ['MyGame/Build/a.data', 'MyGame/index.html']);
+  assert.throws(() => unzipSync(zipped, { filter: zipFilter(1500) }), /too_large/);
+  // the plan names a file as the manifest spelled it or composed: found either way
+  const nfd = 'img/café.png'.normalize('NFD'), find = byPlanPath([{ path: nfd }, { path: 'index.html' }]);
+  assert.equal(find(nfd).path, nfd); assert.equal(find(nfd.normalize('NFC')).path, nfd); assert.equal(find('nope.js'), undefined);
   const src = readFileSync(new URL('../src/console-deploy.ts', import.meta.url), 'utf8');
   assert.match(src, /checkProject\(env, p, origin, p\.id\)/); assert.match(src, /enqueue\(env, \{ kind: 'preview'/);
   assert.match(readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8'), /api\.post\('\/console\/projects\/:id\/upload-url'/);
@@ -465,6 +671,8 @@ test('the hearthcade CLI signs in, syncs only what changed, deploys, waits for t
   writeFileSync(join(build, 'index.html'), '<!doctype html><canvas></canvas><script src="index.js"></script>');
   writeFileSync(join(build, 'index.js'), 'GCP.ready()');
   writeFileSync(join(build, '.git', 'HEAD'), 'ref');
+  // a name as a Mac's file system spells it (decomposed): the upload stores it composed and the CLI still finds its file
+  writeFileSync(join(build, 'café.png'.normalize('NFD')), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
   const was = { cwd: process.cwd(), log: console.log, err: console.error }, printed = [];
   Object.assign(process.env, { HEARTHCADE_URL: `http://127.0.0.1:${server.address().port}`, HEARTHCADE_HOME: home });
   console.log = console.error = (...x) => printed.push(x.join(' '));
@@ -473,9 +681,14 @@ test('the hearthcade CLI signs in, syncs only what changed, deploys, waits for t
     process.chdir(work);
     assert.equal(await cli.main(['login']), 0);
     assert.ok(has(join(home, 'auth.json')), 'the sign-in is saved for this computer');
+    if (process.platform !== 'win32') assert.equal((await import('node:fs')).statSync(join(home, 'auth.json')).mode & 0o777, 0o600, 'readable by this user only');
+    // signing in again over a file another program left readable tightens it
+    (await import('node:fs')).chmodSync(join(home, 'auth.json'), 0o644); tokenPolls.n = 0;
+    assert.equal(await cli.main(['login']), 0);
+    if (process.platform !== 'win32') assert.equal((await import('node:fs')).statSync(join(home, 'auth.json')).mode & 0o777, 0o600);
     assert.equal(await cli.main(['deploy', 'build/web', '--project', 'p1', '--publish']), 0, printed.join('\n'));
     assert.deepEqual(calls, ['create_upload_url', 'deploy_preview', 'list_versions', 'publish']);
-    assert.deepEqual((await env.DB.prepare('SELECT path FROM files ORDER BY path').all()).results.map((r) => r.path), ['index.html', 'index.js'], 'dot folders stay home');
+    assert.deepEqual((await env.DB.prepare('SELECT path FROM files ORDER BY path').all()).results.map((r) => r.path), ['café.png'.normalize('NFC'), 'index.html', 'index.js'], 'dot folders stay home');
     assert.ok(printed.some((l) => /is live: .*\/g\/p1/.test(l)));
     // a second deploy sends nothing unchanged, and a failed check fails the command with the fix
     printed.length = 0; calls.length = 0; verification = 'failed';
@@ -512,6 +725,29 @@ test('the hearthcade CLI signs in, syncs only what changed, deploys, waits for t
     for (const k of ['HEARTHCADE_URL', 'HEARTHCADE_HOME', 'HEARTHCADE_AUTH']) delete process.env[k];
     server.close();
   }
+});
+
+test('the CLI opens only its own server\'s sign-in page, never through a shell, and writes only inside the project', async () => {
+  const cli = await import('../web/public/cli/hearthcade.mjs');
+  const link = 'https://hearthcade.com/device?code=BCDF-GHJK&x=1';
+  assert.deepEqual(cli.browserCommand(link, 'win32', 'https://hearthcade.com'), ['rundll32', ['url.dll,FileProtocolHandler', link]]);   // no "cmd /c start": an & would start another command
+  assert.deepEqual(cli.browserCommand(link, 'darwin', 'https://hearthcade.com'), ['open', [link]]);
+  assert.deepEqual(cli.browserCommand(link, 'linux', 'https://hearthcade.com')[0], 'xdg-open');
+  for (const bad of ['file:///etc/passwd', 'javascript:alert(1)', 'https://elsewhere.example/device', 'calc.exe', '-a Calculator', ''])
+    assert.equal(cli.browserCommand(bad, 'win32', 'https://hearthcade.com'), null, bad);
+  // the files init writes come from the server: a path that leads out of the project folder is skipped
+  const root = process.platform === 'win32' ? 'C:\\work\\game' : '/work/game';
+  for (const ok of ['hearthcade.gd', 'addons/hearthcade/plugin.gd', 'Assets/Editor/HearthCadeWindow.cs', 'a/../b.js']) assert.equal(cli.insideFolder(ok, root), true, ok);
+  for (const bad of ['../outside.js', 'a/../../outside.js', '/etc/cron.d/x', 'C:\\Windows\\x.js', '', '.']) assert.equal(cli.insideFolder(bad, root), false, bad);
+  // a sign-in is for one server: HEARTHCADE_URL pointing at another is said, not papered over
+  const auth = { origin: 'https://hearthcade.com', client_id: 'c', refresh_token: 'r' };
+  assert.equal(cli.checkServer(auth, undefined), auth);
+  assert.equal(cli.checkServer(auth, 'https://hearthcade.com/'), auth);
+  assert.throws(() => cli.checkServer(auth, 'https://staging.example'), /signed in for https:\/\/hearthcade\.com, but HEARTHCADE_URL is https:\/\/staging\.example/);
+  assert.throws(() => cli.checkServer({ ...auth, ci: true }, 'https://staging.example'), /HEARTHCADE_AUTH is for/);
+  // the folder sync never prints the upload URL's token
+  const sync = readFileSync(new URL('../web/public/cli/sync.mjs', import.meta.url), 'utf8');
+  assert.match(sync, /replace\(\/\\\/api\\\/upload\\\/\[\^\/\]\+\/, '\/api\/upload\/…'\)/);
 });
 
 test('the CLI reads flags the way its help says, and knows where each engine exports', async () => {

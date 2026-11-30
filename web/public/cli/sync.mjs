@@ -37,7 +37,8 @@ async function call(url, init) {
     if (r.ok) return r.json();
     const body = await r.text();
     if (attempt < 3 && (r.status === 0 || r.status === 409 || r.status >= 500) && !init?.body?.pipe && !(init?.body instanceof ReadableStream)) { await new Promise((w) => setTimeout(w, 1000 * 2 ** attempt)); continue; }
-    throw new Error(`${init?.method || 'GET'} ${url.split('?')[0]} failed (${r.status}): ${body}`);
+    // the upload URL is a key to the project until it expires: it is never printed (a CI log is read by many)
+    throw new Error(`${init?.method || 'GET'} ${url.split('?')[0].replace(/\/api\/upload\/[^/]+/, '/api/upload/…')} failed (${r.status}): ${body.slice(0, 400)}`);
   }
 }
 
@@ -52,12 +53,14 @@ const plan = await call(`${base}/plan`, json({ files: manifest, clean }));
 for (const r of plan.rejected || []) console.error(`refused  ${r.path}: ${r.reason}`);
 console.log(`${files.length} files: ${plan.upload.length} to upload (${(plan.bytes_to_upload / 1048576).toFixed(1)} MB), ${plan.skip.length} unchanged, ${plan.delete.length} to delete.`);
 
-const byPath = new Map(files.map((f) => [f.path, f]));
+// the server stores names composed (NFC); a Mac's file system hands them out decomposed, so a file is found either way
+const byPath = new Map(files.flatMap((f) => [[f.path.normalize('NFC'), f], [f.path, f]]));
 const queue = [...plan.upload];
 let done = 0;
 async function worker() {
   for (let path; (path = queue.shift());) {
-    const f = byPath.get(path);
+    const f = byPath.get(path) || byPath.get(String(path).normalize('NFC'));
+    if (!f) { console.error(`skipped  ${path}: the server asked for a file this folder does not have`); continue; }
     const url = `${base}?path=${encodeURIComponent(path)}&sha=${f.sha}`;
     for (let attempt = 0; ; attempt++) {
       try {

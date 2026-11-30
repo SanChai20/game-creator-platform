@@ -225,8 +225,10 @@ test('splash-handoff: never while the page is held for its fonts', () => {
 
 test('stable-url: an engine export sees its address without the play token, and its requests get it back', async () => {
   const base = '/~t/TOKEN123456789012';
-  const before = `document.baseURI = 'https://g.example${base}/'; fetch = window.fetch = (u) => { __seen.push(String(u)); return Promise.resolve({}); };`;
-  const off = load({ config: { base }, path: base + '/index.html' });
+  // the game Worker's <base>, which is in the page before the runtime
+  const theirs = (href) => `document.querySelector = (q) => (q === 'base[href]' && ${JSON.stringify(href)} ? { getAttribute: () => ${JSON.stringify(href)} } : null);`;
+  const before = `document.baseURI = 'https://g.example${base}/'; fetch = window.fetch = (u) => { __seen.push(String(u)); return Promise.resolve({}); }; ${theirs(base + '/')}`;
+  const off = load({ config: { base }, path: base + '/index.html', before: theirs(base + '/') });
   assert.equal(off.GCP.runtime.fixes.includes('stable-url'), false);   // not an engine export: left as it is
   const { win, GCP } = load({ config: { base, engine: 'unity' }, path: base + '/index.html', before: `var __seen = []; ${before}` });
   assert.ok(GCP.runtime.fixes.includes('stable-url'));
@@ -235,9 +237,37 @@ test('stable-url: an engine export sees its address without the play token, and 
   await win.fetch('Build/Web.wasm');
   await win.fetch('https://g.example/StreamingAssets/a.json');
   await win.fetch('https://cdn.example/x.js');
+  await win.fetch('blob:https://g.example/0d0c1a2e-1111-4222-8333-444455556666');
+  await win.fetch('data:text/plain,hi');
   const got = vm.runInContext('__seen', win);
-  // a relative address already resolves through <base>, so it is left as it is
-  assert.deepEqual([...got], [`https://g.example${base}/Build/Web.data`, 'Build/Web.wasm', `https://g.example${base}/StreamingAssets/a.json`, 'https://cdn.example/x.js']);
+  // a relative address already resolves through <base>, so it is left as it is; so is what is not a file of the site
+  assert.deepEqual([...got], [`https://g.example${base}/Build/Web.data`, 'Build/Web.wasm', `https://g.example${base}/StreamingAssets/a.json`, 'https://cdn.example/x.js', 'blob:https://g.example/0d0c1a2e-1111-4222-8333-444455556666', 'data:text/plain,hi']);
+});
+
+test('stable-url: a page with a <base> of its own keeps its address, so its relative files keep the token', () => {
+  const base = '/~t/TOKEN123456789012';
+  // the Worker adds no <base> to such a page: none is there when the runtime starts (the page's own comes later)
+  const none = load({ config: { base, engine: 'godot' }, path: base + '/index.html' });
+  assert.equal(none.GCP.runtime.fixes.includes('stable-url'), false);
+  assert.equal(none.win.location.pathname, base + '/index.html');
+  assert.equal(none.win.__GCP.withToken, undefined);
+  // nor for a <base> that points somewhere else
+  const other = load({ config: { base, engine: 'godot' }, path: base + '/index.html', before: `document.querySelector = (q) => (q === 'base[href]' ? { getAttribute: () => 'https://cdn.example/game/' } : null);` });
+  assert.equal(other.GCP.runtime.fixes.includes('stable-url'), false);
+});
+
+test('stable-url: a link to a place on the page stays on the page, although <base> points elsewhere', () => {
+  const base = '/~t/TOKEN123456789012';
+  const { win } = load({ config: { base, engine: 'unity' }, path: base + '/index.html', before: `document.baseURI = 'https://g.example${base}/'; document.querySelector = (q) => (q === 'base[href]' ? { getAttribute: () => '${base}/' } : null); var __clicks = []; var __add = window.addEventListener; addEventListener = window.addEventListener = (k, f) => { if (k === 'click') __clicks.push(f); __add(k, f); };` });
+  const onClick = [...vm.runInContext('__clicks', win)].filter((f) => /a\[href\]/.test(String(f)));
+  assert.equal(onClick.length, 1);
+  const click = (href, over = {}) => { const e = { defaultPrevented: false, button: 0, prevented: false, preventDefault() { this.prevented = true; }, target: { closest: () => ({ getAttribute: () => href, target: '' }) }, ...over }; onClick[0](e); return e.prevented; };
+  assert.equal(click('#settings'), true);
+  assert.equal(win.location.hash, '#settings');   // a move on this page, not a load of the base address
+  assert.equal(click('#'), true);
+  assert.equal(click('levels.html'), false);   // a real link is followed as written
+  assert.equal(click('#x', { defaultPrevented: true }), false);   // the page handled it
+  assert.equal(click('#x', { ctrlKey: true }), false);
 });
 
 test('service-worker-guard: an engine\'s own service worker is never installed', async () => {

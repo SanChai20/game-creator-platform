@@ -17,14 +17,14 @@
 // same OAuth sign-in: no API keys exist. HEARTHCADE_URL points it at another server (default https://hearthcade.com).
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
-import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 
-export const VERSION = '1.0.0';
+export const VERSION = '1.0.1';
 const UA = `hearthcade-cli/${VERSION} (node ${process.versions.node})`;
 const CONFIG = 'hearthcade.json';
 // Left out of every upload: version control, OS and editor leftovers, debug symbols (as sync.mjs and the console).
@@ -63,10 +63,17 @@ async function form(url, body) {
 
 /** The device-code sign-in (RFC 8628): shows a link, waits for the person to approve it in a browser. */
 /** Opens a link in the default browser (login --open, which the editor plugins use). Never fails the sign-in. */
+export function browserCommand(url, platform = process.platform, server = origin()) {
+  // only a web address on the server being signed in to is handed to the system, and never through a shell: on Windows
+  // "cmd /c start" would read an & in the address as the start of another command
+  let u; try { u = new URL(String(url)); } catch { return null; }
+  if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.origin !== new URL(server).origin) return null;
+  return platform === 'darwin' ? ['open', [u.href]] : platform === 'win32' ? ['rundll32', ['url.dll,FileProtocolHandler', u.href]] : ['xdg-open', [u.href]];
+}
 function openBrowser(url) {
   try {
-    const [cmd, args] = process.platform === 'darwin' ? ['open', [url]] : process.platform === 'win32' ? ['cmd', ['/c', 'start', '', url]] : ['xdg-open', [url]];
-    spawn(cmd, args, { stdio: 'ignore', detached: true }).on('error', () => {}).unref();
+    const c = browserCommand(url);
+    if (c) spawn(c[0], c[1], { stdio: 'ignore', detached: true, shell: false }).on('error', () => {}).unref();
   } catch {}
 }
 
@@ -97,14 +104,23 @@ export function decodeCiAuth(s) {
   throw new CliError('HEARTHCADE_AUTH is not a value from "hearthcade login --ci". Run that and store what it prints as the secret.');
 }
 
+/** A sign-in belongs to the server it was made on: with HEARTHCADE_URL set to another one, say so instead of quietly using the first. */
+export function checkServer(a, wanted = process.env.HEARTHCADE_URL) {
+  if (!wanted) return a;
+  let same = false; try { same = new URL(a.origin).origin === new URL(wanted).origin; } catch { same = false; }
+  if (!same) throw new CliError(`${a.ci ? 'HEARTHCADE_AUTH is' : 'You are signed in'} for ${a.origin}, but HEARTHCADE_URL is ${wanted}. ${a.ci ? 'Run "hearthcade login --ci" against that server and update the secret' : 'Run: node hearthcade.mjs login'}, or unset HEARTHCADE_URL.`);
+  return a;
+}
 async function loadAuth() {
-  if (process.env.HEARTHCADE_AUTH) return decodeCiAuth(process.env.HEARTHCADE_AUTH);
-  try { return JSON.parse(await readFile(authFile(), 'utf8')); } catch { throw new CliError('Not signed in. Run: node hearthcade.mjs login'); }
+  if (process.env.HEARTHCADE_AUTH) return checkServer(decodeCiAuth(process.env.HEARTHCADE_AUTH));
+  let a; try { a = JSON.parse(await readFile(authFile(), 'utf8')); } catch { throw new CliError('Not signed in. Run: node hearthcade.mjs login'); }
+  return checkServer(a);
 }
 async function saveAuth(a) {
   if (a.ci) return;    // a CI secret is used as it is each run; the server accepts it again until the authorization ends
-  await mkdir(dirname(authFile()), { recursive: true });
+  await mkdir(dirname(authFile()), { recursive: true, mode: 0o700 });
   await writeFile(authFile(), JSON.stringify(a, null, 1), { mode: 0o600 });
+  await chmod(authFile(), 0o600).catch(() => {});   // the mode above only counts when the file is new
 }
 async function refresh(a) {
   const t = await form(`${a.origin}/oauth/token`, { grant_type: 'refresh_token', refresh_token: a.refresh_token, client_id: a.client_id });
@@ -167,11 +183,14 @@ export async function syncFolder(folder, base, { clean = true, log = say, extra 
   const plan = await call(`${base}/plan`, json({ files: manifest, clean }));
   for (const r of plan.rejected || []) log(`refused  ${r.path}: ${r.reason}`);
   log(`${files.length} files: ${plan.upload.length} to upload (${(plan.bytes_to_upload / 1048576).toFixed(1)} MB), ${plan.skip.length} unchanged, ${plan.delete.length} to delete.`);
-  const byPath = new Map(files.map((f) => [f.path, f])), queue = [...plan.upload];
+  // the server stores names composed (NFC); a Mac's file system hands them out decomposed, so a file is found either way
+  const byPath = new Map(files.flatMap((f) => [[f.path.normalize('NFC'), f], [f.path, f]])), queue = [...plan.upload];
   let done = 0;
   async function worker() {
     for (let path; (path = queue.shift());) {
-      const f = byPath.get(path), url = `${base}?path=${encodeURIComponent(path)}&sha=${f.sha}`;
+      const f = byPath.get(path) || byPath.get(String(path).normalize('NFC'));
+      if (!f) { log(`skipped  ${path}: the server asked for a file this folder does not have`); continue; }
+      const url = `${base}?path=${encodeURIComponent(path)}&sha=${f.sha}`;
       for (let attempt = 0; ; attempt++) {
         try { await call(url, { method: 'PUT', headers: { 'content-length': String(f.size) }, body: Readable.toWeb(createReadStream(f.full)), duplex: 'half' }); break; }
         catch (e) { if (attempt >= 2) throw e; await sleep(1500 * 2 ** attempt); }
@@ -197,6 +216,14 @@ function projectOf(flags, cfg) {
   const p = flags.project || process.env.HEARTHCADE_PROJECT || cfg.project;
   if (!p) throw new CliError(`Which project? Pass --project <id or slug>, or run init in this folder first (it writes ${CONFIG}).`);
   return String(p);
+}
+
+/** True for a relative path that stays inside `root` (no drive, no leading slash, no .. that climbs out). */
+export function insideFolder(target, root = process.cwd()) {
+  const t = String(target || '');
+  if (!t || isAbsolute(t) || /^[A-Za-z]:/.test(t) || t.includes('\0')) return false;
+  const abs = resolve(root, t), base = resolve(root);
+  return abs.startsWith(base + sep);
 }
 
 // ---------- commands ----------
@@ -235,7 +262,9 @@ async function cmdInit(flags) {
   if (engine) {
     const kit = await tool('engine_kit', { action: 'files', engine });
     for (const f of kit.files || []) {
-      const isGcp = /^gcp\.json\b/.test(f.path), target = isGcp ? (existsSync(build) ? join(build, 'gcp.json') : join('.hearthcade', 'gcp.json')) : f.path.split(' (')[0];
+      const isGcp = /^gcp\.json\b/.test(f.path), target = isGcp ? (existsSync(build) ? join(build, 'gcp.json') : join('.hearthcade', 'gcp.json')) : String(f.path).split(' (')[0];
+      // the kit's files belong in this project folder: a path that leads out of it is never written
+      if (!isGcp && !insideFolder(target)) { say(`skipped  ${target} (not a path inside this folder)`); continue; }
       if (existsSync(target) && !flags.force) { say(`kept     ${target} (it exists; --force replaces it)`); continue; }
       await mkdir(dirname(target), { recursive: true });
       await writeFile(target, f.text);

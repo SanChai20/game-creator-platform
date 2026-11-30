@@ -211,7 +211,13 @@ public class HearthCadeWindow : EditorWindow {
     Run(args);
   }
 
-  static string Q(string s) => "\"" + s.Replace("\"", "'") + "\"";
+  // One argument of the command line. A backslash right before the closing quote would escape it (a folder written as
+  // "Builds\", a note that ends in one), so trailing backslashes are doubled.
+  static string Q(string s) {
+    s = s.Replace("\"", "'");
+    int n = 0; while (n < s.Length && s[s.Length - 1 - n] == '\\') n++;
+    return "\"" + s + new string('\\', n) + "\"";
+  }
 
   void Run(string args) {
     busy = true;
@@ -279,10 +285,14 @@ exports.onAfterBuild = async function (options, result) {
   if (!own.deploy) return;
   const root = Editor.Project.path, cli = path.join(root, '.hearthcade', 'hearthcade.mjs'), config = path.join(root, 'hearthcade.json');
   if (!fs.existsSync(cli) || !fs.existsSync(config)) { console.warn('[HearthCade] Run: node hearthcade.mjs init --engine cocos (in the project folder) first.'); return; }
-  const project = JSON.parse(fs.readFileSync(config, 'utf8')).project;
-  const args = [cli, 'deploy', result.dest, '--project', String(project), '--config', config, '--note', 'Built in Cocos Creator'].concat(own.publish ? ['--publish'] : []);
+  let project = '';
+  try { project = String(JSON.parse(fs.readFileSync(config, 'utf8')).project || ''); } catch (e) { project = ''; }
+  // a project is its id or its address: letters, digits, dashes. Anything else in hearthcade.json is not passed on.
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(project)) { console.warn('[HearthCade] hearthcade.json has no usable "project" (its id or address). Run: node hearthcade.mjs init --engine cocos'); return; }
+  const args = [cli, 'deploy', result.dest, '--project', project, '--config', config, '--note', 'Built in Cocos Creator'].concat(own.publish ? ['--publish'] : []);
   console.log('[HearthCade] Deploying ' + result.dest + ' and checking it in a browser (one to two minutes)…');
-  const p = spawn(node(), args, { cwd: root, shell: process.platform === 'win32' });
+  // node is started directly, never through a shell: the arguments (paths with spaces, the project) reach it as they are
+  const p = spawn(node(), args, { cwd: root, shell: false, windowsHide: true });
   p.stdout.on('data', (d) => console.log('[HearthCade] ' + String(d).trim()));
   p.stderr.on('data', (d) => console.warn('[HearthCade] ' + String(d).trim()));
   p.on('error', (e) => console.error('[HearthCade] Could not run node (' + e.message + '). Install Node 18 or newer, or set HEARTHCADE_NODE.'));

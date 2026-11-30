@@ -26,10 +26,16 @@ const games = {
   },
   generic: { 'index.html': `<!doctype html><html><head></head><body><canvas></canvas><script>setTimeout(()=>{${DRAW};draw()},300)</script></body></html>` },
   broken: { 'index.html': '<!doctype html><html><head></head><body><canvas></canvas><script>setTimeout(()=>{throw new Error("RuntimeError: Aborted(CompileError: WebAssembly.instantiate(): expected magic word)")},200)</script></body></html>' },
+  // the page hooks fetch after the adapter did (an engine's own network layer, an analytics library)
+  wrapped: { 'index.html': `<!doctype html><html><head></head><body><canvas></canvas><script>const inner=window.fetch;window.__mine=function(){return inner.apply(this,arguments)};window.fetch=window.__mine;setTimeout(()=>{${DRAW};draw()},300)</script></body></html>` },
+  // a WebAssembly app that builds its page from elements: nothing is ever drawn on a canvas
+  nocanvas: { 'index.html': '<!doctype html><html><head></head><body><p>ui</p><script>document.body.appendChild(document.createElement("button")).textContent="play"</script></body></html>' },
+  // an engine page gets the token path as its <base> (stable-url): a link to a place on the page must stay on the page
+  links: { 'index.html': `<!doctype html><html><head></head><body><canvas></canvas><a id="l" href="#about">about</a><a id="m" href="#">menu</a><script>${DRAW};draw()</script></body></html>` },
   own: { 'index.html': `<!doctype html><html><head></head><body><canvas></canvas><script>${DRAW};draw();setTimeout(()=>GCP.ready({mine:1}),1500)</script></body></html>` },
 };
 
-async function run(id, engineId = id, autoAdapt = true) {
+async function run(id, engineId = id, autoAdapt = true, after = null) {
   const files = games[id];
   const env = {
     PREFIX: 'v/', GAME_ID: 'g1', ENV: 'live', PLAY_KEY: 'k', PLATFORM: `http://localhost:${PLAT}`, MANIFEST: JSON.stringify({ engine: { id: engineId, autoAdapt } }),
@@ -53,7 +59,8 @@ async function run(id, engineId = id, autoAdapt = true) {
     let f = null;
     for (let i = 0; i < 50 && !f; i++) { f = page.frames().find((x) => x.url().startsWith(`http://localhost:${GAME}`)); if (!f) await page.waitForTimeout(100); }
     await f.waitForFunction(() => window.__GCP && (window.__GCP.ready || window.__GCP.fatal), null, { timeout: 15000 }).catch(() => {});
-    return await f.evaluate(() => ({ ready: window.__GCP.ready, fatal: window.__GCP.fatal, stats: window.__GCP.stats, progress: window.__GCP.progress, started: !!window.__started, own: window.__p || null, title: document.title, adapter: window.__GCP_ADAPT && window.__GCP_ADAPT.engine, capture: !!window.__GCP.capture }));
+    if (after) return await after(page, () => page.frames().find((x) => x.url().startsWith(`http://localhost:${GAME}`)));
+    return await f.evaluate(() => ({ ready: window.__GCP.ready, fatal: window.__GCP.fatal, stats: window.__GCP.stats, progress: window.__GCP.progress, started: !!window.__started, own: window.__p || null, title: document.title, adapter: window.__GCP_ADAPT && window.__GCP_ADAPT.engine, capture: !!window.__GCP.capture, kept: window.__mine ? window.fetch === window.__mine : null }));
   } finally { await browser.close(); game.close(); plat.close(); }
 }
 
@@ -68,6 +75,18 @@ const generic = await run('generic', 'emscripten');
 assert.equal(generic.ready, true, 'generic ready'); assert.equal(generic.adapter, 'generic'); assert.equal(generic.stats.why, 'frames');
 const broken = await run('broken', 'emscripten');
 assert.equal(broken.ready, false); assert.match(String(broken.fatal), /CompileError/);
+// the adapter takes its own hooks off when it is done, and leaves a hook the page put on top of them where it is
+const wrapped = await run('wrapped', 'emscripten');
+assert.equal(wrapped.ready, true, 'wrapped ready'); assert.equal(wrapped.kept, true, 'the page\'s fetch hook survived the adapter');
+const nocanvas = await run('nocanvas', 'emscripten');
+assert.equal(nocanvas.ready, true, 'a page with no canvas is up once it is quiet'); assert.equal(nocanvas.stats.why, 'idle');
+const links = await run('links', 'emscripten', true, async (page, frame) => {
+  await frame().evaluate(() => { window.__same = 1; document.querySelector('#l').click(); document.querySelector('#m').click(); });
+  await page.waitForTimeout(700);
+  return frame().evaluate(() => ({ same: window.__same || 0, path: location.pathname, base: document.baseURI, fixes: window.GCP.runtime.fixes }));
+});
+assert.ok(links.fixes.includes('stable-url')); assert.equal(links.path, '/index.html'); assert.match(links.base, /\/~t\//);
+assert.equal(links.same, 1, 'a click on <a href="#about"> did not load the game again');
 // a game that starts itself (deploy saw GCP.ready(), or gcp.json engine.auto_adapt false) gets no adapter
 const own = await run('own', 'emscripten', false);
 assert.equal(own.ready, true); assert.deepEqual(own.stats, { mine: 1 }); assert.equal(own.adapter, undefined);
