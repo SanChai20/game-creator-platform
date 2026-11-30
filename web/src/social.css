@@ -33,10 +33,10 @@
 .fr-dot.busy { background: var(--bad); }
 .fr-dot.offline, .fr-dot.invisible { background: transparent; box-shadow: inset 0 0 0 2px var(--text-3); }
 
-.fr-inviting { display: grid; gap: 4px; margin: 12px 14px 0; padding: 12px 14px; border-radius: var(--r-md); background: rgb(var(--accent-rgb) / .1); border: 1px solid rgb(var(--accent-rgb) / .35); font-size: 13.5px; flex: none; }
+.fr-inviting { display: grid; gap: 4px; margin: 12px 14px 0; padding: 12px 14px; border-radius: var(--r-md); background: rgb(var(--text-rgb) / .06); font-size: 13.5px; flex: none; }
 .fr-inviting span { color: var(--text-2); }
 .fr-invites { display: grid; gap: 8px; padding: 12px 14px 0; flex: none; max-height: 34vh; overflow-y: auto; }
-.fr-invite { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: var(--r-md); background: rgb(var(--accent-rgb) / .1); }
+.fr-invite { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: var(--r-md); background: rgb(var(--text-rgb) / .06); }
 .fr-invite-text { display: grid; gap: 2px; flex: 1; min-width: 0; font-size: 13.5px; }
 .fr-invite-text span, .fr-invite-text small { color: var(--text-2); overflow-wrap: anywhere; }
 
@@ -78,8 +78,8 @@ button.fr-main:hover { background: rgb(var(--text-rgb) / .055); }
 .fr-msgs { flex: 1; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 6px; padding: 14px; }
 .fr-older { align-self: center; padding: 6px 12px; border-radius: 14px; font-size: 12.5px; color: var(--text-2); background: rgb(var(--text-rgb) / .06); }
 .fr-bubble { align-self: flex-start; max-width: 82%; padding: 9px 13px; border-radius: 14px 14px 14px 4px; background: rgb(var(--text-rgb) / .07); font-size: 14.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
-.fr-bubble.mine { align-self: flex-end; border-radius: 14px 14px 4px 14px; background: var(--accent); color: var(--on-accent); box-shadow: 0 4px 12px -4px rgb(var(--accent-rgb) / .4); }
-.fr-bubble.invite { display: grid; gap: 6px; border-radius: var(--r-md); background: rgb(var(--accent-rgb) / .12); color: var(--text); white-space: normal; }
+.fr-bubble.mine { align-self: flex-end; border-radius: 14px 14px 4px 14px; background: var(--text); color: var(--paper); }
+.fr-bubble.invite { display: grid; gap: 6px; border-radius: var(--r-md); background: rgb(var(--text-rgb) / .07); color: var(--text); white-space: normal; }
 .fr-bubble.invite.mine { background: rgb(var(--text-rgb) / .06); }
 .fr-bubble.invite small, .fr-bubble.invite span { color: var(--text-2); font-size: 12.5px; }
 .fr-compose { display: flex; align-items: flex-end; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--line); background: rgb(var(--text-rgb) / .015); flex: none; }

@@ -278,7 +278,7 @@ a.pg-step:hover, button.pg-step:hover { background: none; }
 /* MCP project scope selector (Device page & Console connected agents) */
 .scope-box { display: grid; gap: 10px; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--r-md); background: rgb(var(--text-rgb) / .018); }
 .scope-opt { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface); cursor: pointer; transition: border-color var(--dur-fast), background-color var(--dur-fast); }
-.scope-opt.on { border-color: var(--accent); background: rgb(var(--accent-rgb) / .055); }
+.scope-opt.on { border-color: transparent; background: rgb(var(--text-rgb) / .075); }
 .scope-opt input[type="radio"] { margin-top: 3px; accent-color: var(--accent); }
 .scope-opt b { display: block; font-size: 14px; line-height: 1.3; }
 .scope-opt small { display: block; color: var(--text-3); font-size: 12.5px; margin-top: 2px; }
@@ -341,7 +341,7 @@ a.scope-tag:hover { border-color: var(--edge); color: var(--text); }
 .row-menu-btn.on .row-menu-caret { transform: rotate(180deg); }
 .pop.row-menu { z-index: var(--z-modal); min-width: 190px; }
 .pop.row-menu button { text-align: left; white-space: nowrap; }
-.pop.row-menu button:focus-visible { outline: none; background: rgb(var(--accent-rgb) / .12); }
+.pop.row-menu button:focus-visible { outline: none; background: rgb(var(--text-rgb) / .09); }
 .bars { display: flex; align-items: flex-end; gap: 3px; height: 128px; }
 .bars > div { position: relative; flex: 1; min-width: 2px; background: var(--accent); border-radius: 1px 1px 0 0; transition: background-color var(--dur-fast); }
 .bars > div.zero { background: var(--line-2); }

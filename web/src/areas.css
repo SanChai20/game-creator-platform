@@ -46,8 +46,8 @@ html[data-area="admin"] { --area: var(--warn); --area-rgb: var(--warn-rgb); }
 
 /* phones: the tab bar's Create and Admin take their area's colour */
 @media (max-width: 900px) {
-  .tabbar a.is-create.on::before, .tabbar a.is-admin.on::before { background: rgb(var(--a-rgb) / .14); }
-  .tabbar a.is-create.on, .tabbar a.is-admin.on { color: var(--a); }
+  .tabbar a.is-create.on::before, .tabbar a.is-admin.on::before { background: rgb(var(--text-rgb) / .075); }
+  .tabbar a.is-create.on, .tabbar a.is-admin.on { color: var(--text); }
 }
 
 /* a page's eyebrow (Console, Admin) takes its area's colour */

@@ -1,10 +1,10 @@
-import { Component, StrictMode, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { Component, StrictMode, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { TOKENS_CSS } from './ui/tokens';
 import './ui/ui.css';
 import './app.css';
 import './store.css';
-import { api, AppCtx, LANGS, langReady, Link, loginUrl, navigate, setLang, setTrialRules, t, useLang, useLocation, type Config, type Lang, type Me } from './lib';
+import { api, AppCtx, langReady, Link, loginUrl, navigate, setTrialRules, t, useLang, useLocation, type Config, type Me } from './lib';
 import { Button, CelScene, EmptyState } from './ui';
 import { AppSkeleton, RouteSkeleton } from './skeletons';
 
@@ -14,7 +14,6 @@ const seen = (e: Event) => { const el = e.target; if (el instanceof HTMLImageEle
 document.addEventListener('load', seen, true); document.addEventListener('error', seen, true);
 import { fxPref, setFxPref } from './ui/fx';
 import { Icon } from './ui/icons';
-import { onTheme, setTheme, theme } from './ui/theme';
 
 // The design tokens are defined once in ui/tokens.ts and shared with the Worker's server-rendered pages.
 document.head.insertAdjacentHTML('afterbegin', `<style id="tokens">${TOKENS_CSS}</style>`);
@@ -30,6 +29,7 @@ import { Analytics } from './pages/Analytics';
 import { Team, TeamProject } from './pages/Team';
 import { Earnings } from './pages/Earnings';
 import { Workbench } from './pages/Workbench';
+import { LangPicker, ThemeSwitch } from './prefs-ui';
 import { useChromeless } from './chromeless';
 import { Admin } from './pages/Admin';
 import { Device } from './pages/Device';
@@ -67,26 +67,6 @@ import { ConfirmHost } from './confirm';
 /** Sign in and Create account stand alone: no top bar, store bar or footer, only the panel and a way home. */
 const isBare = (path: string) => /^\/(login|signup|tv)\/?$/.test(path);
 const isStore = (path: string) => path === '/' || path === '/browse' || path === '/categories' || path === '/queue' || path.startsWith('/c/') || path.startsWith('/g/') || path.startsWith('/creator/');
-
-/** The language menu: a native select (keyboard, screen readers and phones get their own picker), showing a short code in the top bar. */
-function LangPicker({ short }: { short?: boolean }) {
-  const lang = useLang(), cur = LANGS.find((l) => l.code === lang)!;
-  return (
-    <label className={'lang' + (short ? '' : ' foot-lang')} title={t('Language', '语言')}>
-      <span aria-hidden="true">{short ? cur.short : cur.name}</span><i aria-hidden="true" />
-      <select value={lang} onChange={(e) => void setLang(e.target.value as Lang)} aria-label={t('Language', '语言')}>
-        {LANGS.map((l) => <option key={l.code} value={l.code} lang={l.tag}>{l.name}</option>)}
-      </select>
-    </label>
-  );
-}
-
-/** Day or night. It follows the device until someone picks one here. */
-function ThemeSwitch({ label }: { label?: boolean }) {
-  const cur = useSyncExternalStore(onTheme, theme), next = cur === 'night' ? 'day' : 'night';
-  const name = cur === 'night' ? t('Dark', '深色') : t('Light', '浅色');
-  return <button type="button" className={label ? 'tool-btn' : 'icon-btn'} onClick={() => setTheme(next)} aria-label={t('Switch theme', '切换主题')} title={t('Switch theme', '切换主题')}><Icon kind={cur === 'night' ? 'moon' : 'sun'} />{label && <span>{t('Theme', '主题')}: {name}</span>}</button>;
-}
 
 /** How the top bar fits its width: how many places stay in the row (the rest go under More), and whether the search
  *  box folds to a button that opens it across the bar. It folds the search first, then moves places from the end.

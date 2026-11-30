@@ -188,7 +188,7 @@
 .chal-week { padding: 16px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); align-content: start; }
 .chal-board { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
 .chal-board li { display: flex; gap: 10px; align-items: baseline; padding: 4px 8px; border-radius: var(--r-sm); }
-.chal-board li.me { background: var(--accent-wash); }
+.chal-board li.me { background: rgb(var(--text-rgb) / .075); font-weight: 650; }
 .chal-rank { width: 1.5em; color: var(--text-3); font-variant-numeric: tabular-nums; }
 .chal-streak { font-weight: 600; }
 .chal-bar { height: 10px; border-radius: 999px; background: var(--sunk); overflow: hidden; }
@@ -255,8 +255,8 @@
 .cover-up-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
 @media (max-width: 520px) { .cover-up, .cover-up.compact { grid-template-columns: 1fr; } }
 
-/* the event page's "take part" card (jam-ui.tsx EnterCard): a soft tinted callout, the steps numbered in plates */
-.jam-enter { background: rgb(var(--accent-rgb) / .07); border-color: rgb(var(--accent-rgb) / .25); }
+/* the event page's "take part" card (jam-ui.tsx EnterCard): a quiet neutral callout, the steps numbered in plates */
+.jam-enter { background: rgb(var(--text-rgb) / .045); border-color: transparent; box-shadow: none; }
 .jam-enter-h { font: 800 22px/1.15 var(--font-display); }
 .jam-enter select.input { min-width: min(100%, 280px); }
 .jam-steps { counter-reset: step; list-style: none; display: grid; gap: 10px; margin: 0; padding: 0; }
