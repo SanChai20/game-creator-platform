@@ -8,7 +8,7 @@ import vm from 'node:vm';
 const SDK = fs.readFileSync(new URL('../web/public/sdk/gcp.js', import.meta.url), 'utf8');
 
 /** Runs the SDK in a small fake page. before(ctx) runs in the page first (to take features away, as an old browser would). */
-function load({ framed = true, before = '', storageThrows = false, navigator = {}, styles = [] } = {}) {
+function load({ framed = true, before = '', storageThrows = false, navigator = {}, styles = [], config = {}, path = '/' } = {}) {
   const noop = () => {}, listeners = {}, posted = [], timers = [];
   class Element extends EventTarget { constructor(id) { super(); this.id = id; this.attrs = {}; this.isConnected = true; } setAttribute(k, v) { this.attrs[k] = v; } removeAttribute(k) { delete this.attrs[k]; } }
   class Document extends EventTarget {}
@@ -17,18 +17,18 @@ function load({ framed = true, before = '', storageThrows = false, navigator = {
   const doc = new Document();
   Object.assign(doc, { documentElement: html, head: { appendChild: noop }, body: null, getElementById: () => null, createElement: () => ({ getContext: () => null, style: {}, setAttribute: noop }), querySelector: () => null });
   const parent = { postMessage: (m) => posted.push(m) };
-  const win = { addEventListener: (k, f) => { (listeners[k] ||= []).push(f); }, requestAnimationFrame: () => 0, location: { search: '', pathname: '/', hash: '' }, history: { replaceState: noop } };
+  const win = { addEventListener: (k, f) => { (listeners[k] ||= []).push(f); }, requestAnimationFrame: () => 0, location: { search: '', pathname: path, hash: '', origin: 'https://g.example', href: 'https://g.example' + path }, history: { state: null, replaceState: (_s, _t, u) => { win.location.pathname = u.split('?')[0]; win.location.href = 'https://g.example' + u; } } };
   win.parent = framed ? parent : win;
   const nav = Object.assign(new Navigator(), navigator);
   const store = { getItem: () => null, setItem: noop, removeItem: noop };
   const ctx = {
     window: win, location: win.location, history: win.history, URLSearchParams, console: { ...console, error: noop }, navigator: nav, Navigator, parent: win.parent,
     addEventListener: win.addEventListener, matchMedia: () => ({ matches: false, addEventListener: noop }), screen: { width: 1920, height: 1080 },
-    document: doc, Element, Document, EventTarget, Event, DOMException, getComputedStyle: () => ({}),
+    document: doc, Element, Document, EventTarget, Event, DOMException, URL, getComputedStyle: () => ({}),
     performance: { now: () => 0, timeOrigin: 1.7e12 }, setTimeout: (f) => { timers.push(f); return timers.length; }, clearTimeout: noop, setInterval: () => 0, clearInterval: noop,
     __styles: styles, fetch: () => Promise.reject(new Error('offline')), Blob: class {}, Int8Array, Uint8Array, Float32Array, ArrayBuffer, DataView, Map, Set, WeakMap, WeakSet, Reflect, Symbol, Promise,
   };
-  if (framed) ctx.__GCP_CONFIG = { api: 'https://p.example', token: '', gameId: 'g', version: 1, env: 'live', base: '', player: { id: 'u', name: 'U' }, kind: 'player', session: 's' };
+  if (framed) ctx.__GCP_CONFIG = { api: 'https://p.example', token: '', gameId: 'g', version: 1, env: 'live', base: '', player: { id: 'u', name: 'U' }, kind: 'player', session: 's', ...config };
   win.window = win; Object.assign(win, ctx);
   Object.defineProperty(win, 'localStorage', { configurable: true, get: () => { if (storageThrows) throw new DOMException('The operation is insecure.', 'SecurityError'); return store; } });
   Object.defineProperty(win, 'sessionStorage', { configurable: true, get: () => { if (storageThrows) throw new DOMException('The operation is insecure.', 'SecurityError'); return store; } });
@@ -221,4 +221,32 @@ test('splash-handoff: never while the page is held for its fonts', () => {
   assert.equal(styles.find((s) => s.id === 'gcp-font-hold').removed, true);
   l.flush();
   assert.equal(l.posted.filter((m) => m && m.gcp === 'shown').length, 1);
+});
+
+test('stable-url: an engine export sees its address without the play token, and its requests get it back', async () => {
+  const base = '/~t/TOKEN123456789012';
+  const before = `document.baseURI = 'https://g.example${base}/'; fetch = window.fetch = (u) => { __seen.push(String(u)); return Promise.resolve({}); };`;
+  const off = load({ config: { base }, path: base + '/index.html' });
+  assert.equal(off.GCP.runtime.fixes.includes('stable-url'), false);   // not an engine export: left as it is
+  const { win, GCP } = load({ config: { base, engine: 'unity' }, path: base + '/index.html', before: `var __seen = []; ${before}` });
+  assert.ok(GCP.runtime.fixes.includes('stable-url'));
+  assert.equal(win.location.pathname, '/index.html');
+  await win.fetch('/Build/Web.data');
+  await win.fetch('Build/Web.wasm');
+  await win.fetch('https://g.example/StreamingAssets/a.json');
+  await win.fetch('https://cdn.example/x.js');
+  const got = vm.runInContext('__seen', win);
+  // a relative address already resolves through <base>, so it is left as it is
+  assert.deepEqual([...got], [`https://g.example${base}/Build/Web.data`, 'Build/Web.wasm', `https://g.example${base}/StreamingAssets/a.json`, 'https://cdn.example/x.js']);
+});
+
+test('service-worker-guard: an engine\'s own service worker is never installed', async () => {
+  const { GCP, win } = load({ navigator: { serviceWorker: { register: () => Promise.resolve('installed') } } });
+  assert.ok(GCP.runtime.fixes.includes('service-worker-guard'));
+  let settled = false;
+  win.navigator.serviceWorker.register('sw.js').then(() => { settled = true; }, () => { settled = true; });
+  assert.equal((await win.navigator.serviceWorker.getRegistrations()).length, 0);
+  assert.equal(await win.navigator.serviceWorker.getRegistration(), undefined);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(settled, false);
 });

@@ -270,19 +270,27 @@ function fontHrefs(env, base) {
   return Array.isArray(list) ? list.filter((p) => typeof p === 'string' && p && !p.includes('..')).slice(0, 8).map((p) => `${base}/${encodeURI(p.replace(/^\/+/, ''))}`) : [];
 }
 
-function inject(html, env, auth, token, base) {
+/** The folder of a page path, with its slashes: '/index.html' → '/', '/sub/game.html' → '/sub/'. */
+function dirOf(path) { const p = String(path || '/'); return p.slice(0, p.lastIndexOf('/') + 1) || '/'; }
+
+function inject(html, env, auth, token, base, page = '/') {
   const manifest = JSON.parse(env.MANIFEST || '{}');
   if (manifest.imports) manifest.imports = rehome(manifest.imports, env.PLATFORM);
   const cfg = {
     api: env.PLATFORM, token, gameId: env.GAME_ID, slug: env.SLUG, title: env.TITLE, version: Number(env.VERSION), env: env.ENV, base,
     player: { id: auth.u, name: auth.n, guest: String(auth.u).startsWith('guest_') }, kind: auth.k, session: auth.s,
   };
+  // An engine export sees its address without the play token (the SDK's stable-url fix); the token path goes in <base>,
+  // so every relative address still carries it. Only when the page has no <base> of its own (the first one wins).
+  const engine = manifest.engine && typeof manifest.engine.id === 'string' ? manifest.engine.id : null;
+  const tokenBase = engine && /\/~t\/[^/]+$/.test(base) && !/<base[\s>]/i.test(html) ? `${base}${dirOf(page)}` : null;
+  if (engine) cfg.engine = engine;
   // The game's fonts start downloading with the page instead of when its code first draws text, and the SDK keeps the
   // page out of sight until they are in (the runtime's font-ready fix), so a loading screen is never drawn in a stand-in
   // font first and then again in the game's own once it arrives.
   const fonts = fontHrefs(env, base);
   if (fonts.length) cfg.fonts = fonts;
-  let head = fonts.map((h) => `<link rel="preload" as="font" href="${esc(h)}" crossorigin data-gcp-font>`).join('')
+  let head = (tokenBase ? `<base href="${esc(tokenBase)}">` : '') + fonts.map((h) => `<link rel="preload" as="font" href="${esc(h)}" crossorigin data-gcp-font>`).join('')
     + `<script>window.__GCP_CONFIG=${JSON.stringify(cfg).replace(/</g, '\\u003c')}</script><script src="${env.PLATFORM}/sdk/gcp.js"></script>`;
   // One import map for the whole page. If the game wrote its own, leave it alone (browsers only honour the first).
   if (manifest.imports && Object.keys(manifest.imports).length && !/<script[^>]+type=["']importmap["']/i.test(html)) {
@@ -398,7 +406,7 @@ export async function handle(request, env, ctx, base = '') {
       'referrer-policy': 'strict-origin-when-cross-origin',
       ...isolationHeaders(env, true),
     });
-    return new Response(inject(await obj.text(), env, auth, token, base), { headers });
+    return new Response(inject(await obj.text(), env, auth, token, base, encodeURI(path)), { headers });
   }
 
   // Every other file needs the same play token as the page (the page's cookie comes along with its own requests), so a

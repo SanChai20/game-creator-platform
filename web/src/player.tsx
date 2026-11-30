@@ -176,7 +176,10 @@ function savePos(seed: string, portrait: boolean, p: BtnPos) { try { localStorag
 /** The menu button's size and the room kept around it at the screen's edges. */
 const BTN = 40, BTN_EDGE = 4;
 /** The watchdog: how long a game may go without answering before the player offers Wait or Quit game (ms). */
-const HUNG_MS = 4000, HUNG_BOOT_MS = 20000, HUNG_WAIT_MS = 15000;
+/** Before the game says it is ready (GCP.ready(): a pong with ready, or { gcp: 'ready' }) it may still be loading: an engine
+    compiling tens of megabytes of WebAssembly holds the page for many seconds, so it gets HUNG_BOOT_MS; once it is up, a
+    main thread that stops answering for HUNG_MS is stuck (a long garbage-collection or shader pause stays under it). */
+const HUNG_MS = 6000, HUNG_BOOT_MS = 45000, HUNG_WAIT_MS = 15000;
 const NO_INSETS: Insets = { top: 0, right: 0, bottom: 0, left: 0 };
 /** The screen's safe-area insets (notch, rounded corners, home indicator) in CSS px. A frame cannot see them itself. */
 function safeInsets(): Insets {
@@ -550,16 +553,20 @@ export function Stage({ poster, seed, url, children, onTrialOver, onSessionEnded
   }, []);
   useEffect(() => {
     if (!url) { setHung(false); return; }
-    let n = 0, lastPong = 0, loadedAt = 0, quietUntil = 0, dead = false;
-    const onMsg = (e: MessageEvent) => { if (e.source === frame.current?.contentWindow && e.data?.gcp === 'pong') { lastPong = performance.now(); if (dead) { dead = false; setHung(false); } } };
-    const onLoad = () => { loadedAt = performance.now(); };
+    let n = 0, lastPong = 0, loadedAt = 0, quietUntil = 0, dead = false, up = false;
+    const onMsg = (e: MessageEvent) => {
+      if (e.source !== frame.current?.contentWindow) return;
+      if (e.data?.gcp === 'ready') { up = true; lastPong = performance.now(); return; }
+      if (e.data?.gcp === 'pong') { lastPong = performance.now(); if (e.data.ready) up = true; if (dead) { dead = false; setHung(false); } }
+    };
+    const onLoad = () => { loadedAt = performance.now(); up = false; };
     const el = frame.current; el?.addEventListener('load', onLoad); addEventListener('message', onMsg);
     const tick = () => {
       frame.current?.contentWindow?.postMessage({ gcp: 'ping', n: ++n }, '*');
       const now = performance.now();
       if (document.visibilityState !== 'visible') { lastPong = Math.max(lastPong, now - 1000); return; }   // hidden tabs are throttled
-      // Before its first answer a game may still be loading: give it longer.
-      const late = lastPong ? now - lastPong > HUNG_MS : loadedAt > 0 && now - loadedAt > HUNG_BOOT_MS;
+      // Until it is ready a game may still be loading: give it longer.
+      const late = up ? now - lastPong > HUNG_MS : (lastPong ? now - lastPong : loadedAt > 0 ? now - loadedAt : 0) > HUNG_BOOT_MS;
       if (late && !dead && now > quietUntil) { dead = true; setHung(true); }
     };
     const i = setInterval(tick, 1000);

@@ -37,7 +37,7 @@
   //     behaviour only on the devices that need it);
   //   - it never throws: a fix that cannot be applied is skipped, and the game runs as it would without it;
   //   - a game that handles something itself wins (its own CSS, its own touch controls, its own context-loss handling).
-  var RT = S.runtime = { version: '2.18.0', fixes: {} };
+  var RT = S.runtime = { version: '2.19.0', fixes: {} };
   function fix(id, active) { RT.fixes[id] = !!active; return !!active; }
 
   // ---- Fonts before the first frame. A game draws its loading screen at once, often in a canvas, while its fonts are
@@ -126,6 +126,77 @@
 
   // Keep the play token out of the address bar (the game Worker also set it as a cookie).
   if (q.has('gcp_t')) { try { q.delete('gcp_t'); history.replaceState(null, '', location.pathname + (q.toString() ? '?' + q : '') + location.hash); } catch (e) { /* sandboxed */ } }
+
+  // ---- Stable addresses for engine exports. The play token travels in the path (/~t/<token>/index.html), and it is new
+  // every session. Engines key what they keep by the page's address: Unity's persistentDataPath and PlayerPrefs, IndexedDB
+  // file systems, caches. So an engine export (cfg.engine) sees its address without the token: the game Worker puts the
+  // token path in the page's <base>, so every relative address still carries it, the address bar drops it, and requests
+  // the engine makes to the game's own site from root paths or from that address (fetch, XMLHttpRequest, workers,
+  // worklets) get it back on the way out. Anything else on the site still has the play cookie where browsers keep it.
+  (function () {
+    var base = cfg && cfg.base || '', m = /^(.*)\/~t\/[^/]+$/.exec(base);
+    if (!m || !cfg.engine || standalone || !window.history || typeof URL !== 'function') return;
+    var root = m[1];
+    try {
+      var p = location.pathname;
+      if (p.indexOf(base + '/') !== 0) return;
+      history.replaceState(history.state, '', root + p.slice(base.length) + location.search + location.hash);
+    } catch (e) { return; }
+    fix('stable-url', true);
+    var withToken = S.withToken = function (a) {
+      try {
+        if (a == null || (typeof a !== 'string' && !(a instanceof URL))) return a;
+        var u = new URL(String(a), document.baseURI);
+        if (u.origin !== location.origin || u.pathname.indexOf(base + '/') === 0) return a;
+        var rest = root && u.pathname.indexOf(root + '/') === 0 ? u.pathname.slice(root.length) : u.pathname;
+        if (/^\/~t\//.test(rest)) return a;
+        u.pathname = base + rest;
+        return u.href;
+      } catch (e) { return a; }
+    };
+    try {
+      var F = window.fetch;
+      if (typeof F === 'function') window.fetch = function (input, init) {
+        if (typeof Request === 'function' && input instanceof Request) { var t = withToken(input.url); if (t !== input.url) try { input = new Request(t, input); } catch (e) { /* sent as it is */ } }
+        else input = withToken(input);
+        return F.call(this, input, init);
+      };
+    } catch (e) { /* fetch as it is */ }
+    try {
+      var XO = window.XMLHttpRequest && XMLHttpRequest.prototype.open;
+      if (XO) XMLHttpRequest.prototype.open = function (method, url) { var a = Array.prototype.slice.call(arguments); a[1] = withToken(url); return XO.apply(this, a); };
+    } catch (e) { /* XMLHttpRequest as it is */ }
+    var wrapCtor = function (name) {
+      try {
+        var N = window[name]; if (typeof N !== 'function' || typeof Reflect !== 'object') return;
+        var W = function () { var a = Array.prototype.slice.call(arguments); if (a.length) a[0] = withToken(a[0]); return Reflect.construct(N, a, new.target || N); };
+        W.prototype = N.prototype; try { Object.setPrototypeOf(W, N); } catch (e) { /* statics stay on the original */ }
+        window[name] = W;
+      } catch (e) { /* as it is */ }
+    };
+    wrapCtor('Worker'); wrapCtor('SharedWorker');
+    try {
+      var WL = window.Worklet && Worklet.prototype.addModule;
+      if (WL) Worklet.prototype.addModule = function (url, opts) { return WL.call(this, withToken(url), opts); };
+    } catch (e) { /* worklets as they are */ }
+  })();
+
+  // ---- An engine's own service worker is not installed (Construct, Godot's PWA export, GDevelop): the platform caches
+  // the game, a worker of the game's own would keep serving a stale version after an update, and it would answer for
+  // the whole game site. register() then never settles, as on a page that is still waiting for its first worker, so the
+  // engine carries on without one; the registrations the page asks about are none.
+  (function () {
+    var sw = null; try { sw = navigator.serviceWorker; } catch (e) { return; }
+    if (!sw || standalone) return;
+    try {
+      var never = function () { return new Promise(function () { }); };
+      var patch = function (k, f) { try { Object.defineProperty(sw, k, { configurable: true, writable: true, value: f }); } catch (e) { sw[k] = f; } };
+      patch('register', never);
+      patch('getRegistration', function () { return Promise.resolve(undefined); });
+      patch('getRegistrations', function () { return Promise.resolve([]); });
+      fix('service-worker-guard', true);
+    } catch (e) { /* left as it is */ }
+  })();
 
   function note(list, msg) { msg = String(msg).slice(0, 500); if (list.length < 25 && list.indexOf(msg) < 0) list.push(msg); pending.push(msg); }
   var pending = [];
@@ -2122,6 +2193,8 @@
     ready: function (info) {
       fontHold.release(); splash.send('ready');
       if (S.ready) return; S.ready = true; S.readyAt = performance.now(); S.progress = 1; if (info) S.stats = info;
+      // the player's watchdog gives a game that is still loading (an engine compiling its WebAssembly) longer than one that is up
+      if (!standalone && window.parent !== window) try { parent.postMessage({ gcp: 'ready' }, '*'); } catch (e) { /* not framed */ }
       if (YT) { ytFirstFrame(); try { YT.game.gameReady(); } catch (e) { /* older YouTube SDK */ } }
       if (GCP.test.autostart) setTimeout(function () { autostartFns.forEach(function (fn) { try { fn(); } catch (e) { note(S.errors, 'autostart hook threw: ' + (e && e.message || e)); } }); }, 0);
       if (!standalone) { api('beat', { frames: S.frames, active: false, first: true, loadMs: Math.round(S.readyAt - S.boot) }).then(onBeat).catch(function () { }); }
@@ -3336,7 +3409,7 @@
     if (e.source === window.parent && d && e.origin === platformOrigin && d.gcp === 'clip_stop') { clipStop(String(d.id || '').slice(0, 40)); return; }
     // The player's watchdog: an answer proves the game's main thread is free. A game stuck in a long loop cannot answer,
     // and the player then offers Wait or Quit game.
-    if (e.source === window.parent && d && d.gcp === 'ping') { toParent({ gcp: 'pong', n: d.n, frames: S.frames }); return; }
+    if (e.source === window.parent && d && d.gcp === 'ping') { toParent({ gcp: 'pong', n: d.n, frames: S.frames, ready: S.ready }); return; }
     if (e.source === window.parent && d && d.gcp === 'escape_key') { escapeFromPage(); return; }
     if (e.source === window.parent && d && d.gcp === 'pause_request') { pauseRequest(); return; }
     if (e.source === window.parent && d && d.gcp === 'lang') { setLang(d.lang); return; }

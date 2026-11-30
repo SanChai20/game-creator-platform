@@ -332,3 +332,16 @@ test('the player frame may be cross-origin isolated, and the app reloads to ente
   for (const f of ['pages/Game.tsx', 'pages/Project.tsx', 'playtest-ui.tsx']) assert.match(readFileSync(new URL('../web/src/' + f, import.meta.url), 'utf8'), /needsIsolation\(r\.isolated\)/, f);
   assert.match(readFileSync(new URL('../web/src/compat.ts', import.meta.url), 'utf8'), /'wasm-threads': \{ label: '[^']+', platform: true \}/);
 });
+
+test('an engine export gets the token path as its <base>; other games and pages with a <base> do not', async () => {
+  const page = '<!doctype html><html><head><title>x</title></head><body></body></html>';
+  const engine = await served({ 'index.html': page, 'sub/game.html': page, 'own.html': '<html><head><base href="./"></head></html>' }, { MANIFEST: JSON.stringify({ engine: { id: 'unity', name: 'Unity' } }) });
+  const html = await (await engine.get('index.html')).text();
+  assert.match(html, /<head><base href="\/~t\/[^"]+\/">/);
+  assert.match(html, /"engine":"unity"/);
+  assert.match(await (await engine.get('sub/game.html')).text(), /<base href="\/~t\/[^"]+\/sub\/">/);
+  assert.doesNotMatch(await (await engine.get('own.html')).text(), /<base href="\/~t/);
+  const plain = await served({ 'index.html': page });
+  const ph = await (await plain.get('index.html')).text();
+  assert.doesNotMatch(ph, /<base /); assert.doesNotMatch(ph, /"engine"/);
+});
