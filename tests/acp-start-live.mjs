@@ -131,10 +131,21 @@ async function main() {
   await v.until((m) => (m.type === 'state' || m.type === 'status') && m.b === A.id && m.status === 'ready', 30000);
   const team = (await v.until((m) => m.type === 'teams' && m.teams.length === 1)).teams[0];
   assert.equal(team.members.length, 1, 'the agent is the only member: the starter is not one');
-  // the same agent twice in one folder is refused
+  // the same agent again in the folder: its own member, "Mock Two 2", up to four of it
   v.send({ b: st.id, type: 'launch', id: 'L2', agentId: 'mock2' });
-  assert.match((await v.until((m) => m.type === 'launch_result' && m.id === 'L2')).error, /already running/);
-  ok('picked an agent on the page: it starts in the workspace, once');
+  assert.equal((await v.until((m) => m.type === 'launch_result' && m.id === 'L2')).ok, true);
+  const A2 = (await v.until((m) => m.type === 'bridges' && m.bridges.filter((b) => b.agentId === 'mock2').length === 2, 30000)).bridges.find((b) => b.agentId === 'mock2' && b.id !== A.id);
+  assert.equal(A2.agent, 'Mock Two 2'); assert.equal(A2.instance, 2); assert.equal(A2.cwd, game);
+  const team2 = (await v.until((m) => m.type === 'teams' && m.teams[0]?.members.length === 2, 30000)).teams[0];
+  assert.deepEqual(team2.members.map((x) => x.key).sort(), ['mock2', 'mock2#2']);
+  for (const id of ['L3', 'L4']) v.send({ b: st.id, type: 'launch', id, agentId: 'mock2' });
+  for (const id of ['L3', 'L4']) assert.equal((await v.until((m) => m.type === 'launch_result' && m.id === id)).ok, true);
+  v.send({ b: st.id, type: 'launch', id: 'L5', agentId: 'mock2' });
+  assert.match((await v.until((m) => m.type === 'launch_result' && m.id === 'L5')).error, /Up to 4/);
+  await v.until((m) => m.type === 'bridges' && m.bridges.filter((b) => b.agentId === 'mock2').length === 4, 30000);
+  for (const b of v.got.filter((m) => m.type === 'bridges').at(-1).bridges.filter((b) => b.agentId === 'mock2' && b.id !== A.id)) v.send({ b: b.id, type: 'quit' });
+  await v.until((m) => m.type === 'bridges' && m.bridges.filter((b) => b.agentId === 'mock2').length === 1, 30000);
+  ok('picked an agent on the page: it starts in the workspace; the same agent again is its own member, up to four');
 
   // one starter per folder
   const s2 = startBridge(home, [], game);

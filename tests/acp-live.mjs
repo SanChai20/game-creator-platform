@@ -202,14 +202,17 @@ async function main() {
   // two agents in a folder make a team: the second works for the first and is talked to by stepping in (tests/acp-team-live.mjs)
   assert.match((await v1.rpc(C.id, 'session/prompt', { sessionId: cs.result.sessionId, prompt: [{ type: 'text', text: 'hi' }] })).error.message, /works for the lead now/);
   assert.equal((await v1.rpc(C.id, 'session/prompt', { sessionId: cs.result.sessionId, prompt: [{ type: 'text', text: 'hi' }], _intervene: true })).result.stopReason, 'end_turn');
+  // the same agent again: a second run of its own ("Mock Two 2"), stopped below with the first
   v1.send({ b: B, type: 'launch', id: 'L2', agentId: 'mock2' });
-  assert.match((await v1.until((m) => m.type === 'launch_result' && m.id === 'L2')).error, /already running/);
+  assert.equal((await v1.until((m) => m.type === 'launch_result' && m.id === 'L2')).ok, true);
+  const C2 = (await v1.until((m) => m.type === 'bridges' && m.bridges.filter((b) => b.agentId === 'mock2').length === 2, 20000)).bridges.find((b) => b.agentId === 'mock2' && b.id !== C.id);
+  assert.equal(C2.agent, 'Mock Two 2');
   v1.send({ b: B, type: 'launch', id: 'L3', agentId: 'not-in-the-list' });
   assert.match((await v1.until((m) => m.type === 'launch_result' && m.id === 'L3')).error, /Unknown agent/);
   v1.send({ b: C.id, type: 'launch', id: 'L4', agentId: 'mock2' });
   assert.equal((await v1.until((m) => m.type === 'launch_result' && m.id === 'L4')).ok, false, 'a started agent does not start others');
   v1.send({ b: B, type: 'quit' });   // the first one ignores it: it stops only from its terminal
-  v1.send({ b: C.id, type: 'quit' });
+  v1.send({ b: C.id, type: 'quit' }); v1.send({ b: C2.id, type: 'quit' });
   await v1.until((m) => m.type === 'bridges' && !m.bridges.some((b) => b.agentId === 'mock2'), 20000);
   await b1.wait(/Mock Two stopped/);
   assert.ok(v1.got.filter((m) => m.type === 'bridges').at(-1).bridges.some((b) => b.id === B), 'the first agent keeps running');
