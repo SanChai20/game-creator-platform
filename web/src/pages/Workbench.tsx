@@ -518,7 +518,10 @@ function Bench({ bridges, starters, teams, teamError, ov, reloadOv }: { bridges:
       <aside className={`wb-side${isPhone ? ' surface-side' : ''}`} aria-label={t('Agents and sessions', '智能体与会话')}>
         <div className="wb-side-h wb-head">
           <span className="wb-side-t">{t('Agents', '智能体')}{otherAsks > 0 && <Badge tone="accent">{otherAsks}</Badge>}</span>
-          {!grouped.length && addBtn}
+          <span className="wb-side-acts">
+            {!grouped.length && addBtn}
+            <button className="wb-tog on" onClick={() => (isPhone ? setDrawer(false) : setSideOff(true))} title={t('Hide agents and sessions', '隐藏智能体与会话')} aria-label={t('Hide agents and sessions', '隐藏智能体与会话')}><PanelIcon side="left" /></button>
+          </span>
         </div>
         <div className="wb-tree">
           {grouped.map((team) => {
@@ -570,7 +573,7 @@ function Bench({ bridges, starters, teams, teamError, ov, reloadOv }: { bridges:
       {pvShown && <PreviewPane onClose={() => (isNarrow ? setPvTab(false) : setPvOn(false))} closeIcon={isNarrow ? 'back' : 'x'} closeLabel={isNarrow ? t('Back to the conversation', '返回对话') : t('Close the preview', '关闭预览')} />}
 
       <aside className="wb-rail" aria-label={t('Plan and files', '计划与文件')}>
-        <Rail b={b} s={s} tm={tm ?? teamOf(grouped, b)} />
+        <Rail b={b} s={s} tm={tm ?? teamOf(grouped, b)} onClose={() => (isNarrow ? setRail(false) : setRailOff(true))} />
       </aside>
 
       {teamSet && grouped.find((x) => x.place === teamSet) && (
@@ -966,7 +969,8 @@ function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff,
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
           <span>{t('Console', '控制台')}</span>
         </Link>
-        <button className={`wb-tog${sideOff ? '' : ' on'}`} onClick={onSide} aria-pressed={!sideOff} title={sideOff ? t('Show agents and sessions', '显示智能体与会话') : t('Hide agents and sessions', '隐藏智能体与会话')}><PanelIcon side="left" />{sideOff && otherAsks > 0 && <span className="wb-tog-n"><Badge tone="accent">{otherAsks}</Badge></span>}</button>
+        {/* each panel's toggle lives in its own header; a closed panel's comes back here, at its edge */}
+        {sideOff && <button className="wb-tog" onClick={onSide} aria-pressed={!sideOff} title={sideOff ? t('Show agents and sessions', '显示智能体与会话') : t('Hide agents and sessions', '隐藏智能体与会话')}><PanelIcon side="left" />{sideOff && otherAsks > 0 && <span className="wb-tog-n"><Badge tone="accent">{otherAsks}</Badge></span>}</button> }
         <div className="grow stack s">
           <b className="clip">{title}</b>
           <small className="dim clip">{tm?.role === 'lead' ? `${t('Leads the team', '团队主导')} · ` : tm?.role === 'member' ? `${t('Works for {lead}', '为 {lead} 工作', { lead: memberName(tm.lead) })} · ` : ''}{tm?.me.name ? `${tm.me.name} · ` : ''}{agentTitle(b)}{b.init?.agentInfo?.version ? ` ${b.init.agentInfo.version}` : ''} · <span className="mono">{b.info.cwd || b.cwd}</span></small>
@@ -976,7 +980,7 @@ function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff,
           <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="4" width="15" height="11" rx="2" fill="none" stroke="currentColor" strokeWidth="1.5" /><path d="M8.5 7.5v4l3.5-2z" fill="currentColor" /><path d="M7 17.5h6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
           <span>{t('Preview', '预览')}</span>
         </button>
-        <button className={`wb-tog${railOff ? '' : ' on'}`} onClick={onRail} aria-pressed={!railOff} title={t('Plan, files and agent', '计划、文件与智能体')}><PanelIcon side="right" /></button>
+        {railOff && <button className="wb-tog" onClick={onRail} title={t('Show plan, files and agent', '显示计划、文件与智能体')} aria-label={t('Show plan, files and agent', '显示计划、文件与智能体')}><PanelIcon side="right" /></button>}
       </header>
 
       <div className="wb-scroll" ref={scroller} onScroll={onScroll}>
@@ -1585,13 +1589,13 @@ function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled }: { b: Bri
 }
 
 // ----- the side rail: plan, files, agent ----------------------------------------------------------------------------
-function Rail({ b, s, tm }: { b: BridgeState; s: SessionInfo | null; tm: ReturnType<typeof teamOf> }) {
+function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm: ReturnType<typeof teamOf>; onClose: () => void }) {
   const entries = (s && b.transcripts.get(s.sessionId)) || EMPTY;
   const { plan, files, planStale } = useMemo(() => fold(entries), [entries, entries.length]);
   const loading = isRestoring(b, s);
   return (
     <>
-    <div className="wb-rail-h wb-head"><span className="wb-side-t">{t('This session', '本会话')}</span></div>
+    <div className="wb-rail-h wb-head"><span className="wb-side-t">{t('This session', '本会话')}</span><button className="wb-tog on" onClick={onClose} title={t('Hide plan, files and agent', '隐藏计划、文件与智能体')} aria-label={t('Hide plan, files and agent', '隐藏计划、文件与智能体')}><PanelIcon side="right" /></button></div>
     <div className="stack wb-rail-in">
       {tm && <TeamPanel team={tm.team} focus={tm.role === 'member' ? tm.me.key : undefined} />}
       <PlanView plan={plan} loading={loading} stale={planStale && !s?.running} />
