@@ -10,7 +10,8 @@
 // a runaway loop, what happens to tasks when an agent leaves or the lead changes, and what the views and the bridges see.
 //
 // The state belongs to the workbench, not to an agent: a team is keyed by the machine's link and the folder, and its
-// members by agent (one of each agent per folder), so names, roles and the board survive restarts of the agents.
+// members by agent (and which run of it, when one agent runs twice in a folder), so names, roles and the board survive
+// restarts of the agents.
 
 /** Lead mode is the only way a team works. Teams once had a 'parallel' mode; a stored one loads as lead, and an older
  *  console that asks for it changes nothing. The field stays in the view so older consoles keep reading it. */
@@ -123,10 +124,12 @@ export function teamPlace(link: unknown, meta: Record<string, unknown> | null | 
   if (!link || !meta || !meta.cwd) return null;
   return String(link) + '|' + folderKey(meta.cwd, meta.os);
 }
-/** A member of a team: its agent (one of each agent per folder). */
+/** A member of a team: its agent, and which run of it when the console started the same agent again here ("codex#2"). */
 export function memberKey(meta: Record<string, unknown> | null | undefined): string | null {
   if (!meta || !meta.agentId) return null;
-  return meta.agentId === 'custom' ? 'custom:' + String(meta.agent || '').toLowerCase().slice(0, 60) : String(meta.agentId).slice(0, 64);
+  const n = Number.isInteger(meta.instance) && (meta.instance as number) >= 2 && (meta.instance as number) <= 9 ? `#${meta.instance}` : '';
+  // a custom agent's name already carries its number ("My agent 2"), so its key is unique without one
+  return meta.agentId === 'custom' ? 'custom:' + String(meta.agent || '').toLowerCase().slice(0, 60) : String(meta.agentId).slice(0, 64) + n;
 }
 
 /** A folder as the computer sees it: Windows and macOS ignore case, and F:\games, f:/games/ and F:/games are one folder. */
@@ -137,7 +140,7 @@ export function folderKey(cwd: unknown, os: unknown): string {
   return os === 'win32' || os === 'darwin' || /^[a-z]:\//i.test(p) ? p.toLowerCase() : p;
 }
 /**
- * One of each agent per folder per computer: the key two runs of the same agent in the same folder share. The computer is
+ * One of each run of an agent per folder per computer: the key two runs of the same agent (and number) in the same folder share. The computer is
  * its link (the server's, as for teams), not the host name it reports, which two computers can share.
  */
 export function agentPlaceKey(link: unknown, meta: Record<string, unknown> | null | undefined): string | null {
@@ -170,7 +173,9 @@ export function isActive(team: Team, live: Live[]): boolean {
   return live.some((l) => l.key === team.lead && l.team && isReady(l));
 }
 
-export const displayName = (team: Team, key: string, live?: Live[]) => team.members[key]?.name || live?.find((l) => l.key === key)?.agent || key.replace(/^custom:/, '');
+/** A member's key as words, for one that is not connected now: "codex-acp#2" reads "codex-acp 2". */
+const keyLabel = (key: string) => key.replace(/^custom:/, '').replace(/#(\d)$/, ' $1');
+export const displayName = (team: Team, key: string, live?: Live[]) => team.members[key]?.name || live?.find((l) => l.key === key)?.agent || keyLabel(key);
 
 // ----- the lead's tools -----------------------------------------------------------------------------------------------
 export type Fail = { error: string; code: 'not_active' | 'not_lead' | 'paused' | 'limit' | 'bad' | 'busy' | 'unknown' };
@@ -185,7 +190,7 @@ export function dispatch(team: Team, live: Live[], fromKey: string, args: { to?:
   if (!text) return fail('bad', 'The task is empty. Say what the member should do and what to hand back.');
   const to = resolveMember(team, live, args.to);
   if (!to) {
-    const away = resolveMember(team, team.order.map((k, i) => ({ bridge: '', key: k, agent: k.replace(/^custom:/, ''), agentId: k, caps: [], team: true, at: i })), args.to);
+    const away = resolveMember(team, team.order.map((k, i) => ({ bridge: '', key: k, agent: keyLabel(k), agentId: k, caps: [], team: true, at: i })), args.to);
     if (away && !live.some((l) => l.key === away)) return fail('busy', `${displayName(team, away, live)} is not connected now. Give the task to another member, or do it yourself.`);
     const here = team.order.filter((k) => k !== team.lead && live.some((l) => l.key === k));
     return fail('unknown', `No team member called "${cleanLine(args.to, 60)}". Members (pass one of these as "to"): ${here.map((k) => memberLabel(team, k, live)).join(', ') || 'none'}.`);
@@ -229,7 +234,7 @@ export function dispatch(team: Team, live: Live[], fromKey: string, args: { to?:
 
 /** A member as the briefing and the roster write it: "Art (Gemini CLI)", or the agent's name when it has none. */
 export const memberLabel = (team: Team, key: string, live?: Live[]) => {
-  const name = team.members[key]?.name, agent = live?.find((l) => l.key === key)?.agent || key.replace(/^custom:/, '');
+  const name = team.members[key]?.name, agent = live?.find((l) => l.key === key)?.agent || keyLabel(key);
   return name ? `${name} (${agent})` : agent;
 };
 
@@ -422,7 +427,7 @@ export function view(place: string, team: Team, live: Live[]): TeamView {
     place, mode: team.mode, active: isActive(team, live), lead: team.lead, epoch: team.epoch,
     members: keys.map((k) => {
       const l = live.find((x) => x.key === k), m = team.members[k];
-      return { key: k, name: m.name, agent: l?.agent || k.replace(/^custom:/, ''), agentId: l?.agentId || k, role: m.role, preset: m.preset, scope: m.scope, caps: l?.caps || [], online: !!l, bridge: l?.bridge || null, canTeam: !!l?.team, ready: !!l && isReady(l) };
+      return { key: k, name: m.name, agent: l?.agent || keyLabel(k), agentId: l?.agentId || k, role: m.role, preset: m.preset, scope: m.scope, caps: l?.caps || [], online: !!l, bridge: l?.bridge || null, canTeam: !!l?.team, ready: !!l && isReady(l) };
     }),
     board: team.board, tasks: team.tasks, rounds: team.rounds, paused: team.paused, limits: team.limits,
   };

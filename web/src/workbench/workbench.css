@@ -47,6 +47,8 @@
 .wb { position: relative; display: grid; grid-template-columns: var(--side-w, 250px) minmax(0, 1fr) var(--rail-w, 290px); height: clamp(560px, calc(100vh - 230px), 1100px); border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface); box-shadow: var(--shadow-1); overflow: hidden; }
 .wb-side, .wb-rail { min-height: 0; overflow: auto; background: rgb(var(--text-rgb) / .02); }
 .wb-side { border-right: 1px solid var(--line); display: flex; flex-direction: column; }
+/* the side panels scroll up and down only: anything wider is cut with an ellipsis, never scrolled sideways */
+.wb-side, .wb-rail, .wb-rail-in { overflow-x: hidden; }
 .wb-rail { border-left: 1px solid var(--line); display: flex; flex-direction: column; overflow: hidden; font-size: 12.5px; }
 .wb-sessions { flex: 1; align-content: start; padding-bottom: 12px; }
 .wb-row, .wb-session { position: relative; border-radius: var(--r-md); transition: background var(--dur-fast); }
@@ -655,6 +657,12 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-memberbar.wb-foot { flex-wrap: nowrap; gap: 8px; max-width: none; margin: 0; padding: 0 16px; font-size: 12px; line-height: 1; }
 .wb-memberbar.wb-foot > .wb-dot { margin: 0; }
 .wb-memberbar-t, .wb-memberbar > .wb-memberbar-t { flex: 1; min-width: 0; max-width: none; color: var(--text-2); }
+/* a member's own settings on its bar: all of them when there is room, else the model and one Settings menu */
+.wb-memberbar.wb-foot { container: member / inline-size; }
+.wb-member-pills { flex: 0 1 auto; flex-wrap: nowrap; min-width: 0; }
+.wb-member-pills .wb-set-pop { left: auto; right: 0; }
+@container member (max-width: 900px) { .wb-member-pills .wb-pills-rest { display: none; } .wb-member-pills .wb-set { display: inline-flex; } }
+@container member (max-width: 520px) { .wb-memberbar-t { display: none; } .wb-member-pills { flex: 1 1 auto; } }
 .wb-bar-btn.btn-sm { flex: none; height: 26px; padding: 0 10px; font-size: 12px; }
 .wb-stop:hover { color: var(--bad); }
 /* stepping in keeps the bar's 38px and its divider on the line; only a wrapped message grows it, upward */
@@ -686,7 +694,7 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-side-foot { justify-content: space-between; }
 .wb-side-foot .wb-prefs { display: flex; align-items: center; gap: 2px; }
 .wb-devices { position: relative; }
-.wb-devices-pop { position: absolute; z-index: 20; bottom: calc(100% + 6px); left: 0; width: min(260px, 80vw); padding: 10px 12px; border-radius: var(--r-md); font-size: 12px; line-height: 1.45; color: var(--text-2); }
+.wb-devices-pop { position: fixed; z-index: 1000; box-sizing: border-box; padding: 10px 12px; border-radius: var(--r-md); font-size: 12px; line-height: 1.45; color: var(--text-2); }
 .wb-devices-pop b { display: block; margin-bottom: 2px; color: var(--text); font-weight: 600; }
 .wb-console-link { display: none; }
 

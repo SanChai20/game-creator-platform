@@ -400,8 +400,10 @@ export class AcpHub extends DurableObject<Env> {
       for (const k of ['agent', 'agentId', 'host', 'cwd', 'os', 'version', 'startedAt']) if (meta[k] !== undefined) safe[k] = typeof meta[k] === 'string' ? (meta[k] as string).slice(0, 300) : meta[k];
       for (const k of ['launch', 'child', 'team']) if (meta[k] === true) safe[k] = true;   // it can start more agents / it was started by one / it can work in a team
       if (typeof meta.ready === 'boolean') safe.ready = meta.ready;   // its agent has started (bridges from 1.3.0 say so, and again when it changes)
+      // a second (third…) run of the same agent in the folder, started from the console: its own member (bridges from 1.4.0)
+      if (Number.isInteger(meta.instance) && (meta.instance as number) >= 2 && (meta.instance as number) <= 9) safe.instance = meta.instance;
       // a starter runs no agent of its own: it is never an agent, a member of a team or started by another bridge
-      if (meta.starter === true) { for (const k of ['agent', 'agentId', 'child', 'team', 'ready']) delete safe[k]; safe.starter = true; safe.launch = true; }
+      if (meta.starter === true) { for (const k of ['agent', 'agentId', 'child', 'team', 'ready', 'instance']) delete safe[k]; safe.starter = true; safe.launch = true; }
       // one of each agent per folder: a second run of the same agent in the same folder on the same computer is turned
       // away, unless the first one has gone quiet (a computer that slept or crashed leaves its socket behind for a while)
       const key = agentPlaceKey(t.link, safe), gone: (string | null)[] = [];
