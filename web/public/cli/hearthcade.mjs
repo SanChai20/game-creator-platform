@@ -24,7 +24,7 @@ import { Readable } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 
-export const VERSION = '1.0.1';
+export const VERSION = '1.0.2';
 const UA = `hearthcade-cli/${VERSION} (node ${process.versions.node})`;
 const CONFIG = 'hearthcade.json';
 // Left out of every upload: version control, OS and editor leftovers, debug symbols (as sync.mjs and the console).
@@ -262,13 +262,14 @@ async function cmdInit(flags) {
   if (engine) {
     const kit = await tool('engine_kit', { action: 'files', engine });
     for (const f of kit.files || []) {
-      const isGcp = /^gcp\.json\b/.test(f.path), target = isGcp ? (existsSync(build) ? join(build, 'gcp.json') : join('.hearthcade', 'gcp.json')) : String(f.path).split(' (')[0];
+      // gcp.json is kept outside the export folder, which engines often empty on each export; deploy adds it
+      const isGcp = /^gcp\.json\b/.test(f.path), target = isGcp ? join('.hearthcade', 'gcp.json') : String(f.path).split(' (')[0];
       // the kit's files belong in this project folder: a path that leads out of it is never written
       if (!isGcp && !insideFolder(target)) { say(`skipped  ${target} (not a path inside this folder)`); continue; }
       if (existsSync(target) && !flags.force) { say(`kept     ${target} (it exists; --force replaces it)`); continue; }
       await mkdir(dirname(target), { recursive: true });
       await writeFile(target, f.text);
-      say(`wrote    ${target}${isGcp && !existsSync(build) ? ' (deploy adds it to each export)' : ''}`);
+      say(`wrote    ${target}${isGcp ? ' (deploy adds it to each export)' : ''}`);
     }
     if (kit.editor_plugin) {
       // the editor plugin runs this very file: keep a copy beside hearthcade.json

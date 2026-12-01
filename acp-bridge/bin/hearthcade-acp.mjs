@@ -138,8 +138,11 @@ async function pair() {
 
 function openBrowser(url) {
   if (process.env.HEARTHCADE_NO_BROWSER || !process.stdout.isTTY) return;
-  const [cmd, ...a] = platform() === 'darwin' ? ['open', url] : platform() === 'win32' ? ['cmd', '/c', 'start', '', url] : ['xdg-open', url];
-  try { const p = spawn(cmd, a, { stdio: 'ignore', detached: true }); p.on('error', () => {}); p.unref(); } catch { /* print only */ }
+  // only a web address, and never through a shell: on Windows "cmd /c start" would read an & in it as another command
+  let u; try { u = new URL(String(url)); } catch { return; }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return;
+  const [cmd, ...a] = platform() === 'darwin' ? ['open', u.href] : platform() === 'win32' ? ['rundll32', 'url.dll,FileProtocolHandler', u.href] : ['xdg-open', u.href];
+  try { const p = spawn(cmd, a, { stdio: 'ignore', detached: true, shell: false }); p.on('error', () => {}); p.unref(); } catch { /* print only */ }
 }
 
 // ----- start ------------------------------------------------------------------------------------------------------------
@@ -335,6 +338,7 @@ core?.start().then(() => {
 // up in the console as its own agent, and it stops when this one stops. One of each agent per folder; only agents from
 // the catalog (a page cannot make this computer run a command of its choosing).
 const children = new Map();   // "agent id#n" → child process (n: which run of that agent in this folder)
+const LAUNCH_FAIL_MS = 60_000;   // a child that stops with an error this soon after it was started did not start
 function launch(m) {
   const reply = (ok, error) => sendWs({ type: 'launch_result', to: m.from, id: m.id ?? null, agentId: m.agentId ?? null, ok, ...(error ? { error } : {}) });
   if (child) return reply(false, 'Start other agents from the first agent in this folder.');
@@ -350,13 +354,23 @@ function launch(m) {
   if (plan.error) return reply(false, plan.error);
   const p = spawn(process.execPath, [fileURLToPath(import.meta.url), e.id, '--cwd', cwd, '--server', server, '--child', ...(n > 1 ? ['--instance', String(n)] : []), ...(verbose ? ['--verbose'] : [])], { cwd, env: { ...process.env, HEARTHCADE_NO_BROWSER: '1' }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   children.set(slot, p);
-  const tag = dim(`[${e.name}${n > 1 ? ' ' + n : ''}] `);
-  const pipe = (stream, to) => { let buf = ''; stream.setEncoding('utf8'); stream.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const l = buf.slice(0, i).replace(/\r$/, ''); buf = buf.slice(i + 1); if (l.trim()) to(tag + l); } }); };
+  const label = `${e.name}${n > 1 ? ' ' + n : ''}`, tag = dim(`[${label}] `), began = Date.now();
+  let lastLine = '';
+  const pipe = (stream, to) => { let buf = ''; stream.setEncoding('utf8'); stream.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const l = buf.slice(0, i).replace(/\r$/, ''); buf = buf.slice(i + 1); if (l.trim()) { lastLine = l; to(tag + l); } } }); };
   pipe(p.stdout, (l) => console.log(l)); pipe(p.stderr, (l) => console.error(l));
   p.stdin.on('error', () => {});
-  p.on('error', (err) => { children.delete(slot); say(red('✗ ') + `Could not start ${e.name}: ${err.message}`); });
-  p.on('exit', (code) => { if (children.get(slot) === p) children.delete(slot); if (!stopping) say(dim('bridge │ ') + `${e.name}${n > 1 ? ' ' + n : ''} stopped${code ? ` (code ${code})` : ''}.`); });
-  say(dim('bridge │ ') + `Starting ${e.name}${n > 1 ? ' ' + n : ''} here, from the console.`);
+  // the page was told "started" when the child was spawned: a child that fails right away (too many agents connected,
+  // a sign-in that no longer works, no network) tells the page why, so it does not wait for an agent that never comes
+  const failed = (why) => sendWs({ type: 'launch_failed', agentId: e.id, error: `${label} did not start: ${why}`.slice(0, 300) });
+  const plain = (l) => l.replace(/\x1b\[[0-9;]*m/g, '').replace(/^\s*[✗!]\s*/, '').trim();
+  p.on('error', (err) => { children.delete(slot); say(red('✗ ') + `Could not start ${label}: ${err.message}`); if (!stopping) failed(err.message); });
+  p.on('exit', (code) => {
+    if (children.get(slot) === p) children.delete(slot);
+    if (stopping) return;
+    say(dim('bridge │ ') + `${label} stopped${code ? ` (code ${code})` : ''}.`);
+    if (code && Date.now() - began < LAUNCH_FAIL_MS) failed(plain(lastLine) || `it stopped (code ${code}). The terminal running the workbench shows why.`);
+  });
+  say(dim('bridge │ ') + `Starting ${label} here, from the console.`);
   reply(true);
 }
 

@@ -1428,7 +1428,6 @@
  "Last seen": "最終発生",
  "Latest release": "最新作",
  "Lead": "リーダー",
- "Lead mode is off: each agent works on its own.": "リーダー制はオフです：各エージェントが個別に作業します。",
  "Leader": "リーダー",
  "Leaderboard": "リーダーボード",
  "Leaderboards": "ランキング",
@@ -4328,5 +4327,15 @@
  "{title} is yours.": "{title} があなたのものになりました。",
  "{total} in all": "全 {total} 件",
  "{used} of {size} ({pct}%)": "{used} / {size}（{pct}%）",
- "© {year} {op}. All rights reserved.": "© {year} {op}. All rights reserved."
+ "© {year} {op}. All rights reserved.": "© {year} {op}. All rights reserved.",
+ "{name} has not connected yet. The terminal running the workbench shows what happened; start it again here when it is fixed.": "{name} はまだ接続していません。ワークベンチを実行しているターミナルに理由が表示されます。解決したらここで再度起動してください。",
+ "The new agent has not connected yet. The terminal running the workbench shows what happened.": "新しいエージェントはまだ接続していません。ワークベンチを実行しているターミナルに理由が表示されます。",
+ "The list of agents did not load.": "エージェントの一覧を読み込めませんでした。",
+ "This game plays on its project page": "このゲームはプロジェクトページでプレイします",
+ "It uses threads (SharedArrayBuffer), which need a page of their own. It opens in a new tab, so your agents keep working here.": "スレッド（SharedArrayBuffer）を使うため、専用のページが必要です。新しいタブで開くので、エージェントはここで作業を続けます。",
+ "Open the preview in a new tab": "新しいタブでプレビューを開く",
+ "The lead is starting: it takes over as soon as it is running.": "リーダーを起動中です。起動するとすぐに指揮を始めます。",
+ "The lead cannot direct a team (its agent has no team tools): choose another lead.": "このリーダーはチームを指揮できません（エージェントにチーム用ツールがありません）。別のリーダーを選んでください。",
+ "Only one agent is connected: add another and the lead hands it tasks.": "接続中のエージェントは 1 つだけです。もう 1 つ追加すると、リーダーがタスクを渡します。",
+ "The lead is not directing the team right now.": "リーダーは現在チームを指揮していません。"
 }

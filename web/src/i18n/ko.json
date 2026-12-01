@@ -1429,7 +1429,6 @@
  "Last seen": "마지막 발생",
  "Latest release": "최신작",
  "Lead": "리더",
- "Lead mode is off: each agent works on its own.": "리더 모드가 꺼져 있습니다: 각 에이전트가 따로 작업합니다.",
  "Leader": "리더",
  "Leaderboard": "리더보드",
  "Leaderboards": "순위표",
@@ -4328,5 +4327,15 @@
  "{title} is yours.": "이제 {title}은(는) 당신의 것입니다.",
  "{total} in all": "총 {total}개",
  "{used} of {size} ({pct}%)": "{used} / {size}({pct}%)",
- "© {year} {op}. All rights reserved.": "© {year} {op}. All rights reserved."
+ "© {year} {op}. All rights reserved.": "© {year} {op}. All rights reserved.",
+ "{name} has not connected yet. The terminal running the workbench shows what happened; start it again here when it is fixed.": "{name}이(가) 아직 연결되지 않았습니다. 워크벤치를 실행 중인 터미널에 이유가 표시됩니다. 해결한 뒤 여기서 다시 시작하세요.",
+ "The new agent has not connected yet. The terminal running the workbench shows what happened.": "새 에이전트가 아직 연결되지 않았습니다. 워크벤치를 실행 중인 터미널에 이유가 표시됩니다.",
+ "The list of agents did not load.": "에이전트 목록을 불러오지 못했습니다.",
+ "This game plays on its project page": "이 게임은 프로젝트 페이지에서 플레이합니다",
+ "It uses threads (SharedArrayBuffer), which need a page of their own. It opens in a new tab, so your agents keep working here.": "스레드(SharedArrayBuffer)를 사용하므로 별도의 페이지가 필요합니다. 새 탭에서 열리므로 에이전트는 여기서 계속 작업합니다.",
+ "Open the preview in a new tab": "새 탭에서 미리보기 열기",
+ "The lead is starting: it takes over as soon as it is running.": "리더가 시작하는 중입니다. 실행되면 바로 지휘를 시작합니다.",
+ "The lead cannot direct a team (its agent has no team tools): choose another lead.": "이 리더는 팀을 지휘할 수 없습니다(에이전트에 팀 도구가 없음). 다른 리더를 선택하세요.",
+ "Only one agent is connected: add another and the lead hands it tasks.": "연결된 에이전트가 하나뿐입니다. 하나 더 추가하면 리더가 작업을 나눠 줍니다.",
+ "The lead is not directing the team right now.": "리더가 지금은 팀을 지휘하고 있지 않습니다."
 }

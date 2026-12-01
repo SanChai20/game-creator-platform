@@ -360,12 +360,12 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
   const texts = new Map<string, string>();
   // Code and markup uploaded precompressed (game.js.br, game.js.gz) reaches the browser as the script it holds, so it
   // is read and checked like any other: compressing a file is not a way around the checks.
-  const readText = async (path: string) => {
+  const readText = async (path: string, into = texts) => {
     const obj = await env.FILES.get(wsKey(ws, path)); if (!obj) return;
     const enc = encodingOf(path);
-    if (!enc) { texts.set(path, await obj.text()); return; }
+    if (!enc) { into.set(path, await obj.text()); return; }
     const text = await inflateText(new Uint8Array(await obj.arrayBuffer()), enc, 6 * 1024 * 1024) as string | null;
-    if (text !== null) texts.set(path, text);
+    if (text !== null) into.set(path, text);
   };
   const ZIPPED_CODE = new Set(['html', 'htm', 'js', 'mjs', 'cjs', 'css']);
   const readable = (f: FileRow) => isText(f.path) ? f.size <= 6 * 1024 * 1024 : !!encodingOf(f.path) && ZIPPED_CODE.has(kindOfText(f.path)) && f.size <= 2 * 1024 * 1024;
@@ -389,7 +389,12 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
     catch (e) { err({ file: 'gcp.json', message: `gcp.json is not valid JSON: ${(e as Error).message}` }); }
   }
   const engineDeclared = gcpRaw.engine && typeof gcpRaw.engine === 'object' ? gcpRaw.engine as Record<string, unknown> : {};
-  const engine = detectEngine(files, texts, engineDeclared) as { id: string; name: string; majorVersion?: string; vendorPaths: Set<string>; adapterEligible: boolean; needsThreads: boolean; usesWasm: boolean; diagnostics: { level: string; code: string; message: string; hint?: string }[] };
+  // Unity's framework.js is the engine's own code, so the checks skip it, but it says whether the build uses threads
+  // (PThread): read for the engine profile only, precompressed (.br, .gz) or not
+  const unityFw = files.find((f) => /\.framework\.js(\.(br|gz))?$/.test(f.path) && f.size <= 4 * 1024 * 1024);
+  const engineTexts = unityFw && !texts.has(unityFw.path) ? new Map(texts) : texts;
+  if (unityFw && engineTexts !== texts) await readText(unityFw.path, engineTexts).catch(() => {});
+  const engine = detectEngine(files, engineTexts, engineDeclared) as { id: string; name: string; majorVersion?: string; vendorPaths: Set<string>; adapterEligible: boolean; needsThreads: boolean; usesWasm: boolean; diagnostics: { level: string; code: string; message: string; hint?: string }[] };
   const vendor = (path: string) => engine.vendorPaths.has(path);
   // Cocos Creator 3 loads its modules with SystemJS and an import map of its own (src/import-map.json)
   const systemMap: string[] = [];
