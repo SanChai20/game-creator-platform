@@ -51,27 +51,42 @@ function baseNamesOf(env: Env): Promise<Set<string>> {
     (`flagged`, with scanRuntime: the version being checked), without being kept.
     Code uploaded precompressed (game.js.br, game.js.gz) is read as the code it holds and listed under that name, so
     compressing a file takes it out of neither the copy check nor the conduct check. */
+/** What each engine's own small files say inside them (a loader, a worklet, a service worker). */
+const ENGINE_WORDS: Record<string, RegExp> = {
+  unity: /createUnityInstance|unityFramework|UnityLoader|UnityModule/, godot: /\bGodot|GODOT_|\bEngine\b/, cocos: /\bcc\.|\bcocos/i,
+  construct: /\bC3\b|C3_|\bconstruct/i, gamemaker: /GameMaker|\bYoYo|\bg_p[A-Z]/, defold: /Defold|dmloader|\bModule\b/, playcanvas: /\bpc\.|PlayCanvas/,
+  laya: /\bLaya\b/, egret: /\begret\b/, rpgmaker: /\bRPG|\bRpg|\brmmz|\bScene_|\bGame_/, gdevelop: /\bgdjs\b/,
+};
+/** Whether a file named like the engine's is the engine's: a large built runtime (minified, long lines), or a small file
+    of the engine that names it. Anything else under such a name is the game's own code. */
+const engineFile = (engine: string, t: string) => (t.length >= 64 * 1024 && t.length / Math.max(1, t.split('\n').length) > 200) || !!ENGINE_WORDS[engine]?.test(t);
+
 async function readTexts(env: Env, pid: string, n: number, list: { path: string; size: number }[], scanRuntime = false) {
   const texts: { path: string; size: number; text: string | null }[] = [], flagged: { path: string; text: string }[] = [];
   const index = list.find((f) => f.path === 'index.html');
   const indexText = index && index.size <= 2 * 1024 * 1024 ? await env.FILES.get(verKey(pid, n, index.path)).then((o) => (o ? o.text() : null)) : null;
-  const engine = detectEngine(list, { 'index.html': indexText || '' }) as { vendorPaths: Set<string> };
+  const engine = detectEngine(list, { 'index.html': indexText || '' }) as { id: string; vendorPaths: Set<string> };
   const read = async (path: string, encoding: 'br' | 'gzip' | null, cap: number): Promise<string | null> => {
     const o = await env.FILES.get(verKey(pid, n, path));
     return !o ? null : encoding ? inflateText(new Uint8Array(await o.arrayBuffer()), encoding, cap) : o.text();
   };
-  let budget = 4 * 1024 * 1024, scan = 32 * 1024 * 1024, scanned = 0;
-  for (const f of list) {
+  let budget = 4 * 1024 * 1024, scan = 32 * 1024 * 1024;
+  // the engine's files smallest first, so a large padding file cannot use up the reading budget before the small ones
+  const isEngine = (f: { path: string }) => engine.vendorPaths.has(f.path);
+  for (const f of [...list.filter((x) => !isEngine(x)), ...list.filter(isEngine).sort((x, y) => x.size - y.size)]) {
     let text: string | null = null, path = f.path;
     const a = parseAssetPath(f.path) as { ext: string; encoding: 'br' | 'gzip' | null }, plain = a.encoding ? f.path.replace(/\.(br|gz)$/i, '') : f.path;
     if (f === index) text = indexText;
-    else if (engine.vendorPaths.has(f.path)) {
-      // the engine's runtime: looked at for miner code only, a few megabytes at a time, and nothing of it is kept
-      if (scanRuntime && /^(m?js|cjs|html?)$/.test(a.ext) && f.size <= 8 * 1024 * 1024 && f.size <= scan && scanned < 80) {
-        const t = await read(f.path, a.encoding, 8 * 1024 * 1024).catch(() => null), word = t && minerWord(t);
-        scan -= Math.max(f.size, t ? t.length : 0); scanned++;   // counted as read: a compressed runtime is many times its size
-        if (t && word) { const at = t.indexOf(word); flagged.push({ path: f.path, text: t.slice(Math.max(0, at - 200), at + 200) }); }
-      }
+    else if (engine.vendorPaths.has(f.path) && /^(m?js|cjs|html?)$/.test(a.ext) && f.size <= 8 * 1024 * 1024 && Math.max(f.size, 8 * 1024) <= scan) {
+      // A file named like the engine's that is not (see engineFile), whatever its name, is the game's own code and is
+      // fingerprinted with it, so a copy cannot hide in a folder the engine uses next to an empty marker file. The
+      // engine's own files are looked at for miner code only, and nothing of them is kept.
+      const t = await read(f.path, a.encoding, 8 * 1024 * 1024).catch(() => null);
+      scan -= Math.max(f.size, t ? t.length : 0, 8 * 1024);   // counted as read (a compressed runtime is many times its size), never as nothing
+      if (t && !engineFile(engine.id, t)) { engine.vendorPaths.delete(f.path); if (t.length <= 2 * 1024 * 1024 && t.length <= budget) { text = t; path = plain; budget -= t.length; } }
+      else if (t && scanRuntime) { const word = minerWord(t); if (word) { const at = t.indexOf(word); flagged.push({ path: f.path, text: t.slice(Math.max(0, at - 200), at + 200) }); } }
+    } else if (engine.vendorPaths.has(f.path)) {
+      // not code, or past the reading budget: kept as the engine's
     } else if (READABLE(plain) && f.size <= 2 * 1024 * 1024 && f.size <= budget) {
       text = await read(f.path, a.encoding, 2 * 1024 * 1024).catch(() => null);
       if (text !== null) { budget -= Math.max(f.size, a.encoding ? text.length : 0); path = plain; }

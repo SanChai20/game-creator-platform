@@ -301,6 +301,8 @@ test('a build whose file names change every time syncs again: the old files coun
   const chunked = new Request('https://x/', { method: 'PUT', body: new ReadableStream({ start(c) { c.enqueue(third); c.close(); } }), duplex: 'half' });
   await assert.rejects(putStream(env, game, 'p1', 'Build/big.wasm', chunked), (e) => e.code === 'length_required');
   await assert.rejects(put('Build/c3d4.wasm', second), (e) => e.code === 'storage_full');   // without the plan there is no room
+  // nor with a file bigger than the plan named (a PUT without a Content-Length is measured once it is in)
+  await assert.rejects(put('Build/c3d4.wasm', second, { ...plan.pending, maxSize: 10 }), (e) => e.code === 'storage_full');
   await put('Build/c3d4.wasm', second, plan.pending);
   // never more than twice the game's storage, whatever a plan sets aside: a third build before any commit is refused
   await assert.rejects(put('Build/e5f6.wasm', third, { bytes: 1e12, files: 1e6 }), (e) => e.code === 'storage_full' && /during a sync/.test(e.message));
@@ -471,6 +473,12 @@ test('the conduct check reads compressed code, and looks for miner code in the e
   const own = await version({ 'index.html': '<!doctype html><canvas></canvas><script src="game.js.gz"></script>', 'game.js.gz': new Uint8Array(gzipSync('GCP.ready(); const pool = "stratum+tcp://pool.example:3333";')) });
   assert.ok(own.texts.some((t) => t.path === 'game.js'));
   assert.match(conductRules({ texts: own.texts }).reason, /game\.js contains crypto-miner code/);
+  // copied code in a folder the engine uses, next to an empty marker file: the game's own, for the copy check too
+  const ops = ['+', '-', '*', '/', '%', '&', '|', '^', '<<', '>>'], calls = ['Math.sin', 'Math.cos', 'Math.abs', 'Math.floor', 'Math.sqrt', 'Math.round', 'Math.max', 'Math.min'], keys = ['x', 'y', 'speed', 'hp', 'ammo', 'score', 'level', 'angle', 'mass', 'drag', 'lives'];
+  const code = Array.from({ length: 200 }, (_, i) => `function step${i}(s) { ${i % 3 ? 'if' : 'while'} (s.${keys[i % 11]} ${ops[i % 10]} ${i} > s.${keys[(i * 7) % 11]}) { s.${keys[(i * 3) % 11]} = ${calls[i % 8]}(s.${keys[(i * 5) % 11]} ${ops[(i * 3) % 10]} ${i}); ${i % 2 ? 'break;' : 'return s;'} } ${i % 4 ? `return [s.${keys[(i + 2) % 11]}, ${calls[(i + 3) % 8]}(${i})];` : `throw new Error('step ${i}');`} }`).join('\n');
+  const hidden = await version({ 'index.html': '<!doctype html><canvas></canvas><script src="cocos-js/game.js"></script>', 'cocos-js/a.js': '', 'cocos-js/game.js': code });
+  assert.ok(hidden.texts.some((t) => t.path === 'cocos-js/game.js'), 'read as the game\'s code');
+  assert.ok(hidden.prints.length > 0 && hidden.files.length === 1, 'and fingerprinted');
 });
 
 test('a Cocos Creator 3 page: its SystemJS import map names its bare imports', async () => {
@@ -493,6 +501,13 @@ test('a file named like the engine\'s does not hide the game\'s own code (review
   assert.notEqual(laya.id, 'laya'); assert.ok(!laya.vendorPaths.has('libs/game.js'));
   const rpg = detectEngine(list(['index.html', 'js/rmmz_core.js', 'js/main.js']), { 'index.html': '' });
   assert.equal(rpg.id, 'rpgmaker'); assert.ok(!rpg.vendorPaths.has('js/main.js'));
+});
+
+test('copied code next to an empty engine marker is the game\'s own for the copy check (review 3)', async () => {
+  const src = readFileSync(new URL('../src/originality-check.ts', import.meta.url), 'utf8');
+  assert.match(src, /if \(t && !engineFile\(engine\.id, t\)\) \{ engine\.vendorPaths\.delete\(f\.path\)/);
+  const projects = readFileSync(new URL('../src/projects.ts', import.meta.url), 'utf8');
+  assert.match(projects, /sort\(\(a, b\) => a\.size - b\.size\)\) \{\s+const cost = Math\.max\(f\.size, 8 \* 1024\)/, 'engine files: a byte budget, smallest first');
 });
 
 test('a page that plays a game needing threads is cross-origin isolated; other pages are not', async () => {
