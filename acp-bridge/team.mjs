@@ -576,6 +576,8 @@ export class TeamAgent {
   }
   async makeTaskSession() {
     const s = this.sid && this.core.sessions.get(this.sid);
+    // the task session of an earlier run (kept on this computer): opened again, so the tasks' context goes on
+    if (s && !s.attached && this.core.init?.agentCapabilities?.loadSession) { try { await this.core.reopen(s.sessionId); } catch { /* a new one below */ } }
     const title = `Tasks from ${this.state?.team ? nameOf(this.state.team, this.state.team.lead) : 'the lead'}`;
     // the same session goes on after the creator chooses another lead: its title names the lead giving tasks now
     if (s && s.attached) { if (s.title !== title) { s.title = title; this.core.emitSession(s); } return s.sessionId; }
@@ -586,6 +588,8 @@ export class TeamAgent {
     ns.team = true; ns.title = title;
     this.core.emitSession(ns);
     this.sid = r.sessionId;
+    await this.core.applyPrefs?.(r.sessionId);
+    this.core.persist?.();
     return r.sessionId;
   }
 }

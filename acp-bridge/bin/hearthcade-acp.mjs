@@ -23,6 +23,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { BridgeCore, splitCommand, systemFolder } from '../core.mjs';
+import { FolderStore } from '../store.mjs';
 import { findAgent, installBinary, launchPlan, loadRegistry } from '../registry.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -86,6 +87,9 @@ if (customCmd) {
 if (agent && instance > 1) agent.name = `${agent.name} ${instance}`;
 let cwd;
 try { cwd = realpathSync(resolve(cwdArg || process.cwd())); if (!statSync(cwd).isDirectory()) throw new Error(); } catch { die(`Not a folder: ${cwdArg}`); }
+// what this folder's workbench kept from its earlier runs on this computer (the agents started in it, their sessions and
+// settings): store.mjs, under ~/.hearthcade, never in the folder itself
+const store = new FolderStore({ server, cwd });
 
 // ----- this machine's connection to the site ----------------------------------------------------------------------------
 const CRED_FILE = join(homedir(), '.hearthcade', 'workbench.json');
@@ -245,6 +249,7 @@ if (!starter) core = new BridgeCore({
   mcp: proxyUrl ? { http: proxyUrl, stdio: { command: process.execPath, args: [fileURLToPath(import.meta.url), '--mcp-stdio', proxyUrl] } } : null,
   teamMcp: { http: teamUrl, stdio: { command: process.execPath, args: [fileURLToPath(import.meta.url), '--mcp-stdio', teamUrl] } },
   clientInfo: { name: 'hearthcade-workbench', title: 'HearthCade Workbench', version: PKG.version },
+  store, storeKey: agent.id === 'custom' ? 'custom-' + agent.name : `${agent.id}#${instance}`,
   send: sendWs,
   log: (who, line) => { if (who === 'agent' && !verbose) return; say(dim(`${who === 'agent' ? agent.name : 'bridge'} │ `) + line); },
 });
@@ -305,6 +310,8 @@ function connect() {
       else if (!accepted) say(green('✓ ') + (starter
       ? `Connected. Pick an agent in the workbench page (${S.workbench}) to start it in ${cwd}. Leave this running while you work; press Ctrl+C to stop.`
       : 'Connected to the console. Leave this running while you work; press Ctrl+C to stop.'));
+      // a folder's workbench starts again the agents that were working in it when it last stopped
+      if (starter && !accepted) for (const a of store.agents()) launch({ agentId: a.id, instance: a.instance, restore: true });
       accepted = true; full = false; startAgent(); return;
     }
     if (m.type === 'view_open') { if (verbose) say(dim('bridge │ a console page joined')); return; }
@@ -360,7 +367,8 @@ function startAgent() {
 const children = new Map();   // "agent id#n" → child process (n: which run of that agent in this folder)
 const LAUNCH_FAIL_MS = 60_000;   // a child that stops with an error this soon after it was started did not start
 function launch(m) {
-  const reply = (ok, error) => sendWs({ type: 'launch_result', to: m.from, id: m.id ?? null, agentId: m.agentId ?? null, ok, ...(error ? { error } : {}) });
+  // an agent started again because it ran here last time (restore) answers no page: its trouble goes to this terminal
+  const reply = (ok, error) => { if (m.restore) { if (!ok) say(yellow('! ') + `Could not start ${m.agentId} again: ${error}`); return; } sendWs({ type: 'launch_result', to: m.from, id: m.id ?? null, agentId: m.agentId ?? null, ok, ...(error ? { error } : {}) }); };
   if (child) return reply(false, 'Start other agents from the first agent in this folder.');
   const e = findAgent(CATALOG, String(m.agentId || ''));
   if (!e) return reply(false, 'Unknown agent. Agents outside the list start from a terminal.');
@@ -369,7 +377,10 @@ function launch(m) {
   if (agent?.id === e.id) taken.add(instance);
   // and the runs the hub knows of here: one started in another terminal holds its number too
   for (const k of Array.isArray(m.taken) ? m.taken : []) if (Number.isInteger(k)) taken.add(k);
+  // the same number as last time when it comes back, so it is the same member with the same sessions
   let n = 1; while (taken.has(n)) n++;
+  const want = Math.floor(Number(m.instance));
+  if (m.restore && want >= 1 && want <= MAX_SAME && !taken.has(want)) n = want;
   if (n > MAX_SAME) return reply(false, `Up to ${MAX_SAME} of ${e.name} can work in one folder.`);
   const slot = `${e.id}#${n}`;
   const plan = launchPlan(e);
@@ -386,13 +397,18 @@ function launch(m) {
   const failed = (why) => sendWs({ type: 'launch_failed', agentId: e.id, error: `${label} did not start: ${why}`.slice(0, 300) });
   const plain = (l) => l.replace(/\x1b\[[0-9;]*m/g, '').replace(/^\s*[✗!]\s*/, '').trim();
   p.on('error', (err) => { children.delete(slot); say(red('✗ ') + `Could not start ${label}: ${err.message}`); if (!stopping) failed(err.message); });
-  p.on('exit', (code) => {
+  // "close", not "exit": its last lines ("Stopped from the console") are read by then
+  p.on('close', (code) => {
     if (children.get(slot) === p) children.delete(slot);
     if (stopping) return;
+    // stopped from the console, or it did not start: the next run does not start it again. Any other end (the computer
+    // restarting, the terminal closed) keeps it on the list.
+    if (/Stopped from the console/.test(lastLine) || (code && Date.now() - began < LAUNCH_FAIL_MS)) store.removeAgent(e.id, n);
     say(dim('bridge │ ') + `${label} stopped${code ? ` (code ${code})` : ''}.`);
     if (code && Date.now() - began < LAUNCH_FAIL_MS) failed(plain(lastLine) || `it stopped (code ${code}). The terminal running the workbench shows why.`);
   });
-  say(dim('bridge │ ') + `Starting ${label} here, from the console.`);
+  say(dim('bridge │ ') + (m.restore ? `Starting ${label} again (it was working here last time).` : `Starting ${label} here, from the console.`));
+  store.addAgent(e.id, n);
   reply(true);
 }
 

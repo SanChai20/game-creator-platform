@@ -1,0 +1,82 @@
+// What a folder's workbench keeps on this computer between runs, so stopping it (Ctrl+C, a restart, a lost connection)
+// and running the command again in the same folder brings it all back:
+//
+//  - folder.json: the agents started from the console in this folder (and which run of each: "codex-acp#2"), started
+//    again when the workbench starts;
+//  - <agent>.json: each agent's sessions (title, the settings chosen, the conversation) and the settings it used last,
+//    which each new session gets too.
+//
+// It lives under ~/.hearthcade/workbench/, one folder per workspace folder (by a hash of its path and the site), never in
+// the game's folder: nothing here belongs in the game's files or in its repository, and the sign-in stays in
+// ~/.hearthcade/workbench.json as before. The team itself (names, roles, the lead, the board) is kept by the site.
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync, existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
+const KEEP_SESSIONS = 40;              // an agent's sessions kept, newest first
+const KEEP_ENTRIES = 3000;             // a session's transcript entries kept (the newest)
+const KEEP_CHARS = 6_000_000;          // and at most about this much text
+const SAVE_MS = 1500;                  // writes are put together: at most one each SAVE_MS per file
+
+/** The folder this workspace keeps its things in. `home` is for tests. */
+export function storeDir({ server, cwd, platform = process.platform, home = homedir() }) {
+  const path = platform === 'win32' ? String(cwd).replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase() : String(cwd).replace(/\/+$/, '');
+  const key = createHash('sha256').update(`${server}\n${path}`).digest('hex').slice(0, 24);
+  return join(home, '.hearthcade', 'workbench', key);
+}
+
+const readJson = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
+function writeJson(file, data) {
+  // to a new file first, then in place: a run stopped in the middle never leaves half a file
+  const tmp = file + '.' + process.pid + '.tmp';
+  writeFileSync(tmp, JSON.stringify(data), { mode: 0o600 });
+  renameSync(tmp, file);
+}
+const fileName = (agentKey) => 'agent-' + String(agentKey).replace(/[^\w.-]+/g, '_').slice(0, 80) + '.json';
+
+export class FolderStore {
+  constructor(o) {
+    this.dir = storeDir(o);
+    this.cwd = o.cwd;
+    this.timers = new Map();
+    this.ok = true;
+    try { mkdirSync(this.dir, { recursive: true, mode: 0o700 }); } catch { this.ok = false; }
+    if (this.ok) { const f = join(this.dir, 'folder.json'); if (!existsSync(f)) try { writeJson(f, { cwd: this.cwd, agents: [] }); } catch { /* read-only home */ } }
+  }
+
+  // ----- the agents started in this folder --------------------------------------------------------------------------
+  /** [{ id, instance }] in the order they were started. */
+  agents() { const f = readJson(join(this.dir, 'folder.json')); return Array.isArray(f?.agents) ? f.agents.filter((a) => a && typeof a.id === 'string').map((a) => ({ id: a.id, instance: Number(a.instance) || 1 })) : []; }
+  setAgents(list) { if (this.ok) try { writeJson(join(this.dir, 'folder.json'), { cwd: this.cwd, agents: list }); } catch { /* fine */ } }
+  addAgent(id, instance) { const all = this.agents().filter((a) => !(a.id === id && a.instance === instance)); all.push({ id, instance }); this.setAgents(all); }
+  removeAgent(id, instance) { this.setAgents(this.agents().filter((a) => !(a.id === id && a.instance === instance))); }
+
+  // ----- one agent's sessions and settings --------------------------------------------------------------------------
+  /** { sessions: [...], prefs, taskSid } or an empty one. */
+  load(agentKey) {
+    const d = this.ok ? readJson(join(this.dir, fileName(agentKey))) : null;
+    return { sessions: Array.isArray(d?.sessions) ? d.sessions : [], prefs: d?.prefs && typeof d.prefs === 'object' ? d.prefs : {}, taskSid: typeof d?.taskSid === 'string' ? d.taskSid : null };
+  }
+  /** Writes what get() returns a moment later (now with `now`); calls in between are put together. */
+  save(agentKey, get, now = false) {
+    if (!this.ok) return;
+    const write = () => { this.timers.delete(agentKey); try { writeJson(join(this.dir, fileName(agentKey)), pack(get())); } catch { /* a full disk: the next save tries again */ } };
+    if (now) { clearTimeout(this.timers.get(agentKey)); write(); return; }
+    if (this.timers.has(agentKey)) return;
+    const t = setTimeout(write, SAVE_MS); t.unref?.(); this.timers.set(agentKey, t);
+  }
+  forget(agentKey) { try { unlinkSync(join(this.dir, fileName(agentKey))); } catch { /* none */ } }
+}
+
+/** The newest sessions, each with the end of its conversation; nothing that only lives while the agent runs. */
+function pack({ sessions, prefs, taskSid }) {
+  const list = [...sessions].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, KEEP_SESSIONS).map((s) => {
+    let entries = s.entries.slice(-KEEP_ENTRIES), chars = 0, from = entries.length;
+    while (from > 0) { chars += JSON.stringify(entries[from - 1]).length; if (chars > KEEP_CHARS) break; from--; }
+    const trimmed = !!s.trimmed || from > 0 || entries.length < s.entries.length;
+    entries = entries.slice(from);
+    return { sessionId: s.sessionId, title: s.title, createdAt: s.createdAt, updatedAt: s.updatedAt, team: !!s.team, trimmed, modes: s.modes, configOptions: s.configOptions, models: s.models, usage: s.usage, entries };
+  });
+  return { v: 1, sessions: list, prefs: prefs || {}, taskSid: taskSid || null };
+}
