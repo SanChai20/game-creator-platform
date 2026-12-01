@@ -153,6 +153,11 @@ export function acpMachine(exchange: TokenExchange) {
       const old = await c.env.DB.prepare('SELECT id FROM acp_bridges WHERE user_id = ? AND stopped_at IS NULL ORDER BY created_at LIMIT 40').bind(user.id).all<{ id: string }>();
       for (const o of old.results.filter((x) => !connected.has(x.id)).slice(0, 10)) await revokeBridgeGrant(c.env, o.id, user.id);
     }
+    // a bridge's id is its own (it makes it at random): an id another account holds is turned away, never taken over,
+    // and the same bridge starting again gives up the access it had before (its grant is revoked, not left behind)
+    const prior = await c.env.DB.prepare('SELECT user_id, grant_id FROM acp_bridges WHERE id = ?').bind(bridgeId).first<{ user_id: string; grant_id: string | null }>();
+    if (prior && prior.user_id !== user.id) throw new AppError(409, 'That bridge id is in use. Start the bridge again.', 'busy');
+    if (prior?.grant_id) await c.env.OAUTH_PROVIDER.revokeGrant(prior.grant_id, user.id).catch(() => {});
     const agent = clean(p.agent, 60) || 'Agent', host = clean(p.host, 60) || link.host;
     if (p.starter === true) {
       // a starter only starts agents (each asks for its own access when it starts), so it gets no access of its own
@@ -403,6 +408,11 @@ export class AcpHub extends DurableObject<Env> {
         return;
       }
       delete m.b; m.from = t.id;   // the relay, not the page, says who is talking
+      // the runs of that agent already in the folder, whoever started them (a terminal too): the new one takes another number
+      if (m.type === 'launch') {
+        const place = teamPlace(b.t.link, b.t.meta);
+        m.taken = place ? this.bridges().filter((x) => x.t.meta?.agentId === m.agentId && teamPlace(x.t.link, x.t.meta) === place).map((x) => Number(x.t.meta?.instance) || 1) : [];
+      }
       this.put(b.ws, JSON.stringify(m));
       return;
     }
@@ -417,7 +427,8 @@ export class AcpHub extends DurableObject<Env> {
       // a second (third…) run of the same agent in the folder, started from the console: its own member (bridges from 1.4.0)
       if (Number.isInteger(meta.instance) && (meta.instance as number) >= 2 && (meta.instance as number) <= 9) safe.instance = meta.instance;
       // a starter runs no agent of its own: it is never an agent, a member of a team or started by another bridge
-      if (meta.starter === true) { for (const k of ['agent', 'agentId', 'child', 'team', 'ready', 'instance']) delete safe[k]; safe.starter = true; safe.launch = true; }
+      // whether it is one is what the hub learned when it connected (it has no grant), not what its meta says
+      if (t.starter ?? meta.starter === true) { for (const k of ['agent', 'agentId', 'child', 'team', 'ready', 'instance']) delete safe[k]; safe.starter = true; safe.launch = true; }
       // one of each agent per folder: a second run of the same agent in the same folder on the same computer is turned
       // away, unless the first one has gone quiet (a computer that slept or crashed leaves its socket behind for a while)
       const key = agentPlaceKey(t.link, safe), gone: (string | null)[] = [];

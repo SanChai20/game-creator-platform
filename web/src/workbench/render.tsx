@@ -52,11 +52,11 @@ export function Markdown({ text }: { text: string }) {
     }
     const li = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
     if (li.test(line)) {
-      const ordered = /\d/.test(line.match(li)![2]);
+      const first = line.match(li)!, ordered = /\d/.test(first[2]), base = first[1].length;   // a list can start indented
       const items: string[][] = [];
       while (i < lines.length && (li.test(lines[i]) || (/^\s{2,}\S/.test(lines[i]) && items.length))) {
         const m = lines[i].match(li);
-        if (m && m[1].length < 2) items.push([m[3]]); else items[items.length - 1].push(lines[i].trim().replace(/^([-*+]|\d+[.)])\s+/, '• '));
+        if (m && (m[1].length < base + 2 || !items.length)) items.push([m[3]]); else items[items.length - 1].push(lines[i].trim().replace(/^([-*+]|\d+[.)])\s+/, '• '));
         i++;
       }
       const L = ordered ? 'ol' : 'ul';
@@ -84,11 +84,13 @@ export function Markdown({ text }: { text: string }) {
 /** Lines that changed between two versions of a file (longest common subsequence; big files fall back to a block). */
 export function diffLines(oldText: string | null, newText: string): { t: ' ' | '+' | '-'; s: string }[] {
   const a = oldText == null ? [] : oldText.split('\n'), b = newText.split('\n');
-  if (a.length * b.length > 4_000_000) return [...a.map((s) => ({ t: '-' as const, s })), ...b.map((s) => ({ t: '+' as const, s }))];
   // trim the common start and end first: most edits touch a few lines of a long file
   let start = 0; while (start < a.length && start < b.length && a[start] === b[start]) start++;
   let ea = a.length, eb = b.length; while (ea > start && eb > start && a[ea - 1] === b[eb - 1]) { ea--; eb--; }
   const A = a.slice(start, ea), B = b.slice(start, eb), n = A.length, m = B.length;
+  const keep = (s: string) => ({ t: ' ' as const, s });
+  // what is left is too big to compare line by line: shown as the old block out and the new block in
+  if (n * m > 4_000_000) return [...a.slice(0, start).map(keep), ...A.map((s) => ({ t: '-' as const, s })), ...B.map((s) => ({ t: '+' as const, s })), ...a.slice(ea).map(keep)];
   const L = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
   for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = A[i] === B[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
   const mid: { t: ' ' | '+' | '-'; s: string }[] = [];

@@ -396,6 +396,15 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
   if (unityFw && engineTexts !== texts) await readText(unityFw.path, engineTexts).catch(() => {});
   const engine = detectEngine(files, engineTexts, engineDeclared) as { id: string; name: string; majorVersion?: string; vendorPaths: Set<string>; adapterEligible: boolean; needsThreads: boolean; usesWasm: boolean; diagnostics: { level: string; code: string; message: string; hint?: string }[] };
   const vendor = (path: string) => engine.vendorPaths.has(path);
+  // A file is the engine's by its name, and a name is easy to give any file: the engine's files skip the code checks
+  // (they are large, and their Node branches and old syntax are the engine's), but never the web-only rule, so a game
+  // cannot leave its download link or redirect in a file named like the engine's
+  const engineCode = new Map<string, string>();
+  for (const f of files) {
+    if (!vendor(f.path) || texts.has(f.path) || !/\.(m?js|html?)(\.(br|gz))?$/i.test(f.path) || !readable(f) || engineCode.size >= 60) continue;
+    await readText(f.path, engineCode).catch(() => {});
+  }
+  for (const [file, src] of engineCode) for (const i of nonWebPage(src)) err({ file, line: src.slice(0, i.index).split('\n').length, message: i.message, hint: i.hint });
   // Cocos Creator 3 loads its modules with SystemJS and an import map of its own (src/import-map.json)
   const systemMap: string[] = [];
   for (const [file, src] of texts) {

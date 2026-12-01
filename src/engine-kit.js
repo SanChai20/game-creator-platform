@@ -61,7 +61,7 @@ signal save_loaded(key: String, data: Variant)
 
 var _gcp: JavaScriptObject
 var _window: JavaScriptObject
-var _callbacks := []   # kept, or a callback is freed before JavaScript calls it
+var _callbacks := []   # kept until JavaScript has called it, or it is freed before then
 
 func _ready() -> void:
 	if not OS.has_feature("web"):
@@ -85,11 +85,18 @@ func load_save(key: String) -> void:
 	if not _gcp:
 		save_loaded.emit(key, null)
 		return
+	var slot := {}
 	var cb := JavaScriptBridge.create_callback(func(args: Array) -> void:
 		var text := str(args[0])
+		_drop.call_deferred(slot)   # let go once it has run (after this call returns), so loads do not pile up
 		save_loaded.emit(key, JSON.parse_string(text) if text != "" else null))
+	slot.cb = cb
 	_callbacks.append(cb)
 	_window.__gcpLoad(key).then(cb)
+
+func _drop(slot: Dictionary) -> void:
+	_callbacks.erase(slot.get("cb"))
+	slot.clear()
 
 func save(key: String, data: Variant) -> void:
 	if _gcp: JavaScriptBridge.eval("GCP.save.set(%s, %s)" % [JSON.stringify(key), JSON.stringify(data)], true)
@@ -146,12 +153,15 @@ function gcp_unlock(id) { if (window.GCP) GCP.achievements.unlock(id); }
 const DEFOLD_LUA = `-- hearthcade.lua — require("hearthcade") from your scripts. HTML5 bundle only (html5.run); elsewhere it does nothing.
 local M = {}
 local function js(code) if html5 then return html5.run(code) end end
-local function str(s) return string.format("%q", s) end
+-- a JavaScript string literal (JSON): %q would write a line break as a backslash and a real line break, which ends a
+-- JavaScript string. json.encode takes a table, so the one-item array's brackets are cut off.
+local function str(s) return string.sub(json.encode({ tostring(s) }), 2, -2) end
+local function num(x) return tostring(tonumber(x) or 0) end
 --- Once, when the first collection is playable. Also set gcp.json "engine": {"auto_adapt": false}.
 function M.ready() js("window.GCP && GCP.ready()") end
-function M.progress(f) js("window.GCP && GCP.progress(" .. tonumber(f) .. ")") end
+function M.progress(f) js("window.GCP && GCP.progress(" .. num(f) .. ")") end
 function M.save(key, tbl) js("window.GCP && GCP.save.set(" .. str(key) .. ", " .. json.encode(tbl) .. ")") end
-function M.submit_score(board, score, lower_is_better) js("window.GCP && GCP.leaderboard.submit(" .. str(board) .. ", " .. tonumber(score) .. ", '" .. (lower_is_better and "asc" or "desc") .. "')") end
+function M.submit_score(board, score, lower_is_better) js("window.GCP && GCP.leaderboard.submit(" .. str(board) .. ", " .. num(score) .. ", '" .. (lower_is_better and "asc" or "desc") .. "')") end
 function M.unlock(id) js("window.GCP && GCP.achievements.unlock(" .. str(id) .. ")") end
 --- Loads in the background: call M.request(key) once, then M.result(key) each frame until it is not "pending".
 --- It is nil when nothing is saved, else the saved table.

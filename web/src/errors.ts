@@ -14,6 +14,7 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "acp.could_issue_agent_s": (p) => t("Could not issue the agent's access. Try again.", "无法为智能体签发访问权限，请重试。", p),
   "acp.workbench_available_here": (p) => t("The workbench is not available here.", "此处无法使用工作台。", p),
   "acp.run_bridge_has_ended": (p) => t("This run of the bridge has ended. Start it again.", "本次桥接运行已结束，请重新启动。", p),
+  "acp.bridge_id_in_use": (p) => t("That bridge id is in use. Start the bridge again.", "该桥接 ID 已被占用，请重新启动桥接。", p),
   "acp.expected_websocket": (p) => t("Expected a WebSocket.", "需要 WebSocket 连接。", p),
   "acp.code_complete_looks_like": (p) => t("That code is not complete. It looks like ABCD-EFGH.", "代码不完整，格式类似 ABCD-EFGH。", p),
   "acp.code_valid_any_more": (p) => t("That code is not valid any more. Run the command again.", "该代码已失效，请再次运行该命令。", p),

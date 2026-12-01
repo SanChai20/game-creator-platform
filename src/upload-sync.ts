@@ -23,6 +23,8 @@ export interface Plan {
   pending: Pending;
   /** The workspace already holds more than the game's storage (a sync that never reached its commit): see clearForPlan. */
   over: boolean;
+  /** The files to PUT and their sizes: only these may use the pending room (src/routes/upload.ts). */
+  planned: Record<string, number>;
 }
 
 /** Files at or above this size are streamed to the bucket; smaller ones are read whole (and checked as one piece). */
@@ -66,6 +68,7 @@ export async function planSync(env: Env, p: Project, ws: string, files: PlanFile
     bytes_to_upload: upload.reduce((n, f) => n + f.size, 0), max_concurrency: MAX_CONCURRENCY,
     pending: { bytes: gone.reduce((n, f) => n + f.size, 0), files: gone.length },
     over: existing.reduce((n, f) => n + f.size, 0) > budgetOf(p, s).bytes || existing.length > budgetOf(p, s).files,
+    planned: Object.fromEntries(upload.map((f) => [f.path, f.size])),
   };
 }
 
@@ -102,7 +105,10 @@ export async function putStream(env: Env, p: Project, ws: string, rawPath: strin
   const whole = path === MANIFEST || !req.body || !declared || declared < STREAM_FROM || !Fixed || !Digest;
   let bytes: Uint8Array | null = null;
   if (whole) {
-    bytes = await readCapped(req, s.file_max_bytes);   // never more than the limit, also without a Content-Length
+    // never more than the limit; a body without a Content-Length is held in memory, so it may be a small file only
+    const cap = declared ? s.file_max_bytes : Math.min(s.file_max_bytes, STREAM_FROM);
+    bytes = await readCapped(req, cap);
+    if (!bytes && !declared && cap < s.file_max_bytes) throw new AppError(411, `${path}: a file over ${Math.round(STREAM_FROM / 1048576)} MB needs a Content-Length header.`, 'length_required', 'Send the file with its size (curl -T and most HTTP clients do), not as a chunked stream.');
     if (!bytes) throw tooLarge(0);
     if (expectSha && (await sha256(bytes)).slice(0, expectSha.length) !== expectSha.toLowerCase()) throw mismatch();
   }

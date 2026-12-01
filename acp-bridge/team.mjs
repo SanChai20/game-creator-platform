@@ -395,7 +395,7 @@ export class TeamAgent {
     const r = await this.core.prompt(sid, [{ type: 'text', text: shown }], [{ type: 'text', text: parts.join('\n\n') }], { by: 'team', reports: fresh.map((x) => ({ id: x.id, title: x.title, from: nameOf(team, x.to), status: x.status })) });
     // the agent did not take it (it stopped running): the reports wait for team_wait or the next wake (a report or the
     // end of the creator's next turn), not a retry now, which could loop on an agent that keeps failing
-    if (r?.error) for (const x of fresh) this.seen.delete(x.id);
+    if (r?.error) { for (const x of fresh) this.seen.delete(x.id); for (const d of news) this.seen.delete(newsKey(d)); }
     return true;
   }
 

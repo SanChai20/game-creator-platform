@@ -1,6 +1,7 @@
 // The workbench bridge's ACP client (acp-bridge/core.mjs) against a real ACP agent process (tests/acp-mock-agent.mjs):
 // initialize, sessions, streaming, permission requests answered from several pages at once, cancelling, the method
 // allow-list, transcript replay, crashes and restarts, and a burst of traffic.
+import { readdirSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
@@ -97,7 +98,14 @@ test('registry: a binary agent is downloaded once, checked against its SHA-256 a
   await assert.rejects(installBinary({ ...entry, version: '2' }, { ...plan, sha256: 'ab'.repeat(32) }, { home, fetchImpl }), /does not match the registry's checksum/);
   assert.ok(!existsSync(join(home, 'zipped', '2', 'linux-x86_64', 'dist')));
   // an archive cannot write outside its folder, nor a command point outside it
-  assert.throws(() => unzip(makeZip([['../evil', 'x']]), mkdtempSync(join(tmpdir(), 'acp-z-'))), /outside its folder/);
+  await assert.rejects(unzip(makeZip([['../evil', 'x']]), mkdtempSync(join(tmpdir(), 'acp-z-'))), /outside its folder/);
+  // an entry that points past the end of the archive is refused, not read out of bounds
+  const cut = makeZip([['a', 'hello world']]); await assert.rejects(unzip(cut.subarray(30), mkdtempSync(join(tmpdir(), 'acp-z-'))), /zip archive/i);
+  // only https downloads; two installs at once of the same agent both end with one good copy
+  await assert.rejects(installBinary({ ...entry, version: '3' }, { ...plan, url: 'http://x.test/agent.zip' }, { home, fetchImpl }), /not an https address/);
+  const both = await Promise.all([installBinary({ ...entry, version: '4' }, plan, { home, fetchImpl }), installBinary({ ...entry, version: '4' }, plan, { home, fetchImpl })]);
+  assert.equal(readFileSync(both[0].command, 'utf8'), '#!/bin/sh\necho hi\n');
+  assert.deepEqual(readdirSync(join(home, 'zipped'), { recursive: true }).filter((x) => /\.part-/.test(x)), [], 'no half-unpacked folders left behind');
   await assert.rejects(installBinary(entry, { ...plan, cmd: '../../x' }, { home, fetchImpl }), /outside its folder/);
 });
 
@@ -279,7 +287,9 @@ test('an agent that is not installed fails clearly', async () => {
 
 test('Windows: one quoted command line through the shell, a slow first start, and the whole tree stopped', async () => {
   assert.equal(winCommandLine('npx', ['-y', '@agentclientprotocol/codex-acp']), 'npx -y @agentclientprotocol/codex-acp');
-  assert.equal(winCommandLine('C:\\Program Files\\nodejs\\node.exe', ['a b', 'x"y', 'a&b', '']), '"C:\\Program Files\\nodejs\\node.exe" "a b" "x\\"y" "a&b" ""');
+  assert.equal(winCommandLine('C:\\Program Files\\nodejs\\node.exe', ['a b', 'a&b', '']), '"C:\\Program Files\\nodejs\\node.exe" "a b" "a&b" ""');
+  // what cmd.exe would read differently (an inner quote ends the quoting, %VAR% expands, a line break ends the command)
+  for (const bad of ['x"y & calc', '%PATH%', 'a\nb']) assert.throws(() => winCommandLine('agent', [bad]), /cannot be passed through cmd\.exe/);
   // the Windows branch, run here through /bin/sh: the agent sits in a folder with a space and answers initialize late
   const calls = [];
   const spy = (cmd, args, opts) => { calls.push({ cmd, args, opts }); return spawn(cmd, args, opts); };
