@@ -298,7 +298,8 @@ test('only the hub gives tasks: a page cannot, and a member that is not one igno
     b.core.onView({ type: 'team_state', from: 'v1', you: 'codex', role: 'lead', team: hub.live() });
     await sleep(300);
     assert.equal(b.core.team.role, 'member', 'a page cannot change the role');
-    assert.ok(![...b.core.sessions.values()].some((x) => x.team), 'no task ran');
+    // (a member has its task session from the start: nothing ran in it)
+    assert.ok(![...b.core.sessions.values()].some((x) => x.team && x.entries.length), 'no task ran');
     // the lead itself is sent a task (a bug or a stale message): it does not run it
     a.core.onView({ type: 'task', task: { ...task, to: 'claude' } });
     await sleep(300);
@@ -556,4 +557,26 @@ test('wake: not after the creator stops the lead, not as a member; a failed wake
   m.onHub({ type: 'team_state', you: 'codex', role: 'member', team: view([]) });
   m.onHub({ type: 'team_state', you: 'codex', role: 'member', team: view([tk('tk9', 'done', { by: 'codex' })]) });
   await sleep(40);
+});
+
+test('a member gets its task session as soon as it is a member, once, so its settings show before the first task', async () => {
+  const core = fakeCore({ init: null });
+  let made = 0;
+  core.withPlatform = (p) => p;
+  core.request = async (method) => { assert.equal(method, 'session/new'); made++; await sleep(20); return { sessionId: 'ts' + made }; };
+  core.after = (_m, _p, r) => core.sessions.set(r.sessionId, { sessionId: r.sessionId, attached: true, running: false });
+  const m = new TeamAgent(core);
+  m.onHub({ type: 'team_state', you: 'codex', role: 'member', team: view([]) });
+  await sleep(40);
+  assert.equal(made, 0, 'the agent is not ready yet');
+  core.init = {}; m.onReady();
+  m.onReady(); m.onHub({ type: 'team_state', you: 'codex', role: 'member', team: view([]) });   // asked again meanwhile
+  assert.equal(await m.taskSession(), 'ts1', 'the first task gets the same session');
+  await sleep(40);
+  assert.equal(made, 1);
+  assert.match(core.emitted.at(-1).title, /^Tasks from Claude/);
+  // a lead or a solo agent gets none
+  const lc = fakeCore(); lc.request = async () => assert.fail('a lead made a task session');
+  const l = new TeamAgent(lc); l.onHub({ type: 'team_state', you: 'claude', role: 'lead', team: view([]) }); l.onReady();
+  await sleep(20);
 });

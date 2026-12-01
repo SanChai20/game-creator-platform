@@ -208,6 +208,7 @@ export class TeamAgent {
     this.caps = new Set(); this.capsSent = '';
     this.seen = null;                   // as the lead: the ended tasks and board news team_wait already returned (ids, keys)
     this.finished = new Map();          // as a member: the last tasks' reports (taskId → task_update), sent again on reconnect
+    this.making = null;                 // as a member: the task session being made
     this.leadSid = null;                // as the lead: the session the creator last wrote in, where reports wake it
     this.wakeTimer = null;
     this.wakeDelay = o.wakeDelay ?? WAKE_DELAY;
@@ -225,6 +226,7 @@ export class TeamAgent {
         if (!this.seen && m.team) this.seen = new Set([...m.team.tasks.filter((x) => !OPEN_ST.has(x.status)).map((x) => x.id), ...m.team.board.decisions.map(newsKey)]);
         for (const w of [...this.waiters]) w.check();
         this.wakeSoon();
+        this.prepare();
         // tasks waiting here stay until the hub ends them (task_cancel): a lead that drops for a moment leaves them
         // open on the hub, and they run once this agent is a member again
         void this.pump();
@@ -553,8 +555,26 @@ export class TeamAgent {
     void this.pump();
   }
 
-  /** This member's task session: made on the first task, used again for the next ones (it keeps their context). */
-  async taskSession() {
+  /** The agent is ready (it started, or started again): a member gets its task session now. */
+  onReady() { this.prepare(); }
+  /**
+   * A member's task session, made as soon as it is a member rather than on the first task, so the creator sees its
+   * model, effort and mode on the member bar and can set them before the lead hands it anything.
+   */
+  prepare() {
+    if (this.role !== 'member' || this.current || this.queue.length || !this.core.proc || !this.core.init) return;
+    const s = this.sid && this.core.sessions.get(this.sid);
+    if (s?.attached) return;
+    this.taskSession().catch(() => { /* the first task tries again, and says why if it cannot */ });
+  }
+
+  /** This member's task session: made on the first task (or by prepare), used again for the next ones (it keeps their context). */
+  taskSession() {
+    // one at a time: prepare and the first task asking together get the same session
+    this.making ||= this.makeTaskSession().finally(() => { this.making = null; });
+    return this.making;
+  }
+  async makeTaskSession() {
     const s = this.sid && this.core.sessions.get(this.sid);
     const title = `Tasks from ${this.state?.team ? nameOf(this.state.team, this.state.team.lead) : 'the lead'}`;
     // the same session goes on after the creator chooses another lead: its title names the lead giving tasks now
