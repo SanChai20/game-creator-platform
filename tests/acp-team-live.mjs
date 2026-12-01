@@ -138,7 +138,10 @@ async function main() {
   const err = await v.until((m) => m.type === 'team_error');
   assert.match(err.error, /No agent is connected in that folder/);
   await sleep(800);
-  assert.ok(!v.got.some((m) => m.type === 'session' && m.b === B && m.session.team), 'no task ran');
+  // the member has its task session from the start (its settings show at once), and nothing ran in it
+  const early = (await v.until((m) => m.type === 'session' && m.b === B && m.session.team)).session;
+  assert.match(early.title, /^Tasks from /);
+  assert.ok(!v.got.some((m) => m.type === 'update' && m.b === B && m.entry?.sessionUpdate === 'user_message_chunk'), 'no task ran');
   ok('a page cannot send a task or a role to an agent, or change a folder with no agent');
 
   // the lead's agent hands the member a task through its tools and gets the report
