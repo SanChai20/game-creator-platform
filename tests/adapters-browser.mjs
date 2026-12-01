@@ -33,6 +33,8 @@ const games = {
   // an engine page gets the token path as its <base> (stable-url): a link to a place on the page must stay on the page
   links: { 'index.html': `<!doctype html><html><head></head><body><canvas></canvas><a id="l" href="#about">about</a><a id="m" href="#">menu</a><script>${DRAW};draw()</script></body></html>` },
   own: { 'index.html': `<!doctype html><html><head></head><body><canvas></canvas><script>${DRAW};draw();setTimeout(()=>GCP.ready({mine:1}),1500)</script></body></html>` },
+  // PlayCanvas makes its app after fetching config.json, with no script loading then: the adapter still finds it
+  playcanvas: { 'index.html': `<!doctype html><html><head></head><body><canvas></canvas><script>window.pc={};setTimeout(()=>{const h={};pc.app={_time:0,frame:0,on(){},once(e,f){h[e]=f}};setTimeout(()=>{${DRAW};draw();window.__started=1;h.start&&h.start()},300)},800)</script></body></html>` },
 };
 
 async function run(id, engineId = id, autoAdapt = true, after = null) {
@@ -71,6 +73,8 @@ assert.notEqual(unity.title, 'banner:warning');   // the warning stayed off the 
 assert.equal(unity.capture, true);
 const godot = await run('godot');
 assert.equal(godot.ready, true, 'godot ready'); assert.equal(godot.adapter, 'godot'); assert.equal(godot.started, true); assert.deepEqual(godot.own, [0.25, 0.5, 0.75, 1]);
+const playcanvas = await run('playcanvas');
+assert.equal(playcanvas.ready, true, 'playcanvas ready well before the 60 s fallback'); assert.equal(playcanvas.adapter, 'playcanvas'); assert.equal(playcanvas.started, true);
 const generic = await run('generic', 'emscripten');
 assert.equal(generic.ready, true, 'generic ready'); assert.equal(generic.adapter, 'generic'); assert.equal(generic.stats.why, 'frames');
 const broken = await run('broken', 'emscripten');

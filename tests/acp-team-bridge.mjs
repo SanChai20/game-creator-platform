@@ -336,6 +336,7 @@ function fakeCore(o = {}) {
   const core = { sent: [], cwd: '/g', platform: 'linux', sessions: new Map(), cancelled: [], init: {}, proc: {}, ...o };
   core.send = (m) => core.sent.push(structuredClone(m));
   core.cancel = (sid) => core.cancelled.push(sid);
+  core.emitted = []; core.emitSession = (x) => core.emitted.push({ sessionId: x.sessionId, title: x.title });
   return core;
 }
 const view = (tasks, extra = {}) => ({ place: 'p', mode: 'lead', active: true, lead: 'claude', epoch: 1, members: [{ key: 'claude', name: '', agent: 'Claude', caps: [], scope: [], online: true, canTeam: true }, { key: 'codex', name: '', agent: 'Codex', caps: [], scope: ['assets'], online: true, canTeam: true }], board: { goal: '', decisions: [] }, tasks, rounds: 0, paused: null, limits: { maxRounds: 12, maxRework: 2, timeoutMin: 20 }, ...extra });
@@ -468,4 +469,18 @@ test('a replayed session (review): the page shows the words, not the team framin
   assert.equal(S.unframe('<workbench_team>\nrules\n</workbench_team>\n\n<task id="tk1" title="Art">\nDraw the hero\n</task>'), 'Draw the hero');
   assert.equal(S.unframe('<creator_note>The creator is stepping in.</creator_note>\nfix it'), 'fix it');
   assert.equal(S.unframe('plain <b>text</b>'), 'plain <b>text</b>');
+});
+
+test('a member (review 2): a cancel the agent answers with an error is still a cancel; the task session names the current lead', async () => {
+  const core = fakeCore(), m = new TeamAgent(core);
+  core.sessions.set('s1', { sessionId: 's1', attached: true, running: false, title: 'Tasks from Codex' });
+  m.sid = 's1';
+  core.prompt = async () => { await until(() => core.cancelled.length, 2000, 'cancel'); return { error: 'Request cancelled' }; };
+  m.onHub({ type: 'team_state', you: 'codex', role: 'member', team: view([tk('tk1', 'running')]) });
+  m.onHub({ type: 'task', task: tk('tk1', 'queued', { deadline: Date.now() + 60_000 }), now: Date.now() });
+  await until(() => core.sent.find((x) => x.type === 'task_update' && x.status === 'running'), 2000, 'running');
+  assert.equal(core.sessions.get('s1').title, 'Tasks from Claude', 'the session reused after a lead change names the lead now');
+  m.onHub({ type: 'task_cancel', taskId: 'tk1', status: 'cancelled' });
+  const end = await until(() => core.sent.find((x) => x.type === 'task_update' && x.status !== 'running'), 2000, 'report');
+  assert.equal(end.status, 'cancelled', 'not failed: the agent turned the prompt down because it was cancelled');
 });

@@ -1436,7 +1436,6 @@
  "Last seen": "最近出現",
  "Latest release": "最新作品",
  "Lead": "主導",
- "Lead mode is off: each agent works on its own.": "主導編排已關閉：每個智慧體各自工作。",
  "Leader": "隊長",
  "Leaderboard": "排行榜",
  "Leaderboards": "排行榜",
@@ -4347,5 +4346,15 @@
  "{title} is yours.": "{title} 已歸你所有。",
  "{total} in all": "共 {total} 條",
  "{used} of {size} ({pct}%)": "已用 {used}，共 {size}（{pct}%）",
- "© {year} {op}. All rights reserved.": "© {year} {op}。保留所有權利。"
+ "© {year} {op}. All rights reserved.": "© {year} {op}。保留所有權利。",
+ "{name} has not connected yet. The terminal running the workbench shows what happened; start it again here when it is fixed.": "{name} 還沒有連線。執行工作台的終端機會顯示原因，解決後可在這裡重新啟動。",
+ "The new agent has not connected yet. The terminal running the workbench shows what happened.": "新的智慧體還沒有連線。執行工作台的終端機會顯示原因。",
+ "The list of agents did not load.": "智慧體清單沒有載入。",
+ "This game plays on its project page": "這款遊戲需要在專案頁中試玩",
+ "It uses threads (SharedArrayBuffer), which need a page of their own. It opens in a new tab, so your agents keep working here.": "它使用多執行緒（SharedArrayBuffer），需要單獨的頁面。它會在新分頁中開啟，你的智慧體在這裡繼續工作。",
+ "Open the preview in a new tab": "在新分頁中開啟預覽",
+ "The lead is starting: it takes over as soon as it is running.": "主導正在啟動：執行後即開始編排。",
+ "The lead cannot direct a team (its agent has no team tools): choose another lead.": "目前的主導無法編排團隊（它的智慧體沒有團隊工具）：請選擇新的主導。",
+ "Only one agent is connected: add another and the lead hands it tasks.": "目前只有 1 個智慧體在線：再新增一個，主導就會派發任務給它。",
+ "The lead is not directing the team right now.": "主導目前沒有在編排團隊。"
 }

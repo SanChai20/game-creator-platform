@@ -38,7 +38,7 @@ export type Conn = 'connecting' | 'open' | 'closed' | 'unavailable';
 
 /** A folder's team, as the hub keeps it (src/acp-team.ts): who leads, the members, the board and the tasks. */
 export interface TeamTask { id: string; to: string; by: string; title: string; text: string; status: 'queued' | 'running' | 'done' | 'blocked' | 'failed' | 'cancelled' | 'timeout'; attempt: number; revises: string | null; createdAt: number; startedAt: number | null; endedAt: number | null; deadline: number; result: { summary: string; files: string[]; outside: string[]; stopReason: string | null } | null; note: string }
-export interface TeamMember { key: string; name: string; agent: string; agentId: string; role: string; preset: string; scope: string[]; caps: string[]; online: boolean; bridge: string | null; canTeam: boolean }
+export interface TeamMember { key: string; name: string; agent: string; agentId: string; role: string; preset: string; scope: string[]; caps: string[]; online: boolean; bridge: string | null; canTeam: boolean; ready?: boolean }
 export interface Team {
   place: string; mode: 'lead'; active: boolean; lead: string | null; epoch: number; members: TeamMember[];
   board: { goal: string; decisions: { at: number; by: string; kind: string; text: string }[] };
@@ -93,6 +93,7 @@ function onMessage(m: any) {
   if (m.type === 'team_error') { teamError = { place: String(m.place || ''), error: String(m.error || ''), at: Date.now() }; changed(); return; }
   const id = m.b as string;
   if (!id) return;
+  if (m.type === 'launch_failed') { const f = { b: id, agentId: String(m.agentId || ''), error: String(m.error || 'It did not start.') }; launchFails.forEach((fn) => fn(f)); return; }
   if (m.type === 'rpc_result') {
     const p = pending.get(id + '|' + m.id);
     if (p) { pending.delete(id + '|' + m.id); m.error ? p.reject(Object.assign(new Error(m.error.message || 'Error'), { code: m.error.code, data: m.error.data, log: m.error.log || [], recorded: !!m.error.recorded })) : p.resolve(m.result); }
@@ -209,6 +210,10 @@ export function launchAgent(b: string, agentId: string): Promise<void> {
     setTimeout(() => { if (pending.delete(key)) reject(new Error('That computer did not answer.')); }, 90_000);
   });
 }
+/** An agent started from the console that stopped again right away (bridge 1.3.1 and later say so, with why). */
+export type LaunchFail = { b: string; agentId: string; error: string };
+const launchFails = new Set<(f: LaunchFail) => void>();
+export function onLaunchFail(fn: (f: LaunchFail) => void): () => void { launchFails.add(fn); return () => { launchFails.delete(fn); }; }
 /** Stops an agent that was started from the console. */
 export const quitAgent = (b: string) => send({ b, type: 'quit' });
 export const answer = (b: string, key: string, optionId: string | null) => send({ b, type: 'answer', key, optionId });
