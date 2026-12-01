@@ -21,6 +21,7 @@ import { addDays, dayOf, now, rid } from '../util';
 import { currentPicks, JOBS } from '../rankings';
 import { requireConfirmed, reverseWithdrawal, takeOffline } from './api';
 import { grantLicense, isPlan, revokeLicense } from '../license';
+import { acpControl } from '../acp-control';
 import { RULES, RULESET, gateView, recordGate, releaseGate, unwaive, waive } from '../release-gate';
 import { reportQueuePage, reviewReports, type ReviewAction } from '../store-quality';
 import { pageMeta, parsePage } from '../paging';
@@ -160,7 +161,7 @@ admin.patch('/users/:id', async (c) => {
   // creator true / false are the older form of the same thing (true grants lifetime).
   const lic = b.license ?? (b.creator === true ? 'lifetime' : b.creator === false ? 'none' : undefined);
   if (lic !== undefined) {
-    if (lic === 'none') await revokeLicense(c.env, id);
+    if (lic === 'none') { await revokeLicense(c.env, id); await acpControl(c.env, id)?.closeAccount().catch(() => {}); }
     else if (isPlan(lic)) { await revokeLicense(c.env, id); await grantLicense(c.env, await getSettings(c.env), id, lic, 'admin', 'grant:' + id + ':' + rid(6), 0, true); }
     else throw bad('license must be "term", "lifetime" or "none".');
   }
@@ -174,6 +175,8 @@ admin.patch('/users/:id', async (c) => {
       c.env.DB.prepare("UPDATE projects SET hidden_at = ?, hidden_reason = 'owner_suspended' WHERE owner_id = ? AND hidden_at IS NULL AND status != 'removed'").bind(now(), id),
     ]);
     else await c.env.DB.prepare("UPDATE projects SET hidden_at = NULL, hidden_reason = NULL WHERE owner_id = ? AND hidden_reason = 'owner_suspended'").bind(id).run();
+    // a suspended account's workbench pages and agents stop now (src/acp.ts)
+    if (b.status === 'suspended') await acpControl(c.env, id)?.closeAccount().catch(() => {});
   }
   // For someone who lost both their authenticator and their recovery codes: after checking it is really them, an admin
   // turns two-factor off and they sign in with an email code alone (and can turn it on again from their account).

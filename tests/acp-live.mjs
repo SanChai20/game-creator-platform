@@ -4,6 +4,7 @@
 // player without a creator license, a wrong secret, a removed machine, a stopped run, and a burst of traffic.
 //   node tests/acp-live.mjs            (BASE defaults to http://127.0.0.1:8787)
 import assert from 'node:assert/strict';
+import { ensureCreator } from './live-creator.mjs';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -76,20 +77,10 @@ function startBridge(home, extra = []) {
 async function main() {
   console.log(`ACP workbench against ${BASE}`);
   const owner = client();
-  await signUp(owner, `acp-${run}@example.com`, `Acp ${run}`);
-  // a creator: the first admin is one (local dev); otherwise this test needs a licensed account
-  const claim = await owner.post('/api/claim-admin', { token: process.env.ADMIN_CLAIM_TOKEN || 'dev-claim' });
-  let me = must(await owner.get('/api/me')).user;
-  if (!me.creator && process.env.ADMIN_EMAIL) {
-    // the admin was claimed already (a reused local D1): sign the admin in with an email code and grant a license
-    const admin = client();
-    const { challenge } = must(await admin.post('/api/auth/login', { email: process.env.ADMIN_EMAIL }));
-    const code = (await lastMail(process.env.ADMIN_EMAIL, /sign-in code is \d{6}/)).text.match(/sign-in code is (\d{6})/)[1];
-    must(await admin.post('/api/auth/login/verify', { challenge, code }));
-    must(await admin.call('PATCH', `/api/admin/users/${me.id}`, { license: 'lifetime' }));
-    me = must(await owner.get('/api/me')).user;
-  }
-  if (!me.creator) { console.log('  (this account is not a creator: use a fresh local D1, or set ADMIN_EMAIL to an admin account)', claim.status); process.exit(2); }
+  const EMAIL = `acp-${run}@example.com`;
+  await signUp(owner, EMAIL, `Acp ${run}`);
+  // a creator: the first admin is one (local dev); later runs get a license from that admin (tests/live-creator.mjs)
+  if (!(await ensureCreator({ base: BASE, owner, email: EMAIL, client, lastMail, must }))) { console.log('  (this account is not a creator: use a fresh local D1, or set ADMIN_EMAIL and ADMIN_TOTP_SECRET to an admin account)'); process.exit(2); }
   ok('signed up a creator');
 
   // ---- pairing a machine ----------------------------------------------------------------------------------------------

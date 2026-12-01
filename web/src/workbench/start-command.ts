@@ -8,11 +8,13 @@ export function guessOs(): StartOs {
   return /win/i.test(p) ? 'windows' : /linux|x11|cros/i.test(p) && !/android/i.test(p) ? 'linux' : 'mac';
 }
 export const shQuote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
-export const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
+/** PowerShell reads the curly quotes ‘ ’ ‚ ‛ as quotes too: each is doubled like ' (S-04). */
+export const psQuote = (s: string) => `'${s.replace(/['\u2018\u2019\u201a\u201b]/g, (c) => c + c)}'`;
 /** The one command, native to each system, that starts the workbench in a folder (acp-bridge/install). With an agent
     outside the list, its command (and a name) go in through the environment, since "| iex" cannot pass arguments. */
 export function startCommand(origin: string, os: StartOs, custom?: string, name?: string) {
-  const cmd = (custom || '').trim(), label = (name || '').trim().slice(0, 60);
+  // one line: a line break would end the command and start another
+  const cmd = (custom || '').replace(/[\r\n]+/g, ' ').trim(), label = (name || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 60);
   if (os === 'windows') {
     const run = `irm ${origin}/acp/start.ps1 | iex`;
     if (!cmd) return run;

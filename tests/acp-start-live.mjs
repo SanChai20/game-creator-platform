@@ -10,6 +10,7 @@
 // state to an agent, change a folder that has no agent, or touch another account's team).
 //   node tests/acp-team-live.mjs       (BASE defaults to http://127.0.0.1:8787)
 import assert from 'node:assert/strict';
+import { ensureCreator } from './live-creator.mjs';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, existsSync, writeFileSync, mkdirSync, realpathSync } from 'node:fs';
 import { storeDir } from '../acp-bridge/store.mjs';
@@ -87,10 +88,10 @@ const teamsOf = (v) => v.got.filter((m) => m.type === 'teams').at(-1)?.teams || 
 async function main() {
   console.log(`ACP workbench with no agent of its own against ${BASE}`);
   const owner = client();
-  await signUp(owner, `start-${run}@example.com`, `Start ${run}`);
-  await owner.post('/api/claim-admin', { token: process.env.ADMIN_CLAIM_TOKEN || 'dev-claim' });
-  const me = must(await owner.get('/api/me')).user;
-  if (!me.creator) { console.log('  (this account is not a creator: use a fresh local D1)'); process.exit(2); }
+  const EMAIL = `start-${run}@example.com`;
+  await signUp(owner, EMAIL, `Start ${run}`);
+  // a creator: the first admin is one (local dev); later runs get a license from that admin (tests/live-creator.mjs)
+  if (!(await ensureCreator({ base: BASE, owner, email: EMAIL, client, lastMail, must }))) { console.log('  (this account is not a creator: use a fresh local D1, or set ADMIN_EMAIL and ADMIN_TOTP_SECRET to an admin account)'); process.exit(2); }
   ok('signed up a creator');
 
   const home = mkdtempSync(join(tmpdir(), 'acp-start-'));

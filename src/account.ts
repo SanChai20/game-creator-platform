@@ -5,6 +5,7 @@
 import type { Env } from './env';
 import { balanceOf } from './earnings';
 import { now } from './util';
+import { acpControl } from './acp-control';
 // @ts-ignore plain JS module
 import { deleteAccountStmts as socialDeleteStmts } from './social-rules.js';
 // @ts-ignore plain JS module
@@ -108,5 +109,8 @@ export async function deleteAccount(env: Env, userId: string): Promise<void> {
       cursor = r.cursor;
     } while (cursor);
   } catch (e) { console.error('grants not revoked for deleted account', userId, (e as Error).message); }
+  // its workbench (src/acp.ts AcpHub) closes its pages and agents and forgets its teams
+  try { await acpControl(env, userId)?.purge(); }
+  catch (e) { console.error('workbench not purged for deleted account', userId, (e as Error).message); }
 }
 

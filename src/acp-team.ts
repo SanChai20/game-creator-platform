@@ -28,7 +28,7 @@ export const MAX_TASK_TEXT = 8000, MAX_TITLE = 120, MAX_SUMMARY = 2000, MAX_ROLE
 /** How long an agent may be gone (a network drop, a laptop lid) before its open tasks fail. */
 export const OFFLINE_GRACE_MS = 90_000;
 
-export interface Member { name: string; role: string; preset: string; scope: string[]; joinedAt: number }
+export interface Member { name: string; role: string; preset: string; scope: string[]; joinedAt: number; /** its agent's name when last seen, for when it is away */ agent?: string }
 export interface TaskResult { summary: string; files: string[]; outside: string[]; stopReason: string | null }
 export interface Task {
   id: string; to: string; by: string; title: string; text: string; status: TaskStatus; attempt: number; revises: string | null;
@@ -47,6 +47,8 @@ export interface Team {
   reworkExtra: Record<string, number>;
   /** The chain whose redos paused the team, while it is paused for that. */
   pausedRoot: string | null;
+  /** The lead was picked by the workbench (not the creator), and when: a picked lead that never started gives way (B-11). */
+  leadAuto?: boolean; leadSince?: number;
 }
 /** An agent connected now, as the hub knows it. `ready`: its agent has started (false while it downloads, starts, or after it exited). */
 export interface Live { bridge: string; key: string; agent: string; agentId: string; caps: string[]; team: boolean; at: number; ready?: boolean }
@@ -76,6 +78,20 @@ export function cleanScope(raw: unknown): string | null {
   if (parts.some((x) => x === '..' || x === '.' || !x || /[\u0000-\u001f<>|"*?]/.test(x))) return null;
   return p.slice(0, 200);
 }
+/** The scopes a creator typed: a folder that is not inside this one is an error to show, never dropped quietly (B-16).
+ *  "" and "." (the whole folder) are no limit and are left out. */
+export function parseScopes(list: unknown): { scopes: string[] } | { error: string } {
+  const out: string[] = [];
+  for (const x of Array.isArray(list) ? list : String(list ?? '').split(/[,\n]/)) {
+    const raw = String(x ?? '').trim();
+    if (!raw || raw === '.' || raw === './') continue;
+    const s = cleanScope(raw);
+    if (!s) return { error: `"${cleanLine(raw, 60)}" is not a folder inside this one. Write a path like assets/art, without "..", a drive or a leading slash.` };
+    if (!out.includes(s)) out.push(s);
+  }
+  if (out.length > MAX_SCOPE) return { error: `At most ${MAX_SCOPE} folders.` };
+  return { scopes: out };
+}
 export function cleanScopes(list: unknown): string[] {
   const out: string[] = [];
   for (const x of Array.isArray(list) ? list : String(list ?? '').split(/[,\n]/)) { const s = cleanScope(x); if (s && !out.includes(s)) out.push(s); }
@@ -99,7 +115,7 @@ export function loadTeam(raw: unknown): Team {
   if (typeof r.lead === 'string') t.lead = r.lead;
   if (Number.isFinite(r.epoch)) t.epoch = Number(r.epoch);
   if (Number.isFinite(r.seq)) t.seq = Number(r.seq);
-  if (r.members && typeof r.members === 'object') for (const [k, m] of Object.entries(r.members)) if (m && typeof m === 'object') t.members[k] = { name: cleanLine(m.name, MAX_NAME), role: cleanText(m.role, MAX_ROLE), preset: cleanLine(m.preset, 30), scope: cleanScopes(m.scope), joinedAt: Number(m.joinedAt) || 0 };
+  if (r.members && typeof r.members === 'object') for (const [k, m] of Object.entries(r.members)) if (m && typeof m === 'object') t.members[k] = { name: cleanLine(m.name, MAX_NAME), role: cleanText(m.role, MAX_ROLE), preset: cleanLine(m.preset, 30), scope: cleanScopes(m.scope), joinedAt: Number(m.joinedAt) || 0, ...(typeof m.agent === 'string' && m.agent ? { agent: cleanLine(m.agent, 60) } : {}) };
   if (Array.isArray(r.order)) t.order = r.order.filter((k) => typeof k === 'string' && t.members[k]);
   for (const k of Object.keys(t.members)) if (!t.order.includes(k)) t.order.push(k);
   if (r.board && typeof r.board === 'object') { t.board.goal = cleanText(r.board.goal, 1000); if (Array.isArray(r.board.decisions)) t.board.decisions = r.board.decisions.slice(-MAX_DECISIONS); }
@@ -110,7 +126,15 @@ export function loadTeam(raw: unknown): Team {
   if (r.offlineSince && typeof r.offlineSince === 'object') t.offlineSince = { ...r.offlineSince };
   if (r.reworkExtra && typeof r.reworkExtra === 'object') for (const [k, v] of Object.entries(r.reworkExtra)) if (Number.isFinite(v) && t.tasks.some((x) => x.id === k || x.root === k)) t.reworkExtra[k] = Number(v);
   if (typeof r.pausedRoot === 'string' && t.paused) t.pausedRoot = r.pausedRoot;
+  if (r.leadAuto === true && t.lead) { t.leadAuto = true; t.leadSince = Number(r.leadSince) || 0; }
   return t;
+}
+
+/** The registry's short names (acp-bridge/registry.mjs ALIASES): "codex" and "codex-acp" are one agent. */
+const AGENT_ALIASES: Record<string, string> = { claude: 'claude-acp', codex: 'codex-acp', copilot: 'github-copilot-cli', qwen: 'qwen-code', kimi: 'kimi-code', vibe: 'mistral-vibe', droid: 'factory-droid', amp: 'amp-acp', grok: 'grok-build', codebuddy: 'codebuddy-code', minimax: 'minimax-code', minion: 'minion-code', muse: 'muse-code' };
+export function canonicalAgent(id: unknown): string {
+  const s = typeof id === 'string' ? id.trim().toLowerCase().slice(0, 64) : '';
+  return AGENT_ALIASES[s] || s;
 }
 
 // ----- where an agent is -----------------------------------------------------------------------------------------------
@@ -157,15 +181,27 @@ export function join(team: Team, live: Live[], now: number): boolean {
   let changed = false;
   for (const l of [...live].sort((a, b) => a.at - b.at)) {
     if (!team.members[l.key]) { team.members[l.key] = { name: '', role: '', preset: '', scope: [], joinedAt: now }; team.order.push(l.key); changed = true; }
+    if (l.agent && team.members[l.key].agent !== l.agent) { team.members[l.key].agent = cleanLine(l.agent, 60); changed = true; }
     if (team.offlineSince[l.key]) { delete team.offlineSince[l.key]; changed = true; }
   }
   for (const k of team.order) if (!live.some((l) => l.key === k) && !team.offlineSince[k] && team.tasks.some((x) => x.to === k && OPEN.has(x.status))) { team.offlineSince[k] = now; changed = true; }
+  // the first that can lead and has started; else the first that can lead (it may start in a moment)
+  const canLead = (k: string, ready: boolean) => live.some((l) => l.key === k && l.team && (!ready || isReady(l)));
+  const pick = () => team.order.find((k) => canLead(k, true)) || team.order.find((k) => canLead(k, false));
   if (!team.lead || !team.members[team.lead]) {
-    const first = team.order.find((k) => live.some((l) => l.key === k && l.team));
-    if (first && first !== team.lead) { team.lead = first; changed = true; }
+    const first = pick();
+    if (first && first !== team.lead) { team.lead = first; team.leadAuto = true; team.leadSince = now; changed = true; }
+  } else if (team.leadAuto && !canLead(team.lead, true) && now - (team.leadSince || 0) > LEAD_GRACE_MS && !team.tasks.some((x) => OPEN.has(x.status))) {
+    // a lead the workbench picked that has not started (or left) for a while gives way to one that is running; one the
+    // creator picked stays theirs to change
+    const next = team.order.find((k) => k !== team.lead && canLead(k, true));
+    if (next) { team.lead = next; team.epoch++; team.leadSince = now; team.rounds = 0; changed = true; }
   }
   return changed;
 }
+
+/** How long a lead the workbench picked may stay unstarted or away before a running agent takes over. */
+export const LEAD_GRACE_MS = 60_000;
 
 /** The lead is in charge only with two or more agents here, in lead mode, and while the lead is connected, started and can lead. */
 export function isActive(team: Team, live: Live[]): boolean {
@@ -175,7 +211,19 @@ export function isActive(team: Team, live: Live[]): boolean {
 
 /** A member's key as words, for one that is not connected now: "codex-acp#2" reads "codex-acp 2". */
 const keyLabel = (key: string) => key.replace(/^custom:/, '').replace(/#(\d)$/, ' $1');
-export const displayName = (team: Team, key: string, live?: Live[]) => team.members[key]?.name || live?.find((l) => l.key === key)?.agent || keyLabel(key);
+/** An agent's name: as connected now, else as last seen, else its key. */
+const agentName = (team: Team, key: string, live?: Live[]) => live?.find((l) => l.key === key)?.agent || team.members[key]?.agent || keyLabel(key);
+export const displayName = (team: Team, key: string, live?: Live[]) => team.members[key]?.name || agentName(team, key, live);
+
+/** Why there is no team in charge now, in words for an agent. */
+function inactiveReason(team: Team, live: Live[]): string {
+  if (live.length < 2) return 'There is no team here now (only one agent is connected): do the work yourself.';
+  if (!team.lead) return 'There is no lead here now (no connected agent can lead): do the work yourself.';
+  const l = live.find((x) => x.key === team.lead);
+  if (!l) return `The team's lead (${displayName(team, team.lead, live)}) is not connected now: do the work yourself.`;
+  if (!l.team) return `The team's lead (${displayName(team, team.lead, live)}) runs an older bridge that cannot lead: do the work yourself.`;
+  return `The team's lead (${displayName(team, team.lead, live)}) has not started yet: do the work yourself, or wait and try again.`;
+}
 
 // ----- the lead's tools -----------------------------------------------------------------------------------------------
 export type Fail = { error: string; code: 'not_active' | 'not_lead' | 'paused' | 'limit' | 'bad' | 'busy' | 'unknown' };
@@ -183,14 +231,14 @@ const fail = (code: Fail['code'], error: string): Fail => ({ error, code });
 
 /** A task from the lead to a member. Only the current lead may dispatch, only to a member that is here and can take tasks. */
 export function dispatch(team: Team, live: Live[], fromKey: string, args: { to?: unknown; task?: unknown; title?: unknown; revises?: unknown }, now: number): { task: Task } | Fail {
-  if (!isActive(team, live)) return fail('not_active', 'There is no team here now (only one agent is connected): do the work yourself.');
+  if (!isActive(team, live)) return fail('not_active', inactiveReason(team, live));
   if (fromKey !== team.lead) return fail('not_lead', `Only the lead (${displayName(team, team.lead!, live)}) hands out tasks. You are a member: do your own task and report back.`);
   if (team.paused) return fail('paused', `The team is paused: ${team.paused} Stop handing out tasks; tell the creator where things stand and let them decide.`);
   const text = cleanText(args.task, MAX_TASK_TEXT);
   if (!text) return fail('bad', 'The task is empty. Say what the member should do and what to hand back.');
   const to = resolveMember(team, live, args.to);
   if (!to) {
-    const away = resolveMember(team, team.order.map((k, i) => ({ bridge: '', key: k, agent: keyLabel(k), agentId: k, caps: [], team: true, at: i })), args.to);
+    const away = resolveMember(team, team.order.map((k, i) => ({ bridge: '', key: k, agent: agentName(team, k, live), agentId: k.replace(/#\d$/, ''), caps: [], team: true, at: i })), args.to);
     if (away && !live.some((l) => l.key === away)) return fail('busy', `${displayName(team, away, live)} is not connected now. Give the task to another member, or do it yourself.`);
     const here = team.order.filter((k) => k !== team.lead && live.some((l) => l.key === k));
     return fail('unknown', `No team member called "${cleanLine(args.to, 60)}". Members (pass one of these as "to"): ${here.map((k) => memberLabel(team, k, live)).join(', ') || 'none'}.`);
@@ -234,7 +282,7 @@ export function dispatch(team: Team, live: Live[], fromKey: string, args: { to?:
 
 /** A member as the briefing and the roster write it: "Art (Gemini CLI)", or the agent's name when it has none. */
 export const memberLabel = (team: Team, key: string, live?: Live[]) => {
-  const name = team.members[key]?.name, agent = live?.find((l) => l.key === key)?.agent || keyLabel(key);
+  const name = team.members[key]?.name, agent = agentName(team, key, live);
   return name ? `${name} (${agent})` : agent;
 };
 
@@ -336,9 +384,11 @@ export function setLead(team: Team, live: Live[], key: unknown, now: number): tr
   const k = String(key || '');
   if (!team.members[k]) return fail('unknown', 'That agent is not in this team.');
   if (team.lead === k) return true;
-  if (!live.some((l) => l.key === k && l.team)) return fail('busy', 'Only a connected agent with an up-to-date bridge can lead.');
+  const l = live.find((x) => x.key === k);
+  if (!l || !l.team) return fail('busy', 'Only a connected agent with an up-to-date bridge can lead.');
+  if (!isReady(l)) return fail('busy', `${displayName(team, k, live)} has not started yet. Wait until it is running, then make it the lead.`);
   const from = team.lead;
-  team.lead = k; team.epoch++;
+  team.lead = k; team.epoch++; team.leadAuto = false;
   // tasks the new lead had as a member end (a lead takes no tasks); the others now report to it
   for (const x of team.tasks) if (OPEN.has(x.status)) {
     if (x.to === k) { x.status = 'cancelled'; x.endedAt = now; x.note = 'The creator made this agent the lead.'; }
@@ -359,10 +409,12 @@ export function configure(team: Team, live: Live[], op: Record<string, unknown>,
     case 'member': {
       const m = team.members[key];
       if (!m) return fail('unknown', 'That agent is not in this team.');
+      const sc = op.scope !== undefined ? parseScopes(op.scope) : null;
+      if (sc && 'error' in sc) return fail('bad', sc.error);
       if (op.name !== undefined) m.name = cleanLine(op.name, MAX_NAME);
       if (op.role !== undefined) m.role = cleanText(op.role, MAX_ROLE);
       if (op.preset !== undefined) m.preset = cleanLine(op.preset, 30);
-      if (op.scope !== undefined) m.scope = cleanScopes(op.scope);
+      if (sc) m.scope = sc.scopes;
       return true;
     }
     case 'forget': {
@@ -371,7 +423,7 @@ export function configure(team: Team, live: Live[], op: Record<string, unknown>,
       delete team.members[key]; team.order = team.order.filter((k) => k !== key); delete team.offlineSince[key];
       // its open tasks have no one to do them any more
       for (const x of team.tasks) if (x.to === key && OPEN.has(x.status)) { x.status = 'failed'; x.endedAt = now; x.note = 'The creator removed this agent from the team.'; }
-      if (team.lead === key) team.lead = null;
+      if (team.lead === key) { team.lead = null; team.leadAuto = false; }
       return true;
     }
     case 'limits': team.limits = cleanLimits(op.limits as any, team.limits); return true;
@@ -427,7 +479,7 @@ export function view(place: string, team: Team, live: Live[]): TeamView {
     place, mode: team.mode, active: isActive(team, live), lead: team.lead, epoch: team.epoch,
     members: keys.map((k) => {
       const l = live.find((x) => x.key === k), m = team.members[k];
-      return { key: k, name: m.name, agent: l?.agent || keyLabel(k), agentId: l?.agentId || k, role: m.role, preset: m.preset, scope: m.scope, caps: l?.caps || [], online: !!l, bridge: l?.bridge || null, canTeam: !!l?.team, ready: !!l && isReady(l) };
+      return { key: k, name: m.name, agent: agentName(team, k, live), agentId: l?.agentId || k, role: m.role, preset: m.preset, scope: m.scope, caps: l?.caps || [], online: !!l, bridge: l?.bridge || null, canTeam: !!l?.team, ready: !!l && isReady(l) };
     }),
     board: team.board, tasks: team.tasks, rounds: team.rounds, paused: team.paused, limits: team.limits,
   };

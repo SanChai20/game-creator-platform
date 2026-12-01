@@ -4374,5 +4374,16 @@
  "{total} in all": "共 {total} 條",
  "{used} of {size} ({pct}%)": "已用 {used}，共 {size}（{pct}%）",
  "© {year} {op}. All rights reserved.": "© {year} {op}。保留所有權利。",
- "That bridge id is in use. Start the bridge again.": "該橋接 ID 已被占用，請重新啟動橋接。"
+ "That bridge id is in use. Start the bridge again.": "該橋接 ID 已被占用，請重新啟動橋接。",
+ "The workbench is not available.": "工作台無法使用。",
+ "Up to {n} pictures in one message.": "一則訊息最多 {n} 張圖片。",
+ "{name} is too large (pictures up to 50 MB).": "{name} 太大了（圖片最大 50 MB）。",
+ "{name} could not be added: {why}": "無法新增 {name}：{why}",
+ "{name} does not fit: one message holds about 11 MB of pictures. Send these first, or remove one.": "{name} 放不下：一則訊息最多約 11 MB 的圖片。請先傳送這些，或移除一張。",
+ "That message is too large to send. Remove a picture or shorten the text.": "這則訊息太大，無法傳送。請移除一張圖片或縮短文字。",
+ "Open the game in the console (new tab)": "在控制台中開啟這款遊戲（新分頁）",
+ "Use whole numbers: tasks 1 to 50, redos 0 to 5, minutes 2 to 120.": "請填寫整數：派單 1 到 50，返工 0 到 5，分鐘 2 到 120。",
+ "\"{x}\" is not a folder inside this one. Write a path like assets/art.": "「{x}」不是這個資料夾裡的資料夾。請寫成 assets/art 這樣的路徑。",
+ "The agent is still working on your last message": "智慧體仍在處理你的上一則訊息",
+ "decision must be \"approve\" or \"deny\".": "decision 必須是 \"approve\" 或 \"deny\"。"
 }

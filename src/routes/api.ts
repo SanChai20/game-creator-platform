@@ -78,6 +78,7 @@ import { declaredFor, rarityOf, unlocksOf, viewOf } from '../achievements.js';
 // @ts-ignore plain JS module
 import { claimGuest, guestProgress } from '../session-binding.js';
 import { pushTo, socialHub } from '../social';
+import { acpControl } from '../acp-control';
 import { askForGift, cancelGiftRequest, checkGift, declineGift, gameGiftState, giftDelivered, giftableFriends, giftOverview, giftsOn } from '../gifts';
 // @ts-ignore plain JS module
 import { ensureProfile, relation, renameStmt } from '../social-rules.js';
@@ -332,6 +333,8 @@ api.post('/auth/logout', async (c) => {
   if (t) await c.env.DB.prepare('DELETE FROM sessions WHERE id = ?').bind(await sha256(t)).run();
   // the friends connection of this sign-in closes now, so this browser goes offline at once (src/social.ts)
   if (t && u && c.env.SOCIAL) await socialHub(c.env, u.id).closeLogin(await sha256(t)).catch(() => {});
+  // and so do its workbench pages (src/acp.ts)
+  if (t && u) await acpControl(c.env, u.id)?.closeLogin(await sha256(t)).catch(() => {});
   c.header('set-cookie', sessionCookie(c.req.raw, '', 0));
   return c.json({ ok: true });
 });
@@ -371,7 +374,10 @@ export async function requireConfirmed(c: Ctx) {
 /** Ends every sign-in of this account except the one making the request. */
 async function endOtherSessions(c: Ctx, userId: string) {
   const mine = await loginIdOf(c.req.raw);
-  return (await c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND id != ?').bind(userId, mine || '').run()).meta.changes || 0;
+  const ended = (await c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND id != ?').bind(userId, mine || '').run()).meta.changes || 0;
+  // the workbench pages of those sign-ins close now too (src/acp.ts)
+  await acpControl(c.env, userId)?.endOtherLogins(mine).catch(() => {});
+  return ended;
 }
 
 api.get('/account', async (c) => {

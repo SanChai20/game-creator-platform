@@ -47,7 +47,7 @@ main() {
       wget -q $opts -O "$2" "$1" || die "Could not download $1"
     fi
     got=$(sum "$2")
-    [ "$got" = "$3" ] || { rm -f "$2"; die "The download of $1 does not match its checksum (got $got). Nothing was run. Try again later."; }
+    [ "$got" = "$3" ] || { rm -f "$2"; die "The download of $1 does not match its checksum (got $got). Nothing was run. If the workbench was just updated, copy the command from the workbench page again; otherwise try again later."; }
   }
 
   # 1. Node.js
@@ -71,7 +71,7 @@ main() {
     if [ ! -x "$dir/bin/node" ]; then
       say "Getting Node.js $NODE_VERSION (once, about 30 MB) from nodejs.org…"
       mkdir -p "$ROOT/runtime"
-      tmp="$ROOT/runtime/.$name.tar.gz"
+      tmp="$ROOT/runtime/.$name.$$.tar.gz"
       get "https://nodejs.org/dist/$NODE_VERSION/$name.tar.gz" "$tmp" "$want"
       rm -rf "$dir"
       tar -xzf "$tmp" -C "$ROOT/runtime"
@@ -86,12 +86,15 @@ main() {
   b="$ROOT/bridge/$BRIDGE_VERSION-$short"
   if [ ! -f "$b/.ok" ]; then
     mkdir -p "$ROOT/bridge"
-    tmp="$ROOT/bridge/.hearthcade-acp.tgz"
+    # names of this run's own: two terminals starting at once never write into each other's files
+    tmp="$ROOT/bridge/.hearthcade-acp.$$.tgz"; part="$b.part.$$"
     get "$SERVER/acp/hearthcade-acp-$BRIDGE_VERSION.tgz" "$tmp" "$BRIDGE_SHA256"
-    rm -rf "$b"; mkdir -p "$b"
-    tar -xzf "$tmp" -C "$b" --strip-components 1
+    rm -rf "$part"; mkdir -p "$part"
+    tar -xzf "$tmp" -C "$part" --strip-components 1 || { rm -rf "$part" "$tmp"; die "Could not unpack the bridge."; }
     rm -f "$tmp"
-    : > "$b/.ok"
+    : > "$part/.ok"
+    if [ ! -f "$b/.ok" ]; then rm -rf "$b"; mv "$part" "$b" 2>/dev/null || true; fi
+    rm -rf "$part"
   fi
   # older bridges unused for a month go (one may still run in another folder, so never the recent ones)
   touch "$b"

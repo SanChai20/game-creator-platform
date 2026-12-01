@@ -4353,5 +4353,16 @@
  "{total} in all": "全 {total} 件",
  "{used} of {size} ({pct}%)": "{used} / {size}（{pct}%）",
  "© {year} {op}. All rights reserved.": "© {year} {op}. All rights reserved.",
- "That bridge id is in use. Start the bridge again.": "そのブリッジ ID は使用中です。ブリッジをもう一度起動してください。"
+ "That bridge id is in use. Start the bridge again.": "そのブリッジ ID は使用中です。ブリッジをもう一度起動してください。",
+ "The workbench is not available.": "ワークベンチは利用できません。",
+ "Up to {n} pictures in one message.": "1 つのメッセージに添付できる画像は {n} 枚までです。",
+ "{name} is too large (pictures up to 50 MB).": "{name} は大きすぎます（画像は 50 MB まで）。",
+ "{name} could not be added: {why}": "{name} を追加できませんでした: {why}",
+ "{name} does not fit: one message holds about 11 MB of pictures. Send these first, or remove one.": "{name} は入りません。1 つのメッセージに入る画像は約 11 MB までです。先にこれらを送信するか、1 枚削除してください。",
+ "That message is too large to send. Remove a picture or shorten the text.": "このメッセージは大きすぎて送信できません。画像を減らすか、テキストを短くしてください。",
+ "Open the game in the console (new tab)": "コンソールでこのゲームを開く（新しいタブ）",
+ "Use whole numbers: tasks 1 to 50, redos 0 to 5, minutes 2 to 120.": "整数で入力してください: タスク 1〜50、やり直し 0〜5、分 2〜120。",
+ "\"{x}\" is not a folder inside this one. Write a path like assets/art.": "「{x}」はこのフォルダー内のフォルダーではありません。assets/art のようなパスを書いてください。",
+ "The agent is still working on your last message": "エージェントはまだ前のメッセージに取り組んでいます",
+ "decision must be \"approve\" or \"deny\".": "decision は \"approve\" か \"deny\" のどちらかです。"
 }

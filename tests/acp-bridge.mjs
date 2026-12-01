@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { mkdtempSync, readFileSync, mkdirSync, writeFileSync, statSync, existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { deflateRawSync } from 'node:zlib';
+import { deflateRawSync, crc32 } from 'node:zlib';
 import { bundledRegistry, findAgent, installBinary, launchPlan, platformKey, unzip } from '../acp-bridge/registry.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -44,8 +44,9 @@ function makeZip(files) {
   const locals = [], centrals = []; let off = 0;
   for (const [name, text, mode = 0o644] of files) {
     const raw = Buffer.from(text), data = deflateRawSync(raw), n = Buffer.from(name);
-    const l = Buffer.alloc(30); l.writeUInt32LE(0x04034b50, 0); l.writeUInt16LE(20, 4); l.writeUInt16LE(8, 8); l.writeUInt32LE(data.length, 18); l.writeUInt32LE(raw.length, 22); l.writeUInt16LE(n.length, 26);
-    const c = Buffer.alloc(46); c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(0x031e, 4); c.writeUInt16LE(20, 6); c.writeUInt16LE(8, 10); c.writeUInt32LE(data.length, 20); c.writeUInt32LE(raw.length, 24); c.writeUInt16LE(n.length, 28); c.writeUInt32LE(((0o100000 | mode) << 16) >>> 0, 38); c.writeUInt32LE(off, 42);
+    const crc = crc32(raw);
+    const l = Buffer.alloc(30); l.writeUInt32LE(0x04034b50, 0); l.writeUInt16LE(20, 4); l.writeUInt16LE(8, 8); l.writeUInt32LE(crc, 14); l.writeUInt32LE(data.length, 18); l.writeUInt32LE(raw.length, 22); l.writeUInt16LE(n.length, 26);
+    const c = Buffer.alloc(46); c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(0x031e, 4); c.writeUInt16LE(20, 6); c.writeUInt16LE(8, 10); c.writeUInt32LE(crc, 16); c.writeUInt32LE(data.length, 20); c.writeUInt32LE(raw.length, 24); c.writeUInt16LE(n.length, 28); c.writeUInt32LE(((0o100000 | mode) << 16) >>> 0, 38); c.writeUInt32LE(off, 42);
     locals.push(l, n, data); centrals.push(c, n); off += 30 + n.length + data.length;
   }
   const cd = Buffer.concat(centrals), e = Buffer.alloc(22);
@@ -107,6 +108,15 @@ test('registry: a binary agent is downloaded once, checked against its SHA-256 a
   assert.equal(readFileSync(both[0].command, 'utf8'), '#!/bin/sh\necho hi\n');
   assert.deepEqual(readdirSync(join(home, 'zipped'), { recursive: true }).filter((x) => /\.part-/.test(x)), [], 'no half-unpacked folders left behind');
   await assert.rejects(installBinary(entry, { ...plan, cmd: '../../x' }, { home, fetchImpl }), /outside its folder/);
+  // each redirect is checked: one to a plain http address is refused before anything is downloaded
+  const hops = async (url) => (url.includes('first') ? new Response(null, { status: 302, headers: { location: 'http://x.test/agent.zip' } }) : new Response(zip));
+  await assert.rejects(installBinary({ ...entry, version: '5' }, { ...plan, url: 'https://x.test/first.zip' }, { home, fetchImpl: hops }), /redirected to an address that is not https/);
+  const good = async (url) => (url.includes('first') ? new Response(null, { status: 302, headers: { location: 'https://cdn.x.test/agent.zip' } }) : new Response(zip));
+  assert.ok(existsSync((await installBinary({ ...entry, version: '6' }, { ...plan, url: 'https://x.test/first.zip' }, { home, fetchImpl: good })).command));
+  // an entry whose data does not match its checksum is refused; a link out of the folder too
+  const bad = makeZip([['a', 'hello world']]); bad.writeUInt32LE(1, bad.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02])) + 16);
+  await assert.rejects(unzip(bad, mkdtempSync(join(tmpdir(), 'acp-z-'))), /checksum/);
+  await assert.rejects(unzip(makeZip([['l', '../../outside', 0o120777]]), mkdtempSync(join(tmpdir(), 'acp-z-'))), /link outside its folder/);
 });
 
 test('initialize, a session with the platform tools, streaming and the transcript', async () => {

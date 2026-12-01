@@ -31,6 +31,8 @@ const PKG = JSON.parse(readFileSync(join(HERE, '..', 'package.json'), 'utf8'));
 const DEFAULT_SERVER = PKG.hearthcade?.server || 'https://hearthcade.com';
 /** How many runs of one agent can work in one folder (each is its own member of the team). */
 const MAX_SAME = 4;
+/** The exit code of an agent stopped from the console: its starter then does not start it again next time (B-03). */
+const EXIT_QUIT = 42;
 const tty = process.stdout.isTTY && !process.env.NO_COLOR;
 const c = (code, s) => (tty ? `\x1b[${code}m${s}\x1b[0m` : s);
 const bold = (s) => c(1, s), dim = (s) => c(2, s), red = (s) => c(31, s), green = (s) => c(32, s), accent = (s) => c(35, s), yellow = (s) => c(33, s);
@@ -75,7 +77,8 @@ if (cmd === 'logout') { forget(); say(green('✓ ') + `This machine is no longer
 
 let agent = null;
 if (customCmd) {
-  const parts = customCmd.length === 1 ? splitCommand(customCmd[0]) : customCmd;
+  const parts = (customCmd.length === 1 ? splitCommand(customCmd[0]) : customCmd).filter((x) => typeof x === 'string');
+  if (!parts.length || !parts[0].trim()) die('The agent\'s command is empty. Pass it after --, for example: -- my-agent --acp');
   agent = { id: 'custom', name: (nameArg && nameArg.trim().slice(0, 60)) || (cmd && cmd !== 'custom' ? cmd : parts[0].split(/[\\/]/).pop()), command: parts[0], args: parts.slice(1) };
 } else if (!starter) {
   const e = findAgent(CATALOG, cmd);
@@ -116,7 +119,9 @@ async function call(path, body, secret, { tries = 6, timeout = 90_000, soft = fa
   return { status: r.status, json: j || {} };
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-process.on('unhandledRejection', (e) => die(String(e?.message || e)));
+// before the run is set up, a failure ends it with its reason; after that, one stray failure (a socket, a file) is
+// reported and the agents keep working (B-02)
+process.on('unhandledRejection', (e) => { if (!booted) die(String(e?.message || e)); else console.error(red('! ') + String(e?.message || e)); });
 const host = hostname().replace(/\.local$/, '').slice(0, 60);
 
 async function pair() {
@@ -130,9 +135,11 @@ async function pair() {
   say('');
   openBrowser(url);
   const end = Date.now() + expires_in * 1000;
+  let every = Math.max(1, Number(interval) || 3);
   while (Date.now() < end) {
-    await sleep(interval * 1000);
+    await sleep(every * 1000);
     const t = await call('/acp/v1/pair/token', { poll });
+    if (t.json.error === 'slow_down' || t.status === 429) { every = Math.min(30, every + 2); continue; }
     if (t.status === 200 && t.json.secret) { saveCred({ link: t.json.link, secret: t.json.secret }); say(green('✓ ') + `Connected as ${bold(t.json.user || 'you')}. This machine stays connected until you remove it in the console or run "logout".`); return t.json.secret; }
     if (t.json.error === 'access_denied') die('The request was declined in the console.');
     if (t.json.error === 'expired_token') break;
@@ -161,7 +168,7 @@ if (starter) {
   process.on('exit', () => store.unlock());
 }
 // started by a starter: it stops when the starter does (its stdin closes). Before this run is set up, it just exits.
-let booted = false;
+var booted = false;
 if (child) { const gone = () => (booted ? shutdown(0) : process.exit(0)); process.stdin.on('end', gone); process.stdin.on('error', gone); process.stdin.resume(); }
 let secret = creds()[server]?.secret || (child ? die('This computer is not connected any more. Run the command again in a terminal.') : await pair());
 const bridgeId = randomUUID();
@@ -179,12 +186,13 @@ const proxyPath = '/mcp/' + randomBytes(18).toString('base64url');
 // computer only, at a path no other program can guess
 const teamPath = '/team/' + randomBytes(18).toString('base64url');
 let core = null;
-const local = await startProxy();
-const proxyUrl = mcpState ? local + proxyPath : null, teamUrl = local + teamPath;
+// a starter runs no agent, so it serves no tools (P-07)
+const local = starter ? null : await startProxy();
+const proxyUrl = local && mcpState ? local + proxyPath : null, teamUrl = local ? local + teamPath : null;
 
 async function refreshToken() {
   const form = new URLSearchParams({ grant_type: 'refresh_token', refresh_token: mcpState.refresh_token, client_id: mcpState.client_id });
-  const r = await fetch(mcpState.token_endpoint, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', 'user-agent': UA }, body: form });
+  const r = await fetch(mcpState.token_endpoint, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', 'user-agent': UA }, body: form, signal: AbortSignal.timeout(30_000) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok || !j.access_token) throw new Error(j.error_description || 'refresh refused');
   mcpState.access_token = j.access_token; if (j.refresh_token) mcpState.refresh_token = j.refresh_token;
@@ -195,7 +203,14 @@ const fresher = () => (refreshing ||= refreshToken().finally(() => { refreshing 
 
 function startProxy() {
   return new Promise((ok) => {
-    const srv = createServer(async (req, res) => {
+    const srv = createServer((req, res) => {
+      // a request that breaks (the agent hung up, a broken body) ends only that request, never the bridge (B-02)
+      handle(req, res).catch((e) => {
+        if (res.headersSent) { res.destroy(); return; }
+        try { res.writeHead(500, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32603, message: String(e?.message || e) } })); } catch { res.destroy(); }
+      });
+    });
+    const handle = async (req, res) => {
       const path = (req.url || '').split('?')[0];
       if (path === teamPath) { await teamServer(req, res); return; }
       if (path !== proxyPath || !mcpState) { res.writeHead(404).end(); return; }
@@ -204,6 +219,7 @@ function startProxy() {
       const chunks = []; let size = 0;
       for await (const ch of req) { size += ch.length; if (size > 32 * 1024 * 1024) { res.writeHead(413).end(); return; } chunks.push(ch); }
       const body = chunks.length ? Buffer.concat(chunks) : undefined;
+      let rid = null; try { const j = body && JSON.parse(body.toString('utf8')); if (j && !Array.isArray(j) && (typeof j.id === 'string' || typeof j.id === 'number')) rid = j.id; } catch { /* not JSON */ }
       const pass = {};
       for (const h of ['content-type', 'accept', 'mcp-session-id', 'mcp-protocol-version', 'last-event-id']) if (req.headers[h]) pass[h] = String(req.headers[h]);
       const go = () => fetch(mcpState.url, { method: req.method, headers: { ...pass, 'user-agent': `${UA} via ${agent?.name || 'workbench'}`, authorization: `Bearer ${mcpState.access_token}` }, body: req.method === 'GET' || req.method === 'HEAD' ? undefined : body });
@@ -217,9 +233,11 @@ function startProxy() {
         if (r.body) for await (const ch of r.body) res.write(ch);
         res.end();
       } catch (e) {
-        res.writeHead(502, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32603, message: `HearthCade is not reachable: ${e?.message || e}` } }));
+        // the answer had begun: it can only be cut off, so the agent sees it failed rather than a half answer
+        if (res.headersSent) { res.destroy(); return; }
+        res.writeHead(502, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: rid, error: { code: -32603, message: `HearthCade is not reachable: ${e?.message || e}` } }));
       }
-    });
+    };
     srv.listen(0, '127.0.0.1', () => ok(`http://127.0.0.1:${srv.address().port}`));
   });
 }
@@ -241,7 +259,7 @@ async function teamServer(req, res) {
 let ws = null, wsOpen = false;
 // what must reach the hub even when the connection is down for a moment: kept and sent once it is back (a member's
 // task reports are kept by the team itself and sent again then, see TeamAgent.resync)
-const KEEP = new Set(['intervened', 'creator_turn']);
+const KEEP = new Set(['intervened', 'creator_turn', 'task_update']);
 let outbox = [];
 const sendWs = (m) => {
   if (wsOpen) { try { ws.send(JSON.stringify(m)); } catch { /* reconnecting */ } }
@@ -287,8 +305,12 @@ function connect() {
   const sock = new WebSocket(S.ws, { headers: { authorization: `Bearer ${secret}`, 'user-agent': UA } });
   let retried = false;
   const retry = (code, reason = '') => {
+    // a socket this run already replaced (it reconnected) has nothing more to say (B-01)
+    if (ws !== sock) return;
     if (retried || stopping) return; retried = true;
-    const was = wsOpen && ws === sock; if (ws === sock) wsOpen = false;
+    const was = wsOpen; wsOpen = false;
+    if (code === 4419) { say(yellow('! ') + 'Replaced by a newer run in this folder. This one stops.'); shutdown(0); return; }
+    if (code === 4430) { say(red('✗ ') + `${reason || 'This account cannot use the workbench now.'} Run the command again once it can.`); shutdown(1); return; }
     if (code === 4409 && starter) { say(red('✗ ') + `The workbench is already running in ${cwd} on this computer. Use that one, or run this in another folder.`); shutdown(1); return; }
     if (code === 4409) { say(red('✗ ') + `${agent.name} is already running in ${cwd} on this computer. Only one ${agent.name} can work in a folder: use that one, or run this in another folder.`); shutdown(1); return; }
     if (code === 4410) { say(red('✗ ') + 'This run of the bridge has ended. Run the command again to start it.'); shutdown(1); return; }
@@ -308,11 +330,10 @@ function connect() {
   };
   ws = sock;
   ws.onopen = () => {
+    if (ws !== sock) return;
     wsOpen = true; attempt = 0;
+    // only the meta now: the rest waits until the workbench let this run in (P-07)
     sendMeta();
-    const kept = outbox; outbox = [];
-    for (const m of kept) sendWs(m);
-    if (core) { core.send(core.state()); core.team?.sendCaps(true); core.team?.resync(); }
   };
   ws.onmessage = (ev) => {
     let m; try { m = JSON.parse(String(ev.data)); } catch { return; }
@@ -325,12 +346,16 @@ function connect() {
       : 'Connected to the console. Leave this running while you work; press Ctrl+C to stop.'));
       // a folder's workbench starts again the agents that were working in it when it last stopped
       if (starter && !accepted) for (const a of store.agents()) launch({ agentId: a.id, instance: a.instance, restore: true });
-      accepted = true; full = false; startAgent(); return;
+      accepted = true; full = false;
+      const kept = outbox; outbox = [];
+      for (const k of kept) sendWs(k);
+      if (core) { core.send(core.state()); core.team?.sendCaps(true); core.team?.resync(); }
+      startAgent(); return;
     }
     if (m.type === 'view_open') { if (verbose) say(dim('bridge │ a console page joined')); return; }
     if (m.type === 'view_close') return;
     if (m.type === 'launch') { launch(m); return; }
-    if (m.type === 'quit') { if (child) { say(dim('bridge │ ') + 'Stopped from the console.'); shutdown(0); } return; }
+    if (m.type === 'quit') { if (child) { say(dim('bridge │ ') + 'Stopped from the console.'); shutdown(EXIT_QUIT); } return; }
     if (!core) return;   // a starter has no agent to talk to
     if (m.type === 'rpc' && m.method === 'session/prompt') say(dim('bridge │ ') + 'Message from the console');
     core.onView(m).catch((e) => say(dim('bridge │ ') + red(String(e?.message || e))));
@@ -338,7 +363,7 @@ function connect() {
   ws.onclose = (ev) => retry(ev.code, String(ev.reason || ''));
   // an error on an open socket is followed by "close" (which may carry 4401); one that never opened gets no "close"
   ws.onerror = () => {
-    if (sock.readyState === WebSocket.OPEN) return;
+    if (sock.readyState === WebSocket.OPEN || ws !== sock) return;
     // ask over plain HTTP why: 401/403 means this machine was disconnected; anything else (or no answer) is temporary
     fetch(S.ws.replace(/^ws/, 'http'), { headers: { authorization: `Bearer ${secret}`, 'user-agent': UA }, signal: AbortSignal.timeout(30_000) })
       .then((r) => retry(r.status === 401 || r.status === 403 ? 4401 : r.status === 410 ? 4410 : 0), () => retry(0));
@@ -402,7 +427,7 @@ function launch(m) {
   const p = spawn(process.execPath, [fileURLToPath(import.meta.url), e.id, '--cwd', cwd, '--server', server, '--child', ...(n > 1 ? ['--instance', String(n)] : []), ...(verbose ? ['--verbose'] : [])], { cwd, env: { ...process.env, HEARTHCADE_NO_BROWSER: '1' }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   children.set(slot, p);
   const label = `${e.name}${n > 1 ? ' ' + n : ''}`, tag = dim(`[${label}] `), began = Date.now();
-  let lastLine = '';
+  let lastLine = '';   // what it said last, for the page when it did not start
   const pipe = (stream, to) => { let buf = ''; stream.setEncoding('utf8'); stream.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const l = buf.slice(0, i).replace(/\r$/, ''); buf = buf.slice(i + 1); if (l.trim()) { lastLine = l; to(tag + l); } } }); };
   pipe(p.stdout, (l) => console.log(l)); pipe(p.stderr, (l) => console.error(l));
   p.stdin.on('error', () => {});
@@ -411,15 +436,16 @@ function launch(m) {
   const failed = (why) => sendWs({ type: 'launch_failed', agentId: e.id, error: `${label} did not start: ${why}`.slice(0, 300) });
   const plain = (l) => l.replace(/\x1b\[[0-9;]*m/g, '').replace(/^\s*[✗!]\s*/, '').trim();
   p.on('error', (err) => { children.delete(slot); say(red('✗ ') + `Could not start ${label}: ${err.message}`); if (!stopping) failed(err.message); });
-  // "close", not "exit": its last lines ("Stopped from the console") are read by then
+  // "close", not "exit": its last lines are read by then
   p.on('close', (code) => {
     if (children.get(slot) === p) children.delete(slot);
     if (stopping) return;
-    // stopped from the console, or it did not start: the next run does not start it again. Any other end (the computer
-    // restarting, the terminal closed) keeps it on the list.
-    if (/Stopped from the console/.test(lastLine) || (code && Date.now() - began < LAUNCH_FAIL_MS)) store.removeAgent(e.id, n);
-    say(dim('bridge │ ') + `${label} stopped${code ? ` (code ${code})` : ''}.`);
-    if (code && Date.now() - began < LAUNCH_FAIL_MS) failed(plain(lastLine) || `it stopped (code ${code}). The terminal running the workbench shows why.`);
+    const quit = code === EXIT_QUIT, quick = !!code && !quit && Date.now() - began < LAUNCH_FAIL_MS;
+    // stopped from the console, or a new start that did not start: the next run does not start it again. Any other end
+    // (the computer restarting, the terminal closed, an agent from last time that could not start this once) keeps it.
+    if (quit || (quick && !m.restore)) store.removeAgent(e.id, n);
+    say(dim('bridge │ ') + `${label} stopped${code && !quit ? ` (code ${code})` : ''}.`);
+    if (quick) failed(plain(lastLine) || `it stopped (code ${code}). The terminal running the workbench shows why.`);
   });
   say(dim('bridge │ ') + (m.restore ? `Starting ${label} again (it was working here last time).` : `Starting ${label} here, from the console.`));
   store.addAgent(e.id, n);
@@ -467,9 +493,12 @@ function agentFrom(e) {
 async function mcpStdio(url) {
   // newline-delimited JSON-RPC on stdin/stdout ↔ Streamable HTTP on the local proxy
   if (!url) process.exit(2);
-  let session = null, buf = '';
+  let session = null, buf = '', pending = 0, ended = false;
   const out = (m) => process.stdout.write(JSON.stringify(m) + '\n');
-  const handle = async (line) => {
+  // stdin closed: the answers still on their way are written first, then it exits (B-13)
+  const done = () => { if (ended && !pending) process.stdout.write('', () => process.exit(0)); };
+  const handle = async (line) => { pending++; try { await handle1(line); } finally { pending--; done(); } };
+  const handle1 = async (line) => {
     let msg; try { msg = JSON.parse(line); } catch { return; }
     try {
       const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(session ? { 'mcp-session-id': session } : {}) }, body: line });
@@ -488,6 +517,6 @@ async function mcpStdio(url) {
   };
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const l = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (l) void handle(l); } });
-  process.stdin.on('end', () => setTimeout(() => process.exit(0), 200));
+  process.stdin.on('end', () => { ended = true; done(); setTimeout(() => process.exit(0), 120_000).unref(); });
   await new Promise(() => {});
 }
