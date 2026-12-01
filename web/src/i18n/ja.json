@@ -3976,7 +3976,7 @@
  "e.g. boss-fight or anna/menus": "例：boss-fight や anna/menus",
  "earned": "累計収益",
  "edited": "編集済み",
- "empty: anywhere in this folder. During a task, a request to write elsewhere is turned down.": "空欄ならこのフォルダー全体。タスク中、ほかの場所への書き込みリクエストは却下されます。",
+ "empty: anywhere in this folder. During a task, a file edit elsewhere is turned down. Commands it runs in a terminal are not limited by this.": "空欄ならこのフォルダー内のどこでも。タスク中、ほかの場所のファイル編集は拒否されます。ターミナルで実行するコマンドはこの制限を受けません。",
  "ended": "期限切れ",
  "endpoint: this browser's subscription.": "endpoint：このブラウザーの購読。",
  "ends_at must be at least an hour after starts_at.": "終了時刻は開始時刻から少なくとも 1 時間後にしてください。",
@@ -4352,5 +4352,6 @@
  "{title} is yours.": "{title} があなたのものになりました。",
  "{total} in all": "全 {total} 件",
  "{used} of {size} ({pct}%)": "{used} / {size}（{pct}%）",
- "© {year} {op}. All rights reserved.": "© {year} {op}. All rights reserved."
+ "© {year} {op}. All rights reserved.": "© {year} {op}. All rights reserved.",
+ "That bridge id is in use. Start the bridge again.": "そのブリッジ ID は使用中です。ブリッジをもう一度起動してください。"
 }

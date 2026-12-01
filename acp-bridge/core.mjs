@@ -32,6 +32,8 @@ export const PROTOCOL_VERSION = 1;
 /** What a page may ask the agent to do. Everything else (fs, terminals, raw initialize) is refused. */
 export const VIEW_METHODS = new Set(['session/new', 'session/load', 'session/resume', 'session/prompt', 'session/set_mode', 'session/set_config_option', 'session/set_model', 'session/list', 'session/close', 'authenticate', 'logout']);
 const CHUNKS = new Set(['agent_message_chunk', 'agent_thought_chunk', 'user_message_chunk']);
+/** The size each transcript entry was counted at (record), so trimming takes off exactly what was added. */
+const sizes = new WeakMap();
 const MAX_ENTRIES = 20000, MAX_CHARS = 24_000_000, MAX_LINE = 64 * 1024 * 1024;
 const TRANSCRIPT_BATCH = 400;
 
@@ -394,15 +396,17 @@ export class BridgeCore {
     if (last && CHUNKS.has(entry.sessionUpdate) && last.sessionUpdate === entry.sessionUpdate && entry.content?.type === 'text' && last.content?.type === 'text'
         && (last.messageId ?? null) === (entry.messageId ?? null) && !last._final) {
       last.content = { ...last.content, text: last.content.text + entry.content.text };
-      s.chars += entry.content.text.length;
+      // counted as it is stored (escapes included), and the same amount comes off when the entry is dropped
+      const n = JSON.stringify(entry.content.text).length - 2;
+      sizes.set(last, (sizes.get(last) || 0) + n); s.chars += n;
     } else {
-      s.entries.push({ ...entry, _seq: seq });
-      s.chars += JSON.stringify(entry).length;
+      const e = { ...entry, _seq: seq }, n = JSON.stringify(e).length;
+      s.entries.push(e); sizes.set(e, n); s.chars += n;
     }
     // keep a transcript bounded: drop the oldest entries (the page says the start was trimmed)
     while (s.entries.length > MAX_ENTRIES || s.chars > MAX_CHARS) {
       const gone = s.entries.shift(); if (!gone) break;
-      s.chars -= JSON.stringify(gone).length; s.trimmed = true;
+      s.chars = Math.max(0, s.chars - (sizes.get(gone) ?? JSON.stringify(gone).length)); s.trimmed = true;
     }
     s.updatedAt = Date.now();
     this.send({ type: 'update', sessionId, seq, entry });
@@ -642,10 +646,13 @@ export function systemFolder(cwd) {
   return /^[a-z]:\\windows(\\|$)/i.test(p) || /^[a-z]:\\program files/i.test(p) || /^[a-z]:$/i.test(p) || p === '' || /^\/(bin|sbin|usr|etc|System|Library|private\/var|proc|dev)(\/|$)/.test(p);
 }
 
-/** One command line for cmd.exe: arguments with spaces or cmd's special characters are quoted. */
+/** One command line for cmd.exe: arguments with spaces or cmd's special characters are quoted. cmd expands %VAR% even
+    inside quotes, ends the command at a line break, and reads an inner quote as the end of the quoted part, so an
+    argument with any of those is refused rather than passed on changed. */
 export function winCommandLine(command, args) {
   const q = (a) => {
     a = String(a);
+    if (/[\r\n"%]/.test(a)) throw new Error(`This argument cannot be passed through cmd.exe safely (it has a quote, a % or a line break): ${a.replace(/[\r\n]/g, ' ').slice(0, 80)}`);
     if (a && !/[\s"&|<>^!()]/.test(a)) return a;
     return '"' + a.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1') + '"';
   };

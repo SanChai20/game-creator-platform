@@ -45,6 +45,9 @@ export interface Team {
   tasks: TeamTask[]; rounds: number; paused: string | null; limits: { maxRounds: number; maxRework: number; timeoutMin: number };
 }
 
+/** Entries of one session kept in the page, as many as the bridge keeps (acp-bridge/core.mjs MAX_ENTRIES). */
+const MAX_SHOWN = 20000;
+
 type Listener = () => void;
 let ws: WebSocket | null = null, conn: Conn = 'closed', attempt = 0, users = 0, timer = 0, rid = 0, ver = 0, frame = 0;
 const bridges = new Map<string, BridgeState>();
@@ -77,7 +80,8 @@ function onList(list: BridgeInfo[]) {
     seen.add(info.id);
     const b = bridge(info.id), fresh = !b.info.agent && info.agent;
     b.info = info;
-    if (fresh || !b.ready) { b.asked = true; send({ b: info.id, type: 'hello' }); }
+    // a folder's starter runs no agent and never answers hello: asking it on every list would only add traffic
+    if (!info.starter && (fresh || !b.ready)) { b.asked = true; send({ b: info.id, type: 'hello' }); }
   }
   for (const id of [...bridges.keys()]) if (!seen.has(id)) {
     bridges.delete(id);
@@ -138,8 +142,11 @@ function onMessage(m: any) {
       break;
     }
     case 'update': {
-      const list = b.transcripts.get(m.sessionId) || [];
-      list.push(m.entry); b.transcripts.set(m.sessionId, list);
+      let list = b.transcripts.get(m.sessionId) || [];
+      list.push(m.entry);
+      // as the bridge keeps it: the newest entries (a new list, a thousand at a time, so what reads it sees the change)
+      if (list.length > MAX_SHOWN + 1000) list = list.slice(-MAX_SHOWN);
+      b.transcripts.set(m.sessionId, list);
       break;
     }
     case 'ask': b.asks.set(m.key, { key: m.key, sessionId: m.sessionId, params: m.params }); break;

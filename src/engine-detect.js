@@ -42,7 +42,8 @@ const ENGINES = [
   {
     id: 'cocos', name: 'Cocos Creator',
     match: (P, T) => P.some((p) => /^cocos-js\//.test(p) || /(^|\/)cocos2d-js(-min)?\.js$/.test(p)) || (P.includes('application.js') && P.includes('src/settings.json')) || /cocos|cc\.game\.run/i.test(T.html) && P.some((p) => /^assets\/(internal|main)\//.test(p)),
-    vendor: (p) => /^cocos-js\//.test(p) || /(^|\/)cocos2d-js(-min)?\.js$/.test(p) || /^src\/(system\.bundle|polyfills\.bundle)\.js$/.test(p) || /^src\/chunks\//.test(p) || /^assets\/internal\//.test(p) || p === 'application.js' || p === 'index.js' || p === 'main.js' || /^physics-.*\.js$/.test(p),
+    vendor: (p) => /^cocos-js\//.test(p) || /(^|\/)cocos2d-js(-min)?\.js$/.test(p) || /^src\/(system\.bundle|polyfills\.bundle)\.js$/.test(p) || /^src\/chunks\//.test(p) || /^assets\/internal\//.test(p) || /^physics-.*\.js$/.test(p),
+    // its boot files (application.js, index.js, main.js) have names any game can use: they are checked as the game's own
     version: (P) => (P.some((p) => /^cocos-js\//.test(p)) ? 'Cocos Creator 3' : P.some((p) => /cocos2d-js/.test(p)) ? 'Cocos Creator 2' : undefined),
   },
   {
@@ -69,7 +70,8 @@ const ENGINES = [
   },
   {
     id: 'laya', name: 'LayaAir',
-    match: (P) => P.some((p) => /(^|\/)libs\/(min\/)?laya\.[^/]+\.js$/.test(p)) || P.some((p) => /\.(ls|lh|lmat)$/.test(p)),
+    // the engine's own library, not a scene file alone: an empty .ls must not make a whole libs/ folder the engine's
+    match: (P) => P.some((p) => /(^|\/)libs\/(min\/)?laya\.[^/]+\.js$/.test(p)),
     vendor: (p) => /(^|\/)libs\//.test(p),
   },
   {
@@ -80,7 +82,7 @@ const ENGINES = [
   {
     id: 'rpgmaker', name: 'RPG Maker',
     match: (P) => P.some((p) => /^js\/(rmmz|rpg)_[a-z]+\.js$/.test(p)),
-    vendor: (p) => /^js\/libs\//.test(p) || /^js\/(rmmz|rpg)_[a-z]+\.js$/.test(p) || p === 'js/main.js',
+    vendor: (p) => /^js\/libs\//.test(p) || /^js\/(rmmz|rpg)_[a-z]+\.js$/.test(p),   // js/main.js is the game's to check
     version: (P) => (P.some((p) => /^js\/rmmz_/.test(p)) ? 'RPG Maker MZ' : 'RPG Maker MV'),
   },
   {

@@ -188,7 +188,10 @@ function startProxy() {
       const path = (req.url || '').split('?')[0];
       if (path === teamPath) { await teamServer(req, res); return; }
       if (path !== proxyPath || !mcpState) { res.writeHead(404).end(); return; }
-      const chunks = []; for await (const ch of req) chunks.push(ch);
+      // like the team server: never a page in a browser on this computer, and a bounded body (files go by upload URLs)
+      if (req.headers.origin) { res.writeHead(403).end(); return; }
+      const chunks = []; let size = 0;
+      for await (const ch of req) { size += ch.length; if (size > 32 * 1024 * 1024) { res.writeHead(413).end(); return; } chunks.push(ch); }
       const body = chunks.length ? Buffer.concat(chunks) : undefined;
       const pass = {};
       for (const h of ['content-type', 'accept', 'mcp-session-id', 'mcp-protocol-version', 'last-event-id']) if (req.headers[h]) pass[h] = String(req.headers[h]);
@@ -372,6 +375,8 @@ function launch(m) {
   // the same agent again is its own member: the first free number from 1 (this bridge's own agent holds its number)
   const taken = new Set([...children.keys()].filter((k) => k.split('#')[0] === e.id).map((k) => Number(k.split('#')[1])));
   if (agent?.id === e.id) taken.add(instance);
+  // and the runs the hub knows of here: one started in another terminal holds its number too
+  for (const k of Array.isArray(m.taken) ? m.taken : []) if (Number.isInteger(k)) taken.add(k);
   // the same number as last time when it comes back, so it is the same member with the same sessions
   let n = 1; while (taken.has(n)) n++;
   const want = Math.floor(Number(m.instance));

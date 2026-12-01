@@ -8,7 +8,7 @@ import { listFiles } from '../projects';
 import { ZIP_MAX_BYTES, clearForPlan, commitSync, planSync, putStream, type PlanFile } from '../upload-sync';
 import { accessProject, autoResolve, target, withLock } from '../collab';
 import { getSettings } from '../settings';
-import { now, readCapped, sha256 } from '../util';
+import { cleanPath, now, readCapped, sha256 } from '../util';
 import { budgetOf, mb, storageLine } from '../storage';
 import { storageHint } from '../storage-rules';
 import { readSourceFile, sourceFiles, sourceName, zipStream, type Source } from '../version-store';
@@ -17,7 +17,7 @@ export const upload = new Hono<{ Bindings: Env }>();
 
 async function grant(env: Env, token: string) {
   const hash = await sha256(token);
-  const g = await env.DB.prepare('SELECT project_id, user_id, expires_at, ws, plan_bytes, plan_files FROM uploads WHERE token_hash = ?').bind(hash).first<{ project_id: string; user_id: string; expires_at: number; ws: string | null; plan_bytes: number | null; plan_files: number | null }>();
+  const g = await env.DB.prepare('SELECT project_id, user_id, expires_at, ws, plan_bytes, plan_files, plan_paths FROM uploads WHERE token_hash = ?').bind(hash).first<{ project_id: string; user_id: string; expires_at: number; ws: string | null; plan_bytes: number | null; plan_files: number | null; plan_paths: string | null }>();
   if (!g || g.expires_at < now()) throw new AppError(401, 'This upload URL has expired. Call create_upload_url again.', 'expired');
   const user = await userById(env, g.user_id);
   if (!user || user.status !== 'active') throw new AppError(403, 'Account not active.');
@@ -29,12 +29,24 @@ async function grant(env: Env, token: string) {
   const t = await target(env, p, role, name || null, 'write');
   // what the last plan's commit will delete: the sync's PUTs may fill that room before the commit frees it
   const pending = { bytes: g.plan_bytes || 0, files: g.plan_files || 0 };
-  const setPending = (bytes: number, files: number) => env.DB.prepare('UPDATE uploads SET plan_bytes = ?, plan_files = ? WHERE token_hash = ?').bind(bytes, files, hash).run();
-  return { user, project: p, t, pending, setPending };
+  // only for the files that plan asked for, at the size it named (no list kept: a plan too long to store, any file)
+  const planned = (() => { try { return g.plan_paths ? JSON.parse(g.plan_paths) as Record<string, number> : null; } catch { return null; } })();
+  const pendingFor = (path: string, size: number) => {
+    if (!pending.bytes && !pending.files) return undefined;
+    if (!planned) return pending;
+    const want = planned[cleanPath(path) || path];
+    // the size is checked again once the bytes are in (a PUT without a Content-Length says none here)
+    return want !== undefined && (!size || size <= want) ? { ...pending, maxSize: want } : undefined;
+  };
+  const setPending = (bytes: number, files: number, paths: Record<string, number> | null = null) => {
+    const list = paths ? JSON.stringify(paths) : null;
+    return env.DB.prepare('UPDATE uploads SET plan_bytes = ?, plan_files = ?, plan_paths = ? WHERE token_hash = ?').bind(bytes, files, list && list.length <= 1_500_000 ? list : null, hash).run();
+  };
+  return { user, project: p, t, pending, pendingFor, setPending };
 }
 
 upload.put('/:token', async (c) => {
-  const { project, t, pending } = await grant(c.env, c.req.param('token')), s = await getSettings(c.env);
+  const { project, t, pendingFor } = await grant(c.env, c.req.param('token')), s = await getSettings(c.env);
   const path = c.req.query('path');
   if (!path) throw bad('Add ?path=<file path>, e.g. ?path=index.html');
   const declared = Number(c.req.header('content-length') || 0);   // refuse an oversized file before reading it
@@ -43,7 +55,7 @@ upload.put('/:token', async (c) => {
   if (sha !== undefined && !/^[0-9a-fA-F]{32,64}$/.test(sha)) throw bad('sha must be the SHA-256 of the file in hex.');
   // A sync (a plan came first, ?sha= says what is sent) PUTs several files at once: each is written atomically and
   // needs no lease on the workspace, so they do not wait for one another. A single PUT keeps the lease, as before.
-  const write = () => putStream(c.env, project, t.ws, path, c.req.raw, sha, sha ? pending : undefined);
+  const write = () => putStream(c.env, project, t.ws, path, c.req.raw, sha, sha ? pendingFor(path, declared) : undefined);
   const row = sha ? await write() : await withLock(c.env, t.ws, write, 30_000);
   const resolved = await autoResolve(c.env, t.branch, [row.path], t.ws);
   return c.json({ ...(t.branch ? { branch: t.branch.name } : {}), written: [{ path: row.path, bytes: row.size, sha: row.sha }], ...(resolved.length ? { conflicts_resolved: resolved } : {}), storage: await storageLine(c.env, project) });
@@ -53,11 +65,11 @@ upload.put('/:token', async (c) => {
 upload.post('/:token/plan', async (c) => {
   const { project, t, setPending } = await grant(c.env, c.req.param('token'));
   const body = await c.req.json<{ files?: PlanFile[]; clean?: boolean }>().catch(() => { throw bad('The body must be JSON: { files: [{ path, size, sha }], clean }.'); });
-  const full = await planSync(c.env, project, t.ws, body.files || [], !!body.clean), { pending, over, ...plan } = full;
+  const full = await planSync(c.env, project, t.ws, body.files || [], !!body.clean), { pending, over, planned: _planned, ...plan } = full;
   // normally the old files stay until the commit and count as room for the new ones; a workspace already over its
   // storage has no such room, so there they go first
   const cleared = over ? await withLock(c.env, t.ws, () => clearForPlan(c.env, t.ws, full), 30_000) : [];
-  await setPending(cleared.length ? 0 : pending.bytes, cleared.length ? 0 : pending.files);
+  await setPending(cleared.length ? 0 : pending.bytes, cleared.length ? 0 : pending.files, cleared.length ? null : full.planned);
   const base = new URL(c.req.url); base.pathname = base.pathname.replace(/\/plan$/, '');
   return c.json({ ...(t.branch ? { branch: t.branch.name } : {}), ...plan, put_url: `${base.origin}${base.pathname}?path=<path>&sha=<sha>`, commit_url: `${base.origin}${base.pathname}/commit`,
     next: plan.upload.length ? `PUT each file in upload to put_url (URL-encode the path), at most ${plan.max_concurrency} at a time, then POST the same { files, clean } to commit_url.` : 'Nothing to upload: POST the same { files, clean } to commit_url.' });

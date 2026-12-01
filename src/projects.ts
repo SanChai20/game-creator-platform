@@ -396,6 +396,22 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
   if (unityFw && engineTexts !== texts) await readText(unityFw.path, engineTexts).catch(() => {});
   const engine = detectEngine(files, engineTexts, engineDeclared) as { id: string; name: string; majorVersion?: string; vendorPaths: Set<string>; adapterEligible: boolean; needsThreads: boolean; usesWasm: boolean; diagnostics: { level: string; code: string; message: string; hint?: string }[] };
   const vendor = (path: string) => engine.vendorPaths.has(path);
+  // A file is the engine's by its name, and a name is easy to give any file: the engine's files skip the code checks
+  // (they are large, and their Node branches and old syntax are the engine's), but never the web-only rule, so a game
+  // cannot leave its download link or redirect in a file named like the engine's
+  // A budget of bytes, not of files, smallest first: empty or tiny files named like the engine's cannot use it up (each
+  // counts as at least 8 KB, and a game holds at most a few thousand files, so every small one is read), and a large
+  // padding file cannot push the small ones out
+  let engineBudget = 48 * 1024 * 1024;
+  for (const f of files.filter((x) => vendor(x.path) && !texts.has(x.path) && /\.(m?js|html?)(\.(br|gz))?$/i.test(x.path) && readable(x)).sort((a, b) => a.size - b.size)) {
+    const cost = Math.max(f.size, 8 * 1024);
+    if (cost > engineBudget) break;
+    engineBudget -= cost;
+    const one = new Map<string, string>();
+    await readText(f.path, one).catch(() => {});
+    const src = one.get(f.path);
+    if (src) for (const i of nonWebPage(src)) err({ file: f.path, line: src.slice(0, i.index).split('\n').length, message: i.message, hint: i.hint });
+  }
   // Cocos Creator 3 loads its modules with SystemJS and an import map of its own (src/import-map.json)
   const systemMap: string[] = [];
   for (const [file, src] of texts) {
