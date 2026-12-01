@@ -225,7 +225,7 @@ export const reconnectNow = () => { if (!ws && users) { clearTimeout(timer); att
 
 // ----- turning a transcript into what the page shows ----------------------------------------------------------------
 export type Item =
-  | { kind: 'user'; key: string; blocks: any[]; task?: { id: string; title: string; from: string; attempt?: number }; intervene?: boolean }
+  | { kind: 'user'; key: string; blocks: any[]; task?: { id: string; title: string; from: string; attempt?: number }; intervene?: boolean; reports?: { id: string; title: string; from: string; status: string }[] }
   | { kind: 'agent'; key: string; text: string; blocks: any[] }
   | { kind: 'thought'; key: string; text: string }
   | { kind: 'tool'; key: string; call: ToolCall }
@@ -270,7 +270,7 @@ export function fold(entries: Entry[]): { items: Item[]; plan: Plan | null; file
           const lb = last.blocks[last.blocks.length - 1];
           if (!e._final && lb?.type === 'text' && e.content?.type === 'text') last.blocks[last.blocks.length - 1] = { ...lb, text: lb.text + e.content.text };
           else last.blocks.push(e.content);
-        } else items.push({ kind: 'user', key: 'u' + i, blocks: [e.content], ...(e._task && typeof e._task === 'object' ? { task: e._task } : {}), ...(e._intervene ? { intervene: true } : {}) });
+        } else items.push({ kind: 'user', key: 'u' + i, blocks: [e.content], ...(e._task && typeof e._task === 'object' ? { task: e._task } : {}), ...(e._intervene ? { intervene: true } : {}), ...(Array.isArray(e._reports) ? { reports: e._reports } : {}) });
         break;
       case '_notice': items.push({ kind: 'notice', key: 'n' + i, text: String(e.text || '') }); break;
       case 'agent_message_chunk':

@@ -484,3 +484,76 @@ test('a member (review 2): a cancel the agent answers with an error is still a c
   const end = await until(() => core.sent.find((x) => x.type === 'task_update' && x.status !== 'running'), 2000, 'report');
   assert.equal(end.status, 'cancelled', 'not failed: the agent turned the prompt down because it was cancelled');
 });
+
+// ----- a lead whose turn ended is woken by its members' reports (2026-12-01) ----------------------------------------------
+test('wake: reports wake an idle lead in its session, together, after its turn when busy, not while team_wait runs', async () => {
+  const core = fakeCore(), lead = new TeamAgent(core, { wakeDelay: 20 });
+  const s = { sessionId: 's1', attached: true, running: false };
+  core.sessions.set('s1', s);
+  core.prompts = [];
+  core.prompt = async (sid, record, send, o) => { core.prompts.push({ sid, record, send: send[0].text, o }); s.running = true; await sleep(5); s.running = false; lead.onTurnEnd(sid, 'end_turn'); return { stopReason: 'end_turn' }; };
+  const state = (tasks) => lead.onHub({ type: 'team_state', you: 'claude', role: 'lead', team: view(tasks) });
+  state([tk('tk0', 'done')]);
+  lead.beforePrompt('s1', [{ type: 'text', text: 'make the game' }]);
+  // the lead handed out three tasks and its turn ended; two end together, one times out later
+  state([tk('tk0', 'done'), tk('tk1', 'running'), tk('tk2', 'running'), tk('tk3', 'running')]);
+  await sleep(60);
+  assert.equal(core.prompts.length, 0, 'nothing ended: no wake');
+  state([tk('tk0', 'done'), tk('tk1', 'done'), tk('tk2', 'running'), tk('tk3', 'running')]);
+  state([tk('tk0', 'done'), tk('tk1', 'done'), tk('tk2', 'blocked'), tk('tk3', 'running')]);
+  await sleep(80);
+  assert.equal(core.prompts.length, 1, 'two reports close together: one wake');
+  const w = core.prompts[0];
+  assert.equal(w.sid, 's1'); assert.equal(w.o.by, 'team');
+  assert.deepEqual(w.o.reports.map((x) => x.id), ['tk1', 'tk2']);
+  assert.match(w.send, /task="tk1"/); assert.match(w.send, /task="tk2"/); assert.doesNotMatch(w.send, /tk0"/);
+  assert.match(w.send, /Still open: tk3/); assert.match(w.send, /not from the creator/);
+  // the lead is busy (the creator wrote): a report waits for its turn to end
+  s.running = true;
+  state([tk('tk0', 'done'), tk('tk1', 'done'), tk('tk2', 'blocked'), tk('tk3', 'timeout')]);
+  await sleep(60);
+  assert.equal(core.prompts.length, 1, 'no wake while the lead works');
+  s.running = false; lead.onTurnEnd('s1', 'end_turn');
+  await sleep(60);
+  assert.equal(core.prompts.length, 2); assert.match(core.prompts[1].send, /task="tk3" from="Codex" status="timeout"/); assert.match(core.prompts[1].send, /No task is open now/);
+  // nothing new: no more wakes (the wake's own turn end found nothing)
+  await sleep(60);
+  assert.equal(core.prompts.length, 2);
+  // team_wait running: it gets the report, no wake
+  state([tk('tk4', 'running')].concat([tk('tk0', 'done')]));
+  const p = lead.wait({ timeout_s: 5 });
+  state([tk('tk4', 'cancelled'), tk('tk0', 'done')]);
+  assert.match(await p, /task="tk4"/);
+  await sleep(60);
+  assert.equal(core.prompts.length, 2, 'team_wait had it');
+});
+
+test('wake: not after the creator stops the lead, not as a member; a failed wake leaves the reports for later', async () => {
+  const core = fakeCore(), lead = new TeamAgent(core, { wakeDelay: 10 });
+  const s = { sessionId: 's1', attached: true, running: false };
+  core.sessions.set('s1', s);
+  let fail = true; core.prompts = [];
+  core.prompt = async (sid, record, send, o) => { core.prompts.push(send[0].text); if (fail) { lead.onTurnEnd(sid, 'error'); return { error: new Error('crashed'), stopReason: 'error' }; } lead.onTurnEnd(sid, 'end_turn'); return { stopReason: 'end_turn' }; };
+  const state = (tasks, role = 'lead') => lead.onHub({ type: 'team_state', you: 'claude', role, team: view(tasks) });
+  state([]);
+  lead.beforePrompt('s1', [{ type: 'text', text: 'go' }]);
+  s.running = true;
+  state([tk('tk1', 'done')]);
+  s.running = false; lead.onTurnEnd('s1', 'cancelled');
+  await sleep(40);
+  assert.equal(core.prompts.length, 0, 'the creator stopped the lead: no wake right after');
+  // the next report wakes it, with both; the agent fails, so neither is lost
+  state([tk('tk1', 'done'), tk('tk2', 'done')]);
+  await sleep(40);
+  assert.equal(core.prompts.length, 1); assert.match(core.prompts[0], /tk1"[\s\S]*tk2"/);
+  await sleep(40);
+  assert.equal(core.prompts.length, 1, 'no retry loop on a failing agent');
+  fail = false; state([tk('tk1', 'done'), tk('tk2', 'done'), tk('tk3', 'done')]);
+  await sleep(40);
+  assert.equal(core.prompts.length, 2); assert.match(core.prompts[1], /tk1"[\s\S]*tk2"[\s\S]*tk3"/);
+  // a member is never woken this way
+  const m = new TeamAgent(fakeCore(), { wakeDelay: 10 }); m.core.prompt = async () => assert.fail('a member was woken');
+  m.onHub({ type: 'team_state', you: 'codex', role: 'member', team: view([]) });
+  m.onHub({ type: 'team_state', you: 'codex', role: 'member', team: view([tk('tk9', 'done', { by: 'codex' })]) });
+  await sleep(40);
+});
