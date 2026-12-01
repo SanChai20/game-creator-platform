@@ -89,6 +89,10 @@ test('the command per system, and an agent\'s own command quoted so no shell run
   const win = startCommand('https://hearthcade.com', 'windows', nasty, "Bob's");
   assert.ok(win.includes(psQuote(nasty)) && win.includes(`'Bob''s'`) && win.endsWith('Remove-Item Env:HEARTHCADE_AGENT_*'));
   assert.equal(psQuote("a'b"), "'a''b'");
+  // PowerShell's curly quotes end a string too: doubled like the plain one; a line break never reaches the command
+  assert.equal(psQuote('a\u2019b\u2018c'), "'a\u2019\u2019b\u2018\u2018c'");
+  assert.ok(!/[\r\n]/.test(startCommand('https://hearthcade.com', 'windows', 'my-agent\nRemove-Item x', 'a\r\nb')));
+  assert.ok(!/[\r\n]/.test(startCommand('https://hearthcade.com', 'linux', 'my-agent\nrm x')));
   // what sh actually puts in the agent's environment: run the command with a stand-in for the download
   const cmd = startCommand('https://hearthcade.com', 'linux', nasty, "Bob's agent");
   const shown = cmd.replace(/^curl -fsSL \S+ \| /, `printf '%s' 'printf "%s|%s" "$HEARTHCADE_AGENT_COMMAND" "$HEARTHCADE_AGENT_NAME"' | `);
@@ -164,7 +168,7 @@ test('start.sh without curl uses wget (some Linux installs have only wget), and 
   if (!['/usr/bin/wget', '/bin/wget'].some((f) => existsSync(f))) return t.skip('no wget here');
   // a PATH with every tool the script needs except curl
   const bin = mkdtempSync(join(tmpdir(), 'no-curl-'));
-  for (const c of ['wget', 'tar', 'gzip', 'sha256sum', 'cut', 'rm', 'mkdir', 'touch', 'find', 'grep', 'cat', 'uname', 'sh']) { const at = ['/usr/bin/', '/bin/'].map((d) => d + c).find((f) => existsSync(f)); if (at) symlinkSync(at, join(bin, c)); }
+  for (const c of ['wget', 'tar', 'gzip', 'sha256sum', 'cut', 'rm', 'mv', 'mkdir', 'touch', 'find', 'grep', 'cat', 'uname', 'sh']) { const at = ['/usr/bin/', '/bin/'].map((d) => d + c).find((f) => existsSync(f)); if (at) symlinkSync(at, join(bin, c)); }
   symlinkSync(process.execPath, join(bin, 'node'));
   const tgz = bridgeTgz(), sha = createHash('sha256').update(tgz).digest('hex');
   for (const [body, good] of [[tgz, true], [(() => { const b = Buffer.from(tgz); b[b.length - 30] ^= 0xff; return b; })(), false]]) {

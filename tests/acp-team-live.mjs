@@ -5,6 +5,7 @@
 // state to an agent, change a folder that has no agent, or touch another account's team).
 //   node tests/acp-team-live.mjs       (BASE defaults to http://127.0.0.1:8787)
 import assert from 'node:assert/strict';
+import { ensureCreator } from './live-creator.mjs';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -82,18 +83,10 @@ const teamsOf = (v) => v.got.filter((m) => m.type === 'teams').at(-1)?.teams || 
 async function main() {
   console.log(`ACP workbench teams against ${BASE}`);
   const owner = client();
-  await signUp(owner, `team-${run}@example.com`, `Team ${run}`);
-  await owner.post('/api/claim-admin', { token: process.env.ADMIN_CLAIM_TOKEN || 'dev-claim' });
-  let me = must(await owner.get('/api/me')).user;
-  if (!me.creator && process.env.ADMIN_EMAIL) {
-    const admin = client();
-    const { challenge } = must(await admin.post('/api/auth/login', { email: process.env.ADMIN_EMAIL }));
-    const code = (await lastMail(process.env.ADMIN_EMAIL, /sign-in code is \d{6}/)).text.match(/sign-in code is (\d{6})/)[1];
-    must(await admin.post('/api/auth/login/verify', { challenge, code }));
-    must(await admin.call('PATCH', `/api/admin/users/${me.id}`, { license: 'lifetime' }));
-    me = must(await owner.get('/api/me')).user;
-  }
-  if (!me.creator) { console.log('  (this account is not a creator: use a fresh local D1, or set ADMIN_EMAIL to an admin account)'); process.exit(2); }
+  const EMAIL = `team-${run}@example.com`;
+  await signUp(owner, EMAIL, `Team ${run}`);
+  // a creator: the first admin is one (local dev); later runs get a license from that admin (tests/live-creator.mjs)
+  if (!(await ensureCreator({ base: BASE, owner, email: EMAIL, client, lastMail, must }))) { console.log('  (this account is not a creator: use a fresh local D1, or set ADMIN_EMAIL and ADMIN_TOTP_SECRET to an admin account)'); process.exit(2); }
   ok('signed up a creator');
 
   const home = mkdtempSync(join(tmpdir(), 'acp-team-'));

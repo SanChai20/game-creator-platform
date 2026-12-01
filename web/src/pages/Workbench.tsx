@@ -7,7 +7,7 @@ import { ago, api, date, Fail, getLang, Link, navigate, num, query, t, useAct, u
 import { Badge, Button, Card, Code, Label, Modal, Notice, PageHeader } from '../ui';
 import { Sk, Skeleton, SkBtn, SkRows, SkT, SkText } from '../ui/skeleton';
 import { StartCommand } from './Creators';
-import { agentTitle, answer, cancel, fold, launchAgent, onLaunchFail, quitAgent, reconnectNow, restart, rpc, teamOp, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type ToolCall } from '../workbench/store';
+import { agentTitle, answer, cancel, connWhy, fold, launchAgent, MAX_SEND, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type ToolCall } from '../workbench/store';
 import { MemberBar, PRESETS, SteppingIn, TeamPanel, TeamPaused, TeamSettings, idleReason, memberName, shownTeams, teamOf } from '../workbench/team';
 import { Diff, diffLines, Markdown } from '../workbench/render';
 import REGISTRY from '../workbench/registry.json';
@@ -34,20 +34,23 @@ function idFor(bridgeVersion: string | undefined, id: string): string | null {
   return OLD_IDS.has(id) && !ALIASES[id] ? id : null;   // "kimi" meant Kimi Code there, not the registry's Kimi
 }
 let registryAsked = false;
-/** Loads the live registry once; the components re-render when it arrives. */
+/** A link from the registry, shown as a link: https only (S-05). */
+export const httpsOnly = (u: unknown): string | null => { try { return typeof u === 'string' && new URL(u).protocol === 'https:' ? u : null; } catch { return null; } };
+/** Loads the live registry once; the components re-render when it arrives. A failed load is tried again a few times (P-06). */
 function useRegistry() {
   const [, bump] = useState(0);
   useEffect(() => {
     if (registryAsked) return;
     registryAsked = true;
-    fetch('/acp/registry.json').then((r) => (r.ok ? r.json() : null)).then((r: { agents?: any[] } | null) => {
+    const load = (n: number): void => void fetch('/acp/registry.json').then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status))))).then((r: { agents?: any[] } | null) => {
       const list = (r?.agents || []).filter((a) => a && typeof a.id === 'string' && typeof a.name === 'string').map((a): RegAgent => {
         const d = a.distribution || {};
-        return { id: a.id, name: a.name, version: String(a.version || ''), description: String(a.description || ''), repository: a.repository || null, website: a.website || null, license: a.license_url || null, authors: Array.isArray(a.authors) ? a.authors : [],
+        return { id: a.id, name: a.name, version: String(a.version || ''), description: String(a.description || ''), repository: httpsOnly(a.repository), website: httpsOnly(a.website), license: httpsOnly(a.license_url), authors: Array.isArray(a.authors) ? a.authors.filter((x: unknown) => typeof x === 'string') : [],
           dist: { ...(d.npx ? { npx: d.npx.package } : {}), ...(d.uvx ? { uvx: d.uvx.package } : {}), ...(d.binary ? { binary: Object.keys(d.binary).sort() } : {}) } };
       });
       if (list.length >= 5) { AGENTS = list; bump((n) => n + 1); }
-    }).catch(() => { /* the bundled copy stays */ });
+    }).catch(() => { if (n < 3) setTimeout(() => load(n + 1), 5000 * 2 ** n); /* else the bundled copy stays */ });
+    load(0);
   }, []);
 }
 interface Overview {
@@ -64,8 +67,8 @@ export function AgentMark({ id, name, size = 'm' }: { id: string; name: string; 
   return <span className={`wb-mark ${size}`} style={{ ['--h' as string]: hue(id || name) }} aria-hidden="true">{initials(name)}</span>;
 }
 /** A path inside the agent's folder, shown relative to it. */
-const rel = (cwd: string | undefined, p: string) => { const c = (cwd || '').replace(/[\\/]+$/, ''); return c && p.startsWith(c + '/') || c && p.startsWith(c + '\\') ? p.slice(c.length + 1) : p; };
-const base = (p: string) => p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p;
+const rel = (cwd: string | undefined, p: unknown) => { if (typeof p !== 'string') return String(p ?? ''); const c = (cwd || '').replace(/[\\/]+$/, ''); return c && p.startsWith(c + '/') || c && p.startsWith(c + '\\') ? p.slice(c.length + 1) : p; };
+const base = (p: unknown) => { const s = typeof p === 'string' ? p : String(p ?? ''); return s.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || s; };
 const NEW = '\u0000new';
 /** A yes/no the creator sets once and the page remembers (folded panels). */
 function useStored(key: string): [boolean, (v: boolean) => void] {
@@ -143,12 +146,14 @@ function WorkbenchPage() {
   // its own header leads back to the console. Pairing a computer and the first setup stay ordinary console pages.
   const full = live.length > 0 && !pair;
   useFillWindow(full);
-  const reconnecting = wb.conn !== 'open' && live.length > 0 && <div className="wb-conn" role="status"><span className="wb-dot warn" />{t('Reconnecting to your agents…', '正在重新连接你的智能体…')} <button className="linkish" onClick={reconnectNow}>{t('Retry now', '立即重试')}</button></div>;
+  const reconnecting = wb.conn === 'unavailable'
+    ? <div className="wb-conn" role="status"><span className="wb-dot warn" />{connWhy || t('The workbench is not available.', '工作台不可用。')} <button className="linkish" onClick={() => location.reload()}>{t('Reload', '重新加载')}</button></div>
+    : wb.conn !== 'open' && live.length > 0 && <div className="wb-conn" role="status"><span className="wb-dot warn" />{t('Reconnecting to your agents…', '正在重新连接你的智能体…')} <button className="linkish" onClick={reconnectNow}>{t('Retry now', '立即重试')}</button></div>;
   if (full) {
     return (
       <div className="wb-full">
         {reconnecting}
-        <Bench bridges={live} starters={starters} teams={wb.teams} teamError={wb.teamError} ov={ov.data} ovFailed={!!ov.error && !ov.data} reloadOv={ov.reload} />
+        <Bench bridges={live} starters={starters} teams={wb.teams} teamsKnown={wb.teamsKnown} teamError={wb.teamError} ov={ov.data} ovFailed={!!ov.error && !ov.data} reloadOv={ov.reload} />
       </div>
     );
   }
@@ -161,7 +166,7 @@ function WorkbenchPage() {
         {ov.error && !ov.data && <Fail error={ov.error} retry={ov.reload} />}
         {reconnecting}
         {live.length
-          ? <Bench bridges={live} starters={starters} teams={wb.teams} teamError={wb.teamError} ov={ov.data} ovFailed={!!ov.error && !ov.data} reloadOv={ov.reload} />
+          ? <Bench bridges={live} starters={starters} teams={wb.teams} teamsKnown={wb.teamsKnown} teamError={wb.teamError} ov={ov.data} ovFailed={!!ov.error && !ov.data} reloadOv={ov.reload} />
           : <Setup ov={ov.data} conn={wb.conn} starters={starters} reloadOv={ov.reload} />}
       </div>
     </div>
@@ -443,7 +448,7 @@ function pickSession(b: BridgeState, sessions: SessionInfo[], blank: (x: Session
 }
 
 // ----- the bench: agents, sessions, conversation --------------------------------------------------------------------
-function Bench({ bridges, starters, teams, teamError, ov, ovFailed, reloadOv }: { bridges: BridgeState[]; starters: BridgeState[]; teams: Team[]; teamError: { place: string; error: string; at: number } | null; ov: Overview | null; ovFailed: boolean; reloadOv: () => void }) {
+function Bench({ bridges, starters, teams, teamsKnown = true, teamError, ov, ovFailed, reloadOv }: { bridges: BridgeState[]; starters: BridgeState[]; teams: Team[]; teamsKnown?: boolean; teamError: { place: string; error: string; at: number } | null; ov: Overview | null; ovFailed: boolean; reloadOv: () => void }) {
   const { toast } = useApp();
   // only an error from just now: the page coming back to the workbench does not show an old one again
   useEffect(() => { if (teamError && Date.now() - teamError.at < 5000) toast(teamError.error, true); }, [teamError?.at]);
@@ -459,24 +464,29 @@ function Bench({ bridges, starters, teams, teamError, ov, ovFailed, reloadOv }: 
   // the session shown is remembered per agent, so a reload or a trip to another page comes back to it, and a session
   // that is still working (or waiting for an answer) wins over a newer, idle one
   useEffect(() => { if (s && sid !== NEW) rememberSession(b.info.id, s.sessionId); }, [b.info.id, s?.sessionId]);
-  const blank = (x: SessionInfo) => !x.title && !x.running && !(b.transcripts.get(x.sessionId)?.length);
+  // a session with a picture only, one from an earlier run, or one whose history is still on its way is not blank (P-05)
+  const blank = (x: SessionInfo) => !x.title && !x.running && !(b.transcripts.get(x.sessionId)?.length) && !b.restoring.has(x.sessionId) && !(x as SessionInfo & { earlier?: boolean }).earlier && !x.trimmed;
   const draft = sessions.find(blank);
   useEffect(() => { if (sid === NEW && draft) setSid(draft.sessionId); }, [sid, draft]);
   // a member's work arrives in the lead's "Tasks from …" session, so its pane opens on the welcome note, not a blank session
   const isMember = teamOf(shownTeams(teams), b)?.role === 'member';
-  const autoStart = b.ready && !s && !draft && (sid === NEW || (!sessions.length && !isMember));
+  // not before the page knows whether this agent is a member (a member's own session comes from its lead)
+  const autoStart = b.ready && !s && !draft && (sid === NEW || (!sessions.length && !isMember && teamsKnown));
   const [adding, setAdding] = useState(false), [rail, setRail] = useState(false);
   // where Add starts an agent (a folder's own Add), and the panel that shows how to add a folder or another computer
   const [addAt, setAddAt] = useState<string | null>(null), [addFolder, setAddFolder] = useState(false);
   // an agent started from "Add an agent": it is selected as soon as it shows up
-  const [want, setWant] = useState<{ agentId: string; host?: string; cwd?: string; skip?: string[] } | null>(null);
+  const [want, setWant] = useState<Want | null>(null);
   useEffect(() => {
     if (!want) return;
-    const got = bridges.find((x) => x.info.agentId === want.agentId && x.info.host === want.host && x.info.cwd === want.cwd && !want.skip?.includes(x.info.id));
+    // the same computer (its link) and folder (as the computer spells it), and the same agent by any of its names (P-04)
+    const got = bridges.find((x) => canonical(x.info.agentId) === canonical(want.agentId) && x.info.link === want.link && folderKey(x.info.cwd, x.info.os) === want.folder && !want.skip?.includes(x.info.id));
     if (got) { setSel(got.info.id); setSid(''); setWant(null); }
   }, [want, bridges]);
   // an agent started from "Add an agent" that stopped right away says why; one that never shows up stops being waited for
-  useEffect(() => onLaunchFail((f) => { toast(f.error, true); setWant((w) => (w && w.agentId === f.agentId ? null : w)); }), []);
+  useEffect(() => onLaunchFail((f) => { toast(f.error, true); setWant((w) => (w && canonical(w.agentId) === canonical(f.agentId) ? null : w)); }), []);
+  // what the relay could not pass on (a message too large) is said, not lost quietly
+  useEffect(() => onWorkbenchError((e) => toast(e.error, true)), []);
   useEffect(() => {
     if (!want) return;
     const i = setTimeout(() => { setWant(null); toast(t('The new agent has not connected yet. The terminal running the workbench shows what happened.', '新的智能体还没有连接上。运行工作台的终端里会显示原因。'), true); }, LAUNCH_WAIT_MS);
@@ -508,11 +518,13 @@ function Bench({ bridges, starters, teams, teamError, ov, ovFailed, reloadOv }: 
   const drag = (e: React.PointerEvent) => {
     const box = benchRef.current; if (!box) return;
     e.preventDefault(); (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    if (e.button !== 0) return;   // only the main button drags (P-04)
     const right = box.getBoundingClientRect().right;
     let w = 0;
-    const move = (ev: PointerEvent) => { w = Math.round(Math.min(Math.max(right - ev.clientX, 320), box.clientWidth - (sideOff ? 380 : 630))); setPvW(w); };
-    const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); if (w) try { localStorage.setItem('wb.preview.w', String(w)); } catch { /* fine */ } };
-    addEventListener('pointermove', move); addEventListener('pointerup', up);
+    // the conversation keeps at least 380 px beside the agent list as it is now (its width is the creator's)
+    const move = (ev: PointerEvent) => { w = Math.round(Math.max(320, Math.min(right - ev.clientX, box.clientWidth - (sideOff ? 0 : side.w) - 380))); setPvW(w); };
+    const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); if (w) try { localStorage.setItem('wb.preview.w', String(w)); } catch { /* fine */ } };
+    addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
   };
 
   const side = useWidth('wb.side.w', 250, 200, 420), railW = useWidth('wb.rail.w', 290, 240, 480);
@@ -522,7 +534,6 @@ function Bench({ bridges, starters, teams, teamError, ov, ovFailed, reloadOv }: 
   // tasks, settings and Forget stay in reach; who leads whom still follows the online members
   const shown = shownTeams(teams), tm = teamOf(shown, b);
   const grouped = teams.filter((x) => x.members.length >= 2 && x.members.some((m) => m.online && m.bridge && bridges.some((y) => y.info.id === m.bridge)));
-  const teamed = new Set(grouped.flatMap((x) => x.members.map((m) => m.bridge).filter(Boolean) as string[]));
   const otherAsks = bridges.filter((x) => x !== b && x.asks.size).length;
   // "Add" sits on the Members header of a team, or in the panel's head while there is no team yet
   const addIn = (at: BridgeState | undefined) => <button className="btn btn-sm btn-ghost wb-side-btn" data-opens-panel onClick={() => { setTeamSet(null); setAddFolder(false); setDrawer(false); setAddAt(at?.info.id || null); setAdding((v) => !v || addAt !== (at?.info.id || null)); }} aria-expanded={adding && addAt === (at?.info.id || null)} title={t('Start an agent in this folder', '在这个文件夹中启动智能体')}>{t('Add', '添加')}</button>;
@@ -561,10 +572,10 @@ function Bench({ bridges, starters, teams, teamError, ov, ovFailed, reloadOv }: 
             const lead = team && team.mode === 'lead' ? rows.find((m) => m.key === team.lead) : undefined;
             const loose = f.agents.filter((x) => !rows.some((m) => m.bridge === x.info.id));
             return (
-              <div key={f.at.info.id} className="wb-group" role="group" aria-label={t('Agents in {folder}', '{folder} 中的智能体', { folder: base(folder) })}>
+              <div key={`${f.at.info.link || f.at.info.host}|${folderKey(f.at.info.cwd, f.at.info.os)}`} className="wb-group" role="group" aria-label={t('Agents in {folder}', '{folder} 中的智能体', { folder: base(folder) })}>
                 <div className="wb-group-h">
                   <span className="wb-group-name clip" title={`${f.at.info.host || ''} · ${folder}`}>{base(folder)}{manyHosts && <small className="dim"> · {f.at.info.host}</small>}</span>
-                  {addIn(f.launcher)}
+                  {f.launcher && addIn(f.launcher)}
                   {team && <button className="wb-ico" data-opens-panel onClick={() => { setAdding(false); setAddFolder(false); setDrawer(false); setTeamSet((v) => (v === team.place ? null : team.place)); }} title={t('Team settings: limits and folders', '团队设置：护栏与文件夹')} aria-label={t('Team settings', '团队设置')}><GearIcon /></button>}
                 </div>
                 {lead && <div className="wb-mh">{t('Lead', '主导')}</div>}
@@ -604,7 +615,7 @@ function Bench({ bridges, starters, teams, teamError, ov, ovFailed, reloadOv }: 
       {pvShown && <PreviewPane onClose={() => (isNarrow ? setPvTab(false) : setPvOn(false))} closeIcon={isNarrow ? 'back' : 'x'} closeLabel={isNarrow ? t('Back to the conversation', '返回对话') : t('Close the preview', '关闭预览')} />}
 
       <aside className="wb-rail" aria-label={t('Plan and files', '计划与文件')}>
-        <Rail b={b} s={s} tm={tm ?? teamOf(grouped, b)} onClose={() => (isNarrow ? setRail(false) : setRailOff(true))} />
+        <Rail key={b.info.id + '|' + (s?.sessionId || '')} b={b} s={s} tm={tm ?? teamOf(grouped, b)} onClose={() => (isNarrow ? setRail(false) : setRailOff(true))} />
       </aside>
 
       {teamSet && grouped.find((x) => x.place === teamSet) && (
@@ -726,7 +737,10 @@ const folderKey = (cwd: unknown, os: unknown) => {
 const samePlace = (a: BridgeState, b: BridgeState) => !!a.info.link && a.info.link === b.info.link && folderKey(a.info.cwd, a.info.os) === folderKey(b.info.cwd, b.info.os);
 
 /** Another agent: started from here in a folder where one already runs, or by its command anywhere else. */
-function AddAgent({ ov, bridges, starters, current, onStarted, onFolder }: { ov: Overview; bridges: BridgeState[]; starters: BridgeState[]; current: BridgeState; onStarted: (want: { agentId: string; host?: string; cwd?: string; skip?: string[] }) => void; onFolder: () => void }) {
+/** An agent started from the page, waited for until it connects. */
+type Want = { agentId: string; link?: string; folder: string; skip?: string[] };
+const canonical = (id: unknown) => { const s = String(id || '').toLowerCase(); return ALIASES[s] || s; };
+function AddAgent({ ov, bridges, starters, current, onStarted, onFolder }: { ov: Overview; bridges: BridgeState[]; starters: BridgeState[]; current: BridgeState; onStarted: (want: Want) => void; onFolder: () => void }) {
   // the folders an agent can be started in from the console: where a bridge that can start others runs
   // (the workbench itself where it runs, else an agent started from a terminal), one per folder
   const targets = [...starters, ...bridges.filter((x) => x.info.launch)].filter((x, i, all) => all.findIndex((y) => samePlace(x, y)) === i);
@@ -755,7 +769,7 @@ function AddAgent({ ov, bridges, starters, current, onStarted, onFolder }: { ov:
     setErr('');
     const ask = idFor(tb.info.version, agent);
     if (!ask) { setErr(t('The connector on {host} is an older version ({version}) that cannot start {name}. Stop it with Ctrl+C and run the command again (under "Another computer or folder?" below) to get the latest one.', '{host} 上的连接程序是旧版本（{version}），无法启动 {name}。请按 Ctrl+C 停止它，然后重新运行命令（见下方“其他电脑或文件夹？”）以获取最新版本。', { host: tb.info.host || '', version: tb.info.version || '?', name: a.name })); return; }
-    try { await launchAgent(tb.info.id, ask); onStarted({ agentId: ask, host: tb.info.host, cwd: tb.info.cwd, skip: bridges.map((x) => x.info.id) }); }
+    try { await launchAgent(tb.info.id, ask); onStarted({ agentId: ask, link: tb.info.link, folder: folderKey(tb.info.cwd, tb.info.os), skip: bridges.map((x) => x.info.id) }); }
     catch (e: any) { setErr(String(e?.message || e)); }
   });
   return (
@@ -926,18 +940,19 @@ function RowIcon({ x, tone, label }: { x: BridgeState; tone: string; label: stri
 
 /** fold() once per transcript length: the conversation and the side rail read the same transcript, and a streamed
     chunk would otherwise fold the whole of it twice. */
-const foldCache = new WeakMap<object, { n: number; r: ReturnType<typeof fold> }>();
+const foldCache = new WeakMap<object, { n: number; rev: number; r: ReturnType<typeof fold> }>();
 function folded(entries: Parameters<typeof fold>[0]): ReturnType<typeof fold> {
-  const c = foldCache.get(entries);
-  if (c && c.n === entries.length) return c.r;
-  const r = fold(entries); foldCache.set(entries, { n: entries.length, r }); return r;
+  const c = foldCache.get(entries), rev = transcriptRev(entries);
+  if (c && c.n === entries.length && c.rev === rev) return c.r;
+  const r = fold(entries); foldCache.set(entries, { n: entries.length, rev, r }); return r;
 }
 
 // ----- one conversation -------------------------------------------------------------------------------------------
 function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff, otherAsks = 0, railOff, onPreview, previewOn }: { b: BridgeState; s: SessionInfo | null; tm: ReturnType<typeof teamOf>; autoStart: boolean; onSession: (id: string) => void; onRail: () => void; onSide: () => void; sideOff: boolean; otherAsks?: number; railOff: boolean; onPreview: () => void; previewOn: boolean }) {
   const { toast } = useApp();
   const entries = (s && b.transcripts.get(s.sessionId)) || EMPTY;
-  const { items, plan, planStale } = useMemo(() => folded(entries), [entries, entries.length]);
+  const rev = transcriptRev(entries);
+  const { items, plan, planStale } = useMemo(() => folded(entries), [entries, entries.length, rev]);
   const rows = useMemo(() => groupSteps(items), [items]);
   const asks = [...b.asks.values()].filter((a) => s && a.sessionId === s.sessionId);
   // the steps the agent is taking right now: the last group, while the turn runs and nothing waits for an answer
@@ -985,8 +1000,14 @@ function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff,
     const id = s?.sessionId || await newSession();
     if (!id) return false;
     atBottom.current = true;
-    // a failed turn shows in the conversation (the bridge records it); anything else is a short note
-    rpc(b.info.id, 'session/prompt', { sessionId: id, prompt: blocks, ...(member && stepIn ? { _intervene: true } : {}) }).catch((e) => { sending.current = 0; if (!e?.recorded) toast(e?.message || String(e), true); });
+    // a failed turn shows in the conversation (the bridge records it); a message that never reached the agent (too large,
+    // the connection dropped) comes back into the message box, so nothing written is lost (B-04)
+    rpc(b.info.id, 'session/prompt', { sessionId: id, prompt: blocks, ...(member && stepIn ? { _intervene: true } : {}) }).catch((e) => {
+      sending.current = 0;
+      if (e?.recorded) return;
+      toast(e?.message || String(e), true);
+      if (fill.current) fill.current(blocks); else enqueue(blocks);
+    });
     return true;
   };
 
@@ -1002,6 +1023,11 @@ function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff,
   // and while the team is paused at a limit: the next message would lift the pause, so it is the creator's to send
   const paused = ((!!lastEnd && lastEnd.stopReason !== 'end_turn') || (tm?.role === 'lead' && !!tm.team.paused)) && !urgent.current;
   useEffect(() => { if (s?.running) sending.current = 0; }, [s?.running]);
+  // a turn ended (or failed) since the last send: the next one may go now; and a send the agent never started is
+  // looked at again after a while, so the queue never stalls (B-17)
+  useEffect(() => { sending.current = 0; }, [lastEnd?.key]);
+  const [, kick] = useState(0);
+  useEffect(() => { if (!queue.length) return; const i = setInterval(() => { if (sending.current && Date.now() - sending.current >= 15000) kick((n) => n + 1); }, 5000); return () => clearInterval(i); }, [queue.length]);
   useEffect(() => {
     // a member's pane is read-only: what was queued waits until the creator steps in (the bridge would refuse it)
     if (!queue.length || s?.running || asks.length || b.status !== 'ready' || loading || readOnly) return;
@@ -1016,11 +1042,15 @@ function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff,
   // only with a message box to take it back into (a read-only member's pane has none)
   const editQueued = (it: Queued) => { if (!fill.current) return; setQueue((q) => q.filter((x) => x.id !== it.id)); fill.current(it.blocks); };
 
-  // the keyboard, when no field has it: Y, A or N answers the agent's question, Esc stops the turn
+  // the keyboard, when no field has it: Y, A or N answers the agent's question, Esc stops the turn. Registered once,
+  // reading the latest state through a ref (P-01); a panel, menu or dialog that is open has the keys (Esc closes it) (B-17)
+  const keyState = useRef({ b, s, asks });
+  keyState.current = { b, s, asks };
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
-      const el = e.target as HTMLElement | null;
-      if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing || (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)))) return;
+      const el = e.target as HTMLElement | null, { b, s, asks } = keyState.current;
+      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.isComposing || (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)))) return;
+      if (document.querySelector('[role="dialog"], [aria-modal="true"], [role="menu"], .wb-scrim')) return;
       if (e.key === 'Escape' && s?.running) { e.preventDefault(); cancel(b.info.id, s.sessionId); return; }
       const a = asks[0], k = e.key.toLowerCase();
       if (!a) return;
@@ -1029,7 +1059,7 @@ function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff,
     };
     addEventListener('keydown', onKey);
     return () => removeEventListener('keydown', onKey);
-  });
+  }, []);
 
   const title = s?.title || (s ? t('New session', '新会话') : t('Start a session', '开始会话'));
   return (
@@ -1099,7 +1129,7 @@ function AgentState({ b }: { b: BridgeState }) {
       actions={<Button size="sm" variant="primary" onClick={() => restart(b.info.id, true)}>{t('Retry', '重试')}</Button>}>
       <div className="stack s">
         <span>{b.detail}</span>
-        {/not found|ENOENT|uvx/i.test(b.detail) && a && <span>{startsHow(a)} {(a.website || a.repository) && <a href={(a.website || a.repository)!} target="_blank" rel="noreferrer">{a.website || a.repository}</a>}</span>}
+        {/not found|ENOENT|uvx/i.test(b.detail) && a && <span>{startsHow(a)} {(() => { const href = httpsOnly(a.website) || httpsOnly(a.repository); return href && <a href={href} target="_blank" rel="noreferrer">{href}</a>; })()}</span>}
         {b.stderr.length > 0 && <details className="wb-log" open={b.status === 'failed'}><summary>{t('What the agent printed', '智能体输出的内容')}</summary><pre className="wb-pre small">{b.stderr.slice(-30).join('\n')}</pre></details>}
       </div>
     </Notice>
@@ -1202,9 +1232,14 @@ function Welcome({ b, onPick, busy }: { b: BridgeState; onPick: (text: string) =
 function SessionControls({ b, s }: { b: BridgeState; s: SessionInfo }) {
   const { toast } = useApp();
   const main: ReactNode[] = [], rest: ReactNode[] = [];
-  const setOpt = (o: ConfigOption, value: string) => rpc(b.info.id, 'session/set_config_option', { sessionId: s.sessionId, configId: o.id, value }).catch((e) => toast(e.message, true));
+  const setOpt = (o: ConfigOption, value: string | boolean) => rpc(b.info.id, 'session/set_config_option', { sessionId: s.sessionId, configId: o.id, value }).catch((e) => toast(e.message, true));
   if (s.configOptions?.length) {
     for (const o of s.configOptions) {
+      // an on/off setting: a pill with On and Off (P-05)
+      if (o.type === 'boolean') {
+        rest.push(<Pill key={o.id} label={o.name} named title={o.description || o.name} value={String(o.currentValue === true)} onChange={(v) => void setOpt(o, v === 'true')} options={[{ value: 'true', name: t('On', '开') }, { value: 'false', name: t('Off', '关') }]} />);
+        continue;
+      }
       if (o.type !== 'select' || !o.options) continue;
       const flat = o.options.flatMap((x: any) => (x.options ? x.options.map((y: any) => ({ ...y, group: x.name })) : [x]));
       // the model and the mode speak for themselves; other settings ("Fast mode: Off") keep their name
@@ -1330,10 +1365,11 @@ function splitHandoff(text: string): { text: string; report: { status: string; s
   const m = [...text.matchAll(/<handoff\b[^>]*>([\s\S]*?)(?:<\/handoff\s*>|$)/gi)].pop();
   if (!m || m.index === undefined) return { text, report: null };
   // a real report says how it went: a message that only mentions the tag (writing about the protocol) stays as written
-  if (!/^\s*status\s*:\s*(done|blocked|failed)\b/im.test(m[1])) return { text, report: null };
-  const body = m[1], field = (n: string) => (body.match(new RegExp(`^\\s*${n}\\s*:\\s*([\\s\\S]*?)(?=^\\s*(?:status|summary|files)\\s*:|$(?![\\s\\S]))`, 'im'))?.[1] || '').trim();
-  const files = field('files').split(/[,\n]/).map((x) => x.trim()).filter((x) => x && !/^(none|n\/a|-)$/i.test(x));
-  return { text: (text.slice(0, m.index) + text.slice(m.index + m[0].length)).trim(), report: { status: field('status').toLowerCase().split(/\s/)[0] || '', summary: field('summary'), files } };
+  if (!/^[\s*_-]*status[*_]*\s*:[\s*_]*(done|blocked|failed)\b/im.test(m[1])) return { text, report: null };
+  // as acp-bridge/team.mjs parseHandoff reads it (B-18): "- **status**: done" too, and each file once
+  const body = m[1], field = (n: string) => (body.match(new RegExp(`^[\\s*_-]*${n}[*_]*\\s*:\\s*([\\s\\S]*?)(?=^[\\s*_-]*(?:status|summary|files)[*_]*\\s*:|$(?![\\s\\S]))`, 'im'))?.[1] || '').trim();
+  const files = [...new Set(field('files').split(/[,\n]/).map((x) => x.trim().replace(/^[-*`'"\s]+|[`'"\s]+$/g, '').trim()).filter((x) => x && !/^(none|n\/a|-)$/i.test(x)))];
+  return { text: (text.slice(0, m.index) + text.slice(m.index + m[0].length)).trim(), report: { status: field('status').replace(/[*_`]/g, '').toLowerCase().split(/\s/)[0] || '', summary: field('summary'), files } };
 }
 function HandoffView({ r }: { r: { status: string; summary: string; files: string[] } }) {
   const label = r.status === 'blocked' ? t('Blocked', '受阻') : r.status === 'failed' ? t('Failed', '失败') : t('Done', '完成');
@@ -1427,10 +1463,14 @@ function toolName(c: ToolCall): { name: string; from: string | null; mono: boole
   if (mcp) return { name: mcp[2], from: mcp[1], mono: false };
   return { name: title, from: null, mono: false };
 }
+/** Counted once per diff content (P-01): a long conversation draws many edits, and each count compares whole files. */
+const diffCounts = new WeakMap<object, { add: number; del: number }>();
 const diffCount = (c: ToolCall) => {
+  const got = diffCounts.get(c.content);
+  if (got) return got;
   let add = 0, del = 0;
   for (const d of c.content) if (d?.type === 'diff') for (const l of diffLines(d.oldText ?? null, String(d.newText ?? ''))) { if (l.t === '+') add++; else if (l.t === '-') del++; }
-  return { add, del };
+  const r = { add, del }; diffCounts.set(c.content, r); return r;
 };
 
 /** What a finished group did, in a few words: "Edited 2 files, ran 3 commands". */
@@ -1593,6 +1633,34 @@ function AskCard({ b, a }: { b: BridgeState; a: Ask }) {
 }
 
 // ----- writing to the agent ------------------------------------------------------------------------------------------
+/** Pictures are made at most 2048 px on their long side, and a message's pictures at most about 11 MB in all, so a
+ *  message always fits through the relay (B-04). */
+const IMG_EDGE = 2048, IMG_BUDGET = 11 * 1024 * 1024, IMG_MAX = 6;
+const readB64 = (blob: Blob) => new Promise<string>((ok, no) => {
+  const r = new FileReader();
+  r.onload = () => ok(String(r.result).split(',')[1] || '');
+  r.onerror = () => no(r.error || new Error('The picture could not be read.'));
+  r.readAsDataURL(blob);
+});
+export async function shrinkImage(f: Blob & { type: string }): Promise<{ mimeType: string; data: string }> {
+  // small enough as it is (an animated GIF keeps its frames)
+  if (f.size <= 1_500_000 || (f.type === 'image/gif' && f.size <= 4_000_000)) {
+    let fits = true;
+    try { const bmp = await createImageBitmap(f); fits = Math.max(bmp.width, bmp.height) <= IMG_EDGE; bmp.close(); } catch { /* the browser cannot draw it: sent as it is */ }
+    if (fits) return { mimeType: f.type, data: await readB64(f) };
+  }
+  const bmp = await createImageBitmap(f);
+  const k = Math.min(1, IMG_EDGE / Math.max(bmp.width, bmp.height)), w = Math.max(1, Math.round(bmp.width * k)), h = Math.max(1, Math.round(bmp.height * k));
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  c.getContext('2d')!.drawImage(bmp, 0, 0, w, h); bmp.close();
+  const blob = (type: string, q?: number) => new Promise<Blob | null>((ok) => c.toBlob(ok, type, q));
+  // a photo stays a JPEG; anything else may have see-through parts, which WebP keeps (PNG where it cannot be made)
+  let out = f.type === 'image/jpeg' ? await blob('image/jpeg', 0.85) : await blob('image/webp', 0.85);
+  if (!out || (f.type !== 'image/jpeg' && out.type !== 'image/webp')) out = await blob('image/png');
+  if (!out) throw new Error('The picture could not be made smaller.');
+  return { mimeType: out.type || 'image/png', data: await readB64(out) };
+}
+
 function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled }: { b: BridgeState; s: SessionInfo | null; onSend: (blocks: any[]) => Promise<boolean>; onQueue: (blocks: any[]) => void; fillRef: { current: ((blocks: any[]) => void) | null }; queued: number; disabled: boolean }) {
   const { toast } = useApp();
   const [text, setText] = useState(''), [imgs, setImgs] = useState<{ mimeType: string; data: string; name: string }[]>([]), [menu, setMenu] = useState(0);
@@ -1607,15 +1675,23 @@ function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled }: { b: Bri
     setImgs(blocks.filter((x) => x?.type === 'image').map((x, i) => ({ mimeType: x.mimeType, data: x.data, name: 'image-' + (i + 1) })));
     requestAnimationFrame(() => box.current?.focus());
   };
+  // gone (another session, a member's pane): a message taken back has nowhere to go here (B-17)
+  useEffect(() => () => { fillRef.current = null; }, []);
   const busy = !!s?.running;
 
+  const imgsRef = useRef(imgs); imgsRef.current = imgs;
   const addFiles = async (files: FileList | File[]) => {
     for (const f of [...files]) {
       if (!/^image\/(png|jpeg|gif|webp)$/.test(f.type)) continue;
       if (!canImg) { toast(t('This agent does not take pictures.', '这个智能体不接受图片。'), true); return; }
-      if (f.size > 5 * 1024 * 1024) { toast(t('Pictures up to 5 MB.', '图片最大 5 MB。'), true); continue; }
-      const data = await new Promise<string>((ok) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] || ''); r.readAsDataURL(f); });
-      setImgs((v) => [...v, { mimeType: f.type, data, name: f.name }].slice(0, 6));
+      if (imgsRef.current.length >= IMG_MAX) { toast(t('Up to {n} pictures in one message.', '一条消息最多 {n} 张图片。', { n: IMG_MAX }), true); return; }
+      if (f.size > 50 * 1024 * 1024) { toast(t('{name} is too large (pictures up to 50 MB).', '{name} 太大了（图片最大 50 MB）。', { name: f.name }), true); continue; }
+      let img: { mimeType: string; data: string };
+      try { img = await shrinkImage(f); } catch (e: any) { toast(t('{name} could not be added: {why}', '无法添加 {name}：{why}', { name: f.name, why: String(e?.message || e) }), true); continue; }
+      const used = imgsRef.current.reduce((n, x) => n + x.data.length, 0) + text.length;
+      if (used + img.data.length > IMG_BUDGET) { toast(t('{name} does not fit: one message holds about 11 MB of pictures. Send these first, or remove one.', '{name} 放不下：一条消息最多约 11 MB 的图片。请先发送这些，或移除一张。', { name: f.name }), true); continue; }
+      imgsRef.current = [...imgsRef.current, { ...img, name: f.name }];
+      setImgs(imgsRef.current);
     }
   };
   const submit = async () => {
@@ -1624,13 +1700,18 @@ function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled }: { b: Bri
     const blocks: any[] = [];
     if (body) blocks.push({ type: 'text', text: body });
     for (const i of imgs) blocks.push({ type: 'image', mimeType: i.mimeType, data: i.data });
+    if (JSON.stringify(blocks).length > MAX_SEND) { toast(t('That message is too large to send. Remove a picture or shorten the text.', '这条消息太大，无法发送。请移除一张图片或缩短文字。'), true); return; }
+    const kept = imgs;
     setText(''); setImgs([]);
     // while the agent works, the message joins the queue
     if (busy) { onQueue(blocks); return; }
     const ok = await onSend(blocks);
-    if (!ok) { setText(body); }
+    // not sent: the text and the pictures come back (B-04)
+    if (!ok) { setText(body); setImgs(kept); }
   };
   const key = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    // an input method choosing characters has the keys (P-05)
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (cmds.length && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); setMenu((m) => (m + (e.key === 'ArrowDown' ? 1 : cmds.length - 1)) % cmds.length); return; }
     if (cmds.length && (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey))) { e.preventDefault(); setText('/' + cmds[Math.min(menu, cmds.length - 1)].name + ' '); setMenu(0); return; }
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); }
@@ -1669,7 +1750,7 @@ function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled }: { b: Bri
 // ----- the side rail: plan, files, agent ----------------------------------------------------------------------------
 function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm: ReturnType<typeof teamOf>; onClose: () => void }) {
   const entries = (s && b.transcripts.get(s.sessionId)) || EMPTY;
-  const { plan, files, planStale } = useMemo(() => folded(entries), [entries, entries.length]);
+  const { plan, files, planStale } = useMemo(() => folded(entries), [entries, entries.length, transcriptRev(entries)]);
   const loading = isRestoring(b, s);
   return (
     <>
@@ -1706,7 +1787,8 @@ function usePages(n: number, size: number, want = 0) {
   const [page, setPage] = useState(want), [held, setHeld] = useState(false);
   useEffect(() => { if (!held) setPage(want); }, [want, held]);
   const at = Math.min(page, pages - 1);
-  return { at, pages, go: (p: number) => { setHeld(true); setPage(Math.max(0, Math.min(pages - 1, p))); }, slice: <T,>(xs: T[]) => xs.slice(at * size, at * size + size) };
+  // paging away holds the page; paging back to the one it follows lets it follow again
+  return { at, pages, go: (p: number) => { const to = Math.max(0, Math.min(pages - 1, p)); setHeld(to !== Math.min(want, pages - 1)); setPage(to); }, slice: <T,>(xs: T[]) => xs.slice(at * size, at * size + size) };
 }
 function Pager({ at, pages, go, label }: { at: number; pages: number; go: (p: number) => void; label: string }) {
   if (pages < 2) return null;

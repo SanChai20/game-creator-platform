@@ -30,7 +30,7 @@
   function Get-Checked($Url, $File, $Want) {
     try { Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $File } catch { Stop-With "Could not download $Url ($($_.Exception.Message))" }
     $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $File).Hash.ToLowerInvariant()
-    if ($got -ne $Want) { Remove-Item -LiteralPath $File -Force; Stop-With "The download of $Url does not match its checksum (got $got). Nothing was run. Try again later." }
+    if ($got -ne $Want) { Remove-Item -LiteralPath $File -Force; Stop-With "The download of $Url does not match its checksum (got $got). Nothing was run. If the workbench was just updated, copy the command from the workbench page again; otherwise try again later." }
   }
 
   $oldPath = $env:Path
@@ -51,7 +51,7 @@
       if (-not (Test-Path -LiteralPath (Join-Path $dir 'node.exe'))) {
         Write-Host "Getting Node.js $NodeVersion (once, about 35 MB) from nodejs.org..."
         New-Item -ItemType Directory -Force -Path (Join-Path $Root 'runtime') | Out-Null
-        $zip = Join-Path $Root "runtime\.$name.zip"
+        $zip = Join-Path $Root "runtime\.$name.$PID.zip"
         Get-Checked "https://nodejs.org/dist/$NodeVersion/$name.zip" $zip $NodeSha256[$arch]
         if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
         Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $Root 'runtime') -Force
@@ -66,7 +66,7 @@
     if (-not (Test-Path -LiteralPath (Join-Path $b '.ok'))) {
       if (-not (Get-Command tar.exe -ErrorAction SilentlyContinue)) { Stop-With 'This needs tar.exe, which comes with Windows 10 (1803) and later.' }
       New-Item -ItemType Directory -Force -Path (Join-Path $Root 'bridge') | Out-Null
-      $tgz = Join-Path $Root 'bridge\.hearthcade-acp.tgz'
+      $tgz = Join-Path $Root "bridge\.hearthcade-acp.$PID.tgz"
       Get-Checked "$Server/acp/hearthcade-acp-$BridgeVersion.tgz" $tgz $BridgeSha256
       if (Test-Path -LiteralPath $b) { Remove-Item -LiteralPath $b -Recurse -Force }
       New-Item -ItemType Directory -Force -Path $b | Out-Null
@@ -87,5 +87,8 @@
     if ("$_" -ne 'hearthcade: stopped') { Write-Host "x $_" -ForegroundColor Red }
   } finally {
     $env:Path = $oldPath
+    # the agent's command given for this run is not left behind in this window
+    Remove-Item Env:HEARTHCADE_AGENT_COMMAND -ErrorAction SilentlyContinue
+    Remove-Item Env:HEARTHCADE_AGENT_NAME -ErrorAction SilentlyContinue
   }
 }

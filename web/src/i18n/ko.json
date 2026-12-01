@@ -4353,5 +4353,16 @@
  "{total} in all": "총 {total}개",
  "{used} of {size} ({pct}%)": "{used} / {size}({pct}%)",
  "© {year} {op}. All rights reserved.": "© {year} {op}. All rights reserved.",
- "That bridge id is in use. Start the bridge again.": "그 브리지 ID는 이미 사용 중입니다. 브리지를 다시 시작하세요."
+ "That bridge id is in use. Start the bridge again.": "그 브리지 ID는 이미 사용 중입니다. 브리지를 다시 시작하세요.",
+ "The workbench is not available.": "워크벤치를 사용할 수 없습니다.",
+ "Up to {n} pictures in one message.": "메시지 하나에 이미지는 최대 {n}장입니다.",
+ "{name} is too large (pictures up to 50 MB).": "{name}이(가) 너무 큽니다(이미지는 최대 50MB).",
+ "{name} could not be added: {why}": "{name}을(를) 추가할 수 없습니다: {why}",
+ "{name} does not fit: one message holds about 11 MB of pictures. Send these first, or remove one.": "{name}을(를) 넣을 수 없습니다. 메시지 하나에는 이미지를 약 11MB까지 넣을 수 있습니다. 먼저 이것들을 보내거나 하나를 삭제하세요.",
+ "That message is too large to send. Remove a picture or shorten the text.": "메시지가 너무 커서 보낼 수 없습니다. 이미지를 빼거나 글을 줄이세요.",
+ "Open the game in the console (new tab)": "콘솔에서 이 게임 열기(새 탭)",
+ "Use whole numbers: tasks 1 to 50, redos 0 to 5, minutes 2 to 120.": "정수로 입력하세요: 작업 1~50, 재작업 0~5, 분 2~120.",
+ "\"{x}\" is not a folder inside this one. Write a path like assets/art.": "\"{x}\"은(는) 이 폴더 안의 폴더가 아닙니다. assets/art 같은 경로를 쓰세요.",
+ "The agent is still working on your last message": "에이전트가 아직 지난 메시지를 처리하고 있습니다",
+ "decision must be \"approve\" or \"deny\".": "decision은 \"approve\" 또는 \"deny\"여야 합니다."
 }

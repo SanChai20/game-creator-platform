@@ -2,9 +2,9 @@
 
 /* ---- shared bits ---------------------------------------------------------------------------------------------------- */
 .wb-mark { --h: 340; display: inline-grid; place-items: center; flex: none; width: 34px; height: 34px; color: #fff; font: 800 12.5px/1 var(--font-display); letter-spacing: .02em;
-  background: linear-gradient(135deg, hsl(var(--h) 62% 50%), hsl(calc(var(--h) + 28) 58% 38%)); clip-path: polygon(5px 0, 100% 0, calc(100% - 5px) 100%, 0 100%); }
+  background: linear-gradient(135deg, hsl(var(--h) 62% 50%), hsl(calc(var(--h) + 28) 58% 38%)); border-radius: var(--r-sm); }
 .wb-mark.s { width: 22px; height: 22px; font-size: 9.5px; }
-.wb-mark.l { width: 56px; height: 56px; font-size: 19px; clip-path: polygon(8px 0, 100% 0, calc(100% - 8px) 100%, 0 100%); }
+.wb-mark.l { width: 56px; height: 56px; font-size: 19px; border-radius: var(--r-md); }
 .wb-mark.plain { background: var(--text); color: var(--paper); font-family: var(--font-mono); font-weight: 700; }
 
 .wb-dot { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); margin-right: 8px; vertical-align: 1px; }
@@ -35,7 +35,7 @@
 .wb-scope small { color: var(--text-2); }
 .wb-scope input { margin-top: 3px; accent-color: var(--accent); }
 .wb-pick { display: grid; gap: 8px; padding-left: 8px; }
-.wb-pick-list { display: grid; gap: 4px; max-height: 240px; overflow: auto; padding: 8px 10px; border-radius: var(--r-card); background: rgb(var(--text-rgb) / .045); border-radius: var(--r-md); }
+.wb-pick-list { display: grid; gap: 4px; max-height: 240px; overflow: auto; padding: 8px 10px; background: rgb(var(--text-rgb) / .045); border-radius: var(--r-md); }
 .wb-pick-list label { display: flex; gap: 8px; align-items: center; cursor: pointer; }
 
 .wb-wait { display: flex; align-items: center; padding: 12px 14px; color: var(--text-2); font-weight: 500; }
@@ -738,3 +738,4 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 }
 
 .wb-rail .wb-panel h3 { display: flex; align-items: center; gap: 6px; }
+.wb-team-set .bad, .wb-member .bad { color: var(--bad); }

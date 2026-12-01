@@ -35,6 +35,8 @@ export interface BridgeState {
   asked: boolean;
 }
 export type Conn = 'connecting' | 'open' | 'closed' | 'unavailable';
+/** Why the connection is unavailable (signed out, no creator license, too many pages): it is not retried. */
+export let connWhy = '';
 
 /** A folder's team, as the hub keeps it (src/acp-team.ts): who leads, the members, the board and the tasks. */
 export interface TeamTask { id: string; to: string; by: string; title: string; text: string; status: 'queued' | 'running' | 'done' | 'blocked' | 'failed' | 'cancelled' | 'timeout'; attempt: number; revises: string | null; createdAt: number; startedAt: number | null; endedAt: number | null; deadline: number; result: { summary: string; files: string[]; outside: string[]; stopReason: string | null } | null; note: string }
@@ -47,6 +49,15 @@ export interface Team {
 
 /** Entries of one session kept in the page, as many as the bridge keeps (acp-bridge/core.mjs MAX_ENTRIES). */
 const MAX_SHOWN = 20000;
+/** The most a page sends in one message (the relay takes 16 MB; images are made smaller before they get here). */
+export const MAX_SEND = 15 * 1024 * 1024;
+/** How long a call to an agent may take before the page stops waiting (a message's whole turn is not limited). */
+const RPC_TIMEOUT_MS = 180_000;
+/** A transcript changed in place (a streamed text chunk joined its message): what folds it reads this as well as its length. */
+const revs = new WeakMap<Entry[], number>();
+export const transcriptRev = (entries: Entry[]) => revs.get(entries) || 0;
+/** Text chunks of one message are joined as they arrive, as the bridge keeps them (acp-bridge/core.mjs record). */
+const CHUNKS = new Set(['agent_message_chunk', 'agent_thought_chunk', 'user_message_chunk']);
 
 type Listener = () => void;
 let ws: WebSocket | null = null, conn: Conn = 'closed', attempt = 0, users = 0, timer = 0, rid = 0, ver = 0, frame = 0;
@@ -54,14 +65,16 @@ const bridges = new Map<string, BridgeState>();
 const pending = new Map<string, { resolve: (v: any) => void; reject: (e: any) => void }>();
 const listeners = new Set<Listener>();
 let teams: Team[] = [];
+/** The hub has said which teams there are since this page connected (before that, an agent's role is not known). */
+let teamsKnown = false;
 export type TeamError = { place: string; error: string; at: number } | null;
 let teamError: TeamError = null;
-let snapshot: { ver: number; conn: Conn; bridges: Map<string, BridgeState>; teams: Team[]; teamError: TeamError } = { ver: 0, conn, bridges, teams, teamError };
+let snapshot: { ver: number; conn: Conn; bridges: Map<string, BridgeState>; teams: Team[]; teamError: TeamError; teamsKnown: boolean } = { ver: 0, conn, bridges, teams, teamError, teamsKnown };
 
 function changed() {
   if (frame) return;
   // a fast stream sends hundreds of chunks a second: the page draws them once a frame
-  frame = requestAnimationFrame(() => { frame = 0; ver++; snapshot = { ver, conn, bridges, teams, teamError }; listeners.forEach((f) => f()); });
+  frame = requestAnimationFrame(() => { frame = 0; ver++; snapshot = { ver, conn, bridges, teams, teamError, teamsKnown }; listeners.forEach((f) => f()); });
 }
 const send = (m: unknown) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); };
 
@@ -85,15 +98,27 @@ function onList(list: BridgeInfo[]) {
   }
   for (const id of [...bridges.keys()]) if (!seen.has(id)) {
     bridges.delete(id);
-    for (const [k, p] of pending) if (k.startsWith(id + '|')) { pending.delete(k); p.reject(new Error('The agent disconnected.')); }
+    failPending(id, 'The agent disconnected.');
   }
   changed();
 }
 
+/** Calls waiting on bridge `id` end now with this error. */
+function failPending(id: string, why: string) {
+  for (const [k, p] of pending) if (k.startsWith(id + '|')) { pending.delete(k); p.reject(new Error(why)); }
+}
+/** A message the relay could not pass on (too large, or for an agent that left): the page says so. */
+export type WorkbenchError = { b: string | null; error: string };
+const errorFns = new Set<(e: WorkbenchError) => void>();
+export function onWorkbenchError(fn: (e: WorkbenchError) => void): () => void { errorFns.add(fn); return () => { errorFns.delete(fn); }; }
+
 function onMessage(m: any) {
   if (m.type === 'welcome' || m.type === 'bridges') return onList(m.bridges || []);
   if (m.type === 'pong') return;
-  if (m.type === 'teams') { teams = Array.isArray(m.teams) ? m.teams : []; changed(); return; }
+  if (m.type === 'error') { const e = { b: typeof m.b === 'string' ? m.b : null, error: String(m.message || 'The workbench could not pass that on.') }; errorFns.forEach((fn) => fn(e)); return; }
+  // the agent this page wrote to has left: what waits on it ends, and the list catches up
+  if (m.type === 'offline') { if (typeof m.b === 'string') { failPending(m.b, 'This agent is not connected any more.'); send({ type: 'list' }); } return; }
+  if (m.type === 'teams') { teams = Array.isArray(m.teams) ? m.teams : []; teamsKnown = true; changed(); return; }
   if (m.type === 'team_error') { teamError = { place: String(m.place || ''), error: String(m.error || ''), at: Date.now() }; changed(); return; }
   const id = m.b as string;
   if (!id) return;
@@ -122,9 +147,10 @@ function onMessage(m: any) {
         b.asked = false;
         b.restoring = new Set(b.sessions.keys());
       } else {
-        // sent unasked (the bridge reconnected): no history follows, so this page asks for what it does not have
+        // sent unasked (the bridge reconnected): no history follows, and what it said while it was away never reached
+        // this page, so this page asks for every session's history again (B-15)
         b.restoring = new Set([...b.restoring].filter((sid) => b.sessions.has(sid)));
-        for (const sid of b.sessions.keys()) if (!b.transcripts.has(sid) && !b.restoring.has(sid)) { b.restoring.add(sid); send({ b: id, type: 'transcript', sessionId: sid }); }
+        for (const sid of b.sessions.keys()) if (!b.restoring.has(sid)) { b.restoring.add(sid); send({ b: id, type: 'transcript', sessionId: sid }); }
       }
       if (b.restoring.size) { const keep = b.restoring; setTimeout(() => { if (b.restoring === keep && keep.size) { keep.clear(); changed(); } }, 120_000); }
       break;
@@ -143,14 +169,28 @@ function onMessage(m: any) {
     }
     case 'update': {
       let list = b.transcripts.get(m.sessionId) || [];
-      list.push(m.entry);
+      const e = m.entry, last = list[list.length - 1];
+      // a text chunk of the message before: joined to it (so a long answer is one entry, as on the bridge)
+      if (last && e && CHUNKS.has(e.sessionUpdate) && last.sessionUpdate === e.sessionUpdate && e.content?.type === 'text' && last.content?.type === 'text'
+        && (last.messageId ?? null) === (e.messageId ?? null) && !last._final && !e._final) {
+        list[list.length - 1] = { ...last, content: { ...last.content, text: String(last.content.text ?? '') + String(e.content.text ?? '') } };
+        revs.set(list, (revs.get(list) || 0) + 1);
+        b.transcripts.set(m.sessionId, list);
+        break;
+      }
+      list.push(e);
       // as the bridge keeps it: the newest entries (a new list, a thousand at a time, so what reads it sees the change)
       if (list.length > MAX_SHOWN + 1000) list = list.slice(-MAX_SHOWN);
       b.transcripts.set(m.sessionId, list);
       break;
     }
     case 'ask': b.asks.set(m.key, { key: m.key, sessionId: m.sessionId, params: m.params }); break;
-    case 'answered': b.asks.delete(m.key); b.answered.set(m.key, m.optionId); break;
+    case 'answered': {
+      b.asks.delete(m.key); b.answered.set(m.key, m.optionId);
+      // only the latest answers are worth keeping (a page that stays open for days would keep them all)
+      if (b.answered.size > 500) for (const k of [...b.answered.keys()].slice(0, b.answered.size - 500)) b.answered.delete(k);
+      break;
+    }
     default: return;
   }
   changed();
@@ -162,20 +202,39 @@ function open() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const sock = new WebSocket(`${proto}//${location.host}/api/acp/ws`);
   ws = sock;
-  sock.onopen = () => { conn = 'open'; attempt = 0; changed(); };
+  let opened = false;
+  sock.onopen = () => { opened = true; conn = 'open'; connWhy = ''; attempt = 0; changed(); };
   sock.onmessage = (e) => { try { onMessage(JSON.parse(String(e.data))); } catch { /* ignore */ } };
   sock.onclose = (e) => {
     if (ws !== sock) return;
     ws = null;
     for (const [k, p] of pending) { pending.delete(k); p.reject(new Error('The connection to the workbench dropped.')); }
     for (const b of bridges.values()) b.ready = false;
+    // signed out (here or elsewhere), the account may not use the workbench, or this page was closed for a newer one:
+    // trying again would only be turned away (S-01)
+    const why = TERMINAL[e.code];
+    if (why) { conn = 'unavailable'; connWhy = why; changed(); return; }
     conn = 'closed';
     changed();
     if (!users) return;
-    const wait = Math.min(20_000, 600 * 2 ** attempt++) + Math.random() * 400;
-    timer = window.setTimeout(open, wait);
+    const again = () => { const wait = Math.min(20_000, 600 * 2 ** attempt++) + Math.random() * 400; timer = window.setTimeout(open, wait); };
+    // a socket that never opened carries no reason: ask plainly whether this page may use the workbench at all (P-06)
+    if (!opened) {
+      fetch('/api/acp/overview', { credentials: 'same-origin', headers: { accept: 'application/json' } }).then((r) => {
+        if (ws || !users) return;
+        if (r.status === 401 || r.status === 403 || r.status === 501) { conn = 'unavailable'; connWhy = r.status === 401 ? TERMINAL[4001] : r.status === 403 ? TERMINAL[4403] : 'The workbench is not available here.'; changed(); return; }
+        again();
+      }, again);
+      return;
+    }
+    again();
   };
 }
+const TERMINAL: Record<number, string> = {
+  4001: 'You were signed out. Sign in again to use the workbench.',
+  4003: 'The workbench is open in too many tabs, so this one was closed. Reload the page to use it here.',
+  4403: 'This account cannot use the workbench now.',
+};
 
 let ping = 0, closer = 0;
 function subscribe(f: Listener) {
@@ -191,7 +250,8 @@ function subscribe(f: Listener) {
       if (users) return;
       clearTimeout(timer); clearInterval(ping); ping = 0;
       const s = ws; ws = null; try { s?.close(); } catch { /* closed */ }
-      bridges.clear(); teams = []; teamError = null; conn = 'closed';
+      for (const [k, p] of pending) { pending.delete(k); p.reject(new Error('The workbench page closed.')); }
+      bridges.clear(); teams = []; teamsKnown = false; teamError = null; conn = 'closed';
     }, 3000);
   };
 }
@@ -202,9 +262,14 @@ export function useWorkbench() { return useSyncExternalStore(subscribe, getSnaps
 export function rpc<T = any>(b: string, method: string, params: Record<string, unknown>): Promise<T> {
   return new Promise((resolve, reject) => {
     if (!ws || ws.readyState !== 1) { reject(new Error('Not connected to the workbench.')); return; }
-    const id = 'q' + ++rid;
-    pending.set(b + '|' + id, { resolve, reject });
-    send({ b, type: 'rpc', id, method, params });
+    const id = 'q' + ++rid, key = b + '|' + id;
+    const msg = JSON.stringify({ b, type: 'rpc', id, method, params });
+    // too large for the relay: said here, rather than sent and refused (B-04)
+    if (msg.length > MAX_SEND) { reject(Object.assign(new Error('That message is too large to send. Attach fewer or smaller images.'), { tooLarge: true })); return; }
+    pending.set(key, { resolve, reject });
+    ws.send(msg);
+    // a message's turn takes as long as the agent works; any other call that gets no answer ends (B-04)
+    if (method !== 'session/prompt') setTimeout(() => { const p = pending.get(key); if (p) { pending.delete(key); p.reject(new Error('The agent did not answer in time. Try again.')); } }, method === 'session/load' || method === 'session/new' || method === 'authenticate' ? RPC_TIMEOUT_MS * 2 : RPC_TIMEOUT_MS);
   });
 }
 /** Starts another agent from the catalog in the same folder, on the computer that runs bridge `b`. */
@@ -259,8 +324,9 @@ const planOf = (list: any[]): { content: string; priority: string; status: strin
 
 /** A message as the agent read it, without the team's framing (acp-bridge/team.mjs): the briefing, notes and a task's wrapper. */
 export function unframe(text: string): string {
-  if (!/<(workbench_team|creator_note|task)\b/.test(text)) return text;
+  if (!/<(workbench_team|creator_note|task|member_report|team_news)\b/.test(text)) return text;
   return text.replace(/<workbench_team>[\s\S]*?<\/workbench_team>\s*/g, '').replace(/<creator_note>[\s\S]*?<\/creator_note>\s*/g, '')
+    .replace(/<member_report\b[^>]*>[\s\S]*?<\/member_report>\s*/g, '').replace(/<team_news>[\s\S]*?<\/team_news>\s*/g, '')
     .replace(/<task\b[^>]*>\n?([\s\S]*?)\n?<\/task>/g, '$1').trim();
 }
 
@@ -272,12 +338,14 @@ export function fold(entries: Entry[]): { items: Item[]; plan: Plan | null; file
     const last = items[items.length - 1];
     switch (e.sessionUpdate) {
       case 'user_message_chunk':
-        // a message the bridge recorded (_final: one block each) or one the agent replays in chunks
-        if (last?.kind === 'user') {
+        // a message the bridge recorded (_final: one block each) or one the agent replays in chunks. A new message starts
+        // where the one before ended: another messageId, or a record of the bridge after the agent's replay (or the other
+        // way round), or another sender (B-15)
+        if (last?.kind === 'user' && (last as any).mid === (e.messageId ?? null) && !!(last as any).rec === !!e._final && (last as any).by === (e._by ?? null)) {
           const lb = last.blocks[last.blocks.length - 1];
           if (!e._final && lb?.type === 'text' && e.content?.type === 'text') last.blocks[last.blocks.length - 1] = { ...lb, text: lb.text + e.content.text };
           else last.blocks.push(e.content);
-        } else items.push({ kind: 'user', key: 'u' + i, blocks: [e.content], ...(e._task && typeof e._task === 'object' ? { task: e._task } : {}), ...(e._intervene ? { intervene: true } : {}), ...(Array.isArray(e._reports) ? { reports: e._reports } : {}) });
+        } else items.push({ kind: 'user', key: 'u' + i, blocks: [e.content], mid: e.messageId ?? null, rec: !!e._final, by: e._by ?? null, ...(e._task && typeof e._task === 'object' ? { task: e._task } : {}), ...(e._intervene ? { intervene: true } : {}), ...(Array.isArray(e._reports) ? { reports: e._reports } : {}) } as Item);
         break;
       case '_notice': items.push({ kind: 'notice', key: 'n' + i, text: String(e.text || '') }); break;
       case 'agent_message_chunk':
@@ -290,7 +358,8 @@ export function fold(entries: Entry[]): { items: Item[]; plan: Plan | null; file
         break;
       case 'tool_call':
       case 'tool_call_update': {
-        const id = String(e.toolCallId || '');
+        // a call with no id is its own (two of them are never one call)
+        const id = e.toolCallId != null && e.toolCallId !== '' ? String(e.toolCallId) : 'anon' + i;
         let at = tools.get(id);
         if (at === undefined) {
           at = items.length; tools.set(id, at);
@@ -332,7 +401,8 @@ export function fold(entries: Entry[]): { items: Item[]; plan: Plan | null; file
   // or the lead's own words
   for (let i = items.length - 1; i >= 0; i--) {
     const it = items[i];
-    if (it.kind !== 'user') continue;
+    // only what the agent replays: the bridge's own records are the creator's words as written (B-15)
+    if (it.kind !== 'user' || (it as any).rec) continue;
     it.blocks = it.blocks.map((c) => (c?.type === 'text' ? { ...c, text: unframe(String(c.text ?? '')) } : c)).filter((c) => c?.type !== 'text' || c.text);
     if (!it.blocks.length) items.splice(i, 1);
   }

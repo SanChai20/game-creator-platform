@@ -580,3 +580,40 @@ test('a member gets its task session as soon as it is a member, once, so its set
   const l = new TeamAgent(lc); l.onHub({ type: 'team_state', you: 'claude', role: 'lead', team: view([]) }); l.onReady();
   await sleep(20);
 });
+
+test('folders (audit S-03): no folders set means the team folder only; no reject option cancels; file URIs and links count', async () => {
+  const { mkdtempSync, mkdirSync, symlinkSync, realpathSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { pathToFileURL } = await import('node:url');
+  assert.equal(relPath('/g', 'file:///g/assets/a.png'), 'assets/a.png', 'a file:// URI is a path');
+  assert.equal(relPath('/g', 'file:///etc/hosts'), null);
+  assert.deepEqual(writtenPaths({ locations: [{ path: '/g/a' }] }), ['/g/a'], 'a call without a kind may write what it names');
+  assert.deepEqual(writtenPaths({ kind: 'other', rawInput: { path: '/g/b' } }), ['/g/b']);
+  assert.deepEqual(writtenPaths({ kind: 'execute', rawInput: { path: '/g/b' } }), []);
+  if (process.platform !== 'win32') {
+    // a link inside the folder that points out of it: what is written through it lands outside
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'acp-link-'))), game = join(root, 'game'), out = join(root, 'out');
+    mkdirSync(game); mkdirSync(out); symlinkSync(out, join(game, 'escape'));
+    assert.equal(relPath(game, join(game, 'escape', 'x.txt')), null);
+    assert.equal(relPath(game, 'escape/new/x.txt'), null, 'a file not made yet, through the link');
+    assert.equal(relPath(game, pathToFileURL(join(game, 'ok.txt')).href), 'ok.txt');
+  }
+  const core = fakeCore();
+  core.sessions.set('s1', { sessionId: 's1', attached: true, running: false });
+  let release; core.prompt = () => new Promise((r) => { release = r; });
+  const m = new TeamAgent(core); m.sid = 's1';
+  const t = view([]); t.members[1].scope = [];
+  m.onHub({ type: 'team_state', you: 'codex', role: 'member', team: t });
+  m.onHub({ type: 'task', task: tk('tk1', 'queued', { deadline: Date.now() + 60_000 }), now: Date.now() });
+  await until(() => m.current?.sid, 1000, 'running');
+  assert.equal(m.filterAsk({ sessionId: 's1', toolCall: { kind: 'edit', locations: [{ path: '/g/src/x.js' }] }, options: [{ optionId: 'no', kind: 'reject_once' }] }), null, 'inside the folder: the creator is asked');
+  const out1 = m.filterAsk({ sessionId: 's1', toolCall: { kind: 'edit', locations: [{ path: '/etc/hosts' }] }, options: [{ optionId: 'no', kind: 'reject_once' }] });
+  assert.equal(out1.optionId, 'no');
+  assert.match(out1.note, /outside the team's folder/);
+  const out2 = m.filterAsk({ sessionId: 's1', toolCall: { locations: [{ path: 'file:///etc/hosts' }] }, options: [{ optionId: 'ok', kind: 'allow_once' }] });
+  assert.ok(out2, 'no kind still counts');
+  assert.equal(out2.optionId, null, 'no reject option: cancelled, never allowed');
+  release({ stopReason: 'end_turn' });
+  await until(() => !m.current, 3000, 'ended');
+});

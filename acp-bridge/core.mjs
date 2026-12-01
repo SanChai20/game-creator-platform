@@ -54,7 +54,7 @@ export class BridgeCore {
     this.readOnlyTools = o.readOnlyTools || [];   // platform tools that only read (names on the hearthcade MCP server)
     this.stopAsked = new Map();          // sessionId → when a page asked to stop its turn
     this.progress = null;                 // while starting: { phase, bytes, total, line, stalled }
-    this.clientInfo = o.clientInfo || { name: 'hearthcade-workbench', title: 'HearthCade Workbench', version: '1.6.1' };
+    this.clientInfo = o.clientInfo || { name: 'hearthcade-workbench', title: 'HearthCade Workbench', version: '1.7.0' };
     this.status = 'idle'; this.statusDetail = '';
     this.init = null;                     // the agent's initialize result
     this.sessions = new Map();            // sessionId → session
@@ -81,13 +81,14 @@ export class BridgeCore {
       this.sessions.set(x.sessionId, { sessionId: x.sessionId, title: String(x.title || ''), cwd: this.cwd, createdAt: x.createdAt || Date.now(), updatedAt: x.updatedAt || Date.now(), running: false, attached: false, stopReason: null,
         modes: x.modes || null, configOptions: x.configOptions || null, models: x.models || null, commands: [], usage: x.usage || null, entries, chars: entries.reduce((n, e) => n + JSON.stringify(e).length, 0),
         ...(x.team ? { team: true } : {}), ...(x.trimmed ? { trimmed: true } : {}), earlier: true });
-      for (const e of entries) if (e._seq > this.seq) this.seq = e._seq;
+      for (const e of entries) { if (e._seq > this.seq) this.seq = e._seq; if (e && typeof e === 'object') sizes.set(e, JSON.stringify(e).length); }
     }
     if (this.team && saved.taskSid && this.sessions.has(saved.taskSid)) this.team.sid = saved.taskSid;
+    if (this.team && saved.leadSid && this.sessions.has(saved.leadSid)) this.team.leadSid = saved.leadSid;
   }
   /** Keeps the sessions and settings on this computer (a moment later, or now when the bridge stops). */
   persist(now = false) {
-    this.store?.save(this.storeKey, () => ({ sessions: [...this.sessions.values()], prefs: this.prefs, taskSid: this.team?.sid || null }), now);
+    this.store?.save(this.storeKey, () => ({ sessions: [...this.sessions.values()], prefs: this.prefs, taskSid: this.team?.sid || null, leadSid: this.team?.leadSid || null }), now);
   }
   /** The settings a session has now, as set_mode / set_model / set_config_option take them. */
   static settingsOf(s) {
@@ -99,7 +100,8 @@ export class BridgeCore {
   async applySettings(sid, want, force = false) {
     const s = this.sessions.get(sid);
     if (!s || !want) return;
-    const ask = async (method, params) => { try { const r = await this.request(method, { sessionId: sid, ...params }); this.after(method, { sessionId: sid, ...params }, r); } catch { /* not offered any more */ } };
+    // settings put back (a session reopened, a new one given the last choice) are not a new choice: prefs stay as they are
+    const ask = async (method, params) => { try { const r = await this.request(method, { sessionId: sid, ...params }); this.after(method, { sessionId: sid, ...params }, r, { keepPrefs: true }); } catch { /* not offered any more */ } };
     for (const [id, value] of Object.entries(want.config || {})) {
       const o = (this.sessions.get(sid)?.configOptions || []).find((x) => x?.id === id);
       if (o && (force || o.currentValue !== value)) await ask('session/set_config_option', { configId: id, value });
@@ -266,6 +268,12 @@ export class BridgeCore {
   stop() { this.closed = true; this.endWatch(); this.kill(); this.persist(true); }
   /** Start again; with force, also when the agent is still running (a start that looks stuck). */
   async restart(force = false) {
+    // two presses of Retry (or two pages) start it once (B-13)
+    if (this.restarting) return this.restarting;
+    this.restarting = this.restart1(force).finally(() => { this.restarting = null; });
+    return this.restarting;
+  }
+  async restart1(force) {
     if (this.proc && !force) return;
     // kill() lets go of the process first, so its exit handler does nothing: the requests it left end here
     if (this.proc) { this.endWatch(); this.kill(); this.failAll(new Error('Restarted.')); this.dropAsks(); }
@@ -338,7 +346,8 @@ export class BridgeCore {
       if (no) {
         if (params.toolCall?.toolCallId) this.record(params.sessionId, { sessionUpdate: 'tool_call_update', ...params.toolCall });
         this.record(params.sessionId, { sessionUpdate: '_notice', text: no.note });
-        reply({ outcome: { outcome: 'selected', optionId: no.optionId } });
+        // the agent's own "reject" when it offers one; else the ask is cancelled, never allowed (S-03)
+        reply({ outcome: no.optionId ? { outcome: 'selected', optionId: no.optionId } : { outcome: 'cancelled' } });
         return;
       }
       const key = 'a' + this.nextAsk++;
@@ -521,7 +530,21 @@ export class BridgeCore {
     if (method === 'session/load') {
       if (!this.init.agentCapabilities?.loadSession) return done(undefined, { code: -32601, message: 'This agent cannot load sessions.' });
       const s = this.sessions.get(sid);
-      if (s) { s.entries = []; s.chars = 0; this.send({ type: 'transcript', sessionId: sid, entries: [], first: true, done: true }); }   // the agent replays it
+      if (s) {
+        // the agent replays it; if it cannot, the conversation kept here comes back (B-09)
+        const keep = { entries: s.entries, chars: s.chars };
+        s.entries = []; s.chars = 0; this.send({ type: 'transcript', sessionId: sid, entries: [], first: true, done: true });
+        try {
+          const result = await this.request(method, params);
+          this.after(method, params, result);
+          if (!s.entries.length && keep.entries.length) { s.entries = keep.entries; s.chars = keep.chars; this.sendTranscript(null, sid); }
+          delete s.earlier;
+          return done(result);
+        } catch (e) {
+          s.entries = keep.entries; s.chars = keep.chars; this.sendTranscript(null, sid);
+          return done(undefined, { ...(e?.rpc || { code: -32603, message: String(e?.message || e), log: this.stderr.slice(-12) }) });
+        }
+      }
     }
     // closing one from an earlier run that the agent never opened again: only this list has it
     if (method === 'session/close' && this.sessions.get(sid) && !this.sessions.get(sid).attached) { this.after(method, params, {}); return done({}); }
@@ -564,7 +587,11 @@ export class BridgeCore {
     this.stopAsked.delete(sid);
     // the agent does not echo a live prompt back, so the bridge records it for every view
     for (const block of record) this.record(sid, { sessionUpdate: 'user_message_chunk', content: block, _by: o.by ?? null, _final: true, ...(o.task ? { _task: o.task } : {}), ...(o.reports ? { _reports: o.reports } : {}), ...(o.intervene ? { _intervene: true } : {}) });
-    if (!s.title) { const first = record.find((b) => b?.type === 'text'); if (first) s.title = String(first.text).replace(/[*_`#>~]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 80); }
+    if (!s.title) {
+      const first = record.find((b) => b?.type === 'text' && String(b.text || '').trim());
+      if (first) s.title = String(first.text).replace(/[*_`#>~]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 80);
+      else if (record.some((b) => b?.type === 'image')) s.title = 'Image';
+    }
     s.running = true; s.stopReason = null; s.updatedAt = Date.now(); this.emitSession(s);
     try {
       const result = await this.request('session/prompt', { ...(o.params || {}), sessionId: sid, prompt: send });
@@ -581,7 +608,7 @@ export class BridgeCore {
     }
   }
 
-  after(method, params, result) {
+  after(method, params, result, o = {}) {
     if (method === 'session/new' || method === 'session/load' || method === 'session/resume') {
       const id = method === 'session/new' ? result?.sessionId : params.sessionId;
       if (!id) return;
@@ -603,15 +630,15 @@ export class BridgeCore {
       this.team?.onTurnEnd(s.sessionId, s.stopReason, null);
     } else if (method === 'session/set_mode') {
       const s = this.sessions.get(params.sessionId);
-      this.prefs = { ...this.prefs, modeId: params.modeId };
+      if (!o.keepPrefs) this.prefs = { ...this.prefs, modeId: params.modeId };
       if (s?.modes) { s.modes = { ...s.modes, currentModeId: params.modeId }; this.emitSession(s); }
     } else if (method === 'session/set_config_option') {
-      this.prefs = { ...this.prefs, config: { ...(this.prefs.config || {}), [params.configId]: params.value } };
+      if (!o.keepPrefs) this.prefs = { ...this.prefs, config: { ...(this.prefs.config || {}), [params.configId]: params.value } };
       const s = this.sessions.get(params.sessionId);
       if (s && Array.isArray(result?.configOptions)) { s.configOptions = result.configOptions; this.emitSession(s); }
     } else if (method === 'session/set_model') {
       const s = this.sessions.get(params.sessionId);
-      this.prefs = { ...this.prefs, modelId: params.modelId };
+      if (!o.keepPrefs) this.prefs = { ...this.prefs, modelId: params.modelId };
       if (s?.models) { s.models = { ...s.models, currentModelId: params.modelId }; this.emitSession(s); }
     } else if (method === 'session/close') {
       const s = this.sessions.get(params.sessionId);
@@ -652,8 +679,8 @@ export function systemFolder(cwd) {
 export function winCommandLine(command, args) {
   const q = (a) => {
     a = String(a);
-    if (/[\r\n"%]/.test(a)) throw new Error(`This argument cannot be passed through cmd.exe safely (it has a quote, a % or a line break): ${a.replace(/[\r\n]/g, ' ').slice(0, 80)}`);
-    if (a && !/[\s"&|<>^!()]/.test(a)) return a;
+    if (/[\r\n"%]/.test(a) || /![^!\s]+!/.test(a)) throw new Error(`This argument cannot be passed through cmd.exe safely (it has a quote, a %, a !name! or a line break): ${a.replace(/[\r\n]/g, ' ').slice(0, 80)}`);
+    if (a && !/[\s"&|<>^!()=,;]/.test(a)) return a;
     return '"' + a.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1') + '"';
   };
   return [q(command), ...args.map(q)].join(' ');

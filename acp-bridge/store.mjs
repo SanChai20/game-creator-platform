@@ -20,17 +20,24 @@ const KEEP_CHARS = 6_000_000;          // and at most about this much text
 const SAVE_MS = 1500;                  // writes are put together: at most one each SAVE_MS per file
 const LOCK_STALE_MS = 90_000;          // a workbench says every 20 s that it still runs; a lock older than this is left over
 
-/** The folder this workspace keeps its things in. `home` is for tests. */
+/** The folder this workspace keeps its things in. `home` is for tests. Windows and macOS ignore case, so a folder
+ *  reached as ~/Games and ~/games is one (B-07). */
 export function storeDir({ server, cwd, platform = process.platform, home = homedir() }) {
-  const path = platform === 'win32' ? String(cwd).replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase() : String(cwd).replace(/\/+$/, '');
+  const path = platform === 'win32' ? String(cwd).replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+    : platform === 'darwin' ? String(cwd).replace(/\/+$/, '').toLowerCase() : String(cwd).replace(/\/+$/, '');
   const key = createHash('sha256').update(`${server}\n${path}`).digest('hex').slice(0, 24);
+  return join(home, '.hearthcade', 'workbench', key);
+}
+/** Where bridges before 1.7.0 kept a macOS folder's things (its path as spelt), moved to storeDir on first use. */
+function oldDarwinDir({ server, cwd, home = homedir() }) {
+  const key = createHash('sha256').update(`${server}\n${String(cwd).replace(/\/+$/, '')}`).digest('hex').slice(0, 24);
   return join(home, '.hearthcade', 'workbench', key);
 }
 
 const readJson = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
 function writeJson(file, data) {
   // to a new file first, then in place: a run stopped in the middle never leaves half a file
-  const tmp = file + '.' + process.pid + '.tmp';
+  const tmp = file + '.' + process.pid + '.' + Math.random().toString(36).slice(2, 8) + '.tmp';
   writeFileSync(tmp, JSON.stringify(data), { mode: 0o600 });
   renameSync(tmp, file);
 }
@@ -40,6 +47,10 @@ export class FolderStore {
   constructor(o) {
     this.dir = storeDir(o);
     this.cwd = o.cwd;
+    if ((o.platform || process.platform) === 'darwin') {
+      const old = oldDarwinDir(o);
+      if (old !== this.dir && existsSync(old) && !existsSync(this.dir)) try { renameSync(old, this.dir); } catch { /* starts empty */ }
+    }
     this.timers = new Map();
     this.ok = true;
     try { mkdirSync(this.dir, { recursive: true, mode: 0o700 }); } catch { this.ok = false; }
@@ -70,7 +81,7 @@ export class FolderStore {
   /** { sessions: [...], prefs, taskSid } or an empty one. */
   load(agentKey) {
     const d = this.ok ? readJson(join(this.dir, fileName(agentKey))) : null;
-    return { sessions: Array.isArray(d?.sessions) ? d.sessions : [], prefs: d?.prefs && typeof d.prefs === 'object' ? d.prefs : {}, taskSid: typeof d?.taskSid === 'string' ? d.taskSid : null };
+    return { sessions: Array.isArray(d?.sessions) ? d.sessions : [], prefs: d?.prefs && typeof d.prefs === 'object' ? d.prefs : {}, taskSid: typeof d?.taskSid === 'string' ? d.taskSid : null, leadSid: typeof d?.leadSid === 'string' ? d.leadSid : null };
   }
   /** Writes what get() returns a moment later (now with `now`); calls in between are put together. */
   save(agentKey, get, now = false) {
@@ -84,13 +95,16 @@ export class FolderStore {
 }
 
 /** The newest sessions, each with the end of its conversation; nothing that only lives while the agent runs. */
-function pack({ sessions, prefs, taskSid }) {
+function pack({ sessions, prefs, taskSid, leadSid }) {
   const list = [...sessions].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, KEEP_SESSIONS).map((s) => {
     let entries = s.entries.slice(-KEEP_ENTRIES), chars = 0, from = entries.length;
     while (from > 0) { chars += JSON.stringify(entries[from - 1]).length; if (chars > KEEP_CHARS) break; from--; }
     const trimmed = !!s.trimmed || from > 0 || entries.length < s.entries.length;
     entries = entries.slice(from);
+    // the last entry alone is larger than the budget (a huge paste or image): a note keeps its place rather than an
+    // empty history (B-09)
+    if (!entries.length && s.entries.length) entries = [{ sessionUpdate: '_notice', text: 'The latest message was too large to keep on this computer.', _seq: s.entries[s.entries.length - 1]?._seq ?? 0 }];
     return { sessionId: s.sessionId, title: s.title, createdAt: s.createdAt, updatedAt: s.updatedAt, team: !!s.team, trimmed, modes: s.modes, configOptions: s.configOptions, models: s.models, usage: s.usage, entries };
   });
-  return { v: 1, sessions: list, prefs: prefs || {}, taskSid: taskSid || null };
+  return { v: 1, sessions: list, prefs: prefs || {}, taskSid: taskSid || null, leadSid: leadSid || null };
 }

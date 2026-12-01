@@ -70,8 +70,15 @@ export function TeamPaused({ team }: { team: Team }) {
 // ----- the settings ----------------------------------------------------------------------------------------------------
 export function TeamSettings({ team, onClose }: { team: Team; onClose: () => void }) {
   const caps = CAP_LABEL();
-  const [limits, setLimits] = useState(team.limits);
-  useEffect(() => setLimits(team.limits), [team.limits.maxRounds, team.limits.maxRework, team.limits.timeoutMin]);
+  // as typed (an emptied field is not 0 until saved), then checked against the ranges the hub keeps (P-05)
+  const asText = (l: Team['limits']) => ({ maxRounds: String(l.maxRounds), maxRework: String(l.maxRework), timeoutMin: String(l.timeoutMin) });
+  const [typed, setTyped] = useState(() => asText(team.limits));
+  useEffect(() => setTyped(asText(team.limits)), [team.limits.maxRounds, team.limits.maxRework, team.limits.timeoutMin]);
+  const RANGE = { maxRounds: [1, 50], maxRework: [0, 5], timeoutMin: [2, 120] } as const;
+  const num = (k: keyof typeof RANGE) => { const v = typed[k].trim(); return /^\d+$/.test(v) && Number(v) >= RANGE[k][0] && Number(v) <= RANGE[k][1] ? Number(v) : null; };
+  const limits = { maxRounds: num('maxRounds'), maxRework: num('maxRework'), timeoutMin: num('timeoutMin') };
+  const valid = limits.maxRounds !== null && limits.maxRework !== null && limits.timeoutMin !== null;
+  const setLimits = (x: Partial<Record<keyof typeof RANGE, string>>) => setTyped({ ...typed, ...x });
   return (
     <div className="stack l wb-team-set">
       <p className="mute">{t('The agents in this folder work as one team. The lead plans the work and hands tasks to the others; you talk to the lead, approve the members\' requests, and can step in on any of them.', '这个文件夹里的智能体组成一个团队。主导负责规划并把任务分给其他成员；你与主导对话，审批成员的请求，也可以随时直接介入任意成员。')}</p>
@@ -86,22 +93,34 @@ export function TeamSettings({ team, onClose }: { team: Team; onClose: () => voi
         <h3 className="wb-set-h">{t('Limits', '护栏')}</h3>
         <p className="dim fs-sm">{t('Agents handing work to each other can go round in circles and use up your plan. When a limit is reached, the team pauses and asks you.', '智能体之间相互派单可能陷入循环、消耗额度。达到上限时，团队会暂停并等你决定。')}</p>
         <div className="wb-limits">
-          <label className="stack s"><span className="fs-sm">{t('Tasks per message to the lead', '每条消息最多派单数')}</span><input className="input" type="number" min={1} max={50} value={limits.maxRounds} onChange={(e) => setLimits({ ...limits, maxRounds: Number(e.target.value) })} /></label>
-          <label className="stack s"><span className="fs-sm">{t('Times a task may be redone', '单个任务最多返工次数')}</span><input className="input" type="number" min={0} max={5} value={limits.maxRework} onChange={(e) => setLimits({ ...limits, maxRework: Number(e.target.value) })} /></label>
-          <label className="stack s"><span className="fs-sm">{t('Minutes before a task stops', '单个任务超时（分钟）')}</span><input className="input" type="number" min={2} max={120} value={limits.timeoutMin} onChange={(e) => setLimits({ ...limits, timeoutMin: Number(e.target.value) })} /></label>
+          <label className="stack s"><span className="fs-sm">{t('Tasks per message to the lead', '每条消息最多派单数')}</span><input className="input" type="number" min={1} max={50} value={typed.maxRounds} aria-invalid={limits.maxRounds === null} onChange={(e) => setLimits({ maxRounds: e.target.value })} /></label>
+          <label className="stack s"><span className="fs-sm">{t('Times a task may be redone', '单个任务最多返工次数')}</span><input className="input" type="number" min={0} max={5} value={typed.maxRework} aria-invalid={limits.maxRework === null} onChange={(e) => setLimits({ maxRework: e.target.value })} /></label>
+          <label className="stack s"><span className="fs-sm">{t('Minutes before a task stops', '单个任务超时（分钟）')}</span><input className="input" type="number" min={2} max={120} value={typed.timeoutMin} aria-invalid={limits.timeoutMin === null} onChange={(e) => setLimits({ timeoutMin: e.target.value })} /></label>
         </div>
-        <div className="row"><Button size="sm" onClick={() => teamOp(team.place, 'limits', { limits })} disabled={limits.maxRounds === team.limits.maxRounds && limits.maxRework === team.limits.maxRework && limits.timeoutMin === team.limits.timeoutMin}>{t('Save limits', '保存护栏')}</Button></div>
+        {!valid && <p className="fs-sm bad">{t('Use whole numbers: tasks 1 to 50, redos 0 to 5, minutes 2 to 120.', '请填写整数：派单 1 到 50，返工 0 到 5，分钟 2 到 120。')}</p>}
+        <div className="row"><Button size="sm" onClick={() => valid && teamOp(team.place, 'limits', { limits })} disabled={!valid || (limits.maxRounds === team.limits.maxRounds && limits.maxRework === team.limits.maxRework && limits.timeoutMin === team.limits.timeoutMin)}>{t('Save limits', '保存护栏')}</Button></div>
       </section>
     </div>
   );
 }
 
+/** A folder a member may write in, as the hub checks it (src/acp-team.ts cleanScope): inside the team's folder. */
+export function scopeProblem(raw: string): string | null {
+  for (const x of raw.split(/[,\n]/).map((v) => v.trim()).filter((v) => v && v !== '.' && v !== './')) {
+    const p = x.replace(/\\/g, '/');
+    if (p.startsWith('/') || /^[a-z]:/i.test(p) || p.startsWith('~') || p.split('/').some((y) => y === '..') || /[<>|"*?]/.test(p)) return t('"{x}" is not a folder inside this one. Write a path like assets/art.', '“{x}”不是这个文件夹里的文件夹。请写成 assets/art 这样的路径。', { x });
+  }
+  return null;
+}
 function MemberEdit({ team, m, caps }: { team: Team; m: TeamMember; caps: Record<string, string> }) {
-  const [scope, setScope] = useState(m.scope.join(', '));
-  useEffect(() => { setScope(m.scope.join(', ')); }, [m.scope.join(',')]);
+  const saved = m.scope.join(', ');
+  const [scope, setScope] = useState(saved);
+  // the folders as saved, when they change elsewhere (another page, or the hub turning a change down)
+  useEffect(() => { setScope(saved); }, [saved]);
+  const problem = scopeProblem(scope);
   // saved when the field loses focus, on Enter, and when the panel closes with it still changed (a click outside closes
-  // the panel before the field would hear of it)
-  const save = () => { if (scope !== m.scope.join(', ')) teamOp(team.place, 'member', { member: m.key, scope: scope.split(',').map((x) => x.trim()).filter(Boolean) }); };
+  // the panel before the field would hear of it); a folder outside this one is shown, never sent (B-16)
+  const save = () => { if (scope !== saved && !scopeProblem(scope)) teamOp(team.place, 'member', { member: m.key, scope: scope.split(',').map((x) => x.trim()).filter(Boolean) }); };
   const saveRef = useRef(save); saveRef.current = save;
   useEffect(() => () => saveRef.current(), []);
   const isLead = m.key === team.lead && team.mode === 'lead';
@@ -118,7 +137,8 @@ function MemberEdit({ team, m, caps }: { team: Team; m: TeamMember; caps: Record
       </div>
       {!isLead && (
         <label className="stack s"><span className="fs-sm">{t('Folders it may write in', '可写入的文件夹')} <span className="dim">{t('empty: anywhere in this folder. During a task, a file edit elsewhere is turned down. Commands it runs in a terminal are not limited by this.', '留空表示整个文件夹。执行任务时，编辑其他位置文件的请求会被拒绝。它在终端运行的命令不受此限制。')}</span></span>
-          <input className="input mono" value={scope} placeholder="assets/art, assets/ui" onChange={(e) => setScope(e.target.value)} onBlur={save} onKeyDown={(e) => { if (e.key === 'Enter') save(); }} /></label>
+          <input className="input mono" value={scope} placeholder="assets/art, assets/ui" aria-invalid={!!problem} onChange={(e) => setScope(e.target.value)} onBlur={save} onKeyDown={(e) => { if (e.key === 'Enter') save(); }} />
+          {problem && <span className="fs-sm bad">{problem}</span>}</label>
       )}
       {m.caps.length > 0 && <div className="wb-caps" aria-label={t('What it can do', '能力')}>{m.caps.map((c) => caps[c] && <span key={c} className="wb-tag">{caps[c]}</span>)}</div>}
     </div>
@@ -188,7 +208,8 @@ export function MemberBar({ team, me, lead, running, onStop, onStepIn, controls 
 /** Stepping in: a compact message line in the bar's place, with Send and the way to hand the agent back to its lead. */
 export function SteppingIn({ lead, running, onSend, onStop, onDone }: { lead: TeamMember | null; running: boolean; onSend: (text: string) => Promise<boolean>; onStop: () => void; onDone: () => void }) {
   const [text, setText] = useState('');
-  const go = async () => { const v = text.trim(); if (!v) return; if (await onSend(v)) setText(''); };
+  // one message at a time: while the agent works on the last one, Send waits (B-17)
+  const go = async () => { const v = text.trim(); if (!v || running) return; if (await onSend(v)) setText(''); };
   return (
     <div className="wb-stepbar wb-foot">
       <textarea className="wb-stepbar-in" rows={1} autoFocus value={text} onChange={(e) => setText(e.target.value)}
@@ -196,7 +217,7 @@ export function SteppingIn({ lead, running, onSend, onStop, onDone }: { lead: Te
         onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void go(); } else if (e.key === 'Escape') { e.preventDefault(); if (running) onStop(); else onDone(); } }} />
       {running && <button className="btn btn-sm btn-ghost wb-bar-btn wb-stop" onClick={onStop}>{t('Stop', '停止')}</button>}
       <button className="btn btn-sm btn-ghost wb-bar-btn" onClick={onDone}>{t('Hand back to the lead', '交还主导')}</button>
-      <button className="btn btn-sm btn-primary wb-bar-btn" onClick={() => void go()} disabled={!text.trim()}>{t('Send', '发送')}</button>
+      <button className="btn btn-sm btn-primary wb-bar-btn" onClick={() => void go()} disabled={!text.trim() || running} title={running ? t('The agent is still working on your last message', '智能体仍在处理你的上一条消息') : undefined}>{t('Send', '发送')}</button>
     </div>
   );
 }

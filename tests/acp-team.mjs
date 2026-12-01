@@ -214,7 +214,10 @@ test('the creator\'s settings: mode, names, roles, folders, limits, forgetting a
   T.configure(team, l, { op: 'mode', mode: 'parallel' }, NOW + 5);
   assert.equal(q.status, 'queued', 'an old console asking for side by side ends nothing');
   assert.equal(r.status, 'running');
-  assert.equal(T.configure(team, l, { op: 'member', member: 'codex', name: 'x'.repeat(100), role: 'r'.repeat(1000), scope: ['assets/art', '/etc', 'C:\\x', '../up', 'a/../../b', '~/x', 'ok\\win', 'assets/art'] }, NOW), true);
+  // a folder outside this one is an error the creator sees, never dropped quietly; nothing else of the change is kept
+  for (const bad of ['/etc', 'C:\\x', '../up', 'a/../../b', '~/x']) assert.match(T.configure(team, l, { op: 'member', member: 'codex', name: 'nope', scope: ['assets', bad] }, NOW).error, /not a folder inside this one/, bad);
+  assert.notEqual(team.members.codex.name, 'nope');
+  assert.equal(T.configure(team, l, { op: 'member', member: 'codex', name: 'x'.repeat(100), role: 'r'.repeat(1000), scope: ['assets/art', '.', '', 'ok\\win', 'assets/art'] }, NOW), true);
   assert.equal(team.members.codex.name.length, T.MAX_NAME);
   assert.equal(team.members.codex.role.length, T.MAX_ROLE);
   assert.deepEqual(team.members.codex.scope, ['assets/art', 'ok/win']);
@@ -411,5 +414,6 @@ test('the same agent twice in a folder: each run is its own member', () => {
   const team = T.newTeam();
   T.join(team, [{ bridge: 'a', key: 'codex-acp', agent: 'Codex', agentId: 'codex-acp', caps: [], team: true, at: 1 }, { bridge: 'b', key: 'codex-acp#2', agent: 'Codex 2', agentId: 'codex-acp', caps: [], team: true, at: 2 }], NOW);
   assert.deepEqual(team.order, ['codex-acp', 'codex-acp#2']);
-  assert.equal(T.displayName(team, 'codex-acp#2'), 'codex-acp 2', 'away: its key as words');
+  assert.equal(T.displayName(team, 'codex-acp#2'), 'Codex 2', 'away: its name as last seen');
+  assert.equal(T.displayName(T.newTeam(), 'codex-acp#2'), 'codex-acp 2', 'never seen: its key as words');
 });

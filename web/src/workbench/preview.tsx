@@ -2,7 +2,7 @@
 // conversation. It is the same preview the project page opens (POST /console/projects/:id/preview), in the same Stage,
 // and it reloads by itself when the agent deploys a newer preview.
 import { useEffect, useRef, useState } from 'react';
-import { api, Link, t } from '../lib';
+import { api, t } from '../lib';
 import { Button } from '../ui';
 import { Stage, withPlayLang, type Orientation } from '../player';
 import { usePlayClock } from '../play-clock';
@@ -85,9 +85,10 @@ export function PreviewPane({ onClose, closeLabel, closeIcon }: { onClose: () =>
         {cur && <button type="button" className="wb-tog" onClick={reload} disabled={starting} title={t('Reload the preview', '重新加载预览')} aria-label={t('Reload the preview', '重新加载预览')}>
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 10a6 6 0 1 1-1.8-4.3M16 4v3.5h-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
         </button>}
-        {cur && <Link to={`/console/p/${encodeURIComponent(cur.id)}`} className="wb-tog" title={t('Open the game in the console', '在控制台中打开这款游戏')} aria-label={t('Open the game in the console', '在控制台中打开这款游戏')}>
+        {/* a new tab: leaving the Workbench here would drop the agents' connection (P-05) */}
+        {cur && <a href={`/console/p/${encodeURIComponent(cur.id)}`} target="_blank" rel="noopener" className="wb-tog" title={t('Open the game in the console (new tab)', '在控制台中打开这款游戏（新标签页）')} aria-label={t('Open the game in the console (new tab)', '在控制台中打开这款游戏（新标签页）')}>
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M11 4h5v5M16 4l-7 7M14 12v3.5a.5.5 0 0 1-.5.5h-9a.5.5 0 0 1-.5-.5v-9a.5.5 0 0 1 .5-.5H8" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
-        </Link>}
+        </a>}
       </header>
       <div className="wb-pv-b">
         {list === null && !failed ? <p className="wb-pv-msg dim">{t('Loading your games…', '正在加载你的游戏…')}</p>

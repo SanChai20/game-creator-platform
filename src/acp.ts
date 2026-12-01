@@ -17,7 +17,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { Hono, type Context } from 'hono';
 import { AppError, bad, notFound, type Env, type User } from './env';
-import { clientNet, rateLimit, requireUser, userById } from './auth';
+import { clientNet, loginIdOf, rateLimit, requireUser, userById } from './auth';
 import { getSettings } from './settings';
 import { b64u, now, sha256, token } from './util';
 import { listSelectableProjects, parseStoredProjectIds, resolveAllowedProjects } from './mcp/scope';
@@ -46,8 +46,9 @@ const noStore = { 'cache-control': 'no-store' };
 export const acpHub = (env: Env, uid: string) => env.ACP!.get(env.ACP!.idFromName(uid)) as unknown as DurableObjectStub<AcpHub>;
 
 function newCode(): string {
-  const b = crypto.getRandomValues(new Uint8Array(8));
-  let s = ''; for (let i = 0; i < 8; i++) s += ALPHABET[b[i] % ALPHABET.length];
+  // rejection sampling: 256 is not a multiple of 20, so bytes from 240 up would favour the first letters
+  let s = '';
+  while (s.length < 8) for (const x of crypto.getRandomValues(new Uint8Array(12))) if (x < 240 && s.length < 8) s += ALPHABET[x % ALPHABET.length];
   return s.slice(0, 4) + '-' + s.slice(4);
 }
 export function normalizePairCode(raw: string): string {
@@ -120,6 +121,7 @@ export function acpMachine(exchange: TokenExchange) {
   // 2. It polls until the creator approved in the console, then receives the link's secret, once.
   r.post('/pair/token', async (c) => {
     const p = await body(c), t = now();
+    await rateLimit(c.env, 'acppoll:' + clientNet(c.req.raw), 600, 600);
     const id = await sha256(String(p.poll || ''));
     const row = await c.env.DB.prepare('SELECT * FROM acp_pairs WHERE id = ?').bind(id).first<PairRow>();
     if (!row || row.expires_at < t || row.status === 'used') return c.json({ error: 'expired_token' }, 400, noStore);
@@ -132,7 +134,7 @@ export function acpMachine(exchange: TokenExchange) {
     const claim = await c.env.DB.prepare("UPDATE acp_pairs SET status = 'used' WHERE id = ? AND status = 'approved'").bind(id).run();
     if (!claim.meta.changes) return c.json({ error: 'expired_token' }, 400, noStore);
     const user = row.user_id ? await userById(c.env, row.user_id) : null;
-    if (!user || user.status !== 'active') return c.json({ error: 'access_denied' }, 400, noStore);
+    if (!user || user.status !== 'active' || !user.creator) return c.json({ error: 'access_denied' }, 400, noStore);
     const secret = 'hcw_' + token(32), linkId = 'acl_' + token(12);
     await c.env.DB.prepare('INSERT INTO acp_links (id, user_id, secret_hash, host, os, project_ids, created_at, last_used_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .bind(linkId, user.id, await sha256(secret), row.host, row.os, row.project_ids, t, t, t + LINK_TTL_DAYS * 86400_000).run();
@@ -189,6 +191,12 @@ export function acpMachine(exchange: TokenExchange) {
     const tokens = await res.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
     if (!res.ok || typeof tokens.access_token !== 'string') throw new AppError(500, 'Could not issue the agent\'s access. Try again.', 'internal');
     const grantId = String(tokens.access_token).split(':')[1] || null;
+    // the machine may have been disconnected while the access was being issued: then the access goes too
+    const still = await c.env.DB.prepare('SELECT 1 FROM acp_links WHERE id = ? AND revoked_at IS NULL').bind(link.id).first();
+    if (!still) {
+      if (grantId) await c.env.OAUTH_PROVIDER.revokeGrant(grantId, user.id).catch(() => {});
+      throw new AppError(401, 'This machine\'s connection was removed or has expired. Run the command again to connect it.', 'unauthenticated');
+    }
     await c.env.DB.batch([
       c.env.DB.prepare('INSERT OR REPLACE INTO acp_bridges (id, link_id, user_id, grant_id, agent, cwd, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(bridgeId, link.id, user.id, grantId, agent, clean(p.cwd, 300) || null, now()),
       c.env.DB.prepare('UPDATE acp_links SET last_used_at = ?, host = ? WHERE id = ?').bind(now(), host, link.id),
@@ -273,6 +281,7 @@ acpApi.get('/pair/:code', async (c) => {
 acpApi.post('/pair/:code', async (c) => {
   const row = await pendingPair(c), u = creatorOnly(c);
   const b = await c.req.json<{ decision?: string; project_scope?: string; project_ids?: string[] }>().catch(() => ({} as { decision?: string; project_scope?: string; project_ids?: string[] }));
+  if (b.decision !== 'approve' && b.decision !== 'deny') throw bad('decision must be "approve" or "deny".');
   const status = b.decision === 'approve' ? 'approved' : 'denied';
   let ids: string | null = null;
   if (status === 'approved' && b.project_scope === 'selected') ids = JSON.stringify(await resolveAllowedProjects(c.env, u.id, b.project_ids));
@@ -299,7 +308,8 @@ acpApi.get('/ws', async (c) => {
   if (c.req.header('upgrade') !== 'websocket') throw new AppError(426, 'Expected a WebSocket.', 'upgrade_required');
   if (!c.env.ACP) throw new AppError(501, 'The workbench is not available here.', 'unavailable');
   const url = new URL(c.req.url);
-  url.search = `?kind=view&uid=${encodeURIComponent(u.id)}&id=${encodeURIComponent('v' + token(9))}`;
+  // the sign-in the page uses: signing out (or ending other sign-ins) closes that sign-in's pages at once (S-01)
+  url.search = `?kind=view&uid=${encodeURIComponent(u.id)}&id=${encodeURIComponent('v' + token(9))}&login=${encodeURIComponent((await loginIdOf(c.req.raw)) || '')}`;
   return acpHub(c.env, u.id).fetch(new Request(url, c.req.raw));
 });
 
@@ -311,11 +321,18 @@ export const acpCleanupStmts = (env: Env, t: number) => [
 ];
 
 // ----- the relay ---------------------------------------------------------------------------------------------------------
-type Tag = { kind: 'view' | 'bridge'; id: string; uid: string; link?: string; starter?: boolean; accepted?: boolean; meta?: Record<string, unknown> | null; at: number; seen?: number; caps?: string[] };
+type Tag = { kind: 'view' | 'bridge'; id: string; uid: string; link?: string; login?: string; starter?: boolean; accepted?: boolean; meta?: Record<string, unknown> | null; at: number; seen?: number; caps?: string[] };
 /** What a page may send to an agent's bridge. Everything else from a page (a task, a team's state) is the hub's to send. */
 const VIEW_TO_BRIDGE = new Set(['hello', 'transcript', 'rpc', 'cancel', 'answer', 'restart', 'launch', 'quit']);
 /** What the hub tells agents about their capabilities: a fixed vocabulary, nothing an agent can make up. */
 const CAPS = new Set(['images', 'audio', 'context', 'resume', 'terminal', 'edits', 'web', 'search', 'makes_images', 'hearthcade']);
+/** The text a bridge may say about itself, and how long each may be: anything else (an object, a long string) is dropped,
+ *  so a socket's attachment stays small (serializeAttachment has a size limit). */
+const META_TEXT: Record<string, number> = { agent: 60, agentId: 64, host: 60, cwd: 300, os: 20, version: 20 };
+/** How often the hub checks that the sign-ins of its pages and the account itself are still good. */
+const CHECK_MS = 60_000;
+/** The close codes a bridge and a page act on (acp-bridge/bin/hearthcade-acp.mjs, web/src/workbench/store.ts). */
+export const CLOSE = { replaced: 4009, newerRun: 4419, accountOff: 4430, signedOut: 4001, notAllowed: 4403 } as const;
 // where an agent is (its computer, by the server's link, and its folder), in src/acp-team.ts so the tests run them
 export const { teamPlace, memberKey, folderKey, agentPlaceKey } = Team;
 
@@ -367,7 +384,8 @@ export class AcpHub extends DurableObject<Env> {
     } else {
       const views = this.views();
       if (views.length >= MAX_VIEWS) { const oldest = views.sort((a, b) => a.t.at - b.t.at)[0]; try { oldest.ws.close(4003, 'Too many pages open'); } catch { /* closed */ } }
-      pair[1].serializeAttachment({ kind, id, uid, at: Date.now() } satisfies Tag);
+      const login = (q.get('login') || '').slice(0, 64);
+      pair[1].serializeAttachment({ kind, id, uid, ...(login ? { login } : {}), at: Date.now() } satisfies Tag);
       this.put(pair[1], JSON.stringify({ type: 'welcome', id, bridges: this.list() }));
       this.put(pair[1], JSON.stringify({ type: 'teams', teams: await this.teamViews() }));
       for (const b of this.bridges()) this.put(b.ws, JSON.stringify({ type: 'view_open', from: id }));
@@ -379,7 +397,12 @@ export class AcpHub extends DurableObject<Env> {
     const t = ws.deserializeAttachment() as Tag | null;
     if (!t || typeof raw !== 'string') return;
     if (raw.length > (t.kind === 'view' ? MAX_VIEW_MSG : MAX_BRIDGE_MSG)) {
-      this.put(ws, JSON.stringify({ type: 'error', message: 'Message too large.' }));
+      // the call it was (its type, agent and id are at the start of the message) hears why, so the page does not wait
+      const head = raw.slice(0, 400);
+      const type = /"type":"([a-z_]{1,20})"/.exec(head)?.[1], b = /"b":"([\w-]{1,64})"/.exec(head)?.[1], id = /"id":(\d{1,15}|"[\w-]{1,64}")/.exec(head)?.[1];
+      const message = 'That message is too large to send. Attach fewer or smaller images.';
+      if (t.kind === 'view' && type === 'rpc' && id) this.put(ws, JSON.stringify({ type: 'rpc_result', b: b || '', id: JSON.parse(id), error: { code: -32000, message } }));
+      else this.put(ws, JSON.stringify({ type: 'error', message, ...(b ? { b } : {}) }));
       return;
     }
     let m: Record<string, unknown>;
@@ -388,6 +411,7 @@ export class AcpHub extends DurableObject<Env> {
     if (m.type === 'ping') {
       this.put(ws, '{"type":"pong"}');
       if (t.kind === 'bridge' && Date.now() - (t.seen || 0) > 20_000) { t.seen = Date.now(); ws.serializeAttachment(t); }
+      if (Date.now() - this.checked > CHECK_MS) { this.checked = Date.now(); await this.check(t.uid).catch(() => {}); }
       return;
     }
 
@@ -403,14 +427,18 @@ export class AcpHub extends DurableObject<Env> {
         return;
       }
       if (!b) {
-        this.put(ws, JSON.stringify(m.type === 'rpc' ? { type: 'rpc_result', b: target, id: m.id, error: { code: -32000, message: 'This agent is not connected any more.' } } : { type: 'offline', b: target }));
+        const gone = 'This agent is not connected any more.';
+        this.put(ws, JSON.stringify(m.type === 'rpc' ? { type: 'rpc_result', b: target, id: m.id, error: { code: -32000, message: gone } }
+          : m.type === 'launch' ? { type: 'launch_result', b: target, id: m.id ?? null, agentId: m.agentId ?? null, ok: false, error: 'This folder is not connected any more. Run the start command in it again.' }
+          : { type: 'offline', b: target }));
         return;
       }
       delete m.b; m.from = t.id;   // the relay, not the page, says who is talking
       // the runs of that agent already in the folder, whoever started them (a terminal too): the new one takes another number
       if (m.type === 'launch') {
         const place = teamPlace(b.t.link, b.t.meta);
-        m.taken = place ? this.bridges().filter((x) => x.t.meta?.agentId === m.agentId && teamPlace(x.t.link, x.t.meta) === place).map((x) => Number(x.t.meta?.instance) || 1) : [];
+        const want = Team.canonicalAgent(m.agentId);
+        m.taken = place && want ? this.bridges().filter((x) => Team.canonicalAgent(x.t.meta?.agentId) === want && teamPlace(x.t.link, x.t.meta) === place).map((x) => Number(x.t.meta?.instance) || 1) : [];
       }
       this.put(b.ws, JSON.stringify(m));
       return;
@@ -420,7 +448,8 @@ export class AcpHub extends DurableObject<Env> {
     if (m.type === 'meta') {
       const meta = m.meta && typeof m.meta === 'object' ? m.meta as Record<string, unknown> : {};
       const safe: Record<string, unknown> = {};
-      for (const k of ['agent', 'agentId', 'host', 'cwd', 'os', 'version', 'startedAt']) if (meta[k] !== undefined) safe[k] = typeof meta[k] === 'string' ? (meta[k] as string).slice(0, 300) : meta[k];
+      for (const [k, max] of Object.entries(META_TEXT)) if (typeof meta[k] === 'string') safe[k] = clean(meta[k], max);
+      if (typeof meta.startedAt === 'number' && Number.isFinite(meta.startedAt)) safe.startedAt = meta.startedAt;
       for (const k of ['launch', 'child', 'team']) if (meta[k] === true) safe[k] = true;   // it can start more agents / it was started by one / it can work in a team
       if (typeof meta.ready === 'boolean') safe.ready = meta.ready;   // its agent has started (bridges from 1.3.0 say so, and again when it changes)
       // a second (third…) run of the same agent in the folder, started from the console: its own member (bridges from 1.4.0)
@@ -437,14 +466,21 @@ export class AcpHub extends DurableObject<Env> {
       if (key) {
         for (const o of this.bridges()) {
           if (o.t.id === t.id || agentPlaceKey(o.t.link, o.t.meta) !== key) continue;
-          if ((takeover && (o.t.meta?.child === true || o.t.meta?.starter === true)) || Date.now() - Math.max(o.t.seen || 0, o.t.at) > 75_000) { this.retire(o.ws, 4009, 'Replaced'); gone.push(teamPlace(o.t.link, o.t.meta)); continue; }
+          if ((takeover && (o.t.meta?.child === true || o.t.meta?.starter === true)) || Date.now() - Math.max(o.t.seen || 0, o.t.at) > 75_000) {
+            // a newer run took this folder's place: the old one ends for good (a final code, and its run is stopped, so a
+            // process that wakes up later and reconnects is told the run ended instead of taking the place back)
+            this.retire(o.ws, CLOSE.newerRun, 'Replaced by a newer run in this folder.'); gone.push(teamPlace(o.t.link, o.t.meta));
+            this.ctx.waitUntil(this.env.DB.prepare('UPDATE acp_bridges SET stopped_at = COALESCE(stopped_at, ?) WHERE id = ? AND user_id = ?').bind(now(), o.t.id, o.t.uid).run().catch(() => {}));
+            continue;
+          }
           try { ws.close(4409, `${String(safe.agent || (safe.starter ? 'The workbench' : 'This agent')).slice(0, 60)} is already running in this folder on ${String(safe.host || 'this computer').slice(0, 60)}.`); } catch { /* closed */ }
           return;
         }
       }
       const before = teamPlace(t.link, t.meta);
       const first = !t.accepted;
-      t.meta = safe; t.seen = Date.now(); t.accepted = true; ws.serializeAttachment(t);
+      t.meta = safe; t.seen = Date.now(); t.accepted = true;
+      try { ws.serializeAttachment(t); } catch { try { ws.close(4000, 'Bad request'); } catch { /* closed */ } return; }
       // let in: there was room, and it is the only one of its kind in the folder. Only now does a bridge start its agent,
       // or the agents a folder had last time
       if (first) this.put(ws, JSON.stringify({ type: 'accepted' }));
@@ -479,6 +515,47 @@ export class AcpHub extends DurableObject<Env> {
   }
   async webSocketError(ws: WebSocket): Promise<void> { await this.webSocketClose(ws, 1011); }
 
+  private checked = 0;
+  /** The pages of sign-ins that ended close, and when the account itself may no longer use the workbench (suspended,
+   *  deleted, its creator license gone), everything closes. Runs at most once a minute, on a ping. */
+  private async check(uid: string) {
+    if (!uid) return;
+    const user = await userById(this.env, uid);
+    if (!user || user.status !== 'active' || !user.creator) { await this.closeAccount(); return; }
+    const views = this.views();
+    if (!views.length) return;
+    const live = new Set((await this.env.DB.prepare('SELECT id FROM sessions WHERE user_id = ? AND expires_at > ?').bind(uid, now()).all<{ id: string }>()).results.map((r) => r.id));
+    for (const v of views) if (!v.t.login || !live.has(v.t.login)) this.retire(v.ws, CLOSE.signedOut, 'Signed out');
+  }
+  /** Signing out in a browser closes that sign-in's pages at once. */
+  async closeLogin(login: string): Promise<number> {
+    const drop = this.views().filter((v) => v.t.login === login);
+    for (const v of drop) this.retire(v.ws, CLOSE.signedOut, 'Signed out');
+    return drop.length;
+  }
+  /** "End other sign-ins": every page but those of the sign-in that asked closes. */
+  async endOtherLogins(keep: string | null): Promise<number> {
+    const drop = this.views().filter((v) => !keep || v.t.login !== keep);
+    for (const v of drop) this.retire(v.ws, CLOSE.signedOut, 'Signed out');
+    return drop.length;
+  }
+  /** The account may no longer use the workbench (suspended, its license taken back): pages and agents stop now. The
+   *  agents keep their machine's connection, so they come back when the account can use the workbench again. */
+  async closeAccount(): Promise<void> {
+    for (const v of this.views()) this.retire(v.ws, CLOSE.notAllowed, 'This account cannot use the workbench now.');
+    const drop = this.bridges();
+    for (const b of drop) this.retire(b.ws, CLOSE.accountOff, 'This account cannot use the workbench now.');
+    if (drop.length) await this.syncTeams(drop.map((b) => teamPlace(b.t.link, b.t.meta))).catch(() => {});
+  }
+  /** The account was deleted: everything closes and the hub forgets its teams. */
+  async purge(): Promise<void> {
+    for (const v of this.views()) this.retire(v.ws, CLOSE.signedOut, 'Signed out');
+    for (const b of this.bridges()) this.retire(b.ws, 4401, 'This machine was disconnected.');
+    this.teamCache.clear(); this.teamLoads.clear();
+    await this.ctx.storage.deleteAlarm().catch(() => {});
+    await this.ctx.storage.deleteAll();
+  }
+
   /** A machine was disconnected in the console: its bridges stop at once. */
   async dropLink(linkId: string): Promise<number> {
     const drop = this.bridges().filter((b) => b.t.link === linkId);
@@ -490,22 +567,53 @@ export class AcpHub extends DurableObject<Env> {
 
   // ----- teams: several agents in one folder, one of them leading (src/acp-team.ts has the rules) --------------------
   private teamCache = new Map<string, Team.Team>();
+  /** Loads in flight: two messages that both read a team before either has it cached share one object, so neither
+   *  overwrites what the other changed (B-06). */
+  private teamLoads = new Map<string, Promise<Team.Team>>();
   private async team(place: string): Promise<Team.Team> {
-    let x = this.teamCache.get(place);
-    if (!x) { x = Team.loadTeam(await this.ctx.storage.get('team:' + place)); this.teamCache.set(place, x); }
-    return x;
+    const x = this.teamCache.get(place);
+    if (x) return x;
+    let p = this.teamLoads.get(place);
+    if (!p) {
+      p = this.ctx.storage.get('team:' + place).then((raw) => {
+        const got = this.teamCache.get(place) || Team.loadTeam(raw);
+        this.teamCache.set(place, got);
+        return got;
+      }).finally(() => this.teamLoads.delete(place));
+      this.teamLoads.set(place, p);
+    }
+    return p;
   }
   private async saveTeam(place: string, team: Team.Team) {
     this.teamCache.set(place, team);
     await this.ctx.storage.put('team:' + place, team);
     const places = new Set((await this.ctx.storage.get<string[]>('teams')) || []);
-    if (!places.has(place)) { places.add(place); await this.ctx.storage.put('teams', [...places].slice(-200)); }
-    const due = Team.nextDeadline(team);
-    if (due) { const cur = await this.ctx.storage.getAlarm(); if (!cur || cur > due) await this.ctx.storage.setAlarm(due); }
+    if (!places.has(place)) {
+      places.add(place);
+      // at most 200 teams are remembered: the oldest without open tasks are forgotten, their records with them
+      const list = [...places];
+      while (list.length > 200) {
+        let i = 0;
+        for (; i < list.length - 1; i++) { const old = this.teamCache.get(list[i]) || Team.loadTeam(await this.ctx.storage.get('team:' + list[i])); if (!old.tasks.some((x) => Team.OPEN.has(x.status))) break; }
+        const [gone] = list.splice(i, 1);
+        this.teamCache.delete(gone);
+        await this.ctx.storage.delete('team:' + gone);
+      }
+      await this.ctx.storage.put('teams', list);
+    }
+    await this.scheduleAlarm(team);
   }
-  /** The agents connected now in a place, as the rules see them. Sockets closing in this turn are left out. */
+  /** The alarm runs at a team's next deadline, and at least every minute while it has open tasks (so a member that
+   *  went quiet is noticed even when nothing else happens). */
+  private async scheduleAlarm(team: Team.Team) {
+    const due = Team.nextDeadline(team), open = team.tasks.some((x) => Team.OPEN.has(x.status));
+    const at = Math.min(due ?? Infinity, open ? Date.now() + 60_000 : Infinity);
+    if (Number.isFinite(at)) { const cur = await this.ctx.storage.getAlarm(); if (!cur || cur > at) await this.ctx.storage.setAlarm(at); }
+  }
+  /** The agents connected now in a place, as the rules see them. Sockets closing in this turn, and bridges that went quiet
+   *  (a computer asleep leaves its socket behind for a while), are left out. */
   private live(place: string, without?: WebSocket): (Team.Live & { ws: WebSocket })[] {
-    return this.bridges().filter((b) => b.ws !== without && b.t.meta && teamPlace(b.t.link, b.t.meta) === place && memberKey(b.t.meta)).map((b) => ({
+    return this.bridges().filter((b) => b.ws !== without && !this.stale(b.t) && b.t.meta && teamPlace(b.t.link, b.t.meta) === place && memberKey(b.t.meta)).map((b) => ({
       ws: b.ws, bridge: b.t.id, key: memberKey(b.t.meta)!, agent: String(b.t.meta!.agent || 'Agent'), agentId: String(b.t.meta!.agentId || ''), caps: b.t.caps || [], team: b.t.meta!.team === true, at: b.t.at,
       ready: b.t.meta!.ready !== false,
     }));
@@ -542,6 +650,10 @@ export class AcpHub extends DurableObject<Env> {
     for (const task of ended) for (const l of this.live(place)) if (l.key === task.to) this.put(l.ws, JSON.stringify({ type: 'task_cancel', taskId: task.id, status: task.status }));
   }
   async alarm(): Promise<void> {
+    // bridges that went quiet are let go: their teams see them away, and their tasks end after the grace period
+    const quiet = this.bridges().filter((b) => this.stale(b.t));
+    for (const b of quiet) this.retire(b.ws, 4008, 'Gone quiet');
+    if (quiet.length) { this.announce(); await this.syncTeams(quiet.map((b) => teamPlace(b.t.link, b.t.meta))); }
     const places = (await this.ctx.storage.get<string[]>('teams')) || [];
     const touched: string[] = [];
     let next = Infinity;
@@ -550,7 +662,7 @@ export class AcpHub extends DurableObject<Env> {
       const ended = Team.sweep(team, this.live(place), Date.now());
       // only a team that changed is written again
       if (ended.length) { this.tellEnded(place, ended); touched.push(place); await this.saveTeam(place, team); }
-      next = Math.min(next, Team.nextDeadline(team) ?? Infinity);
+      next = Math.min(next, Team.nextDeadline(team) ?? Infinity, team.tasks.some((x) => Team.OPEN.has(x.status)) ? Date.now() + 60_000 : Infinity);
     }
     if (Number.isFinite(next)) { const cur = await this.ctx.storage.getAlarm(); if (!cur || cur > next) await this.ctx.storage.setAlarm(next); }
     if (touched.length) await this.publish(touched);
@@ -641,15 +753,27 @@ export class AcpHub extends DurableObject<Env> {
 export const REGISTRY_URL = 'https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json';
 const REGISTRY_EXCLUDE = new Set(['github-copilot']);
 type RegistryAgent = { id: string; name: string; version: string; description?: string; distribution?: Record<string, unknown>; [k: string]: unknown };
+/** A registry entry's links are shown as links in the console: only https ones are kept (S-05). */
+const LINK_FIELDS = ['website', 'repository', 'license_url', 'icon'];
+export function safeLinks(a: RegistryAgent): RegistryAgent {
+  const out: RegistryAgent = { ...a };
+  for (const k of LINK_FIELDS) {
+    if (out[k] === undefined) continue;
+    let ok = false;
+    try { ok = typeof out[k] === 'string' && (out[k] as string).length <= 500 && new URL(out[k] as string).protocol === 'https:'; } catch { /* not a URL */ }
+    if (!ok) delete out[k];
+  }
+  return out;
+}
 export async function acpRegistry(fetchImpl: typeof fetch = fetch): Promise<{ agents: RegistryAgent[]; live: boolean; snapshot?: string }> {
   try {
     const r = await fetchImpl(REGISTRY_URL, { cf: { cacheTtl: 3600, cacheEverything: true }, signal: AbortSignal.timeout(15_000) } as RequestInit);
     if (r.ok) {
       const j = await r.json() as { agents?: RegistryAgent[] };
       const agents = (Array.isArray(j.agents) ? j.agents : []).filter((a) => a && typeof a.id === 'string' && /^[a-z0-9-]{1,64}$/.test(a.id) && typeof a.name === 'string' && a.distribution && !REGISTRY_EXCLUDE.has(a.id) && !/\(legacy ID\)$/.test(a.name));
-      if (agents.length >= 5) return { agents: agents.sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' })), live: true };
+      if (agents.length >= 5) return { agents: agents.map(safeLinks).sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' })), live: true };
     }
   } catch { /* the snapshot */ }
   const snap = REGISTRY_SNAPSHOT as { snapshot: string; agents: RegistryAgent[] };
-  return { agents: snap.agents, live: false, snapshot: snap.snapshot };
+  return { agents: snap.agents.map(safeLinks), live: false, snapshot: snap.snapshot };
 }

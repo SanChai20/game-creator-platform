@@ -1,6 +1,6 @@
 // Rendering what an agent writes: a small Markdown subset (built as React nodes, never as HTML, so nothing an agent
 // writes can run on the page) and file diffs.
-import { Fragment, type ReactNode } from 'react';
+import { Fragment, useMemo, type ReactNode } from 'react';
 import { t } from '../lib';
 
 const SAFE_URL = /^(https?:\/\/|mailto:)/i;
@@ -8,7 +8,8 @@ const SAFE_URL = /^(https?:\/\/|mailto:)/i;
 function inline(s: string, key = ''): ReactNode[] {
   const out: ReactNode[] = [];
   // code first, then links, bold, italics
-  const re = /(`+)([\s\S]*?)\1|\[([^\]\n]+)\]\(([^)\s]+)\)|\*\*([^*\n]+)\*\*|__([^_\n]+)__|(?<![\w*])\*([^*\n]+)\*(?!\w)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g;
+  // links may hold one level of brackets, as Wikipedia's do: https://en.wikipedia.org/wiki/Mario_(character) (B-19)
+  const re = /(`+)([\s\S]*?)\1|\[([^\]\n]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)|\*\*([^*\n]+)\*\*|__([^_\n]+)__|(?<![\w*])\*([^*\n]+)\*(?!\w)|(https?:\/\/(?:[^\s<>()]|\([^\s<>()]*\))*(?:[^\s<>().,;:!?'"(]|\([^\s<>()]*\)))/g;
   let last = 0, m: RegExpExecArray | null, n = 0;
   while ((m = re.exec(s))) {
     if (m.index > last) out.push(s.slice(last, m.index));
@@ -24,30 +25,52 @@ function inline(s: string, key = ''): ReactNode[] {
   return out;
 }
 
+/** A table row's cells: a | inside `code` or written \| is part of the cell, not a border (B-19). */
+function cellsOf(row: string): string[] {
+  const s = row.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '');
+  const out: string[] = []; let cur = '', tick = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === '\\' && s[i + 1] === '|') { cur += '|'; i++; continue; }
+    if (c === '`') { let n = 1; while (s[i + n] === '`') n++; tick = tick === n ? 0 : tick || n; cur += s.slice(i, i + n); i += n - 1; continue; }
+    if (c === '|' && !tick) { out.push(cur.trim()); cur = ''; continue; }
+    cur += c;
+  }
+  out.push(cur.trim());
+  return out;
+}
+const HR = /^\s*([-*_])\s*\1\s*\1[\s\-*_]*$/;
+/** Quotes inside quotes are drawn this deep, then as text (an agent's output cannot nest without end). */
+const MAX_DEPTH = 6;
+
 /** Markdown as agents write it: paragraphs, headings, lists, quotes, fenced code, tables kept as text. */
-export function Markdown({ text }: { text: string }) {
+export function Markdown({ text, depth = 0 }: { text: string; depth?: number }) {
   const lines = text.replace(/\r\n/g, '\n').split('\n');
   const blocks: ReactNode[] = [];
   let i = 0, k = 0;
   while (i < lines.length) {
     const line = lines[i];
-    const fence = line.match(/^\s*(```+|~~~+)\s*([\w+-]*)/);
-    if (fence) {
-      const close = fence[1], body: string[] = [];
+    // a fence: ``` or ~~~ (a backtick fence's info has no backtick); it ends at a line of the same mark, at least as
+    // long, with nothing else on it (B-19)
+    const fence = line.match(/^\s{0,3}(`{3,}|~{3,})\s*([^\n]*)$/);
+    if (fence && !(fence[1][0] === '`' && fence[2].includes('`'))) {
+      const mark = fence[1], body: string[] = [];
+      const closes = (l: string) => { const m = l.match(/^\s{0,3}(`{3,}|~{3,})\s*$/); return !!m && m[1][0] === mark[0] && m[1].length >= mark.length; };
       i++;
-      while (i < lines.length && !lines[i].trim().startsWith(close)) body.push(lines[i++]);
+      while (i < lines.length && !closes(lines[i])) body.push(lines[i++]);
       i++;
-      blocks.push(<pre key={k++} className="wb-pre" data-lang={fence[2] || undefined}><code>{body.join('\n')}</code></pre>);
+      const lang = (fence[2].trim().split(/\s+/)[0] || '').replace(/[^\w+#.-]/g, '').slice(0, 20);
+      blocks.push(<pre key={k++} className="wb-pre" data-lang={lang || undefined}><code>{body.join('\n')}</code></pre>);
       continue;
     }
     if (!line.trim()) { i++; continue; }
     const h = line.match(/^(#{1,6})\s+(.*)$/);
     if (h) { const L = Math.min(6, h[1].length + 2); const H = `h${L}` as 'h3'; blocks.push(<H key={k++} className="wb-h">{inline(h[2])}</H>); i++; continue; }
-    if (/^\s*([-*_])\s*\1\s*\1[\s\-*_]*$/.test(line)) { blocks.push(<hr key={k++} />); i++; continue; }
+    if (HR.test(line)) { blocks.push(<hr key={k++} />); i++; continue; }
     if (/^\s*>/.test(line)) {
       const body: string[] = [];
       while (i < lines.length && /^\s*>/.test(lines[i])) body.push(lines[i++].replace(/^\s*>\s?/, ''));
-      blocks.push(<blockquote key={k++}><Markdown text={body.join('\n')} /></blockquote>);
+      blocks.push(<blockquote key={k++}>{depth < MAX_DEPTH ? <Markdown text={body.join('\n')} depth={depth + 1} /> : <p>{body.join('\n')}</p>}</blockquote>);
       continue;
     }
     const li = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
@@ -69,12 +92,12 @@ export function Markdown({ text }: { text: string }) {
     if (/^\s*\|.*\|\s*$/.test(line)) {
       const rows: string[] = [];
       while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) rows.push(lines[i++]);
-      const cells = rows.filter((r) => !/^\s*\|[\s:|-]+\|\s*$/.test(r)).map((r) => r.trim().slice(1, -1).split('|').map((c) => c.trim()));
+      const cells = rows.filter((r) => !/^\s*\|[\s:|-]+\|\s*$/.test(r)).map(cellsOf);
       blocks.push(<div key={k++} className="wb-table"><table><tbody>{cells.map((r, j) => <tr key={j}>{r.map((c, n) => j === 0 ? <th key={n}>{inline(c)}</th> : <td key={n}>{inline(c)}</td>)}</tr>)}</tbody></table></div>);
       continue;
     }
     const para: string[] = [];
-    while (i < lines.length && lines[i].trim() && !/^\s*(```|~~~|#{1,6}\s|>|([-*+]|\d+[.)])\s)/.test(lines[i]) && !/^\s*\|.*\|\s*$/.test(lines[i])) para.push(lines[i++]);
+    while (i < lines.length && lines[i].trim() && !/^\s*(```|~~~|#{1,6}\s|>|([-*+]|\d+[.)])\s)/.test(lines[i]) && !/^\s*\|.*\|\s*$/.test(lines[i]) && !(para.length && HR.test(lines[i]))) para.push(lines[i++]);
     if (!para.length) { para.push(lines[i++]); }
     blocks.push(<p key={k++}>{para.map((p, j) => <Fragment key={j}>{j > 0 && <br />}{inline(p, String(j))}</Fragment>)}</p>);
   }
@@ -90,7 +113,8 @@ export function diffLines(oldText: string | null, newText: string): { t: ' ' | '
   const A = a.slice(start, ea), B = b.slice(start, eb), n = A.length, m = B.length;
   const keep = (s: string) => ({ t: ' ' as const, s });
   // what is left is too big to compare line by line: shown as the old block out and the new block in
-  if (n * m > 4_000_000) return [...a.slice(0, start).map(keep), ...A.map((s) => ({ t: '-' as const, s })), ...B.map((s) => ({ t: '+' as const, s })), ...a.slice(ea).map(keep)];
+  // (a million cells at most: the comparison is n·m, and a page draws many diffs) (P-01)
+  if (n * m > 1_000_000) return [...a.slice(0, start).map(keep), ...A.map((s) => ({ t: '-' as const, s })), ...B.map((s) => ({ t: '+' as const, s })), ...a.slice(ea).map(keep)];
   const L = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
   for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = A[i] === B[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
   const mid: { t: ' ' | '+' | '-'; s: string }[] = [];
@@ -103,7 +127,7 @@ export function diffLines(oldText: string | null, newText: string): { t: ' ' | '
 
 /** A diff with three lines of context around each change, the rest folded. */
 export function Diff({ path, oldText, newText }: { path: string; oldText: string | null; newText: string }) {
-  const lines = diffLines(oldText, newText);
+  const lines = useMemo(() => diffLines(oldText, newText), [oldText, newText]);
   const keep = new Uint8Array(lines.length);
   lines.forEach((l, i) => { if (l.t !== ' ') for (let d = -3; d <= 3; d++) if (lines[i + d]) keep[i + d] = 1; });
   const add = lines.filter((l) => l.t === '+').length, del = lines.filter((l) => l.t === '-').length;

@@ -3,14 +3,15 @@
 // registry) and falls back to the copy it ships with (registry.json). Each agent starts the way the registry says: an
 // npm package through npx, a Python package through uvx, or a binary for this platform that the bridge downloads,
 // checks against the registry's SHA-256 and unpacks under ~/.hearthcade/agents/<id>/<version>/.
-import { readFileSync, existsSync, mkdirSync, writeFileSync, rmSync, chmodSync, renameSync, createWriteStream, createReadStream } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, writeFileSync, rmSync, chmodSync, renameSync, createWriteStream, createReadStream, realpathSync, symlinkSync, readdirSync } from 'node:fs';
 import { once } from 'node:events';
 import { randomBytes } from 'node:crypto';
 import { join, dirname, resolve, sep, basename } from 'node:path';
 import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { createInflateRaw } from 'node:zlib';
+import * as zlib from 'node:zlib';
+const { createInflateRaw } = zlib;
 import { open } from 'node:fs/promises';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -48,8 +49,11 @@ export function platformKey(platform = process.platform, arch = process.arch, mu
 }
 function isMusl(platform) {
   if (platform !== 'linux') return false;
-  try { return !process.report.getReport().header.glibcVersionRuntime; } catch { return false; }
+  try { if (process.report.getReport().header.glibcVersionRuntime) return false; } catch { /* look at the files */ }
+  // no glibc reported: musl when its loader is there (Alpine), else assume glibc (P-08)
+  try { return ['/lib', '/usr/lib'].some((d) => existsSync(d) && readdirSafe(d).some((f) => /^ld-musl-/.test(f))) || existsSync('/etc/alpine-release'); } catch { return false; }
 }
+function readdirSafe(d) { try { return readdirSync(d); } catch { return []; } }
 
 /**
  * How an agent starts on this computer: { kind: 'npx' | 'uvx', command, args, env } or { kind: 'binary', … } with the
@@ -80,6 +84,24 @@ export const agentsHome = () => process.env.HEARTHCADE_AGENTS_DIR || join(homedi
  * Downloads, checks and unpacks a binary agent once per version; returns { command, args, env }. onProgress({ bytes,
  * total }) follows the download.
  */
+const DOWNLOAD_MAX = 2 * 1024 ** 3, DOWNLOAD_IDLE_MS = 120_000, MAX_REDIRECTS = 5;
+/** A path inside a folder, links followed (a link in an archive could point anywhere). */
+const within = (root, p) => { try { const r = realpathSync(root), x = realpathSync(p); return x === r || x.startsWith(r + sep); } catch { return false; } };
+/** The download, following redirects one by one so each hop is checked to be https (S-02). */
+async function getHttps(fetchImpl, url, name, signal) {
+  let at = url;
+  for (let hop = 0; ; hop++) {
+    let u; try { u = new URL(at); } catch { u = null; }
+    if (!u || u.protocol !== 'https:') throw new Error(`${name}'s download ${hop ? 'was redirected to' : 'is'} an address that is not https. Nothing was downloaded.`);
+    const r = await fetchImpl(u.href, { redirect: 'manual', signal });
+    if (r.status >= 300 && r.status < 400 && r.headers.get('location')) {
+      if (hop >= MAX_REDIRECTS) throw new Error(`${name}'s download was redirected too many times.`);
+      at = new URL(r.headers.get('location'), u).href; try { await r.body?.cancel(); } catch { /* fine */ }
+      continue;
+    }
+    return r;
+  }
+}
 export async function installBinary(entry, plan, { home = agentsHome(), fetchImpl = fetch, onProgress = () => {} } = {}) {
   const dir = join(home, safe(entry.id), safe(entry.version || 'current'), safe(plan.platform || 'any'));
   const command = resolve(dir, plan.cmd);
@@ -87,13 +109,17 @@ export async function installBinary(entry, plan, { home = agentsHome(), fetchImp
   if (!existsSync(join(dir, '.installed'))) {
     let from; try { from = new URL(plan.url); } catch { from = null; }
     if (!from || from.protocol !== 'https:') throw new Error(`${entry.name}'s download is not an https address. Nothing was downloaded.`);
+    // a download that stops sending for two minutes, or grows past 2 GB, is given up
+    const ac = new AbortController();
+    let idle = null; const poke = () => { clearTimeout(idle); idle = setTimeout(() => ac.abort(new Error('the download stopped for 2 minutes')), DOWNLOAD_IDLE_MS); idle.unref?.(); };
     // a folder of this run's own: two agents started at once (from the console) never unpack into each other's
     const tmp = `${dir}.part-${process.pid}-${randomBytes(4).toString('hex')}`;
     mkdirSync(tmp, { recursive: true });
     try {
       let r;
-      try { r = await fetchImpl(plan.url); }
-      catch (e) { throw new Error(`Could not download ${entry.name} from ${plan.url}: ${e?.cause?.code || e?.cause?.message || e?.message || e}. Check the internet connection (and any proxy) on this computer.`); }
+      poke();
+      try { r = await getHttps(fetchImpl, plan.url, entry.name, ac.signal); }
+      catch (e) { clearTimeout(idle); if (/not https|redirected/.test(String(e?.message))) throw e; throw new Error(`Could not download ${entry.name} from ${plan.url}: ${e?.cause?.code || e?.cause?.message || e?.message || e}. Check the internet connection (and any proxy) on this computer.`); }
       if (!r.ok || !r.body) throw new Error(`Could not download ${entry.name} (${r.status}) from ${plan.url}`);
       const total = Number(r.headers.get('content-length')) || null;
       // written to disk as it arrives (an agent can be hundreds of megabytes), hashed on the way
@@ -101,11 +127,13 @@ export async function installBinary(entry, plan, { home = agentsHome(), fetchImp
       let bytes = 0, last = 0;
       try {
         for await (const chunk of r.body) {
+          poke();
           const b = Buffer.from(chunk); hash.update(b); bytes += b.length;
+          if (bytes > DOWNLOAD_MAX) throw new Error(`${entry.name}'s download is larger than 2 GB. Nothing was run.`);
           if (!out.write(b)) await once(out, 'drain');
           if (Date.now() - last > 300) { last = Date.now(); onProgress({ bytes, total }); }
         }
-      } finally { out.end(); await once(out, 'close').catch(() => {}); }
+      } finally { clearTimeout(idle); out.end(); await once(out, 'close').catch(() => {}); }
       onProgress({ bytes, total: total || bytes });
       const digest = hash.digest('hex');
       // the registry's checksum when it gives one (some entries have none: those are trusted as their https source is)
@@ -117,15 +145,26 @@ export async function installBinary(entry, plan, { home = agentsHome(), fetchImp
       rmSync(file, { force: true });
       const cmd = resolve(tmp, plan.cmd);
       if (!existsSync(cmd)) throw new Error(`${entry.name}'s download has no ${plan.cmd}.`);
+      // the command, links followed, is still inside what was unpacked (S-02)
+      if (!within(tmp, cmd)) throw new Error(`The registry's command for ${entry.name} points outside its folder.`);
       if (process.platform !== 'win32') try { chmodSync(cmd, 0o755); } catch { /* not ours */ }
       writeFileSync(join(tmp, '.installed'), JSON.stringify({ url: plan.url, sha256: digest, at: new Date().toISOString() }));
       // another run finished first: its copy is kept, this one goes
-      if (!existsSync(join(dir, '.installed'))) {
-        rmSync(dir, { recursive: true, force: true }); mkdirSync(dirname(dir), { recursive: true });
-        try { renameSync(tmp, dir); } catch (e) { if (!existsSync(join(dir, '.installed'))) throw e; }
+      // a half-made folder in the way (a run that was killed) is moved aside first, never deleted in place: another run
+      // may be finishing its own copy there right now (B-12)
+      mkdirSync(dirname(dir), { recursive: true });
+      for (let i = 0; i < 3 && !existsSync(join(dir, '.installed')); i++) {
+        try { renameSync(tmp, dir); break; } catch (e) {
+          if (existsSync(join(dir, '.installed'))) break;
+          if (!existsSync(dir)) { if (i === 2) throw e; continue; }
+          const aside = `${dir}.old-${process.pid}-${randomBytes(4).toString('hex')}`;
+          try { renameSync(dir, aside); rmSync(aside, { recursive: true, force: true }); } catch { /* someone else moved it */ }
+          if (i === 2) throw e;
+        }
       }
     } finally { rmSync(tmp, { recursive: true, force: true }); }
   }
+  if (!within(dir, command)) throw new Error(`The registry's command for ${entry.name} points outside its folder.`);
   return { command, args: plan.args, env: plan.env, cwdHint: dir };
 }
 const safe = (s) => String(s).replace(/[^\w.-]+/g, '_').slice(0, 80);
@@ -165,7 +204,7 @@ export async function unzip(src, out) {
     for (let n = 0; n < count; n++) {
       need(p, 46);
       if (cd.readUInt32LE(p) !== 0x02014b50) throw damaged();
-      const method = cd.readUInt16LE(p + 10);
+      const method = cd.readUInt16LE(p + 10), crcWant = cd.readUInt32LE(p + 16);
       let csize = cd.readUInt32LE(p + 20), local = cd.readUInt32LE(p + 42);
       const nlen = cd.readUInt16LE(p + 28), xlen = cd.readUInt16LE(p + 30), clen = cd.readUInt16LE(p + 32);
       need(p, 46 + nlen + xlen + clen);
@@ -174,22 +213,44 @@ export async function unzip(src, out) {
       // zip64 sizes and offsets live in the extra field
       let x = p + 46 + nlen; const xend = x + xlen;
       while (x + 4 <= xend) {
-        const id = cd.readUInt16LE(x), size = cd.readUInt16LE(x + 2);
-        if (id === 0x0001) { let q = x + 4; if (cd.readUInt32LE(p + 24) === 0xffffffff) q += 8; if (csize === 0xffffffff) { csize = Number(cd.readBigUInt64LE(q)); q += 8; } if (local === 0xffffffff) local = Number(cd.readBigUInt64LE(q)); }
-        x += 4 + size;
+        const id = cd.readUInt16LE(x), size = cd.readUInt16LE(x + 2), fend = x + 4 + size;
+        if (fend > xend) throw damaged();
+        if (id === 0x0001) {
+          let q = x + 4;
+          const take = () => { if (q + 8 > fend) throw damaged(); const v = Number(cd.readBigUInt64LE(q)); q += 8; return v; };
+          if (cd.readUInt32LE(p + 24) === 0xffffffff) take();
+          if (csize === 0xffffffff) csize = take();
+          if (local === 0xffffffff) local = take();
+        }
+        x = fend;
       }
       p = xend + clen;
       const target = resolve(root, name);
       if (!target.startsWith(root + sep) && target !== root) throw new Error(`The archive has a path outside its folder: ${name}`);
+      if (target === root) continue;   // "." or "./": the folder itself
       if (name.endsWith('/')) { mkdirSync(target, { recursive: true }); continue; }
       if (method !== 0 && method !== 8) throw new Error(`The archive uses a compression the bridge cannot unpack (${method}).`);
       const lh = await at(local, 30);
+      if (lh.readUInt32LE(0) !== 0x04034b50) throw damaged();
       const start = local + 30 + lh.readUInt16LE(26) + lh.readUInt16LE(28);
       await at(start, 0); if (start + csize > total) throw damaged();
       mkdirSync(dirname(target), { recursive: true });
       const input = !csize ? Readable.from([]) : fromFile ? createReadStream(src, { start, end: start + csize - 1 }) : Readable.from([src.subarray(start, start + csize)]);
-      const meter = new Transform({ transform(chunk, _enc, done) { unpacked += chunk.length; done(unpacked > UNZIP_MAX ? new Error('The archive unpacks to more than 4 GB.') : null, chunk); } });
-      await pipeline(input, ...(method === 8 ? [createInflateRaw()] : []), meter, createWriteStream(target)).catch((err) => { throw /4 GB/.test(String(err?.message)) ? err : new Error(`Damaged zip archive: ${err?.message || err}`); });
+      let crc = 0;
+      const meter = new Transform({ transform(chunk, _enc, done) { unpacked += chunk.length; if (zlib.crc32) crc = zlib.crc32(chunk, crc); done(unpacked > UNZIP_MAX ? new Error('The archive unpacks to more than 4 GB.') : null, chunk); } });
+      const link = (ext >>> 12) === 0o12;   // a symbolic link: its content is where it points
+      const parts = [];
+      const sink = link ? new Transform({ transform(chunk, _enc, done) { parts.push(chunk); done(Buffer.concat(parts).length > 4096 ? damaged() : null); } }) : createWriteStream(target);
+      await pipeline(input, ...(method === 8 ? [createInflateRaw()] : []), meter, sink).catch((err) => { throw /4 GB/.test(String(err?.message)) ? err : new Error(`Damaged zip archive: ${err?.message || err}`); });
+      if (zlib.crc32 && crc >>> 0 !== crcWant >>> 0) throw new Error(`Damaged zip archive: ${name} does not match its checksum.`);
+      if (link) {
+        // a link that stays inside the folder is made; one that points out of it is refused
+        const to = Buffer.concat(parts).toString('utf8');
+        const dest = resolve(dirname(target), to);
+        if (!dest.startsWith(root + sep)) throw new Error(`The archive has a link outside its folder: ${name}`);
+        try { symlinkSync(to, target); } catch { writeFileSync(target, ''); }
+        continue;
+      }
       if (ext & 0o111) try { chmodSync(target, 0o755); } catch { /* fine */ }
     }
   } finally { await fh?.close(); }
