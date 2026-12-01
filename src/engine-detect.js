@@ -120,7 +120,7 @@ export function detectEngine(files, texts, declared = {}) {
   const P = files.map((f) => f.path);
   const get = (k) => (texts instanceof Map ? texts.get(k) : texts?.[k]) || '';
   const html = get('index.html');
-  const fw = P.find((p) => /\.framework\.js$/.test(p));
+  const fw = P.find((p) => /\.framework\.js(\.(br|gz))?$/.test(p));   // read by the caller, precompressed or not (src/projects.ts)
   const small = P.filter((p) => /\.(m?js|html)$/.test(p) && p !== 'index.html').slice(0, 12).map(get).join('\n').slice(0, 400000);
   const T = { html, framework: fw ? get(fw).slice(0, 2_000_000) : '', small };
   const pck = P.find((p) => /\.pck(\.(br|gz))?$/.test(p) && !p.includes('/'));

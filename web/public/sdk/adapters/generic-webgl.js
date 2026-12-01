@@ -143,5 +143,8 @@
     // a script's load event fires right after it ran, before the next script of the page: caught on the way down
     document.addEventListener('load', function (e) { if (e.target && e.target.tagName === 'SCRIPT') look(); }, true);
     document.addEventListener('DOMContentLoaded', look);
+    // and a global made later, with no script loading (PlayCanvas's app after its config.json, Cocos 3's director from
+    // its SystemJS modules, Construct's runtime interface): looked for a few times a second until the game is up
+    var polls = 0, poll = setInterval(function () { look(); if (hit || A.done || ++polls > 600) clearInterval(poll); }, 100);
   };
 })();

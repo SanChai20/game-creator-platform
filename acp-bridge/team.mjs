@@ -182,7 +182,7 @@ export function taskPrompt(state, task) {
 function roster(state) {
   if (!state) return 'You are not in a team: no other agent works in this folder.';
   const { team, you, role } = state;
-  const lines = [role === 'lead' ? 'You are the lead.' : role === 'member' ? `You are a member; ${nameOf(team, team.lead)} leads.` : team.mode === 'parallel' ? 'The creator runs the agents here independently: no lead, no tasks.' : 'Only one agent is connected here: no team now.'];
+  const lines = [role === 'lead' ? 'You are the lead.' : role === 'member' ? `You are a member; ${nameOf(team, team.lead)} leads.` : 'The lead is not directing a team now (it is away or starting, or only one agent is connected): work on your own.'];
   for (const m of team.members) lines.push(`- ${m.name || m.agent}${m.name ? ` (${m.agent})` : ''}${m.key === team.lead ? ' [lead]' : ''}${m.key === you ? ' [you]' : ''}${m.online ? (m.ready === false ? ' [starting]' : '') : ' [not connected]'}${m.role ? ` · role: ${m.role}` : ''}${m.caps.length ? ` · can: ${m.caps.map((c) => CAP_WORD[c]).filter(Boolean).join(', ')}` : ''}${m.scope.length ? ` · writes only in: ${m.scope.join(', ')}` : ''}`);
   if (team.board.goal) lines.push(`Goal: ${team.board.goal}`);
   for (const x of team.tasks.slice(-12)) lines.push(`${x.id} "${x.title}" → ${nameOf(team, x.to)}: ${STATUS_WORD[x.status]}`);
@@ -469,8 +469,10 @@ export class TeamAgent {
       const leadName = nameOf(this.state.team, task.by);
       const r = await this.core.prompt(sid, [{ type: 'text', text: task.text }], [{ type: 'text', text: taskPrompt(this.state, task) }], { by: 'lead', task: { id: task.id, title: task.title, from: leadName, attempt: task.attempt } });
       stopReason = r.stopReason;
-      if (r.error) { status = 'failed'; note = String(r.error).slice(0, 300); }
-      else if (cur.ended === 'timeout') status = 'timeout';
+      // a task that ran out of time or was cancelled ends as that, even when the agent answers the cancel by turning the
+      // prompt down with an error rather than with stopReason "cancelled"
+      if (cur.ended) status = cur.ended;
+      else if (r.error) { status = 'failed'; note = String(r.error).slice(0, 300); }
       else if (r.stopReason === 'cancelled') status = 'cancelled';
       else if (r.stopReason !== 'end_turn') { status = 'failed'; note = `The agent stopped: ${r.stopReason}.`; }
       else { const h = parseHandoff(cur.text); status = h.status || 'done'; cur.handoff = h; }
@@ -495,12 +497,14 @@ export class TeamAgent {
   /** This member's task session: made on the first task, used again for the next ones (it keeps their context). */
   async taskSession() {
     const s = this.sid && this.core.sessions.get(this.sid);
-    if (s && s.attached) return s.sessionId;
+    const title = `Tasks from ${this.state?.team ? nameOf(this.state.team, this.state.team.lead) : 'the lead'}`;
+    // the same session goes on after the creator chooses another lead: its title names the lead giving tasks now
+    if (s && s.attached) { if (s.title !== title) { s.title = title; this.core.emitSession(s); } return s.sessionId; }
     if (!this.core.proc || !this.core.init) throw new Error('The agent is not running.');
     const r = await this.core.request('session/new', this.core.withPlatform({}));
     this.core.after('session/new', {}, r);
     const ns = this.core.sessions.get(r.sessionId);
-    ns.team = true; ns.title = `Tasks from ${this.state?.team ? nameOf(this.state.team, this.state.team.lead) : 'the lead'}`;
+    ns.team = true; ns.title = title;
     this.core.emitSession(ns);
     this.sid = r.sessionId;
     return r.sessionId;

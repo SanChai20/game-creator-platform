@@ -367,6 +367,9 @@ test('the engine is named from its export, with its runtime files, compression a
   assert.equal(unity.id, 'unity');
   assert.deepEqual(unity.compression, ['br']);
   assert.ok(unity.vendorPaths.has('Build/Web.framework.js.br') && unity.vendorPaths.has('Build/Web.wasm.br') && !unity.vendorPaths.has('Build/Web.data.br'));
+  // a threaded build compressed with Brotli: framework.js.br (read inflated by the deploy) says PThread
+  assert.equal(unity.needsThreads, false);
+  assert.equal(detectEngine(list(EXPORTS['Unity (Brotli)']), { 'index.html': 'createUnityInstance(canvas, config)', 'Build/Web.framework.js.br': 'var PThread = {};' }).needsThreads, true);
   const g4 = detectEngine(list(EXPORTS['Godot 4']), { 'index.html': 'const GODOT_CONFIG = {"ensureCrossOriginIsolationHeaders":true}; const GODOT_THREADS_ENABLED = true;' });
   assert.equal(g4.id, 'godot'); assert.equal(g4.majorVersion, 'Godot 4'); assert.equal(g4.needsThreads, true);
   assert.ok(g4.vendorPaths.has('index.wasm') && g4.vendorPaths.has('index.js') && !g4.vendorPaths.has('index.pck'));
@@ -484,6 +487,9 @@ test('a page that plays a game needing threads is cross-origin isolated; other p
   assert.equal(await pageIsolation(env, '/g/threaded'), true);
   assert.equal(await pageIsolation(env, '/g/plain'), false);
   assert.equal(await pageIsolation(env, '/console/projects/p2'), true);    // the console plays the preview
+  assert.equal(await pageIsolation(env, '/console/p/p2'), true);           // the address the app links to
+  assert.equal(await pageIsolation(env, '/console/p/p2/selling'), true);
+  assert.equal(await pageIsolation(env, '/console/workbench'), false);      // reloading it would drop the agents
   assert.equal(await pageIsolation(env, '/console/projects/p1/analytics'), false);
   assert.equal(await pageIsolation(env, '/playtest/abcdef12'), true);
   assert.equal(await pageIsolation(env, '/browse'), false);

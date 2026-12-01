@@ -7,8 +7,8 @@ import { ago, api, date, Fail, getLang, Link, navigate, num, query, t, useAct, u
 import { Badge, Button, Card, Code, Label, Modal, Notice, PageHeader } from '../ui';
 import { Sk, Skeleton, SkBtn, SkRows, SkT, SkText } from '../ui/skeleton';
 import { StartCommand } from './Creators';
-import { agentTitle, answer, cancel, fold, launchAgent, quitAgent, reconnectNow, restart, rpc, teamOp, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type ToolCall } from '../workbench/store';
-import { MemberBar, PRESETS, SteppingIn, TeamPanel, TeamPaused, TeamSettings, memberName, shownTeams, teamOf } from '../workbench/team';
+import { agentTitle, answer, cancel, fold, launchAgent, onLaunchFail, quitAgent, reconnectNow, restart, rpc, teamOp, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type ToolCall } from '../workbench/store';
+import { MemberBar, PRESETS, SteppingIn, TeamPanel, TeamPaused, TeamSettings, idleReason, memberName, shownTeams, teamOf } from '../workbench/team';
 import { Diff, diffLines, Markdown } from '../workbench/render';
 import REGISTRY from '../workbench/registry.json';
 import { useFillWindow } from '../chromeless';
@@ -148,7 +148,7 @@ function WorkbenchPage() {
     return (
       <div className="wb-full">
         {reconnecting}
-        <Bench bridges={live} starters={starters} teams={wb.teams} teamError={wb.teamError} ov={ov.data} reloadOv={ov.reload} />
+        <Bench bridges={live} starters={starters} teams={wb.teams} teamError={wb.teamError} ov={ov.data} ovFailed={!!ov.error && !ov.data} reloadOv={ov.reload} />
       </div>
     );
   }
@@ -161,7 +161,7 @@ function WorkbenchPage() {
         {ov.error && !ov.data && <Fail error={ov.error} retry={ov.reload} />}
         {reconnecting}
         {live.length
-          ? <Bench bridges={live} starters={starters} teams={wb.teams} teamError={wb.teamError} ov={ov.data} reloadOv={ov.reload} />
+          ? <Bench bridges={live} starters={starters} teams={wb.teams} teamError={wb.teamError} ov={ov.data} ovFailed={!!ov.error && !ov.data} reloadOv={ov.reload} />
           : <Setup ov={ov.data} conn={wb.conn} starters={starters} reloadOv={ov.reload} />}
       </div>
     </div>
@@ -347,6 +347,9 @@ function Setup({ ov, conn, starters, reloadOv }: { ov: Overview | null; conn: st
   );
 }
 
+/** How long the page waits for an agent it started to connect before it stops waiting and says so. */
+const LAUNCH_WAIT_MS = 120_000;
+
 /** The workbench runs in a folder with no agent yet: pick one and start it there. */
 function StartFirst({ starters }: { starters: BridgeState[] }) {
   const [target, setTarget] = useState(starters[0].info.id);
@@ -355,6 +358,13 @@ function StartFirst({ starters }: { starters: BridgeState[] }) {
   const [err, setErr] = useState(''), [sent, setSent] = useState('');
   const { busy, act } = useAct();
   const a = agentById(agent);
+  // the agent stopped right away (the bridge says why), or never showed up: the button comes back with the reason
+  useEffect(() => onLaunchFail((f) => { if (f.b === tb.info.id) { setSent(''); setErr(f.error); } }), [tb.info.id]);
+  useEffect(() => {
+    if (!sent) return;
+    const i = setTimeout(() => { setSent(''); setErr(t('{name} has not connected yet. The terminal running the workbench shows what happened; start it again here when it is fixed.', '{name} 还没有连接上。运行工作台的终端里会显示原因，解决后可在这里重新启动。', { name: sent })); }, LAUNCH_WAIT_MS);
+    return () => clearTimeout(i);
+  }, [sent]);
   const start = () => act('launch', async () => {
     if (!a) return;
     setErr('');
@@ -433,7 +443,7 @@ function pickSession(b: BridgeState, sessions: SessionInfo[], blank: (x: Session
 }
 
 // ----- the bench: agents, sessions, conversation --------------------------------------------------------------------
-function Bench({ bridges, starters, teams, teamError, ov, reloadOv }: { bridges: BridgeState[]; starters: BridgeState[]; teams: Team[]; teamError: { place: string; error: string; at: number } | null; ov: Overview | null; reloadOv: () => void }) {
+function Bench({ bridges, starters, teams, teamError, ov, ovFailed, reloadOv }: { bridges: BridgeState[]; starters: BridgeState[]; teams: Team[]; teamError: { place: string; error: string; at: number } | null; ov: Overview | null; ovFailed: boolean; reloadOv: () => void }) {
   const { toast } = useApp();
   // only an error from just now: the page coming back to the workbench does not show an old one again
   useEffect(() => { if (teamError && Date.now() - teamError.at < 5000) toast(teamError.error, true); }, [teamError?.at]);
@@ -465,6 +475,13 @@ function Bench({ bridges, starters, teams, teamError, ov, reloadOv }: { bridges:
     const got = bridges.find((x) => x.info.agentId === want.agentId && x.info.host === want.host && x.info.cwd === want.cwd && !want.skip?.includes(x.info.id));
     if (got) { setSel(got.info.id); setSid(''); setWant(null); }
   }, [want, bridges]);
+  // an agent started from "Add an agent" that stopped right away says why; one that never shows up stops being waited for
+  useEffect(() => onLaunchFail((f) => { toast(f.error, true); setWant((w) => (w && w.agentId === f.agentId ? null : w)); }), []);
+  useEffect(() => {
+    if (!want) return;
+    const i = setTimeout(() => { setWant(null); toast(t('The new agent has not connected yet. The terminal running the workbench shows what happened.', '新的智能体还没有连接上。运行工作台的终端里会显示原因。'), true); }, LAUNCH_WAIT_MS);
+    return () => clearTimeout(i);
+  }, [want]);
   const [sideOff, setSideOff] = useStored('wb.side-off'), [railOff, setRailOff] = useStored('wb.rail-off');
   useEffect(() => { try { sessionStorage.setItem('wb.bridge', b.info.id); } catch { /* fine */ } }, [b.info.id]);
   useEffect(() => { if (sid !== NEW && !s && sessions.length) setSid(pickSession(b, sessions, blank).sessionId); }, [sid, s, sessions]);
@@ -556,7 +573,7 @@ function Bench({ bridges, starters, teams, teamError, ov, reloadOv }: { bridges:
                 {rows.filter((m) => m !== lead).map((m) => row(m, team!))}
                 {loose.map((x) => { const own = teamOf(teams, x); return <AgentRow key={x.info.id} x={x} team={own?.team} m={own?.me} on={x === b} onClick={() => choose(x.info.id)} where={`${x.info.host} · ${base(x.info.cwd || x.cwd || '')}`} />; })}
                 {!f.agents.length && <p className="wb-group-note">{t('No agents here yet: Add starts one in this folder.', '这里还没有智能体：点“添加”在这个文件夹中启动一个。')}</p>}
-                {team && team.mode === 'lead' && !team.active && rows.length > 0 && <p className="wb-group-note">{t('The lead is not connected: each agent works on its own until it is back, or choose another lead.', '主导未连接：在它回来或你选择新的主导之前，每个智能体独立工作。')}</p>}
+                {team && !team.active && <p className="wb-group-note">{idleReason(team)}</p>}
               </div>
             );
           })}
@@ -595,20 +612,23 @@ function Bench({ bridges, starters, teams, teamError, ov, reloadOv }: { bridges:
           <TeamSettings team={grouped.find((x) => x.place === teamSet)!} onClose={() => setTeamSet(null)} />
         </SidePanel>
       )}
-      {addFolder && ov && (
+      {addFolder && (
         <SidePanel title={t('Add a folder or computer', '添加文件夹或电脑')} onClose={() => setAddFolder(false)}>
           <div className="stack l">
             <p className="mute">{t('Open a terminal in the folder (on this computer or another one) and run the command for its system. The folder shows up in the list on the left as soon as it connects; then Add on it starts agents there.', '在那个文件夹中打开终端（这台电脑或另一台都可以），运行对应系统的命令。连接后，这个文件夹会立刻出现在左侧列表中，再点它的“添加”即可在那里启动智能体。')}</p>
-            <StartCommand origin={ov.server} />
-            <Machines ov={ov} reload={reloadOv} />
+            {ov ? <><StartCommand origin={ov.server} /><Machines ov={ov} reload={reloadOv} /></>
+              : ovFailed ? <Notice tone="bad">{t('The command did not load.', '命令没有加载出来。')} <Button size="sm" onClick={reloadOv}>{t('Try again', '重试')}</Button></Notice>
+              : <MachinesSkeleton />}
           </div>
         </SidePanel>
       )}
-      {adding && ov && (
+      {adding && (
         <SidePanel title={t('Add an agent', '添加智能体')} onClose={() => setAdding(false)}>
           <div className="stack l">
             <p className="mute">{t('Run more agents in the same folder and the first one leads. The same agent can run more than once (up to four), each as its own member. Each shows up in the list on the left.', '在同一文件夹中运行更多智能体，第一个担任主导。同一种智能体可以运行多个（最多四个），每个都是独立的成员。每个都会出现在左侧列表中。')}</p>
-            <AddAgent key={addAt || ''} ov={ov} bridges={bridges} starters={starters} current={[...bridges, ...starters].find((x) => x.info.id === addAt) || b} onStarted={(want) => { setWant(want); setAdding(false); }} onFolder={() => { setAdding(false); setAddFolder(true); }} />
+            {ov ? <AddAgent key={addAt || ''} ov={ov} bridges={bridges} starters={starters} current={[...bridges, ...starters].find((x) => x.info.id === addAt) || b} onStarted={(want) => { setWant(want); setAdding(false); }} onFolder={() => { setAdding(false); setAddFolder(true); }} />
+              : ovFailed ? <Notice tone="bad">{t('The list of agents did not load.', '智能体列表没有加载出来。')} <Button size="sm" onClick={reloadOv}>{t('Try again', '重试')}</Button></Notice>
+              : null}
           </div>
         </SidePanel>
       )}
@@ -631,8 +651,12 @@ function Resizer({ edge, width, box, label }: { edge: 'side' | 'rail'; width: Re
   const [on, setOn] = useState(false);
   const room = () => {
     const el = box.current; if (!el) return width.max;
-    const cs = getComputedStyle(el), other = edge === 'side' ? parseFloat(cs.getPropertyValue('--rail-w')) || 0 : parseFloat(cs.getPropertyValue('--side-w')) || 0;
-    const otherShown = edge === 'side' ? !el.classList.contains('rail-off') && !el.classList.contains('pv-on') : !el.classList.contains('side-off');
+    const cs = getComputedStyle(el), pv = el.classList.contains('pv-on');
+    // beside the agent list: the right panel, or the game preview and its handle in its place (measured, its width can be a share)
+    const other = edge === 'side'
+      ? (pv ? (el.querySelector<HTMLElement>(':scope > .wb-pv')?.offsetWidth || 0) + (el.querySelector<HTMLElement>(':scope > .wb-pv-drag')?.offsetWidth || 0) : parseFloat(cs.getPropertyValue('--rail-w')) || 0)
+      : parseFloat(cs.getPropertyValue('--side-w')) || 0;
+    const otherShown = edge === 'side' ? pv || !el.classList.contains('rail-off') : !el.classList.contains('side-off');
     return Math.max(width.min, el.clientWidth - 380 - (otherShown ? other : 0));
   };
   const down = (e: React.PointerEvent<HTMLDivElement>) => {

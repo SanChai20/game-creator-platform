@@ -29,6 +29,18 @@ export const STATUS_LABEL = (): Record<TeamTask['status'], string> => ({
   failed: t('Failed', '失败'), cancelled: t('Cancelled', '已取消'), timeout: t('Timed out', '超时'),
 });
 
+/** Why the lead is not directing the team now (team.active is false), in the creator's words: the lead is away,
+    starting, cannot lead, or it is the only agent here. Null while the team is active. */
+export function idleReason(team: Team): string | null {
+  if (team.active) return null;
+  const lead = team.members.find((m) => m.key === team.lead);
+  if (!lead || !lead.online) return t('The lead is not connected: each agent works on its own until it is back, or choose another lead.', '主导未连接：在它回来或你选择新的主导之前，每个智能体独立工作。');
+  if (lead.ready === false) return t('The lead is starting: it takes over as soon as it is running.', '主导正在启动：运行后即开始编排。');
+  if (!lead.canTeam) return t('The lead cannot direct a team (its agent has no team tools): choose another lead.', '当前主导无法编排团队（它的智能体没有团队工具）：请选择新的主导。');
+  if (team.members.filter((m) => m.online).length < 2) return t('Only one agent is connected: add another and the lead hands it tasks.', '目前只有 1 个智能体在线：再添加一个，主导就会给它派发任务。');
+  return t('The lead is not directing the team right now.', '主导目前没有在编排团队。');
+}
+
 /** The team an agent belongs to, and its place in it; null when it works alone. */
 export function teamOf(teams: Team[], b: BridgeState): { team: Team; me: TeamMember; lead: TeamMember | null; role: 'lead' | 'member' | 'solo' } | null {
   for (const team of teams) {
@@ -146,7 +158,7 @@ export function TeamPanel({ team, focus }: { team: Team; focus?: string }) {
             </li>
           ))}
         </ul>
-      ) : <p className="wb-empty-line" title={team.active ? t('Ask the lead for something and it hands parts to the others.', '向主导提出需求，它会把部分工作分给其他成员。') : undefined}>{team.active ? t('No tasks yet', '暂无任务') : t('Lead mode is off: each agent works on its own.', '主导编排已关闭：每个智能体独立工作。')}</p>}
+      ) : <p className="wb-empty-line" title={team.active ? t('Ask the lead for something and it hands parts to the others.', '向主导提出需求，它会把部分工作分给其他成员。') : undefined}>{team.active ? t('No tasks yet', '暂无任务') : idleReason(team)}</p>}
       {notes.length > 0 && (
         <details className="wb-notes">
           <summary className="fs-sm">{t('Board notes', '任务板记录')}</summary>

@@ -2,7 +2,8 @@
 // conversation. It is the same preview the project page opens (POST /console/projects/:id/preview), in the same Stage,
 // and it reloads by itself when the agent deploys a newer preview.
 import { useEffect, useRef, useState } from 'react';
-import { api, Link, needsIsolation, t } from '../lib';
+import { api, Link, t } from '../lib';
+import { Button } from '../ui';
 import { Stage, withPlayLang, type Orientation } from '../player';
 import { usePlayClock } from '../play-clock';
 
@@ -18,7 +19,7 @@ export function PreviewPane({ onClose, closeLabel, closeIcon }: { onClose: () =>
   const [list, setList] = useState<PvProject[] | null>(null), [failed, setFailed] = useState('');
   const [pick, setPick] = useState(() => read(PICK_KEY));
   const [play, setPlay] = useState<Play | null>(null), [starting, setStarting] = useState(false), [err, setErr] = useState('');
-  const [again, setAgain] = useState(0), [fresh, setFresh] = useState<number | null>(null);
+  const [again, setAgain] = useState(0), [fresh, setFresh] = useState<number | null>(null), [threads, setThreads] = useState('');
   const seen = useRef<Record<string, number>>({});
 
   // the creator's games, checked every few seconds: a new preview version shows as soon as the agent deploys it
@@ -43,10 +44,13 @@ export function PreviewPane({ onClose, closeLabel, closeIcon }: { onClose: () =>
     const before = seen.current[cur.id];
     if (before && before < version) { setFresh(version); setTimeout(() => setFresh((v) => (v === version ? null : v)), 4000); }
     seen.current[cur.id] = version;
-    setStarting(true); setErr('');
+    setStarting(true); setErr(''); setThreads('');
     api<{ url: string; isolated?: boolean; session: string; clock?: string; orientation?: Orientation }>(`/console/projects/${encodeURIComponent(cur.id)}/preview`, { method: 'POST' })
       .then((r) => {
-        if (!live || needsIsolation(r.isolated)) return;
+        if (!live) return;
+        // a game that needs threads plays only on a cross-origin isolated page; the Workbench stays as it is (reloading it
+        // would drop the agents' connection), so such a game opens on its project page in a new tab instead
+        if (r.isolated && !(globalThis as { crossOriginIsolated?: boolean }).crossOriginIsolated) { setPlay(null); setThreads(cur.id); return; }
         setPlay({ url: withPlayLang(r.url), session: r.session, clock: r.clock || null, orientation: r.orientation ?? 'any', version, project: cur.id });
       })
       .catch((e) => { if (live) { setPlay(null); setErr(String(e?.message || e)); } })
@@ -92,6 +96,12 @@ export function PreviewPane({ onClose, closeLabel, closeIcon }: { onClose: () =>
             <div className="wb-pv-msg">
               <b>{t('No preview yet', '还没有预览')}</b>
               <p className="dim">{t('When the agent runs deploy_preview, the game plays here, and it reloads by itself each time a new preview is deployed.', '智能体运行 deploy_preview 后，游戏会在这里运行；每次部署新的预览，它都会自动重新加载。')}</p>
+            </div>
+          ) : threads && threads === cur?.id ? (
+            <div className="wb-pv-msg">
+              <b>{t('This game plays on its project page', '这款游戏需要在项目页中试玩')}</b>
+              <p className="dim">{t('It uses threads (SharedArrayBuffer), which need a page of their own. It opens in a new tab, so your agents keep working here.', '它使用多线程（SharedArrayBuffer），需要单独的页面。它会在新标签页中打开，你的智能体在这里继续工作。')}</p>
+              <div><Button variant="primary" size="sm" href={`/console/p/${encodeURIComponent(threads)}`} target="_blank">{t('Open the preview in a new tab', '在新标签页中打开预览')}</Button></div>
             </div>
           ) : err ? (
             <div className="wb-pv-msg">
