@@ -457,10 +457,10 @@ function Bench({ bridges, starters, teams, teamError, ov, reloadOv }: { bridges:
   const autoStart = b.ready && !s && !draft && (sid === NEW || (!sessions.length && !isMember));
   const [adding, setAdding] = useState(false), [rail, setRail] = useState(false);
   // an agent started from "Add an agent": it is selected as soon as it shows up
-  const [want, setWant] = useState<{ agentId: string; host?: string; cwd?: string } | null>(null);
+  const [want, setWant] = useState<{ agentId: string; host?: string; cwd?: string; skip?: string[] } | null>(null);
   useEffect(() => {
     if (!want) return;
-    const got = bridges.find((x) => x.info.agentId === want.agentId && x.info.host === want.host && x.info.cwd === want.cwd);
+    const got = bridges.find((x) => x.info.agentId === want.agentId && x.info.host === want.host && x.info.cwd === want.cwd && !want.skip?.includes(x.info.id));
     if (got) { setSel(got.info.id); setSid(''); setWant(null); }
   }, [want, bridges]);
   const [sideOff, setSideOff] = useStored('wb.side-off'), [railOff, setRailOff] = useStored('wb.rail-off');
@@ -584,7 +584,7 @@ function Bench({ bridges, starters, teams, teamError, ov, reloadOv }: { bridges:
       {adding && ov && (
         <SidePanel title={t('Add an agent', '添加智能体')} onClose={() => setAdding(false)}>
           <div className="stack l">
-            <p className="mute">{t('Run more agents in the same folder and the first one leads: one of each kind per folder. Each shows up in the list on the left.', '在同一文件夹中运行更多智能体，第一个担任主导：每个文件夹中每种智能体最多一个。每个都会出现在左侧列表中。')}</p>
+            <p className="mute">{t('Run more agents in the same folder and the first one leads. The same agent can run more than once (up to four), each as its own member. Each shows up in the list on the left.', '在同一文件夹中运行更多智能体，第一个担任主导。同一种智能体可以运行多个（最多四个），每个都是独立的成员。每个都会出现在左侧列表中。')}</p>
             <AddAgent ov={ov} bridges={bridges} starters={starters} current={b} onStarted={(want) => { setWant(want); setAdding(false); }} />
             {ov ? <Machines ov={ov} reload={reloadOv} /> : <MachinesSkeleton />}
           </div>
@@ -680,7 +680,7 @@ const folderKey = (cwd: unknown, os: unknown) => {
 const samePlace = (a: BridgeState, b: BridgeState) => !!a.info.link && a.info.link === b.info.link && folderKey(a.info.cwd, a.info.os) === folderKey(b.info.cwd, b.info.os);
 
 /** Another agent: started from here in a folder where one already runs, or by its command anywhere else. */
-function AddAgent({ ov, bridges, starters, current, onStarted }: { ov: Overview; bridges: BridgeState[]; starters: BridgeState[]; current: BridgeState; onStarted: (want: { agentId: string; host?: string; cwd?: string }) => void }) {
+function AddAgent({ ov, bridges, starters, current, onStarted }: { ov: Overview; bridges: BridgeState[]; starters: BridgeState[]; current: BridgeState; onStarted: (want: { agentId: string; host?: string; cwd?: string; skip?: string[] }) => void }) {
   // the folders an agent can be started in from the console: where a bridge that can start others runs
   // (the workbench itself where it runs, else an agent started from a terminal), one per folder
   const targets = [...starters, ...bridges.filter((x) => x.info.launch)].filter((x, i, all) => all.findIndex((y) => samePlace(x, y)) === i);
@@ -702,12 +702,14 @@ function AddAgent({ ov, bridges, starters, current, onStarted }: { ov: Overview;
       </div>
     );
   }
-  const a = agentById(agent)!, already = running.has(agent);
+  // the same agent again: bridges from 1.4.0 start it as its own member ("Codex 2"), up to four in a folder
+  const a = agentById(agent)!, same = bridges.filter((x) => here(x) && (older(x.info.version, '1.0.6') ? ALIASES[x.info.agentId || ''] || x.info.agentId : x.info.agentId) === agent).length;
+  const again = same > 0 && !older(tb.info.version, '1.4.0'), already = same > 0 && (!again || same >= 4);
   const start = () => act('launch', async () => {
     setErr('');
     const ask = idFor(tb.info.version, agent);
     if (!ask) { setErr(t('The connector on {host} is an older version ({version}) that cannot start {name}. Stop it with Ctrl+C and run the command again (under "Another computer or folder?" below) to get the latest one.', '{host} 上的连接程序是旧版本（{version}），无法启动 {name}。请按 Ctrl+C 停止它，然后重新运行命令（见下方“其他电脑或文件夹？”）以获取最新版本。', { host: tb.info.host || '', version: tb.info.version || '?', name: a.name })); return; }
-    try { await launchAgent(tb.info.id, ask); onStarted({ agentId: ask, host: tb.info.host, cwd: tb.info.cwd }); }
+    try { await launchAgent(tb.info.id, ask); onStarted({ agentId: ask, host: tb.info.host, cwd: tb.info.cwd, skip: bridges.map((x) => x.info.id) }); }
     catch (e: any) { setErr(String(e?.message || e)); }
   });
   return (
@@ -722,7 +724,7 @@ function AddAgent({ ov, bridges, starters, current, onStarted }: { ov: Overview;
               </select>
             : <span><b>{tb.info.host}</b> · <span className="mono">{tb.info.cwd}</span></span>}
         </div>
-        <Button variant="primary" onClick={start} disabled={already || busy === 'launch'}>{already ? t('Already running', '已在运行') : t('Start {name}', '启动 {name}', { name: a.name })}</Button>
+        <Button variant="primary" onClick={start} disabled={already || busy === 'launch'}>{already ? t('Already running', '已在运行') : again ? t('Start another {name}', '再启动一个 {name}', { name: a.name }) : t('Start {name}', '启动 {name}', { name: a.name })}</Button>
       </div>
       {err && <Notice tone="bad">{err}</Notice>}
       <p className="dim fs-sm">
@@ -827,19 +829,27 @@ function RoleEdit({ m, isLead, onSave, onCancel }: { m: TeamMember; isLead: bool
 
 /** One computer runs the agents; every device signed in to the account can use them. Said where the creator works. */
 function DevicesHint() {
-  const [open, setOpen] = useState(false), ref = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false), ref = useRef<HTMLDivElement>(null), pop = useRef<HTMLDivElement>(null);
+  // the note floats over the page (not inside the panel, which would clip it and scroll sideways), above the button
+  const [at, setAt] = useState<{ left: number; bottom: number; width: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!open) { setAt(null); return; }
+    const r = ref.current?.getBoundingClientRect();
+    if (r) { const left = Math.max(8, r.left); setAt({ left, bottom: innerHeight - r.top + 6, width: Math.min(280, innerWidth - left - 8) }); }
+  }, [open]);
   const text = t('Your agents run on the computer where you ran the command. Open the workbench on your phone, tablet or another computer, signed in to this account, to start agents, lead them and approve their work there.', '你的智能体运行在你运行命令的那台电脑上。在登录此账号的手机、平板或其他电脑上打开工作台，就能在那里启动智能体、指挥它们并批准它们的工作。');
   useEffect(() => {
     if (!open) return;
-    const down = (e: MouseEvent | TouchEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
+    const down = (e: MouseEvent | TouchEvent) => { if (!ref.current?.contains(e.target as Node) && !pop.current?.contains(e.target as Node)) setOpen(false); };
     const key = (e: globalThis.KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
-    document.addEventListener('mousedown', down); document.addEventListener('touchstart', down); addEventListener('keydown', key);
-    return () => { document.removeEventListener('mousedown', down); document.removeEventListener('touchstart', down); removeEventListener('keydown', key); };
+    const away = () => setOpen(false);
+    document.addEventListener('mousedown', down); document.addEventListener('touchstart', down); addEventListener('keydown', key); addEventListener('resize', away);
+    return () => { document.removeEventListener('mousedown', down); document.removeEventListener('touchstart', down); removeEventListener('keydown', key); removeEventListener('resize', away); };
   }, [open]);
   return (
     <div className="wb-devices" ref={ref}>
       <button className="btn btn-sm btn-ghost wb-side-btn" onClick={() => setOpen(!open)} aria-expanded={open} title={text}>{t('Any device', '多设备')}</button>
-      {open && <div className="wb-devices-pop surface-float" role="note"><b>{t('Use it from any device', '在任何设备上使用')}</b>{text}</div>}
+      {open && at && createPortal(<div ref={pop} className="wb-devices-pop surface-float" role="note" style={{ left: at.left, bottom: at.bottom, width: at.width }}><b>{t('Use it from any device', '在任何设备上使用')}</b>{text}</div>, document.body)}
     </div>
   );
 }
@@ -1010,7 +1020,7 @@ function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff,
       {queue.length > 0 && <QueueList queue={queue} paused={paused && !s?.running} onSendNow={sendNow} onEdit={editQueued} onRemove={(id) => setQueue((q) => q.filter((x) => x.id !== id))} />}
       {tm?.role === 'lead' && tm.team.paused && <div className="wb-team-paused-bar"><TeamPaused team={tm.team} /></div>}
       {readOnly
-        ? <MemberBar team={tm!.team} me={tm!.me} lead={tm!.lead} running={!!s?.running} onStop={() => s && cancel(b.info.id, s.sessionId)} onStepIn={() => setStepIn(true)} />
+        ? <MemberBar team={tm!.team} me={tm!.me} lead={tm!.lead} running={!!s?.running} onStop={() => s && cancel(b.info.id, s.sessionId)} onStepIn={() => setStepIn(true)} controls={s ? <SessionControls b={b} s={s} /> : undefined} />
         : member && stepIn
           ? <SteppingIn lead={tm!.lead} running={!!s?.running} onSend={(text) => send([{ type: 'text', text }])} onStop={() => s && cancel(b.info.id, s.sessionId)} onDone={() => setStepIn(false)} />
           : <Composer b={b} s={s} onSend={send} onQueue={enqueue} fillRef={fill} queued={queue.length} disabled={b.status !== 'ready' || creating} />}

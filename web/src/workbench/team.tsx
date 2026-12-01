@@ -3,6 +3,7 @@
 // sees and changes: who leads, what each member is called and is for, the folders it may write in, the limits, and the
 // tasks as they run.
 import { useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { ago, t } from '../lib';
 import { Button } from '../ui';
 import { teamOp, type BridgeState, type Team, type TeamMember, type TeamTask } from './store';
@@ -157,13 +158,15 @@ export function TeamPanel({ team, focus }: { team: Team; focus?: string }) {
 }
 
 /** Instead of the message box, in a member's pane: one 38px line with who directs it, and Stop and Step in. */
-export function MemberBar({ team, me, lead, running, onStop, onStepIn }: { team: Team; me: TeamMember; lead: TeamMember | null; running: boolean; onStop: () => void; onStepIn: () => void }) {
+export function MemberBar({ team, me, lead, running, onStop, onStepIn, controls }: { team: Team; me: TeamMember; lead: TeamMember | null; running: boolean; onStop: () => void; onStepIn: () => void; controls?: ReactNode }) {
   const open = team.tasks.filter((x) => x.to === me.key && (x.status === 'queued' || x.status === 'running')).length;
   const text = t('{name} directed by {lead} · you can approve, step in or stop at any time', '{name} 由 {lead} 指挥 · 你可随时审批、介入或停止', { lead: memberName(lead), name: memberName(me) }) + (open ? ` · ${t('{n} task(s) open', '{n} 个任务进行中', { n: open })}` : '');
   return (
     <div className="wb-memberbar wb-foot">
       <span className={`wb-dot ${running ? 'pulse' : 'good'}`} aria-hidden="true" />
       <span className="wb-memberbar-t clip" title={text}>{text}</span>
+      {/* its model, effort and mode: a member is read-only for messages, not for its settings */}
+      {controls && <div className="wb-pills wb-member-pills">{controls}</div>}
       {running && <button className="btn btn-sm btn-ghost wb-bar-btn wb-stop" onClick={onStop}>{t('Stop', '停止')}</button>}
       <button className="btn btn-sm btn-primary wb-bar-btn" onClick={onStepIn} title={t('Message this agent directly. When it finishes, the lead gets a summary of what changed.', '直接给这个智能体发消息。它完成后，主导会收到变更摘要。')}>{t('Step in', '临时介入')}</button>
     </div>

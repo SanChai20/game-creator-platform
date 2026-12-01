@@ -28,6 +28,8 @@ import { findAgent, installBinary, launchPlan, loadRegistry } from '../registry.
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PKG = JSON.parse(readFileSync(join(HERE, '..', 'package.json'), 'utf8'));
 const DEFAULT_SERVER = PKG.hearthcade?.server || 'https://hearthcade.com';
+/** How many runs of one agent can work in one folder (each is its own member of the team). */
+const MAX_SAME = 4;
 const tty = process.stdout.isTTY && !process.env.NO_COLOR;
 const c = (code, s) => (tty ? `\x1b[${code}m${s}\x1b[0m` : s);
 const bold = (s) => c(1, s), dim = (s) => c(2, s), red = (s) => c(31, s), green = (s) => c(32, s), accent = (s) => c(35, s), yellow = (s) => c(33, s);
@@ -58,6 +60,8 @@ const envCommand = String(process.env.HEARTHCADE_AGENT_COMMAND || '').trim();
 const nameArg = opt('--name') || (envCommand ? process.env.HEARTHCADE_AGENT_NAME || null : null);
 // started by another bridge from the console ("Add an agent"): it stops with that bridge and never pairs on its own
 const child = flag('--child');
+// a second (third…) run of the same agent in the same folder, started from the console: its own member of the team
+const instance = Math.max(1, Math.min(MAX_SAME, Math.floor(Number(opt('--instance'))) || 1));
 const cmd = args[0] || '';
 const customCmd = custom && custom.length ? custom : !cmd && envCommand ? [envCommand] : null;
 // no agent named: the workbench page picks and starts them here (launch below); this one runs none itself
@@ -78,6 +82,8 @@ if (customCmd) {
   agent = agentFrom(e);
   if (agent.error) die(agent.error);
 }
+// a second run of the same agent in this folder is "Codex 2"
+if (agent && instance > 1) agent.name = `${agent.name} ${instance}`;
 let cwd;
 try { cwd = realpathSync(resolve(cwdArg || process.cwd())); if (!statSync(cwd).isDirectory()) throw new Error(); } catch { die(`Not a folder: ${cwdArg}`); }
 
@@ -226,7 +232,7 @@ const readyOf = () => (core ? core.status === 'ready' : undefined);
 let metaReady;
 function sendMeta() {
   metaReady = readyOf();
-  try { ws.send(JSON.stringify({ type: 'meta', meta: starter ? { host, cwd, os: platform(), version: PKG.version, startedAt, launch: true, starter: true } : { agent: agent.name, agentId: agent.id, host, cwd, os: platform(), version: PKG.version, startedAt, launch: !child, child, team: true, ready: metaReady } })); } catch { /* reconnecting */ }
+  try { ws.send(JSON.stringify({ type: 'meta', meta: starter ? { host, cwd, os: platform(), version: PKG.version, startedAt, launch: true, starter: true } : { agent: agent.name, agentId: agent.id, host, cwd, os: platform(), version: PKG.version, startedAt, launch: !child, child, team: true, ready: metaReady, ...(instance > 1 ? { instance } : {}) } })); } catch { /* reconnecting */ }
 }
 if (!starter) core = new BridgeCore({
   agent, cwd, systemPrompt: S.system_prompt || '', readOnlyTools: Array.isArray(S.read_only_tools) ? S.read_only_tools.filter((n) => /^[\w-]{1,64}$/.test(n)) : [],
@@ -328,24 +334,29 @@ core?.start().then(() => {
 // Each one is this same program run again for a known agent, as a child process: it connects on its own, so it shows
 // up in the console as its own agent, and it stops when this one stops. One of each agent per folder; only agents from
 // the catalog (a page cannot make this computer run a command of its choosing).
-const children = new Map();   // agent id → child process
+const children = new Map();   // "agent id#n" → child process (n: which run of that agent in this folder)
 function launch(m) {
   const reply = (ok, error) => sendWs({ type: 'launch_result', to: m.from, id: m.id ?? null, agentId: m.agentId ?? null, ok, ...(error ? { error } : {}) });
   if (child) return reply(false, 'Start other agents from the first agent in this folder.');
   const e = findAgent(CATALOG, String(m.agentId || ''));
   if (!e) return reply(false, 'Unknown agent. Agents outside the list start from a terminal.');
-  if (e.id === agent?.id || children.has(e.id)) return reply(false, `${e.name} is already running in this folder.`);
+  // the same agent again is its own member: the first free number from 1 (this bridge's own agent holds its number)
+  const taken = new Set([...children.keys()].filter((k) => k.split('#')[0] === e.id).map((k) => Number(k.split('#')[1])));
+  if (agent?.id === e.id) taken.add(instance);
+  let n = 1; while (taken.has(n)) n++;
+  if (n > MAX_SAME) return reply(false, `Up to ${MAX_SAME} of ${e.name} can work in one folder.`);
+  const slot = `${e.id}#${n}`;
   const plan = launchPlan(e);
   if (plan.error) return reply(false, plan.error);
-  const p = spawn(process.execPath, [fileURLToPath(import.meta.url), e.id, '--cwd', cwd, '--server', server, '--child', ...(verbose ? ['--verbose'] : [])], { cwd, env: { ...process.env, HEARTHCADE_NO_BROWSER: '1' }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
-  children.set(e.id, p);
-  const tag = dim(`[${e.name}] `);
+  const p = spawn(process.execPath, [fileURLToPath(import.meta.url), e.id, '--cwd', cwd, '--server', server, '--child', ...(n > 1 ? ['--instance', String(n)] : []), ...(verbose ? ['--verbose'] : [])], { cwd, env: { ...process.env, HEARTHCADE_NO_BROWSER: '1' }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  children.set(slot, p);
+  const tag = dim(`[${e.name}${n > 1 ? ' ' + n : ''}] `);
   const pipe = (stream, to) => { let buf = ''; stream.setEncoding('utf8'); stream.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const l = buf.slice(0, i).replace(/\r$/, ''); buf = buf.slice(i + 1); if (l.trim()) to(tag + l); } }); };
   pipe(p.stdout, (l) => console.log(l)); pipe(p.stderr, (l) => console.error(l));
   p.stdin.on('error', () => {});
-  p.on('error', (err) => { children.delete(e.id); say(red('✗ ') + `Could not start ${e.name}: ${err.message}`); });
-  p.on('exit', (code) => { if (children.get(e.id) === p) children.delete(e.id); if (!stopping) say(dim('bridge │ ') + `${e.name} stopped${code ? ` (code ${code})` : ''}.`); });
-  say(dim('bridge │ ') + `Starting ${e.name} here, from the console.`);
+  p.on('error', (err) => { children.delete(slot); say(red('✗ ') + `Could not start ${e.name}: ${err.message}`); });
+  p.on('exit', (code) => { if (children.get(slot) === p) children.delete(slot); if (!stopping) say(dim('bridge │ ') + `${e.name}${n > 1 ? ' ' + n : ''} stopped${code ? ` (code ${code})` : ''}.`); });
+  say(dim('bridge │ ') + `Starting ${e.name}${n > 1 ? ' ' + n : ''} here, from the console.`);
   reply(true);
 }
 

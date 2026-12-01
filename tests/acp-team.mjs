@@ -400,3 +400,16 @@ test('a member reconnects: a task it never got is sent again, one that died with
   assert.equal(c.status, 'queued', 'held: untouched');
   assert.deepEqual(T.reconcile(team, 'claude', [], NOW), { resend: [], ended: [] }, 'only its own tasks');
 });
+
+test('the same agent twice in a folder: each run is its own member', () => {
+  assert.equal(T.memberKey({ agentId: 'codex-acp' }), 'codex-acp');
+  assert.equal(T.memberKey({ agentId: 'codex-acp', instance: 2 }), 'codex-acp#2');
+  assert.equal(T.memberKey({ agentId: 'codex-acp', instance: 1 }), 'codex-acp', 'the first run has no number');
+  assert.equal(T.memberKey({ agentId: 'codex-acp', instance: 12 }), 'codex-acp', 'out of range');
+  assert.equal(T.memberKey({ agentId: 'codex-acp', instance: '2' }), 'codex-acp', 'only a whole number');
+  assert.notEqual(T.agentPlaceKey('L', { agentId: 'codex-acp', cwd: '/g' }), T.agentPlaceKey('L', { agentId: 'codex-acp', cwd: '/g', instance: 2 }));
+  const team = T.newTeam();
+  T.join(team, [{ bridge: 'a', key: 'codex-acp', agent: 'Codex', agentId: 'codex-acp', caps: [], team: true, at: 1 }, { bridge: 'b', key: 'codex-acp#2', agent: 'Codex 2', agentId: 'codex-acp', caps: [], team: true, at: 2 }], NOW);
+  assert.deepEqual(team.order, ['codex-acp', 'codex-acp#2']);
+  assert.equal(T.displayName(team, 'codex-acp#2'), 'codex-acp 2', 'away: its key as words');
+});

@@ -194,7 +194,7 @@ async function main() {
   // lead is the only mode: an older console's switch to side by side is accepted and the team still has its lead
   v.send({ type: 'team', place: team.place, op: 'mode', mode: 'parallel' });
   await sleep(800);
-  const still = (await v.until((m) => m.type === 'teams')).teams.find((x) => x.place === team.place);
+  const still = v.got.filter((m) => m.type === 'teams').at(-1).teams.find((x) => x.place === team.place);
   assert.equal(still.mode, 'lead'); assert.equal(still.active, true);
   ok('lead is the only mode: asking for side by side changes nothing');
 
