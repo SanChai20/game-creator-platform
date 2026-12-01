@@ -52,7 +52,7 @@ export class BridgeCore {
     this.readOnlyTools = o.readOnlyTools || [];   // platform tools that only read (names on the hearthcade MCP server)
     this.stopAsked = new Map();          // sessionId → when a page asked to stop its turn
     this.progress = null;                 // while starting: { phase, bytes, total, line, stalled }
-    this.clientInfo = o.clientInfo || { name: 'hearthcade-workbench', title: 'HearthCade Workbench', version: '1.4.1' };
+    this.clientInfo = o.clientInfo || { name: 'hearthcade-workbench', title: 'HearthCade Workbench', version: '1.5.0' };
     this.status = 'idle'; this.statusDetail = '';
     this.init = null;                     // the agent's initialize result
     this.sessions = new Map();            // sessionId → session
@@ -479,7 +479,7 @@ export class BridgeCore {
     if (s.running) return { error: new Error('The agent is still working on the last message.'), stopReason: 'error' };
     this.stopAsked.delete(sid);
     // the agent does not echo a live prompt back, so the bridge records it for every view
-    for (const block of record) this.record(sid, { sessionUpdate: 'user_message_chunk', content: block, _by: o.by ?? null, _final: true, ...(o.task ? { _task: o.task } : {}), ...(o.intervene ? { _intervene: true } : {}) });
+    for (const block of record) this.record(sid, { sessionUpdate: 'user_message_chunk', content: block, _by: o.by ?? null, _final: true, ...(o.task ? { _task: o.task } : {}), ...(o.reports ? { _reports: o.reports } : {}), ...(o.intervene ? { _intervene: true } : {}) });
     if (!s.title) { const first = record.find((b) => b?.type === 'text'); if (first) s.title = String(first.text).replace(/[*_`#>~]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 80); }
     s.running = true; s.stopReason = null; s.updatedAt = Date.now(); this.emitSession(s);
     try {

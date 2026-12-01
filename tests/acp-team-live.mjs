@@ -159,6 +159,16 @@ async function main() {
   assert.equal(team.tasks[0].status, 'done'); assert.equal(team.rounds, 0, 'the creator\'s next message (the wait) started a new budget');
   ok('the lead handed the member a task with its tools; the member ran it in its own session and reported back');
 
+  // the lead hands out a task and ends its turn without waiting: the report wakes it in the same session
+  await v.rpc(A, 'session/prompt', { sessionId: L, prompt: [{ type: 'text', text: 'team team_dispatch {"to":"Art","task":"report Drew the map","title":"Map"}' }] });
+  assert.match(lastSaid(v, L), /^TOOL Task tk2 \("Map"\)[\s\S]*end your turn/);
+  const woke = await v.until((m) => m.type === 'update' && m.b === A && m.sessionId === L && m.entry.sessionUpdate === 'user_message_chunk' && m.entry._reports, 15000);
+  assert.deepEqual(woke.entry._reports.map((x) => [x.id, x.title, x.from, x.status]), [['tk2', 'Map', 'Art', 'done']]);
+  assert.equal(woke.entry._by, 'team');
+  const at = v.got.indexOf(woke);
+  await v.until((m) => v.got.indexOf(m) > at && m.type === 'update' && m.b === A && m.sessionId === L && m.entry.sessionUpdate === '_turn_end', 15000);
+  ok('a lead that ended its turn is woken by the member\'s report, in its own session');
+
   // the member is read-only; stepping in works and the lead hears of it
   const no = await v.rpc(B, 'session/prompt', { sessionId: ts.sessionId, prompt: [{ type: 'text', text: 'hi' }] });
   assert.match(no.error.message, /works for the lead now/);
@@ -172,7 +182,7 @@ async function main() {
   await v.until((m) => m.type === 'teams' && pl(m).limits.maxRounds === 1);
   await v.rpc(A, 'session/prompt', { sessionId: L, prompt: [{ type: 'text', text: 'team*2 team_dispatch {"to":"Art","task":"report one"}' }] });
   const two = lastSaid(v, L).split('\n---\n');
-  assert.match(two[0], /^TOOL Task tk2/, 'a new message from the creator gave a new budget');
+  assert.match(two[0], /^TOOL Task tk3/, 'a new message from the creator gave a new budget');
   assert.match(two[1], /^TOOL ERROR The lead handed out 1 tasks for one message/);
   team = (await v.until((m) => m.type === 'teams' && pl(m).paused)).teams.find((x) => x.place === place);
   v.send({ type: 'team', place: team.place, op: 'resume' });

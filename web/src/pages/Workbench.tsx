@@ -1079,6 +1079,7 @@ function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff,
   );
 }
 const EMPTY: any[] = [];
+const REPORT_WORD: Record<string, () => string> = { done: () => t('done', '完成'), blocked: () => t('blocked', '受阻'), failed: () => t('failed', '失败'), cancelled: () => t('cancelled', '已取消'), timeout: () => t('timed out', '超时') };
 
 function AgentState({ b }: { b: BridgeState }) {
   const a = agentById(b.info.agentId);
@@ -1286,6 +1287,13 @@ function Starting({ b }: { b: BridgeState }) {
 function ItemView({ it, cwd, b, mode }: { it: Item; cwd?: string; b?: BridgeState; mode?: { id: string; name: string } }) {
   switch (it.kind) {
     case 'user':
+      // the workbench woke the lead with its members' reports (its turn had ended while they worked)
+      if (it.reports) return (
+        <div className="wb-msg user wb-reports">
+          <div className="wb-task-from">{t('Members reported back', '成员交回了结果')}</div>
+          {it.reports.map((r) => <div key={r.id} className="wb-report-row"><b>{r.from}</b><span className="clip">{r.title}</span><span className="dim">{REPORT_WORD[r.status]?.() || r.status}</span></div>)}
+        </div>
+      );
       if (it.task) return <TaskCard from={it.task.from} attempt={it.task.attempt}>{it.blocks.map((c, i) => <Block key={i} c={c} />)}</TaskCard>;
       return <div className="wb-msg user">{it.intervene && <div className="wb-task-from">{t('You stepped in', '你的临时介入')}</div>}{it.blocks.map((c, i) => <Block key={i} c={c} />)}</div>;
     case 'notice': return <div className="wb-end labelled agent"><span>{it.text}</span></div>;
