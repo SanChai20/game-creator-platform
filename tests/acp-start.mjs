@@ -195,7 +195,7 @@ test('start.sh refuses a download that does not match its sum, and runs nothing'
 test('the bridge with no agent: asks for no access of its own and says so in its meta (source checks)', () => {
   const bin = read('acp-bridge/bin/hearthcade-acp.mjs'), hub = read('src/acp.ts');
   assert.match(bin, /starter \? \{ bridge: bridgeId, starter: true, agent: 'Workbench'/);
-  assert.match(bin, /meta: starter \? \{ host, cwd, os: platform\(\), version: PKG\.version, startedAt, launch: true, starter: true \}/);
+  assert.match(bin, /meta: starter \? \{ host, cwd, os: platform\(\), version: PKG\.version, startedAt, launch: true, starter: true, takeover: true \}/);
   assert.match(bin, /if \(!core\) return;\s+\/\/ a starter has no agent to talk to/);
   // the site gives a starter no grant, and the hub never lets it be an agent or a team member
   assert.match(hub, /if \(p\.starter === true\) \{[\s\S]{0,400}grant_id[\s\S]{0,200}null, 'Workbench'/);

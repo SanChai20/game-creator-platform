@@ -311,7 +311,7 @@ export const acpCleanupStmts = (env: Env, t: number) => [
 ];
 
 // ----- the relay ---------------------------------------------------------------------------------------------------------
-type Tag = { kind: 'view' | 'bridge'; id: string; uid: string; link?: string; starter?: boolean; meta?: Record<string, unknown> | null; at: number; seen?: number; caps?: string[] };
+type Tag = { kind: 'view' | 'bridge'; id: string; uid: string; link?: string; starter?: boolean; accepted?: boolean; meta?: Record<string, unknown> | null; at: number; seen?: number; caps?: string[] };
 /** What a page may send to an agent's bridge. Everything else from a page (a task, a team's state) is the hub's to send. */
 const VIEW_TO_BRIDGE = new Set(['hello', 'transcript', 'rpc', 'cancel', 'answer', 'restart', 'launch', 'quit']);
 /** What the hub tells agents about their capabilities: a fixed vocabulary, nothing an agent can make up. */
@@ -361,7 +361,6 @@ export class AcpHub extends DurableObject<Env> {
       if (alike().length >= max) for (const b of alike()) if (this.stale(b.t)) this.retire(b.ws, 4008, 'Gone quiet');
       if (alike().length >= max) { pair[1].close(4029, starter ? `At most ${max} folders can be connected at once.` : `At most ${max} agents can be connected at once.`); return new Response(null, { status: 101, webSocket: pair[0] }); }
       pair[1].serializeAttachment({ kind, id, uid, link: q.get('link') || '', starter, meta: null, at: Date.now() } satisfies Tag);
-      this.put(pair[1], JSON.stringify({ type: 'accepted' }));
       this.announce();
       for (const v of this.views()) this.put(pair[1], JSON.stringify({ type: 'view_open', from: v.t.id }));
       if (was.length) await this.syncTeams(was.map((b) => teamPlace(b.t.link, b.t.meta)));
@@ -430,18 +429,25 @@ export class AcpHub extends DurableObject<Env> {
       // whether it is one is what the hub learned when it connected (it has no grant), not what its meta says
       if (t.starter ?? meta.starter === true) { for (const k of ['agent', 'agentId', 'child', 'team', 'ready', 'instance']) delete safe[k]; safe.starter = true; safe.launch = true; }
       // one of each agent per folder: a second run of the same agent in the same folder on the same computer is turned
-      // away, unless the first one has gone quiet (a computer that slept or crashed leaves its socket behind for a while)
+      // away, unless the first one has gone quiet (a computer that slept or crashed leaves its socket behind for a while),
+      // or the new one knows the first has ended (takeover: a starter that found no workbench running in this folder on
+      // this computer, and the agents it starts; both from the same computer, so the same link)
+      const takeover = meta.takeover === true;
       const key = agentPlaceKey(t.link, safe), gone: (string | null)[] = [];
       if (key) {
         for (const o of this.bridges()) {
           if (o.t.id === t.id || agentPlaceKey(o.t.link, o.t.meta) !== key) continue;
-          if (Date.now() - Math.max(o.t.seen || 0, o.t.at) > 75_000) { this.retire(o.ws, 4009, 'Replaced'); gone.push(teamPlace(o.t.link, o.t.meta)); continue; }
+          if ((takeover && (o.t.meta?.child === true || o.t.meta?.starter === true)) || Date.now() - Math.max(o.t.seen || 0, o.t.at) > 75_000) { this.retire(o.ws, 4009, 'Replaced'); gone.push(teamPlace(o.t.link, o.t.meta)); continue; }
           try { ws.close(4409, `${String(safe.agent || (safe.starter ? 'The workbench' : 'This agent')).slice(0, 60)} is already running in this folder on ${String(safe.host || 'this computer').slice(0, 60)}.`); } catch { /* closed */ }
           return;
         }
       }
       const before = teamPlace(t.link, t.meta);
-      t.meta = safe; t.seen = Date.now(); ws.serializeAttachment(t);
+      const first = !t.accepted;
+      t.meta = safe; t.seen = Date.now(); t.accepted = true; ws.serializeAttachment(t);
+      // let in: there was room, and it is the only one of its kind in the folder. Only now does a bridge start its agent,
+      // or the agents a folder had last time
+      if (first) this.put(ws, JSON.stringify({ type: 'accepted' }));
       this.announce();
       await this.syncTeams([teamPlace(t.link, safe), before, ...gone]);
       return;

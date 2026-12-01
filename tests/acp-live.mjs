@@ -219,10 +219,15 @@ async function main() {
   ok('a page starts another known agent in the same folder, one of each, and stops it');
 
   // ---- a second agent on the same machine, then removing the machine --------------------------------------------
-  const b2 = startBridge(home);
+  // (another agent: the same one again in this folder is turned away, below)
+  const b2 = startBridge(home, ['--name', 'Second']);
   await b2.wait(/Connected to the console/);
-  const both = await v1.until((m) => m.type === 'bridges' && m.bridges.filter((b) => b.agent).length === 2);
+  const both = await v1.until((m) => m.type === 'bridges' && m.bridges.filter((b) => b.agent).length === 2 && m.bridges.some((b) => b.agent === 'Second'));
   assert.equal(both.bridges.length, 2);
+  const dup = startBridge(home);
+  await dup.wait(/node is already running in/);
+  assert.equal(await dup.exited, 1);
+  assert.ok(!/Connected to the console/.test(dup.text()), 'turned away before it says it is in');
   ok('a second agent joins without pairing again (the machine is remembered)');
   const links = must(await owner.get('/api/acp/overview')).links;
   assert.equal(links.length, 1);
