@@ -596,7 +596,8 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-foot { box-sizing: border-box; flex: none; display: flex; align-items: center; gap: 8px; min-height: var(--wb-foot); border-top: 1px solid var(--line); }
 .wb-side-foot { position: sticky; bottom: 0; margin-top: auto; padding: 0 8px; background: var(--surface); }
 .wb-rail-foot { padding: 0 12px; }
-.wb-rail-h { display: flex; align-items: center; padding: 0 12px; }
+.wb-rail-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 8px 0 12px; }
+.wb-side-acts { display: inline-flex; align-items: center; gap: 4px; }
 
 /* ---- the left panel: Agents [Add], then each folder's team as a tree, then Sessions [New] ----------------------------
    Every row and header shares one grid: 8px from the panel edge to a row's plate, 16px to its text, and the buttons on
