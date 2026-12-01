@@ -30,7 +30,10 @@ import * as Team from './acp-team';
 export const BRIDGE_VERSION: string = BRIDGE_PKG.version;
 export const BRIDGE_FILE = `hearthcade-acp-${BRIDGE_VERSION}.tgz`;
 const PAIR_TTL_S = 900, PAIR_INTERVAL_S = 3, LINK_TTL_DAYS = 90;
-const MAX_VIEWS = 24, MAX_BRIDGES = 8;
+// Agents connected at once (a folder's starter, which runs no agent, has its own allowance and holds none of these).
+// A bridge that has not pinged for STALE_MS (every 25 s it does) is gone, its computer asleep or off the network: it
+// holds no place either, and is let go when room is needed.
+const MAX_VIEWS = 24, MAX_AGENTS = 24, MAX_STARTERS = 12, STALE_MS = 90_000;
 const MAX_VIEW_MSG = 16 * 1024 * 1024, MAX_BRIDGE_MSG = 32 * 1024 * 1024;
 const ALPHABET = 'BCDFGHJKLMNPQRSTVWXZ';
 
@@ -212,11 +215,11 @@ export function acpMachine(exchange: TokenExchange) {
     const { link, user } = await linkBySecret(c.env, c.req.raw);
     const bridgeId = clean(c.req.query('bridge'), 64);
     if (!/^[\w-]{8,64}$/.test(bridgeId)) throw bad('bridge is required.');
-    const known = await c.env.DB.prepare('SELECT stopped_at FROM acp_bridges WHERE id = ? AND link_id = ?').bind(bridgeId, link.id).first<{ stopped_at: number | null }>();
+    const known = await c.env.DB.prepare('SELECT stopped_at, grant_id, agent FROM acp_bridges WHERE id = ? AND link_id = ?').bind(bridgeId, link.id).first<{ stopped_at: number | null; grant_id: string | null; agent: string }>();
     if (!known || known.stopped_at) throw new AppError(410, 'This run of the bridge has ended. Start it again.', 'gone');
     if (c.req.header('upgrade') !== 'websocket') throw new AppError(426, 'Expected a WebSocket.', 'upgrade_required');
     const url = new URL(c.req.url);
-    url.search = `?kind=bridge&uid=${encodeURIComponent(user.id)}&id=${encodeURIComponent(bridgeId)}&link=${encodeURIComponent(link.id)}`;
+    url.search = `?kind=bridge&uid=${encodeURIComponent(user.id)}&id=${encodeURIComponent(bridgeId)}&link=${encodeURIComponent(link.id)}${!known.grant_id && known.agent === 'Workbench' ? '&starter=1' : ''}`;   // a folder's starter runs no agent, so it has no grant
     return acpHub(c.env, user.id).fetch(new Request(url, c.req.raw));
   });
   return r;
@@ -303,7 +306,7 @@ export const acpCleanupStmts = (env: Env, t: number) => [
 ];
 
 // ----- the relay ---------------------------------------------------------------------------------------------------------
-type Tag = { kind: 'view' | 'bridge'; id: string; uid: string; link?: string; meta?: Record<string, unknown> | null; at: number; seen?: number; caps?: string[] };
+type Tag = { kind: 'view' | 'bridge'; id: string; uid: string; link?: string; starter?: boolean; meta?: Record<string, unknown> | null; at: number; seen?: number; caps?: string[] };
 /** What a page may send to an agent's bridge. Everything else from a page (a task, a team's state) is the hub's to send. */
 const VIEW_TO_BRIDGE = new Set(['hello', 'transcript', 'rpc', 'cancel', 'answer', 'restart', 'launch', 'quit']);
 /** What the hub tells agents about their capabilities: a fixed vocabulary, nothing an agent can make up. */
@@ -323,6 +326,8 @@ export class AcpHub extends DurableObject<Env> {
   private put(ws: WebSocket, data: string) { try { ws.send(data); } catch { /* closing */ } }
   /** Closes a socket this turn: it leaves the lists at once (getWebSockets still has it until webSocketClose runs). */
   private retire(ws: WebSocket, code: number, reason: string) { this.closing.add(ws); try { ws.close(code, reason); } catch { /* closed */ } }
+  private isStarter(t: Tag) { return t.starter ?? t.meta?.starter === true; }
+  private stale(t: Tag) { return Date.now() - Math.max(t.seen || 0, t.at) > STALE_MS; }
   /** The bridges connected now (their ids), for the grant clean-up in /acp/v1/bridges. */
   async connectedBridges(): Promise<string[]> { return this.bridges().map((b) => b.t.id); }
   private list() {
@@ -346,8 +351,12 @@ export class AcpHub extends DurableObject<Env> {
       // the same run reconnecting replaces its old socket
       const was = this.bridges().filter((b) => b.t.id === id);
       for (const b of was) this.retire(b.ws, 4009, 'Replaced');
-      if (this.bridges().filter((b) => b.t.id !== id).length >= MAX_BRIDGES) { pair[1].close(4029, `At most ${MAX_BRIDGES} agents can be connected at once.`); return new Response(null, { status: 101, webSocket: pair[0] }); }
-      pair[1].serializeAttachment({ kind, id, uid, link: q.get('link') || '', meta: null, at: Date.now() } satisfies Tag);
+      const starter = q.get('starter') === '1', max = starter ? MAX_STARTERS : MAX_AGENTS;
+      const alike = () => this.bridges().filter((b) => b.t.id !== id && this.isStarter(b.t) === starter);
+      if (alike().length >= max) for (const b of alike()) if (this.stale(b.t)) this.retire(b.ws, 4008, 'Gone quiet');
+      if (alike().length >= max) { pair[1].close(4029, starter ? `At most ${max} folders can be connected at once.` : `At most ${max} agents can be connected at once.`); return new Response(null, { status: 101, webSocket: pair[0] }); }
+      pair[1].serializeAttachment({ kind, id, uid, link: q.get('link') || '', starter, meta: null, at: Date.now() } satisfies Tag);
+      this.put(pair[1], JSON.stringify({ type: 'accepted' }));
       this.announce();
       for (const v of this.views()) this.put(pair[1], JSON.stringify({ type: 'view_open', from: v.t.id }));
       if (was.length) await this.syncTeams(was.map((b) => teamPlace(b.t.link, b.t.meta)));
@@ -384,6 +393,11 @@ export class AcpHub extends DurableObject<Env> {
       if (!VIEW_TO_BRIDGE.has(m.type)) return;
       const target = String(m.b || '');
       const b = this.bridges().find((x) => x.t.id === target);
+      // no room for one more agent: the page hears it now, rather than from an agent that starts and is turned away
+      if (b && m.type === 'launch' && this.bridges().filter((x) => !this.isStarter(x.t) && !this.stale(x.t)).length >= MAX_AGENTS) {
+        this.put(ws, JSON.stringify({ type: 'launch_result', b: target, id: m.id ?? null, agentId: m.agentId ?? null, ok: false, error: `${MAX_AGENTS} agents are connected already, the most at once. Stop one you no longer need (its ⋯ menu, or Ctrl+C in its terminal), then add this one.` }));
+        return;
+      }
       if (!b) {
         this.put(ws, JSON.stringify(m.type === 'rpc' ? { type: 'rpc_result', b: target, id: m.id, error: { code: -32000, message: 'This agent is not connected any more.' } } : { type: 'offline', b: target }));
         return;
