@@ -259,13 +259,13 @@ if (systemFolder(cwd)) {
   say('');
 }
 
-let attempt = 0, stopping = false;
+let attempt = 0, stopping = false, accepted = false, full = false;
 function connect() {
   // Node's WebSocket fires only "error", never "close", when the connection cannot open (server down or restarting),
   // so both handlers lead here and each socket schedules its retry once.
   const sock = new WebSocket(S.ws, { headers: { authorization: `Bearer ${secret}`, 'user-agent': UA } });
   let retried = false;
-  const retry = (code) => {
+  const retry = (code, reason = '') => {
     if (retried || stopping) return; retried = true;
     const was = wsOpen && ws === sock; if (ws === sock) wsOpen = false;
     if (code === 4409 && starter) { say(red('✗ ') + `The workbench is already running in ${cwd} on this computer. Use that one, or run this in another folder.`); shutdown(1); return; }
@@ -273,7 +273,13 @@ function connect() {
     if (code === 4410) { say(red('✗ ') + 'This run of the bridge has ended. Run the command again to start it.'); shutdown(1); return; }
     if (code === 4401 || code === 4403) { forget(); say(red('✗ ') + 'This machine was disconnected in the console. Run the command again to connect it.'); shutdown(1); return; }
     // trying again would only be turned away again (or push out the run that took this one's place)
-    if (code === 4029) { say(red('✗ ') + 'Too many agents are connected to your workbench at once. Stop one (in the console or its terminal) and run this again.'); shutdown(1); return; }
+    if (code === 4029 && accepted) {
+      // a run that was in already (it lost its connection and came back while the workbench was full): it waits for a
+      // place rather than stopping an agent that may be working
+      if (!full) say(dim('bridge │ ') + yellow(`${reason || 'Too many agents are connected at once.'} Waiting for one to stop…`));
+      full = true; setTimeout(connect, 30_000 + Math.random() * 5_000); return;
+    }
+    if (code === 4029) { say(red('✗ ') + `${reason || 'Too many agents are connected to your workbench at once.'} Stop one you no longer need (in the console or in its terminal), then run this again.`); shutdown(1); return; }
     if (code === 4000) { say(red('✗ ') + 'The workbench refused this connection. Run the command again; if it keeps happening, run it with --new.'); shutdown(1); return; }
     const wait = Math.min(30_000, 500 * 2 ** attempt++) + Math.random() * 500;
     if (was || attempt === 1) say(dim('bridge │ ') + `Lost the connection to the console; reconnecting…`);
@@ -286,13 +292,18 @@ function connect() {
     const kept = outbox; outbox = [];
     for (const m of kept) sendWs(m);
     if (core) { core.send(core.state()); core.team?.sendCaps(true); core.team?.resync(); }
-    say(green('✓ ') + (starter
-      ? `Connected. Pick an agent in the workbench page (${S.workbench}) to start it in ${cwd}. Leave this running while you work; press Ctrl+C to stop.`
-      : 'Connected to the console. Leave this running while you work; press Ctrl+C to stop.'));
   };
   ws.onmessage = (ev) => {
     let m; try { m = JSON.parse(String(ev.data)); } catch { return; }
     if (m.type === 'ping') return;
+    // the workbench let this run in (there was room for it): only now does its agent start
+    if (m.type === 'accepted') {
+      if (full) say(dim('bridge │ ') + 'Back in the workbench.');
+      else if (!accepted) say(green('✓ ') + (starter
+      ? `Connected. Pick an agent in the workbench page (${S.workbench}) to start it in ${cwd}. Leave this running while you work; press Ctrl+C to stop.`
+      : 'Connected to the console. Leave this running while you work; press Ctrl+C to stop.'));
+      accepted = true; full = false; startAgent(); return;
+    }
     if (m.type === 'view_open') { if (verbose) say(dim('bridge │ a console page joined')); return; }
     if (m.type === 'view_close') return;
     if (m.type === 'launch') { launch(m); return; }
@@ -301,7 +312,7 @@ function connect() {
     if (m.type === 'rpc' && m.method === 'session/prompt') say(dim('bridge │ ') + 'Message from the console');
     core.onView(m).catch((e) => say(dim('bridge │ ') + red(String(e?.message || e))));
   };
-  ws.onclose = (ev) => retry(ev.code);
+  ws.onclose = (ev) => retry(ev.code, String(ev.reason || ''));
   // an error on an open socket is followed by "close" (which may carry 4401); one that never opened gets no "close"
   ws.onerror = () => {
     if (sock.readyState === WebSocket.OPEN) return;
@@ -323,7 +334,12 @@ const slow = core && setInterval(() => {
   if (p.stalled) say(dim('bridge │ ') + yellow('Nothing has changed for 5 minutes. If it stays stuck, press Retry in the console or Ctrl+C and run the command again.'));
 }, 20_000);
 slow?.unref();
-core?.start().then(() => {
+// The agent starts once the workbench has let this run in, so an agent that would be turned away (too many connected)
+// never starts (the site and this bridge ship together, so the site always says it).
+let agentStarted = false;
+function startAgent() {
+  if (agentStarted || !core) return; agentStarted = true;
+  core.start().then(() => {
   clearInterval(slow);
   if (core.status === 'ready') say(green('✓ ') + `${core.init?.agentInfo?.title || core.init?.agentInfo?.name || agent.name} is ready.`);
   else {
@@ -331,7 +347,8 @@ core?.start().then(() => {
     if (core.status === 'failed' && agent.command === 'uvx' && /not found/i.test(core.statusDetail)) say(`  ${agent.name} runs with uv. Install uv first: https://docs.astral.sh/uv/getting-started/installation/`);
     else if (core.status === 'failed' && agent.website && /not found/i.test(core.statusDetail)) say(`  Install ${agent.name} first: ${agent.website}`);
   }
-});
+  });
+}
 
 // ----- more agents in this folder, started from the console ("Add an agent") ----------------------------------------
 // Each one is this same program run again for a known agent, as a child process: it connects on its own, so it shows
