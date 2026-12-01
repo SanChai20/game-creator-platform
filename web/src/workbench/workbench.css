@@ -62,14 +62,14 @@
 .wb-session > span { font-weight: 600; font-size: 13px; }
 .wb-session small { display: flex; align-items: center; gap: 6px; }
 
-.wb-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; container: center / inline-size; }
+.wb-main { --wb-pad: clamp(12px, 3vw, 40px); display: flex; flex-direction: column; min-width: 0; min-height: 0; container: center / inline-size; }
 /* the conversation squeezed by the preview or a small screen: the header keeps icons only, so the title keeps its room */
 @container center (max-width: 520px) {
   .wb-top { gap: 4px; padding: 0 8px; }
   .wb-back { width: 28px; height: 28px; padding: 0; justify-content: center; }
   .wb-back span, .wb-pv-btn span { display: none; }
   .wb-pv-btn { width: 28px; padding: 0; justify-content: center; }
-  .wb-scroll, .wb-compose { padding-left: 12px; padding-right: 12px; }
+  .wb-main { --wb-pad: 12px; }
 }
 .wb-top { display: flex; align-items: center; gap: 8px; padding: 0 10px 0 12px; border-bottom: 1px solid var(--line); }
 .wb-top .stack { gap: 1px; }
@@ -84,7 +84,7 @@
 .wb.side-off.rail-off { grid-template-columns: minmax(0, 1fr); }
 .wb.side-off .wb-side, .wb.rail-off .wb-rail { display: none; }
 
-.wb-scroll { flex: 1; min-height: 0; overflow: auto; padding: 16px clamp(12px, 3vw, 36px) 12px; scroll-behavior: auto; }
+.wb-scroll { flex: 1; min-height: 0; overflow: auto; padding: 16px var(--wb-pad) 12px; scroll-behavior: auto; }
 .wb-thread { display: flex; flex-direction: column; gap: 8px; width: 100%; max-width: 800px; min-height: 100%; margin: 0 auto; }
 .wb-trim { text-align: center; }
 .wb-msg { line-height: 1.55; overflow-wrap: anywhere; font-size: 14px; }
@@ -138,7 +138,7 @@
 .wb-suggest button { padding: 9px 12px; border-radius: var(--r-card); background: rgb(var(--text-rgb) / .045); color: var(--text); text-align: left; font-size: var(--fs-sm); line-height: 1.45; cursor: pointer; }
 .wb-suggest button:hover { border-color: var(--line-3); background: rgb(var(--text-rgb) / .04); }
 
-.wb-compose { position: relative; container: compose / inline-size; display: grid; gap: 4px; padding: 8px clamp(12px, 3vw, 40px) 10px; background: linear-gradient(to bottom, transparent, var(--surface) 14px); }
+.wb-compose { position: relative; container: compose / inline-size; display: grid; gap: 4px; padding: 8px calc(var(--wb-pad) + var(--sbw, 0px)) 10px var(--wb-pad); background: linear-gradient(to bottom, transparent, var(--surface) 14px); }
 .wb-compose > * { width: 100%; max-width: 800px; margin: 0 auto; }
 .wb-box { display: grid; gap: 2px; padding: 4px 6px 6px; border-radius: 16px; background: rgb(var(--text-rgb) / .045); transition: border-color var(--dur-fast), box-shadow var(--dur-fast); }
 .wb-box:focus-within { border-color: var(--line-3); box-shadow: var(--shadow-2, var(--shadow-1)); }
@@ -481,7 +481,7 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-ask { background: rgb(var(--warn-rgb) / .09); }
 
 /* the plan, one line above the message box while the side panel is closed */
-.wb-planbar { width: min(800px, calc(100% - 2 * clamp(14px, 4vw, 44px))); margin: 0 auto 6px; border-radius: 12px; background: rgb(var(--text-rgb) / .045); font-size: 13px; }
+.wb-planbar { width: min(800px, calc(100% - 2 * var(--wb-pad) - var(--sbw, 0px))); margin: 0 auto 6px; translate: calc(var(--sbw, 0px) / -2); border-radius: 12px; background: rgb(var(--text-rgb) / .045); font-size: 13px; }
 .wb-planbar > summary { display: flex; align-items: center; gap: 10px; min-width: 0; height: 34px; padding: 0 12px; list-style: none; cursor: pointer; color: var(--text-2); }
 .wb-planbar > summary::-webkit-details-marker { display: none; }
 .wb-planbar[open] > summary .wb-chev { transform: rotate(90deg); }
@@ -494,7 +494,7 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-plan-stale { margin: 0 0 8px; padding: 7px 10px; border-radius: 8px; background: rgb(var(--warn-rgb) / .1); color: var(--text-2); font-size: 12px; line-height: 1.45; }
 
 /* messages waiting for the turn to end, just above the message box */
-.wb-queue { display: grid; gap: 2px; width: min(800px, calc(100% - 2 * clamp(12px, 3vw, 40px))); margin: 0 auto 6px; padding: 6px; border-radius: 12px; background: rgb(var(--text-rgb) / .045); font-size: 13px; }
+.wb-queue { display: grid; gap: 2px; width: min(800px, calc(100% - 2 * var(--wb-pad) - var(--sbw, 0px))); margin: 0 auto 6px; translate: calc(var(--sbw, 0px) / -2); padding: 6px; border-radius: 12px; background: rgb(var(--text-rgb) / .045); font-size: 13px; }
 .wb-queue-h { padding: 2px 8px 4px; color: var(--text-3); font-size: 11.5px; font-weight: 600; }
 .wb-queue-row { display: flex; align-items: center; gap: 6px; min-width: 0; height: 32px; padding: 0 4px 0 8px; border-radius: 8px; }
 .wb-queue-row:hover { background: rgb(var(--text-rgb) / .05); }
@@ -513,9 +513,9 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-lead { flex: none; padding: 2px 8px; border-radius: 999px; background: var(--text); color: var(--on-text); }
 .wb-team-paused { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: var(--fs-sm); color: var(--text-2); }
 .wb-team-paused b { color: var(--text); }
-.wb-team-paused-bar { padding: 6px clamp(12px, 3vw, 40px) 0; }
+.wb-team-paused-bar { padding: 6px calc(var(--wb-pad) + var(--sbw, 0px)) 0 var(--wb-pad); }
 .wb-team-paused-bar > * { max-width: 800px; margin: 0 auto; }
-.wb-memberbar, .wb-stepin { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; width: 100%; max-width: 800px; margin: 0 auto; padding: 12px clamp(12px, 3vw, 40px) 14px; color: var(--text-2); font-size: var(--fs-sm); line-height: 1.5; }
+.wb-memberbar, .wb-stepin { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; width: 100%; max-width: calc(800px + 2 * var(--wb-pad)); margin: 0 auto; padding: 12px var(--wb-pad) 14px; translate: calc(var(--sbw, 0px) / -2); color: var(--text-2); font-size: var(--fs-sm); line-height: 1.5; }
 .wb-memberbar { border-top: 1px solid var(--line); max-width: none; }
 .wb-memberbar > span { max-width: 640px; }
 .wb-stepin { padding-bottom: 0; }
