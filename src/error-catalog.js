@@ -18,6 +18,7 @@ export const ERRORS = {
   "acp.could_issue_agent_s": "Could not issue the agent's access. Try again.",
   "acp.workbench_available_here": "The workbench is not available here.",
   "acp.run_bridge_has_ended": "This run of the bridge has ended. Start it again.",
+  "acp.bridge_id_in_use": "That bridge id is in use. Start the bridge again.",
   "acp.expected_websocket": "Expected a WebSocket.",
   "acp.code_complete_looks_like": "That code is not complete. It looks like ABCD-EFGH.",
   "acp.code_valid_any_more": "That code is not valid any more. Run the command again.",

@@ -295,6 +295,11 @@ test('a build whose file names change every time syncs again: the old files coun
   const plan = await planSync(env, game, 'p1', two, true);
   assert.deepEqual(plan.delete, ['Build/a1b2.wasm']);
   assert.deepEqual(plan.pending, { bytes: first.byteLength, files: 1 });
+  // only the files the plan asked for may use that room (src/routes/upload.ts pendingFor)
+  assert.deepEqual(plan.planned, { 'Build/c3d4.wasm': second.byteLength });
+  // a body with no Content-Length is held in memory: over STREAM_FROM it is refused, not read
+  const chunked = new Request('https://x/', { method: 'PUT', body: new ReadableStream({ start(c) { c.enqueue(third); c.close(); } }), duplex: 'half' });
+  await assert.rejects(putStream(env, game, 'p1', 'Build/big.wasm', chunked), (e) => e.code === 'length_required');
   await assert.rejects(put('Build/c3d4.wasm', second), (e) => e.code === 'storage_full');   // without the plan there is no room
   await put('Build/c3d4.wasm', second, plan.pending);
   // never more than twice the game's storage, whatever a plan sets aside: a third build before any commit is refused
@@ -476,6 +481,18 @@ test('a Cocos Creator 3 page: its SystemJS import map names its bare imports', a
   assert.deepEqual(r.errors.map((e) => e.message), []);
   assert.equal(r.manifest.engine.id, 'cocos');
   assert.equal(r.manifest.engine.autoAdapt, false);   // the game calls GCP.ready() itself
+});
+
+test('a file named like the engine\'s does not hide the game\'s own code (review)', () => {
+  // an empty marker file used to make main.js/index.js (Cocos) or all of libs/ (an empty .ls: LayaAir) the engine's
+  const cocos = detectEngine(list(['index.html', 'cocos-js/a.js', 'main.js', 'index.js', 'application.js']), { 'index.html': '' });
+  assert.equal(cocos.id, 'cocos');
+  for (const f of ['main.js', 'index.js', 'application.js']) assert.ok(!cocos.vendorPaths.has(f), f);
+  assert.ok(cocos.vendorPaths.has('cocos-js/a.js'));
+  const laya = detectEngine(list(['index.html', 'scene.ls', 'libs/game.js']), { 'index.html': '' });
+  assert.notEqual(laya.id, 'laya'); assert.ok(!laya.vendorPaths.has('libs/game.js'));
+  const rpg = detectEngine(list(['index.html', 'js/rmmz_core.js', 'js/main.js']), { 'index.html': '' });
+  assert.equal(rpg.id, 'rpgmaker'); assert.ok(!rpg.vendorPaths.has('js/main.js'));
 });
 
 test('a page that plays a game needing threads is cross-origin isolated; other pages are not', async () => {

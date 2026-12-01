@@ -3975,7 +3975,7 @@
  "e.g. boss-fight or anna/menus": "p. ej. boss-fight o anna/menus",
  "earned": "ganado",
  "edited": "editado",
- "empty: anywhere in this folder. During a task, a request to write elsewhere is turned down.": "vacío: en cualquier parte de esta carpeta. Durante una tarea, se rechaza escribir en otro sitio.",
+ "empty: anywhere in this folder. During a task, a file edit elsewhere is turned down. Commands it runs in a terminal are not limited by this.": "vacío: en cualquier lugar de esta carpeta. Durante una tarea, se rechaza editar archivos en otro sitio. Los comandos que ejecuta en una terminal no tienen este límite.",
  "ended": "vencida",
  "endpoint: this browser's subscription.": "endpoint: la suscripción de este navegador.",
  "ends_at must be at least an hour after starts_at.": "El final debe ser al menos una hora después del inicio.",
@@ -4351,5 +4351,6 @@
  "{title} is yours.": "{title} ya es tuyo.",
  "{total} in all": "{total} en total",
  "{used} of {size} ({pct}%)": "{used} de {size} ({pct}%)",
- "© {year} {op}. All rights reserved.": "© {year} {op}. Todos los derechos reservados."
+ "© {year} {op}. All rights reserved.": "© {year} {op}. Todos los derechos reservados.",
+ "That bridge id is in use. Start the bridge again.": "Ese id de puente está en uso. Vuelve a iniciar el puente."
 }

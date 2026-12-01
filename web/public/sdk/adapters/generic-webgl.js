@@ -45,21 +45,25 @@
     if (now - lastSent >= PROGRESS_MS) { lastSent = now; try { G.progress(shown); } catch (e) { /* the SDK reports it */ } }
     else if (!timer) timer = setTimeout(function () { timer = 0; lastSent = performance.now(); if (!A.done) try { G.progress(shown); } catch (e) { /* the SDK reports it */ } }, PROGRESS_MS);
   };
-  var expected = 0, received = 0, open = 0, lastBusy = performance.now();
-  function started() { open++; lastBusy = performance.now(); }
-  function ended(size) { open = Math.max(0, open - 1); lastBusy = performance.now(); received += size; if (expected > 0) A.progress(received / expected); }
+  // XMLHttpRequest says when a body has arrived and how big it was: those bytes are the measure, held back while other
+  // requests are still open (a small file that ends first is not most of the download). fetch() only says when the
+  // headers are in (reading the body would need a second copy), so a fetch counts as a step towards an estimate that
+  // grows with each one and never passes 0.8: a first small file does not fill the bar while the big one still loads.
+  var expected = 0, received = 0, open = 0, xOpen = 0, xDone = 0, fetched = 0, lastBusy = performance.now();
+  function started(xhr) { open++; if (xhr) xOpen++; lastBusy = performance.now(); }
+  function ended(size, xhr) {
+    open = Math.max(0, open - 1); lastBusy = performance.now();
+    if (xhr) { xOpen = Math.max(0, xOpen - 1); xDone++; received += size; } else fetched++;
+    var bytes = expected > 0 ? Math.min(1, received / expected) * (xDone / (xDone + xOpen)) : 0;
+    var steps = fetched ? 0.8 * (1 - 1 / (1 + fetched / 3)) : 0;
+    A.progress(Math.max(bytes, steps));
+  }
   patch(window, 'fetch', function (F) {
     return function () {
       var p = F.apply(this, arguments);
       if (A.done || !p || typeof p.then !== 'function') return p;
-      started();
-      p.then(function (r) {
-        var n = 0; try { n = +r.headers.get('content-length') || 0; } catch (e) { n = 0; }
-        expected += n;
-        // the size counts once the body has arrived; a clone would hold a second copy, so the response is left alone
-        // and the request counts as done when its headers are in
-        ended(n);
-      }, function () { ended(0); });
+      started(false);
+      p.then(function () { ended(0, false); }, function () { ended(0, false); });
       return p;
     };
   });
@@ -69,10 +73,10 @@
       return function () {
         var x = this, n = 0;
         if (!A.done) {
-          started();
+          started(true);
           try {
             x.addEventListener('progress', function (e) { if (e.lengthComputable && !n) { n = e.total; expected += n; } });
-            x.addEventListener('loadend', function () { ended(n); });
+            x.addEventListener('loadend', function () { ended(n, true); });
           } catch (e) { /* not counted */ }
         }
         return send.apply(this, arguments);

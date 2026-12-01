@@ -164,8 +164,9 @@ public class HearthCadeWindow : EditorWindow {
   void OnEnable() {
     if (!File.Exists(Config)) return;
     var json = File.ReadAllText(Config);
-    var p = Regex.Match(json, "\"project\"\\s*:\\s*\"([^\"]+)\""); if (p.Success) project = p.Groups[1].Value;
-    var b = Regex.Match(json, "\"build\"\\s*:\\s*\"([^\"]+)\""); if (b.Success) folder = b.Groups[1].Value;
+    // a JSON string, escapes and all ("Build\\\\WebGL" on Windows), read back as the text it holds
+    var p = Regex.Match(json, "\"project\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\""); if (p.Success) project = Regex.Unescape(p.Groups[1].Value);
+    var b = Regex.Match(json, "\"build\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\""); if (b.Success) folder = Regex.Unescape(b.Groups[1].Value);
   }
 
   void OnGUI() {
@@ -211,12 +212,16 @@ public class HearthCadeWindow : EditorWindow {
     Run(args);
   }
 
-  // One argument of the command line. A backslash right before the closing quote would escape it (a folder written as
-  // "Builds\", a note that ends in one), so trailing backslashes are doubled.
+  // One argument of the command line, quoted the way programs read it back: a quote inside is escaped (a note keeps
+  // its quotes), and backslashes before a quote or the closing quote are doubled (a folder written as "Builds\").
   static string Q(string s) {
-    s = s.Replace("\"", "'");
-    int n = 0; while (n < s.Length && s[s.Length - 1 - n] == '\\') n++;
-    return "\"" + s + new string('\\', n) + "\"";
+    var q = new StringBuilder("\""); int bs = 0;
+    foreach (var ch in s) {
+      if (ch == '\\') { bs++; continue; }
+      if (ch == '"') { q.Append('\\', bs * 2 + 1).Append('"'); bs = 0; continue; }
+      q.Append('\\', bs).Append(ch); bs = 0;
+    }
+    return q.Append('\\', bs * 2).Append('"').ToString();
   }
 
   void Run(string args) {

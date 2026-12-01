@@ -924,11 +924,20 @@ function RowIcon({ x, tone, label }: { x: BridgeState; tone: string; label: stri
   return <span className="wb-row-ico"><AgentMark id={x.info.agentId || x.info.agent || ''} name={agentTitle(x)} size="xs" /><span className={`wb-dot ${tone}`} role="img" aria-label={label} /></span>;
 }
 
+/** fold() once per transcript length: the conversation and the side rail read the same transcript, and a streamed
+    chunk would otherwise fold the whole of it twice. */
+const foldCache = new WeakMap<object, { n: number; r: ReturnType<typeof fold> }>();
+function folded(entries: Parameters<typeof fold>[0]): ReturnType<typeof fold> {
+  const c = foldCache.get(entries);
+  if (c && c.n === entries.length) return c.r;
+  const r = fold(entries); foldCache.set(entries, { n: entries.length, r }); return r;
+}
+
 // ----- one conversation -------------------------------------------------------------------------------------------
 function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff, otherAsks = 0, railOff, onPreview, previewOn }: { b: BridgeState; s: SessionInfo | null; tm: ReturnType<typeof teamOf>; autoStart: boolean; onSession: (id: string) => void; onRail: () => void; onSide: () => void; sideOff: boolean; otherAsks?: number; railOff: boolean; onPreview: () => void; previewOn: boolean }) {
   const { toast } = useApp();
   const entries = (s && b.transcripts.get(s.sessionId)) || EMPTY;
-  const { items, plan, planStale } = useMemo(() => fold(entries), [entries, entries.length]);
+  const { items, plan, planStale } = useMemo(() => folded(entries), [entries, entries.length]);
   const rows = useMemo(() => groupSteps(items), [items]);
   const asks = [...b.asks.values()].filter((a) => s && a.sessionId === s.sessionId);
   // the steps the agent is taking right now: the last group, while the turn runs and nothing waits for an answer
@@ -1660,7 +1669,7 @@ function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled }: { b: Bri
 // ----- the side rail: plan, files, agent ----------------------------------------------------------------------------
 function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm: ReturnType<typeof teamOf>; onClose: () => void }) {
   const entries = (s && b.transcripts.get(s.sessionId)) || EMPTY;
-  const { plan, files, planStale } = useMemo(() => fold(entries), [entries, entries.length]);
+  const { plan, files, planStale } = useMemo(() => folded(entries), [entries, entries.length]);
   const loading = isRestoring(b, s);
   return (
     <>

@@ -74,7 +74,7 @@ test('every way in goes through the storage check', () => {
   assert.match(tools, /assertFits\(s, p, existing,/, 'zip import checks before unpacking');
   assert.match(read('src/release-gate.ts'), /overBudget\(s, p, v\.bytes, v\.file_count\)/, 'publish (the release gate)');
   for (const m of tools.matchAll(/putFile\([^)]*\)/g)) if (!/'gcp\.json'/.test(m[0])) assert.match(m[0], /, true(, [\w.]+)?\)$/, `${m[0]} skips the check only after checking`);
-  assert.match(upload, /putStream\(c\.env, project, t\.ws, path, c\.req\.raw, sha, sha \? pending : undefined\)/, 'a single upload goes through putStream');
+  assert.match(upload, /putStream\(c\.env, project, t\.ws, path, c\.req\.raw, sha, sha \? pendingFor\(path, declared\) : undefined\)/, 'a single upload goes through putStream');
   const sync = read('src/upload-sync.ts');
   assert.match(sync, /assertFits\(s, p, before, \[\{ path, size \}\], \[\], pending\);\n(.*\n)*?.*putFile\(env, p, path, bytes, true, ws\)/, 'a file, small or streamed, is checked with its size before it is written');
   assert.match(sync, /catch \(e\) \{ await deleteFile\(env, ws, path\); throw e; \}/, 'and again once it is in, when other files of the sync arrived meanwhile');

@@ -3994,7 +3994,7 @@
  "e.g. boss-fight or anna/menus": "例如 boss-fight 或 anna/menus",
  "earned": "累計收益",
  "edited": "已編輯",
- "empty: anywhere in this folder. During a task, a request to write elsewhere is turned down.": "留空表示整個資料夾。執行任務時，寫入其他位置的請求會被拒絕。",
+ "empty: anywhere in this folder. During a task, a file edit elsewhere is turned down. Commands it runs in a terminal are not limited by this.": "留空表示整個資料夾。執行任務時，編輯其他位置檔案的請求會被拒絕。它在終端機執行的指令不受此限制。",
  "ended": "已到期",
  "endpoint: this browser's subscription.": "endpoint：此瀏覽器的訂閱。",
  "ends_at must be at least an hour after starts_at.": "結束時間必須比開始時間至少晚一小時。",
@@ -4373,5 +4373,6 @@
  "{title} is yours.": "{title} 已歸你所有。",
  "{total} in all": "共 {total} 條",
  "{used} of {size} ({pct}%)": "已用 {used}，共 {size}（{pct}%）",
- "© {year} {op}. All rights reserved.": "© {year} {op}。保留所有權利。"
+ "© {year} {op}. All rights reserved.": "© {year} {op}。保留所有權利。",
+ "That bridge id is in use. Start the bridge again.": "該橋接 ID 已被占用，請重新啟動橋接。"
 }

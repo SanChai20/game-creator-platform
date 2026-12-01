@@ -3976,7 +3976,7 @@
  "e.g. boss-fight or anna/menus": "예: boss-fight 또는 anna/menus",
  "earned": "누적 수익",
  "edited": "수정됨",
- "empty: anywhere in this folder. During a task, a request to write elsewhere is turned down.": "비워 두면 이 폴더 전체. 작업 중에는 다른 곳에 쓰려는 요청이 거절됩니다.",
+ "empty: anywhere in this folder. During a task, a file edit elsewhere is turned down. Commands it runs in a terminal are not limited by this.": "비워 두면 이 폴더 어디에나. 작업 중 다른 위치의 파일 편집은 거부됩니다. 터미널에서 실행하는 명령은 이 제한을 받지 않습니다.",
  "ended": "만료됨",
  "endpoint: this browser's subscription.": "endpoint: 이 브라우저의 구독.",
  "ends_at must be at least an hour after starts_at.": "종료 시간은 시작 시간보다 최소 1시간 뒤여야 합니다.",
@@ -4352,5 +4352,6 @@
  "{title} is yours.": "이제 {title}은(는) 당신의 것입니다.",
  "{total} in all": "총 {total}개",
  "{used} of {size} ({pct}%)": "{used} / {size}({pct}%)",
- "© {year} {op}. All rights reserved.": "© {year} {op}. All rights reserved."
+ "© {year} {op}. All rights reserved.": "© {year} {op}. All rights reserved.",
+ "That bridge id is in use. Start the bridge again.": "그 브리지 ID는 이미 사용 중입니다. 브리지를 다시 시작하세요."
 }
