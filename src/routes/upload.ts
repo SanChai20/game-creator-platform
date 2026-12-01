@@ -35,7 +35,8 @@ async function grant(env: Env, token: string) {
     if (!pending.bytes && !pending.files) return undefined;
     if (!planned) return pending;
     const want = planned[cleanPath(path) || path];
-    return want !== undefined && (!size || size <= want) ? pending : undefined;
+    // the size is checked again once the bytes are in (a PUT without a Content-Length says none here)
+    return want !== undefined && (!size || size <= want) ? { ...pending, maxSize: want } : undefined;
   };
   const setPending = (bytes: number, files: number, paths: Record<string, number> | null = null) => {
     const list = paths ? JSON.stringify(paths) : null;

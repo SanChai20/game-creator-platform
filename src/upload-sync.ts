@@ -93,7 +93,7 @@ export async function clearForPlan(env: Env, ws: string, plan: Plan): Promise<st
  * `pending`: what the sync's commit will delete (from the plan), counted as room. `expectSha` marks a PUT of a sync,
  * which runs without the workspace's lease.
  */
-export async function putStream(env: Env, p: Project, ws: string, rawPath: string, req: Request, expectSha?: string, pending?: Pending): Promise<FileRow> {
+export async function putStream(env: Env, p: Project, ws: string, rawPath: string, req: Request, expectSha?: string, pending?: Pending & { maxSize?: number }): Promise<FileRow> {
   const s = await getSettings(env);
   const path = cleanPath(rawPath);
   if (!path) throw bad(`Path not allowed: "${rawPath}".`);
@@ -113,6 +113,8 @@ export async function putStream(env: Env, p: Project, ws: string, rawPath: strin
     if (expectSha && (await sha256(bytes)).slice(0, expectSha.length) !== expectSha.toLowerCase()) throw mismatch();
   }
   const size = bytes ? bytes.byteLength : declared;
+  // the plan's room is for the size it named: a file that came bigger (sent without a Content-Length) gets none of it
+  if (pending?.maxSize !== undefined && size > pending.maxSize) pending = undefined;
   const before = await listFiles(env, ws), had = before.find((f) => f.path === path)?.size ?? -1;
   assertFits(s, p, before, [{ path, size }], [], pending);
   // Several PUTs of one sync run at once and each saw the workspace before the others wrote. Once this file is in,
