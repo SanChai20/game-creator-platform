@@ -456,6 +456,8 @@ function Bench({ bridges, starters, teams, teamError, ov, reloadOv }: { bridges:
   const isMember = teamOf(shownTeams(teams), b)?.role === 'member';
   const autoStart = b.ready && !s && !draft && (sid === NEW || (!sessions.length && !isMember));
   const [adding, setAdding] = useState(false), [rail, setRail] = useState(false);
+  // where Add starts an agent (a folder's own Add), and the panel that shows how to add a folder or another computer
+  const [addAt, setAddAt] = useState<string | null>(null), [addFolder, setAddFolder] = useState(false);
   // an agent started from "Add an agent": it is selected as soon as it shows up
   const [want, setWant] = useState<{ agentId: string; host?: string; cwd?: string; skip?: string[] } | null>(null);
   useEffect(() => {
@@ -506,7 +508,18 @@ function Bench({ bridges, starters, teams, teamError, ov, reloadOv }: { bridges:
   const teamed = new Set(grouped.flatMap((x) => x.members.map((m) => m.bridge).filter(Boolean) as string[]));
   const otherAsks = bridges.filter((x) => x !== b && x.asks.size).length;
   // "Add" sits on the Members header of a team, or in the panel's head while there is no team yet
-  const addBtn = <button className="btn btn-sm btn-ghost wb-side-btn" data-opens-panel onClick={() => { setTeamSet(null); setDrawer(false); setAdding((v) => !v); }} aria-expanded={adding}>{t('Add', '添加')}</button>;
+  const addIn = (at: BridgeState | undefined) => <button className="btn btn-sm btn-ghost wb-side-btn" data-opens-panel onClick={() => { setTeamSet(null); setAddFolder(false); setDrawer(false); setAddAt(at?.info.id || null); setAdding((v) => !v || addAt !== (at?.info.id || null)); }} aria-expanded={adding && addAt === (at?.info.id || null)} title={t('Start an agent in this folder', '在这个文件夹中启动智能体')}>{t('Add', '添加')}</button>;
+  // the folders the workbench runs in: each one a group as soon as it connects, with or without agents yet
+  type Folder = { at: BridgeState; launcher?: BridgeState; agents: BridgeState[]; team?: Team };
+  const folders: Folder[] = [];
+  for (const x of [...bridges, ...starters]) {
+    let f = folders.find((y) => samePlace(y.at, x));
+    if (!f) { f = { at: x, agents: [] }; folders.push(f); }
+    if (x.info.starter) f.launcher = x;
+    else { f.agents.push(x); if (!f.launcher && x.info.launch) f.launcher = x; }
+  }
+  for (const f of folders) f.team = grouped.find((team) => team.members.some((m) => m.bridge && f.agents.some((a) => a.info.id === m.bridge)));
+  const manyHosts = new Set(folders.map((f) => f.at.info.host)).size > 1;
   const row = (m: TeamMember, team: Team) => { const x = bridges.find((y) => y.info.id === m.bridge)!; return <AgentRow key={x.info.id} x={x} team={team} m={m} on={x === b} onClick={() => choose(x.info.id)} lead={m.key === team.lead} />; };
 
   return (
@@ -519,33 +532,34 @@ function Bench({ bridges, starters, teams, teamError, ov, reloadOv }: { bridges:
         <div className="wb-side-h wb-head">
           <span className="wb-side-t">{t('Agents', '智能体')}{otherAsks > 0 && <Badge tone="accent">{otherAsks}</Badge>}</span>
           <span className="wb-side-acts">
-            {!grouped.length && addBtn}
+            <button className="btn btn-sm btn-ghost wb-side-btn" data-opens-panel onClick={() => { setTeamSet(null); setAdding(false); setDrawer(false); setAddFolder((v) => !v); }} aria-expanded={addFolder} title={t('Work in another folder, or on another computer', '在另一个文件夹或另一台电脑上工作')}>{t('Add folder', '添加文件夹')}</button>
             <button className="wb-tog on" onClick={() => (isPhone ? setDrawer(false) : setSideOff(true))} title={t('Hide agents and sessions', '隐藏智能体与会话')} aria-label={t('Hide agents and sessions', '隐藏智能体与会话')}><PanelIcon side="left" /></button>
           </span>
         </div>
         <div className="wb-tree">
-          {grouped.map((team) => {
-            // a team: its folder, then the lead with its members under it (one level while the lead is away)
-            const rows = team.members.filter((m) => m.online && m.bridge && bridges.some((x) => x.info.id === m.bridge));
-            const lead = team.mode === 'lead' ? rows.find((m) => m.key === team.lead) : undefined;
-            const first = bridges.find((x) => x.info.id === rows[0]?.bridge);
-            const folder = first?.info.cwd || '';
+          {folders.map((f) => {
+            // a folder: its name, Add (an agent here) and the team's settings; then the lead and the members, or its agents
+            const team = f.team, folder = f.at.info.cwd || f.at.cwd || '';
+            const rows = team ? team.members.filter((m) => m.online && m.bridge && f.agents.some((x) => x.info.id === m.bridge)) : [];
+            const lead = team && team.mode === 'lead' ? rows.find((m) => m.key === team.lead) : undefined;
+            const loose = f.agents.filter((x) => !rows.some((m) => m.bridge === x.info.id));
             return (
-              <div key={team.place} className="wb-group" role="group" aria-label={t('Agents in {folder}', '{folder} 中的智能体', { folder: base(folder) })}>
+              <div key={f.at.info.id} className="wb-group" role="group" aria-label={t('Agents in {folder}', '{folder} 中的智能体', { folder: base(folder) })}>
                 <div className="wb-group-h">
-                  <span className="wb-group-name clip" title={folder}>{base(folder)}</span>
-                  <button className="wb-ico" data-opens-panel onClick={() => { setAdding(false); setDrawer(false); setTeamSet((v) => (v === team.place ? null : team.place)); }} title={t('Team settings: limits and folders', '团队设置：护栏与文件夹')} aria-label={t('Team settings', '团队设置')}><GearIcon /></button>
+                  <span className="wb-group-name clip" title={`${f.at.info.host || ''} · ${folder}`}>{base(folder)}{manyHosts && <small className="dim"> · {f.at.info.host}</small>}</span>
+                  {addIn(f.launcher)}
+                  {team && <button className="wb-ico" data-opens-panel onClick={() => { setAdding(false); setAddFolder(false); setDrawer(false); setTeamSet((v) => (v === team.place ? null : team.place)); }} title={t('Team settings: limits and folders', '团队设置：护栏与文件夹')} aria-label={t('Team settings', '团队设置')}><GearIcon /></button>}
                 </div>
                 {lead && <div className="wb-mh">{t('Lead', '主导')}</div>}
-                {lead && row(lead, team)}
-                <div className="wb-mh"><span>{lead ? t('Members', '成员') : t('Agents', '智能体')}</span>{addBtn}</div>
-                {rows.filter((m) => m !== lead).map((m) => row(m, team))}
-                {team.mode === 'lead' && !team.active && <p className="wb-group-note">{t('The lead is not connected: each agent works on its own until it is back, or choose another lead.', '主导未连接：在它回来或你选择新的主导之前，每个智能体独立工作。')}</p>}
+                {lead && row(lead, team!)}
+                {lead && rows.length > 1 && <div className="wb-mh">{t('Members', '成员')}</div>}
+                {rows.filter((m) => m !== lead).map((m) => row(m, team!))}
+                {loose.map((x) => { const own = teamOf(teams, x); return <AgentRow key={x.info.id} x={x} team={own?.team} m={own?.me} on={x === b} onClick={() => choose(x.info.id)} where={`${x.info.host} · ${base(x.info.cwd || x.cwd || '')}`} />; })}
+                {!f.agents.length && <p className="wb-group-note">{t('No agents here yet: Add starts one in this folder.', '这里还没有智能体：点“添加”在这个文件夹中启动一个。')}</p>}
+                {team && team.mode === 'lead' && !team.active && rows.length > 0 && <p className="wb-group-note">{t('The lead is not connected: each agent works on its own until it is back, or choose another lead.', '主导未连接：在它回来或你选择新的主导之前，每个智能体独立工作。')}</p>}
               </div>
             );
           })}
-          {grouped.length > 0 && bridges.some((x) => !teamed.has(x.info.id)) && <div className="wb-mh">{t('Other agents', '其他智能体')}</div>}
-          {bridges.filter((x) => !teamed.has(x.info.id)).map((x) => { const own = teamOf(teams, x); return <AgentRow key={x.info.id} x={x} team={own?.team} m={own?.me} on={x === b} onClick={() => choose(x.info.id)} where={`${x.info.host} · ${base(x.info.cwd || x.cwd || '')}`} />; })}
         </div>
 
         <div className="wb-side-h">
@@ -581,12 +595,20 @@ function Bench({ bridges, starters, teams, teamError, ov, reloadOv }: { bridges:
           <TeamSettings team={grouped.find((x) => x.place === teamSet)!} onClose={() => setTeamSet(null)} />
         </SidePanel>
       )}
+      {addFolder && ov && (
+        <SidePanel title={t('Add a folder or computer', '添加文件夹或电脑')} onClose={() => setAddFolder(false)}>
+          <div className="stack l">
+            <p className="mute">{t('Open a terminal in the folder (on this computer or another one) and run the command for its system. The folder shows up in the list on the left as soon as it connects; then Add on it starts agents there.', '在那个文件夹中打开终端（这台电脑或另一台都可以），运行对应系统的命令。连接后，这个文件夹会立刻出现在左侧列表中，再点它的“添加”即可在那里启动智能体。')}</p>
+            <StartCommand origin={ov.server} />
+            <Machines ov={ov} reload={reloadOv} />
+          </div>
+        </SidePanel>
+      )}
       {adding && ov && (
         <SidePanel title={t('Add an agent', '添加智能体')} onClose={() => setAdding(false)}>
           <div className="stack l">
             <p className="mute">{t('Run more agents in the same folder and the first one leads. The same agent can run more than once (up to four), each as its own member. Each shows up in the list on the left.', '在同一文件夹中运行更多智能体，第一个担任主导。同一种智能体可以运行多个（最多四个），每个都是独立的成员。每个都会出现在左侧列表中。')}</p>
-            <AddAgent ov={ov} bridges={bridges} starters={starters} current={b} onStarted={(want) => { setWant(want); setAdding(false); }} />
-            {ov ? <Machines ov={ov} reload={reloadOv} /> : <MachinesSkeleton />}
+            <AddAgent key={addAt || ''} ov={ov} bridges={bridges} starters={starters} current={[...bridges, ...starters].find((x) => x.info.id === addAt) || b} onStarted={(want) => { setWant(want); setAdding(false); }} onFolder={() => { setAdding(false); setAddFolder(true); }} />
           </div>
         </SidePanel>
       )}
@@ -680,7 +702,7 @@ const folderKey = (cwd: unknown, os: unknown) => {
 const samePlace = (a: BridgeState, b: BridgeState) => !!a.info.link && a.info.link === b.info.link && folderKey(a.info.cwd, a.info.os) === folderKey(b.info.cwd, b.info.os);
 
 /** Another agent: started from here in a folder where one already runs, or by its command anywhere else. */
-function AddAgent({ ov, bridges, starters, current, onStarted }: { ov: Overview; bridges: BridgeState[]; starters: BridgeState[]; current: BridgeState; onStarted: (want: { agentId: string; host?: string; cwd?: string; skip?: string[] }) => void }) {
+function AddAgent({ ov, bridges, starters, current, onStarted, onFolder }: { ov: Overview; bridges: BridgeState[]; starters: BridgeState[]; current: BridgeState; onStarted: (want: { agentId: string; host?: string; cwd?: string; skip?: string[] }) => void; onFolder: () => void }) {
   // the folders an agent can be started in from the console: where a bridge that can start others runs
   // (the workbench itself where it runs, else an agent started from a terminal), one per folder
   const targets = [...starters, ...bridges.filter((x) => x.info.launch)].filter((x, i, all) => all.findIndex((y) => samePlace(x, y)) === i);
@@ -733,10 +755,7 @@ function AddAgent({ ov, bridges, starters, current, onStarted }: { ov: Overview;
           ? t('It stops when the workbench in that terminal stops (Ctrl+C).', '当该终端中的工作台停止时（Ctrl+C），它也会停止。')
           : t('It stops when the first agent in that folder stops.', '该文件夹中的第一个智能体停止时，它也会停止。')}
       </p>
-      <details className="wb-more">
-        <summary>{t('Another computer or folder? Run it in a terminal', '其他电脑或文件夹？在终端中运行')}</summary>
-        <AgentPicker ov={ov} value={agent} onChange={setAgent} custom={custom} setCustom={setCustom} select={false} />
-      </details>
+      <p className="dim fs-sm">{t('Another folder or computer?', '其他文件夹或电脑？')} <button className="linkish" onClick={onFolder}>{t('Add a folder', '添加文件夹')}</button></p>
     </div>
   );
 }
@@ -897,6 +916,14 @@ function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff,
   const scroller = useRef<HTMLDivElement>(null), atBottom = useRef(true);
   useEffect(() => { const el = scroller.current; if (el && atBottom.current) el.scrollTop = el.scrollHeight; });
   const onScroll = () => { const el = scroller.current; if (el) atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60; };
+  // The thread is centred inside the scroller, whose scrollbar (when one shows) takes width on the right; the composer and the
+  // bars under it add the same width (--sbw) on their right so their edges line up with the messages above.
+  useLayoutEffect(() => {
+    const el = scroller.current; if (!el) return;
+    const set = () => el.parentElement?.style.setProperty('--sbw', `${el.offsetWidth - el.clientWidth}px`);
+    const ro = new ResizeObserver(set); ro.observe(el); if (el.firstElementChild) ro.observe(el.firstElementChild); set();
+    return () => ro.disconnect();
+  }, []);
 
   const newSession = async (): Promise<string | null> => {
     setCreating(true); setFailure(null);
