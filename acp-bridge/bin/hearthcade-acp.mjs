@@ -151,7 +151,18 @@ function openBrowser(url) {
 
 // ----- start ------------------------------------------------------------------------------------------------------------
 if (fresh) forget();
-if (child) { process.stdin.on('end', () => shutdown(0)); process.stdin.on('error', () => shutdown(0)); process.stdin.resume(); }
+// one workbench per folder on this computer: found here, before it connects (and before it starts the folder's agents
+// again), so the site never has to turn it away; a lock left by a run that was killed is not in the way
+if (starter) {
+  const other = store.lockHolder();
+  if (other) die(`The workbench is already running in ${cwd} on this computer (process ${other}). Use that one, or stop it (Ctrl+C in its terminal) and run this again.`);
+  store.lock();
+  setInterval(() => store.lock(), 20_000).unref();
+  process.on('exit', () => store.unlock());
+}
+// started by a starter: it stops when the starter does (its stdin closes). Before this run is set up, it just exits.
+let booted = false;
+if (child) { const gone = () => (booted ? shutdown(0) : process.exit(0)); process.stdin.on('end', gone); process.stdin.on('error', gone); process.stdin.resume(); }
 let secret = creds()[server]?.secret || (child ? die('This computer is not connected any more. Run the command again in a terminal.') : await pair());
 const bridgeId = randomUUID();
 // a starter runs no agent, so it asks for no access to HearthCade's tools: each agent it starts gets its own
@@ -242,7 +253,9 @@ const readyOf = () => (core ? core.status === 'ready' : undefined);
 let metaReady;
 function sendMeta() {
   metaReady = readyOf();
-  try { ws.send(JSON.stringify({ type: 'meta', meta: starter ? { host, cwd, os: platform(), version: PKG.version, startedAt, launch: true, starter: true } : { agent: agent.name, agentId: agent.id, host, cwd, os: platform(), version: PKG.version, startedAt, launch: !child, child, team: true, ready: metaReady, ...(instance > 1 ? { instance } : {}) } })); } catch { /* reconnecting */ }
+  // takeover: this starter holds the folder's lock, and the agents it starts are its own, so a run of the same kind the
+  // site still lists here is one that ended without saying so (killed, or the computer restarted): it is let go
+  try { ws.send(JSON.stringify({ type: 'meta', meta: starter ? { host, cwd, os: platform(), version: PKG.version, startedAt, launch: true, starter: true, takeover: true } : { agent: agent.name, agentId: agent.id, host, cwd, os: platform(), version: PKG.version, startedAt, launch: !child, child, team: true, ready: metaReady, ...(instance > 1 ? { instance } : {}), ...(child ? { takeover: true } : {}) } })); } catch { /* reconnecting */ }
 }
 if (!starter) core = new BridgeCore({
   agent, cwd, systemPrompt: S.system_prompt || '', readOnlyTools: Array.isArray(S.read_only_tools) ? S.read_only_tools.filter((n) => /^[\w-]{1,64}$/.test(n)) : [],
@@ -333,6 +346,7 @@ function connect() {
 }
 const startedAt = Date.now();
 connect();
+booted = true;
 setInterval(() => { if (wsOpen) try { ws.send('{"type":"ping"}'); } catch { /* ignore */ } }, 25_000).unref();
 // the first run of an npx or uvx agent downloads it first, silently: say so, so a long wait does not look stuck
 const slow = core && setInterval(() => {

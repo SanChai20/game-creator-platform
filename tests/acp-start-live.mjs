@@ -11,7 +11,8 @@
 //   node tests/acp-team-live.mjs       (BASE defaults to http://127.0.0.1:8787)
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, existsSync, writeFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, existsSync, writeFileSync, mkdirSync, realpathSync } from 'node:fs';
+import { storeDir } from '../acp-bridge/store.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -181,6 +182,26 @@ async function main() {
   assert.deepEqual(team3.members.filter((x) => x.online).map((x) => x.key), ['mock2']);
   s3.p.kill('SIGINT'); await s3.exited;
   ok('run again in the same folder: the agent that was working starts again, with its sessions and settings');
+
+  // a workbench that ended without saying so (frozen here; killed, or a restart, on a real computer) and whose lock is
+  // old: the next run takes its place and its agents' places, rather than being turned away as "already running"
+  const s4 = startBridge(home, [], game);
+  await s4.wait(/Starting Mock Two again/);
+  const m4 = v.got.length;
+  const old = (await v.until((m) => v.got.indexOf(m) >= m4 - 1 && m.type === 'bridges' && m.bridges.some((b) => b.agentId === 'mock2') && m.bridges.some((b) => b.starter), 30000)).bridges;
+  s4.p.kill('SIGSTOP');
+  writeFileSync(join(storeDir({ server: BASE, cwd: realpathSync(game), home }), 'starter.lock'), JSON.stringify({ pid: s4.p.pid, at: 0 }));
+  const s5 = startBridge(home, [], game);
+  await s5.wait(/Starting Mock Two again/);
+  const now5 = (await v.until((m) => m.type === 'bridges' && m.bridges.filter((b) => b.starter).length === 1 && m.bridges.filter((b) => b.agentId === 'mock2').length === 1 && !m.bridges.some((b) => old.some((o) => o.id === b.id)), 30000)).bridges;
+  assert.ok(!/already running/.test(s5.text()), s5.text());
+  assert.equal(now5.find((b) => b.agentId === 'mock2').instance ?? 1, 1);
+  // while it runs, a second one in the folder is turned away here, before it connects
+  const s6 = startBridge(home, [], game);
+  await s6.wait(/already running in .* \(process \d+\)/);
+  assert.notEqual(await s6.exited, 0);
+  s4.p.kill('SIGKILL'); s5.p.kill('SIGINT'); await s5.exited;
+  ok('a workbench that ended without saying so does not keep the folder: the next run takes over, with its agents');
   v.ws.close();
   console.log('all passed');
   process.exit(0);

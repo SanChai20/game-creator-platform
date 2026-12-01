@@ -18,6 +18,7 @@ const KEEP_SESSIONS = 40;              // an agent's sessions kept, newest first
 const KEEP_ENTRIES = 3000;             // a session's transcript entries kept (the newest)
 const KEEP_CHARS = 6_000_000;          // and at most about this much text
 const SAVE_MS = 1500;                  // writes are put together: at most one each SAVE_MS per file
+const LOCK_STALE_MS = 90_000;          // a workbench says every 20 s that it still runs; a lock older than this is left over
 
 /** The folder this workspace keeps its things in. `home` is for tests. */
 export function storeDir({ server, cwd, platform = process.platform, home = homedir() }) {
@@ -51,6 +52,19 @@ export class FolderStore {
   setAgents(list) { if (this.ok) try { writeJson(join(this.dir, 'folder.json'), { cwd: this.cwd, agents: list }); } catch { /* fine */ } }
   addAgent(id, instance) { const all = this.agents().filter((a) => !(a.id === id && a.instance === instance)); all.push({ id, instance }); this.setAgents(all); }
   removeAgent(id, instance) { this.setAgents(this.agents().filter((a) => !(a.id === id && a.instance === instance))); }
+
+  // ----- one workbench per folder on this computer ------------------------------------------------------------------
+  // starter.lock: the process running this folder's workbench, and when it last said it still is. Another run finds it
+  // and is turned away before it connects; a lock left by a run that ended without removing it (killed, the computer
+  // restarted) is not in the way.
+  /** The process id of another workbench running in this folder now, or null. */
+  lockHolder(now = Date.now()) {
+    const l = readJson(join(this.dir, 'starter.lock'));
+    if (!l || !Number.isInteger(l.pid) || l.pid === process.pid || !(now - Number(l.at) < LOCK_STALE_MS)) return null;
+    try { process.kill(l.pid, 0); return l.pid; } catch (e) { return e?.code === 'EPERM' ? l.pid : null; }
+  }
+  lock() { if (this.ok) try { writeJson(join(this.dir, 'starter.lock'), { pid: process.pid, at: Date.now() }); } catch { /* fine */ } }
+  unlock() { const l = readJson(join(this.dir, 'starter.lock')); if (l?.pid === process.pid) try { unlinkSync(join(this.dir, 'starter.lock')); } catch { /* gone */ } }
 
   // ----- one agent's sessions and settings --------------------------------------------------------------------------
   /** { sessions: [...], prefs, taskSid } or an empty one. */
