@@ -432,3 +432,51 @@ test('stress: 8 sessions in parallel, a 2 MB answer, 500 quick prompts in a row'
   console.log(`  stress took ${Date.now() - t0} ms`);
   h.core.stop();
 });
+
+// ----- kept between runs (2026-12-01): a folder's sessions, conversations and settings come back ----------------------
+test('kept between runs: sessions, conversations and settings come back; earlier sessions reopen; new ones get the last settings', async () => {
+  const { FolderStore, storeDir } = await import('../acp-bridge/store.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'home-'));
+  const store = () => new FolderStore({ server: 'http://x', cwd: '/games/star', home, platform: 'linux' });
+  const a = harness({}, { store: store(), storeKey: 'mock#1' });
+  await a.core.start();
+  const sid = (await a.rpc('v1', 'session/new', {})).result.sessionId;
+  await a.rpc('v1', 'session/set_mode', { sessionId: sid, modeId: 'code' });
+  await a.rpc('v1', 'session/set_config_option', { sessionId: sid, configId: 'effort', value: 'low' });
+  await a.rpc('v1', 'session/prompt', { sessionId: sid, prompt: [{ type: 'text', text: 'hello' }] });
+  const title = a.core.sessions.get(sid).title;
+  a.core.stop();
+  // the next run, in the same folder: listed with its conversation, not open in the agent yet
+  const b = harness({}, { store: store(), storeKey: 'mock#1' });
+  const kept = b.core.sessions.get(sid);
+  assert.ok(kept && !kept.attached && kept.title === title);
+  assert.ok(kept.entries.some((e) => e.sessionUpdate === 'user_message_chunk' && e.content.text === 'hello'));
+  assert.equal(kept.modes.currentModeId, 'code');
+  await b.core.start();
+  b.core.sendTranscript('v2', sid);
+  assert.ok(b.out.some((m) => m.type === 'transcript' && m.to === 'v2' && m.entries.some((e) => e.content?.text === 'hello')), 'the page can read it before it is reopened');
+  // writing in it opens it again in the agent (session/load), with the settings it had
+  const r = await b.rpc('v2', 'session/prompt', { sessionId: sid, prompt: [{ type: 'text', text: 'again' }] });
+  assert.ok(!r.error, JSON.stringify(r.error));
+  assert.ok(b.core.sessions.get(sid).attached);
+  assert.ok(b.out.some((m) => m.type === 'update' && m.sessionId === sid && m.entry.content?.text === 'replayed answer'), 'the agent replayed it');
+  assert.equal(b.core.sessions.get(sid).modes.currentModeId, 'code');
+  assert.equal(b.core.sessions.get(sid).configOptions.find((o) => o.id === 'effort').currentValue, 'low');
+  // a new session starts with the settings chosen last
+  const sid2 = (await b.rpc('v2', 'session/new', {})).result.sessionId;
+  assert.equal(b.core.sessions.get(sid2).modes.currentModeId, 'code');
+  b.core.stop();
+  // closing one from an earlier run without opening it: gone from the list, and from the next run
+  const c = harness({}, { store: store(), storeKey: 'mock#1' });
+  await c.core.start();
+  assert.ok(!(await c.rpc('v3', 'session/close', { sessionId: sid })).error);
+  c.core.stop();
+  assert.ok(!harness({}, { store: store(), storeKey: 'mock#1' }).core.sessions.has(sid));
+  // another agent, another folder: nothing of it
+  assert.equal(harness({}, { store: store(), storeKey: 'other#1' }).core.sessions.size, 0);
+  assert.notEqual(storeDir({ server: 'http://x', cwd: '/games/star', home }), storeDir({ server: 'http://x', cwd: '/games/moon', home }));
+  assert.equal(storeDir({ server: 'http://x', cwd: 'F:\\Game\\', home, platform: 'win32' }), storeDir({ server: 'http://x', cwd: 'f:/game', home, platform: 'win32' }));
+  // the agents started in a folder
+  const s = store(); s.addAgent('codex-acp', 1); s.addAgent('codex-acp', 2); s.addAgent('claude-acp', 1); s.removeAgent('codex-acp', 1);
+  assert.deepEqual(store().agents(), [{ id: 'codex-acp', instance: 2 }, { id: 'claude-acp', instance: 1 }]);
+});

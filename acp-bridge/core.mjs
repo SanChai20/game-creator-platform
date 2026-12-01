@@ -52,7 +52,7 @@ export class BridgeCore {
     this.readOnlyTools = o.readOnlyTools || [];   // platform tools that only read (names on the hearthcade MCP server)
     this.stopAsked = new Map();          // sessionId → when a page asked to stop its turn
     this.progress = null;                 // while starting: { phase, bytes, total, line, stalled }
-    this.clientInfo = o.clientInfo || { name: 'hearthcade-workbench', title: 'HearthCade Workbench', version: '1.5.2' };
+    this.clientInfo = o.clientInfo || { name: 'hearthcade-workbench', title: 'HearthCade Workbench', version: '1.6.0' };
     this.status = 'idle'; this.statusDetail = '';
     this.init = null;                     // the agent's initialize result
     this.sessions = new Map();            // sessionId → session
@@ -63,7 +63,78 @@ export class BridgeCore {
     this.proc = null; this.buf = '';
     this.closed = false;
     this.team = o.team === false ? null : new TeamAgent(this);   // working with the other agents in this folder
+    // what this agent kept on this computer from earlier runs in this folder (store.mjs): its sessions come back
+    // listed with their conversations, and are reopened (session/load) when the creator writes in one again
+    this.store = o.store || null; this.storeKey = o.storeKey || (this.agent ? this.agent.id : 'agent');
+    this.prefs = {};                      // the settings chosen last: { modeId, modelId, config: { id: value } }
+    if (this.store) this.restore(this.store.load(this.storeKey));
   }
+
+  // ----- kept between runs -------------------------------------------------------------------------
+  restore(saved) {
+    this.prefs = saved.prefs || {};
+    for (const x of saved.sessions) {
+      if (!x || typeof x.sessionId !== 'string' || this.sessions.has(x.sessionId)) continue;
+      const entries = Array.isArray(x.entries) ? x.entries : [];
+      this.sessions.set(x.sessionId, { sessionId: x.sessionId, title: String(x.title || ''), cwd: this.cwd, createdAt: x.createdAt || Date.now(), updatedAt: x.updatedAt || Date.now(), running: false, attached: false, stopReason: null,
+        modes: x.modes || null, configOptions: x.configOptions || null, models: x.models || null, commands: [], usage: x.usage || null, entries, chars: entries.reduce((n, e) => n + JSON.stringify(e).length, 0),
+        ...(x.team ? { team: true } : {}), ...(x.trimmed ? { trimmed: true } : {}), earlier: true });
+      for (const e of entries) if (e._seq > this.seq) this.seq = e._seq;
+    }
+    if (this.team && saved.taskSid && this.sessions.has(saved.taskSid)) this.team.sid = saved.taskSid;
+  }
+  /** Keeps the sessions and settings on this computer (a moment later, or now when the bridge stops). */
+  persist(now = false) {
+    this.store?.save(this.storeKey, () => ({ sessions: [...this.sessions.values()], prefs: this.prefs, taskSid: this.team?.sid || null }), now);
+  }
+  /** The settings a session has now, as set_mode / set_model / set_config_option take them. */
+  static settingsOf(s) {
+    const config = {};
+    for (const o of Array.isArray(s?.configOptions) ? s.configOptions : []) if (o && typeof o.id === 'string' && o.currentValue !== undefined) config[o.id] = o.currentValue;
+    return { modeId: s?.modes?.currentModeId, modelId: s?.models?.currentModelId, config };
+  }
+  /** Sets a session to these settings where it differs and the agent offers them; what the agent turns down stays. */
+  async applySettings(sid, want, force = false) {
+    const s = this.sessions.get(sid);
+    if (!s || !want) return;
+    const ask = async (method, params) => { try { const r = await this.request(method, { sessionId: sid, ...params }); this.after(method, { sessionId: sid, ...params }, r); } catch { /* not offered any more */ } };
+    for (const [id, value] of Object.entries(want.config || {})) {
+      const o = (this.sessions.get(sid)?.configOptions || []).find((x) => x?.id === id);
+      if (o && (force || o.currentValue !== value)) await ask('session/set_config_option', { configId: id, value });
+    }
+    if (want.modelId && s.models && (force || s.models.currentModelId !== want.modelId) && (s.models.availableModels || []).some((m) => m?.modelId === want.modelId)) await ask('session/set_model', { modelId: want.modelId });
+    if (want.modeId && s.modes && (force || s.modes.currentModeId !== want.modeId) && (s.modes.availableModes || []).some((m) => m?.id === want.modeId)) await ask('session/set_mode', { modeId: want.modeId });
+  }
+  /**
+   * A session from an earlier run of the agent (or from before it restarted): the agent opens it again (session/load),
+   * with the settings it had. Throws when the agent cannot.
+   */
+  async reopen(sid) {
+    const s = this.sessions.get(sid);
+    if (!s || s.attached) return;
+    if (!this.init?.agentCapabilities?.loadSession) throw Object.assign(new Error(`This conversation is from an earlier run, and ${this.agent?.name || 'this agent'} cannot reopen one. Its history stays here: start a new session to go on.`), { rpc: { code: -32603, message: `This conversation is from an earlier run, and ${this.agent?.name || 'this agent'} cannot reopen one. Its history stays here: start a new session to go on.` } });
+    const want = BridgeCore.settingsOf(s);
+    s.reopening ||= (async () => {
+      const keep = { entries: s.entries, chars: s.chars };
+      s.entries = []; s.chars = 0;
+      this.send({ type: 'transcript', sessionId: sid, entries: [], first: true, done: true });   // the agent replays it
+      try {
+        const r = await this.request('session/load', this.withPlatform({ sessionId: sid }));
+        this.after('session/load', { sessionId: sid }, r);
+        // an agent that opens it without replaying it: the conversation kept here stays
+        if (!s.entries.length && keep.entries.length) { s.entries = keep.entries; s.chars = keep.chars; this.sendTranscript(null, sid); }
+      } catch (e) {
+        s.entries = keep.entries; s.chars = keep.chars; this.sendTranscript(null, sid);
+        throw e;
+      }
+      delete s.earlier;
+      // what it was set to before (an agent that opens a session may not keep its settings): set again
+      await this.applySettings(sid, want, true);
+    })().finally(() => { delete s.reopening; });
+    return s.reopening;
+  }
+  /** Each new session starts with the settings chosen last. */
+  async applyPrefs(sid) { if (Object.keys(this.prefs).length) await this.applySettings(sid, this.prefs); }
 
   // ----- the agent process -------------------------------------------------------------------------
   async start() {
@@ -190,7 +261,7 @@ export class BridgeCore {
     if (this.platform === 'win32' && p.pid) { try { this.spawn('taskkill', ['/pid', String(p.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on?.('error', () => {}); } catch { /* gone */ } }
     try { p.kill(); } catch { /* gone */ }
   }
-  stop() { this.closed = true; this.endWatch(); this.kill(); }
+  stop() { this.closed = true; this.endWatch(); this.kill(); this.persist(true); }
   /** Start again; with force, also when the agent is still running (a start that looks stuck). */
   async restart(force = false) {
     if (this.proc && !force) return;
@@ -291,11 +362,11 @@ export class BridgeCore {
   }
 
   summary(s) {
-    const { entries, chars, ...rest } = s; void entries; void chars;
+    const { entries, chars, reopening, ...rest } = s; void entries; void chars; void reopening;
     return rest;
   }
 
-  emitSession(s) { this.send({ type: 'session', session: this.summary(s) }); }
+  emitSession(s) { this.send({ type: 'session', session: this.summary(s) }); this.persist(); }
 
   onUpdate(params) {
     const id = params.sessionId, u = params.update;
@@ -335,6 +406,7 @@ export class BridgeCore {
     }
     s.updatedAt = Date.now();
     this.send({ type: 'update', sessionId, seq, entry });
+    this.persist();
     this.team?.onRecord(sessionId, entry);
   }
 
@@ -447,6 +519,12 @@ export class BridgeCore {
       const s = this.sessions.get(sid);
       if (s) { s.entries = []; s.chars = 0; this.send({ type: 'transcript', sessionId: sid, entries: [], first: true, done: true }); }   // the agent replays it
     }
+    // closing one from an earlier run that the agent never opened again: only this list has it
+    if (method === 'session/close' && this.sessions.get(sid) && !this.sessions.get(sid).attached) { this.after(method, params, {}); return done({}); }
+    // a session from an earlier run: the agent opens it again first
+    if (sid && method !== 'session/load' && method !== 'session/close' && this.sessions.get(sid) && !this.sessions.get(sid).attached) {
+      try { await this.reopen(sid); } catch (e) { return done(undefined, { ...(e?.rpc || { code: -32603, message: String(e?.message || e) }), log: this.stderr.slice(-12) }); }
+    }
     if (method === 'session/prompt') {
       const s = this.sessions.get(sid);
       if (!s) return done(undefined, { code: -32602, message: 'Unknown session.' });
@@ -464,6 +542,7 @@ export class BridgeCore {
     try {
       const result = await this.request(method, params);
       this.after(method, params, result);
+      if (method === 'session/new' && result?.sessionId) await this.applyPrefs(result.sessionId);
       done(result);
     } catch (e) {
       done(undefined, { ...(e?.rpc || { code: -32603, message: String(e?.message || e), log: this.stderr.slice(-12) }) });
@@ -520,16 +599,19 @@ export class BridgeCore {
       this.team?.onTurnEnd(s.sessionId, s.stopReason, null);
     } else if (method === 'session/set_mode') {
       const s = this.sessions.get(params.sessionId);
+      this.prefs = { ...this.prefs, modeId: params.modeId };
       if (s?.modes) { s.modes = { ...s.modes, currentModeId: params.modeId }; this.emitSession(s); }
     } else if (method === 'session/set_config_option') {
+      this.prefs = { ...this.prefs, config: { ...(this.prefs.config || {}), [params.configId]: params.value } };
       const s = this.sessions.get(params.sessionId);
       if (s && Array.isArray(result?.configOptions)) { s.configOptions = result.configOptions; this.emitSession(s); }
     } else if (method === 'session/set_model') {
       const s = this.sessions.get(params.sessionId);
+      this.prefs = { ...this.prefs, modelId: params.modelId };
       if (s?.models) { s.models = { ...s.models, currentModelId: params.modelId }; this.emitSession(s); }
     } else if (method === 'session/close') {
       const s = this.sessions.get(params.sessionId);
-      if (s) { this.sessions.delete(s.sessionId); this.dropAsks(s.sessionId); this.send({ type: 'session_closed', sessionId: s.sessionId }); }
+      if (s) { this.sessions.delete(s.sessionId); this.dropAsks(s.sessionId); this.send({ type: 'session_closed', sessionId: s.sessionId }); this.persist(); }
     }
   }
 }

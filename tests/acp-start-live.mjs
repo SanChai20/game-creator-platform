@@ -153,11 +153,34 @@ async function main() {
   assert.notEqual(await s2.exited, 0);
   ok('a second start in the same folder is turned away');
 
+  // a conversation with the agent, to find again after a restart
+  const sid = (await v.rpc(A.id, 'session/new', {})).result.sessionId;
+  await v.rpc(A.id, 'session/set_mode', { sessionId: sid, modeId: 'code' });
+  assert.ok(!(await v.rpc(A.id, 'session/prompt', { sessionId: sid, prompt: [{ type: 'text', text: 'hello before the restart' }] })).error);
+
   // stopping the starter stops its agents
   s1.p.kill('SIGINT');
   await s1.exited;
   await v.until((m) => m.type === 'bridges' && !m.bridges.some((b) => b.starter || b.agentId === 'mock2'), 20000);
   ok('Ctrl+C stops the workbench and the agents it started');
+
+  // the same command in the same folder again: the agent that was working comes back by itself (not the ones stopped
+  // from the page), with its conversation and its settings
+  const mark = v.got.length;
+  const s3 = startBridge(home, [], game);
+  await s3.wait(/Starting Mock Two again/);
+  const back = (await v.until((m) => v.got.indexOf(m) >= mark && m.type === 'bridges' && m.bridges.some((b) => b.agentId === 'mock2'), 30000)).bridges.filter((b) => b.agentId === 'mock2');
+  assert.equal(back.length, 1); assert.equal(back[0].instance ?? 1, 1);
+  v.send({ b: back[0].id, type: 'hello' });
+  const st3 = await v.until((m) => v.got.indexOf(m) >= mark && m.type === 'state' && m.b === back[0].id, 30000);
+  const kept = st3.sessions.find((x) => x.sessionId === sid);
+  assert.ok(kept, 'the session is listed again'); assert.equal(kept.attached, false); assert.equal(kept.modes.currentModeId, 'code');
+  await v.until((m) => (m.type === 'state' || m.type === 'status') && m.b === back[0].id && m.status === 'ready', 30000);
+  assert.ok(!(await v.rpc(back[0].id, 'session/prompt', { sessionId: sid, prompt: [{ type: 'text', text: 'and after it' }] })).error, 'writing in it reopens it');
+  const team3 = (await v.until((m) => v.got.indexOf(m) >= mark && m.type === 'teams' && m.teams.length === 1)).teams[0];
+  assert.deepEqual(team3.members.filter((x) => x.online).map((x) => x.key), ['mock2']);
+  s3.p.kill('SIGINT'); await s3.exited;
+  ok('run again in the same folder: the agent that was working starts again, with its sessions and settings');
   v.ws.close();
   console.log('all passed');
   process.exit(0);
