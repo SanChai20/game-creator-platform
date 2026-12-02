@@ -882,3 +882,13 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb .badge.wb-count, .wb .wb-task-filter .badge.wb-count { padding: 0 4px; background: none; }
 .wb .wb-row-st { font-size: 11.5px; }
 .wb-rail .wb-meter { height: 4px; }
+
+/* ----- team templates: save a folder's team, apply a saved one ---------------------------------------------------- */
+.wb-tpl-save { display: flex; gap: 8px; align-items: center; }
+.wb-tpl-save .input { flex: 1; min-width: 0; }
+.wb-tpl-h { justify-content: space-between; align-items: center; }
+.wb-tpl-item { display: grid; gap: 4px; padding: 10px 12px; }
+.wb-tpl-top { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; }
+.wb-tpl-top b { flex: 1; min-width: 0; font-weight: 600; }
+.wb-tpl-item p { margin: 0; line-height: 1.45; }
+.wb-tpl-acts { margin-top: 4px; flex-wrap: wrap; }

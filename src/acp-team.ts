@@ -55,6 +55,25 @@ export interface Member {
   /** Changes no file: during a task its bridge turns down every request but read, search, fetch and think (as in a
    *  consult), and any change git sees is reported as outside its folders. Absent: false. */
   readonly?: boolean;
+  /** The agent settings the creator wants in this member's new sessions (its model, its effort), by the agent's config
+   *  option id ("model", "thought_level"…; "_model" for an agent with the older model list). Set from a team template;
+   *  the page applies them to a fresh session it opens on the member. Absent: the agent's own defaults. */
+  prefs?: Prefs;
+}
+/** A member's preferred agent settings: option id → value. */
+export type Prefs = Record<string, string | boolean>;
+export const MAX_PREFS = 8;
+/** Settings as stored: at most MAX_PREFS, ids and values short and plain; anything else is dropped. Null when none. */
+export function cleanPrefs(raw: unknown): Prefs | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out: Prefs = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (Object.keys(out).length >= MAX_PREFS) break;
+    if (!/^[\w.:-]{1,64}$/.test(k)) continue;
+    if (typeof v === 'boolean') out[k] = v;
+    else if (typeof v === 'string' && v.trim() && v.length <= 200) out[k] = cleanLine(v, 200);
+  }
+  return Object.keys(out).length ? out : null;
 }
 /** What a task cost, as its member's bridge measured it. `durationMs`: the time it worked (waiting for an answer to its
  *  question not counted). Tokens and cost only when the agent reports them (never a made-up 0); `cost` is this task's
@@ -181,6 +200,7 @@ export function cleanLimits(x: Partial<Record<keyof Limits, unknown>> | null | u
   return out;
 }
 
+const withPrefs = (p: unknown) => { const c = cleanPrefs(p); return c ? { prefs: c } : {}; };
 /** A team read back from storage: anything missing or malformed gets its default, so a damaged copy still works. A
  *  record from before V2 (`v` is not 2) is not carried over: the team starts clean (early development, no migration). */
 export function loadTeam(raw: unknown): Team {
@@ -190,7 +210,7 @@ export function loadTeam(raw: unknown): Team {
   if (typeof r.lead === 'string') t.lead = r.lead;
   if (Number.isFinite(r.epoch)) t.epoch = Number(r.epoch);
   if (Number.isFinite(r.seq)) t.seq = Number(r.seq);
-  if (r.members && typeof r.members === 'object') for (const [k, m] of Object.entries(r.members)) if (m && typeof m === 'object') t.members[k] = { name: cleanLine(m.name, MAX_NAME), role: cleanText(m.role, MAX_ROLE), preset: cleanLine(m.preset, 30), scope: cleanScopes(m.scope), joinedAt: Number(m.joinedAt) || 0, ...(typeof m.agent === 'string' && m.agent ? { agent: cleanLine(m.agent, 60) } : {}), ...(m.readonly === true ? { readonly: true } : {}) };
+  if (r.members && typeof r.members === 'object') for (const [k, m] of Object.entries(r.members)) if (m && typeof m === 'object') t.members[k] = { name: cleanLine(m.name, MAX_NAME), role: cleanText(m.role, MAX_ROLE), preset: cleanLine(m.preset, 30), scope: cleanScopes(m.scope), joinedAt: Number(m.joinedAt) || 0, ...(typeof m.agent === 'string' && m.agent ? { agent: cleanLine(m.agent, 60) } : {}), ...(m.readonly === true ? { readonly: true } : {}), ...withPrefs(m.prefs) };
   if (Array.isArray(r.order)) t.order = r.order.filter((k) => typeof k === 'string' && t.members[k]);
   for (const k of Object.keys(t.members)) if (!t.order.includes(k)) t.order.push(k);
   if (r.board && typeof r.board === 'object') {
@@ -1009,6 +1029,7 @@ export function configure(team: Team, live: Live[], op: Record<string, unknown>,
       if (op.preset !== undefined) m.preset = cleanLine(op.preset, 30);
       if (sc) m.scope = sc.scopes;
       if (typeof op.readonly === 'boolean') { if (op.readonly) m.readonly = true; else delete m.readonly; }
+      if (op.prefs !== undefined) { const p = cleanPrefs(op.prefs); if (p) m.prefs = p; else delete m.prefs; }
       return true;
     }
     case 'forget': {
@@ -1092,7 +1113,7 @@ function trim(team: Team) {
 // ----- what the views and the agents see ------------------------------------------------------------------------------
 export interface TeamView {
   place: string; active: boolean; lead: string | null; epoch: number;
-  members: { key: string; name: string; agent: string; agentId: string; role: string; preset: string; scope: string[]; readonly: boolean; caps: string[]; online: boolean; bridge: string | null; canTeam: boolean; ready: boolean }[];
+  members: { key: string; name: string; agent: string; agentId: string; role: string; preset: string; scope: string[]; readonly: boolean; prefs?: Prefs; caps: string[]; online: boolean; bridge: string | null; canTeam: boolean; ready: boolean }[];
   board: Team['board']; tasks: Task[]; rounds: number; paused: string | null; limits: Limits;
   consults: ConsultThread[]; consultRounds: number;
 }
@@ -1102,7 +1123,7 @@ export function view(place: string, team: Team, live: Live[]): TeamView {
     place, active: isActive(team, live), lead: team.lead, epoch: team.epoch,
     members: keys.map((k) => {
       const l = live.find((x) => x.key === k), m = team.members[k];
-      return { key: k, name: m.name, agent: agentName(team, k, live), agentId: l?.agentId || k, role: m.role, preset: m.preset, scope: m.scope, readonly: m.readonly === true, caps: l?.caps || [], online: !!l, bridge: l?.bridge || null, canTeam: !!l?.team, ready: !!l && isReady(l) };
+      return { key: k, name: m.name, agent: agentName(team, k, live), agentId: l?.agentId || k, role: m.role, preset: m.preset, scope: m.scope, readonly: m.readonly === true, ...(m.prefs ? { prefs: m.prefs } : {}), caps: l?.caps || [], online: !!l, bridge: l?.bridge || null, canTeam: !!l?.team, ready: !!l && isReady(l) };
     }),
     board: team.board, tasks: team.tasks, rounds: team.rounds, paused: team.paused, limits: team.limits,
     consults: team.consults, consultRounds: team.consultRounds,

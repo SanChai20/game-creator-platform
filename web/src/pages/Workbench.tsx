@@ -7,13 +7,14 @@ import { ago, api, date, Fail, getLang, Link, navigate, num, query, t, useAct, u
 import { Badge, Button, Card, Code, Label, Modal, Notice, PageHeader } from '../ui';
 import { Sk, Skeleton, SkBtn, SkRows, SkT, SkText } from '../ui/skeleton';
 import { StartCommand } from './Creators';
-import { agentTitle, answer, cancel, connWhy, draftKey, getDraft, setDraft, focusSession, fold, launchAgent, MAX_SEND, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
+import { agentTitle, answer, cancel, connWhy, draftKey, getDraft, setDraft, focusSession, fold, launchAgent, MAX_SEND, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTemplate, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
 import { ClarifyCard, ConsultAsk, ConsultCard, MemberBar, ReadonlySwitch, ReviewCard, SteppingIn, StudioBoardPanel, TeamPanel, TeamPaused, TeamSettings, idleReason, memberLoad, memberName, presetsFor, shownTeams, teamOf } from '../workbench/team';
 import { Diff, diffLines, Markdown } from '../workbench/render';
 import REGISTRY from '../workbench/registry.json';
 import { useFillWindow } from '../chromeless';
 import { LangPicker, ThemeSwitch } from '../prefs-ui';
 import { PreviewPane } from '../workbench/preview';
+import { TeamTemplates, usePrefs } from '../workbench/templates';
 import '../workbench/workbench.css';
 
 /** An agent of the official ACP Registry (github.com/agentclientprotocol/registry), the list Zed and JetBrains offer. */
@@ -153,7 +154,7 @@ function WorkbenchPage() {
     return (
       <div className="wb-full">
         {reconnecting}
-        <Bench bridges={live} starters={starters} teams={wb.teams} teamsKnown={wb.teamsKnown} teamError={wb.teamError} ov={ov.data} ovFailed={!!ov.error && !ov.data} reloadOv={ov.reload} />
+        <Bench bridges={live} starters={starters} teams={wb.teams} teamsKnown={wb.teamsKnown} teamError={wb.teamError} templates={wb.templates} ov={ov.data} ovFailed={!!ov.error && !ov.data} reloadOv={ov.reload} />
       </div>
     );
   }
@@ -166,7 +167,7 @@ function WorkbenchPage() {
         {ov.error && !ov.data && <Fail error={ov.error} retry={ov.reload} />}
         {reconnecting}
         {live.length
-          ? <Bench bridges={live} starters={starters} teams={wb.teams} teamsKnown={wb.teamsKnown} teamError={wb.teamError} ov={ov.data} ovFailed={!!ov.error && !ov.data} reloadOv={ov.reload} />
+          ? <Bench bridges={live} starters={starters} teams={wb.teams} teamsKnown={wb.teamsKnown} teamError={wb.teamError} templates={wb.templates} ov={ov.data} ovFailed={!!ov.error && !ov.data} reloadOv={ov.reload} />
           : <Setup ov={ov.data} conn={wb.conn} starters={starters} reloadOv={ov.reload} />}
       </div>
     </div>
@@ -448,11 +449,13 @@ function pickSession(b: BridgeState, sessions: SessionInfo[], blank: (x: Session
 }
 
 // ----- the bench: agents, sessions, conversation --------------------------------------------------------------------
-function Bench({ bridges, starters, teams, teamsKnown = true, teamError, ov, ovFailed, reloadOv }: { bridges: BridgeState[]; starters: BridgeState[]; teams: Team[]; teamsKnown?: boolean; teamError: { place: string; error: string; at: number } | null; ov: Overview | null; ovFailed: boolean; reloadOv: () => void }) {
+function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templates = [], ov, ovFailed, reloadOv }: { bridges: BridgeState[]; starters: BridgeState[]; teams: Team[]; teamsKnown?: boolean; templates?: TeamTemplate[]; teamError: { place: string; error: string; at: number } | null; ov: Overview | null; ovFailed: boolean; reloadOv: () => void }) {
   const { toast } = useApp();
   // only an error from just now: the page coming back to the workbench does not show an old one again
   useEffect(() => { if (teamError && Date.now() - teamError.at < 5000) toast(teamError.error, true); }, [teamError?.at]);
   const [teamSet, setTeamSet] = useState<string | null>(null);
+  // the folder whose templates panel is open (its place, as the hub keys it)
+  const [tplAt, setTplAt] = useState<string | null>(null);
   const [sel, setSel] = useState<string>(() => { try { return sessionStorage.getItem('wb.bridge') || ''; } catch { return ''; } });
   const b = bridges.find((x) => x.info.id === sel) || bridges[bridges.length - 1];
   const sessions = useMemo(() => [...b.sessions.values()].sort((x, y) => y.createdAt - x.createdAt), [b.sessions, b.sessions.size]);
@@ -467,6 +470,8 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, ov, ovF
   // a session with a picture only, one from an earlier run, or one whose history is still on its way is not blank (P-05)
   const blank = (x: SessionInfo) => !x.title && !x.running && !(b.transcripts.get(x.sessionId)?.length) && !b.restoring.has(x.sessionId) && !(x as SessionInfo & { earlier?: boolean }).earlier && !x.trimmed;
   const draft = sessions.find(blank);
+  // a member set up from a template opens a fresh session with the template's model and effort
+  usePrefs(b, s, teamOf(teams, b)?.me.prefs, !!s && blank(s));
   useEffect(() => { if (sid === NEW && draft) setSid(draft.sessionId); }, [sid, draft]);
   // a member's work arrives in the lead's "Tasks from …" session, so its pane opens on the welcome note, not a blank session
   const isMember = teamOf(shownTeams(teams), b)?.role === 'member';
@@ -538,13 +543,13 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, ov, ovF
   const grouped = teams.filter((x) => x.members.length >= 2 && x.members.some((m) => m.online && m.bridge && bridges.some((y) => y.info.id === m.bridge)));
   const otherAsks = bridges.filter((x) => x !== b && x.asks.size).length;
   // "Add" sits on the Members header of a team, or in the panel's head while there is no team yet
-  const addIn = (at: BridgeState | undefined) => <button className="btn btn-sm btn-ghost wb-side-btn" data-opens-panel onClick={() => { setTeamSet(null); setAddFolder(false); setDrawer(false); setAddAt(at?.info.id || null); setAdding((v) => !v || addAt !== (at?.info.id || null)); }} aria-expanded={adding && addAt === (at?.info.id || null)} title={t('Start an agent in this folder', '在这个文件夹中启动智能体')}>{t('Add', '添加')}</button>;
+  const addIn = (at: BridgeState | undefined) => <button className="btn btn-sm btn-ghost wb-side-btn" data-opens-panel onClick={() => { setTeamSet(null); setTplAt(null); setAddFolder(false); setDrawer(false); setAddAt(at?.info.id || null); setAdding((v) => !v || addAt !== (at?.info.id || null)); }} aria-expanded={adding && addAt === (at?.info.id || null)} title={t('Start an agent in this folder', '在这个文件夹中启动智能体')}>{t('Add', '添加')}</button>;
   // the folders the workbench runs in: each one a group as soon as it connects, with or without agents yet
-  type Folder = { at: BridgeState; launcher?: BridgeState; agents: BridgeState[]; team?: Team };
+  type Folder = { at: BridgeState; launcher?: BridgeState; agents: BridgeState[]; team?: Team; place: string };
   const folders: Folder[] = [];
   for (const x of [...bridges, ...starters]) {
     let f = folders.find((y) => samePlace(y.at, x));
-    if (!f) { f = { at: x, agents: [] }; folders.push(f); }
+    if (!f) { f = { at: x, agents: [], place: placeOf(x) }; folders.push(f); }
     if (x.info.starter) f.launcher = x;
     else { f.agents.push(x); if (!f.launcher && x.info.launch) f.launcher = x; }
   }
@@ -562,7 +567,7 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, ov, ovF
         <div className="wb-side-h wb-head">
           <span className="wb-side-t">{t('Agents', '智能体')}{otherAsks > 0 && <Badge tone="accent">{otherAsks}</Badge>}</span>
           <span className="wb-side-acts">
-            <button className="btn btn-sm btn-ghost wb-side-btn" data-opens-panel onClick={() => { setTeamSet(null); setAdding(false); setDrawer(false); setAddFolder((v) => !v); }} aria-expanded={addFolder} title={t('Work in another folder, or on another computer', '在另一个文件夹或另一台电脑上工作')}>{t('Add folder', '添加文件夹')}</button>
+            <button className="btn btn-sm btn-ghost wb-side-btn" data-opens-panel onClick={() => { setTeamSet(null); setTplAt(null); setAdding(false); setDrawer(false); setAddFolder((v) => !v); }} aria-expanded={addFolder} title={t('Work in another folder, or on another computer', '在另一个文件夹或另一台电脑上工作')}>{t('Add folder', '添加文件夹')}</button>
             <button className="wb-tog on" onClick={() => (isPhone ? setDrawer(false) : setSideOff(true))} title={t('Hide agents and sessions', '隐藏智能体与会话')} aria-label={t('Hide agents and sessions', '隐藏智能体与会话')}><PanelIcon side="left" /></button>
           </span>
         </div>
@@ -570,6 +575,9 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, ov, ovF
           {folders.map((f) => {
             // a folder: its name, Add (an agent here) and the team's settings; then the lead and the members, or its agents
             const team = f.team, folder = f.at.info.cwd || f.at.cwd || '';
+            // a folder whose team nobody has set up yet (no names, no roles) is where a saved template helps
+            const record = teams.find((x) => x.place === f.place), fresh = !record || record.members.every((m) => !m.name && !m.role);
+            const openTpl = () => { setAdding(false); setAddFolder(false); setTeamSet(null); setDrawer(false); setTplAt((v) => (v === f.place ? null : f.place)); };
             const rows = team ? team.members.filter((m) => m.online && m.bridge && f.agents.some((x) => x.info.id === m.bridge)) : [];
             const lead = team ? rows.find((m) => m.key === team.lead) : undefined;
             const loose = f.agents.filter((x) => !rows.some((m) => m.bridge === x.info.id));
@@ -578,7 +586,8 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, ov, ovF
                 <div className="wb-group-h">
                   <span className="wb-group-name clip" title={`${f.at.info.host || ''} · ${folder}`}>{base(folder)}{manyHosts && <small className="dim"> · {f.at.info.host}</small>}</span>
                   {f.launcher && addIn(f.launcher)}
-                  {team && <button className="wb-ico" data-opens-panel onClick={() => { setAdding(false); setAddFolder(false); setDrawer(false); setTeamSet((v) => (v === team.place ? null : team.place)); }} title={t('Team settings: limits and folders', '团队设置：护栏与文件夹')} aria-label={t('Team settings', '团队设置')}><GearIcon /></button>}
+                  <button className="wb-ico" data-opens-panel onClick={openTpl} aria-expanded={tplAt === f.place} title={t('Team templates: save this team, or set it up from a saved one', '团队模板：保存这个团队，或用已保存的模板配置')} aria-label={t('Team templates', '团队模板')}><TemplateIcon /></button>
+                  {team && <button className="wb-ico" data-opens-panel onClick={() => { setAdding(false); setAddFolder(false); setTplAt(null); setDrawer(false); setTeamSet((v) => (v === team.place ? null : team.place)); }} title={t('Team settings: limits and folders', '团队设置：护栏与文件夹')} aria-label={t('Team settings', '团队设置')}><GearIcon /></button>}
                 </div>
                 {lead && <div className="wb-mh">{t('Lead', '主导')}</div>}
                 {lead && row(lead, team!)}
@@ -587,6 +596,7 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, ov, ovF
                 {loose.map((x) => { const own = teamOf(teams, x); return <AgentRow key={x.info.id} x={x} team={own?.team} m={own?.me} on={x === b} onClick={() => choose(x.info.id)} where={`${x.info.host} · ${base(x.info.cwd || x.cwd || '')}`} />; })}
                 {!f.agents.length && <p className="wb-group-note">{t('No agents here yet: Add starts one in this folder.', '这里还没有智能体：点“添加”在这个文件夹中启动一个。')}</p>}
                 {team && !team.active && <p className="wb-group-note">{idleReason(team)}</p>}
+                {fresh && templates.length > 0 && tplAt !== f.place && <p className="wb-group-note"><button className="linkish" data-opens-panel onClick={openTpl}>{t('Set up from a saved team', '用已保存的团队配置')}</button></p>}
               </div>
             );
           })}
@@ -625,6 +635,14 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, ov, ovF
           <TeamSettings team={grouped.find((x) => x.place === teamSet)!} onClose={() => setTeamSet(null)} />
         </SidePanel>
       )}
+      {tplAt && folders.some((f) => f.place === tplAt) && (() => {
+        const f = folders.find((x) => x.place === tplAt)!;
+        return (
+          <SidePanel title={t('Team templates', '团队模板')} onClose={() => setTplAt(null)}>
+            <TeamTemplates place={f.place} team={teams.find((x) => x.place === f.place)} agents={f.agents} launcher={f.launcher} templates={templates} />
+          </SidePanel>
+        );
+      })()}
       {addFolder && (
         <SidePanel title={t('Add a folder or computer', '添加文件夹或电脑')} onClose={() => setAddFolder(false)}>
           <div className="stack l">
@@ -736,6 +754,8 @@ const folderKey = (cwd: unknown, os: unknown) => {
 };
 // one computer is one link (the connection the creator approved), never a host name two computers can share; the hub keys
 // places the same way (agentPlaceKey in src/acp-team.ts)
+/** A folder's place as the hub keys its team (teamPlace in src/acp-team.ts): the computer's link and the folder. */
+const placeOf = (x: BridgeState) => (x.info.link || '') + '|' + folderKey(x.info.cwd, x.info.os);
 const samePlace = (a: BridgeState, b: BridgeState) => !!a.info.link && a.info.link === b.info.link && folderKey(a.info.cwd, a.info.os) === folderKey(b.info.cwd, b.info.os);
 
 /** Another agent: started from here in a folder where one already runs, or by its command anywhere else. */
@@ -800,6 +820,8 @@ function AddAgent({ ov, bridges, starters, current, onStarted, onFolder }: { ov:
   );
 }
 
+/** A team template: two stacked cards. */
+const TemplateIcon = () => <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><rect x="2.5" y="5.5" width="9" height="8" rx="1.6" fill="none" stroke="currentColor" strokeWidth="1.4" /><path d="M5 3.2h6.8c.9 0 1.7.8 1.7 1.7V11" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>;
 const GearIcon = () => <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M2.5 4.5h6M11.5 4.5h2M2.5 11.5h2M7.5 11.5h6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /><circle cx="10" cy="4.5" r="1.6" fill="none" stroke="currentColor" strokeWidth="1.4" /><circle cx="6" cy="11.5" r="1.6" fill="none" stroke="currentColor" strokeWidth="1.4" /></svg>;
 
 /**
