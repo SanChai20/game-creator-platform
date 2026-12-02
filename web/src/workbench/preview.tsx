@@ -62,7 +62,7 @@ export function PreviewPane({ onClose, closeLabel, closeIcon }: { onClose: () =>
   const version = cur?.preview_version ?? null;
   const { config } = useApp(), feedbackOn = config.settings.feedback_enabled !== false;
   const stage = useRef<StageCtl>(null), fit = useRef<HTMLDivElement>(null);
-  const [shot, setShot] = useState<Shot | null>(null), [canCapture, setCanCapture] = useState(false), [fs, setFs] = useState(false);
+  const [shot, setShot] = useState<(Shot & { project: string }) | null>(null), [canCapture, setCanCapture] = useState(false), [fs, setFs] = useState(false);
   const [bots, setBots] = useState(false), [botState, setBotState] = useState({ enabled: false, running: 0 });
   const onBotState = useCallback((s: { enabled: boolean; running: number }) => setBotState((o) => (o.enabled === s.enabled && o.running === s.running ? o : s)), []);
 
@@ -96,8 +96,12 @@ export function PreviewPane({ onClose, closeLabel, closeIcon }: { onClose: () =>
 
   const showGame = !!cur && !(threads && threads === cur.id) && !err;
   const screen = usePreviewScreen(showGame, play?.orientation ?? 'any', fit, { height: fit, chrome: BEZEL });
-  const capture = (compact: boolean) => feedbackOn && play ? <CaptureButtons icon={!compact} compact={compact} supported={canCapture} version={play.version} capture={(pic) => stage.current!.capture(pic)}
-    fullscreen={() => !!stage.current?.isActive()} onShot={(sh) => { if (stage.current?.isActive()) stage.current.exit(); (document.activeElement as HTMLElement | null)?.blur?.(); setShot(sh); }} /> : null;
+  // a capture belongs to the game that drew it: off while another game's preview is starting, and a picture that comes
+  // back after the pane moved to another game is dropped rather than queued for the wrong one
+  const playing = play && cur && play.project === cur.id ? play : null;
+  const latest = useRef<string | null>(null); latest.current = playing?.project ?? null;
+  const capture = (compact: boolean) => feedbackOn && playing ? <CaptureButtons icon={!compact} compact={compact} supported={canCapture} disabled={starting} version={playing.version} capture={(pic) => stage.current!.capture(pic)}
+    fullscreen={() => !!stage.current?.isActive()} onShot={(sh) => { if (latest.current !== playing.project) return; if (stage.current?.isActive()) stage.current.exit(); (document.activeElement as HTMLElement | null)?.blur?.(); setShot({ ...sh, project: playing.project }); }} /> : null;
   // the current screen keeps the play window's shape: in a short, wide pane the game is as wide as the pane's height allows
   const fitW = screen.device === 'current' && screen.frame.h > 0 && screen.room.h > 0 ? Math.floor(screen.room.h * screen.frame.w / screen.frame.h) : 0;
 
@@ -184,7 +188,7 @@ export function PreviewPane({ onClose, closeLabel, closeIcon }: { onClose: () =>
                 {!play && !starting && <button type="button" className="btn btn-primary" onClick={reload}>▶ {t('Play preview', '试玩预览')}</button>}
               </Stage>
           </div>
-          {shot && cur && <div className="fb-over"><FeedbackEditor projectId={cur.id} shot={shot} onCancel={() => setShot(null)} onDone={() => setShot(null)} /></div>}
+          {shot && cur && shot.project === cur.id && <div className="fb-over"><FeedbackEditor projectId={shot.project} shot={shot} onCancel={() => setShot(null)} onDone={() => setShot(null)} /></div>}
         </div>}
       </div>
       {showGame && play && (
