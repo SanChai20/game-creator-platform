@@ -295,8 +295,8 @@ export function ConsultCard({ team, thread, defaultOpen = false }: { team: Team;
       <button className="wb-card-line" onClick={() => setOpen(!open)} aria-expanded={open}>
         <span className={`wb-dot ${live ? (latest.some(turnOpen) ? 'pulse' : '') : thread.status === 'resolved' ? 'good' : ''}`} aria-hidden="true" />
         <span className="wb-card-k">{t('Consult', '讨论')}</span>
-        <b className="grow clip">{thread.topic}</b>
-        <span className="dim clip wb-card-who">{who}</span>
+        <b className="grow clip" title={thread.topic}>{thread.topic}</b>
+        <span className="dim clip wb-card-who" title={who}>{who}</span>
         <span className="tnum dim">{answered}/{latest.length}</span>
         <span className="wb-chev" aria-hidden="true" />
       </button>
@@ -422,8 +422,8 @@ export function TeamPanel({ team, focus }: { team: Team; focus?: string }) {
                 <button className="wb-task" onClick={() => setOpen(open === x.id ? null : x.id)} aria-expanded={open === x.id}>
                   <span className={`wb-dot ${dotOf(x.status)}`} aria-hidden="true" />
                   <span className="grow stack s">
-                    <span className="wb-task-t"><span className="clip">{x.title}</span><span className="dim tnum fs-xs">{x.id}</span></span>
-                    <small className="dim wb-task-sub"><span className="clip">{keyName(team, x.to)} · <span className={x.status === 'in_review' || x.status === 'awaiting_clarification' ? 'wb-need' : ''}>{labels[x.status] || x.status}</span>{x.attempt > 1 ? ` · ${t('attempt {n}', '第 {n} 次', { n: x.attempt })}` : ''}{x.status === 'running' && x.progress ? ` · ${x.progress.message}` : ''}</span>{x.status === 'waiting_deps' || x.status === 'queued' ? <DepTags team={team} task={x} /> : null}</small>
+                    <span className="wb-task-t"><span className="clip" title={x.title}>{x.title}</span><span className="dim tnum fs-xs">{x.id}</span></span>
+                    <small className="dim wb-task-sub"><span className="wb-two" title={x.status === 'running' && x.progress ? x.progress.message : undefined}>{keyName(team, x.to)} · <span className={x.status === 'in_review' || x.status === 'awaiting_clarification' ? 'wb-need' : ''}>{labels[x.status] || x.status}</span>{x.attempt > 1 ? ` · ${t('attempt {n}', '第 {n} 次', { n: x.attempt })}` : ''}{x.status === 'running' && x.progress ? ` · ${x.progress.message}` : ''}</span>{x.status === 'waiting_deps' || x.status === 'queued' ? <DepTags team={team} task={x} /> : null}</small>
                     {pct !== undefined && <span className="wb-progress" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label={t('Progress', '进度')}><i style={{ width: `${pct}%` }} /></span>}
                   </span>
                 </button>
@@ -450,7 +450,7 @@ export function TeamPanel({ team, focus }: { team: Team; focus?: string }) {
         : <p className="wb-empty-line" title={team.active ? t('Ask the lead for something and it hands parts to the others.', '向主导提出需求，它会把部分工作分给其他成员。') : undefined}>{team.active ? t('No tasks yet', '暂无任务') : idleReason(team)}</p>}
       {(live.length > 0 || past.length > 0) && (
         <div className="stack s wb-panel-consults">
-          <h4 className="fs-sm dim">{t('Consults', '讨论')}{team.active && <span className="tnum" title={t('Consult questions asked for your last message, out of the limit', '你上一条消息发起的咨询数 / 上限')}> · {team.consultRounds ?? 0}/{team.limits.maxConsults ?? 16}</span>}</h4>
+          <h4><span className="grow">{t('Consults', '讨论')}</span>{team.active && <span className="tnum" title={t('Consult questions asked for your last message, out of the limit', '你上一条消息发起的咨询数 / 上限')}>{team.consultRounds ?? 0}/{team.limits.maxConsults ?? 16}</span>}</h4>
           {live.map((c) => <ConsultCard key={c.id} team={team} thread={c} />)}
           {past.map((c) => <ConsultCard key={c.id} team={team} thread={c} />)}
         </div>
@@ -484,13 +484,15 @@ export function StudioBoardPanel({ team }: { team: Team }) {
   const addRisk = () => { if (risk.trim()) { setRisk(team.place, { text: risk.trim() }); setRiskText(''); setAdding(null); } };
   return (
     <section className={`wb-panel wb-board${open ? ' open' : ''}`}>
-      <button className="wb-board-h" onClick={() => setOpen(!open)} aria-expanded={open}>
-        <span className="wb-card-k grow">{t('Studio board', '工作室看板')}</span>
-        {contracts.length > 0 && <span className="dim fs-xs tnum">{t('{n} contracts', '{n} 条契约', { n: contracts.length })}</span>}
-        {openRisks.length > 0 && <span className="wb-need fs-xs tnum">{t('{n} open risks', '{n} 个风险', { n: openRisks.length })}</span>}
-        <span className="wb-chev" aria-hidden="true" />
-      </button>
-      {!open && <button className="wb-board-goal clip fs-sm" onClick={() => setOpen(true)}>{b.goal || <span className="dim">{t('No goal yet', '尚未设定目标')}</span>}</button>}
+      <h3>
+        <button className="wb-board-h" onClick={() => setOpen(!open)} aria-expanded={open}>
+          <span className="grow">{t('Studio board', '工作室看板')}</span>
+          {contracts.length > 0 && <span className="tnum">{t('{n} contracts', '{n} 条契约', { n: contracts.length })}</span>}
+          {openRisks.length > 0 && <span className="wb-need tnum">{t('{n} open risks', '{n} 个风险', { n: openRisks.length })}</span>}
+          <span className="wb-chev" aria-hidden="true" />
+        </button>
+      </h3>
+      {!open && <button className="wb-board-goal" onClick={() => setOpen(true)} title={b.goal || undefined}><span className="wb-two">{b.goal || <span className="dim">{t('No goal yet', '尚未设定目标')}</span>}</span></button>}
       {open && (
         <div className="wb-board-b stack s fs-sm">
           <div className="wb-board-row"><span className="dim wb-board-k">{t('Goal', '目标')}</span>
