@@ -37,9 +37,15 @@ export function decodeText(u8: Uint8Array): string {
 const looksBinary = (u8: Uint8Array) => { const n = Math.min(u8.length, 8000); for (let i = 0; i < n; i++) if (u8[i] === 0) return true; return false; };
 
 // ----- XML-based formats (Office Open XML, OpenDocument) ---------------------------------------------------------------
+/** The parts read out of an archive, unpacked at most 150 MB in all: a small file of highly compressed XML cannot
+ *  fill the page's memory before the text limit applies. */
+const UNZIP_MAX = 150 * 1024 * 1024;
 async function unzip(u8: Uint8Array, want: (name: string) => boolean): Promise<Record<string, Uint8Array>> {
   const { unzipSync } = await import('fflate');
-  try { return unzipSync(u8, { filter: (f) => want(f.name) }); } catch { return fail('damaged'); }
+  let total = 0, big = false;
+  try {
+    return unzipSync(u8, { filter: (f) => { if (!want(f.name)) return false; total += f.originalSize; if (total > UNZIP_MAX) { big = true; throw new Error('too large'); } return true; } });
+  } catch { return fail(big ? 'too_large' : 'damaged'); }
 }
 const xml = (u8: Uint8Array | undefined) => u8 ? new DOMParser().parseFromString(new TextDecoder().decode(u8), 'application/xml') : null;
 const els = (root: Element | Document, local: string) => [...root.getElementsByTagNameNS('*', local)];
@@ -87,13 +93,34 @@ async function odf(u8: Uint8Array) {
   const z = await unzip(u8, (n) => n === 'content.xml');
   const d = xml(z['content.xml']); if (!d) fail('empty');
   const out: string[] = [];
-  const walk = (el: Element) => { for (const c of el.children) { if (c.localName === 'p' || c.localName === 'h') out.push(odfPara(c)); else if (c.localName === 'table-row') out.push(els(c, 'table-cell').map((x) => els(x, 'p').map(odfPara).join(' ')).join('\t').replace(/\t+$/, '')); else walk(c); } };
+  // a row or a cell may stand for several in a row (number-rows-repeated, number-columns-repeated: often a run of
+  // empty ones), and a merged cell leaves covered cells after it: each keeps its column
+  const rep = (e: Element, a: string) => Math.max(1, Math.min(1000, Number(e.getAttributeNS('urn:oasis:names:tc:opendocument:xmlns:table:1.0', a) || e.getAttribute('table:' + a) || 1) || 1));
+  const row = (r: Element) => {
+    const cells: string[] = [];
+    for (const c of r.children) {
+      if (c.localName !== 'table-cell' && c.localName !== 'covered-table-cell') continue;
+      const v = els(c, 'p').map(odfPara).join(' ').replace(/[\t\n]+/g, ' ');
+      for (let i = rep(c, 'number-columns-repeated'); i > 0 && cells.length < 5000; i--) cells.push(v);
+    }
+    return cells.join('\t').replace(/\t+$/, '');
+  };
+  const walk = (el: Element) => {
+    for (const c of el.children) {
+      if (c.localName === 'p' || c.localName === 'h') out.push(odfPara(c));
+      else if (c.localName === 'table-row') { const r = row(c); for (let i = r.trim() ? rep(c, 'number-rows-repeated') : 1; i > 0; i--) out.push(r); }
+      else walk(c);
+    }
+  };
   walk(d!.documentElement);
   return out.join('\n');
 }
 async function pptx(u8: Uint8Array) {
-  const z = await unzip(u8, (n) => /^ppt\/slides\/slide\d+\.xml$/.test(n));
-  const names = Object.keys(z).sort(byNum);
+  const z = await unzip(u8, (n) => /^ppt\/slides\/slide\d+\.xml$/.test(n) || n === 'ppt/presentation.xml' || n === 'ppt/_rels/presentation.xml.rels');
+  // the slides in the order the deck shows them (the presentation's slide list), not by their file names
+  const rels = new Map(z['ppt/_rels/presentation.xml.rels'] ? els(xml(z['ppt/_rels/presentation.xml.rels'])!, 'Relationship').map((r) => [r.getAttribute('Id'), 'ppt/' + String(r.getAttribute('Target')).replace(/^\/?ppt\//, '')]) : []);
+  const ordered = z['ppt/presentation.xml'] ? els(xml(z['ppt/presentation.xml'])!, 'sldId').map((s) => rels.get(s.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id') || s.getAttribute('r:id'))).filter((n): n is string => !!n && !!z[n]) : [];
+  const names = ordered.length ? ordered : Object.keys(z).filter((n) => n.startsWith('ppt/slides/')).sort(byNum);
   if (!names.length) fail('empty');
   return names.map((n, i) => `## Slide ${i + 1}\n` + els(xml(z[n])!, 'p').map((p) => els(p, 't').map((t) => t.textContent).join('')).filter((s) => s.trim()).join('\n')).join('\n\n');
 }
