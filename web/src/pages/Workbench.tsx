@@ -10,6 +10,7 @@ import { StartCommand } from './Creators';
 import { agentTitle, answer, cancel, connWhy, draftKey, getDraft, setDraft, focusSession, fold, launchAgent, MAX_SEND, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTemplate, type StartRun, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
 import { ClarifyCard, ConsultAsk, ConsultCard, MemberBar, ReadonlySwitch, ReviewCard, SteppingIn, StudioBoardPanel, TeamPanel, TeamPaused, TeamSettings, idleReason, memberLoad, memberName, presetsFor, shownTeams, teamOf } from '../workbench/team';
 import { Diff, diffLines, Markdown } from '../workbench/render';
+import { DOC_ACCEPT, DOC_MAX, DOC_RAW_MAX, DOC_TOTAL_MAX, docBlock, docOf, extOf, fmtSize, readDoc, whyOf, type Why, splitDocs, type Doc } from '../workbench/attach';
 import { FileOpen, FileViewerHost, FolderScope, ImageThumbs, openFile } from '../workbench/files';
 import REGISTRY from '../workbench/registry.json';
 import { useFillWindow } from '../chromeless';
@@ -1470,11 +1471,25 @@ function TaskCard({ from, attempt, children }: { from: string; attempt?: number;
 
 function Block({ c }: { c: any }) {
   if (!c) return null;
-  if (c.type === 'text') return <Markdown text={String(c.text || '')} />;
+  if (c.type === 'text') {
+    const text = String(c.text || '');
+    if (!text.includes('<attached_file ')) return <Markdown text={text} />;
+    return <>{splitDocs(text).map((p, i) => 'doc' in p ? <DocChip key={i} d={p.doc} /> : <Markdown key={i} text={p.text} />)}</>;
+  }
+  const d = docOf(c); if (d) return <DocChip d={d} />;
   if (c.type === 'image' && typeof c.data === 'string' && /^image\/(png|jpeg|gif|webp)$/.test(c.mimeType)) return <img className="wb-img" src={`data:${c.mimeType};base64,${c.data}`} alt="" />;
   if (c.type === 'resource_link') return <span className="wb-chip mono">{c.name || c.uri}</span>;
   if (c.type === 'resource') return <details className="wb-res"><summary className="mono">{c.resource?.uri}</summary>{c.resource?.text && <pre className="wb-pre">{String(c.resource.text).slice(0, 20000)}</pre>}</details>;
   return null;
+}
+
+const XIcon = () => <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 4.5 7 7M11.5 4.5l-7 7" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>;
+/** A document as a compact gray chip: its kind, its name and size; in a sent message it opens to the text the agent read. */
+function DocChip({ d, onRemove }: { d: Doc; onRemove?: () => void }) {
+  const ext = extOf(d.name);
+  const face = <><span className="wb-doc-k" aria-hidden="true">{ext ? ext.slice(0, 4) : 'txt'}</span><span className="wb-doc-n clip">{d.name}</span><span className="wb-doc-s">{fmtSize(d.size)}</span></>;
+  if (onRemove) return <span className="wb-doc" title={d.name}>{face}<button type="button" className="wb-doc-x" aria-label={t('Remove {name}', '移除 {name}', { name: d.name })} onClick={onRemove}><XIcon /></button></span>;
+  return <details className="wb-doc-d"><summary className="wb-doc" title={t('Show the text the agent read', '查看智能体读到的文本')}>{face}</summary><pre className="wb-pre small">{d.text.slice(0, 20000)}{d.text.length > 20000 ? '\n…' : ''}</pre></details>;
 }
 
 // ----- the steps an agent takes: thinking and tool calls, folded into one quiet group -----------------------------------
@@ -1703,12 +1718,13 @@ function QueueList({ queue, paused, onSendNow, onEdit, onRemove }: { queue: Queu
     <div className="wb-queue" role="list" aria-label={t('Queued messages', '排队中的消息')}>
       <div className="wb-queue-h">{paused ? t('Queued · paused after the last turn stopped', '排队中 · 上一轮已停止，暂停发送') : t('Queued · sends when the agent finishes', '排队中 · 智能体完成后发送')}</div>
       {queue.map((q, i) => {
-        const text = q.blocks.filter((x) => x?.type === 'text').map((x) => x.text).join(' ');
+        const docs = q.blocks.map((x) => docOf(x)).filter(Boolean) as Doc[];
+        const text = q.blocks.filter((x) => x?.type === 'text' && !docOf(x)).map((x) => x.text).join(' ');
         const pics = q.blocks.filter((x) => x?.type === 'image').length;
         return (
           <div key={q.id} className="wb-queue-row" role="listitem">
             <span className="wb-queue-n">{i + 1}</span>
-            <button type="button" className="wb-queue-t clip" onClick={() => onEdit(q)} title={t('Edit', '编辑')}>{text || t('Picture', '图片')}{pics > 0 && <span className="dim"> · {t('{n} pictures', '{n} 张图片', { n: pics })}</span>}</button>
+            <button type="button" className="wb-queue-t clip" onClick={() => onEdit(q)} title={t('Edit', '编辑')}>{text || docs[0]?.name || t('Picture', '图片')}{pics > 0 && <span className="dim"> · {t('{n} pictures', '{n} 张图片', { n: pics })}</span>}{docs.length > 0 && <span className="dim"> · {t('{n} files', '{n} 个文件', { n: docs.length })}</span>}</button>
             <button type="button" className="wb-queue-go" onClick={() => onSendNow(q.id)} title={paused ? t('Send it now', '立即发送') : t('Stop the current turn and send this now', '停止当前这一轮，立即发送这条')}>{t('Send now', '立即发送')}</button>
             <button type="button" className="wb-queue-x" onClick={() => onRemove(q.id)} aria-label={t('Remove', '移除')} title={t('Remove', '移除')}><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 4.5 7 7M11.5 4.5l-7 7" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg></button>
           </div>
@@ -1782,21 +1798,36 @@ export async function shrinkImage(f: Blob & { type: string }): Promise<{ mimeTyp
   return { mimeType: out.type || 'image/png', data: await readB64(out) };
 }
 
+/** Why an attached file could not be read, in the creator's language. */
+const WHY: Record<Why, (name: string) => string> = {
+  too_large: (name) => t('{name} is too large: files up to {size}.', '{name} 太大了：文件最大 {size}。', { name, size: fmtSize(DOC_RAW_MAX) }),
+  damaged: (name) => t('{name} could not be opened. It may be damaged or password-protected.', '无法打开 {name}，文件可能已损坏或设有密码。', { name }),
+  password: (name) => t('{name} is password-protected. Remove the password and attach it again.', '{name} 设有密码。请去掉密码后重新添加。', { name }),
+  scanned: (name) => t('{name} has no text to read: its pages may be scanned pictures. Attach them as pictures instead.', '{name} 里没有可读取的文字，页面可能是扫描图片。请改为以图片添加。', { name }),
+  old_word: (name) => t('{name} could not be read. Save it as .docx or PDF and attach that.', '无法读取 {name}。请另存为 .docx 或 PDF 后再添加。', { name }),
+  not_text: (name) => t('{name} is not a text file or a document this can read.', '{name} 不是文本文件，也不是可读取的文档格式。', { name }),
+  empty: (name) => t('{name} has no text in it.', '{name} 里没有文字。', { name }),
+};
+
 function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled }: { b: BridgeState; s: SessionInfo | null; onSend: (blocks: any[]) => Promise<boolean>; onQueue: (blocks: any[]) => void; fillRef: { current: ((blocks: any[]) => void) | null }; queued: number; disabled: boolean }) {
   const { toast } = useApp();
   // what was typed and not sent is kept per agent and session: switching away and back finds it again; sending clears it
   const dkey = draftKey(b.info.id, s?.sessionId);
   const [text, setText] = useState(() => getDraft(dkey)?.text ?? ''), [imgs, setImgs] = useState<{ mimeType: string; data: string; name: string }[]>(() => getDraft(dkey)?.imgs ?? []), [menu, setMenu] = useState(0);
-  useEffect(() => { setDraft(dkey, { text, imgs }); }, [dkey, text, imgs]);
+  const [docs, setDocs] = useState<Doc[]>(() => getDraft(dkey)?.docs ?? []), [reading, setReading] = useState(0);
+  useEffect(() => { setDraft(dkey, { text, imgs, docs }); }, [dkey, text, imgs, docs]);
   const box = useRef<HTMLTextAreaElement>(null);
   const canImg = !!b.init?.agentCapabilities?.promptCapabilities?.image;
+  // documents go as embedded text where the agent takes embedded context, else as text blocks: every agent reads them
+  const canCtx = !!b.init?.agentCapabilities?.promptCapabilities?.embeddedContext;
   const slash = text.match(/^\/(\S*)$/);
   const cmds = slash && s ? s.commands.filter((c) => c.name.toLowerCase().startsWith(slash[1].toLowerCase())).slice(0, 8) : [];
   useEffect(() => { box.current?.focus(); }, [s?.sessionId]);
   // a queued message taken back for editing comes back here, pictures and all
   fillRef.current = (blocks) => {
-    setText(blocks.filter((x) => x?.type === 'text').map((x) => x.text).join('\n'));
+    setText(blocks.filter((x) => x?.type === 'text' && !docOf(x)).map((x) => x.text).join('\n'));
     setImgs(blocks.filter((x) => x?.type === 'image').map((x, i) => ({ mimeType: x.mimeType, data: x.data, name: 'image-' + (i + 1) })));
+    setDocs(docsRef.current = blocks.map((x) => docOf(x)).filter(Boolean) as Doc[]);
     requestAnimationFrame(() => box.current?.focus());
   };
   // gone (another session, a member's pane): a message taken back has nowhere to go here (B-17)
@@ -1804,9 +1835,25 @@ function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled }: { b: Bri
   const busy = !!s?.running;
 
   const imgsRef = useRef(imgs); imgsRef.current = imgs;
+  const docsRef = useRef(docs); docsRef.current = docs;
+  const addDoc = async (f: File) => {
+    if (docsRef.current.length >= DOC_MAX) { toast(t('Up to {n} files in one message.', '一条消息最多 {n} 个文件。', { n: DOC_MAX }), true); return false; }
+    setReading((n) => n + 1);
+    try {
+      const d = await readDoc(f);
+      const used = docsRef.current.reduce((n, x) => n + x.text.length, 0);
+      if (used + d.text.length > DOC_TOTAL_MAX) { toast(t('{name} does not fit: one message holds about {n} characters of files. Send these first, or remove one.', '{name} 放不下：一条消息的文件最多约 {n} 个字符。请先发送这些，或移除一个。', { name: f.name, n: DOC_TOTAL_MAX.toLocaleString() }), true); return true; }
+      docsRef.current = [...docsRef.current, d];
+      setDocs(docsRef.current);
+    } catch (e: any) {
+      const why = whyOf(e);
+      toast(why ? WHY[why](f.name) : t('{name} could not be added: {why}', '无法添加 {name}：{why}', { name: f.name, why: String(e?.message || e) }), true);
+    } finally { setReading((n) => n - 1); }
+    return true;
+  };
   const addFiles = async (files: FileList | File[]) => {
     for (const f of [...files]) {
-      if (!/^image\/(png|jpeg|gif|webp)$/.test(f.type)) continue;
+      if (!/^image\/(png|jpeg|gif|webp)$/.test(f.type)) { if (!(await addDoc(f))) return; continue; }
       if (!canImg) { toast(t('This agent does not take pictures.', '这个智能体不接受图片。'), true); return; }
       if (imgsRef.current.length >= IMG_MAX) { toast(t('Up to {n} pictures in one message.', '一条消息最多 {n} 张图片。', { n: IMG_MAX }), true); return; }
       if (f.size > 50 * 1024 * 1024) { toast(t('{name} is too large (pictures up to 50 MB).', '{name} 太大了（图片最大 50 MB）。', { name: f.name }), true); continue; }
@@ -1820,18 +1867,19 @@ function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled }: { b: Bri
   };
   const submit = async () => {
     const body = text.trim();
-    if ((!body && !imgs.length) || disabled) return;
+    if ((!body && !imgs.length && !docs.length) || disabled || reading) return;
     const blocks: any[] = [];
     if (body) blocks.push({ type: 'text', text: body });
+    for (const d of docs) blocks.push(docBlock(d, canCtx));
     for (const i of imgs) blocks.push({ type: 'image', mimeType: i.mimeType, data: i.data });
-    if (JSON.stringify(blocks).length > MAX_SEND) { toast(t('That message is too large to send. Remove a picture or shorten the text.', '这条消息太大，无法发送。请移除一张图片或缩短文字。'), true); return; }
-    const kept = imgs;
-    setText(''); setImgs([]);
+    if (JSON.stringify(blocks).length > MAX_SEND) { toast(t('That message is too large to send. Remove a picture or a file, or shorten the text.', '这条消息太大，无法发送。请移除一张图片或一个文件，或缩短文字。'), true); return; }
+    const kept = imgs, keptDocs = docs;
+    setText(''); setImgs([]); setDocs(docsRef.current = []);
     // while the agent works, the message joins the queue
     if (busy) { onQueue(blocks); return; }
     const ok = await onSend(blocks);
     // not sent: the text and the pictures come back (B-04)
-    if (!ok) { setText(body); setImgs(kept); }
+    if (!ok) { setText(body); setImgs(kept); setDocs(docsRef.current = keptDocs); }
   };
   const key = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     // an input method choosing characters has the keys (P-05)
@@ -1852,18 +1900,24 @@ function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled }: { b: Bri
           {cmds.map((c, i) => <button key={c.name} role="option" aria-selected={i === menu} className={i === menu ? 'on' : ''} onMouseDown={(e) => { e.preventDefault(); setText('/' + c.name + ' '); box.current?.focus(); }}><b className="mono">/{c.name}</b><span className="dim clip">{c.description}{c.input?.hint ? ` · ${c.input.hint}` : ''}</span></button>)}
         </div>
       )}
-      {imgs.length > 0 && <div className="wb-imgs">{imgs.map((im, i) => <span key={i}><img src={`data:${im.mimeType};base64,${im.data}`} alt={im.name} /><button aria-label={t('Remove', '移除')} onClick={() => setImgs((v) => v.filter((_, j) => j !== i))}>×</button></span>)}</div>}
+      {(imgs.length > 0 || docs.length > 0 || reading > 0) && (
+        <div className="wb-imgs">
+          {imgs.map((im, i) => <span key={'i' + i} className="wb-attimg"><img src={`data:${im.mimeType};base64,${im.data}`} alt={im.name} /><button type="button" aria-label={t('Remove', '移除')} onClick={() => setImgs((v) => v.filter((_, j) => j !== i))}><XIcon /></button></span>)}
+          {docs.map((d, i) => <DocChip key={'d' + i} d={d} onRemove={() => setDocs(docsRef.current = docsRef.current.filter((_, j) => j !== i))} />)}
+          {reading > 0 && <span className="wb-doc dim" role="status"><span className="wb-doc-n">{t('Reading the file…', '正在读取文件…')}</span></span>}
+        </div>
+      )}
       <div className="wb-box">
       <textarea ref={box} rows={2} value={text} disabled={disabled} onChange={(e) => { setText(e.target.value); setMenu(0); }} onKeyDown={key} onPaste={paste}
         placeholder={disabled ? t('The agent is not ready.', '智能体尚未就绪。') : s?.commands.length ? t('Message {name} · / for commands', '给 {name} 发消息 · 输入 / 查看命令', { name: agentTitle(b) }) : t('Message {name}', '给 {name} 发消息', { name: agentTitle(b) })} aria-label={t('Message', '消息')} />
       <div className="wb-compose-bar">
-        {canImg && <label className="wb-icon" title={t('Add picture', '添加图片')}><input type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden onChange={(e) => { if (e.target.files) void addFiles(e.target.files); e.target.value = ''; }} /><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="4" width="15" height="12" rx="2" fill="none" stroke="currentColor" strokeWidth="1.5" /><circle cx="7" cy="8.5" r="1.5" fill="currentColor" /><path d="M3 14l4.5-4 3.5 3 2.5-2 3.5 3" fill="none" stroke="currentColor" strokeWidth="1.5" /></svg><span className="sr-only">{t('Add picture', '添加图片')}</span></label>}
+        <label className="wb-icon" title={canImg ? t('Attach pictures or files', '添加图片或文件') : t('Attach files', '添加文件')}><input type="file" accept={(canImg ? 'image/png,image/jpeg,image/gif,image/webp,' : '') + DOC_ACCEPT} multiple hidden onChange={(e) => { if (e.target.files) void addFiles(e.target.files); e.target.value = ''; }} /><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15.5 9.2 9.6 15.1a3.6 3.6 0 0 1-5.1-5.1l6.4-6.4a2.4 2.4 0 0 1 3.4 3.4l-6.3 6.3a1.2 1.2 0 0 1-1.7-1.7l5.7-5.7" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg><span className="sr-only">{canImg ? t('Attach pictures or files', '添加图片或文件') : t('Attach files', '添加文件')}</span></label>
         <div className="wb-pills">{s && <SessionControls b={b} s={s} />}</div>
         {s?.usage && s.usage.size > 0 && <span className="wb-usage" title={t('Context used', '已用上下文')}><i style={{ width: `${Math.min(100, (100 * s.usage.used) / s.usage.size)}%` }} />{Math.round((100 * s.usage.used) / s.usage.size)}%{s.usage.cost ? <span className="wb-usage-cost">{` · ${s.usage.cost.amount.toFixed(2)} ${s.usage.cost.currency}`}</span> : ''}</span>}
-        {s?.running && (text.trim() || imgs.length > 0) && <button className="wb-send queue" onClick={() => void submit()} disabled={disabled} title={t('Queue: sends when the agent finishes', '排队：智能体完成后发送')} aria-label={t('Queue the message', '把消息加入队列')}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12M4 10h12M4 14h7" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /><path d="M14 12.5v4M12 14.5h4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg></button>}
+        {s?.running && (text.trim() || imgs.length > 0 || docs.length > 0) && <button className="wb-send queue" onClick={() => void submit()} disabled={disabled} title={t('Queue: sends when the agent finishes', '排队：智能体完成后发送')} aria-label={t('Queue the message', '把消息加入队列')}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12M4 10h12M4 14h7" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /><path d="M14 12.5v4M12 14.5h4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg></button>}
         {s?.running
           ? <button className="wb-send stop" onClick={() => cancel(b.info.id, s.sessionId)} title={t('Stop', '停止')} aria-label={t('Stop', '停止')}><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="6" y="6" width="8" height="8" rx="1.5" fill="currentColor" /></svg></button>
-          : <button className="wb-send" onClick={() => void submit()} disabled={disabled || (!text.trim() && !imgs.length)} title={t('Send', '发送')} aria-label={t('Send', '发送')}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4M4.5 9.5L10 4l5.5 5.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg></button>}
+          : <button className="wb-send" onClick={() => void submit()} disabled={disabled || reading > 0 || (!text.trim() && !imgs.length && !docs.length)} title={t('Send', '发送')} aria-label={t('Send', '发送')}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4M4.5 9.5L10 4l5.5 5.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg></button>}
       </div>
       </div>
       <p className="wb-hint">{busy ? t('Enter to queue: it sends when the agent finishes · Esc to stop', 'Enter 加入队列，智能体完成后发送 · Esc 停止') : t('Enter to send · Shift+Enter for a new line', 'Enter 发送 · Shift+Enter 换行')}</p>

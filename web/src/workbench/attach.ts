@@ -1,0 +1,300 @@
+/**
+ * Documents attached to a Workbench message: text files, Markdown, PDF, Word (.docx and the older .doc), OpenDocument,
+ * PowerPoint, Excel and RTF. The browser reads each one into plain text, so nothing has to change on the creator's
+ * computer and every agent can read it. An agent that takes embedded context (ACP `promptCapabilities.embeddedContext`)
+ * gets it as an embedded text resource; any other agent gets it as a text block wrapped in <attached_file>.
+ */
+
+export interface Doc { name: string; text: string; size: number; mimeType: string }
+
+/** A file up to 30 MB is read; its text is cut at 200,000 characters, and a message holds 10 files and 400,000 characters. */
+export const DOC_RAW_MAX = 30 * 1024 * 1024, DOC_TEXT_MAX = 200_000, DOC_TOTAL_MAX = 400_000, DOC_MAX = 10;
+
+const TEXT_EXT = new Set(('txt text md markdown mdx rst adoc org csv tsv json jsonc json5 ndjson yaml yml toml ini cfg conf env properties log ' +
+  'xml html htm xhtml svg css scss sass less js mjs cjs jsx ts mts cts tsx py pyw rb go rs java kt kts swift c h cc cpp cxx hpp hh cs fs ' +
+  'php pl lua r dart scala clj ex exs erl hs ml sh bash zsh fish ps1 psm1 bat cmd sql graphql gql proto vue svelte astro gd gdshader ' +
+  'shader glsl hlsl wgsl vert frag tex bib srt vtt sub diff patch lock gradle cmake mk makefile dockerfile gitignore editorconfig').split(' '));
+const OFFICE_EXT = new Set(['pdf', 'docx', 'docm', 'dotx', 'doc', 'odt', 'odp', 'ods', 'pptx', 'xlsx', 'xlsm', 'rtf']);
+/** What the file picker offers: pictures (when the agent takes them) and every kind read here. */
+export const DOC_ACCEPT = [...OFFICE_EXT, ...TEXT_EXT].map((e) => '.' + e).join(',') + ',text/*,application/json,application/pdf';
+
+export const extOf = (name: string) => (name.match(/\.([a-z0-9]+)$/i)?.[1] || (/^(makefile|dockerfile)$/i.test(name) ? name : '')).toLowerCase();
+export const fmtSize = (n: number) => n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
+
+/** Why a file could not be read; the page says it in the creator's language. */
+export type Why = 'too_large' | 'damaged' | 'password' | 'scanned' | 'old_word' | 'not_text' | 'empty';
+class Unreadable extends Error { why: Why; constructor(why: Why) { super(why); this.why = why; } }
+const fail = (why: Why): never => { throw new Unreadable(why); };
+
+/** Bytes as text: a byte order mark wins, then UTF-8, then GB18030 (what a Chinese Windows saves plain text as). */
+export function decodeText(u8: Uint8Array): string {
+  if (u8[0] === 0xef && u8[1] === 0xbb && u8[2] === 0xbf) return new TextDecoder('utf-8').decode(u8.subarray(3));
+  if (u8[0] === 0xff && u8[1] === 0xfe) return new TextDecoder('utf-16le').decode(u8.subarray(2));
+  if (u8[0] === 0xfe && u8[1] === 0xff) return new TextDecoder('utf-16be').decode(u8.subarray(2));
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(u8); } catch { /* not UTF-8 */ }
+  try { return new TextDecoder('gb18030').decode(u8); } catch { return new TextDecoder('windows-1252').decode(u8); }
+}
+const looksBinary = (u8: Uint8Array) => { const n = Math.min(u8.length, 8000); for (let i = 0; i < n; i++) if (u8[i] === 0) return true; return false; };
+
+// ----- XML-based formats (Office Open XML, OpenDocument) ---------------------------------------------------------------
+async function unzip(u8: Uint8Array, want: (name: string) => boolean): Promise<Record<string, Uint8Array>> {
+  const { unzipSync } = await import('fflate');
+  try { return unzipSync(u8, { filter: (f) => want(f.name) }); } catch { return fail('damaged'); }
+}
+const xml = (u8: Uint8Array | undefined) => u8 ? new DOMParser().parseFromString(new TextDecoder().decode(u8), 'application/xml') : null;
+const els = (root: Element | Document, local: string) => [...root.getElementsByTagNameNS('*', local)];
+const byNum = (a: string, b: string) => Number(a.match(/(\d+)\.xml$/)?.[1] || 0) - Number(b.match(/(\d+)\.xml$/)?.[1] || 0);
+
+/** One Word paragraph: its runs' text, tabs and line breaks, leaving out field codes and the fallback copy of a shape. */
+function wordPara(p: Element): string {
+  let s = '';
+  for (const e of p.getElementsByTagNameNS('*', '*')) {
+    if (e.closest('Fallback')) continue;
+    if (e.localName === 't') s += e.textContent || '';
+    else if (e.localName === 'tab') s += '\t';
+    else if (e.localName === 'br' || e.localName === 'cr') s += '\n';
+  }
+  return s;
+}
+function wordBlocks(parent: Element, out: string[]) {
+  for (const c of parent.children) {
+    if (c.localName === 'p') out.push(wordPara(c));
+    else if (c.localName === 'tbl') for (const tr of c.children) { if (tr.localName === 'tr') out.push([...tr.children].filter((x) => x.localName === 'tc').map((tc) => els(tc, 'p').map(wordPara).join(' ').trim()).join(' | ')); }
+    else if (c.localName === 'sdt' || c.localName === 'sdtContent' || c.localName === 'customXml' || c.localName === 'ins' || c.localName === 'smartTag') wordBlocks(c, out);
+  }
+}
+async function docx(u8: Uint8Array) {
+  const z = await unzip(u8, (n) => n === 'word/document.xml');
+  const d = xml(z['word/document.xml']), body = d && els(d, 'body')[0];
+  if (!body) fail('empty');
+  const out: string[] = []; wordBlocks(body!, out);
+  return out.join('\n');
+}
+function odfPara(p: Element): string {
+  let s = '';
+  for (const n of p.childNodes) {
+    if (n.nodeType === 3) s += n.textContent;
+    else if (n.nodeType === 1) {
+      const e = n as Element;
+      if (e.localName === 'tab') s += '\t'; else if (e.localName === 'line-break') s += '\n';
+      else if (e.localName === 's') s += ' '.repeat(Number(e.getAttribute('text:c') || 1));
+      else if (e.localName !== 'note' && e.localName !== 'annotation') s += odfPara(e);
+    }
+  }
+  return s;
+}
+async function odf(u8: Uint8Array) {
+  const z = await unzip(u8, (n) => n === 'content.xml');
+  const d = xml(z['content.xml']); if (!d) fail('empty');
+  const out: string[] = [];
+  const walk = (el: Element) => { for (const c of el.children) { if (c.localName === 'p' || c.localName === 'h') out.push(odfPara(c)); else if (c.localName === 'table-row') out.push(els(c, 'table-cell').map((x) => els(x, 'p').map(odfPara).join(' ')).join('\t').replace(/\t+$/, '')); else walk(c); } };
+  walk(d!.documentElement);
+  return out.join('\n');
+}
+async function pptx(u8: Uint8Array) {
+  const z = await unzip(u8, (n) => /^ppt\/slides\/slide\d+\.xml$/.test(n));
+  const names = Object.keys(z).sort(byNum);
+  if (!names.length) fail('empty');
+  return names.map((n, i) => `## Slide ${i + 1}\n` + els(xml(z[n])!, 'p').map((p) => els(p, 't').map((t) => t.textContent).join('')).filter((s) => s.trim()).join('\n')).join('\n\n');
+}
+const colIndex = (ref: string) => { let n = 0; for (const ch of ref.replace(/\d+$/, '')) n = n * 26 + ch.charCodeAt(0) - 64; return n - 1; };
+async function xlsx(u8: Uint8Array) {
+  const z = await unzip(u8, (n) => n === 'xl/sharedStrings.xml' || n === 'xl/workbook.xml' || n === 'xl/_rels/workbook.xml.rels' || /^xl\/worksheets\/sheet\d+\.xml$/.test(n));
+  const shared = z['xl/sharedStrings.xml'] ? els(xml(z['xl/sharedStrings.xml'])!, 'si').map((si) => els(si, 't').map((t) => t.textContent).join('')) : [];
+  const rels = new Map(z['xl/_rels/workbook.xml.rels'] ? els(xml(z['xl/_rels/workbook.xml.rels'])!, 'Relationship').map((r) => [r.getAttribute('Id'), 'xl/' + String(r.getAttribute('Target')).replace(/^\/?xl\//, '')]) : []);
+  let sheets = z['xl/workbook.xml'] ? els(xml(z['xl/workbook.xml'])!, 'sheet').map((s) => ({ name: s.getAttribute('name') || '', file: rels.get(s.getAttribute('r:id')) || '' })).filter((s) => z[s.file]) : [];
+  if (!sheets.length) sheets = Object.keys(z).filter((n) => n.startsWith('xl/worksheets/')).sort(byNum).map((file, i) => ({ name: `Sheet ${i + 1}`, file }));
+  if (!sheets.length) fail('empty');
+  return sheets.map(({ name, file }) => {
+    const rows = els(xml(z[file])!, 'row').map((r) => {
+      const cells: string[] = [];
+      for (const c of els(r, 'c')) {
+        const ty = c.getAttribute('t'), v = els(c, 'v')[0]?.textContent ?? '';
+        const val = ty === 's' ? shared[Number(v)] ?? '' : ty === 'inlineStr' ? els(c, 't').map((t) => t.textContent).join('') : v;
+        const at = c.getAttribute('r') ? colIndex(c.getAttribute('r')!) : cells.length;
+        while (cells.length < at) cells.push('');
+        cells[at] = String(val).replace(/[\t\n]+/g, ' ');
+      }
+      return cells.join('\t');
+    }).filter((r) => r.trim());
+    return `## ${name}\n${rows.join('\n')}`;
+  }).join('\n\n');
+}
+
+// ----- PDF (pdf.js, loaded only when a PDF is attached) -----------------------------------------------------------------
+async function pdf(u8: Uint8Array) {
+  const lib = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  if (!lib.GlobalWorkerOptions.workerSrc) lib.GlobalWorkerOptions.workerSrc = (await import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url')).default;
+  const task = lib.getDocument({ data: u8, useSystemFonts: false });
+  let doc;
+  try { doc = await task.promise; }
+  catch (e: any) { return fail(e?.name === 'PasswordException' ? 'password' : 'damaged'); }
+  try {
+    const pages: string[] = []; let len = 0;
+    for (let i = 1; i <= doc.numPages && len <= DOC_TEXT_MAX; i++) {
+      const tc = await (await doc.getPage(i)).getTextContent();
+      let s = '';
+      for (const it of tc.items as any[]) { if (typeof it.str === 'string') s += it.str + (it.hasEOL ? '\n' : ''); }
+      s = s.replace(/[ \t]+\n/g, '\n').trim();
+      pages.push(doc.numPages > 1 ? `--- Page ${i} ---\n${s}` : s); len += s.length;
+    }
+    if (!pages.some((p) => p.replace(/^--- Page \d+ ---\n?/, '').trim())) fail('scanned');
+    return pages.join('\n\n');
+  } finally { void task.destroy(); }
+}
+
+// ----- Word 97-2003 (.doc): the compound file, then the text through the piece table -----------------------------------
+function cfbStreams(u8: Uint8Array) {
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  if (dv.getUint32(0, true) !== 0xe011cfd0 || dv.getUint32(4, true) !== 0xe11ab1a1) fail('old_word');
+  const ss = 1 << dv.getUint16(0x1e, true), mss = 1 << dv.getUint16(0x20, true), cutoff = dv.getUint32(0x38, true);
+  const sec = (n: number) => 512 + n * ss + (ss === 512 ? 0 : ss - 512);
+  const fatSecs: number[] = [];
+  for (let i = 0; i < 109; i++) { const n = dv.getUint32(0x4c + i * 4, true); if (n < 0xfffffffa) fatSecs.push(n); }
+  for (let d = dv.getUint32(0x44, true), guard = 0; d < 0xfffffffa && guard++ < 10000;) {
+    for (let i = 0; i < ss / 4 - 1; i++) { const n = dv.getUint32(sec(d) + i * 4, true); if (n < 0xfffffffa) fatSecs.push(n); }
+    d = dv.getUint32(sec(d) + ss - 4, true);
+  }
+  const fat: number[] = [];
+  for (const f of fatSecs) for (let i = 0; i < ss / 4; i++) fat.push(dv.getUint32(sec(f) + i * 4, true));
+  const chain = (start: number, table: number[]) => { const out: number[] = []; for (let n = start; n < 0xfffffffa && out.length <= table.length; n = table[n]) out.push(n); return out; };
+  const read = (start: number, size: number) => { const out = new Uint8Array(size); let o = 0; for (const n of chain(start, fat)) { if (o >= size) break; const p = sec(n); out.set(u8.subarray(p, Math.min(p + ss, p + size - o)), o); o += ss; } return out; };
+  const dir = read(dv.getUint32(0x30, true), chain(dv.getUint32(0x30, true), fat).length * ss);
+  const ddv = new DataView(dir.buffer);
+  const entries: { name: string; type: number; start: number; size: number }[] = [];
+  for (let o = 0; o + 128 <= dir.length; o += 128) {
+    const nl = ddv.getUint16(o + 0x40, true);
+    entries.push({ name: new TextDecoder('utf-16le').decode(dir.subarray(o, o + Math.max(0, nl - 2))), type: dir[o + 0x42], start: ddv.getUint32(o + 0x74, true), size: ddv.getUint32(o + 0x78, true) });
+  }
+  const root = entries.find((e) => e.type === 5);
+  let mini: Uint8Array | null = null, miniFat: number[] | null = null;
+  return (name: string): Uint8Array | null => {
+    const e = entries.find((x) => x.type === 2 && x.name === name);
+    if (!e) return null;
+    if (e.size >= cutoff || !root) return read(e.start, e.size);
+    if (!mini) {
+      mini = read(root.start, root.size);
+      const mf = read(dv.getUint32(0x3c, true), dv.getUint32(0x40, true) * ss), mdv = new DataView(mf.buffer);
+      miniFat = []; for (let i = 0; i + 4 <= mf.length; i += 4) miniFat.push(mdv.getUint32(i, true));
+    }
+    const out = new Uint8Array(e.size); let o = 0;
+    for (const n of chain(e.start, miniFat!)) { if (o >= e.size) break; out.set(mini.subarray(n * mss, n * mss + Math.min(mss, e.size - o)), o); o += mss; }
+    return out;
+  };
+}
+function doc(u8: Uint8Array) {
+  const stream = cfbStreams(u8);
+  const wd = stream('WordDocument'); if (!wd || wd.length < 0x1aa) return fail('old_word');
+  const w = new DataView(wd.buffer);
+  if (w.getUint16(0, true) !== 0xa5ec) fail('old_word');
+  const flags = w.getUint16(0x0a, true);
+  if (flags & 0x0100) fail('password');
+  const table = stream(flags & 0x0200 ? '1Table' : '0Table'); if (!table) return fail('old_word');
+  const ccpText = w.getUint32(0x4c, true), fcClx = w.getUint32(0x1a2, true), lcbClx = w.getUint32(0x1a6, true);
+  const t = new DataView(table.buffer);
+  let o = fcClx;
+  while (o < fcClx + lcbClx && table[o] === 0x01) o += 3 + t.getInt16(o + 1, true);
+  if (table[o] !== 0x02) fail('old_word');
+  const lcb = t.getUint32(o + 1, true), plc = o + 5, n = (lcb - 4) / 12;
+  const cp1252 = new TextDecoder('windows-1252'), u16 = new TextDecoder('utf-16le');
+  let s = '';
+  for (let i = 0; i < n && s.length < ccpText; i++) {
+    const cp0 = t.getUint32(plc + i * 4, true), cp1 = t.getUint32(plc + (i + 1) * 4, true), fc = t.getUint32(plc + (n + 1) * 4 + i * 8 + 2, true);
+    const len = Math.min(cp1, ccpText) - cp0; if (len <= 0) continue;
+    if (fc & 0x40000000) { const at = (fc & 0x3fffffff) / 2; s += cp1252.decode(wd.subarray(at, at + len)); }
+    else s += u16.decode(wd.subarray(fc, fc + len * 2));
+  }
+  // fields keep their shown result (begin 0x13, code, separator 0x14, result, end 0x15); cells and rows end in 0x07
+  for (let prev = ''; prev !== s;) { prev = s; s = s.replace(/\x13[^\x13\x14\x15]*\x14([^\x13\x15]*)\x15/g, '$1').replace(/\x13[^\x13\x14\x15]*\x15/g, ''); }
+  return s.replace(/\x07\r?\x07/g, '\n').replace(/\x07\r?/g, '\t').replace(/[\r\x0b\x0c]/g, '\n').replace(/[\x00-\x08\x0e-\x1f]/g, '').replace(/\t\n/g, '\n');
+}
+
+// ----- RTF ------------------------------------------------------------------------------------------------------------
+const RTF_SKIP = new Set(['fonttbl', 'colortbl', 'stylesheet', 'info', 'pict', 'object', 'header', 'footer', 'headerl', 'headerr', 'footerl', 'footerr', 'listtable', 'listoverridetable', 'themedata', 'colorschememapping', 'datastore', 'latentstyles', 'rsidtbl', 'generator', 'xmlnstbl', 'mmathPr']);
+const CP: Record<string, string> = { 936: 'gbk', 950: 'big5', 932: 'shift_jis', 949: 'euc-kr', 65001: 'utf-8' };
+export function rtf(src: string): string {
+  const cp = src.match(/\\ansicpg(\d+)/)?.[1] || '1252';
+  let dec: TextDecoder; try { dec = new TextDecoder(CP[cp] || 'windows-' + cp); } catch { dec = new TextDecoder('windows-1252'); }
+  let out = '', bytes: number[] = [], skip = 0, depth = 0, uc = 1, drop = 0;
+  const stack: { skip: number; uc: number }[] = [];
+  const flush = () => { if (bytes.length) { if (!skip) out += dec.decode(new Uint8Array(bytes)); bytes = []; } };
+  const put = (s: string) => { flush(); if (drop > 0) { const k = Math.min(drop, s.length); drop -= k; s = s.slice(k); } if (!skip) out += s; };
+  for (let i = 0; i < src.length;) {
+    const ch = src[i];
+    if (ch === '{') { flush(); stack.push({ skip, uc }); depth++; i++; if (src.startsWith('\\*', i)) skip = skip || depth; continue; }
+    if (ch === '}') { flush(); const p = stack.pop(); if (p) { skip = p.skip; uc = p.uc; } depth--; i++; continue; }
+    if (ch === '\r' || ch === '\n') { i++; continue; }
+    if (ch !== '\\') { put(ch); i++; continue; }
+    const m = /^\\(?:([a-zA-Z]+)(-?\d+)? ?|'([0-9a-fA-F]{2})|(.))/s.exec(src.slice(i, i + 40));
+    if (!m) { i++; continue; }
+    i += m[0].length;
+    if (m[3]) { if (drop > 0) drop--; else bytes.push(parseInt(m[3], 16)); continue; }
+    if (m[4]) { if (m[4] === '~') put(' '); else if (m[4] === '\n' || m[4] === '\r') put('\n'); else if ('\\{}'.includes(m[4])) put(m[4]); continue; }
+    const word = m[1], arg = m[2] !== undefined ? Number(m[2]) : undefined;
+    if (RTF_SKIP.has(word)) { skip = skip || depth; continue; }
+    if (word === 'uc' && arg !== undefined) { uc = arg; continue; }
+    if (word === 'u' && arg !== undefined) { flush(); if (!skip) out += String.fromCharCode(arg < 0 ? arg + 65536 : arg); drop = uc; continue; }
+    if (word === 'par' || word === 'line' || word === 'sect' || word === 'page') put('\n');
+    else if (word === 'tab' || word === 'cell') put('\t');
+    else if (word === 'row') put('\n');
+  }
+  flush();
+  return out.replace(/\t\n/g, '\n');
+}
+
+/** A file read into text, or an error: `whyOf(e)` names the reason when the file itself is the problem. */
+export async function readDoc(f: File): Promise<Doc> {
+  if (f.size > DOC_RAW_MAX) fail('too_large');
+  const ext = extOf(f.name), u8 = new Uint8Array(await f.arrayBuffer());
+  let text: string, mimeType = 'text/plain';
+  if (ext === 'pdf' || f.type === 'application/pdf') text = await pdf(u8);
+  else if (ext === 'docx' || ext === 'docm' || ext === 'dotx') text = await docx(u8);
+  else if (ext === 'doc') { try { text = doc(u8); } catch (e) { if (e instanceof Unreadable) throw e; return fail('old_word'); } }
+  else if (ext === 'odt' || ext === 'odp' || ext === 'ods') text = await odf(u8);
+  else if (ext === 'pptx') text = await pptx(u8);
+  else if (ext === 'xlsx' || ext === 'xlsm') text = await xlsx(u8);
+  else if (ext === 'rtf') text = rtf(new TextDecoder('latin1').decode(u8));
+  else {
+    if (!TEXT_EXT.has(ext) && !/^text\//.test(f.type) && looksBinary(u8) && !(u8[0] === 0xff && u8[1] === 0xfe) && !(u8[0] === 0xfe && u8[1] === 0xff)) fail('not_text');
+    text = decodeText(u8);
+    mimeType = ext === 'md' || ext === 'markdown' || ext === 'mdx' ? 'text/markdown' : ext === 'csv' ? 'text/csv' : ext === 'json' ? 'application/json' : ext === 'html' || ext === 'htm' ? 'text/html' : 'text/plain';
+  }
+  text = text.replace(/\r\n?/g, '\n').replace(/\n{4,}/g, '\n\n\n').trim();
+  if (!text) fail('empty');
+  if (text.length > DOC_TEXT_MAX) text = text.slice(0, DOC_TEXT_MAX) + `\n\n[The file is longer: only its first ${DOC_TEXT_MAX.toLocaleString('en')} characters are included here.]`;
+  return { name: f.name, text, size: f.size, mimeType };
+}
+export const whyOf = (e: unknown): Why | null => e instanceof Unreadable ? e.why : null;
+
+// ----- documents as ACP content blocks, and back ----------------------------------------------------------------------
+const URI = 'attachment://';
+const attr = (s: string) => s.replace(/["<>\n]/g, '_');
+const WRAP = /<attached_file name="([^"]*)"(?: size="(\d+)")?>\n([\s\S]*?)\n<\/attached_file>/g;
+
+/** The block a document goes to the agent as: embedded text where the agent takes it, else a wrapped text block. */
+export function docBlock(d: Doc, embedded: boolean): any {
+  if (embedded) return { type: 'resource', resource: { uri: URI + encodeURIComponent(d.name), mimeType: d.mimeType, text: d.text }, _meta: { hearthcade: { size: d.size } } };
+  return { type: 'text', text: `<attached_file name="${attr(d.name)}" size="${d.size}">\n${d.text}\n</attached_file>` };
+}
+
+/** A block this composer made from a document, read back (a queued message taken back for editing). */
+export function docOf(c: any): Doc | null {
+  if (c?.type === 'resource' && typeof c.resource?.text === 'string' && String(c.resource.uri || '').startsWith(URI)) {
+    let name = String(c.resource.uri).slice(URI.length); try { name = decodeURIComponent(name); } catch { /* as it is */ }
+    return { name, text: c.resource.text, size: Number(c._meta?.hearthcade?.size) || c.resource.text.length, mimeType: c.resource.mimeType || 'text/plain' };
+  }
+  if (c?.type === 'text') { const m = [...String(c.text || '').matchAll(WRAP)]; if (m.length === 1 && m[0][0] === c.text) return { name: m[0][1], size: Number(m[0][2]) || m[0][3].length, text: m[0][3], mimeType: 'text/plain' }; }
+  return null;
+}
+
+/** Text with documents wrapped in it, in order: plain text and the documents between it (a replayed message may join them). */
+export function splitDocs(text: string): ({ text: string } | { doc: Doc })[] {
+  const out: ({ text: string } | { doc: Doc })[] = []; let at = 0;
+  for (const m of text.matchAll(WRAP)) {
+    if (m.index! > at && text.slice(at, m.index).trim()) out.push({ text: text.slice(at, m.index) });
+    out.push({ doc: { name: m[1], size: Number(m[2]) || m[3].length, text: m[3], mimeType: 'text/plain' } });
+    at = m.index! + m[0].length;
+  }
+  if (at < text.length && text.slice(at).trim()) out.push({ text: text.slice(at) });
+  return out;
+}

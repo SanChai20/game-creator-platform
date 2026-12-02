@@ -4522,5 +4522,20 @@
  "Only the start of this file is shown ({size} of {total}).": "只顯示了檔案的開頭（{size} / {total}）。",
  "This kind of file cannot be previewed here.": "這種檔案無法在這裡預覽。",
  "This folder is empty.": "這個資料夾是空的。",
- "{n} more not listed.": "還有 {n} 項未列出。"
+ "{n} more not listed.": "還有 {n} 項未列出。",
+ "Show the text the agent read": "查看智慧體讀到的文字",
+ "{n} files": "{n} 個檔案",
+ "{name} is too large: files up to {size}.": "{name} 太大了：檔案最大 {size}。",
+ "{name} could not be opened. It may be damaged or password-protected.": "無法開啟 {name}，檔案可能已損毀或設有密碼。",
+ "{name} is password-protected. Remove the password and attach it again.": "{name} 設有密碼。請移除密碼後重新加入。",
+ "{name} has no text to read: its pages may be scanned pictures. Attach them as pictures instead.": "{name} 裡沒有可讀取的文字，頁面可能是掃描圖片。請改以圖片加入。",
+ "{name} could not be read. Save it as .docx or PDF and attach that.": "無法讀取 {name}。請另存為 .docx 或 PDF 後再加入。",
+ "{name} is not a text file or a document this can read.": "{name} 不是文字檔，也不是可讀取的文件格式。",
+ "{name} has no text in it.": "{name} 裡沒有文字。",
+ "Up to {n} files in one message.": "一則訊息最多 {n} 個檔案。",
+ "{name} does not fit: one message holds about {n} characters of files. Send these first, or remove one.": "{name} 放不下：一則訊息的檔案最多約 {n} 個字元。請先傳送這些，或移除一個。",
+ "That message is too large to send. Remove a picture or a file, or shorten the text.": "這則訊息太大，無法傳送。請移除一張圖片或一個檔案，或縮短文字。",
+ "Reading the file…": "正在讀取檔案…",
+ "Attach pictures or files": "加入圖片或檔案",
+ "Attach files": "加入檔案"
 }

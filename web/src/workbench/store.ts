@@ -562,8 +562,8 @@ export const agentTitle = (b: BridgeState) => (b.info.agentId === 'custom' && b.
 
 /** What the creator typed into an agent's message box and has not sent: kept per agent and session for as long as the
  *  page is open, so switching to another agent or session and back finds it again. Sending clears it. */
-export interface Draft { text: string; imgs: { mimeType: string; data: string; name: string }[] }
+export interface Draft { text: string; imgs: { mimeType: string; data: string; name: string }[]; docs?: { name: string; text: string; size: number; mimeType: string }[] }
 const drafts = new Map<string, Draft>();
 export const draftKey = (b: string, sessionId: string | null | undefined) => `${b}|${sessionId || ''}`;
 export const getDraft = (key: string): Draft | undefined => drafts.get(key);
-export function setDraft(key: string, d: Draft) { if (d.text || d.imgs.length) drafts.set(key, d); else drafts.delete(key); }
+export function setDraft(key: string, d: Draft) { if (d.text || d.imgs.length || d.docs?.length) drafts.set(key, d); else drafts.delete(key); }

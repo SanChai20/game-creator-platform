@@ -4501,5 +4501,20 @@
  "Only the start of this file is shown ({size} of {total}).": "ファイルの先頭だけを表示しています（{size} / {total}）。",
  "This kind of file cannot be previewed here.": "この種類のファイルはここではプレビューできません。",
  "This folder is empty.": "このフォルダは空です。",
- "{n} more not listed.": "ほかに {n} 件あります（未表示）。"
+ "{n} more not listed.": "ほかに {n} 件あります（未表示）。",
+ "Show the text the agent read": "エージェントが読んだテキストを表示",
+ "{n} files": "{n} 個のファイル",
+ "{name} is too large: files up to {size}.": "{name} は大きすぎます（ファイルは {size} まで）。",
+ "{name} could not be opened. It may be damaged or password-protected.": "{name} を開けませんでした。破損しているか、パスワードで保護されている可能性があります。",
+ "{name} is password-protected. Remove the password and attach it again.": "{name} はパスワードで保護されています。パスワードを外してからもう一度添付してください。",
+ "{name} has no text to read: its pages may be scanned pictures. Attach them as pictures instead.": "{name} には読み取れるテキストがありません。ページがスキャン画像の可能性があります。画像として添付してください。",
+ "{name} could not be read. Save it as .docx or PDF and attach that.": "{name} を読み取れませんでした。.docx か PDF で保存して添付してください。",
+ "{name} is not a text file or a document this can read.": "{name} はテキストファイルでも、読み取れる文書でもありません。",
+ "{name} has no text in it.": "{name} にはテキストがありません。",
+ "Up to {n} files in one message.": "1 つのメッセージに添付できるファイルは {n} 個までです。",
+ "{name} does not fit: one message holds about {n} characters of files. Send these first, or remove one.": "{name} は入りません。1 つのメッセージのファイルは約 {n} 文字までです。先にこれらを送信するか、1 つ削除してください。",
+ "That message is too large to send. Remove a picture or a file, or shorten the text.": "メッセージが大きすぎて送信できません。画像かファイルを削除するか、テキストを短くしてください。",
+ "Reading the file…": "ファイルを読み込んでいます…",
+ "Attach pictures or files": "画像やファイルを添付",
+ "Attach files": "ファイルを添付"
 }
