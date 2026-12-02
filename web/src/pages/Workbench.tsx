@@ -1907,7 +1907,7 @@ function PlanView({ plan, loading, stale }: { plan: Plan | null; loading?: boole
   );
 }
 
-const FILE_ROW = 26;
+const FILE_ROW = 22;
 function FilesView({ files, cwd, loading }: { files: Map<string, string>; cwd?: string; loading?: boolean }) {
   const list = useMemo(() => [...files].reverse(), [files, files.size]);   // the latest first
   // the list takes the rail's spare height, and a page holds as many whole rows as fit in it

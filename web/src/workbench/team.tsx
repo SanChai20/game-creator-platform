@@ -401,18 +401,21 @@ export function TeamPanel({ team, focus }: { team: Team; focus?: string }) {
   const reviews = count('review'), blocked = count('blocked');
   return (
     <section className="wb-panel wb-team-panel">
-      <h3><span className="grow">{t('Team tasks', '团队任务')}</span>{team.active && <span className="dim tnum" title={t('Tasks handed out for your last message, out of the limit', '你上一条消息派出的任务数 / 上限')}>{team.rounds}/{team.limits.maxRounds}</span>}</h3>
+      <div className="wb-team-h">
+        <h3>{t('Team tasks', '团队任务')}</h3>
+        {mine.length > 0 && (
+          <div className="wb-task-filter">
+            <Segmented<TaskFilter> label={t('Show tasks', '筛选任务')} value={filter} onChange={setFilter} options={[
+              ['all', t('All', '全部')],
+              ['active', t('Active', '进行中')],
+              ['review', <>{t('To review', '待验收')}{reviews > 0 && <span className="badge sig plain wb-count tnum">{reviews}</span>}</>],
+              ['blocked', <>{t('Blocked', '阻塞')}{blocked > 0 && <span className="badge plain wb-count tnum">{blocked}</span>}</>],
+            ]} />
+          </div>
+        )}
+        {team.active && <span className="dim tnum wb-team-n" title={t('Tasks handed out for your last message, out of the limit', '你上一条消息派出的任务数 / 上限')}>{team.rounds}/{team.limits.maxRounds}</span>}
+      </div>
       <TeamPaused team={team} />
-      {mine.length > 0 && (
-        <div className="wb-task-filter">
-          <Segmented<TaskFilter> label={t('Show tasks', '筛选任务')} value={filter} onChange={setFilter} options={[
-            ['all', t('All', '全部')],
-            ['active', t('Active', '进行中')],
-            ['review', <>{t('To review', '待验收')}{reviews > 0 && <span className="badge sig plain wb-count tnum">{reviews}</span>}</>],
-            ['blocked', <>{t('Blocked', '阻塞')}{blocked > 0 && <span className="badge plain wb-count tnum">{blocked}</span>}</>],
-          ]} />
-        </div>
-      )}
       {list.length ? (
         <ul className="wb-tasks">
           {list.map((x) => {
