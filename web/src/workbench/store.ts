@@ -68,7 +68,14 @@ export interface ConsultTurn { id: string; to: string; question: string; status:
 /** A read-only discussion the lead holds with members before it hands out work. */
 export interface ConsultThread { id: string; topic: string; by: string; participants: string[]; status: 'open' | 'resolved' | 'cancelled'; turns: ConsultTurn[]; conclusion?: string; createdAt: number; updatedAt: number }
 export const turnOpen = (x: ConsultTurn) => x.status === 'queued' || x.status === 'running';
-export interface TeamMember { key: string; name: string; agent: string; agentId: string; role: string; preset: string; scope: string[]; readonly?: boolean; caps: string[]; online: boolean; bridge: string | null; canTeam: boolean; ready?: boolean }
+export interface TeamMember { key: string; name: string; agent: string; agentId: string; role: string; preset: string; scope: string[]; readonly?: boolean; prefs?: Prefs; caps: string[]; online: boolean; bridge: string | null; canTeam: boolean; ready?: boolean }
+/** A member's preferred agent settings (src/acp-team.ts Prefs): config option id → value; "_model" for the older model list. */
+export type Prefs = Record<string, string | boolean>;
+/** A team's setup saved on the account (src/acp-templates.ts). */
+export interface TemplateMember { key: string; agent: string; name: string; role: string; preset: string; scope: string[]; readonly?: boolean; prefs?: Prefs }
+export interface TeamTemplate { v: 1; id: string; name: string; savedAt: number; lead: string | null; members: TemplateMember[]; limits: TeamLimits; board?: { goal: string; contracts: { key: string; value: string }[] } }
+/** A member of an applied template not connected in the folder: agentId null for a custom agent (not startable here). */
+export interface MissingMember { key: string; agent: string; name: string; agentId: string | null; run: number }
 export interface TeamLimits { maxRounds: number; maxRework: number; timeoutMin: number; maxConsults: number }
 export interface Team {
   place: string; active: boolean; lead: string | null; epoch: number; members: TeamMember[];
@@ -99,16 +106,17 @@ const bridges = new Map<string, BridgeState>();
 const pending = new Map<string, { resolve: (v: any) => void; reject: (e: any) => void }>();
 const listeners = new Set<Listener>();
 let teams: Team[] = [];
+let templates: TeamTemplate[] = [];
 /** The hub has said which teams there are since this page connected (before that, an agent's role is not known). */
 let teamsKnown = false;
 export type TeamError = { place: string; error: string; at: number } | null;
 let teamError: TeamError = null;
-let snapshot: { ver: number; conn: Conn; bridges: Map<string, BridgeState>; teams: Team[]; teamError: TeamError; teamsKnown: boolean } = { ver: 0, conn, bridges, teams, teamError, teamsKnown };
+let snapshot: { ver: number; conn: Conn; bridges: Map<string, BridgeState>; teams: Team[]; teamError: TeamError; teamsKnown: boolean; templates: TeamTemplate[] } = { ver: 0, conn, bridges, teams, teamError, teamsKnown, templates };
 
 function changed() {
   if (frame) return;
   // a fast stream sends hundreds of chunks a second: the page draws them once a frame
-  frame = requestAnimationFrame(() => { frame = 0; ver++; snapshot = { ver, conn, bridges, teams, teamError, teamsKnown }; listeners.forEach((f) => f()); });
+  frame = requestAnimationFrame(() => { frame = 0; ver++; snapshot = { ver, conn, bridges, teams, teamError, teamsKnown, templates }; listeners.forEach((f) => f()); });
 }
 const send = (m: unknown) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); };
 
@@ -160,6 +168,12 @@ function onMessage(m: any) {
   // the agent this page wrote to has left: what waits on it ends, and the list catches up
   if (m.type === 'offline') { if (typeof m.b === 'string') { failPending(m.b, 'This agent is not connected any more.'); send({ type: 'list' }); } return; }
   if (m.type === 'teams') { teams = Array.isArray(m.teams) ? m.teams : []; teamsKnown = true; changed(); return; }
+  if (m.type === 'templates') { templates = Array.isArray(m.templates) ? m.templates : []; changed(); return; }
+  if (m.type === 'template_reply') {
+    const p = pending.get('@tpl|' + m.rid);
+    if (p) { pending.delete('@tpl|' + m.rid); m.ok ? p.resolve(m) : p.reject(new Error(m.error || 'That did not work.')); }
+    return;
+  }
   if (m.type === 'team_error') { teamError = { place: String(m.place || ''), error: String(m.error || ''), at: Date.now() }; changed(); return; }
   const id = m.b as string;
   if (!id) return;
@@ -293,7 +307,7 @@ function subscribe(f: Listener) {
       clearTimeout(timer); clearInterval(ping); ping = 0;
       const s = ws; ws = null; try { s?.close(); } catch { /* closed */ }
       for (const [k, p] of pending) { pending.delete(k); p.reject(new Error('The workbench page closed.')); }
-      bridges.clear(); teams = []; teamsKnown = false; teamError = null; conn = 'closed';
+      bridges.clear(); teams = []; templates = []; teamsKnown = false; teamError = null; conn = 'closed';
     }, 3000);
   };
 }
@@ -324,6 +338,22 @@ export function launchAgent(b: string, agentId: string): Promise<void> {
     setTimeout(() => { if (pending.delete(key)) reject(new Error('That computer did not answer.')); }, 90_000);
   });
 }
+/** A change to the account's team templates (src/acp.ts templateOp), answered by the hub. */
+function templateCall<T>(op: string, args: Record<string, unknown>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    if (!ws || ws.readyState !== 1) { reject(new Error('Not connected to the workbench.')); return; }
+    const id = 't' + ++rid, key = '@tpl|' + id;
+    pending.set(key, { resolve, reject });
+    send({ type: 'template', op, rid: id, ...args });
+    setTimeout(() => { if (pending.delete(key)) reject(new Error('The workbench did not answer. Try again.')); }, 30_000);
+  });
+}
+/** Saves a folder's team as a template (a template with the same name is replaced). `prefs`: each member's settings now. */
+export const saveTemplate = (place: string, name: string, board: boolean, prefs: Record<string, Prefs>) => templateCall<{ template: TeamTemplate }>('save', { place, name, board, prefs });
+export const importTemplate = (template: unknown) => templateCall<{ template: TeamTemplate }>('import', { template });
+export const deleteTemplate = (id: string) => templateCall<unknown>('delete', { id });
+/** Sets a folder's team up from a template; says which of its agents are not connected there. */
+export const applyTemplate = (place: string, id: string) => templateCall<{ missing: MissingMember[] }>('apply', { place, id });
 /** An agent started from the console that stopped again right away (bridge 1.3.1 and later say so, with why). */
 export type LaunchFail = { b: string; agentId: string; error: string };
 const launchFails = new Set<(f: LaunchFail) => void>();
