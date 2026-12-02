@@ -338,7 +338,7 @@ export const acpCleanupStmts = (env: Env, t: number) => [
 // ----- the relay ---------------------------------------------------------------------------------------------------------
 type Tag = { kind: 'view' | 'bridge'; id: string; uid: string; link?: string; login?: string; starter?: boolean; accepted?: boolean; meta?: Record<string, unknown> | null; at: number; seen?: number; caps?: string[] };
 /** What a page may send to an agent's bridge. Everything else from a page (a task, a team's state) is the hub's to send. */
-const VIEW_TO_BRIDGE = new Set(['hello', 'transcript', 'rpc', 'cancel', 'answer', 'restart', 'launch', 'quit', 'focus_session']);
+const VIEW_TO_BRIDGE = new Set(['hello', 'transcript_since', 'rpc', 'cancel', 'answer', 'restart', 'launch', 'quit', 'focus_session']);
 /** What the hub tells agents about their capabilities: a fixed vocabulary, nothing an agent can make up. */
 const CAPS = new Set(['images', 'audio', 'context', 'resume', 'terminal', 'edits', 'web', 'search', 'makes_images', 'hearthcade']);
 /** The text a bridge may say about itself, and how long each may be: anything else (an object, a long string) is dropped,
@@ -748,7 +748,7 @@ export class AcpHub extends DurableObject<Env> {
       if (r !== true) return fail(r.error);
       Team.join(team, live, now);   // an agent forgotten while it led: the next one that can lead takes over
     }
-    // tasks this change ended (a cancel, independent agents, a member made the lead): their members stop them
+    // tasks this change ended (a cancel, a member made the lead or forgotten): their members stop them
     this.tellEnded(place, team.tasks.filter((x) => open.has(x.id) && !Team.OPEN.has(x.status)));
     await this.saveTeam(place, team);
     await this.publish([place]);

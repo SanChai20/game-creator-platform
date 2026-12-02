@@ -2,7 +2,7 @@
 // The rules live on the site (src/acp-team.ts) and next to each agent (acp-bridge/team.mjs); this is what the creator
 // sees and changes: who leads, what each member is called and is for, the folders it may write in, the limits, and the
 // tasks as they run.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ago, t } from '../lib';
 import { Button } from '../ui';
@@ -118,12 +118,12 @@ function MemberEdit({ team, m, caps }: { team: Team; m: TeamMember; caps: Record
   // the folders as saved, when they change elsewhere (another page, or the hub turning a change down)
   useEffect(() => { setScope(saved); }, [saved]);
   const problem = scopeProblem(scope);
-  // saved when the field loses focus, on Enter, and when the panel closes with it still changed (a click outside closes
-  // the panel before the field would hear of it); a folder outside this one is shown, never sent (B-16)
-  const save = () => { if (scope !== saved && !scopeProblem(scope)) teamOp(team.place, 'member', { member: m.key, scope: scope.split(',').map((x) => x.trim()).filter(Boolean) }); };
-  const saveRef = useRef(save); saveRef.current = save;
-  useEffect(() => () => saveRef.current(), []);
-  const isLead = m.key === team.lead && team.mode === 'lead';
+  // saved only on purpose (Save or Enter); Cancel or Esc puts the saved folders back. Nothing is sent when the panel
+  // closes, and a folder outside this one is shown, never sent (B-16, Task 1.8)
+  const dirty = scope !== saved;
+  const save = () => { if (dirty && !problem) teamOp(team.place, 'member', { member: m.key, scope: scope.split(',').map((x) => x.trim()).filter(Boolean) }); };
+  const revert = () => setScope(saved);
+  const isLead = m.key === team.lead;
   return (
     <div className="wb-member surface-sub">
       <div className="wb-member-h">
@@ -137,8 +137,9 @@ function MemberEdit({ team, m, caps }: { team: Team; m: TeamMember; caps: Record
       </div>
       {!isLead && (
         <label className="stack s"><span className="fs-sm">{t('Folders it may write in', '可写入的文件夹')} <span className="dim">{t('empty: anywhere in this folder. During a task, a file edit elsewhere is turned down. Commands it runs in a terminal are not limited by this.', '留空表示整个文件夹。执行任务时，编辑其他位置文件的请求会被拒绝。它在终端运行的命令不受此限制。')}</span></span>
-          <input className="input mono" value={scope} placeholder="assets/art, assets/ui" aria-invalid={!!problem} onChange={(e) => setScope(e.target.value)} onBlur={save} onKeyDown={(e) => { if (e.key === 'Enter') save(); }} />
-          {problem && <span className="fs-sm bad">{problem}</span>}</label>
+          <input className="input mono" value={scope} placeholder="assets/art, assets/ui" aria-invalid={!!problem} onChange={(e) => setScope(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); save(); } else if (e.key === 'Escape' && dirty) { e.preventDefault(); e.stopPropagation(); revert(); } }} />
+          {problem && <span className="fs-sm bad">{problem}</span>}
+          {dirty && <span className="row s"><Button size="sm" variant="primary" onClick={save} disabled={!!problem}>{t('Save', '保存')}</Button><Button size="sm" variant="ghost" onClick={revert}>{t('Cancel', '取消')}</Button></span>}</label>
       )}
       {m.caps.length > 0 && <div className="wb-caps" aria-label={t('What it can do', '能力')}>{m.caps.map((c) => caps[c] && <span key={c} className="wb-tag">{caps[c]}</span>)}</div>}
     </div>

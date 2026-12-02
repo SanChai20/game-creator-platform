@@ -571,7 +571,7 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, ov, ovF
             // a folder: its name, Add (an agent here) and the team's settings; then the lead and the members, or its agents
             const team = f.team, folder = f.at.info.cwd || f.at.cwd || '';
             const rows = team ? team.members.filter((m) => m.online && m.bridge && f.agents.some((x) => x.info.id === m.bridge)) : [];
-            const lead = team && team.mode === 'lead' ? rows.find((m) => m.key === team.lead) : undefined;
+            const lead = team ? rows.find((m) => m.key === team.lead) : undefined;
             const loose = f.agents.filter((x) => !rows.some((m) => m.bridge === x.info.id));
             return (
               <div key={`${f.at.info.link || f.at.info.host}|${folderKey(f.at.info.cwd, f.at.info.os)}`} className="wb-group" role="group" aria-label={t('Agents in {folder}', '{folder} 中的智能体', { folder: base(folder) })}>
@@ -611,7 +611,7 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, ov, ovF
       </aside>
 
       <section className="wb-main" aria-label={t('Conversation', '对话')}>
-        <Conversation key={b.info.id + '|' + (s?.sessionId || 'new')} b={b} s={s} tm={tm} autoStart={autoStart} onSession={setSid} onRail={toggleRail} onSide={() => (isPhone ? setDrawer(!drawer) : setSideOff(!sideOff))} sideOff={isPhone ? !drawer : sideOff} otherAsks={otherAsks} railOff={isNarrow ? !rail : pvOn || railOff} onPreview={togglePv} previewOn={pvShown} />
+        <Conversation key={b.info.id} b={b} s={s} tm={tm} autoStart={autoStart} onSession={setSid} onRail={toggleRail} onSide={() => (isPhone ? setDrawer(!drawer) : setSideOff(!sideOff))} sideOff={isPhone ? !drawer : sideOff} otherAsks={otherAsks} railOff={isNarrow ? !rail : pvOn || railOff} onPreview={togglePv} previewOn={pvShown} />
       </section>
       <div className="wb-pv-drag" role="separator" aria-orientation="vertical" aria-label={t('Resize the preview', '调整预览宽度')} onPointerDown={drag} onDoubleClick={() => { setPvW(0); try { localStorage.removeItem('wb.preview.w'); } catch { /* fine */ } }} />
       {pvShown && <PreviewPane onClose={() => (isNarrow ? setPvTab(false) : setPvOn(false))} closeIcon={isNarrow ? 'back' : 'x'} closeLabel={isNarrow ? t('Back to the conversation', '返回对话') : t('Close the preview', '关闭预览')} />}
@@ -823,7 +823,7 @@ function AgentRow({ x, team, m, on, onClick, lead, where }: { x: BridgeState; te
   const tip = [name, lead ? t('Lead', '主导') : '', m?.role || '', agentTitle(x) !== name ? agentTitle(x) : '', where || ''].filter(Boolean).join(' · ');
   const st = agentStatus(x);
   const save = (patch: Record<string, unknown>) => { if (team && m) teamOp(team.place, 'member', { member: m.key, ...patch }); };
-  const canLead = !!(team && m && team.mode === 'lead' && team.members.filter((y) => y.online).length > 1 && m.key !== team.lead && m.canTeam);
+  const canLead = !!(team && m && team.members.filter((y) => y.online).length > 1 && m.key !== team.lead && m.canTeam);
   return (
     <div className={`wb-row${on ? ' on' : ''}${menu ? ' open' : ''}`} ref={ref}>
       {edit === 'name' ? (
@@ -975,10 +975,24 @@ function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff,
     return () => ro.disconnect();
   }, []);
 
+  // The pane stays mounted from one session to the next (its key is the agent, Task 1.8): what belongs to a session is
+  // set again when the session changes. The session this pane just made for what the creator is writing is the same
+  // conversation going on: its message box and queue carry over; any other session starts them afresh.
+  const made = useRef<string | null>(null);
+  const sid = s?.sessionId ?? null;
+  const [pane, setPane] = useState({ sid, n: 0 });
+  const born = !pane.sid && !!sid && sid === made.current;
+  if (pane.sid !== sid) setPane({ sid, n: born ? pane.n : pane.n + 1 });
+  useEffect(() => {
+    if (pane.n === 0) return;
+    setAuthNeeded(null); setFailure(null); setStepIn(false); started.current = false; atBottom.current = true;
+  }, [pane.n]);
+
   const newSession = async (): Promise<string | null> => {
     setCreating(true); setFailure(null);
     try {
       const r = await rpc<{ sessionId: string }>(b.info.id, 'session/new', {});
+      made.current = r.sessionId;
       setAuthNeeded(null); onSession(r.sessionId); return r.sessionId;
     } catch (e: any) {
       if ((e?.code === -32000 || /auth/i.test(String(e?.message))) && b.init?.authMethods?.length) setAuthNeeded(String(e.message || ''));
@@ -1015,9 +1029,19 @@ function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff,
 
   // messages written while the agent works wait here, in order, and go out one by one as each turn ends. ACP v1 runs
   // one prompt per turn, so "Send now" stops the turn and sends that message first. Kept for the tab, so a reload keeps them.
-  const qKey = 'wb.queue.' + b.info.id + '|' + (s?.sessionId || 'new');
-  const [queue, setQueueState] = useState<Queued[]>(() => { try { return JSON.parse(sessionStorage.getItem(qKey) || '[]'); } catch { return []; } });
-  const setQueue = (f: (q: Queued[]) => Queued[]) => setQueueState((q) => { const n = f(q); try { if (n.length) sessionStorage.setItem(qKey, JSON.stringify(n)); else sessionStorage.removeItem(qKey); } catch { /* full or private */ } return n; });
+  const qKey = 'wb.queue.' + b.info.id + '|' + (sid || 'new');
+  const loadQueue = (k: string): Queued[] => { try { return JSON.parse(sessionStorage.getItem(k) || '[]'); } catch { return []; } };
+  const [qs, setQs] = useState<{ key: string; items: Queued[]; from?: string }>(() => ({ key: qKey, items: loadQueue(qKey) }));
+  // another session: its own queue; the session just made for what was queued: the queue goes with it
+  if (qs.key !== qKey) setQs(born ? { key: qKey, items: qs.items, from: qs.key } : { key: qKey, items: loadQueue(qKey) });
+  const queue = qs.key === qKey ? qs.items : EMPTY;
+  useEffect(() => {
+    try {
+      if (qs.from) sessionStorage.removeItem(qs.from);
+      if (qs.items.length) sessionStorage.setItem(qs.key, JSON.stringify(qs.items)); else sessionStorage.removeItem(qs.key);
+    } catch { /* full or private */ }
+  }, [qs]);
+  const setQueue = (f: (q: Queued[]) => Queued[]) => setQs((x) => ({ key: x.key, items: f(x.items) }));
   const sending = useRef(0), urgent = useRef<string | null>(null), fill = useRef<((blocks: any[]) => void) | null>(null);
   const enqueue = (blocks: any[]) => setQueue((q) => [...q, { id: Math.random().toString(36).slice(2), blocks }]);
   const lastEnd = [...items].reverse().find((x) => x.kind === 'end') as Extract<Item, { kind: 'end' }> | undefined;
@@ -1028,7 +1052,7 @@ function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff,
   // a turn ended (or failed) since the last send: the next one may go now; and a send the agent never started is
   // looked at again after a while, so the queue never stalls (B-17)
   useEffect(() => { sending.current = 0; }, [lastEnd?.key]);
-  const [, kick] = useState(0);
+  const [tick, kick] = useState(0);
   useEffect(() => { if (!queue.length) return; const i = setInterval(() => { if (sending.current && Date.now() - sending.current >= 15000) kick((n) => n + 1); }, 5000); return () => clearInterval(i); }, [queue.length]);
   useEffect(() => {
     // a member's pane is read-only: what was queued waits until the creator steps in (the bridge would refuse it)
@@ -1039,7 +1063,7 @@ function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff,
     urgent.current = null; sending.current = Date.now();
     setQueue((q) => q.filter((x) => x.id !== next.id));
     void send(next.blocks);
-  });
+  }, [queue, sid, s?.running, asks.length, b.status, loading, readOnly, paused, tick]);
   const sendNow = (id: string) => { urgent.current = id; if (s?.running) cancel(b.info.id, s.sessionId); else setQueue((q) => [...q]); };
   // only with a message box to take it back into (a read-only member's pane has none)
   const editQueued = (it: Queued) => { if (!fill.current) return; setQueue((q) => q.filter((x) => x.id !== it.id)); fill.current(it.blocks); };
@@ -1115,7 +1139,7 @@ function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff,
         ? <MemberBar team={tm!.team} me={tm!.me} lead={tm!.lead} running={!!s?.running} onStop={() => s && cancel(b.info.id, s.sessionId)} onStepIn={() => setStepIn(true)} controls={s ? <SessionControls b={b} s={s} /> : undefined} />
         : member && stepIn
           ? <SteppingIn lead={tm!.lead} running={!!s?.running} onSend={(text) => send([{ type: 'text', text }])} onStop={() => s && cancel(b.info.id, s.sessionId)} onDone={() => setStepIn(false)} />
-          : <Composer b={b} s={s} onSend={send} onQueue={enqueue} fillRef={fill} queued={queue.length} disabled={b.status !== 'ready' || creating} />}
+          : <Composer key={pane.n} b={b} s={s} onSend={send} onQueue={enqueue} fillRef={fill} queued={queue.length} disabled={b.status !== 'ready' || creating} />}
     </>
   );
 }

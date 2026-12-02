@@ -26,13 +26,20 @@ export function totp(secret, at = Date.now()) {
   return String(((h.readUInt32BE(o) & 0x7fffffff) % 1_000_000)).padStart(6, '0');
 }
 const savedFile = (base) => join(tmpdir(), `hearthcade-live-admin-${createHash('sha256').update(base).digest('hex').slice(0, 12)}.json`);
-/** A code not used yet: the next 30-second step when the one now was just used (an authenticator code works once). */
-async function freshCode(secret, used) {
-  let c = totp(secret);
-  while (used.has(c)) { await sleep(1000); c = totp(secret); }
-  used.add(c); return c;
+/**
+ * A code not used yet: the next 30-second step when the one now was just used (an authenticator code works once). The
+ * steps used are kept in a file next to the admin's, so the next test file, a new process, does not send one again.
+ */
+const usedFile = (secret) => join(tmpdir(), `hearthcade-live-totp-${createHash('sha256').update(secret).digest('hex').slice(0, 12)}.json`);
+async function freshCode(secret) {
+  const step = () => Math.floor(Date.now() / 30_000);
+  let last = 0;
+  try { last = Number(JSON.parse(readFileSync(usedFile(secret), 'utf8')).step) || 0; } catch { /* none used yet */ }
+  while (step() <= last) await sleep(1000);
+  const now = step();
+  writeFileSync(usedFile(secret), JSON.stringify({ step: now }), { mode: 0o600 });
+  return totp(secret, now * 30_000);
 }
-const usedCodes = new Set();
 
 /**
  * Makes `owner` (signed in, a new account) a creator, or answers false when it cannot. `client()` makes another
@@ -45,7 +52,7 @@ export async function ensureCreator({ base, owner, email, client, lastMail, must
     // the first admin: two-factor on, so it can grant licenses to the accounts of later runs
     const setup = await owner.post('/api/account/2fa/setup', {});
     if (setup.status === 200 && setup.json?.secret) {
-      const on = await owner.post('/api/account/2fa/enable', { code: await freshCode(setup.json.secret, usedCodes) });
+      const on = await owner.post('/api/account/2fa/enable', { code: await freshCode(setup.json.secret) });
       if (on.status === 200) writeFileSync(savedFile(base), JSON.stringify({ email, secret: setup.json.secret }), { mode: 0o600 });
     }
   }
@@ -59,7 +66,7 @@ export async function ensureCreator({ base, owner, email, client, lastMail, must
   const v = must(await admin.post('/api/auth/login/verify', { challenge, code }));
   if (v.two_factor) {
     if (!saved.secret) return false;
-    must(await admin.post('/api/auth/login/code', { challenge: v.challenge, code: await freshCode(saved.secret, usedCodes) }));
+    must(await admin.post('/api/auth/login/code', { challenge: v.challenge, code: await freshCode(saved.secret) }));
   }
   const r = await admin.call('PATCH', `/api/admin/users/${me.id}`, { license: 'lifetime' });
   if (r.status !== 200) { console.log('  (the admin could not grant a license:', r.status, String(r.text).slice(0, 200) + ')'); return false; }

@@ -42,8 +42,8 @@ test('joining: members in the order they came, the first that can lead leads, an
   assert.equal(back.members.codex.name, 'Art');
   assert.equal(back.lead, 'claude');
   // a damaged copy still loads
-  const bad = T.loadTeam({ mode: 'weird', members: { x: null, y: { name: 5, scope: ['../../etc', 'assets'] } }, order: [1, 'zz'], limits: { maxRounds: 999, maxRework: -3 }, tasks: 'no' });
-  assert.equal(bad.mode, 'lead');
+  const bad = T.loadTeam({ mode: 'parallel', members: { x: null, y: { name: 5, scope: ['../../etc', 'assets'] } }, order: [1, 'zz'], limits: { maxRounds: 999, maxRework: -3 }, tasks: 'no' });
+  assert.ok(!('mode' in bad), 'the old team mode is gone (V2): a stored one is dropped');
   assert.deepEqual(Object.keys(bad.members), ['y']);
   assert.deepEqual(bad.members.y.scope, ['assets']);
   assert.deepEqual(bad.order, ['y']);
@@ -51,17 +51,16 @@ test('joining: members in the order they came, the first that can lead leads, an
   assert.deepEqual(bad.tasks, []);
 });
 
-test('active only with two agents, in lead mode, with the lead connected', () => {
+test('active only with two agents, with the lead connected', () => {
   const { team, l } = setup(['claude', 'codex']);
   assert.equal(T.isActive(team, l), true);
   assert.equal(T.isActive(team, [l[0]]), false, 'one agent: silent');
   assert.equal(T.isActive(team, [l[1], live('gemini')]), false, 'the lead left');
-  // lead is the only mode: an older console's switch to side by side changes nothing, and a stored one loads as lead
-  assert.equal(T.configure(team, l, { op: 'mode', mode: 'parallel' }, NOW), true);
+  // the old mode switch is gone (V2): asking for it is an unknown change, and the view has no mode
+  assert.equal(T.configure(team, l, { op: 'mode', mode: 'parallel' }, NOW).error, 'Unknown change.');
   assert.equal(T.isActive(team, l), true);
   const v = T.view('p', team, l);
-  assert.equal(v.active, true); assert.equal(v.mode, 'lead');
-  assert.equal(T.loadTeam({ ...team, mode: 'parallel' }).mode, 'lead');
+  assert.equal(v.active, true); assert.ok(!('mode' in v));
 });
 
 test('dispatch: only the lead, only to a member here that can take tasks, never to itself', () => {
@@ -218,13 +217,13 @@ test('the board: only the lead writes it; the creator\'s interventions are recor
   assert.equal(T.intervened(team, l, 'codex', '  ', [], NOW), null);
 });
 
-test('the creator\'s settings: mode, names, roles, folders, limits, forgetting an agent', () => {
+test('the creator\'s settings: names, roles, folders, limits, forgetting an agent', () => {
   const { team, l } = setup();
   const q = T.dispatch(team, l, 'claude', { to: 'codex', task: 'queued one' }, NOW).task;
   const r = T.dispatch(team, l, 'claude', { to: 'gemini', task: 'running one' }, NOW).task;
   T.taskUpdate(team, 'gemini', { taskId: r.id, status: 'running' }, NOW);
-  T.configure(team, l, { op: 'mode', mode: 'parallel' }, NOW + 5);
-  assert.equal(q.status, 'queued', 'an old console asking for side by side ends nothing');
+  assert.ok(T.configure(team, l, { op: 'mode', mode: 'parallel' }, NOW + 5).error, 'no mode switch any more');
+  assert.equal(q.status, 'queued', 'and asking for one ends nothing');
   assert.equal(r.status, 'running');
   // a folder outside this one is an error the creator sees, never dropped quietly; nothing else of the change is kept
   for (const bad of ['/etc', 'C:\\x', '../up', 'a/../../b', '~/x']) assert.match(T.configure(team, l, { op: 'member', member: 'codex', name: 'nope', scope: ['assets', bad] }, NOW).error, /not a folder inside this one/, bad);
@@ -314,7 +313,8 @@ test('fuzz: whatever agents and pages send, at most one lead, a task\'s status o
 test('the relay forwards only a page\'s own kinds of message to an agent, and keys teams by the machine\'s link', () => {
   // the source is checked as text (the Worker module imports cloudflare:workers): a page cannot send the hub's messages
   const text = require_('src/acp.ts');
-  assert.match(text, /VIEW_TO_BRIDGE = new Set\(\['hello', 'transcript', 'rpc', 'cancel', 'answer', 'restart', 'launch', 'quit', 'focus_session'\]\)/);
+  assert.match(text, /VIEW_TO_BRIDGE = new Set\(\['hello', 'transcript_since', 'rpc', 'cancel', 'answer', 'restart', 'launch', 'quit', 'focus_session'\]\)/);
+  assert.doesNotMatch(text, /VIEW_TO_BRIDGE[^\n]*'transcript'/, 'a page asks for what changed since its seq, never the old whole transcript');
   assert.match(text, /if \(!VIEW_TO_BRIDGE\.has\(m\.type\)\) return;/);
   assert.match(require_('src/acp-team.ts'), /return String\(link\) \+ '\|' \+ folderKey\(meta\.cwd, meta\.os\)/);
   assert.match(text, /export const \{ teamPlace, memberKey, folderKey, agentPlaceKey \} = Team;/);

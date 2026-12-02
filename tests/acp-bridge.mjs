@@ -449,7 +449,7 @@ test('stress: 8 sessions in parallel, a 2 MB answer, 500 quick prompts in a row'
   h.out.length = 0;
   h.core.sendTranscript('late', ids[1]);
   const parts = h.out.filter((m) => m.type === 'transcript' && m.to === 'late');
-  assert.ok(parts.length > 1 && parts.at(-1).done && parts[0].first);
+  assert.ok(parts.length > 1 && parts.at(-1).done && parts[0].reset && !parts[1].reset);
   assert.equal(parts.reduce((a, p) => a + p.entries.length, 0), s.entries.length);
   console.log(`  stress took ${Date.now() - t0} ms`);
   h.core.stop();
@@ -589,4 +589,126 @@ test('the stdio helper: reads its server and token from the environment and send
     assert.match(JSON.parse(bad.out.trim()).error.message, /HTTP 401/);
     assert.equal((await run({ [MCP_URL_ENV]: srv.url + '/mcp' }, '')).code, 2, 'no token: it does not start');
   } finally { srv.close(); }
+});
+
+// ----- V2 PR 3: transcript_since, by _seq (Task 1.7) -------------------------------------------------------------------
+import { register } from 'node:module';
+register('./ts-hook.mjs', import.meta.url);
+const { applyBatch, applyUpdate } = await import('../web/src/workbench/sync.ts');
+
+/** A bridge with no agent, and a session to record into. */
+function recorder() {
+  const out = [];
+  const core = new BridgeCore({ agent: { id: 'x', name: 'X', command: 'true', args: [] }, cwd: tmpdir(), send: (m) => out.push(structuredClone(m)) });
+  core.session('s1', {});
+  const say = (text, messageId = 'm1') => core.record('s1', { sessionUpdate: 'agent_message_chunk', messageId, content: { type: 'text', text } });
+  const tool = (id) => core.record('s1', { sessionUpdate: 'tool_call', toolCallId: id, title: id });
+  return { core, out, say, tool };
+}
+/** A page as web/src/workbench/store.ts keeps a session: its entries and the highest seq it has. */
+function page() {
+  const p = { list: [], seq: 0, waiting: false, asked: [] };
+  p.take = (m) => {
+    if (m.type === 'transcript') { if (m.reset) { p.list = []; p.seq = 0; } p.seq = applyBatch(p.list, m.entries, p.seq); if (m.done) p.waiting = false; return; }
+    if (m.type !== 'update' || p.waiting) return;
+    const r = applyUpdate(p.list, p.seq, m);
+    if (r === 'ok') p.seq = m.seq;
+    if (r === 'gap') { p.waiting = true; p.asked.push(p.seq); }
+  };
+  return p;
+}
+const strip = (list) => list.map((e) => ({ ...e }));
+
+test('transcript_since: every entry has _id and _seq; a streamed chunk moves its entry\'s _seq; a page asks for what changed', () => {
+  const { core, out, say, tool } = recorder();
+  say('Hel'); say('lo');
+  const [u1, u2] = out.filter((m) => m.type === 'update');
+  assert.equal(u1.entry._id, u1.seq); assert.equal(u1.entry._seq, u1.seq); assert.equal(u1.merge, undefined);
+  assert.equal(u2.merge, true); assert.equal(u2.entry._id, u1.seq, 'text for the entry made by the first chunk'); assert.equal(u2.entry._seq, u2.seq);
+  const s = core.sessions.get('s1');
+  assert.equal(s.entries.length, 1); assert.equal(s.entries[0]._seq, u2.seq, 'the entry changed with the second chunk');
+  tool('t1');
+  const mid = u2.seq;
+  say(' world', 'm2'); say('!', 'm2'); tool('t2');
+  // what changed after mid: the three newer entries, never the first (unchanged since)
+  out.length = 0;
+  core.onView({ type: 'transcript_since', from: 'v1', sessionId: 's1', afterSeq: mid - 1 });
+  let tr = out.filter((m) => m.type === 'transcript');
+  assert.equal(tr.length, 1); assert.equal(tr[0].reset, false); assert.equal(tr[0].done, true); assert.equal(tr[0].to, 'v1');
+  assert.deepEqual(tr[0].entries.map((e) => e.toolCallId || e.content?.text), ['Hello', 't1', ' world!', 't2'], 'the entry whose last change is after it comes whole');
+  out.length = 0;
+  core.onView({ type: 'transcript_since', from: 'v1', sessionId: 's1', afterSeq: mid });
+  assert.deepEqual(out[0].entries.map((e) => e.toolCallId || e.content?.text), ['t1', ' world!', 't2']);
+  // nothing newer: one empty message, done, so the page stops showing it as loading
+  out.length = 0;
+  core.onView({ type: 'transcript_since', from: 'v1', sessionId: 's1', afterSeq: core.seq });
+  assert.deepEqual(out.map((m) => [m.type, m.entries.length, m.reset, m.done]), [['transcript', 0, false, true]]);
+  // from 0, or no seq: the whole transcript, reset
+  out.length = 0;
+  core.onView({ type: 'transcript_since', from: 'v1', sessionId: 's1' });
+  assert.equal(out[0].reset, true); assert.equal(out[0].entries.length, 4);
+  // a page that says hello with what it holds gets only what is newer
+  out.length = 0;
+  core.onView({ type: 'hello', from: 'v2', since: { s1: mid } });
+  tr = out.filter((m) => m.type === 'transcript');
+  assert.equal(tr[0].reset, false); assert.equal(tr[0].entries.length, 3);
+});
+
+test('transcript_since: entries the page never got were dropped (a long session): the whole transcript again, reset', () => {
+  const { core, out, tool } = recorder();
+  tool('first');
+  const had = core.seq;
+  for (let i = 0; i < 20_005; i++) tool('t' + i);
+  const s = core.sessions.get('s1');
+  assert.ok(s.trimmed && s.trimmedSeq > had);
+  out.length = 0;
+  core.onView({ type: 'transcript_since', from: 'v1', sessionId: 's1', afterSeq: had });
+  const tr = out.filter((m) => m.type === 'transcript');
+  assert.equal(tr[0].reset, true, 'the page cannot be brought up to date: it starts again');
+  assert.ok(tr.slice(1).every((m) => !m.reset), 'only the first batch resets');
+  assert.equal(tr.reduce((n, m) => n + m.entries.length, 0), s.entries.length);
+  // a page that has everything up to the trimmed ones does not need it all
+  out.length = 0;
+  core.onView({ type: 'transcript_since', from: 'v1', sessionId: 's1', afterSeq: core.seq - 2 });
+  assert.equal(out[0].reset, false); assert.equal(out[0].entries.length, 2);
+});
+
+test('the page (web/src/workbench/sync.ts): nothing twice, nothing older over newer, a reconnect brings it level', () => {
+  const { core, out, say, tool } = recorder();
+  const p = page();
+  const deliver = () => { for (const m of out.splice(0)) p.take(m); };
+  say('Hel'); tool('t1'); say('A', 'm2'); say('B', 'm2');
+  deliver();
+  assert.deepEqual(strip(p.list), strip(core.sessions.get('s1').entries));
+  // the same update again (sent twice on a reconnect): ignored
+  const again = { type: 'update', sessionId: 's1', seq: p.seq, entry: { sessionUpdate: 'agent_message_chunk', messageId: 'm2', content: { type: 'text', text: 'B' }, _id: p.list.at(-1)._id, _seq: p.seq }, merge: true };
+  p.take(again);
+  assert.equal(p.list.at(-1).content.text, 'AB');
+  // the page loses its connection while the agent keeps streaming: the updates never reach it
+  say('C', 'm2'); tool('t2'); say('D', 'm3');
+  out.length = 0;
+  // the first update it sees afterwards adds to an entry it does not have as its last: a gap, so it asks
+  say('E', 'm3');
+  deliver();
+  assert.equal(p.waiting, true); assert.equal(p.asked.length, 1);
+  // updates while it waits are not applied (what it asked for carries them)
+  say('F', 'm3');
+  const held = out.splice(0); for (const m of held) p.take(m);
+  core.onView({ type: 'transcript_since', from: 'v1', sessionId: 's1', afterSeq: p.asked[0] });
+  deliver();
+  assert.equal(p.waiting, false);
+  assert.deepEqual(strip(p.list), strip(core.sessions.get('s1').entries), 'level with the bridge: no entry twice, no text lost');
+  assert.equal(p.list.at(-1).content.text, 'DEF');
+  // an older copy of an entry arriving late never replaces the newer one; a missing one goes where its _id puts it
+  const last = p.list.at(-1);
+  applyBatch(p.list, [{ ...last, _seq: last._seq - 1, content: { type: 'text', text: 'D' } }], p.seq);
+  assert.equal(p.list.at(-1).content.text, 'DEF');
+  const list = [{ sessionUpdate: 'x', _id: 1, _seq: 1 }, { sessionUpdate: 'x', _id: 5, _seq: 5 }];
+  assert.equal(applyBatch(list, [{ sessionUpdate: 'y', _id: 3, _seq: 7 }], 5), 7);
+  assert.deepEqual(list.map((e) => e._id), [1, 3, 5]);
+  assert.equal(applyUpdate(list, 7, { seq: 7, entry: { sessionUpdate: 'z' } }), 'skip');
+  // reset: the page starts again from what the bridge sends
+  core.onView({ type: 'transcript_since', from: 'v1', sessionId: 's1', afterSeq: 0 });
+  deliver();
+  assert.deepEqual(strip(p.list), strip(core.sessions.get('s1').entries));
 });

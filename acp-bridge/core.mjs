@@ -8,15 +8,20 @@
 // requests. Pages are views: any number can watch, and the first answer to a permission request wins.
 //
 // The protocol between views and the bridge (all JSON, one object per WebSocket message):
-//   view → bridge   { type: 'hello' }                          the full state, then each session's transcript
+//   view → bridge   { type: 'hello', since? }                  the full state, then each session's transcript (since:
+//                                                              { sessionId: seq } the page holds: only what is newer)
+//                   { type: 'transcript_since', sessionId, afterSeq }  a session's entries changed after afterSeq
 //                   { type: 'rpc', id, method, params }       an ACP request (only the methods in VIEW_METHODS)
 //                   { type: 'cancel', sessionId }              session/cancel, and every open permission request of it
 //                   { type: 'answer', key, optionId | null }   the answer to a permission request (null: cancelled)
 //                   { type: 'restart' }                        start the agent again (after it exited)
 //   bridge → views  { type: 'state', … }                       agent, capabilities, sessions, open requests
 //                   { type: 'rpc_result', id, result | error } sent only to the view that asked
-//                   { type: 'update', sessionId, seq, entry }  one transcript entry (also replayed by 'transcript')
-//                   { type: 'transcript', sessionId, entries, done }
+//                   { type: 'update', sessionId, seq, entry, merge? }  one transcript entry, or (merge) text to add to
+//                                                              the entry entry._id; seq is the bridge's, one up each time
+//                   { type: 'transcript', sessionId, entries, reset, done }  entries, in order; reset: the page drops what
+//                                                              it has first. Each entry has _id (made) and _seq (last
+//                                                              changed): a page keeps an entry by _id, newest _seq wins
 //                   { type: 'ask', key, sessionId, params } / { type: 'answered', key, optionId, by }
 //                   { type: 'session', session }                a session's summary changed
 //                   { type: 'status', status, detail }          starting | ready | exited | failed
@@ -80,8 +85,8 @@ export class BridgeCore {
       const entries = Array.isArray(x.entries) ? x.entries : [];
       this.sessions.set(x.sessionId, { sessionId: x.sessionId, title: String(x.title || ''), cwd: this.cwd, createdAt: x.createdAt || Date.now(), updatedAt: x.updatedAt || Date.now(), running: false, attached: false, stopReason: null,
         modes: x.modes || null, configOptions: x.configOptions || null, models: x.models || null, commands: [], usage: x.usage || null, entries, chars: entries.reduce((n, e) => n + JSON.stringify(e).length, 0),
-        ...(x.team ? { team: true } : {}), ...(x.trimmed ? { trimmed: true } : {}), earlier: true });
-      for (const e of entries) { if (e._seq > this.seq) this.seq = e._seq; if (e && typeof e === 'object') sizes.set(e, JSON.stringify(e).length); }
+        ...(x.team ? { team: true } : {}), ...(x.trimmed ? { trimmed: true, trimmedSeq: Number(x.trimmedSeq) || 0 } : {}), earlier: true });
+      for (const e of entries) { if (!e || typeof e !== 'object') continue; e._id ??= e._seq; if (e._seq > this.seq) this.seq = e._seq; sizes.set(e, JSON.stringify(e).length); }
     }
     if (this.team && saved.taskSid && this.sessions.has(saved.taskSid)) this.team.sid = saved.taskSid;
     if (this.team && saved.leadSid && this.sessions.has(saved.leadSid)) this.team.leadSid = saved.leadSid;
@@ -121,7 +126,7 @@ export class BridgeCore {
     s.reopening ||= (async () => {
       const keep = { entries: s.entries, chars: s.chars };
       s.entries = []; s.chars = 0;
-      this.send({ type: 'transcript', sessionId: sid, entries: [], first: true, done: true });   // the agent replays it
+      this.send({ type: 'transcript', sessionId: sid, entries: [], reset: true, done: true });   // the agent replays it
       try {
         const r = await this.request('session/load', this.withPlatform({ sessionId: sid }));
         this.after('session/load', { sessionId: sid }, r);
@@ -403,23 +408,28 @@ export class BridgeCore {
     const s = this.session(sessionId);
     const seq = ++this.seq;
     const last = s.entries[s.entries.length - 1];
+    let id = seq, merge = false;
     if (last && CHUNKS.has(entry.sessionUpdate) && last.sessionUpdate === entry.sessionUpdate && entry.content?.type === 'text' && last.content?.type === 'text'
         && (last.messageId ?? null) === (entry.messageId ?? null) && !last._final) {
       last.content = { ...last.content, text: last.content.text + entry.content.text };
+      // the entry changed now: a page that asks for what changed since an earlier seq gets it whole (Task 1.7)
+      last._seq = seq; id = last._id; merge = true;
       // counted as it is stored (escapes included), and the same amount comes off when the entry is dropped
       const n = JSON.stringify(entry.content.text).length - 2;
       sizes.set(last, (sizes.get(last) || 0) + n); s.chars += n;
     } else {
-      const e = { ...entry, _seq: seq }, n = JSON.stringify(e).length;
+      const e = { ...entry, _id: seq, _seq: seq }, n = JSON.stringify(e).length;
       s.entries.push(e); sizes.set(e, n); s.chars += n;
     }
-    // keep a transcript bounded: drop the oldest entries (the page says the start was trimmed)
+    // keep a transcript bounded: drop the oldest entries (the page says the start was trimmed); a page that missed one
+    // of them gets the whole transcript again (trimmedSeq)
     while (s.entries.length > MAX_ENTRIES || s.chars > MAX_CHARS) {
       const gone = s.entries.shift(); if (!gone) break;
       s.chars = Math.max(0, s.chars - (sizes.get(gone) ?? JSON.stringify(gone).length)); s.trimmed = true;
+      s.trimmedSeq = Math.max(s.trimmedSeq || 0, gone._seq || 0);
     }
     s.updatedAt = Date.now();
-    this.send({ type: 'update', sessionId, seq, entry });
+    this.send({ type: 'update', sessionId, seq, entry: { ...entry, _id: id, _seq: seq }, ...(merge ? { merge: true } : {}) });
     this.persist();
     this.team?.onRecord(sessionId, entry);
   }
@@ -441,14 +451,23 @@ export class BridgeCore {
     this.send({ type: 'status', status, detail: this.statusDetail, since: this.startedAt || null, progress: this.progress, init: this.init, stderr: status === 'failed' || status === 'exited' ? this.stderr.slice(-40) : undefined });
   }
 
-  sendTranscript(to, sessionId) {
+  /** A session's whole transcript: the page drops what it had (reset). */
+  sendTranscript(to, sessionId) { return this.sendTranscriptSince(to, sessionId, 0); }
+  /**
+   * What changed in a session after `afterSeq` (Task 1.7): the entries made or changed since, in order. When the page
+   * cannot have the rest (it asks from 0, or entries it never got were dropped to keep the transcript bounded), the whole
+   * transcript, with reset. Always at least one message, the last one done.
+   */
+  sendTranscriptSince(to, sessionId, afterSeq) {
     const s = this.sessions.get(sessionId);
     if (!s) return;
-    const all = s.entries;
-    if (!all.length) return this.send({ type: 'transcript', to, sessionId, entries: [], first: true, done: true, trimmed: !!s.trimmed });
+    const after = Number.isFinite(afterSeq) && afterSeq > 0 ? afterSeq : 0;
+    const reset = !after || (s.trimmedSeq || 0) > after;
+    const all = reset ? s.entries : s.entries.filter((e) => e._seq > after);
+    if (!all.length) return this.send({ type: 'transcript', to, sessionId, entries: [], reset, done: true, trimmed: !!s.trimmed });
     for (let i = 0; i < all.length; i += TRANSCRIPT_BATCH) {
       const part = all.slice(i, i + TRANSCRIPT_BATCH);
-      this.send({ type: 'transcript', to, sessionId, entries: part, first: i === 0, done: i + TRANSCRIPT_BATCH >= all.length, trimmed: !!s.trimmed });
+      this.send({ type: 'transcript', to, sessionId, entries: part, reset: reset && i === 0, done: i + TRANSCRIPT_BATCH >= all.length, trimmed: !!s.trimmed });
     }
   }
 
@@ -462,11 +481,13 @@ export class BridgeCore {
         if (!from) this.team?.onHub(m);
         return;
       case 'hello': {
+        // a page that reconnects says what it holds of each session: it gets only what is newer
+        const since = m.since && typeof m.since === 'object' ? m.since : {};
         this.send({ ...this.state(), to: from });
-        for (const s of this.sessions.values()) this.sendTranscript(from, s.sessionId);
+        for (const s of this.sessions.values()) this.sendTranscriptSince(from, s.sessionId, Number(since[s.sessionId]) || 0);
         return;
       }
-      case 'transcript': return this.sendTranscript(from, String(m.sessionId || ''));
+      case 'transcript_since': return this.sendTranscriptSince(from, String(m.sessionId || ''), Number(m.afterSeq) || 0);
       case 'restart': return this.restart(!!m.force);
       case 'cancel': return this.cancel(String(m.sessionId || ''));
       case 'answer': return this.answer(String(m.key || ''), m.optionId ?? null, from);
@@ -539,7 +560,7 @@ export class BridgeCore {
       if (s) {
         // the agent replays it; if it cannot, the conversation kept here comes back (B-09)
         const keep = { entries: s.entries, chars: s.chars };
-        s.entries = []; s.chars = 0; this.send({ type: 'transcript', sessionId: sid, entries: [], first: true, done: true });
+        s.entries = []; s.chars = 0; this.send({ type: 'transcript', sessionId: sid, entries: [], reset: true, done: true });
         try {
           const result = await this.request(method, params);
           this.after(method, params, result);

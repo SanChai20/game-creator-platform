@@ -3,6 +3,7 @@
 // agent's state; this keeps a copy for the page: each bridge's status, its sessions, their transcripts and the permission
 // requests waiting for an answer.
 import { useSyncExternalStore } from 'react';
+import { applyBatch, applyUpdate } from './sync';
 
 export interface BridgeInfo { id: string; link?: string; at: number; agent?: string; agentId?: string; host?: string; cwd?: string; os?: string; version?: string; startedAt?: number; launch?: boolean; child?: boolean; starter?: boolean }
 export interface SessionInfo {
@@ -37,6 +38,8 @@ export interface BridgeState {
   restoring: Set<string>;
   /** This page said hello and waits for the full state (a bridge also sends its state unasked when it reconnects). */
   asked: boolean;
+  /** The highest seq this page has of each session's transcript (web/src/workbench/sync.ts). */
+  seqs: Map<string, number>;
 }
 export type Conn = 'connecting' | 'open' | 'closed' | 'unavailable';
 /** Why the connection is unavailable (signed out, no creator license, too many pages): it is not retried. */
@@ -46,7 +49,7 @@ export let connWhy = '';
 export interface TeamTask { id: string; to: string; by: string; title: string; text: string; status: 'queued' | 'running' | 'done' | 'blocked' | 'failed' | 'cancelled' | 'timeout'; attempt: number; revises: string | null; createdAt: number; startedAt: number | null; endedAt: number | null; deadline: number; result: { summary: string; files: string[]; outside: string[]; stopReason: string | null } | null; note: string }
 export interface TeamMember { key: string; name: string; agent: string; agentId: string; role: string; preset: string; scope: string[]; caps: string[]; online: boolean; bridge: string | null; canTeam: boolean; ready?: boolean }
 export interface Team {
-  place: string; mode: 'lead'; active: boolean; lead: string | null; epoch: number; members: TeamMember[];
+  place: string; active: boolean; lead: string | null; epoch: number; members: TeamMember[];
   board: { goal: string; decisions: { at: number; by: string; kind: string; text: string }[] };
   tasks: TeamTask[]; rounds: number; paused: string | null; limits: { maxRounds: number; maxRework: number; timeoutMin: number };
 }
@@ -60,8 +63,6 @@ const RPC_TIMEOUT_MS = 180_000;
 /** A transcript changed in place (a streamed text chunk joined its message): what folds it reads this as well as its length. */
 const revs = new WeakMap<Entry[], number>();
 export const transcriptRev = (entries: Entry[]) => revs.get(entries) || 0;
-/** Text chunks of one message are joined as they arrive, as the bridge keeps them (acp-bridge/core.mjs record). */
-const CHUNKS = new Set(['agent_message_chunk', 'agent_thought_chunk', 'user_message_chunk']);
 
 type Listener = () => void;
 let ws: WebSocket | null = null, conn: Conn = 'closed', attempt = 0, users = 0, timer = 0, rid = 0, ver = 0, frame = 0;
@@ -85,7 +86,7 @@ const send = (m: unknown) => { if (ws && ws.readyState === 1) ws.send(JSON.strin
 function bridge(id: string): BridgeState {
   let b = bridges.get(id);
   if (!b) {
-    b = { info: { id, at: Date.now() }, ready: false, status: 'connecting', detail: '', since: null, progress: null, init: null, cwd: '', stderr: [], mcp: false, agent: null, sessions: new Map(), transcripts: new Map(), asks: new Map(), answered: new Map(), restoring: new Set(), asked: false };
+    b = { info: { id, at: Date.now() }, ready: false, status: 'connecting', detail: '', since: null, progress: null, init: null, cwd: '', stderr: [], mcp: false, agent: null, sessions: new Map(), transcripts: new Map(), asks: new Map(), answered: new Map(), restoring: new Set(), asked: false, seqs: new Map() };
     bridges.set(id, b);
   }
   return b;
@@ -98,7 +99,8 @@ function onList(list: BridgeInfo[]) {
     const b = bridge(info.id), fresh = !b.info.agent && info.agent;
     b.info = info;
     // a folder's starter runs no agent and never answers hello: asking it on every list would only add traffic
-    if (!info.starter && (fresh || !b.ready)) { b.asked = true; send({ b: info.id, type: 'hello' }); }
+    // with what it holds of each session, so the bridge sends only what is newer (Task 1.7)
+    if (!info.starter && (fresh || !b.ready)) { b.asked = true; send({ b: info.id, type: 'hello', since: Object.fromEntries(b.seqs) }); }
   }
   for (const id of [...bridges.keys()]) if (!seen.has(id)) {
     bridges.delete(id);
@@ -115,6 +117,12 @@ function failPending(id: string, why: string) {
 export type WorkbenchError = { b: string | null; error: string };
 const errorFns = new Set<(e: WorkbenchError) => void>();
 export function onWorkbenchError(fn: (e: WorkbenchError) => void): () => void { errorFns.add(fn); return () => { errorFns.delete(fn); }; }
+
+/** Asks the bridge for what changed in a session since what this page has; until it comes, the session is loading. */
+function resync(b: BridgeState, sid: string) {
+  b.restoring.add(sid);
+  send({ b: b.info.id, type: 'transcript_since', sessionId: sid, afterSeq: b.seqs.get(sid) || 0 });
+}
 
 function onMessage(m: any) {
   if (m.type === 'welcome' || m.type === 'bridges') return onList(m.bridges || []);
@@ -144,7 +152,7 @@ function onMessage(m: any) {
       b.ready = true; b.status = m.status; b.detail = m.detail || ''; b.since = m.since ?? null; b.progress = m.progress ?? null; b.init = m.init; b.cwd = m.cwd; b.stderr = m.stderr || []; b.mcp = !!m.mcp; b.agent = m.agent;
       b.sessions = new Map((m.sessions || []).map((s: SessionInfo) => [s.sessionId, s]));
       b.asks = new Map((m.asks || []).map((a: Ask) => [a.key, a]));
-      for (const sid of [...b.transcripts.keys()]) if (!b.sessions.has(sid)) b.transcripts.delete(sid);
+      for (const sid of [...b.transcripts.keys()]) if (!b.sessions.has(sid)) { b.transcripts.delete(sid); b.seqs.delete(sid); }
       if (b.asked) {
         // the answer to this page's hello: the bridge sends each session's history next; until it is all here, those
         // sessions are loading
@@ -152,9 +160,9 @@ function onMessage(m: any) {
         b.restoring = new Set(b.sessions.keys());
       } else {
         // sent unasked (the bridge reconnected): no history follows, and what it said while it was away never reached
-        // this page, so this page asks for every session's history again (B-15)
+        // this page, so this page asks for what changed in every session since what it has (B-15, Task 1.7)
         b.restoring = new Set([...b.restoring].filter((sid) => b.sessions.has(sid)));
-        for (const sid of b.sessions.keys()) if (!b.restoring.has(sid)) { b.restoring.add(sid); send({ b: id, type: 'transcript', sessionId: sid }); }
+        for (const sid of b.sessions.keys()) if (!b.restoring.has(sid)) resync(b, sid);
       }
       if (b.restoring.size) { const keep = b.restoring; setTimeout(() => { if (b.restoring === keep && keep.size) { keep.clear(); changed(); } }, 120_000); }
       break;
@@ -164,27 +172,28 @@ function onMessage(m: any) {
     case 'progress': b.progress = m.progress ?? null; if (m.stderr) b.stderr = m.stderr; break;
     // a new Map each time, so the lists drawn from it (the side list's sessions) see the change
     case 'session': b.sessions = new Map(b.sessions).set(m.session.sessionId, m.session); break;
-    case 'session_closed': b.sessions = new Map(b.sessions); b.sessions.delete(m.sessionId); b.transcripts.delete(m.sessionId); b.restoring.delete(m.sessionId); break;
+    case 'session_closed': b.sessions = new Map(b.sessions); b.sessions.delete(m.sessionId); b.transcripts.delete(m.sessionId); b.restoring.delete(m.sessionId); b.seqs.delete(m.sessionId); break;
     case 'transcript': {
-      const cur = m.first || !b.transcripts.has(m.sessionId) ? [] : b.transcripts.get(m.sessionId)!;
-      b.transcripts.set(m.sessionId, cur.concat(m.entries || []));
+      // reset: the whole transcript follows (a new list); else what changed since this page's seq, merged by _id
+      const list = m.reset || !b.transcripts.has(m.sessionId) ? [] : [...b.transcripts.get(m.sessionId)!];
+      const seq = applyBatch(list, Array.isArray(m.entries) ? m.entries : [], m.reset ? 0 : b.seqs.get(m.sessionId) || 0);
+      b.transcripts.set(m.sessionId, list.length > MAX_SHOWN + 1000 ? list.slice(-MAX_SHOWN) : list);
+      b.seqs.set(m.sessionId, seq);
       if (m.done) b.restoring.delete(m.sessionId);
       break;
     }
     case 'update': {
+      // waiting for the state or for what changed since (they carry this update too): it is not applied twice
+      if (b.asked || b.restoring.has(m.sessionId)) return;
       let list = b.transcripts.get(m.sessionId) || [];
-      const e = m.entry, last = list[list.length - 1];
-      // a text chunk of the message before: joined to it (so a long answer is one entry, as on the bridge)
-      if (last && e && CHUNKS.has(e.sessionUpdate) && last.sessionUpdate === e.sessionUpdate && e.content?.type === 'text' && last.content?.type === 'text'
-        && (last.messageId ?? null) === (e.messageId ?? null) && !last._final && !e._final) {
-        list[list.length - 1] = { ...last, content: { ...last.content, text: String(last.content.text ?? '') + String(e.content.text ?? '') } };
-        revs.set(list, (revs.get(list) || 0) + 1);
-        b.transcripts.set(m.sessionId, list);
-        break;
-      }
-      list.push(e);
+      const r = applyUpdate(list, b.seqs.get(m.sessionId) || 0, m);
+      if (r === 'skip') return;
+      // text for an entry this page does not have: it missed something, and asks for what changed since
+      if (r === 'gap') { resync(b, m.sessionId); break; }
+      b.seqs.set(m.sessionId, m.seq);
+      if (m.merge) revs.set(list, (revs.get(list) || 0) + 1);
       // as the bridge keeps it: the newest entries (a new list, a thousand at a time, so what reads it sees the change)
-      if (list.length > MAX_SHOWN + 1000) list = list.slice(-MAX_SHOWN);
+      else if (list.length > MAX_SHOWN + 1000) list = list.slice(-MAX_SHOWN);
       b.transcripts.set(m.sessionId, list);
       break;
     }
