@@ -444,8 +444,11 @@ function rememberSession(bridge: string, sid: string) {
 /** The session to open: one that waits for an answer, then one still working, then the one shown last, then the newest with messages. */
 function pickSession(b: BridgeState, sessions: SessionInfo[], blank: (x: SessionInfo) => boolean): SessionInfo {
   const asking = new Set([...b.asks.values()].map((a) => a.sessionId)), last = remembered(b.info.id);
-  return sessions.find((x) => asking.has(x.sessionId)) || sessions.find((x) => x.running) || sessions.find((x) => x.sessionId === last)
-    || sessions.find((x) => !blank(x)) || sessions[0];
+  // a session of this run before one kept from an earlier run (after a restart, or a member removed and started again):
+  // an earlier one shows the settings it had then, which may not be what the agent offers now
+  const now = (x: SessionInfo) => x.attached !== false;
+  return sessions.find((x) => asking.has(x.sessionId)) || sessions.find((x) => x.running) || sessions.find((x) => x.sessionId === last && now(x))
+    || sessions.find((x) => !blank(x) && now(x)) || sessions.find((x) => x.sessionId === last) || sessions.find((x) => !blank(x)) || sessions[0];
 }
 
 // ----- the bench: agents, sessions, conversation --------------------------------------------------------------------
