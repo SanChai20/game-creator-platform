@@ -4395,5 +4395,9 @@
  "Consult from {lead}": "{lead} からの相談",
  "read only": "読み取り専用",
  "Consults": "相談",
- "Consult questions asked for your last message, out of the limit": "前回のメッセージで行った相談数 / 上限"
+ "Consult questions asked for your last message, out of the limit": "前回のメッセージで行った相談数 / 上限",
+ "in review": "レビュー待ち",
+ "approved": "承認済み",
+ "Waiting on others": "前提タスク待ち",
+ "In review": "レビュー待ち"
 }

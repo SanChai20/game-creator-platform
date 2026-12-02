@@ -13,9 +13,20 @@
 // members by agent (and which run of it, when one agent runs twice in a folder), so names, roles and the board survive
 // restarts of the agents.
 
-/** `awaiting_clarification`: the member asked the lead a question (task_ask_lead) and waits, its turn held open. */
-export type TaskStatus = 'queued' | 'running' | 'awaiting_clarification' | 'done' | 'blocked' | 'failed' | 'cancelled' | 'timeout';
-export const OPEN: ReadonlySet<TaskStatus> = new Set(['queued', 'running', 'awaiting_clarification']);
+/**
+ * A task's life (V2): `waiting_deps` until every task it depends on is approved; `queued` with its member's bridge,
+ * `running`, `awaiting_clarification` while the member waits for an answer to its question (task_ask_lead); then
+ * `in_review` until the lead (or the creator) checks it (team_review), and `approved`, the only way a task succeeds.
+ * `blocked`, `failed`, `cancelled` and `timeout` end it without success, and the tasks waiting on it are blocked too.
+ */
+export type TaskStatus = 'waiting_deps' | 'queued' | 'running' | 'awaiting_clarification' | 'in_review' | 'approved' | 'blocked' | 'failed' | 'cancelled' | 'timeout';
+/** With its member now: in its bridge's queue, under way, or waiting for an answer. Only these take a member's slot,
+ *  have a deadline, and end when the member leaves. */
+export const ACTIVE: ReadonlySet<TaskStatus> = new Set(['queued', 'running', 'awaiting_clarification']);
+/** Not ended yet: active, waiting for the tasks it depends on, or waiting for review. */
+export const OPEN: ReadonlySet<TaskStatus> = new Set([...ACTIVE, 'waiting_deps', 'in_review']);
+/** Ended without success: a task that depends on one of these can never start. */
+export const FAILED_END: ReadonlySet<TaskStatus> = new Set(['blocked', 'failed', 'cancelled', 'timeout']);
 
 /** maxConsults: questions the lead may put to members (team_consult, one per member asked) for one message from the creator. */
 export interface Limits { maxRounds: number; maxRework: number; timeoutMin: number; maxConsults: number }
@@ -28,8 +39,12 @@ export const CONSULT_TIMEOUT_MIN = 5, CLARIFY_TIMEOUT_MIN = 15, CLARIFY_EXTEND_M
  *  ask, and consult turns a member may have waiting at once. */
 export const MAX_CONSULTS_KEPT = 20, MAX_CONSULT_TARGETS = 5, MAX_CLARIFICATIONS_PER_TASK = 3, MAX_OPEN_CONSULTS_PER_MEMBER = 2;
 export const MAX_QUESTION = 4000, MAX_ANSWER = 4000, MAX_OPTIONS = 6, MAX_POINTS = 8;
-/** Tasks a member may have waiting or running at once, and tasks a team keeps (older finished ones are dropped). */
+/** Tasks a member may have waiting or running at once (`waiting_deps` ones aside: they wait on other tasks, not on the
+ *  member), and tasks a team keeps (older finished ones are dropped). */
 export const MAX_OPEN_PER_MEMBER = 3, MAX_TASKS_KEPT = 40, MAX_DECISIONS = 30;
+/** Tasks one task may depend on, criteria a task lists, contracts and risks the board keeps, and a review's comment. */
+export const MAX_DEPS = 10, MAX_CRITERIA = 12, MAX_CONTRACTS = 20, MAX_RISKS = 20, MAX_COMMENT = 2000;
+export const MAX_CONTRACT_KEY = 60, MAX_CONTRACT_VALUE = 500, MAX_RISK_TEXT = 500;
 export const MAX_TASK_TEXT = 8000, MAX_TITLE = 120, MAX_SUMMARY = 2000, MAX_ROLE = 600, MAX_NAME = 40, MAX_FILES = 40, MAX_SCOPE = 8;
 /** How long an agent may be gone (a network drop, a laptop lid) before its open tasks fail. */
 export const OFFLINE_GRACE_MS = 90_000;
@@ -48,7 +63,18 @@ export interface Task {
   clarifications: Clarification[];
   /** The member's last word on how far it is (task_progress); sent to the views, not a report. */
   progress?: { pct?: number; message: string; updatedAt: number };
+  /** Tasks that must be approved before this one starts (it waits as `waiting_deps` until then). */
+  dependsOn: string[];
+  /** How the lead will judge it done: the member checks each in task_submit, the reviewer against them. */
+  acceptanceCriteria: string[];
+  /** The folders this task is meant to write in (a soft lock: overlapping tasks are warned about, not refused). */
+  writeScope: string[];
+  /** A finished task waits for review (`in_review`); without, a task handed in with task_submit is approved at once. */
+  requireReview: boolean;
+  /** The review that ended it: approved, or changes requested (and the attempt that redoes it). */
+  review?: Review;
 }
+export interface Review { decision: 'approve' | 'request_changes'; comment: string; by: string; at: number; redo?: string }
 /** One member's part of a consult: the lead's question, and its answer. */
 export interface ConsultTurn {
   id: string; to: string; question: string; status: 'queued' | 'running' | 'answered' | 'failed' | 'timeout' | 'cancelled';
@@ -62,10 +88,17 @@ export interface ConsultThread {
 }
 export const CONSULT_OPEN: ReadonlySet<ConsultTurn['status']> = new Set(['queued', 'running']);
 export interface Decision { at: number; by: string; kind: 'decision' | 'handoff' | 'intervention' | 'note'; text: string }
+/** A key the whole team works to (a data format, a folder layout, a palette, a number): one value per key. */
+export interface Contract { key: string; value: string; by: string; at: number }
+export type RiskStatus = 'open' | 'mitigated' | 'closed';
+export const RISK_STATUS: readonly RiskStatus[] = ['open', 'mitigated', 'closed'];
+export interface Risk { id: string; text: string; owner: string; status: RiskStatus; by: string; at: number }
+/** The studio's board: what it is making, the contracts every member works to, the decisions, and the risks it tracks. */
+export interface StudioBoard { goal: string; contracts: Contract[]; decisions: Decision[]; risks: Risk[] }
 export interface Team {
-  v: 1; lead: string | null; epoch: number; seq: number;
+  v: 2; lead: string | null; epoch: number; seq: number;
   members: Record<string, Member>; order: string[];
-  board: { goal: string; decisions: Decision[] };
+  board: StudioBoard;
   tasks: Task[]; rounds: number; paused: string | null; limits: Limits;
   consults: ConsultThread[];
   /** Consult questions asked for the creator's current message (cleared with `rounds`). */
@@ -86,7 +119,7 @@ export interface Live { bridge: string; key: string; agent: string; agentId: str
 const isReady = (l: Live) => l.ready !== false;
 
 export function newTeam(): Team {
-  return { v: 1, lead: null, epoch: 1, seq: 0, members: {}, order: [], board: { goal: '', decisions: [] }, tasks: [], rounds: 0, paused: null, limits: { ...DEFAULT_LIMITS }, consults: [], consultRounds: 0, offlineSince: {}, reworkExtra: {}, pausedRoot: null, lastTurn: null };
+  return { v: 2, lead: null, epoch: 1, seq: 0, members: {}, order: [], board: { goal: '', contracts: [], decisions: [], risks: [] }, tasks: [], rounds: 0, paused: null, limits: { ...DEFAULT_LIMITS }, consults: [], consultRounds: 0, offlineSince: {}, reworkExtra: {}, pausedRoot: null, lastTurn: null };
 }
 
 /** Text from an agent or a page: no control characters but newlines and tabs, trimmed, at most `max` characters. */
@@ -138,10 +171,11 @@ export function cleanLimits(x: Partial<Record<keyof Limits, unknown>> | null | u
   return out;
 }
 
-/** A team read back from storage: anything missing or malformed gets its default, so an old or damaged copy still works. */
+/** A team read back from storage: anything missing or malformed gets its default, so a damaged copy still works. A
+ *  record from before V2 (`v` is not 2) is not carried over: the team starts clean (early development, no migration). */
 export function loadTeam(raw: unknown): Team {
   const t = newTeam();
-  if (!raw || typeof raw !== 'object') return t;
+  if (!raw || typeof raw !== 'object' || (raw as { v?: unknown }).v !== 2) return t;
   const r = raw as Partial<Team>;
   if (typeof r.lead === 'string') t.lead = r.lead;
   if (Number.isFinite(r.epoch)) t.epoch = Number(r.epoch);
@@ -149,8 +183,17 @@ export function loadTeam(raw: unknown): Team {
   if (r.members && typeof r.members === 'object') for (const [k, m] of Object.entries(r.members)) if (m && typeof m === 'object') t.members[k] = { name: cleanLine(m.name, MAX_NAME), role: cleanText(m.role, MAX_ROLE), preset: cleanLine(m.preset, 30), scope: cleanScopes(m.scope), joinedAt: Number(m.joinedAt) || 0, ...(typeof m.agent === 'string' && m.agent ? { agent: cleanLine(m.agent, 60) } : {}) };
   if (Array.isArray(r.order)) t.order = r.order.filter((k) => typeof k === 'string' && t.members[k]);
   for (const k of Object.keys(t.members)) if (!t.order.includes(k)) t.order.push(k);
-  if (r.board && typeof r.board === 'object') { t.board.goal = cleanText(r.board.goal, 1000); if (Array.isArray(r.board.decisions)) t.board.decisions = r.board.decisions.slice(-MAX_DECISIONS); }
-  if (Array.isArray(r.tasks)) t.tasks = r.tasks.slice(-MAX_TASKS_KEPT).map((x) => ({ ...x, clarifications: Array.isArray(x.clarifications) ? x.clarifications : [] }));
+  if (r.board && typeof r.board === 'object') {
+    t.board.goal = cleanText(r.board.goal, 1000);
+    if (Array.isArray(r.board.decisions)) t.board.decisions = r.board.decisions.slice(-MAX_DECISIONS);
+    if (Array.isArray(r.board.contracts)) t.board.contracts = r.board.contracts.filter((c) => c && typeof c.key === 'string' && typeof c.value === 'string').slice(0, MAX_CONTRACTS);
+    if (Array.isArray(r.board.risks)) t.board.risks = r.board.risks.filter((x) => x && typeof x.id === 'string' && typeof x.text === 'string').map((x) => ({ ...x, status: RISK_STATUS.includes(x.status) ? x.status : 'open' })).slice(-MAX_RISKS);
+  }
+  const strs = (x: unknown) => (Array.isArray(x) ? x.filter((y): y is string => typeof y === 'string') : []);
+  if (Array.isArray(r.tasks)) t.tasks = r.tasks.filter((x) => x && typeof x === 'object' && typeof x.id === 'string').slice(-MAX_TASKS_KEPT).map((x) => ({
+    ...x, clarifications: Array.isArray(x.clarifications) ? x.clarifications : [],
+    dependsOn: strs(x.dependsOn), acceptanceCriteria: strs(x.acceptanceCriteria), writeScope: strs(x.writeScope), requireReview: x.requireReview !== false,
+  }));
   if (Array.isArray(r.consults)) t.consults = r.consults.filter((c) => c && typeof c === 'object' && Array.isArray(c.turns)).slice(-MAX_CONSULTS_KEPT);
   if (Number.isFinite(r.rounds)) t.rounds = Number(r.rounds);
   if (Number.isFinite(r.consultRounds)) t.consultRounds = Number(r.consultRounds);
@@ -235,10 +278,12 @@ export function join(team: Team, live: Live[], now: number): boolean {
   return changed;
 }
 
-/** A member has a task or a consult turn waiting or under way. */
-export const hasOpenWork = (team: Team, key: string) => team.tasks.some((x) => x.to === key && OPEN.has(x.status)) || openTurns(team).some((x) => x.turn.to === key);
-/** A team with work waiting or under way: its record is not forgotten, and the alarm keeps checking it. */
+/** A member has a task or a consult turn with it (waiting in its bridge or under way). */
+export const hasOpenWork = (team: Team, key: string) => team.tasks.some((x) => x.to === key && ACTIVE.has(x.status)) || openTurns(team).some((x) => x.turn.to === key);
+/** A team with work not ended (tasks waiting on others or for review too): its record is not forgotten, and the alarm keeps checking it. */
 export const hasOpen = (team: Team) => team.tasks.some((x) => OPEN.has(x.status)) || openTurns(team).length > 0;
+/** A team with work with its members now: the alarm checks it every minute (a member that went quiet is noticed). */
+export const hasActive = (team: Team) => team.tasks.some((x) => ACTIVE.has(x.status)) || openTurns(team).length > 0;
 /** Every consult turn waiting or under way, with its thread. */
 export const openTurns = (team: Team) => team.consults.flatMap((thread) => thread.turns.filter((turn) => CONSULT_OPEN.has(turn.status)).map((turn) => ({ thread, turn })));
 
@@ -271,8 +316,15 @@ function inactiveReason(team: Team, live: Live[]): string {
 export type Fail = { error: string; code: 'not_active' | 'not_lead' | 'paused' | 'limit' | 'bad' | 'busy' | 'unknown' };
 const fail = (code: Fail['code'], error: string): Fail => ({ error, code });
 
-/** A task from the lead to a member. Only the current lead may dispatch, only to a member that is here and can take tasks. */
-export function dispatch(team: Team, live: Live[], fromKey: string, args: { to?: unknown; task?: unknown; title?: unknown; revises?: unknown }, now: number): { task: Task } | Fail {
+/**
+ * A task from the lead to a member. Only the current lead may dispatch, only to a member that is here and can take tasks.
+ * `depends_on`: tasks that must be approved first (a task redone since counts as its latest attempt); the task waits as
+ * `waiting_deps` until they are, and takes none of its member's slots meanwhile. `acceptance_criteria`: how it will be
+ * judged. `write_scope`: the folders it is meant to write in; a task already with another member whose folders overlap
+ * is named in `warning` (a soft lock: it is not refused). `require_review` (default true): the task waits for review when
+ * handed in.
+ */
+export function dispatch(team: Team, live: Live[], fromKey: string, args: { to?: unknown; task?: unknown; title?: unknown; revises?: unknown; depends_on?: unknown; acceptance_criteria?: unknown; write_scope?: unknown; require_review?: unknown }, now: number): { task: Task; warning?: string } | Fail {
   if (!isActive(team, live)) return fail('not_active', inactiveReason(team, live));
   if (fromKey !== team.lead) return fail('not_lead', `Only the lead (${displayName(team, team.lead!, live)}) hands out tasks. You are a member: do your own task and report back.`);
   if (team.paused) return fail('paused', `The team is paused: ${team.paused} Stop handing out tasks; tell the creator where things stand and let them decide.`);
@@ -280,21 +332,28 @@ export function dispatch(team: Team, live: Live[], fromKey: string, args: { to?:
   if (!text) return fail('bad', 'The task is empty. Say what the member should do and what to hand back.');
   const to = pickMember(team, live, args.to, 'task');
   if (typeof to !== 'string') return to;
-  if (team.tasks.filter((x) => x.to === to && OPEN.has(x.status)).length >= MAX_OPEN_PER_MEMBER) return fail('busy', `${displayName(team, to, live)} already has ${MAX_OPEN_PER_MEMBER} tasks waiting. Wait for one to finish (team_wait).`);
+  const deps = resolveDeps(team, args.depends_on);
+  if ('error' in deps) return deps;
+  const ws = args.write_scope === undefined || args.write_scope === null ? { scopes: [] as string[] } : parseScopes(args.write_scope);
+  if ('error' in ws) return fail('bad', `write_scope: ${ws.error}`);
+  const criteria = cleanList(args.acceptance_criteria, MAX_CRITERIA, 300);
+  const ready = depsReady(team, deps.ids);
+  // a task that waits on others takes none of its member's slots until it starts
+  if (ready && team.tasks.filter((x) => x.to === to && ACTIVE.has(x.status)).length >= MAX_OPEN_PER_MEMBER) return fail('busy', `${displayName(team, to, live)} already has ${MAX_OPEN_PER_MEMBER} tasks waiting. Wait for one to finish (team_wait).`);
   let attempt = 1, revises: string | null = null, root: string | undefined;
   if (args.revises !== undefined && args.revises !== null && args.revises !== '') {
     const prev = team.tasks.find((x) => x.id === String(args.revises));
     if (!prev) return fail('unknown', `There is no task ${cleanLine(args.revises, 40)} to redo.`);
+    if (prev.status === 'in_review') return fail('busy', `Task ${prev.id} waits for your review: use team_review with decision "request_changes" to have it redone.`);
     if (OPEN.has(prev.status)) return fail('busy', `Task ${prev.id} is still ${prev.status}. Wait for it, or cancel it first.`);
     // the attempt counts the whole chain, so redoing an earlier attempt again does not start the count over
     root = prev.root || prev.id;
-    const chain = team.tasks.filter((x) => x.id === root || x.root === root);
+    const chain = chainOf(team, root);
     if (chain.some((x) => OPEN.has(x.status))) return fail('busy', `An attempt at "${prev.title}" is still open. Wait for it, or cancel it first.`);
     revises = prev.id; attempt = Math.max(prev.attempt, ...chain.map((x) => x.attempt)) + 1;
-    const redos = attempt - 1, allowed = team.limits.maxRework + (team.reworkExtra[root] || 0);
-    if (redos > allowed) {
-      team.paused = `"${prev.title}" was redone ${redos - 1} time${redos - 1 === 1 ? '' : 's'}, the most the creator allows.`;
-      team.pausedRoot = root;
+    const over = reworkOver(team, root, attempt);
+    if (over) {
+      team.paused = over; team.pausedRoot = root;
       return fail('limit', `${team.paused} Stop and ask the creator how to go on.`);
     }
   }
@@ -302,15 +361,123 @@ export function dispatch(team: Team, live: Live[], fromKey: string, args: { to?:
     team.paused = `The lead handed out ${team.rounds} tasks for one message from the creator, the most the creator allows.`;
     return fail('limit', `${team.paused} Stop handing out tasks and report to the creator.`);
   }
-  team.rounds++;
   const task: Task = {
-    id: 'tk' + ++team.seq, to, by: team.lead!, title: cleanLine(args.title, MAX_TITLE) || cleanLine(text.split('\n')[0], MAX_TITLE),
-    text, status: 'queued', attempt, revises, createdAt: now, startedAt: null, endedAt: null, deadline: now + team.limits.timeoutMin * 60_000, result: null, note: '',
-    clarifications: [], ...(root ? { root } : {}),
+    id: 'tk' + (team.seq + 1), to, by: team.lead!, title: cleanLine(args.title, MAX_TITLE) || cleanLine(text.split('\n')[0], MAX_TITLE),
+    text, status: ready ? 'queued' : 'waiting_deps', attempt, revises, createdAt: now, startedAt: null, endedAt: null, deadline: now + team.limits.timeoutMin * 60_000, result: null, note: '',
+    clarifications: [], dependsOn: deps.ids, acceptanceCriteria: criteria, writeScope: ws.scopes, requireReview: args.require_review !== false, ...(root ? { root } : {}),
   };
+  // a new task cannot close a loop (nothing depends on it yet), but the check costs little and guards the rules
+  const loop = findCycle([...team.tasks, task]);
+  if (loop) return fail('bad', `Dependencies would go round in a loop: ${loop.join(' → ')}.`);
+  team.seq++; team.rounds++;
   team.tasks.push(task);
   trim(team);
-  return { task };
+  const warning = lockWarning(team, live, task);
+  return warning ? { task, warning } : { task };
+}
+
+/** Every attempt of a task: the first, and the redos that name it as their root. */
+const chainOf = (team: Team, root: string) => team.tasks.filter((x) => x.id === root || x.root === root);
+/** The latest attempt of the chain a task belongs to (the task itself when it was never redone). */
+function latestAttempt(team: Team, task: Task): Task {
+  const chain = chainOf(team, task.root || task.id);
+  return chain.reduce((a, b) => (b.attempt > a.attempt ? b : a), task);
+}
+/** Why one more redo of a chain is over the limit (the pause's words), or null. */
+function reworkOver(team: Team, root: string, attempt: number): string | null {
+  const redos = attempt - 1, allowed = team.limits.maxRework + (team.reworkExtra[root] || 0);
+  if (redos <= allowed) return null;
+  const title = team.tasks.find((x) => x.id === root)?.title || root;
+  return `"${title}" was redone ${redos - 1} time${redos - 1 === 1 ? '' : 's'}, the most the creator allows.`;
+}
+/** Lines of text from an agent or a page: each one cleaned, empty ones left out, at most `max`. */
+function cleanList(list: unknown, max: number, len: number): string[] {
+  const out: string[] = [];
+  for (const x of Array.isArray(list) ? list : list === undefined || list === null ? [] : [list]) { const s = cleanLine(x, len); if (s && !out.includes(s)) out.push(s); }
+  return out.slice(0, max);
+}
+/** The tasks a new task may depend on: each one known, and none that ended without success. A task redone since
+ *  stands for its latest attempt. */
+function resolveDeps(team: Team, raw: unknown): { ids: string[] } | Fail {
+  const list = Array.isArray(raw) ? raw : raw === undefined || raw === null || raw === '' ? [] : [raw];
+  if (list.length > MAX_DEPS) return fail('bad', `A task may depend on at most ${MAX_DEPS} others.`);
+  const ids: string[] = [];
+  for (const x of list) {
+    const want = cleanLine(x, 40);
+    if (!want) continue;
+    const found = team.tasks.find((t) => t.id === want);
+    if (!found) return fail('unknown', `There is no task ${want} to depend on.`);
+    const dep = latestAttempt(team, found);
+    if (FAILED_END.has(dep.status)) return fail('bad', `Task ${dep.id} ended ${dep.status}: it will never be approved, so a task waiting on it would never start. Redo it first (revises), or leave it out.`);
+    if (!ids.includes(dep.id)) ids.push(dep.id);
+  }
+  return { ids };
+}
+const depsReady = (team: Team, ids: string[]) => ids.every((id) => team.tasks.find((x) => x.id === id)?.status === 'approved');
+
+/** A loop in the tasks' dependencies (depth first), as the ids that make it, or null. */
+export function findCycle(tasks: Pick<Task, 'id' | 'dependsOn'>[]): string[] | null {
+  const by = new Map(tasks.map((x) => [x.id, x]));
+  const state = new Map<string, 1 | 2>();   // 1: on the path now, 2: done
+  const path: string[] = [];
+  const visit = (id: string): string[] | null => {
+    const st = state.get(id);
+    if (st === 2) return null;
+    if (st === 1) return [...path.slice(path.indexOf(id)), id];
+    state.set(id, 1); path.push(id);
+    for (const d of by.get(id)?.dependsOn || []) { if (!by.has(d)) continue; const r = visit(d); if (r) return r; }
+    path.pop(); state.set(id, 2);
+    return null;
+  };
+  for (const x of tasks) { const r = visit(x.id); if (r) return r; }
+  return null;
+}
+
+/** Two folders that overlap: the same, or one inside the other. */
+const overlaps = (a: string, b: string) => a === b || a.startsWith(b + '/') || b.startsWith(a + '/');
+/** The folders a task writes in: its own write_scope, else its member's. Empty: not said (no lock to check). */
+const scopeOf = (team: Team, task: Task) => (task.writeScope.length ? task.writeScope : team.members[task.to]?.scope || []);
+/**
+ * The soft file lock: another member's task waiting in its bridge or under way whose folders overlap this task's. Only
+ * folders that were said count (a task and a member with none could write anywhere, which is not worth a warning each
+ * time), and only for a task that can start now. Returns the warning, or null.
+ */
+export function lockWarning(team: Team, live: Live[], task: Task): string | null {
+  // a task waiting on others runs later, when what is under way now has moved on: nothing to say yet
+  const mine = ACTIVE.has(task.status) ? scopeOf(team, task) : [];
+  if (!mine.length) return null;
+  const hits: string[] = [];
+  for (const x of team.tasks) {
+    if (x.id === task.id || x.to === task.to || !ACTIVE.has(x.status)) continue;
+    const theirs = scopeOf(team, x), shared = mine.filter((a) => theirs.some((b) => overlaps(a, b)));
+    if (shared.length) hits.push(`${x.id} (${displayName(team, x.to, live)}, ${x.status}) also writes in ${theirs.filter((b) => mine.some((a) => overlaps(a, b))).join(', ')}`);
+  }
+  return hits.length ? `Folders overlap with work under way: ${hits.join('; ')}. Two members writing the same files at once can undo each other's work: make one task depend on the other (depends_on), narrow write_scope, or say in the tasks who owns which file.` : null;
+}
+
+/**
+ * Moves the tasks that wait on others: one whose prerequisite ended without success (or is gone) is blocked, and that
+ * blocks the tasks waiting on it in turn; one whose prerequisites are all approved is queued, its deadline counted from
+ * now. Returns them: the hub sends the ready ones to their members at once.
+ */
+export function advanceDependencies(team: Team, now: number): { ready: Task[]; blocked: Task[] } {
+  const ready: Task[] = [], blocked: Task[] = [];
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const x of team.tasks) {
+      if (x.status !== 'waiting_deps') continue;
+      const deps = x.dependsOn.map((id) => ({ id, t: team.tasks.find((y) => y.id === id) }));
+      const bad = deps.find((d) => !d.t || FAILED_END.has(d.t.status));
+      if (bad) {
+        x.status = 'blocked'; x.endedAt = now; x.note = `Task ${bad.id} it depends on ${bad.t ? `ended ${bad.t.status}` : 'is gone'}, so it could not start.`;
+        blocked.push(x); changed = true;
+      } else if (deps.every((d) => d.t!.status === 'approved')) {
+        x.status = 'queued'; x.deadline = now + team.limits.timeoutMin * 60_000;
+        ready.push(x); changed = true;
+      }
+    }
+  }
+  return { ready, blocked };
 }
 
 /** The member the lead named, connected, started and not the lead itself; or why not. */
@@ -348,14 +515,22 @@ export function resolveMember(team: Team, live: Live[], raw: unknown): string | 
   return null;
 }
 
-/** A task's news from the member it was given to. Only that member's bridge may report on it, and a finished task stays finished. */
+/**
+ * A task's news from the member it was given to. Only that member's bridge may report on it, and only while the task is
+ * with it. Its "done" (task_submit, or the end of its turn) is a hand-in: the task waits for review (`in_review`), or,
+ * when the task needs none and the member handed it in with task_submit, it is approved at once, and the tasks waiting
+ * on it move (advanceDependencies). Anything else ends it, and blocks the tasks waiting on it.
+ */
 export function taskUpdate(team: Team, fromKey: string, u: { taskId?: unknown; status?: unknown; result?: any; note?: unknown }, now: number): Task | null {
   const task = team.tasks.find((x) => x.id === String(u.taskId || ''));
-  if (!task || task.to !== fromKey || !OPEN.has(task.status)) return null;
-  const st = String(u.status || '') as TaskStatus;
+  if (!task || task.to !== fromKey || !ACTIVE.has(task.status)) return null;
+  const st = String(u.status || '');
   if (st === 'running') { if (task.status === 'queued') { task.status = 'running'; task.startedAt = now; } return task; }
   if (!['done', 'blocked', 'failed', 'cancelled', 'timeout'].includes(st)) return null;
-  task.status = st; task.endedAt = now;
+  const submitted = !!u.result && typeof u.result === 'object' && u.result.submitted === true;
+  // a turn that ended without task_submit is never approved unchecked
+  task.status = st === 'done' ? (task.requireReview || !submitted ? 'in_review' : 'approved') : st as TaskStatus;
+  task.endedAt = now;
   task.note = cleanText(u.note, 300);
   const r = u.result && typeof u.result === 'object' ? u.result : {};
   task.result = {
@@ -367,6 +542,7 @@ export function taskUpdate(team: Team, fromKey: string, u: { taskId?: unknown; s
     criteria: cleanCriteria(r.criteria),
   };
   delete task.progress;
+  advanceDependencies(team, now);
   return task;
 }
 
@@ -375,14 +551,74 @@ export function cleanCriteria(list: unknown): TaskResult['criteria'] {
   return (Array.isArray(list) ? list : []).filter((c) => c && typeof c === 'object').map((c: any) => ({ criterion: cleanLine(c.criterion, 200), met: c.met === true, note: cleanLine(c.note, 300) })).filter((c) => c.criterion).slice(0, 12);
 }
 
-/** Stops a task: the lead's own, or any from the creator. Returns the member to tell, if it had started. */
+/** Stops a task (waiting on others, with its member, or waiting for review): the lead's own, or any from the creator.
+ *  The tasks waiting on it are blocked. Returns the task (its member is told, if it had it). */
 export function cancelTask(team: Team, taskId: unknown, by: { lead?: string; creator?: boolean }, now: number): Task | Fail {
   const task = team.tasks.find((x) => x.id === String(taskId || ''));
   if (!task) return fail('unknown', 'No such task.');
   if (!by.creator && by.lead !== team.lead) return fail('not_lead', 'Only the lead or the creator can cancel a task.');
   if (!OPEN.has(task.status)) return fail('bad', `Task ${task.id} already ended (${task.status}).`);
   task.status = 'cancelled'; task.endedAt = now; task.note = by.creator ? 'Cancelled by the creator.' : 'Cancelled by the lead.';
+  advanceDependencies(team, now);
   return task;
+}
+
+/**
+ * The verdict on a task waiting for review, from the lead (team_review) or the creator (the page). `approve`: the task
+ * succeeds, and the tasks waiting on it that have nothing else to wait for are queued (`ready`, for the hub to send).
+ * `request_changes`: the task ends, and its next attempt goes to the same member with the comment (within the redo
+ * limit, as a redo through dispatch is), and the tasks that waited on it wait on the new attempt instead. A refusal
+ * leaves the task waiting for review.
+ */
+export function reviewTask(team: Team, live: Live[], by: { lead?: string; creator?: boolean }, args: { task_id?: unknown; decision?: unknown; comment?: unknown }, now: number): { task: Task; ready: Task[]; blocked: Task[]; redo?: Task; rebound: string[] } | Fail {
+  if (!by.creator && by.lead !== team.lead) return fail('not_lead', 'Only the lead or the creator reviews a task.');
+  const task = team.tasks.find((x) => x.id === String(args.task_id || ''));
+  if (!task) return fail('unknown', `There is no task ${cleanLine(args.task_id, 40)}.`);
+  if (task.status !== 'in_review') return fail('bad', `Task ${task.id} is ${task.status}, not waiting for review.`);
+  const decision = String(args.decision || '');
+  if (decision !== 'approve' && decision !== 'request_changes') return fail('bad', 'decision must be "approve" or "request_changes".');
+  const comment = cleanText(args.comment, MAX_COMMENT), who = by.creator ? 'creator' : by.lead!;
+  const told = (text: string) => { if (by.creator) addDecision(team, { at: now, by: 'creator', kind: 'note', text }); };
+  if (decision === 'approve') {
+    task.status = 'approved'; task.endedAt = now; task.review = { decision, comment, by: who, at: now };
+    told(`The creator approved ${task.id} "${task.title}"${comment ? `: ${comment}` : '.'}`);
+    return { task, rebound: [], ...advanceDependencies(team, now) };
+  }
+  if (!comment) return fail('bad', 'Say what to change (comment): the member gets it with the task.');
+  if (!by.creator && team.paused) return fail('paused', `The team is paused: ${team.paused} Tell the creator where things stand and let them decide.`);
+  const to = pickMember(team, live, task.to, 'task');
+  if (typeof to !== 'string') return fail(to.code, `${to.error} The task stays waiting for review.`);
+  const root = task.root || task.id, chain = chainOf(team, root);
+  const attempt = Math.max(...chain.map((x) => x.attempt)) + 1;
+  const over = reworkOver(team, root, attempt);
+  if (over) {
+    // the creator decides for themselves: the limit is said, the team not paused
+    if (by.creator) return fail('limit', `${over} Raise the redo limit in the team's settings, or approve it as it is.`);
+    team.paused = over; team.pausedRoot = root;
+    return fail('limit', `${team.paused} Stop and ask the creator how to go on.`);
+  }
+  if (!by.creator) {
+    if (team.rounds >= team.limits.maxRounds) {
+      team.paused = `The lead handed out ${team.rounds} tasks for one message from the creator, the most the creator allows.`;
+      return fail('limit', `${team.paused} Stop handing out tasks and report to the creator.`);
+    }
+    team.rounds++;
+  }
+  const redo: Task = {
+    id: 'tk' + ++team.seq, to, by: team.lead || task.by, title: task.title,
+    text: cleanText(`${task.text}\n\nChanges asked for in the review of ${task.id}: ${comment}`, MAX_TASK_TEXT),
+    status: 'queued', attempt, revises: task.id, root, createdAt: now, startedAt: null, endedAt: null, deadline: now + team.limits.timeoutMin * 60_000, result: null, note: '',
+    clarifications: [], dependsOn: [...task.dependsOn], acceptanceCriteria: [...task.acceptanceCriteria], writeScope: [...task.writeScope], requireReview: task.requireReview,
+  };
+  task.status = 'failed'; task.endedAt = now; task.note = `Changes requested in review; redone as ${redo.id}.`;
+  task.review = { decision, comment, by: who, at: now, redo: redo.id };
+  // the tasks that waited on this attempt wait on the next one: they would otherwise be blocked for good
+  const rebound: string[] = [];
+  for (const x of team.tasks) if (x.status === 'waiting_deps' && x.dependsOn.includes(task.id)) { x.dependsOn = x.dependsOn.map((d) => (d === task.id ? redo.id : d)).filter((d, i, a) => a.indexOf(d) === i); rebound.push(x.id); }
+  team.tasks.push(redo);
+  trim(team);
+  told(`The creator asked for changes to ${task.id} "${task.title}" (redone as ${redo.id}): ${comment}`);
+  return { task, redo, rebound, ...advanceDependencies(team, now) };
 }
 
 /** What sweep() ended: tasks, and consult turns (the hub tells their members to stop). */
@@ -397,7 +633,7 @@ export function sweep(team: Team, live: Live[], now: number): Swept {
   const tasks: Task[] = [], turns: Swept['turns'] = [];
   const gone = (k: string) => !live.some((l) => l.key === k) && !!team.offlineSince[k] && now - team.offlineSince[k] >= OFFLINE_GRACE_MS;
   for (const task of team.tasks) {
-    if (!OPEN.has(task.status)) continue;
+    if (!ACTIVE.has(task.status)) continue;
     const q = openQuestion(task);
     if (gone(task.to)) { task.status = 'failed'; task.note = 'The agent disconnected.'; task.endedAt = now; tasks.push(task); }
     // a question nobody answered: the member cannot go on, and its turn is stopped
@@ -411,6 +647,8 @@ export function sweep(team: Team, live: Live[], now: number): Swept {
     else continue;
     turn.endedAt = now; thread.updatedAt = now; turns.push({ thread, turn });
   }
+  // what ended blocks the tasks that waited on it (they never reached a member: telling it is harmless)
+  if (tasks.length) tasks.push(...advanceDependencies(team, now).blocked);
   for (const k of Object.keys(team.offlineSince)) if (!hasOpenWork(team, k)) delete team.offlineSince[k];
   return { tasks, turns };
 }
@@ -418,7 +656,7 @@ export function sweep(team: Team, live: Live[], now: number): Swept {
 export function nextDeadline(team: Team): number | null {
   let at = Infinity;
   const off = (k: string) => { const t = team.offlineSince[k]; if (t) at = Math.min(at, t + OFFLINE_GRACE_MS); };
-  for (const x of team.tasks) if (OPEN.has(x.status)) { const q = openQuestion(x); at = Math.min(at, q ? q.askedAt + CLARIFY_TIMEOUT_MIN * 60_000 + 1 : x.deadline + 60_001); off(x.to); }
+  for (const x of team.tasks) if (ACTIVE.has(x.status)) { const q = openQuestion(x); at = Math.min(at, q ? q.askedAt + CLARIFY_TIMEOUT_MIN * 60_000 + 1 : x.deadline + 60_001); off(x.to); }
   for (const { turn } of openTurns(team)) { at = Math.min(at, turn.deadline + 1); off(turn.to); }
   return Number.isFinite(at) ? at : null;
 }
@@ -625,13 +863,71 @@ export function taskProgress(team: Team, fromKey: string, args: { taskId?: unkno
   return task;
 }
 
-/** The lead keeps the board: the goal, and decisions worth remembering across a change of lead. */
-export function board(team: Team, fromKey: string, args: { goal?: unknown; decision?: unknown }, now: number): true | Fail {
+/**
+ * The lead keeps the board, which survives a change of lead: the goal, decisions worth remembering, the contracts every
+ * member works to (`contract: { key, value }`, `value: null` removes it) and the risks it tracks (`risk`: without an id
+ * a new one, with one a change to it). Returns the risk it added or changed.
+ */
+export function board(team: Team, fromKey: string, args: { goal?: unknown; decision?: unknown; contract?: unknown; risk?: unknown }, now: number): { risk?: Risk } | Fail {
   if (fromKey !== team.lead) return fail('not_lead', 'Only the lead keeps the board.');
+  // checked first, so a refusal changes nothing
+  const c = args.contract !== undefined && args.contract !== null ? (typeof args.contract === 'object' ? args.contract as { key?: unknown; value?: unknown } : null) : undefined;
+  if (c === null) return fail('bad', 'contract must be { key, value } (value null removes it).');
+  const rk = args.risk !== undefined && args.risk !== null ? (typeof args.risk === 'object' ? args.risk as { id?: unknown; text?: unknown; owner?: unknown; status?: unknown } : null) : undefined;
+  if (rk === null) return fail('bad', 'risk must be { id?, text?, owner?, status? }.');
+  const check = { ...team, board: { ...team.board, contracts: [...team.board.contracts], risks: team.board.risks.map((x) => ({ ...x })) } };
+  if (c) { const r = setContract(check, fromKey, c, now); if ('error' in r) return r; }
+  if (rk) { const r = setRisk({ ...check, seq: team.seq }, fromKey, rk, now); if ('error' in r) return r; }
   if (args.goal !== undefined) team.board.goal = cleanText(args.goal, 1000);
   const d = cleanText(args.decision, 500);
   if (d) addDecision(team, { at: now, by: fromKey, kind: 'decision', text: d });
-  return true;
+  if (c) setContract(team, fromKey, c, now);
+  return rk ? { risk: (setRisk(team, fromKey, rk, now) as { risk: Risk }).risk } : {};
+}
+/** Sets a contract (or removes it: value null). At most MAX_CONTRACTS keys. */
+export function setContract(team: Team, by: string, c: { key?: unknown; value?: unknown }, now: number): { key: string; value: string; removed: boolean } | Fail {
+  const key = cleanLine(c.key, MAX_CONTRACT_KEY);
+  if (!key) return fail('bad', 'A contract needs a key (what it is about: "save format", "tile size").');
+  const list = team.board.contracts, i = list.findIndex((x) => x.key.toLowerCase() === key.toLowerCase());
+  if (c.value === null) {
+    if (i < 0) return fail('unknown', `There is no contract "${key}".`);
+    list.splice(i, 1);
+    return { key, value: '', removed: true };
+  }
+  const value = cleanText(c.value, MAX_CONTRACT_VALUE);
+  if (!value) return fail('bad', `The contract "${key}" has no value (pass value null to remove it).`);
+  if (i >= 0) list[i] = { key, value, by, at: now };
+  else if (list.length >= MAX_CONTRACTS) return fail('limit', `The board holds at most ${MAX_CONTRACTS} contracts: remove one first (value null).`);
+  else list.push({ key, value, by, at: now });
+  return { key, value, removed: false };
+}
+/** Adds a risk (no id: text needed), or changes one (its id: text, owner, status). At most MAX_RISKS: a new one past
+ *  that drops the oldest closed one, or is refused. */
+export function setRisk(team: Team, by: string, r: { id?: unknown; text?: unknown; owner?: unknown; status?: unknown }, now: number): { risk: Risk; created: boolean } | Fail {
+  const status = r.status === undefined || r.status === null || r.status === '' ? undefined : String(r.status);
+  if (status !== undefined && !RISK_STATUS.includes(status as RiskStatus)) return fail('bad', `A risk's status is one of ${RISK_STATUS.join(', ')}.`);
+  const text = r.text === undefined ? undefined : cleanText(r.text, MAX_RISK_TEXT);
+  const owner = r.owner === undefined || r.owner === null ? undefined : cleanLine(r.owner, MAX_NAME);
+  const id = r.id === undefined || r.id === null || r.id === '' ? '' : cleanLine(r.id, 40);
+  if (id) {
+    const risk = team.board.risks.find((x) => x.id === id);
+    if (!risk) return fail('unknown', `There is no risk ${id}.`);
+    if (text !== undefined && !text) return fail('bad', 'A risk\'s text cannot be empty.');
+    if (text) risk.text = text;
+    if (owner !== undefined) risk.owner = owner;
+    if (status) risk.status = status as RiskStatus;
+    risk.by = by; risk.at = now;
+    return { risk, created: false };
+  }
+  if (!text) return fail('bad', 'Say what the risk is (text), or name one to change (id).');
+  if (team.board.risks.length >= MAX_RISKS) {
+    const i = team.board.risks.findIndex((x) => x.status === 'closed');
+    if (i < 0) return fail('limit', `The board tracks at most ${MAX_RISKS} risks: close one first.`);
+    team.board.risks.splice(i, 1);
+  }
+  const risk: Risk = { id: 'rk' + ++team.seq, text, owner: owner || '', status: (status as RiskStatus) || 'open', by, at: now };
+  team.board.risks.push(risk);
+  return { risk, created: true };
 }
 export function addDecision(team: Team, d: Decision) {
   team.board.decisions.push(d);
@@ -652,11 +948,13 @@ export function setLead(team: Team, live: Live[], key: unknown, now: number): tr
   if (!isReady(l)) return fail('busy', `${displayName(team, k, live)} has not started yet. Wait until it is running, then make it the lead.`);
   const from = team.lead;
   team.lead = k; team.epoch++; team.leadAuto = false; team.lastTurn = null;
-  // tasks the new lead had as a member end (a lead takes no tasks); the others now report to it
+  // tasks the new lead had as a member end (a lead takes no tasks), but work it handed in still waits for review; the
+  // others now report to it
   for (const x of team.tasks) if (OPEN.has(x.status)) {
-    if (x.to === k) { x.status = 'cancelled'; x.endedAt = now; x.note = 'The creator made this agent the lead.'; }
+    if (x.to === k && x.status !== 'in_review') { x.status = 'cancelled'; x.endedAt = now; x.note = 'The creator made this agent the lead.'; }
     else x.by = k;
   }
+  advanceDependencies(team, now);
   // consults were the old lead's thinking: they end (what was answered stays to read)
   for (const c of team.consults) if (c.status === 'open') endThread(c, 'cancelled', 'The lead changed.', now);
   team.rounds = 0; team.consultRounds = 0; team.paused = null; team.pausedRoot = null;
@@ -684,8 +982,9 @@ export function configure(team: Team, live: Live[], op: Record<string, unknown>,
       if (!team.members[key]) return fail('unknown', 'That agent is not in this team.');
       if (live.some((l) => l.key === key)) return fail('busy', 'Stop the agent first.');
       delete team.members[key]; team.order = team.order.filter((k) => k !== key); delete team.offlineSince[key];
-      // its open tasks have no one to do them any more
-      for (const x of team.tasks) if (x.to === key && OPEN.has(x.status)) { x.status = 'failed'; x.endedAt = now; x.note = 'The creator removed this agent from the team.'; }
+      // its open tasks have no one to do them any more (work it handed in still waits for review)
+      for (const x of team.tasks) if (x.to === key && OPEN.has(x.status) && x.status !== 'in_review') { x.status = 'failed'; x.endedAt = now; x.note = 'The creator removed this agent from the team.'; }
+      advanceDependencies(team, now);
       for (const { thread, turn } of openTurns(team)) if (turn.to === key) { turn.status = 'failed'; turn.endedAt = now; turn.note = 'The creator removed this agent from the team.'; thread.updatedAt = now; }
       if (team.lead === key) { team.lead = null; team.leadAuto = false; }
       return true;
@@ -693,8 +992,20 @@ export function configure(team: Team, live: Live[], op: Record<string, unknown>,
     case 'limits': team.limits = cleanLimits(op.limits as any, team.limits); return true;
     case 'resume': unpause(team); return true;
     case 'goal': team.board.goal = cleanText(op.goal, 1000); return true;
+    case 'board_contract': {
+      const r = setContract(team, 'creator', { key: op.key, value: op.value }, now);
+      if ('error' in r) return r;
+      addDecision(team, { at: now, by: 'creator', kind: 'note', text: r.removed ? `The creator removed the contract "${r.key}".` : `The creator set the contract "${r.key}": ${r.value}` });
+      return true;
+    }
+    case 'board_risk': {
+      const r = setRisk(team, 'creator', { id: op.id, text: op.text, owner: op.owner, status: op.status }, now);
+      if ('error' in r) return r;
+      addDecision(team, { at: now, by: 'creator', kind: 'note', text: `The creator ${r.created ? 'added' : 'updated'} risk ${r.risk.id} (${r.risk.status}): ${r.risk.text}` });
+      return true;
+    }
     case 'adopt_consult': { const r = adoptConsult(team, op.thread, op.conclusion, now); return 'error' in r ? r : true; }
-    case 'clear': team.tasks = team.tasks.filter((x) => OPEN.has(x.status)); team.consults = team.consults.filter((c) => c.turns.some((x) => CONSULT_OPEN.has(x.status))); team.board.decisions = []; return true;
+    case 'clear': { const keep = needed(team); team.tasks = team.tasks.filter((x) => keep.has(x.id)); } team.consults = team.consults.filter((c) => c.turns.some((x) => CONSULT_OPEN.has(x.status))); team.board.decisions = []; return true;
     default: return fail('bad', 'Unknown change.');
   }
 }
@@ -707,10 +1018,11 @@ export function reconcile(team: Team, fromKey: string, held: unknown, now: numbe
   const have = new Set((Array.isArray(held) ? held : []).map(String));
   const resend: Task[] = [], ended: Task[] = [];
   for (const x of team.tasks) {
-    if (x.to !== fromKey || !OPEN.has(x.status) || have.has(x.id)) continue;
+    if (x.to !== fromKey || !ACTIVE.has(x.status) || have.has(x.id)) continue;
     if (x.status === 'queued') resend.push(x);
     else { x.status = 'failed'; x.endedAt = now; x.note = 'The agent restarted while it worked on this task.'; ended.push(x); }
   }
+  if (ended.length) ended.push(...advanceDependencies(team, now).blocked);
   return { resend, ended };
 }
 
@@ -725,11 +1037,23 @@ export function intervened(team: Team, live: Live[], fromKey: string, summary: u
   return d;
 }
 
+/** Tasks that stay when finished ones are dropped: open ones, the tasks they depend on, and every attempt of an open
+ *  task's chain (the redo count). */
+function needed(team: Team): Set<string> {
+  const keep = new Set<string>();
+  for (const x of team.tasks) if (OPEN.has(x.status)) {
+    keep.add(x.id);
+    for (const d of x.dependsOn) keep.add(d);
+    if (x.root) for (const y of chainOf(team, x.root)) keep.add(y.id);
+  }
+  return keep;
+}
 function trim(team: Team) {
   if (team.tasks.length <= MAX_TASKS_KEPT) return;
-  // drop the oldest finished tasks; open ones always stay
+  // drop the oldest finished tasks; open ones, and what they depend on, always stay
   let drop = team.tasks.length - MAX_TASKS_KEPT;
-  team.tasks = team.tasks.filter((x) => (drop > 0 && !OPEN.has(x.status) ? (drop--, false) : true));
+  const keep = needed(team);
+  team.tasks = team.tasks.filter((x) => (drop > 0 && !keep.has(x.id) ? (drop--, false) : true));
 }
 
 // ----- what the views and the agents see ------------------------------------------------------------------------------

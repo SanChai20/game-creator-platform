@@ -24,10 +24,20 @@ an MCP tool.
    turned down on the spot. The answer (and the points under "Recommendations" and "Risks") goes back as
    `consult_update`. Follow-ups use `thread_id`; turns time out after 5 minutes. Consults have their own budget per
    creator message (`maxConsults`, 16 by default, 1–60).
-3. **Decide.** The lead records what it decided with `team_board` (`decision`, and `consult_id` to close the consult with
-   that conclusion).
-4. **Dispatch.** The lead calls `team_dispatch` with a member, a goal and optional files. The hub checks the rules and
-   sends the task to the member's bridge, which runs it in "Tasks from <lead>" inside `<task>`.
+3. **Decide.** The lead records what it decided on the studio board with `team_board`: `contract: { key, value }` for
+   what every member must match (a data format, a folder layout, a size; `value: null` removes it, at most 20), a
+   `decision` (with `consult_id` it closes that consult with that conclusion), and `risk: { id?, text?, owner?, status? }`
+   (no id: a new one; `open`, `mitigated`, `closed`; at most 20). The briefing, every task and every consult question
+   carry the current contracts. The creator edits them on the page (`board_contract`, `board_risk`); the lead hears of
+   it as news.
+4. **Dispatch.** The lead calls `team_dispatch` with a member and a task, and optionally `depends_on` (task ids),
+   `acceptance_criteria`, `write_scope` and `require_review` (default true). The hub checks the rules. A task whose
+   prerequisites are all approved is `queued` and goes to the member's bridge, which runs it in "Tasks from <lead>"
+   inside `<task>`; otherwise it is `waiting_deps`, takes none of the member's three slots, and goes to the member by
+   itself once they are approved (`advanceDependencies`). A prerequisite that ends without success (failed, cancelled,
+   timed out, blocked) blocks what waits on it, all the way down. A dependency on an unknown or failed task, or a loop,
+   is refused. When the task's folders (its `write_scope`, else its member's) overlap another member's task that is
+   queued or running, the reply carries a `warning` (a soft lock: never refused).
 5. **Ask during a task.** A member that hits an ambiguity calls `task_ask_lead` (question, options). The hub marks the
    task `awaiting_clarification` and moves its deadline on 5 minutes; the bridge holds the tool call open (up to 4
    minutes per call; calling again keeps waiting on the same question). The lead answers with `team_reply`, or the
@@ -37,12 +47,21 @@ an MCP tool.
    (at most every 5 seconds, not written to storage on its own).
 6. **Report.** The member hands in `task_submit` (status, summary, files, criteria check). Without it the bridge takes
    the end of what the member said and the note says the lead should verify it (`submitted="no"` in the report).
-7. The lead's `team_wait` (and a wake, when the lead's turn has ended) returns each piece of news once:
+   A hand-in ("done") makes the task `in_review`; with `require_review: false` and `task_submit`, it is `approved` at once.
+7. **Review.** The lead calls `team_review` (`approve`, or `request_changes` with a comment), or the creator reviews on
+   the page (`review_task`). `approved` is the only success: it unlocks the tasks that wait on it. Changes requested
+   end the task (`failed`, with `review.redo`) and send its next attempt to the same member with the comment, within
+   the redo limit; the tasks that waited on the old attempt wait on the new one. Over the limit the lead's request pauses
+   the team (the creator's is just refused) and the task stays in review.
+8. The lead's `team_wait` (and a wake, when the lead's turn has ended) returns each piece of news once:
    `<clarification_request>`, `<consult_report>` (a consult's answers together, once none is still coming) and
    `<member_report>`.
 
-Tools for the lead: `team_roster`, `team_consult`, `team_dispatch`, `team_wait`, `team_reply`, `team_cancel` (a task
-or a consult), `team_board` (shared notes and decisions, which survive a lead change). Tools for a member during a
+Tools for the lead: `team_roster`, `team_consult`, `team_dispatch`, `team_wait`, `team_reply`, `team_review`,
+`team_cancel` (a task or a consult), `team_board` (goal, contracts, decisions and risks, which survive a lead change).
+
+Task states (store `v: 2`; a record of any other version starts clean): `waiting_deps`, `queued`, `running`,
+`awaiting_clarification`, `in_review`, `approved`, `blocked`, `failed`, `cancelled`, `timeout`. Tools for a member during a
 task: `task_ask_lead`, `task_progress`, `task_submit`.
 
 On the page (`web/src/workbench/team.tsx`): each member's row in the side list shows its most urgent load (needs
@@ -77,6 +96,7 @@ lead when a member asked is busy with a task: its answer starts once that task e
 - `tests/acp-team-bridge.mjs`: real bridges with mock agents and an in-process hub.
 - `tests/acp-team-live.mjs` (in `npm run test:acp`): the full path through `wrangler dev`.
 
-Bridge 2.0.0-alpha.3 speaks the Phase 2 protocol (consults, questions, `task_submit`) and no longer reads `<handoff>`
+Bridge 2.0.0-alpha.4 speaks the Phase 3 protocol (dependencies, `team_review`, the studio board) on top of Phase 2
+(consults, questions, `task_submit`), and no longer reads `<handoff>`
 blocks; there is no fallback for older bridges in a team. Bridges older than 1.1.0 still work as solo agents; they need a restart to join a team. Bridges older than 1.3.0 work in
 teams but without the reconnect and clock fixes above; running the start command again updates them.

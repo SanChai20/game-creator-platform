@@ -4416,5 +4416,9 @@
  "Consult from {lead}": "{lead} 發起的討論",
  "read only": "唯讀",
  "Consults": "討論",
- "Consult questions asked for your last message, out of the limit": "你上一則訊息發起的諮詢數 / 上限"
+ "Consult questions asked for your last message, out of the limit": "你上一則訊息發起的諮詢數 / 上限",
+ "in review": "待驗收",
+ "approved": "已通過",
+ "Waiting on others": "等待前置",
+ "In review": "待驗收"
 }

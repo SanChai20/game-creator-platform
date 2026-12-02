@@ -7,7 +7,7 @@ import type { ReactNode } from 'react';
 import { ago, t } from '../lib';
 import { Button } from '../ui';
 import { Markdown } from './render';
-import { adoptConsult, cancelConsult, openQuestion, replyClarification, taskOpen, teamOp, turnOpen, type BridgeState, type Clarification, type ConsultThread, type Team, type TeamMember, type TeamTask } from './store';
+import { adoptConsult, cancelConsult, openQuestion, replyClarification, taskActive, taskOpen, teamOp, turnOpen, type BridgeState, type Clarification, type ConsultThread, type Team, type TeamMember, type TeamTask } from './store';
 
 /** Common roles in a small game studio, to start a member's description from (the creator can edit it). */
 export const PRESETS = () => [
@@ -26,7 +26,8 @@ const CAP_LABEL = (): Record<string, string> => ({
   makes_images: t('Makes images', '生成图片'), hearthcade: t('HearthCade tools', 'HearthCade 工具'),
 });
 export const STATUS_LABEL = (): Record<TeamTask['status'], string> => ({
-  queued: t('Waiting', '等待中'), running: t('Working', '执行中'), awaiting_clarification: t('Asking the lead', '待请示'), done: t('Done', '完成'), blocked: t('Blocked', '受阻'),
+  waiting_deps: t('Waiting on others', '等待前置'), queued: t('Waiting', '等待中'), running: t('Working', '执行中'), awaiting_clarification: t('Asking the lead', '待请示'),
+  in_review: t('In review', '待验收'), approved: t('Approved', '已通过'), blocked: t('Blocked', '受阻'),
   failed: t('Failed', '失败'), cancelled: t('Cancelled', '已取消'), timeout: t('Timed out', '超时'),
 });
 
@@ -168,7 +169,7 @@ const whoAnswered = (team: Team, by: string | null) => (by === 'creator' ? t('yo
 export function TaskResultView({ team, task, files }: { team: Team; task: TeamTask; files?: (list: string[]) => ReactNode }) {
   const r = task.result;
   if (!r) return null;
-  const tone = task.status === 'done' ? 'good' : task.status === 'cancelled' ? '' : 'bad';
+  const tone = task.status === 'approved' || task.status === 'in_review' ? 'good' : task.status === 'cancelled' ? '' : 'bad';
   const crit = r.criteria || [];
   return (
     <div className="wb-result surface-sub">
@@ -280,7 +281,7 @@ export function ConsultAsk({ from, topic, children }: { from: string; topic: str
 }
 
 // ----- the tasks, in the right rail ----------------------------------------------------------------------------------
-const dotOf = (s: TeamTask['status']) => (s === 'running' ? 'pulse' : s === 'awaiting_clarification' ? 'warn' : s === 'done' ? 'good' : s === 'queued' ? '' : 'bad');
+const dotOf = (s: TeamTask['status']) => (s === 'running' ? 'pulse' : s === 'awaiting_clarification' || s === 'in_review' ? 'warn' : s === 'approved' ? 'good' : s === 'queued' || s === 'waiting_deps' ? '' : 'bad');
 export function TeamPanel({ team, focus }: { team: Team; focus?: string }) {
   const labels = STATUS_LABEL();
   const [open, setOpen] = useState<string | null>(null);
@@ -339,7 +340,7 @@ export function TeamPanel({ team, focus }: { team: Team; focus?: string }) {
 
 /** Instead of the message box, in a member's pane: one 38px line with who directs it, and Stop and Step in. */
 export function MemberBar({ team, me, lead, running, onStop, onStepIn, controls }: { team: Team; me: TeamMember; lead: TeamMember | null; running: boolean; onStop: () => void; onStepIn: () => void; controls?: ReactNode }) {
-  const open = team.tasks.filter((x) => x.to === me.key && taskOpen(x.status)).length;
+  const open = team.tasks.filter((x) => x.to === me.key && taskActive(x.status)).length;
   const text = t('{name} directed by {lead} · you can approve, step in or stop at any time', '{name} 由 {lead} 指挥 · 你可随时审批、介入或停止', { lead: memberName(lead), name: memberName(me) }) + (open ? ` · ${t('{n} task(s) open', '{n} 个任务进行中', { n: open })}` : '');
   return (
     <div className="wb-memberbar wb-foot">

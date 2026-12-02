@@ -23,6 +23,11 @@ const NOW = 1_700_000_000_000;
 /** A message from the creator to the lead, as the lead's bridge reports it: this lead term, the next number of its run. */
 let turnSeq = 0;
 const turn = (team, key) => T.creatorTurn(team, key, { epoch: team.epoch, turnSeq: ++turnSeq, bridge: 'b-' + key });
+/** A member hands a task in (task_submit) and the creator approves it: the only way a task succeeds (V2). */
+function pass(team, key, id, now = NOW) {
+  T.taskUpdate(team, key, { taskId: id, status: 'done', result: { summary: 'ok', submitted: true } }, now);
+  return T.reviewTask(team, [], { creator: true }, { task_id: id, decision: 'approve' }, now);
+}
 function setup(keys = ['claude', 'codex', 'gemini']) {
   const team = T.newTeam(), l = keys.map((k, i) => live(k, { at: i }));
   T.join(team, l, NOW);
@@ -41,8 +46,12 @@ test('joining: members in the order they came, the first that can lead leads, an
   const back = T.loadTeam(JSON.parse(JSON.stringify(team)));
   assert.equal(back.members.codex.name, 'Art');
   assert.equal(back.lead, 'claude');
+  // a record from before V2 starts clean (no migration in early development)
+  const old = T.loadTeam({ v: 1, lead: 'claude', members: { claude: { name: 'Lead' } }, order: ['claude'], tasks: [{ id: 'tk1', status: 'done' }] });
+  assert.equal(old.v, 2); assert.equal(old.lead, null); assert.deepEqual(old.members, {}); assert.deepEqual(old.tasks, []);
+  assert.deepEqual(T.loadTeam({ lead: 'claude' }).lead, null, 'no version: not V2 either');
   // a damaged copy still loads
-  const bad = T.loadTeam({ mode: 'parallel', members: { x: null, y: { name: 5, scope: ['../../etc', 'assets'] } }, order: [1, 'zz'], limits: { maxRounds: 999, maxRework: -3 }, tasks: 'no' });
+  const bad = T.loadTeam({ v: 2, mode: 'parallel', members: { x: null, y: { name: 5, scope: ['../../etc', 'assets'] } }, order: [1, 'zz'], limits: { maxRounds: 999, maxRework: -3 }, tasks: 'no' });
   assert.ok(!('mode' in bad), 'the old team mode is gone (V2): a stored one is dropped');
   assert.deepEqual(Object.keys(bad.members), ['y']);
   assert.deepEqual(bad.members.y.scope, ['assets']);
@@ -102,7 +111,7 @@ test('a member takes at most three open tasks; a task text and title are bounded
 test('limits: tasks per message pause the team; the creator\'s next message or "continue" lifts it', () => {
   const { team, l } = setup();
   T.configure(team, l, { op: 'limits', limits: { maxRounds: 3 } }, NOW);
-  for (let i = 0; i < 3; i++) { const r = T.dispatch(team, l, 'claude', { to: i % 2 ? 'codex' : 'gemini', task: 't' + i }, NOW); assert.ok(r.task); T.taskUpdate(team, r.task.to, { taskId: r.task.id, status: 'done' }, NOW); }
+  for (let i = 0; i < 3; i++) { const r = T.dispatch(team, l, 'claude', { to: i % 2 ? 'codex' : 'gemini', task: 't' + i }, NOW); assert.ok(r.task); pass(team, r.task.to, r.task.id); }
   const over = T.dispatch(team, l, 'claude', { to: 'codex', task: 'again' }, NOW);
   assert.equal(over.code, 'limit');
   assert.match(team.paused, /3 tasks/);
@@ -125,9 +134,11 @@ test('limits: a task redone more than allowed pauses the team; an open task cann
   const a = T.dispatch(team, l, 'claude', { to: 'codex', task: 'Draw the hero' }, NOW).task;
   assert.equal(T.dispatch(team, l, 'claude', { to: 'codex', task: 'again', revises: a.id }, NOW).code, 'busy', 'still open');
   T.taskUpdate(team, 'codex', { taskId: a.id, status: 'done' }, NOW);
+  assert.match(T.dispatch(team, l, 'claude', { to: 'codex', task: 'again', revises: a.id }, NOW).error, /waits for your review: use team_review/, 'in review: redone through team_review');
+  T.reviewTask(team, l, { lead: 'claude' }, { task_id: a.id, decision: 'approve' }, NOW);
   const b = T.dispatch(team, l, 'claude', { to: 'codex', task: 'Draw the hero, bigger', revises: a.id }, NOW).task;
   assert.equal(b.attempt, 2); assert.equal(b.revises, a.id);
-  T.taskUpdate(team, 'codex', { taskId: b.id, status: 'done' }, NOW);
+  pass(team, 'codex', b.id);
   const c = T.dispatch(team, l, 'claude', { to: 'codex', task: 'Bigger still', revises: b.id }, NOW);
   assert.equal(c.code, 'limit');
   assert.match(team.paused, /redone 1 time/);
@@ -143,10 +154,10 @@ test('task updates: only the member it was given to, in order, and a finished ta
   assert.equal(t1.startedAt, NOW + 5);
   assert.equal(T.taskUpdate(team, 'codex', { taskId: t1.id, status: 'nonsense' }, NOW), null);
   const done = T.taskUpdate(team, 'codex', { taskId: t1.id, status: 'done', result: { summary: 's'.repeat(9999), files: ['a.js', 5, '', 'x'.repeat(900), ...Array(80).fill('f')], outside: ['../x'], stopReason: 'end_turn' } }, NOW + 9);
-  assert.equal(done.status, 'done'); assert.equal(done.result.summary.length, T.MAX_SUMMARY);
+  assert.equal(done.status, 'in_review', 'handed in: it waits for review'); assert.equal(done.result.summary.length, T.MAX_SUMMARY);
   assert.ok(done.result.files.length <= T.MAX_FILES); assert.ok(done.result.files.every((f) => f && f.length <= 300));
-  assert.equal(T.taskUpdate(team, 'codex', { taskId: t1.id, status: 'failed' }, NOW), null, 'finished stays finished');
-  assert.equal(t1.status, 'done');
+  assert.equal(T.taskUpdate(team, 'codex', { taskId: t1.id, status: 'failed' }, NOW), null, 'handed in: the member has no more say');
+  assert.equal(t1.status, 'in_review');
 });
 
 test('cancel: the lead or the creator; a member cannot; an ended task cannot', () => {
@@ -207,7 +218,7 @@ test('a new lead: the old one loses dispatch at once, open tasks report to the n
 test('the board: only the lead writes it; the creator\'s interventions are recorded for the lead', () => {
   const { team, l } = setup();
   assert.equal(T.board(team, 'codex', { goal: 'take over' }, NOW).code, 'not_lead');
-  assert.equal(T.board(team, 'claude', { goal: 'Ship the first level', decision: 'Pixel art, 16x16' }, NOW), true);
+  assert.deepEqual(T.board(team, 'claude', { goal: 'Ship the first level', decision: 'Pixel art, 16x16' }, NOW), {});
   assert.equal(team.board.goal, 'Ship the first level');
   for (let i = 0; i < 50; i++) T.board(team, 'claude', { decision: 'd' + i }, NOW);
   assert.equal(team.board.decisions.length, T.MAX_DECISIONS);
@@ -258,7 +269,7 @@ test('the task list keeps its size: old finished tasks go, open ones stay', () =
   for (let i = 0; i < 70; i++) {
     if (team.rounds >= 50) turn(team, 'claude');
     const r = T.dispatch(team, l, 'claude', { to: 'codex', task: 'n' + i }, NOW).task;
-    T.taskUpdate(team, 'codex', { taskId: r.id, status: 'done' }, NOW);
+    pass(team, 'codex', r.id);
   }
   assert.ok(team.tasks.length <= T.MAX_TASKS_KEPT);
   assert.ok(team.tasks.includes(open));
@@ -282,7 +293,7 @@ test('fuzz: whatever agents and pages send, at most one lead, a task\'s status o
   const keys = ['claude', 'codex', 'gemini', 'cursor'];
   const team = T.newTeam();
   let now = NOW;
-  const order = { queued: 0, running: 1, done: 2, blocked: 2, failed: 2, cancelled: 2, timeout: 2 };
+  const order = { waiting_deps: 0, queued: 1, running: 2, awaiting_clarification: 2, in_review: 3, approved: 4, blocked: 4, failed: 4, cancelled: 4, timeout: 4 };
   const seen = new Map();
   for (let i = 0; i < 5000; i++) {
     now += Math.floor(rnd() * 120_000);
@@ -290,13 +301,15 @@ test('fuzz: whatever agents and pages send, at most one lead, a task\'s status o
     T.join(team, l, now);
     const who = pick(keys);
     switch (Math.floor(rnd() * 9)) {
-      case 0: case 1: T.dispatch(team, l, rnd() > 0.3 ? team.lead : who, { to: pick([...keys, 'x', '']), task: pick(['do it', '', 'x'.repeat(50)]), revises: rnd() > 0.7 ? pick(team.tasks)?.id : undefined }, now); break;
-      case 2: { const t = pick(team.tasks); if (t) T.taskUpdate(team, rnd() > 0.2 ? t.to : who, { taskId: t.id, status: pick(['running', 'done', 'failed', 'blocked', 'zzz']) }, now); break; }
+      case 0: case 1: T.dispatch(team, l, rnd() > 0.3 ? team.lead : who, { to: pick([...keys, 'x', '']), task: pick(['do it', '', 'x'.repeat(50)]), revises: rnd() > 0.7 ? pick(team.tasks)?.id : undefined, depends_on: rnd() > 0.5 ? [pick(team.tasks)?.id, pick(team.tasks)?.id].filter(Boolean) : undefined, require_review: rnd() > 0.3, write_scope: rnd() > 0.5 ? [pick(['assets', 'assets/art', 'src'])] : undefined }, now); break;
+      case 2: { const t = pick(team.tasks); if (t) T.taskUpdate(team, rnd() > 0.2 ? t.to : who, { taskId: t.id, status: pick(['running', 'done', 'failed', 'blocked', 'zzz']), result: { submitted: rnd() > 0.5 } }, now); break; }
       case 3: turn(team, who); break;
       case 4: T.configure(team, l, { op: pick(['mode', 'lead', 'resume', 'limits', 'member', 'forget']), mode: pick(['lead', 'parallel']), member: who, limits: { maxRounds: rnd() * 60 }, name: 'n' }, now); break;
       case 5: T.sweep(team, l, now); break;
       case 6: { const t = pick(team.tasks); if (t) T.cancelTask(team, t.id, rnd() > 0.5 ? { creator: true } : { lead: who }, now); break; }
-      case 7: T.board(team, who, { decision: 'x' }, now); break;
+      case 7: if (rnd() > 0.5) T.board(team, who, { decision: 'x', contract: rnd() > 0.5 ? { key: pick(['a', 'b']), value: pick(['1', null]) } : undefined, risk: rnd() > 0.5 ? { text: 'r' } : undefined }, now);
+        else { const t = pick(team.tasks); if (t) T.reviewTask(team, l, rnd() > 0.5 ? { creator: true } : { lead: who }, { task_id: t.id, decision: pick(['approve', 'request_changes', 'x']), comment: pick(['', 'again']) }, now); }
+        break;
       default: T.intervened(team, l, who, 'did a thing', [], now);
     }
     assert.ok(team.lead === null || typeof team.lead === 'string');
@@ -305,10 +318,14 @@ test('fuzz: whatever agents and pages send, at most one lead, a task\'s status o
     for (const t of team.tasks) {
       const prev = seen.get(t.id);
       if (prev !== undefined) assert.ok(order[t.status] >= order[prev], `${t.id}: ${prev} → ${t.status}`);
-      if (prev && order[prev] === 2) assert.equal(t.status, prev, 'finished stays finished');
+      if (prev && order[prev] === 4) assert.equal(t.status, prev, 'finished stays finished');
       seen.set(t.id, t.status);
       if (t.attempt > 1) assert.ok(t.attempt - 1 <= team.limits.maxRework || true);
+      // nothing waits on a task that can never be approved: it would wait for ever
+      if (t.status === 'waiting_deps') for (const d of t.dependsOn) { const dep = team.tasks.find((x) => x.id === d); assert.ok(dep && !T.FAILED_END.has(dep.status), `${t.id} waits on ${d} (${dep?.status})`); assert.ok(t.dependsOn.some((x) => team.tasks.find((y) => y.id === x)?.status !== 'approved'), `${t.id} is ready but waits`); }
     }
+    assert.equal(T.findCycle(team.tasks), null, 'no loops');
+    assert.ok(team.board.contracts.length <= T.MAX_CONTRACTS && team.board.risks.length <= T.MAX_RISKS);
   }
 });
 
@@ -368,10 +385,10 @@ test('redos count the whole chain, and "continue" after a redo pause allows one 
   const { team, l } = setup(['claude', 'codex']);
   team.limits.maxRework = 1;
   const t1 = T.dispatch(team, l, 'claude', { to: 'codex', task: 'draw' }, NOW).task;
-  T.taskUpdate(team, 'codex', { taskId: t1.id, status: 'done' }, NOW);
+  pass(team, 'codex', t1.id);
   const t2 = T.dispatch(team, l, 'claude', { to: 'codex', task: 'again', revises: t1.id }, NOW).task;
   assert.equal(t2.attempt, 2); assert.equal(t2.root, t1.id);
-  T.taskUpdate(team, 'codex', { taskId: t2.id, status: 'done' }, NOW);
+  pass(team, 'codex', t2.id);
   // redoing the first attempt again does not start the count over
   const t3 = T.dispatch(team, l, 'claude', { to: 'codex', task: 'again', revises: t1.id }, NOW);
   assert.equal(t3.code, 'limit'); assert.ok(team.paused);
@@ -379,7 +396,7 @@ test('redos count the whole chain, and "continue" after a redo pause allows one 
   assert.equal(team.paused, null);
   const t4 = T.dispatch(team, l, 'claude', { to: 'codex', task: 'again', revises: t2.id }, NOW);
   assert.ok(t4.task, 'the creator let it go on: one more redo'); assert.equal(t4.task.attempt, 3);
-  T.taskUpdate(team, 'codex', { taskId: t4.task.id, status: 'done' }, NOW);
+  pass(team, 'codex', t4.task.id);
   assert.equal(T.dispatch(team, l, 'claude', { to: 'codex', task: 'again', revises: t4.task.id }, NOW).code, 'limit', 'and only one');
   // kept across a reload
   turn(team, 'claude');
@@ -665,7 +682,9 @@ test('consult (Task 2.1): a new lead ends the old one\'s consults; a reconnect r
   // saved and read back
   const back = T.loadTeam(JSON.parse(JSON.stringify(team)));
   assert.equal(back.consults.length, 1); assert.equal(back.consults[0].turns[1].status, 'queued'); assert.equal(back.consultRounds, 2);
-  assert.deepEqual(T.loadTeam({ tasks: [{ id: 'tk1', status: 'done' }] }).tasks[0].clarifications, [], 'an older task gets an empty list');
+  const bare = T.loadTeam({ v: 2, tasks: [{ id: 'tk1', status: 'approved' }] }).tasks[0];
+  assert.deepEqual(bare.clarifications, [], 'a task missing its lists gets empty ones');
+  assert.deepEqual([bare.dependsOn, bare.acceptanceCriteria, bare.writeScope, bare.requireReview], [[], [], [], true]);
   // the creator picks another lead: the consult ends, answered or not
   assert.equal(T.setLead(team, l, 'gemini', NOW), true);
   assert.equal(r.thread.status, 'cancelled'); assert.equal(r.turns[1].status, 'cancelled'); assert.equal(team.consultRounds, 0);
@@ -835,4 +854,273 @@ test('adopt a consult (PR #5): the creator closes it with what was decided, whic
   T.cancelConsult(team, r2.thread.id, { lead: 'claude' }, NOW);
   assert.equal(T.configure(team, l, { op: 'adopt_consult', thread: r2.thread.id, conclusion: 'Keep it' }, NOW), true);
   assert.equal(r2.thread.status, 'resolved'); assert.equal(r2.thread.conclusion, 'Keep it');
+});
+
+// ----- Phase 3: dependencies, review, the studio board ------------------------------------------------------------------
+const lead = (team, l, args) => T.dispatch(team, l, 'claude', args, NOW);
+
+test('DAG (Task 3.1): a chain unlocks one by one, a join waits for all; waiting tasks take no member slot', () => {
+  const { team, l } = setup(['claude', 'codex', 'gemini']);
+  const a = lead(team, l, { to: 'codex', task: 'Data format' }).task;
+  const b = lead(team, l, { to: 'gemini', task: 'Art', depends_on: [a.id] }).task;
+  const c = lead(team, l, { to: 'codex', task: 'Loader', depends_on: [b.id] }).task;
+  const d = lead(team, l, { to: 'gemini', task: 'Join', depends_on: [a.id, c.id, a.id] }).task;
+  assert.deepEqual([a.status, b.status, c.status, d.status], ['queued', 'waiting_deps', 'waiting_deps', 'waiting_deps']);
+  assert.deepEqual(d.dependsOn, [a.id, c.id], 'each once');
+  // waiting tasks are not counted against a member's three: a plan can be handed out at once
+  for (let i = 0; i < 3; i++) assert.ok(lead(team, l, { to: 'gemini', task: 'later ' + i, depends_on: [c.id] }).task);
+  assert.ok(lead(team, l, { to: 'gemini', task: 'now' }).task, 'gemini has one task with it');
+  // a is handed in: it waits for review, and nothing moves until it is approved
+  T.taskUpdate(team, 'codex', { taskId: a.id, status: 'done', result: { summary: 'JSON', submitted: true } }, NOW + 1);
+  assert.equal(a.status, 'in_review'); assert.equal(b.status, 'waiting_deps');
+  const r = T.reviewTask(team, l, { lead: 'claude' }, { task_id: a.id, decision: 'approve', comment: 'Good' }, NOW + 2);
+  assert.deepEqual(r.ready.map((x) => x.id), [b.id]); assert.equal(a.status, 'approved'); assert.equal(a.endedAt, NOW + 2);
+  assert.deepEqual(a.review, { decision: 'approve', comment: 'Good', by: 'claude', at: NOW + 2 });
+  assert.equal(b.status, 'queued'); assert.equal(b.deadline, NOW + 2 + team.limits.timeoutMin * 60_000, 'its clock starts when it is ready');
+  assert.equal(d.status, 'waiting_deps', 'the join still waits for c');
+  pass(team, 'gemini', b.id, NOW + 3);
+  assert.equal(c.status, 'queued');
+  // without review: handed in with task_submit, approved at once, and what waited on it starts
+  const e = lead(team, l, { to: 'codex', task: 'Quick fix', require_review: false }).task;
+  const f = lead(team, l, { to: 'gemini', task: 'After the fix', depends_on: [e.id] }).task;
+  assert.equal(e.requireReview, false);
+  T.taskUpdate(team, 'codex', { taskId: e.id, status: 'done', result: { summary: 'ok', submitted: true } }, NOW + 4);
+  assert.equal(e.status, 'approved'); assert.equal(f.status, 'queued');
+  // ...but a turn that ended without task_submit is never approved unchecked
+  const g = lead(team, l, { to: 'codex', task: 'Another', require_review: false }).task;
+  T.taskUpdate(team, 'codex', { taskId: g.id, status: 'done', result: { summary: 'end of what it said', submitted: false } }, NOW + 5);
+  assert.equal(g.status, 'in_review');
+  pass(team, 'codex', c.id, NOW + 6);
+  assert.equal(d.status, 'queued', 'every prerequisite approved: the join starts');
+});
+
+test('DAG (Task 3.1): a prerequisite that fails, is cancelled, times out or is blocked blocks what waits on it, all the way down', () => {
+  const { team, l } = setup(['claude', 'codex', 'gemini']);
+  team.limits.maxRounds = 50;
+  const a = lead(team, l, { to: 'codex', task: 'a' }).task;
+  const b = lead(team, l, { to: 'gemini', task: 'b', depends_on: [a.id] }).task;
+  const c = lead(team, l, { to: 'codex', task: 'c', depends_on: [b.id] }).task;
+  const other = lead(team, l, { to: 'gemini', task: 'other' }).task;
+  const d = lead(team, l, { to: 'gemini', task: 'd', depends_on: [other.id] }).task;
+  T.taskUpdate(team, 'codex', { taskId: a.id, status: 'failed', note: 'broke' }, NOW + 1);
+  assert.deepEqual([b.status, c.status], ['blocked', 'blocked']);
+  assert.match(b.note, /Task tk1 it depends on ended failed/); assert.match(c.note, /tk2 it depends on ended blocked/);
+  assert.equal(b.endedAt, NOW + 1);
+  assert.equal(d.status, 'waiting_deps', 'other chains are untouched');
+  // a task cannot depend on one that can never be approved, or on one that does not exist
+  assert.match(lead(team, l, { to: 'gemini', task: 'x', depends_on: [a.id] }).error, /ended failed: it will never be approved/);
+  assert.equal(lead(team, l, { to: 'gemini', task: 'x', depends_on: ['tk999'] }).code, 'unknown');
+  assert.match(lead(team, l, { to: 'gemini', task: 'x', depends_on: Array.from({ length: 11 }, (_, i) => 'tk' + i) }).error, /at most 10/);
+  // cancelling (lead or creator), a deadline and a departure block too
+  T.cancelTask(team, other.id, { creator: true }, NOW + 2);
+  assert.equal(d.status, 'blocked');
+  const e = lead(team, l, { to: 'codex', task: 'e' }).task, f = lead(team, l, { to: 'gemini', task: 'f', depends_on: [e.id] }).task;
+  const swept = T.sweep(team, l, e.deadline + 60_001);
+  assert.equal(e.status, 'timeout'); assert.equal(f.status, 'blocked');
+  assert.ok(swept.tasks.includes(f), 'the hub writes the team again and hears of it');
+  assert.equal(T.nextDeadline(team), null, 'a task waiting on others has no deadline');
+  // a waiting task can be cancelled, and that blocks its own dependants
+  const g = lead(team, l, { to: 'codex', task: 'g' }).task;
+  const h = lead(team, l, { to: 'gemini', task: 'h', depends_on: [g.id] }).task, i = lead(team, l, { to: 'codex', task: 'i', depends_on: [h.id] }).task;
+  assert.equal(T.cancelTask(team, h.id, { lead: 'claude' }, NOW).status, 'cancelled');
+  assert.equal(i.status, 'blocked'); assert.equal(g.status, 'queued');
+  // gone for good: a forgotten member's waiting tasks end, and theirs block what waits on them
+  const j = lead(team, l, { to: 'gemini', task: 'j', depends_on: [g.id] }).task, k = lead(team, l, { to: 'codex', task: 'k', depends_on: [j.id] }).task;
+  const here = l.filter((x) => x.key !== 'gemini');
+  T.join(team, here, NOW); T.configure(team, here, { op: 'forget', member: 'gemini' }, NOW);
+  assert.deepEqual([j.status, k.status], ['failed', 'blocked']);
+});
+
+test('DAG (Task 3.1): loops are found depth first; a stored loop could never pass', () => {
+  assert.deepEqual(T.findCycle([{ id: 'a', dependsOn: ['b'] }, { id: 'b', dependsOn: ['c'] }, { id: 'c', dependsOn: ['a'] }]), ['a', 'b', 'c', 'a']);
+  assert.deepEqual(T.findCycle([{ id: 'a', dependsOn: ['a'] }]), ['a', 'a']);
+  assert.equal(T.findCycle([{ id: 'a', dependsOn: ['b', 'c'] }, { id: 'b', dependsOn: ['c'] }, { id: 'c', dependsOn: [] }, { id: 'd', dependsOn: ['gone'] }]), null, 'a diamond is no loop');
+  // a team whose stored tasks loop (a damaged record): the next dispatch is refused rather than adding to it
+  const { team, l } = setup(['claude', 'codex']);
+  const a = lead(team, l, { to: 'codex', task: 'a' }).task, b = lead(team, l, { to: 'codex', task: 'b', depends_on: [a.id] }).task;
+  a.dependsOn = [b.id];
+  const r = lead(team, l, { to: 'codex', task: 'c', depends_on: [b.id] });
+  assert.equal(r.code, 'bad'); assert.match(r.error, /loop: tk1 → tk2 → tk1/);
+  assert.equal(team.tasks.length, 2, 'nothing added'); assert.equal(team.rounds, 2, 'and nothing counted');
+});
+
+test('review (Task 3.2): approve or request changes; a redo takes over what waited on the old attempt', () => {
+  const { team, l } = setup(['claude', 'codex', 'gemini']);
+  team.limits.maxRework = 1;
+  const a = lead(team, l, { to: 'codex', task: 'Draw the hero', acceptance_criteria: ['64 px', '64 px', ' transparent '], write_scope: ['assets/art'] }).task;
+  assert.deepEqual(a.acceptanceCriteria, ['64 px', 'transparent']); assert.deepEqual(a.writeScope, ['assets/art']);
+  const b = lead(team, l, { to: 'gemini', task: 'Animate it', depends_on: [a.id] }).task;
+  const c = lead(team, l, { to: 'gemini', task: 'Polish', depends_on: [b.id, a.id] }).task;
+  // only a task waiting for review, only the lead or the creator, and only a known verdict
+  assert.match(T.reviewTask(team, l, { lead: 'claude' }, { task_id: a.id, decision: 'approve' }, NOW).error, /queued, not waiting for review/);
+  T.taskUpdate(team, 'codex', { taskId: a.id, status: 'done', result: { summary: 'Drew it', submitted: true } }, NOW);
+  assert.equal(T.reviewTask(team, l, { lead: 'codex' }, { task_id: a.id, decision: 'approve' }, NOW).code, 'not_lead');
+  assert.equal(T.reviewTask(team, l, { lead: 'claude' }, { task_id: a.id, decision: 'maybe' }, NOW).code, 'bad');
+  assert.match(T.reviewTask(team, l, { lead: 'claude' }, { task_id: a.id, decision: 'request_changes' }, NOW).error, /Say what to change/);
+  assert.equal(T.reviewTask(team, l, { lead: 'claude' }, { task_id: 'tk99', decision: 'approve' }, NOW).code, 'unknown');
+  const rounds = team.rounds;
+  const r = T.reviewTask(team, l, { lead: 'claude' }, { task_id: a.id, decision: 'request_changes', comment: 'Make the cape red' }, NOW + 1);
+  assert.equal(r.redo.to, 'codex'); assert.equal(r.redo.attempt, 2); assert.equal(r.redo.revises, a.id); assert.equal(r.redo.root, a.id);
+  assert.equal(r.redo.status, 'queued'); assert.match(r.redo.text, /^Draw the hero\n\nChanges asked for in the review of tk1: Make the cape red$/);
+  assert.deepEqual([r.redo.acceptanceCriteria, r.redo.writeScope, r.redo.requireReview], [a.acceptanceCriteria, a.writeScope, true], 'the redo keeps what the task asked');
+  assert.equal(a.status, 'failed'); assert.match(a.note, /Changes requested in review; redone as tk4/);
+  assert.deepEqual(a.review, { decision: 'request_changes', comment: 'Make the cape red', by: 'claude', at: NOW + 1, redo: r.redo.id });
+  // the tasks waiting on the old attempt wait on the new one, rather than being blocked for good
+  assert.deepEqual(r.rebound, [b.id, c.id]);
+  assert.deepEqual(b.dependsOn, [r.redo.id]); assert.deepEqual(c.dependsOn, [b.id, r.redo.id]);
+  assert.deepEqual([b.status, c.status], ['waiting_deps', 'waiting_deps']);
+  assert.equal(team.rounds, rounds + 1, 'a redo counts as a task handed out');
+  // depending on the old attempt now means its latest one
+  assert.deepEqual(lead(team, l, { to: 'gemini', task: 'Later', depends_on: [a.id] }).task.dependsOn, [r.redo.id]);
+  // over the redo limit: the lead's request pauses the team and the task stays waiting for review
+  T.taskUpdate(team, 'codex', { taskId: r.redo.id, status: 'done', result: { submitted: true } }, NOW + 2);
+  const over = T.reviewTask(team, l, { lead: 'claude' }, { task_id: r.redo.id, decision: 'request_changes', comment: 'Bluer' }, NOW + 3);
+  assert.equal(over.code, 'limit'); assert.match(team.paused, /redone 1 time/); assert.equal(r.redo.status, 'in_review');
+  // the creator decides on the page: told the limit, not paused for it; approving it unlocks the chain
+  T.configure(team, l, { op: 'resume' }, NOW);
+  team.reworkExtra = {};
+  assert.match(T.reviewTask(team, l, { creator: true }, { task_id: r.redo.id, decision: 'request_changes', comment: 'Bluer' }, NOW).error, /Raise the redo limit/);
+  assert.equal(team.paused, null);
+  const ok = T.reviewTask(team, l, { creator: true }, { task_id: r.redo.id, decision: 'approve' }, NOW + 4);
+  assert.deepEqual(ok.ready.map((x) => x.id), [b.id, team.tasks.at(-1).id]);
+  assert.equal(r.redo.review.by, 'creator');
+  assert.match(team.board.decisions.at(-1).text, /The creator approved tk4 "Draw the hero"\./);
+  assert.equal(team.board.decisions.at(-1).kind, 'note', 'news for the lead');
+});
+
+test('review (Task 3.2): a member away cannot get a redo; review waits survive a new lead and a forgotten member', () => {
+  const { team, l } = setup(['claude', 'codex', 'gemini']);
+  const a = lead(team, l, { to: 'codex', task: 'a' }).task, b = lead(team, l, { to: 'gemini', task: 'b' }).task;
+  T.taskUpdate(team, 'codex', { taskId: a.id, status: 'done' }, NOW);
+  T.taskUpdate(team, 'gemini', { taskId: b.id, status: 'done' }, NOW);
+  const away = l.filter((x) => x.key !== 'codex');
+  const r = T.reviewTask(team, away, { lead: 'claude' }, { task_id: a.id, decision: 'request_changes', comment: 'x' }, NOW);
+  assert.equal(r.code, 'busy'); assert.match(r.error, /not connected now.*stays waiting for review/); assert.equal(a.status, 'in_review');
+  // a handed-in task is not cancelled when its member becomes the lead, nor failed when its member is forgotten
+  T.configure(team, l, { op: 'lead', member: 'gemini' }, NOW);
+  assert.equal(b.status, 'in_review'); assert.equal(b.by, 'gemini');
+  T.join(team, away, NOW); T.configure(team, away, { op: 'forget', member: 'codex' }, NOW);
+  assert.equal(a.status, 'in_review');
+  assert.ok(T.hasOpen(team), 'a team with work waiting for review is kept'); assert.equal(T.hasActive(team), false, 'but the alarm does not tick for it');
+  // a reconnect does not touch tasks waiting for review, or waiting on others
+  assert.deepEqual(T.reconcile(team, 'gemini', [], NOW), { resend: [], ended: [] });
+});
+
+test('soft file lock (Task 3.1): overlapping folders of another member\'s task under way are warned about, never refused', () => {
+  const { team, l } = setup(['claude', 'codex', 'gemini']);
+  T.configure(team, l, { op: 'member', member: 'gemini', scope: ['assets'] }, NOW);
+  const a = lead(team, l, { to: 'codex', task: 'Sprites', write_scope: ['assets/art'] });
+  assert.equal(a.warning, undefined, 'nothing else under way');
+  const b = lead(team, l, { to: 'gemini', task: 'Sounds' });   // gemini's own folders: assets, which holds assets/art
+  assert.ok(b.task); assert.match(b.warning, /tk1 \(Codex, queued\) also writes in assets\/art/);
+  assert.match(b.warning, /depends_on/);
+  assert.equal(lead(team, l, { to: 'gemini', task: 'Code', write_scope: ['src'] }).warning, undefined, 'apart: no warning');
+  assert.doesNotMatch(lead(team, l, { to: 'codex', task: 'Same member', write_scope: ['assets/art'] }).warning, /tk1/, 'one member runs its tasks one at a time');
+  assert.equal(lead(team, l, { to: 'codex', task: 'No folders said' }).warning, undefined);
+  // a task waiting on others is not under way: no lock yet
+  const c = lead(team, l, { to: 'codex', task: 'Later', write_scope: ['music'], depends_on: [a.task.id] }).task;
+  assert.equal(lead(team, l, { to: 'gemini', task: 'Music', write_scope: ['music/loops'] }).warning, undefined);
+  assert.equal(c.status, 'waiting_deps');
+  assert.match(lead(team, l, { to: 'gemini', task: 'Bad', write_scope: ['../etc'] }).error, /write_scope: "..\/etc" is not a folder inside this one/);
+});
+
+test('the studio board (Task 3.3): goal, contracts, decisions and risks; only the lead, or the creator on the page', () => {
+  const { team, l } = setup(['claude', 'codex']);
+  assert.deepEqual(team.board, { goal: '', contracts: [], decisions: [], risks: [] });
+  assert.equal(T.board(team, 'codex', { contract: { key: 'k', value: 'v' } }, NOW).code, 'not_lead');
+  assert.deepEqual(T.board(team, 'claude', { goal: 'Level 1', contract: { key: 'Save format', value: 'JSON, versioned' } }, NOW), {});
+  assert.deepEqual(team.board.contracts, [{ key: 'Save format', value: 'JSON, versioned', by: 'claude', at: NOW }]);
+  T.board(team, 'claude', { contract: { key: 'save FORMAT', value: 'JSON v2' } }, NOW + 1);
+  assert.equal(team.board.contracts.length, 1, 'one value per key, whatever its case'); assert.equal(team.board.contracts[0].value, 'JSON v2');
+  assert.equal(T.board(team, 'claude', { contract: { key: 'x', value: '' } }, NOW).code, 'bad');
+  assert.equal(T.board(team, 'claude', { contract: { key: '', value: 'v' } }, NOW).code, 'bad');
+  assert.equal(T.board(team, 'claude', { contract: 'k=v' }, NOW).code, 'bad');
+  assert.equal(T.board(team, 'claude', { contract: { key: 'nope', value: null } }, NOW).code, 'unknown');
+  for (let i = 1; i < T.MAX_CONTRACTS; i++) T.board(team, 'claude', { contract: { key: 'k' + i, value: 'v' } }, NOW);
+  const full = T.board(team, 'claude', { goal: 'changed?', contract: { key: 'one more', value: 'v' } }, NOW);
+  assert.equal(full.code, 'limit'); assert.equal(team.board.goal, 'Level 1', 'a refusal changes nothing');
+  T.board(team, 'claude', { contract: { key: 'k1', value: null } }, NOW);
+  assert.equal(team.board.contracts.length, T.MAX_CONTRACTS - 1);
+  // risks: added with an id, changed by it
+  const r1 = T.board(team, 'claude', { risk: { text: 'The save format may change', owner: 'Codex' } }, NOW).risk;
+  assert.match(r1.id, /^rk\d+$/); assert.equal(r1.status, 'open'); assert.equal(r1.owner, 'Codex');
+  assert.equal(T.board(team, 'claude', { risk: { id: r1.id, status: 'mitigated' } }, NOW + 5).risk.status, 'mitigated');
+  assert.equal(team.board.risks[0].text, 'The save format may change');
+  assert.equal(T.board(team, 'claude', { risk: { id: r1.id, status: 'gone' } }, NOW).code, 'bad');
+  assert.equal(T.board(team, 'claude', { risk: { id: 'rk999', status: 'closed' } }, NOW).code, 'unknown');
+  assert.equal(T.board(team, 'claude', { risk: { owner: 'x' } }, NOW).code, 'bad');
+  for (let i = 1; i < T.MAX_RISKS; i++) T.board(team, 'claude', { risk: { text: 'r' + i } }, NOW);
+  assert.equal(T.board(team, 'claude', { risk: { text: 'one too many' } }, NOW).code, 'limit');
+  T.board(team, 'claude', { risk: { id: team.board.risks[3].id, status: 'closed' } }, NOW);
+  assert.ok(T.board(team, 'claude', { risk: { text: 'one more' } }, NOW).risk, 'a closed one makes room');
+  assert.equal(team.board.risks.length, T.MAX_RISKS);
+  // the creator on the page: the lead hears of it as news
+  assert.equal(T.configure(team, l, { op: 'board_contract', key: 'Tile size', value: '16 px' }, NOW), true);
+  assert.match(team.board.decisions.at(-1).text, /The creator set the contract "Tile size": 16 px/); assert.equal(team.board.decisions.at(-1).kind, 'note');
+  assert.equal(T.configure(team, l, { op: 'board_contract', key: 'Tile size', value: null }, NOW), true);
+  assert.match(team.board.decisions.at(-1).text, /removed the contract "Tile size"/);
+  assert.equal(T.configure(team, l, { op: 'board_risk', id: r1.id, status: 'closed' }, NOW), true);
+  assert.equal(team.board.risks.find((x) => x.id === r1.id).status, 'closed');
+  assert.equal(T.configure(team, l, { op: 'board_risk', text: '' }, NOW).code, 'bad');
+  // kept across a reload; "clear" leaves contracts and risks (they are standing)
+  const back = T.loadTeam(JSON.parse(JSON.stringify(team)));
+  assert.deepEqual(back.board.contracts, team.board.contracts); assert.deepEqual(back.board.risks, team.board.risks);
+  T.configure(team, l, { op: 'clear' }, NOW);
+  assert.equal(team.board.decisions.length, 0); assert.equal(team.board.contracts.length, T.MAX_CONTRACTS - 1);
+});
+
+test('the hub (Task 3.1/3.2): a task waiting on others reaches its member only once it is ready; reviews from the lead and the page', async () => {
+  const { h, socket } = hub();
+  const at = Date.now();
+  const bridge = (key, i) => socket({ kind: 'bridge', id: 'b-' + key, uid: 'u1', link: 'acl_1', starter: false, accepted: true, at: at + i, seen: at, caps: [], meta: { agent: key, agentId: key, host: 'mac', cwd: '/games/star', os: 'linux', team: true, ready: true } });
+  const lead = bridge('claude', 0), codex = bridge('codex', 1), gemini = bridge('gemini', 2);
+  const page = socket({ kind: 'view', id: 'v1', uid: 'u1', at });
+  const place = 'acl_1|/games/star';
+  await h.syncTeams([place]);
+  const msg = (ws, m) => h.webSocketMessage(ws, JSON.stringify(m));
+  const got = (ws, type) => ws.sent.filter((m) => m.type === type);
+  const answer = (ws, id) => ws.sent.find((m) => m.type === 'team_reply' && m.id === id);
+  await msg(lead, { type: 'team', id: 'd1', op: 'dispatch', args: { to: 'codex', task: 'Format', write_scope: ['data'] } });
+  await msg(lead, { type: 'team', id: 'd2', op: 'dispatch', args: { to: 'gemini', task: 'Art', depends_on: ['tk1'], write_scope: ['data/art'] } });
+  await msg(lead, { type: 'team', id: 'd3', op: 'dispatch', args: { to: 'gemini', task: 'Sounds', write_scope: ['data/sfx'] } });
+  assert.equal(answer(lead, 'd2').task.status, 'waiting_deps');
+  assert.equal(answer(lead, 'd2').warning, undefined, 'not under way: no lock');
+  assert.match(answer(lead, 'd3').warning, /tk1 \(codex, queued\) also writes in data/);
+  assert.deepEqual(got(gemini, 'task').map((m) => m.task.id), ['tk3'], 'only the task that can start');
+  // handed in: in review; the lead approves and the waiting task goes to gemini at once
+  await msg(codex, { type: 'task_update', taskId: 'tk1', status: 'running' });
+  await msg(codex, { type: 'task_update', taskId: 'tk1', status: 'done', result: { summary: 'JSON', submitted: true } });
+  assert.equal(got(page, 'teams').at(-1).teams[0].tasks[0].status, 'in_review');
+  assert.equal(got(gemini, 'task').length, 1);
+  await msg(codex, { type: 'team', id: 'x', op: 'review', args: { task_id: 'tk1', decision: 'approve' } });
+  assert.equal(answer(codex, 'x').code, 'not_lead');
+  await msg(lead, { type: 'team', id: 'r1', op: 'review', args: { task_id: 'tk1', decision: 'approve' } });
+  assert.deepEqual(answer(lead, 'r1').ready, [{ id: 'tk2', to: 'gemini', title: 'Art' }]);
+  assert.deepEqual(got(gemini, 'task').map((m) => m.task.id), ['tk3', 'tk2']);
+  assert.equal(got(gemini, 'task').at(-1).task.status, 'queued');
+  // the creator asks for changes on the page: the redo goes to the member, the lead hears of it
+  await msg(gemini, { type: 'task_update', taskId: 'tk2', status: 'done', result: { summary: 'Drew', submitted: true } });
+  await msg(lead, { type: 'team', id: 'd4', op: 'dispatch', args: { to: 'codex', task: 'Use the art', depends_on: ['tk2'] } });
+  await msg(page, { type: 'team', place, op: 'review_task', task: 'tk2', decision: 'request_changes', comment: 'Warmer colours' });
+  const redo = got(gemini, 'task').at(-1).task;
+  assert.equal(redo.revises, 'tk2'); assert.match(redo.text, /Warmer colours/);
+  const v = got(page, 'teams').at(-1).teams[0];
+  assert.deepEqual(v.tasks.find((x) => x.id === 'tk4').dependsOn, [redo.id], 'rebound to the redo');
+  assert.match(v.board.decisions.at(-1).text, /The creator asked for changes to tk2/);
+  // the page approves the redo: tk4 goes to codex
+  await msg(gemini, { type: 'task_update', taskId: redo.id, status: 'done', result: { summary: 'Warmer', submitted: true } });
+  await msg(page, { type: 'team', place, op: 'review_task', task: redo.id, decision: 'approve' });
+  assert.equal(got(codex, 'task').at(-1).task.id, 'tk4');
+  await msg(page, { type: 'team', place, op: 'review_task', task: redo.id, decision: 'approve' });
+  assert.match(got(page, 'team_error').at(-1).error, /approved, not waiting for review/);
+  // the board from the lead and the page
+  await msg(lead, { type: 'team', id: 'b1', op: 'board', args: { contract: { key: 'Tile', value: '16 px' }, risk: { text: 'Palette drift' } } });
+  assert.equal(answer(lead, 'b1').risk.text, 'Palette drift'); assert.equal(answer(lead, 'b1').board.contracts[0].key, 'Tile');
+  await msg(page, { type: 'team', place, op: 'board_risk', id: answer(lead, 'b1').risk.id, status: 'closed' });
+  assert.equal(got(page, 'teams').at(-1).teams[0].board.risks[0].status, 'closed');
+  // a cancelled task blocks what waits on it, and the lead is told which
+  await msg(lead, { type: 'team', id: 'd5', op: 'dispatch', args: { to: 'codex', task: 'More' } });
+  await msg(lead, { type: 'team', id: 'd6', op: 'dispatch', args: { to: 'gemini', task: 'After more', depends_on: [answer(lead, 'd5').task.id] } });
+  await msg(lead, { type: 'team', id: 'k1', op: 'cancel', args: { id: answer(lead, 'd5').task.id } });
+  assert.deepEqual(answer(lead, 'k1').blocked, [answer(lead, 'd6').task.id]);
 });

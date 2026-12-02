@@ -4394,5 +4394,9 @@
  "Consult from {lead}": "Consulta de {lead}",
  "read only": "solo lectura",
  "Consults": "Consultas",
- "Consult questions asked for your last message, out of the limit": "Consultas hechas por tu último mensaje, sobre el límite"
+ "Consult questions asked for your last message, out of the limit": "Consultas hechas por tu último mensaje, sobre el límite",
+ "in review": "en revisión",
+ "approved": "aprobada",
+ "Waiting on others": "Esperando a otras",
+ "In review": "En revisión"
 }

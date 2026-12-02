@@ -352,6 +352,8 @@ const CHECK_MS = 60_000;
 export const CLOSE = { replaced: 4009, newerRun: 4419, accountOff: 4430, signedOut: 4001, notAllowed: 4403 } as const;
 // where an agent is (its computer, by the server's link, and its folder), in src/acp-team.ts so the tests run them
 export const { teamPlace, memberKey, folderKey, agentPlaceKey } = Team;
+/** The tasks of a team that wait on others now. */
+const waitingIds = (team: Team.Team) => new Set(team.tasks.filter((x) => x.status === 'waiting_deps').map((x) => x.id));
 
 /** One per account: connects its bridges (agents on the creator's machines) with its console pages. */
 export class AcpHub extends DurableObject<Env> {
@@ -614,10 +616,10 @@ export class AcpHub extends DurableObject<Env> {
     await this.teamStore.save(place, team);
     await this.scheduleAlarm(team);
   }
-  /** The alarm runs at a team's next deadline, and at least every minute while it has open tasks (so a member that
+  /** The alarm runs at a team's next deadline, and at least every minute while its members have tasks (so a member that
    *  went quiet is noticed even when nothing else happens). */
   private async scheduleAlarm(team: Team.Team) {
-    const due = Team.nextDeadline(team), open = Team.hasOpen(team);
+    const due = Team.nextDeadline(team), open = Team.hasActive(team);
     const at = Math.min(due ?? Infinity, open ? Date.now() + 60_000 : Infinity);
     if (Number.isFinite(at)) { const cur = await this.ctx.storage.getAlarm(); if (!cur || cur > at) await this.ctx.storage.setAlarm(at); }
   }
@@ -650,11 +652,18 @@ export class AcpHub extends DurableObject<Env> {
     for (const place of new Set(places.filter((p): p is string => !!p))) {
       const team = await this.team(place), live = this.live(place);
       const changed = Team.join(team, live, Date.now());
+      const before = waitingIds(team);
       const ended = Team.sweep(team, live, Date.now());
-      this.tellEnded(place, ended.tasks); this.tellTurnsEnded(place, ended.turns.map((x) => x.turn));
+      this.tellEnded(place, ended.tasks); this.tellTurnsEnded(place, ended.turns.map((x) => x.turn)); this.sendReady(place, team, before);
       if ((changed || ended.tasks.length || ended.turns.length) && persist) await this.saveTeam(place, team);
     }
     await this.publish(places);
+  }
+  /** Tasks that waited on others and are ready now (they were `waiting_deps` when `before` was taken): each goes to its
+   *  member at once. One whose member is away gets it when its bridge comes back (tasks_held). */
+  private sendReady(place: string, team: Team.Team, before: Set<string>, also: Team.Task[] = []) {
+    const ready = [...team.tasks.filter((x) => before.has(x.id) && x.status === 'queued'), ...also.filter((x) => x.status === 'queued')];
+    for (const task of ready) { const target = this.live(place).find((l) => l.key === task.to); if (target) this.put(target.ws, JSON.stringify({ type: 'task', task, now: Date.now() })); }
   }
   private tellEnded(place: string, ended: Team.Task[]) {
     // a task the hub ended (deadline, cancel): the member stops working on it
@@ -679,9 +688,9 @@ export class AcpHub extends DurableObject<Env> {
     for (const place of places) {
       const team = await this.team(place);
       const ended = Team.sweep(team, this.live(place), Date.now());
-      // only a team that changed is written again
+      // only a team that changed is written again (an end here only ever blocks tasks waiting on it: none gets ready)
       if (ended.tasks.length || ended.turns.length) { this.tellEnded(place, ended.tasks); this.tellTurnsEnded(place, ended.turns.map((x) => x.turn)); touched.push(place); await this.saveTeam(place, team); }
-      next = Math.min(next, Team.nextDeadline(team) ?? Infinity, Team.hasOpen(team) ? Date.now() + 60_000 : Infinity);
+      next = Math.min(next, Team.nextDeadline(team) ?? Infinity, Team.hasActive(team) ? Date.now() + 60_000 : Infinity);
     }
     if (Number.isFinite(next)) { const cur = await this.ctx.storage.getAlarm(); if (!cur || cur > next) await this.ctx.storage.setAlarm(next); }
     if (touched.length) await this.publish(touched);
@@ -694,10 +703,13 @@ export class AcpHub extends DurableObject<Env> {
     if (!place || !me) return reply(false, { error: 'This agent is not in a folder the workbench knows yet.' });
     const team = await this.team(place), live = this.live(place), now = Date.now();
     Team.join(team, live, now);
+    // tasks waiting on others now: one this message makes ready goes to its member (sendReady)
+    const before = waitingIds(team);
     if (m.type === 'creator_turn') { if (Team.creatorTurn(team, me, { epoch: m.epoch, turnSeq: m.turnSeq, bridge: t.id })) { await this.saveTeam(place, team); await this.publish([place]); } return; }
     if (m.type === 'task_update') {
+      // a hand-in waits for review, or is approved at once (no review asked), which can start the tasks waiting on it
       const task = Team.taskUpdate(team, me, m as any, now);
-      if (task) { await this.saveTeam(place, team); await this.publish([place]); }
+      if (task) { await this.saveTeam(place, team); this.sendReady(place, team, before); await this.publish([place]); }
       return;
     }
     if (m.type === 'intervened') {
@@ -739,11 +751,11 @@ export class AcpHub extends DurableObject<Env> {
         await this.saveTeam(place, team);   // a refusal can pause the team
         if ('error' in r) { await this.publish([place]); return reply(false, r); }
         // the member as connected now (it may have reconnected while the team was saved); a member away gets the task
-        // when its bridge comes back (tasks_held), or the task fails after the grace period
-        const target = this.live(place).find((l) => l.key === r.task.to);
-        if (target) this.put(target.ws, JSON.stringify({ type: 'task', task: r.task, now: Date.now() }));
+        // when its bridge comes back (tasks_held), or the task fails after the grace period. A task waiting on others
+        // goes once they are approved (sendReady).
+        this.sendReady(place, team, new Set(), [r.task]);
         await this.publish([place]);
-        return reply(true, { task: r.task });
+        return reply(true, { task: r.task, ...(r.warning ? { warning: r.warning } : {}) });
       }
       case 'cancel': {
         // a task, or a consult (ct…) or one member's part of it (cq…)
@@ -759,7 +771,19 @@ export class AcpHub extends DurableObject<Env> {
         if ('error' in r) return reply(false, r);
         this.tellEnded(place, [r]);
         await this.saveTeam(place, team); await this.publish([place]);
-        return reply(true, { task: r });
+        // the tasks that waited on it are blocked now
+        const blocked = team.tasks.filter((x) => before.has(x.id) && x.status === 'blocked').map((x) => x.id);
+        return reply(true, { task: r, blocked });
+      }
+      case 'review': {
+        // the lead's verdict on a task waiting for review (team_review): approved, the tasks waiting on it that can
+        // start go to their members; changes requested, its next attempt goes to the member
+        const r = Team.reviewTask(team, live, { lead: me }, args, now);
+        await this.saveTeam(place, team);   // a refusal can pause the team
+        if ('error' in r) { await this.publish([place]); return reply(false, r); }
+        this.sendReady(place, team, before, r.redo ? [r.redo] : []);
+        await this.publish([place]);
+        return reply(true, { task: r.task, redo: r.redo || null, ready: r.ready.map((x) => ({ id: x.id, to: x.to, title: x.title })), blocked: r.blocked.map((x) => x.id), rebound: r.rebound });
       }
       case 'consult': {
         const r = Team.consultStart(team, live, me, args, now);
@@ -788,9 +812,9 @@ export class AcpHub extends DurableObject<Env> {
       }
       case 'board': {
         const r = Team.board(team, me, args, now);
-        if (r !== true) return reply(false, r);
+        if ('error' in r) return reply(false, r);
         await this.saveTeam(place, team); await this.publish([place]);
-        return reply(true, { board: team.board });
+        return reply(true, { board: team.board, risk: r.risk || null });
       }
       default: return reply(false, { error: 'Unknown team operation.', code: 'bad' });
     }
@@ -808,8 +832,11 @@ export class AcpHub extends DurableObject<Env> {
     if (!this.bridges().some((b) => teamPlace(b.t.link, b.t.meta) === place)) return fail('No agent is connected in that folder.');
     const team = await this.team(place), live = this.live(place), now = Date.now();
     Team.join(team, live, now);
-    const open = new Set(team.tasks.filter((x) => Team.OPEN.has(x.status)).map((x) => x.id));
+    // what members hold now (to stop what this change ends) and what waits on other tasks (to send what it makes ready)
+    const open = new Set(team.tasks.filter((x) => Team.ACTIVE.has(x.status)).map((x) => x.id));
+    const before = waitingIds(team);
     const openTurns = new Set(Team.openTurns(team).map((x) => x.turn.id));
+    let also: Team.Task[] = [];
     if (m.op === 'cancel_task') {
       const r = Team.cancelTask(team, m.task, { creator: true }, now);
       if ('error' in r) return fail(r.error);
@@ -822,15 +849,21 @@ export class AcpHub extends DurableObject<Env> {
       const r = Team.replyClarification(team, { creator: true }, { taskId: m.task, clarificationId: m.clarification, answer: m.answer }, now);
       if ('error' in r) return fail(r.error);
       this.tellAnswer(place, r.task, r.clarification);
+    } else if (m.op === 'review_task') {
+      // the creator reviews a task on the page, in the lead's stead (the lead hears of it as news)
+      const r = Team.reviewTask(team, live, { creator: true }, { task_id: m.task, decision: m.decision, comment: m.comment }, now);
+      if ('error' in r) return fail(r.error);
+      if (r.redo) also = [r.redo];
     } else {
       const r = Team.configure(team, live, m, now);
       if (r !== true) return fail(r.error);
       Team.join(team, live, now);   // an agent forgotten while it led: the next one that can lead takes over
     }
     // tasks this change ended (a cancel, a member made the lead or forgotten): their members stop them
-    this.tellEnded(place, team.tasks.filter((x) => open.has(x.id) && !Team.OPEN.has(x.status)));
+    this.tellEnded(place, team.tasks.filter((x) => open.has(x.id) && !Team.ACTIVE.has(x.status)));
     this.tellTurnsEnded(place, team.consults.flatMap((c) => c.turns).filter((x) => openTurns.has(x.id) && !Team.CONSULT_OPEN.has(x.status)));
     await this.saveTeam(place, team);
+    this.sendReady(place, team, before, also);
     await this.publish([place]);
   }
 }

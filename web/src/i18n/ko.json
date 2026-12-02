@@ -4395,5 +4395,9 @@
  "Consult from {lead}": "{lead}의 상담",
  "read only": "읽기 전용",
  "Consults": "상담",
- "Consult questions asked for your last message, out of the limit": "마지막 메시지에 대한 상담 질문 수 / 한도"
+ "Consult questions asked for your last message, out of the limit": "마지막 메시지에 대한 상담 질문 수 / 한도",
+ "in review": "검수 대기",
+ "approved": "승인됨",
+ "Waiting on others": "선행 작업 대기",
+ "In review": "검수 대기"
 }
