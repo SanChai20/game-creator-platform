@@ -4,14 +4,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { ago, t, useApp } from '../lib';
 import { Badge, Button, Notice, Switch } from '../ui';
-import { applyTemplate, deleteTemplate, importTemplate, launchAgent, onLaunchFail, rpc, saveTemplate, type BridgeState, type MissingMember, type Prefs, type SessionInfo, type Team, type TeamTemplate } from './store';
+import { applyTemplate, deleteTemplate, importTemplate, rpc, saveTemplate, startMembers, type StartRun, type BridgeState, type MissingMember, type Prefs, type SessionInfo, type Team, type TeamTemplate } from './store';
 
 /** The kind a downloaded template carries (src/acp-templates.ts FILE_KIND). */
 const FILE_KIND = 'hearthcade-team-template';
 /** A file larger than this is not a template. */
 const MAX_FILE = 256 * 1024;
-/** How long one agent may take to connect and start (a first download included) before the next one starts. */
-const START_WAIT_MS = 4 * 60_000;
 
 /** The settings worth carrying to another folder: the model and how hard it thinks. Not the mode (it can grant
  *  permissions) and not one-off switches. */
@@ -69,6 +67,8 @@ function download(tpl: TeamTemplate) {
   setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
 }
 
+/** Where a folder's start of a template's agents is: "Starting Codex 4 (5 of 6)…". */
+export const startLine = (r: StartRun) => t('Starting {name} ({i} of {n})…', '正在启动 {name}（{i}/{n}）…', { name: r.current || '', i: r.i, n: r.n });
 const leadOf = (tpl: TeamTemplate) => tpl.members.find((m) => m.key === tpl.lead) || null;
 const who = (m: { name: string; agent: string }) => (m.name ? `${m.name} (${m.agent})` : m.agent);
 
@@ -76,7 +76,7 @@ const who = (m: { name: string; agent: string }) => (m.name ? `${m.name} (${m.ag
  * The templates panel of one folder: save its team, apply a saved one to it (and start the agents it names that are
  * not running here), download and import.
  */
-export function TeamTemplates({ place, team, agents, launcher, templates }: { place: string; team: Team | undefined; agents: BridgeState[]; launcher?: BridgeState; templates: TeamTemplate[] }) {
+export function TeamTemplates({ place, team, agents, launcher, templates, starts }: { place: string; team: Team | undefined; agents: BridgeState[]; launcher?: BridgeState; templates: TeamTemplate[]; starts: Map<string, StartRun> }) {
   const { toast } = useApp();
   const [name, setName] = useState(''), [board, setBoard] = useState(false), [busy, setBusy] = useState<string | null>(null);
   const [done, setDone] = useState<{ name: string; missing: MissingMember[] } | null>(null);
@@ -101,39 +101,13 @@ export function TeamTemplates({ place, team, agents, launcher, templates }: { pl
     catch (e: any) { toast(e.message, true); }
     finally { setBusy(null); }
   };
-  // the agents one at a time, each only once the one before has connected and started: two runs of an agent started
-  // together can take the same run number (only one of them is let in), and first downloads in one folder at once can
-  // trip over each other. One that does not start is said, and the next ones still start.
-  const here = useRef(agents); here.current = agents;
-  const [progress, setProgress] = useState<string | null>(null);
-  const start = async (list: MissingMember[]) => {
-    if (!launcher) return;
-    setBusy('start');
+  // the agents one at a time, in the store (startMembers): closing this panel does not stop or lose it
+  const run = starts.get(place);
+  const running = !!run && !run.done;
+  const start = (list: MissingMember[]) => {
+    if (!launcher || running) return;
     const todo = list.filter((m) => m.agentId).sort((a, b) => a.run - b.run);
-    const failed: string[] = [];
-    let started = 0;
-    for (const [i, m] of todo.entries()) {
-      setProgress(t('Starting {name} ({i} of {n})…', '正在启动 {name}（{i}/{n}）…', { name: who(m), i: i + 1, n: todo.length }));
-      const before = new Set(here.current.map((x) => x.info.id));
-      let why: string | null = null;
-      const off = onLaunchFail((f) => { if (f.agentId === m.agentId) why = f.error; });
-      try {
-        await launchAgent(launcher.info.id, m.agentId!);
-        const end = Date.now() + START_WAIT_MS;
-        for (;;) {
-          const got = here.current.find((x) => !before.has(x.info.id) && x.info.agentId === m.agentId);
-          if (got && (got.status === 'ready' || got.status === 'failed' || got.status === 'error' || got.status === 'exited')) { if (got.status !== 'ready') why = got.detail || got.status; break; }
-          if (why || Date.now() > end) { why ||= t('it did not connect in time', '没有按时连接'); break; }
-          await new Promise((r) => setTimeout(r, 400));
-        }
-      } catch (e: any) { why = e.message; }
-      off();
-      if (why) failed.push(`${who(m)}: ${why}`); else started++;
-    }
-    setBusy(null); setProgress(null);
-    if (failed.length) toast(t('Not started: {list}', '未能启动：{list}', { list: failed.join('; ') }), true);
-    if (started) { toast(t('Started {n} agents with their setup.', '已启动 {n} 个智能体，并套用了各自的配置。', { n: started })); }
-    if (!failed.length) setDone(null);
+    void startMembers(place, launcher.info.id, todo.map((m) => ({ agentId: m.agentId!, label: who(m) })), { timeout: t('it did not connect in time', '没有按时连接') }).then((r) => { if (!r.failed.length) setDone(null); });
   };
   const pick = async (f: File | undefined) => {
     if (!f) return;
@@ -161,12 +135,12 @@ export function TeamTemplates({ place, team, agents, launcher, templates }: { pl
 
       {done && (
         <Notice tone="good" title={t('Applied "{name}"', '已套用“{name}”', { name: done.name })}
-          actions={startable.length > 0 && launcher ? <Button size="sm" variant="primary" onClick={() => void start(startable)} disabled={busy === 'start'}>{busy === 'start' ? t('Starting…', '正在启动…') : t('Start them', '启动它们')}</Button> : undefined}>
+          actions={startable.length > 0 && launcher ? <Button size="sm" variant="primary" onClick={() => start(startable)} disabled={running}>{running ? t('Starting…', '正在启动…') : t('Start them', '启动它们')}</Button> : undefined}>
           {!done.missing.length
             ? t('Every member of the template is running here and has its setup.', '模板中的成员都已在这里运行，并已套用各自的配置。')
             : <>{t('Not running here yet: {list}. Each one takes its setup when it starts.', '这里还没有运行：{list}。它们启动后会自动套用各自的配置。', { list: done.missing.map(who).join(t(', ', '、')) })}
               {manual.length > 0 && <> {t('Start custom agents from Add.', '自定义智能体请通过“添加”启动。')}</>}</>}
-          {progress && <p className="dim fs-sm" role="status">{progress}</p>}
+          {running && <p className="dim fs-sm" role="status">{startLine(run!)}</p>}
         </Notice>
       )}
 
