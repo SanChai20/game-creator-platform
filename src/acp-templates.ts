@@ -117,7 +117,20 @@ export function makeTemplate(team: Team, live: Live[], args: { name?: unknown; b
  */
 export function applyTemplate(team: Team, live: Live[], tpl: TeamTemplate, now: number): { missing: TemplateMember[] } | Fail {
   if (hasOpen(team)) return { code: 'busy', error: 'The team in this folder still has tasks or consults under way. Wait for them to end, or cancel them, then apply the template.' };
-  for (const x of tpl.members) {
+  const map = placeRuns(tpl.members, live, team);
+  const members = tpl.members.map((x) => ({ ...x, key: map.get(x.key) || x.key }));
+  const lead = tpl.lead ? map.get(tpl.lead) || tpl.lead : null;
+  // a run of one of the template's agents that is not running and that the template no longer puts anyone in was left
+  // from an earlier setup: it goes, so the list shows only the members the template makes
+  const bases = new Set(members.map((x) => startableAgent(x.key)).filter(Boolean));
+  for (const k of Object.keys(team.members)) {
+    if (bases.has(startableAgent(k)) && !members.some((x) => x.key === k) && !live.some((l) => l.key === k)) {
+      delete team.members[k]; delete team.offlineSince[k];
+      if (team.lead === k) { team.lead = null; team.leadAuto = false; }
+    }
+  }
+  team.order = team.order.filter((k) => team.members[k]);
+  for (const x of members) {
     let m = team.members[x.key];
     if (!m) { m = team.members[x.key] = { name: '', role: '', preset: '', scope: [], joinedAt: now, agent: cleanLine(x.agent, 60) }; }
     m.name = x.name; m.role = x.role; m.preset = x.preset; m.scope = [...x.scope];
@@ -125,20 +138,50 @@ export function applyTemplate(team: Team, live: Live[], tpl: TeamTemplate, now: 
     if (x.prefs) m.prefs = { ...x.prefs }; else delete m.prefs;
   }
   // the template's members first, in its order; the others after them, as they were
-  team.order = [...tpl.members.map((x) => x.key), ...team.order.filter((k) => !tpl.members.some((x) => x.key === k))];
+  team.order = [...members.map((x) => x.key), ...team.order.filter((k) => !members.some((x) => x.key === k))];
   team.limits = cleanLimits(tpl.limits);
   if (tpl.board) {
     if (tpl.board.goal) team.board.goal = tpl.board.goal;
     for (const c of tpl.board.contracts) setContract(team, 'creator', c, now);
   }
-  if (tpl.lead && team.members[tpl.lead] && team.lead !== tpl.lead) {
+  if (lead && team.members[lead] && team.lead !== lead) {
     // the creator's choice, as setLead makes it; with nothing under way there is no task to hand over
-    team.lead = tpl.lead; team.epoch++; team.leadAuto = false; team.leadSince = now; team.lastTurn = null;
+    team.lead = lead; team.epoch++; team.leadAuto = false; team.leadSince = now; team.lastTurn = null;
     team.rounds = 0; team.consultRounds = 0; team.paused = null; team.pausedRoot = null;
   }
   addDecision(team, { at: now, by: 'creator', kind: 'note', text: `The creator set the team up from the template "${tpl.name}".` });
-  return { missing: tpl.members.filter((x) => !live.some((l) => l.key === x.key)) };
+  return { missing: members.filter((x) => !live.some((l) => l.key === x.key)) };
 }
+
+/**
+ * Which run of its agent each template member becomes in this folder. The run numbers a template was saved with mean
+ * nothing here (a member removed in between leaves a gap, another folder starts its agents in another order), so the
+ * members of one agent go, in their order, to the runs of that agent running here, then to the numbers a new run
+ * takes: the lowest free ones, as the bridge gives them out (acp-bridge/bin/hearthcade-acp.mjs launch). So "start them"
+ * makes exactly the members the template names, and none is left out. A custom agent keeps its key (its name).
+ */
+export function placeRuns(members: TemplateMember[], live: Live[], team?: Team): Map<string, string> {
+  const out = new Map<string, string>();
+  const byBase = new Map<string, TemplateMember[]>();
+  for (const m of members) { const b = startableAgent(m.key); if (b) byBase.set(b, [...(byBase.get(b) || []), m]); }
+  for (const [base, list] of byBase) {
+    const here = live.filter((l) => startableAgent(l.key) === base).map((l) => l.key).sort((a, b) => runOf(a) - runOf(b));
+    const used = new Set(here.map(runOf));
+    const slots = [...here];
+    for (let n = 1; slots.length < list.length && n <= 9; n++) if (!used.has(n)) slots.push(n === 1 ? base : `${base}#${n}`);
+    const todo = [...list].sort((a, b) => runOf(a.key) - runOf(b.key));
+    // applied again: a running agent that already is one of these members (by its name) stays that member, so its
+    // sessions keep the role they were made for
+    for (const m of todo) {
+      const k = m.name ? here.find((x) => team?.members[x]?.name === m.name && !alreadyTaken(out, x)) : undefined;
+      if (k) out.set(m.key, k);
+    }
+    const free = slots.filter((x) => !alreadyTaken(out, x));
+    for (const m of todo) if (!out.has(m.key)) { const k = free.shift(); if (k) out.set(m.key, k); }
+  }
+  return out;
+}
+const alreadyTaken = (out: Map<string, string>, key: string) => [...out.values()].includes(key);
 
 /** The file a template downloads as. */
 export const templateFile = (tpl: TeamTemplate) => ({ kind: FILE_KIND, ...tpl });

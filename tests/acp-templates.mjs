@@ -181,3 +181,28 @@ test('the hub: save, list on connect, import, apply and delete over the page\'s 
   await h.purge();
   assert.equal(st.data.size, 0, 'a deleted account keeps no templates');
 });
+
+test('applying maps each agent\'s members to the runs in this folder, so none is left out after a member was removed', () => {
+  // saved with Codex runs 1, 3 and 4 (run 2 had been removed), Claude leading
+  const tpl = P.cleanTemplate({ name: 'Gappy', lead: 'claude-acp', members: [
+    { key: 'claude-acp', name: 'Producer' }, { key: 'codex-acp', name: 'Art' }, { key: 'codex-acp#3', name: 'Code', scope: ['src'] }, { key: 'codex-acp#4', name: 'Test', readonly: true },
+  ] }, { now: NOW });
+  // the new folder runs Claude and one Codex as run 2 (another terminal had run 1 once); an old setup left codex-acp#5
+  const team = T.newTeam(), l = [live('claude-acp'), live('codex-acp#2', { at: 1 })];
+  T.join(team, l, NOW);
+  team.members['codex-acp#5'] = { name: 'Old', role: '', preset: '', scope: [], joinedAt: 0 }; team.order.push('codex-acp#5');
+  assert.deepEqual([...P.placeRuns(tpl.members, l)], [['claude-acp', 'claude-acp'], ['codex-acp', 'codex-acp#2'], ['codex-acp#3', 'codex-acp'], ['codex-acp#4', 'codex-acp#3']]);
+  const r = P.applyTemplate(team, l, tpl, NOW);
+  assert.equal(team.members['codex-acp#2'].name, 'Art', 'the running Codex takes the first Codex member');
+  assert.deepEqual(r.missing.map((m) => [m.key, m.name]), [['codex-acp', 'Code'], ['codex-acp#3', 'Test']], 'the others wait on the runs a start gives out next: 1, then 3');
+  assert.equal(team.members['codex-acp#3'].readonly, true);
+  assert.ok(!team.members['codex-acp#5'] && !team.order.includes('codex-acp#5'), 'a stale run of the same agent is cleared');
+  assert.equal(team.lead, 'claude-acp');
+  // applied again once everything runs: the same members stay where they are
+  const l2 = [...l, live('codex-acp', { at: 2 }), live('codex-acp#3', { at: 3 })];
+  T.join(team, l2, NOW);
+  assert.equal(P.applyTemplate(team, l2, tpl, NOW).missing.length, 0);
+  assert.equal(team.members['codex-acp#2'].name, 'Art', 'a running member keeps its part: no setups trade places');
+  assert.equal(team.members['codex-acp'].name, 'Code');
+  assert.equal(team.members['codex-acp#3'].name, 'Test');
+});
