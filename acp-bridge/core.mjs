@@ -59,7 +59,7 @@ export class BridgeCore {
     this.readOnlyTools = o.readOnlyTools || [];   // platform tools that only read (names on the hearthcade MCP server)
     this.stopAsked = new Map();          // sessionId → when a page asked to stop its turn
     this.progress = null;                 // while starting: { phase, bytes, total, line, stalled }
-    this.clientInfo = o.clientInfo || { name: 'hearthcade-workbench', title: 'HearthCade Workbench', version: '2.0.0-alpha.1' };
+    this.clientInfo = o.clientInfo || { name: 'hearthcade-workbench', title: 'HearthCade Workbench', version: '2.0.0-alpha.2' };
     this.status = 'idle'; this.statusDetail = '';
     this.init = null;                     // the agent's initialize result
     this.sessions = new Map();            // sessionId → session
@@ -85,15 +85,16 @@ export class BridgeCore {
       const entries = Array.isArray(x.entries) ? x.entries : [];
       this.sessions.set(x.sessionId, { sessionId: x.sessionId, title: String(x.title || ''), cwd: this.cwd, createdAt: x.createdAt || Date.now(), updatedAt: x.updatedAt || Date.now(), running: false, attached: false, stopReason: null,
         modes: x.modes || null, configOptions: x.configOptions || null, models: x.models || null, commands: [], usage: x.usage || null, entries, chars: entries.reduce((n, e) => n + JSON.stringify(e).length, 0),
-        ...(x.team ? { team: true } : {}), ...(x.trimmed ? { trimmed: true, trimmedSeq: Number(x.trimmedSeq) || 0 } : {}), earlier: true });
+        ...(x.team ? { team: true } : {}), ...(x.consult ? { consult: true } : {}), ...(x.trimmed ? { trimmed: true, trimmedSeq: Number(x.trimmedSeq) || 0 } : {}), earlier: true });
       for (const e of entries) { if (!e || typeof e !== 'object') continue; e._id ??= e._seq; if (e._seq > this.seq) this.seq = e._seq; sizes.set(e, JSON.stringify(e).length); }
     }
     if (this.team && saved.taskSid && this.sessions.has(saved.taskSid)) this.team.sid = saved.taskSid;
     if (this.team && saved.leadSid && this.sessions.has(saved.leadSid)) this.team.leadSid = saved.leadSid;
+    if (this.team && saved.consultSid && this.sessions.has(saved.consultSid)) this.team.consultSid = saved.consultSid;
   }
   /** Keeps the sessions and settings on this computer (a moment later, or now when the bridge stops). */
   persist(now = false) {
-    this.store?.save(this.storeKey, () => ({ sessions: [...this.sessions.values()], prefs: this.prefs, taskSid: this.team?.sid || null, leadSid: this.team?.leadSid || null }), now);
+    this.store?.save(this.storeKey, () => ({ sessions: [...this.sessions.values()], prefs: this.prefs, taskSid: this.team?.sid || null, leadSid: this.team?.leadSid || null, consultSid: this.team?.consultSid || null }), now);
   }
   /** The settings a session has now, as set_mode / set_model / set_config_option take them. */
   static settingsOf(s) {
@@ -270,7 +271,7 @@ export class BridgeCore {
     if (this.platform === 'win32' && p.pid) { try { this.spawn('taskkill', ['/pid', String(p.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on?.('error', () => {}); } catch { /* gone */ } }
     try { p.kill(); } catch { /* gone */ }
   }
-  stop() { this.closed = true; this.endWatch(); this.kill(); this.persist(true); }
+  stop() { this.closed = true; this.endWatch(); this.kill(); this.team?.onExit('The workbench stopped.'); this.persist(true); }
   /** Start again; with force, also when the agent is still running (a start that looks stuck). */
   async restart(force = false) {
     // two presses of Retry (or two pages) start it once (B-13)
@@ -318,6 +319,8 @@ export class BridgeCore {
 
   failAll(e) {
     for (const [id, p] of this.pending) { this.pending.delete(id); p.reject(e); }
+    // a member's question to its lead waits on this agent's turn: it ends with it
+    this.team?.onExit(`The agent stopped (${String(e?.message || e).slice(0, 120)}).`);
   }
 
   onAgent(msg) {
@@ -476,7 +479,7 @@ export class BridgeCore {
     const from = m.from;
     if (!m || typeof m.type !== 'string') return;
     switch (m.type) {
-      case 'team_state': case 'team_reply': case 'task': case 'task_cancel':
+      case 'team_state': case 'team_reply': case 'task': case 'task_cancel': case 'consult': case 'consult_cancel': case 'clarification_reply':
         // only the hub sends these (it never forwards them from a page, and a page's message always carries `from`)
         if (!from) this.team?.onHub(m);
         return;
@@ -613,7 +616,7 @@ export class BridgeCore {
     if (s.running) return { error: new Error('The agent is still working on the last message.'), stopReason: 'error' };
     this.stopAsked.delete(sid);
     // the agent does not echo a live prompt back, so the bridge records it for every view
-    for (const block of record) this.record(sid, { sessionUpdate: 'user_message_chunk', content: block, _by: o.by ?? null, _final: true, ...(o.task ? { _task: o.task } : {}), ...(o.reports ? { _reports: o.reports } : {}), ...(o.intervene ? { _intervene: true } : {}) });
+    for (const block of record) this.record(sid, { sessionUpdate: 'user_message_chunk', content: block, _by: o.by ?? null, _final: true, ...(o.task ? { _task: o.task } : {}), ...(o.consult ? { _consult: o.consult } : {}), ...(o.reports ? { _reports: o.reports } : {}), ...(o.intervene ? { _intervene: true } : {}) });
     if (!s.title) {
       const first = record.find((b) => b?.type === 'text' && String(b.text || '').trim());
       if (first) s.title = String(first.text).replace(/[*_`#>~]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 80);

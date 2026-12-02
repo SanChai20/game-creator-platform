@@ -13,12 +13,21 @@
 // members by agent (and which run of it, when one agent runs twice in a folder), so names, roles and the board survive
 // restarts of the agents.
 
-export type TaskStatus = 'queued' | 'running' | 'done' | 'blocked' | 'failed' | 'cancelled' | 'timeout';
-export const OPEN: ReadonlySet<TaskStatus> = new Set(['queued', 'running']);
+/** `awaiting_clarification`: the member asked the lead a question (task_ask_lead) and waits, its turn held open. */
+export type TaskStatus = 'queued' | 'running' | 'awaiting_clarification' | 'done' | 'blocked' | 'failed' | 'cancelled' | 'timeout';
+export const OPEN: ReadonlySet<TaskStatus> = new Set(['queued', 'running', 'awaiting_clarification']);
 
-export interface Limits { maxRounds: number; maxRework: number; timeoutMin: number }
-export const DEFAULT_LIMITS: Limits = { maxRounds: 12, maxRework: 2, timeoutMin: 20 };
-export const LIMIT_RANGE: Record<keyof Limits, [number, number]> = { maxRounds: [1, 50], maxRework: [0, 5], timeoutMin: [2, 120] };
+/** maxConsults: questions the lead may put to members (team_consult, one per member asked) for one message from the creator. */
+export interface Limits { maxRounds: number; maxRework: number; timeoutMin: number; maxConsults: number }
+export const DEFAULT_LIMITS: Limits = { maxRounds: 12, maxRework: 2, timeoutMin: 20, maxConsults: 16 };
+export const LIMIT_RANGE: Record<keyof Limits, [number, number]> = { maxRounds: [1, 50], maxRework: [0, 5], timeoutMin: [2, 120], maxConsults: [1, 60] };
+/** A consult turn ends unanswered after this long; a question to the lead after CLARIFY_TIMEOUT_MIN (the task is then
+ *  blocked). Asking moves the task's deadline on by CLARIFY_EXTEND_MIN, and so does the answer, from when it comes. */
+export const CONSULT_TIMEOUT_MIN = 5, CLARIFY_TIMEOUT_MIN = 15, CLARIFY_EXTEND_MIN = 5;
+/** Consult threads a team keeps (older closed ones are dropped), members one consult asks at most, questions a task may
+ *  ask, and consult turns a member may have waiting at once. */
+export const MAX_CONSULTS_KEPT = 20, MAX_CONSULT_TARGETS = 5, MAX_CLARIFICATIONS_PER_TASK = 3, MAX_OPEN_CONSULTS_PER_MEMBER = 2;
+export const MAX_QUESTION = 4000, MAX_ANSWER = 4000, MAX_OPTIONS = 6, MAX_POINTS = 8;
 /** Tasks a member may have waiting or running at once, and tasks a team keeps (older finished ones are dropped). */
 export const MAX_OPEN_PER_MEMBER = 3, MAX_TASKS_KEPT = 40, MAX_DECISIONS = 30;
 export const MAX_TASK_TEXT = 8000, MAX_TITLE = 120, MAX_SUMMARY = 2000, MAX_ROLE = 600, MAX_NAME = 40, MAX_FILES = 40, MAX_SCOPE = 8;
@@ -26,19 +35,41 @@ export const MAX_TASK_TEXT = 8000, MAX_TITLE = 120, MAX_SUMMARY = 2000, MAX_ROLE
 export const OFFLINE_GRACE_MS = 90_000;
 
 export interface Member { name: string; role: string; preset: string; scope: string[]; joinedAt: number; /** its agent's name when last seen, for when it is away */ agent?: string }
-export interface TaskResult { summary: string; files: string[]; outside: string[]; stopReason: string | null }
+/** A member's report. `submitted`: it came from task_submit (false: the bridge took the end of what the member said,
+ *  and the lead has to check it). `criteria`: the member's own check against what the task asked for. */
+export interface TaskResult { summary: string; files: string[]; outside: string[]; stopReason: string | null; submitted: boolean; criteria: { criterion: string; met: boolean; note: string }[] }
+/** A member's question to the lead during a task (task_ask_lead), and the answer, from the lead or the creator. */
+export interface Clarification { id: string; askedAt: number; question: string; options: string[]; answeredAt: number | null; answeredBy: string | null; answer: string | null }
 export interface Task {
   id: string; to: string; by: string; title: string; text: string; status: TaskStatus; attempt: number; revises: string | null;
   createdAt: number; startedAt: number | null; endedAt: number | null; deadline: number; result: TaskResult | null; note: string;
-  /** The first task of a chain of redos (absent on a first attempt and on tasks stored before chains were kept). */
+  /** The first task of a chain of redos (absent on a first attempt). */
   root?: string;
+  clarifications: Clarification[];
+  /** The member's last word on how far it is (task_progress); sent to the views, not a report. */
+  progress?: { pct?: number; message: string; updatedAt: number };
 }
+/** One member's part of a consult: the lead's question, and its answer. */
+export interface ConsultTurn {
+  id: string; to: string; question: string; status: 'queued' | 'running' | 'answered' | 'failed' | 'timeout' | 'cancelled';
+  answer?: string; recommendations?: string[]; risks?: string[]; note?: string;
+  createdAt: number; startedAt: number | null; endedAt: number | null; deadline: number;
+}
+/** A read-only discussion the lead holds with members before it hands out work (team_consult): nobody changes a file. */
+export interface ConsultThread {
+  id: string; topic: string; by: string; participants: string[]; status: 'open' | 'resolved' | 'cancelled';
+  turns: ConsultTurn[]; conclusion?: string; createdAt: number; updatedAt: number;
+}
+export const CONSULT_OPEN: ReadonlySet<ConsultTurn['status']> = new Set(['queued', 'running']);
 export interface Decision { at: number; by: string; kind: 'decision' | 'handoff' | 'intervention' | 'note'; text: string }
 export interface Team {
   v: 1; lead: string | null; epoch: number; seq: number;
   members: Record<string, Member>; order: string[];
   board: { goal: string; decisions: Decision[] };
   tasks: Task[]; rounds: number; paused: string | null; limits: Limits;
+  consults: ConsultThread[];
+  /** Consult questions asked for the creator's current message (cleared with `rounds`). */
+  consultRounds: number;
   offlineSince: Record<string, number>;
   /** Redos the creator allowed beyond the limit, by chain (each "continue" after a redo pause allows one more). */
   reworkExtra: Record<string, number>;
@@ -55,7 +86,7 @@ export interface Live { bridge: string; key: string; agent: string; agentId: str
 const isReady = (l: Live) => l.ready !== false;
 
 export function newTeam(): Team {
-  return { v: 1, lead: null, epoch: 1, seq: 0, members: {}, order: [], board: { goal: '', decisions: [] }, tasks: [], rounds: 0, paused: null, limits: { ...DEFAULT_LIMITS }, offlineSince: {}, reworkExtra: {}, pausedRoot: null, lastTurn: null };
+  return { v: 1, lead: null, epoch: 1, seq: 0, members: {}, order: [], board: { goal: '', decisions: [] }, tasks: [], rounds: 0, paused: null, limits: { ...DEFAULT_LIMITS }, consults: [], consultRounds: 0, offlineSince: {}, reworkExtra: {}, pausedRoot: null, lastTurn: null };
 }
 
 /** Text from an agent or a page: no control characters but newlines and tabs, trimmed, at most `max` characters. */
@@ -119,8 +150,10 @@ export function loadTeam(raw: unknown): Team {
   if (Array.isArray(r.order)) t.order = r.order.filter((k) => typeof k === 'string' && t.members[k]);
   for (const k of Object.keys(t.members)) if (!t.order.includes(k)) t.order.push(k);
   if (r.board && typeof r.board === 'object') { t.board.goal = cleanText(r.board.goal, 1000); if (Array.isArray(r.board.decisions)) t.board.decisions = r.board.decisions.slice(-MAX_DECISIONS); }
-  if (Array.isArray(r.tasks)) t.tasks = r.tasks.slice(-MAX_TASKS_KEPT);
+  if (Array.isArray(r.tasks)) t.tasks = r.tasks.slice(-MAX_TASKS_KEPT).map((x) => ({ ...x, clarifications: Array.isArray(x.clarifications) ? x.clarifications : [] }));
+  if (Array.isArray(r.consults)) t.consults = r.consults.filter((c) => c && typeof c === 'object' && Array.isArray(c.turns)).slice(-MAX_CONSULTS_KEPT);
   if (Number.isFinite(r.rounds)) t.rounds = Number(r.rounds);
+  if (Number.isFinite(r.consultRounds)) t.consultRounds = Number(r.consultRounds);
   if (typeof r.paused === 'string') t.paused = r.paused;
   t.limits = cleanLimits(r.limits as any);
   if (r.offlineSince && typeof r.offlineSince === 'object') t.offlineSince = { ...r.offlineSince };
@@ -186,14 +219,14 @@ export function join(team: Team, live: Live[], now: number): boolean {
     if (l.agent && team.members[l.key].agent !== l.agent) { team.members[l.key].agent = cleanLine(l.agent, 60); changed = true; }
     if (team.offlineSince[l.key]) { delete team.offlineSince[l.key]; changed = true; }
   }
-  for (const k of team.order) if (!live.some((l) => l.key === k) && !team.offlineSince[k] && team.tasks.some((x) => x.to === k && OPEN.has(x.status))) { team.offlineSince[k] = now; changed = true; }
+  for (const k of team.order) if (!live.some((l) => l.key === k) && !team.offlineSince[k] && hasOpenWork(team, k)) { team.offlineSince[k] = now; changed = true; }
   // the first that can lead and has started; else the first that can lead (it may start in a moment)
   const canLead = (k: string, ready: boolean) => live.some((l) => l.key === k && l.team && (!ready || isReady(l)));
   const pick = () => team.order.find((k) => canLead(k, true)) || team.order.find((k) => canLead(k, false));
   if (!team.lead || !team.members[team.lead]) {
     const first = pick();
     if (first && first !== team.lead) { team.lead = first; team.leadAuto = true; team.leadSince = now; team.lastTurn = null; changed = true; }
-  } else if (team.leadAuto && !canLead(team.lead, true) && now - (team.leadSince || 0) > LEAD_GRACE_MS && !team.tasks.some((x) => OPEN.has(x.status))) {
+  } else if (team.leadAuto && !canLead(team.lead, true) && now - (team.leadSince || 0) > LEAD_GRACE_MS && !team.tasks.some((x) => OPEN.has(x.status)) && !openTurns(team).length) {
     // a lead the workbench picked that has not started (or left) for a while gives way to one that is running; one the
     // creator picked stays theirs to change
     const next = team.order.find((k) => k !== team.lead && canLead(k, true));
@@ -201,6 +234,13 @@ export function join(team: Team, live: Live[], now: number): boolean {
   }
   return changed;
 }
+
+/** A member has a task or a consult turn waiting or under way. */
+export const hasOpenWork = (team: Team, key: string) => team.tasks.some((x) => x.to === key && OPEN.has(x.status)) || openTurns(team).some((x) => x.turn.to === key);
+/** A team with work waiting or under way: its record is not forgotten, and the alarm keeps checking it. */
+export const hasOpen = (team: Team) => team.tasks.some((x) => OPEN.has(x.status)) || openTurns(team).length > 0;
+/** Every consult turn waiting or under way, with its thread. */
+export const openTurns = (team: Team) => team.consults.flatMap((thread) => thread.turns.filter((turn) => CONSULT_OPEN.has(turn.status)).map((turn) => ({ thread, turn })));
 
 /** How long a lead the workbench picked may stay unstarted or away before a running agent takes over. */
 export const LEAD_GRACE_MS = 60_000;
@@ -238,17 +278,8 @@ export function dispatch(team: Team, live: Live[], fromKey: string, args: { to?:
   if (team.paused) return fail('paused', `The team is paused: ${team.paused} Stop handing out tasks; tell the creator where things stand and let them decide.`);
   const text = cleanText(args.task, MAX_TASK_TEXT);
   if (!text) return fail('bad', 'The task is empty. Say what the member should do and what to hand back.');
-  const to = resolveMember(team, live, args.to);
-  if (!to) {
-    const away = resolveMember(team, team.order.map((k, i) => ({ bridge: '', key: k, agent: agentName(team, k, live), agentId: k.replace(/#\d$/, ''), caps: [], team: true, at: i })), args.to);
-    if (away && !live.some((l) => l.key === away)) return fail('busy', `${displayName(team, away, live)} is not connected now. Give the task to another member, or do it yourself.`);
-    const here = team.order.filter((k) => k !== team.lead && live.some((l) => l.key === k));
-    return fail('unknown', `No team member called "${cleanLine(args.to, 60)}". Members (pass one of these as "to"): ${here.map((k) => memberLabel(team, k, live)).join(', ') || 'none'}.`);
-  }
-  if (to === team.lead) return fail('bad', 'That is you. Do this part yourself.');
-  const l = live.find((x) => x.key === to)!;
-  if (!l.team) return fail('busy', `${displayName(team, to, live)} runs an older bridge that cannot take tasks. The creator can restart it to update it.`);
-  if (!isReady(l)) return fail('busy', `${displayName(team, to, live)} is not running yet (it is starting, or it stopped). Give the task to another member, or wait and try again.`);
+  const to = pickMember(team, live, args.to, 'task');
+  if (typeof to !== 'string') return to;
   if (team.tasks.filter((x) => x.to === to && OPEN.has(x.status)).length >= MAX_OPEN_PER_MEMBER) return fail('busy', `${displayName(team, to, live)} already has ${MAX_OPEN_PER_MEMBER} tasks waiting. Wait for one to finish (team_wait).`);
   let attempt = 1, revises: string | null = null, root: string | undefined;
   if (args.revises !== undefined && args.revises !== null && args.revises !== '') {
@@ -275,11 +306,27 @@ export function dispatch(team: Team, live: Live[], fromKey: string, args: { to?:
   const task: Task = {
     id: 'tk' + ++team.seq, to, by: team.lead!, title: cleanLine(args.title, MAX_TITLE) || cleanLine(text.split('\n')[0], MAX_TITLE),
     text, status: 'queued', attempt, revises, createdAt: now, startedAt: null, endedAt: null, deadline: now + team.limits.timeoutMin * 60_000, result: null, note: '',
-    ...(root ? { root } : {}),
+    clarifications: [], ...(root ? { root } : {}),
   };
   team.tasks.push(task);
   trim(team);
   return { task };
+}
+
+/** The member the lead named, connected, started and not the lead itself; or why not. */
+function pickMember(team: Team, live: Live[], raw: unknown, what: 'task' | 'question'): string | Fail {
+  const to = resolveMember(team, live, raw);
+  if (!to) {
+    const away = resolveMember(team, team.order.map((k, i) => ({ bridge: '', key: k, agent: agentName(team, k, live), agentId: k.replace(/#\d$/, ''), caps: [], team: true, at: i })), raw);
+    if (away && !live.some((l) => l.key === away)) return fail('busy', `${displayName(team, away, live)} is not connected now. ${what === 'task' ? 'Give the task to another member, or do it yourself.' : 'Ask another member, or decide yourself.'}`);
+    const here = team.order.filter((k) => k !== team.lead && live.some((l) => l.key === k));
+    return fail('unknown', `No team member called "${cleanLine(raw, 60)}". Members (pass one of these as "to"): ${here.map((k) => memberLabel(team, k, live)).join(', ') || 'none'}.`);
+  }
+  if (to === team.lead) return fail('bad', what === 'task' ? 'That is you. Do this part yourself.' : 'That is you. Ask the members.');
+  const l = live.find((x) => x.key === to)!;
+  if (!l.team) return fail('busy', `${displayName(team, to, live)} runs an older bridge that cannot work in a team. The creator can restart it to update it.`);
+  if (!isReady(l)) return fail('busy', `${displayName(team, to, live)} is not running yet (it is starting, or it stopped). ${what === 'task' ? 'Give the task to another member, or wait and try again.' : 'Ask another member, or wait and try again.'}`);
+  return to;
 }
 
 /** A member as the briefing and the roster write it: "Art (Gemini CLI)", or the agent's name when it has none. */
@@ -316,8 +363,16 @@ export function taskUpdate(team: Team, fromKey: string, u: { taskId?: unknown; s
     files: (Array.isArray(r.files) ? r.files : []).map((f: unknown) => cleanLine(f, 300)).filter(Boolean).slice(0, MAX_FILES),
     outside: (Array.isArray(r.outside) ? r.outside : []).map((f: unknown) => cleanLine(f, 300)).filter(Boolean).slice(0, MAX_FILES),
     stopReason: r.stopReason ? cleanLine(r.stopReason, 40) : null,
+    submitted: r.submitted === true,
+    criteria: cleanCriteria(r.criteria),
   };
+  delete task.progress;
   return task;
+}
+
+/** A member's check of its work against the task's criteria (task_submit criteria_check). */
+export function cleanCriteria(list: unknown): TaskResult['criteria'] {
+  return (Array.isArray(list) ? list : []).filter((c) => c && typeof c === 'object').map((c: any) => ({ criterion: cleanLine(c.criterion, 200), met: c.met === true, note: cleanLine(c.note, 300) })).filter((c) => c.criterion).slice(0, 12);
 }
 
 /** Stops a task: the lead's own, or any from the creator. Returns the member to tell, if it had started. */
@@ -330,23 +385,41 @@ export function cancelTask(team: Team, taskId: unknown, by: { lead?: string; cre
   return task;
 }
 
-/** Tasks past their deadline, and tasks of agents gone longer than the grace period, end. Returns the tasks that ended. */
-export function sweep(team: Team, live: Live[], now: number): Task[] {
-  const ended: Task[] = [];
+/** What sweep() ended: tasks, and consult turns (the hub tells their members to stop). */
+export interface Swept { tasks: Task[]; turns: { thread: ConsultThread; turn: ConsultTurn }[] }
+/** The question a task waits on, if it waits. */
+export const openQuestion = (task: Task) => (task.status === 'awaiting_clarification' ? [...task.clarifications].reverse().find((c) => c.answer === null) || null : null);
+/**
+ * Tasks past their deadline, tasks whose question went unanswered for CLARIFY_TIMEOUT_MIN (blocked), consult turns past
+ * theirs, and the work of agents gone longer than the grace period, end.
+ */
+export function sweep(team: Team, live: Live[], now: number): Swept {
+  const tasks: Task[] = [], turns: Swept['turns'] = [];
+  const gone = (k: string) => !live.some((l) => l.key === k) && !!team.offlineSince[k] && now - team.offlineSince[k] >= OFFLINE_GRACE_MS;
   for (const task of team.tasks) {
     if (!OPEN.has(task.status)) continue;
-    const gone = !live.some((l) => l.key === task.to) && team.offlineSince[task.to] && now - team.offlineSince[task.to] >= OFFLINE_GRACE_MS;
-    if (gone) { task.status = 'failed'; task.note = 'The agent disconnected.'; task.endedAt = now; ended.push(task); }
+    const q = openQuestion(task);
+    if (gone(task.to)) { task.status = 'failed'; task.note = 'The agent disconnected.'; task.endedAt = now; tasks.push(task); }
+    // a question nobody answered: the member cannot go on, and its turn is stopped
+    else if (q) { if (now > q.askedAt + CLARIFY_TIMEOUT_MIN * 60_000) { task.status = 'blocked'; task.note = `No answer to its question within ${CLARIFY_TIMEOUT_MIN} minutes: "${cleanLine(q.question, 160)}"`; task.endedAt = now; tasks.push(task); } }
     // the member stops its own turn at the deadline; a minute later the hub gives up waiting for it to say so
-    else if (now > task.deadline + 60_000) { task.status = 'timeout'; task.note = `Stopped after ${team.limits.timeoutMin} minutes.`; task.endedAt = now; ended.push(task); }
+    else if (now > task.deadline + 60_000) { task.status = 'timeout'; task.note = `Stopped after ${team.limits.timeoutMin} minutes.`; task.endedAt = now; tasks.push(task); }
   }
-  for (const k of Object.keys(team.offlineSince)) if (!team.tasks.some((x) => x.to === k && OPEN.has(x.status))) delete team.offlineSince[k];
-  return ended;
+  for (const { thread, turn } of openTurns(team)) {
+    if (gone(turn.to)) { turn.status = 'failed'; turn.note = 'The agent disconnected.'; }
+    else if (now > turn.deadline) { turn.status = 'timeout'; turn.note = `No answer within ${CONSULT_TIMEOUT_MIN} minutes.`; }
+    else continue;
+    turn.endedAt = now; thread.updatedAt = now; turns.push({ thread, turn });
+  }
+  for (const k of Object.keys(team.offlineSince)) if (!hasOpenWork(team, k)) delete team.offlineSince[k];
+  return { tasks, turns };
 }
 /** The next moment sweep() has something to do, or null. */
 export function nextDeadline(team: Team): number | null {
   let at = Infinity;
-  for (const x of team.tasks) if (OPEN.has(x.status)) { at = Math.min(at, x.deadline + 60_001); const off = team.offlineSince[x.to]; if (off) at = Math.min(at, off + OFFLINE_GRACE_MS); }
+  const off = (k: string) => { const t = team.offlineSince[k]; if (t) at = Math.min(at, t + OFFLINE_GRACE_MS); };
+  for (const x of team.tasks) if (OPEN.has(x.status)) { const q = openQuestion(x); at = Math.min(at, q ? q.askedAt + CLARIFY_TIMEOUT_MIN * 60_000 + 1 : x.deadline + 60_001); off(x.to); }
+  for (const { turn } of openTurns(team)) { at = Math.min(at, turn.deadline + 1); off(turn.to); }
   return Number.isFinite(at) ? at : null;
 }
 
@@ -368,8 +441,174 @@ export function creatorTurn(team: Team, fromKey: string, turn: { epoch?: unknown
 /** The creator lets the team go on: a new budget, and one more redo for the chain that paused it. */
 function unpause(team: Team) {
   if (team.paused && team.pausedRoot) team.reworkExtra[team.pausedRoot] = (team.reworkExtra[team.pausedRoot] || 0) + 1;
-  team.rounds = 0; team.paused = null; team.pausedRoot = null;
+  team.rounds = 0; team.consultRounds = 0; team.paused = null; team.pausedRoot = null;
   for (const k of Object.keys(team.reworkExtra)) if (!team.tasks.some((x) => x.id === k || x.root === k)) delete team.reworkExtra[k];
+}
+
+// ----- consults: the lead asks members for their view before it hands out work -----------------------------------------
+// A consult is read-only: each member asked answers in a session of its own ("Consults with …"), its bridge turning down
+// any write, and the answers come back to the lead together. Consults have their own budget per message from the creator
+// (maxConsults), apart from tasks.
+
+/** Up to MAX_CONSULT_TARGETS members, asked the same question at once: each gets a turn of its own. `thread_id` adds the
+ *  question to an open consult (a follow-up), else a new one starts. */
+export function consultStart(team: Team, live: Live[], fromKey: string, args: { to?: unknown; topic?: unknown; question?: unknown; thread_id?: unknown }, now: number): { thread: ConsultThread; turns: ConsultTurn[] } | Fail {
+  if (!isActive(team, live)) return fail('not_active', inactiveReason(team, live));
+  if (fromKey !== team.lead) return fail('not_lead', `Only the lead (${displayName(team, team.lead!, live)}) holds consults. You are a member: do your own task and report back.`);
+  if (team.paused) return fail('paused', `The team is paused: ${team.paused} Stop here; tell the creator where things stand and let them decide.`);
+  const question = cleanText(args.question, MAX_QUESTION);
+  if (!question) return fail('bad', 'The question is empty. Say what you want the members\' view on.');
+  const raw = (Array.isArray(args.to) ? args.to : [args.to]).filter((x) => cleanLine(x, 120));
+  if (!raw.length) return fail('bad', 'Say who to ask: one member, or a list of up to ' + MAX_CONSULT_TARGETS + '.');
+  if (raw.length > MAX_CONSULT_TARGETS) return fail('bad', `Ask at most ${MAX_CONSULT_TARGETS} members at once.`);
+  const to: string[] = [];
+  for (const r of raw) {
+    const k = pickMember(team, live, r, 'question');
+    if (typeof k !== 'string') return k;
+    if (openTurns(team).filter((x) => x.turn.to === k).length >= MAX_OPEN_CONSULTS_PER_MEMBER) return fail('busy', `${displayName(team, k, live)} already has ${MAX_OPEN_CONSULTS_PER_MEMBER} questions waiting. Wait for its answers (team_wait).`);
+    if (!to.includes(k)) to.push(k);
+  }
+  let thread: ConsultThread | undefined;
+  if (args.thread_id !== undefined && args.thread_id !== null && args.thread_id !== '') {
+    thread = team.consults.find((x) => x.id === String(args.thread_id));
+    if (!thread) return fail('unknown', `There is no consult ${cleanLine(args.thread_id, 40)}. Leave thread_id out to start one.`);
+    if (thread.status !== 'open') return fail('bad', `Consult ${thread.id} is closed. Leave thread_id out to start a new one.`);
+  }
+  if (team.consultRounds + to.length > team.limits.maxConsults) {
+    team.paused = `The lead asked members ${team.consultRounds} questions for one message from the creator; ${to.length} more is over the ${team.limits.maxConsults} the creator allows.`;
+    return fail('limit', `${team.paused} Stop consulting: tell the creator where things stand and let them decide.`);
+  }
+  team.consultRounds += to.length;
+  if (!thread) {
+    thread = { id: 'ct' + ++team.seq, topic: cleanLine(args.topic, MAX_TITLE) || cleanLine(question.split('\n')[0], MAX_TITLE), by: team.lead!, participants: [], status: 'open', turns: [], createdAt: now, updatedAt: now };
+    team.consults.push(thread);
+  }
+  const turns: ConsultTurn[] = to.map((k) => ({ id: 'cq' + ++team.seq, to: k, question, status: 'queued', createdAt: now, startedAt: null, endedAt: null, deadline: now + CONSULT_TIMEOUT_MIN * 60_000 }));
+  thread.turns.push(...turns);
+  for (const k of to) if (!thread.participants.includes(k)) thread.participants.push(k);
+  thread.updatedAt = now;
+  trimConsults(team);
+  return { thread, turns };
+}
+
+const points = (list: unknown) => (Array.isArray(list) ? list : []).map((x) => cleanLine(x, 300)).filter(Boolean).slice(0, MAX_POINTS);
+
+/** A member's news on its consult turn: started, or its answer. Only that member's bridge, and an ended turn stays ended. */
+export function consultUpdate(team: Team, fromKey: string, u: { threadId?: unknown; turnId?: unknown; status?: unknown; answer?: unknown; recommendations?: unknown; risks?: unknown; note?: unknown }, now: number): { thread: ConsultThread; turn: ConsultTurn } | null {
+  const thread = team.consults.find((x) => x.id === String(u.threadId || ''));
+  const turn = thread?.turns.find((x) => x.id === String(u.turnId || ''));
+  if (!thread || !turn || turn.to !== fromKey || !CONSULT_OPEN.has(turn.status)) return null;
+  const st = String(u.status || '');
+  if (st === 'running') { if (turn.status === 'queued') { turn.status = 'running'; turn.startedAt = now; thread.updatedAt = now; } return { thread, turn }; }
+  if (st !== 'answered' && st !== 'failed' && st !== 'cancelled' && st !== 'timeout') return null;
+  turn.status = st; turn.endedAt = now; thread.updatedAt = now;
+  turn.answer = cleanText(u.answer, MAX_ANSWER);
+  turn.recommendations = points(u.recommendations); turn.risks = points(u.risks);
+  const note = cleanText(u.note, 300);
+  if (note) turn.note = note;
+  return { thread, turn };
+}
+
+function endThread(thread: ConsultThread, status: ConsultThread['status'], note: string, now: number): ConsultTurn[] {
+  const ended = thread.turns.filter((x) => CONSULT_OPEN.has(x.status));
+  for (const x of ended) { x.status = 'cancelled'; x.endedAt = now; x.note = note; }
+  thread.status = status; thread.updatedAt = now;
+  return ended;
+}
+
+/** The lead closes a consult with what it decided: questions still open end, and the conclusion goes on the board. */
+export function consultClose(team: Team, fromKey: string, args: { thread_id?: unknown; conclusion?: unknown }, now: number): { thread: ConsultThread; cancelled: ConsultTurn[] } | Fail {
+  if (fromKey !== team.lead) return fail('not_lead', 'Only the lead closes a consult.');
+  const thread = team.consults.find((x) => x.id === String(args.thread_id || ''));
+  if (!thread) return fail('unknown', `There is no consult ${cleanLine(args.thread_id, 40)}.`);
+  if (thread.status !== 'open') return fail('bad', `Consult ${thread.id} is already closed.`);
+  const conclusion = cleanText(args.conclusion, 1000);
+  const cancelled = endThread(thread, 'resolved', 'The lead closed the consult.', now);
+  if (conclusion) { thread.conclusion = conclusion; addDecision(team, { at: now, by: fromKey, kind: 'decision', text: `Consult "${thread.topic}": ${conclusion}` }); }
+  return { thread, cancelled };
+}
+
+/** Stops a consult (its id) or one member's part of it (a turn's id): the lead's, or any from the creator. */
+export function cancelConsult(team: Team, id: unknown, by: { lead?: string; creator?: boolean }, now: number): { thread: ConsultThread; cancelled: ConsultTurn[] } | Fail {
+  if (!by.creator && by.lead !== team.lead) return fail('not_lead', 'Only the lead or the creator can cancel a consult.');
+  const want = String(id || '');
+  const thread = team.consults.find((x) => x.id === want || x.turns.some((t) => t.id === want));
+  if (!thread) return fail('unknown', 'No such consult.');
+  const note = by.creator ? 'Cancelled by the creator.' : 'Cancelled by the lead.';
+  if (thread.id === want) {
+    if (thread.status !== 'open') return fail('bad', `Consult ${thread.id} already ended.`);
+    return { thread, cancelled: endThread(thread, 'cancelled', note, now) };
+  }
+  const turn = thread.turns.find((t) => t.id === want)!;
+  if (!CONSULT_OPEN.has(turn.status)) return fail('bad', `${turn.id} already ended (${turn.status}).`);
+  turn.status = 'cancelled'; turn.endedAt = now; turn.note = note; thread.updatedAt = now;
+  return { thread, cancelled: [turn] };
+}
+
+/** A member's bridge (re)connected: like reconcile(), for consult turns. */
+export function reconcileConsults(team: Team, fromKey: string, held: unknown, now: number): { resend: { thread: ConsultThread; turn: ConsultTurn }[]; ended: ConsultTurn[] } {
+  const have = new Set((Array.isArray(held) ? held : []).map(String));
+  const resend: { thread: ConsultThread; turn: ConsultTurn }[] = [], ended: ConsultTurn[] = [];
+  for (const x of openTurns(team)) {
+    if (x.turn.to !== fromKey || have.has(x.turn.id)) continue;
+    if (x.turn.status === 'queued') resend.push(x);
+    else { x.turn.status = 'failed'; x.turn.endedAt = now; x.turn.note = 'The agent restarted while it answered.'; x.thread.updatedAt = now; ended.push(x.turn); }
+  }
+  return { resend, ended };
+}
+
+function trimConsults(team: Team) {
+  let drop = team.consults.length - MAX_CONSULTS_KEPT;
+  if (drop <= 0) return;
+  team.consults = team.consults.filter((c) => (drop > 0 && c.status !== 'open' && !c.turns.some((x) => CONSULT_OPEN.has(x.status)) ? (drop--, false) : true));
+}
+
+// ----- questions during a task: a member asks, the lead (or the creator) answers, and the member goes on ----------------
+
+/** A member asks about its running task (task_ask_lead). The task waits for the answer (awaiting_clarification), its
+ *  deadline moved on; a task asks at most MAX_CLARIFICATIONS_PER_TASK times. */
+export function askClarification(team: Team, fromKey: string, args: { taskId?: unknown; question?: unknown; options?: unknown }, now: number): { task: Task; clarification: Clarification } | Fail {
+  const task = team.tasks.find((x) => x.id === String(args.taskId || ''));
+  if (!task || task.to !== fromKey) return fail('unknown', 'You have no such task.');
+  if (task.status === 'awaiting_clarification') return fail('busy', `Task ${task.id} already waits for an answer to your last question.`);
+  if (task.status !== 'running') return fail('bad', `Task ${task.id} is ${task.status}: there is nothing to ask about.`);
+  if (task.clarifications.length >= MAX_CLARIFICATIONS_PER_TASK) return fail('limit', `You asked ${MAX_CLARIFICATIONS_PER_TASK} questions on this task, the most allowed. Decide yourself and say so in task_submit, or submit with status "blocked" and say what you need.`);
+  const question = cleanText(args.question, MAX_QUESTION);
+  if (!question) return fail('bad', 'The question is empty.');
+  const options = (Array.isArray(args.options) ? args.options : []).map((x) => cleanLine(x, 200)).filter(Boolean).slice(0, MAX_OPTIONS);
+  const clarification: Clarification = { id: 'cl' + ++team.seq, askedAt: now, question, options, answeredAt: null, answeredBy: null, answer: null };
+  task.clarifications.push(clarification);
+  task.status = 'awaiting_clarification';
+  task.deadline += CLARIFY_EXTEND_MIN * 60_000;
+  return { task, clarification };
+}
+
+/** The answer to a member's question, from the lead (team_reply) or the creator (the page): the task runs again, with at
+ *  least CLARIFY_EXTEND_MIN minutes left. It costs no task from the budget and is not a redo. */
+export function replyClarification(team: Team, by: { lead?: string; creator?: boolean }, args: { taskId?: unknown; clarificationId?: unknown; answer?: unknown }, now: number): { task: Task; clarification: Clarification } | Fail {
+  if (!by.creator && by.lead !== team.lead) return fail('not_lead', 'Only the lead or the creator answers a member\'s question.');
+  const task = team.tasks.find((x) => x.id === String(args.taskId || ''));
+  if (!task) return fail('unknown', 'No such task.');
+  const q = openQuestion(task);
+  if (!q) return fail('bad', `Task ${task.id} is not waiting for an answer (${task.status}).`);
+  if (args.clarificationId !== undefined && args.clarificationId !== null && args.clarificationId !== '' && String(args.clarificationId) !== q.id) return fail('bad', `Task ${task.id} waits for an answer to ${q.id}, not ${cleanLine(args.clarificationId, 40)}.`);
+  const answer = cleanText(args.answer, MAX_ANSWER);
+  if (!answer) return fail('bad', 'The answer is empty.');
+  q.answer = answer; q.answeredAt = now; q.answeredBy = by.creator ? 'creator' : by.lead!;
+  task.status = 'running';
+  task.deadline = Math.max(task.deadline, now + CLARIFY_EXTEND_MIN * 60_000);
+  return { task, clarification: q };
+}
+
+/** A member's word on how far its running task is (task_progress). Shown to the views; not kept as news. */
+export function taskProgress(team: Team, fromKey: string, args: { taskId?: unknown; message?: unknown; pct?: unknown }, now: number): Task | null {
+  const task = team.tasks.find((x) => x.id === String(args.taskId || ''));
+  if (!task || task.to !== fromKey || task.status !== 'running') return null;
+  const message = cleanLine(args.message, 300);
+  if (!message) return null;
+  const pct = Number(args.pct);
+  task.progress = { message, updatedAt: now, ...(args.pct !== undefined && args.pct !== null && Number.isFinite(pct) ? { pct: Math.max(0, Math.min(100, Math.round(pct))) } : {}) };
+  return task;
 }
 
 /** The lead keeps the board: the goal, and decisions worth remembering across a change of lead. */
@@ -404,7 +643,9 @@ export function setLead(team: Team, live: Live[], key: unknown, now: number): tr
     if (x.to === k) { x.status = 'cancelled'; x.endedAt = now; x.note = 'The creator made this agent the lead.'; }
     else x.by = k;
   }
-  team.rounds = 0; team.paused = null; team.pausedRoot = null;
+  // consults were the old lead's thinking: they end (what was answered stays to read)
+  for (const c of team.consults) if (c.status === 'open') endThread(c, 'cancelled', 'The lead changed.', now);
+  team.rounds = 0; team.consultRounds = 0; team.paused = null; team.pausedRoot = null;
   addDecision(team, { at: now, by: 'creator', kind: 'handoff', text: `The creator made ${displayName(team, k, live)} the lead${from ? ` instead of ${displayName(team, from, live)}` : ''}.` });
   return true;
 }
@@ -431,13 +672,14 @@ export function configure(team: Team, live: Live[], op: Record<string, unknown>,
       delete team.members[key]; team.order = team.order.filter((k) => k !== key); delete team.offlineSince[key];
       // its open tasks have no one to do them any more
       for (const x of team.tasks) if (x.to === key && OPEN.has(x.status)) { x.status = 'failed'; x.endedAt = now; x.note = 'The creator removed this agent from the team.'; }
+      for (const { thread, turn } of openTurns(team)) if (turn.to === key) { turn.status = 'failed'; turn.endedAt = now; turn.note = 'The creator removed this agent from the team.'; thread.updatedAt = now; }
       if (team.lead === key) { team.lead = null; team.leadAuto = false; }
       return true;
     }
     case 'limits': team.limits = cleanLimits(op.limits as any, team.limits); return true;
     case 'resume': unpause(team); return true;
     case 'goal': team.board.goal = cleanText(op.goal, 1000); return true;
-    case 'clear': team.tasks = team.tasks.filter((x) => OPEN.has(x.status)); team.board.decisions = []; return true;
+    case 'clear': team.tasks = team.tasks.filter((x) => OPEN.has(x.status)); team.consults = team.consults.filter((c) => c.turns.some((x) => CONSULT_OPEN.has(x.status))); team.board.decisions = []; return true;
     default: return fail('bad', 'Unknown change.');
   }
 }
@@ -480,6 +722,7 @@ export interface TeamView {
   place: string; active: boolean; lead: string | null; epoch: number;
   members: { key: string; name: string; agent: string; agentId: string; role: string; preset: string; scope: string[]; caps: string[]; online: boolean; bridge: string | null; canTeam: boolean; ready: boolean }[];
   board: Team['board']; tasks: Task[]; rounds: number; paused: string | null; limits: Limits;
+  consults: ConsultThread[]; consultRounds: number;
 }
 export function view(place: string, team: Team, live: Live[]): TeamView {
   const keys = [...team.order.filter((k) => live.some((l) => l.key === k)), ...team.order.filter((k) => !live.some((l) => l.key === k))];
@@ -490,5 +733,6 @@ export function view(place: string, team: Team, live: Live[]): TeamView {
       return { key: k, name: m.name, agent: agentName(team, k, live), agentId: l?.agentId || k, role: m.role, preset: m.preset, scope: m.scope, caps: l?.caps || [], online: !!l, bridge: l?.bridge || null, canTeam: !!l?.team, ready: !!l && isReady(l) };
     }),
     board: team.board, tasks: team.tasks, rounds: team.rounds, paused: team.paused, limits: team.limits,
+    consults: team.consults, consultRounds: team.consultRounds,
   };
 }
