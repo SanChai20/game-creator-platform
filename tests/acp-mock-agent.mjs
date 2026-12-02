@@ -96,7 +96,7 @@ async function prompt({ sessionId, prompt: blocks }) {
     if (!srv) { await say('NO TEAM SERVER'); return { stopReason: 'end_turn' }; }
     const out = [];
     for (let i = 0; i < (Number(times) || 1); i++) {
-      const r = await fetch(srv.url, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 7 + i, method: 'tools/call', params: { name: tool, arguments: json ? JSON.parse(json) : {} } }) });
+      const r = await fetch(srv.url, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...Object.fromEntries((srv.headers || []).map((h) => [h.name, h.value])) }, body: JSON.stringify({ jsonrpc: '2.0', id: 7 + i, method: 'tools/call', params: { name: tool, arguments: json ? JSON.parse(json) : {} } }) });
       const j = await r.json();
       out.push('TOOL ' + (j.result?.isError ? 'ERROR ' : '') + (j.result?.content?.[0]?.text ?? JSON.stringify(j)));
     }

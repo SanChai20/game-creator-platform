@@ -118,8 +118,11 @@ async function main() {
   const sid = s.result.sessionId;
   assert.ok(sid);
   assert.equal(s.result._seen.mcpServers[0].name, 'hearthcade');
-  assert.match(s.result._seen.mcpServers[0].url, /^http:\/\/127\.0\.0\.1:\d+\/mcp\//);
-  assert.deepEqual(s.result._seen.mcpServers[0].headers, [], 'the access token never reaches the agent');
+  assert.match(s.result._seen.mcpServers[0].url, /^http:\/\/127\.0\.0\.1:\d+\/mcp$/, 'a fixed path: no secret in the address');
+  const auth = s.result._seen.mcpServers[0].headers;
+  assert.equal(auth.length, 1);
+  assert.equal(auth[0].name, 'Authorization');
+  assert.match(auth[0].value, /^Bearer [A-Za-z0-9_-]{20,}$/, 'the agent gets only the local server\'s own token, never the access token');
   assert.match(s.result._seen.systemPrompt.content[0].text, /HearthCade workbench/);
   const hi = await v1.rpc(B, 'session/prompt', { sessionId: sid, prompt: [{ type: 'text', text: 'hello' }] });
   assert.equal(hi.result.stopReason, 'end_turn');

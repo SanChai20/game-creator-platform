@@ -1,6 +1,6 @@
 // The workbench bridge's ACP client (acp-bridge/core.mjs) against a real ACP agent process (tests/acp-mock-agent.mjs):
 // initialize, sessions, streaming, permission requests answered from several pages at once, cancelling, the method
-// allow-list, transcript replay, crashes and restarts, and a burst of traffic.
+// allow-list, transcript replay, crashes and restarts, a burst of traffic, and the token of the local MCP server (local.mjs).
 import { readdirSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -14,6 +14,8 @@ import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { estimateSize, watchNpxDownload } from '../acp-bridge/download.mjs';
 import { BridgeCore, VIEW_METHODS, agentError, splitCommand, systemFolder, winCommandLine } from '../acp-bridge/core.mjs';
+import { localGate, localMcp, newLocalToken, startLocalServer, MCP_TOKEN_ENV, MCP_URL_ENV } from '../acp-bridge/local.mjs';
+import { request as httpRequest } from 'node:http';
 
 const MOCK = fileURLToPath(new URL('./acp-mock-agent.mjs', import.meta.url));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -447,7 +449,7 @@ test('stress: 8 sessions in parallel, a 2 MB answer, 500 quick prompts in a row'
   h.out.length = 0;
   h.core.sendTranscript('late', ids[1]);
   const parts = h.out.filter((m) => m.type === 'transcript' && m.to === 'late');
-  assert.ok(parts.length > 1 && parts.at(-1).done && parts[0].first);
+  assert.ok(parts.length > 1 && parts.at(-1).done && parts[0].reset && !parts[1].reset);
   assert.equal(parts.reduce((a, p) => a + p.entries.length, 0), s.entries.length);
   console.log(`  stress took ${Date.now() - t0} ms`);
   h.core.stop();
@@ -499,4 +501,214 @@ test('kept between runs: sessions, conversations and settings come back; earlier
   // the agents started in a folder
   const s = store(); s.addAgent('codex-acp', 1); s.addAgent('codex-acp', 2); s.addAgent('claude-acp', 1); s.removeAgent('codex-acp', 1);
   assert.deepEqual(store().agents(), [{ id: 'codex-acp', instance: 2 }, { id: 'claude-acp', instance: 1 }]);
+});
+
+// ----- V2 PR 1: the local server's token (acp-bridge/local.mjs) --------------------------------------------------------
+
+/** A raw request to the local server, with the headers exactly as given (fetch would set Host itself). */
+function raw(url, headers, body = '') {
+  const u = new URL(url);
+  return new Promise((ok, no) => {
+    const r = httpRequest({ host: u.hostname, port: u.port, path: u.pathname, method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), ...headers }, setHost: !('host' in headers) }, (res) => {
+      let text = ''; res.on('data', (d) => { text += d; }); res.on('end', () => ok({ status: res.statusCode, text }));
+    });
+    r.on('error', no); r.end(body);
+  });
+}
+
+test('local server: only a request with this run\'s token, addressed to 127.0.0.1 and this port, from no page, is served', async () => {
+  const token = newLocalToken(), seen = [];
+  assert.match(token, /^[\w-]{32}$/);
+  assert.notEqual(token, newLocalToken(), 'a new token every run');
+  const srv = await startLocalServer(token, async (req, res) => { seen.push(req.url); res.writeHead(200).end('ok'); });
+  try {
+    const port = new URL(srv.url).port, url = srv.url + '/team';
+    assert.equal((await raw(url, {})).status, 401, 'no Authorization header');
+    assert.equal((await raw(url, { authorization: 'Bearer ' + token.slice(1) + 'x' })).status, 401, 'a wrong token');
+    assert.equal((await raw(url, { authorization: token })).status, 401, 'not a Bearer header');
+    assert.equal((await raw(url, { authorization: 'Bearer ' + token, host: `localhost:${port}` })).status, 403, 'another host name (DNS rebinding)');
+    assert.equal((await raw(url, { authorization: 'Bearer ' + token, host: '127.0.0.1:1' })).status, 403, 'another port');
+    assert.equal((await raw(url, { authorization: 'Bearer ' + token, origin: 'http://evil.example' })).status, 403, 'a browser page');
+    assert.deepEqual(seen, [], 'nothing turned down reached the handler');
+    const ok = await raw(url, { authorization: 'Bearer ' + token });
+    assert.equal(ok.status, 200); assert.equal(ok.text, 'ok'); assert.deepEqual(seen, ['/team']);
+    // the gate on its own
+    assert.equal(localGate({ headers: { host: '127.0.0.1:5', authorization: 'Bearer t' } }, 't', 5), 0);
+    assert.equal(localGate({ headers: { host: '127.0.0.1:5', authorization: 'Bearer ' } }, '', 5), 401, 'no token, no access');
+  } finally { srv.close(); }
+});
+
+test('local server: the token reaches the agent as a header or in the stdio helper\'s environment, never on a command line', async () => {
+  const token = newLocalToken(), url = 'http://127.0.0.1:9/mcp', script = '/opt/hc/bin/hearthcade-acp.mjs';
+  const m = localMcp(url, token, script);
+  assert.deepEqual(m.stdio.args, [script, '--mcp-stdio']);
+  assert.ok(!JSON.stringify([m.stdio.command, ...m.stdio.args]).includes(token) && !m.stdio.args.join(' ').includes('127.0.0.1'), 'no address or token in argv');
+  for (const env of [{}, { MOCK_NO_HTTP: '1' }]) {
+    const h = harness(env, { mcp: m, teamMcp: localMcp('http://127.0.0.1:9/team', token, script) });
+    await h.core.start();
+    const s = await h.rpc('v1', 'session/new', {});
+    const servers = s.result._seen.mcpServers;
+    if (!env.MOCK_NO_HTTP) {
+      assert.deepEqual(servers.map((x) => [x.type, x.name, x.url]), [['http', 'hearthcade', url], ['http', 'workbench', 'http://127.0.0.1:9/team']]);
+      for (const x of servers) assert.deepEqual(x.headers, [{ name: 'Authorization', value: 'Bearer ' + token }]);
+    } else {
+      for (const x of servers) {
+        assert.deepEqual(x.args, [script, '--mcp-stdio']);
+        assert.ok(!x.args.some((a) => a.includes(token) || a.includes('127.0.0.1')));
+        assert.equal(x.env.find((e) => e.name === MCP_TOKEN_ENV).value, token);
+      }
+      assert.deepEqual(servers.map((x) => x.env.find((e) => e.name === MCP_URL_ENV).value), [url, 'http://127.0.0.1:9/team']);
+    }
+    h.core.stop();
+  }
+});
+
+test('the stdio helper: reads its server and token from the environment and sends the token; without them it does not start', async () => {
+  const BIN = fileURLToPath(new URL('../acp-bridge/bin/hearthcade-acp.mjs', import.meta.url));
+  const token = newLocalToken(), auths = [];
+  const srv = await startLocalServer(token, async (req, res) => {
+    let body = ''; for await (const ch of req) body += ch;
+    auths.push(req.headers.authorization);
+    const msg = JSON.parse(body);
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { echo: msg.method } }));
+  });
+  const run = (env, input) => new Promise((ok) => {
+    const p = spawn(process.execPath, [BIN, '--mcp-stdio'], { env: { PATH: process.env.PATH, ...env } });
+    let out = ''; p.stdout.on('data', (d) => { out += d; });
+    p.on('exit', (code) => ok({ code, out, argv: p.spawnargs }));
+    p.stdin.end(input);
+  });
+  try {
+    const r = await run({ [MCP_URL_ENV]: srv.url + '/mcp', [MCP_TOKEN_ENV]: token }, JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) + '\n');
+    assert.equal(r.code, 0);
+    assert.deepEqual(JSON.parse(r.out.trim()), { jsonrpc: '2.0', id: 1, result: { echo: 'tools/list' } });
+    assert.deepEqual(auths, ['Bearer ' + token]);
+    assert.ok(!r.argv.join(' ').includes(token) && !r.argv.join(' ').includes(srv.url), 'its command line names neither');
+    // a wrong token: the server turns it down and the agent hears the call failed
+    const bad = await run({ [MCP_URL_ENV]: srv.url + '/mcp', [MCP_TOKEN_ENV]: 'nope' }, JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }) + '\n');
+    assert.match(JSON.parse(bad.out.trim()).error.message, /HTTP 401/);
+    assert.equal((await run({ [MCP_URL_ENV]: srv.url + '/mcp' }, '')).code, 2, 'no token: it does not start');
+  } finally { srv.close(); }
+});
+
+// ----- V2 PR 3: transcript_since, by _seq (Task 1.7) -------------------------------------------------------------------
+import { register } from 'node:module';
+register('./ts-hook.mjs', import.meta.url);
+const { applyBatch, applyUpdate } = await import('../web/src/workbench/sync.ts');
+
+/** A bridge with no agent, and a session to record into. */
+function recorder() {
+  const out = [];
+  const core = new BridgeCore({ agent: { id: 'x', name: 'X', command: 'true', args: [] }, cwd: tmpdir(), send: (m) => out.push(structuredClone(m)) });
+  core.session('s1', {});
+  const say = (text, messageId = 'm1') => core.record('s1', { sessionUpdate: 'agent_message_chunk', messageId, content: { type: 'text', text } });
+  const tool = (id) => core.record('s1', { sessionUpdate: 'tool_call', toolCallId: id, title: id });
+  return { core, out, say, tool };
+}
+/** A page as web/src/workbench/store.ts keeps a session: its entries and the highest seq it has. */
+function page() {
+  const p = { list: [], seq: 0, waiting: false, asked: [] };
+  p.take = (m) => {
+    if (m.type === 'transcript') { if (m.reset) { p.list = []; p.seq = 0; } p.seq = applyBatch(p.list, m.entries, p.seq); if (m.done) p.waiting = false; return; }
+    if (m.type !== 'update' || p.waiting) return;
+    const r = applyUpdate(p.list, p.seq, m);
+    if (r === 'ok') p.seq = m.seq;
+    if (r === 'gap') { p.waiting = true; p.asked.push(p.seq); }
+  };
+  return p;
+}
+const strip = (list) => list.map((e) => ({ ...e }));
+
+test('transcript_since: every entry has _id and _seq; a streamed chunk moves its entry\'s _seq; a page asks for what changed', () => {
+  const { core, out, say, tool } = recorder();
+  say('Hel'); say('lo');
+  const [u1, u2] = out.filter((m) => m.type === 'update');
+  assert.equal(u1.entry._id, u1.seq); assert.equal(u1.entry._seq, u1.seq); assert.equal(u1.merge, undefined);
+  assert.equal(u2.merge, true); assert.equal(u2.entry._id, u1.seq, 'text for the entry made by the first chunk'); assert.equal(u2.entry._seq, u2.seq);
+  const s = core.sessions.get('s1');
+  assert.equal(s.entries.length, 1); assert.equal(s.entries[0]._seq, u2.seq, 'the entry changed with the second chunk');
+  tool('t1');
+  const mid = u2.seq;
+  say(' world', 'm2'); say('!', 'm2'); tool('t2');
+  // what changed after mid: the three newer entries, never the first (unchanged since)
+  out.length = 0;
+  core.onView({ type: 'transcript_since', from: 'v1', sessionId: 's1', afterSeq: mid - 1 });
+  let tr = out.filter((m) => m.type === 'transcript');
+  assert.equal(tr.length, 1); assert.equal(tr[0].reset, false); assert.equal(tr[0].done, true); assert.equal(tr[0].to, 'v1');
+  assert.deepEqual(tr[0].entries.map((e) => e.toolCallId || e.content?.text), ['Hello', 't1', ' world!', 't2'], 'the entry whose last change is after it comes whole');
+  out.length = 0;
+  core.onView({ type: 'transcript_since', from: 'v1', sessionId: 's1', afterSeq: mid });
+  assert.deepEqual(out[0].entries.map((e) => e.toolCallId || e.content?.text), ['t1', ' world!', 't2']);
+  // nothing newer: one empty message, done, so the page stops showing it as loading
+  out.length = 0;
+  core.onView({ type: 'transcript_since', from: 'v1', sessionId: 's1', afterSeq: core.seq });
+  assert.deepEqual(out.map((m) => [m.type, m.entries.length, m.reset, m.done]), [['transcript', 0, false, true]]);
+  // from 0, or no seq: the whole transcript, reset
+  out.length = 0;
+  core.onView({ type: 'transcript_since', from: 'v1', sessionId: 's1' });
+  assert.equal(out[0].reset, true); assert.equal(out[0].entries.length, 4);
+  // a page that says hello with what it holds gets only what is newer
+  out.length = 0;
+  core.onView({ type: 'hello', from: 'v2', since: { s1: mid } });
+  tr = out.filter((m) => m.type === 'transcript');
+  assert.equal(tr[0].reset, false); assert.equal(tr[0].entries.length, 3);
+});
+
+test('transcript_since: entries the page never got were dropped (a long session): the whole transcript again, reset', () => {
+  const { core, out, tool } = recorder();
+  tool('first');
+  const had = core.seq;
+  for (let i = 0; i < 20_005; i++) tool('t' + i);
+  const s = core.sessions.get('s1');
+  assert.ok(s.trimmed && s.trimmedSeq > had);
+  out.length = 0;
+  core.onView({ type: 'transcript_since', from: 'v1', sessionId: 's1', afterSeq: had });
+  const tr = out.filter((m) => m.type === 'transcript');
+  assert.equal(tr[0].reset, true, 'the page cannot be brought up to date: it starts again');
+  assert.ok(tr.slice(1).every((m) => !m.reset), 'only the first batch resets');
+  assert.equal(tr.reduce((n, m) => n + m.entries.length, 0), s.entries.length);
+  // a page that has everything up to the trimmed ones does not need it all
+  out.length = 0;
+  core.onView({ type: 'transcript_since', from: 'v1', sessionId: 's1', afterSeq: core.seq - 2 });
+  assert.equal(out[0].reset, false); assert.equal(out[0].entries.length, 2);
+});
+
+test('the page (web/src/workbench/sync.ts): nothing twice, nothing older over newer, a reconnect brings it level', () => {
+  const { core, out, say, tool } = recorder();
+  const p = page();
+  const deliver = () => { for (const m of out.splice(0)) p.take(m); };
+  say('Hel'); tool('t1'); say('A', 'm2'); say('B', 'm2');
+  deliver();
+  assert.deepEqual(strip(p.list), strip(core.sessions.get('s1').entries));
+  // the same update again (sent twice on a reconnect): ignored
+  const again = { type: 'update', sessionId: 's1', seq: p.seq, entry: { sessionUpdate: 'agent_message_chunk', messageId: 'm2', content: { type: 'text', text: 'B' }, _id: p.list.at(-1)._id, _seq: p.seq }, merge: true };
+  p.take(again);
+  assert.equal(p.list.at(-1).content.text, 'AB');
+  // the page loses its connection while the agent keeps streaming: the updates never reach it
+  say('C', 'm2'); tool('t2'); say('D', 'm3');
+  out.length = 0;
+  // the first update it sees afterwards adds to an entry it does not have as its last: a gap, so it asks
+  say('E', 'm3');
+  deliver();
+  assert.equal(p.waiting, true); assert.equal(p.asked.length, 1);
+  // updates while it waits are not applied (what it asked for carries them)
+  say('F', 'm3');
+  const held = out.splice(0); for (const m of held) p.take(m);
+  core.onView({ type: 'transcript_since', from: 'v1', sessionId: 's1', afterSeq: p.asked[0] });
+  deliver();
+  assert.equal(p.waiting, false);
+  assert.deepEqual(strip(p.list), strip(core.sessions.get('s1').entries), 'level with the bridge: no entry twice, no text lost');
+  assert.equal(p.list.at(-1).content.text, 'DEF');
+  // an older copy of an entry arriving late never replaces the newer one; a missing one goes where its _id puts it
+  const last = p.list.at(-1);
+  applyBatch(p.list, [{ ...last, _seq: last._seq - 1, content: { type: 'text', text: 'D' } }], p.seq);
+  assert.equal(p.list.at(-1).content.text, 'DEF');
+  const list = [{ sessionUpdate: 'x', _id: 1, _seq: 1 }, { sessionUpdate: 'x', _id: 5, _seq: 5 }];
+  assert.equal(applyBatch(list, [{ sessionUpdate: 'y', _id: 3, _seq: 7 }], 5), 7);
+  assert.deepEqual(list.map((e) => e._id), [1, 3, 5]);
+  assert.equal(applyUpdate(list, 7, { seq: 7, entry: { sessionUpdate: 'z' } }), 'skip');
+  // reset: the page starts again from what the bridge sends
+  core.onView({ type: 'transcript_since', from: 'v1', sessionId: 's1', afterSeq: 0 });
+  deliver();
+  assert.deepEqual(strip(p.list), strip(core.sessions.get('s1').entries));
 });

@@ -2288,7 +2288,6 @@
  "Post to players": "플레이어에게 게시",
  "Post-apocalyptic": "포스트 아포칼립스",
  "Posted. Your players will see it on the game page and under the bell.": "게시했습니다. 플레이어는 게임 페이지와 알림에서 볼 수 있습니다.",
- "Prefer to talk to each agent yourself? Switch the team to side by side and every agent works on its own.": "에이전트와 하나씩 직접 대화하고 싶다면 팀을 '나란히'로 바꾸세요. 각 에이전트가 따로 작업합니다.",
  "Presentation": "표현",
  "Press Esc for the game menu.": "Esc를 누르면 게임 메뉴가 열립니다.",
  "Press Esc to go back to the game.": "Esc 키를 누르면 게임으로 돌아갑니다.",
@@ -4364,5 +4363,7 @@
  "Use whole numbers: tasks 1 to 50, redos 0 to 5, minutes 2 to 120.": "정수로 입력하세요: 작업 1~50, 재작업 0~5, 분 2~120.",
  "\"{x}\" is not a folder inside this one. Write a path like assets/art.": "\"{x}\"은(는) 이 폴더 안의 폴더가 아닙니다. assets/art 같은 경로를 쓰세요.",
  "The agent is still working on your last message": "에이전트가 아직 지난 메시지를 처리하고 있습니다",
- "decision must be \"approve\" or \"deny\".": "decision은 \"approve\" 또는 \"deny\"여야 합니다."
+ "decision must be \"approve\" or \"deny\".": "decision은 \"approve\" 또는 \"deny\"여야 합니다.",
+ "This command may write outside the agent's folders": "이 명령은 에이전트의 폴더 밖에 쓸 수 있습니다",
+ "It may only write in {folders}. Allow it only if it stays there; the files it changes are listed in its report.": "{folders} 안에서만 쓸 수 있습니다. 그 안에 머무를 때만 허용하세요. 바뀐 파일은 보고서에 나옵니다."
 }

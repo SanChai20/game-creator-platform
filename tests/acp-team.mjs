@@ -6,11 +6,23 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { register } from 'node:module';
 import { readFileSync } from 'node:fs';
+// the hub itself (src/acp.ts) runs here too, with a stand-in for the Workers runtime's DurableObject base class, and its
+// JSON imports read as modules
+const shim = 'data:text/javascript,' + encodeURIComponent('export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint {}');
+register('data:text/javascript,' + encodeURIComponent(`import { readFile } from 'node:fs/promises';
+export async function resolve(s, c, n) { return s === 'cloudflare:workers' ? { url: ${JSON.stringify(shim)}, shortCircuit: true } : n(s, c); }
+export async function load(u, c, n) { return u.startsWith('file:') && u.endsWith('.json') && !c.importAttributes?.type ? { format: 'module', source: 'export default ' + await readFile(new URL(u), 'utf8'), shortCircuit: true } : n(u, c); }`));
 register('./ts-hook.mjs', import.meta.url);
+globalThis.Cloudflare ??= { compatibilityFlags: { global_fetch_strictly_public: true } };   // as wrangler.jsonc sets it
 const T = await import('../src/acp-team.ts');
+const { KeyedLock, TeamStore } = await import('../src/acp-store.ts');
+const { AcpHub, CLOSE } = await import('../src/acp.ts');
 
 const live = (key, extra = {}) => ({ bridge: 'b-' + key, key, agent: key[0].toUpperCase() + key.slice(1), agentId: key, caps: [], team: true, at: extra.at ?? 0, ...extra });
 const NOW = 1_700_000_000_000;
+/** A message from the creator to the lead, as the lead's bridge reports it: this lead term, the next number of its run. */
+let turnSeq = 0;
+const turn = (team, key) => T.creatorTurn(team, key, { epoch: team.epoch, turnSeq: ++turnSeq, bridge: 'b-' + key });
 function setup(keys = ['claude', 'codex', 'gemini']) {
   const team = T.newTeam(), l = keys.map((k, i) => live(k, { at: i }));
   T.join(team, l, NOW);
@@ -30,8 +42,8 @@ test('joining: members in the order they came, the first that can lead leads, an
   assert.equal(back.members.codex.name, 'Art');
   assert.equal(back.lead, 'claude');
   // a damaged copy still loads
-  const bad = T.loadTeam({ mode: 'weird', members: { x: null, y: { name: 5, scope: ['../../etc', 'assets'] } }, order: [1, 'zz'], limits: { maxRounds: 999, maxRework: -3 }, tasks: 'no' });
-  assert.equal(bad.mode, 'lead');
+  const bad = T.loadTeam({ mode: 'parallel', members: { x: null, y: { name: 5, scope: ['../../etc', 'assets'] } }, order: [1, 'zz'], limits: { maxRounds: 999, maxRework: -3 }, tasks: 'no' });
+  assert.ok(!('mode' in bad), 'the old team mode is gone (V2): a stored one is dropped');
   assert.deepEqual(Object.keys(bad.members), ['y']);
   assert.deepEqual(bad.members.y.scope, ['assets']);
   assert.deepEqual(bad.order, ['y']);
@@ -39,17 +51,16 @@ test('joining: members in the order they came, the first that can lead leads, an
   assert.deepEqual(bad.tasks, []);
 });
 
-test('active only with two agents, in lead mode, with the lead connected', () => {
+test('active only with two agents, with the lead connected', () => {
   const { team, l } = setup(['claude', 'codex']);
   assert.equal(T.isActive(team, l), true);
   assert.equal(T.isActive(team, [l[0]]), false, 'one agent: silent');
   assert.equal(T.isActive(team, [l[1], live('gemini')]), false, 'the lead left');
-  // lead is the only mode: an older console's switch to side by side changes nothing, and a stored one loads as lead
-  assert.equal(T.configure(team, l, { op: 'mode', mode: 'parallel' }, NOW), true);
+  // the old mode switch is gone (V2): asking for it is an unknown change, and the view has no mode
+  assert.equal(T.configure(team, l, { op: 'mode', mode: 'parallel' }, NOW).error, 'Unknown change.');
   assert.equal(T.isActive(team, l), true);
   const v = T.view('p', team, l);
-  assert.equal(v.active, true); assert.equal(v.mode, 'lead');
-  assert.equal(T.loadTeam({ ...team, mode: 'parallel' }).mode, 'lead');
+  assert.equal(v.active, true); assert.ok(!('mode' in v));
 });
 
 test('dispatch: only the lead, only to a member here that can take tasks, never to itself', () => {
@@ -96,9 +107,9 @@ test('limits: tasks per message pause the team; the creator\'s next message or "
   assert.equal(over.code, 'limit');
   assert.match(team.paused, /3 tasks/);
   assert.equal(T.dispatch(team, l, 'claude', { to: 'codex', task: 'again' }, NOW).code, 'paused', 'stays paused');
-  assert.equal(T.creatorTurn(team, 'codex'), false, 'only the lead\'s creator turn counts');
+  assert.equal(turn(team, 'codex'), false, 'only the lead\'s creator turn counts');
   assert.ok(team.paused);
-  assert.equal(T.creatorTurn(team, 'claude'), true);
+  assert.equal(turn(team, 'claude'), true);
   assert.equal(team.paused, null); assert.equal(team.rounds, 0);
   assert.ok(T.dispatch(team, l, 'claude', { to: 'codex', task: 'again' }, NOW).task);
   for (let i = 0; i < 2; i++) T.dispatch(team, l, 'claude', { to: 'gemini', task: 'more' + i }, NOW);
@@ -206,13 +217,13 @@ test('the board: only the lead writes it; the creator\'s interventions are recor
   assert.equal(T.intervened(team, l, 'codex', '  ', [], NOW), null);
 });
 
-test('the creator\'s settings: mode, names, roles, folders, limits, forgetting an agent', () => {
+test('the creator\'s settings: names, roles, folders, limits, forgetting an agent', () => {
   const { team, l } = setup();
   const q = T.dispatch(team, l, 'claude', { to: 'codex', task: 'queued one' }, NOW).task;
   const r = T.dispatch(team, l, 'claude', { to: 'gemini', task: 'running one' }, NOW).task;
   T.taskUpdate(team, 'gemini', { taskId: r.id, status: 'running' }, NOW);
-  T.configure(team, l, { op: 'mode', mode: 'parallel' }, NOW + 5);
-  assert.equal(q.status, 'queued', 'an old console asking for side by side ends nothing');
+  assert.ok(T.configure(team, l, { op: 'mode', mode: 'parallel' }, NOW + 5).error, 'no mode switch any more');
+  assert.equal(q.status, 'queued', 'and asking for one ends nothing');
   assert.equal(r.status, 'running');
   // a folder outside this one is an error the creator sees, never dropped quietly; nothing else of the change is kept
   for (const bad of ['/etc', 'C:\\x', '../up', 'a/../../b', '~/x']) assert.match(T.configure(team, l, { op: 'member', member: 'codex', name: 'nope', scope: ['assets', bad] }, NOW).error, /not a folder inside this one/, bad);
@@ -243,7 +254,7 @@ test('the task list keeps its size: old finished tasks go, open ones stay', () =
   T.configure(team, l, { op: 'limits', limits: { maxRounds: 50 } }, NOW);
   const open = T.dispatch(team, l, 'claude', { to: 'gemini', task: 'long one' }, NOW).task;
   for (let i = 0; i < 70; i++) {
-    if (team.rounds >= 50) T.creatorTurn(team, 'claude');
+    if (team.rounds >= 50) turn(team, 'claude');
     const r = T.dispatch(team, l, 'claude', { to: 'codex', task: 'n' + i }, NOW).task;
     T.taskUpdate(team, 'codex', { taskId: r.id, status: 'done' }, NOW);
   }
@@ -279,7 +290,7 @@ test('fuzz: whatever agents and pages send, at most one lead, a task\'s status o
     switch (Math.floor(rnd() * 9)) {
       case 0: case 1: T.dispatch(team, l, rnd() > 0.3 ? team.lead : who, { to: pick([...keys, 'x', '']), task: pick(['do it', '', 'x'.repeat(50)]), revises: rnd() > 0.7 ? pick(team.tasks)?.id : undefined }, now); break;
       case 2: { const t = pick(team.tasks); if (t) T.taskUpdate(team, rnd() > 0.2 ? t.to : who, { taskId: t.id, status: pick(['running', 'done', 'failed', 'blocked', 'zzz']) }, now); break; }
-      case 3: T.creatorTurn(team, who); break;
+      case 3: turn(team, who); break;
       case 4: T.configure(team, l, { op: pick(['mode', 'lead', 'resume', 'limits', 'member', 'forget']), mode: pick(['lead', 'parallel']), member: who, limits: { maxRounds: rnd() * 60 }, name: 'n' }, now); break;
       case 5: T.sweep(team, l, now); break;
       case 6: { const t = pick(team.tasks); if (t) T.cancelTask(team, t.id, rnd() > 0.5 ? { creator: true } : { lead: who }, now); break; }
@@ -302,7 +313,8 @@ test('fuzz: whatever agents and pages send, at most one lead, a task\'s status o
 test('the relay forwards only a page\'s own kinds of message to an agent, and keys teams by the machine\'s link', () => {
   // the source is checked as text (the Worker module imports cloudflare:workers): a page cannot send the hub's messages
   const text = require_('src/acp.ts');
-  assert.match(text, /VIEW_TO_BRIDGE = new Set\(\['hello', 'transcript', 'rpc', 'cancel', 'answer', 'restart', 'launch', 'quit'\]\)/);
+  assert.match(text, /VIEW_TO_BRIDGE = new Set\(\['hello', 'transcript_since', 'rpc', 'cancel', 'answer', 'restart', 'launch', 'quit', 'focus_session'\]\)/);
+  assert.doesNotMatch(text, /VIEW_TO_BRIDGE[^\n]*'transcript'/, 'a page asks for what changed since its seq, never the old whole transcript');
   assert.match(text, /if \(!VIEW_TO_BRIDGE\.has\(m\.type\)\) return;/);
   assert.match(require_('src/acp-team.ts'), /return String\(link\) \+ '\|' \+ folderKey\(meta\.cwd, meta\.os\)/);
   assert.match(text, /export const \{ teamPlace, memberKey, folderKey, agentPlaceKey \} = Team;/);
@@ -368,7 +380,7 @@ test('redos count the whole chain, and "continue" after a redo pause allows one 
   T.taskUpdate(team, 'codex', { taskId: t4.task.id, status: 'done' }, NOW);
   assert.equal(T.dispatch(team, l, 'claude', { to: 'codex', task: 'again', revises: t4.task.id }, NOW).code, 'limit', 'and only one');
   // kept across a reload
-  T.creatorTurn(team, 'claude');
+  turn(team, 'claude');
   assert.equal(T.loadTeam(JSON.parse(JSON.stringify(team))).reworkExtra[t1.id], 2);
 });
 
@@ -416,4 +428,136 @@ test('the same agent twice in a folder: each run is its own member', () => {
   assert.deepEqual(team.order, ['codex-acp', 'codex-acp#2']);
   assert.equal(T.displayName(team, 'codex-acp#2'), 'Codex 2', 'away: its name as last seen');
   assert.equal(T.displayName(T.newTeam(), 'codex-acp#2'), 'codex-acp 2', 'never seen: its key as words');
+});
+
+// ----- V2 PR 1: the hub's records are written one at a time, and a replaced run loses its grant ------------------------
+const tick = () => new Promise((r) => setTimeout(r, Math.random() * 4));
+/** Durable Object storage where every call takes a little while, in no fixed order: the races of a real hub. */
+function slowStorage() {
+  const data = new Map(), log = [];
+  return {
+    data, log,
+    async get(k) { await tick(); return data.has(k) ? structuredClone(data.get(k)) : undefined; },
+    async put(k, v) { await tick(); log.push(['put', k]); data.set(k, structuredClone(v)); },
+    async delete(k) { await tick(); log.push(['delete', k]); return data.delete(k); },
+    async getAlarm() { return data.get('\0alarm') ?? null; }, async setAlarm(t) { data.set('\0alarm', t); }, async deleteAlarm() { data.delete('\0alarm'); },
+    async deleteAll() { data.clear(); },
+  };
+}
+
+test('the hub\'s records: one write at a time per place, in order; a failed write does not stop the next', async () => {
+  const lock = new KeyedLock(), order = [];
+  const job = (k, n, ms, fail) => lock.run(k, async () => { await new Promise((r) => setTimeout(r, ms)); order.push(k + n); if (fail) throw new Error('x'); return n; });
+  const r = await Promise.allSettled([job('a', 1, 15), job('a', 2, 1, true), job('a', 3, 1), job('b', 1, 5)]);
+  assert.deepEqual(r.map((x) => x.status), ['fulfilled', 'rejected', 'fulfilled', 'fulfilled']);
+  assert.deepEqual(order.filter((x) => x[0] === 'a'), ['a1', 'a2', 'a3'], 'a place\'s writes keep their order');
+  assert.ok(order.indexOf('b1') < order.indexOf('a1'), 'another place does not wait for it');
+  assert.equal(lock.size, 0, 'nothing is kept once the writes are done');
+});
+
+test('the hub\'s records: places saved at the same moment all stay in the list (P0-3)', async () => {
+  const st = slowStorage();
+  const store = new TeamStore(st, { max: 200, busy: async () => false, forget: () => {} });
+  const places = Array.from({ length: 40 }, (_, i) => 'acl_' + i + '|/game');
+  await Promise.all(places.flatMap((p) => [store.save(p, { n: 1 }), store.save(p, { n: 2 })]));
+  assert.deepEqual([...st.data.get('teams')].sort(), [...places].sort());
+  assert.deepEqual((await store.places()).sort(), [...places].sort());
+  for (const p of places) assert.deepEqual(st.data.get('team:' + p), { n: 2 }, 'the last write of a place wins');
+  // the list is written once per new place, never again for a place it has
+  assert.equal(st.log.filter(([op, k]) => op === 'put' && k === 'teams').length, places.length);
+  // a hub that starts again reads the list once and adds to it
+  const again = new TeamStore(st, { max: 200, busy: async () => false, forget: () => {} });
+  await Promise.all([again.save('acl_x|/a', {}), again.save('acl_y|/b', {})]);
+  assert.equal(st.data.get('teams').length, 42);
+});
+
+test('the hub\'s records: past the limit the oldest place without open tasks is forgotten, never the one just saved', async () => {
+  const st = slowStorage(), forgot = [];
+  const busy = new Set(['p0']);
+  const store = new TeamStore(st, { max: 3, busy: async (p) => busy.has(p), forget: (p) => forgot.push(p) });
+  for (const p of ['p0', 'p1', 'p2']) await store.save(p, { p });
+  await Promise.all([store.save('p3', { p: 'p3' }), store.save('p4', { p: 'p4' })]);
+  assert.deepEqual([...st.data.get('teams')].sort(), ['p0', 'p3', 'p4'], 'p0 has open tasks and stays; p1 and p2 go');
+  assert.deepEqual(forgot, ['p1', 'p2']);
+  assert.ok(!st.data.has('team:p1') && !st.data.has('team:p2') && st.data.has('team:p0'));
+  // every place busy: the new one is kept, the list is one over until a place is free again
+  busy.add('p3'); busy.add('p4');
+  await store.save('p5', {});
+  assert.deepEqual([...st.data.get('teams')].sort(), ['p0', 'p3', 'p4', 'p5']);
+  store.reset();
+  assert.deepEqual((await store.places()).sort(), ['p0', 'p3', 'p4', 'p5'], 'after a reset the list is read again');
+});
+
+/** A hub with fake sockets, storage, D1 and OAuth KV, as a Durable Object without env.OAUTH_PROVIDER has them. */
+function hub() {
+  const st = slowStorage(), sockets = [], waits = [], sql = [], kv = new Map([['grant:u1:g-old', '{}'], ['token:u1:g-old:t1', '{}'], ['grant:u1:g-new', '{}']]);
+  const ctx = { storage: st, getWebSockets: () => sockets.filter((w) => !w.closed), acceptWebSocket: (w) => sockets.push(w), waitUntil: (p) => waits.push(p) };
+  const DB = { prepare: (q) => ({ bind: (...a) => ({ first: async () => { sql.push([q, a]); return /RETURNING grant_id/.test(q) ? { grant_id: a[1] === 'b-old' ? 'g-old' : null } : null; }, run: async () => { sql.push([q, a]); }, all: async () => ({ results: [] }) }) }) };
+  const OAUTH_KV = {
+    list: async ({ prefix }) => ({ keys: [...kv.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })), list_complete: true }),
+    delete: async (k) => { kv.delete(k); },
+  };
+  const h = new AcpHub(ctx, { DB, OAUTH_KV });
+  const socket = (tag) => { const w = { sent: [], closed: null, att: structuredClone(tag), serializeAttachment(a) { this.att = structuredClone(a); }, deserializeAttachment() { return this.att; }, send(d) { this.sent.push(JSON.parse(d)); }, close(code, reason) { this.closed ??= { code, reason }; } }; sockets.push(w); return w; };
+  return { h, st, socket, waits, sql, kv };
+}
+
+test('the hub: teams saved at the same moment all stay in its list, and the alarm walks every one of them', async () => {
+  const { h, st } = hub();
+  const places = Array.from({ length: 12 }, (_, i) => 'acl_' + i + '|/game');
+  await Promise.all(places.map((p) => h.saveTeam(p, T.newTeam())));
+  assert.deepEqual([...st.data.get('teams')].sort(), [...places].sort());
+  const read = [];
+  const get = st.get; st.get = async (k) => { read.push(k); return get(k); };
+  h.teamCache.clear();
+  await h.alarm();
+  assert.deepEqual(read.filter((k) => k.startsWith('team:')).sort(), places.map((p) => 'team:' + p).sort());
+  await h.purge();
+  assert.equal(st.data.size, 0);
+  assert.deepEqual(await h.teamStore.places(), [], 'a deleted account starts from nothing');
+});
+
+test('the hub: a run replaced by a newer one in its folder is stopped and its OAuth grant revoked (P0-4)', async () => {
+  const { h, socket, waits, sql, kv } = hub();
+  const meta = { agent: 'Claude Agent', agentId: 'claude-acp', host: 'mac', cwd: '/games/star', os: 'linux', child: true, team: true, ready: true };
+  const old = socket({ kind: 'bridge', id: 'b-old', uid: 'u1', link: 'acl_1', starter: false, accepted: true, meta, at: Date.now() - 5000, seen: Date.now() });
+  const now = socket({ kind: 'bridge', id: 'b-new', uid: 'u1', link: 'acl_1', starter: false, meta: null, at: Date.now() });
+  await h.webSocketMessage(now, JSON.stringify({ type: 'meta', meta: { ...meta, takeover: true } }));
+  await Promise.all(waits);
+  assert.equal(old.closed.code, CLOSE.newerRun);
+  assert.ok(now.sent.some((m) => m.type === 'accepted'), 'the new run is let in');
+  const stop = sql.find(([q]) => /UPDATE acp_bridges SET stopped_at/.test(q));
+  assert.match(stop[0], /RETURNING grant_id/); assert.deepEqual(stop[1].slice(1), ['b-old', 'u1']);
+  assert.ok(!kv.has('grant:u1:g-old') && !kv.has('token:u1:g-old:t1'), 'the old run\'s grant and its tokens are gone');
+  assert.ok(kv.has('grant:u1:g-new'), 'nothing else is revoked');
+});
+
+// ----- V2 PR 2: a creator's message counts once (Task 1.5) ----------------------------------------------------------------
+test('creator_turn: once per message; one sent again, late, or from an older lead term is ignored', () => {
+  const { team, l } = setup(['claude', 'codex']);
+  const at = (epoch, turnSeq, bridge = 'run-1') => T.creatorTurn(team, 'claude', { epoch, turnSeq, bridge });
+  const pause = () => { team.paused = 'Paused.'; team.rounds = 5; };
+  pause();
+  assert.equal(at(team.epoch, 1), true); assert.equal(team.paused, null); assert.equal(team.rounds, 0);
+  // the same message again (the outbox after a reconnect) does not lift a pause the team came to since
+  pause();
+  assert.equal(at(team.epoch, 1), false); assert.equal(team.paused, 'Paused.');
+  assert.equal(at(team.epoch, 0), false, 'numbers start at 1');
+  assert.equal(at(team.epoch, 'x'), false); assert.equal(at(undefined, 2), false, 'a bridge that names no term (older) is ignored');
+  assert.equal(at(team.epoch - 1, 2), false, 'an older lead term');
+  assert.equal(at(team.epoch, 2), true, 'the next message');
+  // the lead's bridge started again: its numbers start again, and its first message counts
+  pause();
+  assert.equal(at(team.epoch, 1, 'run-2'), true);
+  assert.deepEqual(team.lastTurn, { bridge: 'run-2', seq: 1 });
+  // kept with the team
+  assert.deepEqual(T.loadTeam(JSON.parse(JSON.stringify(team))).lastTurn, { bridge: 'run-2', seq: 1 });
+  assert.equal(T.loadTeam({ lastTurn: { bridge: 3, seq: 1 } }).lastTurn, null);
+  // a new lead: a new term, and nothing the old one sent counts
+  const before = team.epoch;
+  assert.equal(T.setLead(team, l, 'codex', NOW), true);
+  assert.equal(team.epoch, before + 1); assert.equal(team.lastTurn, null);
+  assert.equal(at(before, 2, 'run-2'), false, 'not the lead');
+  assert.equal(T.creatorTurn(team, 'codex', { epoch: before, turnSeq: 1, bridge: 'b' }), false, 'the term before it led');
+  assert.equal(T.creatorTurn(team, 'codex', { epoch: team.epoch, turnSeq: 1, bridge: 'b' }), true);
 });

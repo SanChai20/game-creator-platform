@@ -2287,7 +2287,6 @@
  "Post to players": "Publicar para los jugadores",
  "Post-apocalyptic": "Postapocalíptico",
  "Posted. Your players will see it on the game page and under the bell.": "Publicado. Tus jugadores lo verán en la página del juego y en las notificaciones.",
- "Prefer to talk to each agent yourself? Switch the team to side by side and every agent works on its own.": "¿Prefieres hablar tú con cada agente? Cambia el equipo a En paralelo y cada agente trabajará por su cuenta.",
  "Presentation": "Presentación",
  "Press Esc for the game menu.": "Pulsa Esc para abrir el menú del juego.",
  "Press Esc to go back to the game.": "Pulsa Esc para volver al juego.",
@@ -4363,5 +4362,7 @@
  "Use whole numbers: tasks 1 to 50, redos 0 to 5, minutes 2 to 120.": "Usa números enteros: tareas de 1 a 50, repeticiones de 0 a 5, minutos de 2 a 120.",
  "\"{x}\" is not a folder inside this one. Write a path like assets/art.": "\"{x}\" no es una carpeta dentro de esta. Escribe una ruta como assets/art.",
  "The agent is still working on your last message": "El agente aún está trabajando en tu último mensaje",
- "decision must be \"approve\" or \"deny\".": "decision debe ser \"approve\" o \"deny\"."
+ "decision must be \"approve\" or \"deny\".": "decision debe ser \"approve\" o \"deny\".",
+ "This command may write outside the agent's folders": "Este comando puede escribir fuera de las carpetas del agente",
+ "It may only write in {folders}. Allow it only if it stays there; the files it changes are listed in its report.": "Solo puede escribir en {folders}. Permítelo solo si se queda ahí; los archivos que cambie aparecen en su informe."
 }

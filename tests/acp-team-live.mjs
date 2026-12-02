@@ -120,15 +120,17 @@ async function main() {
 
   // the creator names the member and gives it a role
   v.send({ type: 'team', place: team.place, op: 'member', member: memberKey, name: 'Art', role: 'Makes the sprites', scope: ['assets', '../etc'] });
+  assert.match((await v.until((m) => m.type === 'team_error' && m.place === place)).error, /not a folder inside this one/);
+  v.send({ type: 'team', place: team.place, op: 'member', member: memberKey, name: 'Art', role: 'Makes the sprites', scope: ['assets'] });
   team = (await v.until((m) => m.type === 'teams' && pl(m).members.find((x) => x.key === memberKey).name === 'Art')).teams.find((x) => x.place === place);
   assert.deepEqual(team.members.find((x) => x.key === memberKey).scope, ['assets']);
-  ok('named the member, gave it a role and a folder (a folder outside the project is dropped)');
+  ok('named the member, gave it a role and a folder (a folder outside the project is refused)');
 
   // a page cannot hand out tasks or set roles itself: the hub drops those messages
   v.send({ b: B, type: 'task', task: { id: 'tk-forged', to: memberKey, by: leadKey, title: 'x', text: 'report forged', status: 'queued', attempt: 1, deadline: Date.now() + 60000 } });
   v.send({ b: B, type: 'team_state', you: memberKey, role: 'lead', team });
-  v.send({ type: 'team', place: 'acl_someone|/tmp/x', op: 'mode', mode: 'parallel' });
-  const err = await v.until((m) => m.type === 'team_error');
+  v.send({ type: 'team', place: 'acl_someone|/tmp/x', op: 'member', member: leadKey, name: 'x' });
+  const err = await v.until((m) => m.type === 'team_error' && m.place === 'acl_someone|/tmp/x');
   assert.match(err.error, /No agent is connected in that folder/);
   await sleep(800);
   // the member has its task session from the start (its settings show at once), and nothing ran in it
@@ -139,7 +141,7 @@ async function main() {
 
   // the lead's agent hands the member a task through its tools and gets the report
   const ls = (await v.rpc(A, 'session/new', {})).result;
-  assert.ok(ls._seen.mcpServers.some((x) => x.name === 'workbench' && /^http:\/\/127\.0\.0\.1:\d+\/team\//.test(x.url)), 'the team tools are mounted');
+  assert.ok(ls._seen.mcpServers.some((x) => x.name === 'workbench' && /^http:\/\/127\.0\.0\.1:\d+\/team$/.test(x.url)), 'the team tools are mounted');
   const L = ls.sessionId;
   await v.rpc(A, 'session/prompt', { sessionId: L, prompt: [{ type: 'text', text: 'brief' }] });
   assert.match(lastSaid(v, L), /^BRIEFED <workbench_team>[\s\S]*- Art \(Mock Two\) · role: Makes the sprites[\s\S]*writes only in: assets/);
@@ -197,12 +199,12 @@ async function main() {
   assert.match(lastSaid(v, L), /TOOL ERROR (Only the lead|That is you)/);
   ok('a new lead: the old one cannot hand out tasks any more');
 
-  // lead is the only mode: an older console's switch to side by side is accepted and the team still has its lead
+  // there is no mode any more: the old switch to side by side is an unknown change, and the team keeps its lead
   v.send({ type: 'team', place: team.place, op: 'mode', mode: 'parallel' });
-  await sleep(800);
+  assert.match((await v.until((m) => m.type === 'team_error' && m.place === team.place && /Unknown change/.test(m.error))).error, /Unknown change/);
   const still = v.got.filter((m) => m.type === 'teams').at(-1).teams.find((x) => x.place === team.place);
-  assert.equal(still.mode, 'lead'); assert.equal(still.active, true);
-  ok('lead is the only mode: asking for side by side changes nothing');
+  assert.ok(!('mode' in still)); assert.equal(still.active, true);
+  ok('no mode: the old side by side switch is refused and the team keeps its lead');
 
   // the member's bridge stops: the team is one agent again
   v.send({ b: B, type: 'quit' });

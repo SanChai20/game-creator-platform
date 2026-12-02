@@ -13,9 +13,6 @@
 // members by agent (and which run of it, when one agent runs twice in a folder), so names, roles and the board survive
 // restarts of the agents.
 
-/** Lead mode is the only way a team works. Teams once had a 'parallel' mode; a stored one loads as lead, and an older
- *  console that asks for it changes nothing. The field stays in the view so older consoles keep reading it. */
-export type Mode = 'lead';
 export type TaskStatus = 'queued' | 'running' | 'done' | 'blocked' | 'failed' | 'cancelled' | 'timeout';
 export const OPEN: ReadonlySet<TaskStatus> = new Set(['queued', 'running']);
 
@@ -38,7 +35,7 @@ export interface Task {
 }
 export interface Decision { at: number; by: string; kind: 'decision' | 'handoff' | 'intervention' | 'note'; text: string }
 export interface Team {
-  v: 1; mode: Mode; lead: string | null; epoch: number; seq: number;
+  v: 1; lead: string | null; epoch: number; seq: number;
   members: Record<string, Member>; order: string[];
   board: { goal: string; decisions: Decision[] };
   tasks: Task[]; rounds: number; paused: string | null; limits: Limits;
@@ -49,13 +46,16 @@ export interface Team {
   pausedRoot: string | null;
   /** The lead was picked by the workbench (not the creator), and when: a picked lead that never started gives way (B-11). */
   leadAuto?: boolean; leadSince?: number;
+  /** The last creator_turn taken in this lead term: the lead's bridge run and its number there, so one sent again (after
+   *  a reconnect) or late counts once (Task 1.5). Cleared when the lead changes. */
+  lastTurn: { bridge: string; seq: number } | null;
 }
 /** An agent connected now, as the hub knows it. `ready`: its agent has started (false while it downloads, starts, or after it exited). */
 export interface Live { bridge: string; key: string; agent: string; agentId: string; caps: string[]; team: boolean; at: number; ready?: boolean }
 const isReady = (l: Live) => l.ready !== false;
 
 export function newTeam(): Team {
-  return { v: 1, mode: 'lead', lead: null, epoch: 1, seq: 0, members: {}, order: [], board: { goal: '', decisions: [] }, tasks: [], rounds: 0, paused: null, limits: { ...DEFAULT_LIMITS }, offlineSince: {}, reworkExtra: {}, pausedRoot: null };
+  return { v: 1, lead: null, epoch: 1, seq: 0, members: {}, order: [], board: { goal: '', decisions: [] }, tasks: [], rounds: 0, paused: null, limits: { ...DEFAULT_LIMITS }, offlineSince: {}, reworkExtra: {}, pausedRoot: null, lastTurn: null };
 }
 
 /** Text from an agent or a page: no control characters but newlines and tabs, trimmed, at most `max` characters. */
@@ -127,6 +127,8 @@ export function loadTeam(raw: unknown): Team {
   if (r.reworkExtra && typeof r.reworkExtra === 'object') for (const [k, v] of Object.entries(r.reworkExtra)) if (Number.isFinite(v) && t.tasks.some((x) => x.id === k || x.root === k)) t.reworkExtra[k] = Number(v);
   if (typeof r.pausedRoot === 'string' && t.paused) t.pausedRoot = r.pausedRoot;
   if (r.leadAuto === true && t.lead) { t.leadAuto = true; t.leadSince = Number(r.leadSince) || 0; }
+  const lt = r.lastTurn as { bridge?: unknown; seq?: unknown } | null | undefined;
+  if (lt && typeof lt.bridge === 'string' && Number.isInteger(lt.seq)) t.lastTurn = { bridge: lt.bridge.slice(0, 64), seq: Number(lt.seq) };
   return t;
 }
 
@@ -190,12 +192,12 @@ export function join(team: Team, live: Live[], now: number): boolean {
   const pick = () => team.order.find((k) => canLead(k, true)) || team.order.find((k) => canLead(k, false));
   if (!team.lead || !team.members[team.lead]) {
     const first = pick();
-    if (first && first !== team.lead) { team.lead = first; team.leadAuto = true; team.leadSince = now; changed = true; }
+    if (first && first !== team.lead) { team.lead = first; team.leadAuto = true; team.leadSince = now; team.lastTurn = null; changed = true; }
   } else if (team.leadAuto && !canLead(team.lead, true) && now - (team.leadSince || 0) > LEAD_GRACE_MS && !team.tasks.some((x) => OPEN.has(x.status))) {
     // a lead the workbench picked that has not started (or left) for a while gives way to one that is running; one the
     // creator picked stays theirs to change
     const next = team.order.find((k) => k !== team.lead && canLead(k, true));
-    if (next) { team.lead = next; team.epoch++; team.leadSince = now; team.rounds = 0; changed = true; }
+    if (next) { team.lead = next; team.epoch++; team.leadSince = now; team.rounds = 0; team.lastTurn = null; changed = true; }
   }
   return changed;
 }
@@ -203,9 +205,9 @@ export function join(team: Team, live: Live[], now: number): boolean {
 /** How long a lead the workbench picked may stay unstarted or away before a running agent takes over. */
 export const LEAD_GRACE_MS = 60_000;
 
-/** The lead is in charge only with two or more agents here, in lead mode, and while the lead is connected, started and can lead. */
+/** The lead is in charge only with two or more agents here, and while the lead is connected, started and can lead. */
 export function isActive(team: Team, live: Live[]): boolean {
-  if (team.mode !== 'lead' || live.length < 2 || !team.lead) return false;
+  if (live.length < 2 || !team.lead) return false;
   return live.some((l) => l.key === team.lead && l.team && isReady(l));
 }
 
@@ -322,7 +324,7 @@ export function taskUpdate(team: Team, fromKey: string, u: { taskId?: unknown; s
 export function cancelTask(team: Team, taskId: unknown, by: { lead?: string; creator?: boolean }, now: number): Task | Fail {
   const task = team.tasks.find((x) => x.id === String(taskId || ''));
   if (!task) return fail('unknown', 'No such task.');
-  if (!by.creator && (by.lead !== team.lead || team.mode !== 'lead')) return fail('not_lead', 'Only the lead or the creator can cancel a task.');
+  if (!by.creator && by.lead !== team.lead) return fail('not_lead', 'Only the lead or the creator can cancel a task.');
   if (!OPEN.has(task.status)) return fail('bad', `Task ${task.id} already ended (${task.status}).`);
   task.status = 'cancelled'; task.endedAt = now; task.note = by.creator ? 'Cancelled by the creator.' : 'Cancelled by the lead.';
   return task;
@@ -348,12 +350,20 @@ export function nextDeadline(team: Team): number | null {
   return Number.isFinite(at) ? at : null;
 }
 
-/** The creator wrote to the lead: a new message, so a new budget of hand-offs. */
-export function creatorTurn(team: Team, fromKey: string): boolean {
+/**
+ * The creator wrote to the lead: a new message, so a new budget of hand-offs. Each counts once: it names the lead term
+ * it was written in (`epoch`) and its number in the lead bridge's run (`turnSeq`, from 1). One from another term, or one
+ * this run already sent, is ignored, so a message sent again after a reconnect, or late, never lifts a pause the team
+ * came to since. Returns whether the team changed.
+ */
+export function creatorTurn(team: Team, fromKey: string, turn: { epoch?: unknown; turnSeq?: unknown; bridge: string }): boolean {
   if (fromKey !== team.lead) return false;
-  const changed = team.rounds !== 0 || team.paused !== null;
+  const seq = Number(turn.turnSeq);
+  if (Number(turn.epoch) !== team.epoch || !Number.isInteger(seq) || seq < 1) return false;
+  if (team.lastTurn && team.lastTurn.bridge === turn.bridge && seq <= team.lastTurn.seq) return false;
+  team.lastTurn = { bridge: String(turn.bridge).slice(0, 64), seq };
   unpause(team);
-  return changed;
+  return true;
 }
 /** The creator lets the team go on: a new budget, and one more redo for the chain that paused it. */
 function unpause(team: Team) {
@@ -364,7 +374,7 @@ function unpause(team: Team) {
 
 /** The lead keeps the board: the goal, and decisions worth remembering across a change of lead. */
 export function board(team: Team, fromKey: string, args: { goal?: unknown; decision?: unknown }, now: number): true | Fail {
-  if (fromKey !== team.lead || team.mode !== 'lead') return fail('not_lead', 'Only the lead keeps the board.');
+  if (fromKey !== team.lead) return fail('not_lead', 'Only the lead keeps the board.');
   if (args.goal !== undefined) team.board.goal = cleanText(args.goal, 1000);
   const d = cleanText(args.decision, 500);
   if (d) addDecision(team, { at: now, by: fromKey, kind: 'decision', text: d });
@@ -388,7 +398,7 @@ export function setLead(team: Team, live: Live[], key: unknown, now: number): tr
   if (!l || !l.team) return fail('busy', 'Only a connected agent with an up-to-date bridge can lead.');
   if (!isReady(l)) return fail('busy', `${displayName(team, k, live)} has not started yet. Wait until it is running, then make it the lead.`);
   const from = team.lead;
-  team.lead = k; team.epoch++; team.leadAuto = false;
+  team.lead = k; team.epoch++; team.leadAuto = false; team.lastTurn = null;
   // tasks the new lead had as a member end (a lead takes no tasks); the others now report to it
   for (const x of team.tasks) if (OPEN.has(x.status)) {
     if (x.to === k) { x.status = 'cancelled'; x.endedAt = now; x.note = 'The creator made this agent the lead.'; }
@@ -403,8 +413,6 @@ export function setLead(team: Team, live: Live[], key: unknown, now: number): tr
 export function configure(team: Team, live: Live[], op: Record<string, unknown>, now: number): true | Fail {
   const key = String(op.member || '');
   switch (op.op) {
-    // the only mode is lead; an older console's switch to 'parallel' is accepted and changes nothing
-    case 'mode': return true;
     case 'lead': return setLead(team, live, op.member, now);
     case 'member': {
       const m = team.members[key];
@@ -469,14 +477,14 @@ function trim(team: Team) {
 
 // ----- what the views and the agents see ------------------------------------------------------------------------------
 export interface TeamView {
-  place: string; mode: Mode; active: boolean; lead: string | null; epoch: number;
+  place: string; active: boolean; lead: string | null; epoch: number;
   members: { key: string; name: string; agent: string; agentId: string; role: string; preset: string; scope: string[]; caps: string[]; online: boolean; bridge: string | null; canTeam: boolean; ready: boolean }[];
   board: Team['board']; tasks: Task[]; rounds: number; paused: string | null; limits: Limits;
 }
 export function view(place: string, team: Team, live: Live[]): TeamView {
   const keys = [...team.order.filter((k) => live.some((l) => l.key === k)), ...team.order.filter((k) => !live.some((l) => l.key === k))];
   return {
-    place, mode: team.mode, active: isActive(team, live), lead: team.lead, epoch: team.epoch,
+    place, active: isActive(team, live), lead: team.lead, epoch: team.epoch,
     members: keys.map((k) => {
       const l = live.find((x) => x.key === k), m = team.members[k];
       return { key: k, name: m.name, agent: agentName(team, k, live), agentId: l?.agentId || k, role: m.role, preset: m.preset, scope: m.scope, caps: l?.caps || [], online: !!l, bridge: l?.bridge || null, canTeam: !!l?.team, ready: !!l && isReady(l) };

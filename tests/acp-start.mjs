@@ -207,3 +207,11 @@ test('the bridge with no agent: asks for no access of its own and says so in its
   // still only agents from the list start from the page
   assert.match(bin, /const e = findAgent\(CATALOG, String\(m\.agentId \|\| ''\)\);\s+if \(!e\) return reply\(false/);
 });
+
+test('the bridge\'s connection (V2 Task 1.6, source checks): reports come back through resync, not the outbox; the meta follows being let in', () => {
+  const bin = read('acp-bridge/bin/hearthcade-acp.mjs');
+  assert.match(bin, /const KEEP = new Set\(\['intervened', 'creator_turn'\]\);/, 'a task_update is sent again by TeamAgent.resync, never twice');
+  assert.match(bin, /if \(m\.type === 'status' && wsOpen && admitted && readyOf\(\) !== metaReady\) sendMeta\(\);/);
+  assert.match(bin, /accepted = true; admitted = true;/);
+  assert.match(bin, /wsOpen = false; admitted = false;/);
+});

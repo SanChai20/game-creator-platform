@@ -15,15 +15,15 @@
 // console over an encrypted WebSocket to the site. The agent works on this machine with its own tools and asks you (in
 // the console) before it acts, the way it would in an editor. It also gets the HearthCade tools (MCP) for your account,
 // through a local proxy that holds the access token, so the token never reaches the agent or its logs.
-import { createServer } from 'node:http';
 import { readFileSync, writeFileSync, mkdirSync, existsSync, unlinkSync, statSync, realpathSync } from 'node:fs';
 import { homedir, hostname, platform, release } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { BridgeCore, splitCommand, systemFolder } from '../core.mjs';
 import { FolderStore } from '../store.mjs';
+import { MCP_TOKEN_ENV, MCP_URL_ENV, localMcp, newLocalToken, startLocalServer } from '../local.mjs';
 import { findAgent, installBinary, launchPlan, loadRegistry } from '../registry.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -40,7 +40,7 @@ const say = (...a) => console.log(...a);
 const die = (msg, code = 1) => { console.error(red('✗ ') + msg); process.exit(code); };
 
 // ----- the internal MCP stdio mode: an agent that cannot reach MCP over HTTP runs this as a stdio server ------------
-if (process.argv[2] === '--mcp-stdio') await mcpStdio(process.argv[3]);
+if (process.argv[2] === '--mcp-stdio') await mcpStdio();
 
 const major = Number(process.versions.node.split('.')[0]);
 if (major < 22 || typeof WebSocket !== 'function') die(`Node.js 22 or newer is needed (this is ${process.version}). Get it at https://nodejs.org`);
@@ -180,15 +180,14 @@ if (started.status !== 200) die(started.json.error || `The site answered ${start
 const S = started.json;   // { ws, user, workbench, mcp: { url, access_token, refresh_token, client_id, token_endpoint, expires_in }, system_prompt, scope }
 
 // The local MCP proxy: the agent talks to 127.0.0.1, the proxy adds the access token and refreshes it when it expires.
+// The "workbench" tools (acp-bridge/team.mjs) for working with the other agents in this folder are served there too.
+// Only this run's agent can call either: the server asks for this run's own token (local.mjs).
 const mcpState = S.mcp ? { ...S.mcp, expiresAt: Date.now() + (S.mcp.expires_in || 3600) * 1000 } : null;
-const proxyPath = '/mcp/' + randomBytes(18).toString('base64url');
-// the "workbench" tools (acp-bridge/team.mjs) for working with the other agents in this folder: served here, on this
-// computer only, at a path no other program can guess
-const teamPath = '/team/' + randomBytes(18).toString('base64url');
+const localToken = newLocalToken();
 let core = null;
 // a starter runs no agent, so it serves no tools (P-07)
-const local = starter ? null : await startProxy();
-const proxyUrl = local && mcpState ? local + proxyPath : null, teamUrl = local ? local + teamPath : null;
+const local = starter ? null : (await startLocalServer(localToken, handleLocal)).url;
+const proxyUrl = local && mcpState ? local + '/mcp' : null, teamUrl = local ? local + '/team' : null;
 
 async function refreshToken() {
   const form = new URLSearchParams({ grant_type: 'refresh_token', refresh_token: mcpState.refresh_token, client_id: mcpState.client_id });
@@ -201,52 +200,38 @@ async function refreshToken() {
 let refreshing = null;
 const fresher = () => (refreshing ||= refreshToken().finally(() => { refreshing = null; }));
 
-function startProxy() {
-  return new Promise((ok) => {
-    const srv = createServer((req, res) => {
-      // a request that breaks (the agent hung up, a broken body) ends only that request, never the bridge (B-02)
-      handle(req, res).catch((e) => {
-        if (res.headersSent) { res.destroy(); return; }
-        try { res.writeHead(500, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32603, message: String(e?.message || e) } })); } catch { res.destroy(); }
-      });
-    });
-    const handle = async (req, res) => {
-      const path = (req.url || '').split('?')[0];
-      if (path === teamPath) { await teamServer(req, res); return; }
-      if (path !== proxyPath || !mcpState) { res.writeHead(404).end(); return; }
-      // like the team server: never a page in a browser on this computer, and a bounded body (files go by upload URLs)
-      if (req.headers.origin) { res.writeHead(403).end(); return; }
-      const chunks = []; let size = 0;
-      for await (const ch of req) { size += ch.length; if (size > 32 * 1024 * 1024) { res.writeHead(413).end(); return; } chunks.push(ch); }
-      const body = chunks.length ? Buffer.concat(chunks) : undefined;
-      let rid = null; try { const j = body && JSON.parse(body.toString('utf8')); if (j && !Array.isArray(j) && (typeof j.id === 'string' || typeof j.id === 'number')) rid = j.id; } catch { /* not JSON */ }
-      const pass = {};
-      for (const h of ['content-type', 'accept', 'mcp-session-id', 'mcp-protocol-version', 'last-event-id']) if (req.headers[h]) pass[h] = String(req.headers[h]);
-      const go = () => fetch(mcpState.url, { method: req.method, headers: { ...pass, 'user-agent': `${UA} via ${agent?.name || 'workbench'}`, authorization: `Bearer ${mcpState.access_token}` }, body: req.method === 'GET' || req.method === 'HEAD' ? undefined : body });
-      try {
-        if (Date.now() > mcpState.expiresAt - 60_000) await fresher().catch(() => {});
-        let r = await go();
-        if (r.status === 401) { await fresher(); r = await go(); }
-        const out = {};
-        r.headers.forEach((v, k) => { if (!['content-encoding', 'content-length', 'transfer-encoding', 'connection'].includes(k)) out[k] = v; });
-        res.writeHead(r.status, out);
-        if (r.body) for await (const ch of r.body) res.write(ch);
-        res.end();
-      } catch (e) {
-        // the answer had begun: it can only be cut off, so the agent sees it failed rather than a half answer
-        if (res.headersSent) { res.destroy(); return; }
-        res.writeHead(502, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: rid, error: { code: -32603, message: `HearthCade is not reachable: ${e?.message || e}` } }));
-      }
-    };
-    srv.listen(0, '127.0.0.1', () => ok(`http://127.0.0.1:${srv.address().port}`));
-  });
+/** A request to the local server that passed its gate (local.mjs): the HearthCade tools or the workbench tools. */
+async function handleLocal(req, res) {
+  const path = (req.url || '').split('?')[0];
+  if (path === '/team') { await teamServer(req, res); return; }
+  if (path !== '/mcp' || !mcpState) { res.writeHead(404).end(); return; }
+  // a bounded body (files go by upload URLs)
+  const chunks = []; let size = 0;
+  for await (const ch of req) { size += ch.length; if (size > 32 * 1024 * 1024) { res.writeHead(413).end(); return; } chunks.push(ch); }
+  const body = chunks.length ? Buffer.concat(chunks) : undefined;
+  let rid = null; try { const j = body && JSON.parse(body.toString('utf8')); if (j && !Array.isArray(j) && (typeof j.id === 'string' || typeof j.id === 'number')) rid = j.id; } catch { /* not JSON */ }
+  const pass = {};
+  for (const h of ['content-type', 'accept', 'mcp-session-id', 'mcp-protocol-version', 'last-event-id']) if (req.headers[h]) pass[h] = String(req.headers[h]);
+  const go = () => fetch(mcpState.url, { method: req.method, headers: { ...pass, 'user-agent': `${UA} via ${agent?.name || 'workbench'}`, authorization: `Bearer ${mcpState.access_token}` }, body: req.method === 'GET' || req.method === 'HEAD' ? undefined : body });
+  try {
+    if (Date.now() > mcpState.expiresAt - 60_000) await fresher().catch(() => {});
+    let r = await go();
+    if (r.status === 401) { await fresher(); r = await go(); }
+    const out = {};
+    r.headers.forEach((v, k) => { if (!['content-encoding', 'content-length', 'transfer-encoding', 'connection'].includes(k)) out[k] = v; });
+    res.writeHead(r.status, out);
+    if (r.body) for await (const ch of r.body) res.write(ch);
+    res.end();
+  } catch (e) {
+    // the answer had begun: it can only be cut off, so the agent sees it failed rather than a half answer
+    if (res.headersSent) { res.destroy(); return; }
+    res.writeHead(502, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: rid, error: { code: -32603, message: `HearthCade is not reachable: ${e?.message || e}` } }));
+  }
 }
 
 /** The "workbench" MCP server: Streamable HTTP, answering each POST with JSON (no event stream). */
 async function teamServer(req, res) {
   if (req.method !== 'POST') { res.writeHead(405, { allow: 'POST' }).end(); return; }
-  // a page in a browser on this computer cannot call it: no CORS, and only JSON bodies
-  if (req.headers.origin) { res.writeHead(403).end(); return; }
   const chunks = []; let size = 0;
   for await (const ch of req) { size += ch.length; if (size > 1_000_000) { res.writeHead(413).end(); return; } chunks.push(ch); }
   let msg; try { msg = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })); return; }
@@ -259,13 +244,14 @@ async function teamServer(req, res) {
 let ws = null, wsOpen = false;
 // what must reach the hub even when the connection is down for a moment: kept and sent once it is back (a member's
 // task reports are kept by the team itself and sent again then, see TeamAgent.resync)
-const KEEP = new Set(['intervened', 'creator_turn', 'task_update']);
+const KEEP = new Set(['intervened', 'creator_turn']);
 let outbox = [];
 const sendWs = (m) => {
   if (wsOpen) { try { ws.send(JSON.stringify(m)); } catch { /* reconnecting */ } }
   else if (KEEP.has(m.type)) { outbox.push(m); if (outbox.length > 50) outbox.shift(); }
-  // the hub lets the lead hand tasks only to an agent that has started: tell it when that changes
-  if (m.type === 'status' && wsOpen && readyOf() !== metaReady) sendMeta();
+  // the hub lets the lead hand tasks only to an agent that has started: tell it when that changes, once this connection
+  // was let in (before that, the meta sent when it opened is the one the hub is deciding on)
+  if (m.type === 'status' && wsOpen && admitted && readyOf() !== metaReady) sendMeta();
 };
 const readyOf = () => (core ? core.status === 'ready' : undefined);
 let metaReady;
@@ -277,8 +263,8 @@ function sendMeta() {
 }
 if (!starter) core = new BridgeCore({
   agent, cwd, systemPrompt: S.system_prompt || '', readOnlyTools: Array.isArray(S.read_only_tools) ? S.read_only_tools.filter((n) => /^[\w-]{1,64}$/.test(n)) : [],
-  mcp: proxyUrl ? { http: proxyUrl, stdio: { command: process.execPath, args: [fileURLToPath(import.meta.url), '--mcp-stdio', proxyUrl] } } : null,
-  teamMcp: { http: teamUrl, stdio: { command: process.execPath, args: [fileURLToPath(import.meta.url), '--mcp-stdio', teamUrl] } },
+  mcp: proxyUrl ? localMcp(proxyUrl, localToken, fileURLToPath(import.meta.url)) : null,
+  teamMcp: localMcp(teamUrl, localToken, fileURLToPath(import.meta.url)),
   clientInfo: { name: 'hearthcade-workbench', title: 'HearthCade Workbench', version: PKG.version },
   store, storeKey: agent.id === 'custom' ? 'custom-' + agent.name : `${agent.id}#${instance}`,
   send: sendWs,
@@ -299,6 +285,8 @@ if (systemFolder(cwd)) {
 }
 
 let attempt = 0, stopping = false, accepted = false, full = false;
+/** The workbench let the current connection in (accepted is whether it ever did, for what the terminal says). */
+let admitted = false;
 function connect() {
   // Node's WebSocket fires only "error", never "close", when the connection cannot open (server down or restarting),
   // so both handlers lead here and each socket schedules its retry once.
@@ -308,7 +296,7 @@ function connect() {
     // a socket this run already replaced (it reconnected) has nothing more to say (B-01)
     if (ws !== sock) return;
     if (retried || stopping) return; retried = true;
-    const was = wsOpen; wsOpen = false;
+    const was = wsOpen; wsOpen = false; admitted = false;
     if (code === 4419) { say(yellow('! ') + 'Replaced by a newer run in this folder. This one stops.'); shutdown(0); return; }
     if (code === 4430) { say(red('✗ ') + `${reason || 'This account cannot use the workbench now.'} Run the command again once it can.`); shutdown(1); return; }
     if (code === 4409 && starter) { say(red('✗ ') + `The workbench is already running in ${cwd} on this computer. Use that one, or run this in another folder.`); shutdown(1); return; }
@@ -331,7 +319,7 @@ function connect() {
   ws = sock;
   ws.onopen = () => {
     if (ws !== sock) return;
-    wsOpen = true; attempt = 0;
+    wsOpen = true; attempt = 0; admitted = false;
     // only the meta now: the rest waits until the workbench let this run in (P-07)
     sendMeta();
   };
@@ -346,7 +334,9 @@ function connect() {
       : 'Connected to the console. Leave this running while you work; press Ctrl+C to stop.'));
       // a folder's workbench starts again the agents that were working in it when it last stopped
       if (starter && !accepted) for (const a of store.agents()) launch({ agentId: a.id, instance: a.instance, restore: true });
-      accepted = true; full = false;
+      accepted = true; admitted = true; full = false;
+      // the agent started or stopped while the workbench was deciding: the hub hears it now
+      if (core && readyOf() !== metaReady) sendMeta();
       const kept = outbox; outbox = [];
       for (const k of kept) sendWs(k);
       if (core) { core.send(core.state()); core.team?.sendCaps(true); core.team?.resync(); }
@@ -490,9 +480,12 @@ function agentFrom(e) {
   return { ...base, command: null, args: [], prepare: (onProgress) => installBinary(e, plan, { onProgress }) };
 }
 
-async function mcpStdio(url) {
-  // newline-delimited JSON-RPC on stdin/stdout ↔ Streamable HTTP on the local proxy
-  if (!url) process.exit(2);
+async function mcpStdio() {
+  // newline-delimited JSON-RPC on stdin/stdout ↔ Streamable HTTP on the local server. The address and the token come in
+  // the environment the agent started this with (local.mjs); the token is dropped from it at once
+  const url = process.env[MCP_URL_ENV], token = process.env[MCP_TOKEN_ENV];
+  delete process.env[MCP_TOKEN_ENV];
+  if (!url || !token) process.exit(2);
   let session = null, buf = '', pending = 0, ended = false;
   const out = (m) => process.stdout.write(JSON.stringify(m) + '\n');
   // stdin closed: the answers still on their way are written first, then it exits (B-13)
@@ -501,7 +494,7 @@ async function mcpStdio(url) {
   const handle1 = async (line) => {
     let msg; try { msg = JSON.parse(line); } catch { return; }
     try {
-      const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(session ? { 'mcp-session-id': session } : {}) }, body: line });
+      const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: 'Bearer ' + token, ...(session ? { 'mcp-session-id': session } : {}) }, body: line });
       session = r.headers.get('mcp-session-id') || session;
       if (r.status === 202 || r.status === 204) return;
       const type = r.headers.get('content-type') || '';
