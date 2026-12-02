@@ -16,6 +16,7 @@
 // link allows), used through a local proxy in the bridge, and revoked when the bridge stops or the link is removed.
 import { DurableObject } from 'cloudflare:workers';
 import { Hono, type Context } from 'hono';
+import { getOAuthApi, type OAuthHelpers } from '@cloudflare/workers-oauth-provider';
 import { AppError, bad, notFound, type Env, type User } from './env';
 import { clientNet, loginIdOf, rateLimit, requireUser, userById } from './auth';
 import { getSettings } from './settings';
@@ -26,6 +27,7 @@ import BRIDGE_PKG from '../acp-bridge/package.json';
 import REGISTRY_SNAPSHOT from '../acp-bridge/registry.json';
 import { TOOLS } from './mcp/tools';
 import * as Team from './acp-team';
+import { TeamStore } from './acp-store';
 
 export const BRIDGE_VERSION: string = BRIDGE_PKG.version;
 export const BRIDGE_FILE = `hearthcade-acp-${BRIDGE_VERSION}.tgz`;
@@ -92,9 +94,22 @@ async function linkBySecret(env: Env, req: Request): Promise<{ link: LinkRow; us
   return { link, user };
 }
 
+/** The OAuth grant helpers. A request to the Worker finds them in env.OAUTH_PROVIDER (the OAuth provider puts them
+ *  there); the hub, a Durable Object, has an env of its own without them, so it makes its own. Revoking a grant only
+ *  deletes its records in OAUTH_KV: the routes and the resource named here play no part in it. */
+const NO_ROUTE = { fetch: () => new Response(null, { status: 404 }) };
+const ownGrantApi = new WeakMap<Env, OAuthHelpers>();
+function grantApi(env: Env): OAuthHelpers {
+  if (env.OAUTH_PROVIDER) return env.OAUTH_PROVIDER;
+  let api = ownGrantApi.get(env);
+  if (!api) ownGrantApi.set(env, api = getOAuthApi<Env>({ apiRoute: '/mcp', apiHandler: NO_ROUTE as never, defaultHandler: NO_ROUTE as never, authorizeEndpoint: '/authorize', tokenEndpoint: '/oauth/token', resourceMetadata: { resource: 'https://hearthcade.com/mcp' } }, env));
+  return api;
+}
+
+/** A bridge's run ends: it is marked stopped, and its access to HearthCade's tools (its OAuth grant) ends with it. */
 async function revokeBridgeGrant(env: Env, bridgeId: string, userId: string) {
   const row = await env.DB.prepare('UPDATE acp_bridges SET stopped_at = COALESCE(stopped_at, ?) WHERE id = ? AND user_id = ? RETURNING grant_id').bind(now(), bridgeId, userId).first<{ grant_id: string | null }>();
-  if (row?.grant_id) await env.OAUTH_PROVIDER.revokeGrant(row.grant_id, userId).catch(() => {});
+  if (row?.grant_id) await grantApi(env).revokeGrant(row.grant_id, userId).catch(() => {});
 }
 
 // ----- machine endpoints (the bridge): /acp/v1 -------------------------------------------------------------------------
@@ -470,7 +485,8 @@ export class AcpHub extends DurableObject<Env> {
             // a newer run took this folder's place: the old one ends for good (a final code, and its run is stopped, so a
             // process that wakes up later and reconnects is told the run ended instead of taking the place back)
             this.retire(o.ws, CLOSE.newerRun, 'Replaced by a newer run in this folder.'); gone.push(teamPlace(o.t.link, o.t.meta));
-            this.ctx.waitUntil(this.env.DB.prepare('UPDATE acp_bridges SET stopped_at = COALESCE(stopped_at, ?) WHERE id = ? AND user_id = ?').bind(now(), o.t.id, o.t.uid).run().catch(() => {}));
+            // and its access to HearthCade's tools ends with it (P0-4)
+            this.ctx.waitUntil(revokeBridgeGrant(this.env, o.t.id, o.t.uid).catch(() => {}));
             continue;
           }
           try { ws.close(4409, `${String(safe.agent || (safe.starter ? 'The workbench' : 'This agent')).slice(0, 60)} is already running in this folder on ${String(safe.host || 'this computer').slice(0, 60)}.`); } catch { /* closed */ }
@@ -551,7 +567,7 @@ export class AcpHub extends DurableObject<Env> {
   async purge(): Promise<void> {
     for (const v of this.views()) this.retire(v.ws, CLOSE.signedOut, 'Signed out');
     for (const b of this.bridges()) this.retire(b.ws, 4401, 'This machine was disconnected.');
-    this.teamCache.clear(); this.teamLoads.clear();
+    this.teamCache.clear(); this.teamLoads.clear(); this.teamStore.reset();
     await this.ctx.storage.deleteAlarm().catch(() => {});
     await this.ctx.storage.deleteAll();
   }
@@ -584,23 +600,16 @@ export class AcpHub extends DurableObject<Env> {
     }
     return p;
   }
+  /** The records: written one at a time per place, the list of places changed under its own lock (src/acp-store.ts).
+   *  At most 200 teams are remembered: the oldest without open tasks are forgotten, their records with them. */
+  private teamStore = new TeamStore<Team.Team>(this.ctx.storage, {
+    max: 200,
+    busy: async (p) => (this.teamCache.get(p) || Team.loadTeam(await this.ctx.storage.get('team:' + p))).tasks.some((x) => Team.OPEN.has(x.status)),
+    forget: (p) => { this.teamCache.delete(p); },
+  });
   private async saveTeam(place: string, team: Team.Team) {
     this.teamCache.set(place, team);
-    await this.ctx.storage.put('team:' + place, team);
-    const places = new Set((await this.ctx.storage.get<string[]>('teams')) || []);
-    if (!places.has(place)) {
-      places.add(place);
-      // at most 200 teams are remembered: the oldest without open tasks are forgotten, their records with them
-      const list = [...places];
-      while (list.length > 200) {
-        let i = 0;
-        for (; i < list.length - 1; i++) { const old = this.teamCache.get(list[i]) || Team.loadTeam(await this.ctx.storage.get('team:' + list[i])); if (!old.tasks.some((x) => Team.OPEN.has(x.status))) break; }
-        const [gone] = list.splice(i, 1);
-        this.teamCache.delete(gone);
-        await this.ctx.storage.delete('team:' + gone);
-      }
-      await this.ctx.storage.put('teams', list);
-    }
+    await this.teamStore.save(place, team);
     await this.scheduleAlarm(team);
   }
   /** The alarm runs at a team's next deadline, and at least every minute while it has open tasks (so a member that
@@ -654,7 +663,7 @@ export class AcpHub extends DurableObject<Env> {
     const quiet = this.bridges().filter((b) => this.stale(b.t));
     for (const b of quiet) this.retire(b.ws, 4008, 'Gone quiet');
     if (quiet.length) { this.announce(); await this.syncTeams(quiet.map((b) => teamPlace(b.t.link, b.t.meta))); }
-    const places = (await this.ctx.storage.get<string[]>('teams')) || [];
+    const places = await this.teamStore.places();
     const touched: string[] = [];
     let next = Infinity;
     for (const place of places) {

@@ -11,7 +11,7 @@ an MCP tool.
 | --- | --- | --- |
 | Rules | `src/acp-team.ts` | Pure functions: join, dispatch, task updates, guardrails, lead changes, settings. No I/O, fully unit tested. |
 | Hub | `src/acp.ts` (`AcpHub`) | Keeps one team per place (`link + folder`), stores it, routes tasks between bridges, sets an alarm for deadlines, publishes team state to views. |
-| Bridge | `acp-bridge/team.mjs` | Serves the `workbench` MCP server to its agent on `127.0.0.1` (random path, POST only, no browser origins). Runs member tasks in their own session, reads the `<handoff>` reply, enforces the member's folder scope. |
+| Bridge | `acp-bridge/team.mjs` | Serves the `workbench` MCP server to its agent on `127.0.0.1` (`acp-bridge/local.mjs`: a bearer token new each run, sent as a header or in the stdio helper's environment, never on a command line; exact `Host`, no browser origins; POST only). Runs member tasks in their own session, reads the `<handoff>` reply, enforces the member's folder scope. |
 | Console | `web/src/workbench/team.tsx` | Lead pill, member roles and presets, task panel, member bar, stepping in. |
 
 ## Flow

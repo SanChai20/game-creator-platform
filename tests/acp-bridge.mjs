@@ -1,6 +1,6 @@
 // The workbench bridge's ACP client (acp-bridge/core.mjs) against a real ACP agent process (tests/acp-mock-agent.mjs):
 // initialize, sessions, streaming, permission requests answered from several pages at once, cancelling, the method
-// allow-list, transcript replay, crashes and restarts, and a burst of traffic.
+// allow-list, transcript replay, crashes and restarts, a burst of traffic, and the token of the local MCP server (local.mjs).
 import { readdirSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -14,6 +14,8 @@ import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { estimateSize, watchNpxDownload } from '../acp-bridge/download.mjs';
 import { BridgeCore, VIEW_METHODS, agentError, splitCommand, systemFolder, winCommandLine } from '../acp-bridge/core.mjs';
+import { localGate, localMcp, newLocalToken, startLocalServer, MCP_TOKEN_ENV, MCP_URL_ENV } from '../acp-bridge/local.mjs';
+import { request as httpRequest } from 'node:http';
 
 const MOCK = fileURLToPath(new URL('./acp-mock-agent.mjs', import.meta.url));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -499,4 +501,92 @@ test('kept between runs: sessions, conversations and settings come back; earlier
   // the agents started in a folder
   const s = store(); s.addAgent('codex-acp', 1); s.addAgent('codex-acp', 2); s.addAgent('claude-acp', 1); s.removeAgent('codex-acp', 1);
   assert.deepEqual(store().agents(), [{ id: 'codex-acp', instance: 2 }, { id: 'claude-acp', instance: 1 }]);
+});
+
+// ----- V2 PR 1: the local server's token (acp-bridge/local.mjs) --------------------------------------------------------
+
+/** A raw request to the local server, with the headers exactly as given (fetch would set Host itself). */
+function raw(url, headers, body = '') {
+  const u = new URL(url);
+  return new Promise((ok, no) => {
+    const r = httpRequest({ host: u.hostname, port: u.port, path: u.pathname, method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), ...headers }, setHost: !('host' in headers) }, (res) => {
+      let text = ''; res.on('data', (d) => { text += d; }); res.on('end', () => ok({ status: res.statusCode, text }));
+    });
+    r.on('error', no); r.end(body);
+  });
+}
+
+test('local server: only a request with this run\'s token, addressed to 127.0.0.1 and this port, from no page, is served', async () => {
+  const token = newLocalToken(), seen = [];
+  assert.match(token, /^[\w-]{32}$/);
+  assert.notEqual(token, newLocalToken(), 'a new token every run');
+  const srv = await startLocalServer(token, async (req, res) => { seen.push(req.url); res.writeHead(200).end('ok'); });
+  try {
+    const port = new URL(srv.url).port, url = srv.url + '/team';
+    assert.equal((await raw(url, {})).status, 401, 'no Authorization header');
+    assert.equal((await raw(url, { authorization: 'Bearer ' + token.slice(1) + 'x' })).status, 401, 'a wrong token');
+    assert.equal((await raw(url, { authorization: token })).status, 401, 'not a Bearer header');
+    assert.equal((await raw(url, { authorization: 'Bearer ' + token, host: `localhost:${port}` })).status, 403, 'another host name (DNS rebinding)');
+    assert.equal((await raw(url, { authorization: 'Bearer ' + token, host: '127.0.0.1:1' })).status, 403, 'another port');
+    assert.equal((await raw(url, { authorization: 'Bearer ' + token, origin: 'http://evil.example' })).status, 403, 'a browser page');
+    assert.deepEqual(seen, [], 'nothing turned down reached the handler');
+    const ok = await raw(url, { authorization: 'Bearer ' + token });
+    assert.equal(ok.status, 200); assert.equal(ok.text, 'ok'); assert.deepEqual(seen, ['/team']);
+    // the gate on its own
+    assert.equal(localGate({ headers: { host: '127.0.0.1:5', authorization: 'Bearer t' } }, 't', 5), 0);
+    assert.equal(localGate({ headers: { host: '127.0.0.1:5', authorization: 'Bearer ' } }, '', 5), 401, 'no token, no access');
+  } finally { srv.close(); }
+});
+
+test('local server: the token reaches the agent as a header or in the stdio helper\'s environment, never on a command line', async () => {
+  const token = newLocalToken(), url = 'http://127.0.0.1:9/mcp', script = '/opt/hc/bin/hearthcade-acp.mjs';
+  const m = localMcp(url, token, script);
+  assert.deepEqual(m.stdio.args, [script, '--mcp-stdio']);
+  assert.ok(!JSON.stringify([m.stdio.command, ...m.stdio.args]).includes(token) && !m.stdio.args.join(' ').includes('127.0.0.1'), 'no address or token in argv');
+  for (const env of [{}, { MOCK_NO_HTTP: '1' }]) {
+    const h = harness(env, { mcp: m, teamMcp: localMcp('http://127.0.0.1:9/team', token, script) });
+    await h.core.start();
+    const s = await h.rpc('v1', 'session/new', {});
+    const servers = s.result._seen.mcpServers;
+    if (!env.MOCK_NO_HTTP) {
+      assert.deepEqual(servers.map((x) => [x.type, x.name, x.url]), [['http', 'hearthcade', url], ['http', 'workbench', 'http://127.0.0.1:9/team']]);
+      for (const x of servers) assert.deepEqual(x.headers, [{ name: 'Authorization', value: 'Bearer ' + token }]);
+    } else {
+      for (const x of servers) {
+        assert.deepEqual(x.args, [script, '--mcp-stdio']);
+        assert.ok(!x.args.some((a) => a.includes(token) || a.includes('127.0.0.1')));
+        assert.equal(x.env.find((e) => e.name === MCP_TOKEN_ENV).value, token);
+      }
+      assert.deepEqual(servers.map((x) => x.env.find((e) => e.name === MCP_URL_ENV).value), [url, 'http://127.0.0.1:9/team']);
+    }
+    h.core.stop();
+  }
+});
+
+test('the stdio helper: reads its server and token from the environment and sends the token; without them it does not start', async () => {
+  const BIN = fileURLToPath(new URL('../acp-bridge/bin/hearthcade-acp.mjs', import.meta.url));
+  const token = newLocalToken(), auths = [];
+  const srv = await startLocalServer(token, async (req, res) => {
+    let body = ''; for await (const ch of req) body += ch;
+    auths.push(req.headers.authorization);
+    const msg = JSON.parse(body);
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { echo: msg.method } }));
+  });
+  const run = (env, input) => new Promise((ok) => {
+    const p = spawn(process.execPath, [BIN, '--mcp-stdio'], { env: { PATH: process.env.PATH, ...env } });
+    let out = ''; p.stdout.on('data', (d) => { out += d; });
+    p.on('exit', (code) => ok({ code, out, argv: p.spawnargs }));
+    p.stdin.end(input);
+  });
+  try {
+    const r = await run({ [MCP_URL_ENV]: srv.url + '/mcp', [MCP_TOKEN_ENV]: token }, JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) + '\n');
+    assert.equal(r.code, 0);
+    assert.deepEqual(JSON.parse(r.out.trim()), { jsonrpc: '2.0', id: 1, result: { echo: 'tools/list' } });
+    assert.deepEqual(auths, ['Bearer ' + token]);
+    assert.ok(!r.argv.join(' ').includes(token) && !r.argv.join(' ').includes(srv.url), 'its command line names neither');
+    // a wrong token: the server turns it down and the agent hears the call failed
+    const bad = await run({ [MCP_URL_ENV]: srv.url + '/mcp', [MCP_TOKEN_ENV]: 'nope' }, JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }) + '\n');
+    assert.match(JSON.parse(bad.out.trim()).error.message, /HTTP 401/);
+    assert.equal((await run({ [MCP_URL_ENV]: srv.url + '/mcp' }, '')).code, 2, 'no token: it does not start');
+  } finally { srv.close(); }
 });

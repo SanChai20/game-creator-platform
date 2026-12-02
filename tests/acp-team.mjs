@@ -6,8 +6,17 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { register } from 'node:module';
 import { readFileSync } from 'node:fs';
+// the hub itself (src/acp.ts) runs here too, with a stand-in for the Workers runtime's DurableObject base class, and its
+// JSON imports read as modules
+const shim = 'data:text/javascript,' + encodeURIComponent('export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint {}');
+register('data:text/javascript,' + encodeURIComponent(`import { readFile } from 'node:fs/promises';
+export async function resolve(s, c, n) { return s === 'cloudflare:workers' ? { url: ${JSON.stringify(shim)}, shortCircuit: true } : n(s, c); }
+export async function load(u, c, n) { return u.startsWith('file:') && u.endsWith('.json') && !c.importAttributes?.type ? { format: 'module', source: 'export default ' + await readFile(new URL(u), 'utf8'), shortCircuit: true } : n(u, c); }`));
 register('./ts-hook.mjs', import.meta.url);
+globalThis.Cloudflare ??= { compatibilityFlags: { global_fetch_strictly_public: true } };   // as wrangler.jsonc sets it
 const T = await import('../src/acp-team.ts');
+const { KeyedLock, TeamStore } = await import('../src/acp-store.ts');
+const { AcpHub, CLOSE } = await import('../src/acp.ts');
 
 const live = (key, extra = {}) => ({ bridge: 'b-' + key, key, agent: key[0].toUpperCase() + key.slice(1), agentId: key, caps: [], team: true, at: extra.at ?? 0, ...extra });
 const NOW = 1_700_000_000_000;
@@ -416,4 +425,106 @@ test('the same agent twice in a folder: each run is its own member', () => {
   assert.deepEqual(team.order, ['codex-acp', 'codex-acp#2']);
   assert.equal(T.displayName(team, 'codex-acp#2'), 'Codex 2', 'away: its name as last seen');
   assert.equal(T.displayName(T.newTeam(), 'codex-acp#2'), 'codex-acp 2', 'never seen: its key as words');
+});
+
+// ----- V2 PR 1: the hub's records are written one at a time, and a replaced run loses its grant ------------------------
+const tick = () => new Promise((r) => setTimeout(r, Math.random() * 4));
+/** Durable Object storage where every call takes a little while, in no fixed order: the races of a real hub. */
+function slowStorage() {
+  const data = new Map(), log = [];
+  return {
+    data, log,
+    async get(k) { await tick(); return data.has(k) ? structuredClone(data.get(k)) : undefined; },
+    async put(k, v) { await tick(); log.push(['put', k]); data.set(k, structuredClone(v)); },
+    async delete(k) { await tick(); log.push(['delete', k]); return data.delete(k); },
+    async getAlarm() { return data.get('\0alarm') ?? null; }, async setAlarm(t) { data.set('\0alarm', t); }, async deleteAlarm() { data.delete('\0alarm'); },
+    async deleteAll() { data.clear(); },
+  };
+}
+
+test('the hub\'s records: one write at a time per place, in order; a failed write does not stop the next', async () => {
+  const lock = new KeyedLock(), order = [];
+  const job = (k, n, ms, fail) => lock.run(k, async () => { await new Promise((r) => setTimeout(r, ms)); order.push(k + n); if (fail) throw new Error('x'); return n; });
+  const r = await Promise.allSettled([job('a', 1, 15), job('a', 2, 1, true), job('a', 3, 1), job('b', 1, 5)]);
+  assert.deepEqual(r.map((x) => x.status), ['fulfilled', 'rejected', 'fulfilled', 'fulfilled']);
+  assert.deepEqual(order.filter((x) => x[0] === 'a'), ['a1', 'a2', 'a3'], 'a place\'s writes keep their order');
+  assert.ok(order.indexOf('b1') < order.indexOf('a1'), 'another place does not wait for it');
+  assert.equal(lock.size, 0, 'nothing is kept once the writes are done');
+});
+
+test('the hub\'s records: places saved at the same moment all stay in the list (P0-3)', async () => {
+  const st = slowStorage();
+  const store = new TeamStore(st, { max: 200, busy: async () => false, forget: () => {} });
+  const places = Array.from({ length: 40 }, (_, i) => 'acl_' + i + '|/game');
+  await Promise.all(places.flatMap((p) => [store.save(p, { n: 1 }), store.save(p, { n: 2 })]));
+  assert.deepEqual([...st.data.get('teams')].sort(), [...places].sort());
+  assert.deepEqual((await store.places()).sort(), [...places].sort());
+  for (const p of places) assert.deepEqual(st.data.get('team:' + p), { n: 2 }, 'the last write of a place wins');
+  // the list is written once per new place, never again for a place it has
+  assert.equal(st.log.filter(([op, k]) => op === 'put' && k === 'teams').length, places.length);
+  // a hub that starts again reads the list once and adds to it
+  const again = new TeamStore(st, { max: 200, busy: async () => false, forget: () => {} });
+  await Promise.all([again.save('acl_x|/a', {}), again.save('acl_y|/b', {})]);
+  assert.equal(st.data.get('teams').length, 42);
+});
+
+test('the hub\'s records: past the limit the oldest place without open tasks is forgotten, never the one just saved', async () => {
+  const st = slowStorage(), forgot = [];
+  const busy = new Set(['p0']);
+  const store = new TeamStore(st, { max: 3, busy: async (p) => busy.has(p), forget: (p) => forgot.push(p) });
+  for (const p of ['p0', 'p1', 'p2']) await store.save(p, { p });
+  await Promise.all([store.save('p3', { p: 'p3' }), store.save('p4', { p: 'p4' })]);
+  assert.deepEqual([...st.data.get('teams')].sort(), ['p0', 'p3', 'p4'], 'p0 has open tasks and stays; p1 and p2 go');
+  assert.deepEqual(forgot, ['p1', 'p2']);
+  assert.ok(!st.data.has('team:p1') && !st.data.has('team:p2') && st.data.has('team:p0'));
+  // every place busy: the new one is kept, the list is one over until a place is free again
+  busy.add('p3'); busy.add('p4');
+  await store.save('p5', {});
+  assert.deepEqual([...st.data.get('teams')].sort(), ['p0', 'p3', 'p4', 'p5']);
+  store.reset();
+  assert.deepEqual((await store.places()).sort(), ['p0', 'p3', 'p4', 'p5'], 'after a reset the list is read again');
+});
+
+/** A hub with fake sockets, storage, D1 and OAuth KV, as a Durable Object without env.OAUTH_PROVIDER has them. */
+function hub() {
+  const st = slowStorage(), sockets = [], waits = [], sql = [], kv = new Map([['grant:u1:g-old', '{}'], ['token:u1:g-old:t1', '{}'], ['grant:u1:g-new', '{}']]);
+  const ctx = { storage: st, getWebSockets: () => sockets.filter((w) => !w.closed), acceptWebSocket: (w) => sockets.push(w), waitUntil: (p) => waits.push(p) };
+  const DB = { prepare: (q) => ({ bind: (...a) => ({ first: async () => { sql.push([q, a]); return /RETURNING grant_id/.test(q) ? { grant_id: a[1] === 'b-old' ? 'g-old' : null } : null; }, run: async () => { sql.push([q, a]); }, all: async () => ({ results: [] }) }) }) };
+  const OAUTH_KV = {
+    list: async ({ prefix }) => ({ keys: [...kv.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })), list_complete: true }),
+    delete: async (k) => { kv.delete(k); },
+  };
+  const h = new AcpHub(ctx, { DB, OAUTH_KV });
+  const socket = (tag) => { const w = { sent: [], closed: null, att: structuredClone(tag), serializeAttachment(a) { this.att = structuredClone(a); }, deserializeAttachment() { return this.att; }, send(d) { this.sent.push(JSON.parse(d)); }, close(code, reason) { this.closed ??= { code, reason }; } }; sockets.push(w); return w; };
+  return { h, st, socket, waits, sql, kv };
+}
+
+test('the hub: teams saved at the same moment all stay in its list, and the alarm walks every one of them', async () => {
+  const { h, st } = hub();
+  const places = Array.from({ length: 12 }, (_, i) => 'acl_' + i + '|/game');
+  await Promise.all(places.map((p) => h.saveTeam(p, T.newTeam())));
+  assert.deepEqual([...st.data.get('teams')].sort(), [...places].sort());
+  const read = [];
+  const get = st.get; st.get = async (k) => { read.push(k); return get(k); };
+  h.teamCache.clear();
+  await h.alarm();
+  assert.deepEqual(read.filter((k) => k.startsWith('team:')).sort(), places.map((p) => 'team:' + p).sort());
+  await h.purge();
+  assert.equal(st.data.size, 0);
+  assert.deepEqual(await h.teamStore.places(), [], 'a deleted account starts from nothing');
+});
+
+test('the hub: a run replaced by a newer one in its folder is stopped and its OAuth grant revoked (P0-4)', async () => {
+  const { h, socket, waits, sql, kv } = hub();
+  const meta = { agent: 'Claude Agent', agentId: 'claude-acp', host: 'mac', cwd: '/games/star', os: 'linux', child: true, team: true, ready: true };
+  const old = socket({ kind: 'bridge', id: 'b-old', uid: 'u1', link: 'acl_1', starter: false, accepted: true, meta, at: Date.now() - 5000, seen: Date.now() });
+  const now = socket({ kind: 'bridge', id: 'b-new', uid: 'u1', link: 'acl_1', starter: false, meta: null, at: Date.now() });
+  await h.webSocketMessage(now, JSON.stringify({ type: 'meta', meta: { ...meta, takeover: true } }));
+  await Promise.all(waits);
+  assert.equal(old.closed.code, CLOSE.newerRun);
+  assert.ok(now.sent.some((m) => m.type === 'accepted'), 'the new run is let in');
+  const stop = sql.find(([q]) => /UPDATE acp_bridges SET stopped_at/.test(q));
+  assert.match(stop[0], /RETURNING grant_id/); assert.deepEqual(stop[1].slice(1), ['b-old', 'u1']);
+  assert.ok(!kv.has('grant:u1:g-old') && !kv.has('token:u1:g-old:t1'), 'the old run\'s grant and its tokens are gone');
+  assert.ok(kv.has('grant:u1:g-new'), 'nothing else is revoked');
 });

@@ -42,7 +42,7 @@ export class BridgeCore {
   constructor(o) {
     this.agent = o.agent;                 // { id, name, command, args, env? }
     this.cwd = o.cwd;
-    this.mcp = o.mcp || null;             // { http: url } and/or { stdio: { command, args } }: the platform's tools
+    this.mcp = o.mcp || null;             // { http: url, headers } and/or { stdio: { command, args, env } }: the platform's tools
     this.teamMcp = o.teamMcp || null;     // the same shape: the "workbench" tools this bridge serves (team.mjs)
     this.systemPrompt = o.systemPrompt || '';
     this.send = o.send;                   // (msg) => void, to the relay
@@ -54,7 +54,7 @@ export class BridgeCore {
     this.readOnlyTools = o.readOnlyTools || [];   // platform tools that only read (names on the hearthcade MCP server)
     this.stopAsked = new Map();          // sessionId → when a page asked to stop its turn
     this.progress = null;                 // while starting: { phase, bytes, total, line, stalled }
-    this.clientInfo = o.clientInfo || { name: 'hearthcade-workbench', title: 'HearthCade Workbench', version: '1.7.0' };
+    this.clientInfo = o.clientInfo || { name: 'hearthcade-workbench', title: 'HearthCade Workbench', version: '2.0.0-alpha.1' };
     this.status = 'idle'; this.statusDetail = '';
     this.init = null;                     // the agent's initialize result
     this.sessions = new Map();            // sessionId → session
@@ -500,10 +500,13 @@ export class BridgeCore {
     p.cwd = this.cwd;
     const servers = [];
     const caps = this.init?.agentCapabilities || {};
-    if (this.mcp?.http && caps.mcpCapabilities?.http) servers.push({ type: 'http', name: 'hearthcade', url: this.mcp.http, headers: [] });
-    else if (this.mcp?.stdio) servers.push({ name: 'hearthcade', command: this.mcp.stdio.command, args: this.mcp.stdio.args, env: [] });
-    if (this.teamMcp?.http && caps.mcpCapabilities?.http) servers.push({ type: 'http', name: TEAM_SERVER, url: this.teamMcp.http, headers: [] });
-    else if (this.teamMcp?.stdio) servers.push({ name: TEAM_SERVER, command: this.teamMcp.stdio.command, args: this.teamMcp.stdio.args, env: [] });
+    // the local server's token goes in a header or the stdio helper's environment, never on a command line (local.mjs)
+    const add = (name, m) => {
+      if (m?.http && caps.mcpCapabilities?.http) servers.push({ type: 'http', name, url: m.http, headers: m.headers || [] });
+      else if (m?.stdio) servers.push({ name, command: m.stdio.command, args: m.stdio.args, env: m.stdio.env || [] });
+    };
+    add('hearthcade', this.mcp);
+    add(TEAM_SERVER, this.teamMcp);
     p.mcpServers = servers;
     if (this.systemPrompt && caps.sessionCapabilities?.systemPrompt) p.systemPrompt = { mode: 'append', content: [{ type: 'text', text: this.systemPrompt }] };
     else delete p.systemPrompt;
