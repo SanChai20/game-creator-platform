@@ -4469,5 +4469,8 @@
  "{n} in": "輸入 {n}",
  "{n} out": "輸出 {n}",
  "Read-only": "唯讀",
- "it reads, runs checks and reports, but every request to change a file is turned down, and any change git sees is flagged.": "它可以閱讀、檢查並回報，但任何修改檔案的請求都會被拒絕，Git 發現的任何改動都會被標記為越界。"
+ "it reads, runs checks and reports, but every request to change a file is turned down, and any change git sees is flagged.": "它可以閱讀、檢查並回報，但任何修改檔案的請求都會被拒絕，Git 發現的任何改動都會被標記為越界。",
+ "The size the game gets": "遊戲獲得的畫面尺寸",
+ "Preview tools": "預覽工具",
+ "Test players: bot players that connect to this preview like real players, over the real network.": "測試玩家：像真實玩家一樣透過真實網路連線到這個預覽的機器人玩家。"
 }

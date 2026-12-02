@@ -4448,5 +4448,8 @@
  "{n} in": "入力 {n}",
  "{n} out": "出力 {n}",
  "Read-only": "読み取り専用",
- "it reads, runs checks and reports, but every request to change a file is turned down, and any change git sees is flagged.": "読む、チェックする、報告することはできますが、ファイルを変更する依頼はすべて断られ、git が検出した変更はすべて範囲外として示されます。"
+ "it reads, runs checks and reports, but every request to change a file is turned down, and any change git sees is flagged.": "読む、チェックする、報告することはできますが、ファイルを変更する依頼はすべて断られ、git が検出した変更はすべて範囲外として示されます。",
+ "The size the game gets": "ゲームに渡される画面サイズ",
+ "Preview tools": "プレビューツール",
+ "Test players: bot players that connect to this preview like real players, over the real network.": "テストプレイヤー：本物のプレイヤーと同じように、実際のネットワーク経由でこのプレビューに接続するボットプレイヤー。"
 }

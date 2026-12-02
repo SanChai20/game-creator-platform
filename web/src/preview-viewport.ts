@@ -1,4 +1,4 @@
-// Console preview viewport presets and scaling math (pages/Project.tsx, player.tsx).
+// Console preview viewport presets and scaling math (preview-tools.tsx, used by pages/Project.tsx and the Workbench).
 // Lets creators compare a running preview at the current browser play window, a Phone size, or a Tablet size
 // (in portrait or landscape) while keeping the iframe's logical pixel dimensions faithful to the target device.
 import { playWindow } from './play-window.ts';
@@ -50,8 +50,12 @@ export function resolvePreviewFrame(opts: {
   containerW: number;
   viewportW: number;
   viewportH: number;
+  /** Height the device may take, with its bezel (the Workbench's pane). Without it, the dialog's room under the window. */
+  containerH?: number;
+  /** The bezel and mat around the device, per axis, when they are not the console dialog's (the Workbench draws a slimmer one). */
+  chrome?: number;
 }): PreviewFrame {
-  const { device, orientation, containerW, viewportW, viewportH } = opts;
+  const { device, orientation, containerW, viewportW, viewportH, containerH, chrome } = opts;
   if (device === 'current') {
     const { w, h } = playWindow(viewportW, viewportH);
     const scale = containerW > 0 ? Math.min(1, containerW / w) : 1;
@@ -68,9 +72,9 @@ export function resolvePreviewFrame(opts: {
   }
   const { w, h } = PREVIEW_PRESETS[device][orientation];
   // Account for .pv-mat (up to 24px*2 + 2px border) + .pv-bezel (up to 16px*2 + 2px border) = 84px desktop, 40px mobile.
-  const chromeX = containerW > 640 ? 84 : 44;
+  const chromeX = chrome ?? (containerW > 640 ? 84 : 44);
   const maxW = containerW > 0 ? Math.max(160, containerW - chromeX) : w;
-  const maxH = Math.max(320, viewportH - 310);
+  const maxH = containerH && containerH > 0 ? Math.max(160, containerH - (chrome ?? chromeX)) : Math.max(320, viewportH - 310);
   const scale = Math.min(1, maxW / w, maxH / h);
   return {
     device,

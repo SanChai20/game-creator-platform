@@ -337,9 +337,11 @@ function Editor({ projectId, shot, onDone, onCancel }: {
 /** The capture button under the preview. Feedback pictures are the frame the game hands over itself (GCP.test.onCapture,
  *  the capture contract), the same on every device. A game that does not register the hook cannot be captured: the
  *  button is greyed out and says why. Its build agent adds the hook (get_started {topic: "contract"}). */
-export function CaptureButtons({ onShot, capture, version, fullscreen, disabled, supported }: {
+export function CaptureButtons({ onShot, capture, version, fullscreen, disabled, supported, icon = false }: {
   /** Only the game capture (in fullscreen, beside the menu button). */
   compact?: boolean;
+  /** A small icon button with its name in the tooltip (the Workbench's preview toolbar). */
+  icon?: boolean;
   /** The game registered GCP.test.onCapture (the SDK tells the stage). */
   supported: boolean;
   onShot: (s: Shot) => void; capture: (picture?: boolean) => Promise<GameCapture>; frame?: () => Element | null; version: number | null; fullscreen: () => boolean; disabled?: boolean;
@@ -359,9 +361,14 @@ export function CaptureButtons({ onShot, capture, version, fullscreen, disabled,
   // Pressing a button would move the focus out of the game, and many games close an open menu or pause when they lose
   // it: the picture would no longer show what the creator saw. The press keeps the focus where it is.
   const keepFocus = (e: { preventDefault(): void }) => e.preventDefault();
+  const title = supported ? t('Take a screenshot to mark up and send to your agent', '截图、标注并发送给你的智能体') : t('Not available: this version does not hand over its own frame (GCP.test.onCapture). Ask the game\'s agent to add it.', '不可用：此版本没有交出自己的画面（GCP.test.onCapture）。请让游戏的智能体加上它。');
+  if (icon) return (
+    <button type="button" className="pv-ico" data-testid="preview-capture" onMouseDown={keepFocus} onClick={fromGame} disabled={disabled || !supported || busy === 'cap'} title={`${t('Capture feedback', '截图反馈')}: ${title}`} aria-label={t('Capture feedback', '截图反馈')}>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8.5A1.5 1.5 0 0 1 5.5 7h2l1.5-2h6l1.5 2h2A1.5 1.5 0 0 1 20 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.5z" /><circle cx="12" cy="12.5" r="3.2" /></svg>
+    </button>
+  );
   return <>
-    <Button size="sm" onMouseDown={keepFocus} onClick={fromGame} disabled={disabled || !supported || busy === 'cap'}
-      title={supported ? t('Take a screenshot to mark up and send to your agent', '截图、标注并发送给你的智能体') : t('Not available: this version does not hand over its own frame (GCP.test.onCapture). Ask the game\'s agent to add it.', '不可用：此版本没有交出自己的画面（GCP.test.onCapture）。请让游戏的智能体加上它。')}>{t('Capture feedback', '截图反馈')}</Button>
+    <Button size="sm" onMouseDown={keepFocus} onClick={fromGame} disabled={disabled || !supported || busy === 'cap'} title={title}>{t('Capture feedback', '截图反馈')}</Button>
   </>;
 }
 

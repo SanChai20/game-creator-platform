@@ -4448,5 +4448,8 @@
  "{n} in": "입력 {n}",
  "{n} out": "출력 {n}",
  "Read-only": "읽기 전용",
- "it reads, runs checks and reports, but every request to change a file is turned down, and any change git sees is flagged.": "읽고, 검사하고, 보고할 수 있지만 파일을 바꾸는 요청은 모두 거절되며, git이 찾은 변경은 모두 범위 밖으로 표시됩니다."
+ "it reads, runs checks and reports, but every request to change a file is turned down, and any change git sees is flagged.": "읽고, 검사하고, 보고할 수 있지만 파일을 바꾸는 요청은 모두 거절되며, git이 찾은 변경은 모두 범위 밖으로 표시됩니다.",
+ "The size the game gets": "게임이 받는 화면 크기",
+ "Preview tools": "미리보기 도구",
+ "Test players: bot players that connect to this preview like real players, over the real network.": "테스트 플레이어: 실제 플레이어처럼 실제 네트워크를 통해 이 미리보기에 접속하는 봇 플레이어."
 }

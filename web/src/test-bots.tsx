@@ -35,9 +35,13 @@ const frames = () => Array.from(document.querySelectorAll('iframe')).map((f) => 
 const toFrames = (m: unknown) => { for (const w of frames()) { try { w.postMessage(m, '*'); } catch { /* gone */ } } };
 type Picker = { lobby: string | null; label: string; data?: unknown };
 
-export function TestPlayers({ projectId, players }: { projectId: string; players?: { min?: number; max?: number } | null }) {
+/** embed: the panel lives in a host that opens and closes it (the Workbench's preview, from a toolbar button). It stays
+    mounted while closed, so the game's invite picker and its friends messages keep working, and tells the host whether
+    test players are available and how many run. */
+export interface TestPlayersEmbed { shown: boolean; hide: () => void; onState?: (s: { enabled: boolean; running: number }) => void }
+export function TestPlayers({ projectId, players, embed }: { projectId: string; players?: { min?: number; max?: number } | null; embed?: TestPlayersEmbed }) {
   const { busy, act } = useAct();
-  const [open, setOpen] = useState(false), [opts, setOpts] = useState<Opts | null>(null), [st, setSt] = useState<Status | null>(null);
+  const [open, setOpenState] = useState(false), [opts, setOpts] = useState<Opts | null>(null), [st, setSt] = useState<Status | null>(null);
   const [form, setForm] = useState({ bots: 0, target: 'follow', net: '4g', region: 'auto', minutes: 15, code: '', room: 'lobby', queue: 'default', size: 0, mixed: true });
   const load = useCallback(async () => {
     const r = await api<{ options: Opts; status: Status }>(`/console/projects/${projectId}/bots`);
@@ -68,7 +72,9 @@ export function TestPlayers({ projectId, players }: { projectId: string; players
     const next = st.running ? (st.bots || []).map((b) => b.id + ':' + (b.friend || '')).join() : '';
     if (next !== sig.current) { if (sig.current || next) toFrames({ gcp: 'friends_changed' }); sig.current = next; }
   }, [st]);
-  useEffect(() => { if (!open && !picker) return; const i = setInterval(() => void load().catch(() => {}), st?.running ? 1500 : 8000); return () => clearInterval(i); }, [open, load, st?.running]);
+  // embedded, it keeps polling while bots run with the panel closed: the host's toolbar shows how many
+  const watch = open || !!picker || !!embed?.shown || (!!embed && !!st?.running);
+  useEffect(() => { if (!watch) return; const i = setInterval(() => void load().catch(() => {}), st?.running ? 1500 : 8000); return () => clearInterval(i); }, [watch, load, st?.running]);
   useEffect(() => {
     if (!opts || form.bots) return;
     const max = players?.max || opts.game.players.max || 2;
@@ -76,6 +82,9 @@ export function TestPlayers({ projectId, players }: { projectId: string; players
   }, [opts]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const running = !!st?.running, bots = st?.bots || [];
+  const setOpen = (v: boolean) => { if (!v && embed) embed.hide(); setOpenState(v); };
+  const report = embed?.onState, enabled = !!opts?.enabled, count = running ? bots.length : 0;
+  useEffect(() => { report?.({ enabled, running: count }); }, [report, enabled, count]);
   const start = () => act('start', async () => {
     // a mixed table: most bots on the chosen network, one on a poor connection and one with no added delay
     const nets = form.mixed && form.bots >= 3 ? Array.from({ length: form.bots }, (_, i) => (i === form.bots - 2 ? 'poor' : i === form.bots - 1 ? 'none' : form.net)) : undefined;
@@ -96,7 +105,8 @@ export function TestPlayers({ projectId, players }: { projectId: string; players
 
   if (opts && !opts.enabled) return null;
   const pick = picker && <InvitePicker projectId={projectId} picker={picker} st={st} limit={opts?.limits.bots || 3} reload={load} onClose={() => setPicker(null)} onStarted={() => setOpen(true)} />;
-  if (!open) return (
+  if (embed && !embed.shown) return pick || null;
+  if (!open && !embed) return (
     <div className="row" style={{ gap: 10, flexWrap: 'wrap' }}>{pick}
       <b>{t('Test players', '测试玩家')}</b>
       <span className="mute fs-sm">{t('Add bot players that connect to this preview like real players, over the real network.', '加入机器人玩家，它们像真实玩家一样通过真实网络连接到这个预览。')}</span>

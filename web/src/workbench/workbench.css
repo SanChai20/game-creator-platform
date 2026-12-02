@@ -399,9 +399,23 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-pv-pick select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; font-size: 16px; }
 .wb-pv-ver { flex: none; color: var(--text-3); font: 600 12px/1 var(--font-mono); transition: color var(--dur); }
 .wb-pv-ver.new { color: var(--good); font-family: var(--font-sans); }
-.wb-pv-b { flex: 1; min-height: 0; overflow: auto; display: grid; align-content: center; padding: 18px; background: rgb(var(--text-rgb) / .025); }
+.wb-pv-b { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; justify-content: center; padding: 12px; background: rgb(var(--text-rgb) / .025); }
+/* the room the game fits in: its height never follows the game's, so a phone or tablet frame scales to it */
+.wb-pv-fit { flex: 1 1 0; min-height: 0; align-content: center; justify-items: center; }
 .wb-pv-stage { width: 100%; min-width: 0; }
-.wb-pv-stage .stage { border-radius: 12px; box-shadow: var(--shadow-2); }
+.wb-pv-stage .stage { border-radius: 10px; box-shadow: var(--shadow-2); }
+/* a phone or tablet: the bare device, no mat, a slim bezel (preview-tools.tsx is told its 18 px) */
+.wb-pv .pv-mat { padding: 0; border: 0; border-radius: 0; background: none; }
+.wb-pv .pv-bezel, .wb-pv .pv-bezel.pv-phone, .wb-pv .pv-bezel.pv-phone.is-landscape, .wb-pv .pv-bezel.pv-tablet { padding: 8px; border-radius: 18px; box-shadow: 0 12px 30px -14px rgb(0 0 0 / .5); }
+.wb-pv .pv-bezel .stage { border-radius: 11px; box-shadow: none; }
+.wb-pv .fb-over { align-self: stretch; justify-self: stretch; overflow: auto; border-radius: 10px; }
+/* the slim toolbar under the header: screen size, capture, test players, quit, fullscreen */
+.wb-pv-tools { display: flex; align-items: center; gap: 6px; min-height: 34px; padding: 4px 10px; border-bottom: 1px solid var(--line); }
+.wb-pv-tools .grow { flex: 1; }
+.wb-pv-tools .pv-ico-gap { width: 1px; height: 14px; margin: 0 2px; background: var(--line); }
+/* Test players, opened from the toolbar: a panel under the game, scrolling on its own */
+.wb-pv-bots { flex: none; max-height: 46%; overflow: auto; padding: 10px 12px; border-top: 1px solid var(--line); font-size: 13px; }
+.wb-pv-bots[hidden] { display: none; }
 .wb-pv-msg { display: grid; justify-items: center; gap: 8px; max-width: 380px; margin: 0 auto; text-align: center; font-size: 14px; line-height: 1.55; }
 .wb-pv-msg p { margin: 0; }
 .wb-pv-btn { display: inline-flex; align-items: center; width: auto; gap: 6px; padding: 0 9px; font-size: 13px; font-weight: 600; }
@@ -410,7 +424,7 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
   .wb.pv-tab .wb-main { display: none; }
   .wb.pv-tab .wb-pv { grid-column: -2 / -1; }
   .wb.pv-tab:not(.side-off) .wb-pv { grid-column: 2; }
-  .wb-pv-b { padding: 12px; }
+  .wb-pv-b { padding: 10px; }
 }
 @media (max-width: 767px) {
   .wb.pv-tab { grid-template-rows: minmax(0, 1fr); }

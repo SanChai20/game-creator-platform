@@ -2373,8 +2373,9 @@ api.post('/console/projects/:id/preview', async (c) => {
   // The player is set up from the same facts the game page uses for the live version (the orientation it declares), so
   // the preview plays in the same frame and the same way as the game will on its store page.
   const v = await getVersion(c.env, p.id, p.preview_version);
-  const orientation = v ? await ensureVersionMeta(c.env, v).then(({ compat }) => compat.requirements?.orientation ?? 'any', () => 'any') : 'any';
-  return c.json({ ...(await startPlay(c, p, 'preview', p.preview_version, u)), orientation });
+  // the on-screen controls go with it, so a preview opened without the project's versions (the Workbench) draws them too
+  const m = v ? await ensureVersionMeta(c.env, v).then(({ compat, controls }) => ({ orientation: compat.requirements?.orientation ?? 'any', controls }), () => ({ orientation: 'any', controls: null })) : { orientation: 'any', controls: null };
+  return c.json({ ...(await startPlay(c, p, 'preview', p.preview_version, u)), orientation: m.orientation, controls: m.controls ?? null });
 });
 
 // The creator feedback queue (src/feedback.ts): annotated screenshots of the preview, waiting for the creator's agent.

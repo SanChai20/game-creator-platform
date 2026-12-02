@@ -4447,5 +4447,8 @@
  "{n} in": "{n} de entrada",
  "{n} out": "{n} de salida",
  "Read-only": "Solo lectura",
- "it reads, runs checks and reports, but every request to change a file is turned down, and any change git sees is flagged.": "lee, hace comprobaciones e informa, pero toda petición de cambiar un archivo se rechaza, y cualquier cambio que vea git se marca."
+ "it reads, runs checks and reports, but every request to change a file is turned down, and any change git sees is flagged.": "lee, hace comprobaciones e informa, pero toda petición de cambiar un archivo se rechaza, y cualquier cambio que vea git se marca.",
+ "The size the game gets": "El tamaño que recibe el juego",
+ "Preview tools": "Herramientas de vista previa",
+ "Test players: bot players that connect to this preview like real players, over the real network.": "Jugadores de prueba: jugadores bot que se conectan a esta vista previa como jugadores reales, por la red real."
 }
