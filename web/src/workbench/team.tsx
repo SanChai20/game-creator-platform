@@ -354,10 +354,14 @@ export function ClarifyCard({ team, task, q }: { team: Team; task: TeamTask; q: 
     </div>
   );
   return (
-    <div className="wb-clarify surface-sub live" role="group" aria-label={t('{name} asks', '{name} 请示', { name: keyName(team, task.to) })}>
-      <div className="wb-card-h"><span className="wb-dot warn" aria-hidden="true" /><b className="grow clip">{t('{name} asks', '{name} 请示', { name: keyName(team, task.to) })} · <span className="dim">{task.title}</span></b><span className="dim fs-sm">{t('The task waits for an answer', '任务等待答复中')}</span></div>
-      <Markdown text={q.question} />
-      {q.options.length > 0 && <div className="row s wrapx">{q.options.map((o, i) => <Button key={i} size="sm" onClick={() => go(o)}>{o}</Button>)}</div>}
+    <div className="wb-clarify surface-sub waiting" role="group" aria-label={t('{name} asks', '{name} 请示', { name: keyName(team, task.to) })}>
+      <div className="wb-card-h">
+        <span className="wb-card-k">{t('Question', '请示')}</span>
+        <span className="grow clip"><b>{keyName(team, task.to)}</b> <span className="dim">· {task.title}</span></span>
+        <span className="wb-await"><span className="wb-dot warn" aria-hidden="true" />{t('The task waits for an answer', '任务等待答复中')}</span>
+      </div>
+      <div className="wb-clarify-q"><Markdown text={q.question} /></div>
+      {q.options.length > 0 && <div className="wb-opts">{q.options.map((o, i) => <Button key={i} size="sm" onClick={() => go(o)}>{o}</Button>)}</div>}
       <div className="wb-reply-line">
         <input className="input input-sm grow" value={text} maxLength={4000} placeholder={t('Answer it yourself, or let {lead} answer', '直接答复，或交给 {lead} 答复', { lead: keyName(team, task.by) })} onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); go(text); } }} />
