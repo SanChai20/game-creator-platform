@@ -148,20 +148,24 @@ async function main() {
   await v.rpc(A, 'session/prompt', { sessionId: L, prompt: [{ type: 'text', text: 'team team_dispatch {"to":"Art","task":"report Drew the hero","title":"Hero"}' }] });
   assert.match(lastSaid(v, L), /^TOOL Task tk1 \("Hero"\) is with Art/);
   await v.rpc(A, 'session/prompt', { sessionId: L, prompt: [{ type: 'text', text: 'team team_wait {"timeout_s":30}' }] });
-  assert.match(lastSaid(v, L), /<member_report task="tk1" from="Art" status="done">[\s\S]*Drew the hero[\s\S]*Files: assets\/hero\.png/);
+  assert.match(lastSaid(v, L), /<member_report task="tk1" from="Art" status="in_review">[\s\S]*Drew the hero[\s\S]*Files: assets\/hero\.png[\s\S]*team_review/);
+  // the lead reviews it (Phase 3): approving ends the task
+  await v.rpc(A, 'session/prompt', { sessionId: L, prompt: [{ type: 'text', text: 'team team_review {"task_id":"tk1","decision":"approve","comment":"Good"}' }] });
+  assert.match(lastSaid(v, L), /^TOOL /);
   const ts = (await v.until((m) => m.type === 'session' && m.b === B && m.session.team)).session;
   assert.match(ts.title, /^Tasks from /);
   const taskMsg = v.got.find((m) => m.type === 'update' && m.b === B && m.sessionId === ts.sessionId && m.entry.sessionUpdate === 'user_message_chunk');
   assert.equal(taskMsg.entry._task.id, 'tk1'); assert.equal(taskMsg.entry.content.text, 'report Drew the hero');
   team = teamsOf(v).find((x) => x.place === place);
-  assert.equal(team.tasks[0].status, 'done'); assert.equal(team.rounds, 0, 'the creator\'s next message (the wait) started a new budget');
+  team = (await v.until((m) => m.type === 'teams' && pl(m).tasks.find((x) => x.id === 'tk1')?.status === 'approved')).teams.find((x) => x.place === place);
+  assert.equal(team.tasks.find((x) => x.id === 'tk1').review?.decision, 'approve'); assert.equal(team.rounds, 0, 'the creator\'s next message (the wait) started a new budget');
   ok('the lead handed the member a task with its tools; the member ran it in its own session and reported back');
 
   // the lead hands out a task and ends its turn without waiting: the report wakes it in the same session
-  await v.rpc(A, 'session/prompt', { sessionId: L, prompt: [{ type: 'text', text: 'team team_dispatch {"to":"Art","task":"report Drew the map","title":"Map"}' }] });
+  await v.rpc(A, 'session/prompt', { sessionId: L, prompt: [{ type: 'text', text: 'team team_dispatch {"to":"Art","task":"report Drew the map","title":"Map","require_review":false}' }] });
   assert.match(lastSaid(v, L), /^TOOL Task tk2 \("Map"\)[\s\S]*end your turn/);
   const woke = await v.until((m) => m.type === 'update' && m.b === A && m.sessionId === L && m.entry.sessionUpdate === 'user_message_chunk' && m.entry._reports, 15000);
-  assert.deepEqual(woke.entry._reports.map((x) => [x.id, x.title, x.from, x.status]), [['tk2', 'Map', 'Art', 'done']]);
+  assert.deepEqual(woke.entry._reports.map((x) => [x.id, x.title, x.from, x.status]), [['tk2', 'Map', 'Art', 'approved']]);
   assert.equal(woke.entry._by, 'team');
   const at = v.got.indexOf(woke);
   await v.until((m) => v.got.indexOf(m) > at && m.type === 'update' && m.b === A && m.sessionId === L && m.entry.sessionUpdate === '_turn_end', 15000);

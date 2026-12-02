@@ -341,6 +341,12 @@ export const replyClarification = (place: string, task: string, clarification: s
 export const cancelConsult = (place: string, id: string) => teamOp(place, 'cancel_consult', id.startsWith('cq') ? { turn: id } : { thread: id });
 /** The creator takes a consult's outcome as decided: it goes on the board (and an open consult closes). */
 export const adoptConsult = (place: string, thread: string, conclusion: string) => teamOp(place, 'adopt_consult', { thread, conclusion });
+/** The creator's verdict on a task waiting for review, in the lead's stead: approved (what waits on it starts), or sent
+ *  back to its member with what to change. */
+export const reviewTask = (place: string, task: string, decision: 'approve' | 'request_changes', comment = '') => teamOp(place, 'review_task', { task, decision, comment });
+/** The studio board from the page: a contract (value null removes it) or a risk (no id: a new one). */
+export const setContract = (place: string, key: string, value: string | null) => teamOp(place, 'board_contract', { key, value });
+export const setRisk = (place: string, risk: { id?: string; text?: string; owner?: string; status?: 'open' | 'mitigated' | 'closed' }) => teamOp(place, 'board_risk', risk);
 export const reconnectNow = () => { if (!ws && users) { clearTimeout(timer); attempt = 0; open(); } };
 
 // ----- turning a transcript into what the page shows ----------------------------------------------------------------

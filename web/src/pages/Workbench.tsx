@@ -8,7 +8,7 @@ import { Badge, Button, Card, Code, Label, Modal, Notice, PageHeader } from '../
 import { Sk, Skeleton, SkBtn, SkRows, SkT, SkText } from '../ui/skeleton';
 import { StartCommand } from './Creators';
 import { agentTitle, answer, cancel, connWhy, focusSession, fold, launchAgent, MAX_SEND, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
-import { ClarifyCard, ConsultAsk, ConsultCard, MemberBar, PRESETS, SteppingIn, TaskResultView, TeamPanel, TeamPaused, TeamSettings, idleReason, memberLoad, memberName, shownTeams, teamOf } from '../workbench/team';
+import { ClarifyCard, ConsultAsk, ConsultCard, MemberBar, PRESETS, ReviewCard, SteppingIn, StudioBoardPanel, TeamPanel, TeamPaused, TeamSettings, idleReason, memberLoad, memberName, shownTeams, teamOf } from '../workbench/team';
 import { Diff, diffLines, Markdown } from '../workbench/render';
 import REGISTRY from '../workbench/registry.json';
 import { useFillWindow } from '../chromeless';
@@ -1510,7 +1510,7 @@ function teamCards(rows: Row[], tm: ReturnType<typeof teamOf>): { after: Map<num
 function TeamCardView({ team, c }: { team: Team; c: TeamCard }) {
   if (c.kind === 'consult') return <ConsultCard team={team} thread={c.thread} />;
   if (c.kind === 'clarify') return <ClarifyCard team={team} task={c.task} q={c.q} />;
-  return <TaskResultView team={team} task={c.task} files={(list) => <div className="wb-artifacts">{list.map((f) => <ArtifactRow key={f} path={f} />)}</div>} />;
+  return <ReviewCard team={team} task={c.task} files={(list) => <div className="wb-artifacts">{list.map((f) => <ArtifactRow key={f} path={f} />)}</div>} />;
 }
 
 const ICON: Record<string, string> = {
@@ -1834,6 +1834,7 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
     <>
     <div className="wb-rail-h wb-head"><span className="wb-side-t">{t('This session', '本会话')}</span><button className="wb-tog on" onClick={onClose} title={t('Hide plan, files and agent', '隐藏计划、文件与智能体')} aria-label={t('Hide plan, files and agent', '隐藏计划、文件与智能体')}><PanelIcon side="right" /></button></div>
     <div className="stack wb-rail-in">
+      {tm && <StudioBoardPanel team={tm.team} />}
       {tm && <TeamPanel team={tm.team} focus={tm.role === 'member' ? tm.me.key : undefined} />}
       <PlanView plan={plan} loading={loading} stale={planStale && !s?.running} />
       <FilesView files={files} cwd={b.info.cwd} loading={loading} />

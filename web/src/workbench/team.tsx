@@ -5,9 +5,9 @@
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ago, t } from '../lib';
-import { Button } from '../ui';
+import { Button, Segmented } from '../ui';
 import { Markdown } from './render';
-import { adoptConsult, cancelConsult, openQuestion, replyClarification, taskActive, taskOpen, teamOp, turnOpen, type BridgeState, type Clarification, type ConsultThread, type Team, type TeamMember, type TeamTask } from './store';
+import { adoptConsult, cancelConsult, openQuestion, replyClarification, reviewTask, setContract, setRisk, taskActive, taskOpen, teamOp, turnOpen, type BridgeState, type Clarification, type ConsultThread, type Team, type TeamMember, type TeamTask } from './store';
 
 /** Common roles in a small game studio, to start a member's description from (the creator can edit it). */
 export const PRESETS = () => [
@@ -165,23 +165,75 @@ export function memberLoad(team: Team, key: string, asks: number): { label: stri
 const turnWord = (): Record<string, string> => ({ queued: t('Waiting', '等待中'), running: t('Thinking', '思考中'), answered: t('Answered', '已回复'), failed: t('Failed', '失败'), timeout: t('Timed out', '超时'), cancelled: t('Cancelled', '已取消') });
 const whoAnswered = (team: Team, by: string | null) => (by === 'creator' ? t('you', '你') : keyName(team, by || ''));
 
-/** A member's report on a task, from task_submit: what it did, its own check against the task, and the files. */
-export function TaskResultView({ team, task, files }: { team: Team; task: TeamTask; files?: (list: string[]) => ReactNode }) {
-  const r = task.result;
-  if (!r) return null;
-  const tone = task.status === 'approved' || task.status === 'in_review' ? 'good' : task.status === 'cancelled' ? '' : 'bad';
-  const crit = r.criteria || [];
+/** The criteria a task set, each with the member's own check (task_submit), then any check it added itself. */
+function criteriaRows(task: TeamTask): { criterion: string; met: boolean | null; note: string }[] {
+  const checks = task.result?.criteria || [], same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+  const rows = (task.acceptanceCriteria || []).map((c) => { const k = checks.find((x) => same(x.criterion, c)); return { criterion: c, met: k ? k.met : null, note: k?.note || '' }; });
+  for (const k of checks) if (!rows.some((x) => same(x.criterion, k.criterion))) rows.push({ criterion: k.criterion, met: k.met, note: k.note });
+  return rows;
+}
+
+/** The verdict a review gave, as a badge: approved, or sent back (and the attempt that redoes it). */
+function ReviewBadge({ task }: { task: TeamTask }) {
+  const v = task.review;
+  if (!v) return task.status === 'in_review' ? <span className="badge sig plain">{t('In review', '待验收')}</span> : null;
+  const who = v.by === 'creator' ? t('you', '你') : null;
+  return v.decision === 'approve'
+    ? <span className="badge good plain" title={v.comment || undefined}>{t('Approved', '已通过')}{who ? ` · ${who}` : ''}</span>
+    : <span className="badge warn plain" title={v.comment || undefined}>{t('Sent back', '已退回')}{v.redo ? ` → ${v.redo}` : ''}</span>;
+}
+
+/** The creator's verdict on a task waiting for review: approve, or send it back with one line on what to change. */
+export function ReviewActions({ team, task }: { team: Team; task: TeamTask }) {
+  const [text, setText] = useState('');
+  const back = () => { const v = text.trim(); if (v) { reviewTask(team.place, task.id, 'request_changes', v); setText(''); } };
+  const after = team.tasks.filter((x) => x.status === 'waiting_deps' && (x.dependsOn || []).includes(task.id)).map((x) => x.id);
   return (
-    <div className="wb-result surface-sub">
-      <div className="wb-card-h"><span className={`wb-dot ${tone}`} aria-hidden="true" /><b className="grow clip">{t('Report to {lead}', '向 {lead} 汇报', { lead: keyName(team, task.by) })} · {STATUS_LABEL()[task.status]}</b>{r.submitted === false && <span className="dim fs-sm" title={t('It ended without a report: this is the end of what it said, for the lead to check.', '它结束时没有提交汇报：这是它最后说的话，由主导核对。')}>{t('No report', '未提交汇报')}</span>}</div>
-      {r.summary && <Markdown text={r.summary} />}
-      {crit.length > 0 && <ul className="wb-crit fs-sm">{crit.map((c, i) => <li key={i} className={c.met ? 'good' : 'bad'}><span aria-hidden="true">{c.met ? '✓' : '✗'}</span><span>{c.criterion}{c.note && <span className="dim"> · {c.note}</span>}</span></li>)}</ul>}
-      {r.files.length > 0 && (files ? files(r.files) : <p className="mono dim fs-sm clip2" title={r.files.join('\n')}>{r.files.join(', ')}</p>)}
-      {r.outside.length > 0 && <p className="fs-sm bad">{t('Wrote outside its folders:', '写到了允许范围之外：')} <span className="mono">{r.outside.join(', ')}</span></p>}
+    <div className="wb-review-act">
+      <Button size="sm" variant="primary" onClick={() => reviewTask(team.place, task.id, 'approve')} title={after.length ? t('Then {ids} start', '随后 {ids} 开始执行', { ids: after.join(', ') }) : undefined}>{t('Approve', '通过验收')}</Button>
+      <input className="input input-sm grow" value={text} maxLength={2000} placeholder={t('What to change', '修改意见')} aria-label={t('What to change', '修改意见')} onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); back(); } }} />
+      <Button size="sm" onClick={back} disabled={!text.trim()}>{t('Send back', '退回修改')}</Button>
     </div>
   );
 }
 
+/**
+ * A member's report on a task, as the work handed in for review: what it did, the task's criteria with the member's own
+ * check, the files that changed (named by its tool calls and seen by git), anything written outside its folders, and the
+ * verdict. While the task waits for review, the creator can approve it or send it back here.
+ */
+export function ReviewCard({ team, task, files }: { team: Team; task: TeamTask; files?: (list: string[]) => ReactNode }) {
+  const r = task.result;
+  if (!r) return null;
+  const tone = task.status === 'approved' ? 'good' : task.status === 'in_review' ? 'sig' : task.status === 'cancelled' || task.review ? '' : 'bad';
+  const crit = criteriaRows(task), unmet = crit.filter((c) => c.met === false).length;
+  return (
+    <div className={`wb-result surface-sub${task.status === 'in_review' ? ' wb-to-review' : ''}`}>
+      <div className="wb-card-h">
+        <span className={`wb-dot ${tone === 'sig' ? 'pulse' : tone}`} aria-hidden="true" />
+        <b className="grow clip">{t('Report to {lead}', '向 {lead} 汇报', { lead: keyName(team, task.by) })} · <span className="dim">{task.title}</span></b>
+        {r.submitted === false && <span className="dim fs-sm" title={t('It ended without a report: this is the end of what it said, for the lead to check.', '它结束时没有提交汇报：这是它最后说的话，由主导核对。')}>{t('No report', '未提交汇报')}</span>}
+        <ReviewBadge task={task} />
+        {!task.review && task.status !== 'in_review' && <span className="dim fs-sm">{STATUS_LABEL()[task.status]}</span>}
+      </div>
+      {r.summary && <Markdown text={r.summary} />}
+      {crit.length > 0 && (
+        <div className="fs-sm">
+          <span className="dim">{t('Criteria', '验收标准')} · {crit.filter((c) => c.met).length}/{crit.length}{unmet ? ` · ${t('{n} not met', '{n} 项未达成', { n: unmet })}` : ''}</span>
+          <ul className="wb-crit">{crit.map((c, i) => <li key={i} className={c.met === true ? 'good' : c.met === false ? 'bad' : ''}><span aria-hidden="true">{c.met === true ? '✓' : c.met === false ? '✗' : '–'}</span><span>{c.criterion}{c.met === null && <span className="dim"> · {t('not checked', '未核对')}</span>}{c.note && <span className="dim"> · {c.note}</span>}</span></li>)}</ul>
+        </div>
+      )}
+      {r.files.length > 0 && (
+        <div className="fs-sm"><span className="dim">{t('Changed files', '实际变更文件')} · {r.files.length}</span>
+          {files ? files(r.files) : <p className="mono dim clip2" title={r.files.join('\n')}>{r.files.join(', ')}</p>}</div>
+      )}
+      {r.outside.length > 0 && <p className="fs-sm wb-outside"><span className="badge bad plain">{t('Outside its folders', '越界写入')}</span> <span className="mono">{r.outside.join(', ')}</span></p>}
+      {task.review?.comment && <p className="fs-sm"><span className="dim">{task.review.decision === 'approve' ? t('Review note', '验收备注') : t('Asked to change', '修改意见')} · </span>{task.review.comment}</p>}
+      {task.status === 'in_review' && <ReviewActions team={team} task={task} />}
+    </div>
+  );
+}
 /** A consult: folded to one line (topic, who, how many answered); open, each member's answer, advice and risks, with
  *  Adopt (the outcome goes on the board) and Cancel while it is open. */
 export function ConsultCard({ team, thread, defaultOpen = false }: { team: Team; thread: ConsultThread; defaultOpen?: boolean }) {
@@ -281,46 +333,75 @@ export function ConsultAsk({ from, topic, children }: { from: string; topic: str
 }
 
 // ----- the tasks, in the right rail ----------------------------------------------------------------------------------
-const dotOf = (s: TeamTask['status']) => (s === 'running' ? 'pulse' : s === 'awaiting_clarification' || s === 'in_review' ? 'warn' : s === 'approved' ? 'good' : s === 'queued' || s === 'waiting_deps' ? '' : 'bad');
+const dotOf = (s: TeamTask['status']) => (s === 'running' ? 'pulse' : s === 'awaiting_clarification' || s === 'in_review' ? 'warn' : s === 'approved' ? 'good' : s === 'queued' || s === 'waiting_deps' ? '' : s === 'cancelled' ? '' : 'bad');
+type TaskFilter = 'all' | 'active' | 'review' | 'blocked';
+const inFilter = (f: TaskFilter, x: TeamTask) => f === 'all' || (f === 'active' ? taskActive(x.status) || x.status === 'waiting_deps' : f === 'review' ? x.status === 'in_review' : x.status === 'blocked' || x.status === 'failed' || x.status === 'timeout');
+
+/** What a task waits on, or built on: "waits for tk2" while tk2 is not approved, "after tk2 ✓" once it is. */
+function DepTags({ team, task }: { team: Team; task: TeamTask }) {
+  const deps = task.dependsOn || [];
+  if (!deps.length) return null;
+  return <>{deps.map((id) => { const ok = team.tasks.find((y) => y.id === id)?.status === 'approved'; return <span key={id} className={`badge plain wb-dep${ok ? ' good' : ''}`}>{ok ? t('after {id} ✓', '依赖 {id} ✓', { id }) : t('waits for {id}', '等 {id}', { id })}</span>; })}</>;
+}
+
 export function TeamPanel({ team, focus }: { team: Team; focus?: string }) {
   const labels = STATUS_LABEL();
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(null), [filter, setFilter] = useState<TaskFilter>('all');
   // a member's pane shows its own tasks; the lead's shows them all
-  const list = [...team.tasks].filter((x) => !focus || x.to === focus || x.by === focus).reverse().slice(0, 12);
+  const mine = [...team.tasks].filter((x) => !focus || x.to === focus || x.by === focus).reverse();
+  const count = (f: TaskFilter) => mine.filter((x) => inFilter(f, x)).length;
+  const list = mine.filter((x) => inFilter(filter, x)).slice(0, 20);
   const consults = (team.consults || []).filter((c) => !focus || c.turns.some((x) => x.to === focus));
   const live = consults.filter((c) => c.status === 'open').reverse(), past = consults.filter((c) => c.status !== 'open').slice(-3).reverse();
-  const notes = team.board.decisions.slice(-5).reverse();
+  const reviews = count('review'), blocked = count('blocked');
   return (
     <section className="wb-panel wb-team-panel">
       <h3><span className="grow">{t('Team tasks', '团队任务')}</span>{team.active && <span className="dim tnum" title={t('Tasks handed out for your last message, out of the limit', '你上一条消息派出的任务数 / 上限')}>{team.rounds}/{team.limits.maxRounds}</span>}</h3>
       <TeamPaused team={team} />
-      {team.board.goal && <p className="fs-sm"><span className="dim">{t('Goal', '目标')} · </span>{team.board.goal}</p>}
+      {mine.length > 0 && (
+        <div className="wb-task-filter">
+          <Segmented<TaskFilter> label={t('Show tasks', '筛选任务')} value={filter} onChange={setFilter} options={[
+            ['all', t('All', '全部')],
+            ['active', t('Active', '进行中')],
+            ['review', <>{t('To review', '待验收')}{reviews > 0 && <span className="badge sig plain wb-count tnum">{reviews}</span>}</>],
+            ['blocked', <>{t('Blocked', '阻塞')}{blocked > 0 && <span className="badge plain wb-count tnum">{blocked}</span>}</>],
+          ]} />
+        </div>
+      )}
       {list.length ? (
         <ul className="wb-tasks">
           {list.map((x) => {
-            const q = openQuestion(x);
+            const q = openQuestion(x), pct = x.status === 'running' ? x.progress?.pct : undefined;
             return (
               <li key={x.id} className={open === x.id ? 'open' : ''}>
                 <button className="wb-task" onClick={() => setOpen(open === x.id ? null : x.id)} aria-expanded={open === x.id}>
                   <span className={`wb-dot ${dotOf(x.status)}`} aria-hidden="true" />
-                  <span className="grow stack s"><span className="clip">{x.title}</span><small className="dim clip">{keyName(team, x.to)} · {labels[x.status] || x.status}{x.attempt > 1 ? ` · ${t('attempt {n}', '第 {n} 次', { n: x.attempt })}` : ''}{x.status === 'running' && x.progress ? ` · ${x.progress.pct !== undefined ? `${x.progress.pct}% ` : ''}${x.progress.message}` : ''}</small></span>
+                  <span className="grow stack s">
+                    <span className="wb-task-t"><span className="clip">{x.title}</span><span className="dim tnum fs-xs">{x.id}</span></span>
+                    <small className="dim wb-task-sub"><span className="clip">{keyName(team, x.to)} · <span className={x.status === 'in_review' || x.status === 'awaiting_clarification' ? 'wb-need' : ''}>{labels[x.status] || x.status}</span>{x.attempt > 1 ? ` · ${t('attempt {n}', '第 {n} 次', { n: x.attempt })}` : ''}{x.status === 'running' && x.progress ? ` · ${x.progress.message}` : ''}</span>{x.status === 'waiting_deps' || x.status === 'queued' ? <DepTags team={team} task={x} /> : null}</small>
+                    {pct !== undefined && <span className="wb-progress" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label={t('Progress', '进度')}><i style={{ width: `${pct}%` }} /></span>}
+                  </span>
                 </button>
                 {open === x.id && (
                   <div className="wb-task-more stack s fs-sm">
                     {x.progress && taskOpen(x.status) && <p><span className="dim">{t('Progress', '进度')} · {ago(x.progress.updatedAt)} · </span>{x.progress.pct !== undefined ? `${x.progress.pct}% · ` : ''}{x.progress.message}</p>}
+                    {(x.dependsOn || []).length > 0 && <p className="row s wrapx"><span className="dim">{t('Depends on', '前置任务')}</span><DepTags team={team} task={x} /></p>}
                     {q && <ClarifyCard team={team} task={x} q={q} />}
                     {(x.clarifications || []).filter((c) => c !== q).map((c) => <p key={c.id}><span className="dim">{t('Asked', '请示')} · </span>{c.question.split('\n')[0]}{c.answer !== null ? <> <span className="dim">→ {whoAnswered(team, c.answeredBy)}:</span> {c.answer.split('\n')[0]}</> : <span className="dim"> · {t('Not answered', '未答复')}</span>}</p>)}
-                    {x.result && <TaskResultView team={team} task={x} />}
+                    {x.result ? <ReviewCard team={team} task={x} /> : (x.acceptanceCriteria || []).length > 0 && <div><span className="dim">{t('Criteria', '验收标准')}</span><ul className="wb-crit">{x.acceptanceCriteria!.map((c, i) => <li key={i}><span aria-hidden="true">–</span><span>{c}</span></li>)}</ul></div>}
+                    {x.status === 'in_review' && !x.result && <ReviewActions team={team} task={x} />}
+                    {(x.writeScope || []).length > 0 && <p><span className="dim">{t('Writes in', '写入范围')} · </span><span className="mono">{x.writeScope!.join(', ')}</span></p>}
                     {x.note && <p className="dim">{x.note}</p>}
-                    <p className="dim">{t('Given by {lead}', '由 {lead} 派发', { lead: keyName(team, x.by) })} · {ago(x.createdAt)}</p>
-                    {taskOpen(x.status) && <div><Button size="sm" onClick={() => teamOp(team.place, 'cancel_task', { task: x.id })}>{t('Cancel task', '取消任务')}</Button></div>}
+                    <p className="dim">{t('Given by {lead}', '由 {lead} 派发', { lead: keyName(team, x.by) })} · {ago(x.createdAt)}{x.requireReview === false ? ` · ${t('no review', '免验收')}` : ''}</p>
+                    {taskOpen(x.status) && <div><Button size="sm" variant="ghost" onClick={() => teamOp(team.place, 'cancel_task', { task: x.id })}>{t('Cancel task', '取消任务')}</Button></div>}
                   </div>
                 )}
               </li>
             );
           })}
         </ul>
-      ) : <p className="wb-empty-line" title={team.active ? t('Ask the lead for something and it hands parts to the others.', '向主导提出需求，它会把部分工作分给其他成员。') : undefined}>{team.active ? t('No tasks yet', '暂无任务') : idleReason(team)}</p>}
+      ) : mine.length ? <p className="wb-empty-line">{t('No tasks here', '没有符合的任务')}</p>
+        : <p className="wb-empty-line" title={team.active ? t('Ask the lead for something and it hands parts to the others.', '向主导提出需求，它会把部分工作分给其他成员。') : undefined}>{team.active ? t('No tasks yet', '暂无任务') : idleReason(team)}</p>}
       {(live.length > 0 || past.length > 0) && (
         <div className="stack s wb-panel-consults">
           <h4 className="fs-sm dim">{t('Consults', '讨论')}{team.active && <span className="tnum" title={t('Consult questions asked for your last message, out of the limit', '你上一条消息发起的咨询数 / 上限')}> · {team.consultRounds ?? 0}/{team.limits.maxConsults ?? 16}</span>}</h4>
@@ -328,11 +409,93 @@ export function TeamPanel({ team, focus }: { team: Team; focus?: string }) {
           {past.map((c) => <ConsultCard key={c.id} team={team} thread={c} />)}
         </div>
       )}
-      {notes.length > 0 && (
-        <details className="wb-notes">
-          <summary className="fs-sm">{t('Board notes', '任务板记录')}</summary>
-          <ul className="fs-sm">{notes.map((d, i) => <li key={i}><span className="dim">{ago(d.at)} · </span>{d.text}</li>)}</ul>
-        </details>
+    </section>
+  );
+}
+
+// ----- the studio board, at the top of the right rail ----------------------------------------------------------------
+/** A line of text edited in place: shown as text; a click (or Enter) opens a field; Enter saves, Escape leaves it. */
+function InlineEdit({ value, placeholder, max, onSave, label }: { value: string; placeholder: string; max: number; onSave: (v: string) => void; label: string }) {
+  const [editing, setEditing] = useState(false), [text, setText] = useState(value);
+  if (!editing) return <button className={`wb-inline${value ? '' : ' dim'}`} onClick={() => { setText(value); setEditing(true); }} title={t('Edit', '编辑')} aria-label={label}>{value || placeholder}</button>;
+  const save = () => { setEditing(false); if (text.trim() !== value) onSave(text.trim()); };
+  return <input className="input input-sm wb-inline-in" autoFocus value={text} maxLength={max} placeholder={placeholder} aria-label={label} onChange={(e) => setText(e.target.value)} onBlur={save}
+    onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); save(); } else if (e.key === 'Escape') { e.preventDefault(); setEditing(false); } }} />;
+}
+
+/**
+ * The studio's board, as the lead and every member read it: the goal, the contracts every member works to, the risks
+ * still open, and the decisions. Folded to one line by default; the creator edits it in place (goal, board_contract,
+ * board_risk), and the lead hears of each change.
+ */
+export function StudioBoardPanel({ team }: { team: Team }) {
+  const b = team.board;
+  const contracts = b.contracts || [], risks = (b.risks || []).filter((x) => x.status !== 'closed'), openRisks = risks.filter((x) => x.status === 'open');
+  const [open, setOpen] = useState(false), [adding, setAdding] = useState<null | 'contract' | 'risk'>(null);
+  const [key, setKey] = useState(''), [val, setVal] = useState(''), [risk, setRiskText] = useState('');
+  const notes = b.decisions.slice(-5).reverse();
+  const addContract = () => { if (key.trim() && val.trim()) { setContract(team.place, key.trim(), val.trim()); setKey(''); setVal(''); setAdding(null); } };
+  const addRisk = () => { if (risk.trim()) { setRisk(team.place, { text: risk.trim() }); setRiskText(''); setAdding(null); } };
+  return (
+    <section className={`wb-panel wb-board${open ? ' open' : ''}`}>
+      <button className="wb-board-h" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <span className="wb-card-k grow">{t('Studio board', '工作室看板')}</span>
+        {contracts.length > 0 && <span className="dim fs-xs tnum">{t('{n} contracts', '{n} 条契约', { n: contracts.length })}</span>}
+        {openRisks.length > 0 && <span className="wb-need fs-xs tnum">{t('{n} open risks', '{n} 个风险', { n: openRisks.length })}</span>}
+        <span className="wb-chev" aria-hidden="true" />
+      </button>
+      {!open && <button className="wb-board-goal clip fs-sm" onClick={() => setOpen(true)}>{b.goal || <span className="dim">{t('No goal yet', '尚未设定目标')}</span>}</button>}
+      {open && (
+        <div className="wb-board-b stack s fs-sm">
+          <div className="wb-board-row"><span className="dim wb-board-k">{t('Goal', '目标')}</span>
+            <InlineEdit value={b.goal} max={1000} label={t('Goal', '目标')} placeholder={t('What the team is making now', '团队当前要完成的目标')} onSave={(v) => teamOp(team.place, 'goal', { goal: v })} /></div>
+          <div className="stack s">
+            <div className="wb-board-sub"><span className="dim grow">{t('Contracts', '已拍板契约')}{contracts.length ? ` · ${contracts.length}` : ''}</span>
+              {contracts.length < 20 && <button className="linkish" onClick={() => setAdding(adding === 'contract' ? null : 'contract')}>{t('Add', '新增')}</button>}</div>
+            {contracts.length === 0 && adding !== 'contract' && <p className="dim">{t('What every member must match: a data format, a folder layout, a size.', '所有成员都要遵守的约定：数据格式、目录结构、尺寸等。')}</p>}
+            {contracts.length > 0 && (
+              <ul className="wb-contracts">{contracts.map((c) => (
+                <li key={c.key}><span className="mono wb-contract-k clip" title={c.key}>{c.key}</span>
+                  <InlineEdit value={c.value} max={500} label={c.key} placeholder={t('Value', '取值')} onSave={(v) => v && setContract(team.place, c.key, v)} />
+                  <button className="wb-del" onClick={() => setContract(team.place, c.key, null)} title={t('Remove', '删除')} aria-label={t('Remove {key}', '删除 {key}', { key: c.key })}>×</button></li>
+              ))}</ul>
+            )}
+            {adding === 'contract' && (
+              <div className="wb-reply-line">
+                <input className="input input-sm wb-contract-in" autoFocus value={key} maxLength={60} placeholder={t('Key', '键')} aria-label={t('Key', '键')} onChange={(e) => setKey(e.target.value)} />
+                <input className="input input-sm grow" value={val} maxLength={500} placeholder={t('Value', '取值')} aria-label={t('Value', '取值')} onChange={(e) => setVal(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); addContract(); } else if (e.key === 'Escape') setAdding(null); }} />
+                <Button size="sm" variant="primary" onClick={addContract} disabled={!key.trim() || !val.trim()}>{t('Save', '保存')}</Button>
+              </div>
+            )}
+          </div>
+          <div className="stack s">
+            <div className="wb-board-sub"><span className="dim grow">{t('Risks', '风险')}{risks.length ? ` · ${openRisks.length}/${risks.length}` : ''}</span>
+              <button className="linkish" onClick={() => setAdding(adding === 'risk' ? null : 'risk')}>{t('Add', '新增')}</button></div>
+            {risks.length > 0 && (
+              <ul className="wb-risks">{risks.map((x) => (
+                <li key={x.id}><span className={`wb-dot ${x.status === 'open' ? 'warn' : ''}`} aria-hidden="true" />
+                  <span className="grow">{x.text}{x.owner && <span className="dim"> · {x.owner}</span>}</span>
+                  {x.status === 'open'
+                    ? <button className="linkish" onClick={() => setRisk(team.place, { id: x.id, status: 'mitigated' })}>{t('Mitigated', '标记已缓解')}</button>
+                    : <button className="linkish dim" onClick={() => setRisk(team.place, { id: x.id, status: 'closed' })}>{t('Close', '关闭')}</button>}</li>
+              ))}</ul>
+            )}
+            {adding === 'risk' && (
+              <div className="wb-reply-line">
+                <input className="input input-sm grow" autoFocus value={risk} maxLength={500} placeholder={t('What could go wrong', '可能出现的问题')} aria-label={t('Risk', '风险')} onChange={(e) => setRiskText(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); addRisk(); } else if (e.key === 'Escape') setAdding(null); }} />
+                <Button size="sm" variant="primary" onClick={addRisk} disabled={!risk.trim()}>{t('Save', '保存')}</Button>
+              </div>
+            )}
+          </div>
+          {notes.length > 0 && (
+            <details className="wb-notes">
+              <summary>{t('Decisions', '决策记录')} · {b.decisions.length}</summary>
+              <ul>{notes.map((d, i) => <li key={i}><span className="dim">{ago(d.at)} · </span>{d.text}</li>)}</ul>
+            </details>
+          )}
+        </div>
       )}
     </section>
   );
