@@ -28,6 +28,7 @@ import REGISTRY_SNAPSHOT from '../acp-bridge/registry.json';
 import { TOOLS } from './mcp/tools';
 import * as Team from './acp-team';
 import { TeamStore } from './acp-store';
+import * as Tpl from './acp-templates';
 
 export const BRIDGE_VERSION: string = BRIDGE_PKG.version;
 export const BRIDGE_FILE = `hearthcade-acp-${BRIDGE_VERSION}.tgz`;
@@ -407,6 +408,7 @@ export class AcpHub extends DurableObject<Env> {
       pair[1].serializeAttachment({ kind, id, uid, ...(login ? { login } : {}), at: Date.now() } satisfies Tag);
       this.put(pair[1], JSON.stringify({ type: 'welcome', id, bridges: this.list() }));
       this.put(pair[1], JSON.stringify({ type: 'teams', teams: await this.teamViews() }));
+      this.put(pair[1], JSON.stringify({ type: 'templates', templates: await this.templates.list() }));
       for (const b of this.bridges()) this.put(b.ws, JSON.stringify({ type: 'view_open', from: id }));
     }
     return new Response(null, { status: 101, webSocket: pair[0] });
@@ -437,6 +439,7 @@ export class AcpHub extends DurableObject<Env> {
     if (t.kind === 'view') {
       if (m.type === 'list') { this.put(ws, JSON.stringify({ type: 'bridges', bridges: this.list() })); return; }
       if (m.type === 'team') { await this.fromView(ws, m); return; }
+      if (m.type === 'template') { await this.templateOp(ws, m); return; }
       if (!VIEW_TO_BRIDGE.has(m.type)) return;
       const target = String(m.b || '');
       const b = this.bridges().find((x) => x.t.id === target);
@@ -823,6 +826,64 @@ export class AcpHub extends DurableObject<Env> {
   /** The answer to a member's question goes to its bridge, which hands it to the waiting task_ask_lead. */
   private tellAnswer(place: string, task: Team.Task, c: Team.Clarification) {
     for (const l of this.live(place)) if (l.key === task.to) this.put(l.ws, JSON.stringify({ type: 'clarification_reply', taskId: task.id, clarificationId: c.id, answer: c.answer, by: c.answeredBy, deadline: task.deadline, now: Date.now() }));
+  }
+
+  // ----- team templates: a team's setup saved on the account, to set another folder up with (src/acp-templates.ts) -----
+  private templates = new Tpl.TemplateStore(this.ctx.storage);
+  /** Every page hears the list after it changed. */
+  private async announceTemplates() {
+    const msg = JSON.stringify({ type: 'templates', templates: await this.templates.list() });
+    for (const v of this.views()) this.put(v.ws, msg);
+  }
+  /** save (a folder's team as it is now), import (a file's), delete, and apply (to a folder's team). Each is answered
+   *  with template_reply and its call's id; apply also says which of the template's agents are not here yet. */
+  private async templateOp(ws: WebSocket, m: Record<string, unknown>) {
+    const rid = typeof m.rid === 'string' ? m.rid.slice(0, 40) : null;
+    const reply = (ok: boolean, body: Record<string, unknown> = {}) => this.put(ws, JSON.stringify({ type: 'template_reply', rid, ok, ...body }));
+    const place = String(m.place || ''), now = Date.now();
+    const here = () => this.bridges().some((b) => teamPlace(b.t.link, b.t.meta) === place);
+    if (m.op === 'save') {
+      if (!here()) return reply(false, { error: 'No agent is connected in that folder.' });
+      const team = await this.team(place);
+      Team.join(team, this.live(place), now);
+      const tpl = Tpl.makeTemplate(team, this.live(place), { name: m.name, board: m.board, prefs: m.prefs }, now);
+      if ('error' in tpl) return reply(false, { error: tpl.error });
+      const r = await this.templates.save(tpl);
+      if ('error' in r) return reply(false, { error: r.error });
+      await this.announceTemplates();
+      return reply(true, { template: r });
+    }
+    if (m.op === 'import') {
+      const raw = m.template && typeof m.template === 'object' ? m.template as Record<string, unknown> : null;
+      if (!raw || raw.kind !== Tpl.FILE_KIND) return reply(false, { error: 'That file is not a HearthCade team template.' });
+      const tpl = Tpl.cleanTemplate(raw, { id: undefined, now });
+      if (!tpl) return reply(false, { error: 'That template has no name or no members.' });
+      // an import is a new template (or replaces the one with its name), never another account's id
+      const r = await this.templates.save({ ...tpl, id: 'tp' + now.toString(36) + Math.random().toString(36).slice(2, 7), savedAt: now });
+      if ('error' in r) return reply(false, { error: r.error });
+      await this.announceTemplates();
+      return reply(true, { template: r });
+    }
+    if (m.op === 'delete') {
+      if (!(await this.templates.remove(m.id))) return reply(false, { error: 'That template is gone already.' });
+      await this.announceTemplates();
+      return reply(true);
+    }
+    if (m.op === 'apply') {
+      if (!here()) return reply(false, { error: 'No agent is connected in that folder.' });
+      const tpl = await this.templates.get(m.id);
+      if (!tpl) return reply(false, { error: 'That template is gone.' });
+      const team = await this.team(place), live = this.live(place);
+      Team.join(team, live, now);
+      const r = Tpl.applyTemplate(team, live, tpl, now);
+      if ('error' in r) return reply(false, { error: r.error });
+      Team.join(team, live, now);
+      await this.saveTeam(place, team);
+      await this.publish([place]);
+      return reply(true, { missing: r.missing.map((x) => ({ key: x.key, agent: x.agent, name: x.name, agentId: Tpl.startableAgent(x.key), run: Tpl.runOf(x.key) })) });
+    }
+    if (m.op === 'list') { this.put(ws, JSON.stringify({ type: 'templates', templates: await this.templates.list() })); return reply(true); }
+    return reply(false, { error: 'Unknown change.' });
   }
 
   private async fromView(ws: WebSocket, m: Record<string, unknown>) {
