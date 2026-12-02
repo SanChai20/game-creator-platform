@@ -7,6 +7,10 @@
 //   "mcp"       calls the MCP server it was given (http) and reports the answer to initialize
 //   "crash"     exits with code 3
 //   "big N"     streams N KB of text in 1 KB chunks
+// In a team task (acp-bridge/team.mjs frames it in <task>): "report <summary>" hands it in with task_submit ("blocked"
+// in it: status blocked; "unsubmitted" in it: just says it), "ask <question>" asks the lead with task_ask_lead and hands
+// in what it was told, "progress" sends task_progress twice. In a consult (<consult>): "opinion <text>" answers with
+// recommendations and risks; "write <path>" asks to write (a consult turns it down).
 // MOCK_INIT_DELAY=ms: initialize answers late. MOCK_NO_HTTP=1: does not offer HTTP MCP servers (tests the stdio proxy). MOCK_AUTH=1: session/new needs authenticate. MOCK_NEW_ERROR=text: session/new fails with "Internal error" and that text in data.
 // A prompt of "fail" prints an error to stderr and fails with a bare "Internal error".
 import { spawn } from 'node:child_process';
@@ -79,15 +83,43 @@ async function prompt({ sessionId, prompt: blocks }) {
   let text = blocks.filter((b) => b.type === 'text').map((b) => b.text).join(' ').trim();
   // a team's framing (acp-bridge/team.mjs): a task's text sits in <task>, and the lead's message follows its briefing
   const briefed = blocks[0]?.type === 'text' && blocks[0].text.startsWith('<workbench_team>') ? blocks[0].text : null;
-  const taskIn = text.match(/<task [^>]*>\n([\s\S]*?)\n<\/task>/);
+  const taskIn = text.match(/<task [^>]*>\n([\s\S]*?)\n<\/task>/), consultIn = text.match(/<consult [^>]*>\n([\s\S]*?)\n<\/consult>/);
   if (taskIn) text = taskIn[1].trim();
+  else if (consultIn) text = consultIn[1].trim();
   else if (briefed) text = blocks.slice(1).filter((b) => b.type === 'text').map((b) => b.text).join(' ').trim();
   if (blocks[0]?.text?.startsWith('<creator_note>')) text = blocks.slice(1).filter((b) => b.type === 'text').map((b) => b.text).join(' ').trim();
   const say = async (t, msgId = 'm' + Date.now()) => { for (const part of t.match(/.{1,7}/gs) || []) { update(sessionId, { sessionUpdate: 'agent_message_chunk', messageId: msgId, content: { type: 'text', text: part } }); await sleep(1); } };
   update(sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Thinking about it.' } });
+  // the workbench's team tools, as an agent calls them: the text of the answer, "ERROR " in front when it is one
+  const tool = async (name, args) => {
+    const srv = (s.mcp || []).find((x) => x.name === 'workbench' && x.type === 'http');
+    if (!srv) return 'NO TEAM SERVER';
+    const r = await fetch(srv.url, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...Object.fromEntries((srv.headers || []).map((h) => [h.name, h.value])) }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) });
+    const j = await r.json();
+    return (j.result?.isError ? 'ERROR ' : '') + (j.result?.content?.[0]?.text ?? JSON.stringify(j));
+  };
+  const submit = (status, summary, files) => (taskIn ? tool('task_submit', { status, summary, files }) : Promise.resolve(''));
+  if (consultIn && text.startsWith('opinion')) {
+    await say(`My view: ${text.slice(8) || 'keep it simple'}.\n\n**Recommendations:**\n- Use a JSON table for the numbers\n- Keep the loop as it is\n\n## Risks\n1. The save format changes\n`);
+    return { stopReason: 'end_turn' };
+  }
+  if (taskIn && text.startsWith('ask ')) {
+    const got = await tool('task_ask_lead', { question: text.slice(4), options: ['red', 'blue'] });
+    await say('Asked. ' + got);
+    if (!s.cancel) await submit('done', 'Went on with: ' + got.replace(/\s+/g, ' ').slice(0, 300), ['assets/hero.png']);
+    return { stopReason: s.cancel ? 'cancelled' : 'end_turn' };
+  }
+  if (taskIn && text === 'progress') {
+    const a = await tool('task_progress', { message: 'Half way', pct: 50 }), b = await tool('task_progress', { message: 'Again', pct: 60 });
+    await submit('done', `progress: ${a} | ${b}`, []);
+    return { stopReason: 'end_turn' };
+  }
   if (text === 'brief') { await say(briefed ? 'BRIEFED ' + briefed : 'NOT BRIEFED'); return { stopReason: 'end_turn' }; }
-  if (text.startsWith('report')) {   // a member's report: "report <summary>"
-    await say(`Done.\n<handoff>\nstatus: ${/blocked/.test(text) ? 'blocked' : 'done'}\nsummary: ${text.slice(7) || 'Drew the hero.'}\nfiles: assets/hero.png, ${s.cwd}/assets/hero-2.png\n</handoff>`);
+  if (text.startsWith('report')) {   // a member's report: "report <summary>", handed in with task_submit
+    const summary = text.slice(7) || 'Drew the hero.';
+    if (/unsubmitted/.test(text)) { await say(`Done. ${summary}`); return { stopReason: 'end_turn' }; }
+    const got = await submit(/blocked/.test(text) ? 'blocked' : 'done', summary, ['assets/hero.png', `${s.cwd}/assets/hero-2.png`]);
+    await say(`Done. (${got})`);
     return { stopReason: 'end_turn' };
   }
   if (/^team(\*\d)? /.test(text)) {   // "team[*N] <tool> <json args>": calls the workbench's team tools (N times in one turn), as a lead would
@@ -107,10 +139,11 @@ async function prompt({ sessionId, prompt: blocks }) {
     const path = text.split(' ')[1], full = path.startsWith('/') ? path : s.cwd + '/' + path, id = 'w' + Date.now();
     if (text.startsWith('write ')) {
       const r = await ask('session/request_permission', { sessionId, toolCall: { toolCallId: id, title: 'Write ' + path, kind: 'edit', locations: [{ path: full }], rawInput: { file_path: full } }, options: [{ optionId: 'allow', name: 'Allow once', kind: 'allow_once' }, { optionId: 'reject', name: 'Reject', kind: 'reject_once' }] });
-      if (r?.outcome?.optionId !== 'allow') { update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: id, status: 'failed' }); await say('Left it.\n<handoff>\nstatus: blocked\nsummary: I was not allowed to write ' + path + '.\nfiles: none\n</handoff>'); return { stopReason: 'end_turn' }; }
+      if (r?.outcome?.optionId !== 'allow') { update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: id, status: 'failed' }); await submit('blocked', 'I was not allowed to write ' + path + '.', []); await say('Left it: I was not allowed to write ' + path + '.'); return { stopReason: 'end_turn' }; }
     }
     update(sessionId, { sessionUpdate: 'tool_call', toolCallId: id, title: 'Write ' + path, kind: 'edit', status: 'completed', locations: [{ path: full }], content: [{ type: 'diff', path: full, oldText: null, newText: 'x' }] });
-    await say('Wrote ' + path + '.\n<handoff>\nstatus: done\nsummary: Wrote it.\nfiles: ' + path + '\n</handoff>');
+    await submit('done', 'Wrote it.', [path]);
+    await say('Wrote ' + path + '.');
     return { stopReason: 'end_turn' };
   }
   if (text === 'fail') { process.stderr.write('Error: EPERM: operation not permitted, open C:\\Windows\\System32\\.claude\n'); throw new Error('Internal error'); }

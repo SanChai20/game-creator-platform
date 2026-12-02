@@ -165,21 +165,21 @@ test('deadlines and departures: a task times out a minute after its deadline; an
   const t1 = T.dispatch(team, l, 'claude', { to: 'codex', task: 'x' }, NOW).task;
   const t2 = T.dispatch(team, l, 'claude', { to: 'gemini', task: 'y' }, NOW).task;
   assert.equal(T.nextDeadline(team), t1.deadline + 60_001);
-  assert.deepEqual(T.sweep(team, l, t1.deadline + 30_000), [], 'the member stops itself first');
+  assert.deepEqual(T.sweep(team, l, t1.deadline + 30_000).tasks, [], 'the member stops itself first');
   // gemini drops off: a short drop is forgiven
   const without = l.filter((x) => x.key !== 'gemini');
   T.join(team, without, NOW + 1000);
   assert.equal(team.offlineSince.gemini, NOW + 1000);
-  assert.deepEqual(T.sweep(team, without, NOW + 30_000), []);
+  assert.deepEqual(T.sweep(team, without, NOW + 30_000).tasks, []);
   T.join(team, l, NOW + 40_000);
   assert.equal(team.offlineSince.gemini, undefined, 'back in time');
   T.join(team, without, NOW + 50_000);
   assert.equal(T.nextDeadline(team), NOW + 50_000 + T.OFFLINE_GRACE_MS);
-  const ended = T.sweep(team, without, NOW + 50_000 + T.OFFLINE_GRACE_MS);
+  const ended = T.sweep(team, without, NOW + 50_000 + T.OFFLINE_GRACE_MS).tasks;
   assert.deepEqual(ended.map((x) => x.id), [t2.id]);
   assert.equal(t2.status, 'failed'); assert.match(t2.note, /disconnected/);
   assert.equal(team.offlineSince.gemini, undefined, 'nothing left to wait for');
-  const late = T.sweep(team, without, t1.deadline + 60_001);
+  const late = T.sweep(team, without, t1.deadline + 60_001).tasks;
   assert.deepEqual(late.map((x) => x.id), [t1.id]);
   assert.equal(t1.status, 'timeout');
   assert.equal(T.nextDeadline(team), null);
@@ -233,8 +233,10 @@ test('the creator\'s settings: names, roles, folders, limits, forgetting an agen
   assert.equal(team.members.codex.role.length, T.MAX_ROLE);
   assert.deepEqual(team.members.codex.scope, ['assets/art', 'ok/win']);
   assert.equal(T.configure(team, l, { op: 'member', member: 'ghost', name: 'x' }, NOW).code, 'unknown');
-  T.configure(team, l, { op: 'limits', limits: { maxRounds: 0, maxRework: 99, timeoutMin: 'abc' } }, NOW);
-  assert.deepEqual(team.limits, { maxRounds: 1, maxRework: 5, timeoutMin: 20 });
+  T.configure(team, l, { op: 'limits', limits: { maxRounds: 0, maxRework: 99, timeoutMin: 'abc', maxConsults: 500 } }, NOW);
+  assert.deepEqual(team.limits, { maxRounds: 1, maxRework: 5, timeoutMin: 20, maxConsults: 60 });
+  T.configure(team, l, { op: 'limits', limits: { maxConsults: 0 } }, NOW);
+  assert.equal(team.limits.maxConsults, 1, 'consults: 1 to 60');
   assert.equal(T.configure(team, l, { op: 'forget', member: 'codex' }, NOW).code, 'busy', 'still connected');
   assert.equal(T.configure(team, l.slice(1), { op: 'forget', member: 'claude' }, NOW), true);
   assert.equal(team.lead, null); assert.ok(!team.order.includes('claude'));
@@ -560,4 +562,253 @@ test('creator_turn: once per message; one sent again, late, or from an older lea
   assert.equal(at(before, 2, 'run-2'), false, 'not the lead');
   assert.equal(T.creatorTurn(team, 'codex', { epoch: before, turnSeq: 1, bridge: 'b' }), false, 'the term before it led');
   assert.equal(T.creatorTurn(team, 'codex', { epoch: team.epoch, turnSeq: 1, bridge: 'b' }), true);
+});
+
+// ----- V2 PR 4: consults, questions during a task, structured reports (Tasks 2.1, 2.2) --------------------------------------
+test('consult (Task 2.1): several members at once, each its own turn; only the lead; members only; follow-ups in the same thread', () => {
+  const { team, l } = setup(['claude', 'codex', 'gemini', 'qwen']);
+  const r = T.consultStart(team, l, 'claude', { to: ['codex', 'Gemini', 'codex'], topic: 'Combo damage', question: 'How should combo damage scale?' }, NOW);
+  assert.equal(r.thread.id.startsWith('ct'), true);
+  assert.deepEqual(r.turns.map((x) => x.to), ['codex', 'gemini'], 'named twice, asked once');
+  assert.deepEqual(r.thread.participants, ['codex', 'gemini']);
+  assert.ok(r.turns.every((x) => x.status === 'queued' && x.deadline === NOW + T.CONSULT_TIMEOUT_MIN * 60_000));
+  assert.equal(team.consultRounds, 2, 'one question per member asked');
+  assert.equal(team.rounds, 0, 'consults do not use the task budget');
+  assert.equal(T.consultStart(team, l, 'claude', { to: 'codex', question: 'x' }, NOW).turns.length, 1, 'one member as a string');
+  // who may ask whom
+  assert.equal(T.consultStart(team, l, 'codex', { to: 'gemini', question: 'x' }, NOW).code, 'not_lead');
+  assert.equal(T.consultStart(team, l, 'claude', { to: 'claude', question: 'x' }, NOW).code, 'bad');
+  assert.equal(T.consultStart(team, l, 'claude', { to: 'nobody', question: 'x' }, NOW).code, 'unknown');
+  assert.equal(T.consultStart(team, l, 'claude', { to: ['codex'], question: '  ' }, NOW).code, 'bad');
+  assert.equal(T.consultStart(team, l, 'claude', { to: [], question: 'x' }, NOW).code, 'bad');
+  assert.match(T.consultStart(team, l, 'claude', { to: ['a', 'b', 'c', 'd', 'e', 'f'], question: 'x' }, NOW).error, /at most 5/);
+  // a member already asked twice (MAX_OPEN_CONSULTS_PER_MEMBER) takes no third question until it answers
+  assert.equal(T.consultStart(team, l, 'claude', { to: 'codex', question: 'third' }, NOW).code, 'busy');
+  // a follow-up in the same thread; a closed one takes none
+  const f = T.consultStart(team, l, 'claude', { to: ['qwen'], question: 'And you?', thread_id: r.thread.id }, NOW);
+  assert.equal(f.thread, r.thread); assert.deepEqual(r.thread.participants, ['codex', 'gemini', 'qwen']);
+  assert.equal(T.consultStart(team, l, 'claude', { to: 'qwen', question: 'x', thread_id: 'ct999' }, NOW).code, 'unknown');
+  assert.equal(T.isActive(team, l.slice(0, 1)), false);
+  assert.equal(T.consultStart(team, l.slice(0, 1), 'claude', { to: 'codex', question: 'x' }, NOW).code, 'not_active');
+  // the views see the consults and the budget
+  const v = T.view('p', team, l);
+  assert.equal(v.consults.length, 2); assert.equal(v.consultRounds, 4);
+});
+
+test('consult (Task 2.1): over the budget the team pauses; the creator\'s next message starts a new one', () => {
+  const { team, l } = setup(['claude', 'codex', 'gemini', 'qwen', 'kimi', 'amp']);
+  T.configure(team, l, { op: 'limits', limits: { maxConsults: 6 } }, NOW);
+  const all = ['codex', 'gemini', 'qwen', 'kimi', 'amp'];
+  const r = T.consultStart(team, l, 'claude', { to: all, question: 'Five at once' }, NOW);
+  assert.equal(r.turns.length, 5);
+  for (const t of r.turns) T.consultUpdate(team, t.to, { threadId: r.thread.id, turnId: t.id, status: 'answered', answer: 'ok' }, NOW);
+  const over = T.consultStart(team, l, 'claude', { to: ['codex', 'gemini'], question: 'Two more' }, NOW);
+  assert.equal(over.code, 'limit');
+  assert.match(team.paused, /6 the creator allows/);
+  assert.equal(T.dispatch(team, l, 'claude', { to: 'codex', task: 'x' }, NOW).code, 'paused', 'a paused team hands out nothing');
+  assert.equal(T.consultStart(team, l, 'claude', { to: 'codex', question: 'one' }, NOW).code, 'paused');
+  assert.equal(turn(team, 'claude'), true);
+  assert.equal(team.consultRounds, 0); assert.equal(team.paused, null);
+  assert.ok(!('error' in T.consultStart(team, l, 'claude', { to: 'codex', question: 'one' }, NOW)));
+});
+
+test('consult (Task 2.1): answers only from the member asked, once; closing records the conclusion; cancelling; deadlines and departures', () => {
+  const { team, l } = setup(['claude', 'codex', 'gemini']);
+  const r = T.consultStart(team, l, 'claude', { to: ['codex', 'gemini'], topic: 'Save format', question: 'JSON or binary?' }, NOW);
+  const [a, b] = r.turns, id = { threadId: r.thread.id };
+  assert.equal(T.consultUpdate(team, 'gemini', { ...id, turnId: a.id, status: 'answered', answer: 'forged' }, NOW), null, 'not its turn');
+  assert.ok(T.consultUpdate(team, 'codex', { ...id, turnId: a.id, status: 'running' }, NOW + 1));
+  assert.equal(a.status, 'running'); assert.equal(a.startedAt, NOW + 1);
+  assert.equal(T.consultUpdate(team, 'codex', { ...id, turnId: a.id, status: 'done' }, NOW), null, 'not a consult status');
+  T.consultUpdate(team, 'codex', { ...id, turnId: a.id, status: 'answered', answer: 'JSON\u0007 is fine', recommendations: ['Use JSON', '', 'x'.repeat(500)], risks: 'not a list' }, NOW + 2);
+  assert.equal(a.status, 'answered'); assert.equal(a.answer, 'JSON is fine');
+  assert.deepEqual(a.recommendations.map((x) => x.length), [8, 300]); assert.deepEqual(a.risks, []);
+  assert.equal(T.consultUpdate(team, 'codex', { ...id, turnId: a.id, status: 'failed' }, NOW), null, 'an answered turn stays answered');
+  // closing: the open turn ends, the conclusion goes on the board (not news to team_wait: kind "decision")
+  assert.equal(T.consultClose(team, 'codex', { thread_id: r.thread.id, conclusion: 'x' }, NOW).code, 'not_lead');
+  const c = T.consultClose(team, 'claude', { thread_id: r.thread.id, conclusion: 'JSON, versioned' }, NOW + 3);
+  assert.deepEqual(c.cancelled.map((x) => x.id), [b.id]);
+  assert.equal(b.status, 'cancelled'); assert.equal(r.thread.status, 'resolved'); assert.equal(r.thread.conclusion, 'JSON, versioned');
+  assert.deepEqual(team.board.decisions.at(-1), { at: NOW + 3, by: 'claude', kind: 'decision', text: 'Consult "Save format": JSON, versioned' });
+  assert.equal(T.consultClose(team, 'claude', { thread_id: r.thread.id }, NOW).code, 'bad');
+  // cancelling one member's part, by the creator; then the whole consult, by the lead
+  const r2 = T.consultStart(team, l, 'claude', { to: ['codex', 'gemini'], question: 'Q2' }, NOW);
+  assert.equal(T.cancelConsult(team, r2.turns[0].id, { lead: 'codex' }, NOW).code, 'not_lead');
+  assert.deepEqual(T.cancelConsult(team, r2.turns[0].id, { creator: true }, NOW).cancelled.map((x) => x.id), [r2.turns[0].id]);
+  assert.equal(r2.thread.status, 'open');
+  assert.deepEqual(T.cancelConsult(team, r2.thread.id, { lead: 'claude' }, NOW).cancelled.map((x) => x.id), [r2.turns[1].id]);
+  assert.equal(r2.thread.status, 'cancelled'); assert.equal(r2.turns[1].note, 'Cancelled by the lead.');
+  assert.equal(T.cancelConsult(team, r2.thread.id, { lead: 'claude' }, NOW).code, 'bad');
+  // deadlines: a turn not answered in 5 minutes times out; one whose member left past the grace fails
+  const r3 = T.consultStart(team, l, 'claude', { to: ['codex', 'gemini'], question: 'Q3' }, NOW);
+  assert.equal(T.nextDeadline(team), NOW + T.CONSULT_TIMEOUT_MIN * 60_000 + 1);
+  const without = l.filter((x) => x.key !== 'gemini');
+  T.join(team, without, NOW + 1000);
+  assert.equal(team.offlineSince.gemini, NOW + 1000, 'an open consult turn is waited for like a task');
+  assert.deepEqual(T.sweep(team, without, NOW + 60_000).turns, []);
+  const gone = T.sweep(team, without, NOW + 1000 + T.OFFLINE_GRACE_MS);
+  assert.deepEqual(gone.turns.map((x) => x.turn.id), [r3.turns[1].id]); assert.match(r3.turns[1].note, /disconnected/);
+  const late = T.sweep(team, without, NOW + T.CONSULT_TIMEOUT_MIN * 60_000 + 1);
+  assert.deepEqual(late.turns.map((x) => x.turn.id), [r3.turns[0].id]); assert.equal(r3.turns[0].status, 'timeout');
+  assert.equal(T.nextDeadline(team), null); assert.equal(T.hasOpen(team), false);
+});
+
+test('consult (Task 2.1): a new lead ends the old one\'s consults; a reconnect resends or ends turns; a restart keeps them', () => {
+  const { team, l } = setup(['claude', 'codex', 'gemini']);
+  const r = T.consultStart(team, l, 'claude', { to: ['codex', 'gemini'], question: 'Q' }, NOW);
+  T.consultUpdate(team, 'codex', { threadId: r.thread.id, turnId: r.turns[0].id, status: 'running' }, NOW);
+  // codex reconnects holding nothing: its running turn died with its old process; gemini's queued one is sent again
+  assert.deepEqual(T.reconcileConsults(team, 'codex', [], NOW).ended.map((x) => x.id), [r.turns[0].id]);
+  const again = T.reconcileConsults(team, 'gemini', [], NOW);
+  assert.deepEqual(again.resend.map((x) => x.turn.id), [r.turns[1].id]); assert.equal(again.resend[0].thread, r.thread);
+  assert.deepEqual(T.reconcileConsults(team, 'gemini', [r.turns[1].id], NOW), { resend: [], ended: [] }, 'held: nothing to do');
+  // saved and read back
+  const back = T.loadTeam(JSON.parse(JSON.stringify(team)));
+  assert.equal(back.consults.length, 1); assert.equal(back.consults[0].turns[1].status, 'queued'); assert.equal(back.consultRounds, 2);
+  assert.deepEqual(T.loadTeam({ tasks: [{ id: 'tk1', status: 'done' }] }).tasks[0].clarifications, [], 'an older task gets an empty list');
+  // the creator picks another lead: the consult ends, answered or not
+  assert.equal(T.setLead(team, l, 'gemini', NOW), true);
+  assert.equal(r.thread.status, 'cancelled'); assert.equal(r.turns[1].status, 'cancelled'); assert.equal(team.consultRounds, 0);
+});
+
+test('questions during a task (Task 2.1): ask, wait, answer by the lead or the creator, run again; at most 3; deadlines move', () => {
+  const { team, l } = setup(['claude', 'codex']);
+  T.configure(team, l, { op: 'limits', limits: { timeoutMin: 2 } }, NOW);
+  const task = T.dispatch(team, l, 'claude', { to: 'codex', task: 'Draw the hero' }, NOW).task;
+  assert.deepEqual(task.clarifications, []);
+  assert.equal(T.askClarification(team, 'codex', { taskId: task.id, question: 'Colour?' }, NOW).code, 'bad', 'not started yet');
+  T.taskUpdate(team, 'codex', { taskId: task.id, status: 'running' }, NOW);
+  assert.equal(T.askClarification(team, 'claude', { taskId: task.id, question: 'x' }, NOW).code, 'unknown', 'only the member it was given to');
+  const d0 = task.deadline;
+  const q = T.askClarification(team, 'codex', { taskId: task.id, question: 'Red or blue cape?', options: ['red', '', 'blue', 'x'.repeat(300)] }, NOW + 1000);
+  assert.equal(task.status, 'awaiting_clarification'); assert.ok(T.OPEN.has(task.status), 'still open');
+  assert.equal(q.clarification.id.startsWith('cl'), true);
+  assert.deepEqual(q.clarification.options.map((x) => x.length), [3, 4, 200]);
+  assert.equal(task.deadline, d0 + T.CLARIFY_EXTEND_MIN * 60_000);
+  assert.equal(T.askClarification(team, 'codex', { taskId: task.id, question: 'again' }, NOW).code, 'busy', 'one open question at a time');
+  // waiting does not count against the deadline: only the question's own clock
+  assert.deepEqual(T.sweep(team, l, task.deadline + 120_000).tasks, []);
+  assert.equal(T.nextDeadline(team), NOW + 1000 + T.CLARIFY_TIMEOUT_MIN * 60_000 + 1);
+  // the answer: from the lead (not a member), for the open question
+  assert.equal(T.replyClarification(team, { lead: 'codex' }, { taskId: task.id, answer: 'red' }, NOW).code, 'not_lead');
+  assert.equal(T.replyClarification(team, { lead: 'claude' }, { taskId: task.id, clarificationId: 'cl999', answer: 'red' }, NOW).code, 'bad');
+  assert.equal(T.replyClarification(team, { lead: 'claude' }, { taskId: task.id, answer: ' ' }, NOW).code, 'bad');
+  const rounds = team.rounds;
+  const later = task.deadline + 30 * 60_000;
+  const a = T.replyClarification(team, { lead: 'claude' }, { taskId: task.id, clarificationId: q.clarification.id, answer: 'Red, like the logo' }, later);
+  assert.equal(task.status, 'running'); assert.equal(a.clarification.answeredBy, 'claude'); assert.equal(a.clarification.answeredAt, later);
+  assert.equal(task.deadline, later + T.CLARIFY_EXTEND_MIN * 60_000, 'an answer that came late still leaves time to finish');
+  assert.equal(team.rounds, rounds, 'an answer costs nothing from the budget');
+  assert.equal(T.replyClarification(team, { lead: 'claude' }, { taskId: task.id, answer: 'again' }, NOW).code, 'bad', 'nothing to answer now');
+  // the creator answers on the page
+  T.askClarification(team, 'codex', { taskId: task.id, question: 'Size?' }, later);
+  assert.equal(T.replyClarification(team, { creator: true }, { taskId: task.id, answer: '64 px' }, later).clarification.answeredBy, 'creator');
+  T.askClarification(team, 'codex', { taskId: task.id, question: 'Third?' }, later);
+  T.replyClarification(team, { lead: 'claude' }, { taskId: task.id, answer: 'yes' }, later);
+  assert.equal(T.askClarification(team, 'codex', { taskId: task.id, question: 'Fourth?' }, later).code, 'limit');
+  assert.equal(task.clarifications.length, T.MAX_CLARIFICATIONS_PER_TASK);
+  // the report closes it as usual; a structured report keeps its criteria
+  T.taskUpdate(team, 'codex', { taskId: task.id, status: 'done', result: { summary: 's', submitted: true, criteria: [{ criterion: '64 px', met: true }, { met: true }, 'junk'] } }, later);
+  assert.equal(task.result.submitted, true); assert.deepEqual(task.result.criteria, [{ criterion: '64 px', met: true, note: '' }]);
+});
+
+test('questions during a task (Task 2.1): one nobody answers in 15 minutes blocks the task; cancelling ends the wait; progress', () => {
+  const { team, l } = setup(['claude', 'codex']);
+  const task = T.dispatch(team, l, 'claude', { to: 'codex', task: 'x' }, NOW).task;
+  T.taskUpdate(team, 'codex', { taskId: task.id, status: 'running' }, NOW);
+  // progress: the member's own running task only, a line, a percent kept in 0..100
+  assert.equal(T.taskProgress(team, 'claude', { taskId: task.id, message: 'x' }, NOW), null);
+  assert.equal(T.taskProgress(team, 'codex', { taskId: task.id, message: '  ' }, NOW), null);
+  T.taskProgress(team, 'codex', { taskId: task.id, message: 'Half\nway', pct: 150.4 }, NOW + 5);
+  assert.deepEqual(task.progress, { message: 'Half way', updatedAt: NOW + 5, pct: 100 });
+  T.taskProgress(team, 'codex', { taskId: task.id, message: 'More' }, NOW + 6);
+  assert.equal(task.progress.pct, undefined);
+  T.askClarification(team, 'codex', { taskId: task.id, question: 'Which folder?' }, NOW + 10);
+  assert.equal(T.taskProgress(team, 'codex', { taskId: task.id, message: 'waiting' }, NOW), null, 'not while it waits');
+  assert.deepEqual(T.sweep(team, l, NOW + 10 + T.CLARIFY_TIMEOUT_MIN * 60_000).tasks, []);
+  const ended = T.sweep(team, l, NOW + 11 + T.CLARIFY_TIMEOUT_MIN * 60_000).tasks;
+  assert.deepEqual(ended.map((x) => x.id), [task.id]);
+  assert.equal(task.status, 'blocked'); assert.match(task.note, /No answer to its question within 15 minutes: "Which folder\?"/);
+  // a task that waits can still be cancelled (it is open)
+  const t2 = T.dispatch(team, l, 'claude', { to: 'codex', task: 'y' }, NOW).task;
+  T.taskUpdate(team, 'codex', { taskId: t2.id, status: 'running' }, NOW);
+  T.askClarification(team, 'codex', { taskId: t2.id, question: 'q' }, NOW);
+  assert.equal(T.cancelTask(team, t2.id, { creator: true }, NOW).status, 'cancelled');
+  assert.equal(T.replyClarification(team, { creator: true }, { taskId: t2.id, answer: 'late' }, NOW).code, 'bad', 'a cancelled task takes no answer');
+  // and the report arrives while it waits (its turn ended): accepted, the task ends
+  const t3 = T.dispatch(team, l, 'claude', { to: 'codex', task: 'z' }, NOW).task;
+  T.taskUpdate(team, 'codex', { taskId: t3.id, status: 'running' }, NOW);
+  T.askClarification(team, 'codex', { taskId: t3.id, question: 'q' }, NOW);
+  assert.equal(T.taskUpdate(team, 'codex', { taskId: t3.id, status: 'running' }, NOW).status, 'awaiting_clarification', '"running" again changes nothing');
+  assert.equal(T.taskUpdate(team, 'codex', { taskId: t3.id, status: 'failed', note: 'stopped' }, NOW).status, 'failed');
+});
+
+test('the hub (Task 2.2): consults reach each member and their answers the views; a question is answered by the lead or the page', async () => {
+  const { h, socket } = hub();
+  const at = Date.now();
+  const bridge = (key, i) => socket({ kind: 'bridge', id: 'b-' + key, uid: 'u1', link: 'acl_1', starter: false, accepted: true, at: at + i, seen: at, caps: [], meta: { agent: key, agentId: key, host: 'mac', cwd: '/games/star', os: 'linux', team: true, ready: true } });
+  const lead = bridge('claude', 0), codex = bridge('codex', 1), gemini = bridge('gemini', 2);
+  const page = socket({ kind: 'view', id: 'v1', uid: 'u1', at });
+  const place = 'acl_1|/games/star';
+  await h.syncTeams([place]);
+  const msg = (ws, m) => h.webSocketMessage(ws, JSON.stringify(m));
+  const got = (ws, type) => ws.sent.filter((m) => m.type === type);
+  const answer = (ws, id) => ws.sent.find((m) => m.type === 'team_reply' && m.id === id);
+  assert.equal(got(lead, 'team_state').at(-1).role, 'lead');
+  // the lead asks two members at once
+  await msg(lead, { type: 'team', id: 'c1', op: 'consult', args: { to: ['codex', 'gemini'], topic: 'Combo', question: 'How should combos scale?' } });
+  const r = answer(lead, 'c1');
+  assert.equal(r.ok, true); assert.equal(r.turns.length, 2);
+  const [qc] = got(codex, 'consult'), [qg] = got(gemini, 'consult');
+  assert.equal(qc.threadId, r.thread.id); assert.equal(qc.turn.to, 'codex'); assert.equal(qg.turn.to, 'gemini'); assert.equal(qc.topic, 'Combo');
+  assert.equal(got(lead, 'consult').length, 0, 'the lead is not asked');
+  // a member answers; another member cannot answer for it
+  await msg(gemini, { type: 'consult_update', threadId: r.thread.id, turnId: qc.turn.id, status: 'answered', answer: 'forged' });
+  await msg(codex, { type: 'consult_update', threadId: r.thread.id, turnId: qc.turn.id, status: 'answered', answer: 'Linear, capped', recommendations: ['Cap at 10'] });
+  const thread = () => got(page, 'teams').at(-1).teams[0].consults.find((c) => c.id === r.thread.id);
+  assert.equal(thread().turns[0].answer, 'Linear, capped');
+  // the lead closes it: gemini's open turn is stopped on its bridge
+  await msg(lead, { type: 'team', id: 'c2', op: 'consult_close', args: { thread_id: r.thread.id, conclusion: 'Linear, capped at 10' } });
+  assert.equal(answer(lead, 'c2').ok, true);
+  assert.deepEqual(got(gemini, 'consult_cancel').map((m) => [m.turnId, m.status]), [[qg.turn.id, 'cancelled']]);
+  // a task; the member asks about it; the lead answers; the member's bridge gets the answer and the new deadline
+  await msg(lead, { type: 'team', id: 'd1', op: 'dispatch', args: { to: 'codex', task: 'Draw the hero' } });
+  const task = got(codex, 'task')[0].task;
+  await msg(codex, { type: 'task_update', taskId: task.id, status: 'running' });
+  await msg(codex, { type: 'task_clarify', id: 'q1', taskId: task.id, question: 'Red or blue?', options: ['red', 'blue'] });
+  const q = answer(codex, 'q1');
+  assert.equal(q.ok, true); assert.equal(q.deadline, task.deadline + T.CLARIFY_EXTEND_MIN * 60_000);
+  assert.equal(got(lead, 'team_state').at(-1).team.tasks[0].status, 'awaiting_clarification', 'the lead hears of it with the team\'s state');
+  await msg(codex, { type: 'task_clarify', id: 'q2', taskId: task.id, question: 'again' });
+  assert.equal(answer(codex, 'q2').ok, false, 'one open question at a time');
+  await msg(codex, { type: 'team', id: 'x1', op: 'reply', args: { task_id: task.id, answer: 'red' } });
+  assert.equal(answer(codex, 'x1').code, 'not_lead', 'a member answers no question');
+  await msg(lead, { type: 'team', id: 'a1', op: 'reply', args: { task_id: task.id, clarification_id: q.clarification.id, answer: 'Red' } });
+  assert.equal(answer(lead, 'a1').ok, true);
+  const rep = got(codex, 'clarification_reply')[0];
+  assert.deepEqual([rep.taskId, rep.clarificationId, rep.answer, rep.by], [task.id, q.clarification.id, 'Red', 'claude']);
+  assert.ok(rep.deadline >= Date.now() + T.CLARIFY_EXTEND_MIN * 60_000 - 1000);
+  // progress goes to the views without being written
+  const { st } = { st: h.ctx.storage };
+  const puts = st.data.get('team:' + place);
+  await msg(codex, { type: 'task_progress', taskId: task.id, message: 'Half way', pct: 50 });
+  assert.deepEqual(got(page, 'teams').at(-1).teams[0].tasks[0].progress.message, 'Half way');
+  assert.equal(st.data.get('team:' + place), puts, 'not written for progress');
+  // the creator answers a second question on the page
+  await msg(codex, { type: 'task_clarify', id: 'q3', taskId: task.id, question: 'Size?' });
+  await msg(page, { type: 'team', place, op: 'reply_clarification', task: task.id, answer: '64 px' });
+  assert.deepEqual(got(codex, 'clarification_reply').map((m) => [m.answer, m.by]), [['Red', 'claude'], ['64 px', 'creator']]);
+  // the creator cancels a consult from the page
+  await msg(lead, { type: 'team', id: 'c3', op: 'consult', args: { to: 'gemini', question: 'Q2' } });
+  const t2 = answer(lead, 'c3').thread;
+  await msg(page, { type: 'team', place, op: 'cancel_consult', thread: t2.id });
+  assert.equal(got(gemini, 'consult_cancel').at(-1).turnId, t2.turns[0].id);
+  // the lead cancels by id, a consult or a task
+  await msg(lead, { type: 'team', id: 'k1', op: 'cancel', args: { id: task.id } });
+  assert.equal(answer(lead, 'k1').ok, true); assert.equal(got(codex, 'task_cancel').at(-1).taskId, task.id);
+  // a member's bridge reconnects without a consult question it was sent: it is sent again
+  await msg(lead, { type: 'team', id: 'c4', op: 'consult', args: { to: 'gemini', question: 'Q3' } });
+  const before = got(gemini, 'consult').length;
+  await msg(gemini, { type: 'tasks_held', ids: [], consults: [] });
+  assert.equal(got(gemini, 'consult').length, before + 1);
 });

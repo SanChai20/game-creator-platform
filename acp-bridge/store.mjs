@@ -78,10 +78,10 @@ export class FolderStore {
   unlock() { const l = readJson(join(this.dir, 'starter.lock')); if (l?.pid === process.pid) try { unlinkSync(join(this.dir, 'starter.lock')); } catch { /* gone */ } }
 
   // ----- one agent's sessions and settings --------------------------------------------------------------------------
-  /** { sessions: [...], prefs, taskSid } or an empty one. */
+  /** { sessions: [...], prefs, taskSid, leadSid, consultSid } or an empty one. */
   load(agentKey) {
     const d = this.ok ? readJson(join(this.dir, fileName(agentKey))) : null;
-    return { sessions: Array.isArray(d?.sessions) ? d.sessions : [], prefs: d?.prefs && typeof d.prefs === 'object' ? d.prefs : {}, taskSid: typeof d?.taskSid === 'string' ? d.taskSid : null, leadSid: typeof d?.leadSid === 'string' ? d.leadSid : null };
+    return { sessions: Array.isArray(d?.sessions) ? d.sessions : [], prefs: d?.prefs && typeof d.prefs === 'object' ? d.prefs : {}, taskSid: typeof d?.taskSid === 'string' ? d.taskSid : null, leadSid: typeof d?.leadSid === 'string' ? d.leadSid : null, consultSid: typeof d?.consultSid === 'string' ? d.consultSid : null };
   }
   /** Writes what get() returns a moment later (now with `now`); calls in between are put together. */
   save(agentKey, get, now = false) {
@@ -95,7 +95,7 @@ export class FolderStore {
 }
 
 /** The newest sessions, each with the end of its conversation; nothing that only lives while the agent runs. */
-function pack({ sessions, prefs, taskSid, leadSid }) {
+function pack({ sessions, prefs, taskSid, leadSid, consultSid }) {
   const list = [...sessions].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, KEEP_SESSIONS).map((s) => {
     let entries = s.entries.slice(-KEEP_ENTRIES), chars = 0, from = entries.length;
     while (from > 0) { chars += JSON.stringify(entries[from - 1]).length; if (chars > KEEP_CHARS) break; from--; }
@@ -104,7 +104,7 @@ function pack({ sessions, prefs, taskSid, leadSid }) {
     // the last entry alone is larger than the budget (a huge paste or image): a note keeps its place rather than an
     // empty history (B-09)
     if (!entries.length && s.entries.length) entries = [{ sessionUpdate: '_notice', text: 'The latest message was too large to keep on this computer.', _seq: s.entries[s.entries.length - 1]?._seq ?? 0 }];
-    return { sessionId: s.sessionId, title: s.title, createdAt: s.createdAt, updatedAt: s.updatedAt, team: !!s.team, trimmed, modes: s.modes, configOptions: s.configOptions, models: s.models, usage: s.usage, entries };
+    return { sessionId: s.sessionId, title: s.title, createdAt: s.createdAt, updatedAt: s.updatedAt, team: !!s.team, ...(s.consult ? { consult: true } : {}), trimmed, modes: s.modes, configOptions: s.configOptions, models: s.models, usage: s.usage, entries };
   });
-  return { v: 1, sessions: list, prefs: prefs || {}, taskSid: taskSid || null, leadSid: leadSid || null };
+  return { v: 1, sessions: list, prefs: prefs || {}, taskSid: taskSid || null, leadSid: leadSid || null, consultSid: consultSid || null };
 }
