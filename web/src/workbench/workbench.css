@@ -910,3 +910,69 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-tpl-top b { flex: 1; min-width: 0; font-weight: 600; }
 .wb-tpl-item p { margin: 0; line-height: 1.45; }
 .wb-tpl-acts { margin-top: 4px; flex-wrap: wrap; }
+
+/* ----- files the agent names, opened from its folder (files.tsx) ------------------------------------------------------
+   A path in a message is a button that looks like the code it was; the viewer is one quiet panel: where the file is, a
+   download and a close button, then the picture, the text or the folder's list. */
+.wb-file, .wb-file-open { appearance: none; border: 0; margin: 0; padding: 0; background: none; font: inherit; color: inherit; text-align: inherit; cursor: pointer; }
+.wb-file { display: inline; }
+.wb-md .wb-file code { transition: background-color var(--dur-fast); }
+.wb-md .wb-file:hover code, .wb-md .wb-file:focus-visible code { background: rgb(var(--text-rgb) / .14); }
+.wb-file:focus-visible, .wb-file-open:focus-visible { outline: 2px solid rgb(var(--text-rgb) / .35); outline-offset: 2px; border-radius: 4px; }
+.wb-file-open.wb-chip:hover { background: rgb(var(--text-rgb) / .12); }
+.wb-file-open.wb-file-a { color: var(--text); font-weight: 600; }
+.wb-file-open.wb-file-a:hover { color: var(--text-2); }
+.wb-file-open.wb-artifact-t { border-radius: var(--r-sm); }
+.wb-file-open.wb-artifact-t:hover .mono { color: var(--text-2); }
+.wb-diff-h .wb-file-open:hover { color: var(--text-2); }
+.wb-env-open { min-width: 0; flex: 1; font-size: 11.5px; border-radius: 4px; }
+.wb-env-open:hover { color: var(--text-2); background: rgb(var(--text-rgb) / .06); }
+
+.wb-thumbs { display: flex; flex-wrap: wrap; gap: 8px; }
+.wb-thumb { appearance: none; border: 0; margin: 0; padding: 4px; display: grid; gap: 4px; width: min(180px, calc(50% - 4px)); border-radius: var(--r-md); background: var(--sunk); color: var(--text-2); font: inherit; cursor: zoom-in; text-align: left; transition: background-color var(--dur-fast); }
+.wb-thumb:hover { background: rgb(var(--text-rgb) / .09); }
+.wb-thumb img, .wb-thumb-wait { display: block; width: 100%; height: 112px; object-fit: contain; border-radius: calc(var(--r-md) - 3px); background: rgb(var(--text-rgb) / .04); }
+.wb-thumb-wait { display: grid; place-items: center; }
+.wb-thumb-n { font-size: 11px; padding: 0 2px 1px; }
+
+.modal > div:has(> .wb-viewer) { width: min(1080px, 100%); padding: 0; scrollbar-gutter: auto; display: flex; flex-direction: column; overflow: hidden; height: min(820px, calc(100dvh - 40px)); }
+.wb-viewer { display: flex; flex-direction: column; flex: 1; min-height: 0; font-size: 13px; }
+.wb-viewer-h { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 6px 8px 6px 14px; border-bottom: 1px solid var(--line); }
+.wb-crumbs { display: flex; align-items: center; flex-wrap: nowrap; min-width: 0; overflow: hidden; white-space: nowrap; font: 12.5px/1.3 var(--font-mono); }
+.wb-crumbs > span { display: inline-flex; align-items: center; min-width: 0; }
+.wb-crumbs > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+.wb-crumbs i { font-style: normal; color: var(--text-3); padding: 0 4px; }
+.wb-crumbs b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.wb-crumbs button { appearance: none; border: 0; margin: 0; padding: 2px 4px; border-radius: 4px; background: none; font: inherit; color: var(--text-2); cursor: pointer; }
+.wb-crumbs button:hover { background: rgb(var(--text-rgb) / .08); color: var(--text); }
+.wb-viewer-meta { flex: none; font-size: 12px; }
+.wb-viewer-seg { flex: none; }
+.wb-viewer-act { flex: none; display: inline-grid; place-items: center; width: 28px; height: 28px; border: 0; padding: 0; border-radius: var(--r-sm); background: none; color: var(--text-2); cursor: pointer; }
+.wb-viewer-act:hover { background: rgb(var(--text-rgb) / .08); color: var(--text); }
+.wb-viewer-act svg { width: 16px; height: 16px; }
+.wb-viewer-b { flex: 1; min-height: 0; overflow: auto; }
+.wb-viewer-note { margin: 0; padding: 18px; color: var(--text-2); }
+.wb-viewer-wait { display: flex; align-items: center; justify-content: center; gap: 8px; height: 100%; min-height: 160px; }
+.wb-viewer-img { position: relative; display: grid; place-items: center; min-height: 100%; padding: 16px; background: var(--sunk); }
+.wb-viewer-img img { max-width: 100%; max-height: calc(min(820px, 100dvh - 40px) - 44px - 32px); object-fit: contain; cursor: zoom-in; image-rendering: auto; }
+.wb-viewer-img.full { place-items: start; }
+.wb-viewer-img.full img { max-width: none; max-height: none; cursor: zoom-out; }
+.wb-viewer-dim { position: sticky; bottom: 0; justify-self: end; margin-top: 8px; padding: 2px 8px; border-radius: 999px; background: var(--surface); color: var(--text-2); font-size: 11.5px; }
+.wb-viewer-audio { padding: 28px 18px; }
+.wb-viewer-audio audio { width: 100%; }
+.wb-viewer-md { padding: 18px 22px; max-width: 820px; }
+.wb-viewer-code { margin: 0; padding: 12px 0; font: 12.5px/1.55 var(--font-mono); white-space: pre; tab-size: 4; counter-reset: none; }
+.wb-viewer-code code { display: block; min-width: max-content; }
+.wb-viewer-code span { display: block; padding-right: 18px; }
+.wb-viewer-code i { display: inline-block; width: 4.5em; padding-right: 14px; text-align: right; color: var(--text-3); font-style: normal; user-select: none; }
+.wb-viewer-dir { list-style: none; margin: 0; padding: 6px; display: grid; gap: 1px; }
+.wb-viewer-dir button { appearance: none; border: 0; margin: 0; width: 100%; display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border-radius: var(--r-sm); background: none; font: inherit; color: var(--text); text-align: left; cursor: pointer; }
+.wb-viewer-dir button:hover { background: rgb(var(--text-rgb) / .06); }
+.wb-viewer-dir .dim { font-size: 12px; }
+.wb-viewer-k { display: inline-grid; place-items: center; flex: none; width: 22px; height: 22px; border-radius: 5px; background: rgb(var(--text-rgb) / .07); color: var(--text-2); font: 600 8px/1 var(--font-mono); text-transform: uppercase; }
+.wb-viewer-k.dir { background: none; }
+.wb-viewer-k svg { width: 16px; height: 16px; }
+@media (max-width: 640px) {
+  .modal > div:has(> .wb-viewer) { height: calc(100dvh - 40px); }
+  .wb-viewer-meta { display: none; }
+}

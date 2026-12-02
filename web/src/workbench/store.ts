@@ -183,6 +183,11 @@ function onMessage(m: any) {
     if (p) { pending.delete(id + '|' + m.id); m.error ? p.reject(Object.assign(new Error(m.error.message || 'Error'), { code: m.error.code, data: m.error.data, log: m.error.log || [], recorded: !!m.error.recorded })) : p.resolve(m.result); }
     return;
   }
+  if (m.type === 'file_result') {
+    const p = pending.get(id + '|' + m.id);
+    if (p) { pending.delete(id + '|' + m.id); m.ok && m.file ? p.resolve(m.file) : p.reject(Object.assign(new Error(m.error || 'Could not read that file.'), { code: String(m.code || 'read') })); }
+    return;
+  }
   if (m.type === 'launch_result') {
     const p = pending.get(id + '|' + m.id);
     if (p) { pending.delete(id + '|' + m.id); m.ok ? p.resolve(undefined) : p.reject(new Error(m.error || 'Could not start it.')); }
@@ -326,6 +331,22 @@ export function rpc<T = any>(b: string, method: string, params: Record<string, u
     ws.send(msg);
     // a message's turn takes as long as the agent works; any other call that gets no answer ends (B-04)
     if (method !== 'session/prompt') setTimeout(() => { const p = pending.get(key); if (p) { pending.delete(key); p.reject(new Error('The agent did not answer in time. Try again.')); } }, method === 'session/load' || method === 'session/new' || method === 'authenticate' ? RPC_TIMEOUT_MS * 2 : RPC_TIMEOUT_MS);
+  });
+}
+/** A file or folder in the agent's folder, as its bridge reads it (acp-bridge/files.mjs; bridge 2.2.0). */
+export type FolderFile =
+  | { kind: 'image' | 'audio'; path: string; name: string; size: number; mtime: number; mime: string; data: string }
+  | { kind: 'text'; path: string; name: string; size: number; mtime: number; text: string; truncated: boolean }
+  | { kind: 'binary'; path: string; name: string; size: number; mtime: number }
+  | { kind: 'dir'; path: string; name: string; entries: { name: string; dir: boolean; size: number }[]; more: number };
+/** Reads `path` (relative to the agent's folder, or a full path inside it) through bridge `b`, wherever it runs. */
+export function readFile(b: string, path: string): Promise<FolderFile> {
+  return new Promise((resolve, reject) => {
+    if (!ws || ws.readyState !== 1) { reject(new Error('Not connected to the workbench.')); return; }
+    const id = 'f' + ++rid, key = b + '|' + id;
+    pending.set(key, { resolve, reject });
+    send({ b, type: 'read_file', id, path });
+    setTimeout(() => { if (pending.delete(key)) reject(new Error('That computer did not answer.')); }, 45_000);
   });
 }
 /** Starts another agent from the catalog in the same folder, on the computer that runs bridge `b`. */

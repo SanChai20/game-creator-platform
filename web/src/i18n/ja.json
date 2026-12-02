@@ -4485,5 +4485,21 @@
  "Starting {name} ({i} of {n})…": "{name} を起動中（{i}/{n}）…",
  "it did not connect in time": "時間内に接続しませんでした",
  "Not started: {list}": "起動できませんでした：{list}",
- "Started {n} agents with their setup.": "{n} 個のエージェントを起動し、それぞれの設定を適用しました。"
+ "Started {n} agents with their setup.": "{n} 個のエージェントを起動し、それぞれの設定を適用しました。",
+ "Browse the files in this folder": "このフォルダのファイルを見る",
+ "Open {name}": "{name} を開く",
+ "There is no such file in the agent's folder.": "エージェントのフォルダにこのファイルはありません。",
+ "Only files in the agent's folder can be opened here.": "ここで開けるのはエージェントのフォルダ内のファイルだけです。",
+ "This file is too large to preview (more than 8 MB).": "ファイルが大きすぎてプレビューできません（8 MB 超）。",
+ "The agent's folder is not there any more.": "エージェントのフォルダはもうありません。",
+ "Where the file is": "ファイルの場所",
+ "Show as": "表示",
+ "Opening files needs a newer bridge on {host}. Run the start command in the folder again to update it.": "ファイルを開くには {host} のブリッジを更新する必要があります。フォルダで起動コマンドをもう一度実行してください。",
+ "Reading from {host}…": "{host} から読み込み中…",
+ "Fit to the window": "ウィンドウに合わせる",
+ "Actual size": "実際のサイズ",
+ "Only the start of this file is shown ({size} of {total}).": "ファイルの先頭だけを表示しています（{size} / {total}）。",
+ "This kind of file cannot be previewed here.": "この種類のファイルはここではプレビューできません。",
+ "This folder is empty.": "このフォルダは空です。",
+ "{n} more not listed.": "ほかに {n} 件あります（未表示）。"
 }

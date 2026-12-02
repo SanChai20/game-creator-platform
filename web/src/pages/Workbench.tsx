@@ -10,6 +10,7 @@ import { StartCommand } from './Creators';
 import { agentTitle, answer, cancel, connWhy, draftKey, getDraft, setDraft, focusSession, fold, launchAgent, MAX_SEND, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTemplate, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
 import { ClarifyCard, ConsultAsk, ConsultCard, MemberBar, ReadonlySwitch, ReviewCard, SteppingIn, StudioBoardPanel, TeamPanel, TeamPaused, TeamSettings, idleReason, memberLoad, memberName, presetsFor, shownTeams, teamOf } from '../workbench/team';
 import { Diff, diffLines, Markdown } from '../workbench/render';
+import { FileOpen, FileViewerHost, FolderScope, ImageThumbs, openFile } from '../workbench/files';
 import REGISTRY from '../workbench/registry.json';
 import { useFillWindow } from '../chromeless';
 import { LangPicker, ThemeSwitch } from '../prefs-ui';
@@ -624,7 +625,7 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
       </aside>
 
       <section className="wb-main" aria-label={t('Conversation', '对话')}>
-        <Conversation key={b.info.id} b={b} s={s} tm={tm} autoStart={autoStart} onSession={setSid} onRail={toggleRail} onSide={() => (isPhone ? setDrawer(!drawer) : setSideOff(!sideOff))} sideOff={isPhone ? !drawer : sideOff} otherAsks={otherAsks} railOff={isNarrow ? !rail : pvOn || railOff} onPreview={togglePv} previewOn={pvShown} />
+        <FolderScope b={b}><Conversation key={b.info.id} b={b} s={s} tm={tm} autoStart={autoStart} onSession={setSid} onRail={toggleRail} onSide={() => (isPhone ? setDrawer(!drawer) : setSideOff(!sideOff))} sideOff={isPhone ? !drawer : sideOff} otherAsks={otherAsks} railOff={isNarrow ? !rail : pvOn || railOff} onPreview={togglePv} previewOn={pvShown} /></FolderScope>
       </section>
       <div className="wb-pv-drag" role="separator" aria-orientation="vertical" aria-label={t('Resize the preview', '调整预览宽度')} onPointerDown={drag} onDoubleClick={() => { setPvW(0); try { localStorage.removeItem('wb.preview.w'); } catch { /* fine */ } }} />
       {pvShown && <PreviewPane onClose={() => (isNarrow ? setPvTab(false) : setPvOn(false))} closeIcon={isNarrow ? 'back' : 'x'} closeLabel={isNarrow ? t('Back to the conversation', '返回对话') : t('Close the preview', '关闭预览')} />}
@@ -632,6 +633,7 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
       <aside className="wb-rail" aria-label={t('Plan and files', '计划与文件')}>
         <Rail key={b.info.id + '|' + (s?.sessionId || '')} b={b} s={s} tm={tm ?? teamOf(grouped, b)} onClose={() => (isNarrow ? setRail(false) : setRailOff(true))} />
       </aside>
+      <FileViewerHost />
 
       {teamSet && grouped.find((x) => x.place === teamSet) && (
         <SidePanel title={t('Team settings', '团队设置')} onClose={() => setTeamSet(null)}>
@@ -1409,7 +1411,7 @@ function ItemView({ it, cwd, b, mode }: { it: Item; cwd?: string; b?: BridgeStat
       return <div className="wb-msg user">{it.intervene && <div className="wb-task-from">{t('You stepped in', '你的临时介入')}</div>}{it.blocks.map((c, i) => <Block key={i} c={c} />)}</div>;
     case 'notice': return <div className="wb-end labelled agent"><span>{it.text}</span></div>;
     case 'agent': {
-      return <div className="wb-msg agent"><Markdown text={it.text} />{it.blocks.map((c, i) => <Block key={i} c={c} />)}</div>;
+      return <div className="wb-msg agent"><Markdown text={it.text} /><ImageThumbs text={it.text} />{it.blocks.map((c, i) => <Block key={i} c={c} />)}</div>;
     }
     case 'thought': case 'tool': return <Steps steps={[it]} cwd={cwd} live={false} />;
     case 'end':
@@ -1433,7 +1435,7 @@ function ArtifactRow({ path }: { path: string }) {
   return (
     <div className="wb-artifact" title={path}>
       <span className={`wb-artifact-k k-${kind}`} aria-hidden="true">{ext ? ext.slice(0, 4) : '•'}</span>
-      <span className="wb-artifact-t"><span className="mono clip">{name}</span>{dir && <small className="clip">{dir}</small>}</span>
+      <FileOpen path={path} className="wb-artifact-t"><span className="mono clip">{name}</span>{dir && <small className="clip">{dir}</small>}</FileOpen>
       <CopyIcon text={path} label={t('Copy the path of {name}', '复制 {name} 的路径', { name })} />
     </div>
   );
@@ -1661,7 +1663,7 @@ function StepRow({ it, cwd }: { it: Step; cwd?: string }) {
     <details className={`wb-act${c.status === 'failed' ? ' failed' : ''}`}>
       <summary>{head}</summary>
       <div className="wb-act-b">
-        {c.locations.length > 0 && <div className="wb-locs">{c.locations.slice(0, 20).map((l, i) => <span key={i} className="wb-chip mono">{base(l.path)}{l.line ? `:${l.line}` : ''}</span>)}</div>}
+        {c.locations.length > 0 && <div className="wb-locs">{c.locations.slice(0, 20).map((l, i) => <FileOpen key={i} path={l.path} className="wb-chip mono" title={rel(cwd, l.path)}>{base(l.path)}{l.line ? `:${l.line}` : ''}</FileOpen>)}</div>}
         {diffs.map((d, i) => <Diff key={i} path={rel(cwd, d.path)} oldText={d.oldText ?? null} newText={String(d.newText ?? '')} />)}
         {rest.map((x, i) => <Block key={i} c={x.content} />)}
         {terms.length > 0 && <p className="dim fs-sm">{t('Ran a command on your computer.', '在你的电脑上运行了一条命令。')}</p>}
@@ -1728,7 +1730,7 @@ function AskCard({ b, a }: { b: BridgeState; a: Ask }) {
   return (
     <div className="wb-ask" role="alertdialog" aria-label={t('The agent asks for permission', '智能体请求许可')}>
       <div className="wb-ask-h"><span className={`wb-glyph k-${tc.kind || 'other'}`} aria-hidden="true">{KIND_GLYPH[tc.kind] || '?'}</span><b className="grow">{tc.title || t('The agent wants to continue', '智能体想要继续')}</b><Badge tone="accent">{t('Needs you', '需要你处理')}</Badge></div>
-      {Array.isArray(tc.locations) && tc.locations.length > 0 && <div className="wb-locs">{tc.locations.map((l: any, i: number) => <span key={i} className="wb-chip mono">{rel(b.info.cwd, l.path)}{l.line ? `:${l.line}` : ''}</span>)}</div>}
+      {Array.isArray(tc.locations) && tc.locations.length > 0 && <div className="wb-locs">{tc.locations.map((l: any, i: number) => <FileOpen key={i} path={String(l.path || '')} className="wb-chip mono">{rel(b.info.cwd, l.path)}{l.line ? `:${l.line}` : ''}</FileOpen>)}</div>}
       {diffs.slice(0, 3).map((d: any, i: number) => <Diff key={i} path={rel(b.info.cwd, d.path)} oldText={d.oldText ?? null} newText={String(d.newText ?? '')} />)}
       {tc.rawInput && typeof tc.rawInput === 'object' && 'command' in tc.rawInput && <pre className="wb-pre small">{String((tc.rawInput as any).command)}</pre>}
       {a.warning?.kind === 'scope_command' && <Notice tone="bad" title={t('This command may write outside the agent\'s folders', '此命令可能写入该智能体文件夹之外')}>{t('It may only write in {folders}. Allow it only if it stays there; the files it changes are listed in its report.', '它只能写入 {folders}。仅在命令不越界时允许；它改动的文件会列在汇报中。', { folders: a.warning.scope.join(', ') })}</Notice>}
@@ -1876,7 +1878,7 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
           <dt>{t('Agent', '智能体')}</dt><dd className="clip" title={agentTitle(b)}>{agentTitle(b)}{b.init?.agentInfo?.version ? ` ${b.init.agentInfo.version}` : ''}</dd>
           {tm && <><dt>{t('Role', '角色')}</dt><dd className="clip" title={tm.me.role || undefined}>{tm.role === 'lead' ? t('Lead', '主导') : tm.role === 'member' ? t('Works for {lead}', '为 {lead} 工作', { lead: memberName(tm.lead) }) : t('On its own', '独立工作')}{tm.me.role ? ` · ${tm.me.role}` : ''}</dd></>}
           <dt>{t('Computer', '电脑')}</dt><dd className="clip" title={b.info.host}>{b.info.host}</dd>
-          <dt>{t('Folder', '文件夹')}</dt><dd className="wb-env-dir"><span className="mono clip" title={b.info.cwd}>{b.info.cwd}</span><CopyIcon text={b.info.cwd || ''} label={t('Copy the folder path', '复制文件夹路径')} /></dd>
+          <dt>{t('Folder', '文件夹')}</dt><dd className="wb-env-dir"><button type="button" className="wb-env-open mono clip" onClick={() => openFile(b, '')} title={t('Browse the files in this folder', '浏览这个文件夹里的文件')}>{b.info.cwd}</button><CopyIcon text={b.info.cwd || ''} label={t('Copy the folder path', '复制文件夹路径')} /></dd>
           <dt>{t('Tools', '工具')}</dt><dd>{b.mcp ? t('HearthCade connected', 'HearthCade 已连接') : t('HearthCade not connected', 'HearthCade 未连接')}</dd>
         </dl>
         {(b.status === 'exited' || b.status === 'failed') && <div><Button size="sm" onClick={() => restart(b.info.id, true)}>{t('Retry', '重试')}</Button></div>}
