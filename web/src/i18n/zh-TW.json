@@ -4499,5 +4499,8 @@
  "no members": "無成員",
  "Delete it?": "刪除它？",
  "Applying…": "正在套用…",
- "Apply here": "套用到這裡"
+ "Apply here": "套用到這裡",
+ "The size the game gets": "遊戲獲得的畫面尺寸",
+ "Preview tools": "預覽工具",
+ "Test players: bot players that connect to this preview like real players, over the real network.": "測試玩家：像真實玩家一樣透過真實網路連線到這個預覽的機器人玩家。"
 }

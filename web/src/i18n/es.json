@@ -4477,5 +4477,8 @@
  "no members": "sin miembros",
  "Delete it?": "¿Eliminarla?",
  "Applying…": "Aplicando…",
- "Apply here": "Aplicar aquí"
+ "Apply here": "Aplicar aquí",
+ "The size the game gets": "El tamaño que recibe el juego",
+ "Preview tools": "Herramientas de vista previa",
+ "Test players: bot players that connect to this preview like real players, over the real network.": "Jugadores de prueba: jugadores bot que se conectan a esta vista previa como jugadores reales, por la red real."
 }

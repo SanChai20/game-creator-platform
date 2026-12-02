@@ -263,7 +263,7 @@ export interface StageViewport {
 /** A recording of the game the player made (Record clip): the video and how long it is. */
 export interface ClipTake { blob: Blob; type: string; ms: number }
 
-export function Stage({ poster, seed, url, children, onTrialOver, onSessionEnded, onQuit, orientation = 'any', badge, ctl, blur, tools, controls, starting = false, onCaptureHook, social = false, viewport = null, onClip }: {
+export function Stage({ poster, seed, url, children, onTrialOver, onSessionEnded, onQuit, orientation = 'any', badge, ctl, blur, tools, controls, starting = false, onCaptureHook, social = false, viewport = null, onClip, bar = true, onActive }: {
   /** Players can record a clip of the game (at most 30 seconds); the recording is handed over here. */
   onClip?: (c: ClipTake) => void;
   /** Friends on the platform: the game's GCP.friends / GCP.presence messages reach the friends panel (the game page sets it). */
@@ -272,6 +272,11 @@ export function Stage({ poster, seed, url, children, onTrialOver, onSessionEnded
   onCaptureHook?: (on: boolean) => void;
   /** The version's on-screen controls for touch screens (from the API); the SDK in the game draws them. */
   controls?: TouchControls | null;
+  /** The bar under the game (its note, Quit and Fullscreen). The Workbench's preview has its own toolbar and drives the
+      stage through ctl instead. */
+  bar?: boolean;
+  /** The stage started or stopped filling the screen (real fullscreen or the immersive viewport). */
+  onActive?: (on: boolean) => void;
   /** Extra buttons in the bar under the game (the console's preview puts its feedback capture there). */
   tools?: ReactNode;
   poster: string | null; seed: string; url: string | null; children?: ReactNode; onTrialOver?: () => void;
@@ -382,6 +387,8 @@ export function Stage({ poster, seed, url, children, onTrialOver, onSessionEnded
   const quit = useCallback(() => { setMenu(false); onQuit?.(); exit(); }, [onQuit, exit]);
   const resume = useCallback(() => { setMenu(false); frame.current?.focus(); }, []);
   const activeRef = useRef(false); activeRef.current = active;
+  const onActiveRef = useRef(onActive); onActiveRef.current = onActive;
+  useEffect(() => { onActiveRef.current?.(active); }, [active]);
   // A capture asks the game page and waits for its answer (only that frame's answers count).
   const capture = useCallback((picture = true) => new Promise<GameCapture>((resolve, reject) => {
     const win = frame.current?.contentWindow, src = urlRef.current;
@@ -732,7 +739,7 @@ export function Stage({ poster, seed, url, children, onTrialOver, onSessionEnded
       </div>
       </div>
       </div>
-      {url && (
+      {url && bar && (
         <div className="row stage-bar">
           <span className="mute fs-sm">{handheld ? t('Fullscreen gives the game the whole screen.', '全屏可让游戏占满整个屏幕。') : t('Click the game to give it keyboard focus. Alt+Enter toggles fullscreen.', '点击游戏画面以获取键盘焦点。Alt+Enter 切换全屏。')}</span>
           <span className="row right" style={{ gap: 8 }}>

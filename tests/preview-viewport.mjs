@@ -58,3 +58,12 @@ test('defaultPreviewOrientation respects declared game orientation and picks nat
   assert.equal(defaultPreviewOrientation('tablet', 'landscape'), 'landscape');
   assert.equal(defaultPreviewOrientation('current', 'portrait'), 'landscape');
 });
+
+test('a pane with a height of its own (the Workbench) fits the device to it with its own bezel', () => {
+  const f = resolvePreviewFrame({ device: 'phone', orientation: 'portrait', containerW: 600, viewportW: 1920, viewportH: 1040, containerH: 500, chrome: 18 });
+  assert.deepEqual({ w: f.w, h: f.h }, PREVIEW_PRESETS.phone.portrait);
+  assert.ok(f.displayH <= 500 - 18, `phone height ${f.displayH} fits the pane`);
+  assert.equal(f.scale, (500 - 18) / 844);
+  const wide = resolvePreviewFrame({ device: 'tablet', orientation: 'landscape', containerW: 420, viewportW: 1920, viewportH: 1040, containerH: 900, chrome: 18 });
+  assert.ok(wide.displayW <= 420 - 18, 'tablet width fits the pane');
+});

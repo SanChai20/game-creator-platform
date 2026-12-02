@@ -4478,5 +4478,8 @@
  "no members": "멤버 없음",
  "Delete it?": "삭제할까요?",
  "Applying…": "적용 중…",
- "Apply here": "여기에 적용"
+ "Apply here": "여기에 적용",
+ "The size the game gets": "게임이 받는 화면 크기",
+ "Preview tools": "미리보기 도구",
+ "Test players: bot players that connect to this preview like real players, over the real network.": "테스트 플레이어: 실제 플레이어처럼 실제 네트워크를 통해 이 미리보기에 접속하는 봇 플레이어."
 }

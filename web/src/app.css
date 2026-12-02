@@ -230,6 +230,19 @@
 .pv-dim small { color: var(--text-3); font-weight: 500; }
 .pv-bar .pv-rot { height: 38px; padding: 0 14px; font-size: 12px; gap: 6px; }
 .pv-rot svg { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+/* The same tools as small icon buttons (preview-tools.tsx compact, the Workbench's preview toolbar): muted grey, the
+   current one on a soft plate, names in tooltips. */
+.pv-ico-set { display: inline-flex; align-items: center; gap: 1px; padding: 2px; border-radius: 7px; background: rgb(var(--text-rgb) / .05); }
+.pv-ico { position: relative; display: inline-grid; place-items: center; flex: none; width: 26px; height: 24px; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--text-3); cursor: pointer; transition: background var(--dur-fast), color var(--dur-fast); }
+.pv-ico svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.pv-ico:hover:not(:disabled) { background: rgb(var(--text-rgb) / .08); color: var(--text); }
+.pv-ico.on { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgb(0 0 0 / .12); }
+.pv-ico-set .pv-ico { width: 24px; height: 20px; border-radius: 5px; }
+.pv-ico-set .pv-ico svg { width: 14px; height: 14px; }
+.pv-ico:disabled { opacity: .4; cursor: default; }
+.pv-ico-n { position: absolute; top: -3px; right: -3px; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 7px; background: var(--text); color: var(--surface); font: 700 9.5px/14px var(--font-sans); text-align: center; }
+.pv-dim-c { display: inline-flex; align-items: baseline; gap: 4px; padding: 0 4px; color: var(--text-3); font: 500 11px/1 var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pv-dim-c small { font-size: 10.5px; }
 .pv-mat { display: grid; justify-items: center; align-items: center; padding: clamp(14px, 2vw, 24px); border-radius: var(--r-xl); background: var(--sunk) var(--dots) 0 0 / 12px 12px; color: var(--line-2); border: 1px solid var(--line); overflow: hidden; }
 .pv-mat > * { color: var(--text); width: 100%; }
 .pv-device-shell { display: grid; justify-items: center; }
@@ -376,6 +389,8 @@
 .fb-stack { display: grid; }
 .fb-stack > * { grid-area: 1 / 1; min-width: 0; }
 .fb-over { position: relative; z-index: 2; background: var(--surface); }
+/* the game's own layers (its menu button sits at z-index 6) stay under the editor */
+.fb-stack > :not(.fb-over) { isolation: isolate; }
 .fb-canvas { width: auto; height: auto; max-width: 100%; max-height: 64vh; margin: 0 auto; object-fit: contain; border-radius: 6px; cursor: crosshair; touch-action: none; background: #000; display: block; }
 .fb-mark { gap: 8px; }
 .fb-num { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: #ff3b5c; color: #fff; font: 700 12px/1 system-ui, sans-serif; flex: none; }
