@@ -45,6 +45,16 @@ Tools for the lead: `team_roster`, `team_consult`, `team_dispatch`, `team_wait`,
 or a consult), `team_board` (shared notes and decisions, which survive a lead change). Tools for a member during a
 task: `task_ask_lead`, `task_progress`, `task_submit`.
 
+On the page (`web/src/workbench/team.tsx`): each member's row in the side list shows its most urgent load (needs
+approval, asking, discussing, working). In the lead's conversation a consult is a card folded to one line (topic, who,
+answers in), placed after the `team_consult` call or the wake that brought it up; opened, it shows each member's answer,
+advice and risks, with **Adopt and write to the board** (view op `adopt_consult`: an open consult closes as resolved and
+the conclusion goes on the board, by `creator`) and **Cancel consult** (`cancel_consult`). A member's open question is a
+highlighted card in the lead's and the member's conversation with its options as quick answers and a line to answer it
+(`reply_clarification`); once answered it folds to one line. A member's report is drawn from `task.result`, after its
+task's turn. The right panel lists the tasks (with progress and questions) and the consults. `team_consult` tells the
+lead when a member asked is busy with a task: its answer starts once that task ends.
+
 ## Risks and what guards them
 
 | Risk | Guard |
@@ -67,6 +77,6 @@ task: `task_ask_lead`, `task_progress`, `task_submit`.
 - `tests/acp-team-bridge.mjs`: real bridges with mock agents and an in-process hub.
 - `tests/acp-team-live.mjs` (in `npm run test:acp`): the full path through `wrangler dev`.
 
-Bridge 2.0.0-alpha.2 speaks the Phase 2 protocol (consults, questions, `task_submit`) and no longer reads `<handoff>`
+Bridge 2.0.0-alpha.3 speaks the Phase 2 protocol (consults, questions, `task_submit`) and no longer reads `<handoff>`
 blocks; there is no fallback for older bridges in a team. Bridges older than 1.1.0 still work as solo agents; they need a restart to join a team. Bridges older than 1.3.0 work in
 teams but without the reconnect and clock fixes above; running the start command again updates them.

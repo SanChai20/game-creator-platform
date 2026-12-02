@@ -768,7 +768,9 @@ export class AcpHub extends DurableObject<Env> {
         // each member asked, as connected now; one away gets it when its bridge comes back (tasks_held)
         for (const turn of r.turns) { const target = this.live(place).find((l) => l.key === turn.to); if (target) this.sendTurn(target.ws, r.thread, turn); }
         await this.publish([place]);
-        return reply(true, { thread: r.thread, turns: r.turns });
+        // members busy with a task answer once it ends (a bridge runs one prompt at a time)
+        const busy = r.turns.map((x) => x.to).filter((k) => team.tasks.some((x) => x.to === k && (x.status === 'running' || x.status === 'awaiting_clarification')));
+        return reply(true, { thread: r.thread, turns: r.turns, busy });
       }
       case 'consult_close': {
         const r = Team.consultClose(team, me, args, now);
