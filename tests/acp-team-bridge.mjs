@@ -12,7 +12,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BridgeCore } from '../acp-bridge/core.mjs';
-import { TEAM_TOOLS, TEAM_TOOL_NAMES, TeamAgent, briefing, checkSubmit, clarificationRequest, commandOf, consultAnswer, consultPrompt, consultReport, defang, gitChanged, gitSnapshot, inScope, relPath, report, RISKY_COMMAND, tail, taskPrompt, writtenPaths } from '../acp-bridge/team.mjs';
+import { TEAM_TOOLS, TEAM_TOOL_NAMES, TeamAgent, briefing, checkSubmit, clarificationRequest, commandOf, consultAnswer, consultPrompt, consultReport, costDelta, defang, gitChanged, gitSnapshot, inScope, relPath, report, RISKY_COMMAND, tail, taskMetrics, taskPrompt, writtenPaths } from '../acp-bridge/team.mjs';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 register('./ts-hook.mjs', import.meta.url);
@@ -1090,7 +1090,9 @@ test('task_submit (Task 2.3): the report is what the member handed in; without i
     m.onRecord(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Some words after.' } });
   });
   assert.equal(a.status, 'blocked', 'the status it handed in');
-  assert.deepEqual(a.result, { summary: 'Need the palette.', files: ['assets/a.png', 'assets/b.png'], outside: ['assets/a.png', 'assets/b.png'].filter(() => false), stopReason: 'end_turn', submitted: true, criteria: [{ criterion: 'Uses the palette', met: false, note: 'no palette yet' }] });
+  const { metrics, ...handed } = a.result;
+  assert.deepEqual(Object.keys(metrics), ['durationMs'], 'the mock reports no tokens or cost: only the time is measured');
+  assert.deepEqual(handed, { summary: 'Need the palette.', files: ['assets/a.png', 'assets/b.png'], outside: ['assets/a.png', 'assets/b.png'].filter(() => false), stopReason: 'end_turn', submitted: true, criteria: [{ criterion: 'Uses the palette', met: false, note: 'no palette yet' }] });
   assert.deepEqual(core.sent.filter((x) => x.type === 'task_progress').map((x) => [x.taskId, x.message, x.pct]), [['tk1', 'Half way', 50]]);
   assert.equal(a.note, '');
   const b = await run('tk2', async (sid) => { m.onRecord(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'x'.repeat(3000) + ' I drew it.' } }); });
@@ -1279,4 +1281,138 @@ test('Phase 3 prompts: contracts reach the lead, every task and every consult; c
   assert.deepEqual(Object.keys(tool('team_dispatch')).sort(), ['acceptance_criteria', 'depends_on', 'require_review', 'revises', 'task', 'title', 'to', 'write_scope']);
   assert.deepEqual(tool('team_review').decision.enum, ['approve', 'request_changes']);
   assert.ok(tool('team_board').contract && tool('team_board').risk && tool('team_board').consult_id);
+});
+
+// ----- 2.1.0: what a task cost, and read-only members --------------------------------------------------------------
+
+test('metrics (2.1.0): a task\'s part of the session\'s running cost, never negative; tokens only when reported', () => {
+  assert.deepEqual(costDelta({ amount: 1.5, currency: 'USD' }, { amount: 1.58, currency: 'USD' }), { amount: 0.08, currency: 'USD' }, 'the difference, not the session total');
+  assert.deepEqual(costDelta(null, { amount: 0.3, currency: 'USD' }), { amount: 0.3, currency: 'USD' }, 'nothing reported before: all of it is this task\'s');
+  assert.deepEqual(costDelta({ amount: 2, currency: 'USD' }, { amount: 2, currency: 'USD' }), { amount: 0, currency: 'USD' }, 'a reported total that did not move is a real 0');
+  assert.equal(costDelta({ amount: 2, currency: 'USD' }, { amount: 0.5, currency: 'USD' }), null, 'the total went down (counting started again): no negative cost');
+  assert.equal(costDelta({ amount: 1, currency: 'USD' }, { amount: 2, currency: 'EUR' }), null, 'another currency: not comparable');
+  for (const bad of [null, undefined, {}, { amount: -1, currency: 'USD' }, { amount: NaN, currency: 'USD' }, { amount: Infinity, currency: 'USD' }, { amount: '1', currency: 'USD' }, { amount: 1 }]) assert.equal(costDelta(null, bad), null, JSON.stringify(bad));
+  assert.deepEqual(taskMetrics({ durationMs: 1234.4, usage: { inputTokens: 10000, outputTokens: 2400, totalTokens: 12400 }, costBefore: { amount: 1, currency: 'USD' }, costAfter: { amount: 1.25, currency: 'USD' } }), { durationMs: 1234, inputTokens: 10000, outputTokens: 2400, cost: { amount: 0.25, currency: 'USD' } });
+  assert.deepEqual(taskMetrics({ durationMs: 500, usage: null, costBefore: null, costAfter: null }), { durationMs: 500 }, 'an agent that reports nothing: no made-up zeros');
+  assert.deepEqual(taskMetrics({ durationMs: -5, usage: { input_tokens: 7, outputTokens: -1 } }), { durationMs: 0, inputTokens: 7 }, 'snake case read, a negative count dropped');
+});
+
+test('metrics (2.1.0): the time a task worked, without the wait for an answer; tokens of its turn; its share of the cost', async () => {
+  let clock = Date.now();
+  const core = fakeCore(), m = new TeamAgent(core, { now: () => clock });
+  const s1 = { sessionId: 's1', attached: true, running: false, usage: { used: 1, size: 10, cost: { amount: 1.5, currency: 'USD' } } };
+  core.sessions.set('s1', s1); m.sid = 's1';
+  let asked = null;
+  core.prompt = async () => {
+    clock += 60_000;                                 // a minute of work
+    asked = m.tool('task_ask_lead', { question: 'Which size?' });
+    const req = await until(() => core.sent.find((x) => x.type === 'task_clarify'), 2000, 'question sent');
+    m.onHub({ type: 'team_reply', id: req.id, ok: true, clarification: { id: 'cl1' }, deadline: clock + 600_000, now: clock });
+    await sleep(0);
+    clock += 10 * 60_000;                            // ten minutes waiting for the lead: not work
+    m.onHub({ type: 'clarification_reply', taskId: 'tk1', clarificationId: 'cl1', answer: '32px', by: 'claude', deadline: clock + 600_000, now: clock });
+    assert.match(String((await asked).content?.[0]?.text || JSON.stringify(await asked)), /32px/);
+    clock += 74_000;                                 // and a bit more work
+    s1.usage = { used: 5, size: 10, cost: { amount: 1.58, currency: 'USD' } };
+    await m.tool('task_submit', { status: 'done', summary: 'sized', files: [] });
+    return { result: { stopReason: 'end_turn', usage: { inputTokens: 10_000, outputTokens: 2_400, totalTokens: 12_400 } }, stopReason: 'end_turn' };
+  };
+  m.onHub({ type: 'team_state', you: 'codex', role: 'member', team: view([tk('tk1', 'queued')]) });
+  m.onHub({ type: 'task', task: tk('tk1', 'queued', { deadline: clock + 3_600_000 }), now: clock });
+  const end = await until(() => core.sent.find((x) => x.type === 'task_update' && x.status !== 'running'), 5000, 'report');
+  assert.equal(end.status, 'done', end.note);
+  assert.deepEqual(end.result.metrics, { durationMs: 134_000, inputTokens: 10_000, outputTokens: 2_400, cost: { amount: 0.08, currency: 'USD' } }, '2m 14s of work; $0.08 of the session\'s $1.58');
+  // the hub keeps them as sent
+  const { team, l } = (() => { const team = T.newTeam(), l = [{ bridge: 'b1', key: 'claude', agent: 'Claude', agentId: 'claude', caps: [], team: true, at: 0 }, { bridge: 'b2', key: 'codex', agent: 'Codex', agentId: 'codex', caps: [], team: true, at: 1 }]; T.join(team, l, 1); return { team, l }; })();
+  const x = T.dispatch(team, l, 'claude', { to: 'codex', task: 'x' }, 2).task;
+  T.taskUpdate(team, 'codex', { taskId: x.id, status: 'done', result: end.result }, 3);
+  assert.deepEqual(x.result.metrics, end.result.metrics);
+
+  // a second task in the same session: only what it added counts, never the first task's cost again
+  core.sent.length = 0;
+  core.prompt = async () => {
+    clock += 5_000;
+    s1.usage = { used: 6, size: 10, cost: { amount: 1.6, currency: 'USD' } };
+    await m.tool('task_submit', { status: 'done', summary: 'again', files: [] });
+    return { result: { stopReason: 'end_turn' }, stopReason: 'end_turn' };
+  };
+  m.onHub({ type: 'task', task: tk('tk2', 'queued', { deadline: clock + 3_600_000 }), now: clock });
+  const end2 = await until(() => core.sent.find((x) => x.type === 'task_update' && x.status !== 'running'), 5000, 'report 2');
+  assert.deepEqual(end2.result.metrics, { durationMs: 5_000, cost: { amount: 0.02, currency: 'USD' } }, 'no tokens reported: none shown');
+
+  // an agent whose running total went down (it started counting again): no cost rather than a negative one
+  core.sent.length = 0;
+  core.prompt = async () => {
+    clock += 1_000; s1.usage = { used: 1, size: 10, cost: { amount: 0.01, currency: 'USD' } };
+    await m.tool('task_submit', { status: 'done', summary: 'reset', files: [] });
+    return { result: { stopReason: 'end_turn' }, stopReason: 'end_turn' };
+  };
+  m.onHub({ type: 'task', task: tk('tk3', 'queued', { deadline: clock + 3_600_000 }), now: clock });
+  const end3 = await until(() => core.sent.find((x) => x.type === 'task_update' && x.status !== 'running'), 5000, 'report 3');
+  assert.deepEqual(end3.result.metrics, { durationMs: 1_000 });
+});
+
+test('metrics (2.1.0): usage_update keeps the session\'s running cost when a later update has none', () => {
+  const core = new BridgeCore({ agent: { id: 'x', name: 'X', command: 'true', args: [] }, cwd: tmpdir(), send: () => {} });
+  core.session('s1', {});
+  core.onUpdate({ sessionId: 's1', update: { sessionUpdate: 'usage_update', used: 10, size: 100, cost: { amount: 0.5, currency: 'USD' } } });
+  core.onUpdate({ sessionId: 's1', update: { sessionUpdate: 'usage_update', used: 20, size: 100 } });
+  assert.deepEqual(core.sessions.get('s1').usage, { used: 20, size: 100, cost: { amount: 0.5, currency: 'USD' } });
+});
+
+const roView = (tasks = []) => view(tasks, { members: view([]).members.map((x) => (x.key === 'codex' ? { ...x, readonly: true } : x)) });
+
+test('read-only members (2.1.0): the lead and the roster are told; the task says to change nothing', async () => {
+  const st = { you: 'claude', role: 'lead', team: roView() };
+  assert.match(briefing(st), /- Codex · read-only: changes no files/);
+  assert.doesNotMatch(briefing(st), /writes only in: assets/, 'its folders do not matter: it writes nowhere');
+  const p = taskPrompt({ you: 'codex', role: 'member', team: roView() }, tk('tk1', 'queued', { writeScope: ['assets'] }));
+  assert.match(p, /You are read-only in this team: do not create, change, move or delete any file/);
+  assert.doesNotMatch(p, /Write only inside|meant to write in/);
+  assert.doesNotMatch(taskPrompt({ you: 'codex', role: 'member', team: view([]) }, tk('tk1', 'queued')), /read-only/, 'others are not');
+  const core = fakeCore(), m = new TeamAgent(core);
+  m.onHub({ type: 'team_state', you: 'claude', role: 'lead', team: roView() });
+  const pending = m.tool('team_roster', {});
+  const req = await until(() => core.sent.find((x) => x.type === 'team' && x.op === 'roster'), 2000, 'roster asked');
+  m.onHub({ type: 'team_reply', id: req.id, ok: true, team: roView(), you: 'claude', role: 'lead' });
+  const r = await pending;
+  assert.match(JSON.stringify(r), /Codex · read-only: changes no files/);
+});
+
+test('read-only members (2.1.0): during a task only read, search, fetch and think pass; the creator is not asked', () => {
+  const core = fakeCore(), m = new TeamAgent(core);
+  m.onHub({ type: 'team_state', you: 'codex', role: 'member', team: roView() });
+  m.current = { sid: 's1', calls: new Map(), rejected: new Set(), blocked: new Set() };
+  const opts = [{ optionId: 'y', kind: 'allow_once' }, { optionId: 'n', kind: 'reject_once' }];
+  const ask = (toolCall) => m.filterAsk({ sessionId: 's1', toolCall, options: opts });
+  for (const kind of ['read', 'search', 'fetch', 'think']) assert.equal(ask({ toolCallId: kind, kind }), null, kind + ' goes to the creator as usual');
+  const edit = ask({ toolCallId: 'e1', kind: 'edit', locations: [{ path: '/g/assets/a.png' }] });
+  assert.equal(edit.optionId, 'n', 'inside its folders too: a read-only member writes nowhere');
+  assert.match(edit.note, /Turned down: this member is read-only \(edit: assets\/a\.png\)/);
+  const cmd = ask({ toolCallId: 'x1', kind: 'execute', rawInput: { command: 'npm test' } });
+  assert.equal(cmd.optionId, 'n', 'a command could change anything: turned down, never passed on with a warning');
+  assert.ok(m.current.rejected.has('e1') && m.current.rejected.has('x1'));
+  assert.deepEqual([...m.current.blocked], ['assets/a.png', 'npm test']);
+  assert.equal(m.filterAsk({ sessionId: 'other', toolCall: { kind: 'edit' }, options: opts }), null, 'outside the task (stepping in): the creator decides');
+  // switched off: back to its folders
+  m.onHub({ type: 'team_state', you: 'codex', role: 'member', team: view([]) });
+  assert.equal(ask({ toolCallId: 'e2', kind: 'edit', locations: [{ path: '/g/assets/a.png' }] }), null);
+});
+
+test('read-only members (2.1.0): any change git sees during the task is reported as outside, inside its folders too', async () => {
+  const dir = repo();
+  const core = fakeCore({ cwd: dir }), m = new TeamAgent(core);
+  core.sessions.set('s1', { sessionId: 's1', attached: true, running: false });
+  m.sid = 's1';
+  core.prompt = async () => {
+    writeFileSync(join(dir, 'assets/b.png'), 'b');      // inside its folder: still a change a read-only member must not make
+    await m.tool('task_submit', { status: 'done', summary: 'looked', files: [] });
+    return { stopReason: 'end_turn' };
+  };
+  m.onHub({ type: 'team_state', you: 'codex', role: 'member', team: roView([tk('tk1', 'queued')]) });
+  m.onHub({ type: 'task', task: tk('tk1', 'queued', { deadline: Date.now() + 60_000 }), now: Date.now() });
+  const end = await until(() => core.sent.find((x) => x.type === 'task_update' && x.status !== 'running'), 5000, 'report');
+  assert.deepEqual(end.result.files, ['assets/b.png']);
+  assert.deepEqual(end.result.outside, ['assets/b.png']);
+  assert.match(report(roView(), { ...tk('tk1', 'in_review'), result: end.result }), /Wrote outside its folders: assets\/b\.png/);
 });

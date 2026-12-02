@@ -4431,5 +4431,22 @@
  "Mitigated": "완화됨으로 표시",
  "What could go wrong": "잘못될 수 있는 점",
  "Risk": "위험",
- "Decisions": "결정 기록"
+ "Decisions": "결정 기록",
+ "Producer": "프로듀서",
+ "Leads the studio: talks the request through with the members it concerns before deciding, writes what everyone must match on the board as contracts, splits the work into tasks with their dependencies, acceptance criteria and folders, and checks each hand-in against its criteria before approving it.": "스튜디오를 이끕니다. 결정하기 전에 관련 멤버와 요청을 논의하고, 모두가 지켜야 할 약속을 계약으로 보드에 적고, 작업을 의존 관계·인수 기준·폴더가 있는 작업으로 나누며, 승인하기 전에 각 제출물을 기준에 맞춰 확인합니다.",
+ "Writes and fixes the game code: mechanics, controls, the game loop and the UI. Follows the contracts on the board and runs the game to check each change before handing it in.": "게임 코드를 작성하고 고칩니다: 메커니즘, 조작, 게임 루프, UI. 보드의 계약을 따르고, 제출하기 전에 변경마다 게임을 실행해 확인합니다.",
+ "Makes and edits the art: sprites, textures, icons, backgrounds and UI images, in one consistent style and at the sizes and formats the board sets. Keeps them in the art folder.": "아트를 만들고 수정합니다: 스프라이트, 텍스처, 아이콘, 배경, UI 이미지를 일관된 스타일로, 보드가 정한 크기와 형식으로 만들어 아트 폴더에 둡니다.",
+ "Designs levels, numbers and progression: difficulty, rewards, economy and pacing. Keeps them in the data files and explains each change and what it should do to the game.": "레벨, 수치, 성장을 설계합니다: 난이도, 보상, 경제, 페이스. 데이터 파일에 정리하고, 변경마다 이유와 게임에 기대하는 효과를 설명합니다.",
+ "Makes sound effects and music and wires them into the game, with sensible volumes, short files and a consistent mood.": "효과음과 음악을 만들어 게임에 연결합니다. 볼륨은 적절하게, 파일은 작게, 분위기는 일관되게 합니다.",
+ "Writes the story, dialogue, item and level text, and store copy, in the game's voice, and keeps names and terms the same everywhere.": "스토리, 대사, 아이템과 레벨 텍스트, 스토어 문구를 게임의 말투로 쓰고, 이름과 용어를 어디서나 똑같이 유지합니다.",
+ "Plays and tests the game against each task's acceptance criteria, finds bugs and rough edges, and reports clear steps to reproduce them. Changes no files.": "각 작업의 인수 기준에 맞춰 게임을 플레이하고 테스트하며, 버그와 거친 부분을 찾아 재현 단계를 명확하게 보고합니다. 파일은 변경하지 않습니다.",
+ "Reviews changes for bugs, performance, readability and the board's contracts, and says what to fix and where. Changes no files.": "변경 사항을 버그, 성능, 가독성, 보드 계약 관점에서 검토하고 무엇을 어디서 고쳐야 하는지 알려 줍니다. 파일은 변경하지 않습니다.",
+ "{s}s": "{s}초",
+ "{m}m {s}s": "{m}분 {s}초",
+ "{h}h {m}m": "{h}시간 {m}분",
+ "{n} tokens": "{n} 토큰",
+ "{n} in": "입력 {n}",
+ "{n} out": "출력 {n}",
+ "Read-only": "읽기 전용",
+ "it reads, runs checks and reports, but every request to change a file is turned down, and any change git sees is flagged.": "읽고, 검사하고, 보고할 수 있지만 파일을 바꾸는 요청은 모두 거절되며, git이 찾은 변경은 모두 범위 밖으로 표시됩니다."
 }

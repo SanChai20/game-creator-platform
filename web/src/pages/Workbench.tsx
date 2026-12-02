@@ -8,7 +8,7 @@ import { Badge, Button, Card, Code, Label, Modal, Notice, PageHeader } from '../
 import { Sk, Skeleton, SkBtn, SkRows, SkT, SkText } from '../ui/skeleton';
 import { StartCommand } from './Creators';
 import { agentTitle, answer, cancel, connWhy, focusSession, fold, launchAgent, MAX_SEND, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
-import { ClarifyCard, ConsultAsk, ConsultCard, MemberBar, PRESETS, ReviewCard, SteppingIn, StudioBoardPanel, TeamPanel, TeamPaused, TeamSettings, idleReason, memberLoad, memberName, shownTeams, teamOf } from '../workbench/team';
+import { ClarifyCard, ConsultAsk, ConsultCard, MemberBar, ReadonlySwitch, ReviewCard, SteppingIn, StudioBoardPanel, TeamPanel, TeamPaused, TeamSettings, idleReason, memberLoad, memberName, presetsFor, shownTeams, teamOf } from '../workbench/team';
 import { Diff, diffLines, Markdown } from '../workbench/render';
 import REGISTRY from '../workbench/registry.json';
 import { useFillWindow } from '../chromeless';
@@ -869,17 +869,21 @@ function NameInput({ value, placeholder, onDone }: { value: string; placeholder:
 
 /** What the agent does in this game, edited under its row: start from a common role or write your own. */
 function RoleEdit({ m, isLead, onSave, onCancel }: { m: TeamMember; isLead: boolean; onSave: (patch: Record<string, unknown>) => void; onCancel: () => void }) {
-  const presets = PRESETS();
-  const [role, setRole] = useState(m.role), [preset, setPreset] = useState(m.preset), [name, setName] = useState('');
+  const presets = presetsFor(isLead);
+  const [role, setRole] = useState(m.role), [preset, setPreset] = useState(m.preset), [name, setName] = useState(''), [readonly, setReadonly] = useState(!!m.readonly);
+  // the lead takes no tasks: read-only is a member's setting
+  const patch = () => ({ role: role.trim(), preset, ...(name && !m.name ? { name } : {}), ...(!isLead && readonly !== !!m.readonly ? { readonly } : {}) });
   return (
-    <form className="wb-role surface-sub" onSubmit={(e) => { e.preventDefault(); onSave({ role: role.trim(), preset, ...(name && !m.name ? { name } : {}) }); }}
-      onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); onCancel(); } else if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && (e.target as HTMLElement).tagName === 'TEXTAREA') { e.preventDefault(); onSave({ role: role.trim(), preset, ...(name && !m.name ? { name } : {}) }); } }}>
-      <select className="input input-sm" value={preset} aria-label={t('Start from a role', '从角色模板开始')} onChange={(e) => { const p = presets.find((x) => x.id === e.target.value); setPreset(e.target.value); if (p) { setRole(p.role); setName(p.name); } }}>
+    <form className="wb-role surface-sub" onSubmit={(e) => { e.preventDefault(); onSave(patch()); }}
+      onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); onCancel(); } else if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && (e.target as HTMLElement).tagName === 'TEXTAREA') { e.preventDefault(); onSave(patch()); } }}>
+      {/* a tester or a reviewer starts read-only; the switch below changes it */}
+      <select className="input input-sm" value={preset} aria-label={t('Start from a role', '从角色模板开始')} onChange={(e) => { const p = presets.find((x) => x.id === e.target.value); setPreset(e.target.value); if (p) { setRole(p.role); setName(p.name); setReadonly(!!p.readonly); } }}>
         <option value="">{t('Your own description', '自定义描述')}</option>
         {presets.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
       </select>
       <textarea className="input input-sm" rows={3} maxLength={600} autoFocus value={role} onChange={(e) => { setRole(e.target.value); setPreset(''); }} aria-label={t('What it does in this game', '在这个游戏项目中的职责')}
         placeholder={isLead ? t('For example: plans the game and reviews the others\' work', '例如：规划游戏并审核其他成员的产出') : t('For example: makes the sprites and UI art', '例如：制作精灵图和界面美术')} />
+      {!isLead && <ReadonlySwitch checked={readonly} onChange={setReadonly} />}
       <small className="dim">{t('The lead reads this to decide who gets which task. Enter saves, Esc cancels.', '主导据此决定把任务分给谁。Enter 保存，Esc 取消。')}</small>
       <div className="row">
         <Button size="sm" variant="primary" type="submit">{t('Save', '保存')}</Button>

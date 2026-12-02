@@ -4430,5 +4430,22 @@
  "Mitigated": "Mitigado",
  "What could go wrong": "Qué podría salir mal",
  "Risk": "Riesgo",
- "Decisions": "Decisiones"
+ "Decisions": "Decisiones",
+ "Producer": "Productor",
+ "Leads the studio: talks the request through with the members it concerns before deciding, writes what everyone must match on the board as contracts, splits the work into tasks with their dependencies, acceptance criteria and folders, and checks each hand-in against its criteria before approving it.": "Dirige el estudio: habla la petición con los miembros a los que afecta antes de decidir, escribe en el tablero como contratos lo que todos deben respetar, divide el trabajo en tareas con sus dependencias, criterios de aceptación y carpetas, y revisa cada entrega frente a sus criterios antes de aprobarla.",
+ "Writes and fixes the game code: mechanics, controls, the game loop and the UI. Follows the contracts on the board and runs the game to check each change before handing it in.": "Escribe y corrige el código del juego: mecánicas, controles, el bucle de juego y la interfaz. Sigue los contratos del tablero y ejecuta el juego para comprobar cada cambio antes de entregarlo.",
+ "Makes and edits the art: sprites, textures, icons, backgrounds and UI images, in one consistent style and at the sizes and formats the board sets. Keeps them in the art folder.": "Crea y edita el arte: sprites, texturas, iconos, fondos e imágenes de interfaz, con un estilo coherente y en los tamaños y formatos que fija el tablero. Los guarda en la carpeta de arte.",
+ "Designs levels, numbers and progression: difficulty, rewards, economy and pacing. Keeps them in the data files and explains each change and what it should do to the game.": "Diseña niveles, números y progresión: dificultad, recompensas, economía y ritmo. Los guarda en los archivos de datos y explica cada cambio y lo que debe aportar al juego.",
+ "Makes sound effects and music and wires them into the game, with sensible volumes, short files and a consistent mood.": "Crea efectos de sonido y música y los integra en el juego, con volúmenes razonables, archivos ligeros y un ambiente coherente.",
+ "Writes the story, dialogue, item and level text, and store copy, in the game's voice, and keeps names and terms the same everywhere.": "Escribe la historia, los diálogos, los textos de objetos y niveles y los textos de la tienda con la voz del juego, y mantiene los nombres y términos iguales en todas partes.",
+ "Plays and tests the game against each task's acceptance criteria, finds bugs and rough edges, and reports clear steps to reproduce them. Changes no files.": "Juega y prueba el juego según los criterios de aceptación de cada tarea, encuentra errores y asperezas e informa de pasos claros para reproducirlos. No cambia ningún archivo.",
+ "Reviews changes for bugs, performance, readability and the board's contracts, and says what to fix and where. Changes no files.": "Revisa los cambios en busca de errores, rendimiento, legibilidad y los contratos del tablero, y dice qué corregir y dónde. No cambia ningún archivo.",
+ "{s}s": "{s} s",
+ "{m}m {s}s": "{m} min {s} s",
+ "{h}h {m}m": "{h} h {m} min",
+ "{n} tokens": "{n} tokens",
+ "{n} in": "{n} de entrada",
+ "{n} out": "{n} de salida",
+ "Read-only": "Solo lectura",
+ "it reads, runs checks and reports, but every request to change a file is turned down, and any change git sees is flagged.": "lee, hace comprobaciones e informa, pero toda petición de cambiar un archivo se rechaza, y cualquier cambio que vea git se marca."
 }

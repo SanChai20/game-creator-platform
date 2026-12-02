@@ -59,7 +59,7 @@ export class BridgeCore {
     this.readOnlyTools = o.readOnlyTools || [];   // platform tools that only read (names on the hearthcade MCP server)
     this.stopAsked = new Map();          // sessionId → when a page asked to stop its turn
     this.progress = null;                 // while starting: { phase, bytes, total, line, stalled }
-    this.clientInfo = o.clientInfo || { name: 'hearthcade-workbench', title: 'HearthCade Workbench', version: '2.0.0' };
+    this.clientInfo = o.clientInfo || { name: 'hearthcade-workbench', title: 'HearthCade Workbench', version: '2.1.0' };
     this.status = 'idle'; this.statusDetail = '';
     this.init = null;                     // the agent's initialize result
     this.sessions = new Map();            // sessionId → session
@@ -398,7 +398,8 @@ export class BridgeCore {
       case 'config_option_update': s.configOptions = u.configOptions || null; meta = true; break;
       case 'available_commands_update': s.commands = Array.isArray(u.availableCommands) ? u.availableCommands : []; meta = true; break;
       case 'session_info_update': if (typeof u.title === 'string') { s.title = u.title.slice(0, 200); meta = true; } break;
-      case 'usage_update': s.usage = { used: u.used, size: u.size, cost: u.cost || null }; meta = true; break;
+      // cost is the session's running total: an update without one keeps the last (a task takes its part of it: team.mjs taskMetrics)
+      case 'usage_update': s.usage = { used: u.used, size: u.size, cost: u.cost || s.usage?.cost || null }; meta = true; break;
     }
     if (meta) { s.updatedAt = Date.now(); this.emitSession(s); }
     // commands, config and usage are state, not conversation

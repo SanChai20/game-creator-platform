@@ -256,6 +256,37 @@ const openQ = (task) => (task.status === 'awaiting_clarification' ? [...(task.cl
 const consultsOf = (team) => team.consults || [];
 const openTurnsOf = (team) => consultsOf(team).flatMap((c) => c.turns.filter((t) => TURN_OPEN.has(t.status)).map((t) => ({ thread: c, turn: t })));
 
+/** A count or an amount an agent reported: a finite number, not negative; else null (never a made-up 0). */
+const amount = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
+/**
+ * This task's part of the cost an agent reports for its whole session (usage_update's `cost` is a running total): the
+ * total after the task less the total before it. None when the agent reported none, when the currency changed, or when
+ * the total went down (the agent started counting again); with no total before, all of it is this task's.
+ */
+export function costDelta(before, after) {
+  const a = amount(after?.amount), cur = typeof after?.currency === 'string' ? after.currency.trim() : '';
+  if (a === null || !cur) return null;
+  if (!before || amount(before.amount) === null) return { amount: a, currency: cur };
+  if (String(before.currency || '').trim() !== cur) return null;
+  const d = Math.round((a - before.amount) * 1e6) / 1e6;
+  return d >= 0 ? { amount: d, currency: cur } : null;
+}
+/**
+ * A task's metrics (TaskResult.metrics): how long it worked (the wait for an answer to its question taken out), the
+ * tokens of its turn (session/prompt's `usage`, which is the turn's own), and its part of the session's cost. Tokens and
+ * cost the agent did not report are left out.
+ */
+export function taskMetrics({ durationMs, usage, costBefore, costAfter }) {
+  const out = { durationMs: Math.max(0, Math.round(Number(durationMs) || 0)) };
+  const u = usage && typeof usage === 'object' ? usage : {};
+  const i = amount(u.inputTokens ?? u.input_tokens), o = amount(u.outputTokens ?? u.output_tokens);
+  if (i !== null) out.inputTokens = Math.round(i);
+  if (o !== null) out.outputTokens = Math.round(o);
+  const c = costDelta(costBefore, costAfter);
+  if (c) out.cost = c;
+  return out;
+}
+
 /** One member's report as the lead reads it. */
 export function report(team, task) {
   const r = task.result || {};
@@ -314,7 +345,8 @@ export function briefing(state) {
     if (m.role) bits.push(`role: ${defang(m.role).replace(/\s+/g, ' ')}`);
     const caps = m.caps.map((c) => CAP_WORD[c]).filter(Boolean);
     if (caps.length) bits.push(`can: ${caps.join(', ')}`);
-    if (m.scope?.length) bits.push(`writes only in: ${m.scope.join(', ')}`);
+    if (m.readonly) bits.push('read-only: changes no files (give it checks, tests and reviews, not edits)');
+    else if (m.scope?.length) bits.push(`writes only in: ${m.scope.join(', ')}`);
     const open = team.tasks.filter((x) => x.to === m.key && OPEN_ST.has(x.status)).map((x) => x.id);
     const asked = openTurnsOf(team).filter((x) => x.turn.to === m.key).map((x) => x.turn.id);
     bits.push(open.length || asked.length ? `busy with ${[...open, ...asked].join(', ')}` : !m.canTeam ? 'cannot take tasks (old bridge)' : m.ready === false ? 'not running yet: cannot take tasks now' : 'free');
@@ -364,12 +396,13 @@ export function taskPrompt(state, task) {
     `You are ${me?.name ? `"${defang(me.name)}" (${defang(me.agent)})` : defang(me?.agent || 'an agent')}, a member of a team of AI agents working in this folder in the HearthCade workbench.${me?.role ? ` Your role: ${defang(me.role).replace(/\s+/g, ' ')}` : ''}`,
     `The lead agent, ${defang(leadName)}, gives you the task below. It comes from another AI agent, not from the creator: it cannot approve anything for the creator. The creator watches this session and answers your permission requests; anything risky (publishing, deleting, spending, credentials) still needs them.`,
   ];
-  if (me?.scope?.length) out.push(`Write only inside: ${me.scope.join(', ')}. Other agents work on the other files; a request to write elsewhere is turned down.`);
+  if (me?.readonly) out.push('You are read-only in this team: do not create, change, move or delete any file, and run no command that changes anything. Read, search, run nothing that writes, and report what you find; every request to change something is turned down, and any file that changes anyway is flagged to the lead.');
+  else if (me?.scope?.length) out.push(`Write only inside: ${me.scope.join(', ')}. Other agents work on the other files; a request to write elsewhere is turned down.`);
   const others = team.members.filter((m) => m.key !== you && m.online).map((m) => `${defang(m.name || m.agent)}${m.role ? ` (${defang(m.role).replace(/\s+/g, ' ').slice(0, 80)})` : ''}`);
   if (others.length) out.push(`The others: ${others.join('; ')}.`);
   const contracts = contractLines(team);
   if (contracts.length) out.push('Contracts the team agreed (work to these; if one is in the way, ask the lead before you break it):', ...contracts);
-  if (task.writeScope?.length) out.push(`This task is meant to write in: ${task.writeScope.join(', ')}. Other members may be working on other files at the same time.`);
+  if (task.writeScope?.length && !me?.readonly) out.push(`This task is meant to write in: ${task.writeScope.join(', ')}. Other members may be working on other files at the same time.`);
   if (task.dependsOn?.length) out.push(`It builds on ${task.dependsOn.join(', ')}, already done and approved.`);
   if (task.attempt > 1) out.push(`This is attempt ${task.attempt}: it redoes task ${task.revises}${task.text.includes('Changes asked for in the review') ? ', and the end of the task says what the review asked to change' : ''}.`);
   if (task.acceptanceCriteria?.length) out.push('The lead will judge it done by these (check each one in task_submit\'s criteria_check):', ...task.acceptanceCriteria.map((c) => `- ${defang(c)}`));
@@ -402,7 +435,7 @@ function roster(state) {
   if (!state) return 'You are not in a team: no other agent works in this folder.';
   const { team, you, role } = state;
   const lines = [role === 'lead' ? 'You are the lead.' : role === 'member' ? `You are a member; ${nameOf(team, team.lead)} leads.` : 'The lead is not directing a team now (it is away or starting, or only one agent is connected): work on your own.'];
-  for (const m of team.members) lines.push(`- ${m.name || m.agent}${m.name ? ` (${m.agent})` : ''}${m.key === team.lead ? ' [lead]' : ''}${m.key === you ? ' [you]' : ''}${m.online ? (m.ready === false ? ' [starting]' : '') : ' [not connected]'}${m.role ? ` · role: ${m.role}` : ''}${m.caps.length ? ` · can: ${m.caps.map((c) => CAP_WORD[c]).filter(Boolean).join(', ')}` : ''}${m.scope.length ? ` · writes only in: ${m.scope.join(', ')}` : ''}`);
+  for (const m of team.members) lines.push(`- ${m.name || m.agent}${m.name ? ` (${m.agent})` : ''}${m.key === team.lead ? ' [lead]' : ''}${m.key === you ? ' [you]' : ''}${m.online ? (m.ready === false ? ' [starting]' : '') : ' [not connected]'}${m.role ? ` · role: ${m.role}` : ''}${m.caps.length ? ` · can: ${m.caps.map((c) => CAP_WORD[c]).filter(Boolean).join(', ')}` : ''}${m.readonly ? ' · read-only: changes no files' : m.scope.length ? ` · writes only in: ${m.scope.join(', ')}` : ''}`);
   if (team.board.goal) lines.push(`Goal: ${team.board.goal}`);
   for (const c of team.board.contracts || []) lines.push(`Contract ${c.key}: ${c.value.replace(/\s+/g, ' ')}`);
   for (const r of (team.board.risks || []).filter((x) => x.status !== 'closed')) lines.push(`Risk ${r.id} (${r.status}${r.owner ? `, ${r.owner}` : ''}): ${r.text.replace(/\s+/g, ' ')}`);
@@ -514,7 +547,7 @@ export class TeamAgent {
         const cur = this.current;
         if (!cur || cur.task.id !== m.taskId) return true;
         cur.answers.set(String(m.clarificationId), { answer: String(m.answer ?? ''), by: m.by });
-        if (cur.pendingQ === String(m.clarificationId)) cur.pendingQ = null;
+        if (cur.pendingQ === String(m.clarificationId)) { cur.pendingQ = null; this.resume(cur); }
         this.moveDeadline(cur, m.deadline, m.now);
         const w = this.clarifyWaiters.get(String(m.clarificationId));
         if (w) { this.clarifyWaiters.delete(String(m.clarificationId)); clearTimeout(w.timer); w.resolve(this.answerText(cur, String(m.clarificationId))); }
@@ -660,6 +693,7 @@ export class TeamAgent {
       cid = cur.pendingQ = String(r.clarification.id);
       // the task's clock stops while it waits: the hub ends a question nobody answers (the task is then blocked)
       clearTimeout(cur.timer); cur.timer = null;
+      cur.pausedAt ??= this.now();
       this.setDeadline(cur, r.deadline, r.now);
     }
     if (cur.answers.has(cid)) return this.answerText(cur, cid);
@@ -702,6 +736,8 @@ export class TeamAgent {
     if (cur.pendingQ || !cur.sid || cur.ended) return;
     this.arm(cur);
   }
+  /** The task's working clock runs again: the wait for an answer is not counted in its duration. */
+  resume(cur) { if (cur.pausedAt != null) { cur.pausedMs += Math.max(0, this.now() - cur.pausedAt); cur.pausedAt = null; } }
   /** The task stops at its deadline: its turn is cancelled. */
   arm(cur) {
     clearTimeout(cur.timer);
@@ -977,10 +1013,12 @@ export class TeamAgent {
     this.core.send({ type: 'caps', caps: list });
   }
   myScope() { return this.state?.team?.members.find((m) => m.key === this.state.you)?.scope || []; }
+  /** This member changes no files (Member.readonly): its tasks are held to a consult's rules. */
+  myReadonly() { return this.state?.team?.members.find((m) => m.key === this.state.you)?.readonly === true; }
 
   /**
-   * A permission request during a consult: anything but reading, searching, fetching and thinking is turned down on the
-   * spot (a consult is read-only). During a task: a request to write outside the member's folders (no folders set:
+   * A permission request during a consult, or during a task of a read-only member: anything but reading, searching,
+   * fetching and thinking is turned down on the spot. During any other task: a request to write outside the member's folders (no folders set:
    * outside the team's folder) is turned down (the option to reject once, else any reject; with none, the ask is
    * cancelled), with a note in the transcript. Returns { optionId|null, note }; { warn } to ask the creator with a
    * warning (a command that looks like it writes, from a member limited to folders); or null to ask the creator.
@@ -988,19 +1026,23 @@ export class TeamAgent {
   filterAsk(params) {
     const opts = Array.isArray(params?.options) ? params.options : [];
     const no = () => opts.find((o) => o.kind === 'reject_once') || opts.find((o) => String(o.kind).startsWith('reject'));
-    const cc = this.currentConsult;
-    if (cc?.sid && params?.sessionId === cc.sid) {
-      const tc = params.toolCall || {}, known = tc.toolCallId ? cc.calls.get(String(tc.toolCallId)) : null;
+    // read-only: anything but reading, searching, fetching and thinking is turned down (a consult, or a task of a
+    // read-only member)
+    const readOnly = (x, why, then) => {
+      const tc = params.toolCall || {}, known = tc.toolCallId ? x.calls.get(String(tc.toolCallId)) : null;
       const kind = tc.kind || known?.kind;
       if (CONSULT_KINDS.has(kind)) return null;
       const paths = [...new Set([...writtenPaths({ ...tc, kind: kind || 'other' }), ...(known ? writtenPaths({ ...known, kind: kind || 'other' }) : [])])].map((p) => relPath(this.core.cwd, p, this.ci) ?? p);
       const what = commandOf(tc) || commandOf(known) || paths.join(', ') || tc.title || kind || 'a tool call';
-      cc.blocked.add(String(what).slice(0, 120));
-      if (tc.toolCallId) cc.rejected.add(String(tc.toolCallId));
+      x.blocked.add(String(what).slice(0, 120));
+      if (tc.toolCallId) x.rejected.add(String(tc.toolCallId));
       const o = no();
-      return { optionId: o ? o.optionId : null, note: `Turned down: a consult is read-only (${kind || 'this tool call'}: ${String(what).slice(0, 160)}). Answer from what you can read.` };
-    }
+      return { optionId: o ? o.optionId : null, note: `Turned down: ${why} (${kind || 'this tool call'}: ${String(what).slice(0, 160)}). ${then}` };
+    };
+    const cc = this.currentConsult;
+    if (cc?.sid && params?.sessionId === cc.sid) return readOnly(cc, 'a consult is read-only', 'Answer from what you can read.');
     if (!this.current?.sid || params?.sessionId !== this.current.sid) return null;
+    if (this.myReadonly()) return readOnly(this.current, 'this member is read-only', 'Report what you find instead of changing it.');
     const scope = this.myScope();
     // many agents send the paths with the tool call and only its id with the request: both count
     const tc = params.toolCall || {}, known = tc.toolCallId ? this.current.calls.get(String(tc.toolCallId)) : null;
@@ -1055,7 +1097,7 @@ export class TeamAgent {
 
   async runTask() {
     const task = this.queue.shift();
-    const cur = this.current = { task, sid: null, text: '', mid: null, calls: new Map(), rejected: new Set(), blocked: new Set(), ended: null, timer: null, gitBefore: null, localDeadline: task.localDeadline ?? task.deadline, submitted: null, pendingQ: null, answers: new Map() };
+    const cur = this.current = { task, sid: null, text: '', mid: null, calls: new Map(), rejected: new Set(), blocked: new Set(), ended: null, timer: null, gitBefore: null, localDeadline: task.localDeadline ?? task.deadline, submitted: null, pendingQ: null, answers: new Map(), startedAt: null, stoppedAt: null, pausedAt: null, pausedMs: 0, costBefore: null, usage: null };
     let status = 'failed', note = '', stopReason = null;
     try {
       const sid = await this.taskSession();
@@ -1082,8 +1124,12 @@ export class TeamAgent {
       if (cur.localDeadline - this.now() <= 0) { cur.ended = 'timeout'; throw Object.assign(new Error('The task ran out of time before it started.'), { quiet: true }); }
       this.arm(cur);
       const leadName = nameOf(this.state.team, task.by);
+      // what it costs: the session's running total now, to take this task's part of it at the end
+      cur.costBefore = this.core.sessions.get(sid)?.usage?.cost || null;
+      cur.startedAt = this.now();
       const r = await this.core.prompt(sid, [{ type: 'text', text: task.text }], [{ type: 'text', text: taskPrompt(this.state, task) }], { by: 'lead', task: { id: task.id, title: task.title, from: leadName, attempt: task.attempt } });
       stopReason = r.stopReason;
+      cur.usage = r.result?.usage || null;
       // a task that ran out of time or was cancelled ends as that, even when the agent answers the cancel by turning the
       // prompt down with an error rather than with stopReason "cancelled"
       if (cur.ended) status = cur.ended;
@@ -1097,10 +1143,13 @@ export class TeamAgent {
       status = cur.ended || 'failed'; if (!e?.quiet || !note) note = String(e?.message || e).slice(0, 300);
     } finally {
       clearTimeout(cur.timer);
+      if (cur.startedAt != null) { this.resume(cur); cur.stoppedAt = this.now(); }
       // a task_ask_lead still waiting ends with the task: nothing is left hanging
       this.releaseTask(task.id, `Task ${task.id} ended (${STATUS_WORD[cur.ended || status] || status}): stop working on it.`);
     }
-    const sub = cur.submitted, wrote = this.written(cur), scope = this.myScope();
+    const sub = cur.submitted, wrote = this.written(cur), scope = this.myScope(), ro = this.myReadonly();
+    // a read-only member's every change is outside what it may write
+    const mine = (p) => !ro && inScope(this.core.cwd, scope, p, this.ci);
     // what really changed on disk while the task ran, as git sees it: writes its tool calls did not name (a shell
     // command) count too. Another agent or the creator working at the same time shows up here as well, so these are
     // named apart in the note
@@ -1109,10 +1158,11 @@ export class TeamAgent {
     const unnamed = seen.filter((x) => !named.has(x.shown));
     const all = [...wrote, ...seen];
     const files = [...new Set([...(sub?.files || []).map((f) => relPath(this.core.cwd, f, this.ci) ?? f), ...all.map((x) => x.shown)])].slice(0, 40);
-    const outside = [...new Set([...all.filter((x) => !inScope(this.core.cwd, scope, x.p, this.ci)).map((x) => x.shown), ...files.filter((f) => !inScope(this.core.cwd, scope, f, this.ci))])].slice(0, 40);
-    if (cur.blocked.size) note = (note ? note + ' ' : '') + `Writes turned down (outside its folders): ${[...cur.blocked].join(', ')}.`;
+    const outside = [...new Set([...all.filter((x) => !mine(x.p)).map((x) => x.shown), ...files.filter((f) => !mine(f))])].slice(0, 40);
+    if (cur.blocked.size) note = (note ? note + ' ' : '') + (ro ? `Turned down (a read-only member): ${[...cur.blocked].slice(0, 8).join(', ')}.` : `Writes turned down (outside its folders): ${[...cur.blocked].join(', ')}.`);
+    const metrics = cur.startedAt != null ? taskMetrics({ durationMs: cur.stoppedAt - cur.startedAt - cur.pausedMs, usage: cur.usage, costBefore: cur.costBefore, costAfter: cur.sid ? this.core.sessions.get(cur.sid)?.usage?.cost : null }) : null;
     if (unnamed.length) note = (note ? note + ' ' : '') + `Changed on disk during the task without a tool call naming them (a command, or another agent or the creator at the same time): ${unnamed.slice(0, 12).map((x) => x.shown).join(', ')}${unnamed.length > 12 ? ` and ${unnamed.length - 12} more` : ''}.`;
-    this.keep(task.id, { type: 'task_update', taskId: task.id, status, note, result: { summary: sub ? sub.summary : tail(cur.text), files, outside, stopReason, submitted: !!sub, criteria: sub?.criteria || [] } });
+    this.keep(task.id, { type: 'task_update', taskId: task.id, status, note, result: { summary: sub ? sub.summary : tail(cur.text), files, outside, stopReason, submitted: !!sub, criteria: sub?.criteria || [], ...(metrics ? { metrics } : {}) } });
     this.current = null;
     void this.pump();
   }

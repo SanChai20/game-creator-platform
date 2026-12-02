@@ -1124,3 +1124,45 @@ test('the hub (Task 3.1/3.2): a task waiting on others reaches its member only o
   await msg(lead, { type: 'team', id: 'k1', op: 'cancel', args: { id: answer(lead, 'd5').task.id } });
   assert.deepEqual(answer(lead, 'k1').blocked, [answer(lead, 'd6').task.id]);
 });
+
+test('metrics (2.1.0): a task keeps what its bridge measured, only as non-negative finite numbers; nothing made up', () => {
+  const { team, l } = setup();
+  const send = (result) => {
+    turn(team, 'claude');
+    const x = T.dispatch(team, l, 'claude', { to: 'codex', task: 'x' }, NOW).task;
+    T.taskUpdate(team, 'codex', { taskId: x.id, status: 'done', result: { summary: 's', submitted: true, ...result } }, NOW);
+    pass(team, 'codex', x.id);
+    return x.result.metrics;
+  };
+  assert.deepEqual(send({ metrics: { durationMs: 134_000, inputTokens: 10_000, outputTokens: 2_400, cost: { amount: 0.08, currency: 'usd' } } }), { durationMs: 134_000, inputTokens: 10_000, outputTokens: 2_400, cost: { amount: 0.08, currency: 'USD' } });
+  assert.deepEqual(send({ metrics: { durationMs: 1500.6 } }), { durationMs: 1501 }, 'only the duration: tokens and cost stay out, never 0');
+  assert.equal(send({}), undefined, 'an older bridge: no metrics');
+  for (const d of [-1, NaN, Infinity, '100', null, undefined]) assert.equal(send({ metrics: { durationMs: d, inputTokens: 5 } }), undefined, `durationMs ${d}: no metrics at all`);
+  assert.deepEqual(send({ metrics: { durationMs: 10, inputTokens: -3, outputTokens: Infinity, cost: { amount: -0.01, currency: 'USD' } } }), { durationMs: 10 }, 'a negative or endless count is dropped');
+  assert.deepEqual(send({ metrics: { durationMs: 10, inputTokens: '5', outputTokens: 7, cost: { amount: 1, currency: '' } } }), { durationMs: 10, outputTokens: 7 }, 'a count as text, or a cost without a currency, is dropped');
+  assert.deepEqual(send({ metrics: { durationMs: 10, cost: { amount: 0.5, currency: '<script>' } } }), { durationMs: 10 }, 'a currency is a short code');
+  assert.equal(send({ metrics: 'fast' }), undefined);
+  assert.deepEqual(T.cleanMetrics({ durationMs: 0, inputTokens: 0, outputTokens: 0, cost: { amount: 0, currency: 'EUR' } }), { durationMs: 0, inputTokens: 0, outputTokens: 0, cost: { amount: 0, currency: 'EUR' } }, 'a reported 0 is kept');
+});
+
+test('read-only members (2.1.0): set and cleared from the console, shown in the view, kept through storage', () => {
+  const { team, l } = setup();
+  assert.equal(T.view('p', team, l).members.find((m) => m.key === 'codex').readonly, false, 'default: not read-only');
+  assert.equal(T.configure(team, l, { op: 'member', member: 'codex', readonly: true, preset: 'tester' }, NOW), true);
+  assert.equal(team.members.codex.readonly, true);
+  assert.equal(T.view('p', team, l).members.find((m) => m.key === 'codex').readonly, true);
+  // a round trip through storage, as the hub saves and loads it
+  const back = T.loadTeam(JSON.parse(JSON.stringify(team)));
+  assert.equal(back.members.codex.readonly, true);
+  assert.equal(back.members.codex.preset, 'tester');
+  assert.equal(back.members.gemini.readonly, undefined, 'others stay as they were');
+  // a change that does not mention it leaves it; a value that is not true or false is ignored
+  T.configure(team, l, { op: 'member', member: 'codex', role: 'Tests the game' }, NOW);
+  assert.equal(team.members.codex.readonly, true);
+  T.configure(team, l, { op: 'member', member: 'codex', readonly: 'no' }, NOW);
+  assert.equal(team.members.codex.readonly, true);
+  assert.equal(T.configure(team, l, { op: 'member', member: 'codex', readonly: false }, NOW), true);
+  assert.equal(team.members.codex.readonly, undefined, 'switched off: the field goes, as for a member that never had it');
+  assert.equal(T.loadTeam(JSON.parse(JSON.stringify(team))).members.codex.readonly, undefined);
+  assert.equal(T.loadTeam({ ...JSON.parse(JSON.stringify(team)), members: { codex: { name: '', role: '', preset: '', scope: [], joinedAt: 1, readonly: 'yes' } } }).members.codex.readonly, undefined, 'a damaged record is not read-only by accident');
+});
