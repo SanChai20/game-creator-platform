@@ -471,3 +471,11 @@ export function fold(entries: Entry[]): { items: Item[]; plan: Plan | null; file
 /** The agent's name for people: what it reports, else the catalog's. */
 // a custom agent keeps the name the creator gave it; a listed one shows what the agent calls itself
 export const agentTitle = (b: BridgeState) => (b.info.agentId === 'custom' && b.info.agent) || b.init?.agentInfo?.title || b.info.agent || b.agent?.name || b.init?.agentInfo?.name || 'Agent';
+
+/** What the creator typed into an agent's message box and has not sent: kept per agent and session for as long as the
+ *  page is open, so switching to another agent or session and back finds it again. Sending clears it. */
+export interface Draft { text: string; imgs: { mimeType: string; data: string; name: string }[] }
+const drafts = new Map<string, Draft>();
+export const draftKey = (b: string, sessionId: string | null | undefined) => `${b}|${sessionId || ''}`;
+export const getDraft = (key: string): Draft | undefined => drafts.get(key);
+export function setDraft(key: string, d: Draft) { if (d.text || d.imgs.length) drafts.set(key, d); else drafts.delete(key); }
