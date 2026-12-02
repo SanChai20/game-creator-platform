@@ -803,6 +803,15 @@ test('the hub (Task 2.2): consults reach each member and their answers the views
   const t2 = answer(lead, 'c3').thread;
   await msg(page, { type: 'team', place, op: 'cancel_consult', thread: t2.id });
   assert.equal(got(gemini, 'consult_cancel').at(-1).turnId, t2.turns[0].id);
+  // a consult to a member busy with a task says so (its answer starts once the task ends); the creator adopts one
+  await msg(lead, { type: 'team', id: 'c5', op: 'consult', args: { to: ['codex', 'gemini'], topic: 'Palette', question: 'Warm or cool?' } });
+  const r5 = answer(lead, 'c5');
+  assert.deepEqual(r5.busy, ['codex']);
+  await msg(page, { type: 'team', place, op: 'adopt_consult', thread: r5.thread.id, conclusion: 'Warm' });
+  const adopted = got(page, 'teams').at(-1).teams[0];
+  assert.equal(adopted.consults.find((c) => c.id === r5.thread.id).status, 'resolved');
+  assert.match(adopted.board.decisions.at(-1).text, /Consult "Palette" \(the creator decided\): Warm/);
+  assert.deepEqual(got(codex, 'consult_cancel').map((m) => m.turnId), [r5.turns[0].id], 'the open questions end on the members\' bridges');
   // the lead cancels by id, a consult or a task
   await msg(lead, { type: 'team', id: 'k1', op: 'cancel', args: { id: task.id } });
   assert.equal(answer(lead, 'k1').ok, true); assert.equal(got(codex, 'task_cancel').at(-1).taskId, task.id);
@@ -811,4 +820,19 @@ test('the hub (Task 2.2): consults reach each member and their answers the views
   const before = got(gemini, 'consult').length;
   await msg(gemini, { type: 'tasks_held', ids: [], consults: [] });
   assert.equal(got(gemini, 'consult').length, before + 1);
+});
+
+test('adopt a consult (PR #5): the creator closes it with what was decided, which goes on the board; a closed one can be adopted too', () => {
+  const { team, l } = setup(['claude', 'codex', 'gemini']);
+  const r = T.consultStart(team, l, 'claude', { to: ['codex', 'gemini'], topic: 'Save format', question: 'JSON?' }, NOW);
+  assert.equal(T.configure(team, l, { op: 'adopt_consult', thread: 'ct999', conclusion: 'x' }, NOW).code, 'unknown');
+  assert.equal(T.configure(team, l, { op: 'adopt_consult', thread: r.thread.id, conclusion: '  ' }, NOW).code, 'bad');
+  assert.equal(T.configure(team, l, { op: 'adopt_consult', thread: r.thread.id, conclusion: 'JSON' }, NOW + 1), true);
+  assert.equal(r.thread.status, 'resolved'); assert.equal(r.thread.conclusion, 'JSON');
+  assert.deepEqual(r.turns.map((x) => [x.status, x.note]), [['cancelled', 'The creator closed the consult.'], ['cancelled', 'The creator closed the consult.']]);
+  assert.deepEqual(team.board.decisions.at(-1), { at: NOW + 1, by: 'creator', kind: 'decision', text: 'Consult "Save format" (the creator decided): JSON' });
+  const r2 = T.consultStart(team, l, 'claude', { to: 'codex', question: 'Q2' }, NOW);
+  T.cancelConsult(team, r2.thread.id, { lead: 'claude' }, NOW);
+  assert.equal(T.configure(team, l, { op: 'adopt_consult', thread: r2.thread.id, conclusion: 'Keep it' }, NOW), true);
+  assert.equal(r2.thread.status, 'resolved'); assert.equal(r2.thread.conclusion, 'Keep it');
 });

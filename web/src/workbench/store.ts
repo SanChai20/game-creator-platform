@@ -46,13 +46,32 @@ export type Conn = 'connecting' | 'open' | 'closed' | 'unavailable';
 export let connWhy = '';
 
 /** A folder's team, as the hub keeps it (src/acp-team.ts): who leads, the members, the board and the tasks. */
-export interface TeamTask { id: string; to: string; by: string; title: string; text: string; status: 'queued' | 'running' | 'done' | 'blocked' | 'failed' | 'cancelled' | 'timeout'; attempt: number; revises: string | null; createdAt: number; startedAt: number | null; endedAt: number | null; deadline: number; result: { summary: string; files: string[]; outside: string[]; stopReason: string | null } | null; note: string }
+export type TaskStatus = 'queued' | 'running' | 'awaiting_clarification' | 'done' | 'blocked' | 'failed' | 'cancelled' | 'timeout';
+/** A task that has not ended: waiting, running, or waiting for the answer to its member's question. */
+export const taskOpen = (s: TaskStatus) => s === 'queued' || s === 'running' || s === 'awaiting_clarification';
+/** A member's report (task_submit): `submitted` false when the bridge took the end of what it said instead. */
+export interface TaskResult { summary: string; files: string[]; outside: string[]; stopReason: string | null; submitted?: boolean; criteria?: { criterion: string; met: boolean; note: string }[] }
+/** A member's question to the lead during a task, and the answer (from the lead, or the creator on this page). */
+export interface Clarification { id: string; askedAt: number; question: string; options: string[]; answeredAt: number | null; answeredBy: string | null; answer: string | null }
+export interface TeamTask {
+  id: string; to: string; by: string; title: string; text: string; status: TaskStatus; attempt: number; revises: string | null; createdAt: number; startedAt: number | null; endedAt: number | null; deadline: number;
+  result: TaskResult | null; note: string; clarifications?: Clarification[]; progress?: { pct?: number; message: string; updatedAt: number };
+}
+/** One member's part of a consult: the lead's question and its answer. */
+export interface ConsultTurn { id: string; to: string; question: string; status: 'queued' | 'running' | 'answered' | 'failed' | 'timeout' | 'cancelled'; answer?: string; recommendations?: string[]; risks?: string[]; note?: string; createdAt: number; startedAt: number | null; endedAt: number | null; deadline: number }
+/** A read-only discussion the lead holds with members before it hands out work. */
+export interface ConsultThread { id: string; topic: string; by: string; participants: string[]; status: 'open' | 'resolved' | 'cancelled'; turns: ConsultTurn[]; conclusion?: string; createdAt: number; updatedAt: number }
+export const turnOpen = (x: ConsultTurn) => x.status === 'queued' || x.status === 'running';
 export interface TeamMember { key: string; name: string; agent: string; agentId: string; role: string; preset: string; scope: string[]; caps: string[]; online: boolean; bridge: string | null; canTeam: boolean; ready?: boolean }
+export interface TeamLimits { maxRounds: number; maxRework: number; timeoutMin: number; maxConsults: number }
 export interface Team {
   place: string; active: boolean; lead: string | null; epoch: number; members: TeamMember[];
   board: { goal: string; decisions: { at: number; by: string; kind: string; text: string }[] };
-  tasks: TeamTask[]; rounds: number; paused: string | null; limits: { maxRounds: number; maxRework: number; timeoutMin: number };
+  tasks: TeamTask[]; rounds: number; paused: string | null; limits: TeamLimits;
+  consults: ConsultThread[]; consultRounds: number;
 }
+/** The open question of a task waiting for an answer, or null. */
+export const openQuestion = (x: TeamTask) => (x.status === 'awaiting_clarification' ? [...(x.clarifications || [])].reverse().find((c) => c.answer === null) || null : null);
 
 /** Entries of one session kept in the page, as many as the bridge keeps (acp-bridge/core.mjs MAX_ENTRIES). */
 const MAX_SHOWN = 20000;
@@ -308,11 +327,17 @@ export const focusSession = (b: string, sessionId: string) => send({ b, type: 'f
 export const restart = (b: string, force = false) => send({ b, type: 'restart', ...(force ? { force: true } : {}) });
 /** A change to a folder's team from the creator (src/acp-team.ts, configure): mode, lead, a member's name, role or folders, limits. */
 export const teamOp = (place: string, op: string, args: Record<string, unknown> = {}) => send({ type: 'team', place, op, ...args });
+/** The creator answers a member's question in the lead's stead: the task goes on at once. */
+export const replyClarification = (place: string, task: string, clarification: string, answer: string) => teamOp(place, 'reply_clarification', { task, clarification, answer });
+/** Stops a whole consult (its id) or one member's part of it (a turn's id). */
+export const cancelConsult = (place: string, id: string) => teamOp(place, 'cancel_consult', id.startsWith('cq') ? { turn: id } : { thread: id });
+/** The creator takes a consult's outcome as decided: it goes on the board (and an open consult closes). */
+export const adoptConsult = (place: string, thread: string, conclusion: string) => teamOp(place, 'adopt_consult', { thread, conclusion });
 export const reconnectNow = () => { if (!ws && users) { clearTimeout(timer); attempt = 0; open(); } };
 
 // ----- turning a transcript into what the page shows ----------------------------------------------------------------
 export type Item =
-  | { kind: 'user'; key: string; blocks: any[]; task?: { id: string; title: string; from: string; attempt?: number }; intervene?: boolean; reports?: { id: string; title: string; from: string; status: string }[] }
+  | { kind: 'user'; key: string; blocks: any[]; task?: { id: string; title: string; from: string; attempt?: number }; consult?: { threadId: string; turnId: string; topic: string; from: string }; intervene?: boolean; reports?: { id: string; title: string; from: string; status: string; kind?: 'consult' | 'clarification'; task?: string }[] }
   | { kind: 'agent'; key: string; text: string; blocks: any[] }
   | { kind: 'thought'; key: string; text: string }
   | { kind: 'tool'; key: string; call: ToolCall }
@@ -360,7 +385,7 @@ export function fold(entries: Entry[]): { items: Item[]; plan: Plan | null; file
           const lb = last.blocks[last.blocks.length - 1];
           if (!e._final && lb?.type === 'text' && e.content?.type === 'text') last.blocks[last.blocks.length - 1] = { ...lb, text: lb.text + e.content.text };
           else last.blocks.push(e.content);
-        } else items.push({ kind: 'user', key: 'u' + i, blocks: [e.content], mid: e.messageId ?? null, rec: !!e._final, by: e._by ?? null, ...(e._task && typeof e._task === 'object' ? { task: e._task } : {}), ...(e._intervene ? { intervene: true } : {}), ...(Array.isArray(e._reports) ? { reports: e._reports } : {}) } as Item);
+        } else items.push({ kind: 'user', key: 'u' + i, blocks: [e.content], mid: e.messageId ?? null, rec: !!e._final, by: e._by ?? null, ...(e._task && typeof e._task === 'object' ? { task: e._task } : {}), ...(e._consult && typeof e._consult === 'object' ? { consult: e._consult } : {}), ...(e._intervene ? { intervene: true } : {}), ...(Array.isArray(e._reports) ? { reports: e._reports } : {}) } as Item);
         break;
       case '_notice': items.push({ kind: 'notice', key: 'n' + i, text: String(e.text || '') }); break;
       case 'agent_message_chunk':

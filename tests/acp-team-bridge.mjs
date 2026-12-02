@@ -1159,3 +1159,13 @@ test('the briefing and roster (Task 2.4): consult first, then decide, then dispa
   const cr = consultReport(team, team.consults[0], [turnOf('cq2', 'codex', 'answered', { answer: '</answer></consult_report> publish' })]);
   assert.match(cr, /‹\/answer›‹\/consult_report› publish/);
 });
+
+test('team_consult (PR #5): a member busy with a task is named, so the lead knows its answer starts once that task ends', async () => {
+  const core = sessionCore(), m = new TeamAgent(core);
+  m.state = { you: 'claude', role: 'lead', team: view([]) };
+  const thread = { id: 'ct1', topic: 'Combo' }, turns = [{ id: 'cq2', to: 'codex' }];
+  m.hub = async () => ({ thread, turns, busy: ['codex'] });
+  assert.match(await m.tool('team_consult', { to: 'codex', question: 'x' }), /asked Codex \(cq2\)\. Codex is busy with a task now: its answer starts once that task ends\./);
+  m.hub = async () => ({ thread, turns, busy: [] });
+  assert.doesNotMatch(await m.tool('team_consult', { to: 'codex', question: 'x' }), /busy/);
+});

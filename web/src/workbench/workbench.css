@@ -520,8 +520,6 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-memberbar > span { max-width: 640px; }
 .wb-stepin { padding-bottom: 0; }
 .wb-msg.task { align-self: stretch; padding: 12px 14px; font-size: 14px; }
-.wb-handoff { display: grid; gap: 4px; margin-top: 10px; }
-.wb-handoff p { margin: 0; }
 .wb-task-from { margin-bottom: 4px; color: var(--text-3); }
 .wb-reports { display: grid; gap: 2px; font-size: var(--fs-sm); }
 .wb-report-row { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
@@ -720,9 +718,6 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-task-b > * :is(p, ul, ol) { margin: 0 0 4px; }
 .wb-task-b :is(ul, ol) { padding-left: 18px; font-size: 12.5px; line-height: 1.45; }
 .wb-task-b li + li { margin-top: 2px; }
-.wb-handoff { display: grid; gap: 2px; margin-top: 8px; padding: 6px 12px; border-radius: var(--r-md); background: rgb(var(--good-rgb) / .08); font-size: 13px; line-height: 1.45; }
-.wb-handoff.bad { background: rgb(var(--bad-rgb) / .08); }
-.wb-handoff-h { color: var(--text-2); font-size: 11px; font-weight: 500; }
 .wb-artifacts { display: grid; margin-top: 4px; }
 .wb-artifact { display: flex; align-items: center; gap: 8px; height: 38px; min-width: 0; }
 .wb-artifact + .wb-artifact { border-top: 1px solid var(--line); }
@@ -739,3 +734,35 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 
 .wb-rail .wb-panel h3 { display: flex; align-items: center; gap: 6px; }
 .wb-team-set .bad, .wb-member .bad { color: var(--bad); }
+
+/* ----- team cards in a conversation: a report, a consult, a question (folded to one line until opened) ----- */
+.wb-result, .wb-consult, .wb-clarify { display: grid; gap: 6px; min-width: 0; margin-top: 8px; padding: 8px 12px; font-size: 13px; line-height: 1.45; }
+.wb-consult, .wb-clarify.done { padding: 0; gap: 0; }
+.wb-card-h { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.wb-card-h > .wb-dot { margin: 0; }
+.wb-card-line { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; height: 34px; padding: 0 12px; border: 0; border-radius: inherit; background: none; color: var(--text); text-align: left; cursor: pointer; font-size: 13px; }
+.wb-card-line:hover { background: rgb(var(--text-rgb) / .04); }
+.wb-card-line > .wb-dot { margin: 0; }
+.wb-card-k { flex: none; color: var(--text-3); font-size: 11.5px; font-weight: 600; }
+.wb-card-who { flex: 0 1 auto; max-width: 40%; font-size: 12px; }
+.wb-chev { flex: none; width: 6px; height: 6px; border-right: 1.5px solid var(--text-3); border-bottom: 1.5px solid var(--text-3); transform: rotate(-45deg); transition: transform var(--dur-fast); }
+.open > .wb-card-line .wb-chev { transform: rotate(45deg); }
+.wb-card-body { padding: 2px 12px 10px; }
+.wb-card-body ul, .wb-crit { margin: 2px 0 0; padding-left: 18px; }
+.wb-crit { list-style: none; padding: 0; display: grid; gap: 2px; }
+.wb-crit li { display: flex; gap: 6px; }
+.wb-crit li.good > span:first-child { color: var(--good); }
+.wb-crit li.bad > span:first-child { color: var(--bad); }
+.wb-turn { display: grid; gap: 2px; min-width: 0; }
+.wb-turn + .wb-turn { padding-top: 6px; border-top: 1px solid var(--line); }
+.wb-turn-h { display: flex; align-items: baseline; gap: 8px; }
+.wb-turn-h .linkish { margin-left: auto; }
+.wb-conclusion { padding: 6px 8px; border-radius: var(--r-md); background: var(--sunk); }
+.wb-clarify.live { background: rgb(var(--accent-rgb) / .08); }
+.wb-reply-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.wb-reply-line .input { min-width: 0; }
+.wb-load .badge { height: 18px; padding: 0 7px; font-size: 11px; }
+.wb-panel-consults { margin-top: 10px; }
+.wb-panel-consults h4 { margin: 0; font-weight: 600; }
+.wb-panel-consults .wb-consult { margin-top: 0; }
+.wb-task-more .wb-result, .wb-task-more .wb-clarify { margin-top: 2px; }

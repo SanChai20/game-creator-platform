@@ -533,7 +533,8 @@ export class TeamAgent {
       }
       case 'team_consult': {
         const r = await this.hub('consult', { to: a.to, topic: a.topic, question: a.question, thread_id: a.thread_id });
-        return `Consult ${r.thread.id} ("${defang(r.thread.topic)}"): asked ${names(r.turns.map((t) => t.to))} (${r.turns.map((t) => t.id).join(', ')}). They only read; their answers come back together. Call team_wait to get them, or end your turn when you have nothing else to do: they then come to you in a new message. Follow up with thread_id "${r.thread.id}"; record what you decide with team_board (decision, consult_id "${r.thread.id}").`;
+        const busy = Array.isArray(r.busy) && r.busy.length ? ` ${names(r.busy)} ${r.busy.length > 1 ? 'are' : 'is'} busy with a task now: ${r.busy.length > 1 ? 'their' : 'its'} answer starts once that task ends.` : '';
+        return `Consult ${r.thread.id} ("${defang(r.thread.topic)}"): asked ${names(r.turns.map((t) => t.to))} (${r.turns.map((t) => t.id).join(', ')}).${busy} They only read; their answers come back together. Call team_wait to get them, or end your turn when you have nothing else to do: they then come to you in a new message. Follow up with thread_id "${r.thread.id}"; record what you decide with team_board (decision, consult_id "${r.thread.id}").`;
       }
       case 'team_dispatch': {
         const r = await this.hub('dispatch', { to: a.to, task: a.task, title: a.title, revises: a.revises });

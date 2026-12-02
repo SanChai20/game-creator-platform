@@ -528,6 +528,20 @@ export function consultClose(team: Team, fromKey: string, args: { thread_id?: un
   return { thread, cancelled };
 }
 
+/** The creator takes a consult's outcome as decided (the page's "Adopt"): an open consult closes as resolved, and the
+ *  conclusion goes on the board, where the lead reads it. A consult already closed can be adopted too. */
+export function adoptConsult(team: Team, id: unknown, conclusion: unknown, now: number): { thread: ConsultThread; cancelled: ConsultTurn[] } | Fail {
+  const thread = team.consults.find((x) => x.id === String(id || ''));
+  if (!thread) return fail('unknown', 'No such consult.');
+  const text = cleanText(conclusion, 1000);
+  if (!text) return fail('bad', 'Write what was decided.');
+  const cancelled = thread.status === 'open' ? endThread(thread, 'resolved', 'The creator closed the consult.', now) : [];
+  if (thread.status === 'cancelled') thread.status = 'resolved';
+  thread.conclusion = text; thread.updatedAt = now;
+  addDecision(team, { at: now, by: 'creator', kind: 'decision', text: `Consult "${thread.topic}" (the creator decided): ${text}` });
+  return { thread, cancelled };
+}
+
 /** Stops a consult (its id) or one member's part of it (a turn's id): the lead's, or any from the creator. */
 export function cancelConsult(team: Team, id: unknown, by: { lead?: string; creator?: boolean }, now: number): { thread: ConsultThread; cancelled: ConsultTurn[] } | Fail {
   if (!by.creator && by.lead !== team.lead) return fail('not_lead', 'Only the lead or the creator can cancel a consult.');
@@ -679,6 +693,7 @@ export function configure(team: Team, live: Live[], op: Record<string, unknown>,
     case 'limits': team.limits = cleanLimits(op.limits as any, team.limits); return true;
     case 'resume': unpause(team); return true;
     case 'goal': team.board.goal = cleanText(op.goal, 1000); return true;
+    case 'adopt_consult': { const r = adoptConsult(team, op.thread, op.conclusion, now); return 'error' in r ? r : true; }
     case 'clear': team.tasks = team.tasks.filter((x) => OPEN.has(x.status)); team.consults = team.consults.filter((c) => c.turns.some((x) => CONSULT_OPEN.has(x.status))); team.board.decisions = []; return true;
     default: return fail('bad', 'Unknown change.');
   }

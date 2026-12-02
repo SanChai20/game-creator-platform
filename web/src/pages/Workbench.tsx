@@ -7,8 +7,8 @@ import { ago, api, date, Fail, getLang, Link, navigate, num, query, t, useAct, u
 import { Badge, Button, Card, Code, Label, Modal, Notice, PageHeader } from '../ui';
 import { Sk, Skeleton, SkBtn, SkRows, SkT, SkText } from '../ui/skeleton';
 import { StartCommand } from './Creators';
-import { agentTitle, answer, cancel, connWhy, focusSession, fold, launchAgent, MAX_SEND, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type ToolCall } from '../workbench/store';
-import { MemberBar, PRESETS, SteppingIn, TeamPanel, TeamPaused, TeamSettings, idleReason, memberName, shownTeams, teamOf } from '../workbench/team';
+import { agentTitle, answer, cancel, connWhy, focusSession, fold, launchAgent, MAX_SEND, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
+import { ClarifyCard, ConsultAsk, ConsultCard, MemberBar, PRESETS, SteppingIn, TaskResultView, TeamPanel, TeamPaused, TeamSettings, idleReason, memberLoad, memberName, shownTeams, teamOf } from '../workbench/team';
 import { Diff, diffLines, Markdown } from '../workbench/render';
 import REGISTRY from '../workbench/registry.json';
 import { useFillWindow } from '../chromeless';
@@ -822,6 +822,8 @@ function AgentRow({ x, team, m, on, onClick, lead, where }: { x: BridgeState; te
   // one line per agent: what it does, which agent it is and where it runs go in the tooltip (and the right panel)
   const tip = [name, lead ? t('Lead', '主导') : '', m?.role || '', agentTitle(x) !== name ? agentTitle(x) : '', where || ''].filter(Boolean).join(' · ');
   const st = agentStatus(x);
+  // in a team: what it is doing for the team, most urgent first (approval, a question, a consult, a task)
+  const load = team && m && x.status === 'ready' ? memberLoad(team, m.key, x.asks.size) : null;
   const save = (patch: Record<string, unknown>) => { if (team && m) teamOp(team.place, 'member', { member: m.key, ...patch }); };
   const canLead = !!(team && m && team.members.filter((y) => y.online).length > 1 && m.key !== team.lead && m.canTeam);
   return (
@@ -835,7 +837,8 @@ function AgentRow({ x, team, m, on, onClick, lead, where }: { x: BridgeState; te
         <button className="wb-row-main" onClick={onClick} aria-current={on} title={tip} onDoubleClick={canEdit ? (e) => { e.preventDefault(); setEdit('name'); } : undefined}>
           <RowIcon x={x} tone={st.tone} label={st.label} />
           <span className="wb-row-name clip">{name}</span>
-          {st.tone !== 'good' && <span className={`wb-row-st${st.tone === 'warn' || st.tone === 'bad' ? ' ' + st.tone : ''}`}>{st.label}</span>}
+          {load ? <span className="wb-row-st wb-load"><Badge tone={load.tone}>{load.label}</Badge></span>
+            : st.tone !== 'good' && <span className={`wb-row-st${st.tone === 'warn' || st.tone === 'bad' ? ' ' + st.tone : ''}`}>{st.label}</span>}
         </button>
       )}
       {(canEdit || x.info.child) && edit !== 'name' && (
@@ -956,6 +959,7 @@ function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff,
   const rev = transcriptRev(entries);
   const { items, plan, planStale } = useMemo(() => folded(entries), [entries, entries.length, rev]);
   const rows = useMemo(() => groupSteps(items), [items]);
+  const cards = useMemo(() => teamCards(rows, tm), [rows, tm?.team, tm?.role]);
   const asks = [...b.asks.values()].filter((a) => s && a.sessionId === s.sessionId);
   // the steps the agent is taking right now: the last group, while the turn runs and nothing waits for an answer
   const liveAt = s?.running && !asks.length && rows.length && rows[rows.length - 1].kind === 'steps' ? rows.length - 1 : -1;
@@ -1125,8 +1129,10 @@ function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff,
               {it.kind === 'steps'
                 ? <Steps steps={it.steps} cwd={b.info.cwd} live={liveAt === i} />
                 : <ItemView it={it} cwd={b.info.cwd} b={b} mode={s?.modes?.availableModes?.find((m) => m.id === s.modes?.currentModeId)} />}
+              {cards.after.get(i)?.map((c) => <TeamCardView key={cardKey(c)} team={tm!.team} c={c} />)}
             </Fragment>
           ))}
+          {!loading && cards.tail.map((c) => <TeamCardView key={cardKey(c)} team={tm!.team} c={c} />)}
           {asks.map((a) => <AskCard key={a.key} b={b} a={a} />)}
           {s?.running && !asks.length && liveAt < 0 && <div className="wb-working" role="status"><span className="wb-spin" aria-hidden="true" /><span className="wb-shimmer">{t('Working…', '工作中…')}</span></div>}
         </div>
@@ -1358,19 +1364,23 @@ function ItemView({ it, cwd, b, mode }: { it: Item; cwd?: string; b?: BridgeStat
   switch (it.kind) {
     case 'user':
       // the workbench woke the lead with its members' reports (its turn had ended while they worked)
-      if (it.reports) return (
-        <div className="wb-msg user wb-reports">
-          <div className="wb-task-from">{t('Members reported back', '成员交回了结果')}</div>
-          {it.reports.map((r) => <div key={r.id} className="wb-report-row"><b>{r.from}</b><span className="clip">{r.title}</span><span className="dim">{REPORT_WORD[r.status]?.() || r.status}</span></div>)}
-        </div>
-      );
+      if (it.reports) {
+        // consults and questions show as their own cards right after this (teamCards)
+        const reports = it.reports.filter((r) => !r.kind);
+        if (!reports.length) return null;
+        return (
+          <div className="wb-msg user wb-reports">
+            <div className="wb-task-from">{t('Members reported back', '成员交回了结果')}</div>
+            {reports.map((r) => <div key={r.id} className="wb-report-row"><b>{r.from}</b><span className="clip">{r.title}</span><span className="dim">{REPORT_WORD[r.status]?.() || r.status}</span></div>)}
+          </div>
+        );
+      }
+      if (it.consult) return <ConsultAsk from={it.consult.from} topic={it.consult.topic}>{it.blocks.map((c, i) => <Block key={i} c={c} />)}</ConsultAsk>;
       if (it.task) return <TaskCard from={it.task.from} attempt={it.task.attempt}>{it.blocks.map((c, i) => <Block key={i} c={c} />)}</TaskCard>;
       return <div className="wb-msg user">{it.intervene && <div className="wb-task-from">{t('You stepped in', '你的临时介入')}</div>}{it.blocks.map((c, i) => <Block key={i} c={c} />)}</div>;
     case 'notice': return <div className="wb-end labelled agent"><span>{it.text}</span></div>;
     case 'agent': {
-      // a team member's report to its lead (acp-bridge/team.mjs asks for it) shows as a short summary, not as raw tags
-      const h = splitHandoff(it.text);
-      return <div className="wb-msg agent"><Markdown text={h.text} />{h.report && <HandoffView r={h.report} />}{it.blocks.map((c, i) => <Block key={i} c={c} />)}</div>;
+      return <div className="wb-msg agent"><Markdown text={it.text} />{it.blocks.map((c, i) => <Block key={i} c={c} />)}</div>;
     }
     case 'thought': case 'tool': return <Steps steps={[it]} cwd={cwd} live={false} />;
     case 'end':
@@ -1384,28 +1394,6 @@ function ItemView({ it, cwd, b, mode }: { it: Item; cwd?: string; b?: BridgeStat
       return <div className="wb-end labelled"><span>{it.stopReason === 'cancelled' ? t('Stopped', '已停止') : it.stopReason === 'max_tokens' ? t('Stopped: the answer reached the agent\'s length limit', '已停止：回答达到智能体的长度上限') : it.stopReason === 'max_turn_requests' ? t('Stopped: the agent reached its step limit for one message', '已停止：智能体达到单条消息的步骤上限') : it.stopReason === 'refusal' ? t('The agent declined this request', '智能体拒绝了这个请求') : it.stopReason}</span></div>;
     default: return null;
   }
-}
-
-/** The last <handoff> block of a member's message, taken out of the text. */
-function splitHandoff(text: string): { text: string; report: { status: string; summary: string; files: string[] } | null } {
-  const m = [...text.matchAll(/<handoff\b[^>]*>([\s\S]*?)(?:<\/handoff\s*>|$)/gi)].pop();
-  if (!m || m.index === undefined) return { text, report: null };
-  // a real report says how it went: a message that only mentions the tag (writing about the protocol) stays as written
-  if (!/^[\s*_-]*status[*_]*\s*:[\s*_]*(done|blocked|failed)\b/im.test(m[1])) return { text, report: null };
-  // as acp-bridge/team.mjs parseHandoff reads it (B-18): "- **status**: done" too, and each file once
-  const body = m[1], field = (n: string) => (body.match(new RegExp(`^[\\s*_-]*${n}[*_]*\\s*:\\s*([\\s\\S]*?)(?=^[\\s*_-]*(?:status|summary|files)[*_]*\\s*:|$(?![\\s\\S]))`, 'im'))?.[1] || '').trim();
-  const files = [...new Set(field('files').split(/[,\n]/).map((x) => x.trim().replace(/^[-*`'"\s]+|[`'"\s]+$/g, '').trim()).filter((x) => x && !/^(none|n\/a|-)$/i.test(x)))];
-  return { text: (text.slice(0, m.index) + text.slice(m.index + m[0].length)).trim(), report: { status: field('status').replace(/[*_`]/g, '').toLowerCase().split(/\s/)[0] || '', summary: field('summary'), files } };
-}
-function HandoffView({ r }: { r: { status: string; summary: string; files: string[] } }) {
-  const label = r.status === 'blocked' ? t('Blocked', '受阻') : r.status === 'failed' ? t('Failed', '失败') : t('Done', '完成');
-  return (
-    <div className={`wb-handoff ${r.status === 'blocked' || r.status === 'failed' ? 'bad' : 'good'}`}>
-      <div className="wb-handoff-h">{t('Report to the lead', '向主导汇报')} · {label}</div>
-      {r.summary && <p>{r.summary}</p>}
-      {r.files.length > 0 && <div className="wb-artifacts">{r.files.map((f) => <ArtifactRow key={f} path={f} />)}</div>}
-    </div>
-  );
 }
 
 /** A file an agent made or changed, as one 38px row: its kind, its name, where it is, and a button that copies the full path. */
@@ -1460,6 +1448,69 @@ function groupSteps(items: Item[]): Row[] {
     else out.push({ kind: 'steps', key: 'g' + it.key, steps: [it] });
   }
   return out;
+}
+
+// ----- the team's cards in a conversation: consults, questions and reports, where they come up ------------------------
+type TeamCard = { kind: 'consult'; thread: ConsultThread } | { kind: 'clarify'; task: TeamTask; q: Clarification } | { kind: 'result'; task: TeamTask };
+const cardKey = (c: TeamCard) => (c.kind === 'consult' ? c.thread.id : c.kind === 'clarify' ? c.q.id : 'r' + c.task.id);
+/** The text of a tool call (its input, output and content), to find the team ids it names. */
+const callText = (c: ToolCall) => { try { return JSON.stringify([c.rawInput ?? null, c.rawOutput ?? null, c.content]); } catch { return ''; } };
+const TEAM_TOOL = /team_(consult|wait|reply|board)/i, ASK_TOOL = /task_ask_lead/i;
+
+/**
+ * Where each card goes in the conversation, after the row that brings it up. In the lead's: a consult after the
+ * team_consult call (or the wake) that names it first, a member's question where it reached the lead (team_wait or the
+ * wake). In a member's: each question after the task_ask_lead call that asked it, and its report where the task's turn
+ * ends. Anything still waiting that no row brought up (an agent that names its tools differently) goes at the end.
+ */
+function teamCards(rows: Row[], tm: ReturnType<typeof teamOf>): { after: Map<number, TeamCard[]>; tail: TeamCard[] } {
+  const after = new Map<number, TeamCard[]>(), tail: TeamCard[] = [];
+  if (!tm || tm.role === 'solo') return { after, tail };
+  const team = tm.team, seen = new Set<string>();
+  const put = (i: number, c: TeamCard) => { const k = cardKey(c); if (seen.has(k)) return; seen.add(k); after.set(i, [...(after.get(i) || []), c]); };
+  const consult = (id: string) => (team.consults || []).find((c) => c.id === id);
+  const question = (id: string) => { for (const task of team.tasks) { const q = (task.clarifications || []).find((c) => c.id === id); if (q) return { task, q }; } return null; };
+  if (tm.role === 'lead') {
+    rows.forEach((r, i) => {
+      if (r.kind === 'user' && r.reports) for (const x of r.reports) {
+        if (x.kind === 'consult') { const c = consult(x.id); if (c) put(i, { kind: 'consult', thread: c }); }
+        else if (x.kind === 'clarification') { const f = question(x.id); if (f) put(i, { kind: 'clarify', ...f }); }
+      }
+      if (r.kind !== 'steps') return;
+      for (const st of r.steps) {
+        if (st.kind !== 'tool' || !TEAM_TOOL.test(st.call.title + ' ' + callText(st.call).slice(0, 400))) continue;
+        for (const m of callText(st.call).matchAll(/\b(ct|cl)\d+\b/g)) {
+          if (m[1] === 'ct') { const c = consult(m[0]); if (c) put(i, { kind: 'consult', thread: c }); }
+          else { const f = question(m[0]); if (f) put(i, { kind: 'clarify', ...f }); }
+        }
+      }
+    });
+    for (const c of team.consults || []) if (c.status === 'open' && !seen.has(c.id)) tail.push({ kind: 'consult', thread: c });
+    for (const task of team.tasks) { const q = openQuestion(task); if (q && !seen.has(q.id)) tail.push({ kind: 'clarify', task, q }); }
+    return { after, tail };
+  }
+  // a member: its tasks, one after another in its task session
+  let task: TeamTask | null = null, asked = 0, last = -1;
+  const end = () => { if (task?.result && last >= 0) put(last, { kind: 'result', task }); };
+  rows.forEach((r, i) => {
+    if (r.kind === 'user' && (r.task || r.consult)) { end(); task = r.task ? team.tasks.find((x) => x.id === r.task!.id) || null : null; asked = 0; last = i; return; }
+    if (!task) return;
+    last = i;
+    if (r.kind !== 'steps') return;
+    for (const st of r.steps) {
+      if (st.kind !== 'tool' || !ASK_TOOL.test(st.call.title + ' ' + callText(st.call).slice(0, 200))) continue;
+      const q = (task.clarifications || [])[asked++];
+      if (q) put(i, { kind: 'clarify', task, q });
+    }
+  });
+  end();
+  for (const x of team.tasks) { const q = x.to === tm.me.key ? openQuestion(x) : null; if (q && !seen.has(q.id)) tail.push({ kind: 'clarify', task: x, q }); }
+  return { after, tail };
+}
+function TeamCardView({ team, c }: { team: Team; c: TeamCard }) {
+  if (c.kind === 'consult') return <ConsultCard team={team} thread={c.thread} />;
+  if (c.kind === 'clarify') return <ClarifyCard team={team} task={c.task} q={c.q} />;
+  return <TaskResultView team={team} task={c.task} files={(list) => <div className="wb-artifacts">{list.map((f) => <ArtifactRow key={f} path={f} />)}</div>} />;
 }
 
 const ICON: Record<string, string> = {

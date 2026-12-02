@@ -6,7 +6,8 @@ import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ago, t } from '../lib';
 import { Button } from '../ui';
-import { teamOp, type BridgeState, type Team, type TeamMember, type TeamTask } from './store';
+import { Markdown } from './render';
+import { adoptConsult, cancelConsult, openQuestion, replyClarification, taskOpen, teamOp, turnOpen, type BridgeState, type Clarification, type ConsultThread, type Team, type TeamMember, type TeamTask } from './store';
 
 /** Common roles in a small game studio, to start a member's description from (the creator can edit it). */
 export const PRESETS = () => [
@@ -25,7 +26,7 @@ const CAP_LABEL = (): Record<string, string> => ({
   makes_images: t('Makes images', '生成图片'), hearthcade: t('HearthCade tools', 'HearthCade 工具'),
 });
 export const STATUS_LABEL = (): Record<TeamTask['status'], string> => ({
-  queued: t('Waiting', '等待中'), running: t('Working', '执行中'), done: t('Done', '完成'), blocked: t('Blocked', '受阻'),
+  queued: t('Waiting', '等待中'), running: t('Working', '执行中'), awaiting_clarification: t('Asking the lead', '待请示'), done: t('Done', '完成'), blocked: t('Blocked', '受阻'),
   failed: t('Failed', '失败'), cancelled: t('Cancelled', '已取消'), timeout: t('Timed out', '超时'),
 });
 
@@ -71,13 +72,14 @@ export function TeamPaused({ team }: { team: Team }) {
 export function TeamSettings({ team, onClose }: { team: Team; onClose: () => void }) {
   const caps = CAP_LABEL();
   // as typed (an emptied field is not 0 until saved), then checked against the ranges the hub keeps (P-05)
-  const asText = (l: Team['limits']) => ({ maxRounds: String(l.maxRounds), maxRework: String(l.maxRework), timeoutMin: String(l.timeoutMin) });
+  const asText = (l: Team['limits']) => ({ maxRounds: String(l.maxRounds), maxRework: String(l.maxRework), timeoutMin: String(l.timeoutMin), maxConsults: String(l.maxConsults ?? 16) });
   const [typed, setTyped] = useState(() => asText(team.limits));
-  useEffect(() => setTyped(asText(team.limits)), [team.limits.maxRounds, team.limits.maxRework, team.limits.timeoutMin]);
-  const RANGE = { maxRounds: [1, 50], maxRework: [0, 5], timeoutMin: [2, 120] } as const;
+  useEffect(() => setTyped(asText(team.limits)), [team.limits.maxRounds, team.limits.maxRework, team.limits.timeoutMin, team.limits.maxConsults]);
+  const RANGE = { maxRounds: [1, 50], maxRework: [0, 5], timeoutMin: [2, 120], maxConsults: [1, 60] } as const;
   const num = (k: keyof typeof RANGE) => { const v = typed[k].trim(); return /^\d+$/.test(v) && Number(v) >= RANGE[k][0] && Number(v) <= RANGE[k][1] ? Number(v) : null; };
-  const limits = { maxRounds: num('maxRounds'), maxRework: num('maxRework'), timeoutMin: num('timeoutMin') };
-  const valid = limits.maxRounds !== null && limits.maxRework !== null && limits.timeoutMin !== null;
+  const limits = { maxRounds: num('maxRounds'), maxRework: num('maxRework'), timeoutMin: num('timeoutMin'), maxConsults: num('maxConsults') };
+  const valid = limits.maxRounds !== null && limits.maxRework !== null && limits.timeoutMin !== null && limits.maxConsults !== null;
+  const same = limits.maxRounds === team.limits.maxRounds && limits.maxRework === team.limits.maxRework && limits.timeoutMin === team.limits.timeoutMin && limits.maxConsults === team.limits.maxConsults;
   const setLimits = (x: Partial<Record<keyof typeof RANGE, string>>) => setTyped({ ...typed, ...x });
   return (
     <div className="stack l wb-team-set">
@@ -96,9 +98,10 @@ export function TeamSettings({ team, onClose }: { team: Team; onClose: () => voi
           <label className="stack s"><span className="fs-sm">{t('Tasks per message to the lead', '每条消息最多派单数')}</span><input className="input" type="number" min={1} max={50} value={typed.maxRounds} aria-invalid={limits.maxRounds === null} onChange={(e) => setLimits({ maxRounds: e.target.value })} /></label>
           <label className="stack s"><span className="fs-sm">{t('Times a task may be redone', '单个任务最多返工次数')}</span><input className="input" type="number" min={0} max={5} value={typed.maxRework} aria-invalid={limits.maxRework === null} onChange={(e) => setLimits({ maxRework: e.target.value })} /></label>
           <label className="stack s"><span className="fs-sm">{t('Minutes before a task stops', '单个任务超时（分钟）')}</span><input className="input" type="number" min={2} max={120} value={typed.timeoutMin} aria-invalid={limits.timeoutMin === null} onChange={(e) => setLimits({ timeoutMin: e.target.value })} /></label>
+          <label className="stack s"><span className="fs-sm">{t('Consult questions per message to the lead', '每条消息最多咨询次数')}</span><input className="input" type="number" min={1} max={60} value={typed.maxConsults} aria-invalid={limits.maxConsults === null} onChange={(e) => setLimits({ maxConsults: e.target.value })} /></label>
         </div>
-        {!valid && <p className="fs-sm bad">{t('Use whole numbers: tasks 1 to 50, redos 0 to 5, minutes 2 to 120.', '请填写整数：派单 1 到 50，返工 0 到 5，分钟 2 到 120。')}</p>}
-        <div className="row"><Button size="sm" onClick={() => valid && teamOp(team.place, 'limits', { limits })} disabled={!valid || (limits.maxRounds === team.limits.maxRounds && limits.maxRework === team.limits.maxRework && limits.timeoutMin === team.limits.timeoutMin)}>{t('Save limits', '保存护栏')}</Button></div>
+        {!valid && <p className="fs-sm bad">{t('Use whole numbers: tasks 1 to 50, redos 0 to 5, minutes 2 to 120, consult questions 1 to 60.', '请填写整数：派单 1 到 50，返工 0 到 5，分钟 2 到 120，咨询 1 到 60。')}</p>}
+        <div className="row"><Button size="sm" onClick={() => valid && teamOp(team.place, 'limits', { limits })} disabled={!valid || same}>{t('Save limits', '保存护栏')}</Button></div>
       </section>
     </div>
   );
@@ -146,12 +149,145 @@ function MemberEdit({ team, m, caps }: { team: Team; m: TeamMember; caps: Record
   );
 }
 
+// ----- what each member is doing, for its row in the side list ---------------------------------------------------------
+/** The one thing worth a badge on a member's row, most urgent first: a request waiting for approval, a question waiting
+ *  for an answer, a consult it answers, a task it works on. Null when it is free. */
+export function memberLoad(team: Team, key: string, asks: number): { label: string; tone: 'accent' | 'neutral' } | null {
+  if (asks > 0) return { label: t('Needs approval', '需审批'), tone: 'accent' };
+  if (team.tasks.some((x) => x.to === key && x.status === 'awaiting_clarification')) return { label: t('Asking', '待请示'), tone: 'accent' };
+  if ((team.consults || []).some((c) => c.turns.some((x) => x.to === key && turnOpen(x)))) return { label: t('Discussing', '讨论中'), tone: 'neutral' };
+  if (team.tasks.some((x) => x.to === key && x.status === 'running')) return { label: t('Working', '执行中'), tone: 'neutral' };
+  return null;
+}
+
+// ----- a member's report, a consult and a question, as cards in the conversation ---------------------------------------
+const turnWord = (): Record<string, string> => ({ queued: t('Waiting', '等待中'), running: t('Thinking', '思考中'), answered: t('Answered', '已回复'), failed: t('Failed', '失败'), timeout: t('Timed out', '超时'), cancelled: t('Cancelled', '已取消') });
+const whoAnswered = (team: Team, by: string | null) => (by === 'creator' ? t('you', '你') : keyName(team, by || ''));
+
+/** A member's report on a task, from task_submit: what it did, its own check against the task, and the files. */
+export function TaskResultView({ team, task, files }: { team: Team; task: TeamTask; files?: (list: string[]) => ReactNode }) {
+  const r = task.result;
+  if (!r) return null;
+  const tone = task.status === 'done' ? 'good' : task.status === 'cancelled' ? '' : 'bad';
+  const crit = r.criteria || [];
+  return (
+    <div className="wb-result surface-sub">
+      <div className="wb-card-h"><span className={`wb-dot ${tone}`} aria-hidden="true" /><b className="grow clip">{t('Report to {lead}', '向 {lead} 汇报', { lead: keyName(team, task.by) })} · {STATUS_LABEL()[task.status]}</b>{r.submitted === false && <span className="dim fs-sm" title={t('It ended without a report: this is the end of what it said, for the lead to check.', '它结束时没有提交汇报：这是它最后说的话，由主导核对。')}>{t('No report', '未提交汇报')}</span>}</div>
+      {r.summary && <Markdown text={r.summary} />}
+      {crit.length > 0 && <ul className="wb-crit fs-sm">{crit.map((c, i) => <li key={i} className={c.met ? 'good' : 'bad'}><span aria-hidden="true">{c.met ? '✓' : '✗'}</span><span>{c.criterion}{c.note && <span className="dim"> · {c.note}</span>}</span></li>)}</ul>}
+      {r.files.length > 0 && (files ? files(r.files) : <p className="mono dim fs-sm clip2" title={r.files.join('\n')}>{r.files.join(', ')}</p>)}
+      {r.outside.length > 0 && <p className="fs-sm bad">{t('Wrote outside its folders:', '写到了允许范围之外：')} <span className="mono">{r.outside.join(', ')}</span></p>}
+    </div>
+  );
+}
+
+/** A consult: folded to one line (topic, who, how many answered); open, each member's answer, advice and risks, with
+ *  Adopt (the outcome goes on the board) and Cancel while it is open. */
+export function ConsultCard({ team, thread, defaultOpen = false }: { team: Team; thread: ConsultThread; defaultOpen?: boolean }) {
+  const [open, setOpen] = useState(defaultOpen), [adopting, setAdopting] = useState(false), [text, setText] = useState('');
+  const words = turnWord();
+  // the latest turn of each member: a follow-up replaces what it said before
+  const latest = [...new Map(thread.turns.map((x) => [x.to, x])).values()];
+  const answered = latest.filter((x) => x.status === 'answered').length, live = thread.status === 'open';
+  const who = latest.map((x) => keyName(team, x.to)).join(', ');
+  const draft = () => latest.flatMap((x) => x.recommendations || []).slice(0, 4).join('; ');
+  const adopt = () => { const v = text.trim(); if (!v) return; adoptConsult(team.place, thread.id, v); setAdopting(false); };
+  return (
+    <div className={`wb-consult surface-sub${open ? ' open' : ''}`}>
+      <button className="wb-card-line" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <span className={`wb-dot ${live ? (latest.some(turnOpen) ? 'pulse' : '') : thread.status === 'resolved' ? 'good' : ''}`} aria-hidden="true" />
+        <span className="wb-card-k">{t('Consult', '讨论')}</span>
+        <b className="grow clip">{thread.topic}</b>
+        <span className="dim clip wb-card-who">{who}</span>
+        <span className="tnum dim">{answered}/{latest.length}</span>
+        <span className="wb-chev" aria-hidden="true" />
+      </button>
+      {open && (
+        <div className="wb-card-body stack s">
+          {latest.map((x) => (
+            <div key={x.id} className="wb-turn">
+              <div className="wb-turn-h"><b>{keyName(team, x.to)}</b><span className="dim fs-sm">{words[x.status] || x.status}</span>
+                {turnOpen(x) && live && <button className="linkish fs-sm" onClick={() => cancelConsult(team.place, x.id)}>{t('Skip', '跳过')}</button>}</div>
+              {x.answer ? <Markdown text={x.answer} /> : x.note ? <p className="dim fs-sm">{x.note}</p> : null}
+              {!!x.recommendations?.length && <div className="fs-sm"><span className="dim">{t('Suggests', '建议')}</span><ul>{x.recommendations.map((y, i) => <li key={i}>{y}</li>)}</ul></div>}
+              {!!x.risks?.length && <div className="fs-sm"><span className="dim">{t('Risks', '风险')}</span><ul>{x.risks.map((y, i) => <li key={i}>{y}</li>)}</ul></div>}
+            </div>
+          ))}
+          {thread.conclusion && <p className="fs-sm wb-conclusion"><span className="dim">{t('Decided', '结论')} · </span>{thread.conclusion}</p>}
+          {adopting ? (
+            <div className="wb-reply-line">
+              <input className="input input-sm grow" autoFocus value={text} maxLength={1000} placeholder={t('What was decided', '最终决定')} onChange={(e) => setText(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); adopt(); } else if (e.key === 'Escape') { e.preventDefault(); setAdopting(false); } }} />
+              <Button size="sm" variant="primary" onClick={adopt} disabled={!text.trim()}>{t('Write to the board', '写入看板')}</Button>
+              <Button size="sm" variant="ghost" onClick={() => setAdopting(false)}>{t('Cancel', '取消')}</Button>
+            </div>
+          ) : (
+            <div className="row s">
+              {answered > 0 && <Button size="sm" onClick={() => { setText(thread.conclusion || draft()); setAdopting(true); }}>{t('Adopt and write to the board', '采纳并写入看板')}</Button>}
+              {live && <Button size="sm" variant="ghost" onClick={() => cancelConsult(team.place, thread.id)}>{t('Cancel consult', '取消讨论')}</Button>}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A member's question about its task. While the task waits: the question, its options as quick answers, and a line to
+ *  answer it yourself ("Decide"), in the lead's stead. Answered (or no longer waited on): one line, opened on a click. */
+export function ClarifyCard({ team, task, q }: { team: Team; task: TeamTask; q: Clarification }) {
+  const waiting = openQuestion(task)?.id === q.id;
+  const [open, setOpen] = useState(false), [text, setText] = useState('');
+  const go = (v: string) => { const a = v.trim(); if (a) { replyClarification(team.place, task.id, q.id, a); setText(''); } };
+  if (!waiting) return (
+    <div className={`wb-clarify surface-sub done${open ? ' open' : ''}`}>
+      <button className="wb-card-line" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <span className="wb-card-k">{t('Question', '请示')}</span>
+        <span className="grow clip"><b>{keyName(team, task.to)}</b> <span className="dim">· {q.question.split('\n')[0]}</span></span>
+        <span className="dim clip wb-card-who">{q.answer !== null ? `→ ${q.answer.split('\n')[0]}` : t('Not answered', '未答复')}</span>
+        <span className="wb-chev" aria-hidden="true" />
+      </button>
+      {open && (
+        <div className="wb-card-body stack s fs-sm">
+          <Markdown text={q.question} />
+          {q.answer !== null && <p><span className="dim">{t('Answer from {who}', '{who} 的答复', { who: whoAnswered(team, q.answeredBy) })} · </span>{q.answer}</p>}
+        </div>
+      )}
+    </div>
+  );
+  return (
+    <div className="wb-clarify surface-sub live" role="group" aria-label={t('{name} asks', '{name} 请示', { name: keyName(team, task.to) })}>
+      <div className="wb-card-h"><span className="wb-dot warn" aria-hidden="true" /><b className="grow clip">{t('{name} asks', '{name} 请示', { name: keyName(team, task.to) })} · <span className="dim">{task.title}</span></b><span className="dim fs-sm">{t('The task waits for an answer', '任务等待答复中')}</span></div>
+      <Markdown text={q.question} />
+      {q.options.length > 0 && <div className="row s wrapx">{q.options.map((o, i) => <Button key={i} size="sm" onClick={() => go(o)}>{o}</Button>)}</div>}
+      <div className="wb-reply-line">
+        <input className="input input-sm grow" value={text} maxLength={4000} placeholder={t('Answer it yourself, or let {lead} answer', '直接答复，或交给 {lead} 答复', { lead: keyName(team, task.by) })} onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); go(text); } }} />
+        <Button size="sm" variant="primary" onClick={() => go(text)} disabled={!text.trim()}>{t('Decide', '直接拍板')}</Button>
+      </div>
+    </div>
+  );
+}
+
+/** In a member's pane: the lead's consult question, which it answers without changing anything. */
+export function ConsultAsk({ from, topic, children }: { from: string; topic: string; children: ReactNode }) {
+  return (
+    <div className="wb-msg task surface-sub">
+      <div className="wb-task-h"><span className="wb-task-from">{t('Consult from {lead}', '{lead} 发起的讨论', { lead: from })} · {topic} · {t('read only', '只读')}</span></div>
+      <div className="wb-task-b open">{children}</div>
+    </div>
+  );
+}
+
 // ----- the tasks, in the right rail ----------------------------------------------------------------------------------
+const dotOf = (s: TeamTask['status']) => (s === 'running' ? 'pulse' : s === 'awaiting_clarification' ? 'warn' : s === 'done' ? 'good' : s === 'queued' ? '' : 'bad');
 export function TeamPanel({ team, focus }: { team: Team; focus?: string }) {
   const labels = STATUS_LABEL();
   const [open, setOpen] = useState<string | null>(null);
   // a member's pane shows its own tasks; the lead's shows them all
   const list = [...team.tasks].filter((x) => !focus || x.to === focus || x.by === focus).reverse().slice(0, 12);
+  const consults = (team.consults || []).filter((c) => !focus || c.turns.some((x) => x.to === focus));
+  const live = consults.filter((c) => c.status === 'open').reverse(), past = consults.filter((c) => c.status !== 'open').slice(-3).reverse();
   const notes = team.board.decisions.slice(-5).reverse();
   return (
     <section className="wb-panel wb-team-panel">
@@ -160,26 +296,37 @@ export function TeamPanel({ team, focus }: { team: Team; focus?: string }) {
       {team.board.goal && <p className="fs-sm"><span className="dim">{t('Goal', '目标')} · </span>{team.board.goal}</p>}
       {list.length ? (
         <ul className="wb-tasks">
-          {list.map((x) => (
-            <li key={x.id} className={open === x.id ? 'open' : ''}>
-              <button className="wb-task" onClick={() => setOpen(open === x.id ? null : x.id)} aria-expanded={open === x.id}>
-                <span className={`wb-dot ${x.status === 'running' ? 'pulse' : x.status === 'done' ? 'good' : x.status === 'queued' ? '' : 'bad'}`} aria-hidden="true" />
-                <span className="grow stack s"><span className="clip">{x.title}</span><small className="dim clip">{keyName(team, x.to)} · {labels[x.status]}{x.attempt > 1 ? ` · ${t('attempt {n}', '第 {n} 次', { n: x.attempt })}` : ''}</small></span>
-              </button>
-              {open === x.id && (
-                <div className="wb-task-more stack s fs-sm">
-                  {x.result?.summary && <p>{x.result.summary}</p>}
-                  {x.note && <p className="dim">{x.note}</p>}
-                  {x.result?.files?.length ? <p className="mono dim clip2">{x.result.files.join(', ')}</p> : null}
-                  {x.result?.outside?.length ? <p><b>{t('Wrote outside its folders:', '写到了允许范围之外：')}</b> <span className="mono">{x.result.outside.join(', ')}</span></p> : null}
-                  <p className="dim">{t('Given by {lead}', '由 {lead} 派发', { lead: keyName(team, x.by) })} · {ago(x.createdAt)}</p>
-                  {(x.status === 'queued' || x.status === 'running') && <div><Button size="sm" onClick={() => teamOp(team.place, 'cancel_task', { task: x.id })}>{t('Cancel task', '取消任务')}</Button></div>}
-                </div>
-              )}
-            </li>
-          ))}
+          {list.map((x) => {
+            const q = openQuestion(x);
+            return (
+              <li key={x.id} className={open === x.id ? 'open' : ''}>
+                <button className="wb-task" onClick={() => setOpen(open === x.id ? null : x.id)} aria-expanded={open === x.id}>
+                  <span className={`wb-dot ${dotOf(x.status)}`} aria-hidden="true" />
+                  <span className="grow stack s"><span className="clip">{x.title}</span><small className="dim clip">{keyName(team, x.to)} · {labels[x.status] || x.status}{x.attempt > 1 ? ` · ${t('attempt {n}', '第 {n} 次', { n: x.attempt })}` : ''}{x.status === 'running' && x.progress ? ` · ${x.progress.pct !== undefined ? `${x.progress.pct}% ` : ''}${x.progress.message}` : ''}</small></span>
+                </button>
+                {open === x.id && (
+                  <div className="wb-task-more stack s fs-sm">
+                    {x.progress && taskOpen(x.status) && <p><span className="dim">{t('Progress', '进度')} · {ago(x.progress.updatedAt)} · </span>{x.progress.pct !== undefined ? `${x.progress.pct}% · ` : ''}{x.progress.message}</p>}
+                    {q && <ClarifyCard team={team} task={x} q={q} />}
+                    {(x.clarifications || []).filter((c) => c !== q).map((c) => <p key={c.id}><span className="dim">{t('Asked', '请示')} · </span>{c.question.split('\n')[0]}{c.answer !== null ? <> <span className="dim">→ {whoAnswered(team, c.answeredBy)}:</span> {c.answer.split('\n')[0]}</> : <span className="dim"> · {t('Not answered', '未答复')}</span>}</p>)}
+                    {x.result && <TaskResultView team={team} task={x} />}
+                    {x.note && <p className="dim">{x.note}</p>}
+                    <p className="dim">{t('Given by {lead}', '由 {lead} 派发', { lead: keyName(team, x.by) })} · {ago(x.createdAt)}</p>
+                    {taskOpen(x.status) && <div><Button size="sm" onClick={() => teamOp(team.place, 'cancel_task', { task: x.id })}>{t('Cancel task', '取消任务')}</Button></div>}
+                  </div>
+                )}
+              </li>
+            );
+          })}
         </ul>
       ) : <p className="wb-empty-line" title={team.active ? t('Ask the lead for something and it hands parts to the others.', '向主导提出需求，它会把部分工作分给其他成员。') : undefined}>{team.active ? t('No tasks yet', '暂无任务') : idleReason(team)}</p>}
+      {(live.length > 0 || past.length > 0) && (
+        <div className="stack s wb-panel-consults">
+          <h4 className="fs-sm dim">{t('Consults', '讨论')}{team.active && <span className="tnum" title={t('Consult questions asked for your last message, out of the limit', '你上一条消息发起的咨询数 / 上限')}> · {team.consultRounds ?? 0}/{team.limits.maxConsults ?? 16}</span>}</h4>
+          {live.map((c) => <ConsultCard key={c.id} team={team} thread={c} />)}
+          {past.map((c) => <ConsultCard key={c.id} team={team} thread={c} />)}
+        </div>
+      )}
       {notes.length > 0 && (
         <details className="wb-notes">
           <summary className="fs-sm">{t('Board notes', '任务板记录')}</summary>
@@ -192,7 +339,7 @@ export function TeamPanel({ team, focus }: { team: Team; focus?: string }) {
 
 /** Instead of the message box, in a member's pane: one 38px line with who directs it, and Stop and Step in. */
 export function MemberBar({ team, me, lead, running, onStop, onStepIn, controls }: { team: Team; me: TeamMember; lead: TeamMember | null; running: boolean; onStop: () => void; onStepIn: () => void; controls?: ReactNode }) {
-  const open = team.tasks.filter((x) => x.to === me.key && (x.status === 'queued' || x.status === 'running')).length;
+  const open = team.tasks.filter((x) => x.to === me.key && taskOpen(x.status)).length;
   const text = t('{name} directed by {lead} · you can approve, step in or stop at any time', '{name} 由 {lead} 指挥 · 你可随时审批、介入或停止', { lead: memberName(lead), name: memberName(me) }) + (open ? ` · ${t('{n} task(s) open', '{n} 个任务进行中', { n: open })}` : '');
   return (
     <div className="wb-memberbar wb-foot">
