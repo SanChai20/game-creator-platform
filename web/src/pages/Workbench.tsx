@@ -1835,7 +1835,7 @@ function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled }: { b: Bri
 // ----- the side rail: plan, files, agent ----------------------------------------------------------------------------
 function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm: ReturnType<typeof teamOf>; onClose: () => void }) {
   const entries = (s && b.transcripts.get(s.sessionId)) || EMPTY;
-  const { plan, files, planStale } = useMemo(() => folded(entries), [entries, entries.length, transcriptRev(entries)]);
+  const { plan, planStale } = useMemo(() => folded(entries), [entries, entries.length, transcriptRev(entries)]);
   const loading = isRestoring(b, s);
   return (
     <>
@@ -1843,8 +1843,8 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
     <div className="stack wb-rail-in">
       {tm && <StudioBoardPanel team={tm.team} />}
       {tm && <TeamPanel team={tm.team} focus={tm.role === 'member' ? tm.me.key : undefined} />}
-      <PlanView plan={plan} loading={loading} stale={planStale && !s?.running} />
-      <FilesView files={files} cwd={b.info.cwd} loading={loading} />
+      {/* the plan shows only while the agent has one */}
+      {!loading && plan && (!Array.isArray(plan) || plan.length > 0) && <PlanView plan={plan} stale={planStale && !s?.running} />}
       <section className="wb-panel wb-env">
         <h3>{t('Environment', '环境')}</h3>
         <dl className="wb-kv small">
@@ -1865,8 +1865,8 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
   );
 }
 
-// The plan and the files each keep a fixed height, sized for whole rows, and page through the rest.
-const PLAN_PAGE = 5, FILES_PAGE = 8;
+// The plan keeps a fixed height, sized for whole rows, and pages through the rest.
+const PLAN_PAGE = 5;
 /** Page `page` of `n` items, `size` a page; follows `want` (a page to show) until the creator turns a page. */
 function usePages(n: number, size: number, want = 0) {
   const pages = Math.max(1, Math.ceil(n / size));
@@ -1907,28 +1907,4 @@ function PlanView({ plan, loading, stale }: { plan: Plan | null; loading?: boole
   );
 }
 
-const FILE_ROW = 22;
-function FilesView({ files, cwd, loading }: { files: Map<string, string>; cwd?: string; loading?: boolean }) {
-  const list = useMemo(() => [...files].reverse(), [files, files.size]);   // the latest first
-  // the list takes the rail's spare height, and a page holds as many whole rows as fit in it
-  const box = useRef<HTMLDivElement>(null), [rows, setRows] = useState(FILES_PAGE);
-  useEffect(() => {
-    const el = box.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => setRows(Math.max(4, Math.floor(el.clientHeight / FILE_ROW))));
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-  const pg = usePages(list.length, rows);
-  return (
-    <section className="wb-panel wb-files-panel">
-      <h3><span className="grow">{t('Files', '文件')}{list.length > 0 && <span className="dim"> {list.length}</span>}</span><Pager {...pg} label={t('File pages', '文件分页')} /></h3>
-      <div className="wb-files-box" ref={box}>
-        {loading ? <Skeleton className="wb-sk-rail">{[64, 52, 72, 46, 58].map((w, i) => <span key={i} className="wb-sk-file"><Sk kind="dot" w={18} h={18} /><Sk w={`${w}%`} /></span>)}</Skeleton>
-          : list.length ? <ul className="wb-files paged">{pg.slice(list).map(([p, k]) => <li key={p} title={rel(cwd, p)}><span className={`wb-glyph s k-${k}`} aria-hidden="true">{KIND_GLYPH[k] || '•'}</span><span className="mono clip">{base(p)}</span></li>)}</ul>
-          : <p className="wb-empty-line" title={t('Files the agent reads or changes show up here.', '智能体读取或修改的文件会显示在这里。')}>{t('No files yet', '暂无文件')}</p>}
-      </div>
-    </section>
-  );
-}
 
