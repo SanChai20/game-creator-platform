@@ -174,7 +174,7 @@
 .wb-icon svg { width: 17px; height: 17px; }
 .wb-icon input[hidden] { display: none; }
 .wb-icon .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.wb-send { display: inline-grid; place-items: center; flex: none; width: 30px; height: 30px; margin-left: auto; border: 0; border-radius: 50%; background: var(--accent); color: #fff; cursor: pointer; transition: opacity var(--dur-fast), transform var(--dur-fast); }
+.wb-send { display: inline-grid; place-items: center; flex: none; width: 30px; height: 30px; margin-left: auto; border: 0; border-radius: 50%; background: var(--text); color: var(--on-text, var(--paper)); cursor: pointer; transition: opacity var(--dur-fast), transform var(--dur-fast); }
 .wb-send svg { width: 16px; height: 16px; }
 .wb-send:hover:not(:disabled) { transform: translateY(-1px); }
 .wb-send:disabled { opacity: .3; cursor: default; }
@@ -478,7 +478,6 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-kbd { display: inline-grid; place-items: center; min-width: 16px; height: 16px; margin-left: 7px; padding: 0 3px; border-radius: 4px; background: rgb(var(--text-rgb) / .1); color: inherit; font: 600 10px/1 var(--font-mono); opacity: .75; }
 .btn-primary .wb-kbd { background: rgb(255 255 255 / .2); }
 @media (hover: none) { .wb-kbd { display: none; } }
-.wb-ask { background: rgb(var(--warn-rgb) / .09); }
 
 /* the plan, one line above the message box while the side panel is closed */
 .wb-planbar { width: min(800px, calc(100% - 2 * var(--wb-pad) - var(--sbw, 0px))); margin: 0 auto 6px; translate: calc(var(--sbw, 0px) / -2); border-radius: 12px; background: rgb(var(--text-rgb) / .045); font-size: 13px; }
@@ -758,7 +757,6 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-turn-h { display: flex; align-items: baseline; gap: 8px; }
 .wb-turn-h .linkish { margin-left: auto; }
 .wb-conclusion { padding: 6px 8px; border-radius: var(--r-md); background: var(--sunk); }
-.wb-clarify.live { background: rgb(var(--accent-rgb) / .08); }
 .wb-reply-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .wb-reply-line .input { min-width: 0; }
 .wb-load .badge { height: 18px; padding: 0 7px; font-size: 11px; }
@@ -791,13 +789,12 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-task-t > .clip { flex: 1; min-width: 0; }
 .wb-task-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; }
 .wb-task-sub > .clip { min-width: 0; max-width: 100%; }
-.wb-need { color: var(--accent-text); font-weight: 600; }
+.wb-need { color: var(--text); font-weight: 600; }
 .badge.wb-dep { height: 17px; padding: 0 6px; font-size: 11px; font-weight: 500; }
 .wb-progress { display: block; height: 4px; border-radius: 999px; background: rgb(var(--text-rgb) / .08); overflow: hidden; }
 .wb-progress > i { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width var(--dur-fast); }
 .wb-review-act { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 2px; }
 .wb-review-act .input { flex: 1 1 10em; min-width: 8em; height: 30px; }
-.wb-result.wb-to-review { background: rgb(var(--accent-rgb) / .06); }
 .wb-outside { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
 
 /* what a task cost, at the foot of its card: one quiet line (TaskResult.metrics) */
@@ -861,3 +858,34 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-team-h .wb-task-filter .badge.wb-count { height: 14px; padding: 0 4px; font-size: 10px; }
 .wb-rail .wb-files { font-size: 12px; }
 .wb-rail .wb-files .wb-glyph.s { width: 16px; height: 16px; font-size: 10px; }
+
+/* ----- the cards in a conversation, compact and quiet (the creator's reference: an answered question) -----------------
+   One neutral surface, 12.5px text, tight padding; a small dot (or a filled button) is the only colour, and only where
+   the creator is asked to act. Labels in the workbench are small grey pills with a tone dot instead of coloured text. */
+.wb :is(.wb-result, .wb-consult, .wb-clarify, .wb-ask) { gap: 6px; margin-top: 6px; border-radius: 10px; font-size: 12.5px; line-height: 1.5; }
+.wb :is(.wb-result, .wb-clarify:not(.done), .wb-ask) { padding: 8px 12px 10px; }
+.wb .wb-ask { background: rgb(var(--text-rgb) / .045); }
+.wb .wb-ask-h { align-items: center; gap: 8px; }
+.wb .wb-ask-h > b { font-size: 13px; font-weight: 600; line-height: 1.4; }
+.wb .wb-ask-h .wb-glyph { width: 20px; height: 20px; font-size: 11px; }
+.wb :is(.wb-result, .wb-consult, .wb-clarify) .wb-card-h { gap: 6px; min-height: 22px; }
+.wb .wb-card-line { height: 30px; gap: 6px; font-size: 12.5px; }
+.wb .wb-card-k { font-size: 12px; font-weight: 500; }
+.wb .wb-card-h > b, .wb .wb-card-h > .grow > b, .wb .wb-card-line > b { font-weight: 600; }
+.wb .wb-await { display: inline-flex; align-items: center; flex: none; gap: 5px; color: var(--text-3); font-size: 12px; }
+.wb .wb-await .wb-dot, .wb .wb-card-h > .wb-dot, .wb .wb-card-line > .wb-dot { width: 6px; height: 6px; margin: 0; }
+.wb .wb-clarify-q .wb-md, .wb :is(.wb-result, .wb-consult) .wb-md { gap: 4px; font-size: 12.5px; line-height: 1.55; }
+.wb .wb-opts { display: flex; flex-wrap: wrap; gap: 4px; }
+.wb :is(.wb-ask, .wb-clarify, .wb-result, .wb-consult) .btn { height: 26px; padding: 0 10px; gap: 6px; font-size: 12px; font-weight: 500; }
+.wb :is(.wb-ask, .wb-clarify, .wb-result, .wb-consult) .btn-primary { font-weight: 600; }
+.wb :is(.wb-ask, .wb-clarify, .wb-result, .wb-consult) .input-sm { height: 28px; padding: 0 10px; border-radius: 8px; font-size: 12.5px; }
+.wb :is(.wb-ask, .wb-clarify, .wb-result, .wb-consult) kbd { font-size: 10px; }
+.wb .wb-ask > .row { gap: 4px; }
+.wb .wb-reply-line, .wb .wb-review-act { gap: 4px; }
+.wb .wb-review-act .input { height: 28px; }
+/* labels: a small neutral pill; the tone shows as a dot, never as coloured text on a coloured fill */
+.wb .badge { --pl: rgb(var(--text-rgb) / .065); height: 18px; padding: 0 7px; gap: 4px; color: var(--text-2); font: 500 11px/1 var(--font-sans); letter-spacing: 0; }
+.wb .badge:is(.good, .bad, .warn, .sig, .info) { --pl: rgb(var(--text-rgb) / .065); padding-left: 15px; color: var(--text-2); background: radial-gradient(circle at 8px 50%, rgb(var(--t)) 2.5px, transparent 3px); }
+.wb .badge.sig { --t: var(--accent-rgb); color: var(--text); }
+.wb .badge.wb-count, .wb .wb-task-filter .badge.wb-count { padding: 0 4px; background: none; }
+.wb .wb-row-st { font-size: 11.5px; }
