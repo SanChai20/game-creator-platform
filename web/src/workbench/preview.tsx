@@ -91,7 +91,8 @@ export function PreviewPane({ onClose, closeLabel, closeIcon }: { onClose: () =>
 
   const choose = (id: string) => { setPick(id); write(PICK_KEY, id); setBots(false); };
   const reload = () => setAgain((n) => n + 1);
-  // the stage says nothing when it fills the screen: follow the document (the button's icon flips)
+  // the stage says nothing when it fills the screen: follow the document (the button's label flips, and in fullscreen,
+  // where the toolbar is out of sight, Capture feedback sits beside the game's menu button as in the console)
   useEffect(() => { const f = () => setFs(!!stage.current?.isActive()); document.addEventListener('fullscreenchange', f); document.addEventListener('webkitfullscreenchange', f); return () => { document.removeEventListener('fullscreenchange', f); document.removeEventListener('webkitfullscreenchange', f); }; }, []);
 
   const showGame = !!cur && !(threads && threads === cur.id) && !err;
@@ -180,7 +181,7 @@ export function PreviewPane({ onClose, closeLabel, closeIcon }: { onClose: () =>
           <div className="wb-pv-stage" inert={shot ? true : undefined} style={fitW ? { maxWidth: fitW } : undefined}>
               <Stage key={play ? play.project + '|' + play.version + '|' + play.session : 'none'} ctl={stage} seed={cur?.slug || 'preview'} poster={null} url={play?.url ?? null}
                 starting={starting} orientation={play?.orientation ?? 'any'} viewport={screen.viewport} controls={play?.controls ?? null} bar={false}
-                onQuit={() => { setPlay(null); setShot(null); }} badge={capture(true)} onCaptureHook={setCanCapture}>
+                onQuit={() => { setPlay(null); setShot(null); }} badge={fs ? capture(true) : undefined} onCaptureHook={setCanCapture}>
                 {!play && !starting && <button type="button" className="btn btn-primary" onClick={reload}>▶ {t('Play preview', '试玩预览')}</button>}
               </Stage>
           </div>

@@ -416,6 +416,10 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 /* Test players, opened from the toolbar: a panel under the game, scrolling on its own */
 .wb-pv-bots { flex: none; max-height: 46%; overflow: auto; padding: 10px 12px; border-top: 1px solid var(--line); font-size: 13px; }
 .wb-pv-bots[hidden] { display: none; }
+.wb-pv-bots .input { height: 28px; padding: 0 9px; border-radius: 7px; font-size: 12.5px; }
+.wb-pv-bots select.input { padding-right: 26px; background-size: 5px 5px; background-position: calc(100% - 14px) 55%, calc(100% - 9px) 55%; }
+.wb-pv-bots .fs-sm, .wb-pv-bots .mute { font-size: 12px; }
+.wb-pv-bots .btn-sm { height: 28px; font-size: 12.5px; }
 .wb-pv-msg { display: grid; justify-items: center; gap: 8px; max-width: 380px; margin: 0 auto; text-align: center; font-size: 14px; line-height: 1.55; }
 .wb-pv-msg p { margin: 0; }
 .wb-pv-btn { display: inline-flex; align-items: center; width: auto; gap: 6px; padding: 0 9px; font-size: 13px; font-weight: 600; }
