@@ -4481,5 +4481,9 @@
  "Apply here": "여기에 적용",
  "The size the game gets": "게임이 받는 화면 크기",
  "Preview tools": "미리보기 도구",
- "Test players: bot players that connect to this preview like real players, over the real network.": "테스트 플레이어: 실제 플레이어처럼 실제 네트워크를 통해 이 미리보기에 접속하는 봇 플레이어."
+ "Test players: bot players that connect to this preview like real players, over the real network.": "테스트 플레이어: 실제 플레이어처럼 실제 네트워크를 통해 이 미리보기에 접속하는 봇 플레이어.",
+ "Starting {name} ({i} of {n})…": "{name} 시작 중 ({i}/{n})…",
+ "it did not connect in time": "제때 연결되지 않았습니다",
+ "Not started: {list}": "시작하지 못함: {list}",
+ "Started {n} agents with their setup.": "에이전트 {n}개를 시작하고 각자의 설정을 적용했습니다."
 }
