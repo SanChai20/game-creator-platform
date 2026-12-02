@@ -7,7 +7,7 @@ import { ago, api, date, Fail, getLang, Link, navigate, num, query, t, useAct, u
 import { Badge, Button, Card, Code, Label, Modal, Notice, PageHeader } from '../ui';
 import { Sk, Skeleton, SkBtn, SkRows, SkT, SkText } from '../ui/skeleton';
 import { StartCommand } from './Creators';
-import { agentTitle, answer, cancel, connWhy, focusSession, fold, launchAgent, MAX_SEND, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
+import { agentTitle, answer, cancel, connWhy, draftKey, getDraft, setDraft, focusSession, fold, launchAgent, MAX_SEND, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
 import { ClarifyCard, ConsultAsk, ConsultCard, MemberBar, ReadonlySwitch, ReviewCard, SteppingIn, StudioBoardPanel, TeamPanel, TeamPaused, TeamSettings, idleReason, memberLoad, memberName, presetsFor, shownTeams, teamOf } from '../workbench/team';
 import { Diff, diffLines, Markdown } from '../workbench/render';
 import REGISTRY from '../workbench/registry.json';
@@ -1745,7 +1745,10 @@ export async function shrinkImage(f: Blob & { type: string }): Promise<{ mimeTyp
 
 function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled }: { b: BridgeState; s: SessionInfo | null; onSend: (blocks: any[]) => Promise<boolean>; onQueue: (blocks: any[]) => void; fillRef: { current: ((blocks: any[]) => void) | null }; queued: number; disabled: boolean }) {
   const { toast } = useApp();
-  const [text, setText] = useState(''), [imgs, setImgs] = useState<{ mimeType: string; data: string; name: string }[]>([]), [menu, setMenu] = useState(0);
+  // what was typed and not sent is kept per agent and session: switching away and back finds it again; sending clears it
+  const dkey = draftKey(b.info.id, s?.sessionId);
+  const [text, setText] = useState(() => getDraft(dkey)?.text ?? ''), [imgs, setImgs] = useState<{ mimeType: string; data: string; name: string }[]>(() => getDraft(dkey)?.imgs ?? []), [menu, setMenu] = useState(0);
+  useEffect(() => { setDraft(dkey, { text, imgs }); }, [dkey, text, imgs]);
   const box = useRef<HTMLTextAreaElement>(null);
   const canImg = !!b.init?.agentCapabilities?.promptCapabilities?.image;
   const slash = text.match(/^\/(\S*)$/);
