@@ -47,6 +47,13 @@ an MCP tool.
    (at most every 5 seconds, not written to storage on its own).
 6. **Report.** The member hands in `task_submit` (status, summary, files, criteria check). Without it the bridge takes
    the end of what the member said and the note says the lead should verify it (`submitted="no"` in the report).
+   From bridge 2.1.0 the report carries `result.metrics`: `durationMs` (the time the task's turn ran, the wait for an
+   answer to `task_ask_lead` taken out), `inputTokens` and `outputTokens` (the `usage` that `session/prompt` returns
+   for the turn), and `cost: { amount, currency }`. ACP's `usage_update` reports the session's running total, so the
+   bridge notes the total when the task starts and keeps the difference at the end; a total that went down or changed
+   currency gives no cost rather than a negative or a wrong one, and a session with no total before the task counts all
+   of it. Whatever the agent does not report is left out, never sent as 0. The hub (`taskUpdate`, `cleanMetrics`) keeps
+   only non-negative finite numbers and a short currency code, and drops the metrics when the duration is not one.
    A hand-in ("done") makes the task `in_review`; with `require_review: false` and `task_submit`, it is `approved` at once.
 7. **Review.** The lead calls `team_review` (`approve`, or `request_changes` with a comment), or the creator reviews on
    the page (`review_task`). `approved` is the only success: it unlocks the tasks that wait on it. Changes requested
@@ -56,6 +63,13 @@ an MCP tool.
 8. The lead's `team_wait` (and a wake, when the lead's turn has ended) returns each piece of news once:
    `<clarification_request>`, `<consult_report>` (a consult's answers together, once none is still coming) and
    `<member_report>`.
+
+**Read-only members** (`Member.readonly`, set with `configure('member', { readonly })`, default false). The briefing
+and `team_roster` mark such a member "read-only: changes no files", and its task prompt tells it to change nothing.
+During its tasks the bridge applies a consult's rule: every permission request other than read, search, fetch or think
+is turned down on the spot (the creator is not asked), and the git audit at the end reports every file that changed
+as outside its folders, its own folders included. Stepping in is not limited: the creator decides there as usual. The rule is kept by the member's
+bridge: a member on a bridge older than 2.1.0 ignores it (the start command updates it).
 
 Tools for the lead: `team_roster`, `team_consult`, `team_dispatch`, `team_wait`, `team_reply`, `team_review`,
 `team_cancel` (a task or a consult), `team_board` (goal, contracts, decisions and risks, which survive a lead change).
@@ -80,7 +94,12 @@ remove contracts (`board_contract`), add risks and mark them mitigated or closed
 decisions. The task list below has filter pills (all, active, to review with a count, blocked), each row's state and
 dot (waiting on others, in review and asking stand out; the rest stay neutral), what it waits on (`waits for tk2`,
 `after tk2 ✓`), and a progress bar for a running task that reports a percentage; opened, a task in review offers the
-same approve and send-back actions. The consults follow. `team_consult` tells the
+same approve and send-back actions, and its last line (and every review card's) says what the task cost, from
+`result.metrics`, in a small dim line with only what was reported: `2m 14s · 12.4k tokens · $0.08`. The consults follow.
+Roles start from presets (`PRESETS`): the producer (offered only when editing the lead's role: consult first, write
+contracts, split the work into tasks with dependencies, check each hand-in), gameplay programmer, artist, game
+designer, sound designer, writer, tester and code reviewer. Picking the tester or the code reviewer switches the
+member to read-only; the switch in the role editor and in the team settings turns it off again. `team_consult` tells the
 lead when a member asked is busy with a task: its answer starts once that task ends.
 
 ## Risks and what guards them
@@ -105,7 +124,7 @@ lead when a member asked is busy with a task: its answer starts once that task e
 - `tests/acp-team-bridge.mjs`: real bridges with mock agents and an in-process hub.
 - `tests/acp-team-live.mjs` (in `npm run test:acp`): the full path through `wrangler dev`.
 
-Bridge 2.0.0 speaks the Phase 3 protocol (dependencies, `team_review`, the studio board) on top of Phase 2
+Bridge 2.1.0 adds task metrics and read-only members on top of 2.0.0, which speaks the Phase 3 protocol (dependencies, `team_review`, the studio board) on top of Phase 2
 (consults, questions, `task_submit`), and no longer reads `<handoff>`
 blocks; there is no fallback for older bridges in a team. Bridges older than 1.1.0 still work as solo agents; they need a restart to join a team. Bridges older than 1.3.0 work in
 teams but without the reconnect and clock fixes above; running the start command again updates them.

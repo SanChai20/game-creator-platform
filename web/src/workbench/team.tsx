@@ -4,21 +4,53 @@
 // tasks as they run.
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import { ago, t } from '../lib';
-import { Button, Segmented } from '../ui';
+import { ago, locale, num, t } from '../lib';
+import { Button, Segmented, Switch } from '../ui';
 import { Markdown } from './render';
-import { adoptConsult, cancelConsult, openQuestion, replyClarification, reviewTask, setContract, setRisk, taskActive, taskOpen, teamOp, turnOpen, type BridgeState, type Clarification, type ConsultThread, type Team, type TeamMember, type TeamTask } from './store';
+import { adoptConsult, cancelConsult, openQuestion, replyClarification, reviewTask, setContract, setRisk, taskActive, taskOpen, teamOp, turnOpen, type BridgeState, type Clarification, type ConsultThread, type TaskMetrics, type Team, type TeamMember, type TeamTask } from './store';
 
-/** Common roles in a small game studio, to start a member's description from (the creator can edit it). */
-export const PRESETS = () => [
-  { id: 'programmer', name: t('Gameplay programmer', '玩法程序'), role: t('Writes and fixes the game code: mechanics, controls, the game loop and the UI. Runs the game to check each change.', '编写和修复游戏代码：机制、操作、游戏循环和界面。每次改动后运行游戏检查。') },
-  { id: 'artist', name: t('Artist', '美术资源'), role: t('Makes and edits the art: sprites, textures, icons, backgrounds and UI images, in a consistent style. Keeps them in the art folder.', '制作和修改美术资源：精灵图、贴图、图标、背景和界面图片，保持风格统一，并放在美术文件夹中。') },
-  { id: 'designer', name: t('Game designer', '数值策划'), role: t('Designs levels, numbers and progression: difficulty, rewards, economy and pacing, kept in the data files.', '设计关卡、数值和成长：难度、奖励、经济和节奏，写在数据文件中。') },
-  { id: 'sound', name: t('Sound designer', '音效设计'), role: t('Makes sound effects and music and wires them into the game, with sensible volumes.', '制作音效和音乐，并以合适的音量接入游戏。') },
-  { id: 'writer', name: t('Writer', '文案编剧'), role: t('Writes the story, dialogue, item and level text, and store copy, in the game\'s voice.', '撰写故事、对白、物品与关卡文字以及商店文案，保持游戏的语气。') },
-  { id: 'tester', name: t('Tester', '测试专员'), role: t('Plays and tests the game, finds bugs and rough edges, and reports clear steps to reproduce them. Changes no game code.', '试玩并测试游戏，找出 bug 和体验问题，给出清晰的复现步骤。不修改游戏代码。') },
-  { id: 'reviewer', name: t('Code reviewer', '代码审查'), role: t('Reviews changes for bugs, performance and readability, and suggests fixes without making large rewrites.', '审查改动中的 bug、性能和可读性问题，提出修改建议，不做大规模重写。') },
+/** A role in a small game studio, to start a member's description from (the creator can edit it). `lead`: offered only
+ *  for the lead. `readonly`: the member starts read-only (it changes no files; the creator can switch that off). */
+export interface Preset { id: string; name: string; role: string; lead?: boolean; readonly?: boolean }
+export const PRESETS = (): Preset[] => [
+  { id: 'producer', lead: true, name: t('Producer', '制作人'), role: t('Leads the studio: talks the request through with the members it concerns before deciding, writes what everyone must match on the board as contracts, splits the work into tasks with their dependencies, acceptance criteria and folders, and checks each hand-in against its criteria before approving it.', '主导整个工作室：先与相关成员讨论再做决定，把所有人都要遵守的约定作为契约写到看板上，把工作拆成带依赖、验收标准和写入范围的任务，并在通过验收前对照标准逐项核对每份交付。') },
+  { id: 'programmer', name: t('Gameplay programmer', '玩法程序'), role: t('Writes and fixes the game code: mechanics, controls, the game loop and the UI. Follows the contracts on the board and runs the game to check each change before handing it in.', '编写和修复游戏代码：机制、操作、游戏循环和界面。遵守看板上的契约，每次改动在交付前都运行游戏检查。') },
+  { id: 'artist', name: t('Artist', '美术资源'), role: t('Makes and edits the art: sprites, textures, icons, backgrounds and UI images, in one consistent style and at the sizes and formats the board sets. Keeps them in the art folder.', '制作和修改美术资源：精灵图、贴图、图标、背景和界面图片，风格统一，尺寸与格式遵循看板约定，并放在美术文件夹中。') },
+  { id: 'designer', name: t('Game designer', '数值策划'), role: t('Designs levels, numbers and progression: difficulty, rewards, economy and pacing. Keeps them in the data files and explains each change and what it should do to the game.', '设计关卡、数值和成长：难度、奖励、经济和节奏。写在数据文件中，并说明每处改动的理由和预期效果。') },
+  { id: 'sound', name: t('Sound designer', '音效设计'), role: t('Makes sound effects and music and wires them into the game, with sensible volumes, short files and a consistent mood.', '制作音效和音乐并接入游戏，音量合适、文件精简、风格一致。') },
+  { id: 'writer', name: t('Writer', '文案编剧'), role: t('Writes the story, dialogue, item and level text, and store copy, in the game\'s voice, and keeps names and terms the same everywhere.', '撰写故事、对白、物品与关卡文字以及商店文案，保持游戏的语气，并让名称和术语前后一致。') },
+  { id: 'tester', readonly: true, name: t('Tester', '测试专员'), role: t('Plays and tests the game against each task\'s acceptance criteria, finds bugs and rough edges, and reports clear steps to reproduce them. Changes no files.', '对照每个任务的验收标准试玩和测试游戏，找出 bug 和体验问题，给出清晰的复现步骤。不修改任何文件。') },
+  { id: 'reviewer', readonly: true, name: t('Code reviewer', '代码审查'), role: t('Reviews changes for bugs, performance, readability and the board\'s contracts, and says what to fix and where. Changes no files.', '审查改动中的 bug、性能、可读性以及是否符合看板契约，指出要改什么、改在哪里。不修改任何文件。') },
 ];
+/** The presets for a member, or for the lead (the producer only there). */
+export const presetsFor = (isLead: boolean) => PRESETS().filter((p) => isLead || !p.lead);
+
+/** How long a task worked: "45s", "2m 14s", "1h 3m". */
+export function fmtDuration(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return t('{s}s', '{s} 秒', { s });
+  const m = Math.floor(s / 60);
+  if (m < 60) return t('{m}m {s}s', '{m} 分 {s} 秒', { m, s: s % 60 });
+  return t('{h}h {m}m', '{h} 小时 {m} 分', { h: Math.floor(m / 60), m: m % 60 });
+}
+/** A cost in its currency: "$0.08", and small ones to a tenth of a cent. */
+export function fmtCost(c: { amount: number; currency: string }): string {
+  const digits = c.amount > 0 && c.amount < 0.01 ? 4 : 2;
+  try { return new Intl.NumberFormat(locale(), { style: 'currency', currency: c.currency, minimumFractionDigits: 2, maximumFractionDigits: digits }).format(c.amount); }
+  catch { return `${c.amount.toFixed(digits)} ${c.currency}`; }
+}
+/** What a task cost, on one quiet line: "2m 14s · 12.4k tokens · $0.08", only what the agent reported. */
+export function metricsText(m: TaskMetrics): string {
+  const tokens = (m.inputTokens ?? 0) + (m.outputTokens ?? 0), parts = [fmtDuration(m.durationMs)];
+  if (m.inputTokens !== undefined || m.outputTokens !== undefined) parts.push(t('{n} tokens', '{n} tokens', { n: num(tokens) }));
+  if (m.cost) parts.push(fmtCost(m.cost));
+  return parts.join(' · ');
+}
+export function MetricsLine({ m }: { m?: TaskMetrics }) {
+  if (!m) return null;
+  const tip = [m.inputTokens !== undefined && t('{n} in', '输入 {n}', { n: m.inputTokens.toLocaleString(locale()) }), m.outputTokens !== undefined && t('{n} out', '输出 {n}', { n: m.outputTokens.toLocaleString(locale()) })].filter(Boolean).join(' · ');
+  return <p className="wb-metrics dim fs-xs tnum" title={tip || undefined}>{metricsText(m)}</p>;
+}
 
 const CAP_LABEL = (): Record<string, string> => ({
   images: t('Sees images', '看图'), audio: t('Hears audio', '听音频'), context: t('Reads attached files', '读取附件'), resume: t('Resumes sessions', '恢复会话'),
@@ -134,12 +166,14 @@ function MemberEdit({ team, m, caps }: { team: Team; m: TeamMember; caps: Record
         <b className="clip">{memberName(m)}</b>
         {m.name && <span className="dim fs-sm clip">{m.agent}</span>}
         {isLead && <span className="wb-lead">{t('Lead', '主导')}</span>}
+        {!isLead && m.readonly && <span className="wb-tag">{t('Read-only', '只读')}</span>}
         {!m.online && <span className="dim fs-sm">{t('not connected', '未连接')}</span>}
         {m.online && !m.canTeam && <span className="dim fs-sm">{t('restart it to update its connector', '重启它以更新连接程序')}</span>}
         <span className="grow" />
         {!m.online && <button className="linkish fs-sm" onClick={() => teamOp(team.place, 'forget', { member: m.key })}>{t('Forget', '移除')}</button>}
       </div>
-      {!isLead && (
+      {!isLead && <ReadonlySwitch checked={!!m.readonly} onChange={(v) => teamOp(team.place, 'member', { member: m.key, readonly: v })} />}
+      {!isLead && !m.readonly && (
         <label className="stack s"><span className="fs-sm">{t('Folders it may write in', '可写入的文件夹')} <span className="dim">{t('empty: anywhere in this folder. During a task, a file edit elsewhere is turned down. Commands it runs in a terminal are not limited by this.', '留空表示整个文件夹。执行任务时，编辑其他位置文件的请求会被拒绝。它在终端运行的命令不受此限制。')}</span></span>
           <input className="input mono" value={scope} placeholder="assets/art, assets/ui" aria-invalid={!!problem} onChange={(e) => setScope(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); save(); } else if (e.key === 'Escape' && dirty) { e.preventDefault(); e.stopPropagation(); revert(); } }} />
           {problem && <span className="fs-sm bad">{problem}</span>}
@@ -147,6 +181,16 @@ function MemberEdit({ team, m, caps }: { team: Team; m: TeamMember; caps: Record
       )}
       {m.caps.length > 0 && <div className="wb-caps" aria-label={t('What it can do', '能力')}>{m.caps.map((c) => caps[c] && <span key={c} className="wb-tag">{caps[c]}</span>)}</div>}
     </div>
+  );
+}
+
+/** A member's read-only switch: on, it changes no files during its tasks (as in a consult). */
+export function ReadonlySwitch({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <label className="row s fs-sm wb-readonly">
+      <Switch checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      <span>{t('Read-only', '只读')} <span className="dim">{t('it reads, runs checks and reports, but every request to change a file is turned down, and any change git sees is flagged.', '它可以阅读、检查并汇报，但任何修改文件的请求都会被拒绝，Git 发现的任何改动都会被标记为越界。')}</span></span>
+    </label>
   );
 }
 
@@ -203,7 +247,7 @@ export function ReviewActions({ team, task }: { team: Team; task: TeamTask }) {
  * check, the files that changed (named by its tool calls and seen by git), anything written outside its folders, and the
  * verdict. While the task waits for review, the creator can approve it or send it back here.
  */
-export function ReviewCard({ team, task, files }: { team: Team; task: TeamTask; files?: (list: string[]) => ReactNode }) {
+export function ReviewCard({ team, task, files, metrics = true }: { team: Team; task: TeamTask; files?: (list: string[]) => ReactNode; metrics?: boolean }) {
   const r = task.result;
   if (!r) return null;
   const tone = task.status === 'approved' ? 'good' : task.status === 'in_review' ? 'sig' : task.status === 'cancelled' || task.review ? '' : 'bad';
@@ -231,6 +275,7 @@ export function ReviewCard({ team, task, files }: { team: Team; task: TeamTask; 
       {r.outside.length > 0 && <p className="fs-sm wb-outside"><span className="badge bad plain">{t('Outside its folders', '越界写入')}</span> <span className="mono">{r.outside.join(', ')}</span></p>}
       {task.review?.comment && <p className="fs-sm"><span className="dim">{task.review.decision === 'approve' ? t('Review note', '验收备注') : t('Asked to change', '修改意见')} · </span>{task.review.comment}</p>}
       {task.status === 'in_review' && <ReviewActions team={team} task={task} />}
+      {metrics && <MetricsLine m={r.metrics} />}
     </div>
   );
 }
@@ -388,12 +433,13 @@ export function TeamPanel({ team, focus }: { team: Team; focus?: string }) {
                     {(x.dependsOn || []).length > 0 && <p className="row s wrapx"><span className="dim">{t('Depends on', '前置任务')}</span><DepTags team={team} task={x} /></p>}
                     {q && <ClarifyCard team={team} task={x} q={q} />}
                     {(x.clarifications || []).filter((c) => c !== q).map((c) => <p key={c.id}><span className="dim">{t('Asked', '请示')} · </span>{c.question.split('\n')[0]}{c.answer !== null ? <> <span className="dim">→ {whoAnswered(team, c.answeredBy)}:</span> {c.answer.split('\n')[0]}</> : <span className="dim"> · {t('Not answered', '未答复')}</span>}</p>)}
-                    {x.result ? <ReviewCard team={team} task={x} /> : (x.acceptanceCriteria || []).length > 0 && <div><span className="dim">{t('Criteria', '验收标准')}</span><ul className="wb-crit">{x.acceptanceCriteria!.map((c, i) => <li key={i}><span aria-hidden="true">–</span><span>{c}</span></li>)}</ul></div>}
+                    {x.result ? <ReviewCard team={team} task={x} metrics={false} /> : (x.acceptanceCriteria || []).length > 0 && <div><span className="dim">{t('Criteria', '验收标准')}</span><ul className="wb-crit">{x.acceptanceCriteria!.map((c, i) => <li key={i}><span aria-hidden="true">–</span><span>{c}</span></li>)}</ul></div>}
                     {x.status === 'in_review' && !x.result && <ReviewActions team={team} task={x} />}
                     {(x.writeScope || []).length > 0 && <p><span className="dim">{t('Writes in', '写入范围')} · </span><span className="mono">{x.writeScope!.join(', ')}</span></p>}
                     {x.note && <p className="dim">{x.note}</p>}
                     <p className="dim">{t('Given by {lead}', '由 {lead} 派发', { lead: keyName(team, x.by) })} · {ago(x.createdAt)}{x.requireReview === false ? ` · ${t('no review', '免验收')}` : ''}</p>
                     {taskOpen(x.status) && <div><Button size="sm" variant="ghost" onClick={() => teamOp(team.place, 'cancel_task', { task: x.id })}>{t('Cancel task', '取消任务')}</Button></div>}
+                    <MetricsLine m={x.result?.metrics} />
                   </div>
                 )}
               </li>

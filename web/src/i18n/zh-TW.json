@@ -4452,5 +4452,22 @@
  "Mitigated": "標記已緩解",
  "What could go wrong": "可能出現的問題",
  "Risk": "風險",
- "Decisions": "決策紀錄"
+ "Decisions": "決策紀錄",
+ "Producer": "製作人",
+ "Leads the studio: talks the request through with the members it concerns before deciding, writes what everyone must match on the board as contracts, splits the work into tasks with their dependencies, acceptance criteria and folders, and checks each hand-in against its criteria before approving it.": "主導整個工作室：先與相關成員討論再做決定，把所有人都要遵守的約定作為契約寫到看板上，把工作拆成帶依賴、驗收標準和寫入範圍的任務，並在通過驗收前對照標準逐項核對每份交付。",
+ "Writes and fixes the game code: mechanics, controls, the game loop and the UI. Follows the contracts on the board and runs the game to check each change before handing it in.": "編寫和修復遊戲程式碼：機制、操作、遊戲迴圈和介面。遵守看板上的契約，每次改動在交付前都執行遊戲檢查。",
+ "Makes and edits the art: sprites, textures, icons, backgrounds and UI images, in one consistent style and at the sizes and formats the board sets. Keeps them in the art folder.": "製作和修改美術資源：精靈圖、貼圖、圖示、背景和介面圖片，風格統一，尺寸與格式遵循看板約定，並放在美術資料夾中。",
+ "Designs levels, numbers and progression: difficulty, rewards, economy and pacing. Keeps them in the data files and explains each change and what it should do to the game.": "設計關卡、數值和成長：難度、獎勵、經濟和節奏。寫在資料檔中，並說明每處改動的理由和預期效果。",
+ "Makes sound effects and music and wires them into the game, with sensible volumes, short files and a consistent mood.": "製作音效和音樂並接入遊戲，音量合適、檔案精簡、風格一致。",
+ "Writes the story, dialogue, item and level text, and store copy, in the game's voice, and keeps names and terms the same everywhere.": "撰寫故事、對白、物品與關卡文字以及商店文案，保持遊戲的語氣，並讓名稱和術語前後一致。",
+ "Plays and tests the game against each task's acceptance criteria, finds bugs and rough edges, and reports clear steps to reproduce them. Changes no files.": "對照每個任務的驗收標準試玩和測試遊戲，找出 bug 和體驗問題，給出清楚的重現步驟。不修改任何檔案。",
+ "Reviews changes for bugs, performance, readability and the board's contracts, and says what to fix and where. Changes no files.": "審查改動中的 bug、效能、可讀性以及是否符合看板契約，指出要改什麼、改在哪裡。不修改任何檔案。",
+ "{s}s": "{s} 秒",
+ "{m}m {s}s": "{m} 分 {s} 秒",
+ "{h}h {m}m": "{h} 小時 {m} 分",
+ "{n} tokens": "{n} tokens",
+ "{n} in": "輸入 {n}",
+ "{n} out": "輸出 {n}",
+ "Read-only": "唯讀",
+ "it reads, runs checks and reports, but every request to change a file is turned down, and any change git sees is flagged.": "它可以閱讀、檢查並回報，但任何修改檔案的請求都會被拒絕，Git 發現的任何改動都會被標記為越界。"
 }

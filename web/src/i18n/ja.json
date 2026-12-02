@@ -4431,5 +4431,22 @@
  "Mitigated": "軽減済みにする",
  "What could go wrong": "起こりうる問題",
  "Risk": "リスク",
- "Decisions": "決定事項"
+ "Decisions": "決定事項",
+ "Producer": "プロデューサー",
+ "Leads the studio: talks the request through with the members it concerns before deciding, writes what everyone must match on the board as contracts, splits the work into tasks with their dependencies, acceptance criteria and folders, and checks each hand-in against its criteria before approving it.": "スタジオを率います。決める前に関係するメンバーと依頼について話し合い、全員が守るべき取り決めを契約としてボードに書き、作業を依存関係・受け入れ基準・フォルダ付きのタスクに分け、承認する前に各提出物を基準と照らし合わせて確認します。",
+ "Writes and fixes the game code: mechanics, controls, the game loop and the UI. Follows the contracts on the board and runs the game to check each change before handing it in.": "ゲームのコードを書いて直します：メカニクス、操作、ゲームループ、UI。ボードの契約に従い、提出する前に変更ごとにゲームを動かして確認します。",
+ "Makes and edits the art: sprites, textures, icons, backgrounds and UI images, in one consistent style and at the sizes and formats the board sets. Keeps them in the art folder.": "アートを作成・編集します：スプライト、テクスチャ、アイコン、背景、UI 画像を統一したスタイルで、ボードが決めたサイズと形式で作り、アートフォルダにまとめます。",
+ "Designs levels, numbers and progression: difficulty, rewards, economy and pacing. Keeps them in the data files and explains each change and what it should do to the game.": "レベル、数値、成長を設計します：難易度、報酬、経済、テンポ。データファイルにまとめ、変更ごとに理由とゲームへの狙いを説明します。",
+ "Makes sound effects and music and wires them into the game, with sensible volumes, short files and a consistent mood.": "効果音と音楽を作ってゲームに組み込みます。音量は適切に、ファイルは小さく、雰囲気は統一します。",
+ "Writes the story, dialogue, item and level text, and store copy, in the game's voice, and keeps names and terms the same everywhere.": "ストーリー、セリフ、アイテムやレベルのテキスト、ストアの文章をゲームの語り口で書き、名前や用語をどこでも揃えます。",
+ "Plays and tests the game against each task's acceptance criteria, finds bugs and rough edges, and reports clear steps to reproduce them. Changes no files.": "各タスクの受け入れ基準に沿ってゲームを遊んでテストし、バグや粗を見つけて、再現手順をはっきり報告します。ファイルは変更しません。",
+ "Reviews changes for bugs, performance, readability and the board's contracts, and says what to fix and where. Changes no files.": "変更をバグ、パフォーマンス、読みやすさ、ボードの契約の観点でレビューし、何をどこで直すべきかを伝えます。ファイルは変更しません。",
+ "{s}s": "{s}秒",
+ "{m}m {s}s": "{m}分 {s}秒",
+ "{h}h {m}m": "{h}時間 {m}分",
+ "{n} tokens": "{n} トークン",
+ "{n} in": "入力 {n}",
+ "{n} out": "出力 {n}",
+ "Read-only": "読み取り専用",
+ "it reads, runs checks and reports, but every request to change a file is turned down, and any change git sees is flagged.": "読む、チェックする、報告することはできますが、ファイルを変更する依頼はすべて断られ、git が検出した変更はすべて範囲外として示されます。"
 }

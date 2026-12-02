@@ -49,10 +49,20 @@ export const MAX_TASK_TEXT = 8000, MAX_TITLE = 120, MAX_SUMMARY = 2000, MAX_ROLE
 /** How long an agent may be gone (a network drop, a laptop lid) before its open tasks fail. */
 export const OFFLINE_GRACE_MS = 90_000;
 
-export interface Member { name: string; role: string; preset: string; scope: string[]; joinedAt: number; /** its agent's name when last seen, for when it is away */ agent?: string }
+export interface Member {
+  name: string; role: string; preset: string; scope: string[]; joinedAt: number;
+  /** its agent's name when last seen, for when it is away */ agent?: string;
+  /** Changes no file: during a task its bridge turns down every request but read, search, fetch and think (as in a
+   *  consult), and any change git sees is reported as outside its folders. Absent: false. */
+  readonly?: boolean;
+}
+/** What a task cost, as its member's bridge measured it. `durationMs`: the time it worked (waiting for an answer to its
+ *  question not counted). Tokens and cost only when the agent reports them (never a made-up 0); `cost` is this task's
+ *  share of what the agent reports for the whole session. */
+export interface TaskMetrics { durationMs: number; inputTokens?: number; outputTokens?: number; cost?: { amount: number; currency: string } }
 /** A member's report. `submitted`: it came from task_submit (false: the bridge took the end of what the member said,
  *  and the lead has to check it). `criteria`: the member's own check against what the task asked for. */
-export interface TaskResult { summary: string; files: string[]; outside: string[]; stopReason: string | null; submitted: boolean; criteria: { criterion: string; met: boolean; note: string }[] }
+export interface TaskResult { summary: string; files: string[]; outside: string[]; stopReason: string | null; submitted: boolean; criteria: { criterion: string; met: boolean; note: string }[]; metrics?: TaskMetrics }
 /** A member's question to the lead during a task (task_ask_lead), and the answer, from the lead or the creator. */
 export interface Clarification { id: string; askedAt: number; question: string; options: string[]; answeredAt: number | null; answeredBy: string | null; answer: string | null }
 export interface Task {
@@ -180,7 +190,7 @@ export function loadTeam(raw: unknown): Team {
   if (typeof r.lead === 'string') t.lead = r.lead;
   if (Number.isFinite(r.epoch)) t.epoch = Number(r.epoch);
   if (Number.isFinite(r.seq)) t.seq = Number(r.seq);
-  if (r.members && typeof r.members === 'object') for (const [k, m] of Object.entries(r.members)) if (m && typeof m === 'object') t.members[k] = { name: cleanLine(m.name, MAX_NAME), role: cleanText(m.role, MAX_ROLE), preset: cleanLine(m.preset, 30), scope: cleanScopes(m.scope), joinedAt: Number(m.joinedAt) || 0, ...(typeof m.agent === 'string' && m.agent ? { agent: cleanLine(m.agent, 60) } : {}) };
+  if (r.members && typeof r.members === 'object') for (const [k, m] of Object.entries(r.members)) if (m && typeof m === 'object') t.members[k] = { name: cleanLine(m.name, MAX_NAME), role: cleanText(m.role, MAX_ROLE), preset: cleanLine(m.preset, 30), scope: cleanScopes(m.scope), joinedAt: Number(m.joinedAt) || 0, ...(typeof m.agent === 'string' && m.agent ? { agent: cleanLine(m.agent, 60) } : {}), ...(m.readonly === true ? { readonly: true } : {}) };
   if (Array.isArray(r.order)) t.order = r.order.filter((k) => typeof k === 'string' && t.members[k]);
   for (const k of Object.keys(t.members)) if (!t.order.includes(k)) t.order.push(k);
   if (r.board && typeof r.board === 'object') {
@@ -541,9 +551,31 @@ export function taskUpdate(team: Team, fromKey: string, u: { taskId?: unknown; s
     submitted: r.submitted === true,
     criteria: cleanCriteria(r.criteria),
   };
+  const metrics = cleanMetrics(r.metrics);
+  if (metrics) task.result.metrics = metrics;
   delete task.progress;
   advanceDependencies(team, now);
   return task;
+}
+
+/** A count or an amount a bridge sent: a finite number, not negative; anything else is dropped. */
+const amount = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
+/** A task's metrics as its bridge sent them: without a valid duration there are none; a token count or a cost that is
+ *  not a finite number of at least 0 (or a cost without a currency) is left out, never stored as 0. */
+export function cleanMetrics(m: unknown): TaskMetrics | null {
+  if (!m || typeof m !== 'object') return null;
+  const x = m as Record<string, unknown>, d = amount(x.durationMs);
+  if (d === null) return null;
+  const out: TaskMetrics = { durationMs: Math.round(d) };
+  const i = amount(x.inputTokens), o = amount(x.outputTokens);
+  if (i !== null) out.inputTokens = Math.round(i);
+  if (o !== null) out.outputTokens = Math.round(o);
+  const c = x.cost as Record<string, unknown> | null | undefined;
+  if (c && typeof c === 'object') {
+    const a = amount(c.amount), cur = typeof c.currency === 'string' ? c.currency.trim().toUpperCase() : '';
+    if (a !== null && /^[A-Z0-9]{1,8}$/.test(cur)) out.cost = { amount: a, currency: cur };
+  }
+  return out;
 }
 
 /** A member's check of its work against the task's criteria (task_submit criteria_check). */
@@ -976,6 +1008,7 @@ export function configure(team: Team, live: Live[], op: Record<string, unknown>,
       if (op.role !== undefined) m.role = cleanText(op.role, MAX_ROLE);
       if (op.preset !== undefined) m.preset = cleanLine(op.preset, 30);
       if (sc) m.scope = sc.scopes;
+      if (typeof op.readonly === 'boolean') { if (op.readonly) m.readonly = true; else delete m.readonly; }
       return true;
     }
     case 'forget': {
@@ -1059,7 +1092,7 @@ function trim(team: Team) {
 // ----- what the views and the agents see ------------------------------------------------------------------------------
 export interface TeamView {
   place: string; active: boolean; lead: string | null; epoch: number;
-  members: { key: string; name: string; agent: string; agentId: string; role: string; preset: string; scope: string[]; caps: string[]; online: boolean; bridge: string | null; canTeam: boolean; ready: boolean }[];
+  members: { key: string; name: string; agent: string; agentId: string; role: string; preset: string; scope: string[]; readonly: boolean; caps: string[]; online: boolean; bridge: string | null; canTeam: boolean; ready: boolean }[];
   board: Team['board']; tasks: Task[]; rounds: number; paused: string | null; limits: Limits;
   consults: ConsultThread[]; consultRounds: number;
 }
@@ -1069,7 +1102,7 @@ export function view(place: string, team: Team, live: Live[]): TeamView {
     place, active: isActive(team, live), lead: team.lead, epoch: team.epoch,
     members: keys.map((k) => {
       const l = live.find((x) => x.key === k), m = team.members[k];
-      return { key: k, name: m.name, agent: agentName(team, k, live), agentId: l?.agentId || k, role: m.role, preset: m.preset, scope: m.scope, caps: l?.caps || [], online: !!l, bridge: l?.bridge || null, canTeam: !!l?.team, ready: !!l && isReady(l) };
+      return { key: k, name: m.name, agent: agentName(team, k, live), agentId: l?.agentId || k, role: m.role, preset: m.preset, scope: m.scope, readonly: m.readonly === true, caps: l?.caps || [], online: !!l, bridge: l?.bridge || null, canTeam: !!l?.team, ready: !!l && isReady(l) };
     }),
     board: team.board, tasks: team.tasks, rounds: team.rounds, paused: team.paused, limits: team.limits,
     consults: team.consults, consultRounds: team.consultRounds,

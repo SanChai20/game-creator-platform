@@ -52,7 +52,9 @@ export const taskActive = (s: TaskStatus) => s === 'queued' || s === 'running' |
 /** A task that has not ended: with its member, waiting for the tasks it depends on, or waiting for review. */
 export const taskOpen = (s: TaskStatus) => taskActive(s) || s === 'waiting_deps' || s === 'in_review';
 /** A member's report (task_submit): `submitted` false when the bridge took the end of what it said instead. */
-export interface TaskResult { summary: string; files: string[]; outside: string[]; stopReason: string | null; submitted?: boolean; criteria?: { criterion: string; met: boolean; note: string }[] }
+/** What a task cost, as its member's bridge measured it (bridge 2.1.0): only what the agent reported is there. */
+export interface TaskMetrics { durationMs: number; inputTokens?: number; outputTokens?: number; cost?: { amount: number; currency: string } }
+export interface TaskResult { summary: string; files: string[]; outside: string[]; stopReason: string | null; submitted?: boolean; criteria?: { criterion: string; met: boolean; note: string }[]; metrics?: TaskMetrics }
 /** A member's question to the lead during a task, and the answer (from the lead, or the creator on this page). */
 export interface Clarification { id: string; askedAt: number; question: string; options: string[]; answeredAt: number | null; answeredBy: string | null; answer: string | null }
 export interface TeamTask {
@@ -66,7 +68,7 @@ export interface ConsultTurn { id: string; to: string; question: string; status:
 /** A read-only discussion the lead holds with members before it hands out work. */
 export interface ConsultThread { id: string; topic: string; by: string; participants: string[]; status: 'open' | 'resolved' | 'cancelled'; turns: ConsultTurn[]; conclusion?: string; createdAt: number; updatedAt: number }
 export const turnOpen = (x: ConsultTurn) => x.status === 'queued' || x.status === 'running';
-export interface TeamMember { key: string; name: string; agent: string; agentId: string; role: string; preset: string; scope: string[]; caps: string[]; online: boolean; bridge: string | null; canTeam: boolean; ready?: boolean }
+export interface TeamMember { key: string; name: string; agent: string; agentId: string; role: string; preset: string; scope: string[]; readonly?: boolean; caps: string[]; online: boolean; bridge: string | null; canTeam: boolean; ready?: boolean }
 export interface TeamLimits { maxRounds: number; maxRework: number; timeoutMin: number; maxConsults: number }
 export interface Team {
   place: string; active: boolean; lead: string | null; epoch: number; members: TeamMember[];
