@@ -12,7 +12,9 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BridgeCore } from '../acp-bridge/core.mjs';
-import { TEAM_TOOLS, TEAM_TOOL_NAMES, TeamAgent, briefing, defang, inScope, parseHandoff, relPath, report, taskPrompt, writtenPaths } from '../acp-bridge/team.mjs';
+import { TEAM_TOOLS, TEAM_TOOL_NAMES, TeamAgent, briefing, commandOf, defang, gitChanged, gitSnapshot, inScope, parseHandoff, relPath, report, RISKY_COMMAND, taskPrompt, writtenPaths } from '../acp-bridge/team.mjs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 register('./ts-hook.mjs', import.meta.url);
 const T = await import('../src/acp-team.ts');
 
@@ -36,7 +38,7 @@ class Hub {
   from(a, m) {
     const now = Date.now(), live = this.live();
     if (m.type === 'caps') { a.caps = m.caps; return this.publish(); }
-    if (m.type === 'creator_turn') { if (T.creatorTurn(this.team, a.key)) this.publish(); return; }
+    if (m.type === 'creator_turn') { if (T.creatorTurn(this.team, a.key, { epoch: m.epoch, turnSeq: m.turnSeq, bridge: a.key })) this.publish(); return; }
     if (m.type === 'task_update') { if (T.taskUpdate(this.team, a.key, m, now)) this.publish(); return; }
     if (m.type === 'intervened') { if (T.intervened(this.team, live, a.key, m.summary, m.files, now)) this.publish(); return; }
     if (m.type !== 'team') { this.views.push({ from: a.key, ...m }); return; }
@@ -616,4 +618,193 @@ test('folders (audit S-03): no folders set means the team folder only; no reject
   assert.equal(out2.optionId, null, 'no reject option: cancelled, never allowed');
   release({ stopReason: 'end_turn' });
   await until(() => !m.current, 3000, 'ended');
+});
+
+// ----- V2 PR 2 (Tasks 1.3–1.6) -------------------------------------------------------------------------------------------
+/** A git repository with one commit, and a file already changed before any task. */
+function repo() {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'team-git-')));
+  const git = (...a) => execFileSync('git', a, { cwd: dir, stdio: 'pipe' });
+  git('init', '-q'); git('config', 'user.email', 't@t'); git('config', 'user.name', 't');
+  mkdirSync(join(dir, 'assets')); mkdirSync(join(dir, 'src'));
+  writeFileSync(join(dir, 'assets/a.png'), 'a'); writeFileSync(join(dir, 'src/game.js'), 'x'); writeFileSync(join(dir, 'src/old.js'), 'o');
+  git('add', '-A'); git('commit', '-qm', 'init');
+  writeFileSync(join(dir, 'src/old.js'), 'dirty before the task');
+  return dir;
+}
+
+test('git audit (Task 1.3): what a command changed outside the member\'s folders is in its report, named apart', async () => {
+  const dir = repo();
+  assert.equal(await gitSnapshot(realpathSync(mkdtempSync(join(tmpdir(), 'no-git-')))), null, 'no repository: no audit, no error');
+  const before = await gitSnapshot(dir);
+  assert.ok(before.has(join(dir, 'src/old.js')), 'a file changed before is in the snapshot');
+  const core = fakeCore({ cwd: dir }), m = new TeamAgent(core);
+  core.sessions.set('s1', { sessionId: 's1', attached: true, running: false });
+  m.sid = 's1';
+  // the member runs a shell command (no tool call names the files it writes): one file in its folder, one outside, one
+  // deleted, and the file that was already changed changed again
+  core.prompt = async (sid) => {
+    writeFileSync(join(dir, 'assets/b.png'), 'b'); writeFileSync(join(dir, 'src/hack.js'), 'h');
+    execFileSync('git', ['rm', '-q', '--cached', 'src/game.js'], { cwd: dir }); execFileSync('rm', [join(dir, 'src/game.js')]);
+    writeFileSync(join(dir, 'src/old.js'), 'changed again, longer than before');
+    m.onRecord(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '<handoff>\nstatus: done\nsummary: art\nfiles: assets/b.png\n</handoff>' } });
+    return { stopReason: 'end_turn' };
+  };
+  m.onHub({ type: 'team_state', you: 'codex', role: 'member', team: view([tk('tk1', 'queued')]) });
+  m.onHub({ type: 'task', task: tk('tk1', 'queued', { deadline: Date.now() + 60_000 }), now: Date.now() });
+  const end = await until(() => core.sent.find((x) => x.type === 'task_update' && x.status !== 'running'), 5000, 'report');
+  assert.equal(end.status, 'done');
+  assert.deepEqual([...end.result.files].sort(), ['assets/b.png', 'src/game.js', 'src/hack.js', 'src/old.js']);
+  assert.deepEqual([...end.result.outside].sort(), ['src/game.js', 'src/hack.js', 'src/old.js'], 'everything outside assets/ is flagged');
+  assert.match(end.note, /Changed on disk during the task without a tool call naming them/);
+  assert.match(end.note, /src\/hack\.js/);
+  // the helpers on their own
+  assert.deepEqual(gitChanged(null, before), [], 'no snapshot before: nothing claimed');
+  assert.deepEqual(gitChanged(new Map([['a', '1']]), new Map([['b', '1']])).sort(), ['a', 'b']);
+});
+
+test('risky commands (Task 1.3): a member limited to folders is asked with a warning; others are asked as before', () => {
+  for (const c of ['rm -rf build', 'mv a b', 'cp x ../y', 'sed -i s/a/b/ f', 'echo hi > ../out.txt', 'cat a | tee b', 'cd .. && ls', 'Remove-Item x', ['git', 'mv', 'a', 'b']]) assert.ok(RISKY_COMMAND.test(Array.isArray(c) ? c.join(' ') : c), String(c));
+  for (const c of ['npm test', 'node build.mjs 2>&1', 'ls -la', 'git status', 'grep -r foo src', 'npm run build -- --mode=x']) assert.ok(!RISKY_COMMAND.test(c), c);
+  assert.equal(commandOf({ rawInput: { command: ['rm', '-rf', 'x'] } }), 'rm -rf x');
+  const core = fakeCore(), m = new TeamAgent(core);
+  m.onHub({ type: 'team_state', you: 'codex', role: 'member', team: view([]) });
+  m.current = { sid: 's1', calls: new Map(), rejected: new Set(), blocked: new Set() };
+  const ask = (command) => m.filterAsk({ sessionId: 's1', toolCall: { toolCallId: 'c1', kind: 'execute', rawInput: { command } }, options: [{ optionId: 'n', kind: 'reject_once' }] });
+  assert.deepEqual(ask('rm -rf ../shared'), { warn: { kind: 'scope_command', scope: ['assets'] } });
+  assert.equal(ask('npm test'), null);
+  assert.equal(m.filterAsk({ sessionId: 'other', toolCall: { kind: 'execute', rawInput: { command: 'rm -rf x' } } }), null, 'not the task\'s session');
+  // no folders set: the whole team folder is the member's, nothing to warn about
+  m.onHub({ type: 'team_state', you: 'codex', role: 'member', team: view([], { members: view([]).members.map((x) => ({ ...x, scope: [] })) }) });
+  assert.equal(ask('rm -rf build'), null);
+});
+
+test('risky commands (Task 1.3): the bridge passes the request on with its warning, never answers it itself', () => {
+  const sent = [], written = [];
+  const core = new BridgeCore({ agent: { id: 'x', name: 'X', command: 'true', args: [] }, cwd: tmpdir(), send: (m) => sent.push(m) });
+  core.write = (m) => written.push(m);
+  core.session('s1', {});
+  core.team.filterAsk = () => ({ warn: { kind: 'scope_command', scope: ['assets'] } });
+  core.onAgentRequest({ jsonrpc: '2.0', id: 7, method: 'session/request_permission', params: { sessionId: 's1', toolCall: { toolCallId: 't1', kind: 'execute', rawInput: { command: 'rm x' } }, options: [{ optionId: 'y', kind: 'allow_once' }] } });
+  const ask = sent.find((m) => m.type === 'ask');
+  assert.deepEqual(ask.warning, { kind: 'scope_command', scope: ['assets'] });
+  assert.deepEqual(written, [], 'the creator answers');
+});
+
+test('wake (Task 1.4): a lead session from an earlier run is opened again; with none, the latest open one; else "Team updates"', async () => {
+  const setup = (sessions, caps = {}) => {
+    const core = fakeCore({ status: 'ready', init: { agentCapabilities: caps } }), lead = new TeamAgent(core, { wakeDelay: 5 });
+    for (const s of sessions) core.sessions.set(s.sessionId, { running: false, updatedAt: 0, ...s });
+    core.prompts = []; core.persisted = 0; core.persist = () => core.persisted++;
+    core.prompt = async (sid) => { core.prompts.push(sid); return { stopReason: 'end_turn' }; };
+    core.reopen = async (sid) => { core.sessions.get(sid).attached = true; };
+    core.withPlatform = (p) => p; core.after = (_m, _p, r) => core.sessions.set(r.sessionId, { sessionId: r.sessionId, attached: true, running: false, title: '' });
+    core.request = async (method) => { assert.equal(method, 'session/new'); return { sessionId: 'fresh' }; };
+    const state = (tasks) => lead.onHub({ type: 'team_state', you: 'claude', role: 'lead', team: view(tasks) });
+    return { core, lead, state };
+  };
+  // the creator's session is from before a restart, and the agent can load sessions: it is opened again and woken there
+  let x = setup([{ sessionId: 'old', attached: false }], { loadSession: true });
+  x.lead.leadSid = 'old';
+  x.state([tk('tk1', 'running')]); x.state([tk('tk1', 'done')]);
+  await until(() => x.core.prompts.length, 2000, 'wake');
+  assert.deepEqual(x.core.prompts, ['old']); assert.equal(x.core.sessions.get('old').attached, true);
+  // it cannot: the latest session that is open takes the reports, and is where the next ones go
+  x = setup([{ sessionId: 'old', attached: false }, { sessionId: 'a', attached: true, updatedAt: 1 }, { sessionId: 'b', attached: true, updatedAt: 2 }, { sessionId: 't', attached: true, team: true, updatedAt: 3 }]);
+  x.lead.leadSid = 'old';
+  x.state([tk('tk1', 'running')]); x.state([tk('tk1', 'done')]);
+  await until(() => x.core.prompts.length, 2000, 'wake');
+  assert.deepEqual(x.core.prompts, ['b']); assert.equal(x.lead.leadSid, 'b'); assert.ok(x.core.persisted);
+  // no session at all: a new one, "Team updates"
+  x = setup([]);
+  x.state([tk('tk1', 'running')]); x.state([tk('tk1', 'done')]);
+  await until(() => x.core.prompts.length, 2000, 'wake');
+  assert.deepEqual(x.core.prompts, ['fresh']); assert.equal(x.core.sessions.get('fresh').title, 'Team updates'); assert.equal(x.lead.leadSid, 'fresh');
+});
+
+test('wake (Task 1.4): one at a time; the session the creator looks at (focus_session) is where reports go', async () => {
+  const core = fakeCore({ status: 'ready', init: { agentCapabilities: { loadSession: true } } }), lead = new TeamAgent(core, { wakeDelay: 10_000 });
+  core.sessions.set('s1', { sessionId: 's1', attached: false, running: false });
+  core.sessions.set('s2', { sessionId: 's2', attached: true, running: false, updatedAt: 1 });
+  core.sessions.set('t', { sessionId: 't', attached: true, running: false, team: true });
+  core.persist = () => {}; core.prompts = [];
+  let opened = 0;
+  core.reopen = async (sid) => { opened++; await sleep(30); core.sessions.get(sid).attached = true; };
+  core.prompt = async (sid) => { core.prompts.push(sid); const s = core.sessions.get(sid); s.running = true; await sleep(20); s.running = false; return { stopReason: 'end_turn' }; };
+  lead.onHub({ type: 'team_state', you: 'claude', role: 'lead', team: view([tk('tk1', 'running')]) });
+  lead.leadSid = 's1';
+  lead.onHub({ type: 'team_state', you: 'claude', role: 'lead', team: view([tk('tk1', 'done')]) });
+  const [a, b] = await Promise.all([lead.wake(), lead.wake()]);
+  assert.deepEqual([a, b], [true, false], 'the second wake, while the first opens the session, does nothing');
+  assert.equal(opened, 1); assert.deepEqual(core.prompts, ['s1']);
+  // focus: only a lead, only its own sessions (not a task session, not one it does not have)
+  assert.equal(lead.focusSession('t'), false); assert.equal(lead.focusSession('nope'), false);
+  assert.equal(lead.focusSession('s2'), true); assert.equal(lead.leadSid, 's2');
+  const member = new TeamAgent(fakeCore());
+  member.core.sessions.set('s2', { sessionId: 's2', attached: true });
+  member.onHub({ type: 'team_state', you: 'codex', role: 'member', team: view([]) });
+  assert.equal(member.focusSession('s2'), false);
+  // and from a page, through the bridge
+  const real = new BridgeCore({ agent: { id: 'x', name: 'X', command: 'true', args: [] }, cwd: tmpdir(), send: () => {} });
+  real.session('mine', {});
+  real.team.onHub({ type: 'team_state', you: 'claude', role: 'lead', team: view([]) });
+  await real.onView({ type: 'focus_session', from: 'v1', sessionId: 'mine' });
+  assert.equal(real.team.leadSid, 'mine');
+});
+
+test('wake (Task 1.5): a lead made the lead again is not woken with what ended while it was not', async () => {
+  const core = fakeCore(), lead = new TeamAgent(core, { wakeDelay: 5 });
+  core.sessions.set('s1', { sessionId: 's1', attached: true, running: false });
+  core.prompts = []; core.prompt = async (sid) => { core.prompts.push(sid); return { stopReason: 'end_turn' }; };
+  const state = (role, epoch, tasks) => lead.onHub({ type: 'team_state', you: 'claude', role, team: view(tasks, { epoch }) });
+  state('lead', 1, [tk('tk1', 'running')]);
+  lead.leadSid = 's1';
+  // the creator made another agent the lead; the task it had handed out ended meanwhile
+  state('member', 2, [tk('tk1', 'running')]);
+  state('member', 2, [tk('tk1', 'done')]);
+  // and made it the lead again
+  state('lead', 3, [tk('tk1', 'done')]);
+  await sleep(40);
+  assert.deepEqual(core.prompts, [], 'no ghost wake');
+  // a new term while it stays the lead (the hub's epoch moved on): the same
+  state('lead', 3, [tk('tk1', 'done'), tk('tk2', 'running')]);
+  state('lead', 4, [tk('tk1', 'done'), tk('tk2', 'done')]);
+  await sleep(40);
+  assert.deepEqual(core.prompts, []);
+  // what ends in this term still wakes it
+  state('lead', 4, [tk('tk1', 'done'), tk('tk2', 'done'), tk('tk3', 'running')]);
+  state('lead', 4, [tk('tk1', 'done'), tk('tk2', 'done'), tk('tk3', 'done')]);
+  await until(() => core.prompts.length, 2000, 'wake');
+  assert.deepEqual(core.prompts, ['s1']);
+});
+
+test('creator_turn (Task 1.5): the lead\'s bridge numbers each message and names the lead term it was written in', () => {
+  const core = fakeCore(), lead = new TeamAgent(core);
+  lead.onHub({ type: 'team_state', you: 'claude', role: 'lead', team: view([], { epoch: 7 }) });
+  lead.beforePrompt('s1', [{ type: 'text', text: 'a' }]);
+  lead.beforePrompt('s1', [{ type: 'text', text: 'b' }]);
+  assert.deepEqual(core.sent.filter((m) => m.type === 'creator_turn'), [{ type: 'creator_turn', epoch: 7, turnSeq: 1 }, { type: 'creator_turn', epoch: 7, turnSeq: 2 }]);
+});
+
+test('pump (Task 1.6): a task that waited is checked again: made the lead meanwhile, it goes back; the latest lead names it', async () => {
+  const core = fakeCore(), m = new TeamAgent(core);
+  const s = { sessionId: 's1', attached: true, running: true };
+  core.sessions.set('s1', s); m.sid = 's1';
+  core.prompts = []; core.prompt = async (sid, _r, _s, o) => { core.prompts.push(o.task); return { stopReason: 'end_turn' }; };
+  m.onHub({ type: 'team_state', you: 'codex', role: 'member', team: view([tk('tk1', 'queued')]) });
+  m.onHub({ type: 'task', task: tk('tk1', 'queued', { deadline: Date.now() + 60_000 }), now: Date.now() });
+  await sleep(50);
+  // the creator is stepping in (the session is busy); meanwhile this agent is made the lead
+  m.onHub({ type: 'team_state', you: 'codex', role: 'lead', team: view([tk('tk1', 'queued')], { lead: 'codex' }) });
+  s.running = false;
+  await sleep(700);
+  assert.deepEqual(core.prompts, [], 'not run as the lead');
+  assert.deepEqual(m.queue.map((x) => x.id), ['tk1'], 'kept, until the hub ends it');
+  assert.equal(m.current, null);
+  assert.ok(!core.sent.some((x) => x.type === 'task_update'), 'nothing reported for it');
+  // a member again, now under another lead: it runs, named for the lead the hub says gives it now
+  const team = view([tk('tk1', 'queued', { by: 'gemini' })], { lead: 'gemini', members: [...view([]).members, { key: 'gemini', name: '', agent: 'Gemini', caps: [], scope: [], online: true, canTeam: true }] });
+  m.onHub({ type: 'team_state', you: 'codex', role: 'member', team });
+  await until(() => core.prompts.length, 2000, 'task');
+  assert.equal(core.prompts[0].from, 'Gemini');
 });

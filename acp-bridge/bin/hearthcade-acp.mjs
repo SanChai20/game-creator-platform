@@ -244,13 +244,14 @@ async function teamServer(req, res) {
 let ws = null, wsOpen = false;
 // what must reach the hub even when the connection is down for a moment: kept and sent once it is back (a member's
 // task reports are kept by the team itself and sent again then, see TeamAgent.resync)
-const KEEP = new Set(['intervened', 'creator_turn', 'task_update']);
+const KEEP = new Set(['intervened', 'creator_turn']);
 let outbox = [];
 const sendWs = (m) => {
   if (wsOpen) { try { ws.send(JSON.stringify(m)); } catch { /* reconnecting */ } }
   else if (KEEP.has(m.type)) { outbox.push(m); if (outbox.length > 50) outbox.shift(); }
-  // the hub lets the lead hand tasks only to an agent that has started: tell it when that changes
-  if (m.type === 'status' && wsOpen && readyOf() !== metaReady) sendMeta();
+  // the hub lets the lead hand tasks only to an agent that has started: tell it when that changes, once this connection
+  // was let in (before that, the meta sent when it opened is the one the hub is deciding on)
+  if (m.type === 'status' && wsOpen && admitted && readyOf() !== metaReady) sendMeta();
 };
 const readyOf = () => (core ? core.status === 'ready' : undefined);
 let metaReady;
@@ -284,6 +285,8 @@ if (systemFolder(cwd)) {
 }
 
 let attempt = 0, stopping = false, accepted = false, full = false;
+/** The workbench let the current connection in (accepted is whether it ever did, for what the terminal says). */
+let admitted = false;
 function connect() {
   // Node's WebSocket fires only "error", never "close", when the connection cannot open (server down or restarting),
   // so both handlers lead here and each socket schedules its retry once.
@@ -293,7 +296,7 @@ function connect() {
     // a socket this run already replaced (it reconnected) has nothing more to say (B-01)
     if (ws !== sock) return;
     if (retried || stopping) return; retried = true;
-    const was = wsOpen; wsOpen = false;
+    const was = wsOpen; wsOpen = false; admitted = false;
     if (code === 4419) { say(yellow('! ') + 'Replaced by a newer run in this folder. This one stops.'); shutdown(0); return; }
     if (code === 4430) { say(red('✗ ') + `${reason || 'This account cannot use the workbench now.'} Run the command again once it can.`); shutdown(1); return; }
     if (code === 4409 && starter) { say(red('✗ ') + `The workbench is already running in ${cwd} on this computer. Use that one, or run this in another folder.`); shutdown(1); return; }
@@ -316,7 +319,7 @@ function connect() {
   ws = sock;
   ws.onopen = () => {
     if (ws !== sock) return;
-    wsOpen = true; attempt = 0;
+    wsOpen = true; attempt = 0; admitted = false;
     // only the meta now: the rest waits until the workbench let this run in (P-07)
     sendMeta();
   };
@@ -331,7 +334,9 @@ function connect() {
       : 'Connected to the console. Leave this running while you work; press Ctrl+C to stop.'));
       // a folder's workbench starts again the agents that were working in it when it last stopped
       if (starter && !accepted) for (const a of store.agents()) launch({ agentId: a.id, instance: a.instance, restore: true });
-      accepted = true; full = false;
+      accepted = true; admitted = true; full = false;
+      // the agent started or stopped while the workbench was deciding: the hub hears it now
+      if (core && readyOf() !== metaReady) sendMeta();
       const kept = outbox; outbox = [];
       for (const k of kept) sendWs(k);
       if (core) { core.send(core.state()); core.team?.sendCaps(true); core.team?.resync(); }

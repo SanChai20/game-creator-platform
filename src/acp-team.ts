@@ -49,13 +49,16 @@ export interface Team {
   pausedRoot: string | null;
   /** The lead was picked by the workbench (not the creator), and when: a picked lead that never started gives way (B-11). */
   leadAuto?: boolean; leadSince?: number;
+  /** The last creator_turn taken in this lead term: the lead's bridge run and its number there, so one sent again (after
+   *  a reconnect) or late counts once (Task 1.5). Cleared when the lead changes. */
+  lastTurn: { bridge: string; seq: number } | null;
 }
 /** An agent connected now, as the hub knows it. `ready`: its agent has started (false while it downloads, starts, or after it exited). */
 export interface Live { bridge: string; key: string; agent: string; agentId: string; caps: string[]; team: boolean; at: number; ready?: boolean }
 const isReady = (l: Live) => l.ready !== false;
 
 export function newTeam(): Team {
-  return { v: 1, mode: 'lead', lead: null, epoch: 1, seq: 0, members: {}, order: [], board: { goal: '', decisions: [] }, tasks: [], rounds: 0, paused: null, limits: { ...DEFAULT_LIMITS }, offlineSince: {}, reworkExtra: {}, pausedRoot: null };
+  return { v: 1, mode: 'lead', lead: null, epoch: 1, seq: 0, members: {}, order: [], board: { goal: '', decisions: [] }, tasks: [], rounds: 0, paused: null, limits: { ...DEFAULT_LIMITS }, offlineSince: {}, reworkExtra: {}, pausedRoot: null, lastTurn: null };
 }
 
 /** Text from an agent or a page: no control characters but newlines and tabs, trimmed, at most `max` characters. */
@@ -127,6 +130,8 @@ export function loadTeam(raw: unknown): Team {
   if (r.reworkExtra && typeof r.reworkExtra === 'object') for (const [k, v] of Object.entries(r.reworkExtra)) if (Number.isFinite(v) && t.tasks.some((x) => x.id === k || x.root === k)) t.reworkExtra[k] = Number(v);
   if (typeof r.pausedRoot === 'string' && t.paused) t.pausedRoot = r.pausedRoot;
   if (r.leadAuto === true && t.lead) { t.leadAuto = true; t.leadSince = Number(r.leadSince) || 0; }
+  const lt = r.lastTurn as { bridge?: unknown; seq?: unknown } | null | undefined;
+  if (lt && typeof lt.bridge === 'string' && Number.isInteger(lt.seq)) t.lastTurn = { bridge: lt.bridge.slice(0, 64), seq: Number(lt.seq) };
   return t;
 }
 
@@ -190,12 +195,12 @@ export function join(team: Team, live: Live[], now: number): boolean {
   const pick = () => team.order.find((k) => canLead(k, true)) || team.order.find((k) => canLead(k, false));
   if (!team.lead || !team.members[team.lead]) {
     const first = pick();
-    if (first && first !== team.lead) { team.lead = first; team.leadAuto = true; team.leadSince = now; changed = true; }
+    if (first && first !== team.lead) { team.lead = first; team.leadAuto = true; team.leadSince = now; team.lastTurn = null; changed = true; }
   } else if (team.leadAuto && !canLead(team.lead, true) && now - (team.leadSince || 0) > LEAD_GRACE_MS && !team.tasks.some((x) => OPEN.has(x.status))) {
     // a lead the workbench picked that has not started (or left) for a while gives way to one that is running; one the
     // creator picked stays theirs to change
     const next = team.order.find((k) => k !== team.lead && canLead(k, true));
-    if (next) { team.lead = next; team.epoch++; team.leadSince = now; team.rounds = 0; changed = true; }
+    if (next) { team.lead = next; team.epoch++; team.leadSince = now; team.rounds = 0; team.lastTurn = null; changed = true; }
   }
   return changed;
 }
@@ -348,12 +353,20 @@ export function nextDeadline(team: Team): number | null {
   return Number.isFinite(at) ? at : null;
 }
 
-/** The creator wrote to the lead: a new message, so a new budget of hand-offs. */
-export function creatorTurn(team: Team, fromKey: string): boolean {
+/**
+ * The creator wrote to the lead: a new message, so a new budget of hand-offs. Each counts once: it names the lead term
+ * it was written in (`epoch`) and its number in the lead bridge's run (`turnSeq`, from 1). One from another term, or one
+ * this run already sent, is ignored, so a message sent again after a reconnect, or late, never lifts a pause the team
+ * came to since. Returns whether the team changed.
+ */
+export function creatorTurn(team: Team, fromKey: string, turn: { epoch?: unknown; turnSeq?: unknown; bridge: string }): boolean {
   if (fromKey !== team.lead) return false;
-  const changed = team.rounds !== 0 || team.paused !== null;
+  const seq = Number(turn.turnSeq);
+  if (Number(turn.epoch) !== team.epoch || !Number.isInteger(seq) || seq < 1) return false;
+  if (team.lastTurn && team.lastTurn.bridge === turn.bridge && seq <= team.lastTurn.seq) return false;
+  team.lastTurn = { bridge: String(turn.bridge).slice(0, 64), seq };
   unpause(team);
-  return changed;
+  return true;
 }
 /** The creator lets the team go on: a new budget, and one more redo for the chain that paused it. */
 function unpause(team: Team) {
@@ -388,7 +401,7 @@ export function setLead(team: Team, live: Live[], key: unknown, now: number): tr
   if (!l || !l.team) return fail('busy', 'Only a connected agent with an up-to-date bridge can lead.');
   if (!isReady(l)) return fail('busy', `${displayName(team, k, live)} has not started yet. Wait until it is running, then make it the lead.`);
   const from = team.lead;
-  team.lead = k; team.epoch++; team.leadAuto = false;
+  team.lead = k; team.epoch++; team.leadAuto = false; team.lastTurn = null;
   // tasks the new lead had as a member end (a lead takes no tasks); the others now report to it
   for (const x of team.tasks) if (OPEN.has(x.status)) {
     if (x.to === k) { x.status = 'cancelled'; x.endedAt = now; x.note = 'The creator made this agent the lead.'; }

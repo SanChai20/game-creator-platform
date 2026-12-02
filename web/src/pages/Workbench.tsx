@@ -7,7 +7,7 @@ import { ago, api, date, Fail, getLang, Link, navigate, num, query, t, useAct, u
 import { Badge, Button, Card, Code, Label, Modal, Notice, PageHeader } from '../ui';
 import { Sk, Skeleton, SkBtn, SkRows, SkT, SkText } from '../ui/skeleton';
 import { StartCommand } from './Creators';
-import { agentTitle, answer, cancel, connWhy, fold, launchAgent, MAX_SEND, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type ToolCall } from '../workbench/store';
+import { agentTitle, answer, cancel, connWhy, focusSession, fold, launchAgent, MAX_SEND, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type ToolCall } from '../workbench/store';
 import { MemberBar, PRESETS, SteppingIn, TeamPanel, TeamPaused, TeamSettings, idleReason, memberName, shownTeams, teamOf } from '../workbench/team';
 import { Diff, diffLines, Markdown } from '../workbench/render';
 import REGISTRY from '../workbench/registry.json';
@@ -533,6 +533,8 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, ov, ovF
   // the tree groups a folder's agents while the team has more than one member, even if only one is online now, so its
   // tasks, settings and Forget stay in reach; who leads whom still follows the online members
   const shown = shownTeams(teams), tm = teamOf(shown, b);
+  // the lead's session the creator is looking at is where its members' reports wake it (Task 1.4)
+  useEffect(() => { if (tm?.role === 'lead' && s && !s.team && s.attached) focusSession(b.info.id, s.sessionId); }, [b.info.id, s?.sessionId, s?.attached, tm?.role]);
   const grouped = teams.filter((x) => x.members.length >= 2 && x.members.some((m) => m.online && m.bridge && bridges.some((y) => y.info.id === m.bridge)));
   const otherAsks = bridges.filter((x) => x !== b && x.asks.size).length;
   // "Add" sits on the Members header of a team, or in the panel's head while there is no team yet
@@ -1625,6 +1627,7 @@ function AskCard({ b, a }: { b: BridgeState; a: Ask }) {
       {Array.isArray(tc.locations) && tc.locations.length > 0 && <div className="wb-locs">{tc.locations.map((l: any, i: number) => <span key={i} className="wb-chip mono">{rel(b.info.cwd, l.path)}{l.line ? `:${l.line}` : ''}</span>)}</div>}
       {diffs.slice(0, 3).map((d: any, i: number) => <Diff key={i} path={rel(b.info.cwd, d.path)} oldText={d.oldText ?? null} newText={String(d.newText ?? '')} />)}
       {tc.rawInput && typeof tc.rawInput === 'object' && 'command' in tc.rawInput && <pre className="wb-pre small">{String((tc.rawInput as any).command)}</pre>}
+      {a.warning?.kind === 'scope_command' && <Notice tone="bad" title={t('This command may write outside the agent\'s folders', '此命令可能写入该智能体文件夹之外')}>{t('It may only write in {folders}. Allow it only if it stays there; the files it changes are listed in its report.', '它只能写入 {folders}。仅在命令不越界时允许；它改动的文件会列在汇报中。', { folders: a.warning.scope.join(', ') })}</Notice>}
       <div className="row wrapx">
         {opts.map((o) => { const k = keyOf(opts, o); return <Button key={o.optionId} size="sm" variant={o.kind.startsWith('allow') ? (o.kind === 'allow_once' ? 'primary' : undefined) : 'ghost'} onClick={() => answer(b.info.id, a.key, o.optionId)} aria-keyshortcuts={k || undefined}>{o.name}{k && <kbd className="wb-kbd">{k}</kbd>}</Button>; })}
       </div>

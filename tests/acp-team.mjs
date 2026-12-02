@@ -20,6 +20,9 @@ const { AcpHub, CLOSE } = await import('../src/acp.ts');
 
 const live = (key, extra = {}) => ({ bridge: 'b-' + key, key, agent: key[0].toUpperCase() + key.slice(1), agentId: key, caps: [], team: true, at: extra.at ?? 0, ...extra });
 const NOW = 1_700_000_000_000;
+/** A message from the creator to the lead, as the lead's bridge reports it: this lead term, the next number of its run. */
+let turnSeq = 0;
+const turn = (team, key) => T.creatorTurn(team, key, { epoch: team.epoch, turnSeq: ++turnSeq, bridge: 'b-' + key });
 function setup(keys = ['claude', 'codex', 'gemini']) {
   const team = T.newTeam(), l = keys.map((k, i) => live(k, { at: i }));
   T.join(team, l, NOW);
@@ -105,9 +108,9 @@ test('limits: tasks per message pause the team; the creator\'s next message or "
   assert.equal(over.code, 'limit');
   assert.match(team.paused, /3 tasks/);
   assert.equal(T.dispatch(team, l, 'claude', { to: 'codex', task: 'again' }, NOW).code, 'paused', 'stays paused');
-  assert.equal(T.creatorTurn(team, 'codex'), false, 'only the lead\'s creator turn counts');
+  assert.equal(turn(team, 'codex'), false, 'only the lead\'s creator turn counts');
   assert.ok(team.paused);
-  assert.equal(T.creatorTurn(team, 'claude'), true);
+  assert.equal(turn(team, 'claude'), true);
   assert.equal(team.paused, null); assert.equal(team.rounds, 0);
   assert.ok(T.dispatch(team, l, 'claude', { to: 'codex', task: 'again' }, NOW).task);
   for (let i = 0; i < 2; i++) T.dispatch(team, l, 'claude', { to: 'gemini', task: 'more' + i }, NOW);
@@ -252,7 +255,7 @@ test('the task list keeps its size: old finished tasks go, open ones stay', () =
   T.configure(team, l, { op: 'limits', limits: { maxRounds: 50 } }, NOW);
   const open = T.dispatch(team, l, 'claude', { to: 'gemini', task: 'long one' }, NOW).task;
   for (let i = 0; i < 70; i++) {
-    if (team.rounds >= 50) T.creatorTurn(team, 'claude');
+    if (team.rounds >= 50) turn(team, 'claude');
     const r = T.dispatch(team, l, 'claude', { to: 'codex', task: 'n' + i }, NOW).task;
     T.taskUpdate(team, 'codex', { taskId: r.id, status: 'done' }, NOW);
   }
@@ -288,7 +291,7 @@ test('fuzz: whatever agents and pages send, at most one lead, a task\'s status o
     switch (Math.floor(rnd() * 9)) {
       case 0: case 1: T.dispatch(team, l, rnd() > 0.3 ? team.lead : who, { to: pick([...keys, 'x', '']), task: pick(['do it', '', 'x'.repeat(50)]), revises: rnd() > 0.7 ? pick(team.tasks)?.id : undefined }, now); break;
       case 2: { const t = pick(team.tasks); if (t) T.taskUpdate(team, rnd() > 0.2 ? t.to : who, { taskId: t.id, status: pick(['running', 'done', 'failed', 'blocked', 'zzz']) }, now); break; }
-      case 3: T.creatorTurn(team, who); break;
+      case 3: turn(team, who); break;
       case 4: T.configure(team, l, { op: pick(['mode', 'lead', 'resume', 'limits', 'member', 'forget']), mode: pick(['lead', 'parallel']), member: who, limits: { maxRounds: rnd() * 60 }, name: 'n' }, now); break;
       case 5: T.sweep(team, l, now); break;
       case 6: { const t = pick(team.tasks); if (t) T.cancelTask(team, t.id, rnd() > 0.5 ? { creator: true } : { lead: who }, now); break; }
@@ -311,7 +314,7 @@ test('fuzz: whatever agents and pages send, at most one lead, a task\'s status o
 test('the relay forwards only a page\'s own kinds of message to an agent, and keys teams by the machine\'s link', () => {
   // the source is checked as text (the Worker module imports cloudflare:workers): a page cannot send the hub's messages
   const text = require_('src/acp.ts');
-  assert.match(text, /VIEW_TO_BRIDGE = new Set\(\['hello', 'transcript', 'rpc', 'cancel', 'answer', 'restart', 'launch', 'quit'\]\)/);
+  assert.match(text, /VIEW_TO_BRIDGE = new Set\(\['hello', 'transcript', 'rpc', 'cancel', 'answer', 'restart', 'launch', 'quit', 'focus_session'\]\)/);
   assert.match(text, /if \(!VIEW_TO_BRIDGE\.has\(m\.type\)\) return;/);
   assert.match(require_('src/acp-team.ts'), /return String\(link\) \+ '\|' \+ folderKey\(meta\.cwd, meta\.os\)/);
   assert.match(text, /export const \{ teamPlace, memberKey, folderKey, agentPlaceKey \} = Team;/);
@@ -377,7 +380,7 @@ test('redos count the whole chain, and "continue" after a redo pause allows one 
   T.taskUpdate(team, 'codex', { taskId: t4.task.id, status: 'done' }, NOW);
   assert.equal(T.dispatch(team, l, 'claude', { to: 'codex', task: 'again', revises: t4.task.id }, NOW).code, 'limit', 'and only one');
   // kept across a reload
-  T.creatorTurn(team, 'claude');
+  turn(team, 'claude');
   assert.equal(T.loadTeam(JSON.parse(JSON.stringify(team))).reworkExtra[t1.id], 2);
 });
 
@@ -527,4 +530,34 @@ test('the hub: a run replaced by a newer one in its folder is stopped and its OA
   assert.match(stop[0], /RETURNING grant_id/); assert.deepEqual(stop[1].slice(1), ['b-old', 'u1']);
   assert.ok(!kv.has('grant:u1:g-old') && !kv.has('token:u1:g-old:t1'), 'the old run\'s grant and its tokens are gone');
   assert.ok(kv.has('grant:u1:g-new'), 'nothing else is revoked');
+});
+
+// ----- V2 PR 2: a creator's message counts once (Task 1.5) ----------------------------------------------------------------
+test('creator_turn: once per message; one sent again, late, or from an older lead term is ignored', () => {
+  const { team, l } = setup(['claude', 'codex']);
+  const at = (epoch, turnSeq, bridge = 'run-1') => T.creatorTurn(team, 'claude', { epoch, turnSeq, bridge });
+  const pause = () => { team.paused = 'Paused.'; team.rounds = 5; };
+  pause();
+  assert.equal(at(team.epoch, 1), true); assert.equal(team.paused, null); assert.equal(team.rounds, 0);
+  // the same message again (the outbox after a reconnect) does not lift a pause the team came to since
+  pause();
+  assert.equal(at(team.epoch, 1), false); assert.equal(team.paused, 'Paused.');
+  assert.equal(at(team.epoch, 0), false, 'numbers start at 1');
+  assert.equal(at(team.epoch, 'x'), false); assert.equal(at(undefined, 2), false, 'a bridge that names no term (older) is ignored');
+  assert.equal(at(team.epoch - 1, 2), false, 'an older lead term');
+  assert.equal(at(team.epoch, 2), true, 'the next message');
+  // the lead's bridge started again: its numbers start again, and its first message counts
+  pause();
+  assert.equal(at(team.epoch, 1, 'run-2'), true);
+  assert.deepEqual(team.lastTurn, { bridge: 'run-2', seq: 1 });
+  // kept with the team
+  assert.deepEqual(T.loadTeam(JSON.parse(JSON.stringify(team))).lastTurn, { bridge: 'run-2', seq: 1 });
+  assert.equal(T.loadTeam({ lastTurn: { bridge: 3, seq: 1 } }).lastTurn, null);
+  // a new lead: a new term, and nothing the old one sent counts
+  const before = team.epoch;
+  assert.equal(T.setLead(team, l, 'codex', NOW), true);
+  assert.equal(team.epoch, before + 1); assert.equal(team.lastTurn, null);
+  assert.equal(at(before, 2, 'run-2'), false, 'not the lead');
+  assert.equal(T.creatorTurn(team, 'codex', { epoch: before, turnSeq: 1, bridge: 'b' }), false, 'the term before it led');
+  assert.equal(T.creatorTurn(team, 'codex', { epoch: team.epoch, turnSeq: 1, bridge: 'b' }), true);
 });

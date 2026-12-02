@@ -338,7 +338,7 @@ export const acpCleanupStmts = (env: Env, t: number) => [
 // ----- the relay ---------------------------------------------------------------------------------------------------------
 type Tag = { kind: 'view' | 'bridge'; id: string; uid: string; link?: string; login?: string; starter?: boolean; accepted?: boolean; meta?: Record<string, unknown> | null; at: number; seen?: number; caps?: string[] };
 /** What a page may send to an agent's bridge. Everything else from a page (a task, a team's state) is the hub's to send. */
-const VIEW_TO_BRIDGE = new Set(['hello', 'transcript', 'rpc', 'cancel', 'answer', 'restart', 'launch', 'quit']);
+const VIEW_TO_BRIDGE = new Set(['hello', 'transcript', 'rpc', 'cancel', 'answer', 'restart', 'launch', 'quit', 'focus_session']);
 /** What the hub tells agents about their capabilities: a fixed vocabulary, nothing an agent can make up. */
 const CAPS = new Set(['images', 'audio', 'context', 'resume', 'terminal', 'edits', 'web', 'search', 'makes_images', 'hearthcade']);
 /** The text a bridge may say about itself, and how long each may be: anything else (an object, a long string) is dropped,
@@ -683,7 +683,7 @@ export class AcpHub extends DurableObject<Env> {
     if (!place || !me) return reply(false, { error: 'This agent is not in a folder the workbench knows yet.' });
     const team = await this.team(place), live = this.live(place), now = Date.now();
     Team.join(team, live, now);
-    if (m.type === 'creator_turn') { if (Team.creatorTurn(team, me)) { await this.saveTeam(place, team); await this.publish([place]); } return; }
+    if (m.type === 'creator_turn') { if (Team.creatorTurn(team, me, { epoch: m.epoch, turnSeq: m.turnSeq, bridge: t.id })) { await this.saveTeam(place, team); await this.publish([place]); } return; }
     if (m.type === 'task_update') {
       const task = Team.taskUpdate(team, me, m as any, now);
       if (task) { await this.saveTeam(place, team); await this.publish([place]); }

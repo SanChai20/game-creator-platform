@@ -343,7 +343,7 @@ export class BridgeCore {
       const params = msg.params || {};
       // during a team task, a write outside the member's folders is turned down without asking
       const no = this.team?.filterAsk(params);
-      if (no) {
+      if (no && !no.warn) {
         if (params.toolCall?.toolCallId) this.record(params.sessionId, { sessionUpdate: 'tool_call_update', ...params.toolCall });
         this.record(params.sessionId, { sessionUpdate: '_notice', text: no.note });
         // the agent's own "reject" when it offers one; else the ask is cancelled, never allowed (S-03)
@@ -354,7 +354,8 @@ export class BridgeCore {
       this.asks.set(key, { agentId: msg.id, sessionId: params.sessionId, params, at: Date.now(), reply });
       // the tool call it is about shows up in the transcript as well, with its title and content
       if (params.toolCall?.toolCallId) this.record(params.sessionId, { sessionUpdate: 'tool_call_update', ...params.toolCall });
-      this.send({ type: 'ask', key, sessionId: params.sessionId, params });
+      // a member limited to folders runs a command that looks like it writes: the creator decides, warned (Task 1.3)
+      this.send({ type: 'ask', key, sessionId: params.sessionId, params, ...(no?.warn ? { warning: no.warn } : {}) });
       return;
     }
     // fs/*, terminal/*, elicitation and anything newer: not offered in initialize, so refused
@@ -470,6 +471,8 @@ export class BridgeCore {
       case 'cancel': return this.cancel(String(m.sessionId || ''));
       case 'answer': return this.answer(String(m.key || ''), m.optionId ?? null, from);
       case 'rpc': return this.rpc(m, from);
+      // the creator is looking at this session: as the lead, reports wake it there (Task 1.4)
+      case 'focus_session': this.team?.focusSession(String(m.sessionId || '')); return;
     }
   }
 

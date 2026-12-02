@@ -4364,5 +4364,7 @@
  "Use whole numbers: tasks 1 to 50, redos 0 to 5, minutes 2 to 120.": "整数で入力してください: タスク 1〜50、やり直し 0〜5、分 2〜120。",
  "\"{x}\" is not a folder inside this one. Write a path like assets/art.": "「{x}」はこのフォルダー内のフォルダーではありません。assets/art のようなパスを書いてください。",
  "The agent is still working on your last message": "エージェントはまだ前のメッセージに取り組んでいます",
- "decision must be \"approve\" or \"deny\".": "decision は \"approve\" か \"deny\" のどちらかです。"
+ "decision must be \"approve\" or \"deny\".": "decision は \"approve\" か \"deny\" のどちらかです。",
+ "This command may write outside the agent's folders": "このコマンドはエージェントのフォルダ外に書き込む可能性があります",
+ "It may only write in {folders}. Allow it only if it stays there; the files it changes are listed in its report.": "書き込めるのは {folders} だけです。そこから出ない場合にのみ許可してください。変更したファイルは報告に表示されます。"
 }

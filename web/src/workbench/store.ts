@@ -7,6 +7,8 @@ import { useSyncExternalStore } from 'react';
 export interface BridgeInfo { id: string; link?: string; at: number; agent?: string; agentId?: string; host?: string; cwd?: string; os?: string; version?: string; startedAt?: number; launch?: boolean; child?: boolean; starter?: boolean }
 export interface SessionInfo {
   sessionId: string; title: string; cwd: string; createdAt: number; updatedAt: number; running: boolean; attached: boolean; stopReason: string | null; trimmed?: boolean;
+  /** A member's task session (its bridge made it for the lead's tasks). */
+  team?: boolean;
   modes: { currentModeId: string; availableModes: { id: string; name: string; description?: string }[] } | null;
   configOptions: ConfigOption[] | null;
   models: { currentModelId: string; availableModels: { modelId: string; name: string; description?: string }[] } | null;
@@ -16,7 +18,9 @@ export interface SessionInfo {
 /** While an agent starts: its first download (npx), the last line it printed, and whether it looks stuck. */
 export interface StartProgress { phase: 'starting' | 'downloading'; bytes: number; total: number | null; line: string; stalled: boolean }
 export interface ConfigOption { id: string; name: string; description?: string; category?: string; type: string; currentValue: string | boolean; options?: ({ value: string; name: string; description?: string } | { group: string; name: string; options: { value: string; name: string; description?: string }[] })[] }
-export interface Ask { key: string; sessionId: string; params: { toolCall?: Record<string, any>; options: { optionId: string; name: string; kind: string }[] } }
+export interface Ask { key: string; sessionId: string; params: { toolCall?: Record<string, any>; options: { optionId: string; name: string; kind: string }[] };
+  /** The bridge's warning: a member limited to folders runs a command that looks like it writes. */
+  warning?: { kind: 'scope_command'; scope: string[] } }
 export interface Entry { sessionUpdate: string; [k: string]: any }
 export interface AgentInit {
   protocolVersion: number; agentInfo?: { name: string; title?: string; version?: string };
@@ -184,7 +188,7 @@ function onMessage(m: any) {
       b.transcripts.set(m.sessionId, list);
       break;
     }
-    case 'ask': b.asks.set(m.key, { key: m.key, sessionId: m.sessionId, params: m.params }); break;
+    case 'ask': b.asks.set(m.key, { key: m.key, sessionId: m.sessionId, params: m.params, ...(m.warning?.kind === 'scope_command' && Array.isArray(m.warning.scope) ? { warning: { kind: 'scope_command' as const, scope: m.warning.scope.map(String).slice(0, 8) } } : {}) }); break;
     case 'answered': {
       b.asks.delete(m.key); b.answered.set(m.key, m.optionId);
       // only the latest answers are worth keeping (a page that stays open for days would keep them all)
@@ -290,6 +294,8 @@ export function onLaunchFail(fn: (f: LaunchFail) => void): () => void { launchFa
 export const quitAgent = (b: string) => send({ b, type: 'quit' });
 export const answer = (b: string, key: string, optionId: string | null) => send({ b, type: 'answer', key, optionId });
 export const cancel = (b: string, sessionId: string) => send({ b, type: 'cancel', sessionId });
+/** The creator is looking at this session of the lead: the members' reports wake the lead there. */
+export const focusSession = (b: string, sessionId: string) => send({ b, type: 'focus_session', sessionId });
 export const restart = (b: string, force = false) => send({ b, type: 'restart', ...(force ? { force: true } : {}) });
 /** A change to a folder's team from the creator (src/acp-team.ts, configure): mode, lead, a member's name, role or folders, limits. */
 export const teamOp = (place: string, op: string, args: Record<string, unknown> = {}) => send({ type: 'team', place, op, ...args });
