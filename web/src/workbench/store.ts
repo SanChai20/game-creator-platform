@@ -107,16 +107,19 @@ const pending = new Map<string, { resolve: (v: any) => void; reject: (e: any) =>
 const listeners = new Set<Listener>();
 let teams: Team[] = [];
 let templates: TeamTemplate[] = [];
+/** A template's missing agents being started in a folder (startMembers), by the folder's place. */
+export interface StartRun { place: string; current: string | null; i: number; n: number; started: number; failed: string[]; done: boolean; at: number }
+let starts = new Map<string, StartRun>();
 /** The hub has said which teams there are since this page connected (before that, an agent's role is not known). */
 let teamsKnown = false;
 export type TeamError = { place: string; error: string; at: number } | null;
 let teamError: TeamError = null;
-let snapshot: { ver: number; conn: Conn; bridges: Map<string, BridgeState>; teams: Team[]; teamError: TeamError; teamsKnown: boolean; templates: TeamTemplate[] } = { ver: 0, conn, bridges, teams, teamError, teamsKnown, templates };
+let snapshot: { ver: number; conn: Conn; bridges: Map<string, BridgeState>; teams: Team[]; teamError: TeamError; teamsKnown: boolean; templates: TeamTemplate[]; starts: Map<string, StartRun> } = { ver: 0, conn, bridges, teams, teamError, teamsKnown, templates, starts };
 
 function changed() {
   if (frame) return;
   // a fast stream sends hundreds of chunks a second: the page draws them once a frame
-  frame = requestAnimationFrame(() => { frame = 0; ver++; snapshot = { ver, conn, bridges, teams, teamError, teamsKnown, templates }; listeners.forEach((f) => f()); });
+  frame = requestAnimationFrame(() => { frame = 0; ver++; snapshot = { ver, conn, bridges, teams, teamError, teamsKnown, templates, starts }; listeners.forEach((f) => f()); });
 }
 const send = (m: unknown) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); };
 
@@ -312,7 +315,7 @@ function subscribe(f: Listener) {
       clearTimeout(timer); clearInterval(ping); ping = 0;
       const s = ws; ws = null; try { s?.close(); } catch { /* closed */ }
       for (const [k, p] of pending) { pending.delete(k); p.reject(new Error('The workbench page closed.')); }
-      bridges.clear(); teams = []; templates = []; teamsKnown = false; teamError = null; conn = 'closed';
+      bridges.clear(); teams = []; templates = []; starts = new Map(); teamsKnown = false; teamError = null; conn = 'closed';
     }, 3000);
   };
 }
@@ -375,6 +378,40 @@ export const importTemplate = (template: unknown) => templateCall<{ template: Te
 export const deleteTemplate = (id: string) => templateCall<unknown>('delete', { id });
 /** Sets a folder's team up from a template; says which of its agents are not connected there. */
 export const applyTemplate = (place: string, id: string) => templateCall<{ missing: MissingMember[] }>('apply', { place, id });
+/** How long one agent may take to connect and start (a first download included) before the next one starts. */
+const START_WAIT_MS = 4 * 60_000;
+/**
+ * Starts a template's agents that are not running in a folder, one at a time: each only once the one before has
+ * connected and started (or failed). Runs of one agent started together can take the same run number (only one is let
+ * in), and first downloads in one folder at once can trip over each other. It runs here, not in a panel, so closing
+ * the panel (a click anywhere else) does not lose track of it; its progress is in the snapshot (`starts`).
+ */
+export async function startMembers(place: string, launcher: string, list: { agentId: string; label: string }[], words = { timeout: 'it did not connect in time' }): Promise<StartRun> {
+  const run: StartRun = { place, current: null, i: 0, n: list.length, started: 0, failed: [], done: false, at: Date.now() };
+  const set = (x: Partial<StartRun>) => { Object.assign(run, x); starts = new Map(starts).set(place, { ...run }); changed(); };
+  const from = bridges.get(launcher)?.info;
+  const inFolder = (x: BridgeState) => x.info.link === from?.link && x.info.cwd === from?.cwd;
+  for (const [i, m] of list.entries()) {
+    set({ current: m.label, i: i + 1 });
+    const before = new Set(bridges.keys());
+    let why: string | null = null;
+    const off = onLaunchFail((f) => { if (f.agentId === m.agentId) why = f.error; });
+    try {
+      await launchAgent(launcher, m.agentId);
+      const end = Date.now() + START_WAIT_MS;
+      for (;;) {
+        const got = [...bridges.values()].find((x) => !before.has(x.info.id) && x.info.agentId === m.agentId && inFolder(x));
+        if (got && ['ready', 'failed', 'error', 'exited'].includes(got.status)) { if (got.status !== 'ready') why = got.detail || got.status; break; }
+        if (why || Date.now() > end) { why ||= words.timeout; break; }
+        await new Promise((r) => setTimeout(r, 400));
+      }
+    } catch (e: any) { why = String(e?.message || e); }
+    off();
+    if (why) set({ failed: [...run.failed, `${m.label}: ${why}`] }); else set({ started: run.started + 1 });
+  }
+  set({ current: null, done: true, at: Date.now() });
+  return run;
+}
 /** An agent started from the console that stopped again right away (bridge 1.3.1 and later say so, with why). */
 export type LaunchFail = { b: string; agentId: string; error: string };
 const launchFails = new Set<(f: LaunchFail) => void>();

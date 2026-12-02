@@ -7,7 +7,7 @@ import { ago, api, date, Fail, getLang, Link, navigate, num, query, t, useAct, u
 import { Badge, Button, Card, Code, Label, Modal, Notice, PageHeader } from '../ui';
 import { Sk, Skeleton, SkBtn, SkRows, SkT, SkText } from '../ui/skeleton';
 import { StartCommand } from './Creators';
-import { agentTitle, answer, cancel, connWhy, draftKey, getDraft, setDraft, focusSession, fold, launchAgent, MAX_SEND, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTemplate, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
+import { agentTitle, answer, cancel, connWhy, draftKey, getDraft, setDraft, focusSession, fold, launchAgent, MAX_SEND, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTemplate, type StartRun, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
 import { ClarifyCard, ConsultAsk, ConsultCard, MemberBar, ReadonlySwitch, ReviewCard, SteppingIn, StudioBoardPanel, TeamPanel, TeamPaused, TeamSettings, idleReason, memberLoad, memberName, presetsFor, shownTeams, teamOf } from '../workbench/team';
 import { Diff, diffLines, Markdown } from '../workbench/render';
 import { FileOpen, FileViewerHost, FolderScope, ImageThumbs, openFile } from '../workbench/files';
@@ -15,7 +15,7 @@ import REGISTRY from '../workbench/registry.json';
 import { useFillWindow } from '../chromeless';
 import { LangPicker, ThemeSwitch } from '../prefs-ui';
 import { PreviewPane } from '../workbench/preview';
-import { TeamTemplates, usePrefs } from '../workbench/templates';
+import { startLine, TeamTemplates, usePrefs } from '../workbench/templates';
 import '../workbench/workbench.css';
 
 /** An agent of the official ACP Registry (github.com/agentclientprotocol/registry), the list Zed and JetBrains offer. */
@@ -155,7 +155,7 @@ function WorkbenchPage() {
     return (
       <div className="wb-full">
         {reconnecting}
-        <Bench bridges={live} starters={starters} teams={wb.teams} teamsKnown={wb.teamsKnown} teamError={wb.teamError} templates={wb.templates} ov={ov.data} ovFailed={!!ov.error && !ov.data} reloadOv={ov.reload} />
+        <Bench bridges={live} starters={starters} teams={wb.teams} teamsKnown={wb.teamsKnown} teamError={wb.teamError} templates={wb.templates} starts={wb.starts} ov={ov.data} ovFailed={!!ov.error && !ov.data} reloadOv={ov.reload} />
       </div>
     );
   }
@@ -168,7 +168,7 @@ function WorkbenchPage() {
         {ov.error && !ov.data && <Fail error={ov.error} retry={ov.reload} />}
         {reconnecting}
         {live.length
-          ? <Bench bridges={live} starters={starters} teams={wb.teams} teamsKnown={wb.teamsKnown} teamError={wb.teamError} templates={wb.templates} ov={ov.data} ovFailed={!!ov.error && !ov.data} reloadOv={ov.reload} />
+          ? <Bench bridges={live} starters={starters} teams={wb.teams} teamsKnown={wb.teamsKnown} teamError={wb.teamError} templates={wb.templates} starts={wb.starts} ov={ov.data} ovFailed={!!ov.error && !ov.data} reloadOv={ov.reload} />
           : <Setup ov={ov.data} conn={wb.conn} starters={starters} reloadOv={ov.reload} />}
       </div>
     </div>
@@ -453,13 +453,24 @@ function pickSession(b: BridgeState, sessions: SessionInfo[], blank: (x: Session
 }
 
 // ----- the bench: agents, sessions, conversation --------------------------------------------------------------------
-function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templates = [], ov, ovFailed, reloadOv }: { bridges: BridgeState[]; starters: BridgeState[]; teams: Team[]; teamsKnown?: boolean; templates?: TeamTemplate[]; teamError: { place: string; error: string; at: number } | null; ov: Overview | null; ovFailed: boolean; reloadOv: () => void }) {
+function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templates = [], starts = new Map(), ov, ovFailed, reloadOv }: { bridges: BridgeState[]; starters: BridgeState[]; teams: Team[]; teamsKnown?: boolean; templates?: TeamTemplate[]; starts?: Map<string, StartRun>; teamError: { place: string; error: string; at: number } | null; ov: Overview | null; ovFailed: boolean; reloadOv: () => void }) {
   const { toast } = useApp();
   // only an error from just now: the page coming back to the workbench does not show an old one again
   useEffect(() => { if (teamError && Date.now() - teamError.at < 5000) toast(teamError.error, true); }, [teamError?.at]);
   const [teamSet, setTeamSet] = useState<string | null>(null);
   // the folder whose templates panel is open (its place, as the hub keys it)
   const [tplAt, setTplAt] = useState<string | null>(null);
+  // a template's agents started in a folder: how it went is said once it ends, panel open or not
+  const told = useRef(new Set<string>());
+  useEffect(() => {
+    for (const r of starts.values()) {
+      const k = r.place + '|' + r.at;
+      if (!r.done || told.current.has(k)) continue;
+      told.current.add(k);
+      if (r.failed.length) toast(t('Not started: {list}', '未能启动：{list}', { list: r.failed.join('; ') }), true);
+      if (r.started) toast(t('Started {n} agents with their setup.', '已启动 {n} 个智能体，并套用了各自的配置。', { n: r.started }));
+    }
+  }, [starts]);
   const [sel, setSel] = useState<string>(() => { try { return sessionStorage.getItem('wb.bridge') || ''; } catch { return ''; } });
   const b = bridges.find((x) => x.info.id === sel) || bridges[bridges.length - 1];
   const sessions = useMemo(() => [...b.sessions.values()].sort((x, y) => y.createdAt - x.createdAt), [b.sessions, b.sessions.size]);
@@ -600,6 +611,7 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
                 {loose.map((x) => { const own = teamOf(teams, x); return <AgentRow key={x.info.id} x={x} team={own?.team} m={own?.me} on={x === b} onClick={() => choose(x.info.id)} where={`${x.info.host} · ${base(x.info.cwd || x.cwd || '')}`} />; })}
                 {!f.agents.length && <p className="wb-group-note">{t('No agents here yet: Add starts one in this folder.', '这里还没有智能体：点“添加”在这个文件夹中启动一个。')}</p>}
                 {team && !team.active && <p className="wb-group-note">{idleReason(team)}</p>}
+                {starts.get(f.place) && !starts.get(f.place)!.done && <p className="wb-group-note" role="status">{startLine(starts.get(f.place)!)}</p>}
                 {fresh && templates.length > 0 && tplAt !== f.place && <p className="wb-group-note"><button className="linkish" data-opens-panel onClick={openTpl}>{t('Set up from a saved team', '用已保存的团队配置')}</button></p>}
               </div>
             );
@@ -644,7 +656,7 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
         const f = folders.find((x) => x.place === tplAt)!;
         return (
           <SidePanel title={t('Team templates', '团队模板')} onClose={() => setTplAt(null)}>
-            <TeamTemplates place={f.place} team={teams.find((x) => x.place === f.place)} agents={f.agents} launcher={f.launcher} templates={templates} />
+            <TeamTemplates place={f.place} team={teams.find((x) => x.place === f.place)} agents={f.agents} launcher={f.launcher} templates={templates} starts={starts} />
           </SidePanel>
         );
       })()}
