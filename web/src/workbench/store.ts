@@ -46,9 +46,11 @@ export type Conn = 'connecting' | 'open' | 'closed' | 'unavailable';
 export let connWhy = '';
 
 /** A folder's team, as the hub keeps it (src/acp-team.ts): who leads, the members, the board and the tasks. */
-export type TaskStatus = 'queued' | 'running' | 'awaiting_clarification' | 'done' | 'blocked' | 'failed' | 'cancelled' | 'timeout';
-/** A task that has not ended: waiting, running, or waiting for the answer to its member's question. */
-export const taskOpen = (s: TaskStatus) => s === 'queued' || s === 'running' || s === 'awaiting_clarification';
+export type TaskStatus = 'waiting_deps' | 'queued' | 'running' | 'awaiting_clarification' | 'in_review' | 'approved' | 'blocked' | 'failed' | 'cancelled' | 'timeout';
+/** A task with its member now: waiting in its bridge, running, or waiting for the answer to its member's question. */
+export const taskActive = (s: TaskStatus) => s === 'queued' || s === 'running' || s === 'awaiting_clarification';
+/** A task that has not ended: with its member, waiting for the tasks it depends on, or waiting for review. */
+export const taskOpen = (s: TaskStatus) => taskActive(s) || s === 'waiting_deps' || s === 'in_review';
 /** A member's report (task_submit): `submitted` false when the bridge took the end of what it said instead. */
 export interface TaskResult { summary: string; files: string[]; outside: string[]; stopReason: string | null; submitted?: boolean; criteria?: { criterion: string; met: boolean; note: string }[] }
 /** A member's question to the lead during a task, and the answer (from the lead, or the creator on this page). */
@@ -56,6 +58,8 @@ export interface Clarification { id: string; askedAt: number; question: string; 
 export interface TeamTask {
   id: string; to: string; by: string; title: string; text: string; status: TaskStatus; attempt: number; revises: string | null; createdAt: number; startedAt: number | null; endedAt: number | null; deadline: number;
   result: TaskResult | null; note: string; clarifications?: Clarification[]; progress?: { pct?: number; message: string; updatedAt: number };
+  dependsOn?: string[]; acceptanceCriteria?: string[]; writeScope?: string[]; requireReview?: boolean;
+  review?: { decision: 'approve' | 'request_changes'; comment: string; by: string; at: number; redo?: string };
 }
 /** One member's part of a consult: the lead's question and its answer. */
 export interface ConsultTurn { id: string; to: string; question: string; status: 'queued' | 'running' | 'answered' | 'failed' | 'timeout' | 'cancelled'; answer?: string; recommendations?: string[]; risks?: string[]; note?: string; createdAt: number; startedAt: number | null; endedAt: number | null; deadline: number }
@@ -66,7 +70,11 @@ export interface TeamMember { key: string; name: string; agent: string; agentId:
 export interface TeamLimits { maxRounds: number; maxRework: number; timeoutMin: number; maxConsults: number }
 export interface Team {
   place: string; active: boolean; lead: string | null; epoch: number; members: TeamMember[];
-  board: { goal: string; decisions: { at: number; by: string; kind: string; text: string }[] };
+  board: {
+    goal: string; decisions: { at: number; by: string; kind: string; text: string }[];
+    contracts: { key: string; value: string; by: string; at: number }[];
+    risks: { id: string; text: string; owner: string; status: 'open' | 'mitigated' | 'closed'; by: string; at: number }[];
+  };
   tasks: TeamTask[]; rounds: number; paused: string | null; limits: TeamLimits;
   consults: ConsultThread[]; consultRounds: number;
 }

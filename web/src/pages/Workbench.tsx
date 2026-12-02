@@ -1150,7 +1150,7 @@ function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff,
   );
 }
 const EMPTY: any[] = [];
-const REPORT_WORD: Record<string, () => string> = { done: () => t('done', '完成'), blocked: () => t('blocked', '受阻'), failed: () => t('failed', '失败'), cancelled: () => t('cancelled', '已取消'), timeout: () => t('timed out', '超时') };
+const REPORT_WORD: Record<string, () => string> = { in_review: () => t('in review', '待验收'), approved: () => t('approved', '已通过'), blocked: () => t('blocked', '受阻'), failed: () => t('failed', '失败'), cancelled: () => t('cancelled', '已取消'), timeout: () => t('timed out', '超时') };
 
 function AgentState({ b }: { b: BridgeState }) {
   const a = agentById(b.info.agentId);
