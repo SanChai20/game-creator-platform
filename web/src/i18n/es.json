@@ -4500,5 +4500,20 @@
  "Only the start of this file is shown ({size} of {total}).": "Solo se muestra el principio del archivo ({size} de {total}).",
  "This kind of file cannot be previewed here.": "Este tipo de archivo no se puede previsualizar aquí.",
  "This folder is empty.": "Esta carpeta está vacía.",
- "{n} more not listed.": "{n} más sin mostrar."
+ "{n} more not listed.": "{n} más sin mostrar.",
+ "Show the text the agent read": "Ver el texto que leyó el agente",
+ "{n} files": "{n} archivos",
+ "{name} is too large: files up to {size}.": "{name} es demasiado grande: archivos de hasta {size}.",
+ "{name} could not be opened. It may be damaged or password-protected.": "No se pudo abrir {name}. Puede estar dañado o protegido con contraseña.",
+ "{name} is password-protected. Remove the password and attach it again.": "{name} está protegido con contraseña. Quita la contraseña y vuelve a adjuntarlo.",
+ "{name} has no text to read: its pages may be scanned pictures. Attach them as pictures instead.": "{name} no tiene texto que leer: sus páginas pueden ser imágenes escaneadas. Adjúntalas como imágenes.",
+ "{name} could not be read. Save it as .docx or PDF and attach that.": "No se pudo leer {name}. Guárdalo como .docx o PDF y adjunta ese.",
+ "{name} is not a text file or a document this can read.": "{name} no es un archivo de texto ni un documento que se pueda leer.",
+ "{name} has no text in it.": "{name} no tiene texto.",
+ "Up to {n} files in one message.": "Hasta {n} archivos por mensaje.",
+ "{name} does not fit: one message holds about {n} characters of files. Send these first, or remove one.": "{name} no cabe: un mensaje admite unos {n} caracteres de archivos. Envía estos primero o quita uno.",
+ "That message is too large to send. Remove a picture or a file, or shorten the text.": "Ese mensaje es demasiado grande para enviarlo. Quita una imagen o un archivo, o acorta el texto.",
+ "Reading the file…": "Leyendo el archivo…",
+ "Attach pictures or files": "Adjuntar imágenes o archivos",
+ "Attach files": "Adjuntar archivos"
 }

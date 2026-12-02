@@ -4501,5 +4501,20 @@
  "Only the start of this file is shown ({size} of {total}).": "파일의 앞부분만 표시합니다({size} / {total}).",
  "This kind of file cannot be previewed here.": "이 종류의 파일은 여기서 미리 볼 수 없습니다.",
  "This folder is empty.": "이 폴더는 비어 있습니다.",
- "{n} more not listed.": "표시되지 않은 항목 {n}개가 더 있습니다."
+ "{n} more not listed.": "표시되지 않은 항목 {n}개가 더 있습니다.",
+ "Show the text the agent read": "에이전트가 읽은 텍스트 보기",
+ "{n} files": "파일 {n}개",
+ "{name} is too large: files up to {size}.": "{name} 파일이 너무 큽니다. 파일은 최대 {size}까지입니다.",
+ "{name} could not be opened. It may be damaged or password-protected.": "{name} 파일을 열 수 없습니다. 손상되었거나 암호로 보호되어 있을 수 있습니다.",
+ "{name} is password-protected. Remove the password and attach it again.": "{name} 파일은 암호로 보호되어 있습니다. 암호를 해제한 뒤 다시 첨부하세요.",
+ "{name} has no text to read: its pages may be scanned pictures. Attach them as pictures instead.": "{name} 파일에 읽을 수 있는 텍스트가 없습니다. 스캔한 이미지일 수 있으니 이미지로 첨부하세요.",
+ "{name} could not be read. Save it as .docx or PDF and attach that.": "{name} 파일을 읽을 수 없습니다. .docx 또는 PDF로 저장해 첨부하세요.",
+ "{name} is not a text file or a document this can read.": "{name} 파일은 텍스트 파일이 아니며 읽을 수 있는 문서 형식도 아닙니다.",
+ "{name} has no text in it.": "{name} 파일에 텍스트가 없습니다.",
+ "Up to {n} files in one message.": "메시지 하나에 파일은 최대 {n}개까지 첨부할 수 있습니다.",
+ "{name} does not fit: one message holds about {n} characters of files. Send these first, or remove one.": "{name} 파일을 넣을 수 없습니다. 메시지 하나의 파일은 약 {n}자까지입니다. 먼저 이것들을 보내거나 하나를 제거하세요.",
+ "That message is too large to send. Remove a picture or a file, or shorten the text.": "메시지가 너무 커서 보낼 수 없습니다. 이미지나 파일을 제거하거나 텍스트를 줄이세요.",
+ "Reading the file…": "파일을 읽는 중…",
+ "Attach pictures or files": "이미지 또는 파일 첨부",
+ "Attach files": "파일 첨부"
 }

@@ -185,10 +185,27 @@
 .wb-cmds { position: absolute; left: 0; right: 0; bottom: calc(100% - 4px); display: grid; padding: 6px; background: var(--rise); border-radius: var(--r-card); box-shadow: var(--shadow-2); z-index: 2; }
 .wb-cmds button { display: flex; align-items: baseline; gap: 10px; padding: 8px 10px; border: 0; border-radius: var(--r-sm); background: none; text-align: left; cursor: pointer; color: var(--text); min-width: 0; }
 .wb-cmds button.on, .wb-cmds button:hover { background: rgb(var(--text-rgb) / .07); }
-.wb-imgs { display: flex; flex-wrap: wrap; gap: 8px; }
-.wb-imgs span { position: relative; }
-.wb-imgs img { width: 64px; height: 64px; object-fit: cover; border-radius: var(--r-sm); display: block; }
-.wb-imgs button { position: absolute; top: -6px; right: -6px; width: 20px; height: 20px; border-radius: 50%; border: 0; background: var(--text); color: var(--paper); font-size: 13px; line-height: 1; cursor: pointer; }
+.wb-imgs { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.wb-attimg { position: relative; }
+.wb-attimg img { width: 64px; height: 64px; object-fit: cover; border-radius: var(--r-sm); display: block; }
+/* the × is drawn, not typed, so it sits in the middle of its circle in every font */
+.wb-attimg button { position: absolute; top: -6px; right: -6px; display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border-radius: 50%; border: 0; background: var(--text); color: var(--paper); cursor: pointer; }
+.wb-attimg button svg { display: block; width: 12px; height: 12px; }
+/* an attached document: a compact gray chip (kind, name, size), in the message box and in the sent message */
+.wb-doc { display: inline-flex; align-items: center; gap: 7px; max-width: min(280px, 100%); height: 30px; padding: 0 6px 0 5px; border-radius: 8px; background: rgb(var(--text-rgb) / .07); color: var(--text-2); font-size: 12.5px; line-height: 1; }
+.wb-doc.dim { padding-inline: 10px; }
+.wb-doc-k { flex: none; display: inline-grid; place-items: center; min-width: 30px; height: 20px; padding: 0 4px; border-radius: 5px; background: rgb(var(--text-rgb) / .09); color: var(--text-3); font: 600 9.5px/1 var(--font-mono); letter-spacing: .02em; }
+.wb-doc-n { min-width: 0; color: var(--text); }
+.wb-doc-s { flex: none; color: var(--text-3); font-size: 11.5px; padding-right: 4px; }
+.wb-doc-x { flex: none; display: inline-grid; place-items: center; width: 20px; height: 20px; margin-left: -2px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--text-3); cursor: pointer; }
+.wb-doc-x:hover { background: rgb(var(--text-rgb) / .1); color: var(--text); }
+.wb-doc-x svg { display: block; width: 12px; height: 12px; }
+.wb-doc-d { display: inline-block; max-width: 100%; margin: 4px 6px 2px 0; vertical-align: top; }
+.wb-doc-d[open] { display: block; margin-right: 0; }
+.wb-doc-d > summary { list-style: none; cursor: pointer; }
+.wb-doc-d > summary::-webkit-details-marker { display: none; }
+.wb-doc-d > summary:hover { background: rgb(var(--text-rgb) / .11); }
+.wb-doc-d[open] > summary { margin-bottom: 6px; }
 
 .wb-panel { display: grid; gap: 10px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
 .wb-panel:last-of-type { border-bottom: 0; }
