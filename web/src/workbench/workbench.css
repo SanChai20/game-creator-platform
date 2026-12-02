@@ -766,3 +766,43 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-panel-consults h4 { margin: 0; font-weight: 600; }
 .wb-panel-consults .wb-consult { margin-top: 0; }
 .wb-task-more .wb-result, .wb-task-more .wb-clarify { margin-top: 2px; }
+
+/* ----- the studio board, at the top of the rail (folded to one line until opened) ----- */
+.wb-board { gap: 0; }
+.wb-board-h { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; height: 32px; padding: 0 6px; border: 0; border-radius: var(--r-md); background: none; color: var(--text); text-align: left; cursor: pointer; font-size: var(--fs-sm); }
+.wb-board-h:hover { background: rgb(var(--text-rgb) / .05); }
+.wb-board.open > .wb-board-h .wb-chev { transform: rotate(45deg); }
+.wb-board-b { padding: 6px 6px 0; }
+.wb-board-goal { display: block; width: 100%; padding: 0 6px; border: 0; background: none; color: var(--text); text-align: left; cursor: pointer; }
+.wb-board-row { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.wb-board-k { flex: none; width: 3.5em; }
+.wb-board-sub { display: flex; align-items: center; gap: 8px; }
+.wb-inline { flex: 1; min-width: 0; padding: 2px 4px; margin: -2px -4px; border: 0; border-radius: var(--r-md); background: none; color: inherit; font: inherit; text-align: left; cursor: text; overflow-wrap: anywhere; }
+.wb-inline:hover { background: rgb(var(--text-rgb) / .05); }
+.wb-inline-in { flex: 1; min-width: 0; }
+.wb-contracts, .wb-risks { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.wb-contracts li { display: grid; grid-template-columns: minmax(4em, 38%) 1fr auto; align-items: baseline; gap: 8px; min-width: 0; }
+.wb-contract-k { color: var(--text-2); font-size: 12px; }
+.wb-contract-in { flex: 0 0 34%; min-width: 0; }
+.wb-risks li { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.wb-risks .wb-dot { margin: 0; }
+.wb-del { flex: none; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--text-3); cursor: pointer; line-height: 1; }
+.wb-del:hover { background: rgb(var(--text-rgb) / .07); color: var(--text); }
+.wb-board .linkish, .wb-task-more .linkish { padding: 0; border: 0; background: none; color: var(--text-2); font: inherit; cursor: pointer; }
+.wb-board .linkish:hover { color: var(--text); }
+
+/* ----- the task list: filter, what a task waits on, progress, review ----- */
+.wb-task-filter .seg button { height: 26px; padding: 0 10px; font-size: 12px; }
+.wb-task-filter .badge.wb-count { height: 16px; padding: 0 5px; font-size: 10.5px; }
+.wb-task-t { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.wb-task-t > .clip { flex: 1; min-width: 0; }
+.wb-task-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; }
+.wb-task-sub > .clip { min-width: 0; max-width: 100%; }
+.wb-need { color: var(--accent-text); font-weight: 600; }
+.badge.wb-dep { height: 17px; padding: 0 6px; font-size: 11px; font-weight: 500; }
+.wb-progress { display: block; height: 4px; border-radius: 999px; background: rgb(var(--text-rgb) / .08); overflow: hidden; }
+.wb-progress > i { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width var(--dur-fast); }
+.wb-review-act { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 2px; }
+.wb-review-act .input { flex: 1 1 10em; min-width: 8em; height: 30px; }
+.wb-result.wb-to-review { background: rgb(var(--accent-rgb) / .06); }
+.wb-outside { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }

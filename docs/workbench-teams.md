@@ -71,7 +71,16 @@ advice and risks, with **Adopt and write to the board** (view op `adopt_consult`
 the conclusion goes on the board, by `creator`) and **Cancel consult** (`cancel_consult`). A member's open question is a
 highlighted card in the lead's and the member's conversation with its options as quick answers and a line to answer it
 (`reply_clarification`); once answered it folds to one line. A member's report is drawn from `task.result`, after its
-task's turn. The right panel lists the tasks (with progress and questions) and the consults. `team_consult` tells the
+task's turn as a review card: the task's acceptance criteria with the member's own check (✓, ✗, or not checked), the
+files that changed (named by its tool calls and seen by git), a red badge for writes outside its folders, and the
+verdict (approved, or sent back → the redo's id); while it is `in_review` the card ends with **Approve** and a line
+for what to change with **Send back** (view op `review_task`). At the top of the right rail, the **studio board**
+(folded to one line: goal, contract and open-risk counts) opens to edit the goal in place (`goal`), add, change or
+remove contracts (`board_contract`), add risks and mark them mitigated or closed (`board_risk`), and read the latest
+decisions. The task list below has filter pills (all, active, to review with a count, blocked), each row's state and
+dot (waiting on others, in review and asking stand out; the rest stay neutral), what it waits on (`waits for tk2`,
+`after tk2 ✓`), and a progress bar for a running task that reports a percentage; opened, a task in review offers the
+same approve and send-back actions. The consults follow. `team_consult` tells the
 lead when a member asked is busy with a task: its answer starts once that task ends.
 
 ## Risks and what guards them
@@ -96,7 +105,7 @@ lead when a member asked is busy with a task: its answer starts once that task e
 - `tests/acp-team-bridge.mjs`: real bridges with mock agents and an in-process hub.
 - `tests/acp-team-live.mjs` (in `npm run test:acp`): the full path through `wrangler dev`.
 
-Bridge 2.0.0-alpha.4 speaks the Phase 3 protocol (dependencies, `team_review`, the studio board) on top of Phase 2
+Bridge 2.0.0 speaks the Phase 3 protocol (dependencies, `team_review`, the studio board) on top of Phase 2
 (consults, questions, `task_submit`), and no longer reads `<handoff>`
 blocks; there is no fallback for older bridges in a team. Bridges older than 1.1.0 still work as solo agents; they need a restart to join a team. Bridges older than 1.3.0 work in
 teams but without the reconnect and clock fixes above; running the start command again updates them.
