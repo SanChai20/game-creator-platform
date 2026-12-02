@@ -332,7 +332,7 @@ test('fuzz: whatever agents and pages send, at most one lead, a task\'s status o
 test('the relay forwards only a page\'s own kinds of message to an agent, and keys teams by the machine\'s link', () => {
   // the source is checked as text (the Worker module imports cloudflare:workers): a page cannot send the hub's messages
   const text = require_('src/acp.ts');
-  assert.match(text, /VIEW_TO_BRIDGE = new Set\(\['hello', 'transcript_since', 'rpc', 'cancel', 'answer', 'restart', 'launch', 'quit', 'focus_session'\]\)/);
+  assert.match(text, /VIEW_TO_BRIDGE = new Set\(\['hello', 'transcript_since', 'rpc', 'cancel', 'answer', 'restart', 'launch', 'quit', 'focus_session', 'read_file'\]\)/);
   assert.doesNotMatch(text, /VIEW_TO_BRIDGE[^\n]*'transcript'/, 'a page asks for what changed since its seq, never the old whole transcript');
   assert.match(text, /if \(!VIEW_TO_BRIDGE\.has\(m\.type\)\) return;/);
   assert.match(require_('src/acp-team.ts'), /return String\(link\) \+ '\|' \+ folderKey\(meta\.cwd, meta\.os\)/);

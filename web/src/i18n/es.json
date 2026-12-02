@@ -4480,5 +4480,21 @@
  "Apply here": "Aplicar aquí",
  "The size the game gets": "El tamaño que recibe el juego",
  "Preview tools": "Herramientas de vista previa",
- "Test players: bot players that connect to this preview like real players, over the real network.": "Jugadores de prueba: jugadores bot que se conectan a esta vista previa como jugadores reales, por la red real."
+ "Test players: bot players that connect to this preview like real players, over the real network.": "Jugadores de prueba: jugadores bot que se conectan a esta vista previa como jugadores reales, por la red real.",
+ "Browse the files in this folder": "Ver los archivos de esta carpeta",
+ "Open {name}": "Abrir {name}",
+ "There is no such file in the agent's folder.": "Ese archivo no está en la carpeta del agente.",
+ "Only files in the agent's folder can be opened here.": "Aquí solo se pueden abrir archivos de la carpeta del agente.",
+ "This file is too large to preview (more than 8 MB).": "El archivo es demasiado grande para la vista previa (más de 8 MB).",
+ "The agent's folder is not there any more.": "La carpeta del agente ya no existe.",
+ "Where the file is": "Ubicación del archivo",
+ "Show as": "Mostrar como",
+ "Opening files needs a newer bridge on {host}. Run the start command in the folder again to update it.": "Para abrir archivos hace falta un puente más reciente en {host}. Vuelve a ejecutar el comando de inicio en la carpeta para actualizarlo.",
+ "Reading from {host}…": "Leyendo desde {host}…",
+ "Fit to the window": "Ajustar a la ventana",
+ "Actual size": "Tamaño real",
+ "Only the start of this file is shown ({size} of {total}).": "Solo se muestra el principio del archivo ({size} de {total}).",
+ "This kind of file cannot be previewed here.": "Este tipo de archivo no se puede previsualizar aquí.",
+ "This folder is empty.": "Esta carpeta está vacía.",
+ "{n} more not listed.": "{n} más sin mostrar."
 }

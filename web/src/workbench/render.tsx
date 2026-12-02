@@ -2,8 +2,11 @@
 // writes can run on the page) and file diffs.
 import { Fragment, useMemo, type ReactNode } from 'react';
 import { t } from '../lib';
+import { FileCode, FileOpen } from './files';
+import { pathIn } from './paths';
 
 const SAFE_URL = /^(https?:\/\/|mailto:)/i;
+const decodeURI_ = (s: string) => { try { return decodeURI(s); } catch { return s; } };
 
 function inline(s: string, key = ''): ReactNode[] {
   const out: ReactNode[] = [];
@@ -14,8 +17,9 @@ function inline(s: string, key = ''): ReactNode[] {
   while ((m = re.exec(s))) {
     if (m.index > last) out.push(s.slice(last, m.index));
     const k = key + '.' + n++;
-    if (m[1]) out.push(<code key={k}>{m[2]}</code>);
-    else if (m[3]) out.push(SAFE_URL.test(m[4]) ? <a key={k} href={m[4]} target="_blank" rel="noreferrer noopener">{m[3]}</a> : <Fragment key={k}>{m[3]}</Fragment>);
+    // a path in code or a link to one opens the file from the agent's folder (files.tsx)
+    if (m[1]) { const p = pathIn(m[2]); out.push(p ? <FileCode key={k} text={m[2]} path={p} /> : <code key={k}>{m[2]}</code>); }
+    else if (m[3]) { const p = SAFE_URL.test(m[4]) ? null : pathIn(decodeURI_(m[4])); out.push(SAFE_URL.test(m[4]) ? <a key={k} href={m[4]} target="_blank" rel="noreferrer noopener">{m[3]}</a> : p ? <FileOpen key={k} path={p} className="wb-file-a">{m[3]}</FileOpen> : <Fragment key={k}>{m[3]}</Fragment>); }
     else if (m[5] || m[6]) out.push(<b key={k}>{inline(m[5] || m[6], k)}</b>);
     else if (m[7]) out.push(<em key={k}>{inline(m[7], k)}</em>);
     else if (m[8]) out.push(<a key={k} href={m[8]} target="_blank" rel="noreferrer noopener">{m[8]}</a>);
@@ -141,7 +145,7 @@ export function Diff({ path, oldText, newText }: { path: string; oldText: string
   if (skipped) rows.push(<div key="end" className="dl fold">⋯ {skipped}</div>);
   return (
     <div className="wb-diff">
-      <div className="wb-diff-h"><span className="mono clip">{path}</span>{oldText == null && <span className="badge good plain">{t('New file', '新文件')}</span>}<span className="good">+{add}</span><span className="bad">−{del}</span></div>
+      <div className="wb-diff-h"><FileOpen path={path} className="mono clip">{path}</FileOpen>{oldText == null && <span className="badge good plain">{t('New file', '新文件')}</span>}<span className="good">+{add}</span><span className="bad">−{del}</span></div>
       <div className="wb-diff-b">{rows.length ? rows : <div className="dl fold">{t('No changes', '没有改动')}</div>}</div>
     </div>
   );

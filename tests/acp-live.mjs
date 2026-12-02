@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { ensureCreator } from './live-creator.mjs';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, existsSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -157,6 +157,20 @@ async function main() {
   assert.ok(v2.got.some((m) => m.type === 'update' && m.entry.sessionUpdate === 'tool_call_update' && m.entry.status === 'completed'));
   assert.ok(!v2.got.some((m) => m.type === 'rpc_result' && m.id === pid), 'answers go only to the page that asked');
   ok('two pages: both see the request, the first answer wins, results go to the asker');
+
+  // ---- a file the agent names opens on the page, read from its folder by the bridge (acp-bridge/files.mjs) ----------
+  mkdirSync(join(home, 'docs', 'art'), { recursive: true });
+  const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+  writeFileSync(join(home, 'docs', 'art', '07-battle-frame.png'), PNG);
+  v1.send({ b: B, type: 'read_file', id: 'f1', path: 'docs/art/07-battle-frame.png' });
+  const f1 = await v1.until((m) => m.type === 'file_result' && m.id === 'f1');
+  assert.equal(f1.ok, true); assert.equal(f1.file.kind, 'image'); assert.deepEqual(Buffer.from(f1.file.data, 'base64'), PNG);
+  v1.send({ b: B, type: 'read_file', id: 'f2', path: '../../etc/passwd' });
+  const f2 = await v1.until((m) => m.type === 'file_result' && m.id === 'f2');
+  assert.equal(f2.ok, false); assert.equal(f2.code, 'outside');
+  await sleep(200);
+  assert.ok(!v2.got.some((m) => m.type === 'file_result'), 'a file goes only to the page that asked');
+  ok('a page opens a picture from the agent\'s folder through the relay, and nothing outside it');
 
   // ---- security edges ---------------------------------------------------------------------------------------------
   const evil = view(owner, 'https://evil.example');

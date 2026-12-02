@@ -4481,5 +4481,21 @@
  "Apply here": "여기에 적용",
  "The size the game gets": "게임이 받는 화면 크기",
  "Preview tools": "미리보기 도구",
- "Test players: bot players that connect to this preview like real players, over the real network.": "테스트 플레이어: 실제 플레이어처럼 실제 네트워크를 통해 이 미리보기에 접속하는 봇 플레이어."
+ "Test players: bot players that connect to this preview like real players, over the real network.": "테스트 플레이어: 실제 플레이어처럼 실제 네트워크를 통해 이 미리보기에 접속하는 봇 플레이어.",
+ "Browse the files in this folder": "이 폴더의 파일 보기",
+ "Open {name}": "{name} 열기",
+ "There is no such file in the agent's folder.": "에이전트 폴더에 이 파일이 없습니다.",
+ "Only files in the agent's folder can be opened here.": "여기서는 에이전트 폴더 안의 파일만 열 수 있습니다.",
+ "This file is too large to preview (more than 8 MB).": "파일이 너무 커서 미리 볼 수 없습니다(8MB 초과).",
+ "The agent's folder is not there any more.": "에이전트 폴더가 더 이상 없습니다.",
+ "Where the file is": "파일 위치",
+ "Show as": "보기 방식",
+ "Opening files needs a newer bridge on {host}. Run the start command in the folder again to update it.": "파일을 열려면 {host}의 브리지를 업데이트해야 합니다. 폴더에서 시작 명령을 다시 실행하세요.",
+ "Reading from {host}…": "{host}에서 읽는 중…",
+ "Fit to the window": "창에 맞추기",
+ "Actual size": "실제 크기",
+ "Only the start of this file is shown ({size} of {total}).": "파일의 앞부분만 표시합니다({size} / {total}).",
+ "This kind of file cannot be previewed here.": "이 종류의 파일은 여기서 미리 볼 수 없습니다.",
+ "This folder is empty.": "이 폴더는 비어 있습니다.",
+ "{n} more not listed.": "표시되지 않은 항목 {n}개가 더 있습니다."
 }

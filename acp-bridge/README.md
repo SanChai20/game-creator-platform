@@ -17,3 +17,5 @@ Needs Node.js 22 or newer. The first run shows a code to approve in the console;
   never reaches the agent. The access is revoked when the bridge stops.
 - The bridge offers the agent no file or terminal capabilities of its own: the agent works in the folder you started
   it in with its own tools, and asks for permission in the console.
+- Files the agent names (a picture it made, a doc, code) open in the console from any computer: the page asks the bridge,
+  which reads them from this folder only (`files.mjs`; never outside it, never a write). From bridge 2.2.0.

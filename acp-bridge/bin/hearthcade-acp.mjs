@@ -25,6 +25,7 @@ import { BridgeCore, splitCommand, systemFolder } from '../core.mjs';
 import { FolderStore } from '../store.mjs';
 import { MCP_TOKEN_ENV, MCP_URL_ENV, localMcp, newLocalToken, startLocalServer } from '../local.mjs';
 import { findAgent, installBinary, launchPlan, loadRegistry } from '../registry.mjs';
+import { answerReadFile } from '../files.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PKG = JSON.parse(readFileSync(join(HERE, '..', 'package.json'), 'utf8'));
@@ -346,6 +347,8 @@ function connect() {
     if (m.type === 'view_close') return;
     if (m.type === 'launch') { launch(m); return; }
     if (m.type === 'quit') { if (child) { say(dim('bridge │ ') + 'Stopped from the console.'); shutdown(EXIT_QUIT); } return; }
+    // a page opens a file the agent named: read from this folder only (files.mjs); a starter serves it too
+    if (m.type === 'read_file') { answerReadFile(cwd, m, sendWs).catch(() => {}); return; }
     if (!core) return;   // a starter has no agent to talk to
     if (m.type === 'rpc' && m.method === 'session/prompt') say(dim('bridge │ ') + 'Message from the console');
     core.onView(m).catch((e) => say(dim('bridge │ ') + red(String(e?.message || e))));

@@ -4502,5 +4502,21 @@
  "Apply here": "套用到這裡",
  "The size the game gets": "遊戲獲得的畫面尺寸",
  "Preview tools": "預覽工具",
- "Test players: bot players that connect to this preview like real players, over the real network.": "測試玩家：像真實玩家一樣透過真實網路連線到這個預覽的機器人玩家。"
+ "Test players: bot players that connect to this preview like real players, over the real network.": "測試玩家：像真實玩家一樣透過真實網路連線到這個預覽的機器人玩家。",
+ "Browse the files in this folder": "瀏覽這個資料夾裡的檔案",
+ "Open {name}": "開啟 {name}",
+ "There is no such file in the agent's folder.": "智慧體的資料夾裡沒有這個檔案。",
+ "Only files in the agent's folder can be opened here.": "這裡只能開啟智慧體資料夾裡的檔案。",
+ "This file is too large to preview (more than 8 MB).": "檔案太大，無法預覽（超過 8 MB）。",
+ "The agent's folder is not there any more.": "智慧體的資料夾已不存在。",
+ "Where the file is": "檔案位置",
+ "Show as": "顯示方式",
+ "Opening files needs a newer bridge on {host}. Run the start command in the folder again to update it.": "開啟檔案需要 {host} 上較新的橋接程式。請在該資料夾裡重新執行啟動指令來更新。",
+ "Reading from {host}…": "正在從 {host} 讀取…",
+ "Fit to the window": "符合視窗",
+ "Actual size": "實際大小",
+ "Only the start of this file is shown ({size} of {total}).": "只顯示了檔案的開頭（{size} / {total}）。",
+ "This kind of file cannot be previewed here.": "這種檔案無法在這裡預覽。",
+ "This folder is empty.": "這個資料夾是空的。",
+ "{n} more not listed.": "還有 {n} 項未列出。"
 }
