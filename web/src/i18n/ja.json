@@ -4692,5 +4692,8 @@
   "Touch Safe Areas": "セーフエリア最適化",
   "Instant Rollback": "即時ロールバック",
   "Playtest Insights": "プレイテスト分析",
-  "Built-in game runtime capabilities": "組み込みゲームランタイム機能"
+  "Built-in game runtime capabilities": "組み込みゲームランタイム機能",
+  "Creator Studio": "クリエイタースタジオ",
+  "Play background motion": "背景モーションを再生",
+  "Pause background motion": "背景モーションを一時停止"
 }

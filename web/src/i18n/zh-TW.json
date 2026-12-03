@@ -4713,5 +4713,8 @@
   "Touch Safe Areas": "行動端安全區",
   "Instant Rollback": "即時回溯",
   "Playtest Insights": "試玩熱力數據",
-  "Built-in game runtime capabilities": "內建遊戲執行環境能力"
+  "Built-in game runtime capabilities": "內建遊戲執行環境能力",
+  "Creator Studio": "創作者工作室",
+  "Play background motion": "播放背景動效",
+  "Pause background motion": "暫停背景動效"
 }

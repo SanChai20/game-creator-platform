@@ -1,82 +1,69 @@
-/* Creator licenses: the Get License page in place of the console, the license picker (/license) and a creator's own
-   license on /license (pages/License.tsx). Cel look: ink and paper, a hard edge, flare where the light catches. */
+/* Creator licenses (pages/License.tsx): sharp Swiss developer-tool credential cards & pricing ledger. */
 
-/* ---- in place of the console ---- */
-.lic-gate { min-height: clamp(420px, 56vh, 600px); }
-.lic-gate h1 { max-width: 13ch; }
+.lic-gate { min-height: clamp(420px, 56vh, 580px); }
+.lic-gate h1 { max-width: 14ch; }
 
-/* ---- the picker ---- */
 .lic-page { display: grid; gap: clamp(28px, 4vw, 44px); justify-items: center; }
 .lic-head { display: grid; gap: 12px; justify-items: center; text-align: center; max-width: 640px; }
-.lic-head h1 { font: 800 var(--fs-4xl)/.94 var(--font-display); font-stretch: 78%; letter-spacing: -.012em; text-transform: uppercase; }
-.lic-head p { font-size: var(--fs-lg); }
-.lic-plans { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(16px, 2.4vw, 28px); width: 100%; max-width: 920px; align-items: stretch; }
-.lic-plan { position: relative; display: flex; flex-direction: column; gap: 24px; padding: clamp(24px, 3vw, 36px); border-radius: var(--r-2xl); background: var(--surface); border: 1.5px solid var(--line-2); box-shadow: var(--shadow-1); transition: transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease), border-color var(--dur-fast); min-width: 0; }
-.lic-plan:hover { transform: translateY(-3px); border-color: var(--line-3); box-shadow: var(--shadow-3); }
-.lic-plan.featured { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 10px 10px 0 rgb(var(--accent-rgb) / .22), var(--shadow-2); }
-.lic-plan.featured:hover { box-shadow: 0 0 0 1px var(--accent), 13px 13px 0 rgb(var(--accent-rgb) / .28), var(--shadow-3); }
-/* a slanted band of light across the featured card */
-.lic-plan.featured::before { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; background: linear-gradient(115deg, transparent 52%, rgb(var(--accent-rgb) / .12) 52% 66%, transparent 66%); }
+.lic-head h1 { font: var(--display-weight) var(--fs-4xl)/1 var(--font-display); font-stretch: var(--display-stretch); letter-spacing: var(--display-tracking); }
+.lic-head p { font-size: var(--fs-lg); color: var(--text-2); }
+.lic-plans { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(16px, 2.4vw, 24px); width: 100%; max-width: 920px; align-items: stretch; }
+.lic-plan { position: relative; display: flex; flex-direction: column; gap: 22px; padding: clamp(24px, 3vw, 34px); border-radius: var(--r-card); background: var(--surface); border: 1px solid var(--line); transition: transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease), border-color var(--dur-fast); min-width: 0; }
+.lic-plan:hover { transform: translateY(-2px); border-color: var(--line-2); box-shadow: var(--shadow-2); }
+.lic-plan.featured { border-color: var(--accent); background: var(--paper); box-shadow: var(--shadow-2); }
 .lic-plan > * { position: relative; }
-.lic-ribbon { position: absolute !important; top: -13px; right: 26px; padding: 5px 14px; font: 800 12px/1 var(--font-sans); letter-spacing: .08em; text-transform: uppercase; color: var(--on-accent); background: var(--accent); box-shadow: 0 4px 12px rgb(var(--accent-rgb) / .35); transform: skewX(var(--skew)); border-radius: 3px; }
+.lic-ribbon { position: absolute !important; top: -11px; right: 20px; padding: 4px 10px; font: 600 11px/1 var(--font-mono); letter-spacing: .07em; text-transform: uppercase; color: var(--on-accent); background: var(--accent); border-radius: var(--r-xs); }
 .lic-plan header { display: grid; gap: 8px; }
-.lic-kind { font: 600 12px/1 var(--font-mono); letter-spacing: .12em; text-transform: uppercase; color: var(--accent-text); }
-.lic-plan h2 { font: 800 clamp(24px, 2.6vw, 30px)/1 var(--font-display); font-stretch: 80%; text-transform: uppercase; letter-spacing: -.005em; overflow-wrap: anywhere; }
+.lic-kind { font: 500 11.5px/1 var(--font-mono); letter-spacing: .1em; text-transform: uppercase; color: var(--accent-text); }
+.lic-plan h2 { font: 600 clamp(22px, 2.4vw, 28px)/1.1 var(--font-display); letter-spacing: -.015em; overflow-wrap: anywhere; }
 .lic-plan header p { color: var(--text-2); }
-.lic-price { display: grid; gap: 6px; padding: 18px 0; border-block: 1px solid var(--line); }
-.lic-price b { font: 800 clamp(48px, 6vw, 68px)/.9 var(--font-display); font-stretch: 78%; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.lic-price { display: grid; gap: 6px; padding: 16px 0; border-block: 1px solid var(--line); }
+.lic-price b { font: 500 clamp(44px, 5.4vw, 62px)/.95 var(--font-display); letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
 .lic-price span { color: var(--text-3); font-size: var(--fs-sm); }
 .lic-plan .ticks { flex: 1; align-content: start; }
 .lic-foot { display: grid; gap: 12px; justify-items: center; text-align: center; max-width: 640px; }
 .lic-wait { display: grid; gap: 14px; justify-items: center; padding-block: 18vh; }
 @media (max-width: 720px) {
   .lic-plans { grid-template-columns: minmax(0, 1fr); }
-  .lic-plan.featured { order: -1; }   /* the better deal first on phones */
+  .lic-plan.featured { order: -1; }
 }
 
-/* ---- a creator's own license (/license) ---- */
 .lic-own { display: grid; gap: clamp(26px, 3.4vw, 40px); }
 .lic-own > .page-h { margin-bottom: 0; }
-.lic-own-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: clamp(18px, 2.6vw, 30px); align-items: stretch; }
+.lic-own-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: clamp(18px, 2.6vw, 28px); align-items: stretch; }
 
-/* the card: a foil credential, ink in both themes so the gold reads the same */
-.lic-card { --lc: var(--accent); --lc-rgb: var(--accent-rgb); position: relative; overflow: hidden; isolation: isolate; display: flex; flex-direction: column; gap: clamp(18px, 2.4vw, 26px); min-height: 300px; padding: clamp(22px, 3vw, 32px); border-radius: var(--r-2xl); border: 1px solid rgb(var(--lc-rgb) / .55); box-shadow: 0 0 0 4px rgb(var(--lc-rgb) / .12), 0 28px 60px -30px rgb(var(--lc-rgb) / .7), var(--shadow-2); }
-.lic-card.life { --lc: #e8a317; --lc-rgb: 232 163 23; }
-.lic-card::before { content: ""; position: absolute; inset: 0; z-index: -1; background:
-  radial-gradient(120% 90% at 100% 0%, rgb(var(--lc-rgb) / .22), transparent 55%),
-  linear-gradient(115deg, transparent 34%, rgb(var(--lc-rgb) / .16) 34% 50%, transparent 50% 57%, rgb(var(--lc-rgb) / .08) 57% 62%, transparent 62%); }
-.lic-card::after { content: ""; position: absolute; inset: 0 0 0 auto; width: 46%; z-index: -1; color: rgb(var(--lc-rgb) / .32); background: var(--dots) 0 0 / 8px 8px; -webkit-mask: linear-gradient(100deg, transparent 10%, #000); mask: linear-gradient(100deg, transparent 10%, #000); }
+.lic-card { --lc: var(--accent); --lc-rgb: var(--accent-rgb); position: relative; overflow: hidden; isolation: isolate; display: flex; flex-direction: column; gap: clamp(18px, 2.4vw, 24px); min-height: 290px; padding: clamp(22px, 3vw, 32px); border-radius: var(--r-card); border: 1px solid rgb(var(--lc-rgb) / .48); background: #0d1017; color: #ffffff; box-shadow: var(--shadow-2); }
+.lic-card.life { --lc: #e5a41c; --lc-rgb: 229 164 28; }
+.lic-card::before { content: ""; position: absolute; inset: 0; z-index: -1; background: radial-gradient(90% 80% at 100% 0%, rgb(var(--lc-rgb) / .24), transparent 62%); }
 .lic-card-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.lic-brand { font: 800 13px/1 var(--font-display); letter-spacing: .16em; text-transform: uppercase; color: var(--text-2); }
+.lic-brand { font: 500 12px/1 var(--font-mono); letter-spacing: .12em; text-transform: uppercase; color: rgb(255 255 255 / .64); }
 .lic-card-mid { display: flex; align-items: center; gap: clamp(16px, 2.4vw, 24px); flex: 1; }
-.lic-card .lic-seal { width: clamp(64px, 8vw, 84px); height: clamp(64px, 8vw, 84px); }
+.lic-card .lic-seal { width: clamp(60px, 7.5vw, 76px); height: clamp(60px, 7.5vw, 76px); }
 .lic-card .lic-seal svg { width: 46%; height: 46%; }
-.lic-card .lic-title { font-size: clamp(40px, 5.4vw, 64px); line-height: .92; }
-.lic-card .lic-meta { font-size: var(--fs-md, 15px); }
-.lic-card .lic-meter { height: 9px; margin: 0; }
+.lic-card .lic-title { font-size: clamp(36px, 4.8vw, 56px); line-height: .96; }
+.lic-card .lic-meta { font-size: var(--fs-md); color: rgb(255 255 255 / .72); }
+.lic-card .lic-meter { height: 6px; margin: 0; }
 .lic-card-foot { display: grid; grid-template-columns: minmax(0, 1.4fr) repeat(2, minmax(0, 1fr)); gap: 14px; padding-top: 16px; border-top: 1px solid rgb(var(--lc-rgb) / .28); }
 .lic-card-foot > span { display: grid; gap: 4px; min-width: 0; }
-.lic-card-foot small { font: 600 10.5px/1 var(--font-mono); letter-spacing: .14em; text-transform: uppercase; color: var(--text-3); }
-.lic-card-foot b { font-weight: 700; font-variant-numeric: tabular-nums; }
+.lic-card-foot small { font: 500 10.5px/1 var(--font-mono); letter-spacing: .12em; text-transform: uppercase; color: rgb(255 255 255 / .56); }
+.lic-card-foot b { font-weight: 600; font-variant-numeric: tabular-nums; }
 
-/* the facts beside it */
 .lic-facts { display: flex; flex-direction: column; }
 .lic-facts dl { display: grid; margin: 0; padding: 6px 22px 10px; flex: 1; align-content: space-evenly; }
 .lic-facts dl > div { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; }
 .lic-facts dl > div + div { border-top: 1px solid var(--line); }
 .lic-facts dt { color: var(--text-3); font-size: var(--fs-sm); }
-.lic-facts dd { margin: 0; font-weight: 650; text-align: right; min-width: 0; }
+.lic-facts dd { margin: 0; font-weight: 600; text-align: right; min-width: 0; }
 
-/* what it opens */
 .lic-opens { display: grid; gap: 16px; }
-.lic-opens h2 { font: 800 15px/1.2 var(--font-display); font-stretch: 90%; letter-spacing: .05em; text-transform: uppercase; }
+.lic-opens h2 { font: 500 12.5px/1.2 var(--font-mono); letter-spacing: .08em; text-transform: uppercase; color: var(--text-3); }
 .lic-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
-.lic-tile { display: grid; gap: 8px; align-content: start; padding: 20px; color: var(--text); text-decoration: none; transition: background-color var(--dur-fast); }
-
+.lic-tile { display: grid; gap: 8px; align-content: start; padding: 20px; color: var(--text); text-decoration: none; transition: border-color var(--dur-fast), transform 180ms var(--ease); }
+.lic-tile:hover { border-color: var(--accent); transform: translateY(-2px); }
 .lic-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.lic-tile-i { display: grid; place-items: center; width: 40px; height: 40px; margin-bottom: 4px; border-radius: var(--r-md, 10px); color: var(--accent-text); background: rgb(var(--text-rgb) / .07); }
-.lic-tile-i .ico { width: 21px; height: 21px; }
-.lic-tile b { font-weight: 750; }
+.lic-tile-i { display: grid; place-items: center; width: 38px; height: 38px; margin-bottom: 4px; border-radius: var(--r-sm); color: var(--accent-text); background: var(--accent-wash); }
+.lic-tile-i .ico { width: 19px; height: 19px; }
+.lic-tile b { font-weight: 600; }
 .lic-tile > span:last-child { color: var(--text-2); font-size: var(--fs-sm); }
 .lic-own-note { max-width: 70ch; }
 
@@ -89,12 +76,11 @@
   .lic-card-foot > span:first-child { grid-column: 1 / -1; }
 }
 
-/* ---- parts shared by the card ---- */
-.lic-seal { flex: none; display: grid; place-items: center; width: 58px; height: 58px; border-radius: 4px; transform: skewX(var(--skew)); background: linear-gradient(145deg, rgb(var(--lc-rgb) / 1), rgb(var(--lc-rgb) / .62)); box-shadow: inset 0 0 0 1.5px rgb(255 255 255 / .35), 3px 3px 0 rgb(var(--lc-rgb) / .3); }
-.lic-seal svg { width: 30px; height: 30px; transform: skewX(calc(-1 * var(--skew))); fill: var(--ink); }
+.lic-seal { flex: none; display: grid; place-items: center; width: 54px; height: 54px; border-radius: var(--r-sm); background: linear-gradient(145deg, rgb(var(--lc-rgb) / 1), rgb(var(--lc-rgb) / .7)); border: 1px solid rgb(255 255 255 / .28); }
+.lic-seal svg { width: 28px; height: 28px; fill: #0d1017; }
 .lic-body { display: grid; gap: 6px; min-width: 0; }
-.lic-eye { font: 600 11px/1.2 var(--font-mono); letter-spacing: .14em; text-transform: uppercase; color: var(--lc); }
-.lic-title { font: 800 28px/1 var(--font-display); font-stretch: 78%; text-transform: uppercase; letter-spacing: -.005em; }
-.lic-meta { font-size: var(--fs-sm); color: var(--text-2); font-weight: 550; }
-.lic-meter { display: block; height: 7px; background: rgb(var(--text-rgb) / .12); --cells: repeating-linear-gradient(90deg, #000 0 9px, transparent 9px 12px); -webkit-mask: var(--cells); mask: var(--cells); transform: skewX(var(--skew)); }
+.lic-eye { font: 500 11px/1.2 var(--font-mono); letter-spacing: .12em; text-transform: uppercase; color: var(--lc); }
+.lic-title { font: 600 28px/1 var(--font-display); letter-spacing: -.02em; }
+.lic-meta { font-size: var(--fs-sm); color: var(--text-2); font-weight: 500; }
+.lic-meter { display: block; height: 6px; border-radius: 3px; background: rgb(255 255 255 / .14); overflow: hidden; }
 .lic-meter i { display: block; height: 100%; background: var(--lc); }

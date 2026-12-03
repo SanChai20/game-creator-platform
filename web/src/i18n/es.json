@@ -4691,5 +4691,8 @@
   "Touch Safe Areas": "Áreas táctiles seguras",
   "Instant Rollback": "Reversión instantánea",
   "Playtest Insights": "Métricas de prueba",
-  "Built-in game runtime capabilities": "Capacidades integradas de ejecución"
+  "Built-in game runtime capabilities": "Capacidades integradas de ejecución",
+  "Creator Studio": "Estudio de creadores",
+  "Play background motion": "Reproducir movimiento de fondo",
+  "Pause background motion": "Pausar movimiento de fondo"
 }

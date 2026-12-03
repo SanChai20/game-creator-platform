@@ -5,7 +5,9 @@ import './ui/ui.css';
 import './app.css';
 import './store.css';
 import { api, AppCtx, langReady, Link, loginUrl, navigate, setTrialRules, t, useLang, useLocation, type Config, type Me } from './lib';
-import { Button, CelScene, EmptyState } from './ui';
+import { Button, EmptyState } from './ui';
+import { applyTheme } from './ui/theme';
+import { BrandMark, PainterlyCanvas, SilkFoldsCanvas } from './taste-fx';
 import { RouteSkeleton } from './route-skeleton';
 import { Sk } from './ui/skeleton';
 import { fxPref, setFxPref } from './ui/fx';
@@ -247,9 +249,9 @@ function PlayNav({ user, brand, onLogout, pending }: { user: Me | null; brand: s
   const onAuth = path === '/login' || path === '/signup', keep = onAuth && loc.includes('?') ? loc.slice(loc.indexOf('?')) : '';
   return (
     <>
-      <header className="nav">
+      <header className="nav nav--play">
         <div className="wrap nav-in" ref={fit.row}>
-          <Link to="/" className="brand" aria-label={brand}><i className="logo" aria-hidden="true" /><span>{brand}</span></Link>
+          <Link to="/" className="brand" aria-label={brand}><BrandMark site="play" /><span>{brand}</span></Link>
           <nav className="nav-links" aria-label={t('Main', '主导航')}>
             {inRow.map((p) => <Link key={p.to} to={p.to} className={'nl' + (p.on ? ' on' : '')}>{p.label}</Link>)}
             {folded.length > 0 && (
@@ -316,9 +318,9 @@ function CreatorNav({ user, brand, onLogout, pending }: { user: Me | null; brand
   const onAuth = path === '/login' || path === '/signup', keep = onAuth && loc.includes('?') ? loc.slice(loc.indexOf('?')) : '';
   return (
     <>
-      <header className="nav">
+      <header className="nav nav--centre">
         <div className="wrap nav-in no-search" ref={fit.row}>
-          <Link to="/" className="brand" aria-label={brand}><i className="logo" aria-hidden="true" /><span>{brand}</span></Link>
+          <Link to="/" className="brand" aria-label={brand}><BrandMark site="creator" /><span>{brand}</span><em className="brand-sub">{t('Creator', '创作者')}</em></Link>
           <nav className="nav-links" aria-label={t('Creator pages', '创作者页面')}>
             {inRow.map((p) => <Link key={p.to} to={p.to} className={'nl' + (p.on ? ' on' : '')}>{p.label}</Link>)}
             {folded.length > 0 && (
@@ -365,7 +367,7 @@ function AdminNav({ user, brand, onLogout, pending }: { user: Me | null; brand: 
     <>
       <header className="nav">
         <div className="wrap nav-in no-search" ref={fit.row}>
-          <Link to="/" className="brand" aria-label={brand}><i className="logo" aria-hidden="true" /><span>{brand}</span><em className="nav-admin-tag">{t('Admin', '管理')}</em></Link>
+          <Link to="/" className="brand" aria-label={brand}><BrandMark site="admin" /><span>{brand}</span><em className="nav-admin-tag">{t('Admin', '管理')}</em></Link>
           <nav className="nav-links" aria-label={t('Admin pages', '管理页面')}>
             {inRow.map((p) => <Link key={p.to} to={p.to} className={'nl' + (p.on ? ' on' : '')}>{p.label}</Link>)}
             {folded.length > 0 && (
@@ -445,7 +447,10 @@ function NotFound() {
   const site = currentSite();
   return (
     <div className="wrap nf">
-      <div className="nf-art ink"><CelScene seed={5} palette={site === 'creator' ? 'blue' : 'warm'} /><span className="nf-big" aria-hidden="true">404</span></div>
+      <div className="nf-art ink">
+        {site === 'creator' ? <PainterlyCanvas /> : <SilkFoldsCanvas paused />}
+        <span className="nf-big" aria-hidden="true">404</span>
+      </div>
       <h1>{t('Game over for this page', '这个页面不存在')}</h1>
       <p className="mute">{site === 'play' ? t('It does not exist, or it moved. The games are still here.', '它不存在或已被移动，但游戏都还在。') : t('It does not exist, or it moved.', '它不存在或已被移动。')}</p>
       {site === 'play' && <SearchBox />}
@@ -565,52 +570,155 @@ function linkOperator(text: string) {
   return rest.length ? <>{before}<a href={OPERATOR.url} target="_blank" rel="noreferrer">{OPERATOR.name}</a>{rest.join(OPERATOR.name)}</> : text;
 }
 
-/** The footer both public sites share: one band with the brand and its operator on the left, the way to the other site,
- *  the legal pages and the copyright on the right, and a quiet row of the remaining places and tools under a divider. */
-function SiteFooter({ brand, go, more, tools, cta }: { brand: string; go: ReactNode; more: ReactNode; tools: ReactNode; cta?: ReactNode }) {
+/** Taste Skill closing architecture:
+ *  - Play (`hearthcade.com`): `close-word` + `footer-statement` (lit sky statement ground in Night, deep ink in Day)
+ *  - Creator (`creator.hearthcade.com`): `close-word` + `footer-dark` (inverted obsidian ground with full-width wordmark) */
+function SiteFooter({
+  site, brand, cols, tools, cta,
+}: {
+  site: 'play' | 'creator';
+  brand: string;
+  cols: { heading: string; links: ReactNode }[];
+  tools: ReactNode;
+  cta?: ReactNode;
+}) {
+  const cls = site === 'play' ? 'foot foot-statement' : 'foot foot-dark ink';
   return (
-    <footer className="foot ink"><div className="wrap">
-      {cta}
-      <div className="foot-main">
-        <div className="foot-brand">
-          <Link to="/" className="brand"><i className="logo" aria-hidden="true" /><span>{brand}</span></Link>
-          <p className="foot-op">{linkOperator(t('{brand} is developed and operated by {op}.', '{brand} 由 {op} 开发和运营。', { brand, op: OPERATOR.name }))}</p>
+    <footer className={cls}>
+      <div className="wrap">
+        {cta && <div className="ts-close">{cta}</div>}
+        <div className="ts-foot-grid">
+          <div className="foot-brand">
+            <Link to="/" className="brand">
+              <BrandMark site={site} />
+              <span>{brand}</span>
+              {site === 'creator' && <em className="brand-sub">{t('Creator', '创作者')}</em>}
+            </Link>
+            <p className="foot-op">{linkOperator(t('{brand} is developed and operated by {op}.', '{brand} 由 {op} 开发和运营。', { brand, op: OPERATOR.name }))}</p>
+            <div className="foot-tools">{tools}</div>
+          </div>
+          <div className="ts-foot-cols">
+            {cols.map((col) => (
+              <div className="ts-foot-col" key={col.heading}>
+                <span className="ts-foot-h">{col.heading}</span>
+                <nav aria-label={col.heading}>{col.links}</nav>
+              </div>
+            ))}
+            <div className="ts-foot-col">
+              <span className="ts-foot-h">{t('Legal', '法律信息')}</span>
+              <nav aria-label={t('Legal', '法律信息')}>
+                {LEGAL_DOCS.map((d) => <Link key={d} to={`/legal/${d}`}>{legalTitle(d)}</Link>)}
+                <a href={`mailto:${OPERATOR.contactEmail}`}>{t('Contact ({email})', '联系我们（{email}）', { email: OPERATOR.contactEmail })}</a>
+              </nav>
+            </div>
+          </div>
         </div>
-        <div className="foot-side">
-          {!cta && go}
-          <nav className="foot-links" aria-label={t('Legal', '法律信息')}>{LEGAL_DOCS.map((d) => <Link key={d} to={`/legal/${d}`}>{legalTitle(d)}</Link>)}</nav>
+        <div className="ts-close-word" aria-hidden="true">{brand}</div>
+        <div className="ts-foot-meta">
           <span className="foot-copy">{linkOperator(t('© {year} {op}. All rights reserved.', '© {year} {op}。保留所有权利。', { year: new Date().getFullYear(), op: OPERATOR.name }))}</span>
+          <span className="foot-site-mark">
+            {site === 'play'
+              ? <a href={siteUrl('creator', '/')} className="foot-go">{t('Open HearthCade Creator', '前往创作站')} <em aria-hidden="true">→</em></a>
+              : <a href={siteUrl('play', '/')} className="foot-go">{t('Open HearthCade Play', '前往游玩站')} <em aria-hidden="true">→</em></a>}
+          </span>
         </div>
       </div>
-      <div className="foot-more">
-        <nav className="foot-map">{more}<a href={`mailto:${OPERATOR.contactEmail}`}>{t('Contact ({email})', '联系我们（{email}）', { email: OPERATOR.contactEmail })}</a></nav>
-        <span className="foot-tools">{tools}</span>
-      </div>
-    </div></footer>
+    </footer>
   );
 }
 
 function PlayFooter({ brand }: { brand: string; tagline: string }) {
   const home = (useLocation().split('?')[0] || '/') === '/';
-  const go = <a href={siteUrl('creator', '/')} className="foot-go">{t('Open HearthCade Creator', '前往创作站')} <em aria-hidden="true">→</em></a>;
+  const go = <a href={siteUrl('creator', '/')} className="btn btn-primary">{t('Open HearthCade Creator', '前往创作站')} <span aria-hidden="true">→</span></a>;
   return (
-    <SiteFooter brand={brand} go={go}
-      cta={home ? <div className="foot-cta"><b>{t('Make a web game of your own', '创作你的网页游戏')}</b>{go}</div> : undefined}
-      more={<>
-        <Link to="/browse">{t('All games', '全部游戏')}</Link><Link to="/categories">{t('Categories', '分类')}</Link><Link to="/queue">{t('Discovery queue', '探索队列')}</Link><Link to="/collections">{t('Lists', '清单')}</Link><Link to="/jams">{t('Jams and festivals', '游戏创作节与游戏节')}</Link><Link to="/tv">{t('Big screen', '大屏模式')}</Link><Link to="/redeem">{t('Redeem a key', '兑换激活码')}</Link><Link to="/download">{t('Get the app', '下载应用')}</Link><a href={siteUrl('creator', '/docs')}>{t('Docs', '文档')}</a><a href="/guides/platform-contract.md" target="_blank" rel="noreferrer">{t('Platform contract', '平台约定')}</a>
-      </>}
-      tools={<><InstallAppLink /><FxToggle /></>} />
+    <SiteFooter
+      site="play"
+      brand={brand}
+      cta={home ? (
+        <>
+          <div className="ts-close-copy">
+            <span className="ts-close-k">{t('Creator Studio', '创作者工作室')}</span>
+            <b>{t('Make a web game of your own', '创作你的网页游戏')}</b>
+          </div>
+          {go}
+        </>
+      ) : undefined}
+      cols={[
+        {
+          heading: t('Store', '商店'),
+          links: (
+            <>
+              <Link to="/browse">{t('All games', '全部游戏')}</Link>
+              <Link to="/categories">{t('Categories', '分类')}</Link>
+              <Link to="/queue">{t('Discovery queue', '探索队列')}</Link>
+              <Link to="/collections">{t('Lists', '清单')}</Link>
+              <Link to="/jams">{t('Jams and festivals', '游戏创作节与游戏节')}</Link>
+            </>
+          ),
+        },
+        {
+          heading: t('Platform', '平台'),
+          links: (
+            <>
+              <Link to="/tv">{t('Big screen', '大屏模式')}</Link>
+              <Link to="/redeem">{t('Redeem a key', '兑换激活码')}</Link>
+              <Link to="/download">{t('Get the app', '下载应用')}</Link>
+              <a href={siteUrl('creator', '/docs')}>{t('Docs', '文档')}</a>
+              <a href="/guides/platform-contract.md" target="_blank" rel="noreferrer">{t('Platform contract', '平台约定')}</a>
+            </>
+          ),
+        },
+      ]}
+      tools={<><InstallAppLink /><FxToggle /></>}
+    />
   );
 }
 
 function CreatorFooter({ brand }: { brand: string; tagline: string }) {
+  const home = (useLocation().split('?')[0] || '/') === '/';
   return (
-    <SiteFooter brand={brand}
-      go={<a href={siteUrl('play', '/')} className="foot-go">{t('Open HearthCade Play', '前往游玩站')} <em aria-hidden="true">→</em></a>}
-      more={<>
-        <Link to="/console">{t('Console', '控制台')}</Link><Link to="/console/workbench">{t('Workbench', '工作台')}</Link><Link to="/console/earnings">{t('Earnings', '收益')}</Link><Link to="/team">{t('Team projects', '团队项目')}</Link><Link to="/license">{t('Creator license', '创作者许可证')}</Link><Link to="/creator-store">{t('Creator Store', '创作者商店')}</Link><Link to="/docs#engines">{t('Game engines', '游戏引擎')}</Link><Link to="/docs#cli">{t('Command line', '命令行')}</Link><a href="/guides/platform-contract.md" target="_blank" rel="noreferrer">{t('Platform contract', '平台约定')}</a>
-      </>}
-      tools={<FxToggle />} />
+    <SiteFooter
+      site="creator"
+      brand={brand}
+      cta={home ? (
+        <>
+          <div className="ts-close-copy">
+            <span className="ts-close-k">{t('Web Workbench', '网页工作台')}</span>
+            <b>{t('Start creating', '开始创作')}</b>
+          </div>
+          <div className="ts-close-act">
+            <Button to="/console/workbench" variant="primary">{t('Open Web Workbench', '打开网页工作台')}</Button>
+            <Button to="/docs">{t('Read the docs', '阅读文档')}</Button>
+          </div>
+        </>
+      ) : undefined}
+      cols={[
+        {
+          heading: t('Creating', '创作'),
+          links: (
+            <>
+              <Link to="/console/workbench">{t('Workbench', '工作台')}</Link>
+              <Link to="/console">{t('Console', '控制台')}</Link>
+              <Link to="/console/earnings">{t('Earnings', '收益')}</Link>
+              <Link to="/team">{t('Team projects', '团队项目')}</Link>
+              <Link to="/license">{t('Creator license', '创作者许可证')}</Link>
+            </>
+          ),
+        },
+        {
+          heading: t('Resources', '资源'),
+          links: (
+            <>
+              <Link to="/creator-store">{t('Creator Store', '创作者商店')}</Link>
+              <Link to="/docs#engines">{t('Game engines', '游戏引擎')}</Link>
+              <Link to="/docs#cli">{t('Command line', '命令行')}</Link>
+              <a href="/guides/platform-contract.md" target="_blank" rel="noreferrer">{t('Platform contract', '平台约定')}</a>
+            </>
+          ),
+        },
+      ]}
+      tools={<FxToggle />}
+    />
   );
 }
 
@@ -633,7 +741,27 @@ function App() {
   const site = currentSite();
   const chromeless = useChromeless();
   const path = useLocation().split('?')[0].replace(/\/+$/, '') || '/';
+  const isWorkbench = site === 'creator' && (path === '/console/workbench' || path === '/workbench');
   const bare = isBare(path, site) || chromeless;
+  // Sync Taste Skill origin tokens vs untouched ACP Workbench shield on every route/site transition
+  useLayoutEffect(() => {
+    const r = document.documentElement;
+    r.dataset.site = site;
+    if (isWorkbench) {
+      r.dataset.workbench = '1';
+      r.removeAttribute('data-type');
+      r.removeAttribute('data-radius');
+      r.removeAttribute('data-buttons');
+      r.removeAttribute('data-ground');
+    } else {
+      r.removeAttribute('data-workbench');
+      r.dataset.type = site === 'creator' ? 'instrument' : 'anybody';
+      r.dataset.radius = site === 'creator' ? 'sharp' : 'soft';
+      r.dataset.buttons = site === 'creator' ? 'pill' : 'solid';
+      r.dataset.ground = site === 'creator' ? 'painting' : 'sky';
+    }
+    applyTheme();
+  }, [site, isWorkbench]);
   const [state, setState] = useState<{ user: Me | null; config: Config } | null>(null), [failed, setFailed] = useState(false);
   const [toastMsg, setToast] = useState<{ msg: string; bad: boolean } | null>(null), timer = useRef(0);
   const refresh = useCallback(async () => {

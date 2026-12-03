@@ -3,13 +3,16 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#f4f5f2">
+<meta name="theme-color" content="#0a0d14">
 <title>HearthCade</title>
 <meta name="description" content="Frontier craft, reusable by every agent. Build, verify and publish web games with your own AI agent.">
-<script>try{var h=location.hostname.toLowerCase(),s=h.startsWith('creator.')?'creator':h.startsWith('admin.')?'admin':'play';if(s==='play'&&(h==='localhost'||h==='127.0.0.1')){var q=new URLSearchParams(location.search).get('site');if(q==='creator'||q==='admin'||q==='play'){s=q;sessionStorage.setItem('gcp.dev.site',q)}else{var d=sessionStorage.getItem('gcp.dev.site');if(d==='creator'||d==='admin')s=d}}document.documentElement.dataset.site=s;var cm=document.cookie.match(/(?:^|;\s*)gcp_theme=([^;]+)/),t=(cm?cm[1]:null)||localStorage.getItem('gcp.theme');document.documentElement.dataset.theme=t==='day'||t==='night'?t:matchMedia('(prefers-color-scheme: dark)').matches?'night':'day'}catch(e){document.documentElement.dataset.theme='day'}</script>
-<style>html{background:#f4f5f2;color:#12151a}html[data-theme="night"]{background:#0e1116;color:#f2f5f8}</style>
-<link rel="preload" href="/fonts/geist-latin.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="preload" href="/fonts/bricolage-grotesque-latin.woff2" as="font" type="font/woff2" crossorigin>
+<meta name="page-type" content="software">
+<meta name="site-kind" content="gaming">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Anybody:wdth,wght@50..150,400..700&family=DM+Mono:wght@400;500&family=Instrument+Sans:wdth,wght@75..100,400..700&family=Martian+Mono:wght@400..600&family=Onest:wght@400..700&display=swap" rel="stylesheet">
+<script>try{var h=location.hostname.toLowerCase(),s=h.startsWith('creator.')?'creator':h.startsWith('admin.')?'admin':'play';if(s==='play'&&(h==='localhost'||h==='127.0.0.1')){var q=new URLSearchParams(location.search).get('site');if(q==='creator'||q==='admin'||q==='play'){s=q;sessionStorage.setItem('gcp.dev.site',q)}else{var d=sessionStorage.getItem('gcp.dev.site');if(d==='creator'||d==='admin')s=d}}var r=document.documentElement,p=location.pathname.replace(/\/+$/,'')||'/';r.dataset.site=s;r.dataset.type='software';r.dataset.radius=s==='creator'?'sharp':'soft';r.dataset.buttons=s==='creator'?'pill':'solid';r.dataset.ground=s==='creator'?'painting':'sky';var wb=s==='creator'&&(p==='/console/workbench'||p==='/workbench');if(wb)r.dataset.workbench='1';var sk=document.querySelector('meta[name="site-kind"]');if(sk)sk.content=s==='play'?'gaming':'software';var cm=document.cookie.match(/(?:^|;\s*)gcp_theme=([^;]+)/),t=(cm?cm[1]:null)||localStorage.getItem('gcp.theme');r.dataset.theme=t==='day'||t==='night'?t:wb?(matchMedia('(prefers-color-scheme: dark)').matches?'night':'day'):s==='play'?'night':'day'}catch(e){document.documentElement.dataset.theme='night'}</script>
+<style>html{background:#eef3fa;color:#0a0d14}html[data-theme="night"]{background:#0a0d14;color:#e9edf3}html[data-site="creator"]:not([data-workbench="1"]){background:#ffffff;color:#111111}html[data-site="creator"]:not([data-workbench="1"])[data-theme="night"]{background:#0b0d12;color:#f2f4f8}html[data-workbench="1"]{background:#f4f5f2;color:#12151a}html[data-workbench="1"][data-theme="night"]{background:#0e1116;color:#f2f5f8}</style>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <!-- Installable as an app (Add to Home Screen): opened from there, games get the whole screen with no browser bar to swipe back. -->
 <link rel="manifest" href="/manifest.webmanifest">

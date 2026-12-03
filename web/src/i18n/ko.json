@@ -4692,5 +4692,8 @@
   "Touch Safe Areas": "터치 안전 영역",
   "Instant Rollback": "즉시 롤백",
   "Playtest Insights": "플레이테스트 인사이트",
-  "Built-in game runtime capabilities": "내장 게임 런타임 기능"
+  "Built-in game runtime capabilities": "내장 게임 런타임 기능",
+  "Creator Studio": "크리에이터 스튜디오",
+  "Play background motion": "배경 모션 재생",
+  "Pause background motion": "배경 모션 일시정지"
 }

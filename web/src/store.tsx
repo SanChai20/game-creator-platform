@@ -8,6 +8,7 @@ import { SkHits, SkShelf } from './skeletons';
 import { SkT } from './ui/skeleton';
 import { ago, api, artStyle, blurb, shown, count, CoverImg, GameTile, genreHue, genreName, lastVisit, Link, navigate, num, PriceTag, RARITY, rarity, rarityHint, recentPlays, SaleTag, seenGames, t, trialLabel, trialOf, MatureTag, useLocation, Verdict, type GameCard } from './lib';
 import { creatorPath } from './follow';
+import { LiquidHoverSurface, MarqueeRow } from './taste-fx';
 
 export { genreHue, genreName, lastVisit };
 export interface Genre { tag: string; n: number; covers?: string[]; group?: string | null }
@@ -176,28 +177,35 @@ export function Spotlight({ games, stats }: { games: GameCard[]; stats?: StoreSt
   const to = `/g/${g.slug}`, trial = trialOf(g);
   return (
     <section className="spot spot-full" aria-roledescription={t('carousel', '轮播')} aria-label={t('Today\'s picks', '今日推荐')}>
-      <div className="hero hero-cinema ink" style={hue(g.tags[0])} onMouseEnter={() => setPaused(true)} onMouseLeave={() => setPaused(false)} onFocus={() => setPaused(true)} onBlur={() => setPaused(false)}>
-        <Link to={to} className="hero-art" key={'a' + g.id} tabIndex={-1} aria-hidden="true">
-          <span className="art" style={g.cover ? undefined : artStyle(g.slug)}>{g.cover && <CoverImg g={g} src={g.cover} />}<MatureTag g={g} /></span>
-        </Link>
+      <div className="hero hero-photo" style={hue(g.tags[0])} onMouseEnter={() => setPaused(true)} onMouseLeave={() => setPaused(false)} onFocus={() => setPaused(true)} onBlur={() => setPaused(false)}>
+        <LiquidHoverSurface className="hero-art-surface">
+          <Link to={to} className="hero-art" key={'a' + g.id} tabIndex={-1} aria-hidden="true">
+            <span className="art" style={g.cover ? undefined : artStyle(g.slug)}>{g.cover && <CoverImg g={g} src={g.cover} />}<MatureTag g={g} /></span>
+          </Link>
+        </LiquidHoverSurface>
         <div className="wrap hero-stage-wrap">
-          <div className="hero-body ts-enter" key={'b' + g.id} aria-live={paused || manualPause ? 'polite' : 'off'}>
-            <div className="hero-kicker-row">
-              <span className="stick">{pickLabel(g, i)}</span>
-              <span className="hero-spotlight-tag">{t('Today\'s picks', '今日推荐')}</span>
+          <div className="hero-box">
+            <div className="hero-body ts-enter" key={'b' + g.id} aria-live={paused || manualPause ? 'polite' : 'off'}>
+              <div className="hero-kicker-row">
+                <span className="hero-idx num">{String(i + 1).padStart(2, '0')} / {String(picks.length).padStart(2, '0')}</span>
+                <span className="stick">{pickLabel(g, i)}</span>
+                <span className="hero-spotlight-tag">{t('Today\'s picks', '今日推荐')}</span>
+              </div>
+              <h2><Link to={to}>{g.title}</Link></h2>
+              {blurb(g) && <p className="lede">{blurb(g)}</p>}
+              <div className="hero-tags" style={{ '--rc': R.color } as CSSProperties}>
+                {rar !== 'common' && <span className="rar" title={rarityHint()}>{R.name()}</span>}
+                {g.tags.slice(0, 3).map((x) => <span key={x} className="gtag" style={hue(x)}>{genreName(x)}</span>)}
+                <span className="hero-by">{g.author_id ? <Link to={creatorPath(g.author_id)}>{g.author}</Link> : g.author} · <Verdict g={g} /></span>
+              </div>
+              <div className="hero-buy">
+                <Link to={to} className="btn btn-primary btn-lg">{g.price_cents > 0 ? t('View game', '查看游戏') : <><i className="play-tri" aria-hidden="true" />{t('Play free', '免费游玩')}</>}</Link>
+                <PriceTag g={g} className="hero-price" /><SaleTag g={g} />
+                {!!trial && <span className="trial-tag">{trialLabel(trial)}</span>}
+              </div>
             </div>
-            <h2><Link to={to}>{g.title}</Link></h2>
-            {blurb(g) && <p className="lede">{blurb(g)}</p>}
-            <div className="hero-tags" style={{ '--rc': R.color } as CSSProperties}>{rar !== 'common' && <span className="rar" title={rarityHint()}>{R.name()}</span>}{g.tags.slice(0, 3).map((x) => <span key={x} className="gtag" style={hue(x)}>{genreName(x)}</span>)}<span className="hero-by">{g.author_id ? <Link to={creatorPath(g.author_id)}>{g.author}</Link> : g.author} · <Verdict g={g} /></span></div>
-            <div className="hero-buy">
-              <Link to={to} className="btn btn-primary btn-lg">{g.price_cents > 0 ? t('View game', '查看游戏') : <><i className="play-tri" aria-hidden="true" />{t('Play free', '免费游玩')}</>}</Link>
-              <PriceTag g={g} className="hero-price" /><SaleTag g={g} />
-              {!!trial && <span className="trial-tag">{trialLabel(trial)}</span>}
-            </div>
-          </div>
-          <div className="hero-dock">
             {picks.length > 1 && (
-              <div className="hero-step">
+              <div className="hero-box-foot">
                 <div className="hero-dots" role="tablist" aria-label={t('Today\'s picks', '今日推荐')}>
                   {picks.map((p, idx) => (
                     <button key={p.id} type="button" role="tab" aria-selected={idx === i}
@@ -206,19 +214,61 @@ export function Spotlight({ games, stats }: { games: GameCard[]; stats?: StoreSt
                       onClick={() => setI(idx)} />
                   ))}
                 </div>
-                <span className="num" aria-hidden="true">{String(i + 1).padStart(2, '0')}<em> / {String(picks.length).padStart(2, '0')}</em></span>
-                <button type="button" onClick={() => step(-1)} aria-label={t('Previous', '上一个')}>‹</button>
-                <button type="button" onClick={() => step(1)} aria-label={t('Next', '下一个')}>›</button>
-                <button type="button" className="hero-pause" aria-pressed={manualPause} onClick={() => setManualPause((m) => !m)} aria-label={manualPause ? t('Resume rotation', '继续轮播') : t('Pause rotation', '暂停轮播')}>
-                  {manualPause ? t('Play', '继续') : t('Pause', '暂停')}
-                </button>
+                <div className="hero-step">
+                  <button type="button" onClick={() => step(-1)} aria-label={t('Previous', '上一个')}>‹</button>
+                  <button type="button" onClick={() => step(1)} aria-label={t('Next', '下一个')}>›</button>
+                  <button type="button" className="hero-pause" aria-pressed={manualPause} onClick={() => setManualPause((m) => !m)} aria-label={manualPause ? t('Resume rotation', '继续轮播') : t('Pause rotation', '暂停轮播')}>
+                    {manualPause ? t('Play', '继续') : t('Pause', '暂停')}
+                  </button>
+                </div>
               </div>
             )}
-            <Stats s={stats} dock />
           </div>
         </div>
       </div>
+      <div className="hero-ribbon">
+        <div className="wrap hero-ribbon-in">
+          <div className="hero-ribbon-copy">
+            <h1>{t('Web games made by creators', '创作者与 AI 智能体')} <span>{t('and their AI agents', '打造的网页游戏')}</span></h1>
+            <p>{t('Every one runs in your browser. Nothing to install, nothing to wait for.', '每一款都在浏览器里运行，无需安装，即点即玩。')}</p>
+          </div>
+          <Stats s={stats} dock />
+        </div>
+      </div>
     </section>
+  );
+}
+
+/** Taste Skill `marquee-row` moment: continuous editorial category strip below the Play hero. */
+export function CategoryMarquee({ list }: { list: Genre[] }) {
+  if (list.length < 3) return null;
+  const entries = list.slice(0, 14).map((g) => ({
+    key: g.tag,
+    label: genreName(g.tag),
+    count: num(g.n),
+    to: `/c/${encodeURIComponent(g.tag)}`,
+  }));
+  return (
+    <div className="cat-mq-band">
+      <MarqueeRow
+        items={entries}
+        label={t('Browse by category', '按分类浏览')}
+        renderItem={(it, dup) => (
+          <Link
+            key={(dup ? 'd-' : '') + it.key}
+            to={it.to!}
+            className={'cat-mq-item' + (dup ? ' is-dup' : '')}
+            style={hue(it.key)}
+            tabIndex={dup ? -1 : undefined}
+            aria-hidden={dup || undefined}
+          >
+            <i aria-hidden="true" />
+            <span>{it.label}</span>
+            <small className="num">{it.count}</small>
+          </Link>
+        )}
+      />
+    </div>
   );
 }
 

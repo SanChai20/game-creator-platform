@@ -1,22 +1,27 @@
-// The Creator front page (creator.hearthcade.com/): the pitch with the way a game goes live beside it, the studio's
-// numbers for those who make games, the two ways to start, and a few skills from the Creator Store. Details are on /docs.
+// Creator Studio home (`creator.hearthcade.com` · Taste Skill `white-link-blue` + `Instrument Sans` / `DM Mono`
+// + `centred` hero + `painterly-landscape` studio frame + `counter-rolls` odometer + `pinned-chapters` workflow).
 import type { ReactNode } from 'react';
 import { Link, num, price, t, usd, useApp, useData } from '../lib';
 import { Button, Code } from '../ui';
-import { CountUp } from '../ui/count';
 import { Icon } from '../ui/icons';
 import { Skeleton, SkT } from '../ui/skeleton';
 import { SectionHead, type StoreStats } from '../store';
-import { CapabilitiesMarquee, CreatorPipelineDiagram, CreatorStudioFrame, ToolMarks } from '../taste-studio';
+import { BrandMark } from '../taste-fx';
+import { CreatorHeroStage, CreatorPipelineDiagram, CreatorProofStrip, CreatorWorkflowChapters, ToolMarks } from '../taste-studio';
 import { SkillCard, type SkillEntry } from './CreatorStore';
 
 interface HomeStatsData {
   stats: StoreStats;
 }
 
-const Fig = ({ label, children, after }: { label: ReactNode; children: ReactNode; after?: boolean }) => <div className={'ch-fig' + (after ? ' after' : '')}><span>{label}</span><b className="num">{children}</b></div>;
+const Fig = ({ label, children, after }: { label: ReactNode; children: ReactNode; after?: boolean }) => (
+  <div className={'ch-fig' + (after ? ' after' : '')}>
+    <span>{label}</span>
+    <b className="num">{children}</b>
+  </div>
+);
 
-/** The studio at a glance for someone who makes games: games, plays, the balance and the latest projects. */
+/** The studio at a glance for signed-in makers: games, plays, balance, and recent projects. */
 function CreatorWorkspaceStrip() {
   const { data: ov, loading: ovLoading } = useData<any>('/console/overview?projects=0');
   const { data: proj, loading: projLoading } = useData<{ projects: any[] }>('/console/projects?sort=updated&page=1&per_page=3');
@@ -34,7 +39,13 @@ function CreatorWorkspaceStrip() {
           <b>{t('Recent projects', '最近项目')}</b>
           <div className="ch-ws-pills">
             {projLoading && !proj ? <SkT w={180} />
-              : projects.length ? projects.map((p) => <Link key={p.id} to={`/console/p/${p.id}`} className="chip"><i className={'ch-pill-dot' + (p.status === 'live' ? ' live' : '')} aria-hidden="true" />{p.title}<i className="ch-chev" aria-hidden="true" /></Link>)
+              : projects.length ? projects.map((p) => (
+                <Link key={p.id} to={`/console/p/${p.id}`} className="chip">
+                  <i className={'ch-pill-dot' + (p.status === 'live' ? ' live' : '')} aria-hidden="true" />
+                  {p.title}
+                  <i className="ch-chev" aria-hidden="true" />
+                </Link>
+              ))
               : <Link to="/console/workbench" className="chip">{t('Open Web Workbench', '打开网页工作台')}<i className="ch-chev" aria-hidden="true" /></Link>}
           </div>
         </div>
@@ -42,19 +53,6 @@ function CreatorWorkspaceStrip() {
     </section>
   );
 }
-
-const SplitHero = ({ actions }: { actions: ReactNode }) => (
-  <section className="ch-hero">
-    <div className="ch-hero-in ts-enter">
-      <span className="ch-badge"><i aria-hidden="true" /><span>MCP · ACP · Headless Verifier</span></span>
-      <h1>{t('Build and ship web games with AI.', '用 AI 智能体打造并发布网页游戏。')}</h1>
-      <p className="ch-hero-sub">{t('Run agents in the Web Workbench or connect your own — auto-verified and live in one flow.', '在网页工作台编排智能体，或直连常用开发工具，自动验证并即刻上线。')}</p>
-      <div className="ch-hero-act ts-enter-d1">{actions}</div>
-      <div className="ts-enter-d2"><ToolMarks /></div>
-    </div>
-    <CreatorStudioFrame />
-  </section>
-);
 
 export function CreatorHome() {
   const { config, user } = useApp(), s = config.settings;
@@ -72,30 +70,59 @@ export function CreatorHome() {
     { label: t('human review queues', '人工审核排队'), value: '0' },
     {
       label: st && st.games > 0 ? t('Games live', '在线游戏') : t('prompt to playable', '句话到可玩游戏'),
-      value: st && st.games > 0 ? <CountUp value={num(st.games)} /> : '1',
+      value: st && st.games > 0 ? num(st.games) : '1',
       after: !(st && st.games > 0),
     },
   ];
 
   return (
-    <div className="store creator-home">
-      <div className="wrap">
-        <SplitHero actions={<>
-          <Button to="/console/workbench" variant="primary" size="lg">{t('Open Web Workbench', '打开网页工作台')} <em aria-hidden="true">→</em></Button>
-          {user?.creator && <Button to="/console" size="lg">{t('Console', '控制台')}</Button>}
-          <Button to="/docs" variant="ghost" size="lg">{t('Docs', '文档')}</Button>
-        </>} />
-
-        {user?.makes_games && <CreatorWorkspaceStrip />}
-      </div>
-
-      <section className="band-ink ink ch-band">
+    <div className="ch-page">
+      {/* Screen 1: Taste Skill `centred` hero + `bg-topglow` + `painterly-landscape` studio frame */}
+      <section className="ch-hero-band">
         <div className="wrap">
-          <SectionHead title={t('Studio workflow', '创作发布流程')} to="/docs" more={t('Docs', '文档')} />
-          <CreatorPipelineDiagram proof={proof} />
+          <div className="ch-hero-centred ts-enter">
+            <span className="ch-status-pill">
+              <i aria-hidden="true" />
+              <span>MCP · ACP · Headless Verifier</span>
+            </span>
+            <h1>
+              <span className="ch-hero-mark" aria-hidden="true"><BrandMark site="creator" /></span>
+              {t('Build and ship web games with AI.', '用 AI 智能体打造并发布网页游戏。')}
+            </h1>
+            <p className="ch-hero-sub">
+              {t('Run agents in the Web Workbench or connect your own — auto-verified and live in one flow.', '在网页工作台编排智能体，或直连常用开发工具，自动验证并即刻上线。')}
+            </p>
+            <div className="ch-hero-act ts-enter-d1">
+              <Button to="/console/workbench" variant="primary" size="lg">{t('Open Web Workbench', '打开网页工作台')} <em aria-hidden="true">→</em></Button>
+              {user?.creator && <Button to="/console" size="lg">{t('Console', '控制台')}</Button>}
+              <Button to="/docs" size="lg">{t('Docs', '文档')}</Button>
+            </div>
+            <div className="ts-enter-d2"><ToolMarks /></div>
+          </div>
+
+          <CreatorHeroStage />
         </div>
       </section>
 
+      <div className="wrap">
+        {user?.makes_games && <CreatorWorkspaceStrip />}
+
+        {/* Taste Skill `counter-rolls` odometer ledger */}
+        <CreatorProofStrip proof={proof} />
+      </div>
+
+      {/* Taste Skill `pinned-chapters` 2-screen sticky workflow walkthrough */}
+      <CreatorWorkflowChapters mcpUrl={config.mcp_url} />
+
+      {/* Inverted dark architectural band with pulsing cobalt pipeline diagram */}
+      <section className="band-ink ink ch-band">
+        <div className="wrap">
+          <SectionHead title={t('How a game goes live', '游戏上线的过程')} to="/docs#connect" more={t('Setup guides', '配置指南')} />
+          <CreatorPipelineDiagram />
+        </div>
+      </section>
+
+      {/* Start building: 2 crisp sharp-radius cards */}
       <div className="wrap">
         <section>
           <SectionHead title={t('Start building', '开始创作')} to="/docs#connect" more={t('Setup guides', '配置指南')} />
@@ -119,13 +146,22 @@ export function CreatorHome() {
               </div>
             </div>
           </div>
-          <CapabilitiesMarquee />
         </section>
+      </div>
 
-        <section>
+      {/* Dusk-ground Creator Store showcase */}
+      <section className="ch-dusk-band">
+        <div className="wrap">
           <SectionHead title={t('Creator Store', '创作者商店')} to="/creator-store" more={t('All skills', '全部技能')} />
           {skillsLoading && !skillsData ? (
-            <Skeleton className="ch-skills">{[0, 1, 2].map((i) => <div key={i} className="skill-card surface"><div className="thumb sk" /><div className="skill-card-body"><SkT w={140} /><SkT w={90} /></div></div>)}</Skeleton>
+            <Skeleton className="ch-skills">
+              {[0, 1, 2].map((i) => (
+                <div key={i} className="skill-card surface">
+                  <div className="thumb sk" />
+                  <div className="skill-card-body"><SkT w={140} /><SkT w={90} /></div>
+                </div>
+              ))}
+            </Skeleton>
           ) : skills.length > 0 ? (
             <div className="ch-skills">{skills.slice(0, 3).map((e) => <SkillCard key={e.game.id} e={e} />)}</div>
           ) : (
@@ -137,25 +173,25 @@ export function CreatorHome() {
               </div>
             </div>
           )}
-        </section>
-      </div>
+        </div>
+      </section>
     </div>
   );
 }
 
 /** Creator homepage outline while the app starts (never calls useApp). */
 export const CreatorHomeSkeleton = () => (
-  <Skeleton className="store creator-home">
-    <div className="wrap">
-      <div className="ch-hero">
-        <div className="ch-hero-in">
+  <Skeleton className="ch-page">
+    <section className="ch-hero-band">
+      <div className="wrap">
+        <div className="ch-hero-centred">
           <SkT w={180} />
-          <SkT w={380} />
-          <SkT w={300} />
+          <SkT w={480} />
+          <SkT w={360} />
           <div className="ch-hero-act"><SkT w={180} /><SkT w={110} /></div>
         </div>
-        <div className="ch-stage-frame" style={{ minHeight: 320 }} />
+        <div className="ch-window-stage" style={{ minHeight: 360 }} />
       </div>
-    </div>
+    </section>
   </Skeleton>
 );

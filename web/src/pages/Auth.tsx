@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { announceAuth } from '../account-sync';
 import { api, ApiError, artStyle, shown, Link, navigate, num, query, t, useApp, useData, type GameCard } from '../lib';
 import { currentSite, siteUrl } from '../site';
-import { Button, CelScene, Eyebrow, Field, Input, Notice } from '../ui';
+import { Button, Eyebrow, Field, Input, Notice } from '../ui';
+import { BrandMark, PainterlyCanvas, SilkFoldsCanvas } from '../taste-fx';
 import { SkBtn, SkLines, SkT } from '../ui/skeleton';
 import { getPasskey, passkeyAutofill, passkeyCancelled, passkeysSupported } from '../passkey';
 import { legalTitle } from './Legal';
@@ -53,7 +54,7 @@ export function AuthSkeleton({ mode, tools, brand }: { mode: 'login' | 'signup';
     <div className={'auth split' + (solo ? ' solo' : '')} aria-busy="true">
       {!solo && <Showcase />}
       <div className="auth-side">
-        <div className="auth-top"><Link to="/" className="brand" aria-label={brand}><i className="logo" aria-hidden="true" /><span>{brand}</span>{site === 'admin' && <span className="nav-admin-tag">{t('Admin', '管理')}</span>}</Link><span className="auth-tools">{tools}</span></div>
+        <div className="auth-top"><Link to="/" className="brand" aria-label={brand}><BrandMark site={site} /><span>{brand}</span>{site === 'admin' && <span className="nav-admin-tag">{t('Admin', '管理')}</span>}</Link><span className="auth-tools">{tools}</span></div>
         <div className="auth-card">
           <div className="stack"><Eyebrow tone="accent">{brand}</Eyebrow><h1>{mode === 'login' ? t('Welcome back', '欢迎回来') : t('Create your account', '创建账户')}</h1><p className="mute"><SkLines lines={1} /></p></div>
           {mode === 'signup' && <Field label={t('Display name', '显示名称')}><Input disabled /></Field>}
@@ -81,7 +82,7 @@ export function Auth({ mode, tools }: { mode: 'login' | 'signup'; tools?: ReactN
       {!solo && <Showcase />}
       <div className="auth-side">
         <div className="auth-top">
-          <Link to="/" className="brand" aria-label={config.settings.brand_name}><i className="logo" aria-hidden="true" /><span>{config.settings.brand_name}</span>{site === 'admin' && <span className="nav-admin-tag">{t('Admin', '管理')}</span>}</Link>
+          <Link to="/" className="brand" aria-label={config.settings.brand_name}><BrandMark site={site} /><span>{config.settings.brand_name}</span>{site === 'admin' && <span className="nav-admin-tag">{t('Admin', '管理')}</span>}</Link>
           <span className="auth-tools">{tools}</span>
         </div>
         {mode === 'login' ? <SignIn next={next} forAgent={forAgent} /> : <SignUp next={next} forAgent={forAgent} />}
@@ -274,7 +275,7 @@ function Showcase() {
   const covers = data ? [...data.shelves.trending, ...data.shelves.new].filter((g, i, a) => !g.mature?.length && a.findIndex((x) => x.id === g.id) === i).slice(0, 4).map(shown) : [];
   return (
     <aside className="auth-show ink" aria-hidden="true">
-      <CelScene seed={4} palette={site === 'creator' ? 'blue' : 'warm'} />
+      {site === 'creator' ? <PainterlyCanvas /> : <SilkFoldsCanvas paused />}
       <div className="auth-pitch">
         <b>{site === 'creator'
           ? (data ? t('{games} web games. Built with agents.', '{games} 款网页游戏，智能体共创。', { games: num(data.stats.games) }) : t('Build web games with agents.', '用智能体打造网页游戏。'))

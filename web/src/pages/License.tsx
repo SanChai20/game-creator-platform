@@ -4,7 +4,8 @@
 //                side, where choosing one opens Stripe Checkout, or grants a free one at once
 import { useEffect, useState } from 'react';
 import { api, date, Link, navigate, query, t, usd, useApp, type License as Lic } from '../lib';
-import { Badge, Button, CelScene, Eyebrow, Notice, PageHeader, Spinner } from '../ui';
+import { Badge, Button, Eyebrow, Notice, PageHeader, Spinner } from '../ui';
+import { PainterlyCanvas } from '../taste-fx';
 import { Icon, type IconKind } from '../ui/icons';
 import '../license.css';
 
@@ -50,15 +51,15 @@ export function LicenseGate() {
   };
   return (
     <div className="wrap page">
-      <section className="lead solo ink lic-gate">
-        <CelScene seed={7} palette="blue" />
-        <div className="lead-in">
+      <section className="empty-stage ink lic-gate">
+        <PainterlyCanvas />
+        <div className="empty-stage-in">
           <Eyebrow tone="accent">{t('Creator', '创作者')}</Eyebrow>
           <h1>{lic?.expired ? t('Your license has ended', '你的许可已到期') : t('Become a creator', '成为创作者')}</h1>
           <p>{lic?.expired
             ? t('Your time-limited creator license ended on {date}. Get a license to open the console again. Your live games stay live.', '你的限时创作者许可已于 {date} 到期。获取许可即可重新打开控制台。已上线的游戏会继续上线。', { date: date(lic.until) })
             : t('The Web Workbench and console open with a creator license.', '获取创作者许可后即可使用网页工作台与控制台。')}</p>
-          <div className="row wrapx lead-actions">
+          <div className="row wrapx">
             <Button variant="primary" size="lg" onClick={go} disabled={busy}>{t('Get License', '获取许可')} <em aria-hidden="true">→</em></Button>
             <Button to="/docs" variant="ghost" size="lg">{t('Read docs', '阅读文档')}</Button>
           </div>
