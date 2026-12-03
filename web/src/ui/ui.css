@@ -479,7 +479,8 @@ html.game-open #root .toast { visibility: visible; }
 .input:hover { background: rgb(var(--text-rgb) / .09); border-color: transparent; }
 .input:focus { border-color: var(--line-3); background: var(--surface); box-shadow: 0 0 0 3px rgb(var(--accent-rgb) / .12); }
 textarea.input { height: auto; min-height: 112px; padding: 14px 16px; border-radius: 14px; line-height: 1.55; resize: vertical; }
-select.input { appearance: none; padding-right: 36px; cursor: pointer; background-image: linear-gradient(45deg, transparent 50%, var(--text-2) 50%), linear-gradient(-45deg, transparent 50%, var(--text-2) 50%); background-size: 6px 6px; background-position: calc(100% - 19px) 55%, calc(100% - 13px) 55%; background-repeat: no-repeat; }
+select.input { -webkit-appearance: none; appearance: none; height: 40px; line-height: 22px; padding: 8px 36px 8px 16px; cursor: pointer; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8' fill='none'%3E%3Cpath d='M1 1.5L6 6.5L11 1.5' stroke='%236c6878' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); background-size: 11px 7px; background-position: right 14px center; background-repeat: no-repeat; }
+.tbl select.input { width: auto; min-width: 112px; height: 34px; line-height: 20px; padding: 6px 32px 6px 12px; font-size: 13.5px; border-radius: 999px; background-position: right 12px center; }
 select.input option { background: var(--surface); color: var(--text); }
 .input.mono { font-family: var(--font-mono); font-size: 14px; }
 .search { position: relative; display: block; flex: 1; min-width: 0; }
