@@ -73,23 +73,19 @@ test('listing translations are checked per platform language and field', () => {
   assert.ok(bad.issues.length >= 3);
 });
 
-test('the listing follows the platform language: the viewer\'s when the game is played in it, else English, else its own', () => {
-  // a game in English and Simplified Chinese, listed in English with a Chinese translation (and a Japanese one it is not played in)
-  const supported = platformLangsOf({ default: 'en', supported: [{ code: 'en', interface: true }, { code: 'zh-hans', interface: true }], follows_platform: true, notes: '' });
-  assert.deepEqual(supported, ['en', 'zh']);
-  const offered = offeredListings('en', ['zh', 'ja'], supported);
-  assert.deepEqual(offered, ['en', 'zh']);
+test('the listing follows the platform language: the viewer\'s when translated, else English, else its own', () => {
+  // a game listed in English with Chinese and Japanese translations serves every translated platform language
+  const offered = offeredListings('en', ['zh', 'ja']);
+  assert.deepEqual(offered, ['en', 'zh', 'ja']);
   assert.equal(pickListing('zh', 'en', offered), 'zh');
-  assert.equal(pickListing('ja', 'en', offered), 'en');        // not played in Japanese: English
-  assert.equal(pickListing('zh-TW', 'en', offered), 'en');     // Traditional Chinese is a language of its own
-  // languages not on record: every translation counts
-  assert.deepEqual(offeredListings('en', ['ja'], []), ['en', 'ja']);
+  assert.equal(pickListing('ja', 'en', offered), 'ja');
+  assert.equal(pickListing('zh-TW', 'en', offered), 'en');     // Traditional Chinese falls back to English when not provided
   // a game listed only in Chinese: Chinese for everyone without a listing of their own
   assert.equal(pickListing('en', 'zh', ['zh']), 'zh');
-  assert.equal(pickListing('es', 'zh', offeredListings('zh', ['en'], ['zh', 'en'])), 'en');
+  assert.equal(pickListing('es', 'zh', offeredListings('zh', ['en'])), 'en');
   // a game in one language the platform does not speak
-  assert.equal(pickListing('ja', 'fr', offeredListings('fr', [], ['en'])), 'fr');
-  // subtitles count, audio alone does not
+  assert.equal(pickListing('ja', 'fr', offeredListings('fr', [])), 'fr');
+  // subtitles count as in-game language support, audio alone does not
   assert.deepEqual(platformLangsOf({ default: 'en', supported: [{ code: 'en', interface: true }, { code: 'ja', interface: false, subtitles: true }, { code: 'ko', interface: false, audio: true }], follows_platform: false, notes: '' }), ['en', 'ja']);
 });
 
@@ -109,12 +105,12 @@ test('the listing\'s own language is declared or worked out from its text', () =
   assert.equal(baseListingLang({ title: 'Noctelle', tagline: 'Eight heirs' }), 'en');
 });
 
-test('a release lists the platform languages its listing is missing', () => {
-  const own = { lang: 'en', title: 'Bloomguard', tagline: 'Guard the Heartbloom', description: 'Pick a garden.' };
-  assert.deepEqual(missingListings(own, { zh: { title: 'Bloomguard', tagline: '守护心之花', description: '选一座花园。' } }, ['en', 'zh']), []);
-  assert.deepEqual(missingListings(own, { zh: { title: '花园守护者' } }, ['en', 'zh', 'ja']), [{ lang: 'zh', fields: ['tagline', 'description'] }, { lang: 'ja', fields: ['title', 'tagline', 'description'] }]);
-  // fields the game's own listing leaves empty are not asked for
-  assert.deepEqual(missingListings({ lang: 'zh', title: '星', tagline: '', description: '' }, { en: { title: 'Star' } }, ['zh', 'en']), []);
+test('a release lists the platform languages and fields its listing is missing', () => {
+  const own = { lang: 'en', title: 'Bloomguard', tagline: 'Guard the Heartbloom', description: 'Pick a garden.', controls: 'WASD · move' };
+  assert.deepEqual(missingListings(own, { zh: { title: 'Bloomguard', tagline: '守护心之花', description: '选一座花园。', controls: 'WASD · 移动' } }, ['en', 'zh']), []);
+  assert.deepEqual(missingListings(own, { zh: { title: '花园守护者' } }, ['en', 'zh', 'ja']), [{ lang: 'zh', fields: ['tagline', 'description', 'controls'] }, { lang: 'ja', fields: ['title', 'tagline', 'description', 'controls'] }]);
+  // defaults to checking all 6 platform languages
+  assert.deepEqual(missingListings(own, {}, undefined).map((m) => m.lang), ['zh', 'zh-TW', 'ja', 'ko', 'es']);
 });
 
 test('players are validated, with friendly mode names', () => {

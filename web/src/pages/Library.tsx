@@ -97,22 +97,24 @@ export function Library() {
 
   const played = playedList ?? data!.games;
   const kept = owned ?? data!.owned?.games ?? [];
+  const hasCont = contTotal > 0 || played.length > 0;
+  const hasOwn = counts.all > 0;
 
   return (
     <div className="wrap page">
       <LibraryHead />
-      {!contTotal && !played.length && !counts.all ? (
+      {!hasCont && !hasOwn ? (
         <EmptyState title={t('Nothing here yet', '这里还是空的')} action={<Button to="/" variant="primary">{t('Find a game', '去找游戏')}</Button>}>{t('Games you buy are added here automatically. Add free games from their page, and games you play show up here with where you left off.', '你购买的游戏会自动出现在这里。免费游戏可以在游戏页面加入游戏库，玩过的游戏也会出现在这里，并记录你上次玩到哪里。')}</EmptyState>
       ) : (
-        <div className="stack xl library">
-          {(contTotal > 0 || played.length > 0) && (
+        <div className={'stack xl library' + (hasCont && hasOwn ? ' lib-split' : '')}>
+          {hasCont && (
             <section ref={contRef}>
               <SectionHead title={t('Continue playing', '继续游玩')} />
               <div className="cont-grid" aria-busy={busy}>{played.map((g) => <ContinueCard key={g.id} g={g} onHide={hide} />)}</div>
               <ListPager page={contPage} total={contTotal} perPage={CONT_PER} onPage={(p) => void loadContinue(p, true)} />
             </section>
           )}
-          {counts.all > 0 && (
+          {hasOwn && (
             <section ref={ownRef}>
               <SectionHead title={t('Collection', '收藏')} note={t('Bought games are added automatically. Free games stay until you remove them.', '购买的游戏会自动加入。免费游戏会一直保留，直到你移除。')} />
               {counts.bought > 0 && counts.added > 0 && (

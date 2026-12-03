@@ -10,6 +10,7 @@ import { PushSettings } from '../push-ui';
 import { authError } from './Auth';
 import { createPasskey, passkeyCancelled, passkeysSupported } from '../passkey';
 import { useConfirmGate } from '../confirm';
+import { currentSite, siteUrl } from '../site';
 
 interface TwoFactor { enabled: boolean; enabled_at: number | null; recovery_left: number }
 interface Passkey { id: string; name: string; created_at: number; last_used_at: number | null }
@@ -114,7 +115,7 @@ export function Account() {
             {data.email_verified_at ? <Badge tone="good">{t('Email confirmed', '邮箱已确认')}</Badge> : <Badge>{t('Email not confirmed yet', '邮箱尚未确认')}</Badge>}
             <Badge tone={keys ? 'good' : undefined}>{keys === 1 ? t('1 passkey', '1 个通行密钥') : t('{n} passkeys', '{n} 个通行密钥', { n: keys })}</Badge>
             <Badge tone={tfa ? 'good' : undefined}>{tfa ? t('Two-factor on', '两步验证已开启') : t('Two-factor off', '两步验证未开启')}</Badge>
-            {user.role === 'admin' && <Badge tone="accent">{t('Admin', '管理员')}</Badge>}
+            {currentSite() === 'admin' && user.role === 'admin' && <Badge tone="accent">{t('Admin', '管理员')}</Badge>}
           </div>
         </div>
       </header>
@@ -142,13 +143,34 @@ export function Account() {
             <Devices sessions={data.sessions} reload={reload} />
           </Section>
           <Section id="notifications" title={t('Notifications', '通知')}>
-            <Card title={t('Notifications on this device', '此设备上的通知')} pad><PushSettings /></Card>
+            <Card title={t('Notifications on this device', '此设备上的通知')} pad>
+              {currentSite() === 'play' ? <PushSettings /> : (
+                <div className="stack">
+                  <p className="mute">{t('Browser push notifications are managed on HearthCade Play.', '浏览器推送通知请在 HearthCade 游玩站管理。')}</p>
+                  <div><Button href={siteUrl('play', '/account#acct-notifications')} size="sm">{t('Manage notifications on Play', '前往游玩站管理通知')} <em aria-hidden="true">→</em></Button></div>
+                </div>
+              )}
+            </Card>
           </Section>
           <Section id="profile" title={t('Your profile', '我的资料')}>
-            <Card pad><ProfileSettings /></Card>
+            <Card pad>
+              {currentSite() === 'admin' ? (
+                <div className="stack">
+                  <p className="mute">{t('Player profile settings are managed on HearthCade Play.', '玩家资料设置请在 HearthCade 游玩站管理。')}</p>
+                  <div><Button href={siteUrl('play', '/account#acct-profile')} size="sm">{t('Manage profile on Play', '前往游玩站管理资料')} <em aria-hidden="true">→</em></Button></div>
+                </div>
+              ) : <ProfileSettings />}
+            </Card>
           </Section>
           <Section id="privacy" title={t('Friends and privacy', '好友与隐私')}>
-            <Card pad><FriendsSettings /></Card>
+            <Card pad>
+              {currentSite() === 'play' ? <FriendsSettings /> : (
+                <div className="stack">
+                  <p className="mute">{t('Friends and privacy settings are managed on HearthCade Play.', '好友与隐私设置请在 HearthCade 游玩站管理。')}</p>
+                  <div><Button href={siteUrl('play', '/account#acct-privacy')} size="sm">{t('Manage privacy on Play', '前往游玩站管理隐私')} <em aria-hidden="true">→</em></Button></div>
+                </div>
+              )}
+            </Card>
           </Section>
           <Section id="delete" title={t('Delete account', '删除账户')}>
             <DeleteCard blocker={data.delete_blocker} run={gate.run} />

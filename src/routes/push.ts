@@ -2,12 +2,12 @@
 // browser, which kinds to get, and a test. src/push.ts sends them; web/src/pwa.ts and web/public/sw.js are the browser.
 import { Hono } from 'hono';
 import { AppError, bad, type Env, type User } from '../env';
-import { rateLimit, requireUser, sessionToken } from '../auth';
+import { rateLimit, requireUser, sessionToken, type AppVariables } from '../auth';
 import { sha256 } from '../util';
 import { PUSH_KINDS, readSubscription } from '../push-core';
 import { dropSubscription, pushOff, saveSubscription, sendTest, setPushOff, subscribed, vapidKeys } from '../push';
 
-type App = { Bindings: Env; Variables: { user: User | null; origin: string } };
+type App = { Bindings: Env; Variables: AppVariables };
 export const push = new Hono<App>();
 const body = async (c: { req: { json: <T>() => Promise<T> } }) => (await c.req.json<Record<string, any>>().catch(() => ({}))) as Record<string, any>;
 

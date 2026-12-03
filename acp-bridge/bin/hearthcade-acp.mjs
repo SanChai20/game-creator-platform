@@ -57,7 +57,7 @@ if (flag('--help') || flag('-h')) { help(); process.exit(0); }
 if (flag('--version') || flag('-v')) { say(PKG.version); process.exit(0); }
 const server = (opt('--server') || process.env.HEARTHCADE_SERVER || DEFAULT_SERVER).replace(/\/+$/, '');
 const cwdArg = opt('--cwd');
-const fresh = flag('--new');
+const fresh = flag('--new') || /^(1|true|yes)$/i.test(String(process.env.HEARTHCADE_NEW || ''));
 const verbose = flag('--verbose');
 // an agent outside the list, set by the one-line installers (a command line cannot carry arguments through "| iex")
 const envCommand = String(process.env.HEARTHCADE_AGENT_COMMAND || '').trim();
@@ -141,7 +141,7 @@ async function pair() {
     await sleep(every * 1000);
     const t = await call('/acp/v1/pair/token', { poll });
     if (t.json.error === 'slow_down' || t.status === 429) { every = Math.min(30, every + 2); continue; }
-    if (t.status === 200 && t.json.secret) { saveCred({ link: t.json.link, secret: t.json.secret }); say(green('✓ ') + `Connected as ${bold(t.json.user || 'you')}. This machine stays connected until you remove it in the console or run "logout".`); return t.json.secret; }
+    if (t.status === 200 && t.json.secret) { saveCred({ link: t.json.link, secret: t.json.secret }); say(green('✓ ') + `Connected as ${bold(t.json.user || 'you')}${t.json.email ? ` (${t.json.email})` : ''}. This machine stays connected until you remove it in the console or run "logout".`); return t.json.secret; }
     if (t.json.error === 'access_denied') die('The request was declined in the console.');
     if (t.json.error === 'expired_token') break;
   }
@@ -272,8 +272,10 @@ if (!starter) core = new BridgeCore({
   log: (who, line) => { if (who === 'agent' && !verbose) return; say(dim(`${who === 'agent' ? agent.name : 'bridge'} │ `) + line); },
 });
 
+const accountLabel = S.user && S.email ? `${S.user} (${S.email})` : (S.email || S.user || '');
 say('');
 say(`  ${bold('HearthCade workbench')} ${dim('v' + PKG.version)}`);
+if (accountLabel) say(`  ${dim('account  ')} ${accountLabel}`);
 if (agent) say(`  ${dim('agent ')} ${agent.name}${agent.version ? dim(' v' + agent.version) : ''} ${dim('(' + (agent.command ? [agent.command, ...agent.args].join(' ') : 'its build for this computer, downloaded once') + ')')}`);
 say(`  ${dim(starter ? 'workspace' : 'folder')} ${cwd}${starter ? dim('  (this folder: every agent you start from the page works here)') : ''}`);
 if (agent) say(`  ${dim('tools ')} ${proxyUrl ? 'HearthCade MCP' + (S.scope ? dim(' · ' + S.scope) : '') : 'none'}`);
@@ -329,10 +331,11 @@ function connect() {
     if (m.type === 'ping') return;
     // the workbench let this run in (there was room for it): only now does its agent start
     if (m.type === 'accepted') {
+      const asWho = accountLabel ? ` as ${bold(accountLabel)}` : '';
       if (full) say(dim('bridge │ ') + 'Back in the workbench.');
       else if (!accepted) say(green('✓ ') + (starter
-      ? `Connected. Pick an agent in the workbench page (${S.workbench}) to start it in ${cwd}. Leave this running while you work; press Ctrl+C to stop.`
-      : 'Connected to the console. Leave this running while you work; press Ctrl+C to stop.'));
+      ? `Connected${asWho}. Pick an agent in the workbench page (${S.workbench}) to start it in ${cwd}. Leave this running while you work; press Ctrl+C to stop.`
+      : `Connected to the console${asWho}. Leave this running while you work; press Ctrl+C to stop.`));
       // a folder's workbench starts again the agents that were working in it when it last stopped
       if (starter && !accepted) for (const a of store.agents()) launch({ agentId: a.id, instance: a.instance, restore: true });
       accepted = true; admitted = true; full = false;

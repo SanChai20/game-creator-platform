@@ -2,7 +2,7 @@
 
 Every game on the platform describes itself the same way, so its store page can tell a player, before they press Play, what kind of game it is, who it is for, whether it runs on their device and whether it speaks their language. This guide is the specification: every field, the values it accepts, where it is stored, what the platform detects by itself, and what the store page shows.
 
-The short version for an agent: call `game_metadata` with `action: "check"`. It returns a numbered checklist with what is still missing, the values each field accepts and a ready-made `declare` call pre-filled from what the platform detected in the code. Fix each step with `game_metadata` `action: "declare"`, deploy a preview, and publish. Publishing is refused until the six required fields are on record.
+The short version for an agent: call `game_metadata` with `action: "check"`. It returns a numbered checklist with what is still missing, the values each field accepts and a ready-made `declare` call pre-filled from what the platform detected in the code. Fix each step with `game_metadata` `action: "declare"`, set a designed 16:9 cover with `update_project` `cover`, deploy a preview, and publish. Publishing is refused until every required field, the designed cover, and all 6 platform language listings are on record.
 
 ## Where metadata lives
 
@@ -23,14 +23,15 @@ Build metadata is versioned with the code on purpose: a version that adds Japane
 |---|---|---|
 | 1 | `genre` | The store's categories, search and "more like this" |
 | 2 | `tags` (2 to 8 from the platform list) | The store's filters, tag pages and search |
-| 3 | `requirements` | The Compatibility section and the check before launch |
-| 4 | `languages` | The Languages section and the "in your language" check |
-| 5 | `players` | How many people play, and how |
-| 6 | `content` | The platform's age rating |
+| 3 | `listing_language`, `tagline`, `description`, `controls` (plain text) | Complete store page text in the base language (no Markdown/HTML; tagline does not repeat title) |
+| 4 | `listing_translations` (all 6 languages: `en`, `zh`, `zh-TW`, `ja`, `ko`, `es`) | Every platform language gets complete plain-text `title`, `tagline`, `description`, and `controls` (`409 listing_untranslated` otherwise) |
+| 5 | Designed 16:9 `cover` (`>=1280×720`, `update_project {cover}`) | Home banner, cards, thumbnails and SEO (`409 cover_missing`/`cover_invalid` otherwise; verification screenshots cannot substitute) |
+| 6 | `requirements` | The Compatibility section and the check before launch |
+| 7 | `languages` | The Languages section and the "in your language" check |
+| 8 | `players` | How many people play, and how |
+| 9 | `content` | The platform's age rating |
 
-A game played in more than one platform language also needs its store listing in each of them (see [The store listing in every language](#the-store-listing-in-every-language)); `publish` answers `409 listing_untranslated` otherwise.
-
-The others are recommended: they fill the At a glance panel. When a required field is missing, `publish` answers `409 metadata_incomplete` with the missing steps. Rolling back to an earlier version is never blocked. An admin can turn the requirement off with the `metadata_required` setting.
+Other fields (`session_minutes`, `accessibility`, `progress`, and localized per-language `covers` when the cover contains title text) are recommended: they complete the At a glance panel and localize cover typography. When a required field, cover, or language listing is missing, `publish` refuses with `409 metadata_incomplete`, `409 cover_missing` / `409 cover_invalid`, or `409 listing_untranslated`. Rolling back to an earlier version is never blocked. An admin can turn the requirement off with the `metadata_required` setting.
 
 ## Genre
 
@@ -159,7 +160,7 @@ Which language a player sees, for each game:
 
 So a game in English and Chinese is shown in Chinese to a player whose platform is in Simplified Chinese, and in English to a player in Japanese. A game only in Japanese is shown in Japanese to everyone.
 
-**What an agent does.** For every platform language in the game's `languages`, give the listing in that language. `publish` checks it (release requirement `listing_languages`): a version played in a platform language the listing lacks is refused with the missing languages and fields, and the exact call to fix it. No deploy is needed for listing changes.
+**What an agent does.** Every game must provide complete plain-text store listings (`title`, `tagline`, `description`, `controls` — no Markdown/HTML; `tagline` distinct from `title`) in **all six platform languages** (`en`, `zh`, `zh-TW`, `ja`, `ko`, `es`), regardless of which languages the game itself plays in. `publish` enforces this (`release rule listing_languages`): missing languages/fields or invalid formatting return `409 listing_untranslated` with the exact call to fix it. No deploy is needed for listing changes. Meanwhile, `LangPill` and the Languages table continue showing players which languages the game itself supports.
 
 ```json
 {
@@ -194,7 +195,7 @@ The game page's Languages table shows, for each language, whether the store page
 
 ### Cover image
 
-The cover is the game's poster: the home page banner, store cards, shelves, search, the library and the game page all show it, and each one crops it differently. Without a cover the store uses the verification screenshot, which is a frame of the game with its interface and almost never survives those crops, so design one.
+The cover is the game's poster: the home page banner, store cards, shelves, search, the library and the game page all show it, and each one crops it differently. **Publishing requires a designed 16:9 cover** set via `update_project {cover}` (`>= 1280×720`, `1920×1080` ideal, PNG/JPG/WebP under 2 MB); the automatic verification screenshot cannot be used as the live store cover. If the cover includes title text, also upload localized covers via `update_project {covers}` per language; text-free covers need only the main cover.
 
 ![Cover template: the safe area and every crop]({{ORIGIN}}/guides/cover-template.png)
 

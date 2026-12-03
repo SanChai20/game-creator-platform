@@ -29,11 +29,24 @@ function bucket() {
   const m = new Map();
   return {
     m,
-    put: (key, text, uploaded = 1000) => m.set(key, { text, size: new TextEncoder().encode(text).length, uploaded: new Date(uploaded) }),
-    async get(key) { const o = m.get(key); return o ? { text: async () => o.text, body: o.text } : null; },
+    put: (key, data, uploaded = 1000) => {
+      const bytes = data instanceof Uint8Array ? data : new TextEncoder().encode(String(data));
+      m.set(key, { bytes, size: bytes.byteLength, uploaded: new Date(uploaded) });
+    },
+    async get(key) {
+      const o = m.get(key);
+      return o ? { text: async () => new TextDecoder().decode(o.bytes), arrayBuffer: async () => o.bytes.slice().buffer, body: o.bytes } : null;
+    },
     async list({ prefix = '' } = {}) { return { objects: [...m.entries()].filter(([k]) => k.startsWith(prefix)).map(([key, o]) => ({ key, size: o.size, uploaded: o.uploaded })), truncated: false }; },
   };
 }
+const pngBytes = (w, h) => {
+  const b = new Uint8Array(33);
+  b.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+  const dv = new DataView(b.buffer);
+  dv.setUint32(16, w); dv.setUint32(20, h);
+  return b;
+};
 
 const defaults = Object.fromEntries(Object.entries(SETTING_DEFS).map(([k, d]) => [k, d.v]));
 const S = { ...defaults, metadata_required: false };
@@ -172,13 +185,13 @@ test('account, license, removal, storage, build skill and metadata are each enfo
   assert.deepEqual(await codes(world(), { openImplementation: true }), ['skill_missing'], 'turning sharing on in the same call');
   assert.deepEqual(await codes(world({ project: { open_implementation: 1 } }), { openImplementation: false }), []);
   const meta = await gate(world({ project: { tags: '[]' } }), 'publish', { s: { metadata_required: true } });
-  assert.deepEqual(meta.failures.map((f) => f.code), ['metadata_incomplete']);
-  assert.ok(meta.failures[0].missing.length > 0);
+  assert.ok(meta.failures.some((f) => f.code === 'metadata_incomplete'));
+  assert.ok(meta.failures.find((f) => f.code === 'metadata_incomplete').missing.length > 0);
   // every failure is listed at once, numbered, with the first one's code for agents that read codes
   const many = await gate(world({ project: { open_implementation: 1, tags: '[]' }, version: { bytes: 900 * 1024 * 1024 } }), 'publish', { s: { metadata_required: true } });
   const e = gateError(many);
   assert.equal(e.code, 'metadata_incomplete');
-  assert.match(e.message, /3 platform requirements are not met/);
+  assert.match(e.message, /\d+ platform requirements are not met/);
   assert.match(e.message, /1\. .*\n2\. .*\n3\. /s);
 });
 
@@ -214,24 +227,68 @@ test('a close duplication match never waits for a person: the AI decides and the
   assert.equal(g.ok, true);
 });
 
-test('a game played in several platform languages lists itself in each of them before it goes live', async () => {
+test('base listing, designed 16:9 cover, and all 6 platform language listings are required before going live', async () => {
   const langs = (supported) => ({ v: 1, languages: { default: 'en', supported: supported.map((code) => ({ code, interface: true, audio: false, subtitles: false })), follows_platform: true, notes: '' }, declared: true, detected: { default: 'en', supported: [], follows_platform: false, notes: '' }, evidence: {} });
-  const manifest = (supported) => JSON.stringify({ meta: { v: 1, meta: { players: { min: 1, max: 1, modes: ['single'] }, content: {} }, declared: ['languages', 'players', 'content'], detected: { multiplayer: false, progress: {}, evidence: {} }, rating: { age: 3, reasons: [] }, languages: langs(supported) }, compat: { declared: true, requirements: {}, detected: {} } });
-  const project = { title: 'Bloom', tagline: 'Grow a garden', description: 'Pick a garden.' };
-  const withListing = (i18n, extra = {}) => { const w = world({ version: { manifest: manifest(['en', 'zh-hans', 'ja']) }, ...extra }); w.DB.sql.prepare('UPDATE projects SET tagline = ?, description = ?, listing_i18n = ? WHERE id = ?').run(project.tagline, project.description, JSON.stringify(i18n), 'g1'); w.p = w.DB.sql.prepare('SELECT * FROM projects WHERE id = ?').get('g1'); return w; };
-  const short = await gate(withListing({ zh: { title: '花园', tagline: '种花', description: '选一座花园。' } }), 'publish', { s: { metadata_required: true } });
-  const r = short.rules.find((x) => x.id === 'listing_languages');
-  assert.equal(r.status, 'fail');
-  assert.equal(r.code, 'listing_untranslated');
-  assert.match(r.reason, /Japanese \(ja\): title, tagline, description/);
-  assert.match(r.fix, /listing_translations/);
-  assert.equal(r.waivable, true);
-  const full = await gate(withListing({ zh: { title: '花园', tagline: '种花', description: '选一座花园。' }, ja: { title: '庭', tagline: '花を育てる', description: '庭を選ぼう。' } }), 'publish', { s: { metadata_required: true } });
-  assert.equal(statusOf(full, 'listing_languages'), 'pass');
-  // a game in one language needs nothing more, and a rollback is never held to it
-  const one = world({ version: { manifest: manifest(['en']) } });
-  assert.equal(statusOf(await gate(one, 'publish', { s: { metadata_required: true } }), 'listing_languages'), 'pass');
-  assert.equal(statusOf(await gate(withListing({}, { version: { manifest: manifest(['en', 'ja']), published_at: 1 } }), 'rollback', { s: { metadata_required: true } }), 'listing_languages'), 'skipped');
+  const manifest = (supported) => JSON.stringify({ meta: { v: 1, meta: { players: { min: 1, max: 1, modes: ['single'] }, content: {} }, declared: ['languages', 'players', 'content'], detected: { multiplayer: false, progress: {}, evidence: {} }, rating: { age: 3, reasons: [] }, languages: langs(supported) }, compat: { v: 1, declared: true, requirements: { devices: ['desktop'], input: ['keyboard'] }, detected: {} }, controls: { v: 1, mode: 'auto' } });
+  const fullTranslations = {
+    zh: { title: '花园', tagline: '种出你的奇幻花园', description: '选一座花园并照顾各种魔法植物。', controls: 'WASD · 移动，空格 · 浇水' },
+    'zh-TW': { title: '花園', tagline: '種出你的奇幻花園', description: '選一座花園並照顧各種魔法植物。', controls: 'WASD · 移動，空白鍵 · 澆水' },
+    ja: { title: '庭', tagline: '不思議な花を育てるパズル', description: '庭を選んで魔法の植物を育てよう。', controls: 'WASD · 移動、スペース · 水やり' },
+    ko: { title: '정원', tagline: '신비한 꽃을 가꾸는 퍼즐', description: '정원을 골라 마법 식물을 키워보세요.', controls: 'WASD · 이동, 스페이스 · 물주기' },
+    es: { title: 'Jardín', tagline: 'Cultiva flores mágicas en tu jardín', description: 'Elige un jardín y cuida plantas mágicas.', controls: 'WASD · mover, Espacio · regar' },
+  };
+  const baseProject = {
+    title: 'Bloom',
+    tagline: 'Grow a thriving pocket garden.',
+    description: 'Pick a garden and tend magical plants.',
+    controls: 'WASD · move, Space · water',
+    listing_lang: 'en',
+    tags: '["puzzle","cozy","nature"]',
+    cover_key: 'covers/g1.png',
+  };
+  const makeWorld = ({ project = {}, i18n = fullTranslations, coverBytes = pngBytes(1920, 1080), version = {} } = {}) => {
+    const w = world({ version: { manifest: manifest(['en']), screenshot_key: 'shots/g1-v3.png', ...version }, project: { ...baseProject, ...project } });
+    w.DB.sql.prepare('UPDATE projects SET tagline = ?, description = ?, controls = ?, listing_lang = ?, listing_i18n = ?, cover_key = ? WHERE id = ?')
+      .run(project.tagline ?? baseProject.tagline, project.description ?? baseProject.description, project.controls ?? baseProject.controls, project.listing_lang === null ? null : (project.listing_lang ?? baseProject.listing_lang), JSON.stringify(i18n), project.cover_key === null ? null : (project.cover_key ?? baseProject.cover_key), 'g1');
+    if (coverBytes && (project.cover_key ?? baseProject.cover_key)) w.FILESB.put(project.cover_key ?? baseProject.cover_key, coverBytes);
+    w.p = w.DB.sql.prepare('SELECT * FROM projects WHERE id = ?').get('g1');
+    return w;
+  };
+
+  // Complete English-only game with valid 1920x1080 cover + base listing + all 6 platform translations passes
+  const passRes = await gate(makeWorld(), 'publish', { s: { metadata_required: true } });
+  assert.equal(passRes.ok, true, gateText(passRes));
+
+  // Missing one of the 6 platform languages (even when the game only plays in English) fails listing_languages
+  const { es: _dropEs, ...onlyFive } = fullTranslations;
+  const missEs = await gate(makeWorld({ i18n: onlyFive }), 'publish', { s: { metadata_required: true } });
+  const rLang = missEs.rules.find((x) => x.id === 'listing_languages');
+  assert.equal(rLang.status, 'fail');
+  assert.equal(rLang.code, 'listing_untranslated');
+  assert.match(rLang.reason, /Spanish \(es\): missing title, tagline, description, controls/);
+
+  // Markdown in a translation description fails listing_languages
+  const mdTr = await gate(makeWorld({ i18n: { ...fullTranslations, ja: { ...fullTranslations.ja, description: '**太字**は禁止' } } }), 'publish', { s: { metadata_required: true } });
+  assert.equal(statusOf(mdTr, 'listing_languages'), 'fail');
+  assert.match(mdTr.rules.find((x) => x.id === 'listing_languages').reason, /Markdown/);
+
+  // Missing cover, screenshot fallback, non-16:9 cover, and low-res cover fail store_cover
+  assert.equal(statusOf(await gate(makeWorld({ project: { cover_key: null }, coverBytes: null }), 'publish', { s: { metadata_required: true } }), 'store_cover'), 'fail');
+  assert.equal(statusOf(await gate(makeWorld({ project: { cover_key: 'shots/g1-v3.png' }, coverBytes: pngBytes(1920, 1080) }), 'publish', { s: { metadata_required: true } }), 'store_cover'), 'fail');
+  assert.equal(statusOf(await gate(makeWorld({ coverBytes: pngBytes(1600, 1200) }), 'publish', { s: { metadata_required: true } }), 'store_cover'), 'fail');
+  assert.equal(statusOf(await gate(makeWorld({ coverBytes: pngBytes(960, 540) }), 'publish', { s: { metadata_required: true } }), 'store_cover'), 'fail');
+
+  // Missing listing_language, repeated tagline, or Markdown description/controls fails metadata
+  assert.equal(statusOf(await gate(makeWorld({ project: { listing_lang: null } }), 'publish', { s: { metadata_required: true } }), 'metadata'), 'fail');
+  assert.equal(statusOf(await gate(makeWorld({ project: { tagline: 'Bloom!' } }), 'publish', { s: { metadata_required: true } }), 'metadata'), 'fail');
+  assert.equal(statusOf(await gate(makeWorld({ project: { description: '## Features\n- fun' } }), 'publish', { s: { metadata_required: true } }), 'metadata'), 'fail');
+  assert.equal(statusOf(await gate(makeWorld({ project: { controls: '`WASD` to move' } }), 'publish', { s: { metadata_required: true } }), 'metadata'), 'fail');
+
+  // Rollbacks are never blocked by the newly hardened listing/cover gates
+  const rb = await gate(makeWorld({ project: { cover_key: null, tagline: '' }, coverBytes: null, i18n: {}, version: { published_at: 1 } }), 'rollback', { s: { metadata_required: true } });
+  assert.equal(statusOf(rb, 'store_cover'), 'skipped');
+  assert.equal(statusOf(rb, 'listing_languages'), 'skipped');
+  assert.equal(statusOf(rb, 'metadata'), 'skipped');
 });
 
 const withManifest = (m) => world({ version: { manifest: JSON.stringify(m) } });

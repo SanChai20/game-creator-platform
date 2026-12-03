@@ -5,6 +5,7 @@ import { detectLang, langTag, matchLang, type Lang } from './i18n/langs';
 import { offeredListings, pickListing } from './languages';
 import { hue as tone } from './ui/tokens';
 import { deviceKind } from './device-kind';
+import { resolveAppTarget, sharedCookieAttr, type RuntimeSites, type Site } from './site';
 // Components that used to live here; kept as re-exports so existing imports keep working. New code imports from './ui'.
 export { Bars, Code, Modal, Spinner, StatusBadge } from './ui/components';
 
@@ -18,8 +19,9 @@ export { Bars, Code, Modal, Spinner, StatusBadge } from './ui/components';
 export { LANGS } from './i18n/langs';
 export type { Lang };
 const urlLang = (() => { try { return matchLang(new URLSearchParams(location.search).get('lang')); } catch { return null; } })();
+const cookieLang = (() => { try { const m = document.cookie.match(/(?:^|;\s*)gcp_lang=([^;]+)/); return matchLang(m ? m[1] : null); } catch { return null; } })();
 const stored = (() => { try { return matchLang(localStorage.getItem('gcp.lang')); } catch { return null; } })();
-let lang: Lang = urlLang || stored || detectLang(navigator.languages?.length ? navigator.languages : [navigator.language]);
+let lang: Lang = urlLang || cookieLang || stored || detectLang(navigator.languages?.length ? navigator.languages : [navigator.language]);
 let dict: Record<string, string> = {};
 const DICTS: Record<Exclude<Lang, 'en'>, () => Promise<{ default: Record<string, string> }>> = {
   zh: () => import('./i18n/zh.json'), 'zh-TW': () => import('./i18n/zh-TW.json'), ja: () => import('./i18n/ja.json'), ko: () => import('./i18n/ko.json'), es: () => import('./i18n/es.json'),
@@ -39,7 +41,7 @@ export const getLang = () => lang;
 export const localNote = (notes: string, i18n?: Partial<Record<string, string>>) => i18n?.[lang] || (lang === 'zh-TW' ? i18n?.zh : undefined) || notes;
 const apply = (l: Lang) => {
   document.documentElement.lang = langTag(l);
-  try { document.cookie = `gcp_lang=${l}; path=/; max-age=31536000; samesite=lax`; } catch { /* sandboxed */ }
+  try { document.cookie = `gcp_lang=${l}; ${sharedCookieAttr()}; max-age=31536000`; } catch { /* sandboxed */ }
 };
 /** Loads the language once, before the first render, so nothing flashes in English. */
 export const langReady = loadDict(lang).then((d) => { dict = d; apply(lang); });
@@ -166,10 +168,12 @@ window.addEventListener('popstate', () => {
   navSubs.forEach((f) => f());
 });
 export function navigate(to: string, replace = false) {
-  if (to === location.pathname + location.search) return;
-  const samePath = to.split('?')[0] === location.pathname;
-  if (isolatedAt && !samePath) { if (replace) location.replace(to); else location.assign(to); return; }
-  history[replace ? 'replaceState' : 'pushState'](null, '', to); navSubs.forEach((f) => f());
+  const { href, external } = resolveAppTarget(to);
+  if (external) { if (replace) location.replace(href); else location.assign(href); return; }
+  if (href === location.pathname + location.search) return;
+  const samePath = href.split('?')[0] === location.pathname;
+  if (isolatedAt && !samePath) { if (replace) location.replace(href); else location.assign(href); return; }
+  history[replace ? 'replaceState' : 'pushState'](null, '', href); navSubs.forEach((f) => f());
   if (!replace && !samePath) window.scrollTo(0, 0);
 }
 /** For a game that needs threads (the game's `isolated`): when this page is not cross-origin isolated yet (it was reached
@@ -188,10 +192,15 @@ export function useIsolation(isolated: boolean | undefined) {
 export const useLocation = () => useSyncExternalStore((f) => { navSubs.add(f); return () => navSubs.delete(f); }, () => location.pathname + location.search);
 export const query = () => new URLSearchParams(location.search);
 type LinkProps = { to: string; className?: string; children: ReactNode; onClick?: () => void; title?: string; scroll?: boolean } & Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'href' | 'onClick' | 'className' | 'title' | 'children'>;
-/** An in-app link. A same-page link (a filter or a page number) keeps the scroll position unless `scroll` is set. */
+/** An in-app link (automatically uses a full navigation when `to` belongs to another HearthCade subdomain). */
 export function Link({ to, className, children, onClick, title, scroll, ...rest }: LinkProps) {
-  const go = (e: MouseEvent) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return; e.preventDefault(); onClick?.(); navigate(to); if (scroll) window.scrollTo(0, 0); };
-  return <a href={to} className={className} onClick={go} title={title} {...rest}>{children}</a>;
+  const { href, external } = resolveAppTarget(to);
+  const go = (e: MouseEvent) => {
+    if (external) { onClick?.(); return; }
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+    e.preventDefault(); onClick?.(); navigate(href); if (scroll) window.scrollTo(0, 0);
+  };
+  return <a href={href} className={className} onClick={go} title={title} {...rest}>{children}</a>;
 }
 
 // ---- session ----------------------------------------------------------------------------------
@@ -199,7 +208,7 @@ export function Link({ to, className, children, onClick, title, scroll, ...rest 
 export interface License { active: boolean; plan: 'term' | 'lifetime' | null; until: number | null; since: number | null; expired: boolean }
 /** makes_games: also a creator (a creator license or games of their own). Every account is a player; only creators see the console in the main navigation. */
 export interface Me { id: string; email: string; name: string; role: string; creator: boolean; license: License; makes_games?: boolean; payouts_enabled: boolean; has_payout_account: boolean; payout_country: string | null; two_factor?: boolean }
-export interface Config { settings: Record<string, any>; payments: boolean; mcp_url: string; origin: string }
+export interface Config { settings: Record<string, any>; payments: boolean; mcp_url: string; origin: string; site?: Site; sites?: RuntimeSites }
 export interface AppState { user: Me | null; config: Config; refresh: () => Promise<void>; toast: (msg: string, bad?: boolean) => void }
 export const AppCtx = createContext<AppState>(null as unknown as AppState);
 export const useApp = () => useContext(AppCtx);

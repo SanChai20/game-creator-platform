@@ -4,12 +4,14 @@
 // (src/auth-mail.ts), so there a failed send is reported to the person instead of passed over.
 import type { Env } from './env';
 import { getSettings } from './settings';
+import { resolveSiteOrigins } from './sites';
 
 export interface Mail { to: string; subject: string; text: string; html: string }
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]!));
 const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 const originOf = (env: Env) => env.PUBLIC_ORIGIN || 'https://hearthcade.com';
+const creatorOriginOf = (env: Env) => resolveSiteOrigins({ ...env, PUBLIC_ORIGIN: originOf(env) }, new URL(originOf(env))).creator;
 
 /** Local development only (DEV_MAIL "1" with the local driver): the last emails, read back by tests through /api/dev/mail. */
 export const devOutbox: (Mail & { at: number })[] = [];
@@ -44,7 +46,7 @@ export async function payoutSentMail(env: Env, userId: string, amountCents: numb
   const u = await env.DB.prepare('SELECT email, name FROM users WHERE id = ?').bind(userId).first<{ email: string; name: string }>();
   if (!u?.email) return false;
   const brand = (await getSettings(env)).brand_name || 'HearthCade';
-  const amount = usd(amountCents), link = `${originOf(env)}/console/earnings`;
+  const amount = usd(amountCents), link = `${creatorOriginOf(env)}/console/earnings`;
   const body = `We sent ${amount} of your game sales to your payout account. Stripe pays it into your bank account on your payout schedule, usually within a few business days.`;
   return sendMail(env, {
     to: u.email,
@@ -99,5 +101,5 @@ export async function saleRefundedMail(env: Env, id: string, origin?: string): P
   const net = r.creator_net_cents ?? 0, fee = r.fee_bearer === 'creator' ? (r.stripe_fee_cents || 0) : 0;
   const lines = [`A sale of ${r.title} (${usd(r.price_cents)}) was refunded to its buyer. Your ${usd(net)} credit for that sale was taken back${fee ? `, with the ${usd(fee)} payment fee Stripe keeps on a refund` : ''}.`];
   if (r.transfer_reversal_cents > 0) lines.push(`That share had already been paid out, so ${usd(r.transfer_reversal_cents)} was taken back from your payout account.`);
-  return simpleMail(env, r.creator_email, r.creator_name || '', `a sale of ${r.title} was refunded`, lines, { href: `${origin || originOf(env)}/console/earnings`, label: 'See your Earnings page' });
+  return simpleMail(env, r.creator_email, r.creator_name || '', `a sale of ${r.title} was refunded`, lines, { href: `${origin || creatorOriginOf(env)}/console/earnings`, label: 'See your Earnings page' });
 }

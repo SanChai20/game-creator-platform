@@ -14,10 +14,40 @@ export function acpCommand(origin: string, agent = 'claude-acp', custom?: string
 
 const OS_KEY = 'wb.os';
 /** The start command with a tab per system, the right one picked, and what it does. */
-export function StartCommand({ origin, custom, name }: { origin: string; custom?: string; name?: string }) {
+export function StartCommand({ origin, custom, name, compact, accountEmail }: { origin: string; custom?: string; name?: string; compact?: boolean; accountEmail?: string }) {
   const [os, setOs] = useState<StartOs>(() => { try { const v = localStorage.getItem(OS_KEY); if (v === 'mac' || v === 'windows' || v === 'linux') return v; } catch { /* private */ } return guessOs(); });
   const pick = (v: StartOs) => { setOs(v); try { localStorage.setItem(OS_KEY, v); } catch { /* private */ } };
   const script = `${origin}/acp/start.${os === 'windows' ? 'ps1' : 'sh'}`, cmd = startCommand(origin, os, custom, name);
+  if (compact) {
+    const hint = os === 'windows'
+      ? t('Run in PowerShell (not cmd) inside your game folder. Keep it open while working; press Ctrl+C to stop.', '在游戏目录的 PowerShell（非 cmd）中运行。工作期间保持开启，按 Ctrl+C 停止。')
+      : os === 'mac'
+        ? t('Run in Terminal inside your game folder. Keep it open while working; press Ctrl+C to stop.', '在游戏目录的终端中运行。工作期间保持开启，按 Ctrl+C 停止。')
+        : t('Run in a terminal inside your game folder. Keep it open while working; press Ctrl+C to stop.', '在游戏目录的终端中运行。工作期间保持开启，按 Ctrl+C 停止。');
+    const rePairCmd = os === 'windows'
+      ? `$env:HEARTHCADE_NEW='1'; irm ${origin}/acp/start.ps1 | iex`
+      : `curl -fsSL ${origin}/acp/start.sh | HEARTHCADE_NEW=1 sh`;
+    return (
+      <div className="stack wb-startcmd compact">
+        <div className="wb-cmd-bar">
+          <Segmented<StartOs> label={t('Your computer', '你的电脑')} value={os} onChange={pick} options={[['mac', 'macOS'], ['windows', 'Windows'], ['linux', 'Linux']]} />
+          <a className="wb-cmd-src" href={script} target="_blank" rel="noreferrer">{t('Inspect script', '查看脚本')}</a>
+        </div>
+        <Code text={cmd} />
+        <p className="wb-cmd-foot">{hint}</p>
+        {os === 'linux' && <p className="wb-cmd-foot">{t('No curl on this computer? Use wget instead:', '这台电脑没有 curl？改用 wget：')} <code className="wb-alt">{cmd.replace(/^curl -fsSL (\S+) \|/, 'wget -qO- $1 |')}</code></p>}
+        {accountEmail && (
+          <details className="wb-idle-tip">
+            <summary>{t('Terminal says Connected, but nothing shows up here?', '终端已显示 Connected，但这里没有更新？')}</summary>
+            <div className="wb-idle-tip-b">
+              <p>{t('This page is signed in as {email}. Make sure the terminal shows the same account, or run this to re-pair this computer to your current account:', '当前网页登录账号为 {email}。请确认终端显示的 account 与此一致；如需重新配对到当前账号，运行：', { email: accountEmail })}</p>
+              <Code text={rePairCmd} />
+            </div>
+          </details>
+        )}
+      </div>
+    );
+  }
   // which window the command goes in, how to open it in the game's folder, and the one mistake each system invites
   const how = os === 'windows' ? {
     open: t('Open PowerShell in your game\'s folder', '在你的游戏文件夹中打开 PowerShell'),
@@ -145,7 +175,7 @@ export function Creators() {
   return (
     <>
       <div className="wrap"><section className="lead ink">
-        <CelScene seed={3} />
+        <CelScene seed={3} palette="blue" />
         <div className="lead-in">
           <Eyebrow tone="accent">{t('For creators', '面向创作者')}</Eyebrow>
           <h1>{t('Describe a game.', '描述一款游戏，')} <mark>{t('Your agent ships it.', '智能体帮你上线。')}</mark></h1>

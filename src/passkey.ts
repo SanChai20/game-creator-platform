@@ -90,13 +90,13 @@ const sha = async (d: Uint8Array | string) => new Uint8Array(await crypto.subtle
 const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i]);
 const bytesOf = (s: unknown) => { if (typeof s !== 'string' || s.length > 20000) throw new Error('missing field'); return unb64(s); };
 
-interface Expect { challenge: string; origin: string; rpId: string }
+interface Expect { challenge: string; origin: string | string[]; rpId: string }
 function checkClientData(raw: Uint8Array, type: string, x: Expect) {
   let cd: { type?: string; challenge?: string; origin?: string; crossOrigin?: boolean };
   try { cd = JSON.parse(new TextDecoder().decode(raw)); } catch { throw new Error('bad client data'); }
   if (cd.type !== type) throw new Error('wrong ceremony');
   if (cd.challenge !== x.challenge) throw new Error('wrong challenge');
-  if (cd.origin !== x.origin) throw new Error('wrong origin');
+  if (Array.isArray(x.origin) ? !x.origin.includes(cd.origin || '') : cd.origin !== x.origin) throw new Error('wrong origin');
   if (cd.crossOrigin) throw new Error('cross-origin ceremony');
 }
 async function checkAuthData(ad: AuthData, x: Expect) {

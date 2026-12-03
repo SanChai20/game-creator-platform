@@ -10,6 +10,8 @@
   "routes": [
     { "pattern": "hearthcade.com", "custom_domain": true },
     { "pattern": "www.hearthcade.com", "custom_domain": true },
+    { "pattern": "creator.hearthcade.com", "custom_domain": true },
+    { "pattern": "admin.hearthcade.com", "custom_domain": true },
     // The shared game host (DEPLOY_DRIVER "shared", src/game-host.ts): every game at <script>.hearthcade.app. A game that
     // still has a Worker of its own keeps its per-script route, which is more specific, until the rollout moves it.
     { "pattern": "*.hearthcade.app/*", "zone_id": "696f63e1c098bfd778b39bf941ae69c4" }
@@ -22,7 +24,7 @@
     "not_found_handling": "single-page-application",
     // Pages go through the Worker too, so the other hosts of this Worker (workers.dev, www) redirect them to
     // PUBLIC_ORIGIN; only fingerprinted build files, fonts and icons are served straight from the asset store.
-    "run_worker_first": ["/*", "!/assets/*", "!/fonts/*", "!/icons/*", "!/favicon.svg"]
+    "run_worker_first": ["/*", "!/assets/*", "!/fonts/*", "!/icons/*"]
   },
   "d1_databases": [
     { "binding": "DB", "database_name": "gcp-db", "database_id": "111e0b7d-ed5f-4e81-97bd-8ba0444e54bf", "migrations_dir": "migrations" }
@@ -71,6 +73,8 @@
     // keep a standard Worker of their own. Switching moves the games over a few at a time (the scheduled rollout).
     "DEPLOY_DRIVER": "shared",
     "PUBLIC_ORIGIN": "https://hearthcade.com",
+    "CREATOR_ORIGIN": "https://creator.hearthcade.com",
+    "ADMIN_ORIGIN": "https://admin.hearthcade.com",
     // "DISPATCH_NAMESPACE": "gcp-games",
     // Games are served at <script>.<GAME_HOST>. Needed for "dispatch". With "cloudflare" plus GAME_ZONE_ID, standard
     // game Workers get per-script routes on that host instead of workers.dev, so addresses do not change at the move.

@@ -351,15 +351,12 @@ GCP.ready();
   const gp = must(await B.get(`/api/games/${slug}`));
   assert.ok(gp.compat && gp.compat.declared === true && gp.compat.requirements.graphics === 'webgl2' && gp.compat.download_bytes > 0, JSON.stringify(gp.compat));
   assert.ok(gp.meta && gp.meta.rating.age === 3 && gp.meta.players.max === 1 && gp.meta.languages_declared && gp.meta.languages.supported.length >= 1 && gp.game.tags[0] === 'adventure', JSON.stringify(gp.meta));
-  // the listing follows the platform language, but only in languages the game is played in: a Japanese listing of a
-  // game declared in English alone is kept and not served (Japanese players see English), and the card says what the
-  // listing itself is in
-  const played = gp.meta.languages.supported.map((l) => l.code);
-  await tool('game_metadata', { project: pid, action: 'declare', listing_translations: { ja: { title: 'シャード島', tagline: '島のかけらを集めよう' } } });
+  // the listing follows the platform language: translated store listings in all 6 platform languages are served regardless of game audio/interface support
+  await tool('game_metadata', { project: pid, action: 'declare', listing_translations: { ja: { title: 'シャード島', tagline: '島のかけらを集めよう', description: '自動生成の島でかけらを集めよう。', controls: 'WASD、ドラッグ、スペース' } } });
   const gpj = must(await B.get(`/api/games/${slug}`)), cardj = must(await B.get('/api/games')).games.find((g) => g.id === pid);
   assert.equal(gpj.game.lang, 'en');
-  if (played.includes('ja')) { assert.equal(gpj.game.listing_i18n.ja.title, 'シャード島'); assert.equal(cardj.i18n.ja.tagline, '島のかけらを集めよう'); }
-  else { assert.equal(gpj.game.listing_i18n.ja, undefined, JSON.stringify(gpj.game.listing_i18n)); assert.equal(cardj.i18n?.ja, undefined); }
+  assert.equal(gpj.game.listing_i18n.ja.title, 'シャード島');
+  assert.equal(cardj.i18n.ja.tagline, '島のかけらを集めよう');
   const mj = await tool('game_metadata', { project: pid });
   assert.ok(mj.listing.translated_into.includes('ja') && /^en/.test(mj.listing.listing_language), JSON.stringify(mj.listing));
   assert.equal((await rpc('tools/call', { name: 'game_metadata', arguments: { project: pid, action: 'declare', listing_translations: { fr: { title: 'x' } } } })).isError, true);

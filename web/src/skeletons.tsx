@@ -36,17 +36,18 @@ export const SkTile = () => <div className="cart sk-cart" aria-hidden="true"><sp
 export const SkHits = ({ n = 3 }: { n?: number }) => <Skeleton>{times(n).map((i) => <div key={i} className="sbox-row"><Sk kind="art" className="thumb" /><span className="grow"><Sk kind="title" w={`${48 + i * 14}%`} h={14} /><Sk w="38%" style={{ marginTop: 7 }} /></span><Sk kind="tag" w={46} /></div>)}</Skeleton>;
 /** The front page's carousel, in Spotlight's markup: the words on the left, the picture on the right, the strip of picks. */
 export const SkSpotlight = () => (
-  <section className="hero ink sk-hero" aria-hidden="true">
-    <span className="hero-art"><span className="art sk" /></span>
-    <div className="hero-body">
-      <Sk kind="tag" className="sk-stick" />
-      <h2><SkT w={340} /></h2>
-      <p className="lede"><SkT w={380} /></p>
-      <div className="hero-tags"><Sk kind="tag" className="sk-badge" /><Sk kind="tag" className="sk-badge" /></div>
-      <dl className="hero-facts">{times(3).map((i) => <div key={i}><dt><SkT w={[70, 24, 44][i]} /></dt><dd><SkT w={[86, 70, 64][i]} /></dd></div>)}</dl>
-      <div className="hero-buy"><SkBtn size="lg" w={136} /><span className="hero-price"><SkT w={44} /></span></div>
+  <section className="spot" aria-hidden="true">
+    <header className="sh"><div className="grow"><h2>{t('Today\'s picks', '今日推荐')}</h2></div><div className="hero-step"><span className="num"><SkT w={44} /></span><button type="button" disabled tabIndex={-1}>‹</button><button type="button" disabled tabIndex={-1}>›</button></div></header>
+    <div className="hero ink sk-hero">
+      <span className="hero-art"><span className="art sk" /></span>
+      <div className="hero-body">
+        <Sk kind="tag" className="sk-stick" />
+        <h2><SkT w={340} /></h2>
+        <p className="lede"><SkT w={380} /></p>
+        <div className="hero-tags"><Sk kind="tag" className="sk-badge" /><Sk kind="tag" className="sk-badge" /></div>
+        <div className="hero-buy"><SkBtn size="lg" w={136} /><span className="hero-price"><SkT w={44} /></span></div>
+      </div>
     </div>
-    <div className="hero-picks"><div className="hero-strip">{times(6).map((i) => <span key={i} className="hero-pick held"><span className="thumb sk" /></span>)}</div><div className="hero-step"><button type="button" disabled tabIndex={-1}>‹</button><span className="num"><SkT w={34} /></span><button type="button" disabled tabIndex={-1}>›</button></div></div>
   </section>
 );
 /** A game as one line (GameRow), for long lists. */

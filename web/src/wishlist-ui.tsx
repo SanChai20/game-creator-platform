@@ -2,7 +2,7 @@
 // store's Coming soon shelf, the library's wishlist, and the console card where a creator announces a game.
 import { CoverUpload } from './cover-ui';
 import { useState } from 'react';
-import { api, date, GameTile, Link, loginUrl, num, t, useAct, useApp, useData, type GameCard } from './lib';
+import { api, artStyle, blurb, CoverImg, date, GameTile, Link, loginUrl, MatureTag, num, shown, t, useAct, useApp, useData, type GameCard } from './lib';
 import { Badge, Button, Card, Input, Label } from './ui';
 import { SectionHead, Shelf } from './store';
 
@@ -33,7 +33,41 @@ export function ComingSoonPanel({ slug, note, wished, onChange, owner }: { slug:
 export function ComingSoonShelf() {
   const { data } = useData<{ games: GameCard[] }>('/coming-soon?limit=12');
   if (!data?.games.length) return null;
-  return <Shelf title={t('Coming soon', '即将推出')} note={t('Wishlist a game to hear the moment it is out.', '把游戏加入愿望单，推出时第一时间收到通知。')} games={data.games} />;
+  if (data.games.length < 2) {
+    return <Shelf title={t('Coming soon', '即将推出')} note={t('Wishlist a game to hear the moment it is out.', '把游戏加入愿望单，推出时第一时间收到通知。')} games={data.games} />;
+  }
+  const [leadRaw, ...restRaw] = data.games, lead = shown(leadRaw), rest = restRaw.slice(0, 4).map(shown);
+  return (
+    <section className="shelf">
+      <SectionHead title={t('Coming soon', '即将推出')} note={t('Wishlist a game to hear the moment it is out.', '把游戏加入愿望单，推出时第一时间收到通知。')} />
+      <div className="soon-split">
+        <Link to={`/g/${lead.slug}`} className="soon-main surface">
+          <span className="soon-main-art" style={lead.cover ? undefined : artStyle(lead.slug)}>
+            {lead.cover ? <CoverImg g={lead} src={lead.cover} /> : <span className="mono-title">{lead.title}</span>}
+            <MatureTag g={lead} />
+          </span>
+          <span className="soon-main-b">
+            <span className="row wrapx s"><Badge tone="accent">{t('Coming soon', '即将推出')}</Badge>{lead.coming_soon?.release_note && <span className="soon-main-note">{lead.coming_soon.release_note}</span>}</span>
+            <h3>{lead.title}</h3>
+            {blurb(lead) && <p className="mute fs-sm">{blurb(lead)}</p>}
+            <span className="dim fs-sm">{t('by', '作者')} {lead.author}</span>
+          </span>
+        </Link>
+        <div className="soon-list">
+          {rest.map((g) => (
+            <Link key={g.id} to={`/g/${g.slug}`} className="soon-item surface">
+              <span className="thumb" style={g.cover ? undefined : artStyle(g.slug)}>{g.cover && <CoverImg g={g} src={g.cover} />}<MatureTag g={g} /></span>
+              <span className="soon-item-b">
+                <b className="clip">{g.title}</b>
+                <small className="clip">{g.coming_soon?.release_note || blurb(g) || `${t('by', '作者')} ${g.author}`}</small>
+              </span>
+              <span className="dim" aria-hidden="true">→</span>
+            </Link>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
 }
 
 /** The library's wishlist: games coming soon, and paid games to buy later. */

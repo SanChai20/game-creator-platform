@@ -41,6 +41,8 @@ export interface Env {
   TEST_MAIL_TOKEN?: string;         // secret, optional: lets the live test scripts read their own sign-up links and codes for @example.com addresses (src/mail.ts testMailbox)
   DEV_MAIL?: string;                // "1" only in wrangler dev: emails are kept in memory for the tests (GET /api/dev/mail) instead of sent
   PUBLIC_ORIGIN?: string;           // set to pin the public origin (custom domain); otherwise taken from the request
+  CREATOR_ORIGIN?: string;          // set to pin the creator subdomain origin (e.g. https://creator.hearthcade.com)
+  ADMIN_ORIGIN?: string;            // set to pin the admin subdomain origin (e.g. https://admin.hearthcade.com)
   VERIFY_ORIGIN?: string;           // dev only: origin the local verifier can reach
 }
 

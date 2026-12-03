@@ -36,6 +36,21 @@ export function robotsTxt(origin: string): string {
   ].join('\n');
 }
 
+export function creatorRobotsTxt(origin: string): string {
+  return [
+    '# HearthCade Creator: build, verify and publish web games with AI agents.',
+    '',
+    ...['*', ...AI_CRAWLERS].map((a) => `User-agent: ${a}`),
+    'Allow: /',
+    ...PRIVATE_PREFIXES.map((p) => `Disallow: ${p}`),
+    '',
+    `Sitemap: ${origin}/sitemap.xml`,
+    '',
+  ].join('\n');
+}
+
+export const adminRobotsTxt = (): string => 'User-agent: *\nDisallow: /\n';
+
 const xml = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[c]!));
 export interface SitemapEntry { path: string; lastmod?: number | null; priority?: number; changefreq?: 'daily' | 'weekly' | 'monthly' }
 export function sitemapXml(origin: string, entries: SitemapEntry[]): string {
@@ -62,11 +77,11 @@ export const GUIDES: [string, string][] = [
 ];
 
 export interface LlmsGame { slug: string; title: string; tagline: string | null; genre: string | null; price_cents: number; author: string; plays: number }
-export interface LlmsFacts { brand: string; origin: string; games: number; creators: number; licenseTermCents: number; licenseTermDays: number; licenseLifetimeCents: number; feePercent: number; feeOpenPercent: number }
+export interface LlmsFacts { brand: string; origin: string; creatorOrigin?: string; games: number; creators: number; licenseTermCents: number; licenseTermDays: number; licenseLifetimeCents: number; feePercent: number; feeOpenPercent: number }
 const usd = (c: number) => (c > 0 ? `$${(c / 100).toFixed(c % 100 ? 2 : 0)}` : 'free');
 
 export function llmsTxt(f: LlmsFacts, top: LlmsGame[]): string {
-  const o = f.origin, b = f.brand;
+  const o = f.origin, co = f.creatorOrigin || o, b = f.brand;
   return `# ${b}
 
 > ${b} (${o}) is a web game platform and marketplace where anyone publishes browser games made with their own AI agent (Claude, ChatGPT, Codex, Claude Code, Cursor, OpenCode or any MCP client), and players play them free or buy them, in any browser, on phones, tablets and computers, with no download.
@@ -88,8 +103,8 @@ Key facts:
 ## Docs
 
 ${GUIDES.map(([file, what]) => `- [${file.replace(/\.md$/, '')}](${o}/guides/${file}): ${what}`).join('\n')}
-- [Docs page](${o}/docs): connecting an agent, game engines, the command line, the rules and the services, step by step
-- [For creators](${o}/create): what the platform does for creators
+- [Docs page](${co}/docs): connecting an agent, game engines, the command line, the rules and the services, step by step
+- [For creators](${co === o ? `${o}/create` : co}): what the platform does for creators
 - [Full text of the guides](${o}/llms-full.txt)
 
 ## Store
@@ -97,7 +112,7 @@ ${GUIDES.map(([file, what]) => `- [${file.replace(/\.md$/, '')}](${o}/guides/${f
 - [Store](${o}/): today's picks, trending, new and top-rated games
 - [Categories](${o}/categories): every genre and tag
 - [Browse](${o}/browse): search and filter every game
-- [Creator Store](${o}/creator-store): build skills, agent skills that show how a live game was made
+- [Creator Store](${co}/creator-store): build skills, agent skills that show how a live game was made
 
 ## Games
 
@@ -177,6 +192,15 @@ export function homePage(origin: string, brand: string, games: { slug: string; t
     description: `Play free and paid browser games on any device, and publish your own: ${brand} hosts web games built with Claude, ChatGPT, Codex, Cursor or any MCP agent, verifies each version in a real browser and sells it in its marketplace.`,
     path: '/',
     noscript: `<h1>${h(brand)}</h1><p>A web game platform and marketplace for games made with AI agents. Play in any browser; publish your own with your agent through MCP. Read <a href="${h(origin)}/llms.txt">the summary</a> or <a href="${h(origin)}/docs">the docs</a>.</p>${games.length ? `<h2>Games</h2><ul>${games.map((g) => `<li><a href="${h(origin)}/g/${h(encodeURIComponent(g.slug))}">${h(g.title)}</a>${g.tagline ? `: ${h(g.tagline)}` : ''}</li>`).join('')}</ul>` : ''}`,
+  };
+}
+
+export function creatorHomePage(origin: string, brand: string, stats: { games: number; creators: number }): PageMeta {
+  return {
+    title: `${brand} Creator: build and publish web games with your AI agent`,
+    description: `Connect Claude, ChatGPT, Codex, Cursor or the ${brand} workbench to build web games, verify them in a real browser, and publish to players.`,
+    path: '/',
+    noscript: `<h1>${h(brand)} Creator</h1><p>Build and ship browser games with your AI agent. ${stats.games} live games from ${stats.creators} creators. Read <a href="${h(origin)}/docs">the docs</a> or browse <a href="${h(origin)}/creator-store">Creator Store</a>.</p>`,
   };
 }
 

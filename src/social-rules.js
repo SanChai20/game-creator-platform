@@ -16,15 +16,14 @@
 //   - An invite to a match carries the private lobby the inviter is in; only an accepted invite lets its receiver in.
 
 
-/** A game as friends, invites and chat show it: its name in every platform language its listing is in (only those the
- *  live version is played in), so each viewer sees it in theirs (web/src/lib.tsx shown; src/listing.ts does the same
- *  for the store). */
+/** A game as friends, invites and chat show it: its name in every translated platform language,
+ *  so each viewer sees it in theirs (web/src/lib.tsx shown; src/listing.ts does the same for the store). */
 export function gameRef(r, id = r.id) {
   const g = id === null ? { slug: r.slug, title: r.title } : { id, slug: r.slug, title: r.title };
   let all = {};
   try { all = JSON.parse(r.listing_i18n || '{}') || {}; } catch { /* stored as written */ }
-  const langs = String(r.langs || '').split(',').filter(Boolean), i18n = {};
-  for (const [k, v] of Object.entries(all)) if (v && v.title && (!langs.length || langs.includes(k))) i18n[k] = { title: v.title };
+  const i18n = {};
+  for (const [k, v] of Object.entries(all)) if (v && v.title) i18n[k] = { title: v.title };
   if (r.listing_lang) g.lang = r.listing_lang;
   if (Object.keys(i18n).length) g.i18n = i18n;
   return g;

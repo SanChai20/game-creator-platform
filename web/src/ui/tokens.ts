@@ -36,6 +36,12 @@ export const night: Theme = {
 };
 /** Colours that are the same in both themes: the scene ramp, chart series and rarity marks. */
 export const hue = { cream: '#ffe9d2', peach: '#ffb08f', flare: '#f5284c', wine: '#7d1236', lilac: '#a99bff', plum: '#3b2a55', gold: '#e8a317', mint: '#3ecf9a' } as const;
+/** Blue ramp for the Creator site (replaces pink/warm hues while keeping neutral surfaces and ink identical). */
+export const creatorHue = { cream: '#e0f2fe', peach: '#7dd3fc', flare: '#2563eb', wine: '#1e3a8a', lilac: '#93c5fd', plum: '#172554', gold: '#e8a317', mint: '#3ecf9a' } as const;
+export const creatorDay = { accent: '#2563eb', accentHi: '#4f86ff', accentLo: '#1d4ed8', accentText: '#1d4ed8', onAccent: '#ffffff' } as const;
+export const creatorNight = { accent: '#3b82f6', accentHi: '#60a5fa', accentLo: '#2563eb', accentText: '#60a5fa', onAccent: '#ffffff' } as const;
+export const adminDay = { accent: '#b45309', accentHi: '#d97706', accentLo: '#92400e', accentText: '#92400e', onAccent: '#ffffff' } as const;
+export const adminNight = { accent: '#f59e0b', accentHi: '#fbbf24', accentLo: '#d97706', accentText: '#fbbf24', onAccent: '#17151c' } as const;
 /** Kept for code that reads colours in TypeScript (rarity marks, charts). Values that differ by theme are CSS variables. */
 export const color = { ...day, ...hue, line: 'var(--line)', line2: 'var(--line-2)' } as const;
 
@@ -123,6 +129,21 @@ const inkVars = (t: Theme) => decl({
 const face = (family: string, file: string, weights: string, extra = '') =>
   `@font-face{font-family:"${family}";font-style:normal;font-display:swap;font-weight:${weights};${extra}src:url(/fonts/${file}) format("woff2-variations"),url(/fonts/${file}) format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2190-2199,U+2212,U+2215,U+FEFF,U+FFFD}`;
 
+const siteAccentVars = (
+  a: { accent: string; accentHi: string; accentLo: string; accentText: string; onAccent: string },
+  dark: boolean,
+  siteHue?: Record<string, string>,
+) => ({
+  accent: a.accent,
+  'accent-hi': a.accentHi,
+  'accent-lo': a.accentLo,
+  'accent-text': a.accentText,
+  'on-accent': a.onAccent,
+  'accent-rgb': rgb(a.accent),
+  'accent-wash': `rgb(${rgb(a.accent)} / ${dark ? 0.18 : 0.09})`,
+  ...(siteHue ? Object.fromEntries(Object.entries(siteHue).map(([k, v]) => ['c-' + k, v])) : {}),
+});
+
 /** Every token as a CSS custom property, for both themes, plus the self-hosted fonts (served from /fonts). */
 export const TOKENS_CSS =
   face('Bricolage Grotesque', 'bricolage-grotesque-latin.woff2', '200 800', 'font-stretch:75% 100%;') +
@@ -130,4 +151,11 @@ export const TOKENS_CSS =
   face('Geist Mono', 'geist-mono-latin.woff2', '100 900') +
   `:root{color-scheme:light;${decl(shared)};${decl(themeVars(day, false))}}` +
   `:root[data-theme="night"]{color-scheme:dark;${decl(themeVars(night, true))}}` +
-  `.ink{${inkVars(day)}}:root[data-theme="night"] .ink{${inkVars(night)}}` + LANG_FONTS_CSS;
+  `.ink{${inkVars(day)}}:root[data-theme="night"] .ink{${inkVars(night)}}` +
+  `:root[data-site="creator"]{${decl(siteAccentVars(creatorDay, false, creatorHue))}}` +
+  `:root[data-site="creator"][data-theme="night"]{${decl(siteAccentVars(creatorNight, true, creatorHue))}}` +
+  `:root[data-site="creator"] .ink{${decl(siteAccentVars(creatorNight, true))}}` +
+  `:root[data-site="admin"]{${decl(siteAccentVars(adminDay, false))}}` +
+  `:root[data-site="admin"][data-theme="night"]{${decl(siteAccentVars(adminNight, true))}}` +
+  `:root[data-site="admin"] .ink{${decl(siteAccentVars(adminNight, true))}}` +
+  LANG_FONTS_CSS;

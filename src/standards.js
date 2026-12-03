@@ -33,6 +33,7 @@ const CJK = /[ᄀ-ᇿ⺀-鿿가-힯豈-﫿＀-￯]/g;
 /** Mostly Chinese, Japanese or Korean characters. */
 const isCjk = (s) => (String(s).match(CJK) || []).length > String(s).length / 2;
 const norm = (x) => String(x || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+export const normText = norm;
 
 /**
  * The registry. Every entry: id, area ('store' | 'game' | 'not-offered'), title, where (where it appears), spec (the
@@ -50,18 +51,19 @@ export const STANDARDS = [
       `The title and the main subject stay inside the safe area: x ${COVER.safe.x0 * 100}% to ${COVER.safe.x1 * 100}%, y ${Math.round(COVER.safe.y0 * 100)}% to ${Math.round(COVER.safe.y1 * 100)}%.`,
       'The left 30% is hidden behind the home banner\'s info panel: background only there.',
     ],
-    do: ['Design a cover; do not rely on the verification screenshot.', 'Check it on the template, cropped to the banner, 16:10 and 16:7, and at 240 px wide.'],
-    dont: ['Close-up faces cut by the crops.', 'Text near any edge.'],
-    enforced: 'update_project answers with cover_check (size and shape); game_standards check and publish warn when there is no cover (the store then crops the verification screenshot). The composition inside the safe area is yours to check by looking at the template.',
+    do: ['Design a cover; do not use the verification screenshot.', 'Check it on the template, cropped to the banner, 16:10 and 16:7, and at 240 px wide.'],
+    dont: ['Close-up faces cut by the crops.', 'Text near any edge.', 'Relying on the verification screenshot for the live store cover.'],
+    required: `A designed 16:9 cover image (${COVER.width}x${COVER.height} recommended, at least ${COVER.min_width}x${COVER.min_height}, png/jpg/webp under 2 MB) set with update_project {cover} (release rule store_cover).`,
+    enforced: 'publish refuses a version without a designed cover meeting size and 16:9 aspect rules (rule store_cover). update_project rejects covers that fail image size/shape validation.',
     checks: ['cover-missing'], guide: '/guides/game-metadata.md#cover-image', template: COVER.template,
   },
   {
     id: 'cover-languages', area: 'store', title: 'A cover per language',
     where: 'Every place the cover appears, in the player\'s platform language.',
-    spec: ['A cover that shows words (the title) needs one cover per listing language with those words in it: update_project covers {zh, zh-TW, ja, ko, es}.', 'A language without its own cover shows the main cover.'],
+    spec: ['A cover that shows words (the title) should have one cover per listing language with those words in it: update_project covers {en, zh, zh-TW, ja, ko, es}.', 'A language without its own cover shows the main cover.'],
     do: ['Keep the cover free of words if you will not make one per language.'], dont: ['Machine-translate the game\'s own name when the game keeps it in one language.'],
-    required: `The listing text (the title, and the tagline and description where the listing has them) in every platform language the game declares (release rule listing_languages). A cover per language is a recommendation.`,
-    enforced: 'publish refuses a version played in a platform language its listing lacks (rule listing_languages).',
+    required: `Complete plain-text store listings (title, tagline, description, controls) in all 6 platform languages: en, zh, zh-TW, ja, ko, es (release rule listing_languages). Per-language covers (update_project {covers}) remain recommended when the cover shows text.`,
+    enforced: 'publish refuses a version missing any of the 6 platform listing languages or plain-text fields (rule listing_languages).',
     checks: [], guide: '/guides/game-metadata.md#the-store-listing-in-every-language',
   },
   {
@@ -101,8 +103,8 @@ export const STANDARDS = [
     ],
     do: ['Lead with the verb or the hook: "Guide a lantern through a drowned city."'],
     dont: ['Repeat the title.', 'Use the space for genre words the tags already show.', 'Use quotes, emoji or ALL CAPS.'],
-    required: `At most ${N.listing.tagline} characters per language: a longer tagline is refused.`,
-    enforced: 'Over the limit is refused. game_standards check, deploy_preview and publish warn about a repeated title and a tagline cut in the banner.',
+    required: `Required, non-empty, distinct from title, and at most ${N.listing.tagline} characters per language (release rules metadata and listing_languages).`,
+    enforced: 'Missing, title-repeating, or over-limit taglines are refused at publish. game_standards check warns when a tagline is too long for the mobile banner.',
     checks: ['tagline-repeats-title', 'tagline-long', 'tagline-missing'], guide: '/guides/standards.md#tagline',
   },
   {
@@ -115,8 +117,8 @@ export const STANDARDS = [
     ],
     do: ['Open with what makes the game worth playing, then how a session goes, then modes and length.', 'Two to five short paragraphs.'],
     dont: ['Markdown, HTML or links.', 'Controls (they have their own field).', 'Prices, sales or other games.'],
-    required: `At most ${N.listing.description} characters per language: a longer description is refused.`,
-    enforced: 'Over the limit is refused. game_standards check, deploy_preview and publish warn about Markdown.',
+    required: `Required, non-empty plain text (no Markdown or HTML), at most ${N.listing.description} characters in all 6 platform languages.`,
+    enforced: 'Empty or Markdown/HTML descriptions are refused at publish.',
     checks: ['description-markdown', 'description-missing'], guide: '/guides/standards.md#description',
   },
   {
@@ -124,8 +126,8 @@ export const STANDARDS = [
     where: 'The Controls box on the game page, beside the description.',
     spec: [`At most ${N.listing.controls} characters. Plain text like the description, one control per line: "WASD or arrows · move".`, 'Cover keyboard, mouse, touch and gamepad if the game supports them.'],
     do: ['Name keys by what is printed on them.'], dont: ['Markdown or tables.'],
-    required: `At most ${N.listing.controls} characters per language: longer controls text is refused.`,
-    enforced: 'game_standards check warns about Markdown and notes a game with keys but no controls text.',
+    required: `Required, non-empty plain text (no Markdown or HTML), at most ${N.listing.controls} characters in all 6 platform languages.`,
+    enforced: 'Empty or Markdown/HTML controls text is refused at publish.',
     checks: ['controls-markdown', 'controls-missing'], guide: '/guides/standards.md#controls-text',
   },
   {
@@ -358,10 +360,10 @@ export const STANDARDS = [
   {
     id: 'localization', area: 'game', title: 'Languages in the game',
     where: 'The game itself, and every listing surface.',
-    spec: ['Read GCP.lang at start and open in it when the game has that language; GCP.onLang(fn) for a switch mid-game (the game is never restarted).', 'For every platform language the game declares, give the listing (title, tagline, description, controls) and a cover with words in that language.'],
+    spec: ['Read GCP.lang at start and open in it when the game has that language; GCP.onLang(fn) for a switch mid-game (the game is never restarted).', 'Give the store listing (title, tagline, description, controls) in all 6 platform languages (en, zh, zh-TW, ja, ko, es), plus a localized cover when the cover contains words.'],
     do: ['Use the names the game itself uses in each language.'], dont: ['Override a language the player picked in the game\'s own settings.'],
-    required: `The listing in every platform language the game declares (release rule listing_languages). Which languages the game itself offers is its own choice.`,
-    enforced: 'publish refuses a version whose listing misses one of its languages; metadata warns when GCP.lang is never read.', checks: [], guide: '/guides/game-metadata.md#languages',
+    required: `The store listing in all 6 platform languages: en, zh, zh-TW, ja, ko, es (release rule listing_languages). Which languages the game itself offers is its own choice.`,
+    enforced: 'publish refuses a version missing any of the 6 platform listing languages; metadata warns when GCP.lang is never read.', checks: [], guide: '/guides/game-metadata.md#languages',
   },
 ];
 
@@ -382,6 +384,7 @@ const MD = [
   [/<\/?(?:b|i|p|br|a|strong|em|h[1-6]|ul|li|div|span)\b[^>]*>/i, 'HTML tags'],
 ];
 const markdownIn = (s) => MD.filter(([re]) => re.test(String(s || ''))).map(([, name]) => name);
+export { markdownIn };
 const VIDEO = /\.(mp4|webm|mov|m4v|ogv)$/i, ICONS = /(^|\/)(favicon|apple-touch-icon|icon-\d+|icons?|logo)[^/]*\.(png|ico|svg|jpg|webp)$|(^|\/)(manifest\.json|site\.webmanifest)$/i, SHOTS = /(^|\/)(screenshots?|store|promo|trailer)\//i;
 
 /**

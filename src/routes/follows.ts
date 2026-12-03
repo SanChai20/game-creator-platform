@@ -2,14 +2,14 @@
 // src/follows.js; a creator's games come from the store's list (GET /api/games?by=<id>, src/routes/api.ts).
 import { Hono } from 'hono';
 import { AppError, type Env, type User } from '../env';
-import { rateLimit, requireUser } from '../auth';
+import { rateLimit, requireUser, type AppVariables } from '../auth';
 import { listingLangs } from '../listing';
 import { matureList } from '../mature';
 // @ts-ignore plain JS module
 import * as FR from '../follows.js';
 const F = FR as any;   // plain JS: its argument types are not inferred usefully
 
-type App = { Bindings: Env; Variables: { user: User | null; origin: string } };
+type App = { Bindings: Env; Variables: AppVariables };
 export const follows = new Hono<App>();
 
 /** Turns a rules error into the API's error. */

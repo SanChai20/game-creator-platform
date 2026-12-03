@@ -28,6 +28,7 @@ import { apiFindings, deviceIssues, syntaxFindings } from './device-checks.js';
 import { buildCompat, type Compat, type CompatIssue } from '../web/src/compat';
 import { buildControls, type TouchControls } from '../web/src/touch-controls';
 import { buildMeta, genreTags, genresOf, normGenre, GENRES, type Genre, type MetaIssue, type MetaRecord } from '../web/src/gamemeta';
+import { hasDesignedCover } from './listing';
 import { listingLangCode, parseListings } from '../web/src/languages';
 import { MAX_TAGS, normalizeStoredTags, parseTags, TAG_GROUPS, tagsOnly, type TagIssue } from '../web/src/tags';
 
@@ -85,7 +86,7 @@ export async function updateProjectMeta(env: Env, p: Project, input: Record<stri
   const put = (col: string, v: unknown) => { sets.push(`${col} = ?`); vals.push(v); };
   if (typeof input.title === 'string' && input.title.trim().length >= 2) put('title', input.title.trim().slice(0, 80));
   if (typeof input.tagline === 'string') put('tagline', input.tagline.slice(0, 140));
-  if (typeof input.description === 'string') put('description', input.description.slice(0, 4000));
+  if (typeof input.description === 'string') put('description', input.description.slice(0, 5000));
   if (typeof input.controls === 'string') put('controls', input.controls.slice(0, 1000));
   // Genres: the primary genre is the first tag (the store groups games by it), then up to two secondary genres, then
   // tags from the platform list. Tags a game carried before the list existed are mapped or dropped when it next changes.
@@ -336,7 +337,7 @@ function resolveRel(from: string, spec: string): string {
 
 /** The project's store listing in the shape checkStandards reads: its own fields plus each translation. */
 export function listingForStandards(p: Project) {
-  return { title: p.title, tagline: p.tagline, description: p.description, controls: p.controls, has_cover: !!p.cover_key, lang: p.listing_lang || undefined, translations: parseJson<Record<string, Record<string, string>>>(p.listing_i18n || '{}', {}) };
+  return { title: p.title, tagline: p.tagline, description: p.description, controls: p.controls, has_cover: hasDesignedCover(p), lang: p.listing_lang || undefined, translations: parseJson<Record<string, Record<string, string>>>(p.listing_i18n || '{}', {}) };
 }
 export { findingLine };
 

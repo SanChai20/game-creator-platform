@@ -37,9 +37,9 @@ import { THREE_VERSION } from '../generated/runtime-source';
 import { BROWSERS, DEVICES, FEATURE_IDS, GRAPHICS, INPUTS, ORIENTATIONS, OSES, describeRequirements, parseRequirements, requirementsDrift, type Compat, type Requirements } from '../../web/src/compat';
 import { ACCESSIBILITY, BUILD_FIELDS, CONTENT_CHOICES, MANIFEST, mergeManifest, GENRES, MODES, genresOf, matureOf, normGenre, parseAccessibility, parseContent, parsePlayers, type MetaIssue, type MetaRecord } from '../../web/src/gamemeta';
 import { MAX_TAGS, MIN_TAGS, missingTags, missingToPublish, normalizeStoredTags, parseTags, TAG_GROUPS, tagGroup, tagNotes, TAGS, tagsOnly } from '../../web/src/tags';
-import { baseListingLang, languageName, listingLangCode, parseLanguages, type Languages } from '../../web/src/languages';
+import { baseListingLang, languageName, listingLangCode, parseLanguages, PLATFORM_LANGS, type Languages } from '../../web/src/languages';
 import { isLang } from '../../web/src/i18n/langs';
-import { listingCoverage } from '../listing';
+import { hasDesignedCover, listingCoverage, missingBaseListing } from '../listing';
 import { OPERATOR } from '../../web/src/operator';
 import type { Project, Version } from '../env';
 import { ZIP_MAX_BYTES } from '../upload-sync';
@@ -441,12 +441,18 @@ const langList = (l: Languages) => l.supported.map((g) => `${languageName(g.code
 function metaSummary(p: Project, compat: Compat | null | undefined, meta: MetaRecord | null | undefined) {
   const tags = JSON.parse(p.tags || '[]') as string[], g = genresOf(tags), stored = JSON.parse(p.listing_i18n || '{}') as Record<string, { cover_key?: string }>, listings = Object.keys(stored);
   const m = meta?.meta, rating = meta?.rating, cov = listingCoverage(p, meta?.languages);
+  const coverOk = hasDesignedCover(p), baseMissing = missingBaseListing(p);
+  const langGapNote = cov.missing.length || cov.problems.length
+    ? [`listing_translations (${[...cov.missing.map((x) => `${x.lang}: ${x.fields.join(', ')}`), ...cov.problems.map((x) => `${x.lang}: ${x.message}`)].join('; ')})`]
+    : [];
   return {
     listing: { title: p.title, tagline: p.tagline || null, genre: g.primary, secondary_genres: g.secondary, tags: tagsOnly(normalizeStoredTags(tags)), ...(tagsOffList(tags).length ? { tags_not_on_the_platform_list: tagsOffList(tags) } : {}), controls: p.controls || null,
-      // the store shows the listing in the viewer's platform language when the game is played in it, else English, else this one
-      listing_language: `${cov.lang}${p.listing_lang ? '' : ' (worked out from the text; set listing_language if wrong)'}`, translated_into: listings,
+      has_cover: coverOk,
+      // the store shows the listing in the viewer's platform language when available, else English, else this one
+      listing_language: `${cov.lang}${p.listing_lang ? '' : ' (worked out from the text; set listing_language explicitly)'}`, translated_into: listings,
       covers_per_language: listings.filter((k) => stored[k]?.cover_key),
-      ...(cov.missing.length ? { listing_missing_in: cov.missing.map((x) => `${x.lang}: ${x.fields.join(', ')}`) } : {}) },
+      ...(cov.missing.length ? { listing_missing_in: cov.missing.map((x) => `${x.lang}: ${x.fields.join(', ')}`) } : {}),
+      ...(cov.problems.length ? { listing_problems: cov.problems.map((x) => `${x.lang}: ${x.message}`) } : {}) },
     build: meta ? {
       declared: meta.declared,
       requirements: compat ? describeRequirements(compat.requirements) : null,
@@ -458,7 +464,12 @@ function metaSummary(p: Project, compat: Compat | null | undefined, meta: MetaRe
       age_rating: rating ? `${AGE_TEXT[rating.age]}${rating.reasons.length ? `: ${rating.reasons.join(', ')}` : ''}` : null,
       adults_only: m?.content ? (matureOf(m.content).mature ? `Yes (${matureOf(m.content).categories.join(', ')}): the store blurs the cover, labels it 18+, and every player confirms a warning before the game starts.` : 'No') : null,
     } : null,
-    missing_for_publish: missingToPublish(meta, !!compat?.declared, tags),
+    missing_for_publish: [
+      ...missingToPublish(meta, !!compat?.declared, tags),
+      ...baseMissing,
+      ...(!coverOk ? ['cover (design a 16:9 cover >= 1280x720 and set via update_project {cover})'] : []),
+      ...langGapNote,
+    ],
   };
 }
 /** The genres and tags as stored, and how each word the agent sent was read (an alias, a genre), so nothing changes silently. */
@@ -504,25 +515,28 @@ function metadataChecklist(p: Project, compat: Compat, meta: MetaRecord) {
     step(6, 'session_minutes', false, d.has('session_minutes'), 'How long is a typical session, in minutes?', '1-600', 10, declare({ session_minutes: 10 })),
     step(7, 'accessibility', false, d.has('accessibility'), 'Which accessibility features does the game have? [] when none.', ACCESSIBILITY, [], declare({ accessibility: [] })),
     step(8, 'progress', false, d.has('progress'), 'Confirm what is kept for the player: cloud saves, leaderboards, and whether it plays offline.', { cloud_saves: 'boolean', leaderboards: 'boolean', offline: 'boolean' }, det.progress, declare({ progress: det.progress })),
-    step(9, 'listing', false, !!(p.tagline && p.description && p.controls), 'Is the listing complete: a one-line tagline, a description and the controls?', { tagline: '<=140 chars', description: '<=4000 chars', controls: '<=1000 chars' }, null, declare({ tagline: '…', description: '…', controls: '…' })),
+    step(9, 'listing', true, !missingBaseListing(p).some((x) => !x.startsWith('listing_language')), `Provide required non-empty plain-text store listing fields: tagline (distinct from title, <= 140 chars), description (<= 5000 chars, no Markdown/HTML), and controls (<= 1000 chars, no Markdown/HTML).`, { tagline: '<=140 chars (plain text, != title)', description: '<=5000 chars (plain text)', controls: '<=1000 chars (plain text)' }, null, declare({ tagline: '…', description: '…', controls: '…' })),
+    step(10, 'cover', true, hasDesignedCover(p), 'Design and set a 16:9 store cover image (1920x1080 ideal, >= 1280x720, png/jpg/webp under 2 MB, safe area x 30%-80% y 12%-86%). Automatic verification screenshots cannot be used as the store cover.', 'png, jpg or webp under 2 MB, 16:9 (>= 1280x720)', null, `update_project ${JSON.stringify({ project: p.id, cover: 'cover.png' })}`),
     ...listingSteps(p, meta, declare, step),
   ]).map((x, i) => ({ ...x, step: i + 1 }));
 }
 
-/** The listing-language steps: the store listing, cover included, follows the player's platform language, so a game
- *  played in several languages lists itself in each of them (publish checks it: release rule listing_languages). */
-function listingSteps<S>(p: Project, meta: MetaRecord, declare: (a: Record<string, unknown>) => string, step: (n: number, field: string, required: boolean, done: boolean, ask: string, allowed: unknown, suggestion: unknown, call: string) => S): S[] {
-  const cov = listingCoverage(p, meta.languages), others = cov.supported.filter((l) => l !== cov.lang);
-  const example = Object.fromEntries((cov.missing.length ? cov.missing.map((m) => m.lang) : others.length ? others : ['ja']).map((l) => [l, { title: '…', tagline: '…', description: '…', controls: '…' }]));
+/** The listing-language steps: all 6 platform languages must have complete plain-text store listings (release rule listing_languages). */
+function listingSteps<S>(p: Project, _meta: MetaRecord, declare: (a: Record<string, unknown>) => string, step: (n: number, field: string, required: boolean, done: boolean, ask: string, allowed: unknown, suggestion: unknown, call: string) => S): S[] {
+  const cov = listingCoverage(p), others = PLATFORM_LANGS.filter((l) => l !== cov.lang);
+  const exampleLangs = cov.missing.length ? cov.missing.map((m) => m.lang) : cov.problems.length ? cov.problems.map((x) => x.lang) : others;
+  const example = Object.fromEntries([...new Set(exampleLangs)].map((l) => [l, { title: '…', tagline: '…', description: '…', controls: '…' }]));
+  const gapSummary = [
+    ...cov.missing.map((m) => `${m.lang} (missing ${m.fields.join(', ')})`),
+    ...cov.problems.map((x) => `${x.lang} (${x.message})`),
+  ];
   return [
-    step(10, 'listing_language', false, !!p.listing_lang, `Which language are the title, tagline, description and cover above written in? Worked out from the text as ${cov.lang}; confirm it.`, ['en', 'zh', 'zh-TW', 'ja', 'ko', 'es', 'or another BCP 47 code'], cov.lang, declare({ listing_language: cov.lang })),
-    step(11, 'listing_translations', others.length > 0, others.length > 0 ? !cov.missing.length : Object.keys(JSON.parse(p.listing_i18n || '{}')).length > 0,
-      others.length > 0
-        ? `The game is played in ${cov.supported.join(', ')}, so everything players see about it outside the game must be too: the platform shows the store listing (name, tagline, description, controls) in the player's platform language when the game supports it, else in English, else in the listing's own language. Translate the listing faithfully into ${others.join(', ')}; publish refuses a version whose listing misses one of them.${cov.missing.length ? ` Missing: ${cov.missing.map((m) => `${m.lang} (${m.fields.join(', ')})`).join('; ')}.` : ''}`
-        : 'Should the store listing be shown in other platform languages (zh, zh-TW, ja, ko, es)? A game in one language does not need it; only with translations the user approves.',
-      { languages: ['en', 'zh', 'zh-TW', 'ja', 'ko', 'es'], fields: { title: '<=80 chars', tagline: '<=140', description: '<=5000', controls: '<=1000' } }, null, declare({ listing_translations: example })),
-    step(12, 'covers', false, others.every((l) => JSON.parse(p.listing_i18n || '{}')[l]?.cover_key) || !others.length,
-      'Does the cover (or any other store image) show text, such as the game\'s name? Then give each listing language its own cover with that text in the language: update_project {covers: {"<lang>": "<workspace path>"}}. A language without its own cover shows the main cover, so keep text off the main cover or make it language-neutral.', 'png, jpg or webp under 2 MB, 16:9 (1920x1080 is ideal)', null, `update_project ${JSON.stringify({ project: p.id, covers: Object.fromEntries((others.length ? others : ['zh']).map((l) => [l, `cover-${l}.jpg`])) })}`),
+    step(11, 'listing_language', true, !!p.listing_lang, `Confirm which language the base title, tagline, description, controls and main cover are written in (worked out from text as ${cov.lang}).`, ['en', 'zh', 'zh-TW', 'ja', 'ko', 'es', 'or another BCP 47 code'], cov.lang, declare({ listing_language: cov.lang })),
+    step(12, 'listing_translations', true, !cov.missing.length && !cov.problems.length,
+      `Every game must provide complete plain-text store listings (title, tagline, description, controls) in all 6 platform languages (${PLATFORM_LANGS.join(', ')}). Translate faithfully from your base listing (${cov.lang}) into ${others.join(', ')}.${gapSummary.length ? ` Missing or invalid: ${gapSummary.join('; ')}.` : ''}`,
+      { languages: [...PLATFORM_LANGS], fields: { title: '<=80 chars', tagline: '<=140 chars (!= title)', description: '<=5000 chars (plain text)', controls: '<=1000 chars (plain text)' } }, null, declare({ listing_translations: example })),
+    step(13, 'covers', false, others.every((l) => JSON.parse(p.listing_i18n || '{}')[l]?.cover_key),
+      'Recommended when the cover shows text (such as the game\'s title): upload a localized cover per language via update_project {covers: {"<lang>": "<workspace path>"}}. If your cover is artwork-only without text, the main cover works across all languages.', 'png, jpg or webp under 2 MB, 16:9 (>= 1280x720)', null, `update_project ${JSON.stringify({ project: p.id, covers: Object.fromEntries(others.map((l) => [l, `cover-${l}.png`])) })}`),
   ];
 }
 
@@ -586,13 +600,14 @@ async function publishVersion(a: Record<string, any>, c: ToolCtx, rollback: bool
   if (a.dry_run) return { ...drift, ...standardsOut, would_go_live: gate.ok || onlyReviewNeeded(gate), ...(onlyReviewNeeded(gate) ? { review: 'needed', note: 'Everything else holds; publish asks a platform admin to review it because the verification browser could not run it.' } : {}), requirements: gateView(gate), summary: gateText(gate) };
   if (!gate.ok && !onlyReviewNeeded(gate)) {
     const err = gateError(gate), meta = gate.failures.find((f) => f.id === 'metadata');
-    if (meta) {
-      // the numbered store-page checklist, so the agent can declare everything in one go
+    const needsChecklist = gate.failures.some((f) => ['metadata', 'store_cover', 'listing_languages'].includes(f.id));
+    if (needsChecklist) {
+      // the numbered store-page checklist, so the agent can declare and upload everything in one go
       const { compat, meta: m } = await ensureVersionMeta(c.env, v);
       const steps = metadataChecklist(p, compat, m).filter((x) => x.required && x.status === 'missing').map((x) => `${x.step}. ${x.field}: ${x.ask} Allowed: ${JSON.stringify(x.allowed)}. Suggested call: ${x.call}`);
       if (steps.length) err.message += `\nStore metadata checklist:\n${steps.join('\n')}`;
-      if (gate.failures.length === 1) {
-        // Listing fields (genre, tags) take effect at once; only build fields are frozen with a version and need a new deploy.
+      if (meta && gate.failures.length === 1) {
+        // Listing fields take effect at once; build fields are frozen with a version and need a new deploy.
         const needsDeploy = (meta.missing || []).some((x) => (BUILD_FIELDS as readonly string[]).includes(x.split(/[\s:]/)[0]) || /^requirements/.test(x));
         err.hint = declaredSince.length
           ? `${declaredSince.join(', ')} ${declaredSince.length > 1 ? 'are' : 'is'} already declared in the workspace: deploy_preview {project} to make a version that carries ${declaredSince.length > 1 ? 'them' : 'it'}, then publish that version.`
@@ -628,7 +643,10 @@ async function publishVersion(a: Record<string, any>, c: ToolCtx, rollback: bool
   if (refused) throw new AppError(409, refused.detail, 'publish_failed', `Fix what it says, then publish again. publish {project, version: ${v.n}, dry_run: true} checks every requirement without publishing.`);
   const vm = await ensureVersionMeta(c.env, v);
   const store = storeText(await storeStatus(c.env, await getSettings(c.env), q), live);
-  return { live, version: v.n, ...drift, store, compatibility: compatSummary(vm.compat), metadata: metaSummary(q, vm.compat, vm.meta), game_page: `${c.origin}/g/${p.slug}`, price: q.price_cents ? usd(q.price_cents) : 'free', free_trial: trialText(q, await getSettings(c.env)), open_implementation: await sharingSource(c, q, a.open_implementation), ...(await coverAdvice(c, q, v)), ...standardsOut, next: live ? 'The game is live. Share the game page with the user.' : 'Going live is taking longer than usual (a first deploy needs a minute). Call list_projects {project} in a little while to confirm.' };
+  const storedListings = JSON.parse(q.listing_i18n || '{}') as Record<string, { cover_key?: string }>;
+  const missingLangCovers = PLATFORM_LANGS.filter((l) => l !== baseListingLang(q) && !storedListings[l]?.cover_key);
+  const coverLangHint = missingLangCovers.length ? { cover_languages_note: `Recommended if your cover shows title text: upload localized covers for ${missingLangCovers.join(', ')} with update_project {covers}. Language-neutral artwork needs only the main cover.` } : {};
+  return { live, version: v.n, ...drift, store, compatibility: compatSummary(vm.compat), metadata: metaSummary(q, vm.compat, vm.meta), game_page: `${c.origin}/g/${p.slug}`, price: q.price_cents ? usd(q.price_cents) : 'free', free_trial: trialText(q, await getSettings(c.env)), open_implementation: await sharingSource(c, q, a.open_implementation), ...(await coverAdvice(c, q, v)), ...coverLangHint, ...standardsOut, next: live ? 'The game is live. Share the game page with the user.' : 'Going live is taking longer than usual (a first deploy needs a minute). Call list_projects {project} in a little while to confirm.' };
 }
 
 export const TOOLS: Tool[] = [
@@ -660,7 +678,7 @@ export const TOOLS: Tool[] = [
           `The store keeps low-effort games out of view: a new game starts on the New shelf and reaches the main store's lists, shelves and picks once players stick with it (${s.graduate_min_players} players, ${s.graduate_min_minutes} min each on average, at most ${s.graduate_max_quit_percent}% leaving within a minute, ${s.graduate_min_ratings} ratings averaging ${s.graduate_min_rating}+). An account can put ${s.publish_cap_base} new games live in any 7 days, ${s.publish_cap_per_good} more per well-rated live game, up to ${s.publish_cap_max}; updates are never limited. Trending weighs play time and how players come back, not how many games a creator ships. Players can report a game (broken, low effort, …); ${s.report_hide_min} or more reports from different players hide it from the store until a new version goes live. All of this runs by itself; the ranking weights tune themselves to the store. Ship fewer, finished games.`,
           'Be playable on computers with a keyboard or a mouse. Tablets and phones are your choice: declare the devices the game plays on in requirements.devices ("desktop" always; add "tablet" and "mobile" when it plays there by touch, with touch controls of the game\'s own or the platform\'s on-screen controls for its keys, and keeps running on the emulated iPhone and iPad through taps and a drag). The store shows the game only to players on a device it lists, so leaving phones out costs players. This is a platform requirement: publish refuses a version that leaves computers out, or lists a touch device it cannot be played on by touch. Which way up the game is played (landscape, portrait or both) is the game\'s own choice.',
           'Declare what the game shows (game_metadata content). Sexual content, violence and other mature themes are allowed when declared; adults-only games are shown blurred, labelled 18+ and start only after the player confirms a warning. The review plays the game and refuses a version whose sexual content or violence is not declared.',
-          'A game in several languages is in those languages outside the game too. The platform (in en, zh, zh-TW, ja, ko and es) shows everything about a game in the player\'s platform language when the game is played in it, else in English, else in the game\'s own language: its name, tagline, description, controls text and cover, on the home page, cards, search, the game page, the library and friends\' lists. So for every platform language in game_metadata languages, give the store listing in that language (game_metadata listing_translations, and listing_language for the language the listing itself is in), and a cover per language when the cover shows text (update_project covers). publish refuses a version whose listing misses one of its languages.',
+          'Every game must also provide a designed 16:9 store cover (1920x1080 recommended, >= 1280x720, png/jpg/webp under 2 MB, updated via update_project {cover}; the automatic verification screenshot cannot be used as the store cover), complete plain-text listing_language, tagline (distinct from title), description and controls, and complete plain-text listing_translations in all 6 platform languages (en, zh, zh-TW, ja, ko, es) via game_metadata {action: "declare", listing_translations}. When the cover includes title text, also upload per-language covers with update_project {covers}.',
           `Fit the game's storage: all of a game's files together may use ${mb(s.bundle_max_bytes)} by default (one file at most ${mb(s.file_max_bytes)}, ${s.bundle_max_files} files). Uploads that would go over are refused, and a version over it cannot be deployed or published.`,
         ],
         platform_requirements: {
@@ -685,7 +703,7 @@ export const TOOLS: Tool[] = [
         workflow: [
           '1. create_project, once per game.',
           '2. upload_files for text files, small edits and deletions; create_upload_url to send big or binary files, or a whole folder as a zip, with curl. Each answer shows the game\'s storage; keep inside it (game_storage).',
-          '2b. game_metadata: define what players see on the store page: genre, languages (interface, voice, subtitles; GCP.lang is the player\'s platform language; GCP.onLang(fn) hears when the player switches it mid-game, which never restarts the game), players and modes, session length, accessibility, content descriptors (the age rating) and the browser requirements, and the store listing in each platform language the game is played in (listing_language, listing_translations; covers with text per language through update_project covers). check shows what the code reveals and what is missing; declare saves it. Publishing a new version needs genre, requirements, languages, players, content and the listing in every platform language the game is played in.',
+          '2b. game_metadata & cover: define what players see on the store page — genre, 2 to 8 tags, listing_language, non-empty plain-text tagline, description and controls, requirements, languages (GCP.lang / GCP.onLang), players, content descriptors, and complete plain-text listing_translations for all 6 platform languages (en, zh, zh-TW, ja, ko, es). Also upload a designed 16:9 cover (>= 1280x720) with update_project {cover} (plus localized covers with {covers} if the cover contains text). check shows what is missing; publish refuses a version until all of these are complete.',
           '3. deploy_preview: static checks, then a new numbered version deployed to its own preview address and checked in a real browser. With dry_run: true it runs only the static checks.',
           '4. Read the report. If a check failed, fix it, upload, and deploy_preview again. list_versions {project, version} shows any version\'s report.',
           '4b. Look at the game and listen to the creator: debug_preview opens the preview in a browser you drive (screenshots, clicks, keys, the game\'s state), and creator_feedback returns the annotated screenshots and notes the creator left while playing the preview. Read creator_feedback at the start of every session and whenever an answer carries creator_feedback; each item is removed once you read it.',
@@ -832,6 +850,7 @@ export const TOOLS: Tool[] = [
         if (row.size > 2 * 1024 * 1024) throw bad(`The ${tag} cover must be under 2 MB.`);
         await guardCover(c.env, p, bytes, tag);   // a released game's new cover is reviewed as a release is (audit H5)
         const chk = checkCover(bytes); coverChecks[tag] = { size: chk.size, ...(chk.notes.length ? { fix: chk.notes } : {}) };
+        if (!chk.ok) throw bad(`The ${tag} cover failed validation: ${chk.notes.join(' ')}`, coverRules(c.origin));
         const key = `covers/${p.id}-${tag === 'main' ? '' : tag + '-'}${now().toString(36)}.${ext}`;
         await c.env.FILES.put(key, bytes, { httpMetadata: { contentType: row.ctype } });
         return key;
@@ -884,7 +903,7 @@ export const TOOLS: Tool[] = [
       }
       const q = await fresh(c, p.id), s = await getSettings(c.env);
       if (a.trial_minutes !== undefined) await logEvent(c.env, p.id, 'trial', Number(a.trial_minutes) > 0 ? `Free trial set to ${Math.round(Number(a.trial_minutes))} min` : 'Free trial turned off', null, c.client);
-      return { ok: true, title: q.title, ...(comingSoon ? { coming_soon: comingSoon } : {}), ...(a.tags !== undefined || a.genre !== undefined || a.genres !== undefined ? tagAnswer(q, a.tags) : {}), price: q.price_cents ? usd(q.price_cents) : 'free', sale: saleText(q, s), free_trial: trialText(q, s), creator_receives_per_sale: q.price_cents ? usd(splitSale(q.price_cents, s, freeSkillShared(q)).net) : null, ...(cover ? { cover } : {}), ...(Object.keys(langCovers).length ? { covers: langCovers } : {}), ...(Object.keys(coverChecks).length ? { cover_check: { ...coverChecks, look_at_it: `Before you call it done, look at the cover the way the store shows it: cropped to the safe area (x 30%-80%, y 12%-86%) for the home page banner, to 16:10 for cards and 16:7 for shelves, and 240 px wide. The title and main subject must be whole and readable in each. Template: ${c.origin}${COVER.template}` } } : {}), open_implementation: sharing(q), ...(q.skill_price_cents > 0 ? { creator_receives_per_skill_sale: usd(splitSkillSale(q.skill_price_cents, s).net) } : {}) };
+      return { ok: true, title: q.title, ...(comingSoon ? { coming_soon: comingSoon } : {}), ...(a.tags !== undefined || a.genre !== undefined || a.genres !== undefined ? tagAnswer(q, a.tags) : {}), price: q.price_cents ? usd(q.price_cents) : 'free', sale: saleText(q, s), free_trial: trialText(q, s), creator_receives_per_sale: q.price_cents ? usd(splitSale(q.price_cents, s, freeSkillShared(q)).net) : null, ...(cover ? { cover } : {}), ...(Object.keys(langCovers).length ? { covers: langCovers } : {}), ...(Object.keys(coverChecks).length ? { cover_check: { ...coverChecks, look_at_it: `Before you call it done, look at the cover the way the store shows it: cropped to the safe area (x 30%-80%, y 12%-86%) for the home page banner, to 16:10 for cards and 16:7 for shelves, and 240 px wide. The title and main subject must be whole and readable in each. Template: ${c.origin}${COVER.template}` } } : {}), ...(cover && !a.covers ? { cover_languages_note: 'If this cover shows title text, localize it for each language with update_project {covers: {en, zh, "zh-TW", ja, ko, es}}. Text-free/neutral artwork only needs this main cover.' } : {}), open_implementation: sharing(q), ...(q.skill_price_cents > 0 ? { creator_receives_per_skill_sale: usd(splitSkillSale(q.skill_price_cents, s).net) } : {}) };
     },
   },
   {

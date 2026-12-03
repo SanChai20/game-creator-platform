@@ -18,7 +18,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { Hono, type Context } from 'hono';
 import { getOAuthApi, type OAuthHelpers } from '@cloudflare/workers-oauth-provider';
 import { AppError, bad, notFound, type Env, type User } from './env';
-import { clientNet, loginIdOf, rateLimit, requireUser, userById } from './auth';
+import { clientNet, loginIdOf, rateLimit, requireUser, userById, type AppVariables } from './auth';
 import { getSettings } from './settings';
 import { b64u, now, sha256, token } from './util';
 import { listSelectableProjects, parseStoredProjectIds, resolveAllowedProjects } from './mcp/scope';
@@ -40,7 +40,7 @@ const MAX_VIEWS = 24, MAX_AGENTS = 24, MAX_STARTERS = 12, STALE_MS = 90_000;
 const MAX_VIEW_MSG = 16 * 1024 * 1024, MAX_BRIDGE_MSG = 32 * 1024 * 1024;
 const ALPHABET = 'BCDFGHJKLMNPQRSTVWXZ';
 
-type App = { Bindings: Env; Variables: { user: User | null; origin: string } };
+type App = { Bindings: Env; Variables: AppVariables };
 type LinkRow = { id: string; user_id: string; host: string; os: string | null; project_ids: string | null; created_at: number; last_used_at: number | null; expires_at: number; revoked_at: number | null };
 type PairRow = { id: string; code: string; host: string; agent: string; cwd: string | null; os: string | null; status: string; user_id: string | null; project_ids: string | null; created_at: number; expires_at: number; last_poll_at: number; req_place: string | null; req_country: string | null };
 
@@ -79,6 +79,7 @@ function systemPrompt(origin: string, user: User, projects: { title: string; slu
   return [
     `You are running inside the HearthCade workbench (${origin}/console/workbench): ${user.name} is talking to you from the HearthCade console, and you work in this folder on their machine.`,
     `The "hearthcade" MCP server gives you HearthCade's tools for ${scope}. Call its get_started tool before creating, deploying or publishing a game, and follow what it returns.`,
+    'Before publishing, complete all required store assets and metadata via game_metadata and update_project: a designed 16:9 cover (>=1280x720, plus per-language covers if the cover has text), plain-text listing_language/tagline/description/controls, complete plain-text listing_translations in all 6 platform languages (en, zh, zh-TW, ja, ko, es), genre, 2-8 tags, requirements, languages, players, and content — then verify with publish {dry_run: true}.',
     'HearthCade hosts web games only (HTML, JavaScript, CSS, WebAssembly that run in a browser page). Deploy previews to check your work; publish only when the user asks.',
   ].join('\n');
 }
@@ -120,7 +121,7 @@ export function acpMachine(exchange: TokenExchange) {
 
   // 1. The bridge asks to connect this machine: it gets a code to show and a secret to poll with.
   r.post('/pair', async (c) => {
-    const p = await body(c), origin = c.get('origin');
+    const p = await body(c), creatorOrigin = c.get('sites')?.creator || c.get('origin');
     await rateLimit(c.env, 'acppair:' + clientNet(c.req.raw), 20, 600);
     const poll = token(32), t = now(), from = placeOf(c.req.raw);
     let code = '';
@@ -131,7 +132,7 @@ export function acpMachine(exchange: TokenExchange) {
       if (ins.meta.changes) code = cand;
     }
     if (!code) throw new AppError(503, 'Could not create a code. Try again.', 'busy');
-    return c.json({ code, poll, url: `${origin}/console/workbench?pair=${code}`, interval: PAIR_INTERVAL_S, expires_in: PAIR_TTL_S }, 200, noStore);
+    return c.json({ code, poll, url: `${creatorOrigin}/console/workbench?pair=${code}`, interval: PAIR_INTERVAL_S, expires_in: PAIR_TTL_S }, 200, noStore);
   });
 
   // 2. It polls until the creator approved in the console, then receives the link's secret, once.
@@ -154,12 +155,12 @@ export function acpMachine(exchange: TokenExchange) {
     const secret = 'hcw_' + token(32), linkId = 'acl_' + token(12);
     await c.env.DB.prepare('INSERT INTO acp_links (id, user_id, secret_hash, host, os, project_ids, created_at, last_used_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .bind(linkId, user.id, await sha256(secret), row.host, row.os, row.project_ids, t, t, t + LINK_TTL_DAYS * 86400_000).run();
-    return c.json({ link: linkId, secret, user: user.name }, 200, noStore);
+    return c.json({ link: linkId, secret, user: user.name, email: user.email }, 200, noStore);
   });
 
   // 3. A bridge starts: it gets the relay address and an MCP grant of its own for the account.
   r.post('/bridges', async (c) => {
-    const { link, user } = await linkBySecret(c.env, c.req.raw), p = await body(c), origin = c.get('origin');
+    const { link, user } = await linkBySecret(c.env, c.req.raw), p = await body(c), origin = c.get('origin'), creatorOrigin = c.get('sites')?.creator || origin;
     await rateLimit(c.env, 'acpstart:' + link.id, 60, 3600);
     const bridgeId = clean(p.bridge, 64);
     if (!/^[\w-]{8,64}$/.test(bridgeId)) throw bad('bridge is required.');
@@ -183,7 +184,7 @@ export function acpMachine(exchange: TokenExchange) {
         c.env.DB.prepare('INSERT OR REPLACE INTO acp_bridges (id, link_id, user_id, grant_id, agent, cwd, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(bridgeId, link.id, user.id, null, 'Workbench', clean(p.cwd, 300) || null, now()),
         c.env.DB.prepare('UPDATE acp_links SET last_used_at = ?, host = ? WHERE id = ?').bind(now(), host, link.id),
       ]);
-      return c.json({ ws: `${origin.replace(/^http/, 'ws')}/acp/v1/ws?bridge=${encodeURIComponent(bridgeId)}`, workbench: `${origin}/console/workbench`, user: user.name, starter: true }, 200, noStore);
+      return c.json({ ws: `${origin.replace(/^http/, 'ws')}/acp/v1/ws?bridge=${encodeURIComponent(bridgeId)}`, workbench: `${creatorOrigin}/console/workbench`, user: user.name, email: user.email, starter: true }, 200, noStore);
     }
     const projectIds = parseStoredProjectIds(link.project_ids);
     // keep the scope to projects that still exist and are still the creator's
@@ -220,10 +221,11 @@ export function acpMachine(exchange: TokenExchange) {
     const wsOrigin = origin.replace(/^http/, 'ws');
     return c.json({
       ws: `${wsOrigin}/acp/v1/ws?bridge=${encodeURIComponent(bridgeId)}`,
-      workbench: `${origin}/console/workbench`,
+      workbench: `${creatorOrigin}/console/workbench`,
       user: user.name,
+      email: user.email,
       scope: allowed === null ? 'all projects' : allowed.length === 1 ? allowed[0].title : `${allowed.length} projects`,
-      system_prompt: systemPrompt(origin, user, allowed),
+      system_prompt: systemPrompt(creatorOrigin, user, allowed),
       // the platform tools that only read: the bridge lets an agent use them without a permission check of its own
       read_only_tools: TOOLS.filter((x) => x.annotations?.readOnlyHint).map((x) => x.name),
       mcp: { url: resource, access_token: tokens.access_token, refresh_token: tokens.refresh_token, expires_in: tokens.expires_in, client_id: oc.clientId, token_endpoint: `${origin}/oauth/token` },
@@ -319,8 +321,9 @@ acpApi.delete('/links/:id', async (c) => {
 acpApi.get('/ws', async (c) => {
   const u = creatorOnly(c);
   // a WebSocket carries the cookie from any site: only our own pages may open one (cross-site WebSocket hijacking)
-  const o = c.req.header('origin');
-  if (!o || (o !== c.get('origin') && o !== new URL(c.req.url).origin)) throw new AppError(403, 'Cross-site request refused.', 'csrf');
+  const o = c.req.header('origin'), sites = c.get('sites');
+  const allowed = o && (o === c.get('reqOrigin') || o === c.get('origin') || o === new URL(c.req.url).origin || (sites && (o === sites.play || o === sites.creator || o === sites.admin)));
+  if (!allowed) throw new AppError(403, 'Cross-site request refused.', 'csrf');
   if (c.req.header('upgrade') !== 'websocket') throw new AppError(426, 'Expected a WebSocket.', 'upgrade_required');
   if (!c.env.ACP) throw new AppError(501, 'The workbench is not available here.', 'unavailable');
   const url = new URL(c.req.url);

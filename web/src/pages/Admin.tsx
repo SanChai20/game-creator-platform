@@ -2,11 +2,11 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ago, api, ApiError, bytes, date, dateTime, Fail, Link, num, playTime, series, t, tr, usd, useAct, useApp, useData, count } from '../lib';
 import { Badge, Bars, Button, Card, ChartBlock, CheckRow, Input, ListPager, PageHeader, SearchInput, Stat, StatGrid, StatusBadge, Switch, RowMenu, Select, Table, useClientPage } from '../ui';
 import { Sk, Skeleton, SkBars, SkLines, SkT, SkTable, SkText } from '../ui/skeleton';
-import { adminTabs } from '../areas';
+import { siteUrl } from '../site';
 
 const MB = 1024 * 1024;
 
-// the admin pages are listed in the Admin area's bar under the header (src/areas.tsx)
+export const adminTabs = (): [string, string][] => [['overview', t('Overview', '概览')], ['settings', t('Settings', '参数设置')], ['users', t('Users', '用户')], ['games', t('Games', '游戏')], ['money', t('Money', '资金')], ['reports', t('Reports', '举报')]];
 const tabs = adminTabs;
 
 export function Admin({ tab }: { tab: string }) {
@@ -306,7 +306,7 @@ function Reviews({ onChange }: { onChange: () => void }) {
     <Card title={t('Version reviews', '版本审核')} aside={t('versions the verification browser could not run, checked by a person before they go live', '验证浏览器无法运行的版本，上线前需人工检查')} actions={waiting > 0 ? <Badge tone="accent">{waiting} {t('waiting', '笔待处理')}</Badge> : undefined}>
       <Table stickyEnd><thead><tr><th>{t('Game', '游戏')}</th><th className="n">{t('Version', '版本')}</th><th>{t('Why', '原因')}</th><th>{t('Status', '状态')}</th><th /></tr></thead>
         <tbody>{data.reviews.map((r: any) => { const key = `${r.project_id}:${r.n}`; return <tr key={key}>
-          <td><b>{r.title}</b> <a className="fs-sm" href={`/console/p/${r.project_id}`} target="_blank" rel="noreferrer">{t('Open project', '打开项目')}</a><div className="mute fs-sm">{r.author} · {r.author_email}</div><div className="dim fs-xs">{ago(r.created_at)}</div></td>
+          <td><b>{r.title}</b> <a className="fs-sm" href={siteUrl('creator', `/console/p/${r.project_id}`)} target="_blank" rel="noreferrer">{t('Open project', '打开项目')}</a><div className="mute fs-sm">{r.author} · {r.author_email}</div><div className="dim fs-xs">{ago(r.created_at)}</div></td>
           <td className="n">{r.n}</td>
           <td className="fs-sm">{why(r.why)}{r.review_note && <div className="mute">{t('Answer', '答复')}: {r.review_note}</div>}</td>
           <td><StatusBadge status={r.review} /></td>
@@ -640,7 +640,7 @@ function GameReports() {
               <Button size="sm" variant="secondary" disabled={busy === g.id} onClick={() => void decide(g, 'dismiss', t('Reports dismissed; the game is back in the store.', '已驳回举报，游戏已回到商店。'))}>{t('Dismiss reports and show it', '驳回举报并恢复显示')}</Button>
               {!g.hidden_at || g.open > 0 ? <Button size="sm" variant="danger" disabled={busy === g.id} onClick={() => void decide(g, 'hide', t('The game stays hidden from the store.', '游戏将继续在商店中隐藏。'))}>{t('Uphold and keep it hidden', '维持举报并保持隐藏')}</Button> : null}
               {g.hidden_at && <Button size="sm" variant="ghost" disabled={busy === g.id} onClick={() => void decide(g, 'unhide', t('Back in the store.', '已回到商店。'))}>{t('Show it again', '恢复显示')}</Button>}
-              <Link className="btn btn-ghost btn-sm" to={`/admin/games?q=${encodeURIComponent(g.slug)}`}>{t('Take offline or remove in Games', '在“游戏”中下线或移除')}</Link>
+              <Link className="btn btn-ghost btn-sm" to={`/games?q=${encodeURIComponent(g.slug)}`}>{t('Take offline or remove in Games', '在“游戏”中下线或移除')}</Link>
             </div>
           </div>
         </Card>))}

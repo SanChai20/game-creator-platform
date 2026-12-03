@@ -16,7 +16,8 @@ import { readSourceFile } from '../version-store';
 import { diffFiles, diffLine, isSame, textDiff, type FileSig } from '../version-sync';
 import { isText, parseJson } from '../util';
 
-type App = { Bindings: Env; Variables: { user: User | null; origin: string } };
+import type { AppVariables } from '../auth';
+type App = { Bindings: Env; Variables: AppVariables };
 export const collab = new Hono<App>();
 const VIA = 'console';
 const media = (origin: string, key: string | null) => (key ? `${origin}/api/media/${key}` : null);
@@ -25,7 +26,7 @@ async function body(c: any): Promise<Record<string, any>> { return c.req.json().
 const writeCap = (c: any, u: User) => rateLimit(c.env, 'collab_w:' + u.id, 240, 600);
 
 collab.get('/mine', async (c) => {
-  const u = requireUser(c), origin = c.get('origin');
+  const u = requireUser(c), origin = c.get('reqOrigin') || c.get('origin');
   const [inv, shared] = await Promise.all([myInvites(c.env, u), sharedProjects(c.env, u.id)]);
   c.header('cache-control', 'private, no-store');
   return c.json({
@@ -48,7 +49,7 @@ async function proj(c: any, need: 'read' | 'write' = 'read') {
 }
 
 collab.get('/projects/:id', async (c) => {
-  const { p, role } = await proj(c), origin = c.get('origin');
+  const { p, role } = await proj(c), origin = c.get('reqOrigin') || c.get('origin');
   const [people, br, changes] = await Promise.all([listMembers(c.env, p, role), listBranches(c.env, p), listChanges(c.env, p, 'open')]);
   c.header('cache-control', 'private, no-store');
   return c.json({
@@ -60,7 +61,7 @@ collab.get('/projects/:id', async (c) => {
 
 collab.post('/projects/:id/invites', async (c) => {
   const { u, p, role } = await proj(c), b = await body(c); await writeCap(c, u);
-  return c.json(await invite(c.env, u, role, p, b.email, b.role, c.get('origin'), VIA));
+  return c.json(await invite(c.env, u, role, p, b.email, b.role, c.get('sites')?.creator || c.get('origin'), VIA));
 });
 collab.delete('/projects/:id/invites/:inv', async (c) => {
   const { u, p, role } = await proj(c); await writeCap(c, u);

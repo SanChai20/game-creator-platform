@@ -2,7 +2,7 @@
 // (presence, delivery) is the SocialHub (src/social.ts). Games reach the same through /api/rt/friends (src/routes/rt.ts).
 import { Hono } from 'hono';
 import { AppError, bad, type Env, type User } from '../env';
-import { loginIdOf, rateLimit, requireUser } from '../auth';
+import { loginIdOf, rateLimit, requireUser, type AppVariables } from '../auth';
 import { getSettings, type Settings } from '../settings';
 import { readLobby } from '../lobby';
 import { presenceOfUser, pushTo, socialHub, type Presence } from '../social';
@@ -10,7 +10,7 @@ import { presenceOfUser, pushTo, socialHub, type Presence } from '../social';
 import * as R from '../social-rules.js';
 import * as P from '../parties.js';
 
-type App = { Bindings: Env; Variables: { user: User | null; origin: string } };
+type App = { Bindings: Env; Variables: AppVariables };
 export const social = new Hono<App>();
 
 export function limitsOf(s: Settings) {
@@ -58,8 +58,9 @@ social.get('/ws', async (c) => {
   const u = requireUser(c), s = await enabled(c.env);
   void s;
   // a WebSocket carries the cookie from any site: only our own pages may open one (cross-site WebSocket hijacking)
-  const o = c.req.header('origin');
-  if (!o || (o !== c.get('origin') && o !== new URL(c.req.url).origin)) throw new AppError(403, 'Cross-site request refused.', 'csrf');
+  const o = c.req.header('origin'), sites = c.get('sites');
+  const allowed = o && (o === c.get('reqOrigin') || o === c.get('origin') || o === new URL(c.req.url).origin || (sites && (o === sites.play || o === sites.creator || o === sites.admin)));
+  if (!allowed) throw new AppError(403, 'Cross-site request refused.', 'csrf');
   if (c.req.header('upgrade') !== 'websocket') throw new AppError(426, 'Expected a WebSocket.', 'upgrade_required');
   if (!c.env.SOCIAL) throw new AppError(501, 'Live updates are not available here.', 'unavailable');
   const hub = socialHub(c.env, u.id);

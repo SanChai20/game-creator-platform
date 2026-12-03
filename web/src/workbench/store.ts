@@ -102,6 +102,7 @@ export const transcriptRev = (entries: Entry[]) => revs.get(entries) || 0;
 
 type Listener = () => void;
 let ws: WebSocket | null = null, conn: Conn = 'closed', attempt = 0, users = 0, timer = 0, rid = 0, ver = 0, frame = 0;
+let activeUid: string | null | undefined = undefined;
 const bridges = new Map<string, BridgeState>();
 const pending = new Map<string, { resolve: (v: any) => void; reject: (e: any) => void }>();
 const listeners = new Set<Listener>();
@@ -300,10 +301,21 @@ const TERMINAL: Record<number, string> = {
   4403: 'This account cannot use the workbench now.',
 };
 
-let ping = 0, closer = 0;
+let ping = 0, closer = 0, wakeBound = false;
+function onWake() {
+  if (!users) return;
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+  if (ws && ws.readyState === 1) send({ type: 'list' });
+  else if (!ws && conn !== 'unavailable') reconnectNow();
+}
 function subscribe(f: Listener) {
   listeners.add(f); users++;
   clearTimeout(closer);
+  if (!wakeBound && typeof window !== 'undefined') {
+    wakeBound = true;
+    document.addEventListener('visibilitychange', onWake);
+    window.addEventListener('online', onWake);
+  }
   if (!ws) { clearTimeout(timer); open(); }
   if (!ping) ping = window.setInterval(() => send({ type: 'ping' }), 25_000);
   return () => {
@@ -313,11 +325,28 @@ function subscribe(f: Listener) {
     closer = window.setTimeout(() => {
       if (users) return;
       clearTimeout(timer); clearInterval(ping); ping = 0;
+      if (wakeBound && typeof window !== 'undefined') {
+        wakeBound = false;
+        document.removeEventListener('visibilitychange', onWake);
+        window.removeEventListener('online', onWake);
+      }
       const s = ws; ws = null; try { s?.close(); } catch { /* closed */ }
       for (const [k, p] of pending) { pending.delete(k); p.reject(new Error('The workbench page closed.')); }
       bridges.clear(); teams = []; templates = []; starts = new Map(); teamsKnown = false; teamError = null; conn = 'closed';
     }, 3000);
   };
+}
+/** Resets and reconnects the workbench socket if the signed-in browser account changed. */
+export function syncWorkbenchUser(uid: string | null) {
+  if (activeUid === undefined) { activeUid = uid; return; }
+  if (activeUid === uid) return;
+  activeUid = uid;
+  clearTimeout(timer); attempt = 0;
+  const s = ws; ws = null; try { s?.close(); } catch { /* closed */ }
+  for (const [k, p] of pending) { pending.delete(k); p.reject(new Error('Account changed.')); }
+  bridges.clear(); teams = []; templates = []; starts = new Map(); teamsKnown = false; teamError = null; connWhy = ''; conn = 'closed';
+  changed();
+  if (users > 0 && uid) open();
 }
 const getSnapshot = () => snapshot;
 /** Pages use the connection while they are open; it closes a moment after the last one leaves. */

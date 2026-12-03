@@ -3,6 +3,7 @@
 // its data loads (or the page itself, drawn without its data), so the outline does not change shape when the page
 // takes over. A page that cannot draw without the app's settings gets a plain text outline.
 import { HomeSkeleton } from './pages/Home';
+import { CreatorHomeSkeleton } from './pages/CreatorHome';
 import { Browse } from './pages/Browse';
 import { Categories, Category } from './pages/Categories';
 import { QueueSkeleton } from './pages/Queue';
@@ -30,13 +31,19 @@ import { ClipSkeleton, ClipsSkeleton } from './clip-ui';
 import { PlaytestSkeleton } from './playtest-ui';
 import { LangPicker, ThemeSwitch } from './prefs-ui';
 import { Skeleton, SkHeader, SkText } from './ui/skeleton';
+import { currentSite, type Site } from './site';
 
 const dec = (s: string) => { try { return decodeURIComponent(s); } catch { return s; } };
 
 /** The outline for a path, used while the app itself starts and while a signed-in page waits for the session. `brand`
  *  is the site's name as last seen, for the pages that show it before the settings arrive. */
-export function RouteSkeleton({ path, brand = '' }: { path: string; brand?: string }) {
+export function RouteSkeleton({ path, brand = '', site = currentSite() }: { path: string; brand?: string; site?: Site }) {
   let m: RegExpMatchArray | null;
+  if (site === 'admin') {
+    if (path === '/' || path === '/overview' || path === '/admin' || path === '/admin/overview') return <AdminSkeleton tab="overview" />;
+    if ((m = path.match(/^\/(?:admin\/)?(overview|settings|users|games|money|reports)$/))) return <AdminSkeleton tab={m[1]} />;
+  }
+  if (site === 'creator' && (path === '/' || path === '/create')) return <CreatorHomeSkeleton />;
   if (path === '/') return <HomeSkeleton />;
   if (path.startsWith('/g/')) return <GameSkeleton />;
   if (path === '/browse') return <Browse pending />;
@@ -62,10 +69,10 @@ export function RouteSkeleton({ path, brand = '' }: { path: string; brand?: stri
   if (path === '/creator-store') return <CreatorStore pending />;
   if (path.startsWith('/creator-store/')) return <SkillPageSkeleton />;
   if (path === '/download') return <Download />;
-  if (path === '/login' || path === '/signup') return <AuthSkeleton mode={path === '/login' ? 'login' : 'signup'} brand={brand} tools={<><ThemeSwitch /><LangPicker short /></>} />;
+  if (path === '/login' || path === '/signup') return <AuthSkeleton mode={path === '/login' || site === 'admin' ? 'login' : 'signup'} brand={brand} tools={<><ThemeSwitch /><LangPicker short /></>} />;
   if (path === '/console') return <ConsoleSkeleton />;
   if (path === '/console/earnings') return <EarningsSkeleton />;
-  if (path === '/console/workbench') return <WorkbenchSkeleton />;
+  if (path === '/console/workbench' || path === '/workbench') return <WorkbenchSkeleton />;
   if ((m = path.match(/^\/console\/p\/([^/]+)\/analytics$/))) return <AnalyticsSkeleton id={m[1]} />;
   if ((m = path.match(/^\/console\/p\/([^/]+)\/team$/))) return <TeamProjectSkeleton id={m[1]} inConsole />;
   if ((m = path.match(/^\/console\/p\/([^/]+)\/(selling|community)$/))) return <ProjectSkeleton id={m[1]} section={m[2] as 'selling' | 'community'} />;

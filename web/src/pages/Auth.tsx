@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { announceAuth } from '../account-sync';
 import { api, ApiError, artStyle, shown, Link, navigate, num, query, t, useApp, useData, type GameCard } from '../lib';
+import { currentSite, siteUrl } from '../site';
 import { Button, CelScene, Eyebrow, Field, Input, Notice } from '../ui';
 import { SkBtn, SkLines, SkT } from '../ui/skeleton';
 import { getPasskey, passkeyAutofill, passkeyCancelled, passkeysSupported } from '../passkey';
@@ -25,6 +26,7 @@ export function authError(x: unknown): string {
     case 'passkey_unknown': return t('This passkey is not on any account here. Sign in with an email code, then add it on your account page.', '此通行密钥不属于本站的任何账户。请先使用邮箱验证码登录，再在账户页面添加它。');
     case 'passkey_expired': return t('This passkey request expired. Try again.', '此通行密钥请求已过期，请重试。');
     case 'rate_limited': return t('Too many attempts. Try again later.', '尝试次数过多，请稍后再试。');
+    case 'admin_only': return t('Only administrator accounts can sign in here.', '仅限管理员邮箱登录。');
     default: return (x as Error)?.message || String(x);
   }
 }
@@ -45,12 +47,13 @@ function useCooldown(): [number, () => void] {
 /** The sign-in and sign-up pages while the app starts: the same split, the scene (it needs no session) and the form
  *  with its words; only the app's own name waits for the settings, and the last visit's name stands in for it. */
 export function AuthSkeleton({ mode, tools, brand }: { mode: 'login' | 'signup'; tools?: ReactNode; brand: string }) {
-  const forAgent = safeNext(query().get('next')).startsWith('/authorize') || safeNext(query().get('next')).startsWith('/device');
+  const site = currentSite(), forAgent = safeNext(query().get('next')).startsWith('/authorize') || safeNext(query().get('next')).startsWith('/device');
+  const solo = forAgent || site === 'admin';
   return (
-    <div className={'auth split' + (forAgent ? ' solo' : '')} aria-busy="true">
-      {!forAgent && <Showcase />}
+    <div className={'auth split' + (solo ? ' solo' : '')} aria-busy="true">
+      {!solo && <Showcase />}
       <div className="auth-side">
-        <div className="auth-top"><Link to="/" className="brand" aria-label={brand}><i className="logo" aria-hidden="true" /><span>{brand}</span></Link><span className="auth-tools">{tools}</span></div>
+        <div className="auth-top"><Link to="/" className="brand" aria-label={brand}><i className="logo" aria-hidden="true" /><span>{brand}</span>{site === 'admin' && <span className="nav-admin-tag">{t('Admin', '管理')}</span>}</Link><span className="auth-tools">{tools}</span></div>
         <div className="auth-card">
           <div className="stack"><Eyebrow tone="accent">{brand}</Eyebrow><h1>{mode === 'login' ? t('Welcome back', '欢迎回来') : t('Create your account', '创建账户')}</h1><p className="mute"><SkLines lines={1} /></p></div>
           {mode === 'signup' && <Field label={t('Display name', '显示名称')}><Input disabled /></Field>}
@@ -58,35 +61,40 @@ export function AuthSkeleton({ mode, tools, brand }: { mode: 'login' | 'signup';
           <Button variant="primary" size="lg" block disabled>{mode === 'login' ? t('Email me a code', '通过邮件发送验证码') : t('Email me a link', '通过邮件发送链接')}</Button>
           {mode === 'signup' && <p className="auth-terms">{t('By creating an account you agree to the {terms} and the {privacy}.', '创建账户即表示你同意{terms}和{privacy}。').split(/(\{terms\}|\{privacy\})/).map((part, i) => part === '{terms}' ? <a key={i} href="/legal/terms" target="_blank" rel="noopener">{legalTitle('terms')}</a> : part === '{privacy}' ? <a key={i} href="/legal/privacy" target="_blank" rel="noopener">{legalTitle('privacy')}</a> : part)}</p>}
           {mode === 'login' && passkeysSupported() && <><div className="auth-or" aria-hidden="true"><span>{t('or', '或')}</span></div><Button size="lg" block disabled icon={<KeyIcon />}>{t('Sign in with a passkey', '使用通行密钥登录')}</Button></>}
-          <p className="mute switch-line">{mode === 'login' ? t('New here?', '还没有账户？') : t('Already have an account?', '已有账户？')} <span className="sig">{mode === 'login' ? t('Create an account', '立即注册') : t('Sign in', '登录')}</span></p>
+          {!(site === 'admin' && mode === 'login') && <p className="mute switch-line">{mode === 'login' ? t('New here?', '还没有账户？') : t('Already have an account?', '已有账户？')} <span className="sig">{mode === 'login' ? t('Create an account', '立即注册') : t('Sign in', '登录')}</span></p>}
         </div>
-        <Link to="/" className="auth-home"><span aria-hidden="true">←</span> {t('Back to the store', '返回商店')}</Link>
+        {site === 'admin'
+          ? <a href={siteUrl('play', '/')} className="auth-home"><span aria-hidden="true">←</span> {t('Back to HearthCade', '返回 HearthCade')}</a>
+          : <Link to="/" className="auth-home"><span aria-hidden="true">←</span> {site === 'creator' ? t('Back to Creator', '返回创作中心') : t('Back to the store', '返回商店')}</Link>}
       </div>
     </div>
   );
 }
 
 export function Auth({ mode, tools }: { mode: 'login' | 'signup'; tools?: ReactNode }) {
-  const { user, config } = useApp(), next = safeNext(query().get('next'));
+  const { user, config } = useApp(), next = safeNext(query().get('next')), site = currentSite();
   useEffect(() => { if (user) go(next); }, [user]); // eslint-disable-line react-hooks/exhaustive-deps
   const forAgent = next.startsWith('/authorize') || next.startsWith('/device');
+  const solo = forAgent || site === 'admin';
   return (
-    <div className={'auth split' + (forAgent ? ' solo' : '')}>
-      {!forAgent && <Showcase />}
+    <div className={'auth split' + (solo ? ' solo' : '')}>
+      {!solo && <Showcase />}
       <div className="auth-side">
         <div className="auth-top">
-          <Link to="/" className="brand" aria-label={config.settings.brand_name}><i className="logo" aria-hidden="true" /><span>{config.settings.brand_name}</span></Link>
+          <Link to="/" className="brand" aria-label={config.settings.brand_name}><i className="logo" aria-hidden="true" /><span>{config.settings.brand_name}</span>{site === 'admin' && <span className="nav-admin-tag">{t('Admin', '管理')}</span>}</Link>
           <span className="auth-tools">{tools}</span>
         </div>
         {mode === 'login' ? <SignIn next={next} forAgent={forAgent} /> : <SignUp next={next} forAgent={forAgent} />}
-        <Link to="/" className="auth-home"><span aria-hidden="true">←</span> {t('Back to the store', '返回商店')}</Link>
+        {site === 'admin'
+          ? <a href={siteUrl('play', '/')} className="auth-home"><span aria-hidden="true">←</span> {t('Back to HearthCade', '返回 HearthCade')}</a>
+          : <Link to="/" className="auth-home"><span aria-hidden="true">←</span> {site === 'creator' ? t('Back to Creator', '返回创作中心') : t('Back to the store', '返回商店')}</Link>}
       </div>
     </div>
   );
 }
 
 function SignIn({ next, forAgent }: { next: string; forAgent: boolean }) {
-  const { refresh, config } = useApp();
+  const { refresh, config } = useApp(), site = currentSite();
   const [email, setEmail] = useState(query().get('email') || ''), [code, setCode] = useState(''), [handle, setHandle] = useState(''), [challenge, setChallenge] = useState('');
   const [err, setErr] = useState(''), [busy, setBusy] = useState(''), [wait, startWait] = useCooldown(), [resent, setResent] = useState(false);
   const auto = useRef<AbortController | null>(null);
@@ -154,7 +162,13 @@ function SignIn({ next, forAgent }: { next: string; forAgent: boolean }) {
       <div className="stack">
         <Eyebrow tone="accent">{config.settings.brand_name}</Eyebrow>
         <h1>{t('Welcome back', '欢迎回来')}</h1>
-        <p className="mute">{forAgent ? t('Sign in to connect your agent. You will confirm what it may do on the next screen.', '登录以连接你的智能体，下一步你将确认它可以执行的操作。') : t('Sign in to play, review and manage your games.', '登录后即可游玩、评价并管理你的游戏。')}</p>
+        <p className="mute">{forAgent
+          ? t('Sign in to connect your agent. You will confirm what it may do on the next screen.', '登录以连接你的智能体，下一步你将确认它可以执行的操作。')
+          : site === 'admin'
+            ? t('Administrator sign-in only.', '仅限管理员邮箱登录。')
+            : site === 'creator'
+              ? t('Sign in to open the Web Workbench and manage your games.', '登录后即可使用网页工作台并管理你的游戏。')
+              : t('Sign in to play, review and keep your game library.', '登录后即可游玩、评价并同步你的游戏库。')}</p>
       </div>
       <Field label={t('Email', '邮箱')} hint={t('We email you a code to sign in. There are no passwords.', '我们会通过邮件发送登录验证码，无需密码。')}><Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="username webauthn" autoFocus /></Field>
       {err && <Notice tone="bad" role="alert">{err}</Notice>}
@@ -163,7 +177,7 @@ function SignIn({ next, forAgent }: { next: string; forAgent: boolean }) {
         <div className="auth-or" aria-hidden="true"><span>{t('or', '或')}</span></div>
         <Button type="button" size="lg" block disabled={!!busy} onClick={() => void signInWithPasskey(false)} icon={<KeyIcon />}>{busy === 'passkey' ? t('One moment…', '请稍候…') : t('Sign in with a passkey', '使用通行密钥登录')}</Button>
       </>}
-      <p className="mute switch-line">{t('New here?', '还没有账户？')} <Link to={`/signup?next=${encodeURIComponent(next)}${email ? `&email=${encodeURIComponent(email)}` : ''}`} className="sig">{t('Create an account', '立即注册')}</Link></p>
+      {site !== 'admin' && <p className="mute switch-line">{t('New here?', '还没有账户？')} <Link to={`/signup?next=${encodeURIComponent(next)}${email ? `&email=${encodeURIComponent(email)}` : ''}`} className="sig">{t('Create an account', '立即注册')}</Link></p>}
     </form>
   );
 }
@@ -255,14 +269,19 @@ export function Verify() {
 
 /** The other half of the sign-in page: the rendered scene, a few of the store's covers and what the account is for. */
 function Showcase() {
+  const site = currentSite();
   const { data } = useData<{ stats: { games: number; creators: number }; shelves: { trending: GameCard[]; new: GameCard[] } }>('/home');
   const covers = data ? [...data.shelves.trending, ...data.shelves.new].filter((g, i, a) => !g.mature?.length && a.findIndex((x) => x.id === g.id) === i).slice(0, 4).map(shown) : [];
   return (
     <aside className="auth-show ink" aria-hidden="true">
-      <CelScene seed={4} />
+      <CelScene seed={4} palette={site === 'creator' ? 'blue' : 'warm'} />
       <div className="auth-pitch">
-        <b>{data ? t('{games} web games. One account.', '{games} 款网页游戏，一个账户。', { games: num(data.stats.games) }) : t('Web games. One account.', '网页游戏，一个账户。')}</b>
-        <span>{t('Play in your browser, keep your library, rate what you love, and publish your own with your agent.', '在浏览器里畅玩，收藏游戏库，为喜欢的作品评分，还能用智能体发布你自己的游戏。')}</span>
+        <b>{site === 'creator'
+          ? (data ? t('{games} web games. Built with agents.', '{games} 款网页游戏，智能体共创。', { games: num(data.stats.games) }) : t('Build web games with agents.', '用智能体打造网页游戏。'))
+          : (data ? t('{games} web games. One account.', '{games} 款网页游戏，一个账户。', { games: num(data.stats.games) }) : t('Web games. One account.', '网页游戏，一个账户。'))}</b>
+        <span>{site === 'creator'
+          ? t('Build browser games with your AI agent, verify them automatically, and ship to players.', '用你的 AI 智能体制作网页游戏，自动验证并发布给玩家。')
+          : t('Play in your browser, keep your library, rate what you love, and publish your own with your agent.', '在浏览器里畅玩，收藏游戏库，为喜欢的作品评分，还能用智能体发布你自己的游戏。')}</span>
         {covers.length > 0 && <div className="auth-wall">{covers.map((g, k) => <span key={g.id} className={'aw' + k} style={g.cover ? undefined : artStyle(g.slug)}>{g.cover && <img src={g.cover} alt="" loading="lazy" />}</span>)}</div>}
       </div>
     </aside>

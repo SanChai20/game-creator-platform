@@ -111,15 +111,16 @@ export function StoreBar() {
   }, [open]);
   const on = (p: string, q = '') => (path === p && (q ? qs.includes(q) : !/sort=|price=/.test(qs)) ? ' on' : '');
   const links: [string, string, string][] = [
-    ['/browse', '', t('All games', '全部游戏')], ['/browse?sort=new', 'sort=new', t('New', '新上架')], ['/browse?sort=top', 'sort=top', t('Top rated', '好评')],
-    ['/browse?sort=playing', 'sort=playing', t('Playing now', '在玩')], ['/browse?price=free', 'price=free', t('Free', '免费')],
+    ['/browse?sort=new', 'sort=new', t('New', '新上架')], ['/browse?sort=top', 'sort=top', t('Top rated', '好评')],
+    ['/browse?price=sale', 'price=sale', t('On sale', '限时特价')], ['/browse?sort=playing', 'sort=playing', t('Playing now', '在玩')], ['/browse?price=free', 'price=free', t('Free', '免费')],
   ];
   return (
     <div className="sbar">
       <div className="wrap">
+        <Link to="/browse" className={'sbar-a' + on('/browse')}>{t('All games', '全部游戏')}</Link>
         <div className="sbar-cats" ref={ref}>
-          <button type="button" className={'sbar-btn' + (open ? ' open' : '') + (path.startsWith('/c/') || path === '/categories' ? ' on' : '')} aria-expanded={open} aria-haspopup="true" onClick={() => setOpen(!open)}>
-            <i className="sbar-grid" aria-hidden="true" />{t('Categories', '分类')}<em className="caret" aria-hidden="true" />
+          <button type="button" className={'sbar-a sbar-btn' + (open ? ' open' : '') + (path.startsWith('/c/') || path === '/categories' ? ' on' : '')} aria-expanded={open} aria-haspopup="true" onClick={() => setOpen(!open)}>
+            {t('Categories', '分类')}<em className="caret" aria-hidden="true" />
           </button>
           {open && (
             <div className="mega surface-float" role="menu">
@@ -174,43 +175,32 @@ export function Spotlight({ games }: { games: GameCard[] }) {
   const g = picks[Math.min(i, picks.length - 1)], rar = rarity(g), R = RARITY[rar], step = (d: number) => setI((v) => (v + d + picks.length) % picks.length);
   const to = `/g/${g.slug}`, trial = trialOf(g);
   return (
-    <section className="hero ink" style={hue(g.tags[0])} onMouseEnter={() => setPaused(true)} onMouseLeave={() => setPaused(false)} onFocus={() => setPaused(true)} onBlur={() => setPaused(false)} aria-roledescription={t('carousel', '轮播')} aria-label={t('Today\'s picks', '今日推荐')}>
-      <Link to={to} className="hero-art" key={'a' + g.id} tabIndex={-1} aria-hidden="true">
-        <span className="art" style={g.cover ? undefined : artStyle(g.slug)}>{g.cover && <CoverImg g={g} src={g.cover} />}<MatureTag g={g} /></span>
-      </Link>
-      <div className="hero-body" key={'b' + g.id} aria-live={paused ? 'polite' : 'off'}>
-        <span className="stick">{pickLabel(g, i)}</span>
-        <h2><Link to={to}>{g.title}</Link></h2>
-        {blurb(g) && <p className="lede">{blurb(g)}</p>}
-        <div className="hero-tags" style={{ '--rc': R.color } as CSSProperties}>{rar !== 'common' && <span className="rar" title={rarityHint()}>{R.name()}</span>}{g.tags.slice(0, 3).map((x) => <span key={x} className="gtag" style={hue(x)}>{genreName(x)}</span>)}</div>
-        <dl className="hero-facts">
-          <div><dt>{t('Players say', '玩家评价')}</dt><dd><Verdict g={g} full /></dd></div>
-          <div><dt>{t('By', '作者')}</dt><dd>{g.author_id ? <Link to={creatorPath(g.author_id)} className="hero-by">{g.author}</Link> : g.author}</dd></div>
-          <div><dt>{t('Played', '游玩')}</dt><dd className="num">{count(g.plays, 'time', 'times', '次')}{!!g.playing && <span className="live"> · {num(g.playing)} {t('now', '人在线')}</span>}</dd></div>
-        </dl>
-        <div className="hero-buy">
-          <Link to={to} className="btn btn-primary btn-lg">{g.price_cents > 0 ? t('View game', '查看游戏') : <><i className="play-tri" aria-hidden="true" />{t('Play free', '免费游玩')}</>}</Link>
-          <PriceTag g={g} className="hero-price" /><SaleTag g={g} />
-          {!!trial && <span className="trial-tag">{trialLabel(trial)}</span>}
-        </div>
-      </div>
-      {picks.length > 1 && (
-        <div className="hero-picks">
-          <div className="hero-strip" role="tablist" aria-label={t('Today\'s picks', '今日推荐')}>
-            {picks.map((x, k) => (
-              <button key={x.id} role="tab" aria-selected={k === i} aria-label={x.title} className={'hero-pick' + (k === i ? ' on' : '') + (paused || calm ? ' held' : '')} onClick={() => setI(k)}>
-                <span className="thumb" style={x.cover ? undefined : artStyle(x.slug)}>{x.cover && <CoverImg g={x} src={x.cover} />}</span>
-                {k === i && <i className="hero-bar" key={i + (paused ? 'p' : '')} aria-hidden="true" />}
-              </button>
-            ))}
-          </div>
+    <section className="spot" aria-roledescription={t('carousel', '轮播')} aria-label={t('Today\'s picks', '今日推荐')}>
+      <SectionHead title={t('Today\'s picks', '今日推荐')}>
+        {picks.length > 1 && (
           <div className="hero-step">
+            <span className="num" aria-hidden="true">{String(i + 1).padStart(2, '0')}<em> / {String(picks.length).padStart(2, '0')}</em></span>
             <button type="button" onClick={() => step(-1)} aria-label={t('Previous', '上一个')}>‹</button>
-            <span className="num" aria-hidden="true">{String(i + 1).padStart(2, '0')}<em>/{String(picks.length).padStart(2, '0')}</em></span>
             <button type="button" onClick={() => step(1)} aria-label={t('Next', '下一个')}>›</button>
           </div>
+        )}
+      </SectionHead>
+      <div className="hero ink" style={hue(g.tags[0])} onMouseEnter={() => setPaused(true)} onMouseLeave={() => setPaused(false)} onFocus={() => setPaused(true)} onBlur={() => setPaused(false)}>
+        <Link to={to} className="hero-art" key={'a' + g.id} tabIndex={-1} aria-hidden="true">
+          <span className="art" style={g.cover ? undefined : artStyle(g.slug)}>{g.cover && <CoverImg g={g} src={g.cover} />}<MatureTag g={g} /></span>
+        </Link>
+        <div className="hero-body" key={'b' + g.id} aria-live={paused ? 'polite' : 'off'}>
+          <span className="stick">{pickLabel(g, i)}</span>
+          <h2><Link to={to}>{g.title}</Link></h2>
+          {blurb(g) && <p className="lede">{blurb(g)}</p>}
+          <div className="hero-tags" style={{ '--rc': R.color } as CSSProperties}>{rar !== 'common' && <span className="rar" title={rarityHint()}>{R.name()}</span>}{g.tags.slice(0, 3).map((x) => <span key={x} className="gtag" style={hue(x)}>{genreName(x)}</span>)}<span className="hero-by">{g.author_id ? <Link to={creatorPath(g.author_id)}>{g.author}</Link> : g.author} · <Verdict g={g} /></span></div>
+          <div className="hero-buy">
+            <Link to={to} className="btn btn-primary btn-lg">{g.price_cents > 0 ? t('View game', '查看游戏') : <><i className="play-tri" aria-hidden="true" />{t('Play free', '免费游玩')}</>}</Link>
+            <PriceTag g={g} className="hero-price" /><SaleTag g={g} />
+            {!!trial && <span className="trial-tag">{trialLabel(trial)}</span>}
+          </div>
         </div>
-      )}
+      </div>
     </section>
   );
 }
@@ -240,7 +230,7 @@ export function GameRow({ g: raw, onFocus, active, rank }: { g: GameCard; onFocu
   const g = shown(raw);
   return (
     <Link to={`/g/${g.slug}`} className={'grow-row' + (active ? ' on' : '') + (rank != null ? ' has-rank' : '')} onMouseEnter={onFocus} onFocus={onFocus}>
-      {rank != null && <span className="gr-rank num">{rank}</span>}
+      {rank != null && <span className="gr-rank num">{String(rank).padStart(2, '0')}</span>}
       <span className="thumb" style={g.cover ? undefined : artStyle(g.slug)}>{g.cover && <CoverImg g={g} src={g.cover} />}</span>
       <span className="gr-main">
         <b className="clip">{g.title}</b>
@@ -278,13 +268,13 @@ export function TabbedLists({ n, title, tabs }: { n?: string; title: ReactNode; 
   const list = tab.games.slice(0, 10), cur = list[Math.min(focus, list.length - 1)];
   return (
     <section className="tl">
-      <SectionHead n={n} title={title} />
-      <div className="tl-tabs" role="tablist">
-        {usable.map((x) => <button key={x.key} type="button" role="tab" aria-selected={x.key === tab.key} className={x.key === tab.key ? 'on' : ''} onClick={() => setK(x.key)}>{x.label}</button>)}
-        <Link to={tab.to} className="sh-all tl-more">{t('See more', '查看更多')} <em aria-hidden="true">→</em></Link>
-      </div>
+      <SectionHead n={n} title={title} to={tab.to} more={t('See more', '查看更多')}>
+        <div className="tl-tabs" role="tablist">
+          {usable.map((x) => <button key={x.key} type="button" role="tab" aria-selected={x.key === tab.key} className={x.key === tab.key ? 'on' : ''} onClick={() => setK(x.key)}>{x.label}</button>)}
+        </div>
+      </SectionHead>
       <div className="tl-body" role="tabpanel">
-        <div className="tl-list">{list.map((g, i) => <GameRow key={g.id} g={g} active={i === focus} onFocus={() => setFocus(i)} />)}</div>
+        <div className="tl-list">{list.map((g, i) => <GameRow key={g.id} g={g} rank={i + 1} active={i === focus} onFocus={() => setFocus(i)} />)}</div>
         {cur && <Preview g={cur} />}
       </div>
     </section>
@@ -293,11 +283,25 @@ export function TabbedLists({ n, title, tabs }: { n?: string; title: ReactNode; 
 
 // ---- shelves ------------------------------------------------------------------------------------
 /** A row of games that scrolls sideways, with a numbered head, a short note and a way to see the whole list. */
-export function Shelf({ n, title, note, to, more, games, live, rank, freshSince }: { n?: string; title: ReactNode; note?: ReactNode; to?: string; more?: ReactNode; games: GameCard[]; live?: boolean; rank?: boolean; freshSince?: number | null }) {
+export function Shelf({ n, title, note, to, more, games, live, rank, freshSince, list }: { n?: string; title: ReactNode; note?: ReactNode; to?: string; more?: ReactNode; games: GameCard[]; live?: boolean; rank?: boolean; freshSince?: number | null; list?: boolean }) {
   const row = useRef<HTMLDivElement>(null), [edge, setEdge] = useState({ l: false, r: true });
   const check = useCallback(() => { const el = row.current; if (!el) return; setEdge({ l: el.scrollLeft > 8, r: el.scrollLeft + el.clientWidth < el.scrollWidth - 8 }); }, []);
   useEffect(() => { check(); }, [games, check]);
   if (!games.length) return null;
+  // the compact form: a short list in one box, for the paired lists at the foot of the front page
+  if (list) return (
+    <section className={'shelf mini' + (live ? ' is-live' : '')}>
+      <SectionHead n={n} title={title} to={to} more={more} live={live} />
+      <div className="mini-list surface">{games.slice(0, 4).map(shown).map((g, k) => (
+        <Link key={g.id} to={`/g/${g.slug}`} className="mini-row">
+          {rank && <span className="gr-rank num">{String(k + 1).padStart(2, '0')}</span>}
+          <span className="thumb" style={g.cover ? undefined : artStyle(g.slug)}>{g.cover && <CoverImg g={g} src={g.cover} />}</span>
+          <span className="grow"><b className="clip">{g.title}</b><small className="clip">{g.tags.slice(0, 2).map(genreName).join(' · ')}</small></span>
+          <span className="mini-buy"><SaleTag g={g} /><PriceTag g={g} className={'gr-price' + (g.price_cents > 0 ? ' paid' : '')} /></span>
+        </Link>
+      ))}</div>
+    </section>
+  );
   const page = (d: number) => { const el = row.current; if (el) el.scrollBy({ left: d * el.clientWidth * 0.85, behavior: still() ? 'auto' : 'smooth' }); };
   return (
     <section className={'shelf' + (live ? ' is-live' : '') + (rank ? ' ranked' : '')}>
@@ -327,12 +331,24 @@ export function Cartridge({ g }: { g: Genre }) {
     </Link>
   );
 }
-export function Cartridges({ n, list, title, to, max = 12 }: { n?: string; list: Genre[]; title?: ReactNode; to?: string; max?: number }) {
+export function Cartridges({ n, list, title, to, max = 12, compact }: { n?: string; list: Genre[]; title?: ReactNode; to?: string; max?: number; compact?: boolean }) {
   if (!list.length) return null;
   return (
-    <section className="carts">
+    <section className={'carts' + (compact ? ' compact' : '')}>
       <SectionHead n={n} title={title || t('Browse by category', '按分类浏览')} to={to ?? '/categories'} more={t('All categories', '全部分类')} />
-      <div className="cart-grid">{list.slice(0, max).map((g) => <Cartridge key={g.tag} g={g} />)}</div>
+      {compact ? (
+        <div className="cat-pills">
+          {list.slice(0, max).map((g) => (
+            <Link key={g.tag} to={`/c/${encodeURIComponent(g.tag)}`} className="cat-pill" style={hue(g.tag)}>
+              <span className="cat-pill-dot" aria-hidden="true" />
+              <b className="clip">{genreName(g.tag)}</b>
+              <small className="num">{num(g.n)}</small>
+            </Link>
+          ))}
+        </div>
+      ) : (
+        <div className="cart-grid">{list.slice(0, max).map((g) => <Cartridge key={g.tag} g={g} />)}</div>
+      )}
     </section>
   );
 }
@@ -366,7 +382,7 @@ export function QueueBand({ pool }: { pool: GameCard[] }) {
   if (pool.length < 3) return null;
   const fan = (left.length ? left : pool).slice(0, 3).map(shown);
   return (
-    <Link to="/queue" className="qband ink">
+    <Link to="/queue" className="qband surface">
       <span className="qband-fan" aria-hidden="true">{fan.map((g, k) => <span key={g.id} className={'q' + k} style={g.cover ? undefined : artStyle(g.slug)}>{g.cover && <CoverImg g={g} src={g.cover} />}</span>)}</span>
       <span className="grow">
         <span className="eyebrow sig">{t('Your discovery queue', '你的探索队列')}</span>

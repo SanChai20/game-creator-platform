@@ -23,7 +23,7 @@ ${SCOPE.self_contained}
 The tools, by what they are for:
 ${toolLines()}
 
-Typical loop: get_started → create_project → upload_files (or create_upload_url) → deploy_preview → read the report → look with debug_preview and read creator_feedback → fix → deploy_preview → game_metadata → publish {dry_run: true} → publish (with the creator's go-ahead).
+Typical loop: get_started → create_project → upload_files (or create_upload_url) → deploy_preview → read the report → look with debug_preview and read creator_feedback → fix → deploy_preview → game_metadata (declare genre, 2-8 tags, requirements, languages, players, content, listing_language, plain-text tagline/description/controls, and plain-text listing_translations in all 6 platform languages en/zh/zh-TW/ja/ko/es) → update_project {cover} (designed 16:9 cover >= 1280x720; plus {covers} per language if the cover has title text) → game_standards {action: "check"} → publish {dry_run: true} → publish (with the creator's go-ahead).
 The page contract in short: index.html at the root plus the files it loads by relative path, no build step on the platform. The platform injects a global GCP (never bundle it); call GCP.ready() once the first playable frame is drawn. Recommended: draw what the player sees in canvases and register GCP.test.onCapture and GCP.test.onState, so feedback screenshots are the exact frame and debug_preview shows where the game is (get_started {topic: "contract"}). The full testing and feedback loop: get_started {topic: "testing"}. Read creator_feedback at the start of a session and whenever an answer says feedback is waiting.`;
 
 const MAX_BATCH = 20;           // JSON-RPC messages in one POST
@@ -109,7 +109,7 @@ async function dispatch(msg: any, c: ToolCtx): Promise<unknown | null> {
       return ok({ prompts: [{ name: 'publish_a_game', title: 'Publish a web game', description: 'Deploy, verify and publish a web game you have made or are making.', arguments: [{ name: 'game', description: 'Which game, or where its files are', required: true }] }] });
     case 'prompts/get':
       if (params?.name !== 'publish_a_game') return rpcError(id, -32602, 'Unknown prompt');
-      return ok({ description: 'Publish a web game', messages: [{ role: 'user', content: { type: 'text', text: `Put this web game on the platform and get it verified: ${params?.arguments?.game || '(ask me which game)'}\n\nCall get_started first and follow its workflow: create_project, upload the files, and deploy_preview until the version is verified. Then tell me where to play the preview, and publish only when I say so.` } }] });
+      return ok({ description: 'Publish a web game', messages: [{ role: 'user', content: { type: 'text', text: `Put this web game on the platform and get it verified: ${params?.arguments?.game || '(ask me which game)'}\n\nCall get_started first and follow its workflow: create_project, upload the files, and deploy_preview until the version is verified. Before publishing, complete game_metadata (genre, 2-8 tags, requirements, languages, players, content, listing_language, plain-text tagline/description/controls, and plain-text listing_translations for all 6 platform languages en/zh/zh-TW/ja/ko/es), upload a designed 16:9 cover (>=1280x720) via update_project {cover} (plus localized covers via {covers} if the cover has text), and verify with publish {dry_run: true}. Then tell me where to play the preview, and publish only when I say so.` } }] });
     case 'logging/setLevel': return ok({});
     default:
       if (method.startsWith('notifications/')) return null;

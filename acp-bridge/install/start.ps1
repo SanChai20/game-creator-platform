@@ -90,5 +90,6 @@
     # the agent's command given for this run is not left behind in this window
     Remove-Item Env:HEARTHCADE_AGENT_COMMAND -ErrorAction SilentlyContinue
     Remove-Item Env:HEARTHCADE_AGENT_NAME -ErrorAction SilentlyContinue
+    Remove-Item Env:HEARTHCADE_NEW -ErrorAction SilentlyContinue
   }
 }

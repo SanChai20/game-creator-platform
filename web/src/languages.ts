@@ -233,13 +233,15 @@ export function baseListingLang(p: { listing_lang?: string | null; title?: strin
   return (p.listing_lang && listingLangCode(p.listing_lang)) || guessListingLang(`${p.title || ''} ${p.tagline || ''} ${(p.description || '').slice(0, 400)}`);
 }
 
-/** The listing languages a game offers: its own listing's and every translation of a platform language the game
- *  supports. With supported unknown (a game whose languages are not on record) every translation counts. */
-export function offeredListings(base: string, translated: readonly string[], supported: readonly Lang[] | null | undefined): Lang[] {
+/** All six platform languages supported across the store UI. */
+export const PLATFORM_LANGS: readonly Lang[] = LANGS.map((l) => l.code);
+
+/** The listing languages a game offers: its own listing's and every translated platform language. */
+export function offeredListings(base: string, translated: readonly string[], _supported?: readonly Lang[] | null | undefined): Lang[] {
   const out: Lang[] = [];
   const b = matchLang(base);
   if (b) out.push(b);
-  for (const k of translated) if (isLangCode(k) && !out.includes(k) && (!supported?.length || supported.includes(k))) out.push(k);
+  for (const k of translated) if (isLangCode(k) && !out.includes(k)) out.push(k);
   return out;
 }
 const isLangCode = (k: string): k is Lang => LANGS.some((l) => l.code === k);
@@ -251,16 +253,16 @@ export function pickListing(viewer: Lang, base: string, offered: readonly Lang[]
   return matchLang(base) || base;
 }
 
-/** The fields a listing in one language needs, given what the game's own listing has. */
-export function listingGaps(own: Listing, tr: Listing | null | undefined): (keyof Listing)[] {
-  const need: (keyof Listing)[] = ['title', 'tagline', 'description'];
-  return need.filter((f) => String(own[f] || '').trim() && !String(tr?.[f] || '').trim());
+/** All listing fields required in every platform language before publishing. */
+export function listingGaps(_own: Listing, tr: Listing | null | undefined): (keyof Listing)[] {
+  const need: (keyof Listing)[] = ['title', 'tagline', 'description', 'controls'];
+  return need.filter((f) => !String(tr?.[f] || '').trim());
 }
 
-/** The platform languages a game supports that its store listing is missing (or missing fields in), for the release gate. */
-export function missingListings(own: Listing & { lang: string }, translations: Record<string, Listing | undefined>, supported: readonly Lang[]): { lang: Lang; fields: (keyof Listing)[] }[] {
+/** The platform languages whose store listing is missing or incomplete, for the release gate. */
+export function missingListings(own: Listing & { lang: string }, translations: Record<string, Listing | undefined>, targetLangs: readonly Lang[] = PLATFORM_LANGS): { lang: Lang; fields: (keyof Listing)[] }[] {
   const base = matchLang(own.lang), out: { lang: Lang; fields: (keyof Listing)[] }[] = [];
-  for (const l of supported) {
+  for (const l of targetLangs) {
     if (l === base) continue;
     const gaps = listingGaps(own, translations[l]);
     if (gaps.length) out.push({ lang: l, fields: gaps });

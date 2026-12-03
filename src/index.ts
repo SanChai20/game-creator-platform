@@ -8,7 +8,7 @@ import { Hono } from 'hono';
 import { AppError, type Env, type User } from './env';
 // @ts-ignore plain JS module
 import { describeError } from './error-catalog.js';
-import { loginIdOf, rateLimit, sessionToken, userFromRequest } from './auth';
+import { loginIdOf, rateLimit, sessionToken, userFromRequest, type AppVariables } from './auth';
 import { checkCode, confirmedUntil, markConfirmed, startCode } from './email-auth';
 import { sendAuthMail } from './auth-mail';
 import { gameBindings, rolloutRuntime } from './deploy';
@@ -43,7 +43,8 @@ import { collab } from './routes/collab';
 import { download, upload } from './routes/upload';
 import { getSettings } from './settings';
 import { dayOf, esc, now, parseJson } from './util';
-import { GUIDES, creatorPage, gamePage, homePage, injectMeta, isPrivatePath, llmsTxt, robotsTxt, siteJsonLd, sitemapXml, staticPage, type PageMeta, type SitemapEntry } from './seo';
+import { GUIDES, adminRobotsTxt, creatorHomePage, creatorPage, creatorRobotsTxt, gamePage, homePage, injectMeta, isPrivatePath, llmsTxt, robotsTxt, siteJsonLd, sitemapXml, staticPage, type PageMeta, type SitemapEntry } from './seo';
+import { resolveSiteOrigins, siteOfUrl, siteRedirectUrl, type Site, type SiteOrigins } from './sites';
 import { GENRES } from '../web/src/gamemeta';
 import { embedHtml, embedLang, embedSize, oembed, shareDescription, slugFromUrl, type ShareGame } from './share';
 import { onlineNow } from './analytics';
@@ -80,17 +81,23 @@ export { SocialHub } from './social';
 export { PlayClock, GameTally } from './clock-do';
 export { AcpHub } from './acp';
 
-type App = { Bindings: Env; Variables: { user: User | null; origin: string } };
+type App = { Bindings: Env; Variables: AppVariables };
 const app = new Hono<App>();
-const originOf = (env: Env, req: Request) => env.PUBLIC_ORIGIN || new URL(req.url).origin;
+const originOf = (env: Env, req: Request) => resolveSiteOrigins(env, new URL(req.url)).play;
 
 // Machine endpoints that keep answering on the Worker's other hosts (workers.dev, www): game Workers deployed before a
 // domain move call back to the address they were deployed with, and agents keep their configured MCP URL. None of them
-// sets a cookie. Everything else (pages, cookie-session API) moves to PUBLIC_ORIGIN, so sign-in only ever happens there.
-const MACHINE_PATHS = /^\/(acp\/|api\/rt\/|api\/upload\/|api\/download\/|api\/stripe\/webhook$|mcp(\/|$)|oauth\/(token|register|device(\/token)?)$|\.well-known\/|sdk\/|kits\/|vendor\/|guides\/|templates\/|__game\/)/;
-export function canonicalRedirect(env: Pick<Env, 'PUBLIC_ORIGIN'>, url: URL): Response | null {
-  if (!env.PUBLIC_ORIGIN || url.origin === env.PUBLIC_ORIGIN || MACHINE_PATHS.test(url.pathname)) return null;
-  return new Response(null, { status: 308, headers: { location: env.PUBLIC_ORIGIN + url.pathname + url.search, 'cache-control': 'no-store' } });
+// sets a cookie. Everything else (pages, cookie-session API) moves to its canonical site origin.
+const MACHINE_PATHS = /^\/(acp\/|api\/rt\/|api\/upload\/|api\/download\/|api\/stripe\/webhook$|mcp(\/|$)|oauth\/(token|register|device(\/token)?)$|\.well-known\/|sdk\/|kits\/|vendor\/|guides\/|templates\/|cli\/|__game\/)/;
+const NON_PAGE_PATHS = /^\/(?:api\/|assets\/|fonts\/|icons\/|acp-icons\/|download\/|embed\/|oembed$|authorize$|favicon\.svg$|manifest\.webmanifest$|sw\.js$|offline\.html$|robots\.txt$|sitemap\.xml$|llms(?:-full)?\.txt$)/;
+export function canonicalRedirect(env: Pick<Env, 'PUBLIC_ORIGIN' | 'CREATOR_ORIGIN' | 'ADMIN_ORIGIN' | 'DEPLOY_DRIVER'>, url: URL, method = 'GET'): Response | null {
+  if (MACHINE_PATHS.test(url.pathname)) return null;
+  const origins = resolveSiteOrigins(env, url);
+  const cur = siteOfUrl(url, origins);
+  if (cur !== 'other' && ((method !== 'GET' && method !== 'HEAD') || NON_PAGE_PATHS.test(url.pathname))) return null;
+  const to = siteRedirectUrl(url, origins);
+  if (!to || to === url.href) return null;
+  return new Response(null, { status: 308, headers: { location: to, 'cache-control': 'no-store' } });
 }
 
 app.onError((e, c) => {
@@ -109,25 +116,66 @@ app.onError((e, c) => {
   return c.json({ error: 'Something went wrong on our side.', code: 'internal', key: 'platform.internal', params: {} }, 500);
 });
 
-app.use('*', async (c, next) => { c.set('origin', originOf(c.env, c.req.raw)); await next(); });
+app.use('*', async (c, next) => {
+  const url = new URL(c.req.url);
+  const sites = resolveSiteOrigins(c.env, url);
+  const raw = siteOfUrl(url, sites);
+  const site: Site = raw === 'other' ? 'play' : raw;
+  c.set('origin', sites.play);
+  c.set('reqOrigin', url.origin);
+  c.set('site', site);
+  c.set('sites', sites);
+  await next();
+  if (site === 'admin') {
+    c.res.headers.set('x-frame-options', 'DENY');
+    c.res.headers.set('content-security-policy', "frame-ancestors 'none'");
+    c.res.headers.set('x-content-type-options', 'nosniff');
+    c.res.headers.set('referrer-policy', 'no-referrer');
+    c.res.headers.set('x-robots-tag', 'noindex, nofollow');
+    c.res.headers.set('permissions-policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+    if (url.protocol === 'https:') c.res.headers.set('strict-transport-security', 'max-age=31536000; includeSubDomains');
+    if (!/^\/(?:assets|fonts|icons)\//.test(url.pathname)) c.res.headers.set('cache-control', 'no-store');
+  }
+});
 
 // In-game runtime API and curl uploads: token-authenticated, cross-origin, no cookies involved.
 app.route('/api/rt', rt);
 app.route('/api/upload', upload);
 app.route('/api/download', download);   // pull_version's curl downloads of a version or the workspace
 
+const ADMIN_ALLOWED_API = /^\/api\/(?:admin(?:\/|$)|config$|me$|claim-admin$|media\/|account(?:\/|$)|clips\/[^/]+(?:\/hidden)?$|levels\/[^/]+(?:\/hidden)?$|auth\/(?:login(?:\/(?:verify|code))?|passkey\/(?:options|login)|logout|sessions\/end-others)$)/;
+
 // Everything else under /api uses the session cookie. Mutations must come from our own pages.
 app.use('/api/*', async (c, next) => {
   const m = c.req.method, path = new URL(c.req.url).pathname;
+  const site = c.get('site'), sites = c.get('sites');
+  if (sites.split) {
+    if (site !== 'admin' && (path === '/api/admin' || path.startsWith('/api/admin/'))) {
+      return c.json({ error: 'Not found', code: 'not_found', key: 'platform.not_found_api', params: {} }, 404);
+    }
+    if (site === 'admin' && !ADMIN_ALLOWED_API.test(path)) {
+      return c.json({ error: 'Not found', code: 'not_found', key: 'platform.not_found_api', params: {} }, 404);
+    }
+  }
+  const strictAdmin = site === 'admin' || path === '/api/admin' || path.startsWith('/api/admin/');
   if (m !== 'GET' && m !== 'HEAD' && path !== '/api/stripe/webhook') {
-    const o = c.req.header('origin'), site = c.req.header('sec-fetch-site');
-    if (o && o !== c.get('origin') && o !== new URL(c.req.url).origin) throw new AppError(403, 'Cross-site request refused.', 'csrf');
-    // A browser always says where a cookie-carrying mutation comes from; one that says neither is refused.
-    if (!o && sessionToken(c.req.raw) && site !== 'same-origin' && site !== 'none') throw new AppError(403, 'Cross-site request refused.', 'csrf');
+    const o = c.req.header('origin'), fetchSite = c.req.header('sec-fetch-site');
+    if (strictAdmin) {
+      if (o && o !== c.get('reqOrigin')) throw new AppError(403, 'Cross-site request refused.', 'csrf');
+      if (fetchSite && fetchSite !== 'same-origin') throw new AppError(403, 'Cross-site request refused.', 'csrf');
+      if (!o && fetchSite !== 'same-origin' && (path.startsWith('/api/admin') || sessionToken(c.req.raw, site))) {
+        throw new AppError(403, 'Cross-site request refused.', 'csrf');
+      }
+    } else {
+      const trusted = o && (o === c.get('reqOrigin') || o === sites.play || o === sites.creator);
+      if (o && !trusted) throw new AppError(403, 'Cross-site request refused.', 'csrf');
+      // A browser always says where a cookie-carrying mutation comes from; one that says neither is refused.
+      if (!o && sessionToken(c.req.raw, site) && fetchSite !== 'same-origin' && fetchSite !== 'none') throw new AppError(403, 'Cross-site request refused.', 'csrf');
+    }
   }
   // A ticketed play-clock check-in (every 30 s per open game) needs no sign-in lookup: the route reads its ticket instead.
   const ticketed = m === 'POST' && c.req.header(CLOCK_HEADER) && /^\/api\/plays\/[^/]+\/seen$/.test(path);
-  c.set('user', path === '/api/stripe/webhook' || ticketed ? null : await userFromRequest(c.env, c.req.raw));
+  c.set('user', path === '/api/stripe/webhook' || ticketed ? null : await userFromRequest(c.env, c.req.raw, site));
   await next();
 });
 app.route('/api/admin', admin);
@@ -445,26 +493,52 @@ const liveGames = (env: Env, limit: number) => env.DB.prepare(`SELECT p.slug, p.
 const genreOf = (tags: string | null) => normalizeStoredTags(parseJson<string[]>(tags, []))[0] || null;
 
 const creatorPaths = (env: Env) => env.DB.prepare("SELECT DISTINCT owner_id AS id FROM projects WHERE status = 'live' AND hidden_at IS NULL LIMIT 20000").all<{ id: string }>().then((r) => r.results.map((x) => x.id)).catch(() => [] as string[]);
-app.get('/robots.txt', (c) => c.text(robotsTxt(c.get('origin')), 200, PUBLIC_TXT));
+const FAVICON_SVG = (main: string, shade: string, glint: string) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="18" fill="#17151c"/><circle cx="32" cy="32" r="19" fill="${main}"/><path d="M32 13a19 19 0 0 1 0 38 26 26 0 0 0 0-38Z" fill="${shade}"/><circle cx="25" cy="25" r="5" fill="${glint}"/></svg>`;
+app.get('/favicon.svg', async (c) => {
+  const site = c.get('site');
+  if (site === 'creator') return c.body(FAVICON_SVG('#2563eb', '#1e3a8a', '#e0f2fe'), 200, { 'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'public, max-age=86400' });
+  if (site === 'admin') return c.body(FAVICON_SVG('#d97706', '#78350f', '#fef3c7'), 200, { 'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'public, max-age=86400' });
+  return c.env.ASSETS.fetch(c.req.raw);
+});
+app.get('/robots.txt', (c) => {
+  const site = c.get('site'), sites = c.get('sites');
+  if (site === 'admin') return c.text(adminRobotsTxt(), 200, PUBLIC_TXT);
+  if (site === 'creator') return c.text(creatorRobotsTxt(sites.creator), 200, PUBLIC_TXT);
+  return c.text(robotsTxt(sites.play), 200, PUBLIC_TXT);
+});
 app.get('/sitemap.xml', async (c) => {
+  const site = c.get('site'), sites = c.get('sites');
+  if (site === 'admin') return c.text('Not found', 404);
   const games = await liveGames(c.env, 20000), t = now();
+  if (site === 'creator') {
+    const entries: SitemapEntry[] = [
+      { path: '/', changefreq: 'weekly', priority: 1 },
+      { path: '/creator-store', changefreq: 'daily', priority: 0.9 },
+      { path: '/docs', changefreq: 'weekly', priority: 0.9 },
+      ...games.filter((g) => g.open_implementation).map((g) => ({ path: `/creator-store/${encodeURIComponent(g.slug)}`, lastmod: g.updated_at, changefreq: 'weekly' as const, priority: 0.6 })),
+      ...GUIDES.map(([f]) => ({ path: `/guides/${f}`, changefreq: 'monthly' as const, priority: 0.6 })),
+      ...['terms', 'privacy', 'cookies', 'refunds'].map((d) => ({ path: `/legal/${d}`, changefreq: 'monthly' as const, priority: 0.2 })),
+    ];
+    return c.body(sitemapXml(sites.creator, entries), 200, { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'public, max-age=3600' });
+  }
   const entries: SitemapEntry[] = [
     { path: '/', changefreq: 'daily', priority: 1 }, { path: '/browse', changefreq: 'daily', priority: 0.8 }, { path: '/categories', changefreq: 'weekly', priority: 0.7 },
-    { path: '/create', changefreq: 'weekly', priority: 0.9 }, { path: '/download', changefreq: 'monthly', priority: 0.6 }, { path: '/docs', changefreq: 'weekly', priority: 0.9 }, { path: '/creator-store', changefreq: 'daily', priority: 0.7 },
+    { path: '/download', changefreq: 'monthly', priority: 0.6 },
+    ...(sites.split ? [] : [{ path: '/create', changefreq: 'weekly' as const, priority: 0.9 }, { path: '/docs', changefreq: 'weekly' as const, priority: 0.9 }, { path: '/creator-store', changefreq: 'daily' as const, priority: 0.7 }]),
     ...games.map((g) => ({ path: `/g/${encodeURIComponent(g.slug)}`, lastmod: g.updated_at || g.published_at, changefreq: 'weekly' as const, priority: 0.8 })),
     ...(await creatorPaths(c.env)).map((id) => ({ path: `/creator/${encodeURIComponent(id)}`, changefreq: 'weekly' as const, priority: 0.5 })),
-    ...games.filter((g) => g.open_implementation).map((g) => ({ path: `/creator-store/${encodeURIComponent(g.slug)}`, lastmod: g.updated_at, changefreq: 'weekly' as const, priority: 0.5 })),
+    ...(sites.split ? [] : games.filter((g) => g.open_implementation).map((g) => ({ path: `/creator-store/${encodeURIComponent(g.slug)}`, lastmod: g.updated_at, changefreq: 'weekly' as const, priority: 0.5 }))),
     ...[...GENRES, ...TAGS].map((tag) => ({ path: `/c/${encodeURIComponent(tag)}`, changefreq: 'weekly' as const, priority: 0.5 })),
     ...GUIDES.map(([f]) => ({ path: `/guides/${f}`, changefreq: 'monthly' as const, priority: 0.6 })),
     { path: '/llms.txt', lastmod: t, priority: 0.6 }, { path: '/llms-full.txt', lastmod: t, priority: 0.4 },
     ...['terms', 'privacy', 'cookies', 'refunds'].map((d) => ({ path: `/legal/${d}`, changefreq: 'monthly' as const, priority: 0.2 })),
   ];
-  return c.body(sitemapXml(c.get('origin'), entries), 200, { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'public, max-age=3600' });
+  return c.body(sitemapXml(sites.play, entries), 200, { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'public, max-age=3600' });
 });
-async function llmsBody(c: { env: Env; get: (k: 'origin') => string }) {
-  const s = await getSettings(c.env), games = await liveGames(c.env, 200);
+async function llmsBody(c: { env: Env; get: { (k: 'origin'): string; (k: 'sites'): SiteOrigins } }) {
+  const s = await getSettings(c.env), games = await liveGames(c.env, 200), sites = c.get('sites');
   const stats = await c.env.DB.prepare("SELECT COUNT(*) AS games, COUNT(DISTINCT owner_id) AS creators FROM projects WHERE status = 'live'").first<{ games: number; creators: number }>();
-  return llmsTxt({ brand: s.brand_name || 'HearthCade', origin: c.get('origin'), games: stats?.games || 0, creators: stats?.creators || 0, licenseTermCents: s.license_term_cents, licenseTermDays: s.license_term_days, licenseLifetimeCents: s.license_lifetime_cents, feePercent: s.platform_fee_percent, feeOpenPercent: s.platform_fee_open_percent },
+  return llmsTxt({ brand: s.brand_name || 'HearthCade', origin: sites.play, creatorOrigin: sites.creator, games: stats?.games || 0, creators: stats?.creators || 0, licenseTermCents: s.license_term_cents, licenseTermDays: s.license_term_days, licenseLifetimeCents: s.license_lifetime_cents, feePercent: s.platform_fee_percent, feeOpenPercent: s.platform_fee_open_percent },
     games.filter((g) => !((g.age || 0) >= 18)).slice(0, 100).map((g) => ({ slug: g.slug, title: g.title, tagline: g.tagline, genre: genreOf(g.tags), price_cents: g.price_cents, author: g.author, plays: g.plays })));
 }
 app.get('/llms.txt', async (c) => c.text(await llmsBody(c), 200, PUBLIC_TXT));
@@ -510,10 +584,20 @@ app.get('/oembed', async (c) => {
 });
 
 /** The page's meta tags, JSON-LD and noscript summary for the app's HTML, or null to send it as it is. */
-async function pageMeta(env: Env, origin: string, path: string): Promise<PageMeta | null> {
+async function pageMeta(env: Env, sites: SiteOrigins, siteKind: Site, path: string): Promise<PageMeta | null> {
   const brand = (await getSettings(env)).brand_name || 'HearthCade';
+  if (siteKind === 'admin') return { title: `${brand} Admin`, description: brand, path, noindex: true };
   if (isPrivatePath(path)) return { title: brand, description: brand, path, noindex: true };
+  const origin = siteKind === 'creator' ? sites.creator : sites.play;
   const site = siteJsonLd(origin, brand, OPERATOR);
+  if (siteKind === 'creator') {
+    if (path === '/') {
+      const stats = await env.DB.prepare("SELECT COUNT(*) AS games, COUNT(DISTINCT owner_id) AS creators FROM projects WHERE status = 'live'").first<{ games: number; creators: number }>().catch(() => null);
+      return { ...creatorHomePage(origin, brand, { games: stats?.games || 0, creators: stats?.creators || 0 }), jsonld: site };
+    }
+    const st = staticPage(origin, brand, path);
+    return st ? { ...st, jsonld: site } : null;
+  }
   if (path === '/') {
     const games = (await liveGames(env, 60)).filter((g) => !((g.age || 0) >= 18)).slice(0, 40);
     return { ...homePage(origin, brand, games), jsonld: site };
@@ -547,8 +631,11 @@ async function pageMeta(env: Env, origin: string, path: string): Promise<PageMet
 }
 
 /** The addresses the web app has a page for (web/src/main.tsx Routes); anything else is a not-found page. */
-const APP_PATHS = /^\/(?:|browse|categories|queue|redeem|collections|clips|tv|jams|login|signup|verify|forgot|reset|account|library|purchases|gifts|create|creator-store|docs|download|license|team|console|claim-admin|device|legal|admin|offline|welcome|share|install|settings|consent|authorize|playtest|clip|bundles|u|c|g|creator)(?:\/.*)?$/;
-const knownAppPath = (path: string) => APP_PATHS.test(path);
+const PLAY_PATHS = /^\/(?:|browse|categories|queue|redeem|collections|clips|tv|jams|login|signup|verify|forgot|reset|account|library|purchases|gifts|create|creator-store|docs|download|license|team|console|device|legal|offline|authorize|playtest|clip|bundles|u|c|g|creator)(?:\/.*)?$/;
+const CREATOR_PATHS = /^\/(?:|console|create|creator-store|docs|team|license|workbench|login|signup|verify|forgot|reset|account|device|legal|offline)(?:\/.*)?$/;
+const ADMIN_PATHS = /^\/(?:|overview|settings|users|games|money|reports|admin|claim-admin|login|forgot|reset|account|legal|offline)(?:\/.*)?$/;
+const knownAppPath = (path: string, site: Site = 'play') =>
+  site === 'creator' ? CREATOR_PATHS.test(path) : site === 'admin' ? ADMIN_PATHS.test(path) : PLAY_PATHS.test(path);
 
 // Anything else is the web app (served from static assets; unknown paths fall back to index.html), with the page's own
 // meta in its HTML for crawlers and link previews.
@@ -556,21 +643,28 @@ app.all('*', async (c) => {
   const served = await c.env.ASSETS.fetch(c.req.raw);
   if (c.req.method !== 'GET' || served.status !== 200 || !(served.headers.get('content-type') || '').includes('text/html')) return served;
   const path = new URL(c.req.url).pathname.replace(/\/+$/, '') || '/';
+  const siteKind = c.get('site'), sites = c.get('sites'), metaOrigin = siteKind === 'creator' ? sites.creator : siteKind === 'admin' ? sites.admin : sites.play;
+  if (siteKind === 'admin' && (path === '/signup' || path === '/verify')) return c.redirect('/login', 302);
   const [meta, isolated] = await Promise.all([
-    pageMeta(c.env, c.get('origin'), path).catch((e) => { console.warn('page meta', path, (e as Error).message); return 'error' as const; }),
+    pageMeta(c.env, sites, siteKind, path).catch((e) => { console.warn('page meta', path, (e as Error).message); return 'error' as const; }),
     pageIsolation(c.env, path).catch(() => false),
   ]);
   const res = isolated ? withIsolation(served) : served;
+  const withSiteAttr = (html: string) => html.replace('<html ', `<html data-site="${siteKind}" `);
   // An address the app has no page for, or a game or creator that does not exist, answers 404 with a do-not-index hint,
   // so search engines never index empty "not found" pages (audit L10). The app still renders its own not-found page.
-  if (!meta && (!knownAppPath(path) || /^\/(g|creator)\//.test(path))) {
+  if (!knownAppPath(path, siteKind) || (!meta && /^\/(g|creator)\//.test(path))) {
     const h = new Headers(res.headers); h.set('x-robots-tag', 'noindex'); h.set('cache-control', 'no-store');
-    return new Response(res.body, { status: 404, headers: h });
+    h.delete('content-length'); h.delete('etag');
+    return new Response(withSiteAttr(await res.text()), { status: 404, headers: h });
   }
-  if (!meta || meta === 'error') return res;
+  if (!meta || meta === 'error') {
+    const h = new Headers(res.headers); h.delete('content-length'); h.delete('etag');
+    return new Response(withSiteAttr(await res.text()), { status: res.status, headers: h });
+  }
   const h = new Headers(res.headers); h.delete('content-length'); h.delete('etag');
   if (meta.noindex) h.set('x-robots-tag', 'noindex, nofollow');
-  return new Response(injectMeta(await res.text(), c.get('origin'), meta), { status: 200, headers: h });
+  return new Response(injectMeta(withSiteAttr(await res.text()), metaOrigin, meta), { status: 200, headers: h });
 });
 
 // ----- wiring ----------------------------------------------------------------------------------
@@ -625,7 +719,7 @@ function accessHelp(origin: string, hadToken: boolean, accessTtl: number) {
       ],
       example: `curl -s -X POST ${origin}/oauth/device -d client_name=my-agent`,
       if_you_get_403_error_code_1010: "That answer comes from the network in front of this server and means your HTTP client's User-Agent was refused (Python urllib's default is). Send a descriptive User-Agent header such as my-agent/1.0.",
-      for_your_user: `Open ${origin}/create to see how to connect an agent.`,
+      for_your_user: `Open ${resolveSiteOrigins({ PUBLIC_ORIGIN: origin }, new URL(origin)).creator}/ to see how to connect an agent.`,
     },
   };
 }
@@ -685,8 +779,12 @@ const handler = {
       const lc = env.LOADER && exp?.GameOutbound ? { loader: env.LOADER, outbound: (props: OutboundParams) => exp.GameOutbound!({ props }) } : null;
       return serveSharedGame(request, env, ctx, matchGameRequest(env, url) || { script: null }, env.PUBLIC_ORIGIN || origin, lc);
     }
+    const reqSites = resolveSiteOrigins(env, url), reqSite = siteOfUrl(url, reqSites);
+    if (reqSites.split && reqSite === 'admin' && /^\/(?:mcp|oauth|authorize|\.well-known|acp)(?:\/|$)/.test(url.pathname)) {
+      return new Response('Not found', { status: 404, headers: { 'x-robots-tag': 'noindex, nofollow', 'cache-control': 'no-store' } });
+    }
     const p = provider(origin, s.oauth_access_ttl_s, s.oauth_grant_ttl_s);
-    const moved = canonicalRedirect(env, url);
+    const moved = canonicalRedirect(env, url, request.method);
     if (moved) return moved;
 
     // Device-grant polls arrive at the standard token endpoint; the provider does not know that grant, so they are ours.

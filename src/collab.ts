@@ -188,7 +188,8 @@ export async function invite(env: Env, actor: User, role: Role, p: Project, rawE
     env.DB.prepare('INSERT INTO project_invites (id, project_id, email, role, invited_by, status, created_at, expires_at) VALUES (?, ?, ?, ?, ?, \'pending\', ?, ?)').bind(id, p.id, email, rawRole, actor.id, t, exp),
   ]);
   await logEvent(env, p.id, 'member_invited', `${actor.name} invited ${email} as ${rawRole}`, null, via);
-  const link = `${origin}/team`;
+  const creatorOrigin = env.CREATOR_ORIGIN ? env.CREATOR_ORIGIN.replace(/\/+$/, '') : origin;
+  const link = `${creatorOrigin}/team`;
   const sent = await sendMail(env, {
     to: email, subject: `${actor.name} invited you to work on ${p.title}`,
     text: `${actor.name} invited you to work on "${p.title}" on HearthCade as ${rawRole}.\n\n${ROLE_TEXT[rawRole]}\n\nSign in with this email address and accept: ${link}\n\nThe invitation is open for ${LIMITS.invite_days} days.`,

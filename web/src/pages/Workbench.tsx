@@ -4,10 +4,10 @@
 import { createPortal } from 'react-dom';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { ago, api, date, Fail, getLang, Link, navigate, num, query, t, useAct, useApp, useData, useLocation } from '../lib';
-import { Badge, Button, Card, Code, Label, Modal, Notice, PageHeader } from '../ui';
+import { Badge, Button, Card, Code, Label, Modal, Notice } from '../ui';
 import { Sk, Skeleton, SkBtn, SkRows, SkT, SkText } from '../ui/skeleton';
 import { StartCommand } from './Creators';
-import { agentTitle, answer, cancel, connWhy, draftKey, getDraft, setDraft, focusSession, fold, launchAgent, MAX_SEND, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTemplate, type StartRun, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
+import { agentTitle, answer, cancel, connWhy, draftKey, getDraft, setDraft, focusSession, fold, launchAgent, MAX_SEND, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, syncWorkbenchUser, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTemplate, type StartRun, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
 import { ClarifyCard, ConsultAsk, ConsultCard, MemberBar, ReadonlySwitch, ReviewCard, SteppingIn, StudioBoardPanel, TeamPanel, TeamPaused, TeamSettings, idleReason, memberLoad, memberName, presetsFor, shownTeams, teamOf } from '../workbench/team';
 import { Diff, diffLines, Markdown } from '../workbench/render';
 import { DOC_ACCEPT, DOC_MAX, DOC_RAW_MAX, DOC_TOTAL_MAX, docBlock, docOf, extOf, fmtSize, readDoc, whyOf, type Why, splitDocs, type Doc } from '../workbench/attach';
@@ -126,29 +126,48 @@ export function Workbench() {
   return <WorkbenchPage />;
 }
 
-const WorkbenchHead = () => <PageHeader eyebrow={t('Console', '控制台')} title={t('Workbench', '工作台')}
-  sub={t('Your coding agents run on your computer and work here as a team: one leads and hands out tasks, the others report back, and you stay in charge.', '你的编程智能体在你的电脑上运行，在这里组成团队协作：一个主导并分派任务，其他智能体向它汇报，决定权始终在你。')} />;
-
-/** The workbench while it starts: the first-run page itself (its words need no data), with the start command for this
- *  site and the list of connected computers still on its way. While agents run the bench takes the whole window instead, which only the live connection can tell. */
+/** The standalone workbench shell while the app starts (never calls useApp). */
 export function WorkbenchSkeleton() {
-  return <div className="wrap page"><WorkbenchHead /><div className="stack l"><Setup ov={null} conn="connecting" starters={[]} reloadOv={() => {}} /></div></div>;
+  useFillWindow(true);
+  return (
+    <div className="wb-full">
+      <div className="wb wb-idle rail-off">
+        <aside className="wb-side" aria-hidden="true">
+          <div className="wb-side-h wb-head"><span className="wb-brand"><span className="wb-brand-dot" /><b>{t('Workbench', '工作台')}</b></span></div>
+          <div className="wb-side-h"><span className="wb-side-t dim fs-xs">{t('Agents', '智能体')}</span></div>
+          <div className="wb-tree"><SkT w={140} /></div>
+          <div className="wb-side-h"><span className="wb-side-t dim fs-xs">{t('Sessions', '会话')}</span></div>
+          <div className="wb-sessions"><SkT w={160} /></div>
+        </aside>
+        <div className="wb-main">
+          <header className="wb-top wb-head">
+            <SkT w={84} />
+            <b className="clip">{t('HearthCade Workbench', 'HearthCade 网页工作台')}</b>
+          </header>
+          <div className="wb-scroll"><div className="wb-idle-wrap"><Card pad className="wb-idle-card"><Skeleton><SkRows n={3} thumb={false} /></Skeleton></Card></div></div>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function WorkbenchPage() {
   useRegistry();
+  const { user } = useApp();
   const loc = useLocation();
   const pair = query().get('pair');
   const wb = useWorkbench();
   const ov = useData<Overview>('/acp/overview');
+  useEffect(() => { syncWorkbenchUser(user?.id ?? null); }, [user?.id]);
+  const bridgeSig = [...wb.bridges.keys()].sort().join(',');
+  useEffect(() => { if (bridgeSig) void ov.reload(); }, [bridgeSig]);
   const live = [...wb.bridges.values()].filter((b) => b.info.agent && !b.info.starter);
   // folders where the workbench runs with no agent of its own yet: agents start there from this page
   const starters = [...wb.bridges.values()].filter((b) => b.info.starter);
   void loc;
-  // While agents run, the bench is the whole page: it fills the window, without the site's header, bar or footer, and
-  // its own header leads back to the console. Pairing a computer and the first setup stay ordinary console pages.
+  // The workbench always opens directly as a standalone full-window workspace without passing through a Console config page.
+  useFillWindow(true);
   const full = live.length > 0 && !pair;
-  useFillWindow(full);
   const reconnecting = wb.conn === 'unavailable'
     ? <div className="wb-conn" role="status"><span className="wb-dot warn" />{connWhy || t('The workbench is not available.', '工作台不可用。')} <button className="linkish" onClick={() => location.reload()}>{t('Reload', '重新加载')}</button></div>
     : wb.conn !== 'open' && live.length > 0 && <div className="wb-conn" role="status"><span className="wb-dot warn" />{t('Reconnecting to your agents…', '正在重新连接你的智能体…')} <button className="linkish" onClick={reconnectNow}>{t('Retry now', '立即重试')}</button></div>;
@@ -162,17 +181,17 @@ function WorkbenchPage() {
   }
 
   return (
-    <div className="wrap page">
-      <WorkbenchHead />
-      <div className="stack l">
-        {pair && <PairApproval code={pair} onDone={() => { navigate('/console/workbench', true); void ov.reload(); }} />}
-        {ov.error && !ov.data && <Fail error={ov.error} retry={ov.reload} />}
-        {reconnecting}
-        {live.length
-          ? <Bench bridges={live} starters={starters} teams={wb.teams} teamsKnown={wb.teamsKnown} teamError={wb.teamError} templates={wb.templates} starts={wb.starts} ov={ov.data} ovFailed={!!ov.error && !ov.data} reloadOv={ov.reload} />
-          : <Setup ov={ov.data} conn={wb.conn} starters={starters} reloadOv={ov.reload} />}
-      </div>
-    </div>
+    <IdleBench
+      ov={ov.data}
+      ovError={ov.error && !ov.data ? ov.error : null}
+      conn={wb.conn}
+      starters={starters}
+      pair={pair}
+      accountEmail={user?.email}
+      onPairDone={() => { navigate('/console/workbench', true); void ov.reload(); }}
+      reloadOv={ov.reload}
+      banner={reconnecting}
+    />
   );
 }
 
@@ -320,36 +339,130 @@ function AgentPicker({ ov, value, onChange, custom, setCustom, select = true }: 
   );
 }
 
-/** Before any agent runs: one command to start the workbench in a folder, then a pick and a click to start agents. */
-function Setup({ ov, conn, starters, reloadOv }: { ov: Overview | null; conn: string; starters: BridgeState[]; reloadOv: () => void }) {
+/** Direct-entry standalone Workbench shell before live agents attach. */
+function IdleBench({ ov, ovError, conn, starters, pair, accountEmail, onPairDone, reloadOv, banner }: {
+  ov: Overview | null;
+  ovError: Parameters<typeof Fail>[0]['error'] | null;
+  conn: string;
+  starters: BridgeState[];
+  pair: string | null;
+  accountEmail?: string;
+  onPairDone: () => void;
+  reloadOv: () => void;
+  banner: ReactNode;
+}) {
+  const [sideOpen, setSideOpen] = useState(false);
+  const [folderOpen, setFolderOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const isPhone = typeof window !== 'undefined' && window.matchMedia(PHONE).matches;
+  const connText = conn === 'open' ? t('Waiting for local workspace…', '等待本地工作区连接…') : conn === 'unavailable' ? t('Workbench offline', '工作台离线') : t('Connecting…', '正在连接…');
+
   return (
-    <div className="wb-first">
-      {starters.length ? <StartFirst starters={starters} /> : (
-        <Card pad className="wb-first-main">
-          <div className="stack">
-            <div className="wb-first-step"><span className="wb-first-n">1</span><div className="stack s grow">
-              <h2>{t('Start the workbench in your game\'s folder', '在你的游戏文件夹中启动工作台')}</h2>
-              <p className="mute">{t('Run this once. The first time, it shows a code: approve it on this page to connect the computer.', '运行一次即可。首次运行时会显示一个代码，在此页面确认即可连接这台电脑。')}</p>
-            </div></div>
-            <StartCommand origin={ov?.server ?? location.origin} />
-            <div className="wb-first-step"><span className="wb-first-n">2</span><div className="stack s grow">
-              <h2>{t('Pick your agents here', '在这里选择智能体')}</h2>
-              <p className="mute">{t('Claude, Codex, Gemini CLI and 30 more. Click to start one in that folder, add more the same way, and they work as a team.', 'Claude、Codex、Gemini CLI 等 30 多个。点击即可在该文件夹中启动一个，用同样方式添加更多，它们会组成团队协作。')}</p>
-            </div></div>
-            <div className="wb-wait surface-sub" role="status"><span className={`wb-dot ${conn === 'open' ? 'pulse' : 'warn'}`} />{conn === 'open' ? t('Waiting for your computer…', '正在等待你的电脑…') : t('Connecting to the workbench…', '正在连接工作台…')}</div>
+    <div className="wb-full">
+      {banner}
+      <div className={`wb wb-idle rail-off${sideOpen ? ' side-open' : ''}`}>
+        <aside className="wb-side" aria-label={t('Agents and workspace', '智能体与工作区')}>
+          <div className="wb-side-h wb-head">
+            <Link to="/console" className="wb-brand">
+              <span className="wb-brand-dot" aria-hidden="true" />
+              <b>{t('Workbench', '工作台')}</b>
+            </Link>
+            <div className="wb-side-acts">
+              <button className="btn btn-sm btn-ghost wb-side-btn" onClick={() => setFolderOpen(true)}>{t('+ Folder', '+ 文件夹')}</button>
+              {isPhone && <button className="wb-tog on" onClick={() => setSideOpen(false)} aria-label={t('Hide sidebar', '隐藏侧栏')}><PanelIcon side="left" /></button>}
+            </div>
           </div>
-        </Card>
-      )}
-      <div className="wb-first-aside">
-        <Card title={t('How it works', '工作方式')} pad>
-          <ul className="wb-how">
-            <li><b>{t('On your computer', '在你的电脑上')}</b>{t('Agents run in the workspace folder with your files, and each signs in the way it usually does.', '智能体在工作区文件夹中使用你的文件运行，并用各自平常的方式登录。')}</li>
-            <li><b>{t('As a team', '组成团队')}</b>{t('One agent leads and hands out tasks; the others do them and report back.', '一个智能体主导并分派任务，其他智能体完成后向它汇报。')}</li>
-            <li><b>{t('From any device', '任何设备都能用')}</b>{t('One computer runs the agents. Once it is connected, open this page on your phone, tablet or another computer to start agents, lead them and approve their work.', '一台电脑负责运行智能体。连接后，在手机、平板或其他电脑上打开此页面，就能启动智能体、指挥它们并批准它们的工作。')}</li>
-            <li><b>{t('You stay in charge', '决定权在你')}</b>{t('Commands and file changes wait for your approval. Ctrl+C in the terminal stops everything.', '运行命令和修改文件都要等你批准。在终端按 Ctrl+C 即可全部停止。')}</li>
-          </ul>
-        </Card>
-        {ov ? <Machines ov={ov} reload={reloadOv} /> : <MachinesSkeleton />}
+
+          <div className="wb-side-h">
+            <span className="wb-side-t dim fs-xs">{t('Agents', '智能体')}</span>
+            <button className="btn btn-sm btn-ghost wb-side-btn" onClick={() => setFolderOpen(true)}>{t('Add', '添加')}</button>
+          </div>
+          <div className="wb-tree">
+            {starters.length ? starters.map((x) => (
+              <div key={x.info.id} className="wb-row">
+                <div className="wb-row-main">
+                  <span className="wb-dot pulse" aria-hidden="true" />
+                  <span className="wb-row-name clip">{x.info.host} · {x.info.cwd}</span>
+                </div>
+              </div>
+            )) : <p className="wb-empty">{t('No agents connected yet.', '暂未连接智能体。')}</p>}
+          </div>
+
+          <div className="wb-side-h">
+            <span className="wb-side-t dim fs-xs">{t('Sessions', '会话')}</span>
+          </div>
+          <div className="wb-sessions">
+            <p className="wb-empty">{t('Start an agent to begin a session.', '启动智能体后即可开始对话。')}</p>
+          </div>
+
+          <div className="wb-foot wb-side-foot">
+            <div className="wb-prefs">
+              <Link to="/console" className="btn btn-sm btn-ghost wb-side-btn wb-console-link">{t('Console', '控制台')}</Link>
+              <LangPicker short /><ThemeSwitch />
+            </div>
+          </div>
+        </aside>
+
+        <div className="wb-main">
+          <header className="wb-top wb-head">
+            <Link to="/console" className="wb-back" title={t('Back to the console', '返回控制台')} aria-label={t('Back to the console', '返回控制台')}>
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
+              <span>{t('Console', '控制台')}</span>
+            </Link>
+            <button className="wb-tog wb-idle-mob-tog" onClick={() => setSideOpen((v) => !v)} aria-label={t('Show agents and sessions', '显示智能体与会话')}><PanelIcon side="left" /></button>
+            <div className="grow row s" style={{ minWidth: 0 }}>
+              <span className={`wb-dot ${conn === 'open' ? 'pulse' : 'warn'}`} aria-hidden="true" />
+              <b className="clip">{t('HearthCade Workbench', 'HearthCade 网页工作台')}</b>
+              <small className="dim clip wb-idle-stat">{connText}</small>
+            </div>
+            {accountEmail && <span className="wb-idle-acct dim clip" title={accountEmail}>{accountEmail}</span>}
+            <div className="wb-prefs wb-top-prefs"><LangPicker short /><ThemeSwitch /></div>
+            <button type="button" className="btn btn-sm btn-ghost" onClick={() => setHelpOpen(true)}>{t('How it works', '使用说明')}</button>
+          </header>
+
+          <div className="wb-scroll">
+            <div className="wb-idle-wrap">
+              {pair && <PairApproval code={pair} onDone={onPairDone} />}
+              {ovError && <Fail error={ovError} retry={reloadOv} />}
+              {starters.length ? (
+                <StartFirst starters={starters} />
+              ) : (
+                <Card className="wb-idle-card">
+                  <div className="wb-idle-body">
+                    <div className="wb-idle-head">
+                      <h1 className="wb-idle-h">{t('Connect a local game folder', '连接你的本地游戏目录')}</h1>
+                      <p className="wb-idle-sub">{t('Run this once in your game folder. Connected agents appear on the left.', '在游戏项目目录中运行一次下方命令，连接后智能体将出现在左侧。')}</p>
+                    </div>
+                    <StartCommand compact origin={ov?.server ?? location.origin} accountEmail={accountEmail} />
+                  </div>
+                </Card>
+              )}
+              {ov && ov.links.length > 0 && <Machines ov={ov} reload={reloadOv} />}
+            </div>
+          </div>
+        </div>
+
+        {sideOpen && <div className="wb-scrim" onClick={() => setSideOpen(false)} aria-hidden="true" />}
+
+        {folderOpen && (
+          <SidePanel title={t('Add a folder or computer', '添加文件夹或电脑')} onClose={() => setFolderOpen(false)}>
+            <div className="stack">
+              <p className="mute fs-sm">{t('Run this command inside any game directory on your computer to attach it to the Workbench.', '在电脑任意游戏目录中运行此命令，即可将该工作区接入工作台。')}</p>
+              {ov ? <><StartCommand origin={ov.server} /><Machines ov={ov} reload={reloadOv} /></> : <StartCommand origin={location.origin} />}
+            </div>
+          </SidePanel>
+        )}
+
+        {helpOpen && (
+          <SidePanel title={t('How Workbench works', '工作台使用说明')} onClose={() => setHelpOpen(false)}>
+            <ul className="wb-how">
+              <li><b>{t('On your computer', '在你的电脑上')}</b>{t('Agents run in the workspace folder with your files, and each signs in the way it usually does.', '智能体在工作区文件夹中使用你的文件运行，并用各自平常的方式登录。')}</li>
+              <li><b>{t('As a team', '组成团队')}</b>{t('One agent leads and hands out tasks; the others do them and report back.', '一个智能体主导并分派任务，其他智能体完成后向它汇报。')}</li>
+              <li><b>{t('From any device', '任何设备都能用')}</b>{t('One computer runs the agents. Once it is connected, open this page on your phone, tablet or another computer to start agents, lead them and approve their work.', '一台电脑负责运行智能体。连接后，在手机、平板或其他电脑上打开此页面，就能启动智能体、指挥它们并批准它们的工作。')}</li>
+              <li><b>{t('You stay in charge', '决定权在你')}</b>{t('Commands and file changes wait for your approval. Ctrl+C in the terminal stops everything.', '运行命令和修改文件都要等你批准。在终端按 Ctrl+C 即可全部停止。')}</li>
+            </ul>
+          </SidePanel>
+        )}
       </div>
     </div>
   );

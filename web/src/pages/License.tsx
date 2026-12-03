@@ -39,26 +39,28 @@ export function LicenseGate() {
   const { user, refresh, toast } = useApp(), offers = useOffers(), [busy, setBusy] = useState(false);
   const lic = user!.license;
   const go = async () => {
-    // A free lifetime license leaves nothing to choose: the button grants it and opens the console.
+    // A free lifetime license leaves nothing to choose: the button grants it and opens the intended workspace.
     if (offers.lifetime.cents > 0) { navigate('/license'); return; }
     setBusy(true);
-    try { if (await getLicense('lifetime')) { await refresh(); toast(t('Creator license active.', '创作者许可已生效。')); navigate('/console', true); } }
+    const curPath = location.pathname.replace(/\/+$/, '') || '/console';
+    const dest = curPath === '/workbench' ? '/console/workbench' : curPath.startsWith('/console') ? curPath : '/console';
+    try { if (await getLicense('lifetime')) { await refresh(); toast(t('Creator license active.', '创作者许可已生效。')); navigate(dest, true); } }
     catch (e) { toast((e as Error).message, true); }
     finally { setBusy(false); }
   };
   return (
     <div className="wrap page">
       <section className="lead solo ink lic-gate">
-        <CelScene seed={7} />
+        <CelScene seed={7} palette="blue" />
         <div className="lead-in">
           <Eyebrow tone="accent">{t('Creator', '创作者')}</Eyebrow>
           <h1>{lic?.expired ? t('Your license has ended', '你的许可已到期') : t('Become a creator', '成为创作者')}</h1>
           <p>{lic?.expired
             ? t('Your time-limited creator license ended on {date}. Get a license to open the console again. Your live games stay live.', '你的限时创作者许可已于 {date} 到期。获取许可即可重新打开控制台。已上线的游戏会继续上线。', { date: date(lic.until) })
-            : t('The console is where creators follow their games, previews, players and earnings. It opens with a creator license.', '控制台是创作者管理游戏、预览、玩家与收益的地方。获得创作者许可后即可打开。')}</p>
+            : t('The Web Workbench and console open with a creator license.', '获取创作者许可后即可使用网页工作台与控制台。')}</p>
           <div className="row wrapx lead-actions">
             <Button variant="primary" size="lg" onClick={go} disabled={busy}>{t('Get License', '获取许可')} <em aria-hidden="true">→</em></Button>
-            <Button to="/create" variant="ghost" size="lg">{t('How creating works', '了解创作流程')}</Button>
+            <Button to="/docs" variant="ghost" size="lg">{t('Read docs', '阅读文档')}</Button>
           </div>
         </div>
       </section>

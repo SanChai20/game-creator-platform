@@ -22,7 +22,20 @@ import { UploadBuildCard } from '../upload-build';
 import { PlayerFeaturesCard } from '../player-features-ui';
 
 /** What this version needs from a player's browser, checked against yours: the store page shows players the same. */
-const metaField = (f: string) => ({ genre: t('Genre', '类型'), tags: t('Tags from the platform list', '平台标签'), requirements: t('Compatibility requirements', '兼容性要求'), languages: t('Languages', '语言'), players: t('Players', '玩家'), content: t('Content descriptors (age rating)', '内容描述（年龄分级）') } as Record<string, string>)[f] ?? f;
+const metaField = (f: string) => ({
+  genre: t('Genre', '类型'),
+  tags: t('Tags from the platform list', '平台标签'),
+  requirements: t('Compatibility requirements', '兼容性要求'),
+  languages: t('Languages', '语言'),
+  players: t('Players', '玩家'),
+  content: t('Content descriptors (age rating)', '内容描述（年龄分级）'),
+  listing_language: t('Base listing language', '默认文案语言'),
+  tagline: t('Tagline (plain text)', '一句话简介（纯文本）'),
+  description: t('Description (plain text)', '游戏详细介绍（纯文本）'),
+  controls: t('Controls (plain text)', '操作说明（纯文本）'),
+  cover: t('Designed 16:9 store cover', '设计好的 16:9 商店封面'),
+  listing_translations: t('6-language store translations', '全平台 6 种语言商店文案'),
+} as Record<string, string>)[f] ?? f;
 
 /** What the store page shows about the newest version, and what publishing still needs. */
 function StoreMetadata({ m }: { m: { version: number; required: boolean; missing: string[]; age: number | null } }) {
@@ -328,6 +341,7 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
     <div className="wrap page">
       <PageHeader back={{ to: '/console', label: t('Console', '控制台') }} title={p.title} badge={<StatusBadge status={p.status} />} sub={p.tagline || undefined}
         actions={<>
+          <Button to="/console/workbench" variant="primary">{t('Open Web Workbench', '打开网页工作台')}</Button>
           {p.preview_version && <Button onClick={playPreview} disabled={busy === 'pv'}>▶ {t('Play preview', '试玩预览')} v{p.preview_version}</Button>}
           {p.status === 'live' && <Button to={`/g/${p.slug}`}>{t('Store page', '商店页面')}</Button>}
           {p.status === 'live' && <Button variant="danger" onClick={offline} disabled={busy === 'off'}>{t('Take offline', '下线')}</Button>}

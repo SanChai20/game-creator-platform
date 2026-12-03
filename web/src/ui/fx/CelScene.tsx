@@ -7,7 +7,7 @@
 // painting stays. Under reduced motion the shader draws one frame and stops. While the block is off screen or the
 // tab is hidden nothing is drawn.
 import { useEffect, useRef, useState } from 'react';
-import { hue, day } from '../tokens';
+import { creatorHue, hue, day } from '../tokens';
 import { fxPlan, markGpuFailed, type FxPlan } from './gl';
 
 const v3 = (hex: string) => { const n = parseInt(hex.slice(1), 16); return `vec3(${((n >> 16) & 255) / 255}, ${((n >> 8) & 255) / 255}, ${(n & 255) / 255})`; };
@@ -15,11 +15,11 @@ const v3 = (hex: string) => { const n = parseInt(hex.slice(1), 16); return `vec3
 const VERT = `#version 300 es
 in vec2 p; void main() { gl_Position = vec4(p, 0., 1.); }`;
 
-const FRAG = `#version 300 es
+const makeFrag = (p: typeof hue | typeof creatorHue) => `#version 300 es
 precision highp float;
 uniform vec2 uRes; uniform float uT, uSeed, uPx;
 out vec4 o;
-const vec3 INK = ${v3(day.ink)}, PLUM = ${v3(hue.plum)}, WINE = ${v3(hue.wine)}, FLARE = ${v3(hue.flare)}, PEACH = ${v3(hue.peach)}, CREAM = ${v3(hue.cream)}, LILAC = ${v3(hue.lilac)};
+const vec3 INK = ${v3(day.ink)}, PLUM = ${v3(p.plum)}, WINE = ${v3(p.wine)}, FLARE = ${v3(p.flare)}, PEACH = ${v3(p.peach)}, CREAM = ${v3(p.cream)}, LILAC = ${v3(p.lilac)};
 float h1(float n) { return fract(sin(n) * 43758.5453123); }
 float vn(float x) { float i = floor(x), f = fract(x); f = f * f * (3. - 2. * f); return mix(h1(i), h1(i + 1.), f); }
 float fbm(float x) { return vn(x) * .5 + vn(x * 2.03 + 7.1) * .25 + vn(x * 4.01 + 3.7) * .125 + vn(x * 8.1 + 1.3) * .0625; }
@@ -70,13 +70,15 @@ void main() {
   o = vec4(col, 1.);
 }`;
 
-function start(cv: HTMLCanvasElement, seed: number, still: boolean, fail: (why: string) => void) {
+const FRAGS = { warm: makeFrag(hue), blue: makeFrag(creatorHue) };
+
+function start(cv: HTMLCanvasElement, seed: number, still: boolean, frag: string, fail: (why: string) => void) {
   const gl = cv.getContext('webgl2', { antialias: false, alpha: false, depth: false, stencil: false, powerPreference: 'low-power' });
   if (!gl) { fail('no context'); return () => {}; }
   const sh = (type: number, src: string) => { const s = gl.createShader(type)!; gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) || 'shader'); return s; };
   let prog: WebGLProgram;
   try {
-    prog = gl.createProgram()!; gl.attachShader(prog, sh(gl.VERTEX_SHADER, VERT)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FRAG)); gl.linkProgram(prog);
+    prog = gl.createProgram()!; gl.attachShader(prog, sh(gl.VERTEX_SHADER, VERT)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, frag)); gl.linkProgram(prog);
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog) || 'link');
   } catch (e) { fail((e as Error).message); return () => {}; }
   gl.useProgram(prog);
@@ -112,13 +114,14 @@ function start(cv: HTMLCanvasElement, seed: number, still: boolean, fail: (why: 
 }
 
 /** The scene, filling its nearest positioned ancestor. `seed` picks a different stretch of hills. */
-export function CelScene({ seed = 1, className }: { seed?: number; className?: string }) {
+export function CelScene({ seed = 1, className, palette }: { seed?: number; className?: string; palette?: 'warm' | 'blue' }) {
   const ref = useRef<HTMLCanvasElement>(null), [plan, setPlan] = useState<FxPlan>(() => fxPlan());
+  const pal = palette ?? (typeof document !== 'undefined' && document.documentElement.dataset.site === 'creator' ? 'blue' : 'warm');
   useEffect(() => { const f = () => setPlan(fxPlan()); addEventListener('fxchange', f); return () => removeEventListener('fxchange', f); }, []);
   useEffect(() => {
     const cv = ref.current; if (!cv || plan.tier === 'off') return;
     (window as unknown as { __fx: unknown }).__fx = { plan };
-    return start(cv, seed, plan.tier === 'still', (why) => { console.warn('[fx] scene off, the CSS painting stays:', why); markGpuFailed(why); });
-  }, [plan, seed]);
+    return start(cv, seed, plan.tier === 'still', FRAGS[pal], (why) => { console.warn('[fx] scene off, the CSS painting stays:', why); markGpuFailed(why); });
+  }, [plan, seed, pal]);
   return <div className={'scene' + (className ? ' ' + className : '')} aria-hidden="true">{plan.tier !== 'off' && <canvas key={plan.tier} ref={ref} />}</div>;
 }

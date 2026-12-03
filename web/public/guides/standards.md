@@ -56,11 +56,13 @@ Templates: [cover](/guides/cover-template.png) · [safe area on a phone](/guides
 - The title and the main subject stay inside the safe area: x 30% to 80%, y 12% to 86%.
 - The left 30% is hidden behind the home banner's info panel: background only there.
 
-**Do:** Design a cover; do not rely on the verification screenshot. Check it on the template, cropped to the banner, 16:10 and 16:7, and at 240 px wide.
+**Do:** Design a cover; do not use the verification screenshot. Check it on the template, cropped to the banner, 16:10 and 16:7, and at 240 px wide.
 
-**Don't:** Close-up faces cut by the crops. Text near any edge.
+**Don't:** Close-up faces cut by the crops. Text near any edge. Relying on the verification screenshot for the live store cover.
 
-**Recommendation, checked:** update_project answers with cover_check (size and shape); game_standards check and publish warn when there is no cover (the store then crops the verification screenshot). The composition inside the safe area is yours to check by looking at the template.
+**Required (platform requirement, publish refuses without it):** A designed 16:9 cover image (1920x1080 recommended, at least 1280x720, png/jpg/webp under 2 MB) set with update_project {cover} (release rule store_cover).
+
+**Recommended, and checked:** publish refuses a version without a designed cover meeting size and 16:9 aspect rules (rule store_cover). update_project rejects covers that fail image size/shape validation.
 
 ![Cover image template](/guides/cover-template.png)
 
@@ -72,16 +74,16 @@ More: [game-metadata.md#cover-image](/guides/game-metadata.md#cover-image)
 
 **Where:** Every place the cover appears, in the player's platform language.
 
-- A cover that shows words (the title) needs one cover per listing language with those words in it: update_project covers {zh, zh-TW, ja, ko, es}.
+- A cover that shows words (the title) should have one cover per listing language with those words in it: update_project covers {en, zh, zh-TW, ja, ko, es}.
 - A language without its own cover shows the main cover.
 
 **Do:** Keep the cover free of words if you will not make one per language.
 
 **Don't:** Machine-translate the game's own name when the game keeps it in one language.
 
-**Required (platform requirement, publish refuses without it):** The listing text (the title, and the tagline and description where the listing has them) in every platform language the game declares (release rule listing_languages). A cover per language is a recommendation.
+**Required (platform requirement, publish refuses without it):** Complete plain-text store listings (title, tagline, description, controls) in all 6 platform languages: en, zh, zh-TW, ja, ko, es (release rule listing_languages). Per-language covers (update_project {covers}) remain recommended when the cover shows text.
 
-**Recommended, and checked:** publish refuses a version played in a platform language its listing lacks (rule listing_languages).
+**Recommended, and checked:** publish refuses a version missing any of the 6 platform listing languages or plain-text fields (rule listing_languages).
 
 More: [game-metadata.md#the-store-listing-in-every-language](/guides/game-metadata.md#the-store-listing-in-every-language)
 
@@ -138,9 +140,9 @@ More: [standards.md#title](/guides/standards.md#title)
 
 **Don't:** Repeat the title. Use the space for genre words the tags already show. Use quotes, emoji or ALL CAPS.
 
-**Required (platform requirement, publish refuses without it):** At most 140 characters per language: a longer tagline is refused.
+**Required (platform requirement, publish refuses without it):** Required, non-empty, distinct from title, and at most 140 characters per language (release rules metadata and listing_languages).
 
-**Recommended, and checked:** Over the limit is refused. game_standards check, deploy_preview and publish warn about a repeated title and a tagline cut in the banner.
+**Recommended, and checked:** Missing, title-repeating, or over-limit taglines are refused at publish. game_standards check warns when a tagline is too long for the mobile banner.
 
 More: [standards.md#tagline](/guides/standards.md#tagline)
 
@@ -158,9 +160,9 @@ More: [standards.md#tagline](/guides/standards.md#tagline)
 
 **Don't:** Markdown, HTML or links. Controls (they have their own field). Prices, sales or other games.
 
-**Required (platform requirement, publish refuses without it):** At most 5000 characters per language: a longer description is refused.
+**Required (platform requirement, publish refuses without it):** Required, non-empty plain text (no Markdown or HTML), at most 5000 characters in all 6 platform languages.
 
-**Recommended, and checked:** Over the limit is refused. game_standards check, deploy_preview and publish warn about Markdown.
+**Recommended, and checked:** Empty or Markdown/HTML descriptions are refused at publish.
 
 More: [standards.md#description](/guides/standards.md#description)
 
@@ -177,9 +179,9 @@ More: [standards.md#description](/guides/standards.md#description)
 
 **Don't:** Markdown or tables.
 
-**Required (platform requirement, publish refuses without it):** At most 1000 characters per language: longer controls text is refused.
+**Required (platform requirement, publish refuses without it):** Required, non-empty plain text (no Markdown or HTML), at most 1000 characters in all 6 platform languages.
 
-**Recommended, and checked:** game_standards check warns about Markdown and notes a game with keys but no controls text.
+**Recommended, and checked:** Empty or Markdown/HTML controls text is refused at publish.
 
 More: [standards.md#controls-text](/guides/standards.md#controls-text)
 
@@ -552,14 +554,14 @@ More: [services.md#friends-invites-and-presence](/guides/services.md#friends-inv
 **Where:** The game itself, and every listing surface.
 
 - Read GCP.lang at start and open in it when the game has that language; GCP.onLang(fn) for a switch mid-game (the game is never restarted).
-- For every platform language the game declares, give the listing (title, tagline, description, controls) and a cover with words in that language.
+- Give the store listing (title, tagline, description, controls) in all 6 platform languages (en, zh, zh-TW, ja, ko, es), plus a localized cover when the cover contains words.
 
 **Do:** Use the names the game itself uses in each language.
 
 **Don't:** Override a language the player picked in the game's own settings.
 
-**Required (platform requirement, publish refuses without it):** The listing in every platform language the game declares (release rule listing_languages). Which languages the game itself offers is its own choice.
+**Required (platform requirement, publish refuses without it):** The store listing in all 6 platform languages: en, zh, zh-TW, ja, ko, es (release rule listing_languages). Which languages the game itself offers is its own choice.
 
-**Recommended, and checked:** publish refuses a version whose listing misses one of its languages; metadata warns when GCP.lang is never read.
+**Recommended, and checked:** publish refuses a version missing any of the 6 platform listing languages; metadata warns when GCP.lang is never read.
 
 More: [game-metadata.md#languages](/guides/game-metadata.md#languages)

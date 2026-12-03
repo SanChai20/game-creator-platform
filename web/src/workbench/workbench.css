@@ -312,12 +312,13 @@ html.chromeless, html.chromeless body { height: 100%; overflow: hidden; overscro
 .wb-err-msg { white-space: pre-wrap; word-break: break-word; font-size: 12.5px; padding: 6px 8px; border-radius: var(--r-sm, 6px); background: rgb(var(--text-rgb) / .05); }
 .wb-tag { flex: none; font-size: 11.5px; padding: 1px 7px; background: var(--pill-fill); border-radius: 999px; color: var(--text-3); }
 .wb-tag.on { color: var(--good, #1f8a4c); border-color: currentColor; }
-.wb-launch { display: flex; align-items: flex-end; gap: 12px; padding: 12px 14px; border-radius: var(--r-card); background: rgb(var(--text-rgb) / .045); }
+.wb-launch { display: grid; gap: 12px; padding: 14px 16px; border-radius: var(--r-card); background: rgb(var(--text-rgb) / .045); }
 .wb-launch > .grow { min-width: 0; }
-.wb-launch select { max-width: 100%; }
+.wb-launch .mono { overflow-wrap: anywhere; word-break: break-word; line-height: 1.45; }
+.wb-launch select { width: 100%; max-width: 100%; }
+.wb-launch > .btn { width: 100%; white-space: normal; text-align: center; min-height: 38px; height: auto; padding-block: 8px; line-height: 1.3; }
 .wb-more > summary { cursor: pointer; font-size: 13px; padding: 4px 0; }
 .wb-more[open] > summary { margin-bottom: 10px; }
-@media (max-width: 767px) { .wb-launch { flex-direction: column; align-items: stretch; } }
 .wb-err pre { white-space: pre-wrap; word-break: break-word; }
 /* a folded log or block: room between its title and what it opens */
 .wb-log > summary { cursor: pointer; font-size: 13px; }
@@ -598,6 +599,7 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-how b { color: var(--text); font-weight: 600; }
 .wb-first-main h2 { margin: 0; }
 .wb-first-main p { margin: 0; }
+.wb-first-main .mono { overflow-wrap: anywhere; }
 .wb-first-step { display: flex; gap: 14px; align-items: flex-start; }
 .wb-first-n { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--pill-fill); color: var(--text-2); font: 600 13px/1 var(--font-sans); }
 .wb-first-n.done { background: var(--text); color: var(--on-text); }
@@ -992,4 +994,40 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 @media (max-width: 640px) {
   .modal > div:has(> .wb-viewer) { height: calc(100dvh - 40px); }
   .wb-viewer-meta { display: none; }
+}
+
+/* ---- standalone direct-entry Workbench (idle workspace state) ----------------------------------- */
+.wb.wb-idle { grid-template-columns: var(--side-w, 250px) minmax(0, 1fr); }
+.wb-brand { display: inline-flex; align-items: center; gap: 8px; text-decoration: none; color: var(--text); font: 700 14px/1 var(--font-sans); min-width: 0; }
+.wb-brand:hover { text-decoration: none; color: var(--accent-text); }
+.wb-brand-dot { width: 10px; height: 10px; border-radius: 3px; background: var(--accent); flex: none; }
+.wb.wb-idle .wb-scroll { display: flex; flex-direction: column; padding: clamp(24px, 4vh, 48px) var(--wb-pad) clamp(32px, 6vh, 64px); }
+.wb-idle-wrap { width: min(600px, 100%); margin: auto; display: grid; gap: 20px; align-content: start; }
+.wb-idle-wrap > .card { background: var(--rise); border: 1px solid var(--line); box-shadow: var(--shadow-1); }
+.wb-idle-body { padding: clamp(22px, 3vw, 30px); display: grid; gap: 22px; }
+.wb-idle-head { display: grid; gap: 8px; }
+.wb-idle-h { margin: 0; font: 700 clamp(20px, 2.4vw, 24px)/1.2 var(--font-display); letter-spacing: -.015em; }
+.wb-idle-sub { margin: 0; color: var(--text-2); font-size: var(--fs-sm); line-height: 1.55; }
+.wb-startcmd.compact { gap: 12px; }
+.wb-startcmd.compact .code { padding: 14px 86px 14px 16px; }
+.wb-cmd-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.wb-cmd-src { font-size: var(--fs-xs); color: var(--text-3); text-decoration: none; white-space: nowrap; transition: color var(--dur-fast); }
+.wb-cmd-src:hover { color: var(--text); text-decoration: underline; }
+.wb-cmd-foot { margin: 0; color: var(--text-3); font-size: var(--fs-xs); line-height: 1.55; }
+.wb-startcmd.compact .wb-alt { font-family: var(--font-mono); font-size: .95em; overflow-wrap: anywhere; }
+.wb-idle-acct { font-size: 12px; max-width: 220px; }
+.wb-idle-tip { border-top: 1px solid var(--line); padding-top: 12px; font-size: var(--fs-xs); color: var(--text-3); }
+.wb-idle-tip > summary { cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: 6px; user-select: none; transition: color var(--dur-fast); }
+.wb-idle-tip > summary::-webkit-details-marker { display: none; }
+.wb-idle-tip > summary:hover { color: var(--text); }
+.wb-idle-tip-b { margin-top: 10px; display: grid; gap: 10px; }
+.wb-idle-tip-b > p { margin: 0; color: var(--text-2); line-height: 1.55; }
+.wb-idle-mob-tog { display: none; }
+@media (max-width: 767px) {
+  .wb.wb-idle { grid-template-columns: minmax(0, 1fr); }
+  .wb-idle-mob-tog { display: inline-grid; }
+  .wb-idle-stat, .wb-idle-acct { display: none; }
+  .wb.wb-idle .wb-scroll { padding: 18px 14px 28px; }
+  .wb-idle-wrap { margin-block: 0 auto; gap: 14px; }
+  .wb-idle-body { padding: 20px; gap: 18px; }
 }

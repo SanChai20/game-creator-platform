@@ -5,7 +5,7 @@
 // inside a grant that expires and can be revoked from the console. No permanent key is ever created.
 import { Hono, type Context } from 'hono';
 import { AppError, bad, notFound, type Env, type User } from '../env';
-import { clientNet, loginIdOf, rateLimit, requireUser, userById } from '../auth';
+import { clientNet, loginIdOf, rateLimit, requireUser, userById, type AppVariables } from '../auth';
 import { confirmedUntil } from '../email-auth';
 import { getSettings } from '../settings';
 import { b64u, now, sha256, token } from '../util';
@@ -14,7 +14,7 @@ import { listSelectableProjects, parseStoredProjectIds, resolveAllowedProjects }
 export const DEVICE_GRANT = 'urn:ietf:params:oauth:grant-type:device_code';
 const TTL_S = 900, INTERVAL_S = 5, ALPHABET = 'BCDFGHJKLMNPQRSTVWXZ';   // no vowels: codes never spell words
 
-type App = { Bindings: Env; Variables: { user: User | null; origin: string } };
+type App = { Bindings: Env; Variables: AppVariables };
 type Row = { id: string; user_code: string; client_name: string; status: string; user_id: string | null; project_ids: string | null; created_at: number; expires_at: number; last_poll_at: number; req_place: string | null; req_country: string | null };
 /** Where a request came from, roughly, as Cloudflare places it: shown to the person approving it. */
 function placeOf(req: Request): { place: string | null; country: string | null } {

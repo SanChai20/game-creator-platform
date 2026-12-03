@@ -4,7 +4,7 @@ import { reportedClips } from '../clips.js';
 import { Hono } from 'hono';
 import { AppError, bad, notFound, type Env, type User } from '../env';
 import { ChallengeError, clearDaily, schedule as dailySchedule, setDaily } from '../challenges.js';
-import { requireAdmin } from '../auth';
+import { requireAdmin, type AppVariables } from '../auth';
 import { balanceOf, freeSkillShared, recordPurchase } from '../earnings';
 import { adminRefund, adminRefundRequests, adminRefundRequestsPage, decideRefund, setRefundReview, stripePay } from '../refunds';
 import { getProject, getVersion, logEvent } from '../projects';
@@ -27,7 +27,7 @@ import { reportQueuePage, reviewReports, type ReviewAction } from '../store-qual
 import { pageMeta, parsePage } from '../paging';
 import { CollectionError, moderate as moderateList } from '../collections.js';
 
-export const admin = new Hono<{ Bindings: Env; Variables: { user: User | null; origin: string } }>();
+export const admin = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 // Every admin change is on record (audit M7): who, what, the request and how it ended, in admin_log (GET /admin/log).
 // Changes need an admin account with two-factor sign-in or a passkey (setting admin_strong_auth), and the ones that move
 // money, grant access or change who can do what need a fresh proof it is the admin, as a withdrawal does for a creator.
@@ -184,7 +184,11 @@ admin.patch('/users/:id', async (c) => {
     await disableTwoFactor(c.env, id);
     console.log(JSON.stringify({ event: 'two_factor_reset', user: id, by: me.id }));
   }
-  if (b.role === 'admin' || b.role === 'user') { if (id === me.id) throw bad('You cannot change your own role.'); await c.env.DB.prepare('UPDATE users SET role = ? WHERE id = ?').bind(b.role, id).run(); }
+  if (b.role === 'admin' || b.role === 'user') {
+    if (id === me.id) throw bad('You cannot change your own role.');
+    await c.env.DB.prepare('UPDATE users SET role = ? WHERE id = ?').bind(b.role, id).run();
+    if (b.role === 'user') await c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id).run();
+  }
   if (typeof b.adjust_cents === 'number' && Number.isFinite(b.adjust_cents) && b.adjust_cents !== 0) {
     await c.env.DB.prepare("INSERT INTO ledger (user_id, kind, amount_cents, ref, note, available_at, created_at) VALUES (?, 'adjustment', ?, ?, ?, ?, ?)").bind(id, Math.round(b.adjust_cents), 'admin:' + me.id, String(b.note || 'Adjustment by admin').slice(0, 200), now(), now()).run();
   }

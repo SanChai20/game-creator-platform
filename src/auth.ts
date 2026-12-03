@@ -2,15 +2,29 @@ import type { Context } from 'hono';
 import { AppError, type Env, type User } from './env';
 import { hmacHex, now, rid, sha256, token, safeEqual } from './util';
 import { withLicense } from './license';
+import { resolveSiteOrigins, type Site, type SiteOrigins } from './sites';
 
 const SESSION_DAYS = 30;
+const ADMIN_SESSION_HOURS = 12;
 export const COOKIE = 'gcp_session';
-// Over HTTPS both cookies carry the __Host- prefix: the browser then only accepts them from this exact host, Secure, on
-// Path=/ and without a Domain, so no other page (not even one on a sibling host) can plant or overwrite them.
+export const SECURE_COOKIE = '__Secure-' + COOKIE;
+export const ADMIN_COOKIE = 'gcp_admin';
+export const ADMIN_HOST_COOKIE = '__Host-' + ADMIN_COOKIE;
+// Over HTTPS, the legacy __Host- cookie was bound to one host. When the platform spans subdomains (hearthcade.com,
+// creator.hearthcade.com), we issue __Secure-gcp_session scoped to the root domain (.hearthcade.com) and keep reading
+// __Host-gcp_session as a fallback so existing sessions stay signed in. The admin site (admin.hearthcade.com) NEVER
+// accepts the shared domain cookie: it uses its own short-lived host-only SameSite=Strict cookie (__Host-gcp_admin).
+// Untrusted games live on GAME_HOST (hearthcade.app), a completely different site, so they can never read or write
+// cookies on hearthcade.com.
 const isHttps = (req: Request) => new URL(req.url).protocol === 'https:';
 export const cookieName = (req: Request, base: string) => (isHttps(req) ? '__Host-' + base : base);
-/** This request's session token, from the cookie of the right name for its scheme. */
-export const sessionToken = (req: Request) => readCookie(req, cookieName(req, COOKIE));
+/** This request's session token. Admin requests ONLY read the host-only __Host-gcp_admin cookie (plain gcp_admin on HTTP). */
+export const sessionToken = (req: Request, site?: Site) => {
+  if (site === 'admin') return readCookie(req, isHttps(req) ? ADMIN_HOST_COOKIE : ADMIN_COOKIE);
+  return isHttps(req)
+    ? (readCookie(req, SECURE_COOKIE) || readCookie(req, '__Host-' + COOKIE))
+    : readCookie(req, COOKIE);
+};
 
 export function readCookie(req: Request, name: string): string | null {
   const m = (req.headers.get('cookie') || '').match(new RegExp('(?:^|;\\s*)' + name + '=([^;]+)'));
@@ -19,24 +33,52 @@ export function readCookie(req: Request, name: string): string | null {
 export function sessionCookie(req: Request, value: string, maxAge: number): string {
   return `${cookieName(req, COOKIE)}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${isHttps(req) ? '; Secure' : ''}`;
 }
+export function sessionCookies(env: Pick<Env, 'PUBLIC_ORIGIN' | 'CREATOR_ORIGIN' | 'ADMIN_ORIGIN' | 'DEPLOY_DRIVER'>, req: Request, value: string, maxAge: number, site?: Site): string[] {
+  if (site === 'admin') {
+    const name = isHttps(req) ? ADMIN_HOST_COOKIE : ADMIN_COOKIE;
+    return [`${name}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${isHttps(req) ? '; Secure' : ''}`];
+  }
+  const url = new URL(req.url);
+  const rootDomain = resolveSiteOrigins(env, url).rootDomain;
+  const host = url.hostname.toLowerCase();
+  if (isHttps(req) && rootDomain && (host === rootDomain.slice(1) || host.endsWith(rootDomain))) {
+    return [
+      `${SECURE_COOKIE}=${value}; Domain=${rootDomain}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}; Secure`,
+      `__Host-${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure`,
+    ];
+  }
+  return [sessionCookie(req, value, maxAge)];
+}
 
 /** A new sign-in for this browser. `method` is how it proved who it is (an email code, the sign-up link, a passkey); the
     proof counts as fresh for a few minutes, so sensitive changes right after signing in need no second proof. */
-export async function createSession(env: Env, req: Request, userId: string, method: 'email' | 'link' | 'passkey' = 'email'): Promise<string> {
+async function insertSession(env: Env, req: Request, userId: string, method: 'email' | 'link' | 'passkey' = 'email', ttlMs = SESSION_DAYS * 86400000): Promise<string> {
   const t = token(32), at = now();
   await env.DB.prepare('INSERT INTO sessions (id, user_id, created_at, expires_at, ua, confirmed_at, method) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .bind(await sha256(t), userId, at, at + SESSION_DAYS * 86400000, (req.headers.get('user-agent') || '').slice(0, 200), at, method).run();
-  return sessionCookie(req, t, SESSION_DAYS * 86400);
+    .bind(await sha256(t), userId, at, at + ttlMs, (req.headers.get('user-agent') || '').slice(0, 200), at, method).run();
+  return t;
+}
+export async function createSession(env: Env, req: Request, userId: string, method: 'email' | 'link' | 'passkey' = 'email'): Promise<string> {
+  return sessionCookie(req, await insertSession(env, req, userId, method), SESSION_DAYS * 86400);
+}
+export async function createSessionCookies(env: Env, req: Request, userId: string, method: 'email' | 'link' | 'passkey' = 'email', site?: Site): Promise<string[]> {
+  const ttlS = site === 'admin' ? ADMIN_SESSION_HOURS * 3600 : SESSION_DAYS * 86400;
+  return sessionCookies(env, req, await insertSession(env, req, userId, method, ttlS * 1000), ttlS, site);
 }
 
 const USER_COLS = 'u.id, u.email, u.name, u.role, u.status, u.creator, u.creator_since, u.creator_plan, u.creator_until, u.stripe_account, u.stripe_payouts_enabled, u.payout_country, u.created_at, u.totp_enabled_at';
 
-export async function userFromRequest(env: Env, req: Request): Promise<User | null> {
-  const t = sessionToken(req);
+export async function userFromRequest(env: Env, req: Request, site?: Site): Promise<User | null> {
+  const t = sessionToken(req, site);
   if (!t) return null;
   const u = await env.DB.prepare(`SELECT ${USER_COLS} FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ? AND s.expires_at > ?`)
     .bind(await sha256(t), now()).first<User>();
-  return u && u.status === 'active' ? withLicense(u) : null;
+  if (!u || u.status !== 'active') return null;
+  if (site === 'admin' && u.role !== 'admin') {
+    // Allow first-time bootstrap only on /api/claim-admin; all other Admin requests reject non-admin accounts.
+    if (new URL(req.url).pathname !== '/api/claim-admin') return null;
+  }
+  return withLicense(u);
 }
 export async function userById(env: Env, id: string): Promise<User | null> {
   return withLicense(await env.DB.prepare(`SELECT ${USER_COLS} FROM users u WHERE u.id = ?`).bind(id).first<User>());
@@ -75,17 +117,18 @@ export async function guestIdentity(env: Env, req: Request): Promise<{ id: strin
   return { id: fresh, name: 'Guest', cookie: `${cookieName(req, GUEST_COOKIE)}=${fresh}.${await hmacHex(env.SESSION_SECRET, 'guest:' + fresh)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000${isHttps(req) ? '; Secure' : ''}` };
 }
 /** The sign-in (sessions.id) this request's session cookie names, whether or not it is still valid. */
-export async function loginIdOf(req: Request): Promise<string | null> {
-  const t = sessionToken(req);
+export async function loginIdOf(req: Request, site?: Site): Promise<string | null> {
+  const t = sessionToken(req, site);
   return t ? sha256(t) : null;
 }
 /** Ends the sign-in this browser had before (signing in again, maybe as someone else): games still open on it stop. */
-export async function endPreviousLogin(env: Env, req: Request): Promise<void> {
-  const id = await loginIdOf(req);
+export async function endPreviousLogin(env: Env, req: Request, site?: Site): Promise<void> {
+  const id = await loginIdOf(req, site);
   if (id) await env.DB.prepare('DELETE FROM sessions WHERE id = ?').bind(id).run();
 }
 
-export type Ctx = Context<{ Bindings: Env; Variables: { user: User | null; origin: string } }>;
+export type AppVariables = { user: User | null; origin: string; reqOrigin: string; site: Site; sites: SiteOrigins };
+export type Ctx = Context<{ Bindings: Env; Variables: AppVariables }>;
 
 export function requireUser(c: Ctx): User {
   const u = c.get('user');

@@ -12,7 +12,7 @@ import { SkillMarkdown } from '../skill-md';
 const PER = 24;
 
 interface SkillLangMeta { description: string; sections: string[]; characters: number }
-interface SkillEntry {
+export interface SkillEntry {
   game: { id: string; slug: string; title: string; tagline: string; by: string; tags: string[]; cover: string | null; lang?: string; i18n?: ListingI18n; game_page: string; plays: number; live_version: number; price_cents: number };
   skill: { name: string; price_cents: number; free: boolean; version: number; in_sync: boolean; written_by_platform: boolean; lang?: string; languages?: string[]; i18n?: Record<string, SkillLangMeta>; description: string; sections: string[]; characters: number; sales: number; copies: number; updated_at: number; page: string; owned?: boolean };
 }
@@ -87,7 +87,7 @@ export function CreatorStore({ pending }: { pending?: boolean }) {
   );
 }
 
-function SkillCard({ e: raw }: { e: SkillEntry }) {
+export function SkillCard({ e: raw }: { e: SkillEntry }) {
   const lang = useLang();
   const e = { ...raw, game: shown(raw.game) };
   const tr = lang !== 'en' ? e.skill.i18n?.[lang] : undefined;

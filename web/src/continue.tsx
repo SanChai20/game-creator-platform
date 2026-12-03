@@ -18,11 +18,11 @@ export function whereLeft(p: ContinueInfo) {
 }
 
 /** One game on the Continue row: the cover opens it, the button says what pressing does, × takes it off the row. */
-export function ContinueCard({ g: raw, onHide }: { g: ContinueGame; onHide?: (slug: string) => void }) {
+export function ContinueCard({ g: raw, onHide, compact }: { g: ContinueGame; onHide?: (slug: string) => void; compact?: boolean }) {
   const g = shown(raw), p = g.progress, go = p.owned ? `/g/${g.slug}?play=1` : `/g/${g.slug}`, title = g.title, genre = g.tags[0];
   const pct = p.resume?.progress != null ? Math.round(p.resume.progress * 100) : null;
   return (
-    <article className="cont surface" style={{ '--h': genre ? genreHue(genre) : 350 } as CSSProperties}>
+    <article className={'cont surface' + (compact ? ' compact' : '')} style={{ '--h': genre ? genreHue(genre) : 350 } as CSSProperties}>
       <Link to={go} className="cont-art" style={g.cover ? undefined : artStyle(g.slug)} aria-label={p.owned ? t('Continue {title}', '继续游玩 {title}', { title }) : title}>
         {g.cover ? <CoverImg g={g} src={g.cover} /> : <span className="mono-title">{title}</span>}
         <MatureTag g={g} />
@@ -34,7 +34,7 @@ export function ContinueCard({ g: raw, onHide }: { g: ContinueGame; onHide?: (sl
         <p className="cont-where clip" title={p.resume?.detail ? `${p.resume.label} · ${p.resume.detail}` : undefined}>
           {p.resume && <i className="cont-pin" aria-hidden="true" />}{whereLeft(p)}{pct !== null && <span className="cont-pct num"> · {pct}%</span>}
         </p>
-        {p.resume?.detail && <p className="cont-detail clip">{p.resume.detail}</p>}
+        {!compact && p.resume?.detail && <p className="cont-detail clip">{p.resume.detail}</p>}
         <p className="cont-meta">{t('{time} played · {ago}', '已玩 {time} · {ago}', { time: playTime(p.seconds), ago: ago(p.last_played) })}</p>
       </div>
       <div className="cont-act">
@@ -68,7 +68,7 @@ export function ContinueRow({ onEmpty }: { onEmpty?: () => void }) {
   return (
     <section className="cont-shelf">
       <SectionHead title={t('Continue playing', '继续游玩')} note={t('{n} games · {time} played. Pick up where you left off, on any device.', '{n} 款游戏 · 已玩 {time}。在任何设备上从上次离开的地方继续。', { n: num(games.length), time: playTime(total) })} to="/library" more={t('Your library', '我的游戏库')} />
-      <div className="cont-row" ref={row}>{games.map((g) => <ContinueCard key={g.id} g={g} onHide={hide} />)}</div>
+      <div className="cont-strip" ref={row}>{games.slice(0, 3).map((g) => <ContinueCard key={g.id} g={g} onHide={hide} compact />)}</div>
     </section>
   );
 }

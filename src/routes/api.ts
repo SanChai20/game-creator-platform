@@ -7,7 +7,7 @@ import { AppError, bad, forbidden, notFound, type Env, type Project, type User }
 import { guardCover } from '../originality-check';
 import { writingProblem } from '../text-rules.js';
 import { trustedVoter, VOTER_WAIT } from '../voter-trust.js';
-import { clearGuestCookie, clientNet, createSession, endPreviousLogin, existingGuestId, guestCookieId, guestIdentity, userFromRequest, isGuestId, loginIdOf, newUserId, rateLimit, setMark, hasMark, underLimit, requireUser, sessionCookie, sessionToken, type Ctx } from '../auth';
+import { clearGuestCookie, clientNet, createSessionCookies, endPreviousLogin, existingGuestId, guestCookieId, guestIdentity, userFromRequest, isGuestId, loginIdOf, newUserId, rateLimit, setMark, hasMark, underLimit, requireUser, sessionCookies, sessionToken, type AppVariables, type Ctx } from '../auth';
 import { CODE_TTL_MS, checkCode, cleanName, confirmedUntil, markConfirmed, newSignupLink, normEmail, peekSignupLink, safeNext, startCode, takeSignupLink, validEmail } from '../email-auth';
 import { ALGS, PASSKEY_CHALLENGE_TTL_MS, passkeyName, verifyAssertion, verifyRegistration, type AssertionJSON, type RegistrationJSON } from '../passkey';
 import { sendAuthMail } from '../auth-mail';
@@ -25,7 +25,7 @@ import { enqueue } from '../pipeline';
 import { matureOf } from '../../web/src/gamemeta';
 import { liveMature, matureList } from '../mature';
 import { missingToPublish, normalizeStoredTags, tagGroup } from '../../web/src/tags';
-import { listingLangs } from '../listing';
+import { hasDesignedCover, listingCoverage, listingLangs, missingBaseListing } from '../listing';
 import { OPERATOR, DEFAULT_BRAND } from '../../web/src/operator';
 import { currentChecks, gateError, gateView, recordGate, releaseGate, storedGate } from '../release-gate';
 import { PRICE_NOW_SQL, applySale, checkoutExpiry, saleOf, saleView } from '../sales';
@@ -87,7 +87,7 @@ import { deleteFacts, deleteProject, deleteVerdict } from '../project-delete';
 import { pageMeta, parsePage } from '../paging';
 import { normalizeProjectIds } from '../mcp/scope';
 
-type App = { Bindings: Env; Variables: { user: User | null; origin: string } };
+type App = { Bindings: Env; Variables: AppVariables };
 export const api = new Hono<App>();
 
 const media = (origin: string, key: string | null) => (key ? `${origin}/api/media/${key}` : null);
@@ -117,9 +117,13 @@ function card(origin: string, r: Record<string, any>, at = now()) {
 
 // ----- config + auth ---------------------------------------------------------------------------
 api.get('/config', async (c) => {
-  const s = await getSettings(c.env), out: Record<string, unknown> = {};
+  const s = await getSettings(c.env), out: Record<string, unknown> = {}, sites = c.get('sites'), site = c.get('site');
   for (const [k, d] of Object.entries(SETTING_DEFS)) if ((d as { public?: boolean }).public) out[k] = (s as Record<string, unknown>)[k];
-  return c.json({ settings: out, payments: stripeReady(c.env), mcp_url: `${c.get('origin')}/mcp`, origin: c.get('origin') });
+  return c.json({
+    settings: out, payments: stripeReady(c.env), mcp_url: `${c.get('origin')}/mcp`, origin: c.get('origin'),
+    site,
+    sites: sites ? (site === 'admin' ? { play: sites.play, creator: sites.creator, admin: sites.admin, split: sites.split } : { play: sites.play, creator: sites.creator, split: sites.split }) : undefined,
+  });
 });
 
 // makes_games: this account is also a creator (a creator license, or games of its own on the platform). Everyone is a
@@ -141,7 +145,16 @@ const authLinks = (origin: string, email: string, next: string | null) => {
   return { login: q('/login'), signup: q('/signup') };
 };
 
+async function adminSiteGate(c: Ctx): Promise<boolean> {
+  if (c.get('site') !== 'admin') return false;
+  // Allow initial bootstrap sign-in only when no admin exists yet (/claim-admin).
+  const anyAdmin = await c.env.DB.prepare("SELECT 1 FROM users WHERE role = 'admin' AND status != 'deleted' LIMIT 1").first();
+  return !!anyAdmin;
+}
+const adminOnlyError = () => new AppError(403, 'Only administrator accounts can sign in here.', 'admin_only');
+
 api.post('/auth/signup', async (c) => {
+  if (c.get('site') === 'admin' || await adminSiteGate(c)) throw adminOnlyError();
   const b = await c.req.json<{ email?: string; name?: string; next?: string }>().catch(() => ({} as any)), s = await getSettings(c.env);
   if (!s.signups_open) throw forbidden('Sign-ups are closed right now.');
   // Per network, not per person: carriers in much of Asia, Africa and South America put thousands of phones behind one
@@ -151,18 +164,19 @@ api.post('/auth/signup', async (c) => {
   if (!validEmail(email)) throw bad('Enter a valid email address.');
   if (name.length < 2) throw bad('Choose a display name of at least 2 characters.');
   await rateLimit(c.env, 'signupmail:' + email, 4, 3600);   // nobody's inbox is flooded with links
-  const lang = pageLang(c.req.raw), links = authLinks(c.get('origin'), email, next);
+  const lang = pageLang(c.req.raw), reqOrigin = c.get('reqOrigin') || c.get('origin'), links = authLinks(reqOrigin, email, next);
   const taken = await c.env.DB.prepare("SELECT 1 FROM users WHERE email = ? AND status != 'deleted'").bind(email).first();
   if (testMailbox(c.env, c.req.raw, email)) return c.json({ ok: true, sent: true, test_token: taken ? null : await newSignupLink(c.env, email, name, next) });
   const sent = taken
     ? await sendAuthMail(c.env, email, lang, { kind: 'signup_exists', link: links.login })
-    : await sendAuthMail(c.env, email, lang, { kind: 'signup_link', name, link: `${c.get('origin')}/verify?token=${await newSignupLink(c.env, email, name, next)}` });
+    : await sendAuthMail(c.env, email, lang, { kind: 'signup_link', name, link: `${reqOrigin}/verify?token=${await newSignupLink(c.env, email, name, next)}` });
   if (!sent) throw emailFailed();
   return c.json({ ok: true, sent: true });
 });
 
 // The page the sign-up link opens shows who the account is for; nothing is created until the person confirms there.
 api.get('/auth/signup/link', async (c) => {
+  if (c.get('site') === 'admin') throw adminOnlyError();
   await rateLimit(c.env, 'signuppeek:' + clientNet(c.req.raw), 60, 3600);
   const l = await peekSignupLink(c.env, String(c.req.query('token') || ''));
   if (!l) throw new AppError(400, 'This link has expired or was already used. Create your account again to get a new link.', 'bad_token');
@@ -171,6 +185,7 @@ api.get('/auth/signup/link', async (c) => {
 });
 
 api.post('/auth/signup/confirm', async (c) => {
+  if (c.get('site') === 'admin' || await adminSiteGate(c)) throw adminOnlyError();
   const b = await c.req.json<{ token?: string }>().catch(() => ({} as any));
   await rateLimit(c.env, 'signupconfirm:' + clientNet(c.req.raw), 30, 3600);
   // Closed sign-ups are checked before the link is used up, so it still works once they open again (audit L12).
@@ -212,17 +227,25 @@ api.post('/auth/login', async (c) => {
   // per email are counted per asking network (audit H1), so a stranger asking for someone's codes uses up only their
   // own allowance, never the owner's. Across all networks an email gets at most LOGIN_MAIL_PER_6H codes, so no inbox
   // is flooded; past that only a network that has signed in to this email before is still served.
+  if (c.get('site') === 'admin') {
+    await rateLimit(c.env, 'adminloginnet:' + net, 15, 900);
+    await rateLimit(c.env, 'adminlogincode:' + email + '|' + net, 3, 900);
+  }
   await rateLimit(c.env, 'loginnet:' + net, 60, 900);
   await rateLimit(c.env, 'logincode:' + email + '|' + net, 5, 900);
   await rateLimit(c.env, 'loginall:' + email + '|' + net, 20, 86400 / 4);
   try { await rateLimit(c.env, 'loginmail:' + email, LOGIN_MAIL_PER_6H, 86400 / 4); }
   catch (e) { if (!(await hasMark(c.env, 'loginok:' + email + '|' + net))) throw e; }
-  const u = await c.env.DB.prepare("SELECT id, name, status FROM users WHERE email = ? AND status != 'deleted'").bind(email).first<{ id: string; name: string; status: string }>();
+  const u = await c.env.DB.prepare("SELECT id, name, status, role FROM users WHERE email = ? AND status != 'deleted'").bind(email).first<{ id: string; name: string; status: string; role: string }>();
+  if (await adminSiteGate(c) && (!u || u.role !== 'admin' || u.status !== 'active')) {
+    console.warn(JSON.stringify({ event: 'admin_login_refused', email, net }));
+    throw adminOnlyError();
+  }
   const lang = pageLang(c.req.raw), { handle, code } = await startCode(c.env, 'login', email, u?.id || null);
-  if (testMailbox(c.env, c.req.raw, email)) return c.json({ ok: true, challenge: handle, expires_in: Math.round(CODE_TTL_MS / 1000), test_code: u ? code : null });
+  if (c.get('site') !== 'admin' && testMailbox(c.env, c.req.raw, email)) return c.json({ ok: true, challenge: handle, expires_in: Math.round(CODE_TTL_MS / 1000), test_code: u ? code : null });
   const sent = u && code
     ? await sendAuthMail(c.env, email, lang, { kind: 'login_code', name: u.name, code })
-    : await sendAuthMail(c.env, email, lang, { kind: 'login_unknown', link: authLinks(c.get('origin'), email, safeNext(b.next)).signup });
+    : await sendAuthMail(c.env, email, lang, { kind: 'login_unknown', link: authLinks(c.get('reqOrigin') || c.get('origin'), email, safeNext(b.next)).signup });
   if (!sent) throw emailFailed();
   return c.json({ ok: true, challenge: handle, expires_in: Math.round(CODE_TTL_MS / 1000) });
 });
@@ -235,8 +258,9 @@ api.post('/auth/login/verify', async (c) => {
   if (!r.ok) throw r.reason === 'expired'
     ? new AppError(401, 'This code has expired or had too many wrong tries. Ask for a new code.', 'code_expired')
     : new AppError(401, 'That code is not right. Use the code in the latest email from us.', 'bad_email_code');
-  const u = await c.env.DB.prepare('SELECT status FROM users WHERE id = ?').bind(r.userId).first<{ status: string }>();
+  const u = await c.env.DB.prepare('SELECT status, role FROM users WHERE id = ?').bind(r.userId).first<{ status: string; role: string }>();
   if (u?.status !== 'active') throw forbidden('This account is suspended.');
+  if (await adminSiteGate(c) && u.role !== 'admin') throw adminOnlyError();
   await setMark(c.env, 'loginok:' + r.email + '|' + clientNet(c.req.raw), KNOWN_NET_S);
   await c.env.DB.prepare('UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?').bind(now(), r.userId).run();
   if (await twoFactorOn(c.env, r.userId)) return c.json({ ok: true, two_factor: true, challenge: await startChallenge(c.env, r.userId) });
@@ -245,11 +269,16 @@ api.post('/auth/login/verify', async (c) => {
 
 /** Signs this browser in as the account (its email code or link, and the authenticator code when two-factor is on, were checked; or a passkey). */
 async function signIn(c: Ctx, userId: string, method: 'email' | 'link' | 'passkey') {
-  await c.env.DB.prepare('UPDATE users SET last_seen_at = ? WHERE id = ?').bind(now(), userId).run();
+  const site = c.get('site'), t = now();
+  await c.env.DB.prepare('UPDATE users SET last_seen_at = ? WHERE id = ?').bind(t, userId).run();
   // Signing in replaces this browser's earlier sign-in, whoever it was: games still open on it (another tab, a reload)
   // stop at their next call instead of carrying on as the previous account.
-  await endPreviousLogin(c.env, c.req.raw);
-  c.header('set-cookie', await createSession(c.env, c.req.raw, userId, method));
+  await endPreviousLogin(c.env, c.req.raw, site);
+  for (const sc of await createSessionCookies(c.env, c.req.raw, userId, method, site)) c.header('set-cookie', sc, { append: true });
+  if (site === 'admin') {
+    await c.env.DB.prepare('INSERT INTO admin_log (admin_id, method, path, body, status, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .bind(userId, 'LOGIN', `/auth/${method}`, '', 200, t).run().catch(() => {});
+  }
   return { ok: true as const };
 }
 
@@ -267,14 +296,19 @@ api.post('/auth/login/code', async (c) => {
   if (!r.ok) throw r.reason === 'expired'
     ? new AppError(401, 'This sign-in timed out or had too many wrong codes. Start again with your email.', 'challenge_expired')
     : new AppError(401, 'That code is not right. Check the time on your phone, or use a recovery code.', 'bad_code');
-  const u = await c.env.DB.prepare('SELECT status FROM users WHERE id = ?').bind(r.userId).first<{ status: string }>();
+  const u = await c.env.DB.prepare('SELECT status, role FROM users WHERE id = ?').bind(r.userId).first<{ status: string; role: string }>();
   if (u?.status !== 'active') throw forbidden('This account is suspended.');
+  if (await adminSiteGate(c) && u.role !== 'admin') throw adminOnlyError();
   await signIn(c, r.userId, 'email');
   return c.json({ ok: true, used_recovery: r.kind === 'recovery', recovery_left: r.kind === 'recovery' ? (await twoFactorState(c.env, r.userId)).recovery_left : undefined });
 });
 
 // ----- passkeys (src/passkey.ts) -------------------------------------------------------------------------------------
-const rpOf = (c: Ctx) => ({ origin: c.get('origin'), rpId: new URL(c.get('origin')).hostname });
+const rpOf = (c: Ctx) => {
+  const sites = c.get('sites'), reqOrigin = c.get('reqOrigin') || c.get('origin');
+  const rpId = new URL(sites?.play || c.get('origin')).hostname;
+  return { origin: reqOrigin, rpId };
+};
 async function newPasskeyChallenge(c: Ctx, kind: 'register' | 'login' | 'confirm', userId: string | null) {
   const ch = token(32), t = now();
   await c.env.DB.batch([
@@ -323,19 +357,20 @@ api.post('/auth/passkey/login', async (c) => {
   const b = await c.req.json<{ credential?: AssertionJSON }>().catch(() => ({} as any));
   await rateLimit(c.env, 'pklogin:' + clientNet(c.req.raw), 60, 900);
   const userId = await checkPasskey(c, b.credential as AssertionJSON, 'login', null);
-  const u = await c.env.DB.prepare('SELECT status FROM users WHERE id = ?').bind(userId).first<{ status: string }>();
+  const u = await c.env.DB.prepare('SELECT status, role FROM users WHERE id = ?').bind(userId).first<{ status: string; role: string }>();
   if (u?.status !== 'active') throw forbidden('This account is suspended.');
+  if (await adminSiteGate(c) && u.role !== 'admin') throw adminOnlyError();
   return c.json(await signIn(c, userId, 'passkey'));
 });
 
 api.post('/auth/logout', async (c) => {
-  const t = sessionToken(c.req.raw), u = c.get('user');
+  const site = c.get('site'), t = sessionToken(c.req.raw, site), u = c.get('user');
   if (t) await c.env.DB.prepare('DELETE FROM sessions WHERE id = ?').bind(await sha256(t)).run();
   // the friends connection of this sign-in closes now, so this browser goes offline at once (src/social.ts)
   if (t && u && c.env.SOCIAL) await socialHub(c.env, u.id).closeLogin(await sha256(t)).catch(() => {});
   // and so do its workbench pages (src/acp.ts)
   if (t && u) await acpControl(c.env, u.id)?.closeLogin(await sha256(t)).catch(() => {});
-  c.header('set-cookie', sessionCookie(c.req.raw, '', 0));
+  for (const sc of sessionCookies(c.env, c.req.raw, '', 0, site)) c.header('set-cookie', sc, { append: true });
   return c.json({ ok: true });
 });
 // Passwords are gone: a page still open from before gets told what to do instead.
@@ -369,11 +404,11 @@ api.post('/guest-progress', async (c) => {
 // Sensitive changes need a fresh proof that the person at this sign-in is its owner: signing in counts for ten minutes,
 // and after that a code we email or one of the account's passkeys (src/email-auth.ts, confirmedUntil).
 export async function requireConfirmed(c: Ctx) {
-  if (!(await confirmedUntil(c.env, await loginIdOf(c.req.raw)))) throw new AppError(403, 'Confirm it is you first.', 'confirm_required');
+  if (!(await confirmedUntil(c.env, await loginIdOf(c.req.raw, c.get('site'))))) throw new AppError(403, 'Confirm it is you first.', 'confirm_required');
 }
 /** Ends every sign-in of this account except the one making the request. */
 async function endOtherSessions(c: Ctx, userId: string) {
-  const mine = await loginIdOf(c.req.raw);
+  const mine = await loginIdOf(c.req.raw, c.get('site'));
   const ended = (await c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND id != ?').bind(userId, mine || '').run()).meta.changes || 0;
   // the workbench pages of those sign-ins close now too (src/acp.ts)
   await acpControl(c.env, userId)?.endOtherLogins(mine).catch(() => {});
@@ -381,7 +416,7 @@ async function endOtherSessions(c: Ctx, userId: string) {
 }
 
 api.get('/account', async (c) => {
-  const u = requireUser(c), mine = await loginIdOf(c.req.raw), t = now();
+  const u = requireUser(c), mine = await loginIdOf(c.req.raw, c.get('site')), t = now();
   const [rows, sessTot, keys, v] = await Promise.all([
     c.env.DB.prepare('SELECT id, created_at, ua, method FROM sessions WHERE user_id = ? AND expires_at > ? ORDER BY created_at DESC LIMIT 50').bind(u.id, t).all<{ id: string; created_at: number; ua: string; method: string | null }>(),
     c.env.DB.prepare('SELECT COUNT(*) AS n FROM sessions WHERE user_id = ? AND expires_at > ?').bind(u.id, t).first<{ n: number }>(),
@@ -400,7 +435,7 @@ api.get('/account', async (c) => {
 });
 
 api.get('/account/sessions', async (c) => {
-  const u = requireUser(c), mine = await loginIdOf(c.req.raw), t = now();
+  const u = requireUser(c), mine = await loginIdOf(c.req.raw, c.get('site')), t = now();
   const pg = parsePage((k) => c.req.query(k), 10, 50);
   const [rows, tot] = await Promise.all([
     c.env.DB.prepare('SELECT id, created_at, ua, method FROM sessions WHERE user_id = ? AND expires_at > ? ORDER BY created_at DESC LIMIT ? OFFSET ?')
@@ -428,7 +463,7 @@ api.post('/account/confirm', async (c) => {
   if (!r.ok || r.userId !== u.id) throw r.ok || r.reason === 'bad_code'
     ? new AppError(401, 'That code is not right. Use the code in the latest email from us.', 'bad_email_code')
     : new AppError(401, 'This code has expired or had too many wrong tries. Ask for a new code.', 'code_expired');
-  const id = await loginIdOf(c.req.raw);
+  const id = await loginIdOf(c.req.raw, c.get('site'));
   if (id) await markConfirmed(c.env, id);
   return c.json({ ok: true, confirmed_until: await confirmedUntil(c.env, id) });
 });
@@ -436,7 +471,7 @@ api.post('/account/confirm/passkey', async (c) => {
   const u = requireUser(c), b = await c.req.json<{ credential?: AssertionJSON }>().catch(() => ({} as any));
   await rateLimit(c.env, 'confirmpk:' + u.id, 20, 900);
   await checkPasskey(c, b.credential as AssertionJSON, 'confirm', u.id);
-  const id = await loginIdOf(c.req.raw);
+  const id = await loginIdOf(c.req.raw, c.get('site'));
   if (id) await markConfirmed(c.env, id);
   return c.json({ ok: true, confirmed_until: await confirmedUntil(c.env, id) });
 });
@@ -581,7 +616,7 @@ api.post('/account/delete', async (c) => {
   const blocker = await deleteBlocker(c.env, u);
   if (blocker) throw new AppError(409, blocker, 'cannot_delete');
   await deleteAccount(c.env, u.id);
-  c.header('set-cookie', sessionCookie(c.req.raw, '', 0));
+  for (const sc of sessionCookies(c.env, c.req.raw, '', 0, c.get('site'))) c.header('set-cookie', sc, { append: true });
   return c.json({ ok: true });
 });
 
@@ -1048,7 +1083,7 @@ async function dropOldCover(env: Env, oldKey: string | null | undefined, newKey:
 api.get('/console/projects/:id/cover', async (c) => {
   const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
   c.header('cache-control', 'private, no-store');
-  return c.json({ cover: p.cover_key ? `${c.get('origin')}/api/media/${p.cover_key}` : null, spec: { width: COVER.width, height: COVER.height, max_bytes: COVER.max_bytes } });
+  return c.json({ cover: p.cover_key ? `${c.get('reqOrigin') || c.get('origin')}/api/media/${p.cover_key}` : null, spec: { width: COVER.width, height: COVER.height, max_bytes: COVER.max_bytes } });
 });
 api.put('/console/projects/:id/cover', async (c) => {
   const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
@@ -1065,7 +1100,7 @@ api.put('/console/projects/:id/cover', async (c) => {
   await dropOldCover(c.env, p.cover_key, key);   // the replaced cover is not kept (audit L5)
   await logEvent(c.env, p.id, 'cover', 'Cover uploaded from the console', null, u.name || u.id).catch(() => {});
   const chk = checkCover(bytes);
-  return c.json({ cover: `${c.get('origin')}/api/media/${key}`, size: chk.size, notes: chk.notes });
+  return c.json({ cover: `${c.get('reqOrigin') || c.get('origin')}/api/media/${key}`, size: chk.size, notes: chk.notes });
 });
 
 // Daily and weekly challenges (src/challenges.js): today's game with the day's board and the viewer's streak, and the
@@ -1674,7 +1709,7 @@ api.get('/media/*', async (c) => {
 });
 
 // ----- purchases + billing ---------------------------------------------------------------------
-async function checkout(c: Ctx, u: User, name: string, amount: number, metadata: Record<string, string>, back: string, digitalGoods = false, closeBy?: number, giftFor?: string) {
+async function checkout(c: Ctx, u: User, name: string, amount: number, metadata: Record<string, string>, back: string, digitalGoods = false, closeBy?: number, giftFor?: string, returnOrigin?: string) {
   // A build skill is final once bought: it shows in full the moment the payment succeeds and is never refunded. So is a
   // gift (src/gifts.ts): the friend gets the game the moment the payment succeeds, and gifts are never refunded.
   const skill = metadata.kind === 'skill', gift = metadata.kind === 'gift';
@@ -1683,7 +1718,7 @@ async function checkout(c: Ctx, u: User, name: string, amount: number, metadata:
     const o = await c.env.DB.prepare('SELECT u.status FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.id = ?').bind(metadata.project_id).first<{ status: string }>();
     if (o?.status !== 'active') throw new AppError(409, 'This game is not for sale right now.', 'not_for_sale');
   }
-  const origin = c.get('origin'), brand = (await getSettings(c.env)).brand_name || DEFAULT_BRAND;
+  const origin = c.get('origin'), backOrigin = returnOrigin || origin, brand = (await getSettings(c.env)).brand_name || DEFAULT_BRAND;
   const session = await stripe<{ id: string; url: string }>(c.env, 'POST', '/checkout/sessions', {
     // HearthCade is the seller of record and pays creators through Connect, which Stripe's Managed Payments (Stripe as
     // merchant of record) does not support; new Stripe accounts turn it on by default, so it is turned off per session.
@@ -1702,7 +1737,7 @@ async function checkout(c: Ctx, u: User, name: string, amount: number, metadata:
         : `I agree to the [Terms](${origin}/legal/terms) and want access to this game right away. I understand that I then lose my right to cancel within 14 days; ${brand}'s own [refund policy](${origin}/legal/refunds) still applies.` } } : {}),
     },
     ...(digitalGoods ? { consent_collection: { terms_of_service: 'required' } } : {}),
-    success_url: `${origin}${back}${back.includes('?') ? '&' : '?'}paid={CHECKOUT_SESSION_ID}`, cancel_url: `${origin}${back}`,
+    success_url: `${backOrigin}${back}${back.includes('?') ? '&' : '?'}paid={CHECKOUT_SESSION_ID}`, cancel_url: `${backOrigin}${back}`,
     ...(closeBy ? { expires_at: checkoutExpiry(closeBy) } : {}),
   });
   return c.json({ url: session.url });
@@ -1722,20 +1757,20 @@ api.post('/billing/license', async (c) => {
   if (u.creator) throw new AppError(409, 'You already have a valid creator license.', 'already');
   const o = offerOf(s, b.plan);
   if (o.cents === 0) { await grantLicense(c.env, s, u.id, o.plan, 'admin', `free:${o.plan}:${u.id}:${now()}`, 0); return c.json({ ok: true, granted: o.plan }); }
-  return checkout(c, u, `${s.brand_name} ${planName(o.plan, o.days)}`, o.cents, { kind: 'creator_fee', user_id: u.id, plan: o.plan }, '/license');
+  return checkout(c, u, `${s.brand_name} ${planName(o.plan, o.days)}`, o.cents, { kind: 'creator_fee', user_id: u.id, plan: o.plan }, '/license', false, undefined, undefined, c.get('sites')?.creator);
 });
 
 // ----- the Creator Store: build skills, free or sold, each under its game (src/skills.ts) -------------------------------
 api.get('/creator-store', async (c) => {
   c.header('cache-control', 'private, no-store');
   const pg = parsePage((k) => c.req.query(k), 24, 100);
-  return c.json(await storeList(c.env, c.get('origin'), c.get('user'), { query: c.req.query('q'), price: c.req.query('price'), sort: c.req.query('sort'), limit: pg.limit, offset: pg.offset }));
+  return c.json(await storeList(c.env, c.get('reqOrigin') || c.get('origin'), c.get('user'), { query: c.req.query('q'), price: c.req.query('price'), sort: c.req.query('sort'), limit: pg.limit, offset: pg.offset }));
 });
 api.get('/creator-store/:slug', async (c) => {
   c.header('cache-control', 'private, no-store');
   const lang = c.req.query('lang') || pageLang(c.req.raw);
   const count = c.req.query('count') !== '0';
-  return c.json(await storeItem(c.env, c.get('origin'), c.get('user'), c.req.param('slug'), count, lang));
+  return c.json(await storeItem(c.env, c.get('reqOrigin') || c.get('origin'), c.get('user'), c.req.param('slug'), count, lang));
 });
 api.post('/creator-store/:slug/copied', async (c) => {
   const u = c.get('user');
@@ -1750,7 +1785,7 @@ api.post('/creator-store/:slug/buy', async (c) => {
   if (await ownsSkill(c.env, u.id, p.id)) throw new AppError(409, 'You already own this build skill.', 'already');
   const live = await liveSkill(c.env, p);
   if (!live || live.generated) throw new AppError(409, 'This build skill is not written yet.', 'not_ready');
-  return checkout(c, u, `Build skill: ${p.title}`, p.skill_price_cents, { kind: 'skill', user_id: u.id, project_id: p.id }, `/creator-store/${p.slug}`, true);
+  return checkout(c, u, `Build skill: ${p.title}`, p.skill_price_cents, { kind: 'skill', user_id: u.id, project_id: p.id }, `/creator-store/${p.slug}`, true, undefined, undefined, c.get('sites')?.creator);
 });
 
 api.post('/games/:slug/buy', async (c) => {
@@ -2071,7 +2106,7 @@ api.post('/stripe/webhook', async (c) => {
 // Where earnings go and taking them out are money moves: both need a fresh proof it is the owner (audit H2), as passkeys,
 // two-factor and deleting the account do.
 api.post('/billing/payout-account', async (c) => {
-  const u = requireUser(c), origin = c.get('origin');
+  const u = requireUser(c), creatorOrigin = c.get('sites')?.creator || c.get('origin');
   await requireConfirmed(c);
   await rateLimit(c.env, 'payoutacct:' + u.id, 10, 3600);
   const b = await c.req.json<{ country?: string }>().catch(() => ({} as any));
@@ -2096,7 +2131,7 @@ api.post('/billing/payout-account', async (c) => {
   }
   const link = await stripeV2<{ url: string }>(c.env, 'POST', '/core/account_links', {
     account: acct,
-    use_case: { type: 'account_onboarding', account_onboarding: { collection_options: { fields: 'eventually_due' }, refresh_url: `${origin}/console/earnings?payout=retry`, return_url: `${origin}/console/earnings?payout=done` } },
+    use_case: { type: 'account_onboarding', account_onboarding: { collection_options: { fields: 'eventually_due' }, refresh_url: `${creatorOrigin}/console/earnings?payout=retry`, return_url: `${creatorOrigin}/console/earnings?payout=done` } },
   });
   return c.json({ url: link.url });
 });
@@ -2143,7 +2178,7 @@ const consoleProjectCard = (origin: string, p: Record<string, any>) => ({
 });
 
 api.get('/console/overview', async (c) => {
-  const u = requireUser(c), origin = c.get('origin');
+  const u = requireUser(c), origin = c.get('reqOrigin') || c.get('origin');
   const includeProjects = c.req.query('projects') !== '0';
   const [agg, projects, sales, skillSales, balance] = await Promise.all([
     c.env.DB.prepare(`SELECT COUNT(*) AS total_games,
@@ -2175,7 +2210,7 @@ api.get('/console/overview', async (c) => {
 });
 
 api.get('/console/projects', async (c) => {
-  const u = requireUser(c), origin = c.get('origin');
+  const u = requireUser(c), origin = c.get('reqOrigin') || c.get('origin');
   const pg = parsePage((k) => c.req.query(k), 20, 100);
   const q = (c.req.query('q') || '').trim().slice(0, 80);
   const status = String(c.req.query('status') || 'all');
@@ -2206,7 +2241,7 @@ api.get('/console/projects', async (c) => {
 });
 
 api.get('/console/projects/:id', async (c) => {
-  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id')), origin = c.get('origin'), db = c.env.DB;
+  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id')), origin = c.get('reqOrigin') || c.get('origin'), db = c.env.DB;
   const [versions, events, daily, errors, files, sales, vTot, evTot, erTot] = await Promise.all([
     db.prepare('SELECT * FROM versions WHERE project_id = ? ORDER BY n DESC LIMIT 30').bind(p.id).all<any>(),
     db.prepare('SELECT kind, detail, version, actor, created_at FROM events WHERE project_id = ? ORDER BY id DESC LIMIT 40').bind(p.id).all(),
@@ -2226,7 +2261,14 @@ api.get('/console/projects/:id', async (c) => {
   const s = await getSettings(c.env), trials = await trialStats(c.env, p.id);
   // The newest version's store-page metadata: what publishing still needs (field ids), and the age rating it works out to.
   const newest = versions.results[0], vm = newest ? await ensureVersionMeta(c.env, newest).catch(() => null) : null;
-  const metadata = newest ? { version: newest.n, required: s.metadata_required, missing: missingToPublish(vm?.meta, !!vm?.compat?.declared, JSON.parse(p.tags || '[]')).map((m) => m.split(' ')[0]), age: vm?.meta?.rating?.age ?? null, declared: vm?.meta?.declared ?? [] } : null;
+  const cov = listingCoverage(p);
+  const rawMissing = [
+    ...missingToPublish(vm?.meta, !!vm?.compat?.declared, JSON.parse(p.tags || '[]')).map((m) => m.split(' ')[0]),
+    ...missingBaseListing(p).map((m) => m.split(' ')[0]),
+    ...(!hasDesignedCover(p, newest) ? ['cover'] : []),
+    ...(cov.missing.length || cov.problems.length ? ['listing_translations'] : []),
+  ];
+  const metadata = newest ? { version: newest.n, required: s.metadata_required, missing: [...new Set(rawMissing)], age: vm?.meta?.rating?.age ?? null, declared: vm?.meta?.declared ?? [] } : null;
   const langsByVer = new Map<number, string[]>();
   for (const r of skillTrLangs.results) {
     const arr = langsByVer.get(r.version) || [];
@@ -2273,7 +2315,7 @@ api.get('/console/projects/:id', async (c) => {
 });
 
 api.get('/console/projects/:id/versions', async (c) => {
-  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id')), origin = c.get('origin');
+  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id')), origin = c.get('reqOrigin') || c.get('origin');
   const pg = parsePage((k) => c.req.query(k), 10, 50);
   const [rows, tot, s] = await Promise.all([
     c.env.DB.prepare('SELECT * FROM versions WHERE project_id = ? ORDER BY n DESC LIMIT ? OFFSET ?').bind(p.id, pg.limit, pg.offset).all<any>(),

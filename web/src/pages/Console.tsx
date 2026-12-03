@@ -44,7 +44,7 @@ export function Console() {
 
   return (
     <div className="wrap page">
-      <PageHeader eyebrow={t('Console', '控制台')} title={<>{t('Hello', '你好')}, {u.name}</>} />
+      <PageHeader eyebrow={t('Console', '控制台')} title={<>{t('Hello', '你好')}, {u.name}</>} actions={<Button to="/console/workbench" variant="primary">{t('Open Web Workbench', '打开网页工作台')} <em aria-hidden="true">→</em></Button>} />
 
       <div className="stack l">
         {/* the license itself lives on /license; the console only says so when a time-limited one is about to end */}
@@ -159,7 +159,7 @@ const ProtectNotice = () => (
 /** The console while it loads. `nag`: the two-factor nudge shows above the figures (known once the session is). */
 export const ConsoleSkeleton = ({ nag }: { nag?: boolean }) => (
   <Skeleton className="wrap page">
-    <PageHeader eyebrow={t('Console', '控制台')} title={<>{t('Hello', '你好')}, <SkT w={220} /></>} />
+    <PageHeader eyebrow={t('Console', '控制台')} title={<>{t('Hello', '你好')}, <SkT w={220} /></>} actions={<Button to="/console/workbench" variant="primary">{t('Open Web Workbench', '打开网页工作台')} <em aria-hidden="true">→</em></Button>} />
     <div className="stack l">
       {nag && <ProtectNotice />}
       <StatGrid>{[t('Games', '游戏'), t('Plays', '游玩次数'), t('Game sales', '游戏销量'), t('Skill sales', '技能销量'), t('Available', '可提现')].map((l, k) => <Stat key={k} label={l} value={<SkT w={[30, 56, 30, 30, 70][k]} />} sub={<SkT w={[50, 110, 90, 140, 90][k]} />} />)}</StatGrid>

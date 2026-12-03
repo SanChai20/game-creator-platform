@@ -17,12 +17,13 @@ import { skillGate } from './skills';
 import { publishGate } from './originality-check';
 import { missingToPublish } from '../web/src/tags';
 import { now, parseJson } from './util';
-import { LANG_NAMES_EN, listingCoverage } from './listing';
+import { hasDesignedCover, LANG_NAMES_EN, listingCoverage, missingBaseListing } from './listing';
 import { deviceProblems } from './platform-requirements.js';
 import { capGate } from './store-quality';
+import { checkCover, coverRules } from './cover-spec.js';
 
 /** The ruleset's version. Bump it whenever a rule is added or tightened; each stored outcome names the one it used. */
-export const RULESET = '2026-11-30.1';
+export const RULESET = '2026-12-03.1';
 
 export type GateMode = 'publish' | 'rollback' | 'restore';
 export type RuleStatus = 'pass' | 'fail' | 'waived' | 'skipped';
@@ -50,8 +51,9 @@ export const RULES: { id: string; title: string; modes: GateMode[]; waivable: bo
   { id: 'verified', title: 'It passed verification', modes: ['publish', 'rollback', 'restore'], waivable: true, what: 'The automated browser check passed (boots with GCP.ready(), keeps answering, a real picture, survives input, serves every file, no uncaught errors, stays on the page, keeps running on an emulated iPhone and iPad through taps and a drag, and is playable: it reacts to the player\'s input, keeps running through bot play (random keys, clicks, drags and taps); a score or an ending is optional and only lifts its ranking), or a person approved a version the browser could not run. An admin can waive only checks a verifier can get wrong; boot, conduct, originality and content failures stand.' },
   { id: 'current_checks', title: 'It was verified against today\'s requirements', modes: ['publish'], waivable: true, what: 'A new release must have been checked by every verification check the platform runs today: the frame hand-over (capture, advice only), the phone and tablet pass, and the rest. A version verified before a check existed is deployed again first.' },
   { id: 'every_device', title: 'It is playable on computers, and by touch on the tablets and phones it lists', modes: ['publish'], waivable: false, what: 'Every game on the platform must be playable on computers: requirements.devices lists desktop, and a computer player can play with a keyboard or a mouse. Tablets and phones are the game\'s choice; when it lists them, a phone or tablet player can play by touch (touch controls of the game\'s own, or the platform\'s on-screen controls standing in for its keys). The store shows a game only to players on a device it lists. Which way up the game is played (landscape, portrait or both) is the game\'s own design choice and is not part of this.' },
-  { id: 'metadata', title: 'Its store metadata is complete', modes: ['publish'], waivable: true, what: 'Genre, 2 to 8 tags, requirements, languages, players and content descriptors are on record.' },
-  { id: 'listing_languages', title: 'Its store listing is in every language it is played in', modes: ['publish'], waivable: true, what: 'Everything about the game outside the game follows the player\'s platform language. For every platform language (English, Simplified and Traditional Chinese, Japanese, Korean, Spanish) the version declares in languages, the store listing has the title, and the tagline and description when the game\'s own listing has them, in that language (game_metadata listing_translations; a cover per language is optional, update_project covers).' },
+  { id: 'metadata', title: 'Its store metadata is complete', modes: ['publish'], waivable: true, what: 'Genre, 2 to 8 tags, listing_language, non-empty plain-text tagline, description and controls, requirements, languages, players and content descriptors are on record.' },
+  { id: 'store_cover', title: 'It has a designed 16:9 store cover', modes: ['publish'], waivable: true, what: 'A designed 16:9 cover image (1920x1080 recommended, at least 1280x720, png/jpg/webp under 2 MB, safe area x 30%–80%, y 12%–86%) is set with update_project {cover}. The automatic verification screenshot cannot be used as the store cover. Localized covers per language (update_project {covers}) are recommended whenever the cover includes title text.' },
+  { id: 'listing_languages', title: 'Its store listing is in all 6 platform languages', modes: ['publish'], waivable: true, what: 'Everything about the game outside the game follows the player\'s platform language. All 6 platform languages (English, Simplified and Traditional Chinese, Japanese, Korean, Spanish) must have non-empty plain-text title, tagline, description and controls in game_metadata {listing_translations} (with tagline not repeating title, and no Markdown or HTML). Per-language covers (update_project {covers}) are recommended whenever the cover shows text.' },
   { id: 'publish_cap', title: 'It fits the creator\'s weekly cap on new games', modes: ['publish'], waivable: true, what: 'A creator can put a few new games live in any 7 days (3 by default), one more for each of their live games that players rate well (5 or more ratings averaging 4 stars), up to 10. Updates to games that are already live are never limited.' },
   { id: 'storage', title: 'It fits the game\'s storage', modes: ['publish'], waivable: false, what: 'All of its files fit the game\'s storage and file count. An admin can give the game more storage instead.' },
   { id: 'build_skill', title: 'Its build skill is up to date', modes: ['publish'], waivable: true, what: 'A game that shares its build skill in the Creator Store has one written for this exact version: canonical base in English only, plus translations for every other platform language (zh, zh-TW, ja, ko, es).' },
@@ -186,15 +188,64 @@ export async function releaseGate(env: Env, p: Project, v: Version, input: GateI
   } else rule('every_device', null);
 
   if (has('metadata') && s.metadata_required) {
-    const { compat, meta } = await ensureVersionMeta(env, v), missing = missingToPublish(meta, compat.declared, JSON.parse(p.tags || '[]'));
-    rule('metadata', missing.length ? { code: 'metadata_incomplete', http: 409, missing, reason: `Version ${v.n} cannot be published until its store metadata is complete. Missing: ${missing.join('; ')}.`, fix: 'game_metadata {project} shows the checklist; declare each field with game_metadata {action: "declare", …}. Build fields (requirements, languages, players, content) are frozen with a version, so deploy_preview again after declaring them.' } : null);
+    const { compat, meta } = await ensureVersionMeta(env, v);
+    const missing = [...missingToPublish(meta, compat.declared, JSON.parse(p.tags || '[]')), ...missingBaseListing(p)];
+    rule('metadata', missing.length ? { code: 'metadata_incomplete', http: 409, missing, reason: `Version ${v.n} cannot be published until its store metadata is complete. Missing or invalid: ${missing.join('; ')}.`, fix: 'game_metadata {project} shows the checklist; declare each field with game_metadata {action: "declare", …}. Build fields (requirements, languages, players, content) are frozen with a version, so deploy_preview again after declaring them; base listing fields (title, tagline, description, controls, listing_language, genre, tags) apply immediately without redeploying.' } : null);
   } else rule('metadata', null);
 
+  if (has('store_cover') && s.metadata_required) {
+    let fail: Omit<RuleOutcome, 'id' | 'title' | 'status' | 'waivable'> | null = null;
+    if (!hasDesignedCover(p, v)) {
+      fail = {
+        code: 'cover_missing', http: 409,
+        reason: `Version ${v.n} cannot be published without a designed 16:9 store cover (the automatic verification screenshot cannot be used as the store cover).`,
+        fix: `Design a 1920x1080 (at least 1280x720) 16:9 cover image (png/jpg/webp under 2 MB), upload it to the workspace, and call update_project ${JSON.stringify({ project: p.id, cover: 'cover.png' })}. If the cover contains text, also set covers per language. ${coverRules()}`,
+      };
+    } else {
+      const obj = await env.FILES.get(p.cover_key!, { range: { offset: 0, length: 65536 } });
+      if (!obj) {
+        fail = {
+          code: 'cover_missing', http: 409,
+          reason: `Version ${v.n}'s store cover file (${p.cover_key}) is missing from storage.`,
+          fix: `Upload a 1920x1080 (at least 1280x720) 16:9 cover image and call update_project ${JSON.stringify({ project: p.id, cover: 'cover.png' })}. ${coverRules()}`,
+        };
+      } else {
+        const bytes = typeof (obj as { arrayBuffer?: () => Promise<ArrayBuffer> }).arrayBuffer === 'function'
+          ? new Uint8Array(await (obj as { arrayBuffer: () => Promise<ArrayBuffer> }).arrayBuffer())
+          : (obj as unknown as { body?: unknown }).body instanceof Uint8Array ? (obj as unknown as { body: Uint8Array }).body : null;
+        if (bytes) {
+          const chk = checkCover(bytes);
+          if (!chk.ok) {
+            fail = {
+              code: 'cover_invalid', http: 409,
+              reason: `Version ${v.n}'s store cover failed size/aspect checks: ${chk.notes.join(' ')}`,
+              fix: `Replace it with a valid 16:9 cover (>= 1280x720, 1920x1080 recommended, png/jpg/webp under 2 MB) via update_project ${JSON.stringify({ project: p.id, cover: 'cover.png' })}. ${coverRules()}`,
+            };
+          }
+        }
+      }
+    }
+    rule('store_cover', fail);
+  } else rule('store_cover', null);
+
   if (has('listing_languages') && s.metadata_required) {
-    const { meta } = await ensureVersionMeta(env, v), cov = listingCoverage(p, meta?.languages);
-    const list = cov.missing.map((m) => `${LANG_NAMES_EN[m.lang]} (${m.lang}): ${m.fields.join(', ')}`);
-    const example = Object.fromEntries(cov.missing.map((m) => [m.lang, Object.fromEntries(m.fields.map((f) => [f, '…']))]));
-    rule('listing_languages', cov.missing.length ? { code: 'listing_untranslated', http: 409, missing: list, reason: `Version ${v.n} is played in ${cov.supported.map((l) => LANG_NAMES_EN[l]).join(', ')}, but the store listing (written in ${cov.lang}) is missing ${list.join('; ')}. Players whose platform language is one of those would see the game's name and description in another language.`, fix: `Translate the listing faithfully and call game_metadata ${JSON.stringify({ project: p.id, action: 'declare', listing_translations: example })}. Set listing_language too if the game's own listing is not in ${cov.lang}. No deploy is needed; publish again afterwards.` } : null);
+    const cov = listingCoverage(p);
+    const items = [
+      ...cov.missing.map((m) => `${LANG_NAMES_EN[m.lang]} (${m.lang}): missing ${m.fields.join(', ')}`),
+      ...cov.problems.map((x) => `${LANG_NAMES_EN[x.lang]} (${x.lang}): ${x.message}`),
+    ];
+    const exampleMap: Record<string, Record<string, string>> = {};
+    for (const m of cov.missing) {
+      exampleMap[m.lang] = Object.fromEntries(m.fields.map((f) => [f, '…']));
+    }
+    for (const x of cov.problems) {
+      exampleMap[x.lang] = { ...(exampleMap[x.lang] || {}), [x.field]: '…' };
+    }
+    rule('listing_languages', items.length ? {
+      code: 'listing_untranslated', http: 409, missing: items,
+      reason: `Version ${v.n} requires complete plain-text store listings (title, tagline, description, controls) in all 6 platform languages (${cov.supported.map((l) => LANG_NAMES_EN[l]).join(', ')}). Base listing language is ${cov.lang}. Gaps: ${items.join('; ')}.`,
+      fix: `Translate and provide plain text for all missing/invalid fields and call game_metadata ${JSON.stringify({ project: p.id, action: 'declare', listing_translations: exampleMap })}. Also set localized covers via update_project {covers} if your cover contains title text. No redeploy is needed; call publish again afterwards.`,
+    } : null);
   } else rule('listing_languages', null);
 
   const over = has('storage') ? overBudget(s, p, v.bytes, v.file_count) : null;
