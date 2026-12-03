@@ -47,9 +47,10 @@ export function Home() {
       <div className="wrap">
         <header className="store-top">
           <StoreIntro />
-          <Stats s={d.stats} />
         </header>
-        <Spotlight games={spot} />
+      </div>
+      <Spotlight games={spot} stats={d.stats} />
+      <div className="wrap">
         {/* signed in: the account's own Continue row (every device); signed out, or nothing played yet: this browser's */}
         {user && <ContinueRow />}
         <Since newCount={newCount} since={since} recent={!user} />
@@ -57,23 +58,28 @@ export function Home() {
             game is seen before its release */}
         <ComingSoonShelf />
         <Cartridges list={d.genres} compact max={6} />
-        {/* the lists with tabs, and beside them the picks from this player's own history (src/recommend.js); for
-            visitors and new players the lists take the full width with the preview of the game in focus */}
-        <div className="home-pair home-lists">
-          <TabbedLists title={NOTEWORTHY()} tabs={[
-            { key: 'trending', label: t('Trending', '热门'), to: '/browse', games: more.length >= 5 ? more : sh.trending },
-            { key: 'new', label: t('New releases', '新品'), to: '/browse?sort=new', games: sh.new },
-            { key: 'top', label: t('Top rated', '好评'), to: '/browse?sort=top', games: sh.top },
-            { key: 'free', label: t('Free', '免费'), to: '/browse?price=free', games: sh.free },
-          ]} />
-          <ForYouShelf />
+      </div>
+      {/* Full-bleed Obsidian Gallery Band: charts, recommendations, jams & curated staff lists */}
+      <section className="band-ink ink">
+        <div className="wrap">
+          <div className="home-pair home-lists">
+            <TabbedLists title={NOTEWORTHY()} tabs={[
+              { key: 'trending', label: t('Trending', '热门'), to: '/browse', games: more.length >= 5 ? more : sh.trending },
+              { key: 'new', label: t('New releases', '新品'), to: '/browse?sort=new', games: sh.new },
+              { key: 'top', label: t('Top rated', '好评'), to: '/browse?sort=top', games: sh.top },
+              { key: 'free', label: t('Free', '免费'), to: '/browse?price=free', games: sh.free },
+            ]} />
+            <ForYouShelf />
+          </div>
+          {/* today's daily challenge and the week's shared goal (src/challenges.js) */}
+          <ChallengesCard />
+          {/* the platform's jam or festival that is on now (src/jams.js) */}
+          <JamShelf />
+          {/* lists of games the staff put together (src/collections.js) */}
+          <StaffLists />
         </div>
-        {/* today's daily challenge and the week's shared goal (src/challenges.js) */}
-        <ChallengesCard />
-        {/* the platform's jam or festival that is on now (src/jams.js) */}
-        <JamShelf />
-        {/* lists of games the staff put together (src/collections.js) */}
-        <StaffLists />
+      </section>
+      <div className="wrap">
         {/* short lists in pairs: on sale, playing now, this week's trending and the New shelf (src/store-quality.ts) */}
         <div className="home-quad">
           {!!sh.sale?.length && <Shelf list title={t('On sale', '限时特价')} to="/browse?price=sale" games={sh.sale} />}
@@ -89,7 +95,7 @@ export function Home() {
 
 const NOTEWORTHY = () => t('New and noteworthy', '新鲜热门');
 const StoreIntro = () => (
-  <div className="store-intro">
+  <div className="store-intro ts-enter">
     <h1>{t('Web games made by creators', '创作者与 AI 智能体')} <span className="hl">{t('and their AI agents', '打造的网页游戏')}</span></h1>
     <p>{t('Every one runs in your browser. Nothing to install, nothing to wait for.', '每一款都在浏览器里运行，无需安装，即点即玩。')}</p>
   </div>
@@ -98,20 +104,24 @@ const StoreIntro = () => (
 /** The front page while /api/home is on its way: the same intro and key numbers, the carousel, the categories, the
  *  tabbed lists, the paired short lists and the queue, in the order and size the loaded page has them. */
 export const HomeSkeleton = () => (
-  <Skeleton className="store"><div className="wrap">
-    <header className="store-top"><StoreIntro /><Stats /></header>
+  <Skeleton className="store">
+    <div className="wrap"><header className="store-top"><StoreIntro /></header></div>
     <SkSpotlight />
-    <section className="carts compact"><SkSectionHead title={t('Browse by category', '按分类浏览')} all={t('All categories', '全部分类')} /><div className="cat-pills">{Array.from({ length: 6 }, (_, i) => <span key={i} className="cat-pill"><span className="cat-pill-dot" aria-hidden="true" /><b><SkT w={56} /></b></span>)}</div></section>
-    <SkTabbedLists title={NOTEWORTHY()} tabs={[t('Trending', '热门'), t('New releases', '新品'), t('Top rated', '好评'), t('Free', '免费')]} more={t('See more', '查看更多')} />
-    <div className="home-quad">
-      {[t('Playing right now', '正在热玩'), t('Trending this week', '本周热门')].map((title) => (
-        <section key={title} className="shelf mini"><SkSectionHead title={title} all={t('See all', '查看全部')} /><div className="mini-list surface">{Array.from({ length: 4 }, (_, i) => <span key={i} className="mini-row"><span className="thumb sk" /><span className="grow"><b><SkT w={110} /></b><small><SkT w={70} /></small></span></span>)}</div></section>
-      ))}
+    <div className="wrap">
+      <section className="carts compact"><SkSectionHead title={t('Browse by category', '按分类浏览')} all={t('All categories', '全部分类')} /><div className="cat-tiles">{Array.from({ length: 6 }, (_, i) => <span key={i} className="cat-tile surface"><span className="cat-tile-art sk" /><span className="cat-tile-foot"><span className="cat-pill-dot" aria-hidden="true" /><b><SkT w={56} /></b></span></span>)}</div></section>
     </div>
-    <div className="qband surface" aria-hidden="true">
-      <span className="qband-fan">{[0, 1, 2].map((k) => <span key={k} className={'q' + k} />)}</span>
-      <span className="grow"><span className="eyebrow sig">{t('Your discovery queue', '你的探索队列')}</span><b><SkT w="min(420px, 80%)" /></b><small>{t('One at a time, with the facts that matter. Skip what you do not fancy.', '一次一款，只看重点，不喜欢就跳过。')}</small></span>
-      <span className="btn btn-primary">{t('Start the queue', '开始探索')} <em>→</em></span>
+    <section className="band-ink ink"><div className="wrap"><SkTabbedLists title={NOTEWORTHY()} tabs={[t('Trending', '热门'), t('New releases', '新品'), t('Top rated', '好评'), t('Free', '免费')]} more={t('See more', '查看更多')} /></div></section>
+    <div className="wrap">
+      <div className="home-quad">
+        {[t('Playing right now', '正在热玩'), t('Trending this week', '本周热门')].map((title) => (
+          <section key={title} className="shelf mini"><SkSectionHead title={title} all={t('See all', '查看全部')} /><div className="mini-list surface">{Array.from({ length: 4 }, (_, i) => <span key={i} className="mini-row"><span className="thumb sk" /><span className="grow"><b><SkT w={110} /></b><small><SkT w={70} /></small></span></span>)}</div></section>
+        ))}
+      </div>
+      <div className="qband surface" aria-hidden="true">
+        <span className="qband-fan">{[0, 1, 2].map((k) => <span key={k} className={'q' + k} />)}</span>
+        <span className="grow"><span className="eyebrow sig">{t('Your discovery queue', '你的探索队列')}</span><b><SkT w="min(420px, 80%)" /></b><small>{t('One at a time, with the facts that matter. Skip what you do not fancy.', '一次一款，只看重点，不喜欢就跳过。')}</small></span>
+        <span className="btn btn-primary">{t('Start the queue', '开始探索')} <em>→</em></span>
+      </div>
     </div>
-  </div></Skeleton>
+  </Skeleton>
 );

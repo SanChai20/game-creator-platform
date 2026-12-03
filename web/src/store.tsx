@@ -163,49 +163,58 @@ function pickLabel(g: GameCard, i: number): string {
   return g.featured ? t('Featured', '精选') : i === 0 ? t('#1 this week', '本周第一') : t('Trending', '热门');
 }
 
-export function Spotlight({ games }: { games: GameCard[] }) {
-  const picks = games.slice(0, 6).map(shown), [i, setI] = useState(0), [paused, setPaused] = useState(false);
+export function Spotlight({ games, stats }: { games: GameCard[]; stats?: StoreStats }) {
+  const picks = games.slice(0, 6).map(shown), [i, setI] = useState(0), [paused, setPaused] = useState(false), [manualPause, setManualPause] = useState(false);
   const calm = useMemo(still, []);
   useEffect(() => {
-    if (calm || paused || picks.length < 2) return;
+    if (calm || paused || manualPause || picks.length < 2) return;
     const tm = setTimeout(() => setI((v) => (v + 1) % picks.length), 8000);
     return () => clearTimeout(tm);
-  }, [i, paused, calm, picks.length]);
+  }, [i, paused, manualPause, calm, picks.length]);
   if (!picks.length) return null;
   const g = picks[Math.min(i, picks.length - 1)], rar = rarity(g), R = RARITY[rar], step = (d: number) => setI((v) => (v + d + picks.length) % picks.length);
   const to = `/g/${g.slug}`, trial = trialOf(g);
   return (
-    <section className="spot" aria-roledescription={t('carousel', '轮播')} aria-label={t('Today\'s picks', '今日推荐')}>
-      <SectionHead title={t('Today\'s picks', '今日推荐')}>
-        {picks.length > 1 && (
-          <div className="hero-step">
-            <div className="hero-dots" role="tablist" aria-label={t('Today\'s picks', '今日推荐')}>
-              {picks.map((p, idx) => (
-                <button key={p.id} type="button" role="tab" aria-selected={idx === i}
-                  className={'hero-dot' + (idx === i ? ' on' : '')}
-                  aria-label={t('Pick {n}', '第 {n} 个推荐', { n: idx + 1 })}
-                  onClick={() => setI(idx)} />
-              ))}
-            </div>
-            <span className="num" aria-hidden="true">{String(i + 1).padStart(2, '0')}<em> / {String(picks.length).padStart(2, '0')}</em></span>
-            <button type="button" onClick={() => step(-1)} aria-label={t('Previous', '上一个')}>‹</button>
-            <button type="button" onClick={() => step(1)} aria-label={t('Next', '下一个')}>›</button>
-          </div>
-        )}
-      </SectionHead>
-      <div className="hero ink" style={hue(g.tags[0])} onMouseEnter={() => setPaused(true)} onMouseLeave={() => setPaused(false)} onFocus={() => setPaused(true)} onBlur={() => setPaused(false)}>
+    <section className="spot spot-full" aria-roledescription={t('carousel', '轮播')} aria-label={t('Today\'s picks', '今日推荐')}>
+      <div className="hero hero-cinema ink" style={hue(g.tags[0])} onMouseEnter={() => setPaused(true)} onMouseLeave={() => setPaused(false)} onFocus={() => setPaused(true)} onBlur={() => setPaused(false)}>
         <Link to={to} className="hero-art" key={'a' + g.id} tabIndex={-1} aria-hidden="true">
           <span className="art" style={g.cover ? undefined : artStyle(g.slug)}>{g.cover && <CoverImg g={g} src={g.cover} />}<MatureTag g={g} /></span>
         </Link>
-        <div className="hero-body" key={'b' + g.id} aria-live={paused ? 'polite' : 'off'}>
-          <span className="stick">{pickLabel(g, i)}</span>
-          <h2><Link to={to}>{g.title}</Link></h2>
-          {blurb(g) && <p className="lede">{blurb(g)}</p>}
-          <div className="hero-tags" style={{ '--rc': R.color } as CSSProperties}>{rar !== 'common' && <span className="rar" title={rarityHint()}>{R.name()}</span>}{g.tags.slice(0, 3).map((x) => <span key={x} className="gtag" style={hue(x)}>{genreName(x)}</span>)}<span className="hero-by">{g.author_id ? <Link to={creatorPath(g.author_id)}>{g.author}</Link> : g.author} · <Verdict g={g} /></span></div>
-          <div className="hero-buy">
-            <Link to={to} className="btn btn-primary btn-lg">{g.price_cents > 0 ? t('View game', '查看游戏') : <><i className="play-tri" aria-hidden="true" />{t('Play free', '免费游玩')}</>}</Link>
-            <PriceTag g={g} className="hero-price" /><SaleTag g={g} />
-            {!!trial && <span className="trial-tag">{trialLabel(trial)}</span>}
+        <div className="wrap hero-stage-wrap">
+          <div className="hero-body ts-enter" key={'b' + g.id} aria-live={paused || manualPause ? 'polite' : 'off'}>
+            <div className="hero-kicker-row">
+              <span className="stick">{pickLabel(g, i)}</span>
+              <span className="hero-spotlight-tag">{t('Today\'s picks', '今日推荐')}</span>
+            </div>
+            <h2><Link to={to}>{g.title}</Link></h2>
+            {blurb(g) && <p className="lede">{blurb(g)}</p>}
+            <div className="hero-tags" style={{ '--rc': R.color } as CSSProperties}>{rar !== 'common' && <span className="rar" title={rarityHint()}>{R.name()}</span>}{g.tags.slice(0, 3).map((x) => <span key={x} className="gtag" style={hue(x)}>{genreName(x)}</span>)}<span className="hero-by">{g.author_id ? <Link to={creatorPath(g.author_id)}>{g.author}</Link> : g.author} · <Verdict g={g} /></span></div>
+            <div className="hero-buy">
+              <Link to={to} className="btn btn-primary btn-lg">{g.price_cents > 0 ? t('View game', '查看游戏') : <><i className="play-tri" aria-hidden="true" />{t('Play free', '免费游玩')}</>}</Link>
+              <PriceTag g={g} className="hero-price" /><SaleTag g={g} />
+              {!!trial && <span className="trial-tag">{trialLabel(trial)}</span>}
+            </div>
+          </div>
+          <div className="hero-dock">
+            {picks.length > 1 && (
+              <div className="hero-step">
+                <div className="hero-dots" role="tablist" aria-label={t('Today\'s picks', '今日推荐')}>
+                  {picks.map((p, idx) => (
+                    <button key={p.id} type="button" role="tab" aria-selected={idx === i}
+                      className={'hero-dot' + (idx === i ? ' on' : '')}
+                      aria-label={t('Pick {n}', '第 {n} 个推荐', { n: idx + 1 })}
+                      onClick={() => setI(idx)} />
+                  ))}
+                </div>
+                <span className="num" aria-hidden="true">{String(i + 1).padStart(2, '0')}<em> / {String(picks.length).padStart(2, '0')}</em></span>
+                <button type="button" onClick={() => step(-1)} aria-label={t('Previous', '上一个')}>‹</button>
+                <button type="button" onClick={() => step(1)} aria-label={t('Next', '下一个')}>›</button>
+                <button type="button" className="hero-pause" aria-pressed={manualPause} onClick={() => setManualPause((m) => !m)} aria-label={manualPause ? t('Resume rotation', '继续轮播') : t('Pause rotation', '暂停轮播')}>
+                  {manualPause ? t('Play', '继续') : t('Pause', '暂停')}
+                </button>
+              </div>
+            )}
+            <Stats s={stats} dock />
           </div>
         </div>
       </div>
@@ -216,7 +225,7 @@ export function Spotlight({ games }: { games: GameCard[] }) {
 // ---- key numbers --------------------------------------------------------------------------------
 export interface StoreStats { games: number; new_week: number; playing: number; creators: number }
 /** The store's key numbers. Without `s` (still loading) the figures are outlines under their real labels. */
-export function Stats({ s }: { s?: StoreStats }) {
+export function Stats({ s, dock }: { s?: StoreStats; dock?: boolean }) {
   const v = (n: number, w: number) => (s ? num(n) : <SkT w={w} />);
   const items: [ReactNode, string, string][] = [
     [v(s?.games ?? 0, 40), t('web games', '款网页游戏'), '/browse'],
@@ -224,9 +233,10 @@ export function Stats({ s }: { s?: StoreStats }) {
     [v(s?.new_week ?? 0, 22), t('new this week', '本周新上架'), '/browse?sort=new'],
     [v(s?.creators ?? 0, 22), t(s?.creators === 1 ? 'creator' : 'creators', '位创作者'), '/create'],
   ];
-  if (!s) return <div className="kpis" aria-hidden="true">{items.map(([b, l], k) => <span key={k} className="kpi"><b className="num">{b}</b><span>{l}</span></span>)}</div>;
+  const cls = 'kpis' + (dock ? ' kpis-dock' : '');
+  if (!s) return <div className={cls} aria-hidden="true">{items.map(([b, l], k) => <span key={k} className="kpi"><b className="num">{b}</b><span>{l}</span></span>)}</div>;
   return (
-    <div className="kpis">{items.map(([v, l, to], k) => (
+    <div className={cls}>{items.map(([v, l, to], k) => (
       <Link key={k} to={to} className={'kpi' + (k === 1 && s.playing > 0 ? ' is-live' : '') + (k === 1 && !s.playing ? ' is-zero' : '')}><b className="num"><CountUp value={v} /></b><span>{l}</span></Link>
     ))}</div>
   );
@@ -344,17 +354,29 @@ export function Cartridges({ n, list, title, to, max = 12, compact }: { n?: stri
   return (
     <section className={'carts' + (compact ? ' compact' : '')}>
       <SectionHead n={n} title={title || t('Browse by category', '按分类浏览')} to={to ?? '/categories'} more={t('All categories', '全部分类')} />
-      {compact ? (
-        <div className="cat-pills">
-          {list.slice(0, max).map((g) => (
-            <Link key={g.tag} to={`/c/${encodeURIComponent(g.tag)}`} className="cat-pill" style={hue(g.tag)}>
-              <span className="cat-pill-dot" aria-hidden="true" />
-              <b className="clip">{genreName(g.tag)}</b>
-              <small className="num">{num(g.n)}</small>
-            </Link>
-          ))}
-        </div>
-      ) : (
+      {compact ? (() => {
+        const used = new Set<string>();
+        return (
+          <div className="cat-tiles">
+            {list.slice(0, max).map((g) => {
+              const cover = g.covers?.find((c) => !used.has(c)) ?? g.covers?.[0];
+              if (cover) used.add(cover);
+              return (
+                <Link key={g.tag} to={`/c/${encodeURIComponent(g.tag)}`} className="cat-tile surface" style={hue(g.tag)}>
+                  <span className="cat-tile-art" aria-hidden="true">
+                    {cover ? <img src={cover} alt="" loading="lazy" decoding="async" /> : <span className="cat-tile-blank" />}
+                  </span>
+                  <span className="cat-tile-foot">
+                    <span className="cat-pill-dot" aria-hidden="true" />
+                    <b className="clip">{genreName(g.tag)}</b>
+                    <small className="num">{num(g.n)}</small>
+                  </span>
+                </Link>
+              );
+            })}
+          </div>
+        );
+      })() : (
         <div className="cart-grid">{list.slice(0, max).map((g) => <Cartridge key={g.tag} g={g} />)}</div>
       )}
     </section>

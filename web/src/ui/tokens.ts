@@ -32,7 +32,7 @@ export const night: Theme = {
   good: '#38d49a', bad: '#ff6e63', warn: '#f5ad42', info: '#66a8ff',
 };
 /** Colours that are the same in both themes: the scene ramp, chart series and rarity marks. */
-export const hue = { cream: '#fff0df', peach: '#ff9e6d', flare: '#d83814', wine: '#6e1d0e', lilac: '#7c8ce8', plum: '#26203a', gold: '#e09b18', mint: '#28c089' } as const;
+export const hue = { cream: '#fff0df', peach: '#ff9e6d', flare: '#d83814', wine: '#6e1d0e', lilac: '#4c82c3', plum: '#1b2636', gold: '#e09b18', mint: '#28c089' } as const;
 /** Deep Studio Teal ramp for the Creator site while keeping neutral surfaces and ink cohesive. */
 export const creatorHue = { cream: '#dcf8f5', peach: '#63d6cc', flare: '#0b6e68', wine: '#0e3f42', lilac: '#7dd3fc', plum: '#112530', gold: '#e09b18', mint: '#28c089' } as const;
 export const creatorDay = { accent: '#0b6e68', accentHi: '#128a83', accentLo: '#085651', accentText: '#09635e', onAccent: '#ffffff' } as const;
@@ -84,7 +84,7 @@ export const size = {
 
 export const space = { 1: '4px', 2: '8px', 3: '12px', 4: '16px', 5: '20px', 6: '24px', 7: '32px', 8: '40px', 9: '56px', 10: '80px', 11: '120px' } as const;
 export const radius = { xs: '6px', sm: '8px', md: '12px', lg: '16px', xl: '18px', '2xl': '24px', pill: '999px' } as const;
-export const motion = { ease: 'cubic-bezier(0.23, 1, 0.32, 1)', drawer: 'cubic-bezier(0.32, 0.72, 0, 1)', fast: '150ms', base: '220ms', slow: '360ms' } as const;
+export const motion = { ease: 'cubic-bezier(0.23, 1, 0.32, 1)', enter: 'cubic-bezier(0.22, 1, 0.36, 1)', drawer: 'cubic-bezier(0.32, 0.72, 0, 1)', fast: '150ms', base: '220ms', slow: '360ms' } as const;
 export const layout = { wrap: '1320px', gutter: 'max(clamp(16px, 4vw, 48px), env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px))', nav: '74px' } as const;
 export const z = { nav: 50, sticky: 20, modal: 120, toast: 200 } as const;
 export const shadow = {
@@ -110,7 +110,7 @@ const shared: Record<string, string | number> = {
   ...Object.fromEntries(Object.entries(size).map(([k, v]) => ['fs-' + k, v])),
   ...Object.fromEntries(Object.entries(space).map(([k, v]) => ['sp-' + k, v])),
   ...Object.fromEntries(Object.entries(radius).map(([k, v]) => ['r-' + k, v])),
-  ease: motion.ease, 'ease-drawer': motion.drawer, 'dur-fast': motion.fast, dur: motion.base, 'dur-slow': motion.slow,
+  ease: motion.ease, 'ease-enter': motion.enter, 'ease-drawer': motion.drawer, 'dur-fast': motion.fast, dur: motion.base, 'dur-slow': motion.slow,
   wrap: layout.wrap, gut: layout.gutter, 'nav-h': layout.nav,
   'z-nav': z.nav, 'z-sticky': z.sticky, 'z-modal': z.modal, 'z-toast': z.toast,
 };

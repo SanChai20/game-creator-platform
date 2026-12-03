@@ -4,9 +4,10 @@ import type { ReactNode } from 'react';
 import { Link, num, price, t, usd, useApp, useData } from '../lib';
 import { Button, Code } from '../ui';
 import { CountUp } from '../ui/count';
-import { Icon, type IconKind } from '../ui/icons';
+import { Icon } from '../ui/icons';
 import { Skeleton, SkT } from '../ui/skeleton';
 import { SectionHead, type StoreStats } from '../store';
+import { CapabilitiesMarquee, CreatorPipelineDiagram, CreatorStudioFrame, ToolMarks } from '../taste-studio';
 import { SkillCard, type SkillEntry } from './CreatorStore';
 
 interface HomeStatsData {
@@ -42,35 +43,16 @@ function CreatorWorkspaceStrip() {
   );
 }
 
-const STEPS = (): [IconKind, string][] => [
-  ['link', t('Open Web Workbench or connect MCP', '打开网页工作台或接入 MCP')],
-  ['code', t('Build inside your game folder', '智能体在本地项目中协作开发')],
-  ['shield', t('Auto-verified in a real browser', '真实浏览器自动试玩验证')],
-  ['ship', t('Ship live with instant rollback', '一键上架并支持随时回滚')],
-];
-
-const Hero = ({ actions }: { actions: ReactNode }) => (
+const SplitHero = ({ actions }: { actions: ReactNode }) => (
   <section className="ch-hero">
-    <div className="ch-hero-in">
+    <div className="ch-hero-in ts-enter">
+      <span className="ch-badge"><i aria-hidden="true" /><span>MCP · ACP · Headless Verifier</span></span>
       <h1>{t('Build and ship web games with AI.', '用 AI 智能体打造并发布网页游戏。')}</h1>
       <p className="ch-hero-sub">{t('Run agents in the Web Workbench or connect your own — auto-verified and live in one flow.', '在网页工作台编排智能体，或直连常用开发工具，自动验证并即刻上线。')}</p>
-      <div className="ch-hero-act">{actions}</div>
+      <div className="ch-hero-act ts-enter-d1">{actions}</div>
+      <div className="ts-enter-d2"><ToolMarks /></div>
     </div>
-    <div className="ch-flow surface" aria-label={t('How a game goes live', '游戏上线的过程')}>
-      <div className="ch-flow-head">
-        <h2>{t('Studio workflow', '创作发布流程')}</h2>
-        <Link to="/docs" className="ch-flow-doc" aria-label={t('Docs', '文档')} title={t('Docs', '文档')}><Icon kind="book" /></Link>
-      </div>
-      <ol className="ch-steps">
-        {STEPS().map(([icon, title], idx) => (
-          <li key={title} className="ch-step">
-            <span className="ch-ico" aria-hidden="true"><Icon kind={icon} /></span>
-            <b className="grow">{title}</b>
-            <span className="ch-step-n" aria-hidden="true">{String(idx + 1).padStart(2, '0')}</span>
-          </li>
-        ))}
-      </ol>
-    </div>
+    <CreatorStudioFrame />
   </section>
 );
 
@@ -82,24 +64,39 @@ export function CreatorHome() {
   const st = homeData?.stats;
   const skills = skillsData?.skills || [];
 
+  const proof = [
+    {
+      label: s.paid_games_enabled ? t('creator revenue share', '创作者销售分成') : t('lifetime license', '终身许可'),
+      value: s.paid_games_enabled ? `${keep}%` : price(s.license_lifetime_cents),
+    },
+    { label: t('human review queues', '人工审核排队'), value: '0' },
+    {
+      label: st && st.games > 0 ? t('Games live', '在线游戏') : t('prompt to playable', '句话到可玩游戏'),
+      value: st && st.games > 0 ? <CountUp value={num(st.games)} /> : '1',
+      after: !(st && st.games > 0),
+    },
+  ];
+
   return (
     <div className="store creator-home">
       <div className="wrap">
-        <Hero actions={<>
+        <SplitHero actions={<>
           <Button to="/console/workbench" variant="primary" size="lg">{t('Open Web Workbench', '打开网页工作台')} <em aria-hidden="true">→</em></Button>
           {user?.creator && <Button to="/console" size="lg">{t('Console', '控制台')}</Button>}
           <Button to="/docs" variant="ghost" size="lg">{t('Docs', '文档')}</Button>
         </>} />
 
         {user?.makes_games && <CreatorWorkspaceStrip />}
+      </div>
 
-        {/* what the platform promises, in a quiet band */}
-        <div className={'ch-metrics' + (user?.makes_games ? ' after-ws' : '')}>
-          <Fig label={s.paid_games_enabled ? t('creator revenue share', '创作者销售分成') : t('lifetime license', '终身许可')}>{s.paid_games_enabled ? `${keep}%` : price(s.license_lifetime_cents)}</Fig>
-          <Fig label={t('human review queues', '人工审核排队')}>0</Fig>
-          <Fig label={st && st.games > 0 ? t('Games live', '在线游戏') : t('prompt to playable', '句话到可玩游戏')} after={!(st && st.games > 0)}>{st && st.games > 0 ? <CountUp value={num(st.games)} /> : '1'}</Fig>
+      <section className="band-ink ink ch-band">
+        <div className="wrap">
+          <SectionHead title={t('Studio workflow', '创作发布流程')} to="/docs" more={t('Docs', '文档')} />
+          <CreatorPipelineDiagram proof={proof} />
         </div>
+      </section>
 
+      <div className="wrap">
         <section>
           <SectionHead title={t('Start building', '开始创作')} to="/docs#connect" more={t('Setup guides', '配置指南')} />
           <div className="ch-ways">
@@ -116,11 +113,13 @@ export function CreatorHome() {
               <div className="ch-way-b">
                 <h3>{t('Connect your own agent', '直连你的智能体')}</h3>
                 <p>{t('Add HearthCade MCP to Claude, ChatGPT, Codex, or Cursor.', '在 Claude、ChatGPT、Codex 或 Cursor 中直接接入 HearthCade MCP。')}</p>
+                <ToolMarks compact />
                 <Code text={`claude mcp add --transport http game-creator ${config.mcp_url}`} />
                 <Link to="/docs#connect" className="sh-all">{t('Setup guides', '配置指南')} <em aria-hidden="true">→</em></Link>
               </div>
             </div>
           </div>
+          <CapabilitiesMarquee />
         </section>
 
         <section>
@@ -148,7 +147,15 @@ export function CreatorHome() {
 export const CreatorHomeSkeleton = () => (
   <Skeleton className="store creator-home">
     <div className="wrap">
-      <Hero actions={<><SkT w={180} /><SkT w={120} /></>} />
+      <div className="ch-hero">
+        <div className="ch-hero-in">
+          <SkT w={180} />
+          <SkT w={380} />
+          <SkT w={300} />
+          <div className="ch-hero-act"><SkT w={180} /><SkT w={110} /></div>
+        </div>
+        <div className="ch-stage-frame" style={{ minHeight: 320 }} />
+      </div>
     </div>
   </Skeleton>
 );

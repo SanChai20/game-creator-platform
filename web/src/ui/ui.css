@@ -86,7 +86,16 @@ mark, .hl { background: none; color: var(--accent-text); }
 .route { animation: page-in var(--dur-slow) var(--ease) backwards; }
 @keyframes page-in { from { opacity: 0; transform: translateY(8px); } }
 @keyframes pop-in { from { opacity: 0; transform: scale(.96) translateY(-4px); } }
+@keyframes ts-rise { from { opacity: 0; transform: translateY(14px); } }
+@keyframes ts-media-settle { from { transform: scale(1.045); } }
 @keyframes ping { 0% { box-shadow: 0 0 0 0 rgb(var(--accent-rgb) / .55); } 80%, 100% { box-shadow: 0 0 0 7px rgb(var(--accent-rgb) / 0); } }
+.ts-enter { animation: ts-rise 650ms var(--ease-enter, cubic-bezier(.22, 1, .36, 1)) backwards; }
+.ts-enter-d1 { animation: ts-rise 650ms var(--ease-enter, cubic-bezier(.22, 1, .36, 1)) 70ms backwards; }
+.ts-enter-d2 { animation: ts-rise 650ms var(--ease-enter, cubic-bezier(.22, 1, .36, 1)) 140ms backwards; }
+.band-ink { padding-block: clamp(48px, 6vw, 84px); margin-block: clamp(44px, 5.5vw, 76px); border-top: 1px solid rgb(255 255 255 / .08); border-bottom: 1px solid rgb(255 255 255 / .08); }
+.band-ink > .wrap > section:first-child > .sh:first-child,
+.band-ink > .wrap > .sh:first-child,
+.band-ink .home-lists .sh { margin-top: 0; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; } }
 
 /* ---- the rendered scene (fx/CelScene.tsx) ------------------------------------------------------ */
@@ -109,9 +118,12 @@ mark, .hl { background: none; color: var(--accent-text); }
 .btn::before, .chip::before, .tool-btn::before, .tabs a::before, .seg button::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: 999px; border: 0; background: var(--pill-fill); transition: background-color var(--dur-fast), box-shadow var(--dur-fast) var(--ease); }
 
 /* ---- actions ------------------------------------------------------------------------------------ */
-.btn { display: inline-flex; align-items: center; justify-content: center; gap: 9px; height: 44px; padding: 0 24px; flex: none; color: var(--text); font: 650 14.5px/1 var(--font-sans); letter-spacing: 0; white-space: nowrap; cursor: pointer; user-select: none; transition: color var(--dur-fast), transform var(--dur-fast) var(--ease); }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 9px; height: 44px; padding: 0 24px; flex: none; color: var(--text); font: 650 14.5px/1 var(--font-sans); letter-spacing: 0; white-space: nowrap; cursor: pointer; user-select: none; transition: color var(--dur-fast), transform 150ms var(--ease); }
+@media (hover: hover) and (pointer: fine) {
+  .btn:hover:not(:disabled):not([aria-disabled="true"]) { transform: translateY(-1px); }
+}
 .btn:hover:not(:disabled):not([aria-disabled="true"])::before { background: var(--pill-hover); }
-.btn:active:not(:disabled):not([aria-disabled="true"]) { transform: scale(.97); }
+.btn:active:not(:disabled):not([aria-disabled="true"]) { transform: translateY(1px) scale(.985); transition-duration: 90ms; }
 .btn:disabled, .btn[aria-disabled="true"] { opacity: .45; cursor: not-allowed; transform: none; }
 .btn em { transition: transform var(--dur) var(--ease); }
 .btn:hover:not(:disabled):not([aria-disabled="true"]) em { transform: translateX(3px); }
@@ -336,7 +348,7 @@ a.scope-tag:hover { border-color: var(--edge); color: var(--text); }
 /* ---- data --------------------------------------------------------------------------------------- */
 /* figures: a small muted label, a large number in the text face, a note under it */
 /* a row of figures is one box with the figures side by side, like a dashboard's summary strip */
-.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 4px; padding: 8px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-card); }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(156px, 1fr)); gap: 4px; padding: 8px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-card); }
 .card .stats, .surface .stats { padding: 0; background: none; border: 0; }
 @media (max-width: 560px) { .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } .stat { padding: 16px; } }   /* phones: two figures a row, not one tall column */
 .stat { position: relative; overflow: hidden; display: grid; align-content: start; gap: 8px; padding: 20px 24px; background: none; border: 0; border-radius: calc(var(--r-card) - 6px); box-shadow: none; min-width: 0; transition: background-color var(--dur-fast); }

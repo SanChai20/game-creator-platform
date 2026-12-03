@@ -124,6 +124,7 @@ Contrast is verified across both themes (`>= 4.5:1` for body copy and white-on-a
 ### Named Rules
 **The One-Voice Origin Rule.** Play uses Hearth Vermilion and Creator uses Deep Studio Teal exclusively for primary interactive intent—never mixed symmetrically on the same primary screen.
 **The Zero-Stripe Rule.** Colored `border-left` / `border-right` accent bars (> 1px) and pseudo-element stripes are prohibited across the entire codebase (`tests/no-accent-bars.mjs`).
+**The Zero-Violet Rule.** Violet/purple/lavender tones are excluded from palette tokens (`tokens.ts`), keeping all secondary category tints within cobalt slate and mineral primaries.
 
 ## Typography
 
@@ -143,15 +144,16 @@ Contrast is verified across both themes (`>= 4.5:1` for body copy and white-on-a
 ## Layout
 
 - **Max container width:** `1320px` (`.wrap`) with safe-area-aware gutters.
-- **Home Telemetry & Spotlight:** Asymmetric intro header paired with a unified KPI telemetry capsule (`.kpis`), followed by the Obsidian Spotlight stage (`.hero`), compact 6-column category grid, interactive tabbed rankings beside personalized recommendations, paired discovery shelves, and queue strip.
-- **Creator Workspace:** Split hero pairing mission headline with the 4-step studio pipeline card (`.ch-flow`), workspace telemetry card, recessed metrics band (`.ch-metrics`), build entrypoints, and asymmetrical Creator Store skills showcase.
-- **Responsive Mobile (`<= 900px`):** Fixed frosted-glass bottom navigation bar (`.tabbar`), 2-column KPI and category grids, full-width single-column stacks, and bottom-sheet filter drawer.
+- **Play Storefront (`hearthcade.com`):** Full-bleed **Obsidian Cinema Spotlight Hero** (`.spot-full > .hero-cinema.ink`) directly below the editorial opener, docking spotlight switcher dots + Pause/Play control alongside the right-aligned KPI telemetry (`kpis-dock`). Followed by light sections (`Continue playing`, `Followed Studios`, `Coming Soon` showcase, and 6-column **Visual Art Category Gallery** `.cat-tiles`), a mid-page full-bleed **Obsidian Gallery Band** (`.band-ink.ink` hosting interactive rankings, `For you`, Challenges, Jams, and Staff lists), and a light closing band (`home-quad` + Discovery Queue).
+- **Creator Workspace (`creator.hearthcade.com`):** Split hero pairing the headline, CTAs, and **official tool marks** (`/icons/tools/{claude,openai,cursor,threejs,cloudflare-workers}.svg` on light `.ic-tile` chips) with the lit-ground **`CreatorStudioFrame`** (`app-frame` live Workbench stepper with Pause/Play and opaque lower-left status pill), optional signed-in Studio strip, full-bleed **Obsidian Architectural Band** (`.band-ink.ink.ch-band` hosting the pulsing **`CreatorPipelineDiagram`** + 3-column proof bar `.dg-proof`), `Start building` + **`CapabilitiesMarquee`** (hover/focus + manual Pause), and asymmetrical `Creator Store` showcase.
+- **Responsive Mobile (`<= 900px`):** Fixed bottom navigation bar (`.tabbar`), top `16:10` Cinema Hero crop + 2×2 docked KPIs, 3-col / 2-col `.cat-tiles`, static stacked diagram/marquee nodes (`.dg-svg` and `.ts-marquee-rail` animations paused/hidden on mobile & reduced-motion), and bottom-sheet filter drawer.
 
 ## Elevation & Depth
 
-HearthCade uses flat tonal layering anchored by a single 1px machined border (`--line`), reserving box-shadows strictly for floating layers above the document flow.
+HearthCade uses flat tonal layering anchored by a single 1px machined border (`--line`), reserving box-shadows strictly for floating layers above the document flow and subtle fine-pointer (`@media (hover: hover) and (pointer: fine)`) card hover feedback.
 
 ### Shadow Vocabulary
+- **Fine-pointer Hover Lift:** Interactive showcase cards (`.game`, `.cat-tile`, `.tl-prev`, `.soon-main`, `.qband.surface`, `.ch-way`, `.ch-skills > .skill-card`) lift `translateY(-2px)` on fine-pointer hover while keeping rest state completely shadow-free (`--shadow-2` / subtle ambient shadow on hover only).
 - **`--shadow-3` (`.surface-float`, `.pop`, `.modal`, `.toast`)**: High-clearance ambient + key shadow for account dropdowns, language menus, search popovers, custom pill selects (`PillSelect`), modals, and toast notifications.
 
 ### Named Rules
@@ -180,8 +182,9 @@ HearthCade uses flat tonal layering anchored by a single 1px machined border (`-
 ### PublishReadinessCard (`web/src/pages/Console.tsx`)
 - Console sidebar card evaluating the creator's latest draft/preview project against live project metadata (`cover`, deployed `preview_version`/`live_version`, and store `live` status) using semantic `CheckRow` indicators.
 
-### Navigation
-- Sticky frosted top bar (`--nav-h: 74px`, `border-bottom: 1px solid var(--line)`), single-line overflow measurement folding excess links under `More`, pill search input with `/` keyboard focus, compact site theme/language switches, and origin-aware avatar popover.
+### Navigation & Motion Controls
+- Opaque top bar (`--nav-h: 74px`, `background: var(--paper)`, `border-bottom: 1px solid var(--line)`), single-line overflow measurement folding excess links under `More`, pill search input with `/` keyboard focus, compact site theme/language switches, and origin-aware avatar popover.
+- Animated `1px` `background-size` underline on `.sh-all` and footer links, crisp `1px` hover lift + scale `.985` press on `.btn`, `--ease-enter` (`cubic-bezier(0.22, 1, 0.36, 1)`) hero rise/settle animations, and explicit Pause/Play controls on the Play Spotlight rotation, Creator `CreatorStudioFrame`, pulsing `CreatorPipelineDiagram`, and `CapabilitiesMarquee`.
 
 ## Do's and Don'ts
 
