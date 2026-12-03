@@ -64,18 +64,20 @@ export function Team() {
           </div>
         </Card>
       )}
-      <Card title={t('Shared with you', '与你共享')} pad>
-        {data.shared.length ? (
-          <div className="stack s">
-            {data.shared.map((p: any) => (
-              <ListRow key={p.id} to={`/team/${p.id}`} media={p.cover ? <img src={p.cover} alt="" className="thumb" /> : undefined}
-                title={<>{p.title} <RoleBadge role={p.role} /></>}
-                meta={<>{t('Owned by {name}', '所有者：{name}', { name: p.owner })} · {p.open_changes ? t('{n} open change requests', '{n} 个进行中的变更请求', { n: p.open_changes }) : t('No open change requests', '没有进行中的变更请求')} · {ago(p.updated_at)}</>} />
-            ))}
-          </div>
-        ) : <EmptyState compact title={t('Nothing shared with you yet', '还没有与你共享的游戏')}>{t('When a creator invites you to a game, it shows here.', '当有创作者邀请你参与游戏开发时，会显示在这里。')}</EmptyState>}
-      </Card>
-      <Card title={t('How it works', '工作方式')} pad><HowItWorks /></Card>
+      <div className="team-grid">
+        <Card title={t('Shared with you', '与你共享')} pad>
+          {data.shared.length ? (
+            <div className="stack s">
+              {data.shared.map((p: any) => (
+                <ListRow key={p.id} to={`/team/${p.id}`} media={p.cover ? <img src={p.cover} alt="" className="thumb" /> : undefined}
+                  title={<>{p.title} <RoleBadge role={p.role} /></>}
+                  meta={<>{t('Owned by {name}', '所有者：{name}', { name: p.owner })} · {p.open_changes ? t('{n} open change requests', '{n} 个进行中的变更请求', { n: p.open_changes }) : t('No open change requests', '没有进行中的变更请求')} · {ago(p.updated_at)}</>} />
+              ))}
+            </div>
+          ) : <EmptyState compact title={t('Nothing shared with you yet', '还没有与你共享的游戏')}>{t('When a creator invites you to a game, it shows here.', '当有创作者邀请你参与游戏开发时，会显示在这里。')}</EmptyState>}
+        </Card>
+        <Card title={t('How it works', '工作方式')} pad><HowItWorks /></Card>
+      </div>
     </div>
   );
 }
@@ -295,7 +297,7 @@ function People({ id, role, data, reload }: { id: string; role: Role; data: any;
           <thead><tr><th>{t('Name', '名称')}</th><th>{t('Role', '角色')}</th><th /></tr></thead>
           <tbody>{data.members.map((m: any) => (
             <tr key={m.user_id}>
-              <td><b>{m.name}</b>{m.email ? <div className="dim fs-sm">{m.email}</div> : null}</td>
+              <td><div className="row" style={{ gap: 10 }}><span className="team-av" aria-hidden="true">{(m.name || '?').trim().charAt(0).toUpperCase()}</span><div><b>{m.name}</b>{m.email ? <div className="dim fs-sm">{m.email}</div> : null}</div></div></td>
               <td>{manageable(m.role) ? (
                 <Select value={m.role} disabled={!!busy} onChange={(e) => void act('role' + m.user_id, async () => { await api(`/collab/projects/${id}/members/${m.user_id}`, { method: 'POST', body: { role: e.target.value } }); await reload(); }, t('Role changed', '角色已更改'))}>
                   {grantable.map((r) => <option key={r} value={r}>{roleName(r)}</option>)}
@@ -363,8 +365,10 @@ const TeamHead = () => <PageHeader eyebrow={t('Team', '团队')} title={t('Worki
 export const TeamSkeleton = () => (
   <Skeleton className="wrap page stack l">
     <TeamHead />
-    <Card title={t('Shared with you', '与你共享')} pad><div className="stack s"><SkRows n={2} /></div></Card>
-    <Card title={t('How it works', '工作方式')} pad><HowItWorks /></Card>
+    <div className="team-grid">
+      <Card title={t('Shared with you', '与你共享')} pad><div className="stack s"><SkRows n={2} /></div></Card>
+      <Card title={t('How it works', '工作方式')} pad><HowItWorks /></Card>
+    </div>
   </Skeleton>
 );
 /** One team game while it loads: its head, the project's tabs (in the console), the sections and the change requests. */

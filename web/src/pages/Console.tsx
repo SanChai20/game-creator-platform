@@ -69,7 +69,7 @@ export function Console() {
         <div className="cols">
           <div className="stack l">
             <Card title={t('Your games', '你的游戏')} aside={GAMES_ASIDE()}>
-              {totalOwned > 6 && (
+              {totalOwned > 2 && (
                 <div className="list-tools">
                   <input className="input" type="search" placeholder={t('Search {n} games', '搜索 {n} 款游戏', { n: totalOwned })} value={q} onChange={(e) => setQ(e.target.value)} aria-label={t('Search your games', '搜索你的游戏')} />
                   <Segmented label={t('Status', '状态')} value={st} onChange={setSt} options={[['all', t('All', '全部')], ['live', t('Live', '已上线')], ['draft', t('Draft', '草稿')], ['offline', t('Offline', '已下线')]]} />
@@ -84,7 +84,7 @@ export function Console() {
                   media={<div className="thumb" style={p.cover ? undefined : artStyle(p.slug)}>{p.cover && <img src={p.cover} alt="" loading="lazy" />}</div>}
                   title={<><b className="clip">{p.title}</b><StatusBadge status={p.status} /></>}
                   meta={<>{p.live_version ? `${t('live', '线上')} v${p.live_version}` : t('not published', '未发布')}{p.preview_version ? ` · ${t('preview', '预览')} v${p.preview_version}` : ''} · {t('updated', '更新于')} {ago(p.updated_at)}</>}
-                  tail={<><span>{price(p.price_cents)}</span><span>{count(p.plays, 'play', 'plays', '次游玩')}</span><Stars rating={p.rating} /></>} />
+                  tail={<><span>{price(p.price_cents)}</span><span>{count(p.plays, 'play', 'plays', '次游玩')}</span><Stars rating={p.rating} /><span className="mute fs-sm">{t('Open', '打开')} ›</span></>} />
               ))}
               {proj.data && <ListPager flush page={page} total={proj.data.total} perPage={PER} onPage={setPage} />}
               {proj.data && totalOwned === 0 && (

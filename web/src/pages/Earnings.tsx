@@ -90,15 +90,18 @@ export const EarningsSkeleton = () => (
   <Skeleton className="wrap page">
     <PageHeader eyebrow={t('Console', '控制台')} title={t('Earnings', '收益')} />
     <div className="stack l">
-      <StatGrid>
-        <Stat tone="accent" label={t('Available to withdraw', '可提现余额')} value={<SkT w={72} />} sub={<SkT w={90} />} />
-        <Stat label={t('Pending', '待结算')} value={<SkT w={64} />} sub={<SkT w={150} />} />
-        <Stat label={t('Your share', '你的分成')} value={<SkT w={44} />} sub={<SkLines lines={2} />} />
-      </StatGrid>
-      <StatGrid>
-        <Stat label={t('Game sales', '游戏销量')} value={<SkT w={36} />} sub={<SkT w={170} />} />
-        <Stat label={t('Skill sales', '技能销量')} value={<SkT w={36} />} sub={<SkT w={190} />} />
-      </StatGrid>
+      <div className="earn-hero">
+        <div className="earn-bal surface">
+          <div><div className="mute fs-sm">{t('Available to withdraw', '可提现余额')}</div><div className="earn-amt"><SkT w={120} /></div></div>
+          <SkBtn size="lg" w={140} />
+        </div>
+        <div className="earn-meta surface">
+          <Stat label={t('Pending', '待结算')} value={<SkT w={64} />} sub={<SkT w={110} />} />
+          <Stat label={t('Your share', '你的分成')} value={<SkT w={44} />} sub={<SkT w={90} />} />
+          <Stat label={t('Game sales', '游戏销量')} value={<SkT w={36} />} sub={<SkT w={100} />} />
+          <Stat label={t('Skill sales', '技能销量')} value={<SkT w={36} />} sub={<SkT w={100} />} />
+        </div>
+      </div>
       <div className="cols">
         <div className="stack l">
           <Card title={t('Withdraw', '提现')} pad><div className="stack l"><Notice tone="info"><SkT w="70%" /></Notice></div></Card>
@@ -142,17 +145,32 @@ export function Earnings() {
     <div className="wrap page">
       <PageHeader eyebrow={t('Console', '控制台')} title={t('Earnings', '收益')} />
       <div className="stack l">
-        <StatGrid>
-          <Stat tone="accent" label={t('Available to withdraw', '可提现余额')} value={usd(b.available)} sub={`${t('Minimum', '最低提现额')} ${usd(data.min_cents)}`} />
-          <Stat label={t('Pending', '待结算')} value={usd(b.pending)} sub={<>{data.hold_days === 1 ? t('Sales clear after 1 day', '销售收入在 1 天后可提现') : t('Sales clear after {n} days', '销售收入在 {n} 天后可提现', { n: data.hold_days })}{b.held > 0 && <> · {t('{amount} held while buyers ask for a refund', '{amount} 因买家申请退款而暂缓结算', { amount: usd(b.held) })}</>}</>} />
-          <Stat label={t('Your share', '你的分成')} value={`${100 - data.fee_percent}%`} sub={data.fee_open_percent != null && data.fee_open_percent < data.fee_percent
-            ? t('The platform keeps {cut}% of each game sale, {open}% on games that share their build skill for free', '平台从每笔游戏销售中收取 {cut}%，免费分享构建技能的游戏仅收取 {open}%', { cut: data.fee_percent, open: data.fee_open_percent })
-            : t('The platform keeps {cut}% of each sale', '平台从每笔销售中收取 {cut}%', { cut: data.fee_percent })} />
-        </StatGrid>
-        <StatGrid>
-          <Stat label={t('Game sales', '游戏销量')} value={num(data.game_sales?.n || 0)} sub={`${usd(data.game_sales?.net || 0)} ${t('to you', '归你所得')} · ${usd(data.game_sales?.gross || 0)} ${t('gross', '总额')}`} />
-          <Stat label={t('Skill sales', '技能销量')} value={num(data.skill_sales?.n || 0)} sub={`${usd(data.skill_sales?.net || 0)} ${t('to you', '归你所得')} · ${t('the platform keeps {pct}% of each', '平台每笔收取 {pct}%', { pct: data.skill_fee_percent })}`} />
-        </StatGrid>
+        <div className="earn-hero">
+          <div className="earn-bal surface">
+            <div>
+              <div className="mute fs-sm">{t('Available to withdraw', '可提现余额')}</div>
+              <div className="earn-amt">{usd(b.available)}</div>
+              <div className="mute fs-sm" style={{ marginTop: 6 }}>{t('Minimum', '最低提现额')} {usd(data.min_cents)}</div>
+            </div>
+            <div>
+              {data.payments && ready ? (
+                <Button variant="primary" size="lg" disabled={!enough || pending || busy === 'wd'} onClick={() => withdraw('stripe')}>{t('Withdraw', '申请提现')} →</Button>
+              ) : data.payments ? (
+                <Button variant="primary" size="lg" onClick={setup} disabled={busy === 'acct'}>{u.has_payout_account ? t('Continue setup', '继续设置') : t('Set up payouts', '设置收款账户')} →</Button>
+              ) : data.manual ? (
+                <Button variant="primary" size="lg" disabled={!enough || pending} onClick={() => setManual(true)}>{t('Request', '申请提现')} →</Button>
+              ) : null}
+            </div>
+          </div>
+          <div className="earn-meta surface">
+            <Stat label={t('Pending', '待结算')} value={usd(b.pending)} sub={<>{data.hold_days === 1 ? t('Sales clear after 1 day', '销售收入在 1 天后可提现') : t('Sales clear after {n} days', '销售收入在 {n} 天后可提现', { n: data.hold_days })}{b.held > 0 && <> · {t('{amount} held while buyers ask for a refund', '{amount} 因买家申请退款而暂缓结算', { amount: usd(b.held) })}</>}</>} />
+            <Stat label={t('Your share', '你的分成')} value={`${100 - data.fee_percent}%`} sub={data.fee_open_percent != null && data.fee_open_percent < data.fee_percent
+              ? t('The platform keeps {cut}% of each game sale, {open}% on games that share their build skill for free', '平台从每笔游戏销售中收取 {cut}%，免费分享构建技能的游戏仅收取 {open}%', { cut: data.fee_percent, open: data.fee_open_percent })
+              : t('The platform keeps {cut}% of each sale', '平台从每笔销售中收取 {cut}%', { cut: data.fee_percent })} />
+            <Stat label={t('Game sales', '游戏销量')} value={num(data.game_sales?.n || 0)} sub={`${usd(data.game_sales?.net || 0)} ${t('to you', '归你所得')}`} />
+            <Stat label={t('Skill sales', '技能销量')} value={num(data.skill_sales?.n || 0)} sub={`${usd(data.skill_sales?.net || 0)} ${t('to you', '归你所得')}`} />
+          </div>
+        </div>
 
         <div className="cols">
           <div className="stack l">

@@ -1022,6 +1022,9 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-idle-tip > summary:hover { color: var(--text); }
 .wb-idle-tip-b { margin-top: 10px; display: grid; gap: 10px; }
 .wb-idle-tip-b > p { margin: 0; color: var(--text-2); line-height: 1.55; }
+.wb-foot .lang-pop, .wb-side-foot .lang-pop { top: auto; bottom: calc(100% + 8px); left: 0; right: auto; }
+.wb .btn-sm { height: 30px; padding: 0 10px; font-size: 12.5px; }
+.wb .input { height: 36px; border-radius: 10px; }
 .wb-idle-mob-tog { display: none; }
 @media (max-width: 767px) {
   .wb.wb-idle { grid-template-columns: minmax(0, 1fr); }

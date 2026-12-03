@@ -4,7 +4,7 @@ import { useState, type CSSProperties, type ReactNode } from 'react';
 
 // a stable colour for a game without a cover
 const hue = (s: string) => [...s].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) % 360, 7);
-import { api, Fail, GameTile, Link, loginUrl, navigate, num, t, useAct, useApp, useData, type GameCard } from './lib';
+import { api, artStyle, Fail, GameTile, Link, local, loginUrl, navigate, num, shown, t, useAct, useApp, useData, type GameCard } from './lib';
 import { Badge, Button, Card, EmptyState, Input, PageHeader, Textarea } from './ui';
 import { SectionHead } from './store';
 import './follow.css';
@@ -106,12 +106,11 @@ export function CollectionPage({ slug }: { slug: string }) {
           <div className="row"><Button size="sm" variant="primary" onClick={() => void save()} disabled={busy === 'save' || !edit.title.trim()}>{t('Save', '保存')}</Button><Button size="sm" variant="ghost" onClick={() => setEdit(null)}>{t('Cancel', '取消')}</Button><span className="grow" /><Button size="sm" variant="ghost" onClick={() => void remove()} disabled={busy === 'del'}>{t('Delete list', '删除清单')}</Button></div>
         </div></Card>
       ) : l.description && <p className="mute" style={{ maxWidth: 720 }}>{l.description}</p>}
-      {data.games.length ? (
-        <div className="grid browse-grid">{data.games.map((g, i) => (
-          <div key={g.id} className="stack s">
-            <GameTile g={g} />
+      {data.games.length ? (() => {
+        const metaTools = (g: GameCard & { note?: string | null }, i: number) => (
+          <>
             {note?.id === g.id ? (
-              <div className="stack s"><Textarea rows={2} maxLength={140} value={note.text} onChange={(e) => setNote({ id: g.id, text: e.target.value })} aria-label={t('Note', '备注')} autoFocus /><div className="row"><Button size="sm" variant="primary" onClick={() => void saveNote()} disabled={busy === 'note'}>{t('Save', '保存')}</Button><Button size="sm" variant="ghost" onClick={() => setNote(null)}>{t('Cancel', '取消')}</Button></div></div>
+              <div className="stack s" style={{ width: '100%' }}><Textarea rows={2} maxLength={140} value={note.text} onChange={(e) => setNote({ id: g.id, text: e.target.value })} aria-label={t('Note', '备注')} autoFocus /><div className="row"><Button size="sm" variant="primary" onClick={() => void saveNote()} disabled={busy === 'note'}>{t('Save', '保存')}</Button><Button size="sm" variant="ghost" onClick={() => setNote(null)}>{t('Cancel', '取消')}</Button></div></div>
             ) : g.note && <p className="fs-sm list-note">{g.note}</p>}
             {data.mine && note?.id !== g.id && (
               <div className="row fs-sm list-tools">
@@ -121,9 +120,56 @@ export function CollectionPage({ slug }: { slug: string }) {
                 <button type="button" className="linkish" onClick={() => void drop(g.id)}>{t('Remove', '移除')}</button>
               </div>
             )}
-          </div>
-        ))}</div>
-      ) : <EmptyState title={t('No games on this list yet', '此清单还没有游戏')}>{data.mine ? t('Open a game\'s page and choose Add to list.', '打开游戏页面，选择"加入清单"。') : null}</EmptyState>}
+          </>
+        );
+        if (data.games.length >= 2 && !edit) {
+          const lead = data.games[0];
+          const side = data.games.slice(1, 5);
+          const rest = data.games.slice(5);
+          const leadArt = shown(lead).cover;
+          return (
+            <>
+              <div className="col-showcase">
+                <div className="col-lead surface">
+                  <Link to={`/g/${lead.slug}`} className="col-lead-art">
+                    {leadArt ? <img src={leadArt} alt={local(lead, 'title')} /> : <span className="mono-title" style={artStyle(lead.slug)}>{local(lead, 'title')}</span>}
+                  </Link>
+                  <div className="col-lead-b">
+                    <h2><Link to={`/g/${lead.slug}`}>{local(lead, 'title')}</Link></h2>
+                    {!lead.note && local(lead, 'tagline') && <p className="mute fs-sm">{local(lead, 'tagline')}</p>}
+                    {metaTools(lead, 0)}
+                    <Button to={`/g/${lead.slug}?play=1`} variant="primary" size="md">▶ {t('Play now', '立即游玩')}</Button>
+                  </div>
+                </div>
+                <div className="col-side">
+                  {side.map((g, k) => (
+                    <div key={g.id} className="stack s">
+                      <GameTile g={g} />
+                      {metaTools(g, 1 + k)}
+                    </div>
+                  ))}
+                </div>
+              </div>
+              {rest.length > 0 && (
+                <div className="grid browse-grid">{rest.map((g, k) => (
+                  <div key={g.id} className="stack s">
+                    <GameTile g={g} />
+                    {metaTools(g, 5 + k)}
+                  </div>
+                ))}</div>
+              )}
+            </>
+          );
+        }
+        return (
+          <div className="grid browse-grid">{data.games.map((g, i) => (
+            <div key={g.id} className="stack s">
+              <GameTile g={g} />
+              {metaTools(g, i)}
+            </div>
+          ))}</div>
+        );
+      })() : <EmptyState title={t('No games on this list yet', '此清单还没有游戏')}>{data.mine ? t('Open a game\'s page and choose Add to list.', '打开游戏页面，选择"加入清单"。') : null}</EmptyState>}
     </div>
   );
 }

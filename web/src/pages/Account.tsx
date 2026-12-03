@@ -199,22 +199,26 @@ function NameEmailCard({ run }: { run: Run }) {
   const useCode = (e: FormEvent) => { e.preventDefault(); void act('code', async () => { await api('/account/email', { body: { challenge, code } }); setChallenge(''); setCode(''); setEmail(''); await refresh(); setMsg(t('Your account now uses the new email.', '你的账户现在使用新的邮箱。')); }); };
   return (
     <Card title={t('Name and email', '名称与邮箱')} pad>
-      <form onSubmit={saveName} className="row wrapx">
-        <Field label={t('Display name', '显示名称')}><Input value={name} onChange={(e) => setName(e.target.value)} maxLength={40} /></Field>
-        <Button type="submit" disabled={busy === 'name' || name.trim() === user?.name}>{t('Save name', '保存名称')}</Button>
-      </form>
-      {!challenge ? (
-        <form onSubmit={sendCode} className="row wrapx">
-          <Field label={t('New email', '新邮箱')}><Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder={user?.email} autoComplete="email" /></Field>
-          <Button type="submit" disabled={busy === 'send' || !email.includes('@')}>{t('Send a code', '发送验证码')}</Button>
+      <div className="acct-form-grid">
+        <form onSubmit={saveName} className="stack s">
+          <Field label={t('Display name', '显示名称')}><Input value={name} onChange={(e) => setName(e.target.value)} maxLength={40} /></Field>
+          <div><Button type="submit" variant="primary" disabled={busy === 'name' || name.trim() === user?.name}>{t('Save name', '保存名称')}</Button></div>
         </form>
-      ) : (
-        <form onSubmit={useCode} className="row wrapx">
-          <Field label={t('Code from the new email', '新邮箱收到的验证码')}><Input value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" maxLength={8} autoFocus /></Field>
-          <Button type="submit" variant="primary" disabled={busy === 'code' || code.replace(/\D/g, '').length !== 6}>{t('Change email', '更改邮箱')}</Button>
-          <Button variant="ghost" onClick={() => { setChallenge(''); setCode(''); }}>{t('Cancel', '取消')}</Button>
-        </form>
-      )}
+        {!challenge ? (
+          <form onSubmit={sendCode} className="stack s">
+            <Field label={t('New email', '新邮箱')}><Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder={user?.email} autoComplete="email" /></Field>
+            <div><Button type="submit" disabled={busy === 'send' || !email.includes('@')}>{t('Send a code', '发送验证码')}</Button></div>
+          </form>
+        ) : (
+          <form onSubmit={useCode} className="stack s">
+            <Field label={t('Code from the new email', '新邮箱收到的验证码')}><Input value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" maxLength={8} autoFocus /></Field>
+            <div className="row">
+              <Button type="submit" variant="primary" disabled={busy === 'code' || code.replace(/\D/g, '').length !== 6}>{t('Change email', '更改邮箱')}</Button>
+              <Button variant="ghost" onClick={() => { setChallenge(''); setCode(''); }}>{t('Cancel', '取消')}</Button>
+            </div>
+          </form>
+        )}
+      </div>
       <p className="dim fs-sm">{t('Sign-in codes go to the new address once it is confirmed. We tell the old address about the change.', '新邮箱确认后，登录验证码会发送到新地址。我们会通知旧邮箱此项更改。')}</p>
       {msg && <Notice tone="good" role="status">{msg}</Notice>}
       {err && <Notice tone="bad" role="alert">{err}</Notice>}

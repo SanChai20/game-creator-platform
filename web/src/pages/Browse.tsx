@@ -2,7 +2,7 @@
 // number in the address so any view can be shared or bookmarked. Results come 30 to a page with numbered pages,
 // as a grid of cards or as a dense list. The same engine (Catalogue) runs the browse page and each category page.
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { api, ApiError, Fail, GameTile, genreHue, genreName, tagGroupName, lastVisit, Link, navigate, num, query, t, useLang, useLocation, type GameCard } from '../lib';
+import { api, ApiError, artStyle, CoverImg, Fail, GameTile, genreHue, genreName, tagGroupName, lastVisit, Link, local, navigate, num, query, t, useLang, useLocation, type GameCard } from '../lib';
 import { Button, EmptyState } from '../ui';
 import { SkGrid } from '../skeletons';
 import { SkT } from '../ui/skeleton';
@@ -78,7 +78,6 @@ export function Catalogue({ pinned, base = '/browse', genres: own, head, pending
       <div className="cat-layout">
         <aside className={'filters-side' + (drawer ? ' open' : '')} aria-label={t('Filters', '筛选')}>
           <div className="fl-head"><b>{t('Filters', '筛选')}</b><button type="button" className="btn btn-ghost btn-sm fl-close" onClick={() => setDrawer(false)}>✕ {t('Close', '关闭')}</button></div>
-          <div className="fl-sec"><SearchBox initial={search} onSubmit={(s) => set({ q: s || null })} /></div>
           <div className="fl-sec"><h4>{t('Price', '价格')}</h4>{radio(t('Price', '价格'), priceF, prices, (v) => set({ price: v || null }))}</div>
           <div className="fl-sec"><h4>{t('Players say', '玩家评分')}</h4>{radio(t('Rating', '评分'), rating, ratings, (v) => set({ rating: v || null }))}</div>
           {genres.length > 12 && <div className="fl-sec"><input className="input fl-find" type="search" placeholder={t('Find a genre or tag', '查找类型或标签')} value={gq} onChange={(e) => setGq(e.target.value)} aria-label={t('Find a genre or tag', '查找类型或标签')} /></div>}
@@ -105,16 +104,21 @@ export function Catalogue({ pinned, base = '/browse', genres: own, head, pending
         </aside>
 
         <div className="cat-main" ref={top}>
+          <div className="cat-toolbar">
+            <SearchBox initial={search} onSubmit={(s) => set({ q: s || null })} />
+            <div className="row" style={{ gap: 10 }}>
+              <label className="cat-sort"><span>{t('Sort by', '排序')}</span>
+                <select className="input" value={sort} onChange={(e) => set({ sort: e.target.value === 'trending' ? null : e.target.value })}>{sorts.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+              </label>
+              <div className="seg cat-view" role="group" aria-label={t('View', '视图')}>
+                <button type="button" className={view === 'grid' ? 'on' : ''} aria-pressed={view === 'grid'} onClick={() => set({ view: null })} title={t('Cards', '卡片')} aria-label={t('Cards', '卡片')}><Icon kind="grid" /></button>
+                <button type="button" className={view === 'list' ? 'on' : ''} aria-pressed={view === 'list'} onClick={() => set({ view: 'list' })} title={t('List', '列表')} aria-label={t('List', '列表')}><Icon kind="list" /></button>
+              </div>
+            </div>
+          </div>
           <div className="cat-bar">
             <button type="button" className="btn btn-sm fl-open" onClick={() => setDrawer(true)}>⚙ {t('Filters', '筛选')}{active.length > 0 && <span className="fl-n">{active.length}</span>}</button>
             <p className="cat-count" aria-live="polite">{busy && !res ? t('Searching…', '搜索中…') : total ? t('{from}–{to} of {total} games', '第 {from}–{to} 款，共 {total} 款', { from: num(from), to: num(to), total: num(total) }) : t('No games', '没有游戏')}</p>
-            <label className="cat-sort"><span>{t('Sort by', '排序')}</span>
-              <select className="input" value={sort} onChange={(e) => set({ sort: e.target.value === 'trending' ? null : e.target.value })}>{sorts.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
-            </label>
-            <div className="seg cat-view" role="group" aria-label={t('View', '视图')}>
-              <button type="button" className={view === 'grid' ? 'on' : ''} aria-pressed={view === 'grid'} onClick={() => set({ view: null })} title={t('Cards', '卡片')} aria-label={t('Cards', '卡片')}><Icon kind="grid" /></button>
-              <button type="button" className={view === 'list' ? 'on' : ''} aria-pressed={view === 'list'} onClick={() => set({ view: 'list' })} title={t('List', '列表')} aria-label={t('List', '列表')}><Icon kind="list" /></button>
-            </div>
           </div>
           {active.length > 0 && (
             <div className="cat-active">
@@ -125,9 +129,42 @@ export function Catalogue({ pinned, base = '/browse', genres: own, head, pending
 
           {error && !res ? <div className="home-empty"><Fail error={error} retry={load} /></div> : !res ? <SkGrid /> : res.games.length ? (
             <div className={busy ? 'cat-res busy' : 'cat-res'}>
-              {view === 'list'
-                ? <div className="glist">{res.games.map((g, i) => <GameRow key={g.id} g={g} rank={sort === 'trending' || sort === 'top' || sort === 'played' ? from + i : undefined} />)}</div>
-                : <div className="grid browse-grid">{res.games.map((g) => <GameTile key={g.id} g={g} fresh={!!fresh && !!g.published_at && g.published_at > fresh} />)}</div>}
+              {(() => {
+                if (view === 'list') {
+                  return <div className="glist">{res.games.map((g, i) => <GameRow key={g.id} g={g} rank={sort === 'trending' || sort === 'top' || sort === 'played' ? from + i : undefined} />)}</div>;
+                }
+                const showSpot = page === 1 && !pinned && active.length === 0 && (sort === 'trending' || sort === 'top' || sort === 'played') && res.games.length >= 5;
+                const spotTop = showSpot ? res.games[0] : null;
+                const spotRest = showSpot ? res.games.slice(1, 5) : [];
+                const gridGames = showSpot ? res.games.slice(5) : res.games;
+                return (
+                  <>
+                    {spotTop && (
+                      <div className="chart-spot">
+                        <Link to={`/g/${spotTop.slug}`} className="chart-lead surface">
+                          <div className="chart-lead-art" style={spotTop.cover ? undefined : artStyle(spotTop.slug)}>{spotTop.cover ? <CoverImg g={spotTop} src={spotTop.cover} /> : <div className="mono-title">{local(spotTop, 'title')}</div>}</div>
+                          <div className="chart-lead-foot">
+                            <span className="chart-lead-l"><span className="chart-rank">01</span><b className="chart-lead-title">{local(spotTop, 'title')}</b></span>
+                            <span className="chart-row-m">{num(spotTop.plays)} {t('plays', '次游玩')}</span>
+                          </div>
+                        </Link>
+                        <div className="chart-list surface">
+                          <div className="chart-list-h"><h3>{t('Top ranked', '本周排行')}</h3><span className="mute fs-sm">{t('Plays', '游玩次数')}</span></div>
+                          {spotRest.map((g, idx) => (
+                            <Link key={g.id} to={`/g/${g.slug}`} className="chart-row">
+                              <span className="chart-rank">{String(idx + 2).padStart(2, '0')}</span>
+                              <div className="thumb" style={g.cover ? undefined : artStyle(g.slug)}>{g.cover && <CoverImg g={g} src={g.cover} />}</div>
+                              <span className="chart-row-t">{local(g, 'title')}</span>
+                              <span className="chart-row-m">{num(g.plays)}</span>
+                            </Link>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {gridGames.length > 0 && <div className="grid browse-grid">{gridGames.map((g) => <GameTile key={g.id} g={g} fresh={!!fresh && !!g.published_at && g.published_at > fresh} />)}</div>}
+                  </>
+                );
+              })()}
               <Pager page={Math.min(page, pages)} pages={pages} href={(p) => href({ page: p > 1 ? String(p) : null }, true)} />
             </div>
           ) : (

@@ -144,8 +144,8 @@ export function Analytics({ id }: { id: string }) {
               <Card title={t('Players per day', '每日玩家')} pad>
                 <div className="stack l">
                   <ChartBlock label={t('Unique players', '独立玩家')} value={num(x.players)}><Bars data={bar('players')} tip={(d) => `${d.label} · ${d.value}`} /></ChartBlock>
-                  <ChartBlock label={t('New players', '新玩家')} value={num(x.new_players)}><Bars data={bar('new_players')} tip={(d) => `${d.label} · ${d.value}`} height={88} /></ChartBlock>
-                  <ChartBlock label={t('Minutes played', '游玩分钟数')} value={mins(x.minutes_played)}><Bars data={bar('minutes')} tip={(d) => `${d.label} · ${d.value} min`} height={88} /></ChartBlock>
+                  <ChartBlock label={t('New players', '新玩家')} value={num(x.new_players)}><Bars data={bar('new_players')} tip={(d) => `${d.label} · ${d.value}`} height={140} /></ChartBlock>
+                  <ChartBlock label={t('Minutes played', '游玩分钟数')} value={mins(x.minutes_played)}><Bars data={bar('minutes')} tip={(d) => `${d.label} · ${d.value} min`} height={140} /></ChartBlock>
                 </div>
               </Card>
               <RetentionCard d={data} />
@@ -153,7 +153,7 @@ export function Analytics({ id }: { id: string }) {
               <StoreFunnelCard d={data} />
               <EventsCard d={data} />
               <Card title={t('Last 24 hours', '最近 24 小时')} aside={t('sessions started per hour, UTC', '每小时开始的会话数（UTC）')} pad>
-                <Bars data={data.last_24_hours.map((h: any) => ({ label: h.hour.slice(11, 16), value: h.sessions }))} tip={(d) => `${d.label} · ${d.value}`} height={96} />
+                <Bars data={data.last_24_hours.map((h: any) => ({ label: h.hour.slice(11, 16), value: h.sessions }))} tip={(d) => `${d.label} · ${d.value}`} height={140} />
               </Card>
               <Card title={t('By version', '按版本')}>
                 <Table><thead><tr><th>{t('Version', '版本')}</th><th className="n">{t('Players', '玩家')}</th><th className="n">{t('Sessions', '会话')}</th><th className="n">{t('Avg session', '平均时长')}</th></tr></thead>

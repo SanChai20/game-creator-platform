@@ -17,7 +17,7 @@ test('the numbers match the code that draws each surface', () => {
   has('web/src/store.css', `.hero-body h2 { font: 800 clamp(${N.hero.title_px[0]}px, 5.2vw, ${N.hero.title_px[1]}px)`, 'banner title size');
   has('web/src/store.css', 'text-transform: uppercase; overflow-wrap: anywhere; }', 'banner title in capitals, broken anywhere');
   has('web/src/store.css', `max-width: ${N.hero.tagline_ch}ch; display: -webkit-box; -webkit-line-clamp: ${N.hero.tagline_lines};`, 'banner tagline clamp');
-  has('web/src/store.css', `.gp-head h1 { font: 800 clamp(${N.page.title_px[0]}px, 6.2vw, ${N.page.title_px[1]}px)`, 'game page title size');
+  has('web/src/store.css', `.gp-head h1 { font: 800 clamp(${N.page.title_px[0]}px, 3.6vw, ${N.page.title_px[1]}px)`, 'game page title size');
   has('web/src/ui/ui.css', `.prose { white-space: pre-line; line-height: 1.75; color: var(--text-2); max-width: ${N.page.description_ch}ch;`, 'description is plain text, line breaks kept');
   has('web/src/store.css', `.game .art { position: relative; aspect-ratio: ${N.card.aspect.replace(':', ' / ')};`, 'card crop');
   has('web/src/store.css', `.game-b h3 { font: 700 ${N.card.title_px}px/`, 'card title');

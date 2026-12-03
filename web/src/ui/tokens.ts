@@ -86,9 +86,9 @@ export const size = {
 } as const;
 
 export const space = { 1: '4px', 2: '8px', 3: '12px', 4: '16px', 5: '20px', 6: '24px', 7: '32px', 8: '40px', 9: '56px', 10: '80px', 11: '120px' } as const;
-export const radius = { xs: '3px', sm: '4px', md: '6px', lg: '8px', xl: '10px', '2xl': '12px', pill: '999px' } as const;
+export const radius = { xs: '6px', sm: '8px', md: '12px', lg: '16px', xl: '18px', '2xl': '22px', pill: '999px' } as const;
 export const motion = { ease: 'cubic-bezier(.16, 1, .3, 1)', fast: '.16s', base: '.26s', slow: '.48s' } as const;
-export const layout = { wrap: '1320px', gutter: 'max(clamp(16px, 4vw, 48px), env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px))', nav: '68px' } as const;
+export const layout = { wrap: '1320px', gutter: 'max(clamp(16px, 4vw, 48px), env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px))', nav: '74px' } as const;
 export const z = { nav: 50, sticky: 20, modal: 120, toast: 200 } as const;
 export const shadow = {
   1: '0 1px 2px rgb(23 21 28 / .05), 0 4px 12px -4px rgb(23 21 28 / .06)',

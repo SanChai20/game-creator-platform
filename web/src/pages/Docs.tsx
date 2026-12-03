@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { bytes, price, t, usd, useApp } from '../lib';
 import { termLength } from './License';
-import { Card, Code, PageHeader, Ticks } from '../ui';
+import { Card, Code, Input, PageHeader, Ticks } from '../ui';
 import { ConnectChoice, starterPrompt } from './Creators';
 
 /** The engines `hearthcade init --engine` knows (BUILD_DIRS in web/public/cli/hearthcade.mjs; tests/engine-exports.mjs keeps them the same). */
@@ -13,6 +13,7 @@ const DOC_IDS = ['connect', 'prompt', 'rules', 'engines', 'cli', 'features', 'pr
 export function Docs() {
   const { config } = useApp(), s = config.settings;
   const [active, setActive] = useState<string>(() => location.hash.slice(1) || 'connect');
+  const [qDocs, setQDocs] = useState('');
   useEffect(() => {
     const id = location.hash.slice(1);
     if (id) document.getElementById(id)?.scrollIntoView();
@@ -28,11 +29,14 @@ export function Docs() {
     ['connect', t('Connect your agent', '连接智能体')], ['prompt', t('Your first prompt', '第一句指令')], ['rules', t('The rules', '规则')], ['engines', t('Game engines', '游戏引擎')], ['cli', t('Command line', '命令行')],
     ['features', t('What every game gets', '每款游戏自带的能力')], ['progress', t('Player progress', '玩家进度')], ['metadata', t('Game metadata', '游戏元数据')], ['services', t('Platform services', '平台服务')], ['storage', t('Game storage', '游戏存储空间')], ['money', t('Pricing and payouts', '费用与收益')],
   ];
+  const needle = qDocs.trim().toLowerCase();
+  const shownSections = needle ? sections.filter(([id, label]) => label.toLowerCase().includes(needle) || id.includes(needle)) : sections;
   return (
     <div className="wrap page">
-      <PageHeader eyebrow={t('Docs', '文档')} title={t('Make a game here', '在这里发布游戏')} sub={t('Everything you need to go from a connected agent to a live web game.', '从连接智能体到网页游戏上线，你需要知道的一切。')} />
+      <PageHeader eyebrow={t('Docs', '文档')} title={t('Make a game here', '在这里发布游戏')} sub={t('Everything you need to go from a connected agent to a live web game.', '从连接智能体到网页游戏上线，你需要知道的一切。')}
+        actions={<Input type="search" value={qDocs} onChange={(e) => setQDocs(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && shownSections[0]) { const id = shownSections[0][0]; setActive(id); document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' }); } }} placeholder={t('Search docs', '搜索文档')} aria-label={t('Search docs', '搜索文档')} style={{ width: 220, height: 38, borderRadius: 999 }} />} />
       <div className="docs">
-        <nav className="docs-nav" aria-label={t('On this page', '本页内容')}>{sections.map(([id, label]) => <a key={id} href={`#${id}`} className={active === id ? 'on' : undefined} onClick={() => setActive(id)}>{label}</a>)}</nav>
+        <nav className="docs-nav" aria-label={t('On this page', '本页内容')}>{shownSections.map(([id, label]) => <a key={id} href={`#${id}`} className={active === id ? 'on' : undefined} onClick={() => setActive(id)}>{label}</a>)}</nav>
         <div className="docs-body">
           <section id="connect">
             <h2>{t('Connect your agent', '连接你的智能体')}</h2>

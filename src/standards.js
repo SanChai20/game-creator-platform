@@ -19,7 +19,7 @@ export const NUMBERS = {
   hero: { title_px: [40, 80], tagline_lines: 2, tagline_ch: 38, art_from: 0.40,          // web/src/store.css .hero*
     // measured in the live banner at 390 to 1920 px wide: what fits in two lines at the narrowest
     title_2_lines: 30, title_2_lines_cjk: 14, tagline_shown: 80, tagline_shown_cjk: 36 },
-  page: { title_px: [42, 90], description_ch: 72 },                                   // web/src/store.css .gp-head, ui.css .prose
+  page: { title_px: [30, 46], description_ch: 72 },                                   // web/src/store.css .gp-head, ui.css .prose
   card: { aspect: '16:10', title_px: 17 },                                            // web/src/store.css .game
   menu_button: { size: 40, inset: 8, corner: 'top-left', fade_after_s: 5, fade_to: 0.16, tip_plays: 3, tip_width: 440 },   // web/src/player.tsx, player.css
   touch: { edge: 18, stick_radius: 62, stick_zone_w: 0.42, stick_zone_h: 0.62, buttons_max: 6 },                            // web/public/sdk/gcp.js

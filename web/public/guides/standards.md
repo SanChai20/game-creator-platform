@@ -110,7 +110,7 @@ More: [standards.md#card-overlays](/guides/standards.md#card-overlays)
 
 ### Game title
 
-**Where:** The home banner (40 to 80 px), the game page heading (42 to 90 px), cards (17 px), search, the library, friends' lists and invites.
+**Where:** The home banner (40 to 80 px), the game page heading (30 to 46 px), cards (17 px), search, the library, friends' lists and invites.
 
 - At most 80 characters (per language).
 - The banner and the game page set it in the platform's condensed display face in CAPITALS, and break it anywhere when a word does not fit.

@@ -280,11 +280,13 @@ export function Game({ slug }: { slug: string }) {
   const payCents = Math.min(g.price_cents, coupon ? coupon.price_cents : Infinity, offer ? offer.price_cents : Infinity);
   const cta = !live ? null : locked
     ? (canGift ? <BuyMenu label={<>{t('Buy game', '购买游戏')} · {price(payCents)}</>} price={price(payCents)} disabled={busy === 'buy' || !config.payments} onBuy={buy} onAsk={() => setGiftMode({ mode: 'ask' })} />
-      : <Button variant="primary" size="lg" block onClick={buy} disabled={busy === 'buy' || !config.payments}>{t('Buy game', '购买游戏')} · {price(payCents)}</Button>)
-    : <><Button variant="primary" size="lg" block onClick={() => toStage()} disabled={busy === 'play' || !!url}>{url ? t('Playing', '游玩中') : <><i className="play-tri" aria-hidden="true" />{cont ? t('Continue', '继续游戏') : t('Play now', '立即游玩')}</>}</Button>
-      {cont && !url && <p className="gp-resume"><span className="clip">{resumeLine(cont)}</span>{cont.resume?.progress != null && <span className="cont-bar" aria-hidden="true"><b style={{ width: `${Math.round(cont.resume.progress * 100)}%` }} /></span>}<button type="button" className="linkish" onClick={() => toStage(false)}>{t('Start from the title screen', '从标题画面开始')}</button></p>}</>;
-  const tryBtn = live && locked && canTry && !url ? <Button block onClick={() => toStage()} disabled={busy === 'play'}>{tryLabel}</Button> : null;
-  const giftBtn = live && canGift ? <Button block onClick={() => setGiftMode({ mode: 'give' })}><GiftIcon />{t('Gift to a friend', '赠送给好友')}</Button> : null;
+      : <Button variant="primary" size="lg" onClick={buy} disabled={busy === 'buy' || !config.payments}>{t('Buy game', '购买游戏')} · {price(payCents)}</Button>)
+    : <Button variant="primary" size="lg" onClick={() => toStage()} disabled={busy === 'play' || !!url}>{url ? t('Playing', '游玩中') : <><i className="play-tri" aria-hidden="true" />{cont ? t('Continue', '继续游戏') : t('Play now', '立即游玩')}</>}</Button>;
+  const resumeNote = !locked && live && cont && !url
+    ? <p className="gp-resume"><span className="clip">{resumeLine(cont)}</span>{cont.resume?.progress != null && <span className="cont-bar" aria-hidden="true"><b style={{ width: `${Math.round(cont.resume.progress * 100)}%` }} /></span>}<button type="button" className="linkish" onClick={() => toStage(false)}>{t('Start from the title screen', '从标题画面开始')}</button></p>
+    : null;
+  const tryBtn = live && locked && canTry && !url ? <Button onClick={() => toStage()} disabled={busy === 'play'}>{tryLabel}</Button> : null;
+  const giftBtn = live && canGift ? <Button onClick={() => setGiftMode({ mode: 'give' })}><GiftIcon />{t('Gift to a friend', '赠送给好友')}</Button> : null;
 
   return (
     <div className="gpage" style={{ '--h': h, '--rc': R.color } as CSSProperties}>
@@ -295,10 +297,6 @@ export function Game({ slug }: { slug: string }) {
           {genre && <><Link to={`/c/${encodeURIComponent(genre)}`}>{genreName(genre)}</Link><i>/</i></>}
           <span className="clip">{title}</span>
         </nav>
-        <header className="gp-head">
-          <div className="grow"><h1>{title}</h1>{tagline && <p className="lede">{tagline}</p>}</div>
-          <div className="gp-head-r">{meta?.rating && <a href="#at-a-glance" className="age-link"><AgeBadge age={meta.rating.age} /></a>}{rarity(g) !== 'common' && <span className="rar-pill" title={rarityHint()}>{R.name()}</span>}{!!g.playing && <span className="live-pill big"><i className="live-dot" aria-hidden="true" />{num(g.playing)} {t('playing now', '人正在玩')}</span>}</div>
-        </header>
 
         {adult && (
           <div className="mature-note" role="note">
@@ -335,21 +333,29 @@ export function Game({ slug }: { slug: string }) {
                 : <><PlayButton onClick={() => { wantCont.current = true; play(); }} disabled={busy === 'play'}>{busy === 'play' ? t('Starting…', '启动中…') : cont ? t('Continue', '继续游戏') : t('Play', '开始游戏')}</PlayButton>{cont && <span className="mute fs-sm stage-resume">{resumeLine(cont)}</span>}{!user && <span className="mute fs-sm">{guestOk ? t('Playing as a guest. Sign in to keep your progress on every device.', '正在以访客身份游玩。登录后进度可在所有设备上保留。') : t('Sign in to play. It takes a few seconds.', '登录后即可游玩，只需几秒。')}</span>}</>}
             </div>
           </Stage>
-          <aside className="gp-cap surface">
+          <aside className="gp-cap">
+            <header className="gp-head">
+              {g.tags.length > 0 && <div className="gp-tags">{g.tags.slice(0, 4).map((x: string) => <Link key={x} to={`/c/${encodeURIComponent(x)}`} className="gtag" style={{ '--h': genreHue(x) } as CSSProperties}>{genreName(x)}</Link>)}</div>}
+              <h1>{title}</h1>
+              <div className="by-creator dim fs-sm"><Link to={creatorPath(g.owner_id)} className="sig">{g.author}</Link>{!data.is_owner && <FollowButton id={g.owner_id} name={g.author} size="sm" quiet />}</div>
+              {tagline && <p className="lede">{tagline}</p>}
+              {(meta?.rating || rarity(g) !== 'common' || !!g.playing) && (
+                <div className="gp-head-r">{meta?.rating && <a href="#at-a-glance" className="age-link"><AgeBadge age={meta.rating.age} /></a>}{rarity(g) !== 'common' && <span className="rar-pill" title={rarityHint()}>{R.name()}</span>}{!!g.playing && <span className="live-pill big"><i className="live-dot" aria-hidden="true" />{num(g.playing)} {t('playing now', '人正在玩')}</span>}</div>
+              )}
+            </header>
             {live ? (
-              <div className="gp-buy">
-                <div className="gp-price-row"><PriceTag g={g} className="gp-price" /><SaleTag g={g} />{trial && locked && <span className="trial-tag">{trial.over ? t('Free trial used', '已用完免费试玩') : trialLabel(trial.minutes)}</span>}{paid && data.owned && !data.is_owner && <Badge tone="good">{t('Owned', '已拥有')}</Badge>}</div>
+              <div className="gp-buy surface">
+                <div className="gp-buy-top">
+                  <div className="gp-price-row"><PriceTag g={g} className="gp-price" /><SaleTag g={g} />{trial && locked && <span className="trial-tag">{trial.over ? t('Free trial used', '已用完免费试玩') : trialLabel(trial.minutes)}</span>}{paid && data.owned && !data.is_owner && <Badge tone="good">{t('Owned', '已拥有')}</Badge>}</div>
+                  <div className="gp-buy-act">{cta}</div>
+                </div>
+                {resumeNote}
                 {locked && saleOn(g) && <p className="gp-sale-ends">{saleEnds(saleOn(g)!.ends_at)} · {t('then {price}', '之后恢复 {price}', { price: price(saleOn(g)!.regular_cents) })}</p>}
-                <div className="gp-buy-act">{cta}</div>
                 {locked && offer && <p className="fs-sm gp-coupon"><Badge tone="good">{t('Bundle price', '合集价')}</Badge> {t('You own another game of {title}: {pct}% off.', '你已拥有「{title}」中的其他游戏：{pct}% 折扣。', { title: offer.title, pct: offer.percent_off })}</p>}
                 {locked && !data.is_owner && config.payments && <CouponField slug={slug} applied={coupon} onApply={setCoupon} />}
                 {locked && <BundleLines lines={(data.bundles || []) as BundleLine[]} />}
-                {(tryBtn || giftBtn) && <div className={'gp-more' + (tryBtn && giftBtn ? ' two' : '')}>{tryBtn}{giftBtn}</div>}
                 {canGift && <GiftRequests gift={data.gift as GameGift} locked={locked} onGive={(to) => setGiftMode({ mode: 'give', to })} />}
                 {data.refund && !data.is_owner && <RefundBox st={data.refund as RefundState} title={title} onDone={reload} compact />}
-                {user && paid && locked && !data.is_owner && (data.can_wish || wished) && <WishButton slug={slug} wished={wished} onChange={setWished} block />}
-                {live && <AddToList slug={g.slug} />}
-                {user && !paid && <Button size="sm" variant="ghost" block onClick={toggleLibrary} disabled={busy === 'lib'} aria-pressed={!!inLibrary}>{inLibrary ? <>✓ {t('In your library', '已在游戏库中')}</> : <>+ {t('Add to library', '加入游戏库')}</>}</Button>}
                 {(data.compat || meta) && <div className="gp-pills">{data.compat && <a href="#compatibility" className="cpill-link"><CompatPill v={cv} /></a>}{meta && <a href="#languages" className="cpill-link"><LangPill l={meta.languages} /></a>}</div>}
                 <p className="gp-fine">
                   <span>{url && playingAs ? (playingAs.guest ? t('Playing as a guest on this browser.', '正在以访客身份在此浏览器游玩。') : t('Playing as {name}. Progress saves to this account.', '正在以 {name} 的身份游玩，进度保存到该账号。', { name: playingAs.name })) : t('Runs in your browser. Nothing to install.', '在浏览器中运行，无需安装。')}</span>
@@ -357,15 +363,23 @@ export function Game({ slug }: { slug: string }) {
                   {locked && config.payments && <span>{t('Sold by {op}. Payments by Stripe.', '由 {op} 销售，付款由 Stripe 处理。', { op: OPERATOR.name })} <Link to="/legal/terms">{legalTitle('terms')}</Link> · <Link to="/legal/refunds">{legalTitle('refunds')}</Link></span>}
                 </p>
               </div>
-            ) : soon ? <div className="gp-buy"><Badge tone="accent">{t('Coming soon', '即将推出')}</Badge>{soon.release_note && <p className="gp-buy-note"><b>{soon.release_note}</b></p>}{!data.is_owner && <div className="gp-buy-act"><WishButton slug={slug} wished={wished} onChange={setWished} block size="lg" /></div>}<p className="gp-buy-note">{t('Not out yet. Players who wishlist it are told when it is released.', '尚未推出。加入愿望单的玩家会在发布时收到通知。')}</p></div> : <div className="gp-buy"><Badge tone="accent">{t('Offline', '已下线')}</Badge><p className="gp-buy-note">{t('This game is not live right now.', '该游戏目前未上线。')}</p></div>}
+            ) : soon ? <div className="gp-buy surface"><Badge tone="accent">{t('Coming soon', '即将推出')}</Badge>{soon.release_note && <p className="gp-buy-note"><b>{soon.release_note}</b></p>}{!data.is_owner && <div className="gp-buy-act"><WishButton slug={slug} wished={wished} onChange={setWished} block size="lg" /></div>}<p className="gp-buy-note">{t('Not out yet. Players who wishlist it are told when it is released.', '尚未推出。加入愿望单的玩家会在发布时收到通知。')}</p></div> : <div className="gp-buy surface"><Badge tone="accent">{t('Offline', '已下线')}</Badge><p className="gp-buy-note">{t('This game is not live right now.', '该游戏目前未上线。')}</p></div>}
+            {live && (tryBtn || giftBtn || (user && paid && locked && !data.is_owner && (data.can_wish || wished)) || (user && !paid)) && (
+              <div className="gp-sec-acts">
+                {user && paid && locked && !data.is_owner && (data.can_wish || wished) && <WishButton slug={slug} wished={wished} onChange={setWished} />}
+                {user && !paid && <Button variant="secondary" onClick={toggleLibrary} disabled={busy === 'lib'} aria-pressed={!!inLibrary}>{inLibrary ? <>✓ {t('In your library', '已在游戏库中')}</> : <>+ {t('Add to library', '加入游戏库')}</>}</Button>}
+                {tryBtn}
+                {giftBtn}
+              </div>
+            )}
+            {live && <AddToList slug={g.slug} />}
             <dl className="gp-facts">
               <div><dt>{t('Players say', '玩家评价')}</dt><dd><Verdict g={g} full /></dd></div>
               {meta?.rating && <div><dt>{t('Age rating', '年龄分级')}</dt><dd>{ageLabel(meta.rating.age)}</dd></div>}
               {meta?.players && <div><dt>{t('Players', '玩家')}</dt><dd>{playersText(meta.players)}</dd></div>}
               {!soon && <div><dt>{t('Released', '发布')}</dt><dd>{date(g.published_at)}</dd></div>}
-              <div><dt>{t('Creator', '创作者')}</dt><dd className="by-creator"><Link to={creatorPath(g.owner_id)} className="sig">{g.author}</Link>{!data.is_owner && <FollowButton id={g.owner_id} name={g.author} size="sm" quiet />}</dd></div>
             </dl>
-            {g.tags.length > 0 && <div className="gp-tags">{g.tags.map((x: string) => <Link key={x} to={`/c/${encodeURIComponent(x)}`} className="gtag" style={{ '--h': genreHue(x) } as CSSProperties}>{genreName(x)}</Link>)}</div>}
+            {g.tags.length > 4 && <div className="gp-tags">{g.tags.map((x: string) => <Link key={x} to={`/c/${encodeURIComponent(x)}`} className="gtag" style={{ '--h': genreHue(x) } as CSSProperties}>{genreName(x)}</Link>)}</div>}
             {!soon && <div className="seal"><i aria-hidden="true"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M2.5 6.3 5 8.6l4.5-5" /></svg></i><b>{t('Verified playable', '已验证可玩')}</b><span>{t('Every game here was run in a real browser and checked for playability before it went live.', '这里的每款游戏在上线前都在真实浏览器中运行并通过了可玩性验证。')}</span></div>}
           </aside>
         </div>
@@ -552,13 +566,15 @@ export const GameSkeleton = () => (
   <Skeleton className="gpage">
     <div className="wrap page">
       <SkCrumbs n={3} />
-      <header className="gp-head"><div className="grow"><h1><SkT w="min(560px, 80%)" /></h1><p className="lede"><SkT w="min(460px, 90%)" /></p></div></header>
       <div className="gp-top">
         <div className="stage sk-stage" />
-        <aside className="gp-cap surface">
-          <div className="gp-buy">
-            <div className="gp-price-row"><span className="gp-price"><SkT w={70} /></span></div>
-            <div className="gp-buy-act"><SkBtn size="lg" w="100%" /></div>
+        <aside className="gp-cap">
+          <header className="gp-head"><h1><SkT w="min(320px, 90%)" /></h1><p className="lede"><SkT w="min(260px, 95%)" /></p></header>
+          <div className="gp-buy surface">
+            <div className="gp-buy-top">
+              <div className="gp-price-row"><span className="gp-price"><SkT w={70} /></span></div>
+              <div className="gp-buy-act"><SkBtn size="lg" w={150} /></div>
+            </div>
             <div className="gp-pills"><Sk kind="tag" className="sk-badge" style={{ width: 132 }} /><Sk kind="tag" className="sk-badge" style={{ width: 120 }} /></div>
             <p className="gp-fine"><span>{t('Runs in your browser. Nothing to install.', '在浏览器中运行，无需安装。')}</span></p>
           </div>
