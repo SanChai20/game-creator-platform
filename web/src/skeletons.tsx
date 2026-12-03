@@ -1,75 +1,122 @@
-// The outline of each page while it loads, built from the skeleton pieces in ui/skeleton.tsx and the same layout
-// classes the real page uses, so the content lands where its outline was.
+// Skeletons matching Key Colour Play layout classes so loading states match the live UI shape.
 import type { ReactNode } from 'react';
 import { t } from './lib';
 import { Sk, SkBtn, Skeleton, SkLines, SkT } from './ui/skeleton';
 
 const times = (n: number) => Array.from({ length: n }, (_, i) => i);
 
-/** A game card, in GameTile's markup: the art, the title and the price, the line of facts. */
+/** A game card in Key Colour .pl-card shape. */
 export const SkGame = () => (
-  <div className="game sk-game" aria-hidden="true">
-    <div className="art sk" />
-    <div className="game-b"><h3 className="clip"><SkT w="62%" /></h3><Sk kind="tag" className="sk-price" /><div className="meta"><span className="gen"><SkT w={`${40 + 0}%`} /></span><span className="plays"><SkT w={52} /></span></div></div>
+  <div className="pl-card" aria-hidden="true">
+    <span className="hc-sk cover" />
+    <span className="hc-sk t" style={{ width: '70%' }} />
+    <span className="hc-sk t" style={{ width: '42%' }} />
   </div>
 );
-/** A grid of game cards (catalogue, search results): a full page of them, so the footer does not jump up. */
-export const SkGrid = ({ n = 30, className = 'grid browse-grid' }: { n?: number; className?: string }) => <Skeleton className={className}>{times(n).map((i) => <SkGame key={i} />)}</Skeleton>;
-/** A section head, in SectionHead's markup. `title`: the real title when the page knows it, otherwise an outline;
- *  `note`: lines of the note under it; `all`: the "See all" link on the right; `nav`: the shelf's arrows. */
-export const SkSectionHead = ({ title, note = 0, all, nav }: { title?: ReactNode; note?: number; all?: ReactNode | true; nav?: boolean }) => (
-  <header className="sh">
-    <div className="grow"><h2>{title ?? <SkT w="min(320px, 70%)" />}</h2>{note > 0 && <p><SkLines lines={note} w="min(440px, 90%)" /></p>}</div>
-    {nav && <div className="shelf-nav" aria-hidden="true"><button type="button" disabled tabIndex={-1}>‹</button><button type="button" disabled tabIndex={-1}>›</button></div>}
-    {all && <span className="sh-all" aria-hidden="true">{all === true ? <SkT w={52} /> : all} <em>→</em></span>}
-  </header>
+
+/** A grid of game cards. */
+export const SkGrid = ({ n = 12, className = 'pl-grid' }: { n?: number; className?: string }) => (
+  <Skeleton className={className}>{times(n).map((i) => <SkGame key={i} />)}</Skeleton>
 );
-/** A shelf: its head and a row of game cards (more than fit, as the real row runs off the edge). */
-export const SkShelf = ({ n = 6, bare, title, note = 1, rank }: { n?: number; bare?: boolean; title?: ReactNode; note?: number; rank?: boolean }) => {
-  const body = <section className={'shelf' + (rank ? ' ranked' : '')}><SkSectionHead title={title} note={note} all={t('See all', '查看全部')} nav /><div className="shelf-row more-r sk-shelf">{times(n).map((i) => <div key={i} className="shelf-cell">{rank && <span className="rank" aria-hidden="true">{i + 1}</span>}<SkGame /></div>)}</div></section>;
+
+/** A section head in Key Colour .pl-head shape. */
+export const SkSectionHead = ({ title, note = 0, all, nav }: { title?: ReactNode; note?: number; all?: ReactNode | true; nav?: boolean }) => (
+  <div className="pl-head">
+    <h2 className="hc-display">{title ?? <SkT w="min(320px, 70%)" />}</h2>
+    <span className="hc-spacer" />
+    {nav && (
+      <div className="pl-arrows" aria-hidden="true">
+        <button type="button" className="hc-btn back" disabled tabIndex={-1}>‹</button>
+        <button type="button" className="hc-btn" disabled tabIndex={-1}>›</button>
+      </div>
+    )}
+    {all && <span className="hc-btn" aria-hidden="true">{all === true ? <SkT w={52} /> : all}</span>}
+    {note > 0 && <p><SkLines lines={note} w="min(440px, 90%)" /></p>}
+  </div>
+);
+
+/** A horizontal shelf in Key Colour .pl-sec + .pl-rail shape. */
+export const SkShelf = ({ n = 6, bare, title, note = 0 }: { n?: number; bare?: boolean; title?: ReactNode; note?: number; rank?: boolean }) => {
+  const body = (
+    <section className="pl-sec">
+      <SkSectionHead title={title} note={note} all={t('See all', '查看全部')} nav />
+      <div className="pl-rail">{times(n).map((i) => <SkGame key={i} />)}</div>
+    </section>
+  );
   return bare ? body : <Skeleton>{body}</Skeleton>;
 };
-/** Category tiles, in the cartridge grid: the label's two lines on the tile. */
-export const SkTiles = ({ n = 12, big }: { n?: number; big?: boolean }) => <Skeleton className={'cart-grid' + (big ? ' big' : '')}>{times(n).map((i) => <SkTile key={i} />)}</Skeleton>;
-export const SkTile = () => <div className="cart sk-cart" aria-hidden="true"><span className="cart-label"><b><SkT w="58%" /></b><small><SkT w={54} /></small></span></div>;
+
+/** Category tiles in Key Colour .pl-tiles shape. */
+export const SkTiles = ({ n = 12, big }: { n?: number; big?: boolean }) => (
+  <Skeleton className="pl-tiles">
+    {times(n).map((i) => <SkTile key={i} large={big && (i === 0 || i === 6)} />)}
+  </Skeleton>
+);
+
+export const SkTile = ({ large }: { large?: boolean }) => (
+  <div className={'pl-tile sk' + (large ? ' lg' : '')} aria-hidden="true" style={{ background: 'var(--fill)' }} />
+);
+
 /** Instant search results. */
-export const SkHits = ({ n = 3 }: { n?: number }) => <Skeleton>{times(n).map((i) => <div key={i} className="sbox-row"><Sk kind="art" className="thumb" /><span className="grow"><Sk kind="title" w={`${48 + i * 14}%`} h={14} /><Sk w="38%" style={{ marginTop: 7 }} /></span><Sk kind="tag" w={46} /></div>)}</Skeleton>;
-/** The front page's hero skeleton in Taste Skill `photo` layout. */
-export const SkSpotlight = () => (
-  <section className="spot spot-full" aria-hidden="true">
-    <div className="hero hero-photo sk-hero">
-      <div className="wrap hero-stage-wrap">
-        <div className="hero-box">
-          <div className="hero-body">
-            <Sk kind="tag" className="sk-stick" />
-            <h2><SkT w={300} /></h2>
-            <p className="lede"><SkT w={340} /></p>
-            <div className="hero-tags"><Sk kind="tag" className="sk-badge" /><Sk kind="tag" className="sk-badge" /></div>
-            <div className="hero-buy"><SkBtn size="lg" w={136} /><span className="hero-price"><SkT w={44} /></span></div>
-          </div>
-        </div>
+export const SkHits = ({ n = 3 }: { n?: number }) => (
+  <Skeleton>
+    {times(n).map((i) => (
+      <div key={i} className="hc-row" style={{ padding: '10px 14px', gap: 14 }}>
+        <Sk kind="art" style={{ width: 64, height: 40, borderRadius: 10 }} />
+        <span style={{ flex: 1 }}><Sk kind="title" w={`${48 + i * 14}%`} h={14} /><Sk w="38%" style={{ marginTop: 7 }} /></span>
+        <Sk kind="tag" w={46} />
       </div>
+    ))}
+  </Skeleton>
+);
+
+/** Home Key Colour Stage skeleton. */
+export const SkSpotlight = () => (
+  <section aria-hidden="true">
+    <div className="pl-stage" style={{ background: 'var(--fill)', color: 'var(--text)' }}>
+      <div className="copy">
+        <div className="kicker"><Sk kind="tag" w={92} h={34} /><Sk kind="tag" w={72} h={34} /></div>
+        <h1 className="hc-display"><SkT w="min(360px, 80%)" /></h1>
+        <p><SkLines lines={2} w="min(420px, 90%)" /></p>
+        <div className="acts"><SkBtn size="lg" w={150} /><SkBtn size="lg" w={120} /></div>
+      </div>
+      <div className="art sk" />
+    </div>
+    <div className="pl-picks">
+      {times(5).map((i) => (
+        <div key={i} className="pl-pick">
+          <span className="hc-thumb sk" />
+          <span style={{ flex: 1 }}><SkT w="70%" /><SkT w="45%" /></span>
+        </div>
+      ))}
     </div>
   </section>
 );
-/** A game as one line (GameRow), for long lists. */
-export const SkGameRow = ({ i = 0, rank }: { i?: number; rank?: boolean }) => (
-  <div className={'grow-row' + (rank ? ' has-rank' : '')} aria-hidden="true">
-    {rank && <span className="gr-rank num"><SkT w={14} /></span>}
-    <span className="thumb sk" />
-    <span className="gr-main"><b className="clip"><SkT w={`${38 + (i * 17) % 36}%`} /></b><span className="gr-tags"><i><SkT w={46} /></i><i><SkT w={58} /></i></span></span>
-    <span className="gr-meta"><span><SkT w={78} /></span><small><SkT w={48} /></small></span>
-    <span className="gr-buy"><span className="gr-price"><SkT w={36} /></span></span>
+
+/** A single list row skeleton. */
+export const SkGameRow = ({ i = 0 }: { i?: number; rank?: boolean }) => (
+  <div className="pl-lrow" aria-hidden="true">
+    <span className="hc-thumb sk" />
+    <div><b><SkT w={`${40 + (i * 17) % 36}%`} /></b><small><SkT w={120} /></small></div>
+    <SkBtn size="sm" w={68} />
   </div>
 );
-/** Tabbed lists (TabbedLists): the head, the tabs (real labels, the page knows them), ten rows and the preview. */
-export const SkTabbedLists = ({ title, tabs, more }: { title: ReactNode; tabs: ReactNode[]; more: ReactNode }) => (
-  <section className="tl" aria-hidden="true">
-    <SkSectionHead title={title} />
-    <div className="tl-tabs">{tabs.map((x, k) => <button key={k} type="button" disabled tabIndex={-1} className={k ? '' : 'on'}>{x}</button>)}<span className="sh-all tl-more">{more} <em>→</em></span></div>
-    <div className="tl-body">
-      <div className="tl-list">{times(10).map((i) => <SkGameRow key={i} i={i} />)}</div>
-      <div className="tl-prev surface"><span className="art sk" /><span className="tl-prev-b"><b><SkT w="70%" /></b><span className="mute fs-sm"><SkLines lines={2} /></span><span className="row s wrapx"><Sk kind="tag" className="sk-badge" /><Sk kind="tag" className="sk-badge" /></span><span className="tl-prev-v"><SkT w={110} /></span><span className="mute fs-sm"><SkT w={150} /></span></span></div>
+
+/** Tabbed rankings in Key Colour .pl-rank shape. */
+export const SkTabbedLists = ({ title, tabs }: { title: ReactNode; tabs: ReactNode[]; more?: ReactNode }) => (
+  <section className="pl-sec" aria-hidden="true">
+    <div className="pl-head">
+      <h2 className="hc-display">{title}</h2>
+      <span className="hc-spacer" />
+      <div className="hc-seg">{tabs.map((x, k) => <button key={k} type="button" disabled tabIndex={-1} aria-pressed={k === 0}>{x}</button>)}</div>
+    </div>
+    <div className="pl-rank">
+      {times(6).map((i) => (
+        <div key={i} className="hc-row" style={{ padding: '12px 16px', gap: 16 }}>
+          <span className="hc-thumb sk" style={{ width: 96 }} />
+          <div style={{ flex: 1 }}><SkT w={`${46 + (i * 13) % 34}%`} /><SkT w={110} /></div>
+        </div>
+      ))}
     </div>
   </section>
 );

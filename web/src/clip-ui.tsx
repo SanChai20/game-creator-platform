@@ -1,8 +1,7 @@
-// Clips (src/clips.js): short recordings players make while they play (Record clip under the game or in its menu), saved
-// here and shared by link. The game page lists a game's newest clips, /clip/<id> plays one, /clips lists your own.
+// Clips (src/clips.js): short recordings players make while playing, /clip/<id>, /clips, and game page clips rail.
 import { useEffect, useMemo, useState } from 'react';
 import { ago, api, ApiError, errorMessage, Fail, Link, loginUrl, navigate, num, t, useAct, useApp, useData } from './lib';
-import { Badge, Button, Card, EmptyState, Input, Modal, PageHeader, Select } from './ui';
+import { Badge, Button, EmptyState, Icon, Input, Modal, Notice, Select, keyStyle } from './ui';
 import { SectionHead } from './store';
 import type { ClipTake } from './player';
 import './follow.css';
@@ -13,7 +12,10 @@ export interface Clip {
   by: { id: string; name: string }; game: { id: string; slug: string; title: string };
   hidden: boolean; hidden_by: string | null; mine: boolean; can_hide: boolean; can_delete: boolean;
 }
-const secs = (ms: number) => `${Math.max(1, Math.round(ms / 1000))}s`;
+const secs = (ms: number) => {
+  const s = Math.max(1, Math.round(ms / 1000));
+  return `0:${String(s).padStart(2, '0')}`;
+};
 const clipUrl = (id: string) => `${location.origin}/clip/${encodeURIComponent(id)}`;
 
 async function upload(slug: string, take: ClipTake, title: string): Promise<Clip> {
@@ -24,7 +26,7 @@ async function upload(slug: string, take: ClipTake, title: string): Promise<Clip
   return j.clip as Clip;
 }
 
-/** After Record clip: watch the recording, name it and save it (or throw it away). Saved, it shows the link to share. */
+/** After Record clip: watch the recording, name it and save it (or throw it away). */
 export function ClipSaveDialog({ slug, take, onClose }: { slug: string; take: ClipTake; onClose: () => void }) {
   const { user } = useApp(), { busy, act } = useAct(), [title, setTitle] = useState(''), [saved, setSaved] = useState<Clip | null>(null);
   const src = useMemo(() => URL.createObjectURL(take.blob), [take.blob]);
@@ -32,24 +34,24 @@ export function ClipSaveDialog({ slug, take, onClose }: { slug: string; take: Cl
   const save = () => act('save', async () => { setSaved(await upload(slug, take, title)); });
   const guest = !user;
   return (
-    <Modal onClose={onClose}>
-      <div className="stack m clip-save">
-        <b>{saved ? t('Your clip is saved', '片段已保存') : t('Your clip', '你的片段')}</b>
-        <video className="clip-video" src={src} controls playsInline muted autoPlay loop />
+    <Modal onClose={onClose} title={saved ? t('Your clip is saved', '片段已保存') : t('Your clip', '你的片段')}
+      footer={saved ? <Button variant="ink" onClick={onClose}>{t('Done', '完成')}</Button> : (
+        <>
+          <Button variant="ghost" onClick={onClose}>{t('Discard', '丢弃')}</Button>
+          {!guest && <Button variant="ink" onClick={() => void save()} disabled={busy === 'save'}>{busy === 'save' ? t('Saving…', '保存中…') : t('Save clip', '保存片段')}</Button>}
+        </>
+      )}
+    >
+      <div className="hc-col" style={{ gap: 14 }}>
+        <video className="clip-video" style={{ width: '100%', borderRadius: 'var(--r-lg)', background: '#000' }} src={src} controls playsInline muted autoPlay loop />
         {saved ? <ClipShare clip={saved} /> : guest ? (
-          <p className="fs-sm">{t('Sign in to save and share clips.', '登录后即可保存和分享片段。')} <Link className="sig" to={loginUrl(location.pathname)}>{t('Sign in', '登录')}</Link></p>
+          <p className="hc-small">{t('Sign in to save and share clips.', '登录后即可保存和分享片段。')} <Link className="hc-link" to={loginUrl(location.pathname)}>{t('Sign in', '登录')}</Link></p>
         ) : (
           <>
             <Input value={title} maxLength={80} onChange={(e) => setTitle(e.target.value)} placeholder={t('Name it (optional)', '起个名字（可选）')} aria-label={t('Clip name', '片段名称')} />
-            <p className="dim fs-sm">{t('{s} · {mb} MB. Anyone with the link can watch it, and it shows on the game\'s page.', '{s} · {mb} MB。拿到链接的人都能观看，它也会显示在游戏页面上。', { s: secs(take.ms), mb: (take.blob.size / 1048576).toFixed(1) })}</p>
+            <p className="hc-small">{t('{s} · {mb} MB. Anyone with the link can watch it, and it shows on the game\'s page.', '{s} · {mb} MB。拿到链接的人都能观看，它也会显示在游戏页面上。', { s: secs(take.ms), mb: (take.blob.size / 1048576).toFixed(1) })}</p>
           </>
         )}
-        <div className="row right">
-          {saved ? <Button variant="primary" onClick={onClose}>{t('Done', '完成')}</Button> : <>
-            <Button variant="ghost" onClick={onClose}>{t('Discard', '丢弃')}</Button>
-            {!guest && <Button variant="primary" onClick={() => void save()} disabled={busy === 'save'}>{busy === 'save' ? t('Saving…', '保存中…') : t('Save clip', '保存片段')}</Button>}
-          </>}
-        </div>
       </div>
     </Modal>
   );
@@ -60,71 +62,110 @@ function ClipShare({ clip }: { clip: Clip }) {
   const native = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
   const copy = async () => { try { await navigator.clipboard.writeText(url); toast(t('Link copied.', '链接已复制。')); } catch { toast(t('Copying is blocked here. Select the text and copy it.', '此处无法复制，请选中文本后手动复制。'), true); } };
   return (
-    <div className="row wrap-row">
-      {native && <Button size="sm" variant="primary" onClick={() => void navigator.share({ title: clip.title || clip.game.title, url }).catch(() => undefined)}>{t('Share…', '分享…')}</Button>}
-      <Button size="sm" onClick={() => void copy()}>{t('Copy link', '复制链接')}</Button>
-      <Link className="sig fs-sm" to={`/clip/${encodeURIComponent(clip.id)}`}>{t('Open clip page', '打开片段页面')}</Link>
+    <div className="hc-row wrap">
+      {native && <Button variant="ink" onClick={() => void navigator.share({ title: clip.title || clip.game.title, url }).catch(() => undefined)}><Icon kind="share" />{t('Share…', '分享…')}</Button>}
+      <Button onClick={() => void copy()}><Icon kind="copy" />{t('Copy link', '复制链接')}</Button>
+      <Link className="hc-link hc-small" to={`/clip/${encodeURIComponent(clip.id)}`}>{t('Open clip page', '打开片段页面')}</Link>
     </div>
   );
 }
 
 function ClipTile({ c, showGame = false }: { c: Clip; showGame?: boolean }) {
   return (
-    <Link className="clip-tile" to={`/clip/${encodeURIComponent(c.id)}`}>
+    <Link className="pl-clip" to={`/clip/${encodeURIComponent(c.id)}`} style={keyStyle(c.game.slug)}>
       <video src={c.video + '#t=0.5'} preload="metadata" muted playsInline aria-hidden="true" tabIndex={-1} />
-      <span className="clip-len mono">{secs(c.ms)}</span>
-      <span className="stack clip-cap">
-        <b className="clip">{c.title || (showGame ? c.game.title : t('Clip by {name}', '{name} 的片段', { name: c.by.name }))}</b>
-        <span className="dim fs-sm clip">{showGame ? `${c.game.title} · ` : `${c.by.name} · `}{ago(c.created_at)}{c.hidden ? ` · ${t('Hidden', '已隐藏')}` : ''}</span>
-      </span>
+      <span className="len">{secs(c.ms)}</span>
+      <b className="clip">{c.title || (showGame ? c.game.title : t('Clip by {name}', '{name} 的片段', { name: c.by.name }))}</b>
+      <small className="clip">{showGame ? `${c.game.title} · ` : `${c.by.name} · `}{ago(c.created_at)}{c.hidden ? ` · ${t('Hidden', '已隐藏')}` : ''}</small>
     </Link>
   );
 }
 
-/** The game page's clips: the newest ones players saved. The creator can turn clips off for the game. */
-/** settings: the console page where the creator switches clips on or off (only for the game's creator). */
+/** The game page's clips section. */
 export function ClipsSection({ slug, owner, off: isOff, settings }: { slug: string; owner: boolean; off: boolean; settings?: string }) {
   const { data } = useData<{ clips: Clip[]; open: boolean }>(`/games/${encodeURIComponent(slug)}/clips`);
   if (!data || (!data.clips.length && !owner)) return null;
   return (
-    <section className="stack l" id="clips">
-      <SectionHead title={t('Clips', '精彩片段')} note={owner ? (isOff ? t('Players cannot record this game. Clips already saved stay until you hide them.', '玩家无法录制这款游戏。已保存的片段会保留，直到你隐藏它们。') : t('Players record up to 30 seconds while playing (Record clip under the game) and share the link.', '玩家在游玩时最多可录制 30 秒（游戏下方的“录制片段”），并分享链接。')) : t('Moments players recorded and shared.', '玩家录制并分享的精彩时刻。')} />
-      {settings && <div className="row"><Link to={settings} className="sig fs-sm">{t('Switch it on or off in the console', '在控制台中开启或关闭')}</Link></div>}
-      {data.clips.length ? <div className="clip-grid">{data.clips.map((c) => <ClipTile key={c.id} c={c} />)}</div> : <p className="mute fs-sm">{t('No clips yet.', '还没有片段。')}</p>}
+    <section className="pl-sec" id="clips">
+      <SectionHead
+        title={t('Clips', '精彩片段')}
+        note={owner ? (isOff ? t('Players cannot record this game. Clips already saved stay until you hide them.', '玩家无法录制这款游戏。已保存的片段会保留，直到你隐藏它们。') : t('Players record up to 30 seconds while playing (Record clip under the game) and share the link.', '玩家在游玩时最多可录制 30 秒（游戏下方的“录制片段”），并分享链接。')) : t('Moments players recorded and shared.', '玩家录制并分享的精彩时刻。')}
+        extra={settings ? <Button to={settings} size="sm">{t('Switch it on or off in the console', '在控制台中开启或关闭')}</Button> : undefined}
+      />
+      {data.clips.length ? <div className="pl-clips">{data.clips.map((c) => <ClipTile key={c.id} c={c} />)}</div> : <p className="hc-mute">{t('No clips yet.', '还没有片段。')}</p>}
     </section>
   );
 }
 
 const REASONS: [string, () => string][] = [['spam', () => t('Spam', '垃圾信息')], ['harassment', () => t('Harassment', '骚扰')], ['hate', () => t('Hate', '仇恨言论')], ['sexual', () => t('Sexual content', '色情内容')], ['other', () => t('Something else', '其他')]];
 
-/** /clip/<id>: one clip, with its game, who made it, the link to share, and what its maker, the creator and admins can do. */
+/** /clip/<id>: one clip in Key Colour .pl-watch layout. */
 export function ClipPage({ id }: { id: string }) {
   const { user } = useApp(), { busy, act } = useAct(), [reason, setReason] = useState<string | null>(null);
   const { data, error, reload } = useData<{ clip: Clip }>(`/clips/${encodeURIComponent(id)}`);
-  if (error) return <div className="wrap page"><Fail error={error} /></div>;
+  if (error) return <div className="pl-hero"><Fail error={error} /></div>;
   if (!data) return <ClipSkeleton />;
   const c = data.clip;
+  const ks = keyStyle(c.game.slug);
   const remove = () => act('del', async () => { await api(`/clips/${encodeURIComponent(c.id)}`, { method: 'DELETE' }); navigate(c.mine ? '/clips' : `/g/${encodeURIComponent(c.game.slug)}`); }, t('The clip is deleted.', '片段已删除。'));
   const hide = () => act('hide', async () => { await api(`/clips/${encodeURIComponent(c.id)}/hidden`, { method: 'PUT', body: { hidden: !c.hidden } }); await reload(); });
   const report = () => reason && act('rep', async () => { await api(`/clips/${encodeURIComponent(c.id)}/report`, { body: { reason } }); setReason(null); }, t('Thanks. We will take a look.', '谢谢，我们会查看。'));
+
   return (
-    <div className="wrap page stack l">
-      <PageHeader title={c.title || t('Clip of {game}', '{game} 的片段', { game: c.game.title })}
-        sub={<>{t('By {name}', '作者：{name}', { name: c.by.name })} · {ago(c.created_at)} · {c.views === 1 ? t('1 view', '1 次观看') : t('{n} views', '{n} 次观看', { n: num(c.views) })}</>} />
-      {c.hidden && <Card pad><Badge>{t('Hidden', '已隐藏')}</Badge> <span className="fs-sm">{c.hidden_by === 'reports' ? t('Players reported this clip, so only you and moderators see it for now.', '玩家举报了这个片段，所以目前只有你和管理员能看到。') : t('This clip is hidden from players.', '这个片段对玩家隐藏。')}</span></Card>}
-      <video className="clip-video big" src={c.video} controls playsInline autoPlay muted loop />
-      <div className="row wrap-row">
-        <Button variant="primary" to={`/g/${encodeURIComponent(c.game.slug)}`}>{t('Play {game}', '玩 {game}', { game: c.game.title })}</Button>
-        <ClipShare clip={c} />
-      </div>
-      <div className="row wrap-row fs-sm">
-        {c.can_hide && <Button size="sm" variant="ghost" onClick={() => void hide()} disabled={busy === 'hide'}>{c.hidden ? t('Show it again', '重新显示') : t('Hide from the game page', '从游戏页面隐藏')}</Button>}
-        {c.can_delete && <Button size="sm" variant="danger" onClick={() => void remove()} disabled={busy === 'del'}>{t('Delete clip', '删除片段')}</Button>}
-        {user && !c.mine && (reason === null ? <button type="button" className="linkish" onClick={() => setReason('spam')}>{t('Report', '举报')}</button> : (
-          <span className="row"><Select value={reason} onChange={(e) => setReason(e.target.value)} aria-label={t('Reason', '原因')}>{REASONS.map(([k, l]) => <option key={k} value={k}>{l()}</option>)}</Select>
-            <Button size="sm" onClick={() => void report()} disabled={busy === 'rep'}>{t('Send report', '提交举报')}</Button><Button size="sm" variant="ghost" onClick={() => setReason(null)}>{t('Cancel', '取消')}</Button></span>
-        ))}
-      </div>
+    <div className="hc-col" style={{ gap: 'var(--section-gap)' }}>
+      {c.hidden && (
+        <Notice tone="warn" title={t('Hidden', '已隐藏')}>
+          {c.hidden_by === 'reports' ? t('Players reported this clip, so only you and moderators see it for now.', '玩家举报了这个片段，所以目前只有你和管理员能看到。') : t('This clip is hidden from players.', '这个片段对玩家隐藏。')}
+        </Notice>
+      )}
+
+      <section className="pl-watch">
+        <div className="vid" style={ks}>
+          <video src={c.video} controls playsInline autoPlay muted loop />
+        </div>
+
+        <div className="hc-col" style={{ gap: 22 }}>
+          <h1 className="hc-display" style={{ fontSize: 'var(--fs-4xl)' }}>
+            {c.title || t('Clip of {game}', '{game} 的片段', { game: c.game.title })}
+          </h1>
+
+          <div className="hc-row">
+            <span className="hc-avatar" style={keyStyle(c.by.id)} aria-hidden="true">{(c.by.name || '?').slice(0, 1).toUpperCase()}</span>
+            <span>
+              <b>{c.by.name}</b>
+              <br />
+              <small className="hc-mute">{ago(c.created_at)} · {c.views === 1 ? t('1 view', '1 次观看') : t('{n} views', '{n} 次观看', { n: num(c.views) })}</small>
+            </span>
+          </div>
+
+          <ClipShare clip={c} />
+
+          <Link className="pl-lrow" to={`/g/${encodeURIComponent(c.game.slug)}`} style={ks}>
+            <span className="hc-thumb" style={{ ...ks, display: 'grid', placeItems: 'center', color: 'var(--on-key)' }}>
+              <Icon kind="play" />
+            </span>
+            <div style={{ minWidth: 0 }}>
+              <b>{c.game.title}</b>
+              <small>{t('Play {game}', '玩 {game}', { game: c.game.title })}</small>
+            </div>
+            <span className="hc-btn hc-btn--sm hc-btn--key" style={ks}>{t('Play', '玩')}</span>
+          </Link>
+
+          <div className="hc-row wrap">
+            {c.can_hide && <Button size="sm" variant="ghost" onClick={() => void hide()} disabled={busy === 'hide'}>{c.hidden ? t('Show it again', '重新显示') : t('Hide from the game page', '从游戏页面隐藏')}</Button>}
+            {c.can_delete && <Button size="sm" variant="danger" onClick={() => void remove()} disabled={busy === 'del'}>{t('Delete clip', '删除片段')}</Button>}
+            {user && !c.mine && (reason === null ? (
+              <Button size="sm" variant="ghost" onClick={() => setReason('spam')}><Icon kind="flag" />{t('Report', '举报')}</Button>
+            ) : (
+              <div className="hc-row wrap">
+                <Select value={reason} onChange={(e) => setReason(e.target.value)} aria-label={t('Reason', '原因')}>{REASONS.map(([k, l]) => <option key={k} value={k}>{l()}</option>)}</Select>
+                <Button size="sm" variant="ink" onClick={() => void report()} disabled={busy === 'rep'}>{t('Send report', '提交举报')}</Button>
+                <Button size="sm" variant="ghost" onClick={() => setReason(null)}>{t('Cancel', '取消')}</Button>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
     </div>
   );
 }
@@ -134,25 +175,44 @@ export function MyClipsPage() {
   const { user } = useApp(), { data, error } = useData<{ clips: Clip[]; max: number }>(user ? '/me/clips' : null);
   if (!user) { navigate(loginUrl('/clips'), true); return null; }
   return (
-    <div className="wrap page stack l">
-      <PageHeader title={t('Your clips', '我的片段')} sub={data ? t('{n} of {max} clips. Record one with Record clip while you play.', '已保存 {n}/{max} 个片段。游玩时点“录制片段”即可录制。', { n: data.clips.length, max: data.max }) : error ? undefined : <SkT w={360} />} />
+    <div className="hc-col" style={{ gap: 'var(--section-gap)' }}>
+      <section className="pl-hero">
+        <h1 className="hc-display">{t('Your clips', '我的片段')}</h1>
+        <p>{data ? t('{n} of {max} clips. Record one with Record clip while you play.', '已保存 {n}/{max} 个片段。游玩时点“录制片段”即可录制。', { n: data.clips.length, max: data.max }) : error ? undefined : <SkT w={360} />}</p>
+      </section>
       {error && <Fail error={error} />}
       {!data && !error && <Skeleton><ClipGridSkeleton /></Skeleton>}
-      {data && (data.clips.length ? <div className="clip-grid">{data.clips.map((c) => <ClipTile key={c.id} c={c} showGame />)}</div>
-        : <EmptyState title={t('No clips yet', '还没有片段')}>{t('While you play a game, press Record clip under it (or in its menu) to save up to 30 seconds and share the link.', '游玩时点游戏下方（或菜单里）的“录制片段”，即可保存最长 30 秒并分享链接。')}</EmptyState>)}
+      {data && (data.clips.length ? (
+        <div className="pl-clips">{data.clips.map((c) => <ClipTile key={c.id} c={c} showGame />)}</div>
+      ) : (
+        <EmptyState icon={<Icon kind="film" />} title={t('No clips yet', '还没有片段')}>
+          {t('While you play a game, press Record clip under it (or in its menu) to save up to 30 seconds and share the link.', '游玩时点游戏下方（或菜单里）的“录制片段”，即可保存最长 30 秒并分享链接。')}
+        </EmptyState>
+      ))}
     </div>
   );
 }
 
-/** Clip tiles (ClipTile) with their words on the way. */
-const ClipGridSkeleton = () => <div className="clip-grid">{[0, 1, 2, 3].map((i) => <div key={i} className="clip-tile"><span className="sk sk-clip" /><span className="stack clip-cap"><b className="clip"><SkT w={130} /></b><span className="dim fs-sm clip"><SkT w={150} /></span></span></div>)}</div>;
-/** /clips while the app starts. */
-export const ClipsSkeleton = () => <Skeleton className="wrap page stack l"><PageHeader title={t('Your clips', '我的片段')} sub={<SkT w={360} />} /><ClipGridSkeleton /></Skeleton>;
-/** /clip/<id> while it loads: the head, the video and the buttons under it. */
+const ClipGridSkeleton = () => (
+  <div className="pl-clips">
+    {[0, 1, 2, 3].map((i) => <div key={i} className="sk" style={{ aspectRatio: '9 / 14', borderRadius: 'var(--r-xl)' }} />)}
+  </div>
+);
+
+export const ClipsSkeleton = () => (
+  <Skeleton className="hc-col" style={{ gap: 'var(--section-gap)' }}>
+    <section className="pl-hero"><h1 className="hc-display">{t('Your clips', '我的片段')}</h1><p><SkT w={360} /></p></section>
+    <ClipGridSkeleton />
+  </Skeleton>
+);
+
 export const ClipSkeleton = () => (
-  <Skeleton className="wrap page stack l">
-    <PageHeader title={<SkT w={320} />} sub={<SkT w={240} />} />
-    <span className="clip-video big sk sk-clip" />
-    <div className="row wrap-row"><SkBtn w={140} /><div className="row wrap-row"><SkBtn size="sm" w={86} /><span className="fs-sm"><SkT w={100} /></span></div></div>
+  <Skeleton className="pl-watch">
+    <div className="sk" style={{ aspectRatio: '16 / 10', borderRadius: 'var(--r-2xl)' }} />
+    <div className="hc-col" style={{ gap: 18 }}>
+      <SkT w="70%" h={40} />
+      <SkT w={220} />
+      <div className="hc-row"><SkBtn w={130} /><SkBtn w={110} /></div>
+    </div>
   </Skeleton>
 );

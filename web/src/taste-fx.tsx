@@ -10,23 +10,9 @@ import { t } from './lib';
 const isReduced = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 const isFinePointer = () => typeof matchMedia === 'function' && matchMedia('(hover: hover) and (pointer: fine)').matches;
 
-// ---- Brand marks (Taste Skill dealt: `initial` for Play, `stack` for Creator) -----------------
-export function BrandMark({ site }: { site: 'play' | 'creator' | 'admin' }) {
-  if (site === 'creator') {
-    return (
-      <span className="ts-mark ts-mark--stack" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="currentColor">
-          <rect x="2" y="3" width="20" height="4.8" rx="1.2" />
-          <rect x="2" y="9.6" width="14.5" height="4.8" rx="1.2" />
-          <rect x="2" y="16.2" width="9" height="4.8" rx="1.2" />
-        </svg>
-      </span>
-    );
-  }
-  if (site === 'admin') {
-    return <span className="ts-mark ts-mark--initial" aria-hidden="true">A</span>;
-  }
-  return <span className="ts-mark ts-mark--initial" aria-hidden="true">H</span>;
+// ---- Brand mark (Key Colour 4-square tile emblem) --------------------------------------------
+export function BrandMark({ site: _site }: { site?: 'play' | 'creator' | 'admin' }) {
+  return <i className="hc-mark-ico" aria-hidden="true"><b /><b /><b /><b /></i>;
 }
 
 // ---- Minimal WebGL quad runner ----------------------------------------------------------------

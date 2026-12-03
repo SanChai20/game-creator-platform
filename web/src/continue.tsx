@@ -1,51 +1,59 @@
-// "Continue playing": the signed-in player's own games, most recently played first, on the store front and in their
-// library. Each card opens the game straight away (/g/:slug?play=1), which hands the game GCP.launch.continue so it
-// can load the saved run. Where the player is comes from the game's GCP.resume when it says, otherwise from the
-// platform's own record (play time, last played, last saved). Built from the account's data, so it follows the player
-// to every device; signed-out visitors keep the browser's own "Jump back in".
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
-import { ago, api, artStyle, CoverImg, genreHue, Link, shown, MatureTag, num, playTime, t, useAct, type GameCard } from './lib';
+// "Continue playing": Key Colour .pl-continue (hero card + side .pl-lrow stack with progress meters).
+import { useCallback, useEffect, useState, type CSSProperties } from 'react';
+import { ago, api, CoverImg, Link, shown, num, playTime, t, useAct, type GameCard } from './lib';
+import { Button, Icon, keyStyle } from './ui';
 import { SectionHead } from './store';
-import { SkBtn, SkT } from './ui/skeleton';
+import { Sk, SkBtn, SkT } from './ui/skeleton';
 
-export interface ContinueInfo { first_played: number; last_played: number; sessions: number; seconds: number; saved_at: number | null; resume: { label: string; detail?: string; progress?: number; at: number } | null; owned: boolean }
+export interface ContinueInfo {
+  first_played: number; last_played: number; sessions: number; seconds: number;
+  saved_at: number | null;
+  resume: { label: string; detail?: string; progress?: number; at: number } | null;
+  owned: boolean;
+}
 export type ContinueGame = GameCard & { progress: ContinueInfo };
 
-/** The words under the title: the game's own (Act 2, Floor 14) or, without them, when the player last saved or played. */
 export function whereLeft(p: ContinueInfo) {
   if (p.resume) return p.resume.label;
   return p.saved_at ? t('Saved {time}', '{time}存档', { time: ago(p.saved_at) }) : t('Played {time}', '{time}玩过', { time: ago(p.last_played) });
 }
 
-/** One game on the Continue row: the cover opens it, the button says what pressing does, × takes it off the row. */
-export function ContinueCard({ g: raw, onHide, compact }: { g: ContinueGame; onHide?: (slug: string) => void; compact?: boolean }) {
-  const g = shown(raw), p = g.progress, go = p.owned ? `/g/${g.slug}?play=1` : `/g/${g.slug}`, title = g.title, genre = g.tags[0];
+/** One row in Continue playing / Library list. */
+export function ContinueCard({ g: raw, onHide }: { g: ContinueGame; onHide?: (slug: string) => void; compact?: boolean }) {
+  const g = shown(raw), p = g.progress, go = p.owned ? `/g/${g.slug}?play=1` : `/g/${g.slug}`, title = g.title;
   const pct = p.resume?.progress != null ? Math.round(p.resume.progress * 100) : null;
   return (
-    <article className={'cont surface' + (compact ? ' compact' : '')} style={{ '--h': genre ? genreHue(genre) : 350 } as CSSProperties}>
-      <Link to={go} className="cont-art" style={g.cover ? undefined : artStyle(g.slug)} aria-label={p.owned ? t('Continue {title}', '继续游玩 {title}', { title }) : title}>
-        {g.cover ? <CoverImg g={g} src={g.cover} /> : <span className="mono-title">{title}</span>}
-        <MatureTag g={g} />
-        {p.owned && <span className="cont-go" aria-hidden="true"><i className="play-tri" /></span>}
-        {pct !== null && <span className="cont-bar on-art" aria-hidden="true"><b style={{ width: `${pct}%` }} /></span>}
+    <div className="pl-lrow" style={keyStyle(g.slug)}>
+      <Link to={go} className="hc-thumb" style={keyStyle(g.slug)} aria-label={title}>
+        {g.cover && <CoverImg g={g} src={g.cover} />}
       </Link>
-      <div className="cont-b">
-        <Link to={`/g/${g.slug}`} className="cont-t clip">{title}</Link>
-        <p className="cont-where clip" title={p.resume?.detail ? `${p.resume.label} · ${p.resume.detail}` : undefined}>
-          {p.resume && <i className="cont-pin" aria-hidden="true" />}{whereLeft(p)}{pct !== null && <span className="cont-pct num"> · {pct}%</span>}
-        </p>
-        {!compact && p.resume?.detail && <p className="cont-detail clip">{p.resume.detail}</p>}
-        <p className="cont-meta">{t('{time} played · {ago}', '已玩 {time} · {ago}', { time: playTime(p.seconds), ago: ago(p.last_played) })}</p>
+      <div style={{ minWidth: 0 }}>
+        <Link to={`/g/${g.slug}`}><b>{title}</b></Link>
+        <small>{whereLeft(p)} · {playTime(p.seconds)}</small>
+        {pct !== null && (
+          <div className="hc-meter" aria-label={`${pct}%`}><i style={{ '--w': `${pct}%` } as CSSProperties} /></div>
+        )}
       </div>
-      <div className="cont-act">
-        <Link to={go} className={'btn btn-sm' + (p.owned ? ' btn-primary' : '')}>{p.owned ? t('Continue', '继续游戏') : t('View game', '查看游戏')}</Link>
-        {onHide && <button type="button" className="cont-x" onClick={() => onHide(g.slug)} aria-label={t('Remove {title} from Continue playing', '从“继续游玩”中移除 {title}', { title })} title={t('Remove from Continue playing', '从“继续游玩”中移除')}>×</button>}
+      <div className="hc-row" style={{ gap: 6 }}>
+        <Button to={go} variant="key" size="sm" icon={<Icon kind="play" />}>
+          {p.owned ? t('Continue', '继续') : t('View', '查看')}
+        </Button>
+        {onHide && (
+          <button
+            type="button"
+            className="hc-btn hc-btn--sm hc-btn--icon hc-btn--ghost"
+            onClick={() => onHide(g.slug)}
+            aria-label={t('Remove {title} from Continue playing', '从“继续游玩”中移除 {title}', { title })}
+            title={t('Remove from Continue playing', '从“继续游玩”中移除')}
+          >
+            <Icon kind="x" />
+          </button>
+        )}
       </div>
-    </article>
+    </div>
   );
 }
 
-/** Takes a game off the row (until it is played again), with an Undo-free toast: playing it brings it back. */
 export function useHide(setGames: (f: (l: ContinueGame[]) => ContinueGame[]) => void) {
   const { act } = useAct();
   return useCallback((slug: string) => {
@@ -54,30 +62,53 @@ export function useHide(setGames: (f: (l: ContinueGame[]) => ContinueGame[]) => 
   }, [act, setGames]);
 }
 
-/** The store front's Continue row for a signed-in player. Nothing until it loads, and nothing for someone who has not played yet. */
+/** The store front's Continue section (.pl-continue: large main cover left + 2 side rows right). */
 export function ContinueRow({ onEmpty }: { onEmpty?: () => void }) {
-  const [games, setGames] = useState<ContinueGame[] | null>(null), row = useRef<HTMLDivElement>(null);
+  const [games, setGames] = useState<ContinueGame[] | null>(null);
   useEffect(() => {
     let on = true;
-    api<{ games: ContinueGame[] }>('/me/continue?limit=10').then((r) => { if (on) { setGames(r.games); if (!r.games.length) onEmpty?.(); } }, () => { if (on) { setGames([]); onEmpty?.(); } });
+    api<{ games: ContinueGame[] }>('/me/continue?limit=10')
+      .then((r) => { if (on) { setGames(r.games); if (!r.games.length) onEmpty?.(); } }, () => { if (on) { setGames([]); onEmpty?.(); } });
     return () => { on = false; };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const hide = useHide((f) => setGames((l) => f(l || [])));
   if (!games?.length) return null;
+
+  const lead = shown(games[0]);
+  const lp = lead.progress;
+  const lpct = lp.resume?.progress != null ? Math.round(lp.resume.progress * 100) : null;
+  const rest = games.slice(1, 3);
   const total = games.reduce((a, g) => a + g.progress.seconds, 0);
+
   return (
-    <section className="cont-shelf">
-      <SectionHead title={t('Continue playing', '继续游玩')} note={t('{n} games · {time} played. Pick up where you left off, on any device.', '{n} 款游戏 · 已玩 {time}。在任何设备上从上次离开的地方继续。', { n: num(games.length), time: playTime(total) })} to="/library" more={t('Your library', '我的游戏库')} />
-      <div className="cont-strip" ref={row}>{games.slice(0, 3).map((g) => <ContinueCard key={g.id} g={g} onHide={hide} compact />)}</div>
+    <section className="pl-sec">
+      <SectionHead
+        title={t('Continue playing', '继续玩')}
+        note={t('{n} games · {time} played', '{n} 款游戏 · 已玩 {time}', { n: num(games.length), time: playTime(total) })}
+        to="/library"
+        more={t('Library', '游戏库')}
+      />
+      <div className="pl-continue" style={!rest.length ? { gridTemplateColumns: '1fr' } : undefined}>
+        <Link to={lp.owned ? `/g/${lead.slug}?play=1` : `/g/${lead.slug}`} className="main" style={keyStyle(lead.slug)}>
+          {lead.cover && <CoverImg g={lead} src={lead.cover} />}
+          <small>{whereLeft(lp)} · {ago(lp.last_played)}</small>
+          <h2 className="hc-display">{lead.title}</h2>
+          {lpct !== null && <div className="hc-meter"><i style={{ '--w': `${lpct}%` } as CSSProperties} /></div>}
+        </Link>
+        {rest.length > 0 && (
+          <div className="side">
+            {rest.map((g) => <ContinueCard key={g.id} g={g} onHide={hide} />)}
+          </div>
+        )}
+      </div>
     </section>
   );
 }
 
-/** A Continue card (ContinueCard) with its words on the way. */
 export const ContinueCardSkeleton = () => (
-  <article className="cont surface" aria-hidden="true">
-    <span className="cont-art sk" />
-    <div className="cont-b"><span className="cont-t clip"><SkT w={140} /></span><p className="cont-where clip"><SkT w={120} /></p><p className="cont-meta"><SkT w={150} /></p></div>
-    <div className="cont-act"><SkBtn size="sm" w={92} /></div>
-  </article>
+  <div className="pl-lrow" aria-hidden="true">
+    <Sk className="hc-thumb" w={120} h={75} />
+    <div><SkT w={140} /><br /><SkT w={100} /></div>
+    <SkBtn size="sm" w={88} />
+  </div>
 );

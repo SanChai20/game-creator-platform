@@ -1,11 +1,8 @@
-// The legal pages linked from the footer: terms, privacy, cookies and storage, refunds. Plain, short and specific to
-// how this platform works. The platform is developed and operated by Horylo LLC (web/src/operator.ts): it is the
-// contracting party in the Terms and the data controller in the Privacy Policy, and each page says so at the top.
-// Every string goes through t() for translation; names, addresses and dates are filled in, never translated.
+// The legal pages linked from the footer: terms, privacy, cookies and storage, refunds.
 import { Fragment, type ReactNode } from 'react';
-import { t, useApp } from '../lib';
-import { PageHeader, Tabs } from '../ui';
+import { Link, t, useApp } from '../lib';
 import { OPERATOR, DEFAULT_BRAND } from '../operator';
+import { currentSite } from '../site';
 
 export type LegalDoc = 'terms' | 'privacy' | 'cookies' | 'refunds';
 export const LEGAL_DOCS: LegalDoc[] = ['terms', 'privacy', 'cookies', 'refunds'];
@@ -16,13 +13,18 @@ export const legalTitle = (d: LegalDoc) => ({
 /** The date each text takes effect. Change it whenever that text changes in a meaningful way. */
 const EFFECTIVE: Record<LegalDoc, string> = { terms: '2026-11-22', privacy: '2026-11-29', cookies: '2026-11-19', refunds: '2026-11-22' };
 
-const S = ({ h, children }: { h: string; children: ReactNode }) => <section><h2>{h}</h2>{children}</section>;
+const S = ({ h, children }: { h: string; children: ReactNode }) => (
+  <section className="hc-col" style={{ gap: 12 }}>
+    <h2 className="hc-display">{h}</h2>
+    {children}
+  </section>
+);
 
 /** Turns the email addresses and the operator's site inside a translated sentence into links. */
 function linked(text: string): ReactNode {
   const parts = text.split(/([\w.+-]+@[\w-]+(?:\.[\w-]+)+|horylo\.com\b)/);
   return parts.map((p, i) => (i % 2 === 0 ? <Fragment key={i}>{p}</Fragment>
-    : p.includes('@') ? <a key={i} href={`mailto:${p}`}>{p}</a> : <a key={i} href={OPERATOR.url} target="_blank" rel="noreferrer">{p}</a>));
+    : p.includes('@') ? <a key={i} className="hc-link" href={`mailto:${p}`}>{p}</a> : <a key={i} className="hc-link" href={OPERATOR.url} target="_blank" rel="noreferrer">{p}</a>));
 }
 const P = ({ children }: { children: string }) => <p>{linked(children)}</p>;
 
@@ -32,6 +34,7 @@ export function Legal({ doc }: { doc: LegalDoc }) {
   const days = Math.max(Number(s.earnings_hold_days ?? 3), Math.ceil(hours / 24));
   const newDays = Number(s.new_creator_days ?? 90), newHold = Math.max(days, Number(s.new_creator_hold_days ?? 30));
   const op = OPERATOR.name, legal = OPERATOR.legalEmail, support = String(s.support_email || OPERATOR.supportEmail), state = OPERATOR.jurisdiction;
+
   const body: Record<LegalDoc, ReactNode> = {
     terms: <>
       <S h={t('Who we are', '我们是谁')}>
@@ -177,12 +180,35 @@ export function Legal({ doc }: { doc: LegalDoc }) {
       </S>
     </>,
   };
+
+  const isPlay = currentSite() === 'play';
+
   return (
-    <div className="wrap page legal">
-      <PageHeader eyebrow={t('Legal', '法律信息')} title={legalTitle(doc)} sub={t('Effective date: {date}', '生效日期：{date}', { date: EFFECTIVE[doc] })} />
-      <p className="legal-op mute">{linked(t('{brand} is developed and operated by {op}, a {state} limited liability company (horylo.com).', '{brand} 由 {op}（一家 {state} 州有限责任公司，horylo.com）开发和运营。', { brand, op, state }))}</p>
-      <Tabs active={doc} items={LEGAL_DOCS.map((d) => ({ key: d, to: `/legal/${d}`, label: legalTitle(d) }))} />
-      <article className="legal-body">{body[doc]}</article>
+    <div className="hc-col" style={{ gap: isPlay ? 'var(--section-gap)' : 28 }}>
+      {isPlay ? (
+        <section className="pl-hero">
+          <h1 className="hc-display">{legalTitle(doc)}</h1>
+          <p>{t('Effective date: {date}', '生效日期：{date}', { date: EFFECTIVE[doc] })} · {linked(t('{brand} is developed and operated by {op}, a {state} limited liability company (horylo.com).', '{brand} 由 {op}（一家 {state} 州有限责任公司，horylo.com）开发和运营。', { brand, op, state }))}</p>
+        </section>
+      ) : (
+        <div className="ap-head">
+          <div>
+            <h1>{legalTitle(doc)}</h1>
+            <p>{t('Effective date: {date}', '生效日期：{date}', { date: EFFECTIVE[doc] })} · {linked(t('{brand} is developed and operated by {op}, a {state} limited liability company (horylo.com).', '{brand} 由 {op}（一家 {state} 州有限责任公司，horylo.com）开发和运营。', { brand, op, state }))}</p>
+          </div>
+        </div>
+      )}
+
+      <div className="pl-legal">
+        <nav aria-label={t('Legal', '法律信息')}>
+          {LEGAL_DOCS.map((d) => (
+            <Link key={d} to={`/legal/${d}`} aria-current={d === doc ? 'page' : undefined}>
+              {legalTitle(d)}
+            </Link>
+          ))}
+        </nav>
+        <article className="pl-prose">{body[doc]}</article>
+      </div>
     </div>
   );
 }

@@ -1,5 +1,10 @@
 /* The play surface (player.tsx). */
-.stage { background: #000; }
+.stage { position: relative; width: 100%; aspect-ratio: 16 / 10; border-radius: var(--r-2xl, 24px); overflow: hidden; background: #000; display: grid; place-items: center; }
+.stage .poster { position: absolute; inset: 0; background-size: cover; background-position: center; background-repeat: no-repeat; }
+.stage .poster::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgb(0 0 0 / .16), rgb(0 0 0 / .46)); }
+.stage .over { position: relative; z-index: 2; width: 100%; height: 100%; display: grid; place-items: center; padding: 24px; }
+.stage iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; touch-action: manipulation; }
+.stage-bar { margin-top: 12px; gap: 10px; flex-wrap: wrap; }
 .stage:fullscreen, .stage.filled { border-radius: 0; }
 .stage:fullscreen, .stage.immersive { aspect-ratio: auto; }
 /* The game is kept clear of notches, rounded corners and the home indicator: an iframe does not get the
@@ -25,7 +30,7 @@ html.gcp-loose body::after { content: ''; display: block; height: 100vh; }
 html.gcp-loose .modal, html.gcp-loose .modal > div { overflow: hidden !important; }
 /* the stage clips its content, which makes it a scroller of its own: the swipe has to be let through to the page */
 .stage.immersive.tuck { touch-action: pan-y; overscroll-behavior: auto; }
-.stage-tuck { position: absolute; inset: 0; z-index: 4; display: grid; place-content: center; justify-items: center; gap: 6px; padding: 16px 24px; text-align: center; color: #fff; background: rgb(8 7 12 / .9); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); touch-action: pan-y; animation: stage-fade .16s ease; }
+.stage-tuck { position: absolute; inset: 0; z-index: 4; display: grid; place-content: center; justify-items: center; gap: 6px; padding: 16px 24px; text-align: center; color: #fff; background: rgb(16 16 20 / .92); touch-action: pan-y; animation: stage-fade .16s ease; }
 .stage-tuck b { font-size: 18px; }
 .stage-tuck span { color: rgb(255 255 255 / .72); font-size: 13.5px; max-width: 30em; }
 .stage-tuck .stage-btn { min-height: 40px; margin-top: 2px; }
@@ -50,7 +55,7 @@ html.gcp-loose .modal, html.gcp-loose .modal > div { overflow: hidden !important
 .stage-exit.top-right { top: calc(8px + var(--sa-t)); right: calc(8px + var(--sa-r)); flex-direction: row-reverse; }
 .stage-exit.bottom-left { bottom: calc(8px + var(--sa-b)); left: calc(8px + var(--sa-l)); }
 .stage-exit.bottom-right { bottom: calc(8px + var(--sa-b)); right: calc(8px + var(--sa-r)); flex-direction: row-reverse; }
-.stage-exit button { pointer-events: auto; display: grid; place-items: center; width: 40px; height: 40px; padding: 0; border: 1px solid rgb(255 255 255 / .28); border-radius: 50%; background: rgb(12 10 18 / .55); color: #fff; cursor: pointer; backdrop-filter: blur(6px); -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+.stage-exit button { pointer-events: auto; display: grid; place-items: center; width: 42px; height: 42px; padding: 0; border: 0; border-radius: 50%; background: rgb(16 16 20 / .78); color: #fff; cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
 .stage-exit button { touch-action: none; }
 /* Dragged by the player (player.tsx): left and top come from the spot they chose. */
 .stage-exit.moved { flex-direction: row; }
@@ -82,8 +87,8 @@ html.gcp-loose .modal, html.gcp-loose .modal > div { overflow: hidden !important
 html:has(.stage.filled), html:has(.stage.filled) body { overscroll-behavior: none; }
 
 /* The platform's menu in fullscreen, and the not-responding card. */
-.stage-menu { position: absolute; inset: 0; z-index: 5; display: grid; place-items: center; padding: 24px; background: rgb(8 7 12 / .62); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); animation: stage-fade .16s ease; }
-.stage-card { display: grid; justify-items: stretch; gap: 10px; width: min(340px, 100%); padding: 22px; border-radius: 18px; text-align: center; color: #fff; background: rgb(22 20 30 / .94); border: 1px solid rgb(255 255 255 / .12); box-shadow: 0 24px 60px rgb(0 0 0 / .45); cursor: default; }
+.stage-menu { position: absolute; inset: 0; z-index: 5; display: grid; place-items: center; padding: 24px; background: rgb(12 12 16 / .72); animation: stage-fade .16s ease; }
+.stage-card { display: grid; justify-items: stretch; gap: 10px; width: min(340px, 100%); padding: 24px; border-radius: 22px; text-align: center; color: #fff; background: #1f1f24; box-shadow: 0 24px 60px rgb(0 0 0 / .45); cursor: default; }
 .stage-card > b { font-size: 20px; }
 .stage-card .stage-badge { justify-self: center; }
 .stage-sub { color: rgb(255 255 255 / .72); font-size: 14px; margin-bottom: 4px; }
@@ -127,7 +132,7 @@ html:has(.stage.filled), html:has(.stage.filled) body { overscroll-behavior: non
    menu button, the turn-your-phone card and the platform's cards. */
 .stage-splash { position: absolute; inset: 0; z-index: 2; display: grid; place-content: center; justify-items: center; gap: clamp(18px, 4vmin, 30px);
   padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
-  background: radial-gradient(ellipse at 50% 46%, #241f2e 0%, #17151c 46%, #0b0a0f 100%); color: #fff7ee; opacity: 1; transition: opacity .36s ease; }
+  background: #16161a; color: #f4f4f6; opacity: 1; transition: opacity .36s ease; }
 .stage-splash.out { opacity: 0; pointer-events: none; }
 .splash-mark { display: flex; align-items: center; gap: clamp(12px, 2.6vmin, 20px); animation: splash-in .7s cubic-bezier(.2, .8, .2, 1) both; }
 .splash-mark .logo { width: clamp(44px, 10vmin, 84px); height: clamp(44px, 10vmin, 84px); box-shadow: 0 0 0 1px rgb(255 255 255 / .06), 0 10px 40px rgb(var(--accent-rgb) / .28); animation: splash-orb .9s cubic-bezier(.2, .8, .2, 1) both; }

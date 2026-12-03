@@ -1,8 +1,8 @@
-// For you (src/recommend.js): the home page's personal shelf. Each game says why it is there, and "Not for me" takes it
-// out of the list. Shown only to signed-in players with some history; everyone else sees the store's own shelves.
-import { useEffect, useState } from 'react';
+// For you (src/recommend.js): the home page's personal rail in Key Colour .pl-sec + .pl-rail style.
+import { useEffect, useRef, useState } from 'react';
 import { api, GameTile, genreName, local, t, useApp, type GameCard } from './lib';
 import { SectionHead } from './store';
+import { Icon } from './ui';
 
 type Pick = GameCard & { reason: { kind: 'played' | 'tag' | 'popular'; tag?: string; game?: { slug: string; title: string } } };
 
@@ -12,17 +12,35 @@ const why = (g: Pick) => g.reason.kind === 'played' && g.reason.game ? t('Player
 
 export function ForYouShelf() {
   const { user } = useApp(), [games, setGames] = useState<Pick[] | null>(null);
+  const rail = useRef<HTMLDivElement>(null);
   useEffect(() => { if (!user) { setGames(null); return; } api<{ games: Pick[] }>('/me/for-you?limit=12').then((r) => setGames(r.games), () => setGames([])); }, [user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!games?.length) return null;
   const drop = (g: Pick) => { setGames((x) => (x || []).filter((y) => y.id !== g.id)); void api(`/me/for-you/${encodeURIComponent(g.slug)}/dismiss`, { method: 'POST' }).catch(() => {}); };
+  const slide = (dir: -1 | 1) => {
+    const el = rail.current;
+    if (!el) return;
+    el.scrollBy({ left: dir * Math.max(300, Math.round(el.clientWidth * 0.85)), behavior: 'smooth' });
+  };
   return (
-    <section className="shelf foryou">
-      <SectionHead title={t('For you', '为你推荐')} note={t('Picked from the games you play, keep and rate.', '根据你玩过、收藏和评分的游戏挑选。')} />
-      <div className="shelf-row">
+    <section className="pl-sec">
+      <SectionHead
+        title={t('For you', '为你推荐')}
+        note={t('Picked from the games you play, keep and rate.', '根据你玩过、收藏和评分的游戏挑选。')}
+        extra={
+          <div className="pl-arrows">
+            <button type="button" className="hc-btn back" onClick={() => slide(-1)} aria-label={t('Previous', '上一组')}><Icon kind="arrow" /></button>
+            <button type="button" className="hc-btn" onClick={() => slide(1)} aria-label={t('Next', '下一组')}><Icon kind="arrow" /></button>
+          </div>
+        }
+      />
+      <div className="pl-rail" ref={rail}>
         {games.map((g) => (
-          <div className="shelf-cell" key={g.id}>
+          <div key={g.id} className="hc-col" style={{ gap: 8 }}>
             <GameTile g={g} />
-            <div className="fy-why"><span className="dim fs-sm clip">{why(g)}</span><button type="button" className="linkish fs-sm" onClick={() => drop(g)} aria-label={t('Not for me: {game}', '不感兴趣：{game}', { game: g.title })}>{t('Not for me', '不感兴趣')}</button></div>
+            <div className="hc-row" style={{ justifyContent: 'space-between', gap: 8 }}>
+              <span className="hc-small clip" style={{ flex: 1 }}>{why(g)}</span>
+              <button type="button" className="hc-link hc-small" onClick={() => drop(g)} aria-label={t('Not for me: {game}', '不感兴趣：{game}', { game: g.title })}>{t('Not for me', '不感兴趣')}</button>
+            </div>
           </div>
         ))}
       </div>

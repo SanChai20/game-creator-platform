@@ -4,6 +4,8 @@ import { Button, Notice } from './ui/components';
 import { detectLang, langTag, matchLang, type Lang } from './i18n/langs';
 import { offeredListings, pickListing } from './languages';
 import { hue as tone } from './ui/tokens';
+import { keyStyle } from './ui/keycolor';
+import { Icon } from './ui/icons';
 import { deviceKind } from './device-kind';
 import { resolveAppTarget, sharedCookieAttr, type RuntimeSites, type Site } from './site';
 // Components that used to live here; kept as re-exports so existing imports keep working. New code imports from './ui'.
@@ -360,29 +362,37 @@ export function MatureTag({ g }: { g: { mature?: string[] } }) {
   return <span className="mature-tag" title={g.mature!.map(matureName).join(' · ')}><b>18+</b>{g.mature!.map(matureName).join(' · ')}</span>;
 }
 
-/** A game as a card: the cover, then its name, what players say and the price. The cover lifts off a halftone shadow on hover. */
+/** A game as a Key Colour card: key-coloured cover frame, hover zoom + play orb, title + price, genre + verdict. */
 export function GameTile({ g: raw, to, fresh }: { g: GameCard; to?: string; fresh?: boolean }) {
-  const g = shown(raw), rar = rarity(g), genre = g.tags[0], trial = trialOf(g);
+  const g = shown(raw), genre = g.tags[0], trial = trialOf(g), s = saleOn(g);
   return (
-    <Link to={to || `/g/${g.slug}`} className={`game r-${rar}`} style={{ '--rc': RARITY[rar].color, '--h': genre ? genreHue(genre) : 350 } as CSSProperties}>
-      <div className="art" style={g.cover ? undefined : artStyle(g.slug)}>
-        {g.cover ? <CoverImg g={g} src={g.cover} /> : <div className="mono-title">{g.title}</div>}
+    <Link to={to || `/g/${g.slug}`} className="pl-card" style={keyStyle(g.slug)}>
+      <span className="hc-cover">
+        {g.cover ? <CoverImg g={g} src={g.cover} /> : <span className="hc-cover-fallback">{g.title}</span>}
         <MatureTag g={g} />
-        {g.coming_soon ? <span className="stick">{t('Coming soon', '即将推出')}</span> : fresh ? <span className="stick">{t('New', '新上架')}</span> : g.featured ? <span className="stick alt">{t('Featured', '精选')}</span> : null}
-        {!!g.playing && <span className="live-pill"><i className="live-dot" aria-hidden="true" />{num(g.playing)}</span>}
-        {!!trial && <span className="art-trial">{trialLabel(trial, true)}</span>}
-        <SaleTag g={g} />
-      </div>
-      <div className="game-b">
-        <h3 className="clip">{g.title}</h3>
-        {g.coming_soon ? <span className="price soon">{g.coming_soon.release_note || t('Coming soon', '即将推出')}</span> : <PriceTag g={g} className={'price' + (g.price_cents > 0 ? ' paid' : '')} />}
-        <div className="meta">
-          {rar !== 'common' && <span className="rar" title={rarityHint()}>{RARITY[rar].name()}</span>}
-          <Verdict g={g} />
-          {genre && <span className="gen">{genreName(genre)}</span>}
-          {g.coming_soon ? (g.coming_soon.wishlists ? <span className="num plays">{count(g.coming_soon.wishlists, 'wishlist', 'wishlists', '人想玩')}</span> : null) : <span className="num plays">{count(g.plays, 'play', 'plays', '次游玩')}</span>}
-        </div>
-      </div>
+        {g.coming_soon
+          ? <span className="hc-tag">{t('Coming soon', '即将推出')}</span>
+          : fresh ? <span className="hc-tag">{t('New', '新上架')}</span>
+          : s ? <span className="hc-tag">-{s.percent_off}%</span>
+          : trial ? <span className="hc-tag">{trialLabel(trial, true)}</span>
+          : null}
+        {!!g.playing && <span className="hc-tag r">{num(g.playing)} {t('playing', '在玩')}</span>}
+        <span className="go" aria-hidden="true"><Icon kind="play" /></span>
+      </span>
+      <span className="t">
+        <b>{g.title}</b>
+        <span>
+          {g.coming_soon ? (g.coming_soon.release_note || t('Soon', '即将推出'))
+            : s ? <><s>{price(s.regular_cents)}</s>{price(g.price_cents)}</>
+            : price(g.price_cents)}
+        </span>
+      </span>
+      <span className="m">
+        {genre && <span>{genreName(genre)}</span>}
+        {g.rating != null && g.rating_count > 0
+          ? <span>{t('★ {r}', '★ {r}', { r: g.rating.toFixed(1) })}</span>
+          : <span>{g.coming_soon ? count(g.coming_soon.wishlists || 0, 'wishlist', 'wishlists', '人想玩') : count(g.plays, 'play', 'plays', '次游玩')}</span>}
+      </span>
     </Link>
   );
 }

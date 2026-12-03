@@ -1,11 +1,9 @@
-// Big-screen mode (/tv): the store laid out for a TV or a desktop across the room, driven by a controller (web/src/gamepad.ts),
-// the arrow keys or a remote. Rows of large covers (Continue, your games, then the store's shelves) under a panel that shows
-// the focused game. A plays (the game page opens it filling the screen, ?tv=1) and Quit in the game menu comes back here.
-// The game's own controls stay the game's: the Home button, or Start + Select, opens the platform menu over it.
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import { api, artStyle, CoverImg, genreName, loginUrl, MatureTag, navigate, num, price, shown, t, useApp, type GameCard } from './lib';
+// Big-screen mode (/tv): Key Colour TV layout driven by controller, arrow keys, or remote.
+import { useEffect, useRef, useState } from 'react';
+import { api, CoverImg, genreName, loginUrl, MatureTag, navigate, num, price, shown, t, useApp, type GameCard } from './lib';
 import { moveFocus, onPad } from './gamepad';
-import { Button } from './ui';
+import { BrandMark, Button, Icon, keyStyle } from './ui';
+import { ThemeSwitch } from './prefs-ui';
 import './bigscreen.css';
 
 type Row = { key: string; title: string; games: GameCard[] };
@@ -16,44 +14,75 @@ const ARROWS: Record<string, 'up' | 'down' | 'left' | 'right'> = { ArrowUp: 'up'
 /** Opens a game from big-screen mode: its page starts it filling the screen and Quit comes back to /tv. */
 export const playOnTv = (slug: string) => navigate(`/g/${encodeURIComponent(slug)}?play=1&tv=1`);
 
-function Tile({ g: raw, first, onFocus }: { g: GameCard; first: boolean; onFocus: () => void }) {
+function Tile({ g: raw, first, active, onFocus }: { g: GameCard; first: boolean; active: boolean; onFocus: () => void }) {
   const g = shown(raw);
+  const ks = keyStyle(g.slug);
   return (
-    <button type="button" className="tv-tile" data-pad-start={first || undefined} onFocus={onFocus} onMouseEnter={onFocus} onClick={() => playOnTv(g.slug)} aria-label={g.title}>
-      <span className="tv-art" style={g.cover ? undefined : artStyle(g.slug)}>
-        {g.cover ? <CoverImg g={g} src={g.cover} /> : <span className="tv-mono">{g.title}</span>}
-        <MatureTag g={g} />
-      </span>
-      <span className="tv-name">{g.title}</span>
+    <button
+      type="button"
+      className={'pl-tvtile' + (active ? ' is-focus' : '')}
+      style={ks}
+      data-pad-start={first || undefined}
+      onFocus={onFocus}
+      onMouseEnter={onFocus}
+      onClick={() => playOnTv(g.slug)}
+      aria-label={g.title}
+    >
+      {g.cover ? <CoverImg g={g} src={g.cover} /> : <span className="tv-mono">{g.title}</span>}
+      <MatureTag g={g} />
+      <span className="tv-cap">{g.title}</span>
     </button>
   );
 }
 
 function Hero({ g: raw }: { g: GameCard | null }) {
-  if (!raw) return <section className="tv-hero" aria-hidden="true" />;
+  if (!raw) return <section className="pl-tvhero" aria-hidden="true" />;
   const g = shown(raw), genre = g.tags[0];
+  const ks = keyStyle(g.slug);
   return (
-    <section className="tv-hero" aria-live="polite">
-      <div className="tv-back" style={g.cover ? ({ backgroundImage: `url("${g.cover}")` } as CSSProperties) : artStyle(g.slug)} aria-hidden="true" />
-      <div className="tv-hero-b">
-        <h1 className="tv-title">{g.title}</h1>
-        {g.tagline && <p className="tv-tag">{g.tagline}</p>}
-        <p className="tv-meta">
-          {genre && <span>{genreName(genre)}</span>}
-          <span>{g.rating != null ? `★ ${g.rating.toFixed(1)}` : t('New', '新上架')}</span>
-          <span>{price(g.price_cents)}</span>
-          {!!g.playing && <span>{t('{n} playing now', '{n} 人正在玩', { n: num(g.playing) })}</span>}
-          <span>{t('By {name}', '作者：{name}', { name: g.author })}</span>
+    <section className="pl-tvhero" style={ks} aria-live="polite">
+      {g.cover && <CoverImg g={g} src={g.cover} />}
+      <div className="copy">
+        <h1 className="hc-display">{g.title}</h1>
+        {g.tagline && <p>{g.tagline}</p>}
+        <p style={{ fontSize: 16, opacity: 0.85 }}>
+          {[
+            genre ? genreName(genre) : '',
+            g.rating != null ? `★ ${g.rating.toFixed(1)}` : t('New', '新上架'),
+            price(g.price_cents),
+            g.playing ? t('{n} playing now', '{n} 人正在玩', { n: num(g.playing) }) : '',
+            t('By {name}', '作者：{name}', { name: g.author }),
+          ].filter(Boolean).join(' · ')}
         </p>
+        <div className="hc-row">
+          <button
+            type="button"
+            className="hc-btn"
+            style={{ ['--b-bg' as string]: '#fff', ['--b-fg' as string]: '#0b0b0e' }}
+            onClick={() => playOnTv(g.slug)}
+          >
+            <Icon kind="play" />
+            {t('Play now', '立即游玩')}
+          </button>
+        </div>
       </div>
     </section>
   );
 }
 
+function Clock() {
+  const fmt = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const [now, setNow] = useState(fmt);
+  useEffect(() => { const id = setInterval(() => setNow(fmt()), 15000); return () => clearInterval(id); }, []);
+  return <span className="clock">{now}</span>;
+}
+
 export function BigScreenPage() {
   const { user, config } = useApp();
   const [rows, setRows] = useState<Row[] | null>(null), [sel, setSel] = useState<GameCard | null>(null), [pad, setPad] = useState(false);
+  const [sectionFilter, setSectionFilter] = useState<'all' | 'library'>('all');
   const focused = useRef(false);
+
   useEffect(() => {
     let live = true;
     (async () => {
@@ -78,48 +107,79 @@ export function BigScreenPage() {
     })().catch(() => { if (live) setRows([]); });
     return () => { live = false; };
   }, [user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
-  // start on the first game, and keep the arrow keys (keyboards, TV remotes) moving between controls
-  useEffect(() => { if (rows?.length && !focused.current) { focused.current = true; setTimeout(() => (document.querySelector<HTMLElement>('.tv [data-pad-start]'))?.focus({ preventScroll: true }), 30); } }, [rows]);
+
+  useEffect(() => {
+    if (rows?.length && !focused.current) {
+      focused.current = true;
+      setTimeout(() => (document.querySelector<HTMLElement>('.pl-tv [data-pad-start]'))?.focus({ preventScroll: true }), 30);
+    }
+  }, [rows]);
+
   useEffect(() => {
     const key = (e: KeyboardEvent) => { const d = ARROWS[e.key]; if (d && !(e.target as HTMLElement)?.matches?.('input, textarea, select')) { e.preventDefault(); document.documentElement.classList.add('pad-nav'); moveFocus(d); } };
-    // B on the home rows does nothing (Exit is a button); the platform keeps Escape for menus
     const back = (e: Event) => { if ((e as CustomEvent).detail?.button === 'back') e.preventDefault(); };
     window.addEventListener('keydown', key); window.addEventListener('gcp-pad', back);
     return () => { window.removeEventListener('keydown', key); window.removeEventListener('gcp-pad', back); };
   }, []);
   useEffect(() => onPad(setPad), []);
   useEffect(() => { const prev = document.title; document.title = `${config.settings.brand_name} · ${t('Big screen', '大屏模式')}`; return () => { document.title = prev; }; }, [config.settings.brand_name]);
+
   const full = () => { const d = document as Document & { webkitFullscreenElement?: Element }; if (d.fullscreenElement || d.webkitFullscreenElement) void document.exitFullscreen?.().catch(() => {}); else void document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => {}); };
+  const visibleRows = rows ? (sectionFilter === 'library' ? rows.filter((r) => r.key === 'continue' || r.key === 'owned') : rows) : null;
+
   return (
-    <div className="tv">
-      <header className="tv-top">
-        <span className="tv-brand"><i className="logo" aria-hidden="true" />{config.settings.brand_name as string}<small>{t('Big screen', '大屏模式')}</small></span>
+    <div className="pl-tv tv">
+      <header className="pl-tvtop">
+        <BrandMark brand={config.settings.brand_name as string} />
+        <nav aria-label={t('Big screen', '大屏模式')}>
+          <button type="button" aria-current={sectionFilter === 'all' ? 'page' : undefined} onClick={() => setSectionFilter('all')}>{t('Home', '首页')}</button>
+          {user && <button type="button" aria-current={sectionFilter === 'library' ? 'page' : undefined} onClick={() => setSectionFilter('library')}>{t('Library', '游戏库')}</button>}
+        </nav>
         <span className="tv-top-r">
-          {user ? <span className="tv-user">{user.name}</span> : <button type="button" className="tv-btn" onClick={() => navigate(loginUrl('/tv'))}>{t('Sign in', '登录')}</button>}
-          <button type="button" className="tv-btn" onClick={full}>{t('Full screen', '全屏')}</button>
-          <button type="button" className="tv-btn" onClick={() => navigate('/')}>{t('Exit big screen', '退出大屏模式')}</button>
+          <Clock />
+          <ThemeSwitch />
+          {user ? <span style={{ fontWeight: 700, fontSize: 16 }}>{user.name}</span> : <Button size="sm" onClick={() => navigate(loginUrl('/tv'))}>{t('Sign in', '登录')}</Button>}
+          <Button size="sm" onClick={full}>{t('Full screen', '全屏')}</Button>
+          <Button size="sm" variant="ink" onClick={() => navigate('/')}>{t('Exit big screen', '退出大屏模式')}</Button>
         </span>
       </header>
-      <Hero g={sel} />
-      <div className="tv-rows">
-        {rows === null ? <p className="tv-note">{t('Loading games…', '正在加载游戏…')}</p>
-          : !rows.length ? <p className="tv-note">{t('No games to show yet.', '暂时没有可显示的游戏。')}</p>
-            : rows.map((r, ri) => (
-              <section key={r.key} className="tv-sec" aria-label={r.title}>
+
+      <main className="pl-tvrows">
+        <Hero g={sel} />
+        {visibleRows === null ? <p style={{ padding: '40px clamp(20px, 4vw, 64px)', color: 'var(--text-2)' }}>{t('Loading games…', '正在加载游戏…')}</p>
+          : !visibleRows.length ? <p style={{ padding: '40px clamp(20px, 4vw, 64px)', color: 'var(--text-2)' }}>{t('No games to show yet.', '暂时没有可显示的游戏。')}</p>
+            : visibleRows.map((r, ri) => (
+              <section key={r.key} className="pl-tvrow" aria-label={r.title}>
                 <h2>{r.title}</h2>
-                <div className="tv-row">{r.games.map((g, i) => <Tile key={g.slug} g={g} first={ri === 0 && i === 0} onFocus={() => setSel(g)} />)}</div>
+                <div className="pl-rail">
+                  {r.games.map((g, i) => (
+                    <Tile key={g.slug} g={g} first={ri === 0 && i === 0} active={sel?.slug === g.slug} onFocus={() => setSel(g)} />
+                  ))}
+                </div>
               </section>
             ))}
-      </div>
-      <footer className="tv-hints" aria-hidden="true">
-        {pad ? <><span><kbd>A</kbd>{t('Play', '开始玩')}</span><span><kbd>B</kbd>{t('Back', '返回')}</span><span><kbd>⌂</kbd>{t('Game menu (or Start + Select)', '游戏菜单（或 Start + Select）')}</span></>
-          : <><span><kbd>←↑↓→</kbd>{t('Move', '移动')}</span><span><kbd>Enter</kbd>{t('Play', '开始玩')}</span><span>{t('Connect a controller to play from the couch.', '连接手柄即可坐在沙发上玩。')}</span></>}
+      </main>
+
+      <footer className="pl-tvhelp" aria-hidden="true">
+        {pad ? (
+          <>
+            <span><span className="hc-kbd">A</span>{t('Play', '开始玩')}</span>
+            <span><span className="hc-kbd">B</span>{t('Back', '返回')}</span>
+            <span><span className="hc-kbd">⌂</span>{t('Game menu (or Start + Select)', '游戏菜单（或 Start + Select）')}</span>
+          </>
+        ) : (
+          <>
+            <span><span className="hc-kbd">←</span><span className="hc-kbd">→</span>{t('Move', '移动')}</span>
+            <span><span className="hc-kbd">Enter</span>{t('Play', '开始玩')}</span>
+            <span>{t('Connect a controller to play from the couch.', '连接手柄即可坐在沙发上玩。')}</span>
+          </>
+        )}
       </footer>
     </div>
   );
 }
 
-/** When a controller connects on an ordinary page: offer big-screen mode once per visit (not on /tv, not mid-game). */
+/** When a controller connects on an ordinary page: offer big-screen mode once per visit. */
 export function PadPrompt() {
   const [show, setShow] = useState(false), asked = useRef(false);
   useEffect(() => onPad((on) => {
@@ -130,11 +190,11 @@ export function PadPrompt() {
   }), []);
   if (!show) return null;
   return (
-    <div className="tv-prompt surface-float" role="dialog" aria-modal="true" aria-label={t('Controller connected', '已连接手柄')}>
+    <div className="tv-prompt" role="dialog" aria-modal="true" aria-label={t('Controller connected', '已连接手柄')}>
       <b>{t('Controller connected', '已连接手柄')}</b>
-      <span>{t('Browse and play with it in big-screen mode.', '在大屏模式下用手柄浏览和游玩。')}</span>
-      <span className="row">
-        <Button size="sm" variant="primary" onClick={() => { setShow(false); navigate('/tv'); }}>{t('Open big screen', '打开大屏模式')}</Button>
+      <span className="hc-mute hc-small">{t('Browse and play with it in big-screen mode.', '在大屏模式下用手柄浏览和游玩。')}</span>
+      <span className="hc-row">
+        <Button size="sm" variant="ink" onClick={() => { setShow(false); navigate('/tv'); }}>{t('Open big screen', '打开大屏模式')}</Button>
         <Button size="sm" variant="ghost" onClick={() => setShow(false)}>{t('Not now', '暂不')}</Button>
       </span>
     </div>

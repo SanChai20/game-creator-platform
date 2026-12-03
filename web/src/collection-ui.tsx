@@ -1,11 +1,7 @@
-// Curated collections (src/collections.js): the lists page (/collections), one list's page (/collections/:slug), the
-// game page's "Add to list" and the home page's staff picks.
-import { useState, type CSSProperties, type ReactNode } from 'react';
-
-// a stable colour for a game without a cover
-const hue = (s: string) => [...s].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) % 360, 7);
-import { api, artStyle, Fail, GameTile, Link, local, loginUrl, navigate, num, shown, t, useAct, useApp, useData, type GameCard } from './lib';
-import { Badge, Button, Card, EmptyState, Input, PageHeader, Textarea } from './ui';
+// Curated collections (src/collections.js): /collections, /collections/:slug, game page "Add to list", and home staff picks.
+import { useState, type ReactNode } from 'react';
+import { api, Fail, GameTile, Link, local, loginUrl, navigate, num, price, shown, t, useAct, useApp, useData, type GameCard } from './lib';
+import { Badge, Button, EmptyState, Icon, Input, Textarea, keyStyle } from './ui';
 import { SectionHead } from './store';
 import './follow.css';
 import { SkGame } from './skeletons';
@@ -15,25 +11,46 @@ interface ListSum { id: string; slug: string; title: string; description: string
 interface Browse { staff: ListSum[]; popular: ListSum[]; mine: ListSum[]; following: ListSum[] }
 
 function ListCard({ l }: { l: ListSum }) {
+  const slots = [0, 1, 2];
   return (
-    <Link to={`/collections/${l.slug}`} className="list-card surface">
-      <div className="list-covers" aria-hidden="true">{[0, 1, 2, 3].map((i) => { const c = l.covers[i]; return c?.cover ? <img key={i} src={c.cover} alt="" loading="lazy" /> : c ? <span key={i} className="list-fill" style={{ '--h': hue(c.slug) } as CSSProperties}>{c.title.slice(0, 1)}</span> : <span key={i} />; })}</div>
-      <div className="stack s">
+    <Link to={`/collections/${l.slug}`} className="pl-stack">
+      <span className="fan" aria-hidden="true">
+        {slots.map((i) => {
+          const c = l.covers[i];
+          const ks = keyStyle(c ? c.slug : `${l.slug}-${i}`);
+          return c?.cover ? (
+            <img key={i} src={c.cover} alt="" loading="lazy" style={ks} />
+          ) : (
+            <span key={i} className="fan-fill" style={{ ...ks, display: 'grid', placeItems: 'center', color: 'var(--on-key)', fontFamily: 'var(--font-display)', fontWeight: 900, fontSize: 28 }}>
+              {c ? c.title.slice(0, 1).toUpperCase() : ''}
+            </span>
+          );
+        })}
+      </span>
+      <div className="hc-col" style={{ gap: 6 }}>
         <b className="clip">{l.title}</b>
-        <span className="dim fs-sm">{t('by {name}', '{name} 整理', { name: l.owner.name })} · {l.games === 1 ? t('1 game', '1 款游戏') : t('{n} games', '{n} 款游戏', { n: num(l.games) })}{l.followers ? ` · ${l.followers === 1 ? t('1 follower', '1 位关注者') : t('{n} followers', '{n} 位关注者', { n: num(l.followers) })}` : ''}</span>
-        {(l.staff_pick || !l.public) && <span>{l.staff_pick && <Badge tone="good">{t('Staff pick', '编辑精选')}</Badge>} {!l.public && <Badge>{t('Private', '私密')}</Badge>}</span>}
+        <small>
+          {l.games === 1 ? t('1 game', '1 款游戏') : t('{n} games', '{n} 款游戏', { n: num(l.games) })} · {l.owner.name}
+          {l.followers ? ` · ${l.followers === 1 ? t('1 follower', '1 位关注者') : t('{n} followers', '{n} 位关注者', { n: num(l.followers) })}` : ''}
+        </small>
+        {(l.staff_pick || !l.public) && (
+          <span className="hc-row" style={{ gap: 6, marginTop: 2 }}>
+            {l.staff_pick && <Badge tone="good">{t('Staff pick', '编辑精选')}</Badge>}
+            {!l.public && <Badge>{t('Private', '私密')}</Badge>}
+          </span>
+        )}
       </div>
     </Link>
   );
 }
-const ListGrid = ({ lists }: { lists: ListSum[] }) => <div className="list-grid">{lists.map((l) => <ListCard key={l.id} l={l} />)}</div>;
+const ListGrid = ({ lists }: { lists: ListSum[] }) => <div className="pl-grid">{lists.map((l) => <ListCard key={l.id} l={l} />)}</div>;
 
 /** Home: the staff's lists. */
 export function StaffLists() {
   const { data } = useData<{ lists: ListSum[] }>('/collections/featured');
   if (!data?.lists.length) return null;
   return (
-    <section className="stack l">
+    <section className="pl-sec">
       <SectionHead title={t('Staff picks', '编辑精选')} note={t('Lists of games put together by the HearthCade team.', 'HearthCade 团队整理的游戏清单。')} to="/collections" />
       <ListGrid lists={data.lists.slice(0, 3)} />
     </section>
@@ -43,25 +60,38 @@ export function StaffLists() {
 export function CollectionsPage() {
   const { user } = useApp(), { busy, act } = useAct(), { data, error, reload } = useData<Browse>('/collections');
   const [title, setTitle] = useState<string | null>(null);
-  if (error && !data) return <div className="wrap page"><Fail error={error} retry={reload} /></div>;
+  if (error && !data) return <div className="pl-hero"><Fail error={error} retry={reload} /></div>;
   const create = () => title !== null && act('new', async () => { const r = await api<{ slug: string }>('/collections', { body: { title } }); navigate(`/collections/${r.slug}`); });
   return (
-    <div className="wrap page stack l">
-      <ListsHead actions={user ? (title === null ? <Button variant="primary" onClick={() => setTitle('')}>{t('New list', '新建清单')}</Button> : null) : <Button to={loginUrl('/collections')}>{t('Sign in to make a list', '登录后创建清单')}</Button>} />
+    <div className="hc-col" style={{ gap: 'var(--section-gap)' }}>
+      <section className="pl-hero">
+        <h1 className="hc-display">{t('Lists', '清单')}</h1>
+        <p>{t('Games picked by players and staff, a few at a time. Follow the ones you like, or make your own.', '由玩家和编辑精心挑选的游戏清单。关注你喜欢的，或者自己整理一份。')}</p>
+        <div className="hc-row wrap">
+          {user ? (title === null && <Button variant="ink" onClick={() => setTitle('')}><Icon kind="plus" />{t('New list', '新建清单')}</Button>)
+            : <Button variant="ink" to={loginUrl('/collections')}>{t('Sign in to make a list', '登录后创建清单')}</Button>}
+        </div>
+      </section>
+
       {title !== null && (
-        <form className="row wrap-row" onSubmit={(e) => { e.preventDefault(); void create(); }}>
-          <Input className="grow" value={title} maxLength={80} onChange={(e) => setTitle(e.target.value)} placeholder={t('Title, such as Best 10-minute puzzlers', '标题，例如：最佳十分钟解谜游戏')} aria-label={t('Title', '标题')} autoFocus />
-          <Button variant="primary" type="submit" disabled={busy === 'new' || !title.trim()}>{t('Create', '创建')}</Button><Button variant="ghost" onClick={() => setTitle(null)}>{t('Cancel', '取消')}</Button>
+        <form className="hc-surface hc-pad hc-row wrap" onSubmit={(e) => { e.preventDefault(); void create(); }}>
+          <Input style={{ flex: '1 1 280px' }} value={title} maxLength={80} onChange={(e) => setTitle(e.target.value)} placeholder={t('Title, such as Best 10-minute puzzlers', '标题，例如：最佳十分钟解谜游戏')} aria-label={t('Title', '标题')} autoFocus />
+          <Button variant="ink" type="submit" disabled={busy === 'new' || !title.trim()}>{t('Create', '创建')}</Button>
+          <Button variant="ghost" onClick={() => setTitle(null)}>{t('Cancel', '取消')}</Button>
         </form>
       )}
-      {!data ? <Skeleton className="stack l"><ListsBodySkeleton /></Skeleton> : <>
-        {!!data.mine.length && <section className="stack"><SectionHead title={t('Your lists', '你的清单')} /><ListGrid lists={data.mine} /></section>}
-        {!!data.following.length && <section className="stack"><SectionHead title={t('Lists you follow', '你关注的清单')} /><ListGrid lists={data.following} /></section>}
-        {!!data.staff.length && <section className="stack"><SectionHead title={t('Staff picks', '编辑精选')} /><ListGrid lists={data.staff} /></section>}
-        <section className="stack"><SectionHead title={t('Most followed', '最受关注')} />
-          {data.popular.length ? <ListGrid lists={data.popular} /> : <EmptyState title={t('No lists yet', '还没有清单')}>{t('Make the first one: pick a few games you love and say why.', '来创建第一份清单吧：挑几款你喜欢的游戏，说说理由。')}</EmptyState>}
-        </section>
-      </>}
+
+      {!data ? <Skeleton className="hc-col" style={{ gap: 28 }}><ListsBodySkeleton /></Skeleton> : (
+        <>
+          {!!data.mine.length && <section className="pl-sec"><SectionHead title={t('Your lists', '你的清单')} /><ListGrid lists={data.mine} /></section>}
+          {!!data.following.length && <section className="pl-sec"><SectionHead title={t('Lists you follow', '你关注的清单')} /><ListGrid lists={data.following} /></section>}
+          {!!data.staff.length && <section className="pl-sec"><SectionHead title={t('Staff picks', '编辑精选')} /><ListGrid lists={data.staff} /></section>}
+          <section className="pl-sec">
+            <SectionHead title={t('Most followed', '最受关注')} />
+            {data.popular.length ? <ListGrid lists={data.popular} /> : <EmptyState title={t('No lists yet', '还没有清单')}>{t('Make the first one: pick a few games you love and say why.', '来创建第一份清单吧：挑几款你喜欢的游戏，说说理由。')}</EmptyState>}
+          </section>
+        </>
+      )}
     </div>
   );
 }
@@ -71,7 +101,7 @@ interface ListView { collection: ListSum; games: (GameCard & { note: string | nu
 export function CollectionPage({ slug }: { slug: string }) {
   const { user, toast } = useApp(), { busy, act } = useAct(), { data, error, reload } = useData<ListView>(`/collections/${encodeURIComponent(slug)}`);
   const [edit, setEdit] = useState<{ title: string; description: string; public: boolean } | null>(null), [note, setNote] = useState<{ id: string; text: string } | null>(null);
-  if (error && !data) return <div className="wrap page"><Fail error={error} retry={reload} /></div>;
+  if (error && !data) return <div className="pl-hero"><Fail error={error} retry={reload} /></div>;
   if (!data) return <CollectionSkeleton />;
   const l = data.collection, base = `/collections/${encodeURIComponent(slug)}`;
   const follow = () => { if (!user) return navigate(loginUrl(base)); void act('follow', async () => { await api(`${base}/follow`, { body: { on: !data.following } }); await reload(); }); };
@@ -81,95 +111,101 @@ export function CollectionPage({ slug }: { slug: string }) {
   const drop = (id: string) => act('drop', async () => { await api(`${base}/games/${id}`, { method: 'DELETE' }); await reload(); });
   const move = (i: number, d: number) => act('move', async () => { const ids = data.games.map((g) => g.id); [ids[i], ids[i + d]] = [ids[i + d], ids[i]]; await api(`${base}/order`, { method: 'PUT', body: { ids } }); await reload(); });
   const saveNote = () => note && act('note', async () => { await api(`${base}/games`, { body: { game: note.id, note: note.text } }); setNote(null); await reload(); });
-  // the HearthCade team marks staff picks (the home page's Staff picks shelf) and takes lists down (src/routes/admin.ts)
   const admin = user?.role === 'admin';
   const moderate = (body: { staff_pick?: boolean; hidden?: boolean }, done: string) => act('mod', async () => { await api(`/admin/collections/${encodeURIComponent(l.slug)}`, { method: 'PUT', body }); await reload(); }, done);
+
   return (
-    <div className="wrap page stack l">
-      <PageHeader eyebrow={<Link to="/collections">{t('Lists', '清单')}</Link>} title={l.title}
-        sub={<>{t('By', '作者')} <Link to={`/u/${encodeURIComponent(l.owner.id)}`}>{l.owner.name}</Link> · {l.games === 1 ? t('1 game', '1 款游戏') : t('{n} games', '{n} 款游戏', { n: num(l.games) })}{l.followers ? ` · ${l.followers === 1 ? t('1 follower', '1 位关注者') : t('{n} followers', '{n} 位关注者', { n: num(l.followers) })}` : ''}</>}
-        badge={l.staff_pick ? <Badge tone="good">{t('Staff pick', '编辑精选')}</Badge> : !l.public ? <Badge>{t('Private', '私密')}</Badge> : undefined}
-        actions={<div className="row">{!data.mine && <Button variant={data.following ? undefined : 'primary'} onClick={follow} disabled={busy === 'follow'}>{data.following ? t('Following', '已关注') : t('Follow', '关注')}</Button>}{l.public && <Button onClick={() => void share()}>{t('Share', '分享')}</Button>}{data.mine && !edit && <Button variant="ghost" onClick={() => setEdit({ title: l.title, description: l.description || '', public: l.public })}>{t('Edit', '编辑')}</Button>}</div>} />
+    <div className="hc-col" style={{ gap: 'var(--section-gap)' }}>
+      <section className="pl-hero">
+        <div className="hc-row wrap">
+          <span className="hc-avatar sm" style={keyStyle(l.owner.id)} aria-hidden="true">{(l.owner.name || '?').slice(0, 1).toUpperCase()}</span>
+          <span className="hc-mute">
+            <Link className="hc-link" to={`/u/${encodeURIComponent(l.owner.id)}`}>{l.owner.name}</Link>
+            {' · '}{l.games === 1 ? t('1 game', '1 款游戏') : t('{n} games', '{n} 款游戏', { n: num(l.games) })}
+            {l.followers ? ` · ${l.followers === 1 ? t('1 follower', '1 位关注者') : t('{n} followers', '{n} 位关注者', { n: num(l.followers) })}` : ''}
+          </span>
+          {l.staff_pick && <Badge tone="good">{t('Staff pick', '编辑精选')}</Badge>}
+          {!l.public && <Badge>{t('Private', '私密')}</Badge>}
+        </div>
+        <h1 className="hc-display">{l.title}</h1>
+        {!edit && l.description && <p>{l.description}</p>}
+        <div className="hc-row wrap">
+          {!data.mine && (
+            <Button variant={data.following ? 'secondary' : 'ink'} onClick={follow} disabled={busy === 'follow'}>
+              <Icon kind="heart" />
+              {data.following ? t('Following', '已关注') : t('Follow', '关注')}
+            </Button>
+          )}
+          {l.public && <Button onClick={() => void share()}><Icon kind="share" />{t('Share', '分享')}</Button>}
+          {data.mine && !edit && <Button variant="secondary" onClick={() => setEdit({ title: l.title, description: l.description || '', public: l.public })}>{t('Edit', '编辑')}</Button>}
+        </div>
+      </section>
+
       {admin && !data.mine && (
-        <Card pad><div className="row wrap-row">
-          <span className="dim fs-sm grow">{t('Admin: staff picks appear on the home page.', '管理：编辑精选会显示在首页。')}</span>
-          {l.public && !l.hidden && <Button size="sm" onClick={() => void moderate({ staff_pick: !l.staff_pick }, l.staff_pick ? t('No longer a staff pick.', '已取消编辑精选。') : t('Marked as a staff pick.', '已设为编辑精选。'))} disabled={busy === 'mod'}>{l.staff_pick ? t('Remove staff pick', '取消编辑精选') : t('Make staff pick', '设为编辑精选')}</Button>}
-          <Button size="sm" variant="ghost" onClick={() => void moderate({ hidden: !l.hidden }, l.hidden ? t('The list is back up.', '清单已恢复。') : t('The list is taken down.', '清单已下架。'))} disabled={busy === 'mod'}>{l.hidden ? t('Put the list back up', '恢复清单') : t('Take the list down', '下架清单')}</Button>
-        </div></Card>
+        <div className="hc-surface hc-pad hc-row wrap" style={{ justifyContent: 'space-between' }}>
+          <span className="hc-small">{t('Admin: staff picks appear on the home page.', '管理：编辑精选会显示在首页。')}</span>
+          <div className="hc-row wrap">
+            {l.public && !l.hidden && <Button size="sm" onClick={() => void moderate({ staff_pick: !l.staff_pick }, l.staff_pick ? t('No longer a staff pick.', '已取消编辑精选。') : t('Marked as a staff pick.', '已设为编辑精选。'))} disabled={busy === 'mod'}>{l.staff_pick ? t('Remove staff pick', '取消编辑精选') : t('Make staff pick', '设为编辑精选')}</Button>}
+            <Button size="sm" variant="ghost" onClick={() => void moderate({ hidden: !l.hidden }, l.hidden ? t('The list is back up.', '清单已恢复。') : t('The list is taken down.', '清单已下架。'))} disabled={busy === 'mod'}>{l.hidden ? t('Put the list back up', '恢复清单') : t('Take the list down', '下架清单')}</Button>
+          </div>
+        </div>
       )}
-      {l.hidden && <p className="bad fs-sm">{t('This list was taken down by the HearthCade team. Only you can see it.', '此清单已被 HearthCade 团队下架，只有你能看到。')}</p>}
-      {edit ? (
-        <Card pad><div className="stack s">
+
+      {l.hidden && <p className="hc-small" style={{ color: 'var(--bad)' }}>{t('This list was taken down by the HearthCade team. Only you can see it.', '此清单已被 HearthCade 团队下架，只有你能看到。')}</p>}
+
+      {edit && (
+        <section className="hc-surface hc-pad hc-col" style={{ gap: 14 }}>
           <Input value={edit.title} maxLength={80} onChange={(e) => setEdit({ ...edit, title: e.target.value })} aria-label={t('Title', '标题')} />
           <Textarea rows={3} maxLength={600} value={edit.description} onChange={(e) => setEdit({ ...edit, description: e.target.value })} placeholder={t('What makes these games belong together?', '这些游戏为什么放在一起？')} aria-label={t('Description', '描述')} />
-          <label className="row fs-sm"><input type="checkbox" checked={edit.public} onChange={(e) => setEdit({ ...edit, public: e.target.checked })} /> {t('Public: anyone with the link can see and follow it', '公开：任何拿到链接的人都能查看和关注')}</label>
-          <div className="row"><Button size="sm" variant="primary" onClick={() => void save()} disabled={busy === 'save' || !edit.title.trim()}>{t('Save', '保存')}</Button><Button size="sm" variant="ghost" onClick={() => setEdit(null)}>{t('Cancel', '取消')}</Button><span className="grow" /><Button size="sm" variant="ghost" onClick={() => void remove()} disabled={busy === 'del'}>{t('Delete list', '删除清单')}</Button></div>
-        </div></Card>
-      ) : l.description && <p className="mute" style={{ maxWidth: 720 }}>{l.description}</p>}
-      {data.games.length ? (() => {
-        const metaTools = (g: GameCard & { note?: string | null }, i: number) => (
-          <>
-            {note?.id === g.id ? (
-              <div className="stack s" style={{ width: '100%' }}><Textarea rows={2} maxLength={140} value={note.text} onChange={(e) => setNote({ id: g.id, text: e.target.value })} aria-label={t('Note', '备注')} autoFocus /><div className="row"><Button size="sm" variant="primary" onClick={() => void saveNote()} disabled={busy === 'note'}>{t('Save', '保存')}</Button><Button size="sm" variant="ghost" onClick={() => setNote(null)}>{t('Cancel', '取消')}</Button></div></div>
-            ) : g.note && <p className="fs-sm list-note">{g.note}</p>}
-            {data.mine && note?.id !== g.id && (
-              <div className="row fs-sm list-tools">
-                <button type="button" className="linkish" onClick={() => setNote({ id: g.id, text: g.note || '' })}>{g.note ? t('Edit note', '编辑备注') : t('Add a note', '添加备注')}</button>
-                {i > 0 && <button type="button" className="linkish" onClick={() => void move(i, -1)} aria-label={t('Move earlier', '前移')}>←</button>}
-                {i < data.games.length - 1 && <button type="button" className="linkish" onClick={() => void move(i, 1)} aria-label={t('Move later', '后移')}>→</button>}
-                <button type="button" className="linkish" onClick={() => void drop(g.id)}>{t('Remove', '移除')}</button>
-              </div>
-            )}
-          </>
-        );
-        if (data.games.length >= 2 && !edit) {
-          const lead = data.games[0];
-          const side = data.games.slice(1, 5);
-          const rest = data.games.slice(5);
-          const leadArt = shown(lead).cover;
-          return (
-            <>
-              <div className="col-showcase">
-                <div className="col-lead surface">
-                  <Link to={`/g/${lead.slug}`} className="col-lead-art">
-                    {leadArt ? <img src={leadArt} alt={local(lead, 'title')} /> : <span className="mono-title" style={artStyle(lead.slug)}>{local(lead, 'title')}</span>}
+          <label className="hc-row hc-small"><input className="hc-check" type="checkbox" checked={edit.public} onChange={(e) => setEdit({ ...edit, public: e.target.checked })} /> {t('Public: anyone with the link can see and follow it', '公开：任何拿到链接的人都能查看和关注')}</label>
+          <div className="hc-row wrap">
+            <Button size="sm" variant="ink" onClick={() => void save()} disabled={busy === 'save' || !edit.title.trim()}>{t('Save', '保存')}</Button>
+            <Button size="sm" variant="ghost" onClick={() => setEdit(null)}>{t('Cancel', '取消')}</Button>
+            <span className="hc-spacer" />
+            <Button size="sm" variant="danger" onClick={() => void remove()} disabled={busy === 'del'}>{t('Delete list', '删除清单')}</Button>
+          </div>
+        </section>
+      )}
+
+      {data.games.length ? (
+        <section className="pl-sec">
+          <div className="hc-col" style={{ gap: 12 }}>
+            {data.games.map((raw, i) => {
+              const g = shown(raw);
+              const ks = keyStyle(g.slug);
+              return (
+                <div key={raw.id} className="pl-lrow" style={{ ...ks, gridTemplateColumns: '48px 120px minmax(0, 1fr) auto' }}>
+                  <b className="hc-display" style={{ fontSize: 36, color: 'var(--text-3)', textAlign: 'center' }}>{i + 1}</b>
+                  <Link to={`/g/${g.slug}`} className="hc-thumb" style={ks}>
+                    {g.cover ? <img src={g.cover} alt="" loading="lazy" /> : <b style={{ display: 'grid', placeItems: 'center', width: '100%', height: '100%', color: 'var(--on-key)' }}>{g.title.slice(0, 1)}</b>}
                   </Link>
-                  <div className="col-lead-b">
-                    <h2><Link to={`/g/${lead.slug}`}>{local(lead, 'title')}</Link></h2>
-                    {!lead.note && local(lead, 'tagline') && <p className="mute fs-sm">{local(lead, 'tagline')}</p>}
-                    {metaTools(lead, 0)}
-                    <Button to={`/g/${lead.slug}?play=1`} variant="primary" size="md">▶ {t('Play now', '立即游玩')}</Button>
+                  <div style={{ minWidth: 0 }}>
+                    <Link to={`/g/${g.slug}`}><b>{local(raw, 'title')}</b></Link>
+                    <small>{price(g.price_cents)}{g.rating != null ? ` · ★ ${g.rating.toFixed(1)}` : ''}{g.tagline ? ` · ${g.tagline}` : ''}</small>
+                    {note?.id === raw.id ? (
+                      <div className="hc-col" style={{ gap: 8, marginTop: 8 }}>
+                        <Textarea rows={2} maxLength={140} value={note.text} onChange={(e) => setNote({ id: raw.id, text: e.target.value })} aria-label={t('Note', '备注')} autoFocus />
+                        <div className="hc-row"><Button size="sm" variant="ink" onClick={() => void saveNote()} disabled={busy === 'note'}>{t('Save', '保存')}</Button><Button size="sm" variant="ghost" onClick={() => setNote(null)}>{t('Cancel', '取消')}</Button></div>
+                      </div>
+                    ) : raw.note && <p className="hc-small" style={{ marginTop: 6, color: 'var(--text-2)' }}>“{raw.note}”</p>}
+                    {data.mine && note?.id !== raw.id && (
+                      <div className="hc-row wrap" style={{ gap: 10, marginTop: 8 }}>
+                        <button type="button" className="hc-link hc-small" onClick={() => setNote({ id: raw.id, text: raw.note || '' })}>{raw.note ? t('Edit note', '编辑备注') : t('Add a note', '添加备注')}</button>
+                        {i > 0 && <button type="button" className="hc-link hc-small" onClick={() => void move(i, -1)} aria-label={t('Move earlier', '前移')}>↑</button>}
+                        {i < data.games.length - 1 && <button type="button" className="hc-link hc-small" onClick={() => void move(i, 1)} aria-label={t('Move later', '后移')}>↓</button>}
+                        <button type="button" className="hc-link hc-small" onClick={() => void drop(raw.id)}>{t('Remove', '移除')}</button>
+                      </div>
+                    )}
                   </div>
+                  <Button to={`/g/${g.slug}`} size="sm" variant="key" style={ks}>{t('View', '查看')}</Button>
                 </div>
-                <div className="col-side">
-                  {side.map((g, k) => (
-                    <div key={g.id} className="stack s">
-                      <GameTile g={g} />
-                      {metaTools(g, 1 + k)}
-                    </div>
-                  ))}
-                </div>
-              </div>
-              {rest.length > 0 && (
-                <div className="grid browse-grid">{rest.map((g, k) => (
-                  <div key={g.id} className="stack s">
-                    <GameTile g={g} />
-                    {metaTools(g, 5 + k)}
-                  </div>
-                ))}</div>
-              )}
-            </>
-          );
-        }
-        return (
-          <div className="grid browse-grid">{data.games.map((g, i) => (
-            <div key={g.id} className="stack s">
-              <GameTile g={g} />
-              {metaTools(g, i)}
-            </div>
-          ))}</div>
-        );
-      })() : <EmptyState title={t('No games on this list yet', '此清单还没有游戏')}>{data.mine ? t('Open a game\'s page and choose Add to list.', '打开游戏页面，选择"加入清单"。') : null}</EmptyState>}
+              );
+            })}
+          </div>
+        </section>
+      ) : (
+        <EmptyState title={t('No games on this list yet', '此清单还没有游戏')}>{data.mine ? t('Open a game\'s page and choose Add to list.', '打开游戏页面，选择"加入清单"。') : null}</EmptyState>
+      )}
     </div>
   );
 }
@@ -186,14 +222,20 @@ export function AddToList({ slug }: { slug: string }) {
   });
   const create = () => act('new', async () => { const r = await api<{ slug: string; title: string }>('/collections', { body: { title, game: slug } }); setTitle(''); await reload(); toast(t('Added to {title}.', '已加入「{title}」。', { title: r.title })); });
   return (
-    <div className="stack s">
-      <Button block onClick={() => setOpen(!open)} aria-expanded={open}>{t('Add to list', '加入清单')}</Button>
+    <div className="hc-col" style={{ gap: 10 }}>
+      <Button block onClick={() => setOpen(!open)} aria-expanded={open}><Icon kind="plus" />{t('Add to list', '加入清单')}</Button>
       {open && (
-        <div className="stack s list-pick surface-sub">
-          {data?.lists.map((l) => <label key={l.id} className="row fs-sm"><input type="checkbox" checked={l.has} disabled={busy === 't' + l.slug} onChange={() => void toggle(l)} /><span className="grow clip">{l.title}</span>{!l.public && <span className="dim">{t('Private', '私密')}</span>}</label>)}
-          <form className="row" onSubmit={(e) => { e.preventDefault(); if (title.trim()) void create(); }}>
-            <Input className="grow" value={title} maxLength={80} onChange={(e) => setTitle(e.target.value)} placeholder={t('New list', '新建清单')} aria-label={t('New list title', '新清单标题')} />
-            <Button size="sm" type="submit" disabled={busy === 'new' || !title.trim()}>{t('Create', '创建')}</Button>
+        <div className="hc-col" style={{ gap: 10, padding: 14, borderRadius: 'var(--r-lg)', background: 'var(--fill)' }}>
+          {data?.lists.map((l) => (
+            <label key={l.id} className="hc-row hc-small" style={{ cursor: 'pointer' }}>
+              <input className="hc-check" type="checkbox" checked={l.has} disabled={busy === 't' + l.slug} onChange={() => void toggle(l)} />
+              <span className="clip" style={{ flex: 1 }}>{l.title}</span>
+              {!l.public && <span className="hc-mute">{t('Private', '私密')}</span>}
+            </label>
+          ))}
+          <form className="hc-row" onSubmit={(e) => { e.preventDefault(); if (title.trim()) void create(); }}>
+            <Input style={{ flex: 1, minHeight: 38 }} value={title} maxLength={80} onChange={(e) => setTitle(e.target.value)} placeholder={t('New list', '新建清单')} aria-label={t('New list title', '新清单标题')} />
+            <Button size="sm" variant="ink" type="submit" disabled={busy === 'new' || !title.trim()}>{t('Create', '创建')}</Button>
           </form>
         </div>
       )}
@@ -201,22 +243,22 @@ export function AddToList({ slug }: { slug: string }) {
   );
 }
 
-const ListsHead = ({ actions }: { actions?: ReactNode }) => <PageHeader title={t('Lists', '清单')} sub={t('Games picked by players and staff, a few at a time. Follow the ones you like, or make your own.', '由玩家和编辑精心挑选的游戏清单。关注你喜欢的，或者自己整理一份。')} actions={actions} />;
-/** A list's card (ListCard) with its words on the way. */
-const ListCardSkeleton = () => (
-  <div className="list-card surface">
-    <div className="list-covers">{[0, 1, 2, 3].map((i) => <span key={i} className="sk" />)}</div>
-    <div className="stack s"><b className="clip"><SkT w={150} /></b><span className="dim fs-sm"><SkT w={170} /></span></div>
+const ListsBodySkeleton = () => (
+  <div className="pl-grid">
+    {[0, 1, 2, 3].map((i) => <div key={i} className="pl-stack"><div className="fan sk" style={{ borderRadius: 18 }} /><b><SkT w={150} /></b><small><SkT w={170} /></small></div>)}
   </div>
 );
-const ListsBodySkeleton = () => <section className="stack"><SectionHead title={t('Most followed', '最受关注')} /><div className="list-grid">{[0, 1, 2, 3].map((i) => <ListCardSkeleton key={i} />)}</div></section>;
-/** /collections while the app starts: the head (its button as an outline, it depends on the account) and the lists. */
-export const CollectionsSkeleton = () => <Skeleton className="wrap page stack l"><ListsHead actions={<SkBtn w={100} />} /><ListsBodySkeleton /></Skeleton>;
-/** One list while it loads: its head, the line about it and its games. */
+
+export const CollectionsSkeleton = () => (
+  <Skeleton className="hc-col" style={{ gap: 'var(--section-gap)' }}>
+    <section className="pl-hero"><h1 className="hc-display">{t('Lists', '清单')}</h1><SkBtn w={120} /></section>
+    <ListsBodySkeleton />
+  </Skeleton>
+);
+
 export const CollectionSkeleton = () => (
-  <Skeleton className="wrap page stack l">
-    <PageHeader eyebrow={t('Lists', '清单')} title={<SkT w={340} />} sub={<SkT w={220} />} actions={<div className="row"><SkBtn w={86} /><SkBtn w={76} /></div>} />
-    <p className="mute" style={{ maxWidth: 720 }}><SkLines lines={2} /></p>
-    <div className="grid browse-grid">{[0, 1, 2, 3].map((i) => <div key={i} className="stack s"><SkGame /></div>)}</div>
+  <Skeleton className="hc-col" style={{ gap: 'var(--section-gap)' }}>
+    <section className="pl-hero"><h1 className="hc-display"><SkT w={320} /></h1><p><SkLines lines={2} /></p></section>
+    <div className="pl-grid">{[0, 1, 2, 3].map((i) => <SkGame key={i} />)}</div>
   </Skeleton>
 );

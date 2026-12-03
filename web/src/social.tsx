@@ -305,9 +305,9 @@ export function FriendsButton() {
   if (!s.user || s.summary?.enabled === false) return null;
   const n = unreadTotal();
   return (
-    <button type="button" className={'icon-btn fr-btn' + (s.open ? ' on' : '')} onClick={togglePanel} aria-haspopup="dialog" aria-expanded={!!s.open}
+    <button type="button" className={'pl-top-icon fr-btn' + (s.open ? ' on' : '')} onClick={togglePanel} aria-haspopup="dialog" aria-expanded={!!s.open}
       aria-label={n ? t('Friends, {n} new', '好友，{n} 条新消息', { n }) : t('Friends', '好友')} title={t('Friends', '好友')}>
-      <svg className="ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="7.5" cy="7" r="2.8" /><path d="M2.5 16c.5-2.8 2.5-4.4 5-4.4s4.5 1.6 5 4.4" /><circle cx="14" cy="7.6" r="2.2" /><path d="M13.6 11.7c2 .1 3.5 1.4 3.9 3.8" /></svg>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5" /><path d="M2 20c0-3.5 3-6 7-6s7 2.5 7 6" /><circle cx="17" cy="9" r="2.5" /><path d="M17 14.5c2.8.3 5 2 5 5.5" /></svg>
       {n > 0 && <b className="fr-badge">{n > 99 ? '99+' : n}</b>}
     </button>
   );

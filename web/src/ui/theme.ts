@@ -1,5 +1,4 @@
-// Day or night. Play defaults to its dark cinema palette (`blue-black-cornflower`), Creator defaults to its bright
-// Swiss sheet palette (`white-link-blue`), and the ACP Workbench follows the device unless the user picked a theme.
+// Day or night. Follows the device preference until someone picks one; the choice carries across sites.
 import { sharedCookieAttr } from '../site';
 import { creatorDayTheme, creatorNightTheme, day, night, workbenchDayTheme, workbenchNightTheme } from './tokens';
 
@@ -17,18 +16,10 @@ const stored = (): ThemeName | null => {
   try { const v = localStorage.getItem(KEY); return v === 'day' || v === 'night' ? v : null; } catch { return null; }
 };
 const defaultForOrigin = (): ThemeName => {
-  if (typeof document !== 'undefined') {
-    const r = document.documentElement;
-    if (r.dataset.workbench === '1') {
-      return typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches ? 'night' : 'day';
-    }
-    if (r.dataset.site === 'play') return 'night';
-    if (r.dataset.site === 'creator') return 'day';
-  }
   return typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches ? 'night' : 'day';
 };
 
-/** The person's own choice, or null while the page uses its origin default. */
+/** The person's own choice, or null while the page uses the device default. */
 export const themePref = stored;
 export const theme = (): ThemeName => stored() || defaultForOrigin();
 const subs = new Set<() => void>();
@@ -37,7 +28,7 @@ function metaColor(t: ThemeName): string {
   if (typeof document !== 'undefined') {
     const r = document.documentElement;
     if (r.dataset.workbench === '1') return (t === 'night' ? workbenchNightTheme : workbenchDayTheme).paper;
-    if (r.dataset.site === 'creator') return (t === 'night' ? creatorNightTheme : creatorDayTheme).paper;
+    if (r.dataset.site === 'creator' || r.dataset.site === 'admin') return (t === 'night' ? creatorNightTheme : creatorDayTheme).paper;
   }
   return (t === 'night' ? night : day).paper;
 }

@@ -16,12 +16,12 @@ const px = (v?: Size) => (typeof v === 'number' ? v + 'px' : v);
 const times = (n: number) => Array.from({ length: n }, (_, i) => i);
 
 /** One block. `kind` picks a ready shape; `w`/`h` override its size. */
-export function Sk({ kind = 'line', w, h, className = '', style }: { kind?: 'line' | 'title' | 'big' | 'box' | 'art' | 'slab' | 'tag' | 'dot'; w?: Size; h?: Size; className?: string; style?: CSSProperties }) {
+export function Sk({ kind = 'line', w, h, className = '', style }: { kind?: 'line' | 'title' | 'big' | 'box' | 'art' | 'slab' | 'tag' | 'dot' | 'btn'; w?: Size; h?: Size; className?: string; style?: CSSProperties }) {
   return <span className={`sk sk-${kind} ${className}`} style={{ width: px(w), height: px(h), ...style }} aria-hidden="true" />;
 }
 /** Text on its way, placed inside the element that will hold it: one cap high, as wide as `w`. */
-export function SkT({ w = '60%', className = '', style }: { w?: Size; className?: string; style?: CSSProperties }) {
-  return <span className={'sk sk-t ' + className} style={{ width: px(w), ...style }} aria-hidden="true" />;
+export function SkT({ w = '60%', h, className = '', style }: { w?: Size; h?: Size; className?: string; style?: CSSProperties }) {
+  return <span className={'sk sk-t ' + className} style={{ width: px(w), ...(h !== undefined ? { height: px(h) } : {}), ...style }} aria-hidden="true" />;
 }
 /** Several lines of text inside the element that will hold them (a <p>), the last one shorter. */
 export function SkLines({ lines = 2, w = '100%', last = '62%' }: { lines?: number; w?: Size; last?: Size }) {

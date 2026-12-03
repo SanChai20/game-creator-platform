@@ -1,17 +1,16 @@
-import { Component, lazy, StrictMode, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
+import { Component, lazy, StrictMode, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { TOKENS_CSS } from './ui/tokens';
 import './ui/ui.css';
 import './app.css';
 import './store.css';
 import { api, AppCtx, langReady, Link, loginUrl, navigate, setTrialRules, t, useLang, useLocation, type Config, type Me } from './lib';
-import { Button, EmptyState } from './ui';
+
+interface ProjectItem { id: string; title: string; slug: string | null; status: string; cover?: string | null }
+import { BrandMark, Button, CommandPalette, EmptyState, Icon, keyStyle, type IconKind, type PaletteItem } from './ui';
 import { applyTheme } from './ui/theme';
-import { BrandMark, PainterlyCanvas, SilkFoldsCanvas } from './taste-fx';
 import { RouteSkeleton } from './route-skeleton';
 import { Sk } from './ui/skeleton';
-import { fxPref, setFxPref } from './ui/fx';
-import { Icon } from './ui/icons';
 import { Auth, ClaimAdmin, Verify } from './pages/Auth';
 import { Account } from './pages/Account';
 import { adminTabs } from './pages/Admin';
@@ -19,7 +18,6 @@ import { Legal, LEGAL_DOCS, legalTitle, type LegalDoc } from './pages/Legal';
 import { LangPicker, ThemeSwitch } from './prefs-ui';
 import { useChromeless } from './chromeless';
 import { OPERATOR } from './operator';
-import { SearchBox, StoreBar } from './store';
 import { announceAuth, GuestProgressPrompt, useAuthSync } from './account-sync';
 import { FriendsButton, SocialRoot } from './social';
 import { NotificationsButton } from './follow';
@@ -30,12 +28,11 @@ import { startPadNav } from './gamepad';
 import { ConfirmHost } from './confirm';
 import { currentSite, setRuntimeSites, siteUrl, type Site } from './site';
 
-// Pictures show a skeleton sheen until they arrive (ui.css): mark each one as it loads or fails. Load events do not
-// bubble, so listen in the capture phase.
+// Mark images once loaded/errored so cover fades work cleanly.
 const seen = (e: Event) => { const el = e.target; if (el instanceof HTMLImageElement) el.dataset.ok = ''; };
 document.addEventListener('load', seen, true); document.addEventListener('error', seen, true);
 
-// The design tokens are defined once in ui/tokens.ts and shared with the Worker's server-rendered pages.
+// Inject shared design tokens once at document head.
 document.head.insertAdjacentHTML('afterbegin', `<style id="tokens">${TOKENS_CSS}</style>`);
 
 const lazyNamed = <T, K extends keyof T>(loader: () => Promise<T>, key: K) =>
@@ -84,347 +81,515 @@ const Device = lazyNamed(() => import('./pages/Device'), 'Device');
 // Admin pages
 const Admin = lazyNamed(() => import('./pages/Admin'), 'Admin');
 
-/** Sign in and Create account stand alone: no top bar, store bar or footer, only the panel and a way home. */
-const isBare = (path: string, site: Site) => /^\/(login|signup)\/?$/.test(path) || (site === 'play' && /^\/tv\/?$/.test(path));
-/** The store's row of places shows on the front page and the catalogue pages, not on a game's page. */
-const hasStoreBar = (path: string) => path === '/' || path === '/browse' || path === '/categories' || path === '/queue' || path.startsWith('/c/');
-const isStore = (path: string) => path === '/' || path === '/browse' || path === '/categories' || path === '/queue' || path.startsWith('/c/') || path.startsWith('/g/') || path.startsWith('/creator/');
+const isBare = (path: string, site: Site) =>
+  /^\/(login|signup)\/?$/.test(path) || (site === 'play' && /^\/tv\/?$/.test(path));
 
-/** How the top bar fits its width: how many places stay in the row (the rest go under More), and whether the search
- *  box folds to a button that opens it across the bar. Measured from a hidden copy of the row. */
-const SEARCH_MIN = 180, SEARCH_MIN_PHONE = 150;
-function useNavFit(count: number, deps: unknown[], hasSearch = true) {
-  const row = useRef<HTMLDivElement>(null), measure = useRef<HTMLDivElement>(null);
-  const [fit, setFit] = useState({ shown: count, compact: false });
-  useLayoutEffect(() => {
-    const el = row.current, m = measure.current; if (!el || !m) return;
-    const calc = () => {
-      const cs = getComputedStyle(el), gap = parseFloat(cs.columnGap) || 0;
-      const width = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
-      const brandW = (el.querySelector('.brand') as HTMLElement | null)?.offsetWidth || 0, toolsW = (el.querySelector('.nav-tools') as HTMLElement | null)?.offsetWidth || 0;
-      let next: { shown: number; compact: boolean };
-      if (matchMedia('(max-width: 900px)').matches) {
-        next = { shown: count, compact: hasSearch && width - brandW - toolsW - 2 * gap - 4 < SEARCH_MIN_PHONE };
-      } else {
-        const items = [...m.children] as HTMLElement[], more = items.pop()!, inner = parseFloat(getComputedStyle(m).columnGap) || 0;
-        const ws = items.map((x) => x.getBoundingClientRect().width), lead = parseFloat(getComputedStyle(m).marginLeft) || 0;
-        const links = (n: number) => ws.slice(0, n).reduce((a, b) => a + b, 0) + inner * Math.max(0, n - 1) + (n < count ? (n ? inner : 0) + more.getBoundingClientRect().width : 0);
-        const base = brandW + toolsW + (hasSearch ? 3 : 2) * gap + lead;
-        if (base + links(count) + (hasSearch ? SEARCH_MIN : 0) <= width) next = { shown: count, compact: false };
-        else { let n = count; while (n > 0 && base + links(n) + (hasSearch ? 40 : 0) > width) n--; next = { shown: n, compact: true }; }
-      }
-      setFit((f) => (f.shown === next.shown && f.compact === next.compact ? f : next));
-    };
-    calc();
-    const ro = new ResizeObserver(calc);
-    ro.observe(el); ro.observe(m); el.querySelectorAll('.brand, .nav-tools').forEach((x) => ro.observe(x));
-    return () => ro.disconnect();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [count, hasSearch, ...deps]);
-  return { row, measure, ...fit };
-}
-
-/** The header's shape from the last visit (signed in or not, maker/admin), kept so the header drawn before the session
- *  arrives has the same items as the one after it. Nothing personal: no name, no email. */
-type Shell = { brand: string; signed: boolean; maker: boolean; admin: boolean };
+type ShellCache = { brand: string; signed: boolean; maker: boolean; admin: boolean };
 const SHELL_KEY = 'gcp.shell';
-function readShell(): Shell {
-  const none: Shell = { brand: 'HearthCade', signed: false, maker: false, admin: false };
+function readShell(): ShellCache {
+  const none: ShellCache = { brand: 'HearthCade', signed: false, maker: false, admin: false };
   try { return { ...none, ...JSON.parse(localStorage.getItem(SHELL_KEY) || '{}') }; } catch { return none; }
 }
 function saveShell(brand: string, user: Me | null) {
-  try { localStorage.setItem(SHELL_KEY, JSON.stringify({ brand, signed: !!user, maker: !!user?.makes_games, admin: user?.role === 'admin' } satisfies Shell)); } catch { /* private mode */ }
+  try { localStorage.setItem(SHELL_KEY, JSON.stringify({ brand, signed: !!user, maker: !!user?.makes_games, admin: user?.role === 'admin' } satisfies ShellCache)); } catch { /* private mode */ }
 }
-const shellUser = (s: Shell) => (s.signed ? { id: '', email: '', name: '', role: s.admin ? 'admin' : 'user', makes_games: s.maker } as Me : null);
+const shellUser = (s: ShellCache) => (s.signed ? { id: '', email: '', name: '', role: s.admin ? 'admin' : 'user', makes_games: s.maker } as Me : null);
 
-interface NavPlace { to: string; label: string; on: boolean }
-
-function useNavDropdowns(loc: string) {
-  const [open, setOpen] = useState(false), ref = useRef<HTMLDivElement>(null);
-  const [moreOpen, setMoreOpen] = useState(false), moreRef = useRef<HTMLDivElement>(null);
-  const [searchOpen, setSearchOpen] = useState(false), searchRef = useRef<HTMLDivElement>(null);
-  useEffect(() => { setOpen(false); setMoreOpen(false); setSearchOpen(false); }, [loc]);
+function useGlobalPaletteHotkey(onOpen: () => void, mode: 'play' | 'app') {
   useEffect(() => {
-    const f = (e: MouseEvent) => {
-      const n = e.target as Node;
-      if (!ref.current?.contains(n)) setOpen(false);
-      if (!moreRef.current?.contains(n)) setMoreOpen(false);
-      if (!searchRef.current?.contains(n)) setSearchOpen(false);
+    const f = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      const typing = !!(el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)));
+      if ((e.key === 'k' || e.key === 'K') && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        onOpen();
+      } else if (mode === 'play' && e.key === '/' && !typing && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        onOpen();
+      }
     };
-    addEventListener('mousedown', f); return () => removeEventListener('mousedown', f);
-  }, []);
-  return { open, setOpen, ref, moreOpen, setMoreOpen, moreRef, searchOpen, setSearchOpen, searchRef };
+    addEventListener('keydown', f);
+    return () => removeEventListener('keydown', f);
+  }, [onOpen, mode]);
 }
 
-function AccountMenu({ user, pending, onLogout, site, open, setOpen, menuRef }: {
-  user: Me | null; pending?: boolean; onLogout: () => void; site: Site;
-  open: boolean; setOpen: (v: boolean) => void; menuRef: React.RefObject<HTMLDivElement | null>;
+function useDropdown(loc: string) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => { setOpen(false); }, [loc]);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    addEventListener('mousedown', onDown);
+    addEventListener('keydown', onKey);
+    return () => { removeEventListener('mousedown', onDown); removeEventListener('keydown', onKey); };
+  }, [open]);
+  return { open, setOpen, ref };
+}
+
+function linkOperator(text: string) {
+  const [before, ...rest] = text.split(OPERATOR.name);
+  return rest.length ? <>{before}<a href={OPERATOR.url} target="_blank" rel="noreferrer">{OPERATOR.name}</a>{rest.join(OPERATOR.name)}</> : text;
+}
+
+// =================================================================================================
+// PLAY SHELL (`hearthcade.com`): Key Colour top bar + floating bottom `.pl-dock.ink` + quiet footer
+// =================================================================================================
+function PlayShell({ user, brand, onLogout, pending, children }: {
+  user: Me | null; brand: string; onLogout: () => void; pending?: boolean; children: ReactNode;
 }) {
-  const loc = useLocation(), path = loc.split('?')[0], onAuth = path === '/login' || path === '/signup', keep = onAuth && loc.includes('?') ? loc.slice(loc.indexOf('?')) : '';
-  if (user && pending) return <Sk kind="dot" className="sk-round" w={36} h={36} />;
-  if (!user) {
-    return (
-      <>
-        <Link to={onAuth ? '/login' + keep : loginUrl()} className="nl nav-signin">{t('Sign in', '登录')}</Link>
-        {site !== 'admin' && <Button to={'/signup' + keep} variant="primary" size="sm" className="nav-join">{t('Join', '注册')}</Button>}
-      </>
-    );
-  }
+  const loc = useLocation(), path = loc.split('?')[0].replace(/\/+$/, '') || '/';
+  const dd = useDropdown(loc);
+  const [palOpen, setPalOpen] = useState(false);
+  const openPal = useCallback(() => setPalOpen(true), []);
+  useGlobalPaletteHotkey(openPal, 'play');
+
+  const onStore = path === '/' || path.startsWith('/g/') || path === '/browse' || path.startsWith('/creator/');
+  const onDiscover = path === '/categories' || path.startsWith('/c/') || path === '/queue' || path.startsWith('/collections') || path.startsWith('/bundles');
+  const onEvents = path.startsWith('/jams');
+  const onLibrary = path === '/library' || path === '/purchases' || path === '/gifts' || path === '/clips';
+
+  const paletteItems = useMemo<PaletteItem[]>(() => [
+    { id: 'p-browse', label: t('Browse all games', '浏览全部游戏'), meta: t('Page', '页面'), to: '/browse', icon: 'search', group: t('Go to', '前往') },
+    { id: 'p-cats', label: t('Categories', '全部分类'), meta: t('Page', '页面'), to: '/categories', icon: 'grid', group: t('Go to', '前往') },
+    { id: 'p-queue', label: t('Discovery queue', '探索队列'), meta: t('Page', '页面'), to: '/queue', icon: 'spark', group: t('Go to', '前往') },
+    { id: 'p-jams', label: t('Jams and festivals', '游戏创作节与活动'), meta: t('Page', '页面'), to: '/jams', icon: 'trophy', group: t('Go to', '前往') },
+    { id: 'p-cols', label: t('Collections', '合集'), meta: t('Page', '页面'), to: '/collections', icon: 'folder', group: t('Go to', '前往') },
+    ...(user ? [{ id: 'p-lib', label: t('Library', '我的游戏库'), meta: t('Page', '页面'), to: '/library', icon: 'shelf' as IconKind, group: t('Go to', '前往') }] : []),
+    { id: 'p-redeem', label: t('Redeem a key', '兑换码'), meta: t('Page', '页面'), to: '/redeem', icon: 'ticket', group: t('Go to', '前往') },
+    { id: 'p-tv', label: t('Big screen', '大屏模式'), meta: t('Page', '页面'), to: '/tv', icon: 'tv', group: t('Go to', '前往') },
+    { id: 'p-dl', label: t('Get the app', '下载应用'), meta: t('Page', '页面'), to: '/download', icon: 'download', group: t('Go to', '前往') },
+    { id: 'p-creator', label: t('Open HearthCade Creator', '前往创作站'), meta: t('Creator', '创作'), href: siteUrl('creator', '/'), icon: 'wand', group: t('Go to', '前往') },
+  ], [user]);
+
+  const initial = (user?.name || user?.email || 'U').slice(0, 1).toUpperCase();
+
   return (
-    <div className="menu" ref={menuRef}>
-      <button className="avatar" onClick={() => setOpen(!open)} aria-haspopup="menu" aria-expanded={open} aria-label={t('Account menu', '账户菜单')}>{user.name.slice(0, 1).toUpperCase()}</button>
-      {open && (
-        <div className="pop pop-acct" role="menu">
-          <div className="who"><b className="clip">{user.name}</b><div className="mute clip fs-sm">{user.email}</div></div>
-          {site === 'play' && (
-            <>
-              <span className="pop-h is-play">{t('Playing', '游玩')}</span>
-              <Link to={`/u/${encodeURIComponent(user.id)}`}>{t('Your profile', '我的资料')}</Link>
-              <Link to="/library">{t('Library', '游戏库')}</Link>
-              <Link to="/purchases">{t('Purchases and refunds', '购买记录与退款')}</Link>
-              <Link to="/gifts">{t('Gifts', '礼物')}</Link>
-              <Link to="/clips">{t('Your clips', '我的片段')}</Link>
-              <Link to="/collections">{t('Your lists', '我的清单')}</Link>
-              <Link to="/redeem">{t('Redeem a key', '兑换激活码')}</Link>
-              <span className="pop-h is-create">{t('Creating', '创作')}</span>
-              {user.makes_games
-                ? <><a href={siteUrl('creator', '/console/workbench')}>{t('Web Workbench', '网页工作台')}</a><a href={siteUrl('creator', '/console')}>{t('Console', '控制台')}</a><a href={siteUrl('creator', '/console/earnings')}>{t('Earnings', '收益')}</a></>
-                : <><a href={siteUrl('creator', '/')}>{t('Start creating', '开始创作')}</a><a href={siteUrl('creator', '/console/workbench')}>{t('Web Workbench', '网页工作台')}</a></>}
-              <a href={siteUrl('creator', '/team')}>{t('Team projects', '团队项目')}</a>
-            </>
+    <div className="pl-shell">
+      <a className="hc-skip" href="#main">{t('Skip to content', '跳到正文')}</a>
+      <div className="hc-wrap">
+        <header className="pl-top">
+          <Link to="/" className="hc-mark" aria-label={brand}>
+            <BrandMark /><span>{brand}</span>
+          </Link>
+          <button type="button" className="pl-top-search" onClick={openPal}>
+            <Icon kind="search" />
+            <span className="t">{t('Search games, creators, collections', '搜索游戏、创作者、合集')}</span>
+            <span className="hc-kbd">/</span>
+          </button>
+          {user && !pending && <NotificationsButton />}
+          {user && !pending && <FriendsButton />}
+          <ThemeSwitch />
+          <LangPicker short />
+          {user && pending ? (
+            <Sk kind="dot" className="sk-round" w={48} h={48} />
+          ) : user ? (
+            <div className="hc-dd" ref={dd.ref}>
+              <button
+                type="button"
+                className="hc-avatar"
+                style={keyStyle(user.id || user.name)}
+                onClick={() => dd.setOpen(!dd.open)}
+                aria-haspopup="menu"
+                aria-expanded={dd.open}
+                aria-label={t('Account menu', '账户菜单')}
+              >
+                {initial}
+              </button>
+              {dd.open && (
+                <div className="hc-menu" role="menu">
+                  <div className="cap">{user.name}{user.email ? ` · ${user.email}` : ''}</div>
+                  <Link role="menuitem" to={`/u/${encodeURIComponent(user.id)}`}><Icon kind="user" />{t('Your profile', '个人主页')}</Link>
+                  <Link role="menuitem" to="/library"><Icon kind="shelf" />{t('Library', '游戏库')}</Link>
+                  <Link role="menuitem" to="/purchases"><Icon kind="coin" />{t('Purchases and refunds', '购买记录')}</Link>
+                  <Link role="menuitem" to="/gifts"><Icon kind="gift" />{t('Gifts', '礼物')}</Link>
+                  <Link role="menuitem" to="/clips"><Icon kind="film" />{t('Your clips', '我的剪辑')}</Link>
+                  <Link role="menuitem" to="/collections"><Icon kind="folder" />{t('Your lists', '合集')}</Link>
+                  <Link role="menuitem" to="/redeem"><Icon kind="ticket" />{t('Redeem a key', '兑换码')}</Link>
+                  <Link role="menuitem" to="/download"><Icon kind="download" />{t('Get the app', '下载应用')}</Link>
+                  <Link role="menuitem" to="/tv"><Icon kind="tv" />{t('Big screen', '大屏模式')}</Link>
+                  <hr />
+                  <a role="menuitem" href={siteUrl('creator', user.makes_games ? '/console' : '/')}><Icon kind="wand" />{user.makes_games ? t('Creator Console', '创作者控制台') : t('Become a creator', '成为创作者')}</a>
+                  <Link role="menuitem" to="/account"><Icon kind="gear" />{t('Account settings', '账户设置')}</Link>
+                  <hr />
+                  <button role="menuitem" type="button" className="danger" onClick={onLogout}><Icon kind="logout" />{t('Sign out', '退出登录')}</button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="hc-row" style={{ gap: 8 }}>
+              <Button to={loginUrl()} variant="ghost" size="sm">{t('Sign in', '登录')}</Button>
+              <Button to="/signup" variant="ink" size="sm">{t('Join', '注册')}</Button>
+            </div>
           )}
-          {site === 'creator' && (
-            <>
-              <span className="pop-h is-create">{t('Creating', '创作')}</span>
-              {user.makes_games
-                ? <><Link to="/console">{t('Console', '控制台')}</Link><Link to="/console/workbench">{t('Workbench', '工作台')}</Link><Link to="/console/earnings">{t('Earnings', '收益')}</Link></>
-                : <Link to="/license">{t('Get License', '获取许可')}</Link>}
-              <Link to="/team">{t('Team projects', '团队项目')}</Link>
-              <Link to="/creator-store">{t('Creator Store', '创作者商店')}</Link>
-              <span className="pop-h is-play">{t('Playing', '游玩')}</span>
-              <a href={siteUrl('play', '/')}>{t('Open HearthCade Play', '前往游玩站')}</a>
-              <a href={siteUrl('play', '/library')}>{t('Library', '游戏库')}</a>
-            </>
-          )}
-          {site === 'admin' && (
-            <>
-              <span className="pop-h is-admin">{t('Admin', '管理')}</span>
-              <Link to="/">{t('Overview', '概览')}</Link>
-              <Link to="/settings">{t('Settings', '参数设置')}</Link>
-              <a href={siteUrl('play', '/')}>{t('Play', '游玩')}</a>
-              <a href={siteUrl('creator', '/')}>{t('Creator', '创作')}</a>
-            </>
-          )}
-          <span className="pop-sep" role="separator" />
-          <Link to="/account">{t('Account settings', '账户设置')}</Link>
-          <button onClick={onLogout}>{t('Sign out', '退出登录')}</button>
-        </div>
-      )}
+        </header>
+
+        <main id="main" className="pl-main">{children}</main>
+
+        <footer className="pl-foot">
+          <Link to="/" className="hc-mark"><BrandMark /><span>{brand}</span></Link>
+          <span className="hc-spacer" />
+          <Link to="/download">{t('Get the app', '下载应用')}</Link>
+          <Link to="/tv">{t('Big screen', '大屏模式')}</Link>
+          <Link to="/redeem">{t('Redeem a key', '兑换码')}</Link>
+          <Link to="/legal/terms">{t('Terms and privacy', '条款与隐私')}</Link>
+          <a href={siteUrl('creator', '/')}>{t('Become a creator', '成为创作者')}</a>
+          <InstallAppLink />
+          <span>{linkOperator(t('© {year} {op}', '© {year} {op}', { year: new Date().getFullYear(), op: OPERATOR.name }))}</span>
+        </footer>
+      </div>
+
+      <nav className="pl-dock ink" aria-label={t('Main', '主导航')}>
+        <Link to="/" aria-current={onStore ? 'page' : undefined}><Icon kind="home" /><span>{t('Store', '商店')}</span></Link>
+        <Link to="/categories" aria-current={onDiscover ? 'page' : undefined}><Icon kind="grid" /><span>{t('Discover', '发现')}</span></Link>
+        <Link to="/jams" aria-current={onEvents ? 'page' : undefined}><Icon kind="spark" /><span>{t('Events', '活动')}</span></Link>
+        <Link to={user ? '/library' : loginUrl()} aria-current={onLibrary ? 'page' : undefined}><Icon kind="shelf" /><span>{t('Library', '游戏库')}</span></Link>
+        <button className="pl-orb" type="button" onClick={openPal} aria-label={t('Search', '搜索')}>
+          <Icon kind="search" />
+        </button>
+      </nav>
+
+      <CommandPalette
+        open={palOpen}
+        onClose={() => setPalOpen(false)}
+        items={paletteItems}
+        searchGames
+        placeholder={t('Search games, creators, collections…', '搜索游戏、创作者、合集…')}
+      />
     </div>
   );
 }
 
-/** Play header (`hearthcade.com`): store navigation, search, Create shortcut, alerts/friends, account. */
-function PlayNav({ user, brand, onLogout, pending }: { user: Me | null; brand: string; onLogout: () => void; pending?: boolean }) {
-  const loc = useLocation(), lang = useLang(), path = loc.split('?')[0];
-  const dd = useNavDropdowns(loc);
-  const places: NavPlace[] = [
-    { to: '/', label: t('Store', '商店'), on: isStore(path) },
-    ...(user ? [{ to: '/library', label: t('Library', '游戏库'), on: path.startsWith('/library') }] : []),
-    { to: '/jams', label: t('Events', '活动'), on: path.startsWith('/jams') },
-  ];
-  const fit = useNavFit(places.length, [lang, user?.id], true);
-  const inRow = places.slice(0, fit.shown), folded = places.slice(fit.shown);
-  const compact = fit.compact, showSearch = !compact || dd.searchOpen;
-  useEffect(() => {
-    if (!compact || dd.searchOpen) return;
-    const f = (e: globalThis.KeyboardEvent) => {
-      const el = e.target as HTMLElement | null;
-      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey || (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)))) return;
-      e.preventDefault(); dd.setSearchOpen(true);
-    };
-    addEventListener('keydown', f); return () => removeEventListener('keydown', f);
-  }, [compact, dd.searchOpen]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (!compact) dd.setSearchOpen(false); }, [compact]); // eslint-disable-line react-hooks/exhaustive-deps
-  const onAuth = path === '/login' || path === '/signup', keep = onAuth && loc.includes('?') ? loc.slice(loc.indexOf('?')) : '';
+// =================================================================================================
+// CREATOR LANDING SHELL (`creator.hearthcade.com/`): top nav + spacious landing + quiet footer
+// =================================================================================================
+function CreatorLandingShell({ user, brand, pending, children }: {
+  user: Me | null; brand: string; pending?: boolean; children: ReactNode;
+}) {
   return (
-    <>
-      <header className="nav nav--play">
-        <div className="wrap nav-in" ref={fit.row}>
-          <Link to="/" className="brand" aria-label={brand}><BrandMark site="play" /><span>{brand}</span></Link>
-          <nav className="nav-links" aria-label={t('Main', '主导航')}>
-            {inRow.map((p) => <Link key={p.to} to={p.to} className={'nl' + (p.on ? ' on' : '')}>{p.label}</Link>)}
-            {folded.length > 0 && (
-              <div className="menu nav-more" ref={dd.moreRef}>
-                <button type="button" className={'nl' + (folded.some((p) => p.on) ? ' on' : '')} onClick={() => dd.setMoreOpen(!dd.moreOpen)} aria-haspopup="menu" aria-expanded={dd.moreOpen}>{t('More', '更多')}<i className="caret" aria-hidden="true" /></button>
-                {dd.moreOpen && <div className="pop" role="menu">{folded.map((p) => <Link key={p.to} to={p.to} className={p.on ? 'on' : ''}>{p.label}</Link>)}</div>}
-              </div>
-            )}
-          </nav>
-          <div className="nav-measure" ref={fit.measure} aria-hidden="true">
-            {places.map((p) => <span key={p.to} className="nl">{p.label}</span>)}
-            <span className="nl">{t('More', '更多')}<i className="caret" /></span>
-          </div>
-          <div className={'nav-search' + (compact ? ' tight' : '') + (dd.searchOpen ? ' open' : '')} ref={dd.searchRef}
-            onKeyDown={(e) => { if (e.key === 'Escape' && dd.searchOpen) dd.setSearchOpen(false); }}>
-            {showSearch ? <SearchBox hotkey autoFocus={dd.searchOpen} /> : (
-              <button type="button" className="icon-btn" onClick={() => dd.setSearchOpen(true)} aria-label={t('Search games', '搜索游戏')} title={t('Search games', '搜索游戏')}>
-                <svg className="ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5" /><path d="M13 13l4.5 4.5" /></svg>
-              </button>
-            )}
-            {dd.searchOpen && <button type="button" className="icon-btn nav-search-x" onClick={() => dd.setSearchOpen(false)} aria-label={t('Close', '关闭')}>×</button>}
-          </div>
-          <div className="nav-tools">
-            {user && (pending ? <span className="icon-btn" aria-hidden="true"><Sk kind="dot" className="sk-round" w={20} h={20} /></span> : <NotificationsButton />)}
-            {user && (pending ? <span className="icon-btn" aria-hidden="true"><Sk kind="dot" className="sk-round" w={20} h={20} /></span> : <FriendsButton />)}
-            <ThemeSwitch />
-            <LangPicker short />
-            <AccountMenu user={user} pending={pending} onLogout={onLogout} site="play" open={dd.open} setOpen={dd.setOpen} menuRef={dd.ref} />
-          </div>
-        </div>
-      </header>
-      <nav className="tabbar" aria-label={t('Main', '主导航')}>
-        <Link to="/" className={path === '/' || path.startsWith('/g/') ? 'on' : ''}><Icon kind="store" /><span>{t('Store', '商店')}</span></Link>
-        <Link to="/categories" className={path === '/categories' || path === '/browse' || path.startsWith('/c/') ? 'on' : ''}><Icon kind="grid" /><span>{t('Categories', '分类')}</span></Link>
-        {user && <Link to="/library" className={path === '/library' ? 'on' : ''}><Icon kind="shelf" /><span>{t('Library', '游戏库')}</span></Link>}
-        <Link to="/jams" className={path.startsWith('/jams') ? 'on' : ''}><Icon kind="spark" /><span>{t('Events', '活动')}</span></Link>
-        {user ? <Link to="/account" className={path === '/account' ? 'on' : ''}><Icon kind="user" /><span>{t('Account', '账户')}</span></Link>
-          : <Link to={onAuth ? '/login' + keep : loginUrl()} className={onAuth ? 'on' : ''}><Icon kind="user" /><span>{t('Sign in', '登录')}</span></Link>}
-      </nav>
-    </>
-  );
-}
-
-/** Creator single-row header (`creator.hearthcade.com`): matches Play's header layout with NO second row. */
-function CreatorNav({ user, brand, onLogout, pending }: { user: Me | null; brand: string; onLogout: () => void; pending?: boolean }) {
-  const loc = useLocation(), lang = useLang(), path = loc.split('?')[0];
-  const dd = useNavDropdowns(loc);
-  const maker = !!user?.makes_games;
-  const places: NavPlace[] = [
-    { to: '/console/workbench', label: t('Workbench', '工作台'), on: path === '/console/workbench' || path === '/workbench' },
-    { to: '/console', label: t('Console', '控制台'), on: path === '/console' || path.startsWith('/console/p') || path.startsWith('/console/projects') },
-    { to: '/creator-store', label: t('Creator Store', '创作者商店'), on: path.startsWith('/creator-store') },
-    { to: '/docs', label: t('Docs', '文档'), on: path.startsWith('/docs') },
-    ...(maker ? [
-      { to: '/team', label: t('Team projects', '团队项目'), on: path === '/team' || path.startsWith('/team/') },
-      { to: '/console/earnings', label: t('Earnings', '收益'), on: path === '/console/earnings' },
-    ] : user ? [
-      { to: '/team', label: t('Team projects', '团队项目'), on: path === '/team' || path.startsWith('/team/') },
-      { to: '/license', label: t('Creator license', '创作者许可证'), on: path === '/license' },
-    ] : []),
-  ];
-  const fit = useNavFit(places.length, [lang, user?.id, maker], false);
-  const inRow = places.slice(0, fit.shown), folded = places.slice(fit.shown);
-  const onAuth = path === '/login' || path === '/signup', keep = onAuth && loc.includes('?') ? loc.slice(loc.indexOf('?')) : '';
-  return (
-    <>
-      <header className="nav nav--centre">
-        <div className="wrap nav-in no-search" ref={fit.row}>
-          <Link to="/" className="brand" aria-label={brand}><BrandMark site="creator" /><span>{brand}</span><em className="brand-sub">{t('Creator', '创作者')}</em></Link>
-          <nav className="nav-links" aria-label={t('Creator pages', '创作者页面')}>
-            {inRow.map((p) => <Link key={p.to} to={p.to} className={'nl' + (p.on ? ' on' : '')}>{p.label}</Link>)}
-            {folded.length > 0 && (
-              <div className="menu nav-more" ref={dd.moreRef}>
-                <button type="button" className={'nl' + (folded.some((p) => p.on) ? ' on' : '')} onClick={() => dd.setMoreOpen(!dd.moreOpen)} aria-haspopup="menu" aria-expanded={dd.moreOpen}>{t('More', '更多')}<i className="caret" aria-hidden="true" /></button>
-                {dd.moreOpen && <div className="pop" role="menu">{folded.map((p) => <Link key={p.to} to={p.to} className={p.on ? 'on' : ''}>{p.label}</Link>)}</div>}
-              </div>
-            )}
-          </nav>
-          <div className="nav-measure" ref={fit.measure} aria-hidden="true">
-            {places.map((p) => <span key={p.to} className="nl">{p.label}</span>)}
-            <span className="nl">{t('More', '更多')}<i className="caret" /></span>
-          </div>
-          <div className="nav-tools">
-            <ThemeSwitch />
-            <LangPicker short />
-            <AccountMenu user={user} pending={pending} onLogout={onLogout} site="creator" open={dd.open} setOpen={dd.setOpen} menuRef={dd.ref} />
-          </div>
-        </div>
-      </header>
-      <nav className="tabbar" aria-label={t('Creator pages', '创作者页面')}>
-        <Link to="/" className={path === '/' || path === '/create' ? 'on' : ''}><Icon kind="spark" /><span>{t('Create', '创作')}</span></Link>
-        <Link to="/console/workbench" className={path === '/console/workbench' || path === '/workbench' ? 'on' : ''}><Icon kind="wand" /><span>{t('Workbench', '工作台')}</span></Link>
-        <Link to="/console" className={path === '/console' || path.startsWith('/console/p') ? 'on' : ''}><Icon kind="desk" /><span>{t('Console', '控制台')}</span></Link>
-        <Link to="/docs" className={path.startsWith('/docs') ? 'on' : ''}><Icon kind="book" /><span>{t('Docs', '文档')}</span></Link>
-        {user ? <Link to="/account" className={path === '/account' ? 'on' : ''}><Icon kind="user" /><span>{t('Account', '账户')}</span></Link>
-          : <Link to={onAuth ? '/login' + keep : loginUrl()} className={onAuth ? 'on' : ''}><Icon kind="user" /><span>{t('Sign in', '登录')}</span></Link>}
-      </nav>
-    </>
-  );
-}
-
-/** Admin single-row header (`admin.hearthcade.com`). */
-function AdminNav({ user, brand, onLogout, pending }: { user: Me | null; brand: string; onLogout: () => void; pending?: boolean }) {
-  const loc = useLocation(), lang = useLang(), path = loc.split('?')[0];
-  const dd = useNavDropdowns(loc);
-  const activeTab = path === '/' || path === '/admin' ? 'overview' : (path.match(/^\/(?:admin\/)?([a-z]+)/)?.[1] || 'overview');
-  const places: NavPlace[] = user?.role === 'admin'
-    ? adminTabs().map(([k, label]) => ({ to: k === 'overview' ? '/' : `/${k}`, label, on: activeTab === k && path !== '/account' }))
-    : [];
-  const fit = useNavFit(places.length, [lang, user?.id, user?.role], false);
-  const inRow = places.slice(0, fit.shown), folded = places.slice(fit.shown);
-  return (
-    <>
-      <header className="nav">
-        <div className="wrap nav-in no-search" ref={fit.row}>
-          <Link to="/" className="brand" aria-label={brand}><BrandMark site="admin" /><span>{brand}</span><em className="nav-admin-tag">{t('Admin', '管理')}</em></Link>
-          <nav className="nav-links" aria-label={t('Admin pages', '管理页面')}>
-            {inRow.map((p) => <Link key={p.to} to={p.to} className={'nl' + (p.on ? ' on' : '')}>{p.label}</Link>)}
-            {folded.length > 0 && (
-              <div className="menu nav-more" ref={dd.moreRef}>
-                <button type="button" className={'nl' + (folded.some((p) => p.on) ? ' on' : '')} onClick={() => dd.setMoreOpen(!dd.moreOpen)} aria-haspopup="menu" aria-expanded={dd.moreOpen}>{t('More', '更多')}<i className="caret" aria-hidden="true" /></button>
-                {dd.moreOpen && <div className="pop" role="menu">{folded.map((p) => <Link key={p.to} to={p.to} className={p.on ? 'on' : ''}>{p.label}</Link>)}</div>}
-              </div>
-            )}
-          </nav>
-          <div className="nav-measure" ref={fit.measure} aria-hidden="true">
-            {places.map((p) => <span key={p.to} className="nl">{p.label}</span>)}
-            <span className="nl">{t('More', '更多')}<i className="caret" /></span>
-          </div>
-          <div className="nav-tools">
-            <a href={siteUrl('play', '/')} className="nav-ext"><Icon kind="pad" /><span>{t('Play', '游玩')}</span></a>
-            <a href={siteUrl('creator', '/')} className="nav-ext"><Icon kind="wand" /><span>{t('Create', '创作')}</span></a>
-            <ThemeSwitch />
-            <LangPicker short />
-            <AccountMenu user={user} pending={pending} onLogout={onLogout} site="admin" open={dd.open} setOpen={dd.setOpen} menuRef={dd.ref} />
-          </div>
-        </div>
-      </header>
-      {user?.role === 'admin' && (
-        <nav className="tabbar" aria-label={t('Admin pages', '管理页面')}>
-          <Link to="/" className={activeTab === 'overview' ? 'on' : ''}><Icon kind="shield" /><span>{t('Overview', '概览')}</span></Link>
-          <Link to="/users" className={activeTab === 'users' ? 'on' : ''}><Icon kind="user" /><span>{t('Users', '用户')}</span></Link>
-          <Link to="/games" className={activeTab === 'games' ? 'on' : ''}><Icon kind="grid" /><span>{t('Games', '游戏')}</span></Link>
-          <Link to="/money" className={activeTab === 'money' ? 'on' : ''}><Icon kind="desk" /><span>{t('Money', '资金')}</span></Link>
-          <Link to="/reports" className={activeTab === 'reports' ? 'on' : ''}><Icon kind="list" /><span>{t('Reports', '举报')}</span></Link>
+    <div className="ap-land-wrap">
+      <a className="hc-skip" href="#main">{t('Skip to content', '跳到正文')}</a>
+      <header className="ap-landtop">
+        <Link to="/" className="hc-mark" aria-label={brand}>
+          <BrandMark /><span>{brand}</span><small>{t('Creator', '创作者')}</small>
+        </Link>
+        <nav aria-label={t('Creator pages', '创作者页面')}>
+          <Link to="/console/workbench">{t('Workbench', '工作台')}</Link>
+          <Link to="/console">{t('Console', '控制台')}</Link>
+          <Link to="/creator-store">{t('Creator Store', '技能商店')}</Link>
+          <Link to="/docs">{t('Docs', '文档')}</Link>
+          <Link to="/license">{t('License', '许可证')}</Link>
         </nav>
-      )}
-    </>
+        <div className="r">
+          <ThemeSwitch />
+          <LangPicker short />
+          {user && pending ? (
+            <Sk kind="btn" w={92} h={40} />
+          ) : user ? (
+            <Button to="/console" variant="primary" size="sm">{t('Console', '进入控制台')}</Button>
+          ) : (
+            <>
+              <Button to={loginUrl()} variant="ghost" size="sm">{t('Sign in', '登录')}</Button>
+              <Button to="/signup" variant="primary" size="sm">{t('Start creating', '开始创作')}</Button>
+            </>
+          )}
+        </div>
+      </header>
+      <main id="main">{children}</main>
+      <div className="ap-land" style={{ paddingTop: 0, gap: 0 }}>
+        <footer className="ap-landfoot">
+          <Link to="/" className="hc-mark"><BrandMark /><span>{brand}</span><small>{t('Creator', '创作者')}</small></Link>
+          <span className="hc-spacer" />
+          <Link to="/docs">{t('Docs', '文档')}</Link>
+          <Link to="/license">{t('License', '许可证')}</Link>
+          <Link to="/legal/terms">{legalTitle('terms')}</Link>
+          <Link to="/legal/privacy">{legalTitle('privacy')}</Link>
+          <a href={siteUrl('play', '/')}>{t('Open HearthCade Play', '前往游玩站')}</a>
+          <span>{linkOperator(t('© {year} {op}', '© {year} {op}', { year: new Date().getFullYear(), op: OPERATOR.name }))}</span>
+        </footer>
+      </div>
+    </div>
   );
 }
 
-/**
- * The header and the bar under it (the store's category bar on Play) stick to the top together.
- * Their height goes to --top-h, so sticky side panels and anchored sections sit below both.
- */
-function TopStack({ children }: { children: ReactNode }) {
-  const ref = useRef<HTMLDivElement>(null);
+// =================================================================================================
+// CREATOR & ADMIN APP SHELL (`.ap-shell`): 256px sticky sidebar + top breadcrumbs + ⌘K palette
+// Admin explicitly reuses Creator's quiet-software style!
+// =================================================================================================
+function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
+  site: 'creator' | 'admin'; user: Me | null; brand: string; onLogout: () => void; pending?: boolean; children: ReactNode;
+}) {
+  const loc = useLocation(), path = loc.split('?')[0].replace(/\/+$/, '') || '/';
+  const [sideOpen, setSideOpen] = useState(false);
+  const [palOpen, setPalOpen] = useState(false);
+  const [projects, setProjects] = useState<ProjectItem[]>([]);
+  const projMenu = useDropdown(loc);
+  const userMenu = useDropdown(loc);
+  const openPal = useCallback(() => setPalOpen(true), []);
+  useGlobalPaletteHotkey(openPal, 'app');
+
+  useEffect(() => { setSideOpen(false); }, [loc]);
   useEffect(() => {
-    const el = ref.current, root = document.documentElement;
-    if (!el) return;
-    const set = () => root.style.setProperty('--top-h', `${Math.round(el.getBoundingClientRect().height)}px`);
-    set();
-    const ro = new ResizeObserver(set); ro.observe(el);
-    return () => { ro.disconnect(); root.style.removeProperty('--top-h'); };
-  }, []);
-  return <div className="topstack" ref={ref}>{children}</div>;
+    if (!sideOpen) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setSideOpen(false); };
+    addEventListener('keydown', onKey);
+    return () => removeEventListener('keydown', onKey);
+  }, [sideOpen]);
+
+  // Fetch creator projects for the sidebar switcher and ⌘K palette
+  useEffect(() => {
+    if (site !== 'creator' || !user?.makes_games) { setProjects([]); return; }
+    let alive = true;
+    api<{ projects: ProjectItem[] }>('/console/projects?per_page=12')
+      .then((r) => { if (alive) setProjects(r.projects || []); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [site, user?.id, user?.makes_games]);
+
+  const activeProjectId = path.match(/^\/console\/(?:p|projects)\/([^/]+)/)?.[1] || null;
+  const activeProject = projects.find((p) => p.id === activeProjectId) || projects[0] || null;
+
+  // Breadcrumbs
+  const crumbs = useMemo(() => {
+    if (site === 'admin') {
+      const tab = path === '/' || path === '/admin' ? 'overview' : (path.match(/^\/(?:admin\/)?([a-z]+)/)?.[1] || 'overview');
+      const label = path === '/account' ? t('Account settings', '账户设置')
+        : path.startsWith('/legal') ? t('Legal', '法律信息')
+        : (adminTabs().find(([k]) => k === tab)?.[1] || t('Overview', '概览'));
+      return [
+        { to: '/', label: t('Admin', '管理后台') },
+        label,
+      ];
+    }
+    const list: ({ to: string; label: ReactNode } | ReactNode)[] = [{ to: '/console', label: t('Console', '控制台') }];
+    if (path === '/console') list.push(t('Overview', '概览'));
+    else if (path === '/console/earnings') list.push(t('Earnings', '收益'));
+    else if (activeProjectId) {
+      list.push(activeProject?.title || t('Project', '项目'));
+      if (path.endsWith('/selling')) list.push(t('Selling', '定价与促销'));
+      else if (path.endsWith('/community')) list.push(t('Community', '社区与评价'));
+      else if (path.endsWith('/analytics')) list.push(t('Analytics', '数据统计'));
+      else if (path.endsWith('/team')) list.push(t('Team', '协作成员'));
+    } else if (path === '/team' || path.startsWith('/team/')) list.push(t('Team projects', '团队项目'));
+    else if (path.startsWith('/creator-store')) list.push(t('Creator Store', '技能商店'));
+    else if (path.startsWith('/docs')) list.push(t('Docs', '文档'));
+    else if (path === '/license') list.push(t('Creator license', '创作者许可证'));
+    else if (path === '/device') list.push(t('Device pairing', '设备配对'));
+    else if (path === '/account') list.push(t('Account settings', '账户设置'));
+    else if (path.startsWith('/legal')) list.push(t('Legal', '法律信息'));
+    return list;
+  }, [site, path, activeProjectId, activeProject?.title]);
+
+  const adminActiveTab = path === '/' || path === '/admin' ? 'overview' : (path.match(/^\/(?:admin\/)?([a-z]+)/)?.[1] || 'overview');
+  const adminIcons: Record<string, IconKind> = { overview: 'chart', settings: 'gear', users: 'users', games: 'grid', money: 'coin', reports: 'flag' };
+
+  const paletteItems = useMemo<PaletteItem[]>(() => {
+    if (site === 'admin') {
+      return [
+        ...adminTabs().map(([k, label]) => ({
+          id: `adm-${k}`, label, meta: t('Admin', '管理'), to: k === 'overview' ? '/' : `/${k}`,
+          icon: adminIcons[k] || 'shield', group: t('Admin pages', '管理页面'),
+        })),
+        { id: 'adm-acct', label: t('Account settings', '账户设置'), meta: t('Page', '页面'), to: '/account', icon: 'gear', group: t('More', '其他') },
+        { id: 'adm-play', label: t('Open HearthCade Play', '前往游玩站'), meta: 'Play', href: siteUrl('play', '/'), icon: 'home', group: t('More', '其他') },
+        { id: 'adm-creator', label: t('Open HearthCade Creator', '前往创作站'), meta: 'Creator', href: siteUrl('creator', '/'), icon: 'wand', group: t('More', '其他') },
+      ];
+    }
+    return [
+      ...projects.map((p) => ({
+        id: `proj-${p.id}`, label: p.title, meta: p.status, to: `/console/p/${p.id}`,
+        thumb: p.cover, keySeed: p.slug || p.id, group: t('Projects', '我的项目'),
+      })),
+      { id: 'c-con', label: t('Console', '控制台'), meta: t('Page', '页面'), to: '/console', icon: 'home', group: t('Work', '工作') },
+      { id: 'c-wb', label: t('Web Workbench', '网页工作台'), meta: t('Tool', '工具'), to: '/console/workbench', icon: 'wand', group: t('Work', '工作') },
+      { id: 'c-earn', label: t('Earnings', '收益'), meta: t('Page', '页面'), to: '/console/earnings', icon: 'coin', group: t('Work', '工作') },
+      { id: 'c-team', label: t('Team projects', '团队项目'), meta: t('Page', '页面'), to: '/team', icon: 'users', group: t('Work', '工作') },
+      { id: 'c-store', label: t('Creator Store', '技能商店'), meta: t('Page', '页面'), to: '/creator-store', icon: 'spark', group: t('Resources', '资源') },
+      { id: 'c-docs', label: t('Docs', '文档'), meta: t('Page', '页面'), to: '/docs', icon: 'book', group: t('Resources', '资源') },
+      { id: 'c-lic', label: t('Creator license', '创作者许可证'), meta: t('Page', '页面'), to: '/license', icon: 'key', group: t('Resources', '资源') },
+      { id: 'c-dev', label: t('Device pairing', '设备配对'), meta: t('Page', '页面'), to: '/device', icon: 'phone', group: t('Resources', '资源') },
+      { id: 'c-acct', label: t('Account settings', '账户设置'), meta: t('Page', '页面'), to: '/account', icon: 'gear', group: t('Resources', '资源') },
+    ];
+  }, [site, projects]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const initial = (user?.name || user?.email || 'U').slice(0, 1).toUpperCase();
+
+  return (
+    <div className="ap-shell">
+      <a className="hc-skip" href="#main">{t('Skip to content', '跳到正文')}</a>
+      <div className={sideOpen ? 'hc-scrim open' : 'hc-scrim'} onClick={() => setSideOpen(false)} aria-hidden="true" />
+
+      <aside className={sideOpen ? 'ap-side open' : 'ap-side'} aria-label={site === 'admin' ? t('Admin navigation', '管理导航') : t('Creator navigation', '创作者导航')}>
+        <Link to="/" className="hc-mark" aria-label={brand}>
+          <BrandMark /><span>{brand}</span><small>{site === 'admin' ? t('Admin', '管理') : t('Creator', '创作者')}</small>
+        </Link>
+
+        {/* Project switcher (Creator with projects) */}
+        {site === 'creator' && user?.makes_games ? (
+          <div className="ap-proj-wrap" ref={projMenu.ref}>
+            <button type="button" className="ap-proj" onClick={() => projMenu.setOpen(!projMenu.open)} aria-haspopup="menu" aria-expanded={projMenu.open}>
+              <span className="hc-thumb" style={keyStyle(activeProject?.slug || activeProject?.id || 'console')}>
+                {activeProject?.cover && <img src={activeProject.cover} alt="" loading="lazy" />}
+              </span>
+              <span>
+                <b>{activeProject ? activeProject.title : t('All projects', '全部项目')}</b>
+                <small>{projects.length ? t('{n} games', '{n} 款项目', { n: projects.length }) : t('No projects yet', '暂无项目')}</small>
+              </span>
+              <Icon kind="chev" />
+            </button>
+            {projMenu.open && (
+              <div className="hc-menu is-left" role="menu" style={{ width: '100%', minWidth: 228 }}>
+                <div className="cap">{t('Switch project', '切换项目')}</div>
+                {projects.slice(0, 8).map((p) => (
+                  <Link key={p.id} role="menuitem" to={`/console/p/${p.id}`}>
+                    <span className="hc-thumb" style={{ ...keyStyle(p.slug || p.id), width: 32, borderRadius: 6 }}>
+                      {p.cover && <img src={p.cover} alt="" loading="lazy" />}
+                    </span>
+                    <span className="clip">{p.title}</span>
+                  </Link>
+                ))}
+                <hr />
+                <Link role="menuitem" to="/console"><Icon kind="grid" />{t('All projects', '查看全部项目')}</Link>
+                <Link role="menuitem" to="/console/workbench"><Icon kind="plus" />{t('New in Workbench', '在工作台新建')}</Link>
+              </div>
+            )}
+          </div>
+        ) : <div />}
+
+        {/* Main sidebar nav */}
+        <nav className="ap-nav">
+          {site === 'creator' ? (
+            <>
+              <div className="cap">{t('Work', '工作')}</div>
+              <Link to="/console" aria-current={path === '/console' || path.startsWith('/console/p') ? 'page' : undefined}>
+                <Icon kind="home" /><span>{t('Console', '控制台')}</span>
+              </Link>
+              <Link to="/console/earnings" aria-current={path === '/console/earnings' ? 'page' : undefined}>
+                <Icon kind="coin" /><span>{t('Earnings', '收益')}</span>
+              </Link>
+              <Link to="/team" aria-current={path === '/team' || path.startsWith('/team/') ? 'page' : undefined}>
+                <Icon kind="users" /><span>{t('Team projects', '团队项目')}</span>
+              </Link>
+              <Link to="/creator-store" aria-current={path.startsWith('/creator-store') ? 'page' : undefined}>
+                <Icon kind="spark" /><span>{t('Creator Store', '技能商店')}</span>
+              </Link>
+
+              <div className="cap">{t('Tools & resources', '工具与资源')}</div>
+              <Link to="/console/workbench">
+                <Icon kind="wand" /><span>{t('Workbench', '网页工作台')}</span><Icon kind="ext" className="ext" />
+              </Link>
+              <Link to="/docs" aria-current={path.startsWith('/docs') ? 'page' : undefined}>
+                <Icon kind="book" /><span>{t('Docs', '文档')}</span>
+              </Link>
+              <Link to="/license" aria-current={path === '/license' ? 'page' : undefined}>
+                <Icon kind="key" /><span>{t('Creator license', '创作者许可证')}</span>
+              </Link>
+              <Link to="/device" aria-current={path === '/device' ? 'page' : undefined}>
+                <Icon kind="phone" /><span>{t('Device pairing', '设备配对')}</span>
+              </Link>
+              <a href={siteUrl('play', '/')}>
+                <Icon kind="play" /><span>{t('Play site', '游玩站')}</span><Icon kind="ext" className="ext" />
+              </a>
+            </>
+          ) : (
+            <>
+              <div className="cap">{t('Platform', '平台管理')}</div>
+              {user?.role === 'admin' && adminTabs().map(([k, label]) => (
+                <Link key={k} to={k === 'overview' ? '/' : `/${k}`} aria-current={adminActiveTab === k && path !== '/account' && !path.startsWith('/legal') ? 'page' : undefined}>
+                  <Icon kind={adminIcons[k] || 'shield'} /><span>{label}</span>
+                </Link>
+              ))}
+              <div className="cap">{t('Sites', '站点切换')}</div>
+              <a href={siteUrl('play', '/')}>
+                <Icon kind="home" /><span>{t('Play', '游玩站')}</span><Icon kind="ext" className="ext" />
+              </a>
+              <a href={siteUrl('creator', '/')}>
+                <Icon kind="wand" /><span>{t('Creator', '创作站')}</span><Icon kind="ext" className="ext" />
+              </a>
+              <Link to="/legal/terms" aria-current={path.startsWith('/legal') ? 'page' : undefined}>
+                <Icon kind="file" /><span>{t('Legal', '法律条款')}</span>
+              </Link>
+            </>
+          )}
+        </nav>
+
+        {/* Bottom user + theme + language */}
+        <div className="ap-me">
+          {user && pending ? (
+            <div className="who"><Sk kind="dot" className="sk-round" w={36} h={36} /><Sk w={110} h={14} /></div>
+          ) : user ? (
+            <div className="hc-dd" ref={userMenu.ref}>
+              <button type="button" className="who" onClick={() => userMenu.setOpen(!userMenu.open)} aria-haspopup="menu" aria-expanded={userMenu.open}>
+                <span className="hc-avatar sm" style={keyStyle(user.id || user.name)}>{initial}</span>
+                <span className="who-info">
+                  <b>{user.name}</b>
+                  <small>{user.email}</small>
+                </span>
+              </button>
+              {userMenu.open && (
+                <div className="hc-menu is-left is-up" role="menu">
+                  <div className="cap">{user.name}</div>
+                  <Link role="menuitem" to="/account"><Icon kind="gear" />{t('Account settings', '账户设置')}</Link>
+                  <a role="menuitem" href={siteUrl('play', '/')}><Icon kind="home" />{t('Open HearthCade Play', '前往游玩站')}</a>
+                  <hr />
+                  <button role="menuitem" type="button" className="danger" onClick={onLogout}><Icon kind="logout" />{t('Sign out', '退出登录')}</button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <Button to={loginUrl()} variant="primary" size="sm" block>{t('Sign in', '登录')}</Button>
+          )}
+          <div className="ap-me-tools">
+            <ThemeSwitch />
+            <LangPicker short up />
+          </div>
+        </div>
+      </aside>
+
+      <div className="ap-main">
+        <header className="ap-top">
+          <button type="button" className="hc-btn hc-btn--sm hc-btn--icon ap-menu-btn" onClick={() => setSideOpen(true)} aria-label={t('Open menu', '打开菜单')}>
+            <Icon kind="menu" />
+          </button>
+          <nav className="ap-crumbs" aria-label={t('Breadcrumb', '导航路径')}>
+            {crumbs.map((c, i) => (
+              <span key={i} className="hc-row" style={{ gap: 8 }}>
+                {i > 0 && <Icon kind="chev" />}
+                {c && typeof c === 'object' && 'to' in (c as object)
+                  ? <Link to={(c as { to: string }).to}>{(c as { label: ReactNode }).label}</Link>
+                  : <b>{c as ReactNode}</b>}
+              </span>
+            ))}
+          </nav>
+          <button type="button" className="ap-cmd" onClick={openPal}>
+            <Icon kind="search" />
+            <span className="t">{t('Jump to…', '跳转页面…')}</span>
+            <span className="hc-kbd">⌘K</span>
+          </button>
+        </header>
+
+        <main id="main" className="ap-page">{children}</main>
+      </div>
+
+      <CommandPalette
+        open={palOpen}
+        onClose={() => setPalOpen(false)}
+        items={paletteItems}
+        placeholder={site === 'admin' ? t('Jump to an admin section…', '跳转到管理页面…') : t('Jump to a project or page…', '跳转到项目或页面…')}
+      />
+    </div>
+  );
 }
 
-/** Each page enters like a new level: the wrapper is keyed on the path, so its entrance animation replays. */
+// =================================================================================================
+// ROUTING, ERROR BOUNDARY, 404
+// =================================================================================================
 function RouteFrame({ children }: { children: ReactNode }) {
   const path = useLocation().split('?')[0];
   return <div className="route" key={path}><RouteGuard>{children}</RouteGuard></div>;
 }
+
 class RouteGuard extends Component<{ children: ReactNode }, { failed: boolean }> {
   state = { failed: false };
   static getDerivedStateFromError() { return { failed: true }; }
@@ -432,34 +597,46 @@ class RouteGuard extends Component<{ children: ReactNode }, { failed: boolean }>
   render() {
     if (!this.state.failed) return this.props.children;
     const site = currentSite();
-    return <div className="wrap page"><EmptyState title={t('Something went wrong.', '出了点问题。')} action={<Button to="/" variant="primary">{site === 'creator' ? t('Back to Creator', '返回创作中心') : site === 'admin' ? t('Back to overview', '返回概览') : t('Back to the store', '返回商店')}</Button>} /></div>;
+    return (
+      <EmptyState
+        title={t('Something went wrong.', '出了点问题。')}
+        action={<Button to="/" variant="primary">{site === 'creator' ? t('Back to Creator', '返回创作中心') : site === 'admin' ? t('Back to overview', '返回概览') : t('Back to the store', '返回商店')}</Button>}
+      />
+    );
   }
 }
-const dec = (s: string) => { try { return decodeURIComponent(s); } catch { return s; } };
 
-/** Turns the effects on or off for this browser (on by default). Off leaves the plain CSS look. */
-function FxToggle() {
-  const [on, setOn] = useState(fxPref() === 'on');
-  return <button className="tool-btn" aria-pressed={on} onClick={() => { const v = on ? 'off' : 'on'; setFxPref(v); setOn(v === 'on'); }}>{t('Effects', '特效')}: {on ? t('on', '开') : t('off', '关')}</button>;
-}
+const dec = (s: string) => { try { return decodeURIComponent(s); } catch { return s; } };
 
 function NotFound() {
   const site = currentSite();
+  if (site === 'play') {
+    return (
+      <section className="pl-task">
+        <div className="pl-gift" style={keyStyle('404')}>
+          <span className="hc-badge hc-badge--solid" style={{ width: 'max-content' }}>404</span>
+          <b>{t('Page not found', '这个页面不存在')}</b>
+        </div>
+        <h1 className="hc-display">{t('Game over for this page', '走丢了，但游戏都在')}</h1>
+        <p>{t('It does not exist, or it moved. The games are still here.', '它不存在或已被移动，但商店里的游戏都还在。')}</p>
+        <div className="hc-row wrap" style={{ justifyContent: 'center' }}>
+          <Button to="/" variant="ink" size="lg">{t('Back to the store', '返回商店')}</Button>
+          <Button to="/categories" size="lg">{t('Browse categories', '浏览分类')}</Button>
+        </div>
+      </section>
+    );
+  }
   return (
-    <div className="wrap nf">
-      <div className="nf-art ink">
-        {site === 'creator' ? <PainterlyCanvas /> : <SilkFoldsCanvas paused />}
-        <span className="nf-big" aria-hidden="true">404</span>
+    <section className="ap-center">
+      <span className="hc-badge">404</span>
+      <h1>{t('Page not found', '这个页面不存在')}</h1>
+      <p>{t('It does not exist, or it moved.', '它不存在或已被移动。')}</p>
+      <div className="hc-row wrap" style={{ justifyContent: 'center' }}>
+        {site === 'creator'
+          ? <><Button to="/console" variant="primary">{t('Back to Console', '返回控制台')}</Button><Button to="/docs">{t('Read the docs', '阅读文档')}</Button></>
+          : <Button to="/" variant="primary">{t('Back to overview', '返回概览')}</Button>}
       </div>
-      <h1>{t('Game over for this page', '这个页面不存在')}</h1>
-      <p className="mute">{site === 'play' ? t('It does not exist, or it moved. The games are still here.', '它不存在或已被移动，但游戏都还在。') : t('It does not exist, or it moved.', '它不存在或已被移动。')}</p>
-      {site === 'play' && <SearchBox />}
-      <div className="row wrapx" style={{ justifyContent: 'center' }}>
-        {site === 'play' && <><Button to="/" variant="primary">{t('Back to the store', '返回商店')}</Button><Button to="/categories">{t('Browse categories', '浏览分类')}</Button></>}
-        {site === 'creator' && <><Button to="/" variant="primary">{t('Back to Creator', '返回创作中心')}</Button><Button to="/docs">{t('Read the docs', '阅读文档')}</Button></>}
-        {site === 'admin' && <Button to="/" variant="primary">{t('Back to overview', '返回概览')}</Button>}
-      </div>
-    </div>
+    </section>
   );
 }
 
@@ -550,12 +727,13 @@ function AdminRoutes({ user, onLogout }: { user: Me | null; onLogout: () => void
   if (path === '/claim-admin') return <ClaimAdmin />;
   if (user.role !== 'admin') {
     return (
-      <div className="wrap page">
-        <EmptyState
-          title={t('Administrator access required', '需要管理员权限')}
-          action={<><Button href={siteUrl('play', '/')} variant="primary">{t('Go to Play', '前往游玩站')}</Button><Button onClick={onLogout}>{t('Sign out', '退出登录')}</Button></>}
-        >{t('This account ({email}) does not have admin permission on HearthCade.', '当前账户（{email}）没有 HearthCade 管理员权限。', { email: user?.email || '' })}</EmptyState>
-      </div>
+      <EmptyState
+        icon="shield"
+        title={t('Administrator access required', '需要管理员权限')}
+        action={<div className="hc-row wrap" style={{ justifyContent: 'center' }}><Button href={siteUrl('play', '/')} variant="primary">{t('Go to Play', '前往游玩站')}</Button><Button onClick={onLogout}>{t('Sign out', '退出登录')}</Button></div>}
+      >
+        {t('This account ({email}) does not have admin permission on HearthCade.', '当前账户（{email}）没有 HearthCade 管理员权限。', { email: user?.email || '' })}
+      </EmptyState>
     );
   }
   if (path === '/account') return <Account />;
@@ -565,265 +743,101 @@ function AdminRoutes({ user, onLogout }: { user: Me | null; onLogout: () => void
   return <NotFound />;
 }
 
-function linkOperator(text: string) {
-  const [before, ...rest] = text.split(OPERATOR.name);
-  return rest.length ? <>{before}<a href={OPERATOR.url} target="_blank" rel="noreferrer">{OPERATOR.name}</a>{rest.join(OPERATOR.name)}</> : text;
-}
-
-/** Taste Skill closing architecture:
- *  - Play (`hearthcade.com`): `close-word` + `footer-statement` (lit sky statement ground in Night, deep ink in Day)
- *  - Creator (`creator.hearthcade.com`): `close-word` + `footer-dark` (inverted obsidian ground with full-width wordmark) */
-function SiteFooter({
-  site, brand, cols, tools, cta,
-}: {
-  site: 'play' | 'creator';
-  brand: string;
-  cols: { heading: string; links: ReactNode }[];
-  tools: ReactNode;
-  cta?: ReactNode;
-}) {
-  const cls = site === 'play' ? 'foot foot-statement' : 'foot foot-dark ink';
-  return (
-    <footer className={cls}>
-      <div className="wrap">
-        {cta && <div className="ts-close">{cta}</div>}
-        <div className="ts-foot-grid">
-          <div className="foot-brand">
-            <Link to="/" className="brand">
-              <BrandMark site={site} />
-              <span>{brand}</span>
-              {site === 'creator' && <em className="brand-sub">{t('Creator', '创作者')}</em>}
-            </Link>
-            <p className="foot-op">{linkOperator(t('{brand} is developed and operated by {op}.', '{brand} 由 {op} 开发和运营。', { brand, op: OPERATOR.name }))}</p>
-            <div className="foot-tools">{tools}</div>
-          </div>
-          <div className="ts-foot-cols">
-            {cols.map((col) => (
-              <div className="ts-foot-col" key={col.heading}>
-                <span className="ts-foot-h">{col.heading}</span>
-                <nav aria-label={col.heading}>{col.links}</nav>
-              </div>
-            ))}
-            <div className="ts-foot-col">
-              <span className="ts-foot-h">{t('Legal', '法律信息')}</span>
-              <nav aria-label={t('Legal', '法律信息')}>
-                {LEGAL_DOCS.map((d) => <Link key={d} to={`/legal/${d}`}>{legalTitle(d)}</Link>)}
-                <a href={`mailto:${OPERATOR.contactEmail}`}>{t('Contact ({email})', '联系我们（{email}）', { email: OPERATOR.contactEmail })}</a>
-              </nav>
-            </div>
-          </div>
-        </div>
-        <div className="ts-close-word" aria-hidden="true">{brand}</div>
-        <div className="ts-foot-meta">
-          <span className="foot-copy">{linkOperator(t('© {year} {op}. All rights reserved.', '© {year} {op}。保留所有权利。', { year: new Date().getFullYear(), op: OPERATOR.name }))}</span>
-          <span className="foot-site-mark">
-            {site === 'play'
-              ? <a href={siteUrl('creator', '/')} className="foot-go">{t('Open HearthCade Creator', '前往创作站')} <em aria-hidden="true">→</em></a>
-              : <a href={siteUrl('play', '/')} className="foot-go">{t('Open HearthCade Play', '前往游玩站')} <em aria-hidden="true">→</em></a>}
-          </span>
-        </div>
-      </div>
-    </footer>
-  );
-}
-
-function PlayFooter({ brand }: { brand: string; tagline: string }) {
-  const home = (useLocation().split('?')[0] || '/') === '/';
-  const go = <a href={siteUrl('creator', '/')} className="btn btn-primary">{t('Open HearthCade Creator', '前往创作站')} <span aria-hidden="true">→</span></a>;
-  return (
-    <SiteFooter
-      site="play"
-      brand={brand}
-      cta={home ? (
-        <>
-          <div className="ts-close-copy">
-            <span className="ts-close-k">{t('Creator Studio', '创作者工作室')}</span>
-            <b>{t('Make a web game of your own', '创作你的网页游戏')}</b>
-          </div>
-          {go}
-        </>
-      ) : undefined}
-      cols={[
-        {
-          heading: t('Store', '商店'),
-          links: (
-            <>
-              <Link to="/browse">{t('All games', '全部游戏')}</Link>
-              <Link to="/categories">{t('Categories', '分类')}</Link>
-              <Link to="/queue">{t('Discovery queue', '探索队列')}</Link>
-              <Link to="/collections">{t('Lists', '清单')}</Link>
-              <Link to="/jams">{t('Jams and festivals', '游戏创作节与游戏节')}</Link>
-            </>
-          ),
-        },
-        {
-          heading: t('Platform', '平台'),
-          links: (
-            <>
-              <Link to="/tv">{t('Big screen', '大屏模式')}</Link>
-              <Link to="/redeem">{t('Redeem a key', '兑换激活码')}</Link>
-              <Link to="/download">{t('Get the app', '下载应用')}</Link>
-              <a href={siteUrl('creator', '/docs')}>{t('Docs', '文档')}</a>
-              <a href="/guides/platform-contract.md" target="_blank" rel="noreferrer">{t('Platform contract', '平台约定')}</a>
-            </>
-          ),
-        },
-      ]}
-      tools={<><InstallAppLink /><FxToggle /></>}
-    />
-  );
-}
-
-function CreatorFooter({ brand }: { brand: string; tagline: string }) {
-  const home = (useLocation().split('?')[0] || '/') === '/';
-  return (
-    <SiteFooter
-      site="creator"
-      brand={brand}
-      cta={home ? (
-        <>
-          <div className="ts-close-copy">
-            <span className="ts-close-k">{t('Web Workbench', '网页工作台')}</span>
-            <b>{t('Start creating', '开始创作')}</b>
-          </div>
-          <div className="ts-close-act">
-            <Button to="/console/workbench" variant="primary">{t('Open Web Workbench', '打开网页工作台')}</Button>
-            <Button to="/docs">{t('Read the docs', '阅读文档')}</Button>
-          </div>
-        </>
-      ) : undefined}
-      cols={[
-        {
-          heading: t('Creating', '创作'),
-          links: (
-            <>
-              <Link to="/console/workbench">{t('Workbench', '工作台')}</Link>
-              <Link to="/console">{t('Console', '控制台')}</Link>
-              <Link to="/console/earnings">{t('Earnings', '收益')}</Link>
-              <Link to="/team">{t('Team projects', '团队项目')}</Link>
-              <Link to="/license">{t('Creator license', '创作者许可证')}</Link>
-            </>
-          ),
-        },
-        {
-          heading: t('Resources', '资源'),
-          links: (
-            <>
-              <Link to="/creator-store">{t('Creator Store', '创作者商店')}</Link>
-              <Link to="/docs#engines">{t('Game engines', '游戏引擎')}</Link>
-              <Link to="/docs#cli">{t('Command line', '命令行')}</Link>
-              <a href="/guides/platform-contract.md" target="_blank" rel="noreferrer">{t('Platform contract', '平台约定')}</a>
-            </>
-          ),
-        },
-      ]}
-      tools={<FxToggle />}
-    />
-  );
-}
-
-function AdminFooter({ brand }: { brand: string }) {
-  return (
-    <footer className="foot ink"><div className="wrap">
-      <div className="foot-note" style={{ marginTop: 0, borderTop: 0, paddingTop: 0 }}>
-        <div className="foot-legal">
-          <span>{brand} · {t('Admin', '管理后台')}</span>
-          <span className="foot-links"><a href={siteUrl('play', '/')}>{t('Play', '游玩')}</a><a href={siteUrl('creator', '/')}>{t('Create', '创作')}</a><Link to="/legal/terms">{legalTitle('terms')}</Link><Link to="/legal/privacy">{legalTitle('privacy')}</Link></span>
-        </div>
-        <span className="foot-tools"><ThemeSwitch label /><LangPicker /></span>
-      </div>
-    </div></footer>
-  );
-}
-
 function App() {
   const lang = useLang();
   const site = currentSite();
   const chromeless = useChromeless();
   const path = useLocation().split('?')[0].replace(/\/+$/, '') || '/';
   const isWorkbench = site === 'creator' && (path === '/console/workbench' || path === '/workbench');
-  const bare = isBare(path, site) || chromeless;
-  // Sync Taste Skill origin tokens vs untouched ACP Workbench shield on every route/site transition
+  const isCreatorLanding = site === 'creator' && (path === '/' || path === '/create');
+  const bare = isBare(path, site) || chromeless || isWorkbench;
+
+  // Sync Key Colour site attributes vs untouched ACP Workbench shield on every route transition
   useLayoutEffect(() => {
     const r = document.documentElement;
     r.dataset.site = site;
     if (isWorkbench) {
       r.dataset.workbench = '1';
-      r.removeAttribute('data-type');
-      r.removeAttribute('data-radius');
-      r.removeAttribute('data-buttons');
-      r.removeAttribute('data-ground');
+      document.body.classList.remove('pl', 'ap');
     } else {
       r.removeAttribute('data-workbench');
-      r.dataset.type = site === 'creator' ? 'instrument' : 'anybody';
-      r.dataset.radius = site === 'creator' ? 'sharp' : 'soft';
-      r.dataset.buttons = site === 'creator' ? 'pill' : 'solid';
-      r.dataset.ground = site === 'creator' ? 'painting' : 'sky';
+      document.body.classList.toggle('pl', site === 'play' && !bare);
+      document.body.classList.toggle('ap', site === 'creator' || site === 'admin');
     }
     applyTheme();
-  }, [site, isWorkbench]);
+  }, [site, isWorkbench, bare]);
+
   const [state, setState] = useState<{ user: Me | null; config: Config } | null>(null), [failed, setFailed] = useState(false);
   const [toastMsg, setToast] = useState<{ msg: string; bad: boolean } | null>(null), timer = useRef(0);
   const refresh = useCallback(async () => {
     const [cfg, me] = await Promise.all([api<Config>('/config'), api<{ user: Me | null }>('/me')]);
     setRuntimeSites(cfg.site, cfg.sites);
-    setTrialRules(cfg.settings); setState({ user: me.user, config: cfg }); saveShell(cfg.settings.brand_name as string, me.user);
+    setTrialRules(cfg.settings);
+    setState({ user: me.user, config: cfg });
+    saveShell(cfg.settings.brand_name as string, me.user);
   }, []);
   const signedIn = !!state?.user;
   useEffect(() => { if (signedIn && site === 'play') void pushLanguage(); }, [lang, signedIn, site]);
   useEffect(() => { refresh().catch(() => setFailed(true)); }, [refresh]);
   useAuthSync(state ? state.user?.id || null : null, refresh);
-  const toast = useCallback((msg: string, bad = false) => { setToast({ msg, bad }); clearTimeout(timer.current); timer.current = window.setTimeout(() => setToast(null), bad ? 5200 : 2600); }, []);
+  const toast = useCallback((msg: string, bad = false) => {
+    setToast({ msg, bad });
+    clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setToast(null), bad ? 5200 : 2800);
+  }, []);
   const first = useRef(path);
-  useLayoutEffect(() => { if (state && path !== first.current) { first.current = ''; document.title = `${state.config.settings.brand_name} — ${state.config.settings.tagline}`; } }, [state, path]);
+  useLayoutEffect(() => {
+    if (state && path !== first.current) {
+      first.current = '';
+      document.title = `${state.config.settings.brand_name} — ${state.config.settings.tagline}`;
+    }
+  }, [state, path]);
 
-  if (failed) return <div className="wrap page"><EmptyState title={t('The site did not respond', '站点暂时无法响应')} action={<Button onClick={() => location.reload()}>{t('Reload', '刷新')}</Button>} /></div>;
-  if (!state) {
-    const p = location.pathname.replace(/\/+$/, '') || '/', shell = readShell();
-    if (bare) return <main><RouteSkeleton path={p} brand={shell.brand} site={site} /></main>;
-    const hint = shellUser(shell);
+  if (failed) {
     return (
-      <>
-        <TopStack>
-          {site === 'play' && <PlayNav user={hint} brand={shell.brand} onLogout={() => {}} pending />}
-          {site === 'creator' && <CreatorNav user={hint} brand={shell.brand} onLogout={() => {}} pending />}
-          {site === 'admin' && <AdminNav user={hint} brand={shell.brand} onLogout={() => {}} pending />}
-        </TopStack>
-        {site === 'play' && hasStoreBar(p) && <StoreBar />}
-        <main><RouteSkeleton path={p} brand={shell.brand} site={site} /></main>
-      </>
+      <div className="hc-wrap page">
+        <EmptyState title={t('The site did not respond', '站点暂时无法响应')} action={<Button onClick={() => location.reload()}>{t('Reload', '刷新')}</Button>} />
+      </div>
     );
   }
+
+  const wrapWithShell = (content: ReactNode, user: Me | null, brand: string, onLogout: () => void, pending?: boolean) => {
+    if (bare) return <main>{content}</main>;
+    if (site === 'play') return <PlayShell user={user} brand={brand} onLogout={onLogout} pending={pending}>{content}</PlayShell>;
+    if (isCreatorLanding) return <CreatorLandingShell user={user} brand={brand} pending={pending}>{content}</CreatorLandingShell>;
+    return <AppWorkspaceShell site={site} user={user} brand={brand} onLogout={onLogout} pending={pending}>{content}</AppWorkspaceShell>;
+  };
+
+  if (!state) {
+    const p = location.pathname.replace(/\/+$/, '') || '/', shell = readShell();
+    const hint = shellUser(shell);
+    return wrapWithShell(<RouteSkeleton path={p} brand={shell.brand} site={site} />, hint, shell.brand, () => {}, true);
+  }
+
   const logout = async () => { await api('/auth/logout', { method: 'POST' }).catch(() => {}); announceAuth(); await refresh(); navigate('/'); };
   const brand = state.config.settings.brand_name as string;
+  const routes = (
+    <RouteFrame>
+      <Suspense fallback={<RouteSkeleton path={path} brand={brand} site={site} />}>
+        {site === 'play' ? <PlayRoutes user={state.user} /> : site === 'creator' ? <CreatorRoutes user={state.user} /> : <AdminRoutes user={state.user} onLogout={logout} />}
+      </Suspense>
+    </RouteFrame>
+  );
+
   return (
     <AppCtx.Provider value={{ ...state, refresh, toast }}>
-      {!bare && (
-        <TopStack>
-          {site === 'play' && <PlayNav user={state.user} brand={brand} onLogout={logout} />}
-          {site === 'creator' && <CreatorNav user={state.user} brand={brand} onLogout={logout} />}
-          {site === 'admin' && <AdminNav user={state.user} brand={brand} onLogout={logout} />}
-        </TopStack>
-      )}
-      {!bare && site === 'play' && hasStoreBar(path) && <StoreBar />}
-      <main>
-        <RouteFrame>
-          <Suspense fallback={<RouteSkeleton path={path} brand={brand} site={site} />}>
-            {site === 'play' ? <PlayRoutes user={state.user} /> : site === 'creator' ? <CreatorRoutes user={state.user} /> : <AdminRoutes user={state.user} onLogout={logout} />}
-          </Suspense>
-        </RouteFrame>
-      </main>
-      {!bare && (
-        site === 'play' ? <PlayFooter brand={brand} tagline={state.config.settings.tagline as string} />
-          : site === 'creator' ? <CreatorFooter brand={brand} tagline={state.config.settings.tagline as string} />
-          : <AdminFooter brand={brand} />
-      )}
+      {wrapWithShell(routes, state.user, brand, logout)}
       {site === 'play' && <GuestProgressPrompt user={state.user} toast={toast} />}
       {state.user && <ConfirmHost />}
       {!bare && site === 'play' && <SocialRoot />}
       {!bare && site === 'play' && <InstallPrompt />}
       {!bare && site === 'play' && <PadPrompt />}
-      {toastMsg && <div className={'toast' + (toastMsg.bad ? ' bad' : '')} role="status">{toastMsg.msg}</div>}
+      {toastMsg && (
+        <div className={'hc-toast' + (toastMsg.bad ? ' bad' : '')} role="status">
+          <span className="ic" aria-hidden="true">{toastMsg.bad ? '!' : '✓'}</span>
+          <span>{toastMsg.msg}</span>
+        </div>
+      )}
     </AppCtx.Provider>
   );
 }

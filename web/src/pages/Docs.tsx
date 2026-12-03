@@ -1,19 +1,19 @@
+// Creator Docs (/docs): 3-column .ap-docs layout (left nav + prose article + right TOC).
 import { useEffect, useState } from 'react';
 import { bytes, price, t, usd, useApp } from '../lib';
 import { termLength } from './License';
-import { Card, Code, Input, PageHeader, Ticks } from '../ui';
+import { Badge, Code, Icon, Table, Ticks } from '../ui';
 import { ConnectChoice, starterPrompt } from './Creators';
 
-/** The engines `hearthcade init --engine` knows (BUILD_DIRS in web/public/cli/hearthcade.mjs; tests/engine-exports.mjs keeps them the same). */
 export const CLI_ENGINES = 'unity, godot, cocos, construct, gamemaker, defold, playcanvas, rpgmaker, laya, gdevelop, emscripten, bevy';
 
 const DOC_IDS = ['connect', 'prompt', 'rules', 'engines', 'cli', 'features', 'progress', 'metadata', 'services', 'storage', 'money'] as const;
 
-/** The details behind the creators page: setup per agent, the rules a game must follow, what it gets, and money. */
 export function Docs() {
   const { config } = useApp(), s = config.settings;
   const [active, setActive] = useState<string>(() => location.hash.slice(1) || 'connect');
   const [qDocs, setQDocs] = useState('');
+
   useEffect(() => {
     const id = location.hash.slice(1);
     if (id) document.getElementById(id)?.scrollIntoView();
@@ -25,202 +25,230 @@ export function Docs() {
     DOC_IDS.forEach((k) => { const el = document.getElementById(k); if (el) io.observe(el); });
     return () => io.disconnect();
   }, []);
-  const sections: [string, string][] = [
-    ['connect', t('Connect your agent', '连接智能体')], ['prompt', t('Your first prompt', '第一句指令')], ['rules', t('The rules', '规则')], ['engines', t('Game engines', '游戏引擎')], ['cli', t('Command line', '命令行')],
-    ['features', t('What every game gets', '每款游戏自带的能力')], ['progress', t('Player progress', '玩家进度')], ['metadata', t('Game metadata', '游戏元数据')], ['services', t('Platform services', '平台服务')], ['storage', t('Game storage', '游戏存储空间')], ['money', t('Pricing and payouts', '费用与收益')],
+
+  const groups: { cap: string; items: [string, string][] }[] = [
+    {
+      cap: t('Start', '开始'),
+      items: [
+        ['connect', t('Connect your agent', '连接智能体')],
+        ['prompt', t('Your first prompt', '第一句指令')],
+        ['rules', t('The rules', '规则')],
+      ],
+    },
+    {
+      cap: t('Build & ship', '接入与发布'),
+      items: [
+        ['engines', t('Game engines', '游戏引擎')],
+        ['cli', t('Command line', '命令行')],
+        ['features', t('What every game gets', '每款游戏自带的能力')],
+        ['progress', t('Player progress', '玩家进度')],
+        ['metadata', t('Game metadata', '游戏元数据')],
+        ['services', t('Platform services', '平台服务')],
+        ['storage', t('Game storage', '游戏存储空间')],
+      ],
+    },
+    {
+      cap: t('Selling', '售卖'),
+      items: [
+        ['money', t('Pricing and payouts', '费用与收益')],
+      ],
+    },
   ];
+  const allSections = groups.flatMap((g) => g.items);
   const needle = qDocs.trim().toLowerCase();
-  const shownSections = needle ? sections.filter(([id, label]) => label.toLowerCase().includes(needle) || id.includes(needle)) : sections;
+  const shownSections = needle ? allSections.filter(([id, label]) => label.toLowerCase().includes(needle) || id.includes(needle)) : allSections;
+
+  const jump = (id: string) => {
+    setActive(id);
+    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' });
+  };
+
   return (
-    <div className="wrap page">
-      <PageHeader eyebrow={t('Docs', '文档')} title={t('Make a game here', '在这里发布游戏')} sub={t('Everything you need to go from a connected agent to a live web game.', '从连接智能体到网页游戏上线，你需要知道的一切。')}
-        actions={<Input type="search" value={qDocs} onChange={(e) => setQDocs(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && shownSections[0]) { const id = shownSections[0][0]; setActive(id); document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' }); } }} placeholder={t('Search docs', '搜索文档')} aria-label={t('Search docs', '搜索文档')} style={{ width: 220, height: 38, borderRadius: 999 }} />} />
-      <div className="docs">
-        <nav className="docs-nav" aria-label={t('On this page', '本页内容')}>{shownSections.map(([id, label]) => <a key={id} href={`#${id}`} className={active === id ? 'on' : undefined} onClick={() => setActive(id)}>{label}</a>)}</nav>
-        <div className="docs-body">
-          <section id="connect">
-            <h2>{t('Connect your agent', '连接你的智能体')}</h2>
-            <p>{t('There are two ways to work with an agent, and we recommend the first. In the HearthCade workbench, your agents run on your computer and you work with them in the console, next to your games. The other way keeps you in the agent you already use: add HearthCade to Claude, ChatGPT, Codex or Cursor and it calls the platform\'s tools from there. Both reach the same tools, games and versions.', '与智能体协作有两种方式，推荐第一种。在 HearthCade 工作台中，智能体在你的电脑上运行，你在控制台里、在你的游戏旁边与它们协作。另一种方式让你留在已经在用的智能体里：把 HearthCade 添加到 Claude、ChatGPT、Codex 或 Cursor，由它在那里调用平台的工具。两种方式使用相同的工具、游戏和版本。')}</p>
-            <Card pad><ConnectChoice /></Card>
-            <h3>{t('Agent teams in the workbench', '工作台中的智能体团队')}</h3>
-            <p>{t('The workbench is not just a line to one agent. It has its own orchestration layer: agents you start in the same game folder form a team, and the workbench coordinates them.', '工作台不只是连到一个智能体。它有自己的编排层：在同一个游戏文件夹中启动的智能体组成一个团队，由工作台协调。')}</p>
-            <ul>
-              <li>{t('To start, open a terminal in your game\'s folder and run the one command the workbench page shows for your system: in PowerShell on Windows (not Command Prompt), in Terminal on macOS, in any terminal on Linux (the page also gives a wget version for computers without curl). It needs nothing installed first, and the window stays open while your agents work (Ctrl+C there stops them). That folder becomes the workspace: every agent you then pick and start from the page works in it, with its files. Run the command in another folder to work there too. From then on that computer runs the agents, and you can use the workbench from any device signed in to your account: start agents, lead them and approve their work from a phone, a tablet or another computer.', '开始时，在你的游戏文件夹中打开终端，运行工作台页面为你的系统给出的那一行命令：Windows 上在 PowerShell 中运行（不是命令提示符），macOS 上在“终端”中，Linux 上在任意终端中（没有 curl 的电脑，页面也给出 wget 版本）。无需事先安装任何东西，智能体工作时这个窗口要保持打开（在其中按 Ctrl+C 可停止它们）。这个文件夹就是工作区：之后你在页面上选择并启动的每个智能体都会在其中使用它的文件工作。要在另一个文件夹工作，在那里也运行一次命令。此后由那台电脑运行智能体，你可以在登录此账号的任何设备上使用工作台：在手机、平板或其他电脑上启动智能体、指挥它们并批准它们的工作。')}</li>
-              <li>{t('One agent leads. You talk to the lead; it plans the work and hands out tasks to the others, who report back to it. You can make another agent the lead at any time, and the open tasks and shared notes move with it.', '一个智能体担任主导。你与主导对话，它规划工作并把任务分给其他成员，成员向它汇报。你可以随时让另一个智能体担任主导，进行中的任务和共享记录会一并转交。')}</li>
-              <li>{t('Give each member a role, such as programmer, artist or tester, and the folders it may write to. Writes outside those folders are refused while it works on a task.', '为每个成员设定角色（例如程序、美术或测试）以及它可以写入的文件夹。执行任务时，写到这些文件夹以外的请求会被拒绝。')}</li>
-              <li>{t('You stay in charge: requests to run commands or edit files come to you, and you can step in and talk to any member directly. The lead then gets a summary of what changed.', '决定权始终在你：运行命令或编辑文件的请求会交给你审批，你也可以随时直接与任何成员对话，之后主导会收到变更摘要。')}</li>
-              <li>{t('Use it from any device. One computer runs the agents and the connection to HearthCade; every other device is a remote control for it. Open the workbench on your phone, tablet or another computer, signed in to the same account, and you get the same agents, sessions, approvals and team tasks, with the same features. Keep the command window open on the computer that runs them. The \'Any device\' button at the bottom of the workbench\'s left panel explains this too.', '在任何设备上使用。由一台电脑运行智能体并保持与 HearthCade 的连接，其他设备都是它的遥控器。在手机、平板或另一台电脑上登录同一账号并打开工作台，就能看到同样的智能体、会话、审批和团队任务，功能完全相同。运行智能体的那台电脑上，命令窗口要保持打开。工作台左侧面板底部的“多设备”按钮也会说明这一点。')}</li>
-              <li>{t('Limits keep a team from going in circles: how many tasks the lead may hand out for each of your messages, how many times a task may be redone, and how long a task may run. When a limit is reached, the team pauses until you say how to go on.', '上限防止团队兜圈子：每条消息最多分派多少任务、单个任务最多返工几次、单个任务最长运行多久。达到上限时，团队会暂停，等你决定如何继续。')}</li>
-            </ul>
-          </section>
-
-          <section id="prompt">
-            <h2>{t('Your first prompt', '第一句指令')}</h2>
-            <p>{t('Then ask for a game in plain words. Something like:', '然后用平常的话提出需求，比如：')}</p>
-            <Code text={starterPrompt()} />
-          </section>
-
-          <section id="rules">
-            <h2>{t('The rules', '规则')}</h2>
-            <p>{t('Web games only: games that run in a browser page. Native, mobile, console and desktop builds are not accepted. Beyond that, genre, engine, art direction, camera and controls are never prescribed or scored.', '仅支持网页游戏：在浏览器页面中运行的游戏。不接受原生、移动端、主机或桌面端构建。除此之外，题材、引擎、美术风格、镜头与操作方式从不设限，也不评分。')}</p>
-            <div className="tri">
-              <div><span className="ico">&lt;/&gt;</span><h3>{t('A game is a web page', '游戏就是一个网页')}</h3><p>{t('index.html at the root, with whatever it loads beside it. HTML, JavaScript, CSS and WebAssembly; engines that export to the web work too. Programs, installers and app store links are refused.', '根目录放 index.html，旁边是它加载的文件。HTML、JavaScript、CSS 与 WebAssembly；可导出网页版本的引擎同样适用。程序、安装包与应用商店链接会被拒绝。')}</p></div>
-              <div><span className="ico">✓</span><h3>{t('Say when it is ready', '告知何时就绪')}</h3><p>{t('Call GCP.ready() once, after the first playable frame is on screen.', '在第一帧可玩画面出现后调用一次 GCP.ready()。')}</p></div>
-              <div><span className="ico">∞</span><h3>{t('Stay alive', '保持运行')}</h3><p>{t('Keep rendering, throw no uncaught errors, and survive keyboard, mouse and touch.', '持续渲染，不抛出未捕获的错误，并经得住键盘、鼠标与触摸操作。')}</p></div>
-              <div><span className="ico">!</span><h3>{t('Say what it shows', '如实声明内容')}</h3><p>{t('Declare violence, sexual content and other themes. Mature games are allowed when declared; adults-only games are shown as 18+.', '声明暴力、性内容及其他主题。如实声明的成人向游戏可以发布；仅限成人的游戏显示为 18+。')}</p></div>
-              <div><span className="ico">▣</span><h3>{t('Fit its storage', '不超出存储空间')}</h3><p>{t('All its files together stay within the game\'s storage, the largest file and the file count.', '全部文件合计不超过游戏的存储空间，并遵守单个文件大小与文件数量的限制。')}</p></div>
-              <div><span className="ico">文</span><h3>{t('List it in its languages', '用它的语言上架')}</h3><p>{t('For every platform language the game is played in, the store listing is in that language too.', '游戏支持的每种平台语言，商店信息也要提供该语言的版本。')}</p></div>
+    <div className="ap-docs">
+      <nav aria-label={t('Docs', '文档')}>
+        <div className="hc-search" style={{ marginBottom: 12 }}>
+          <Icon kind="search" />
+          <input
+            className="hc-input"
+            type="search"
+            value={qDocs}
+            onChange={(e) => setQDocs(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter' && shownSections[0]) jump(shownSections[0][0]); }}
+            placeholder={t('Search docs', '搜索文档')}
+            aria-label={t('Search docs', '搜索文档')}
+          />
+        </div>
+        {needle ? (
+          shownSections.map(([id, label]) => (
+            <a key={id} href={`#${id}`} aria-current={active === id ? 'page' : undefined} onClick={() => setActive(id)}>{label}</a>
+          ))
+        ) : (
+          groups.map((g) => (
+            <div key={g.cap}>
+              <div className="cap">{g.cap}</div>
+              {g.items.map(([id, label]) => (
+                <a key={id} href={`#${id}`} aria-current={active === id ? 'page' : undefined} onClick={() => setActive(id)}>{label}</a>
+              ))}
             </div>
-            <p><a className="sig" href="/guides/platform-contract.md" target="_blank" rel="noreferrer">{t('Read the full platform contract', '阅读完整的平台约定')} →</a></p>
-          </section>
+          ))
+        )}
+      </nav>
 
-          <section id="engines">
-            <h2>{t('Game engines', '游戏引擎')}</h2>
-            <p>{t('Any engine with a web export can publish here. Export the game to Web, HTML5 or WebGL in its engine and upload the export folder as it is: compressed builds, threaded builds and large WebAssembly files are taken, and you do not edit the export\'s index.html. Unreal Engine and CryEngine are not supported, because neither has a maintained web export.', '任何能导出网页版本的引擎都可以在这里发布。在引擎中把游戏导出为 Web、HTML5 或 WebGL，然后原样上传导出文件夹：压缩构建、多线程构建和大型 WebAssembly 文件都可以，也不需要修改导出的 index.html。不支持 Unreal Engine 与 CryEngine，因为两者都没有仍在维护的网页导出。')}</p>
-            <div className="tbl-wrap"><table className="tbl">
-              <thead><tr><th>{t('Engine', '引擎')}</th><th>{t('Export', '导出')}</th><th>{t('Settings', '设置')}</th></tr></thead>
-              <tbody>{([
-                ['Unity 2020+', 'WebGL', t('Any Compression Format; Brotli is the smallest. Name Files As Hashes is fine.', '任意 Compression Format，Brotli 体积最小。可以开启 Name Files As Hashes。')],
-                ['Godot 3, 4', 'Web · HTML5', t('Thread Support off unless the game needs it. Turn off Progressive Web App.', '除非游戏需要，否则关闭 Thread Support。关闭 Progressive Web App。')],
-                ['Cocos Creator 2.4, 3.x', 'Web Mobile · Web Desktop', t('As exported. MD5 Cache is fine.', '按导出结果上传。可以开启 MD5 Cache。')],
-                ['Construct 3', 'Web (HTML5)', t('As exported.', '按导出结果上传。')],
-                ['GameMaker', 'HTML5 · GX.games', t('Unzip a GX.games export and upload the folder.', '解压 GX.games 的导出包，上传解压后的文件夹。')],
-                ['Defold · PlayCanvas · LayaAir · Egret · GDevelop', 'HTML5 · Web', t('As exported.', '按导出结果上传。')],
-                ['RPG Maker MV, MZ', 'Web browsers', t('As exported; encrypted images and audio are fine.', '按导出结果上传；加密的图片和音频也可以。')],
-                ['Bevy · macroquad · Ebitengine · raylib · SDL · LÖVE · PICO-8', 'wasm-bindgen · Emscripten', t('Use relative paths.', '使用相对路径。')],
-                ['Phaser · PixiJS · Three.js · Babylon.js', t('Your bundler\'s build', '打包工具的构建产物'), t('Relative paths, and call GCP.ready() from your code.', '使用相对路径，并在代码中调用 GCP.ready()。')],
-              ] as [string, string, string][]).map(([engine, target, notes]) => <tr key={engine}><td>{engine}</td><td>{target}</td><td>{notes}</td></tr>)}</tbody>
-            </table></div>
-            <div className="tri quad">
-              <div><span className="ico">1</span><h3>{t('With your agent', '通过智能体')}</h3><p>{t('Your agent runs the sync command from create_upload_url in the export folder. Only the files that changed are sent.', '智能体在导出文件夹中运行 create_upload_url 给出的同步命令，只发送有变化的文件。')}</p></div>
-              <div><span className="ico">2</span><h3>{t('From the console', '在控制台')}</h3><p>{t('On the project page, Upload build takes the export folder or its zip, sends what changed and deploys a preview.', '在项目页面，“上传构建”接受导出文件夹或它的 zip 压缩包，发送有变化的文件并部署预览。')}</p></div>
-              <div><span className="ico">3</span><h3>{t('From a terminal or CI', '在终端或 CI 中')}</h3><p>{t('The hearthcade command line uploads, deploys and waits for the browser check in one command. The next section shows how.', 'hearthcade 命令行用一条命令完成上传、部署并等待浏览器验证。用法见下一节。')}</p></div>
-              <div><span className="ico">4</span><h3>{t('From the editor', '在编辑器中')}</h3><p>{t('Plugins for Godot 4, Unity and Cocos Creator 3.4+ deploy with one click from inside the editor. The command line\'s init adds them.', 'Godot 4、Unity 与 Cocos Creator 3.4+ 的插件可在编辑器内一键部署，由命令行的 init 添加。')}</p></div>
-            </div>
-            <Ticks items={[
-              t('Compressed files (.br, .gz and Unity\'s .unityweb) are served the way the engine expects, and count against storage at their compressed size.', '压缩文件（.br、.gz 与 Unity 的 .unityweb）会按引擎期望的方式提供，并按压缩后的大小计入存储空间。'),
-              t('A game that never calls GCP.ready() is started by the platform\'s adapter for its engine once the first frames are drawn.', '从不调用 GCP.ready() 的游戏，会在画出最初几帧后由平台为该引擎准备的适配器启动。'),
-              t('A threaded build that needs SharedArrayBuffer is detected and served cross-origin isolated.', '需要 SharedArrayBuffer 的多线程构建会被自动识别，并以跨源隔离的方式提供。'),
-              t('Saves, leaderboards and achievements are reached through a bridge for each engine, which your agent\'s engine_kit tool or the command line\'s init adds.', '存档、排行榜与成就通过各引擎的桥接文件调用，由智能体的 engine_kit 工具或命令行的 init 添加。'),
-              t('An engine export follows the same rules as every game: the browser check, the storage limits, and no programs or installers, compressed ones included.', '引擎导出的游戏与所有游戏遵守相同的规则：浏览器验证、存储空间限制，以及不得包含程序或安装包（压缩后的也不行）。'),
-            ]} />
-            <p><a className="sig" href="/guides/engines.md" target="_blank" rel="noreferrer">{t('Read the engines guide', '阅读引擎指南')} →</a></p>
-          </section>
+      <article className="ap-doc">
+        <Badge tone="accent" style={{ width: 'max-content' }}>{t('Docs', '文档')}</Badge>
+        <h1>{t('Make a game here', '在这里发布游戏')}</h1>
+        <p>{t('Everything you need to go from a connected agent to a live web game.', '从连接智能体到网页游戏上线，你需要知道的一切。')}</p>
 
-          <section id="cli">
-            <h2>{t('Command line', '命令行')}</h2>
-            <p>{t('The hearthcade command line publishes a game from a terminal or a CI job, without an agent. It is one file with no dependencies and needs Node 18 or newer. It signs in through your browser, as an agent does: there are no API keys.', 'hearthcade 命令行无需智能体，就能从终端或 CI 任务发布游戏。它只有一个文件，没有依赖，需要 Node 18 或更高版本。它和智能体一样通过浏览器登录：不存在 API 密钥。')}</p>
-            <Code text={`curl -fsS ${config.origin}/cli/hearthcade.mjs -o hearthcade.mjs
-node hearthcade.mjs login                # approve the link in any browser
-node hearthcade.mjs init --engine godot  # link the engine project to a game
-node hearthcade.mjs deploy               # upload, preview, wait for the check
-node hearthcade.mjs deploy --publish     # ...and go live once verified`} />
-            <div className="tbl-wrap"><table className="tbl">
-              <thead><tr><th>{t('Command', '命令')}</th><th>{t('What it does', '作用')}</th></tr></thead>
-              <tbody>{([
-                ['login', t('Shows a sign-in link and a code to approve in any browser. The sign-in is saved on this computer.', '显示登录链接和验证码，可在任意浏览器中批准。登录信息保存在这台电脑上。')],
-                ['login --ci', t('Signs in for a CI job: prints the HEARTHCADE_AUTH secret and saves nothing.', '为 CI 任务登录：输出 HEARTHCADE_AUTH 密钥，不保存任何内容。')],
-                ['init --engine <engine>', t('Links the folder to a project, creating one if needed. Writes hearthcade.json and adds the engine\'s bridge files, gcp.json and editor plugin.', '把文件夹关联到一个项目，没有项目时会新建。写入 hearthcade.json，并添加该引擎的桥接文件、gcp.json 与编辑器插件。')],
-                ['deploy [folder]', t('Uploads the files that changed, deploys a preview and waits for the browser check. When the version fails, it lists each failed check with its fix and exits with code 1.', '上传有变化的文件，部署预览并等待浏览器验证。版本未通过时，会列出每项未通过的检查及修复方法，并以退出码 1 结束。')],
-                ['deploy --publish', t('The same, and then makes the verified version live.', '同上，并在验证通过后让该版本上线。')],
-                ['status', t('Shows which version is live, which is in preview, and the results of the latest versions.', '显示当前上线的版本、预览中的版本，以及最近几个版本的结果。')],
-                ['logout', t('Removes the saved sign-in from this computer.', '从这台电脑上移除已保存的登录信息。')],
-              ] as [string, string][]).map(([cmd, what]) => <tr key={cmd}><td><code>{cmd.split(' ').flatMap((w, i) => [i ? ' ' : '', <span key={i} style={{ whiteSpace: 'nowrap' }}>{w}</span>])}</code></td><td>{what}</td></tr>)}</tbody>
-            </table></div>
-            <Ticks items={[
-              t('Engines for init: {list}.', 'init 支持的引擎：{list}。', { list: CLI_ENGINES }),
-              t('hearthcade.json holds the project and the export folder, so later deploys need no arguments. It holds no secret, so commit it with the game.', 'hearthcade.json 记录项目与导出文件夹，之后的部署不需要任何参数。其中没有密钥，可以和游戏一起提交到仓库。'),
-              t('Options for deploy: --project picks the game, --note describes the version, --patch-notes goes with --publish, --no-wait returns before the check ends, and --keep leaves files the folder no longer has.', 'deploy 的选项：--project 指定游戏，--note 描述该版本，--patch-notes 配合 --publish 使用，--no-wait 不等验证结束就返回，--keep 保留文件夹中已不存在的文件。'),
-              t('For GitHub Actions, store what login --ci prints as the secret HEARTHCADE_AUTH and copy the workflow template to .github/workflows/. The secret lasts 30 days. Other CI systems use the HEARTHCADE_AUTH and HEARTHCADE_PROJECT variables the same way.', '在 GitHub Actions 中，把 login --ci 输出的内容保存为密钥 HEARTHCADE_AUTH，并把工作流模板复制到 .github/workflows/。密钥有效期 30 天。其他 CI 系统以同样的方式使用 HEARTHCADE_AUTH 与 HEARTHCADE_PROJECT 变量。'),
-              t('To end a sign-in everywhere, revoke "hearthcade CLI" or "hearthcade CI" under connected agents in the console.', '要在所有地方结束登录，请在控制台的“已连接的智能体”中撤销“hearthcade CLI”或“hearthcade CI”。'),
-            ]} />
-            <p><a className="sig" href="/guides/engines.md" target="_blank" rel="noreferrer">{t('Read the command line reference', '阅读命令行参考')} →</a> · <a className="sig" href="/cli/github-action.yml" target="_blank" rel="noreferrer">{t('Open the GitHub Actions template', '打开 GitHub Actions 模板')} →</a></p>
-          </section>
+        <section id="connect" className="hc-col" style={{ gap: 14 }}>
+          <h2>{t('Connect your agent', '连接你的智能体')}</h2>
+          <p>{t('There are two ways to work with an agent, and we recommend the first. In the HearthCade workbench, your agents run on your computer and you work with them in the console, next to your games. The other way keeps you in the agent you already use: add HearthCade to Claude, ChatGPT, Codex or Cursor and it calls the platform\'s tools from there. Both reach the same tools, games and versions.', '与智能体协作有两种方式，推荐第一种。在 HearthCade 工作台中，智能体在你的电脑上运行，你在控制台里、在你的游戏旁边与它们协作。另一种方式让你留在已经在用的智能体里：把 HearthCade 添加到 Claude、ChatGPT、Codex 或 Cursor，由它在那里调用平台的工具。两种方式使用相同的工具、游戏和版本。')}</p>
+          <div className="ap-panel"><ConnectChoice /></div>
+          <h3>{t('Agent teams in the workbench', '工作台中的智能体团队')}</h3>
+          <p>{t('The workbench is not just a line to one agent. It has its own orchestration layer: agents you start in the same game folder form a team, and the workbench coordinates them.', '工作台不只是连到一个智能体。它有自己的编排层：在同一个游戏文件夹中启动的智能体组成一个团队，由工作台协调。')}</p>
+          <ul>
+            <li>{t('To start, open a terminal in your game\'s folder and run the one command the workbench page shows for your system: in PowerShell on Windows (not Command Prompt), in Terminal on macOS, in any terminal on Linux (the page also gives a wget version for computers without curl). It needs nothing installed first, and the window stays open while your agents work (Ctrl+C there stops them). That folder becomes the workspace: every agent you then pick and start from the page works in it, with its files. Run the command in another folder to work there too. From then on that computer runs the agents, and you can use the workbench from any device signed in to your account: start agents, lead them and approve their work from a phone, a tablet or another computer.', '开始时，在你的游戏文件夹中打开终端，运行工作台页面为你的系统给出的那一行命令：Windows 上在 PowerShell 中运行（不是命令提示符），macOS 上在“终端”中，Linux 上在任意终端中（没有 curl 的电脑，页面也给出 wget 版本）。无需事先安装任何东西，智能体工作时这个窗口要保持打开（在其中按 Ctrl+C 可停止它们）。这个文件夹就是工作区：之后你在页面上选择并启动的每个智能体都会在其中使用它的文件工作。要在另一个文件夹工作，在那里也运行一次命令。此后由那台电脑运行智能体，你可以在登录此账号的任何设备上使用工作台：在手机、平板或其他电脑上启动智能体、指挥它们并批准它们的工作。')}</li>
+            <li>{t('One agent leads. You talk to the lead; it plans the work and hands out tasks to the others, who report back to it. You can make another agent the lead at any time, and the open tasks and shared notes move with it.', '一个智能体担任主导。你与主导对话，它规划工作并把任务分给其他成员，成员向它汇报。你可以随时让另一个智能体担任主导，进行中的任务和共享记录会一并转交。')}</li>
+            <li>{t('Give each member a role, such as programmer, artist or tester, and the folders it may write to. Writes outside those folders are refused while it works on a task.', '为每个成员设定角色（例如程序、美术或测试）以及它可以写入的文件夹。执行任务时，写到这些文件夹以外的请求会被拒绝。')}</li>
+            <li>{t('You stay in charge: requests to run commands or edit files come to you, and you can step in and talk to any member directly. The lead then gets a summary of what changed.', '决定权始终在你：运行命令或编辑文件的请求会交给你审批，你也可以随时直接与任何成员对话，之后主导会收到变更摘要。')}</li>
+            <li>{t('Use it from any device. One computer runs the agents and the connection to HearthCade; every other device is a remote control for it. Open the workbench on your phone, tablet or another computer, signed in to the same account, and you get the same agents, sessions, approvals and team tasks, with the same features. Keep the command window open on the computer that runs them. The \'Any device\' button at the bottom of the workbench\'s left panel explains this too.', '在任何设备上使用。由一台电脑运行智能体并保持与 HearthCade 的连接，其他设备都是它的遥控器。在手机、平板或另一台电脑上登录同一账号并打开工作台，就能看到同样的智能体、会话、审批和团队任务，功能完全相同。运行智能体的那台电脑上，命令窗口要保持打开。工作台左侧面板底部的“多设备”按钮也会说明这一点。')}</li>
+            <li>{t('Limits keep a team from going in circles: how many tasks the lead may hand out for each of your messages, how many times a task may be redone, and how long a task may run. When a limit is reached, the team pauses until you say how to go on.', '上限防止团队兜圈子：每条消息最多分派多少任务、单个任务最多返工几次、单个任务最长运行多久。达到上限时，团队会暂停，等你决定如何继续。')}</li>
+          </ul>
+        </section>
 
-          <section id="features">
-            <h2>{t('What every game gets', '每款游戏自带的能力')}</h2>
-            <div className="tri quad">
-              <div><span className="ico">⚡</span><h3>{t('Hosted for you', '托管无忧')}</h3><p>{t('Every version is served from Cloudflare\'s network close to players, at a preview address and a live one, with nothing to host or scale.', '每个版本都由贴近玩家的 Cloudflare 网络提供服务，预览与正式版各有地址，无需自建托管或扩容。')}</p></div>
-              <div><span className="ico">⇄</span><h3>{t('Multiplayer', '多人游戏')}</h3><p>{t('Realtime rooms, server-run matches with matchmaking, and invites to the player\'s friends.', '实时房间、带匹配的服务端对局，以及邀请玩家的好友。')}</p></div>
-              <div><span className="ico">★</span><h3>{t('Saves and leaderboards', '存档与排行榜')}</h3><p>{t('Each player\'s progress saved per game, player stats, shared game data and leaderboards.', '按游戏保存每位玩家的进度、玩家统计、游戏共享数据与排行榜。')}</p></div>
-              <div><span className="ico">▲</span><h3>{t('Real numbers', '真实数据')}</h3><p>{t('Plays, time played, ratings, sales and the errors real players hit, per version.', '按版本统计的游玩次数、时长、评分、销量以及真实玩家遇到的错误。')}</p></div>
-            </div>
-            <Ticks items={[
-              t('Each preview is opened in a real browser: it must boot, keep rendering, show a picture, survive input and throw no errors.', '每个预览都会在真实浏览器中打开：必须能启动、持续渲染、有画面、经得住输入且没有报错。'),
-              t('A verified version goes live with one instruction once the platform\'s own checks pass. No person reviews it, except a game the test browser cannot run (one that needs WebGPU), which an admin approves.', '通过验证的版本在平台自身的检查通过后，只需一句指令即可上线。无需人工审核，只有测试浏览器无法运行的游戏（需要 WebGPU 的游戏）需由管理员批准。'),
-              t('Every version is kept. Roll back in a second, or take the game offline whenever you like.', '保留所有版本。可秒级回滚，也可随时下线。'),
-            ]} />
-          </section>
+        <section id="prompt" className="hc-col" style={{ gap: 14 }}>
+          <h2>{t('Your first prompt', '第一句指令')}</h2>
+          <p>{t('Then ask for a game in plain words. Something like:', '然后用平常的话提出需求，比如：')}</p>
+          <Code text={starterPrompt()} />
+        </section>
 
-          <section id="progress">
-            <h2>{t('Player progress', '玩家进度')}</h2>
-            <p>{t('Every game keeps each player\'s progress with the platform, so it follows them to any device and survives new versions. Players are always signed in, and everything below belongs to one player in one game: the platform checks the signed play session on every call, so a game can never read or change another player\'s data, or another game\'s.', '每款游戏都把每位玩家的进度交给平台保存，换设备、出新版本都不会丢。玩家始终处于登录状态，以下所有数据都只属于某一位玩家在某一款游戏中的记录：平台在每次调用时都会校验签名的游玩会话，游戏无法读取或修改其他玩家或其他游戏的数据。')}</p>
-            <Code text={`// load before the first playable frame
-const save = (await GCP.save.get('slot1')) || { v: 1, level: 1 };
+        <section id="rules" className="hc-col" style={{ gap: 14 }}>
+          <h2>{t('The rules', '规则')}</h2>
+          <p>{t('Web games only: games that run in a browser page. Native, mobile, console and desktop builds are not accepted. Beyond that, genre, engine, art direction, camera and controls are never prescribed or scored.', '仅支持网页游戏：在浏览器页面中运行的游戏。不接受原生、移动端、主机或桌面端构建。除此之外，题材、引擎、美术风格、镜头与操作方式从不设限，也不评分。')}</p>
+          <div className="ap-feats" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))' }}>
+            <div className="ap-feat"><span className="ap-ic accent">&lt;/&gt;</span><h3>{t('A game is a web page', '游戏就是一个网页')}</h3><p>{t('index.html at the root, with whatever it loads beside it. HTML, JavaScript, CSS and WebAssembly; engines that export to the web work too. Programs, installers and app store links are refused.', '根目录放 index.html，旁边是它加载的文件。HTML、JavaScript、CSS 与 WebAssembly；可导出网页版本的引擎同样适用。程序、安装包与应用商店链接会被拒绝。')}</p></div>
+            <div className="ap-feat"><span className="ap-ic accent">✓</span><h3>{t('Say when it is ready', '告知何时就绪')}</h3><p>{t('Call GCP.ready() once, after the first playable frame is on screen.', '在第一帧可玩画面出现后调用一次 GCP.ready()。')}</p></div>
+            <div className="ap-feat"><span className="ap-ic accent">∞</span><h3>{t('Stay alive', '保持运行')}</h3><p>{t('Keep rendering, throw no uncaught errors, and survive keyboard, mouse and touch.', '持续渲染，不抛出未捕获的错误，并经得住键盘、鼠标与触摸操作。')}</p></div>
+            <div className="ap-feat"><span className="ap-ic accent">!</span><h3>{t('Say what it shows', '如实声明内容')}</h3><p>{t('Declare violence, sexual content and other themes. Mature games are allowed when declared; adults-only games are shown as 18+.', '声明暴力、性内容及其他主题。如实声明的成人向游戏可以发布；仅限成人的游戏显示为 18+。')}</p></div>
+            <div className="ap-feat"><span className="ap-ic accent">▣</span><h3>{t('Fit its storage', '不超出存储空间')}</h3><p>{t('All its files together stay within the game\'s storage, the largest file and the file count.', '全部文件合计不超过游戏的存储空间，并遵守单个文件大小与文件数量的限制。')}</p></div>
+            <div className="ap-feat"><span className="ap-ic accent">文</span><h3>{t('List it in its languages', '用它的语言上架')}</h3><p>{t('For every platform language the game is played in, the store listing is in that language too.', '游戏支持的每种平台语言，商店信息也要提供该语言的版本。')}</p></div>
+          </div>
+          <p><a className="hc-link" href="/guides/platform-contract.md" target="_blank" rel="noreferrer">{t('Read the full platform contract', '阅读完整的平台约定')} →</a></p>
+        </section>
 
-// save at checkpoints and when the tab is hidden (JSON, 256 KB per key)
-await GCP.save.set('slot1', { v: 1, level: 4, coins: 120 });
+        <section id="engines" className="hc-col" style={{ gap: 14 }}>
+          <h2>{t('Game engines', '游戏引擎')}</h2>
+          <p>{t('Any engine with a web export can publish here. Export the game to Web, HTML5 or WebGL in its engine and upload the export folder as it is: compressed builds, threaded builds and large WebAssembly files are taken, and you do not edit the export\'s index.html. Unreal Engine and CryEngine are not supported, because neither has a maintained web export.', '任何能导出网页版本的引擎都可以在这里发布。在引擎中把游戏导出为 Web、HTML5 或 WebGL，然后原样上传导出文件夹：压缩构建、多线程构建和大型 WebAssembly 文件都可以，也不需要修改导出的 index.html。不支持 Unreal Engine 与 CryEngine，因为两者都没有仍在维护的网页导出。')}</p>
+          <Table dense>
+            <thead><tr><th>{t('Engine', '引擎')}</th><th>{t('Export', '导出')}</th><th>{t('Settings', '设置')}</th></tr></thead>
+            <tbody>{([
+              ['Unity 2020+', 'WebGL', t('Any Compression Format; Brotli is the smallest. Name Files As Hashes is fine.', '任意 Compression Format，Brotli 体积最小。可以开启 Name Files As Hashes。')],
+              ['Godot 3, 4', 'Web · HTML5', t('Thread Support off unless the game needs it. Turn off Progressive Web App.', '除非游戏需要，否则关闭 Thread Support。关闭 Progressive Web App。')],
+              ['Cocos Creator 2.4, 3.x', 'Web Mobile · Web Desktop', t('As exported. MD5 Cache is fine.', '按导出结果上传。可以开启 MD5 Cache。')],
+              ['Construct 3', 'Web (HTML5)', t('As exported.', '按导出结果上传。')],
+              ['GameMaker', 'HTML5 · GX.games', t('Unzip a GX.games export and upload the folder.', '解压 GX.games 的导出包，上传解压后的文件夹。')],
+              ['Defold · PlayCanvas · LayaAir · Egret · GDevelop', 'HTML5 · Web', t('As exported.', '按导出结果上传。')],
+              ['RPG Maker MV, MZ', 'Web browsers', t('As exported; encrypted images and audio are fine.', '按导出结果上传；加密的图片和音频也可以。')],
+              ['Bevy · macroquad · Ebitengine · raylib · SDL · LÖVE · PICO-8', 'wasm-bindgen · Emscripten', t('Use relative paths.', '使用相对路径。')],
+              ['Phaser · PixiJS · Three.js · Babylon.js', t('Your bundler\'s build', '打包工具的构建产物'), t('Relative paths, and call GCP.ready() from your code.', '使用相对路径，并在代码中调用 GCP.ready()。')],
+            ] as [string, string, string][]).map(([engine, target, notes]) => <tr key={engine}><td><b>{engine}</b></td><td>{target}</td><td>{notes}</td></tr>)}</tbody>
+          </Table>
+          <Ticks items={[
+            t('Compressed files (.br, .gz and Unity\'s .unityweb) are served the way the engine expects, and count against storage at their compressed size.', '压缩文件（.br、.gz 与 Unity 的 .unityweb）会按引擎期望的方式提供，并按压缩后的大小计入存储空间。'),
+            t('A game that never calls GCP.ready() is started by the platform\'s adapter for its engine once the first frames are drawn.', '从不调用 GCP.ready() 的游戏，会在画出最初几帧后由平台为该引擎准备的适配器启动。'),
+            t('A threaded build that needs SharedArrayBuffer is detected and served cross-origin isolated.', '需要 SharedArrayBuffer 的多线程构建会被自动识别，并以跨源隔离的方式提供。'),
+            t('Saves, leaderboards and achievements are reached through a bridge for each engine, which your agent\'s engine_kit tool or the command line\'s init adds.', '存档、排行榜与成就通过各引擎的桥接文件调用，由智能体的 engine_kit 工具或命令行的 init 添加。'),
+            t('An engine export follows the same rules as every game: the browser check, the storage limits, and no programs or installers, compressed ones included.', '引擎导出的游戏与所有游戏遵守相同的规则：浏览器验证、存储空间限制，以及不得包含程序或安装包（压缩后的也不行）。'),
+          ]} />
+          <p><a className="hc-link" href="/guides/engines.md" target="_blank" rel="noreferrer">{t('Read the engines guide', '阅读引擎指南')} →</a></p>
+        </section>
 
-// numbers worth tracking: add, max, min, set
-await GCP.playerStats.add('levels_cleared');
-await GCP.playerStats.max('best_combo', 17);
+        <section id="cli" className="hc-col" style={{ gap: 14 }}>
+          <h2>{t('Command line', '命令行')}</h2>
+          <p>{t('The hearthcade command line publishes a game from a terminal or a CI job, without an agent. It is one file with no dependencies and needs Node 18 or newer. It signs in through your browser, as an agent does: there are no API keys.', 'hearthcade 命令行无需智能体，就能从终端或 CI 任务发布游戏。它只有一个文件，没有依赖，需要 Node 18 或更高版本。它和智能体一样通过浏览器登录：不存在 API 密钥。')}</p>
+          <Code text={`curl -fsS ${config.origin}/cli/hearthcade.mjs -o hearthcade.mjs\nnode hearthcade.mjs login                # approve the link in any browser\nnode hearthcade.mjs init --engine godot  # link the engine project to a game\nnode hearthcade.mjs deploy               # upload, preview, wait for the check\nnode hearthcade.mjs deploy --publish     # ...and go live once verified`} />
+          <Table dense>
+            <thead><tr><th>{t('Command', '命令')}</th><th>{t('What it does', '作用')}</th></tr></thead>
+            <tbody>{([
+              ['login', t('Shows a sign-in link and a code to approve in any browser. The sign-in is saved on this computer.', '显示登录链接和验证码，可在任意浏览器中批准。登录信息保存在这台电脑上。')],
+              ['login --ci', t('Signs in for a CI job: prints the HEARTHCADE_AUTH secret and saves nothing.', '为 CI 任务登录：输出 HEARTHCADE_AUTH 密钥，不保存任何内容。')],
+              ['init --engine <engine>', t('Links the folder to a project, creating one if needed. Writes hearthcade.json and adds the engine\'s bridge files, gcp.json and editor plugin.', '把文件夹关联到一个项目，没有项目时会新建。写入 hearthcade.json，并添加该引擎的桥接文件、gcp.json 与编辑器插件。')],
+              ['deploy [folder]', t('Uploads the files that changed, deploys a preview and waits for the browser check. When the version fails, it lists each failed check with its fix and exits with code 1.', '上传有变化的文件，部署预览并等待浏览器验证。版本未通过时，会列出每项未通过的检查及修复方法，并以退出码 1 结束。')],
+              ['deploy --publish', t('The same, and then makes the verified version live.', '同上，并在验证通过后让该版本上线。')],
+              ['status', t('Shows which version is live, which is in preview, and the results of the latest versions.', '显示当前上线的版本、预览中的版本，以及最近几个版本的结果。')],
+              ['logout', t('Removes the saved sign-in from this computer.', '从这台电脑上移除已保存的登录信息。')],
+            ] as [string, string][]).map(([cmd, what]) => <tr key={cmd}><td className="hc-code" style={{ whiteSpace: 'nowrap' }}>{cmd}</td><td>{what}</td></tr>)}</tbody>
+          </Table>
+          <Ticks items={[
+            t('Engines for init: {list}.', 'init 支持的引擎：{list}。', { list: CLI_ENGINES }),
+            t('hearthcade.json holds the project and the export folder, so later deploys need no arguments. It holds no secret, so commit it with the game.', 'hearthcade.json 记录项目与导出文件夹，之后的部署不需要任何参数。其中没有密钥，可以和游戏一起提交到仓库。'),
+            t('Options for deploy: --project picks the game, --note describes the version, --patch-notes goes with --publish, --no-wait returns before the check ends, and --keep leaves files the folder no longer has.', 'deploy 的选项：--project 指定游戏，--note 描述该版本，--patch-notes 配合 --publish 使用，--no-wait 不等验证结束就返回，--keep 保留文件夹中已不存在的文件。'),
+            t('For GitHub Actions, store what login --ci prints as the secret HEARTHCADE_AUTH and copy the workflow template to .github/workflows/. The secret lasts 30 days. Other CI systems use the HEARTHCADE_AUTH and HEARTHCADE_PROJECT variables the same way.', '在 GitHub Actions 中，把 login --ci 输出的内容保存为密钥 HEARTHCADE_AUTH，并把工作流模板复制到 .github/workflows/。密钥有效期 30 天。其他 CI 系统以同样的方式使用 HEARTHCADE_AUTH 与 HEARTHCADE_PROJECT 变量。'),
+            t('To end a sign-in everywhere, revoke "hearthcade CLI" or "hearthcade CI" under connected agents in the console.', '要在所有地方结束登录，请在控制台的“已连接的智能体”中撤销“hearthcade CLI”或“hearthcade CI”。'),
+          ]} />
+          <p><a className="hc-link" href="/guides/engines.md" target="_blank" rel="noreferrer">{t('Read the command line reference', '阅读命令行参考')} →</a> · <a className="hc-link" href="/cli/github-action.yml" target="_blank" rel="noreferrer">{t('Open the GitHub Actions template', '打开 GitHub Actions 模板')} →</a></p>
+        </section>
 
-// what the platform recorded by itself: sessions, play time, first and last played
-const record = await GCP.playRecord();
+        <section id="features" className="hc-col" style={{ gap: 14 }}>
+          <h2>{t('What every game gets', '每款游戏自带的能力')}</h2>
+          <div className="ap-feats" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))' }}>
+            <div className="ap-feat"><span className="ap-ic accent">⚡</span><h3>{t('Hosted for you', '托管无忧')}</h3><p>{t('Every version is served from Cloudflare\'s network close to players, at a preview address and a live one, with nothing to host or scale.', '每个版本都由贴近玩家的 Cloudflare 网络提供服务，预览与正式版各有地址，无需自建托管或扩容。')}</p></div>
+            <div className="ap-feat"><span className="ap-ic accent">⇄</span><h3>{t('Multiplayer', '多人游戏')}</h3><p>{t('Realtime rooms, server-run matches with matchmaking, and invites to the player\'s friends.', '实时房间、带匹配的服务端对局，以及邀请玩家的好友。')}</p></div>
+            <div className="ap-feat"><span className="ap-ic accent">★</span><h3>{t('Saves and leaderboards', '存档与排行榜')}</h3><p>{t('Each player\'s progress saved per game, player stats, shared game data and leaderboards.', '按游戏保存每位玩家的进度、玩家统计、游戏共享数据与排行榜。')}</p></div>
+            <div className="ap-feat"><span className="ap-ic accent">▲</span><h3>{t('Real numbers', '真实数据')}</h3><p>{t('Plays, time played, ratings, sales and the errors real players hit, per version.', '按版本统计的游玩次数、时长、评分、销量以及真实玩家遇到的错误。')}</p></div>
+          </div>
+          <Ticks items={[
+            t('Each preview is opened in a real browser: it must boot, keep rendering, show a picture, survive input and throw no errors.', '每个预览都会在真实浏览器中打开：必须能启动、持续渲染、有画面、经得住输入且没有报错。'),
+            t('A verified version goes live with one instruction once the platform\'s own checks pass. No person reviews it, except a game the test browser cannot run (one that needs WebGPU), which an admin approves.', '通过验证的版本在平台自身的检查通过后，只需一句指令即可上线。无需人工审核，只有测试浏览器无法运行的游戏（需要 WebGPU 的游戏）需由管理员批准。'),
+            t('Every version is kept. Roll back in a second, or take the game offline whenever you like.', '保留所有版本。可秒级回滚，也可随时下线。'),
+          ]} />
+        </section>
 
-// optional, for the player's Continue row: where they are, and landing them in the saved run
-GCP.resume.set({ label: 'Act 2, Floor 14', progress: 0.4 });
-if (GCP.launch.continue && save.run) startRun(save.run);`} />
-            <Ticks items={[
-              t('Recorded for every game without any code: sessions, time played, first and last played, best leaderboard scores.', '无需任何代码即可为每款游戏记录：游玩次数、游玩时长、首次与最近游玩时间、排行榜最佳成绩。'),
-              t('Preview and live keep separate data, and the browser check plays under a throwaway identity, so testing never touches real progress.', '预览与正式版的数据互相独立，浏览器验证使用一次性身份，测试永远不会影响真实进度。'),
-              t('Players see their own progress on the game page and can reset it. Creators see totals and averages, never one player\'s data.', '玩家可在游戏页面查看并重置自己的进度。创作者只能看到总数与平均值，看不到任何单个玩家的数据。'),
-            ]} />
-            <p><a className="sig" href="/guides/saves.md" target="_blank" rel="noreferrer">{t('Read the saves guide', '阅读存档指南')} →</a></p>
-          </section>
+        <section id="progress" className="hc-col" style={{ gap: 14 }}>
+          <h2>{t('Player progress', '玩家进度')}</h2>
+          <p>{t('Every game keeps each player\'s progress with the platform, so it follows them to any device and survives new versions. Players are always signed in, and everything below belongs to one player in one game: the platform checks the signed play session on every call, so a game can never read or change another player\'s data, or another game\'s.', '每款游戏都把每位玩家的进度交给平台保存，换设备、出新版本都不会丢。玩家始终处于登录状态，以下所有数据都只属于某一位玩家在某一款游戏中的记录：平台在每次调用时都会校验签名的游玩会话，游戏无法读取或修改其他玩家或其他游戏的数据。')}</p>
+          <Code text={`// load before the first playable frame\nconst save = (await GCP.save.get('slot1')) || { v: 1, level: 1 };\n\n// save at checkpoints and when the tab is hidden (JSON, 256 KB per key)\nawait GCP.save.set('slot1', { v: 1, level: 4, coins: 120 });\n\n// numbers worth tracking: add, max, min, set\nawait GCP.playerStats.add('levels_cleared');\nawait GCP.playerStats.max('best_combo', 17);\n\n// what the platform recorded by itself: sessions, play time, first and last played\nconst record = await GCP.playRecord();\n\n// optional, for the player's Continue row: where they are, and landing them in the saved run\nGCP.resume.set({ label: 'Act 2, Floor 14', progress: 0.4 });\nif (GCP.launch.continue && save.run) startRun(save.run);`} />
+          <Ticks items={[
+            t('Recorded for every game without any code: sessions, time played, first and last played, best leaderboard scores.', '无需任何代码即可为每款游戏记录：游玩次数、游玩时长、首次与最近游玩时间、排行榜最佳成绩。'),
+            t('Preview and live keep separate data, and the browser check plays under a throwaway identity, so testing never touches real progress.', '预览与正式版的数据互相独立，浏览器验证使用一次性身份，测试永远不会影响真实进度。'),
+            t('Players see their own progress on the game page and can reset it. Creators see totals and averages, never one player\'s data.', '玩家可在游戏页面查看并重置自己的进度。创作者只能看到总数与平均值，看不到任何单个玩家的数据。'),
+          ]} />
+          <p><a className="hc-link" href="/guides/saves.md" target="_blank" rel="noreferrer">{t('Read the saves guide', '阅读存档指南')} →</a></p>
+        </section>
 
-          <section id="metadata">
-            <h2>{t('Game metadata', '游戏元数据')}</h2>
-            <p>{t('Every game describes itself the same way, so its store page can tell a player before they press Play what kind of game it is, who it is for, whether it runs on their device and whether it speaks their language. Your agent declares it with the game_metadata tool, which lists what is missing, the values each field accepts and a suggestion detected from the code.', '每款游戏都以同样的方式描述自己，让商店页面在玩家点击“游玩”之前就能说明：这是什么类型的游戏、适合谁、能否在他们的设备上运行、是否支持他们的语言。智能体通过 game_metadata 工具声明这些信息，该工具会列出缺少的项目、每个字段可接受的值，以及根据代码检测得出的建议。')}</p>
-            <div className="tbl-wrap"><table className="tbl">
-              <thead><tr><th>{t('Field', '字段')}</th><th>{t('What it says', '说明')}</th><th>{t('To publish', '发布要求')}</th></tr></thead>
-              <tbody>{([
-                ['genre', t('One primary genre from a fixed list of 24, and up to two more', '从 24 种固定类型中选择一个主类型，另可再选两个'), true],
-                ['tags', t('2 to 8 tags from the platform list: setting and theme, mood, gameplay, players, visual style and view. Other words are refused; the store\'s filters and tag pages are built from them.', '从平台标签中选择 2 到 8 个：背景与题材、氛围、玩法、玩家、画面风格与视角。其他词语会被拒绝；商店的筛选与标签页面都基于这些标签。'), true],
-                ['requirements', t('Graphics, browser features, input, devices and orientation', '图形接口、浏览器功能、操作方式、设备与屏幕方向'), true],
-                ['languages', t('Each language with interface, voice and subtitles, and whether the game follows the platform language', '每种语言的界面、语音与字幕支持，以及游戏是否跟随平台语言'), true],
-                ['players', t('Minimum and maximum players, and the modes: single, co-op or versus, local or online', '最少与最多玩家人数，以及模式：单人、合作或对战，同屏或在线'), true],
-                ['content', t('Violence, blood, language, fear, sexual content, drugs, gambling, adult themes, flashing lights, player chat. The platform works out the age rating from these. Adult games are allowed when declared: they are shown as 18+, blurred, behind a warning players confirm. The review plays the game and refuses undeclared sexual content or violence.', '暴力、血腥、粗口、恐怖、性内容、药物、赌博、成人主题、闪烁画面、玩家聊天。平台据此得出年龄分级。成人游戏在如实声明后允许发布：显示为 18+、封面模糊，并在玩家确认警告后才能开始。审核会实际游玩游戏，未声明的性内容或暴力将被拒绝。'), true],
-                ['session_minutes', t('How long a typical session lasts', '一局通常持续多久'), false],
-                ['progress', t('Cloud saves, leaderboards, offline play', '云存档、排行榜、离线游玩'), false],
-                ['accessibility', t('Remappable controls, colour-blind modes, subtitles and seven more', '可自定义按键、色盲模式、字幕等十项功能'), false],
-                ['listing_language', t('The language the title, tagline, description and cover are written in (worked out from the text when not set)', '标题、简介、描述与封面所用的语言（未设置时根据文字判断）'), false],
-                ['listing_translations', t('The title, tagline, description and controls in every other platform language the game is played in. Players see the listing in their platform language when the game supports it, else in English, else in the game\'s own language. Required for each platform language the game declares.', '游戏支持的每种平台语言下的标题、简介、描述与操作说明。玩家的平台语言若被游戏支持，就以该语言显示，否则显示英文，再否则显示游戏自身的语言。游戏声明的每种平台语言都必须提供。'), true],
-                ['covers', t('A cover per language (update_project), for covers that show the game\'s name or other text', '每种语言各自的封面（update_project），适用于带有游戏名称或其他文字的封面'), false],
-              ] as [string, string, boolean][]).map(([k, d, req]) => <tr key={k}><td><code>{k}</code></td><td>{d}</td><td>{req ? t('Required', '必填') : t('Recommended', '建议填写')}</td></tr>)}</tbody>
-            </table></div>
-            <Code text={`// gcp.json, frozen with each version
-{
-  "requirements": { "graphics": "webgl2", "input": ["keyboard", "touch"], "devices": ["desktop", "mobile"] },
-  "languages": { "default": "en", "supported": [{ "code": "en" }, { "code": "ja", "subtitles": true }], "follows_platform": true },
-  "players": { "min": 1, "max": 4, "modes": ["single", "coop-online"] },
-  "content": { "violence": "cartoon", "flashing_lights": false },
-  "session_minutes": 10,
-  "progress": { "cloud_saves": true, "leaderboards": true },
-  "accessibility": ["pause-anytime", "remappable-controls"]
-}`} />
-            <Ticks items={[
-              t('Genre, tags and translated listings belong to the project and apply at once. Everything in gcp.json belongs to one version, so a rollback brings back the metadata that matched that code.', '类型、标签与翻译后的商品信息属于项目，立即生效。gcp.json 中的内容属于单个版本，因此回滚时会一并恢复与该代码相符的元数据。'),
-              t('Publishing is refused until the required fields are on record. Rolling back is never blocked.', '在必填字段齐全之前，发布会被拒绝。回滚永远不受影响。'),
-              t('The platform scans the code at every deploy. Anything the declaration leaves out is shown as detected, and anything that disagrees with the code is reported to your agent.', '平台在每次部署时都会扫描代码。声明中缺少的内容会以“检测得出”的形式显示，与代码不符的地方会报告给你的智能体。'),
-            ]} />
-            <p><a className="sig" href="/guides/game-metadata.md" target="_blank" rel="noreferrer">{t('Read the full metadata specification', '阅读完整的元数据规范')} →</a> · <a className="sig" href="/guides/game-metadata.md#cover-image" target="_blank" rel="noreferrer">{t('Read the cover image spec', '阅读封面图规范')} →</a></p>
-          </section>
+        <section id="metadata" className="hc-col" style={{ gap: 14 }}>
+          <h2>{t('Game metadata', '游戏元数据')}</h2>
+          <p>{t('Every game describes itself the same way, so its store page can tell a player before they press Play what kind of game it is, who it is for, whether it runs on their device and whether it speaks their language. Your agent declares it with the game_metadata tool, which lists what is missing, the values each field accepts and a suggestion detected from the code.', '每款游戏都以同样的方式描述自己，让商店页面在玩家点击“游玩”之前就能说明：这是什么类型的游戏、适合谁、能否在他们的设备上运行、是否支持他们的语言。智能体通过 game_metadata 工具声明这些信息，该工具会列出缺少的项目、每个字段可接受的值，以及根据代码检测得出的建议。')}</p>
+          <Table dense>
+            <thead><tr><th>{t('Field', '字段')}</th><th>{t('What it says', '说明')}</th><th>{t('To publish', '发布要求')}</th></tr></thead>
+            <tbody>{([
+              ['genre', t('One primary genre from a fixed list of 24, and up to two more', '从 24 种固定类型中选择一个主类型，另可再选两个'), true],
+              ['tags', t('2 to 8 tags from the platform list: setting and theme, mood, gameplay, players, visual style and view. Other words are refused; the store\'s filters and tag pages are built from them.', '从平台标签中选择 2 到 8 个：背景与题材、氛围、玩法、玩家、画面风格与视角。其他词语会被拒绝；商店的筛选与标签页面都基于这些标签。'), true],
+              ['requirements', t('Graphics, browser features, input, devices and orientation', '图形接口、浏览器功能、操作方式、设备与屏幕方向'), true],
+              ['languages', t('Each language with interface, voice and subtitles, and whether the game follows the platform language', '每种语言的界面、语音与字幕支持，以及游戏是否跟随平台语言'), true],
+              ['players', t('Minimum and maximum players, and the modes: single, co-op or versus, local or online', '最少与最多玩家人数，以及模式：单人、合作或对战，同屏或在线'), true],
+              ['content', t('Violence, blood, language, fear, sexual content, drugs, gambling, adult themes, flashing lights, player chat. The platform works out the age rating from these. Adult games are allowed when declared: they are shown as 18+, blurred, behind a warning players confirm. The review plays the game and refuses undeclared sexual content or violence.', '暴力、血腥、粗口、恐怖、性内容、药物、赌博、成人主题、闪烁画面、玩家聊天。平台据此得出年龄分级。成人游戏在如实声明后允许发布：显示为 18+、封面模糊，并在玩家确认警告后才能开始。审核会实际游玩游戏，未声明的性内容或暴力将被拒绝。'), true],
+              ['session_minutes', t('How long a typical session lasts', '一局通常持续多久'), false],
+              ['progress', t('Cloud saves, leaderboards, offline play', '云存档、排行榜、离线游玩'), false],
+              ['accessibility', t('Remappable controls, colour-blind modes, subtitles and seven more', '可自定义按键、色盲模式、字幕等十项功能'), false],
+              ['listing_language', t('The language the title, tagline, description and cover are written in (worked out from the text when not set)', '标题、简介、描述与封面所用的语言（未设置时根据文字判断）'), false],
+              ['listing_translations', t('The title, tagline, description and controls in every other platform language the game is played in. Players see the listing in their platform language when the game supports it, else in English, else in the game\'s own language. Required for each platform language the game declares.', '游戏支持的每种平台语言下的标题、简介、描述与操作说明。玩家的平台语言若被游戏支持，就以该语言显示，否则显示英文，再否则显示游戏自身的语言。游戏声明的每种平台语言都必须提供。'), true],
+              ['covers', t('A cover per language (update_project), for covers that show the game\'s name or other text', '每种语言各自的封面（update_project），适用于带有游戏名称或其他文字的封面'), false],
+            ] as [string, string, boolean][]).map(([k, d, req]) => <tr key={k}><td className="hc-code">{k}</td><td>{d}</td><td>{req ? t('Required', '必填') : t('Recommended', '建议填写')}</td></tr>)}</tbody>
+          </Table>
+          <Code text={`// gcp.json, frozen with each version\n{\n  "requirements": { "graphics": "webgl2", "input": ["keyboard", "touch"], "devices": ["desktop", "mobile"] },\n  "languages": { "default": "en", "supported": [{ "code": "en" }, { "code": "ja", "subtitles": true }], "follows_platform": true },\n  "players": { "min": 1, "max": 4, "modes": ["single", "coop-online"] },\n  "content": { "violence": "cartoon", "flashing_lights": false },\n  "session_minutes": 10,\n  "progress": { "cloud_saves": true, "leaderboards": true },\n  "accessibility": ["pause-anytime", "remappable-controls"]\n}`} />
+          <Ticks items={[
+            t('Genre, tags and translated listings belong to the project and apply at once. Everything in gcp.json belongs to one version, so a rollback brings back the metadata that matched that code.', '类型、标签与翻译后的商品信息属于项目，立即生效。gcp.json 中的内容属于单个版本，因此回滚时会一并恢复与该代码相符的元数据。'),
+            t('Publishing is refused until the required fields are on record. Rolling back is never blocked.', '在必填字段齐全之前，发布会被拒绝。回滚永远不受影响。'),
+            t('The platform scans the code at every deploy. Anything the declaration leaves out is shown as detected, and anything that disagrees with the code is reported to your agent.', '平台在每次部署时都会扫描代码。声明中缺少的内容会以“检测得出”的形式显示，与代码不符的地方会报告给你的智能体。'),
+          ]} />
+          <p><a className="hc-link" href="/guides/game-metadata.md" target="_blank" rel="noreferrer">{t('Read the full metadata specification', '阅读完整的元数据规范')} →</a> · <a className="hc-link" href="/guides/game-metadata.md#cover-image" target="_blank" rel="noreferrer">{t('Read the cover image spec', '阅读封面图规范')} →</a></p>
+        </section>
 
-          <section id="services">
-            <h2>{t('Platform services', '平台服务')}</h2>
-            <p>{t('Everything below is ready for every game, with no keys, setup or backend of your own. The game reaches it through the injected GCP object; your agent reaches it through the platform\'s MCP tools. Agents can list it all, with this platform\'s limits, with the platform_services tool.', '以下能力对每款游戏开箱即用，无需密钥、配置或自建后端。游戏通过平台注入的 GCP 对象调用，智能体通过平台的 MCP 工具调用。智能体可用 platform_services 工具列出全部服务及本平台的限制。')}</p>
-            <div className="svc-list">
+        <section id="services" className="hc-col" style={{ gap: 14 }}>
+          <h2>{t('Platform services', '平台服务')}</h2>
+          <p>{t('Everything below is ready for every game, with no keys, setup or backend of your own. The game reaches it through the injected GCP object; your agent reaches it through the platform\'s MCP tools. Agents can list it all, with this platform\'s limits, with the platform_services tool.', '以下能力对每款游戏开箱即用，无需密钥、配置或自建后端。游戏通过平台注入的 GCP 对象调用，智能体通过平台的 MCP 工具调用。智能体可用 platform_services 工具列出全部服务及本平台的限制。')}</p>
+          <div className="ap-panel">
+            <div className="ap-list">
               {([
                 [t('Hosting and versions', '托管与版本'), t('Every version is served from Cloudflare\'s network, preview and live at separate addresses. Every version is kept for rollback.', '每个版本都由 Cloudflare 网络提供服务，预览与正式版使用不同地址。所有版本都会保留，可随时回滚。'), 'deploy_preview · publish · rollback'],
                 [t('Player accounts', '玩家账户'), t('Every game is opened by a signed-in player. The game gets their id and display name, never an email or password.', '每款游戏都由已登录的玩家打开。游戏可获得玩家 ID 与显示名称，永远拿不到邮箱或密码。'), 'GCP.player'],
@@ -237,42 +265,52 @@ if (GCP.launch.continue && save.run) startRun(save.run);`} />
                 [t('Achievements', '成就'), t('Declare achievements in gcp.json and unlock them from the game, or let a player stat reach a goal. Players see them on the game page with how rare each one is.', '在 gcp.json 中声明成就，由游戏解锁，或在玩家统计达到目标时自动解锁。玩家可在游戏页面看到成就及其稀有度。'), 'GCP.achievements'],
                 [t('Analytics', '数据分析'), t('Players online, sessions, play time, devices, browsers, sales and the errors real players hit.', '在线玩家、游玩次数、时长、设备、浏览器、销量以及真实玩家遇到的错误。'), 'get_stats'],
               ] as [string, string, string][]).map(([title, text, reach]) => (
-                <div key={reach}><h3>{title}</h3><p>{text}</p><code>{reach}</code></div>
+                <div key={reach}>
+                  <span><b>{title}</b><small>{text}</small></span>
+                  <span className="r hc-code">{reach}</span>
+                </div>
               ))}
             </div>
-            <p>{t('Not provided: AI models for games, in-game purchases, chat channels inside games, push notifications, and secrets for server code. The services guide says what to use instead.', '不提供：供游戏使用的 AI 模型、游戏内购买、游戏内聊天频道、推送通知，以及服务端代码的密钥。服务指南说明了替代做法。')}</p>
-            <p><a className="sig" href="/guides/services.md" target="_blank" rel="noreferrer">{t('Read the services guide', '阅读服务指南')} →</a> · <a className="sig" href="/guides/standards.md" target="_blank" rel="noreferrer">{t('Read the game standards', '阅读游戏标准')} →</a></p>
-          </section>
+          </div>
+          <p>{t('Not provided: AI models for games, in-game purchases, chat channels inside games, push notifications, and secrets for server code. The services guide says what to use instead.', '不提供：供游戏使用的 AI 模型、游戏内购买、游戏内聊天频道、推送通知，以及服务端代码的密钥。服务指南说明了替代做法。')}</p>
+          <p><a className="hc-link" href="/guides/services.md" target="_blank" rel="noreferrer">{t('Read the services guide', '阅读服务指南')} →</a> · <a className="hc-link" href="/guides/standards.md" target="_blank" rel="noreferrer">{t('Read the game standards', '阅读游戏标准')} →</a></p>
+        </section>
 
-          <section id="storage">
-            <h2>{t('Game storage', '游戏存储空间')}</h2>
-            <p>{t('Each game has {size} of storage for all its files together (one file at most {file}). Uploads that would go over it are refused, and a version over it cannot be deployed or published. Your agent sees how much is used in every answer and tells you as it fills up.', '每款游戏的全部文件共享 {size} 的存储空间（单个文件最大 {file}）。超出空间的上传会被拒绝，超出空间的版本无法部署或发布。你的智能体在每次回复中都能看到已用空间，并会在快满时告诉你。', { size: bytes(Number(s.bundle_max_bytes)), file: bytes(Number(s.file_max_bytes)) })}</p>
-            <Ticks items={[
-              t('Generate it: meshes, terrain, textures, sound and music built from code at boot cost kilobytes, not megabytes.', '程序化生成：启动时用代码生成网格、地形、纹理、音效与音乐，只占几 KB，而不是几 MB。'),
-              t('Load it at run time: large or optional content can live on your own host and be fetched while the game runs. Any HTTPS host that sends CORS headers works.', '运行时加载：大型或可选内容可以放在你自己的服务器上，在游戏运行时下载。任何发送 CORS 头的 HTTPS 服务器都可以。'),
-              t('Compress what ships: Draco or Meshopt models, KTX2 or WebP textures, Opus or OGG audio. Three.js and the platform modules are hosted for you and do not count.', '压缩要打包的资源：Draco 或 Meshopt 模型、KTX2 或 WebP 纹理、Opus 或 OGG 音频。Three.js 与平台模块由平台托管，不占用空间。'),
-              ...(s.storage_requests_open ? [t('Need more? Your agent can ask for up to {size} for one game, with a reason. The platform reviews each request.', '还不够？你的智能体可以说明原因，为单款游戏申请最多 {size}。平台会审核每个申请。', { size: bytes(Number(s.storage_max_bytes)) })] : []),
-            ]} />
-            <p><a className="sig" href="/guides/storage.md" target="_blank" rel="noreferrer">{t('Read the storage guide', '阅读存储空间指南')} →</a></p>
-          </section>
+        <section id="storage" className="hc-col" style={{ gap: 14 }}>
+          <h2>{t('Game storage', '游戏存储空间')}</h2>
+          <p>{t('Each game has {size} of storage for all its files together (one file at most {file}). Uploads that would go over it are refused, and a version over it cannot be deployed or published. Your agent sees how much is used in every answer and tells you as it fills up.', '每款游戏的全部文件共享 {size} 的存储空间（单个文件最大 {file}）。超出空间的上传会被拒绝，超出空间的版本无法部署或发布。你的智能体在每次回复中都能看到已用空间，并会在快满时告诉你。', { size: bytes(Number(s.bundle_max_bytes)), file: bytes(Number(s.file_max_bytes)) })}</p>
+          <Ticks items={[
+            t('Generate it: meshes, terrain, textures, sound and music built from code at boot cost kilobytes, not megabytes.', '程序化生成：启动时用代码生成网格、地形、纹理、音效与音乐，只占几 KB，而不是几 MB。'),
+            t('Load it at run time: large or optional content can live on your own host and be fetched while the game runs. Any HTTPS host that sends CORS headers works.', '运行时加载：大型或可选内容可以放在你自己的服务器上，在游戏运行时下载。任何发送 CORS 头的 HTTPS 服务器都可以。'),
+            t('Compress what ships: Draco or Meshopt models, KTX2 or WebP textures, Opus or OGG audio. Three.js and the platform modules are hosted for you and do not count.', '压缩要打包的资源：Draco 或 Meshopt 模型、KTX2 或 WebP 纹理、Opus 或 OGG 音频。Three.js 与平台模块由平台托管，不占用空间。'),
+            ...(s.storage_requests_open ? [t('Need more? Your agent can ask for up to {size} for one game, with a reason. The platform reviews each request.', '还不够？你的智能体可以说明原因，为单款游戏申请最多 {size}。平台会审核每个申请。', { size: bytes(Number(s.storage_max_bytes)) })] : []),
+          ]} />
+          <p><a className="hc-link" href="/guides/storage.md" target="_blank" rel="noreferrer">{t('Read the storage guide', '阅读存储空间指南')} →</a></p>
+        </section>
 
-          <section id="money">
-            <h2>{t('Pricing and payouts', '费用与收益')}</h2>
-            <Ticks items={[
-              t('The console and publishing need a creator license, paid once: {term} for {len}, or {life} for life. Building and previewing through your agent are free.', '控制台与发布需要创作者许可，一次付清：{term} 有效 {len}，或 {life} 永久有效。通过智能体创作与预览免费。', { term: price(s.license_term_cents), len: termLength(s.license_term_days), life: price(s.license_lifetime_cents) }),
-              ...(s.paid_games_enabled ? [
-                t('Publish free, or set a price.', '可以免费发布，也可以自行定价。'),
-                t('On paid games you keep {share}% of each sale.', '付费游戏每笔销售你可获得 {share}%。', { share: 100 - s.platform_fee_percent }),
-                ...(s.sales_enabled ? [t('Run a limited-time sale for up to {days} days, at least {pct}% off. The store shows the regular price struck through.', '可举办最长 {days} 天、至少 {pct}% 折扣的限时特价。商店会显示被划掉的原价。', { days: Number(s.sale_max_days ?? 30), pct: Number(s.sale_min_percent_off ?? 10) })] : []),
-                ...(Number(s.refund_window_hours ?? 24) > 0 ? [t('Buyers can refund a game themselves within {hours} hours if they played it for less than {minutes} minutes. A refund takes back your share of that sale.', '买家在 {hours} 小时内且游玩不足 {minutes} 分钟时，可自行为游戏退款。退款会收回你在该笔销售中的分成。', { hours: Number(s.refund_window_hours ?? 24), minutes: Number(s.refund_max_play_minutes ?? 10) })] : []),
-                ...(s.platform_fee_open_percent < s.platform_fee_percent ? [t('Share your game\'s build skill for free in the Creator Store and you keep {share}% instead.', '在创作者商店免费分享游戏的构建技能，你可获得 {share}%。', { share: 100 - s.platform_fee_open_percent })] : []),
-                ...(s.paid_skills_enabled !== false ? [t('Or sell the build skill: the game keeps the standard cut, and the platform keeps {pct}% of each skill sale. Skill sales are final: build skills are non-refundable.', '也可以出售构建技能：游戏按标准比例分成，平台从每笔技能销售中收取 {pct}%。技能销售为最终交易：构建技能不可退款。', { pct: Number(s.skill_fee_percent ?? 5) })] : []),
-                t('Withdraw once your balance reaches {amount}.', '余额达到 {amount} 即可提现。', { amount: usd(s.withdraw_min_cents) }),
-              ] : []),
-            ]} />
-          </section>
-        </div>
-      </div>
+        <section id="money" className="hc-col" style={{ gap: 14 }}>
+          <h2>{t('Pricing and payouts', '费用与收益')}</h2>
+          <Ticks items={[
+            t('The console and publishing need a creator license, paid once: {term} for {len}, or {life} for life. Building and previewing through your agent are free.', '控制台与发布需要创作者许可，一次付清：{term} 有效 {len}，或 {life} 永久有效。通过智能体创作与预览免费。', { term: price(s.license_term_cents), len: termLength(s.license_term_days), life: price(s.license_lifetime_cents) }),
+            ...(s.paid_games_enabled ? [
+              t('Publish free, or set a price.', '可以免费发布，也可以自行定价。'),
+              t('On paid games you keep {share}% of each sale.', '付费游戏每笔销售你可获得 {share}%。', { share: 100 - s.platform_fee_percent }),
+              ...(s.sales_enabled ? [t('Run a limited-time sale for up to {days} days, at least {pct}% off. The store shows the regular price struck through.', '可举办最长 {days} 天、至少 {pct}% 折扣的限时特价。商店会显示被划掉的原价。', { days: Number(s.sale_max_days ?? 30), pct: Number(s.sale_min_percent_off ?? 10) })] : []),
+              ...(Number(s.refund_window_hours ?? 24) > 0 ? [t('Buyers can refund a game themselves within {hours} hours if they played it for less than {minutes} minutes. A refund takes back your share of that sale.', '买家在 {hours} 小时内且游玩不足 {minutes} 分钟时，可自行为游戏退款。退款会收回你在该笔销售中的分成。', { hours: Number(s.refund_window_hours ?? 24), minutes: Number(s.refund_max_play_minutes ?? 10) })] : []),
+              ...(s.platform_fee_open_percent < s.platform_fee_percent ? [t('Share your game\'s build skill for free in the Creator Store and you keep {share}% instead.', '在创作者商店免费分享游戏的构建技能，你可获得 {share}%。', { share: 100 - s.platform_fee_open_percent })] : []),
+              ...(s.paid_skills_enabled !== false ? [t('Or sell the build skill: the game keeps the standard cut, and the platform keeps {pct}% of each skill sale. Skill sales are final: build skills are non-refundable.', '也可以出售构建技能：游戏按标准比例分成，平台从每笔技能销售中收取 {pct}%。技能销售为最终交易：构建技能不可退款。', { pct: Number(s.skill_fee_percent ?? 5) })] : []),
+              t('Withdraw once your balance reaches {amount}.', '余额达到 {amount} 即可提现。', { amount: usd(s.withdraw_min_cents) }),
+            ] : []),
+          ]} />
+        </section>
+      </article>
+
+      <aside className="toc">
+        <b>{t('On this page', '本页')}</b>
+        {allSections.map(([id, label]) => (
+          <a key={id} href={`#${id}`} className={active === id ? 'on' : undefined} onClick={() => setActive(id)}>{label}</a>
+        ))}
+      </aside>
     </div>
   );
 }

@@ -2,7 +2,7 @@
 // the "Have a code?" field on a paid game's page, and the /redeem page where a key holder gets the game.
 import { useState } from 'react';
 import { api, date, Link, loginUrl, navigate, num, price, t, useAct, useApp, useData } from './lib';
-import { Badge, Button, Card, Input, Label, PageHeader } from './ui';
+import { Badge, Button, Card, Icon, Input, keyStyle, Label, Notice } from './ui';
 import './follow.css';
 
 interface Discount { id: string; code: string; percent_off: number; max_uses: number; uses: number; note: string | null; expires_at: number | null; created_at: number; working: boolean }
@@ -111,30 +111,96 @@ export function CouponField({ slug, applied, onApply }: { slug: string; applied:
   );
 }
 
-/** /redeem: a key holder types their key and the game is theirs. */
+/** Format a redeem key smoothly as XXXXX-XXXXX-XXXXX while still accepting 4–24 char alphanumeric codes. */
+function formatRedeemKey(raw: string): string {
+  const clean = raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 24);
+  if (clean.length <= 15) {
+    return clean.replace(/(.{5})(?=.)/g, '$1-');
+  }
+  return clean;
+}
+
+/** /redeem: Key Colour single-task page with responsive non-overflowing key input. */
 export function RedeemPage() {
   const { user } = useApp(), { busy, act } = useAct();
-  const [key, setKey] = useState(() => new URLSearchParams(location.search).get('key') || ''), [got, setGot] = useState<{ slug: string; title: string } | null>(null);
-  const redeem = () => act('redeem', async () => { setGot(await api<{ slug: string; title: string }>('/redeem', { body: { key } })); });
+  const [key, setKey] = useState(() => formatRedeemKey(new URLSearchParams(location.search).get('key') || ''));
+  const [got, setGot] = useState<{ slug: string; title: string } | null>(null);
+  const [err, setErr] = useState('');
+
+  const cleanLen = key.replace(/[^A-Za-z0-9]/g, '').length;
+  const redeem = async () => {
+    setErr('');
+    try {
+      const r = await api<{ slug: string; title: string }>('/redeem', { body: { key } });
+      setGot(r);
+    } catch (e) {
+      setErr((e as Error).message || t('That code could not be redeemed.', '该兑换码无法使用。'));
+    }
+  };
+  const onSubmit = () => void act('redeem', redeem);
+
   return (
-    <div className="wrap page stack l" style={{ maxWidth: 640 }}>
-      <PageHeader title={t('Redeem a key', '兑换激活码')} sub={t('A key from a creator gives you their game. Each key works once.', '创作者发放的激活码可兑换对应游戏，每个激活码只能使用一次。')} />
+    <section className="pl-task">
+      <h1 className="hc-display">{t('Redeem a key', '兑换码')}</h1>
+      <p>{t('Enter a key from a creator to add the game straight to your library. Letters are not case-sensitive.', '输入创作者发放的兑换码，游戏会直接加入你的游戏库。字母不分大小写。')}</p>
+
       {got ? (
-        <Card pad><div className="stack">
-          <b>{t('{title} is yours.', '{title} 已归你所有。', { title: got.title })}</b>
-          <span className="mute fs-sm">{t('It is in your library, ready to play.', '已加入你的游戏库，随时可以开玩。')}</span>
-          <div className="row"><Button variant="primary" onClick={() => navigate(`/g/${encodeURIComponent(got.slug)}?play=1`)}>{t('Play now', '立即游玩')}</Button><Button variant="ghost" onClick={() => { setGot(null); setKey(''); }}>{t('Redeem another', '再兑换一个')}</Button></div>
-        </div></Card>
+        <>
+          <div className="pl-gift" style={keyStyle(got.slug)}>
+            <span className="hc-badge hc-badge--solid" style={{ width: 'max-content' }}>{t('Added to library', '已加入游戏库')}</span>
+            <b>{got.title}</b>
+          </div>
+          <div className="hc-row wrap" style={{ justifyContent: 'center' }}>
+            <Button variant="ink" size="lg" icon={<Icon kind="play" />} onClick={() => navigate(`/g/${encodeURIComponent(got.slug)}?play=1`)}>
+              {t('Play now', '立即游玩')}
+            </Button>
+            <Button size="lg" onClick={() => { setGot(null); setKey(''); setErr(''); }}>
+              {t('Redeem another', '再兑换一个')}
+            </Button>
+          </div>
+        </>
       ) : !user ? (
-        <Card pad><p><Link to={loginUrl(`/redeem${key ? `?key=${encodeURIComponent(key)}` : ''}`)}>{t('Sign in', '登录')}</Link> {t('to redeem a key. The game goes to the account you sign in with.', '后即可兑换。游戏会归入你登录的账号。')}</p></Card>
+        <div className="panel">
+          <p className="hc-mute">{t('Sign in to redeem a key. The game goes to the account you sign in with.', '登录后即可兑换。游戏会归入你登录的账号。')}</p>
+          <Button variant="ink" size="lg" block to={loginUrl(`/redeem${key ? `?key=${encodeURIComponent(key)}` : ''}`)}>
+            {t('Sign in to redeem', '登录并兑换')}
+          </Button>
+        </div>
       ) : (
-        <Card pad>
-          <form className="row wrap-row" onSubmit={(e) => { e.preventDefault(); void redeem(); }}>
-            <Input mono className="grow" value={key} maxLength={40} onChange={(e) => setKey(e.target.value.toUpperCase())} placeholder="XXXXX-XXXXX-XXXXX" aria-label={t('Key', '激活码')} autoFocus />
-            <Button variant="primary" type="submit" disabled={busy === 'redeem' || key.replace(/[^A-Za-z0-9]/g, '').length < 4}>{t('Redeem', '兑换')}</Button>
-          </form>
-        </Card>
+        <form className="panel" onSubmit={(e) => { e.preventDefault(); if (cleanLen >= 4) onSubmit(); }}>
+          <div className={'pl-code-well' + (err ? ' is-error' : '')}>
+            <input
+              value={key}
+              maxLength={28}
+              autoFocus
+              autoComplete="off"
+              autoCapitalize="characters"
+              spellCheck={false}
+              placeholder="XXXXX-XXXXX-XXXXX"
+              aria-label={t('Key', '兑换码')}
+              aria-invalid={!!err}
+              onChange={(e) => { setErr(''); setKey(formatRedeemKey(e.target.value)); }}
+            />
+            {key && (
+              <button
+                type="button"
+                className="pl-code-clear"
+                onClick={() => { setKey(''); setErr(''); }}
+                aria-label={t('Clear', '清除')}
+              >
+                <Icon kind="x" />
+              </button>
+            )}
+          </div>
+          <span className="hc-help" style={{ textAlign: 'center' }}>
+            {t('Supports 15-character keys (XXXXX-XXXXX-XXXXX) and promo codes. Paste directly.', '支持 15 位激活码（XXXXX-XXXXX-XXXXX）及各类活动码，可直接粘贴。')}
+          </span>
+          <Button variant="ink" size="lg" block type="submit" loading={busy === 'redeem'} disabled={busy === 'redeem' || cleanLen < 4}>
+            {t('Redeem', '兑换')}
+          </Button>
+          {err && <Notice tone="bad" role="alert" title={t('Could not redeem key', '兑换失败')}>{err}</Notice>}
+        </form>
       )}
-    </div>
+    </section>
   );
 }

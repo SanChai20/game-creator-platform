@@ -1,79 +1,101 @@
-// Design tokens (Taste Skill 2.5.1):
-// - hearthcade.com (Play · gaming): "blue-black-cornflower" (Night & Sky Blue) + Anybody / Onest / Martian Mono + soft architectural radius + solid buttons.
-// - creator.hearthcade.com (Creator · software): "white-link-blue" (Sheet & Biro) + Instrument Sans / DM Mono + sharp devtool radius + pill buttons.
-// - ACP Workbench (data-workbench="1"): exact legacy Mineral Alabaster / Obsidian Console + Studio Teal + Bricolage/Geist tokens preserved untouched.
+// HearthCade 2027 · "Key Colour" design tokens:
+// - hearthcade.com (Play): No brand colour of its own; each game brings --key / --on-key / --key-rgb.
+//   Hubot Sans (wide display) + Mona Sans (body) + JetBrains Mono (code). Neutral tone steps, no box borders.
+// - creator.hearthcade.com (Creator) & admin.hearthcade.com (Admin): Quiet software in neutral tone steps,
+//   Mona Sans + JetBrains Mono, single clear blue accent (#2d5bff / night #4d74ff), 12px buttons, 256px sidebar.
+// - ACP Workbench (data-workbench="1"): Exact legacy Mineral Alabaster / Obsidian Console + Studio Teal +
+//   Bricolage Grotesque / Geist / Geist Mono tokens preserved 100% untouched.
 // Plain data and strings only: imported by both the browser app and the Cloudflare Worker.
 
-/** "r, g, b" of a #rrggbb colour, so CSS can use a token at any opacity: rgb(var(--accent-rgb) / .3). */
+/** "r g b" of a #rrggbb colour, so CSS can use a token at any opacity: rgb(var(--accent-rgb) / .3). */
 const rgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(' ');
 
 export interface Theme {
-  paper: string; surface: string; sunk: string; rise: string;
+  paper: string; surface: string; sunk: string; rise: string; high?: string;
   text: string; text2: string; text3: string; edge: string;
   ink: string; ink2: string; ink3: string; onInk: string; onInk2: string; onInk3: string;
   accent: string; accentHi: string; accentLo: string; accentText: string; onAccent: string;
   good: string; bad: string; warn: string; info: string;
+  onText?: string; focusRing?: string;
 }
 
-// ---- Play (hearthcade.com): Taste Skill `blue-black-cornflower` (Night & Sky Blue) ------------
-export const night: Theme = {
-  paper: '#0a0d14', surface: '#131824', sunk: '#06080d', rise: '#1b2233',
-  text: '#e9edf3', text2: '#b3bccb', text3: '#8891a1', edge: '#e9edf3',
-  ink: '#05070c', ink2: '#111622', ink3: '#1c2436', onInk: '#e9edf3', onInk2: '#b3bccb', onInk3: '#8891a1',
-  accent: '#5ab9fc', accentHi: '#87ceff', accentLo: '#359ce8', accentText: '#5ab9fc', onAccent: '#0a0d14',
-  good: '#3ad99c', bad: '#ff6c63', warn: '#f5b342', info: '#5ab9fc',
-};
-
+// ---- Play (hearthcade.com): Key Colour neutrals; action colour is ink itself ------------------
 export const day: Theme = {
-  // Play Daylight mode: crisp blueprint ice paper paired with deep midnight cobalt
-  paper: '#eef3fa', surface: '#ffffff', sunk: '#e0e8f4', rise: '#ffffff',
-  text: '#0a0d14', text2: '#3a4559', text3: '#576378', edge: '#0a0d14',
-  ink: '#0a0d14', ink2: '#131824', ink3: '#1d2536', onInk: '#e9edf3', onInk2: '#b3bccb', onInk3: '#8891a1',
-  accent: '#0f52cc', accentHi: '#276ae4', accentLo: '#0b3ea0', accentText: '#0d47b5', onAccent: '#ffffff',
-  good: '#0c7a52', bad: '#c8281e', warn: '#a8550a', info: '#0f52cc',
+  paper: '#ececef', surface: '#ffffff', rise: '#f6f6f8', sunk: '#e2e2e6', high: '#ffffff',
+  text: '#111114', text2: '#54545e', text3: '#7d7d88', edge: '#111114',
+  ink: '#111114', ink2: '#1c1c21', ink3: '#2a2a31', onInk: '#f6f6f8', onInk2: '#b6b6c0', onInk3: '#8a8a95',
+  accent: '#111114', accentHi: '#2a2a31', accentLo: '#000000', accentText: '#111114', onAccent: '#ffffff',
+  good: '#14804a', bad: '#d1341f', warn: '#a35a00', info: '#2459d6',
+  onText: '#ffffff', focusRing: '#111114',
 };
 
-// ---- Creator (creator.hearthcade.com): Taste Skill `white-link-blue` (Sheet & Biro) -----------
+export const night: Theme = {
+  paper: '#16161a', surface: '#1f1f24', rise: '#29292f', sunk: '#101013', high: '#34343b',
+  text: '#f4f4f6', text2: '#a9a9b3', text3: '#80808b', edge: '#f4f4f6',
+  ink: '#f4f4f6', ink2: '#e6e6ea', ink3: '#d6d6dc', onInk: '#16161a', onInk2: '#4a4a55', onInk3: '#6a6a75',
+  accent: '#f4f4f6', accentHi: '#ffffff', accentLo: '#d6d6dc', accentText: '#f4f4f6', onAccent: '#16161a',
+  good: '#4fd08c', bad: '#ff6f5c', warn: '#f2b33d', info: '#79a6ff',
+  onText: '#16161a', focusRing: '#f4f4f6',
+};
+
+// ---- Creator & Admin (creator.hearthcade.com & admin.hearthcade.com): Quiet software ----------
 export const creatorDayTheme: Theme = {
-  paper: '#ffffff', surface: '#f4f4f4', sunk: '#ebebeb', rise: '#ffffff',
-  text: '#111111', text2: '#444444', text3: '#6b6b6b', edge: '#111111',
-  ink: '#111111', ink2: '#1b1b1e', ink3: '#26262b', onInk: '#ffffff', onInk2: '#c2c5cc', onInk3: '#8f949e',
-  accent: '#1a4be0', accentHi: '#3464f2', accentLo: '#133ab3', accentText: '#1743c9', onAccent: '#ffffff',
-  good: '#0f7a52', bad: '#c8281e', warn: '#a8550a', info: '#1a4be0',
+  paper: '#f3f4f6', surface: '#ffffff', rise: '#fafafb', sunk: '#e9eaee', high: '#ffffff',
+  text: '#15161a', text2: '#565b66', text3: '#80858f', edge: '#15161a',
+  ink: '#15161a', ink2: '#202127', ink3: '#2c2d34', onInk: '#f3f4f6', onInk2: '#b4b8c1', onInk3: '#8b9099',
+  accent: '#2d5bff', accentHi: '#1f4af0', accentLo: '#1a3fd1', accentText: '#2350f0', onAccent: '#ffffff',
+  good: '#14804a', bad: '#d1341f', warn: '#a35a00', info: '#2459d6',
+  onText: '#ffffff', focusRing: '#2d5bff',
 };
 
 export const creatorNightTheme: Theme = {
-  paper: '#0b0d12', surface: '#13161f', sunk: '#07090d', rise: '#1c202d',
-  text: '#f2f4f8', text2: '#b2b8c6', text3: '#858c9c', edge: '#f2f4f8',
-  ink: '#06070a', ink2: '#10131b', ink3: '#191e2b', onInk: '#f2f4f8', onInk2: '#b2b8c6', onInk3: '#858c9c',
-  accent: '#2f64f2', accentHi: '#4e7eff', accentLo: '#204fd0', accentText: '#78a5ff', onAccent: '#ffffff',
-  good: '#38d49a', bad: '#ff6e63', warn: '#f5ad42', info: '#78a5ff',
+  paper: '#121316', surface: '#1b1c20', rise: '#222328', sunk: '#0c0d0f', high: '#2a2b31',
+  text: '#edeef1', text2: '#a5a9b3', text3: '#7c818b', edge: '#edeef1',
+  ink: '#edeef1', ink2: '#dcdde2', ink3: '#cbccd2', onInk: '#121316', onInk2: '#4b4f58', onInk3: '#6b707a',
+  accent: '#4d74ff', accentHi: '#6a8bff', accentLo: '#3a62f0', accentText: '#8aa6ff', onAccent: '#ffffff',
+  good: '#4fd08c', bad: '#ff6f5c', warn: '#f2b33d', info: '#79a6ff',
+  onText: '#121316', focusRing: '#4d74ff',
 };
 
 // ---- Legacy ACP Workbench Shield (100% untouched original Workbench palette) ------------------
 export const workbenchDayTheme: Theme = {
-  paper: '#f4f5f2', surface: '#ffffff', sunk: '#e9ece6', rise: '#ffffff',
+  paper: '#f4f5f2', surface: '#ffffff', sunk: '#e9ece6', rise: '#ffffff', high: '#ffffff',
   text: '#12151a', text2: '#4a515c', text3: '#626b78', edge: '#12151a',
   ink: '#111419', ink2: '#1b2028', ink3: '#272e3a', onInk: '#f3f5f7', onInk2: '#b7c0cc', onInk3: '#8893a4',
   accent: '#0b6e68', accentHi: '#128a83', accentLo: '#085651', accentText: '#09635e', onAccent: '#ffffff',
   good: '#0f7a52', bad: '#c8281e', warn: '#a8550a', info: '#1d5ea8',
+  onText: '#ffffff', focusRing: '#0b6e68',
 };
 
 export const workbenchNightTheme: Theme = {
-  paper: '#0e1116', surface: '#161b23', sunk: '#090c10', rise: '#1e2530',
+  paper: '#0e1116', surface: '#161b23', sunk: '#090c10', rise: '#1e2530', high: '#242c38',
   text: '#f2f5f8', text2: '#b0b9c6', text3: '#838e9e', edge: '#f2f5f8',
   ink: '#080a0e', ink2: '#131820', ink3: '#1f2632', onInk: '#f2f5f8', onInk2: '#b0b9c6', onInk3: '#838e9e',
   accent: '#0f7e77', accentHi: '#1aa097', accentLo: '#0b655f', accentText: '#3ad6c9', onAccent: '#ffffff',
   good: '#38d49a', bad: '#ff6e63', warn: '#f5ad42', info: '#66a8ff',
+  onText: '#0e1116', focusRing: '#3ad6c9',
 };
 
-/** Colours shared across scenes, charts and rarity marks (strictly zero violet/lavender). */
-export const hue = { cream: '#e8f5ff', peach: '#87ceff', flare: '#5ab9fc', wine: '#13315c', lilac: '#3b82f6', plum: '#0a1426', gold: '#e5a41c', mint: '#3ad99c' } as const;
-export const creatorHue = { cream: '#e8efff', peach: '#7da2ff', flare: '#1a4be0', wine: '#0c236b', lilac: '#4d7cff', plum: '#0b1224', gold: '#e09b18', mint: '#28c089' } as const;
-export const creatorDay = { accent: creatorDayTheme.accent, accentHi: creatorDayTheme.accentHi, accentLo: creatorDayTheme.accentLo, accentText: creatorDayTheme.accentText, onAccent: creatorDayTheme.onAccent } as const;
-export const creatorNight = { accent: creatorNightTheme.accent, accentHi: creatorNightTheme.accentHi, accentLo: creatorNightTheme.accentLo, accentText: creatorNightTheme.accentText, onAccent: creatorNightTheme.onAccent } as const;
-export const adminDay = { accent: '#b45309', accentHi: '#d97706', accentLo: '#92400e', accentText: '#92400e', onAccent: '#ffffff' } as const;
-export const adminNight = { accent: '#d97706', accentHi: '#fbbf24', accentLo: '#b45309', accentText: '#fbbf24', onAccent: '#0e1116' } as const;
+/** Colours shared across scenes, charts and rarity marks (lilac is sky blue: strictly zero violet anywhere). */
+export const hue = {
+  cream: '#fff3e3', peach: '#ffb08a', flare: '#e8512a', wine: '#6b1e10',
+  lilac: '#6fb7e8', plum: '#1d2433', gold: '#f2b23a', mint: '#3fbf86',
+} as const;
+export const creatorHue = {
+  cream: '#e8efff', peach: '#7da2ff', flare: '#2d5bff', wine: '#0c236b',
+  lilac: '#6fb7e8', plum: '#1d2433', gold: '#f2b23a', mint: '#3fbf86',
+} as const;
+export const creatorDay = {
+  accent: creatorDayTheme.accent, accentHi: creatorDayTheme.accentHi, accentLo: creatorDayTheme.accentLo,
+  accentText: creatorDayTheme.accentText, onAccent: creatorDayTheme.onAccent,
+} as const;
+export const creatorNight = {
+  accent: creatorNightTheme.accent, accentHi: creatorNightTheme.accentHi, accentLo: creatorNightTheme.accentLo,
+  accentText: creatorNightTheme.accentText, onAccent: creatorNightTheme.onAccent,
+} as const;
+// Admin follows Creator style completely
+export const adminDay = creatorDay;
+export const adminNight = creatorNight;
 
 export const color = { ...day, ...hue, line: 'var(--line)', line2: 'var(--line-2)' } as const;
 
@@ -82,24 +104,24 @@ export const chart = {
   grid: 'var(--line)', axis: 'var(--text-3)', label: 'var(--text-2)', empty: 'var(--sunk)',
 } as const;
 
-// Regional CJK stacks so Han and Hangul glyphs render cleanly beside the Taste Skill Latin display/UI faces.
+// Regional CJK stacks so Han and Hangul glyphs render cleanly beside Hubot Sans / Mona Sans / JetBrains Mono.
 export const CJK = {
   zh: '"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC"',
   'zh-TW': '"PingFang TC", "Microsoft JhengHei", "Noto Sans CJK TC", "Noto Sans TC", "Source Han Sans TC"',
   ja: '"Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Yu Gothic", Meiryo, "Noto Sans CJK JP", "Noto Sans JP", "Source Han Sans JP"',
   ko: '"Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR", "Noto Sans KR", "Source Han Sans KR"',
 } as const;
-const sys = 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", "Helvetica Neue"';
-const monoSys = 'ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas';
+const sys = 'ui-sans-serif, system-ui, -apple-system, "Segoe UI"';
+const monoSys = 'ui-monospace, "SF Mono", Menlo, Consolas';
 
 const makeStacks = (disp: string, body: string, mono: string, cjk: string, first: boolean) => ({
-  display: first ? `"${disp}", ${cjk}, ${sys}, sans-serif` : `"${disp}", ${sys}, ${cjk}, sans-serif`,
+  display: first ? `"${disp}", ${cjk}, ${sys}, sans-serif` : `"${disp}", ${cjk}, ui-sans-serif, system-ui, sans-serif`,
   sans: first ? `"${body}", ${cjk}, ${sys}, sans-serif` : `"${body}", ${sys}, ${cjk}, sans-serif`,
   mono: `"${mono}", ${monoSys}, ${cjk}, monospace`,
 });
 
-const playStacks = (cjk: string, first: boolean) => makeStacks('Anybody', 'Onest', 'Martian Mono', cjk, first);
-const creatorStacks = (cjk: string, first: boolean) => makeStacks('Instrument Sans', 'Instrument Sans', 'DM Mono', cjk, first);
+const playStacks = (cjk: string, first: boolean) => makeStacks('Hubot Sans', 'Mona Sans', 'JetBrains Mono', cjk, first);
+const creatorStacks = (cjk: string, first: boolean) => makeStacks('Mona Sans', 'Mona Sans', 'JetBrains Mono', cjk, first);
 const wbStacks = (cjk: string, first: boolean) => makeStacks('Bricolage Grotesque', 'Geist', 'Geist Mono', cjk, first);
 
 export const font = playStacks(CJK.zh, false);
@@ -109,63 +131,152 @@ const wbFont = wbStacks(CJK.zh, false);
 const fontVars = (f: ReturnType<typeof makeStacks>) => `--font-display:${f.display};--font-sans:${f.sans};--font-mono:${f.mono}`;
 const langPairs = [['zh-CN', CJK.zh], ['zh-TW', CJK['zh-TW']], ['ja', CJK.ja], ['ko', CJK.ko]] as const;
 
+const creatorAdminSel = ':root[data-site="creator"]:not([data-workbench="1"]),:root[data-site="admin"]';
+const creatorAdminNightSel = ':root[data-site="creator"]:not([data-workbench="1"])[data-theme="night"],:root[data-site="admin"][data-theme="night"]';
+
 const LANG_FONTS_CSS =
-  langPairs.map(([tag, cjk]) => `:root:lang(${tag}){${fontVars(playStacks(cjk, true))}}`).join('') +
-  `:root:lang(zh-Hant),:root:lang(zh-HK){${fontVars(playStacks(CJK['zh-TW'], true))}}` +
-  langPairs.map(([tag, cjk]) => `:root[data-site="creator"]:not([data-workbench="1"]):lang(${tag}){${fontVars(creatorStacks(cjk, true))}}`).join('') +
-  `:root[data-site="creator"]:not([data-workbench="1"]):lang(zh-Hant),:root[data-site="creator"]:not([data-workbench="1"]):lang(zh-HK){${fontVars(creatorStacks(CJK['zh-TW'], true))}}` +
+  langPairs.map(([tag, cjk]) => `:root:lang(${tag}){--cjk:${cjk};${fontVars(playStacks(cjk, true))}}`).join('') +
+  `:root:lang(zh-Hant),:root:lang(zh-HK){--cjk:${CJK['zh-TW']};${fontVars(playStacks(CJK['zh-TW'], true))}}` +
+  langPairs.map(([tag, cjk]) => `:root[data-site="creator"]:not([data-workbench="1"]):lang(${tag}),:root[data-site="admin"]:lang(${tag}){--cjk:${cjk};${fontVars(creatorStacks(cjk, true))}}`).join('') +
+  `:root[data-site="creator"]:not([data-workbench="1"]):lang(zh-Hant),:root[data-site="creator"]:not([data-workbench="1"]):lang(zh-HK),:root[data-site="admin"]:lang(zh-Hant),:root[data-site="admin"]:lang(zh-HK){--cjk:${CJK['zh-TW']};${fontVars(creatorStacks(CJK['zh-TW'], true))}}` +
   langPairs.map(([tag, cjk]) => `:root[data-workbench="1"]:lang(${tag}){${fontVars(wbStacks(cjk, true))}}`).join('') +
   `:root[data-workbench="1"]:lang(zh-Hant),:root[data-workbench="1"]:lang(zh-HK){${fontVars(wbStacks(CJK['zh-TW'], true))}}`;
 
 export const size = {
-  xs: '12px', sm: '13.5px', md: '15.5px', lg: '18px', xl: '21px', '2xl': '28px',
-  '3xl': 'clamp(28px, 3vw, 44px)', '4xl': 'clamp(38px, 5vw, 68px)', '5xl': 'clamp(44px, 7.2vw, 96px)',
+  xs: '12px', sm: '13px', md: '15px', lg: '17px', xl: '21px', '2xl': '28px',
+  '3xl': 'clamp(30px, 3.2vw, 44px)', '4xl': 'clamp(40px, 5.6vw, 76px)',
+  '5xl': 'clamp(52px, 8.4vw, 128px)', '6xl': 'clamp(64px, 12vw, 184px)',
 } as const;
 
-export const space = { 1: '4px', 2: '8px', 3: '12px', 4: '16px', 5: '24px', 6: '32px', 7: '48px', 8: '64px', 9: '96px', 10: '128px', 11: '144px' } as const;
-// Play default ("soft" architectural radius from Taste Skill)
-export const radius = { xs: '4px', sm: '6px', md: '10px', lg: '14px', xl: '14px', '2xl': '16px', pill: '999px' } as const;
-export const motion = { ease: 'cubic-bezier(0.2, 0.8, 0.2, 1)', enter: 'cubic-bezier(0.22, 1, 0.36, 1)', drawer: 'cubic-bezier(0.32, 0.72, 0, 1)', fast: '150ms', base: '200ms', slow: '360ms' } as const;
-export const layout = { wrap: '1280px', gutter: 'max(clamp(20px, 5.5vw, 80px), env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px))', nav: '72px' } as const;
+export const space = {
+  1: '4px', 2: '8px', 3: '12px', 4: '16px', 5: '20px', 6: '24px',
+  7: '32px', 8: '40px', 9: '56px', 10: '80px', 11: '120px', 12: '160px',
+} as const;
+
+export const radius = {
+  xs: '8px', sm: '12px', md: '16px', lg: '22px', xl: '28px', '2xl': '36px', pill: '999px',
+} as const;
+
+export const motion = {
+  ease: 'cubic-bezier(.2, .8, .2, 1)',
+  enter: 'cubic-bezier(.16, 1, .3, 1)',
+  drawer: 'cubic-bezier(.32, .72, 0, 1)',
+  spring: 'cubic-bezier(.34, 1.4, .64, 1)',
+  fast: '140ms', base: '220ms', slow: '420ms',
+} as const;
+
+export const layout = {
+  wrap: '1440px',
+  gutter: 'max(clamp(16px, 4vw, 56px), env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px))',
+  nav: '72px',
+  dock: '68px',
+} as const;
+
 export const z = { nav: 50, sticky: 20, modal: 120, toast: 200 } as const;
+
 export const shadow = {
-  1: '0 1px 2px rgb(10 13 20 / .05), 0 4px 12px -4px rgb(10 13 20 / .07)',
-  2: '0 2px 6px rgb(10 13 20 / .07), 0 16px 36px -14px rgb(10 13 20 / .2)',
-  3: '0 8px 20px rgb(10 13 20 / .1), 0 28px 64px -18px rgb(10 13 20 / .32)',
+  1: '0 1px 2px rgb(17 17 20 / .06)',
+  2: '0 10px 30px -12px rgb(17 17 20 / .22)',
+  3: '0 24px 60px -20px rgb(17 17 20 / .35), 0 2px 6px rgb(17 17 20 / .06)',
 } as const;
 
 const kebab = (k: string) => k.replace(/[A-Z0-9]/g, (m) => '-' + m.toLowerCase());
 const RGB_KEYS = ['paper', 'surface', 'text', 'ink', 'onInk', 'accent', 'good', 'bad', 'warn', 'info'] as const;
-const themeVars = (t: Theme, dark: boolean) => ({
-  ...Object.fromEntries(Object.entries(t).map(([k, v]) => [kebab(k), v])),
+
+const playThemeVars = (t: Theme, dark: boolean) => ({
+  ...Object.fromEntries(Object.entries(t).filter(([, v]) => v !== undefined).map(([k, v]) => [kebab(k), v!])),
   ...Object.fromEntries(RGB_KEYS.map((k) => [kebab(k) + '-rgb', rgb(t[k])])),
-  line: `rgb(${rgb(t.text)} / ${dark ? 0.11 : 0.11})`,
-  'line-2': `rgb(${rgb(t.text)} / ${dark ? 0.2 : 0.19})`,
-  'line-3': `rgb(${rgb(t.text)} / ${dark ? 0.34 : 0.32})`,
-  'accent-wash': `rgb(${rgb(t.accent)} / ${dark ? 0.16 : 0.09})`,
-  'shadow-1': dark ? 'inset 0 1px 0 rgb(255 255 255 / .05), 0 2px 10px -2px rgb(0 0 0 / .55)' : shadow[1],
-  'shadow-2': dark ? 'inset 0 1px 0 rgb(255 255 255 / .06), 0 16px 36px -14px rgb(0 0 0 / .78)' : shadow[2],
-  'shadow-3': dark ? 'inset 0 1px 0 rgb(255 255 255 / .08), 0 28px 64px -18px rgb(0 0 0 / .9)' : shadow[3],
+  line: 'rgb(var(--text-rgb) / .08)',
+  'line-2': 'rgb(var(--text-rgb) / .14)',
+  'line-3': 'rgb(var(--text-rgb) / .28)',
+  'accent-wash': 'rgb(var(--text-rgb) / .06)',
+  fill: 'rgb(var(--text-rgb) / .06)',
+  'fill-2': 'rgb(var(--text-rgb) / .1)',
+  'fill-3': 'rgb(var(--text-rgb) / .16)',
+  'shadow-1': dark ? '0 1px 2px rgb(0 0 0 / .4)' : shadow[1],
+  'shadow-2': dark ? '0 14px 36px -12px rgb(0 0 0 / .7)' : shadow[2],
+  'shadow-3': dark ? '0 30px 70px -20px rgb(0 0 0 / .85), 0 2px 8px rgb(0 0 0 / .4)' : shadow[3],
+});
+
+const creatorThemeVars = (t: Theme, dark: boolean) => ({
+  ...Object.fromEntries(Object.entries(t).filter(([, v]) => v !== undefined).map(([k, v]) => [kebab(k), v!])),
+  ...Object.fromEntries(RGB_KEYS.map((k) => [kebab(k) + '-rgb', rgb(t[k])])),
+  line: 'rgb(var(--text-rgb) / .07)',
+  'line-2': 'rgb(var(--text-rgb) / .12)',
+  'line-3': 'rgb(var(--text-rgb) / .24)',
+  fill: 'rgb(var(--text-rgb) / .055)',
+  'fill-2': 'rgb(var(--text-rgb) / .09)',
+  'fill-3': 'rgb(var(--text-rgb) / .14)',
+  'accent-wash': `rgb(${rgb(t.accent)} / ${dark ? '.16' : '.09'})`,
+  'focus-ring': 'var(--accent)',
+  'shadow-1': dark ? '0 1px 2px rgb(0 0 0 / .4)' : shadow[1],
+  'shadow-2': dark ? '0 14px 36px -12px rgb(0 0 0 / .7)' : shadow[2],
+  'shadow-3': dark ? '0 30px 70px -20px rgb(0 0 0 / .85), 0 2px 8px rgb(0 0 0 / .4)' : shadow[3],
+});
+
+const wbThemeVars = (t: Theme, dark: boolean) => ({
+  ...Object.fromEntries(Object.entries(t).filter(([, v]) => v !== undefined).map(([k, v]) => [kebab(k), v!])),
+  ...Object.fromEntries(RGB_KEYS.map((k) => [kebab(k) + '-rgb', rgb(t[k])])),
+  line: `rgb(${rgb(t.text)} / .11)`,
+  'line-2': `rgb(${rgb(t.text)} / ${dark ? '.2' : '.19'})`,
+  'line-3': `rgb(${rgb(t.text)} / ${dark ? '.34' : '.32'})`,
+  'accent-wash': `rgb(${rgb(t.accent)} / ${dark ? '.16' : '.09'})`,
+  fill: `rgb(${rgb(t.text)} / .06)`,
+  'fill-2': `rgb(${rgb(t.text)} / .1)`,
+  'fill-3': `rgb(${rgb(t.text)} / .16)`,
+  'shadow-1': dark ? 'inset 0 1px 0 rgb(255 255 255 / .05), 0 2px 10px -2px rgb(0 0 0 / .55)' : '0 1px 2px rgb(10 13 20 / .05), 0 4px 12px -4px rgb(10 13 20 / .07)',
+  'shadow-2': dark ? 'inset 0 1px 0 rgb(255 255 255 / .06), 0 16px 36px -14px rgb(0 0 0 / .78)' : '0 2px 6px rgb(10 13 20 / .07), 0 16px 36px -14px rgb(10 13 20 / .2)',
+  'shadow-3': dark ? 'inset 0 1px 0 rgb(255 255 255 / .08), 0 28px 64px -18px rgb(0 0 0 / .9)' : '0 8px 20px rgb(10 13 20 / .1), 0 28px 64px -18px rgb(10 13 20 / .32)',
 });
 
 const shared: Record<string, string | number> = {
+  cjk: CJK.zh,
   ...Object.fromEntries(Object.entries(hue).map(([k, v]) => ['c-' + k, v])),
   'font-display': font.display, 'font-sans': font.sans, 'font-mono': font.mono,
-  'display-weight': 500, 'display-stretch': '112%', 'display-tracking': '-0.025em', 'display-tracking-xl': '-0.032em',
+  'wdth-display': '125%',
+  'fw-text': 430, 'fw-medium': 540, 'fw-strong': 650, 'fw-heavy': 800, 'fw-black': 900,
   ...Object.fromEntries(Object.entries(size).map(([k, v]) => ['fs-' + k, v])),
   ...Object.fromEntries(Object.entries(space).map(([k, v]) => ['sp-' + k, v])),
   ...Object.fromEntries(Object.entries(radius).map(([k, v]) => ['r-' + k, v])),
-  'r-card': '14px', 'r-btn': '6px',
-  // Lit Sky statement ground for Play closing band (`footer-statement`)
-  'ground-bg': '#c6d3df', 'ground-surface': '#d6e0e9', 'ground-ink': '#0a0d14', 'ground-muted': '#354352', 'ground-accent': '#0f52cc',
-  ease: motion.ease, 'ease-enter': motion.enter, 'ease-drawer': motion.drawer, 'dur-fast': motion.fast, dur: motion.base, 'dur-slow': motion.slow,
-  wrap: layout.wrap, gut: layout.gutter, 'nav-h': layout.nav,
+  ease: motion.ease, 'ease-enter': motion.enter, 'ease-drawer': motion.drawer, 'ease-spring': motion.spring,
+  'dur-fast': motion.fast, dur: motion.base, 'dur-slow': motion.slow,
+  wrap: layout.wrap, gut: layout.gutter, 'nav-h': layout.nav, 'dock-h': layout.dock,
   'z-nav': z.nav, 'z-sticky': z.sticky, 'z-modal': z.modal, 'z-toast': z.toast,
+  // Default key colour (overridden per game/stage/category)
+  key: '#e8512a', 'on-key': '#ffffff', 'key-rgb': '232 81 42',
+  // Play density tokens
+  'fs-base': '16px', 'btn-h': '56px', 'btn-h-sm': '44px', 'btn-h-lg': '68px',
+  'ctrl-h': '52px', 'row-h': '64px', 'card-pad': '28px',
+  'section-gap': 'clamp(88px, 10vw, 152px)',
+  'r-card': 'var(--r-lg)', 'r-btn': 'var(--r-pill)', 'r-ctrl': 'var(--r-md)',
+};
+
+const creatorDensity: Record<string, string | number> = {
+  ...Object.fromEntries(Object.entries(creatorHue).map(([k, v]) => ['c-' + k, v])),
+  'font-display': creatorFont.display, 'font-sans': creatorFont.sans, 'font-mono': creatorFont.mono,
+  'wdth-display': '100%',
+  'fs-base': '15px', 'btn-h': '44px', 'btn-h-sm': '36px', 'btn-h-lg': '52px',
+  'ctrl-h': '44px', 'row-h': '56px', 'card-pad': '24px', 'section-gap': '40px',
+  'r-card': 'var(--r-md)', 'r-btn': '12px', 'r-ctrl': '12px',
+  'nav-h': '64px', 'side-w': '256px',
+};
+
+// Legacy Workbench tokens (100% preserved when data-workbench="1")
+const wbLegacyShared: Record<string, string | number> = {
+  'font-display': wbFont.display, 'font-sans': wbFont.sans, 'font-mono': wbFont.mono,
+  'wdth-display': '82%',
+  'display-weight': 700, 'display-stretch': '82%', 'display-tracking': '-0.02em', 'display-tracking-xl': '-0.025em',
+  'fs-base': '15px', 'fs-xs': '12px', 'fs-sm': '13px', 'fs-md': '15px', 'fs-lg': '17px', 'fs-xl': '20px', 'fs-2xl': '26px',
+  'sp-1': '4px', 'sp-2': '8px', 'sp-3': '12px', 'sp-4': '16px', 'sp-5': '24px', 'sp-6': '32px', 'sp-7': '48px', 'sp-8': '64px', 'sp-9': '96px', 'sp-10': '128px', 'sp-11': '144px',
+  'r-xs': '6px', 'r-sm': '8px', 'r-md': '12px', 'r-lg': '16px', 'r-xl': '18px', 'r-2xl': '24px', 'r-card': '18px', 'r-btn': '999px', 'r-ctrl': '8px',
+  'btn-h': '40px', 'btn-h-sm': '32px', 'btn-h-lg': '48px', 'ctrl-h': '40px', 'row-h': '48px', 'card-pad': '24px', 'section-gap': '48px',
+  ease: 'cubic-bezier(0.23, 1, 0.32, 1)', 'dur-fast': '150ms', dur: '220ms', 'dur-slow': '360ms',
+  wrap: '1320px', 'nav-h': '74px',
 };
 
 const decl = (o: Record<string, string | number>) => Object.entries(o).map(([k, v]) => `--${k}:${v}`).join(';');
 
-const inkVars = (t: Theme, accentSrc: Theme) => decl({
+const wbInkVars = (t: Theme, accentSrc: Theme) => decl({
   surface: t.ink2, sunk: 'rgb(0 0 0 / .32)', rise: t.ink3, text: t.onInk, 'text-2': t.onInk2, 'text-3': t.onInk3, edge: t.onInk, 'text-rgb': rgb(t.onInk),
   line: `rgb(${rgb(t.onInk)} / .12)`, 'line-2': `rgb(${rgb(t.onInk)} / .22)`, 'line-3': `rgb(${rgb(t.onInk)} / .36)`,
   accent: accentSrc.accent, 'accent-hi': accentSrc.accentHi, 'accent-lo': accentSrc.accentLo,
@@ -178,63 +289,32 @@ const inkVars = (t: Theme, accentSrc: Theme) => decl({
 const face = (family: string, file: string, weights: string, extra = '') =>
   `@font-face{font-family:"${family}";font-style:normal;font-display:swap;font-weight:${weights};${extra}src:url(/fonts/${file}) format("woff2-variations"),url(/fonts/${file}) format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2190-2199,U+2212,U+2215,U+FEFF,U+FFFD}`;
 
-const siteAccentVars = (
-  a: { accent: string; accentHi: string; accentLo: string; accentText: string; onAccent: string },
-  dark: boolean,
-  siteHue?: Record<string, string>,
-) => ({
-  accent: a.accent,
-  'accent-hi': a.accentHi,
-  'accent-lo': a.accentLo,
-  'accent-text': a.accentText,
-  'on-accent': a.onAccent,
-  'accent-rgb': rgb(a.accent),
-  'accent-wash': `rgb(${rgb(a.accent)} / ${dark ? 0.18 : 0.09})`,
-  ...(siteHue ? Object.fromEntries(Object.entries(siteHue).map(([k, v]) => ['c-' + k, v])) : {}),
-});
+const KEY_INK_CSS =
+  '.ink{--surface:var(--ink-2);--rise:var(--ink-3);--sunk:rgb(0 0 0 / .14);' +
+  '--text:var(--on-ink);--text-2:var(--on-ink-2);--text-3:var(--on-ink-3);--text-rgb:var(--on-ink-rgb);' +
+  '--line:rgb(var(--on-ink-rgb) / .12);--line-2:rgb(var(--on-ink-rgb) / .2);--line-3:rgb(var(--on-ink-rgb) / .32);' +
+  '--fill:rgb(var(--on-ink-rgb) / .1);--fill-2:rgb(var(--on-ink-rgb) / .16);--fill-3:rgb(var(--on-ink-rgb) / .22);' +
+  '--accent:var(--on-ink);--accent-text:var(--on-ink);--on-accent:var(--ink);--on-text:var(--ink);' +
+  '--focus-ring:var(--on-ink);background:var(--ink);color:var(--on-ink)}';
 
-// Creator sharp geometry + Instrument Sans + DM Mono + white-link-blue tokens
-const creatorBaseExtra: Record<string, string | number> = {
-  ...Object.fromEntries(Object.entries(creatorHue).map(([k, v]) => ['c-' + k, v])),
-  'font-display': creatorFont.display, 'font-sans': creatorFont.sans, 'font-mono': creatorFont.mono,
-  'display-weight': 500, 'display-stretch': '96%', 'display-tracking': '-0.028em', 'display-tracking-xl': '-0.036em',
-  'r-xs': '3px', 'r-sm': '4px', 'r-md': '6px', 'r-lg': '8px', 'r-xl': '8px', 'r-2xl': '10px', 'r-card': '8px', 'r-btn': '999px',
-  // Lit painting ground behind Creator hero app-frame
-  'ground-bg': '#79a8d6', 'ground-surface': '#a6c4e2', 'ground-ink': '#111111', 'ground-muted': '#273949', 'ground-accent': '#1a4be0',
-};
-
-// Legacy Workbench tokens (100% preserved when data-workbench="1")
-const wbLegacyShared: Record<string, string | number> = {
-  'font-display': wbFont.display, 'font-sans': wbFont.sans, 'font-mono': wbFont.mono,
-  'display-weight': 700, 'display-stretch': '82%', 'display-tracking': '-0.02em', 'display-tracking-xl': '-0.025em',
-  'fs-xs': '12px', 'fs-sm': '13px', 'fs-md': '15px', 'fs-lg': '17px', 'fs-xl': '20px', 'fs-2xl': '26px',
-  'r-xs': '6px', 'r-sm': '8px', 'r-md': '12px', 'r-lg': '16px', 'r-xl': '18px', 'r-2xl': '24px', 'r-card': '18px', 'r-btn': '999px',
-  ease: 'cubic-bezier(0.23, 1, 0.32, 1)', 'dur-fast': '150ms', dur: '220ms', 'dur-slow': '360ms',
-  wrap: '1320px', 'nav-h': '74px',
-};
-
-/** Every token as a CSS custom property, for Play, Creator, Admin, and the untouched ACP Workbench. */
+/** Every token as a CSS custom property, for Play, Creator, Admin (Creator style), and the untouched ACP Workbench. */
 export const TOKENS_CSS =
-  // Self-hosted legacy fonts retained for Workbench & Worker consent pages
+  // Self-hosted legacy fonts retained for the untouched ACP Workbench
   face('Bricolage Grotesque', 'bricolage-grotesque-latin.woff2', '200 800', 'font-stretch:75% 100%;') +
   face('Geist', 'geist-latin.woff2', '100 900') +
   face('Geist Mono', 'geist-mono-latin.woff2', '100 900') +
   // Play (default root)
-  `:root{color-scheme:light;${decl(shared)};${decl(themeVars(day, false))}}` +
-  `:root[data-theme="night"]{color-scheme:dark;${decl(themeVars(night, true))}}` +
-  `.ink{${inkVars(day, night)}}:root[data-theme="night"] .ink{${inkVars(night, night)}}` +
-  // Creator (`white-link-blue` + sharp + Instrument Sans / DM Mono)
-  `:root[data-site="creator"]:not([data-workbench="1"]){color-scheme:light;${decl(creatorBaseExtra)};${decl(themeVars(creatorDayTheme, false))}}` +
-  `:root[data-site="creator"]:not([data-workbench="1"])[data-theme="night"]{color-scheme:dark;${decl(creatorBaseExtra)};${decl(themeVars(creatorNightTheme, true))}}` +
-  `:root[data-site="creator"]:not([data-workbench="1"]) .ink{${inkVars(creatorDayTheme, creatorNightTheme)}}` +
-  `:root[data-site="creator"]:not([data-workbench="1"])[data-theme="night"] .ink{${inkVars(creatorNightTheme, creatorNightTheme)}}` +
-  // Admin
-  `:root[data-site="admin"]{${decl(siteAccentVars(adminDay, false))}}` +
-  `:root[data-site="admin"][data-theme="night"]{${decl(siteAccentVars(adminNight, true))}}` +
-  `:root[data-site="admin"] .ink{${decl(siteAccentVars(adminNight, true))}}` +
+  `:root{color-scheme:light;${decl(shared)};${decl(playThemeVars(day, false))}}` +
+  `:root[data-theme="night"]{color-scheme:dark;${decl(playThemeVars(night, true))}}` +
+  // Creator & Admin (quiet software, light-first neutral tone steps, blue accent)
+  `${creatorAdminSel}{color-scheme:light;${decl(creatorDensity)};${decl(creatorThemeVars(creatorDayTheme, false))}}` +
+  `${creatorAdminNightSel}{color-scheme:dark;${decl(creatorDensity)};${decl(creatorThemeVars(creatorNightTheme, true))}}` +
+  // Inverse ink block
+  KEY_INK_CSS +
   // ACP Workbench Shield (100% original palette, type, radii, shadows)
-  `:root[data-workbench="1"]{color-scheme:light;${decl(wbLegacyShared)};${decl(themeVars(workbenchDayTheme, false))}}` +
-  `:root[data-workbench="1"][data-theme="night"]{color-scheme:dark;${decl(wbLegacyShared)};${decl(themeVars(workbenchNightTheme, true))}}` +
-  `:root[data-workbench="1"] .ink{${inkVars(workbenchDayTheme, workbenchNightTheme)}}` +
-  `:root[data-workbench="1"][data-theme="night"] .ink{${inkVars(workbenchNightTheme, workbenchNightTheme)}}` +
-  LANG_FONTS_CSS;
+  `:root[data-workbench="1"]{color-scheme:light;${decl(wbLegacyShared)};${decl(wbThemeVars(workbenchDayTheme, false))}}` +
+  `:root[data-workbench="1"][data-theme="night"]{color-scheme:dark;${decl(wbLegacyShared)};${decl(wbThemeVars(workbenchNightTheme, true))}}` +
+  `:root[data-workbench="1"] .ink{${wbInkVars(workbenchDayTheme, workbenchNightTheme)}}` +
+  `:root[data-workbench="1"][data-theme="night"] .ink{${wbInkVars(workbenchNightTheme, workbenchNightTheme)}}` +
+  LANG_FONTS_CSS +
+  `@media (prefers-reduced-motion:reduce){:root{--dur-fast:0ms;--dur:0ms;--dur-slow:0ms}}`;
