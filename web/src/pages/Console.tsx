@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ago, api, artStyle, date, Fail, Link, num, price, Stars, t, usd, useAct, useApp, useData, count } from '../lib';
 import { ConsoleJams, ConsoleJamsSkeleton } from '../jam-ui';
-import { Badge, Button, Card, Code, ListPager, ListRow, Notice, PageHeader, Segmented, Stat, StatGrid, StatusBadge } from '../ui';
+import { Badge, Button, Card, CheckRow, Code, ListPager, ListRow, Notice, PageHeader, PillSelect, Segmented, Stat, StatGrid, StatusBadge } from '../ui';
 import { Skeleton, SkBtn, SkRows, SkT } from '../ui/skeleton';
 import { ConnectChoice, starterPrompt } from './Creators';
 
@@ -59,8 +59,8 @@ export function Console() {
           <Stat label={t('Games', '游戏')} value={stats.total_games} sub={`${stats.live_games} ${t('live', '款已上线')}`} />
           <Stat label={t('Plays', '游玩次数')} value={num(stats.total_plays)} sub={`${num(stats.total_minutes)} ${t('minutes played', '分钟游玩时长')}`} />
           <Stat label={t('Game sales', '游戏销量')} value={num(data.sales.n)} sub={`${usd(data.sales.net)} ${t('earned', '累计收益')}`} />
-          <Stat to="/creator-store" label={t('Skill sales', '技能销量')} value={num(data.skill_sales?.n || 0)} sub={<>{usd(data.skill_sales?.net || 0)} {t('earned', '累计收益')} · {t('Creator Store', '创作者商店')} →</>} />
-          <Stat tone="accent" to="/console/earnings" label={t('Available', '可提现')} value={usd(data.balance.available)} sub={<>{data.balance.pending > 0 ? `${usd(data.balance.pending)} ${t('pending', '待结算')}` : t('Open earnings', '查看收益')} →</>} />
+          <Stat to="/creator-store" label={t('Skill sales', '技能销量')} value={num(data.skill_sales?.n || 0)} sub={<>{usd(data.skill_sales?.net || 0)} {t('earned', '累计收益')} · <span style={{ whiteSpace: 'nowrap' }}>{t('Creator Store', '创作者商店')} →</span></>} />
+          <Stat tone="accent" to="/console/earnings" label={t('Available', '可提现')} value={usd(data.balance.available)} sub={<span style={{ whiteSpace: 'nowrap' }}>{data.balance.pending > 0 ? `${usd(data.balance.pending)} ${t('pending', '待结算')}` : t('Open earnings', '查看收益')} →</span>} />
         </StatGrid>
 
         {/* jams and festivals taking entries, each with its way in (jam-ui.tsx) */}
@@ -73,7 +73,7 @@ export function Console() {
                 <div className="list-tools">
                   <input className="input" type="search" placeholder={t('Search {n} games', '搜索 {n} 款游戏', { n: totalOwned })} value={q} onChange={(e) => setQ(e.target.value)} aria-label={t('Search your games', '搜索你的游戏')} />
                   <Segmented label={t('Status', '状态')} value={st} onChange={setSt} options={[['all', t('All', '全部')], ['live', t('Live', '已上线')], ['draft', t('Draft', '草稿')], ['offline', t('Offline', '已下线')]]} />
-                  <select className="input" value={order} onChange={(e) => setOrder(e.target.value)} aria-label={t('Sort', '排序')}><option value="updated">{t('Recently updated', '最近更新')}</option><option value="plays">{t('Most played', '最多游玩')}</option><option value="title">{t('Title A–Z', '标题 A–Z')}</option></select>
+                  <PillSelect label={t('Sort', '排序')} value={order} onChange={setOrder} options={[['updated', t('Recently updated', '最近更新')], ['plays', t('Most played', '最多游玩')], ['title', t('Title A–Z', '标题 A–Z')]]} />
                 </div>
               )}
               {proj.error && !proj.data && <div className="pad"><Fail error={proj.error} retry={proj.reload} /></div>}
@@ -94,6 +94,7 @@ export function Console() {
           </div>
 
           <div className="stack l">
+            {projects.length > 0 && <PublishReadinessCard projects={projects} />}
             <CreatorStoreCard shared={stats.skills_shared} />
             <div id="connect"><Card title={t('Work with your agent', '与你的智能体协作')} pad><ConnectChoice /></Card></div>
             <Card title={AGENTS()} aside={agents.data && agents.data.total > 0 ? num(agents.data.total) : undefined}>
@@ -135,6 +136,28 @@ export function Console() {
 
 const GAMES_ASIDE = () => t('Created and updated by your agent · web games only', '由你的智能体创建和更新 · 仅支持网页游戏');
 const AGENTS = () => t('Connected agents', '已连接的智能体');
+function PublishReadinessCard({ projects }: { projects: any[] }) {
+  const target = projects.find((p) => p.status === 'draft' || (p.preview_version && p.preview_version !== p.live_version)) || projects[0];
+  if (!target) return null;
+  const ver = target.preview_version || target.live_version;
+  return (
+    <Card title={t('Publish readiness', '发布就绪度')} className="ready-card" pad>
+      <div className="ready-head">
+        <b className="clip">{target.title}</b>
+        <StatusBadge status={target.status} />
+      </div>
+      <div>
+        <CheckRow ok={!!target.cover} title={t('Cover artwork', '封面图')}
+          detail={target.cover ? t('16:10 cover image attached', '已配置 16:10 封面图') : t('Add a 16:10 cover in project settings', '请在项目设置中添加 16:10 封面')} />
+        <CheckRow ok={!!ver} title={t('Browser build deployed', '已部署可预览版本')}
+          detail={ver ? t('Version v{v} ready in browser', '版本 v{v} 已可在浏览器运行', { v: ver }) : t('Deploy a preview build from your agent', '通过智能体部署预览版本')} />
+        <CheckRow ok={target.status === 'live' && !!target.live_version} title={t('Published to Play store', '已上架至游玩站')}
+          detail={target.live_version ? t('Live at v{v}', '线上当前版本 v{v}', { v: target.live_version }) : t('Promote preview when checks pass', '验证通过后即可发布上线')} />
+      </div>
+      <div><Button size="sm" variant="primary" to={`/console/p/${target.id}`}>{t('Open project', '打开项目')} <em aria-hidden="true">→</em></Button></div>
+    </Card>
+  );
+}
 function CreatorStoreCard({ shared }: { shared: number }) {
   return (
     <Card title={t('Creator Store', '创作者商店')} pad>

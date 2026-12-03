@@ -6,11 +6,9 @@
 /** "r, g, b" of a #rrggbb colour, so CSS can use a token at any opacity: rgb(var(--accent-rgb) / .3). */
 const rgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(' ');
 
-// The palette, "Cel": the page is shaded the way a toon renderer shades a model. Two tones and a hard edge between
-// them: paper for the lit side, ink for the shade side, and one hot colour (flare) where the light catches.
-// A warm ramp (cream, peach, flare, wine) is the sky in the rendered scenes and the series in charts; lilac is the one
-// cool note. Two themes share every name: "day" (paper is light) and "night" (paper is dark). Blocks marked .ink
-// are always the shade side.
+// The palette, "Tactile Cartridge & Hearth Press": Mineral Alabaster day ground and Obsidian Console night ground
+// with a machined edge between paper and ink. Play speaks in Hearth Vermilion; Creator speaks in Deep Studio Teal;
+// Admin uses amber. Both light and dark themes are composed directly with verified contrast rather than inverted.
 export interface Theme {
   paper: string; surface: string; sunk: string; rise: string;
   text: string; text2: string; text3: string; edge: string;
@@ -19,29 +17,28 @@ export interface Theme {
   good: string; bad: string; warn: string; info: string;
 }
 export const day: Theme = {
-  paper: '#f3f1ea', surface: '#ffffff', sunk: '#e9e6dc', rise: '#ffffff',
-  text: '#17151c', text2: '#504c5b', text3: '#6f6b7a', edge: '#17151c',
-  ink: '#17151c', ink2: '#24212b', ink3: '#35313e', onInk: '#f6f4ee', onInk2: '#c1bccb', onInk3: '#958fa3',
-  accent: '#f5284c', accentHi: '#ff5c77', accentLo: '#c9153a', accentText: '#cf1238', onAccent: '#ffffff',
-  good: '#0b7d57', bad: '#cf2a1b', warn: '#a8590a', info: '#5a47d6',
+  paper: '#f4f5f2', surface: '#ffffff', sunk: '#e9ece6', rise: '#ffffff',
+  text: '#12151a', text2: '#4a515c', text3: '#626b78', edge: '#12151a',
+  ink: '#111419', ink2: '#1b2028', ink3: '#272e3a', onInk: '#f3f5f7', onInk2: '#b7c0cc', onInk3: '#8893a4',
+  accent: '#d83814', accentHi: '#f0522e', accentLo: '#b82b0c', accentText: '#bf2e0e', onAccent: '#ffffff',
+  good: '#0f7a52', bad: '#c8281e', warn: '#a8550a', info: '#1d5ea8',
 };
 export const night: Theme = {
-  // neutral dark grey, no blue or violet cast: the page, a slightly lighter fill for cards, and a lighter one again for
-  // raised pieces (menus, the current segment)
-  paper: '#1c1c1c', surface: '#262626', sunk: '#151515', rise: '#303030',
-  text: '#f2f2f2', text2: '#c4c4c4', text3: '#969696', edge: '#f2f2f2',
-  ink: '#121212', ink2: '#262626', ink3: '#333333', onInk: '#f2f2f2', onInk2: '#c4c4c4', onInk3: '#969696',
-  accent: '#ff3d60', accentHi: '#ff7089', accentLo: '#d81f45', accentText: '#ff5c7a', onAccent: '#ffffff',
-  good: '#3ecf9a', bad: '#ff6b5e', warn: '#f0a548', info: '#a99bff',
+  // Obsidian Console Deck: deep mineral slate surfaces stepping up clearly per elevation layer
+  paper: '#0e1116', surface: '#161b23', sunk: '#090c10', rise: '#1e2530',
+  text: '#f2f5f8', text2: '#b0b9c6', text3: '#838e9e', edge: '#f2f5f8',
+  ink: '#080a0e', ink2: '#131820', ink3: '#1f2632', onInk: '#f2f5f8', onInk2: '#b0b9c6', onInk3: '#838e9e',
+  accent: '#dc3b17', accentHi: '#f45c38', accentLo: '#bc2f10', accentText: '#ff7a59', onAccent: '#ffffff',
+  good: '#38d49a', bad: '#ff6e63', warn: '#f5ad42', info: '#66a8ff',
 };
 /** Colours that are the same in both themes: the scene ramp, chart series and rarity marks. */
-export const hue = { cream: '#ffe9d2', peach: '#ffb08f', flare: '#f5284c', wine: '#7d1236', lilac: '#a99bff', plum: '#3b2a55', gold: '#e8a317', mint: '#3ecf9a' } as const;
-/** Blue ramp for the Creator site (replaces pink/warm hues while keeping neutral surfaces and ink identical). */
-export const creatorHue = { cream: '#e0f2fe', peach: '#7dd3fc', flare: '#2563eb', wine: '#1e3a8a', lilac: '#93c5fd', plum: '#172554', gold: '#e8a317', mint: '#3ecf9a' } as const;
-export const creatorDay = { accent: '#2563eb', accentHi: '#4f86ff', accentLo: '#1d4ed8', accentText: '#1d4ed8', onAccent: '#ffffff' } as const;
-export const creatorNight = { accent: '#3b82f6', accentHi: '#60a5fa', accentLo: '#2563eb', accentText: '#60a5fa', onAccent: '#ffffff' } as const;
+export const hue = { cream: '#fff0df', peach: '#ff9e6d', flare: '#d83814', wine: '#6e1d0e', lilac: '#7c8ce8', plum: '#26203a', gold: '#e09b18', mint: '#28c089' } as const;
+/** Deep Studio Teal ramp for the Creator site while keeping neutral surfaces and ink cohesive. */
+export const creatorHue = { cream: '#dcf8f5', peach: '#63d6cc', flare: '#0b6e68', wine: '#0e3f42', lilac: '#7dd3fc', plum: '#112530', gold: '#e09b18', mint: '#28c089' } as const;
+export const creatorDay = { accent: '#0b6e68', accentHi: '#128a83', accentLo: '#085651', accentText: '#09635e', onAccent: '#ffffff' } as const;
+export const creatorNight = { accent: '#0f7e77', accentHi: '#1aa097', accentLo: '#0b655f', accentText: '#3ad6c9', onAccent: '#ffffff' } as const;
 export const adminDay = { accent: '#b45309', accentHi: '#d97706', accentLo: '#92400e', accentText: '#92400e', onAccent: '#ffffff' } as const;
-export const adminNight = { accent: '#f59e0b', accentHi: '#fbbf24', accentLo: '#d97706', accentText: '#fbbf24', onAccent: '#17151c' } as const;
+export const adminNight = { accent: '#d97706', accentHi: '#fbbf24', accentLo: '#b45309', accentText: '#fbbf24', onAccent: '#0e1116' } as const;
 /** Kept for code that reads colours in TypeScript (rarity marks, charts). Values that differ by theme are CSS variables. */
 export const color = { ...day, ...hue, line: 'var(--line)', line2: 'var(--line-2)' } as const;
 
@@ -86,14 +83,14 @@ export const size = {
 } as const;
 
 export const space = { 1: '4px', 2: '8px', 3: '12px', 4: '16px', 5: '20px', 6: '24px', 7: '32px', 8: '40px', 9: '56px', 10: '80px', 11: '120px' } as const;
-export const radius = { xs: '6px', sm: '8px', md: '12px', lg: '16px', xl: '18px', '2xl': '22px', pill: '999px' } as const;
-export const motion = { ease: 'cubic-bezier(.16, 1, .3, 1)', fast: '.16s', base: '.26s', slow: '.48s' } as const;
+export const radius = { xs: '6px', sm: '8px', md: '12px', lg: '16px', xl: '18px', '2xl': '24px', pill: '999px' } as const;
+export const motion = { ease: 'cubic-bezier(0.23, 1, 0.32, 1)', drawer: 'cubic-bezier(0.32, 0.72, 0, 1)', fast: '150ms', base: '220ms', slow: '360ms' } as const;
 export const layout = { wrap: '1320px', gutter: 'max(clamp(16px, 4vw, 48px), env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px))', nav: '74px' } as const;
 export const z = { nav: 50, sticky: 20, modal: 120, toast: 200 } as const;
 export const shadow = {
-  1: '0 1px 2px rgb(23 21 28 / .05), 0 4px 12px -4px rgb(23 21 28 / .06)',
-  2: '0 2px 4px rgb(23 21 28 / .05), 0 14px 32px -12px rgb(23 21 28 / .16)',
-  3: '0 4px 10px rgb(23 21 28 / .06), 0 32px 72px -20px rgb(23 21 28 / .3)',
+  1: '0 1px 2px rgb(14 17 22 / .05), 0 4px 12px -4px rgb(14 17 22 / .06)',
+  2: '0 2px 6px rgb(14 17 22 / .06), 0 14px 32px -12px rgb(14 17 22 / .16)',
+  3: '0 6px 14px rgb(14 17 22 / .08), 0 28px 64px -18px rgb(14 17 22 / .28)',
 } as const;
 
 const kebab = (k: string) => k.replace(/[A-Z0-9]/g, (m) => '-' + m.toLowerCase());
@@ -101,11 +98,11 @@ const RGB_KEYS = ['paper', 'surface', 'text', 'ink', 'onInk', 'accent', 'good', 
 const themeVars = (t: Theme, dark: boolean) => ({
   ...Object.fromEntries(Object.entries(t).map(([k, v]) => [kebab(k), v])),
   ...Object.fromEntries(RGB_KEYS.map((k) => [kebab(k) + '-rgb', rgb(t[k])])),
-  line: `rgb(${rgb(t.text)} / ${dark ? 0.11 : 0.095})`, 'line-2': `rgb(${rgb(t.text)} / ${dark ? 0.19 : 0.165})`, 'line-3': `rgb(${rgb(t.text)} / ${dark ? 0.32 : 0.3})`,
-  'accent-wash': `rgb(${rgb(t.accent)} / ${dark ? 0.16 : 0.09})`,
+  line: `rgb(${rgb(t.text)} / ${dark ? 0.09 : 0.085})`, 'line-2': `rgb(${rgb(t.text)} / ${dark ? 0.16 : 0.15})`, 'line-3': `rgb(${rgb(t.text)} / ${dark ? 0.3 : 0.28})`,
+  'accent-wash': `rgb(${rgb(t.accent)} / ${dark ? 0.18 : 0.09})`,
   'shadow-1': dark ? 'inset 0 1px 0 rgb(255 255 255 / .045), 0 2px 8px -2px rgb(0 0 0 / .45)' : shadow[1],
   'shadow-2': dark ? 'inset 0 1px 0 rgb(255 255 255 / .055), 0 14px 32px -12px rgb(0 0 0 / .72)' : shadow[2],
-  'shadow-3': dark ? 'inset 0 1px 0 rgb(255 255 255 / .07), 0 32px 72px -20px rgb(0 0 0 / .88)' : shadow[3],
+  'shadow-3': dark ? 'inset 0 1px 0 rgb(255 255 255 / .07), 0 28px 64px -18px rgb(0 0 0 / .88)' : shadow[3],
 });
 const shared: Record<string, string | number> = {
   ...Object.fromEntries(Object.entries(hue).map(([k, v]) => ['c-' + k, v])),
@@ -113,7 +110,7 @@ const shared: Record<string, string | number> = {
   ...Object.fromEntries(Object.entries(size).map(([k, v]) => ['fs-' + k, v])),
   ...Object.fromEntries(Object.entries(space).map(([k, v]) => ['sp-' + k, v])),
   ...Object.fromEntries(Object.entries(radius).map(([k, v]) => ['r-' + k, v])),
-  ease: motion.ease, 'dur-fast': motion.fast, dur: motion.base, 'dur-slow': motion.slow,
+  ease: motion.ease, 'ease-drawer': motion.drawer, 'dur-fast': motion.fast, dur: motion.base, 'dur-slow': motion.slow,
   wrap: layout.wrap, gut: layout.gutter, 'nav-h': layout.nav,
   'z-nav': z.nav, 'z-sticky': z.sticky, 'z-modal': z.modal, 'z-toast': z.toast,
 };

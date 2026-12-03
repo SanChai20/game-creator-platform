@@ -4651,5 +4651,16 @@
   "Purchase history": "Historial de compras",
   "No transactions match this filter.": "Ninguna transacción coincide con este filtro.",
   "Order details": "Detalles del pedido",
-  "Order ID": "ID del pedido"
+  "Order ID": "ID del pedido",
+  "Publish readiness": "Preparación para publicar",
+  "Cover artwork": "Imagen de portada",
+  "16:10 cover image attached": "Portada 16:10 adjunta",
+  "Add a 16:10 cover in project settings": "Añade una portada 16:10 en los ajustes del proyecto",
+  "Browser build deployed": "Compilación web desplegada",
+  "Version v{v} ready in browser": "Versión v{v} lista en el navegador",
+  "Deploy a preview build from your agent": "Despliega una vista previa desde tu agente",
+  "Published to Play store": "Publicado en la tienda",
+  "Live at v{v}": "En vivo en v{v}",
+  "Promote preview when checks pass": "Promociona la vista previa cuando pasen las pruebas",
+  "Pick {n}": "Selección {n}"
 }

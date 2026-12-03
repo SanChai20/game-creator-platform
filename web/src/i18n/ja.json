@@ -4652,5 +4652,16 @@
   "Purchase history": "購入履歴",
   "No transactions match this filter.": "この条件に一致する取引はありません。",
   "Order details": "注文の詳細",
-  "Order ID": "注文 ID"
+  "Order ID": "注文 ID",
+  "Publish readiness": "公開準備状況",
+  "Cover artwork": "カバー画像",
+  "16:10 cover image attached": "16:10 カバー画像が設定済み",
+  "Add a 16:10 cover in project settings": "プロジェクト設定で 16:10 カバーを追加してください",
+  "Browser build deployed": "ブラウザ版ビルドをデプロイ済み",
+  "Version v{v} ready in browser": "バージョン v{v} をブラウザで実行可能",
+  "Deploy a preview build from your agent": "エージェントからプレビュービルドをデプロイ",
+  "Published to Play store": "プレイストアに公開済み",
+  "Live at v{v}": "v{v} で公開中",
+  "Promote preview when checks pass": "検証に合格したら公開できます",
+  "Pick {n}": "ピックアップ {n}"
 }

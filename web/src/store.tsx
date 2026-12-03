@@ -179,6 +179,14 @@ export function Spotlight({ games }: { games: GameCard[] }) {
       <SectionHead title={t('Today\'s picks', '今日推荐')}>
         {picks.length > 1 && (
           <div className="hero-step">
+            <div className="hero-dots" role="tablist" aria-label={t('Today\'s picks', '今日推荐')}>
+              {picks.map((p, idx) => (
+                <button key={p.id} type="button" role="tab" aria-selected={idx === i}
+                  className={'hero-dot' + (idx === i ? ' on' : '')}
+                  aria-label={t('Pick {n}', '第 {n} 个推荐', { n: idx + 1 })}
+                  onClick={() => setI(idx)} />
+              ))}
+            </div>
             <span className="num" aria-hidden="true">{String(i + 1).padStart(2, '0')}<em> / {String(picks.length).padStart(2, '0')}</em></span>
             <button type="button" onClick={() => step(-1)} aria-label={t('Previous', '上一个')}>‹</button>
             <button type="button" onClick={() => step(1)} aria-label={t('Next', '下一个')}>›</button>

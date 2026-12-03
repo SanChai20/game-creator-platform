@@ -33,7 +33,7 @@ function CreatorWorkspaceStrip() {
           <b>{t('Recent projects', '最近项目')}</b>
           <div className="ch-ws-pills">
             {projLoading && !proj ? <SkT w={180} />
-              : projects.length ? projects.map((p) => <Link key={p.id} to={`/console/p/${p.id}`} className="chip">{p.title}<i className="ch-chev" aria-hidden="true" /></Link>)
+              : projects.length ? projects.map((p) => <Link key={p.id} to={`/console/p/${p.id}`} className="chip"><i className={'ch-pill-dot' + (p.status === 'live' ? ' live' : '')} aria-hidden="true" />{p.title}<i className="ch-chev" aria-hidden="true" /></Link>)
               : <Link to="/console/workbench" className="chip">{t('Open Web Workbench', '打开网页工作台')}<i className="ch-chev" aria-hidden="true" /></Link>}
           </div>
         </div>
@@ -62,7 +62,13 @@ const Hero = ({ actions }: { actions: ReactNode }) => (
         <Link to="/docs" className="ch-flow-doc" aria-label={t('Docs', '文档')} title={t('Docs', '文档')}><Icon kind="book" /></Link>
       </div>
       <ol className="ch-steps">
-        {STEPS().map(([icon, title]) => <li key={title} className="ch-step"><span className="ch-ico" aria-hidden="true"><Icon kind={icon} /></span><b>{title}</b></li>)}
+        {STEPS().map(([icon, title], idx) => (
+          <li key={title} className="ch-step">
+            <span className="ch-ico" aria-hidden="true"><Icon kind={icon} /></span>
+            <b className="grow">{title}</b>
+            <span className="ch-step-n" aria-hidden="true">{String(idx + 1).padStart(2, '0')}</span>
+          </li>
+        ))}
       </ol>
     </div>
   </section>

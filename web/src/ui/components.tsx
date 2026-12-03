@@ -168,12 +168,23 @@ export function RowMenu({ actions, disabled, label }: { actions: RowAction[]; di
   </>;
 }
 
-/** A bar per value, newest on the right, with the value on hover. Used for daily series. */
+/** A bar per value, newest on the right, with horizontal hairline guides, tooltip on hover, and date axis labels. */
 export function Bars({ data, tip, height }: { data: { label: string; value: number }[]; tip: (d: { label: string; value: number }) => string; height?: number }) {
   const max = Math.max(1, ...data.map((d) => d.value));
+  const mid = data.length >= 7 ? data[Math.floor(data.length / 2)] : null;
   return (
-    <div className="bars" style={height ? { height } : undefined} role="img" aria-label={data.length ? `${tip(data[0])} … ${tip(data[data.length - 1])}` : ''}>
-      {data.map((d) => <div key={d.label} data-tip={tip(d)} className={d.value ? '' : 'zero'} style={{ height: `${Math.max(3, (d.value / max) * 100)}%` }} />)}
+    <div className="bars-wrap">
+      <div className="bars" style={height ? { height } : undefined} role="img" aria-label={data.length ? `${tip(data[0])} … ${tip(data[data.length - 1])}` : ''}>
+        <span className="bars-grid" aria-hidden="true" />
+        {data.map((d) => <div key={d.label} data-tip={tip(d)} className={d.value ? '' : 'zero'} style={{ height: `${Math.max(3, (d.value / max) * 100)}%` }} />)}
+      </div>
+      {data.length >= 2 && (
+        <div className="bars-axis" aria-hidden="true">
+          <span>{data[0].label}</span>
+          {mid && <span>{mid.label}</span>}
+          <span>{data[data.length - 1].label}</span>
+        </div>
+      )}
     </div>
   );
 }
@@ -286,6 +297,47 @@ export const Field = ({ label, hint, help, children }: { label: ReactNode; hint?
   <label className="field"><span className="help-label">{label}{help && <Help text={help} />}</span>{children}{hint && <small className="field-hint">{hint}</small>}</label>;
 export const Input = ({ className, mono, ...p }: InputHTMLAttributes<HTMLInputElement> & { mono?: boolean }) => <input className={cx('input', mono && 'mono', className)} {...p} />;
 export const Select = ({ className, ...p }: SelectHTMLAttributes<HTMLSelectElement>) => <select className={cx('input', className)} {...p} />;
+/** Accessible pill dropdown with keyboard navigation and origin-aware popover scaling. */
+export function PillSelect<T extends string>({ value, options, onChange, label, className }: {
+  value: T; options: [T, ReactNode][]; onChange: (v: T) => void; label?: string; className?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
+  const cur = options.find(([k]) => k === value)?.[1] ?? options[0]?.[1] ?? value;
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent | TouchEvent) => { if (!wrapRef.current?.contains(e.target as Node)) setOpen(false); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('touchstart', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('touchstart', onDown); document.removeEventListener('keydown', onKey); };
+  }, [open]);
+  const move = (e: ReactKeyboardEvent) => {
+    const btns = [...(popRef.current?.querySelectorAll('button') || [])] as HTMLButtonElement[];
+    if (!btns.length) return;
+    const idx = btns.indexOf(document.activeElement as HTMLButtonElement);
+    const next = e.key === 'ArrowDown' ? (idx + 1) % btns.length : e.key === 'ArrowUp' ? (idx - 1 + btns.length) % btns.length : -1;
+    if (next >= 0) { e.preventDefault(); btns[next].focus(); }
+  };
+  return (
+    <div className={cx('pill-sel', className)} ref={wrapRef}>
+      <button type="button" className={cx('pill-sel-btn', open && 'open')} aria-haspopup="listbox" aria-expanded={open} aria-label={label} onClick={() => setOpen((o) => !o)}>
+        <span>{cur}</span><i className="pill-sel-caret" aria-hidden="true" />
+      </button>
+      {open && (
+        <div ref={popRef} className="pop surface-float pill-sel-pop" role="listbox" aria-label={label} onKeyDown={move}>
+          {options.map(([k, l]) => (
+            <button key={k} type="button" role="option" aria-selected={k === value} className={k === value ? 'on' : undefined} onClick={() => { setOpen(false); if (k !== value) onChange(k); }}>
+              <span>{l}</span>{k === value && <span className="pill-sel-chk" aria-hidden="true">✓</span>}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 export const Textarea = ({ className, ...p }: TextareaHTMLAttributes<HTMLTextAreaElement>) => <textarea className={cx('input', className)} {...p} />;
 export const Switch = (p: InputHTMLAttributes<HTMLInputElement>) => <input type="checkbox" className="switch" {...p} />;
 /** A search box with its icon. */

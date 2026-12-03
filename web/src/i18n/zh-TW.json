@@ -4673,5 +4673,16 @@
   "Purchase history": "購買紀錄",
   "No transactions match this filter.": "沒有符合此篩選條件的交易。",
   "Order details": "訂單詳情",
-  "Order ID": "訂單編號"
+  "Order ID": "訂單編號",
+  "Publish readiness": "發布就緒度",
+  "Cover artwork": "封面圖",
+  "16:10 cover image attached": "已設定 16:10 封面圖",
+  "Add a 16:10 cover in project settings": "請在專案設定中新增 16:10 封面",
+  "Browser build deployed": "已部署瀏覽器預覽版本",
+  "Version v{v} ready in browser": "版本 v{v} 已可在瀏覽器執行",
+  "Deploy a preview build from your agent": "透過智能體部署預覽版本",
+  "Published to Play store": "已上架至遊玩站",
+  "Live at v{v}": "線上目前版本 v{v}",
+  "Promote preview when checks pass": "驗證通過後即可發布上線",
+  "Pick {n}": "第 {n} 個精選推薦"
 }

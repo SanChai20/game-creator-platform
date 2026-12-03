@@ -3,7 +3,7 @@
 // as a grid of cards or as a dense list. The same engine (Catalogue) runs the browse page and each category page.
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { api, ApiError, artStyle, CoverImg, Fail, GameTile, genreHue, genreName, tagGroupName, lastVisit, Link, local, navigate, num, query, t, useLang, useLocation, type GameCard } from '../lib';
-import { Button, EmptyState } from '../ui';
+import { Button, EmptyState, PillSelect } from '../ui';
 import { SkGrid } from '../skeletons';
 import { SkT } from '../ui/skeleton';
 import { Icon } from '../ui/icons';
@@ -107,9 +107,9 @@ export function Catalogue({ pinned, base = '/browse', genres: own, head, pending
           <div className="cat-toolbar">
             <SearchBox initial={search} onSubmit={(s) => set({ q: s || null })} />
             <div className="row" style={{ gap: 10 }}>
-              <label className="cat-sort"><span>{t('Sort by', '排序')}</span>
-                <select className="input" value={sort} onChange={(e) => set({ sort: e.target.value === 'trending' ? null : e.target.value })}>{sorts.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
-              </label>
+              <div className="cat-sort"><span>{t('Sort by', '排序')}</span>
+                <PillSelect label={t('Sort by', '排序')} value={sort} options={sorts} onChange={(v) => set({ sort: v === 'trending' ? null : v })} />
+              </div>
               <div className="seg cat-view" role="group" aria-label={t('View', '视图')}>
                 <button type="button" className={view === 'grid' ? 'on' : ''} aria-pressed={view === 'grid'} onClick={() => set({ view: null })} title={t('Cards', '卡片')} aria-label={t('Cards', '卡片')}><Icon kind="grid" /></button>
                 <button type="button" className={view === 'list' ? 'on' : ''} aria-pressed={view === 'list'} onClick={() => set({ view: 'list' })} title={t('List', '列表')} aria-label={t('List', '列表')}><Icon kind="list" /></button>

@@ -4652,5 +4652,16 @@
   "Purchase history": "구매 내역",
   "No transactions match this filter.": "이 필터와 일치하는 거래가 없습니다.",
   "Order details": "주문 상세 정보",
-  "Order ID": "주문 번호"
+  "Order ID": "주문 번호",
+  "Publish readiness": "출시 준비 상태",
+  "Cover artwork": "커버 아트워크",
+  "16:10 cover image attached": "16:10 커버 이미지 연결됨",
+  "Add a 16:10 cover in project settings": "프로젝트 설정에서 16:10 커버를 추가하세요",
+  "Browser build deployed": "브라우저 빌드 배포됨",
+  "Version v{v} ready in browser": "v{v} 버전을 브라우저에서 실행할 수 있습니다",
+  "Deploy a preview build from your agent": "에이전트에서 프리뷰 빌드를 배포하세요",
+  "Published to Play store": "플레이 스토어에 게시됨",
+  "Live at v{v}": "v{v} 라이브 중",
+  "Promote preview when checks pass": "검사를 통과하면 바로 게시할 수 있습니다",
+  "Pick {n}": "추천 {n}"
 }
