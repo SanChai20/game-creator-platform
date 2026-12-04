@@ -10,16 +10,11 @@ body.ap { min-height: 100svh; }
 .ap-shell { display: grid; grid-template-columns: var(--side-w, 256px) minmax(0, 1fr); min-height: 100svh; }
 
 /* Creator console primary actions, including buttons portaled from its panels. */
-:root[data-site="creator"] body:has(.ap-creator-shell) :is(.hc-btn--primary, .btn-primary) {
+:root[data-site="creator"]:not([data-workbench="1"]) :is(.hc-btn--primary, .btn-primary) {
   --b-bg: var(--ap-primary-bg, var(--text));
   --b-fg: var(--ap-primary-fg, var(--on-text));
   --b-hover: var(--ap-primary-hover, var(--ink-2));
   --focus-ring: var(--ap-primary-focus, var(--text));
-}
-:root[data-site="creator"][data-theme="night"] body:has(.ap-creator-shell) {
-  --ap-primary-bg: #686868;
-  --ap-primary-fg: #fff;
-  --ap-primary-hover: #707070;
 }
 
 /* ---- Sidebar ---------------------------------------------------------------------------------- */
@@ -333,6 +328,14 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 .ap-skill footer .p { margin-left: auto; font-weight: 750; }
 
 /* ---- Creator console footer ---------------------------------------------------------------- */
+.ap-main:has(> .ap-console-footer) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto 1fr auto;
+  min-height: 100dvh;
+  padding-bottom: max(20px, env(safe-area-inset-bottom));
+}
+.ap-main:has(> .ap-console-footer) > .ap-page { align-content: start; }
 .ap-console-footer { width: min(1280px, 100%); margin: 40px auto 0; padding-top: 20px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 12px 28px; color: var(--text-3); font-size: 14px; }
 .ap-console-footer nav { display: flex; flex-wrap: wrap; gap: 10px 20px; }
 .ap-console-footer a { color: var(--text-2); font-weight: 600; }
@@ -381,13 +384,6 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 .ap-center p { color: var(--text-2); max-width: 50ch; }
 .ap-center .ap-panel { width: min(520px, 100%); text-align: left; }
 :root[data-site="admin"] .auth-fields:not(form) { display: contents; }
-.ap-center.device-pairing { grid-template-columns: minmax(0, 1fr); }
-.device-pairing .device-mark { width: 72px; height: 72px; border-radius: 22px; }
-.device-pairing .device-mark svg { width: 24px; height: 24px; }
-.ap-center.device-pairing .pl-code { gap: 0; padding: 0 12px; min-height: 64px; border-radius: var(--r-ctrl); background: var(--fill); }
-.ap-center.device-pairing .pl-code input { max-width: 32px; height: 44px; border-radius: var(--r-ctrl); background: transparent; font: 650 clamp(16px, 3vw, 22px)/1 var(--font-mono); }
-.ap-center.device-pairing .pl-code input:focus-visible { background: var(--surface); }
-.ap-center.device-pairing .pl-code .dash { margin-inline: 4px; }
 
 /* ---- Mobile sidebar drawer -------------------------------------------------------------------- */
 @media (max-width: 960px) {

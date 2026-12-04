@@ -1,9 +1,7 @@
-// Device pairing (/device): responsive non-overflowing 8-char XXXX-XXXX CodeInput,
-// styled as .pl-task on Play and .ap-center on Creator/Admin.
+// Play hosts the verification URI issued by the OAuth device flow.
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { ago, api, navigate, query, t, useApp } from '../lib';
-import { currentSite } from '../site';
-import { Button, CodeInput, Eyebrow, Icon, Input, ListPager, Notice, StatusBadge, Ticks, useClientPage } from '../ui';
+import { ago, api, query, t, useApp } from '../lib';
+import { Button, CodeInput, Eyebrow, Input, ListPager, Notice, StatusBadge, Ticks, useClientPage } from '../ui';
 import { SkBtn, SkLines, SkT } from '../ui/skeleton';
 
 interface SelectableProject { id: string; slug: string; title: string; status: string }
@@ -15,17 +13,14 @@ const cleanLetters = (raw: string) => raw.toUpperCase().replace(/[^A-Z]/g, '').s
 const hyphenate = (clean: string) => (clean.length > 4 ? clean.slice(0, 4) + '-' + clean.slice(4) : clean);
 
 export function DeviceSkeleton({ review = cleanLetters(query().get('code') || '').length === 8 }: { review?: boolean } = {}) {
-  const play = currentSite() === 'play';
-  const panel = play ? 'panel' : 'ap-panel';
   return (
-    <section className={play ? 'pl-task device-pairing' : 'ap-center device-pairing'} aria-busy="true">
-      {!play && !review && <span className="ap-ic accent device-mark" aria-hidden="true"><Icon kind="code" /></span>}
-      <h1 className={play ? 'hc-display' : undefined}>
-        {review ? <SkT w="min(480px, 80vw)" /> : play ? t('Connect a device', '连接设备') : t('Connect the command line', '连接命令行')}
+    <section className="pl-task device-pairing" aria-busy="true">
+      <h1 className="hc-display">
+        {review ? <SkT w="min(480px, 80vw)" /> : t('Connect a device', '连接设备')}
       </h1>
       <p><SkT w="min(320px, 80vw)" /></p>
       {review ? (
-        <div className={`${panel} device-review`}>
+        <div className="panel device-review">
           <div className="hc-notice"><p><SkLines lines={3} /></p></div>
           <p className="hc-mute fs-sm"><SkT w="68%" /></p>
           <span className="fs-sm"><SkT w="82%" /></span>
@@ -39,13 +34,11 @@ export function DeviceSkeleton({ review = cleanLetters(query().get('code') || ''
           <p className="hc-faint fs-sm"><SkT w="75%" /></p>
         </div>
       ) : (
-        <div className={panel}>
+        <div className="panel">
           <div className="hc-field">
-            {!play && <span className="hc-label">{t('Device code', '设备代码')}</span>}
             <CodeInput value="" onChange={() => {}} disabled />
           </div>
           <SkBtn size="lg" w="100%" />
-          {!play && <p className="hc-faint fs-sm center"><SkT w="56%" /></p>}
         </div>
       )}
     </section>
@@ -54,7 +47,6 @@ export function DeviceSkeleton({ review = cleanLetters(query().get('code') || ''
 
 export function Device() {
   const { user } = useApp();
-  const site = currentSite();
   const [clean, setClean] = useState(() => cleanLetters(query().get('code') || ''));
   const [req, setReq] = useState<Pending | null>(null);
   const [err, setErr] = useState(''), [busy, setBusy] = useState(() => clean.length === 8), [done, setDone] = useState<'approved' | 'denied' | null>(null);
@@ -111,31 +103,25 @@ export function Device() {
   };
   const submit = (e: FormEvent) => { e.preventDefault(); if (clean.length === 8) void look(hyphenate(clean)); };
 
-  const isPlay = site === 'play';
-  const wrapCls = isPlay ? 'pl-task device-pairing' : 'ap-center device-pairing';
-  const panelCls = isPlay ? 'panel' : 'ap-panel';
-  const primaryVariant = isPlay ? 'ink' : 'primary';
   if (linked && busy && !req && !done) return <DeviceSkeleton review />;
 
   return (
-    <section className={wrapCls}>
+    <section className="pl-task device-pairing">
       {done ? (
         <>
-          <h1 className={isPlay ? 'hc-display' : undefined}>{done === 'approved' ? t('Your agent is connected', '智能体已连接') : t('Request declined', '已拒绝该请求')}</h1>
+          <h1 className="hc-display">{done === 'approved' ? t('Your agent is connected', '智能体已连接') : t('Request declined', '已拒绝该请求')}</h1>
           <p>{done === 'approved'
             ? t('Go back to your agent: it picks this up within a few seconds and can start working. You can close this tab.', '回到你的智能体即可，它会在几秒内收到授权并开始工作。此页面可以关闭。')
             : t('Nothing was shared. The agent has been told the request was declined.', '未共享任何内容，智能体已被告知请求遭到拒绝。')}</p>
-          <div className={panelCls}>
-            <Button to={isPlay ? '/' : '/console'} variant={primaryVariant} size="lg" block>
-              {isPlay ? t('Back to the store', '返回商店') : t('Open your console', '打开控制台')}
-            </Button>
+          <div className="panel">
+            <Button to="/" variant="ink" size="lg" block>{t('Back to the store', '返回商店')}</Button>
           </div>
         </>
       ) : req ? (
         <>
-          <h1 className={isPlay ? 'hc-display' : undefined}>{t('Let “{client_name}” make games for you?', '允许“{client_name}”为你制作游戏吗？', { client_name: req.client_name })}</h1>
+          <h1 className="hc-display">{t('Let “{client_name}” make games for you?', '允许“{client_name}”为你制作游戏吗？', { client_name: req.client_name })}</h1>
           <p>{t('Signed in as', '当前登录账户')} <b style={{ color: 'var(--text)' }}>{user!.name}</b> ({user!.email}) · <span className="hc-code">{req.user_code}</span></p>
-          <div className={`${panelCls} device-review`}>
+          <div className="panel device-review">
             <Notice tone="bad">{t('Allow this only if your own agent just showed you this code. The agent chose its own name, so the name proves nothing. If someone else sent you this link, choose Deny.', '仅当这个验证码是你自己的智能体刚刚显示给你的，才可以允许。名称由智能体自行填写，不能作为凭据。如果链接是别人发给你的，请选择拒绝。')}</Notice>
             <p className="hc-mute fs-sm">{req.from ? t('Requested {when} from around {place}.', '{when}从{place}附近发起。', { when: ago(req.created_at), place: req.from }) : t('Requested {when}.', '{when}发起。', { when: ago(req.created_at) })}</p>
             {req.elsewhere && <Notice tone="bad" role="alert">{t('This request came from another country than the one you are in. If you are not running an agent there, choose Deny.', '该请求来自与你当前所在不同的国家或地区。如果你没有在那里运行智能体，请选择拒绝。')}</Notice>}
@@ -199,21 +185,17 @@ export function Device() {
             {err && <Notice tone="bad" role="alert">{err}</Notice>}
             <div className="device-actions">
               <Button type="button" size="lg" disabled={busy} onClick={() => void decide('deny')}>{t('Deny', '拒绝')}</Button>
-              <Button type="button" variant={primaryVariant} size="lg" disabled={busy || (linked && !mine) || (projectScope === 'selected' && !selectedIds.size)} onClick={() => void decide('approve')}>{t('Allow', '允许')}</Button>
+              <Button type="button" variant="ink" size="lg" disabled={busy || (linked && !mine) || (projectScope === 'selected' && !selectedIds.size)} onClick={() => void decide('approve')}>{t('Allow', '允许')}</Button>
             </div>
             <p className="hc-faint fs-sm">{req.grant_days === 1 ? t('Access expires after 1 day; you can revoke it sooner from your console.', '访问权限将在 1 天后过期，你也可以随时在控制台提前撤销。') : t('Access expires after {n} days; you can revoke it sooner from your console.', '访问权限将在 {n} 天后过期，你也可以随时在控制台提前撤销。', { n: req.grant_days })}</p>
           </div>
         </>
       ) : (
         <>
-          {!isPlay && <span className="ap-ic accent device-mark" aria-hidden="true"><Icon kind="code" /></span>}
-          <h1 className={isPlay ? 'hc-display' : undefined}>{isPlay ? t('Connect a device', '连接设备') : t('Connect the command line', '连接命令行')}</h1>
-          <p>{isPlay
-            ? t('Enter the 8-letter code shown by your device or agent.', '输入设备或智能体显示的 8 位代码。')
-            : t('Run {command} in your terminal and enter the 8-letter code it shows.', '在终端运行 {command}，然后输入显示的 8 位代码。').split('{command}').map((part, index) => index === 0 ? part : <span key="command"><code className="hc-code">node hearthcade.mjs login</code>{part}</span>)}</p>
-          <form onSubmit={submit} className={panelCls}>
+          <h1 className="hc-display">{t('Connect a device', '连接设备')}</h1>
+          <p>{t('Enter the 8-letter code shown by your device or agent.', '输入设备或智能体显示的 8 位代码。')}</p>
+          <form onSubmit={submit} className="panel">
             <div className="hc-field">
-              {!isPlay && <span className="hc-label">{t('Device code', '设备代码')}</span>}
               <CodeInput
                 value={clean}
                 onChange={(v) => { setErr(''); setClean(cleanLetters(v)); }}
@@ -226,14 +208,9 @@ export function Device() {
               />
             </div>
             {err && <Notice tone="bad" role="alert">{err}</Notice>}
-            <Button type="submit" variant={primaryVariant} size="lg" block loading={busy} disabled={busy || clean.length !== 8}>
+            <Button type="submit" variant="ink" size="lg" block loading={busy} disabled={busy || clean.length !== 8}>
               {busy ? t('One moment…', '请稍候…') : t('Continue', '继续')}
             </Button>
-            {!isPlay && (
-              <p className="hc-faint fs-sm center">
-                <a onClick={(e) => { e.preventDefault(); navigate('/docs'); }} href="/docs" className="hc-link">{t('How agents connect', '了解智能体如何连接')}</a>
-              </p>
-            )}
           </form>
         </>
       )}

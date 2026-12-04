@@ -1,61 +1,28 @@
-/* Creator licenses (pages/License.tsx): Key Colour quiet software cards & dark price panel. */
-
-.lic-gate { min-height: clamp(380px, 50vh, 520px); }
-.lic-plans { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; width: 100%; align-items: stretch; }
-.lic-plan { position: relative; display: flex; flex-direction: column; gap: 20px; padding: 32px; border-radius: var(--r-2xl); background: var(--surface); min-width: 0; transition: transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease); }
-.lic-plan:hover { transform: translateY(-2px); box-shadow: var(--shadow-2); }
-.lic-plan.featured { background: var(--text); color: var(--on-text); }
-.lic-plan.featured p, .lic-plan.featured .ticks li { color: rgb(var(--paper-rgb) / .76); }
-.lic-plan.featured .lic-price span { color: rgb(var(--paper-rgb) / .65); }
-.lic-plan.featured .hc-btn--primary { --b-bg: var(--accent); --b-fg: var(--on-accent); --b-hover: var(--accent-hi); }
-.lic-ribbon { display: inline-flex; align-items: center; align-self: flex-start; height: 26px; padding: 0 12px; border-radius: 999px; font: 650 12px/1 var(--font-sans); background: var(--accent); color: var(--on-accent); }
-.lic-plan header { display: grid; gap: 8px; }
-.lic-kind { font: 650 13px/1 var(--font-sans); color: var(--accent-text); }
-.lic-plan.featured .lic-kind { color: #8aa6ff; }
-.lic-plan h2 { font: 760 clamp(24px, 2.4vw, 30px)/1.12 var(--font-sans); letter-spacing: -.02em; }
-.lic-plan header p { color: var(--text-2); }
-.lic-price { display: grid; gap: 6px; padding: 18px 0; border-block: 1px solid var(--line); }
-.lic-plan.featured .lic-price { border-color: rgb(var(--paper-rgb) / .14); }
-.lic-price b { font: 780 clamp(44px, 5vw, 60px)/.95 var(--font-sans); letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
-.lic-price span { color: var(--text-3); font-size: var(--fs-sm); }
-.lic-plan .ticks { flex: 1; align-content: start; }
-.lic-wait { display: grid; gap: 14px; justify-items: center; padding-block: 16vh; }
-@media (max-width: 760px) { .lic-plans { grid-template-columns: minmax(0, 1fr); } .lic-plan.featured { order: -1; } }
-
-.lic-own { display: grid; gap: 28px; }
-.lic-own-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 16px; align-items: stretch; }
-.lic-card { --lc: var(--accent); --lc-rgb: var(--accent-rgb); position: relative; overflow: hidden; display: flex; flex-direction: column; gap: 20px; min-height: 270px; padding: 32px; border-radius: var(--r-2xl); background: #15161a; color: #f3f4f6; }
-.lic-card.life { --lc: #f2b23a; --lc-rgb: 242 178 58; }
-.lic-card-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.lic-brand { font: 650 13px/1 var(--font-sans); color: rgb(255 255 255 / .64); }
-.lic-card-mid { display: flex; align-items: center; gap: 20px; flex: 1; }
-.lic-seal { flex: none; display: grid; place-items: center; width: 64px; height: 64px; border-radius: 18px; background: var(--lc); color: #15161a; }
-.lic-seal svg { width: 32px; height: 32px; fill: currentColor; }
-.lic-body { display: grid; gap: 6px; min-width: 0; }
-.lic-title { font: 780 clamp(32px, 4vw, 48px)/1 var(--font-sans); letter-spacing: -.03em; }
-.lic-meta { font-size: var(--fs-md); color: rgb(255 255 255 / .72); }
-.lic-meter { display: block; height: 6px; border-radius: 999px; background: rgb(255 255 255 / .14); overflow: hidden; }
-.lic-meter i { display: block; height: 100%; background: var(--lc); border-radius: inherit; }
-.lic-card-foot { display: grid; grid-template-columns: minmax(0, 1.4fr) repeat(2, minmax(0, 1fr)); gap: 14px; padding-top: 16px; border-top: 1px solid rgb(255 255 255 / .12); }
-.lic-card-foot > span { display: grid; gap: 4px; min-width: 0; }
-.lic-card-foot small { font: 550 12px/1 var(--font-sans); color: rgb(255 255 255 / .56); }
-.lic-card-foot b { font-weight: 650; font-variant-numeric: tabular-nums; }
-
-.lic-facts dl { display: grid; margin: 0; }
-.lic-facts dl > div { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 0; border-top: 1px solid var(--line); }
-.lic-facts dl > div:first-child { border-top: 0; padding-top: 0; }
-.lic-facts dt { color: var(--text-2); font-size: var(--fs-sm); }
-.lic-facts dd { margin: 0; font-weight: 650; text-align: right; min-width: 0; }
-
-.lic-opens { display: grid; gap: 16px; }
-.lic-opens h2 { font: 700 20px/1.2 var(--font-sans); }
-.lic-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
-.lic-tile { display: grid; gap: 10px; align-content: start; padding: 22px; border-radius: var(--r-xl); background: var(--surface); color: var(--text); transition: background-color var(--dur-fast), transform var(--dur) var(--ease); }
-.lic-tile:hover { background: var(--rise); transform: translateY(-2px); }
-.lic-tile-i { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 14px; color: var(--accent-text); background: var(--accent-wash); }
-.lic-tile-i .ico { width: 20px; height: 20px; }
-.lic-tile b { font-weight: 680; }
-.lic-tile > span:last-child { color: var(--text-2); font-size: var(--fs-sm); }
-@media (max-width: 980px) { .lic-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 820px) { .lic-own-grid { grid-template-columns: minmax(0, 1fr); } }
-@media (max-width: 520px) { .lic-tiles { grid-template-columns: minmax(0, 1fr); } .lic-card-foot { grid-template-columns: repeat(2, minmax(0, 1fr)); } .lic-card-foot > span:first-child { grid-column: 1 / -1; } }
+/* The two purchase options share the same layout in either theme. */
+.lic-offers {
+  width: min(100%, 54rem);
+  margin-inline: auto;
+  gap: clamp(20px, 3vw, 32px);
+}
+.lic-plans {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: 16px;
+}
+.lic-plan {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  padding: clamp(22px, 3vw, 36px);
+  overflow-wrap: anywhere;
+}
+.lic-plan h2 { font: 700 22px/1.2 var(--font-sans); }
+.lic-price { display: grid; gap: 8px; }
+.lic-price b {
+  font: 760 clamp(40px, 4vw, 54px)/1 var(--font-sans);
+  letter-spacing: -.035em;
+  font-variant-numeric: tabular-nums;
+}
+.lic-price span { color: var(--text-2); }
+.lic-plan .ticks { flex: 1; align-content: start; margin: 0; }
+.lic-terms a { text-decoration: underline; }

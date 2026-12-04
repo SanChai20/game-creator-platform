@@ -273,6 +273,8 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const projMenu = useDropdown(loc);
   const userMenu = useDropdown(loc);
+  const licensed = !pending && !!user?.creator;
+  const showProjects = site === 'creator' && licensed && !!user?.makes_games;
   const openPal = useCallback(() => setPalOpen(true), []);
   useGlobalPaletteHotkey(openPal, 'app');
 
@@ -286,13 +288,13 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
 
   // Fetch creator projects for the sidebar switcher and ⌘K palette
   useEffect(() => {
-    if (site !== 'creator' || !user?.makes_games) { setProjects([]); return; }
+    if (!showProjects) { setProjects([]); return; }
     let alive = true;
     api<{ projects: ProjectItem[] }>('/console/projects?per_page=12')
       .then((r) => { if (alive) setProjects(r.projects || []); })
       .catch(() => {});
     return () => { alive = false; };
-  }, [site, user?.id, user?.makes_games]);
+  }, [showProjects, user?.id]);
 
   const activeProjectId = path.match(/^\/console\/(?:p|projects)\/([^/]+)/)?.[1] || null;
   const activeProject = projects.find((p) => p.id === activeProjectId);
@@ -323,7 +325,6 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
     else if (path.startsWith('/creator-store')) list.push(t('Creator Store', '技能商店'));
     else if (path.startsWith('/docs')) list.push(t('Docs', '文档'));
     else if (path === '/license') list.push(t('Creator license', '创作者许可证'));
-    else if (path === '/device') list.push(t('Device pairing', '设备配对'));
     else if (path === '/account') list.push(t('Account settings', '账户设置'));
     else if (path.startsWith('/legal')) list.push(t('Legal', '法律信息'));
     return list;
@@ -344,22 +345,24 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
         { id: 'adm-creator', label: t('Open HearthCade Creator', '前往创作站'), meta: 'Creator', href: siteUrl('creator', '/console'), icon: 'wand', group: t('More', '其他') },
       ];
     }
-    return [
-      ...projects.map((p) => ({
-        id: `proj-${p.id}`, label: p.title, meta: p.status, to: `/console/p/${p.id}`,
-        thumb: p.cover, keySeed: p.slug || p.id, group: t('Projects', '我的项目'),
-      })),
-      { id: 'c-con', label: t('Console', '控制台'), meta: t('Page', '页面'), to: '/console', icon: 'home', group: t('Work', '工作') },
+    const creatorTools: PaletteItem[] = licensed ? [
       { id: 'c-wb', label: t('Web Workbench', '网页工作台'), meta: t('Tool', '工具'), to: '/console/workbench', icon: 'wand', group: t('Work', '工作') },
       { id: 'c-earn', label: t('Earnings', '收益'), meta: t('Page', '页面'), to: '/console/earnings', icon: 'coin', group: t('Work', '工作') },
       { id: 'c-team', label: t('Team projects', '团队项目'), meta: t('Page', '页面'), to: '/team', icon: 'users', group: t('Work', '工作') },
       { id: 'c-store', label: t('Creator Store', '技能商店'), meta: t('Page', '页面'), to: '/creator-store', icon: 'spark', group: t('Resources', '资源') },
+    ] : [];
+    return [
+      ...(showProjects ? projects : []).map((p) => ({
+        id: `proj-${p.id}`, label: p.title, meta: p.status, to: `/console/p/${p.id}`,
+        thumb: p.cover, keySeed: p.slug || p.id, group: t('Projects', '我的项目'),
+      })),
+      { id: 'c-con', label: t('Console', '控制台'), meta: t('Page', '页面'), to: '/console', icon: 'home', group: t('Work', '工作') },
+      ...creatorTools,
       { id: 'c-docs', label: t('Docs', '文档'), meta: t('Page', '页面'), to: '/docs', icon: 'book', group: t('Resources', '资源') },
       { id: 'c-lic', label: t('Creator license', '创作者许可证'), meta: t('Page', '页面'), to: '/license', icon: 'key', group: t('Resources', '资源') },
-      { id: 'c-dev', label: t('Device pairing', '设备配对'), meta: t('Page', '页面'), to: '/device', icon: 'phone', group: t('Resources', '资源') },
       { id: 'c-acct', label: t('Account settings', '账户设置'), meta: t('Page', '页面'), to: '/account', icon: 'gear', group: t('Resources', '资源') },
     ];
-  }, [site, projects]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [site, projects, licensed, showProjects]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const initial = (user?.name || user?.email || 'U').slice(0, 1).toUpperCase();
 
@@ -374,7 +377,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
         </Link>
 
         {/* Project switcher (Creator with projects) */}
-        {site === 'creator' && user?.makes_games ? (
+        {showProjects ? (
           <div className="ap-proj-wrap" ref={projMenu.ref}>
             <button type="button" className="ap-proj" onClick={() => projMenu.setOpen(!projMenu.open)} aria-haspopup="menu" aria-expanded={projMenu.open}>
               <span className="hc-thumb" style={keyStyle(switcherProject?.slug || switcherProject?.id || 'console')}>
@@ -413,28 +416,27 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
               <Link to="/console" aria-current={path === '/console' || path.startsWith('/console/p') ? 'page' : undefined}>
                 <Icon kind="home" /><span>{t('Console', '控制台')}</span>
               </Link>
-              <Link to="/console/earnings" aria-current={path === '/console/earnings' ? 'page' : undefined}>
-                <Icon kind="coin" /><span>{t('Earnings', '收益')}</span>
-              </Link>
-              <Link to="/team" aria-current={path === '/team' || path.startsWith('/team/') ? 'page' : undefined}>
-                <Icon kind="users" /><span>{t('Team projects', '团队项目')}</span>
-              </Link>
-              <Link to="/creator-store" aria-current={path.startsWith('/creator-store') ? 'page' : undefined}>
-                <Icon kind="spark" /><span>{t('Creator Store', '技能商店')}</span>
-              </Link>
+              {licensed && <>
+                <Link to="/console/earnings" aria-current={path === '/console/earnings' ? 'page' : undefined}>
+                  <Icon kind="coin" /><span>{t('Earnings', '收益')}</span>
+                </Link>
+                <Link to="/team" aria-current={path === '/team' || path.startsWith('/team/') ? 'page' : undefined}>
+                  <Icon kind="users" /><span>{t('Team projects', '团队项目')}</span>
+                </Link>
+                <Link to="/creator-store" aria-current={path.startsWith('/creator-store') ? 'page' : undefined}>
+                  <Icon kind="spark" /><span>{t('Creator Store', '技能商店')}</span>
+                </Link>
+              </>}
 
               <div className="cap">{t('Tools & resources', '工具与资源')}</div>
-              <Link to="/console/workbench">
+              {licensed && <Link to="/console/workbench">
                 <Icon kind="wand" /><span>{t('Workbench', '网页工作台')}</span><Icon kind="ext" className="ext" />
-              </Link>
+              </Link>}
               <Link to="/docs" aria-current={path.startsWith('/docs') ? 'page' : undefined}>
                 <Icon kind="book" /><span>{t('Docs', '文档')}</span>
               </Link>
               <Link to="/license" aria-current={path === '/license' ? 'page' : undefined}>
                 <Icon kind="key" /><span>{t('Creator license', '创作者许可证')}</span>
-              </Link>
-              <Link to="/device" aria-current={path === '/device' ? 'page' : undefined}>
-                <Icon kind="phone" /><span>{t('Device pairing', '设备配对')}</span>
               </Link>
               <a href={siteUrl('play', '/')}>
                 <Icon kind="play" /><span>{t('Play site', '游玩站')}</span><Icon kind="ext" className="ext" />
@@ -652,11 +654,20 @@ function PlayRoutes({ user }: { user: Me | null }) {
 function CreatorRoutes({ user }: { user: Me | null }) {
   const loc = useLocation(), path = loc.split('?')[0].replace(/\/+$/, '') || '/';
   const consoleEntry = path === '/' || path === '/create';
-  const needUser = path === '/license' || path.startsWith('/console') || path === '/workbench' || path === '/device' || path === '/account' || path === '/team' || path.startsWith('/team/');
+  const legacyDevice = path === '/device';
+  const needsLicense = !!user && !user.creator && (path.startsWith('/console/') || path === '/workbench');
+  const needUser = path === '/license' || path.startsWith('/console') || path === '/workbench' || path === '/account' || path === '/team' || path.startsWith('/team/');
   useEffect(() => {
     if (consoleEntry) navigate(`/console${location.search}${location.hash}`, true);
+    else if (legacyDevice) {
+      const code = new URLSearchParams(location.search).get('code');
+      if (code) location.replace(siteUrl('play', `/device?code=${encodeURIComponent(code)}`));
+      else navigate(user && !user.creator ? '/console' : '/console/workbench', true);
+    }
+    else if (needsLicense) navigate('/console', true);
     else if (needUser && !user) navigate(loginUrl(), true);
-  }, [consoleEntry, needUser, user, loc]);
+  }, [consoleEntry, legacyDevice, needsLicense, needUser, user, loc]);
+  if (legacyDevice || needsLicense) return null;
   if (consoleEntry || (needUser && !user)) return <RouteSkeleton path={consoleEntry ? '/console' : path} site="creator" />;
   const shared = SharedRoutes();
   if (shared) return shared;
@@ -665,11 +676,9 @@ function CreatorRoutes({ user }: { user: Me | null }) {
   if ((m = path.match(/^\/creator-store\/([^/]+)$/))) return <SkillPage key={m[1]} slug={dec(m[1])} />;
   if (path === '/docs') return <Docs />;
   if (path === '/license') return <License />;
-  if (path === '/device') return <Device />;
   if (path === '/team') return <Team />;
   if ((m = path.match(/^\/team\/([^/]+)$/))) return <TeamProject key={m[1]} id={dec(m[1])} />;
-  if ((path.startsWith('/console') || path === '/workbench') && !user!.creator) return <LicenseGate />;
-  if (path === '/console') return <Console />;
+  if (path === '/console') return user!.creator ? <Console /> : <LicenseGate />;
   if (path === '/console/earnings') return <Earnings />;
   if (path === '/console/workbench' || path === '/workbench') return <Workbench />;
   if ((m = path.match(/^\/console\/(?:p|projects)\/([^/]+)$/))) return <Project key={m[1]} id={m[1]} />;

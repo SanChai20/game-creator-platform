@@ -1,7 +1,7 @@
-// Creator licenses (/license, LicenseGate): quiet software .ap-license layout with dark .ap-price panels.
-import { useEffect, useState } from 'react';
+// Creator license purchase, status and console entry.
+import { useEffect, useState, type ReactNode } from 'react';
 import { api, date, Link, navigate, query, t, usd, useApp, type License as Lic } from '../lib';
-import { Badge, Button, Icon, Notice, Spinner, type IconKind } from '../ui';
+import { Badge, Button, Icon, Notice, Spinner, Ticks, type IconKind } from '../ui';
 import { Skeleton, Sk, SkBtn, SkT, SkText } from '../ui/skeleton';
 import '../license.css';
 
@@ -36,9 +36,7 @@ export function LicenseGate() {
   const go = async () => {
     if (offers.lifetime.cents > 0) { navigate('/license'); return; }
     setBusy(true);
-    const curPath = location.pathname.replace(/\/+$/, '') || '/console';
-    const dest = curPath === '/workbench' ? '/console/workbench' : curPath.startsWith('/console') ? curPath : '/console';
-    try { if (await getLicense('lifetime')) { await refresh(); toast(t('Creator license active.', '创作者许可已生效。')); navigate(dest, true); } }
+    try { if (await getLicense('lifetime')) { await refresh(); toast(t('Creator license active.', '创作者许可已生效。')); } }
     catch (e) { toast((e as Error).message, true); }
     finally { setBusy(false); }
   };
@@ -54,6 +52,19 @@ export function LicenseGate() {
         <Button to="/docs" variant="ghost" size="lg">{t('Read docs', '阅读文档')}</Button>
       </div>
     </div>
+  );
+}
+
+function PlanCard({ title, price, duration, features, action }: {
+  title: ReactNode; price: ReactNode; duration: ReactNode; features: ReactNode[]; action: ReactNode;
+}) {
+  return (
+    <section className="surface lic-plan">
+      <h2>{title}</h2>
+      <p className="lic-price"><b>{price}</b><span>{duration}</span></p>
+      <Ticks items={features} />
+      {action}
+    </section>
   );
 }
 
@@ -84,14 +95,20 @@ export function License() {
   };
   const len = termLength(offers.term.days);
   const noPay = (cents: number) => cents > 0 && !offers.payments;
-  const common = [
-    t('The creator console', '创作者控制台'),
+  const features = [
+    t('Web Workbench', '网页工作台'),
     t('Publish as many games as you like', '不限数量发布游戏'),
-    t('Sell games and withdraw earnings', '出售游戏并提现收益'),
+    t('Team projects', '团队项目'),
+    t('Clear analytics', '完整数据'),
+    t('On paid games you keep {share}% of each sale.', '付费游戏每笔销售你可获得 {share}%。', { share: keep }),
   ];
+  const choices = [
+    { plan: 'term', title: t('Time-limited', '限时'), duration: t('one-time · valid {len}', '一次性 · 有效期 {len}', { len }), choose: t('Choose {len}', '选择 {len}', { len }) },
+    { plan: 'lifetime', title: t('Lifetime', '永久'), duration: t('one-time · never expires', '一次性 · 永不过期'), choose: t('Choose lifetime', '选择永久') },
+  ] as const;
 
   return (
-    <div className="ap-flow">
+    <div className="ap-flow lic-offers">
       <div className="ap-head">
         <div>
           <h1>{t('Creator license', '创作者许可')}</h1>
@@ -109,51 +126,24 @@ export function License() {
         <Notice tone="bad">{t('Payments are not set up on this platform yet.', '平台尚未开通支付。')}</Notice>
       )}
 
-      <div className="ap-license">
-        <div className="hc-col" style={{ gap: 16 }}>
-          <div className="ap-feats" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))' }}>
-            <div className="ap-feat"><span className="ap-ic accent"><Icon kind="rocket" /></span><h3>{t('Publish without limits', '不限数量发布')}</h3><p>{t('Make and ship as many games as you like.', '想做多少款游戏都可以发布。')}</p></div>
-            <div className="ap-feat"><span className="ap-ic accent"><Icon kind="coin" /></span><h3>{keep}%</h3><p>{t('Sell games and take out your earnings.', '出售游戏并提取你的收益。')}</p></div>
-            <div className="ap-feat"><span className="ap-ic accent"><Icon kind="users" /></span><h3>{t('Team projects', '团队项目')}</h3><p>{t('Collaborate with branches and change requests.', '通过分支与变更请求与团队协作。')}</p></div>
-            <div className="ap-feat"><span className="ap-ic accent"><Icon kind="chart" /></span><h3>{t('Clear analytics', '完整数据')}</h3><p>{t('Play time, retention, funnels, and versions.', '游玩时长、留存、漏斗与版本对比。')}</p></div>
-          </div>
-
-          <section className="ap-panel">
-            <header><h3>{t('Creator · {len}', '创作者 · {len}', { len })}</h3><span className="hc-spacer" /><Badge>{t('Time-limited', '限时')}</Badge></header>
-            <p>{t('Everything a creator needs, for {len}.', '创作者所需的一切，为期 {len}。', { len })}</p>
-            <div className="hc-row wrap" style={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
-              <b style={{ fontSize: 36, fontVariantNumeric: 'tabular-nums' }}>{offers.term.cents > 0 ? usd(offers.term.cents) : t('Free', '免费')}</b>
-              <span className="hc-small">{t('one-time · valid {len}', '一次性 · 有效期 {len}', { len })}</span>
-            </div>
-            <Button size="lg" block onClick={() => void pick('term')} disabled={!!busy || noPay(offers.term.cents)}>
-              {busy === 'term' ? <Spinner /> : (offers.term.cents > 0 ? t('Choose {len}', '选择 {len}', { len }) : t('Get it free', '免费获取'))}
-            </Button>
-          </section>
-        </div>
-
-        <div className="ap-price">
-          <div className="hc-row" style={{ justifyContent: 'space-between' }}>
-            <span style={{ opacity: 0.72, fontWeight: 600 }}>{t('Lifetime', '永久')}</span>
-            <Badge tone="accent">{t('Best value', '最划算')}</Badge>
-          </div>
-          <div className="v">
-            {offers.lifetime.cents > 0 ? usd(offers.lifetime.cents) : t('Free', '免费')}
-            <small>{t('one-time · never expires', '一次性 · 永不过期')}</small>
-          </div>
-          <ul>
-            {[...common, t('Never expires, nothing to renew', '永不过期，无需续期')].map((p) => (
-              <li key={p}><Icon kind="check" />{p}</li>
-            ))}
-          </ul>
-          <Button variant="primary" size="lg" block onClick={() => void pick('lifetime')} disabled={!!busy || noPay(offers.lifetime.cents)}>
-            {busy === 'lifetime' ? <Spinner /> : (offers.lifetime.cents > 0 ? t('Choose lifetime', '选择永久') : t('Get it free', '免费获取'))}
-          </Button>
-          <p style={{ opacity: 0.65, fontSize: 13 }}>
-            {t('The two licenses cannot be converted into each other, and while one is valid you cannot buy the other. Payment by Stripe.', '两种许可不能互相转换；在一种许可有效期内，不能购买另一种。通过 Stripe 支付。')}{' '}
-            <Link to="/legal/refunds" style={{ color: 'inherit', textDecoration: 'underline' }}>{t('Refund policy', '退款政策')}</Link>
-          </p>
-        </div>
+      <div className="lic-plans">
+        {choices.map(({ plan, title, duration, choose }) => {
+          const { cents } = offers[plan];
+          return (
+            <PlanCard key={plan} title={title} duration={duration} features={features}
+              price={cents > 0 ? usd(cents) : t('Free', '免费')}
+              action={<Button variant="primary" size="lg" block loading={busy === plan}
+                onClick={() => void pick(plan)} disabled={!!busy || noPay(cents)}>
+                {cents > 0 ? choose : t('Get it free', '免费获取')}
+              </Button>}
+            />
+          );
+        })}
       </div>
+      <p className="hc-small lic-terms">
+        {t('The two licenses cannot be converted into each other, and while one is valid you cannot buy the other. Payment by Stripe.', '两种许可不能互相转换；在一种许可有效期内，不能购买另一种。通过 Stripe 支付。')}{' '}
+        <Link to="/legal/refunds">{t('Refund policy', '退款政策')}</Link>
+      </p>
     </div>
   );
 }
@@ -245,7 +235,7 @@ const FeatureOutline = () => (
 
 export function LicenseSkeleton({ active }: { active?: boolean }) {
   return (
-    <Skeleton className="ap-flow">
+    <Skeleton className={active ? 'ap-flow' : 'ap-flow lic-offers'}>
       <div className="ap-head">
         <div>
           <h1>{active ? t('Your license', '你的许可') : t('Creator license', '创作者许可')}</h1>
@@ -253,8 +243,8 @@ export function LicenseSkeleton({ active }: { active?: boolean }) {
         </div>
         {active && <div className="acts"><SkBtn w={142} /></div>}
       </div>
-      <div className="ap-license">
-        {active ? (
+      {active ? (
+        <div className="ap-license">
           <section className="ap-panel">
             <header><h3>{t('Details', '详情')}</h3><span className="hc-spacer" /><Sk kind="tag" /></header>
             <div className="ap-list">
@@ -263,28 +253,25 @@ export function LicenseSkeleton({ active }: { active?: boolean }) {
               ))}
             </div>
           </section>
-        ) : (
-          <div className="hc-col" style={{ gap: 16 }}>
-            <FeatureOutline />
-            <section className="ap-panel">
-              <header><h3><SkT w={128} /></h3><span className="hc-spacer" /><Sk kind="tag" /></header>
-              <SkText lines={1} />
-              <div className="hc-row wrap" style={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
-                <b style={{ fontSize: 36 }}><SkT w={80} /></b><span className="hc-small"><SkT w={110} /></span>
-              </div>
-              <SkBtn size="lg" w="100%" />
-            </section>
+          <div className="ap-price">
+            <div className="hc-row" style={{ justifyContent: 'space-between' }}><SkT w={90} /><Sk kind="tag" /></div>
+            <div className="v" style={{ fontSize: 38 }}><SkT w={110} /></div>
+            <SkText lines={1} />
           </div>
-        )}
-        <div className="ap-price">
-          <div className="hc-row" style={{ justifyContent: 'space-between' }}><SkT w={90} /><Sk kind="tag" /></div>
-          <div className="v" style={active ? { fontSize: 38 } : undefined}>
-            <SkT w={110} />
-            {!active && <small><SkT w={130} /></small>}
-          </div>
-          {active ? <SkText lines={1} /> : <><SkText lines={4} /><SkBtn size="lg" w="100%" /><SkText lines={3} /></>}
         </div>
-      </div>
+      ) : (
+        <>
+          <div className="lic-plans">
+            {['term', 'lifetime'].map((plan) => (
+              <PlanCard key={plan} title={<SkT w={100} />} price={<SkT w={135} />} duration={<SkT w={150} />}
+                features={[125, 195, 130, 120, 210].map((width) => <SkT key={width} w={width} />)}
+                action={<SkBtn size="lg" w="100%" />}
+              />
+            ))}
+          </div>
+          <SkText lines={1} />
+        </>
+      )}
       {active && <section className="ap-sec"><header><h2>{t('What your license opens', '你的许可包含')}</h2></header><FeatureOutline /></section>}
     </Skeleton>
   );

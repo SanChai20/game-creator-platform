@@ -51,6 +51,7 @@ export function RouteSkeleton({ path, brand = '', site = currentSite(), user, no
     if ((m = path.match(/^\/(?:admin\/)?(overview|settings|users|games|money|reports)$/))) return <AdminSkeleton tab={m[1]} />;
   }
   if (site === 'creator') {
+    if (path === '/device') return null;
     if (path === '/docs') return <DocsSkeleton />;
     if (path === '/license') return <LicenseSkeleton active={user?.creator} />;
     const consolePath = path === '/' || path === '/create' ? '/console' : path;
@@ -95,7 +96,7 @@ export function RouteSkeleton({ path, brand = '', site = currentSite(), user, no
   if (path === '/login' || path === '/signup') return <AuthSkeleton mode={path === '/login' || site === 'admin' ? 'login' : 'signup'} brand={brand} tools={<><ThemeSwitch /><LangPicker short /></>} />;
   if (path === '/forgot' || path === '/reset') return <AuthSkeleton mode="login" brand={brand} tools={<><ThemeSwitch /><LangPicker short /></>} />;
   if (path === '/verify' && site !== 'admin') return <VerifySkeleton brand={brand} />;
-  if (path === '/device' && site !== 'admin') return <DeviceSkeleton />;
+  if (path === '/device' && site === 'play') return <DeviceSkeleton />;
   if (path === '/legal') return <LegalSkeleton doc="terms" brand={brand} />;
   if ((m = path.match(/^\/legal\/([a-z]+)$/)) && LEGAL_DOCS.includes(m[1] as LegalDoc)) return <LegalSkeleton doc={m[1] as LegalDoc} brand={brand} />;
   if (site === 'admin' && (m = path.match(/^\/admin(?:\/([a-z]+))?$/))) return <AdminSkeleton tab={m[1] || 'overview'} />;
