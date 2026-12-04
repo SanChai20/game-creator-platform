@@ -3,75 +3,106 @@
 import { DurableObject } from 'cloudflare:workers';
 import type { Env, Project, Version } from './env';
 import { deployGame, onSharedHost, playKey, undeployGame, waitHealthy } from './deploy';
-import { isolationOf, switchLive } from './go-live';
+import { captureLiveSnapshot, isolationOf, switchLive } from './go-live';
 import { getProject, getVersion, logEvent } from './projects';
 import { browserVerify } from './verify';
 import { afterPublish } from './implementations';
 import { announceFirstRelease } from './creator-news';
 import { postPatchNotes } from './devlog-news';
 import { wishReleased } from './wishlist-news';
-import { syncMature } from './mature';
+import { matureOfVersion } from './mature';
 import { originalityCheck } from './originality-check';
-import { gateText, noteWaivers, recordGate, releaseGate, type GateMode } from './release-gate';
+import { gateText, noteWaivers, recordGate, releaseGate, storedGate, type GateMode } from './release-gate';
+import {
+  recordPipelineJob,
+  runPipelineAlarm,
+  startPipelineJob,
+  type ActiveJob,
+  type ActiveJobContext,
+  type Job,
+  type JobOutcome,
+  type PersistedJob,
+} from './pipeline-core';
 import { now, parseJson, rid } from './util';
 // @ts-ignore plain JS module
 import { signPlayToken } from './runtime/game-worker.js';
 // @ts-ignore plain JS module
 import { verifierId } from './player-data.js';
 
-/** mode (publish jobs): what kind of release this is, which decides the rules it meets (src/release-gate.ts). A job
-    without one is a new release and meets every rule. */
-export interface Job { kind: 'preview' | 'publish'; pid: string; n: number; origin: string; actor: string; mode?: GateMode }
+export type { Job, PersistedJob } from './pipeline-core';
+export { reconcilePipelineJobs, waitForPublishJob } from './pipeline-core';
 
 export class Pipeline extends DurableObject<Env> {
   async start(job: Job): Promise<void> {
-    const jobs = (await this.ctx.storage.get<Job[]>('jobs')) || [];
-    jobs.push(job);
-    await this.ctx.storage.put('jobs', jobs);
-    if (!(await this.ctx.storage.getAlarm())) await this.ctx.storage.setAlarm(Date.now());
+    await startPipelineJob(this.ctx.storage, job);
   }
 
   async alarm(): Promise<void> {
-    const jobs = (await this.ctx.storage.get<Job[]>('jobs')) || [];
-    const job = jobs.shift();
-    await this.ctx.storage.put('jobs', jobs);
-    if (job) {
-      try { await runJob(this.env, job); }
-      catch (e) {
-        const msg = String((e as Error).message || e).slice(0, 600);
+    await runPipelineAlarm(
+      this.ctx.storage,
+      this.env,
+      (ctx) => runJob(this.env, ctx.active.job, ctx),
+      async (job: PersistedJob, e: unknown, active: ActiveJob) => {
+        const msg = String((e as Error)?.message || e).slice(0, 600);
         console.error('pipeline job failed', job, msg);
-        await this.env.DB.prepare("UPDATE versions SET status = 'failed', stage = ?, report = ? WHERE project_id = ? AND n = ? AND status IN ('queued','deploying','verifying')")
-          .bind('Failed: ' + msg.slice(0, 200), JSON.stringify({ ok: false, summary: msg, checks: [{ id: 'deployed', ok: false, label: 'Deployment succeeds', detail: msg }], errors: [] }), job.pid, job.n).run();
-        await logEvent(this.env, job.pid, job.kind === 'publish' ? 'publish_failed' : 'deploy_failed', msg, job.n, job.actor);
-      }
-    }
-    if (jobs.length) await this.ctx.storage.setAlarm(Date.now());
+        if (job.kind === 'preview') {
+          await this.env.DB.prepare("UPDATE versions SET status = 'failed', stage = ?, report = ? WHERE project_id = ? AND n = ? AND status IN ('queued','deploying','verifying')")
+            .bind('Failed: ' + msg.slice(0, 200), JSON.stringify({ ok: false, summary: msg, checks: [{ id: 'deployed', ok: false, label: 'Deployment succeeds', detail: msg }], errors: [] }), job.pid, job.n).run();
+        }
+        const failKind = job.kind === 'publish' ? 'publish_failed' : 'deploy_failed';
+        if (!active.doneSteps.failed_event && !(await hasEventSince(this.env, job.pid, failKind, job.n, active.startedAt))) {
+          await logEvent(this.env, job.pid, failKind, msg, job.n, job.actor);
+          active.doneSteps.failed_event = true;
+        }
+        return msg;
+      },
+    );
   }
 }
 
-export async function enqueue(env: Env, job: Job): Promise<void> {
-  const stub = env.PIPELINE.get(env.PIPELINE.idFromName(job.pid)) as unknown as { start(job: Job): Promise<void> };
-  await stub.start(job);
+export async function enqueue(env: Env, job: Job): Promise<PersistedJob> {
+  const persisted = await recordPipelineJob(env, job);
+  const stub = env.PIPELINE.get(env.PIPELINE.idFromName(persisted.pid)) as unknown as { start(job: Job): Promise<void> };
+  await stub.start(persisted);
+  return persisted;
 }
 
-async function runJob(env: Env, job: Job): Promise<void> {
+async function hasEventSince(env: Env, pid: string, kind: string, version: number | null, since: number): Promise<boolean> {
+  const row = version === null
+    ? await env.DB.prepare('SELECT 1 AS ok FROM events WHERE project_id = ? AND kind = ? AND created_at >= ? LIMIT 1').bind(pid, kind, since).first<{ ok: number }>()
+    : await env.DB.prepare('SELECT 1 AS ok FROM events WHERE project_id = ? AND kind = ? AND version = ? AND created_at >= ? LIMIT 1').bind(pid, kind, version, since).first<{ ok: number }>();
+  return !!row;
+}
+
+async function runJob(env: Env, job: PersistedJob, ctx: ActiveJobContext): Promise<JobOutcome> {
   const p = await getProject(env, job.pid);
   const v = await getVersion(env, job.pid, job.n);
-  if (!p || !v) return;
+  if (!p || !v) return { ok: false, detail: 'Project or version no longer exists.' };
   // a deleted or removed project gets no new deployment (src/project-delete.ts); its queued jobs end here
-  if (p.status === 'removed') { await stage(env, v, 'failed', 'The project was deleted before this deployment ran.'); return; }
-  if (job.kind === 'preview') await runPreview(env, job, p, v);
-  else await runPublish(env, job, p, v);
+  if (p.status === 'removed') { await stage(env, v, 'failed', 'The project was deleted before this deployment ran.'); return { ok: false, detail: 'The project was deleted before this deployment ran.' }; }
+  if (job.kind === 'preview') return runPreview(env, job, p, v, ctx);
+  return runPublish(env, job, p, v, ctx);
 }
 
 const stage = (env: Env, v: Version, status: string, text: string) =>
   env.DB.prepare('UPDATE versions SET status = ?, stage = ? WHERE project_id = ? AND n = ?').bind(status, text, v.project_id, v.n).run();
 
-async function runPreview(env: Env, job: Job, p: Project, v: Version): Promise<void> {
+async function runPreview(env: Env, job: PersistedJob, p: Project, v: Version, ctx: ActiveJobContext): Promise<JobOutcome> {
+  // If an interrupted instance already wrote the version's terminal status, converge without re-running verification.
+  if (v.status === 'verified' || v.status === 'failed') {
+    const ok = v.status === 'verified';
+    const kind = ok ? 'verified' : 'verify_failed';
+    if (!ctx.hasStep('preview_event') && !(await hasEventSince(env, p.id, kind, v.n, ctx.active.startedAt))) {
+      await logEvent(env, p.id, kind, String(v.stage || ''), v.n, job.actor);
+    }
+    await ctx.markStep('preview_event');
+    return { ok, detail: v.stage || '' };
+  }
+  await ctx.checkpoint({ stage: 'deploying' });
   await stage(env, v, 'deploying', 'Deploying the preview Worker');
   const url = await deployGame(env, job.origin, p, v, 'preview');
   // deleted while this deployment ran: take down what was just deployed instead of keeping a preview nobody owns
-  if ((await getProject(env, p.id))?.status === 'removed') { await undeployGame(env, p.id, 'preview'); await stage(env, v, 'failed', 'The project was deleted while this deployment ran.'); return; }
+  if ((await getProject(env, p.id))?.status === 'removed') { await undeployGame(env, p.id, 'preview'); await stage(env, v, 'failed', 'The project was deleted while this deployment ran.'); return { ok: false, detail: 'The project was deleted while this deployment ran.' }; }
   await env.DB.prepare('UPDATE projects SET preview_version = ?, preview_isolation = ?, updated_at = ? WHERE id = ?').bind(v.n, isolationOf(v.manifest) || null, now(), p.id).run();
   await stage(env, v, 'deploying', 'Waiting for the preview Worker to answer');
   const health = await waitHealthy(env, url, v.n);
@@ -79,6 +110,7 @@ async function runPreview(env: Env, job: Job, p: Project, v: Version): Promise<v
   if (!health.ok) {
     report = { ok: false, summary: health.detail, checks: [{ id: 'deployed', ok: false, label: 'The deployed game responds', detail: health.detail }], errors: [] };
   } else {
+    await ctx.checkpoint({ stage: 'verifying' });
     await stage(env, v, 'verifying', 'Running the game in a browser');
     // The verifier plays under a throwaway identity of its own: it starts from no save and never touches the creator's progress.
     // The two-player check's guest page gets a second one, so a server-run match (seated by player id) sees two players.
@@ -106,35 +138,81 @@ async function runPreview(env: Env, job: Job, p: Project, v: Version): Promise<v
     catch (e) { console.error('originality check failed', p.id, v.n, e); report.notes = [...(report.notes || []), 'The originality check could not run for this version; it runs again when the version is published.']; }
   }
   const ok = !!report.ok;
+  const summary = String(report.summary || '');
   await env.DB.prepare('UPDATE versions SET status = ?, stage = ?, report = ?, screenshot_key = ?, verified_at = ? WHERE project_id = ? AND n = ?')
-    .bind(ok ? 'verified' : 'failed', String(report.summary || '').slice(0, 300), JSON.stringify(report), shotKey, ok ? now() : null, p.id, v.n).run();
-  await logEvent(env, p.id, ok ? 'verified' : 'verify_failed', String(report.summary || ''), v.n, job.actor);
+    .bind(ok ? 'verified' : 'failed', summary.slice(0, 300), JSON.stringify(report), shotKey, ok ? now() : null, p.id, v.n).run();
+  const kind = ok ? 'verified' : 'verify_failed';
+  if (!ctx.hasStep('preview_event') && !(await hasEventSince(env, p.id, kind, v.n, ctx.active.startedAt))) {
+    await logEvent(env, p.id, kind, summary, v.n, job.actor);
+  }
+  await ctx.markStep('preview_event');
+  return { ok, detail: summary };
 }
 
-async function runPublish(env: Env, job: Job, p: Project, v: Version): Promise<void> {
+async function runPublish(env: Env, job: PersistedJob, p: Project, v: Version, ctx: ActiveJobContext): Promise<JobOutcome> {
   // The authoritative check: every platform requirement, right before the version goes live, whoever asked for it.
-  const mode: GateMode = job.mode === 'rollback' || job.mode === 'restore' ? job.mode : 'publish';
-  const gate = await releaseGate(env, p, v, { mode });
-  await recordGate(env, gate);
-  if (!gate.ok) { await logEvent(env, p.id, 'publish_failed', gateText(gate), v.n, job.actor); return; }
-  const url = await deployGame(env, job.origin, p, v, 'live');
-  // the store labels the game from the version going live (an adults-only game is blurred and asks players to confirm); before it is live
-  const health = await switchLive(env, p, v, url, await onSharedHost(env, p.id, 'live'), waitHealthy, () => syncMature(env, p.id, v));
-  if (!health.ok) { await logEvent(env, p.id, 'publish_failed', health.detail, v.n, job.actor); return; }
-  await noteWaivers(env, gate, job.actor);
-  await logEvent(env, p.id, 'published', `Version ${v.n} is live`, v.n, job.actor);
-  await afterPublish(env, p.id);
-  // a game's first release is news for those who follow its creator (src/creator-news.ts)
-  if (!p.published_at) {
-    const news = await announceFirstRelease(env, p.id);
-    if (news.notified) await logEvent(env, p.id, 'followers_told', `${news.notified} follower${news.notified === 1 ? '' : 's'} told about the new game`, v.n, job.actor);
-    // ...and for the players who wished for it on its coming soon page (src/wishlist-news.ts)
-    const wish = await wishReleased(env, p.id);
-    if (wish.notified) await logEvent(env, p.id, 'wishlists_told', `${wish.notified} player${wish.notified === 1 ? '' : 's'} who wishlisted it told it is out`, v.n, job.actor);
-  }
-  // the patch notes handed to publish go on the game page; an update's are news for its players (src/devlog-news.ts)
-  if (mode === 'publish') {
-    const notes = await postPatchNotes(env, p, v.n, !p.published_at);
-    if (notes) await logEvent(env, p.id, 'patch_notes', `Patch notes posted${notes.notified ? `; ${notes.notified} player${notes.notified === 1 ? '' : 's'} told` : ''}`, v.n, job.actor);
-  }
+  const out: JobOutcome = { ok: false, detail: '' };
+  await (async () => {
+    const mode: GateMode = job.mode === 'rollback' || job.mode === 'restore' ? job.mode : 'publish';
+    const attemptId = ctx.active.id;
+    let gate = storedGate(v as any);
+    if (ctx.active.stage !== 'switched' && ctx.active.stage !== 'finalizing') {
+      gate = await releaseGate(env, p, v, { mode });
+      await recordGate(env, gate);
+      if (!gate.ok) { out.detail = gateText(gate); await logEvent(env, p.id, 'publish_failed', out.detail, v.n, job.actor); return; }
+      const prevSnapshot = ctx.active.prevSnapshot ?? (await captureLiveSnapshot(env, p, v));
+      const firstRelease = ctx.active.firstRelease ?? !prevSnapshot.published_at;
+      await ctx.checkpoint({ stage: 'switching', prevSnapshot, firstRelease });
+      const url = await deployGame(env, job.origin, p, v, 'live');
+      // the store labels the game from the version going live (an adults-only game is blurred and asks players to confirm) in the same batch as the switch
+      const health = await switchLive(env, p, v, url, await onSharedHost(env, p.id, 'live'), waitHealthy, () => matureOfVersion(env, v), { attemptId, prevSnapshot });
+      if (!health.ok) { out.detail = health.detail; await logEvent(env, p.id, 'publish_failed', health.detail, v.n, job.actor); return; }
+      await ctx.checkpoint({ stage: 'switched' });
+    }
+    const firstRelease = !!ctx.active.firstRelease;
+    await ctx.checkpoint({ stage: 'finalizing' });
+    if (gate && !ctx.hasStep('waivers')) {
+      await noteWaivers(env, gate, job.actor);
+      await ctx.markStep('waivers');
+    }
+    if (!ctx.hasStep('published_event')) {
+      if (!(await hasEventSince(env, p.id, 'published', v.n, ctx.active.startedAt))) {
+        await logEvent(env, p.id, 'published', `Version ${v.n} is live`, v.n, job.actor);
+      }
+      await ctx.markStep('published_event');
+    }
+    if (!ctx.hasStep('after_publish')) {
+      await afterPublish(env, p.id);
+      await ctx.markStep('after_publish');
+    }
+    // a game's first release is news for those who follow its creator (src/creator-news.ts)
+    if (firstRelease) {
+      if (!ctx.hasStep('followers_told')) {
+        if (!(await hasEventSince(env, p.id, 'followers_told', v.n, ctx.active.startedAt))) {
+          const news = await announceFirstRelease(env, p.id);
+          if (news.notified) await logEvent(env, p.id, 'followers_told', `${news.notified} follower${news.notified === 1 ? '' : 's'} told about the new game`, v.n, job.actor);
+        }
+        await ctx.markStep('followers_told');
+      }
+      // ...and for the players who wished for it on its coming soon page (src/wishlist-news.ts)
+      if (!ctx.hasStep('wishlists_told')) {
+        if (!(await hasEventSince(env, p.id, 'wishlists_told', v.n, ctx.active.startedAt))) {
+          const wish = await wishReleased(env, p.id);
+          if (wish.notified) await logEvent(env, p.id, 'wishlists_told', `${wish.notified} player${wish.notified === 1 ? '' : 's'} who wishlisted it told it is out`, v.n, job.actor);
+        }
+        await ctx.markStep('wishlists_told');
+      }
+    }
+    // the patch notes handed to publish go on the game page; an update's are news for its players (src/devlog-news.ts)
+    if (mode === 'publish' && !ctx.hasStep('patch_notes')) {
+      if (!(await hasEventSince(env, p.id, 'patch_notes', v.n, ctx.active.startedAt))) {
+        const notes = await postPatchNotes(env, p, v.n, firstRelease);
+        if (notes) await logEvent(env, p.id, 'patch_notes', `Patch notes posted${notes.notified ? `; ${notes.notified} player${notes.notified === 1 ? '' : 's'} told` : ''}`, v.n, job.actor);
+      }
+      await ctx.markStep('patch_notes');
+    }
+    out.ok = true;
+    out.detail = `Version ${v.n} is live`;
+  })();
+  return out;
 }

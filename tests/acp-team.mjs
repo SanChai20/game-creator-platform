@@ -321,8 +321,12 @@ test('fuzz: whatever agents and pages send, at most one lead, a task\'s status o
       if (prev && order[prev] === 4) assert.equal(t.status, prev, 'finished stays finished');
       seen.set(t.id, t.status);
       if (t.attempt > 1) assert.ok(t.attempt - 1 <= team.limits.maxRework || true);
-      // nothing waits on a task that can never be approved: it would wait for ever
-      if (t.status === 'waiting_deps') for (const d of t.dependsOn) { const dep = team.tasks.find((x) => x.id === d); assert.ok(dep && !T.FAILED_END.has(dep.status), `${t.id} waits on ${d} (${dep?.status})`); assert.ok(t.dependsOn.some((x) => team.tasks.find((y) => y.id === x)?.status !== 'approved'), `${t.id} is ready but waits`); }
+      // nothing waits on a task that can never be approved: it would wait for ever; and nothing stays waiting_deps if all deps are approved AND its member has a free slot
+      if (t.status === 'waiting_deps') {
+        for (const d of t.dependsOn) { const dep = team.tasks.find((x) => x.id === d); assert.ok(dep && !T.FAILED_END.has(dep.status), `${t.id} waits on ${d} (${dep?.status})`); }
+        const allApproved = t.dependsOn.every((x) => team.tasks.find((y) => y.id === x)?.status === 'approved');
+        assert.ok(!(allApproved && T.hasMemberCapacity(team, t.to)), `${t.id} is ready with free capacity but waits`);
+      }
     }
     assert.equal(T.findCycle(team.tasks), null, 'no loops');
     assert.ok(team.board.contracts.length <= T.MAX_CONTRACTS && team.board.risks.length <= T.MAX_RISKS);
@@ -1209,4 +1213,288 @@ test('read-only members (2.1.0): set and cleared from the console, shown in the 
   assert.equal(team.members.codex.readonly, undefined, 'switched off: the field goes, as for a member that never had it');
   assert.equal(T.loadTeam(JSON.parse(JSON.stringify(team))).members.codex.readonly, undefined);
   assert.equal(T.loadTeam({ ...JSON.parse(JSON.stringify(team)), members: { codex: { name: '', role: '', preset: '', scope: [], joinedAt: 1, readonly: 'yes' } } }).members.codex.readonly, undefined, 'a damaged record is not read-only by accident');
+});
+
+test('item 5: cold load preserves 1 prerequisite + 40 dependent tasks and a rework chain, and names genuinely missing deps', () => {
+  const { team, l } = setup(['claude', 'codex', 'gemini']);
+  // create 1 prerequisite + 40 dependent tasks across several creator turns
+  const pre = T.dispatch(team, l, 'claude', { to: 'codex', task: 'Prerequisite task' }, NOW).task;
+  assert.equal(pre.id, 'tk1');
+  const deps = [];
+  for (let i = 0; i < 40; i++) {
+    if (i % 10 === 0) turn(team, 'claude');
+    const r = T.dispatch(team, l, 'claude', { to: 'gemini', task: `Dependent ${i + 1}`, depends_on: [pre.id] }, NOW + i);
+    assert.ok(r.task, `dispatch dependent ${i + 1}: ${r.error}`);
+    deps.push(r.task.id);
+  }
+  // also add a task with a review rework chain (attempt 1 failed -> attempt 2 in_review)
+  turn(team, 'claude');
+  const rw1 = T.dispatch(team, l, 'claude', { to: 'codex', task: 'Rework root' }, NOW + 100).task;
+  T.taskUpdate(team, 'codex', { taskId: rw1.id, status: 'running' }, NOW + 101);
+  T.taskUpdate(team, 'codex', { taskId: rw1.id, status: 'done', result: { summary: 'v1', submitted: true } }, NOW + 102);
+  const rev = T.reviewTask(team, l, { lead: 'claude' }, { task_id: rw1.id, decision: 'request_changes', comment: 'Fix alignment' }, NOW + 103);
+  assert.ok(rev.redo);
+  T.taskUpdate(team, 'codex', { taskId: rev.redo.id, status: 'running' }, NOW + 104);
+  T.taskUpdate(team, 'codex', { taskId: rev.redo.id, status: 'done', result: { summary: 'v2', submitted: true } }, NOW + 105);
+  assert.equal(team.tasks.length, 43);
+
+  // cold reload round-trip (as Durable Object storage reload does)
+  const reloaded = T.loadTeam(JSON.parse(JSON.stringify(team)));
+  assert.equal(reloaded.tasks.length, 43, 'all 41 dependency graph tasks and both rework attempts survive cold load');
+  assert.ok(reloaded.tasks.find((x) => x.id === pre.id), 'prerequisite tk1 must not be truncated');
+  for (const id of deps) assert.ok(reloaded.tasks.find((x) => x.id === id), `dependent ${id} preserved`);
+  const reloadedRw1 = reloaded.tasks.find((x) => x.id === rw1.id);
+  const reloadedRw2 = reloaded.tasks.find((x) => x.id === rev.redo.id);
+  assert.equal(reloadedRw1.review.decision, 'request_changes');
+  assert.equal(reloadedRw2.attempt, 2);
+  assert.equal(reloadedRw2.status, 'in_review');
+  assert.equal(reloadedRw2.root, rw1.id);
+
+  // advancing dependencies before approval does NOT block the 40 dependents
+  assert.deepEqual(T.advanceDependencies(reloaded, NOW + 200).blocked, []);
+
+  // historical/corrupt data that genuinely lacks prerequisite IDs reports the missing IDs explicitly
+  const damaged = T.loadTeam({
+    ...JSON.parse(JSON.stringify(team)),
+    tasks: [
+      { id: 'tk99', to: 'gemini', by: 'claude', title: 'Orphan', text: 'needs missing', status: 'waiting_deps', attempt: 1, revises: null, createdAt: NOW, startedAt: null, endedAt: null, deadline: NOW + 60_000, result: null, note: '', clarifications: [], dependsOn: ['tk10', 'tk11'], acceptanceCriteria: [], writeScope: [], requireReview: true },
+    ],
+  });
+  const adv = T.advanceDependencies(damaged, NOW + 300);
+  assert.equal(adv.blocked.length, 1);
+  assert.equal(adv.blocked[0].status, 'blocked');
+  assert.match(adv.blocked[0].note, /tk10, tk11/);
+});
+
+test('item 7: hub replays offline-answered clarifications on reconnect for both new and legacy bridges', async () => {
+  const { h, socket } = hub();
+  const at = Date.now();
+  const bridge = (key, i) => socket({ kind: 'bridge', id: 'b-' + key, uid: 'u1', link: 'acl_1', starter: false, accepted: true, at: at + i, seen: at, caps: [], meta: { agent: key, agentId: key, host: 'mac', cwd: '/games/clarify', os: 'linux', team: true, ready: true } });
+  const lead = bridge('claude', 0), codex = bridge('codex', 1);
+  const place = 'acl_1|/games/clarify';
+  await h.syncTeams([place]);
+  const msg = (ws, m) => h.webSocketMessage(ws, JSON.stringify(m));
+  const got = (ws, type) => ws.sent.filter((m) => m.type === type);
+  const answer = (ws, id) => ws.sent.find((m) => m.type === 'team_reply' && m.id === id);
+
+  await msg(lead, { type: 'team', id: 'd1', op: 'dispatch', args: { to: 'codex', task: 'Draw hero' } });
+  const task = got(codex, 'task')[0].task;
+  await msg(codex, { type: 'task_update', taskId: task.id, status: 'running' });
+  await msg(codex, { type: 'task_clarify', id: 'q1', taskId: task.id, question: 'Palette?' });
+  const cl1 = answer(codex, 'q1').clarification.id;
+
+  // lead answers while codex is offline (simulated by clearing codex.sent before reconnect)
+  await msg(lead, { type: 'team', id: 'r1', op: 'reply', args: { task_id: task.id, clarification_id: cl1, answer: 'Warm sunset' } });
+  codex.sent.length = 0;
+
+  // new bridge reconnects reporting waitingClarifications
+  await msg(codex, { type: 'tasks_held', ids: [task.id], consults: [], waitingClarifications: [{ taskId: task.id, clarificationId: cl1 }] });
+  const replayedNew = got(codex, 'clarification_reply');
+  assert.equal(replayedNew.length, 1);
+  assert.deepEqual([replayedNew[0].taskId, replayedNew[0].clarificationId, replayedNew[0].answer], [task.id, cl1, 'Warm sunset']);
+
+  // legacy bridge reconnects without waitingClarifications field
+  codex.sent.length = 0;
+  await msg(codex, { type: 'tasks_held', ids: [task.id], consults: [] });
+  const replayedOld = got(codex, 'clarification_reply');
+  assert.equal(replayedOld.length, 1);
+  assert.deepEqual([replayedOld[0].taskId, replayedOld[0].clarificationId, replayedOld[0].answer], [task.id, cl1, 'Warm sunset']);
+
+  // new bridge reporting empty waitingClarifications receives no spurious replay
+  codex.sent.length = 0;
+  await msg(codex, { type: 'tasks_held', ids: [task.id], consults: [], waitingClarifications: [] });
+  assert.equal(got(codex, 'clarification_reply').length, 0);
+});
+
+test('item 6: hub pauses dispatch to a member whose shared bridge quarantined an unresponsive executor, and resumes once cleared', async () => {
+  const { h, socket } = hub();
+  const at = Date.now();
+  const bridge = (key, i) => socket({ kind: 'bridge', id: 'b-' + key, uid: 'u1', link: 'acl_1', starter: false, accepted: true, at: at + i, seen: at, caps: [], meta: { agent: key, agentId: key, host: 'mac', cwd: '/games/exec', os: 'linux', team: true, ready: true } });
+  const lead = bridge('claude', 0), codex = bridge('codex', 1);
+  const place = 'acl_1|/games/exec';
+  await h.syncTeams([place]);
+  const msg = (ws, m) => h.webSocketMessage(ws, JSON.stringify(m));
+  const answer = (ws, id) => ws.sent.find((m) => m.type === 'team_reply' && m.id === id);
+
+  await msg(codex, { type: 'team_executor_state', blocked: true, reason: 'Agent ignored cancel on tk1.', taskId: 'tk1' });
+  await msg(lead, { type: 'team', id: 'd1', op: 'dispatch', args: { to: 'codex', task: 'Should pause' } });
+  assert.equal(answer(lead, 'd1').ok, false);
+  assert.equal(answer(lead, 'd1').code, 'busy');
+  assert.match(answer(lead, 'd1').error, /paused team work/);
+
+  await msg(codex, { type: 'team_executor_state', blocked: false });
+  await msg(lead, { type: 'team', id: 'd2', op: 'dispatch', args: { to: 'codex', task: 'Should proceed' } });
+  assert.equal(answer(lead, 'd2').ok, true);
+});
+
+test('item 8: unlocking 40 dependents obeys 3-task member capacity in FIFO order, refreshes execution budget on start, and caps review redos', () => {
+  const { team, l } = setup(['claude', 'codex', 'gemini']);
+  const pre = T.dispatch(team, l, 'claude', { to: 'codex', task: 'Prep' }, NOW).task;
+  const depIds = [];
+  for (let i = 0; i < 40; i++) {
+    if (i % 10 === 0) turn(team, 'claude');
+    const r = T.dispatch(team, l, 'claude', { to: 'gemini', task: `Job ${i + 1}`, depends_on: [pre.id] }, NOW + i + 1);
+    assert.ok(r.task);
+    depIds.push(r.task.id);
+  }
+  // Finish and approve prerequisite
+  T.taskUpdate(team, 'codex', { taskId: pre.id, status: 'running' }, NOW + 100);
+  T.taskUpdate(team, 'codex', { taskId: pre.id, status: 'done', result: { summary: 'ok', submitted: true } }, NOW + 101);
+  const rev = T.reviewTask(team, l, { lead: 'claude' }, { task_id: pre.id, decision: 'approve' }, NOW + 200);
+  assert.deepEqual(rev.ready.map((x) => x.id), depIds.slice(0, 3), 'only first 3 enter queued');
+  assert.equal(T.activeTaskCount(team, 'gemini'), 3);
+  const stillWaiting = depIds.slice(3).map((id) => team.tasks.find((x) => x.id === id));
+  assert.equal(stillWaiting.length, 37);
+  for (const w of stillWaiting) {
+    assert.equal(w.status, 'waiting_deps');
+    assert.equal(w.waitReason, 'capacity');
+    assert.equal(w.queuedAt, undefined, 'waiting tasks have not started queue/exec countdown');
+    assert.match(w.note, /Waiting for a free slot/, 'legacy clients still see waiting reason in note');
+  }
+
+  // Completing 1 active task admits exactly 1 more in FIFO order
+  T.taskUpdate(team, 'gemini', { taskId: depIds[0], status: 'running' }, NOW + 210);
+  T.taskUpdate(team, 'gemini', { taskId: depIds[0], status: 'done', result: { summary: 'j1', submitted: true } }, NOW + 220);
+  assert.equal(T.activeTaskCount(team, 'gemini'), 3);
+  assert.equal(team.tasks.find((x) => x.id === depIds[3]).status, 'queued', '4th dependent promoted');
+  assert.equal(team.tasks.find((x) => x.id === depIds[4]).status, 'waiting_deps', '5th still waits');
+
+  // Task sitting in queue for 5 minutes gets fresh execution budget when member confirms running
+  const queuedAt4 = team.tasks.find((x) => x.id === depIds[3]).queuedAt;
+  const startLater = queuedAt4 + 5 * 60_000;
+  T.taskUpdate(team, 'gemini', { taskId: depIds[3], status: 'running' }, startLater);
+  const t4 = team.tasks.find((x) => x.id === depIds[3]);
+  assert.equal(t4.startedAt, startLater);
+  assert.equal(t4.deadline, startLater + team.limits.timeoutMin * 60_000);
+
+  // Review request_changes while member already has 3 active tasks does NOT bypass capacity cap
+  turn(team, 'claude');
+  const redoRes = T.reviewTask(team, l, { lead: 'claude' }, { task_id: depIds[0], decision: 'request_changes', comment: 'Polish' }, startLater + 10);
+  assert.ok(redoRes.redo);
+  assert.equal(redoRes.redo.status, 'waiting_deps', 'redo waits for capacity instead of pushing active count to 4');
+  assert.equal(redoRes.redo.waitReason, 'capacity');
+  assert.equal(T.activeTaskCount(team, 'gemini'), 3);
+
+  // Cancelling 1 active task admits exactly 1 waiting task (depIds[4], preserving FIFO order)
+  T.cancelTask(team, depIds[1], { lead: 'claude' }, startLater + 20);
+  assert.equal(T.activeTaskCount(team, 'gemini'), 3);
+  assert.equal(team.tasks.find((x) => x.id === depIds[4]).status, 'queued');
+});
+
+test('item 9: op_id makes team_dispatch and team_consult idempotent on retry without double budget or member execution, and flags conflicts', async () => {
+  const { h, socket } = hub();
+  const at = Date.now();
+  const bridge = (key, i) => socket({ kind: 'bridge', id: 'b-' + key, uid: 'u1', link: 'acl_1', starter: false, accepted: true, at: at + i, seen: at, caps: [], meta: { agent: key, agentId: key, host: 'mac', cwd: '/games/idem', os: 'linux', team: true, ready: true } });
+  const lead = bridge('claude', 0), codex = bridge('codex', 1);
+  const place = 'acl_1|/games/idem';
+  await h.syncTeams([place]);
+  const msg = (ws, m) => h.webSocketMessage(ws, JSON.stringify(m));
+  const got = (ws, type) => ws.sent.filter((m) => m.type === type);
+  const answer = (ws, id) => ws.sent.find((m) => m.type === 'team_reply' && m.id === id);
+
+  // First dispatch commits on Hub (simulate reply lost by retrying with same op_id)
+  await msg(lead, { type: 'team', id: 'd1', op: 'dispatch', args: { to: 'codex', task: 'Build HUD', op_id: 'op-hud-1' } });
+  const r1 = answer(lead, 'd1');
+  assert.equal(r1.ok, true);
+  assert.equal(got(codex, 'task').length, 1);
+
+  // Retry with same op_id & same args: returns same task, no extra task sent to codex, budget stays 1
+  await msg(lead, { type: 'team', id: 'd2', op: 'dispatch', args: { to: 'codex', task: 'Build HUD', op_id: 'op-hud-1' } });
+  const r2 = answer(lead, 'd2');
+  assert.equal(r2.ok, true);
+  assert.equal(r2.task.id, r1.task.id);
+  assert.equal(r2.deduped, true);
+  assert.equal(got(codex, 'task').length, 1, 'member received task exactly once');
+  const teamAfter = (await h.team(place));
+  assert.equal(teamAfter.rounds, 1, 'budget consumed once');
+
+  // Same op_id with DIFFERENT arguments -> conflict!
+  await msg(lead, { type: 'team', id: 'd3', op: 'dispatch', args: { to: 'codex', task: 'Build Menu', op_id: 'op-hud-1' } });
+  assert.equal(answer(lead, 'd3').ok, false);
+  assert.equal(answer(lead, 'd3').code, 'conflict');
+
+  // New intent (different op_id or omitted) with IDENTICAL text -> allowed as a new task
+  await msg(lead, { type: 'team', id: 'd4', op: 'dispatch', args: { to: 'codex', task: 'Build HUD', op_id: 'op-hud-2' } });
+  assert.equal(answer(lead, 'd4').ok, true);
+  assert.notEqual(answer(lead, 'd4').task.id, r1.task.id);
+  assert.equal(got(codex, 'task').length, 2);
+
+  // Consult idempotency: retry with same op_id returns same thread/turn, 1 member delivery, 1 consultRound
+  await msg(lead, { type: 'team', id: 'c1', op: 'consult', args: { to: ['codex'], topic: 'Audio', question: 'OGG or MP3?', op_id: 'op-c-1' } });
+  const c1 = answer(lead, 'c1');
+  assert.equal(c1.ok, true);
+  assert.equal(got(codex, 'consult').length, 1);
+  await msg(lead, { type: 'team', id: 'c2', op: 'consult', args: { to: ['codex'], topic: 'Audio', question: 'OGG or MP3?', op_id: 'op-c-1' } });
+  const c2 = answer(lead, 'c2');
+  assert.equal(c2.ok, true);
+  assert.equal(c2.thread.id, c1.thread.id);
+  assert.equal(c2.deduped, true);
+  assert.equal(got(codex, 'consult').length, 1, 'consult delivered once');
+  assert.equal((await h.team(place)).consultRounds, 1);
+  await msg(lead, { type: 'team', id: 'c3', op: 'consult', args: { to: ['codex'], topic: 'Audio', question: 'Different?', op_id: 'op-c-1' } });
+  assert.equal(answer(lead, 'c3').code, 'conflict');
+});
+
+test('item 10: hub returns per-request team_op_reply acks so conflicting tabs get explicit rejection', async () => {
+  const { h, socket } = hub();
+  const at = Date.now();
+  const bridge = (key, i) => socket({ kind: 'bridge', id: 'b-' + key, uid: 'u1', link: 'acl_1', starter: false, accepted: true, at: at + i, seen: at, caps: [], meta: { agent: key, agentId: key, host: 'mac', cwd: '/games/ack', os: 'linux', team: true, ready: true } });
+  const lead = bridge('claude', 0), codex = bridge('codex', 1);
+  const tab1 = socket({ kind: 'view', id: 'v1', uid: 'u1', at });
+  const tab2 = socket({ kind: 'view', id: 'v2', uid: 'u1', at: at + 1 });
+  const place = 'acl_1|/games/ack';
+  await h.syncTeams([place]);
+  const msg = (ws, m) => h.webSocketMessage(ws, JSON.stringify(m));
+  const ack = (ws, rid) => ws.sent.find((m) => m.type === 'team_op_reply' && m.rid === rid);
+
+  await msg(lead, { type: 'team', id: 'd1', op: 'dispatch', args: { to: 'codex', task: 'Make boss' } });
+  const tk = codex.sent.find((m) => m.type === 'task').task;
+  await msg(codex, { type: 'task_update', taskId: tk.id, status: 'running' });
+  await msg(codex, { type: 'task_clarify', id: 'q1', taskId: tk.id, question: 'HP?' });
+  const cl = codex.sent.find((m) => m.type === 'team_reply' && m.id === 'q1').clarification.id;
+
+  // Tab 1 answers first -> ok: true; Tab 2 answers same question -> ok: false (so Tab 2 retains draft)
+  await msg(tab1, { type: 'team', place, op: 'reply_clarification', rid: 'to1', task: tk.id, clarification: cl, answer: '500 HP' });
+  assert.equal(ack(tab1, 'to1')?.ok, true);
+  await msg(tab2, { type: 'team', place, op: 'reply_clarification', rid: 'to2', task: tk.id, clarification: cl, answer: '800 HP' });
+  assert.equal(ack(tab2, 'to2')?.ok, false);
+  assert.match(ack(tab2, 'to2')?.error, /not waiting for an answer/);
+
+  // Same for review_task across two tabs
+  await msg(codex, { type: 'task_update', taskId: tk.id, status: 'done', result: { summary: 'Boss ready', submitted: true } });
+  await msg(tab1, { type: 'team', place, op: 'review_task', rid: 'to3', task: tk.id, decision: 'approve' });
+  assert.equal(ack(tab1, 'to3')?.ok, true);
+  await msg(tab2, { type: 'team', place, op: 'review_task', rid: 'to4', task: tk.id, decision: 'request_changes', comment: 'Too easy' });
+  assert.equal(ack(tab2, 'to4')?.ok, false);
+  assert.match(ack(tab2, 'to4')?.error, /not waiting for review/);
+});
+
+test('design rec 1: require_review=false holds explicit met=false or missing required_criteria for review, keeps legacy compat and unattributed clue', () => {
+  const { team, l } = setup(['claude', 'codex', 'gemini']);
+  // 1. Criteria all met -> auto-approved, unlocks downstream
+  const t1 = T.dispatch(team, l, 'claude', { to: 'codex', task: 'A', require_review: false, acceptance_criteria: ['Builds'], required_criteria: ['Builds'] }, NOW).task;
+  const d1 = T.dispatch(team, l, 'claude', { to: 'gemini', task: 'After A', depends_on: [t1.id] }, NOW + 1).task;
+  T.taskUpdate(team, 'codex', { taskId: t1.id, status: 'done', result: { summary: 'ok', submitted: true, criteria: [{ criterion: 'Builds', met: true, note: '' }], unattributed: ['notes.tmp'] } }, NOW + 2);
+  assert.equal(t1.status, 'approved', 'met criteria auto-approve even if concurrent unattributed disk diff appeared');
+  assert.deepEqual(t1.result.unattributed, ['notes.tmp'], 'unattributed git diff kept as human clue');
+  assert.equal(d1.status, 'queued', 'downstream unlocked');
+
+  // 2. Explicit met=false -> held in_review, downstream stays waiting_deps
+  const t2 = T.dispatch(team, l, 'claude', { to: 'codex', task: 'B', require_review: false, acceptance_criteria: ['60fps'] }, NOW + 10).task;
+  const d2 = T.dispatch(team, l, 'claude', { to: 'gemini', task: 'After B', depends_on: [t2.id] }, NOW + 11).task;
+  T.taskUpdate(team, 'codex', { taskId: t2.id, status: 'done', result: { summary: 'slow', submitted: true, criteria: [{ criterion: '60fps', met: false, note: '42fps' }] } }, NOW + 12);
+  assert.equal(t2.status, 'in_review', 'self-reported met=false must not auto-approve');
+  assert.match(t2.note, /60fps/);
+  assert.equal(d2.status, 'waiting_deps', 'downstream stays waiting');
+
+  // 3. Declared required_criteria omitted in report -> held in_review
+  const t3 = T.dispatch(team, l, 'claude', { to: 'codex', task: 'C', require_review: false, required_criteria: ['Unit tests pass'] }, NOW + 20).task;
+  T.taskUpdate(team, 'codex', { taskId: t3.id, status: 'done', result: { summary: 'done', submitted: true, criteria: [] } }, NOW + 21);
+  assert.equal(t3.status, 'in_review');
+  assert.match(t3.note, /Unit tests pass/);
+
+  // 4. Legacy report missing criteria on task without required_criteria -> backward-compatible auto-approve
+  const t4 = T.dispatch(team, l, 'claude', { to: 'codex', task: 'D', require_review: false }, NOW + 30).task;
+  T.taskUpdate(team, 'codex', { taskId: t4.id, status: 'done', result: { summary: 'legacy', submitted: true } }, NOW + 31);
+  assert.equal(t4.status, 'approved', 'legacy tasks without required_criteria remain auto-approved');
 });

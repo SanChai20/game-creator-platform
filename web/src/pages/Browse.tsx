@@ -2,7 +2,7 @@
 // Wrapping filter chips (.pl-filters) + right-side DrawerSheet for deep filters + .pl-grid / list view + Pager.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, ApiError, Fail, GameTile, genreName, tagGroupName, lastVisit, navigate, num, query, t, useLang, useLocation, type GameCard } from '../lib';
-import { Button, Chip, DrawerSheet, EmptyState, Icon, keyColorFor, PillSelect } from '../ui';
+import { Button, Chip, DrawerSheet, EmptyState, Icon, keyColorFor, Notice, PillSelect } from '../ui';
 import { SkGameRow, SkGrid } from '../skeletons';
 import { Skeleton, SkT } from '../ui/skeleton';
 import { GameRow, Pager, SearchBox, useGenres, type Genre } from '../store';
@@ -26,7 +26,7 @@ export function Catalogue({ pinned, base = '/browse', genres: own, head, pending
     const s = n.toString();
     return base + (s ? '?' + s : '');
   };
-  const set = (patch: Record<string, string | null>) => navigate(href(patch), true);
+  const set = (patch: Record<string, string | null>, replace = false) => navigate(href(patch), replace);
   const toggleTag = (tag: string) => {
     const has = tags.includes(tag);
     set({ tag: (has ? tags.filter((x) => x !== tag) : [...tags, tag]).join(',') || null });
@@ -43,12 +43,23 @@ export function Catalogue({ pinned, base = '/browse', genres: own, head, pending
   if (shelf) api_q.set('shelf', shelf);
   const key = api_q.toString();
 
-  const [res, setRes] = useState<Page | null>(null), [busy, setBusy] = useState(true), [error, setError] = useState<ApiError | null>(null), [drawer, setDrawer] = useState(false);
+  // Bind results & errors to their query key so a failed filter change never shows stale games under the new heading.
+  const [res, setRes] = useState<{ key: string; data: Page } | null>(null);
+  const [busy, setBusy] = useState(true);
+  const [errState, setErrState] = useState<{ key: string; error: ApiError } | null>(null);
+  const [drawer, setDrawer] = useState(false);
+  const [draft, setDraft] = useState<{ price: string; rating: string; tags: string[] }>({ price: priceF, rating, tags });
   const seq = useRef(0), top = useRef<HTMLDivElement>(null), [fresh] = useState(() => lastVisit()), first = useRef(true);
 
   const load = () => {
-    const n = ++seq.current; setBusy(true); setError(null);
-    api<Page>(`/games?${key}`).then((r) => { if (n === seq.current) { setRes(r); setBusy(false); } }, (e) => { if (n === seq.current) { setError(e); setBusy(false); } });
+    const reqKey = key;
+    const n = ++seq.current;
+    setBusy(true);
+    setErrState(null);
+    api<Page>(`/games?${reqKey}`).then(
+      (r) => { if (n === seq.current) { setRes({ key: reqKey, data: r }); setErrState(null); setBusy(false); } },
+      (e) => { if (n === seq.current) { setErrState({ key: reqKey, error: e }); setBusy(false); } },
+    );
   };
   useEffect(() => { if (!pending) load(); }, [key, pending]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
@@ -58,7 +69,21 @@ export function Catalogue({ pinned, base = '/browse', genres: own, head, pending
   }, [page]);
   useEffect(() => { setDrawer(false); }, [loc]);
 
-  const total = res?.total ?? 0, pages = Math.max(1, Math.ceil(total / PAGE)), from = total ? (page - 1) * PAGE + 1 : 0, to = Math.min(total, page * PAGE);
+  const openDrawer = () => {
+    setDraft({ price: priceF, rating, tags: [...tags] });
+    setGq('');
+    setDrawer(true);
+  };
+  const closeDrawer = () => setDrawer(false);
+  const toggleDraftTag = (tag: string) => setDraft((d) => ({ ...d, tags: d.tags.includes(tag) ? d.tags.filter((x) => x !== tag) : [...d.tags, tag] }));
+  const commitDraft = () => {
+    setDrawer(false);
+    set({ price: draft.price || null, rating: draft.rating || null, tag: draft.tags.join(',') || null }, false);
+  };
+
+  const matched = res && res.key === key ? res.data : null;
+  const error = errState && errState.key === key ? errState.error : null;
+  const total = matched?.total ?? 0, pages = Math.max(1, Math.ceil(total / PAGE)), from = total ? (page - 1) * PAGE + 1 : 0, to = Math.min(total, page * PAGE);
   const sorts: [string, string][] = [['trending', t('Trending', '热门')], ['new', t('Newest', '最新')], ['top', t('Top rated', '好评')], ['playing', t('Playing now', '在玩')], ['played', t('Most played', '最多游玩')]];
   const prices: [string, string][] = [['', t('Any price', '任意价格')], ['free', t('Free', '免费')], ['under5', t('Under $5', '5 美元以下')], ['paid', t('Paid', '付费')], ['sale', t('On sale', '限时特价')], ['trial', t('Free trial', '可免费试玩')]];
   const ratings: [string, string][] = [['', t('Any rating', '任意评分')], ['3', '★ 3+'], ['4', '★ 4+'], ['4.5', '★ 4.5+']];
@@ -114,7 +139,7 @@ export function Catalogue({ pinned, base = '/browse', genres: own, head, pending
               <button type="button" aria-pressed={view === 'grid'} onClick={() => set({ view: null })} aria-label={t('Cards', '卡片')}><Icon kind="grid" /></button>
               <button type="button" aria-pressed={view === 'list'} onClick={() => set({ view: 'list' })} aria-label={t('List', '列表')}><Icon kind="list" /></button>
             </div>
-            <Button size="sm" icon={<Icon kind="filter" />} onClick={() => setDrawer(true)}>
+            <Button size="sm" icon={<Icon kind="filter" />} onClick={openDrawer}>
               {t('Filters', '筛选')}{active.length > 0 ? ` (${active.length})` : ''}
             </Button>
           </div>
@@ -123,7 +148,8 @@ export function Catalogue({ pinned, base = '/browse', genres: own, head, pending
         <div className="hc-row wrap" style={{ gap: 12 }}>
           <SearchBox initial={search} onSubmit={(s) => set({ q: s || null })} />
           <span className="hc-mute hc-small hc-num" aria-live="polite">
-            {busy && !res ? t('Searching…', '搜索中…')
+            {busy && !matched ? t('Searching…', '搜索中…')
+              : error && !matched ? t('Could not load games', '未能加载游戏列表')
               : total ? t('{from}–{to} of {total} games', '第 {from}–{to} 款，共 {total} 款', { from: num(from), to: num(to), total: num(total) })
               : t('No games', '没有游戏')}
           </span>
@@ -134,7 +160,7 @@ export function Catalogue({ pinned, base = '/browse', genres: own, head, pending
             {active.map(([l, off], k) => (
               <Chip key={k} active onClick={off}>{l} <Icon kind="x" /></Chip>
             ))}
-            <Button variant="ghost" size="sm" onClick={() => navigate(base + (sort !== 'trending' ? '?sort=' + sort : ''), true)}>
+            <Button variant="ghost" size="sm" onClick={() => navigate(base + (sort !== 'trending' ? '?sort=' + sort : ''), false)}>
               {t('Clear all', '全部清除')}
             </Button>
           </div>
@@ -142,23 +168,28 @@ export function Catalogue({ pinned, base = '/browse', genres: own, head, pending
       </div>
 
       {/* Results */}
-      {error && !res ? (
+      {error && !matched ? (
         <Fail error={error} retry={load} />
-      ) : !res ? (
+      ) : !matched ? (
         view === 'list' ? <Skeleton className="hc-col" style={{ gap: 10 }}>
           {Array.from({ length: 6 }, (_, i) => <SkGameRow key={i} i={i} />)}
         </Skeleton> : <SkGrid />
-      ) : res.games.length ? (
+      ) : matched.games.length ? (
         <div className="hc-col" style={{ gap: 28, opacity: busy ? 0.65 : 1, transition: 'opacity var(--dur-fast)' }}>
+          {error && (
+            <Notice tone="warn" title={t('Could not refresh results', '刷新结果失败')} actions={<Button size="sm" onClick={load}>{t('Retry', '重试')}</Button>}>
+              {error.message}
+            </Notice>
+          )}
           {view === 'list' ? (
             <div className="hc-col" style={{ gap: 10 }}>
-              {res.games.map((g, i) => (
+              {matched.games.map((g, i) => (
                 <GameRow key={g.id} g={g} rank={sort === 'trending' || sort === 'top' || sort === 'played' ? from + i : undefined} />
               ))}
             </div>
           ) : (
             <div className="pl-grid">
-              {res.games.map((g) => (
+              {matched.games.map((g) => (
                 <GameTile key={g.id} g={g} fresh={!!fresh && !!g.published_at && g.published_at > fresh} />
               ))}
             </div>
@@ -169,35 +200,36 @@ export function Catalogue({ pinned, base = '/browse', genres: own, head, pending
         <EmptyState
           icon="search"
           title={page > 1 ? t('There is no page that far', '没有这么多页') : t('No games match that', '没有符合条件的游戏')}
-          action={<Button variant="ink" onClick={() => navigate(page > 1 ? href({ page: null }) : base, true)}>{page > 1 ? t('Back to page 1', '回到第 1 页') : t('Clear filters', '清除筛选')}</Button>}
+          action={<Button variant="ink" onClick={() => navigate(page > 1 ? href({ page: null }) : base, false)}>{page > 1 ? t('Back to page 1', '回到第 1 页') : t('Clear filters', '清除筛选')}</Button>}
         >
           {t('Try a different search, another genre or fewer filters.', '换个关键词、换个类型，或者少选几个筛选条件。')}
         </EmptyState>
       )}
 
-      {/* Filter DrawerSheet */}
+      {/* Filter DrawerSheet: holds draft selections until Done commits once; Cancel/Escape/backdrop discards draft */}
       <DrawerSheet
         open={drawer}
-        onClose={() => setDrawer(false)}
+        onClose={closeDrawer}
         title={t('Filters', '筛选')}
         footer={
           <>
-            <Button variant="ghost" onClick={() => { navigate(base + (sort !== 'trending' ? '?sort=' + sort : ''), true); setDrawer(false); }}>{t('Clear all', '全部清除')}</Button>
+            <Button variant="ghost" onClick={() => setDraft({ price: '', rating: '', tags: [] })}>{t('Clear all', '全部清除')}</Button>
             <span className="hc-spacer" />
-            <Button variant="ink" onClick={() => setDrawer(false)}>{t('Done', '完成')}</Button>
+            <Button variant="ghost" onClick={closeDrawer}>{t('Cancel', '取消')}</Button>
+            <Button variant="ink" onClick={commitDraft}>{t('Done', '完成')}</Button>
           </>
         }
       >
         <div className="hc-col" style={{ gap: 10 }}>
           <b className="hc-small">{t('Price', '价格')}</b>
           <div className="hc-row wrap" style={{ gap: 8 }}>
-            {prices.map(([k, l]) => <Chip key={k || 'any'} active={priceF === k} onClick={() => set({ price: k || null })}>{l}</Chip>)}
+            {prices.map(([k, l]) => <Chip key={k || 'any'} active={draft.price === k} onClick={() => setDraft((d) => ({ ...d, price: k }))}>{l}</Chip>)}
           </div>
         </div>
         <div className="hc-col" style={{ gap: 10 }}>
           <b className="hc-small">{t('Players say', '玩家评分')}</b>
           <div className="hc-row wrap" style={{ gap: 8 }}>
-            {ratings.map(([k, l]) => <Chip key={k || 'any'} active={rating === k} onClick={() => set({ rating: k || null })}>{l}</Chip>)}
+            {ratings.map(([k, l]) => <Chip key={k || 'any'} active={draft.rating === k} onClick={() => setDraft((d) => ({ ...d, rating: k }))}>{l}</Chip>)}
           </div>
         </div>
         {genres.length > 10 && (
@@ -215,7 +247,7 @@ export function Catalogue({ pinned, base = '/browse', genres: own, head, pending
             <b className="hc-small">{k === 'genre' && pinned ? t('Narrow by genre', '再按类型筛选') : tagGroupName(k)}</b>
             <div className="hc-row wrap" style={{ gap: 8 }}>
               {list.slice(0, 24).map((g) => (
-                <Chip key={g.tag} active={tags.includes(g.tag)} dotColor={keyColorFor(g.tag).hex} onClick={() => toggleTag(g.tag)}>
+                <Chip key={g.tag} active={draft.tags.includes(g.tag)} dotColor={keyColorFor(g.tag).hex} onClick={() => toggleDraftTag(g.tag)}>
                   {genreName(g.tag)} <small style={{ opacity: 0.7 }}>{num(g.n)}</small>
                 </Chip>
               ))}

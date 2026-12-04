@@ -1,6 +1,7 @@
 // The game Worker never serves the game's server code as a file, however the path is spelled.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
 import { fontPreloads, handle, isServerPath, signPlayToken } from '../src/runtime/game-worker.js';
 
 test('every spelling of a server/ path is recognised', () => {
@@ -42,7 +43,7 @@ test('a game with server code: /api/* runs it (with its imports and the player),
   writeFileSync(join(dir, 'server/match.js'), 'export default null;\n');
   writeFileSync(join(dir, 'server/secret.js'), "export const KEY = 'sk_live_test_0123456789';\n");
   writeFileSync(join(dir, 'server/index.js'), "import { KEY } from './secret.js';\nexport default { async fetch(request, env) { return Response.json({ n: KEY.length, player: env.player, game: env.GAME.id }); } };\n");
-  const mod = await import(join(dir, 'game-worker.js'));
+  const mod = await import(pathToFileURL(join(dir, 'game-worker.js')).href);
   const env = { PREFIX: 'v/', GAME_ID: 'abc123', SLUG: 's', VERSION: '1', ENV: 'live', PLAY_KEY: 'k', PLATFORM: 'https://p', FILES: { get: async () => ({ body: 'export default {}', size: 17, httpEtag: '"e"', httpMetadata: {} }) } };
   const tok = await mod.signPlayToken({ g: 'abc123', e: 'live', u: 'guest_abc', n: 'Guest', k: 'player', s: 'ps', x: Math.floor(Date.now() / 1000) + 60 }, 'k');
   const r = await mod.handle(new Request('https://g.example/api/hello', { headers: { 'x-gcp-token': tok } }), env, {});
@@ -62,7 +63,7 @@ test('a crash in server code answers 500 marked as the server code\'s, with wher
   mkdirSync(join(dir, 'server'));
   writeFileSync(join(dir, 'server/match.js'), 'export default null;\n');
   writeFileSync(join(dir, 'server/index.js'), "export default { async fetch() { const world = null; return Response.json(world.cells); } };\n");
-  const mod = await import(join(dir, 'game-worker.js'));
+  const mod = await import(pathToFileURL(join(dir, 'game-worker.js')).href);
   const env = (ENV) => ({ PREFIX: 'v/', GAME_ID: 'abc123', SLUG: 's', VERSION: '1', ENV, PLAY_KEY: 'k', PLATFORM: 'https://p', FILES: { get: async () => null } });
   const r = await mod.handle(new Request('https://g.example/api/world'), env('preview'), {});
   assert.equal(r.status, 500);
@@ -83,7 +84,7 @@ async function runtimeWith(serverSrc, matchSrc = 'export default null;\n') {
   mkdirSync(join(dir, 'server'));
   writeFileSync(join(dir, 'server/match.js'), matchSrc);
   writeFileSync(join(dir, 'server/index.js'), serverSrc);
-  return import(join(dir, 'game-worker.js'));
+  return import(pathToFileURL(join(dir, 'game-worker.js')).href);
 }
 
 test('server code cannot reach the runtime env or the keys through Object.prototype getters or patched crypto', async () => {

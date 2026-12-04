@@ -1,43 +1,156 @@
 // Switching a game's live version. Kept apart from the pipeline Durable Object so it can be tested on its own.
 import type { Env, Project, Version } from './env';
-import { now, parseJson } from './util';
+import { now, parseJson, rid } from './util';
 import { reviveStmts, outcomeOf } from './store-quality';
 
-export type Health = { ok: boolean; detail: string };
+export type Health = { ok: boolean; detail: string; superseded?: boolean };
 export type WaitHealthy = (env: Env, url: string, version: number) => Promise<Health>;
+export type MaturePatch = { age: number | null; mature: string; langs: string };
+
+/** Snapshot of the live-facing project fields before a switch, kept so conditional rollback and crash recovery restore the exact prior state. */
+export interface LiveSnapshot {
+  status: Project['status'];
+  live_version: number | null;
+  live_isolation: string | null;
+  live_devices: string | null;
+  published_at: number | null;
+  cover_key: string | null;
+  eng_outcome: number;
+  age: number | null;
+  mature: string;
+  langs: string | null;
+  live_attempt: string | null;
+  version_published_at: number | null;
+}
+
+export interface SwitchOptions {
+  attemptId?: string;
+  prevSnapshot?: LiveSnapshot;
+}
+
+/** Reads the exact pre-switch fields of a project and target version for rollback / recovery. */
+export async function captureLiveSnapshot(env: Env, p: Project, v: Version): Promise<LiveSnapshot> {
+  const cur = await env.DB.prepare(
+    'SELECT status, live_version, live_isolation, live_devices, published_at, cover_key, eng_outcome, age, mature, langs, live_attempt FROM projects WHERE id = ?',
+  ).bind(p.id).first<Record<string, any>>();
+  const src: Record<string, any> = cur ? { ...p, ...cur } : p;
+  return {
+    status: src.status,
+    live_version: src.live_version ?? null,
+    live_isolation: src.live_isolation ?? null,
+    live_devices: src.live_devices ?? null,
+    published_at: src.published_at ?? null,
+    cover_key: src.cover_key ?? null,
+    eng_outcome: Number(src.eng_outcome ?? 0),
+    age: src.age ?? null,
+    mature: src.mature ?? '',
+    langs: src.langs ?? null,
+    live_attempt: src.live_attempt ?? null,
+    version_published_at: v.published_at ?? null,
+  };
+}
+
+const isMaturePatch = (m: unknown): m is MaturePatch =>
+  !!m && typeof m === 'object' && 'mature' in m && 'langs' in m && 'age' in m;
 
 /** Makes version v the live one and confirms the game answers with it.
 
     A game with its own Worker already serves v once it is deployed, so its health check comes first and the switch
     only happens after it passes. A game on the shared host serves whatever projects.live_version names, so it could
-    never answer with v before the switch: there the switch comes first, the health check confirms it, and a game
-    that does not answer is put back exactly as it was. beforeSwitch runs right before the switch in both cases. */
-export async function switchLive(env: Env, p: Project, v: Version, url: string, shared: boolean, wait: WaitHealthy, beforeSwitch: () => Promise<void> = async () => {}): Promise<Health> {
+    never answer with v before the switch: there the switch (version pointer, rating, languages and runtime fields)
+    runs in one database batch before the health check, report revival waits until health passes, and a game that
+    does not answer is put back conditionally for this attempt alone so newer publishes or admin report decisions are
+    never overwritten. beforeSwitch runs right before the switch in both cases and may return { age, mature, langs }
+    to be applied atomically in the same batch. */
+export async function switchLive(
+  env: Env,
+  p: Project,
+  v: Version,
+  url: string,
+  shared: boolean,
+  wait: WaitHealthy,
+  beforeSwitch: () => Promise<MaturePatch | void> = async () => {},
+  opts?: SwitchOptions,
+): Promise<Health> {
   const t = now();
-  const set = () => env.DB.batch([
-    env.DB.prepare("UPDATE projects SET status = 'live', live_version = ?, live_isolation = ?, live_devices = ?, published_at = COALESCE(published_at, ?), cover_key = COALESCE(cover_key, ?), updated_at = ? WHERE id = ? AND status != 'removed'").bind(v.n, isolationOf(v.manifest) || null, devicesOf(v.manifest), t, v.screenshot_key, t, p.id),
-    env.DB.prepare('UPDATE versions SET published_at = ? WHERE project_id = ? AND n = ?').bind(t, p.id, v.n),
-    // whether this version reports a score or an ending: optional, a small ranking lift (src/store-quality.ts)
-    env.DB.prepare('UPDATE projects SET eng_outcome = ? WHERE id = ?').bind(outcomeOf(v.report), p.id),
-    // a game hidden by player reports comes back with a new version (src/store-quality.ts)
-    ...(v.n !== p.live_version ? reviveStmts(env.DB, p.id, v.n, t) : []),
-  ]);
+  const attemptId = opts?.attemptId || rid(16);
+  const prev = opts?.prevSnapshot ?? (await captureLiveSnapshot(env, p, v));
+  const iso = isolationOf(v.manifest) || null;
+  const devs = devicesOf(v.manifest);
+  const outcome = outcomeOf(v.report);
+
+  const switchStmts = (meta: MaturePatch | void) => {
+    const upd = isMaturePatch(meta)
+      ? env.DB.prepare(
+          "UPDATE projects SET status = 'live', live_version = ?, live_isolation = ?, live_devices = ?, published_at = COALESCE(published_at, ?), cover_key = COALESCE(cover_key, ?), eng_outcome = ?, age = ?, mature = ?, langs = ?, live_attempt = ?, updated_at = ? WHERE id = ? AND status != 'removed'",
+        ).bind(v.n, iso, devs, t, v.screenshot_key, outcome, meta.age ?? 0, meta.mature, meta.langs, attemptId, t, p.id)
+      : env.DB.prepare(
+          "UPDATE projects SET status = 'live', live_version = ?, live_isolation = ?, live_devices = ?, published_at = COALESCE(published_at, ?), cover_key = COALESCE(cover_key, ?), eng_outcome = ?, live_attempt = ?, updated_at = ? WHERE id = ? AND status != 'removed'",
+        ).bind(v.n, iso, devs, t, v.screenshot_key, outcome, attemptId, t, p.id);
+    return [
+      upd,
+      env.DB.prepare('UPDATE versions SET published_at = ? WHERE project_id = ? AND n = ?').bind(t, p.id, v.n),
+    ];
+  };
+
   if (!shared) {
     const health = await wait(env, url, v.n);
-    if (health.ok) { await beforeSwitch(); await set(); }
+    if (health.ok) {
+      const meta = await beforeSwitch();
+      await env.DB.batch([
+        ...switchStmts(meta),
+        ...(v.n !== prev.live_version ? reviveStmts(env.DB, p.id, v.n, t, attemptId) : []),
+      ]);
+    }
     return health;
   }
-  await beforeSwitch();
-  await set();
+
+  const meta = await beforeSwitch();
+  await env.DB.batch(switchStmts(meta));
   const health = await wait(env, url, v.n);
   if (!health.ok) {
-    // only if nothing else changed the live version meanwhile (a rollback or another publish wins)
+    // Only roll back if this exact attempt still owns the live pointer (a newer publish, rollback or take-offline wins).
     await env.DB.batch([
-      env.DB.prepare('UPDATE projects SET status = ?, live_version = ?, live_isolation = ?, live_devices = ?, published_at = ?, cover_key = ?, updated_at = ? WHERE id = ? AND live_version = ? AND status = \'live\'')
-        .bind(p.status, p.live_version, p.live_isolation ?? null, p.live_devices ?? null, p.published_at, p.cover_key, now(), p.id, v.n),
-      env.DB.prepare('UPDATE projects SET eng_outcome = ? WHERE id = ? AND live_version = ?').bind((p as { eng_outcome?: number }).eng_outcome ?? 0, p.id, p.live_version),
-      env.DB.prepare('UPDATE versions SET published_at = ? WHERE project_id = ? AND n = ? AND published_at = ?').bind(v.published_at, p.id, v.n, t),
+      env.DB.prepare(
+        "UPDATE projects SET status = ?, live_version = ?, live_isolation = ?, live_devices = ?, published_at = ?, cover_key = ?, eng_outcome = ?, age = ?, mature = ?, langs = ?, live_attempt = ?, updated_at = ? WHERE id = ? AND live_attempt = ? AND status = 'live'",
+      ).bind(
+        prev.status,
+        prev.live_version,
+        prev.live_isolation,
+        prev.live_devices,
+        prev.published_at,
+        prev.cover_key,
+        prev.eng_outcome,
+        prev.age,
+        prev.mature,
+        prev.langs,
+        prev.live_attempt,
+        now(),
+        p.id,
+        attemptId,
+      ),
+      env.DB.prepare(
+        "UPDATE versions SET published_at = ? WHERE project_id = ? AND n = ? AND published_at = ? AND NOT EXISTS (SELECT 1 FROM projects WHERE id = ? AND status = 'live' AND live_version = ? AND live_attempt != ?)",
+      ).bind(prev.version_published_at, p.id, v.n, t, p.id, v.n, attemptId),
     ]);
+    return health;
+  }
+
+  // Confirm this attempt still owns the live pointer before superseding reports or declaring success.
+  const after = await env.DB.prepare('SELECT status, live_version, live_attempt FROM projects WHERE id = ?')
+    .bind(p.id)
+    .first<{ status: string; live_version: number | null; live_attempt: string | null }>();
+  if (!after || after.status !== 'live' || after.live_version !== v.n || after.live_attempt !== attemptId) {
+    return {
+      ok: false,
+      superseded: true,
+      detail: after?.status === 'removed'
+        ? 'The project was removed while publishing.'
+        : 'Another publish or status change took effect while checking health.',
+    };
+  }
+  if (v.n !== prev.live_version) {
+    await env.DB.batch(reviveStmts(env.DB, p.id, v.n, now(), attemptId));
   }
   return health;
 }

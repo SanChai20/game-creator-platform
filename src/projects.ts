@@ -33,7 +33,21 @@ import { listingLangCode, parseListings } from '../web/src/languages';
 import { MAX_TAGS, normalizeStoredTags, parseTags, TAG_GROUPS, tagsOnly, type TagIssue } from '../web/src/tags';
 
 export const wsKey = (pid: string, path: string) => `ws/${pid}/${path}`;
+export const wsStageKey = (pid: string, path: string, token = rid(12)) => `ws/${pid}/.obj/${token}/${path}`;
+export const fileObjectKey = (ws: string, row: { path: string; obj_key?: string | null }) => row.obj_key || wsKey(ws, row.path);
 export const verKey = (pid: string, n: number, path: string) => `v/${pid}/${n}/${path}`;
+
+export async function workspaceRev(env: Env, ws: string): Promise<number> {
+  const row = await env.DB.prepare('SELECT rev FROM workspace_revs WHERE ws = ?').bind(ws).first<{ rev: number }>();
+  return row?.rev ?? 0;
+}
+
+export async function bumpWorkspaceRev(env: Env, ws: string): Promise<number> {
+  const t = now();
+  await env.DB.prepare('INSERT INTO workspace_revs (ws, rev, updated_at) VALUES (?, 1, ?) ON CONFLICT(ws) DO UPDATE SET rev = rev + 1, updated_at = excluded.updated_at')
+    .bind(ws, t).run();
+  return workspaceRev(env, ws);
+}
 
 export async function logEvent(env: Env, pid: string, kind: string, detail = '', version: number | null = null, actor = 'system') {
   await env.DB.prepare('INSERT INTO events (project_id, kind, detail, version, actor, created_at) VALUES (?, ?, ?, ?, ?, ?)')
@@ -186,10 +200,10 @@ export async function keepFreePlayers(env: Env, p: Pick<Project, 'id' | 'owner_i
 // ---------------------------------------------------------------------------------------------
 // Workspace files
 // ---------------------------------------------------------------------------------------------
-export interface FileRow { path: string; size: number; sha: string; ctype: string; updated_at: number }
+export interface FileRow { path: string; size: number; sha: string; ctype: string; updated_at: number; obj_key?: string | null }
 
 export async function listFiles(env: Env, pid: string): Promise<FileRow[]> {
-  return (await env.DB.prepare('SELECT path, size, sha, ctype, updated_at FROM files WHERE project_id = ? ORDER BY path').bind(pid).all<FileRow>()).results;
+  return (await env.DB.prepare('SELECT path, size, sha, ctype, updated_at, obj_key FROM files WHERE project_id = ? ORDER BY path').bind(pid).all<FileRow>()).results;
 }
 
 /**
@@ -204,13 +218,16 @@ export async function putFile(env: Env, p: Project, rawPath: string, bytes: Uint
   const what = await nonWebUpload(bytes.subarray(0, UPLOAD_HEAD), path, bytes.byteLength <= UPLOAD_HEAD) || (bytes.byteLength > UPLOAD_HEAD ? nonWebTail(bytes.subarray(-512)) : null);
   if (what) throw bad(`${path} is ${what}, not a web file. This platform hosts web games only.`, WEB_ONLY_HINT);
   if (!budgetChecked) assertFits(s, p, await listFiles(env, ws), [{ path, size: bytes.byteLength }]);
-  const row: FileRow = { path, size: bytes.byteLength, sha: (await sha256(bytes)).slice(0, 32), ctype: typeOf(path) || 'application/octet-stream', updated_at: now() };
-  await env.FILES.put(wsKey(ws, path), bytes, { httpMetadata: storedMetadata(path) });
+  const prev = await env.DB.prepare('SELECT obj_key FROM files WHERE project_id = ? AND path = ?').bind(ws, path).first<{ obj_key: string | null }>();
+  const key = wsKey(ws, path);
+  const row: FileRow = { path, size: bytes.byteLength, sha: (await sha256(bytes)).slice(0, 32), ctype: typeOf(path) || 'application/octet-stream', updated_at: now(), obj_key: null };
+  await env.FILES.put(key, bytes, { httpMetadata: storedMetadata(path) });
   await env.DB.batch([
-    env.DB.prepare('INSERT INTO files (project_id, path, size, sha, ctype, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(project_id, path) DO UPDATE SET size = excluded.size, sha = excluded.sha, ctype = excluded.ctype, updated_at = excluded.updated_at')
+    env.DB.prepare('INSERT INTO files (project_id, path, size, sha, ctype, updated_at, obj_key) VALUES (?, ?, ?, ?, ?, ?, NULL) ON CONFLICT(project_id, path) DO UPDATE SET size = excluded.size, sha = excluded.sha, ctype = excluded.ctype, updated_at = excluded.updated_at, obj_key = NULL')
       .bind(ws, path, row.size, row.sha, row.ctype, row.updated_at),
     env.DB.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').bind(row.updated_at, p.id),
   ]);
+  if (prev?.obj_key && prev.obj_key !== key) await env.FILES.delete(prev.obj_key).catch(() => {});
   return row;
 }
 
@@ -222,15 +239,16 @@ export function storedMetadata(path: string): { contentType: string; contentEnco
 }
 
 export async function readFile(env: Env, pid: string, path: string): Promise<{ row: FileRow; bytes: Uint8Array }> {
-  const row = await env.DB.prepare('SELECT path, size, sha, ctype, updated_at FROM files WHERE project_id = ? AND path = ?').bind(pid, path).first<FileRow>();
-  const obj = row && await env.FILES.get(wsKey(pid, path));
+  const row = await env.DB.prepare('SELECT path, size, sha, ctype, updated_at, obj_key FROM files WHERE project_id = ? AND path = ?').bind(pid, path).first<FileRow>();
+  const obj = row && await env.FILES.get(fileObjectKey(pid, row));
   if (!row || !obj) throw notFound(`No file "${path}" in this project. Call list_files.`);
   return { row, bytes: new Uint8Array(await obj.arrayBuffer()) };
 }
 
 export async function deleteFile(env: Env, pid: string, path: string): Promise<boolean> {
+  const existing = await env.DB.prepare('SELECT obj_key FROM files WHERE project_id = ? AND path = ?').bind(pid, path).first<{ obj_key: string | null }>();
   const r = await env.DB.prepare('DELETE FROM files WHERE project_id = ? AND path = ?').bind(pid, path).run();
-  await env.FILES.delete(wsKey(pid, path));
+  await env.FILES.delete(existing?.obj_key || wsKey(pid, path));
   return (r.meta.changes || 0) > 0;
 }
 
@@ -361,8 +379,10 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
   const texts = new Map<string, string>();
   // Code and markup uploaded precompressed (game.js.br, game.js.gz) reaches the browser as the script it holds, so it
   // is read and checked like any other: compressing a file is not a way around the checks.
+  const byPath = new Map(files.map((f) => [f.path, f]));
   const readText = async (path: string, into = texts) => {
-    const obj = await env.FILES.get(wsKey(ws, path)); if (!obj) return;
+    const f = byPath.get(path);
+    const obj = await env.FILES.get(f ? fileObjectKey(ws, f) : wsKey(ws, path)); if (!obj) return;
     const enc = encodingOf(path);
     if (!enc) { into.set(path, await obj.text()); return; }
     const text = await inflateText(new Uint8Array(await obj.arrayBuffer()), enc, 6 * 1024 * 1024) as string | null;
@@ -671,7 +691,7 @@ export async function snapshot(env: Env, p: Project, manifest: Manifest, note: s
     let next = 0;
     const copy = async () => {
       for (let f = files[next++]; f; f = files[next++]) {
-        const obj = await env.FILES.get(wsKey(ws, f.path));
+        const obj = await env.FILES.get(fileObjectKey(ws, f));
         if (!obj) { next = files.length; throw new AppError(500, `Workspace file vanished: ${f.path}`); }
         await env.FILES.put(verKey(p.id, n, f.path), obj.body, { httpMetadata: { contentType: f.ctype } }).catch((e) => { next = files.length; throw e; });
       }
@@ -702,6 +722,30 @@ export function versionEligible(v: Version, browserRequired: boolean): { ok: boo
   }
   if (v.status === 'queued' || v.status === 'deploying' || v.status === 'verifying') return { ok: false, reason: `Version ${v.n} is still ${v.status}. Call list_versions {project, version} again in a few seconds.` };
   return { ok: false, reason: `Version ${v.n} has not passed verification.` };
+}
+
+/**
+ * Default candidate version for `publish` when `version` is omitted (Item 17): scans main-line versions (`branch IS NULL`)
+ * in reverse version order in batches until the newest eligible version (passing automated verification or approved after
+ * human review) is found, without stopping at 20 versions. If none is eligible, returns the newest main version so the
+ * release gate reports its real failure reason.
+ */
+export async function selectDefaultPublishVersion(db: D1Database, projectId: string, browserRequired: boolean): Promise<Version | null> {
+  let cursor: number | null = null;
+  let newest: Version | null = null;
+  for (;;) {
+    const stmt: D1PreparedStatement = cursor === null
+      ? db.prepare('SELECT * FROM versions WHERE project_id = ? AND branch IS NULL ORDER BY n DESC LIMIT 20').bind(projectId)
+      : db.prepare('SELECT * FROM versions WHERE project_id = ? AND branch IS NULL AND n < ? ORDER BY n DESC LIMIT 20').bind(projectId, cursor);
+    const rows = await stmt.all<Version>();
+    if (!rows.results.length) break;
+    if (!newest) newest = rows.results[0];
+    const hit = rows.results.find((x) => versionEligible(x, browserRequired).ok);
+    if (hit) return hit;
+    if (rows.results.length < 20) break;
+    cursor = rows.results[rows.results.length - 1].n;
+  }
+  return newest;
 }
 
 export function publicVersion(v: Version, origin: string) {

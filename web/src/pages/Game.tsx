@@ -126,6 +126,7 @@ export function Game({ slug }: { slug: string }) {
   useEffect(() => { if (data?.game?.title) document.title = `${data.game.title} · ${config.settings.brand_name}`; }, [data?.game?.title, config.settings.brand_name]);
 
   const [url, setUrl] = useState<string | null>(null), stage = useRef<StageCtl>(null), session = useRef<string | null>(null), ticket = useRef<string | null>(null);
+  const pendingLaunch = useRef<{ slug: string; key: string; at: number } | null>(null);
   const [giftMode, setGiftMode] = useState<{ mode: 'give' | 'ask'; to?: string } | null>(null);
   const [coupon, setCoupon] = useState<Applied | null>(null);
   const [take, setTake] = useState<ClipTake | null>(null);
@@ -238,8 +239,14 @@ export function Game({ slug }: { slug: string }) {
     setGate(false);
     if (!user && !guestOk) return navigate(loginUrl(`/g/${slug}?play=1`));
     stage.current?.enterOnPhone();
+    const cur = pendingLaunch.current;
+    const launchKey = cur && cur.slug === slug && Date.now() - cur.at < 30_000
+      ? cur.key
+      : 'lk_' + (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID().replace(/-/g, '') : Math.random().toString(36).slice(2) + Date.now().toString(36));
+    pendingLaunch.current = { slug, key: launchKey, at: Date.now() };
     void act('play', async () => {
-      const r = await api<{ url: string; isolated?: boolean; session: string; clock?: string; trial?: { remaining_seconds: number }; player?: { id: string; name: string; guest: boolean } }>(`/games/${slug}/play`, { method: 'POST', ...(adult ? { body: { confirm_mature: confirmed } } : {}) });
+      const r = await api<{ url: string; isolated?: boolean; session: string; clock?: string; trial?: { remaining_seconds: number }; player?: { id: string; name: string; guest: boolean } }>(`/games/${slug}/play`, { method: 'POST', body: { launch_key: launchKey, ...(adult ? { confirm_mature: confirmed } : {}) } });
+      pendingLaunch.current = null;
       if (needsIsolation(r.isolated)) return;
       session.current = r.session; ticket.current = r.clock || null; setTrialDone(false); setEnded(null); setPlayingAs(r.player || null);
       setTrialEnd(r.trial ? Date.now() + r.trial.remaining_seconds * 1000 : null);

@@ -1,7 +1,7 @@
 // Coming soon pages and wishlists (src/wishlist.js): wishlist button, coming soon panel, store shelf, library wishlist, and Creator console panel.
 import { CoverUpload } from './cover-ui';
 import { useState } from 'react';
-import { api, blurb, CoverImg, date, GameTile, Link, loginUrl, MatureTag, num, shown, t, useAct, useApp, useData, type GameCard } from './lib';
+import { api, blurb, CoverImg, date, GameTile, Link, local, loginUrl, MatureTag, num, shown, t, useAct, useApp, useData, type GameCard } from './lib';
 import { Badge, Button, Icon, Input, Label, keyStyle } from './ui';
 import { SectionHead, Shelf } from './store';
 
@@ -75,15 +75,23 @@ export function ComingSoonShelf() {
   );
 }
 
-/** The library's wishlist section. */
-export function WishlistSection({ bare }: { bare?: boolean } = {}) {
+/** The library's wishlist section. Optional `query` filters by title, localized titles, tagline or slug. */
+export function WishlistSection({ bare, query }: { bare?: boolean; query?: string } = {}) {
   const { data, reload } = useData<{ games: (GameCard & { wished_at: number })[] }>('/me/wishlist');
   const { act } = useAct();
   if (!data?.games.length) return bare ? <p className="hc-mute">{t('Nothing on your wishlist yet.', '愿望单还是空的。')}</p> : null;
+  const needle = (query || '').trim().toLowerCase();
+  const list = needle
+    ? data.games.filter((g) => {
+      const i18nTitles = g.i18n ? Object.values(g.i18n).map((v) => `${v?.title || ''} ${v?.tagline || ''}`).join(' ') : '';
+      return `${local(g, 'title')} ${g.title || ''} ${g.slug || ''} ${g.tagline || ''} ${i18nTitles}`.toLowerCase().includes(needle);
+    })
+    : data.games;
+  if (!list.length) return bare ? <p className="hc-mute">{t('No matching games on your wishlist.', '愿望单里没有匹配的游戏。')}</p> : null;
   const drop = (g: GameCard) => act('unwish:' + g.slug, async () => { await api(`/games/${encodeURIComponent(g.slug)}/wishlist`, { method: 'DELETE' }); await reload(); });
   const grid = (
     <div className={bare ? 'pl-grid sm' : 'pl-grid'}>
-      {data.games.map((g) => (
+      {list.map((g) => (
         <div key={g.id} className="hc-col" style={{ gap: 8 }}>
           <GameTile g={g} />
           <div className="hc-row" style={{ justifyContent: 'space-between' }}>

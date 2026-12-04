@@ -3,7 +3,7 @@
 // is decided about them (what changed, whether a deploy's base is stale, line diffs) is in src/version-sync.ts.
 import { Zip, ZipPassThrough } from 'fflate';
 import { AppError, bad, type Env, type Project, type Version } from './env';
-import { getVersion, listFiles, verKey, wsKey } from './projects';
+import { bumpWorkspaceRev, deleteFile, fileObjectKey, getVersion, listFiles, verKey, wsKey } from './projects';
 import { getSettings } from './settings';
 import { assertFits } from './storage';
 import { now, parseJson } from './util';
@@ -29,6 +29,11 @@ export async function sourceFiles(env: Env, p: Project, s: Source): Promise<File
 export const sourceKey = (p: Project, s: Source, path: string) => ('workspace' in s ? wsKey(wsOf(p, s), path) : verKey(p.id, s.version, path));
 
 export async function readSourceFile(env: Env, p: Project, s: Source, path: string): Promise<R2ObjectBody | null> {
+  if ('workspace' in s) {
+    const ws = wsOf(p, s);
+    const row = await env.DB.prepare('SELECT obj_key FROM files WHERE project_id = ? AND path = ?').bind(ws, path).first<{ obj_key: string | null }>();
+    return env.FILES.get(row?.obj_key || wsKey(ws, path));
+  }
   return env.FILES.get(sourceKey(p, s, path));
 }
 
@@ -102,20 +107,23 @@ export async function checkoutVersion(env: Env, p: Project, n: number, ws: strin
   // the game's storage may have been lowered since this version was made
   assertFits(await getSettings(env), p, have, [...d.added, ...d.changed].map((f) => ({ path: f.path, size: f.bytes_after || 0 })), d.removed.map((f) => f.path));
   const written: string[] = [], removed: string[] = [];
+  const haveByPath = new Map(have.map((f) => [f.path, f]));
   for (const f of [...d.added, ...d.changed]) {
     const obj = await env.FILES.get(verKey(p.id, n, f.path));
     if (!obj) throw new AppError(500, `Version ${n}'s file ${f.path} is missing from storage.`);
     const sig = want.find((x) => x.path === f.path)!, ctype = obj.httpMetadata?.contentType || 'application/octet-stream';
-    await env.FILES.put(wsKey(ws, f.path), obj.body, { httpMetadata: { contentType: ctype } });
-    await env.DB.prepare('INSERT INTO files (project_id, path, size, sha, ctype, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(project_id, path) DO UPDATE SET size = excluded.size, sha = excluded.sha, ctype = excluded.ctype, updated_at = excluded.updated_at')
+    const key = wsKey(ws, f.path), prevKey = haveByPath.get(f.path)?.obj_key;
+    await env.FILES.put(key, obj.body, { httpMetadata: { contentType: ctype } });
+    await env.DB.prepare('INSERT INTO files (project_id, path, size, sha, ctype, updated_at, obj_key) VALUES (?, ?, ?, ?, ?, ?, NULL) ON CONFLICT(project_id, path) DO UPDATE SET size = excluded.size, sha = excluded.sha, ctype = excluded.ctype, updated_at = excluded.updated_at, obj_key = NULL')
       .bind(ws, f.path, sig.size, sig.sha, ctype, now()).run();
+    if (prevKey && prevKey !== key) await env.FILES.delete(prevKey).catch(() => {});
     written.push(f.path);
   }
   for (const f of d.removed) {
-    await env.DB.prepare('DELETE FROM files WHERE project_id = ? AND path = ?').bind(ws, f.path).run();
-    await env.FILES.delete(wsKey(ws, f.path));
+    await deleteFile(env, ws, f.path);
     removed.push(f.path);
   }
+  if (written.length || removed.length) await bumpWorkspaceRev(env, ws);
   if (branchId) await env.DB.prepare('UPDATE branches SET ws_base = ?, updated_at = ? WHERE id = ?').bind(n, now(), branchId).run();
   else await env.DB.prepare('UPDATE projects SET ws_base = ?, updated_at = ? WHERE id = ?').bind(n, now(), p.id).run();
   return { written, removed, unchanged: d.unchanged };

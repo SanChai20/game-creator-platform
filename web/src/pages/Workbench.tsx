@@ -8,7 +8,7 @@ import { Badge, Button, Card, Code, Label, Modal, Notice } from '../ui';
 import { Sk, Skeleton, SkBtn, SkRows, SkT, SkText } from '../ui/skeleton';
 import { StartCommand } from './Creators';
 import { agentTitle, answer, cancel, connWhy, draftKey, getDraft, setDraft, focusSession, fold, launchAgent, MAX_SEND, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, syncWorkbenchUser, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTemplate, type StartRun, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
-import { ClarifyCard, ConsultAsk, ConsultCard, MemberBar, ReadonlySwitch, ReviewCard, SteppingIn, StudioBoardPanel, TeamPanel, TeamPaused, TeamSettings, idleReason, memberLoad, memberName, presetsFor, shownTeams, teamOf } from '../workbench/team';
+import { ClarifyCard, ConsultAsk, ConsultCard, MemberBar, ReadonlySwitch, ReviewCard, SteppingIn, StudioBoardPanel, TeamPanel, TeamPaused, TeamSettings, hasClarifyDraft, idleReason, memberLoad, memberName, presetsFor, shownTeams, teamOf } from '../workbench/team';
 import { Diff, diffLines, Markdown } from '../workbench/render';
 import { DOC_ACCEPT, DOC_MAX, DOC_RAW_MAX, DOC_TOTAL_MAX, docBlock, docOf, extOf, fmtSize, readDoc, whyOf, type Why, splitDocs, type Doc } from '../workbench/attach';
 import { FileOpen, FileViewerHost, FolderScope, ImageThumbs, openFile } from '../workbench/files';
@@ -486,7 +486,7 @@ function IdleBench({ ov, ovError, conn, starters, pair, accountEmail, onPairDone
               <li><b>{t('On your computer', '在你的电脑上')}</b>{t('Agents run in the workspace folder with your files, and each signs in the way it usually does.', '智能体在工作区文件夹中使用你的文件运行，并用各自平常的方式登录。')}</li>
               <li><b>{t('As a team', '组成团队')}</b>{t('One agent leads and hands out tasks; the others do them and report back.', '一个智能体主导并分派任务，其他智能体完成后向它汇报。')}</li>
               <li><b>{t('From any device', '任何设备都能用')}</b>{t('One computer runs the agents. Once it is connected, open this page on your phone, tablet or another computer to start agents, lead them and approve their work.', '一台电脑负责运行智能体。连接后，在手机、平板或其他电脑上打开此页面，就能启动智能体、指挥它们并批准它们的工作。')}</li>
-              <li><b>{t('You stay in charge', '决定权在你')}</b>{t('Commands and file changes wait for your approval. Ctrl+C in the terminal stops everything.', '运行命令和修改文件都要等你批准。在终端按 Ctrl+C 即可全部停止。')}</li>
+              <li><b>{t('You stay in charge', '决定权在你')}</b>{t('When an agent asks for ACP permission, Workbench holds or denies commands and file edits until you approve. Agents running in auto or non-asking modes may only report activity afterward; Workbench still records reported changes and Git diffs. Ctrl+C in the terminal stops everything.', '当智能体发起 ACP 权限请求时，工作台会拦截命令与文件改动并等你批准；若智能体处于自动或不逐次询问模式，可能只在执行后上报活动，工作台仍会记录上报改动与 Git 差异。在终端按 Ctrl+C 即可全部停止。')}</li>
             </ul>
           </SidePanel>
         )}
@@ -1691,7 +1691,12 @@ function teamCards(rows: Row[], tm: ReturnType<typeof teamOf>): { after: Map<num
       }
     });
     for (const c of team.consults || []) if (c.status === 'open' && !seen.has(c.id)) tail.push({ kind: 'consult', thread: c });
-    for (const task of team.tasks) { const q = openQuestion(task); if (q && !seen.has(q.id)) tail.push({ kind: 'clarify', task, q }); }
+    for (const task of team.tasks) {
+      const q = openQuestion(task);
+      for (const c of task.clarifications || []) {
+        if ((q && c.id === q.id || hasClarifyDraft(team.place, task.id, c.id)) && !seen.has(c.id)) tail.push({ kind: 'clarify', task, q: c });
+      }
+    }
     return { after, tail };
   }
   // a member: its tasks, one after another in its task session
@@ -1709,7 +1714,13 @@ function teamCards(rows: Row[], tm: ReturnType<typeof teamOf>): { after: Map<num
     }
   });
   end();
-  for (const x of team.tasks) { const q = x.to === tm.me.key ? openQuestion(x) : null; if (q && !seen.has(q.id)) tail.push({ kind: 'clarify', task: x, q }); }
+  for (const x of team.tasks) {
+    if (x.to !== tm.me.key) continue;
+    const q = openQuestion(x);
+    for (const c of x.clarifications || []) {
+      if ((q && c.id === q.id || hasClarifyDraft(team.place, x.id, c.id)) && !seen.has(c.id)) tail.push({ kind: 'clarify', task: x, q: c });
+    }
+  }
   return { after, tail };
 }
 function TeamCardView({ team, c }: { team: Team; c: TeamCard }) {

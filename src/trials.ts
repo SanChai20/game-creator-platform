@@ -13,11 +13,32 @@
 //  - no new trial session starts once the minutes are used.
 import { AppError, type Env, type Project } from './env';
 import type { Settings } from './settings';
-import { now } from './util';
+import { now, rid } from './util';
 
 export const TRIAL_MIN_CHARGE_S = 30;
 
-export interface TrialState { minutes: number; used_seconds: number; remaining_seconds: number; over: boolean }
+export interface TrialState {
+  minutes: number;
+  used_seconds: number;
+  remaining_seconds: number;
+  over: boolean;
+  play_id?: string;
+  started_at?: number;
+  trial_until?: number;
+  resumed?: boolean;
+}
+export interface BeginTrialOptions {
+  launchKey?: string | null;
+  playId?: string;
+  version?: number;
+  loginId?: string | null;
+  ua?: string | null;
+  now?: number;
+}
+export function cleanLaunchKey(raw: unknown): string | null {
+  const s = typeof raw === 'string' ? raw.trim() : '';
+  return /^[a-zA-Z0-9_-]{8,80}$/.test(s) ? s : null;
+}
 
 /** The trial a game offers right now, in minutes (0 when it offers none). */
 export function trialMinutes(p: Pick<Project, 'price_cents' | 'trial_minutes'>, s: Settings): number {
@@ -33,20 +54,82 @@ export async function trialState(env: Env, p: Project, s: Settings, userId: stri
   return { minutes, used_seconds: used, remaining_seconds: remaining, over: remaining <= 0 };
 }
 
-/** Starts a trial session: charges the minimum up front and returns what is left after it. */
-export async function beginTrial(env: Env, p: Project, s: Settings, userId: string): Promise<TrialState> {
+/** Starts a trial session: charges the minimum up front and returns what is left after it.
+ *  When `launchKey` is supplied, binds the up-front deduction and play session ID in `trial_launches` so retries after
+ *  dropped responses or failed play-row inserts recover the same session without charging twice. */
+export async function beginTrial(env: Env, p: Project, s: Settings, userId: string, opts: BeginTrialOptions = {}): Promise<TrialState> {
   const st = await trialState(env, p, s, userId);
   if (!st) throw new AppError(402, 'Buy this game to play it.', 'purchase_required');
+  const t = opts.now ?? now();
+  const limit = st.minutes * 60;
+  const key = cleanLaunchKey(opts.launchKey);
+  type LaunchRow = { play_id: string; remaining_seconds: number; started_at: number; trial_until: number };
+
+  if (key) {
+    const existing = await env.DB.prepare(
+      'SELECT play_id, remaining_seconds, started_at, trial_until FROM trial_launches WHERE project_id = ? AND user_id = ? AND launch_key = ?',
+    ).bind(p.id, userId, key).first<LaunchRow>();
+    if (existing) {
+      const left = Math.max(0, Math.ceil((existing.trial_until - t) / 1000));
+      if (left <= 0) throw new AppError(402, `Your ${st.minutes}-minute free trial is used up. Buy the game to keep playing.`, 'trial_over');
+      return { ...st, remaining_seconds: left, over: false, play_id: existing.play_id, started_at: existing.started_at, trial_until: existing.trial_until, resumed: true };
+    }
+    if (st.over) throw new AppError(402, `Your ${st.minutes}-minute free trial is used up. Buy the game to keep playing.`, 'trial_over');
+    const playId = opts.playId || ('ps_' + rid(16));
+    const version = Number(opts.version ?? p.live_version ?? 0) || 0;
+    const loginId = opts.loginId ?? null;
+    const ua = opts.ua ?? null;
+    // Atomically charge TRIAL_MIN_CHARGE_S (only if launch_key has not been claimed and seconds < limit)
+    // and bind the play_id + remaining_seconds in trial_launches using SQLite changes() in the same batch.
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO trials (project_id, user_id, seconds, sessions, started_at, last_at)
+         SELECT ?1, ?2, ?3, 1, ?4, ?4
+         WHERE NOT EXISTS (SELECT 1 FROM trial_launches WHERE project_id = ?1 AND user_id = ?2 AND launch_key = ?5)
+         ON CONFLICT(project_id, user_id) DO UPDATE
+           SET seconds = seconds + excluded.seconds, sessions = sessions + 1, last_at = excluded.last_at
+           WHERE trials.seconds < ?6
+             AND NOT EXISTS (SELECT 1 FROM trial_launches WHERE project_id = ?1 AND user_id = ?2 AND launch_key = ?5)`,
+      ).bind(p.id, userId, TRIAL_MIN_CHARGE_S, t, key, limit),
+      env.DB.prepare(
+        `INSERT OR IGNORE INTO trial_launches
+           (project_id, user_id, launch_key, play_id, version, remaining_seconds, started_at, trial_until, login_id, ua)
+         SELECT ?1, ?2, ?3, ?4, ?5,
+                MAX(0, ?6 - (tr.seconds - ?7)),
+                ?8,
+                ?8 + MAX(0, ?6 - (tr.seconds - ?7)) * 1000,
+                ?9, ?10
+         FROM trials tr
+         WHERE tr.project_id = ?1 AND tr.user_id = ?2 AND changes() > 0`,
+      ).bind(p.id, userId, key, playId, version, limit, TRIAL_MIN_CHARGE_S, t, loginId, ua),
+    ]);
+    const bound = await env.DB.prepare(
+      'SELECT play_id, remaining_seconds, started_at, trial_until FROM trial_launches WHERE project_id = ? AND user_id = ? AND launch_key = ?',
+    ).bind(p.id, userId, key).first<LaunchRow>();
+    if (!bound) throw new AppError(402, `Your ${st.minutes}-minute free trial is used up. Buy the game to keep playing.`, 'trial_over');
+    const curUsed = (await env.DB.prepare('SELECT seconds FROM trials WHERE project_id = ? AND user_id = ?').bind(p.id, userId).first<{ seconds: number }>())?.seconds || 0;
+    const left = Math.max(0, Math.ceil((bound.trial_until - t) / 1000));
+    return {
+      ...st,
+      used_seconds: Math.min(limit, curUsed),
+      remaining_seconds: left,
+      over: false,
+      play_id: bound.play_id,
+      started_at: bound.started_at,
+      trial_until: bound.trial_until,
+      resumed: bound.play_id !== playId,
+    };
+  }
+
   if (st.over) throw new AppError(402, `Your ${st.minutes}-minute free trial is used up. Buy the game to keep playing.`, 'trial_over');
-  const t = now();
   // Checked and charged in one statement, so sessions started at the same moment cannot all pass on the same last seconds.
   const row = await env.DB.prepare(`INSERT INTO trials (project_id, user_id, seconds, sessions, started_at, last_at) VALUES (?1, ?2, ?3, 1, ?4, ?4)
       ON CONFLICT(project_id, user_id) DO UPDATE SET seconds = seconds + excluded.seconds, sessions = sessions + 1, last_at = excluded.last_at WHERE trials.seconds < ?5
-      RETURNING seconds`).bind(p.id, userId, TRIAL_MIN_CHARGE_S, t, st.minutes * 60).first<{ seconds: number }>();
+      RETURNING seconds`).bind(p.id, userId, TRIAL_MIN_CHARGE_S, t, limit).first<{ seconds: number }>();
   if (!row) throw new AppError(402, `Your ${st.minutes}-minute free trial is used up. Buy the game to keep playing.`, 'trial_over');
   // The session may stay open for the time that was left; the up-front charge is part of that time, not on top of it.
   const before = row.seconds - TRIAL_MIN_CHARGE_S;
-  return { ...st, used_seconds: Math.min(st.minutes * 60, row.seconds), remaining_seconds: Math.max(0, st.minutes * 60 - before), over: false };
+  return { ...st, used_seconds: Math.min(limit, row.seconds), remaining_seconds: Math.max(0, limit - before), over: false };
 }
 
 /** Extra seconds to add to the allowance after a heartbeat moved a trial session from `before` to `after` open seconds. */

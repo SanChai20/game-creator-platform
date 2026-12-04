@@ -5,9 +5,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { ERRORS, describeError } from '../src/error-catalog.js';
 
-const ROOT = new URL('..', import.meta.url).pathname, SRC = join(ROOT, 'src');
+const ROOT = fileURLToPath(new URL('..', import.meta.url)), SRC = join(ROOT, 'src');
 // read by agents, not people: the MCP tools, the game runtime and its data API, uploads, debugging and the version store
 const AGENT_ONLY = new Set(['routes/rt.ts', 'player-data.js', 'storage.ts', 'routes/upload.ts', 'upload-sync.ts', 'debug.ts', 'version-store.ts', 'deploy.ts', 'db-guard.ts']);
 const files = (d) => readdirSync(d, { withFileTypes: true }).flatMap((f) => f.isDirectory() ? (['mcp', 'runtime', 'generated'].includes(f.name) ? [] : files(join(d, f.name))) : /\.(ts|js)$/.test(f.name) ? [join(d, f.name)] : []);
@@ -27,7 +28,7 @@ function readStr(s, i, q) {
 function thrown() {
   const out = [], RE = /\b(bad|forbidden|notFound|new\s+[A-Z][A-Za-z]*Error)\(\s*(?:\d{3}\s*,\s*)?(['"`])/g;
   for (const f of files(SRC)) {
-    const rel = relative(SRC, f); if (AGENT_ONLY.has(rel) || rel === 'error-catalog.js') continue;
+    const rel = relative(SRC, f).replace(/\\/g, '/'); if (AGENT_ONLY.has(rel) || rel === 'error-catalog.js') continue;
     const s = readFileSync(f, 'utf8');
     for (const m of s.matchAll(RE)) if (!/^new\s+Error$/.test(m[1])) out.push({ where: `${rel}:${s.slice(0, m.index).split('\n').length}`, text: readStr(s, m.index + m[0].length, m[2]) });
   }

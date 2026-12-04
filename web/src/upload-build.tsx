@@ -67,7 +67,7 @@ export function UploadBuildCard({ id, onDeployed }: { id: string; onDeployed?: (
             const r = await fetch(`${u.base}?path=${encodeURIComponent(path)}&sha=${sha}`, { method: 'PUT', body: f.blob }).catch(() => null);
             if (r?.ok) break;
             const j = r ? await r.json().catch(() => ({})) : {};
-            if (attempt >= 2 || (r && r.status < 500 && r.status !== 409)) throw new Error(`${path}: ${j.error || t('the upload failed', '上传失败')}`);
+            if (attempt >= 2 || (r && r.status < 500 && (r.status !== 409 || j.code === 'stale_plan'))) throw new Error(`${path}: ${j.error || t('the upload failed', '上传失败')}`);
             await new Promise((w) => setTimeout(w, 1500 * 2 ** attempt));
           }
           done++; sent += f.size;

@@ -55,7 +55,7 @@ export async function auditFiles(env: Env, cursor?: string, limit = 500): Promis
       version = versions.get(id);
     }
     const w = /^ws\/([a-z0-9]{6,16})\/(.+)$/.exec(o.key);
-    if (w) workspace = await env.DB.prepare('SELECT size, updated_at FROM files WHERE project_id = ? AND path = ?').bind(w[1], w[2]).first<{ size: number; updated_at: number }>();
+    if (w) workspace = await env.DB.prepare('SELECT size, updated_at FROM files WHERE (project_id = ? AND path = ?) OR obj_key = ?').bind(w[1], w[2], o.key).first<{ size: number; updated_at: number }>();
     const type = o.httpMetadata?.contentType, uploaded = o.uploaded.getTime();
     const problem = auditObject({ key: o.key, size: o.size, uploaded, type }, version, workspace);
     if (problem) flags.push({ key: o.key, problem, uploaded: o.uploaded.toISOString(), size: o.size, type });

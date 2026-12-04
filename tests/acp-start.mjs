@@ -10,11 +10,12 @@ import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { fillInstaller, serveInstaller } from '../acp-bridge/install/fill.mjs';
 import { startCommand, shQuote, psQuote } from '../web/src/workbench/start-command.ts';
 
-const root = new URL('..', import.meta.url).pathname;
+const root = fileURLToPath(new URL('..', import.meta.url));
 const read = (p) => readFileSync(join(root, p), 'utf8');
 const NODE = JSON.parse(read('acp-bridge/install/node.json'));
 const PKG = JSON.parse(read('acp-bridge/package.json'));

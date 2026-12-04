@@ -185,17 +185,24 @@ export async function resumeOp(db, tok, b, t = Date.now()) {
  * game said with GCP.resume, and whether the player may still open it in full (a paid game they bought, or their own).
  * Games taken off the row stay off until played again. Only live games, never preview data.
  */
-export async function continueList(db, owner, { limit = 12, offset = 0 } = {}) {
+export async function continueList(db, owner, { limit = 12, offset = 0, q = '' } = {}) {
   const lim = Math.max(1, Math.min(60, limit | 0 || 12)), off = Math.max(0, Math.min(50000, offset | 0));
+  const needle = String(q || '').trim().slice(0, 80);
+  const like = needle ? '%' + needle.replace(/[\\%_]/g, '\\$&') + '%' : null;
+  const searchSql = like
+    ? " AND (p.title LIKE ?4 ESCAPE '\\' OR p.slug LIKE ?4 ESCAPE '\\' OR p.tagline LIKE ?4 ESCAPE '\\' OR (p.listing_i18n != '{}' AND EXISTS (SELECT 1 FROM json_each(p.listing_i18n) j WHERE json_extract(j.value, '$.title') LIKE ?4 ESCAPE '\\' OR json_extract(j.value, '$.tagline') LIKE ?4 ESCAPE '\\')))"
+    : '';
   const where = "pg.user_id = ?1 AND p.status = 'live' AND (pg.continue_hidden_at IS NULL OR pg.last_at > pg.continue_hidden_at)";
-  const [rows, tot] = await Promise.all([
-    db.prepare(`SELECT pg.project_id, pg.first_at, pg.last_at, pg.sessions, pg.seconds, pg.resume,
+  const listSql = `SELECT pg.project_id, pg.first_at, pg.last_at, pg.sessions, pg.seconds, pg.resume,
       (SELECT MAX(updated_at) FROM saves s WHERE s.project_id = pg.project_id AND s.user_id = pg.user_id) AS saved_at,
       (p.price_cents = 0 OR p.owner_id = pg.user_id OR EXISTS (SELECT 1 FROM purchases b WHERE b.user_id = pg.user_id AND b.project_id = p.id AND b.status = 'paid')) AS owned
     FROM player_games pg JOIN projects p ON p.id = pg.project_id
-    WHERE ${where}
-    ORDER BY pg.last_at DESC LIMIT ?2 OFFSET ?3`).bind(owner, lim + 1, off).all(),
-    db.prepare(`SELECT COUNT(*) AS n FROM player_games pg JOIN projects p ON p.id = pg.project_id WHERE ${where}`).bind(owner).first(),
+    WHERE ${where}${searchSql}
+    ORDER BY pg.last_at DESC LIMIT ?2 OFFSET ?3`;
+  const countSql = `SELECT COUNT(*) AS n FROM player_games pg JOIN projects p ON p.id = pg.project_id WHERE ${where}${like ? searchSql.replaceAll('?4', '?2') : ''}`;
+  const [rows, tot] = await Promise.all([
+    like ? db.prepare(listSql).bind(owner, lim + 1, off, like).all() : db.prepare(listSql).bind(owner, lim + 1, off).all(),
+    like ? db.prepare(countSql).bind(owner, like).first() : db.prepare(countSql).bind(owner).first(),
   ]);
   const list = rows.results.slice(0, lim).map((r) => ({
     game_id: r.project_id, first_played: r.first_at, last_played: r.last_at, sessions: r.sessions || 0, seconds: r.seconds || 0,

@@ -32,8 +32,8 @@ main() {
   else die "This needs curl or wget. Install one with your package manager (for example apt install curl), then run this again."; fi
   command -v tar >/dev/null 2>&1 || die "This needs tar."
   sum() {
-    if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d ' ' -f 1
-    elif command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | cut -d ' ' -f 1
+    if command -v sha256sum >/dev/null 2>&1; then sha256sum < "$1" | cut -d ' ' -f 1
+    elif command -v shasum >/dev/null 2>&1; then shasum -a 256 < "$1" | cut -d ' ' -f 1
     else die "Cannot check the download: neither sha256sum nor shasum is installed."; fi
   }
   # $1 url, $2 file, $3 the SHA-256 it must have

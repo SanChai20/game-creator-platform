@@ -7,7 +7,7 @@ import type { ReactNode } from 'react';
 import { ago, locale, num, t } from '../lib';
 import { Button, Segmented, Switch } from '../ui';
 import { Markdown } from './render';
-import { adoptConsult, cancelConsult, openQuestion, replyClarification, reviewTask, setContract, setRisk, taskActive, taskOpen, teamOp, turnOpen, type BridgeState, type Clarification, type ConsultThread, type TaskMetrics, type Team, type TeamMember, type TeamTask } from './store';
+import { adoptConsult, cancelConsult, openQuestion, replyClarification, restart, reviewTask, setContract, setRisk, taskActive, taskOpen, teamOp, turnOpen, type BridgeState, type Clarification, type ConsultThread, type TaskMetrics, type Team, type TeamMember, type TeamTask } from './store';
 
 /** A role in a small game studio, to start a member's description from (the creator can edit it). `lead`: offered only
  *  for the lead. `readonly`: the member starts read-only (it changes no files; the creator can switch that off). */
@@ -167,11 +167,14 @@ function MemberEdit({ team, m, caps }: { team: Team; m: TeamMember; caps: Record
         {m.name && <span className="dim fs-sm clip">{m.agent}</span>}
         {isLead && <span className="wb-lead">{t('Lead', '主导')}</span>}
         {!isLead && m.readonly && <span className="wb-tag">{t('Read-only', '只读')}</span>}
+        {m.executorBlocked && <span className="badge warn plain">{t('Paused (stuck cancel)', '已暂停（取消未响应）')}</span>}
         {!m.online && <span className="dim fs-sm">{t('not connected', '未连接')}</span>}
         {m.online && !m.canTeam && <span className="dim fs-sm">{t('restart it to update its connector', '重启它以更新连接程序')}</span>}
         <span className="grow" />
+        {m.executorBlocked && m.bridge && <Button size="sm" variant="ghost" onClick={() => restart(m.bridge!, true)}>{t('Restart agent', '重启智能体')}</Button>}
         {!m.online && <button className="linkish fs-sm" onClick={() => teamOp(team.place, 'forget', { member: m.key })}>{t('Forget', '移除')}</button>}
       </div>
+      {m.executorBlocked && <p className="fs-sm bad">{m.executorBlocked.reason}</p>}
       {!isLead && <ReadonlySwitch checked={!!m.readonly} onChange={(v) => teamOp(team.place, 'member', { member: m.key, readonly: v })} />}
       {!isLead && !m.readonly && (
         <label className="stack s"><span className="fs-sm">{t('Folders it may write in', '可写入的文件夹')} <span className="dim">{t('empty: anywhere in this folder. During a task, a file edit elsewhere is turned down. Commands it runs in a terminal are not limited by this.', '留空表示整个文件夹。执行任务时，编辑其他位置文件的请求会被拒绝。它在终端运行的命令不受此限制。')}</span></span>
@@ -189,9 +192,19 @@ export function ReadonlySwitch({ checked, onChange }: { checked: boolean; onChan
   return (
     <label className="row s fs-sm wb-readonly">
       <Switch checked={checked} onChange={(e) => onChange(e.target.checked)} />
-      <span>{t('Read-only', '只读')} <span className="dim">{t('it reads, runs checks and reports, but every request to change a file is turned down, and any change git sees is flagged.', '它可以阅读、检查并汇报，但任何修改文件的请求都会被拒绝，Git 发现的任何改动都会被标记为越界。')}</span></span>
+      <span>{t('Read-only', '只读')} <span className="dim">{t('when the agent asks for ACP permission, every write or command request is turned down. Agents in auto or non-asking modes may only report activity afterward; reported writes and Git diffs are still flagged.', '智能体发起 ACP 权限请求时，所有写入和命令请求都会被拒绝；若智能体运行在自动或不逐次询问模式，可能只在执行后上报活动，但上报改动与 Git 差异仍会被标出。')}</span></span>
     </label>
   );
+}
+
+/** Copies draft text safely with a short confirmation toggle so creators never lose rejected or superseded input. */
+function CopyDraftButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try { await navigator.clipboard?.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 1800); }
+    catch { /* clipboard unavailable: textarea remains selectable */ }
+  };
+  return <Button size="sm" variant="ghost" onClick={() => void copy()}>{copied ? t('Copied', '已复制') : t('Copy draft', '复制草稿')}</Button>;
 }
 
 // ----- what each member is doing, for its row in the side list ---------------------------------------------------------
@@ -227,17 +240,45 @@ function ReviewBadge({ task }: { task: TeamTask }) {
     : <span className="badge warn plain" title={v.comment || undefined}>{t('Sent back', '已退回')}{v.redo ? ` → ${v.redo}` : ''}</span>;
 }
 
-/** The creator's verdict on a task waiting for review: approve, or send it back with one line on what to change. */
-export function ReviewActions({ team, task }: { team: Team; task: TeamTask }) {
-  const [text, setText] = useState('');
-  const back = () => { const v = text.trim(); if (v) { reviewTask(team.place, task.id, 'request_changes', v); setText(''); } };
+/** The creator's verdict on a task waiting for review: approve, or send it back with one line on what to change.
+ *  Keeps draft text until the hub confirms acceptance, and preserves it if another tab resolved the review first. */
+export function ReviewActions({ team, task, draft, setDraft, error, setError }: { team: Team; task: TeamTask; draft?: string; setDraft?: (v: string) => void; error?: string; setError?: (v: string) => void }) {
+  const [localText, setLocalText] = useState('');
+  const [localErr, setLocalErr] = useState('');
+  const [busy, setBusy] = useState<'approve' | 'request_changes' | null>(null);
+  const text = draft !== undefined ? draft : localText;
+  const setText = setDraft || setLocalText;
+  const err = error !== undefined ? error : localErr;
+  const setErr = setError || setLocalErr;
+  const submit = async (decision: 'approve' | 'request_changes') => {
+    const v = text.trim();
+    if (decision === 'request_changes' && !v) return;
+    if (busy) return;
+    setBusy(decision); setErr('');
+    try {
+      await reviewTask(team.place, task.id, decision, decision === 'request_changes' ? v : '');
+      setText('');
+    } catch (e: any) {
+      setErr(String(e?.message || e || t('Could not submit review. Your draft was kept.', '未能提交验收结果，已保留你的意见草稿。')));
+    } finally {
+      setBusy(null);
+    }
+  };
   const after = team.tasks.filter((x) => x.status === 'waiting_deps' && (x.dependsOn || []).includes(task.id)).map((x) => x.id);
   return (
-    <div className="wb-review-act">
-      <Button size="sm" variant="primary" onClick={() => reviewTask(team.place, task.id, 'approve')} title={after.length ? t('Then {ids} start', '随后 {ids} 开始执行', { ids: after.join(', ') }) : undefined}>{t('Approve', '通过验收')}</Button>
-      <input className="input input-sm grow" value={text} maxLength={2000} placeholder={t('What to change', '修改意见')} aria-label={t('What to change', '修改意见')} onChange={(e) => setText(e.target.value)}
-        onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); back(); } }} />
-      <Button size="sm" onClick={back} disabled={!text.trim()}>{t('Send back', '退回修改')}</Button>
+    <div className="stack s">
+      <div className="wb-review-act">
+        <Button size="sm" variant="primary" disabled={!!busy} onClick={() => void submit('approve')} title={after.length ? t('Then {ids} start', '随后 {ids} 开始执行', { ids: after.join(', ') }) : undefined}>{busy === 'approve' ? t('Approving…', '提交中…') : t('Approve', '通过验收')}</Button>
+        <input className="input input-sm grow" value={text} maxLength={2000} disabled={!!busy} placeholder={t('What to change', '修改意见')} aria-label={t('What to change', '修改意见')} onChange={(e) => { setText(e.target.value); if (err) setErr(''); }}
+          onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); void submit('request_changes'); } }} />
+        <Button size="sm" onClick={() => void submit('request_changes')} disabled={!text.trim() || !!busy}>{busy === 'request_changes' ? t('Sending…', '发送中…') : t('Send back', '退回修改')}</Button>
+      </div>
+      {err && (
+        <div className="row s fs-sm" role="alert">
+          <span className="bad grow">{err}</span>
+          {text.trim() && <CopyDraftButton text={text} />}
+        </div>
+      )}
     </div>
   );
 }
@@ -248,10 +289,17 @@ export function ReviewActions({ team, task }: { team: Team; task: TeamTask }) {
  * verdict. While the task waits for review, the creator can approve it or send it back here.
  */
 export function ReviewCard({ team, task, files, metrics = true }: { team: Team; task: TeamTask; files?: (list: string[]) => ReactNode; metrics?: boolean }) {
+  const [reviewDraft, setReviewDraft] = useState('');
+  const [reviewErr, setReviewErr] = useState('');
   const r = task.result;
   if (!r) return null;
   const tone = task.status === 'approved' ? 'good' : task.status === 'in_review' ? 'sig' : task.status === 'cancelled' || task.review ? '' : 'bad';
   const crit = criteriaRows(task), unmet = crit.filter((c) => c.met === false).length;
+  const resolvedLabel = task.review
+    ? (task.review.decision === 'approve'
+        ? t('Already approved by {who}.', '已由 {who} 通过验收。', { who: whoAnswered(team, task.review.by) })
+        : t('Already sent back by {who}.', '已由 {who} 退回修改。', { who: whoAnswered(team, task.review.by) }))
+    : t('This task is no longer waiting for review ({status}).', '此任务已不再等待验收（{status}）。', { status: STATUS_LABEL()[task.status] || task.status });
   return (
     <div className={`wb-result surface-sub${task.status === 'in_review' ? ' wb-to-review' : ''}`}>
       <div className="wb-card-h">
@@ -273,8 +321,19 @@ export function ReviewCard({ team, task, files, metrics = true }: { team: Team; 
           {files ? files(r.files) : <p className="mono dim clip2" title={r.files.join('\n')}>{r.files.join(', ')}</p>}</div>
       )}
       {r.outside.length > 0 && <p className="fs-sm wb-outside"><span className="badge bad plain">{t('Outside its folders', '越界写入')}</span> <span className="mono">{r.outside.join(', ')}</span></p>}
+      {!!r.unattributed?.length && <p className="fs-sm dim">{t('Unattributed disk changes (check if from a command, another agent, or your own edits):', '未归属的磁盘改动（可能来自终端命令、其他智能体或你的并行修改，供人工核对）：')} <span className="mono">{r.unattributed.join(', ')}</span></p>}
       {task.review?.comment && <p className="fs-sm"><span className="dim">{task.review.decision === 'approve' ? t('Review note', '验收备注') : t('Asked to change', '修改意见')} · </span>{task.review.comment}</p>}
-      {task.status === 'in_review' && <ReviewActions team={team} task={task} />}
+      {task.status === 'in_review' && <ReviewActions team={team} task={task} draft={reviewDraft} setDraft={setReviewDraft} error={reviewErr} setError={setReviewErr} />}
+      {task.status !== 'in_review' && reviewDraft.trim() && (
+        <div className="stack s fs-sm wb-draft-keep" role="status">
+          <p className="bad">{reviewErr || resolvedLabel} {t('Your unsent draft was kept below.', '你尚未提交的意见草稿已保留在下方。')}</p>
+          <textarea className="input input-sm" rows={2} readOnly value={reviewDraft} aria-label={t('Preserved review draft', '保留的审核草稿')} />
+          <div className="row s">
+            <CopyDraftButton text={reviewDraft} />
+            <Button size="sm" variant="ghost" onClick={() => { setReviewDraft(''); setReviewErr(''); }}>{t('Dismiss', '关闭')}</Button>
+          </div>
+        </div>
+      )}
       {metrics && <MetricsLine m={r.metrics} />}
     </div>
   );
@@ -283,13 +342,26 @@ export function ReviewCard({ team, task, files, metrics = true }: { team: Team; 
  *  Adopt (the outcome goes on the board) and Cancel while it is open. */
 export function ConsultCard({ team, thread, defaultOpen = false }: { team: Team; thread: ConsultThread; defaultOpen?: boolean }) {
   const [open, setOpen] = useState(defaultOpen), [adopting, setAdopting] = useState(false), [text, setText] = useState('');
+  const [busy, setBusy] = useState(false), [err, setErr] = useState('');
   const words = turnWord();
   // the latest turn of each member: a follow-up replaces what it said before
   const latest = [...new Map(thread.turns.map((x) => [x.to, x])).values()];
   const answered = latest.filter((x) => x.status === 'answered').length, live = thread.status === 'open';
   const who = latest.map((x) => keyName(team, x.to)).join(', ');
   const draft = () => latest.flatMap((x) => x.recommendations || []).slice(0, 4).join('; ');
-  const adopt = () => { const v = text.trim(); if (!v) return; adoptConsult(team.place, thread.id, v); setAdopting(false); };
+  const adopt = async () => {
+    const v = text.trim();
+    if (!v || busy) return;
+    setBusy(true); setErr('');
+    try {
+      await adoptConsult(team.place, thread.id, v);
+      setAdopting(false);
+    } catch (e: any) {
+      setErr(String(e?.message || e || t('Could not write conclusion. Your text was kept.', '未能写入看板，已保留你的草稿。')));
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <div className={`wb-consult surface-sub${open ? ' open' : ''}`}>
       <button className="wb-card-line" onClick={() => setOpen(!open)} aria-expanded={open}>
@@ -313,15 +385,18 @@ export function ConsultCard({ team, thread, defaultOpen = false }: { team: Team;
           ))}
           {thread.conclusion && <p className="fs-sm wb-conclusion"><span className="dim">{t('Decided', '结论')} · </span>{thread.conclusion}</p>}
           {adopting ? (
-            <div className="wb-reply-line">
-              <input className="input input-sm grow" autoFocus value={text} maxLength={1000} placeholder={t('What was decided', '最终决定')} onChange={(e) => setText(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); adopt(); } else if (e.key === 'Escape') { e.preventDefault(); setAdopting(false); } }} />
-              <Button size="sm" variant="primary" onClick={adopt} disabled={!text.trim()}>{t('Write to the board', '写入看板')}</Button>
-              <Button size="sm" variant="ghost" onClick={() => setAdopting(false)}>{t('Cancel', '取消')}</Button>
+            <div className="stack s">
+              <div className="wb-reply-line">
+                <input className="input input-sm grow" autoFocus value={text} maxLength={1000} disabled={busy} placeholder={t('What was decided', '最终决定')} onChange={(e) => { setText(e.target.value); if (err) setErr(''); }}
+                  onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); void adopt(); } else if (e.key === 'Escape' && !busy) { e.preventDefault(); setAdopting(false); } }} />
+                <Button size="sm" variant="primary" onClick={() => void adopt()} disabled={!text.trim() || busy}>{busy ? t('Saving…', '保存中…') : t('Write to the board', '写入看板')}</Button>
+                <Button size="sm" variant="ghost" disabled={busy} onClick={() => setAdopting(false)}>{t('Cancel', '取消')}</Button>
+              </div>
+              {err && <div className="row s fs-sm" role="alert"><span className="bad grow">{err}</span>{text.trim() && <CopyDraftButton text={text} />}</div>}
             </div>
           ) : (
             <div className="row s">
-              {answered > 0 && <Button size="sm" onClick={() => { setText(thread.conclusion || draft()); setAdopting(true); }}>{t('Adopt and write to the board', '采纳并写入看板')}</Button>}
+              {answered > 0 && <Button size="sm" onClick={() => { setText(thread.conclusion || draft()); setErr(''); setAdopting(true); }}>{t('Adopt and write to the board', '采纳并写入看板')}</Button>}
               {live && <Button size="sm" variant="ghost" onClick={() => cancelConsult(team.place, thread.id)}>{t('Cancel consult', '取消讨论')}</Button>}
             </div>
           )}
@@ -331,28 +406,77 @@ export function ConsultCard({ team, thread, defaultOpen = false }: { team: Team;
   );
 }
 
+const clarifyDrafts = new Map<string, { text: string; err: string }>();
+const clarifyDraftKey = (place: string, taskId: string, qId: string) => `${place}|${taskId}|${qId}`;
+export const hasClarifyDraft = (place: string, taskId: string, qId: string) => !!clarifyDrafts.get(clarifyDraftKey(place, taskId, qId))?.text.trim();
+
 /** A member's question about its task. While the task waits: the question, its options as quick answers, and a line to
- *  answer it yourself ("Decide"), in the lead's stead. Answered (or no longer waited on): one line, opened on a click. */
+ *  answer it yourself ("Decide"), in the lead's stead. Preserves typed text until the hub confirms acceptance, and keeps
+ *  unsent/rejected drafts recoverable if another tab or the lead resolves the question first. */
 export function ClarifyCard({ team, task, q }: { team: Team; task: TeamTask; q: Clarification }) {
+  const dk = clarifyDraftKey(team.place, task.id, q.id);
   const waiting = openQuestion(task)?.id === q.id;
-  const [open, setOpen] = useState(false), [text, setText] = useState('');
-  const go = (v: string) => { const a = v.trim(); if (a) { replyClarification(team.place, task.id, q.id, a); setText(''); } };
-  if (!waiting) return (
-    <div className={`wb-clarify surface-sub done${open ? ' open' : ''}`}>
-      <button className="wb-card-line" onClick={() => setOpen(!open)} aria-expanded={open}>
-        <span className="wb-card-k">{t('Question', '请示')}</span>
-        <span className="grow clip"><b>{keyName(team, task.to)}</b> <span className="dim">· {q.question.split('\n')[0]}</span></span>
-        <span className="dim clip wb-card-who">{q.answer !== null ? `→ ${q.answer.split('\n')[0]}` : t('Not answered', '未答复')}</span>
-        <span className="wb-chev" aria-hidden="true" />
-      </button>
-      {open && (
-        <div className="wb-card-body stack s fs-sm">
-          <Markdown text={q.question} />
-          {q.answer !== null && <p><span className="dim">{t('Answer from {who}', '{who} 的答复', { who: whoAnswered(team, q.answeredBy) })} · </span>{q.answer}</p>}
-        </div>
-      )}
-    </div>
-  );
+  const [open, setOpen] = useState(false);
+  const [text, setTextState] = useState(() => clarifyDrafts.get(dk)?.text || '');
+  const [busy, setBusy] = useState(false);
+  const [err, setErrState] = useState(() => clarifyDrafts.get(dk)?.err || '');
+  const setText = (v: string) => {
+    setTextState(v);
+    if (v.trim()) clarifyDrafts.set(dk, { text: v, err: clarifyDrafts.get(dk)?.err || '' });
+    else clarifyDrafts.delete(dk);
+  };
+  const setErr = (v: string) => {
+    setErrState(v);
+    const cur = clarifyDrafts.get(dk);
+    if (cur && cur.text.trim()) clarifyDrafts.set(dk, { text: cur.text, err: v });
+  };
+  const go = async (v: string, fromInput = false) => {
+    const a = v.trim();
+    if (!a || busy) return;
+    if (!fromInput && !text.trim()) setText(a);
+    setBusy(true); setErr('');
+    try {
+      await replyClarification(team.place, task.id, q.id, a);
+      clarifyDrafts.delete(dk);
+      setTextState('');
+      setErrState('');
+    } catch (e: any) {
+      setErr(String(e?.message || e || t('Could not send reply. Your text was kept.', '未能发送答复，已保留你的草稿。')));
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (!waiting) {
+    const resolvedWhy = q.answer !== null
+      ? t('Already answered by {who}.', '已由 {who} 答复。', { who: whoAnswered(team, q.answeredBy) })
+      : t('This question is no longer open ({status}).', '此请示已结束（{status}）。', { status: STATUS_LABEL()[task.status] || task.status });
+    return (
+      <div className={`wb-clarify surface-sub done${open ? ' open' : ''}`}>
+        <button className="wb-card-line" onClick={() => setOpen(!open)} aria-expanded={open}>
+          <span className="wb-card-k">{t('Question', '请示')}</span>
+          <span className="grow clip"><b>{keyName(team, task.to)}</b> <span className="dim">· {q.question.split('\n')[0]}</span></span>
+          <span className="dim clip wb-card-who">{q.answer !== null ? `→ ${q.answer.split('\n')[0]}` : t('Not answered', '未答复')}</span>
+          <span className="wb-chev" aria-hidden="true" />
+        </button>
+        {open && (
+          <div className="wb-card-body stack s fs-sm">
+            <Markdown text={q.question} />
+            {q.answer !== null && <p><span className="dim">{t('Answer from {who}', '{who} 的答复', { who: whoAnswered(team, q.answeredBy) })} · </span>{q.answer}</p>}
+          </div>
+        )}
+        {text.trim() && (
+          <div className="wb-card-body stack s fs-sm wb-draft-keep" role="status">
+            <p className="bad">{err || resolvedWhy} {t('Your unsent draft was kept below.', '你尚未发送的答复草稿已保留在下方。')}</p>
+            <textarea className="input input-sm" rows={2} readOnly value={text} aria-label={t('Preserved reply draft', '保留的答复草稿')} />
+            <div className="row s">
+              <CopyDraftButton text={text} />
+              <Button size="sm" variant="ghost" onClick={() => { setText(''); setErr(''); }}>{t('Dismiss', '关闭')}</Button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
   return (
     <div className="wb-clarify surface-sub waiting" role="group" aria-label={t('{name} asks', '{name} 请示', { name: keyName(team, task.to) })}>
       <div className="wb-card-h">
@@ -361,12 +485,18 @@ export function ClarifyCard({ team, task, q }: { team: Team; task: TeamTask; q: 
         <span className="wb-await"><span className="wb-dot warn" aria-hidden="true" />{t('The task waits for an answer', '任务等待答复中')}</span>
       </div>
       <div className="wb-clarify-q"><Markdown text={q.question} /></div>
-      {q.options.length > 0 && <div className="wb-opts">{q.options.map((o, i) => <Button key={i} size="sm" onClick={() => go(o)}>{o}</Button>)}</div>}
+      {q.options.length > 0 && <div className="wb-opts">{q.options.map((o, i) => <Button key={i} size="sm" disabled={busy} onClick={() => void go(o, false)}>{o}</Button>)}</div>}
       <div className="wb-reply-line">
-        <input className="input input-sm grow" value={text} maxLength={4000} placeholder={t('Answer it yourself, or let {lead} answer', '直接答复，或交给 {lead} 答复', { lead: keyName(team, task.by) })} onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); go(text); } }} />
-        <Button size="sm" variant="primary" onClick={() => go(text)} disabled={!text.trim()}>{t('Decide', '直接拍板')}</Button>
+        <input className="input input-sm grow" value={text} maxLength={4000} disabled={busy} placeholder={t('Answer it yourself, or let {lead} answer', '直接答复，或交给 {lead} 答复', { lead: keyName(team, task.by) })} onChange={(e) => { setText(e.target.value); if (err) setErr(''); }}
+          onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); void go(text, true); } }} />
+        <Button size="sm" variant="primary" onClick={() => void go(text, true)} disabled={!text.trim() || busy}>{busy ? t('Sending…', '发送中…') : t('Decide', '直接拍板')}</Button>
       </div>
+      {err && (
+        <div className="row s fs-sm" role="alert">
+          <span className="bad grow">{err}</span>
+          {text.trim() && <CopyDraftButton text={text} />}
+        </div>
+      )}
     </div>
   );
 }
@@ -420,17 +550,27 @@ export function TeamPanel({ team, focus }: { team: Team; focus?: string }) {
         {team.active && <span className="dim tnum wb-team-n" title={t('Tasks handed out for your last message, out of the limit', '你上一条消息派出的任务数 / 上限')}>{team.rounds}/{team.limits.maxRounds}</span>}
       </div>
       <TeamPaused team={team} />
+      {team.members.filter((m) => m.executorBlocked && (!focus || m.key === focus)).map((m) => (
+        <div key={m.key} className="wb-team-paused" role="status">
+          <span><b>{memberName(m)}</b> {m.executorBlocked!.reason}</span>
+          {m.bridge && <button className="linkish" onClick={() => restart(m.bridge!, true)}>{t('Restart agent', '重启智能体')}</button>}
+        </div>
+      ))}
       {list.length ? (
         <ul className="wb-tasks">
           {list.map((x) => {
             const q = openQuestion(x), pct = x.status === 'running' ? x.progress?.pct : undefined;
+            const statusText = x.status === 'waiting_deps' && x.waitReason === 'capacity'
+              ? t('Waiting for slot', '等待槽位')
+              : (labels[x.status] || x.status);
+            const queueWaitMs = x.queuedAt && x.startedAt && x.startedAt > x.queuedAt ? x.startedAt - x.queuedAt : null;
             return (
               <li key={x.id} className={open === x.id ? 'open' : ''}>
                 <button className="wb-task" onClick={() => setOpen(open === x.id ? null : x.id)} aria-expanded={open === x.id}>
                   <span className={`wb-dot ${dotOf(x.status)}`} aria-hidden="true" />
                   <span className="grow stack s">
                     <span className="wb-task-t"><span className="clip" title={x.title}>{x.title}</span><span className="dim tnum fs-xs">{x.id}</span></span>
-                    <small className="dim wb-task-sub"><span className="wb-two" title={x.status === 'running' && x.progress ? x.progress.message : undefined}>{keyName(team, x.to)} · <span className={x.status === 'in_review' || x.status === 'awaiting_clarification' ? 'wb-need' : ''}>{labels[x.status] || x.status}</span>{x.attempt > 1 ? ` · ${t('attempt {n}', '第 {n} 次', { n: x.attempt })}` : ''}{x.status === 'running' && x.progress ? ` · ${x.progress.message}` : ''}</span>{x.status === 'waiting_deps' || x.status === 'queued' ? <DepTags team={team} task={x} /> : null}</small>
+                    <small className="dim wb-task-sub"><span className="wb-two" title={x.status === 'running' && x.progress ? x.progress.message : undefined}>{keyName(team, x.to)} · <span className={x.status === 'in_review' || x.status === 'awaiting_clarification' ? 'wb-need' : ''}>{statusText}</span>{x.attempt > 1 ? ` · ${t('attempt {n}', '第 {n} 次', { n: x.attempt })}` : ''}{x.status === 'running' && x.progress ? ` · ${x.progress.message}` : ''}</span>{x.status === 'waiting_deps' || x.status === 'queued' ? <DepTags team={team} task={x} /> : null}</small>
                     {pct !== undefined && <span className="wb-progress" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label={t('Progress', '进度')}><i style={{ width: `${pct}%` }} /></span>}
                   </span>
                 </button>
@@ -438,13 +578,18 @@ export function TeamPanel({ team, focus }: { team: Team; focus?: string }) {
                   <div className="wb-task-more stack s fs-sm">
                     {x.progress && taskOpen(x.status) && <p><span className="dim">{t('Progress', '进度')} · {ago(x.progress.updatedAt)} · </span>{x.progress.pct !== undefined ? `${x.progress.pct}% · ` : ''}{x.progress.message}</p>}
                     {(x.dependsOn || []).length > 0 && <p className="row s wrapx"><span className="dim">{t('Depends on', '前置任务')}</span><DepTags team={team} task={x} /></p>}
-                    {q && <ClarifyCard team={team} task={x} q={q} />}
-                    {(x.clarifications || []).filter((c) => c !== q).map((c) => <p key={c.id}><span className="dim">{t('Asked', '请示')} · </span>{c.question.split('\n')[0]}{c.answer !== null ? <> <span className="dim">→ {whoAnswered(team, c.answeredBy)}:</span> {c.answer.split('\n')[0]}</> : <span className="dim"> · {t('Not answered', '未答复')}</span>}</p>)}
+                    {(x.clarifications || []).filter((c) => c === q || hasClarifyDraft(team.place, x.id, c.id)).map((c) => <ClarifyCard key={c.id} team={team} task={x} q={c} />)}
+                    {(x.clarifications || []).filter((c) => c !== q && !hasClarifyDraft(team.place, x.id, c.id)).map((c) => <p key={c.id}><span className="dim">{t('Asked', '请示')} · </span>{c.question.split('\n')[0]}{c.answer !== null ? <> <span className="dim">→ {whoAnswered(team, c.answeredBy)}:</span> {c.answer.split('\n')[0]}</> : <span className="dim"> · {t('Not answered', '未答复')}</span>}</p>)}
                     {x.result ? <ReviewCard team={team} task={x} metrics={false} /> : (x.acceptanceCriteria || []).length > 0 && <div><span className="dim">{t('Criteria', '验收标准')}</span><ul className="wb-crit">{x.acceptanceCriteria!.map((c, i) => <li key={i}><span aria-hidden="true">–</span><span>{c}</span></li>)}</ul></div>}
                     {x.status === 'in_review' && !x.result && <ReviewActions team={team} task={x} />}
                     {(x.writeScope || []).length > 0 && <p><span className="dim">{t('Writes in', '写入范围')} · </span><span className="mono">{x.writeScope!.join(', ')}</span></p>}
                     {x.note && <p className="dim">{x.note}</p>}
-                    <p className="dim">{t('Given by {lead}', '由 {lead} 派发', { lead: keyName(team, x.by) })} · {ago(x.createdAt)}{x.requireReview === false ? ` · ${t('no review', '免验收')}` : ''}</p>
+                    <p className="dim">
+                      {t('Given by {lead}', '由 {lead} 派发', { lead: keyName(team, x.by) })} · {ago(x.createdAt)}
+                      {queueWaitMs !== null && queueWaitMs >= 1000 ? ` · ${t('queued {d}', '排队 {d}', { d: fmtDuration(queueWaitMs) })}` : ''}
+                      {x.startedAt ? ` · ${t('started {t}', '开始于 {t}', { t: ago(x.startedAt) })}` : ''}
+                      {x.requireReview === false ? ` · ${t('no review', '免验收')}` : ''}
+                    </p>
                     {taskOpen(x.status) && <div><Button size="sm" variant="ghost" onClick={() => teamOp(team.place, 'cancel_task', { task: x.id })}>{t('Cancel task', '取消任务')}</Button></div>}
                     <MetricsLine m={x.result?.metrics} />
                   </div>
@@ -559,13 +704,16 @@ export function StudioBoardPanel({ team }: { team: Team }) {
 /** Instead of the message box, in a member's pane: one 38px line with who directs it, and Stop and Step in. */
 export function MemberBar({ team, me, lead, running, onStop, onStepIn, controls }: { team: Team; me: TeamMember; lead: TeamMember | null; running: boolean; onStop: () => void; onStepIn: () => void; controls?: ReactNode }) {
   const open = team.tasks.filter((x) => x.to === me.key && taskActive(x.status)).length;
-  const text = t('{name} directed by {lead} · you can approve, step in or stop at any time', '{name} 由 {lead} 指挥 · 你可随时审批、介入或停止', { lead: memberName(lead), name: memberName(me) }) + (open ? ` · ${t('{n} task(s) open', '{n} 个任务进行中', { n: open })}` : '');
+  const text = me.executorBlocked
+    ? t('{name} paused team work: {reason}', '{name} 已暂停团队任务：{reason}', { name: memberName(me), reason: me.executorBlocked.reason })
+    : t('{name} directed by {lead} · you can approve, step in or stop at any time', '{name} 由 {lead} 指挥 · 你可随时审批、介入或停止', { lead: memberName(lead), name: memberName(me) }) + (open ? ` · ${t('{n} task(s) open', '{n} 个任务进行中', { n: open })}` : '');
   return (
     <div className="wb-memberbar wb-foot">
-      <span className={`wb-dot ${running ? 'pulse' : 'good'}`} aria-hidden="true" />
+      <span className={`wb-dot ${me.executorBlocked ? 'warn' : running ? 'pulse' : 'good'}`} aria-hidden="true" />
       <span className="wb-memberbar-t clip" title={text}>{text}</span>
       {/* its model, effort and mode: a member is read-only for messages, not for its settings */}
       {controls && <div className="wb-pills wb-member-pills">{controls}</div>}
+      {me.executorBlocked && me.bridge && <button className="btn btn-sm btn-primary wb-bar-btn" onClick={() => restart(me.bridge!, true)}>{t('Restart agent', '重启智能体')}</button>}
       {running && <button className="btn btn-sm btn-ghost wb-bar-btn wb-stop" onClick={onStop}>{t('Stop', '停止')}</button>}
       <button className="btn btn-sm btn-primary wb-bar-btn" onClick={onStepIn} title={t('Message this agent directly. When it finishes, the lead gets a summary of what changed.', '直接给这个智能体发消息。它完成后，主导会收到变更摘要。')}>{t('Step in', '临时介入')}</button>
     </div>

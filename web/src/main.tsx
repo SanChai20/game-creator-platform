@@ -4,7 +4,7 @@ import { TOKENS_CSS } from './ui/tokens';
 import './ui/ui.css';
 import './app.css';
 import './store.css';
-import { api, AppCtx, langReady, Link, loginUrl, navigate, setTrialRules, t, useLang, useLocation, type Config, type Me } from './lib';
+import { api, AppCtx, count, langReady, Link, loginUrl, navigate, setTrialRules, t, useLang, useLocation, type Config, type Me } from './lib';
 
 interface ProjectItem { id: string; title: string; slug: string | null; status: string; cover?: string | null }
 import { BrandMark, Button, CommandPalette, EmptyState, Icon, keyStyle, type IconKind, type PaletteItem } from './ui';
@@ -270,6 +270,8 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
   const [sideOpen, setSideOpen] = useState(false);
   const [palOpen, setPalOpen] = useState(false);
   const [projects, setProjects] = useState<ProjectItem[]>([]);
+  const [projectTotal, setProjectTotal] = useState(0);
+  const [resolvedActive, setResolvedActive] = useState<ProjectItem | null>(null);
   const projMenu = useDropdown(loc);
   const userMenu = useDropdown(loc);
   const licensed = !pending && !!user?.creator;
@@ -285,19 +287,46 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
     return () => removeEventListener('keydown', onKey);
   }, [sideOpen]);
 
-  // Fetch creator projects for the sidebar switcher and ⌘K palette
+  // Fetch recent creator projects and true total count for the sidebar switcher and command palette
   useEffect(() => {
-    if (!showProjects) { setProjects([]); return; }
+    if (!showProjects) { setProjects([]); setProjectTotal(0); return; }
     let alive = true;
-    api<{ projects: ProjectItem[] }>('/console/projects?per_page=12')
-      .then((r) => { if (alive) setProjects(r.projects || []); })
+    api<{ projects: ProjectItem[]; total?: number }>('/console/projects?per_page=12')
+      .then((r) => {
+        if (!alive) return;
+        const list = r.projects || [];
+        setProjects(list);
+        setProjectTotal(typeof r.total === 'number' ? r.total : list.length);
+      })
       .catch(() => {});
     return () => { alive = false; };
   }, [showProjects, user?.id]);
 
   const activeProjectId = path.match(/^\/console\/(?:p|projects)\/([^/]+)/)?.[1] || null;
-  const activeProject = projects.find((p) => p.id === activeProjectId);
-  const switcherProject = activeProject || projects[0];
+  const activeInRecent = projects.find((p) => p.id === activeProjectId) || null;
+
+  // When deep-linking to a project outside the recent 12, resolve its real title & cover separately
+  useEffect(() => {
+    if (!showProjects || !activeProjectId || activeInRecent) { setResolvedActive(null); return; }
+    let alive = true;
+    api<{ project?: ProjectItem }>(`/console/projects/${encodeURIComponent(activeProjectId)}`)
+      .then((r) => {
+        if (!alive) return;
+        const p = r.project;
+        setResolvedActive(p ? { id: p.id, title: p.title, slug: p.slug ?? null, status: p.status, cover: p.cover ?? null } : null);
+      })
+      .catch(() => { if (alive) setResolvedActive(null); });
+    return () => { alive = false; };
+  }, [showProjects, activeProjectId, !!activeInRecent, user?.id]);
+
+  const activeProject = activeInRecent || (resolvedActive?.id === activeProjectId ? resolvedActive : null);
+  const switcherProject = activeProjectId ? activeProject : (projects[0] || null);
+  const menuProjects = useMemo(() => {
+    if (activeProject && !projects.some((p) => p.id === activeProject.id)) return [activeProject, ...projects.slice(0, 7)];
+    return projects.slice(0, 8);
+  }, [activeProject, projects]);
+  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test((navigator as any).userAgentData?.platform || navigator.platform || navigator.userAgent || '');
+  const cmdHint = isMac ? '⌘K' : 'Ctrl+K';
 
   // Breadcrumbs
   const crumbs = useMemo(() => {
@@ -351,8 +380,11 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
       { id: 'c-team', label: t('Team projects', '团队项目'), meta: t('Page', '页面'), to: '/team', icon: 'users', group: t('Work', '工作') },
       { id: 'c-store', label: t('Creator Store', '技能商店'), meta: t('Page', '页面'), to: '/creator-store', icon: 'spark', group: t('Resources', '资源') },
     ] : [];
+    const palProjects = showProjects
+      ? (activeProject && !projects.some((p) => p.id === activeProject.id) ? [activeProject, ...projects] : projects)
+      : [];
     return [
-      ...(showProjects ? projects : []).map((p) => ({
+      ...palProjects.map((p) => ({
         id: `proj-${p.id}`, label: p.title, meta: p.status, to: `/console/p/${p.id}`,
         thumb: p.cover, keySeed: p.slug || p.id, group: t('Projects', '我的项目'),
       })),
@@ -383,15 +415,15 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
                 {switcherProject?.cover && <img src={switcherProject.cover} alt="" loading="lazy" />}
               </span>
               <span title={switcherProject?.title}>
-                <b>{switcherProject ? switcherProject.title : t('All projects', '全部项目')}</b>
-                <small>{projects.length ? t('{n} games', '{n} 款项目', { n: projects.length }) : t('No projects yet', '暂无项目')}</small>
+                <b>{switcherProject ? switcherProject.title : (activeProjectId ? t('Project', '项目') : t('All projects', '全部项目'))}</b>
+                <small>{projectTotal ? count(projectTotal, 'project', 'projects', '款项目') : t('No projects yet', '暂无项目')}</small>
               </span>
               <Icon kind="chev" />
             </button>
             {projMenu.open && (
               <div className="hc-menu is-left ap-proj-menu" role="menu">
                 <div className="cap">{t('Switch project', '切换项目')}</div>
-                {projects.slice(0, 8).map((p) => (
+                {menuProjects.map((p) => (
                   <Link key={p.id} role="menuitem" to={`/console/p/${p.id}`} aria-current={p.id === activeProjectId ? 'page' : undefined}>
                     <span className="hc-thumb" style={{ ...keyStyle(p.slug || p.id), width: 32, borderRadius: 6 }}>
                       {p.cover && <img src={p.cover} alt="" loading="lazy" />}
@@ -511,10 +543,10 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
               </span>
             ))}
           </nav>
-          <button type="button" className="ap-cmd" onClick={openPal}>
+          <button type="button" className="ap-cmd" onClick={openPal} aria-label={t('Jump to page or project ({key})', '跳转页面或项目（{key}）', { key: cmdHint })}>
             <Icon kind="search" />
             <span className="t">{t('Jump to…', '跳转页面…')}</span>
-            <span className="hc-kbd">⌘K</span>
+            <span className="hc-kbd">{cmdHint}</span>
           </button>
         </header>
 

@@ -218,6 +218,21 @@ async function prompt({ sessionId, prompt: blocks }) {
     for (let i = 0; i < 300; i++) { if (s.cancel) return { stopReason: 'cancelled' }; update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `${i} ` } }); await sleep(10); }
     return { stopReason: 'end_turn' };
   }
+  if (text.startsWith('ignore_cancel')) {
+    // ignores session/cancel: waits until cancelled then waits extra ms (or hangs forever), optionally firing a late permission ask
+    const [, arg = 'hang', mode = ''] = text.split(/\s+/);
+    while (!s.cancel) await sleep(10);
+    if (arg === 'hang') return new Promise(() => {});
+    const waitMs = Math.max(20, Number(arg) || 200);
+    await sleep(waitMs);
+    if (mode === 'ask_late') {
+      const r = await ask('session/request_permission', { sessionId, toolCall: { toolCallId: 'late_' + Date.now(), title: 'Late write', kind: 'edit', locations: [{ path: s.cwd + '/late.txt' }] }, options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'reject', name: 'Reject', kind: 'reject_once' }] });
+      await say('LATE_ASK:' + JSON.stringify(r));
+    } else {
+      await say('LATE_DONE');
+    }
+    return { stopReason: 'end_turn' };
+  }
   if (text.startsWith('big ')) {
     const n = Number(text.slice(4)) || 1, chunk = 'x'.repeat(1023) + '\n';
     for (let i = 0; i < n; i++) update(sessionId, { sessionUpdate: 'agent_message_chunk', messageId: 'big', content: { type: 'text', text: chunk } });

@@ -357,7 +357,7 @@ test('starting: download progress, a stall offers Retry, a forced retry, a faile
   // an npx agent (the mock stands in): the watch reports a download, then nothing happens long enough to stall
   let w = null;
   const fakeWatch = (o) => { w = o; return { stop() { w = null; } }; };
-  const asMock = (cmd, args, opts) => spawn(process.execPath, [MOCK], opts);
+  const asMock = (cmd, args, opts) => spawn(process.execPath, [MOCK], { ...opts, shell: false });
   const h = harness({ MOCK_INIT_DELAY: '3000' }, { agent: { id: 'x', name: 'X', command: 'npx', args: ['-y', '@x/agent-acp'], env: { MOCK_INIT_DELAY: '3000' } }, spawn: asMock, watchDownload: fakeWatch, stallMs: 1000 });
   cores.push(h.core);
   const started = h.core.start();
@@ -385,7 +385,7 @@ test('starting: download progress, a stall offers Retry, a forced retry, a faile
   r.core.stop();
 
   // a download that fails: npx exits before the agent is ready, and the console gets the reason
-  const f = harness({}, { agent: { id: 'y', name: 'Y', command: process.execPath, args: ['-e', 'console.error("npm warn something"); console.error("npm error code ETIMEDOUT"); console.error("npm error network request failed"); process.exit(1)'] }, watchDownload: null });
+  const f = harness({}, { agent: { id: 'y', name: 'Y', command: process.execPath, args: ['-e', "console.error('npm warn something'); console.error('npm error code ETIMEDOUT'); console.error('npm error network request failed'); process.exit(1)"] }, watchDownload: null });
   cores.push(f.core);
   await f.core.start();
   const st = await f.until((m) => m.type === 'status' && m.status === 'failed');

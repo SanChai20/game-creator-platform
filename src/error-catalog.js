@@ -460,6 +460,8 @@ export const ERRORS = {
   "api.not_for_sale": "This game is not for sale right now.",
   "api.payout_in_use": "This payout account is already in use, so its country cannot be changed. Contact support to move it.",
   "api.voter_wait": "New accounts can rate and vote after 3 days, or after their first purchase. You can still play.",
+  "api.admin_only": "Only administrator accounts can sign in here.",
+  "api.cover_failed_validation": "The cover failed validation: {notes}",
 };
 
 const esc = (s) => s.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&');

@@ -77,6 +77,7 @@ export { GameRoom } from './room';
 export { Matchmaker } from './matchmaker';
 export { BotFleet } from './bots';
 export { Pipeline } from './pipeline';
+import { reconcilePipelineJobs } from './pipeline';
 export { SocialHub } from './social';
 export { PlayClock, GameTally } from './clock-do';
 export { AcpHub } from './acp';
@@ -831,8 +832,9 @@ const handler = {
     // Everything the store keeps in order runs from here, so no admin has to look after it (src/rankings.ts lists it);
     // each job records its last run for the admin overview.
     const job = (name: string, fn: () => Promise<unknown>) => ctx.waitUntil(runJob(env, name, fn));
-    // every minute: who is playing what
+    // every minute: who is playing what, plus stuck/orphaned pipeline jobs reconciliation
     job('playing', () => refreshCatalog(env, false));
+    job('pipeline reconcile', () => reconcilePipelineJobs(env, env.PUBLIC_ORIGIN || 'https://hearthcade.com'));
     if (event.cron === MINUTE_CRON) return;
     // every 10 minutes: how players stick with each game and New shelf graduation (src/store-quality.ts), then trending
     // scores (which weigh that engagement), then today's picks (chosen at the first run of each UTC day, from those scores)

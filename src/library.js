@@ -19,22 +19,34 @@ const PAID = "SELECT 1 FROM purchases b WHERE b.user_id = ?1 AND b.project_id = 
 /**
  * One page of the player's library, newest first: bought games (when they were bought) and added free games (when they
  * were added). Only live games: one taken offline or removed drops out and comes back if it returns.
+ * Optional `q` searches across the player's entire selected category before pagination and returns the matching `total`.
  */
-export async function libraryList(db, userId, { limit = 24, offset = 0, filter = 'all' } = {}) {
+export async function libraryList(db, userId, { limit = 24, offset = 0, filter = 'all', q = '' } = {}) {
   const lim = Math.max(1, Math.min(60, limit | 0 || 24)), off = Math.max(0, Math.min(10000, offset | 0));
   const f = LIBRARY_FILTERS.includes(filter) ? filter : 'all';
+  const needle = String(q || '').trim().slice(0, 80);
   const parts = [];
   if (f !== 'added') parts.push("SELECT b.project_id, 'bought' AS source, MAX(b.created_at) AS added_at FROM purchases b WHERE b.user_id = ?1 AND b.status = 'paid' GROUP BY b.project_id");
   // a free game that later got a price and was then bought is listed once, as bought
   if (f !== 'bought') parts.push("SELECT l.project_id, 'added' AS source, l.added_at FROM library_games l WHERE l.user_id = ?1 AND NOT EXISTS (SELECT 1 FROM purchases b WHERE b.user_id = ?1 AND b.project_id = l.project_id AND b.status = 'paid')");
-  const rows = await db.prepare(`SELECT x.project_id, x.source, x.added_at, (p.price_cents = 0 OR p.owner_id = ?1 OR EXISTS (${PAID})) AS owned,
+  const fromSql = `FROM (${parts.join(' UNION ALL ')}) x JOIN projects p ON p.id = x.project_id`;
+  const like = needle ? '%' + needle.replace(/[\\%_]/g, '\\$&') + '%' : null;
+  const searchSql = like
+    ? " AND (p.title LIKE ?4 ESCAPE '\\' OR p.slug LIKE ?4 ESCAPE '\\' OR p.tagline LIKE ?4 ESCAPE '\\' OR (p.listing_i18n != '{}' AND EXISTS (SELECT 1 FROM json_each(p.listing_i18n) j WHERE json_extract(j.value, '$.title') LIKE ?4 ESCAPE '\\' OR json_extract(j.value, '$.tagline') LIKE ?4 ESCAPE '\\')))"
+    : '';
+  const listSql = `SELECT x.project_id, x.source, x.added_at, (p.price_cents = 0 OR p.owner_id = ?1 OR EXISTS (${PAID})) AS owned,
       (SELECT pg.last_at FROM player_games pg WHERE pg.project_id = p.id AND pg.user_id = ?1) AS last_played,
       (SELECT COUNT(*) FROM achievement_unlocks a WHERE a.project_id = p.id AND a.user_id = ?1) AS ach_unlocked,
       (SELECT json_array_length(v.manifest, '$.achievements') FROM versions v WHERE v.project_id = p.id AND v.n = p.live_version) AS ach_total
-    FROM (${parts.join(' UNION ALL ')}) x JOIN projects p ON p.id = x.project_id
-    WHERE p.status = 'live' ORDER BY x.added_at DESC, x.project_id LIMIT ?2 OFFSET ?3`).bind(userId, lim + 1, off).all();
+    ${fromSql}
+    WHERE p.status = 'live'${searchSql} ORDER BY x.added_at DESC, x.project_id LIMIT ?2 OFFSET ?3`;
+  const countSql = `SELECT COUNT(*) AS n ${fromSql} WHERE p.status = 'live'${like ? searchSql.replaceAll('?4', '?2') : ''}`;
+  const [rows, tot] = await Promise.all([
+    like ? db.prepare(listSql).bind(userId, lim + 1, off, like).all() : db.prepare(listSql).bind(userId, lim + 1, off).all(),
+    like ? db.prepare(countSql).bind(userId, like).first() : db.prepare(countSql).bind(userId).first(),
+  ]);
   const list = rows.results.slice(0, lim).map((r) => ({ game_id: r.project_id, source: r.source, added_at: r.added_at, owned: !!r.owned, last_played: r.last_played || null, achievements: r.ach_total ? { unlocked: Math.min(r.ach_unlocked || 0, r.ach_total), total: r.ach_total } : null }));
-  return { list, more: rows.results.length > lim };
+  return { list, more: rows.results.length > lim, total: tot?.n || 0 };
 }
 
 /** How many live games are in each part of the library, for its filter. */

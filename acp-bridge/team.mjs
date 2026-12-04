@@ -30,6 +30,8 @@ const HUB_TIMEOUT = 20_000, WAIT_DEFAULT_S = 45, WAIT_MAX_S = 240;
 const FINISHED_KEPT = 20;
 /** How long the lead's bridge waits after a report before it wakes the lead, so reports that end together come in one message. */
 export const WAKE_DELAY = 3000;
+/** How long a member waits for an agent to honour session/cancel before isolating the stuck execution. */
+export const CANCEL_GRACE_MS = 10_000;
 const EDIT_KINDS = new Set(['edit', 'delete', 'move']);
 /** The only tool kinds a member may be asked to allow while it answers a consult (read-only). */
 const CONSULT_KINDS = new Set(['read', 'search', 'fetch', 'think']);
@@ -42,15 +44,18 @@ export const TEAM_TOOLS = [
   { name: 'team_roster', description: 'The agents working with you in this folder (HearthCade workbench): who leads, each member\'s name, role, abilities and state, the shared task board, and the limits the creator set.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true } },
   { name: 'team_consult', description: 'Lead only: ask one or more members (up to 5, asked at once) for their professional view before you decide or hand out work: an approach, a data format, what the code allows, the risks. Read-only: they read what they need but change nothing. Returns the consult id at once; their answers come back together through team_wait (or in a new message once your turn has ended). Ask a follow-up in the same consult with thread_id.',
-    inputSchema: { type: 'object', properties: { to: { type: 'array', items: { type: 'string' }, description: 'The members to ask: their names as team_roster lists them' }, topic: { type: 'string', description: 'A short title for the discussion' }, question: { type: 'string', description: 'What you want their view on, with the context they need' }, thread_id: { type: 'string', description: 'An open consult to continue (optional)' } }, required: ['to', 'question'], additionalProperties: false } },
+    inputSchema: { type: 'object', properties: { to: { type: 'array', items: { type: 'string' }, description: 'The members to ask: their names as team_roster lists them' }, topic: { type: 'string', description: 'A short title for the discussion' }, question: { type: 'string', description: 'What you want their view on, with the context they need' }, thread_id: { type: 'string', description: 'An open consult to continue (optional)' }, op_id: { type: 'string', description: 'Optional idempotency key for retrying the same consult safely' }, operation_id: { type: 'string', description: 'Alias of op_id (optional)' } }, required: ['to', 'question'], additionalProperties: false } },
   { name: 'team_dispatch', description: 'Lead only: give a team member a task. It runs in the member\'s own session; you get back a structured report (status, summary, files) when it ends, and by default it then waits for your review (team_review). Returns the task id at once; use team_wait for the report. Say what to do, which files or folders, and what to hand back. With depends_on the task waits until those tasks are approved, then starts by itself: dispatch a whole plan at once. To have a finished task redone, pass its id as revises.',
     inputSchema: { type: 'object', properties: {
       to: { type: 'string', description: 'The member: its name as team_roster lists it' }, task: { type: 'string', description: 'What to do, complete enough to act on without asking' }, title: { type: 'string', description: 'A short title (optional)' },
       revises: { type: 'string', description: 'The id of a finished task this one redoes (optional)' },
       depends_on: { type: 'array', items: { type: 'string' }, description: 'Task ids that must be approved before this one starts (optional)' },
       acceptance_criteria: { type: 'array', items: { type: 'string' }, description: 'How you will judge it done, one check each; the member checks them when it hands in (optional)' },
+      required_criteria: { type: 'array', items: { type: 'string' }, description: 'Criteria that must be explicitly reported met=true before require_review=false auto-approves (optional)' },
       write_scope: { type: 'array', items: { type: 'string' }, description: 'The folders this task writes in, relative to this one; you are warned when another member\'s task under way overlaps (optional)' },
       require_review: { type: 'boolean', description: 'Wait for your review when handed in (default true). false: approved as soon as the member hands it in' },
+      op_id: { type: 'string', description: 'Optional idempotency key for retrying the same dispatch safely' },
+      operation_id: { type: 'string', description: 'Alias of op_id (optional)' },
     }, required: ['to', 'task'], additionalProperties: false } },
   { name: 'team_wait', description: 'Lead only: wait for news from your members: task reports, consult answers, and questions a member asks you during a task (answer those with team_reply). Without ids it waits for anything of yours; ids are task or consult ids. Returns after timeout_s seconds at the latest (default 45, at most 240) with what is still open: call it again to keep waiting. Each piece of news is returned once.',
     inputSchema: { type: 'object', properties: { ids: { type: 'array', items: { type: 'string' } }, timeout_s: { type: 'number' } }, additionalProperties: false }, annotations: { readOnlyHint: true } },
@@ -134,7 +139,16 @@ function realish(abs) {
  *  file:// URI is a path too, and a path that leaves the folder through a link inside it is outside (S-03). */
 export function relPath(cwd, p, ci = false) {
   if (!p) return null;
-  if (/^file:/i.test(String(p))) { try { p = fileURLToPath(String(p)); } catch { return null; } }
+  if (/^file:/i.test(String(p))) {
+    try { p = fileURLToPath(String(p)); } catch {
+      // On Windows, a POSIX-style file:///path URI (used with POSIX cwd or cross-platform tests) throws ERR_INVALID_FILE_URL_PATH.
+      try {
+        const u = new URL(String(p));
+        if (u.protocol === 'file:' && !u.hostname && u.pathname.startsWith('/')) p = decodeURIComponent(u.pathname);
+        else return null;
+      } catch { return null; }
+    }
+  }
   const r = relPath1(cwd, p, ci);
   if (r === null || r === '') return r;
   // links: only paths this computer reads as its own (a Windows path on another system is left to the text check)
@@ -244,8 +258,9 @@ const OPEN_ST = new Set(['waiting_deps', 'queued', 'running', 'awaiting_clarific
 /** What a task waits for, in words: the tasks it depends on that are not approved yet, named. */
 const statusWord = (team, x) => {
   if (x.status !== 'waiting_deps') return STATUS_WORD[x.status] || x.status;
+  if (x.waitReason === 'capacity') return 'waiting for a free slot';
   const left = (x.dependsOn || []).filter((id) => team.tasks.find((y) => y.id === id)?.status !== 'approved');
-  return left.length ? `waiting for ${left.join(', ')}` : STATUS_WORD.waiting_deps;
+  return left.length ? `waiting for ${left.join(', ')}` : 'waiting for a free slot';
 };
 /** The contracts on the board, one line each. */
 const contractLines = (team) => (team.board.contracts || []).map((c) => `- ${defang(c.key).replace(/\s+/g, ' ')}: ${defang(c.value).replace(/\s+/g, ' ')}`);
@@ -469,6 +484,10 @@ export class TeamAgent {
     this.leadSid = null;                // as the lead: the session the creator last wrote in, where news wakes it
     this.wakeTimer = null;
     this.wakeDelay = o.wakeDelay ?? WAKE_DELAY;
+    this.cancelGraceMs = o.cancelGraceMs ?? CANCEL_GRACE_MS;
+    this.executorBlocked = null;        // { reason, taskId?, at } when a shared process has an unsettled cancelled turn
+    this.unsettledExecs = new Set();    // abandoned execIds whose old RPC has not settled yet
+    this.recycling = false;             // true while recycling an unresponsive dedicated agent process
     this.held = null;                   // as the lead: news that was waiting when the creator stopped it (it wakes it no more)
     this.waking = false;                // as the lead: a wake is under way (one at a time)
     this.turnSeq = 0;                   // as the lead: the creator's messages this run has sent the hub (creator_turn)
@@ -482,7 +501,7 @@ export class TeamAgent {
     switch (m.type) {
       case 'team_state': {
         const was = this.state;
-        this.state = { you: m.you, role: m.role, team: m.team };
+        this.state = { you: m.you, role: m.role, team: m.team, now: m.now };
         // what had ended is not news: tasks, consult answers, board notes (a question still open is: it waits for an answer)
         const ended = () => [...m.team.tasks.filter((x) => !OPEN_ST.has(x.status)).map((x) => x.id), ...consultsOf(m.team).flatMap((c) => c.turns.filter((t) => !TURN_OPEN.has(t.status)).map((t) => t.id)), ...m.team.board.decisions.map(newsKey)];
         // what had ended before this bridge heard of the team is not news to team_wait
@@ -494,6 +513,12 @@ export class TeamAgent {
         else if (this.seen && m.team && this.seen.size > 200) { const here = new Set([...m.team.tasks.flatMap((x) => [x.id, ...(x.clarifications || []).map((c) => c.id)]), ...consultsOf(m.team).flatMap((c) => c.turns.map((t) => t.id)), ...m.team.board.decisions.map(newsKey)]); this.seen = new Set([...this.seen].filter((k) => here.has(k))); }
         // a question this member waits on whose task the hub no longer has open: the wait ends now
         for (const [cid, w] of this.clarifyWaiters) { const t = m.team.tasks.find((x) => x.id === w.taskId); if (!t || !OPEN_ST.has(t.status)) this.release(cid, `Task ${w.taskId} ended (${t ? STATUS_WORD[t.status] || t.status : 'gone'}): stop working on it.`); }
+        // recover a clarification answered while this member was offline from the authoritative snapshot
+        if (this.current?.pendingQ && m.team) {
+          const t = m.team.tasks.find((x) => x.id === this.current.task.id);
+          const q = t?.clarifications?.find((c) => c.id === this.current.pendingQ && c.answer !== null);
+          if (t && q) this.deliverClarification(this.current, q.id, q.answer, q.answeredBy, t.deadline, m.now);
+        }
         for (const w of [...this.waiters]) w.check();
         this.wakeSoon();
         this.prepare();
@@ -514,7 +539,7 @@ export class TeamAgent {
         if (this.current?.task.id === task.id || this.queue.some((x) => x.id === task.id) || this.finished.has(task.id)) return true;
         // the deadline on this computer's clock: the hub's clock and this one may differ
         const skew = Number.isFinite(m.now) ? m.now - this.now() : 0;
-        this.queue.push({ ...task, localDeadline: Number(task.deadline) - skew });
+        this.queue.push({ ...task, enqueuedAt: this.now(), localDeadline: Number(task.deadline) - skew });
         void this.pump();
         return true;
       }
@@ -523,7 +548,10 @@ export class TeamAgent {
         // a question it waits on ends at once: the agent's turn is stopped too, and nothing waits for an answer
         this.releaseTask(m.taskId, `Task ${m.taskId} was ${STATUS_WORD[m.status] || m.status || 'cancelled'}: stop working on it.`);
         // a task still waiting for the creator's turn has no session yet: it just ends
-        if (this.current?.task.id === m.taskId) { this.current.ended = m.status || 'cancelled'; if (this.current.sid) this.core.cancel(this.current.sid); }
+        if (this.current?.task.id === m.taskId) {
+          this.current.ended = m.status || 'cancelled';
+          if (this.current.sid) this.requestCancel(this.current, `Task ${m.taskId} was ${STATUS_WORD[m.status] || m.status || 'cancelled'} and the agent did not stop after cancel.`);
+        }
         return true;
       }
       case 'consult': {
@@ -538,30 +566,37 @@ export class TeamAgent {
       case 'consult_cancel': {
         this.consultQueue = this.consultQueue.filter((x) => x.turn.id !== m.turnId);
         const cc = this.currentConsult;
-        if (cc?.turn.id === m.turnId) { cc.ended = m.status || 'cancelled'; if (cc.sid) this.core.cancel(cc.sid); }
+        if (cc?.turn.id === m.turnId) {
+          cc.ended = m.status || 'cancelled';
+          if (cc.sid) this.requestCancel(cc, `Consult ${m.turnId} was ${STATUS_WORD[m.status] || m.status || 'cancelled'} and the agent did not stop after cancel.`);
+        }
         return true;
       }
       case 'clarification_reply': {
-        // the answer to this member's question, from the lead or the creator: the task's clock runs again, and the
-        // task_ask_lead call waiting for it returns it (or the next one does)
+        // the answer to this member's question, from the lead or the creator: matched strictly by taskId + clarificationId
         const cur = this.current;
         if (!cur || cur.task.id !== m.taskId) return true;
-        cur.answers.set(String(m.clarificationId), { answer: String(m.answer ?? ''), by: m.by });
-        if (cur.pendingQ === String(m.clarificationId)) { cur.pendingQ = null; this.resume(cur); }
-        this.moveDeadline(cur, m.deadline, m.now);
-        const w = this.clarifyWaiters.get(String(m.clarificationId));
-        if (w) { this.clarifyWaiters.delete(String(m.clarificationId)); clearTimeout(w.timer); w.resolve(this.answerText(cur, String(m.clarificationId))); }
+        this.deliverClarification(cur, m.clarificationId, m.answer, m.by, m.deadline, m.now);
         return true;
       }
     }
     return false;
   }
 
-  /** After the connection to the hub (re)opened: the reports it may have missed, and the tasks and consult questions this
-   *  bridge holds. */
+  /** After the connection to the hub (re)opened: the reports it may have missed, the tasks and consult questions this
+   *  bridge holds, any open clarification waits, and blocked executor state. */
   resync() {
     for (const u of this.finished.values()) this.core.send(u);
-    this.core.send({ type: 'tasks_held', ids: [...(this.current ? [this.current.task.id] : []), ...this.queue.map((x) => x.id)], consults: [...(this.currentConsult ? [this.currentConsult.turn.id] : []), ...this.consultQueue.map((x) => x.turn.id)] });
+    const waitingClarifications = this.current?.pendingQ ? [{ taskId: this.current.task.id, clarificationId: this.current.pendingQ }] : [];
+    this.core.send({
+      type: 'tasks_held',
+      ids: [...(this.current ? [this.current.task.id] : []), ...this.queue.map((x) => x.id)],
+      consults: [...(this.currentConsult ? [this.currentConsult.turn.id] : []), ...this.consultQueue.map((x) => x.turn.id)],
+      ...(this.current ? { waitingClarifications } : {}),
+    });
+    if (this.executorBlocked) {
+      this.core.send({ type: 'team_executor_state', blocked: true, reason: this.executorBlocked.reason, taskId: this.executorBlocked.taskId });
+    }
   }
 
   /** A request the hub answers (team_reply, by id). */
@@ -610,13 +645,15 @@ export class TeamAgent {
         return roster(this.state);
       }
       case 'team_consult': {
-        const r = await this.hub('consult', { to: a.to, topic: a.topic, question: a.question, thread_id: a.thread_id });
+        const r = await this.hub('consult', { to: a.to, topic: a.topic, question: a.question, thread_id: a.thread_id, ...(a.op_id !== undefined ? { op_id: a.op_id } : {}), ...(a.operation_id !== undefined ? { operation_id: a.operation_id } : {}) });
         const busy = Array.isArray(r.busy) && r.busy.length ? ` ${names(r.busy)} ${r.busy.length > 1 ? 'are' : 'is'} busy with a task now: ${r.busy.length > 1 ? 'their' : 'its'} answer starts once that task ends.` : '';
         return `Consult ${r.thread.id} ("${defang(r.thread.topic)}"): asked ${names(r.turns.map((t) => t.to))} (${r.turns.map((t) => t.id).join(', ')}).${busy} They only read; their answers come back together. Call team_wait to get them, or end your turn when you have nothing else to do: they then come to you in a new message. Follow up with thread_id "${r.thread.id}"; record what you decide with team_board (decision, consult_id "${r.thread.id}").`;
       }
       case 'team_dispatch': {
-        const r = await this.hub('dispatch', { to: a.to, task: a.task, title: a.title, revises: a.revises, depends_on: a.depends_on, acceptance_criteria: a.acceptance_criteria, write_scope: a.write_scope, require_review: a.require_review });
-        const waits = r.task.status === 'waiting_deps' ? ` It waits for ${r.task.dependsOn.join(', ')} to be approved, then starts by itself.` : '';
+        const r = await this.hub('dispatch', { to: a.to, task: a.task, title: a.title, revises: a.revises, depends_on: a.depends_on, acceptance_criteria: a.acceptance_criteria, required_criteria: a.required_criteria, write_scope: a.write_scope, require_review: a.require_review, ...(a.op_id !== undefined ? { op_id: a.op_id } : {}), ...(a.operation_id !== undefined ? { operation_id: a.operation_id } : {}) });
+        const waits = r.task.status === 'waiting_deps'
+          ? (r.task.waitReason === 'capacity' ? ' It waits for a free member slot, then starts by itself.' : ` It waits for ${r.task.dependsOn.join(', ')} to be approved, then starts by itself.`)
+          : '';
         const warn = r.warning ? `\n\nWarning: ${defang(r.warning)}` : '';
         return `Task ${r.task.id} ("${defang(r.task.title)}") is with ${names([r.task.to])}.${waits} Call team_wait to get its report (and any question it asks you), or end your turn when you have nothing else to do: the news then comes to you in a new message.${warn}`;
       }
@@ -686,6 +723,11 @@ export class TeamAgent {
    */
   async askLead(a) {
     const cur = this.taskTurn();
+    if (cur.unclaimedAnswer) {
+      const prev = cur.unclaimedAnswer;
+      cur.unclaimedAnswer = null;
+      return this.answerText(cur, prev);
+    }
     let cid = cur.pendingQ;
     if (!cid) {
       const r = await this.request('task_clarify', { taskId: cur.task.id, question: a.question, options: a.options });
@@ -696,7 +738,14 @@ export class TeamAgent {
       cur.pausedAt ??= this.now();
       this.setDeadline(cur, r.deadline, r.now);
     }
-    if (cur.answers.has(cid)) return this.answerText(cur, cid);
+    // check authoritative snapshot in case the answer arrived while task_clarify was in flight
+    const snapTask = this.state?.team?.tasks?.find((x) => x.id === cur.task.id);
+    const snapQ = snapTask?.clarifications?.find((c) => c.id === cid && c.answer !== null);
+    if (snapTask && snapQ) this.deliverClarification(cur, cid, snapQ.answer, snapQ.answeredBy, snapTask.deadline, this.state.now);
+    if (cur.answers.has(cid)) {
+      if (cur.unclaimedAnswer === cid) cur.unclaimedAnswer = null;
+      return this.answerText(cur, cid);
+    }
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         if (this.clarifyWaiters.get(cid)?.timer !== timer) return;
@@ -706,6 +755,30 @@ export class TeamAgent {
       timer.unref?.();
       this.clarifyWaiters.set(cid, { taskId: cur.task.id, timer, resolve, reject });
     });
+  }
+  /** Delivers a clarification answer at most once, strictly matching clarificationId so stale replies never unlock newer waits. */
+  deliverClarification(cur, cid, answer, by, deadline, hubNow) {
+    const id = String(cid || '');
+    if (!cur || !id) return false;
+    if (cur.resolvedClarifications.has(id)) return false;
+    const isCurrent = cur.pendingQ === id;
+    const w = this.clarifyWaiters.get(id);
+    if (!isCurrent && !w) return false;
+    cur.resolvedClarifications.add(id);
+    cur.answers.set(id, { answer: String(answer ?? ''), by });
+    if (isCurrent) {
+      cur.pendingQ = null;
+      this.resume(cur);
+      this.moveDeadline(cur, deadline, hubNow);
+    }
+    if (w) {
+      this.clarifyWaiters.delete(id);
+      clearTimeout(w.timer);
+      w.resolve(this.answerText(cur, id));
+    } else if (isCurrent) {
+      cur.unclaimedAnswer = id;
+    }
+    return true;
   }
   answerText(cur, cid) {
     const x = cur.answers.get(cid);
@@ -738,11 +811,84 @@ export class TeamAgent {
   }
   /** The task's working clock runs again: the wait for an answer is not counted in its duration. */
   resume(cur) { if (cur.pausedAt != null) { cur.pausedMs += Math.max(0, this.now() - cur.pausedAt); cur.pausedAt = null; } }
-  /** The task stops at its deadline: its turn is cancelled. */
+  /** The task stops at its deadline: its turn is cancelled, with a grace period in case the agent ignores cancel. */
   arm(cur) {
     clearTimeout(cur.timer);
-    cur.timer = setTimeout(() => { if (this.current === cur && !cur.ended && !cur.pendingQ) { cur.ended = 'timeout'; this.core.cancel(cur.sid); } }, Math.max(0, cur.localDeadline - this.now()));
+    cur.timer = setTimeout(() => {
+      if (this.current === cur && !cur.ended && !cur.pendingQ) {
+        cur.ended = 'timeout';
+        this.requestCancel(cur, `Task ${cur.task.id} timed out and the agent did not stop after cancel.`);
+      }
+    }, Math.max(0, cur.localDeadline - this.now()));
     cur.timer.unref?.();
+  }
+  /** Sends session/cancel and starts the grace timer; if the agent does not finish in time, isolates the execution. */
+  requestCancel(cur, reason) {
+    if (!cur || !cur.sid || cur.abandoned) return;
+    this.core.cancel(cur.sid);
+    if (cur.cancelTimer) return;
+    const ms = Math.max(10, Number(this.cancelGraceMs) || CANCEL_GRACE_MS);
+    cur.cancelTimer = setTimeout(() => {
+      cur.cancelTimer = null;
+      if ((this.current !== cur && this.currentConsult !== cur) || cur.abandoned || !cur.sid) return;
+      cur.abandoned = true;
+      cur.unresponsiveReason = reason || 'The agent did not stop after cancel.';
+      const ab = this.core.abandonPrompt(cur.sid, cur.unresponsiveReason);
+      cur.abandonedExecId = ab?.execId || null;
+    }, ms);
+    cur.cancelTimer.unref?.();
+  }
+  /** An abandoned turn's late RPC response finally arrived: once all stuck turns settle, a shared executor can resume. */
+  onAbandonedSettled(_sid, execId) {
+    if (!this.unsettledExecs.delete(execId)) return;
+    if (this.unsettledExecs.size === 0 && this.executorBlocked) {
+      this.executorBlocked = null;
+      this.core.send({ type: 'team_executor_state', blocked: false });
+      void this.pump();
+    }
+  }
+  /** The agent subprocess exited or was force-restarted: clears stuck-execution quarantine once confirmed stopped. */
+  onProcessRestarted(stopped = true) {
+    if (!stopped) return;
+    this.unsettledExecs.clear();
+    this.sid = null;
+    this.consultSid = null;
+    if (this.executorBlocked) {
+      this.executorBlocked = null;
+      this.core.send({ type: 'team_executor_state', blocked: false });
+    }
+  }
+  /** Recycles a dedicated team process (waiting for exit) or pauses team dispatch when a human session shares the process. */
+  async handleUnresponsiveExecution(cur, taskOrTurnId) {
+    const reason = cur.unresponsiveReason || 'The agent did not stop after cancel.';
+    if (this.core.hasHumanSessions()) {
+      if (cur.abandonedExecId) this.unsettledExecs.add(cur.abandonedExecId);
+      this.sid = null;
+      this.consultSid = null;
+      this.executorBlocked = {
+        reason: `${reason} A human session shares this agent process, so new team work is paused until the stuck turn finishes or you restart the agent.`,
+        taskId: taskOrTurnId,
+        at: this.now(),
+      };
+      this.core.send({ type: 'team_executor_state', blocked: true, reason: this.executorBlocked.reason, taskId: taskOrTurnId });
+      return;
+    }
+    this.recycling = true;
+    this.sid = null;
+    this.consultSid = null;
+    try {
+      await this.core.restart(true);
+      if (!this.core.lastStopConfirmed) {
+        this.executorBlocked = {
+          reason: `${reason} Could not confirm the previous agent process stopped; team work is paused until restarted.`,
+          taskId: taskOrTurnId,
+          at: this.now(),
+        };
+        this.core.send({ type: 'team_executor_state', blocked: true, reason: this.executorBlocked.reason, taskId: taskOrTurnId });
+      }
+    } finally {
+      this.recycling = false;
+    }
   }
 
   /**
@@ -1080,7 +1226,7 @@ export class TeamAgent {
   /** The next turn for this member's agent: one at a time (it is one agent), consult questions first (the lead waits on
    *  them to decide), then tasks. */
   async pump() {
-    if (this.current || this.currentConsult) return;
+    if (this.current || this.currentConsult || this.recycling || this.executorBlocked || this.unsettledExecs.size) return;
     // the agent is not running (starting, or started again): the work waits for onReady
     if (!this.core.proc || !this.core.init) return;
     // not a member now (the lead dropped for a moment, or this agent leads): the work waits until the hub ends it
@@ -1097,7 +1243,7 @@ export class TeamAgent {
 
   async runTask() {
     const task = this.queue.shift();
-    const cur = this.current = { task, sid: null, text: '', mid: null, calls: new Map(), rejected: new Set(), blocked: new Set(), ended: null, timer: null, gitBefore: null, localDeadline: task.localDeadline ?? task.deadline, submitted: null, pendingQ: null, answers: new Map(), startedAt: null, stoppedAt: null, pausedAt: null, pausedMs: 0, costBefore: null, usage: null };
+    const cur = this.current = { task, sid: null, text: '', mid: null, calls: new Map(), rejected: new Set(), blocked: new Set(), ended: null, timer: null, cancelTimer: null, abandoned: false, abandonedExecId: null, unresponsiveReason: '', gitBefore: null, localDeadline: task.localDeadline ?? task.deadline, submitted: null, pendingQ: null, answers: new Map(), resolvedClarifications: new Set(), unclaimedAnswer: null, startedAt: null, stoppedAt: null, pausedAt: null, pausedMs: 0, costBefore: null, usage: null };
     let status = 'failed', note = '', stopReason = null;
     try {
       const sid = await this.taskSession();
@@ -1121,6 +1267,12 @@ export class TeamAgent {
       cur.gitBefore = await this.git(this.core.cwd);
       cur.sid = sid;
       this.core.send({ type: 'task_update', taskId: task.id, status: 'running' });
+      const nowStart = this.now();
+      const waitedMs = Number.isFinite(task.enqueuedAt) ? Math.max(0, nowStart - task.enqueuedAt) : 0;
+      if (waitedMs >= 1000 && Number.isFinite(cur.localDeadline)) {
+        const budgetMs = (this.state?.team?.limits?.timeoutMin || 20) * 60_000;
+        cur.localDeadline = Math.max(cur.localDeadline, nowStart + budgetMs);
+      }
       if (cur.localDeadline - this.now() <= 0) { cur.ended = 'timeout'; throw Object.assign(new Error('The task ran out of time before it started.'), { quiet: true }); }
       this.arm(cur);
       const leadName = nameOf(this.state.team, task.by);
@@ -1132,7 +1284,10 @@ export class TeamAgent {
       cur.usage = r.result?.usage || null;
       // a task that ran out of time or was cancelled ends as that, even when the agent answers the cancel by turning the
       // prompt down with an error rather than with stopReason "cancelled"
-      if (cur.ended) status = cur.ended;
+      if (cur.abandoned || r.unresponsive) {
+        status = cur.ended || 'failed';
+        note = cur.unresponsiveReason || 'The agent did not stop after cancel; execution was isolated.';
+      } else if (cur.ended) status = cur.ended;
       else if (r.error) { status = 'failed'; note = String(r.error).slice(0, 300); }
       else if (r.stopReason === 'cancelled') status = 'cancelled';
       else if (r.stopReason !== 'end_turn') { status = 'failed'; note = `The agent stopped: ${r.stopReason}.`; }
@@ -1143,6 +1298,7 @@ export class TeamAgent {
       status = cur.ended || 'failed'; if (!e?.quiet || !note) note = String(e?.message || e).slice(0, 300);
     } finally {
       clearTimeout(cur.timer);
+      clearTimeout(cur.cancelTimer);
       if (cur.startedAt != null) { this.resume(cur); cur.stoppedAt = this.now(); }
       // a task_ask_lead still waiting ends with the task: nothing is left hanging
       this.releaseTask(task.id, `Task ${task.id} ended (${STATUS_WORD[cur.ended || status] || status}): stop working on it.`);
@@ -1162,7 +1318,14 @@ export class TeamAgent {
     if (cur.blocked.size) note = (note ? note + ' ' : '') + (ro ? `Turned down (a read-only member): ${[...cur.blocked].slice(0, 8).join(', ')}.` : `Writes turned down (outside its folders): ${[...cur.blocked].join(', ')}.`);
     const metrics = cur.startedAt != null ? taskMetrics({ durationMs: cur.stoppedAt - cur.startedAt - cur.pausedMs, usage: cur.usage, costBefore: cur.costBefore, costAfter: cur.sid ? this.core.sessions.get(cur.sid)?.usage?.cost : null }) : null;
     if (unnamed.length) note = (note ? note + ' ' : '') + `Changed on disk during the task without a tool call naming them (a command, or another agent or the creator at the same time): ${unnamed.slice(0, 12).map((x) => x.shown).join(', ')}${unnamed.length > 12 ? ` and ${unnamed.length - 12} more` : ''}.`;
-    this.keep(task.id, { type: 'task_update', taskId: task.id, status, note, result: { summary: sub ? sub.summary : tail(cur.text), files, outside, stopReason, submitted: !!sub, criteria: sub?.criteria || [], ...(metrics ? { metrics } : {}) } });
+    this.keep(task.id, { type: 'task_update', taskId: task.id, status, note, result: { summary: sub ? sub.summary : tail(cur.text), files, outside, stopReason, submitted: !!sub, criteria: sub?.criteria || [], ...(unnamed.length ? { unattributed: unnamed.map((x) => x.shown).slice(0, 40) } : {}), ...(metrics ? { metrics } : {}) } });
+    if (cur.abandoned) {
+      if (!this.core.hasHumanSessions()) this.recycling = true;
+      this.current = null;
+      await this.handleUnresponsiveExecution(cur, task.id);
+      void this.pump();
+      return;
+    }
     this.current = null;
     void this.pump();
   }
@@ -1170,7 +1333,7 @@ export class TeamAgent {
   /** A consult question: a turn in the consult session, read-only, whose answer goes back to the lead. */
   async runConsult() {
     const item = this.consultQueue.shift();
-    const cur = this.currentConsult = { item, turn: item.turn, sid: null, text: '', mid: null, calls: new Map(), rejected: new Set(), blocked: new Set(), ended: null, timer: null };
+    const cur = this.currentConsult = { item, turn: item.turn, sid: null, text: '', mid: null, calls: new Map(), rejected: new Set(), blocked: new Set(), ended: null, timer: null, cancelTimer: null, abandoned: false, abandonedExecId: null, unresponsiveReason: '' };
     const ids = { threadId: item.threadId, turnId: item.turn.id };
     let status = 'failed', note = '';
     try {
@@ -1182,11 +1345,19 @@ export class TeamAgent {
       this.core.send({ type: 'consult_update', ...ids, status: 'running' });
       const left = item.localDeadline - this.now();
       if (left <= 0) { cur.ended = 'timeout'; throw Object.assign(new Error('The question ran out of time before it started.'), { quiet: true }); }
-      cur.timer = setTimeout(() => { if (this.currentConsult === cur && !cur.ended) { cur.ended = 'timeout'; this.core.cancel(sid); } }, left);
+      cur.timer = setTimeout(() => {
+        if (this.currentConsult === cur && !cur.ended) {
+          cur.ended = 'timeout';
+          this.requestCancel(cur, `Consult ${item.turn.id} timed out and the agent did not stop after cancel.`);
+        }
+      }, left);
       cur.timer.unref?.();
       const leadName = nameOf(this.state.team, item.by || this.state.team.lead);
       const r = await this.core.prompt(sid, [{ type: 'text', text: item.turn.question }], [{ type: 'text', text: consultPrompt(this.state, item) }], { by: 'lead', consult: { threadId: item.threadId, turnId: item.turn.id, topic: item.topic, from: leadName } });
-      if (cur.ended) status = cur.ended;
+      if (cur.abandoned || r.unresponsive) {
+        status = cur.ended || 'failed';
+        note = cur.unresponsiveReason || 'The agent did not stop after cancel; execution was isolated.';
+      } else if (cur.ended) status = cur.ended;
       else if (r.error) { status = 'failed'; note = String(r.error).slice(0, 300); }
       else if (r.stopReason === 'cancelled') status = 'cancelled';
       else if (r.stopReason !== 'end_turn') { status = 'failed'; note = `The agent stopped: ${r.stopReason}.`; }
@@ -1196,6 +1367,7 @@ export class TeamAgent {
       status = cur.ended || 'failed'; if (!e?.quiet || !note) note = String(e?.message || e).slice(0, 300);
     } finally {
       clearTimeout(cur.timer);
+      clearTimeout(cur.cancelTimer);
     }
     // a write that went through anyway (an agent in a mode that does not ask) is named: the creator sees it
     const wrote = [...new Set(this.written(cur).map((x) => x.shown))];
@@ -1203,6 +1375,13 @@ export class TeamAgent {
     if (wrote.length) note = (note ? note + ' ' : '') + `Changed during a read-only consult: ${wrote.slice(0, 12).join(', ')}.`;
     const a = consultAnswer(cur.text);
     this.keep(item.turn.id, { type: 'consult_update', ...ids, status, note, answer: a.answer, recommendations: a.recommendations, risks: a.risks });
+    if (cur.abandoned) {
+      if (!this.core.hasHumanSessions()) this.recycling = true;
+      this.currentConsult = null;
+      await this.handleUnresponsiveExecution(cur, item.turn.id);
+      void this.pump();
+      return;
+    }
     this.currentConsult = null;
     void this.pump();
   }

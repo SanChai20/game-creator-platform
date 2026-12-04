@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { addToLibrary, libraryCounts, libraryList, libraryState, removeFromLibrary, LibraryError } from '../src/library.js';
+import { continueList } from '../src/player-data.js';
 
 function d1() {
   const sql = new DatabaseSync(':memory:');
@@ -79,4 +80,45 @@ test('a free game that later got a price: listed once, as bought once bought, an
   r = (await libraryList(db, 'u_alice')).list;
   assert.deepEqual(r.map((x) => [x.source, x.owned]), [['bought', true]]);
   assert.deepEqual(await libraryCounts(db, 'u_alice'), { all: 1, bought: 1, added: 0 });
+});
+
+test('item 13: library and continue search filters across all pages before pagination and respects category filter', async () => {
+  const db = d1();
+  // Create 25 live games: 24 newer filler games + 1 target game at the oldest position (page 2 when limit=24)
+  db.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g_target', 'u_creator', 'starlight-odyssey', 'Starlight Odyssey', 'live', 500, 0, 0)").run();
+  buy(db, 'u_alice', 'g_target', 100);
+  db.sql.prepare("INSERT INTO player_games (project_id, user_id, first_at, last_at, sessions, seconds) VALUES ('g_target', 'u_alice', 100, 100, 1, 60)").run();
+  for (let i = 1; i <= 24; i++) {
+    const id = `g_fill_${i}`;
+    db.sql.prepare('INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, 0, 0)').run(id, 'u_creator', `filler-${i}`, `Filler Game ${i}`, 'live');
+    await addToLibrary(db, 'u_alice', { id, status: 'live', price_cents: 0 }, 200 + i);
+    db.sql.prepare('INSERT INTO player_games (project_id, user_id, first_at, last_at, sessions, seconds) VALUES (?, ?, ?, ?, 1, 30)').run(id, 'u_alice', 200 + i, 200 + i);
+  }
+  // Without search: page 1 (limit 24) does NOT contain g_target (it is on page 2)
+  const p1 = await libraryList(db, 'u_alice', { limit: 24, offset: 0, filter: 'all' });
+  assert.equal(p1.total, 25);
+  assert.equal(p1.more, true);
+  assert.ok(!p1.list.some((x) => x.game_id === 'g_target'), 'g_target sits on page 2 unfiltered');
+
+  // With search on page 1: finds g_target immediately with filtered total=1
+  const hitAll = await libraryList(db, 'u_alice', { limit: 24, offset: 0, filter: 'all', q: 'Starlight Odyssey' });
+  assert.equal(hitAll.total, 1);
+  assert.equal(hitAll.more, false);
+  assert.deepEqual(hitAll.list.map((x) => x.game_id), ['g_target']);
+
+  // Category switch: found in 'bought', NOT in 'added'
+  const hitBought = await libraryList(db, 'u_alice', { limit: 24, offset: 0, filter: 'bought', q: 'Starlight Odyssey' });
+  assert.equal(hitBought.total, 1);
+  assert.deepEqual(hitBought.list.map((x) => x.game_id), ['g_target']);
+  const hitAdded = await libraryList(db, 'u_alice', { limit: 24, offset: 0, filter: 'added', q: 'Starlight Odyssey' });
+  assert.equal(hitAdded.total, 0);
+  assert.deepEqual(hitAdded.list, []);
+
+  // Recently played (continueList): page 1 (limit 12) misses g_target, but search finds it on page 1 with total=1
+  const contP1 = await continueList(db, 'u_alice', { limit: 12, offset: 0 });
+  assert.equal(contP1.total, 25);
+  assert.ok(!contP1.list.some((x) => x.game_id === 'g_target'));
+  const contHit = await continueList(db, 'u_alice', { limit: 12, offset: 0, q: 'Starlight Odyssey' });
+  assert.equal(contHit.total, 1);
+  assert.deepEqual(contHit.list.map((x) => x.game_id), ['g_target']);
 });

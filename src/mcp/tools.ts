@@ -5,10 +5,10 @@ import { unzipSync } from 'fflate';
 import { AppError, bad, forbidden, type Env, type User } from '../env';
 import { balanceOf, freeSkillShared, splitSale, splitSkillSale } from '../earnings';
 import { ENGLISH_FIRST, NO_CODE, SKILL_LANGS, setSkillPrice, skillForAgent, skillGate, storeItem, writeSkill } from '../skills';
-import { enqueue } from '../pipeline';
+import { enqueue, waitForPublishJob } from '../pipeline';
 import {
   assetText, checkProject, chooseTags, createProject, defaultImports, deleteFile, ensureCompat, ensureVersionMeta, getProject, getVersion, listFiles, logEvent, publicVersion,
-  putFile, readFile, snapshot, updateProjectMeta, versionEligible, type Issue,
+  putFile, readFile, selectDefaultPublishVersion, snapshot, updateProjectMeta, versionEligible, type Issue,
   listingForStandards,
 } from '../projects';
 import { takeOffline, trialStats } from '../routes/api';
@@ -423,10 +423,10 @@ async function declaredNotInVersion(c: ToolCtx, p: Project, v: Version | null): 
   } catch { return {}; }
 }
 
-/** The newest verified version, else the newest: the one publish takes when no version is named. */
+/** The newest verified main-line version, else the newest: the one publish takes when no version is named. */
 async function newestVersion(c: ToolCtx, p: Project): Promise<Version | null> {
-  const rows = await c.env.DB.prepare('SELECT * FROM versions WHERE project_id = ? ORDER BY n DESC LIMIT 20').bind(p.id).all<any>(), s = await getSettings(c.env);
-  return rows.results.find((x) => versionEligible(x, s.verify_browser_required).ok) || rows.results[0] || null;
+  const s = await getSettings(c.env);
+  return selectDefaultPublishVersion(c.env.DB, p.id, s.verify_browser_required);
 }
 
 /** gcp.json in the workspace, parsed, or an empty object. */
@@ -576,8 +576,7 @@ async function publishVersion(a: Record<string, any>, c: ToolCtx, rollback: bool
     v = await getVersion(c.env, p.id, n);
     if (!v) throw bad(`Version ${n} does not exist.`, 'Call list_versions to see the versions this game has.');
   } else {
-    const rows = await c.env.DB.prepare('SELECT * FROM versions WHERE project_id = ? AND branch IS NULL ORDER BY n DESC LIMIT 20').bind(p.id).all<any>();
-    v = rows.results.find((x) => versionEligible(x, s.verify_browser_required).ok) || rows.results[0] || null;
+    v = await selectDefaultPublishVersion(c.env.DB, p.id, s.verify_browser_required);
   }
   if (!v) throw bad('There is no version to publish.', 'Call deploy_preview first.');
   // only main goes live: a branch's version reaches players through a change request merged into main (src/collab.ts)
@@ -629,24 +628,23 @@ async function publishVersion(a: Record<string, any>, c: ToolCtx, rollback: bool
   const notes = rollback ? null : cleanPatchNotes(a.patch_notes, v.n);
   if (notes) await c.env.DB.prepare('UPDATE versions SET patch_notes = ? WHERE project_id = ? AND n = ?').bind(JSON.stringify(notes), p.id, v.n).run();
   await logEvent(c.env, p.id, 'publish_requested', '', v.n, c.client);
-  await enqueue(c.env, { kind: 'publish', pid: p.id, n: v.n, origin: c.origin, actor: c.client, mode: rollback ? 'rollback' : 'publish' });
-  const end = Date.now() + 45000;
-  // the pipeline checks every requirement again before the switch; if it refuses, say why instead of "taking longer"
-  const failedSince = () => c.env.DB.prepare("SELECT detail FROM events WHERE project_id = ? AND version = ? AND kind = 'publish_failed' AND created_at >= ? ORDER BY id DESC LIMIT 1").bind(p.id, v.n, gate.checked_at).first<{ detail: string }>();
-  let q = await fresh(c, p.id), refused: { detail: string } | null = null;
-  while (!(q.status === 'live' && q.live_version === v.n) && Date.now() < end) { await sleep(2000); q = await fresh(c, p.id); if (!(q.status === 'live' && q.live_version === v.n) && (refused = await failedSince())) break; }
-  const live = q.status === 'live' && q.live_version === v.n;
-  if (refused) {
+  const job = await enqueue(c.env, { kind: 'publish', pid: p.id, n: v.n, origin: c.origin, actor: c.client, mode: rollback ? 'rollback' : 'publish' });
+  // Wait for THIS publish attempt's confirmed terminal state (never the transient live_version pointer, which is switched before shared-host health checks).
+  const done = await waitForPublishJob(c.env, job.id, 45000);
+  if (done?.status === 'failed') {
     const later = storedGate((await getVersion(c.env, p.id, v.n)) as any);
     if (later && !later.ok && later.checked_at >= gate.checked_at) throw gateError(later);
+    throw new AppError(409, done.detail || 'Publish failed.', 'publish_failed', `Fix what it says, then publish again. publish {project, version: ${v.n}, dry_run: true} checks every requirement without publishing.`);
   }
-  if (refused) throw new AppError(409, refused.detail, 'publish_failed', `Fix what it says, then publish again. publish {project, version: ${v.n}, dry_run: true} checks every requirement without publishing.`);
+  const q = await fresh(c, p.id);
+  const live = done?.status === 'succeeded';
+  const status = live ? 'live' : 'in_progress';
   const vm = await ensureVersionMeta(c.env, v);
   const store = storeText(await storeStatus(c.env, await getSettings(c.env), q), live);
   const storedListings = JSON.parse(q.listing_i18n || '{}') as Record<string, { cover_key?: string }>;
   const missingLangCovers = PLATFORM_LANGS.filter((l) => l !== baseListingLang(q) && !storedListings[l]?.cover_key);
   const coverLangHint = missingLangCovers.length ? { cover_languages_note: `Recommended if your cover shows title text: upload localized covers for ${missingLangCovers.join(', ')} with update_project {covers}. Language-neutral artwork needs only the main cover.` } : {};
-  return { live, version: v.n, ...drift, store, compatibility: compatSummary(vm.compat), metadata: metaSummary(q, vm.compat, vm.meta), game_page: `${c.origin}/g/${p.slug}`, price: q.price_cents ? usd(q.price_cents) : 'free', free_trial: trialText(q, await getSettings(c.env)), open_implementation: await sharingSource(c, q, a.open_implementation), ...(await coverAdvice(c, q, v)), ...coverLangHint, ...standardsOut, next: live ? 'The game is live. Share the game page with the user.' : 'Going live is taking longer than usual (a first deploy needs a minute). Call list_projects {project} in a little while to confirm.' };
+  return { live, version: v.n, ...drift, status, job_id: job.id, store, compatibility: compatSummary(vm.compat), metadata: metaSummary(q, vm.compat, vm.meta), game_page: `${c.origin}/g/${p.slug}`, price: q.price_cents ? usd(q.price_cents) : 'free', free_trial: trialText(q, await getSettings(c.env)), open_implementation: await sharingSource(c, q, a.open_implementation), ...(await coverAdvice(c, q, v)), ...coverLangHint, ...standardsOut, next: live ? 'The game is live. Share the game page with the user.' : 'Going live is taking longer than usual (a first deploy or health check needs a moment). Call list_projects {project} in a little while to confirm.' };
 }
 
 export const TOOLS: Tool[] = [

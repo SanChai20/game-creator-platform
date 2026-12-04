@@ -6,11 +6,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const ROOT = new URL('../web/src/', import.meta.url).pathname;
+const ROOT = fileURLToPath(new URL('../web/src/', import.meta.url));
 // the server renders a few pages of its own (the agent consent page, emails' web views): their CSS lives in template
 // strings in src/, and is read the same way as a stylesheet
-const SERVER = new URL('../src/', import.meta.url).pathname;
+const SERVER = fileURLToPath(new URL('../src/', import.meta.url));
 function files(dir, out = [], ext = /\.(css|tsx)$/) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     const p = path.join(dir, e.name);

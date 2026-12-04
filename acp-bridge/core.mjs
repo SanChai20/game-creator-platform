@@ -26,7 +26,8 @@
 //                   { type: 'session', session }                a session's summary changed
 //                   { type: 'status', status, detail }          starting | ready | exited | failed
 // Every message from a view carries `from` (its connection id, set by the relay, never by the page).
-import { spawn as nodeSpawn } from 'node:child_process';
+import { spawn as nodeSpawn, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { watchNpxDownload } from './download.mjs';
 import { TeamAgent, TEAM_SERVER, TEAM_TOOL_NAMES } from './team.mjs';
 
@@ -65,11 +66,15 @@ export class BridgeCore {
     this.sessions = new Map();            // sessionId → session
     this.pending = new Map();             // our request id → { resolve, reject, view?, viewId? }
     this.asks = new Map();                // key → { agentId, sessionId, params, at }
-    this.nextId = 1; this.nextAsk = 1; this.seq = 0;
+    this.activePrompts = new Map();       // sessionId → { execId, rpcId, abandon }
+    this.abandonedRpcs = new Map();       // rpcId → { sid, execId }
+    this.isolatedSessions = new Map();    // sessionId → { execId, reason }
+    this.nextId = 1; this.nextAsk = 1; this.nextExec = 1; this.seq = 0;
     this.stderr = []; this.stderrTotal = 0;
     this.proc = null; this.buf = '';
+    this.lastStopConfirmed = true;
     this.closed = false;
-    this.team = o.team === false ? null : new TeamAgent(this);   // working with the other agents in this folder
+    this.team = o.team === false ? null : new TeamAgent(this, o.team && typeof o.team === 'object' ? o.team : {});   // working with the other agents in this folder
     // what this agent kept on this computer from earlier runs in this folder (store.mjs): its sessions come back
     // listed with their conversations, and are reopened (session/load) when the creator writes in one again
     this.store = o.store || null; this.storeKey = o.storeKey || (this.agent ? this.agent.id : 'agent');
@@ -181,14 +186,21 @@ export class BridgeCore {
     proc.on('exit', (code, signal) => {
       if (this.proc !== gen) return;
       this.proc = null;
+      this.activePrompts.clear();
+      this.abandonedRpcs.clear();
+      this.isolatedSessions.clear();
       this.failAll(new Error('The agent exited.'));
       this.dropAsks();
+      this.team?.onProcessRestarted?.(true);
       for (const s of this.sessions.values()) if (s.running) { s.running = false; this.emitSession(s); }
       if (this.closed || this.status === 'failed') return;
       if (this.status === 'starting') {
         // it ended before it was ready: a failed download or install, a missing command, a crash at start
         const why = [...this.stderr].reverse().find((l) => /\b(err|error|fail|failed|not found|not recognized|denied|ETIMEDOUT|ECONN\w*|ENOTFOUND|E\d{3})\b/i.test(l)) || this.stderr[this.stderr.length - 1];
-        this.setStatus('failed', `${signal ? `It was stopped by ${signal}` : `It exited (code ${code})`} before it was ready.${why ? ' ' + why.trim().slice(0, 300) : ''}`);
+        const missingWin = this.platform === 'win32' && (code === 1 || code === 9009) && isMissingWinCommand(this.agent.command);
+        this.setStatus('failed', missingWin
+          ? `Command not found: ${this.agent.command}`
+          : `${signal ? `It was stopped by ${signal}` : `It exited (code ${code})`} before it was ready.${why ? ' ' + why.trim().slice(0, 300) : ''}`);
       } else this.setStatus('exited', signal ? `Stopped by ${signal}` : `Exit code ${code}`);
     });
     proc.stdout.setEncoding('utf8');
@@ -264,6 +276,40 @@ export class BridgeCore {
     for (const key of [...this.asks.keys()]) if (!sessionId || this.asks.get(key).sessionId === sessionId) { this.asks.delete(key); this.send({ type: 'answered', key, optionId: null, by: null }); }
   }
 
+  /** Whether a human-operated session shares this agent process (so team recovery must not kill it automatically). */
+  hasHumanSessions() {
+    for (const s of this.sessions.values()) if (!s.team && (s.attached || s.running)) return true;
+    if (this.team?.intervening?.size) return true;
+    return false;
+  }
+
+  /** Stops the running agent process and waits until it is confirmed exited (or timeoutMs elapses). */
+  async stopAndWait(timeoutMs = 3000) {
+    const p = this.proc;
+    if (!p) { this.lastStopConfirmed = true; return true; }
+    let settled = false;
+    const done = new Promise((resolve) => {
+      const finish = (ok) => { if (!settled) { settled = true; clearTimeout(timer); resolve(ok); } };
+      const timer = setTimeout(() => finish(false), timeoutMs);
+      timer.unref?.();
+      if (p.exitCode !== null && p.exitCode !== undefined) return finish(true);
+      if (typeof p.once === 'function') {
+        p.once('exit', () => finish(true));
+        p.once('close', () => finish(true));
+      } else {
+        finish(true);
+      }
+    });
+    this.kill();
+    let ok = await done;
+    if (!ok && this.platform !== 'win32') {
+      try { p.kill('SIGKILL'); } catch { /* gone */ }
+      ok = p.exitCode !== null && p.exitCode !== undefined;
+    }
+    this.lastStopConfirmed = ok;
+    return ok;
+  }
+
   kill() {
     const p = this.proc; this.proc = null;
     if (!p) return;
@@ -281,8 +327,17 @@ export class BridgeCore {
   }
   async restart1(force) {
     if (this.proc && !force) return;
-    // kill() lets go of the process first, so its exit handler does nothing: the requests it left end here
-    if (this.proc) { this.endWatch(); this.kill(); this.failAll(new Error('Restarted.')); this.dropAsks(); }
+    // stopAndWait lets go of the process first and confirms it exited before any new task starts
+    if (this.proc) {
+      this.endWatch();
+      const stopped = await this.stopAndWait(3000);
+      this.activePrompts.clear();
+      this.abandonedRpcs.clear();
+      this.isolatedSessions.clear();
+      this.failAll(new Error('Restarted.'));
+      this.dropAsks();
+      this.team?.onProcessRestarted?.(stopped);
+    }
     this.init = null; this.stderr = [];
     // the sessions stay listed: an agent that can load sessions picks them up again (session/load)
     for (const s of this.sessions.values()) { s.attached = false; s.running = false; this.emitSession(s); }
@@ -307,14 +362,24 @@ export class BridgeCore {
     this.proc.stdin.write(JSON.stringify(msg) + '\n');
   }
 
-  request(method, params, timeout = 0) {
-    return new Promise((resolve, reject) => {
-      const id = this.nextId++;
+  _request(method, params, timeout = 0) {
+    const id = this.nextId++;
+    const promise = new Promise((resolve, reject) => {
       let timer = null;
       if (timeout) timer = setTimeout(() => { if (this.pending.delete(id)) reject(new Error(`${method} timed out`)); }, timeout);
       this.pending.set(id, { resolve: (v) => { clearTimeout(timer); resolve(v); }, reject: (e) => { clearTimeout(timer); reject(e); }, method, params, mark: this.stderrTotal });
       try { this.write({ jsonrpc: '2.0', id, method, params }); } catch (e) { this.pending.delete(id); clearTimeout(timer); reject(e); }
     });
+    return { id, promise };
+  }
+  request(method, params, timeout = 0) { return this._request(method, params, timeout).promise; }
+
+  /** Abandons an unresponsive session/prompt after its cancel grace period: isolates late callbacks and asks. */
+  abandonPrompt(sid, reason = 'The agent did not stop after cancel.') {
+    const active = this.activePrompts.get(sid);
+    if (!active) return null;
+    active.abandon(reason);
+    return { execId: active.execId, rpcId: active.rpcId };
   }
 
   failAll(e) {
@@ -325,6 +390,14 @@ export class BridgeCore {
 
   onAgent(msg) {
     if (msg.id !== undefined && msg.id !== null && !msg.method) {          // a response to one of ours
+      const ab = this.abandonedRpcs.get(msg.id);
+      if (ab) {
+        this.abandonedRpcs.delete(msg.id);
+        if (this.isolatedSessions.get(ab.sid)?.execId === ab.execId) this.isolatedSessions.delete(ab.sid);
+        this.log('bridge', `Ignored late response from cancelled execution ${ab.execId}.`);
+        this.team?.onAbandonedSettled?.(ab.sid, ab.execId);
+        return;
+      }
       const p = this.pending.get(msg.id);
       if (!p) return;
       this.pending.delete(msg.id);
@@ -349,6 +422,13 @@ export class BridgeCore {
     const reply = (result, error) => { try { this.write(error ? { jsonrpc: '2.0', id: msg.id, error } : { jsonrpc: '2.0', id: msg.id, result }); } catch { /* gone */ } };
     if (msg.method === 'session/request_permission') {
       const params = msg.params || {};
+      // an execution that ignored cancel is isolated: every late permission request is refused without asking the creator
+      if (params.sessionId && this.isolatedSessions.has(params.sessionId)) {
+        const opts = Array.isArray(params.options) ? params.options : [];
+        const no = opts.find((o) => o.kind === 'reject_once') || opts.find((o) => String(o.kind).startsWith('reject'));
+        reply({ outcome: no ? { outcome: 'selected', optionId: no.optionId } : { outcome: 'cancelled' } });
+        return;
+      }
       // during a team task, a write outside the member's folders is turned down without asking
       const no = this.team?.filterAsk(params);
       if (no && !no.warn) {
@@ -391,6 +471,7 @@ export class BridgeCore {
   onUpdate(params) {
     const id = params.sessionId, u = params.update;
     if (!id || !u || typeof u.sessionUpdate !== 'string') return;
+    if (this.isolatedSessions.has(id)) return;
     const s = this.session(id);
     let meta = false;
     switch (u.sessionUpdate) {
@@ -623,12 +704,44 @@ export class BridgeCore {
       if (first) s.title = String(first.text).replace(/[*_`#>~]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 80);
       else if (record.some((b) => b?.type === 'image')) s.title = 'Image';
     }
+    const execId = 'ex' + this.nextExec++;
     s.running = true; s.stopReason = null; s.updatedAt = Date.now(); this.emitSession(s);
+    const { id: rpcId, promise } = this._request('session/prompt', { ...(o.params || {}), sessionId: sid, prompt: send });
+    let abandoned = false;
+    let settleAbandon;
+    const race = new Promise((resolve) => { settleAbandon = resolve; });
+    this.activePrompts.set(sid, {
+      execId,
+      rpcId,
+      abandon: (reason) => {
+        if (abandoned) return false;
+        abandoned = true;
+        this.activePrompts.delete(sid);
+        this.pending.delete(rpcId);
+        this.abandonedRpcs.set(rpcId, { sid, execId });
+        this.isolatedSessions.set(sid, { execId, reason });
+        this.dropAsks(sid);
+        if (this.sessions.get(sid) === s) {
+          s.running = false; s.stopReason = 'unresponsive';
+          this.record(sid, { sessionUpdate: '_turn_end', stopReason: 'unresponsive', error: reason });
+          this.emitSession(s);
+        }
+        settleAbandon({ error: Object.assign(new Error(reason), { unresponsive: true }), stopReason: 'unresponsive', unresponsive: true, execId });
+        return true;
+      },
+    });
     try {
-      const result = await this.request('session/prompt', { ...(o.params || {}), sessionId: sid, prompt: send });
-      this.after('session/prompt', { sessionId: sid }, result);
-      return { result, stopReason: s.stopReason };
-    } catch (e) {
+      const out = await Promise.race([
+        promise.then((result) => ({ ok: true, result }), (error) => ({ ok: false, error })),
+        race.then((ab) => ({ abandoned: true, ab })),
+      ]);
+      if (out.abandoned) return out.ab;
+      this.activePrompts.delete(sid);
+      if (out.ok) {
+        this.after('session/prompt', { sessionId: sid }, out.result);
+        return { result: out.result, stopReason: s.stopReason };
+      }
+      const e = out.error;
       if (this.sessions.get(sid) === s) {
         s.running = false; s.stopReason = 'error';
         this.record(sid, { sessionUpdate: '_turn_end', stopReason: 'error', error: e?.rpc?.message || String(e?.message || e), code: e?.rpc?.code ?? null, log: e?.rpc?.log || this.stderr.slice(-12) });
@@ -636,6 +749,8 @@ export class BridgeCore {
       }
       this.team?.onTurnEnd(sid, 'error', e);
       return { error: e, stopReason: 'error' };
+    } finally {
+      if (this.activePrompts.get(sid)?.execId === execId) this.activePrompts.delete(sid);
     }
   }
 
@@ -715,6 +830,13 @@ export function winCommandLine(command, args) {
     return '"' + a.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1') + '"';
   };
   return [q(command), ...args.map(q)].join(' ');
+}
+
+function isMissingWinCommand(command) {
+  const cmd = String(command || '').trim();
+  if (!cmd) return true;
+  if (/[\\/]/.test(cmd)) return !existsSync(cmd);
+  try { return spawnSync('where.exe', [cmd], { windowsHide: true }).status === 1; } catch { return false; }
 }
 
 export function splitCommand(s) {

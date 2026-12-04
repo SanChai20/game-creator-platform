@@ -59,6 +59,8 @@ export interface User {
 export interface Project {
   id: string; owner_id: string; slug: string; title: string; tagline: string; description: string; tags: string; controls: string;
   status: 'draft' | 'live' | 'offline' | 'removed'; live_version: number | null; preview_version: number | null; next_version: number;
+  /** Which publish attempt currently owns live_version (migration 0076): guards conditional rollback and report revival. */
+  live_attempt?: string | null;
   /** "require-corp" when the live or preview version needs cross-origin isolation (migration 0072); devices: JSON array. */
   live_isolation?: string | null; preview_isolation?: string | null; live_devices?: string | null;
   ws_base?: number | null;                      // the version the workspace last matched (migrations/0048_version_sync.sql)

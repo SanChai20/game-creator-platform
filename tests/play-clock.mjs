@@ -12,7 +12,7 @@ import { register } from 'node:module';
 
 register('./ts-hook.mjs', import.meta.url);
 const { checkIn, creditSeconds, openSeconds, sessionStartStmt, MAX_CREDIT_MS } = await import('../src/play-clock.ts');
-const { trialOpenStmts, TRIAL_MIN_CHARGE_S } = await import('../src/trials.ts');
+const { beginTrial, trialOpenStmts, TRIAL_MIN_CHARGE_S } = await import('../src/trials.ts');
 const { playedSeconds } = await import('../src/earnings.ts');
 
 function d1() {
@@ -170,4 +170,69 @@ test('a player adds at most one counted play per game an hour, however many sess
   assert.equal(row(env, "SELECT seconds FROM projects WHERE id = 'g1'").seconds, 135, 'their play time still counts');
   await run('ps4', T0 + 3700_000);
   assert.equal(row(env, "SELECT plays FROM projects WHERE id = 'g1'").plays, 2, 'an hour later it counts again');
+});
+
+test('item 4: trial launch retries charge floor once on dropped response or failed plays insert, while independent tabs charge per launch', async () => {
+  const DB = d1();
+  const env = { DB };
+  DB.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, trial_minutes, live_version, created_at, updated_at) VALUES ('g_paid', 'u_maker', 'paid', 'Paid', 'live', 500, 2, 1, 0, 0)").run();
+  const proj = { id: 'g_paid', price_cents: 500, trial_minutes: 2, live_version: 1 };
+  const settings = { trials_enabled: true, trial_max_minutes: 30 };
+
+  // Helper simulating the exact startPlay trial persistence step from src/routes/api.ts
+  async function commitPlayRow(tr, failPlaysInsert = false) {
+    if (failPlaysInsert) throw new Error('D1 transient write error');
+    const ins = await DB.prepare(
+      'INSERT OR IGNORE INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at, trial, trial_until, login_id, ua) VALUES (?, ?, 1, \'live\', ?, \'player\', ?, ?, 1, ?, NULL, NULL)',
+    ).bind(tr.play_id, proj.id, 'u_p', tr.started_at, tr.started_at, tr.trial_until).run();
+    if (ins.meta.changes > 0) await sessionStartStmt(DB, proj.id, tr.started_at).run();
+    return ins.meta.changes;
+  }
+
+  // 1. Plays insert fails AFTER beginTrial charged 30s -> client retries with SAME launch_key
+  const key1 = 'lk_click_attempt_1';
+  const tr1a = await beginTrial(env, proj, settings, 'u_p', { launchKey: key1, now: T0 });
+  assert.equal(tr1a.remaining_seconds, 120);
+  assert.equal(tr1a.resumed, false);
+  await assert.rejects(() => commitPlayRow(tr1a, true), /transient write error/);
+  assert.equal(row(env, "SELECT seconds FROM trials WHERE user_id = 'u_p'").seconds, 30);
+  assert.equal(row(env, "SELECT COUNT(*) AS n FROM plays WHERE project_id = 'g_paid'").n, 0);
+
+  // Retry 1: same launch_key recovers exact play_id & 120s remaining with ZERO second deduction, then writes plays row once
+  const tr1b = await beginTrial(env, proj, settings, 'u_p', { launchKey: key1, now: T0 + 100 });
+  assert.equal(tr1b.resumed, true);
+  assert.equal(tr1b.play_id, tr1a.play_id);
+  assert.equal(tr1b.remaining_seconds, 120);
+  assert.equal(await commitPlayRow(tr1b, false), 1);
+  assert.equal(row(env, "SELECT seconds FROM trials WHERE user_id = 'u_p'").seconds, 30, 'floor charged only once');
+  assert.equal(row(env, "SELECT sessions FROM trials WHERE user_id = 'u_p'").sessions, 1);
+  assert.equal(row(env, "SELECT COUNT(*) AS n FROM plays WHERE project_id = 'g_paid'").n, 1);
+  assert.equal(row(env, "SELECT sessions FROM game_daily WHERE project_id = 'g_paid'").sessions, 1);
+
+  // 2. Response lost AFTER plays insert succeeded -> retry with SAME launch_key recovers same session without charging or double-counting
+  const tr1c = await beginTrial(env, proj, settings, 'u_p', { launchKey: key1, now: T0 + 200 });
+  assert.equal(tr1c.resumed, true);
+  assert.equal(tr1c.play_id, tr1a.play_id);
+  assert.equal(tr1c.remaining_seconds, 120);
+  assert.equal(await commitPlayRow(tr1c, false), 0, 'INSERT OR IGNORE does not duplicate plays or daily session count');
+  assert.equal(row(env, "SELECT seconds FROM trials WHERE user_id = 'u_p'").seconds, 30, 'still charged only 30s');
+  assert.equal(row(env, "SELECT sessions FROM trials WHERE user_id = 'u_p'").sessions, 1);
+  assert.equal(row(env, "SELECT COUNT(*) AS n FROM plays WHERE project_id = 'g_paid'").n, 1);
+  assert.equal(row(env, "SELECT sessions FROM game_daily WHERE project_id = 'g_paid'").sessions, 1);
+
+  // 3. Second independent tab clicks Play -> generates a distinct launch_key -> obeys original per-launch trial timing rules!
+  const key2 = 'lk_tab_two_launch';
+  const tr2 = await beginTrial(env, proj, settings, 'u_p', { launchKey: key2, now: T0 + 500 });
+  assert.equal(tr2.resumed, false);
+  assert.notEqual(tr2.play_id, tr1a.play_id);
+  assert.equal(tr2.remaining_seconds, 90, 'independent second session gets 90s remaining after first 30s floor');
+  assert.equal(row(env, "SELECT seconds FROM trials WHERE user_id = 'u_p'").seconds, 60);
+  assert.equal(row(env, "SELECT sessions FROM trials WHERE user_id = 'u_p'").sessions, 2);
+
+  // 4. Exhausted trial refuses new launch_key without inserting trial_launches
+  await beginTrial(env, proj, settings, 'u_p', { launchKey: 'lk_tab_three_99', now: T0 + 600 });
+  await beginTrial(env, proj, settings, 'u_p', { launchKey: 'lk_tab_four_999', now: T0 + 700 });
+  assert.equal(row(env, "SELECT seconds FROM trials WHERE user_id = 'u_p'").seconds, 120);
+  await assert.rejects(() => beginTrial(env, proj, settings, 'u_p', { launchKey: 'lk_tab_five_over', now: T0 + 800 }), /free trial is used up/);
+  assert.equal(row(env, "SELECT COUNT(*) AS n FROM trial_launches WHERE launch_key = 'lk_tab_five_over'").n, 0);
 });

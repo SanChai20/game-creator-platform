@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { BridgeCore } from '../acp-bridge/core.mjs';
 import { TEAM_TOOLS, TEAM_TOOL_NAMES, TeamAgent, briefing, checkSubmit, clarificationRequest, commandOf, consultAnswer, consultPrompt, consultReport, costDelta, defang, gitChanged, gitSnapshot, inScope, relPath, report, RISKY_COMMAND, tail, taskMetrics, taskPrompt, writtenPaths } from '../acp-bridge/team.mjs';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 register('./ts-hook.mjs', import.meta.url);
 const T = await import('../src/acp-team.ts');
 
@@ -693,7 +693,7 @@ test('git audit (Task 1.3): what a command changed outside the member\'s folders
   // deleted, and the file that was already changed changed again
   core.prompt = async (sid) => {
     writeFileSync(join(dir, 'assets/b.png'), 'b'); writeFileSync(join(dir, 'src/hack.js'), 'h');
-    execFileSync('git', ['rm', '-q', '--cached', 'src/game.js'], { cwd: dir }); execFileSync('rm', [join(dir, 'src/game.js')]);
+    execFileSync('git', ['rm', '-q', '--cached', 'src/game.js'], { cwd: dir }); rmSync(join(dir, 'src/game.js'));
     writeFileSync(join(dir, 'src/old.js'), 'changed again, longer than before');
     await m.tool('task_submit', { status: 'done', summary: 'art', files: ['assets/b.png'] });
     return { stopReason: 'end_turn' };
@@ -1278,7 +1278,7 @@ test('Phase 3 prompts: contracts reach the lead, every task and every consult; c
   // the tools: team_review is listed, and team_dispatch and team_board take the new fields
   assert.ok(TEAM_TOOL_NAMES.includes('team_review'));
   const tool = (n) => TEAM_TOOLS.find((x) => x.name === n).inputSchema.properties;
-  assert.deepEqual(Object.keys(tool('team_dispatch')).sort(), ['acceptance_criteria', 'depends_on', 'require_review', 'revises', 'task', 'title', 'to', 'write_scope']);
+  assert.deepEqual(Object.keys(tool('team_dispatch')).sort(), ['acceptance_criteria', 'depends_on', 'op_id', 'operation_id', 'require_review', 'required_criteria', 'revises', 'task', 'title', 'to', 'write_scope']);
   assert.deepEqual(tool('team_review').decision.enum, ['approve', 'request_changes']);
   assert.ok(tool('team_board').contract && tool('team_board').risk && tool('team_board').consult_id);
 });
@@ -1415,4 +1415,210 @@ test('read-only members (2.1.0): any change git sees during the task is reported
   assert.deepEqual(end.result.files, ['assets/b.png']);
   assert.deepEqual(end.result.outside, ['assets/b.png']);
   assert.match(report(roView(), { ...tk('tk1', 'in_review'), result: end.result }), /Wrote outside its folders: assets\/b\.png/);
+});
+
+test('item 6: normal cancel releases slot without restart; ignoring cancel recycles dedicated process and runs tk2', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'acp-item6-'));
+  const hub = new Hub();
+  const lead = await agent(hub, 'claude', 'Claude', cwd);
+  const codex = await agent(hub, 'codex', 'Codex', cwd);
+  codex.core.team.cancelGraceMs = 80;
+  try {
+    // 1. Normal cancel: honours session/cancel, process PID unchanged, next task runs cleanly
+    const pid0 = codex.core.proc.pid;
+    const t1 = T.dispatch(hub.team, hub.live(), 'claude', { to: 'codex', task: 'slow' }, Date.now()).task;
+    const t2 = T.dispatch(hub.team, hub.live(), 'claude', { to: 'codex', task: 'report after normal cancel' }, Date.now()).task;
+    codex.core.onView({ type: 'task', task: structuredClone(t1), now: Date.now() });
+    codex.core.onView({ type: 'task', task: structuredClone(t2), now: Date.now() });
+    await until(() => hub.team.tasks.find((x) => x.id === t1.id)?.status === 'running', 5000, 't1 running');
+    codex.core.onView({ type: 'task_cancel', taskId: t1.id, status: 'cancelled' });
+    await until(() => hub.team.tasks.find((x) => x.id === t1.id)?.status === 'cancelled', 5000, 't1 cancelled');
+    await until(() => hub.team.tasks.find((x) => x.id === t2.id)?.status === 'in_review', 5000, 't2 done after normal cancel');
+    assert.equal(codex.core.proc.pid, pid0, 'honouring cancel does not restart the agent process');
+
+    // 2. Agent ignores cancel on dedicated team process: grace period fires -> old proc confirmed stopped & recycled -> tk4 runs
+    const pidBefore = codex.core.proc.pid;
+    const t3 = T.dispatch(hub.team, hub.live(), 'claude', { to: 'codex', task: 'ignore_cancel hang' }, Date.now()).task;
+    const t4 = T.dispatch(hub.team, hub.live(), 'claude', { to: 'codex', task: 'report recovered after hang' }, Date.now()).task;
+    codex.core.onView({ type: 'task', task: structuredClone(t3), now: Date.now() });
+    codex.core.onView({ type: 'task', task: structuredClone(t4), now: Date.now() });
+    await until(() => hub.team.tasks.find((x) => x.id === t3.id)?.status === 'running', 5000, 't3 running');
+    codex.core.onView({ type: 'task_cancel', taskId: t3.id, status: 'cancelled' });
+    const done3 = await until(() => {
+      const x = hub.team.tasks.find((y) => y.id === t3.id);
+      return x && x.status === 'cancelled' ? x : null;
+    }, 5000, 't3 isolated terminal state');
+    assert.match(done3.note, /did not stop after cancel/i);
+    const done4 = await until(() => {
+      const x = hub.team.tasks.find((y) => y.id === t4.id);
+      return x && x.status === 'in_review' ? x : null;
+    }, 8000, 't4 runs on recycled process');
+    assert.notEqual(codex.core.proc.pid, pidBefore, 'dedicated process was recycled before running next task');
+    assert.equal(codex.core.lastStopConfirmed, true, 'previous process stop was confirmed');
+    assert.match(done4.result.summary, /recovered after hang/);
+  } finally {
+    stop(lead, codex);
+  }
+});
+
+test('item 6: shared bridge with active human session keeps human alive, isolates late asks/replies, then resumes tk2', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'acp-item6-shared-'));
+  const hub = new Hub();
+  const lead = await agent(hub, 'claude', 'Claude', cwd);
+  const codex = await agent(hub, 'codex', 'Codex', cwd);
+  codex.core.team.cancelGraceMs = 60;
+  try {
+    // Open an active human session on codex (non-team session)
+    const created = await codex.rpc('session/new', {});
+    const humanSid = created.result.sessionId;
+    assert.equal(codex.core.hasHumanSessions(), true);
+    const pid0 = codex.core.proc.pid;
+
+    // t1 ignores cancel for 300ms, then fires a late permission request and late reply
+    const t1 = T.dispatch(hub.team, hub.live(), 'claude', { to: 'codex', task: 'ignore_cancel 300 ask_late' }, Date.now()).task;
+    const t2 = T.dispatch(hub.team, hub.live(), 'claude', { to: 'codex', task: 'report after shared settle' }, Date.now()).task;
+    codex.core.onView({ type: 'task', task: structuredClone(t1), now: Date.now() });
+    codex.core.onView({ type: 'task', task: structuredClone(t2), now: Date.now() });
+    await until(() => hub.team.tasks.find((x) => x.id === t1.id)?.status === 'running', 5000, 't1 running');
+
+    // Cancel t1: grace period (60ms) fires before mock's 300ms late ask/reply
+    codex.core.onView({ type: 'task_cancel', taskId: t1.id, status: 'cancelled' });
+    await until(() => codex.core.team.executorBlocked !== null, 3000, 'executor quarantined');
+    assert.equal(codex.core.proc.pid, pid0, 'shared process was NOT killed');
+    assert.ok(codex.sent.some((m) => m.type === 'team_executor_state' && m.blocked === true), 'hub informed of blocked executor');
+    assert.equal(hub.team.tasks.find((x) => x.id === t2.id)?.status, 'queued', 'tk2 waits while stuck turn has not settled');
+
+    // Human session continues working uninterrupted during quarantine (stepping in on the member's human session)!
+    const humanReply = await codex.rpc('session/prompt', { sessionId: humanSid, prompt: [{ type: 'text', text: 'ping human' }], _intervene: true });
+    assert.equal(humanReply.error, undefined);
+    assert.equal(humanReply.result.stopReason, 'end_turn');
+
+    // Wait for t1's late ask & late reply to arrive and be isolated -> executor unblocks -> t2 runs!
+    const done2 = await until(() => {
+      const x = hub.team.tasks.find((y) => y.id === t2.id);
+      return x && x.status === 'in_review' ? x : null;
+    }, 5000, 't2 resumes after stuck turn settles');
+    assert.equal(codex.core.proc.pid, pid0, 'still the same process throughout');
+    assert.equal(codex.core.team.executorBlocked, null, 'quarantine cleared');
+    assert.ok(codex.sent.some((m) => m.type === 'team_executor_state' && m.blocked === false));
+    // Verify the late permission request from the isolated execution NEVER reached views as an ask!
+    assert.equal(codex.sent.filter((m) => m.type === 'ask').length, 0, 'late permission request was refused internally');
+    assert.match(done2.result.summary, /after shared settle/);
+  } finally {
+    stop(lead, codex);
+  }
+});
+
+test('item 7: offline clarification reply recovers once, ignores duplicate replay and stale older clarification replies', async () => {
+  let clock = 100_000;
+  const core = fakeCore({ cwd: '/g' });
+  const m = new TeamAgent(core, { now: () => clock });
+  const s1 = { sessionId: 's1', attached: true, running: false };
+  core.sessions.set('s1', s1);
+  m.sid = 's1';
+
+  let ask1Resolved = 0, ask2Resolved = 0;
+  let releaseAsk1, releaseAsk2;
+  const asked1 = new Promise((r) => { releaseAsk1 = r; });
+  const asked2 = new Promise((r) => { releaseAsk2 = r; });
+  let secondWaitResult = null;
+  let staleCl1Answer = null;
+
+  core.prompt = async () => {
+    // Question 1: answered while offline
+    const p1 = m.tool('task_ask_lead', { question: 'Color?' });
+    releaseAsk1();
+    const ans1 = await p1;
+    ask1Resolved++;
+    staleCl1Answer = ans1;
+
+    // Question 2: stays open while stale reply for cl1 arrives!
+    const p2 = m.tool('task_ask_lead', { question: 'Size?' });
+    releaseAsk2();
+    secondWaitResult = await p2;
+    ask2Resolved++;
+
+    await m.tool('task_submit', { status: 'done', summary: 'Finished both clarifications', files: [] });
+    return { stopReason: 'end_turn' };
+  };
+
+  const task = tk('tk1', 'queued', { deadline: clock + 60_000 });
+  m.onHub({ type: 'team_state', you: 'codex', role: 'member', team: view([task]), now: clock });
+  m.onHub({ type: 'task', task, now: clock });
+  await asked1;
+
+  const req1 = await until(() => core.sent.find((x) => x.type === 'task_clarify'), 2000, 'clarify 1');
+  m.onHub({ type: 'team_reply', id: req1.id, ok: true, clarification: { id: 'cl1' }, deadline: clock + 300_000, now: clock });
+  await until(() => m.clarifyWaiters.has('cl1'), 2000, 'waiting cl1');
+  assert.equal(m.current.timer, null, 'execution timer paused while waiting');
+
+  // Reconnect reports waitingClarifications
+  core.sent.length = 0;
+  m.resync();
+  const held = core.sent.find((x) => x.type === 'tasks_held');
+  assert.deepEqual(held.waitingClarifications, [{ taskId: 'tk1', clarificationId: 'cl1' }]);
+
+  // Answer arrived while offline: BOTH snapshot (team_state) AND replayed clarification_reply arrive, plus a duplicate replay
+  clock += 10_000;
+  const answeredSnap = { ...task, status: 'running', deadline: clock + 300_000, clarifications: [{ id: 'cl1', askedAt: 100_000, question: 'Color?', options: [], answeredAt: clock, answeredBy: 'creator', answer: 'Blue' }] };
+  m.onHub({ type: 'team_state', you: 'codex', role: 'member', team: view([answeredSnap]), now: clock });
+  // duplicate direct clarification_reply twice
+  m.onHub({ type: 'clarification_reply', taskId: 'tk1', clarificationId: 'cl1', answer: 'Blue', by: 'creator', deadline: clock + 300_000, now: clock });
+  m.onHub({ type: 'clarification_reply', taskId: 'tk1', clarificationId: 'cl1', answer: 'Blue', by: 'creator', deadline: clock + 300_000, now: clock });
+
+  await asked2;
+  assert.equal(ask1Resolved, 1, 'cl1 resolved exactly once');
+  assert.match(staleCl1Answer, /Blue/);
+  assert.equal(m.current.pausedMs, 10_000, 'wait time excluded from working duration');
+
+  // Now ask cl2
+  const req2 = await until(() => core.sent.filter((x) => x.type === 'task_clarify').at(-1), 2000, 'clarify 2');
+  const cl2Deadline = clock + 600_000;
+  m.onHub({ type: 'team_reply', id: req2.id, ok: true, clarification: { id: 'cl2' }, deadline: cl2Deadline, now: clock });
+  await until(() => m.clarifyWaiters.has('cl2'), 2000, 'waiting cl2');
+
+  // Stale reply for cl1 arrives AFTER cl2 started waiting: must NOT unlock cl2 or overwrite cl2's deadline!
+  m.onHub({ type: 'clarification_reply', taskId: 'tk1', clarificationId: 'cl1', answer: 'Stale Red', by: 'claude', deadline: clock + 5_000, now: clock });
+  await sleep(30);
+  assert.equal(ask2Resolved, 0, 'cl2 must stay waiting');
+  assert.equal(m.current.pendingQ, 'cl2');
+  assert.equal(m.current.localDeadline, cl2Deadline, 'stale cl1 reply must not overwrite cl2 deadline');
+
+  // Now answer cl2 properly
+  const resumedDeadline = clock + 900_000;
+  m.onHub({ type: 'clarification_reply', taskId: 'tk1', clarificationId: 'cl2', answer: '64px', by: 'claude', deadline: resumedDeadline, now: clock });
+  const done = await until(() => core.sent.find((x) => x.type === 'task_update' && x.status === 'done'), 2000, 'task done');
+  assert.equal(ask2Resolved, 1);
+  assert.match(secondWaitResult, /64px/);
+  assert.equal(done.result.summary, 'Finished both clarifications');
+});
+
+test('design rec 2: read-only mode turns down permission-asking edits before write, and flags post-hoc activity from non-asking adapters', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'acp-ro-modes-'));
+  const hub = new Hub();
+  const lead = await agent(hub, 'claude', 'Claude', cwd);
+  const codex = await agent(hub, 'codex', 'Codex', cwd);
+  hub.configure({ op: 'member', member: 'codex', readonly: true });
+  try {
+    // 1. Asking adapter ("write assets/a.js"): bridge intercepts session/request_permission and denies BEFORE write
+    const tAsk = T.dispatch(hub.team, hub.live(), 'claude', { to: 'codex', task: 'write assets/a.js' }, Date.now()).task;
+    codex.core.onView({ type: 'task', task: structuredClone(tAsk), now: Date.now() });
+    const doneAsk = await until(() => {
+      const x = hub.team.tasks.find((y) => y.id === tAsk.id);
+      return x && x.status === 'blocked' ? x : null;
+    }, 5000, 'asking adapter denied');
+    assert.match(doneAsk.note, /Turned down \(a read-only member\): assets\/a\.js/);
+    assert.equal(codex.sent.filter((m) => m.type === 'ask').length, 0, 'creator was not asked; bridge rejected automatically');
+
+    // 2. Non-asking / auto activity-only adapter ("quietly assets/b.js"): no permission ask, write reported after the fact and flagged
+    const tQuiet = T.dispatch(hub.team, hub.live(), 'claude', { to: 'codex', task: 'quietly assets/b.js' }, Date.now()).task;
+    codex.core.onView({ type: 'task', task: structuredClone(tQuiet), now: Date.now() });
+    const doneQuiet = await until(() => {
+      const x = hub.team.tasks.find((y) => y.id === tQuiet.id);
+      return x && x.status === 'in_review' ? x : null;
+    }, 5000, 'activity-only adapter flagged');
+    assert.ok(doneQuiet.result.outside.includes('assets/b.js'), 'post-hoc reported edit is flagged as outside');
+  } finally {
+    stop(lead, codex);
+  }
 });

@@ -1,9 +1,10 @@
 // Finds every translatable string in the web app: t('English', '简体中文'[, vars]) and count(n, 'one', 'many', '简体中文').
 // Used by tests/i18n.mjs (every string must exist in every language) and by `node scripts/i18n-scan.mjs` (prints what is missing).
 import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join, relative, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const ROOT = new URL('..', import.meta.url).pathname;
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
 function files(dir) {
   return readdirSync(dir).flatMap((f) => { const p = join(dir, f); return statSync(p).isDirectory() ? (f === 'i18n' ? [] : files(p)) : /\.tsx?$/.test(f) ? [p] : []; });
@@ -64,7 +65,7 @@ export function scan() {
   return { keys, server, problems };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const { keys, server, problems } = scan();
   const mode = process.argv[2];
   if (mode === '--dump') { console.log(JSON.stringify({ keys: Object.fromEntries([...keys].map(([k, v]) => [k, v.zh])), server: [...server.keys()] }, null, 1)); process.exit(0); }

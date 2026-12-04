@@ -1,6 +1,6 @@
 // HearthCade 2027 · Key Colour Library page (`/library`)
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { ago, api, CoverImg, Fail, Link, local, num, playTime, shown, t, useAct, useData, type GameCard } from '../lib';
+import { ago, api, CoverImg, Fail, Link, num, playTime, shown, t, useAct, useData, type GameCard } from '../lib';
 import { WishlistSection } from '../wishlist-ui';
 import { Button, Chip, EmptyState, Icon, keyStyle, ListPager } from '../ui';
 import { Skeleton, SkT } from '../ui/skeleton';
@@ -37,31 +37,43 @@ export function Library() {
   const [counts, setCounts] = useState<Record<Filter, number>>({ all: 0, bought: 0, added: 0 });
   const [ownBusy, setOwnBusy] = useState(false);
   const [qText, setQText] = useState('');
+  const [debouncedQ, setDebouncedQ] = useState('');
   const [view, setView] = useState<View>('all');
+  const ownSeq = useRef(0), contSeq = useRef(0), didInitQ = useRef(false);
+
+  useEffect(() => {
+    const h = setTimeout(() => setDebouncedQ(qText.trim()), 180);
+    return () => clearTimeout(h);
+  }, [qText]);
 
   useEffect(() => {
     if (!data) return;
-    setPlayedList(data.games);
-    setContTotal(data.total ?? data.games.length);
-    setContPage(1);
+    if (!debouncedQ) {
+      setPlayedList(data.games);
+      setContTotal(data.total ?? data.games.length);
+      setContPage(1);
+    }
     if (data.counts) setCounts(data.counts);
-    if (data.owned && filter === 'all' && ownPage === 1) {
+    if (data.owned && filter === 'all' && ownPage === 1 && !debouncedQ) {
       setOwned(data.owned.games);
       setOwnTotal(data.owned.total ?? data.counts?.all ?? data.owned.games.length);
     }
   }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const loadContinue = async (p: number, scroll = false) => {
+  const loadContinue = async (p: number, scroll = false, q = debouncedQ) => {
+    const n = ++contSeq.current;
     setBusy(true);
     try {
-      const r = await api<Page<ContinueGame>>(`/me/continue?page=${p}&per_page=${CONT_PER}`);
+      const qs = q ? `&q=${encodeURIComponent(q)}` : '';
+      const r = await api<Page<ContinueGame>>(`/me/continue?page=${p}&per_page=${CONT_PER}${qs}`);
+      if (n !== contSeq.current) return;
       const maxP = Math.max(1, r.pages || 1);
-      if (p > maxP) { await loadContinue(maxP, false); return; }
+      if (p > maxP) { await loadContinue(maxP, false, q); return; }
       setContPage(p);
       setPlayedList(r.games);
       setContTotal(r.total ?? r.games.length);
       if (scroll) contRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    } finally { setBusy(false); }
+    } finally { if (n === contSeq.current) setBusy(false); }
   };
 
   const hideOnServer = useHide(() => { void loadContinue(contPage); });
@@ -71,20 +83,31 @@ export function Library() {
     hideOnServer(slug);
   };
 
-  const loadOwned = async (f: Filter, p: number, scroll = false) => {
+  const loadOwned = async (f: Filter, p: number, scroll = false, q = debouncedQ) => {
+    const n = ++ownSeq.current;
     setOwnBusy(true);
     try {
-      const r = await api<Page<OwnedGame> & { counts?: Record<Filter, number> }>(`/me/library/games?filter=${f}&page=${p}&per_page=${OWN_PER}`);
+      const qs = q ? `&q=${encodeURIComponent(q)}` : '';
+      const r = await api<Page<OwnedGame> & { counts?: Record<Filter, number> }>(`/me/library/games?filter=${f}&page=${p}&per_page=${OWN_PER}${qs}`);
+      if (n !== ownSeq.current) return;
       const maxP = Math.max(1, r.pages || 1);
-      if (p > maxP) { await loadOwned(f, maxP, false); return; }
+      if (p > maxP) { await loadOwned(f, maxP, false, q); return; }
       setFilter(f);
       setOwnPage(p);
       setOwned(r.games);
       if (r.counts) setCounts(r.counts);
       setOwnTotal(r.total ?? r.games.length);
       if (scroll) ownRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    } finally { setOwnBusy(false); }
+    } finally { if (n === ownSeq.current) setOwnBusy(false); }
   };
+
+  // Search across all pages on the server and reset to page 1 whenever the query changes.
+  useEffect(() => {
+    if (!data) return;
+    if (!didInitQ.current) { didInitQ.current = true; if (!debouncedQ) return; }
+    if (view === 'recent') void loadContinue(1, false, debouncedQ);
+    else if (view === 'all' || view === 'bought' || view === 'added') void loadOwned(view, 1, false, debouncedQ);
+  }, [debouncedQ]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const remove = (g: OwnedGame) => act('rm' + g.slug, async () => {
     await api(`/me/library/${encodeURIComponent(g.slug)}`, { method: 'DELETE' });
@@ -95,18 +118,22 @@ export function Library() {
   if (error && !data) return <Fail error={error} retry={reload} />;
   if (loading && !data) return <LibrarySkeleton />;
 
-  const needle = qText.trim().toLowerCase();
-  const played = (playedList ?? data!.games).filter((g) => !needle || local(g, 'title').toLowerCase().includes(needle));
-  const kept = (owned ?? data!.owned?.games ?? []).filter((g) => !needle || local(g, 'title').toLowerCase().includes(needle));
-  const hasCont = contTotal > 0 || (playedList ?? data!.games).length > 0;
+  const played = playedList ?? data!.games;
+  const kept = owned ?? data!.owned?.games ?? [];
+  const hasCont = (data!.total ?? data!.games.length) > 0 || played.length > 0;
   const hasOwn = counts.all > 0;
-  const lead = (playedList ?? data!.games)[0] ? shown((playedList ?? data!.games)[0]) : null;
-  const side = (playedList ?? data!.games).slice(1, 3);
+  const heroGames = data!.games;
+  const lead = heroGames[0] ? shown(heroGames[0]) : null;
+  const side = heroGames.slice(1, 3);
   const seconds = data!.games.reduce((a, g) => a + (g.progress?.seconds || 0), 0);
   const wishN = wish?.games.length || 0;
   const pick = (v: View) => {
     setView(v);
-    if (v === 'all' || v === 'bought' || v === 'added') { if (v !== filter || ownPage !== 1) void loadOwned(v, 1); }
+    if (v === 'all' || v === 'bought' || v === 'added') {
+      void loadOwned(v, 1, false, debouncedQ);
+    } else if (v === 'recent') {
+      void loadContinue(1, false, debouncedQ);
+    }
   };
   const chips: [View, string, number | null][] = [
     ['all', t('All', '全部'), counts.all],
@@ -173,13 +200,17 @@ export function Library() {
         </div>
 
         {view === 'wishlist' ? (
-          <WishlistSection bare />
+          <WishlistSection bare query={qText} />
         ) : view === 'recent' ? (
           <>
-            <div className="hc-col" style={{ gap: 16 }} aria-busy={busy}>
-              {played.map((g) => <ContinueCard key={g.id} g={g} onHide={hide} />)}
-            </div>
-            <ListPager page={contPage} total={contTotal} perPage={CONT_PER} onPage={(p) => void loadContinue(p, true)} />
+            {played.length ? (
+              <div className="hc-col" style={{ gap: 16 }} aria-busy={busy}>
+                {played.map((g) => <ContinueCard key={g.id} g={g} onHide={hide} />)}
+              </div>
+            ) : (
+              <p className="hc-mute">{t('No matching games in your library.', '游戏库里没有匹配的游戏。')}</p>
+            )}
+            <ListPager page={contPage} total={contTotal} perPage={CONT_PER} onPage={(p) => void loadContinue(p, true, debouncedQ)} />
           </>
         ) : hasOwn ? (
           <>

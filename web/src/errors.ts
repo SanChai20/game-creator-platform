@@ -456,6 +456,8 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "api.not_for_sale": (p) => t("This game is not for sale right now.", "这款游戏目前不出售。", p),
   "api.payout_in_use": (p) => t("This payout account is already in use, so its country cannot be changed. Contact support to move it.", "此收款账户已在使用中，无法更改国家/地区。如需迁移，请联系客服。", p),
   "api.voter_wait": (p) => t("New accounts can rate and vote after 3 days, or after their first purchase. You can still play.", "新账户需满 3 天或完成首次购买后才能评分和投票。你仍然可以游玩。", p),
+  "api.admin_only": (p) => t("Only administrator accounts can sign in here.", "仅管理员账户可在此登录。", p),
+  "api.cover_failed_validation": (p) => t("The cover failed validation: {notes}", "封面未通过校验：{notes}", p),
 };
 
 /** The message for an error key in the current language, or null for a key this build does not know. */

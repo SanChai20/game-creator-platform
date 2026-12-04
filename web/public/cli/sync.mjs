@@ -36,7 +36,7 @@ async function call(url, init) {
     const r = await fetch(url, init).catch((e) => ({ ok: false, status: 0, text: async () => String(e) }));
     if (r.ok) return r.json();
     const body = await r.text();
-    if (attempt < 3 && (r.status === 0 || r.status === 409 || r.status >= 500) && !init?.body?.pipe && !(init?.body instanceof ReadableStream)) { await new Promise((w) => setTimeout(w, 1000 * 2 ** attempt)); continue; }
+    if (attempt < 3 && (r.status === 0 || (r.status === 409 && !/stale_plan/.test(body)) || r.status >= 500) && !init?.body?.pipe && !(init?.body instanceof ReadableStream)) { await new Promise((w) => setTimeout(w, 1000 * 2 ** attempt)); continue; }
     // the upload URL is a key to the project until it expires: it is never printed (a CI log is read by many)
     throw new Error(`${init?.method || 'GET'} ${url.split('?')[0].replace(/\/api\/upload\/[^/]+/, '/api/upload/…')} failed (${r.status}): ${body.slice(0, 400)}`);
   }

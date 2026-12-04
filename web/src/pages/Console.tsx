@@ -173,6 +173,13 @@ export function Console() {
                         <StatusBadge status={p.status} />
                         <span>
                           {p.live_version ? `v${p.live_version}` : p.preview_version ? `${t('preview', '预览')} v${p.preview_version}` : t('not published', '未发布')}
+                          {p.live_version && p.preview_version && p.preview_version !== p.live_version && p.preview_check ? (
+                            ` · ${p.preview_check.ok
+                              ? t('candidate v{v} ready', '候选 v{v} 已通过', { v: p.preview_version })
+                              : p.preview_check.pending
+                                ? t('candidate v{v} checking', '候选 v{v} 验证中', { v: p.preview_version })
+                                : t('candidate v{v} failed', '候选 v{v} 失败', { v: p.preview_version })}`
+                          ) : ''}
                           {' · '}{count(p.plays, 'play', 'plays', '次游玩')}
                           {p.price_cents > 0 ? ` · ${price(p.price_cents)}` : ''}
                         </span>
@@ -217,45 +224,66 @@ export function Console() {
               <span className="hc-spacer" />
               {agents.data && agents.data.total > 0 && <Badge tone="accent">{num(agents.data.total)}</Badge>}
             </header>
-            {agents.data?.agents.length ? (
-              <div className="ap-list">
-                {agents.data.agents.map((a) => {
-                  const scoped = a.project_scope === 'selected';
-                  const list = a.projects || [];
-                  return (
-                    <div key={a.id}>
-                      <span className="ap-ic accent"><Icon kind="code" /></span>
-                      <span>
-                        <b>{a.client}</b>
-                        <small>
-                          {scoped
-                            ? (list.length === 1 ? t('1 project', '1 个项目') : t('{n} projects', '{n} 个项目', { n: list.length }))
-                            : t('All projects', '所有项目')}
-                          {' · '}{t('connected', '连接于')} {date(a.created_at)}
-                          {a.expires_at ? ` · ${t('expires', '到期')} ${date(a.expires_at)}` : ''}
-                        </small>
-                        {scoped && list.length > 0 && (
-                          <span className="hc-row wrap" style={{ gap: 6, marginTop: 6 }}>
-                            {list.slice(0, 5).map((p) => (
-                              p.title && p.status !== 'removed'
-                                ? <Link key={p.id} to={`/console/p/${p.id}`} className="hc-badge">{p.title}</Link>
-                                : <span key={p.id} className="hc-badge">{p.title || t('Removed project', '已移除项目')}</span>
-                            ))}
-                            {list.length > 5 && <span className="hc-badge">+{list.length - 5}</span>}
-                          </span>
-                        )}
-                      </span>
-                      <span className="r">
-                        <Button size="sm" variant="danger" onClick={() => revoke(a.id)} disabled={busy === 'rv' + a.id}>{t('Revoke', '撤销')}</Button>
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            ) : agents.loading ? (
+            {agents.error && !agents.data ? (
+              <Notice
+                tone="bad"
+                title={t('Could not load connected agents', '未能加载已连接的智能体')}
+                actions={<Button size="sm" onClick={() => void agents.reload()} disabled={agents.loading}>{t('Retry', '重试')}</Button>}
+              >
+                {agents.error.message}
+              </Notice>
+            ) : agents.loading && !agents.data ? (
               <ConsoleAgentRowsSkeleton />
             ) : (
-              <p className="hc-mute">{t('No agent has access to your account.', '目前没有智能体可以访问你的账户。')}</p>
+              <>
+                {agents.error && agents.data && (
+                  <Notice
+                    tone="warn"
+                    title={t('Could not refresh connected agents', '刷新已连接智能体失败')}
+                    actions={<Button size="sm" onClick={() => void agents.reload()} disabled={agents.loading}>{t('Retry', '重试')}</Button>}
+                  >
+                    {agents.error.message}
+                  </Notice>
+                )}
+                {agents.data?.agents.length ? (
+                  <div className="ap-list">
+                    {agents.data.agents.map((a) => {
+                      const scoped = a.project_scope === 'selected';
+                      const list = a.projects || [];
+                      return (
+                        <div key={a.id}>
+                          <span className="ap-ic accent"><Icon kind="code" /></span>
+                          <span>
+                            <b>{a.client}</b>
+                            <small>
+                              {scoped
+                                ? (list.length === 1 ? t('1 project', '1 个项目') : t('{n} projects', '{n} 个项目', { n: list.length }))
+                                : t('All projects', '所有项目')}
+                              {' · '}{t('connected', '连接于')} {date(a.created_at)}
+                              {a.expires_at ? ` · ${t('expires', '到期')} ${date(a.expires_at)}` : ''}
+                            </small>
+                            {scoped && list.length > 0 && (
+                              <span className="hc-row wrap" style={{ gap: 6, marginTop: 6 }}>
+                                {list.slice(0, 5).map((p) => (
+                                  p.title && p.status !== 'removed'
+                                    ? <Link key={p.id} to={`/console/p/${p.id}`} className="hc-badge">{p.title}</Link>
+                                    : <span key={p.id} className="hc-badge">{p.title || t('Removed project', '已移除项目')}</span>
+                                ))}
+                                {list.length > 5 && <span className="hc-badge">+{list.length - 5}</span>}
+                              </span>
+                            )}
+                          </span>
+                          <span className="r">
+                            <Button size="sm" variant="danger" onClick={() => revoke(a.id)} disabled={busy === 'rv' + a.id}>{t('Revoke', '撤销')}</Button>
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="hc-mute">{t('No agent has access to your account.', '目前没有智能体可以访问你的账户。')}</p>
+                )}
+              </>
             )}
             {agents.data && <ListPager flush compact page={agentPage} total={agents.data.total} perPage={AGENT_PER} onPage={setAgentPage} />}
           </section>
@@ -268,12 +296,38 @@ export function Console() {
 const AGENTS = () => t('Connected agents', '已连接的智能体');
 
 function PublishReadinessCard({ projects }: { projects: any[] }) {
-  const target = projects.find((p) => p.status === 'draft' || (p.preview_version && p.preview_version !== p.live_version)) || projects[0];
+  const target = projects.find((p) => p.preview_check && !p.preview_check.ok)
+    || projects.find((p) => p.status === 'draft' || (p.preview_version && p.preview_version !== p.live_version))
+    || projects[0];
   if (!target) return null;
-  const ver = target.preview_version || target.live_version;
+  const pc = target.preview_check as { version: number; status: string; stage: string | null; ok: boolean; pending: boolean; summary: string | null } | null | undefined;
+  const hasCandidate = !!target.preview_version && (!target.live_version || target.preview_version !== target.live_version || !!pc);
+  const candOk = pc ? pc.ok : (!!target.live_version && !target.preview_version);
+  const candTitle = pc
+    ? (pc.ok
+      ? t('Candidate v{v} verified', '候选版本 v{v} 验证通过', { v: pc.version })
+      : pc.pending
+        ? t('Candidate v{v} verifying', '候选版本 v{v} 验证中', { v: pc.version })
+        : t('Candidate v{v} failed verification', '候选版本 v{v} 验证失败', { v: pc.version }))
+    : target.preview_version
+      ? t('Candidate v{v} deployed', '候选版本 v{v} 已部署', { v: target.preview_version })
+      : target.live_version
+        ? t('Browser build deployed', '已部署可预览版本')
+        : t('Browser build deployed', '已部署可预览版本');
+  const candDetail = pc
+    ? (pc.ok
+      ? t('Candidate v{v} passed verification checks', '候选版本 v{v} 已通过验证检查', { v: pc.version })
+      : pc.pending
+        ? (pc.summary || t('Running automated browser checks', '正在运行自动化浏览器验证'))
+        : (pc.summary || t('Verification failed; inspect the report before publishing', '验证失败，发布前请先查看验证报告')))
+    : target.preview_version
+      ? t('Preview v{v} uploaded; check verification status in project', '预览版本 v{v} 已上传，请在项目中查看验证状态', { v: target.preview_version })
+      : target.live_version
+        ? t('Live version v{v} verified', '线上版本 v{v} 已通过验证', { v: target.live_version })
+        : t('Deploy a preview build from your agent', '通过智能体部署预览版本');
   const steps = [
     { ok: !!target.cover, title: t('Cover artwork', '封面图'), detail: target.cover ? t('16:9 cover image attached', '已配置 16:9 封面图') : t('Add a 16:9 cover in project settings', '请在项目设置中添加 16:9 封面') },
-    { ok: !!ver, title: t('Browser build deployed', '已部署可预览版本'), detail: ver ? t('Version v{v} ready in browser', '版本 v{v} 已可在浏览器运行', { v: ver }) : t('Deploy a preview build from your agent', '通过智能体部署预览版本') },
+    { ok: candOk, title: candTitle, detail: candDetail, reportTo: hasCandidate ? `/console/p/${target.id}#versions` : undefined },
     { ok: target.status === 'live' && !!target.live_version, title: t('Published to Play store', '已上架至游玩站'), detail: target.live_version ? t('Live at v{v}', '线上当前版本 v{v}', { v: target.live_version }) : t('Promote preview when checks pass', '验证通过后即可发布上线') },
   ];
   const doneCount = steps.filter((s) => s.ok).length;
@@ -282,11 +336,23 @@ function PublishReadinessCard({ projects }: { projects: any[] }) {
       <header>
         <h3>{t('Publish readiness', '发布就绪度')}</h3>
         <span className="hc-spacer" />
-        <Badge tone={doneCount === steps.length ? 'good' : 'warn'}>{doneCount} / {steps.length}</Badge>
+        <Badge tone={doneCount === steps.length ? 'good' : pc && !pc.ok && !pc.pending ? 'bad' : 'warn'}>{doneCount} / {steps.length}</Badge>
       </header>
       <div className="hc-row wrap" style={{ justifyContent: 'space-between' }}>
         <b style={{ overflowWrap: 'anywhere' }}>{target.title}</b>
-        <StatusBadge status={target.status} />
+        <span className="hc-row wrap" style={{ gap: 6 }}>
+          {target.live_version && <Badge tone="good">{t('Live v{v}', '线上 v{v}', { v: target.live_version })}</Badge>}
+          {pc && target.preview_version && target.preview_version !== target.live_version && (
+            <Badge tone={pc.ok ? 'good' : pc.pending ? 'warn' : 'bad'}>
+              {pc.ok
+                ? t('Candidate v{v} verified', '候选 v{v} 通过', { v: pc.version })
+                : pc.pending
+                  ? t('Candidate v{v} verifying', '候选 v{v} 验证中', { v: pc.version })
+                  : t('Candidate v{v} failed', '候选 v{v} 失败', { v: pc.version })}
+            </Badge>
+          )}
+          <StatusBadge status={target.status} />
+        </span>
       </div>
       <div className="ap-steps">
         {steps.map((s) => (
@@ -295,11 +361,19 @@ function PublishReadinessCard({ projects }: { projects: any[] }) {
             <span>
               <b style={{ display: 'block' }}>{s.title}</b>
               <small className="hc-mute">{s.detail}</small>
+              {s.reportTo && (
+                <div style={{ marginTop: 4 }}>
+                  <Link to={s.reportTo} className="hc-link hc-small">{t('View verification report', '查看验证报告')} →</Link>
+                </div>
+              )}
             </span>
           </div>
         ))}
       </div>
-      <div><Button size="sm" variant="primary" to={`/console/p/${target.id}`}>{t('Open project', '打开项目')} →</Button></div>
+      <div className="hc-row wrap">
+        <Button size="sm" variant="primary" to={`/console/p/${target.id}`}>{t('Open project', '打开项目')} →</Button>
+        {hasCandidate && <Button size="sm" variant="ghost" to={`/console/p/${target.id}#versions`}>{t('Verification report', '验证报告')}</Button>}
+      </div>
     </section>
   );
 }

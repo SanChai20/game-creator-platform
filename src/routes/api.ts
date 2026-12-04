@@ -907,19 +907,38 @@ api.get('/games/:slug/reviews', async (c) => {
 
 /** New guests from one network whose sessions count toward one game's plays in a day (audit D6). */
 const GUEST_COUNTED_PER_DAY = 10;
-async function startPlay(c: Ctx, p: Project, envName: 'live' | 'preview', version: number, u: User, trialSeconds?: number, lifeS = PLAY_SESSION_S, rowKind?: 'guest_extra') {
-  const tokKind = u.id === p.owner_id || u.role === 'admin' ? 'owner' : 'player', kind = rowKind || tokKind, sid = 'ps_' + rid(16), t = now(), trial = trialSeconds !== undefined;
+async function startPlay(
+  c: Ctx,
+  p: Project,
+  envName: 'live' | 'preview',
+  version: number,
+  u: User,
+  trialSeconds?: number,
+  lifeS = PLAY_SESSION_S,
+  rowKind?: 'guest_extra',
+  trialBind?: { playId?: string; startedAt?: number; trialUntil?: number },
+) {
+  const tokKind = u.id === p.owner_id || u.role === 'admin' ? 'owner' : 'player', kind = rowKind || tokKind;
+  const sid = trialBind?.playId || ('ps_' + rid(16)), t = trialBind?.startedAt ?? now(), trial = trialSeconds !== undefined;
+  const trialUntil = trial ? (trialBind?.trialUntil ?? (t + trialSeconds * 1000)) : null;
   // An account's session is bound to the sign-in that started it (session-binding.js): it ends when that sign-in does.
   const login = isGuestId(u.id) ? null : await loginIdOf(c.req.raw);
+  const ua = (c.req.header('user-agent') || '').slice(0, 200) || null;
   // The session, its start time, its device (this request's User-Agent) and a trial's end are all the platform's own record.
-  const insert = c.env.DB.prepare('INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at, trial, trial_until, login_id, ua) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .bind(sid, p.id, version, envName, u.id, kind, t, t, trial ? 1 : 0, trial ? t + trialSeconds * 1000 : null, login, (c.req.header('user-agent') || '').slice(0, 200) || null);
+  const insertSql = trialBind?.playId
+    ? 'INSERT OR IGNORE INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at, trial, trial_until, login_id, ua) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    : 'INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at, trial, trial_until, login_id, ua) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)';
+  const insert = c.env.DB.prepare(insertSql)
+    .bind(sid, p.id, version, envName, u.id, kind, t, t, trial ? 1 : 0, trialUntil, login, ua);
   // At scale (play_clock_do) the player's clock takes the new session at once: it never reads it back, and the game's
   // tally counts the day's sessions, so a start is one database write. Should the clock not answer, the start is
   // counted here and the clock reads the session when it first sees it.
   const s = await getSettings(c.env), clocked = s.play_clock_do && !!c.env.PLAY_CLOCK && !trial;
   const counts = kind === 'player' && envName === 'live';
-  if (!clocked) {
+  if (trialBind?.playId) {
+    const ins = await insert.run();
+    if (counts && ins.meta.changes > 0) await sessionStartStmt(c.env.DB, p.id, t).run();
+  } else if (!clocked) {
     if (counts) await c.env.DB.batch([insert, sessionStartStmt(c.env.DB, p.id, t)]);
     else await insert.run();
   } else {
@@ -929,18 +948,18 @@ async function startPlay(c: Ctx, p: Project, envName: 'live' | 'preview', versio
     if (counts && !opened) await sessionStartStmt(c.env.DB, p.id, t).run();
   }
   // A trial token lasts only as long as the trial time left (plus a little slack for the last heartbeat); a full one six hours.
-  const life = trial ? trialSeconds + 20 : lifeS;
-  const token = await signPlayToken({ g: p.id, e: envName, u: u.id, n: u.name, k: tokKind, s: sid, x: Math.floor(t / 1000) + life, ...(trial ? { tr: 1 } : {}) }, await playKey(c.env, p.id));
+  const exp = trial && trialUntil !== null ? Math.floor(trialUntil / 1000) + 20 : Math.floor(now() / 1000) + lifeS;
+  const token = await signPlayToken({ g: p.id, e: envName, u: u.id, n: u.name, k: tokKind, s: sid, x: exp, ...(trial ? { tr: 1 } : {}) }, await playKey(c.env, p.id));
   return { url: `${await gameUrl(c.env, c.get('origin'), p.id, envName)}?gcp_t=${token}`, isolated: (envName === 'live' ? p.live_isolation : p.preview_isolation) === 'require-corp', session: sid, clock: await clockTicket(c.env.SESSION_SECRET, sid, u.id, login), version, player: { id: u.id, name: u.name, guest: isGuestId(u.id) }, ...(trial ? { trial: { remaining_seconds: trialSeconds } } : {}) };
 }
 
 api.post('/games/:slug/play', async (c) => {
   const p = await liveGame(c, c.req.param('slug'));
   if (p.status !== 'live' || !p.live_version) throw new AppError(409, 'This game is offline.', 'offline');
+  const body = await c.req.json<{ confirm_mature?: boolean; launch_key?: string }>().catch(() => ({} as { confirm_mature?: boolean; launch_key?: string }));
   // An adults-only game starts only after the player has seen the warning and confirmed (the game page sends confirm_mature).
   if ((await liveMature(c.env, p)).length) {
-    const b = await c.req.json<{ confirm_mature?: boolean }>().catch(() => ({} as { confirm_mature?: boolean }));
-    if (b.confirm_mature !== true) throw new AppError(428, 'This game is for adults only. Confirm that you are 18 or older and want to see its content.', 'mature_confirm');
+    if (body.confirm_mature !== true) throw new AppError(428, 'This game is for adults only. Confirm that you are 18 or older and want to see its content.', 'mature_confirm');
   }
   // "Require login to play" is enforced here, where play sessions are signed: with it on (the default) only accounts get
   // one, free games included. With it off, a visitor without an account plays a free game as a guest; paid games always need an account
@@ -966,8 +985,10 @@ api.post('/games/:slug/play', async (c) => {
   await rateLimit(c.env, 'play:' + u.id, 240, 3600);
   if (p.price_cents > 0 && u.id !== p.owner_id && u.role !== 'admin' && !(await owns(c.env, u.id, p.id))) {
     // Not bought: a free trial if the game offers one and this account has time left, otherwise the purchase prompt.
-    const tr = await beginTrial(c.env, p, await getSettings(c.env), u.id);
-    return c.json(await startPlay(c, p, 'live', p.live_version, u, tr.remaining_seconds));
+    const login = await loginIdOf(c.req.raw);
+    const ua = (c.req.header('user-agent') || '').slice(0, 200) || null;
+    const tr = await beginTrial(c.env, p, await getSettings(c.env), u.id, { launchKey: body.launch_key, version: p.live_version, loginId: login, ua });
+    return c.json(await startPlay(c, p, 'live', p.live_version, u, tr.remaining_seconds, PLAY_SESSION_S, undefined, tr.play_id ? { playId: tr.play_id, startedAt: tr.started_at, trialUntil: tr.trial_until } : undefined));
   }
   const started = await startPlay(c, p, 'live', p.live_version, u);
   // today's daily challenge: starting it keeps the player's streak going (src/challenges.js)
@@ -1581,8 +1602,8 @@ api.delete('/games/:slug/progress', async (c) => {
 
 // ---- continue playing ---------------------------------------------------------------------------
 // The signed-in player's own games, most recently played first: the store's Continue row and the library. Only their own.
-async function continueCards(c: Ctx, userId: string, limit: number, offset = 0) {
-  const { list, more, total } = await continueList(c.env.DB, userId, { limit, offset });
+async function continueCards(c: Ctx, userId: string, limit: number, offset = 0, q = '') {
+  const { list, more, total } = await continueList(c.env.DB, userId, { limit, offset, q });
   if (!list.length) return { games: [], more: false, total: total || 0 };
   const ids = list.map((x: { game_id: string }) => x.game_id), origin = c.get('origin');
   const rows = await c.env.DB.prepare(`SELECT p.*, u.name AS author FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all<Record<string, any>>();
@@ -1594,7 +1615,8 @@ api.get('/me/continue', async (c) => {
   const u = requireUser(c);
   c.header('cache-control', 'private, no-store');
   const pg = parsePage((k) => c.req.query(k), 12, 60);
-  const res = await continueCards(c, u.id, pg.limit, pg.offset);
+  const q = (c.req.query('q') || '').trim().slice(0, 80);
+  const res = await continueCards(c, u.id, pg.limit, pg.offset, q);
   return c.json({ ...res, ...pageMeta(res.total, pg.page, pg.per_page) });
 });
 // Takes a game off the Continue row until it is played again. Progress stays.
@@ -1607,13 +1629,13 @@ api.delete('/me/continue/:slug', async (c) => {
 // What the library shows: the games played (the Continue row, paged), and the games the player owns or keeps: every paid
 // game they bought (in it from the moment the payment succeeds, out again on a refund) and the free games they added.
 const libraryErr = (e: unknown): never => { if (e instanceof LibraryError) throw new AppError((e as any).status, e.message, (e as any).code); throw e; };
-async function libraryCards(c: Ctx, userId: string, offset: number, filter: string, limit = 24) {
-  const { list, more } = await libraryList(c.env.DB, userId, { limit, offset, filter });
-  if (!list.length) return { games: [], more: false };
+async function libraryCards(c: Ctx, userId: string, offset: number, filter: string, limit = 24, q = '') {
+  const { list, more, total } = await libraryList(c.env.DB, userId, { limit, offset, filter, q });
+  if (!list.length) return { games: [], more: false, total: total || 0 };
   const ids = list.map((x: { game_id: string }) => x.game_id), origin = c.get('origin');
   const rows = await c.env.DB.prepare(`SELECT p.*, u.name AS author FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all<Record<string, any>>();
   const byId = new Map(rows.results.map((r) => [r.id, r]));
-  return { games: list.filter((x: { game_id: string }) => byId.has(x.game_id)).map(({ game_id, ...x }: Record<string, any>) => ({ ...card(origin, byId.get(game_id)!), library: x })), more };
+  return { games: list.filter((x: { game_id: string }) => byId.has(x.game_id)).map(({ game_id, ...x }: Record<string, any>) => ({ ...card(origin, byId.get(game_id)!), library: x })), more, total };
 }
 api.get('/me/library', async (c) => {
   const u = requireUser(c);
@@ -1623,14 +1645,15 @@ api.get('/me/library', async (c) => {
   const [played, owned, counts] = await Promise.all([continueCards(c, u.id, pg.limit, pg.offset), first ? libraryCards(c, u.id, 0, 'all', 24) : null, first ? libraryCounts(c.env.DB, u.id) : null]);
   return c.json({ ...played, ...pageMeta(played.total, pg.page, pg.per_page), owned: owned && counts ? { ...owned, ...pageMeta(counts.all, 1, 24) } : owned, counts });
 });
-// More of the owned part, or one filter of it: all, bought or added.
+// More of the owned part, or one filter of it: all, bought or added (with optional server-side keyword search `q`).
 api.get('/me/library/games', async (c) => {
   const u = requireUser(c);
   const filter = String(c.req.query('filter') || 'all');
+  const q = (c.req.query('q') || '').trim().slice(0, 80);
   const pg = parsePage((k) => c.req.query(k), 24, 60);
   c.header('cache-control', 'private, no-store');
-  const [res, counts] = await Promise.all([libraryCards(c, u.id, pg.offset, filter, pg.limit), libraryCounts(c.env.DB, u.id)]);
-  const total = filter === 'bought' ? counts.bought : filter === 'added' ? counts.added : counts.all;
+  const [res, counts] = await Promise.all([libraryCards(c, u.id, pg.offset, filter, pg.limit, q), libraryCounts(c.env.DB, u.id)]);
+  const total = q ? res.total : (filter === 'bought' ? counts.bought : filter === 'added' ? counts.added : counts.all);
   return c.json({ ...res, ...pageMeta(total, pg.page, pg.per_page), counts });
 });
 api.post('/me/library/:slug', async (c) => {
@@ -2181,8 +2204,38 @@ api.post('/billing/withdraw', async (c) => {
 });
 
 // ----- creator console -------------------------------------------------------------------------
+const PREVIEW_JOIN = `LEFT JOIN versions pv ON pv.project_id = p.id AND pv.n = p.preview_version`;
+const PREVIEW_COLS = `pv.status AS preview_status, pv.stage AS preview_stage, pv.report AS preview_report, pv.human_ok AS preview_human_ok, pv.review AS preview_review, pv.review_note AS preview_review_note, pv.verified_at AS preview_verified_at`;
+function previewCheckOf(p: Record<string, any>) {
+  if (!p.preview_version || !p.preview_status) return null;
+  const report = parseJson<{ ok?: boolean; summary?: string; failures?: string[]; errors?: string[]; note?: string }>(p.preview_report, {});
+  const st = String(p.preview_status);
+  const ok = (st === 'verified' && report.ok === true)
+    || (!!p.preview_human_ok && p.preview_review === 'approved' && !['queued', 'deploying', 'verifying'].includes(st));
+  const pending = st === 'queued' || st === 'deploying' || st === 'verifying';
+  let summary: string | null = null;
+  if (ok) summary = null;
+  else if (pending) summary = typeof p.preview_stage === 'string' && p.preview_stage ? p.preview_stage : st;
+  else if (p.preview_review === 'denied') summary = p.preview_review_note || 'Review denied.';
+  else if (Array.isArray(report.failures) && report.failures.length) summary = String(report.failures[0]).slice(0, 200);
+  else if (Array.isArray(report.errors) && report.errors.length) summary = String(report.errors[0]).slice(0, 200);
+  else if (typeof report.summary === 'string' && report.summary) summary = report.summary.slice(0, 200);
+  else if (typeof p.preview_stage === 'string' && p.preview_stage) summary = p.preview_stage.slice(0, 200);
+  else summary = `Version v${p.preview_version} failed verification.`;
+  return {
+    version: Number(p.preview_version),
+    status: st,
+    stage: p.preview_stage || null,
+    ok,
+    pending,
+    summary,
+    review: p.preview_review || null,
+    verified_at: p.preview_verified_at || null,
+  };
+}
 const consoleProjectCard = (origin: string, p: Record<string, any>) => ({
   ...card(origin, p), live_version: p.live_version, preview_version: p.preview_version,
+  preview_check: previewCheckOf(p),
   sales: p.sales, skill_price_cents: p.skill_price_cents, skill_sales: p.skill_sales, updated_at: p.updated_at,
 });
 
@@ -2197,7 +2250,7 @@ api.get('/console/overview', async (c) => {
         COALESCE(SUM(CASE WHEN open_implementation = 1 AND status = 'live' THEN 1 ELSE 0 END), 0) AS skills_shared
       FROM projects WHERE owner_id = ? AND status != 'removed'`).bind(u.id).first<{ total_games: number; live_games: number; total_plays: number; total_seconds: number; skills_shared: number }>(),
     includeProjects
-      ? c.env.DB.prepare("SELECT p.*, ? AS author FROM projects p WHERE p.owner_id = ? AND p.status != 'removed' ORDER BY p.updated_at DESC").bind(u.name, u.id).all<Record<string, any>>()
+      ? c.env.DB.prepare(`SELECT p.*, ? AS author, ${PREVIEW_COLS} FROM projects p ${PREVIEW_JOIN} WHERE p.owner_id = ? AND p.status != 'removed' ORDER BY p.updated_at DESC`).bind(u.name, u.id).all<Record<string, any>>()
       : Promise.resolve({ results: [] as Record<string, any>[] }),
     c.env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(net_cents), 0) AS net FROM purchases WHERE owner_id = ? AND status = 'paid'").bind(u.id).first<{ n: number; net: number }>(),
     c.env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(net_cents), 0) AS net FROM skill_purchases WHERE owner_id = ? AND status = 'paid'").bind(u.id).first<{ n: number; net: number }>(),
@@ -2234,7 +2287,7 @@ api.get('/console/projects', async (c) => {
   const order = sort === 'plays' ? 'p.plays DESC, p.updated_at DESC' : sort === 'title' ? 'LOWER(p.title) ASC, p.updated_at DESC' : 'p.updated_at DESC';
   const w = where.join(' AND ');
   const [rows, tot, counts] = await Promise.all([
-    c.env.DB.prepare(`SELECT p.*, ? AS author FROM projects p WHERE ${w} ORDER BY ${order} LIMIT ? OFFSET ?`).bind(u.name, ...args, pg.limit, pg.offset).all<Record<string, any>>(),
+    c.env.DB.prepare(`SELECT p.*, ? AS author, ${PREVIEW_COLS} FROM projects p ${PREVIEW_JOIN} WHERE ${w} ORDER BY ${order} LIMIT ? OFFSET ?`).bind(u.name, ...args, pg.limit, pg.offset).all<Record<string, any>>(),
     c.env.DB.prepare(`SELECT COUNT(*) AS n FROM projects p WHERE ${w}`).bind(...args).first<{ n: number }>(),
     c.env.DB.prepare(`SELECT COUNT(*) AS all_n,
         COALESCE(SUM(CASE WHEN status = 'live' THEN 1 ELSE 0 END), 0) AS live,

@@ -13,7 +13,7 @@
 // change started from (src/projects.ts snapshot), so two merges or two deploys onto the same base cannot both win.
 // A merge first claims its change request (open → merging), so it is merged once however many agents press merge.
 import { AppError, bad, forbidden, notFound, type Env, type Project, type User, type Version } from './env';
-import { checkProject, getProject, getVersion, listFiles, logEvent, putFile, snapshot, verKey, versionEligible, wsKey } from './projects';
+import { checkProject, deleteFile, fileObjectKey, getProject, getVersion, listFiles, logEvent, putFile, snapshot, verKey, versionEligible, wsKey } from './projects';
 import { getSettings } from './settings';
 import { assertFits } from './storage';
 import { sendMail } from './mail';
@@ -278,20 +278,27 @@ async function copyObjects(env: Env, files: { path: string; size: number; sha: s
     const obj = await env.FILES.get(from(f.path));
     if (!obj) throw new AppError(500, `${f.path} is missing from storage.`);
     const ctype = obj.httpMetadata?.contentType || 'application/octet-stream';
-    await env.FILES.put(wsKey(ws, f.path), obj.body, { httpMetadata: { contentType: ctype } });
-    await env.DB.prepare('INSERT INTO files (project_id, path, size, sha, ctype, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(project_id, path) DO UPDATE SET size = excluded.size, sha = excluded.sha, ctype = excluded.ctype, updated_at = excluded.updated_at')
+    const prev = await env.DB.prepare('SELECT obj_key FROM files WHERE project_id = ? AND path = ?').bind(ws, f.path).first<{ obj_key: string | null }>();
+    const key = wsKey(ws, f.path);
+    await env.FILES.put(key, obj.body, { httpMetadata: { contentType: ctype } });
+    await env.DB.prepare('INSERT INTO files (project_id, path, size, sha, ctype, updated_at, obj_key) VALUES (?, ?, ?, ?, ?, ?, NULL) ON CONFLICT(project_id, path) DO UPDATE SET size = excluded.size, sha = excluded.sha, ctype = excluded.ctype, updated_at = excluded.updated_at, obj_key = NULL')
       .bind(ws, f.path, f.size, f.sha, ctype, now()).run();
+    if (prev?.obj_key && prev.obj_key !== key) await env.FILES.delete(prev.obj_key).catch(() => {});
     if (renew && ++i % 25 === 0) await renew();
   }
 }
 async function dropFile(env: Env, ws: string, path: string) {
-  await env.DB.prepare('DELETE FROM files WHERE project_id = ? AND path = ?').bind(ws, path).run();
-  await env.FILES.delete(wsKey(ws, path));
+  await deleteFile(env, ws, path);
 }
 async function dropWorkspace(env: Env, ws: string) {
   const rows = await listFiles(env, ws);
-  for (let i = 0; i < rows.length; i += 100) await env.FILES.delete(rows.slice(i, i + 100).map((f) => wsKey(ws, f.path)));
+  for (let i = 0; i < rows.length; i += 100) await env.FILES.delete(rows.slice(i, i + 100).map((f) => fileObjectKey(ws, f)));
   await env.DB.prepare('DELETE FROM files WHERE project_id = ?').bind(ws).run();
+}
+async function readWsText(env: Env, ws: string, path: string): Promise<string | null> {
+  const row = await env.DB.prepare('SELECT obj_key FROM files WHERE project_id = ? AND path = ?').bind(ws, path).first<{ obj_key: string | null }>();
+  const obj = await env.FILES.get(row?.obj_key || wsKey(ws, path));
+  return obj ? obj.text() : null;
 }
 const versionFiles = (v: Version | null): FileSig[] => (v ? parseJson<FileSig[]>(v.files, []) : []);
 
@@ -336,8 +343,10 @@ export async function createBranch(env: Env, user: User, role: Role, p: Project,
   const head = await mainHead(env, p.id);
   let base: number | null, files: FileSig[], src: (path: string) => string;
   if (from === 'workspace' || (!head && (from === undefined || from === null || from === ''))) {
-    files = (await listFiles(env, p.id)).map((f) => ({ path: f.path, size: f.size, sha: f.sha }));
-    base = p.ws_base ?? (head || null); src = (path) => wsKey(p.id, path);
+    const wsRows = await listFiles(env, p.id);
+    const keyMap = new Map(wsRows.map((f) => [f.path, fileObjectKey(p.id, f)]));
+    files = wsRows.map((f) => ({ path: f.path, size: f.size, sha: f.sha }));
+    base = p.ws_base ?? (head || null); src = (path) => keyMap.get(path) || wsKey(p.id, path);
   } else {
     const n = from === undefined || from === null || from === '' ? head : Number(from);
     const v = Number.isInteger(n) && n > 0 ? await getVersion(env, p.id, n) : null;
@@ -417,7 +426,7 @@ export async function updateBranch(env: Env, user: User, role: Role, p: Project,
     await renew();
     for (const x of tm.both) {
       const textual = isText(x.path) && x.ours.size <= LIMITS.merge_text_bytes && x.theirs.size <= LIMITS.merge_text_bytes;
-      const [bt, ot, tt] = textual ? await Promise.all([x.base ? readText(env, verKey(p.id, b.base_version!, x.path)) : '', readText(env, wsKey(ws, x.path)), readText(env, mainKey(x.path))]) : [null, null, null];
+      const [bt, ot, tt] = textual ? await Promise.all([x.base ? readText(env, verKey(p.id, b.base_version!, x.path)) : '', readWsText(env, ws, x.path), readText(env, mainKey(x.path))]) : [null, null, null];
       const m = textual && ot !== null && tt !== null ? merge3Text(bt ?? '', ot, tt, { ours: `${b.name} (your branch)`, theirs: `main (version ${head})` }) : null;
       if (m) {
         await putFile(env, p, x.path, new TextEncoder().encode(m.text), true, ws);
@@ -452,7 +461,7 @@ export async function resolveConflict(env: Env, role: Role, p: Project, name: st
       if (sig) await copyObjects(env, [sig], (x) => verKey(p.id, head, x), ws); else await dropFile(env, ws, path);
     } else if (take === 'branch' || take === 'workspace') {
       const f = (await listFiles(env, ws)).find((x) => x.path === path);
-      if (f && isText(path)) { const txt = await readText(env, wsKey(ws, path)); if (txt && hasConflictMarkers(txt)) throw bad(`${path} still has conflict markers. Edit it first, or take "main".`); }
+      if (f && isText(path)) { const txt = await readWsText(env, ws, path); if (txt && hasConflictMarkers(txt)) throw bad(`${path} still has conflict markers. Edit it first, or take "main".`); }
     } else throw bad('take is "main" (use main\'s file) or "branch" (keep the file in the branch workspace as it is now).');
     const rest = list.filter((x) => x !== path);
     await env.DB.prepare('UPDATE branches SET conflicts = ?, updated_at = ? WHERE id = ?').bind(JSON.stringify(rest), now(), b.id).run();
@@ -468,7 +477,7 @@ export async function autoResolve(env: Env, b: Branch | null, paths: string[], w
   const done: string[] = [];
   for (const path of hit) {
     if (!isText(path)) continue;
-    const txt = await readText(env, wsKey(ws, path));
+    const txt = await readWsText(env, ws, path);
     if (txt !== null && !hasConflictMarkers(txt)) done.push(path);
   }
   if (done.length) {
@@ -663,7 +672,7 @@ const CLAIM_STALE_MS = 5 * 60_000;
  * is not met (unless an admin bypasses the ones that may be), when any file conflicts, or when the merged files fail the
  * static checks. `enqueue` starts the merged version's deploy and verification (src/pipeline.ts).
  */
-export async function mergeChange(env: Env, user: User, role: Role, p: Project, number: unknown, opts: { bypass?: boolean; delete_branch?: boolean; via?: string; origin: string; enqueue: (n: number) => Promise<void> }) {
+export async function mergeChange(env: Env, user: User, role: Role, p: Project, number: unknown, opts: { bypass?: boolean; delete_branch?: boolean; via?: string; origin: string; enqueue: (n: number) => Promise<unknown> }) {
   assertCan(role, 'merge', 'merging into main');
   const via = opts.via || 'console';
   const c0 = await getChange(env, p, number);

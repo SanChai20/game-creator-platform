@@ -4,7 +4,7 @@
 // megabytes and mostly unchanged between builds (the engine's runtime, untouched textures), and a Worker has 128 MB of
 // memory, so nothing here holds a whole folder, and a large file goes to the bucket as a stream.
 import { AppError, bad, type Env, type Project } from './env';
-import { deleteFile, listFiles, putFile, storedMetadata, wsKey, type FileRow } from './projects';
+import { bumpWorkspaceRev, deleteFile, fileObjectKey, listFiles, putFile, storedMetadata, workspaceRev, wsStageKey, type FileRow } from './projects';
 import { getSettings } from './settings';
 import { assertFits, budgetOf, limitOf, type Pending } from './storage';
 import { cleanPath, now, readCapped, sha256 } from './util';
@@ -15,6 +15,13 @@ import { nonWebTail } from './web-only.js';
 import { MANIFEST } from '../web/src/gamemeta';
 
 export interface PlanFile { path: string; size: number; sha?: string }
+export interface TempSpace {
+  used_bytes: number;
+  budget_bytes: number;
+  temp_limit_bytes: number;
+  needed_bytes: number;
+  preclear_required: boolean;
+}
 export interface Plan {
   upload: string[]; skip: string[]; delete: string[];
   rejected: { path: string; reason: string }[];
@@ -25,6 +32,10 @@ export interface Plan {
   over: boolean;
   /** The files to PUT and their sizes: only these may use the pending room (src/routes/upload.ts). */
   planned: Record<string, number>;
+  /** Workspace revision when this plan was computed; binds concurrent plans so an older plan cannot delete newer files. */
+  revision: number;
+  /** Temporary headroom accounting during sync, showing whether pre-clearing over-quota leftovers is required for recovery. */
+  temp_space: TempSpace;
 }
 
 /** Files at or above this size are streamed to the bucket; smaller ones are read whole (and checked as one piece). */
@@ -33,6 +44,18 @@ export const MAX_CONCURRENCY = 6;
 /** The largest zip the zip upload unpacks: it is held whole in the Worker's memory, so a bigger folder uses the sync. */
 export const ZIP_MAX_BYTES = 25 * 1024 * 1024;
 const SHA = /^[0-9a-f]{32,64}$/;
+
+/** Stable signature of a sync commit request (manifest + clean flag), for idempotent commit retries. */
+export async function manifestSignature(files: PlanFile[], clean: boolean): Promise<string> {
+  const norm = (Array.isArray(files) ? files : [])
+    .map((f) => {
+      const path = cleanPath(String(f?.path || ''));
+      return path ? `${path}\0${Number(f?.size) || 0}\0${String(f?.sha || '').toLowerCase().slice(0, 32)}` : '';
+    })
+    .filter(Boolean)
+    .sort();
+  return sha256(`${clean ? '1' : '0'}\n${norm.join('\n')}`);
+}
 
 /**
  * What a sync needs: the files whose sha differs from the workspace's (or that it does not have), the ones already
@@ -45,6 +68,7 @@ export async function planSync(env: Env, p: Project, ws: string, files: PlanFile
   if (!Array.isArray(files) || !files.length) throw bad('files must list the folder: [{ path, size, sha }].', 'sha is the SHA-256 of the file in hex (the first 32 characters are enough).');
   if (files.length > 20000) throw bad('A folder can list at most 20,000 files.');
   const s = await getSettings(env), existing = await listFiles(env, ws), have = new Map(existing.map((f) => [f.path, f]));
+  const revision = await workspaceRev(env, ws);
   const want = new Map<string, PlanFile & { sent: string }>(), rejected: Plan['rejected'] = [];
   for (const f of files) {
     const sent = String(f?.path || ''), path = cleanPath(sent);
@@ -63,33 +87,59 @@ export async function planSync(env: Env, p: Project, ws: string, files: PlanFile
   }
   const gone = clean ? existing.filter((f) => !want.has(f.path) && f.path !== MANIFEST) : [];
   assertFits(s, p, existing, upload.map((f) => ({ path: f.path, size: f.size })), gone.map((f) => f.path));
+  const usedBytes = existing.reduce((n, f) => n + f.size, 0);
+  const bytesToUpload = upload.reduce((n, f) => n + f.size, 0);
+  const budget = budgetOf(p, s);
+  const pending: Pending = { bytes: gone.reduce((n, f) => n + f.size, 0), files: gone.length };
+  const over = usedBytes > budget.bytes || existing.length > budget.files;
+  const tempLimit = limitOf(s, p, pending);
+  const replacedBytes = upload.reduce((n, f) => n + (have.get(f.path)?.size || 0), 0);
+  const addedFiles = upload.filter((f) => !have.has(f.path)).length;
+  const neededBytes = usedBytes - replacedBytes + bytesToUpload;
+  const neededFiles = existing.length + addedFiles;
+  const preclearRequired = over && (neededBytes > tempLimit.bytes || neededFiles > tempLimit.files);
   return {
     upload: upload.map((f) => f.sent), skip, delete: gone.map((f) => f.path), rejected,
-    bytes_to_upload: upload.reduce((n, f) => n + f.size, 0), max_concurrency: MAX_CONCURRENCY,
-    pending: { bytes: gone.reduce((n, f) => n + f.size, 0), files: gone.length },
-    over: existing.reduce((n, f) => n + f.size, 0) > budgetOf(p, s).bytes || existing.length > budgetOf(p, s).files,
+    bytes_to_upload: bytesToUpload, max_concurrency: MAX_CONCURRENCY,
+    pending,
+    over,
     planned: Object.fromEntries(upload.map((f) => [f.path, f.size])),
+    revision,
+    temp_space: {
+      used_bytes: usedBytes,
+      budget_bytes: budget.bytes,
+      temp_limit_bytes: tempLimit.bytes,
+      needed_bytes: neededBytes,
+      preclear_required: preclearRequired,
+    },
   };
 }
 
 /**
  * A workspace that is already over its storage holds the leftovers of a sync that never reached its commit (the old
- * build and part of a new one). There is no room to keep those beside yet another build, and nothing can be deployed
- * from it as it is, so the files this plan's commit would delete are deleted now. Returns what was removed.
+ * build and part of a new one). When the temporary sync headroom (up to 2x storage) cannot hold the incoming build
+ * alongside those leftovers, the files this plan's commit would delete are cleared now so recovery can proceed.
+ * Respects workspace revision when expectedRev is supplied so a stale plan cannot clear a newer commit's files.
  */
-export async function clearForPlan(env: Env, ws: string, plan: Plan): Promise<string[]> {
+export async function clearForPlan(env: Env, ws: string, plan: Plan, opts?: { expectedRev?: number; force?: boolean }): Promise<string[]> {
   if (!plan.over || !plan.delete.length) return [];
+  if (plan.temp_space && !plan.temp_space.preclear_required && !opts?.force) return [];
+  if (opts?.expectedRev !== undefined && (await workspaceRev(env, ws)) !== opts.expectedRev) {
+    throw new AppError(409, 'Another upload completed while planning. Run plan again.', 'stale_plan');
+  }
   for (const path of plan.delete) await deleteFile(env, ws, path);
+  plan.revision = await bumpWorkspaceRev(env, ws);
   return plan.delete;
 }
 
 /**
  * Writes one file from a request body. Small files (and gcp.json) are read whole and go through putFile, with every
  * check it makes. A large file needs a Content-Length: the storage is checked with it first, then the body streams to
- * the bucket through a check of its first bytes (programs and archives are refused whatever their name, also inside
- * .gz and .br) and a running count, so memory stays at one chunk. What can only be known once the last byte is in (the
- * sha the plan named, a disk image's trailer, other files that arrived meanwhile) is checked then, and a file that
- * fails is taken out again: the workspace never keeps bytes it refused.
+ * a temporary staged key in the bucket through a check of its first bytes (programs and archives are refused whatever
+ * their name, also inside .gz and .br) and a running count, so memory stays at one chunk. What can only be known once
+ * the last byte is in (the sha the plan named, a disk image's trailer, other files that arrived meanwhile) is checked
+ * before the workspace references the new object: on failure the temporary object is deleted and the previous valid
+ * workspace file stays intact and readable.
  * `pending`: what the sync's commit will delete (from the plan), counted as room. `expectSha` marks a PUT of a sync,
  * which runs without the workspace's lease.
  */
@@ -115,17 +165,31 @@ export async function putStream(env: Env, p: Project, ws: string, rawPath: strin
   const size = bytes ? bytes.byteLength : declared;
   // the plan's room is for the size it named: a file that came bigger (sent without a Content-Length) gets none of it
   if (pending?.maxSize !== undefined && size > pending.maxSize) pending = undefined;
-  const before = await listFiles(env, ws), had = before.find((f) => f.path === path)?.size ?? -1;
+  const before = await listFiles(env, ws), prevRow = before.find((f) => f.path === path) || null, had = prevRow?.size ?? -1;
   assertFits(s, p, before, [{ path, size }], [], pending);
   // Several PUTs of one sync run at once and each saw the workspace before the others wrote. Once this file is in,
   // the total is looked at again; if the workspace no longer fits, the file that just arrived is the one that goes.
-  const settle = async (row: FileRow) => {
-    if (!expectSha || size <= had) return row;
-    const now = await env.DB.prepare('SELECT COALESCE(SUM(size), 0) AS bytes, COUNT(*) AS files FROM files WHERE project_id = ?').bind(ws).first<{ bytes: number; files: number }>();
+  const settle = async (row: FileRow, stagedKey?: string, prevKey?: string | null) => {
+    const cleanupPrev = async () => {
+      if (stagedKey && prevKey && prevKey !== stagedKey) await env.FILES.delete(prevKey).catch(() => {});
+    };
+    if (!expectSha || size <= had) { await cleanupPrev(); return row; }
+    const cur = await env.DB.prepare('SELECT COALESCE(SUM(size), 0) AS bytes, COUNT(*) AS files FROM files WHERE project_id = ?').bind(ws).first<{ bytes: number; files: number }>();
     const limit = limitOf(s, p, pending);
-    if (!now || (now.bytes <= limit.bytes && now.files <= limit.files)) return row;
-    try { assertFits(s, p, (await listFiles(env, ws)).filter((f) => f.path !== path), [{ path, size }], [], pending); }
-    catch (e) { await deleteFile(env, ws, path); throw e; }
+    if (!cur || (cur.bytes <= limit.bytes && cur.files <= limit.files)) { await cleanupPrev(); return row; }
+    if (prevRow && stagedKey) {
+      try { assertFits(s, p, (await listFiles(env, ws)).filter((f) => f.path !== path), [{ path, size }], [], pending); }
+      catch (e) {
+        await env.DB.prepare('UPDATE files SET size = ?, sha = ?, ctype = ?, updated_at = ?, obj_key = ? WHERE project_id = ? AND path = ?')
+          .bind(prevRow.size, prevRow.sha, prevRow.ctype, prevRow.updated_at, prevRow.obj_key ?? null, ws, path).run();
+        await env.FILES.delete(stagedKey).catch(() => {});
+        throw e;
+      }
+    } else {
+      try { assertFits(s, p, (await listFiles(env, ws)).filter((f) => f.path !== path), [{ path, size }], [], pending); }
+      catch (e) { await deleteFile(env, ws, path); throw e; }
+    }
+    await cleanupPrev();
     return row;
   };
   if (bytes) return settle(await putFile(env, p, path, bytes, true, ws));
@@ -151,41 +215,46 @@ export async function putStream(env: Env, p: Project, ws: string, rawPath: strin
       ctl.enqueue(chunk);
     },
   });
+  // Stream into a unique temporary key so a mid-stream failure, trailer rejection, or SHA mismatch never clobbers the prior workspace object.
+  const stagedKey = wsStageKey(ws, path);
   const fixed = new Fixed(declared);
   const piping = req.body!.pipeThrough(check).pipeTo(fixed.writable);
-  const putting = env.FILES.put(wsKey(ws, path), fixed.readable, { httpMetadata: storedMetadata(path) });
+  const putting = env.FILES.put(stagedKey, fixed.readable, { httpMetadata: storedMetadata(path) });
   const [a, b] = await Promise.allSettled([piping, putting]);
   if (a.status === 'rejected' || b.status === 'rejected') {
+    await env.FILES.delete(stagedKey).catch(() => {});
     const e = a.status === 'rejected' ? a.reason : (b as PromiseRejectedResult).reason;
     if (e instanceof AppError) throw e;
     throw bad(`${path}: the upload broke off (${(e as Error)?.message || e}). Nothing was changed.`, 'Upload the file again.');
   }
   await dw.close();
   const sha = [...new Uint8Array(await digest.digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
-  // The object is in the bucket by now, in place of the one this path had. When it is not what was promised, it is
-  // removed with its row, so the workspace lists the file as missing instead of holding bytes nobody checked.
   const disk = nonWebTail(tail);
   if (disk || (expectSha && sha.slice(0, expectSha.length) !== expectSha.toLowerCase())) {
-    await deleteFile(env, ws, path);
+    await env.FILES.delete(stagedKey).catch(() => {});
     throw disk ? new AppError(400, `${path} is ${disk}, not a web file. This platform hosts web games only.`, 'not_web') : mismatch();
   }
-  const row: FileRow = { path, size: declared, sha: sha.slice(0, 32), ctype: storedMetadata(path).contentType, updated_at: now() };
+  const latestPrev = await env.DB.prepare('SELECT obj_key FROM files WHERE project_id = ? AND path = ?').bind(ws, path).first<{ obj_key: string | null }>();
+  const prevKey = latestPrev ? fileObjectKey(ws, { path, obj_key: latestPrev.obj_key }) : null;
+  const row: FileRow = { path, size: declared, sha: sha.slice(0, 32), ctype: storedMetadata(path).contentType, updated_at: now(), obj_key: stagedKey };
   await env.DB.batch([
-    env.DB.prepare('INSERT INTO files (project_id, path, size, sha, ctype, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(project_id, path) DO UPDATE SET size = excluded.size, sha = excluded.sha, ctype = excluded.ctype, updated_at = excluded.updated_at')
-      .bind(ws, path, row.size, row.sha, row.ctype, row.updated_at),
+    env.DB.prepare('INSERT INTO files (project_id, path, size, sha, ctype, updated_at, obj_key) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(project_id, path) DO UPDATE SET size = excluded.size, sha = excluded.sha, ctype = excluded.ctype, updated_at = excluded.updated_at, obj_key = excluded.obj_key')
+      .bind(ws, path, row.size, row.sha, row.ctype, row.updated_at, stagedKey),
     env.DB.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').bind(row.updated_at, p.id),
   ]);
-  return settle(row);
+  return settle(row, stagedKey, prevKey);
 }
 
 /**
- * Ends a sync: with `clean`, deletes the workspace files the folder does not have (gcp.json is kept), and reports any
- * file of the manifest the workspace still lacks or holds with another sha, so the client knows the folder is up.
+ * Ends a sync: verifies every file of the manifest is present with the expected sha. Only when complete (and matching
+ * expectedRev when bound to a plan) does `clean` remove files not in the manifest (gcp.json is always kept) and bump
+ * the workspace revision. An incomplete or stale commit deletes nothing, preserving the previous valid workspace.
  */
-export async function commitSync(env: Env, ws: string, files: PlanFile[], clean: boolean) {
+export async function commitSync(env: Env, ws: string, files: PlanFile[], clean: boolean, opts?: { expectedRev?: number }) {
   const want = new Map<string, PlanFile>();
   for (const f of Array.isArray(files) ? files : []) { const path = cleanPath(String(f?.path || '')); if (path) want.set(path, f); }
   if (!want.size) throw bad('files must list the folder, as in the plan.');
+  const curRev = await workspaceRev(env, ws);
   const existing = await listFiles(env, ws), have = new Map(existing.map((f) => [f.path, f]));
   const missing: string[] = [], differs: string[] = [];
   for (const [path, f] of want) {
@@ -193,7 +262,14 @@ export async function commitSync(env: Env, ws: string, files: PlanFile[], clean:
     if (!cur) missing.push(path);
     else if (f.sha && String(f.sha).toLowerCase().slice(0, 32) !== cur.sha) differs.push(path);
   }
+  if (opts?.expectedRev !== undefined && curRev !== opts.expectedRev) {
+    return { complete: false, stale: true, revision: curRev, missing, differs, removed: [] as string[], files: want.size - missing.length };
+  }
+  const complete = !missing.length && !differs.length;
   const removed: string[] = [];
-  if (clean) for (const f of existing) if (!want.has(f.path) && f.path !== MANIFEST) { await deleteFile(env, ws, f.path); removed.push(f.path); }
-  return { complete: !missing.length && !differs.length, missing, differs, removed, files: want.size - missing.length };
+  if (clean && complete) {
+    for (const f of existing) if (!want.has(f.path) && f.path !== MANIFEST) { await deleteFile(env, ws, f.path); removed.push(f.path); }
+  }
+  const revision = complete ? await bumpWorkspaceRev(env, ws) : curRev;
+  return { complete, stale: false, revision, missing, differs, removed, files: want.size - missing.length };
 }

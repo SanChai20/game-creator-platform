@@ -62,7 +62,8 @@ export function Home() {
 
   const spot = (sh.picks?.length || 0) >= 2 ? sh.picks! : sh.trending.slice(0, 5);
   const more = sh.trending.filter((g) => !spot.some((x) => x.id === g.id));
-  const editors = (sh.top.length ? sh.top : sh.trending).slice(0, 6);
+  const hasTop = sh.top.length > 0;
+  const featuredRail = (hasTop ? sh.top : sh.trending).slice(0, 6);
   const pool = [...sh.trending, ...sh.new, ...sh.top].filter((g, i, a) => a.findIndex((x) => x.id === g.id) === i);
 
   return (
@@ -83,7 +84,11 @@ export function Home() {
         <Shelf title={t('On sale', '限时特价')} to="/browse?price=sale" games={sh.sale} />
       )}
 
-      <PosterRail title={t('Editor picks', '编辑精选')} to="/browse?sort=top" games={editors} />
+      <PosterRail
+        title={hasTop ? t('Top rated', '好评榜') : t('Popular games', '热门游戏')}
+        to={hasTop ? '/browse?sort=top' : '/browse'}
+        games={featuredRail}
+      />
 
       <TabbedLists
         title={t('Charts', '排行榜')}
@@ -123,7 +128,7 @@ export const HomeSkeleton = () => (
   <Skeleton className="pl-loading-sections">
     <SkSpotlight />
     <SkShelf bare title={t('Trending this week', '本周热门')} note={1} />
-    <SkPosterRail title={t('Editor picks', '编辑精选')} />
+    <SkPosterRail title={t('Top rated', '好评榜')} />
     <SkTabbedLists title={t('Charts', '排行榜')} tabs={[t('Hot', '热玩'), t('New', '新品'), t('Top rated', '好评'), t('Free', '免费')]} />
     <section className="pl-sec">
       <div className="pl-head"><h2 className="hc-display">{t('Browse by mood', '按心情找')}</h2></div>

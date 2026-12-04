@@ -128,16 +128,23 @@ export function tuneStmts(db: D1Database, t = now()): D1PreparedStatement[] {
  * closed as superseded; if players report the new version enough, it is hidden again). No admin has to act. A game an
  * admin hid stays hidden. Runs in the same batch that switches the live version (src/go-live.ts).
  */
-export function reviveStmts(db: D1Database, pid: string, n: number, t = now()): D1PreparedStatement[] {
+export function reviveStmts(db: D1Database, pid: string, n: number, t = now(), attemptId?: string): D1PreparedStatement[] {
   // Only reports a new version can answer (it does not work, it is low effort, other) are closed by one. Reports that it
   // phishes, is malicious, stolen or offensive are about the creator's conduct, not a bug: they stay open, and a game
   // hidden while any of them is open waits for an admin (audit M4).
+  // When attemptId is given (shared-host post-health revival), every statement checks that this publish attempt still
+  // owns the live pointer, so a superseded publish cannot touch reports or unhide a newer state.
   const serious = `EXISTS (SELECT 1 FROM game_reports WHERE project_id = ?1 AND status = 'open' AND reason IN (${SERIOUS_REPORTS.map((r) => `'${r}'`).join(', ')}))`;
+  const liveOwner = attemptId ? ` AND EXISTS (SELECT 1 FROM projects WHERE id = ?1 AND status = 'live' AND live_version = ?2 AND live_attempt = ?4)` : '';
+  const projectOwner = attemptId ? ` AND status = 'live' AND live_version = ?2 AND live_attempt = ?4` : '';
+  const bindRevive = attemptId ? [pid, n, t, attemptId] : [pid, n, t];
+  const bindHide = attemptId ? [pid, n, attemptId] : [pid];
+  const hideFilter = attemptId ? `id = ?1 AND status = 'live' AND live_version = ?2 AND live_attempt = ?3 AND hidden_reason = 'reports'` : `id = ?1 AND hidden_reason = 'reports'`;
   return [
-    db.prepare(`UPDATE game_reports SET status = 'superseded', resolved_at = ?3, resolved_by = 'system' WHERE project_id = ?1 AND status = 'open' AND COALESCE(version, -1) != ?2 AND reason NOT IN (${SERIOUS_REPORTS.map((r) => `'${r}'`).join(', ')})`).bind(pid, n, t),
+    db.prepare(`UPDATE game_reports SET status = 'superseded', resolved_at = ?3, resolved_by = 'system' WHERE project_id = ?1 AND status = 'open' AND COALESCE(version, -1) != ?2 AND reason NOT IN (${SERIOUS_REPORTS.map((r) => `'${r}'`).join(', ')})${liveOwner}`).bind(...bindRevive),
     db.prepare(`INSERT INTO events (project_id, kind, detail, version, actor, created_at) SELECT ?1, 'reports_superseded', 'A new version went live: the reports about the older one are closed and the game is back in the store.', ?2, 'system', ?3
-      WHERE EXISTS (SELECT 1 FROM projects WHERE id = ?1 AND hidden_reason = 'reports') AND NOT ${serious}`).bind(pid, n, t),
-    db.prepare(`UPDATE projects SET hidden_at = NULL, hidden_reason = NULL WHERE id = ?1 AND hidden_reason = 'reports' AND NOT ${serious}`).bind(pid),
+      WHERE EXISTS (SELECT 1 FROM projects WHERE id = ?1 AND hidden_reason = 'reports'${projectOwner}) AND NOT ${serious}`).bind(...bindRevive),
+    db.prepare(`UPDATE projects SET hidden_at = NULL, hidden_reason = NULL WHERE ${hideFilter} AND NOT ${serious}`).bind(...bindHide),
   ];
 }
 /** Report reasons about conduct rather than quality: a new version does not close them (reviveStmts). */

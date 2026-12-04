@@ -234,10 +234,12 @@ test('a folder syncs in pieces: plan asks only for what changed, a big file stre
   assert.deepEqual(plan.rejected.map((r) => r.path), ['.DS_Store']);
   const put = (path, bytes, sha) => putStream(env, p, 'p1', path, new Request('https://x/', { method: 'PUT', body: bytes, headers: { 'content-length': String(bytes.byteLength) }, duplex: 'half' }), sha);
   await put('index.html', html, shaHex(html));
+  const { readFile } = await import('../src/projects.ts');
   const row = await put('index.wasm', big, shaHex(big));
   assert.equal(row.sha, shaHex(big).slice(0, 32));
-  assert.equal(env.FILES.m.get('ws/p1/index.wasm').bytes.byteLength, big.byteLength);
-  assert.equal(env.FILES.m.get('ws/p1/index.wasm').meta.contentType, 'application/wasm');
+  const stored = await readFile(env, 'p1', 'index.wasm');
+  assert.equal(stored.bytes.byteLength, big.byteLength);
+  assert.equal(env.FILES.m.get(row.obj_key).meta.contentType, 'application/wasm');
   // nothing changed: the next plan uploads nothing
   const again = await planSync(env, p, 'p1', files.slice(0, 2), true);
   assert.deepEqual(again.upload, []);
@@ -269,13 +271,17 @@ test('a streamed upload refuses a program, a wrong sha and a body longer than it
   const dmg = new Uint8Array(STREAM_FROM + 1024).fill(9); dmg.set([0x6b, 0x6f, 0x6c, 0x79], dmg.length - 512);
   await assert.rejects(putStream(env, p, 'p1', 'Build/Web.data', req(dmg)), /disk image/);
   assert.equal(env.FILES.m.has('ws/p1/Build/Web.data'), false);
-  // a good file that a bad upload then replaces is gone too (its bytes were overwritten), never listed with the old sha
-  await putStream(env, p, 'p1', 'Build/Web.data', req(ok), shaHex(ok));
+  // a good file that a bad upload tries to replace stays intact and readable because streaming writes to a staged key first
+  const { readFile } = await import('../src/projects.ts');
+  const goodRow = await putStream(env, p, 'p1', 'Build/Web.data', req(ok), shaHex(ok));
   assert.equal(await count(), 1);
   const other = new Uint8Array(STREAM_FROM + 20).fill(8);
   await assert.rejects(putStream(env, p, 'p1', 'Build/Web.data', req(other), shaHex(ok)), /do not match/);
-  assert.equal(env.FILES.m.has('ws/p1/Build/Web.data'), false);
-  assert.equal(await count(), 0);
+  assert.equal(await count(), 1, 'previous valid file row is preserved');
+  assert.equal(env.FILES.m.size, 1, 'failed staged object is cleaned up with no orphans');
+  const kept = await readFile(env, 'p1', 'Build/Web.data');
+  assert.equal(kept.row.sha, goodRow.sha);
+  assert.deepEqual(kept.bytes, ok);
 });
 
 test('a build whose file names change every time syncs again: the old files count as room until the commit removes them', async () => {
@@ -314,17 +320,17 @@ test('a build whose file names change every time syncs again: the old files coun
   const stuck = await planSync(env, game, 'p1', three, true);
   assert.equal(stuck.over, true);
   assert.deepEqual((await clearForPlan(env, 'p1', stuck)).sort(), ['Build/a1b2.wasm', 'Build/c3d4.wasm']);
-  await put('Build/e5f6.wasm', third);
+  const e5 = await put('Build/e5f6.wasm', third);
   const end = await commitSync(env, 'p1', three, true);
   assert.deepEqual(end.removed, []);
   assert.equal(end.complete, true);
-  assert.deepEqual([...env.FILES.m.keys()], ['ws/p1/Build/e5f6.wasm']);
+  assert.deepEqual([...env.FILES.m.keys()], [e5.obj_key]);
   // a workspace inside its storage is never cleared by a plan: the old build stays until the commit
   const four = [{ path: 'Build/g7h8.wasm', size: first.byteLength, sha: shaHex(first) }];
   const calm = await planSync(env, game, 'p1', four, true);
   assert.equal(calm.over, false);
   assert.deepEqual(await clearForPlan(env, 'p1', calm), []);
-  assert.ok(env.FILES.m.has('ws/p1/Build/e5f6.wasm'));
+  assert.ok(env.FILES.m.has(e5.obj_key));
 });
 
 test('files that arrive at once cannot fill more than the game holds: the one that no longer fits is taken out', async () => {
@@ -797,7 +803,7 @@ test('the CLI reads flags the way its help says, and knows where each engine exp
   // the Docs page and the engines guide name the same engines for init, and document every command and option
   const page = readFileSync(new URL('../web/src/pages/Docs.tsx', import.meta.url), 'utf8'), guide = readFileSync(new URL('../web/public/guides/engines.md', import.meta.url), 'utf8');
   assert.equal(/CLI_ENGINES = '([^']+)'/.exec(page)?.[1], Object.keys(BUILD_DIRS).join(', '), 'the Docs page lists the engines init takes');
-  for (const id of ['engines', 'cli']) assert.match(page, new RegExp(`<section id="${id}">`), `the Docs page has a ${id} section`);
+  for (const id of ['engines', 'cli']) assert.match(page, new RegExp(`<section\\b[^>]*\\bid="${id}"`), `the Docs page has a ${id} section`);
   const ref = guide.slice(guide.indexOf('## The command line'));
   assert.ok(ref.length > 1000, 'the engines guide has the command line reference');
   for (const e of Object.keys(BUILD_DIRS)) assert.ok(ref.includes('`' + e + '`'), `the reference names the engine ${e}`);
@@ -903,4 +909,140 @@ test('the long-tail bridges parse, and each engine without one before has one no
   const { engineMarkdown } = await import('../src/engine-kit.js');
   assert.match(engineMarkdown(engineKit('godot')), /## Publish from the editor[\s\S]*init --engine godot/);
   assert.doesNotMatch(engineMarkdown(engineKit('playcanvas')), /## Publish from the editor/);
+});
+
+// ---- Item 2 regressions: incomplete clean commit preserves workspace & quota, two-tab revision concurrency, over-quota recovery ----
+
+test('Item 2: incomplete clean commit keeps previous workspace files and upload quota; re-uploading missing file completes idempotently', async () => {
+  const { Hono } = await import('hono');
+  const { AppError } = await import('../src/env.ts');
+  const { upload } = await import('../src/routes/upload.ts');
+  const { putFile, readFile } = await import('../src/projects.ts');
+  const { sha256 } = await import('../src/util.ts');
+  const { env, p } = await project();
+  const app = new Hono();
+  app.onError((e, c) => e instanceof AppError ? c.json({ error: e.message, code: e.code }, e.status) : c.json({ error: String(e) }, 500));
+  app.route('/', upload);
+  const oldBytes = new TextEncoder().encode('console.log("old-v1");');
+  await putFile(env, p, 'old.js', oldBytes, true, 'p1');
+
+  const tok = 'tok-incomplete-1';
+  env.DB.sql.prepare("INSERT INTO uploads (token_hash, project_id, user_id, expires_at, ws) VALUES (?, 'p1', 'u1', ?, NULL)").run(await sha256(tok), Date.now() + 600000);
+  const html = new TextEncoder().encode('<!doctype html><canvas></canvas>');
+  const manifest = [{ path: 'index.html', size: html.byteLength, sha: shaHex(html) }];
+
+  // 1. Plan clean sync replacing old.js with index.html
+  const planRes = await app.fetch(new Request(`https://x/${tok}/plan`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ files: manifest, clean: true }) }), env);
+  assert.equal(planRes.status, 200);
+  const planBody = await planRes.json();
+  assert.deepEqual(planBody.upload, ['index.html']);
+  assert.deepEqual(planBody.delete, ['old.js']);
+
+  // 2. Commit BEFORE index.html arrives: must report incomplete, delete NOTHING, and keep pending plan quota intact!
+  const badCommitRes = await app.fetch(new Request(`https://x/${tok}/commit`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ files: manifest, clean: true }) }), env);
+  assert.equal(badCommitRes.status, 200);
+  const badCommit = await badCommitRes.json();
+  assert.equal(badCommit.complete, false);
+  assert.deepEqual(badCommit.missing, ['index.html']);
+  assert.deepEqual(badCommit.removed, [], 'incomplete clean commit must NOT delete old.js');
+  const oldStillThere = await readFile(env, 'p1', 'old.js');
+  assert.deepEqual(oldStillThere.bytes, oldBytes, 'old.js stays readable in workspace');
+  const quotaAfterFail = env.DB.sql.prepare('SELECT plan_bytes, plan_files, plan_rev FROM uploads WHERE token_hash = ?').get(await sha256(tok));
+  assert.equal(quotaAfterFail.plan_bytes, oldBytes.byteLength, 'plan_bytes preserved after incomplete commit');
+  assert.equal(quotaAfterFail.plan_files, 1, 'plan_files preserved after incomplete commit');
+
+  // 3. Now PUT missing index.html and commit again -> succeeds and removes old.js
+  const putRes = await app.fetch(new Request(`https://x/${tok}?path=index.html&sha=${shaHex(html)}`, { method: 'PUT', headers: { 'content-length': String(html.byteLength) }, body: html }), env);
+  assert.equal(putRes.status, 200);
+  const okCommitRes = await app.fetch(new Request(`https://x/${tok}/commit`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ files: manifest, clean: true }) }), env);
+  assert.equal(okCommitRes.status, 200);
+  const okCommit = await okCommitRes.json();
+  assert.equal(okCommit.complete, true);
+  assert.deepEqual(okCommit.removed, ['old.js']);
+
+  // 4. Repeating the same commit idempotently returns complete without error
+  const repeatRes = await app.fetch(new Request(`https://x/${tok}/commit`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ files: manifest, clean: true }) }), env);
+  assert.equal(repeatRes.status, 200);
+  const repeat = await repeatRes.json();
+  assert.equal(repeat.complete, true);
+  assert.deepEqual(repeat.missing, []);
+  assert.deepEqual(repeat.removed, []);
+});
+
+test('Item 2: two tabs interleaving plan/PUT/commit cannot let stale plan overwrite or delete newer committed build', async () => {
+  const { Hono } = await import('hono');
+  const { AppError } = await import('../src/env.ts');
+  const { upload } = await import('../src/routes/upload.ts');
+  const { readFile } = await import('../src/projects.ts');
+  const { sha256 } = await import('../src/util.ts');
+  const { env } = await project();
+  const app = new Hono();
+  app.onError((e, c) => e instanceof AppError ? c.json({ error: e.message, code: e.code }, e.status) : c.json({ error: String(e) }, 500));
+  app.route('/', upload);
+
+  const tokA = 'tok-tab-a', tokB = 'tok-tab-b';
+  env.DB.sql.prepare("INSERT INTO uploads (token_hash, project_id, user_id, expires_at, ws) VALUES (?, 'p1', 'u1', ?, NULL)").run(await sha256(tokA), Date.now() + 600000);
+  env.DB.sql.prepare("INSERT INTO uploads (token_hash, project_id, user_id, expires_at, ws) VALUES (?, 'p1', 'u1', ?, NULL)").run(await sha256(tokB), Date.now() + 600000);
+
+  const sharedHtml = new TextEncoder().encode('<!doctype html><canvas id="shared"></canvas>');
+  const aJs = new TextEncoder().encode('console.log("tab-a");');
+  const bJs = new TextEncoder().encode('console.log("tab-b");');
+  const manA = [{ path: 'index.html', size: sharedHtml.byteLength, sha: shaHex(sharedHtml) }, { path: 'a.js', size: aJs.byteLength, sha: shaHex(aJs) }];
+  const manB = [{ path: 'index.html', size: sharedHtml.byteLength, sha: shaHex(sharedHtml) }, { path: 'b.js', size: bJs.byteLength, sha: shaHex(bJs) }];
+
+  // Both tabs plan against revision 0
+  const planA = await (await app.fetch(new Request(`https://x/${tokA}/plan`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ files: manA, clean: true }) }), env)).json();
+  const planB = await (await app.fetch(new Request(`https://x/${tokB}/plan`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ files: manB, clean: true }) }), env)).json();
+  assert.equal(planA.revision, 0);
+  assert.equal(planB.revision, 0);
+
+  // Tab B uploads and commits first -> revision becomes 1
+  assert.equal((await app.fetch(new Request(`https://x/${tokB}?path=index.html&sha=${shaHex(sharedHtml)}`, { method: 'PUT', headers: { 'content-length': String(sharedHtml.byteLength) }, body: sharedHtml }), env)).status, 200);
+  assert.equal((await app.fetch(new Request(`https://x/${tokB}?path=b.js&sha=${shaHex(bJs)}`, { method: 'PUT', headers: { 'content-length': String(bJs.byteLength) }, body: bJs }), env)).status, 200);
+  const commitB = await (await app.fetch(new Request(`https://x/${tokB}/commit`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ files: manB, clean: true }) }), env)).json();
+  assert.equal(commitB.complete, true);
+  assert.equal(commitB.revision, 1);
+
+  // Tab A's stale PUT and stale commit are rejected with 409 stale_plan; Tab B's files stay untouched and readable!
+  const stalePut = await app.fetch(new Request(`https://x/${tokA}?path=a.js&sha=${shaHex(aJs)}`, { method: 'PUT', headers: { 'content-length': String(aJs.byteLength) }, body: aJs }), env);
+  assert.equal(stalePut.status, 409);
+  assert.equal((await stalePut.json()).code, 'stale_plan');
+
+  const staleCommit = await app.fetch(new Request(`https://x/${tokA}/commit`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ files: manA, clean: true }) }), env);
+  assert.equal(staleCommit.status, 409);
+  assert.equal((await staleCommit.json()).code, 'stale_plan');
+
+  assert.deepEqual((await readFile(env, 'p1', 'b.js')).bytes, bJs, 'Tab B committed file remains readable');
+  assert.deepEqual((await readFile(env, 'p1', 'index.html')).bytes, sharedHtml);
+});
+
+test('Item 2: over-quota plan distinguishes sufficient temporary headroom from required pre-clear', async () => {
+  const { planSync, putStream, clearForPlan, STREAM_FROM } = await import('../src/upload-sync.ts');
+  const { env } = await project();
+  // Budget 10 MB -> temporary headroom ceiling up to 20 MB
+  env.DB.sql.prepare("UPDATE projects SET storage_bytes = ? WHERE id = 'p1'").run(STREAM_FROM * 2.5);
+  const { getProject } = await import('../src/projects.ts');
+  const game = await getProject(env, 'p1');
+  const blob = (n, mult) => { const b = new Uint8Array(STREAM_FROM * mult).fill(n); b.set([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]); return b; };
+  const put = (path, bytes, pending) => putStream(env, game, 'p1', path, new Request('https://x/', { method: 'PUT', body: bytes, headers: { 'content-length': String(bytes.byteLength) }, duplex: 'half' }), shaHex(bytes), pending);
+
+  // Put workspace over 10 MB budget (12 MB total = 6 MB + 6 MB from an unfinished sync)
+  const b1 = blob(1, 1.5), b2 = blob(2, 1.5);
+  await put('old1.wasm', b1);
+  await put('old2.wasm', b2, { bytes: b1.byteLength, files: 1 });
+
+  // Small recovery build (4 MB): 12 + 4 = 16 MB <= 20 MB temp limit -> preclear_required is false, old files kept until commit!
+  const small = blob(3, 1);
+  const smallPlan = await planSync(env, game, 'p1', [{ path: 'recover.wasm', size: small.byteLength, sha: shaHex(small) }], true);
+  assert.equal(smallPlan.over, true);
+  assert.equal(smallPlan.temp_space.preclear_required, false);
+  assert.equal(smallPlan.temp_space.temp_limit_bytes, STREAM_FROM * 5);
+  assert.deepEqual(await clearForPlan(env, 'p1', smallPlan), [], 'no premature deletion when temp space fits');
+
+  // Large recovery build (9 MB): 12 + 9 = 21 MB > 20 MB temp limit -> preclear_required is true, clearForPlan clears leftovers for recovery!
+  const big = blob(4, 2.25);
+  const bigPlan = await planSync(env, game, 'p1', [{ path: 'big.wasm', size: big.byteLength, sha: shaHex(big) }], true);
+  assert.equal(bigPlan.over, true);
+  assert.equal(bigPlan.temp_space.preclear_required, true);
+  assert.deepEqual((await clearForPlan(env, 'p1', bigPlan)).sort(), ['old1.wasm', 'old2.wasm']);
 });

@@ -312,20 +312,68 @@ export function Modal({ children, onClose, wide, game, title, footer }: { childr
   );
 }
 
-/** Right-side slide-over sheet used for filters and detail panels. */
+/** Right-side slide-over sheet used for filters and detail panels, with accessible dialog semantics and focus trapping. */
 export function DrawerSheet({ open, onClose, title, children, footer }: { open: boolean; onClose: () => void; title: ReactNode; children: ReactNode; footer?: ReactNode }) {
+  const sheetRef = useRef<HTMLElement>(null);
+  const prevFocus = useRef<HTMLElement | null>(null);
+  const titleId = useRef('sheet-title-' + Math.random().toString(36).slice(2, 9)).current;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    addEventListener('keydown', onKey);
-    return () => removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+    const el = sheetRef.current;
+    if (!el) return;
+    if (!open) {
+      el.setAttribute('inert', '');
+      return;
+    }
+    el.removeAttribute('inert');
+    prevFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const focusables = () =>
+      Array.from(el.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'))
+        .filter((node) => !node.hasAttribute('disabled') && node.getAttribute('aria-hidden') !== 'true');
+    const raf = requestAnimationFrame(() => {
+      const list = focusables();
+      (list[0] || el).focus({ preventScroll: true });
+    });
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); onCloseRef.current(); return; }
+      if (e.key !== 'Tab') return;
+      const list = focusables();
+      if (!list.length) { e.preventDefault(); el.focus(); return; }
+      const first = list[0], last = list[list.length - 1], cur = document.activeElement as HTMLElement | null;
+      if (e.shiftKey) {
+        if (!cur || cur === first || !el.contains(cur)) { e.preventDefault(); last.focus(); }
+      } else {
+        if (!cur || cur === last || !el.contains(cur)) { e.preventDefault(); first.focus(); }
+      }
+    };
+    const onFocusIn = (e: FocusEvent) => {
+      const target = e.target as Node | null;
+      if (target && !el.contains(target)) {
+        const list = focusables();
+        (list[0] || el).focus({ preventScroll: true });
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('focusin', onFocusIn);
+    return () => {
+      cancelAnimationFrame(raf);
+      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('focusin', onFocusIn);
+      el.setAttribute('inert', '');
+      const back = prevFocus.current;
+      prevFocus.current = null;
+      if (back && back.isConnected) back.focus({ preventScroll: true });
+    };
+  }, [open]);
+
   return createPortal(
     <>
       <div className={cx('hc-scrim', open && 'open')} onClick={onClose} aria-hidden="true" />
-      <aside className={cx('hc-sheet', open && 'open')} role="dialog" aria-modal={open} aria-hidden={!open}>
+      <aside ref={sheetRef} className={cx('hc-sheet', open && 'open')} role="dialog" aria-modal={open ? 'true' : undefined} aria-labelledby={titleId} aria-hidden={!open} tabIndex={-1}>
         <div className="hc-sheet-head">
-          <h3 className="hc-h3" style={{ flex: 1 }}>{title}</h3>
+          <h3 id={titleId} className="hc-h3" style={{ flex: 1 }}>{title}</h3>
           <button type="button" className="hc-btn hc-btn--sm hc-btn--icon hc-btn--ghost" onClick={onClose} aria-label={t('Close', '关闭')}>
             <Icon kind="x" />
           </button>

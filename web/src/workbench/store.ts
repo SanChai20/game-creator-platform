@@ -54,13 +54,14 @@ export const taskOpen = (s: TaskStatus) => taskActive(s) || s === 'waiting_deps'
 /** A member's report (task_submit): `submitted` false when the bridge took the end of what it said instead. */
 /** What a task cost, as its member's bridge measured it (bridge 2.1.0): only what the agent reported is there. */
 export interface TaskMetrics { durationMs: number; inputTokens?: number; outputTokens?: number; cost?: { amount: number; currency: string } }
-export interface TaskResult { summary: string; files: string[]; outside: string[]; stopReason: string | null; submitted?: boolean; criteria?: { criterion: string; met: boolean; note: string }[]; metrics?: TaskMetrics }
+export interface TaskResult { summary: string; files: string[]; outside: string[]; stopReason: string | null; submitted?: boolean; criteria?: { criterion: string; met: boolean; note: string }[]; metrics?: TaskMetrics; unattributed?: string[] }
 /** A member's question to the lead during a task, and the answer (from the lead, or the creator on this page). */
 export interface Clarification { id: string; askedAt: number; question: string; options: string[]; answeredAt: number | null; answeredBy: string | null; answer: string | null }
 export interface TeamTask {
   id: string; to: string; by: string; title: string; text: string; status: TaskStatus; attempt: number; revises: string | null; createdAt: number; startedAt: number | null; endedAt: number | null; deadline: number;
+  waitReason?: 'deps' | 'capacity'; readyAt?: number; queuedAt?: number; execDeadline?: number; overallDeadline?: number;
   result: TaskResult | null; note: string; clarifications?: Clarification[]; progress?: { pct?: number; message: string; updatedAt: number };
-  dependsOn?: string[]; acceptanceCriteria?: string[]; writeScope?: string[]; requireReview?: boolean;
+  dependsOn?: string[]; acceptanceCriteria?: string[]; requiredCriteria?: string[]; writeScope?: string[]; requireReview?: boolean;
   review?: { decision: 'approve' | 'request_changes'; comment: string; by: string; at: number; redo?: string };
 }
 /** One member's part of a consult: the lead's question and its answer. */
@@ -68,7 +69,7 @@ export interface ConsultTurn { id: string; to: string; question: string; status:
 /** A read-only discussion the lead holds with members before it hands out work. */
 export interface ConsultThread { id: string; topic: string; by: string; participants: string[]; status: 'open' | 'resolved' | 'cancelled'; turns: ConsultTurn[]; conclusion?: string; createdAt: number; updatedAt: number }
 export const turnOpen = (x: ConsultTurn) => x.status === 'queued' || x.status === 'running';
-export interface TeamMember { key: string; name: string; agent: string; agentId: string; role: string; preset: string; scope: string[]; readonly?: boolean; prefs?: Prefs; caps: string[]; online: boolean; bridge: string | null; canTeam: boolean; ready?: boolean }
+export interface TeamMember { key: string; name: string; agent: string; agentId: string; role: string; preset: string; scope: string[]; readonly?: boolean; prefs?: Prefs; caps: string[]; online: boolean; bridge: string | null; canTeam: boolean; ready?: boolean; executorBlocked?: { reason: string; since: number; taskId?: string } }
 /** A member's preferred agent settings (src/acp-team.ts Prefs): config option id → value; "_model" for the older model list. */
 export type Prefs = Record<string, string | boolean>;
 /** A team's setup saved on the account (src/acp-templates.ts). */
@@ -176,6 +177,11 @@ function onMessage(m: any) {
   if (m.type === 'template_reply') {
     const p = pending.get('@tpl|' + m.rid);
     if (p) { pending.delete('@tpl|' + m.rid); m.ok ? p.resolve(m) : p.reject(new Error(m.error || 'That did not work.')); }
+    return;
+  }
+  if (m.type === 'team_op_reply') {
+    const p = pending.get('@team|' + m.rid);
+    if (p) { pending.delete('@team|' + m.rid); m.ok ? p.resolve(m) : p.reject(Object.assign(new Error(m.error || 'That did not work.'), { code: m.code })); }
     return;
   }
   if (m.type === 'team_error') { teamError = { place: String(m.place || ''), error: String(m.error || ''), at: Date.now() }; changed(); return; }
@@ -454,15 +460,27 @@ export const focusSession = (b: string, sessionId: string) => send({ b, type: 'f
 export const restart = (b: string, force = false) => send({ b, type: 'restart', ...(force ? { force: true } : {}) });
 /** A change to a folder's team from the creator (src/acp-team.ts, configure): mode, lead, a member's name, role or folders, limits. */
 export const teamOp = (place: string, op: string, args: Record<string, unknown> = {}) => send({ type: 'team', place, op, ...args });
-/** The creator answers a member's question in the lead's stead: the task goes on at once. */
-export const replyClarification = (place: string, task: string, clarification: string, answer: string) => teamOp(place, 'reply_clarification', { task, clarification, answer });
+/** A team operation that waits for hub confirmation (`team_op_reply` by request id) and rejects on disconnect or refusal. */
+export function teamOpAck(place: string, op: string, args: Record<string, unknown> = {}): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (!ws || ws.readyState !== 1) { reject(new Error('Not connected to the workbench. Check connection and try again.')); return; }
+    const id = 'to' + ++rid, key = '@team|' + id;
+    const t = window.setTimeout(() => { if (pending.delete(key)) reject(new Error('No reply from the workbench. Your text was kept; try again.')); }, 15_000);
+    pending.set(key, {
+      resolve: () => { clearTimeout(t); resolve(); },
+      reject: (e) => { clearTimeout(t); reject(e); },
+    });
+    ws.send(JSON.stringify({ type: 'team', place, op, rid: id, ...args }));
+  });
+}
+/** The creator answers a member's question in the lead's stead: resolves once accepted by the hub. */
+export const replyClarification = (place: string, task: string, clarification: string, answer: string) => teamOpAck(place, 'reply_clarification', { task, clarification, answer });
 /** Stops a whole consult (its id) or one member's part of it (a turn's id). */
 export const cancelConsult = (place: string, id: string) => teamOp(place, 'cancel_consult', id.startsWith('cq') ? { turn: id } : { thread: id });
-/** The creator takes a consult's outcome as decided: it goes on the board (and an open consult closes). */
-export const adoptConsult = (place: string, thread: string, conclusion: string) => teamOp(place, 'adopt_consult', { thread, conclusion });
-/** The creator's verdict on a task waiting for review, in the lead's stead: approved (what waits on it starts), or sent
- *  back to its member with what to change. */
-export const reviewTask = (place: string, task: string, decision: 'approve' | 'request_changes', comment = '') => teamOp(place, 'review_task', { task, decision, comment });
+/** The creator takes a consult's outcome as decided: resolves once accepted by the hub. */
+export const adoptConsult = (place: string, thread: string, conclusion: string) => teamOpAck(place, 'adopt_consult', { thread, conclusion });
+/** The creator's verdict on a task waiting for review, in the lead's stead: resolves once accepted by the hub. */
+export const reviewTask = (place: string, task: string, decision: 'approve' | 'request_changes', comment = '') => teamOpAck(place, 'review_task', { task, decision, comment });
 /** The studio board from the page: a contract (value null removes it) or a risk (no id: a new one). */
 export const setContract = (place: string, key: string, value: string | null) => teamOp(place, 'board_contract', { key, value });
 export const setRisk = (place: string, risk: { id?: string; text?: string; owner?: string; status?: 'open' | 'mitigated' | 'closed' }) => teamOp(place, 'board_risk', risk);
