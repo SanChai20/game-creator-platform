@@ -3,6 +3,7 @@
   // Not used while DEPLOY_DRIVER is "cloudflare". Deploy with: npx wrangler deploy -c outbound/wrangler.jsonc
   "$schema": "../node_modules/wrangler/config-schema.json",
   "name": "gcp-games-outbound",
+  "account_id": "a659b71fbdcc5e9023f24bd247b76933",
   "main": "../src/runtime/outbound-worker.js",
   "compatibility_date": "2026-10-01",
   "workers_dev": false,

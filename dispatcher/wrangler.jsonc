@@ -3,6 +3,7 @@
   // Not used while DEPLOY_DRIVER is "cloudflare". Fill in the placeholders, then: npx wrangler deploy -c dispatcher/wrangler.jsonc
   "$schema": "../node_modules/wrangler/config-schema.json",
   "name": "gcp-games-dispatch",
+  "account_id": "a659b71fbdcc5e9023f24bd247b76933",
   "main": "../src/dispatcher.ts",
   "compatibility_date": "2026-10-01",
   "compatibility_flags": ["nodejs_compat"],
