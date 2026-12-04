@@ -7,7 +7,7 @@
    ========================================================================== */
 
 body.ap { min-height: 100svh; }
-.ap-shell { display: grid; grid-template-columns: var(--side-w, 256px) minmax(0, 1fr); min-height: 100svh; }
+.ap-shell { --ap-top-height: 76px; display: grid; grid-template-columns: var(--side-w, 256px) minmax(0, 1fr); min-height: 100svh; }
 
 /* Creator console primary actions, including buttons portaled from its panels. */
 :root[data-site="creator"]:not([data-workbench="1"]) :is(.hc-btn--primary, .btn-primary) {
@@ -26,6 +26,10 @@ body.ap { min-height: 100svh; }
 .ap-side > * { min-width: 0; }
 .ap-side .hc-mark { padding: 8px 10px; font-size: 17px; gap: 8px; }
 .ap-side .hc-mark small { padding: 5px 8px; font-size: 12px; }
+@media (width > 960px) {
+  .ap-creator-shell .ap-side { padding-block-start: calc((var(--ap-top-height) - var(--btn-h)) / 2); }
+  .ap-creator-shell .ap-side > .hc-mark { height: var(--btn-h); margin-block-end: 4px; }
+}
 
 .ap-proj-wrap { position: relative; }
 .ap-proj {
@@ -72,7 +76,7 @@ body.ap { min-height: 100svh; }
 
 /* ---- Main workspace --------------------------------------------------------------------------- */
 .ap-main { min-width: 0; padding: 0 clamp(16px, 3vw, 48px) 80px; }
-.ap-top { display: flex; align-items: center; gap: 12px; height: 76px; }
+.ap-top { display: flex; align-items: center; gap: 12px; height: var(--ap-top-height); }
 .ap-crumbs { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--text-3); font-weight: 560; font-size: 14px; white-space: nowrap; overflow: hidden; }
 .ap-crumbs a:hover { color: var(--text); }
 .ap-crumbs b { color: var(--text); font-weight: 650; overflow: hidden; text-overflow: ellipsis; }
