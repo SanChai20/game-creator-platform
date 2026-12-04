@@ -252,9 +252,9 @@ html.chromeless, html.chromeless body { height: 100%; overflow: hidden; overscro
   padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px); }
 .wb-full > .wb-conn { flex: none; justify-content: center; padding: 6px 16px; background: rgb(var(--warn-rgb) / .12); border-bottom: 1px solid var(--line); }
 .wb-full > .wb { position: relative; flex: 1; height: auto; min-height: 0; border: 0; border-radius: 0; box-shadow: none; }
-.wb-back { display: inline-flex; align-items: center; gap: 5px; flex: none; height: 30px; padding: 0 11px 0 7px; border-radius: 999px; background: rgb(var(--text-rgb) / .06); color: var(--text-2); font-size: 13px; font-weight: 600; text-decoration: none; white-space: nowrap; transition: background var(--dur-fast), color var(--dur-fast); }
+.wb-back { display: inline-flex; align-items: center; gap: 5px; flex: none; height: 30px; padding: 0 11px 0 7px; border-radius: 999px; color: var(--text-2); font-size: 13px; font-weight: 600; text-decoration: none; white-space: nowrap; transition: color var(--dur-fast); }
 .wb-back svg { width: 15px; height: 15px; }
-.wb-back:hover { background: rgb(var(--text-rgb) / .11); color: var(--text); text-decoration: none; }
+.wb-back:hover { color: var(--text); text-decoration: none; }
 .wb-back:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (max-width: 480px) { .wb-back { width: 30px; padding: 0; justify-content: center; } .wb-back span { display: none; } .wb-top { gap: 8px; padding: 8px 10px; } }
 
@@ -441,7 +441,7 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-pv-msg { display: grid; justify-items: center; gap: 8px; max-width: 380px; margin: 0 auto; text-align: center; font-size: 14px; line-height: 1.55; }
 .wb-pv-msg p { margin: 0; }
 .wb-pv-btn { display: inline-flex; align-items: center; width: auto; gap: 6px; padding: 0 9px; font-size: 13px; font-weight: 600; }
-.wb-pv-btn.on { background: rgb(var(--text-rgb) / .08); color: var(--text); }
+.wb-pv-btn.on { color: var(--text); }
 @media (max-width: 1279px) {
   .wb.pv-tab .wb-main { display: none; }
   .wb.pv-tab .wb-pv { grid-column: -2 / -1; }
@@ -676,7 +676,7 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 @media (hover: none) { .wb-row-more { visibility: visible; } .wb-row .wb-row-main { padding-right: 36px; } .wb-row .wb-row-st { display: inline; } }
 /* the tiny headers over the lead and the members */
 .wb-mh { display: flex; align-items: center; justify-content: space-between; min-height: 24px; margin-top: 4px; padding: 0 0 0 8px; color: var(--text-3); font-size: 11px; font-weight: 500; }
-.wb-mh .wb-side-btn.btn { height: 22px; padding: 0 6px; font-size: 11.5px; }
+.wb-mh .wb-side-btn.btn { --wb-small-button-inset: 2px; height: 22px; padding: 0 6px; font-size: 11.5px; }
 .wb-row-input { flex: 1; min-width: 0; height: 26px; padding: 0 6px; border: 0; border-radius: var(--r-sm, 6px); background: var(--surface); box-shadow: 0 0 0 1px var(--line-3); color: var(--text); font: 600 13px/1 var(--font-sans); outline: 0; }
 .wb-menu { position: absolute; z-index: 20; top: calc(100% - 2px); right: 0; display: grid; min-width: 180px; padding: 4px; border-radius: var(--r-md); }
 .wb-menu button { padding: 6px 10px; border: 0; border-radius: var(--r-sm, 6px); background: none; color: var(--text); font-size: 13px; text-align: left; cursor: pointer; }
@@ -723,9 +723,32 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-env-dir .wb-ico { width: 22px; height: 22px; }
 .wb-menu .wb-menu-danger { color: var(--bad); }
 
-/* ---- the left panel's text buttons (Add, New): plain words, with a hover plate stronger than a selected row's --- */
-.wb-side-btn.btn { height: 24px; padding: 0 8px; border-radius: var(--r-sm, 6px); background: none; color: var(--text-2); font-size: 12.5px; font-weight: 600; }
-.wb-side-btn.btn:hover:not(:disabled), .wb-side-btn.btn[aria-expanded="true"] { background: var(--pill-hover); color: var(--text); }
+/* Small secondary controls keep their hit areas. Only the visible fill is inset, including in drawers and dialogs. */
+html[data-workbench="1"] :is(.btn.btn-sm, .wb-back, .wb-pv-btn):where(:not(.btn-primary, .btn-ink, .btn-danger-solid, .btn-block, .hc-btn--icon)) {
+  position: relative;
+  isolation: isolate;
+  background: transparent;
+}
+html[data-workbench="1"] :is(.btn.btn-sm, .wb-back, .wb-pv-btn):where(:not(.btn-primary, .btn-ink, .btn-danger-solid, .btn-block, .hc-btn--icon))::before {
+  content: "";
+  position: absolute;
+  inset-block: max(1px, calc((100% - 24px) / 2));
+  inset-inline: var(--wb-small-button-inset, 7px);
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  background: var(--wb-small-button-fill, var(--pill-fill));
+  transition: background-color var(--dur-fast);
+}
+html[data-workbench="1"] :is(.btn.btn-sm, .wb-back, .wb-pv-btn):is(:hover, :focus-visible, [aria-expanded="true"], [aria-pressed="true"]):not(:disabled, [aria-disabled="true"]) {
+  --wb-small-button-fill: var(--wb-small-button-hover, var(--pill-hover));
+}
+html[data-workbench="1"] .btn-sm.btn-danger { --wb-small-button-fill: var(--b-bg); --wb-small-button-hover: var(--b-hover); }
+html[data-workbench="1"] .wb-pv-btn[aria-pressed="false"]:not(:hover, :focus-visible) { --wb-small-button-fill: transparent; }
+.wb-back, .wb-pv-btn { --wb-small-button-inset: 3px; }
+
+.wb-side-btn.btn { height: 24px; padding: 0 8px; border-radius: var(--r-sm, 6px); color: var(--text-2); font-size: 12.5px; font-weight: 600; }
+.wb-side-btn.btn:hover:not(:disabled), .wb-side-btn.btn[aria-expanded="true"] { color: var(--text); }
 .wb-side-h { min-height: 32px; }
 .wb-side-foot { justify-content: space-between; }
 .wb-side-foot .wb-prefs { display: flex; align-items: center; gap: 2px; }
@@ -908,7 +931,7 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb .wb-await .wb-dot, .wb .wb-card-h > .wb-dot, .wb .wb-card-line > .wb-dot { width: 6px; height: 6px; margin: 0; }
 .wb .wb-clarify-q .wb-md, .wb :is(.wb-result, .wb-consult) .wb-md { gap: 4px; font-size: 12.5px; line-height: 1.55; }
 .wb .wb-opts { display: flex; flex-wrap: wrap; gap: 4px; }
-.wb :is(.wb-ask, .wb-clarify, .wb-result, .wb-consult) .btn { height: 26px; padding: 0 10px; gap: 6px; font-size: 12px; font-weight: 500; }
+.wb :is(.wb-ask, .wb-clarify, .wb-result, .wb-consult) .btn { --wb-small-button-inset: 3px; height: 26px; padding: 0 10px; gap: 6px; font-size: 12px; font-weight: 500; }
 .wb :is(.wb-ask, .wb-clarify, .wb-result, .wb-consult) .btn-primary { font-weight: 600; }
 .wb :is(.wb-ask, .wb-clarify, .wb-result, .wb-consult) .input-sm { height: 28px; padding: 0 10px; border-radius: 8px; font-size: 12.5px; }
 .wb :is(.wb-ask, .wb-clarify, .wb-result, .wb-consult) kbd { font-size: 10px; }
