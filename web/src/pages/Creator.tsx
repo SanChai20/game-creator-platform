@@ -47,10 +47,10 @@ export function Creator({ id }: { id: string }) {
   return (
     <>
       <section className="pl-prof" style={keyStyle(c.id || c.name)}>
-        <span className="hc-avatar">{c.name.slice(0, 1).toUpperCase()}</span>
+        <span className="hc-avatar">{Array.from(c.name)[0]?.toUpperCase()}</span>
         <div>
           <span className="hc-badge" style={{ background: 'rgb(0 0 0 / .18)', color: 'inherit', marginBottom: 10 }}>{t('Creator', '创作者')}</span>
-          <h1 className="hc-display">{c.name}</h1>
+          <h1 className="hc-display" title={c.name}>{c.name}</h1>
           <p>{t('Joined {when}', '加入于 {when}', { when: monthYear(c.joined_at) })}</p>
           <div className="nums">
             <div><b>{num(fans)}</b><span>{t('Followers', '关注者')}</span></div>

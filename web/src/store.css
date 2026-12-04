@@ -8,7 +8,7 @@
 .pl-shell { padding-bottom: calc(var(--dock-h) + 64px + env(safe-area-inset-bottom, 0px)); }
 .pl-main { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--section-gap); padding-top: 8px; }
 .pl-main > * { min-width: 0; }
-.pl-main.tight { gap: 64px; }
+.pl-main.tight { gap: min(32px, var(--section-gap)); }
 .pl-loading-sections { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--section-gap); }
 .pl-sk-row-note { display: none; }
 @media (max-width: 860px) { .pl-sk-row-note { display: block; } }
@@ -331,6 +331,15 @@
 .pl-prof .nums b .verdict { font: inherit; letter-spacing: inherit; }
 .pl-prof .hc-avatar { width: 140px; height: 140px; font-size: 52px; background: var(--on-key); color: var(--key); }
 .pl-prof h1 { font-size: var(--fs-5xl); overflow-wrap: anywhere; }
+.pl-prof:not(.is-cat) h1 {
+  font-size: clamp(36px, 5vw, 80px);
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
+.pl-player-profile p { overflow-wrap: anywhere; }
+.pl-collection-hero h1, .pl-jam h1 {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3;
+  overflow: hidden; overflow-wrap: anywhere;
+}
 .pl-prof p { opacity: .85; font-size: var(--fs-lg); margin-top: 10px; max-width: 52ch; }
 .pl-prof .nums { display: flex; gap: 32px; margin-top: 22px; flex-wrap: wrap; }
 .pl-prof .nums b { display: block; font: 800 30px/1 var(--font-sans); letter-spacing: -.03em; font-variant-numeric: tabular-nums; }

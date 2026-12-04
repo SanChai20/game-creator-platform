@@ -406,6 +406,7 @@ export function Game({ slug }: { slug: string }) {
                   )}
                 </div>
 
+                {data.can_collect !== false && <AddToList slug={g.slug} />}
                 {!locked && cont && !url && (
                   <button type="button" onClick={() => toStage(false)} style={{ fontSize: 13.5, opacity: 0.82, textDecoration: 'underline', justifySelf: 'start' }}>
                     {t('Start from the title screen', '从标题画面开始')}
@@ -571,7 +572,7 @@ export function Game({ slug }: { slug: string }) {
             {!data.is_owner && <FollowButton id={g.owner_id} name={g.author} size="sm" quiet />}
           </div>
 
-          {/* Purchase extras: coupon, bundle offer, gift requests, refund, add to list */}
+          {/* Purchase extras: coupon, bundle offer, gift requests and refund */}
           {live && (locked || data.refund || data.gift || (data.bundles?.length > 0)) && (
             <div className="hc-surface hc-pad hc-col" style={{ gap: 14 }}>
               {locked && offer && (
@@ -581,7 +582,6 @@ export function Game({ slug }: { slug: string }) {
               {locked && <BundleLines lines={(data.bundles || []) as BundleLine[]} />}
               {canGift && <GiftRequests gift={data.gift as GameGift} locked={locked} onGive={(to) => setGiftMode({ mode: 'give', to })} />}
               {data.refund && !data.is_owner && <RefundBox st={data.refund as RefundState} title={title} onDone={reload} compact />}
-              <AddToList slug={g.slug} />
               {locked && config.payments && (
                 <p className="hc-faint fs-xs">
                   {t('Sold by {op}. Payments by Stripe.', '由 {op} 销售，付款由 Stripe 处理。', { op: OPERATOR.name })} <Link to="/legal/terms" className="hc-link">{legalTitle('terms')}</Link> · <Link to="/legal/refunds" className="hc-link">{legalTitle('refunds')}</Link>
@@ -779,7 +779,7 @@ export const GameSkeleton = ({ tv = query().get('tv') === '1' }: { tv?: boolean 
           <p><SkLines lines={2} /></p>
         </div>
         <div className="price"><SkT w={98} /></div>
-        <SkBtn size="lg" w="100%" />
+        <div className="hc-col" style={{ gap: 10 }}><SkBtn size="lg" w="100%" /><SkBtn w="100%" /></div>
         <div className="facts">
           {[0, 1].map((i) => <div key={i}><b><SkT w={44} /></b><span><SkT w={80} /></span></div>)}
         </div>

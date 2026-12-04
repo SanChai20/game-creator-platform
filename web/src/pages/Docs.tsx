@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import { bytes, price, t, usd, useApp } from '../lib';
 import { termLength } from './License';
+import { gameCommission, releaseTerms } from '../license-terms';
 import { Badge, Code, Icon, Table, Ticks } from '../ui';
 import { ConnectChoice, starterPrompt } from './Creators';
 import { docsGroups } from './DocsSkeleton';
@@ -100,14 +101,14 @@ export function Docs() {
         <section id="rules" className="hc-col" style={{ gap: 14 }}>
           <h2>{t('The rules', '规则')}</h2>
           <p>{t('Web games only: games that run in a browser page. Native, mobile, console and desktop builds are not accepted. Beyond that, genre, engine, art direction, camera and controls are never prescribed or scored.', '仅支持网页游戏：在浏览器页面中运行的游戏。不接受原生、移动端、主机或桌面端构建。除此之外，题材、引擎、美术风格、镜头与操作方式从不设限，也不评分。')}</p>
-          <div className="ap-feats" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))' }}>
-            <div className="ap-feat"><span className="ap-ic accent">&lt;/&gt;</span><h3>{t('A game is a web page', '游戏就是一个网页')}</h3><p>{t('index.html at the root, with whatever it loads beside it. HTML, JavaScript, CSS and WebAssembly; engines that export to the web work too. Programs, installers and app store links are refused.', '根目录放 index.html，旁边是它加载的文件。HTML、JavaScript、CSS 与 WebAssembly；可导出网页版本的引擎同样适用。程序、安装包与应用商店链接会被拒绝。')}</p></div>
-            <div className="ap-feat"><span className="ap-ic accent">✓</span><h3>{t('Say when it is ready', '告知何时就绪')}</h3><p>{t('Call GCP.ready() once, after the first playable frame is on screen.', '在第一帧可玩画面出现后调用一次 GCP.ready()。')}</p></div>
-            <div className="ap-feat"><span className="ap-ic accent">∞</span><h3>{t('Stay alive', '保持运行')}</h3><p>{t('Keep rendering, throw no uncaught errors, and survive keyboard, mouse and touch.', '持续渲染，不抛出未捕获的错误，并经得住键盘、鼠标与触摸操作。')}</p></div>
-            <div className="ap-feat"><span className="ap-ic accent">!</span><h3>{t('Say what it shows', '如实声明内容')}</h3><p>{t('Declare violence, sexual content and other themes. Mature games are allowed when declared; adults-only games are shown as 18+.', '声明暴力、性内容及其他主题。如实声明的成人向游戏可以发布；仅限成人的游戏显示为 18+。')}</p></div>
-            <div className="ap-feat"><span className="ap-ic accent">▣</span><h3>{t('Fit its storage', '不超出存储空间')}</h3><p>{t('All its files together stay within the game\'s storage, the largest file and the file count.', '全部文件合计不超过游戏的存储空间，并遵守单个文件大小与文件数量的限制。')}</p></div>
-            <div className="ap-feat"><span className="ap-ic accent">文</span><h3>{t('List it in its languages', '用它的语言上架')}</h3><p>{t('For every platform language the game is played in, the store listing is in that language too.', '游戏支持的每种平台语言，商店信息也要提供该语言的版本。')}</p></div>
-          </div>
+          <ul className="ticks ap-doc-points">
+            <li><strong>{t('A game is a web page', '游戏就是一个网页')}</strong> {t('index.html at the root, with whatever it loads beside it. HTML, JavaScript, CSS and WebAssembly; engines that export to the web work too. Programs, installers and app store links are refused.', '根目录放 index.html，旁边是它加载的文件。HTML、JavaScript、CSS 与 WebAssembly；可导出网页版本的引擎同样适用。程序、安装包与应用商店链接会被拒绝。')}</li>
+            <li><strong>{t('Say when it is ready', '告知何时就绪')}</strong> {t('Call GCP.ready() once, after the first playable frame is on screen.', '在第一帧可玩画面出现后调用一次 GCP.ready()。')}</li>
+            <li><strong>{t('Stay alive', '保持运行')}</strong> {t('Keep rendering, throw no uncaught errors, and survive keyboard, mouse and touch.', '持续渲染，不抛出未捕获的错误，并经得住键盘、鼠标与触摸操作。')}</li>
+            <li><strong>{t('Say what it shows', '如实声明内容')}</strong> {t('Declare violence, sexual content and other themes. Mature games are allowed when declared; adults-only games are shown as 18+.', '声明暴力、性内容及其他主题。如实声明的成人向游戏可以发布；仅限成人的游戏显示为 18+。')}</li>
+            <li><strong>{t('Fit its storage', '不超出存储空间')}</strong> {t('All its files together stay within the game\'s storage, the largest file and the file count.', '全部文件合计不超过游戏的存储空间，并遵守单个文件大小与文件数量的限制。')}</li>
+            <li><strong>{t('List it in its languages', '用它的语言上架')}</strong> {t('For every platform language the game is played in, the store listing is in that language too.', '游戏支持的每种平台语言，商店信息也要提供该语言的版本。')}</li>
+          </ul>
           <p><a className="hc-link" href="/guides/platform-contract.md" target="_blank" rel="noreferrer">{t('Read the full platform contract', '阅读完整的平台约定')} →</a></p>
         </section>
 
@@ -172,12 +173,12 @@ export function Docs() {
 
         <section id="features" className="hc-col" style={{ gap: 14 }}>
           <h2>{t('What every game gets', '每款游戏自带的能力')}</h2>
-          <div className="ap-feats" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))' }}>
-            <div className="ap-feat"><span className="ap-ic accent">⚡</span><h3>{t('Hosted for you', '托管无忧')}</h3><p>{t('Every version is served from Cloudflare\'s network close to players, at a preview address and a live one, with nothing to host or scale.', '每个版本都由贴近玩家的 Cloudflare 网络提供服务，预览与正式版各有地址，无需自建托管或扩容。')}</p></div>
-            <div className="ap-feat"><span className="ap-ic accent">⇄</span><h3>{t('Multiplayer', '多人游戏')}</h3><p>{t('Realtime rooms, server-run matches with matchmaking, and invites to the player\'s friends.', '实时房间、带匹配的服务端对局，以及邀请玩家的好友。')}</p></div>
-            <div className="ap-feat"><span className="ap-ic accent">★</span><h3>{t('Saves and leaderboards', '存档与排行榜')}</h3><p>{t('Each player\'s progress saved per game, player stats, shared game data and leaderboards.', '按游戏保存每位玩家的进度、玩家统计、游戏共享数据与排行榜。')}</p></div>
-            <div className="ap-feat"><span className="ap-ic accent">▲</span><h3>{t('Real numbers', '真实数据')}</h3><p>{t('Plays, time played, ratings, sales and the errors real players hit, per version.', '按版本统计的游玩次数、时长、评分、销量以及真实玩家遇到的错误。')}</p></div>
-          </div>
+          <ul className="ticks ap-doc-points">
+            <li><strong>{t('Hosted for you', '托管无忧')}</strong> {t('Every version is served from Cloudflare\'s network close to players, at a preview address and a live one, with nothing to host or scale.', '每个版本都由贴近玩家的 Cloudflare 网络提供服务，预览与正式版各有地址，无需自建托管或扩容。')}</li>
+            <li><strong>{t('Multiplayer', '多人游戏')}</strong> {t('Realtime rooms, server-run matches with matchmaking, and invites to the player\'s friends.', '实时房间、带匹配的服务端对局，以及邀请玩家的好友。')}</li>
+            <li><strong>{t('Saves and leaderboards', '存档与排行榜')}</strong> {t('Each player\'s progress saved per game, player stats, shared game data and leaderboards.', '按游戏保存每位玩家的进度、玩家统计、游戏共享数据与排行榜。')}</li>
+            <li><strong>{t('Real numbers', '真实数据')}</strong> {t('Plays, time played, ratings, sales and the errors real players hit, per version.', '按版本统计的游玩次数、时长、评分、销量以及真实玩家遇到的错误。')}</li>
+          </ul>
           <Ticks items={[
             t('Each preview is opened in a real browser: it must boot, keep rendering, show a picture, survive input and throw no errors.', '每个预览都会在真实浏览器中打开：必须能启动、持续渲染、有画面、经得住输入且没有报错。'),
             t('A verified version goes live with one instruction once the platform\'s own checks pass. No person reviews it, except a game the test browser cannot run (one that needs WebGPU), which an admin approves.', '通过验证的版本在平台自身的检查通过后，只需一句指令即可上线。无需人工审核，只有测试浏览器无法运行的游戏（需要 WebGPU 的游戏）需由管理员批准。'),
@@ -273,13 +274,13 @@ export function Docs() {
         <section id="money" className="hc-col" style={{ gap: 14 }}>
           <h2>{t('Pricing and payouts', '费用与收益')}</h2>
           <Ticks items={[
-            t('The console and publishing need a creator license, paid once: {term} for {len}, or {life} for life. Building and previewing through your agent are free.', '控制台与发布需要创作者许可，一次付清：{term} 有效 {len}，或 {life} 永久有效。通过智能体创作与预览免费。', { term: price(s.license_term_cents), len: termLength(s.license_term_days), life: price(s.license_lifetime_cents) }),
+            t('The console and Web Workbench use a one-time license. Choose {term} for {len} or {life} for lifetime access.', '控制台和网页工作台使用一次性许可。{term} 有效 {len}，{life} 永久有效。', { term: price(s.license_term_cents), len: termLength(s.license_term_days), life: price(s.license_lifetime_cents) }),
+            releaseTerms(s),
             ...(s.paid_games_enabled ? [
               t('Publish free, or set a price.', '可以免费发布，也可以自行定价。'),
-              t('On paid games you keep {share}% of each sale.', '付费游戏每笔销售你可获得 {share}%。', { share: 100 - s.platform_fee_percent }),
+              gameCommission(s),
               ...(s.sales_enabled ? [t('Run a limited-time sale for up to {days} days, at least {pct}% off. The store shows the regular price struck through.', '可举办最长 {days} 天、至少 {pct}% 折扣的限时特价。商店会显示被划掉的原价。', { days: Number(s.sale_max_days ?? 30), pct: Number(s.sale_min_percent_off ?? 10) })] : []),
               ...(Number(s.refund_window_hours ?? 24) > 0 ? [t('Buyers can refund a game themselves within {hours} hours if they played it for less than {minutes} minutes. A refund takes back your share of that sale.', '买家在 {hours} 小时内且游玩不足 {minutes} 分钟时，可自行为游戏退款。退款会收回你在该笔销售中的分成。', { hours: Number(s.refund_window_hours ?? 24), minutes: Number(s.refund_max_play_minutes ?? 10) })] : []),
-              ...(s.platform_fee_open_percent < s.platform_fee_percent ? [t('Share your game\'s build skill for free in the Creator Store and you keep {share}% instead.', '在创作者商店免费分享游戏的构建技能，你可获得 {share}%。', { share: 100 - s.platform_fee_open_percent })] : []),
               ...(s.paid_skills_enabled !== false ? [t('Or sell the build skill: the game keeps the standard cut, and the platform keeps {pct}% of each skill sale. Skill sales are final: build skills are non-refundable.', '也可以出售构建技能：游戏按标准比例分成，平台从每笔技能销售中收取 {pct}%。技能销售为最终交易：构建技能不可退款。', { pct: Number(s.skill_fee_percent ?? 5) })] : []),
               t('Withdraw once your balance reaches {amount}.', '余额达到 {amount} 即可提现。', { amount: usd(s.withdraw_min_cents) }),
             ] : []),

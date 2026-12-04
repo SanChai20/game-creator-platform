@@ -65,7 +65,6 @@ const BigScreenPage = lazyNamed(() => import('./bigscreen'), 'BigScreenPage');
 // Creator pages
 const Console = lazyNamed(() => import('./pages/Console'), 'Console');
 const License = lazyNamed(() => import('./pages/License'), 'License');
-const LicenseGate = lazyNamed(() => import('./pages/License'), 'LicenseGate');
 const Project = lazyNamed(() => import('./pages/Project'), 'Project');
 const Analytics = lazyNamed(() => import('./pages/Analytics'), 'Analytics');
 const Team = lazyNamed(() => import('./pages/Team'), 'Team');
@@ -162,7 +161,7 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
     { id: 'p-creator', label: t('Open HearthCade Creator', '前往创作站'), meta: t('Creator', '创作'), href: siteUrl('creator', '/console'), icon: 'wand', group: t('Go to', '前往') },
   ], [user]);
 
-  const initial = (user?.name || user?.email || 'U').slice(0, 1).toUpperCase();
+  const initial = Array.from(user?.name || user?.email || 'U')[0].toUpperCase();
 
   return (
     <div className="pl-shell">
@@ -312,7 +311,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
         label,
       ];
     }
-    const list: ({ to: string; label: ReactNode } | ReactNode)[] = [{ to: '/console', label: t('Console', '控制台') }];
+    const list: ({ to: string; label: ReactNode } | ReactNode)[] = licensed ? [{ to: '/console', label: t('Console', '控制台') }] : [];
     if (path === '/console') list.push(t('Overview', '概览'));
     else if (path === '/console/earnings') list.push(t('Earnings', '收益'));
     else if (activeProjectId) {
@@ -328,7 +327,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
     else if (path === '/account') list.push(t('Account settings', '账户设置'));
     else if (path.startsWith('/legal')) list.push(t('Legal', '法律信息'));
     return list;
-  }, [site, path, activeProjectId, activeProject?.title]);
+  }, [site, path, licensed, activeProjectId, activeProject?.title]);
 
   const adminActiveTab = path === '/' || path === '/admin' ? 'overview' : (path.match(/^\/(?:admin\/)?([a-z]+)/)?.[1] || 'overview');
   const adminIcons: Record<string, IconKind> = { overview: 'chart', settings: 'gear', users: 'users', games: 'grid', money: 'coin', reports: 'flag' };
@@ -346,6 +345,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
       ];
     }
     const creatorTools: PaletteItem[] = licensed ? [
+      { id: 'c-con', label: t('Console', '控制台'), meta: t('Page', '页面'), to: '/console', icon: 'home', group: t('Work', '工作') },
       { id: 'c-wb', label: t('Web Workbench', '网页工作台'), meta: t('Tool', '工具'), to: '/console/workbench', icon: 'wand', group: t('Work', '工作') },
       { id: 'c-earn', label: t('Earnings', '收益'), meta: t('Page', '页面'), to: '/console/earnings', icon: 'coin', group: t('Work', '工作') },
       { id: 'c-team', label: t('Team projects', '团队项目'), meta: t('Page', '页面'), to: '/team', icon: 'users', group: t('Work', '工作') },
@@ -356,7 +356,6 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
         id: `proj-${p.id}`, label: p.title, meta: p.status, to: `/console/p/${p.id}`,
         thumb: p.cover, keySeed: p.slug || p.id, group: t('Projects', '我的项目'),
       })),
-      { id: 'c-con', label: t('Console', '控制台'), meta: t('Page', '页面'), to: '/console', icon: 'home', group: t('Work', '工作') },
       ...creatorTools,
       { id: 'c-docs', label: t('Docs', '文档'), meta: t('Page', '页面'), to: '/docs', icon: 'book', group: t('Resources', '资源') },
       { id: 'c-lic', label: t('Creator license', '创作者许可证'), meta: t('Page', '页面'), to: '/license', icon: 'key', group: t('Resources', '资源') },
@@ -364,7 +363,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
     ];
   }, [site, projects, licensed, showProjects]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const initial = (user?.name || user?.email || 'U').slice(0, 1).toUpperCase();
+  const initial = Array.from(user?.name || user?.email || 'U')[0].toUpperCase();
 
   return (
     <div className={`ap-shell${site === 'creator' ? ' ap-creator-shell' : ''}`}>
@@ -372,7 +371,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
       <div className={sideOpen ? 'hc-scrim open' : 'hc-scrim'} onClick={() => setSideOpen(false)} aria-hidden="true" />
 
       <aside className={sideOpen ? 'ap-side open' : 'ap-side'} aria-label={site === 'admin' ? t('Admin navigation', '管理导航') : t('Creator navigation', '创作者导航')}>
-        <Link to={site === 'creator' ? '/console' : '/'} className="hc-mark" aria-label={brand}>
+        <Link to={site === 'creator' ? (licensed ? '/console' : '/license') : '/'} className="hc-mark" aria-label={brand}>
           <BrandMark /><span>{brand}</span><small>{site === 'admin' ? t('Admin', '管理') : t('Creator', '创作者')}</small>
         </Link>
 
@@ -412,11 +411,11 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
         <nav className="ap-nav">
           {site === 'creator' ? (
             <>
-              <div className="cap">{t('Work', '工作')}</div>
-              <Link to="/console" aria-current={path === '/console' || path.startsWith('/console/p') ? 'page' : undefined}>
-                <Icon kind="home" /><span>{t('Console', '控制台')}</span>
-              </Link>
               {licensed && <>
+                <div className="cap">{t('Work', '工作')}</div>
+                <Link to="/console" aria-current={path === '/console' || path.startsWith('/console/p') ? 'page' : undefined}>
+                  <Icon kind="home" /><span>{t('Console', '控制台')}</span>
+                </Link>
                 <Link to="/console/earnings" aria-current={path === '/console/earnings' ? 'page' : undefined}>
                   <Icon kind="coin" /><span>{t('Earnings', '收益')}</span>
                 </Link>
@@ -520,7 +519,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
         </header>
 
         <main id="main" className="ap-page">{children}</main>
-        {site === 'creator' && path === '/console' && user && !pending && (
+        {site === 'creator' && user && !pending && (path === '/console' || (!licensed && path === '/license')) && (
           <footer className="ap-console-footer">
             <nav aria-label={t('Resources', '资源')}>
               <Link to="/docs">{t('Docs', '文档')}</Link>
@@ -655,16 +654,16 @@ function CreatorRoutes({ user }: { user: Me | null }) {
   const loc = useLocation(), path = loc.split('?')[0].replace(/\/+$/, '') || '/';
   const consoleEntry = path === '/' || path === '/create';
   const legacyDevice = path === '/device';
-  const needsLicense = !!user && !user.creator && (path.startsWith('/console/') || path === '/workbench');
+  const needsLicense = !!user && !user.creator && (consoleEntry || path === '/console' || path.startsWith('/console/') || path === '/workbench');
   const needUser = path === '/license' || path.startsWith('/console') || path === '/workbench' || path === '/account' || path === '/team' || path.startsWith('/team/');
   useEffect(() => {
-    if (consoleEntry) navigate(`/console${location.search}${location.hash}`, true);
+    if (needsLicense) navigate('/license', true);
+    else if (consoleEntry) navigate(`/console${location.search}${location.hash}`, true);
     else if (legacyDevice) {
       const code = new URLSearchParams(location.search).get('code');
       if (code) location.replace(siteUrl('play', `/device?code=${encodeURIComponent(code)}`));
-      else navigate(user && !user.creator ? '/console' : '/console/workbench', true);
+      else navigate(user && !user.creator ? '/license' : '/console/workbench', true);
     }
-    else if (needsLicense) navigate('/console', true);
     else if (needUser && !user) navigate(loginUrl(), true);
   }, [consoleEntry, legacyDevice, needsLicense, needUser, user, loc]);
   if (legacyDevice || needsLicense) return null;
@@ -678,7 +677,7 @@ function CreatorRoutes({ user }: { user: Me | null }) {
   if (path === '/license') return <License />;
   if (path === '/team') return <Team />;
   if ((m = path.match(/^\/team\/([^/]+)$/))) return <TeamProject key={m[1]} id={dec(m[1])} />;
-  if (path === '/console') return user!.creator ? <Console /> : <LicenseGate />;
+  if (path === '/console') return <Console />;
   if (path === '/console/earnings') return <Earnings />;
   if (path === '/console/workbench' || path === '/workbench') return <Workbench />;
   if ((m = path.match(/^\/console\/(?:p|projects)\/([^/]+)$/))) return <Project key={m[1]} id={m[1]} />;

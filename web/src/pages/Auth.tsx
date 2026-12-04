@@ -2,6 +2,8 @@
 // Play and Creator share the split auth layout. Admin uses its centered panel.
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { announceAuth } from '../account-sync';
+import { DisplayNameField } from '../profile-fields';
+import { validDisplayName } from '../../../src/public-text.js';
 import { api, ApiError, shown, Link, navigate, num, query, t, useApp, useData, type GameCard } from '../lib';
 import { currentSite, siteUrl } from '../site';
 import { BrandMark, Button, Eyebrow, Field, Icon, Input, keyStyle, Notice } from '../ui';
@@ -240,7 +242,9 @@ function SignUp({ next, forAgent }: { next: string; forAgent: boolean }) {
   const primaryVariant = site === 'play' ? 'ink' : 'primary';
 
   const submit = async (e?: FormEvent) => {
-    e?.preventDefault(); setErr(''); setBusy(true);
+    e?.preventDefault();
+    if (!validDisplayName(name)) return;
+    setErr(''); setBusy(true);
     try { await api('/auth/signup', { body: { email, name, next } }); setAgain(sent); setSent(true); startWait(); } catch (x) { setErr(authError(x)); }
     setBusy(false);
   };
@@ -265,10 +269,10 @@ function SignUp({ next, forAgent }: { next: string; forAgent: boolean }) {
       </div>
       <div className="hc-col auth-fields">
         {!config.settings.signups_open && <Notice tone="warn">{t('Sign-ups are closed right now.', '目前暂未开放注册。')}</Notice>}
-        <Field label={t('Display name', '显示名称')}><Input value={name} onChange={(e) => setName(e.target.value)} required minLength={2} maxLength={40} autoComplete="nickname" autoFocus /></Field>
+        <DisplayNameField value={name} onChange={setName} autoFocus />
         <Field label={t('Email', '邮箱')} hint={t('We email you a link to confirm it. There are no passwords.', '我们会通过邮件发送确认链接，无需密码。')}><Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" /></Field>
         {err && <Notice tone="bad" role="alert">{err}</Notice>}
-        <Button type="submit" variant={primaryVariant} size="lg" block loading={busy} disabled={busy}>{t('Email me a link', '通过邮件发送链接')}</Button>
+        <Button type="submit" variant={primaryVariant} size="lg" block loading={busy} disabled={busy || !validDisplayName(name)}>{t('Email me a link', '通过邮件发送链接')}</Button>
       </div>
       <p className="hc-faint fs-xs center">
         {t('By creating an account you agree to the {terms} and the {privacy}.', '创建账户即表示你同意{terms}和{privacy}。').split(/(\{terms\}|\{privacy\})/).map((part, i) => part === '{terms}' ? <a key={i} href="/legal/terms" target="_blank" rel="noopener" className="hc-link">{legalTitle('terms')}</a> : part === '{privacy}' ? <a key={i} href="/legal/privacy" target="_blank" rel="noopener" className="hc-link">{legalTitle('privacy')}</a> : part)}

@@ -15,7 +15,8 @@
 //   - An entry is ranked once it has at least `min_votes` voters; the others are listed unranked.
 import { trustedVoter, VOTER_WAIT } from './voter-trust.js';
 
-export const LIMITS = { title: 80, theme: 80, description: 2000, criteria: 5, criterion: 40, open_per_host: 3, entries_per_creator: 3, min_votes: 3,
+import { JAM_TEXT } from './public-text.js';
+export const LIMITS = { title: 80, theme: 80, description: 2000, ...JAM_TEXT, open_per_host: 3, entries_per_creator: 3, min_votes: 3,
   entry_days_max: 60, voting_days_max: 30, festival_days_max: 30, min_hours: 1 };
 export const DEFAULT_CRITERIA = ['Fun', 'Originality', 'Presentation', 'Theme'];
 const HOUR = 3600_000, DAY = 86400_000;

@@ -6,6 +6,8 @@ import { Badge, Button, Field, Icon, Input, ListPager, Notice, keyStyle, useClie
 import { Sk, Skeleton, SkBtn, SkT, SkText } from '../ui/skeleton';
 import { FriendsSettings } from '../social';
 import { ProfileSettings } from '../profile-ui';
+import { DisplayNameField } from '../profile-fields';
+import { validDisplayName } from '../../../src/public-text.js';
 import { PushSettings } from '../push-ui';
 import { authError } from './Auth';
 import { createPasskey, passkeyCancelled, passkeysSupported } from '../passkey';
@@ -157,7 +159,7 @@ export function Account() {
         <div>
           <SettingsBlock id="security" title={t('Sign-in and security', '登录与安全')} sub={NO_PASSWORDS()}>
             <div className="hc-row wrap" style={{ gap: 20 }}>
-              <span className="hc-avatar lg" style={avatarKs} aria-hidden="true">{(user.name || '?').trim().charAt(0).toUpperCase()}</span>
+              <span className="hc-avatar lg" style={avatarKs} aria-hidden="true">{Array.from((user.name || '?').trim())[0]?.toUpperCase()}</span>
               <div className="hc-col" style={{ gap: 6, flex: 1, minWidth: 200 }}>
                 <b style={{ fontSize: 'var(--fs-xl)' }}>{user.name}</b>
                 <span className="hc-mute hc-small">{user.email} · {t('Joined {when}', '{when}加入', { when: ago(data.created_at) })}</span>
@@ -242,7 +244,7 @@ function NameEmailCard({ run }: { run: Run }) {
     try { await run(fn); } catch (x) { setErr(authError(x)); }
     setBusy('');
   };
-  const saveName = (e: FormEvent) => { e.preventDefault(); void act('name', async () => { await api('/account/name', { body: { name } }); await refresh(); setMsg(t('Name saved.', '名称已保存。')); }); };
+  const saveName = (e: FormEvent) => { e.preventDefault(); if (validDisplayName(name)) void act('name', async () => { await api('/account/name', { body: { name } }); await refresh(); setMsg(t('Name saved.', '名称已保存。')); }); };
   const sendCode = (e: FormEvent) => { e.preventDefault(); void act('send', async () => { const r = await api<{ challenge: string }>('/account/email/send', { body: { email } }); setChallenge(r.challenge); setMsg(t('We sent a code to {email}.', '我们已向 {email} 发送验证码。', { email })); }); };
   const useCode = (e: FormEvent) => { e.preventDefault(); void act('code', async () => { await api('/account/email', { body: { challenge, code } }); setChallenge(''); setCode(''); setEmail(''); await refresh(); setMsg(t('Your account now uses the new email.', '你的账户现在使用新的邮箱。')); }); };
 
@@ -251,8 +253,8 @@ function NameEmailCard({ run }: { run: Run }) {
       <b style={{ fontSize: 'var(--fs-lg)' }}>{t('Name and email', '名称与邮箱')}</b>
       <div className="pl-2col">
         <form onSubmit={saveName} className="hc-col" style={{ gap: 12 }}>
-          <Field label={t('Display name', '显示名称')}><Input value={name} onChange={(e) => setName(e.target.value)} maxLength={40} /></Field>
-          <div><Button type="submit" variant={currentSite() === 'play' ? 'ink' : 'primary'} disabled={busy === 'name' || name.trim() === user?.name}>{t('Save name', '保存名称')}</Button></div>
+          <DisplayNameField value={name} onChange={setName} />
+          <div><Button type="submit" variant={currentSite() === 'play' ? 'ink' : 'primary'} disabled={busy === 'name' || !validDisplayName(name) || name.trim() === user?.name}>{t('Save name', '保存名称')}</Button></div>
         </form>
         {!challenge ? (
           <form onSubmit={sendCode} className="hc-col" style={{ gap: 12 }}>

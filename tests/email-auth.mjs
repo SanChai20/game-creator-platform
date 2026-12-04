@@ -31,6 +31,11 @@ test('emails, names and return paths are cleaned', () => {
   assert.ok(A.validEmail('a@b.co'));
   for (const bad of ['', 'a@b', 'a b@c.d', '@c.d', 'a@.d', 'a@b.']) assert.ok(!A.validEmail(bad), bad);
   assert.equal(A.cleanName(' Ann\u0000 '), 'Ann');
+  assert.equal(A.publicDisplayName(' 月光\u0000 '), '月光');
+  assert.equal(A.publicDisplayName('🌙'.repeat(16)), '🌙'.repeat(16));
+  assert.equal(A.publicDisplayName('e\u0301'.repeat(16)), 'é'.repeat(16));
+  for (const name of ['月', '🌙', '月'.repeat(17), '🌙'.repeat(17)])
+    assert.throws(() => A.publicDisplayName(name), /2 to 16/);
   assert.equal(A.safeNext('/g/abc?x=1'), '/g/abc?x=1');
   for (const bad of ['//evil.com', 'https://evil.com', '/\\evil.com', 'g/abc', '']) assert.equal(A.safeNext(bad), null, bad);
 });
@@ -55,6 +60,9 @@ test('a sign-up link creates nothing by itself, works once and only for a day', 
   assert.equal(await A.takeSignupLink(e, c, T + A.LINK_TTL_MS + 1), null, 'expired');
   assert.ok(!e.DB.sql.prepare('SELECT id FROM signup_links').all().some((r) => r.id === c), 'only the hash is kept');
   assert.equal(await A.takeSignupLink(e, 'x'.repeat(200), T), null);
+  const legacy = await A.newSignupLink(e, 'old@x.io', '月'.repeat(40), null, T);
+  assert.equal((await A.peekSignupLink(e, legacy, T + 1)).name, '月'.repeat(16));
+  assert.equal((await A.takeSignupLink(e, legacy, T + 2)).name, '月'.repeat(16));
 });
 
 test('a sign-in code works once, within ten minutes and five tries', async () => {

@@ -41,7 +41,7 @@ a.nb-row:hover { background: var(--fill); }
 @media (max-width: 560px) { .pop.nb-pop { position: fixed; left: 12px; right: 12px; top: 82px; width: auto; } }
 
 /* Following grid */
-.lib-following { margin-top: 12px; scroll-margin-top: 84px; }
+.lib-following { scroll-margin-top: 84px; }
 .fl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 12px; }
 .fl-card { display: flex; align-items: center; gap: 12px; padding: 16px 18px; border-radius: var(--r-xl); background: var(--surface); min-width: 0; }
 .fl-card.sk { height: 76px; }

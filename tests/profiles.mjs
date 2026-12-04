@@ -76,6 +76,12 @@ test('the showcase: up to 6 games the owner played, kept or bought', async () =>
   await assert.rejects(setSettings(db, 'u_friend', { showcase: ['g1'] }), /live games you played/);
   await assert.rejects(setSettings(db, 'u_me', { showcase: ['gd'] }), /live games you played/);
   await assert.rejects(setSettings(db, 'u_me', { showcase: ['a', 'b', 'c', 'd', 'e', 'f', 'g'] }), /at most 6/);
-  assert.equal(cleanBio('x'.repeat(300)).length, 160);
+  const fullBio = '🌙'.repeat(120);
+  assert.equal(cleanBio(fullBio), fullBio);
+  await assert.rejects(setSettings(db, 'u_me', { bio: fullBio + '月' }), /at most 120/);
+  assert.equal((await profileOf(db, 'u_me')).bio, 'I like puzzles');
+  const legacyBio = '月'.repeat(160);
+  db.sql.prepare('UPDATE player_profiles SET bio=? WHERE user_id=?').run(legacyBio, 'u_me');
+  assert.equal((await setSettings(db, 'u_me', { visibility: 'friends', bio: legacyBio })).bio, legacyBio);
   assert.deepEqual((await showcaseChoices(db, 'u_me')).map((g) => g.id), ['g18', 'g1', 'g2']);
 });

@@ -1,4 +1,5 @@
 // Game jams and festivals (src/jams.js): /jams, /jams/<slug>, store featured banner, and Creator console widget.
+import { JAM_TEXT as JAM_LIMITS } from '../../src/public-text.js';
 import { useEffect, useState, type ReactNode } from 'react';
 import { api, date, Fail, GameTile, getLang, Link, loginUrl, navigate, num, t, useAct, useApp, useData, type GameCard } from './lib';
 import { Badge, Button, EmptyState, Field, Icon, Input, Label, Segmented, Textarea, keyStyle, setDocumentKeyColor } from './ui';
@@ -80,8 +81,10 @@ const fromLocal = (s: string) => new Date(s).getTime();
 function HostForm({ onDone, onCancel }: { onDone: (slug: string) => void; onCancel?: () => void }) {
   const { busy, act } = useAct(), day = 86400000, start = Math.ceil(Date.now() / 3600000) * 3600000 + day;
   const [f, setF] = useState({ kind: 'jam' as 'jam' | 'festival', title: '', theme: '', description: '', criteria: [t('Fun', '趣味性'), t('Originality', '原创性'), t('Presentation', '表现力'), t('Theme', '主题')].join('\n'), starts: toLocal(start), ends: toLocal(start + 2 * day), voting: toLocal(start + 9 * day), new_only: true });
+  const criteria = f.criteria.split('\n').map((line) => line.trim()).filter(Boolean);
+  const invalidCriteria = f.kind === 'jam' && (criteria.length > JAM_LIMITS.criteria || criteria.some((line) => line.length > JAM_LIMITS.criterion));
   const go = () => act('host', async () => {
-    const r = await api<{ slug: string }>('/jams', { body: { kind: f.kind, title: f.title, theme: f.theme, description: f.description, criteria: f.criteria.split('\n').map((x) => x.trim()).filter(Boolean), starts_at: fromLocal(f.starts), ends_at: fromLocal(f.ends), voting_ends_at: f.kind === 'jam' ? fromLocal(f.voting) : undefined, new_only: f.new_only } });
+    const r = await api<{ slug: string }>('/jams', { body: { kind: f.kind, title: f.title, theme: f.theme, description: f.description, criteria, starts_at: fromLocal(f.starts), ends_at: fromLocal(f.ends), voting_ends_at: f.kind === 'jam' ? fromLocal(f.voting) : undefined, new_only: f.new_only } });
     onDone(r.slug);
   }, t('Your event is up.', '活动已发布。'));
   return (
@@ -104,11 +107,11 @@ function HostForm({ onDone, onCancel }: { onDone: (slug: string) => void; onCanc
       </div>
       {f.kind === 'jam' && (
         <>
-          <Field label={<Label help={t('What players score each entry on, such as Fun or Use of theme. Each criterion is scored 1 to 5 and the averages decide the ranking.', '玩家为每个参赛作品打分的维度，例如“趣味性”或“主题契合度”。每项打 1 到 5 分，平均分决定排名。')}>{t('Criteria, one per line (up to 5)', '评分项，每行一个（最多 5 个）')}</Label>}><Textarea rows={4} value={f.criteria} onChange={(e) => setF({ ...f, criteria: e.target.value })} /></Field>
+          <Field hint={t('Up to {count} lines, {max} characters per line.', '最多 {count} 行，每行最多 {max} 个字符。', { count: JAM_LIMITS.criteria, max: JAM_LIMITS.criterion })} label={<Label help={t('What players score each entry on, such as Fun or Use of theme. Each criterion is scored 1 to 5 and the averages decide the ranking.', '玩家为每个参赛作品打分的维度，例如“趣味性”或“主题契合度”。每项打 1 到 5 分，平均分决定排名。')}>{t('Criteria, one per line (up to 5)', '评分项，每行一个（最多 5 个）')}</Label>}><Textarea rows={4} maxLength={JAM_LIMITS.criteria * (JAM_LIMITS.criterion + 1) - 1} aria-invalid={invalidCriteria} value={f.criteria} onChange={(e) => setF({ ...f, criteria: e.target.value })} /></Field>
           <label className="hc-row hc-small"><input className="hc-check" type="checkbox" checked={f.new_only} onChange={(e) => setF({ ...f, new_only: e.target.checked })} /><Label help={t('When on, only games created after the jam starts can be entered, so older games cannot join.', '开启后，只有活动开始后创建的游戏才能投稿，已有的旧游戏不能参加。')}>{t('Only games made for the jam', '只接受为本次活动制作的游戏')}</Label></label>
         </>
       )}
-      <div><Button variant="ink" onClick={() => void go()} disabled={busy === 'host' || !f.title.trim() || (f.kind === 'jam' && !f.theme.trim())}>{t('Publish event', '发布活动')}</Button></div>
+      <div><Button variant="ink" onClick={() => void go()} disabled={busy === 'host' || invalidCriteria || !f.title.trim() || (f.kind === 'jam' && !f.theme.trim())}>{t('Publish event', '发布活动')}</Button></div>
     </section>
   );
 }
@@ -142,7 +145,7 @@ export function JamsPage() {
               <Badge solid>{phaseLabel(lead)}</Badge>
               {lead.featured && <Badge style={{ background: 'rgb(0 0 0 / .16)', color: 'inherit' }}>{t('HearthCade event', 'HearthCade 官方活动')}</Badge>}
             </span>
-            <h1 className="hc-display">{lead.title}</h1>
+            <h1 className="hc-display" title={lead.title}>{lead.title}</h1>
             <p style={{ fontSize: 'var(--fs-lg)', maxWidth: '42ch', opacity: 0.9 }}>
               {lead.theme ? `${t('Theme: {theme}', '主题：{theme}', { theme: lead.theme })} · ` : ''}
               {lead.description || t('Make a game on a theme in a few days, or find new games together for a festival.', '在几天内围绕主题制作游戏，或在游戏节一起发现新游戏。')}
@@ -301,7 +304,7 @@ export function JamPage({ slug }: { slug: string }) {
             <Badge style={{ background: 'rgb(0 0 0 / .16)', color: 'inherit' }}>{data.entries.length === 1 ? t('1 entry', '1 个参赛作品') : t('{n} entries', '{n} 个参赛作品', { n: num(data.entries.length) })}</Badge>
             {j.featured && <Badge style={{ background: 'rgb(0 0 0 / .16)', color: 'inherit' }}>{t('HearthCade event', 'HearthCade 官方活动')}</Badge>}
           </span>
-          <h1 className="hc-display">{j.title}</h1>
+          <h1 className="hc-display" title={j.title}>{j.title}</h1>
           <p style={{ fontSize: 'var(--fs-lg)', maxWidth: '42ch', opacity: 0.9 }}>
             {t('Hosted by {name}', '主办：{name}', { name: j.host.name })}
             {j.kind === 'jam' ? ` · ${t('Theme', '主题')}: ${j.theme ?? t('Revealed when the jam starts', '活动开始时公布')}` : ''}

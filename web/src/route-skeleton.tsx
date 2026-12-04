@@ -14,7 +14,7 @@ import { TeamProjectSkeleton, TeamSkeleton } from './pages/Team';
 import { ConsoleSkeleton } from './pages/Console';
 import { EarningsSkeleton } from './pages/Earnings';
 import { DocsSkeleton } from './pages/DocsSkeleton';
-import { LicenseGateSkeleton, LicenseSkeleton } from './pages/License';
+import { LicenseSkeleton } from './pages/License';
 import { WorkbenchSkeleton } from './pages/Workbench';
 import { AnalyticsSkeleton } from './pages/Analytics';
 import { ProjectSkeleton } from './pages/Project';
@@ -55,7 +55,7 @@ export function RouteSkeleton({ path, brand = '', site = currentSite(), user, no
     if (path === '/docs') return <DocsSkeleton />;
     if (path === '/license') return <LicenseSkeleton active={user?.creator} />;
     const consolePath = path === '/' || path === '/create' ? '/console' : path;
-    if (user?.creator === false && /^\/(console|workbench)(\/|$)/.test(consolePath)) return <LicenseGateSkeleton />;
+    if (!user?.creator && /^\/(console|workbench)(\/|$)/.test(consolePath)) return user && consolePath === '/console' ? <LicenseSkeleton /> : null;
     if (consolePath === '/console') return <ConsoleSkeleton nag={!!user?.creator && user.two_factor === false} name={user?.name} />;
     if (path === '/console/earnings') return <EarningsSkeleton />;
     if (path === '/console/workbench' || path === '/workbench') return <WorkbenchSkeleton />;

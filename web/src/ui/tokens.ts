@@ -258,7 +258,7 @@ const shared: Record<string, string | number> = {
   // Play density tokens
   'fs-base': '16px', 'btn-h': '56px', 'btn-h-sm': '44px', 'btn-h-lg': '68px',
   'ctrl-h': '52px', 'row-h': '64px', 'card-pad': '28px',
-  'section-gap': 'clamp(88px, 10vw, 152px)',
+  'section-gap': 'clamp(24px, 3vw, 40px)',
   'r-card': 'var(--r-lg)', 'r-btn': 'var(--r-pill)', 'r-ctrl': 'var(--r-md)',
 };
 

@@ -29,7 +29,7 @@ export function BundlePage({ slug }: { slug: string }) {
         <Badge tone="key" style={{ ...ks, width: 'max-content' }}>
           {t('Complete the set: {pct}% off', '集齐优惠：{pct}% 折扣', { pct: b.percent_off })}
         </Badge>
-        <h1 className="hc-display">{b.title}</h1>
+        <h1 className="hc-display" title={b.title}>{b.title}</h1>
         <p>
           {t('By', '作者')} <Link className="hc-link" to={`/creator/${encodeURIComponent(b.owner.id)}`}>{b.owner.name}</Link>
           {b.description ? ` · ${b.description}` : ''}

@@ -3,6 +3,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { api, date, Link, navigate, query, t, usd, useApp, type License as Lic } from '../lib';
 import { Badge, Button, Icon, Notice, Spinner, Ticks, type IconKind } from '../ui';
 import { Skeleton, Sk, SkBtn, SkT, SkText } from '../ui/skeleton';
+import { gameCommission, releaseTerms } from '../license-terms';
 import '../license.css';
 
 const DAY = 86400000;
@@ -29,32 +30,6 @@ async function getLicense(plan: Plan): Promise<boolean> {
   return true;
 }
 
-/** Shown instead of the console to an account without a valid creator license. */
-export function LicenseGate() {
-  const { user, refresh, toast } = useApp(), offers = useOffers(), [busy, setBusy] = useState(false);
-  const lic = user!.license;
-  const go = async () => {
-    if (offers.lifetime.cents > 0) { navigate('/license'); return; }
-    setBusy(true);
-    try { if (await getLicense('lifetime')) { await refresh(); toast(t('Creator license active.', '创作者许可已生效。')); } }
-    catch (e) { toast((e as Error).message, true); }
-    finally { setBusy(false); }
-  };
-  return (
-    <div className="ap-center" style={{ paddingTop: 48 }}>
-      <span className="ap-ic accent" style={{ width: 72, height: 72, borderRadius: 22 }}><Icon kind="rocket" /></span>
-      <h1>{lic?.expired ? t('Your license has ended', '你的许可已到期') : t('Become a creator', '成为创作者')}</h1>
-      <p>{lic?.expired
-        ? t('Your time-limited creator license ended on {date}. Get a license to open the console again. Your live games stay live.', '你的限时创作者许可已于 {date} 到期。获取许可即可重新打开控制台。已上线的游戏会继续上线。', { date: date(lic.until) })
-        : t('The Web Workbench and console open with a creator license.', '获取创作者许可后即可使用网页工作台与控制台。')}</p>
-      <div className="hc-row wrap" style={{ justifyContent: 'center' }}>
-        <Button variant="primary" size="lg" onClick={go} disabled={busy}>{t('Get License', '获取许可')} →</Button>
-        <Button to="/docs" variant="ghost" size="lg">{t('Read docs', '阅读文档')}</Button>
-      </div>
-    </div>
-  );
-}
-
 function PlanCard({ title, price, duration, features, action }: {
   title: ReactNode; price: ReactNode; duration: ReactNode; features: ReactNode[]; action: ReactNode;
 }) {
@@ -70,7 +45,7 @@ function PlanCard({ title, price, duration, features, action }: {
 
 export function License() {
   const { user, config, refresh, toast } = useApp(), offers = useOffers(), [busy, setBusy] = useState<Plan | 'confirm' | null>(null);
-  const keep = 100 - Number(config.settings.platform_fee_percent ?? 10);
+  const s = config.settings;
 
   useEffect(() => {
     const paid = query().get('paid');
@@ -97,10 +72,11 @@ export function License() {
   const noPay = (cents: number) => cents > 0 && !offers.payments;
   const features = [
     t('Web Workbench', '网页工作台'),
-    t('Publish as many games as you like', '不限数量发布游戏'),
+    ...(s.projects_per_user != null ? [t('Own up to {n} projects at once.', '同时最多可拥有 {n} 个项目。', { n: s.projects_per_user })] : []),
+    releaseTerms(s),
     t('Team projects', '团队项目'),
-    t('Clear analytics', '完整数据'),
-    t('On paid games you keep {share}% of each sale.', '付费游戏每笔销售你可获得 {share}%。', { share: keep }),
+    t('Play time, retention, funnels, and versions.', '游玩时长、留存、漏斗与版本对比。'),
+    ...(s.paid_games_enabled && config.payments ? [gameCommission(s)] : []),
   ];
   const choices = [
     { plan: 'term', title: t('Time-limited', '限时'), duration: t('one-time · valid {len}', '一次性 · 有效期 {len}', { len }), choose: t('Choose {len}', '选择 {len}', { len }) },
@@ -161,7 +137,7 @@ function MyLicense() {
   const brand = String(config.settings.brand_name || 'HearthCade');
   const opens: [IconKind, string, string, string][] = [
     ['desk', '/console', t('Creator console', '创作者控制台'), t('Follow your games, previews and players.', '管理你的游戏、预览与玩家。')],
-    ['wand', '/console/workbench', t('Publish without limits', '不限数量发布'), t('Make and ship as many games as you like.', '想做多少款游戏都可以发布。')],
+    ['wand', '/console/workbench', t('Web Workbench', '网页工作台'), releaseTerms(config.settings)],
     ['coin', '/console/earnings', t('Sell and withdraw', '出售并提现'), t('Sell games and take out your earnings.', '出售游戏并提取你的收益。')],
     ['tag', '/creator-store', t('Creator Store', '创作者商店'), t('Share and sell the skills your agent builds.', '分享和出售你的智能体构建的技能。')],
   ];
@@ -264,7 +240,7 @@ export function LicenseSkeleton({ active }: { active?: boolean }) {
           <div className="lic-plans">
             {['term', 'lifetime'].map((plan) => (
               <PlanCard key={plan} title={<SkT w={100} />} price={<SkT w={135} />} duration={<SkT w={150} />}
-                features={[125, 195, 130, 120, 210].map((width) => <SkT key={width} w={width} />)}
+                features={[125, 195, 206, 130, 120, 210].map((width) => <SkT key={width} w={width} />)}
                 action={<SkBtn size="lg" w="100%" />}
               />
             ))}
@@ -273,17 +249,6 @@ export function LicenseSkeleton({ active }: { active?: boolean }) {
         </>
       )}
       {active && <section className="ap-sec"><header><h2>{t('What your license opens', '你的许可包含')}</h2></header><FeatureOutline /></section>}
-    </Skeleton>
-  );
-}
-
-export function LicenseGateSkeleton() {
-  return (
-    <Skeleton className="ap-center" style={{ paddingTop: 48 }}>
-      <Sk kind="box" w={72} h={72} style={{ borderRadius: 22 }} />
-      <h1><SkT w="min(260px, 80vw)" /></h1>
-      <SkText lines={2} w="min(440px, 90vw)" />
-      <div className="hc-row wrap" style={{ justifyContent: 'center' }}><SkBtn size="lg" w={150} /><SkBtn size="lg" w={145} /></div>
     </Skeleton>
   );
 }

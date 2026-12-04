@@ -10,8 +10,9 @@
 //   - The showcase holds up to 6 games the owner played, kept, or bought; anything else is refused.
 
 import { pickText } from './achievements.js';
+import { PROFILE_TEXT, textLength } from './public-text.js';
 
-export const LIMITS = { bio: 160, showcase: 6, recent_achievements: 8, reviews: 5 };
+export const LIMITS = { bio: PROFILE_TEXT.bioMax, showcase: 6, recent_achievements: 8, reviews: 5 };
 export const VISIBILITY = ['everyone', 'friends', 'nobody'];
 const ID_RE = /^[A-Za-z0-9_-]{2,64}$/;
 
@@ -30,7 +31,8 @@ export async function settingsOf(db, uid) {
 /** Trims a bio to one paragraph of plain text. */
 export function cleanBio(raw) {
   if (raw == null) return null;
-  const s = String(raw).replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').replace(/\s+/g, ' ').trim().slice(0, LIMITS.bio);
+  const s = String(raw).replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').replace(/\s+/g, ' ').trim().normalize('NFC');
+  if (textLength(s) > LIMITS.bio) throw new ProfileError(400, `A profile bio can have at most ${LIMITS.bio} characters.`, 'bad_request');
   return s || null;
 }
 
@@ -42,7 +44,7 @@ export async function setSettings(db, uid, patch, t = now()) {
     if (!VISIBILITY.includes(patch.visibility)) throw new ProfileError(400, `visibility must be one of: ${VISIBILITY.join(', ')}.`, 'bad_request');
     next.visibility = patch.visibility;
   }
-  if (patch.bio !== undefined) next.bio = cleanBio(patch.bio);
+  if (patch.bio !== undefined && patch.bio !== cur.bio) next.bio = cleanBio(patch.bio);
   if (patch.showcase !== undefined) {
     if (patch.showcase === null) next.showcase = null;
     else {

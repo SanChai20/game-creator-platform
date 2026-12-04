@@ -8,7 +8,7 @@ import { guardCover } from '../originality-check';
 import { writingProblem } from '../text-rules.js';
 import { trustedVoter, VOTER_WAIT } from '../voter-trust.js';
 import { clearGuestCookie, clientNet, createSessionCookies, endPreviousLogin, existingGuestId, guestCookieId, guestIdentity, userFromRequest, isGuestId, loginIdOf, newUserId, rateLimit, setMark, hasMark, underLimit, requireUser, sessionCookies, sessionToken, type AppVariables, type Ctx } from '../auth';
-import { CODE_TTL_MS, checkCode, cleanName, confirmedUntil, markConfirmed, newSignupLink, normEmail, peekSignupLink, safeNext, startCode, takeSignupLink, validEmail } from '../email-auth';
+import { CODE_TTL_MS, checkCode, cleanName, confirmedUntil, markConfirmed, newSignupLink, normEmail, peekSignupLink, publicDisplayName, safeNext, startCode, takeSignupLink, validEmail } from '../email-auth';
 import { ALGS, PASSKEY_CHALLENGE_TTL_MS, passkeyName, verifyAssertion, verifyRegistration, type AssertionJSON, type RegistrationJSON } from '../passkey';
 import { sendAuthMail } from '../auth-mail';
 import { authFeature } from '../auth-feature';
@@ -167,9 +167,9 @@ api.post('/auth/signup', async (c) => {
   // Per network, not per person: carriers in much of Asia, Africa and South America put thousands of phones behind one
   // IPv4 address (carrier-grade NAT), so the bar is set for a busy shared address, not one household.
   await rateLimit(c.env, 'signup:' + clientNet(c.req.raw), 30, 3600);
-  const email = normEmail(b.email), name = cleanName(b.name), next = safeNext(b.next);
+  const email = normEmail(b.email), next = safeNext(b.next);
   if (!validEmail(email)) throw bad('Enter a valid email address.');
-  if (name.length < 2) throw bad('Choose a display name of at least 2 characters.');
+  const name = publicDisplayName(b.name);
   await rateLimit(c.env, 'signupmail:' + email, 4, 3600);   // nobody's inbox is flooded with links
   const lang = pageLang(c.req.raw), reqOrigin = c.get('reqOrigin') || c.get('origin'), links = authLinks(reqOrigin, email, next);
   const taken = await c.env.DB.prepare("SELECT 1 FROM users WHERE email = ? AND status != 'deleted'").bind(email).first();
@@ -487,8 +487,7 @@ api.post('/account/confirm/passkey', async (c) => {
 // proved with a code sent to it, from a sign-in that confirmed it is the owner; the old address is told about the change.
 api.post('/account/name', async (c) => {
   const u = requireUser(c), b = await c.req.json<{ name?: string }>().catch(() => ({} as any));
-  const name = cleanName(b.name);
-  if (name.length < 2) throw new AppError(400, 'Use a name of 2 to 40 characters.', 'bad_request');
+  const name = publicDisplayName(b.name);
   const why = writingProblem(name, { links: false });
   if (why) throw new AppError(400, why, 'name_refused');
   if (name === u.name) return c.json({ ok: true, name });
@@ -786,8 +785,9 @@ async function homeData(c: Ctx): Promise<Response> {
   });
 }
 
-async function liveGame(c: Ctx, slug: string): Promise<Project & { author: string }> {
-  const p = await c.env.DB.prepare('SELECT p.*, u.name AS author FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.slug = ?').bind(slug).first<Project & { author: string }>();
+type GamePageProject = Project & { author: string; hidden_at: number | null };
+async function liveGame(c: Ctx, slug: string): Promise<GamePageProject> {
+  const p = await c.env.DB.prepare('SELECT p.*, u.name AS author FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.slug = ?').bind(slug).first<GamePageProject>();
   const u = c.get('user');
   if (!p || (p.status !== 'live' && !(u && (u.id === p.owner_id || u.role === 'admin')))) throw notFound('That game is not available.');
   return p;
@@ -801,8 +801,8 @@ async function withProfiles(db: D1Database, rows: Record<string, any>[], me?: st
 }
 
 /** A game whose page anyone may open: live, or announced on a coming soon page (src/wishlist.js). */
-async function pageGame(c: Ctx, slug: string): Promise<Project & { author: string }> {
-  const p = await c.env.DB.prepare('SELECT p.*, u.name AS author FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.slug = ?').bind(slug).first<Project & { author: string }>();
+async function pageGame(c: Ctx, slug: string): Promise<GamePageProject> {
+  const p = await c.env.DB.prepare('SELECT p.*, u.name AS author FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.slug = ?').bind(slug).first<GamePageProject>();
   if (p && isComingSoon(p)) return p;
   return liveGame(c, slug);
 }
@@ -851,6 +851,7 @@ api.get('/games/:slug', async (c) => {
   return c.json({
     game: { ...card(origin, { ...p, playing: on?.n || 0 }), description: p.description, controls: p.controls, listing_i18n: listingLangs(p, ['title', 'tagline', 'description', 'controls'], (k) => media(origin, k)).i18n || {}, version: p.live_version, updated_at: v?.published_at || p.updated_at, screenshot: media(origin, v?.screenshot_key || null), owner_id: p.owner_id },
     reviews: await withProfiles(c.env.DB, await withReplies(c.env.DB, p.id, reviews.results), u?.id, !!u && (u.id === p.owner_id || u.role === 'admin')),
+    can_collect: p.status === 'live' && !p.hidden_at,
     // the game's discussion board (src/community.js): off when the creator switched it off
     board_off: !!(p as any).board_off,
     // clips (src/clips.js): whether players can record this game, and its newest ones

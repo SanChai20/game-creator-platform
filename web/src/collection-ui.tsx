@@ -1,7 +1,7 @@
 // Curated collections (src/collections.js): /collections, /collections/:slug, game page "Add to list", and home staff picks.
 import { useState, type ReactNode } from 'react';
 import { api, Fail, GameTile, Link, local, loginUrl, navigate, num, price, shown, t, useAct, useApp, useData, type GameCard } from './lib';
-import { Badge, Button, EmptyState, Icon, Input, Textarea, keyStyle } from './ui';
+import { Badge, Button, EmptyState, Icon, Input, Modal, Spinner, Textarea, keyStyle } from './ui';
 import { SectionHead } from './store';
 import './follow.css';
 import { Sk, Skeleton, SkBtn, SkLines, SkT } from './ui/skeleton';
@@ -120,7 +120,7 @@ export function CollectionPage({ slug }: { slug: string }) {
           {l.staff_pick && <Badge tone="good">{t('Staff pick', '编辑精选')}</Badge>}
           {!l.public && <Badge>{t('Private', '私密')}</Badge>}
         </div>
-        <h1 className="hc-display">{l.title}</h1>
+        <h1 className="hc-display" title={l.title}>{l.title}</h1>
         {!edit && l.description && <p>{l.description}</p>}
         <div className="hc-row wrap">
           {!data.mine && (
@@ -197,7 +197,7 @@ export function CollectionPage({ slug }: { slug: string }) {
           </div>
         </section>
       ) : (
-        <EmptyState title={t('No games on this list yet', '此清单还没有游戏')}>{data.mine ? t('Open a game\'s page and choose Add to list.', '打开游戏页面，选择"加入清单"。') : null}</EmptyState>
+        <EmptyState title={t('No games on this list yet', '此清单还没有游戏')} action={data.mine ? <Button to="/browse" variant="ink">{t('Browse games', '浏览游戏')}</Button> : undefined}>{data.mine ? t('Open a game\'s page and choose Add to list.', '打开游戏页面，选择"加入清单"。') : null}</EmptyState>
       )}
     </div>
   );
@@ -207,32 +207,35 @@ export function CollectionPage({ slug }: { slug: string }) {
 export function AddToList({ slug }: { slug: string }) {
   const { user, toast } = useApp(), { busy, act } = useAct();
   const [open, setOpen] = useState(false), [title, setTitle] = useState('');
-  const { data, reload } = useData<{ lists: { id: string; slug: string; title: string; public: boolean; has: boolean }[] }>(open && user ? `/me/lists?game=${encodeURIComponent(slug)}` : null);
-  if (!user) return null;
+  const { data, error, reload } = useData<{ lists: { id: string; slug: string; title: string; public: boolean; has: boolean }[] }>(open && user ? `/me/lists?game=${encodeURIComponent(slug)}` : null);
+  if (!user) return <Button variant="tint" block to={loginUrl(`/g/${encodeURIComponent(slug)}`)} icon={<Icon kind="plus" />}>{t('Add to list', '加入清单')}</Button>;
   const toggle = (l: { slug: string; title: string; has: boolean }) => act('t' + l.slug, async () => {
     if (l.has) await api(`/collections/${l.slug}/games/${encodeURIComponent(slug)}`, { method: 'DELETE' }); else await api(`/collections/${l.slug}/games`, { body: { game: slug } });
     await reload(); toast(l.has ? t('Removed from {title}.', '已从「{title}」移除。', { title: l.title }) : t('Added to {title}.', '已加入「{title}」。', { title: l.title }));
   });
   const create = () => act('new', async () => { const r = await api<{ slug: string; title: string }>('/collections', { body: { title, game: slug } }); setTitle(''); await reload(); toast(t('Added to {title}.', '已加入「{title}」。', { title: r.title })); });
   return (
-    <div className="hc-col" style={{ gap: 10 }}>
-      <Button block onClick={() => setOpen(!open)} aria-expanded={open}><Icon kind="plus" />{t('Add to list', '加入清单')}</Button>
+    <>
+      <Button variant="tint" block onClick={() => setOpen(true)} aria-haspopup="dialog" aria-expanded={open} icon={<Icon kind="plus" />}>{t('Add to list', '加入清单')}</Button>
       {open && (
-        <div className="hc-col" style={{ gap: 10, padding: 14, borderRadius: 'var(--r-lg)', background: 'var(--fill)' }}>
-          {data?.lists.map((l) => (
-            <label key={l.id} className="hc-row hc-small" style={{ cursor: 'pointer' }}>
-              <input className="hc-check" type="checkbox" checked={l.has} disabled={busy === 't' + l.slug} onChange={() => void toggle(l)} />
-              <span className="clip" style={{ flex: 1 }}>{l.title}</span>
-              {!l.public && <span className="hc-mute">{t('Private', '私密')}</span>}
-            </label>
-          ))}
-          <form className="hc-row" onSubmit={(e) => { e.preventDefault(); if (title.trim()) void create(); }}>
-            <Input style={{ flex: 1, minHeight: 38 }} value={title} maxLength={80} onChange={(e) => setTitle(e.target.value)} placeholder={t('New list', '新建清单')} aria-label={t('New list title', '新清单标题')} />
-            <Button size="sm" variant="ink" type="submit" disabled={busy === 'new' || !title.trim()}>{t('Create', '创建')}</Button>
-          </form>
-        </div>
+        <Modal title={t('Add to list', '加入清单')} onClose={() => setOpen(false)}>
+          <div className="hc-col" style={{ gap: 14 }}>
+            {error ? <Fail error={error} retry={reload} /> : !data && <Spinner />}
+            {data?.lists.map((l) => (
+              <label key={l.id} className="hc-row hc-small" style={{ cursor: 'pointer' }}>
+                <input className="hc-check" type="checkbox" checked={l.has} disabled={!!busy} onChange={() => void toggle(l)} />
+                <span className="clip" title={l.title} style={{ flex: 1 }}>{l.title}</span>
+                {!l.public && <span className="hc-mute">{t('Private', '私密')}</span>}
+              </label>
+            ))}
+            <form className="hc-row" onSubmit={(e) => { e.preventDefault(); if (!busy && title.trim()) void create(); }}>
+              <Input style={{ flex: 1, minHeight: 38 }} value={title} maxLength={80} onChange={(e) => setTitle(e.target.value)} placeholder={t('New list', '新建清单')} aria-label={t('New list title', '新清单标题')} />
+              <Button size="sm" variant="ink" type="submit" disabled={!!busy || !title.trim()}>{t('Create', '创建')}</Button>
+            </form>
+          </div>
+        </Modal>
       )}
-    </div>
+    </>
   );
 }
 

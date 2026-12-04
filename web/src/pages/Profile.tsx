@@ -5,6 +5,7 @@ import { Button, EmptyState, Icon, keyColorFor, keyStyle, setDocumentKeyColor } 
 import { Skeleton, Sk, SkBtn, SkT } from '../ui/skeleton';
 import { SkGrid } from '../skeletons';
 import { creatorPath } from '../follow';
+import { limitText, textLength } from '../../../src/public-text.js';
 import '../follow.css';
 
 interface ShowGame extends Pick<GameCard, 'id' | 'slug' | 'title' | 'tagline' | 'cover' | 'lang' | 'i18n' | 'age'> { minutes: number; achievements: number; last_played: number | null }
@@ -43,6 +44,7 @@ function FriendAction({ id, relation }: { id: string; relation: string | null })
 export function Profile({ id }: { id: string }) {
   const { data, error, loading, reload } = useData<ProfileData>(`/players/${encodeURIComponent(id)}?lang=${getLang()}`);
   const [tab, setTab] = useState<ProfileTab>('recent');
+  const [bioExpanded, setBioExpanded] = useState(false);
   const tabsId = useId();
   useEffect(() => {
     if (data) {
@@ -58,14 +60,20 @@ export function Profile({ id }: { id: string }) {
   }
   if (loading || !data) return <ProfileSkeleton />;
   const p = data, s = p.stats, ks = keyStyle(p.id || p.name);
+  const longBio = !!p.bio && textLength(p.bio) > 64;
 
   return (
     <>
       <section className="pl-prof pl-player-profile" style={ks}>
-        <span className="hc-avatar">{p.name.slice(0, 1).toUpperCase()}</span>
+        <span className="hc-avatar">{Array.from(p.name)[0]?.toUpperCase()}</span>
         <div>
-          <h1 className="hc-display">{p.name}</h1>
-          <p>{p.bio || t('Joined {date}', '{date} 加入', { date: date(p.joined_at) })}</p>
+          <h1 className="hc-display" title={p.name}>{p.name}</h1>
+          <p>
+            {p.bio ? (longBio && !bioExpanded ? limitText(p.bio, 64) + '…' : p.bio) : t('Joined {date}', '{date} 加入', { date: date(p.joined_at) })}
+            {longBio && <> <button type="button" className="hc-link" style={{ color: 'inherit' }} aria-expanded={bioExpanded} onClick={() => setBioExpanded(!bioExpanded)}>
+              {bioExpanded ? t('Show less', '收起') : t('Show more', '显示更多')}
+            </button></>}
+          </p>
           {s && (
             <div className="nums">
               <div><b>{num(s.games)}</b><span>{t('Games played', '玩过的游戏')}</span></div>

@@ -10,7 +10,8 @@
 //
 // The answer never tells whether an email has an account: an unknown email gets a handle all the same (no code ever
 // matches it) and an email saying there is no account; a sign-up for a taken email gets an email saying so.
-import type { Env } from './env';
+import { bad, type Env } from './env';
+import { limitText, normalizedName, PROFILE_TEXT, validDisplayName } from './public-text.js';
 import { hmacHex, now, rid, safeEqual, sha256, token } from './util';
 
 export const LINK_TTL_MS = 24 * 60 * 60 * 1000;         // a sign-up link works for a day
@@ -22,6 +23,11 @@ export type CodePurpose = 'login' | 'confirm' | 'email';
 export const normEmail = (raw: unknown) => String(raw || '').trim().toLowerCase().slice(0, 254);
 export const validEmail = (e: string) => e.length <= 200 && /^[^@\s]+@[^@\s.]+(\.[^@\s.]+)+$/.test(e);
 export const cleanName = (raw: unknown) => String(raw || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 40);
+export function publicDisplayName(raw: unknown): string {
+  const name = normalizedName(raw);
+  if (!validDisplayName(name)) throw bad(`Use a name of ${PROFILE_TEXT.nameMin} to ${PROFILE_TEXT.nameMax} characters.`);
+  return name;
+}
 /** Only same-site paths are kept as a place to return to. */
 export const safeNext = (n: unknown) => { const s = String(n || ''); return s.startsWith('/') && !s.startsWith('//') && !s.startsWith('/\\') && s.length <= 500 ? s : null; };
 
@@ -36,15 +42,17 @@ export async function newSignupLink(env: Env, email: string, name: string, next:
   return tk;
 }
 export interface SignupLink { email: string; name: string; next: string | null }
+// A link issued before the shorter name limit must show the same name it will save.
+const signupLinkName = (link: SignupLink | null) => link && { ...link, name: limitText(link.name, PROFILE_TEXT.nameMax) };
 /** What a link is for, without using it (the page it opens shows this before the person confirms). */
 export async function peekSignupLink(env: Env, tk: string, at = now()): Promise<SignupLink | null> {
   if (!tk || tk.length > 100) return null;
-  return env.DB.prepare('SELECT email, name, next FROM signup_links WHERE id = ? AND used_at IS NULL AND expires_at > ?').bind(await sha256(tk), at).first<SignupLink>();
+  return signupLinkName(await env.DB.prepare('SELECT email, name, next FROM signup_links WHERE id = ? AND used_at IS NULL AND expires_at > ?').bind(await sha256(tk), at).first<SignupLink>());
 }
 /** Uses a link once. Null when it is unknown, used or expired. */
 export async function takeSignupLink(env: Env, tk: string, at = now()): Promise<SignupLink | null> {
   if (!tk || tk.length > 100) return null;
-  return env.DB.prepare('UPDATE signup_links SET used_at = ?1 WHERE id = ?2 AND used_at IS NULL AND expires_at > ?1 RETURNING email, name, next').bind(at, await sha256(tk)).first<SignupLink>();
+  return signupLinkName(await env.DB.prepare('UPDATE signup_links SET used_at = ?1 WHERE id = ?2 AND used_at IS NULL AND expires_at > ?1 RETURNING email, name, next').bind(at, await sha256(tk)).first<SignupLink>());
 }
 
 // ---- one-time codes -----------------------------------------------------------------------------------------------

@@ -9,7 +9,8 @@
 //     and tracked events by display name, because a tester joined to be heard; answers are tied to the tester too.
 //   - A playtest closes by itself after its days run out, and a closed one takes no new testers or answers.
 
-export const LIMITS = { title: 80, note: 600, questions: 5, question: 160, answer: 800, seats_max: 500, days_max: 30 };
+import { PLAYTEST_TEXT } from './public-text.js';
+export const LIMITS = { title: 80, note: 600, ...PLAYTEST_TEXT, answer: 800, seats_max: 500, days_max: 30 };
 
 export class PlaytestError extends Error {
   constructor(status, message, code) { super(message); this.status = status; this.code = code; }

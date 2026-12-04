@@ -372,7 +372,7 @@ function Branches({ id, role, data, reload }: { id: string; role: Role; data: an
       {atLeast(role, 'write') && (
         <section className="ap-panel">
           <form className="hc-row wrap" onSubmit={(e) => { e.preventDefault(); void call('', { name }, t('Branch created', '分支已创建')).then((ok) => { if (ok) setName(''); }); }}>
-            <Input style={{ flex: '1 1 220px' }} mono value={name} onChange={(e) => setName(e.target.value)} placeholder={t('e.g. boss-fight or anna/menus', '例如 boss-fight 或 anna/menus')} aria-label={t('New branch name', '新分支名称')} />
+            <Input style={{ flex: '1 1 220px' }} mono minLength={2} maxLength={48} value={name} onChange={(e) => setName(e.target.value)} placeholder={t('e.g. boss-fight or anna/menus', '例如 boss-fight 或 anna/menus')} aria-label={t('New branch name', '新分支名称')} />
             <Help label={t('About the branch name', '关于分支名称')} text={t('A short name for a new copy of main to work on, such as boss-fight. Lowercase letters, digits, dashes and slashes.', '在 main 的新副本上工作时使用的简短名称，例如 boss-fight。可用字母、数字、短横线和斜杠。')} />
             <Button variant="primary" disabled={!!busy || name.trim().length < 2}>{t('Create branch from main', '从 main 创建分支')}</Button>
           </form>
