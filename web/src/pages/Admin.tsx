@@ -6,6 +6,7 @@ import { Sk, Skeleton, SkBars, SkLines, SkT, SkTable, SkText } from '../ui/skele
 import { siteUrl } from '../site';
 
 const MB = 1024 * 1024;
+const ADMIN_PAGE_SIZE = 15;
 
 export const adminTabs = (): [string, string][] => [['overview', t('Overview', '概览')], ['settings', t('Settings', '参数设置')], ['users', t('Users', '用户')], ['games', t('Games', '游戏')], ['money', t('Money', '资金')], ['reports', t('Reports', '举报')]];
 const tabs = adminTabs;
@@ -89,7 +90,7 @@ const GRANT_NOTE = () => t('For support cases and testing. No charge is made and
 
 function FlaggedUploads() {
   const [page, setPage] = useState(1);
-  const { data, error, loading, reload } = useData<any>(`/admin/flags?page=${page}&per_page=20`);
+  const { data, error, loading, reload } = useData<any>(`/admin/flags?page=${page}&per_page=${ADMIN_PAGE_SIZE}`);
   return (
     <section className="ap-sec">
       <header>
@@ -105,7 +106,7 @@ function FlaggedUploads() {
               <thead><tr><th>{t('Game', '游戏')}</th><th>{t('Creator', '创作者')}</th><th>{t('Why', '原因')}</th><th className="n">{t('When', '时间')}</th></tr></thead>
               <tbody>{data.flags.map((f: any, i: number) => <tr key={f.id ?? i}><td><b>{f.title}</b> <span className="hc-code hc-small">v{f.version}</span></td><td className="hc-code hc-small">{f.email}</td><td className="hc-small"><Badge tone={f.kind === 'not_game_flagged' ? 'neutral' : 'accent'} dot={false}>{f.kind === 'copy_flagged' ? t('Copy', '抄袭') : f.kind === 'player_report' ? t('Player report', '玩家举报') : t('Not a game', '非游戏')}</Badge> <span className="hc-mute">{f.detail}</span></td><td className="n hc-small">{ago(f.created_at)}</td></tr>)}</tbody>
             </Table>
-            <ListPager flush page={page} total={data.total} perPage={data.per_page || 20} onPage={setPage} />
+            <ListPager flush page={page} total={data.total} perPage={data.per_page || ADMIN_PAGE_SIZE} onPage={setPage} />
           </>
         ) : <div className="ap-panel"><p className="hc-mute">{t('Nothing flagged.', '暂无标记。')}</p></div>}
     </section>
@@ -253,9 +254,13 @@ function Settings() {
 
 function useSearch(base: string) {
   const [q, setQ] = useState(() => new URLSearchParams(location.search).get('q') || ''), [applied, setApplied] = useState(q), [page, setPage] = useState(1);
-  useEffect(() => { const i = setTimeout(() => { setApplied(q); setPage(1); }, 300); return () => clearTimeout(i); }, [q]);
-  const d = useData<any>(`${base}?q=${encodeURIComponent(applied)}&page=${page}`);
-  const pager = d.data ? <ListPager flush page={page} total={d.data.total} perPage={d.data.per_page || 50} onPage={(p) => { setPage(p); scrollTo({ top: 0 }); }} /> : null;
+  useEffect(() => {
+    if (q === applied) return;
+    const i = setTimeout(() => { setApplied(q); setPage(1); }, 300);
+    return () => clearTimeout(i);
+  }, [q, applied]);
+  const d = useData<any>(`${base}?q=${encodeURIComponent(applied)}&page=${page}&per_page=${ADMIN_PAGE_SIZE}`);
+  const pager = d.data ? <ListPager flush page={page} total={d.data.total} perPage={d.data.per_page || ADMIN_PAGE_SIZE} onPage={(p) => { setPage(p); scrollTo({ top: 0 }); }} /> : null;
   return { q, setQ, pager, ...d };
 }
 
@@ -381,6 +386,7 @@ function Reviews({ onChange }: { onChange: () => void }) {
 function ReleasePanel({ game, onClose }: { game: any; onClose: () => void }) {
   const [version, setVersion] = useState<number | null>(null);
   const { busy, act } = useAct(), { data, error, loading, reload } = useData<any>(`/admin/games/${game.id}/release${version ? `?version=${version}` : ''}`);
+  const rulePg = useClientPage<any>(data?.requirements?.rules || [], ADMIN_PAGE_SIZE, [game.id, version]);
   const waiverPg = useClientPage<any>(data?.waivers || [], 10, [game.id, version]);
   const tone = (st: string) => (st === 'pass' ? 'good' : st === 'fail' ? 'bad' : st === 'waived' ? 'accent' : 'neutral');
   const label = (st: string) => (st === 'pass' ? t('Met', '满足') : st === 'fail' ? t('Not met', '未满足') : st === 'waived' ? t('Waived', '已豁免') : t('Not checked', '未检查'));
@@ -411,7 +417,7 @@ function ReleasePanel({ game, onClose }: { game: any; onClose: () => void }) {
           <div>{data.requirements.ok ? <Badge tone="good">{t('Version {n} meets every requirement', '版本 {n} 满足全部要求', { n })}</Badge> : <Badge tone="bad">{t('Version {n} cannot go live', '版本 {n} 无法上线', { n })}</Badge>}</div>
           <Table dense>
             <thead><tr><th>{t('Requirement', '要求')}</th><th>{t('Status', '状态')}</th><th>{t('Why and what to do', '原因与处理')}</th><th /></tr></thead>
-            <tbody>{data.requirements.rules.map((r: any) => <tr key={r.id}>
+            <tbody>{rulePg.slice.map((r) => <tr key={r.id}>
               <td><b>{r.title}</b><div className="hc-code hc-small">{r.id}</div></td>
               <td><Badge tone={tone(r.status) as any}>{label(r.status)}</Badge></td>
               <td className="hc-small">{r.reason}{r.fix && <div className="hc-mute">{r.fix}</div>}{r.waiver_reason && <div className="hc-mute">{t('Waived until {d}: {why}', '豁免至 {d}：{why}', { d: dateTime(Date.parse(r.waived_until)), why: r.waiver_reason })}</div>}</td>
@@ -419,6 +425,7 @@ function ReleasePanel({ game, onClose }: { game: any; onClose: () => void }) {
                 {r.status === 'waived' && <Button size="sm" variant="danger" disabled={busy === r.id} onClick={() => void unwaive(r.id)}>{t('Remove waiver', '撤销豁免')}</Button>}</td>
             </tr>)}</tbody>
           </Table>
+          <ListPager flush compact page={rulePg.page} total={rulePg.total} perPage={rulePg.perPage} onPage={rulePg.setPage} />
           {waiverPg.total > 0 && (
             <div className="hc-col" style={{ gap: 6 }}>
               <b className="hc-small">{t('Waivers on record', '豁免记录')}</b>
@@ -529,7 +536,7 @@ function Games() {
 function MoneyWithdrawals({ stamp, bump }: { stamp: number; bump: () => void }) {
   const [page, setPage] = useState(1);
   const { busy, act } = useAct();
-  const { data, error, loading, reload } = useData<any>(`/admin/money/withdrawals?page=${page}&per_page=20`);
+  const { data, error, loading, reload } = useData<any>(`/admin/money/withdrawals?page=${page}&per_page=${ADMIN_PAGE_SIZE}`);
   useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
   const settle = (w: any, action: 'paid' | 'reject') => {
     const note = prompt(action === 'paid' ? t('Reference for this payment (for your records)', '本次打款的参考编号（用于留档）') : t('Reason shown to the creator', '向创作者显示的原因')); if (note === null) return;
@@ -563,7 +570,7 @@ function MoneyWithdrawals({ stamp, bump }: { stamp: number; bump: () => void }) 
                 <td className="n">{w.status === 'pending' && w.method === 'manual' && <div className="hc-row" style={{ justifyContent: 'flex-end' }}><Button size="sm" variant="primary" disabled={busy === w.id} onClick={() => settle(w, 'paid')}>{t('Mark paid', '标记已打款')}</Button><Button size="sm" variant="danger" disabled={busy === w.id} onClick={() => settle(w, 'reject')}>{t('Reject', '拒绝')}</Button></div>}</td>
               </tr>)}</tbody>
             </Table>
-            <ListPager flush page={page} total={data.total} perPage={data.per_page || 20} onPage={setPage} />
+            <ListPager flush page={page} total={data.total} perPage={data.per_page || ADMIN_PAGE_SIZE} onPage={setPage} />
           </>
         ) : <div className="ap-panel"><p className="hc-mute">{t('No withdrawals yet.', '暂无提现。')}</p></div>}
     </section>
@@ -582,7 +589,7 @@ const REVIEW: Record<string, () => string> = {
 function MoneyRefunds({ stamp, bump }: { stamp: number; bump: () => void }) {
   const [page, setPage] = useState(1);
   const { busy, act } = useAct();
-  const { data, error, loading, reload } = useData<any>(`/admin/money/refunds?page=${page}&per_page=20`);
+  const { data, error, loading, reload } = useData<any>(`/admin/money/refunds?page=${page}&per_page=${ADMIN_PAGE_SIZE}`);
   useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
   const decide = (r: any, action: 'approve' | 'deny') => {
     const note = action === 'deny' ? prompt(t('Reason shown to the buyer', '向买家显示的原因')) : '';
@@ -621,7 +628,7 @@ function MoneyRefunds({ stamp, bump }: { stamp: number; bump: () => void }) {
                   : r.buyer_review_at ? <Button size="sm" disabled={busy === 'rv' + r.user_id} onClick={() => restore(r)}>{t('Restore self-service', '恢复自助退款')}</Button> : null}</td>
               </tr>)}</tbody>
             </Table>
-            <ListPager flush page={page} total={data.total} perPage={data.per_page || 20} onPage={setPage} />
+            <ListPager flush page={page} total={data.total} perPage={data.per_page || ADMIN_PAGE_SIZE} onPage={setPage} />
           </>
         ) : <div className="ap-panel"><p className="hc-mute">{t('No refunds yet.', '暂无退款。')}</p></div>}
     </section>
@@ -631,7 +638,7 @@ function MoneyRefunds({ stamp, bump }: { stamp: number; bump: () => void }) {
 function MoneySales({ stamp, bump }: { stamp: number; bump: () => void }) {
   const [page, setPage] = useState(1);
   const { busy, act } = useAct();
-  const { data, error, loading, reload } = useData<any>(`/admin/money/sales?page=${page}&per_page=20`);
+  const { data, error, loading, reload } = useData<any>(`/admin/money/sales?page=${page}&per_page=${ADMIN_PAGE_SIZE}`);
   useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
   const refund = (x: any) => { if (confirm(t('Refund {price} to {buyer}? Access is revoked, the creator\'s credit is reversed (from their payout if it was already sent) and the platform gives back its cut.', '确定向 {buyer} 退款 {price} 吗？对方将失去访问权限，创作者的相应收益会被冲回（若已打款则从打款中收回），平台也会退回其分成。', { price: usd(x.price_cents), buyer: x.buyer }))) void act(x.id, async () => { await api(`/admin/purchases/${x.id}/refund`, { method: 'POST' }); await reload(); bump(); }, t('Refunded.', '已退款。')); };
   return (
@@ -652,7 +659,7 @@ function MoneySales({ stamp, bump }: { stamp: number; bump: () => void }) {
                 <td className="n">{x.status === 'paid' && x.gifted_by ? <span className="hc-small">{t('Gift · non-refundable', '礼物 · 不可退款')}</span> : x.status === 'paid' && x.item === 'skill' ? <span className="hc-small">{t('Non-refundable', '不可退款')}</span> : x.status === 'paid' && <Button size="sm" variant="danger" disabled={busy === x.id} onClick={() => refund(x)}>{x.provider === 'admin' ? t('Revoke', '撤销') : t('Refund', '退款')}</Button>}</td>
               </tr>)}</tbody>
             </Table>
-            <ListPager flush page={page} total={data.total} perPage={data.per_page || 20} onPage={setPage} />
+            <ListPager flush page={page} total={data.total} perPage={data.per_page || ADMIN_PAGE_SIZE} onPage={setPage} />
           </>
         ) : <div className="ap-panel"><p className="hc-mute">{t('No sales yet.', '暂无销售。')}</p></div>}
     </section>
@@ -661,7 +668,7 @@ function MoneySales({ stamp, bump }: { stamp: number; bump: () => void }) {
 
 function MoneyPayments({ stamp }: { stamp: number }) {
   const [page, setPage] = useState(1);
-  const { data, error, loading, reload } = useData<any>(`/admin/money/payments?page=${page}&per_page=20`);
+  const { data, error, loading, reload } = useData<any>(`/admin/money/payments?page=${page}&per_page=${ADMIN_PAGE_SIZE}`);
   useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <section className="ap-sec">
@@ -674,7 +681,7 @@ function MoneyPayments({ stamp }: { stamp: number }) {
               <thead><tr><th>{t('User', '用户')}</th><th className="n">{t('Amount', '金额')}</th><th>{t('Source', '来源')}</th><th>{t('When', '时间')}</th></tr></thead>
               <tbody>{data.payments.map((y: any) => <tr key={y.id}><td>{y.email}</td><td className="n">{usd(y.amount_cents)}</td><td className="hc-mute">{y.provider}</td><td className="hc-small">{dateTime(y.created_at)}</td></tr>)}</tbody>
             </Table>
-            <ListPager flush page={page} total={data.total} perPage={data.per_page || 20} onPage={setPage} />
+            <ListPager flush page={page} total={data.total} perPage={data.per_page || ADMIN_PAGE_SIZE} onPage={setPage} />
           </>
         ) : <div className="ap-panel"><p className="hc-mute">{t('None yet.', '暂无记录。')}</p></div>}
     </section>
@@ -713,7 +720,7 @@ const GAME_REASONS = (): Record<string, string> => ({ broken: t('Broken', '无�
 
 function GameReports() {
   const [page, setPage] = useState(1);
-  const { busy, act } = useAct(), { data, error, loading, reload } = useData<any>(`/admin/game-reports?page=${page}&per_page=15`);
+  const { busy, act } = useAct(), { data, error, loading, reload } = useData<any>(`/admin/game-reports?page=${page}&per_page=${ADMIN_PAGE_SIZE}`);
   useEffect(() => { if (data && page > data.pages) setPage(data.pages); }, [data, page]);
   const decide = (g: any, action: string, msg: string) => act(g.id, async () => { await api(`/admin/game-reports/${g.id}`, { body: { action } }); await reload(); }, msg);
   if (error && !data) return <Fail error={error} retry={reload} />;
@@ -742,7 +749,7 @@ function GameReports() {
           </footer>
         </article>
       ))}
-      <ListPager page={page} total={data.total} perPage={data.per_page || 15} onPage={setPage} />
+      <ListPager page={page} total={data.total} perPage={data.per_page || ADMIN_PAGE_SIZE} onPage={setPage} />
     </section>
   );
 }
@@ -755,6 +762,7 @@ function ContentReports() {
     ...(clips.data?.clips || []).map((c) => ({ kind: 'clip' as const, ...c, open: `/clip/${encodeURIComponent(c.id)}`, base: `/clips/${encodeURIComponent(c.id)}` })),
     ...(levels.data?.levels || []).map((l) => ({ kind: 'level' as const, ...l, open: `/g/${encodeURIComponent(l.game.slug)}`, base: `/levels/${encodeURIComponent(l.id)}` })),
   ].sort((a, b) => b.reports - a.reports);
+  const pg = useClientPage(items, ADMIN_PAGE_SIZE);
   const hide = (x: any, hidden: boolean) => act(x.id, async () => { await api(`${x.base}/hidden`, { method: 'PUT', body: { hidden } }); await reload(); }, hidden ? t('Kept hidden.', '已保持隐藏。') : t('Shown again; its reports are cleared.', '已恢复显示，举报已清除。'));
   const del = (x: any) => act(x.id, async () => { await api(x.base, { method: 'DELETE' }); await reload(); }, t('Deleted.', '已删除。'));
   const failed = clips.error || levels.error;
@@ -762,7 +770,7 @@ function ContentReports() {
     <section className="ap-sec">
       <header><h2>{t('Reported clips and levels', '被举报的片段和关卡')}</h2></header>
       {failed && !clips.data && !levels.data ? <Fail error={failed} retry={reload} /> : !clips.data || !levels.data ? <ReportListSkeleton /> : !items.length ? <div className="ap-panel"><p className="hc-mute">{t('No reported clips or levels.', '没有被举报的片段或关卡。')}</p></div> : (
-        <div className="hc-col" style={{ gap: 12 }}>{items.map((x) => (
+        <div className="hc-col" style={{ gap: 12 }}>{pg.slice.map((x) => (
           <article key={x.kind + x.id} className="ap-thread">
             <div className="hc-row wrap">
               <Badge>{x.kind === 'clip' ? t('Clip', '片段') : t('Level', '关卡')}</Badge>
@@ -778,7 +786,7 @@ function ContentReports() {
               <Button size="sm" variant="danger" disabled={busy === x.id} onClick={() => void del(x)}>{t('Delete', '删除')}</Button>
             </footer>
           </article>
-        ))}</div>
+        ))}<ListPager page={pg.page} total={pg.total} perPage={pg.perPage} onPage={pg.setPage} /></div>
       )}
     </section>
   );
@@ -787,7 +795,7 @@ function ContentReports() {
 function Reports() {
   const [closed, setClosed] = useState(false), [page, setPage] = useState(1), { busy, act } = useAct();
   useEffect(() => { setPage(1); }, [closed]);
-  const { data, error, loading, reload } = useData<any>(`/admin/social-reports?page=${page}&per_page=20${closed ? '&status=closed' : ''}`);
+  const { data, error, loading, reload } = useData<any>(`/admin/social-reports?page=${page}&per_page=${ADMIN_PAGE_SIZE}${closed ? '&status=closed' : ''}`);
   useEffect(() => { if (data && page > data.pages) setPage(data.pages); }, [data, page]);
   const set = (r: any, status: string) => act(String(r.id), async () => { await api(`/admin/social-reports/${r.id}`, { body: { status } }); await reload(); }, t('Updated.', '已更新。'));
   const suspend = (r: any) => act(String(r.id), async () => { await api(`/admin/users/${r.target.id}`, { method: 'PATCH', body: { status: 'suspended' } }); await api(`/admin/social-reports/${r.id}`, { body: { status: 'actioned' } }); await reload(); }, t('Player suspended.', '已停用该玩家。'));
@@ -842,7 +850,7 @@ function Reports() {
                 </footer>
               </article>
             ))}
-            <ListPager page={page} total={data.total} perPage={data.per_page || 20} onPage={setPage} />
+            <ListPager page={page} total={data.total} perPage={data.per_page || ADMIN_PAGE_SIZE} onPage={setPage} />
           </div>
         )}
       </section>

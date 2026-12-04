@@ -5,7 +5,10 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
+import { Hono } from 'hono';
 
+const shim = 'data:text/javascript,' + encodeURIComponent('export class DurableObject {}');
+register('data:text/javascript,' + encodeURIComponent(`export async function resolve(s, c, next) { return s === 'cloudflare:workers' ? { url: ${JSON.stringify(shim)}, shortCircuit: true } : next(s, c); }`));
 register('./ts-hook.mjs', import.meta.url);
 const { parsePage, pageMeta } = await import('../src/paging.ts');
 const { recordPurchase } = await import('../src/earnings.ts');
@@ -18,6 +21,7 @@ const { fileReport, reportQueuePage } = await import('../src/store-quality.ts');
 const { listFeedback } = await import('../src/feedback.ts');
 const { storeList } = await import('../src/skills.ts');
 const { SETTING_DEFS } = await import('../src/settings.ts');
+const { admin } = await import('../src/routes/admin.ts');
 
 function d1() {
   const sql = new DatabaseSync(':memory:');
@@ -51,6 +55,44 @@ test('parsePage and pageMeta handle page/per_page, offset/limit, clamping, and e
   assert.deepEqual(pageMeta(0, 1, 20), { total: 0, page: 1, per_page: 20, pages: 1 });
   assert.deepEqual(pageMeta(45, 2, 20), { total: 45, page: 2, per_page: 20, pages: 3 });
   assert.deepEqual(pageMeta(40, 2, 20), { total: 40, page: 2, per_page: 20, pages: 2 });
+});
+
+test('Admin users, games and game sales return consecutive 15-row pages with exact totals', async () => {
+  const DB = d1();
+  const app = new Hono();
+  app.use('*', async (c, next) => {
+    c.set('user', { id: 'admin', role: 'admin' });
+    c.set('origin', 'https://admin.hearthcade.com');
+    await next();
+  });
+  app.route('/admin', admin);
+
+  const user = DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES (?, ?, ?, '', 'user', 'active', 0)");
+  const game = DB.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, created_at, updated_at) VALUES (?, ?, ?, ?, 'live', 0, 0)");
+  const sale = DB.sql.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, status, created_at) VALUES (?, 'buyer', ?, ?, 500, 50, 450, 'stripe', 'paid', 0)");
+  user.run('buyer', 'buyer@example.test', 'Buyer');
+  for (let i = 1; i <= 16; i++) {
+    const suffix = String(i).padStart(2, '0');
+    const creator = `creator-${suffix}`, project = `game-${suffix}`;
+    user.run(creator, `${creator}@example.test`, `Creator ${suffix}`);
+    game.run(project, creator, project, `Game ${suffix}`);
+    sale.run(`sale-${suffix}`, project, creator);
+  }
+
+  for (const [path, key, prefix, q] of [['users', 'users', 'creator', 'creator'], ['games', 'games', 'game', 'game'], ['money/sales', 'purchases', 'sale', '']]) {
+    const fetchPage = async (page) => {
+      const res = await app.request(`/admin/${path}?q=${q}&page=${page}&per_page=15`, {}, { DB });
+      assert.equal(res.status, 200);
+      return res.json();
+    };
+    const first = await fetchPage(1), second = await fetchPage(2);
+    assert.equal(first.total, 16);
+    assert.equal(second.total, 16);
+    assert.equal(first.per_page, 15);
+    assert.equal(second.per_page, 15);
+    assert.deepEqual(first[key].map((row) => row.id), Array.from({ length: 15 }, (_, i) => `${prefix}-${String(16 - i).padStart(2, '0')}`));
+    assert.deepEqual(second[key].map((row) => row.id), [`${prefix}-01`]);
+  }
 });
 
 test('purchaseHistory paginates combined game and skill purchases in chronological order', async () => {

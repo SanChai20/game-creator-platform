@@ -179,7 +179,11 @@ export function Table({ children, className, stickyEnd, dense }: { children: Rea
     const ro = new ResizeObserver(check); ro.observe(el); if (el.firstElementChild) ro.observe(el.firstElementChild);
     return () => { el.removeEventListener('scroll', check); ro.disconnect(); };
   }, []);
-  return <div ref={box} className={cx('tbl-wrap hc-table-wrap', stickyEnd && 'sticky-end', dense && 'dense', more.l && 'more-l', more.r && 'more-r', className)}><table className="tbl hc-table">{children}</table></div>;
+  return (
+    <div ref={box} tabIndex={more.l || more.r ? 0 : undefined} className={cx('tbl-wrap hc-table-wrap', stickyEnd && 'sticky-end', dense && 'dense', more.l && 'more-l', more.r && 'more-r', className)}>
+      <table className="tbl hc-table">{children}</table>
+    </div>
+  );
 }
 
 export type RowAction = { label: ReactNode; onClick: () => void; danger?: boolean } | false | null | undefined;

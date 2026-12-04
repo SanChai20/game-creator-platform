@@ -134,12 +134,12 @@ admin.get('/flags', async (c) => {
 admin.get('/settings', async (c) => c.json({ defs: SETTING_DEFS, values: await getSettings(c.env, true) }));
 admin.put('/settings', async (c) => c.json({ values: await putSettings(c.env, await c.req.json<Record<string, unknown>>()) }));
 
-// Admin lists are paged (50 a page, with the total) so they stay quick however many users and games there are.
+// The Admin UI requests a shorter page. Keep the existing default for API callers.
 const ADMIN_PAGE = 50;
-const pageOf = (c: { req: { query: (k: string) => string | undefined } }) => Math.max(0, Math.min(10000, (Number(c.req.query('page')) || 1) - 1)) * ADMIN_PAGE;
 
 admin.get('/users', async (c) => {
-  const q = (c.req.query('q') || '').trim(), like = '%' + q.replace(/[\\%_]/g, '\\$&') + '%', off = pageOf(c);
+  const q = (c.req.query('q') || '').trim(), like = '%' + q.replace(/[\\%_]/g, '\\$&') + '%';
+  const pg = parsePage((k) => c.req.query(k), ADMIN_PAGE, ADMIN_PAGE);
   const rows = await c.env.DB.prepare(
     `SELECT u.id, u.email, u.name, u.role, u.status, u.creator, u.creator_plan, u.creator_until, u.created_at, u.last_seen_at, u.stripe_payouts_enabled, u.payout_country, (u.totp_enabled_at IS NOT NULL) AS two_factor,
        (SELECT COUNT(*) FROM projects p WHERE p.owner_id = u.id AND p.status != 'removed') AS projects,
@@ -147,9 +147,9 @@ admin.get('/users', async (c) => {
        (SELECT COALESCE(SUM(amount_cents), 0) FROM ledger l WHERE l.user_id = u.id) AS balance,
        (SELECT COUNT(*) FROM purchases x WHERE x.user_id = u.id AND x.status = 'paid') AS bought,
        (SELECT COALESCE(SUM(seconds), 0) FROM plays y WHERE y.user_id = u.id AND y.kind = 'player') AS played
-     FROM users u WHERE ?1 = '' OR u.email LIKE ?2 ESCAPE '\\' OR u.name LIKE ?2 ESCAPE '\\' ORDER BY u.created_at DESC LIMIT ?3 OFFSET ?4`).bind(q, like, ADMIN_PAGE, off).all();
+     FROM users u WHERE ?1 = '' OR u.email LIKE ?2 ESCAPE '\\' OR u.name LIKE ?2 ESCAPE '\\' ORDER BY u.created_at DESC, u.id DESC LIMIT ?3 OFFSET ?4`).bind(q, like, pg.limit, pg.offset).all();
   const total = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM users u WHERE ?1 = '' OR u.email LIKE ?2 ESCAPE '\\' OR u.name LIKE ?2 ESCAPE '\\'").bind(q, like).first<{ n: number }>();
-  return c.json({ users: rows.results, total: total?.n || 0, per_page: ADMIN_PAGE });
+  return c.json({ users: rows.results, total: total?.n || 0, per_page: pg.per_page });
 });
 
 admin.patch('/users/:id', async (c) => {
@@ -196,7 +196,8 @@ admin.patch('/users/:id', async (c) => {
 });
 
 admin.get('/games', async (c) => {
-  const q = (c.req.query('q') || '').trim(), like = '%' + q.replace(/[\\%_]/g, '\\$&') + '%', since = addDays(dayOf(now()), -6), off = pageOf(c);
+  const q = (c.req.query('q') || '').trim(), like = '%' + q.replace(/[\\%_]/g, '\\$&') + '%', since = addDays(dayOf(now()), -6);
+  const pg = parsePage((k) => c.req.query(k), ADMIN_PAGE, ADMIN_PAGE);
   const rows = await c.env.DB.prepare(
     `SELECT p.id, p.slug, p.title, p.status, p.shelf, p.hidden_at, p.hidden_reason, p.featured, p.price_cents, p.sales, p.plays, p.seconds, p.rating_sum, p.rating_count, p.live_version, p.preview_version, p.created_at, p.published_at, p.removed_reason, p.cover_key, p.storage_bytes,
        (SELECT COALESCE(SUM(size), 0) FROM files f WHERE f.project_id = p.id) AS used_bytes,
@@ -206,9 +207,9 @@ admin.get('/games', async (c) => {
        (SELECT COALESCE(SUM(fee_cents), 0) FROM purchases x WHERE x.project_id = p.id AND x.status = 'paid') AS fees,
        (SELECT COALESCE(SUM(count), 0) FROM client_errors e WHERE e.project_id = p.id AND e.env = 'live') AS errors
      FROM projects p JOIN users u ON u.id = p.owner_id WHERE ?1 = '' OR p.title LIKE ?2 ESCAPE '\\' OR p.slug LIKE ?2 ESCAPE '\\' OR u.email LIKE ?2 ESCAPE '\\'
-     ORDER BY (p.status = 'live') DESC, p.plays DESC, p.updated_at DESC LIMIT ?4 OFFSET ?5`).bind(q, like, since, ADMIN_PAGE, off).all<any>();
+     ORDER BY (p.status = 'live') DESC, p.plays DESC, p.updated_at DESC, p.id DESC LIMIT ?4 OFFSET ?5`).bind(q, like, since, pg.limit, pg.offset).all<any>();
   const total = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM projects p JOIN users u ON u.id = p.owner_id WHERE ?1 = '' OR p.title LIKE ?2 ESCAPE '\\' OR p.slug LIKE ?2 ESCAPE '\\' OR u.email LIKE ?2 ESCAPE '\\'").bind(q, like).first<{ n: number }>();
-  return c.json({ total: total?.n || 0, per_page: ADMIN_PAGE, games: rows.results.map((g) => ({ ...g, cover: g.cover_key ? `${c.get('origin')}/api/media/${g.cover_key}` : null })) });
+  return c.json({ total: total?.n || 0, per_page: pg.per_page, games: rows.results.map((g) => ({ ...g, cover: g.cover_key ? `${c.get('origin')}/api/media/${g.cover_key}` : null })) });
 });
 
 admin.patch('/games/:id', async (c) => {

@@ -188,14 +188,6 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 
 .ap-project-errors .hc-table td:first-child, .ap-team-data .hc-table :is(td:first-child, .ap-change-title) { white-space: normal; overflow-wrap: anywhere; }
 .ap-project-errors .hc-table :is(th, td), .ap-team-data .hc-table :is(th, td) { line-height: 1.35; }
-/* Wide tables and preformatted lines need a track for mouse users as well as touch scrolling. */
-:root[data-site="creator"] .ap-creator-shell :is(.hc-table-wrap, .ap-pre) {
-  scrollbar-width: thin;
-  scrollbar-color: var(--text-3) var(--fill);
-}
-:root[data-site="creator"] .ap-creator-shell :is(.hc-table-wrap, .ap-pre)::-webkit-scrollbar { display: block; height: 8px; }
-:root[data-site="creator"] .ap-creator-shell :is(.hc-table-wrap, .ap-pre)::-webkit-scrollbar-track { background: var(--fill); }
-:root[data-site="creator"] .ap-creator-shell :is(.hc-table-wrap, .ap-pre)::-webkit-scrollbar-thumb { background: var(--text-3); border-radius: 999px; }
 .ap-creator-shell .ap-split.side > aside .cover-up {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
 }

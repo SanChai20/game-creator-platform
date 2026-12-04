@@ -3,7 +3,7 @@
    - No borders around boxes (surfaces are tone steps; 1px dividers only between table/list rows).
    - No accent bars, no slanted shapes, no glass blur, no decorative gradients, no violet.
    - Fixes prototype segmented button flex + SVG sizing (reviews thumbs-up alignment).
-   - Scopes hidden scrollbars to :root:not([data-workbench="1"]) and shields ACP Workbench 100%.
+   - Play and Creator hide native scrollbars. Admin and Workbench retain theirs.
    ========================================================================== */
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -18,11 +18,11 @@ body {
 #root { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
 main { flex: 1; min-width: 0; }
 
-/* Hide scrollbars everywhere on Play, Creator, and Admin; keep Workbench scrollbars intact */
-:root:not([data-workbench="1"]),
-:root:not([data-workbench="1"]) body,
-:root:not([data-workbench="1"]) * { scrollbar-width: none; -ms-overflow-style: none; }
-:root:not([data-workbench="1"]) *::-webkit-scrollbar { display: none; width: 0; height: 0; }
+/* Play and Creator use scrollable surfaces with hidden native scrollbars. */
+:root:is([data-site="play"], [data-site="creator"]):not([data-workbench="1"]),
+:root:is([data-site="play"], [data-site="creator"]):not([data-workbench="1"]) * { scrollbar-width: none; -ms-overflow-style: none; }
+:root:is([data-site="play"], [data-site="creator"]):not([data-workbench="1"])::-webkit-scrollbar,
+:root:is([data-site="play"], [data-site="creator"]):not([data-workbench="1"]) *::-webkit-scrollbar { display: none; width: 0; height: 0; }
 
 img, svg, canvas, iframe { display: block; max-width: 100%; }
 a { color: inherit; text-decoration: none; }
@@ -413,6 +413,10 @@ a.gtag:hover { background: var(--fill-2); color: var(--text); }
 
 /* ---- Tables: roomy rows, 1px top dividers are the only lines ---------------------------------- */
 .hc-table-wrap, .tbl-wrap { overflow-x: auto; position: relative; border-radius: var(--r-card); background: var(--surface); }
+:root[data-site="admin"] .hc-table-wrap { scrollbar-width: auto; scrollbar-color: var(--text-3) var(--fill); }
+:root[data-site="admin"] .hc-table-wrap::-webkit-scrollbar { height: 12px; }
+:root[data-site="admin"] .hc-table-wrap::-webkit-scrollbar-track { background: var(--fill); }
+:root[data-site="admin"] .hc-table-wrap::-webkit-scrollbar-thumb { background: var(--text-3); border-radius: 999px; }
 .hc-table, .tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-base); }
 .hc-table th, .tbl th { height: 52px; padding: 0 20px; text-align: left; white-space: nowrap; font: 600 calc(var(--fs-base) - 1.5px)/1 var(--font-sans); color: var(--text-3); }
 .hc-table th button { all: unset; cursor: pointer; display: inline-flex; gap: 6px; align-items: center; border-radius: 6px; }
