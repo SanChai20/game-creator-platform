@@ -169,7 +169,11 @@ export function Console() {
 
         <div className="hc-col" style={{ gap: 16 }}>
           <section className="ap-panel" id="connect">
-            <header><h3>{t('Work with your agent', '与你的智能体协作')}</h3></header>
+            <header>
+              <h3>{t('Work with your agent', '与你的智能体协作')}</h3>
+              <span className="hc-spacer" />
+              <Button to="/docs#connect" size="sm">{t('Setup guides', '配置指南')} →</Button>
+            </header>
             <ConnectChoice />
           </section>
 

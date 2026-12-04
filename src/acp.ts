@@ -368,7 +368,9 @@ export class AcpHub extends DurableObject<Env> {
   /** Sockets closing in this turn, which getWebSockets still lists. */
   private closing = new Set<WebSocket>();
   private bridges() { return this.all().filter((x) => x.t.kind === 'bridge' && !this.closing.has(x.ws)); }
-  private put(ws: WebSocket, data: string) { try { ws.send(data); } catch { /* closing */ } }
+  private put(ws: WebSocket, data: string): boolean {
+    try { ws.send(data); return true; } catch { return false; }
+  }
   /** Closes a socket this turn: it leaves the lists at once (getWebSockets still has it until webSocketClose runs). */
   private retire(ws: WebSocket, code: number, reason: string) { this.closing.add(ws); try { ws.close(code, reason); } catch { /* closed */ } }
   private isStarter(t: Tag) { return t.starter ?? t.meta?.starter === true; }
@@ -464,6 +466,15 @@ export class AcpHub extends DurableObject<Env> {
         const place = teamPlace(b.t.link, b.t.meta);
         const want = Team.canonicalAgent(m.agentId);
         m.taken = place && want ? this.bridges().filter((x) => Team.canonicalAgent(x.t.meta?.agentId) === want && teamPlace(x.t.link, x.t.meta) === place).map((x) => Number(x.t.meta?.instance) || 1) : [];
+        const open = b.ws.readyState === WebSocket.OPEN && !this.stale(b.t);
+        if (b.t.accepted && open && this.put(b.ws, JSON.stringify(m))) return;
+        this.put(ws, JSON.stringify({ type: 'launch_result', b: target, id: m.id ?? null, agentId: m.agentId ?? null, ok: false,
+          error: 'The connection to this folder dropped. Wait for it to reconnect and try again.' }));
+        if (!open || b.t.accepted) {
+          this.retire(b.ws, 4008, 'Gone quiet');
+          this.announce();
+        }
+        return;
       }
       this.put(b.ws, JSON.stringify(m));
       return;

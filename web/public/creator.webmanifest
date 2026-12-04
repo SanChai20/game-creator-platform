@@ -1,0 +1,56 @@
+{
+  "name": "HearthCade Creator",
+  "short_name": "HearthCade",
+  "description": "Build and publish web games in the HearthCade Creator Console.",
+  "id": "/",
+  "start_url": "/console",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f3f4f6",
+  "theme_color": "#f3f4f6",
+  "icons": [
+    {
+      "src": "/icons/creator-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/creator-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/creator-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ],
+  "launch_handler": {
+    "client_mode": ["navigate-existing", "auto"]
+  },
+  "shortcuts": [
+    {
+      "name": "Console",
+      "url": "/console",
+      "icons": [
+        { "src": "/icons/creator-192.png", "sizes": "192x192", "type": "image/png" }
+      ]
+    },
+    {
+      "name": "Documentation",
+      "url": "/docs",
+      "icons": [
+        { "src": "/icons/creator-192.png", "sizes": "192x192", "type": "image/png" }
+      ]
+    }
+  ]
+}

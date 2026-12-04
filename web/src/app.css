@@ -298,76 +298,33 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 .ap-skill footer { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .ap-skill footer .p { margin-left: auto; font-weight: 750; }
 
-/* ---- Creator Landing (`/`) -------------------------------------------------------------------- */
-.ap-land { width: min(1280px, 100%); margin-inline: auto; padding: 0 var(--gut) 96px; display: grid; grid-template-columns: minmax(0, 1fr); gap: clamp(64px, 11.72vw, 120px); }
+/* ---- Creator console footer ---------------------------------------------------------------- */
+.ap-console-footer { width: min(1280px, 100%); margin: 40px auto 0; padding-top: 20px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 12px 28px; color: var(--text-3); font-size: 14px; }
+.ap-console-footer nav { display: flex; flex-wrap: wrap; gap: 10px 20px; }
+.ap-console-footer a { color: var(--text-2); font-weight: 600; }
+.ap-console-footer a:hover { text-decoration: underline; }
+
+/* ---- Shared information cards & admin sign-in header --------------------------------------- */
 .ap-landtop { display: flex; align-items: center; gap: 8px; min-height: 84px; width: min(1280px, 100%); margin-inline: auto; padding-inline: var(--gut); }
-.ap-landtop nav { display: flex; gap: 4px; margin-left: 28px; }
-.ap-landtop nav a { min-height: 42px; display: inline-flex; align-items: center; padding: 4px 16px; border-radius: 12px; color: var(--text-2); font-weight: 600; }
-.ap-landtop nav a:hover { background: var(--fill); color: var(--text); }
 .ap-landtop .r { margin-left: auto; display: flex; gap: 10px; align-items: center; }
-.ap-lhero { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; text-align: center; gap: 28px; padding-top: clamp(40px, 7vw, 72px); overflow-wrap: anywhere; }
-.ap-lhero > .hc-badge { height: auto; min-height: 26px; padding-block: 4px; white-space: normal; }
-.ap-lhero h1 { font: 780 clamp(44px, 6.4vw, 92px)/1 var(--font-sans); letter-spacing: -.045em; text-wrap: balance; }
-.ap-lhero p { font-size: 19px; color: var(--text-2); max-width: 54ch; }
-.ap-home-studio { grid-template-columns: minmax(0, 1fr); gap: 20px; }
-.ap-home-studio .ap-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.ap-home-studio .hc-stat { padding: 0; overflow-wrap: anywhere; }
-.ap-home-studio .hc-stat .v { font-size: clamp(22px, 3vw, 30px); }
-.ap-home-recent { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 12px; }
-.ap-home-recent .hc-row { flex: 1 1 min(100%, 340px); gap: 8px; }
-.ap-home-recent .hc-chip { min-width: 0; max-width: 100%; }
-.ap-prompt { width: min(760px, 100%); display: grid; gap: 12px; padding: 14px; border-radius: 26px; background: var(--surface); box-shadow: var(--shadow-3); text-align: left; }
-.ap-prompt textarea { width: 100%; min-height: 110px; border: 0; resize: none; padding: 14px 16px; border-radius: 16px; background: transparent; font-size: 18px; line-height: 1.5; }
-.ap-prompt textarea:focus-visible { outline: none; background: var(--fill); }
-.ap-prompt .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.ap-prompt .row .hc-btn--primary { margin-left: auto; }
-.ap-shot { border-radius: 28px; overflow: hidden; background: var(--surface); box-shadow: var(--shadow-3); }
-.ap-shot .chrome { display: flex; gap: 8px; padding: 14px 18px; background: var(--fill); }
-.ap-shot .chrome i { width: 12px; height: 12px; border-radius: 50%; background: var(--fill-3); }
-.ap-shot .body { display: grid; grid-template-columns: 220px minmax(0, 1fr); min-height: 420px; }
-.ap-shot .body aside { padding: 18px; display: grid; gap: 8px; align-content: start; background: var(--paper); }
-.ap-shot .body aside span { height: 34px; border-radius: 10px; background: var(--fill); }
-.ap-shot .body aside span:first-child { background: var(--surface); box-shadow: var(--shadow-1); }
-.ap-shot .body .shots { padding: 24px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; align-content: start; }
-.ap-shot .shots > * { border-radius: 14px; aspect-ratio: 16 / 10; object-fit: cover; width: 100%; background: var(--key); }
-@media (760px < width <= 1040px) {
-  .ap-landtop { flex-wrap: wrap; padding-block: 12px; }
-  .ap-landtop nav { order: 1; flex: 1 0 100%; margin-inline-start: 0; }
-}
-@media (max-width: 760px) {
-  .ap-shot .body { grid-template-columns: minmax(0, 1fr); min-height: 0; }
-  .ap-shot .body aside { display: none; }
-  .ap-shot .body .shots { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 14px; }
-  .ap-landtop nav { display: none; }
-  .ap-landtop .r .hc-btn--ghost, .ap-landtop .r .hc-theme { display: none; }
-}
-@media (max-width: 560px) {
-  .ap-landtop { flex-wrap: wrap; padding-block: 10px; }
-  .ap-landtop .hc-mark small { display: none; }
-  .ap-landtop .r { gap: 6px; min-width: 0; }
-  .ap-landtop .r .hc-btn--sm { padding: 0 12px; font-size: 13px; }
-  .ap-landtop .pill-sel-btn { padding: 0 10px; }
-}
 .ap-feats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 16px; }
-@media (min-width: 1000px) { .ap-land .ap-feats { grid-template-columns: repeat(3, 1fr); } }
 .ap-feat { display: grid; gap: 14px; padding: 32px; border-radius: var(--r-xl); background: var(--surface); align-content: start; }
 .ap-feat .ap-ic { width: 52px; height: 52px; border-radius: 16px; }
 .ap-feat .ap-ic svg { width: 24px; height: 24px; }
 .ap-feat h3 { font: 700 21px/1.25 var(--font-sans); letter-spacing: -.015em; }
 .ap-feat p { color: var(--text-2); }
-.ap-bignums { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 40px; }
-.ap-bignums b { display: block; font: 780 clamp(48px, 5vw, 72px)/1 var(--font-sans); letter-spacing: -.045em; }
-.ap-bignums span { color: var(--text-2); font-weight: 560; }
-@media (max-width: 560px) {
-  .ap-bignums { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; overflow-wrap: anywhere; }
-  .ap-bignums b { font-size: clamp(32px, 10vw, 48px); }
+@media (760px < width <= 1040px) {
+  .ap-landtop { flex-wrap: wrap; padding-block: 12px; }
 }
-.ap-cta { display: grid; justify-items: center; text-align: center; gap: 22px; padding: 80px 24px; border-radius: 32px; background: var(--accent); color: var(--on-accent); }
-.ap-cta h2 { font: 760 clamp(32px, 4vw, 56px)/1.05 var(--font-sans); letter-spacing: -.035em; max-width: 22ch; }
-.ap-cta .hc-btn { --b-bg: #fff; --b-fg: #15161a; --b-hover: #eef0ff; }
-.ap-cta .hc-btn--ghost { --b-bg: rgb(255 255 255 / .14); --b-fg: #fff; --b-hover: rgb(255 255 255 / .22); }
-.ap-landfoot { display: flex; flex-wrap: wrap; gap: 14px 28px; color: var(--text-3); font-size: 14px; padding-top: 40px; align-items: center; }
-.ap-landfoot a { color: var(--text-2); font-weight: 600; }
+@media (max-width: 760px) {
+  .ap-landtop .r .hc-theme { display: none; }
+}
+@media (max-width: 560px) {
+  .ap-landtop { flex-wrap: wrap; padding-block: 10px; }
+  .ap-landtop .hc-mark small { display: none; }
+  .ap-landtop .r { gap: 6px; min-width: 0; }
+  .ap-landtop .pill-sel-btn { padding: 0 10px; }
+}
 
 /* ---- License & Centered Creator/Admin Pages --------------------------------------------------- */
 .ap-license { display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: 16px; align-items: start; }
@@ -389,14 +346,6 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 .ap-center h1 { font: 760 clamp(32px, 3.6vw, 48px)/1.08 var(--font-sans); letter-spacing: -.03em; }
 .ap-center p { color: var(--text-2); max-width: 50ch; }
 .ap-center .ap-panel { width: min(520px, 100%); text-align: left; }
-.ap-auth .ap-center { padding-top: 24px; }
-.ap-auth .ap-center > .hc-col { width: min(520px, 100%); overflow-wrap: anywhere; }
-.ap-auth .auth-heading { justify-items: center; }
-.ap-auth .auth-fields { gap: 16px; }
-.ap-auth .auth-fields.ap-panel { width: 100%; }
-.ap-auth .ap-landtop { flex-wrap: wrap; }
-.ap-auth .ap-landtop .r .hc-theme { display: inline-flex; }
-.ap-auth .ap-landtop .r { flex-wrap: wrap; }
 :root[data-site="admin"] .auth-fields:not(form) { display: contents; }
 .ap-center.device-pairing { grid-template-columns: minmax(0, 1fr); }
 .device-pairing .device-mark { width: 72px; height: 72px; border-radius: 22px; }

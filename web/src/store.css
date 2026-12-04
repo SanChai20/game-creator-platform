@@ -408,17 +408,36 @@
 .pl-bundle-total s { opacity: .55; font-size: 22px; font-weight: 600; }
 .pl-bundle-total .hc-btn { --b-bg: var(--paper); --b-fg: var(--text); --b-hover: var(--sunk); }
 
-/* ---- Auth (split Key Colour art + form on Play) ----------------------------------------------- */
-.pl-authgrid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 560px); min-height: 100svh; gap: 16px; padding: 16px; align-items: start; }
+/* ---- Shared Play and Creator auth layout ----------------------------------------------------- */
+.pl-authgrid {
+  --font-display: 'Hubot Sans', var(--cjk), ui-sans-serif, system-ui, sans-serif;
+  --wdth-display: 125%;
+  --fs-base: 16px;
+  --btn-h: 56px;
+  --btn-h-sm: 44px;
+  --btn-h-lg: 68px;
+  --ctrl-h: 52px;
+  --r-btn: var(--r-pill);
+  --r-ctrl: var(--r-md);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 560px);
+  min-height: 100svh;
+  gap: 16px;
+  padding: 16px;
+  align-items: start;
+  font-size: var(--fs-base);
+}
 .pl-authgrid > * { min-width: 0; }
 .pl-authart { position: sticky; top: 16px; height: calc(100svh - 32px); display: grid; align-content: space-between; gap: 24px; padding: 40px; border-radius: var(--r-2xl); background: var(--key); color: var(--on-key); overflow: hidden; isolation: isolate; }
 .pl-authart img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: -1; }
 .pl-authart h2 { font-size: var(--fs-4xl); max-width: 12ch; }
 .pl-authart.has-art { color: #fff; text-shadow: 0 2px 16px rgb(0 0 0 / .8), 0 1px 4px rgb(0 0 0 / .8); }
+.pl-authgrid.is-creator .pl-authart { background: var(--accent-lo); color: var(--on-accent); }
+.pl-authgrid.is-creator .pl-authart img { filter: grayscale(1); mix-blend-mode: multiply; opacity: .65; }
 .pl-authform { display: grid; align-content: center; gap: 28px; min-height: calc(100svh - 32px); padding: clamp(24px, 4vw, 56px); overflow-wrap: anywhere; }
 .pl-authform h1 { font-size: var(--fs-4xl); }
 .pl-authform .auth-fields { gap: 18px; }
-.pl-authform .auth-fields .hc-row.wrap, .ap-auth .auth-fields .hc-row.wrap { width: 100%; padding-inline: 0; }
+.pl-authform .auth-fields .hc-row.wrap { width: 100%; padding-inline: 0; }
 .pl-authform .top { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
 @media (max-width: 900px) {
   .pl-authgrid { grid-template-columns: minmax(0, 1fr); }

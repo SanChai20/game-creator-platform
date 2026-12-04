@@ -104,7 +104,6 @@ Key facts:
 
 ${GUIDES.map(([file, what]) => `- [${file.replace(/\.md$/, '')}](${o}/guides/${file}): ${what}`).join('\n')}
 - [Docs page](${co}/docs): connecting an agent, game engines, the command line, the rules and the services, step by step
-- [For creators](${co === o ? `${o}/create` : co}): what the platform does for creators
 - [Full text of the guides](${o}/llms-full.txt)
 
 ## Store
@@ -192,15 +191,6 @@ export function homePage(origin: string, brand: string, games: { slug: string; t
     description: `Play free and paid browser games on any device, and publish your own: ${brand} hosts web games built with Claude, ChatGPT, Codex, Cursor or any MCP agent, verifies each version in a real browser and sells it in its marketplace.`,
     path: '/',
     noscript: `<h1>${h(brand)}</h1><p>A web game platform and marketplace for games made with AI agents. Play in any browser; publish your own with your agent through MCP. Read <a href="${h(origin)}/llms.txt">the summary</a> or <a href="${h(origin)}/docs">the docs</a>.</p>${games.length ? `<h2>Games</h2><ul>${games.map((g) => `<li><a href="${h(origin)}/g/${h(encodeURIComponent(g.slug))}">${h(g.title)}</a>${g.tagline ? `: ${h(g.tagline)}` : ''}</li>`).join('')}</ul>` : ''}`,
-  };
-}
-
-export function creatorHomePage(origin: string, brand: string, stats: { games: number; creators: number }): PageMeta {
-  return {
-    title: `${brand} Creator: build and publish web games with your AI agent`,
-    description: `Connect Claude, ChatGPT, Codex, Cursor or the ${brand} workbench to build web games, verify them in a real browser, and publish to players.`,
-    path: '/',
-    noscript: `<h1>${h(brand)} Creator</h1><p>Build and ship browser games with your AI agent. ${stats.games} live games from ${stats.creators} creators. Read <a href="${h(origin)}/docs">the docs</a> or browse <a href="${h(origin)}/creator-store">Creator Store</a>.</p>`,
   };
 }
 

@@ -600,6 +600,9 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-first-main h2 { margin: 0; }
 .wb-first-main p { margin: 0; }
 .wb-first-main .mono { overflow-wrap: anywhere; }
+.wb-first-main .btn.wb-first-launch { background: var(--b-bg); }
+.wb-first-main .btn.wb-first-launch:hover:enabled { background: var(--b-hover); }
+.wb-first-main .btn.wb-first-launch:disabled { background: var(--fill); color: var(--text-3); opacity: 1; }
 .wb-first-step { display: flex; gap: 14px; align-items: flex-start; }
 .wb-first-n { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--pill-fill); color: var(--text-2); font: 600 13px/1 var(--font-sans); }
 .wb-first-n.done { background: var(--text); color: var(--on-text); }

@@ -10,10 +10,7 @@ import { t } from './lib';
 const isReduced = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 const isFinePointer = () => typeof matchMedia === 'function' && matchMedia('(hover: hover) and (pointer: fine)').matches;
 
-// ---- Brand mark (Key Colour 4-square tile emblem) --------------------------------------------
-export function BrandMark({ site: _site }: { site?: 'play' | 'creator' | 'admin' }) {
-  return <i className="hc-mark-ico" aria-hidden="true"><b /><b /><b /><b /></i>;
-}
+export { BrandMark } from './ui/components';
 
 // ---- Minimal WebGL quad runner ----------------------------------------------------------------
 const VERT = `attribute vec2 a_pos; varying vec2 v_uv; void main(){ v_uv = a_pos * 0.5 + 0.5; gl_Position = vec4(a_pos, 0.0, 1.0); }`;

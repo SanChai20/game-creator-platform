@@ -63,7 +63,6 @@ const JamsPage = lazyNamed(() => import('./jam-ui'), 'JamsPage');
 const BigScreenPage = lazyNamed(() => import('./bigscreen'), 'BigScreenPage');
 
 // Creator pages
-const CreatorHome = lazyNamed(() => import('./pages/CreatorHome'), 'CreatorHome');
 const Console = lazyNamed(() => import('./pages/Console'), 'Console');
 const License = lazyNamed(() => import('./pages/License'), 'License');
 const LicenseGate = lazyNamed(() => import('./pages/License'), 'LicenseGate');
@@ -160,7 +159,7 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
     { id: 'p-redeem', label: t('Redeem a key', '兑换码'), meta: t('Page', '页面'), to: '/redeem', icon: 'ticket', group: t('Go to', '前往') },
     { id: 'p-tv', label: t('Big screen', '大屏模式'), meta: t('Page', '页面'), to: '/tv', icon: 'tv', group: t('Go to', '前往') },
     { id: 'p-dl', label: t('Get the app', '下载应用'), meta: t('Page', '页面'), to: '/download', icon: 'download', group: t('Go to', '前往') },
-    { id: 'p-creator', label: t('Open HearthCade Creator', '前往创作站'), meta: t('Creator', '创作'), href: siteUrl('creator', '/'), icon: 'wand', group: t('Go to', '前往') },
+    { id: 'p-creator', label: t('Open HearthCade Creator', '前往创作站'), meta: t('Creator', '创作'), href: siteUrl('creator', '/console'), icon: 'wand', group: t('Go to', '前往') },
   ], [user]);
 
   const initial = (user?.name || user?.email || 'U').slice(0, 1).toUpperCase();
@@ -210,7 +209,7 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
                   <Link role="menuitem" to="/download"><Icon kind="download" />{t('Get the app', '下载应用')}</Link>
                   <Link role="menuitem" to="/tv"><Icon kind="tv" />{t('Big screen', '大屏模式')}</Link>
                   <hr />
-                  <a role="menuitem" href={siteUrl('creator', user.makes_games ? '/console' : '/')}><Icon kind="wand" />{user.makes_games ? t('Creator Console', '创作者控制台') : t('Become a creator', '成为创作者')}</a>
+                  <a role="menuitem" href={siteUrl('creator', '/console')}><Icon kind="wand" />{user.makes_games ? t('Creator Console', '创作者控制台') : t('Become a creator', '成为创作者')}</a>
                   <Link role="menuitem" to="/account"><Icon kind="gear" />{t('Account settings', '账户设置')}</Link>
                   <hr />
                   <button role="menuitem" type="button" className="danger" onClick={onLogout}><Icon kind="logout" />{t('Sign out', '退出登录')}</button>
@@ -234,7 +233,7 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
           <Link to="/tv">{t('Big screen', '大屏模式')}</Link>
           <Link to="/redeem">{t('Redeem a key', '兑换码')}</Link>
           <Link to="/legal/terms">{t('Terms and privacy', '条款与隐私')}</Link>
-          <a href={siteUrl('creator', '/')}>{t('Become a creator', '成为创作者')}</a>
+          <a href={siteUrl('creator', '/console')}>{t('Become a creator', '成为创作者')}</a>
           <InstallAppLink />
           <span>{linkOperator(t('© {year} {op}', '© {year} {op}', { year: new Date().getFullYear(), op: OPERATOR.name }))}</span>
         </footer>
@@ -257,57 +256,6 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
         searchGames
         placeholder={t('Search games, creators, collections…', '搜索游戏、创作者、合集…')}
       />
-    </div>
-  );
-}
-
-// =================================================================================================
-// CREATOR LANDING SHELL (`creator.hearthcade.com/`): top nav + spacious landing + quiet footer
-// =================================================================================================
-function CreatorLandingShell({ user, brand, pending, children }: {
-  user: Me | null; brand: string; pending?: boolean; children: ReactNode;
-}) {
-  return (
-    <div className="ap-land-wrap">
-      <a className="hc-skip" href="#main">{t('Skip to content', '跳到正文')}</a>
-      <header className="ap-landtop">
-        <Link to="/" className="hc-mark" aria-label={brand}>
-          <BrandMark /><span>{brand}</span><small>{t('Creator', '创作者')}</small>
-        </Link>
-        <nav aria-label={t('Creator pages', '创作者页面')}>
-          <Link to="/docs">{t('Docs', '文档')}</Link>
-          <Link to="/creator-store">{t('Creator Store', '技能商店')}</Link>
-          <Link to="/license">{t('License', '许可证')}</Link>
-          <a href={siteUrl('play', '/')}>{t('Play site', '游玩站')}</a>
-        </nav>
-        <div className="r">
-          <ThemeSwitch />
-          <LangPicker short />
-          {user && pending ? (
-            <Sk kind="btn" w={92} h={40} />
-          ) : user ? (
-            <Button to="/console" variant="primary" size="sm">{t('Console', '进入控制台')}</Button>
-          ) : (
-            <>
-              <Button to={loginUrl()} variant="ghost" size="sm">{t('Sign in', '登录')}</Button>
-              <Button to="/signup" variant="primary" size="sm">{t('Start creating', '开始创作')}</Button>
-            </>
-          )}
-        </div>
-      </header>
-      <main id="main">{children}</main>
-      <div className="ap-land" style={{ paddingTop: 0, gap: 0 }}>
-        <footer className="ap-landfoot">
-          <Link to="/" className="hc-mark"><BrandMark /><span>{brand}</span><small>{t('Creator', '创作者')}</small></Link>
-          <span className="hc-spacer" />
-          <Link to="/docs">{t('Docs', '文档')}</Link>
-          <Link to="/license">{t('License', '许可证')}</Link>
-          <Link to="/legal/terms">{legalTitle('terms')}</Link>
-          <Link to="/legal/privacy">{legalTitle('privacy')}</Link>
-          <a href={siteUrl('play', '/')}>{t('Open HearthCade Play', '前往游玩站')}</a>
-          <span>{linkOperator(t('© {year} {op}', '© {year} {op}', { year: new Date().getFullYear(), op: OPERATOR.name }))}</span>
-        </footer>
-      </div>
     </div>
   );
 }
@@ -393,7 +341,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
         })),
         { id: 'adm-acct', label: t('Account settings', '账户设置'), meta: t('Page', '页面'), to: '/account', icon: 'gear', group: t('More', '其他') },
         { id: 'adm-play', label: t('Open HearthCade Play', '前往游玩站'), meta: 'Play', href: siteUrl('play', '/'), icon: 'home', group: t('More', '其他') },
-        { id: 'adm-creator', label: t('Open HearthCade Creator', '前往创作站'), meta: 'Creator', href: siteUrl('creator', '/'), icon: 'wand', group: t('More', '其他') },
+        { id: 'adm-creator', label: t('Open HearthCade Creator', '前往创作站'), meta: 'Creator', href: siteUrl('creator', '/console'), icon: 'wand', group: t('More', '其他') },
       ];
     }
     return [
@@ -421,7 +369,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
       <div className={sideOpen ? 'hc-scrim open' : 'hc-scrim'} onClick={() => setSideOpen(false)} aria-hidden="true" />
 
       <aside className={sideOpen ? 'ap-side open' : 'ap-side'} aria-label={site === 'admin' ? t('Admin navigation', '管理导航') : t('Creator navigation', '创作者导航')}>
-        <Link to="/" className="hc-mark" aria-label={brand}>
+        <Link to={site === 'creator' ? '/console' : '/'} className="hc-mark" aria-label={brand}>
           <BrandMark /><span>{brand}</span><small>{site === 'admin' ? t('Admin', '管理') : t('Creator', '创作者')}</small>
         </Link>
 
@@ -504,7 +452,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
               <a href={siteUrl('play', '/')}>
                 <Icon kind="home" /><span>{t('Play', '游玩站')}</span><Icon kind="ext" className="ext" />
               </a>
-              <a href={siteUrl('creator', '/')}>
+              <a href={siteUrl('creator', '/console')}>
                 <Icon kind="wand" /><span>{t('Creator', '创作站')}</span><Icon kind="ext" className="ext" />
               </a>
               <Link to="/legal/terms" aria-current={path.startsWith('/legal') ? 'page' : undefined}>
@@ -570,6 +518,18 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
         </header>
 
         <main id="main" className="ap-page">{children}</main>
+        {site === 'creator' && path === '/console' && user && !pending && (
+          <footer className="ap-console-footer">
+            <nav aria-label={t('Resources', '资源')}>
+              <Link to="/docs">{t('Docs', '文档')}</Link>
+              <Link to="/license">{t('License', '许可证')}</Link>
+              <Link to="/legal/terms">{legalTitle('terms')}</Link>
+              <Link to="/legal/privacy">{legalTitle('privacy')}</Link>
+              <a href={siteUrl('play', '/')}>{t('Open HearthCade Play', '前往游玩站')}</a>
+            </nav>
+            <span>{linkOperator(t('© {year} {op}', '© {year} {op}', { year: new Date().getFullYear(), op: OPERATOR.name }))}</span>
+          </footer>
+        )}
       </div>
 
       <CommandPalette
@@ -642,7 +602,6 @@ function NotFound() {
 }
 
 function ToLogin() { useEffect(() => navigate('/login', true), []); return null; }
-function ToCreatorHome() { useEffect(() => navigate('/', true), []); return null; }
 
 function SharedRoutes() {
   const loc = useLocation(), path = loc.split('?')[0].replace(/\/+$/, '') || '/';
@@ -692,14 +651,16 @@ function PlayRoutes({ user }: { user: Me | null }) {
 
 function CreatorRoutes({ user }: { user: Me | null }) {
   const loc = useLocation(), path = loc.split('?')[0].replace(/\/+$/, '') || '/';
+  const consoleEntry = path === '/' || path === '/create';
   const needUser = path === '/license' || path.startsWith('/console') || path === '/workbench' || path === '/device' || path === '/account' || path === '/team' || path.startsWith('/team/');
-  useEffect(() => { if (needUser && !user) navigate(loginUrl(), true); }, [needUser, user, loc]);
-  if (needUser && !user) return <RouteSkeleton path={path} site="creator" />;
+  useEffect(() => {
+    if (consoleEntry) navigate(`/console${location.search}${location.hash}`, true);
+    else if (needUser && !user) navigate(loginUrl(), true);
+  }, [consoleEntry, needUser, user, loc]);
+  if (consoleEntry || (needUser && !user)) return <RouteSkeleton path={consoleEntry ? '/console' : path} site="creator" />;
   const shared = SharedRoutes();
   if (shared) return shared;
   let m: RegExpMatchArray | null;
-  if (path === '/') return <CreatorHome />;
-  if (path === '/create') return <ToCreatorHome />;
   if (path === '/creator-store') return <CreatorStore />;
   if ((m = path.match(/^\/creator-store\/([^/]+)$/))) return <SkillPage key={m[1]} slug={dec(m[1])} />;
   if (path === '/docs') return <Docs />;
@@ -750,7 +711,6 @@ function App() {
   const chromeless = useChromeless();
   const path = useLocation().split('?')[0].replace(/\/+$/, '') || '/';
   const isWorkbench = site === 'creator' && (path === '/console/workbench' || path === '/workbench');
-  const isCreatorLanding = site === 'creator' && (path === '/' || path === '/create');
   const bare = isBare(path, site) || chromeless || isWorkbench;
 
   // Sync Key Colour site attributes vs untouched ACP Workbench shield on every route transition
@@ -805,7 +765,6 @@ function App() {
   const wrapWithShell = (content: ReactNode, user: Me | null, brand: string, onLogout: () => void, pending?: boolean) => {
     if (bare) return <main>{content}</main>;
     if (site === 'play') return <PlayShell user={user} brand={brand} onLogout={onLogout} pending={pending}>{content}</PlayShell>;
-    if (isCreatorLanding) return <CreatorLandingShell user={user} brand={brand} pending={pending}>{content}</CreatorLandingShell>;
     return <AppWorkspaceShell site={site} user={user} brand={brand} onLogout={onLogout} pending={pending}>{content}</AppWorkspaceShell>;
   };
 

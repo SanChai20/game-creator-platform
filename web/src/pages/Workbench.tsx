@@ -490,7 +490,10 @@ function StartFirst({ starters }: { starters: BridgeState[] }) {
     if (!a) return;
     setErr('');
     try { localStorage.setItem('wb.agent', a.id); } catch { /* private */ }
-    try { await launchAgent(tb.info.id, a.id); setSent(a.name); } catch (e: any) { setErr(String(e?.message || e)); }
+    // A disconnected folder can leave the list at the same time as the rejection.
+    // useAct shows that launch error even when this card has already unmounted.
+    await launchAgent(tb.info.id, a.id);
+    setSent(a.name);
   });
   return (
     <Card pad className="wb-first-main">
@@ -513,7 +516,11 @@ function StartFirst({ starters }: { starters: BridgeState[] }) {
           ? <p className="dim fs-sm">{t('An agent outside the list starts from a terminal: stop the workbench there with Ctrl+C and start it with that agent\'s command, as shown under "Another agent" when you add one later.', '列表之外的智能体需要在终端中启动：在终端按 Ctrl+C 停止工作台，再用该智能体的命令启动（之后添加智能体时，“其他智能体”下会给出命令）。')}</p>
           : a && (
             <div className="stack s">
-              <div className="row wrapx"><Button variant="primary" onClick={start} disabled={busy === 'launch' || !!sent}>{sent ? t('Starting {name}…', '正在启动 {name}…', { name: sent }) : t('Start {name}', '启动 {name}', { name: a.name })}</Button></div>
+              <div className="row wrapx">
+                <Button variant="ink" className="wb-first-launch" onClick={start} disabled={busy === 'launch' || !!sent}>
+                  {sent ? t('Starting {name}…', '正在启动 {name}…', { name: sent }) : t('Start {name}', '启动 {name}', { name: a.name })}
+                </Button>
+              </div>
               <p className="dim fs-sm">{startsHow(a)} {t('Sign in to it the way it asks, for example with its own login or an API key.', '按它要求的方式登录，例如它自带的登录或 API 密钥。')}</p>
             </div>
           )}

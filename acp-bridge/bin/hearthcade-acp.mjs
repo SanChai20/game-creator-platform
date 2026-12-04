@@ -290,15 +290,20 @@ if (systemFolder(cwd)) {
 let attempt = 0, stopping = false, accepted = false, full = false;
 /** The workbench let the current connection in (accepted is whether it ever did, for what the terminal says). */
 let admitted = false;
+const PING_EVERY_MS = 25_000;
+const NO_REPLY_MS = 3 * PING_EVERY_MS;
 function connect() {
   // Node's WebSocket fires only "error", never "close", when the connection cannot open (server down or restarting),
   // so both handlers lead here and each socket schedules its retry once.
   const sock = new WebSocket(S.ws, { headers: { authorization: `Bearer ${secret}`, 'user-agent': UA } });
-  let retried = false;
+  let retried = false, quiet;
+  const active = () => ws === sock && !retried && !stopping;
   const retry = (code, reason = '') => {
     // a socket this run already replaced (it reconnected) has nothing more to say (B-01)
-    if (ws !== sock) return;
-    if (retried || stopping) return; retried = true;
+    if (!active()) return;
+    retried = true;
+    clearInterval(heartbeat);
+    clearTimeout(quiet);
     const was = wsOpen; wsOpen = false; admitted = false;
     if (code === 4419) { say(yellow('! ') + 'Replaced by a newer run in this folder. This one stops.'); shutdown(0); return; }
     if (code === 4430) { say(red('✗ ') + `${reason || 'This account cannot use the workbench now.'} Run the command again once it can.`); shutdown(1); return; }
@@ -319,16 +324,35 @@ function connect() {
     if (was || attempt === 1) say(dim('bridge │ ') + `Lost the connection to the console; reconnecting…`);
     setTimeout(connect, wait);
   };
+  // An idle proxy or sleeping machine can leave a socket looking open long after messages stopped arriving.
+  const reconnect = () => {
+    if (!active()) return;
+    retry(0);
+    try { sock.close(4008, 'No reply from the workbench'); } catch { /* already closing */ }
+  };
+  const heard = () => {
+    clearTimeout(quiet);
+    quiet = setTimeout(reconnect, NO_REPLY_MS).unref();
+  };
   ws = sock;
-  ws.onopen = () => {
-    if (ws !== sock) return;
+  const heartbeat = setInterval(() => {
+    if (!active() || sock.readyState !== WebSocket.OPEN) return;
+    try { sock.send('{"type":"ping"}'); } catch { reconnect(); }
+  }, PING_EVERY_MS).unref();
+  heard();
+  sock.onopen = () => {
+    if (!active()) return;
+    heard();
     wsOpen = true; attempt = 0; admitted = false;
     // only the meta now: the rest waits until the workbench let this run in (P-07)
     sendMeta();
   };
-  ws.onmessage = (ev) => {
+  sock.onmessage = (ev) => {
+    if (!active()) return;
     let m; try { m = JSON.parse(String(ev.data)); } catch { return; }
-    if (m.type === 'ping') return;
+    if (!m || typeof m.type !== 'string') return;
+    heard();
+    if (m.type === 'ping' || m.type === 'pong') return;
     // the workbench let this run in (there was room for it): only now does its agent start
     if (m.type === 'accepted') {
       const asWho = accountLabel ? ` as ${bold(accountLabel)}` : '';
@@ -356,10 +380,10 @@ function connect() {
     if (m.type === 'rpc' && m.method === 'session/prompt') say(dim('bridge │ ') + 'Message from the console');
     core.onView(m).catch((e) => say(dim('bridge │ ') + red(String(e?.message || e))));
   };
-  ws.onclose = (ev) => retry(ev.code, String(ev.reason || ''));
+  sock.onclose = (ev) => retry(ev.code, String(ev.reason || ''));
   // an error on an open socket is followed by "close" (which may carry 4401); one that never opened gets no "close"
-  ws.onerror = () => {
-    if (sock.readyState === WebSocket.OPEN || ws !== sock) return;
+  sock.onerror = () => {
+    if (!active() || sock.readyState === WebSocket.OPEN) return;
     // ask over plain HTTP why: 401/403 means this machine was disconnected; anything else (or no answer) is temporary
     fetch(S.ws.replace(/^ws/, 'http'), { headers: { authorization: `Bearer ${secret}`, 'user-agent': UA }, signal: AbortSignal.timeout(30_000) })
       .then((r) => retry(r.status === 401 || r.status === 403 ? 4401 : r.status === 410 ? 4410 : 0), () => retry(0));
@@ -368,7 +392,6 @@ function connect() {
 const startedAt = Date.now();
 connect();
 booted = true;
-setInterval(() => { if (wsOpen) try { ws.send('{"type":"ping"}'); } catch { /* ignore */ } }, 25_000).unref();
 // the first run of an npx or uvx agent downloads it first, silently: say so, so a long wait does not look stuck
 const slow = core && setInterval(() => {
   if (core.status !== 'starting') { clearInterval(slow); return; }
@@ -418,24 +441,45 @@ function launch(m) {
   if (m.restore && want >= 1 && want <= MAX_SAME && !taken.has(want)) n = want;
   if (n > MAX_SAME) return reply(false, `Up to ${MAX_SAME} of ${e.name} can work in one folder.`);
   const slot = `${e.id}#${n}`;
-  const plan = launchPlan(e);
-  if (plan.error) return reply(false, plan.error);
-  const p = spawn(process.execPath, [fileURLToPath(import.meta.url), e.id, '--cwd', cwd, '--server', server, '--child', ...(n > 1 ? ['--instance', String(n)] : []), ...(verbose ? ['--verbose'] : [])], { cwd, env: { ...process.env, HEARTHCADE_NO_BROWSER: '1' }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
-  children.set(slot, p);
   const label = `${e.name}${n > 1 ? ' ' + n : ''}`, tag = dim(`[${label}] `), began = Date.now();
+  const rejectStart = (err) => {
+    const why = String(err?.message || err).slice(0, 300);
+    if (!m.restore) say(red('✗ ') + `Could not start ${label}: ${why}`);
+    reply(false, why);
+  };
+  let p;
+  try {
+    const plan = launchPlan(e);
+    if (plan.error) return reply(false, plan.error);
+    p = spawn(process.execPath, [fileURLToPath(import.meta.url), e.id, '--cwd', cwd, '--server', server, '--child', ...(n > 1 ? ['--instance', String(n)] : []), ...(verbose ? ['--verbose'] : [])], { cwd, env: { ...process.env, HEARTHCADE_NO_BROWSER: '1' }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  } catch (err) { rejectStart(err); return; }
+  children.set(slot, p);
+  let spawned = false;
   let lastLine = '';   // what it said last, for the page when it did not start
   const pipe = (stream, to) => { let buf = ''; stream.setEncoding('utf8'); stream.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const l = buf.slice(0, i).replace(/\r$/, ''); buf = buf.slice(i + 1); if (l.trim()) { lastLine = l; to(tag + l); } } }); };
   pipe(p.stdout, (l) => console.log(l)); pipe(p.stderr, (l) => console.error(l));
   p.stdin.on('error', () => {});
-  // the page was told "started" when the child was spawned: a child that fails right away (too many agents connected,
-  // a sign-in that no longer works, no network) tells the page why, so it does not wait for an agent that never comes
+  // A child that fails after spawning (a sign-in that no longer works, no network) tells the page why.
   const failed = (why) => sendWs({ type: 'launch_failed', agentId: e.id, error: `${label} did not start: ${why}`.slice(0, 300) });
   const plain = (l) => l.replace(/\x1b\[[0-9;]*m/g, '').replace(/^\s*[✗!]\s*/, '').trim();
-  p.on('error', (err) => { children.delete(slot); say(red('✗ ') + `Could not start ${label}: ${err.message}`); if (!stopping) failed(err.message); });
+  p.once('spawn', () => {
+    spawned = true;
+    if (stopping) return;
+    reply(true);
+    say(dim('bridge │ ') + (m.restore ? `Starting ${label} again (it was working here last time).` : `Starting ${label} here, from the console.`));
+    try { store.addAgent(e.id, n); } catch (err) { say(yellow('! ') + `Could not remember ${label}: ${err?.message || err}`); }
+  });
+  p.on('error', (err) => {
+    if (children.get(slot) === p) children.delete(slot);
+    if (stopping) return;
+    if (!spawned) { rejectStart(err); return; }
+    say(red('✗ ') + `Could not start ${label}: ${err.message}`);
+    failed(err.message);
+  });
   // "close", not "exit": its last lines are read by then
   p.on('close', (code) => {
     if (children.get(slot) === p) children.delete(slot);
-    if (stopping) return;
+    if (!spawned || stopping) return;
     const quit = code === EXIT_QUIT, quick = !!code && !quit && Date.now() - began < LAUNCH_FAIL_MS;
     // stopped from the console, or a new start that did not start: the next run does not start it again. Any other end
     // (the computer restarting, the terminal closed, an agent from last time that could not start this once) keeps it.
@@ -443,9 +487,6 @@ function launch(m) {
     say(dim('bridge │ ') + `${label} stopped${code && !quit ? ` (code ${code})` : ''}.`);
     if (quick) failed(plain(lastLine) || `it stopped (code ${code}). The terminal running the workbench shows why.`);
   });
-  say(dim('bridge │ ') + (m.restore ? `Starting ${label} again (it was working here last time).` : `Starting ${label} here, from the console.`));
-  store.addAgent(e.id, n);
-  reply(true);
 }
 
 async function shutdown(code = 0) {

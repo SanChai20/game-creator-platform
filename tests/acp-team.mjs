@@ -517,9 +517,53 @@ function hub() {
     delete: async (k) => { kv.delete(k); },
   };
   const h = new AcpHub(ctx, { DB, OAUTH_KV });
-  const socket = (tag) => { const w = { sent: [], closed: null, att: structuredClone(tag), serializeAttachment(a) { this.att = structuredClone(a); }, deserializeAttachment() { return this.att; }, send(d) { this.sent.push(JSON.parse(d)); }, close(code, reason) { this.closed ??= { code, reason }; } }; sockets.push(w); return w; };
+  const socket = (tag) => {
+    const w = {
+      sent: [], closed: null, att: structuredClone(tag),
+      get readyState() { return this.closed ? WebSocket.CLOSED : WebSocket.OPEN; },
+      serializeAttachment(a) { this.att = structuredClone(a); },
+      deserializeAttachment() { return this.att; },
+      send(d) { this.sent.push(JSON.parse(d)); },
+      close(code, reason) { this.closed ??= { code, reason }; },
+    };
+    sockets.push(w);
+    return w;
+  };
   return { h, st, socket, waits, sql, kv };
 }
+
+test('the hub: a launch replies immediately if the folder goes quiet or the relay cannot send', async () => {
+  for (const state of ['stale', 'send failed']) {
+    const { h, socket } = hub(), at = Date.now();
+    const view = socket({ kind: 'view', id: 'page-1', uid: 'u1', at });
+    const seen = state === 'stale' ? at - 91_000 : at;
+    const starter = socket({ kind: 'bridge', id: 'folder-1', uid: 'u1', at: seen, seen,
+      accepted: true, starter: true, meta: { starter: true, launch: true } });
+    if (state === 'send failed') {
+      starter.send = () => { throw new Error('Socket is closing'); };
+    }
+
+    await h.webSocketMessage(view, JSON.stringify({ type: 'launch', b: 'folder-1', id: 'start-1', agentId: 'codex-acp' }));
+
+    assert.deepEqual(view.sent[0], { type: 'launch_result', b: 'folder-1', id: 'start-1', agentId: 'codex-acp', ok: false,
+      error: 'The connection to this folder dropped. Wait for it to reconnect and try again.' });
+    assert.deepEqual(view.sent[1], { type: 'bridges', bridges: [] });
+    assert.equal(starter.closed.code, 4008);
+    assert.deepEqual(starter.sent, []);
+  }
+});
+
+test('the hub: a connected folder receives a launch and its reply goes to the requesting tab', async () => {
+  const { h, socket } = hub(), at = Date.now();
+  const view = socket({ kind: 'view', id: 'page-1', uid: 'u1', at });
+  const other = socket({ kind: 'view', id: 'page-2', uid: 'u1', at });
+  const starter = socket({ kind: 'bridge', id: 'folder-1', uid: 'u1', at, accepted: true, starter: true });
+  await h.webSocketMessage(view, JSON.stringify({ type: 'launch', b: 'folder-1', id: 'start-1', agentId: 'codex-acp' }));
+  assert.deepEqual(starter.sent[0], { type: 'launch', id: 'start-1', from: 'page-1', agentId: 'codex-acp', taken: [] });
+  await h.webSocketMessage(starter, JSON.stringify({ type: 'launch_result', to: 'page-1', id: 'start-1', agentId: 'codex-acp', ok: true }));
+  assert.deepEqual(view.sent[0], { type: 'launch_result', b: 'folder-1', id: 'start-1', agentId: 'codex-acp', ok: true });
+  assert.deepEqual(other.sent, []);
+});
 
 test('the hub: teams saved at the same moment all stay in its list, and the alarm walks every one of them', async () => {
   const { h, st } = hub();

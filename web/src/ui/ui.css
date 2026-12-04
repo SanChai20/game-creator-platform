@@ -598,17 +598,7 @@ a.pg:hover, button.pg:hover { background: var(--fill); }
 .hc-mark { display: inline-flex; align-items: center; gap: 10px; font: 900 20px/1 var(--font-display); font-stretch: 125%; letter-spacing: -.04em; white-space: nowrap; border-radius: 10px; }
 /* The logo is HearthCade's original ball (same drawing as favicon.svg): a lit ball with a fixed highlight and a shaded
    rim. The light is fixed, so it never turns; hover lifts it a little. */
-.hc-mark i, .hc-mark-ico { display: block; width: 28px; height: 28px; flex: none; border-radius: 50%; background: radial-gradient(circle at 34% 32%, #fff0df 0 15%, transparent 16%), radial-gradient(circle at 26% 30%, #d83814 0 60%, #6e1d0e 61%); transition: transform var(--dur) var(--ease); }
-.hc-mark i b, .hc-mark-ico b { display: none; }
-:root:is([data-site="play"], [data-site="creator"]):not([data-workbench="1"]) :is(.hc-mark i, .hc-mark-ico) {
-  display: grid; grid-template-columns: repeat(2, 1fr); gap: 2px;
-  width: 26px; height: 26px; border-radius: 0; background: none;
-}
-:root:is([data-site="play"], [data-site="creator"]):not([data-workbench="1"]) :is(.hc-mark i, .hc-mark-ico) b { display: block; border-radius: 4px; }
-:root:is([data-site="play"], [data-site="creator"]):not([data-workbench="1"]) :is(.hc-mark i, .hc-mark-ico) b:nth-child(1) { background: #e8512a; border-radius: 9px 4px 4px 4px; }
-:root:is([data-site="play"], [data-site="creator"]):not([data-workbench="1"]) :is(.hc-mark i, .hc-mark-ico) b:nth-child(2) { background: #f2b23a; }
-:root:is([data-site="play"], [data-site="creator"]):not([data-workbench="1"]) :is(.hc-mark i, .hc-mark-ico) b:nth-child(3) { background: #3fbf86; }
-:root:is([data-site="play"], [data-site="creator"]):not([data-workbench="1"]) :is(.hc-mark i, .hc-mark-ico) b:nth-child(4) { background: #2d5bff; border-radius: 4px 4px 9px 4px; }
+.hc-mark i, .hc-mark-ico { display: block; width: 28px; height: 28px; flex: none; border-radius: 50%; background: var(--brand-orb); transition: transform var(--dur) var(--ease); }
 a.hc-mark:hover i, a:hover > .hc-mark i, a:hover > .hc-mark-ico { transform: translateY(-2px) scale(1.06); }
 .hc-mark small { font: 650 13px/1 var(--font-sans); font-stretch: 100%; letter-spacing: 0; color: var(--text-2); padding: 7px 10px; border-radius: 9px; background: var(--fill); }
 

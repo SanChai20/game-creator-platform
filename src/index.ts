@@ -43,7 +43,7 @@ import { collab } from './routes/collab';
 import { download, upload } from './routes/upload';
 import { getSettings } from './settings';
 import { dayOf, esc, now, parseJson } from './util';
-import { GUIDES, adminRobotsTxt, creatorHomePage, creatorPage, creatorRobotsTxt, gamePage, homePage, injectMeta, isPrivatePath, llmsTxt, robotsTxt, siteJsonLd, sitemapXml, staticPage, type PageMeta, type SitemapEntry } from './seo';
+import { GUIDES, adminRobotsTxt, creatorPage, creatorRobotsTxt, gamePage, homePage, injectMeta, isPrivatePath, llmsTxt, robotsTxt, siteJsonLd, sitemapXml, staticPage, type PageMeta, type SitemapEntry } from './seo';
 import { resolveSiteOrigins, siteOfUrl, siteRedirectUrl, type Site, type SiteOrigins } from './sites';
 import { GENRES } from '../web/src/gamemeta';
 import { embedHtml, embedLang, embedSize, oembed, shareDescription, slugFromUrl, type ShareGame } from './share';
@@ -52,7 +52,7 @@ import { TAGS, normalizeStoredTags } from '../web/src/tags';
 import { OPERATOR } from '../web/src/operator';
 import { backfill, backfillIdentity } from './originality-check';
 import { backfillMature } from './mature';
-import { TOKENS_CSS } from '../web/src/ui/tokens';
+import { brandOrbColors, brandOrbGradient, TOKENS_CSS } from '../web/src/ui/tokens';
 import { langTag, pageLang, TEXT } from './consent-text';
 import type { Lang } from '../web/src/i18n/langs';
 // @ts-ignore plain JS module
@@ -268,11 +268,7 @@ body{min-height:100svh;display:grid;place-items:center;padding:24px 16px 48px}
 main{width:min(520px,100%);display:grid;grid-template-columns:minmax(0,1fr);gap:24px;background:var(--surface);border-radius:var(--r-2xl,28px);padding:clamp(20px,5vw,36px);box-shadow:var(--shadow-2);overflow-wrap:anywhere}
 .consent-top{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
 .mark{display:inline-flex;align-items:center;gap:10px;font:800 20px/1.15 var(--font-sans);letter-spacing:-.04em;color:var(--text)}
-.mark i{display:grid;grid-template-columns:repeat(2,1fr);gap:2px;width:26px;height:26px;flex:none}
-.mark i b{border-radius:4px;background:var(--c-gold)}
-.mark i b:first-child{border-top-left-radius:9px;background:var(--c-flare)}
-.mark i b:nth-child(3){background:var(--c-mint)}
-.mark i b:last-child{border-bottom-right-radius:9px;background:#2d5bff}
+.mark i{display:inline-block;width:26px;height:26px;flex:none;border-radius:50%;background:var(--brand-orb)}
 .theme{display:flex;flex:none;padding:4px;border-radius:999px;background:var(--fill)}
 .theme button{display:grid;place-items:center;width:36px;height:36px;padding:0;border:0;border-radius:999px;background:transparent;color:var(--text-2);cursor:pointer}
 .theme button:hover{color:var(--text)}.theme button[aria-pressed=true]{background:var(--surface);color:var(--text);box-shadow:var(--shadow-1)}
@@ -386,7 +382,7 @@ const CONSENT_THEME_JS = `(function(){
   sync();
 })();`;
 
-function consentPage(brand: string, d: ConsentDescription, handle: string, user: User, days: number, lang: Lang, projects: SelectableProject[]): string {
+function consentPage(brand: string, site: Site, d: ConsentDescription, handle: string, user: User, days: number, lang: Lang, projects: SelectableProject[]): string {
   const T = TEXT[lang], app = esc(d.clientName);
   const who = d.clientDomain ? T.publishedBy(esc(d.clientDomain)) : T.unverified;
   const countTpl = esc(T.scopeSelectedCount(0).replace('0', '{n}'));
@@ -408,8 +404,9 @@ function consentPage(brand: string, d: ConsentDescription, handle: string, user:
 </div>
 </div>` : `<input type="hidden" name="project_scope" value="all"><small>${esc(T.scopeNoProjects)}</small>`;
   const [themeLabel, day, night] = T.theme;
+  const orbStyle = site === 'creator' ? ` style="--brand-orb:${brandOrbGradient('creator')}"` : '';
   return page(T.connect(d.clientName), `<header class="consent-top">
-  <span class="mark"><i aria-hidden="true"><b></b><b></b><b></b><b></b></i>${esc(brand)}</span>
+  <span class="mark"><i aria-hidden="true"${orbStyle}></i>${esc(brand)}</span>
   <div class="theme" role="group" aria-label="${esc(themeLabel)}">
     <button type="button" data-set-theme="day" aria-label="${esc(day)}" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button>
     <button type="button" data-set-theme="night" aria-label="${esc(night)}" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.9 13.1a9 9 0 1 1-10-10 7 7 0 0 0 10 10Z"/></svg></button>
@@ -489,7 +486,7 @@ ${challenge ? `<form method="post"><input type="hidden" name="decision" value="c
       listSelectableProjects(env, user.id),
     ]);
     consent.headers.set('Content-Type', 'text/html; charset=utf-8');
-    return new Response(consentPage(s.brand_name, details, consent.handle, user, Math.max(1, Math.round(s.oauth_grant_ttl_s / 86400)), lang, projects), { headers: consent.headers });
+    return new Response(consentPage(s.brand_name, c.get('site'), details, consent.handle, user, Math.max(1, Math.round(s.oauth_grant_ttl_s / 86400)), lang, projects), { headers: consent.headers });
   } catch (error) {
     if (error instanceof AuthorizationError && error.redirectTo) return Response.redirect(error.redirectTo, 302);
     if (error instanceof AuthorizationError || error instanceof CimdFetchError || error instanceof AppError) {
@@ -511,9 +508,15 @@ const creatorPaths = (env: Env) => env.DB.prepare("SELECT DISTINCT owner_id AS i
 const FAVICON_SVG = (main: string, shade: string, glint: string) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="18" fill="#17151c"/><circle cx="32" cy="32" r="19" fill="${main}"/><path d="M32 13a19 19 0 0 1 0 38 26 26 0 0 0 0-38Z" fill="${shade}"/><circle cx="25" cy="25" r="5" fill="${glint}"/></svg>`;
 app.get('/favicon.svg', async (c) => {
   const site = c.get('site');
-  if (site === 'creator') return c.body(FAVICON_SVG('#2563eb', '#1e3a8a', '#e0f2fe'), 200, { 'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'public, max-age=86400' });
+  if (site === 'creator') return c.body(FAVICON_SVG(...brandOrbColors.creator), 200, { 'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'public, max-age=86400' });
   if (site === 'admin') return c.body(FAVICON_SVG('#d97706', '#78350f', '#fef3c7'), 200, { 'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'public, max-age=86400' });
   return c.env.ASSETS.fetch(c.req.raw);
+});
+app.get('/manifest.webmanifest', (c) => {
+  const request = c.get('site') === 'creator'
+    ? new Request(new URL('/creator.webmanifest', c.req.url), c.req.raw)
+    : c.req.raw;
+  return c.env.ASSETS.fetch(request);
 });
 app.get('/robots.txt', (c) => {
   const site = c.get('site'), sites = c.get('sites');
@@ -527,7 +530,6 @@ app.get('/sitemap.xml', async (c) => {
   const games = await liveGames(c.env, 20000), t = now();
   if (site === 'creator') {
     const entries: SitemapEntry[] = [
-      { path: '/', changefreq: 'weekly', priority: 1 },
       { path: '/creator-store', changefreq: 'daily', priority: 0.9 },
       { path: '/docs', changefreq: 'weekly', priority: 0.9 },
       ...games.filter((g) => g.open_implementation).map((g) => ({ path: `/creator-store/${encodeURIComponent(g.slug)}`, lastmod: g.updated_at, changefreq: 'weekly' as const, priority: 0.6 })),
@@ -606,10 +608,6 @@ async function pageMeta(env: Env, sites: SiteOrigins, siteKind: Site, path: stri
   const origin = siteKind === 'creator' ? sites.creator : sites.play;
   const site = siteJsonLd(origin, brand, OPERATOR);
   if (siteKind === 'creator') {
-    if (path === '/') {
-      const stats = await env.DB.prepare("SELECT COUNT(*) AS games, COUNT(DISTINCT owner_id) AS creators FROM projects WHERE status = 'live'").first<{ games: number; creators: number }>().catch(() => null);
-      return { ...creatorHomePage(origin, brand, { games: stats?.games || 0, creators: stats?.creators || 0 }), jsonld: site };
-    }
     const st = staticPage(origin, brand, path);
     return st ? { ...st, jsonld: site } : null;
   }
@@ -665,21 +663,26 @@ app.all('*', async (c) => {
     pageIsolation(c.env, path).catch(() => false),
   ]);
   const res = isolated ? withIsolation(served) : served;
-  const withSiteAttr = (html: string) => html.replace('<html ', `<html data-site="${siteKind}" `);
+  const withSiteAssets = (html: string) => {
+    const marked = html.replace('<html ', `<html data-site="${siteKind}" `);
+    return siteKind === 'creator'
+      ? marked.replace('href="/icons/apple-touch-icon.png"', 'href="/icons/creator-apple-touch.png"')
+      : marked;
+  };
   // An address the app has no page for, or a game or creator that does not exist, answers 404 with a do-not-index hint,
   // so search engines never index empty "not found" pages (audit L10). The app still renders its own not-found page.
   if (!knownAppPath(path, siteKind) || (!meta && /^\/(g|creator)\//.test(path))) {
     const h = new Headers(res.headers); h.set('x-robots-tag', 'noindex'); h.set('cache-control', 'no-store');
     h.delete('content-length'); h.delete('etag');
-    return new Response(withSiteAttr(await res.text()), { status: 404, headers: h });
+    return new Response(withSiteAssets(await res.text()), { status: 404, headers: h });
   }
   if (!meta || meta === 'error') {
     const h = new Headers(res.headers); h.delete('content-length'); h.delete('etag');
-    return new Response(withSiteAttr(await res.text()), { status: res.status, headers: h });
+    return new Response(withSiteAssets(await res.text()), { status: res.status, headers: h });
   }
   const h = new Headers(res.headers); h.delete('content-length'); h.delete('etag');
   if (meta.noindex) h.set('x-robots-tag', 'noindex, nofollow');
-  return new Response(injectMeta(withSiteAttr(await res.text()), metaOrigin, meta), { status: 200, headers: h });
+  return new Response(injectMeta(withSiteAssets(await res.text()), metaOrigin, meta), { status: 200, headers: h });
 });
 
 // ----- wiring ----------------------------------------------------------------------------------

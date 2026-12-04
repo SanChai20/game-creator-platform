@@ -11,19 +11,19 @@ import { keyStyle } from './keycolor';
 const cx = (...c: (string | false | null | undefined | 0)[]) => c.filter(Boolean).join(' ');
 
 // ---- brand mark -------------------------------------------------------------------------------
-/** 4-colour 2×2 tile mark from Key Colour (works identically on Play, Creator, and Admin). */
+/** HearthCade's circular mark, colored by the active site. */
 export function BrandMark({ site: _site, label, brand, badge }: { site?: 'play' | 'creator' | 'admin'; label?: ReactNode; brand?: ReactNode; badge?: ReactNode }) {
   const text = label ?? brand;
   if (text !== undefined || badge !== undefined) {
     return (
       <span className="hc-mark">
-        <i aria-hidden="true"><b /><b /><b /><b /></i>
+        <i aria-hidden="true" />
         {text}
         {badge && <small>{badge}</small>}
       </span>
     );
   }
-  return <i className="hc-mark-ico" aria-hidden="true"><b /><b /><b /><b /></i>;
+  return <i className="hc-mark-ico" aria-hidden="true" />;
 }
 
 // ---- actions ----------------------------------------------------------------------------------

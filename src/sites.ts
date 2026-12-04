@@ -87,7 +87,7 @@ export function siteOfPath(pathname: string, currentSite?: Site): Site | 'shared
 export function mapPathForSite(pathname: string, target: Site): string {
   const p = pathname.replace(/\/+$/, '') || '/';
   if (target === 'creator') {
-    if (p === '/create') return '/';
+    if (p === '/' || p === '/create') return '/console';
     if (p === '/workbench') return '/console/workbench';
     return pathname;
   }
@@ -109,6 +109,10 @@ export function siteRedirectUrl(url: URL, origins: SiteOrigins): string | null {
     return origins[target] + mapPathForSite(url.pathname, target) + url.search;
   }
   if (!origins.split) return null;
+  const path = trimSlash(url.pathname) || '/';
+  if (cur === 'creator' && (path === '/' || path === '/create')) {
+    return origins.creator + mapPathForSite(path, 'creator') + url.search;
+  }
   const target = siteOfPath(url.pathname, cur);
   // Anti-discovery: Play and Creator never redirect to the Admin domain.
   if ((cur === 'play' || cur === 'creator') && target === 'admin') return null;

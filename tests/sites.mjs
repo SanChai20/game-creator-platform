@@ -15,7 +15,7 @@ const {
   siteRedirectUrl,
 } = await import('../src/sites.ts');
 const { sessionCookies, sessionToken } = await import('../src/auth.ts');
-const { creatorRobotsTxt, adminRobotsTxt, creatorHomePage, injectMeta } = await import('../src/seo.ts');
+const { creatorRobotsTxt, adminRobotsTxt, staticPage, injectMeta } = await import('../src/seo.ts');
 const { verifyRegistration, verifyAssertion } = await import('../src/passkey.ts');
 
 function b64u(bytes) {
@@ -192,7 +192,8 @@ describe('multi-subdomain routing (src/sites.ts)', () => {
   });
 
   it('maps cross-subdomain paths cleanly', () => {
-    assert.equal(mapPathForSite('/create', 'creator'), '/');
+    assert.equal(mapPathForSite('/', 'creator'), '/console');
+    assert.equal(mapPathForSite('/create', 'creator'), '/console');
     assert.equal(mapPathForSite('/workbench', 'creator'), '/console/workbench');
     assert.equal(mapPathForSite('/admin', 'admin'), '/');
     assert.equal(mapPathForSite('/admin/users', 'admin'), '/users');
@@ -206,7 +207,7 @@ describe('multi-subdomain routing (src/sites.ts)', () => {
     );
     assert.equal(
       siteRedirectUrl(new URL('https://hearthcade.com/create'), prodOrigins),
-      'https://creator.hearthcade.com/',
+      'https://creator.hearthcade.com/console',
     );
     assert.equal(
       siteRedirectUrl(new URL('https://hearthcade.com/admin/users'), prodOrigins),
@@ -246,7 +247,11 @@ describe('multi-subdomain routing (src/sites.ts)', () => {
     );
     assert.equal(
       siteRedirectUrl(new URL('https://creator.hearthcade.com/'), prodOrigins),
-      null,
+      'https://creator.hearthcade.com/console',
+    );
+    assert.equal(
+      siteRedirectUrl(new URL('https://creator.hearthcade.com/create/?from=play'), prodOrigins),
+      'https://creator.hearthcade.com/console?from=play',
     );
     assert.equal(
       siteRedirectUrl(new URL('https://creator.hearthcade.com/login'), prodOrigins),
@@ -394,21 +399,17 @@ describe('creator & admin SEO helpers (src/seo.ts)', () => {
     assert.match(a, /Disallow: \//);
   });
 
-  it('builds creatorHomePage metadata pointing at creator origin', () => {
-    const meta = creatorHomePage('https://creator.hearthcade.com', 'HearthCade', {
-      games: 120,
-      creators: 45,
-    });
-    assert.equal(meta.path, '/');
+  it('keeps public Docs metadata on the creator origin', () => {
+    const meta = staticPage('https://creator.hearthcade.com', 'HearthCade', '/docs');
+    assert.equal(meta.path, '/docs');
     assert.notEqual(meta.noindex, true);
     assert.match(meta.title, /HearthCade/);
-    assert.match(meta.noscript || '', /https:\/\/creator\.hearthcade\.com\/docs/);
     const html = injectMeta(
       '<!doctype html><html><head><title>X</title><meta name="description" content="D"></head><body><div id="root"></div></body></html>',
       'https://creator.hearthcade.com',
       meta,
     );
-    assert.match(html, /<link rel="canonical" href="https:\/\/creator\.hearthcade\.com\/">/);
+    assert.match(html, /<link rel="canonical" href="https:\/\/creator\.hearthcade\.com\/docs">/);
   });
 });
 

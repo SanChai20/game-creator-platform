@@ -3,7 +3,6 @@
 // its data loads (or the page itself, drawn without its data), so the outline does not change shape when the page
 // takes over. A page that cannot draw without the app's settings gets a plain text outline.
 import { HomeSkeleton } from './pages/Home';
-import { CreatorHomeSkeleton } from './pages/CreatorHome';
 import { Browse } from './pages/Browse';
 import { Categories, Category } from './pages/Categories';
 import { QueueSkeleton } from './pages/Queue';
@@ -43,7 +42,7 @@ export function RouteSkeleton({ path, brand = '', site = currentSite() }: { path
     if (path === '/' || path === '/overview' || path === '/admin' || path === '/admin/overview') return <AdminSkeleton tab="overview" />;
     if ((m = path.match(/^\/(?:admin\/)?(overview|settings|users|games|money|reports)$/))) return <AdminSkeleton tab={m[1]} />;
   }
-  if (site === 'creator' && (path === '/' || path === '/create')) return <CreatorHomeSkeleton />;
+  if (site === 'creator' && (path === '/' || path === '/create')) return <ConsoleSkeleton />;
   if (path === '/') return <HomeSkeleton />;
   if (path.startsWith('/g/')) return <GameSkeleton />;
   if (path === '/browse') return <Browse pending />;
