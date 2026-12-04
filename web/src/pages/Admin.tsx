@@ -12,7 +12,7 @@ const tabs = adminTabs;
 
 export function Admin({ tab }: { tab: string }) {
   return (
-    <div className="hc-col" style={{ gap: 28 }}>
+    <div className="ap-flow">
       <div className="ap-head">
         <div>
           <h1>{tabs().find(([k]) => k === tab)?.[1] || t('Admin', '管理后台')}</h1>
@@ -39,8 +39,8 @@ const GAMES_SEARCH = () => t('Search by title, address or creator email', '按�
 const SearchSk = ({ placeholder }: { placeholder: string }) => <div style={{ maxWidth: 420 }}><SearchInput placeholder={placeholder} disabled /></div>;
 
 const OverviewSkeleton = () => (
-  <Skeleton className="hc-col" style={{ gap: 24 }}>
-    <div className="ap-stats">{[t('Users', '用户'), t('Games live', '在线游戏'), t('Plays, 30 days', '近 30 天游玩'), t('Platform revenue', '平台收入'), t('Game sales', '游戏销售额'), t('Skill sales', '技能销售额'), t('Owed to creators', '应付创作者')].map((l, i) => <Stat key={i} label={l} value={<SkT w={56} />} sub={<SkT w={90} />} />)}</div>
+  <Skeleton className="ap-flow">
+    <div className="ap-stats cols-4">{[t('Users', '用户'), t('Games live', '在线游戏'), t('Plays, 30 days', '近 30 天游玩'), t('Platform revenue', '平台收入'), t('Game sales', '游戏销售额'), t('Skill sales', '技能销售额'), t('Owed to creators', '应付创作者')].map((l, i) => <Stat key={i} label={l} value={<SkT w={56} />} sub={<SkT w={90} />} />)}</div>
     <div className="ap-split even">
       <section className="ap-panel"><header><h3>{t('Last 30 days', '近 30 天')}</h3></header><SkBars /></section>
       <section className="ap-panel"><header><h3>{t('System', '系统状态')}</h3></header><SkText lines={4} /></section>
@@ -49,7 +49,7 @@ const OverviewSkeleton = () => (
 );
 
 const SettingsSkeleton = () => (
-  <Skeleton className="hc-col" style={{ gap: 16, maxWidth: 920 }}>
+  <Skeleton className="ap-flow" style={{ maxWidth: 920 }}>
     {[3, 3, 4].map((n, g) => <section key={g} className="ap-panel"><header><h3><SkT w={120} /></h3></header><SkText lines={n} /></section>)}
   </Skeleton>
 );
@@ -73,13 +73,13 @@ const ReportListSkeleton = () => <Skeleton className="ap-panel"><Sk w="min(360px
 
 export function AdminSkeleton({ tab }: { tab: string }) {
   return (
-    <div className="hc-col" style={{ gap: 28 }}>
+    <div className="ap-flow">
       <div className="ap-head"><div><h1>{tabs().find(([k]) => k === tab)?.[1] || t('Admin', '管理后台')}</h1></div></div>
       {tab === 'overview' ? <OverviewSkeleton /> : tab === 'settings' ? <SettingsSkeleton />
-        : tab === 'users' ? <div className="hc-col" style={{ gap: 20 }}><SearchSk placeholder={USERS_SEARCH()} /><UsersTableSkeleton /></div>
-        : tab === 'games' ? <div className="hc-col" style={{ gap: 20 }}><DailyChallengesSkeleton /><SearchSk placeholder={GAMES_SEARCH()} /><GamesTableSkeleton /></div>
-        : tab === 'money' ? <div className="hc-col" style={{ gap: 20 }}><TableSk h={HEADS.wd} /><TableSk h={HEADS.refunds} /><TableSk h={HEADS.sales} /></div>
-        : tab === 'reports' ? <div className="hc-col" style={{ gap: 20 }}><ReportListSkeleton /><PlayerReportsSkeleton /></div>
+        : tab === 'users' ? <div className="ap-flow"><SearchSk placeholder={USERS_SEARCH()} /><UsersTableSkeleton /></div>
+        : tab === 'games' ? <div className="ap-flow"><DailyChallengesSkeleton /><SearchSk placeholder={GAMES_SEARCH()} /><GamesTableSkeleton /></div>
+        : tab === 'money' ? <div className="ap-flow"><TableSk h={HEADS.wd} /><TableSk h={HEADS.refunds} /><TableSk h={HEADS.sales} /></div>
+        : tab === 'reports' ? <div className="ap-flow"><ReportListSkeleton /><PlayerReportsSkeleton /></div>
         : null}
     </div>
   );
@@ -123,8 +123,8 @@ function Overview() {
     [t('Stripe webhook', 'Stripe Webhook'), h.webhook, h.webhook ? t('ready', '就绪') : t('STRIPE_WEBHOOK_SECRET is not set: refunds and delayed payments will not sync', '未设置 STRIPE_WEBHOOK_SECRET：退款与延迟到账的支付无法同步')],
   ];
   return (
-    <div className="hc-col" style={{ gap: 24 }}>
-      <div className="ap-stats">
+    <div className="ap-flow">
+      <div className="ap-stats cols-4">
         <Stat label={t('Users', '用户')} value={num(data.users.n)} sub={<>+{num(data.users.new30 || 0)} {t('in 30 days', '近 30 天')} · {num(data.users.creators || 0)} {t('creators', '位创作者')}</>} />
         <Stat label={t('Games live', '在线游戏')} value={num(data.games.live || 0)} sub={<>{num(data.games.paid || 0)} {t('paid', '款付费')} · {num(data.games.draft || 0)} {t('drafts', '款草稿')} · {num(data.games.offline || 0)} {t('offline', '款下线')}</>} />
         <Stat label={t('Plays, 30 days', '近 30 天游玩')} value={num(data.plays.plays)} sub={<>{playTime(data.plays.seconds)} · {count(data.plays.sessions, 'session', 'sessions', '次会话')}</>} />
@@ -207,7 +207,7 @@ function Settings() {
   }, t('Settings saved.', '设置已保存。'));
 
   return (
-    <div className="hc-col" style={{ gap: 20, maxWidth: 920 }}>
+    <div className="ap-flow" style={{ maxWidth: 920 }}>
       {groups.map(([group, keys]) => (
         <section key={group} className="ap-panel">
           <header><h3>{tr(group)}</h3></header>
@@ -271,7 +271,7 @@ function Users() {
     void patch(u.id, { adjust_cents: n, note: prompt(t('Note shown to the user', '向用户显示的备注')) || undefined }, t('Balance adjusted.', '余额已调整。'));
   };
   return (
-    <div className="hc-col" style={{ gap: 20 }}>
+    <div className="ap-flow">
       <div style={{ maxWidth: 420 }}><SearchInput placeholder={USERS_SEARCH()} value={q} onChange={(e) => setQ(e.target.value)} /></div>
       {error && !data ? <Fail error={error} retry={reload} /> : loading && !data ? <UsersTableSkeleton /> : (
         <>
@@ -489,7 +489,7 @@ function Games() {
   const remove = (g: any) => { const reason = prompt(t('Remove "{title}" from the platform? Give the reason shown to its creator.', '确定将《{title}》从平台移除吗？请填写向创作者显示的原因。', { title: g.title })); if (reason !== null) void patch(g.id, { action: 'remove', reason }, t('Game removed.', '游戏已移除。')); };
 
   return (
-    <div className="hc-col" style={{ gap: 24 }}>
+    <div className="ap-flow">
       <Reviews onChange={reload} />
       <StorageRequests onChange={reload} />
       <DailyChallenges />
@@ -688,7 +688,7 @@ function Money() {
   const [grant, setGrant] = useState({ email: '', slug: '' });
   const doGrant = () => act('grant', async () => { await api('/admin/grant-game', { body: grant }); setGrant({ email: '', slug: '' }); bump(); }, t('Access granted.', '已授予访问权限。'));
   return (
-    <div className="hc-col" style={{ gap: 28 }}>
+    <div className="ap-flow">
       <MoneyWithdrawals stamp={stamp} bump={bump} />
       <MoneyRefunds stamp={stamp} bump={bump} />
       <MoneySales stamp={stamp} bump={bump} />
@@ -793,7 +793,7 @@ function Reports() {
   const suspend = (r: any) => act(String(r.id), async () => { await api(`/admin/users/${r.target.id}`, { method: 'PATCH', body: { status: 'suspended' } }); await api(`/admin/social-reports/${r.id}`, { body: { status: 'actioned' } }); await reload(); }, t('Player suspended.', '已停用该玩家。'));
 
   return (
-    <div className="hc-col" style={{ gap: 28 }}>
+    <div className="ap-flow">
       <GameReports />
       <ContentReports />
       <section className="ap-sec">

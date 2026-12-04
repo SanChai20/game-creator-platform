@@ -63,7 +63,7 @@ html.gcp-loose .modal, html.gcp-loose .modal > div { overflow: hidden !important
 .stage-exit svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
 .stage-tip { position: absolute; z-index: 3; top: calc(12px + env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%); max-width: min(440px, calc(100% - 32px)); padding: 8px 14px; border-radius: 12px; background: rgb(12 10 18 / .8); color: #fff; font: 600 13px/1.35 system-ui, -apple-system, sans-serif; text-align: center; pointer-events: none; animation: stage-tip 5s ease forwards; }
 @keyframes stage-tip { 0% { opacity: 0; } 6%, 85% { opacity: 1; } 100% { opacity: 0; } }
-.stage-badge { --pl: rgb(14 12 18 / .78); display: inline-flex; align-items: center; height: 28px; padding: 0 11px; color: #fff; font: 600 12.5px/1 var(--font-mono, ui-monospace, monospace); }
+.stage-badge { --pl: rgb(14 12 18 / .78); display: inline-flex; align-items: center; height: 28px; padding: 0 11px; border-radius: 999px; background: var(--pl); color: #fff; font: 600 12.5px/1 var(--font-mono, ui-monospace, monospace); }
 .stage-badge:has(> button) { padding: 0; }
 .stage-badge button, .stage-exit .stage-badge button { pointer-events: auto; width: auto; height: 28px; padding: 0 12px; border: 0; border-radius: 0; background: transparent; backdrop-filter: none; -webkit-backdrop-filter: none; animation: none; opacity: 1; font-size: 11.5px; color: #fff; box-shadow: none; }
 .stage-badge button::before, .stage-exit .stage-badge button::before { display: none; }
@@ -136,7 +136,7 @@ html:has(.stage.filled), html:has(.stage.filled) body { overscroll-behavior: non
 .stage-splash.out { opacity: 0; pointer-events: none; }
 .splash-mark { display: flex; align-items: center; gap: clamp(12px, 2.6vmin, 20px); animation: splash-in .7s cubic-bezier(.2, .8, .2, 1) both; }
 .splash-mark .logo { width: clamp(44px, 10vmin, 84px); height: clamp(44px, 10vmin, 84px); box-shadow: 0 0 0 1px rgb(255 255 255 / .06), 0 10px 40px rgb(var(--accent-rgb) / .28); animation: splash-orb .9s cubic-bezier(.2, .8, .2, 1) both; }
-.splash-mark b { font: 800 clamp(22px, 5.6vmin, 46px)/1 var(--font-display, system-ui, sans-serif); font-stretch: 80%; letter-spacing: .04em; text-transform: uppercase; white-space: nowrap; }
+.splash-mark b { font: 850 clamp(22px, 5.6vmin, 46px)/1 var(--font-display, system-ui, sans-serif); font-stretch: var(--wdth-display, 125%); letter-spacing: -.02em; white-space: nowrap; }
 .splash-bar { position: relative; display: block; width: clamp(96px, 22vmin, 180px); height: 2px; border-radius: 2px; overflow: hidden; background: rgb(255 255 255 / .14); animation: splash-in .7s .25s ease both; }
 .splash-bar i { position: absolute; inset: 0 auto 0 0; width: 40%; border-radius: inherit; background: linear-gradient(90deg, transparent, var(--accent), var(--c-cream)); animation: splash-run 1.3s ease-in-out infinite; }
 @keyframes splash-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }

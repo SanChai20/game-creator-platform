@@ -89,8 +89,8 @@ export function Purchases() {
                         ...ks,
                         textAlign: 'left',
                         cursor: 'pointer',
-                        background: active ? 'var(--rise)' : 'var(--surface)',
-                        boxShadow: active ? 'inset 0 0 0 2px var(--text)' : undefined,
+                        background: active ? 'var(--high)' : 'var(--surface)',
+                        boxShadow: active ? 'var(--shadow-2)' : undefined,
                       }}
                       onClick={() => setSelId(x.id)}
                       aria-current={active ? 'true' : undefined}

@@ -76,25 +76,29 @@ export function ComingSoonShelf() {
 }
 
 /** The library's wishlist section. */
-export function WishlistSection() {
+export function WishlistSection({ bare }: { bare?: boolean } = {}) {
   const { data, reload } = useData<{ games: (GameCard & { wished_at: number })[] }>('/me/wishlist');
   const { act } = useAct();
-  if (!data?.games.length) return null;
+  if (!data?.games.length) return bare ? <p className="hc-mute">{t('Nothing on your wishlist yet.', '愿望单还是空的。')}</p> : null;
   const drop = (g: GameCard) => act('unwish:' + g.slug, async () => { await api(`/games/${encodeURIComponent(g.slug)}/wishlist`, { method: 'DELETE' }); await reload(); });
+  const grid = (
+    <div className={bare ? 'pl-grid sm' : 'pl-grid'}>
+      {data.games.map((g) => (
+        <div key={g.id} className="hc-col" style={{ gap: 8 }}>
+          <GameTile g={g} />
+          <div className="hc-row" style={{ justifyContent: 'space-between' }}>
+            <span className="hc-small">{t('Added {date}', '{date} 加入', { date: date(g.wished_at) })}</span>
+            <button type="button" className="hc-link hc-small" onClick={() => void drop(g)}>{t('Remove', '移除')}</button>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+  if (bare) return grid;
   return (
     <section className="pl-sec" id="wishlist">
       <SectionHead title={t('Wishlist', '愿望单')} note={t('You hear when one comes out or goes on sale.', '有游戏推出或促销时会通知你。')} />
-      <div className="pl-grid">
-        {data.games.map((g) => (
-          <div key={g.id} className="hc-col" style={{ gap: 8 }}>
-            <GameTile g={g} />
-            <div className="hc-row" style={{ justifyContent: 'space-between' }}>
-              <span className="hc-small">{t('Added {date}', '{date} 加入', { date: date(g.wished_at) })}</span>
-              <button type="button" className="hc-link hc-small" onClick={() => void drop(g)}>{t('Remove', '移除')}</button>
-            </div>
-          </div>
-        ))}
-      </div>
+      {grid}
     </section>
   );
 }

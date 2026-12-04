@@ -350,7 +350,7 @@ const SkVersion = ({ open }: { open?: boolean }) => (
 );
 
 export const ProjectSkeleton = ({ id, section = 'overview' }: { id: string; section?: 'overview' | 'selling' | 'community' }) => (
-  <Skeleton className="hc-col" style={{ gap: 24 }}>
+  <Skeleton className="ap-flow">
     <div className="ap-head">
       <span className="id"><span className="hc-thumb sk" /><span><h1><SkT w={260} /></h1><p><SkT w={220} /></p></span></span>
       <div className="acts"><SkBtn w={130} /><SkBtn w={100} /></div>
@@ -367,7 +367,7 @@ export const ProjectSkeleton = ({ id, section = 'overview' }: { id: string; sect
         <section className="ap-panel"><SkText lines={4} /></section>
       </div>
     ) : (
-      <div className="hc-col" style={{ gap: 24 }}>
+      <div className="ap-flow">
         <div className="ap-stats">
           {[t('Online now', '当前在线'), t('Plays', '游玩次数'), t('Time played', '游玩时长'), t('Rating', '评分')].map((l, i) => (
             <Stat key={i} label={l} value={<SkT w={48} />} sub={<SkT w={80} />} />
@@ -429,7 +429,7 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
   const sum30 = (k: string) => data.daily.reduce((a: number, r: any) => a + r[k], 0);
 
   return (
-    <div className="hc-col" style={{ gap: 24 }}>
+    <div className="ap-flow">
       <div className="ap-head">
         <span className="id">
           <span className="hc-thumb" style={ks}>
@@ -457,10 +457,10 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
       {p.status === 'removed' && <Notice tone="bad">{t('This game was removed by the platform.', '该游戏已被平台移除。')} {p.removed_reason}</Notice>}
 
       {section === 'selling' ? (
-        <div className="hc-col" style={{ gap: 20 }}>
+        <div className="hc-col" style={{ gap: 24 }}>
           <p className="hc-mute">{SELLING_NOTE()}</p>
           <div className="ap-split even">
-            <div className="hc-col" style={{ gap: 16 }}>
+            <div className="hc-col" style={{ gap: 20 }}>
               <section className="ap-panel">
                 <header>
                   <h3><Label help={t('The regular price players pay to own the game, in US dollars. Free games can be played by anyone. The platform fee is taken from each sale.', '玩家购买这款游戏的原价（美元）。免费游戏任何人都能玩。平台服务费从每笔销售中扣除。')}>{t('Price', '价格')}</Label></h3>
@@ -487,7 +487,7 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
               {s.paid_games_enabled && data.sale && <SaleCard id={id} regular={reg} sale={data.sale as SaleView} reload={reload} />}
               {s.paid_games_enabled && s.trials_enabled !== false && <FreeTrial id={id} paid={p.price_cents > 0} trial={data.trial} max={Number(s.trial_max_minutes) || 120} reload={reload} />}
             </div>
-            <div className="hc-col" style={{ gap: 16 }}>
+            <div className="hc-col" style={{ gap: 20 }}>
               {s.paid_games_enabled && p.status !== 'removed' && <CouponsCard id={id} paid={p.price_cents > 0} />}
               {s.paid_games_enabled && p.status !== 'removed' && <BundlesCard id={p.id} paid={p.price_cents > 0} />}
               <BuildSkill id={id} p={p} skill={data.skill} reload={reload} />
@@ -496,14 +496,14 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
           </div>
         </div>
       ) : section === 'community' ? (
-        <div className="hc-col" style={{ gap: 20 }}>
+        <div className="hc-col" style={{ gap: 24 }}>
           <p className="hc-mute">{COMMUNITY_NOTE()}</p>
           <div className="ap-split even">
-            <div className="hc-col" style={{ gap: 16 }}>
+            <div className="hc-col" style={{ gap: 20 }}>
               {p.status !== 'removed' && <DevlogCard id={id} slug={p.slug} live={p.status === 'live' || (!!p.coming_soon_at && !p.published_at)} />}
               {p.status !== 'removed' && p.status !== 'live' && <PlaytestCard id={id} />}
             </div>
-            <div className="hc-col" style={{ gap: 16 }}>
+            <div className="hc-col" style={{ gap: 20 }}>
               {p.status !== 'removed' && <ComingSoonCard id={id} onChange={reload} />}
               {p.status === 'live' && <PlaytestCard id={id} />}
               {p.status !== 'removed' && p.player_features && <PlayerFeaturesCard slug={p.slug} live={p.status === 'live'} initial={p.player_features} />}
@@ -511,8 +511,8 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
           </div>
         </div>
       ) : (
-        <div className="hc-col" style={{ gap: 24 }}>
-          <div className="ap-stats">
+        <div className="ap-flow">
+          <div className="ap-stats cols-3">
             <Stat to={`/console/p/${id}/analytics`} label={t('Online now', '当前在线')} value={num(data.online?.online.live ?? 0)} sub={t('{n} in rooms · see analytics', '{n} 人在房间中 · 查看数据分析', { n: num(data.online?.rooms.players_in_rooms ?? 0) })} />
             <Stat label={t('Plays', '游玩次数')} value={num(p.plays)} sub={`${num(sum30('plays'))} ${t('in 30 days', '近 30 天')}`} />
             <Stat label={t('Time played', '游玩时长')} value={playTime(p.minutes * 60)} sub={`${playTime(sum30('seconds'))} ${t('in 30 days', '近 30 天')}`} />

@@ -2,9 +2,9 @@
 // .pl-tiles solid colour plates + Key Colour category banner (.pl-prof) that recolours `:root --key`.
 import { useEffect, useMemo, useState } from 'react';
 import { api, genreName, Link, num, t, tagGroupName, useData, useLang, type GameCard } from '../lib';
-import { Chip, Icon, keyColorFor, keyStyle, setDocumentKeyColor } from '../ui';
+import { Button, Chip, Icon, keyColorFor, keyStyle, setDocumentKeyColor } from '../ui';
 import { SkShelf, SkTiles } from '../skeletons';
-import { Cartridge, Shelf, useGenres } from '../store';
+import { Cartridge, PosterRail, Shelf, useGenres } from '../store';
 import { Catalogue } from './Browse';
 
 export function Categories({ pending }: { pending?: boolean } = {}) {
@@ -97,22 +97,22 @@ export function Category({ tag, pending }: { tag: string; pending?: boolean }) {
     api<{ games: GameCard[] }>(`/games?tag=${e}&sort=new&limit=12&facets=0`).then((r) => setFresh(r.games), () => setFresh([]));
   }, [tag, pending]);
 
+  const pick = top?.[0] || fresh?.[0];
+
   return (
     <>
-      <section className="pl-prof" style={keyStyle(tag)}>
-        <span className="hc-avatar" aria-hidden="true">{name.slice(0, 1).toUpperCase()}</span>
+      <section className="pl-prof is-cat" style={keyStyle(tag)}>
         <div>
           <span className="hc-badge" style={{ background: 'rgb(0 0 0 / .18)', color: 'inherit', marginBottom: 12 }}>
             <Link to="/categories">{t('Category', '分类')}</Link>
           </span>
           <h1 className="hc-display">{name}</h1>
           {data && (
-            <div className="nums">
-              <div><b>{num(data.games)}</b><span>{t('games', '款游戏')}</span></div>
-              <div><b>{num(data.free)}</b><span>{t('free', '款免费')}</span></div>
-              <div><b>{num(data.new_week)}</b><span>{t('new this week', '本周新上架')}</span></div>
-              {data.playing > 0 && <div><b>{num(data.playing)}</b><span>{t('playing now', '人在玩')}</span></div>}
-            </div>
+            <p>
+              {t('{n} games', '{n} 款游戏', { n: num(data.games) })}
+              {data.free > 0 ? ` · ${t('{n} free', '{n} 款免费', { n: num(data.free) })}` : ''}
+              {data.playing > 0 ? ` · ${t('{n} playing now', '{n} 人在玩', { n: num(data.playing) })}` : ''}
+            </p>
           )}
           {!!data?.related.length && (
             <div className="hc-row wrap" style={{ marginTop: 20, gap: 8 }}>
@@ -129,9 +129,14 @@ export function Category({ tag, pending }: { tag: string; pending?: boolean }) {
             </div>
           )}
         </div>
+        {pick && (
+          <Button variant="onkey" size="lg" to={`/g/${pick.slug}`} icon={<Icon kind="play" />}>
+            {t('Play a pick', '随机来一款')}
+          </Button>
+        )}
       </section>
 
-      {top ? <Shelf title={t('Top rated in {name}', '{name} 好评榜', { name })} to={`/c/${encodeURIComponent(tag)}?sort=top`} games={top} /> : <SkShelf title={t('Top rated in {name}', '{name} 好评榜', { name })} />}
+      {top ? <PosterRail title={t('Top rated in {name}', '{name} 最爱', { name })} to={`/c/${encodeURIComponent(tag)}?sort=top`} games={top} /> : <SkShelf title={t('Top rated in {name}', '{name} 最爱', { name })} />}
       {fresh ? <Shelf title={t('New in {name}', '{name} 新上架', { name })} to={`/c/${encodeURIComponent(tag)}?sort=new`} games={fresh} /> : <SkShelf title={t('New in {name}', '{name} 新上架', { name })} />}
 
       <Catalogue

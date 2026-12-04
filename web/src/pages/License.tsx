@@ -90,7 +90,7 @@ export function License() {
   ];
 
   return (
-    <div className="hc-col" style={{ gap: 28 }}>
+    <div className="ap-flow">
       <div className="ap-head">
         <div>
           <h1>{t('Creator license', '创作者许可')}</h1>
@@ -176,7 +176,7 @@ function MyLicense() {
   ];
 
   return (
-    <div className="hc-col" style={{ gap: 28 }}>
+    <div className="ap-flow">
       <div className="ap-head">
         <div>
           <h1>{t('Your license', '你的许可')}</h1>

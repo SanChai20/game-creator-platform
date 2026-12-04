@@ -43,7 +43,7 @@ export function Console() {
   const revoke = (id: string) => act('rv' + id, async () => { await api(`/console/agents/${encodeURIComponent(id)}`, { method: 'DELETE' }); await agents.reload(); }, t('Access revoked.', '已撤销访问权限。'));
 
   return (
-    <div className="hc-col" style={{ gap: 28 }}>
+    <div className="ap-flow">
       <div className="ap-head">
         <div>
           <h1>{t('Hello', '你好')}, {u.name}</h1>
@@ -288,7 +288,7 @@ const ProtectNotice = () => (
 );
 
 export const ConsoleSkeleton = ({ nag }: { nag?: boolean }) => (
-  <Skeleton className="hc-col" style={{ gap: 28 }}>
+  <Skeleton className="ap-flow">
     <div className="ap-head">
       <div><h1>{t('Hello', '你好')}, <SkT w={200} /></h1></div>
       <div className="acts"><Button to="/console/workbench" variant="primary">{t('Open Web Workbench', '打开网页工作台')}</Button></div>

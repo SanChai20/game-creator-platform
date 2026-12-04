@@ -115,7 +115,7 @@ function WithdrawalsCard({ stamp, pending }: { stamp: number; pending?: boolean 
 }
 
 export const EarningsSkeleton = () => (
-  <Skeleton className="hc-col" style={{ gap: 28 }}>
+  <Skeleton className="ap-flow">
     <div className="ap-head">
       <div><h1>{t('Earnings', '收益')}</h1></div>
       <div className="acts"><SkBtn w={120} /></div>
@@ -157,7 +157,7 @@ export function Earnings() {
     method === 'stripe' ? t('Withdrawal sent to your payout account.', '提现已发送至你的收款账户。') : t('Withdrawal requested. An administrator will send it.', '已提交提现申请，管理员将为你打款。'));
 
   return (
-    <div className="hc-col" style={{ gap: 28 }}>
+    <div className="ap-flow">
       <div className="ap-head">
         <div>
           <h1>{t('Earnings', '收益')}</h1>
@@ -185,7 +185,7 @@ export function Earnings() {
       </div>
 
       <div className="ap-split side">
-        <div className="hc-col" style={{ gap: 20 }}>
+        <div className="hc-col" style={{ gap: 16 }}>
           <section className="ap-panel">
             <header><h3>{t('Withdraw', '提现')}</h3></header>
             {!data.payments && !data.manual ? (
@@ -234,7 +234,7 @@ export function Earnings() {
           <LedgerCard stamp={stamp} />
         </div>
 
-        <aside className="hc-col" style={{ gap: 20 }}>
+        <aside className="hc-col" style={{ gap: 16 }}>
           <ByGameCard stamp={stamp} />
           <BySkillCard stamp={stamp} />
           <WithdrawalsCard stamp={stamp} />

@@ -1,10 +1,10 @@
 // HearthCade 2027 · Key Colour Library page (`/library`)
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ago, api, CoverImg, Fail, Link, local, t, useAct, useData, type GameCard } from '../lib';
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { ago, api, CoverImg, Fail, Link, local, num, playTime, shown, t, useAct, useData, type GameCard } from '../lib';
 import { WishlistSection } from '../wishlist-ui';
-import { Badge, Button, EmptyState, Icon, keyStyle, ListPager, Segmented } from '../ui';
+import { Button, Chip, EmptyState, Icon, keyStyle, ListPager } from '../ui';
 import { Skeleton, SkT } from '../ui/skeleton';
-import { ContinueCard, ContinueCardSkeleton, useHide, type ContinueGame } from '../continue';
+import { ContinueCard, ContinueCardSkeleton, useHide, whereLeft, type ContinueGame } from '../continue';
 import { SectionHead } from '../store';
 import { FollowingList, FollowingSkeleton } from '../follow';
 
@@ -12,6 +12,7 @@ const CONT_PER = 12;
 const OWN_PER = 24;
 
 type Filter = 'all' | 'bought' | 'added';
+type View = Filter | 'recent' | 'wishlist';
 interface LibraryInfo { source: 'bought' | 'added'; added_at: number; owned: boolean; last_played: number | null; achievements?: { unlocked: number; total: number } | null }
 type OwnedGame = GameCard & { library: LibraryInfo };
 interface Page<T> { games: T[]; more: boolean; total?: number; pages?: number }
@@ -19,6 +20,7 @@ interface LibraryData extends Page<ContinueGame> { owned: Page<OwnedGame> | null
 
 export function Library() {
   const { data, error, loading, reload } = useData<LibraryData>(`/me/library?limit=${CONT_PER}`);
+  const { data: wish } = useData<{ games: GameCard[] }>('/me/wishlist');
   const { act } = useAct();
   const contRef = useRef<HTMLElement>(null), ownRef = useRef<HTMLElement>(null);
 
@@ -34,7 +36,7 @@ export function Library() {
   const [counts, setCounts] = useState<Record<Filter, number>>({ all: 0, bought: 0, added: 0 });
   const [ownBusy, setOwnBusy] = useState(false);
   const [qText, setQText] = useState('');
-  const [tab, setTab] = useState<'all' | 'wishlist' | 'recent'>('all');
+  const [view, setView] = useState<View>('all');
 
   useEffect(() => {
     if (!data) return;
@@ -95,128 +97,125 @@ export function Library() {
   const needle = qText.trim().toLowerCase();
   const played = (playedList ?? data!.games).filter((g) => !needle || local(g, 'title').toLowerCase().includes(needle));
   const kept = (owned ?? data!.owned?.games ?? []).filter((g) => !needle || local(g, 'title').toLowerCase().includes(needle));
-  const hasCont = contTotal > 0 || played.length > 0;
+  const hasCont = contTotal > 0 || (playedList ?? data!.games).length > 0;
   const hasOwn = counts.all > 0;
+  const lead = (playedList ?? data!.games)[0] ? shown((playedList ?? data!.games)[0]) : null;
+  const side = (playedList ?? data!.games).slice(1, 3);
+  const seconds = data!.games.reduce((a, g) => a + (g.progress?.seconds || 0), 0);
+  const wishN = wish?.games.length || 0;
+  const pick = (v: View) => {
+    setView(v);
+    if (v === 'all' || v === 'bought' || v === 'added') { if (v !== filter || ownPage !== 1) void loadOwned(v, 1); }
+  };
+  const chips: [View, string, number | null][] = [
+    ['all', t('All', '全部'), counts.all],
+    ...(counts.bought > 0 && counts.added > 0 ? [['bought', t('Bought', '已购买'), counts.bought], ['added', t('Free', '免费'), counts.added]] as [View, string, number][] : []),
+    ...(hasCont ? [['recent', t('Recently played', '最近游玩'), contTotal]] as [View, string, number][] : []),
+    ...(wishN ? [['wishlist', t('Wishlist', '愿望单'), wishN]] as [View, string, number][] : []),
+  ];
+
+  if (!hasCont && !hasOwn && !wishN) return (
+    <>
+      <section className="pl-hero"><h1 className="hc-display">{t('Library', '游戏库')}</h1></section>
+      <EmptyState
+        icon="shelf"
+        title={t('Nothing here yet', '这里还是空的')}
+        action={<Button to="/" variant="ink" size="lg">{t('Find a game', '去找游戏')}</Button>}
+      >
+        {t('Games you buy are added here automatically. Add free games from their page, and games you play show up here with where you left off.', '你购买的游戏会自动出现在这里。免费游戏可以在游戏页面加入游戏库，玩过的游戏也会出现在这里，并记录你上次玩到哪里。')}
+      </EmptyState>
+      <FollowingSection list={<FollowingList />} />
+    </>
+  );
 
   return (
     <>
       <section className="pl-hero">
-        <div className="hc-row wrap" style={{ alignItems: 'flex-end' }}>
-          <h1 className="hc-display">{t('Library', '游戏库')}</h1>
-          <span className="hc-spacer" />
-          <div className="hc-row wrap" style={{ gap: 10 }}>
-            <Button to="/purchases" size="sm" icon={<Icon kind="coin" />}>{t('Purchases', '购买记录')}</Button>
-            <Button to="/redeem" size="sm" icon={<Icon kind="ticket" />}>{t('Redeem', '兑换码')}</Button>
-          </div>
+        <h1 className="hc-display">{t('Library', '游戏库')}</h1>
+        <p>
+          {seconds > 0
+            ? t('{n} games, {time} played.', '{n} 款游戏，已玩 {time}。', { n: num(counts.all), time: playTime(seconds) })
+            : t('{n} games.', '{n} 款游戏。', { n: num(counts.all) })}
+        </p>
+      </section>
+
+      {lead && (
+        <div className="pl-continue" ref={contRef as React.RefObject<HTMLDivElement>} style={!side.length ? { gridTemplateColumns: 'minmax(0, 1fr)' } : undefined}>
+          <Link to={lead.progress.owned ? `/g/${lead.slug}?play=1` : `/g/${lead.slug}`} className="main" style={keyStyle(lead.slug)}>
+            {lead.cover && <CoverImg g={lead} src={lead.cover} />}
+            <small>{whereLeft(lead.progress)} · {ago(lead.progress.last_played)}</small>
+            <h2 className="hc-display">{lead.title}</h2>
+            {lead.progress.resume?.progress != null && <div className="hc-meter"><i style={{ '--w': `${Math.round(lead.progress.resume.progress * 100)}%` } as CSSProperties} /></div>}
+          </Link>
+          {side.length > 0 && <div className="side">{side.map((g) => <ContinueCard key={g.id} g={g} onHide={hide} />)}</div>}
         </div>
-        <div className="hc-row wrap" style={{ gap: 12 }}>
-          <Segmented
-            label={t('Library view', '游戏库视图')}
-            value={tab}
-            onChange={setTab}
-            options={[
-              ['all', t('All games', '全部游戏')],
-              ['wishlist', t('Wishlist', '愿望单')],
-              ['recent', t('Recently played', '最近游玩')],
-            ]}
-          />
-          <div className="hc-search" style={{ maxWidth: 320, marginLeft: 'auto' }}>
+      )}
+
+      <section className="pl-sec" ref={ownRef}>
+        <div className="pl-filters">
+          <div className="chips" role="group" aria-label={t('Show', '筛选')}>
+            {chips.map(([v, label, n]) => (
+              <Chip key={v} active={view === v} onClick={() => pick(v)}>{label}{n != null ? ` ${num(n)}` : ''}</Chip>
+            ))}
+          </div>
+          <div className="hc-search" style={{ width: 'min(320px, 100%)' }}>
             <Icon kind="search" />
             <input
               className="hc-input"
               type="search"
               value={qText}
               onChange={(e) => setQText(e.target.value)}
-              placeholder={t('Search in library', '在游戏库中搜索')}
-              aria-label={t('Search in library', '在游戏库中搜索')}
+              placeholder={t('Find in your library', '在游戏库里找')}
+              aria-label={t('Find in your library', '在游戏库里找')}
             />
           </div>
         </div>
-      </section>
 
-      {tab === 'wishlist' ? (
-        <WishlistSection />
-      ) : tab === 'recent' ? (
-        hasCont ? (
-          <section className="pl-sec" ref={contRef}>
-            <SectionHead title={t('Continue playing', '继续游玩')} />
-            <div className="hc-col" style={{ gap: 12 }} aria-busy={busy}>
+        {view === 'wishlist' ? (
+          <WishlistSection bare />
+        ) : view === 'recent' ? (
+          <>
+            <div className="hc-col" style={{ gap: 16 }} aria-busy={busy}>
               {played.map((g) => <ContinueCard key={g.id} g={g} onHide={hide} />)}
             </div>
             <ListPager page={contPage} total={contTotal} perPage={CONT_PER} onPage={(p) => void loadContinue(p, true)} />
-          </section>
+          </>
+        ) : hasOwn ? (
+          <>
+            {kept.length ? (
+              <div className="pl-grid sm" aria-busy={ownBusy}>
+                {kept.map((raw) => {
+                  const g = shown(raw), L = raw.library;
+                  return (
+                    <div key={g.id} className="lib-tile">
+                      <Link to={L.owned ? `/g/${g.slug}?play=1` : `/g/${g.slug}`} className="pl-card" style={keyStyle(g.slug)}>
+                        <span className="hc-cover">
+                          {g.cover ? <CoverImg g={g} src={g.cover} /> : <span className="hc-cover-fallback">{g.title}</span>}
+                          <span className="go" aria-hidden="true"><Icon kind="play" /></span>
+                        </span>
+                        <span className="t"><b>{g.title}</b></span>
+                        <span className="m">
+                          <span>{L.source === 'bought' ? t('Bought', '已购买') : t('Added', '已添加')}</span>
+                          {L.last_played ? <span>{ago(L.last_played)}</span> : null}
+                          {L.achievements ? <span>★ {L.achievements.unlocked}/{L.achievements.total}</span> : null}
+                        </span>
+                      </Link>
+                      {L.source === 'added'
+                        ? <button type="button" className="hc-link hc-small" onClick={() => remove(raw)}>{t('Remove', '移除')}</button>
+                        : <Link to="/purchases" className="hc-link hc-small">{t('Refund', '退款')}</Link>}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : <p className="hc-mute">{t('No matching games in your library.', '游戏库里没有匹配的游戏。')}</p>}
+            <ListPager page={ownPage} total={ownTotal} perPage={OWN_PER} onPage={(p) => void loadOwned(filter, p, true)} />
+          </>
         ) : (
-          <EmptyState icon="play" title={t('No recent plays yet', '还没有最近游玩记录')} action={<Button to="/" variant="ink">{t('Find a game', '去找游戏')}</Button>} />
-        )
-      ) : (
-        <>
-          {!hasCont && !hasOwn ? (
-            <EmptyState
-              icon="shelf"
-              title={t('Nothing here yet', '这里还是空的')}
-              action={<Button to="/" variant="ink" size="lg">{t('Find a game', '去找游戏')}</Button>}
-            >
-              {t('Games you buy are added here automatically. Add free games from their page, and games you play show up here with where you left off.', '你购买的游戏会自动出现在这里。免费游戏可以在游戏页面加入游戏库，玩过的游戏也会出现在这里，并记录你上次玩到哪里。')}
-            </EmptyState>
-          ) : (
-            <>
-              {hasCont && (
-                <section className="pl-sec" ref={contRef}>
-                  <SectionHead title={t('Continue playing', '继续玩')} />
-                  <div className="hc-col" style={{ gap: 12 }} aria-busy={busy}>
-                    {played.map((g) => <ContinueCard key={g.id} g={g} onHide={hide} />)}
-                  </div>
-                  <ListPager page={contPage} total={contTotal} perPage={CONT_PER} onPage={(p) => void loadContinue(p, true)} />
-                </section>
-              )}
+          <EmptyState icon="shelf" title={t('No games added yet', '还没有加入的游戏')} action={<Button to="/" variant="ink">{t('Find a game', '去找游戏')}</Button>} />
+        )}
+      </section>
 
-              {hasOwn && (
-                <section className="pl-sec" ref={ownRef}>
-                  <SectionHead title={t('Added games', '已拥有的游戏')}>
-                    {counts.bought > 0 && counts.added > 0 && (
-                      <Segmented
-                        label={t('Show', '显示')}
-                        value={filter}
-                        onChange={(f) => void loadOwned(f, 1)}
-                        options={[
-                          ['all', `${t('All', '全部')} · ${counts.all}`],
-                          ['bought', `${t('Bought', '已购买')} · ${counts.bought}`],
-                          ['added', `${t('Free', '免费')} · ${counts.added}`],
-                        ]}
-                      />
-                    )}
-                  </SectionHead>
-                  <div className="hc-col" style={{ gap: 10 }} aria-busy={ownBusy}>
-                    {kept.length ? kept.map((g) => (
-                      <div key={g.id} className="pl-lrow" style={keyStyle(g.slug)}>
-                        <Link to={`/g/${g.slug}`} className="hc-thumb" style={keyStyle(g.slug)}>
-                          {g.cover && <CoverImg g={g} src={g.cover} />}
-                        </Link>
-                        <div style={{ minWidth: 0 }}>
-                          <Link to={`/g/${g.slug}`}><b>{local(g, 'title')}</b></Link>
-                          <div className="hc-row wrap" style={{ gap: 8, marginTop: 4 }}>
-                            {g.library.source === 'bought' ? <Badge tone="good">{t('Bought', '已购买')}</Badge> : <Badge>{t('Added', '已添加')}</Badge>}
-                            {g.library.last_played && <small>{ago(g.library.last_played)}</small>}
-                            {g.library.achievements && <small>★ {g.library.achievements.unlocked}/{g.library.achievements.total}</small>}
-                            {g.library.source === 'bought' && <Link to="/purchases" className="hc-link fs-xs">{t('Refund', '退款')}</Link>}
-                            {g.library.source === 'added' && <button type="button" className="hc-link fs-xs" onClick={() => remove(g)}>{t('Remove', '移除')}</button>}
-                          </div>
-                        </div>
-                        <Button to={g.library.owned ? `/g/${g.slug}?play=1` : `/g/${g.slug}`} size="sm" variant="key" icon={<Icon kind="play" />}>
-                          {g.library.last_played ? t('Continue', '继续') : t('Play', '游玩')}
-                        </Button>
-                      </div>
-                    )) : <p className="hc-mute">{t('No matching games in your collection.', '收藏中没有匹配的游戏。')}</p>}
-                  </div>
-                  <ListPager page={ownPage} total={ownTotal} perPage={OWN_PER} onPage={(p) => void loadOwned(filter, p, true)} />
-                </section>
-              )}
-            </>
-          )}
-          <WishlistSection />
-          <FollowingSection list={<FollowingList />} />
-        </>
-      )}
+      <FollowingSection list={<FollowingList />} />
     </>
   );
 }

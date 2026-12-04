@@ -299,6 +299,10 @@ const KEY_INK_CSS =
 
 /** Every token as a CSS custom property, for Play, Creator, Admin (Creator style), and the untouched ACP Workbench. */
 export const TOKENS_CSS =
+  // Self-hosted Key Colour fonts (Hubot Sans, Mona Sans, JetBrains Mono — DESIGN.md)
+  face('Hubot Sans', 'hubot-sans-latin.woff2', '200 900', 'font-stretch:75% 125%;') +
+  face('Mona Sans', 'mona-sans-latin.woff2', '200 900', 'font-stretch:75% 125%;') +
+  face('JetBrains Mono', 'jetbrains-mono-latin.woff2', '400 700') +
   // Self-hosted legacy fonts retained for the untouched ACP Workbench
   face('Bricolage Grotesque', 'bricolage-grotesque-latin.woff2', '200 800', 'font-stretch:75% 100%;') +
   face('Geist', 'geist-latin.woff2', '100 900') +

@@ -82,11 +82,11 @@ export function Catalogue({ pinned, base = '/browse', genres: own, head, pending
   const topGenres = genres.filter((g) => g.tag !== pinned).slice(0, 8);
 
   return (
-    <div className="pl-sec" ref={top}>
+    <>
       {head}
-
-      {/* Key Colour filter toolbar: quick genre chips + search + free toggle + sort + deep filter sheet */}
-      <div className="hc-col" style={{ gap: 14 }}>
+      <section className="pl-sec" ref={top}>
+        {/* Key Colour filter toolbar: quick genre chips + free toggle + sort + view + deep filter sheet */}
+        <div className="hc-col" style={{ gap: 16 }}>
         <div className="pl-filters">
           <div className="chips">
             <Chip active={!tags.length} onClick={() => set({ tag: null })}>{t('All', '全部')}</Chip>
@@ -217,7 +217,8 @@ export function Catalogue({ pinned, base = '/browse', genres: own, head, pending
           </div>
         ))}
       </DrawerSheet>
-    </div>
+      </section>
+    </>
   );
 }
 
@@ -239,7 +240,9 @@ export function Browse({ pending }: { pending?: boolean } = {}) {
       head={
         <section className="pl-hero">
           <h1 className="hc-display">{title}</h1>
-          {shelf && <p>{t('Just released, and still earning their place in the store: a game moves to the main store once players stick with it. Play one and rate it.', '刚刚上架、仍在争取进入主商店的游戏：玩家愿意持续游玩后，它会进入主商店。玩一款并为它评分吧。')}</p>}
+          <p>{shelf
+            ? t('Just released, and still earning their place in the store: a game moves to the main store once players stick with it. Play one and rate it.', '刚刚上架、仍在争取进入主商店的游戏：玩家愿意持续游玩后，它会进入主商店。玩一款并为它评分吧。')
+            : t('Use categories to narrow down, or press / to search.', '用分类缩小范围，或者直接按 / 搜索。')}</p>
         </section>
       }
     />

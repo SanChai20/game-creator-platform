@@ -4818,5 +4818,16 @@
   "Players also played": "Quienes jugaron también probaron",
   "Character {n}": "Carácter {n}",
   "Search games, creators, pages…": "Buscar juegos, creadores, páginas…",
-  "No matches — try another keyword.": "Sin resultados — prueba otra palabra clave."
+  "No matches — try another keyword.": "Sin resultados — prueba otra palabra clave.",
+  "Key, 15 letters and digits": "Clave, 15 letras y dígitos",
+  "Enter the 15-character key from a creator and the game goes straight to your library. Letters are not case-sensitive.": "Introduce la clave de 15 caracteres de un creador y el juego se añadirá directamente a tu biblioteca. No distingue entre mayúsculas y minúsculas.",
+  "Use categories to narrow down, or press / to search.": "Usa las categorías para filtrar o pulsa / para buscar.",
+  "{n} free": "{n} gratis",
+  "Play a pick": "Jugar uno al azar",
+  "{n} games, {time} played.": "{n} juegos, {time} jugados.",
+  "{n} games.": "{n} juegos.",
+  "Find in your library": "Buscar en tu biblioteca",
+  "No matching games in your library.": "No hay juegos que coincidan en tu biblioteca.",
+  "No games added yet": "Aún no hay juegos añadidos",
+  "Nothing on your wishlist yet.": "Aún no hay nada en tu lista de deseos."
 }

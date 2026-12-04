@@ -111,13 +111,48 @@ export function CouponField({ slug, applied, onApply }: { slug: string; applied:
   );
 }
 
-/** Format a redeem key smoothly as XXXXX-XXXXX-XXXXX while still accepting 4–24 char alphanumeric codes. */
-function formatRedeemKey(raw: string): string {
-  const clean = raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 24);
-  if (clean.length <= 15) {
-    return clean.replace(/(.{5})(?=.)/g, '$1-');
-  }
-  return clean;
+/** Keys (src/coupons.js createKeys) are 15 letters and digits, shown as XXXXX-XXXXX-XXXXX. */
+const KEY_LEN = 15, KEY_GROUP = 5;
+const cleanRedeemKey = (raw: string) => raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, KEY_LEN);
+const formatRedeemKey = (raw: string) => cleanRedeemKey(raw).replace(/(.{5})(?=.)/g, '$1-');
+
+/** The prototype's segmented code field (.pl-code): three filled groups of five cells with a dash between. One real
+ *  input sits over the whole row, so typing, pasting and backspace behave like a normal field on every device. */
+function KeyField({ value, onChange, error }: { value: string; onChange: (v: string) => void; error: boolean }) {
+  const [focus, setFocus] = useState(false);
+  const chars = cleanRedeemKey(value);
+  const at = Math.min(chars.length, KEY_LEN - 1);
+  return (
+    <div className={'pl-code' + (error ? ' is-error' : '') + (focus ? ' is-focus' : '')}>
+      {Array.from({ length: KEY_LEN / KEY_GROUP }, (_, g) => (
+        <span key={g} className="pl-code-grp">
+          {g > 0 && <span className="dash" aria-hidden="true" />}
+          <span className={'pl-code-seg' + (focus && Math.floor(at / KEY_GROUP) === g ? ' is-active' : '')} aria-hidden="true">
+            {Array.from({ length: KEY_GROUP }, (_, i) => {
+              const n = g * KEY_GROUP + i, ch = chars[n];
+              return <i key={i} className={ch ? undefined : focus && n === chars.length ? 'is-caret' : 'is-empty'}>{ch || ''}</i>;
+            })}
+          </span>
+        </span>
+      ))}
+      <input
+        className="pl-code-input"
+        value={value}
+        maxLength={KEY_LEN + 8}
+        autoFocus
+        autoComplete="off"
+        autoCapitalize="characters"
+        autoCorrect="off"
+        spellCheck={false}
+        inputMode="text"
+        aria-label={t('Key, 15 letters and digits', '兑换码，15 位字母和数字')}
+        aria-invalid={error}
+        onFocus={() => setFocus(true)}
+        onBlur={() => setFocus(false)}
+        onChange={(e) => onChange(formatRedeemKey(e.target.value))}
+      />
+    </div>
+  );
 }
 
 /** /redeem: Key Colour single-task page with responsive non-overflowing key input. */
@@ -142,7 +177,7 @@ export function RedeemPage() {
   return (
     <section className="pl-task">
       <h1 className="hc-display">{t('Redeem a key', '兑换码')}</h1>
-      <p>{t('Enter a key from a creator to add the game straight to your library. Letters are not case-sensitive.', '输入创作者发放的兑换码，游戏会直接加入你的游戏库。字母不分大小写。')}</p>
+      <p>{t('Enter the 15-character key from a creator and the game goes straight to your library. Letters are not case-sensitive.', '输入创作者发放的 15 位兑换码，游戏会直接加入你的游戏库。字母不分大小写。')}</p>
 
       {got ? (
         <>
@@ -167,35 +202,9 @@ export function RedeemPage() {
           </Button>
         </div>
       ) : (
-        <form className="panel" onSubmit={(e) => { e.preventDefault(); if (cleanLen >= 4) onSubmit(); }}>
-          <div className={'pl-code-well' + (err ? ' is-error' : '')}>
-            <input
-              value={key}
-              maxLength={28}
-              autoFocus
-              autoComplete="off"
-              autoCapitalize="characters"
-              spellCheck={false}
-              placeholder="XXXXX-XXXXX-XXXXX"
-              aria-label={t('Key', '兑换码')}
-              aria-invalid={!!err}
-              onChange={(e) => { setErr(''); setKey(formatRedeemKey(e.target.value)); }}
-            />
-            {key && (
-              <button
-                type="button"
-                className="pl-code-clear"
-                onClick={() => { setKey(''); setErr(''); }}
-                aria-label={t('Clear', '清除')}
-              >
-                <Icon kind="x" />
-              </button>
-            )}
-          </div>
-          <span className="hc-help" style={{ textAlign: 'center' }}>
-            {t('Supports 15-character keys (XXXXX-XXXXX-XXXXX) and promo codes. Paste directly.', '支持 15 位激活码（XXXXX-XXXXX-XXXXX）及各类活动码，可直接粘贴。')}
-          </span>
-          <Button variant="ink" size="lg" block type="submit" loading={busy === 'redeem'} disabled={busy === 'redeem' || cleanLen < 4}>
+        <form className="panel" onSubmit={(e) => { e.preventDefault(); if (cleanLen === KEY_LEN) onSubmit(); }}>
+          <KeyField value={key} error={!!err} onChange={(v) => { setErr(''); setKey(v); }} />
+          <Button variant="ink" size="lg" block type="submit" loading={busy === 'redeem'} disabled={busy === 'redeem' || cleanLen !== KEY_LEN}>
             {t('Redeem', '兑换')}
           </Button>
           {err && <Notice tone="bad" role="alert" title={t('Could not redeem key', '兑换失败')}>{err}</Notice>}

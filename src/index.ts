@@ -265,9 +265,9 @@ app.all('/__game/:pid/:env/*', async (c) => {
 // Server-rendered pages share generic design tokens (web/src/ui/tokens.ts) with zero site accent or legacy slant/hairlines.
 const PAGE_CSS = `*,*::before,*::after{box-sizing:border-box}html,body{min-height:100%;margin:0;background:var(--paper);color:var(--text);font:400 var(--fs-md,15.5px)/1.6 var(--font-sans);-webkit-font-smoothing:antialiased}
 body{display:grid;place-items:center;padding:24px 16px 48px}
-main{position:relative;width:min(520px,100%);display:grid;gap:18px;background:var(--surface);border-radius:var(--r-2xl,28px);padding:clamp(24px,5vw,36px);box-shadow:var(--shadow-2)}
+main{position:relative;width:min(520px,100%);display:grid;gap:22px;background:var(--surface);border-radius:var(--r-2xl,28px);padding:clamp(24px,5vw,36px);box-shadow:var(--shadow-2)}
 .mark{display:inline-flex;align-items:center;gap:10px;font:800 18px/1 var(--font-sans);letter-spacing:-.02em;color:var(--text);margin-bottom:4px}
-.mark i{width:24px;height:24px;border-radius:7px;background:var(--ink);display:inline-block}
+.mark i{width:26px;height:26px;border-radius:50%;background:radial-gradient(circle at 34% 32%,#fff0df 0 15%,transparent 16%),radial-gradient(circle at 26% 30%,#d83814 0 60%,#6e1d0e 61%);display:inline-block;flex:none}
 h1{font:760 var(--fs-2xl,24px)/1.2 var(--font-sans);letter-spacing:-.02em;margin:0;text-wrap:balance}
 p{margin:0;color:var(--text-2)}strong{color:var(--text);font-weight:650}
 ul.can{margin:0;padding:14px 16px;list-style:none;display:grid;gap:10px;background:var(--fill);border-radius:var(--r-md,14px);font-size:14px}
@@ -312,7 +312,7 @@ form{display:grid;gap:14px}
 small{display:block;color:var(--text-3);font-size:13px}:focus-visible{outline:3px solid var(--focus-ring);outline-offset:3px}
 body.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,560px);place-items:stretch;gap:16px;padding:16px;min-height:100svh}
 .split-side{background:var(--ink);color:var(--on-ink);border-radius:var(--r-2xl,28px);display:grid;grid-template-rows:auto 1fr auto;gap:28px;padding:clamp(28px,4vw,56px);min-height:calc(100svh - 32px);position:sticky;top:16px;align-self:start}
-.split-side .mark{margin:0;color:var(--on-ink)}.split-side .mark i{background:var(--on-ink)}
+.split-side .mark{margin:0;color:var(--on-ink)}
 .split-copy{align-self:center;display:grid;gap:18px;max-width:480px}
 .kicker{font:650 13px/1 var(--font-sans);opacity:.72}
 .split-copy h2{margin:0;font:800 clamp(32px,4vw,52px)/1.05 var(--font-sans);letter-spacing:-.035em;text-wrap:balance;color:var(--on-ink)}

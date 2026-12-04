@@ -4819,5 +4819,16 @@
   "Players also played": "함께 즐긴 게임",
   "Character {n}": "{n}번째 글자",
   "Search games, creators, pages…": "게임, 크리에이터, 페이지 검색…",
-  "No matches — try another keyword.": "일치하는 결과가 없습니다. 다른 검색어를 입력해 보세요."
+  "No matches — try another keyword.": "일치하는 결과가 없습니다. 다른 검색어를 입력해 보세요.",
+  "Key, 15 letters and digits": "키(영문·숫자 15자)",
+  "Enter the 15-character key from a creator and the game goes straight to your library. Letters are not case-sensitive.": "크리에이터에게 받은 15자리 키를 입력하면 게임이 바로 라이브러리에 추가됩니다. 대소문자는 구분하지 않습니다.",
+  "Use categories to narrow down, or press / to search.": "카테고리로 좁히거나 / 키를 눌러 검색하세요.",
+  "{n} free": "{n}개 무료",
+  "Play a pick": "추천 게임 플레이",
+  "{n} games, {time} played.": "게임 {n}개, 플레이 시간 {time}.",
+  "{n} games.": "게임 {n}개.",
+  "Find in your library": "라이브러리에서 찾기",
+  "No matching games in your library.": "라이브러리에 일치하는 게임이 없습니다.",
+  "No games added yet": "아직 추가된 게임이 없습니다",
+  "Nothing on your wishlist yet.": "위시리스트가 아직 비어 있습니다."
 }

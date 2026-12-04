@@ -4819,5 +4819,16 @@
   "Players also played": "このゲームを遊んだ人はこちらもプレイ",
   "Character {n}": "{n}文字目",
   "Search games, creators, pages…": "ゲーム・クリエイター・ページを検索…",
-  "No matches — try another keyword.": "一致する項目がありません。別のキーワードをお試しください。"
+  "No matches — try another keyword.": "一致する項目がありません。別のキーワードをお試しください。",
+  "Key, 15 letters and digits": "キー（英数字15文字）",
+  "Enter the 15-character key from a creator and the game goes straight to your library. Letters are not case-sensitive.": "クリエイターから受け取った15文字のキーを入力すると、ゲームがライブラリに追加されます。大文字・小文字は区別されません。",
+  "Use categories to narrow down, or press / to search.": "カテゴリで絞り込むか、/ キーで検索してください。",
+  "{n} free": "{n}本無料",
+  "Play a pick": "おすすめを遊ぶ",
+  "{n} games, {time} played.": "{n}本のゲーム・プレイ時間 {time}。",
+  "{n} games.": "{n}本のゲーム。",
+  "Find in your library": "ライブラリ内を検索",
+  "No matching games in your library.": "ライブラリに一致するゲームはありません。",
+  "No games added yet": "まだ追加されたゲームはありません",
+  "Nothing on your wishlist yet.": "ウィッシュリストはまだ空です。"
 }

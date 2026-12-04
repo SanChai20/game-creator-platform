@@ -25,7 +25,7 @@ export function Download() {
   const version = info?.version ? t('Version {v}', '版本 {v}', { v: info.version }) : null;
 
   return (
-    <div className="hc-col" style={{ gap: 'var(--section-gap)' }}>
+    <>
       <section className="pl-hero">
         <h1 className="hc-display">{t('HearthCade on every device', '在每台设备上玩 HearthCade')}</h1>
         <p>{t('Every version opens the live HearthCade, so it is always up to date. When we change something, you get it the next time a page loads: nothing to download again.', '每个版本打开的都是线上的 HearthCade，因此始终是最新的。我们更新内容后，下次加载页面时就会生效，无需重新下载。')}</p>
@@ -64,11 +64,12 @@ export function Download() {
             <h3>{mine ? t('HearthCade for {os}', '适用于 {os} 的 HearthCade', { os: NAMES[mine] }) : t('Computers', '电脑')}</h3>
             <p>{t('Its own window and icon, opens straight into the store, and games can fill the whole screen.', '独立的窗口和图标，打开即进入商店，游戏可以全屏运行。')}</p>
             {version && <span className="hc-small" style={{ opacity: 0.78 }}>{version} · {t('Free', '免费')}</span>}
+            {mine && !ready && <span className="hc-small" style={{ opacity: 0.78 }}>{t('The first build is on its way. Check back soon.', '首个版本即将发布，请稍后再来。')}</span>}
           </div>
           {mine ? (
             <Button size="lg" href={ready ? DOWNLOAD[mine] : undefined} disabled={!ready}>
-              <Icon kind="download" />
-              {ready ? t('Download for {os}', '下载 {os} 版', { os: NAMES[mine] }) : t('The first build is on its way. Check back soon.', '首个版本即将发布，请稍后再来。')}
+              {ready && <Icon kind="download" />}
+              {ready ? t('Download for {os}', '下载 {os} 版', { os: NAMES[mine] }) : t('Coming soon', '即将推出')}
             </Button>
           ) : (
             <Button size="lg" href="#computers">{t('Computers', '电脑')}</Button>
@@ -152,7 +153,7 @@ export function Download() {
           ]} />
         </section>
       </div>
-    </div>
+    </>
   );
 }
 

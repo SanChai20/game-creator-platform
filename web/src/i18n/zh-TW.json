@@ -4840,5 +4840,16 @@
   "Players also played": "玩過的人還玩",
   "Character {n}": "第 {n} 位",
   "Search games, creators, pages…": "搜尋遊戲、創作者、頁面…",
-  "No matches — try another keyword.": "找不到結果，換個關鍵字試試。"
+  "No matches — try another keyword.": "找不到結果，換個關鍵字試試。",
+  "Key, 15 letters and digits": "兌換碼，15 位字母或數字",
+  "Enter the 15-character key from a creator and the game goes straight to your library. Letters are not case-sensitive.": "輸入創作者發放的 15 位兌換碼，遊戲會直接加入你的遊戲庫。字母不分大小寫。",
+  "Use categories to narrow down, or press / to search.": "用分類縮小範圍，或者直接按 / 搜尋。",
+  "{n} free": "{n} 款免費",
+  "Play a pick": "隨機來一款",
+  "{n} games, {time} played.": "{n} 款遊戲，已玩 {time}。",
+  "{n} games.": "{n} 款遊戲。",
+  "Find in your library": "在遊戲庫裡找",
+  "No matching games in your library.": "遊戲庫裡沒有符合的遊戲。",
+  "No games added yet": "還沒有加入的遊戲",
+  "Nothing on your wishlist yet.": "你的願望單還是空的。"
 }

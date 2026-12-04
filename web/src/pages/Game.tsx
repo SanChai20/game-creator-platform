@@ -446,7 +446,7 @@ export function Game({ slug }: { slug: string }) {
 
       {/* Main 2-column split (.pl-cols) */}
       <div className="pl-cols">
-        <div className="hc-col" style={{ gap: 'clamp(44px, 5vw, 72px)' }}>
+        <div className="hc-col" style={{ gap: 'var(--section-gap)' }}>
           {(description || controls) && (
             <section className="pl-prose" id="about">
               <h2 className="hc-display">{t('About this game', '关于这款游戏')}</h2>
@@ -475,7 +475,7 @@ export function Game({ slug }: { slug: string }) {
 
             {totalRatings > 0 && (
               <div className="pl-score" style={ks}>
-                <div className="big">{posPct !== null ? `${posPct}%` : g.rating?.toFixed(1)}</div>
+                <div className="big">{posPct !== null ? <>{posPct}<small className="pct">%</small></> : g.rating?.toFixed(1)}</div>
                 <div className="bars">
                   {[5, 4, 3, 2, 1].map((n) => {
                     const pct = totalRatings ? Math.round((data.rating_dist[n - 1] / totalRatings) * 100) : 0;
