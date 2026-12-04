@@ -1037,7 +1037,7 @@ html[data-workbench="1"] .wb-pv-btn[aria-pressed="false"]:not(:hover, :focus-vis
 .wb-idle-h { margin: 0; font: 700 clamp(20px, 2.4vw, 24px)/1.2 var(--font-display); letter-spacing: -.015em; }
 .wb-idle-sub { margin: 0; color: var(--text-2); font-size: var(--fs-sm); line-height: 1.55; }
 .wb-startcmd.compact { gap: 12px; }
-.wb-startcmd.compact .code { padding: 14px 86px 14px 16px; }
+.wb-startcmd.compact .code { padding: 10px 10px 10px 16px; }
 .wb-cmd-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .wb-cmd-src { font-size: var(--fs-xs); color: var(--text-3); text-decoration: none; white-space: nowrap; transition: color var(--dur-fast); }
 .wb-cmd-src:hover { color: var(--text); text-decoration: underline; }

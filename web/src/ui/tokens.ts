@@ -257,8 +257,10 @@ const shared: Record<string, string | number> = {
   key: '#e8512a', 'on-key': '#ffffff', 'key-rgb': '232 81 42',
   // Play density tokens
   'fs-base': '16px', 'btn-h': '56px', 'btn-h-sm': '44px', 'btn-h-lg': '68px',
-  'ctrl-h': '52px', 'row-h': '64px', 'card-pad': '28px',
-  'section-gap': 'clamp(24px, 3vw, 40px)',
+  'ctrl-h': '52px', 'row-h': '64px', 'card-pad': 'clamp(24px, 2.6vw, 32px)',
+  'section-gap': 'clamp(56px, 6vw, 96px)',
+  // One spacing scale: column gutter, caption-row gap, and head-to-content gap
+  'grid-gap': 'clamp(16px, 1.8vw, 24px)', 'grid-row-gap': 'clamp(32px, 3.2vw, 48px)', 'sec-inner': '32px',
   'r-card': 'var(--r-lg)', 'r-btn': 'var(--r-pill)', 'r-ctrl': 'var(--r-md)',
 };
 
@@ -267,7 +269,8 @@ const creatorDensity: Record<string, string | number> = {
   'font-display': creatorFont.display, 'font-sans': creatorFont.sans, 'font-mono': creatorFont.mono,
   'wdth-display': '100%',
   'fs-base': '15px', 'btn-h': '44px', 'btn-h-sm': '36px', 'btn-h-lg': '52px',
-  'ctrl-h': '44px', 'row-h': '56px', 'card-pad': '24px', 'section-gap': '40px',
+  'ctrl-h': '44px', 'row-h': '56px', 'card-pad': '28px', 'section-gap': '48px',
+  'grid-gap': '20px', 'grid-row-gap': '28px', 'sec-inner': '20px',
   'r-card': 'var(--r-md)', 'r-btn': '12px', 'r-ctrl': '12px',
   'nav-h': '64px', 'side-w': '256px',
 };
@@ -281,6 +284,7 @@ const wbLegacyShared: Record<string, string | number> = {
   'sp-1': '4px', 'sp-2': '8px', 'sp-3': '12px', 'sp-4': '16px', 'sp-5': '24px', 'sp-6': '32px', 'sp-7': '48px', 'sp-8': '64px', 'sp-9': '96px', 'sp-10': '128px', 'sp-11': '144px',
   'r-xs': '6px', 'r-sm': '8px', 'r-md': '12px', 'r-lg': '16px', 'r-xl': '18px', 'r-2xl': '24px', 'r-card': '18px', 'r-btn': '999px', 'r-ctrl': '8px',
   'btn-h': '40px', 'btn-h-sm': '32px', 'btn-h-lg': '48px', 'ctrl-h': '40px', 'row-h': '48px', 'card-pad': '24px', 'section-gap': '48px',
+  'grid-gap': '16px', 'grid-row-gap': '32px', 'sec-inner': '16px',
   ease: 'cubic-bezier(0.23, 1, 0.32, 1)', 'dur-fast': '150ms', dur: '220ms', 'dur-slow': '360ms',
   wrap: '1320px', 'nav-h': '74px',
 };

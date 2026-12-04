@@ -125,6 +125,45 @@ export function Game({ slug }: { slug: string }) {
   useEffect(() => { setWished(!!data?.wished); }, [data?.wished]);
   useEffect(() => { if (data?.game?.title) document.title = `${data.game.title} · ${config.settings.brand_name}`; }, [data?.game?.title, config.settings.brand_name]);
 
+  type GameTab = 'about' | 'reviews' | 'community' | 'more';
+  const hashTab = (): GameTab => {
+    const h = typeof location !== 'undefined' ? location.hash.slice(1) : '';
+    return h === 'reviews' || h === 'community' || h === 'more' ? h : 'about';
+  };
+  const [activeTab, setActiveTab] = useState<GameTab>(hashTab);
+  const tabLockRef = useRef(0);
+  const pickTab = (id: GameTab) => { setActiveTab(id); tabLockRef.current = Date.now() + 800; };
+  useEffect(() => { setActiveTab(hashTab()); }, [slug]);
+
+  const liveStatus = data?.game?.status === 'live';
+  useEffect(() => {
+    if (!data) return;
+    const ids: GameTab[] = liveStatus ? ['about', 'reviews', 'community', 'more'] : ['about', 'reviews', 'more'];
+    const update = () => {
+      if (Date.now() < tabLockRef.current) return;
+      const els = ids.map((id) => ({ id, el: document.getElementById(id) })).filter((x): x is { id: GameTab; el: HTMLElement } => !!x.el);
+      if (!els.length) return;
+      if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 24) {
+        setActiveTab(els[els.length - 1].id);
+        return;
+      }
+      let cur = els[0].id;
+      for (const { id, el } of els) {
+        if (el.getBoundingClientRect().top <= 128) cur = id;
+      }
+      setActiveTab(cur);
+    };
+    let raf = 0;
+    const onScroll = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; update(); }); };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('hashchange', update);
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('hashchange', update);
+    };
+  }, [data, liveStatus]);
+
   const [url, setUrl] = useState<string | null>(null), stage = useRef<StageCtl>(null), session = useRef<string | null>(null), ticket = useRef<string | null>(null);
   const pendingLaunch = useRef<{ slug: string; key: string; at: number } | null>(null);
   const [giftMode, setGiftMode] = useState<{ mode: 'give' | 'ask'; to?: string } | null>(null);
@@ -446,15 +485,15 @@ export function Game({ slug }: { slug: string }) {
 
       {/* Sticky section pills (.pl-gtabs) */}
       <nav className="pl-gtabs" aria-label={t('Game sections', '游戏页导航')}>
-        <a href="#about" aria-current="true">{t('About', '介绍')}</a>
-        <a href="#reviews">{t('Reviews', '评价')}</a>
-        {live && <a href="#community">{t('Community', '社区')}</a>}
-        <a href="#more">{t('More', '更多')}</a>
+        <a href="#about" aria-current={activeTab === 'about' ? 'true' : undefined} onClick={() => pickTab('about')}>{t('About', '介绍')}</a>
+        <a href="#reviews" aria-current={activeTab === 'reviews' ? 'true' : undefined} onClick={() => pickTab('reviews')}>{t('Reviews', '评价')}</a>
+        {live && <a href="#community" aria-current={activeTab === 'community' ? 'true' : undefined} onClick={() => pickTab('community')}>{t('Community', '社区')}</a>}
+        <a href="#more" aria-current={activeTab === 'more' ? 'true' : undefined} onClick={() => pickTab('more')}>{t('More', '更多')}</a>
       </nav>
 
       {/* Main 2-column split (.pl-cols) */}
       <div className="pl-cols">
-        <div className="hc-col" style={{ gap: 'var(--section-gap)' }}>
+        <div id={description || controls ? undefined : 'about'} className="hc-col" style={{ gap: 'var(--section-gap)' }}>
           {(description || controls) && (
             <section className="pl-prose" id="about">
               <h2 className="hc-display">{t('About this game', '关于这款游戏')}</h2>

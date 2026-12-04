@@ -24,7 +24,7 @@ body.ap { min-height: 100svh; }
   gap: 18px; padding: 20px 14px; overflow-y: auto; min-width: 0;
 }
 .ap-side > * { min-width: 0; }
-.ap-side .hc-mark { padding: 8px 10px; font-size: 17px; gap: 8px; }
+.ap-side .hc-mark { padding: 8px 12px; font-size: 17px; gap: 8px; }
 .ap-side .hc-mark small { padding: 5px 8px; font-size: 12px; }
 @media (width > 960px) {
   .ap-creator-shell .ap-side { padding-block-start: calc((var(--ap-top-height) - var(--btn-h)) / 2); }
@@ -63,19 +63,19 @@ body.ap { min-height: 100svh; }
 .ap-nav a .ext { margin-left: auto; width: 15px; height: 15px; color: var(--text-3); }
 
 .ap-me { display: grid; gap: 10px; }
-.ap-me .who { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 14px; width: 100%; text-align: left; }
+.ap-me .who { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-radius: 14px; width: 100%; text-align: left; }
 .ap-me .who:hover { background: var(--fill); }
 .ap-me .who b { display: block; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ap-me .who small { color: var(--text-3); font-size: 12.5px; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ap-me .who-info { min-width: 0; flex: 1; }
-.ap-me-tools { display: flex; align-items: center; gap: 8px; padding-left: 6px; flex-wrap: wrap; }
+.ap-me-tools { display: flex; align-items: center; gap: 8px; padding-left: 12px; flex-wrap: wrap; }
 .ap-creator-shell .ap-me { grid-template-columns: minmax(0, 1fr); }
 .ap-creator-shell .ap-me .who { box-sizing: border-box; }
 .ap-creator-shell .ap-me .hc-menu { grid-template-columns: minmax(0, 1fr); width: 100%; min-width: 0; overflow-wrap: anywhere; }
 .ap-creator-shell .ap-me .hc-menu a, .ap-creator-shell .ap-me .hc-menu button { padding-block: 8px; text-align: left; }
 
 /* ---- Main workspace --------------------------------------------------------------------------- */
-.ap-main { min-width: 0; padding: 0 clamp(16px, 3vw, 48px) 80px; }
+.ap-main { min-width: 0; padding: 0 clamp(20px, 3.2vw, 56px) 96px; }
 .ap-top { display: flex; align-items: center; gap: 12px; height: var(--ap-top-height); }
 .ap-crumbs { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--text-3); font-weight: 560; font-size: 14px; white-space: nowrap; overflow: hidden; }
 .ap-crumbs a:hover { color: var(--text); }
@@ -97,7 +97,7 @@ body.ap { min-height: 100svh; }
 /* a page's own top-level wrapper keeps the page rhythm (section gap), like children of .ap-page in the design */
 .ap-flow { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--section-gap, 40px); align-content: start; min-width: 0; }
 .ap-flow > * { min-width: 0; }
-.ap-head { display: flex; align-items: flex-end; gap: 16px 24px; flex-wrap: wrap; padding-top: 16px; }
+.ap-head { display: flex; align-items: flex-end; gap: 16px 24px; flex-wrap: wrap; padding-top: 24px; }
 .ap-head h1 { font: 760 clamp(32px, 3.4vw, 46px)/1.05 var(--font-sans); letter-spacing: -.03em; }
 .ap-head p { color: var(--text-2); font-size: 16px; margin-top: 10px; max-width: 62ch; }
 .ap-head .acts { display: flex; gap: 10px; margin-left: auto; flex-wrap: wrap; }
@@ -116,7 +116,7 @@ body.ap { min-height: 100svh; }
   .ap-project-identity[data-stacked] h1 { display: inline; margin-inline-end: 10px; font-size: clamp(24px, 7vw, 32px); }
   .ap-project-identity[data-stacked] .hc-badge { vertical-align: middle; }
 }
-.ap-sec { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
+.ap-sec { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sec-inner, 16px); min-width: 0; }
 .ap-sec > header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .ap-sec > header h2 { font: 700 20px/1.2 var(--font-sans); letter-spacing: -.015em; }
 .ap-sec > header p { color: var(--text-2); font-size: 14px; flex-basis: 100%; margin-top: -8px; }
@@ -135,27 +135,27 @@ body.ap { min-height: 100svh; }
 .ap-creator-shell .hc-seg button { min-height: calc(var(--btn-h-sm) - 4px); }
 
 /* ---- Grids, Panels, Project Cards, Lists ------------------------------------------------------ */
-.ap-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 184px), 1fr)); gap: 12px; }
+.ap-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 184px), 1fr)); gap: var(--grid-gap, 12px); }
 .ap-stats.cols-3 { grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
 .ap-stats.cols-4 { grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); }
 .ap-stats .hc-stat .v, .ap-stats .stat-v { font-size: 30px; }
-.ap-split { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.ap-split { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: var(--grid-gap, 16px); align-items: start; }
 .ap-split > * { min-width: 0; }
 .ap-split.even { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 .ap-split.side { grid-template-columns: minmax(0, 1fr) 340px; }
 @media (max-width: 1100px) { .ap-split, .ap-split.even, .ap-split.side { grid-template-columns: minmax(0, 1fr); } }
-.ap-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 16px; }
-.ap-panel { display: grid; gap: 18px; padding: var(--card-pad); border-radius: var(--r-xl); background: var(--surface); align-content: start; min-width: 0; }
+.ap-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: var(--grid-gap, 16px); }
+.ap-panel { display: grid; gap: 20px; padding: var(--card-pad); border-radius: var(--r-xl); background: var(--surface); align-content: start; min-width: 0; }
 .ap-panel > header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .ap-panel > header h3 { font: 680 17px/1.3 var(--font-sans); }
 .ap-panel > header .hc-spacer { min-width: 0; }
 .ap-panel > p { color: var(--text-2); }
 
-.ap-pcard { display: grid; gap: 16px; padding: 14px 14px 20px; border-radius: var(--r-xl); background: var(--surface); transition: background-color var(--dur-fast), transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease); text-align: left; }
+.ap-pcard { display: grid; gap: 16px; padding: 16px 16px 24px; border-radius: var(--r-xl); background: var(--surface); transition: background-color var(--dur-fast), transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease); text-align: left; }
 button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; width: 100%; }
 .ap-pcard:hover { transform: translateY(-2px); box-shadow: var(--shadow-2); }
 .ap-pcard .hc-cover { border-radius: 14px; }
-.ap-pcard .b { display: grid; gap: 8px; padding: 0 6px; }
+.ap-pcard .b { display: grid; gap: 8px; padding: 0; }
 .ap-pcard .b b { font-weight: 680; font-size: 16.5px; }
 .ap-pcard .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; color: var(--text-3); font-size: 13.5px; }
 .ap-creator-shell .ap-pcard { grid-template-columns: minmax(0, 1fr); }
@@ -168,7 +168,7 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 .ap-pcard.new i svg { width: 26px; height: 26px; }
 
 .ap-list { display: grid; }
-.ap-list > * { display: flex; align-items: center; gap: 14px; min-height: 60px; padding: 10px 4px; border-top: 1px solid var(--line); min-width: 0; }
+.ap-list > * { display: flex; align-items: center; gap: 16px; min-height: 60px; padding: 12px 0; border-top: 1px solid var(--line); min-width: 0; }
 .ap-list > *:first-child { border-top: 0; }
 .ap-list b { display: block; font-weight: 620; }
 .ap-list small { color: var(--text-3); font-size: 13px; }
@@ -228,8 +228,8 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 .ap-steps .r { margin-left: auto; }
 
 /* ---- Forms, Save bar, Swatch picker, Threads -------------------------------------------------- */
-.ap-form { display: grid; gap: 22px; }
-.ap-form .two { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+.ap-form { display: grid; gap: 20px; }
+.ap-form .two { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
 @media (max-width: 720px) { .ap-form .two { grid-template-columns: 1fr; } }
 
 .ap-swatches { display: flex; flex-wrap: wrap; gap: 10px; }
@@ -249,7 +249,7 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 }
 .ap-savebar span, .savebar span { margin-right: auto; font-weight: 600; }
 
-.ap-thread { display: grid; gap: 14px; padding: 22px; border-radius: var(--r-xl); background: var(--surface); }
+.ap-thread { display: grid; gap: 16px; padding: 24px; border-radius: var(--r-xl); background: var(--surface); }
 .ap-thread header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .ap-thread header b { display: block; font-weight: 650; }
 .ap-thread header small { color: var(--text-3); font-size: 13px; }
@@ -321,7 +321,7 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
   .ap-doc .ap-list .r { margin-inline-start: 0; text-align: start; }
 }
 
-.ap-skill { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr auto; min-width: 0; gap: 14px; padding: 22px; border-radius: var(--r-xl); background: var(--surface); transition: transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease); }
+.ap-skill { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr auto; min-width: 0; gap: 16px; padding: 24px; border-radius: var(--r-xl); background: var(--surface); transition: transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease); }
 .ap-skill:hover { transform: translateY(-2px); box-shadow: var(--shadow-2); }
 .ap-skill header { display: flex; align-items: start; gap: 12px; }
 .ap-skill header .hc-thumb { width: 64px; border-radius: 12px; }
@@ -341,7 +341,7 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
   padding-bottom: max(20px, env(safe-area-inset-bottom));
 }
 .ap-main:has(> .ap-console-footer) > .ap-page { align-content: start; }
-.ap-console-footer { width: min(1280px, 100%); margin: 40px auto 0; padding-top: 20px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 12px 28px; color: var(--text-3); font-size: 14px; }
+.ap-console-footer { width: min(1280px, 100%); margin: 48px auto 0; padding-top: 24px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 12px 28px; color: var(--text-3); font-size: 14px; }
 .ap-console-footer nav { display: flex; flex-wrap: wrap; gap: 10px 20px; }
 .ap-console-footer a { color: var(--text-2); font-weight: 600; }
 .ap-console-footer a:hover { text-decoration: underline; }
@@ -349,8 +349,8 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 /* ---- Shared information cards & admin sign-in header --------------------------------------- */
 .ap-landtop { display: flex; align-items: center; gap: 8px; min-height: 84px; width: min(1280px, 100%); margin-inline: auto; padding-inline: var(--gut); }
 .ap-landtop .r { margin-left: auto; display: flex; gap: 10px; align-items: center; }
-.ap-feats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 16px; }
-.ap-feat { display: grid; gap: 14px; padding: 32px; border-radius: var(--r-xl); background: var(--surface); align-content: start; }
+.ap-feats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: var(--grid-gap, 16px); }
+.ap-feat { display: grid; gap: 16px; padding: 32px; border-radius: var(--r-xl); background: var(--surface); align-content: start; }
 .ap-feat .ap-ic { width: 52px; height: 52px; border-radius: 16px; }
 .ap-feat .ap-ic svg { width: 24px; height: 24px; }
 .ap-feat h3 { font: 700 21px/1.25 var(--font-sans); letter-spacing: -.015em; }
@@ -369,9 +369,9 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 }
 
 /* ---- License & Centered Creator/Admin Pages --------------------------------------------------- */
-.ap-license { display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: 16px; align-items: start; }
+.ap-license { display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: var(--grid-gap, 16px); align-items: start; }
 .ap-license > * { min-width: 0; }
-.ap-price { display: grid; gap: 22px; padding: 36px; border-radius: var(--r-2xl); background: var(--text); color: var(--on-text); }
+.ap-price { display: grid; gap: 24px; padding: 36px; border-radius: var(--r-2xl); background: var(--text); color: var(--on-text); }
 .ap-price .v { font: 780 72px/1 var(--font-sans); letter-spacing: -.05em; font-variant-numeric: tabular-nums; }
 .ap-price .v small { font-size: 18px; font-weight: 600; letter-spacing: 0; opacity: .6; margin-left: 6px; }
 .ap-price ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 12px; }
@@ -384,7 +384,7 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 .ap-creator-shell .ap-license .ap-list .r { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
 @media (max-width: 1000px) { .ap-license { grid-template-columns: minmax(0, 1fr); } }
 
-.ap-center { display: grid; justify-items: center; text-align: center; gap: 22px; padding: 64px 0; }
+.ap-center { display: grid; justify-items: center; text-align: center; gap: 24px; padding: 64px 0; }
 .ap-center h1 { font: 760 clamp(32px, 3.6vw, 48px)/1.08 var(--font-sans); letter-spacing: -.03em; }
 .ap-center p { color: var(--text-2); max-width: 50ch; }
 .ap-center .ap-panel { width: min(520px, 100%); text-align: left; }
@@ -429,7 +429,7 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 .set-row .switch { justify-self: end; }
 @media (max-width: 620px) { .set-row { grid-template-columns: minmax(0, 1fr); gap: 10px; } .set-row .switch { justify-self: start; } }
 
-.way-pick { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.way-pick { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 12px; }
 .way-pick button { display: grid; align-content: start; gap: 4px; padding: 16px; border-radius: 16px; background: var(--fill); color: var(--text); text-align: left; cursor: pointer; transition: background-color var(--dur-fast); }
 .way-pick button:hover { background: var(--fill-2); }
 .way-pick button.on { background: var(--accent-wash); }

@@ -80,7 +80,7 @@ a.sig:hover { color: var(--text); }
 mark, .hl { background: none; color: var(--accent-text); font-weight: 650; }
 .route { animation: hc-route-in var(--dur-slow) var(--ease-enter) backwards; }
 /* The route frame sits between the page grid and its sections: it carries the same grid and gap, so the
-   sections of a page get the design's section gap (play: clamp(88px, 10vw, 152px), creator: 40px). */
+   sections of a page get the section gap (play: clamp(56px, 6vw, 96px), creator: 48px). */
 .pl-main > .route, .ap-page > .route { display: grid; gap: inherit; grid-template-columns: minmax(0, 1fr); align-content: start; min-width: 0; }
 .pl-main > .route > *, .ap-page > .route > * { min-width: 0; }
 @keyframes hc-route-in { from { opacity: 0; transform: translateY(6px); } }
@@ -520,10 +520,12 @@ html.game-open #root .toast, html.game-open #root .hc-toasts { visibility: visib
 @keyframes hc-toast-in { from { opacity: 0; transform: translate(-50%, -14px) scale(.96); } }
 
 /* ---- Code block, Steps, Ticks, Pager, Scope --------------------------------------------------- */
-.code { position: relative; padding: 18px 96px 18px 20px; border-radius: 16px; background: #15161a; color: #e6e7ea; font: 450 13.5px/1.65 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
-.code .copy { position: absolute; top: 10px; right: 12px; --b-bg: rgb(255 255 255 / .12); --b-fg: #fff; --b-hover: rgb(255 255 255 / .22); }
+/* The command and its Copy button share one flex row: the button sits at the right edge, centred, with an even inset. */
+.code.code { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 12px 12px 12px 20px; border-radius: 16px; background: #15161a; color: #e6e7ea; font: 450 13.5px/1.65 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+.code > span { flex: 1 1 18ch; min-width: 0; display: block; }
+.code .copy { position: relative; flex: none; margin-left: auto; --b-bg: rgb(255 255 255 / .12); --b-fg: #fff; --b-hover: rgb(255 255 255 / .22); --wb-small-button-fill: rgb(255 255 255 / .12); --wb-small-button-hover: rgb(255 255 255 / .22); --wb-small-button-inset: 0px; }
 .code .copy.done { --b-fg: var(--good); }
-@media (max-width: 560px) { .code { padding: 54px 16px 16px; } }
+@media (max-width: 560px) { .code.code { padding: 12px 12px 12px 16px; } }
 
 .steps { list-style: none; padding: 0; display: grid; gap: 14px; counter-reset: step; }
 .steps li { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 12px; align-items: start; counter-increment: step; color: var(--text-2); }

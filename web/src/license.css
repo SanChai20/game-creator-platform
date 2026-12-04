@@ -1,8 +1,8 @@
 /* The two purchase options share the same layout in either theme. */
 .lic-offers {
-  width: min(100%, 54rem);
-  margin-inline: auto;
-  gap: clamp(20px, 3vw, 32px);
+  width: 100%;
+  margin-inline: 0;
+  gap: var(--sec-inner, clamp(20px, 3vw, 32px));
 }
 .lic-plans {
   display: grid;
