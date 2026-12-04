@@ -185,7 +185,7 @@ function OsCard({ os, ready, here }: { os: DesktopOs; ready: boolean; here: bool
           <Icon kind="download" />
           {os === 'windows' ? t('Download installer (.exe)', '下载安装程序（.exe）') : os === 'mac' ? t('Download disk image (.dmg)', '下载磁盘映像（.dmg）') : t('Download AppImage', '下载 AppImage')}
         </Button>
-        {os === 'linux' && <Button variant="ghost" href={ready ? DOWNLOAD['linux-deb'] : undefined} disabled={!ready}>{t('Download .deb', '下载 .deb')}</Button>}
+        {os === 'linux' && <Button variant="secondary" href={ready ? DOWNLOAD['linux-deb'] : undefined} disabled={!ready}>{t('Download .deb', '下载 .deb')}</Button>}
       </div>
       <p className="hc-small">{t('The first time you open it', '第一次打开时')}</p>
       <Steps items={steps} />

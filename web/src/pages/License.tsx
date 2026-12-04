@@ -183,7 +183,7 @@ function MyLicense() {
 
       <section className="ap-sec">
         <header><h2>{t('What your license opens', '你的许可包含')}</h2></header>
-        <div className="ap-feats" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))' }}>
+        <div className="ap-feats">
           {opens.map(([icon, to, title, text]) => (
             <Link key={to} to={to} className="ap-feat">
               <span className="ap-ic accent"><Icon kind={icon} /></span>
@@ -198,7 +198,7 @@ function MyLicense() {
 }
 
 const FeatureOutline = () => (
-  <div className="ap-feats" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))' }}>
+  <div className="ap-feats">
     {[0, 1, 2, 3].map((i) => (
       <div className="ap-feat" key={i}>
         <Sk kind="box" className="ap-ic" />

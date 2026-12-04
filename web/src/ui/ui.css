@@ -58,6 +58,8 @@ a.sig:hover { color: var(--text); }
 .hc-row.wrap, .wrapx, .wrap-row { flex-wrap: wrap; }
 .hc-col, .stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-content: start; min-width: 0; }
 .hc-col > *, .stack > * { min-width: 0; }
+/* A segmented control in a column keeps its own width instead of stretching into an empty track. */
+:is(.hc-col, .stack) > :is(.hc-seg, .seg):not(.block) { justify-self: start; width: max-content; max-width: 100%; }
 .stack.s { gap: 8px; }
 .stack.l { gap: 28px; }
 .stack.xl { gap: clamp(40px, 5vw, 72px); }
@@ -545,6 +547,7 @@ a.pg:hover, button.pg:hover { background: var(--fill); }
 .pg-of { display: none; color: var(--text-3); font-size: 13px; }
 .pager-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--line); }
 .pager.compact .pg { min-width: 32px; height: 32px; padding: 0 6px; font-size: 13px; }
+.pager-bar > .pager, .list-foot > .pager { margin-top: 0; }
 @media (max-width: 620px) { .pg-nums { display: none; } .pg-of { display: inline; } .list-foot, .pager-bar { justify-content: center; } }
 
 .scope-box { display: grid; gap: 10px; padding: 16px; border-radius: var(--r-card); background: var(--fill); }
