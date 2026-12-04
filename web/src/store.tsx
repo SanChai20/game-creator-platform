@@ -28,7 +28,7 @@ export function useGenres() {
 export function SectionHead({ title, note, to, more, children, extra, live }: { n?: string; title: ReactNode; note?: ReactNode; to?: string; more?: ReactNode; children?: ReactNode; extra?: ReactNode; live?: boolean }) {
   return (
     <header className="pl-head">
-      <h2 className="hc-display">{live && <i className="live-dot" aria-hidden="true" style={{ marginRight: 10 }} />}{title}</h2>
+      <h2 className="hc-display">{live && <i className="live-dot" aria-hidden="true" />}{title}</h2>
       <span className="hc-spacer" />
       {children}
       {extra}
@@ -166,7 +166,7 @@ export function Spotlight({ games }: { games: GameCard[]; stats?: StoreStats }) 
             <span>{price(g.price_cents)}</span>
             {!!trial && <span>{trialLabel(trial, true)}</span>}
           </div>
-          <h1 className="hc-display" style={{ '--title-em': longestWord * 0.76 } as CSSProperties}>{g.title}</h1>
+          <h1 className="hc-display" style={{ '--title-em': longestWord * 0.98 } as CSSProperties}>{g.title}</h1>
           {blurb(g) && <p>{blurb(g)}</p>}
           <div className="acts">
             <Button to={g.price_cents > 0 ? to : `${to}?play=1`} variant="onkey" size="lg" icon={<Icon kind="play" />}>
@@ -368,11 +368,13 @@ export function Cartridge({ g, large }: { g: Genre; large?: boolean }) {
 
 export function Cartridges({ list, title, to, max = 6 }: { n?: string; list: Genre[]; title?: ReactNode; to?: string; max?: number; compact?: boolean }) {
   if (!list.length) return null;
+  // A count that fills whole rows of three (or two on phones) is laid out as an even grid, so no cell is left empty.
+  const shown = list.slice(0, max), even = shown.length % 6 === 0;
   return (
     <section className="pl-sec">
       <SectionHead title={title || t('Browse by mood', '按心情找')} to={to ?? '/categories'} more={t('All categories', '全部分类')} />
-      <div className="pl-tiles">
-        {list.slice(0, max).map((g, idx) => <Cartridge key={g.tag} g={g} large={idx === 0} />)}
+      <div className={'pl-tiles' + (even ? ' is-even' : '')}>
+        {shown.map((g, idx) => <Cartridge key={g.tag} g={g} large={!even && idx === 0} />)}
       </div>
     </section>
   );

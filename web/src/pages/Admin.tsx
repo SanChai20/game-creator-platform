@@ -231,7 +231,7 @@ function Settings() {
                   ) : (
                     <div className="hc-row" style={{ gap: 8 }}>
                       {d.type === 'cents' && <span className="hc-mute">$</span>}
-                      <Input style={{ width: 160 }} mono={d.type !== 'text'} inputMode={d.type === 'text' ? 'text' : 'decimal'} value={v as string} onChange={(e) => setDraft({ ...draft, [k]: e.target.value })} />
+                      <Input style={{ width: d.type === 'text' ? 'min(280px, 60vw)' : 160 }} mono={d.type !== 'text'} inputMode={d.type === 'text' ? 'text' : 'decimal'} value={v as string} onChange={(e) => setDraft({ ...draft, [k]: e.target.value })} />
                       {d.type === 'bytes' && <span className="hc-mute">MB</span>}
                     </div>
                   )}

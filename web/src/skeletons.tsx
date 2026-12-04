@@ -60,7 +60,7 @@ export const SkPosterRail = ({ title }: { title: ReactNode }) => (
 
 /** Category tiles in Key Colour .pl-tiles shape. */
 export const SkTiles = ({ n = 12, big }: { n?: number; big?: boolean }) => (
-  <Skeleton className="pl-tiles">
+  <Skeleton className={'pl-tiles' + (!big && n % 6 === 0 ? ' is-even' : '')}>
     {times(n).map((i) => <SkTile key={i} large={big && (i === 0 || i === 5)} />)}
   </Skeleton>
 );

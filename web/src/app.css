@@ -133,12 +133,52 @@ body.ap { min-height: 100svh; }
 }
 .ap-creator-shell .ap-subnav a { min-height: 38px; }
 .ap-creator-shell .hc-seg button { min-height: calc(var(--btn-h-sm) - 4px); }
+@media (max-width: 600px) {
+  /* Phones: page tabs stay one tidy row that scrolls sideways, instead of wrapping into ragged lines. */
+  .ap-creator-shell .ap-subnav { flex-wrap: nowrap; overflow-x: auto; width: 100%; scrollbar-width: none; }
+  .ap-creator-shell .ap-subnav::-webkit-scrollbar { display: none; }
+  .ap-creator-shell .ap-subnav a { white-space: nowrap; }
+}
 
 /* ---- Grids, Panels, Project Cards, Lists ------------------------------------------------------ */
 .ap-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 184px), 1fr)); gap: var(--grid-gap, 12px); }
+/* Known counts fill whole rows: 4 and 5 in one row, 6 as two rows of three, 8 as two of four. */
+@media (min-width: 901px) {
+  .ap-stats:has(> :nth-child(3):last-child) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .ap-stats:has(> :nth-child(4):last-child), .ap-stats:has(> :nth-child(8):last-child) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .ap-stats:has(> :nth-child(5):last-child) { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .ap-stats:has(> :nth-child(6):last-child) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  /* Seven: four on the first row, three wider ones on the second. */
+  .ap-stats:has(> :nth-child(7):last-child) { grid-template-columns: repeat(12, minmax(0, 1fr)); }
+  .ap-stats:has(> :nth-child(7):last-child) > :nth-child(-n + 4) { grid-column: span 3; }
+  .ap-stats:has(> :nth-child(7):last-child) > :nth-child(n + 5) { grid-column: span 4; }
+}
+@media (min-width: 601px) and (max-width: 900px) {
+  .ap-stats:has(> :nth-child(4):last-child), .ap-stats:has(> :nth-child(8):last-child) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ap-stats:has(> :nth-child(3):last-child), .ap-stats:has(> :nth-child(6):last-child) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .ap-stats:has(> :nth-child(5):last-child) { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .ap-stats:has(> :nth-child(5):last-child) > :nth-child(-n + 3) { grid-column: span 2; }
+  .ap-stats:has(> :nth-child(5):last-child) > :nth-child(n + 4) { grid-column: span 3; }
+}
 .ap-stats.cols-3 { grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
 .ap-stats.cols-4 { grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); }
 .ap-stats .hc-stat .v, .ap-stats .stat-v { font-size: 30px; }
+@media (max-width: 600px) {
+  /* Phones: figures two a row; an odd last one takes the whole row so the grid ends square. */
+  .ap-stats, .ap-stats.cols-3, .ap-stats.cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .ap-stats > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .ap-stats .hc-stat .v, .ap-stats .stat-v { font-size: 24px; }
+  .ap-head .acts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); width: 100%; margin-left: 0; }
+  .ap-head .acts > .hc-btn { width: 100%; }
+  .ap-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .ap-cards .ap-pcard { gap: 10px; padding: 8px 8px 14px; border-radius: var(--r-lg); }
+  .ap-cards .ap-pcard .hc-cover { border-radius: 10px; }
+  .ap-cards .ap-pcard .b { padding-inline: 4px; gap: 6px; }
+  .ap-cards .ap-pcard .b b { font-size: 15px; }
+  .ap-cards .ap-pcard .row { font-size: 12.5px; gap: 4px 6px; }
+  .ap-cards .ap-pcard-title { font-size: 18px; }
+  .ap-cards .ap-pcard.new { min-height: 0; }
+}
 .ap-split { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: var(--grid-gap, 16px); align-items: start; }
 .ap-split > * { min-width: 0; }
 .ap-split.even { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
@@ -350,11 +390,21 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 .ap-landtop { display: flex; align-items: center; gap: 8px; min-height: 84px; width: min(1280px, 100%); margin-inline: auto; padding-inline: var(--gut); }
 .ap-landtop .r { margin-left: auto; display: flex; gap: 10px; align-items: center; }
 .ap-feats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: var(--grid-gap, 16px); }
+/* Four features: one row when there is room, otherwise two rows of two, never three and one. */
+.ap-feats:has(> :nth-child(4):last-child) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (min-width: 1180px) { .ap-feats:has(> :nth-child(4):last-child) { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 .ap-feat { display: grid; gap: 16px; padding: 32px; border-radius: var(--r-xl); background: var(--surface); align-content: start; }
 .ap-feat .ap-ic { width: 52px; height: 52px; border-radius: 16px; }
 .ap-feat .ap-ic svg { width: 24px; height: 24px; }
 .ap-feat h3 { font: 700 21px/1.25 var(--font-sans); letter-spacing: -.015em; }
 .ap-feat p { color: var(--text-2); }
+@media (max-width: 600px) {
+  .ap-feats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .ap-feat { gap: 10px; padding: 18px; border-radius: var(--r-lg); }
+  .ap-feat h3 { font-size: 16px; }
+  .ap-feat p { font-size: 13.5px; }
+  .ap-feat .ap-ic { width: 40px; height: 40px; border-radius: 12px; }
+}
 @media (760px < width <= 1040px) {
   .ap-landtop { flex-wrap: wrap; padding-block: 12px; }
 }
@@ -369,7 +419,8 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 }
 
 /* ---- License & Centered Creator/Admin Pages --------------------------------------------------- */
-.ap-license { display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: var(--grid-gap, 16px); align-items: start; }
+.ap-license { display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: var(--grid-gap, 16px); align-items: stretch; }
+.ap-license > .ap-price { align-content: space-between; }
 .ap-license > * { min-width: 0; }
 .ap-price { display: grid; gap: 24px; padding: 36px; border-radius: var(--r-2xl); background: var(--text); color: var(--on-text); }
 .ap-price .v { font: 780 72px/1 var(--font-sans); letter-spacing: -.05em; font-variant-numeric: tabular-nums; }

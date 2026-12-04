@@ -128,6 +128,10 @@ export function Catalogue({ pinned, base = '/browse', genres: own, head, pending
               </Chip>
             ))}
           </div>
+        </div>
+
+        <div className="pl-toolbar">
+          <SearchBox initial={search} onSubmit={(s) => set({ q: s || null })} />
           <div className="pl-filter-actions">
             <label className="hc-switch">
               <input type="checkbox" checked={priceF === 'free'} onChange={(e) => set({ price: e.target.checked ? 'free' : null })} />
@@ -143,11 +147,7 @@ export function Catalogue({ pinned, base = '/browse', genres: own, head, pending
               {t('Filters', '筛选')}{active.length > 0 ? ` (${active.length})` : ''}
             </Button>
           </div>
-        </div>
-
-        <div className="hc-row wrap" style={{ gap: 12 }}>
-          <SearchBox initial={search} onSubmit={(s) => set({ q: s || null })} />
-          <span className="hc-mute hc-small hc-num" aria-live="polite">
+          <span className="pl-count-note hc-mute hc-small hc-num" aria-live="polite">
             {busy && !matched ? t('Searching…', '搜索中…')
               : error && !matched ? t('Could not load games', '未能加载游戏列表')
               : total ? t('{from}–{to} of {total} games', '第 {from}–{to} 款，共 {total} 款', { from: num(from), to: num(to), total: num(total) })
