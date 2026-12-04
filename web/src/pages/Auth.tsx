@@ -5,7 +5,7 @@ import { announceAuth } from '../account-sync';
 import { api, ApiError, shown, Link, navigate, num, query, t, useApp, useData, type GameCard } from '../lib';
 import { currentSite, siteUrl } from '../site';
 import { BrandMark, Button, Eyebrow, Field, Icon, Input, keyStyle, Notice } from '../ui';
-import { SkBtn, SkLines, SkT } from '../ui/skeleton';
+import { Skeleton, SkBtn, SkLines, SkT } from '../ui/skeleton';
 import { getPasskey, passkeyAutofill, passkeyCancelled, passkeysSupported } from '../passkey';
 import { legalTitle } from './Legal';
 
@@ -83,17 +83,29 @@ function AuthShell({ brand, mode, tools, children }: { brand: string; mode: 'log
 }
 
 export function AuthSkeleton({ mode, tools, brand }: { mode: 'login' | 'signup'; tools?: ReactNode; brand: string }) {
-  const signInTitle = currentSite() === 'admin' ? t('Welcome back', '欢迎回来') : t('Sign in', '登录');
+  const admin = currentSite() === 'admin', signup = mode === 'signup';
+  const signInTitle = admin ? t('Welcome back', '欢迎回来') : t('Sign in', '登录');
   return (
     <AuthShell brand={brand} mode={mode} tools={tools}>
-      <div className="hc-col" aria-busy="true">
-        <h1 className="hc-display">{mode === 'login' ? signInTitle : t('Create your account', '创建账户')}</h1>
-        <div className="hc-col auth-fields">
-          <SkLines lines={1} />
-          <Field label={t('Email', '邮箱')}><Input type="email" disabled /></Field>
-          <SkBtn size="lg" w="100%" />
+      <Skeleton className="hc-col" style={{ gap: 20 }}>
+        <div className="hc-col" style={{ gap: 8 }}>
+          <h1 className={admin && !signup ? 'hc-h2' : 'hc-display'}>{signup ? t('Create your account', '创建账户') : signInTitle}</h1>
+          <p className="hc-mute"><SkT w="80%" /></p>
         </div>
-      </div>
+        <div className="hc-col auth-fields">
+          {signup && <Field label={t('Display name', '显示名称')}><Input disabled /></Field>}
+          <Field label={t('Email', '邮箱')} hint={<SkT w="84%" />}><Input type="email" disabled /></Field>
+          <SkBtn size="lg" w="100%" />
+          {!signup && passkeysSupported() && (
+            <>
+              <div className="or" aria-hidden="true"><span>{t('or', '或')}</span></div>
+              <SkBtn size="lg" w="100%" />
+            </>
+          )}
+        </div>
+        {signup && <p className="hc-faint fs-xs center"><SkT w="90%" /></p>}
+        {!admin && <p className="hc-mute center hc-small"><SkT w="56%" /></p>}
+      </Skeleton>
     </AuthShell>
   );
 }
@@ -263,6 +275,21 @@ function SignUp({ next, forAgent }: { next: string; forAgent: boolean }) {
   );
 }
 
+function VerifyLoading() {
+  return <><h1 className="hc-h2"><SkT w="70%" /></h1><p className="hc-mute"><SkLines lines={2} /></p><SkBtn size="lg" w="100%" /></>;
+}
+
+export function VerifySkeleton({ brand }: { brand: string }) {
+  return (
+    <section className="pl-task" aria-busy="true">
+      <div className="panel">
+        <Eyebrow tone="accent">{brand}</Eyebrow>
+        <VerifyLoading />
+      </div>
+    </section>
+  );
+}
+
 export function Verify() {
   const { config, refresh, user } = useApp(), tk = query().get('token') || '';
   const { data, error } = useData<{ email: string; name: string; exists: boolean }>(tk ? `/auth/signup/link?token=${encodeURIComponent(tk)}` : null);
@@ -278,6 +305,7 @@ export function Verify() {
   };
   if (challenge) return <section className="pl-task"><div className="panel"><CodeStep challenge={challenge} onDone={() => go(after)} onRestart={() => navigate('/login', true)} /></div></section>;
   const broken = !tk || error;
+  if (!broken && !data) return <VerifySkeleton brand={config.settings.brand_name} />;
   return (
     <section className="pl-task">
       <div className="panel">
@@ -289,9 +317,7 @@ export function Verify() {
             <Button to="/signup" variant="primary" size="lg" block>{t('Get a new link', '获取新的链接')}</Button>
             <p className="hc-mute center hc-small">{t('Already have an account?', '已有账户？')} <Link to="/login" className="hc-link">{t('Sign in', '登录')}</Link></p>
           </>
-        ) : !data ? (
-          <><h1><SkT w="70%" /></h1><SkLines lines={2} /><SkBtn size="lg" w="100%" /></>
-        ) : (
+        ) : data && (
           <>
             <h1 className="hc-h2">{data.exists ? t('Sign in to your account', '登录你的账户') : t('Create your account', '创建账户')}</h1>
             <p className="hc-mute">{data.exists

@@ -4,8 +4,7 @@ import { api, Fail, GameTile, Link, local, loginUrl, navigate, num, price, shown
 import { Badge, Button, EmptyState, Icon, Input, Textarea, keyStyle } from './ui';
 import { SectionHead } from './store';
 import './follow.css';
-import { SkGame } from './skeletons';
-import { Skeleton, SkBtn, SkLines, SkT } from './ui/skeleton';
+import { Sk, Skeleton, SkBtn, SkLines, SkT } from './ui/skeleton';
 
 interface ListSum { id: string; slug: string; title: string; description: string | null; public: boolean; staff_pick: boolean; followers: number; owner: { id: string; name: string }; games: number; covers: { slug: string; title: string; cover: string | null }[]; hidden?: boolean }
 interface Browse { staff: ListSum[]; popular: ListSum[]; mine: ListSum[]; following: ListSum[] }
@@ -64,14 +63,8 @@ export function CollectionsPage() {
   const create = () => title !== null && act('new', async () => { const r = await api<{ slug: string }>('/collections', { body: { title } }); navigate(`/collections/${r.slug}`); });
   return (
     <div className="hc-col" style={{ gap: 'var(--section-gap)' }}>
-      <section className="pl-hero">
-        <h1 className="hc-display">{t('Collections', '合集')}</h1>
-        <p>{t('Games picked by players and staff, a few at a time. Follow the ones you like, or make your own.', '由玩家和编辑精心挑选的游戏清单。关注你喜欢的，或者自己整理一份。')}</p>
-        <div className="hc-row wrap">
-          {user ? (title === null && <Button variant="ink" onClick={() => setTitle('')}><Icon kind="plus" />{t('New list', '新建清单')}</Button>)
-            : <Button variant="ink" to={loginUrl('/collections')}>{t('Sign in to make a list', '登录后创建清单')}</Button>}
-        </div>
-      </section>
+      <CollectionsHero action={user ? (title === null && <Button variant="ink" onClick={() => setTitle('')}><Icon kind="plus" />{t('New list', '新建清单')}</Button>)
+        : <Button variant="ink" to={loginUrl('/collections')}>{t('Sign in to make a list', '登录后创建清单')}</Button>} />
 
       {title !== null && (
         <form className="hc-surface hc-pad hc-row wrap" onSubmit={(e) => { e.preventDefault(); void create(); }}>
@@ -81,7 +74,7 @@ export function CollectionsPage() {
         </form>
       )}
 
-      {!data ? <Skeleton className="hc-col" style={{ gap: 28 }}><ListsBodySkeleton /></Skeleton> : (
+      {!data ? <Skeleton><ListsBodySkeleton /></Skeleton> : (
         <>
           {!!data.mine.length && <section className="pl-sec"><SectionHead title={t('Your lists', '你的清单')} /><ListGrid lists={data.mine} /></section>}
           {!!data.following.length && <section className="pl-sec"><SectionHead title={t('Lists you follow', '你关注的清单')} /><ListGrid lists={data.following} /></section>}
@@ -243,22 +236,51 @@ export function AddToList({ slug }: { slug: string }) {
   );
 }
 
+function CollectionsHero({ action }: { action: ReactNode }) {
+  return (
+    <section className="pl-hero">
+      <h1 className="hc-display">{t('Collections', '合集')}</h1>
+      <p>{t('Games picked by players and staff, a few at a time. Follow the ones you like, or make your own.', '由玩家和编辑精心挑选的游戏清单。关注你喜欢的，或者自己整理一份。')}</p>
+      <div className="hc-row wrap">{action}</div>
+    </section>
+  );
+}
+
 const ListsBodySkeleton = () => (
-  <div className="pl-grid">
-    {[0, 1, 2, 3].map((i) => <div key={i} className="pl-stack"><div className="fan sk" style={{ borderRadius: 18 }} /><b><SkT w={150} /></b><small><SkT w={170} /></small></div>)}
-  </div>
+  <section className="pl-sec">
+    <SectionHead title={t('Most followed', '最受关注')} />
+    <div className="pl-grid">
+      {[0, 1, 2, 3].map((i) => <div key={i} className="pl-stack">
+        <span className="fan">{[0, 1, 2].map((j) => <Sk key={j} className="fan-fill" kind="art" />)}</span>
+        <div className="hc-col" style={{ gap: 6 }}><b><SkT w="76%" /></b><small><SkT w="64%" /></small></div>
+      </div>)}
+    </div>
+  </section>
 );
 
 export const CollectionsSkeleton = () => (
   <Skeleton className="hc-col" style={{ gap: 'var(--section-gap)' }}>
-    <section className="pl-hero"><h1 className="hc-display">{t('Lists', '清单')}</h1><SkBtn w={120} /></section>
+    <CollectionsHero action={<SkBtn w={172} />} />
     <ListsBodySkeleton />
   </Skeleton>
 );
 
 export const CollectionSkeleton = () => (
   <Skeleton className="hc-col" style={{ gap: 'var(--section-gap)' }}>
-    <section className="pl-hero"><h1 className="hc-display"><SkT w={320} /></h1><p><SkLines lines={2} /></p></section>
-    <div className="pl-grid">{[0, 1, 2, 3].map((i) => <SkGame key={i} />)}</div>
+    <section className="pl-hero pl-collection-hero">
+      <div className="hc-row wrap"><span className="hc-avatar sm sk" /><span className="hc-mute"><SkT w={148} /></span></div>
+      <h1 className="hc-display"><SkT w="min(420px, 86%)" /></h1>
+      <p><SkLines lines={2} w="min(540px, 92vw)" /></p>
+      <div className="hc-row wrap"><SkBtn w={102} /><SkBtn w={92} /></div>
+    </section>
+    <section className="pl-sec">
+      <div className="hc-col" style={{ gap: 12 }}>
+        {[0, 1, 2, 3].map((i) => <div key={i} className="pl-lrow pl-list-rank">
+          <b className="hc-display"><SkT w="1ch" /></b><Sk kind="art" className="hc-thumb" />
+          <div><b><SkT w="min(220px, 80%)" /></b><small><SkT w="min(320px, 95%)" /></small></div>
+          <SkBtn size="sm" w={92} className="hc-btn" />
+        </div>)}
+      </div>
+    </section>
   </Skeleton>
 );

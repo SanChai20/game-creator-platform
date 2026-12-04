@@ -3,6 +3,7 @@ import { Fragment, type ReactNode } from 'react';
 import { Link, t, useApp } from '../lib';
 import { OPERATOR, DEFAULT_BRAND } from '../operator';
 import { currentSite } from '../site';
+import { SkT, SkText } from '../ui/skeleton';
 
 export type LegalDoc = 'terms' | 'privacy' | 'cookies' | 'refunds';
 export const LEGAL_DOCS: LegalDoc[] = ['terms', 'privacy', 'cookies', 'refunds'];
@@ -181,10 +182,27 @@ export function Legal({ doc }: { doc: LegalDoc }) {
     </>,
   };
 
-  const isPlay = currentSite() === 'play';
+  return <LegalFrame doc={doc} brand={brand}>{body[doc]}</LegalFrame>;
+}
+
+export function LegalSkeleton({ doc, brand }: { doc: LegalDoc; brand?: string }) {
+  return (
+    <LegalFrame doc={doc} brand={brand || DEFAULT_BRAND} pending>
+      {[0, 1, 2].map((n) => (
+        <section className="hc-col" style={{ gap: 12 }} key={n}>
+          <h2 className="hc-display"><SkT w="min(260px, 70%)" /></h2>
+          <SkText lines={n === 0 ? 3 : 4} />
+        </section>
+      ))}
+    </LegalFrame>
+  );
+}
+
+function LegalFrame({ doc, brand, pending, children }: { doc: LegalDoc; brand: string; pending?: boolean; children: ReactNode }) {
+  const isPlay = currentSite() === 'play', op = OPERATOR.name, state = OPERATOR.jurisdiction;
 
   return (
-    <div className="hc-col" style={{ gap: isPlay ? 'var(--section-gap)' : 28 }}>
+    <div className="hc-col" style={{ gap: isPlay ? 'var(--section-gap)' : 28 }} aria-busy={pending}>
       {isPlay ? (
         <section className="pl-hero">
           <h1 className="hc-display">{legalTitle(doc)}</h1>
@@ -207,7 +225,7 @@ export function Legal({ doc }: { doc: LegalDoc }) {
             </Link>
           ))}
         </nav>
-        <article className="pl-prose">{body[doc]}</article>
+        <article className="pl-prose">{children}</article>
       </div>
     </div>
   );

@@ -2,8 +2,8 @@
 import { useEffect, useState } from 'react';
 import { api, blurb, shown, count, CoverImg, MatureTag, Link, markSeen, navigate, num, price, resetSeen, seenGames, t, type GameCard } from '../lib';
 import { Button, EmptyState, keyColorFor, keyStyle, setDocumentKeyColor } from '../ui';
-import { ContinueCardSkeleton } from '../continue';
-import { Skeleton, SkT } from '../ui/skeleton';
+import { SkGameRow } from '../skeletons';
+import { Skeleton, SkBtn, SkT } from '../ui/skeleton';
 import { SectionHead } from '../store';
 
 const PER = 20;
@@ -97,11 +97,13 @@ export function Queue() {
 }
 
 export const QueueSkeleton = () => (
-  <Skeleton className="pl-main">
+  <Skeleton className="pl-loading-sections">
     <QueueHero />
     <section className="pl-sec pl-queue">
-      <SkT w={160} />
-      <div className="pl-queue-list">{[0, 1, 2].map((n) => <ContinueCardSkeleton key={n} />)}</div>
+      <SectionHead title={t('Up next', '接下来')} extra={<span className="hc-badge"><SkT w={44} /></span>} />
+      <div className="pl-queue-list">{[0, 1, 2].map((i) => (
+        <SkGameRow key={i} i={i} wrapNote actions={<><SkBtn size="sm" w={86} /><SkBtn size="sm" w={86} /></>} />
+      ))}</div>
     </section>
   </Skeleton>
 );

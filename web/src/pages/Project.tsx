@@ -3,12 +3,13 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { usePlayClock } from '../play-clock';
 import { ago, api, bytes, needsIsolation, dateTime, Fail, genreName, navigate, num, playTime, series, Stars, t, usd, useAct, useApp, useData, count } from '../lib';
 import { withPlayLang, type Orientation, type StageCtl } from '../player';
-import { Badge, Bars, Button, ChartBlock, CheckRow, EmptyState, Help, Icon, Input, KEY_COLORS, KeyValue, Label, ListPager, Modal, Notice, Stat, StatusBadge, Switch, Table, getStoredProjectKeyColor, keyStyle, setStoredProjectKeyColor } from '../ui';
+import { Badge, Bars, Button, Card, ChartBlock, CheckRow, EmptyState, Help, Icon, Input, KEY_COLORS, KeyValue, Label, ListPager, Modal, Notice, Stat, StatusBadge, Switch, Table, getStoredProjectKeyColor, setStoredProjectKeyColor } from '../ui';
 import { Sk, Skeleton, SkBars, SkBtn, SkLines, SkT, SkText } from '../ui/skeleton';
 import { Stage } from './Game';
 import { DeviceSwitch, PreviewSize, usePreviewScreen } from '../preview-tools';
 import { CaptureButtons, FeedbackEditor, FeedbackQueue, FeedbackQueueSkeleton, type Shot } from '../feedback';
 import { projectTabs } from './Analytics';
+import { ProjectIdentity } from './ProjectIdentity';
 import { CompatSection, useCompat, type GameCompat } from '../compat-ui';
 import { AgeBadge, ageLabel } from '../meta-ui';
 import { TestPlayers } from '../test-bots';
@@ -352,34 +353,59 @@ const SkVersion = ({ open }: { open?: boolean }) => (
 export const ProjectSkeleton = ({ id, section = 'overview' }: { id: string; section?: 'overview' | 'selling' | 'community' }) => (
   <Skeleton className="ap-flow">
     <div className="ap-head">
-      <span className="id"><span className="hc-thumb sk" /><span><h1><SkT w={260} /></h1><p><SkT w={220} /></p></span></span>
+      <ProjectIdentity title={<SkT w={260} />} subtitle={<SkT w={220} />} />
       <div className="acts"><SkBtn w={130} /><SkBtn w={100} /></div>
     </div>
     {projectTabs(id, section)}
     {section === 'selling' ? (
-      <div className="ap-split even">
-        <section className="ap-panel"><header><h3>{t('Price', '价格')}</h3></header><SkText lines={3} /></section>
-        <section className="ap-panel"><header><h3>{t('Build skill', '构建技能')}</h3></header><SkText lines={4} /></section>
+      <div className="hc-col" style={{ gap: 24 }}>
+        <p className="hc-mute">{SELLING_NOTE()}</p>
+        <div className="ap-split even">
+          <div className="hc-col" style={{ gap: 20 }}>
+            <section className="ap-panel">
+              <header><h3>{t('Price', '价格')}</h3><span className="hc-spacer" /><SkBtn size="sm" w={76} /></header>
+              <b style={{ fontSize: 32 }}><SkT w={62} /></b><SkText lines={2} className="hc-small" />
+            </section>
+          </div>
+          <div className="hc-col" style={{ gap: 20 }}>
+            <section className="ap-panel"><header><h3>{t('Build skill', '构建技能')}</h3></header><SkText lines={3} /><SkBtn size="sm" w={124} /></section>
+          </div>
+        </div>
       </div>
     ) : section === 'community' ? (
-      <div className="ap-split even">
-        <section className="ap-panel"><SkText lines={4} /></section>
-        <section className="ap-panel"><SkText lines={4} /></section>
+      <div className="hc-col" style={{ gap: 24 }}>
+        <p className="hc-mute">{COMMUNITY_NOTE()}</p>
+        <div className="ap-split even">
+          <div className="hc-col" style={{ gap: 20 }}>
+            <Card title={t('News for players', '给玩家的动态')} pad><SkText lines={3} /><SkBtn size="sm" w={110} /></Card>
+          </div>
+          <div className="hc-col" style={{ gap: 20 }}>
+            <section className="ap-panel"><header><h3>{t('Wishlists', '愿望单')}</h3></header><SkText lines={2} /></section>
+            <section className="ap-panel"><header><h3>{t('Coming soon page', '即将推出页面')}</h3></header><SkText lines={3} /></section>
+          </div>
+        </div>
       </div>
     ) : (
       <div className="ap-flow">
-        <div className="ap-stats">
-          {[t('Online now', '当前在线'), t('Plays', '游玩次数'), t('Time played', '游玩时长'), t('Rating', '评分')].map((l, i) => (
+        <div className="ap-stats cols-3">
+          {[t('Online now', '当前在线'), t('Plays', '游玩次数'), t('Time played', '游玩时长'), t('Rating', '评分'), t('Game sales', '游戏销量'), t('Skill sales', '技能销量')].map((l, i) => (
             <Stat key={i} label={l} value={<SkT w={48} />} sub={<SkT w={80} />} />
           ))}
         </div>
         <div className="ap-split side">
           <div className="hc-col" style={{ gap: 16 }}>
             <section className="ap-panel"><header><h3>{t('Versions', '版本')}</h3></header><SkVersion open /><SkVersion /></section>
-            <section className="ap-panel"><header><h3>{t('Last 30 days', '近 30 天')}</h3></header><SkBars /></section>
+            <section className="ap-panel">
+              <header><h3>{t('Last 30 days', '近 30 天')}</h3></header>
+              <div className="hc-col" style={{ gap: 20 }}>
+                <ChartBlock label={t('Plays per day', '每日游玩次数')} value={<SkT w={50} />}><SkBars /></ChartBlock>
+                <ChartBlock label={t('Minutes played per day', '每日游玩分钟数')} value={<SkT w={50} />}><SkBars /></ChartBlock>
+              </div>
+            </section>
           </div>
           <aside className="hc-col" style={{ gap: 16 }}>
             <FeedbackQueueSkeleton />
+            <section className="ap-panel"><header><h3>{t('Upload build', '上传构建')}</h3></header><SkText lines={2} /><SkBtn w={135} /></section>
             <section className="ap-panel"><header><h3>{t('Cover', '封面')}</h3></header><CoverUploadSkeleton /></section>
           </aside>
         </div>
@@ -403,7 +429,6 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
   if (error && !data) return <div className="ap-page"><Fail error={error} retry={reload} /></div>;
   if (loading && !data) return <ProjectSkeleton id={id} section={section} />;
   const p = data.project, versions = data.versions as any[], reg: number = p.regular_price_cents ?? p.price_cents;
-  const ks = keyStyle(p.slug || p.id);
 
   const playPreview = () => act('pv', async () => {
     const r = await api<{ url: string; isolated?: boolean; session: string; clock?: string; orientation?: Orientation }>(`/console/projects/${id}/preview`, { method: 'POST' });
@@ -431,18 +456,11 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
   return (
     <div className="ap-flow">
       <div className="ap-head">
-        <span className="id">
-          <span className="hc-thumb" style={ks}>
-            {p.cover ? <img src={p.cover} alt="" loading="lazy" /> : <b style={{ display: 'grid', placeItems: 'center', width: '100%', height: '100%', color: 'var(--on-key)' }}>{(p.title || '?').slice(0, 1).toUpperCase()}</b>}
-          </span>
-          <span>
-            <span className="hc-row wrap" style={{ gap: 10 }}>
-              <h1>{p.title}</h1>
-              <StatusBadge status={p.status} />
-            </span>
-            <p>{p.live_version ? `v${p.live_version}` : t('not published', '未发布')}{p.tagline ? ` · ${p.tagline}` : ''}</p>
-          </span>
-        </span>
+        <ProjectIdentity
+          project={p}
+          badge={<StatusBadge status={p.status} />}
+          subtitle={`${p.live_version ? `v${p.live_version}` : t('not published', '未发布')}${p.tagline ? ` · ${p.tagline}` : ''}`}
+        />
         <div className="acts">
           {p.status === 'live' && <Button to={`/g/${p.slug}`}><Icon kind="eye" />{t('Store page', '商店页面')}</Button>}
           {p.preview_version && <Button onClick={playPreview} disabled={busy === 'pv'}><Icon kind="play" />{t('Play preview', '试玩预览')} v{p.preview_version}</Button>}

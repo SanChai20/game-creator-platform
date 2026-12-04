@@ -1,11 +1,11 @@
 // Clips (src/clips.js): short recordings players make while playing, /clip/<id>, /clips, and game page clips rail.
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ago, api, ApiError, errorMessage, Fail, Link, loginUrl, navigate, num, t, useAct, useApp, useData } from './lib';
 import { Badge, Button, EmptyState, Icon, Input, Modal, Notice, Select, keyStyle } from './ui';
 import { SectionHead } from './store';
 import type { ClipTake } from './player';
 import './follow.css';
-import { SkBtn, Skeleton, SkT } from './ui/skeleton';
+import { Sk, SkBtn, Skeleton, SkT } from './ui/skeleton';
 
 export interface Clip {
   id: string; title: string | null; ms: number; type: string; bytes: number; views: number; created_at: number; video: string;
@@ -180,10 +180,7 @@ export function MyClipsPage() {
   if (!user) { navigate(loginUrl('/clips'), true); return null; }
   return (
     <div className="hc-col" style={{ gap: 'var(--section-gap)' }}>
-      <section className="pl-hero">
-        <h1 className="hc-display">{t('Your clips', '我的片段')}</h1>
-        <p>{data ? t('{n} of {max} clips. Record one with Record clip while you play.', '已保存 {n}/{max} 个片段。游玩时点“录制片段”即可录制。', { n: data.clips.length, max: data.max }) : error ? undefined : <SkT w={360} />}</p>
-      </section>
+      <ClipsHero summary={data ? t('{n} of {max} clips. Record one with Record clip while you play.', '已保存 {n}/{max} 个片段。游玩时点“录制片段”即可录制。', { n: data.clips.length, max: data.max }) : error ? undefined : <ClipsSummarySkeleton />} />
       {error && <Fail error={error} />}
       {!data && !error && <Skeleton><ClipGridSkeleton /></Skeleton>}
       {data && (data.clips.length ? (
@@ -197,26 +194,35 @@ export function MyClipsPage() {
   );
 }
 
+function ClipsHero({ summary }: { summary?: ReactNode }) {
+  return <section className="pl-hero pl-clips-hero"><h1 className="hc-display">{t('Your clips', '我的片段')}</h1><p>{summary}</p></section>;
+}
+
+const ClipsSummarySkeleton = () => (
+  <><SkT w="min(360px, 100%)" /><span className="pl-secondary-sk-line"><br /><SkT w={135} /></span></>
+);
+
 const ClipGridSkeleton = () => (
   <div className="pl-clips">
-    {[0, 1, 2, 3].map((i) => <div key={i} className="sk" style={{ aspectRatio: '9 / 14', borderRadius: 'var(--r-xl)' }} />)}
+    {[0, 1, 2, 3].map((i) => <div key={i} className="pl-clip"><Sk kind="tag" className="len" w={54} /><b><SkT w="70%" /></b><small><SkT w="54%" /></small></div>)}
   </div>
 );
 
 export const ClipsSkeleton = () => (
   <Skeleton className="hc-col" style={{ gap: 'var(--section-gap)' }}>
-    <section className="pl-hero"><h1 className="hc-display">{t('Your clips', '我的片段')}</h1><p><SkT w={360} /></p></section>
+    <ClipsHero summary={<ClipsSummarySkeleton />} />
     <ClipGridSkeleton />
   </Skeleton>
 );
 
 export const ClipSkeleton = () => (
   <Skeleton className="pl-watch">
-    <div className="sk" style={{ aspectRatio: '16 / 10', borderRadius: 'var(--r-2xl)' }} />
-    <div className="hc-col" style={{ gap: 18 }}>
-      <SkT w="70%" h={40} />
-      <SkT w={220} />
-      <div className="hc-row"><SkBtn w={130} /><SkBtn w={110} /></div>
+    <div className="vid"><Sk kind="art" className="sk-clip" /></div>
+    <div className="hc-col" style={{ gap: 22 }}>
+      <h1 className="hc-display" style={{ fontSize: 'var(--fs-4xl)' }}><SkT w="70%" /></h1>
+      <div className="hc-row"><span className="hc-avatar sk" /><span><b><SkT w={108} /></b><br /><small className="hc-mute"><SkT w={132} /></small></span></div>
+      <div className="hc-row wrap"><SkBtn w={140} /><span className="hc-small"><SkT w={92} /></span></div>
+      <div className="pl-lrow"><Sk kind="art" className="hc-thumb" /><div><b><SkT w="75%" /></b><small><SkT w="54%" /></small></div><SkBtn w={80} size="sm" className="hc-btn" /></div>
     </div>
   </Skeleton>
 );

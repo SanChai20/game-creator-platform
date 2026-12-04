@@ -1,9 +1,10 @@
 // Big-screen mode (/tv): Key Colour TV layout driven by controller, arrow keys, or remote.
 import { useEffect, useRef, useState } from 'react';
-import { api, CoverImg, genreName, loginUrl, MatureTag, navigate, num, price, shown, t, useApp, type GameCard } from './lib';
+import { api, CoverImg, genreName, loginUrl, MatureTag, navigate, num, price, shown, t, useApp, type GameCard, type Me } from './lib';
 import { moveFocus, onPad } from './gamepad';
 import { BrandMark, Button, Icon, keyStyle } from './ui';
 import { ThemeSwitch } from './prefs-ui';
+import { SkBtn, SkLines, SkT, Skeleton } from './ui/skeleton';
 import './bigscreen.css';
 
 type Row = { key: string; title: string; games: GameCard[] };
@@ -77,10 +78,81 @@ function Clock() {
   return <span className="clock">{now}</span>;
 }
 
+type TvFilter = 'all' | 'library';
+function TvHeader({ brand, user, filter = 'all', onFilter, onFullscreen }: {
+  brand: string; user: Me | null; filter?: TvFilter; onFilter?: (filter: TvFilter) => void; onFullscreen?: () => void;
+}) {
+  return (
+    <header className="pl-tvtop">
+      <BrandMark brand={brand} />
+      <nav aria-label={t('Big screen', '大屏模式')}>
+        <button type="button" aria-current={filter === 'all' ? 'page' : undefined} disabled={!onFilter} onClick={() => onFilter?.('all')}>{t('Home', '首页')}</button>
+        {user && <button type="button" aria-current={filter === 'library' ? 'page' : undefined} disabled={!onFilter} onClick={() => onFilter?.('library')}>{t('Library', '游戏库')}</button>}
+      </nav>
+      <span className="tv-top-r">
+        <Clock />
+        <ThemeSwitch />
+        {user ? <span style={{ fontWeight: 700, fontSize: 16 }}>{user.name || <SkT w={68} />}</span> : <Button size="sm" onClick={() => navigate(loginUrl('/tv'))}>{t('Sign in', '登录')}</Button>}
+        <Button size="sm" onClick={onFullscreen} disabled={!onFullscreen}>{t('Full screen', '全屏')}</Button>
+        <Button size="sm" variant="ink" onClick={() => navigate('/')}>{t('Exit big screen', '退出大屏模式')}</Button>
+      </span>
+    </header>
+  );
+}
+
+function TvHelp({ pad }: { pad?: boolean }) {
+  return (
+    <footer className="pl-tvhelp" aria-hidden="true">
+      {pad ? (
+        <>
+          <span><span className="hc-kbd">A</span>{t('Play', '开始玩')}</span>
+          <span><span className="hc-kbd">B</span>{t('Back', '返回')}</span>
+          <span><span className="hc-kbd">⌂</span>{t('Game menu (or Start + Select)', '游戏菜单（或 Start + Select）')}</span>
+        </>
+      ) : (
+        <>
+          <span><span className="hc-kbd">←</span><span className="hc-kbd">→</span>{t('Move', '移动')}</span>
+          <span><span className="hc-kbd">Enter</span>{t('Play', '开始玩')}</span>
+          <span>{t('Connect a controller to play from the couch.', '连接手柄即可坐在沙发上玩。')}</span>
+        </>
+      )}
+    </footer>
+  );
+}
+
+function TvLoadingRows() {
+  return (
+    <Skeleton>
+      <section className="pl-tvhero" style={{ background: 'var(--surface)' }} aria-hidden="true">
+        <div className="copy">
+          <h1 className="hc-display"><SkT w="min(400px, 76%)" /></h1>
+          <p><SkLines lines={2} /></p>
+          <p style={{ fontSize: 16 }}><SkT w="min(240px, 70%)" /></p>
+          <div className="hc-row"><SkBtn className="hc-btn" w={148} /></div>
+        </div>
+      </section>
+      {[0, 1].map((row) => <section key={row} className="pl-tvrow" aria-hidden="true">
+        <h2><SkT w={150} /></h2>
+        <div className="pl-rail">{[0, 1, 2, 3].map((i) => <span className="pl-tvtile sk" style={{ background: 'var(--fill)' }} key={i} />)}</div>
+      </section>)}
+    </Skeleton>
+  );
+}
+
+export function BigScreenSkeleton({ brand, user }: { brand: string; user: Me | null }) {
+  return (
+    <div className="pl-tv tv">
+      <TvHeader brand={brand} user={user} />
+      <main className="pl-tvrows"><TvLoadingRows /></main>
+      <TvHelp />
+    </div>
+  );
+}
+
 export function BigScreenPage() {
   const { user, config } = useApp();
   const [rows, setRows] = useState<Row[] | null>(null), [sel, setSel] = useState<GameCard | null>(null), [pad, setPad] = useState(false);
-  const [sectionFilter, setSectionFilter] = useState<'all' | 'library'>('all');
+  const [sectionFilter, setSectionFilter] = useState<TvFilter>('all');
   const focused = useRef(false);
 
   useEffect(() => {
@@ -129,24 +201,11 @@ export function BigScreenPage() {
 
   return (
     <div className="pl-tv tv">
-      <header className="pl-tvtop">
-        <BrandMark brand={config.settings.brand_name as string} />
-        <nav aria-label={t('Big screen', '大屏模式')}>
-          <button type="button" aria-current={sectionFilter === 'all' ? 'page' : undefined} onClick={() => setSectionFilter('all')}>{t('Home', '首页')}</button>
-          {user && <button type="button" aria-current={sectionFilter === 'library' ? 'page' : undefined} onClick={() => setSectionFilter('library')}>{t('Library', '游戏库')}</button>}
-        </nav>
-        <span className="tv-top-r">
-          <Clock />
-          <ThemeSwitch />
-          {user ? <span style={{ fontWeight: 700, fontSize: 16 }}>{user.name}</span> : <Button size="sm" onClick={() => navigate(loginUrl('/tv'))}>{t('Sign in', '登录')}</Button>}
-          <Button size="sm" onClick={full}>{t('Full screen', '全屏')}</Button>
-          <Button size="sm" variant="ink" onClick={() => navigate('/')}>{t('Exit big screen', '退出大屏模式')}</Button>
-        </span>
-      </header>
+      <TvHeader brand={config.settings.brand_name as string} user={user} filter={sectionFilter} onFilter={setSectionFilter} onFullscreen={full} />
 
       <main className="pl-tvrows">
-        <Hero g={sel} />
-        {visibleRows === null ? <p style={{ padding: '40px clamp(20px, 4vw, 64px)', color: 'var(--text-2)' }}>{t('Loading games…', '正在加载游戏…')}</p>
+        {visibleRows !== null && <Hero g={sel} />}
+        {visibleRows === null ? <TvLoadingRows />
           : !visibleRows.length ? <p style={{ padding: '40px clamp(20px, 4vw, 64px)', color: 'var(--text-2)' }}>{t('No games to show yet.', '暂时没有可显示的游戏。')}</p>
             : visibleRows.map((r, ri) => (
               <section key={r.key} className="pl-tvrow" aria-label={r.title}>
@@ -160,21 +219,7 @@ export function BigScreenPage() {
             ))}
       </main>
 
-      <footer className="pl-tvhelp" aria-hidden="true">
-        {pad ? (
-          <>
-            <span><span className="hc-kbd">A</span>{t('Play', '开始玩')}</span>
-            <span><span className="hc-kbd">B</span>{t('Back', '返回')}</span>
-            <span><span className="hc-kbd">⌂</span>{t('Game menu (or Start + Select)', '游戏菜单（或 Start + Select）')}</span>
-          </>
-        ) : (
-          <>
-            <span><span className="hc-kbd">←</span><span className="hc-kbd">→</span>{t('Move', '移动')}</span>
-            <span><span className="hc-kbd">Enter</span>{t('Play', '开始玩')}</span>
-            <span>{t('Connect a controller to play from the couch.', '连接手柄即可坐在沙发上玩。')}</span>
-          </>
-        )}
-      </footer>
+      <TvHelp pad={pad} />
     </div>
   );
 }

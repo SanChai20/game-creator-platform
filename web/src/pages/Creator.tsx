@@ -2,7 +2,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, Fail, GameTile, num, t, useData, Verdict, type GameCard } from '../lib';
 import { Button, EmptyState, Icon, keyColorFor, keyStyle, ListPager, Notice, Segmented, setDocumentKeyColor } from '../ui';
-import { Skeleton, Sk, SkT } from '../ui/skeleton';
+import { Skeleton, Sk, SkBtn, SkT } from '../ui/skeleton';
+import { SkGrid, SkSectionHead } from '../skeletons';
 import { SectionHead } from '../store';
 import { creatorPath, FollowButton } from '../follow';
 import { siteUrl } from '../site';
@@ -120,7 +121,7 @@ function AllGames({ id, total }: { id: string; total: number }) {
         )}
       </SectionHead>
       {games === null ? (
-        <div className="pl-grid">{Array.from({ length: Math.min(total, 6) }, (_, i) => <Sk key={i} className="hc-cover" w="100%" h={200} />)}</div>
+        <SkGrid n={Math.min(total, 6)} />
       ) : (
         <div className="pl-grid" aria-busy={busy}>{games.map((g) => <GameTile key={g.id} g={g} />)}</div>
       )}
@@ -130,9 +131,19 @@ function AllGames({ id, total }: { id: string; total: number }) {
 }
 
 export const CreatorPageSkeleton = () => (
-  <Skeleton className="pl-main">
-    <Sk w="100%" h={260} style={{ borderRadius: 'var(--r-2xl)' }} />
-    <SkT w={220} />
-    <div className="pl-grid">{Array.from({ length: 6 }, (_, i) => <Sk key={i} className="hc-cover" w="100%" h={200} />)}</div>
+  <Skeleton className="pl-loading-sections">
+    <section className="pl-prof" style={{ background: 'var(--surface)', color: 'var(--text)' }}>
+      <Sk kind="dot" className="hc-avatar" style={{ background: 'var(--fill-2)' }} />
+      <div>
+        <span className="hc-badge" style={{ marginBottom: 10 }}>{t('Creator', '创作者')}</span>
+        <h1 className="hc-display"><SkT w="min(240px, 70%)" /></h1>
+        <p><SkT w={148} /></p>
+        <div className="nums">
+          {[t('Followers', '关注者'), t('Games', '游戏'), t('Plays', '游玩次数')].map((label) => <div key={label}><b><SkT w={48} /></b><span>{label}</span></div>)}
+        </div>
+      </div>
+      <div className="hc-col" style={{ gap: 10 }}><SkBtn size="lg" w={130} /><SkBtn w={130} /></div>
+    </section>
+    <section className="pl-sec"><SkSectionHead /><SkGrid n={6} /></section>
   </Skeleton>
 );

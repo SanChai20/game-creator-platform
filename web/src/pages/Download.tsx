@@ -2,6 +2,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { t } from '../lib';
 import { Badge, Button, Code, Icon, Notice, Steps, Ticks } from '../ui';
+import { SkBtn, SkT } from '../ui/skeleton';
 import { desktopOs, desktopShell, DOWNLOAD, type DesktopOs } from '../desktop-app';
 import { installKind, thisDevice } from '../install';
 import { openInstallPrompt } from '../install-tip';
@@ -18,7 +19,7 @@ export function Download() {
     fetch('/download/desktop/info.json').then((r) => r.json()).then((j: Info) => { if (live) setInfo(j); }).catch(() => { if (live) setInfo({ available: false }); });
     return () => { live = false; };
   }, []);
-  const d = thisDevice(), mine = desktopOs(d), shell = desktopShell(), ready = !!info?.available;
+  const d = thisDevice(), mine = desktopOs(d), shell = desktopShell(), ready = !!info?.available, loading = info === null;
   const kind = installKind(d);
   const phone = !mine && !shell;
   const order: DesktopOs[] = mine ? [mine, ...(['windows', 'mac', 'linux'] as DesktopOs[]).filter((o) => o !== mine)] : ['windows', 'mac', 'linux'];
@@ -39,7 +40,7 @@ export function Download() {
 
       {/* Primary Key Colour platform cards */}
       <section className="pl-plats">
-        <div className={'pl-plat' + (!mine || !ready ? ' is-main' : '')}>
+        <div className={'pl-plat' + (!mine || (!loading && !ready) ? ' is-main' : '')}>
           <span className="ic"><Icon kind="globe" /></span>
           <div className="hc-col" style={{ gap: 8 }}>
             <h3>{t('Install web app', '安装网页应用')}</h3>
@@ -64,9 +65,10 @@ export function Download() {
             <h3>{mine ? t('HearthCade for {os}', '适用于 {os} 的 HearthCade', { os: NAMES[mine] }) : t('Computers', '电脑')}</h3>
             <p>{t('Its own window and icon, opens straight into the store, and games can fill the whole screen.', '独立的窗口和图标，打开即进入商店，游戏可以全屏运行。')}</p>
             {version && <span className="hc-small" style={{ opacity: 0.78 }}>{version} · {t('Free', '免费')}</span>}
-            {mine && !ready && <span className="hc-small" style={{ opacity: 0.78 }}>{t('The first build is on its way. Check back soon.', '首个版本即将发布，请稍后再来。')}</span>}
+            {mine && loading && <span className="hc-small"><SkT w={156} /></span>}
+            {mine && !loading && !ready && <span className="hc-small" style={{ opacity: 0.78 }}>{t('The first build is on its way. Check back soon.', '首个版本即将发布，请稍后再来。')}</span>}
           </div>
-          {mine ? (
+          {mine && loading ? <SkBtn size="lg" w="min(220px, 100%)" /> : mine ? (
             <Button size="lg" href={ready ? DOWNLOAD[mine] : undefined} disabled={!ready}>
               {ready && <Icon kind="download" />}
               {ready ? t('Download for {os}', '下载 {os} 版', { os: NAMES[mine] }) : t('Coming soon', '即将推出')}

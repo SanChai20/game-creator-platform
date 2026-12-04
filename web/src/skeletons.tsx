@@ -6,11 +6,11 @@ import { Sk, SkBtn, Skeleton, SkLines, SkT } from './ui/skeleton';
 const times = (n: number) => Array.from({ length: n }, (_, i) => i);
 
 /** A game card in Key Colour .pl-card shape. */
-export const SkGame = () => (
+export const SkGame = ({ withPrice = true }: { withPrice?: boolean } = {}) => (
   <div className="pl-card" aria-hidden="true">
-    <span className="hc-sk cover" />
-    <span className="hc-sk t" style={{ width: '70%' }} />
-    <span className="hc-sk t" style={{ width: '42%' }} />
+    <span className="hc-cover sk" />
+    <span className="t"><b style={{ width: '68%' }}><SkT w="100%" /></b>{withPrice && <span><SkT w={44} /></span>}</span>
+    <span className="m"><SkT w={52} /><SkT w={74} /></span>
   </div>
 );
 
@@ -22,7 +22,7 @@ export const SkGrid = ({ n = 12, className = 'pl-grid' }: { n?: number; classNam
 /** A section head in Key Colour .pl-head shape. */
 export const SkSectionHead = ({ title, note = 0, all, nav }: { title?: ReactNode; note?: number; all?: ReactNode | true; nav?: boolean }) => (
   <div className="pl-head">
-    <h2 className="hc-display">{title ?? <SkT w="min(320px, 70%)" />}</h2>
+    <h2 className="hc-display">{title ?? <SkT w="min(240px, 42vw)" />}</h2>
     <span className="hc-spacer" />
     {nav && (
       <div className="pl-arrows" aria-hidden="true">
@@ -46,10 +46,22 @@ export const SkShelf = ({ n = 6, bare, title, note = 0 }: { n?: number; bare?: b
   return bare ? body : <Skeleton>{body}</Skeleton>;
 };
 
+export const SkPosterRail = ({ title }: { title: ReactNode }) => (
+  <Skeleton className="pl-sec">
+    <SkSectionHead title={title} all={t('See all', '查看全部')} nav />
+    <div className="pl-rail big">
+      {times(4).map((i) => <div key={i} className="pl-poster sk" aria-hidden="true">
+        <span className="row"><Sk kind="tag" w={82} h={36} /></span>
+        <span className="row"><h3><SkT w="min(170px, 34vw)" /></h3><Sk kind="dot" w={56} h={56} /></span>
+      </div>)}
+    </div>
+  </Skeleton>
+);
+
 /** Category tiles in Key Colour .pl-tiles shape. */
 export const SkTiles = ({ n = 12, big }: { n?: number; big?: boolean }) => (
   <Skeleton className="pl-tiles">
-    {times(n).map((i) => <SkTile key={i} large={big && (i === 0 || i === 6)} />)}
+    {times(n).map((i) => <SkTile key={i} large={big && (i === 0 || i === 5)} />)}
   </Skeleton>
 );
 
@@ -75,9 +87,9 @@ export const SkSpotlight = () => (
   <section aria-hidden="true">
     <div className="pl-stage" style={{ background: 'var(--fill)', color: 'var(--text)' }}>
       <div className="copy">
-        <div className="kicker"><Sk kind="tag" w={92} h={34} /><Sk kind="tag" w={72} h={34} /></div>
+        <div className="kicker"><Sk kind="tag" w={92} h={34} /><Sk kind="tag" w={72} h={34} /><Sk kind="tag" w={52} h={34} /></div>
         <h1 className="hc-display"><SkT w="min(360px, 80%)" /></h1>
-        <p><SkLines lines={2} w="min(420px, 90%)" /></p>
+        <p style={{ width: '100%' }}><SkLines lines={2} /></p>
         <div className="acts"><SkBtn size="lg" w={150} /><SkBtn size="lg" w={120} /></div>
       </div>
       <div className="art sk" />
@@ -86,7 +98,7 @@ export const SkSpotlight = () => (
       {times(5).map((i) => (
         <div key={i} className="pl-pick">
           <span className="hc-thumb sk" />
-          <span style={{ flex: 1 }}><SkT w="70%" /><SkT w="45%" /></span>
+          <span style={{ flex: 1 }}><b><SkT w="70%" /></b><small><SkT w="45%" /></small></span>
         </div>
       ))}
     </div>
@@ -94,11 +106,14 @@ export const SkSpotlight = () => (
 );
 
 /** A single list row skeleton. */
-export const SkGameRow = ({ i = 0 }: { i?: number; rank?: boolean }) => (
+export const SkGameRow = ({ actions, i = 0, wrapNote }: { actions?: ReactNode; i?: number; wrapNote?: boolean }) => (
   <div className="pl-lrow" aria-hidden="true">
     <span className="hc-thumb sk" />
-    <div><b><SkT w={`${40 + (i * 17) % 36}%`} /></b><small><SkT w={120} /></small></div>
-    <SkBtn size="sm" w={68} />
+    <div>
+      <b><SkT w={`${40 + (i * 17) % 36}%`} /></b>
+      <small><SkT w={120} />{wrapNote && <span className="pl-sk-row-note"><SkT w={84} /></span>}</small>
+    </div>
+    <div className="hc-row wrap">{actions || <b><SkT w={70} /></b>}</div>
   </div>
 );
 
@@ -109,13 +124,15 @@ export const SkTabbedLists = ({ title, tabs }: { title: ReactNode; tabs: ReactNo
       <h2 className="hc-display">{title}</h2>
       <span className="hc-spacer" />
       <div className="hc-seg">{tabs.map((x, k) => <button key={k} type="button" disabled tabIndex={-1} aria-pressed={k === 0}>{x}</button>)}</div>
+      <span className="hc-btn">{t('See all', '查看全部')}</span>
     </div>
     <div className="pl-rank">
       {times(6).map((i) => (
-        <div key={i} className="hc-row" style={{ padding: '12px 16px', gap: 16 }}>
-          <span className="hc-thumb sk" style={{ width: 96 }} />
-          <div style={{ flex: 1 }}><SkT w={`${46 + (i * 13) % 34}%`} /><SkT w={110} /></div>
-        </div>
+        <a key={i}>
+          <span className="hc-thumb sk" />
+          <span><b><SkT w={`${46 + (i * 13) % 34}%`} /></b><small><SkT w={110} /></small></span>
+          <span className="d"><SkT w={38} /></span>
+        </a>
       ))}
     </div>
   </section>

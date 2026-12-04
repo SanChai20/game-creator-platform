@@ -1,9 +1,10 @@
 // Project Analytics (/console/p/:id/analytics) & shared projectTabs (.ap-subnav).
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { ago, api, count, Fail, Link, num, t, useData } from '../lib';
-import { Badge, Bars, ChartBlock, EmptyState, ListPager, Notice, Segmented, Share, Stat, StatusBadge, Table, keyStyle, useClientPage } from '../ui';
+import { Badge, Bars, ChartBlock, EmptyState, ListPager, Notice, Segmented, Share, Stat, StatusBadge, Table, useClientPage } from '../ui';
 import { Sk, Skeleton, SkBars, SkShare, SkT, SkTable } from '../ui/skeleton';
 import { EventsCard, FirstSessionCard, RetentionCard, StoreFunnelCard } from '../retention-ui';
+import { ProjectIdentity } from './ProjectIdentity';
 
 const DEVICE: Record<string, () => string> = { phone: () => t('Phone', '手机'), tablet: () => t('Tablet', '平板'), desktop: () => t('Desktop', '桌面电脑'), other: () => t('Other', '其他') };
 const LENGTH: Record<string, () => string> = { 'under 30 s': () => t('under 30 s', '30 秒以内'), '30 s to 2 min': () => t('30 s to 2 min', '30 秒至 2 分钟'), '2 to 5 min': () => t('2 to 5 min', '2 至 5 分钟'), '5 to 15 min': () => t('5 to 15 min', '5 至 15 分钟'), '15 to 30 min': () => t('15 to 30 min', '15 至 30 分钟'), 'over 30 min': () => t('over 30 min', '30 分钟以上') };
@@ -26,18 +27,7 @@ function LiveNow({ id, first }: { id: string; first: any }) {
   useEffect(() => { const i = setInterval(() => { void api(`/console/projects/${id}/online`).then(setNow).catch(() => { }); }, 15000); return () => clearInterval(i); }, [id]);
   const roomsPg = useClientPage<any>(now.rooms?.busiest || [], 10, [id]);
   return (
-    <section className="ap-panel">
-      <header>
-        <h3>{t('Right now', '此刻')}</h3>
-        <Badge tone={now.online.live ? 'good' : 'neutral'}>{t('live', '实时')}</Badge>
-        <span className="hc-spacer" />
-        <span className="hc-small">{t('updated', '更新于')} {ago(Date.parse(now.at))}</span>
-      </header>
-      <div className="ap-stats">
-        <Stat label={t('Players online', '在线玩家')} value={num(now.online.live)} sub={count(now.online.live_sessions, 'open session', 'open sessions', '个会话进行中')} />
-        <Stat label={t('In multiplayer rooms', '多人房间中')} value={num(now.rooms.players_in_rooms)} sub={count(now.rooms.live, 'room open', 'rooms open', '个房间开放中')} />
-        <Stat label={t('On your preview', '预览版在线')} value={num(now.online.preview)} sub={t('you and anyone testing', '你本人及测试者')} />
-      </div>
+    <LiveNowPanel now={now}>
       {roomsPg.total > 0 && (
         <div>
           <Table>
@@ -47,6 +37,25 @@ function LiveNow({ id, first }: { id: string; first: any }) {
           <ListPager compact page={roomsPg.page} total={roomsPg.total} perPage={roomsPg.perPage} onPage={roomsPg.setPage} />
         </div>
       )}
+    </LiveNowPanel>
+  );
+}
+
+function LiveNowPanel({ now, children }: { now?: any; children?: ReactNode }) {
+  return (
+    <section className="ap-panel">
+      <header>
+        <h3>{t('Right now', '此刻')}</h3>
+        <Badge tone={now?.online.live ? 'good' : 'neutral'}>{t('live', '实时')}</Badge>
+        <span className="hc-spacer" />
+        <span className="hc-small">{t('updated', '更新于')} {now ? ago(Date.parse(now.at)) : <SkT w={48} />}</span>
+      </header>
+      <div className="ap-stats">
+        <Stat label={t('Players online', '在线玩家')} value={now ? num(now.online.live) : <SkT w={30} />} sub={now ? count(now.online.live_sessions, 'open session', 'open sessions', '个会话进行中') : <SkT w={100} />} />
+        <Stat label={t('In multiplayer rooms', '多人房间中')} value={now ? num(now.rooms.players_in_rooms) : <SkT w={30} />} sub={now ? count(now.rooms.live, 'room open', 'rooms open', '个房间开放中') : <SkT w={100} />} />
+        <Stat label={t('On your preview', '预览版在线')} value={now ? num(now.online.preview) : <SkT w={30} />} sub={t('you and anyone testing', '你本人及测试者')} />
+      </div>
+      {children}
       <p className="hc-small">{ONLINE_NOTE()}</p>
     </section>
   );
@@ -87,18 +96,33 @@ const MEASURED = () => t('Sessions, play time and players are measured by the pl
 export const AnalyticsSkeleton = ({ id, days = '30' }: { id: string; days?: string }) => (
   <Skeleton className="hc-col" style={{ gap: 24 }}>
     <div className="ap-head">
-      <span className="id"><span className="hc-thumb sk" /><span><h1><SkT w={240} /></h1></span></span>
+      <ProjectIdentity title={<SkT w={240} />} subtitle={<SkT w={100} />} />
     </div>
     {projectTabs(id, 'analytics')}
-    <div className="hc-row"><Segmented label={t('Window', '时间范围')} value={days} onChange={() => {}} options={WINDOWS()} /></div>
+    <div className="hc-row wrap"><Segmented label={t('Window', '时间范围')} value={days} onChange={() => {}} options={WINDOWS()} /></div>
+    <LiveNowPanel />
     <div className="ap-stats">
       {[t('Players', '玩家'), t('Sessions', '会话'), t('Time played', '游玩时长'), t('Returning players', '回访玩家')].map((l, i) => (
         <Stat key={i} label={l} value={<SkT w={48} />} sub={<SkT w={100} />} />
       ))}
     </div>
-    <div className="ap-split even">
-      <section className="ap-panel"><header><h3>{t('Players per day', '每日玩家')}</h3></header><SkBars /></section>
-      <section className="ap-panel"><header><h3>{t('Devices', '设备')}</h3></header><SkShare n={3} /></section>
+    <p className="hc-small">{MEASURED()}</p>
+    <div className="ap-split side">
+      <div className="hc-col" style={{ gap: 16 }}>
+        <section className="ap-panel">
+          <header><h3>{t('Players per day', '每日玩家')}</h3></header>
+          <div className="hc-col" style={{ gap: 20 }}>
+            <ChartBlock label={t('Unique players', '独立玩家')} value={<SkT w={44} />}><SkBars /></ChartBlock>
+            <ChartBlock label={t('New players', '新玩家')} value={<SkT w={44} />}><SkBars height={140} /></ChartBlock>
+            <ChartBlock label={t('Minutes played', '游玩分钟数')} value={<SkT w={44} />}><SkBars height={140} /></ChartBlock>
+          </div>
+        </section>
+      </div>
+      <aside className="hc-col" style={{ gap: 16 }}>
+        <section className="ap-panel"><header><h3>{t('Returning players', '回访玩家')}</h3></header><SkShare n={2} /><p className="hc-small">{t('Returning: played on an earlier day too.', '回访：此前某一天也玩过。')}</p></section>
+        <section className="ap-panel"><header><h3>{t('Session length', '单次时长')}</h3></header><SkShare n={6} /></section>
+        <section className="ap-panel"><header><h3>{t('Devices', '设备')}</h3></header><SkShare n={3} /></section>
+      </aside>
     </div>
   </Skeleton>
 );
@@ -113,23 +137,11 @@ export function Analytics({ id }: { id: string }) {
   const p = data.project, x = data.totals, daily = data.daily as any[], g = data.reported_by_game;
   const bar = (k: string) => daily.map((d) => ({ label: d.day, value: d[k] }));
   const empty = !x.sessions;
-  const ks = keyStyle(p.slug || p.id);
 
   return (
     <div className="hc-col" style={{ gap: 24 }}>
       <div className="ap-head">
-        <span className="id">
-          <span className="hc-thumb" style={ks}>
-            {p.cover ? <img src={p.cover} alt="" loading="lazy" /> : <b style={{ display: 'grid', placeItems: 'center', width: '100%', height: '100%', color: 'var(--on-key)' }}>{(p.title || '?').slice(0, 1).toUpperCase()}</b>}
-          </span>
-          <span>
-            <span className="hc-row wrap" style={{ gap: 10 }}>
-              <h1>{p.title}</h1>
-              <StatusBadge status={p.status} />
-            </span>
-            <p>{t('Analytics', '数据分析')}</p>
-          </span>
-        </span>
+        <ProjectIdentity project={p} badge={<StatusBadge status={p.status} />} subtitle={t('Analytics', '数据分析')} />
       </div>
 
       {projectTabs(id, 'analytics')}

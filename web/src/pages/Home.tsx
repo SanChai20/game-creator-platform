@@ -4,7 +4,8 @@
 import { useEffect, useState } from 'react';
 import { api, Fail, t, useApp, useData, type GameCard } from '../lib';
 import { Button, keyStyle } from '../ui';
-import { Skeleton, Sk, SkT } from '../ui/skeleton';
+import { Skeleton } from '../ui/skeleton';
+import { SkPosterRail, SkShelf, SkSpotlight, SkTabbedLists, SkTiles } from '../skeletons';
 import { ContinueRow } from '../continue';
 import { ComingSoonShelf } from '../wishlist-ui';
 import { ForYouShelf } from '../foryou-ui';
@@ -119,28 +120,15 @@ export function Home() {
 }
 
 export const HomeSkeleton = () => (
-  <Skeleton className="pl-main">
-    <div>
-      <Sk w="100%" h={520} style={{ borderRadius: 'var(--r-2xl)' }} />
-      <div className="pl-picks" style={{ marginTop: 12 }}>
-        {Array.from({ length: 5 }, (_, i) => (
-          <div key={i} className="pl-pick" aria-hidden="true">
-            <Sk w={76} h={48} style={{ borderRadius: 12 }} />
-            <span><SkT w={90} /><br /><SkT w={64} /></span>
-          </div>
-        ))}
-      </div>
-    </div>
+  <Skeleton className="pl-loading-sections">
+    <SkSpotlight />
+    <SkShelf bare title={t('Trending this week', '本周热门')} note={1} />
+    <SkPosterRail title={t('Editor picks', '编辑精选')} />
+    <SkTabbedLists title={t('Charts', '排行榜')} tabs={[t('Hot', '热玩'), t('New', '新品'), t('Top rated', '好评'), t('Free', '免费')]} />
     <section className="pl-sec">
-      <div className="pl-head"><SkT w={220} /></div>
-      <div className="pl-rail">
-        {Array.from({ length: 4 }, (_, i) => (
-          <div key={i} className="pl-card">
-            <Sk className="hc-cover" w="100%" h={200} />
-            <SkT w="70%" />
-          </div>
-        ))}
-      </div>
+      <div className="pl-head"><h2 className="hc-display">{t('Browse by mood', '按心情找')}</h2></div>
+      <SkTiles n={6} />
     </section>
+    <SkShelf bare title={t('Just released', '刚上线')} />
   </Skeleton>
 );

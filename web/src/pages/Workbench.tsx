@@ -133,18 +133,45 @@ export function WorkbenchSkeleton() {
     <div className="wb-full">
       <div className="wb wb-idle rail-off">
         <aside className="wb-side" aria-hidden="true">
-          <div className="wb-side-h wb-head"><span className="wb-brand"><span className="wb-brand-dot" /><b>{t('Workbench', '工作台')}</b></span></div>
-          <div className="wb-side-h"><span className="wb-side-t dim fs-xs">{t('Agents', '智能体')}</span></div>
+          <div className="wb-side-h wb-head">
+            <span className="wb-brand"><span className="wb-brand-dot" /><b>{t('Workbench', '工作台')}</b></span>
+            <span className="wb-side-acts"><SkBtn size="sm" w={86} className="wb-side-btn" /></span>
+          </div>
+          <div className="wb-side-h"><span className="wb-side-t dim fs-xs">{t('Agents', '智能体')}</span><SkBtn size="sm" w={54} className="wb-side-btn" /></div>
           <div className="wb-tree"><SkT w={140} /></div>
           <div className="wb-side-h"><span className="wb-side-t dim fs-xs">{t('Sessions', '会话')}</span></div>
           <div className="wb-sessions"><SkT w={160} /></div>
+          <div className="wb-foot wb-side-foot"><SkT w={92} /></div>
         </aside>
         <div className="wb-main">
           <header className="wb-top wb-head">
-            <SkT w={84} />
-            <b className="clip">{t('HearthCade Workbench', 'HearthCade 网页工作台')}</b>
+            <Sk kind="btn" w={76} h={30} className="wb-back" />
+            <Sk kind="btn" w={28} h={28} className="wb-idle-mob-tog" />
+            <div className="grow row s" style={{ minWidth: 0 }}>
+              <span className="wb-dot" />
+              <b className="clip">{t('HearthCade Workbench', 'HearthCade 网页工作台')}</b>
+              <SkT w={110} className="wb-idle-stat" />
+            </div>
+            <SkBtn size="sm" w={96} />
           </header>
-          <div className="wb-scroll"><div className="wb-idle-wrap"><Card pad className="wb-idle-card"><Skeleton><SkRows n={3} thumb={false} /></Skeleton></Card></div></div>
+          <div className="wb-scroll">
+            <div className="wb-idle-wrap">
+              <Card className="wb-idle-card">
+                <Skeleton className="wb-idle-body">
+                  <div className="wb-idle-head">
+                    <h1 className="wb-idle-h"><SkT w="min(300px, 90%)" /></h1>
+                    <p className="wb-idle-sub"><SkT w="90%" /></p>
+                  </div>
+                  <div className="stack wb-startcmd compact">
+                    <div className="wb-cmd-bar"><Sk kind="btn" w="min(220px, 72%)" h={36} /><SkT w={74} /></div>
+                    <div className="code"><SkT w="92%" /></div>
+                    <p className="wb-cmd-foot"><SkT w="90%" /></p>
+                    <div className="wb-idle-tip"><SkT w="64%" /></div>
+                  </div>
+                </Skeleton>
+              </Card>
+            </div>
+          </div>
         </div>
       </div>
     </div>

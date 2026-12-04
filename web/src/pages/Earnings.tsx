@@ -117,12 +117,12 @@ function WithdrawalsCard({ stamp, pending }: { stamp: number; pending?: boolean 
 export const EarningsSkeleton = () => (
   <Skeleton className="ap-flow">
     <div className="ap-head">
-      <div><h1>{t('Earnings', '收益')}</h1></div>
+      <div><h1>{t('Earnings', '收益')}</h1><p><SkT w={320} /></p></div>
       <div className="acts"><SkBtn w={120} /></div>
     </div>
     <div className="ap-stats">
       {[t('Available to withdraw', '可提现余额'), t('Pending', '待结算'), t('Your share', '你的分成'), t('Game sales', '游戏销量'), t('Skill sales', '技能销量')].map((l, i) => (
-        <Stat key={i} label={l} value={<SkT w={72} />} sub={<SkT w={100} />} />
+        <Stat key={i} label={l} value={<SkT w={72} />} sub={i === 2 ? undefined : <SkT w={100} />} />
       ))}
     </div>
     <div className="ap-split side">

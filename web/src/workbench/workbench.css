@@ -44,7 +44,9 @@
 .wb-machine + .wb-machine { border-top: 1px solid var(--line); }
 
 /* ---- the bench ------------------------------------------------------------------------------------------------------ */
-.wb { position: relative; display: grid; grid-template-columns: var(--side-w, 250px) minmax(0, 1fr) var(--rail-w, 290px); height: clamp(560px, calc(100vh - 230px), 1100px); border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface); box-shadow: var(--shadow-1); overflow: hidden; }
+.wb { --wb-canvas: var(--surface); position: relative; display: grid; grid-template-columns: var(--side-w, 250px) minmax(0, 1fr) var(--rail-w, 290px); height: clamp(560px, calc(100vh - 230px), 1100px); border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--wb-canvas); box-shadow: var(--shadow-1); overflow: hidden; }
+html[data-workbench="1"][data-theme="night"] .wb { --wb-canvas: var(--paper); }
+html[data-workbench="1"][data-theme="night"] :is(.wb-side, .wb-rail) { background: var(--surface); }
 .wb-side, .wb-rail { min-height: 0; overflow: auto; background: rgb(var(--text-rgb) / .02); }
 .wb-side { border-right: 1px solid var(--line); display: flex; flex-direction: column; }
 /* the side panels scroll up and down only: anything wider is cut with an ellipsis, never scrolled sideways */
@@ -138,7 +140,7 @@
 .wb-suggest button { padding: 9px 12px; border-radius: var(--r-card); background: rgb(var(--text-rgb) / .045); color: var(--text); text-align: left; font-size: var(--fs-sm); line-height: 1.45; cursor: pointer; }
 .wb-suggest button:hover { border-color: var(--line-3); background: rgb(var(--text-rgb) / .04); }
 
-.wb-compose { position: relative; container: compose / inline-size; display: grid; gap: 4px; padding: 8px calc(var(--wb-pad) + var(--sbw, 0px)) 10px var(--wb-pad); background: linear-gradient(to bottom, transparent, var(--surface) 14px); }
+.wb-compose { position: relative; container: compose / inline-size; display: grid; gap: 4px; padding: 8px calc(var(--wb-pad) + var(--sbw, 0px)) 10px var(--wb-pad); background: linear-gradient(to bottom, transparent, var(--wb-canvas) 14px); }
 .wb-compose > * { width: 100%; max-width: 800px; margin: 0 auto; }
 .wb-box { display: grid; gap: 2px; padding: 4px 6px 6px; border-radius: 16px; background: rgb(var(--text-rgb) / .045); transition: border-color var(--dur-fast), box-shadow var(--dur-fast); }
 .wb-box:focus-within { border-color: var(--line-3); box-shadow: var(--shadow-2, var(--shadow-1)); }

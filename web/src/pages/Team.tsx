@@ -3,7 +3,8 @@ import { useState } from 'react';
 import { ago, api, dateTime, Fail, Link, navigate, t, useAct, useApp, useData } from '../lib';
 import { Badge, Button, CheckRow, EmptyState, Field, Help, Icon, Input, Label, Modal, Notice, Segmented, Select, Steps, Switch, Table, Textarea, keyStyle, type Tone } from '../ui';
 import { projectTabs } from './Analytics';
-import { SkBtn, Skeleton, SkT, SkTable } from '../ui/skeleton';
+import { ProjectIdentity } from './ProjectIdentity';
+import { Sk, SkBtn, Skeleton, SkT, SkTable } from '../ui/skeleton';
 
 type Role = 'read' | 'write' | 'maintain' | 'admin' | 'owner';
 const ROLES: Role[] = ['read', 'write', 'maintain', 'admin'];
@@ -49,7 +50,7 @@ export function Team() {
       <div className="ap-head">
         <div>
           <h1>{t('Working together', '协作开发')}</h1>
-          <p>{t('Games other creators shared with you, and invitations waiting for an answer.', '其他创作者与你共享的游戏，以及待回复的邀请。')}</p>
+          <p>{TEAM_INTRO()}</p>
         </div>
       </div>
 
@@ -112,6 +113,22 @@ export function Team() {
 
 // ---- one game ------------------------------------------------------------------------------------------------------
 type Tab = 'changes' | 'branches' | 'people' | 'settings';
+type ChangeStatus = 'open' | 'merged' | 'closed' | 'all';
+
+const teamTabs = (protection: boolean): [Tab, string][] => [
+  ['changes', t('Change requests', '变更请求')],
+  ['branches', t('Branches', '分支')],
+  ['people', t('People', '成员')],
+  ...(protection ? [['settings', t('Protection', '保护规则')] as [Tab, string]] : []),
+];
+const changeStatuses = (): [ChangeStatus, string][] => [
+  ['open', t('Open', '进行中')], ['merged', t('Merged', '已合并')], ['closed', t('Closed', '已关闭')], ['all', t('All', '全部')],
+];
+const ChangesTableSkeleton = () => (
+  <Skeleton>
+    <SkTable dense rows={3} sub head={['#', t('Title', '标题'), t('Branch', '分支'), t('By', '发起人'), t('Approvals', '批准'), t('Status', '状态')]} num={[4]} />
+  </Skeleton>
+);
 
 export function TeamProject({ id, inConsole }: { id: string; inConsole?: boolean }) {
   const { data, error, reload } = useData<any>(`/collab/projects/${id}`);
@@ -119,28 +136,20 @@ export function TeamProject({ id, inConsole }: { id: string; inConsole?: boolean
   if (error && !data) return <div className="ap-page"><Fail error={error} retry={reload} /></div>;
   if (!data) return <TeamProjectSkeleton inConsole={inConsole} id={id} />;
   const role: Role = data.role, p = data.project;
-  const ks = keyStyle(p.slug || p.id);
-  const tabs: [Tab, string][] = [['changes', t('Change requests', '变更请求')], ['branches', t('Branches', '分支')], ['people', t('People', '成员')], ...(atLeast(role, 'admin') ? [['settings', t('Protection', '保护规则')] as [Tab, string]] : [])];
+  const tabs = teamTabs(atLeast(role, 'admin'));
 
   return (
     <div className="hc-col" style={{ gap: 24 }}>
       <div className="ap-head">
-        <span className="id">
-          <span className="hc-thumb" style={ks}>
-            {p.cover ? <img src={p.cover} alt="" loading="lazy" /> : <b style={{ display: 'grid', placeItems: 'center', width: '100%', height: '100%', color: 'var(--on-key)' }}>{(p.title || '?').slice(0, 1).toUpperCase()}</b>}
-          </span>
-          <span>
-            <span className="hc-row wrap" style={{ gap: 10 }}>
-              <h1>{p.title}</h1>
-              <RoleBadge role={role} />
-            </span>
-            <p>
-              {roleText(role)}
-              {p.preview_version ? ` · ${t('Preview: version {n}', '预览：版本 {n}', { n: p.preview_version })}` : ''}
-              {data.main.head_version ? ` · ${t('main: version {n}', 'main：版本 {n}', { n: data.main.head_version })}` : ''}
-            </p>
-          </span>
-        </span>
+        <ProjectIdentity
+          project={p}
+          badge={<RoleBadge role={role} />}
+          subtitle={<>
+            {roleText(role)}
+            {p.preview_version ? ` · ${t('Preview: version {n}', '预览：版本 {n}', { n: p.preview_version })}` : ''}
+            {data.main.head_version ? ` · ${t('main: version {n}', 'main：版本 {n}', { n: data.main.head_version })}` : ''}
+          </>}
+        />
         {!inConsole && <div className="acts"><Button to="/team">← {t('Team', '团队')}</Button></div>}
       </div>
 
@@ -157,7 +166,7 @@ export function TeamProject({ id, inConsole }: { id: string; inConsole?: boolean
 }
 
 function Changes({ id, role, data, reload }: { id: string; role: Role; data: any; reload: () => Promise<void> }) {
-  const [status, setStatus] = useState<'open' | 'merged' | 'closed' | 'all'>('open');
+  const [status, setStatus] = useState<ChangeStatus>('open');
   const list = useData<any>(`/collab/projects/${id}/changes?status=${status}`);
   const [open, setOpen] = useState<number | null>(null), [creating, setCreating] = useState(false);
   const free = data.branches.filter((b: any) => !b.change_request && b.head_version);
@@ -166,7 +175,7 @@ function Changes({ id, role, data, reload }: { id: string; role: Role; data: any
       <header>
         <h2>{t('Change requests', '变更请求')}</h2>
         <span className="hc-spacer" />
-        <Segmented label={t('Status', '状态')} options={[['open', t('Open', '进行中')], ['merged', t('Merged', '已合并')], ['closed', t('Closed', '已关闭')], ['all', t('All', '全部')]]} value={status} onChange={setStatus} />
+        <Segmented label={t('Status', '状态')} options={changeStatuses()} value={status} onChange={setStatus} />
         {atLeast(role, 'write') && (
           <Button size="sm" variant="primary" disabled={!free.length} title={free.length ? undefined : t('Deploy a branch first', '请先部署一个分支')} onClick={() => setCreating(true)}>
             <Icon kind="plus" />{t('New change request', '新建变更请求')}
@@ -192,7 +201,7 @@ function Changes({ id, role, data, reload }: { id: string; role: Role; data: any
           <EmptyState compact title={t('No change requests here', '这里没有变更请求')} />
           <HowItWorks />
         </div>
-      ) : <Skeleton><SkTable rows={3} cols={6} /></Skeleton>}
+      ) : <ChangesTableSkeleton />}
       {creating && <NewChange id={id} branches={free} onClose={() => setCreating(false)} onDone={(n) => { setCreating(false); void list.reload(); void reload(); setOpen(n); }} />}
       {open !== null && <ChangeDetail id={id} number={open} onClose={() => { setOpen(null); void list.reload(); void reload(); }} />}
     </section>
@@ -472,20 +481,39 @@ function Protection({ id, data, reload }: { id: string; data: any; reload: () =>
   );
 }
 
+const TEAM_INTRO = () => t('Games other creators shared with you, and invitations waiting for an answer.', '其他创作者与你共享的游戏，以及待回复的邀请。');
+
 export const TeamSkeleton = () => (
   <Skeleton className="hc-col" style={{ gap: 28 }}>
-    <div className="ap-head"><div><h1>{t('Working together', '协作开发')}</h1></div></div>
-    <div className="ap-cards">
-      {[0, 1, 2].map((i) => <div key={i} className="ap-pcard"><span className="hc-sk cover" /><span className="b"><SkT w={140} /><SkT w={100} /></span></div>)}
-    </div>
+    <div className="ap-head"><div><h1>{t('Working together', '协作开发')}</h1><p>{TEAM_INTRO()}</p></div></div>
+    <section className="ap-sec">
+      <header><h2>{t('Shared with you', '与你共享')}</h2></header>
+      <div className="ap-cards">
+        {[0, 1, 2].map((i) => (
+          <div key={i} className="ap-pcard">
+            <span className="hc-cover sk" />
+            <span className="b"><b><SkT w={140} /></b><span className="row"><Sk kind="tag" w={60} /><SkT w={100} /></span></span>
+          </div>
+        ))}
+      </div>
+    </section>
+    <section className="ap-panel"><header><h3>{t('How it works', '工作方式')}</h3></header><HowItWorks /></section>
   </Skeleton>
 );
 
 export const TeamProjectSkeleton = ({ inConsole, id = '' }: { inConsole?: boolean; id?: string }) => (
   <Skeleton className="hc-col" style={{ gap: 24 }}>
-    <div className="ap-head"><span className="id"><span className="hc-thumb sk" /><span><h1><SkT w={240} /></h1></span></span></div>
+    <div className="ap-head"><ProjectIdentity title={<SkT w={240} />} subtitle={<SkT w={220} />} /></div>
     {inConsole && projectTabs(id, 'team')}
-    <SkBtn size="sm" w={300} />
-    <SkTable rows={3} cols={6} />
+    <div><Segmented label={t('Section', '分区')} options={teamTabs(!!inConsole)} value="changes" onChange={() => {}} /></div>
+    <section className="ap-sec">
+      <header>
+        <h2>{t('Change requests', '变更请求')}</h2>
+        <span className="hc-spacer" />
+        <Segmented label={t('Status', '状态')} options={changeStatuses()} value="open" onChange={() => {}} />
+        {inConsole && <SkBtn size="sm" w={165} />}
+      </header>
+      <ChangesTableSkeleton />
+    </section>
   </Skeleton>
 );

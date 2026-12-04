@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api, date, shown, type ListingI18n, Fail, Link, loginUrl, navigate, num, query, t, usd, useAct, useApp, useData, useLang } from '../lib';
 import { LANGS } from '../i18n/langs';
 import { Badge, Button, EmptyState, Icon, KeyValue, ListPager, Notice, Segmented, Select, Stat, Steps, Ticks, keyStyle } from '../ui';
-import { Skeleton, SkBtn, SkLines, SkT, SkText } from '../ui/skeleton';
+import { Skeleton, Sk, SkBtn, SkLines, SkT, SkText } from '../ui/skeleton';
 import { SkillMarkdown } from '../skill-md';
 
 const PER = 24;
@@ -28,9 +28,9 @@ const skillCopies = (copies: number) => {
 
 const SkillCardSkeleton = () => (
   <div className="ap-skill">
-    <header><span className="hc-thumb sk" /><span><SkT w={130} /><SkT w={100} /></span></header>
+    <header><span className="hc-thumb sk" /><span><b><SkT w={130} /></b><small><SkT w={100} /></small></span></header>
     <p><SkLines lines={2} /></p>
-    <footer><SkT w={80} /></footer>
+    <footer><Sk kind="tag" w={48} /><Sk kind="tag" w={60} /><b className="p"><SkT w={42} /></b></footer>
   </div>
 );
 
@@ -130,12 +130,31 @@ export function SkillCard({ e: raw }: { e: SkillEntry }) {
 export const SkillPageSkeleton = () => (
   <Skeleton className="ap-flow ap-skill-detail">
     <div className="ap-head">
-      <span className="id"><span className="hc-thumb sk" /><span><h1><SkT w={280} /></h1><p><SkT w={220} /></p></span></span>
+      <span className="id">
+        <span className="hc-thumb sk" />
+        <span>
+          <span className="hc-row wrap" style={{ gap: 10 }}><h1><SkT w={280} /></h1><Sk kind="tag" w={50} /></span>
+          <p><SkT w={240} /></p>
+        </span>
+      </span>
       <div className="acts"><SkBtn w={110} /><SkBtn w={130} /></div>
     </div>
     <div className="ap-split side">
-      <section className="ap-panel"><SkText lines={8} /></section>
-      <aside className="ap-panel"><SkText lines={6} /></aside>
+      <div className="hc-col" style={{ gap: 16 }}>
+        <span className="hc-cover is-wide sk" style={{ borderRadius: 'var(--r-xl)' }} />
+        <section className="ap-panel ap-doc"><SkText lines={8} /></section>
+      </div>
+      <aside className="hc-col" style={{ gap: 16 }}>
+        <section className="ap-panel">
+          <dl className="ap-list ap-skill-facts">
+            {[t('Skill', '技能'), t('Price', '价格'), t('Matches', '对应版本'), t('Languages', '语言'), t('Updated', '更新于'), t('Used by', '使用次数')].map((label, i) => (
+              <div key={label}><dt>{label}</dt><dd><SkT w={[128, 45, 60, 82, 90, 70][i]} /></dd></div>
+            ))}
+          </dl>
+          <SkBtn w="100%" />
+        </section>
+        <section className="ap-panel"><header><h3>{t('Use it with your agent', '配合你的智能体使用')}</h3></header><SkText lines={4} /></section>
+      </aside>
     </div>
   </Skeleton>
 );

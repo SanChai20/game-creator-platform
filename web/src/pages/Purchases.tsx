@@ -12,24 +12,43 @@ interface Purchase { id: string; item: 'game' | 'skill'; title: string; slug: st
 interface Data { purchases: Purchase[]; total: number; page: number; per_page: number; pages: number; policy: { window_hours: number; max_play_minutes: number } }
 
 const PolicyRest = () => <>{t('Build skills are non-refundable.', '构建技能不可退款。')} {t('Gifts are non-refundable.', '赠送的游戏不可退款。')} <Link className="hc-link" to="/legal/refunds">{t('Refund policy', '退款政策')}</Link></>;
+const filters = (): ['all' | 'paid' | 'refunded', string][] => [
+  ['all', t('All transactions', '全部交易')],
+  ['paid', t('Completed', '已完成')],
+  ['refunded', t('Refunded', '已退款')],
+];
+
+function PurchasesHero({ policy }: { policy?: Parameters<typeof policyLine>[0] }) {
+  // Use the default policy only as an invisible measuring line until this buyer's policy arrives.
+  const summary = policyLine(policy ?? { window_hours: 24, max_play_seconds: 600 });
+  return (
+    <section className="pl-hero">
+      <div className="hc-row"><Button to="/library" variant="ghost" size="sm">← {t('Library', '游戏库')}</Button></div>
+      <h1 className="hc-display">{t('Purchases and refunds', '购买记录与退款')}</h1>
+      <p>{policy ? summary : <span className="pl-sk-inline" aria-hidden="true">{summary}</span>} <PolicyRest /></p>
+    </section>
+  );
+}
 
 /** Purchases while they load: the hero and receipt rows. */
 export const PurchasesSkeleton = () => (
   <Skeleton className="hc-col" style={{ gap: 'var(--section-gap)' }}>
-    <section className="pl-hero">
-      <h1 className="hc-display">{t('Purchases and refunds', '购买记录与退款')}</h1>
-      <p><SkT w="min(520px, 80%)" /> <PolicyRest /></p>
+    <PurchasesHero />
+    <section className="pl-sec">
+      <div className="pl-filters"><div className="seg hc-seg wrapx" aria-hidden="true">
+        {filters().map(([k, label], i) => <button key={k} type="button" disabled aria-pressed={i === 0} className={i === 0 ? 'on' : ''}>{label}</button>)}
+      </div></div>
+      <div className="pl-receipts">
+        {[0, 1, 2, 3].map((i) => (
+          <div key={i} className="pl-receipt">
+            <span className="hc-thumb sk" />
+            <div><b><SkT w={140 + (i * 37) % 80} /></b><small><SkT w={130} /></small></div>
+            <Sk kind="tag" className="hc-badge sk-badge" />
+            <span className="amt"><SkT w={54} /></span>
+          </div>
+        ))}
+      </div>
     </section>
-    <div className="pl-receipts">
-      {[0, 1, 2, 3].map((i) => (
-        <div key={i} className="pl-receipt">
-          <span className="hc-thumb sk" />
-          <div><b><SkT w={140 + (i * 37) % 80} /></b><small><SkT w={130} /></small></div>
-          <Sk kind="tag" className="sk-badge" />
-          <span className="amt"><SkT w={54} /></span>
-        </div>
-      ))}
-    </div>
   </Skeleton>
 );
 
@@ -47,13 +66,7 @@ export function Purchases() {
 
   return (
     <div className="hc-col" style={{ gap: 'var(--section-gap)' }}>
-      <section className="pl-hero">
-        <div className="hc-row">
-          <Button to="/library" variant="ghost" size="sm">← {t('Library', '游戏库')}</Button>
-        </div>
-        <h1 className="hc-display">{t('Purchases and refunds', '购买记录与退款')}</h1>
-        <p>{policyLine(policy)} <PolicyRest /></p>
-      </section>
+      <PurchasesHero policy={policy} />
 
       {!d.total && !d.purchases.length ? (
         <EmptyState icon={<Icon kind="ticket" />} title={t('No purchases yet', '还没有购买记录')} action={<Button to="/" variant="ink">{t('Find a game', '去找游戏')}</Button>}>
@@ -67,11 +80,7 @@ export function Purchases() {
               label={t('Filter transactions', '筛选交易')}
               value={statusF}
               onChange={(v) => { setStatusF(v); setSelId(null); }}
-              options={[
-                ['all', t('All transactions', '全部交易')],
-                ['paid', t('Completed', '已完成')],
-                ['refunded', t('Refunded', '已退款')],
-              ]}
+              options={filters()}
             />
           </div>
 

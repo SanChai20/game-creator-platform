@@ -3,16 +3,18 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api, genreName, Link, num, t, tagGroupName, useData, useLang, type GameCard } from '../lib';
 import { Button, Chip, Icon, keyColorFor, keyStyle, setDocumentKeyColor } from '../ui';
-import { SkShelf, SkTiles } from '../skeletons';
+import { SkPosterRail, SkShelf, SkTiles } from '../skeletons';
+import { SkBtn, SkT } from '../ui/skeleton';
 import { Cartridge, PosterRail, Shelf, useGenres } from '../store';
 import { Catalogue } from './Browse';
 
 export function Categories({ pending }: { pending?: boolean } = {}) {
-  const loaded = useGenres(), genres = pending ? [] : loaded, [q, setQ] = useState(''), lang = useLang();
+  const loaded = useGenres(), loading = pending || loaded === null, genres = loading ? [] : loaded, [q, setQ] = useState(''), lang = useLang();
   const list = useMemo(() => {
     const f = q.trim().toLowerCase();
     return genres.filter((g) => !f || g.tag.includes(f) || genreName(g.tag).toLowerCase().includes(f));
   }, [genres, q, lang]); // eslint-disable-line react-hooks/exhaustive-deps
+  const summary = t('{n} genres and tags, biggest first. Each one brings its own key colour.', '共 {n} 个类型与标签，按游戏数量排序，每个分类都有自己的主色。', { n: num(genres.length) });
 
   const az = useMemo(
     () => ['genre', 'theme', 'mood', 'gameplay', 'players', 'style']
@@ -25,7 +27,7 @@ export function Categories({ pending }: { pending?: boolean } = {}) {
     <>
       <section className="pl-hero">
         <h1 className="hc-display">{t('Discover by category', '按分类发现')}</h1>
-        <p>{genres.length ? t('{n} genres and tags, biggest first. Each one brings its own key colour.', '共 {n} 个类型与标签，按游戏数量排序，每个分类都有自己的主色。', { n: genres.length }) : ''}</p>
+        <p>{loading ? <span className="sk" style={{ color: 'transparent' }} aria-hidden="true">{summary}</span> : summary}</p>
         <div className="hc-search" style={{ maxWidth: 440 }}>
           <Icon kind="search" />
           <input
@@ -39,8 +41,8 @@ export function Categories({ pending }: { pending?: boolean } = {}) {
         </div>
       </section>
 
-      {!genres.length ? (
-        <SkTiles n={12} big />
+      {loading ? (
+        <section className="pl-sec"><SkTiles n={12} big /></section>
       ) : (
         <>
           <section className="pl-sec">
@@ -83,7 +85,7 @@ interface CatInfo {
 }
 
 export function Category({ tag, pending }: { tag: string; pending?: boolean }) {
-  const { data } = useData<CatInfo>(pending ? null : `/categories/${encodeURIComponent(tag)}`);
+  const { data, loading } = useData<CatInfo>(pending ? null : `/categories/${encodeURIComponent(tag)}`);
   const [top, setTop] = useState<GameCard[] | null>(null), [fresh, setFresh] = useState<GameCard[] | null>(null);
   const name = genreName(tag);
   const kc = keyColorFor(tag);
@@ -107,7 +109,7 @@ export function Category({ tag, pending }: { tag: string; pending?: boolean }) {
             <Link to="/categories">{t('Category', '分类')}</Link>
           </span>
           <h1 className="hc-display">{name}</h1>
-          {data && (
+          {(pending || loading) && !data ? <p><SkT w={200} /></p> : data && (
             <p>
               {t('{n} games', '{n} 款游戏', { n: num(data.games) })}
               {data.free > 0 ? ` · ${t('{n} free', '{n} 款免费', { n: num(data.free) })}` : ''}
@@ -129,14 +131,14 @@ export function Category({ tag, pending }: { tag: string; pending?: boolean }) {
             </div>
           )}
         </div>
-        {pick && (
+        {pick ? (
           <Button variant="onkey" size="lg" to={`/g/${pick.slug}`} icon={<Icon kind="play" />}>
             {t('Play a pick', '随机来一款')}
           </Button>
-        )}
+        ) : !top && !fresh && <SkBtn size="lg" w={170} />}
       </section>
 
-      {top ? <PosterRail title={t('Top rated in {name}', '{name} 最爱', { name })} to={`/c/${encodeURIComponent(tag)}?sort=top`} games={top} /> : <SkShelf title={t('Top rated in {name}', '{name} 最爱', { name })} />}
+      {top ? <PosterRail title={t('Top rated in {name}', '{name} 最爱', { name })} to={`/c/${encodeURIComponent(tag)}?sort=top`} games={top} /> : <SkPosterRail title={t('Top rated in {name}', '{name} 最爱', { name })} />}
       {fresh ? <Shelf title={t('New in {name}', '{name} 新上架', { name })} to={`/c/${encodeURIComponent(tag)}?sort=new`} games={fresh} /> : <SkShelf title={t('New in {name}', '{name} 新上架', { name })} />}
 
       <Catalogue

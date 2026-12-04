@@ -16,7 +16,7 @@ const still = () => typeof matchMedia === 'function' && matchMedia('(prefers-red
 // ---- Categories fetched once per session ------------------------------------------------------
 let genresCache: Promise<Genre[]> | null = null;
 export function useGenres() {
-  const [list, setList] = useState<Genre[]>([]);
+  const [list, setList] = useState<Genre[] | null>(null);
   useEffect(() => {
     genresCache ||= api<{ genres: Genre[] }>('/categories').then((r) => r.genres, () => { genresCache = null; return []; });
     let on = true; void genresCache.then((g) => { if (on) setList(g); }); return () => { on = false; };

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { ago, api, navigate, query, t, useApp } from '../lib';
 import { currentSite } from '../site';
 import { Button, CodeInput, Eyebrow, Icon, Input, ListPager, Notice, StatusBadge, Ticks, useClientPage } from '../ui';
+import { SkBtn, SkLines, SkT } from '../ui/skeleton';
 
 interface SelectableProject { id: string; slug: string; title: string; status: string }
 interface Pending {
@@ -13,12 +14,50 @@ interface Pending {
 const cleanLetters = (raw: string) => raw.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 8);
 const hyphenate = (clean: string) => (clean.length > 4 ? clean.slice(0, 4) + '-' + clean.slice(4) : clean);
 
+export function DeviceSkeleton({ review = cleanLetters(query().get('code') || '').length === 8 }: { review?: boolean } = {}) {
+  const play = currentSite() === 'play';
+  const panel = play ? 'panel' : 'ap-panel';
+  return (
+    <section className={play ? 'pl-task device-pairing' : 'ap-center device-pairing'} aria-busy="true">
+      {!play && !review && <span className="ap-ic accent device-mark" aria-hidden="true"><Icon kind="code" /></span>}
+      <h1 className={play ? 'hc-display' : undefined}>
+        {review ? <SkT w="min(480px, 80vw)" /> : play ? t('Connect a device', '连接设备') : t('Connect the command line', '连接命令行')}
+      </h1>
+      <p><SkT w="min(320px, 80vw)" /></p>
+      {review ? (
+        <div className={`${panel} device-review`}>
+          <div className="hc-notice"><p><SkLines lines={3} /></p></div>
+          <p className="hc-mute fs-sm"><SkT w="68%" /></p>
+          <span className="fs-sm"><SkT w="82%" /></span>
+          <div className="scope-box">
+            <Eyebrow><SkT w={100} /></Eyebrow>
+            <div className="scope-opt"><p style={{ width: '100%' }}><SkLines lines={2} /></p></div>
+            <div className="scope-opt"><p style={{ width: '100%' }}><SkLines lines={2} /></p></div>
+          </div>
+          <p><SkLines lines={4} /></p>
+          <div className="device-actions"><SkBtn size="lg" w="100%" /><SkBtn size="lg" w="100%" /></div>
+          <p className="hc-faint fs-sm"><SkT w="75%" /></p>
+        </div>
+      ) : (
+        <div className={panel}>
+          <div className="hc-field">
+            {!play && <span className="hc-label">{t('Device code', '设备代码')}</span>}
+            <CodeInput value="" onChange={() => {}} disabled />
+          </div>
+          <SkBtn size="lg" w="100%" />
+          {!play && <p className="hc-faint fs-sm center"><SkT w="56%" /></p>}
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function Device() {
   const { user } = useApp();
   const site = currentSite();
   const [clean, setClean] = useState(() => cleanLetters(query().get('code') || ''));
   const [req, setReq] = useState<Pending | null>(null);
-  const [err, setErr] = useState(''), [busy, setBusy] = useState(false), [done, setDone] = useState<'approved' | 'denied' | null>(null);
+  const [err, setErr] = useState(''), [busy, setBusy] = useState(() => clean.length === 8), [done, setDone] = useState<'approved' | 'denied' | null>(null);
   const [projectScope, setProjectScope] = useState<'all' | 'selected'>('all');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [search, setSearch] = useState('');
@@ -76,6 +115,7 @@ export function Device() {
   const wrapCls = isPlay ? 'pl-task device-pairing' : 'ap-center device-pairing';
   const panelCls = isPlay ? 'panel' : 'ap-panel';
   const primaryVariant = isPlay ? 'ink' : 'primary';
+  if (linked && busy && !req && !done) return <DeviceSkeleton review />;
 
   return (
     <section className={wrapCls}>

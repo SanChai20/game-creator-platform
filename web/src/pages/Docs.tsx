@@ -4,6 +4,7 @@ import { bytes, price, t, usd, useApp } from '../lib';
 import { termLength } from './License';
 import { Badge, Code, Icon, Table, Ticks } from '../ui';
 import { ConnectChoice, starterPrompt } from './Creators';
+import { docsGroups } from './DocsSkeleton';
 
 export const CLI_ENGINES = 'unity, godot, cocos, construct, gamemaker, defold, playcanvas, rpgmaker, laya, gdevelop, emscripten, bevy';
 
@@ -26,34 +27,7 @@ export function Docs() {
     return () => io.disconnect();
   }, []);
 
-  const groups: { cap: string; items: [string, string][] }[] = [
-    {
-      cap: t('Start', '开始'),
-      items: [
-        ['connect', t('Connect your agent', '连接智能体')],
-        ['prompt', t('Your first prompt', '第一句指令')],
-        ['rules', t('The rules', '规则')],
-      ],
-    },
-    {
-      cap: t('Build & ship', '接入与发布'),
-      items: [
-        ['engines', t('Game engines', '游戏引擎')],
-        ['cli', t('Command line', '命令行')],
-        ['features', t('What every game gets', '每款游戏自带的能力')],
-        ['progress', t('Player progress', '玩家进度')],
-        ['metadata', t('Game metadata', '游戏元数据')],
-        ['services', t('Platform services', '平台服务')],
-        ['storage', t('Game storage', '游戏存储空间')],
-      ],
-    },
-    {
-      cap: t('Selling', '售卖'),
-      items: [
-        ['money', t('Pricing and payouts', '费用与收益')],
-      ],
-    },
-  ];
+  const groups = docsGroups();
   const allSections = groups.flatMap((g) => g.items);
   const needle = qDocs.trim().toLowerCase();
   const shownSections = needle ? allSections.filter(([id, label]) => label.toLowerCase().includes(needle) || id.includes(needle)) : allSections;

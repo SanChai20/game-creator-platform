@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import { api, date, Link, navigate, query, t, usd, useApp, type License as Lic } from '../lib';
 import { Badge, Button, Icon, Notice, Spinner, type IconKind } from '../ui';
+import { Skeleton, Sk, SkBtn, SkT, SkText } from '../ui/skeleton';
 import '../license.css';
 
 const DAY = 86400000;
@@ -227,5 +228,75 @@ function MyLicense() {
         </div>
       </section>
     </div>
+  );
+}
+
+const FeatureOutline = () => (
+  <div className="ap-feats" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))' }}>
+    {[0, 1, 2, 3].map((i) => (
+      <div className="ap-feat" key={i}>
+        <Sk kind="box" className="ap-ic" />
+        <h3><SkT w={130} /></h3>
+        <SkText lines={2} />
+      </div>
+    ))}
+  </div>
+);
+
+export function LicenseSkeleton({ active }: { active?: boolean }) {
+  return (
+    <Skeleton className="ap-flow">
+      <div className="ap-head">
+        <div>
+          <h1>{active ? t('Your license', '你的许可') : t('Creator license', '创作者许可')}</h1>
+          <p>{active ? <SkT w="min(340px, 72vw)" /> : t('Pay once. No subscription, nothing renews by itself.', '一次付清。不是订阅，不会自动续费。')}</p>
+        </div>
+        {active && <div className="acts"><SkBtn w={142} /></div>}
+      </div>
+      <div className="ap-license">
+        {active ? (
+          <section className="ap-panel">
+            <header><h3>{t('Details', '详情')}</h3><span className="hc-spacer" /><Sk kind="tag" /></header>
+            <div className="ap-list">
+              {[t('Holder', '持有人'), t('Plan', '类型'), t('Started', '开始于'), t('Ends', '到期'), t('Payment', '付款'), t('Renewal', '续期')].map((label) => (
+                <div key={label}><span><b>{label}</b></span><span className="r"><SkT w={100} /></span></div>
+              ))}
+            </div>
+          </section>
+        ) : (
+          <div className="hc-col" style={{ gap: 16 }}>
+            <FeatureOutline />
+            <section className="ap-panel">
+              <header><h3><SkT w={128} /></h3><span className="hc-spacer" /><Sk kind="tag" /></header>
+              <SkText lines={1} />
+              <div className="hc-row wrap" style={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
+                <b style={{ fontSize: 36 }}><SkT w={80} /></b><span className="hc-small"><SkT w={110} /></span>
+              </div>
+              <SkBtn size="lg" w="100%" />
+            </section>
+          </div>
+        )}
+        <div className="ap-price">
+          <div className="hc-row" style={{ justifyContent: 'space-between' }}><SkT w={90} /><Sk kind="tag" /></div>
+          <div className="v" style={active ? { fontSize: 38 } : undefined}>
+            <SkT w={110} />
+            {!active && <small><SkT w={130} /></small>}
+          </div>
+          {active ? <SkText lines={1} /> : <><SkText lines={4} /><SkBtn size="lg" w="100%" /><SkText lines={3} /></>}
+        </div>
+      </div>
+      {active && <section className="ap-sec"><header><h2>{t('What your license opens', '你的许可包含')}</h2></header><FeatureOutline /></section>}
+    </Skeleton>
+  );
+}
+
+export function LicenseGateSkeleton() {
+  return (
+    <Skeleton className="ap-center" style={{ paddingTop: 48 }}>
+      <Sk kind="box" w={72} h={72} style={{ borderRadius: 22 }} />
+      <h1><SkT w="min(260px, 80vw)" /></h1>
+      <SkText lines={2} w="min(440px, 90vw)" />
+      <div className="hc-row wrap" style={{ justifyContent: 'center' }}><SkBtn size="lg" w={150} /><SkBtn size="lg" w={145} /></div>
+    </Skeleton>
   );
 }

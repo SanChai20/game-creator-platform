@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { api, date, Link, loginUrl, navigate, num, price, t, useAct, useApp, useData } from './lib';
 import { Badge, Button, Card, Icon, Input, keyStyle, Label, Notice } from './ui';
+import { Skeleton, SkBtn, SkT } from './ui/skeleton';
 import './follow.css';
 
 interface Discount { id: string; code: string; percent_off: number; max_uses: number; uses: number; note: string | null; expires_at: number | null; created_at: number; working: boolean }
@@ -118,7 +119,7 @@ const formatRedeemKey = (raw: string) => cleanRedeemKey(raw).replace(/(.{5})(?=.
 
 /** The prototype's segmented code field (.pl-code): three filled groups of five cells with a dash between. One real
  *  input sits over the whole row, so typing, pasting and backspace behave like a normal field on every device. */
-function KeyField({ value, onChange, error }: { value: string; onChange: (v: string) => void; error: boolean }) {
+function KeyField({ value, onChange, error, pending }: { value: string; onChange?: (v: string) => void; error: boolean; pending?: boolean }) {
   const [focus, setFocus] = useState(false);
   const chars = cleanRedeemKey(value);
   const at = Math.min(chars.length, KEY_LEN - 1);
@@ -139,7 +140,8 @@ function KeyField({ value, onChange, error }: { value: string; onChange: (v: str
         className="pl-code-input"
         value={value}
         maxLength={KEY_LEN + 8}
-        autoFocus
+        autoFocus={!pending}
+        disabled={pending}
         autoComplete="off"
         autoCapitalize="characters"
         autoCorrect="off"
@@ -149,13 +151,32 @@ function KeyField({ value, onChange, error }: { value: string; onChange: (v: str
         aria-invalid={error}
         onFocus={() => setFocus(true)}
         onBlur={() => setFocus(false)}
-        onChange={(e) => onChange(formatRedeemKey(e.target.value))}
+        onChange={(e) => onChange?.(formatRedeemKey(e.target.value))}
       />
     </div>
   );
 }
 
 /** /redeem: Key Colour single-task page with responsive non-overflowing key input. */
+function RedeemIntro() {
+  return <>
+    <h1 className="hc-display">{t('Redeem a key', '兑换码')}</h1>
+    <p>{t('Enter the 15-character key from a creator and the game goes straight to your library. Letters are not case-sensitive.', '输入创作者发放的 15 位兑换码，游戏会直接加入你的游戏库。字母不分大小写。')}</p>
+  </>;
+}
+
+export function RedeemSkeleton({ signedIn }: { signedIn: boolean }) {
+  return (
+    <Skeleton className="pl-task">
+      <RedeemIntro />
+      <div className="panel">
+        {signedIn ? <KeyField value="" error={false} pending /> : <p className="hc-mute"><SkT w="88%" /></p>}
+        <SkBtn size="lg" w="100%" />
+      </div>
+    </Skeleton>
+  );
+}
+
 export function RedeemPage() {
   const { user } = useApp(), { busy, act } = useAct();
   const [key, setKey] = useState(() => formatRedeemKey(new URLSearchParams(location.search).get('key') || ''));
@@ -176,8 +197,7 @@ export function RedeemPage() {
 
   return (
     <section className="pl-task">
-      <h1 className="hc-display">{t('Redeem a key', '兑换码')}</h1>
-      <p>{t('Enter the 15-character key from a creator and the game goes straight to your library. Letters are not case-sensitive.', '输入创作者发放的 15 位兑换码，游戏会直接加入你的游戏库。字母不分大小写。')}</p>
+      <RedeemIntro />
 
       {got ? (
         <>

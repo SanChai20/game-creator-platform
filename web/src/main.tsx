@@ -83,16 +83,16 @@ const Admin = lazyNamed(() => import('./pages/Admin'), 'Admin');
 const isBare = (path: string, site: Site) =>
   /^\/(login|signup)\/?$/.test(path) || (site === 'play' && /^\/tv\/?$/.test(path));
 
-type ShellCache = { brand: string; signed: boolean; maker: boolean; admin: boolean };
+type ShellCache = { brand: string; signed: boolean; maker: boolean; admin: boolean; creator?: boolean };
 const SHELL_KEY = 'gcp.shell';
 function readShell(): ShellCache {
   const none: ShellCache = { brand: 'HearthCade', signed: false, maker: false, admin: false };
   try { return { ...none, ...JSON.parse(localStorage.getItem(SHELL_KEY) || '{}') }; } catch { return none; }
 }
 function saveShell(brand: string, user: Me | null) {
-  try { localStorage.setItem(SHELL_KEY, JSON.stringify({ brand, signed: !!user, maker: !!user?.makes_games, admin: user?.role === 'admin' } satisfies ShellCache)); } catch { /* private mode */ }
+  try { localStorage.setItem(SHELL_KEY, JSON.stringify({ brand, signed: !!user, maker: !!user?.makes_games, admin: user?.role === 'admin', creator: user?.creator } satisfies ShellCache)); } catch { /* private mode */ }
 }
-const shellUser = (s: ShellCache) => (s.signed ? { id: '', email: '', name: '', role: s.admin ? 'admin' : 'user', makes_games: s.maker } as Me : null);
+const shellUser = (s: ShellCache) => (s.signed ? { id: '', email: '', name: '', role: s.admin ? 'admin' : 'user', makes_games: s.maker, creator: s.creator } as Me : null);
 
 function useGlobalPaletteHotkey(onOpen: () => void, mode: 'play' | 'app') {
   useEffect(() => {
@@ -490,7 +490,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
           )}
           <div className="ap-me-tools">
             <ThemeSwitch />
-            <LangPicker short up />
+            <LangPicker short up portal={site === 'creator'} />
           </div>
         </div>
       </aside>
@@ -771,14 +771,14 @@ function App() {
   if (!state) {
     const p = location.pathname.replace(/\/+$/, '') || '/', shell = readShell();
     const hint = shellUser(shell);
-    return wrapWithShell(<RouteSkeleton path={p} brand={shell.brand} site={site} />, hint, shell.brand, () => {}, true);
+    return wrapWithShell(<RouteSkeleton path={p} brand={shell.brand} site={site} user={hint} notFound={<NotFound />} />, hint, shell.brand, () => {}, true);
   }
 
   const logout = async () => { await api('/auth/logout', { method: 'POST' }).catch(() => {}); announceAuth(); await refresh(); navigate('/'); };
   const brand = state.config.settings.brand_name as string;
   const routes = (
     <RouteFrame>
-      <Suspense fallback={<RouteSkeleton path={path} brand={brand} site={site} />}>
+      <Suspense fallback={<RouteSkeleton path={path} brand={brand} site={site} user={state.user} notFound={<NotFound />} />}>
         {site === 'play' ? <PlayRoutes user={state.user} /> : site === 'creator' ? <CreatorRoutes user={state.user} /> : <AdminRoutes user={state.user} onLogout={logout} />}
       </Suspense>
     </RouteFrame>

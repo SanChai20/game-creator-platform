@@ -90,6 +90,18 @@ body.ap { min-height: 100svh; }
 .ap-head .id { display: flex; align-items: center; gap: 18px; min-width: 0; }
 .ap-head .id .hc-thumb { width: 88px; border-radius: 16px; }
 .ap-creator-shell .ap-head > :not(.acts), .ap-creator-shell .ap-head .id > :last-child { min-width: 0; overflow-wrap: anywhere; }
+.ap-head .ap-project-identity { align-items: flex-start; max-width: 100%; }
+.ap-head .ap-project-identity[data-stacked] { flex-direction: column; width: 100%; }
+.ap-head .ap-project-identity .hc-thumb { width: var(--project-thumb-width, 88px); max-width: 100%; }
+.ap-project-identity .hc-thumb > :is(img, b) { position: absolute; inset: 0; }
+.ap-project-identity .hc-thumb > b { display: grid; place-items: center; color: var(--on-key); }
+.ap-project-copy { min-width: 0; overflow-wrap: anywhere; }
+.ap-project-copy .hc-row { gap: 10px; }
+@media (max-width: 600px) {
+  .ap-project-identity[data-stacked] .hc-row { display: block; }
+  .ap-project-identity[data-stacked] h1 { display: inline; margin-inline-end: 10px; font-size: clamp(24px, 7vw, 32px); }
+  .ap-project-identity[data-stacked] .hc-badge { vertical-align: middle; }
+}
 .ap-sec { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
 .ap-sec > header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .ap-sec > header h2 { font: 700 20px/1.2 var(--font-sans); letter-spacing: -.015em; }
@@ -229,6 +241,8 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 
 /* ---- Docs & Creator Store Skills -------------------------------------------------------------- */
 .ap-skill-detail .ap-head .id > :last-child { min-width: 0; }
+.skel .ap-head .id .hc-row > h1 { min-width: 0; max-width: 100%; }
+.skel .ap-head .id h1 .sk-t { max-width: 100%; }
 .ap-skill-detail .ap-head .id, .ap-skill-detail aside { overflow-wrap: anywhere; }
 .ap-skill-detail .ap-doc { max-width: none; }
 .ap-skill-facts { margin: 0; }

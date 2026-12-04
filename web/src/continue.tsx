@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 import { ago, api, CoverImg, Link, shown, num, playTime, t, useAct, type GameCard } from './lib';
 import { Button, Icon, keyStyle } from './ui';
 import { SectionHead } from './store';
-import { Sk, SkBtn, SkT } from './ui/skeleton';
+import { SkBtn, SkT } from './ui/skeleton';
 
 export interface ContinueInfo {
   first_played: number; last_played: number; sessions: number; seconds: number;
@@ -107,8 +107,8 @@ export function ContinueRow({ onEmpty }: { onEmpty?: () => void }) {
 
 export const ContinueCardSkeleton = () => (
   <div className="pl-lrow" aria-hidden="true">
-    <Sk className="hc-thumb" w={120} h={75} />
-    <div><SkT w={140} /><br /><SkT w={100} /></div>
-    <SkBtn size="sm" w={88} />
+    <span className="hc-thumb sk" />
+    <div><b><SkT w={140} /></b><small><SkT w={100} /></small></div>
+    <div className="hc-row wrap"><SkBtn size="sm" w={88} /></div>
   </div>
 );

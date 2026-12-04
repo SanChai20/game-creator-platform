@@ -3,8 +3,7 @@
 //   Hubot Sans (wide display) + Mona Sans (body) + JetBrains Mono (code). Neutral tone steps, no box borders.
 // - creator.hearthcade.com (Creator) & admin.hearthcade.com (Admin): Quiet software in neutral tone steps,
 //   Mona Sans + JetBrains Mono, single clear blue accent (#2d5bff / night #4d74ff), 12px buttons, 256px sidebar.
-// - ACP Workbench (data-workbench="1"): Exact legacy Mineral Alabaster / Obsidian Console + Studio Teal +
-//   Bricolage Grotesque / Geist / Geist Mono tokens preserved 100% untouched.
+// - ACP Workbench (data-workbench="1"): separate density, type and Studio Teal controls, with Creator's night surfaces.
 // Plain data and strings only: imported by both the browser app and the Cloudflare Worker.
 
 /** "r g b" of a #rrggbb colour, so CSS can use a token at any opacity: rgb(var(--accent-rgb) / .3). */
@@ -67,7 +66,7 @@ export const creatorNightTheme: Theme = {
   onText: '#121316', focusRing: '#4d74ff',
 };
 
-// ---- Legacy ACP Workbench Shield (100% untouched original Workbench palette) ------------------
+// ---- ACP Workbench ---------------------------------------------------------------------------
 export const workbenchDayTheme: Theme = {
   paper: '#f4f5f2', surface: '#ffffff', sunk: '#e9ece6', rise: '#ffffff', high: '#ffffff',
   text: '#12151a', text2: '#4a515c', text3: '#626b78', edge: '#12151a',
@@ -78,12 +77,13 @@ export const workbenchDayTheme: Theme = {
 };
 
 export const workbenchNightTheme: Theme = {
-  paper: '#0e1116', surface: '#161b23', sunk: '#090c10', rise: '#1e2530', high: '#242c38',
-  text: '#f2f5f8', text2: '#b0b9c6', text3: '#838e9e', edge: '#f2f5f8',
-  ink: '#080a0e', ink2: '#131820', ink3: '#1f2632', onInk: '#f2f5f8', onInk2: '#b0b9c6', onInk3: '#838e9e',
+  ...creatorNightTheme,
+  // Workbench's code and log surfaces stay dark in either theme.
+  ink: creatorNightTheme.sunk, ink2: creatorNightTheme.paper, ink3: creatorNightTheme.rise,
+  onInk: creatorNightTheme.text, onInk2: creatorNightTheme.text2, onInk3: creatorNightTheme.text3,
   accent: '#0f7e77', accentHi: '#1aa097', accentLo: '#0b655f', accentText: '#3ad6c9', onAccent: '#ffffff',
   good: '#38d49a', bad: '#ff6e63', warn: '#f5ad42', info: '#66a8ff',
-  onText: '#0e1116', focusRing: '#3ad6c9',
+  focusRing: '#3ad6c9',
 };
 
 /** Colours shared across scenes, charts and rarity marks (lilac is sky blue: strictly zero violet anywhere). */
@@ -327,7 +327,7 @@ export const TOKENS_CSS =
   `:root[data-site="creator"]:not([data-workbench="1"]){--brand-orb:${brandOrbGradient('creator')}}` +
   // Inverse ink block
   KEY_INK_CSS +
-  // ACP Workbench Shield (100% original palette, type, radii, shadows)
+  // Workbench keeps its own layout and status colors.
   `:root[data-workbench="1"]{color-scheme:light;${decl(wbLegacyShared)};${decl(wbThemeVars(workbenchDayTheme, false))}}` +
   `:root[data-workbench="1"][data-theme="night"]{color-scheme:dark;${decl(wbLegacyShared)};${decl(wbThemeVars(workbenchNightTheme, true))}}` +
   `:root[data-workbench="1"] .ink{${wbInkVars(workbenchDayTheme, workbenchNightTheme)}}` +

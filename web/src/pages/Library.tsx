@@ -4,6 +4,7 @@ import { ago, api, CoverImg, Fail, Link, local, num, playTime, shown, t, useAct,
 import { WishlistSection } from '../wishlist-ui';
 import { Button, Chip, EmptyState, Icon, keyStyle, ListPager } from '../ui';
 import { Skeleton, SkT } from '../ui/skeleton';
+import { SkGame } from '../skeletons';
 import { ContinueCard, ContinueCardSkeleton, useHide, whereLeft, type ContinueGame } from '../continue';
 import { SectionHead } from '../store';
 import { FollowingList, FollowingSkeleton } from '../follow';
@@ -228,11 +229,27 @@ const FollowingSection = ({ list }: { list: ReactNode }) => (
 );
 
 export const LibrarySkeleton = () => (
-  <Skeleton className="pl-main">
-    <section className="pl-hero"><SkT w={220} /></section>
-    <div className="hc-col" style={{ gap: 12 }}>
-      {[0, 1, 2, 3].map((i) => <ContinueCardSkeleton key={i} />)}
+  <Skeleton className="pl-loading-sections">
+    <section className="pl-hero"><h1 className="hc-display">{t('Library', '游戏库')}</h1><p><SkT w={176} /></p></section>
+    <div className="pl-continue">
+      <div className="main" style={{ background: 'var(--surface)' }}>
+        <small><SkT w="min(180px, 70%)" /></small>
+        <h2 className="hc-display"><SkT w="min(270px, 76%)" /></h2>
+      </div>
+      <div className="side">{[0, 1].map((i) => <ContinueCardSkeleton key={i} />)}</div>
     </div>
+    <section className="pl-sec">
+      <div className="pl-filters">
+        <div className="chips">{[60, 78, 104].map((w) => <span key={w} className="hc-chip"><SkT w={w} /></span>)}</div>
+        <div className="hc-search" style={{ width: 'min(320px, 100%)' }}>
+          <Icon kind="search" />
+          <input className="hc-input" type="search" placeholder={t('Find in your library', '在游戏库里找')} disabled />
+        </div>
+      </div>
+      <div className="pl-grid sm">
+        {Array.from({ length: 6 }, (_, i) => <div className="lib-tile" key={i}><SkGame withPrice={false} /><span className="hc-small"><SkT w={55} /></span></div>)}
+      </div>
+    </section>
     <FollowingSection list={<FollowingSkeleton />} />
   </Skeleton>
 );

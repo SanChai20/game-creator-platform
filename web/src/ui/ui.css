@@ -461,6 +461,7 @@ a.gtag:hover { background: var(--fill-2); color: var(--text); }
 .lang i { width: 5px; height: 5px; border: solid currentColor; border-width: 0 1.6px 1.6px 0; transform: rotate(45deg) translateY(-2px); }
 .lang-pop { position: absolute; right: 0; top: calc(100% + 8px); min-width: 196px; padding: 8px; z-index: var(--z-modal); display: grid; gap: 2px; }
 .lang-pop.is-up { top: auto; bottom: calc(100% + 8px); right: auto; left: 0; transform-origin: bottom left; }
+.lang-pop.is-portaled { position: fixed; inset: auto; min-width: 0; overflow-y: auto; overscroll-behavior: contain; z-index: calc(var(--z-toast) + 30); }
 .lang-pop button { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 40px; padding: 0 12px; border-radius: 10px; font-weight: 550; font-size: 14px; }
 .lang-pop button:hover { background: var(--fill); }
 .lang-pop button.on { background: var(--accent-wash); color: var(--accent-text); font-weight: 650; }
@@ -638,7 +639,7 @@ a.hc-mark:hover i, a:hover > .hc-mark i, a:hover > .hc-mark-ico { transform: tra
 
 /* ==========================================================================
    ACP Workbench Shield (`html[data-workbench="1"]`)
-   Preserves the exact legacy Workbench look & scrollbars 100% untouched.
+   Keeps Workbench control geometry and scrollbars separate from the public app.
    ========================================================================== */
 html[data-workbench="1"] body { font: 400 var(--fs-md)/1.58 var(--font-sans); }
 html[data-workbench="1"] *::-webkit-scrollbar { display: initial; width: 10px; height: 10px; }

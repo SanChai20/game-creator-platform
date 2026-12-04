@@ -3,7 +3,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, ApiError, Fail, GameTile, genreName, tagGroupName, lastVisit, navigate, num, query, t, useLang, useLocation, type GameCard } from '../lib';
 import { Button, Chip, DrawerSheet, EmptyState, Icon, keyColorFor, PillSelect } from '../ui';
-import { SkGrid } from '../skeletons';
+import { SkGameRow, SkGrid } from '../skeletons';
+import { Skeleton, SkT } from '../ui/skeleton';
 import { GameRow, Pager, SearchBox, useGenres, type Genre } from '../store';
 
 const PAGE = 30;
@@ -13,7 +14,7 @@ interface Page { games: GameCard[]; total: number; next_offset: number | null }
 export function Catalogue({ pinned, base = '/browse', genres: own, head, pending }: {
   pinned?: string; base?: string; genres?: Genre[]; head?: ReactNode; pending?: boolean;
 }) {
-  const loc = useLocation(), q = query(), all = useGenres(), genres = own || all;
+  const loc = useLocation(), q = query(), all = useGenres(), genres = own || all || [];
   const sort = q.get('sort') || 'trending', priceF = q.get('price') || '', search = q.get('q') || '', since = q.get('since') || '', rating = q.get('rating') || '';
   const shelf = q.get('shelf') === 'new' ? 'new' : '', by = q.get('by') || '', who = q.get('who') || '', view = q.get('view') === 'list' ? 'list' : 'grid', page = Math.max(1, Number(q.get('page')) || 1);
   const tags = (q.get('tag') || '').split(',').map((x) => x.trim()).filter(Boolean);
@@ -90,6 +91,7 @@ export function Catalogue({ pinned, base = '/browse', genres: own, head, pending
         <div className="pl-filters">
           <div className="chips">
             <Chip active={!tags.length} onClick={() => set({ tag: null })}>{t('All', '全部')}</Chip>
+            {!own && all === null && [76, 92, 84].map((w) => <span key={w} className="hc-chip"><SkT w={w} /></span>)}
             {topGenres.map((g) => (
               <Chip
                 key={g.tag}
@@ -141,7 +143,9 @@ export function Catalogue({ pinned, base = '/browse', genres: own, head, pending
       {error && !res ? (
         <Fail error={error} retry={load} />
       ) : !res ? (
-        <SkGrid />
+        view === 'list' ? <Skeleton className="hc-col" style={{ gap: 10 }}>
+          {Array.from({ length: 6 }, (_, i) => <SkGameRow key={i} i={i} />)}
+        </Skeleton> : <SkGrid />
       ) : res.games.length ? (
         <div className="hc-col" style={{ gap: 28, opacity: busy ? 0.65 : 1, transition: 'opacity var(--dur-fast)' }}>
           {view === 'list' ? (

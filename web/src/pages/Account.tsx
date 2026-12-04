@@ -3,7 +3,7 @@ import qrcode from 'qrcode-generator';
 import { announceAuth } from '../account-sync';
 import { ago, api, navigate, t, useApp, useData } from '../lib';
 import { Badge, Button, Field, Icon, Input, ListPager, Notice, keyStyle, useClientPage, type IconKind } from '../ui';
-import { Sk, Skeleton, SkBtn, SkLines, SkT, SkText } from '../ui/skeleton';
+import { Sk, Skeleton, SkBtn, SkT, SkText } from '../ui/skeleton';
 import { FriendsSettings } from '../social';
 import { ProfileSettings } from '../profile-ui';
 import { PushSettings } from '../push-ui';
@@ -71,7 +71,7 @@ const NO_PASSWORDS = () => t('There are no passwords. You sign in with a code we
 const PASSKEYS_NOTE = () => t('Sign in with your fingerprint, face or device PIN instead of a code. Passkeys are kept by your phone, computer or password manager, and work only on this site, so they cannot be phished.', '使用指纹、面容或设备 PIN 代替验证码登录。通行密钥保存在你的手机、电脑或密码管理器中，只能在本站使用，因此无法被钓鱼窃取。');
 
 export const AccountSkeleton = () => (
-  <Skeleton className="hc-col" style={{ gap: 28 }}>
+  <Skeleton className="hc-col" style={{ gap: currentSite() === 'play' ? 36 : 24 }}>
     <section className={currentSite() === 'play' ? 'pl-hero' : 'ap-head'}>
       <h1 className={currentSite() === 'play' ? 'hc-display' : undefined}>{t('Account', '账户')}</h1>
     </section>
@@ -79,9 +79,20 @@ export const AccountSkeleton = () => (
       <nav aria-hidden="true">{SECTIONS.map(([id, icon, label], i) => <a key={id} aria-current={i === 0 ? 'true' : undefined}><Icon kind={icon} />{label()}</a>)}</nav>
       <div>
         <SettingsBlock id="security" title={t('Sign-in and security', '登录与安全')} sub={NO_PASSWORDS()}>
-          <div className="hc-row" style={{ gap: 16 }}>
-            <Sk kind="dot" style={{ width: 64, height: 64, borderRadius: '50%' }} />
-            <div className="hc-col" style={{ gap: 8, flex: 1 }}><SkT w="min(260px, 70%)" /><SkT w={220} /></div>
+          <div className="hc-row wrap" style={{ gap: 20 }}>
+            <Sk kind="dot" className="hc-avatar lg" style={{ background: 'var(--fill-2)' }} />
+            <div className="hc-col" style={{ gap: 6, flex: 1, minWidth: 200 }}>
+              <b style={{ fontSize: 'var(--fs-xl)' }}><SkT w="min(260px, 70%)" /></b>
+              <small className="hc-small"><SkT w={220} /></small>
+              <div className="hc-row wrap" style={{ gap: 8, marginTop: 4 }}>
+                {[96, 80, 92].map((w) => <Sk key={w} kind="tag" w={w} h={28} />)}
+              </div>
+            </div>
+          </div>
+          <div className="hc-notice"><SkText lines={2} /></div>
+          <div className="pl-setrow" style={{ borderTop: 0 }}>
+            <span><b>{t('Email code', '邮箱验证码')}</b><small><SkT w={164} /></small></span>
+            <Sk kind="tag" w={80} h={28} />
           </div>
           <div className="pl-2col">
             <Field label={t('Display name', '显示名称')}><Input disabled /></Field>

@@ -9,7 +9,7 @@ import { usePlayClock } from '../play-clock';
 import { ago, api, blurb, needsIsolation, useIsolation, clock, count, date, Fail, genreName, Link, local, shown, loginUrl, markSeen, matureName, navigate, num, playTime, price, query, RARITY, rarity, rarityHint, rememberPlay, saleEnds, saleOn, t, getLang, trialLabel, useAct, useApp, useData, Verdict } from '../lib';
 import { Badge, BrandMark, Button, Card, EmptyState, Icon, keyColorFor, keyStyle, KeyValue, ListPager, Notice, PlayButton, Select, setDocumentKeyColor, Textarea } from '../ui';
 import { SkShelf } from '../skeletons';
-import { Sk, Skeleton, SkT } from '../ui/skeleton';
+import { Sk, SkBtn, SkLines, Skeleton, SkT } from '../ui/skeleton';
 import { MoreFrom, MoreLike, SectionHead } from '../store';
 import { creatorPath, FollowButton } from '../follow';
 import { CompatGate, CompatPill, CompatSection, useCompat } from '../compat-ui';
@@ -767,19 +767,46 @@ function ReviewsList({ slug, initial, total, owner, onChange }: { slug: string; 
   );
 }
 
-export const GameSkeleton = () => (
+export const GameSkeleton = ({ tv = query().get('tv') === '1' }: { tv?: boolean } = {}) => (
   <Skeleton className="pl-main tight">
+    {tv && <div><SkBtn size="sm" w={168} /></div>}
     <section className="pl-gh">
-      <Sk w="100%" h={420} style={{ borderRadius: 'var(--r-2xl)' }} />
-      <Sk w="100%" h={420} style={{ borderRadius: 'var(--r-2xl)' }} />
-    </section>
-    <div className="pl-cols">
-      <div className="hc-col" style={{ gap: 20 }}>
-        <SkT w={240} />
-        <Sk w="100%" h={180} style={{ borderRadius: 'var(--r-xl)' }} />
+      <div className="shot" style={{ background: 'var(--fill)' }}><Sk kind="art" w="100%" h="100%" /></div>
+      <div className="buy" style={{ background: 'var(--surface)', color: 'var(--text)' }}>
+        <div className="hc-col" style={{ gap: 14 }}>
+          <div className="hc-row wrap" style={{ gap: 6 }}><Sk kind="tag" w={72} h={28} /><Sk kind="tag" w={56} h={28} /></div>
+          <h1 className="hc-display"><SkT w="74%" /></h1>
+          <p><SkLines lines={2} /></p>
+        </div>
+        <div className="price"><SkT w={98} /></div>
+        <SkBtn size="lg" w="100%" />
+        <div className="facts">
+          {[0, 1].map((i) => <div key={i}><b><SkT w={44} /></b><span><SkT w={80} /></span></div>)}
+        </div>
       </div>
-      <aside>
-        <Sk w="100%" h={280} style={{ borderRadius: 'var(--r-xl)' }} />
+    </section>
+    <nav className="pl-gtabs" aria-hidden="true">
+      {[64, 76, 96, 60].map((w) => <a key={w}><SkT w={w} /></a>)}
+    </nav>
+    <div className="pl-cols">
+      <div className="hc-col" style={{ gap: 'var(--section-gap)' }}>
+        <section className="pl-prose">
+          <h2 className="hc-display">{t('About this game', '关于这款游戏')}</h2>
+          <p><SkLines lines={4} /></p>
+        </section>
+        <section className="pl-sec" style={{ gap: 20 }}>
+          <div className="pl-head"><h2 className="hc-display" style={{ fontSize: 'var(--fs-3xl)' }}>{t('Reviews', '评价')}</h2></div>
+          <div className="hc-surface hc-pad"><SkLines lines={2} /></div>
+        </section>
+      </div>
+      <aside className="hc-col" style={{ gap: 16 }}>
+        <div className="hc-surface hc-pad hc-row" style={{ gap: 14 }}>
+          <Sk kind="dot" w={48} h={48} />
+          <div><b><SkT w={108} /></b><small style={{ display: 'block' }}><SkT w={68} /></small></div>
+        </div>
+        <div className="hc-surface hc-pad">
+          <dl className="pl-facts">{[0, 1, 2, 3].map((i) => <div key={i}><dt><SkT w={80} /></dt><dd><SkT w={68} /></dd></div>)}</dl>
+        </div>
       </aside>
     </div>
     <SkShelf />

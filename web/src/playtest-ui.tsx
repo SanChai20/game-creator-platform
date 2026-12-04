@@ -5,7 +5,7 @@ import { Badge, Button, EmptyState, Field, Icon, Input, Label, Table, Textarea, 
 import { usePlayClock } from './play-clock';
 import { Stage, withPlayLang, type Orientation } from './player';
 import './follow.css';
-import { SkBtn, Skeleton, SkT } from './ui/skeleton';
+import { Sk, SkBtn, Skeleton, SkLines, SkT } from './ui/skeleton';
 
 interface Invite {
   title: string; note: string | null; questions: string[]; closes_at: number; open: boolean; full: boolean; owner: boolean;
@@ -44,7 +44,7 @@ function Survey({ code, questions, mine, onDone }: { code: string; questions: st
 /** /playtest/<code>: centered Key Colour playtest invitation, game stage, and survey. */
 export function PlaytestPage({ code }: { code: string }) {
   const { user } = useApp(), { busy, act } = useAct();
-  const { data, error, loading, reload } = useData<Invite>(`/playtests/${encodeURIComponent(code)}`);
+  const { data, error, reload } = useData<Invite>(`/playtests/${encodeURIComponent(code)}`);
   const [play, setPlay] = useState<{ url: string; session: string; clock: string | null; orientation: Orientation; controls: unknown } | null>(null);
   usePlayClock(play ? play.session : null, play ? play.clock : null);
   useEffect(() => {
@@ -54,7 +54,7 @@ export function PlaytestPage({ code }: { code: string }) {
     }
   }, [data]);
   if (error && !data) return <div className="pl-task">{error.status === 404 ? <EmptyState title={t('This playtest link does not work', '这个试玩测试链接无效')}>{t('Ask the creator for a new one.', '请向创作者索取新的链接。')}</EmptyState> : <Fail error={error} retry={reload} />}</div>;
-  if (loading || !data) return <PlaytestSkeleton />;
+  if (!data) return <PlaytestSkeleton />;
   const d = data;
   const ks = keyStyle(d.game.slug);
   const joinIt = () => act('join', async () => { await api(`/playtests/${code}/join`, { method: 'POST' }); await reload(); });
@@ -110,7 +110,7 @@ export function PlaytestPage({ code }: { code: string }) {
       )}
 
       {!d.owner && (
-        <p className="hc-small" style={{ maxWidth: '56ch' }}>{t('This is a test version that is not finished. Your play counts only toward this test, and the creator sees how you played it.', '这是尚未完成的测试版本。你的游玩只计入本次测试，创作者能看到你的游玩情况。')}</p>
+        <p className="hc-small" style={{ maxWidth: 'min(56ch, 100%)' }}>{t('This is a test version that is not finished. Your play counts only toward this test, and the creator sees how you played it.', '这是尚未完成的测试版本。你的游玩只计入本次测试，创作者能看到你的游玩情况。')}</p>
       )}
 
       {d.joined && d.open && <Survey code={code} questions={d.questions} mine={d.mine} onDone={() => void reload()} />}
@@ -225,9 +225,11 @@ export function PlaytestCard({ id }: { id: string }) {
 
 export const PlaytestSkeleton = () => (
   <Skeleton className="pl-task">
-    <h1 className="hc-display"><SkT w={280} /></h1>
-    <p><SkT w={240} /></p>
-    <div className="sk" style={{ width: 'min(560px, 100%)', aspectRatio: '16 / 10', borderRadius: 'var(--r-2xl)' }} />
-    <SkBtn w={150} />
+    <div className="hc-row wrap" style={{ justifyContent: 'center' }}><Sk kind="tag" className="sk-badge" /><Sk kind="tag" w={120} className="sk-badge" /></div>
+    <h1 className="hc-display"><SkT w={280} /><span className="pl-secondary-sk-line"><br /><SkT w={185} /></span></h1>
+    <p><SkT w={240} /><span className="pl-secondary-sk-line"><br /><SkT w={195} /></span></p>
+    <div className="pl-gift"><b><SkT w="72%" /></b><div className="hc-row wrap"><Sk kind="tag" className="sk-badge" /><Sk kind="tag" className="sk-badge" w={112} /></div></div>
+    <div className="hc-row wrap" style={{ justifyContent: 'center' }}><SkBtn size="lg" w={196} /></div>
+    <p className="hc-small" style={{ maxWidth: 'min(56ch, 100%)' }}><SkLines w="min(340px, 100%)" /></p>
   </Skeleton>
 );

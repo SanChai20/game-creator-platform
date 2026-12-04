@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { Fail, Link, ago, api, date, price, t, useAct, useData } from '../lib';
 import { Badge, Button, EmptyState, Icon, ListPager, Modal, Notice, keyStyle } from '../ui';
-import { Skeleton, SkT } from '../ui/skeleton';
+import { Skeleton, Sk, SkBtn, SkT } from '../ui/skeleton';
 import { NON_REFUNDABLE, giveGift } from '../gift-ui';
 
 const PER = 10;
@@ -24,18 +24,34 @@ const GiftsHero = () => (
     <p>{t('Buy a game for a friend from its page, or ask a friend to gift you one. Gifts are only possible between friends.', '你可以在游戏页面为好友购买游戏，或请好友赠送给你。只有好友之间才能赠送。')} {t('Gifts are non-refundable.', '赠送的游戏不可退款。')}</p>
   </section>
 );
+const giftTabTitle = (tab: 'received' | 'sent') => tab === 'received' ? t('Gifts you received', '收到的礼物') : t('Gifts you gave', '送出的礼物');
 
 /** Gifts while they load. */
 export const GiftsSkeleton = () => (
   <Skeleton className="hc-col" style={{ gap: 'var(--section-gap)' }}>
     <GiftsHero />
-    <div className="pl-receipts">
-      {[0, 1, 2].map((i) => (
-        <div key={i} className="pl-receipt">
-          <span className="hc-thumb sk" />
-          <div><b><SkT w={130 + (i * 41) % 90} /></b><small><SkT w={150} /></small></div>
+    <div className="hc-col" style={{ gap: 36 }}>
+      <div className="hc-tabs" role="tablist" aria-hidden="true">
+        {(['received', 'sent'] as const).map((tab, i) => <button key={tab} type="button" role="tab" disabled aria-selected={i === 0}>{giftTabTitle(tab)}</button>)}
+      </div>
+      <section className="pl-sec">
+        <div className="pl-task pl-gift-received">
+          <div className="pl-gift" style={{ background: 'var(--surface)' }}>
+            <b><SkT w="68%" /></b>
+            <div><small><SkT w={150} /></small></div>
+          </div>
+          <SkBtn size="lg" w={170} />
         </div>
-      ))}
+        <div className="pl-receipts">
+          {[0, 1].map((i) => (
+            <div key={i} className="pl-receipt">
+              <span className="hc-thumb sk" />
+              <div><b><SkT w={130 + i * 41} /></b><small><SkT w={150} /></small></div>
+              <Sk kind="tag" className="hc-badge sk-badge" />
+            </div>
+          ))}
+        </div>
+      </section>
     </div>
   </Skeleton>
 );
@@ -81,10 +97,10 @@ export function Gifts() {
         <div className="hc-col" style={{ gap: 36 }}>
           <div className="hc-tabs" role="tablist" aria-label={t('Gift type', '礼物分类')}>
             <button type="button" role="tab" aria-selected={tab === 'received'} onClick={() => { setTab('received'); setSelId(null); }}>
-              {t('Gifts you received', '收到的礼物')}{totals.received + totals.incoming ? ` ${totals.received + totals.incoming}` : ''}
+              {giftTabTitle('received')}{totals.received + totals.incoming ? ` ${totals.received + totals.incoming}` : ''}
             </button>
             <button type="button" role="tab" aria-selected={tab === 'sent'} onClick={() => { setTab('sent'); setSelId(null); }}>
-              {t('Gifts you gave', '送出的礼物')}{totals.sent + totals.outgoing ? ` ${totals.sent + totals.outgoing}` : ''}
+              {giftTabTitle('sent')}{totals.sent + totals.outgoing ? ` ${totals.sent + totals.outgoing}` : ''}
             </button>
           </div>
 

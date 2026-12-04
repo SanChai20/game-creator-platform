@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { ago, api, date, Fail, Link, num, price, t, usd, useAct, useApp, useData, count } from '../lib';
 import { ConsoleJams, ConsoleJamsSkeleton } from '../jam-ui';
 import { Badge, Button, CheckRow, Code, Icon, ListPager, Notice, Segmented, Select, Stat, StatusBadge, keyStyle } from '../ui';
-import { Skeleton, SkRows, SkT } from '../ui/skeleton';
+import { Skeleton, Sk, SkBtn, SkT } from '../ui/skeleton';
 import { ConnectChoice, starterPrompt } from './Creators';
 
 const PER = 20;
@@ -13,6 +13,60 @@ interface AgentProject { id: string; slug: string | null; title: string | null; 
 interface AgentGrant {
   id: string; client: string; scope: string[]; created_at: number; expires_at: number | null;
   project_scope?: 'all' | 'selected'; projects?: AgentProject[] | null;
+}
+
+function ConsoleHeading({ name }: { name?: string }) {
+  return (
+    <div className="ap-head">
+      <div>
+        <h1>{t('Hello', '你好')}, {name || <SkT w={160} />}</h1>
+        <p>{t('Your games, recent performance, and connected agents.', '你的全部项目、近期表现与已连接的智能体。')}</p>
+      </div>
+      <div className="acts">
+        <Button to="/console/earnings"><Icon kind="coin" />{t('Earnings', '收益')}</Button>
+        <Button to="/console/workbench" variant="primary"><Icon kind="wand" />{t('Open Web Workbench', '打开网页工作台')}</Button>
+      </div>
+    </div>
+  );
+}
+
+const ProjectCardsSkeleton = () => (
+  <Skeleton className="ap-cards">
+    {[0, 1, 2, 3].map((i) => (
+      <div key={i} className="ap-pcard">
+        <span className="hc-cover sk" />
+        <span className="b">
+          <b><SkT w={140} /></b>
+          <span className="row"><Sk kind="tag" w={60} /><SkT w={100} /></span>
+        </span>
+      </div>
+    ))}
+  </Skeleton>
+);
+
+const ConsoleAgentRowsSkeleton = () => (
+  <Skeleton className="ap-list">
+    {[0, 1].map((i) => (
+      <div key={i}>
+        <Sk kind="box" className="ap-ic" w={40} h={40} />
+        <span><b><SkT w={90} /></b><small><SkT w={140} /></small></span>
+        <span className="r"><SkBtn size="sm" w={66} /></span>
+      </div>
+    ))}
+  </Skeleton>
+);
+
+function ConsoleConnectPanel({ pending }: { pending?: boolean }) {
+  return (
+    <section className="ap-panel" id="connect">
+      <header>
+        <h3>{t('Work with your agent', '与你的智能体协作')}</h3>
+        <span className="hc-spacer" />
+        <Button to="/docs#connect" size="sm">{t('Setup guides', '配置指南')} →</Button>
+      </header>
+      <ConnectChoice pending={pending} />
+    </section>
+  );
 }
 
 export function Console() {
@@ -33,7 +87,7 @@ export function Console() {
   }, [agents.data, agentPage]);
 
   if (error && !data) return <div className="ap-page"><Fail error={error} retry={reload} /></div>;
-  if (loading && !data) return <ConsoleSkeleton nag={!!me?.creator && !me?.two_factor} />;
+  if (loading && !data) return <ConsoleSkeleton nag={!!me?.creator && !me?.two_factor} name={me?.name} />;
 
   const u = data.user;
   const stats = data.stats || { total_games: 0, live_games: 0, total_plays: 0, total_minutes: 0, skills_shared: data.skills_shared || 0 };
@@ -44,16 +98,7 @@ export function Console() {
 
   return (
     <div className="ap-flow">
-      <div className="ap-head">
-        <div>
-          <h1>{t('Hello', '你好')}, {u.name}</h1>
-          <p>{t('Your games, recent performance, and connected agents.', '你的全部项目、近期表现与已连接的智能体。')}</p>
-        </div>
-        <div className="acts">
-          <Button to="/console/earnings"><Icon kind="coin" />{t('Earnings', '收益')}</Button>
-          <Button to="/console/workbench" variant="primary"><Icon kind="wand" />{t('Open Web Workbench', '打开网页工作台')}</Button>
-        </div>
-      </div>
+      <ConsoleHeading name={u.name} />
 
       {u.license?.plan === 'term' && u.license.until && u.license.until - Date.now() < 30 * 86400000 && (
         <Notice tone="info" title={t('Your creator license ends on {date}', '你的创作者许可将于 {date} 到期', { date: date(u.license.until) })} actions={<Button size="sm" to="/license">{t('View license', '查看许可')}</Button>}>
@@ -102,11 +147,7 @@ export function Console() {
         </header>
 
         {proj.error && !proj.data && <Fail error={proj.error} retry={proj.reload} />}
-        {proj.loading && !proj.data && (
-          <Skeleton className="ap-cards">
-            {[0, 1, 2, 3].map((i) => <div key={i} className="ap-pcard"><span className="hc-sk cover" /><span className="b"><SkT w={140} /><SkT w={100} /></span></div>)}
-          </Skeleton>
-        )}
+        {proj.loading && !proj.data && <ProjectCardsSkeleton />}
 
         {proj.data && totalOwned > 0 && !projects.length && (
           <div className="ap-panel"><p className="hc-mute">{t('No game matches that.', '没有符合条件的游戏。')}</p></div>
@@ -168,14 +209,7 @@ export function Console() {
         </div>
 
         <div className="hc-col" style={{ gap: 16 }}>
-          <section className="ap-panel" id="connect">
-            <header>
-              <h3>{t('Work with your agent', '与你的智能体协作')}</h3>
-              <span className="hc-spacer" />
-              <Button to="/docs#connect" size="sm">{t('Setup guides', '配置指南')} →</Button>
-            </header>
-            <ConnectChoice />
-          </section>
+          <ConsoleConnectPanel />
 
           <section className="ap-panel">
             <header>
@@ -219,7 +253,7 @@ export function Console() {
                 })}
               </div>
             ) : agents.loading ? (
-              <Skeleton><SkRows n={2} thumb={false} /></Skeleton>
+              <ConsoleAgentRowsSkeleton />
             ) : (
               <p className="hc-mute">{t('No agent has access to your account.', '目前没有智能体可以访问你的账户。')}</p>
             )}
@@ -291,24 +325,28 @@ const ProtectNotice = () => (
   </Notice>
 );
 
-export const ConsoleSkeleton = ({ nag }: { nag?: boolean }) => (
+export const ConsoleSkeleton = ({ nag, name }: { nag?: boolean; name?: string }) => (
   <Skeleton className="ap-flow">
-    <div className="ap-head">
-      <div><h1>{t('Hello', '你好')}, <SkT w={200} /></h1></div>
-      <div className="acts"><Button to="/console/workbench" variant="primary">{t('Open Web Workbench', '打开网页工作台')}</Button></div>
-    </div>
+    <ConsoleHeading name={name} />
     {nag && <ProtectNotice />}
     <div className="ap-stats">
       {[t('Games', '游戏'), t('Plays', '游玩次数'), t('Game sales', '游戏销量'), t('Skill sales', '技能销量'), t('Available', '可提现')].map((l, k) => (
         <Stat key={k} label={l} value={<SkT w={[30, 56, 30, 30, 70][k]} />} sub={<SkT w={[50, 110, 90, 120, 90][k]} />} />
       ))}
     </div>
-    <div className="ap-cards">
-      {[0, 1, 2, 3].map((i) => <div key={i} className="ap-pcard"><span className="hc-sk cover" /><span className="b"><SkT w={140} /><SkT w={100} /></span></div>)}
-    </div>
+    <section className="ap-sec">
+      <header><h2>{t('Your games', '你的游戏')}</h2></header>
+      <ProjectCardsSkeleton />
+    </section>
     <div className="ap-split even">
-      <ConsoleJamsSkeleton />
-      <section className="ap-panel"><header><h3>{AGENTS()}</h3></header><SkRows n={2} thumb={false} /></section>
+      <div className="hc-col" style={{ gap: 16 }}>
+        <ConsoleJamsSkeleton />
+        <CreatorStoreCard shared={0} />
+      </div>
+      <div className="hc-col" style={{ gap: 16 }}>
+        <ConsoleConnectPanel pending />
+        <section className="ap-panel"><header><h3>{AGENTS()}</h3></header><ConsoleAgentRowsSkeleton /></section>
+      </div>
     </div>
   </Skeleton>
 );

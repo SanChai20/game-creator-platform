@@ -121,8 +121,9 @@ export function JamsPage() {
   useEffect(() => { document.title = t('Jams and festivals', '游戏创作节与游戏节'); }, []);
   if (error && !data) return <div className="pl-hero"><Fail error={error} retry={reload} /></div>;
   const canHost = !!user && (user.creator || user.role === 'admin');
-  const lead = data?.current.find((j) => j.featured) || data?.current[0] || null;
-  const restCurrent = data ? data.current.filter((j) => j.id !== lead?.id) : [];
+  if (!data) return <JamsSkeleton canHost={canHost} />;
+  const lead = data.current.find((j) => j.featured) || data.current[0] || null;
+  const restCurrent = data.current.filter((j) => j.id !== lead?.id);
 
   return (
     <div className="hc-col" style={{ gap: 'var(--section-gap)' }}>
@@ -152,7 +153,7 @@ export function JamsPage() {
               {canHost && !host && <Button size="lg" variant="tint" onClick={() => setHost(true)}><Icon kind="plus" />{t('Host an event', '主办活动')}</Button>}
             </div>
           </div>
-          <div style={{ display: 'grid', placeItems: 'center', padding: 40, background: 'rgb(0 0 0 / .12)' }} aria-hidden="true">
+          <div className="pl-jam-media is-count" aria-hidden="true">
             <span className="hc-display" style={{ fontSize: 'clamp(72px, 12vw, 150px)', opacity: 0.2 }}>{lead.entries || 0}</span>
           </div>
         </section>
@@ -160,30 +161,24 @@ export function JamsPage() {
 
       {host && <HostForm onDone={(slug) => navigate(`/jams/${slug}`)} onCancel={() => setHost(false)} />}
 
-      {!data ? (
-        <Skeleton className="hc-col" style={{ gap: 28 }}><JamsListSkeleton /></Skeleton>
-      ) : (
-        <>
-          {restCurrent.length > 0 && (
-            <section className="pl-sec">
-              <SectionHead title={t('On now and coming up', '进行中与即将开始')} />
-              <div className="pl-grid">{restCurrent.map((j) => <JamPosterCard key={j.id} j={j} />)}</div>
-            </section>
-          )}
+      {restCurrent.length > 0 && (
+        <section className="pl-sec">
+          <SectionHead title={t('On now and coming up', '进行中与即将开始')} />
+          <div className="pl-grid">{restCurrent.map((j) => <JamPosterCard key={j.id} j={j} />)}</div>
+        </section>
+      )}
 
-          {!data.current.length && (
-            <EmptyState icon={<Icon kind="trophy" />} title={t('Nothing on right now', '目前没有活动')}>
-              {t('Check back soon, or host one.', '稍后再来看看，或者自己主办一个。')}
-            </EmptyState>
-          )}
+      {!data.current.length && (
+        <EmptyState icon={<Icon kind="trophy" />} title={t('Nothing on right now', '目前没有活动')}>
+          {t('Check back soon, or host one.', '稍后再来看看，或者自己主办一个。')}
+        </EmptyState>
+      )}
 
-          {!!data.past.length && (
-            <section className="pl-sec">
-              <SectionHead title={t('Recently ended', '最近结束')} />
-              <div className="pl-grid">{data.past.map((j) => <JamPosterCard key={j.id} j={j} />)}</div>
-            </section>
-          )}
-        </>
+      {!!data.past.length && (
+        <section className="pl-sec">
+          <SectionHead title={t('Recently ended', '最近结束')} />
+          <div className="pl-grid">{data.past.map((j) => <JamPosterCard key={j.id} j={j} />)}</div>
+        </section>
       )}
     </div>
   );
@@ -282,7 +277,7 @@ function EnterCard({ slug, data, open, reload }: { slug: string; data: JamData; 
 /** /jams/<slug>: one event. */
 export function JamPage({ slug }: { slug: string }) {
   const { user } = useApp(), { busy, act } = useAct();
-  const { data, error, loading, reload } = useData<JamData>(`/jams/${encodeURIComponent(slug)}`);
+  const { data, error, reload } = useData<JamData>(`/jams/${encodeURIComponent(slug)}`);
   useEffect(() => {
     if (data) {
       document.title = data.jam.title;
@@ -290,7 +285,7 @@ export function JamPage({ slug }: { slug: string }) {
     }
   }, [data]);
   if (error && !data) return <div className="pl-hero">{error.status === 404 ? <EmptyState title={t('No such event', '找不到该活动')} action={<Button to="/jams">{t('All jams and festivals', '全部活动')}</Button>} /> : <Fail error={error} retry={reload} />}</div>;
-  if (loading || !data) return <JamSkeleton />;
+  if (!data) return <JamSkeleton />;
   const j = data.jam, open = j.kind === 'festival' ? j.phase === 'upcoming' || j.phase === 'running' : j.phase === 'entries';
   const ks = keyStyle(j.slug);
   const leadCover = data.entries.find((e) => e.game.cover)?.game.cover;
@@ -316,11 +311,9 @@ export function JamPage({ slug }: { slug: string }) {
             <div><Button size="sm" variant="tint" onClick={() => void cancel()} disabled={busy === 'cancel'}>{t('Cancel event', '取消活动')}</Button></div>
           )}
         </div>
-        {leadCover ? <img src={leadCover} alt="" loading="lazy" /> : (
-          <div style={{ display: 'grid', placeItems: 'center', padding: 40, background: 'rgb(0 0 0 / .12)' }} aria-hidden="true">
-            <span className="hc-display" style={{ fontSize: 'clamp(72px, 12vw, 150px)', opacity: 0.2 }}>{j.title.slice(0, 1).toUpperCase()}</span>
-          </div>
-        )}
+        <div className="pl-jam-media" aria-hidden="true">
+          {leadCover ? <img src={leadCover} alt="" loading="lazy" /> : <span className="hc-display" style={{ fontSize: 'clamp(72px, 12vw, 150px)', opacity: 0.2 }}>{j.title.slice(0, 1).toUpperCase()}</span>}
+        </div>
       </section>
 
       <EnterCard slug={slug} data={data} open={open} reload={reload} />
@@ -430,23 +423,53 @@ export function ConsoleJams() {
   );
 }
 
-const JamsListSkeleton = () => (
-  <div className="pl-grid">
-    {[0, 1, 2].map((i) => <div key={i} className="sk" style={{ minHeight: 260, borderRadius: 'var(--r-xl)' }} />)}
-  </div>
+const JamHeroSkeleton = ({ directory = false, canHost = false }: { directory?: boolean; canHost?: boolean }) => (
+  <section className="pl-jam">
+    <div className="copy">
+      <div className="hc-row wrap"><Sk kind="tag" className="sk-badge" /><Sk kind="tag" w={108} className="sk-badge" /></div>
+      <h1 className="hc-display"><SkLines lines={2} w="min(420px, 95%)" last="min(320px, 68%)" /></h1>
+      <p style={{ fontSize: 'var(--fs-lg)', maxWidth: '42ch' }}><SkLines lines={directory ? 2 : 1} /></p>
+      <div className="pl-count">
+        {[0, 1, 2].map((i) => <div key={i}><b><SkT w={40} /></b><span><SkT w={24} /></span></div>)}
+      </div>
+      {directory && <div className="hc-row wrap"><SkBtn w={174} size="lg" />{canHost && <SkBtn w={180} size="lg" />}</div>}
+    </div>
+    <div className={`pl-jam-media${directory ? ' is-count' : ''}`}><Sk kind="box" className="art" /></div>
+  </section>
 );
 
-export const JamsSkeleton = () => (
+export const JamsSkeleton = ({ canHost = false }: { canHost?: boolean } = {}) => (
   <Skeleton className="hc-col" style={{ gap: 'var(--section-gap)' }}>
-    <div className="sk" style={{ minHeight: 340, borderRadius: 'var(--r-2xl)' }} />
-    <JamsListSkeleton />
+    <JamHeroSkeleton directory canHost={canHost} />
+    <section className="pl-sec">
+      <SectionHead title={t('On now and coming up', '进行中与即将开始')} />
+      <div className="pl-grid">
+        {[0, 1, 2].map((i) => <div className="pl-poster" key={i} style={{ minHeight: 280 }}>
+          <div className="row"><Sk kind="tag" w={100} className="pill" /></div>
+          <div className="hc-col" style={{ gap: 10 }}>
+            <div className="row" style={{ alignItems: 'flex-end' }}><h3 style={{ fontSize: 'clamp(28px, 3vw, 42px)' }}><SkT w="5ch" /></h3><Sk kind="dot" className="round" /></div>
+            <small><SkT w="75%" /></small>
+          </div>
+        </div>)}
+      </div>
+    </section>
   </Skeleton>
 );
 
 export const JamSkeleton = () => (
   <Skeleton className="hc-col" style={{ gap: 'var(--section-gap)' }}>
-    <div className="sk" style={{ minHeight: 340, borderRadius: 'var(--r-2xl)' }} />
-    <div className="pl-grid">{[0, 1, 2, 3].map((i) => <SkGame key={i} />)}</div>
+    <JamHeroSkeleton />
+    <section className="hc-surface hc-pad hc-col" style={{ gap: 14 }}>
+      <p style={{ fontSize: 'var(--fs-lg)' }}><SkLines lines={2} /></p>
+      <dl className="pl-facts">
+        {[0, 1, 2, 3, 4].map((i) => <div key={i}><dt><SkT w={76} /></dt><dd><SkT w={96} /></dd></div>)}
+      </dl>
+      <p className="hc-small"><SkT w="75%" /></p>
+    </section>
+    <section className="pl-sec">
+      <SectionHead title={<SkT w="7ch" />} note={<SkT w={64} />} />
+      <div className="pl-grid">{[0, 1, 2, 3].map((i) => <SkGame key={i} />)}</div>
+    </section>
   </Skeleton>
 );
 

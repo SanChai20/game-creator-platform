@@ -4,7 +4,7 @@ import { api, Fail, GameTile, Link, loginUrl, num, price, t, useAct, useApp, use
 import { Badge, Button, Field, Input, Label, Notice, Textarea, keyStyle, setDocumentKeyColor } from './ui';
 import './follow.css';
 import { SkGame } from './skeletons';
-import { Skeleton, SkLines, SkT } from './ui/skeleton';
+import { Sk, SkBtn, Skeleton, SkLines, SkT } from './ui/skeleton';
 
 interface View {
   bundle: { slug: string; title: string; description: string | null; percent_off: number; owner: { id: string; name: string } };
@@ -19,7 +19,7 @@ export function BundlePage({ slug }: { slug: string }) {
     if (data) setDocumentKeyColor(data.games[0]?.game.slug || data.bundle.slug);
   }, [data]);
   if (error && !data) return <div className="pl-hero"><Fail error={error} retry={reload} /></div>;
-  if (!data) return <BundleSkeleton />;
+  if (!data) return <BundleSkeleton signedIn={!!user} />;
   const b = data.bundle, left = data.total - data.owned;
   const ks = keyStyle(data.games[0]?.game.slug || b.slug);
 
@@ -37,7 +37,7 @@ export function BundlePage({ slug }: { slug: string }) {
       </section>
 
       <div className="pl-cols">
-        <section className="pl-grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 240px), 1fr))' }}>
+        <section className="pl-grid pl-bundle-games">
           {data.games.map((x) => (
             <div key={x.game.id} className="hc-col" style={{ gap: 8 }}>
               <GameTile g={x.game} />
@@ -181,12 +181,26 @@ export function BundlesCard({ id, paid }: { id: string; paid: boolean }) {
   );
 }
 
-export const BundleSkeleton = () => (
+export const BundleSkeleton = ({ signedIn = false }: { signedIn?: boolean }) => (
   <Skeleton className="hc-col" style={{ gap: 'var(--section-gap)' }}>
-    <section className="pl-hero"><h1 className="hc-display"><SkT w={320} /></h1><p><SkLines lines={2} /></p></section>
+    <section className="pl-hero pl-collection-hero">
+      <Sk kind="tag" w={176} className="sk-badge" />
+      <h1 className="hc-display"><SkT w="min(420px, 86%)" /></h1>
+      <p><SkLines lines={2} w="min(540px, 92vw)" /></p>
+    </section>
     <div className="pl-cols">
-      <div className="pl-grid">{[0, 1, 2].map((i) => <SkGame key={i} />)}</div>
-      <div className="sk" style={{ minHeight: 260, borderRadius: 'var(--r-2xl)' }} />
+      <section className="pl-grid pl-bundle-games">
+        {[0, 1, 2].map((i) => <div key={i} className="hc-col" style={{ gap: 8 }}>
+          <SkGame />
+          <div className="hc-row"><span className="hc-small"><SkT w={72} /></span></div>
+        </div>)}
+      </section>
+      <aside><div className="pl-bundle-total">
+        <span><SkT w={62} /></span>
+        <div className="price"><SkT w="2.6ch" /></div>
+        <p><SkLines lines={2} /></p>
+        {signedIn ? <span className="hc-small"><SkT w={172} /></span> : <SkBtn size="lg" w="100%" />}
+      </div></aside>
     </div>
   </Skeleton>
 );

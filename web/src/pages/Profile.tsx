@@ -2,7 +2,8 @@
 import { useEffect, useId, useState } from 'react';
 import { api, date, Fail, getLang, Link, num, playTime, shown, t, useAct, useApp, useData, type GameCard } from '../lib';
 import { Button, EmptyState, Icon, keyColorFor, keyStyle, setDocumentKeyColor } from '../ui';
-import { Skeleton, Sk, SkT } from '../ui/skeleton';
+import { Skeleton, Sk, SkBtn, SkT } from '../ui/skeleton';
+import { SkGrid } from '../skeletons';
 import { creatorPath } from '../follow';
 import '../follow.css';
 
@@ -174,11 +175,21 @@ export function Profile({ id }: { id: string }) {
 }
 
 export const ProfileSkeleton = () => (
-  <Skeleton className="pl-main">
-    <Sk w="100%" h={240} style={{ borderRadius: 'var(--r-2xl)' }} />
-    <div className="pl-grid sm">
-      {[0, 1, 2, 3].map((i) => <Sk key={i} className="hc-cover" w="100%" h={180} />)}
+  <Skeleton className="pl-loading-sections">
+    <section className="pl-prof pl-player-profile" style={{ background: 'var(--surface)', color: 'var(--text)' }}>
+      <Sk kind="dot" className="hc-avatar" style={{ background: 'var(--fill-2)' }} />
+      <div>
+        <h1 className="hc-display"><SkT w="min(240px, 70%)" /></h1>
+        <p><SkT w={148} /></p>
+        <div className="nums">
+          {[t('Games played', '玩过的游戏'), t('Time played', '游玩时长'), t('Achievements', '成就'), t('Reviews', '评价')].map((label) => <div key={label}><b><SkT w={48} /></b><span>{label}</span></div>)}
+        </div>
+      </div>
+      <div className="hc-row wrap"><SkBtn w={126} /></div>
+    </section>
+    <div className="hc-tabs" role="tablist" aria-hidden="true">
+      {PANELS.map((key, i) => <button key={key} type="button" role="tab" disabled aria-selected={i === 0}>{profileTabTitle(key)}</button>)}
     </div>
-    <SkT w={180} />
+    <SkGrid n={4} />
   </Skeleton>
 );
