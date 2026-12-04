@@ -1,6 +1,8 @@
 // Store covers: reading an image's size from its bytes, the size check, and the rules agents are given.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { register } from 'node:module';
+import { Hono } from 'hono';
 import { COVER, checkCover, coverRules, imageSize, safeRect } from '../src/cover-spec.js';
 
 const png = (w, h) => { const b = new Uint8Array(33); b.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]); const dv = new DataView(b.buffer); dv.setUint32(16, w); dv.setUint32(20, h); return b; };
@@ -22,11 +24,71 @@ test('the size check flags covers the store would crop or blur', () => {
   assert.equal(checkCover(new Uint8Array(10)).ok, false);
 });
 
-test('the rules name the safe area, the hidden left side and the template', () => {
+test('the console rejects an invalid replacement before writing the new cover', async () => {
+  const shim = 'data:text/javascript,' + encodeURIComponent('export class DurableObject {}');
+  register('data:text/javascript,' + encodeURIComponent(`export async function resolve(s, c, next) { return s === 'cloudflare:workers' ? { url: ${JSON.stringify(shim)}, shortCircuit: true } : next(s, c); }`));
+  register('./ts-hook.mjs', import.meta.url);
+  const { api } = await import('../src/routes/api.ts');
+  const app = new Hono();
+  app.onError((e, c) => c.json({ error: e.message }, e.status ?? 500));
+  app.use('*', async (c, next) => {
+    c.set('origin', 'https://creator.example');
+    c.set('user', { id: 'owner' });
+    await next();
+  });
+  app.route('/api', api);
+
+  const project = { id: 'game', owner_id: 'owner', status: 'live', live_version: 1, cover_key: 'covers/old.png' };
+  const files = new Map([[project.cover_key, png(1920, 1080)]]);
+  const env = {
+    DB: {
+      prepare(sql) {
+        return {
+          all: async () => ({ results: [{ key: 'content_check', value: 'false' }] }),
+          bind(...args) {
+            return {
+              async first() {
+                if (sql.includes('rate_limits')) return { n: 1 };
+                if (sql.startsWith('SELECT * FROM projects WHERE id')) return { ...project };
+                return null;
+              },
+              async run() {
+                if (sql.startsWith('UPDATE projects SET cover_key')) project.cover_key = args[0];
+              },
+            };
+          },
+        };
+      },
+    },
+    FILES: {
+      put: async (key, bytes) => { files.set(key, bytes); },
+      delete: async (key) => { files.delete(key); },
+    },
+  };
+  const upload = (body) => app.request('/api/console/projects/game/cover', { method: 'PUT', body }, env);
+  for (const [body, message] of [[png(1600, 1200), /not 16:9/], [png(960, 540), /smaller than 1280x720/]]) {
+    const response = await upload(body);
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, message);
+    assert.equal(project.cover_key, 'covers/old.png');
+    assert.deepEqual([...files.keys()], ['covers/old.png']);
+  }
+  const accepted = await upload(png(1280, 720));
+  const result = await accepted.json();
+  assert.equal(accepted.status, 200, result.error);
+  assert.equal(result.size, '1280x720');
+  assert.notEqual(project.cover_key, 'covers/old.png');
+  assert.deepEqual([...files.keys()], [project.cover_key]);
+});
+
+test('the rules name the composition area, fixed and responsive crops, and the template', () => {
   const r = coverRules('https://x');
   assert.match(r, /x 30% to 80%, y 12% to 86%/);
   assert.match(r, /576 to 1536 px across and 130 to 930 px down/);
-  assert.match(r, /left 30% is hidden/);
+  assert.match(r, /16:10 cards and thumbnails/);
+  assert.match(r, /21:9 skill banner/);
+  assert.match(r, /variable crops.*sign-in and registration art/);
+  assert.match(r, /search thumbnail is 48 px wide/);
   assert.ok(r.includes('https://x' + COVER.template));
   assert.deepEqual(safeRect(), { left: 576, right: 1536, top: 130, bottom: 930 });
 });

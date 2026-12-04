@@ -31,7 +31,7 @@ export const GiftsSkeleton = () => (
   <Skeleton className="hc-col" style={{ gap: 'var(--section-gap)' }}>
     <GiftsHero />
     <div className="hc-col" style={{ gap: 36 }}>
-      <div className="hc-tabs" role="tablist" aria-hidden="true">
+      <div className="hc-tabs pl-tabs-wrap" role="tablist" aria-hidden="true">
         {(['received', 'sent'] as const).map((tab, i) => <button key={tab} type="button" role="tab" disabled aria-selected={i === 0}>{giftTabTitle(tab)}</button>)}
       </div>
       <section className="pl-sec">
@@ -95,7 +95,7 @@ export function Gifts() {
         </EmptyState>
       ) : (
         <div className="hc-col" style={{ gap: 36 }}>
-          <div className="hc-tabs" role="tablist" aria-label={t('Gift type', '礼物分类')}>
+          <div className="hc-tabs pl-tabs-wrap" role="tablist" aria-label={t('Gift type', '礼物分类')}>
             <button type="button" role="tab" aria-selected={tab === 'received'} onClick={() => { setTab('received'); setSelId(null); }}>
               {giftTabTitle('received')}{totals.received + totals.incoming ? ` ${totals.received + totals.incoming}` : ''}
             </button>

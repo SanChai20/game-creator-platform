@@ -13,18 +13,17 @@
 import { COVER } from './cover-spec.js';
 import { SPLIT } from './platform-requirements.js';
 
-/** Numbers taken from the code that draws each surface. tests/standards.mjs reads that code and fails on a mismatch. */
+/** Layout values checked against the rendering code, plus editorial targets for compact listing copy. */
 export const NUMBERS = {
   listing: { title: 80, tagline: 140, description: 5000, controls: 1000 },          // web/src/languages.ts LISTING_LIMITS
-  hero: { title_px: [40, 80], tagline_lines: 2, tagline_ch: 38, art_from: 0.40,          // web/src/store.css .hero*
-    // measured in the live banner at 390 to 1920 px wide: what fits in two lines at the narrowest
-    title_2_lines: 30, title_2_lines_cjk: 14, tagline_shown: 80, tagline_shown_cjk: 36 },
-  page: { title_px: [30, 46], description_ch: 72 },                                   // web/src/store.css .gp-head, ui.css .prose
-  card: { aspect: '16:10', title_px: 17 },                                            // web/src/store.css .game
-  menu_button: { size: 40, inset: 8, corner: 'top-left', fade_after_s: 5, fade_to: 0.16, tip_plays: 3, tip_width: 440 },   // web/src/player.tsx, player.css
+  hero: { tagline_ch: 40,                                                           // web/src/store.css .pl-stage
+    title_target: 30, title_target_cjk: 14, tagline_target: 80, tagline_target_cjk: 36 },
+  page: { title_px: [32, 52], long_title_px: [26, 36], description_ch: 72 },           // web/src/store.css .pl-gh, ui.css .prose
+  card: { aspect: '16:10', wide_aspect: '21:9', search_thumb_width: 48 },              // web/src/ui/ui.css .hc-cover and .hc-palette-item .hc-thumb
+  menu_button: { size: 42, drag_size: 40, sdk_zone: 56, inset: 8, corner: 'top-left', fade_after_s: 5, fade_to: 0.16, tip_plays: 3, tip_width: 440 },   // web/src/player.tsx, player.css, web/public/sdk/gcp.js
   touch: { edge: 18, stick_radius: 62, stick_zone_w: 0.42, stick_zone_h: 0.62, buttons_max: 6 },                            // web/public/sdk/gcp.js
   window: { max_w: 1056, max_h: 594 },                                               // web/src/play-window.ts
-  friends_popup: { width: 360, top: 14, right: 14, seconds: 6 },                     // web/src/social.css, social.tsx
+  friends_popup: { width: 360, top: 16, right: 16, seconds: 6 },                     // web/src/social.css, social.tsx
   verify: { width: 960, height: 540 },                                               // the verification browser
 };
 
@@ -45,14 +44,15 @@ export const STANDARDS = [
   // ---- the store ---------------------------------------------------------------------------------------------------
   {
     id: 'cover', area: 'store', title: 'Cover image',
-    where: 'The home page banner, store cards (16:10), wide shelves (16:7), search, the library, Continue, friends\' lists and the game page. Each crops it differently.',
+    where: 'The Play home spotlight, catalog, discovery, search, game detail, library, profiles and social lists, sign-in and registration on both sites, share previews, and project and skill listings in the Creator Console.',
     spec: [
-      `${COVER.width}x${COVER.height} (16:9), at least ${COVER.min_width}x${COVER.min_height}; png, jpg or webp under 2 MB. Set with update_project cover (and covers, one per language).`,
-      `The title and the main subject stay inside the safe area: x ${COVER.safe.x0 * 100}% to ${COVER.safe.x1 * 100}%, y ${Math.round(COVER.safe.y0 * 100)}% to ${Math.round(COVER.safe.y1 * 100)}%.`,
-      'The left 30% is hidden behind the home banner\'s info panel: background only there.',
+      `One ${COVER.width}x${COVER.height} (16:9) master, at least ${COVER.min_width}x${COVER.min_height}; PNG, JPG or WebP under 2 MB. Set with update_project cover (and optional covers by language).`,
+      `The platform reuses and crops this image: ${N.card.aspect} on cards, thumbnails and the mobile home spotlight, ${N.card.wide_aspect} on skill detail, and variable crops for the desktop spotlight, game detail poster, and sign-in and registration art.`,
+      'On the game page the poster starts at 16:10 and stretches next to the listing panel on wider screens. After Play, the inline game viewport uses 16:9.',
+      `Use the centre of the image for the main subject. The template marks a conservative composition area: x ${COVER.safe.x0 * 100}% to ${COVER.safe.x1 * 100}%, y ${Math.round(COVER.safe.y0 * 100)}% to ${Math.round(COVER.safe.y1 * 100)}%. Especially narrow panels may crop further.`,
     ],
-    do: ['Design a cover; do not use the verification screenshot.', 'Check it on the template, cropped to the banner, 16:10 and 16:7, and at 240 px wide.'],
-    dont: ['Close-up faces cut by the crops.', 'Text near any edge.', 'Relying on the verification screenshot for the live store cover.'],
+    do: ['Design a cover with a clear silhouette and room for cropping.', `Check the ${N.card.aspect} and ${N.card.wide_aspect} crops, the game page and sign-in art at narrow and wide widths, and the ${N.card.search_thumb_width} px search thumbnail.`],
+    dont: ['Place faces or lettering near a crop edge.', 'Put essential information only in the image.', 'Rely on the verification screenshot for the live store cover.'],
     required: `A designed 16:9 cover image (${COVER.width}x${COVER.height} recommended, at least ${COVER.min_width}x${COVER.min_height}, png/jpg/webp under 2 MB) set with update_project {cover} (release rule store_cover).`,
     enforced: 'publish refuses a version without a designed cover meeting size and 16:9 aspect rules (rule store_cover). update_project rejects covers that fail image size/shape validation.',
     checks: ['cover-missing'], guide: '/guides/game-metadata.md#cover-image', template: COVER.template,
@@ -70,10 +70,10 @@ export const STANDARDS = [
     id: 'card-overlays', area: 'store', title: 'What the store draws over the cover',
     where: 'Store cards and shelves.',
     spec: [
-      'Top left: a New, Featured or pick chip.',
+      'Top left: a coming-soon, new, sale or trial chip.',
       'Top right: a live pill with the number playing now.',
       'Bottom left: an 18+ tag naming what an adults-only game contains (the whole cover is blurred for those).',
-      'Each sits about 10 px in from the card edge and is about 22 to 26 px tall on a card 220 to 350 px wide.',
+      'On hover or focus, the card can show a play button. A wishlist control can also occupy the upper right.',
     ],
     do: ['Keep the four corners of the 16:10 crop to background.'], dont: ['Put a logo, a price, a badge or a "NEW" label of your own on the cover: the store adds its own.'],
     enforced: 'Not checked. Look at the cover cropped to 16:10 with those corners covered.',
@@ -81,30 +81,29 @@ export const STANDARDS = [
   },
   {
     id: 'title', area: 'store', title: 'Game title',
-    where: `The home banner (${N.hero.title_px[0]} to ${N.hero.title_px[1]} px), the game page heading (${N.page.title_px[0]} to ${N.page.title_px[1]} px), cards (${N.card.title_px} px), search, the library, friends\' lists and invites.`,
+    where: 'The home spotlight, game page heading, cards, search, library, profiles, share previews, and Creator Console projects.',
     spec: [
       `At most ${N.listing.title} characters (per language).`,
-      'The banner and the game page set it in the platform\'s condensed display face in CAPITALS, and break it anywhere when a word does not fit.',
-      `About ${N.hero.title_2_lines} Latin characters or ${N.hero.title_2_lines_cjk} Chinese, Japanese or Korean characters fit on two banner lines; longer titles take three or more.`,
+      'The home spotlight and game detail headings can resize and wrap. Compact cards can abbreviate the title with an ellipsis.',
     ],
     do: ['Use the name the game shows on its title screen.', 'Put a subtitle in the tagline, not the title.'],
-    dont: ['Rely on letter case (it is shown in capitals).', 'Add the platform\'s or the operator\'s name.', 'Add emoji or decorative symbols.'],
+    dont: ['Add the platform\'s or the operator\'s name.', 'Add emoji or decorative symbols.'],
     required: `At most ${N.listing.title} characters per language: a longer title is refused.`,
-    enforced: 'Over the limit is refused. game_standards check notes a title too long for the banner.',
+    enforced: 'Over the limit is refused. game_standards check flags long titles for a layout review.',
     checks: ['title-long'], guide: '/guides/standards.md#title',
   },
   {
     id: 'tagline', area: 'store', title: 'Tagline',
-    where: `Under the title in the home banner (cut after ${N.hero.tagline_lines} lines), on cards and in search.`,
+    where: 'Under the title in the home spotlight and in the game detail listing panel. Also used in share previews and selected discovery placements.',
     spec: [
-      `At most ${N.listing.tagline} characters, but only about ${N.hero.tagline_shown} Latin characters (or ${N.hero.tagline_shown_cjk} Chinese, Japanese or Korean) show in the banner on a phone before it is cut.`,
-      'A tagline that only repeats the title is hidden everywhere.',
+      `At most ${N.listing.tagline} characters per language. For narrow placements, aim for about ${N.hero.tagline_target} Latin characters or ${N.hero.tagline_target_cjk} Chinese, Japanese or Korean characters and preview how it wraps.`,
+      'The store hides a tagline that only repeats the title.',
       'One sentence that says what the player does, in the listing\'s language.',
     ],
     do: ['Lead with the verb or the hook: "Guide a lantern through a drowned city."'],
     dont: ['Repeat the title.', 'Use the space for genre words the tags already show.', 'Use quotes, emoji or ALL CAPS.'],
     required: `Required, non-empty, distinct from title, and at most ${N.listing.tagline} characters per language (release rules metadata and listing_languages).`,
-    enforced: 'Missing, title-repeating, or over-limit taglines are refused at publish. game_standards check warns when a tagline is too long for the mobile banner.',
+    enforced: 'Missing, title-repeating, or over-limit taglines are refused at publish. game_standards check flags long taglines for a layout review.',
     checks: ['tagline-repeats-title', 'tagline-long', 'tagline-missing'], guide: '/guides/standards.md#tagline',
   },
   {
@@ -141,7 +140,7 @@ export const STANDARDS = [
   },
   {
     id: 'screenshot', area: 'store', title: 'Screenshots',
-    where: 'The game page shows the verification picture of the live version; it is the cover too when there is none.',
+    where: 'Verification reports and fallback art on supported surfaces for older listings without a cover.',
     spec: [
       `The platform takes it: after the checks it loads the game once more at ${N.verify.width}x${N.verify.height} with ?gcp_portrait=1 (GCP.portrait is true) and photographs the first view after loading.`,
       'There is no upload for screenshots. GCP.test.onAutostart decides what that first view is.',
@@ -168,8 +167,8 @@ export const STANDARDS = [
   },
   {
     id: 'no-icons', area: 'not-offered', title: 'Icons, logos and title art',
-    where: 'Nowhere: there is no icon, favicon or logo slot. Where a store shows an icon, this one shows the cover, cropped to 16:10, as small as 64 px wide (search suggestions, "since you were away"). The title is set in text by the store; the Home Screen icon is the platform\'s.',
-    spec: ['The cover is the game\'s icon: its main subject must still read at 64 px wide, so keep it large and simple inside the cover\'s safe area.', 'Put the game\'s logo or title art on the cover and the game\'s own title screen only.', 'Do not draw the platform\'s logo (HearthCade) anywhere: the platform shows its own splash.'],
+    where: `The platform uses the cover for thumbnails, including the ${N.card.search_thumb_width} px-wide ${N.card.aspect} search suggestions. The store supplies the title and the platform supplies the Home Screen icon.`,
+    spec: ['Design the cover around a simple, recognisable subject that reads at thumbnail size.', 'Put the game\'s logo or title art on the cover and the game\'s own title screen only.', 'The platform provides its own splash and HearthCade brand assets.'],
     do: ['Keep title art inside the cover\'s safe area.'], dont: ['Ship icon sets, favicons or manifest icons for the store.'],
     enforced: 'game_standards check warns when the game draws the platform\'s name, and notes icon files.', checks: ['platform-logo', 'unused-store-files'], guide: '/guides/standards.md#no-icons',
   },
@@ -447,11 +446,11 @@ export function checkStandards(input = {}) {
     for (const [lang, t] of langs) {
       const own = t === L, title = t.title || (own ? '' : L.title), where = own ? '' : ` (${lang})`;
       const tag = t.tagline ?? (own ? '' : undefined);
-      if (title && String(title).length > (isCjk(title) ? N.hero.title_2_lines_cjk : N.hero.title_2_lines)) add('title', 'note', `The title${where} is ${String(title).length} characters; the home banner sets it in capitals and it takes three or more lines there (two lines hold about ${isCjk(title) ? N.hero.title_2_lines_cjk : N.hero.title_2_lines}).`, 'Keep the name short and move a subtitle into the tagline.', { lang, check: 'title-long' });
+      if (title && String(title).length > (isCjk(title) ? N.hero.title_target_cjk : N.hero.title_target)) add('title', 'note', `The title${where} is ${String(title).length} characters. Check wrapping on the home spotlight and game page and truncation on narrow cards.`, 'Keep the name short and put a subtitle in the tagline.', { lang, check: 'title-long' });
       if (tag !== undefined) {
-        if (tag && title && norm(tag) === norm(title)) add('tagline', 'warning', `The tagline${where} repeats the title, so the store hides it everywhere.`, 'Write one sentence that says what the player does (game_metadata declare tagline / listing_translations).', { lang, check: 'tagline-repeats-title' });
-        else if (tag && String(tag).length > (isCjk(tag) ? N.hero.tagline_shown_cjk : N.hero.tagline_shown)) add('tagline', 'warning', `The tagline${where} is ${String(tag).length} characters; the home banner cuts it after about ${isCjk(tag) ? N.hero.tagline_shown_cjk : N.hero.tagline_shown} on a phone.`, 'Shorten it to one sentence that fits two lines.', { lang, check: 'tagline-long' });
-        else if (!tag && own) add('tagline', 'warning', 'The game has no tagline, so cards and the home banner show only its name.', 'Add one sentence that says what the player does.', { lang, check: 'tagline-missing' });
+        if (tag && title && norm(tag) === norm(title)) add('tagline', 'warning', `The tagline${where} repeats the title, so the store hides it.`, 'Write one sentence that says what the player does (game_metadata declare tagline / listing_translations).', { lang, check: 'tagline-repeats-title' });
+        else if (tag && String(tag).length > (isCjk(tag) ? N.hero.tagline_target_cjk : N.hero.tagline_target)) add('tagline', 'warning', `The tagline${where} is ${String(tag).length} characters. Check how it wraps in the home spotlight and game detail at narrow widths.`, 'Keep it to one short sentence that says what the player does.', { lang, check: 'tagline-long' });
+        else if (!tag && own) add('tagline', 'warning', 'The home spotlight and game detail are missing the game\'s one-sentence hook.', 'Add one sentence that says what the player does.', { lang, check: 'tagline-missing' });
       }
       const md = markdownIn(t.description);
       if (md.length) add('description', 'warning', `The description${where} uses Markdown (${md.join(', ')}); the store shows it as typed.`, 'Rewrite it as plain text: paragraphs separated by blank lines, lists as lines starting with "· ".', { lang, check: 'description-markdown' });
@@ -460,7 +459,7 @@ export function checkStandards(input = {}) {
       if (mc.length) add('controls-text', 'warning', `The controls text${where} uses Markdown (${mc.join(', ')}); the store shows it as typed.`, 'One control per line in plain text: "WASD or arrows · move".', { lang, check: 'controls-markdown' });
     }
   }
-  if (L && L.has_cover === false) add('cover', 'warning', 'The game has no cover, so the store crops the verification screenshot (a frame of play with its interface) into the home banner, cards and thumbnails.', `Design a ${COVER.width}x${COVER.height} cover on the template and set it with update_project cover.`, { check: 'cover-missing' });
+  if (L && L.has_cover === false) add('cover', 'warning', 'The game has no cover. Surfaces that support a screenshot fallback may crop a frame of play into the poster, cards or thumbnails.', `Design a ${COVER.width}x${COVER.height} cover on the template and set it with update_project cover.`, { check: 'cover-missing' });
   const R = input.report;
   if (R) {
     const pb = R.metrics && R.metrics.progressBeforeReady;

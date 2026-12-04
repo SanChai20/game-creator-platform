@@ -113,6 +113,7 @@ function AllGames({ id, total }: { id: string; total: number }) {
       <SectionHead title={total === 1 ? t('Their game', 'TA 的游戏') : t('All {n} games', '全部 {n} 款游戏', { n: num(total) })}>
         {total > 1 && (
           <Segmented
+            wrap
             label={t('Sort', '排序')}
             value={sort}
             onChange={setSort}

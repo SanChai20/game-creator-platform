@@ -31,9 +31,10 @@
 .pl-tvhero .hc-btn { height: auto; min-height: 80px; padding: 12px clamp(22px, 3vw, 44px); font-size: clamp(17px, 2vw, 24px); width: max-content; max-width: 100%; white-space: normal; text-align: center; }
 
 .pl-tvrows { padding-bottom: 16px; }
-.pl-tvrow { padding: 40px clamp(20px, 5vw, 64px) 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
+.pl-tvrow { padding: 40px clamp(20px, 5vw, 64px) 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; container: play-rail / inline-size; }
+.pl-tvrow-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
 .pl-tvrow h2 { font: 750 28px/1 var(--font-sans); color: var(--text-2); }
-.pl-tvrow .pl-rail { --rail-w: clamp(220px, 30vw, 360px); gap: 28px; padding: 28px 20px; margin: -28px -20px; }
+.pl-tvrow .pl-rail { --rail-gap: 40px; padding: 28px 20px; margin: -28px -20px; scroll-padding-inline: 20px; }
 .pl-tvtile {
   position: relative; display: block; border-radius: 24px; overflow: hidden; aspect-ratio: 16 / 10;
   background: var(--key); color: var(--on-key); cursor: pointer;

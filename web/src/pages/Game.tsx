@@ -354,7 +354,7 @@ export function Game({ slug }: { slug: string }) {
               {meta?.rating && <AgeBadge age={meta.rating.age} />}
               {paid && data.owned && !data.is_owner && <span className="hc-badge" style={{ background: 'rgb(0 0 0 / .22)', color: 'inherit' }}>✓ {t('Owned', '已拥有')}</span>}
             </div>
-            <h1 className="hc-display">{title}</h1>
+            <h1 className="hc-display" data-long-title={title.length > 44 || undefined}>{title}</h1>
             <p>{tagline ? `${tagline} · ${g.author}` : g.author}</p>
           </div>
 

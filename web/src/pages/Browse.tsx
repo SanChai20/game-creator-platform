@@ -1,5 +1,5 @@
 // HearthCade 2027 · Key Colour Browse & Catalogue engine
-// Horizontal filter chip bar (.pl-filters) + right-side DrawerSheet for deep filters + .pl-grid / list view + Pager.
+// Wrapping filter chips (.pl-filters) + right-side DrawerSheet for deep filters + .pl-grid / list view + Pager.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, ApiError, Fail, GameTile, genreName, tagGroupName, lastVisit, navigate, num, query, t, useLang, useLocation, type GameCard } from '../lib';
 import { Button, Chip, DrawerSheet, EmptyState, Icon, keyColorFor, PillSelect } from '../ui';
@@ -103,19 +103,21 @@ export function Catalogue({ pinned, base = '/browse', genres: own, head, pending
               </Chip>
             ))}
           </div>
-          <label className="hc-switch">
-            <input type="checkbox" checked={priceF === 'free'} onChange={(e) => set({ price: e.target.checked ? 'free' : null })} />
-            <span className="hc-track" />
-            <span>{t('Free only', '只看免费')}</span>
-          </label>
-          <PillSelect label={t('Sort by', '排序')} value={sort} options={sorts} onChange={(v) => set({ sort: v === 'trending' ? null : v })} />
-          <div className="hc-seg" role="group" aria-label={t('View', '视图')}>
-            <button type="button" aria-pressed={view === 'grid'} onClick={() => set({ view: null })} aria-label={t('Cards', '卡片')}><Icon kind="grid" /></button>
-            <button type="button" aria-pressed={view === 'list'} onClick={() => set({ view: 'list' })} aria-label={t('List', '列表')}><Icon kind="list" /></button>
+          <div className="pl-filter-actions">
+            <label className="hc-switch">
+              <input type="checkbox" checked={priceF === 'free'} onChange={(e) => set({ price: e.target.checked ? 'free' : null })} />
+              <span className="hc-track" />
+              <span>{t('Free only', '只看免费')}</span>
+            </label>
+            <PillSelect label={t('Sort by', '排序')} value={sort} options={sorts} onChange={(v) => set({ sort: v === 'trending' ? null : v })} />
+            <div className="hc-seg" role="group" aria-label={t('View', '视图')}>
+              <button type="button" aria-pressed={view === 'grid'} onClick={() => set({ view: null })} aria-label={t('Cards', '卡片')}><Icon kind="grid" /></button>
+              <button type="button" aria-pressed={view === 'list'} onClick={() => set({ view: 'list' })} aria-label={t('List', '列表')}><Icon kind="list" /></button>
+            </div>
+            <Button size="sm" icon={<Icon kind="filter" />} onClick={() => setDrawer(true)}>
+              {t('Filters', '筛选')}{active.length > 0 ? ` (${active.length})` : ''}
+            </Button>
           </div>
-          <Button size="sm" icon={<Icon kind="filter" />} onClick={() => setDrawer(true)}>
-            {t('Filters', '筛选')}{active.length > 0 ? ` (${active.length})` : ''}
-          </Button>
         </div>
 
         <div className="hc-row wrap" style={{ gap: 12 }}>
@@ -128,7 +130,7 @@ export function Catalogue({ pinned, base = '/browse', genres: own, head, pending
         </div>
 
         {active.length > 0 && (
-          <div className="hc-row wrap" style={{ gap: 8 }}>
+          <div className="hc-row wrap pl-active-filters" style={{ gap: 8 }}>
             {active.map(([l, off], k) => (
               <Chip key={k} active onClick={off}>{l} <Icon kind="x" /></Chip>
             ))}

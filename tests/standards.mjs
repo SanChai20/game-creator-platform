@@ -8,24 +8,33 @@ import { LISTING_LIMITS } from '../web/src/languages.ts';
 import { PLAY_MAX_W } from '../web/src/play-window.ts';
 
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
-const has = (file, text, why) => assert.ok(read(file).includes(text), `${file} no longer has ${JSON.stringify(text)}: ${why}. Update NUMBERS in src/standards.js and run node scripts/standards-guide.mjs --image.`);
+const has = (file, text, why) => assert.ok(read(file).includes(text), `${file} no longer has ${JSON.stringify(text)}: ${why}. Check src/standards.js and regenerate the guide if the layout has changed.`);
 
 test('the numbers match the code that draws each surface', () => {
   const N = NUMBERS;
   assert.deepEqual(N.listing, LISTING_LIMITS, 'listing limits');
   // the home banner and the game page
-  has('web/src/store.css', `.hero-body h2 { font: 800 clamp(${N.hero.title_px[0]}px, 5.2vw, ${N.hero.title_px[1]}px)`, 'banner title size');
-  has('web/src/store.css', 'text-transform: uppercase; overflow-wrap: anywhere; }', 'banner title in capitals, broken anywhere');
-  has('web/src/store.css', `max-width: ${N.hero.tagline_ch}ch; display: -webkit-box; -webkit-line-clamp: ${N.hero.tagline_lines};`, 'banner tagline clamp');
-  has('web/src/store.css', `.gp-head h1 { font: 800 clamp(${N.page.title_px[0]}px, 3.6vw, ${N.page.title_px[1]}px)`, 'game page title size');
-  has('web/src/ui/ui.css', `.prose { white-space: pre-line; line-height: 1.75; color: var(--text-2); max-width: ${N.page.description_ch}ch;`, 'description is plain text, line breaks kept');
-  has('web/src/store.css', `.game .art { position: relative; aspect-ratio: ${N.card.aspect.replace(':', ' / ')};`, 'card crop');
-  has('web/src/store.css', `.game-b h3 { font: 700 ${N.card.title_px}px/`, 'card title');
+  const cardAspect = N.card.aspect.replace(':', ' / ');
+  has('web/src/store.css', '.pl-stage h1 { font-size: min(var(--fs-6xl), max(30px, calc(98cqi / var(--title-em, 7.6)))); overflow-wrap: anywhere; }', 'home spotlight title scales and can wrap');
+  has('web/src/store.css', `.pl-stage p { font-size: var(--fs-lg); max-width: ${N.hero.tagline_ch}ch; opacity: .86; }`, 'home spotlight tagline wraps within its column');
+  has('web/src/store.tsx', '<Link to={to} className="art" aria-label={g.title}>', 'home spotlight art is separate from the title and tagline');
+  has('web/src/store.css', `.pl-stage .art { min-height: 0; aspect-ratio: ${cardAspect}; order: -1; }`, 'mobile home spotlight crop');
+  has('web/src/store.css', `.pl-gh > .buy h1 { font-size: clamp(${N.page.title_px[0]}px, 14cqi, ${N.page.title_px[1]}px);`, 'game page title size');
+  has('web/src/store.css', `.pl-gh > .buy h1[data-long-title] { font-size: clamp(${N.page.long_title_px[0]}px, 10cqi, ${N.page.long_title_px[1]}px);`, 'long title size on the game page');
+  has('web/src/store.css', `.pl-gh .shot:not(.is-playing)::before { content: ""; display: block; aspect-ratio: ${cardAspect}; }`, 'game page poster minimum height');
+  has('web/src/store.css', '.pl-gh .shot.is-playing .stage:not(.filled):not(.immersive):not(:fullscreen) { aspect-ratio: 16 / 9; }', 'inline game viewport aspect');
+  has('web/src/ui/ui.css', `.prose { white-space: pre-line; line-height: 1.72; color: var(--text-2); max-width: ${N.page.description_ch}ch;`, 'description is plain text, line breaks kept');
+  has('web/src/ui/ui.css', `.hc-cover { position: relative; display: block; aspect-ratio: ${cardAspect};`, 'card crop');
+  has('web/src/store.css', '.pl-card .t b { font: 700 var(--fs-lg)/1.25 var(--font-sans); letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }', 'compact card title');
+  has('web/src/ui/ui.css', `.hc-cover.is-wide { aspect-ratio: ${N.card.wide_aspect.replace(':', ' / ')}; }`, 'skill detail crop');
+  has('web/src/ui/ui.css', `.hc-palette-item .hc-thumb { width: ${N.card.search_thumb_width}px; }`, 'search thumbnail width');
+  has('web/src/store.css', '.pl-authart img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;', 'auth image fills the responsive frame');
+  has('web/src/store.css', '.pl-authgrid { grid-template-columns: minmax(0, 1fr); }', 'auth layout stacks on narrow screens');
   has('web/src/lib.tsx', 'return s && norm(s) !== norm(g.title) ? s : \'\';', 'a tagline that repeats the title is hidden');
   // the menu button and the tip
   has('web/src/player.tsx', `prefs.exit && prefs.exit !== 'none' ? prefs.exit : '${N.menu_button.corner}';`, 'default corner, never hidden');
-  has('web/src/player.tsx', `const BTN = ${N.menu_button.size},`, 'button size used for dragging');
-  has('web/src/player.css', `width: ${N.menu_button.size}px; height: ${N.menu_button.size}px; padding: 0; border: 1px solid rgb(255 255 255 / .28); border-radius: 50%;`, 'button size');
+  has('web/src/player.tsx', `const BTN = ${N.menu_button.drag_size},`, 'button size used for dragging');
+  has('web/src/player.css', `width: ${N.menu_button.size}px; height: ${N.menu_button.size}px; padding: 0; border: 0; border-radius: 50%;`, 'button size');
   has('web/src/player.css', `.stage-exit.top-left { top: calc(${N.menu_button.inset}px + var(--sa-t)); left: calc(${N.menu_button.inset}px + var(--sa-l)); }`, 'button inset');
   has('web/src/player.css', '.stage.filled, .stage:fullscreen { --sa-t: env(safe-area-inset-top, 0px);', 'button inset follows the safe area while the stage fills the screen');
   has('web/src/player.css', `.stage-exit button { animation: stage-exit-dim ${N.menu_button.fade_after_s}s ease forwards; }`, 'fade time');
@@ -36,7 +45,7 @@ test('the numbers match the code that draws each surface', () => {
   // on-screen controls
   has('web/public/sdk/gcp.js', `padL = ${N.touch.edge} + (sf.left || 0), padR = ${N.touch.edge} + (sf.right || 0), padB = ${N.touch.edge} + (sf.bottom || 0)`, 'controls distance from the edges');
   has('web/public/sdk/gcp.js', `var R = Math.round(${N.touch.stick_radius} * s)`, 'stick radius');
-  has('web/public/sdk/gcp.js', `sq = ${N.menu_button.size + 2 * N.menu_button.inset}, sf = display.safe`, 'display.menuButton square');
+  has('web/public/sdk/gcp.js', `sq = ${N.menu_button.sdk_zone}, sf = display.safe`, 'display.menuButton square');
   has('web/public/sdk/gcp.js', `Math.min(vw * ${N.touch.stick_zone_w}, R * 3.4)), zh = Math.round(Math.min(vh * ${N.touch.stick_zone_h}, R * 3.4))`, 'stick zone');
   // the window and friend pop-ups
   assert.equal(PLAY_MAX_W, N.window.max_w); assert.equal(N.window.max_h, N.window.max_w * 9 / 16);
@@ -110,13 +119,13 @@ test('the listing checks', () => {
   const f = (listing) => checkStandards({ listing }).map((x) => x.check);
   assert.deepEqual(f({ title: 'Noctelle', tagline: 'A tactics duel under the blood moon.', description: 'Plain text.\n\nTwo paragraphs.', controls: 'WASD · move' }), []);
   assert.ok(f({ title: 'Noctelle', tagline: 'NOCTELLE!', description: 'x' }).includes('tagline-repeats-title'));
-  assert.ok(f({ title: 'Noctelle', tagline: 'x'.repeat(NUMBERS.hero.tagline_shown + 1), description: 'x' }).includes('tagline-long'));
-  assert.ok(f({ title: '永夜', tagline: '培'.repeat(NUMBERS.hero.tagline_shown_cjk + 1), description: 'x' }).includes('tagline-long'));
-  assert.ok(!f({ title: '永夜', tagline: '培'.repeat(NUMBERS.hero.tagline_shown_cjk), description: 'x' }).includes('tagline-long'));
+  assert.ok(f({ title: 'Noctelle', tagline: 'x'.repeat(NUMBERS.hero.tagline_target + 1), description: 'x' }).includes('tagline-long'));
+  assert.ok(f({ title: '永夜', tagline: '培'.repeat(NUMBERS.hero.tagline_target_cjk + 1), description: 'x' }).includes('tagline-long'));
+  assert.ok(!f({ title: '永夜', tagline: '培'.repeat(NUMBERS.hero.tagline_target_cjk), description: 'x' }).includes('tagline-long'));
   assert.ok(f({ title: 'Noctelle', tagline: 'Fine.', description: '## Features\n- a' }).includes('description-markdown'));
   assert.ok(f({ title: 'Noctelle', tagline: 'Fine.', description: 'See [the site](https://x.test)' }).includes('description-markdown'));
   assert.ok(!f({ title: 'Noctelle', tagline: 'Fine.', description: '· a list\n- another\nC# and 3 * 4 are fine' }).includes('description-markdown'));
-  assert.ok(f({ title: 'x'.repeat(NUMBERS.hero.title_2_lines + 1), tagline: 'Fine.', description: 'x' }).includes('title-long'));
+  assert.ok(f({ title: 'x'.repeat(NUMBERS.hero.title_target + 1), tagline: 'Fine.', description: 'x' }).includes('title-long'));
   // translations are checked in their own language and named
   const zh = checkStandards({ listing: { title: 'Star Garden', tagline: 'Grow little stars.', description: 'x', translations: { zh: { title: '星之庭', tagline: '星之庭' } } } });
   assert.equal(zh.length, 1); assert.equal(zh[0].lang, 'zh'); assert.match(findingLine(zh[0]), /^RECOMMENDATION \[tagline\] The tagline \(zh\) repeats the title/);

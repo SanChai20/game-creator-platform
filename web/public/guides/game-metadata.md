@@ -175,14 +175,14 @@ So a game in English and Chinese is shown in Chinese to a player whose platform 
 
 - `listing_language`: the language the project's own `title`, `tagline`, `description`, `controls` and `cover` are written in. When it is not set, the platform works it out from the text (Chinese, Japanese and Korean script, else English); set it when that would be wrong. Any of the six codes, or another BCP 47 code for a game listed in a language the platform does not speak.
 - `listing_translations` keys: `en`, `zh` (Simplified Chinese), `zh-TW` (Traditional Chinese), `ja`, `ko`, `es`. `zh-Hans` and `zh-Hant` are accepted and stored as `zh` and `zh-TW`.
-- Fields: `title` (80 characters), `tagline` (140), `description` (5000), `controls` (1000). Required for publishing in each language: the title, and the tagline and description when the listing has them. A field left out falls back to the listing as written.
+- Fields: `title` (80 characters), `tagline` (140), `description` (5000), `controls` (1000). Supply all four in plain text for each of the six platform languages before publishing.
 - Use the names the game itself uses in that language (its title screen, characters and places), and translate faithfully; never machine-translate names the game keeps in one language.
 - `null` removes a language (and its cover). The call merges: other languages are kept.
 - Translations of languages the game is not played in are kept but not shown: players in those languages see English (or the listing's own language).
 
 ### Covers and other images with text
 
-The cover is the one image the store shows for a game (the game page also shows the verification screenshot of the live version). When the cover shows text, such as the game's name, give each listing language its own cover with that text in the language:
+The cover is the shared artwork for the game's listing. When it shows text, such as the game's name, you can supply additional covers by language:
 
 ```json
 update_project { "project": "…", "cover": "cover-en.jpg", "covers": { "zh": "cover-zh.jpg", "zh-TW": "cover-zh.jpg", "ja": "cover-ja.jpg" } }
@@ -195,32 +195,28 @@ The game page's Languages table shows, for each language, whether the store page
 
 ### Cover image
 
-The cover is the game's poster: the home page banner, store cards, shelves, search, the library and the game page all show it, and each one crops it differently. **Publishing requires a designed 16:9 cover** set via `update_project {cover}` (`>= 1280×720`, `1920×1080` ideal, PNG/JPG/WebP under 2 MB); the automatic verification screenshot cannot be used as the live store cover. If the cover includes title text, also upload localized covers via `update_project {covers}` per language; text-free covers need only the main cover.
+One master cover supplies the home spotlight, game cards and detail, search, the library, login and registration art on both sites, share previews, and Creator Console project and skill listings. **Publishing requires a designed 16:9 cover** set via `update_project {cover}`. For artwork with text, add optional localized covers via `update_project {covers}`.
 
-![Cover template: the safe area and every crop]({{ORIGIN}}/guides/cover-template.png)
+![Cover template with the composition area and fixed crop guides]({{ORIGIN}}/guides/cover-template.png)
 
 [Download the template]({{ORIGIN}}/guides/cover-template.png) (or read the MCP resource `gcp://templates/cover`) and lay the cover out on it.
 
-| | |
+| Use | Artwork layout |
 |---|---|
-| Size | 1920×1080 (16:9), at least 1280×720. png, jpg or webp, under 2 MB. |
-| Safe area | The title and the main subject stay inside **x 30%–80%, y 12%–86%** (576–1536 px across, 130–930 px down). This is what every crop keeps. |
-| Left 30% | Hidden behind the home page banner's info panel (the slanted panel with the name, price and Play button). Background only: no title, no faces. |
-| Right edge | The narrowest banner cuts from about 81%. |
-| Cards | 16:10: the sides lose 5.6% each. |
-| Shelves | 16:7: the top and bottom lose 11% each. |
-| Phone banner | 16:10 with the bottom-right corner cut off. |
-| Thumbnails | Down to 96 px wide; the title must still read at 240 px wide. |
+| Master | 1920×1080 (16:9) recommended, at least 1280×720. PNG, JPG or WebP under 2 MB. |
+| Composition | A conservative area for the main subject is **x 30%–80%, y 12%–86%** (576–1536 px across, 130–930 px down). Keep the focal point near the image centre for narrower responsive crops. |
+| Cards, search, mobile home spotlight | 16:10 crops, which trim about 5% from each side. Search suggestions are 48 px wide. |
+| Creator Store skill detail | 21:9 crop, which trims about 12% from the top and bottom. |
+| Game detail | A 16:10 poster that can grow taller alongside the listing information on wide screens. Play opens a 16:9 inline game viewport. |
+| Desktop spotlight, sign-in and registration | The cover fills a responsive frame. The spotlight places listing text beside the art. Sign-in and registration use the same cover in a tall desktop panel and a shorter stacked panel on mobile. |
 
 How to lay it out:
 
-- Centre the composition on the safe area (about 55% across), not on the image, and keep the left 30% for scenery that continues the background.
-- Make the title large: cap height of at least 90 px at 1080 high. Put it in the lower third of the safe area, over a darkened band, or centred over the scene.
-- Show whole characters in a wide scene. A close-up that fills the frame turns into a crop of a face once the banner cuts the left 30%.
-- No frame, border or text near the edges: every crop cuts through it.
-- When the title is text, make one cover per listing language with the title in that language (`covers`, below). A cover with two languages on it crowds both.
+- Centre the main subject and leave space around it. Keep faces and lettering away from the edges.
+- Keep essential words in the listing fields so players can read them at every artwork size. Use optional localized covers when lettering is part of the design.
+- Check the 16:10 and 21:9 crops, the narrow and wide game and sign-in layouts, and a 48 px search thumbnail. At thumbnail size, prioritise a recognisable silhouette.
 
-Before setting the cover, look at it the way the store will show it: crop it to the safe area, to 16:10 and to 16:7, and scale it to 240 px wide. The title and the main subject must be whole and readable in each. `update_project` answers with `cover_check`, the image's size and anything wrong with it, and `publish` reminds you while the store still uses the screenshot.
+`update_project` answers with `cover_check`, which reports the image size and validation findings. The platform takes a verification screenshot for reports and for supported fallback art in older listings.
 
 ## Players
 

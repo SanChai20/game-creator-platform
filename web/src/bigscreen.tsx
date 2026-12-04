@@ -4,6 +4,7 @@ import { api, CoverImg, genreName, loginUrl, MatureTag, navigate, num, price, sh
 import { moveFocus, onPad } from './gamepad';
 import { BrandMark, Button, Icon, keyStyle } from './ui';
 import { ThemeSwitch } from './prefs-ui';
+import { RailArrows } from './store';
 import { SkBtn, SkLines, SkT, Skeleton } from './ui/skeleton';
 import './bigscreen.css';
 
@@ -132,10 +133,30 @@ function TvLoadingRows() {
         </div>
       </section>
       {[0, 1].map((row) => <section key={row} className="pl-tvrow" aria-hidden="true">
-        <h2><SkT w={150} /></h2>
+        <div className="pl-tvrow-head">
+          <h2><SkT w={150} /></h2>
+          <div className="pl-arrows"><SkBtn className="hc-btn" w={56} /><SkBtn className="hc-btn" w={56} /></div>
+        </div>
         <div className="pl-rail">{[0, 1, 2, 3].map((i) => <span className="pl-tvtile sk" style={{ background: 'var(--fill)' }} key={i} />)}</div>
       </section>)}
     </Skeleton>
+  );
+}
+
+function TvRow({ row, first, active, onFocus }: { row: Row; first: boolean; active?: string; onFocus: (game: GameCard) => void }) {
+  const rail = useRef<HTMLDivElement>(null);
+  return (
+    <section className="pl-tvrow" aria-label={row.title}>
+      <div className="pl-tvrow-head">
+        <h2>{row.title}</h2>
+        <RailArrows rail={rail} count={row.games.length} />
+      </div>
+      <div className="pl-rail" ref={rail}>
+        {row.games.map((g, i) => (
+          <Tile key={g.slug} g={g} first={first && i === 0} active={active === g.slug} onFocus={() => onFocus(g)} />
+        ))}
+      </div>
+    </section>
   );
 }
 
@@ -208,14 +229,7 @@ export function BigScreenPage() {
         {visibleRows === null ? <TvLoadingRows />
           : !visibleRows.length ? <p style={{ padding: '40px clamp(20px, 4vw, 64px)', color: 'var(--text-2)' }}>{t('No games to show yet.', '暂时没有可显示的游戏。')}</p>
             : visibleRows.map((r, ri) => (
-              <section key={r.key} className="pl-tvrow" aria-label={r.title}>
-                <h2>{r.title}</h2>
-                <div className="pl-rail">
-                  {r.games.map((g, i) => (
-                    <Tile key={g.slug} g={g} first={ri === 0 && i === 0} active={sel?.slug === g.slug} onFocus={() => setSel(g)} />
-                  ))}
-                </div>
-              </section>
+              <TvRow key={r.key} row={r} first={ri === 0} active={sel?.slug} onFocus={setSel} />
             ))}
       </main>
 

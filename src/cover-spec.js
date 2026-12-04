@@ -1,12 +1,9 @@
-// What a store cover needs, and a cheap check of an uploaded one. The numbers come from how the store crops covers:
-// the home page banner shows the cover in the right 60% of its box, cropped to about 1.1:1 to 1.4:1 and with a
-// slanted info panel over its left edge, so the left ~30% of a 16:9 cover is hidden there (19% at the bottom) and the
-// right ~19% is cut in the narrowest banner; cards crop to 16:10 (sides lose 5.6%), wide shelves to 16:7 (top and
-// bottom lose 11%), and the phone banner clips the bottom-right corner. The safe area is what survives every crop.
+// What a store cover needs, and a cheap check of an uploaded one. The composition guide leaves room for
+// 16:10 and 21:9 crops, small thumbnails, and panels whose aspect ratio varies with the layout.
 
 export const COVER = {
   width: 1920, height: 1080, min_width: 1280, min_height: 720, max_bytes: 2 * 1024 * 1024,
-  /** fractions of the image: the title and the main subject stay inside */
+  /** Recommended composition area as fractions of the master image. Responsive crops can be narrower. */
   safe: { x0: 0.30, x1: 0.80, y0: 0.12, y1: 0.861 },
   guide: '/guides/game-metadata.md#cover-image',
   template: '/guides/cover-template.png',
@@ -19,12 +16,11 @@ const px = (f, n) => Math.round(f * n);
 export function coverRules(origin = '') {
   const s = COVER.safe;
   return `A cover is a designed 16:9 image, ${COVER.width}x${COVER.height} (at least ${COVER.min_width}x${COVER.min_height}), png, jpg or webp under 2 MB. ` +
-    `The store crops it differently everywhere, so keep the title and the main subject inside the safe area: x ${pct(s.x0)} to ${pct(s.x1)}, y ${pct(s.y0)} to ${pct(s.y1)} ` +
+    `Use the centre for the main subject. The template's recommended composition area is x ${pct(s.x0)} to ${pct(s.x1)}, y ${pct(s.y0)} to ${pct(s.y1)} ` +
     `(${px(s.x0, COVER.width)} to ${px(s.x1, COVER.width)} px across and ${px(s.y0, COVER.height)} to ${px(s.y1, COVER.height)} px down at 1920x1080). ` +
-    'The left 30% is hidden behind the home page banner\'s info panel, so put only background there: no title, no faces. ' +
-    'Set the title large (cap height at least 90 px at 1080 high, readable when the cover is 240 px wide), centred in the safe area or in its lower third, with no frame or text near the edges. ' +
-    'Show whole characters in a wide scene rather than close-ups. When the title is text, give each listing language its own cover (covers). ' +
-    `Before setting it, look at it cropped to the banner (the safe area), to 16:10 and 16:7, and at 240 px wide. Template with the crops drawn on it: ${origin}${COVER.template} (also the MCP resource gcp://templates/cover); guide: ${origin}${COVER.guide}.`;
+    'Leave room around the subject and avoid essential text at the edges. When the art contains text, use language-neutral lettering or supply localized covers (covers). ' +
+    'Preview 16:10 cards and thumbnails, the 21:9 skill banner, and variable crops in the home spotlight, game detail poster, and sign-in and registration art. A search thumbnail is 48 px wide. ' +
+    `Template with composition and crop guides: ${origin}${COVER.template} (also the MCP resource gcp://templates/cover); guide: ${origin}${COVER.guide}.`;
 }
 
 /** Width and height of a png, jpeg or webp from its bytes, or null. */

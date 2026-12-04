@@ -11,6 +11,7 @@ import { register } from 'node:module';
 
 register('./ts-hook.mjs', import.meta.url);
 const { trendStmt, choosePicks, ensurePicks, currentPicks, oldPicksStmt, runJob, growth } = await import('../src/rankings.ts');
+const { authFeature } = await import('../src/auth-feature.ts');
 
 function d1() {
   const sql = new DatabaseSync(':memory:');
@@ -170,4 +171,99 @@ test('runJob records the last run, the last success and the last error, and neve
   assert.equal(r.runs, 2);
   assert.equal(r.last_error, 'boom');
   assert.ok(r.last_ok_at && r.last_error_at >= r.last_ok_at);
+});
+
+const HOUR = 3_600_000;
+const coverUrl = (key) => `https://hearthcade.test/api/media/${key}`;
+function featureGame(db, id, { cover = `covers/${id}.png`, version = 1, age = 12, ...opts } = {}) {
+  game(db, { ...opts, id });
+  db.sql.prepare('UPDATE projects SET cover_key = ?, live_version = ?, age = ? WHERE id = ?').run(cover, version, age, id);
+}
+function vote(db, id, user, rating, hidden = 0) {
+  db.sql.prepare('INSERT INTO reviews (project_id, user_id, rating, hidden, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(id, user, rating, hidden, T, T);
+}
+
+test('auth feature ranks by visible recommended reviews from all public shelves and retains localized art', async () => {
+  const db = d1(); seed(db);
+  featureGame(db, 'popular', { shelf: 'new' });
+  featureGame(db, 'perfect');
+  vote(db, 'popular', 'p1', 4);
+  vote(db, 'popular', 'p2', 4);
+  vote(db, 'perfect', 'p1', 5);
+  vote(db, 'perfect', 'p2', 5, 1);
+  vote(db, 'perfect', 'p3', 3);
+  for (const [id, opts] of [
+    ['unlisted', { hidden: T }], ['adults', { age: 18 }], ['mature', { mature: 'violence' }],
+    ['coverless', { cover: null }], ['offline', { status: 'offline' }], ['unreleased', { version: null }],
+  ]) {
+    featureGame(db, id, opts);
+    for (const user of ['p1', 'p2', 'p3']) vote(db, id, user, 5);
+  }
+  db.sql.prepare("UPDATE projects SET listing_lang = 'en', listing_i18n = ? WHERE id = 'popular'")
+    .run(JSON.stringify({ zh: { title: '热门', cover_key: 'covers/popular-zh.png' } }));
+  const feature = await authFeature(db, coverUrl, T);
+  assert.equal(feature.game.slug, 'popular');
+  assert.equal(feature.game.cover, coverUrl('covers/popular.png'));
+  assert.equal(feature.game.i18n.zh.cover, coverUrl('covers/popular-zh.png'));
+  assert.equal(feature.games, 5);
+});
+
+test('auth feature retallies after a full hour, keeps the incumbent on a tie, and updates a clear lead', async () => {
+  const db = d1(); seed(db);
+  featureGame(db, 'z-first');
+  featureGame(db, 'a-next');
+  vote(db, 'z-first', 'p1', 4);
+  const read = (at) => authFeature(db, coverUrl, at);
+  const timestamp = () => db.sql.prepare("SELECT updated_at FROM settings WHERE key = '_auth_feature'").get().updated_at;
+
+  assert.equal((await read(T)).game.slug, 'z-first');
+  vote(db, 'a-next', 'p1', 5);
+  assert.equal((await read(T + HOUR - 1)).game.slug, 'z-first');
+  assert.equal(timestamp(), T);
+  assert.equal((await read(T + HOUR)).game.slug, 'z-first');
+  assert.equal(timestamp(), T + HOUR);
+  vote(db, 'a-next', 'p2', 4);
+  assert.equal((await read(T + 2 * HOUR - 1)).game.slug, 'z-first');
+  assert.equal((await read(T + 2 * HOUR)).game.slug, 'a-next');
+});
+
+test('auth feature skips duplicate tallies when simultaneous readers find a missing or stale snapshot', async () => {
+  const db = d1(); seed(db);
+  featureGame(db, 'popular');
+  vote(db, 'popular', 'p1', 5);
+  let scored = 0;
+  db.sql.function('observe_feature_review', () => { scored++; return 1; });
+  const prepare = db.prepare;
+  db.prepare = (q) => prepare(q.replace('r.rating >= 4', 'r.rating >= 4 AND observe_feature_review() = 1'));
+
+  for (const [i, at] of [T, T + HOUR].entries()) {
+    const choices = await Promise.all(Array.from({ length: 8 }, () => authFeature(db, coverUrl, at)));
+    assert.ok(choices.every(({ game }) => game?.slug === 'popular'));
+    // A standalone tally visits exactly one qualifying review in this fixture.
+    assert.equal(scored, i + 1);
+  }
+});
+
+test('auth feature caches an empty result and stops displaying a game hidden during the hour', async () => {
+  const db = d1(); seed(db);
+  featureGame(db, 'new');
+  const read = (at) => authFeature(db, coverUrl, at);
+  assert.deepEqual(await read(T), { game: null, games: 1 });
+  vote(db, 'new', 'p1', 5);
+  assert.equal((await read(T + 30_000)).game, null);
+  assert.equal((await read(T + HOUR)).game.slug, 'new');
+
+  db.sql.prepare("UPDATE projects SET hidden_at = ? WHERE id = 'new'").run(T + HOUR + 1);
+  assert.equal((await read(T + HOUR + 1)).game, null);
+  assert.equal(db.sql.prepare("SELECT updated_at FROM settings WHERE key = '_auth_feature'").get().updated_at, T + HOUR);
+  assert.deepEqual(await read(T + 2 * HOUR), { game: null, games: 0 });
+});
+
+test('auth feature timestamps the production tally in database milliseconds', async () => {
+  const db = d1(); seed(db);
+  const before = Date.now();
+  await authFeature(db, coverUrl);
+  const { updated_at: recorded } = db.sql.prepare("SELECT updated_at FROM settings WHERE key = '_auth_feature'").get();
+  assert.ok(recorded >= before && recorded <= Date.now());
 });

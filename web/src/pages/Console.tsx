@@ -272,7 +272,7 @@ function PublishReadinessCard({ projects }: { projects: any[] }) {
   if (!target) return null;
   const ver = target.preview_version || target.live_version;
   const steps = [
-    { ok: !!target.cover, title: t('Cover artwork', '封面图'), detail: target.cover ? t('16:10 cover image attached', '已配置 16:10 封面图') : t('Add a 16:10 cover in project settings', '请在项目设置中添加 16:10 封面') },
+    { ok: !!target.cover, title: t('Cover artwork', '封面图'), detail: target.cover ? t('16:9 cover image attached', '已配置 16:9 封面图') : t('Add a 16:9 cover in project settings', '请在项目设置中添加 16:9 封面') },
     { ok: !!ver, title: t('Browser build deployed', '已部署可预览版本'), detail: ver ? t('Version v{v} ready in browser', '版本 v{v} 已可在浏览器运行', { v: ver }) : t('Deploy a preview build from your agent', '通过智能体部署预览版本') },
     { ok: target.status === 'live' && !!target.live_version, title: t('Published to Play store', '已上架至游玩站'), detail: target.live_version ? t('Live at v{v}', '线上当前版本 v{v}', { v: target.live_version }) : t('Promote preview when checks pass', '验证通过后即可发布上线') },
   ];

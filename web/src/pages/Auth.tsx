@@ -36,20 +36,25 @@ function useCooldown(): [number, () => void] {
   return [until ? Math.max(0, Math.ceil((until - Date.now()) / 1000)) : 0, () => setUntil(Date.now() + RESEND_S * 1000)];
 }
 
-function AuthShell({ brand, mode, tools, children }: { brand: string; mode: 'login' | 'signup'; tools?: ReactNode; children: ReactNode }) {
+type AuthFeature = { game: Pick<GameCard, 'slug' | 'title' | 'cover' | 'lang' | 'i18n'> | null; games: number };
+let lastAuthFeature: AuthFeature | null = null;
+
+function AuthShell({ brand, mode, tools, pending, children }: { brand: string; mode: 'login' | 'signup'; tools?: ReactNode; pending?: boolean; children: ReactNode }) {
   const site = currentSite();
-  const { data } = useData<{ stats: { games: number }; shelves: { trending: GameCard[] } }>(site === 'admin' ? null : '/home');
-  const feat = data?.shelves?.trending?.[0] ? shown(data.shelves.trending[0]) : null;
+  const { data } = useData<AuthFeature>(site === 'admin' || pending ? null : '/auth-feature');
+  useEffect(() => { if (data) lastAuthFeature = data; }, [data]);
+  const feature = data ?? lastAuthFeature;
+  const feat = feature?.game ? shown(feature.game) : null;
 
   if (site !== 'admin') {
     return (
-      <div className={`pl-authgrid${site === 'creator' ? ' is-creator' : ''}`}>
-        <aside className={`pl-authart${feat?.cover ? ' has-art' : ''}`} style={site === 'play' ? keyStyle(feat?.slug || 'hearthcade') : undefined}>
+      <div className="pl-authgrid">
+        <aside className={`pl-authart${feat?.cover ? ' has-art' : ''}`} style={keyStyle(feat?.slug || 'hearthcade')}>
           <Link to="/" className="hc-mark"><BrandMark /><span>{brand}</span></Link>
-          {feat?.cover && <img src={feat.cover} alt="" />}
+          {feat?.cover && <img src={feat.cover} alt={feat.title} />}
           <h2 className="hc-display">
-            {mode === 'login' ? t('Welcome back', '欢迎回来') : data?.stats?.games
-              ? t('{games} games, one account', '{games} 款游戏，一个账号', { games: num(data.stats.games) })
+            {mode === 'login' ? t('Welcome back', '欢迎回来') : feature?.games
+              ? t('{games} games, one account', '{games} 款游戏，一个账号', { games: num(feature.games) })
               : t('One account for all your games', '一个账号，畅玩所有游戏')}
           </h2>
         </aside>
@@ -86,7 +91,7 @@ export function AuthSkeleton({ mode, tools, brand }: { mode: 'login' | 'signup';
   const admin = currentSite() === 'admin', signup = mode === 'signup';
   const signInTitle = admin ? t('Welcome back', '欢迎回来') : t('Sign in', '登录');
   return (
-    <AuthShell brand={brand} mode={mode} tools={tools}>
+    <AuthShell brand={brand} mode={mode} tools={tools} pending>
       <Skeleton className="hc-col" style={{ gap: 20 }}>
         <div className="hc-col" style={{ gap: 8 }}>
           <h1 className={admin && !signup ? 'hc-h2' : 'hc-display'}>{signup ? t('Create your account', '创建账户') : signInTitle}</h1>

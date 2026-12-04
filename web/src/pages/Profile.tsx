@@ -93,7 +93,7 @@ export function Profile({ id }: { id: string }) {
         </div>
       ) : (
         <>
-          <div className="hc-tabs" role="tablist" aria-label={t('Profile content', '主页内容')} onKeyDown={(e) => {
+          <div className="hc-tabs pl-tabs-wrap" role="tablist" aria-label={t('Profile content', '主页内容')} onKeyDown={(e) => {
             const index = PANELS.indexOf(tab);
             const next = e.key === 'ArrowRight' ? (index + 1) % PANELS.length
               : e.key === 'ArrowLeft' ? (index + PANELS.length - 1) % PANELS.length
@@ -187,7 +187,7 @@ export const ProfileSkeleton = () => (
       </div>
       <div className="hc-row wrap"><SkBtn w={126} /></div>
     </section>
-    <div className="hc-tabs" role="tablist" aria-hidden="true">
+    <div className="hc-tabs pl-tabs-wrap" role="tablist" aria-hidden="true">
       {PANELS.map((key, i) => <button key={key} type="button" role="tab" disabled aria-selected={i === 0}>{profileTabTitle(key)}</button>)}
     </div>
     <SkGrid n={4} />

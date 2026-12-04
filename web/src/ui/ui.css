@@ -597,10 +597,13 @@ a.pg:hover, button.pg:hover { background: var(--fill); }
 .hc-avatar.lg { width: 96px; height: 96px; font-size: 34px; }
 
 .hc-mark { display: inline-flex; align-items: center; gap: 10px; font: 900 20px/1 var(--font-display); font-stretch: 125%; letter-spacing: -.04em; white-space: nowrap; border-radius: 10px; }
-/* The logo is HearthCade's original ball (same drawing as favicon.svg): a lit ball with a fixed highlight and a shaded
-   rim. The light is fixed, so it never turns; hover lifts it a little. */
+/* HearthCade's original ball, with a highlight and a shaded rim. */
 .hc-mark i, .hc-mark-ico { display: block; width: 28px; height: 28px; flex: none; border-radius: 50%; background: var(--brand-orb); transition: transform var(--dur) var(--ease); }
-a.hc-mark:hover i, a:hover > .hc-mark i, a:hover > .hc-mark-ico { transform: translateY(-2px) scale(1.06); }
+:root:is([data-site="admin"], [data-workbench="1"]) :is(a.hc-mark:hover i, a:hover > .hc-mark i, a:hover > .hc-mark-ico) { transform: translateY(-2px) scale(1.06); }
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  :root:is([data-site="play"], [data-site="creator"]):not([data-workbench="1"]) :is(.hc-mark i, .hc-mark-ico) { transition-duration: var(--dur-fast); }
+  :root:is([data-site="play"], [data-site="creator"]):not([data-workbench="1"]) :is(a.hc-mark:hover i, a:hover > .hc-mark i, a:hover > .hc-mark-ico) { transform: rotate(10deg); }
+}
 .hc-mark small { font: 650 13px/1 var(--font-sans); font-stretch: 100%; letter-spacing: 0; color: var(--text-2); padding: 7px 10px; border-radius: 9px; background: var(--fill); }
 
 /* ---- Auxiliary component styles (Share, Gift dialog, Refund box, Coupons, Sale/Mature tags) --- */

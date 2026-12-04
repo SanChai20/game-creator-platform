@@ -2,7 +2,7 @@
 // .pl-stage + .pl-picks colour-shifting hero, .pl-rail horizontal shelves with 56px arrows,
 // .pl-poster editor picks, .pl-rank big-numeral rankings, .pl-tiles category plates,
 // SearchBox, QueueBand, MoreLike, MoreFrom.
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { SkHits, SkShelf } from './skeletons';
 import { ago, api, blurb, shown, count, CoverImg, GameTile, genreHue, genreName, lastVisit, Link, navigate, num, price, PriceTag, recentPlays, SaleTag, seenGames, t, trialLabel, trialOf, MatureTag, Verdict, type GameCard } from './lib';
 import { Button, Icon, keyColorFor, keyStyle, setDocumentKeyColor } from './ui';
@@ -217,23 +217,44 @@ export function Spotlight({ games }: { games: GameCard[]; stats?: StoreStats }) 
 export function CategoryMarquee(_props: { list: Genre[] }) { return null; }
 
 // ---- Horizontal Rail Shelf (.pl-sec + .pl-rail + 56px .pl-arrows) -----------------------------
+export function RailArrows({ rail, count }: { rail: RefObject<HTMLDivElement | null>; count: number }) {
+  const [edges, setEdges] = useState({ previous: false, next: false });
+  useEffect(() => {
+    const el = rail.current;
+    if (!el) return;
+    const check = () => {
+      const previous = el.scrollLeft > 1, next = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+      setEdges((old) => old.previous === previous && old.next === next ? old : { previous, next });
+    };
+    check();
+    el.addEventListener('scroll', check, { passive: true });
+    const observer = new ResizeObserver(check);
+    observer.observe(el);
+    return () => { el.removeEventListener('scroll', check); observer.disconnect(); };
+  }, [rail, count]);
+
+  const scroll = (direction: number) => {
+    const el = rail.current;
+    if (el) el.scrollBy({ left: direction * el.clientWidth * 0.82, behavior: still() ? 'auto' : 'smooth' });
+  };
+  return (
+    <div className="pl-arrows">
+      <button type="button" className="hc-btn back" disabled={!edges.previous} onClick={() => scroll(-1)} aria-label={t('Previous', '上一组')}><Icon kind="arrow" /></button>
+      <button type="button" className="hc-btn" disabled={!edges.next} onClick={() => scroll(1)} aria-label={t('Next', '下一组')}><Icon kind="arrow" /></button>
+    </div>
+  );
+}
+
 export function Shelf({ title, note, to, more, games, live, freshSince, big }: {
   n?: string; title: ReactNode; note?: ReactNode; to?: string; more?: ReactNode;
   games: GameCard[]; live?: boolean; rank?: boolean; freshSince?: number | null; list?: boolean; big?: boolean;
 }) {
   const rail = useRef<HTMLDivElement>(null);
   if (!games.length) return null;
-  const scroll = (dir: number) => {
-    const el = rail.current;
-    if (el) el.scrollBy({ left: dir * el.clientWidth * 0.82, behavior: still() ? 'auto' : 'smooth' });
-  };
   return (
     <section className="pl-sec">
       <SectionHead title={title} note={note} to={to} more={more} live={live}>
-        <div className="pl-arrows">
-          <button type="button" className="hc-btn back" onClick={() => scroll(-1)} aria-label={t('Previous', '上一组')}><Icon kind="arrow" /></button>
-          <button type="button" className="hc-btn" onClick={() => scroll(1)} aria-label={t('Next', '下一组')}><Icon kind="arrow" /></button>
-        </div>
+        <RailArrows rail={rail} count={games.length} />
       </SectionHead>
       <div className={'pl-rail' + (big ? ' big' : '')} ref={rail}>
         {games.map((g) => (
@@ -248,20 +269,14 @@ export function Shelf({ title, note, to, more, games, live, freshSince, big }: {
 export function PosterRail({ title, games, to }: { title: ReactNode; games: GameCard[]; to?: string }) {
   const rail = useRef<HTMLDivElement>(null);
   if (!games.length) return null;
-  const scroll = (dir: number) => {
-    const el = rail.current;
-    if (el) el.scrollBy({ left: dir * el.clientWidth * 0.82, behavior: still() ? 'auto' : 'smooth' });
-  };
+  const posters = games.slice(0, 8).map(shown);
   return (
     <section className="pl-sec">
       <SectionHead title={title} to={to}>
-        <div className="pl-arrows">
-          <button type="button" className="hc-btn back" onClick={() => scroll(-1)} aria-label={t('Previous', '上一组')}><Icon kind="arrow" /></button>
-          <button type="button" className="hc-btn" onClick={() => scroll(1)} aria-label={t('Next', '下一组')}><Icon kind="arrow" /></button>
-        </div>
+        <RailArrows rail={rail} count={posters.length} />
       </SectionHead>
       <div className="pl-rail big" ref={rail}>
-        {games.slice(0, 8).map(shown).map((g) => (
+        {posters.map((g) => (
           <Link key={g.id} to={`/g/${g.slug}`} className="pl-poster" style={keyStyle(g.slug)}>
             {g.cover && <CoverImg g={g} src={g.cover} />}
             <span className="row">

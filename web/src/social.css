@@ -37,7 +37,7 @@
 .fr-invite-text { display: grid; gap: 2px; flex: 1; min-width: 0; font-size: 13.5px; }
 .fr-invite-text span, .fr-invite-text small { color: var(--text-2); overflow-wrap: anywhere; }
 
-.fr-tabs { display: flex; gap: 4px; padding: 10px 14px 8px; flex: none; overflow-x: auto; }
+.fr-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 10px 14px 8px; flex: none; }
 .fr-tabs button { display: inline-flex; align-items: center; height: 38px; padding: 0 14px; color: var(--text-2); border-radius: 999px; font-weight: 600; white-space: nowrap; }
 .fr-tabs button:hover { color: var(--text); background: var(--fill); }
 .fr-tabs button.on { color: var(--on-text); background: var(--text); }

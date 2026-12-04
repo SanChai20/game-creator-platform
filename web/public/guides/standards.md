@@ -50,15 +50,16 @@ Templates: [cover](/guides/cover-template.png) · [safe area on a phone](/guides
 
 ### Cover image
 
-**Where:** The home page banner, store cards (16:10), wide shelves (16:7), search, the library, Continue, friends' lists and the game page. Each crops it differently.
+**Where:** The Play home spotlight, catalog, discovery, search, game detail, library, profiles and social lists, sign-in and registration on both sites, share previews, and project and skill listings in the Creator Console.
 
-- 1920x1080 (16:9), at least 1280x720; png, jpg or webp under 2 MB. Set with update_project cover (and covers, one per language).
-- The title and the main subject stay inside the safe area: x 30% to 80%, y 12% to 86%.
-- The left 30% is hidden behind the home banner's info panel: background only there.
+- One 1920x1080 (16:9) master, at least 1280x720; PNG, JPG or WebP under 2 MB. Set with update_project cover (and optional covers by language).
+- The platform reuses and crops this image: 16:10 on cards, thumbnails and the mobile home spotlight, 21:9 on skill detail, and variable crops for the desktop spotlight, game detail poster, and sign-in and registration art.
+- On the game page the poster starts at 16:10 and stretches next to the listing panel on wider screens. After Play, the inline game viewport uses 16:9.
+- Use the centre of the image for the main subject. The template marks a conservative composition area: x 30% to 80%, y 12% to 86%. Especially narrow panels may crop further.
 
-**Do:** Design a cover; do not use the verification screenshot. Check it on the template, cropped to the banner, 16:10 and 16:7, and at 240 px wide.
+**Do:** Design a cover with a clear silhouette and room for cropping. Check the 16:10 and 21:9 crops, the game page and sign-in art at narrow and wide widths, and the 48 px search thumbnail.
 
-**Don't:** Close-up faces cut by the crops. Text near any edge. Relying on the verification screenshot for the live store cover.
+**Don't:** Place faces or lettering near a crop edge. Put essential information only in the image. Rely on the verification screenshot for the live store cover.
 
 **Required (platform requirement, publish refuses without it):** A designed 16:9 cover image (1920x1080 recommended, at least 1280x720, png/jpg/webp under 2 MB) set with update_project {cover} (release rule store_cover).
 
@@ -93,10 +94,10 @@ More: [game-metadata.md#the-store-listing-in-every-language](/guides/game-metada
 
 **Where:** Store cards and shelves.
 
-- Top left: a New, Featured or pick chip.
+- Top left: a coming-soon, new, sale or trial chip.
 - Top right: a live pill with the number playing now.
 - Bottom left: an 18+ tag naming what an adults-only game contains (the whole cover is blurred for those).
-- Each sits about 10 px in from the card edge and is about 22 to 26 px tall on a card 220 to 350 px wide.
+- On hover or focus, the card can show a play button. A wishlist control can also occupy the upper right.
 
 **Do:** Keep the four corners of the 16:10 crop to background.
 
@@ -110,19 +111,18 @@ More: [standards.md#card-overlays](/guides/standards.md#card-overlays)
 
 ### Game title
 
-**Where:** The home banner (40 to 80 px), the game page heading (30 to 46 px), cards (17 px), search, the library, friends' lists and invites.
+**Where:** The home spotlight, game page heading, cards, search, library, profiles, share previews, and Creator Console projects.
 
 - At most 80 characters (per language).
-- The banner and the game page set it in the platform's condensed display face in CAPITALS, and break it anywhere when a word does not fit.
-- About 30 Latin characters or 14 Chinese, Japanese or Korean characters fit on two banner lines; longer titles take three or more.
+- The home spotlight and game detail headings can resize and wrap. Compact cards can abbreviate the title with an ellipsis.
 
 **Do:** Use the name the game shows on its title screen. Put a subtitle in the tagline, not the title.
 
-**Don't:** Rely on letter case (it is shown in capitals). Add the platform's or the operator's name. Add emoji or decorative symbols.
+**Don't:** Add the platform's or the operator's name. Add emoji or decorative symbols.
 
 **Required (platform requirement, publish refuses without it):** At most 80 characters per language: a longer title is refused.
 
-**Recommended, and checked:** Over the limit is refused. game_standards check notes a title too long for the banner.
+**Recommended, and checked:** Over the limit is refused. game_standards check flags long titles for a layout review.
 
 More: [standards.md#title](/guides/standards.md#title)
 
@@ -130,10 +130,10 @@ More: [standards.md#title](/guides/standards.md#title)
 
 ### Tagline
 
-**Where:** Under the title in the home banner (cut after 2 lines), on cards and in search.
+**Where:** Under the title in the home spotlight and in the game detail listing panel. Also used in share previews and selected discovery placements.
 
-- At most 140 characters, but only about 80 Latin characters (or 36 Chinese, Japanese or Korean) show in the banner on a phone before it is cut.
-- A tagline that only repeats the title is hidden everywhere.
+- At most 140 characters per language. For narrow placements, aim for about 80 Latin characters or 36 Chinese, Japanese or Korean characters and preview how it wraps.
+- The store hides a tagline that only repeats the title.
 - One sentence that says what the player does, in the listing's language.
 
 **Do:** Lead with the verb or the hook: "Guide a lantern through a drowned city."
@@ -142,7 +142,7 @@ More: [standards.md#title](/guides/standards.md#title)
 
 **Required (platform requirement, publish refuses without it):** Required, non-empty, distinct from title, and at most 140 characters per language (release rules metadata and listing_languages).
 
-**Recommended, and checked:** Missing, title-repeating, or over-limit taglines are refused at publish. game_standards check warns when a tagline is too long for the mobile banner.
+**Recommended, and checked:** Missing, title-repeating, or over-limit taglines are refused at publish. game_standards check flags long taglines for a layout review.
 
 More: [standards.md#tagline](/guides/standards.md#tagline)
 
@@ -207,7 +207,7 @@ More: [game-metadata.md#tags](/guides/game-metadata.md#tags)
 
 ### Screenshots
 
-**Where:** The game page shows the verification picture of the live version; it is the cover too when there is none.
+**Where:** Verification reports and fallback art on supported surfaces for older listings without a cover.
 
 - The platform takes it: after the checks it loads the game once more at 960x540 with ?gcp_portrait=1 (GCP.portrait is true) and photographs the first view after loading.
 - There is no upload for screenshots. GCP.test.onAutostart decides what that first view is.
@@ -258,11 +258,11 @@ More: [standards.md#no-trailer](/guides/standards.md#no-trailer)
 
 ### Icons, logos and title art
 
-**Where:** Nowhere: there is no icon, favicon or logo slot. Where a store shows an icon, this one shows the cover, cropped to 16:10, as small as 64 px wide (search suggestions, "since you were away"). The title is set in text by the store; the Home Screen icon is the platform's.
+**Where:** The platform uses the cover for thumbnails, including the 48 px-wide 16:10 search suggestions. The store supplies the title and the platform supplies the Home Screen icon.
 
-- The cover is the game's icon: its main subject must still read at 64 px wide, so keep it large and simple inside the cover's safe area.
+- Design the cover around a simple, recognisable subject that reads at thumbnail size.
 - Put the game's logo or title art on the cover and the game's own title screen only.
-- Do not draw the platform's logo (HearthCade) anywhere: the platform shows its own splash.
+- The platform provides its own splash and HearthCade brand assets.
 
 **Do:** Keep title art inside the cover's safe area.
 
@@ -318,7 +318,7 @@ More: [platform-contract.md#the-platform-splash-before-your-loading-screen](/gui
 
 **Where:** Over the game whenever it plays: in its window on the page and in fullscreen, in the browser and the installed app.
 
-- A 40 px round button sits 8 px in from the safe edge, in the top-left corner unless the game asks for another.
+- A 42 px round button sits 8 px in from the safe edge, in the top-left corner unless the game asks for another.
 - It fades to 16% after 5 s; the player can drag it anywhere, and the spot is kept per game and orientation. A trial clock may sit beside it.
 - For the first 3 plays on a device a short tip (up to 440 px wide) shows at top centre for 5 s; taps go through it.
 - It is always there and always on top: the game is a frame under it and cannot paint over it, take fullscreen for itself or hide it. exitButton: 'none' is taken as the top-left corner.
@@ -536,7 +536,7 @@ More: [test-bots.md](/guides/test-bots.md)
 **Where:** Drawn by the platform over the game.
 
 - GCP.friends.open({ match }) opens the platform's friends panel with the invite picker over the game; the game keeps running under it.
-- Friend pop-ups (requests, invites, a friend joining) appear at the top right, up to 360 px wide and 14 px from the top (full width at the top on phones), for about 6 s.
+- Friend pop-ups (requests, invites, a friend joining) appear at the top right, up to 360 px wide and 16 px from the top (full width at the top on phones), for about 6 s.
 - Players play together through invites: never ask them to type or share a room code.
 
 **Do:** Hold a lobby or menu state while the picker is open, and show who joined. Keep nothing the player must read in the top-right corner for long.

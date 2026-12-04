@@ -11,6 +11,7 @@ import { clearGuestCookie, clientNet, createSessionCookies, endPreviousLogin, ex
 import { CODE_TTL_MS, checkCode, cleanName, confirmedUntil, markConfirmed, newSignupLink, normEmail, peekSignupLink, safeNext, startCode, takeSignupLink, validEmail } from '../email-auth';
 import { ALGS, PASSKEY_CHALLENGE_TTL_MS, passkeyName, verifyAssertion, verifyRegistration, type AssertionJSON, type RegistrationJSON } from '../passkey';
 import { sendAuthMail } from '../auth-mail';
+import { authFeature } from '../auth-feature';
 import { pageLang } from '../consent-text';
 import { GUEST_SESSION_S, PLAY_SESSION_S } from './rt';
 import { gameUrl, playKey, undeployGame } from '../deploy';
@@ -116,6 +117,12 @@ function card(origin: string, r: Record<string, any>, at = now()) {
 
 
 // ----- config + auth ---------------------------------------------------------------------------
+api.get('/auth-feature', async (c) => {
+  const origin = c.get('origin');
+  c.header('cache-control', 'no-store');
+  return c.json(await authFeature(c.env.DB, (key) => media(origin, key)));
+});
+
 api.get('/config', async (c) => {
   const s = await getSettings(c.env), out: Record<string, unknown> = {}, sites = c.get('sites'), site = c.get('site');
   for (const [k, d] of Object.entries(SETTING_DEFS)) if ((d as { public?: boolean }).public) out[k] = (s as Record<string, unknown>)[k];
@@ -1092,6 +1099,8 @@ api.put('/console/projects/:id/cover', async (c) => {
   if (!bytes.length) throw bad('Choose an image to upload.');
   const size = imageSize(bytes);
   if (!size) throw bad('The cover must be a png, jpg or webp image.');
+  const chk = checkCover(bytes);
+  if (!chk.ok) throw bad(`The cover failed validation: ${chk.notes.join(' ')}`);
   await guardCover(c.env, p, bytes);   // a released game's new cover is reviewed as a release is (audit H5)
   const ext = size.type === 'jpeg' ? 'jpg' : size.type, ctype = size.type === 'jpeg' ? 'image/jpeg' : `image/${size.type}`;
   const key = `covers/${p.id}-${now().toString(36)}.${ext}`;
@@ -1099,7 +1108,6 @@ api.put('/console/projects/:id/cover', async (c) => {
   await c.env.DB.prepare('UPDATE projects SET cover_key = ?, updated_at = ? WHERE id = ?').bind(key, now(), p.id).run();
   await dropOldCover(c.env, p.cover_key, key);   // the replaced cover is not kept (audit L5)
   await logEvent(c.env, p.id, 'cover', 'Cover uploaded from the console', null, u.name || u.id).catch(() => {});
-  const chk = checkCover(bytes);
   return c.json({ cover: `${c.get('reqOrigin') || c.get('origin')}/api/media/${key}`, size: chk.size, notes: chk.notes });
 });
 

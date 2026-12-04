@@ -8,6 +8,7 @@ import { register } from 'node:module';
 register('./ts-hook.mjs', import.meta.url);
 const { TOOL_GROUPS, SCOPE, TESTING, toolLines, toolMap } = await import('../src/mcp/overview.ts');
 const { STANDARDS, renderStandards } = await import('../src/standards.js');
+const { COVER } = await import('../src/cover-spec.js');
 
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
 const tools = read('src/mcp/tools.ts') + read('src/mcp/collab-tools.ts'), server = read('src/mcp/server.ts');
@@ -65,7 +66,8 @@ test('every guide a served guide or a standard points to opens through MCP', () 
 });
 
 test('template images are MCP resources', () => {
-  assert.match(tools, /name: 'cover', path: '\/guides\/cover-template\.png'/);
+  assert.match(tools, /name: 'cover', path: COVER\.template/);
+  assert.equal(COVER.template, '/guides/cover-template.png');
   assert.match(tools, /name: 'safe-area', path: '\/guides\/safe-area-template\.png'/);
   assert.match(server, /gcp:\/\/templates\//);
   assert.match(server, /mimeType: 'image\/png', blob: b64/);
