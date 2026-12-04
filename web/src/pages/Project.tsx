@@ -697,9 +697,9 @@ function ProjectErrorsCard({ id, initial, total }: { id: string; initial: any[];
         <span className="hc-small">{t('Reported by the game', '游戏自己上报的')}</span>
       </header>
       <div aria-busy={loading}>
-        <Table>
+        <Table className="ap-project-errors">
           <thead><tr><th>{t('Message', '信息')}</th><th>{t('Version', '版本')}</th><th className="n">{t('Count', '次数')}</th><th className="n">{t('Last seen', '最近出现')}</th></tr></thead>
-          <tbody>{rows.map((e: any, i: number) => <tr key={`${page}-${i}`}><td className="hc-code" style={{ color: 'var(--bad)', wordBreak: 'break-word' }}>{e.message}</td><td>v{e.version} · {e.env}</td><td className="n">{e.count}</td><td className="n">{ago(e.last_at)}</td></tr>)}</tbody>
+          <tbody>{rows.map((e: any, i: number) => <tr key={`${page}-${i}`}><td className="hc-code" style={{ color: 'var(--bad)' }}>{e.message}</td><td>v{e.version} · {e.env}</td><td className="n">{e.count}</td><td className="n">{ago(e.last_at)}</td></tr>)}</tbody>
         </Table>
         <ListPager flush page={page} total={countTotal} perPage={ERR_PER} onPage={setPage} />
       </div>

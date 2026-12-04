@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { usePlayClock } from '../play-clock';
 import { ago, api, blurb, needsIsolation, useIsolation, clock, count, date, Fail, genreName, Link, local, shown, loginUrl, markSeen, matureName, navigate, num, playTime, price, query, RARITY, rarity, rarityHint, rememberPlay, saleEnds, saleOn, t, getLang, trialLabel, useAct, useApp, useData, Verdict } from '../lib';
-import { Badge, Button, Card, EmptyState, Icon, keyColorFor, keyStyle, KeyValue, ListPager, Notice, PlayButton, Select, setDocumentKeyColor, Textarea } from '../ui';
+import { Badge, BrandMark, Button, Card, EmptyState, Icon, keyColorFor, keyStyle, KeyValue, ListPager, Notice, PlayButton, Select, setDocumentKeyColor, Textarea } from '../ui';
 import { SkShelf } from '../skeletons';
 import { Sk, Skeleton, SkT } from '../ui/skeleton';
 import { MoreFrom, MoreLike, SectionHead } from '../store';
@@ -301,12 +301,12 @@ export function Game({ slug }: { slug: string }) {
 
       {/* Key Colour Game Hero Split (.pl-gh) */}
       <section className="pl-gh" style={ks}>
-        <div className="shot">
+        <div className={`shot${url || busy === 'play' ? ' is-playing' : ''}`}>
           <Stage
             social={!!user} ctl={stage} poster={shown(g).cover || g.screenshot} blur={adult && !adultOk}
             seed={g.slug} url={url} starting={busy === 'play'} onTrialOver={endTrial} onSessionEnded={onSessionEnded}
             onQuit={quitGame} orientation={data.compat?.requirements?.orientation} controls={data.controls}
-            badge={url && trialEnd !== null ? clock(left) : undefined}
+            badge={url && trialEnd !== null ? clock(left) : undefined} bar={false} splashMark={<BrandMark />}
             onClip={data.clips_open && user && !playingAs?.guest ? (c) => { stage.current?.exit(); setTake(c); } : undefined}
           >
             <div className="hc-col" style={{ justifyItems: 'center', textAlign: 'center', maxWidth: 380 }}>
@@ -385,7 +385,7 @@ export function Game({ slug }: { slug: string }) {
                   </Button>
                 )}
 
-                <div className="hc-row" style={{ gap: 8 }}>
+                <div className="hc-row wrap" style={{ gap: 8 }}>
                   {locked && canTry && !url && (
                     <Button variant="tint" style={{ flex: 1 }} onClick={() => toStage()} disabled={busy === 'play'} icon={<Icon kind="play" />}>
                       {tryLabel}

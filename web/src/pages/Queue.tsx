@@ -1,12 +1,15 @@
 // HearthCade 2027 · Key Colour Discovery Queue
-// Shows one unseen game at a time on a full Key Colour .pl-stage card that recolours `:root --key` as you step.
-import { useEffect, useState, type CSSProperties } from 'react';
-import { api, blurb, shown, count, CoverImg, MatureTag, genreName, Link, markSeen, navigate, num, price, resetSeen, seenGames, t, Verdict, type GameCard } from '../lib';
-import { Button, EmptyState, Icon, keyColorFor, keyStyle, setDocumentKeyColor } from '../ui';
-import { Sk, Skeleton, SkT } from '../ui/skeleton';
+import { useEffect, useState } from 'react';
+import { api, blurb, shown, count, CoverImg, MatureTag, Link, markSeen, navigate, num, price, resetSeen, seenGames, t, type GameCard } from '../lib';
+import { Button, EmptyState, keyColorFor, keyStyle, setDocumentKeyColor } from '../ui';
+import { ContinueCardSkeleton } from '../continue';
+import { Skeleton, SkT } from '../ui/skeleton';
+import { SectionHead } from '../store';
+
+const PER = 20;
 
 export function Queue() {
-  const [pool, setPool] = useState<GameCard[] | null>(null), [i, setI] = useState(0), [round, setRound] = useState(0);
+  const [pool, setPool] = useState<GameCard[] | null>(null), [skipped, setSkipped] = useState<string[]>([]), [round, setRound] = useState(0);
 
   useEffect(() => {
     Promise.all([
@@ -16,23 +19,27 @@ export function Queue() {
     ]).then((rs) => {
       const seen = new Set(seenGames());
       const all = rs.flatMap((r) => r.games).filter((g, k, a) => a.findIndex((x) => x.id === g.id) === k);
-      setPool(all.filter((g) => !seen.has(g.slug)).slice(0, 12));
-      setI(0);
+      setPool(all.filter((g) => !seen.has(g.slug)).slice(0, PER));
+      setSkipped([]);
     }, () => setPool([]));
   }, [round]);
 
-  const g = pool?.[i] ? shown(pool[i]) : undefined;
+  const games = (pool || []).filter((g) => !skipped.includes(g.slug));
+  const first = games[0];
 
   useEffect(() => {
-    if (g) setDocumentKeyColor(keyColorFor(g.slug));
-  }, [g?.slug]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (first) setDocumentKeyColor(keyColorFor(first.slug));
+  }, [first]);
 
-  const next = () => { if (g) markSeen(g.slug); setI((v) => v + 1); };
+  const skip = (slug: string) => {
+    markSeen(slug);
+    setSkipped((items) => items.includes(slug) ? items : [...items, slug]);
+  };
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement)?.tagName === 'INPUT') return;
-      if (e.key === 'ArrowRight') next();
-      else if (e.key === 'Enter' && g) { markSeen(g.slug); navigate(`/g/${g.slug}`); }
+      if (!first || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || (e.target as HTMLElement)?.closest('button, a, input, textarea, select, [contenteditable], [role="dialog"]')) return;
+      if (e.key === 'ArrowRight') skip(first.slug);
+      else if (e.key === 'Enter') { markSeen(first.slug); navigate(`/g/${first.slug}`); }
     };
     addEventListener('keydown', k);
     return () => removeEventListener('keydown', k);
@@ -42,47 +49,32 @@ export function Queue() {
 
   return (
     <>
-      <section className="pl-hero">
-        <div className="hc-row wrap" style={{ alignItems: 'baseline' }}>
-          <h1 className="hc-display">{t('Your discovery queue', '你的探索队列')}</h1>
-          {g && <span className="hc-badge hc-badge--solid" style={{ marginLeft: 'auto' }}>{i + 1} / {pool.length}</span>}
-        </div>
-        <p>{t('Games you have not opened yet, one at a time. Press → to skip or Enter to open.', '一次一款你还没打开过的游戏。按 → 跳过，按 Enter 打开。')}</p>
-        {g && (
-          <div className="hc-meter" style={{ maxWidth: 420 }}>
-            <i style={{ '--w': `${Math.round(((i + 1) / pool.length) * 100)}%`, background: 'var(--key)' } as CSSProperties} />
-          </div>
-        )}
-      </section>
+      <QueueHero />
 
-      {g ? (
-        <section className="pl-stage" key={g.id} style={keyStyle(g.slug)}>
-          <div className="copy">
-            <div className="kicker">
-              {g.tags.slice(0, 3).map((x) => <span key={x}>{genreName(x)}</span>)}
-              <span>{price(g.price_cents)}</span>
-            </div>
-            <h2 className="hc-display" style={{ fontSize: 'var(--fs-5xl)' }}>{g.title}</h2>
-            {blurb(g) && <p>{blurb(g)}</p>}
-            <div className="hc-row wrap" style={{ gap: 18, opacity: 0.9, fontWeight: 600 }}>
-              <span>{g.author}</span>
-              <span>{count(g.plays, 'play', 'plays', '次游玩')}</span>
-              <Verdict g={g} />
-            </div>
-            <div className="acts">
-              <Button variant="onkey" size="lg" to={`/g/${g.slug}`} onClick={() => markSeen(g.slug)} icon={<Icon kind="play" />}>
-                {g.price_cents > 0 ? t('Open the game page', '打开游戏页') : t('Play it', '去玩')}
-              </Button>
-              <Button variant="tint" size="lg" onClick={next} icon={<Icon kind="arrow" />}>
-                {i + 1 < pool.length ? t('Next in queue', '下一款') : t('Finish the queue', '完成')}
-              </Button>
-            </div>
+      {games.length ? (
+        <section className="pl-sec pl-queue">
+          <SectionHead title={t('Up next', '接下来')} extra={<span className="hc-badge" aria-live="polite">{num(games.length)} / {num(pool.length)}</span>} />
+          <div className="pl-queue-list">
+            {games.map((raw) => {
+              const g = shown(raw), to = `/g/${g.slug}`, open = () => markSeen(g.slug);
+              return (
+                <article className="pl-lrow" key={g.id} style={keyStyle(g.slug)}>
+                  <Link to={to} className="hc-thumb" onClick={open} aria-label={g.title}>
+                    {g.cover ? <CoverImg g={g} src={g.cover} /> : <span className="hc-cover-fallback">{g.title}</span>}
+                  </Link>
+                  <div>
+                    <Link to={to} onClick={open}><b>{g.title}</b></Link>
+                    <small>{blurb(g) || `${price(g.price_cents)} · ${count(g.plays, 'play', 'plays', '次游玩')}`}</small>
+                    <MatureTag g={g} />
+                  </div>
+                  <div className="hc-row wrap">
+                    <Button size="sm" onClick={() => skip(g.slug)} aria-label={t('Skip {title}', '跳过 {title}', { title: g.title })}>{t('Skip', '跳过')}</Button>
+                    <Button to={to} variant="key" size="sm" onClick={open}>{t('View', '查看')}</Button>
+                  </div>
+                </article>
+              );
+            })}
           </div>
-          <Link to={`/g/${g.slug}`} className="art" onClick={() => markSeen(g.slug)} aria-label={g.title}>
-            {g.cover ? <CoverImg g={g} src={g.cover} lazy={false} /> : <span className="hc-cover-fallback">{g.title}</span>}
-            <MatureTag g={g} />
-            {(g.playing ?? 0) > 0 && <span className="live"><i aria-hidden="true" />{num(g.playing ?? 0)} {t('playing now', '人在线')}</span>}
-          </Link>
         </section>
       ) : (
         <EmptyState
@@ -106,10 +98,19 @@ export function Queue() {
 
 export const QueueSkeleton = () => (
   <Skeleton className="pl-main">
-    <section className="pl-hero">
-      <SkT w={280} />
-      <SkT w={380} />
+    <QueueHero />
+    <section className="pl-sec pl-queue">
+      <SkT w={160} />
+      <div className="pl-queue-list">{[0, 1, 2].map((n) => <ContinueCardSkeleton key={n} />)}</div>
     </section>
-    <Sk w="100%" h={480} style={{ borderRadius: 'var(--r-2xl)' }} />
   </Skeleton>
 );
+
+function QueueHero() {
+  return (
+    <section className="pl-hero">
+      <h1 className="hc-display">{t('Your discovery queue', '你的探索队列')}</h1>
+      <p>{t('Find games you have not opened yet. Press → to skip the first pick or Enter to open it.', '发现还没打开过的游戏。按 → 跳过第一款，或按 Enter 打开。')}</p>
+    </section>
+  );
+}

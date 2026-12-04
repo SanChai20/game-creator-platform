@@ -262,17 +262,32 @@ app.all('/__game/:pid/:env/*', async (c) => {
 });
 
 // ----- OAuth consent ---------------------------------------------------------------------------
-// Server-rendered pages share generic design tokens (web/src/ui/tokens.ts) with zero site accent or legacy slant/hairlines.
+// Server-rendered pages use the shared generic design tokens without a site-specific accent.
 const PAGE_CSS = `*,*::before,*::after{box-sizing:border-box}html,body{min-height:100%;margin:0;background:var(--paper);color:var(--text);font:400 var(--fs-md,15.5px)/1.6 var(--font-sans);-webkit-font-smoothing:antialiased}
-body{display:grid;place-items:center;padding:24px 16px 48px}
-main{position:relative;width:min(520px,100%);display:grid;gap:22px;background:var(--surface);border-radius:var(--r-2xl,28px);padding:clamp(24px,5vw,36px);box-shadow:var(--shadow-2)}
-.mark{display:inline-flex;align-items:center;gap:10px;font:800 18px/1 var(--font-sans);letter-spacing:-.02em;color:var(--text);margin-bottom:4px}
-.mark i{width:26px;height:26px;border-radius:50%;background:radial-gradient(circle at 34% 32%,#fff0df 0 15%,transparent 16%),radial-gradient(circle at 26% 30%,#d83814 0 60%,#6e1d0e 61%);display:inline-block;flex:none}
+body{min-height:100svh;display:grid;place-items:center;padding:24px 16px 48px}
+main{width:min(520px,100%);display:grid;grid-template-columns:minmax(0,1fr);gap:24px;background:var(--surface);border-radius:var(--r-2xl,28px);padding:clamp(20px,5vw,36px);box-shadow:var(--shadow-2);overflow-wrap:anywhere}
+.consent-top{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
+.mark{display:inline-flex;align-items:center;gap:10px;font:800 20px/1.15 var(--font-sans);letter-spacing:-.04em;color:var(--text)}
+.mark i{display:grid;grid-template-columns:repeat(2,1fr);gap:2px;width:26px;height:26px;flex:none}
+.mark i b{border-radius:4px;background:var(--c-gold)}
+.mark i b:first-child{border-top-left-radius:9px;background:var(--c-flare)}
+.mark i b:nth-child(3){background:var(--c-mint)}
+.mark i b:last-child{border-bottom-right-radius:9px;background:#2d5bff}
+.theme{display:flex;flex:none;padding:4px;border-radius:999px;background:var(--fill)}
+.theme button{display:grid;place-items:center;width:36px;height:36px;padding:0;border:0;border-radius:999px;background:transparent;color:var(--text-2);cursor:pointer}
+.theme button:hover{color:var(--text)}.theme button[aria-pressed=true]{background:var(--surface);color:var(--text);box-shadow:var(--shadow-1)}
+.theme svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round}
+.consent-apps{display:flex;align-items:center;justify-content:center;gap:14px;padding:8px 0}
+.consent-app{width:72px;height:72px;border-radius:22px;display:grid;place-items:center;background:var(--ink);color:var(--on-ink);font:800 24px/1 var(--font-mono)}
+.consent-app:last-child{background:var(--fill);color:var(--text)}
+.consent-dots{display:flex;gap:6px}.consent-dots i{width:6px;height:6px;border-radius:50%;background:var(--text-3)}
+.consent-heading{display:grid;gap:12px;text-align:center}
+.consent-foot{text-align:center}
 h1{font:760 var(--fs-2xl,24px)/1.2 var(--font-sans);letter-spacing:-.02em;margin:0;text-wrap:balance}
 p{margin:0;color:var(--text-2)}strong{color:var(--text);font-weight:650}
-ul.can{margin:0;padding:14px 16px;list-style:none;display:grid;gap:10px;background:var(--fill);border-radius:var(--r-md,14px);font-size:14px}
-ul.can li{padding-left:20px;position:relative;color:var(--text)}
-ul.can li::before{content:"";position:absolute;left:0;top:.52em;width:8px;height:8px;border-radius:50%;background:var(--text)}
+ul.can{margin:0;padding:0;list-style:none;display:grid;gap:4px;font-size:14px}
+ul.can li{display:grid;grid-template-columns:16px minmax(0,1fr);gap:12px;align-items:center;min-height:44px;padding:8px 14px;border-radius:var(--r-md);background:var(--fill);color:var(--text)}
+ul.can li::before{content:"";width:6px;height:10px;margin:auto;border:solid var(--good);border-width:0 2px 2px 0;transform:rotate(45deg)}
 .warn{background:rgb(var(--bad-rgb) / .1);border-radius:var(--r-md,14px);padding:14px 16px;color:var(--text);font-weight:550;font-size:14px}
 .web-only{font-size:13.5px;padding:12px 14px;background:var(--fill);border-radius:var(--r-md,14px);color:var(--text-2)}
 .scope{display:grid;gap:10px;padding:16px;background:var(--fill);border-radius:var(--r-lg,18px)}
@@ -285,60 +300,40 @@ ul.can li::before{content:"";position:absolute;left:0;top:.52em;width:8px;height
 .proj-box{display:grid;gap:10px;margin-top:4px;padding-top:12px;border-top:1px solid var(--line)}
 .proj-box[hidden]{display:none}
 .proj-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.proj-search{flex:1 1 160px;height:40px;padding:0 12px;border-radius:10px;border:0;background:var(--surface);color:var(--text);font:400 14px/1 var(--font-sans)}
+.proj-search{flex:1 1 160px;min-width:0;height:40px;padding:0 12px;border-radius:10px;border:0;background:var(--surface);color:var(--text);font:400 14px/1 var(--font-sans)}
 .proj-search:focus-visible{outline:none;box-shadow:0 0 0 2px var(--focus-ring)}
-.proj-act{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text-2)}
+.proj-act{display:flex;align-items:center;flex-wrap:wrap;gap:8px;font-size:13px;color:var(--text-2)}
 .proj-act button{all:unset;cursor:pointer;color:var(--text);font-weight:650;padding:2px 6px;border-radius:6px}.proj-act button:hover{background:var(--fill-2)}
 .proj-list{display:grid;gap:6px;max-height:240px;overflow:auto;padding-right:2px}
-.proj-item{display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:12px;background:var(--surface);cursor:pointer;font-size:14px}
+.proj-item{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:2px 10px;padding:9px 12px;border-radius:12px;background:var(--surface);cursor:pointer;font-size:14px}
 .proj-item[hidden]{display:none}
 .proj-item:hover{background:var(--rise)}
-.proj-item input{accent-color:var(--text);flex:none}
-.proj-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:650;color:var(--text)}
-.proj-slug{font:400 12px/1 var(--font-mono);color:var(--text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:120px}
-.proj-st{font:650 11.5px/1 var(--font-sans);padding:4px 8px;border-radius:999px;background:var(--fill);color:var(--text-2)}
+.proj-item input{grid-row:span 2;accent-color:var(--text)}
+.proj-name{font-weight:650;color:var(--text)}
+.proj-slug{grid-column:2;grid-row:2;font:400 12px/1.3 var(--font-mono);color:var(--text-3)}
+.proj-st{grid-column:3;grid-row:1/span 2;font:650 11.5px/1 var(--font-sans);padding:4px 8px;border-radius:999px;background:var(--fill);color:var(--text-2)}
 .proj-st.live{background:rgb(var(--good-rgb) / .14);color:var(--good)}
 .proj-pager{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px;color:var(--text-2)}
 .proj-pager[hidden]{display:none}
 .proj-pager button{all:unset;cursor:pointer;padding:6px 12px;border-radius:8px;background:var(--surface);color:var(--text);font:650 12.5px/1 var(--font-sans)}
 .proj-pager button:disabled{opacity:.4;cursor:default}
 .scope-err{font-size:13px;color:var(--bad);font-weight:600}.scope-err[hidden]{display:none}
-form{display:grid;gap:14px}
-.row{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:4px}
-.row button{height:52px;padding:0 20px;border:0;border-radius:999px;font:650 15px/1 var(--font-sans);cursor:pointer;background:var(--fill);color:var(--text);transition:background-color var(--dur-fast),transform 80ms}
+form{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
+.row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:4px}
+.row button{min-height:var(--btn-h-lg,52px);padding:8px 12px;border:0;border-radius:var(--r-btn,999px);font:650 15px/1.2 var(--font-sans);cursor:pointer;background:var(--fill);color:var(--text);transition:background-color var(--dur-fast),transform var(--dur-fast)}
+.row button:only-child{grid-column:1/-1}
 .row button:hover:not(:disabled){background:var(--fill-2)}.row button:active:not(:disabled){transform:scale(.98)}
 .row button.go{background:var(--ink);color:var(--on-ink)}.row button.go:hover:not(:disabled){opacity:.9}
 .row button:disabled{opacity:.45;cursor:not-allowed}
 small{display:block;color:var(--text-3);font-size:13px}:focus-visible{outline:3px solid var(--focus-ring);outline-offset:3px}
-body.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,560px);place-items:stretch;gap:16px;padding:16px;min-height:100svh}
-.split-side{background:var(--ink);color:var(--on-ink);border-radius:var(--r-2xl,28px);display:grid;grid-template-rows:auto 1fr auto;gap:28px;padding:clamp(28px,4vw,56px);min-height:calc(100svh - 32px);position:sticky;top:16px;align-self:start}
-.split-side .mark{margin:0;color:var(--on-ink)}
-.split-copy{align-self:center;display:grid;gap:18px;max-width:480px}
-.kicker{font:650 13px/1 var(--font-sans);opacity:.72}
-.split-copy h2{margin:0;font:800 clamp(32px,4vw,52px)/1.05 var(--font-sans);letter-spacing:-.035em;text-wrap:balance;color:var(--on-ink)}
-.split-copy>p{font-size:var(--fs-lg,17px);max-width:44ch;color:var(--on-ink-2)}
-ol.steps{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:10px;counter-reset:s}
-ol.steps li{counter-increment:s;display:grid;grid-template-columns:40px 1fr;gap:2px 14px;align-items:center;padding:14px 16px;border-radius:var(--r-md,14px);background:rgb(var(--on-ink-rgb) / .08)}
-ol.steps li::before{content:counter(s);grid-row:span 2;display:grid;place-items:center;width:36px;height:36px;border-radius:10px;font:800 15px/1 var(--font-sans);background:var(--on-ink);color:var(--ink)}
-ol.steps b{font:700 15px/1.2 var(--font-sans);color:var(--on-ink)}ol.steps span{font-size:13.5px;color:var(--on-ink-2);line-height:1.45}
-.split-foot{font-size:13px;color:var(--on-ink-2)}
-.split-main{display:grid;place-items:center;padding:clamp(8px,3vw,40px) clamp(4px,2vw,24px)}
-body.split main{width:min(520px,100%);background:var(--surface);border-radius:var(--r-2xl,28px);padding:clamp(24px,4vw,36px);box-shadow:var(--shadow-2)}
-body.split main h1{font-size:clamp(24px,2.4vw,32px)}
-@media (max-width:900px){body.split{grid-template-columns:minmax(0,1fr);gap:12px;padding:12px}.split-side{position:relative;top:0;min-height:0;gap:14px;padding:24px}.split-copy h2{font-size:28px}.split-copy>p,ol.steps,.split-foot{display:none}.split-main{padding:4px 0 24px}}
 input[name=code]{display:block;width:100%;height:56px;margin:8px 0 16px;padding:0 16px;border:0;border-radius:14px;background:var(--fill);color:var(--text);font:700 22px/1 var(--font-mono,monospace);letter-spacing:.25em;text-align:center}
 input[name=code]:focus-visible{outline:none;background:var(--surface);box-shadow:0 0 0 3px var(--focus-ring)}
 .err{color:var(--bad);font-weight:600}`;
 // The same start-up line as the web app: the visitor's chosen theme, or the system's.
-const THEME_JS = `try{var t=localStorage.getItem('gcp.theme');document.documentElement.dataset.theme=t==='day'||t==='night'?t:matchMedia('(prefers-color-scheme: dark)').matches?'night':'day'}catch(e){document.documentElement.dataset.theme='day'}`;
+const THEME_JS = `try{var c=document.cookie.match(/(?:^|;\\s*)gcp_theme=(day|night)(?:;|$)/),t=c?c[1]:localStorage.getItem('gcp.theme');document.documentElement.dataset.theme=t==='day'||t==='night'?t:matchMedia('(prefers-color-scheme: dark)').matches?'night':'day'}catch(e){document.documentElement.dataset.theme='day'}`;
 function page(title: string, body: string, lang: Lang = 'en'): string {
   return `<!doctype html><html lang="${langTag(lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(title)}</title><link rel="icon" href="/favicon.svg" type="image/svg+xml"><script>${THEME_JS}</script>
 <style>${TOKENS_CSS}${PAGE_CSS}</style></head><body><main>${body}</main></body></html>`;
-}
-/** A page in the sign-in page's shape: the platform on an ink panel on the left, the task (`body`) on the right. Phones stack them. */
-function splitPage(title: string, side: string, body: string, lang: Lang = 'en'): string {
-  return `<!doctype html><html lang="${langTag(lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(title)}</title><link rel="icon" href="/favicon.svg" type="image/svg+xml"><script>${THEME_JS}</script>
-<style>${TOKENS_CSS}${PAGE_CSS}</style></head><body class="split"><aside class="split-side ink">${side}</aside><div class="split-main"><main>${body}</main></div></body></html>`;
 }
 
 const CONSENT_SCOPE_JS = `(function(){
@@ -378,6 +373,19 @@ const CONSENT_SCOPE_JS = `(function(){
   sync();
 })();`;
 
+const CONSENT_THEME_JS = `(function(){
+  var root=document.documentElement,buttons=document.querySelectorAll('[data-set-theme]');
+  function sync(){buttons.forEach(function(button){button.setAttribute('aria-pressed',String(button.dataset.setTheme===root.dataset.theme));});}
+  buttons.forEach(function(button){button.addEventListener('click',function(){
+    var theme=button.dataset.setTheme;root.dataset.theme=theme;sync();
+    try{localStorage.setItem('gcp.theme',theme);}catch(e){}
+    var domain=/(^|\\.)hearthcade\\.com$/.test(location.hostname)?'; domain=.hearthcade.com':'';
+    var secure=location.protocol==='https:'?'; secure':'';
+    document.cookie='gcp_theme='+theme+'; path=/; samesite=lax; max-age=31536000'+domain+secure;
+  });});
+  sync();
+})();`;
+
 function consentPage(brand: string, d: ConsentDescription, handle: string, user: User, days: number, lang: Lang, projects: SelectableProject[]): string {
   const T = TEXT[lang], app = esc(d.clientName);
   const who = d.clientDomain ? T.publishedBy(esc(d.clientDomain)) : T.unverified;
@@ -399,21 +407,26 @@ function consentPage(brand: string, d: ConsentDescription, handle: string, user:
   <div class="scope-err" id="scope-err" hidden>${esc(T.scopePickOne)}</div>
 </div>
 </div>` : `<input type="hidden" name="project_scope" value="all"><small>${esc(T.scopeNoProjects)}</small>`;
-  const side = `<div class="mark"><i></i>${esc(brand)}</div>
-<div class="split-copy"><div class="kicker">${esc(T.sideKicker)}</div><h2>${esc(T.sideTitle)}</h2><p>${esc(T.sideBody)}</p>
-<ol class="steps">${T.sideSteps.map(([b, t]) => `<li><b>${esc(b)}</b><span>${esc(t)}</span></li>`).join('')}</ol></div>
-<div class="split-foot">${esc(T.sideFoot)}</div>`;
-  return splitPage(T.connect(d.clientName), side, `<h1>${T.heading(app)}</h1>
+  const [themeLabel, day, night] = T.theme;
+  return page(T.connect(d.clientName), `<header class="consent-top">
+  <span class="mark"><i aria-hidden="true"><b></b><b></b><b></b><b></b></i>${esc(brand)}</span>
+  <div class="theme" role="group" aria-label="${esc(themeLabel)}">
+    <button type="button" data-set-theme="day" aria-label="${esc(day)}" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button>
+    <button type="button" data-set-theme="night" aria-label="${esc(night)}" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.9 13.1a9 9 0 1 1-10-10 7 7 0 0 0 10 10Z"/></svg></button>
+  </div>
+</header>
+<div class="consent-apps" aria-hidden="true"><span class="consent-app">&gt;_</span><span class="consent-dots"><i></i><i></i><i></i></span><span class="consent-app">H</span></div>
+<div class="consent-heading"><h1>${T.heading(app)}</h1>
+<p>${T.signedInAs(esc(user.name), esc(user.email))}</p></div>
+<ul class="can">${T.can.map((c) => `<li>${c}</li>`).join('')}</ul>
 <p>${who} ${T.sentTo(esc(d.redirectHost))}</p>
 ${d.redirectIsLoopback ? `<div class="warn"><strong>${T.loopback[0]}</strong> ${T.loopback[1]}</div>` : ''}
-<p>${T.signedInAs(esc(user.name), esc(user.email))}</p>
-<ul class="can">${T.can.map((c) => `<li>${c}</li>`).join('')}</ul>
 <p>${T.cannot}</p>
 <p class="web-only">${T.webOnly}</p>
 <form method="post" id="consent-form"><input type="hidden" name="handle" value="${esc(handle)}">
 ${scopeSection}
 <div class="row"><button name="decision" value="deny">${T.deny}</button><button class="go" id="btn-allow" name="decision" value="approve">${T.allow}</button></div></form>
-<small>${T.expires(days)}</small><script>${CONSENT_SCOPE_JS}</script>`, lang);
+<small class="consent-foot">${T.expires(days)}</small><script>${CONSENT_THEME_JS}${CONSENT_SCOPE_JS}</script>`, lang);
 }
 
 app.all('/authorize', async (c) => {

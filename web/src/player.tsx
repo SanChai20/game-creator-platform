@@ -228,12 +228,12 @@ function useSplash(starting: boolean, url: string | null, frame: { current: HTML
   }, [url, frame]);
   return { phase, onShown: setShown };
 }
-function Splash({ out }: { out: boolean }) {
+function Splash({ out, mark }: { out: boolean; mark?: ReactNode }) {
   const app = useApp();
   const brand = String(app?.config?.settings?.brand_name || 'HearthCade');
   return (
     <div className={'stage-splash' + (out ? ' out' : '')} role="status" aria-label={t('Loading', '加载中')}>
-      <div className="splash-mark"><i className="logo" aria-hidden="true" /><b>{brand}</b></div>
+      <div className="splash-mark">{mark ?? <i className="logo" aria-hidden="true" />}<b>{brand}</b></div>
       <span className="splash-bar" aria-hidden="true"><i /></span>
     </div>
   );
@@ -263,7 +263,7 @@ export interface StageViewport {
 /** A recording of the game the player made (Record clip): the video and how long it is. */
 export interface ClipTake { blob: Blob; type: string; ms: number }
 
-export function Stage({ poster, seed, url, children, onTrialOver, onSessionEnded, onQuit, orientation = 'any', badge, ctl, blur, tools, controls, starting = false, onCaptureHook, social = false, viewport = null, onClip, bar = true, onActive }: {
+export function Stage({ poster, seed, url, children, onTrialOver, onSessionEnded, onQuit, orientation = 'any', badge, ctl, blur, tools, controls, starting = false, onCaptureHook, social = false, viewport = null, onClip, bar = true, onActive, splashMark }: {
   /** Players can record a clip of the game (at most 30 seconds); the recording is handed over here. */
   onClip?: (c: ClipTake) => void;
   /** Friends on the platform: the game's GCP.friends / GCP.presence messages reach the friends panel (the game page sets it). */
@@ -293,6 +293,7 @@ export function Stage({ poster, seed, url, children, onTrialOver, onSessionEnded
   ctl?: Ref<StageCtl>;
   /** The game is being started (the play or preview request is on its way): the splash already covers the stage. */
   starting?: boolean;
+  splashMark?: ReactNode;
   /** Optional simulated device viewport used by the console preview (Phone / Tablet). */
   viewport?: StageViewport | null;
 }) {
@@ -662,7 +663,7 @@ export function Stage({ poster, seed, url, children, onTrialOver, onSessionEnded
             {url ? <iframe ref={frame} src={url} title="Game" style={active ? undefined : { inset: 'auto', top: 0, left: 0, width: frameW, height: frameH, maxWidth: 'none', maxHeight: 'none', transform: frameScale < 1 ? `scale(${frameScale})` : undefined, transformOrigin: '0 0' }} onLoad={() => { post(); postLang(); }} inert={menu || hung || held || asking} sandbox={GAME_SANDBOX} allow="gamepad; autoplay; clipboard-write; accelerometer; gyroscope; screen-wake-lock; xr-spatial-tracking; cross-origin-isolated" /> : (
               <><div className={'poster' + (blur && poster ? ' mature-blur' : '')} style={poster ? { backgroundImage: `url(${poster})` } : artStyle(seed)} /><div className="over">{children}</div></>
             )}
-        {splash.phase !== 'off' && <Splash out={splash.phase === 'out'} />}
+        {splash.phase !== 'off' && <Splash out={splash.phase === 'out'} mark={splashMark} />}
         {url && !menu && !hung && !held && (
           <div className={'stage-exit ' + corner + (pos || drag ? ' moved' : '') + (drag ? ' dragging' : '') + (pressing ? ' pressing' : '')} style={btnStyle()}>
             <button type="button" onClick={() => { if (performance.now() >= noClick.current) setMenu(true); }} onPointerDown={onBtnDown} onPointerMove={onBtnMove} onPointerUp={onBtnUp} onPointerCancel={onBtnUp}

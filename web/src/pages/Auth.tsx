@@ -36,7 +36,7 @@ function useCooldown(): [number, () => void] {
   return [until ? Math.max(0, Math.ceil((until - Date.now()) / 1000)) : 0, () => setUntil(Date.now() + RESEND_S * 1000)];
 }
 
-function AuthShell({ brand, tools, children }: { brand: string; tools?: ReactNode; children: ReactNode }) {
+function AuthShell({ brand, mode, tools, children }: { brand: string; mode: 'login' | 'signup'; tools?: ReactNode; children: ReactNode }) {
   const site = currentSite();
   const { data } = useData<{ stats: { games: number }; shelves: { trending: GameCard[] } }>(site === 'play' ? '/home' : null);
   const feat = data?.shelves?.trending?.[0] ? shown(data.shelves.trending[0]) : null;
@@ -44,18 +44,18 @@ function AuthShell({ brand, tools, children }: { brand: string; tools?: ReactNod
   if (site === 'play') {
     return (
       <div className="pl-authgrid">
-        <aside className="pl-authart" style={keyStyle(feat?.slug || 'hearthcade')}>
+        <aside className={`pl-authart${feat?.cover ? ' has-art' : ''}`} style={keyStyle(feat?.slug || 'hearthcade')}>
           <Link to="/" className="hc-mark"><BrandMark /><span>{brand}</span></Link>
           {feat?.cover && <img src={feat.cover} alt="" />}
           <h2 className="hc-display">
-            {data?.stats?.games
-              ? t('{games} web games. Instant play.', '{games} 款网页游戏，即点即玩。', { games: num(data.stats.games) })
-              : t('Web games. Instant play.', '网页游戏，即点即玩。')}
+            {mode === 'login' ? t('Welcome back', '欢迎回来') : data?.stats?.games
+              ? t('{games} games, one account', '{games} 款游戏，一个账号', { games: num(data.stats.games) })
+              : t('One account for all your games', '一个账号，畅玩所有游戏')}
           </h2>
         </aside>
         <div className="pl-authform">
           <div className="top">
-            <Link to="/" className="hc-link hc-small">← {t('Back to the store', '返回商店')}</Link>
+            <Button to="/" variant="ghost" size="sm" icon={<Icon kind="x" />}>{t('Close', '关闭')}</Button>
             <span className="hc-spacer" />
             {tools}
           </div>
@@ -66,7 +66,7 @@ function AuthShell({ brand, tools, children }: { brand: string; tools?: ReactNod
   }
 
   return (
-    <div className="hc-wrap">
+    <div className={site === 'creator' ? 'hc-wrap ap-auth' : 'hc-wrap'}>
       <header className="ap-landtop" style={{ paddingInline: 0 }}>
         <Link to="/" className="hc-mark">
           <BrandMark /><span>{brand}</span>
@@ -75,9 +75,7 @@ function AuthShell({ brand, tools, children }: { brand: string; tools?: ReactNod
         <div className="r">{tools}</div>
       </header>
       <div className="ap-center">
-        <div className="ap-panel" style={{ width: 'min(480px, 100%)', padding: 32 }}>
-          {children}
-        </div>
+        {site === 'creator' ? children : <div className="ap-panel" style={{ width: 'min(480px, 100%)', padding: 32 }}>{children}</div>}
         {site === 'admin'
           ? <a href={siteUrl('play', '/')} className="hc-link hc-small">← {t('Back to HearthCade', '返回 HearthCade')}</a>
           : <Link to="/" className="hc-link hc-small">← {t('Back to Creator', '返回创作中心')}</Link>}
@@ -87,13 +85,17 @@ function AuthShell({ brand, tools, children }: { brand: string; tools?: ReactNod
 }
 
 export function AuthSkeleton({ mode, tools, brand }: { mode: 'login' | 'signup'; tools?: ReactNode; brand: string }) {
+  const site = currentSite();
+  const signInTitle = site === 'creator' ? t('Sign in to Creator', '登录创作者平台') : site === 'admin' ? t('Welcome back', '欢迎回来') : t('Sign in', '登录');
   return (
-    <AuthShell brand={brand} tools={tools}>
+    <AuthShell brand={brand} mode={mode} tools={tools}>
       <div className="hc-col" aria-busy="true">
-        <h1 className="hc-display">{mode === 'login' ? t('Welcome back', '欢迎回来') : t('Create your account', '创建账户')}</h1>
-        <SkLines lines={1} />
-        <Field label={t('Email', '邮箱')}><Input type="email" disabled /></Field>
-        <SkBtn size="lg" w="100%" />
+        <h1 className="hc-display">{mode === 'login' ? signInTitle : t('Create your account', '创建账户')}</h1>
+        <div className={site === 'creator' ? 'hc-col auth-fields ap-panel' : 'hc-col auth-fields'}>
+          <SkLines lines={1} />
+          <Field label={t('Email', '邮箱')}><Input type="email" disabled /></Field>
+          <SkBtn size="lg" w="100%" />
+        </div>
       </div>
     </AuthShell>
   );
@@ -104,7 +106,7 @@ export function Auth({ mode, tools }: { mode: 'login' | 'signup'; tools?: ReactN
   useEffect(() => { if (user) go(next); }, [user]); // eslint-disable-line react-hooks/exhaustive-deps
   const forAgent = next.startsWith('/authorize') || next.startsWith('/device');
   return (
-    <AuthShell brand={config.settings.brand_name as string} tools={tools}>
+    <AuthShell brand={config.settings.brand_name as string} mode={mode} tools={tools}>
       {mode === 'login' ? <SignIn next={next} forAgent={forAgent} /> : <SignUp next={next} forAgent={forAgent} />}
     </AuthShell>
   );
@@ -117,6 +119,7 @@ function SignIn({ next, forAgent }: { next: string; forAgent: boolean }) {
   const auto = useRef<AbortController | null>(null);
   const done = async () => { announceAuth(); await refresh(); };
   const primaryVariant = site === 'play' ? 'ink' : 'primary';
+  const fieldsClass = site === 'creator' ? 'hc-col auth-fields ap-panel' : 'hc-col auth-fields';
 
   const signInWithPasskey = async (conditional: boolean) => {
     auto.current?.abort();
@@ -156,9 +159,9 @@ function SignIn({ next, forAgent }: { next: string; forAgent: boolean }) {
     }
   };
 
-  if (challenge) return <CodeStep challenge={challenge} onRestart={(msg) => { setChallenge(''); setHandle(''); setCode(''); setErr(msg); }} />;
+  if (challenge) return <div className={fieldsClass}><CodeStep challenge={challenge} onRestart={(msg) => { setChallenge(''); setHandle(''); setCode(''); setErr(msg); }} /></div>;
   if (handle) return (
-    <form onSubmit={verify} className="hc-col" style={{ gap: 20 }}>
+    <form onSubmit={verify} className={fieldsClass} style={{ gap: 20 }}>
       <div className="hc-col" style={{ gap: 8 }}>
         <Eyebrow tone="accent">{t('Step 2 of 2', '第 2 步，共 2 步')}</Eyebrow>
         <h1 className={site === 'play' ? 'hc-display' : 'hc-h2'}>{t('Check your email', '查收邮件')}</h1>
@@ -181,31 +184,33 @@ function SignIn({ next, forAgent }: { next: string; forAgent: boolean }) {
 
   return (
     <form onSubmit={send} className="hc-col" style={{ gap: 20 }}>
-      <div className="hc-col" style={{ gap: 8 }}>
-        <h1 className={site === 'play' ? 'hc-display' : 'hc-h2'}>{t('Welcome back', '欢迎回来')}</h1>
+      <div className="hc-col auth-heading" style={{ gap: 8 }}>
+        <h1 className={site === 'play' ? 'hc-display' : 'hc-h2'}>{site === 'creator' ? t('Sign in to Creator', '登录创作者平台') : site === 'admin' ? t('Welcome back', '欢迎回来') : t('Sign in', '登录')}</h1>
         <p className="hc-mute">{forAgent
           ? t('Sign in to connect your agent. You will confirm what it may do on the next screen.', '登录以连接你的智能体，下一步你将确认它可以执行的操作。')
           : site === 'admin'
             ? t('Administrator sign-in only.', '仅限管理员邮箱登录。')
             : site === 'creator'
-              ? t('Sign in to open the Web Workbench and manage your games.', '登录后即可使用网页工作台并管理你的游戏。')
+              ? t('Use the same account you play with.', '和游玩站是同一个账号。')
               : t('Sign in to play, review and keep your game library.', '登录后即可游玩、评价并同步你的游戏库。')}</p>
       </div>
-      <Field label={t('Email', '邮箱')} hint={t('We email you a code to sign in. There are no passwords.', '我们会通过邮件发送登录验证码，无需密码。')}>
-        <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="username webauthn" autoFocus placeholder="you@example.com" />
-      </Field>
-      {err && <Notice tone="bad" role="alert">{err}</Notice>}
-      <Button type="submit" variant={primaryVariant} size="lg" block loading={busy === 'send'} disabled={!!busy}>
-        {t('Email me a code', '通过邮件发送验证码')}
-      </Button>
-      {passkeysSupported() && (
-        <>
-          <div className="or" aria-hidden="true"><span>{t('or', '或')}</span></div>
-          <Button type="button" size="lg" block loading={busy === 'passkey'} disabled={!!busy} onClick={() => void signInWithPasskey(false)} icon={<Icon kind="key" />}>
-            {t('Sign in with a passkey', '使用通行密钥登录')}
-          </Button>
-        </>
-      )}
+      <div className={fieldsClass}>
+        <Field label={t('Email', '邮箱')} hint={t('We email you a code to sign in. There are no passwords.', '我们会通过邮件发送登录验证码，无需密码。')}>
+          <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="username webauthn" autoFocus placeholder="you@example.com" />
+        </Field>
+        {err && <Notice tone="bad" role="alert">{err}</Notice>}
+        <Button type="submit" variant={primaryVariant} size="lg" block loading={busy === 'send'} disabled={!!busy}>
+          {t('Email me a code', '通过邮件发送验证码')}
+        </Button>
+        {passkeysSupported() && (
+          <>
+            <div className="or" aria-hidden="true"><span>{t('or', '或')}</span></div>
+            <Button type="button" size="lg" block loading={busy === 'passkey'} disabled={!!busy} onClick={() => void signInWithPasskey(false)} icon={<Icon kind="key" />}>
+              {t('Sign in with a passkey', '使用通行密钥登录')}
+            </Button>
+          </>
+        )}
+      </div>
       {site !== 'admin' && (
         <p className="hc-mute center hc-small">
           {t('New here?', '还没有账户？')} <Link to={`/signup?next=${encodeURIComponent(next)}${email ? `&email=${encodeURIComponent(email)}` : ''}`} className="hc-link">{t('Create an account', '立即注册')}</Link>
@@ -220,6 +225,7 @@ function SignUp({ next, forAgent }: { next: string; forAgent: boolean }) {
   const [email, setEmail] = useState(query().get('email') || ''), [name, setName] = useState(''), [sent, setSent] = useState(false);
   const [err, setErr] = useState(''), [busy, setBusy] = useState(false), [wait, startWait] = useCooldown(), [again, setAgain] = useState(false);
   const primaryVariant = site === 'play' ? 'ink' : 'primary';
+  const fieldsClass = site === 'creator' ? 'hc-col auth-fields ap-panel' : 'hc-col auth-fields';
 
   const submit = async (e?: FormEvent) => {
     e?.preventDefault(); setErr(''); setBusy(true);
@@ -227,7 +233,7 @@ function SignUp({ next, forAgent }: { next: string; forAgent: boolean }) {
     setBusy(false);
   };
   if (sent) return (
-    <div className="hc-col" style={{ gap: 18 }}>
+    <div className={fieldsClass} style={{ gap: 18 }}>
       <Eyebrow tone="accent">{t('Step 2 of 2', '第 2 步，共 2 步')}</Eyebrow>
       <h1 className={site === 'play' ? 'hc-display' : 'hc-h2'}>{t('Check your email', '查收邮件')}</h1>
       <p className="hc-mute">{t('We sent a link to {email}. Open it to create your account: the account exists only once you do. The link works once, for 24 hours. Check your spam folder if it does not arrive.', '我们已向 {email} 发送了一个链接。打开它即可创建账户：只有打开链接后账户才会创建。链接只能使用一次，24 小时内有效。如果没有收到，请检查垃圾邮件。', { email })}</p>
@@ -241,15 +247,17 @@ function SignUp({ next, forAgent }: { next: string; forAgent: boolean }) {
   );
   return (
     <form onSubmit={submit} className="hc-col" style={{ gap: 20 }}>
-      <div className="hc-col" style={{ gap: 8 }}>
+      <div className="hc-col auth-heading" style={{ gap: 8 }}>
         <h1 className={site === 'play' ? 'hc-display' : 'hc-h2'}>{t('Create your account', '创建账户')}</h1>
         <p className="hc-mute">{forAgent ? t('Create an account to connect your agent. You will confirm what it may do after you open the link we email you.', '创建账户以连接你的智能体。打开我们发送的邮件链接后，你将确认它可以执行的操作。') : t('One account for playing and for making games.', '一个账户，既能玩游戏，也能做游戏。')}</p>
       </div>
-      {!config.settings.signups_open && <Notice tone="warn">{t('Sign-ups are closed right now.', '目前暂未开放注册。')}</Notice>}
-      <Field label={t('Display name', '显示名称')}><Input value={name} onChange={(e) => setName(e.target.value)} required minLength={2} maxLength={40} autoComplete="nickname" autoFocus /></Field>
-      <Field label={t('Email', '邮箱')} hint={t('We email you a link to confirm it. There are no passwords.', '我们会通过邮件发送确认链接，无需密码。')}><Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" /></Field>
-      {err && <Notice tone="bad" role="alert">{err}</Notice>}
-      <Button type="submit" variant={primaryVariant} size="lg" block loading={busy} disabled={busy}>{t('Email me a link', '通过邮件发送链接')}</Button>
+      <div className={fieldsClass}>
+        {!config.settings.signups_open && <Notice tone="warn">{t('Sign-ups are closed right now.', '目前暂未开放注册。')}</Notice>}
+        <Field label={t('Display name', '显示名称')}><Input value={name} onChange={(e) => setName(e.target.value)} required minLength={2} maxLength={40} autoComplete="nickname" autoFocus /></Field>
+        <Field label={t('Email', '邮箱')} hint={t('We email you a link to confirm it. There are no passwords.', '我们会通过邮件发送确认链接，无需密码。')}><Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" /></Field>
+        {err && <Notice tone="bad" role="alert">{err}</Notice>}
+        <Button type="submit" variant={primaryVariant} size="lg" block loading={busy} disabled={busy}>{t('Email me a link', '通过邮件发送链接')}</Button>
+      </div>
       <p className="hc-faint fs-xs center">
         {t('By creating an account you agree to the {terms} and the {privacy}.', '创建账户即表示你同意{terms}和{privacy}。').split(/(\{terms\}|\{privacy\})/).map((part, i) => part === '{terms}' ? <a key={i} href="/legal/terms" target="_blank" rel="noopener" className="hc-link">{legalTitle('terms')}</a> : part === '{privacy}' ? <a key={i} href="/legal/privacy" target="_blank" rel="noopener" className="hc-link">{legalTitle('privacy')}</a> : part)}
       </p>

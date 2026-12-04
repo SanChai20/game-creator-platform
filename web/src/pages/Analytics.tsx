@@ -69,9 +69,9 @@ function AnalyticsErrors({ id, days, totalReports, kinds }: { id: string; days: 
         : loading && !data ? <Skeleton><SkTable rows={3} head={[t('Message', '信息'), t('Version', '版本'), t('Count', '次数'), t('Last seen', '最近出现')]} num={[2, 3]} /></Skeleton>
         : data?.errors?.length ? (
           <>
-            <Table>
+            <Table className="ap-project-errors">
               <thead><tr><th>{t('Message', '信息')}</th><th>{t('Version', '版本')}</th><th className="n">{t('Count', '次数')}</th><th className="n">{t('Last seen', '最近出现')}</th></tr></thead>
-              <tbody>{data.errors.map((e: any, i: number) => <tr key={`${page}-${i}`}><td className="hc-code" style={{ color: 'var(--bad)', wordBreak: 'break-word' }}>{e.message}</td><td>v{e.version}</td><td className="n">{e.count}</td><td className="n">{ago(e.last_at)}</td></tr>)}</tbody>
+              <tbody>{data.errors.map((e: any, i: number) => <tr key={`${page}-${i}`}><td className="hc-code" style={{ color: 'var(--bad)' }}>{e.message}</td><td>v{e.version}</td><td className="n">{e.count}</td><td className="n">{ago(e.last_at)}</td></tr>)}</tbody>
             </Table>
             <ListPager flush page={page} total={data.total} perPage={ERR_PER} onPage={setPage} />
           </>

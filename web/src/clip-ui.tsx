@@ -102,6 +102,7 @@ const REASONS: [string, () => string][] = [['spam', () => t('Spam', '垃圾信�
 /** /clip/<id>: one clip in Key Colour .pl-watch layout. */
 export function ClipPage({ id }: { id: string }) {
   const { user } = useApp(), { busy, act } = useAct(), [reason, setReason] = useState<string | null>(null);
+  const [portrait, setPortrait] = useState(false);
   const { data, error, reload } = useData<{ clip: Clip }>(`/clips/${encodeURIComponent(id)}`);
   if (error) return <div className="pl-hero"><Fail error={error} /></div>;
   if (!data) return <ClipSkeleton />;
@@ -119,9 +120,12 @@ export function ClipPage({ id }: { id: string }) {
         </Notice>
       )}
 
-      <section className="pl-watch">
+      <section className={'pl-watch' + (portrait ? ' is-portrait' : '')}>
         <div className="vid" style={ks}>
-          <video src={c.video} controls playsInline autoPlay muted loop />
+          <video src={c.video} controls playsInline autoPlay muted loop onLoadedMetadata={(e) => {
+            const video = e.currentTarget;
+            setPortrait(video.videoHeight > video.videoWidth);
+          }} />
         </div>
 
         <div className="hc-col" style={{ gap: 22 }}>

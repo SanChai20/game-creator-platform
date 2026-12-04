@@ -2,7 +2,7 @@
 // Refund button (enabled, or greyed out with every reason it cannot be refunded); build skills are final and say so.
 import { useEffect, useState } from 'react';
 import { Fail, Link, date, price, t, useData } from '../lib';
-import { Badge, Button, EmptyState, Icon, ListPager, Segmented, StatusBadge, keyStyle } from '../ui';
+import { Button, EmptyState, Icon, ListPager, Modal, Segmented, StatusBadge, keyStyle } from '../ui';
 import { Sk, Skeleton, SkT } from '../ui/skeleton';
 import { RefundBox, TIMELINE, policyLine, type RefundState } from '../refund-ui';
 
@@ -43,7 +43,7 @@ export function Purchases() {
   if (loading && !data) return <PurchasesSkeleton />;
   const d = data!, policy = { window_hours: d.policy.window_hours, max_play_seconds: d.policy.max_play_minutes * 60 };
   const rows = d.purchases.filter((x) => statusF === 'all' ? true : statusF === 'refunded' ? x.status === 'refunded' : x.status !== 'refunded');
-  const sel = rows.find((x) => x.id === selId) || rows[0] || null;
+  const sel = d.purchases.find((x) => x.id === selId);
 
   return (
     <div className="hc-col" style={{ gap: 'var(--section-gap)' }}>
@@ -63,6 +63,7 @@ export function Purchases() {
         <section className="pl-sec">
           <div className="pl-filters">
             <Segmented
+              wrap
               label={t('Filter transactions', '筛选交易')}
               value={statusF}
               onChange={(v) => { setStatusF(v); setSelId(null); }}
@@ -74,83 +75,46 @@ export function Purchases() {
             />
           </div>
 
-          <div className="pl-cols">
-            <div className="hc-col" style={{ gap: 16 }}>
-              <div className="pl-receipts">
-                {rows.map((x) => {
-                  const ks = keyStyle(x.slug);
-                  const active = sel?.id === x.id;
-                  return (
-                    <button
-                      key={x.id}
-                      type="button"
-                      className="pl-receipt"
-                      style={{
-                        ...ks,
-                        textAlign: 'left',
-                        cursor: 'pointer',
-                        background: active ? 'var(--high)' : 'var(--surface)',
-                        boxShadow: active ? 'var(--shadow-2)' : undefined,
-                      }}
-                      onClick={() => setSelId(x.id)}
-                      aria-current={active ? 'true' : undefined}
-                    >
-                      <span className="hc-thumb" style={{ ...ks, display: 'grid', placeItems: 'center' }}>
-                        <b style={{ color: 'var(--on-key)', fontFamily: 'var(--font-display)', fontSize: 22 }}>{(x.title || '?').slice(0, 1).toUpperCase()}</b>
-                      </span>
-                      <div style={{ minWidth: 0 }}>
-                        <b>{x.title}</b>
-                        <small>
-                          {date(x.created_at)}
-                          {x.item === 'skill' ? ` · ${t('Build skill', '构建技能')}` : ''}
-                          {x.gifted_by ? ` · ${t('Gift from {name}', '来自 {name} 的礼物', { name: x.gifted_by.name })}` : ''}
-                        </small>
-                      </div>
-                      <StatusBadge status={x.status === 'dispute_won' ? 'paid' : x.status} />
-                      <span className="amt">{x.gift ? t('Gift', '礼物') : (x.status === 'refunded' ? `-${price(x.price_cents)}` : price(x.price_cents))}</span>
-                    </button>
-                  );
-                })}
-              </div>
-              {!rows.length && <p className="hc-mute">{t('No transactions match this filter.', '没有符合该筛选条件的交易。')}</p>}
-              <ListPager flush page={page} total={d.total} perPage={d.per_page || PER} onPage={(p) => { setPage(p); setSelId(null); scrollTo({ top: 0 }); }} />
-            </div>
-
-            {sel && (
-              <aside>
-                <div className="hc-surface hc-pad hc-col" style={{ gap: 20 }}>
-                  <div className="pl-gift" style={{ ...keyStyle(sel.slug), width: '100%', padding: 24, aspectRatio: '16 / 9' }}>
-                    <span className="hc-row" style={{ gap: 8 }}>
-                      {sel.item === 'skill' && <Badge style={{ background: 'rgb(0 0 0 / .2)', color: 'inherit' }}>{t('Build skill', '构建技能')}</Badge>}
-                      {sel.gift && <Badge style={{ background: 'rgb(0 0 0 / .2)', color: 'inherit' }}>{t('Gift', '礼物')}</Badge>}
-                    </span>
-                    <b style={{ fontSize: 'clamp(22px, 2.4vw, 30px)' }}>{sel.title}</b>
-                  </div>
-
-                  <div>
-                    <Link to={sel.item === 'skill' ? `/creator-store/${sel.slug}` : `/g/${sel.slug}`} className="hc-link" style={{ fontSize: 18, fontWeight: 800 }}>
-                      {sel.title}
-                    </Link>
-                    {sel.gifted_by && <p className="hc-mute hc-small" style={{ marginTop: 4 }}>{t('Gift from {name}', '来自 {name} 的礼物', { name: sel.gifted_by.name })}</p>}
-                  </div>
-
-                  <dl className="pl-facts">
-                    <div><dt>{t('Order ID', '订单编号')}</dt><dd className="hc-code">{sel.id.slice(0, 14)}</dd></div>
-                    <div><dt>{t('Amount', '支付金额')}</dt><dd>{sel.gift ? t('Gift', '礼物') : price(sel.price_cents)}</dd></div>
-                    <div><dt>{t('Status', '状态')}</dt><dd><StatusBadge status={sel.status === 'dispute_won' ? 'paid' : sel.status} /></dd></div>
-                    <div><dt>{t('Date', '日期')}</dt><dd>{date(sel.created_at)}</dd></div>
-                    {sel.refunded_at && <div><dt>{t('Refunded', '退款时间')}</dt><dd>{date(sel.refunded_at)}</dd></div>}
-                  </dl>
-
-                  <div>
-                    {sel.item === 'skill' ? <span className="hc-small">{t('Non-refundable', '不可退款')}</span>
-                      : sel.status === 'refunded' ? (sel.refunded_at && Date.now() - sel.refunded_at < 14 * 86400000 ? <span className="hc-small">{TIMELINE()}</span> : null)
-                      : sel.refund ? <RefundBox st={sel.refund} title={sel.title} onDone={reload} compact /> : null}
-                  </div>
+          <div className="pl-receipts">
+            {rows.map((x) => (
+              <button key={x.id} type="button" className="pl-receipt" style={keyStyle(x.slug)} onClick={() => setSelId(x.id)} aria-haspopup="dialog">
+                <span className="hc-thumb pl-receipt-fallback" aria-hidden="true">{(x.title || '?').slice(0, 1).toUpperCase()}</span>
+                <div>
+                  <b>{x.title}</b>
+                  <small>
+                    {date(x.created_at)}
+                    {x.item === 'skill' ? ` · ${t('Build skill', '构建技能')}` : ''}
+                    {x.gifted_by ? ` · ${t('Gift from {name}', '来自 {name} 的礼物', { name: x.gifted_by.name })}` : ''}
+                  </small>
                 </div>
-              </aside>
-            )}
+                <StatusBadge status={x.status === 'dispute_won' ? 'paid' : x.status} />
+                <span className="amt">{x.gift ? t('Gift', '礼物') : (x.status === 'refunded' ? `-${price(x.price_cents)}` : price(x.price_cents))}</span>
+              </button>
+            ))}
           </div>
+          {!rows.length && <p className="hc-mute">{t('No transactions match this filter.', '没有符合该筛选条件的交易。')}</p>}
+          <ListPager flush page={page} total={d.total} perPage={d.per_page || PER} onPage={(p) => { setPage(p); setSelId(null); scrollTo({ top: 0 }); }} />
+
+          {sel && (
+            <Modal title={<span className="pl-dialog-title">{sel.title}</span>} onClose={() => setSelId(null)}>
+              <div className="hc-col" style={{ gap: 20 }}>
+                {sel.gifted_by && <p className="hc-mute hc-small">{t('Gift from {name}', '来自 {name} 的礼物', { name: sel.gifted_by.name })}</p>}
+                <dl className="pl-facts">
+                  <div><dt>{t('Order ID', '订单编号')}</dt><dd className="hc-code">{sel.id.slice(0, 14)}</dd></div>
+                  <div><dt>{t('Amount', '支付金额')}</dt><dd>{sel.gift ? t('Gift', '礼物') : price(sel.price_cents)}</dd></div>
+                  <div><dt>{t('Status', '状态')}</dt><dd><StatusBadge status={sel.status === 'dispute_won' ? 'paid' : sel.status} /></dd></div>
+                  <div><dt>{t('Date', '日期')}</dt><dd>{date(sel.created_at)}</dd></div>
+                  {sel.refunded_at && <div><dt>{t('Refunded', '退款时间')}</dt><dd>{date(sel.refunded_at)}</dd></div>}
+                </dl>
+                {sel.item === 'skill' ? <span className="hc-small">{t('Non-refundable', '不可退款')}</span>
+                  : sel.status === 'refunded' ? (sel.refunded_at && Date.now() - sel.refunded_at < 14 * 86400000 ? <span className="hc-small">{TIMELINE()}</span> : null)
+                  : sel.refund ? <RefundBox st={sel.refund} title={sel.title} onDone={reload} compact /> : null}
+                <div><Link to={sel.item === 'skill' ? `/creator-store/${sel.slug}` : `/g/${sel.slug}`} className="hc-link" onClick={() => setSelId(null)}>
+                  {sel.item === 'skill' ? t('Open build skill', '打开构建技能') : t('Open game page', '前往游戏详情')}
+                </Link></div>
+              </div>
+            </Modal>
+          )}
         </section>
       )}
     </div>

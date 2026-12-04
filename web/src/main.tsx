@@ -173,7 +173,7 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
           <Link to="/" className="hc-mark" aria-label={brand}>
             <BrandMark /><span>{brand}</span>
           </Link>
-          <button type="button" className="pl-top-search" onClick={openPal}>
+          <button type="button" className="pl-top-search" onClick={openPal} aria-label={t('Search games, creators, collections', '搜索游戏、创作者、合集')}>
             <Icon kind="search" />
             <span className="t">{t('Search games, creators, collections', '搜索游戏、创作者、合集')}</span>
             <span className="hc-kbd">/</span>
@@ -218,7 +218,7 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
               )}
             </div>
           ) : (
-            <div className="hc-row" style={{ gap: 8 }}>
+            <div className="hc-row pl-top-auth">
               <Button to={loginUrl()} variant="ghost" size="sm">{t('Sign in', '登录')}</Button>
               <Button to="/signup" variant="ink" size="sm">{t('Join', '注册')}</Button>
             </div>
@@ -275,11 +275,10 @@ function CreatorLandingShell({ user, brand, pending, children }: {
           <BrandMark /><span>{brand}</span><small>{t('Creator', '创作者')}</small>
         </Link>
         <nav aria-label={t('Creator pages', '创作者页面')}>
-          <Link to="/console/workbench">{t('Workbench', '工作台')}</Link>
-          <Link to="/console">{t('Console', '控制台')}</Link>
-          <Link to="/creator-store">{t('Creator Store', '技能商店')}</Link>
           <Link to="/docs">{t('Docs', '文档')}</Link>
+          <Link to="/creator-store">{t('Creator Store', '技能商店')}</Link>
           <Link to="/license">{t('License', '许可证')}</Link>
+          <a href={siteUrl('play', '/')}>{t('Play site', '游玩站')}</a>
         </nav>
         <div className="r">
           <ThemeSwitch />
@@ -348,7 +347,8 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
   }, [site, user?.id, user?.makes_games]);
 
   const activeProjectId = path.match(/^\/console\/(?:p|projects)\/([^/]+)/)?.[1] || null;
-  const activeProject = projects.find((p) => p.id === activeProjectId) || projects[0] || null;
+  const activeProject = projects.find((p) => p.id === activeProjectId);
+  const switcherProject = activeProject || projects[0];
 
   // Breadcrumbs
   const crumbs = useMemo(() => {
@@ -416,7 +416,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
   const initial = (user?.name || user?.email || 'U').slice(0, 1).toUpperCase();
 
   return (
-    <div className="ap-shell">
+    <div className={`ap-shell${site === 'creator' ? ' ap-creator-shell' : ''}`}>
       <a className="hc-skip" href="#main">{t('Skip to content', '跳到正文')}</a>
       <div className={sideOpen ? 'hc-scrim open' : 'hc-scrim'} onClick={() => setSideOpen(false)} aria-hidden="true" />
 
@@ -429,24 +429,24 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
         {site === 'creator' && user?.makes_games ? (
           <div className="ap-proj-wrap" ref={projMenu.ref}>
             <button type="button" className="ap-proj" onClick={() => projMenu.setOpen(!projMenu.open)} aria-haspopup="menu" aria-expanded={projMenu.open}>
-              <span className="hc-thumb" style={keyStyle(activeProject?.slug || activeProject?.id || 'console')}>
-                {activeProject?.cover && <img src={activeProject.cover} alt="" loading="lazy" />}
+              <span className="hc-thumb" style={keyStyle(switcherProject?.slug || switcherProject?.id || 'console')}>
+                {switcherProject?.cover && <img src={switcherProject.cover} alt="" loading="lazy" />}
               </span>
-              <span>
-                <b>{activeProject ? activeProject.title : t('All projects', '全部项目')}</b>
+              <span title={switcherProject?.title}>
+                <b>{switcherProject ? switcherProject.title : t('All projects', '全部项目')}</b>
                 <small>{projects.length ? t('{n} games', '{n} 款项目', { n: projects.length }) : t('No projects yet', '暂无项目')}</small>
               </span>
               <Icon kind="chev" />
             </button>
             {projMenu.open && (
-              <div className="hc-menu is-left" role="menu" style={{ width: '100%', minWidth: 228 }}>
+              <div className="hc-menu is-left ap-proj-menu" role="menu">
                 <div className="cap">{t('Switch project', '切换项目')}</div>
                 {projects.slice(0, 8).map((p) => (
-                  <Link key={p.id} role="menuitem" to={`/console/p/${p.id}`}>
+                  <Link key={p.id} role="menuitem" to={`/console/p/${p.id}`} aria-current={p.id === activeProjectId ? 'page' : undefined}>
                     <span className="hc-thumb" style={{ ...keyStyle(p.slug || p.id), width: 32, borderRadius: 6 }}>
                       {p.cover && <img src={p.cover} alt="" loading="lazy" />}
                     </span>
-                    <span className="clip">{p.title}</span>
+                    <span className="clip2" title={p.title}>{p.title}</span>
                   </Link>
                 ))}
                 <hr />
@@ -523,8 +523,8 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
               <button type="button" className="who" onClick={() => userMenu.setOpen(!userMenu.open)} aria-haspopup="menu" aria-expanded={userMenu.open}>
                 <span className="hc-avatar sm" style={keyStyle(user.id || user.name)}>{initial}</span>
                 <span className="who-info">
-                  <b>{user.name}</b>
-                  <small>{user.email}</small>
+                  <b title={site === 'creator' ? user.name : undefined}>{user.name}</b>
+                  <small title={site === 'creator' ? user.email : undefined}>{user.email}</small>
                 </span>
               </button>
               {userMenu.open && (
@@ -612,16 +612,17 @@ function NotFound() {
   const site = currentSite();
   if (site === 'play') {
     return (
-      <section className="pl-task">
-        <div className="pl-gift" style={keyStyle('404')}>
-          <span className="hc-badge hc-badge--solid" style={{ width: 'max-content' }}>404</span>
-          <b>{t('Page not found', '这个页面不存在')}</b>
+      <section className="pl-task pl-missing">
+        <div className="pl-gift" aria-hidden="true">
+          <img src="/art/echo-cave.svg" alt="" />
+          <b>404</b>
+          <small>{t('Only echoes here.', '这里只有回声。')}</small>
         </div>
-        <h1 className="hc-display">{t('Game over for this page', '走丢了，但游戏都在')}</h1>
-        <p>{t('It does not exist, or it moved. The games are still here.', '它不存在或已被移动，但商店里的游戏都还在。')}</p>
+        <h1 className="hc-display">{t('Page not found', '页面找不到了')}</h1>
+        <p>{t('The link may be old, or the game may have been taken down.', '链接可能过期了，或者游戏已经下架。')}</p>
         <div className="hc-row wrap" style={{ justifyContent: 'center' }}>
           <Button to="/" variant="ink" size="lg">{t('Back to the store', '返回商店')}</Button>
-          <Button to="/categories" size="lg">{t('Browse categories', '浏览分类')}</Button>
+          <Button to="/browse" size="lg" icon={<Icon kind="search" />}>{t('Search games', '搜索游戏')}</Button>
         </div>
       </section>
     );

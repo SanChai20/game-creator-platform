@@ -13,7 +13,7 @@ function LedgerCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
   useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
   const kinds: Record<string, string> = { sale: t('Game sale', '游戏销售'), skill_sale: t('Skill sale', '技能销售'), partial_refund: t('Partial refund', '部分退款'), dispute: t('Chargeback', '拒付'), dispute_won: t('Chargeback won', '拒付胜诉'), refund: t('Refund', '退款'), refund_fee: t('Refund payment fee', '退款手续费'), transfer_reversal: t('Taken back from a payout', '从已打款中收回'), withdrawal: t('Withdrawal', '提现'), withdrawal_reversal: t('Withdrawal returned', '提现退回'), adjustment: t('Adjustment', '调整') };
   return (
-    <section className="ap-sec">
+    <section className="ap-sec ap-earnings-history">
       <header><h2>{t('History', '收支记录')}</h2></header>
       {error && !data ? <Fail error={error} retry={reload} />
         : (pending || loading) && !data ? <Skeleton><SkTable rows={3} head={[t('When', '时间'), t('What', '类型'), t('Note', '说明'), t('Amount', '金额')]} num={[3]} /></Skeleton>
@@ -23,8 +23,8 @@ function LedgerCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
               <thead><tr><th>{t('When', '时间')}</th><th>{t('What', '类型')}</th><th>{t('Note', '说明')}</th><th className="n">{t('Amount', '金额')}</th></tr></thead>
               <tbody>{data.ledger.map((l: any, i: number) => (
                 <tr key={`${page}-${i}`}>
-                  <td className="hc-mute" style={{ whiteSpace: 'nowrap' }}>{dateTime(l.created_at)}</td>
-                  <td><span className="hc-row" style={{ gap: 8 }}>{kinds[l.kind] || l.kind}{l.amount_cents > 0 && l.available_at > Date.now() && <Badge tone="warn" dot={false}>{t('pending', '待结算')}</Badge>}</span></td>
+                  <td className="hc-mute">{dateTime(l.created_at)}</td>
+                  <td><span className="hc-row wrap" style={{ gap: 8 }}>{kinds[l.kind] || l.kind}{l.amount_cents > 0 && l.available_at > Date.now() && <Badge tone="warn" dot={false}>{t('pending', '待结算')}</Badge>}</span></td>
                   <td className="hc-mute">{l.note}</td>
                   <td className="n" style={l.amount_cents >= 0 ? { color: 'var(--good)', fontWeight: 700 } : { fontWeight: 700 }}>{l.amount_cents > 0 ? '+' : ''}{usd(l.amount_cents)}</td>
                 </tr>
@@ -42,7 +42,7 @@ function ByGameCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
   const { data, error, loading, reload } = useData<any>(pending ? null : `/console/earnings/by-game?page=${page}&per_page=10`);
   useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
-    <section className="ap-sec">
+    <section className="ap-sec ap-earnings-sales">
       <header><h2>{t('Game sales by game', '按游戏统计游戏销售')}</h2></header>
       {error && !data ? <Fail error={error} retry={reload} />
         : (pending || loading) && !data ? <Skeleton><SkTable rows={3} head={[t('Game', '游戏'), t('Sales', '销量'), t('You earned', '你的收益')]} num={[1, 2]} /></Skeleton>
@@ -50,7 +50,7 @@ function ByGameCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
           <>
             <Table>
               <thead><tr><th>{t('Game', '游戏')}</th><th className="n">{t('Sales', '销量')}</th><th className="n">{t('You earned', '你的收益')}</th></tr></thead>
-              <tbody>{data.by_game.map((g: any) => <tr key={g.slug}><td><Link className="hc-link" to={`/g/${g.slug}`}>{g.title}</Link></td><td className="n">{g.n}</td><td className="n">{usd(g.net)}</td></tr>)}</tbody>
+              <tbody>{data.by_game.map((g: any) => <tr key={g.slug}><td><Link className="hc-link clip2" to={`/g/${g.slug}`} title={g.title}>{g.title}</Link></td><td className="n">{g.n}</td><td className="n">{usd(g.net)}</td></tr>)}</tbody>
             </Table>
             <ListPager flush compact page={page} total={data.total} perPage={data.per_page || 10} onPage={setPage} />
           </>
@@ -64,7 +64,7 @@ function BySkillCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
   const { data, error, loading, reload } = useData<any>(pending ? null : `/console/earnings/by-skill?page=${page}&per_page=10`);
   useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
-    <section className="ap-sec">
+    <section className="ap-sec ap-earnings-sales">
       <header>
         <h2>{t('Skill sales by game', '按游戏统计技能销售')}</h2>
         <span className="hc-spacer" />
@@ -76,7 +76,7 @@ function BySkillCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
           <>
             <Table>
               <thead><tr><th>{t('Skill of', '技能所属游戏')}</th><th className="n">{t('Copies', '复制次数')}</th><th className="n">{t('Sales', '销量')}</th><th className="n">{t('You earned', '你的收益')}</th></tr></thead>
-              <tbody>{data.by_skill.map((g: any) => <tr key={g.slug}><td><Link className="hc-link" to={`/creator-store/${g.slug}`}>{g.title}</Link></td><td className="n">{num(g.copies)}</td><td className="n">{g.n}</td><td className="n">{usd(g.net)}</td></tr>)}</tbody>
+              <tbody>{data.by_skill.map((g: any) => <tr key={g.slug}><td><Link className="hc-link clip2" to={`/creator-store/${g.slug}`} title={g.title}>{g.title}</Link></td><td className="n">{num(g.copies)}</td><td className="n">{g.n}</td><td className="n">{usd(g.net)}</td></tr>)}</tbody>
             </Table>
             <ListPager flush compact page={page} total={data.total} perPage={data.per_page || 10} onPage={setPage} />
           </>
@@ -121,13 +121,20 @@ export const EarningsSkeleton = () => (
       <div className="acts"><SkBtn w={120} /></div>
     </div>
     <div className="ap-stats">
-      {[t('Available to withdraw', '可提现余额'), t('Pending', '待结算'), t('Your share', '你的分成'), t('Game sales', '游戏销量')].map((l, i) => (
+      {[t('Available to withdraw', '可提现余额'), t('Pending', '待结算'), t('Your share', '你的分成'), t('Game sales', '游戏销量'), t('Skill sales', '技能销量')].map((l, i) => (
         <Stat key={i} label={l} value={<SkT w={72} />} sub={<SkT w={100} />} />
       ))}
     </div>
     <div className="ap-split side">
-      <LedgerCard stamp={0} pending />
-      <WithdrawalsCard stamp={0} pending />
+      <div className="hc-col" style={{ gap: 16 }}>
+        <section className="ap-panel"><header><h3>{t('Withdraw', '提现')}</h3></header><SkRows n={2} thumb={false} /></section>
+        <LedgerCard stamp={0} pending />
+      </div>
+      <aside className="hc-col" style={{ gap: 16 }}>
+        <ByGameCard stamp={0} pending />
+        <BySkillCard stamp={0} pending />
+        <WithdrawalsCard stamp={0} pending />
+      </aside>
     </div>
   </Skeleton>
 );

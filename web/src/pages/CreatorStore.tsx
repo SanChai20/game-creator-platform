@@ -21,6 +21,10 @@ interface SkillItem extends SkillEntry {
 
 const langLabel = (code: string) => LANGS.find((l) => l.code === code)?.name || code;
 const priceTag = (s: SkillEntry['skill']) => (s.free ? <Badge tone="good" dot={false}>{t('Free', '免费')}</Badge> : <Badge tone="accent" dot={false}>{usd(s.price_cents)}</Badge>);
+const skillCopies = (copies: number) => {
+  const n = num(copies);
+  return copies === 1 ? t('{n} copy', '{n} 次复制', { n }) : t('{n} copies', '{n} 次复制', { n });
+};
 
 const SkillCardSkeleton = () => (
   <div className="ap-skill">
@@ -42,11 +46,11 @@ export function CreatorStore({ pending }: { pending?: boolean }) {
   const user = useApp()?.user;
 
   return (
-    <div className="hc-col" style={{ gap: 28 }}>
+    <div className="ap-flow">
       <div className="ap-head">
         <div>
           <h1>{t('Creator Store', '创作者商店')}</h1>
-          <p>{t('Each skill is written by a game\'s own development agent and kept in step with its latest release. Drop one into your agent to build something similar. Skills hold practices, never source code.', '每个技能都由游戏自己的开发智能体编写，并与其最新发布版本保持同步。把它放进你的智能体，就能做出类似的游戏。技能只包含实践经验，从不包含源代码。')}</p>
+          <p>{t('Build skills from live games. Give your agent techniques that other creators have already put to work.', '来自线上游戏的构建技能。让你的智能体直接用上别人验证过的做法。')}</p>
         </div>
         <div className="acts">
           {pending ? <SkBtn w={150} /> : user?.makes_games ? <Button variant="primary" to="/console">{t('Share your game\'s skill', '分享你的游戏技能')}</Button> : <Button variant="primary" to="/create"><Icon kind="wand" />{t('Make a game', '创作游戏')}</Button>}
@@ -54,7 +58,7 @@ export function CreatorStore({ pending }: { pending?: boolean }) {
       </div>
 
       <div className="hc-row wrap">
-        <div className="hc-search" style={{ flex: '1 1 300px' }}>
+        <div className="hc-search" style={{ flex: '1 1 320px' }}>
           <Icon kind="search" />
           <input className="hc-input" type="search" value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={t('Search skills by game, genre or technique', '按游戏、类型或技术搜索技能')} aria-label={t('Search skills', '搜索技能')} />
         </div>
@@ -115,7 +119,7 @@ export function SkillCard({ e: raw }: { e: SkillEntry }) {
       <p>{desc}</p>
       <footer>
         <Badge dot={false}>{e.skill.in_sync ? `v${e.game.live_version}` : `v${e.skill.version}`}</Badge>
-        <Badge dot={false}>{t('{n} copies', '{n} 次复制', { n: num(e.skill.copies) })}</Badge>
+        <Badge dot={false}>{skillCopies(e.skill.copies)}</Badge>
         {e.skill.owned && <Badge tone="good" dot={false}>{t('Yours', '已拥有')}</Badge>}
         <span className="p">{e.skill.free ? t('Free', '免费') : usd(e.skill.price_cents)}</span>
       </footer>
@@ -124,7 +128,7 @@ export function SkillCard({ e: raw }: { e: SkillEntry }) {
 }
 
 export const SkillPageSkeleton = () => (
-  <Skeleton className="hc-col" style={{ gap: 24 }}>
+  <Skeleton className="ap-flow ap-skill-detail">
     <div className="ap-head">
       <span className="id"><span className="hc-thumb sk" /><span><h1><SkT w={280} /></h1><p><SkT w={220} /></p></span></span>
       <div className="acts"><SkBtn w={110} /><SkBtn w={130} /></div>
@@ -175,7 +179,7 @@ export function SkillPage({ slug }: { slug: string }) {
   const buy = () => act('buy', async () => { const r = await api<{ url: string }>(`/creator-store/${encodeURIComponent(slug)}/buy`, { method: 'POST' }); location.href = r.url; });
 
   return (
-    <div className="hc-col" style={{ gap: 24 }}>
+    <div className="ap-flow ap-skill-detail">
       <div className="ap-head">
         <span className="id">
           <span className="hc-thumb" style={ks}>
@@ -229,14 +233,14 @@ export function SkillPage({ slug }: { slug: string }) {
 
         <aside className="hc-col" style={{ gap: 16 }}>
           <section className="ap-panel">
-            <div className="ap-list">
-              <div><span><b>{t('Skill', '技能')}</b></span><span className="r hc-code">{s.name}</span></div>
-              <div><span><b>{t('Price', '价格')}</b></span><span className="r">{s.free ? t('Free', '免费') : usd(s.price_cents)}</span></div>
-              <div><span><b>{t('Matches', '对应版本')}</b></span><span className="r">v{s.version}{s.in_sync ? ` · ${t('live', '线上')}` : ''}</span></div>
-              <div><span><b>{t('Languages', '语言')}</b></span><span className="r">{langs.map(langLabel).join(' · ')}</span></div>
-              <div><span><b>{t('Updated', '更新于')}</b></span><span className="r">{date(s.updated_at)}</span></div>
-              <div><span><b>{t('Used by', '使用次数')}</b></span><span className="r">{t('{n} copies', '{n} 次复制', { n: num(s.copies) })}{s.free ? '' : ` · ${t('{n} sold', '售出 {n}', { n: num(s.sales) })}`}</span></div>
-            </div>
+            <dl className="ap-list ap-skill-facts">
+              <div><dt>{t('Skill', '技能')}</dt><dd className="hc-code">{s.name}</dd></div>
+              <div><dt>{t('Price', '价格')}</dt><dd>{s.free ? t('Free', '免费') : usd(s.price_cents)}</dd></div>
+              <div><dt>{t('Matches', '对应版本')}</dt><dd>v{s.version}{s.in_sync ? ` · ${t('live', '线上')}` : ''}</dd></div>
+              <div><dt>{t('Languages', '语言')}</dt><dd>{langs.map(langLabel).join(' · ')}</dd></div>
+              <div><dt>{t('Updated', '更新于')}</dt><dd>{date(s.updated_at)}</dd></div>
+              <div><dt>{t('Used by', '使用次数')}</dt><dd>{skillCopies(s.copies)}{s.free ? '' : ` · ${t('{n} sold', '售出 {n}', { n: num(s.sales) })}`}</dd></div>
+            </dl>
             <Button block to={`/g/${g.slug}`}><Icon kind="play" />{t('Play the game', '试玩游戏')}</Button>
           </section>
 

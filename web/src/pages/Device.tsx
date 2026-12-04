@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { ago, api, navigate, query, t, useApp } from '../lib';
 import { currentSite } from '../site';
-import { Button, CodeInput, Eyebrow, Input, ListPager, Notice, StatusBadge, Ticks, useClientPage } from '../ui';
+import { Button, CodeInput, Eyebrow, Icon, Input, ListPager, Notice, StatusBadge, Ticks, useClientPage } from '../ui';
 
 interface SelectableProject { id: string; slug: string; title: string; status: string }
 interface Pending {
@@ -73,7 +73,7 @@ export function Device() {
   const submit = (e: FormEvent) => { e.preventDefault(); if (clean.length === 8) void look(hyphenate(clean)); };
 
   const isPlay = site === 'play';
-  const wrapCls = isPlay ? 'pl-task' : 'ap-center';
+  const wrapCls = isPlay ? 'pl-task device-pairing' : 'ap-center device-pairing';
   const panelCls = isPlay ? 'panel' : 'ap-panel';
   const primaryVariant = isPlay ? 'ink' : 'primary';
 
@@ -95,7 +95,7 @@ export function Device() {
         <>
           <h1 className={isPlay ? 'hc-display' : undefined}>{t('Let “{client_name}” make games for you?', '允许“{client_name}”为你制作游戏吗？', { client_name: req.client_name })}</h1>
           <p>{t('Signed in as', '当前登录账户')} <b style={{ color: 'var(--text)' }}>{user!.name}</b> ({user!.email}) · <span className="hc-code">{req.user_code}</span></p>
-          <div className={panelCls} style={{ width: 'min(640px, 100%)' }}>
+          <div className={`${panelCls} device-review`}>
             <Notice tone="bad">{t('Allow this only if your own agent just showed you this code. The agent chose its own name, so the name proves nothing. If someone else sent you this link, choose Deny.', '仅当这个验证码是你自己的智能体刚刚显示给你的，才可以允许。名称由智能体自行填写，不能作为凭据。如果链接是别人发给你的，请选择拒绝。')}</Notice>
             <p className="hc-mute fs-sm">{req.from ? t('Requested {when} from around {place}.', '{when}从{place}附近发起。', { when: ago(req.created_at), place: req.from }) : t('Requested {when}.', '{when}发起。', { when: ago(req.created_at) })}</p>
             {req.elsewhere && <Notice tone="bad" role="alert">{t('This request came from another country than the one you are in. If you are not running an agent there, choose Deny.', '该请求来自与你当前所在不同的国家或地区。如果你没有在那里运行智能体，请选择拒绝。')}</Notice>}
@@ -157,28 +157,34 @@ export function Device() {
             ]} />
             <p className="hc-mute hc-small">{t('It cannot withdraw money, change your sign-in settings or see payment details.', '它无法提现、修改登录设置或查看支付信息。')}</p>
             {err && <Notice tone="bad" role="alert">{err}</Notice>}
-            <div className="hc-row">
-              <Button type="button" size="lg" style={{ flex: 1 }} disabled={busy} onClick={() => void decide('deny')}>{t('Deny', '拒绝')}</Button>
-              <Button type="button" variant={primaryVariant} size="lg" style={{ flex: 1 }} disabled={busy || (linked && !mine) || (projectScope === 'selected' && !selectedIds.size)} onClick={() => void decide('approve')}>{t('Allow', '允许')}</Button>
+            <div className="device-actions">
+              <Button type="button" size="lg" disabled={busy} onClick={() => void decide('deny')}>{t('Deny', '拒绝')}</Button>
+              <Button type="button" variant={primaryVariant} size="lg" disabled={busy || (linked && !mine) || (projectScope === 'selected' && !selectedIds.size)} onClick={() => void decide('approve')}>{t('Allow', '允许')}</Button>
             </div>
             <p className="hc-faint fs-sm">{req.grant_days === 1 ? t('Access expires after 1 day; you can revoke it sooner from your console.', '访问权限将在 1 天后过期，你也可以随时在控制台提前撤销。') : t('Access expires after {n} days; you can revoke it sooner from your console.', '访问权限将在 {n} 天后过期，你也可以随时在控制台提前撤销。', { n: req.grant_days })}</p>
           </div>
         </>
       ) : (
         <>
-          <h1 className={isPlay ? 'hc-display' : undefined}>{t('Connect an agent', '连接设备或智能体')}</h1>
-          <p>{t('Enter the 8-letter code shown by your device or agent. You will review permissions before anything is shared.', '输入设备或智能体显示的 8 位配对码。共享任何权限前，你都会先看到详细说明。')}</p>
+          {!isPlay && <span className="ap-ic accent device-mark" aria-hidden="true"><Icon kind="code" /></span>}
+          <h1 className={isPlay ? 'hc-display' : undefined}>{isPlay ? t('Connect a device', '连接设备') : t('Connect the command line', '连接命令行')}</h1>
+          <p>{isPlay
+            ? t('Enter the 8-letter code shown by your device or agent.', '输入设备或智能体显示的 8 位代码。')
+            : t('Run {command} in your terminal and enter the 8-letter code it shows.', '在终端运行 {command}，然后输入显示的 8 位代码。').split('{command}').map((part, index) => index === 0 ? part : <span key="command"><code className="hc-code">node hearthcade.mjs login</code>{part}</span>)}</p>
           <form onSubmit={submit} className={panelCls}>
-            <CodeInput
-              value={clean}
-              onChange={(v) => { setErr(''); setClean(cleanLetters(v)); }}
-              length={8}
-              group={4}
-              pattern={/[^A-Za-z]/g}
-              error={!!err}
-              autoFocus
-              ariaLabel={t('8-letter code', '8 位配对码')}
-            />
+            <div className="hc-field">
+              {!isPlay && <span className="hc-label">{t('Device code', '设备代码')}</span>}
+              <CodeInput
+                value={clean}
+                onChange={(v) => { setErr(''); setClean(cleanLetters(v)); }}
+                length={8}
+                group={4}
+                pattern={/[^A-Za-z]/g}
+                error={!!err}
+                autoFocus
+                ariaLabel={t('8-letter code', '8 位配对码')}
+              />
+            </div>
             {err && <Notice tone="bad" role="alert">{err}</Notice>}
             <Button type="submit" variant={primaryVariant} size="lg" block loading={busy} disabled={busy || clean.length !== 8}>
               {busy ? t('One moment…', '请稍候…') : t('Continue', '继续')}

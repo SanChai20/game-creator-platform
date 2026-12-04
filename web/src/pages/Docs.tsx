@@ -66,7 +66,7 @@ export function Docs() {
   return (
     <div className="ap-docs">
       <nav aria-label={t('Docs', '文档')}>
-        <div className="hc-search" style={{ marginBottom: 12 }}>
+        <div className="hc-search">
           <Icon kind="search" />
           <input
             className="hc-input"
@@ -78,20 +78,22 @@ export function Docs() {
             aria-label={t('Search docs', '搜索文档')}
           />
         </div>
-        {needle ? (
-          shownSections.map(([id, label]) => (
-            <a key={id} href={`#${id}`} aria-current={active === id ? 'page' : undefined} onClick={() => setActive(id)}>{label}</a>
-          ))
-        ) : (
-          groups.map((g) => (
-            <div key={g.cap}>
-              <div className="cap">{g.cap}</div>
-              {g.items.map(([id, label]) => (
-                <a key={id} href={`#${id}`} aria-current={active === id ? 'page' : undefined} onClick={() => setActive(id)}>{label}</a>
-              ))}
-            </div>
-          ))
-        )}
+        <div className="ap-doc-links">
+          {needle ? (
+            shownSections.map(([id, label]) => (
+              <a key={id} href={`#${id}`} aria-current={active === id ? 'page' : undefined} onClick={() => setActive(id)}>{label}</a>
+            ))
+          ) : (
+            groups.map((g) => (
+              <div key={g.cap}>
+                <div className="cap">{g.cap}</div>
+                {g.items.map(([id, label]) => (
+                  <a key={id} href={`#${id}`} aria-current={active === id ? 'page' : undefined} onClick={() => setActive(id)}>{label}</a>
+                ))}
+              </div>
+            ))
+          )}
+        </div>
       </nav>
 
       <article className="ap-doc">
@@ -138,9 +140,9 @@ export function Docs() {
         <section id="engines" className="hc-col" style={{ gap: 14 }}>
           <h2>{t('Game engines', '游戏引擎')}</h2>
           <p>{t('Any engine with a web export can publish here. Export the game to Web, HTML5 or WebGL in its engine and upload the export folder as it is: compressed builds, threaded builds and large WebAssembly files are taken, and you do not edit the export\'s index.html. Unreal Engine and CryEngine are not supported, because neither has a maintained web export.', '任何能导出网页版本的引擎都可以在这里发布。在引擎中把游戏导出为 Web、HTML5 或 WebGL，然后原样上传导出文件夹：压缩构建、多线程构建和大型 WebAssembly 文件都可以，也不需要修改导出的 index.html。不支持 Unreal Engine 与 CryEngine，因为两者都没有仍在维护的网页导出。')}</p>
-          <Table dense>
-            <thead><tr><th>{t('Engine', '引擎')}</th><th>{t('Export', '导出')}</th><th>{t('Settings', '设置')}</th></tr></thead>
-            <tbody>{([
+          <Table dense className="ap-doc-engines">
+            <thead><tr><th scope="col">{t('Engine', '引擎')}</th><th scope="col">{t('Export', '导出')}</th><th scope="col">{t('Settings', '设置')}</th></tr></thead>
+            <tbody role="rowgroup">{([
               ['Unity 2020+', 'WebGL', t('Any Compression Format; Brotli is the smallest. Name Files As Hashes is fine.', '任意 Compression Format，Brotli 体积最小。可以开启 Name Files As Hashes。')],
               ['Godot 3, 4', 'Web · HTML5', t('Thread Support off unless the game needs it. Turn off Progressive Web App.', '除非游戏需要，否则关闭 Thread Support。关闭 Progressive Web App。')],
               ['Cocos Creator 2.4, 3.x', 'Web Mobile · Web Desktop', t('As exported. MD5 Cache is fine.', '按导出结果上传。可以开启 MD5 Cache。')],
@@ -150,7 +152,13 @@ export function Docs() {
               ['RPG Maker MV, MZ', 'Web browsers', t('As exported; encrypted images and audio are fine.', '按导出结果上传；加密的图片和音频也可以。')],
               ['Bevy · macroquad · Ebitengine · raylib · SDL · LÖVE · PICO-8', 'wasm-bindgen · Emscripten', t('Use relative paths.', '使用相对路径。')],
               ['Phaser · PixiJS · Three.js · Babylon.js', t('Your bundler\'s build', '打包工具的构建产物'), t('Relative paths, and call GCP.ready() from your code.', '使用相对路径，并在代码中调用 GCP.ready()。')],
-            ] as [string, string, string][]).map(([engine, target, notes]) => <tr key={engine}><td><b>{engine}</b></td><td>{target}</td><td>{notes}</td></tr>)}</tbody>
+            ] as [string, string, string][]).map(([engine, target, notes]) => (
+              <tr key={engine} role="row">
+                <td role="cell"><b>{engine}</b></td>
+                <td role="cell"><span className="ap-doc-mobile-label" aria-hidden="true">{t('Export', '导出')}</span>{target}</td>
+                <td role="cell"><span className="ap-doc-mobile-label" aria-hidden="true">{t('Settings', '设置')}</span>{notes}</td>
+              </tr>
+            ))}</tbody>
           </Table>
           <Ticks items={[
             t('Compressed files (.br, .gz and Unity\'s .unityweb) are served the way the engine expects, and count against storage at their compressed size.', '压缩文件（.br、.gz 与 Unity 的 .unityweb）会按引擎期望的方式提供，并按压缩后的大小计入存储空间。'),
@@ -166,8 +174,8 @@ export function Docs() {
           <h2>{t('Command line', '命令行')}</h2>
           <p>{t('The hearthcade command line publishes a game from a terminal or a CI job, without an agent. It is one file with no dependencies and needs Node 18 or newer. It signs in through your browser, as an agent does: there are no API keys.', 'hearthcade 命令行无需智能体，就能从终端或 CI 任务发布游戏。它只有一个文件，没有依赖，需要 Node 18 或更高版本。它和智能体一样通过浏览器登录：不存在 API 密钥。')}</p>
           <Code text={`curl -fsS ${config.origin}/cli/hearthcade.mjs -o hearthcade.mjs\nnode hearthcade.mjs login                # approve the link in any browser\nnode hearthcade.mjs init --engine godot  # link the engine project to a game\nnode hearthcade.mjs deploy               # upload, preview, wait for the check\nnode hearthcade.mjs deploy --publish     # ...and go live once verified`} />
-          <Table dense>
-            <thead><tr><th>{t('Command', '命令')}</th><th>{t('What it does', '作用')}</th></tr></thead>
+          <Table dense className="ap-doc-cli">
+            <thead><tr><th scope="col">{t('Command', '命令')}</th><th scope="col">{t('What it does', '作用')}</th></tr></thead>
             <tbody>{([
               ['login', t('Shows a sign-in link and a code to approve in any browser. The sign-in is saved on this computer.', '显示登录链接和验证码，可在任意浏览器中批准。登录信息保存在这台电脑上。')],
               ['login --ci', t('Signs in for a CI job: prints the HEARTHCADE_AUTH secret and saves nothing.', '为 CI 任务登录：输出 HEARTHCADE_AUTH 密钥，不保存任何内容。')],
@@ -176,7 +184,7 @@ export function Docs() {
               ['deploy --publish', t('The same, and then makes the verified version live.', '同上，并在验证通过后让该版本上线。')],
               ['status', t('Shows which version is live, which is in preview, and the results of the latest versions.', '显示当前上线的版本、预览中的版本，以及最近几个版本的结果。')],
               ['logout', t('Removes the saved sign-in from this computer.', '从这台电脑上移除已保存的登录信息。')],
-            ] as [string, string][]).map(([cmd, what]) => <tr key={cmd}><td className="hc-code" style={{ whiteSpace: 'nowrap' }}>{cmd}</td><td>{what}</td></tr>)}</tbody>
+            ] as [string, string][]).map(([cmd, what]) => <tr key={cmd}><td className="hc-code">{cmd}</td><td>{what}</td></tr>)}</tbody>
           </Table>
           <Ticks items={[
             t('Engines for init: {list}.', 'init 支持的引擎：{list}。', { list: CLI_ENGINES }),
@@ -218,8 +226,8 @@ export function Docs() {
         <section id="metadata" className="hc-col" style={{ gap: 14 }}>
           <h2>{t('Game metadata', '游戏元数据')}</h2>
           <p>{t('Every game describes itself the same way, so its store page can tell a player before they press Play what kind of game it is, who it is for, whether it runs on their device and whether it speaks their language. Your agent declares it with the game_metadata tool, which lists what is missing, the values each field accepts and a suggestion detected from the code.', '每款游戏都以同样的方式描述自己，让商店页面在玩家点击“游玩”之前就能说明：这是什么类型的游戏、适合谁、能否在他们的设备上运行、是否支持他们的语言。智能体通过 game_metadata 工具声明这些信息，该工具会列出缺少的项目、每个字段可接受的值，以及根据代码检测得出的建议。')}</p>
-          <Table dense>
-            <thead><tr><th>{t('Field', '字段')}</th><th>{t('What it says', '说明')}</th><th>{t('To publish', '发布要求')}</th></tr></thead>
+          <Table dense className="ap-doc-meta">
+            <thead><tr><th scope="col">{t('Field', '字段')}</th><th scope="col">{t('What it says', '说明')}</th><th scope="col">{t('To publish', '发布要求')}</th></tr></thead>
             <tbody>{([
               ['genre', t('One primary genre from a fixed list of 24, and up to two more', '从 24 种固定类型中选择一个主类型，另可再选两个'), true],
               ['tags', t('2 to 8 tags from the platform list: setting and theme, mood, gameplay, players, visual style and view. Other words are refused; the store\'s filters and tag pages are built from them.', '从平台标签中选择 2 到 8 个：背景与题材、氛围、玩法、玩家、画面风格与视角。其他词语会被拒绝；商店的筛选与标签页面都基于这些标签。'), true],

@@ -121,13 +121,13 @@ export function Console() {
                   <Link key={p.id} to={`/console/p/${p.id}`} className="ap-pcard">
                     <span className="hc-cover" style={ks}>
                       {p.cover ? <img src={p.cover} alt="" loading="lazy" /> : (
-                        <span style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', color: 'var(--on-key)', fontFamily: 'var(--font-display)', fontWeight: 900, fontSize: 30, padding: 16, textAlign: 'center' }}>
-                          {p.title}
+                        <span className="ap-pcard-title" aria-hidden="true">
+                          <span className="clip2">{p.title}</span>
                         </span>
                       )}
                     </span>
                     <span className="b">
-                      <b className="clip">{p.title}</b>
+                      <b>{p.title}</b>
                       <span className="row">
                         <StatusBadge status={p.status} />
                         <span>
@@ -188,7 +188,7 @@ export function Console() {
                     <div key={a.id}>
                       <span className="ap-ic accent"><Icon kind="code" /></span>
                       <span>
-                        <b className="clip">{a.client}</b>
+                        <b>{a.client}</b>
                         <small>
                           {scoped
                             ? (list.length === 1 ? t('1 project', '1 个项目') : t('{n} projects', '{n} 个项目', { n: list.length }))
@@ -246,8 +246,8 @@ function PublishReadinessCard({ projects }: { projects: any[] }) {
         <span className="hc-spacer" />
         <Badge tone={doneCount === steps.length ? 'good' : 'warn'}>{doneCount} / {steps.length}</Badge>
       </header>
-      <div className="hc-row" style={{ justifyContent: 'space-between' }}>
-        <b className="clip">{target.title}</b>
+      <div className="hc-row wrap" style={{ justifyContent: 'space-between' }}>
+        <b style={{ overflowWrap: 'anywhere' }}>{target.title}</b>
         <StatusBadge status={target.status} />
       </div>
       <div className="ap-steps">

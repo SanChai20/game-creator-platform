@@ -77,13 +77,13 @@ export function Team() {
                 <Link key={p.id} to={`/team/${p.id}`} className="ap-pcard">
                   <span className="hc-cover" style={ks}>
                     {p.cover ? <img src={p.cover} alt="" loading="lazy" /> : (
-                      <span style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', color: 'var(--on-key)', fontFamily: 'var(--font-display)', fontWeight: 900, fontSize: 28, padding: 16 }}>
-                        {p.title}
+                      <span className="ap-pcard-title" aria-hidden="true">
+                        <span className="clip2">{p.title}</span>
                       </span>
                     )}
                   </span>
                   <span className="b">
-                    <b className="clip">{p.title}</b>
+                    <b>{p.title}</b>
                     <span className="row">
                       <RoleBadge role={p.role} />
                       <span>{t('Owned by {name}', '所有者：{name}', { name: p.owner })} · {ago(p.updated_at)}</span>
@@ -174,12 +174,12 @@ function Changes({ id, role, data, reload }: { id: string; role: Role; data: any
         )}
       </header>
       {list.data?.changes?.length ? (
-        <Table dense>
+        <Table dense className="ap-team-data">
           <thead><tr><th>#</th><th>{t('Title', '标题')}</th><th>{t('Branch', '分支')}</th><th>{t('By', '发起人')}</th><th className="n">{t('Approvals', '批准')}</th><th>{t('Status', '状态')}</th></tr></thead>
           <tbody>{list.data.changes.map((c: any) => (
             <tr key={c.number} style={{ cursor: 'pointer' }} onClick={() => setOpen(c.number)}>
               <td className="hc-code">#{c.number}</td>
-              <td><b>{c.title}</b><div className="hc-small">{ago(c.updated_at)}</div></td>
+              <td className="ap-change-title"><b>{c.title}</b><div className="hc-small">{ago(c.updated_at)}</div></td>
               <td className="hc-code">{c.branch || '—'}</td>
               <td>{c.author}</td>
               <td className="n">{c.approvals}</td>
@@ -188,7 +188,10 @@ function Changes({ id, role, data, reload }: { id: string; role: Role; data: any
           ))}</tbody>
         </Table>
       ) : list.data ? (
-        <div className="ap-panel"><EmptyState compact title={t('No change requests here', '这里没有变更请求')}><HowItWorks /></EmptyState></div>
+        <div className="ap-panel">
+          <EmptyState compact title={t('No change requests here', '这里没有变更请求')} />
+          <HowItWorks />
+        </div>
       ) : <Skeleton><SkTable rows={3} cols={6} /></Skeleton>}
       {creating && <NewChange id={id} branches={free} onClose={() => setCreating(false)} onDone={(n) => { setCreating(false); void list.reload(); void reload(); setOpen(n); }} />}
       {open !== null && <ChangeDetail id={id} number={open} onClose={() => { setOpen(null); void list.reload(); void reload(); }} />}
@@ -335,7 +338,7 @@ function Branches({ id, role, data, reload }: { id: string; role: Role; data: an
         <span className="hc-spacer" />
         <span className="hc-small">{t('A working copy each, forked from main', '每个分支都是从 main 派生的独立工作副本')}</span>
       </header>
-      <Table dense>
+      <Table dense className="ap-team-data">
         <thead><tr><th>{t('Branch', '分支')}</th><th>{t('Created by', '创建者')}</th><th className="n">{t('Newest version', '最新版本')}</th><th className="n">{t('Behind main', '落后 main')}</th><th>{t('Change request', '变更请求')}</th><th /></tr></thead>
         <tbody>
           <tr><td className="hc-code"><b>main</b></td><td>—</td><td className="n">{data.main.head_version ? `v${data.main.head_version}` : '—'}</td><td className="n">—</td><td className="hc-small">{t('{n} approvals required', '需要 {n} 个批准', { n: data.main.protection.required_approvals })}</td><td /></tr>
@@ -384,7 +387,7 @@ function People({ id, role, data, reload }: { id: string; role: Role; data: any;
         <span className="hc-spacer" />
         <span className="hc-small">{t('Up to {n} collaborators', '最多 {n} 位协作者', { n: data.limits.members })}</span>
       </header>
-      <Table dense>
+      <Table dense className="ap-team-data">
         <thead><tr><th>{t('Name', '名称')}</th><th>{t('Role', '角色')}</th><th /></tr></thead>
         <tbody>{data.members.map((m: any) => (
           <tr key={m.user_id}>

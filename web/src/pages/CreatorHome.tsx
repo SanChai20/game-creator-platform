@@ -1,5 +1,5 @@
 // Creator landing page (`creator.hearthcade.com`): quiet software hero + interactive prompt box + studio preview + stats + features + CTA.
-import { useState, type ReactNode } from 'react';
+import { useState } from 'react';
 import { Link, navigate, num, price, t, usd, useApp, useData } from '../lib';
 import { Badge, Button, Code, Icon, keyStyle, type IconKind } from '../ui';
 import { Skeleton, SkT } from '../ui/skeleton';
@@ -26,7 +26,7 @@ function CreatorWorkspaceStrip() {
   const projects = proj?.projects || [];
   const wait = ovLoading && !ov;
   return (
-    <section className="ap-panel" style={{ gap: 20 }}>
+    <section className="ap-panel ap-home-studio">
       <header>
         <h3>{t('Your studio', '你的工作区')}</h3>
         <span className="hc-spacer" />
@@ -37,16 +37,18 @@ function CreatorWorkspaceStrip() {
         <div className="hc-stat"><span className="k">{t('Plays', '游玩次数')}</span><span className="v">{wait ? <SkT w={80} /> : num(stats.total_plays)}</span></div>
         <div className="hc-stat"><span className="k">{t('Available', '可提现')}</span><span className="v">{wait ? <SkT w={80} /> : usd(ov?.balance?.available || 0)}</span></div>
       </div>
-      <div className="hc-row wrap" style={{ gap: 8 }}>
-        <span className="hc-small" style={{ marginRight: 4 }}>{t('Recent projects', '最近项目')}:</span>
-        {projLoading && !proj ? <SkT w={180} />
-          : projects.length ? projects.map((p) => (
-            <Link key={p.id} to={`/console/p/${p.id}`} className="hc-chip">
-              <span className="hc-dot" style={{ ['--key' as string]: p.status === 'live' ? 'var(--good)' : 'var(--text-3)' }} />
-              {p.title}
-            </Link>
-          ))
-          : <Link to="/console/workbench" className="hc-chip">{t('Open Web Workbench', '打开网页工作台')} →</Link>}
+      <div className="ap-home-recent">
+        <span className="hc-small">{t('Recent projects', '最近项目')}</span>
+        <div className="hc-row wrap-row">
+          {projLoading && !proj ? <SkT w={180} />
+            : projects.length ? projects.map((p) => (
+              <Link key={p.id} to={`/console/p/${p.id}`} className="hc-chip" title={p.title}>
+                <span className="hc-dot" style={{ ['--key' as string]: p.status === 'live' ? 'var(--good)' : 'var(--text-3)' }} />
+                <span className="clip">{p.title}</span>
+              </Link>
+            ))
+            : <Link to="/console/workbench" className="hc-chip">{t('Open Web Workbench', '打开网页工作台')} →</Link>}
+        </div>
       </div>
     </section>
   );
@@ -123,7 +125,7 @@ export function CreatorHome() {
           </div>
         </div>
 
-        <div className="hc-row wrap" style={{ justifyContent: 'center' }}>
+        <div className="hc-row wrap-row" style={{ justifyContent: 'center' }}>
           {user?.creator && <Button to="/console" size="lg">{t('Open Console', '打开控制台')}</Button>}
           <Button to="/docs" variant="ghost" size="lg">{t('Read docs', '先看文档')}</Button>
         </div>
@@ -134,14 +136,14 @@ export function CreatorHome() {
         <div className="chrome"><i /><i /><i /></div>
         <div className="body">
           <aside><span /><span /><span /><span /><span /></aside>
-          <main>
+          <div className="shots">
             {sampleGames.length > 0 ? sampleGames.map((g) => (
               g.cover ? <img key={g.slug} src={g.cover} alt="" loading="lazy" />
-                : <div key={g.slug} style={{ ...keyStyle(g.slug), background: 'var(--key)', borderRadius: 12, aspectRatio: '16 / 10' }} />
+                : <div key={g.slug} style={keyStyle(g.slug)} />
             )) : ['ashen', 'bloom', 'cairn', 'neon', 'tidal', 'echo'].map((seed) => (
-              <div key={seed} style={{ ...keyStyle(seed), background: 'var(--key)', borderRadius: 12, aspectRatio: '16 / 10' }} />
+              <div key={seed} style={keyStyle(seed)} />
             ))}
-          </main>
+          </div>
         </div>
       </div>
 
@@ -211,7 +213,7 @@ export function CreatorHome() {
       {/* Bottom CTA */}
       <section className="ap-cta">
         <h2>{t('Your first game can be live today', '第一款游戏，今天就能上线')}</h2>
-        <div className="hc-row wrap" style={{ justifyContent: 'center' }}>
+        <div className="hc-row wrap-row" style={{ justifyContent: 'center' }}>
           <Button size="lg" to={user?.creator ? '/console' : '/license'}>
             {user?.creator ? t('Open Console', '打开控制台') : t('Get a creator license', '获取创作者许可证')}
           </Button>

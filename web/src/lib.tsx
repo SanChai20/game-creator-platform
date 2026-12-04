@@ -382,7 +382,7 @@ export function GameTile({ g: raw, to, fresh }: { g: GameCard; to?: string; fres
       <span className="t">
         <b>{g.title}</b>
         <span>
-          {g.coming_soon ? (g.coming_soon.release_note || t('Soon', '即将推出'))
+          {g.coming_soon ? t('Soon', '即将推出')
             : s ? <><s>{price(s.regular_cents)}</s>{price(g.price_cents)}</>
             : price(g.price_cents)}
         </span>
@@ -392,6 +392,7 @@ export function GameTile({ g: raw, to, fresh }: { g: GameCard; to?: string; fres
         {g.rating != null && g.rating_count > 0
           ? <span>{t('★ {r}', '★ {r}', { r: g.rating.toFixed(1) })}</span>
           : <span>{g.coming_soon ? count(g.coming_soon.wishlists || 0, 'wishlist', 'wishlists', '人想玩') : count(g.plays, 'play', 'plays', '次游玩')}</span>}
+        {g.coming_soon?.release_note && <span className="release-note">{g.coming_soon.release_note}</span>}
       </span>
     </Link>
   );

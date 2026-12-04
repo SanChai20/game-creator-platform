@@ -1,9 +1,8 @@
 // HearthCade 2027 · Key Colour Player Profile (`/u/:id`)
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { api, date, Fail, getLang, Link, num, playTime, shown, t, useAct, useApp, useData, type GameCard } from '../lib';
-import { Badge, Button, EmptyState, Icon, keyColorFor, keyStyle, setDocumentKeyColor } from '../ui';
+import { Button, EmptyState, Icon, keyColorFor, keyStyle, setDocumentKeyColor } from '../ui';
 import { Skeleton, Sk, SkT } from '../ui/skeleton';
-import { SectionHead } from '../store';
 import { creatorPath } from '../follow';
 import '../follow.css';
 
@@ -16,6 +15,15 @@ interface ProfileData {
   achievements?: { id: string; name: string; description: string; unlocked_at: number; game: { slug: string; title: string } }[];
   reviews?: { rating: number; body: string; at: number; game: { slug: string; title: string; cover: string | null } }[];
 }
+
+const PANELS = ['recent', 'achievements', 'reviews'] as const;
+type ProfileTab = typeof PANELS[number];
+
+const profileTabTitle = (tab: ProfileTab) => ({
+  recent: t('Recently played', '最近在玩'),
+  achievements: t('Achievements', '成就'),
+  reviews: t('Reviews', '评价'),
+})[tab];
 
 function FriendAction({ id, relation }: { id: string; relation: string | null }) {
   const { user } = useApp(), { busy, act } = useAct(), [rel, setRel] = useState(relation);
@@ -33,6 +41,8 @@ function FriendAction({ id, relation }: { id: string; relation: string | null })
 
 export function Profile({ id }: { id: string }) {
   const { data, error, loading, reload } = useData<ProfileData>(`/players/${encodeURIComponent(id)}?lang=${getLang()}`);
+  const [tab, setTab] = useState<ProfileTab>('recent');
+  const tabsId = useId();
   useEffect(() => {
     if (data) {
       document.title = t('{name} · Player', '{name} · 玩家', { name: data.name });
@@ -50,7 +60,7 @@ export function Profile({ id }: { id: string }) {
 
   return (
     <>
-      <section className="pl-prof" style={ks}>
+      <section className="pl-prof pl-player-profile" style={ks}>
         <span className="hc-avatar">{p.name.slice(0, 1).toUpperCase()}</span>
         <div>
           <h1 className="hc-display">{p.name}</h1>
@@ -64,9 +74,9 @@ export function Profile({ id }: { id: string }) {
             </div>
           )}
         </div>
-        <div className="hc-col" style={{ gap: 10 }}>
+        <div className="hc-row wrap">
           {p.self ? (
-            <Button variant="onkey" to="/account#acct-profile" icon={<Icon kind="gear" />}>{t('Edit profile', '编辑资料')}</Button>
+            <Button variant="onkey" size="lg" to="/account#acct-profile">{t('Edit profile', '编辑资料')}</Button>
           ) : (
             <FriendAction id={p.id} relation={p.relation} />
           )}
@@ -82,10 +92,26 @@ export function Profile({ id }: { id: string }) {
         </div>
       ) : (
         <>
-          {!!p.showcase?.length && (
-            <section className="pl-sec">
-              <SectionHead title={t('Showcase', '展示柜')} />
-              <div className="pl-grid sm">
+          <div className="hc-tabs" role="tablist" aria-label={t('Profile content', '主页内容')} onKeyDown={(e) => {
+            const index = PANELS.indexOf(tab);
+            const next = e.key === 'ArrowRight' ? (index + 1) % PANELS.length
+              : e.key === 'ArrowLeft' ? (index + PANELS.length - 1) % PANELS.length
+              : e.key === 'Home' ? 0 : e.key === 'End' ? PANELS.length - 1 : -1;
+            if (next < 0) return;
+            e.preventDefault();
+            setTab(PANELS[next]);
+            e.currentTarget.querySelectorAll<HTMLButtonElement>('button')[next]?.focus();
+          }}>
+            {PANELS.map((key) => (
+              <button key={key} id={`${tabsId}-tab-${key}`} type="button" role="tab" aria-selected={tab === key} tabIndex={tab === key ? 0 : -1} aria-controls={`${tabsId}-panel-${key}`} onClick={() => setTab(key)}>
+                {profileTabTitle(key)}
+              </button>
+            ))}
+          </div>
+
+          <section id={`${tabsId}-panel-recent`} role="tabpanel" aria-labelledby={`${tabsId}-tab-recent`} hidden={tab !== 'recent'}>
+            {p.showcase?.length ? (
+              <div className="pl-grid">
                 {p.showcase.map((raw) => {
                   const g = shown(raw as never) as ShowGame;
                   return (
@@ -103,12 +129,11 @@ export function Profile({ id }: { id: string }) {
                   );
                 })}
               </div>
-            </section>
-          )}
+            ) : <EmptyState icon="play" title={t('No public play activity yet', '还没有公开的游玩动态')} />}
+          </section>
 
-          {!!p.achievements?.length && (
-            <section className="pl-sec">
-              <SectionHead title={t('Recent achievements', '最近解锁的成就')} />
+          <section id={`${tabsId}-panel-achievements`} role="tabpanel" aria-labelledby={`${tabsId}-tab-achievements`} hidden={tab !== 'achievements'}>
+            {p.achievements?.length ? (
               <div className="pl-badges">
                 {p.achievements.map((a) => (
                   <div key={a.game.slug + a.id} style={keyStyle(a.game.slug)}>
@@ -118,12 +143,11 @@ export function Profile({ id }: { id: string }) {
                   </div>
                 ))}
               </div>
-            </section>
-          )}
+            ) : <EmptyState icon="trophy" title={t('No public achievements yet', '还没有公开的成就')} />}
+          </section>
 
-          {!!p.reviews?.length && (
-            <section className="pl-sec">
-              <SectionHead title={t('Reviews', '评价')} />
+          <section id={`${tabsId}-panel-reviews`} role="tabpanel" aria-labelledby={`${tabsId}-tab-reviews`} hidden={tab !== 'reviews'}>
+            {p.reviews?.length ? (
               <div className="hc-col" style={{ gap: 14 }}>
                 {p.reviews.map((r) => (
                   <article className="pl-review" key={r.game.slug}>
@@ -141,8 +165,8 @@ export function Profile({ id }: { id: string }) {
                   </article>
                 ))}
               </div>
-            </section>
-          )}
+            ) : <EmptyState icon="thumb" title={t('No public reviews yet', '还没有公开的评价')} />}
+          </section>
         </>
       )}
     </>

@@ -2,7 +2,7 @@
 // requests (cancel), and the gifts they received and gave. Gifts are non-refundable.
 import { useEffect, useState } from 'react';
 import { Fail, Link, ago, api, date, price, t, useAct, useData } from '../lib';
-import { Badge, Button, EmptyState, Icon, ListPager, Notice, keyStyle } from '../ui';
+import { Badge, Button, EmptyState, Icon, ListPager, Modal, Notice, keyStyle } from '../ui';
 import { Skeleton, SkT } from '../ui/skeleton';
 import { NON_REFUNDABLE, giveGift } from '../gift-ui';
 
@@ -66,7 +66,7 @@ export function Gifts() {
   const gift = (r: Req) => act('g' + r.id, () => giveGift(r.game.slug, r.friend.id, r.id));
   const empty = !totals.incoming && !totals.outgoing && !totals.received && !totals.sent;
   const activeList = tab === 'received' ? d.received : d.sent;
-  const sel = activeList.find((x) => x.id === selId) || activeList[0] || null;
+  const sel = activeList.find((x) => x.id === selId) || (tab === 'received' ? activeList[0] : null);
 
   return (
     <div className="hc-col" style={{ gap: 'var(--section-gap)' }}>
@@ -149,71 +149,65 @@ export function Gifts() {
           )}
 
           {activeList.length > 0 ? (
-            <div className="pl-cols">
-              <div className="hc-col" style={{ gap: 16 }}>
-                <div className="pl-receipts">
-                  {activeList.map((g) => {
-                    const ks = keyStyle(g.game.slug);
-                    const active = sel?.id === g.id;
-                    return (
-                      <button
-                        key={g.id}
-                        type="button"
-                        className="pl-receipt"
-                        style={{
-                          ...ks,
-                          textAlign: 'left',
-                          cursor: 'pointer',
-                          background: active ? 'var(--high)' : 'var(--surface)',
-                          boxShadow: active ? 'var(--shadow-2)' : undefined,
-                        }}
-                        onClick={() => setSelId(g.id)}
-                      >
-                        <span className="hc-thumb" style={{ ...ks, display: 'grid', placeItems: 'center', color: 'var(--on-key)' }}>
-                          <Icon kind="gift" />
-                        </span>
-                        <div style={{ minWidth: 0 }}>
-                          <b>{g.game.title}</b>
-                          <small>{tab === 'received' ? t('From {name}', '来自 {name}', { name: g.friend.name }) : t('To {name}', '送给 {name}', { name: g.friend.name })} · {date(g.created_at)}</small>
-                        </div>
-                        <Badge dot={false} tone={g.status === 'paid' ? 'good' : 'warn'}>
-                          {g.status !== 'paid' ? t('On hold', '暂停') : tab === 'received' ? t('Received', '已收到') : t('Sent', '已送出')}
-                        </Badge>
-                        {tab === 'sent' && <span className="amt">{price(g.price_cents)}</span>}
-                      </button>
-                    );
-                  })}
-                </div>
-                {tab === 'received'
-                  ? <ListPager flush page={pg.received} total={totals.received} perPage={PER} onPage={(p) => { setPg((s) => ({ ...s, received: p })); setSelId(null); }} />
-                  : <ListPager flush page={pg.sent} total={totals.sent} perPage={PER} onPage={(p) => { setPg((s) => ({ ...s, sent: p })); setSelId(null); }} />}
-              </div>
-
-              {sel && (
-                <aside>
-                  <div className="hc-surface hc-pad hc-col" style={{ gap: 20 }}>
-                    <div className="pl-gift" style={{ ...keyStyle(sel.game.slug), width: '100%', padding: 24 }}>
-                      <span className="hc-row" style={{ gap: 8 }}>
-                        <Icon kind="gift" />
-                        <small style={{ fontWeight: 650, opacity: 0.88 }}>
-                          {tab === 'received' ? t('From {name}', '来自 {name}', { name: sel.friend.name }) : t('To {name}', '送给 {name}', { name: sel.friend.name })}
-                        </small>
-                      </span>
-                      <b style={{ fontSize: 'clamp(24px, 2.6vw, 34px)' }}>{sel.game.title}</b>
+            <section className="pl-sec">
+              {sel && tab === 'received' && (
+                <div className="pl-task pl-gift-received">
+                  <div className="pl-gift" style={keyStyle(sel.game.slug)} aria-live="polite">
+                    <b>{sel.game.title}</b>
+                    <div>
+                      <small>{t('From {name}', '来自 {name}', { name: sel.friend.name })} · {date(sel.created_at)}</small>
+                      {sel.status !== 'paid' && <p>{t('On hold', '暂停')}</p>}
                     </div>
+                  </div>
+                  <Button to={`/g/${sel.game.slug}`} size="lg" variant="key" style={keyStyle(sel.game.slug)} icon={<Icon kind="play" />}>
+                    {t('Open game page', '前往游戏详情')}
+                  </Button>
+                </div>
+              )}
+              {(tab === 'sent' || activeList.length > 1) && (
+                <div className="pl-receipts">
+                  {activeList.map((g) => (
+                    <button
+                      key={g.id}
+                      type="button"
+                      className="pl-receipt"
+                      style={keyStyle(g.game.slug)}
+                      onClick={() => setSelId(g.id)}
+                      aria-haspopup={tab === 'sent' ? 'dialog' : undefined}
+                      aria-current={tab === 'received' && sel?.id === g.id ? 'true' : undefined}
+                    >
+                      <span className="hc-thumb pl-receipt-fallback" aria-hidden="true"><Icon kind="gift" /></span>
+                      <div>
+                        <b>{g.game.title}</b>
+                        <small>{tab === 'received' ? t('From {name}', '来自 {name}', { name: g.friend.name }) : t('To {name}', '送给 {name}', { name: g.friend.name })} · {date(g.created_at)}</small>
+                      </div>
+                      <Badge dot={false} tone={g.status === 'paid' ? 'good' : 'warn'}>
+                        {g.status !== 'paid' ? t('On hold', '暂停') : tab === 'received' ? t('Received', '已收到') : t('Sent', '已送出')}
+                      </Badge>
+                      {tab === 'sent' && <span className="amt">{price(g.price_cents)}</span>}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <ListPager flush page={pg[tab]} total={totals[tab]} perPage={PER} onPage={(p) => { setPg((s) => ({ ...s, [tab]: p })); setSelId(null); }} />
+
+              {sel && tab === 'sent' && (
+                <Modal title={<span className="pl-dialog-title">{sel.game.title}</span>} onClose={() => setSelId(null)}>
+                  <div className="hc-col" style={{ gap: 20 }}>
+                    <p className="hc-mute">{t('To {name}', '送给 {name}', { name: sel.friend.name })}</p>
                     <dl className="pl-facts">
                       <div><dt>{t('Date', '日期')}</dt><dd>{date(sel.created_at)}</dd></div>
-                      {tab === 'sent' && <div><dt>{t('Price', '金额')}</dt><dd>{price(sel.price_cents)}</dd></div>}
+                      <div><dt>{t('Price', '金额')}</dt><dd>{price(sel.price_cents)}</dd></div>
                       <div><dt>{t('Refunds', '退款政策')}</dt><dd>{t('Non-refundable', '不可退款')}</dd></div>
                     </dl>
-                    <Button to={`/g/${sel.game.slug}`} variant="key" style={keyStyle(sel.game.slug)} block>
+                    <Button to={`/g/${sel.game.slug}`} variant="key" style={keyStyle(sel.game.slug)} onClick={() => setSelId(null)} block>
                       <Icon kind="play" />
                       {t('Open game page', '前往游戏详情')}
                     </Button>
                   </div>
-                </aside>
+                </Modal>
               )}
-            </div>
+            </section>
           ) : (
             !(tab === 'received' ? totals.incoming : totals.outgoing) && (
               <EmptyState icon={<Icon kind="gift" />} title={tab === 'received' ? t('No received gifts yet', '还没有收到过礼物') : t('No sent gifts yet', '还没有送出过礼物')} />

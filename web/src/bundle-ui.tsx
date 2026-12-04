@@ -25,7 +25,7 @@ export function BundlePage({ slug }: { slug: string }) {
 
   return (
     <div className="hc-col" style={{ gap: 'var(--section-gap)' }}>
-      <section className="pl-hero">
+      <section className="pl-hero pl-collection-hero">
         <Badge tone="key" style={{ ...ks, width: 'max-content' }}>
           {t('Complete the set: {pct}% off', '集齐优惠：{pct}% 折扣', { pct: b.percent_off })}
         </Badge>

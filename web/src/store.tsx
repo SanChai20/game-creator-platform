@@ -2,7 +2,7 @@
 // .pl-stage + .pl-picks colour-shifting hero, .pl-rail horizontal shelves with 56px arrows,
 // .pl-poster editor picks, .pl-rank big-numeral rankings, .pl-tiles category plates,
 // SearchBox, QueueBand, MoreLike, MoreFrom.
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
 import { SkHits, SkShelf } from './skeletons';
 import { ago, api, blurb, shown, count, CoverImg, GameTile, genreHue, genreName, lastVisit, Link, navigate, num, price, PriceTag, recentPlays, SaleTag, seenGames, t, trialLabel, trialOf, MatureTag, Verdict, type GameCard } from './lib';
 import { Button, Icon, keyColorFor, keyStyle, setDocumentKeyColor } from './ui';
@@ -149,6 +149,7 @@ export function Spotlight({ games }: { games: GameCard[]; stats?: StoreStats }) 
 
   if (!g) return null;
   const to = `/g/${g.slug}`, trial = trialOf(g), genre = g.tags[0];
+  const longestWord = Math.max(4, ...g.title.split(/\s+/).map((word) => [...word].length));
 
   return (
     <section aria-label={t('Today\'s picks', '今日推荐')}>
@@ -165,7 +166,7 @@ export function Spotlight({ games }: { games: GameCard[]; stats?: StoreStats }) 
             <span>{price(g.price_cents)}</span>
             {!!trial && <span>{trialLabel(trial, true)}</span>}
           </div>
-          <h1 className="hc-display">{g.title}</h1>
+          <h1 className="hc-display" style={{ '--title-em': longestWord * 0.76 } as CSSProperties}>{g.title}</h1>
           {blurb(g) && <p>{blurb(g)}</p>}
           <div className="acts">
             <Button to={g.price_cents > 0 ? to : `${to}?play=1`} variant="onkey" size="lg" icon={<Icon kind="play" />}>

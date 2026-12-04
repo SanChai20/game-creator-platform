@@ -99,7 +99,7 @@ export function Download() {
         </div>
       </section>
 
-      <section className="pl-sec" id="computers">
+      <section className="pl-sec pl-download-computers" id="computers">
         <div className="pl-head">
           <h2 className="hc-display" style={{ fontSize: 'var(--fs-3xl)' }}>{t('Computers', '电脑')}</h2>
           <p>{t('Windows 10 and 11, macOS 11 and later (Apple silicon and Intel), and 64-bit Linux.', '支持 Windows 10 和 11、macOS 11 及更高版本（Apple 芯片与 Intel），以及 64 位 Linux。')}</p>

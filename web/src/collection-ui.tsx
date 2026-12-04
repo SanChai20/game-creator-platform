@@ -28,7 +28,7 @@ function ListCard({ l }: { l: ListSum }) {
         })}
       </span>
       <div className="hc-col" style={{ gap: 6 }}>
-        <b className="clip">{l.title}</b>
+        <b>{l.title}</b>
         <small>
           {l.games === 1 ? t('1 game', '1 款游戏') : t('{n} games', '{n} 款游戏', { n: num(l.games) })} · {l.owner.name}
           {l.followers ? ` · ${l.followers === 1 ? t('1 follower', '1 位关注者') : t('{n} followers', '{n} 位关注者', { n: num(l.followers) })}` : ''}
@@ -65,7 +65,7 @@ export function CollectionsPage() {
   return (
     <div className="hc-col" style={{ gap: 'var(--section-gap)' }}>
       <section className="pl-hero">
-        <h1 className="hc-display">{t('Lists', '清单')}</h1>
+        <h1 className="hc-display">{t('Collections', '合集')}</h1>
         <p>{t('Games picked by players and staff, a few at a time. Follow the ones you like, or make your own.', '由玩家和编辑精心挑选的游戏清单。关注你喜欢的，或者自己整理一份。')}</p>
         <div className="hc-row wrap">
           {user ? (title === null && <Button variant="ink" onClick={() => setTitle('')}><Icon kind="plus" />{t('New list', '新建清单')}</Button>)
@@ -116,7 +116,7 @@ export function CollectionPage({ slug }: { slug: string }) {
 
   return (
     <div className="hc-col" style={{ gap: 'var(--section-gap)' }}>
-      <section className="pl-hero">
+      <section className="pl-hero pl-collection-hero">
         <div className="hc-row wrap">
           <span className="hc-avatar sm" style={keyStyle(l.owner.id)} aria-hidden="true">{(l.owner.name || '?').slice(0, 1).toUpperCase()}</span>
           <span className="hc-mute">
@@ -174,9 +174,9 @@ export function CollectionPage({ slug }: { slug: string }) {
               const g = shown(raw);
               const ks = keyStyle(g.slug);
               return (
-                <div key={raw.id} className="pl-lrow" style={{ ...ks, gridTemplateColumns: '48px 120px minmax(0, 1fr) auto' }}>
-                  <b className="hc-display" style={{ fontSize: 36, color: 'var(--text-3)', textAlign: 'center' }}>{i + 1}</b>
-                  <Link to={`/g/${g.slug}`} className="hc-thumb" style={ks}>
+                <div key={raw.id} className="pl-lrow pl-list-rank" style={ks}>
+                  <b className="hc-display">{i + 1}</b>
+                  <Link to={`/g/${g.slug}`} className="hc-thumb" style={ks} aria-label={g.title}>
                     {g.cover ? <img src={g.cover} alt="" loading="lazy" /> : <b style={{ display: 'grid', placeItems: 'center', width: '100%', height: '100%', color: 'var(--on-key)' }}>{g.title.slice(0, 1)}</b>}
                   </Link>
                   <div style={{ minWidth: 0 }}>
