@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { register } from 'node:module';
 import { Hono } from 'hono';
-import { COVER, checkCover, coverRules, imageSize, safeRect } from '../src/cover-spec.js';
+import { COVER, PORTRAIT, checkCover, checkPortrait, coverRules, imageSize, portraitRules, safeRect } from '../src/cover-spec.js';
 
 const png = (w, h) => { const b = new Uint8Array(33); b.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]); const dv = new DataView(b.buffer); dv.setUint32(16, w); dv.setUint32(20, h); return b; };
 const jpeg = (w, h) => new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xdb, 0, 3, 0, 0xff, 0xc2, 0, 11, 8, h >> 8, h & 255, w >> 8, w & 255, 3, 0, 0, 0, 0, 0, 0]);
@@ -91,4 +91,35 @@ test('the rules name the composition area, fixed and responsive crops, and the t
   assert.match(r, /search thumbnail is 48 px wide/);
   assert.ok(r.includes('https://x' + COVER.template));
   assert.deepEqual(safeRect(), { left: 576, right: 1536, top: 130, bottom: 930 });
+});
+
+test('the optional portrait cover is 3:4, checked for size, and recommended text-free', () => {
+  assert.deepEqual([PORTRAIT.width, PORTRAIT.height], [1200, 1600]);
+  assert.equal(checkPortrait(png(1200, 1600)).ok, true);
+  assert.equal(checkPortrait(jpeg(900, 1200)).ok, true);
+  assert.match(checkPortrait(png(1920, 1080)).notes.join(' '), /not 3:4/);
+  assert.match(checkPortrait(png(600, 800)).notes.join(' '), /smaller than 900x1200/);
+  const r = portraitRules();
+  assert.match(r, /1200x1600 \(3:4/);
+  assert.match(r, /text-free/);
+  assert.match(r, /never required to publish/);
+  assert.ok(coverRules('').includes(r), 'the cover rules carry the portrait advice');
+  assert.match(coverRules(''), /text-free art/);
+});
+
+test('a live game\'s portrait covers are public, like its covers; other files under covers/ are not', async () => {
+  const { api } = await import('../src/routes/api.ts');
+  const app = new Hono();
+  app.onError((e, c) => c.json({ error: e.message }, e.status ?? 500));
+  app.use('*', async (c, next) => { c.set('origin', 'https://play.example'); await next(); });
+  app.route('/api', api);
+  const project = { owner_id: 'owner', status: 'live', cover_key: 'covers/game-a1.png', portrait_key: 'covers/game-pb2.png', listing_i18n: JSON.stringify({ zh: { portrait_key: 'covers/game-zh-pc3.png' } }) };
+  const env = {
+    DB: { prepare: () => ({ bind: () => ({ first: async () => ({ ...project }) }) }) },
+    FILES: { get: async (key) => (['covers/game-pb2.png', 'covers/game-zh-pc3.png', 'covers/game-old.png'].includes(key) ? { body: png(1200, 1600), httpEtag: '"e"' } : null) },
+  };
+  const get = (k) => app.request(`/api/media/${k}`, {}, env);
+  assert.equal((await get('covers/game-pb2.png')).status, 200);
+  assert.equal((await get('covers/game-zh-pc3.png')).status, 200);
+  assert.equal((await get('covers/game-old.png')).status, 404);
 });

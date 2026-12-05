@@ -10,7 +10,7 @@
 //
 // Plain JavaScript so the Worker, scripts and node tests share it. Covers have their own module (src/cover-spec.js).
 
-import { COVER } from './cover-spec.js';
+import { COVER, PORTRAIT } from './cover-spec.js';
 import { SPLIT } from './platform-requirements.js';
 
 /** Layout values checked against the rendering code, plus editorial targets for compact listing copy. */
@@ -50,8 +50,9 @@ export const STANDARDS = [
       `The platform reuses and crops this image: ${N.card.aspect} on cards, thumbnails and the mobile home spotlight, ${N.card.wide_aspect} on skill detail, and variable crops for the desktop spotlight, game detail poster, and sign-in and registration art.`,
       'On the game page the poster starts at 16:10 and stretches next to the listing panel on wider screens. After Play, the inline game viewport uses 16:9.',
       `Use the centre of the image for the main subject. The template marks a conservative composition area: x ${COVER.safe.x0 * 100}% to ${COVER.safe.x1 * 100}%, y ${Math.round(COVER.safe.y0 * 100)}% to ${Math.round(COVER.safe.y1 * 100)}%. Especially narrow panels may crop further.`,
+      `Recommended as well: a portrait cover, ${PORTRAIT.width}x${PORTRAIT.height} (3:4, at least ${PORTRAIT.min_width}x${PORTRAIT.min_height}), set with update_project portrait (and optional portraits by language). Tall frames (the desktop home spotlight, sign-in and registration art) show it filling the frame; without one they show the 16:9 cover whole over a blurred copy of itself. Optional, never required to publish.`,
     ],
-    do: ['Design a cover with a clear silhouette and room for cropping.', 'Make it text-free art, with no title or other lettering baked in: the store renders the title itself in the player\'s language, so one cover serves all six languages.', `Check the ${N.card.aspect} and ${N.card.wide_aspect} crops, the game page and sign-in art at narrow and wide widths, and the ${N.card.search_thumb_width} px search thumbnail.`],
+    do: ['Design a cover with a clear silhouette and room for cropping.', 'Make it text-free art, with no title or other lettering baked in: the store renders the title itself in the player\'s language, so one cover serves all six languages.', 'Make a text-free 3:4 portrait cover of the same subject too, centred, so tall frames are filled.', `Check the ${N.card.aspect} and ${N.card.wide_aspect} crops, the game page and sign-in art at narrow and wide widths, and the ${N.card.search_thumb_width} px search thumbnail.`],
     dont: ['Place faces or lettering near a crop edge.', 'Put essential information only in the image.', 'Rely on the verification screenshot for the live store cover.'],
     required: `A designed 16:9 cover image (${COVER.width}x${COVER.height} recommended, at least ${COVER.min_width}x${COVER.min_height}, png/jpg/webp under 2 MB) set with update_project {cover} (release rule store_cover).`,
     enforced: 'publish refuses a version without a designed cover meeting size and 16:9 aspect rules (rule store_cover). update_project rejects covers that fail image size/shape validation.',

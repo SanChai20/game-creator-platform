@@ -247,7 +247,7 @@ export function artStyle(seed: string): CSSProperties {
   const a = h % 360, b = (a + 28 + ((h >> 9) % 40)) % 360, x = 18 + ((h >> 4) % 64), y = 22 + ((h >> 13) % 40), cut = 38 + ((h >> 17) % 30), tilt = 100 + ((h >> 21) % 50);
   return { background: `radial-gradient(circle at ${x}% ${y}%, hsl(${a} 95% 88%) 0 11%, transparent 11.4%), linear-gradient(${tilt}deg, hsl(${a} 78% 62%) 0 ${cut}%, hsl(${b} 62% 44%) ${cut}.3% ${cut + 22}%, hsl(${b} 52% 26%) ${cut + 22}.3%)` };
 }
-export interface GameCard { id: string; slug: string; title: string; tagline: string; tags: string[]; cover: string | null; lang?: string; i18n?: ListingI18n; price_cents: number; sale?: SaleInfo | null; trial_minutes?: number; plays: number; minutes: number; rating: number | null; rating_count: number; author: string; author_id?: string; featured: boolean; published_at: number | null; status: string; playing?: number; age?: number | null; mature?: string[]; pick?: 'featured' | 'trending' | 'rising' | 'new' | 'gem' | 'free' | 'more'; coming_soon?: { release_note: string | null; wishlists?: number } | null }
+export interface GameCard { id: string; slug: string; title: string; tagline: string; tags: string[]; cover: string | null; portrait?: string | null; lang?: string; i18n?: ListingI18n; price_cents: number; sale?: SaleInfo | null; trial_minutes?: number; plays: number; minutes: number; rating: number | null; rating_count: number; author: string; author_id?: string; featured: boolean; published_at: number | null; status: string; playing?: number; age?: number | null; mature?: string[]; pick?: 'featured' | 'trending' | 'rising' | 'new' | 'gem' | 'free' | 'more'; coming_soon?: { release_note: string | null; wishlists?: number } | null }
 /** How rare a game is as a collectible: earned from ratings and plays (featured games are Legendary). */
 export type Rarity = 'common' | 'rare' | 'epic' | 'legendary';
 export function rarity(g: Pick<GameCard, 'rating' | 'rating_count' | 'plays' | 'featured'>): Rarity {
@@ -314,14 +314,14 @@ export const genreName = (tag: string): string => {
 export const tagGroupName = (g: string): string => ({ genre: t('Genres', '类型'), theme: t('Setting and theme', '背景与题材'), mood: t('Mood', '氛围'), gameplay: t('Gameplay', '玩法'), players: t('Players', '玩家'), style: t('Visual style and view', '画面风格与视角') } as Record<string, string>)[g] ?? g;
 
 /** The listing in other platform languages, as the Worker sends it: only languages the game is played in. */
-export type ListingI18n = Record<string, { title?: string | null; tagline?: string | null; description?: string | null; controls?: string | null; cover?: string | null }>;
-type Listed = { title?: string | null; tagline?: string | null; description?: string | null; controls?: string | null; cover?: string | null; lang?: string; i18n?: ListingI18n; listing_i18n?: ListingI18n };
+export type ListingI18n = Record<string, { title?: string | null; tagline?: string | null; description?: string | null; controls?: string | null; cover?: string | null; portrait?: string | null }>;
+type Listed = { title?: string | null; tagline?: string | null; description?: string | null; controls?: string | null; cover?: string | null; portrait?: string | null; lang?: string; i18n?: ListingI18n; listing_i18n?: ListingI18n };
 /** The language a game's listing is shown in for the viewer: theirs when the game is played in it, else English, else the game's own. */
 export function listingLangFor(g: Listed): string {
   const tr = g.listing_i18n && Object.keys(g.listing_i18n).length ? g.listing_i18n : g.i18n || {}, base = g.lang || 'en';
   return pickListing(lang, base, offeredListings(base, Object.keys(tr), null));
 }
-/** A game as the viewer sees it on the platform: title, tagline, description, controls and cover in the language
+/** A game as the viewer sees it on the platform: title, tagline, description, controls, cover and portrait cover in the language
  *  pickListing chooses (web/src/languages.ts). Every surface that shows a game goes through this. */
 export function shown<T extends Listed>(g: T): T {
   if (!g) return g;
@@ -330,7 +330,7 @@ export function shown<T extends Listed>(g: T): T {
   const pick = tr[listingLangFor(g)];
   if (!pick) return g;
   const out = { ...g } as T & Record<string, unknown>;
-  for (const k of ['title', 'tagline', 'description', 'controls', 'cover'] as const) if (pick[k]) out[k] = pick[k] as never;
+  for (const k of ['title', 'tagline', 'description', 'controls', 'cover', 'portrait'] as const) if (pick[k]) out[k] = pick[k] as never;
   return out;
 }
 /** One listing field in the viewer's language (see shown). */

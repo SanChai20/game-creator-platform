@@ -56,8 +56,9 @@ Templates: [cover](/guides/cover-template.png) · [safe area on a phone](/guides
 - The platform reuses and crops this image: 16:10 on cards, thumbnails and the mobile home spotlight, 21:9 on skill detail, and variable crops for the desktop spotlight, game detail poster, and sign-in and registration art.
 - On the game page the poster starts at 16:10 and stretches next to the listing panel on wider screens. After Play, the inline game viewport uses 16:9.
 - Use the centre of the image for the main subject. The template marks a conservative composition area: x 30% to 80%, y 12% to 86%. Especially narrow panels may crop further.
+- Recommended as well: a portrait cover, 1200x1600 (3:4, at least 900x1200), set with update_project portrait (and optional portraits by language). Tall frames (the desktop home spotlight, sign-in and registration art) show it filling the frame; without one they show the 16:9 cover whole over a blurred copy of itself. Optional, never required to publish.
 
-**Do:** Design a cover with a clear silhouette and room for cropping. Make it text-free art, with no title or other lettering baked in: the store renders the title itself in the player's language, so one cover serves all six languages. Check the 16:10 and 21:9 crops, the game page and sign-in art at narrow and wide widths, and the 48 px search thumbnail.
+**Do:** Design a cover with a clear silhouette and room for cropping. Make it text-free art, with no title or other lettering baked in: the store renders the title itself in the player's language, so one cover serves all six languages. Make a text-free 3:4 portrait cover of the same subject too, centred, so tall frames are filled. Check the 16:10 and 21:9 crops, the game page and sign-in art at narrow and wide widths, and the 48 px search thumbnail.
 
 **Don't:** Place faces or lettering near a crop edge. Put essential information only in the image. Rely on the verification screenshot for the live store cover.
 

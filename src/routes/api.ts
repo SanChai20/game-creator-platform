@@ -102,7 +102,7 @@ function card(origin: string, r: Record<string, any>, at = now()) {
   // carries the regular price (struck through in the store), the percent off and when the sale ends
   const sale = saleOf(r as Project, at);
   return {
-    id: r.id, slug: r.slug, title: r.title, tagline: r.tagline, tags: normalizeStoredTags(parseJson<string[]>(r.tags, [])), /* only genres and tags on the platform list */ cover: media(origin, r.cover_key), price_cents: sale ? sale.price_cents : r.price_cents,
+    id: r.id, slug: r.slug, title: r.title, tagline: r.tagline, tags: normalizeStoredTags(parseJson<string[]>(r.tags, [])), /* only genres and tags on the platform list */ cover: media(origin, r.cover_key), portrait: media(origin, r.portrait_key ?? null), price_cents: sale ? sale.price_cents : r.price_cents,
     sale: sale && { regular_cents: sale.regular_cents, percent_off: sale.percent_off, ends_at: sale.ends_at },
     trial_minutes: r.price_cents > 0 ? Number(r.trial_minutes) || 0 : 0,   // the web app also applies the platform's trial settings
     plays: r.plays, minutes: Math.round(r.seconds / 60), rating: r.rating_count ? Math.round((r.rating_sum / r.rating_count) * 10) / 10 : null, rating_count: r.rating_count,
@@ -1120,7 +1120,7 @@ async function bodyCapped(req: Request, max: number, tooBig: string): Promise<Ui
 /** Removes a cover that was replaced, unless something else still uses the same file (a screenshot, another language). */
 async function dropOldCover(env: Env, oldKey: string | null | undefined, newKey: string) {
   if (!oldKey || oldKey === newKey || !oldKey.startsWith('covers/')) return;
-  const used = await env.DB.prepare('SELECT 1 FROM projects WHERE cover_key = ? OR listing_i18n LIKE ? LIMIT 1').bind(oldKey, `%${oldKey}%`).first();
+  const used = await env.DB.prepare('SELECT 1 FROM projects WHERE cover_key = ? OR portrait_key = ? OR listing_i18n LIKE ? LIMIT 1').bind(oldKey, oldKey, `%${oldKey}%`).first();
   if (!used) await env.FILES.delete(oldKey).catch(() => {});
 }
 
@@ -1730,15 +1730,16 @@ const MEDIA_TYPES: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg
 api.get('/media/*', async (c) => {
   const key = decodeURIComponent(new URL(c.req.url).pathname.replace(/^\/api\/media\//, ''));
   // shots/<project>/<version>[-play-i].ext, covers/<project>-<time>.ext and a language's cover covers/<project>-<lang>-<time>.ext
+  // (portrait covers: covers/<project>-p<time>.ext and covers/<project>-<lang>-p<time>.ext)
   const m = key.match(/^(shots)\/([A-Za-z0-9_\-]+)\/([A-Za-z0-9_.\-]+)$/) || key.match(/^(covers)\/([A-Za-z0-9_]+)-((?:[A-Za-z]{2}(?:-[A-Za-z]{2})?-)?[A-Za-z0-9]+\.[a-z0-9]+)$/);
   if (!m || key.includes('..')) throw notFound();
   // Public only for a live game's cover and the pictures of versions that went live. A draft's, a removed game's or the
   // verifier's frames of an unpublished version are for the creator and admins.
-  const p = await c.env.DB.prepare('SELECT owner_id, status, cover_key, listing_i18n, coming_soon_at, published_at, hidden_at FROM projects WHERE id = ?').bind(m[2]).first<Project>();
+  const p = await c.env.DB.prepare('SELECT owner_id, status, cover_key, portrait_key, listing_i18n, coming_soon_at, published_at, hidden_at FROM projects WHERE id = ?').bind(m[2]).first<Project>();
   if (!p) throw notFound();
   const n = m[1] === 'shots' ? Number((m[3].match(/^(\d+)/) || [])[1]) : NaN;
   // a live game's covers: the main one and each listing language's (update_project covers)
-  const langCover = m[1] === 'covers' && Object.values(parseJson<Record<string, { cover_key?: string }>>(p.listing_i18n || '{}', {})).some((x) => x?.cover_key === key);
+  const langCover = m[1] === 'covers' && (key === p.portrait_key || Object.values(parseJson<Record<string, { cover_key?: string; portrait_key?: string }>>(p.listing_i18n || '{}', {})).some((x) => x?.cover_key === key || x?.portrait_key === key));
   // ...and the covers of a game announced on a coming soon page (src/wishlist.js); its frames stay private until release
   const published = (p.status === 'live' && (key === p.cover_key || langCover || (Number.isInteger(n) && !!(await c.env.DB.prepare('SELECT 1 FROM versions WHERE project_id = ? AND n = ? AND published_at IS NOT NULL').bind(m[2], n).first())))) || ((isComingSoon(p) || (key === p.cover_key && !!(await c.env.DB.prepare("SELECT 1 FROM playtests WHERE project_id = ? AND status = 'open' AND closes_at > ?").bind(m[2], now()).first()))) && (key === p.cover_key || langCover));
   const u = c.get('user');

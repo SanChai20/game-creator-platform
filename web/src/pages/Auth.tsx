@@ -10,6 +10,7 @@ import { BrandMark, Button, Eyebrow, Field, Icon, Input, keyStyle, Notice } from
 import { Skeleton, SkBtn, SkLines, SkT } from '../ui/skeleton';
 import { getPasskey, passkeyAutofill, passkeyCancelled, passkeysSupported } from '../passkey';
 import { legalTitle } from './Legal';
+import { useTallFrame } from '../portrait';
 
 const safeNext = (n: string | null | undefined, fallback = '/') => (n && n.startsWith('/') && !n.startsWith('//') && !n.startsWith('/\\') ? n : fallback);
 const go = (to: string) => { if (to.startsWith('/authorize') || to.startsWith('/oauth')) location.href = to; else navigate(to, true); };
@@ -38,7 +39,7 @@ function useCooldown(): [number, () => void] {
   return [until ? Math.max(0, Math.ceil((until - Date.now()) / 1000)) : 0, () => setUntil(Date.now() + RESEND_S * 1000)];
 }
 
-type AuthFeature = { game: Pick<GameCard, 'slug' | 'title' | 'cover' | 'lang' | 'i18n'> | null; games: number };
+type AuthFeature = { game: Pick<GameCard, 'slug' | 'title' | 'cover' | 'portrait' | 'lang' | 'i18n'> | null; games: number };
 let lastAuthFeature: AuthFeature | null = null;
 
 function AuthShell({ brand, mode, tools, pending, children }: { brand: string; mode: 'login' | 'signup'; tools?: ReactNode; pending?: boolean; children: ReactNode }) {
@@ -47,13 +48,15 @@ function AuthShell({ brand, mode, tools, pending, children }: { brand: string; m
   useEffect(() => { if (data) lastAuthFeature = data; }, [data]);
   const feature = data ?? lastAuthFeature;
   const feat = feature?.game ? shown(feature.game) : null;
+  // the tall desktop panel shows the game's portrait cover when it has one (web/src/portrait.ts)
+  const art = useRef<HTMLElement>(null), tall = useTallFrame(art, !!feat?.portrait);
 
   if (site !== 'admin') {
     return (
       <div className="pl-authgrid">
-        <aside className={`pl-authart${feat?.cover ? ' has-art' : ''}`} style={keyStyle(feat?.slug || 'hearthcade')}>
+        <aside ref={art} className={`pl-authart${feat?.cover ? ' has-art' : ''}`} style={keyStyle(feat?.slug || 'hearthcade')}>
           <Link to="/" className="hc-mark"><BrandMark /><span>{brand}</span></Link>
-          {feat?.cover && <img src={feat.cover} alt={feat.title} />}
+          {feat?.cover && <img src={tall && feat.portrait ? feat.portrait : feat.cover} alt={feat.title} />}
           <h2 className="hc-display">
             {mode === 'login' ? t('Welcome back', '欢迎回来') : feature?.games
               ? t('{games} games, one account', '{games} 款游戏，一个账号', { games: num(feature.games) })

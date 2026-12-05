@@ -67,7 +67,7 @@ export interface Project {
   ws_base?: number | null;                      // the version the workspace last matched (migrations/0048_version_sync.sql)
   coming_soon_at?: number | null; release_note?: string | null;   // the coming soon page (migrations/0057_coming_soon.sql)
   protection?: string | null;                   // main's protection, JSON (src/collab-core.ts)
-  cover_key: string | null; price_cents: number; trial_minutes: number; sales: number; featured: number; plays: number; seconds: number; rating_sum: number; rating_count: number;
+  cover_key: string | null; portrait_key?: string | null; price_cents: number; trial_minutes: number; sales: number; featured: number; plays: number; seconds: number; rating_sum: number; rating_count: number;
   removed_reason: string | null; deleted_at?: number | null; created_at: number; updated_at: number; published_at: number | null;
   open_implementation: number; open_implementation_at: number | null;
   skill_price_cents: number; skill_sales: number; skill_copies: number; skill_views: number;   // the build skill (src/skills.ts)
