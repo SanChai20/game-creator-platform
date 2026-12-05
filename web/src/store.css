@@ -127,6 +127,39 @@
   .pl-stage { grid-template-columns: minmax(0, 1fr); min-height: 0; }
   .pl-stage .art { min-height: 0; aspect-ratio: 16 / 10; order: -1; }
 }
+/* One size for every slide: switching picks never moves the page. The card has a fixed height on wide screens and a
+   fixed art frame plus a fixed copy block when stacked; a long title shrinks (--title-em) and then clamps to two or
+   three lines, the blurb to two or three, and the buttons sit on the block's floor. */
+.pl-stage { container-type: inline-size; --stage-pad: clamp(28px, 4.4vw, 72px); }
+.pl-stage .copy { display: flex; flex-direction: column; justify-content: center; overflow: hidden; }
+.pl-stage .kicker { flex-wrap: nowrap; overflow: hidden; flex: none; }
+.pl-stage .kicker span { display: block; flex: 0 1 auto; min-width: 0; line-height: 34px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pl-stage .kicker span:first-child { flex-shrink: 0; max-width: 100%; }
+/* Long titles and blurbs first shrink, down to a floor, to fit the lines the card has; only past that floor do they end in an ellipsis. */
+.pl-stage h1 { --title-fit: calc(88cqi * var(--title-lines, 3) / var(--title-len, 8)); font-size: max(30px, min(var(--fs-6xl), calc(98cqi / var(--title-em, 7.6)), var(--title-fit))); }
+:lang(zh) .pl-stage h1, :lang(ja) .pl-stage h1, :lang(ko) .pl-stage h1 { font-size: max(30px, min(clamp(48px, 7.6vw, 124px), 24cqi, calc(98cqi / var(--title-em, 4)), var(--title-fit))); }
+.pl-stage p { overflow-wrap: anywhere; font-size: max(14px, min(var(--fs-lg), calc(min(100cqi, 23em) * .9 * var(--blurb-lines, 3) / var(--blurb-len, 40)))); }
+.pl-stage h1, .pl-stage p { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; flex: none; }
+.pl-stage h1 { -webkit-line-clamp: 3; }
+.pl-stage p { -webkit-line-clamp: 3; line-height: 1.5; }
+.pl-stage .acts { flex: none; }
+@media (min-width: 901px) {
+  .pl-stage { height: clamp(500px, calc(100svh - 120px), 720px); min-height: 0; }
+  .pl-stage .art { min-height: 0; height: 100%; }
+}
+@media (max-width: 900px) {
+  .pl-stage .copy {
+    justify-content: flex-start;
+    /* kicker + two title lines at the largest size a title can take here + two blurb lines + buttons + the gaps */
+    --stage-btn: var(--btn-h-lg); --stage-gap: 28px;
+    height: calc(34px + 2.14 * min(var(--fs-6xl), (100cqi - 2 * var(--stage-pad)) * .26) + 3em * 17 / 15 + var(--stage-btn) + 3 * var(--stage-gap));
+  }
+  .pl-stage h1, .pl-stage p { -webkit-line-clamp: 2; }
+  .pl-stage .copy { --title-lines: 2; --blurb-lines: 2; }
+  .pl-stage .acts { margin-top: auto; }
+}
+@media (max-width: 560px) { .pl-stage .copy { --stage-btn: var(--btn-h); --stage-gap: 20px; } }
+
 
 /* Picks under the stage: choosing one recolours the stage + dock orb */
 .pl-picks { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(200px, 1fr); gap: var(--grid-gap, 12px); margin-top: var(--grid-gap, 12px); overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; }
