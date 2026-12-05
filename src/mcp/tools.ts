@@ -10,6 +10,7 @@ import {
   assetText, checkProject, chooseTags, createProject, defaultImports, deleteFile, ensureCompat, ensureVersionMeta, getProject, getVersion, listFiles, logEvent, publicVersion,
   putFile, readFile, selectDefaultPublishVersion, snapshot, updateProjectMeta, versionEligible, type Issue,
   listingForStandards,
+  editListingI18n,
 } from '../projects';
 import { takeOffline, trialStats } from '../routes/api';
 import { trialMinutes } from '../trials';
@@ -915,14 +916,16 @@ export const TOOLS: Tool[] = [
         cover = `${c.origin}/api/media/${key}`;
       }
       if (perLang.some(([l]) => l !== own)) {
-        const cur = JSON.parse(now1.listing_i18n || '{}') as Record<string, Record<string, string>>;
-        for (const [l, v] of perLang) {
-          if (l === own) continue;
-          if (v === null) { if (cur[l]) { delete cur[l].cover_key; if (!Object.keys(cur[l]).length) delete cur[l]; } langCovers[l] = null; continue; }
-          const key = await storeCover(v, l);
-          cur[l] = { ...(cur[l] || {}), cover_key: key }; langCovers[l] = `${c.origin}/api/media/${key}`;
-        }
-        await c.env.DB.prepare('UPDATE projects SET listing_i18n = ? WHERE id = ?').bind(JSON.stringify(cur), p.id).run();
+        const keys: Record<string, string | null> = {};
+        for (const [l, v] of perLang) if (l !== own) keys[l] = v === null ? null : await storeCover(v, l);
+        // per language, over what is stored when it is written, so another editor's language saved meanwhile stays
+        await editListingI18n(c.env, p.id, (cur) => {
+          for (const [l, key] of Object.entries(keys)) {
+            if (key === null) { if (cur[l]) { delete cur[l].cover_key; if (!Object.keys(cur[l]).length) delete cur[l]; } continue; }
+            cur[l] = { ...(cur[l] || {}), cover_key: key };
+          }
+        });
+        for (const [l, key] of Object.entries(keys)) langCovers[l] = key === null ? null : `${c.origin}/api/media/${key}`;
       }
       let portrait: string | null | undefined;
       const langPortraits: Record<string, string | null> = {};
@@ -935,15 +938,19 @@ export const TOOLS: Tool[] = [
         portrait = key ? `${c.origin}/api/media/${key}` : null;
       }
       if (perLangPortrait.some(([l]) => l !== own)) {
-        const cur = JSON.parse((await fresh(c, p.id)).listing_i18n || '{}') as Record<string, Record<string, string>>, dropped: string[] = [];
-        for (const [l, v] of perLangPortrait) {
-          if (l === own) continue;
-          const was = cur[l]?.portrait_key;
-          if (v === null) { if (cur[l]) { delete cur[l].portrait_key; if (!Object.keys(cur[l]).length) delete cur[l]; } langPortraits[l] = null; }
-          else { const key = await storePortrait(v, l); cur[l] = { ...(cur[l] || {}), portrait_key: key }; langPortraits[l] = `${c.origin}/api/media/${key}`; }
-          if (was) dropped.push(was);
-        }
-        await c.env.DB.prepare('UPDATE projects SET listing_i18n = ? WHERE id = ?').bind(JSON.stringify(cur), p.id).run();
+        const keys: Record<string, string | null> = {};
+        for (const [l, v] of perLangPortrait) if (l !== own) keys[l] = v === null ? null : await storePortrait(v, l);
+        let dropped: string[] = [];
+        await editListingI18n(c.env, p.id, (cur) => {
+          dropped = [];
+          for (const [l, key] of Object.entries(keys)) {
+            const was = cur[l]?.portrait_key;
+            if (key === null) { if (cur[l]) { delete cur[l].portrait_key; if (!Object.keys(cur[l]).length) delete cur[l]; } }
+            else cur[l] = { ...(cur[l] || {}), portrait_key: key };
+            if (was && was !== key) dropped.push(was);
+          }
+        });
+        for (const [l, key] of Object.entries(keys)) langPortraits[l] = key === null ? null : `${c.origin}/api/media/${key}`;
         for (const k of dropped) await dropUnusedCover(c.env, k);
       }
       if (skillPrice !== undefined) await setSkillPrice(c.env, await getSettings(c.env), p, skillPrice, c.client);

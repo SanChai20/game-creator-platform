@@ -250,6 +250,7 @@ export const ERRORS = {
   "project_delete.creator_who_owns_project": "Only the creator who owns a project can delete it.",
   "project_delete.confirm_does_match_project": "confirm \"{confirm}\" does not match this project.",
   "project_delete.project_changed_while_was": "The project changed while it was being deleted (it went live, or was already deleted).",
+  "projects.listing_changed_same_time": "The listing was changed by someone else at the same time. Try again.",
   "projects.project_call_list_projects": "No project \"{idOrSlug}\". Call list_projects to see yours.",
   "projects.project_belongs_someone_else": "That project belongs to someone else.",
   "projects.valid_creator_license_required": "A valid creator license is required before creating projects.",

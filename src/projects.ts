@@ -25,7 +25,7 @@ import { parseAchievements } from './achievements.js';
 import { parseFunnel } from './events.js';
 // @ts-ignore plain JS module shared with the tests
 import { apiFindings, deviceIssues, syntaxFindings } from './device-checks.js';
-import { hasInlineMap, isDebugMap, pinnedScripts, wantsMinify } from './player-build.js';
+import { cleanInlineMaps, isDebugMap, MAX_SCAN_FILE, pinnedScripts, textKind, wantsMinify } from './player-build.js';
 import { buildCompat, type Compat, type CompatIssue } from '../web/src/compat';
 import { buildControls, type TouchControls } from '../web/src/touch-controls';
 import { buildMeta, genreTags, genresOf, normGenre, GENRES, type Genre, type MetaIssue, type MetaRecord } from '../web/src/gamemeta';
@@ -96,7 +96,33 @@ export function chooseTags(raw: unknown): string[] {
   return r.genres.length ? genreTags(r.genres[0], r.genres.slice(1, 3), r.tags) : r.tags;
 }
 
-export async function updateProjectMeta(env: Env, p: Project, input: Record<string, unknown>) {
+/**
+ * Changes a project's listing_i18n (the listing in other languages, with each language's covers) by reading it, applying
+ * `change` and writing it back only while nobody else changed it in between; on a clash it reads again and applies the
+ * change again. Two editors saving different languages at once both keep their language.
+ */
+export async function editListingI18n(env: Env, pid: string, change: (cur: Record<string, Record<string, string>>) => void): Promise<Record<string, Record<string, string>>> {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const row = await env.DB.prepare('SELECT listing_i18n FROM projects WHERE id = ?').bind(pid).first<{ listing_i18n: string | null }>();
+    const was = row?.listing_i18n ?? null, cur = parseJson<Record<string, Record<string, string>>>(was || '{}', {});
+    change(cur);
+    const r = await env.DB.prepare('UPDATE projects SET listing_i18n = ? WHERE id = ? AND listing_i18n IS ?').bind(JSON.stringify(cur), pid, was).run();
+    if (r.meta?.changes) return cur;
+  }
+  throw new AppError(409, 'The listing was changed by someone else at the same time. Try again.', 'conflict');
+}
+
+export async function updateProjectMeta(env: Env, p: Project, input: Record<string, unknown>): Promise<void> {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    if (await updateProjectMetaOnce(env, p, input)) return;
+    // listing_i18n changed since p was read (another editor saved a language): merge into what is stored now
+    p = (await getProject(env, p.id)) || p;
+  }
+  throw new AppError(409, 'The listing was changed by someone else at the same time. Try again.', 'conflict');
+}
+
+/** One attempt; false when listing_i18n changed since `p` was read, so nothing was written. */
+async function updateProjectMetaOnce(env: Env, p: Project, input: Record<string, unknown>): Promise<boolean> {
   const sets: string[] = [], vals: unknown[] = [];
   const put = (col: string, v: unknown) => { sets.push(`${col} = ?`); vals.push(v); };
   if (typeof input.title === 'string' && input.title.trim().length >= 2) put('title', input.title.trim().slice(0, 80));
@@ -169,7 +195,7 @@ export async function updateProjectMeta(env: Env, p: Project, input: Record<stri
     }
     put('trial_minutes', mins);
   }
-  if (!sets.length) return;
+  if (!sets.length) return true;
   // a released game's listing is checked before it changes, as a release checks it (audit H5)
   const title = typeof input.title === 'string' && input.title.trim().length >= 2 ? input.title.trim().slice(0, 80) : undefined;
   const tagline = typeof input.tagline === 'string' ? input.tagline.slice(0, 140) : undefined;
@@ -178,12 +204,16 @@ export async function updateProjectMeta(env: Env, p: Project, input: Record<stri
     ? Object.values(input.listing_translations as Record<string, Record<string, unknown> | null>).flatMap((v) => (v ? Object.values(v).filter((x) => typeof x === 'string') : [])).join(' · ') : undefined;
   await guardListing(env, p, { title, tagline, description, translations });
   put('updated_at', now());
-  await env.DB.prepare(`UPDATE projects SET ${sets.join(', ')} WHERE id = ?`).bind(...vals, p.id).run();
+  // listing_i18n is merged per language from what p held: written only while it still holds that
+  const i18n = input.listing_translations !== undefined;
+  const w = await env.DB.prepare(`UPDATE projects SET ${sets.join(', ')} WHERE id = ?${i18n ? ' AND listing_i18n IS ?' : ''}`).bind(...vals, p.id, ...(i18n ? [p.listing_i18n ?? null] : [])).run();
+  if (i18n && !w.meta?.changes) return false;
   if ((title !== undefined && title !== p.title) || (tagline !== undefined && tagline !== p.tagline)) await reindexTitle(env, p, { title: title ?? p.title, tagline: tagline ?? p.tagline });
   // A released free game that starts to cost money keeps everyone who already had it (audit M12): each signed-in player
   // who played it or added it to their library gets it at no charge, as a $0 purchase on record (provider 'kept').
   const price = input.price_cents !== undefined ? Math.round(Number(input.price_cents)) : p.price_cents;
   if (price > 0 && !(p.price_cents > 0) && (p.live_version || p.published_at)) await keepFreePlayers(env, p);
+  return true;
 }
 
 /** The $0 purchases that keep a free game with the players who had it, when it becomes paid. */
@@ -643,12 +673,23 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
   if (maps.length) warn({ message: `${maps.length === 1 ? 'This debug source map is' : `These ${maps.length} debug source maps are`} kept in the version but never served to players: ${maps.slice(0, 5).join(', ')}${maps.length > 5 ? ' …' : ''}.`, hint: 'Players cannot download them, so the original source in them stays yours; in the preview the game\'s owner still gets them for the browser\'s developer tools. Nothing to do. To keep them out of the version too, delete them from the workspace.' });
   // Inline source maps (//# sourceMappingURL=data:…) carry the original source inside the file: players get copies
   // without them, except where the bytes must stay as uploaded (an integrity hash pins the file, or it is brotli).
-  const inline = [...texts].filter(([f, src]) => /\.(?:m?js|cjs|css)(?:\.(?:gz|br))?$/i.test(f) && !f.startsWith('server/') && hasInlineMap(src)).map(([f]) => f);
-  if (inline.length) {
-    const pinned = pinnedScripts([...texts].filter(([f]) => /\.html?$/i.test(f)).map(([path, text]) => ({ path, text })));
-    const stuck = inline.filter((f) => pinned.has(f) || /\.br$/i.test(f)), cleaned = inline.filter((f) => !stuck.includes(f));
-    if (stuck.length) warn({ file: stuck[0], message: `${stuck.length === 1 ? 'This file carries' : `These ${stuck.length} files carry`} an inline source map (your original source) and must reach players byte for byte (an integrity hash pins ${stuck.length === 1 ? 'it' : 'them'}, or ${stuck.length === 1 ? 'it is' : 'they are'} brotli-compressed): ${stuck.slice(0, 5).join(', ')}${stuck.length > 5 ? ' …' : ''}.`, hint: 'Rebuild without inline source maps (esbuild --sourcemap=external or none, Vite build.sourcemap false or true, tsc without inlineSourceMap), and update any integrity hash, or players can read the original source.' });
-    if (cleaned.length) warn({ message: `${cleaned.length === 1 ? 'This file carries' : `These ${cleaned.length} files carry`} an inline source map (your original source): ${cleaned.slice(0, 5).join(', ')}${cleaned.length > 5 ? ' …' : ''}. Players get ${cleaned.length === 1 ? 'it' : 'them'} without it.`, hint: 'Nothing to do: the version keeps the file as uploaded and players get a copy without the map. To keep the map out of the version too, build without inline source maps.' });
+  // the same function the build uses (src/player-build.js), so this says what players will get
+  const inline: { file: string; cleanable: boolean }[] = [];
+  for (const [f, src] of texts) {
+    const kind = textKind(f);
+    if (!kind || f.startsWith('server/')) continue;
+    const r = cleanInlineMaps(src, kind);
+    if (r.found) inline.push({ file: f, cleanable: r.text != null });
+  }
+  const bigPages = files.filter((f) => textKind(f.path) === 'html' && !f.path.startsWith('server/') && (f.size > MAX_SCAN_FILE || /\.br$/i.test(f.path))).map((f) => f.path);
+  if (bigPages.length) warn({ file: bigPages[0], message: `${bigPages[0]} is too large (over ${MAX_SCAN_FILE / 1024 / 1024} MB) or Brotli-compressed to be read for the integrity hashes it declares, so players get every script and stylesheet exactly as uploaded: none is minified and inline source maps stay in.`, hint: 'Move large level data out of the page into its own file (fetch it at boot), or build without inline source maps.' });
+  else if (inline.length) {
+    const pinned = pinnedScripts([...texts].filter(([f]) => textKind(f) === 'html').map(([path, text]) => ({ path: path.replace(/\.gz$/i, ''), text })));
+    const stuck = inline.filter((x) => pinned.has(x.file) || /\.br$/i.test(x.file) || !x.cleanable).map((x) => x.file), cleaned = inline.map((x) => x.file).filter((f) => !stuck.includes(f));
+    if (stuck.length) warn({ file: stuck[0], message: `${stuck.length === 1 ? 'This file carries' : `These ${stuck.length} files carry`} an inline source map (your original source) that players WILL get, because the file must reach them byte for byte (an integrity hash pins it, it is Brotli-compressed) or the map cannot be taken out safely: ${stuck.slice(0, 5).join(', ')}${stuck.length > 5 ? ' …' : ''}.`, hint: 'Rebuild without inline source maps (esbuild --sourcemap=external or none, Vite build.sourcemap false or true, tsc without inlineSourceMap), and update any integrity hash.' });
+    // a page too large for this check (but read by the build) may pin one of them: then the build is what tells
+    const unchecked = files.some((f) => textKind(f.path) === 'html' && !f.path.startsWith('server/') && !texts.has(f.path));
+    if (cleaned.length) warn({ message: `${cleaned.length === 1 ? 'This file carries' : `These ${cleaned.length} files carry`} an inline source map (your original source): ${cleaned.slice(0, 5).join(', ')}${cleaned.length > 5 ? ' …' : ''}. Players get ${cleaned.length === 1 ? 'it' : 'them'} without it${unchecked ? ', unless a page too large to read here pins it with an integrity hash: the version\'s player_copies.inline_maps_left (list_versions) has the final word' : ''}.`, hint: 'Nothing to do: the version keeps the file as uploaded and players get a copy without the map. To keep the map out of the version too, build without inline source maps.' });
   }
   const pub = gcpRaw.publish && typeof gcpRaw.publish === 'object' && !Array.isArray(gcpRaw.publish) ? gcpRaw.publish as Record<string, unknown> : null;
   if (gcpRaw.publish !== undefined && (!pub || (pub.minify !== undefined && typeof pub.minify !== 'boolean'))) err({ file: 'gcp.json', message: 'publish must be an object like { "minify": true }.', hint: '"publish": { "minify": true } has the platform minify the game\'s own scripts for players; the version keeps them as uploaded.' });

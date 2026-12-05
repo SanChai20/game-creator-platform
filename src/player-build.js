@@ -145,67 +145,176 @@ export function pinnedScripts(pages) {
   return out;
 }
 
-// Inline source maps: //# sourceMappingURL=data:… in a script (/*# … */ in a stylesheet) carries the original source
-// inside the file itself, so hiding .map files does not hide it. Every published version is checked for them, minify or not.
+// Inline source maps: //# sourceMappingURL=data:… in a script (/*# … */ in a stylesheet, either inside an HTML page's
+// own <script> or <style>) carries the original source inside the file itself, so hiding .map files does not hide it.
+// Every published version is checked for them, minify or not. They are found and taken out by the real comment
+// boundaries of the language (acorn's comments for JavaScript, a CSS tokenizer that knows strings and url()), and a
+// cleaned script must give the same tokens as the original, so only the comment itself ever goes. The static check
+// (src/projects.ts) asks the same question of the same function, so what deploy_preview says is what the build does.
 export const MAX_SCAN_FILE = 16 * 1024 * 1024;   // a larger file is not read: listed as left unchecked
 export const MAX_SCAN_TOTAL = 64 * 1024 * 1024;  // what one version reads looking for inline maps
-const INLINE_MAP = /[#@][ \t]*sourceMappingURL[ \t]*=[ \t]*data:/;
-const INLINE_MAP_LINE = /^[ \t]*(?:\/\/[#@][ \t]*sourceMappingURL[ \t]*=[ \t]*data:[^\r\n]*|\/\*[#@][ \t]*sourceMappingURL[ \t]*=[ \t]*data:[\s\S]*?\*\/)[ \t]*(?:\r?\n|$)/gm;
-export const hasInlineMap = (text) => INLINE_MAP.test(String(text || ''));
-/** The text without its inline source map comments; still matching hasInlineMap when one is not on a line of its own. */
-export const stripInlineMaps = (text) => String(text).replace(INLINE_MAP_LINE, '');
-/** The files checked for inline maps: every script and stylesheet players can download (server code never is). */
-export const scanned = (files) => files.filter((f) => /\.(?:m?js|cjs|css)(?:\.gz|\.br)?$/i.test(f.path) && !/^server\//.test(f.path) && f.size > 0);
+const MAP_COMMENT = /^\s*[#@]\s*sourceMappingURL\s*=\s*data:/;
+const LOOSE_MAP = /[#@][ \t]*sourceMappingURL[ \t]*=[ \t]*data:/;
+/** Text that may carry an inline map: a cheap first look before the real one. */
+export const mayHaveInlineMap = (text) => LOOSE_MAP.test(String(text || ''));
+/** What kind of text a file is, by name: 'js', 'css', 'html' or null (precompressed names count by their inner name). */
+export const textKind = (path) => { const m = /\.(m?js|cjs|css|html?)(?:\.(?:gz|br))?$/i.exec(String(path || '')); return m ? (/^htm/i.test(m[1]) ? 'html' : /css/i.test(m[1]) ? 'css' : 'js') : null; };
+
+/** A JavaScript text's comments and tokens, by acorn (as a module, else as a classic script); null when it does not parse. */
+function jsLex(text) {
+  for (const sourceType of ['module', 'script']) {
+    const comments = [], tokens = [];
+    try {
+      parse(text, { ecmaVersion: 'latest', sourceType, allowHashBang: true, allowReturnOutsideFunction: sourceType === 'script', allowAwaitOutsideFunction: sourceType === 'module',
+        onComment: (block, value, start, end) => comments.push({ block, value, start, end }),
+        onToken: (t) => tokens.push(`${t.type.label}\u0000${t.value === undefined ? '' : typeof t.value === 'object' && t.value ? JSON.stringify(t.value) : String(t.value)}`) });
+      return { comments, tokens };
+    } catch { /* the other source type, or not JavaScript */ }
+  }
+  return null;
+}
+/** A CSS text's comments, honouring strings and unquoted url(); null when a comment or url() never ends. */
+function cssComments(text) {
+  const out = [], n = text.length;
+  for (let i = 0; i < n;) {
+    const c = text[i];
+    if (c === '"' || c === "'") { i++; while (i < n && text[i] !== c && text[i] !== '\n') i += text[i] === '\\' ? 2 : 1; i++; continue; }
+    if (c === '/' && text[i + 1] === '*') { const e = text.indexOf('*/', i + 2); if (e < 0) return null; out.push({ block: true, value: text.slice(i + 2, e), start: i, end: e + 2 }); i = e + 2; continue; }
+    if ((c === 'u' || c === 'U') && !/[\w-]/.test(text[i - 1] || '') && /^url\(\s*[^\s'")]/i.test(text.slice(i, i + 64))) { const e = text.indexOf(')', i); if (e < 0) return null; i = e + 1; continue; }
+    i++;
+  }
+  return out;
+}
+const identish = (ch) => !!ch && /[\w\-\u0080-\uffff\\]/.test(ch);
+
+/**
+ * One script's or stylesheet's text without its inline source maps: { found, text }. found: it carries one. text: the
+ * cleaned text, or null when it cannot be cleaned safely (it does not parse, or taking the comment out would change
+ * the code). Only the map comments go; every other byte stays.
+ */
+export function cleanInlineMaps(text, kind) {
+  text = String(text);
+  if (!mayHaveInlineMap(text)) return { found: false, text };
+  if (kind === 'html') return cleanHtml(text);
+  const lex = kind === 'css' ? { comments: cssComments(text) } : jsLex(text);
+  if (!lex || !lex.comments) return { found: true, text: null };
+  const maps = lex.comments.filter((c) => MAP_COMMENT.test(c.value));
+  if (!maps.length) return { found: false, text };   // the words were in a string or an ordinary comment, not a map
+  let out = '', at = 0;
+  for (const c of maps) {
+    // a line comment leaves its line break (it is not part of the comment); a block comment becomes the space or line
+    // break it stood for, and in CSS nothing, unless it alone kept two words apart
+    let fill = '';
+    if (kind === 'css') { if (identish(text[c.start - 1]) && identish(text[c.end])) return { found: true, text: null }; }
+    else if (c.block) fill = /[\n\r\u2028\u2029]/.test(c.value) ? '\n' : ' ';
+    out += text.slice(at, c.start) + fill; at = c.end;
+  }
+  out += text.slice(at);
+  if (kind !== 'css') {
+    const after = jsLex(out);
+    if (!after || after.tokens.length !== lex.tokens.length || after.tokens.some((t, i) => t !== lex.tokens[i])) return { found: true, text: null };
+  } else {
+    const after = cssComments(out);
+    if (!after || after.some((c) => MAP_COMMENT.test(c.value))) return { found: true, text: null };
+  }
+  return { found: true, text: out };
+}
+
+/** An HTML page's own <script> and <style> elements without inline maps. A page that pins inline code with a
+    Content-Security-Policy hash cannot have it changed: found, not cleaned. */
+function cleanHtml(page) {
+  let found = false, ok = true;
+  const out = page.replace(/(<(script|style)\b([^>]*)>)([\s\S]*?)(<\/\2\s*>)/gi, (all, open, tag, attrs, body, close) => {
+    if (/^script$/i.test(tag)) {
+      if (/\bsrc\s*=/i.test(attrs)) return all;
+      const type = (/\btype\s*=\s*["']?([^"'\s>]+)/i.exec(attrs) || [])[1] || '';
+      if (type && !/^(?:module|text\/javascript|application\/javascript|text\/ecmascript)$/i.test(type)) return all;   // data, an import map, a template
+    }
+    const r = cleanInlineMaps(body, /^style$/i.test(tag) ? 'css' : 'js');
+    if (!r.found) return all;
+    found = true;
+    if (r.text == null) { ok = false; return all; }
+    return open + r.text + close;
+  });
+  if (!found) return { found: false, text: page };
+  if (!ok || /<meta\b[^>]*http-equiv\s*=\s*["']?content-security-policy[^>]*'sha(?:256|384|512)-/i.test(page)) return { found: true, text: null };
+  return { found: true, text: out };
+}
+
+/** The files checked for inline maps: every script, stylesheet and page players can download (server code never is). */
+export const scanned = (files) => files.filter((f) => textKind(f.path) && !/^server\//.test(f.path) && f.size > 0);
 
 /**
  * Makes the player copies of one version. read(path) gives a file's bytes (Uint8Array), write(path, bytes) stores a copy.
- * Always: a script or stylesheet with an inline source map gets a copy without it. With minify (gcp.json "publish":
- * { "minify": true }): the game's own scripts get minified copies. Returns the copies made ({ path, size }), the scripts
- * not minified and why, the files players still get with an inline map (or that could not be checked) and why, and the
- * bytes saved.
+ * Always: a script, stylesheet or page with an inline source map gets a copy without it. With minify (gcp.json
+ * "publish": { "minify": true }): the game's own scripts get minified copies. A file an integrity hash pins keeps its
+ * bytes, and so does every file when a page could not be read whole for its integrity hashes. Returns the copies made
+ * ({ path, size }), the scripts not minified and why, the files players still get with an inline map (or that could not
+ * be checked) and why, and the bytes saved.
  */
 export async function buildPlayerCopies(files, read, write, { minify = true } = {}) {
   const made = [], skipped = [], kept = [];
   let total = 0, scanTotal = 0, saved = 0;
-  const pages = [];
-  for (const f of files) if (/\.html?$/i.test(f.path) && f.size <= MAX_FILE) { const b = await read(f.path); if (b) pages.push({ path: f.path, text: dec.decode(b) }); }
+  // Every page, whatever its size, is read for the integrity hashes it declares: a hash missed is a file changed under
+  // it, and a game that does not start. A page that cannot be read whole leaves every file as uploaded.
+  const pages = [], unread = [];
+  for (const f of files) {
+    if (textKind(f.path) !== 'html' || /^server\//.test(f.path)) continue;
+    if (/\.br$/i.test(f.path) || f.size > MAX_SCAN_FILE) { unread.push(f.path); continue; }
+    let b = await read(f.path);
+    if (b && /\.gz$/i.test(f.path)) { try { b = await gunzipAtMost(b, MAX_SCAN_FILE); } catch { b = null; } }
+    if (!b) { unread.push(f.path); continue; }
+    pages.push({ path: f.path.replace(/\.gz$/i, ''), file: f.path, text: dec.decode(b) });
+  }
+  if (unread.length) {
+    const why = `left as uploaded: ${unread[0]}${unread.length > 1 ? ` and ${unread.length - 1} more` : ''} could not be read for integrity hashes (over ${MAX_SCAN_FILE / 1024 / 1024} MB, or Brotli)`;
+    for (const f of scanned(files)) kept.push({ path: f.path, why });
+    return { made, skipped: [], kept, saved };
+  }
   const pinned = pinnedScripts(pages);
   const want = new Set(minify ? candidates(files).map((f) => f.path) : []);
+  const pageText = new Map(pages.map((p) => [p.file, p.text]));
   for (const f of scanned(files)) {
-    const gz = /\.gz$/i.test(f.path), br = /\.br$/i.test(f.path), candidate = want.has(f.path);
+    const gz = /\.gz$/i.test(f.path), br = /\.br$/i.test(f.path), candidate = want.has(f.path), kind = textKind(f.path);
     if (candidate && pinned.has(f.path)) skipped.push({ path: f.path, why: 'pinned by an integrity hash' });
     if (br) { kept.push({ path: f.path, why: 'brotli files are served as uploaded and cannot be checked' }); continue; }
-    if (f.size > MAX_SCAN_FILE || scanTotal + f.size > MAX_SCAN_TOTAL) {
-      if (candidate && !pinned.has(f.path)) skipped.push({ path: f.path, why: 'over the amount one version minifies' });
-      kept.push({ path: f.path, why: 'too large to check' }); continue;
+    let text = pageText.get(f.path);
+    if (text == null) {
+      if (f.size > MAX_SCAN_FILE || scanTotal + f.size > MAX_SCAN_TOTAL) {
+        if (candidate && !pinned.has(f.path)) skipped.push({ path: f.path, why: 'over the amount one version minifies' });
+        kept.push({ path: f.path, why: 'too large to check' }); continue;
+      }
+      scanTotal += f.size;
+      let bytes = await read(f.path);
+      if (!bytes) { if (candidate) skipped.push({ path: f.path, why: 'missing' }); continue; }
+      if (gz) {
+        try { bytes = await gunzipAtMost(bytes, MAX_SCAN_FILE); } catch { if (candidate) skipped.push({ path: f.path, why: 'not valid gzip' }); continue; }
+        if (!bytes) { if (candidate && !pinned.has(f.path)) skipped.push({ path: f.path, why: 'too large once inflated' }); kept.push({ path: f.path, why: 'too large to check' }); continue; }
+      }
+      text = dec.decode(bytes);
     }
-    scanTotal += f.size;
-    let bytes = await read(f.path);
-    if (!bytes) { if (candidate) skipped.push({ path: f.path, why: 'missing' }); continue; }
-    if (gz) {
-      try { bytes = await gunzipAtMost(bytes, MAX_SCAN_FILE); } catch { if (candidate) skipped.push({ path: f.path, why: 'not valid gzip' }); continue; }
-      if (!bytes) { if (candidate && !pinned.has(f.path)) skipped.push({ path: f.path, why: 'too large once inflated' }); kept.push({ path: f.path, why: 'too large to check' }); continue; }
-    }
-    const text = dec.decode(bytes), mapped = hasInlineMap(text);
+    const clean = cleanInlineMaps(text, kind);
     if (pinned.has(f.path)) {
       // its bytes must stay as uploaded: the creator rebuilds it without the inline map
-      if (mapped) kept.push({ path: f.path, why: 'pinned by an integrity hash: rebuild it without an inline source map' });
+      if (clean.found) kept.push({ path: f.path, why: 'pinned by an integrity hash: rebuild it without an inline source map' });
       continue;
     }
     let code = null;
     if (candidate) {
       // counted at its inflated size: the minifier's CPU time goes by the text it reads
-      if (total + bytes.byteLength > MAX_TOTAL || bytes.byteLength > MAX_FILE) skipped.push({ path: f.path, why: 'over the amount one version minifies' });
+      const size = enc.encode(text).byteLength;
+      if (total + size > MAX_TOTAL || size > MAX_FILE) skipped.push({ path: f.path, why: 'over the amount one version minifies' });
       else if (looksMinified(text)) skipped.push({ path: f.path, why: 'already minified' });
       else {
-        total += bytes.byteLength;
+        total += size;
         code = await minifyScript(text);
         if (code == null) skipped.push({ path: f.path, why: 'not smaller, or not parsed' });
+        else if (mayHaveInlineMap(code)) code = null;   // terser kept it somewhere (a string); the map's own check decides
       }
     }
-    if (code == null && mapped) {
-      code = stripInlineMaps(text);
-      if (hasInlineMap(code)) { kept.push({ path: f.path, why: 'its inline source map is not on a line of its own: rebuild it without one' }); continue; }
+    if (code == null && clean.found) {
+      if (clean.text == null) { kept.push({ path: f.path, why: kind === 'html' ? 'its inline source map could not be taken out safely (a page script that does not parse, or a CSP hash): rebuild it without one' : 'its inline source map could not be taken out safely: rebuild it without one' }); continue; }
+      code = clean.text;
     }
     if (code == null) continue;
     let out = enc.encode(code);
