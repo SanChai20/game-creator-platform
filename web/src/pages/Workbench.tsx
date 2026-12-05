@@ -1809,9 +1809,9 @@ function stepsSummary(steps: Step[]): string {
   return parts.map((p, i) => (i && getLang() === 'en' ? p[0].toLowerCase() + p.slice(1) : p)).join(getLang() === 'en' ? ', ' : '，');
 }
 
-/** One group of steps: a single line that opens into the list. While the agent works, the line shows its current step. */
+/** One group of steps: a single line that opens into the list. While the agent works, the line shows its current step.
+ *  A failed step shows only in the list, on its own row. */
 function Steps({ steps, cwd, live }: { steps: Step[]; cwd?: string; live: boolean }) {
-  const failed = steps.filter((s) => s.kind === 'tool' && s.call.status === 'failed').length;
   if (steps.length === 1 && !live) return <div className="wb-work solo"><StepRow it={steps[0]} cwd={cwd} /></div>;
   const cur = steps[steps.length - 1];
   const now = cur.kind === 'thought' ? t('Thinking', '思考中') : toolName(cur.call).name;
@@ -1822,7 +1822,6 @@ function Steps({ steps, cwd, live }: { steps: Step[]; cwd?: string; live: boolea
         {live
           ? <span className="grow clip"><span className="wb-shimmer">{now}</span></span>
           : <span className="grow clip">{stepsSummary(steps)}</span>}
-        {failed > 0 && <span className="wb-work-bad">{t('{n} failed', '{n} 个失败', { n: failed })}</span>}
         <span className="wb-work-n">{t('{n} steps', '{n} 步', { n: steps.length })}</span>
         {live && <Chevron />}
       </summary>
