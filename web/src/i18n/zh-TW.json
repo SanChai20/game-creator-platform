@@ -4933,5 +4933,10 @@
   "Valid until {date}": "有效期至 {date}",
   "Pick a colour from the palette.": "請從調色盤中選擇顏色。",
   "Unknown language.": "未知的語言。",
-  "Theme must be day or night.": "主題只能是日間或夜間。"
+  "Theme must be day or night.": "主題只能是日間或夜間。",
+  "Check-in on the team": "主導巡檢",
+  "quiet {n} min": "{n} 分鐘無動靜",
+  "A safety net only: a task keeps running while its agent works, and the lead checks in on long tasks. One that shows no sign of work for an hour is stopped as stuck.": "僅作兜底：只要智能體還在工作，任務就會一直執行，主導會定期巡檢長任務；連續一小時沒有任何動靜的任務會被視為卡住並停止。",
+  "Longest a task may run (minutes, 1440 = 24 h)": "單個任務最長時限（分鐘，1440 = 24 小時）",
+  "Last sign of work": "最近活動"
 }

@@ -12,7 +12,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BridgeCore } from '../acp-bridge/core.mjs';
-import { TEAM_TOOLS, TEAM_TOOL_NAMES, TeamAgent, briefing, checkSubmit, clarificationRequest, commandOf, consultAnswer, consultPrompt, consultReport, costDelta, defang, gitChanged, gitSnapshot, inScope, relPath, report, RISKY_COMMAND, tail, taskMetrics, taskPrompt, writtenPaths } from '../acp-bridge/team.mjs';
+import { TEAM_TOOLS, TEAM_TOOL_NAMES, TeamAgent, PATROL_MS, PATROL_MAX_MS, QUIET_MS, briefing, checkSubmit, clarificationRequest, commandOf, consultAnswer, consultPrompt, consultReport, costDelta, defang, gitChanged, gitSnapshot, inScope, relPath, report, RISKY_COMMAND, tail, taskMetrics, taskPrompt, writtenPaths } from '../acp-bridge/team.mjs';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 register('./ts-hook.mjs', import.meta.url);
@@ -1621,4 +1621,49 @@ test('design rec 2: read-only mode turns down permission-asking edits before wri
   } finally {
     stop(lead, codex);
   }
+});
+
+test('patrol: while members work and its turn has ended, the lead is checked in on, less often while nothing changes', async () => {
+  let clock = 1_000_000;
+  const core = fakeCore(), lead = new TeamAgent(core, { now: () => clock, patrol: false, wakeDelay: 10 });
+  const s = { sessionId: 's1', attached: true, running: false };
+  core.sessions.set('s1', s);
+  core.prompts = [];
+  core.prompt = async (sid, record, send, o) => { core.prompts.push({ sid, send: send[0].text, o }); lead.onTurnEnd(sid, 'end_turn'); return { stopReason: 'end_turn' }; };
+  const state = (tasks) => lead.onHub({ type: 'team_state', you: 'claude', role: 'lead', team: view(tasks), now: clock });
+  state([]);
+  lead.beforePrompt('s1', [{ type: 'text', text: 'translate the game' }]);
+  lead.onTurnEnd('s1', 'end_turn');
+  const work = (extra = {}) => tk('tk1', 'running', { startedAt: clock - 60_000, activeAt: clock - 1000, result: null, ...extra });
+  state([work()]);
+  assert.equal(await lead.patrol(), false, 'too soon after its own turn');
+  clock += PATROL_MS;
+  state([work({ progress: { message: 'zh done, ja next', pct: 40, updatedAt: clock - 2 * 60_000 } })]);
+  assert.equal(await lead.patrol(), true);
+  const p = core.prompts[0];
+  assert.equal(p.sid, 's1'); assert.equal(p.o.by, 'team'); assert.deepEqual(p.o.patrol.map((x) => x.id), ['tk1']);
+  assert.match(p.send, /Routine check-in/); assert.match(p.send, /zh done, ja next/); assert.match(p.send, /do not cancel/i);
+  // nothing changed: the next check-in waits twice as long
+  clock += PATROL_MS;
+  assert.equal(await lead.patrol(), false);
+  clock += PATROL_MS;
+  const quiet = work({ startedAt: clock - 3 * 3_600_000, activeAt: clock - QUIET_MS - 60_000, progress: { message: 'zh done, ja next', pct: 40, updatedAt: clock - 40 * 60_000 } });
+  state([quiet]);
+  assert.equal(await lead.patrol(), true);
+  assert.match(core.prompts[1].send, /no sign of work for \d+ min/); assert.match(core.prompts[1].send, /team_cancel/);
+  // the creator stopped the lead: no check-ins until they write again
+  lead.onTurnEnd('s1', 'cancelled');
+  clock += PATROL_MAX_MS;
+  assert.equal(await lead.patrol(), false);
+  lead.beforePrompt('s1', [{ type: 'text', text: 'go on' }]);
+  lead.onTurnEnd('s1', 'end_turn');
+  clock += PATROL_MS;
+  state([work()]);
+  assert.equal(await lead.patrol(), true);
+  // nothing running: nothing to check
+  clock += PATROL_MAX_MS;
+  state([tk('tk1', 'in_review')]);
+  lead.seen.add('tk1');
+  assert.equal(await lead.patrol(), false);
+  assert.equal(core.prompts.length, 3);
 });

@@ -58,7 +58,7 @@ export interface TaskResult { summary: string; files: string[]; outside: string[
 /** A member's question to the lead during a task, and the answer (from the lead, or the creator on this page). */
 export interface Clarification { id: string; askedAt: number; question: string; options: string[]; answeredAt: number | null; answeredBy: string | null; answer: string | null }
 export interface TeamTask {
-  id: string; to: string; by: string; title: string; text: string; status: TaskStatus; attempt: number; revises: string | null; createdAt: number; startedAt: number | null; endedAt: number | null; deadline: number;
+  id: string; to: string; by: string; title: string; text: string; status: TaskStatus; attempt: number; revises: string | null; createdAt: number; startedAt: number | null; endedAt: number | null; deadline: number; activeAt?: number;
   waitReason?: 'deps' | 'capacity'; readyAt?: number; queuedAt?: number; execDeadline?: number; overallDeadline?: number;
   result: TaskResult | null; note: string; clarifications?: Clarification[]; progress?: { pct?: number; message: string; updatedAt: number };
   dependsOn?: string[]; acceptanceCriteria?: string[]; requiredCriteria?: string[]; writeScope?: string[]; requireReview?: boolean;
@@ -488,7 +488,7 @@ export const reconnectNow = () => { if (!ws && users) { clearTimeout(timer); att
 
 // ----- turning a transcript into what the page shows ----------------------------------------------------------------
 export type Item =
-  | { kind: 'user'; key: string; blocks: any[]; task?: { id: string; title: string; from: string; attempt?: number }; consult?: { threadId: string; turnId: string; topic: string; from: string }; intervene?: boolean; reports?: { id: string; title: string; from: string; status: string; kind?: 'consult' | 'clarification'; task?: string }[] }
+  | { kind: 'user'; key: string; blocks: any[]; task?: { id: string; title: string; from: string; attempt?: number }; consult?: { threadId: string; turnId: string; topic: string; from: string }; intervene?: boolean; reports?: { id: string; title: string; from: string; status: string; kind?: 'consult' | 'clarification'; task?: string }[]; patrol?: { id: string; title: string; from: string; status: string; quietMin?: number; pct?: number }[] }
   | { kind: 'agent'; key: string; text: string; blocks: any[] }
   | { kind: 'thought'; key: string; text: string }
   | { kind: 'tool'; key: string; call: ToolCall }
@@ -536,7 +536,7 @@ export function fold(entries: Entry[]): { items: Item[]; plan: Plan | null; file
           const lb = last.blocks[last.blocks.length - 1];
           if (!e._final && lb?.type === 'text' && e.content?.type === 'text') last.blocks[last.blocks.length - 1] = { ...lb, text: lb.text + e.content.text };
           else last.blocks.push(e.content);
-        } else items.push({ kind: 'user', key: 'u' + i, blocks: [e.content], mid: e.messageId ?? null, rec: !!e._final, by: e._by ?? null, ...(e._task && typeof e._task === 'object' ? { task: e._task } : {}), ...(e._consult && typeof e._consult === 'object' ? { consult: e._consult } : {}), ...(e._intervene ? { intervene: true } : {}), ...(Array.isArray(e._reports) ? { reports: e._reports } : {}) } as Item);
+        } else items.push({ kind: 'user', key: 'u' + i, blocks: [e.content], mid: e.messageId ?? null, rec: !!e._final, by: e._by ?? null, ...(e._task && typeof e._task === 'object' ? { task: e._task } : {}), ...(e._consult && typeof e._consult === 'object' ? { consult: e._consult } : {}), ...(e._intervene ? { intervene: true } : {}), ...(Array.isArray(e._reports) ? { reports: e._reports } : {}), ...(Array.isArray(e._patrol) ? { patrol: e._patrol } : {}) } as Item);
         break;
       case '_notice': items.push({ kind: 'notice', key: 'n' + i, text: String(e.text || '') }); break;
       case 'agent_message_chunk':

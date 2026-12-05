@@ -1574,6 +1574,13 @@ function ItemView({ it, cwd, b, mode }: { it: Item; cwd?: string; b?: BridgeStat
           </div>
         );
       }
+      // the workbench checked in on the lead while its members worked (a patrol turn)
+      if (it.patrol) return (
+        <div className="wb-msg user wb-reports">
+          <div className="wb-task-from">{t('Check-in on the team', '主导巡检')}</div>
+          {it.patrol.map((r) => <div key={r.id} className="wb-report-row"><b>{r.from}</b><span className="clip">{r.title}</span><span className="dim">{r.quietMin !== undefined && r.quietMin >= 20 ? t('quiet {n} min', '{n} 分钟无动静', { n: r.quietMin }) : r.pct !== undefined ? `${r.pct}%` : t('working', '进行中')}</span></div>)}
+        </div>
+      );
       if (it.consult) return <ConsultAsk from={it.consult.from} topic={it.consult.topic}>{it.blocks.map((c, i) => <Block key={i} c={c} />)}</ConsultAsk>;
       if (it.task) return <TaskCard from={it.task.from} attempt={it.task.attempt}>{it.blocks.map((c, i) => <Block key={i} c={c} />)}</TaskCard>;
       return <div className="wb-msg user">{it.intervene && <div className="wb-task-from">{t('You stepped in', '你的临时介入')}</div>}{it.blocks.map((c, i) => <Block key={i} c={c} />)}</div>;

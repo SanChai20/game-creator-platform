@@ -108,7 +108,7 @@ export function TeamSettings({ team, onClose }: { team: Team; onClose: () => voi
   const asText = (l: Team['limits']) => ({ maxRounds: String(l.maxRounds), maxRework: String(l.maxRework), timeoutMin: String(l.timeoutMin), maxConsults: String(l.maxConsults ?? 16) });
   const [typed, setTyped] = useState(() => asText(team.limits));
   useEffect(() => setTyped(asText(team.limits)), [team.limits.maxRounds, team.limits.maxRework, team.limits.timeoutMin, team.limits.maxConsults]);
-  const RANGE = { maxRounds: [1, 50], maxRework: [0, 5], timeoutMin: [2, 120], maxConsults: [1, 60] } as const;
+  const RANGE = { maxRounds: [1, 50], maxRework: [0, 5], timeoutMin: [2, 1440], maxConsults: [1, 60] } as const;
   const num = (k: keyof typeof RANGE) => { const v = typed[k].trim(); return /^\d+$/.test(v) && Number(v) >= RANGE[k][0] && Number(v) <= RANGE[k][1] ? Number(v) : null; };
   const limits = { maxRounds: num('maxRounds'), maxRework: num('maxRework'), timeoutMin: num('timeoutMin'), maxConsults: num('maxConsults') };
   const valid = limits.maxRounds !== null && limits.maxRework !== null && limits.timeoutMin !== null && limits.maxConsults !== null;
@@ -130,7 +130,7 @@ export function TeamSettings({ team, onClose }: { team: Team; onClose: () => voi
         <div className="wb-limits">
           <label className="stack s"><span className="fs-sm">{t('Tasks per message to the lead', '每条消息最多派单数')}</span><input className="input" type="number" min={1} max={50} value={typed.maxRounds} aria-invalid={limits.maxRounds === null} onChange={(e) => setLimits({ maxRounds: e.target.value })} /></label>
           <label className="stack s"><span className="fs-sm">{t('Times a task may be redone', '单个任务最多返工次数')}</span><input className="input" type="number" min={0} max={5} value={typed.maxRework} aria-invalid={limits.maxRework === null} onChange={(e) => setLimits({ maxRework: e.target.value })} /></label>
-          <label className="stack s"><span className="fs-sm">{t('Minutes before a task stops', '单个任务超时（分钟）')}</span><input className="input" type="number" min={2} max={120} value={typed.timeoutMin} aria-invalid={limits.timeoutMin === null} onChange={(e) => setLimits({ timeoutMin: e.target.value })} /></label>
+          <label className="stack s"><span className="fs-sm" title={t('A safety net only: a task keeps running while its agent works, and the lead checks in on long tasks. One that shows no sign of work for an hour is stopped as stuck.', '仅作兜底：只要智能体还在干活，任务就会一直运行，主导会定期巡检长任务；连续一小时没有任何动静的任务会被视为卡住并停止。')}>{t('Longest a task may run (minutes, 1440 = 24 h)', '单个任务最长时限（分钟，1440 = 24 小时）')}</span><input className="input" type="number" min={2} max={1440} value={typed.timeoutMin} aria-invalid={limits.timeoutMin === null} onChange={(e) => setLimits({ timeoutMin: e.target.value })} /></label>
           <label className="stack s"><span className="fs-sm">{t('Consult questions per message to the lead', '每条消息最多咨询次数')}</span><input className="input" type="number" min={1} max={60} value={typed.maxConsults} aria-invalid={limits.maxConsults === null} onChange={(e) => setLimits({ maxConsults: e.target.value })} /></label>
         </div>
         {!valid && <p className="fs-sm bad">{t('Use whole numbers: tasks 1 to 50, redos 0 to 5, minutes 2 to 120, consult questions 1 to 60.', '请填写整数：派单 1 到 50，返工 0 到 5，分钟 2 到 120，咨询 1 到 60。')}</p>}
@@ -576,6 +576,7 @@ export function TeamPanel({ team, focus }: { team: Team; focus?: string }) {
                 </button>
                 {open === x.id && (
                   <div className="wb-task-more stack s fs-sm">
+                    {x.status === 'running' && x.activeAt && <p><span className="dim">{t('Last sign of work', '最近活动')} · </span>{ago(x.activeAt)}</p>}
                     {x.progress && taskOpen(x.status) && <p><span className="dim">{t('Progress', '进度')} · {ago(x.progress.updatedAt)} · </span>{x.progress.pct !== undefined ? `${x.progress.pct}% · ` : ''}{x.progress.message}</p>}
                     {(x.dependsOn || []).length > 0 && <p className="row s wrapx"><span className="dim">{t('Depends on', '前置任务')}</span><DepTags team={team} task={x} /></p>}
                     {(x.clarifications || []).filter((c) => c === q || hasClarifyDraft(team.place, x.id, c.id)).map((c) => <ClarifyCard key={c.id} team={team} task={x} q={c} />)}

@@ -535,6 +535,8 @@ export class AcpHub extends DurableObject<Env> {
     // what only the hub tells the pages
     if (m.type === 'teams' || m.type === 'team_error' || m.type === 'welcome' || m.type === 'bridges') return;
     if (m.type === 'team_op_reply') return;
+    // a member's agent wrote something: its running task is being worked on (what the stall check goes by)
+    if (m.type === 'update') await this.noteActivity(t);
     const to = typeof m.to === 'string' ? m.to : null;
     delete m.to; m.b = t.id;
     const out = JSON.stringify(m);
@@ -640,6 +642,14 @@ export class AcpHub extends DurableObject<Env> {
     const due = Team.nextDeadline(team), open = Team.hasActive(team);
     const at = Math.min(due ?? Infinity, open ? Date.now() + 60_000 : Infinity);
     if (Number.isFinite(at)) { const cur = await this.ctx.storage.getAlarm(); if (!cur || cur > at) await this.ctx.storage.setAlarm(at); }
+  }
+  /** Output from an agent's session: a sign that the task it runs is moving. Written down every few minutes, not per
+   *  message; a task with none for Team.STALL_MIN minutes ends as stuck (the sweep). */
+  private async noteActivity(t: Tag) {
+    const place = teamPlace(t.link, t.meta), key = memberKey(t.meta);
+    if (!place || !key) return;
+    const team = await this.team(place);
+    if (Team.taskActivity(team, key, Date.now())) { await this.saveTeam(place, team); await this.publish([place]); }
   }
   /** The agents connected now in a place, as the rules see them. Sockets closing in this turn, and bridges that went quiet
    *  (a computer asleep leaves its socket behind for a while), are left out. */

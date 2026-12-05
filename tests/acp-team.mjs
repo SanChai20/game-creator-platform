@@ -77,7 +77,7 @@ test('dispatch: only the lead, only to a member here that can take tasks, never 
   const ok = T.dispatch(team, l, 'claude', { to: 'Codex', task: 'Write the enemy AI.\nKeep it small.' }, NOW);
   assert.ok(ok.task, JSON.stringify(ok));
   assert.equal(ok.task.to, 'codex'); assert.equal(ok.task.by, 'claude'); assert.equal(ok.task.title, 'Write the enemy AI.');
-  assert.equal(ok.task.status, 'queued'); assert.equal(ok.task.deadline, NOW + 20 * 60_000);
+  assert.equal(ok.task.status, 'queued'); assert.equal(ok.task.deadline, NOW + 1440 * 60_000);
   assert.equal(T.dispatch(team, l, 'codex', { to: 'gemini', task: 'x' }, NOW).code, 'not_lead', 'a member cannot dispatch');
   assert.equal(T.dispatch(team, l, 'claude', { to: 'claude', task: 'x' }, NOW).code, 'bad', 'not to itself');
   assert.equal(T.dispatch(team, l, 'claude', { to: 'nobody', task: 'x' }, NOW).code, 'unknown');
@@ -245,7 +245,7 @@ test('the creator\'s settings: names, roles, folders, limits, forgetting an agen
   assert.deepEqual(team.members.codex.scope, ['assets/art', 'ok/win']);
   assert.equal(T.configure(team, l, { op: 'member', member: 'ghost', name: 'x' }, NOW).code, 'unknown');
   T.configure(team, l, { op: 'limits', limits: { maxRounds: 0, maxRework: 99, timeoutMin: 'abc', maxConsults: 500 } }, NOW);
-  assert.deepEqual(team.limits, { maxRounds: 1, maxRework: 5, timeoutMin: 20, maxConsults: 60 });
+  assert.deepEqual(team.limits, { maxRounds: 1, maxRework: 5, timeoutMin: 1440, maxConsults: 60 });
   T.configure(team, l, { op: 'limits', limits: { maxConsults: 0 } }, NOW);
   assert.equal(team.limits.maxConsults, 1, 'consults: 1 to 60');
   assert.equal(T.configure(team, l, { op: 'forget', member: 'codex' }, NOW).code, 'busy', 'still connected');
@@ -1497,4 +1497,48 @@ test('design rec 1: require_review=false holds explicit met=false or missing req
   const t4 = T.dispatch(team, l, 'claude', { to: 'codex', task: 'D', require_review: false }, NOW + 30).task;
   T.taskUpdate(team, 'codex', { taskId: t4.id, status: 'done', result: { summary: 'legacy', submitted: true } }, NOW + 31);
   assert.equal(t4.status, 'approved', 'legacy tasks without required_criteria remain auto-approved');
+});
+
+test('long tasks: no short time limit; a task ends only when its agent shows no sign of work for STALL_MIN minutes', () => {
+  const { team, l } = setup();
+  assert.equal(team.limits.timeoutMin, 24 * 60, 'a day by default: a safety net, not a working limit');
+  const t1 = T.dispatch(team, l, 'claude', { to: 'codex', task: 'translate everything' }, NOW).task;
+  T.taskUpdate(team, 'codex', { taskId: t1.id, status: 'running' }, NOW);
+  // three hours of work, the agent writing all along: it keeps running
+  let now = NOW;
+  for (let i = 0; i < 18; i++) {
+    now += 10 * 60_000;
+    const save = T.taskActivity(team, 'codex', now);
+    assert.equal(save, true, 'written down every few minutes');
+    assert.equal(T.taskActivity(team, 'codex', now + 1000), false, 'not on every message');
+    assert.deepEqual(T.sweep(team, l, now + 1000).tasks, []);
+  }
+  assert.equal(t1.status, 'running');
+  assert.equal(T.nextDeadline(team), t1.activeAt + T.STALL_MIN * 60_000 + 1, 'the stall check is the next thing due');
+  // progress counts as a sign of work too
+  T.taskProgress(team, 'codex', { taskId: t1.id, message: 'half the strings done' }, now + 30 * 60_000);
+  assert.deepEqual(T.sweep(team, l, now + 80 * 60_000).tasks, []);
+  // then nothing for an hour: stuck
+  const ended = T.sweep(team, l, now + 30 * 60_000 + T.STALL_MIN * 60_000 + 1).tasks;
+  assert.deepEqual(ended.map((x) => x.id), [t1.id]);
+  assert.equal(t1.status, 'failed'); assert.match(t1.note, /no sign of work/i);
+  // a task waiting for an answer is not stuck
+  const t2 = T.dispatch(team, l, 'claude', { to: 'gemini', task: 'y' }, NOW).task;
+  T.taskUpdate(team, 'gemini', { taskId: t2.id, status: 'running' }, NOW);
+  assert.equal(T.taskActivity(team, 'codex', NOW), false, 'another member\'s output is not this task\'s');
+  assert.equal(t2.activeAt, undefined);
+});
+
+test('limits stored before the long-task change move to the new default once; a limit set after stays', () => {
+  const { team, l } = setup();
+  const t1 = T.dispatch(team, l, 'claude', { to: 'codex', task: 'x' }, NOW).task;
+  const old = JSON.parse(JSON.stringify(team));
+  delete old.limitsRev; old.limits.timeoutMin = 20; old.tasks[0].deadline = NOW + 20 * 60_000;
+  const back = T.loadTeam(old);
+  assert.equal(back.limits.timeoutMin, 1440);
+  assert.equal(back.tasks[0].deadline, NOW + 1440 * 60_000, 'an open task gets the new limit too');
+  assert.equal(back.limitsRev, T.LIMITS_REV);
+  T.configure(back, l, { op: 'limits', limits: { timeoutMin: 90 } }, NOW);
+  assert.equal(T.loadTeam(JSON.parse(JSON.stringify(back))).limits.timeoutMin, 90, 'the creator\'s own choice is kept');
+  assert.ok(t1);
 });
