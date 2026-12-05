@@ -279,3 +279,33 @@ test('a grant that becomes visible only after its record was marked "none" is re
   assert.equal(st(reg), 'revoked');
   assert.equal((await retryAcpRevokes(e.env, 25, due(e, reg) + NONE_RECHECK_MS * 10)).grants, 0, 'confirmed revoked: done');
 });
+
+test('a grant found at a recheck whose revoke fails stays on record, awaiting revocation, through cleanup until it is revoked', async () => {
+  const e = env();
+  const rec = (id) => { const r = e.env.DB.sql.prepare('SELECT state, grant_id, done_at FROM acp_grant_issues WHERE id = ?').get(id); return r && { ...r }; };
+  const reg = await beginGrantIssue(e.env, { userId: 'u1', bridgeId: 'b-v' });
+  let clock = made(e, reg);
+  while (rec(reg).state !== 'none') { clock = Math.max(due(e, reg), made(e, reg) + ISSUE_SETTLE_MS); await retryAcpRevokes(e.env, 25, clock); }
+  // the grant becomes visible; at the recheck the listing works but revoking fails
+  e.grants.set('g-v', { id: 'g-v', userId: 'u1', metadata: { via: 'workbench', reg } });
+  const revoke = e.env.OAUTH_PROVIDER.revokeGrant;
+  let down = true;
+  e.env.OAUTH_PROVIDER.revokeGrant = async (id, uid) => { if (down) throw new Error('revoke down'); return revoke(id, uid); };
+  clock = due(e, reg);
+  assert.deepEqual(await retryAcpRevokes(e.env, 25, clock), { grants: 0, links: 0, left: 1 });
+  assert.deepEqual(rec(reg), { state: 'revoking', grant_id: 'g-v', done_at: null }, 'the found grant is written down as awaiting revocation');
+  assert.ok(due(e, reg) - clock <= 3600_000, 'retried on the revoke backoff, not the 6-hour recheck');
+  // cleanup long after: the record is kept, however old
+  for (const st of acpCleanupStmts(e.env, clock + 60 * 86400_000)) await st.run();
+  assert.equal(rec(reg).grant_id, 'g-v', 'never cleaned up while revocation is unconfirmed');
+  // still failing a while, then the store recovers: revoked, confirmed
+  clock = due(e, reg); await retryAcpRevokes(e.env, 25, clock);
+  assert.equal(rec(reg).state, 'revoking');
+  down = false;
+  clock = due(e, reg);
+  assert.equal((await retryAcpRevokes(e.env, 25, clock)).grants, 1);
+  assert.deepEqual(e.revoked, ['g-v:u1']);
+  assert.equal(rec(reg).state, 'revoked');
+  for (const st of acpCleanupStmts(e.env, clock + 31 * 86400_000)) await st.run();
+  assert.equal(rec(reg), undefined, 'confirmed: cleaned up a month on');
+});
