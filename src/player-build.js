@@ -16,6 +16,7 @@
 //
 // Plain JavaScript so the pipeline, the static checks and node tests share it.
 import { parse } from 'acorn';
+import { inflateText } from './upload-check.js';
 import { cspPinsInline, dataUrlText, inlineCode, integrityRefs, resolveRef, scanHtml, scriptKind } from './html-scan.js';
 
 /** A debug source map by its name: <name>.js.map, .mjs.map, .cjs.map, .css.map, optionally precompressed. The game Worker
@@ -96,22 +97,6 @@ export async function minifyScript(text) {
 
 const enc = new TextEncoder(), dec = new TextDecoder();
 async function through(bytes, stream) { return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer()); }
-/** Inflates gzip up to `max` bytes; null past it (a small file that expands without end never fills memory). */
-async function gunzipAtMost(bytes, max) {
-  const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')).getReader(), parts = [];
-  let n = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    n += value.byteLength;
-    if (n > max) { await reader.cancel().catch(() => {}); return null; }
-    parts.push(value);
-  }
-  const out = new Uint8Array(n); let at = 0;
-  for (const p of parts) { out.set(p, at); at += p.byteLength; }
-  return out;
-}
-
 /**
  * Scripts a page pins with Subresource Integrity (<script integrity=…>, <link rel=modulepreload integrity=…>, an import
  * map's "integrity" section): their bytes must stay as uploaded, or the browser refuses to run them. Paths from the
@@ -127,24 +112,90 @@ export function pinnedScripts(pages) {
       if (p == null) continue;   // another site's file is not ours to change
       out.add(p);
       out.add(p + '.gz');   // a precompressed twin is served for the same URL
+      out.add(p + '.br');
     }
   }
   return out;
 }
 
 /**
- * Code that sets an integrity hash itself, at run time (a loader: script.integrity = …, setAttribute('integrity', …),
- * fetch(url, { integrity })): which file it pins cannot be known before the game runs, so a version with such code
- * keeps every file as uploaded unless gcp.json "publish": { "keep": [...] } names the files that must keep their bytes.
+ * Code that sets an integrity hash itself, at run time: a loader that gives a <script> or <link> it makes an integrity
+ * (el.integrity = …, el.setAttribute('integrity', …)), or a request with one (fetch(url, { integrity }), new
+ * Request(url, { integrity: h })). Which file it pins cannot be known before the game runs, so a version with such code
+ * keeps every file as uploaded unless gcp.json "publish": { "keep": [...] } names them. Read from the syntax tree, so a
+ * game's own field of that name (hull.integrity -= 5) in code that makes no script or link element is not taken for one.
+ * Code that does not parse is taken as one: nothing is changed on a guess.
  */
-const RUNTIME_INTEGRITY = /\.integrity\s*=(?!=)|setAttribute\s*\(\s*["'`]integrity["'`]|[{,]\s*["']?integrity["']?\s*:/;
-export const setsIntegrityAtRunTime = (text) => RUNTIME_INTEGRITY.test(String(text || ''));
+export function setsIntegrityAtRunTime(text) {
+  text = String(text || '');
+  if (!/integrity/.test(text)) return false;
+  let ast = null;
+  for (const sourceType of ['module', 'script']) {
+    try { ast = parse(text, { ecmaVersion: 'latest', sourceType, allowHashBang: true, allowReturnOutsideFunction: sourceType === 'script', allowAwaitOutsideFunction: sourceType === 'module' }); break; } catch { /* the other */ }
+  }
+  if (!ast) return true;
+  const named = (k) => k && ((k.type === 'Identifier' && k.name === 'integrity') || (k.type === 'Literal' && k.value === 'integrity'));
+  let makesElement = false, assigns = false, found = false;
+  const stack = [ast];
+  while (stack.length && !found) {
+    const n = stack.pop();
+    if (!n || typeof n !== 'object') continue;
+    if (n.type === 'CallExpression') {
+      const c = n.callee, name = c && (c.type === 'MemberExpression' ? (c.property && (c.property.name || c.property.value)) : c.name);
+      const first = n.arguments && n.arguments[0];
+      // el.setAttribute('integrity', …)
+      if (name === 'setAttribute' && first && first.type === 'Literal' && String(first.value).toLowerCase() === 'integrity') found = true;
+      // document.createElement('script' | 'link')
+      if (name === 'createElement' && first && first.type === 'Literal' && /^(?:script|link)$/i.test(String(first.value))) makesElement = true;
+      // a request with an integrity option, fetch(url, { integrity }), or Object.assign(el, { integrity }); a game's own
+      // function given such an object (makeShip({ integrity: 100 })) is not a request
+      if (name === 'fetch' || name === 'assign') for (const arg of n.arguments || []) if (arg && arg.type === 'ObjectExpression' && arg.properties.some((p) => p.type === 'Property' && !p.computed && named(p.key))) found = true;
+    }
+    if (n.type === 'NewExpression' && n.callee && n.callee.name === 'Request') for (const arg of n.arguments || []) if (arg && arg.type === 'ObjectExpression' && arg.properties.some((p) => p.type === 'Property' && !p.computed && named(p.key))) found = true;
+    // x.integrity = h, Object.assign(el, { integrity })
+    if (n.type === 'AssignmentExpression' && n.operator === '=' && n.left.type === 'MemberExpression' && (named(n.left.property) || (n.left.computed && named(n.left.property)))) assigns = true;
+    for (const k in n) { if (k === 'type' || k === 'start' || k === 'end') continue; const v = n[k]; if (v && typeof v === 'object') stack.push(v); }
+  }
+  return found || (assigns && makesElement);
+}
 
-/** gcp.json "publish": { "keep": ["levels/*.js", "boot.js"] }: files players get byte for byte. "*" is any part of one
-    folder's name, "**" any folders. */
-export function keepMatcher(globs) {
-  const res = (Array.isArray(globs) ? globs : []).filter((g) => typeof g === 'string' && g.trim()).map((g) => new RegExp('^' + g.trim().replace(/^\.?\/+/, '').split('**').map((part) => part.split('*').map((x) => x.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')).join('.*') + '(?:\\.gz|\\.br)?$'));
-  return (path) => res.some((r) => r.test(path));
+/**
+ * gcp.json "publish": { "keep": ["levels/*.js", "boot.js", "levels/**\u002f*.js"] }: files players get byte for byte.
+ * "*" is any part of one folder or file name, "**" any number of folders, none included (levels/**\u002f*.js matches
+ * levels/1.js and levels/a/b/1.js). Matched segment by segment, without regular expressions, so a pattern costs time in
+ * proportion to its length times the path's. A precompressed twin (.gz, .br) goes with its file.
+ */
+function segMatch(pat, s) {
+  // one segment with * wildcards: the classic two-pointer match, linear in practice and never exponential
+  let p = 0, i = 0, star = -1, mark = 0;
+  while (i < s.length) {
+    if (p < pat.length && pat[p] !== '*' && pat[p] === s[i]) { p++; i++; }
+    else if (p < pat.length && pat[p] === '*') { star = p++; mark = i; }
+    else if (star !== -1) { p = star + 1; i = ++mark; }
+    else return false;
+  }
+  while (p < pat.length && pat[p] === '*') p++;
+  return p === pat.length;
+}
+export function globMatch(glob, path) {
+  const g = String(glob).trim().replace(/^\.?\/+/, '').split('/').filter((x, i, a) => x !== '' || i === a.length - 1);
+  const t = String(path).replace(/\.(?:gz|br)$/i, '').split('/');
+  // reachable[j]: the pattern so far can end having used the first j segments of the path
+  let reach = new Array(t.length + 1).fill(false); reach[0] = true;
+  for (const seg of g) {
+    const next = new Array(t.length + 1).fill(false);
+    if (seg === '**') { let on = false; for (let j = 0; j <= t.length; j++) { on = on || reach[j]; next[j] = on; } }
+    else for (let j = 0; j < t.length; j++) if (reach[j] && segMatch(seg, t[j])) next[j + 1] = true;
+    reach = next;
+  }
+  return reach[t.length];
+}
+/** A matcher for publish.keep, and the patterns that match none of `paths` (a typo would otherwise drop protection). */
+export function keepMatcher(globs, paths = null) {
+  const list = (Array.isArray(globs) ? globs : []).filter((g) => typeof g === 'string' && g.trim());
+  const has = (path) => list.some((g) => globMatch(g, path));
+  has.unmatched = paths ? list.filter((g) => !paths.some((p) => globMatch(g, p))) : [];
+  return has;
 }
 
 // Inline source maps: //# sourceMappingURL=data:… in a script (/*# … */ in a stylesheet, either inside an HTML page's
@@ -196,8 +247,9 @@ const cssSeparated = (ch) => ch === undefined || /[\s{};]/.test(ch);
  */
 export function cleanInlineMaps(text, kind) {
   text = String(text);
-  if (!mayHaveInlineMap(text)) return { found: false, text, left: [] };
+  // a page is always parsed: a map inside a base64 data: address is not visible in its text
   if (kind === 'html') return cleanHtml(text);
+  if (!mayHaveInlineMap(text)) return { found: false, text, left: [] };
   const lex = kind === 'css' ? { comments: cssComments(text) } : jsLex(text);
   if (!lex || !lex.comments) return { found: true, text: null, left: [] };
   const maps = lex.comments.filter((c) => MAP_COMMENT.test(c.value));
@@ -274,99 +326,141 @@ function cleanHtml(page) {
 /** The files checked for inline maps: every script, stylesheet and page players can download (server code never is). */
 export const scanned = (files) => files.filter((f) => textKind(f.path) && !/^server\//.test(f.path) && f.size > 0);
 
+const KEEP_TEXT = 16 * 1024 * 1024;   // texts the plan holds for the build to reuse; past it the build reads again
+
 /**
- * Makes the player copies of one version. read(path) gives a file's bytes (Uint8Array), write(path, bytes) stores a copy.
- * Always: a script, stylesheet or page with an inline source map gets a copy without it. With minify (gcp.json
- * "publish": { "minify": true }): the game's own scripts get minified copies. A file an integrity hash pins keeps its
- * bytes, and so does every file when a page could not be read whole for its integrity hashes. Returns the copies made
- * ({ path, size }), the scripts not minified and why, the files players still get with an inline map (or that could not
- * be checked) and why, and the bytes saved.
+ * The one answer to "which bytes must players get exactly as uploaded, and which get a copy", given by the static check
+ * (src/projects.ts, deploy_preview) and by the build alike, so what the check says is what the build does.
+ * readText(path) gives a file's text (a .gz or .br inflated), or null when it cannot be read (missing, not valid, over
+ * MAX_SCAN_FILE inflated). Every page is read first, for the integrity hashes it declares; then:
+ *   - a page that cannot be read: every file stays as uploaded (a hash missed is a file changed under it);
+ *   - publish.keep with a pattern that matches no file: the pattern is a typo, so keep is not trusted to name what a
+ *     loader pins (its matches still stay as uploaded) and the run-time check below still runs; the static check
+ *     refuses the version;
+ *   - code that sets integrity hashes at run time (setsIntegrityAtRunTime) and no trusted keep: every file stays;
+ *   - otherwise, file by file: pinned (an integrity hash or keep) and .br files stay; the rest get a copy without inline
+ *     maps, and with minify the game's own scripts a minified copy.
+ * Returns { work: [{ path, text, cleaned, minify }], skipped, kept, unread, runtime, keepUnmatched }: work is what the
+ * build writes copies of (text null: read it again), kept the files players get with an inline map (or unchecked) and why.
+ * @param {{ path: string, size: number }[]} files
+ * @param {(path: string) => Promise<string | null>} readText
+ * @param {{ minify?: boolean, keep?: string[] | null }} [opts]
  */
-/** @param {{ minify?: boolean, keep?: string[] | null }} [opts] */
-export async function buildPlayerCopies(files, read, write, opts = {}) {
+export async function planPlayerCopies(files, readText, opts = {}) {
   const { minify = true, keep = null } = opts;
-  const made = [], skipped = [], kept = [];
-  let total = 0, scanTotal = 0, saved = 0;
-  // Every page, whatever its size, is read for the integrity hashes it declares: a hash missed is a file changed under
-  // it, and a game that does not start. A page that cannot be read whole leaves every file as uploaded.
+  const list = scanned(files);
+  const work = [], skipped = [], kept = [];
+  const cache = new Map(), counted = new Set();
+  let readTotal = 0, held = 0;
+  const get = async (f) => {
+    if (cache.has(f.path)) return cache.get(f.path);
+    if (f.size > MAX_SCAN_FILE) return null;
+    if (!counted.has(f.path)) { if (readTotal + f.size > MAX_SCAN_TOTAL) return null; readTotal += f.size; counted.add(f.path); }
+    const t = await readText(f.path);
+    if (t != null && held + t.length <= KEEP_TEXT) { cache.set(f.path, t); held += t.length; }
+    else if (t == null) cache.set(f.path, null);
+    return t;
+  };
+  // pages first: whatever their size and encoding, each is read for its integrity hashes
   const pages = [], unread = [];
-  for (const f of files) {
-    if (textKind(f.path) !== 'html' || /^server\//.test(f.path)) continue;
-    if (/\.br$/i.test(f.path) || f.size > MAX_SCAN_FILE) { unread.push(f.path); continue; }
-    let b = await read(f.path);
-    if (b && /\.gz$/i.test(f.path)) { try { b = await gunzipAtMost(b, MAX_SCAN_FILE); } catch { b = null; } }
-    if (!b) { unread.push(f.path); continue; }
-    pages.push({ path: f.path.replace(/\.gz$/i, ''), file: f.path, text: dec.decode(b) });
+  for (const f of list) {
+    if (textKind(f.path) !== 'html') continue;
+    const text = await get(f);
+    if (text == null) unread.push(f.path);
+    else pages.push({ path: f.path.replace(/\.(?:gz|br)$/i, ''), file: f.path, text });
   }
+  const keepList = (Array.isArray(keep) ? keep : []).filter((g) => typeof g === 'string' && g.trim());
+  const keepHas = keepMatcher(keepList, files.map((f) => f.path));
+  const keepUnmatched = keepHas.unmatched;
   if (unread.length) {
-    const why = `left as uploaded: ${unread[0]}${unread.length > 1 ? ` and ${unread.length - 1} more` : ''} could not be read for integrity hashes (over ${MAX_SCAN_FILE / 1024 / 1024} MB, or Brotli)`;
-    for (const f of scanned(files)) kept.push({ path: f.path, why });
-    return { made, skipped: [], kept, saved };
+    const why = `left as uploaded: ${unread[0]}${unread.length > 1 ? ` and ${unread.length - 1} more` : ''} could not be read for integrity hashes (over ${MAX_SCAN_FILE / 1024 / 1024} MB once inflated, or not valid)`;
+    for (const f of list) kept.push({ path: f.path, why });
+    return { work, skipped, kept, unread, runtime: '', keepUnmatched };
   }
-  const hashed = pinnedScripts(pages), kept_ = keepMatcher(keep);
-  const pinned = { has: (p) => hashed.has(p) || kept_(p), why: (p) => (hashed.has(p) ? 'pinned by an integrity hash' : 'kept as uploaded by gcp.json publish.keep') };
-  // Code that sets integrity hashes at run time pins files no page names. Without publish.keep saying which, nothing
-  // can be changed safely: every file stays as uploaded, and those that carry an inline map are named.
-  if (!(Array.isArray(keep) && keep.length)) {
-    let runtime = '';
-    const mapped = [];
-    for (const f of scanned(files)) {
-      if (/\.br$/i.test(f.path) || f.size > MAX_SCAN_FILE) continue;
-      const pg = pages.find((p) => p.file === f.path);
-      // a page: only the code it runs (an import map's own "integrity" section is a static declaration, read above)
-      let t = pg ? inlineCode(scanHtml(pg.text)).filter((e) => e.tag === 'script').map((e) => (e.body ? e.body.text : e.open || '')).join('\n') + (mayHaveInlineMap(pg.text) ? '\n//# sourceMappingURL=data:' : '') : null;
-      if (t == null) {
-        let b = await read(f.path);
-        if (b && /\.gz$/i.test(f.path)) { try { b = await gunzipAtMost(b, MAX_SCAN_FILE); } catch { b = null; } }
-        if (!b) continue;
-        t = dec.decode(b);
-      }
-      if (!runtime && textKind(f.path) !== 'css' && setsIntegrityAtRunTime(t)) runtime = f.path;
-      if (mayHaveInlineMap(t)) mapped.push(f.path);
+  const hashed = pinnedScripts(pages);
+  const pinned = { has: (p) => hashed.has(p) || keepHas(p), why: (p) => (hashed.has(p) ? 'pinned by an integrity hash' : 'kept as uploaded by gcp.json publish.keep') };
+  // the code each file runs: a page's own inline scripts (an import map's "integrity" section is a declaration, read
+  // above), a script's whole text
+  const runs = (f, text) => (textKind(f.path) === 'html' ? inlineCode(scanHtml(text)).filter((e) => e.tag === 'script').map((e) => (e.body ? e.body.text : e.open || '')).join('\n') : text);
+  let runtime = '';
+  if (!keepList.length || keepUnmatched.length) {
+    for (const f of list) {
+      if (textKind(f.path) === 'css') continue;
+      const text = await get(f);
+      if (text != null && setsIntegrityAtRunTime(runs(f, text))) { runtime = f.path; break; }
     }
-    if (runtime) {
-      const why = `left as uploaded: ${runtime} sets integrity hashes at run time, so the files it pins cannot be known. List them in gcp.json "publish": { "keep": [...] }, and rebuild without inline source maps`;
-      for (const path of mapped) kept.push({ path, why });
-      return { made, skipped: [], kept, saved, runtimeIntegrity: runtime };
+  }
+  if (runtime) {
+    const why = `left as uploaded: ${runtime} sets integrity hashes at run time, so the files it pins cannot be known. List them in gcp.json "publish": { "keep": [...] }, and rebuild without inline source maps`;
+    for (const f of list) {
+      const text = await get(f);
+      if (text == null) kept.push({ path: f.path, why: `${why} (too large to check)` });
+      else if (cleanInlineMaps(text, textKind(f.path)).found) kept.push({ path: f.path, why });
     }
+    return { work, skipped, kept, unread, runtime, keepUnmatched };
   }
   const want = new Set(minify ? candidates(files).map((f) => f.path) : []);
-  const pageText = new Map(pages.map((p) => [p.file, p.text]));
-  for (const f of scanned(files)) {
-    const gz = /\.gz$/i.test(f.path), br = /\.br$/i.test(f.path), candidate = want.has(f.path), kind = textKind(f.path);
-    if (candidate && pinned.has(f.path)) skipped.push({ path: f.path, why: pinned.why(f.path) });
-    if (br) { kept.push({ path: f.path, why: 'brotli files are served as uploaded and cannot be checked' }); continue; }
-    let text = pageText.get(f.path);
+  for (const f of list) {
+    const candidate = want.has(f.path), isPinned = pinned.has(f.path);
+    if (candidate && isPinned) skipped.push({ path: f.path, why: pinned.why(f.path) });
+    const text = await get(f);
     if (text == null) {
-      if (f.size > MAX_SCAN_FILE || scanTotal + f.size > MAX_SCAN_TOTAL) {
-        if (candidate && !pinned.has(f.path)) skipped.push({ path: f.path, why: 'over the amount one version minifies' });
-        kept.push({ path: f.path, why: 'too large to check' }); continue;
-      }
-      scanTotal += f.size;
-      let bytes = await read(f.path);
-      if (!bytes) { if (candidate) skipped.push({ path: f.path, why: 'missing' }); continue; }
-      if (gz) {
-        try { bytes = await gunzipAtMost(bytes, MAX_SCAN_FILE); } catch { if (candidate) skipped.push({ path: f.path, why: 'not valid gzip' }); continue; }
-        if (!bytes) { if (candidate && !pinned.has(f.path)) skipped.push({ path: f.path, why: 'too large once inflated' }); kept.push({ path: f.path, why: 'too large to check' }); continue; }
-      }
-      text = dec.decode(bytes);
+      if (candidate && !isPinned) skipped.push({ path: f.path, why: 'over the amount one version reads, or not readable' });
+      kept.push({ path: f.path, why: 'too large to check' });
+      continue;
     }
-    const clean = cleanInlineMaps(text, kind);
-    if (pinned.has(f.path)) {
+    const clean = cleanInlineMaps(text, textKind(f.path));
+    if (isPinned) {
       // its bytes must stay as uploaded: the creator rebuilds it without the inline map
       if (clean.found) kept.push({ path: f.path, why: `${pinned.why(f.path)}: rebuild it without an inline source map` });
       continue;
     }
+    if (/\.br$/i.test(f.path)) {
+      if (clean.found) kept.push({ path: f.path, why: 'Brotli files are served as uploaded: rebuild it without an inline source map' });
+      continue;
+    }
+    if (clean.found && (clean.text == null || clean.left.length)) {
+      kept.push({ path: f.path, why: clean.left.length ? `inline source map left in: ${clean.left.join('; ')}. Rebuild without inline source maps` : 'its inline source map could not be taken out safely: rebuild it without one' });
+    }
+    const cleaned = clean.found && clean.text != null && clean.text !== text ? clean.text : null;
+    if (candidate || cleaned != null) work.push({ path: f.path, size: f.size, text: cache.has(f.path) ? text : null, cleaned, minify: candidate });
+  }
+  return { work, skipped, kept, unread, runtime, keepUnmatched };
+}
+
+/** A file's text from its bytes: a .gz or .br inflated (up to MAX_SCAN_FILE), else null. */
+export async function textOf(path, bytes) {
+  if (!bytes) return null;
+  if (/\.(?:gz|br)$/i.test(path)) return inflateText(bytes, /\.br$/i.test(path) ? 'br' : 'gzip', MAX_SCAN_FILE);
+  return bytes.byteLength > MAX_SCAN_FILE ? null : dec.decode(bytes);
+}
+
+/**
+ * Makes the player copies of one version. read(path) gives a file's bytes (Uint8Array), write(path, bytes) stores a copy.
+ * What changes is decided by planPlayerCopies, the same plan the static check reports. With minify (gcp.json
+ * "publish": { "minify": true }): the game's own scripts get minified copies. Returns the copies made ({ path, size }),
+ * the scripts not minified and why, the files players still get with an inline map (or that could not be checked) and
+ * why, and the bytes saved.
+ * @param {{ minify?: boolean, keep?: string[] | null }} [opts]
+ */
+export async function buildPlayerCopies(files, read, write, opts = {}) {
+  const readText = async (path) => textOf(path, await read(path));
+  const plan = await planPlayerCopies(files, readText, opts);
+  const made = [], skipped = [...plan.skipped], kept = [...plan.kept];
+  let total = 0, saved = 0;
+  for (const w of plan.work) {
+    const text = w.text != null ? w.text : await readText(w.path);
+    if (text == null) { kept.push({ path: w.path, why: 'too large to check' }); continue; }
     let code = null;
-    if (candidate) {
+    if (w.minify) {
       // counted at its inflated size: the minifier's CPU time goes by the text it reads
       const size = enc.encode(text).byteLength;
-      if (total + size > MAX_TOTAL || size > MAX_FILE) skipped.push({ path: f.path, why: 'over the amount one version minifies' });
-      else if (looksMinified(text)) skipped.push({ path: f.path, why: 'already minified' });
+      if (total + size > MAX_TOTAL || size > MAX_FILE) skipped.push({ path: w.path, why: 'over the amount one version minifies' });
+      else if (looksMinified(text)) skipped.push({ path: w.path, why: 'already minified' });
       else {
         total += size;
         code = await minifyScript(text);
-        if (code == null) skipped.push({ path: f.path, why: 'not smaller, or not parsed' });
+        if (code == null) skipped.push({ path: w.path, why: 'not smaller, or not parsed' });
         else {
           // a map comment the minifier kept (it never should) goes by its comment boundary; words in a string stay
           const again = cleanInlineMaps(code, 'js');
@@ -374,19 +468,13 @@ export async function buildPlayerCopies(files, read, write, opts = {}) {
         }
       }
     }
-    if (clean.found && (clean.text == null || (clean.left && clean.left.length))) {
-      kept.push({ path: f.path, why: clean.left && clean.left.length ? `inline source map left in: ${clean.left.join('; ')}. Rebuild without inline source maps` : 'its inline source map could not be taken out safely: rebuild it without one' });
-    }
-    if (code == null && clean.found) {
-      if (clean.text == null || clean.text === text) continue;
-      code = clean.text;
-    }
+    if (code == null) code = w.cleaned;
     if (code == null) continue;
     let out = enc.encode(code);
-    if (gz) out = await through(out, new CompressionStream('gzip'));
-    await write(f.path, out);
-    made.push({ path: f.path, size: out.byteLength });
-    saved += Math.max(0, f.size - out.byteLength);
+    if (/\.gz$/i.test(w.path)) out = await through(out, new CompressionStream('gzip'));
+    await write(w.path, out);
+    made.push({ path: w.path, size: out.byteLength });
+    saved += Math.max(0, w.size - out.byteLength);
   }
-  return { made, skipped, kept, saved };
+  return { made, skipped, kept, saved, runtimeIntegrity: plan.runtime || undefined, keepUnmatched: plan.keepUnmatched };
 }

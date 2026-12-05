@@ -95,7 +95,7 @@ async function makePlayerCopies(env: Env, v: Version): Promise<void> {
     async (path: string, bytes: Uint8Array) => { await env.FILES.put(playerKey(v.project_id, v.n, path), bytes, { httpMetadata: { contentType: fileType(path) } }); },
     { minify: wantsMinify(parseJson(v.manifest, {})), keep: parseJson<{ keep?: string[] }>(v.manifest, {}).keep || null });
   const m = parseJson<Record<string, unknown>>(v.manifest, {});
-  m.min = { at: now(), files: r.made, saved: r.saved, skipped: r.skipped.length, kept: r.kept.slice(0, 50) };
+  m.min = { at: now(), files: r.made, saved: r.saved, skipped: r.skipped.length, kept: r.kept.slice(0, 500), kept_total: r.kept.length };
   await env.DB.prepare('UPDATE versions SET manifest = ? WHERE project_id = ? AND n = ?').bind(JSON.stringify(m), v.project_id, v.n).run();
 }
 

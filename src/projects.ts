@@ -26,7 +26,7 @@ import { parseFunnel } from './events.js';
 // @ts-ignore plain JS module shared with the tests
 import { apiFindings, deviceIssues, syntaxFindings } from './device-checks.js';
 import { inlineCode, resolveRef, scanHtml, scriptKind } from './html-scan.js';
-import { keepMatcher, setsIntegrityAtRunTime, cleanInlineMaps, isDebugMap, MAX_SCAN_FILE, pinnedScripts, textKind, wantsMinify } from './player-build.js';
+import { isDebugMap, MAX_SCAN_FILE, planPlayerCopies, textKind, textOf, wantsMinify } from './player-build.js';
 import { buildCompat, type Compat, type CompatIssue } from '../web/src/compat';
 import { buildControls, type TouchControls } from '../web/src/touch-controls';
 import { buildMeta, genreTags, genresOf, normGenre, GENRES, type Genre, type MetaIssue, type MetaRecord } from '../web/src/gamemeta';
@@ -325,7 +325,7 @@ export interface Manifest {
   /** gcp.json "publish": { "keep": [...] }: files players get byte for byte (patterns with * and **). */
   keep?: string[];
   /** The player copies made for this version by the pipeline: their paths and sizes, and when they were written. */
-  min?: { at: number; files: { path: string; size: number }[]; saved: number; skipped: number; kept?: { path: string; why: string }[] };
+  min?: { at: number; files: { path: string; size: number }[]; saved: number; skipped: number; kept?: { path: string; why: string }[]; kept_total?: number };
 }
 
 export function defaultImports(origin: string): Record<string, string> {
@@ -487,7 +487,7 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
   const pauseSeen = { esc: '', menu: false, contract: false };   // a pause menu of the game's own on Esc, and whether it uses the pause contract
   const deviceFiles: { file: string; syntax: unknown[]; apis: unknown[]; lineOffset: number }[] = [];   // what the game's code uses, for the iPhone and iPad checks (findings only: syntax trees are not kept)
 
-  const checkJs = (file: string, src: string, kind: 'module' | 'script', lineOffset: number, extraMap: string[]): void => {
+  const checkJs = (file: string, src: string, kind: 'module' | 'script', lineOffset: number, extraMap: string[], page?: ReturnType<typeof scanHtml>): void => {
     if (/\bGCP\s*\.\s*ready\s*\(/.test(src) || /\bGCP\b/.test(src) && /\.\s*ready\s*\(\s*[^)]{0,80}\)/.test(src)) sawReady = true; // also matches an alias: const G = window.GCP; G.ready()
     if (/@gcp\/craft(2d)?(\.js|\/stage\.js)/.test(src) && /\.\s*run\s*\(/.test(src) && !/ready\s*:\s*false/.test(src)) sawReady = true;   // stage.run() from the craft blocks calls GCP.ready() after the first frames
     if (/navigator\s*\.\s*gpu\b|three\/webgpu|WebGPURenderer/.test(src)) usesGPU = true;
@@ -500,7 +500,7 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
     try { ast = parse(src, { ecmaVersion: 'latest', sourceType: kind, locations: true, allowHashBang: true, allowAwaitOutsideFunction: kind === 'module', allowReturnOutsideFunction: kind === 'script' }); }
     catch (e) {
       // a guess of "script" was wrong: the file uses import/export mid-line (minified ES modules such as pixi.min.mjs)
-      if (kind === 'script' && /sourceType: ?module/.test((e as Error).message)) return checkJs(file, src, 'module', lineOffset, extraMap);
+      if (kind === 'script' && /sourceType: ?module/.test((e as Error).message)) return checkJs(file, src, 'module', lineOffset, extraMap, page);
       const loc = (e as { loc?: { line: number; column: number } }).loc;
       err({ file, line: loc ? loc.line + lineOffset : undefined, col: loc?.column, message: `JavaScript syntax error: ${(e as Error).message.replace(/\s*\(\d+:\d+\)$/, '')}`, frame: loc ? frameOf(src, loc.line, loc.column) : undefined,
         hint: kind === 'script' && /\b(import|export)\b/.test(src) ? 'This file uses import/export. Load it with <script type="module">.' : 'Fix the syntax at the marked position, upload the file again, then deploy again.' });
@@ -513,8 +513,9 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
       if (/^(https?:)?\/\//.test(im.spec)) { if (!im.spec.startsWith(origin)) warn({ file, line: im.line + lineOffset, message: `Imports from an external URL: ${im.spec}`, hint: 'External hosts can go down or block players. Prefer the platform-hosted modules ("three", "three/addons/…", "@gcp/…") or ship the file in the bundle.' }); continue; }
       if (im.spec.startsWith('data:') || im.spec.startsWith('blob:')) continue;
       if (im.spec.startsWith('.') || im.spec.startsWith('/')) {
-        const target = im.spec.startsWith('/') ? im.spec.slice(1).split(/[?#]/)[0] : resolveRel(file, im.spec);
-        if (!paths.has(target)) err({ file, line: im.line + lineOffset, message: `Import not found: "${im.spec}" resolves to "${target}", which is not in the bundle.`, hint: 'Upload that file, or fix the path. Imports need the full file name including ".js".' });
+        // a page's own module resolves from the document's address, its <base href> included (src/html-scan.js)
+        const target = page ? resolveRef(file, page, im.spec) : im.spec.startsWith('/') ? im.spec.slice(1).split(/[?#]/)[0] : resolveRel(file, im.spec);
+        if (target != null && !paths.has(target)) err({ file, line: im.line + lineOffset, message: `Import not found: "${im.spec}" resolves to "${target}", which is not in the bundle.`, hint: 'Upload that file, or fix the path. Imports need the full file name including ".js".' });
       } else if (!mapped(im.spec, extraMap)) {
         err({ file, line: im.line + lineOffset, message: `Bare import "${im.spec}" is not in the import map.`, hint: `Browsers cannot resolve bare names without an import map. Available by default: ${importKeys.join(', ')}. Add others under "imports" in gcp.json, or import a relative file.` });
       } else bareImports = true;
@@ -581,7 +582,7 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
         if (!body.trim()) continue;
         // the line the script's text starts on, so a syntax error points into the page
         const bodyLine = e.body ? src.slice(0, e.body.start).split('\n').length - 1 : line;
-        checkJs(file, body, kind === 'module' ? 'module' : 'script', bodyLine, [...inlineMap, ...systemMap]);
+        checkJs(file, body, kind === 'module' ? 'module' : 'script', bodyLine, [...inlineMap, ...systemMap], page);
       }
       for (const e of page) {
         if (!e.html) continue;
@@ -691,30 +692,24 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
     manifest.minify = true;
     if (!wantsMinify(manifest)) warn({ file: 'gcp.json', message: `publish.minify is on, but this is a ${manifest.engine?.name || 'engine'} export: the engine already ships its build minified, so nothing is minified.`, hint: 'Leave it off for engine exports, or minify in the engine\'s own build settings.' });
   }
-  // Inline source maps (//# sourceMappingURL=data:…) carry the original source inside the file: players get copies
-  // without them, except where the bytes must stay as uploaded (an integrity hash pins the file, or it is brotli).
-  // the same function the build uses (src/player-build.js), so this says what players will get
-  const inline: { file: string; cleanable: boolean; why: string }[] = [];
-  for (const [f, src] of texts) {
-    const kind = textKind(f);
-    if (!kind || f.startsWith('server/')) continue;
-    const r = cleanInlineMaps(src, kind);
-    if (r.found) inline.push({ file: f, cleanable: r.text != null && !(r.left && r.left.length), why: r.left && r.left.length ? r.left.join('; ') : '' });
-  }
-  // a loader that sets integrity hashes at run time pins files no page names: as in the build, nothing is changed then
-  // unless publish.keep names them
-  const runtimeSri = manifest.keep?.length ? '' : ([...texts].find(([f, src]) => !f.startsWith('server/') && (textKind(f) === 'js' ? setsIntegrityAtRunTime(src) : textKind(f) === 'html' && inlineCode(pageOf(f, src)).some((e: { tag: string; body: { text: string } | null; open: string | null }) => e.tag === 'script' && setsIntegrityAtRunTime(e.body?.text ?? e.open ?? ''))))?.[0] || '');
-  if (runtimeSri) warn({ file: runtimeSri, message: `${runtimeSri} sets integrity hashes at run time, so which files they pin cannot be known before the game runs: players get every file exactly as uploaded${inline.length ? `, inline source maps included (${inline.slice(0, 5).map((x) => x.file).join(', ')})` : ''}${manifest.minify ? ', and nothing is minified' : ''}.`, hint: 'List the files the loader checks in gcp.json "publish": { "keep": ["levels/*.js"] } so the platform leaves exactly those as uploaded, and build without inline source maps (esbuild --sourcemap=external, Vite build.sourcemap true or false).' });
-  const bigPages = files.filter((f) => textKind(f.path) === 'html' && !f.path.startsWith('server/') && (f.size > MAX_SCAN_FILE || /\.br$/i.test(f.path))).map((f) => f.path);
-  if (bigPages.length) warn({ file: bigPages[0], message: `${bigPages[0]} is too large (over ${MAX_SCAN_FILE / 1024 / 1024} MB) or Brotli-compressed to be read for the integrity hashes it declares, so players get every script and stylesheet exactly as uploaded: none is minified and inline source maps stay in.`, hint: 'Move large level data out of the page into its own file (fetch it at boot), or build without inline source maps.' });
-  else if (inline.length && !runtimeSri) {
-    const kept = keepMatcher(manifest.keep), hashed = pinnedScripts([...texts].filter(([f]) => textKind(f) === 'html').map(([path, text]) => ({ path: path.replace(/\.gz$/i, ''), text })));
-    const pinned = { has: (f: string) => hashed.has(f) || kept(f) };
-    const stuck = inline.filter((x) => pinned.has(x.file) || /\.br$/i.test(x.file) || !x.cleanable).map((x) => x.file), cleaned = inline.map((x) => x.file).filter((f) => !stuck.includes(f));
-    if (stuck.length) warn({ file: stuck[0], message: `${stuck.length === 1 ? 'This file carries' : `These ${stuck.length} files carry`} an inline source map (your original source) that players WILL get, because the file must reach them byte for byte (an integrity hash or publish.keep pins it, it is Brotli-compressed) or the map cannot be taken out safely: ${stuck.slice(0, 5).map((f) => { const w = inline.find((x) => x.file === f)?.why; return w ? `${f} (${w})` : f; }).join(', ')}${stuck.length > 5 ? ' …' : ''}.`, hint: 'Rebuild without inline source maps (esbuild --sourcemap=external or none, Vite build.sourcemap false or true, tsc without inlineSourceMap), and update any integrity hash.' });
-    // a page too large for this check (but read by the build) may pin one of them: then the build is what tells
-    const unchecked = files.some((f) => textKind(f.path) === 'html' && !f.path.startsWith('server/') && !texts.has(f.path));
-    if (cleaned.length) warn({ message: `${cleaned.length === 1 ? 'This file carries' : `These ${cleaned.length} files carry`} an inline source map (your original source): ${cleaned.slice(0, 5).join(', ')}${cleaned.length > 5 ? ' …' : ''}. Players get ${cleaned.length === 1 ? 'it' : 'them'} without it${unchecked ? ', unless a page too large to read here pins it with an integrity hash: the version\'s player_copies.inline_maps_left (list_versions) has the final word' : ''}.`, hint: 'Nothing to do: the version keeps the file as uploaded and players get a copy without the map. To keep the map out of the version too, build without inline source maps.' });
+  // What players get, decided by the same plan the build follows (src/player-build.js planPlayerCopies): which files
+  // must reach them byte for byte, which get a copy without inline source maps (//# sourceMappingURL=data:…, the
+  // original source inside the file), and which keep one
+  const plan = await planPlayerCopies(files, async (path: string) => {
+    if (texts.has(path)) return texts.get(path)!;
+    const f = byPath.get(path);
+    const obj = f ? await env.FILES.get(fileObjectKey(ws, f)) : null;
+    return obj ? textOf(path, new Uint8Array(await obj.arrayBuffer())) : null;
+  }, { minify: wantsMinify(manifest), keep: manifest.keep || null });
+  const firstFive = (xs: string[]) => `${xs.slice(0, 5).join(', ')}${xs.length > 5 ? ` … (${xs.length} in all)` : ''}`;
+  if (plan.keepUnmatched.length) err({ file: 'gcp.json', message: `publish.keep ${plan.keepUnmatched.length === 1 ? 'pattern' : 'patterns'} ${plan.keepUnmatched.map((g: string) => JSON.stringify(g)).join(', ')} ${plan.keepUnmatched.length === 1 ? 'matches' : 'match'} no file in the bundle, so keep cannot be trusted to name the files a loader pins.`, hint: 'Fix the pattern or remove it. Patterns go from the bundle root: "*" is any part of one name, "**" any number of folders, none included ("levels/**/*.js" matches levels/1.js and levels/a/1.js).' });
+  if (plan.unread.length) warn({ file: plan.unread[0], message: `${firstFive(plan.unread)} could not be read for the integrity hashes ${plan.unread.length === 1 ? 'it declares' : 'they declare'} (over ${MAX_SCAN_FILE / 1024 / 1024} MB once inflated, or not valid), so players get every script, stylesheet and page exactly as uploaded: none is minified and inline source maps stay in.`, hint: 'Move large level data out of the page into its own file (fetch it at boot), or build without inline source maps.' });
+  else if (plan.runtime) warn({ file: plan.runtime, message: `${plan.runtime} sets integrity hashes at run time, so which files they pin cannot be known before the game runs: players get every file exactly as uploaded${plan.kept.length ? `, inline source maps included (${firstFive(plan.kept.map((x: { path: string }) => x.path))})` : ''}${manifest.minify ? ', and nothing is minified' : ''}.`, hint: 'List the files the loader checks in gcp.json "publish": { "keep": ["levels/*.js"] } so the platform leaves exactly those as uploaded, and build without inline source maps (esbuild --sourcemap=external, Vite build.sourcemap true or false).' });
+  else {
+    const stuck = plan.kept as { path: string; why: string }[];
+    if (stuck.length) warn({ file: stuck[0].path, message: `${stuck.length === 1 ? 'This file carries' : `These ${stuck.length} files carry`} an inline source map (your original source), or could not be checked, and players WILL get it byte for byte, as uploaded: ${stuck.slice(0, 5).map((x) => `${x.path} (${x.why})`).join(', ')}${stuck.length > 5 ? ' …' : ''}.`, hint: 'Rebuild without inline source maps (esbuild --sourcemap=external or none, Vite build.sourcemap false or true, tsc without inlineSourceMap), and update any integrity hash.' });
+    const cleaned = (plan.work as { path: string; cleaned: string | null }[]).filter((w) => w.cleaned != null).map((w) => w.path);
+    if (cleaned.length) warn({ message: `${cleaned.length === 1 ? 'This file carries' : `These ${cleaned.length} files carry`} an inline source map (your original source): ${firstFive(cleaned)}. Players get ${cleaned.length === 1 ? 'it' : 'them'} without it.`, hint: 'Nothing to do: the version keeps the file as uploaded and players get a copy without the map. To keep the map out of the version too, build without inline source maps.' });
   }
   // player-made levels: the game shares levels players make (src/levels.js); gcp.json "levels": false keeps the shelf off
   if (gcpRaw.levels === true || (gcpRaw.levels !== false && [...texts.values()].some((src) => /\blevels\s*\.\s*publish\s*\(/.test(src)))) manifest.levels = true;
@@ -838,7 +833,7 @@ export function publicVersion(v: Version, origin: string) {
     controls: parseJson<Manifest>(v.manifest, {} as Manifest).controls ?? null,
     // gcp.json "publish": { "minify": true }: the scripts players get minified (src/player-build.js)
     // and every version: the files players get without inline source maps, and those that still carry one (to rebuild)
-    player_copies: ((m) => (m ? { files: m.files.map((f) => f.path), bytes_saved: m.saved, not_minified: m.skipped, inline_maps_left: m.kept || [] } : null))(parseJson<Manifest>(v.manifest, {} as Manifest).min),
+    player_copies: ((m) => (m ? { files: m.files.map((f) => f.path), bytes_saved: m.saved, not_minified: m.skipped, inline_maps_left: m.kept || [], inline_maps_left_total: m.kept_total ?? (m.kept || []).length } : null))(parseJson<Manifest>(v.manifest, {} as Manifest).min),
   };
 }
 

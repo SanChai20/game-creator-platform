@@ -147,7 +147,8 @@ test('a gzip that inflates past the limits is left as it is, never inflated whol
   const bomb = gzipSync(Buffer.alloc(40 * 1024 * 1024, 32));   // 40 MB of spaces, a few KB packed
   const files = [{ path: 'bomb.js.gz', size: bomb.length }];
   const r = await buildPlayerCopies(files, async () => new Uint8Array(bomb), async () => { throw new Error('nothing is written'); });
-  assert.deepEqual(r.skipped, [{ path: 'bomb.js.gz', why: 'too large once inflated' }]);
+  assert.deepEqual(r.skipped, [{ path: 'bomb.js.gz', why: 'over the amount one version reads, or not readable' }]);
+  assert.deepEqual(r.kept, [{ path: 'bomb.js.gz', why: 'too large to check' }]);
   assert.deepEqual(r.made, []);
 });
 
@@ -155,10 +156,10 @@ test('scripts a page pins with an integrity hash are left as uploaded, or the br
   const html = `<!doctype html><script type="importmap">{"imports":{},"integrity":{"./lib/a.js":"sha384-x"}}</script>
 <script src="src/main.js" integrity="sha384-abc" crossorigin></script><link rel="modulepreload" href='./src/b.js' integrity=sha384-y>
 <script src="src/free.js"></script><script src="https://cdn.example/x.js" integrity="sha384-z"></script>`;
-  assert.deepEqual([...pinnedScripts([{ path: 'index.html', text: html }, { path: 'levels/one.html', text: '<script src="../src/c.js" integrity="sha256-q"></script>' }])].filter((p) => !p.endsWith('.gz')).sort(), ['lib/a.js', 'src/b.js', 'src/c.js', 'src/main.js']);
+  assert.deepEqual([...pinnedScripts([{ path: 'index.html', text: html }, { path: 'levels/one.html', text: '<script src="../src/c.js" integrity="sha256-q"></script>' }])].filter((p) => !/\.(?:gz|br)$/.test(p)).sort(), ['lib/a.js', 'src/b.js', 'src/c.js', 'src/main.js']);
   // a <base href> moves where the browser loads from, and a precompressed twin is pinned with its script
   const based = pinnedScripts([{ path: 'play/index.html', text: '<base href="../scripts/"><script src="game.js" integrity="sha384-g"></script>' }]);
-  assert.deepEqual([...based].sort(), ['scripts/game.js', 'scripts/game.js.gz']);
+  assert.deepEqual([...based].sort(), ['scripts/game.js', 'scripts/game.js.br', 'scripts/game.js.gz']);
   const store = { 'index.html': html, 'src/main.js': 'function longName(argumentOne) {\n  return argumentOne; // x\n}\n', 'src/free.js': 'function longName(argumentOne) {\n  return argumentOne; // x\n}\n' };
   const files = Object.entries(store).map(([path, v]) => ({ path, size: Buffer.byteLength(v) }));
   const r = await buildPlayerCopies(files, async (p) => new Uint8Array(Buffer.from(store[p])), async () => {});
@@ -331,4 +332,74 @@ test('code a page carries in a data: address or an iframe srcdoc is named as sti
   const r = await buildPlayerCopies([{ path: 'index.html', size: page.length }], async () => new Uint8Array(Buffer.from(page)), async () => { throw new Error('nothing to clean'); }, { minify: false });
   assert.deepEqual(r.kept.map((k) => k.path), ['index.html']);
   assert.match(r.kept[0].why, /file of its own/);
+});
+
+const { setsIntegrityAtRunTime, globMatch, keepMatcher, planPlayerCopies } = await import('../src/player-build.js');
+const MAP = '\n//# sourceMappingURL=data:application/json;base64,eyJzb3VyY2VzQ29udGVudCI6WyJzZWNyZXQiXX0=\n';
+const project = (store) => ({ files: Object.entries(store).map(([path, v]) => ({ path, size: Buffer.byteLength(v) })), read: async (p) => (store[p] == null ? null : new Uint8Array(Buffer.from(store[p]))) });
+
+test('a page whose only map is in a data: script, as a project of its own, is reported', async () => {
+  const js = Buffer.from('var x = 1;' + MAP).toString('base64');
+  const { files, read } = project({ 'index.html': `<!doctype html><canvas></canvas><script src="data:text/javascript;base64,${js}"></script>` });
+  const r = await buildPlayerCopies(files, read, async () => { throw new Error('nothing is written'); });
+  assert.equal(r.kept.length, 1);
+  assert.match(r.kept[0].why, /data: script/);
+});
+
+test('integrity set at run time is read from the syntax: fetch shorthand counts, a game field does not', () => {
+  assert.equal(setsIntegrityAtRunTime('const integrity = "sha384-x"; fetch("levels/1.js", { integrity });'), true);
+  assert.equal(setsIntegrityAtRunTime('fetch(u, { "integrity": h })'), true);
+  assert.equal(setsIntegrityAtRunTime('new Request(u, { integrity: h })'), true);
+  assert.equal(setsIntegrityAtRunTime('const s = document.createElement("script"); s.setAttribute("integrity", h);'), true);
+  assert.equal(setsIntegrityAtRunTime('hull.integrity -= 5; hull.integrity = 3; makeShip({ integrity: 100 });'), false);
+});
+
+test('publish.keep: ** matches no folder or many, a pattern that matches nothing is named and not trusted', async () => {
+  assert.ok(globMatch('levels/**/*.js', 'levels/1.js'));
+  assert.ok(globMatch('levels/**/*.js', 'levels/a/b/1.js.gz'));
+  assert.ok(!globMatch('levels/**/*.js', 'other/1.js'));
+  const t0 = Date.now();
+  assert.ok(!globMatch('*a*a*a*a*a*a*a*a*a*a*a*a*b', 'a'.repeat(5000)));
+  assert.ok(!globMatch('**/**/**/**/**/**/**/x', 'a/'.repeat(500) + 'y'));
+  assert.ok(Date.now() - t0 < 500);
+  assert.deepEqual(keepMatcher(['levels/*.js', 'level/*.js'], ['levels/1.js']).unmatched, ['level/*.js']);
+  // a loader that pins at run time, with a typo in keep: the default protection stays (every file as uploaded)
+  const { files, read } = project({ 'index.html': '<script src="boot.js"></script>', 'boot.js': 'fetch("levels/1.js", { integrity: "sha384-x" });', 'levels/1.js': 'var a = 1;' + MAP });
+  const bad = await buildPlayerCopies(files, read, async () => { throw new Error('nothing is written'); }, { keep: ['levels/*.js', 'level/*.js'] });
+  assert.equal(bad.runtimeIntegrity, 'boot.js');
+  assert.deepEqual(bad.keepUnmatched, ['level/*.js']);
+  const written = [];
+  const good = await buildPlayerCopies(files, read, async (p) => { written.push(p); }, { minify: false, keep: ['levels/**/*.js'] });
+  assert.equal(good.runtimeIntegrity, undefined);
+  assert.deepEqual(written, []);
+  assert.match(good.kept.find((k) => k.path === 'levels/1.js').why, /publish\.keep/);
+});
+
+test('a Brotli loader is read like any other: it pins at run time, and Brotli files with a map are listed', async () => {
+  const { brotliCompressSync } = await import('node:zlib');
+  const store = { 'index.html': '<script src="boot.js"></script>', 'main.js': 'var m = 1;' + MAP, 'boot.js.br': brotliCompressSync(Buffer.from('const integrity = h; fetch("main.js", { integrity });')), 'art.js.br': brotliCompressSync(Buffer.from('var a = 1;' + MAP)) };
+  const files = Object.entries(store).map(([path, v]) => ({ path, size: Buffer.byteLength(v) }));
+  const read = async (p) => new Uint8Array(Buffer.from(store[p]));
+  const r = await buildPlayerCopies(files, read, async () => { throw new Error('nothing is written'); });
+  assert.equal(r.runtimeIntegrity, 'boot.js.br');
+  assert.deepEqual(r.kept.map((k) => k.path).sort(), ['art.js.br', 'main.js']);
+  // without the loader: main.js is cleaned, the Brotli file is listed to rebuild
+  delete store['boot.js.br'];
+  const r2 = await buildPlayerCopies(files.filter((f) => f.path !== 'boot.js.br'), read, async () => {});
+  assert.deepEqual(r2.made.map((f) => f.path), ['main.js']);
+  assert.deepEqual(r2.kept.map((k) => k.path), ['art.js.br']);
+});
+
+test('every file left with a map is listed, past fifty, and each file is read once', async () => {
+  const store = { 'index.html': '<script src="a0.js" integrity="sha384-x"></script>' };
+  for (let i = 0; i < 60; i++) store[`a${i}.js`] = `var a${i} = 1;` + MAP;
+  const html = '<!doctype html>' + Array.from({ length: 60 }, (_, i) => `<script src="a${i}.js" integrity="sha384-x"></script>`).join('');
+  store['index.html'] = html;
+  const { files, read } = project(store);
+  let reads = 0;
+  const r = await buildPlayerCopies(files, async (p) => { reads++; return read(p); }, async () => {});
+  assert.equal(r.kept.length, 60);
+  assert.equal(reads, files.length);
+  const plan = await planPlayerCopies(files, async (p) => Buffer.from(store[p]).toString());
+  assert.equal(plan.kept.length, 60);
 });
