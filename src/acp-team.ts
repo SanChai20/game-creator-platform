@@ -34,8 +34,8 @@ export interface Limits { maxRounds: number; maxRework: number; timeoutMin: numb
  *  STALL_MIN), up to a day by default. */
 export const DEFAULT_LIMITS: Limits = { maxRounds: 12, maxRework: 2, timeoutMin: 1440, maxConsults: 16 };
 export const LIMIT_RANGE: Record<keyof Limits, [number, number]> = { maxRounds: [1, 50], maxRework: [0, 5], timeoutMin: [2, 1440], maxConsults: [1, 60] };
-/** Limits a team stored before LIMITS_REV had a 20-minute default and a 120-minute ceiling: they move to the new default. */
-export const LIMITS_REV = 2;
+/** Limits a team stored before LIMITS_REV had a 20-minute default: a team still on it moves to the new default. */
+export const LIMITS_REV = 2, OLD_DEFAULT_TIMEOUT_MIN = 20;
 /** A running task whose member showed no sign of work (no agent output, progress, question or answer) for this long is
  *  taken to be stuck and ends. The lead's bridge checks in on long tasks well before this (acp-bridge PATROL_MS). */
 export const STALL_MIN = 60;
@@ -118,6 +118,12 @@ export interface Task {
   clarifications: Clarification[];
   /** The last sign of work the hub saw from its member's agent while it ran (its output), for stall detection. */
   activeAt?: number;
+  /** The activeAt last written to storage: a hub that restarts reads that one, so it is written every ACTIVITY_SAVE_MS
+   *  while the task shows signs of work (each message moves activeAt; the write is due by this one). */
+  activeSavedAt?: number;
+  /** The agent session the member runs the task in (its bridge says so when it starts it, from 2.3.1): only output in
+   *  that session counts as work on the task. Absent: any output of the member counts (older bridges). */
+  sessionId?: string;
   /** The member's last word on how far it is (task_progress); sent to the views, not a report. */
   progress?: { pct?: number; message: string; updatedAt: number };
   /** Tasks that must be approved before this one starts (it waits as `waiting_deps` until then). */
@@ -277,9 +283,10 @@ export function loadTeam(raw: unknown): Team {
   if (Number.isFinite(r.consultRounds)) t.consultRounds = Number(r.consultRounds);
   if (typeof r.paused === 'string') t.paused = r.paused;
   t.limits = cleanLimits(r.limits as any);
-  // limits from before LIMITS_REV: the old 20-minute task limit (120 at most) cut long tasks off mid-work
+  // limits from before LIMITS_REV: the old default 20-minute task limit cut long tasks off mid-work, so a team still on it
+  // moves to the new default. A limit the creator chose (any other value) is theirs and stays.
   if (r.limitsRev !== LIMITS_REV) {
-    if (t.limits.timeoutMin <= 120) {
+    if (t.limits.timeoutMin === OLD_DEFAULT_TIMEOUT_MIN) {
       t.limits.timeoutMin = DEFAULT_LIMITS.timeoutMin;
       for (const x of t.tasks) if (OPEN.has(x.status)) x.deadline = Math.max(x.deadline, (x.startedAt ?? x.queuedAt ?? x.createdAt) + t.limits.timeoutMin * 60_000);
     }
@@ -709,7 +716,7 @@ export function resolveMember(team: Team, live: Live[], raw: unknown): string | 
  * when the task needs none and the member handed it in with task_submit, it is approved at once, and the tasks waiting
  * on it move (advanceDependencies). Anything else ends it, and blocks the tasks waiting on it.
  */
-export function taskUpdate(team: Team, fromKey: string, u: { taskId?: unknown; status?: unknown; result?: any; note?: unknown }, now: number): Task | null {
+export function taskUpdate(team: Team, fromKey: string, u: { taskId?: unknown; status?: unknown; result?: any; note?: unknown; sessionId?: unknown }, now: number): Task | null {
   const task = team.tasks.find((x) => x.id === String(u.taskId || ''));
   if (!task || task.to !== fromKey || !ACTIVE.has(task.status)) return null;
   const st = String(u.status || '');
@@ -722,6 +729,7 @@ export function taskUpdate(team: Team, fromKey: string, u: { taskId?: unknown; s
       // When the task waited in the bridge's local queue (>= 1s), start its full execution budget from actual start
       if (task.queuedAt !== undefined && now - task.queuedAt >= 1000) task.deadline = Math.max(task.deadline, execDl);
     }
+    if (typeof u.sessionId === 'string' && /^[\w.:-]{1,128}$/.test(u.sessionId)) task.sessionId = u.sessionId;
     return task;
   }
   if (!['done', 'blocked', 'failed', 'cancelled', 'timeout'].includes(st)) return null;
@@ -1128,7 +1136,6 @@ export function taskProgress(team: Team, fromKey: string, args: { taskId?: unkno
   const message = cleanLine(args.message, 300);
   if (!message) return null;
   const pct = Number(args.pct);
-  task.activeAt = now;
   task.progress = { message, updatedAt: now, ...(args.pct !== undefined && args.pct !== null && Number.isFinite(pct) ? { pct: Math.max(0, Math.min(100, Math.round(pct))) } : {}) };
   return task;
 }
@@ -1136,15 +1143,23 @@ export function taskProgress(team: Team, fromKey: string, args: { taskId?: unkno
 /** How often a task's activity is written down (and shown): the stall check needs minutes, not every message. */
 export const ACTIVITY_SAVE_MS = 120_000;
 /** Output from a member's agent: a sign its running task is being worked on. True when that is worth saving now. */
-export function taskActivity(team: Team, fromKey: string, now: number): boolean {
+export function taskActivity(team: Team, fromKey: string, now: number, sessionId?: unknown): boolean {
   let save = false;
   for (const x of team.tasks) {
     if (x.to !== fromKey || x.status !== 'running') continue;
-    const was = x.activeAt || 0;
-    x.activeAt = now;
-    if (now - was >= ACTIVITY_SAVE_MS) save = true;
+    // another session of the same agent (a chat of its own, a consult) says nothing about this task
+    if (x.sessionId && typeof sessionId === 'string' && sessionId !== x.sessionId) continue;
+    if (markActive(x, now)) save = true;
   }
   return save;
+}
+/** A sign of work on a task: its clock moves, and true when the last write of it is ACTIVITY_SAVE_MS old (the caller
+ *  saves the team, so a hub that restarts reads a recent time, not the first one of a long run of steady output). */
+export function markActive(task: Task, now: number): boolean {
+  task.activeAt = now;
+  if (now - (task.activeSavedAt || 0) < ACTIVITY_SAVE_MS) return false;
+  task.activeSavedAt = now;
+  return true;
 }
 
 /**

@@ -855,12 +855,16 @@ test('the hub (Task 2.2): consults reach each member and their answers the views
   const rep = got(codex, 'clarification_reply')[0];
   assert.deepEqual([rep.taskId, rep.clarificationId, rep.answer, rep.by], [task.id, q.clarification.id, 'Red', 'claude']);
   assert.ok(rep.deadline >= Date.now() + T.CLARIFY_EXTEND_MIN * 60_000 - 1000);
-  // progress goes to the views without being written
+  // progress goes to the views at once, and is written with the task's activity: the first report now, the next ones
+  // only once ACTIVITY_SAVE_MS has passed (so a restarted hub still sees a task that keeps reporting)
   const { st } = { st: h.ctx.storage };
-  const puts = st.data.get('team:' + place);
   await msg(codex, { type: 'task_progress', taskId: task.id, message: 'Half way', pct: 50 });
   assert.deepEqual(got(page, 'teams').at(-1).teams[0].tasks[0].progress.message, 'Half way');
-  assert.equal(st.data.get('team:' + place), puts, 'not written for progress');
+  assert.equal(st.data.get('team:' + place).tasks[0].progress.message, 'Half way', 'written: its activity was due');
+  const puts = st.data.get('team:' + place);
+  await msg(codex, { type: 'task_progress', taskId: task.id, message: 'Nearly', pct: 80 });
+  assert.equal(got(page, 'teams').at(-1).teams[0].tasks[0].progress.message, 'Nearly');
+  assert.equal(st.data.get('team:' + place), puts, 'not written again so soon');
   // the creator answers a second question on the page
   await msg(codex, { type: 'task_clarify', id: 'q3', taskId: task.id, question: 'Size?' });
   await msg(page, { type: 'team', place, op: 'reply_clarification', task: task.id, answer: '64 px' });
@@ -1541,4 +1545,54 @@ test('limits stored before the long-task change move to the new default once; a 
   T.configure(back, l, { op: 'limits', limits: { timeoutMin: 90 } }, NOW);
   assert.equal(T.loadTeam(JSON.parse(JSON.stringify(back))).limits.timeoutMin, 90, 'the creator\'s own choice is kept');
   assert.ok(t1);
+});
+
+test('steady output keeps a task alive across a hub restart: its activity is written every few minutes, not once', () => {
+  for (const [label, every, alive] of [['every minute', 1, true], ['every 3 minutes', 3, true], ['silent', 0, false]]) {
+    const { team, l } = setup();
+    const t1 = T.dispatch(team, l, 'claude', { to: 'codex', task: 'translate' }, NOW).task;
+    T.taskUpdate(team, 'codex', { taskId: t1.id, status: 'running', sessionId: 's-task' }, NOW);
+    let saved = JSON.parse(JSON.stringify(team));
+    for (let m = 1; m <= 70; m++) {
+      if (!every || m % every) continue;
+      if (T.taskActivity(team, 'codex', NOW + m * 60_000, 's-task')) saved = JSON.parse(JSON.stringify(team));
+    }
+    const at = NOW + 71 * 60_000;
+    // the hub that kept running, and one started again from what was written
+    const hot = T.sweep(team, l, at).tasks.length === 0;
+    const cold = T.loadTeam(saved);
+    const coldAlive = T.sweep(cold, l, at).tasks.length === 0;
+    assert.equal(hot, alive, label + ': running hub');
+    assert.equal(coldAlive, alive, label + ': restarted hub');
+  }
+  // progress reports are written on the same clock
+  const { team, l } = setup();
+  const t2 = T.dispatch(team, l, 'claude', { to: 'codex', task: 'x' }, NOW).task;
+  T.taskUpdate(team, 'codex', { taskId: t2.id, status: 'running' }, NOW);
+  const p = T.taskProgress(team, 'codex', { taskId: t2.id, message: 'halfway' }, NOW + 50 * 60_000);
+  assert.equal(T.markActive(p, NOW + 50 * 60_000), true, 'due: the hub saves it');
+  assert.equal(T.markActive(p, NOW + 50 * 60_000 + 1000), false);
+});
+
+test('only output in the task\'s own session counts as work on it: another session of the agent does not hide a stuck task', () => {
+  const { team, l } = setup();
+  const t1 = T.dispatch(team, l, 'claude', { to: 'codex', task: 'x' }, NOW).task;
+  T.taskUpdate(team, 'codex', { taskId: t1.id, status: 'running', sessionId: 's-task' }, NOW);
+  assert.equal(t1.sessionId, 's-task');
+  for (const m of [20, 40, 60]) T.taskActivity(team, 'codex', NOW + m * 60_000, 's-chat');
+  assert.deepEqual(T.sweep(team, l, NOW + 61 * 60_000).tasks.map((x) => x.id), [t1.id], 'stuck, whatever the other session said');
+  // a bridge from before 2.3.1 names no session: any output of the member counts, as before
+  const t2 = T.dispatch(team, l, 'claude', { to: 'gemini', task: 'y' }, NOW).task;
+  T.taskUpdate(team, 'gemini', { taskId: t2.id, status: 'running' }, NOW);
+  T.taskActivity(team, 'gemini', NOW + 40 * 60_000, 's-any');
+  assert.deepEqual(T.sweep(team, l, NOW + 61 * 60_000).tasks, []);
+});
+
+test('the long-task change moves only the old 20-minute default; a limit the creator chose stays', () => {
+  const { team } = setup();
+  const old = (min) => { const o = JSON.parse(JSON.stringify(team)); delete o.limitsRev; o.limits.timeoutMin = min; return T.loadTeam(o).limits.timeoutMin; };
+  assert.equal(old(20), 1440);
+  assert.equal(old(90), 90);
+  assert.equal(old(120), 120);
+  assert.equal(old(2), 2);
 });
