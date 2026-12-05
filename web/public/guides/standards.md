@@ -57,7 +57,7 @@ Templates: [cover](/guides/cover-template.png) · [safe area on a phone](/guides
 - On the game page the poster starts at 16:10 and stretches next to the listing panel on wider screens. After Play, the inline game viewport uses 16:9.
 - Use the centre of the image for the main subject. The template marks a conservative composition area: x 30% to 80%, y 12% to 86%. Especially narrow panels may crop further.
 
-**Do:** Design a cover with a clear silhouette and room for cropping. Check the 16:10 and 21:9 crops, the game page and sign-in art at narrow and wide widths, and the 48 px search thumbnail.
+**Do:** Design a cover with a clear silhouette and room for cropping. Make it text-free art, with no title or other lettering baked in: the store renders the title itself in the player's language, so one cover serves all six languages. Check the 16:10 and 21:9 crops, the game page and sign-in art at narrow and wide widths, and the 48 px search thumbnail.
 
 **Don't:** Place faces or lettering near a crop edge. Put essential information only in the image. Rely on the verification screenshot for the live store cover.
 
@@ -75,10 +75,11 @@ More: [game-metadata.md#cover-image](/guides/game-metadata.md#cover-image)
 
 **Where:** Every place the cover appears, in the player's platform language.
 
+- Recommended: a text-free cover. The store renders the localized title itself, so a cover without words works in every language and needs no per-language covers.
 - A cover that shows words (the title) should have one cover per listing language with those words in it: update_project covers {en, zh, zh-TW, ja, ko, es}.
 - A language without its own cover shows the main cover.
 
-**Do:** Keep the cover free of words if you will not make one per language.
+**Do:** Keep the cover free of words; it is the simplest way to serve all six languages with one image.
 
 **Don't:** Machine-translate the game's own name when the game keeps it in one language.
 
@@ -261,10 +262,10 @@ More: [standards.md#no-trailer](/guides/standards.md#no-trailer)
 **Where:** The platform uses the cover for thumbnails, including the 48 px-wide 16:10 search suggestions. The store supplies the title and the platform supplies the Home Screen icon.
 
 - Design the cover around a simple, recognisable subject that reads at thumbnail size.
-- Put the game's logo or title art on the cover and the game's own title screen only.
+- Put the game's logo or title art on the game's own title screen. The cover is best without it (the store renders the title); if you put title art on the cover anyway, give it a cover per language.
 - The platform provides its own splash and HearthCade brand assets.
 
-**Do:** Keep title art inside the cover's safe area.
+**Do:** Keep any title art on the cover inside its safe area.
 
 **Don't:** Ship icon sets, favicons or manifest icons for the store.
 
@@ -554,7 +555,7 @@ More: [services.md#friends-invites-and-presence](/guides/services.md#friends-inv
 **Where:** The game itself, and every listing surface.
 
 - Read GCP.lang at start and open in it when the game has that language; GCP.onLang(fn) for a switch mid-game (the game is never restarted).
-- Give the store listing (title, tagline, description, controls) in all 6 platform languages (en, zh, zh-TW, ja, ko, es), plus a localized cover when the cover contains words.
+- Give the store listing (title, tagline, description, controls) in all 6 platform languages (en, zh, zh-TW, ja, ko, es), and a text-free cover (recommended) so one image serves every language, or a localized cover per language when the cover contains words.
 
 **Do:** Use the names the game itself uses in each language.
 

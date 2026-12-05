@@ -51,7 +51,7 @@ export const STANDARDS = [
       'On the game page the poster starts at 16:10 and stretches next to the listing panel on wider screens. After Play, the inline game viewport uses 16:9.',
       `Use the centre of the image for the main subject. The template marks a conservative composition area: x ${COVER.safe.x0 * 100}% to ${COVER.safe.x1 * 100}%, y ${Math.round(COVER.safe.y0 * 100)}% to ${Math.round(COVER.safe.y1 * 100)}%. Especially narrow panels may crop further.`,
     ],
-    do: ['Design a cover with a clear silhouette and room for cropping.', `Check the ${N.card.aspect} and ${N.card.wide_aspect} crops, the game page and sign-in art at narrow and wide widths, and the ${N.card.search_thumb_width} px search thumbnail.`],
+    do: ['Design a cover with a clear silhouette and room for cropping.', 'Make it text-free art, with no title or other lettering baked in: the store renders the title itself in the player\'s language, so one cover serves all six languages.', `Check the ${N.card.aspect} and ${N.card.wide_aspect} crops, the game page and sign-in art at narrow and wide widths, and the ${N.card.search_thumb_width} px search thumbnail.`],
     dont: ['Place faces or lettering near a crop edge.', 'Put essential information only in the image.', 'Rely on the verification screenshot for the live store cover.'],
     required: `A designed 16:9 cover image (${COVER.width}x${COVER.height} recommended, at least ${COVER.min_width}x${COVER.min_height}, png/jpg/webp under 2 MB) set with update_project {cover} (release rule store_cover).`,
     enforced: 'publish refuses a version without a designed cover meeting size and 16:9 aspect rules (rule store_cover). update_project rejects covers that fail image size/shape validation.',
@@ -60,8 +60,8 @@ export const STANDARDS = [
   {
     id: 'cover-languages', area: 'store', title: 'A cover per language',
     where: 'Every place the cover appears, in the player\'s platform language.',
-    spec: ['A cover that shows words (the title) should have one cover per listing language with those words in it: update_project covers {en, zh, zh-TW, ja, ko, es}.', 'A language without its own cover shows the main cover.'],
-    do: ['Keep the cover free of words if you will not make one per language.'], dont: ['Machine-translate the game\'s own name when the game keeps it in one language.'],
+    spec: ['Recommended: a text-free cover. The store renders the localized title itself, so a cover without words works in every language and needs no per-language covers.', 'A cover that shows words (the title) should have one cover per listing language with those words in it: update_project covers {en, zh, zh-TW, ja, ko, es}.', 'A language without its own cover shows the main cover.'],
+    do: ['Keep the cover free of words; it is the simplest way to serve all six languages with one image.'], dont: ['Machine-translate the game\'s own name when the game keeps it in one language.'],
     required: `Complete plain-text store listings (title, tagline, description, controls) in all 6 platform languages: en, zh, zh-TW, ja, ko, es (release rule listing_languages). Per-language covers (update_project {covers}) remain recommended when the cover shows text.`,
     enforced: 'publish refuses a version missing any of the 6 platform listing languages or plain-text fields (rule listing_languages).',
     checks: [], guide: '/guides/game-metadata.md#the-store-listing-in-every-language',
@@ -168,8 +168,8 @@ export const STANDARDS = [
   {
     id: 'no-icons', area: 'not-offered', title: 'Icons, logos and title art',
     where: `The platform uses the cover for thumbnails, including the ${N.card.search_thumb_width} px-wide ${N.card.aspect} search suggestions. The store supplies the title and the platform supplies the Home Screen icon.`,
-    spec: ['Design the cover around a simple, recognisable subject that reads at thumbnail size.', 'Put the game\'s logo or title art on the cover and the game\'s own title screen only.', 'The platform provides its own splash and HearthCade brand assets.'],
-    do: ['Keep title art inside the cover\'s safe area.'], dont: ['Ship icon sets, favicons or manifest icons for the store.'],
+    spec: ['Design the cover around a simple, recognisable subject that reads at thumbnail size.', 'Put the game\'s logo or title art on the game\'s own title screen. The cover is best without it (the store renders the title); if you put title art on the cover anyway, give it a cover per language.', 'The platform provides its own splash and HearthCade brand assets.'],
+    do: ['Keep any title art on the cover inside its safe area.'], dont: ['Ship icon sets, favicons or manifest icons for the store.'],
     enforced: 'game_standards check warns when the game draws the platform\'s name, and notes icon files.', checks: ['platform-logo', 'unused-store-files'], guide: '/guides/standards.md#no-icons',
   },
   {
@@ -359,7 +359,7 @@ export const STANDARDS = [
   {
     id: 'localization', area: 'game', title: 'Languages in the game',
     where: 'The game itself, and every listing surface.',
-    spec: ['Read GCP.lang at start and open in it when the game has that language; GCP.onLang(fn) for a switch mid-game (the game is never restarted).', 'Give the store listing (title, tagline, description, controls) in all 6 platform languages (en, zh, zh-TW, ja, ko, es), plus a localized cover when the cover contains words.'],
+    spec: ['Read GCP.lang at start and open in it when the game has that language; GCP.onLang(fn) for a switch mid-game (the game is never restarted).', 'Give the store listing (title, tagline, description, controls) in all 6 platform languages (en, zh, zh-TW, ja, ko, es), and a text-free cover (recommended) so one image serves every language, or a localized cover per language when the cover contains words.'],
     do: ['Use the names the game itself uses in each language.'], dont: ['Override a language the player picked in the game\'s own settings.'],
     required: `The store listing in all 6 platform languages: en, zh, zh-TW, ja, ko, es (release rule listing_languages). Which languages the game itself offers is its own choice.`,
     enforced: 'publish refuses a version missing any of the 6 platform listing languages; metadata warns when GCP.lang is never read.', checks: [], guide: '/guides/game-metadata.md#languages',

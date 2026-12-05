@@ -31,7 +31,7 @@ Build metadata is versioned with the code on purpose: a version that adds Japane
 | 8 | `players` | How many people play, and how |
 | 9 | `content` | The platform's age rating |
 
-Other fields (`session_minutes`, `accessibility`, `progress`, and localized per-language `covers` when the cover contains title text) are recommended: they complete the At a glance panel and localize cover typography. When a required field, cover, or language listing is missing, `publish` refuses with `409 metadata_incomplete`, `409 cover_missing` / `409 cover_invalid`, or `409 listing_untranslated`. Rolling back to an earlier version is never blocked. An admin can turn the requirement off with the `metadata_required` setting.
+Other fields (`session_minutes`, `accessibility`, `progress`, and localized per-language `covers` when the cover contains title text; a text-free cover needs none) are recommended: they complete the At a glance panel and localize cover typography. When a required field, cover, or language listing is missing, `publish` refuses with `409 metadata_incomplete`, `409 cover_missing` / `409 cover_invalid`, or `409 listing_untranslated`. Rolling back to an earlier version is never blocked. An admin can turn the requirement off with the `metadata_required` setting.
 
 ## Genre
 
@@ -182,7 +182,9 @@ So a game in English and Chinese is shown in Chinese to a player whose platform 
 
 ### Covers and other images with text
 
-The cover is the shared artwork for the game's listing. When it shows text, such as the game's name, you can supply additional covers by language:
+**Recommended: a text-free cover.** Make the cover artwork without the game's name or other lettering baked in. The store renders the title itself, in the player's language, next to or over the cover, so one text-free cover works for all six platform languages and you never make per-language covers. This is a recommendation, not a requirement.
+
+The cover is the shared artwork for the game's listing. When it does show text, such as the game's name, you can supply additional covers by language:
 
 ```json
 update_project { "project": "…", "cover": "cover-en.jpg", "covers": { "zh": "cover-zh.jpg", "zh-TW": "cover-zh.jpg", "ja": "cover-ja.jpg" } }
@@ -195,7 +197,7 @@ The game page's Languages table shows, for each language, whether the store page
 
 ### Cover image
 
-One master cover supplies the home spotlight, game cards and detail, search, the library, login and registration art on both sites, share previews, and Creator Console project and skill listings. **Publishing requires a designed 16:9 cover** set via `update_project {cover}`. For artwork with text, add optional localized covers via `update_project {covers}`.
+One master cover supplies the home spotlight, game cards and detail, search, the library, login and registration art on both sites, share previews, and Creator Console project and skill listings. **Publishing requires a designed 16:9 cover** set via `update_project {cover}`. Text-free art is recommended, since the store renders the localized title; for artwork with text, add optional localized covers via `update_project {covers}`.
 
 ![Cover template with the composition area and fixed crop guides]({{ORIGIN}}/guides/cover-template.png)
 
@@ -213,7 +215,7 @@ One master cover supplies the home spotlight, game cards and detail, search, the
 How to lay it out:
 
 - Centre the main subject and leave space around it. Keep faces and lettering away from the edges.
-- Keep essential words in the listing fields so players can read them at every artwork size. Use optional localized covers when lettering is part of the design.
+- Keep words in the listing fields, not in the art: the store shows the title in the player's language at every artwork size. Text-free art is recommended; use optional localized covers when lettering is part of the design.
 - Check the 16:10 and 21:9 crops, the narrow and wide game and sign-in layouts, and a 48 px search thumbnail. At thumbnail size, prioritise a recognisable silhouette.
 
 `update_project` answers with `cover_check`, which reports the image size and validation findings. The platform takes a verification screenshot for reports and for supported fallback art in older listings.
