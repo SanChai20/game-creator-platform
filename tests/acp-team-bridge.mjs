@@ -1667,3 +1667,22 @@ test('patrol: while members work and its turn has ended, the lead is checked in 
   assert.equal(await lead.patrol(), false);
   assert.equal(core.prompts.length, 3);
 });
+
+test('a task names the session it runs in; the lead takes no message while a member is still starting', async () => {
+  const core = fakeCore();
+  core.sessions.set('s1', { sessionId: 's1', attached: true, running: false });
+  core.prompt = async () => ({ stopReason: 'end_turn' });
+  const m = new TeamAgent(core, { patrol: false }); m.sid = 's1';
+  m.onHub({ type: 'team_state', you: 'codex', role: 'member', team: view([]) });
+  m.onHub({ type: 'task', task: tk('tk1', 'queued', { deadline: Date.now() + 60_000 }), now: Date.now() });
+  await until(() => core.sent.some((x) => x.type === 'task_update' && x.status === 'running'), 3000, 'running');
+  assert.equal(core.sent.find((x) => x.type === 'task_update' && x.status === 'running').sessionId, 's1', 'the hub counts only this session\'s output');
+  const lead = new TeamAgent(fakeCore(), { patrol: false });
+  const team = view([]);
+  lead.onHub({ type: 'team_state', you: 'claude', role: 'lead', team: { ...team, members: team.members.map((x) => x.key === 'codex' ? { ...x, name: 'Art', ready: false } : x) } });
+  assert.match(lead.mayPrompt('s-lead', false), /Wait until Art finishes starting/);
+  lead.onHub({ type: 'team_state', you: 'claude', role: 'lead', team });
+  assert.equal(lead.mayPrompt('s-lead', false), null, 'every member ready: the message goes');
+  lead.onHub({ type: 'team_state', you: 'claude', role: 'lead', team: { ...team, members: team.members.map((x) => x.key === 'codex' ? { ...x, online: false, ready: false } : x) } });
+  assert.equal(lead.mayPrompt('s-lead', false), null, 'a member that is away does not hold the lead');
+});

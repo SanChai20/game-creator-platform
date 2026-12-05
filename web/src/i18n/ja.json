@@ -4918,5 +4918,7 @@
   "A safety net only: a task keeps running while its agent works, and the lead checks in on long tasks. One that shows no sign of work for an hour is stopped as stuck.": "安全のための上限です。エージェントが作業している限りタスクは続き、リーダーが長いタスクを定期的に確認します。1 時間まったく動きがないタスクは停止したものとみなして止めます。",
   "Longest a task may run (minutes, 1440 = 24 h)": "タスクの最長実行時間（分、1440 = 24 時間）",
   "Last sign of work": "最後の作業の兆候",
-  "Wait until {names} finish starting, then send.": "{names} の起動が終わってから送信してください。"
+  "Wait until {names} finish starting, then send.": "{names} の起動が終わってから送信してください。",
+  "Could not end this agent's earlier access. Try again in a minute.": "このエージェントの以前のアクセスを終了できませんでした。1 分後にもう一度お試しください。",
+  "The machine is disconnected, but ending its agents' access has not finished. It is retried automatically: check again in a minute.": "このコンピューターは切断されましたが、エージェントのアクセスの終了はまだ完了していません。自動的に再試行されます。1 分後に確認してください。"
 }

@@ -564,7 +564,9 @@ const MachinesSkeleton = () => (
 
 function Machines({ ov, reload }: { ov: Overview; reload: () => void }) {
   const { busy, act } = useAct();
-  const remove = (id: string) => act('rm' + id, async () => { await api(`/acp/links/${encodeURIComponent(id)}`, { method: 'DELETE' }); reload(); }, t('Disconnected. Its agents stopped.', '已断开连接，它的智能体已停止。'));
+  // "done" only once every agent's access has ended; if that is still being retried, the message says so and the list
+  // shows the machine gone anyway (it cannot connect again)
+  const remove = (id: string) => act('rm' + id, async () => { try { await api(`/acp/links/${encodeURIComponent(id)}`, { method: 'DELETE' }); } finally { reload(); } }, t('Disconnected. Its agents stopped.', '已断开连接，它的智能体已停止。'));
   return (
     <Card title={t('Connected computers', '已连接的电脑')} aside={ov.links.length ? num(ov.links.length) : undefined}>
       {ov.links.length ? ov.links.map((l) => (
@@ -1219,6 +1221,8 @@ function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff,
   const startingHold = starting.length ? t('Wait until {names} finish starting, then send.', '等 {names} 启动完成后再发送。', { names: starting.map(memberName).join(', ') }) : null;
   useEffect(() => { if (!member) setStepIn(false); }, [member]);
   const send = async (blocks: any[]) => {
+    // every way in (the message box, the queue, the welcome page's suggestions) waits for the members to start
+    if (startingHold) { toast(startingHold, true); return false; }
     const id = s?.sessionId || await newSession();
     if (!id) return false;
     atBottom.current = true;
@@ -1262,14 +1266,15 @@ function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff,
   useEffect(() => { if (!queue.length) return; const i = setInterval(() => { if (sending.current && Date.now() - sending.current >= 15000) kick((n) => n + 1); }, 5000); return () => clearInterval(i); }, [queue.length]);
   useEffect(() => {
     // a member's pane is read-only: what was queued waits until the creator steps in (the bridge would refuse it)
-    if (!queue.length || s?.running || asks.length || b.status !== 'ready' || loading || readOnly) return;
+    // and the lead's waits while a member is still starting: it goes out once they all have
+    if (!queue.length || s?.running || asks.length || b.status !== 'ready' || loading || readOnly || startingHold) return;
     if (sending.current && Date.now() - sending.current < 15000) return;
     const next = (urgent.current && queue.find((x) => x.id === urgent.current)) || (paused ? null : queue[0]);
     if (!next) return;
     urgent.current = null; sending.current = Date.now();
     setQueue((q) => q.filter((x) => x.id !== next.id));
     void send(next.blocks);
-  }, [queue, sid, s?.running, asks.length, b.status, loading, readOnly, paused, tick]);
+  }, [queue, sid, s?.running, asks.length, b.status, loading, readOnly, paused, tick, startingHold]);
   const sendNow = (id: string) => { urgent.current = id; if (s?.running) cancel(b.info.id, s.sessionId); else setQueue((q) => [...q]); };
   // only with a message box to take it back into (a read-only member's pane has none)
   const editQueued = (it: Queued) => { if (!fill.current) return; setQueue((q) => q.filter((x) => x.id !== it.id)); fill.current(it.blocks); };
@@ -1324,7 +1329,7 @@ function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff,
           {loading && <HistoryLoading />}
           {!loading && (!s || !items.length) && b.status === 'ready' && authNeeded === null && !failure && (member
             ? <div className="wb-welcome"><AgentMark id={b.info.agentId || ''} name={agentTitle(b)} size="l" /><h2>{t('{name} works for {lead}', '{name} 为 {lead} 工作', { name: memberName(tm!.me), lead: memberName(tm!.lead) })}</h2><p className="mute">{t('Tasks from the lead show up here as they run. Talk to the lead to get work done; step in here to adjust something yourself.', '主导派发的任务会在这里实时显示。要推进工作请与主导对话；需要亲自调整时可在这里临时介入。')}</p></div>
-            : <Welcome b={b} onPick={(text) => void send([{ type: 'text', text }])} busy={creating} />)}
+            : <Welcome b={b} onPick={(text) => void send([{ type: 'text', text }])} busy={creating || !!startingHold} />)}
           {!loading && rows.map((it, i) => (
             <Fragment key={it.key}>
               {it.kind !== 'user' && it.kind !== 'end' && it.kind !== 'notice' && (i === 0 || rows[i - 1].kind === 'user') && <div className="wb-who"><AgentMark id={b.info.agentId || ''} name={agentTitle(b)} size="xs" /><b>{agentTitle(b)}</b></div>}

@@ -108,10 +108,36 @@ function grantApi(env: Env): OAuthHelpers {
   return api;
 }
 
-/** A bridge's run ends: it is marked stopped, and its access to HearthCade's tools (its OAuth grant) ends with it. */
-async function revokeBridgeGrant(env: Env, bridgeId: string, userId: string) {
-  const row = await env.DB.prepare('UPDATE acp_bridges SET stopped_at = COALESCE(stopped_at, ?) WHERE id = ? AND user_id = ? RETURNING grant_id').bind(now(), bridgeId, userId).first<{ grant_id: string | null }>();
-  if (row?.grant_id) await grantApi(env).revokeGrant(row.grant_id, userId).catch(() => {});
+/**
+ * A bridge's run ends: it is marked stopped, and its access to HearthCade's tools (its OAuth grant) ends with it. True
+ * once the grant is revoked (or it had none); false when revoking failed, in which case the row stays marked as not
+ * revoked and retryAcpRevokes tries again every minute. `linkId`: only a run of that paired machine (a machine stops
+ * its own runs, never another machine's of the same account).
+ */
+export async function revokeBridgeGrant(env: Env, bridgeId: string, userId: string, linkId?: string): Promise<boolean> {
+  const row = await env.DB.prepare(`UPDATE acp_bridges SET stopped_at = COALESCE(stopped_at, ?) WHERE id = ? AND user_id = ?${linkId ? ' AND link_id = ?' : ''} RETURNING grant_id, grant_revoked_at`)
+    .bind(now(), bridgeId, userId, ...(linkId ? [linkId] : [])).first<{ grant_id: string | null; grant_revoked_at: number | null }>();
+  if (!row?.grant_id || row.grant_revoked_at) return true;
+  try { await grantApi(env).revokeGrant(row.grant_id, userId); }
+  catch { return false; }
+  await env.DB.prepare('UPDATE acp_bridges SET grant_revoked_at = ? WHERE id = ? AND grant_id = ?').bind(now(), bridgeId, row.grant_id).run();
+  return true;
+}
+/** A disconnected machine's live connections close (its bridges, on the hub). True once the hub did it. */
+async function dropLinkNow(env: Env, userId: string, linkId: string): Promise<boolean> {
+  if (env.ACP) { try { await acpHub(env, userId).dropLink(linkId); } catch { return false; } }
+  await env.DB.prepare('UPDATE acp_links SET dropped_at = ? WHERE id = ? AND dropped_at IS NULL').bind(now(), linkId).run();
+  return true;
+}
+/** Revokes and disconnections that failed are tried again (every minute, from the scheduled handler), a few at a time,
+ *  until none is left. */
+export async function retryAcpRevokes(env: Env, max = 25): Promise<{ grants: number; links: number; left: number }> {
+  let grants = 0, links = 0, left = 0;
+  const bs = await env.DB.prepare('SELECT id, user_id FROM acp_bridges WHERE stopped_at IS NOT NULL AND grant_id IS NOT NULL AND grant_revoked_at IS NULL ORDER BY stopped_at LIMIT ?').bind(max).all<{ id: string; user_id: string }>();
+  for (const b of bs.results) if (await revokeBridgeGrant(env, b.id, b.user_id)) grants++; else left++;
+  const ls = await env.DB.prepare('SELECT id, user_id FROM acp_links WHERE revoked_at IS NOT NULL AND dropped_at IS NULL ORDER BY revoked_at LIMIT ?').bind(max).all<{ id: string; user_id: string }>();
+  for (const l of ls.results) if (await dropLinkNow(env, l.user_id, l.id)) links++; else left++;
+  return { grants, links, left };
 }
 
 // ----- machine endpoints (the bridge): /acp/v1 -------------------------------------------------------------------------
@@ -174,9 +200,12 @@ export function acpMachine(exchange: TokenExchange) {
     }
     // a bridge's id is its own (it makes it at random): an id another account holds is turned away, never taken over,
     // and the same bridge starting again gives up the access it had before (its grant is revoked, not left behind)
-    const prior = await c.env.DB.prepare('SELECT user_id, grant_id FROM acp_bridges WHERE id = ?').bind(bridgeId).first<{ user_id: string; grant_id: string | null }>();
-    if (prior && prior.user_id !== user.id) throw new AppError(409, 'That bridge id is in use. Start the bridge again.', 'busy');
-    if (prior?.grant_id) await c.env.OAUTH_PROVIDER.revokeGrant(prior.grant_id, user.id).catch(() => {});
+    // A run belongs to the machine that started it: the same id from another paired machine of the account is turned
+    // away too (one machine never takes over, or ends, another's run)
+    const prior = await c.env.DB.prepare('SELECT user_id, link_id FROM acp_bridges WHERE id = ?').bind(bridgeId).first<{ user_id: string; link_id: string }>();
+    if (prior && (prior.user_id !== user.id || prior.link_id !== link.id)) throw new AppError(409, 'That bridge id is in use. Start the bridge again.', 'busy');
+    // its old access must be gone before the row that names it is replaced
+    if (prior && !(await revokeBridgeGrant(c.env, bridgeId, user.id, link.id))) throw new AppError(503, 'Could not end this agent\'s earlier access. Try again in a minute.', 'busy');
     const agent = clean(p.agent, 60) || 'Agent', host = clean(p.host, 60) || link.host;
     if (p.starter === true) {
       // a starter only starts agents (each asks for its own access when it starts), so it gets no access of its own
@@ -211,7 +240,11 @@ export function acpMachine(exchange: TokenExchange) {
     // the machine may have been disconnected while the access was being issued: then the access goes too
     const still = await c.env.DB.prepare('SELECT 1 FROM acp_links WHERE id = ? AND revoked_at IS NULL').bind(link.id).first();
     if (!still) {
-      if (grantId) await c.env.OAUTH_PROVIDER.revokeGrant(grantId, user.id).catch(() => {});
+      // kept as a stopped run whose access is still to be revoked: retryAcpRevokes finishes it if this attempt fails
+      if (grantId) {
+        await c.env.DB.prepare('INSERT OR REPLACE INTO acp_bridges (id, link_id, user_id, grant_id, agent, cwd, created_at, stopped_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind(bridgeId, link.id, user.id, grantId, agent, clean(p.cwd, 300) || null, now(), now()).run();
+        await revokeBridgeGrant(c.env, bridgeId, user.id, link.id);
+      }
       throw new AppError(401, 'This machine\'s connection was removed or has expired. Run the command again to connect it.', 'unauthenticated');
     }
     await c.env.DB.batch([
@@ -233,9 +266,10 @@ export function acpMachine(exchange: TokenExchange) {
   });
 
   r.post('/bridges/:id/stop', async (c) => {
-    const { user } = await linkBySecret(c.env, c.req.raw);
-    await revokeBridgeGrant(c.env, c.req.param('id'), user.id);
-    return c.json({ ok: true }, 200, noStore);
+    // only a run of this machine; its access ends now, or (if that failed) within minutes, retried by the scheduler
+    const { link, user } = await linkBySecret(c.env, c.req.raw);
+    const done = await revokeBridgeGrant(c.env, c.req.param('id'), user.id, link.id);
+    return c.json({ ok: true, revoked: done }, done ? 200 : 202, noStore);
   });
 
   // 4. The bridge's end of the relay.
@@ -312,9 +346,14 @@ acpApi.delete('/links/:id', async (c) => {
   const u = creatorOnly(c), id = c.req.param('id');
   const r = await c.env.DB.prepare('UPDATE acp_links SET revoked_at = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL').bind(now(), id, u.id).run();
   if (!r.meta.changes) throw notFound('That machine is not connected.');
-  const bridges = await c.env.DB.prepare('SELECT id FROM acp_bridges WHERE link_id = ? AND stopped_at IS NULL').bind(id).all<{ id: string }>();
-  for (const b of bridges.results) await revokeBridgeGrant(c.env, b.id, u.id);
-  if (c.env.ACP) await acpHub(c.env, u.id).dropLink(id).catch(() => {});
+  // every run of the machine, and any whose access is still to be revoked; then its live connections close. Only when
+  // all of that finished is it reported done: what failed is retried every minute (retryAcpRevokes), and the hub closes
+  // a revoked machine's connections at its next check anyway
+  const bridges = await c.env.DB.prepare('SELECT id FROM acp_bridges WHERE link_id = ? AND (stopped_at IS NULL OR (grant_id IS NOT NULL AND grant_revoked_at IS NULL))').bind(id).all<{ id: string }>();
+  let ok = true;
+  for (const b of bridges.results) if (!(await revokeBridgeGrant(c.env, b.id, u.id, id))) ok = false;
+  if (!(await dropLinkNow(c.env, u.id, id))) ok = false;
+  if (!ok) throw new AppError(503, 'The machine is disconnected, but ending its agents\' access has not finished. It is retried automatically: check again in a minute.', 'pending');
   return c.json({ ok: true });
 });
 
@@ -536,7 +575,7 @@ export class AcpHub extends DurableObject<Env> {
     if (m.type === 'teams' || m.type === 'team_error' || m.type === 'welcome' || m.type === 'bridges') return;
     if (m.type === 'team_op_reply') return;
     // a member's agent wrote something: its running task is being worked on (what the stall check goes by)
-    if (m.type === 'update') await this.noteActivity(t);
+    if (m.type === 'update') await this.noteActivity(t, m.sessionId);
     const to = typeof m.to === 'string' ? m.to : null;
     delete m.to; m.b = t.id;
     const out = JSON.stringify(m);
@@ -562,10 +601,23 @@ export class AcpHub extends DurableObject<Env> {
     if (!uid) return;
     const user = await userById(this.env, uid);
     if (!user || user.status !== 'active' || !user.creator) { await this.closeAccount(); return; }
+    await this.checkRuns();
     const views = this.views();
     if (!views.length) return;
     const live = new Set((await this.env.DB.prepare('SELECT id FROM sessions WHERE user_id = ? AND expires_at > ?').bind(uid, now()).all<{ id: string }>()).results.map((r) => r.id));
     for (const v of views) if (!v.t.login || !live.has(v.t.login)) this.retire(v.ws, CLOSE.signedOut, 'Signed out');
+  }
+  /** Each agent's run and its machine's pairing, checked again: a run that was stopped, or a machine disconnected in the
+   *  console, closes here even if closing it at the time failed. Returns how many closed. */
+  async checkRuns(): Promise<number> {
+    const runs = this.bridges();
+    if (!runs.length) return 0;
+    const ids = runs.map((b) => b.t.id);
+    const gone = new Set((await this.env.DB.prepare('SELECT b.id FROM acp_bridges b LEFT JOIN acp_links l ON l.id = b.link_id WHERE b.id IN (SELECT value FROM json_each(?)) AND (b.stopped_at IS NOT NULL OR l.id IS NULL OR l.revoked_at IS NOT NULL)').bind(JSON.stringify(ids)).all<{ id: string }>()).results.map((r) => r.id));
+    const drop = runs.filter((b) => gone.has(b.t.id));
+    for (const b of drop) this.retire(b.ws, 4401, 'This machine was disconnected.');
+    if (drop.length) { this.announce(); await this.syncTeams(drop.map((b) => teamPlace(b.t.link, b.t.meta))).catch(() => {}); }
+    return drop.length;
   }
   /** Signing out in a browser closes that sign-in's pages at once. */
   async closeLogin(login: string): Promise<number> {
@@ -645,11 +697,11 @@ export class AcpHub extends DurableObject<Env> {
   }
   /** Output from an agent's session: a sign that the task it runs is moving. Written down every few minutes, not per
    *  message; a task with none for Team.STALL_MIN minutes ends as stuck (the sweep). */
-  private async noteActivity(t: Tag) {
+  private async noteActivity(t: Tag, sessionId: unknown) {
     const place = teamPlace(t.link, t.meta), key = memberKey(t.meta);
     if (!place || !key) return;
     const team = await this.team(place);
-    if (Team.taskActivity(team, key, Date.now())) { await this.saveTeam(place, team); await this.publish([place]); }
+    if (Team.taskActivity(team, key, Date.now(), sessionId)) { await this.saveTeam(place, team); await this.publish([place]); }
   }
   /** The agents connected now in a place, as the rules see them. Sockets closing in this turn, and bridges that went quiet
    *  (a computer asleep leaves its socket behind for a while), are left out. */
@@ -778,8 +830,10 @@ export class AcpHub extends DurableObject<Env> {
       return;
     }
     if (m.type === 'task_progress') {
-      // often, and only for the views: shown at once, written with the team's next change
-      if (Team.taskProgress(team, me, m, now)) await this.publish([place]);
+      // often: shown at once, and written down with the task's activity (every few minutes), so a hub that restarts
+      // still sees a task that keeps reporting as alive
+      const task = Team.taskProgress(team, me, m, now);
+      if (task) { if (Team.markActive(task, now)) await this.saveTeam(place, team); await this.publish([place]); }
       return;
     }
     if (m.type === 'task_clarify') {

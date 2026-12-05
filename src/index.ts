@@ -71,7 +71,7 @@ import { giftCleanupStmts } from './gifts';
 import { ensurePicks, oldPicksStmt, runJob } from './rankings';
 import { engagementStmt, graduate, tuneStmts } from './store-quality';
 import { desktop } from './desktop';
-import { acpApi, acpCleanupStmts, acpMachine, acpRegistry, BRIDGE_FILE } from './acp';
+import { acpApi, acpCleanupStmts, acpMachine, acpRegistry, BRIDGE_FILE, retryAcpRevokes } from './acp';
 import { serveInstaller } from '../acp-bridge/install/fill.mjs';
 export { GameRoom } from './room';
 export { Matchmaker } from './matchmaker';
@@ -835,6 +835,8 @@ const handler = {
     // every minute: who is playing what, plus stuck/orphaned pipeline jobs reconciliation
     job('playing', () => refreshCatalog(env, false));
     job('pipeline reconcile', () => reconcilePipelineJobs(env, env.PUBLIC_ORIGIN || 'https://hearthcade.com'));
+    // every minute too: Workbench agents' access that failed to end when their run stopped or their machine was disconnected (src/acp.ts)
+    job('workbench revokes', () => retryAcpRevokes(env));
     if (event.cron === MINUTE_CRON) return;
     // every 10 minutes: how players stick with each game and New shelf graduation (src/store-quality.ts), then trending
     // scores (which weigh that engagement), then today's picks (chosen at the first run of each UTC day, from those scores)

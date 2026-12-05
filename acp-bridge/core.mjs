@@ -672,7 +672,7 @@ export class BridgeCore {
       if (!prompt.length) return done(undefined, { code: -32602, message: 'Empty message.' });
       const intervene = params._intervene === true;
       const why = this.team?.mayPrompt(sid, intervene);
-      if (why) return done(undefined, { code: -32603, message: why, readOnly: true });
+      if (why) return done(undefined, { code: -32603, message: why, ...(this.team?.role === 'member' ? { readOnly: true } : { waitMembers: true }) });
       const { _intervene, prompt: _p, sessionId: _s, ...rest } = params; void _intervene; void _p; void _s;
       const r = await this.prompt(sid, prompt, this.team ? this.team.beforePrompt(sid, prompt, { intervene }) : prompt, { by: from, intervene, params: rest });
       if (r.error) return done(undefined, { ...(r.error.rpc || { code: -32603, message: String(r.error.message || r.error), log: this.stderr.slice(-12) }), recorded: true });
