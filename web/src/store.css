@@ -130,7 +130,8 @@
 /* One size for every slide: switching picks never moves the page. The card has a fixed height on wide screens and a
    fixed art frame plus a fixed copy block when stacked; a long title shrinks (--title-em) and then clamps to two or
    three lines, the blurb to two or three, and the buttons sit on the block's floor. */
-.pl-stage { container-type: inline-size; --stage-pad: clamp(28px, 4.4vw, 72px); }
+/* Switching slides rearranges the text inside the stage; keep it out of scroll anchoring so the page never jumps. */
+.pl-stage { container-type: inline-size; --stage-pad: clamp(28px, 4.4vw, 72px); overflow-anchor: none; }
 .pl-stage .copy { display: flex; flex-direction: column; justify-content: center; overflow: hidden; }
 .pl-stage .kicker { flex-wrap: nowrap; overflow: hidden; flex: none; }
 .pl-stage .kicker span { display: block; flex: 0 1 auto; min-width: 0; line-height: 34px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
