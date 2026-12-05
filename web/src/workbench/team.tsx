@@ -5,7 +5,7 @@
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ago, locale, num, t } from '../lib';
-import { Button, Segmented, Switch } from '../ui';
+import { Button, Notice, Segmented, Switch } from '../ui';
 import { Markdown } from './render';
 import { adoptConsult, cancelConsult, openQuestion, replyClarification, restart, reviewTask, setContract, setRisk, taskActive, taskOpen, teamOp, turnOpen, type BridgeState, type Clarification, type ConsultThread, type TaskMetrics, type Team, type TeamMember, type TeamTask } from './store';
 
@@ -90,6 +90,25 @@ export const keyName = (team: Team, key: string) => memberName(team.members.find
 /** Teams worth showing as teams: two or more agents connected in the folder. */
 export const shownTeams = (teams: Team[]) => teams.filter((x) => x.members.filter((m) => m.online).length >= 2);
 
+/** The long-task change moved this team's task limit to 24 hours: it says so, with the limit now and the way back, until
+ *  the creator keeps it or sets the limits. */
+export function LimitsNotice({ team }: { team: Team }) {
+  const n = team.limitsNotice;
+  if (!n) return null;
+  const now = team.limits.timeoutMin;
+  return (
+    <Notice tone="info" title={t('Task limit is now {min} minutes', '任务时限现在是 {min} 分钟', { min: num(now) })}
+      actions={<>
+        <Button size="sm" onClick={() => teamOp(team.place, 'limits_seen', {})}>{t('Keep it', '保持不变')}</Button>
+        {n.from !== null && n.from !== now && <Button size="sm" variant="ghost" onClick={() => teamOp(team.place, 'limits', { limits: { ...team.limits, timeoutMin: n.from } })}>{t('Set back to {min} minutes', '改回 {min} 分钟', { min: num(n.from) })}</Button>}
+      </>}>
+      {n.from !== null
+        ? t('Long tasks were being stopped at the old {from}-minute default, so this team\'s limit was raised to {min} minutes (24 hours). Tasks still stop when they show no sign of work for an hour. You can set it back, or to any value, in the team settings.', '长任务常在旧的 {from} 分钟默认时限被中止，所以这个团队的时限已提高到 {min} 分钟（24 小时）。连续一小时没有动静的任务仍会被停止。你可以改回原值，或在团队设置中改成任意值。', { from: num(n.from), min: num(now) })
+        : t('Long tasks used to be stopped at a 20-minute default, so this team\'s limit was raised to {min} minutes (24 hours). Tasks still stop when they show no sign of work for an hour. If you had chosen a shorter limit, set it again in the team settings.', '长任务过去常在 20 分钟默认时限被中止，所以这个团队的时限已提高到 {min} 分钟（24 小时）。连续一小时没有动静的任务仍会被停止。如果你之前设置过更短的时限，请在团队设置中重新设置。', { min: num(now) })}
+    </Notice>
+  );
+}
+
 // ----- the side list: the lead first, its members under it --------------------------------------------------------
 export function TeamPaused({ team }: { team: Team }) {
   if (!team.paused) return null;
@@ -127,13 +146,14 @@ export function TeamSettings({ team, onClose }: { team: Team; onClose: () => voi
       <section className="stack">
         <h3 className="wb-set-h">{t('Limits', '护栏')}</h3>
         <p className="dim fs-sm">{t('Agents handing work to each other can go round in circles and use up your plan. When a limit is reached, the team pauses and asks you.', '智能体之间相互派单可能陷入循环、消耗额度。达到上限时，团队会暂停并等你决定。')}</p>
+        <LimitsNotice team={team} />
         <div className="wb-limits">
           <label className="stack s"><span className="fs-sm">{t('Tasks per message to the lead', '每条消息最多派单数')}</span><input className="input" type="number" min={1} max={50} value={typed.maxRounds} aria-invalid={limits.maxRounds === null} onChange={(e) => setLimits({ maxRounds: e.target.value })} /></label>
           <label className="stack s"><span className="fs-sm">{t('Times a task may be redone', '单个任务最多返工次数')}</span><input className="input" type="number" min={0} max={5} value={typed.maxRework} aria-invalid={limits.maxRework === null} onChange={(e) => setLimits({ maxRework: e.target.value })} /></label>
           <label className="stack s"><span className="fs-sm" title={t('A safety net only: a task keeps running while its agent works, and the lead checks in on long tasks. One that shows no sign of work for an hour is stopped as stuck.', '仅作兜底：只要智能体还在干活，任务就会一直运行，主导会定期巡检长任务；连续一小时没有任何动静的任务会被视为卡住并停止。')}>{t('Longest a task may run (minutes, 1440 = 24 h)', '单个任务最长时限（分钟，1440 = 24 小时）')}</span><input className="input" type="number" min={2} max={1440} value={typed.timeoutMin} aria-invalid={limits.timeoutMin === null} onChange={(e) => setLimits({ timeoutMin: e.target.value })} /></label>
           <label className="stack s"><span className="fs-sm">{t('Consult questions per message to the lead', '每条消息最多咨询次数')}</span><input className="input" type="number" min={1} max={60} value={typed.maxConsults} aria-invalid={limits.maxConsults === null} onChange={(e) => setLimits({ maxConsults: e.target.value })} /></label>
         </div>
-        {!valid && <p className="fs-sm bad">{t('Use whole numbers: tasks 1 to 50, redos 0 to 5, minutes 2 to 120, consult questions 1 to 60.', '请填写整数：派单 1 到 50，返工 0 到 5，分钟 2 到 120，咨询 1 到 60。')}</p>}
+        {!valid && <p className="fs-sm bad">{t('Use whole numbers: tasks 1 to 50, redos 0 to 5, minutes 2 to 1440, consult questions 1 to 60.', '请填写整数：派单 1 到 50，返工 0 到 5，分钟 2 到 1440，咨询 1 到 60。')}</p>}
         <div className="row"><Button size="sm" onClick={() => valid && teamOp(team.place, 'limits', { limits })} disabled={!valid || same}>{t('Save limits', '保存护栏')}</Button></div>
       </section>
     </div>

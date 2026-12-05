@@ -34,8 +34,9 @@ export interface Limits { maxRounds: number; maxRework: number; timeoutMin: numb
  *  STALL_MIN), up to a day by default. */
 export const DEFAULT_LIMITS: Limits = { maxRounds: 12, maxRework: 2, timeoutMin: 1440, maxConsults: 16 };
 export const LIMIT_RANGE: Record<keyof Limits, [number, number]> = { maxRounds: [1, 50], maxRework: [0, 5], timeoutMin: [2, 1440], maxConsults: [1, 60] };
-/** Limits a team stored before LIMITS_REV had a 20-minute default: a team still on it moves to the new default. */
-export const LIMITS_REV = 2, OLD_DEFAULT_TIMEOUT_MIN = 20;
+/** Limits a team stored before LIMITS_REV had a 20-minute default: a team still on it moves to the new default, and is
+ *  told so (limitsNotice) so its creator can set the limit back. Rev 2 moved it without telling: rev 3 adds the notice. */
+export const LIMITS_REV = 3, OLD_DEFAULT_TIMEOUT_MIN = 20;
 /** A running task whose member showed no sign of work (no agent output, progress, question or answer) for this long is
  *  taken to be stuck and ends. The lead's bridge checks in on long tasks well before this (acp-bridge PATROL_MS). */
 export const STALL_MIN = 60;
@@ -186,6 +187,9 @@ export interface Team {
   ops?: Record<string, OpRecord>;
   /** Which defaults its limits were set under (LIMITS_REV); absent on a team from before. */
   limitsRev?: number;
+  /** The long-task change moved this team's task limit (from: what it was, null when unknown): shown until the creator
+   *  sets the limits or dismisses it. */
+  limitsNotice?: { from: number | null; at: number };
 }
 /** An agent connected now, as the hub knows it. `ready`: its agent has started (false while it downloads, starts, or after it exited). */
 export interface Live { bridge: string; key: string; agent: string; agentId: string; caps: string[]; team: boolean; at: number; ready?: boolean }
@@ -285,11 +289,17 @@ export function loadTeam(raw: unknown): Team {
   t.limits = cleanLimits(r.limits as any);
   // limits from before LIMITS_REV: the old default 20-minute task limit cut long tasks off mid-work, so a team still on it
   // moves to the new default. A limit the creator chose (any other value) is theirs and stays.
-  if (r.limitsRev !== LIMITS_REV) {
+  if (r.limitsNotice && typeof r.limitsNotice === 'object') t.limitsNotice = { from: Number.isFinite(r.limitsNotice.from) ? Number(r.limitsNotice.from) : null, at: Number(r.limitsNotice.at) || 0 };
+  if (r.limitsRev === undefined || r.limitsRev === null) {
     if (t.limits.timeoutMin === OLD_DEFAULT_TIMEOUT_MIN) {
       t.limits.timeoutMin = DEFAULT_LIMITS.timeoutMin;
       for (const x of t.tasks) if (OPEN.has(x.status)) x.deadline = Math.max(x.deadline, (x.startedAt ?? x.queuedAt ?? x.createdAt) + t.limits.timeoutMin * 60_000);
+      t.limitsNotice = { from: OLD_DEFAULT_TIMEOUT_MIN, at: Date.now() };
     }
+  } else if (Number(r.limitsRev) < 3 && t.limits.timeoutMin === DEFAULT_LIMITS.timeoutMin && !t.limitsNotice) {
+    // moved by rev 2, which did not say so: whether it was the old default is no longer known, so the notice says only
+    // that the limit is now 24 hours and how to change it
+    t.limitsNotice = { from: null, at: Date.now() };
   }
   t.limitsRev = LIMITS_REV;
   if (r.offlineSince && typeof r.offlineSince === 'object') t.offlineSince = { ...r.offlineSince };
@@ -1148,7 +1158,8 @@ export function taskActivity(team: Team, fromKey: string, now: number, sessionId
   for (const x of team.tasks) {
     if (x.to !== fromKey || x.status !== 'running') continue;
     // another session of the same agent (a chat of its own, a consult) says nothing about this task
-    if (x.sessionId && typeof sessionId === 'string' && sessionId !== x.sessionId) continue;
+    // (once the task names its session, output that names none, or another, is not counted either)
+    if (x.sessionId && sessionId !== x.sessionId) continue;
     if (markActive(x, now)) save = true;
   }
   return save;
@@ -1290,7 +1301,8 @@ export function configure(team: Team, live: Live[], op: Record<string, unknown>,
       if (team.lead === key) { team.lead = null; team.leadAuto = false; }
       return true;
     }
-    case 'limits': team.limits = cleanLimits(op.limits as any, team.limits); return true;
+    case 'limits': team.limits = cleanLimits(op.limits as any, team.limits); delete team.limitsNotice; return true;
+    case 'limits_seen': delete team.limitsNotice; return true;
     case 'resume': unpause(team); return true;
     case 'goal': team.board.goal = cleanText(op.goal, 1000); return true;
     case 'board_contract': {
@@ -1426,7 +1438,7 @@ export interface TeamView {
   place: string; active: boolean; lead: string | null; epoch: number;
   members: { key: string; name: string; agent: string; agentId: string; role: string; preset: string; scope: string[]; readonly: boolean; prefs?: Prefs; caps: string[]; online: boolean; bridge: string | null; canTeam: boolean; ready: boolean; executorBlocked?: { reason: string; since: number; taskId?: string } }[];
   board: Team['board']; tasks: Task[]; rounds: number; paused: string | null; limits: Limits;
-  consults: ConsultThread[]; consultRounds: number;
+  consults: ConsultThread[]; consultRounds: number; limitsNotice?: { from: number | null; at: number };
 }
 export function view(place: string, team: Team, live: Live[]): TeamView {
   const keys = [...team.order.filter((k) => live.some((l) => l.key === k)), ...team.order.filter((k) => !live.some((l) => l.key === k))];
@@ -1437,6 +1449,6 @@ export function view(place: string, team: Team, live: Live[]): TeamView {
       return { key: k, name: m.name, agent: agentName(team, k, live), agentId: l?.agentId || k, role: m.role, preset: m.preset, scope: m.scope, readonly: m.readonly === true, ...(m.prefs ? { prefs: m.prefs } : {}), caps: l?.caps || [], online: !!l, bridge: l?.bridge || null, canTeam: !!l?.team, ready: !!l && isReady(l), ...(blk ? { executorBlocked: blk } : {}) };
     }),
     board: team.board, tasks: team.tasks, rounds: team.rounds, paused: team.paused, limits: team.limits,
-    consults: team.consults, consultRounds: team.consultRounds,
+    consults: team.consults, consultRounds: team.consultRounds, ...(team.limitsNotice ? { limitsNotice: team.limitsNotice } : {}),
   };
 }

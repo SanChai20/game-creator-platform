@@ -1580,6 +1580,9 @@ test('only output in the task\'s own session counts as work on it: another sessi
   T.taskUpdate(team, 'codex', { taskId: t1.id, status: 'running', sessionId: 's-task' }, NOW);
   assert.equal(t1.sessionId, 's-task');
   for (const m of [20, 40, 60]) T.taskActivity(team, 'codex', NOW + m * 60_000, 's-chat');
+  // nor output that names no session at all, once the task has one
+  for (const m of [30, 50]) T.taskActivity(team, 'codex', NOW + m * 60_000);
+  T.taskActivity(team, 'codex', NOW + 55 * 60_000, null);
   assert.deepEqual(T.sweep(team, l, NOW + 61 * 60_000).tasks.map((x) => x.id), [t1.id], 'stuck, whatever the other session said');
   // a bridge from before 2.3.1 names no session: any output of the member counts, as before
   const t2 = T.dispatch(team, l, 'claude', { to: 'gemini', task: 'y' }, NOW).task;
@@ -1595,4 +1598,29 @@ test('the long-task change moves only the old 20-minute default; a limit the cre
   assert.equal(old(90), 90);
   assert.equal(old(120), 120);
   assert.equal(old(2), 2);
+});
+
+test('a team whose task limit the long-task change moved is told so, with the way back, until the creator chooses', () => {
+  const { team, l } = setup();
+  const load = (rev, min, extra = {}) => { const o = JSON.parse(JSON.stringify(team)); if (rev === undefined) delete o.limitsRev; else o.limitsRev = rev; o.limits.timeoutMin = min; Object.assign(o, extra); return T.loadTeam(o); };
+  const moved = load(undefined, 20);
+  assert.equal(moved.limits.timeoutMin, 1440);
+  assert.equal(moved.limitsNotice.from, 20, 'it says what the limit was');
+  assert.equal(T.view('p', moved, l).limitsNotice.from, 20, 'and the page sees it');
+  assert.equal(load(undefined, 90).limitsNotice, undefined, 'a limit the creator chose was not moved: nothing to say');
+  // moved by the earlier release, which did not say so: told now, without claiming what it was
+  const rev2 = load(2, 1440);
+  assert.deepEqual([rev2.limits.timeoutMin, rev2.limitsNotice.from], [1440, null]);
+  assert.equal(load(2, 90).limitsNotice, undefined);
+  assert.equal(load(3, 1440).limitsNotice, undefined, 'a team already on this release is not told again');
+  // saved and loaded again it stays, until the creator keeps the limit or sets one
+  const again = T.loadTeam(JSON.parse(JSON.stringify(moved)));
+  assert.equal(again.limitsNotice.from, 20);
+  assert.equal(T.configure(again, l, { op: 'limits_seen' }, NOW), true);
+  assert.equal(again.limitsNotice, undefined);
+  assert.equal(T.loadTeam(JSON.parse(JSON.stringify(again))).limitsNotice, undefined, 'dismissed for good');
+  const back = T.loadTeam(JSON.parse(JSON.stringify(moved)));
+  assert.equal(T.configure(back, l, { op: 'limits', limits: { ...back.limits, timeoutMin: 20 } }, NOW), true);
+  assert.equal(back.limits.timeoutMin, 20); assert.equal(back.limitsNotice, undefined);
+  assert.equal(T.loadTeam(JSON.parse(JSON.stringify(back))).limits.timeoutMin, 20, 'set back, it is not moved again');
 });
