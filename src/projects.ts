@@ -25,7 +25,7 @@ import { parseAchievements } from './achievements.js';
 import { parseFunnel } from './events.js';
 // @ts-ignore plain JS module shared with the tests
 import { apiFindings, deviceIssues, syntaxFindings } from './device-checks.js';
-import { isDebugMap, wantsMinify } from './player-build.js';
+import { hasInlineMap, isDebugMap, pinnedScripts, wantsMinify } from './player-build.js';
 import { buildCompat, type Compat, type CompatIssue } from '../web/src/compat';
 import { buildControls, type TouchControls } from '../web/src/touch-controls';
 import { buildMeta, genreTags, genresOf, normGenre, GENRES, type Genre, type MetaIssue, type MetaRecord } from '../web/src/gamemeta';
@@ -295,7 +295,7 @@ export interface Manifest {
   /** gcp.json "publish": { "minify": true }: players get minified copies of the game's own scripts (src/player-build.js). */
   minify?: boolean;
   /** The player copies made for this version by the pipeline: their paths and sizes, and when they were written. */
-  min?: { at: number; files: { path: string; size: number }[]; saved: number; skipped: number };
+  min?: { at: number; files: { path: string; size: number }[]; saved: number; skipped: number; kept?: { path: string; why: string }[] };
 }
 
 export function defaultImports(origin: string): Record<string, string> {
@@ -644,6 +644,15 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
   // and gcp.json "publish": { "minify": true } has the game's own scripts minified for players.
   const maps = files.filter((f) => isDebugMap(f.path)).map((f) => f.path);
   if (maps.length) warn({ message: `${maps.length === 1 ? 'This debug source map is' : `These ${maps.length} debug source maps are`} kept in the version but never served to players: ${maps.slice(0, 5).join(', ')}${maps.length > 5 ? ' …' : ''}.`, hint: 'Players cannot download them, so the original source in them stays yours; in the preview the game\'s owner still gets them for the browser\'s developer tools. Nothing to do. To keep them out of the version too, delete them from the workspace.' });
+  // Inline source maps (//# sourceMappingURL=data:…) carry the original source inside the file: players get copies
+  // without them, except where the bytes must stay as uploaded (an integrity hash pins the file, or it is brotli).
+  const inline = [...texts].filter(([f, src]) => /\.(?:m?js|cjs|css)(?:\.(?:gz|br))?$/i.test(f) && !f.startsWith('server/') && hasInlineMap(src)).map(([f]) => f);
+  if (inline.length) {
+    const pinned = pinnedScripts([...texts].filter(([f]) => /\.html?$/i.test(f)).map(([path, text]) => ({ path, text })));
+    const stuck = inline.filter((f) => pinned.has(f) || /\.br$/i.test(f)), cleaned = inline.filter((f) => !stuck.includes(f));
+    if (stuck.length) warn({ file: stuck[0], message: `${stuck.length === 1 ? 'This file carries' : `These ${stuck.length} files carry`} an inline source map (your original source) and must reach players byte for byte (an integrity hash pins ${stuck.length === 1 ? 'it' : 'them'}, or ${stuck.length === 1 ? 'it is' : 'they are'} brotli-compressed): ${stuck.slice(0, 5).join(', ')}${stuck.length > 5 ? ' …' : ''}.`, hint: 'Rebuild without inline source maps (esbuild --sourcemap=external or none, Vite build.sourcemap false or true, tsc without inlineSourceMap), and update any integrity hash, or players can read the original source.' });
+    if (cleaned.length) warn({ message: `${cleaned.length === 1 ? 'This file carries' : `These ${cleaned.length} files carry`} an inline source map (your original source): ${cleaned.slice(0, 5).join(', ')}${cleaned.length > 5 ? ' …' : ''}. Players get ${cleaned.length === 1 ? 'it' : 'them'} without it.`, hint: 'Nothing to do: the version keeps the file as uploaded and players get a copy without the map. To keep the map out of the version too, build without inline source maps.' });
+  }
   const pub = gcpRaw.publish && typeof gcpRaw.publish === 'object' && !Array.isArray(gcpRaw.publish) ? gcpRaw.publish as Record<string, unknown> : null;
   if (gcpRaw.publish !== undefined && (!pub || (pub.minify !== undefined && typeof pub.minify !== 'boolean'))) err({ file: 'gcp.json', message: 'publish must be an object like { "minify": true }.', hint: '"publish": { "minify": true } has the platform minify the game\'s own scripts for players; the version keeps them as uploaded.' });
   else if (pub?.minify === true) {
@@ -771,7 +780,8 @@ export function publicVersion(v: Version, origin: string) {
     meta: parseJson<Manifest>(v.manifest, {} as Manifest).meta ?? null,
     controls: parseJson<Manifest>(v.manifest, {} as Manifest).controls ?? null,
     // gcp.json "publish": { "minify": true }: the scripts players get minified (src/player-build.js)
-    minified: ((m) => (m ? { files: m.files.map((f) => f.path), bytes_saved: m.saved, left_as_uploaded: m.skipped } : null))(parseJson<Manifest>(v.manifest, {} as Manifest).min),
+    // and every version: the files players get without inline source maps, and those that still carry one (to rebuild)
+    player_copies: ((m) => (m ? { files: m.files.map((f) => f.path), bytes_saved: m.saved, not_minified: m.skipped, inline_maps_left: m.kept || [] } : null))(parseJson<Manifest>(v.manifest, {} as Manifest).min),
   };
 }
 

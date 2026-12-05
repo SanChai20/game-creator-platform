@@ -118,7 +118,7 @@ async function filesIntact(env: Env, v: Version): Promise<string | null> {
     cursor = (l as { cursor?: string }).cursor;
   }
   for (const p of want.keys()) if (!seen.has(p) && problems.length < 5) problems.push(`${p}: missing`);
-  // the minified copies players are served instead (src/player-build.js): exactly the ones the pipeline recorded
+  // the player copies served instead (minified, or without inline source maps; src/player-build.js): exactly the ones the pipeline recorded
   const min = parseJson<{ min?: { at: number; files: { path: string; size: number }[] } }>(v.manifest, {}).min;
   if (min?.files?.length) {
     const copies = new Map(min.files.map((f) => [f.path, f])), cprefix = `pv/${v.project_id}/${v.n}/`, cseen = new Set<string>();

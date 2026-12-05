@@ -92,9 +92,10 @@ async function makePlayerCopies(env: Env, v: Version): Promise<void> {
   const files = parseJson<{ path: string; size: number }[]>(v.files, []);
   const r = await buildPlayerCopies(files,
     async (path: string) => { const o = await env.FILES.get(verKey(v.project_id, v.n, path)); return o ? new Uint8Array(await o.arrayBuffer()) : null; },
-    async (path: string, bytes: Uint8Array) => { await env.FILES.put(playerKey(v.project_id, v.n, path), bytes, { httpMetadata: { contentType: fileType(path) } }); });
+    async (path: string, bytes: Uint8Array) => { await env.FILES.put(playerKey(v.project_id, v.n, path), bytes, { httpMetadata: { contentType: fileType(path) } }); },
+    { minify: wantsMinify(parseJson(v.manifest, {})) });
   const m = parseJson<Record<string, unknown>>(v.manifest, {});
-  m.min = { at: now(), files: r.made, saved: r.saved, skipped: r.skipped.length };
+  m.min = { at: now(), files: r.made, saved: r.saved, skipped: r.skipped.length, kept: r.kept.slice(0, 50) };
   await env.DB.prepare('UPDATE versions SET manifest = ? WHERE project_id = ? AND n = ?').bind(JSON.stringify(m), v.project_id, v.n).run();
 }
 
@@ -112,13 +113,12 @@ async function runPreview(env: Env, job: PersistedJob, p: Project, v: Version, c
     await ctx.markStep('preview_event');
     return { ok, detail: v.stage || '' };
   }
-  // gcp.json "publish": { "minify": true }: the minified copies players get, made before anything serves this version
+  // What players download (src/player-build.js), made before anything serves this version: every version's scripts and
+  // stylesheets without inline source maps, and with gcp.json "publish": { "minify": true } the game's own scripts minified
   if (!ctx.hasStep('player_copies')) {
-    if (wantsMinify(parseJson(v.manifest, {}))) {
-      await stage(env, v, 'deploying', 'Minifying the scripts players download');
-      await makePlayerCopies(env, v);
-      v = (await getVersion(env, p.id, v.n)) || v;
-    }
+    await stage(env, v, 'deploying', wantsMinify(parseJson(v.manifest, {})) ? 'Minifying the scripts players download' : 'Preparing the files players download');
+    await makePlayerCopies(env, v);
+    v = (await getVersion(env, p.id, v.n)) || v;
     await ctx.markStep('player_copies');
   }
   await ctx.checkpoint({ stage: 'deploying' });

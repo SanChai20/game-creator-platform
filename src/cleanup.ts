@@ -62,7 +62,7 @@ export async function purgeOldVersions(env: Env, max = 20): Promise<string[]> {
   const out: string[] = [];
   for (const r of rows.results) {
     try {
-      // the version's files, and the minified copies players were served (src/player-build.js)
+      // the version's files, and the player copies served in their place (src/player-build.js)
       for (const prefix of [`v/${r.project_id}/${r.n}/`, `pv/${r.project_id}/${r.n}/`]) {
         let cursor: string | undefined;
         do {

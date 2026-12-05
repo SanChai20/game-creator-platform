@@ -8,7 +8,11 @@
 //   2. With gcp.json "publish": { "minify": true }, the game's own JavaScript is minified for players. The version keeps
 //      the files as uploaded (pull_version, diff_versions, merges and the release checks see them); the minified copies
 //      sit beside it under pv/<project>/<version>/ and the game host serves them in their place. Verification plays the
-//      copies, so what is verified is what players get. Inline source maps go with the minifying.
+//      copies, so what is verified is what players get.
+//   3. Inline source maps (//# sourceMappingURL=data:…, the original source inside the script itself) are taken out of
+//      what players get, with or without minify, by the same player copies. A file whose bytes must stay as uploaded (an
+//      integrity hash pins it, or a .br file) cannot be cleaned: the static check and the version's report name it, to be
+//      rebuilt without the map.
 //
 // Plain JavaScript so the pipeline, the static checks and node tests share it.
 import { parse } from 'acorn';
@@ -141,38 +145,74 @@ export function pinnedScripts(pages) {
   return out;
 }
 
+// Inline source maps: //# sourceMappingURL=data:… in a script (/*# … */ in a stylesheet) carries the original source
+// inside the file itself, so hiding .map files does not hide it. Every published version is checked for them, minify or not.
+export const MAX_SCAN_FILE = 16 * 1024 * 1024;   // a larger file is not read: listed as left unchecked
+export const MAX_SCAN_TOTAL = 64 * 1024 * 1024;  // what one version reads looking for inline maps
+const INLINE_MAP = /[#@][ \t]*sourceMappingURL[ \t]*=[ \t]*data:/;
+const INLINE_MAP_LINE = /^[ \t]*(?:\/\/[#@][ \t]*sourceMappingURL[ \t]*=[ \t]*data:[^\r\n]*|\/\*[#@][ \t]*sourceMappingURL[ \t]*=[ \t]*data:[\s\S]*?\*\/)[ \t]*(?:\r?\n|$)/gm;
+export const hasInlineMap = (text) => INLINE_MAP.test(String(text || ''));
+/** The text without its inline source map comments; still matching hasInlineMap when one is not on a line of its own. */
+export const stripInlineMaps = (text) => String(text).replace(INLINE_MAP_LINE, '');
+/** The files checked for inline maps: every script and stylesheet players can download (server code never is). */
+export const scanned = (files) => files.filter((f) => /\.(?:m?js|cjs|css)(?:\.gz|\.br)?$/i.test(f.path) && !/^server\//.test(f.path) && f.size > 0);
+
 /**
  * Makes the player copies of one version. read(path) gives a file's bytes (Uint8Array), write(path, bytes) stores a copy.
- * Returns the copies made ({ path, size }), the files left as they were and why, and the bytes saved.
+ * Always: a script or stylesheet with an inline source map gets a copy without it. With minify (gcp.json "publish":
+ * { "minify": true }): the game's own scripts get minified copies. Returns the copies made ({ path, size }), the scripts
+ * not minified and why, the files players still get with an inline map (or that could not be checked) and why, and the
+ * bytes saved.
  */
-export async function buildPlayerCopies(files, read, write) {
-  const made = [], skipped = [];
-  let total = 0, saved = 0;
+export async function buildPlayerCopies(files, read, write, { minify = true } = {}) {
+  const made = [], skipped = [], kept = [];
+  let total = 0, scanTotal = 0, saved = 0;
   const pages = [];
   for (const f of files) if (/\.html?$/i.test(f.path) && f.size <= MAX_FILE) { const b = await read(f.path); if (b) pages.push({ path: f.path, text: dec.decode(b) }); }
   const pinned = pinnedScripts(pages);
-  for (const f of candidates(files)) {
-    if (pinned.has(f.path)) { skipped.push({ path: f.path, why: 'pinned by an integrity hash' }); continue; }
-    if (total + f.size > MAX_TOTAL) { skipped.push({ path: f.path, why: 'over the amount one version minifies' }); continue; }
-    total += f.size;
-    const gz = /\.gz$/i.test(f.path);
-    let bytes = await read(f.path);
-    if (!bytes) { skipped.push({ path: f.path, why: 'missing' }); continue; }
-    if (gz) {
-      // counted at its inflated size, against both limits
-      try { bytes = await gunzipAtMost(bytes, Math.min(MAX_FILE, MAX_TOTAL - (total - f.size))); } catch { skipped.push({ path: f.path, why: 'not valid gzip' }); continue; }
-      if (!bytes) { skipped.push({ path: f.path, why: 'too large once inflated' }); total -= f.size; continue; }
-      total += bytes.byteLength - f.size;
+  const want = new Set(minify ? candidates(files).map((f) => f.path) : []);
+  for (const f of scanned(files)) {
+    const gz = /\.gz$/i.test(f.path), br = /\.br$/i.test(f.path), candidate = want.has(f.path);
+    if (candidate && pinned.has(f.path)) skipped.push({ path: f.path, why: 'pinned by an integrity hash' });
+    if (br) { kept.push({ path: f.path, why: 'brotli files are served as uploaded and cannot be checked' }); continue; }
+    if (f.size > MAX_SCAN_FILE || scanTotal + f.size > MAX_SCAN_TOTAL) {
+      if (candidate && !pinned.has(f.path)) skipped.push({ path: f.path, why: 'over the amount one version minifies' });
+      kept.push({ path: f.path, why: 'too large to check' }); continue;
     }
-    const text = dec.decode(bytes);
-    if (looksMinified(text)) { skipped.push({ path: f.path, why: 'already minified' }); continue; }
-    const code = await minifyScript(text);
-    if (code == null) { skipped.push({ path: f.path, why: 'not smaller, or not parsed' }); continue; }
+    scanTotal += f.size;
+    let bytes = await read(f.path);
+    if (!bytes) { if (candidate) skipped.push({ path: f.path, why: 'missing' }); continue; }
+    if (gz) {
+      try { bytes = await gunzipAtMost(bytes, MAX_SCAN_FILE); } catch { if (candidate) skipped.push({ path: f.path, why: 'not valid gzip' }); continue; }
+      if (!bytes) { if (candidate && !pinned.has(f.path)) skipped.push({ path: f.path, why: 'too large once inflated' }); kept.push({ path: f.path, why: 'too large to check' }); continue; }
+    }
+    const text = dec.decode(bytes), mapped = hasInlineMap(text);
+    if (pinned.has(f.path)) {
+      // its bytes must stay as uploaded: the creator rebuilds it without the inline map
+      if (mapped) kept.push({ path: f.path, why: 'pinned by an integrity hash: rebuild it without an inline source map' });
+      continue;
+    }
+    let code = null;
+    if (candidate) {
+      // counted at its inflated size: the minifier's CPU time goes by the text it reads
+      if (total + bytes.byteLength > MAX_TOTAL || bytes.byteLength > MAX_FILE) skipped.push({ path: f.path, why: 'over the amount one version minifies' });
+      else if (looksMinified(text)) skipped.push({ path: f.path, why: 'already minified' });
+      else {
+        total += bytes.byteLength;
+        code = await minifyScript(text);
+        if (code == null) skipped.push({ path: f.path, why: 'not smaller, or not parsed' });
+      }
+    }
+    if (code == null && mapped) {
+      code = stripInlineMaps(text);
+      if (hasInlineMap(code)) { kept.push({ path: f.path, why: 'its inline source map is not on a line of its own: rebuild it without one' }); continue; }
+    }
+    if (code == null) continue;
     let out = enc.encode(code);
     if (gz) out = await through(out, new CompressionStream('gzip'));
     await write(f.path, out);
     made.push({ path: f.path, size: out.byteLength });
     saved += Math.max(0, f.size - out.byteLength);
   }
-  return { made, skipped, saved };
+  return { made, skipped, kept, saved };
 }
