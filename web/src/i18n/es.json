@@ -4919,5 +4919,11 @@
   "Last sign of work": "Última señal de trabajo",
   "Wait until {names} finish starting, then send.": "Espera a que {names} termine de iniciarse y luego envía.",
   "Could not end this agent's earlier access. Try again in a minute.": "No se pudo terminar el acceso anterior de este agente. Inténtalo de nuevo en un minuto.",
-  "The machine is disconnected, but ending its agents' access has not finished. It is retried automatically: check again in a minute.": "El equipo está desconectado, pero aún no ha terminado de retirarse el acceso de sus agentes. Se reintenta automáticamente: vuelve a comprobarlo en un minuto."
+  "The machine is disconnected, but ending its agents' access has not finished. It is retried automatically: check again in a minute.": "El equipo está desconectado, pero aún no ha terminado de retirarse el acceso de sus agentes. Se reintenta automáticamente: vuelve a comprobarlo en un minuto.",
+  "Task limit is now {min} minutes": "El límite por tarea ahora es de {min} minutos",
+  "Keep it": "Mantenerlo",
+  "Set back to {min} minutes": "Volver a {min} minutos",
+  "Long tasks were being stopped at the old {from}-minute default, so this team's limit was raised to {min} minutes (24 hours). Tasks still stop when they show no sign of work for an hour. You can set it back, or to any value, in the team settings.": "Las tareas largas se detenían con el antiguo valor predeterminado de {from} minutos, así que el límite de este equipo se subió a {min} minutos (24 horas). Las tareas siguen deteniéndose si pasan una hora sin señales de trabajo. Puedes volver al valor anterior, o a cualquier otro, en los ajustes del equipo.",
+  "Long tasks used to be stopped at a 20-minute default, so this team's limit was raised to {min} minutes (24 hours). Tasks still stop when they show no sign of work for an hour. If you had chosen a shorter limit, set it again in the team settings.": "Las tareas largas se detenían antes con un valor predeterminado de 20 minutos, así que el límite de este equipo se subió a {min} minutos (24 horas). Las tareas siguen deteniéndose si pasan una hora sin señales de trabajo. Si habías elegido un límite más corto, vuelve a fijarlo en los ajustes del equipo.",
+  "Use whole numbers: tasks 1 to 50, redos 0 to 5, minutes 2 to 1440, consult questions 1 to 60.": "Usa números enteros: tareas de 1 a 50, repeticiones de 0 a 5, minutos de 2 a 1440, consultas de 1 a 60."
 }

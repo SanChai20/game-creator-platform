@@ -8,7 +8,7 @@ import { Badge, Button, Card, Code, Label, Modal, Notice } from '../ui';
 import { Sk, Skeleton, SkBtn, SkRows, SkT, SkText } from '../ui/skeleton';
 import { StartCommand } from './Creators';
 import { agentTitle, answer, cancel, connWhy, draftKey, getDraft, setDraft, focusSession, fold, launchAgent, MAX_SEND, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, syncWorkbenchUser, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTemplate, type StartRun, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
-import { ClarifyCard, ConsultAsk, ConsultCard, MemberBar, ReadonlySwitch, ReviewCard, SteppingIn, StudioBoardPanel, TeamPanel, TeamPaused, TeamSettings, hasClarifyDraft, idleReason, memberLoad, memberName, presetsFor, shownTeams, teamOf } from '../workbench/team';
+import { ClarifyCard, ConsultAsk, LimitsNotice, ConsultCard, MemberBar, ReadonlySwitch, ReviewCard, SteppingIn, StudioBoardPanel, TeamPanel, TeamPaused, TeamSettings, hasClarifyDraft, idleReason, memberLoad, memberName, presetsFor, shownTeams, teamOf } from '../workbench/team';
 import { Diff, diffLines, Markdown } from '../workbench/render';
 import { DOC_ACCEPT, DOC_MAX, DOC_RAW_MAX, DOC_TOTAL_MAX, docBlock, docOf, extOf, fmtSize, readDoc, whyOf, type Why, splitDocs, type Doc } from '../workbench/attach';
 import { FileOpen, FileViewerHost, FolderScope, ImageThumbs, openFile } from '../workbench/files';
@@ -1348,6 +1348,7 @@ function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff,
       {railOff && Array.isArray(plan) && plan.length > 0 && plan.some((p) => p.status === 'pending' || p.status === 'in_progress') && (s?.running || !planStale) && <PlanStrip plan={plan} />}
       {queue.length > 0 && <QueueList queue={queue} paused={paused && !s?.running} onSendNow={sendNow} onEdit={editQueued} onRemove={(id) => setQueue((q) => q.filter((x) => x.id !== id))} />}
       {tm?.role === 'lead' && tm.team.paused && <div className="wb-team-paused-bar"><TeamPaused team={tm.team} /></div>}
+      {tm?.role === 'lead' && tm.team.limitsNotice && <div className="wb-team-paused-bar"><LimitsNotice team={tm.team} /></div>}
       {readOnly
         ? <MemberBar team={tm!.team} me={tm!.me} lead={tm!.lead} running={!!s?.running} onStop={() => s && cancel(b.info.id, s.sessionId)} onStepIn={() => setStepIn(true)} controls={s ? <SessionControls b={b} s={s} /> : undefined} />
         : member && stepIn

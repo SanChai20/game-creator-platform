@@ -4920,5 +4920,11 @@
   "Last sign of work": "最後の作業の兆候",
   "Wait until {names} finish starting, then send.": "{names} の起動が終わってから送信してください。",
   "Could not end this agent's earlier access. Try again in a minute.": "このエージェントの以前のアクセスを終了できませんでした。1 分後にもう一度お試しください。",
-  "The machine is disconnected, but ending its agents' access has not finished. It is retried automatically: check again in a minute.": "このコンピューターは切断されましたが、エージェントのアクセスの終了はまだ完了していません。自動的に再試行されます。1 分後に確認してください。"
+  "The machine is disconnected, but ending its agents' access has not finished. It is retried automatically: check again in a minute.": "このコンピューターは切断されましたが、エージェントのアクセスの終了はまだ完了していません。自動的に再試行されます。1 分後に確認してください。",
+  "Task limit is now {min} minutes": "タスクの制限時間は {min} 分になりました",
+  "Keep it": "このままにする",
+  "Set back to {min} minutes": "{min} 分に戻す",
+  "Long tasks were being stopped at the old {from}-minute default, so this team's limit was raised to {min} minutes (24 hours). Tasks still stop when they show no sign of work for an hour. You can set it back, or to any value, in the team settings.": "長いタスクが以前の既定値 {from} 分で止められていたため、このチームの制限時間を {min} 分（24 時間）に引き上げました。1 時間作業の兆候がないタスクは引き続き停止されます。チーム設定で元に戻すことも、任意の値にすることもできます。",
+  "Long tasks used to be stopped at a 20-minute default, so this team's limit was raised to {min} minutes (24 hours). Tasks still stop when they show no sign of work for an hour. If you had chosen a shorter limit, set it again in the team settings.": "長いタスクが以前は既定の 20 分で止められていたため、このチームの制限時間を {min} 分（24 時間）に引き上げました。1 時間作業の兆候がないタスクは引き続き停止されます。もっと短い制限を設定していた場合は、チーム設定でもう一度設定してください。",
+  "Use whole numbers: tasks 1 to 50, redos 0 to 5, minutes 2 to 1440, consult questions 1 to 60.": "整数で入力してください：タスク 1〜50、やり直し 0〜5、分 2〜1440、相談 1〜60。"
 }

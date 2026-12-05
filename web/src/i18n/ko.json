@@ -4920,5 +4920,11 @@
   "Last sign of work": "마지막 활동",
   "Wait until {names} finish starting, then send.": "{names}의 시작이 끝난 뒤 보내세요.",
   "Could not end this agent's earlier access. Try again in a minute.": "이 에이전트의 이전 접근 권한을 끝내지 못했습니다. 1분 후 다시 시도하세요.",
-  "The machine is disconnected, but ending its agents' access has not finished. It is retried automatically: check again in a minute.": "이 컴퓨터는 연결이 끊겼지만 에이전트의 접근 권한 종료가 아직 끝나지 않았습니다. 자동으로 다시 시도합니다. 1분 후 확인하세요."
+  "The machine is disconnected, but ending its agents' access has not finished. It is retried automatically: check again in a minute.": "이 컴퓨터는 연결이 끊겼지만 에이전트의 접근 권한 종료가 아직 끝나지 않았습니다. 자동으로 다시 시도합니다. 1분 후 확인하세요.",
+  "Task limit is now {min} minutes": "작업 제한 시간이 이제 {min}분입니다",
+  "Keep it": "그대로 두기",
+  "Set back to {min} minutes": "{min}분으로 되돌리기",
+  "Long tasks were being stopped at the old {from}-minute default, so this team's limit was raised to {min} minutes (24 hours). Tasks still stop when they show no sign of work for an hour. You can set it back, or to any value, in the team settings.": "긴 작업이 이전 기본값인 {from}분에서 중단되어, 이 팀의 제한 시간을 {min}분(24시간)으로 늘렸습니다. 한 시간 동안 작업 흔적이 없는 작업은 여전히 중지됩니다. 팀 설정에서 되돌리거나 원하는 값으로 바꿀 수 있습니다.",
+  "Long tasks used to be stopped at a 20-minute default, so this team's limit was raised to {min} minutes (24 hours). Tasks still stop when they show no sign of work for an hour. If you had chosen a shorter limit, set it again in the team settings.": "긴 작업이 예전에는 기본값 20분에서 중단되어, 이 팀의 제한 시간을 {min}분(24시간)으로 늘렸습니다. 한 시간 동안 작업 흔적이 없는 작업은 여전히 중지됩니다. 더 짧은 제한을 설정했었다면 팀 설정에서 다시 설정하세요.",
+  "Use whole numbers: tasks 1 to 50, redos 0 to 5, minutes 2 to 1440, consult questions 1 to 60.": "정수로 입력하세요: 작업 1~50, 재작업 0~5, 분 2~1440, 상담 1~60."
 }
