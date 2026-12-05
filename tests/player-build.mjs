@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { gzipSync, gunzipSync } from 'node:zlib';
-import { DEBUG_MAP, pinnedScripts, buildPlayerCopies, candidates, isDebugMap, isModule, looksMinified, minifyScript, playerKey, wantsMinify } from '../src/player-build.js';
+import { DEBUG_MAP, MAX_SCAN_FILE, cleanInlineMaps, pinnedScripts, buildPlayerCopies, candidates, isDebugMap, isModule, looksMinified, minifyScript, playerKey, wantsMinify } from '../src/player-build.js';
 import { DEBUG_MAP as RUNTIME_DEBUG_MAP, handle, signPlayToken } from '../src/runtime/game-worker.js';
 import { register } from 'node:module';
 
@@ -199,9 +199,58 @@ test('inline source maps are taken out of what players get, with minify off, in 
   }
 });
 
-test('an inline map that is not on a line of its own is reported, not half-removed', async () => {
-  const text = 'var a = 1; //# sourceMappingURL=data:application/json;base64,e30=\n';
-  const r = await buildPlayerCopies([{ path: 'a.js', size: text.length }], async () => new Uint8Array(Buffer.from(text)), async () => { throw new Error('no copy'); }, { minify: false });
-  assert.deepEqual(r.made, []);
-  assert.match(r.kept[0].why, /not on a line of its own/);
+test('a map at the end of a code line is taken out by its comment boundary, the code kept', async () => {
+  const text = 'var a = 1; //# sourceMappingURL=data:application/json;base64,e30=\nvar b = 2;\n';
+  const out = {};
+  const r = await buildPlayerCopies([{ path: 'a.js', size: text.length }], async () => new Uint8Array(Buffer.from(text)), async (p, b) => { out[p] = Buffer.from(b).toString(); }, { minify: false });
+  assert.deepEqual(r.kept, []);
+  assert.equal(out['a.js'], 'var a = 1; \nvar b = 2;\n');
+});
+
+test('only the map comment goes: CSS after it, later comments, and strings that mention a map stay as they were', () => {
+  const css = 'a{color:red}\n/*# sourceMappingURL=data:application/json;base64,e30= */\n.b{color:blue}\n/* note */\n.c{content:"/*# sourceMappingURL=data:x */"}\n';
+  const c = cleanInlineMaps(css, 'css');
+  assert.equal(c.text, 'a{color:red}\n\n.b{color:blue}\n/* note */\n.c{content:"/*# sourceMappingURL=data:x */"}\n');
+  const js = 'const tutorial = `line one\n//# sourceMappingURL=data:not-a-map\nline three`;\nconsole.log(tutorial);\n//# sourceMappingURL=data:application/json;base64,e30=\n';
+  const j = cleanInlineMaps(js, 'js');
+  assert.equal(j.text, 'const tutorial = `line one\n//# sourceMappingURL=data:not-a-map\nline three`;\nconsole.log(tutorial);\n\n');
+  // a string alone that mentions one is not a map
+  assert.deepEqual(cleanInlineMaps('var s = "//# sourceMappingURL=data:x";\n', 'js'), { found: false, text: 'var s = "//# sourceMappingURL=data:x";\n' });
+  // a block map between two tokens becomes the space it stood for
+  assert.equal(cleanInlineMaps('var a = 1/*# sourceMappingURL=data:x */+2;', 'js').text, 'var a = 1 +2;');
+  // in CSS a comment that alone keeps two words apart cannot go without changing the selector
+  assert.equal(cleanInlineMaps('div/*# sourceMappingURL=data:x */span{}', 'css').text, null);
+  // url() without quotes is not a comment start
+  assert.equal(cleanInlineMaps('a{background:url(x/*y.png)}\n/*# sourceMappingURL=data:e30= */', 'css').text, 'a{background:url(x/*y.png)}\n');
+  // JavaScript that does not parse is reported, never guessed at
+  assert.equal(cleanInlineMaps('var = ;\n//# sourceMappingURL=data:e30=\n', 'js').text, null);
+});
+
+test('a page\'s own <script> and <style> are cleaned too, unless a CSP hash pins them', async () => {
+  const page = '<!doctype html><style>b{color:red}\n/*# sourceMappingURL=data:e30= */</style><script type="module">import "./x.js";\n//# sourceMappingURL=data:application/json;base64,e30=\n</script><script type="application/json">{"//# sourceMappingURL=data:": 1}</script>';
+  const c = cleanInlineMaps(page, 'html');
+  assert.equal(c.text, '<!doctype html><style>b{color:red}\n</style><script type="module">import "./x.js";\n\n</script><script type="application/json">{"//# sourceMappingURL=data:": 1}</script>');
+  const csp = `<meta http-equiv="Content-Security-Policy" content="script-src 'sha256-abc'">` + page;
+  assert.deepEqual(cleanInlineMaps(csp, 'html'), { found: true, text: null });
+  const out = {};
+  const r = await buildPlayerCopies([{ path: 'index.html', size: page.length }], async () => new Uint8Array(Buffer.from(page)), async (p, b) => { out[p] = Buffer.from(b).toString(); }, { minify: false });
+  assert.equal(out['index.html'], c.text); assert.deepEqual(r.kept, []);
+});
+
+test('integrity hashes in a page of any readable size are kept; a page too large to read leaves every file as uploaded', async () => {
+  const big = 'x'.repeat(4 * 1024 * 1024);   // over the old 3 MB page limit
+  const page = `<!doctype html><script>var level = "${big}";</script><script src="main.js" integrity="sha384-m"></script><link rel="stylesheet" href="s.css" integrity="sha384-s">`;
+  const map = '\n//# sourceMappingURL=data:application/json;base64,e30=\n';
+  const store = { 'index.html': page, 'main.js': 'function longName(argumentOne) {\n  return argumentOne;\n}' + map, 's.css': 'b{color:red}\n/*# sourceMappingURL=data:e30= */\n', 'other.js': 'var o = 1;' + map };
+  const files = Object.entries(store).map(([path, v]) => ({ path, size: Buffer.byteLength(v) }));
+  const out = {};
+  const r = await buildPlayerCopies(files, async (p) => new Uint8Array(Buffer.from(store[p])), async (p, b) => { out[p] = b; }, { minify: true });
+  assert.ok(!out['main.js'] && !out['s.css'], 'pinned files keep their bytes');
+  assert.ok(out['other.js'], 'an unpinned file is still cleaned');
+  assert.deepEqual(r.kept.map((k) => k.path).sort(), ['main.js', 's.css']);
+  // a page over what is read: nothing is changed at all, and every script and stylesheet is named
+  const huge = [...files.filter((f) => f.path !== 'index.html'), { path: 'index.html', size: MAX_SCAN_FILE + 1 }];
+  const r2 = await buildPlayerCopies(huge, async (p) => new Uint8Array(Buffer.from(store[p])), async () => { throw new Error('no copies'); }, { minify: true });
+  assert.deepEqual(r2.made, []);
+  assert.ok(r2.kept.some((k) => k.path === 'other.js' && /integrity hashes/.test(k.why)));
 });

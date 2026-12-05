@@ -1096,3 +1096,17 @@ test('inline source maps are named at deploy: cleaned for players, or to rebuild
   const c = await workspace({ 'index.html': html, 'main.js': main.replace(inline, ''), 'lib.min.js': 'var l=1;' });
   assert.ok(!(await checkProject(c.env, c.p, 'https://hearthcade.com', 'p1')).warnings.some((x) => /inline source map/.test(x.message)));
 });
+
+test('deploy_preview says what the build does: a line-end map is cleaned, a page\'s own inline map is found, one that cannot be taken out is to rebuild', async () => {
+  const { checkProject } = await import('../src/projects.ts');
+  const map = '//# sourceMappingURL=data:application/json;base64,eyJzb3VyY2VzQ29udGVudCI6WyJzZWNyZXQiXX0=';
+  const html = `<!doctype html><meta name="viewport" content="width=device-width"><canvas></canvas><script type="module">addEventListener("keydown", () => {}); requestAnimationFrame(function f() { requestAnimationFrame(f); }); GCP.ready();\n${map}\n</script><script src="tail.js"></script>`;
+  const a = await workspace({ 'index.html': html, 'tail.js': `var t = 1; ${map}\n` });
+  const r = await checkProject(a.env, a.p, 'https://hearthcade.com', 'p1');
+  const cleaned = r.warnings.find((x) => /Players get them without it/.test(x.message));
+  assert.ok(cleaned && /index\.html/.test(cleaned.message) && /tail\.js/.test(cleaned.message), JSON.stringify(r.warnings.map((x) => x.message)));
+  assert.ok(!r.warnings.some((x) => /WILL get/.test(x.message)));
+  const b = await workspace({ 'index.html': html.replace('<script src="tail.js">', '<script src="bad.js">'), 'bad.js': `var = ;\n${map}\n` });
+  const rb = await checkProject(b.env, b.p, 'https://hearthcade.com', 'p1');
+  assert.ok(rb.warnings.some((x) => /WILL get/.test(x.message) && /bad\.js/.test(x.message)), JSON.stringify(rb.warnings.map((x) => x.message)));
+});

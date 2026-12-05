@@ -481,7 +481,8 @@ export async function handle(request, env, ctx, base = '') {
       // a frame of an isolated page refuses a step without the isolation headers, the redirect included
       return new Response(null, { status: 302, headers: { location: to, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'set-cookie': tokenCookie(fromUrl, root, secure, Math.max(60, Math.floor(auth.x - Date.now() / 1000))), ...isolationHeaders(env, true) } });
     }
-    const obj = await readFile(env, rel);
+    // a page with an inline source map in its own <script> or <style> is served from its player copy (src/player-build.js)
+    const obj = await readFile(env, rel, null, playerCopies(env).has(rel));
     if (!obj || typeof obj.text !== 'function') return new Response('Not found', { status: 404 });
     const headers = new Headers({
       'content-type': TYPES.html, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
