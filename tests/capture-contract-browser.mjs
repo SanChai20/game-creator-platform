@@ -11,6 +11,8 @@ import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
 import { WORKER_HELPER } from '../src/runtime/game-worker.js';
 import { verifyPage } from '../src/verify-core.js';
+import { candidates, minifyScript } from '../src/player-build.js';
+const minified = [];
 
 const require = createRequire(import.meta.url);
 let playwright; try { playwright = require('playwright'); } catch { playwright = require(join(process.env.NODE_PATH || '', 'playwright')); }
@@ -93,6 +95,10 @@ const platform = await new Promise((ok) => { const s = createServer(async (q, r)
   if (p.startsWith('/api/') || /^\/game\/[^/]+\/api\//.test(p)) { r.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': '*' }); r.end('{}'); return; }   // the platform's API, answered empty
   try {
     let body = readFileSync(join(PUB, p.replace(/^\/(game\/[^/]+)\//, (m, g) => `templates/${g.slice(5)}/`).replace(/\.\.+/g, '')));
+    // MINIFY=1: each template's own scripts as players get them with gcp.json "publish": { "minify": true }
+    if (process.env.MINIFY && /^\/game\//.test(p) && /\.m?js$/.test(p) && candidates([{ path: p.replace(/^\/game\/[^/]+\//, ''), size: body.length }]).length) {
+      const min = await minifyScript(String(body)); if (min) { body = min; minified.push(p); }
+    }
     if (/^\/game\/[^/]+\/(index\.html)?$/.test(p) || p.endsWith('/index.html')) {
       const cfg = { env: 'preview', kind: 'verify', gameId: 'tpl', version: '1', api: 'http://127.0.0.1:8933', base: p.replace(/\/(index\.html)?$/, ''), player: { id: 'u_test', name: 'Test' } };
       const imports = { three: '/vendor/three-0.187.0/build/three.module.js', 'three/webgpu': '/vendor/three-0.187.0/build/three.webgpu.js', 'three/tsl': '/vendor/three-0.187.0/build/three.tsl.js', 'three/addons/': '/vendor/three-0.187.0/examples/jsm/', '@gcp/': '/kits/v1/' };
@@ -105,6 +111,7 @@ for (const tpl of (templates.templates || templates).map((x) => x.name || x.id |
   await check(`the "${tpl}" template keeps the contract`, '', (c) => assert.equal(c.ok, true, c.detail), `http://127.0.0.1:8933/game/${tpl}/index.html`, { playthroughS: 90 });
 }
 platform.close();
+if (process.env.MINIFY) console.log(`  (played with ${minified.length} minified scripts: ${minified.join(', ')})`);
 await browser.close(); server.close();
 console.log(failed ? `${failed} failed` : 'all passed');
 process.exit(failed ? 1 : 0);

@@ -1,0 +1,167 @@
+// What players download (src/player-build.js, src/runtime/game-worker.js): debug source maps are never served to them,
+// and with gcp.json "publish": { "minify": true } the game's own scripts reach them minified, with module addresses,
+// export names, license comments and function names kept, and inline source maps gone.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import { gzipSync, gunzipSync } from 'node:zlib';
+import { DEBUG_MAP, pinnedScripts, buildPlayerCopies, candidates, isDebugMap, isModule, looksMinified, minifyScript, playerKey, wantsMinify } from '../src/player-build.js';
+import { DEBUG_MAP as RUNTIME_DEBUG_MAP, handle, signPlayToken } from '../src/runtime/game-worker.js';
+import { register } from 'node:module';
+
+register('./ts-hook.mjs', import.meta.url);
+const { auditObject } = await import('../src/audit.ts');
+
+test('debug source maps are told apart from a game\'s own map data, the same way in the runtime', () => {
+  assert.equal(String(DEBUG_MAP), String(RUNTIME_DEBUG_MAP));
+  for (const p of ['game.js.map', 'src/main.mjs.map', 'a.cjs.map', 'style.css.map', 'Build/game.js.map.gz', 'x.js.map.br', 'A.JS.MAP']) assert.equal(isDebugMap(p), true, p);
+  for (const p of ['level1.map', 'maps/world.map', 'game.js', 'tiles.tmj', 'map.json', 'mapping.js', 'x.map.js']) assert.equal(isDebugMap(p), false, p);
+});
+
+test('only code games ask for minifying; engine exports are left alone', () => {
+  assert.equal(wantsMinify({ minify: true }), true);
+  assert.equal(wantsMinify({ minify: true, engine: { id: 'three' } }), true);
+  assert.equal(wantsMinify({ minify: true, engine: { id: 'unity' } }), false);
+  assert.equal(wantsMinify({}), false);
+  const files = [{ path: 'src/main.js', size: 10 }, { path: 'server/index.js', size: 10 }, { path: 'vendor/lib.js', size: 10 }, { path: 'lib/pixi.min.js', size: 10 }, { path: 'a.js.gz', size: 10 }, { path: 'b.js.br', size: 10 }, { path: 'c.css', size: 10 }, { path: 'big.js', size: 9e6 }];
+  assert.deepEqual(candidates(files).map((f) => f.path), ['src/main.js', 'a.js.gz']);
+});
+
+const MODULE = `/*! Lantern Run v1 (c) its maker, MIT */
+import { createLoop } from '@gcp/core.js';
+import * as THREE from 'three';
+import data from './levels/one.js';
+// a long explanation the player does not need
+export const SPEED = 4.5;
+export function makeEnemy(kind) { const hitPoints = kind === 'boss' ? 400 : 20; return { kind, hitPoints, name: makeEnemy.name }; }
+export default class Lantern { constructor() { this.lightRadius = 3; } }
+const later = () => import('./late/boss.js');
+console.log(import.meta.url, THREE, createLoop, data, later);
+//# sourceMappingURL=data:application/json;base64,eyJ2ZXJzaW9uIjozLCJzb3VyY2VzQ29udGVudCI6WyJzZWNyZXQiXX0=
+`;
+
+test('a module keeps its imports, module addresses, export names, license and function names; comments and maps go', async () => {
+  assert.equal(isModule(MODULE), true);
+  const out = await minifyScript(MODULE);
+  assert.ok(out && out.length < MODULE.length);
+  for (const keep of ["'@gcp/core.js'", "'three'", "'./levels/one.js'", "'./late/boss.js'", 'import.meta.url', 'export', 'SPEED', 'makeEnemy', 'Lantern', 'MIT']) assert.ok(out.includes(keep) || out.includes(keep.replace(/'/g, '"')), keep);
+  assert.ok(!out.includes('sourceMappingURL'), 'the inline source map is gone');
+  assert.ok(!out.includes('long explanation'), 'comments are gone');
+  assert.ok(!out.includes('hitPoints') || !out.includes('const hitPoints'), 'locals are renamed or folded');
+});
+
+test('a classic script keeps its top-level names, which the page and other scripts call', async () => {
+  const src = `// shared by index.html's inline script\nvar highScore = 0;\nfunction startGame(level) { var enemiesLeft = level * 3; highScore = Math.max(highScore, enemiesLeft); return enemiesLeft; }\nclass Player { constructor(n) { this.n = n; } }\nwindow.onGameReady = function () { return startGame(2) + new Player(1).n; };\n//# sourceMappingURL=game.js.map\n`;
+  assert.equal(isModule(src), false);
+  const out = await minifyScript(src);
+  assert.ok(out && !out.includes('sourceMappingURL'));
+  const ctx = vm.createContext({ window: {}, Math });
+  vm.runInContext(out + ';this.window=window;', ctx);
+  assert.equal(typeof ctx.startGame, 'function', 'top-level function kept by name');
+  assert.equal(ctx.startGame.name, 'startGame');
+  assert.equal(ctx.window.onGameReady(), 7);
+  assert.equal(vm.runInContext('highScore', ctx), 6);
+});
+
+test('player copies: the game\'s scripts minified (gzip too), already minified and broken ones left as they are', async () => {
+  const minified = 'var a=1;'.repeat(1000);
+  const store = {
+    'src/main.js': MODULE, 'src/util.js': 'export function add(firstNumber, secondNumber) {\n  // adds\n  return firstNumber + secondNumber;\n}\n',
+    'lib/three.js': minified, 'src/broken.js': 'function ( {', 'server/index.js': 'export default {}', 'b.js.gz': gzipSync(Buffer.from('function longName(parameterOne) {\n  return parameterOne * 2; // twice\n}\nwindow.f = longName;\n')),
+  };
+  const files = Object.entries(store).map(([path, v]) => ({ path, size: Buffer.byteLength(v) }));
+  const written = {};
+  const r = await buildPlayerCopies(files, async (p) => new Uint8Array(Buffer.from(store[p])), async (p, b) => { written[p] = Buffer.from(b); });
+  assert.deepEqual(r.made.map((f) => f.path).sort(), ['b.js.gz', 'src/main.js', 'src/util.js']);
+  assert.deepEqual(Object.fromEntries(r.skipped.map((s) => [s.path, s.why])), { 'lib/three.js': 'already minified', 'src/broken.js': 'not smaller, or not parsed' });
+  assert.ok(!('server/index.js' in written));
+  for (const f of r.made) assert.equal(f.size, written[f.path].length);
+  const gz = gunzipSync(written['b.js.gz']).toString();
+  assert.ok(gz.includes('longName') && !gz.includes('twice'));
+  assert.ok(r.saved > 0);
+  assert.equal(looksMinified(minified), true); assert.equal(looksMinified(MODULE), false);
+  assert.equal(playerKey('abc123', 4, 'src/main.js'), 'pv/abc123/4/src/main.js');
+});
+
+// ---- the game host ----
+const now = () => Math.floor(Date.now() / 1000);
+function host(over = {}) {
+  const reads = [];
+  const env = {
+    PREFIX: 'v/game01/3/', GAME_ID: 'game01', SLUG: 'g', VERSION: '3', ENV: 'live', PLAY_KEY: 'k', PLATFORM: 'https://p', MANIFEST: '{}',
+    FILES: { get: async (key) => { reads.push(key); return { body: 'x:' + key, size: 3, httpEtag: '"e"', httpMetadata: {}, text: async () => 'x:' + key }; } },
+    ...over,
+  };
+  return { env, reads };
+}
+const tok = (k = 'player', e = 'live') => signPlayToken({ g: 'game01', e, u: 'u1', n: 'P', k, s: 'ps', x: now() + 600 }, 'k');
+
+test('a debug source map is never served to players, live or preview; the owner gets it in the preview', async () => {
+  for (const [e, k, status] of [['live', 'player', 404], ['live', 'owner', 404], ['preview', 'player', 404], ['preview', 'owner', 200]]) {
+    const { env, reads } = host({ ENV: e });
+    const t = await tok(k, e);
+    for (const f of ['src/main.js.map', 'css/app.css.map', 'Build/game.js.map.gz']) {
+      const r = await handle(new Request(`https://g.example/~t/${t}/${f}`), env, {});
+      assert.equal(r.status, status, `${e} ${k} ${f}`);
+    }
+    if (status === 404) assert.deepEqual(reads, [], 'not even read');
+  }
+  const { env } = host();
+  assert.equal((await handle(new Request(`https://g.example/~t/${await tok()}/maps/level1.map`), env, {})).status, 200, 'a game\'s own map data is served');
+});
+
+test('a version with player copies serves them in place of the files as uploaded, and only those', async () => {
+  const { env, reads } = host({ MANIFEST: JSON.stringify({ min: { at: 1, files: [{ path: 'src/main.js', size: 3 }], saved: 10, skipped: 0 } }) });
+  const t = await tok();
+  assert.equal(await (await handle(new Request(`https://g.example/~t/${t}/src/main.js`), env, {})).text(), 'x:pv/game01/3/src/main.js');
+  assert.equal(await (await handle(new Request(`https://g.example/~t/${t}/src/other.js`), env, {})).text(), 'x:v/game01/3/src/other.js');
+  assert.deepEqual(reads, ['pv/game01/3/src/main.js', 'v/game01/3/src/other.js']);
+  // through the platform (no bucket of its own): the copy is asked for by name
+  const calls = [];
+  const { env: e2 } = host({ MANIFEST: env.MANIFEST, FILES: undefined, __testFetch: async (u) => { calls.push(String(u)); return new Response('min', { headers: { etag: '"e"', 'x-gcp-size': '3' } }); } });
+  delete e2.FILES;
+  assert.equal((await handle(new Request(`https://g.example/~t/${t}/src/main.js`), e2, {})).status, 200);
+  assert.match(calls[0], /\/api\/rt\/file\/3\/src\/main\.js\?copy=player$/);
+});
+
+test('the bucket audit takes player copies its version recorded, and flags any other', () => {
+  const version = { created_at: 1000, files: [{ path: 'src/main.js', size: 100 }], min: { at: 5000, files: [{ path: 'src/main.js', size: 40 }] } };
+  assert.equal(auditObject({ key: 'pv/game01/3/src/main.js', size: 40, uploaded: 5000 }, version, null), null);
+  assert.match(auditObject({ key: 'pv/game01/3/src/main.js', size: 41, uploaded: 5000 }, version, null), /size differs/);
+  assert.match(auditObject({ key: 'pv/game01/3/src/evil.js', size: 40, uploaded: 5000 }, version, null), /does not list/);
+  assert.match(auditObject({ key: 'pv/game01/3/src/main.js', size: 40, uploaded: 5000 + 3600e3 }, version, null), /written after/);
+  assert.match(auditObject({ key: 'pv/game01/3/src/main.js', size: 40, uploaded: 5000 }, null, null), /no version record/);
+});
+
+test('import.meta only in a comment or a string leaves a classic script classic (its top level is kept)', async () => {
+  const src = '// module builds use import.meta.url\nvar label = "import.meta";\nfunction bootGame(levelNumber) { return levelNumber + 1; }\nwindow.go = bootGame;\n';
+  assert.equal(isModule(src), false);
+  const out = await minifyScript(src);
+  const ctx = vm.createContext({ window: {} });
+  vm.runInContext(out, ctx);
+  assert.equal(typeof ctx.bootGame, 'function');
+  assert.equal(isModule('console.log(import.meta.url);'), true);
+});
+
+test('a gzip that inflates past the limits is left as it is, never inflated whole', async () => {
+  const bomb = gzipSync(Buffer.alloc(40 * 1024 * 1024, 32));   // 40 MB of spaces, a few KB packed
+  const files = [{ path: 'bomb.js.gz', size: bomb.length }];
+  const r = await buildPlayerCopies(files, async () => new Uint8Array(bomb), async () => { throw new Error('nothing is written'); });
+  assert.deepEqual(r.skipped, [{ path: 'bomb.js.gz', why: 'too large once inflated' }]);
+  assert.deepEqual(r.made, []);
+});
+
+test('scripts a page pins with an integrity hash are left as uploaded, or the browser would refuse them', async () => {
+  const html = `<!doctype html><script type="importmap">{"imports":{},"integrity":{"./lib/a.js":"sha384-x"}}</script>
+<script src="src/main.js" integrity="sha384-abc" crossorigin></script><link rel="modulepreload" href='./src/b.js' integrity=sha384-y>
+<script src="src/free.js"></script><script src="https://cdn.example/x.js" integrity="sha384-z"></script>`;
+  assert.deepEqual([...pinnedScripts([{ path: 'index.html', text: html }, { path: 'levels/one.html', text: '<script src="../src/c.js" integrity="sha256-q"></script>' }])].filter((p) => !p.endsWith('.gz')).sort(), ['lib/a.js', 'src/b.js', 'src/c.js', 'src/main.js']);
+  // a <base href> moves where the browser loads from, and a precompressed twin is pinned with its script
+  const based = pinnedScripts([{ path: 'play/index.html', text: '<base href="../scripts/"><script src="game.js" integrity="sha384-g"></script>' }]);
+  assert.deepEqual([...based].sort(), ['scripts/game.js', 'scripts/game.js.gz']);
+  const store = { 'index.html': html, 'src/main.js': 'function longName(argumentOne) {\n  return argumentOne; // x\n}\n', 'src/free.js': 'function longName(argumentOne) {\n  return argumentOne; // x\n}\n' };
+  const files = Object.entries(store).map(([path, v]) => ({ path, size: Buffer.byteLength(v) }));
+  const r = await buildPlayerCopies(files, async (p) => new Uint8Array(Buffer.from(store[p])), async () => {});
+  assert.deepEqual(r.made.map((f) => f.path), ['src/free.js']);
+  assert.deepEqual(r.skipped, [{ path: 'src/main.js', why: 'pinned by an integrity hash' }]);
+});

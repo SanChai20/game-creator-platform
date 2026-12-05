@@ -62,13 +62,15 @@ export async function purgeOldVersions(env: Env, max = 20): Promise<string[]> {
   const out: string[] = [];
   for (const r of rows.results) {
     try {
-      const prefix = `v/${r.project_id}/${r.n}/`;
-      let cursor: string | undefined;
-      do {
-        const page = await env.FILES.list({ prefix, cursor, limit: 1000 });
-        if (page.objects.length) await env.FILES.delete(page.objects.map((o) => o.key));
-        cursor = page.truncated ? page.cursor : undefined;
-      } while (cursor);
+      // the version's files, and the minified copies players were served (src/player-build.js)
+      for (const prefix of [`v/${r.project_id}/${r.n}/`, `pv/${r.project_id}/${r.n}/`]) {
+        let cursor: string | undefined;
+        do {
+          const page = await env.FILES.list({ prefix, cursor, limit: 1000 });
+          if (page.objects.length) await env.FILES.delete(page.objects.map((o) => o.key));
+          cursor = page.truncated ? page.cursor : undefined;
+        } while (cursor);
+      }
       await env.DB.prepare('UPDATE versions SET purged_at = ? WHERE project_id = ? AND n = ?').bind(t, r.project_id, r.n).run();
       out.push(`${r.project_id}/${r.n}`);
     } catch (e) { console.error('purging version failed', r.project_id, r.n, e); }

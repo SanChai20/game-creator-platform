@@ -86,6 +86,15 @@ The platform serves every game itself from Cloudflare's network: the files of ea
 
 Limits (defaults): 300 files per game, 50 MB of storage per game, 20 MB per file, 50 projects per creator.
 
+### What players download
+
+Every file of the bundle except `server/` reaches the player's device, so treat it as readable. Two things the platform does for you:
+
+- **Debug source maps stay private.** A file named `<name>.js.map`, `.mjs.map`, `.cjs.map` or `.css.map` (also `.gz` and `.br`) is a debug source map, often with your original source inside (`sourcesContent`). It stays in the version (`pull_version` returns it) but the game host answers 404 for it to every player, live and preview; only the game's owner gets it in the preview, for the browser's developer tools. A file only called `.map` (a tile map, `level1.map`) is game data and is served as before. `deploy_preview` lists the maps it found.
+- **Minified scripts on request.** Add `"publish": { "minify": true }` to `gcp.json` and each verified version keeps your scripts as you uploaded them (for `pull_version`, `diff_versions`, branches and merges), while players get minified copies of your own `.js` and `.mjs` files (and `.js.gz`): comments, whitespace and inline source maps gone, local names shortened. Module addresses, `import` and `export` names, the top-level names of classic scripts, function and class names and license comments (`/*! … */`, `@license`, `@preserve`) are kept. Left as they are: `server/` (never served), files under `vendor/` or `node_modules/`, `*.min.js`, files that are already minified, files over 3 MB, anything past 4 MB in one version, Brotli files, and engine exports (Unity, Godot and the like ship their own minified builds). Verification plays the minified copies, so what is verified is what players get. `list_versions {project, version}` lists what was minified under `minified`.
+
+Minifying makes your code slower to read, not secret: a determined player can still save and run it. Rules, hidden state and rewards that must stay yours belong in server code (saves guide, "Server-settled rules").
+
 ## Game storage
 
 Every game has a storage limit: how much all its files may add up to (50 MB by default; the platform can set a different amount for one game), plus the largest file (20 MB) and the number of files (300).

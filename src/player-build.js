@@ -1,0 +1,178 @@
+// What players download, when it differs from what the creator uploaded. Two things, both about keeping a game's source
+// on the creator's side:
+//
+//   1. Debug source maps (game.js.map, style.css.map, and their .gz/.br) are never served to players: a map with
+//      sourcesContent is the original source, word for word. They stay in the version for the creator (pull_version) and
+//      are served in the preview to the game's owner only, for the browser's developer tools. Always on. A file that is
+//      only called .map (a tile map, game.map) is the game's own data and is served as before.
+//   2. With gcp.json "publish": { "minify": true }, the game's own JavaScript is minified for players. The version keeps
+//      the files as uploaded (pull_version, diff_versions, merges and the release checks see them); the minified copies
+//      sit beside it under pv/<project>/<version>/ and the game host serves them in their place. Verification plays the
+//      copies, so what is verified is what players get. Inline source maps go with the minifying.
+//
+// Plain JavaScript so the pipeline, the static checks and node tests share it.
+import { parse } from 'acorn';
+
+/** A debug source map by its name: <name>.js.map, .mjs.map, .cjs.map, .css.map, optionally precompressed. The game Worker
+    (src/runtime/game-worker.js, DEBUG_MAP) keeps a copy of this pattern; tests/player-build.mjs checks they agree. */
+export const DEBUG_MAP = /\.(?:m?js|cjs|css)\.map(?:\.(?:gz|br))?$/i;
+export const isDebugMap = (path) => DEBUG_MAP.test(String(path || ''));
+
+export const playerKey = (pid, n, path) => `pv/${pid}/${n}/${path}`;
+export const MAX_FILE = 3 * 1024 * 1024;      // a larger script is a library or an engine build: left as it is
+export const MAX_TOTAL = 4 * 1024 * 1024;     // what one version minifies at most (the pipeline's CPU time)
+// Engines whose builds are the engine's own minified output: their games are left alone. Code libraries (three, pixi,
+// phaser, babylon) and plain games are the creator's own code around a library, and are minified.
+const CODE_ENGINES = new Set(['custom', 'three', 'pixi', 'phaser', 'babylon']);
+
+/** Whether this version asks for minifying and can have it. */
+export function wantsMinify(manifest) {
+  return !!(manifest && manifest.minify === true && (!manifest.engine || CODE_ENGINES.has(manifest.engine.id)));
+}
+
+/** The files to make player copies of: the game's own scripts, never server code (never served) or a vendored copy. */
+export function candidates(files) {
+  return files.filter((f) => /\.(?:m?js|cjs)(?:\.gz)?$/i.test(f.path) && !/^server\//.test(f.path) && !/(?:^|\/)(?:vendor|node_modules)\//.test(f.path)
+    && !/\.min\.m?js(?:\.gz)?$/i.test(f.path) && f.size > 0 && f.size <= MAX_FILE);
+}
+
+/** Text that is already minified (a library's build, an earlier minify): long lines, few of them. */
+export function looksMinified(text) {
+  if (text.length < 4000) return false;
+  const lines = text.split('\n').length;
+  return text.length / lines > 400;
+}
+
+/** Whether the script uses import/export (an ES module), so its top level is its own and may be renamed. */
+export function isModule(text) {
+  try {
+    const ast = parse(text, { ecmaVersion: 'latest', sourceType: 'module', allowHashBang: true });
+    return ast.body.some((n) => /^(?:Import|Export)/.test(n.type)) || usesImportMeta(ast);
+  } catch { return false; }
+}
+/** import.meta in the code itself (not in a comment or a string): a MetaProperty node anywhere in the tree. */
+function usesImportMeta(node) {
+  const stack = [node];
+  while (stack.length) {
+    const n = stack.pop();
+    if (!n || typeof n !== 'object') continue;
+    if (n.type === 'MetaProperty' && n.meta && n.meta.name === 'import') return true;
+    for (const k in n) { const v = n[k]; if (v && typeof v === 'object') stack.push(v); }
+  }
+  return false;
+}
+
+const SOURCE_MAP_COMMENT = /^[ \t]*\/\/[#@][ \t]*sourceMappingURL=.*$/gm;
+/**
+ * Minifies one script for players. Keeps: import and export names and every module address (minifiers never rewrite
+ * them), license comments (/*! … *\/, @license, @preserve), function and class names (games read Function.name and
+ * constructor.name), and the top level of a classic script (other scripts and the page call its names). Drops comments,
+ * whitespace and source map references. Returns null when it would not be smaller or the script does not parse.
+ */
+export async function minifyScript(text) {
+  const module = isModule(text);
+  let out;
+  try {
+    // loaded when a version is minified, not when the platform starts
+    const { minify: terser } = await import('terser');
+    out = await terser(text, {
+      module, ecma: 2020, sourceMap: false,
+      compress: { passes: 1, keep_fargs: true, unsafe: false, pure_getters: false },
+      mangle: { keep_classnames: true, keep_fnames: true },
+      keep_classnames: true, keep_fnames: true,
+      format: { comments: /^!|@license|@preserve|@cc_on/i, ascii_only: false },
+    });
+  } catch { return null; }
+  const code = String(out && out.code || '').replace(SOURCE_MAP_COMMENT, '');
+  if (!code || code.length >= text.length) return null;
+  return code;
+}
+
+const enc = new TextEncoder(), dec = new TextDecoder();
+async function through(bytes, stream) { return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer()); }
+/** Inflates gzip up to `max` bytes; null past it (a small file that expands without end never fills memory). */
+async function gunzipAtMost(bytes, max) {
+  const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')).getReader(), parts = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.byteLength;
+    if (n > max) { await reader.cancel().catch(() => {}); return null; }
+    parts.push(value);
+  }
+  const out = new Uint8Array(n); let at = 0;
+  for (const p of parts) { out.set(p, at); at += p.byteLength; }
+  return out;
+}
+
+/**
+ * Scripts a page pins with Subresource Integrity (<script integrity=…>, <link rel=modulepreload integrity=…>, an import
+ * map's "integrity" section): their bytes must stay as uploaded, or the browser refuses to run them. Paths from the
+ * bundle root, resolved against the page's folder.
+ */
+export function pinnedScripts(pages) {
+  const out = new Set();
+  const ORIGIN = 'https://game.invalid';
+  const add = (base, ref) => {
+    let u;
+    try { u = new URL(String(ref || '').trim(), base); } catch { return; }
+    if (u.origin !== ORIGIN) return;   // another site's file is not ours to change
+    let p = u.pathname.replace(/^\/+/, '');
+    try { p = decodeURIComponent(p); } catch { /* keep as written */ }
+    out.add(p);
+    out.add(p + '.gz');   // a precompressed twin is served for the same URL
+  };
+  for (const { path, text } of pages) {
+    // references resolve against the page's own <base href>, as the browser resolves them
+    let base = `${ORIGIN}/${path}`;
+    const b = /<base\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(text);
+    if (b) { try { base = new URL((b[1] ?? b[2] ?? b[3]).trim(), base).href; } catch { /* ignored, as browsers do */ } }
+    for (const m of text.matchAll(/<(?:script|link)\b[^>]*>/gi)) {
+      const tag = m[0];
+      if (!/\bintegrity\s*=/i.test(tag)) continue;
+      const ref = /\b(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
+      if (ref) add(base, ref[1] ?? ref[2] ?? ref[3]);
+    }
+    for (const m of text.matchAll(/<script\b[^>]*type\s*=\s*["']?importmap["']?[^>]*>([\s\S]*?)<\/script>/gi)) {
+      try { for (const k of Object.keys(JSON.parse(m[1]).integrity || {})) add(base, k); } catch { /* not JSON */ }
+    }
+  }
+  return out;
+}
+
+/**
+ * Makes the player copies of one version. read(path) gives a file's bytes (Uint8Array), write(path, bytes) stores a copy.
+ * Returns the copies made ({ path, size }), the files left as they were and why, and the bytes saved.
+ */
+export async function buildPlayerCopies(files, read, write) {
+  const made = [], skipped = [];
+  let total = 0, saved = 0;
+  const pages = [];
+  for (const f of files) if (/\.html?$/i.test(f.path) && f.size <= MAX_FILE) { const b = await read(f.path); if (b) pages.push({ path: f.path, text: dec.decode(b) }); }
+  const pinned = pinnedScripts(pages);
+  for (const f of candidates(files)) {
+    if (pinned.has(f.path)) { skipped.push({ path: f.path, why: 'pinned by an integrity hash' }); continue; }
+    if (total + f.size > MAX_TOTAL) { skipped.push({ path: f.path, why: 'over the amount one version minifies' }); continue; }
+    total += f.size;
+    const gz = /\.gz$/i.test(f.path);
+    let bytes = await read(f.path);
+    if (!bytes) { skipped.push({ path: f.path, why: 'missing' }); continue; }
+    if (gz) {
+      // counted at its inflated size, against both limits
+      try { bytes = await gunzipAtMost(bytes, Math.min(MAX_FILE, MAX_TOTAL - (total - f.size))); } catch { skipped.push({ path: f.path, why: 'not valid gzip' }); continue; }
+      if (!bytes) { skipped.push({ path: f.path, why: 'too large once inflated' }); total -= f.size; continue; }
+      total += bytes.byteLength - f.size;
+    }
+    const text = dec.decode(bytes);
+    if (looksMinified(text)) { skipped.push({ path: f.path, why: 'already minified' }); continue; }
+    const code = await minifyScript(text);
+    if (code == null) { skipped.push({ path: f.path, why: 'not smaller, or not parsed' }); continue; }
+    let out = enc.encode(code);
+    if (gz) out = await through(out, new CompressionStream('gzip'));
+    await write(f.path, out);
+    made.push({ path: f.path, size: out.byteLength });
+    saved += Math.max(0, f.size - out.byteLength);
+  }
+  return { made, skipped, saved };
+}

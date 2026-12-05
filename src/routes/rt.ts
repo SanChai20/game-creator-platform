@@ -37,6 +37,7 @@ import { bindingProblem } from '../session-binding.js';
 import { currentMatch } from '../match-seats.js';
 // @ts-ignore plain JS module
 import { STALE_GRACE_S, isServerPath, signPlayToken } from '../runtime/game-worker.js';
+import { playerKey } from '../player-build.js';
 
 // How long one play token lasts. Short, because a token is what opens a game's files (src/runtime/game-worker.js): a
 // sign-out, a refund or "Require login to play" switched on stops new file reads within this time. The SDK renews it
@@ -354,7 +355,8 @@ rt.get('/file/:n/*', async (c) => {
   // revalidation (If-None-Match, sent when a game fetch()es a file it already has in its cache, as the SDK does to embed
   // fonts in a feedback picture) R2 failed with an internal error, and every such file read came back 500. A read that
   // still fails with a condition or range is served whole instead: a file read never fails because of how it was asked.
-  const key = verKey(g, n, path), opts = readOptions(c.req.raw.headers);
+  // ?copy=player: the minified copy players are served (src/player-build.js), kept beside the version's own files
+  const key = c.req.query('copy') === 'player' ? playerKey(g, n, path) : verKey(g, n, path), opts = readOptions(c.req.raw.headers);
   let obj: R2Object | R2ObjectBody | null;
   try { obj = await c.env.FILES.get(key, opts); }
   catch (e) { if (!opts.onlyIf && !opts.range) throw e; console.warn('file read retried without conditions', key, String((e as Error).message || e)); obj = await c.env.FILES.get(key); }

@@ -118,6 +118,24 @@ async function filesIntact(env: Env, v: Version): Promise<string | null> {
     cursor = (l as { cursor?: string }).cursor;
   }
   for (const p of want.keys()) if (!seen.has(p) && problems.length < 5) problems.push(`${p}: missing`);
+  // the minified copies players are served instead (src/player-build.js): exactly the ones the pipeline recorded
+  const min = parseJson<{ min?: { at: number; files: { path: string; size: number }[] } }>(v.manifest, {}).min;
+  if (min?.files?.length) {
+    const copies = new Map(min.files.map((f) => [f.path, f])), cprefix = `pv/${v.project_id}/${v.n}/`, cseen = new Set<string>();
+    let cur: string | undefined;
+    for (let page = 0; page < 20; page++) {
+      const l = await env.FILES.list({ prefix: cprefix, cursor: cur, limit: 1000 } as R2ListOptions);
+      for (const o of l.objects) {
+        const path = o.key.slice(cprefix.length), f = copies.get(path);
+        cseen.add(path);
+        const why = !f ? 'player copy not recorded' : f.size !== o.size ? `player copy size differs (${f.size} recorded)` : o.uploaded.getTime() > min.at + FROZEN_SLACK_MS ? 'player copy written after it was recorded' : null;
+        if (why && problems.length < 5) problems.push(`${path}: ${why}`);
+      }
+      if (!l.truncated) break;
+      cur = (l as { cursor?: string }).cursor;
+    }
+    for (const p of copies.keys()) if (!cseen.has(p) && problems.length < 5) problems.push(`${p}: player copy missing`);
+  }
   return problems.length ? problems.join('; ') : null;
 }
 

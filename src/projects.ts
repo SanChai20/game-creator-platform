@@ -25,6 +25,7 @@ import { parseAchievements } from './achievements.js';
 import { parseFunnel } from './events.js';
 // @ts-ignore plain JS module shared with the tests
 import { apiFindings, deviceIssues, syntaxFindings } from './device-checks.js';
+import { isDebugMap, wantsMinify } from './player-build.js';
 import { buildCompat, type Compat, type CompatIssue } from '../web/src/compat';
 import { buildControls, type TouchControls } from '../web/src/touch-controls';
 import { buildMeta, genreTags, genresOf, normGenre, GENRES, type Genre, type MetaIssue, type MetaRecord } from '../web/src/gamemeta';
@@ -291,6 +292,10 @@ export interface Manifest {
   /** "require-corp": the game needs threads, so it and its play page are served cross-origin isolated (COOP/COEP). */
   isolation?: 'none' | 'require-corp';
   achievements?: { id: string; name: string | Record<string, string>; description?: string | Record<string, string>; hidden?: boolean; stat?: string; goal?: number }[];
+  /** gcp.json "publish": { "minify": true }: players get minified copies of the game's own scripts (src/player-build.js). */
+  minify?: boolean;
+  /** The player copies made for this version by the pipeline: their paths and sizes, and when they were written. */
+  min?: { at: number; files: { path: string; size: number }[]; saved: number; skipped: number };
 }
 
 export function defaultImports(origin: string): Record<string, string> {
@@ -635,6 +640,16 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
   const fun = parseFunnel(gcpRaw.funnel);
   for (const i of fun.issues) (i.level === 'error' ? err : warn)({ file: 'gcp.json', message: `${i.field}: ${i.message}`, hint: 'gcp.json "funnel": ["tutorial_start", "tutorial_done", "level_3"], the names the game sends with GCP.track(name).' });
   if (fun.steps.length) manifest.funnel = fun.steps;
+  // What players download: debug source maps are never served to them (the game host answers 404; src/player-build.js),
+  // and gcp.json "publish": { "minify": true } has the game's own scripts minified for players.
+  const maps = files.filter((f) => isDebugMap(f.path)).map((f) => f.path);
+  if (maps.length) warn({ message: `${maps.length === 1 ? 'This debug source map is' : `These ${maps.length} debug source maps are`} kept in the version but never served to players: ${maps.slice(0, 5).join(', ')}${maps.length > 5 ? ' …' : ''}.`, hint: 'Players cannot download them, so the original source in them stays yours; in the preview the game\'s owner still gets them for the browser\'s developer tools. Nothing to do. To keep them out of the version too, delete them from the workspace.' });
+  const pub = gcpRaw.publish && typeof gcpRaw.publish === 'object' && !Array.isArray(gcpRaw.publish) ? gcpRaw.publish as Record<string, unknown> : null;
+  if (gcpRaw.publish !== undefined && (!pub || (pub.minify !== undefined && typeof pub.minify !== 'boolean'))) err({ file: 'gcp.json', message: 'publish must be an object like { "minify": true }.', hint: '"publish": { "minify": true } has the platform minify the game\'s own scripts for players; the version keeps them as uploaded.' });
+  else if (pub?.minify === true) {
+    manifest.minify = true;
+    if (!wantsMinify(manifest)) warn({ file: 'gcp.json', message: `publish.minify is on, but this is a ${manifest.engine?.name || 'engine'} export: the engine already ships its build minified, so nothing is minified.`, hint: 'Leave it off for engine exports, or minify in the engine\'s own build settings.' });
+  }
   // player-made levels: the game shares levels players make (src/levels.js); gcp.json "levels": false keeps the shelf off
   if (gcpRaw.levels === true || (gcpRaw.levels !== false && [...texts.values()].some((src) => /\blevels\s*\.\s*publish\s*\(/.test(src)))) manifest.levels = true;
   // Platform requirement: playable on computers, and by touch on the tablets and phones it lists. publish refuses a version that is not
@@ -755,6 +770,8 @@ export function publicVersion(v: Version, origin: string) {
     compat: parseJson<Manifest>(v.manifest, {} as Manifest).compat ?? null,
     meta: parseJson<Manifest>(v.manifest, {} as Manifest).meta ?? null,
     controls: parseJson<Manifest>(v.manifest, {} as Manifest).controls ?? null,
+    // gcp.json "publish": { "minify": true }: the scripts players get minified (src/player-build.js)
+    minified: ((m) => (m ? { files: m.files.map((f) => f.path), bytes_saved: m.saved, left_as_uploaded: m.skipped } : null))(parseJson<Manifest>(v.manifest, {} as Manifest).min),
   };
 }
 
