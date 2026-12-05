@@ -218,6 +218,20 @@ How to lay it out:
 - Keep words in the listing fields, not in the art: the store shows the title in the player's language at every artwork size. Text-free art is recommended; use optional localized covers when lettering is part of the design.
 - Check the 16:10 and 21:9 crops, the narrow and wide game and sign-in layouts, and a 48 px search thumbnail. At thumbnail size, prioritise a recognisable silhouette.
 
+### Portrait cover (recommended)
+
+Some frames are tall: the home spotlight on desktop (between about 3:5 and 4:5 on laptop screens) and the sign-in and registration art. A 16:9 cover there is shown whole over a blurred copy of itself, with empty bands above and below. Give the game a portrait cover as well and those frames show it filling the frame instead:
+
+```json
+update_project { "project": "…", "portrait": "cover-portrait.png" }
+```
+
+- **1200×1600 (3:4)**, at least 900×1200. PNG, JPG or WebP under 2 MB.
+- Make it **text-free** like the main cover: the store renders the title beside it in the player's language.
+- Keep the subject in the middle. The frame can be a little narrower or wider than 3:4, so the edges may be trimmed.
+- `portraits` sets one per platform language, only for a portrait that shows text; `null` removes one, and `portrait: null` removes the main one.
+- It is optional: without it, the tall frames show the 16:9 cover as they do now, and publishing never asks for it.
+
 `update_project` answers with `cover_check`, which reports the image size and validation findings. The platform takes a verification screenshot for reports and for supported fallback art in older listings.
 
 ## Players

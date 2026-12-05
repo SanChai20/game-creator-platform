@@ -13,6 +13,7 @@ interface FeatureRow {
   slug: string | null;
   title: string | null;
   cover_key: string | null;
+  portrait_key: string | null;
   listing_lang: string | null;
   listing_i18n: string | null;
 }
@@ -20,7 +21,7 @@ interface FeatureRow {
 // A project can be hidden, taken offline, or mature-rated before the next tally. Stop showing its cover immediately.
 function readFeature(db: D1Database, at: number | null) {
   return db.prepare(`SELECT s.updated_at > ${CLOCK} - ?3 AS fresh, json_extract(s.value, '$.games') AS games,
-      p.slug, p.title, p.cover_key, p.listing_lang, p.listing_i18n
+      p.slug, p.title, p.cover_key, p.portrait_key, p.listing_lang, p.listing_i18n
     FROM settings s
     LEFT JOIN projects p ON p.id = json_extract(s.value, '$.project_id') AND ${DISPLAYABLE}
     WHERE s.key = ?1`).bind(FEATURE_KEY, at, HOUR_MS).first<FeatureRow>();
@@ -51,6 +52,7 @@ export async function authFeature(db: D1Database, media: (key: string) => string
     slug: feature.slug,
     title: feature.title ?? '',
     cover: media(feature.cover_key),
+    portrait: feature.portrait_key ? media(feature.portrait_key) : null,
     ...listingLangs(feature, ['title'], media),
   } : null;
   return { game, games: feature?.games ?? 0 };

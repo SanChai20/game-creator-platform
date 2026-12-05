@@ -46,7 +46,7 @@ export const TOOL_GROUPS: ToolGroup[] = [
   { id: 'store', title: 'Store page and listing', tools: [
     ['game_metadata', 'the store-page checklist: genre, tags, requirements, languages, players, content (age rating), listing and translations; check, then declare'],
     ['compatibility', 'what the game needs from the browser and device, detected from the code and declared'],
-    ['update_project', 'title, tagline, description, cover (and one per language), price, trial, sale, sharing'],
+    ['update_project', 'title, tagline, description, cover (and one per language), portrait cover for tall frames, price, trial, sale, sharing'],
     ['build_skill', 'the game\'s build skill, written before each release while sharing is on'],
     ['jam', 'game jams and festivals: list them, see the entries and results, enter or withdraw a game'],
     ['devlog', 'news posts on the game page, announced to the game\'s players; patch notes go with publish {patch_notes}'],

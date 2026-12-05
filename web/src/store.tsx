@@ -7,6 +7,7 @@ import { SkHits, SkShelf } from './skeletons';
 import { ago, api, blurb, shown, count, CoverImg, GameTile, genreHue, genreName, lastVisit, Link, navigate, num, price, PriceTag, recentPlays, SaleTag, seenGames, t, trialLabel, trialOf, MatureTag, useLang, Verdict, type GameCard } from './lib';
 import { Button, Icon, keyColorFor, keyStyle, setDocumentKeyColor, wordFit } from './ui';
 import { creatorPath } from './follow';
+import { useTallFrame } from './portrait';
 
 export { genreHue, genreName, lastVisit };
 export interface Genre { tag: string; n: number; covers?: string[]; group?: string | null }
@@ -136,6 +137,10 @@ export function Spotlight({ games }: { games: GameCard[]; stats?: StoreStats }) 
   const calm = useMemo(still, []);
 
   const g = picks[Math.min(i, Math.max(0, picks.length - 1))];
+  // a tall art frame (desktop) shows the game's portrait cover when it has one, else the 16:9 cover letterboxed
+  const stage = useRef<HTMLDivElement>(null), artBox = useRef<HTMLElement | null>(null);
+  useEffect(() => { artBox.current = stage.current?.querySelector<HTMLElement>('.art') ?? null; });
+  const tall = useTallFrame(artBox, !!g?.portrait);
   const kc = g ? keyColorFor(g.slug) : null;
 
   // Recolour document :root (--key) so the floating dock's search orb matches the stage!
@@ -157,6 +162,7 @@ export function Spotlight({ games }: { games: GameCard[]; stats?: StoreStats }) 
   return (
     <section aria-label={t('Today\'s picks', '今日推荐')}>
       <div
+        ref={stage}
         className="pl-stage"
         style={keyStyle(g.slug)}
         onMouseEnter={() => setPaused(true)}
@@ -180,9 +186,9 @@ export function Spotlight({ games }: { games: GameCard[]; stats?: StoreStats }) 
             </Button>
           </div>
         </div>
-        <Link to={to} className="art" aria-label={g.title}>
-          {g.cover && <img className="art-bg" src={g.cover} alt="" aria-hidden="true" decoding="async" />}
-          {g.cover ? <CoverImg g={g} src={g.cover} lazy={false} /> : <span className="hc-cover-fallback">{g.title}</span>}
+        <Link to={to} className={'art' + (tall ? ' is-portrait' : '')} aria-label={g.title}>
+          {g.cover && !tall && <img className="art-bg" src={g.cover} alt="" aria-hidden="true" decoding="async" />}
+          {tall && g.portrait ? <CoverImg g={g} src={g.portrait} lazy={false} /> : g.cover ? <CoverImg g={g} src={g.cover} lazy={false} /> : <span className="hc-cover-fallback">{g.title}</span>}
           <MatureTag g={g} />
           {(g.playing ?? 0) > 0 ? (
             <span className="live"><i aria-hidden="true" />{t('{n} playing now', '{n} 人正在玩', { n: num(g.playing ?? 0) })}</span>

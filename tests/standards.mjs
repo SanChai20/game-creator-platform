@@ -17,7 +17,7 @@ test('the numbers match the code that draws each surface', () => {
   const cardAspect = N.card.aspect.replace(':', ' / ');
   has('web/src/store.css', '.pl-stage h1 { font-size: min(var(--fs-6xl), max(30px, calc(98cqi / var(--title-em, 7.6)))); overflow-wrap: anywhere; }', 'home spotlight title scales and can wrap');
   has('web/src/store.css', `.pl-stage p { font-size: var(--fs-lg); max-width: ${N.hero.tagline_ch}ch; opacity: .86; }`, 'home spotlight tagline wraps within its column');
-  has('web/src/store.tsx', '<Link to={to} className="art" aria-label={g.title}>', 'home spotlight art is separate from the title and tagline');
+  has('web/src/store.tsx', "<Link to={to} className={'art' + (tall ? ' is-portrait' : '')} aria-label={g.title}>", 'home spotlight art is separate from the title and tagline');
   has('web/src/store.css', `.pl-stage .art { min-height: 0; aspect-ratio: ${cardAspect}; order: -1; }`, 'mobile home spotlight crop');
   has('web/src/store.css', `.pl-gh > .buy h1 { font-size: clamp(${N.page.title_px[0]}px, 14cqi, ${N.page.title_px[1]}px);`, 'game page title size');
   has('web/src/store.css', `.pl-gh > .buy h1[data-long-title] { font-size: clamp(${N.page.long_title_px[0]}px, 10cqi, ${N.page.long_title_px[1]}px);`, 'long title size on the game page');

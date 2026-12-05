@@ -9,7 +9,7 @@ import type { Lang } from '../web/src/i18n/langs';
 import { markdownIn, normText } from './standards.js';
 import { parseJson } from './util';
 
-export type StoredListing = { title?: string; tagline?: string; description?: string; controls?: string; cover_key?: string };
+export type StoredListing = { title?: string; tagline?: string; description?: string; controls?: string; cover_key?: string; portrait_key?: string };
 export type ListingField = 'title' | 'tagline' | 'description' | 'controls';
 type Row = { listing_i18n?: string | null; listing_lang?: string | null; langs?: string | null; title?: string | null; tagline?: string | null; description?: string | null; controls?: string | null };
 
@@ -43,12 +43,12 @@ export function missingBaseListing(p: Row): string[] {
   return miss;
 }
 
-/** lang (what the game's own listing is in) and i18n (every translated platform listing, with optional localized cover). */
+/** lang (what the game's own listing is in) and i18n (every translated platform listing, with optional localized cover and portrait cover). */
 export function listingLangs(r: Row, fields: ListingField[], media: (key: string) => string | null): { lang: string; i18n?: Record<string, Record<string, string | null | undefined>> } {
   const lang = baseListingLang(r), all = parseJson<Record<string, StoredListing>>(r.listing_i18n || '{}', {});
   const offered = offeredListings(lang, Object.keys(all), null).filter((k) => all[k]);
   if (!offered.length) return { lang };
-  return { lang, i18n: Object.fromEntries(offered.map((k) => [k, { ...Object.fromEntries(fields.map((f) => [f, all[k][f]])), ...(all[k].cover_key ? { cover: media(all[k].cover_key!) } : {}) }])) };
+  return { lang, i18n: Object.fromEntries(offered.map((k) => [k, { ...Object.fromEntries(fields.map((f) => [f, all[k][f]])), ...(all[k].cover_key ? { cover: media(all[k].cover_key!) } : {}), ...(all[k].portrait_key ? { portrait: media(all[k].portrait_key!) } : {}) }])) };
 }
 
 /** Just the names, for places that show a game by name only (friends, invites, chat): {lang, i18n: {zh: {title}}}. */

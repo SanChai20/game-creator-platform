@@ -742,7 +742,7 @@ GCP.ready();
   const refusedMeta = await rpc('tools/call', { name: 'publish', arguments: { project: orig.project } });
   assert.ok(refusedMeta.isError && /store metadata is complete/.test(refusedMeta.content[0].text) && /languages/.test(refusedMeta.content[0].text) && /at least 2 from the platform list/.test(refusedMeta.content[0].text) && !/Missing: genre/.test(refusedMeta.content[0].text), refusedMeta.content[0].text.slice(0, 800));
   const mchk = await tool('game_metadata', { project: orig.project });
-  assert.equal(mchk.checklist.length, 13);
+  assert.equal(mchk.checklist.length, 14);
   assert.deepEqual(mchk.checklist.filter((x) => x.required && x.status === 'missing').map((x) => x.field), ['tags', 'requirements', 'languages', 'players', 'content']);
   assert.ok(mchk.checklist.find((x) => x.field === 'tags').suggestion.includes('2d') && mchk.checklist.find((x) => x.field === 'tags').allowed.style.includes('pixel-art'), JSON.stringify(mchk.checklist[1]));
   // tags come only from the platform list: other words are refused with the closest ones, aliases are mapped
