@@ -174,8 +174,13 @@ window.addEventListener('popstate', () => {
   if (isolatedAt && location.pathname !== isolatedAt) { location.reload(); return; }
   navSubs.forEach((f) => f());
 });
+/** Set once the session is known (main.tsx): given a same-site href, the sign-in page to open instead, or null. A
+    signed-out visitor who follows a link to something that needs an account lands on sign-in directly. */
+let signInGate: ((href: string) => string | null) | null = null;
+export function setSignInGate(gate: ((href: string) => string | null) | null) { signInGate = gate; }
+const gated = (href: string) => (signInGate && !/^\/(login|signup)(\?|$)/.test(href) && signInGate(href)) || href;
 export function navigate(to: string, replace = false) {
-  const { href, external } = resolveAppTarget(to);
+  const target = resolveAppTarget(to), { external } = target, href = external ? target.href : gated(target.href);
   if (external) { if (replace) location.replace(href); else location.assign(href); return; }
   if (href === location.pathname + location.search) return;
   const samePath = href.split('?')[0] === location.pathname;
@@ -201,7 +206,7 @@ export const query = () => new URLSearchParams(location.search);
 type LinkProps = { to: string; className?: string; children: ReactNode; onClick?: () => void; title?: string; scroll?: boolean } & Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'href' | 'onClick' | 'className' | 'title' | 'children'>;
 /** An in-app link (automatically uses a full navigation when `to` belongs to another HearthCade subdomain). */
 export function Link({ to, className, children, onClick, title, scroll, ...rest }: LinkProps) {
-  const { href, external } = resolveAppTarget(to);
+  const target = resolveAppTarget(to), { external } = target, href = external ? target.href : gated(target.href);
   const go = (e: MouseEvent) => {
     if (external) { onClick?.(); return; }
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;

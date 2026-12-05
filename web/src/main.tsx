@@ -4,7 +4,7 @@ import { TOKENS_CSS } from './ui/tokens';
 import './ui/ui.css';
 import './app.css';
 import './store.css';
-import { api, AppCtx, count, langReady, Link, loginUrl, navigate, setTrialRules, t, useLang, useLocation, type Config, type Me } from './lib';
+import { api, AppCtx, count, langReady, Link, loginUrl, navigate, setSignInGate, setTrialRules, t, useApp, useLang, useLocation, type Config, type Me } from './lib';
 
 interface ProjectItem { id: string; title: string; slug: string | null; status: string; cover?: string | null }
 import { BrandMark, Button, CommandPalette, EmptyState, Icon, keyStyle, type IconKind, type PaletteItem } from './ui';
@@ -28,6 +28,7 @@ import { PadPrompt } from './bigscreen';
 import { startPadNav } from './gamepad';
 import { ConfirmHost } from './confirm';
 import { currentSite, setRuntimeSites, siteUrl, type Site } from './site';
+import { needsSignIn, type GateSite } from './sign-in-gate';
 
 // Mark images once loaded/errored so cover fades work cleanly.
 const seen = (e: Event) => { const el = e.target; if (el instanceof HTMLImageElement) el.dataset.ok = ''; };
@@ -635,6 +636,15 @@ function NotFound() {
   );
 }
 
+/** The sign-in page a signed-out visitor is sent to instead of `href` on this site, or null when `href` is open to all. */
+function signInFor(site: GateSite, href: string, guestPlay: boolean): string | null {
+  const cut = href.search(/[?#]/), path = cut < 0 ? href : href.slice(0, cut);
+  const search = cut < 0 || href[cut] === '#' ? '' : href.slice(cut).split('#')[0];
+  return needsSignIn(site, path, search, guestPlay) ? loginUrl(href) : null;
+}
+/** While a signed-out visitor is being sent to sign-in, the sign-in page's own skeleton: never the page they cannot see. */
+const toSignIn = (site: GateSite) => <RouteSkeleton path="/login" site={site} />;
+
 function ToLogin() { useEffect(() => navigate('/login', true), []); return null; }
 
 function SharedRoutes() {
@@ -651,9 +661,10 @@ function SharedRoutes() {
 
 function PlayRoutes({ user }: { user: Me | null }) {
   const loc = useLocation(), path = loc.split('?')[0].replace(/\/+$/, '') || '/';
-  const needUser = path === '/library' || path === '/purchases' || path === '/gifts' || path === '/clips' || path === '/device' || path === '/account';
+  const { config } = useApp();
+  const needUser = needsSignIn('play', path, loc.slice(path.length).split('#')[0], config.settings.require_login_to_play === false);
   useEffect(() => { if (needUser && !user) navigate(loginUrl(), true); }, [needUser, user, loc]);
-  if (needUser && !user) return <RouteSkeleton path={path} site="play" />;
+  if (needUser && !user) return toSignIn('play');
   const shared = SharedRoutes();
   if (shared) return shared;
   let m: RegExpMatchArray | null;
@@ -688,19 +699,20 @@ function CreatorRoutes({ user }: { user: Me | null }) {
   const consoleEntry = path === '/' || path === '/create';
   const legacyDevice = path === '/device';
   const needsLicense = !!user && !user.creator && (consoleEntry || path === '/console' || path.startsWith('/console/') || path === '/workbench');
-  const needUser = path === '/license' || path.startsWith('/console') || path === '/workbench' || path === '/account' || path === '/team' || path.startsWith('/team/');
+  const needUser = needsSignIn('creator', path);
   useEffect(() => {
-    if (needsLicense) navigate('/license', true);
+    if (needUser && !user) navigate(loginUrl(consoleEntry ? `/console${location.search}${location.hash}` : undefined), true);
+    else if (needsLicense) navigate('/license', true);
     else if (consoleEntry) navigate(`/console${location.search}${location.hash}`, true);
     else if (legacyDevice) {
       const code = new URLSearchParams(location.search).get('code');
       if (code) location.replace(siteUrl('play', `/device?code=${encodeURIComponent(code)}`));
       else navigate(user && !user.creator ? '/license' : '/console/workbench', true);
     }
-    else if (needUser && !user) navigate(loginUrl(), true);
   }, [consoleEntry, legacyDevice, needsLicense, needUser, user, loc]);
+  if (needUser && !user) return toSignIn('creator');
   if (legacyDevice || needsLicense) return null;
-  if (consoleEntry || (needUser && !user)) return <RouteSkeleton path={consoleEntry ? '/console' : path} site="creator" />;
+  if (consoleEntry) return <RouteSkeleton path="/console" site="creator" />;
   const shared = SharedRoutes();
   if (shared) return shared;
   let m: RegExpMatchArray | null;
@@ -722,11 +734,11 @@ function CreatorRoutes({ user }: { user: Me | null }) {
 
 function AdminRoutes({ user, onLogout }: { user: Me | null; onLogout: () => void }) {
   const loc = useLocation(), path = loc.split('?')[0].replace(/\/+$/, '') || '/';
-  const isPublic = path === '/login' || path === '/signup' || path === '/verify' || path === '/forgot' || path === '/reset' || path === '/legal' || path.startsWith('/legal/');
+  const isPublic = !needsSignIn('admin', path);
   useEffect(() => { if (!isPublic && !user) navigate(loginUrl(), true); }, [isPublic, user, loc]);
   if (path === '/signup' || path === '/verify') return <ToLogin />;
   if (isPublic) return SharedRoutes() || <NotFound />;
-  if (!user) return <RouteSkeleton path={path} site="admin" />;
+  if (!user) return toSignIn('admin');
   if (path === '/claim-admin') return <ClaimAdmin />;
   if (user.role !== 'admin') {
     return (
@@ -775,6 +787,9 @@ function App() {
     const [cfg, me] = await Promise.all([api<Config>('/config'), api<{ user: Me | null }>('/me')]);
     setRuntimeSites(cfg.site, cfg.sites);
     setTrialRules(cfg.settings);
+    // set before the state, so a navigation right after sign-in or sign-out already sees the new session
+    const guestPlay = cfg.settings.require_login_to_play === false;
+    setSignInGate(me.user ? null : (href) => signInFor(site, href, guestPlay));
     setState({ user: me.user, config: cfg });
     syncAccount(me.user);
     saveShell(cfg.settings.brand_name as string, me.user);
@@ -813,7 +828,9 @@ function App() {
   if (!state) {
     const p = location.pathname.replace(/\/+$/, '') || '/', shell = readShell();
     const hint = shellUser(shell);
-    return wrapWithShell(<RouteSkeleton path={p} brand={shell.brand} site={site} user={hint} notFound={<NotFound />} />, hint, shell.brand, () => {}, true);
+    // a visitor last seen signed out who opened a page that needs an account: the sign-in skeleton, not that page's
+    const sk = !hint && needsSignIn(site, p, location.search) ? '/login' : p;
+    return wrapWithShell(<RouteSkeleton path={sk} brand={shell.brand} site={site} user={hint} notFound={<NotFound />} />, hint, shell.brand, () => {}, true);
   }
 
   const logout = async () => { await api('/auth/logout', { method: 'POST' }).catch(() => {}); announceAuth(); await refresh(); navigate('/'); };
