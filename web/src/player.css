@@ -135,14 +135,15 @@ html:has(.stage.filled), html:has(.stage.filled) body { overscroll-behavior: non
   background: #16161a; color: #f4f4f6; opacity: 1; transition: opacity .36s ease; }
 .stage-splash.out { opacity: 0; pointer-events: none; }
 .splash-mark { display: flex; align-items: center; gap: clamp(12px, 2.6vmin, 20px); animation: splash-in .7s cubic-bezier(.2, .8, .2, 1) both; }
-.splash-mark .logo { width: clamp(44px, 10vmin, 84px); height: clamp(44px, 10vmin, 84px); box-shadow: 0 0 0 1px rgb(255 255 255 / .06), 0 10px 40px rgb(var(--accent-rgb) / .28); animation: splash-orb .9s cubic-bezier(.2, .8, .2, 1) both; }
-.splash-mark b { font: 850 clamp(22px, 5.6vmin, 46px)/1 var(--font-display, system-ui, sans-serif); font-stretch: var(--wdth-display, 125%); letter-spacing: -.02em; white-space: nowrap; }
+.splash-mark :is(.logo, .hc-mark-ico) { width: clamp(44px, 10vmin, 84px); height: clamp(44px, 10vmin, 84px); box-shadow: 0 0 0 1px rgb(255 255 255 / .06), 0 10px 40px rgb(var(--accent-rgb) / .28); animation: splash-orb .9s cubic-bezier(.2, .8, .2, 1) both; }
+.stage-splash .splash-mark .hc-mark-ico { background: var(--brand-orb-play, var(--brand-orb)); }
+.splash-mark b { font: 900 clamp(22px, 5.6vmin, 46px)/1 "Hubot Sans", var(--font-display, system-ui, sans-serif); font-stretch: 125%; letter-spacing: -.02em; white-space: nowrap; }
 .splash-bar { position: relative; display: block; width: clamp(96px, 22vmin, 180px); height: 2px; border-radius: 2px; overflow: hidden; background: rgb(255 255 255 / .14); animation: splash-in .7s .25s ease both; }
 .splash-bar i { position: absolute; inset: 0 auto 0 0; width: 40%; border-radius: inherit; background: linear-gradient(90deg, transparent, var(--accent), var(--c-cream)); animation: splash-run 1.3s ease-in-out infinite; }
 @keyframes splash-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 @keyframes splash-orb { from { transform: rotate(-35deg) scale(.82); } to { transform: none; } }
 @keyframes splash-run { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
-@media (prefers-reduced-motion: reduce) { .splash-mark, .splash-mark .logo, .splash-bar { animation: none; } .splash-bar i { animation: none; width: 100%; opacity: .5; } .stage-splash { transition-duration: .2s; } }
+@media (prefers-reduced-motion: reduce) { .splash-mark, .splash-mark :is(.logo, .hc-mark-ico), .splash-bar { animation: none; } .splash-bar i { animation: none; width: 100%; opacity: .5; } .stage-splash { transition-duration: .2s; } }
 /* Recording a clip (Record clip): a pill beside the menu button; pressing it stops the recording. */
 .stage-exit button.stage-rec { display: inline-flex; gap: 7px; width: auto; height: 28px; padding: 0 11px; border-radius: 14px; border: 0; background: rgb(150 20 30 / .85); animation: none; opacity: 1; font: 600 12px/1 var(--font-mono, ui-monospace, monospace); touch-action: manipulation; }
 .stage-rec i { width: 8px; height: 8px; border-radius: 50%; background: #fff; animation: stage-rec 1s steps(2, jump-none) infinite; }

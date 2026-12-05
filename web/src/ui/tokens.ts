@@ -243,6 +243,8 @@ const wbThemeVars = (t: Theme, dark: boolean) => ({
 const shared: Record<string, string | number> = {
   cjk: CJK.zh,
   'brand-orb': brandOrbGradient('play'),
+  // the platform's own mark, the same on every site: the splash players see when a game loads
+  'brand-orb-play': brandOrbGradient('play'),
   ...Object.fromEntries(Object.entries(hue).map(([k, v]) => ['c-' + k, v])),
   'font-display': font.display, 'font-sans': font.sans, 'font-mono': font.mono,
   'wdth-display': '125%',
