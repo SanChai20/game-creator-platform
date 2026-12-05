@@ -4917,5 +4917,7 @@
   "A safety net only: a task keeps running while its agent works, and the lead checks in on long tasks. One that shows no sign of work for an hour is stopped as stuck.": "Solo es una red de seguridad: una tarea sigue mientras su agente trabaja, y el líder revisa las tareas largas. Una tarea sin señales de trabajo durante una hora se detiene por atascada.",
   "Longest a task may run (minutes, 1440 = 24 h)": "Duración máxima de una tarea (minutos, 1440 = 24 h)",
   "Last sign of work": "Última señal de trabajo",
-  "Wait until {names} finish starting, then send.": "Espera a que {names} termine de iniciarse y luego envía."
+  "Wait until {names} finish starting, then send.": "Espera a que {names} termine de iniciarse y luego envía.",
+  "Could not end this agent's earlier access. Try again in a minute.": "No se pudo terminar el acceso anterior de este agente. Inténtalo de nuevo en un minuto.",
+  "The machine is disconnected, but ending its agents' access has not finished. It is retried automatically: check again in a minute.": "El equipo está desconectado, pero aún no ha terminado de retirarse el acceso de sus agentes. Se reintenta automáticamente: vuelve a comprobarlo en un minuto."
 }

@@ -1154,9 +1154,21 @@ export class TeamAgent {
   // ----- the creator's messages ---------------------------------------------------------------------------------
   /** Why the creator may not write to this session now, or null. Members are read-only unless the creator steps in. */
   mayPrompt(sid, intervene) {
+    // the lead takes no message from the creator while a member is still starting: what it hands out would find that
+    // member not ready (the page holds the message box too; this covers every other way in)
+    if (this.role === 'lead') {
+      const starting = this.startingMembers();
+      return starting.length ? `Wait until ${starting.join(', ')} ${starting.length > 1 ? 'finish' : 'finishes'} starting, then send.` : null;
+    }
     if (this.role !== 'member') return null;
     if (intervene) return null;
     return `This agent works for the lead now: give the lead the work, or choose "Step in" to message ${this.state?.team ? nameOf(this.state.team, this.state.you) : 'it'} directly.`;
+  }
+  /** Members connected but whose agent has not started yet, by name (the lead aside). */
+  startingMembers() {
+    const team = this.state?.team;
+    if (!team) return [];
+    return team.members.filter((m) => m.key !== team.lead && m.online && m.ready === false).map((m) => m.name || m.agent);
   }
   /** The prompt the agent gets for a message from the creator: the lead's starts with the team briefing. */
   beforePrompt(sid, prompt, { intervene = false } = {}) {
@@ -1337,7 +1349,8 @@ export class TeamAgent {
       // what git sees changed before the task starts, to find what the task itself changed (Task 1.3)
       cur.gitBefore = await this.git(this.core.cwd);
       cur.sid = sid;
-      this.core.send({ type: 'task_update', taskId: task.id, status: 'running' });
+      // the session it runs in: only output there counts as work on the task (the hub's stall check)
+      this.core.send({ type: 'task_update', taskId: task.id, status: 'running', sessionId: sid });
       const nowStart = this.now();
       const waitedMs = Number.isFinite(task.enqueuedAt) ? Math.max(0, nowStart - task.enqueuedAt) : 0;
       if (waitedMs >= 1000 && Number.isFinite(cur.localDeadline)) {
