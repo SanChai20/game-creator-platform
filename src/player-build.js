@@ -16,6 +16,7 @@
 //
 // Plain JavaScript so the pipeline, the static checks and node tests share it.
 import { parse } from 'acorn';
+import { baseHref, cspPinsInline, inlineCode, integrityRefs, scanHtml, scriptKind } from './html-scan.js';
 
 /** A debug source map by its name: <name>.js.map, .mjs.map, .cjs.map, .css.map, optionally precompressed. The game Worker
     (src/runtime/game-worker.js, DEBUG_MAP) keeps a copy of this pattern; tests/player-build.mjs checks they agree. */
@@ -66,7 +67,6 @@ function usesImportMeta(node) {
   return false;
 }
 
-const SOURCE_MAP_COMMENT = /^[ \t]*\/\/[#@][ \t]*sourceMappingURL=.*$/gm;
 /**
  * Minifies one script for players. Keeps: import and export names and every module address (minifiers never rewrite
  * them), license comments (/*! … *\/, @license, @preserve), function and class names (games read Function.name and
@@ -87,7 +87,9 @@ export async function minifyScript(text) {
       format: { comments: /^!|@license|@preserve|@cc_on/i, ascii_only: false },
     });
   } catch { return null; }
-  const code = String(out && out.code || '').replace(SOURCE_MAP_COMMENT, '');
+  // map comments are not among the comments kept (format.comments), so none is left to remove: no text is ever
+  // edited after the minifier, which would reach into strings and templates
+  const code = String(out && out.code || '');
   if (!code || code.length >= text.length) return null;
   return code;
 }
@@ -127,20 +129,13 @@ export function pinnedScripts(pages) {
     out.add(p);
     out.add(p + '.gz');   // a precompressed twin is served for the same URL
   };
-  for (const { path, text } of pages) {
+  for (const { path, text, els } of pages) {
+    const page = els || scanHtml(text);
     // references resolve against the page's own <base href>, as the browser resolves them
     let base = `${ORIGIN}/${path}`;
-    const b = /<base\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(text);
-    if (b) { try { base = new URL((b[1] ?? b[2] ?? b[3]).trim(), base).href; } catch { /* ignored, as browsers do */ } }
-    for (const m of text.matchAll(/<(?:script|link)\b[^>]*>/gi)) {
-      const tag = m[0];
-      if (!/\bintegrity\s*=/i.test(tag)) continue;
-      const ref = /\b(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
-      if (ref) add(base, ref[1] ?? ref[2] ?? ref[3]);
-    }
-    for (const m of text.matchAll(/<script\b[^>]*type\s*=\s*["']?importmap["']?[^>]*>([\s\S]*?)<\/script>/gi)) {
-      try { for (const k of Object.keys(JSON.parse(m[1]).integrity || {})) add(base, k); } catch { /* not JSON */ }
-    }
+    const b = baseHref(page);
+    if (b != null) { try { base = new URL(b, base).href; } catch { /* ignored, as browsers do */ } }
+    for (const ref of integrityRefs(page)) add(base, ref);
   }
   return out;
 }
@@ -185,7 +180,7 @@ function cssComments(text) {
   }
   return out;
 }
-const identish = (ch) => !!ch && /[\w\-\u0080-\uffff\\]/.test(ch);
+const cssSeparated = (ch) => ch === undefined || /[\s{};]/.test(ch);
 
 /**
  * One script's or stylesheet's text without its inline source maps: { found, text }. found: it carries one. text: the
@@ -205,7 +200,9 @@ export function cleanInlineMaps(text, kind) {
     // a line comment leaves its line break (it is not part of the comment); a block comment becomes the space or line
     // break it stood for, and in CSS nothing, unless it alone kept two words apart
     let fill = '';
-    if (kind === 'css') { if (identish(text[c.start - 1]) && identish(text[c.end])) return { found: true, text: null }; }
+    // in CSS a comment separates tokens: it may go only where whitespace (or the start or end, or a brace or semicolon)
+    // stays beside it, or two tokens could become one (0/*…*/.5px is two numbers, 0.5px one)
+    if (kind === 'css') { if (!cssSeparated(text[c.start - 1]) && !cssSeparated(text[c.end])) return { found: true, text: null }; }
     else if (c.block) fill = /[\n\r\u2028\u2029]/.test(c.value) ? '\n' : ' ';
     out += text.slice(at, c.start) + fill; at = c.end;
   }
@@ -220,24 +217,37 @@ export function cleanInlineMaps(text, kind) {
   return { found: true, text: out };
 }
 
-/** An HTML page's own <script> and <style> elements without inline maps. A page that pins inline code with a
-    Content-Security-Policy hash cannot have it changed: found, not cleaned. */
+/** An HTML page's own <script> and <style> elements without inline maps, read by the HTML parser the static check uses
+    (src/html-scan.js). Nothing else in the page changes. Not cleaned, only found: a page whose inline code a
+    Content-Security-Policy hash pins, a script or style with no end tag, one in SVG, or a map that cannot go safely. */
 function cleanHtml(page) {
+  const els = scanHtml(page);
+  const code = new Set(inlineCode(els));
   let found = false, ok = true;
-  const out = page.replace(/(<(script|style)\b([^>]*)>)([\s\S]*?)(<\/\2\s*>)/gi, (all, open, tag, attrs, body, close) => {
-    if (/^script$/i.test(tag)) {
-      if (/\bsrc\s*=/i.test(attrs)) return all;
-      const type = (/\btype\s*=\s*["']?([^"'\s>]+)/i.exec(attrs) || [])[1] || '';
-      if (type && !/^(?:module|text\/javascript|application\/javascript|text\/ecmascript)$/i.test(type)) return all;   // data, an import map, a template
+  const edits = [];
+  for (const e of els) {
+    if (e.tag !== 'script' && e.tag !== 'style') continue;
+    const text = e.body ? e.body.text : e.open;
+    if (text == null || !mayHaveInlineMap(text)) continue;
+    if (!code.has(e)) {
+      // a script that does not run from the page (src, a data type, an import map) carries no map the browser uses;
+      // one in SVG is read differently from HTML, so it is only reported
+      if (!e.html && (e.tag === 'style' || scriptKind(e.attrs) !== 'data')) { found = true; ok = false; }
+      continue;
     }
-    const r = cleanInlineMaps(body, /^style$/i.test(tag) ? 'css' : 'js');
-    if (!r.found) return all;
+    const r = cleanInlineMaps(text, e.tag === 'style' ? 'css' : 'js');
+    if (!r.found) continue;
     found = true;
-    if (r.text == null) { ok = false; return all; }
-    return open + r.text + close;
-  });
+    if (r.text == null || !e.body || !e.html) { ok = false; continue; }
+    edits.push({ start: e.body.start, end: e.body.end, text: r.text });
+  }
   if (!found) return { found: false, text: page };
-  if (!ok || /<meta\b[^>]*http-equiv\s*=\s*["']?content-security-policy[^>]*'sha(?:256|384|512)-/i.test(page)) return { found: true, text: null };
+  if (!ok || cspPinsInline(els)) return { found: true, text: null };
+  let out = page;
+  for (const x of edits.sort((a, b) => b.start - a.start)) out = out.slice(0, x.start) + x.text + out.slice(x.end);
+  // the cleaned page must read as the same elements, with the same attributes
+  const again = scanHtml(out);
+  if (again.length !== els.length || again.some((e, i) => e.tag !== els[i].tag || JSON.stringify(e.attrs) !== JSON.stringify(els[i].attrs))) return { found: true, text: null };
   return { found: true, text: out };
 }
 
@@ -309,7 +319,11 @@ export async function buildPlayerCopies(files, read, write, { minify = true } = 
         total += size;
         code = await minifyScript(text);
         if (code == null) skipped.push({ path: f.path, why: 'not smaller, or not parsed' });
-        else if (mayHaveInlineMap(code)) code = null;   // terser kept it somewhere (a string); the map's own check decides
+        else {
+          // a map comment the minifier kept (it never should) goes by its comment boundary; words in a string stay
+          const again = cleanInlineMaps(code, 'js');
+          if (again.found) code = again.text;
+        }
       }
     }
     if (code == null && clean.found) {

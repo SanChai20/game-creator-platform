@@ -254,3 +254,37 @@ test('integrity hashes in a page of any readable size are kept; a page too large
   assert.deepEqual(r2.made, []);
   assert.ok(r2.kept.some((k) => k.path === 'other.js' && /integrity hashes/.test(k.why)));
 });
+
+test('pages are read by a real HTML parser: data-src is not src, CSP attributes in any order, <textarea> is text', async () => {
+  const map = '//# sourceMappingURL=data:application/json;base64,eyJzb3VyY2VzQ29udGVudCI6WyJzZWNyZXQiXX0=';
+  // an editor's data-src before the real src: the integrity hash pins main.js, never the data-src file
+  const pinned = pinnedScripts([{ path: 'index.html', text: '<script data-src="editor/main.ts" src="main.js" integrity="sha384-x"></script><p title="a > b">' }]);
+  assert.ok(pinned.has('main.js') && !pinned.has('editor/main.ts'));
+  // a CSP meta whose content comes before http-equiv still pins the page's inline code
+  const csp = `<meta content="script-src 'sha256-abc'" http-equiv="content-security-policy"><script>run();\n${map}\n</script>`;
+  assert.deepEqual(cleanInlineMaps(csp, 'html'), { found: true, text: null });
+  // an inline module with an editor's data-src runs from the page: cleaned
+  const mod = `<script type="module" data-src="src/main.ts">run();\n${map}\n</script>`;
+  assert.equal(cleanInlineMaps(mod, 'html').text, '<script type="module" data-src="src/main.ts">run();\n\n</script>');
+  // a <textarea> showing a script is text for the player: left alone
+  const ta = `<textarea><script>example();\n${map}\n</script></textarea>`;
+  assert.deepEqual(cleanInlineMaps(ta, 'html'), { found: false, text: ta });
+  // a > inside a quoted attribute does not end the tag
+  const gt = `<script title="1 > 0" type="module">run();\n${map}\n</script>`;
+  assert.equal(cleanInlineMaps(gt, 'html').text, '<script title="1 > 0" type="module">run();\n\n</script>');
+});
+
+test('a CSS map comment that alone keeps two tokens apart stays, and the file is reported', async () => {
+  const css = '.a{transform-origin:0/*# sourceMappingURL=data:e30= */.5px}\n';
+  assert.deepEqual(cleanInlineMaps(css, 'css'), { found: true, text: null });
+  const r = await buildPlayerCopies([{ path: 'a.css', size: css.length }], async () => new Uint8Array(Buffer.from(css)), async () => { throw new Error('no copy'); }, { minify: false });
+  assert.match(r.kept[0].why, /safely/);
+});
+
+test('minify never edits its output with a pattern: a String.raw line that shows a map comment is kept', async () => {
+  const text = 'function showHelp(target) {\n  const example = String.raw`first line\n//# sourceMappingURL=data:application/json;base64,e30=\nlast line`;\n  target.textContent = example;\n  return example.split("\\n").length;\n}\nshowHelp(document.body);\n';
+  const out = {};
+  await buildPlayerCopies([{ path: 'help.js', size: text.length }], async () => new Uint8Array(Buffer.from(text)), async (p, b) => { out[p] = Buffer.from(b).toString(); }, { minify: true });
+  const code = out['help.js'] ?? text;
+  assert.match(code, /first line\n\/\/# sourceMappingURL=data:application\/json;base64,e30=\nlast line/);
+});

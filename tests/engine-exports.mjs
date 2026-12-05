@@ -1110,3 +1110,15 @@ test('deploy_preview says what the build does: a line-end map is cleaned, a page
   const rb = await checkProject(b.env, b.p, 'https://hearthcade.com', 'p1');
   assert.ok(rb.warnings.some((x) => /WILL get/.test(x.message) && /bad\.js/.test(x.message)), JSON.stringify(rb.warnings.map((x) => x.message)));
 });
+
+test('the static check reads pages as the browser does: a > in a quoted attribute, data-src, and an inline module\'s map', async () => {
+  const { checkProject } = await import('../src/projects.ts');
+  const map = '//# sourceMappingURL=data:application/json;base64,eyJzb3VyY2VzQ29udGVudCI6WyJzZWNyZXQiXX0=';
+  const html = `<!doctype html><meta name="viewport" content="width=device-width"><canvas title="score > 0"></canvas>
+<script title="a > b" type="module" data-src="src/main.ts">addEventListener("keydown", () => {}); requestAnimationFrame(function f() { requestAnimationFrame(f); }); GCP.ready();\n${map}\n</script>
+<textarea><script>not code (</script></textarea>`;
+  const a = await workspace({ 'index.html': html });
+  const r = await checkProject(a.env, a.p, 'https://hearthcade.com', 'p1');
+  assert.deepEqual(r.errors.map((e) => e.message), [], 'no false syntax error, no "Script not found" for data-src');
+  assert.ok(r.warnings.some((x) => /inline source map/.test(x.message) && /index\.html/.test(x.message) && /Players get it without it/.test(x.message)), JSON.stringify(r.warnings.map((x) => x.message)));
+});

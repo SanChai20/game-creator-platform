@@ -25,6 +25,7 @@ import { parseAchievements } from './achievements.js';
 import { parseFunnel } from './events.js';
 // @ts-ignore plain JS module shared with the tests
 import { apiFindings, deviceIssues, syntaxFindings } from './device-checks.js';
+import { scanHtml, scriptKind } from './html-scan.js';
 import { cleanInlineMaps, isDebugMap, MAX_SCAN_FILE, pinnedScripts, textKind, wantsMinify } from './player-build.js';
 import { buildCompat, type Compat, type CompatIssue } from '../web/src/compat';
 import { buildControls, type TouchControls } from '../web/src/touch-controls';
@@ -409,6 +410,9 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
   // The engine that exported the build, first from the file names and index.html: its own runtime files (Unity's
   // framework, Cocos's cc.js, Construct's c3runtime.js…) are not the game's code, so they are not read or checked.
   const texts = new Map<string, string>();
+  // each page read once by the HTML parser (src/html-scan.js), for every check that needs its elements
+  const parsedPages = new Map<string, ReturnType<typeof scanHtml>>();
+  const pageOf = (file: string, src: string) => { let p = parsedPages.get(file); if (!p) { p = scanHtml(src); parsedPages.set(file, p); } return p; };
   // Code and markup uploaded precompressed (game.js.br, game.js.gz) reaches the browser as the script it holds, so it
   // is read and checked like any other: compressing a file is not a way around the checks.
   const byPath = new Map(files.map((f) => [f.path, f]));
@@ -522,9 +526,9 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
     for (const [file, src] of texts) {
       if (kindOfText(file) === 'mjs') queue.push(file);
       if (kindOfText(file) !== 'html') continue;
-      for (const m of src.matchAll(/<script\b([^>]*)>/gi)) {
-        const type = (m[1].match(/type=["']?([^"'\s>]+)/i)?.[1] || '').toLowerCase(), srcAttr = m[1].match(/src=["']([^"']+)["']/i)?.[1];
-        if (type === 'module' && srcAttr && !/^(https?:)?\/\/|^data:|^blob:/.test(srcAttr)) queue.push(srcAttr.startsWith('/') ? srcAttr.slice(1).split(/[?#]/)[0] : resolveRel(file, srcAttr));
+      for (const e of pageOf(file, src)) {
+        const srcAttr = e.tag === 'script' && e.html && scriptKind(e.attrs) === 'module' ? e.attrs.src?.trim() : undefined;
+        if (srcAttr && !/^(https?:)?\/\/|^data:|^blob:/.test(srcAttr)) queue.push(srcAttr.startsWith('/') ? srcAttr.slice(1).split(/[?#]/)[0] : resolveRel(file, srcAttr));
       }
     }
     while (queue.length) {
@@ -551,37 +555,42 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
     } else if (ext === 'json' && file !== 'gcp.json') {
       try { JSON.parse(src); } catch (e) { err({ file, message: `Invalid JSON: ${(e as Error).message}` }); }
     } else if (ext === 'html') {
+      // read as the browser reads it (src/html-scan.js): whole attribute names in any order, quoted values, <textarea>
+      const page = pageOf(file, src);
       const inlineMap: string[] = [];
-      const mapM = src.match(/<script[^>]*type=["']importmap["'][^>]*>([\s\S]*?)<\/script>/i);
-      if (mapM) {
-        try { inlineMap.push(...Object.keys(JSON.parse(mapM[1]).imports || {})); warn({ file, message: 'The page declares its own import map, so the platform will not inject the default one.', hint: 'Simpler: delete the inline import map and put extra entries under "imports" in gcp.json. "three", "three/addons/" and "@gcp/" are provided by default.' }); }
+      const mapEl = page.find((e) => e.html && e.tag === 'script' && scriptKind(e.attrs) === 'importmap');
+      if (mapEl) {
+        try { inlineMap.push(...Object.keys(JSON.parse(mapEl.body?.text ?? mapEl.open ?? '').imports || {})); warn({ file, message: 'The page declares its own import map, so the platform will not inject the default one.', hint: 'Simpler: delete the inline import map and put extra entries under "imports" in gcp.json. "three", "three/addons/" and "@gcp/" are provided by default.' }); }
         catch (e) { err({ file, message: `The inline import map is not valid JSON: ${(e as Error).message}` }); }
       }
-      const re = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
-      let m: RegExpExecArray | null;
-      while ((m = re.exec(src))) {
-        const attrs = m[1], body = m[2];
-        const type = (attrs.match(/type=["']([^"']+)["']/i)?.[1] || '').toLowerCase();
-        const srcAttr = attrs.match(/src=["']([^"']+)["']/i)?.[1];
-        const line = src.slice(0, m.index).split('\n').length - 1;
-        if (srcAttr) {
+      for (const e of page) {
+        if (!e.html || e.tag !== 'script') continue;
+        const kind = scriptKind(e.attrs), line = e.line - 1;
+        if (Object.prototype.hasOwnProperty.call(e.attrs, 'src')) {
+          const srcAttr = e.attrs.src.trim();
+          if (!srcAttr) continue;
           if (/^(https?:)?\/\//.test(srcAttr)) warn({ file, line: line + 1, message: `Loads a script from an external host: ${srcAttr}`, hint: 'Ship the file in the bundle or use the platform-hosted modules so the game keeps working.' });
-          else { const target = srcAttr.startsWith('/') ? srcAttr.slice(1).split(/[?#]/)[0] : resolveRel(file, srcAttr); if (!paths.has(target)) err({ file, line: line + 1, message: `Script not found: "${srcAttr}".`, hint: 'Upload the file or fix the src.' }); }
+          else if (!/^data:|^blob:/.test(srcAttr)) { const target = srcAttr.startsWith('/') ? srcAttr.slice(1).split(/[?#]/)[0] : resolveRel(file, srcAttr.split(/[?#]/)[0]); if (!paths.has(target)) err({ file, line: line + 1, message: `Script not found: "${srcAttr}".`, hint: 'Upload the file or fix the src.' }); }
           continue;
         }
-        if (type === 'importmap' || type === 'systemjs-importmap' || type.includes('json') || type.includes('template') || type.includes('shader') || type.startsWith('x-')) continue;
+        if (kind !== 'classic' && kind !== 'module') continue;
+        const body = e.body?.text ?? e.open ?? '';
         if (!body.trim()) continue;
-        checkJs(file, body, type === 'module' ? 'module' : 'script', line, [...inlineMap, ...systemMap]);
+        // the line the script's text starts on, so a syntax error points into the page
+        const bodyLine = e.body ? src.slice(0, e.body.start).split('\n').length - 1 : line;
+        checkJs(file, body, kind === 'module' ? 'module' : 'script', bodyLine, [...inlineMap, ...systemMap]);
       }
-      const ref = /<(?:link|img|audio|video|source)\b[^>]*?(?:href|src)=["']([^"'#?]+)[^"']*["']/gi;
-      while ((m = ref.exec(src))) {
-        const u = m[1];
-        if (/^(https?:)?\/\/|^data:|^blob:|^mailto:/.test(u)) continue;
+      for (const e of page) {
+        if (!e.html) continue;
+        const attr = e.tag === 'link' ? 'href' : ['img', 'audio', 'video', 'source'].includes(e.tag) ? 'src' : '';
+        const raw = attr && Object.prototype.hasOwnProperty.call(e.attrs, attr) ? e.attrs[attr].trim() : '';
+        const u = raw.split(/[?#]/)[0];
+        if (!u || /^(https?:)?\/\/|^data:|^blob:|^mailto:/.test(u)) continue;
         const target = u.startsWith('/') ? u.slice(1) : resolveRel(file, u);
-        if (target && !paths.has(target)) err({ file, message: `Referenced file not found: "${u}".`, hint: 'Upload it or remove the reference.' });
+        if (target && !paths.has(target)) err({ file, message: `Referenced file not found: "${raw}".`, hint: 'Upload it or remove the reference.' });
       }
       if (file === 'index.html') {
-        if (!/<script\b/i.test(src)) err({ file, message: 'index.html has no <script>, so nothing can run.' });
+        if (!pageOf(file, src).some((e) => e.html && e.tag === 'script')) err({ file, message: 'index.html has no <script>, so nothing can run.' });
         if (!/<meta[^>]+viewport/i.test(src)) warn({ file, message: 'No viewport meta tag; the game will look zoomed out on phones.', hint: 'Add <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">.' });
         if (/\b(alert|prompt|confirm)\s*\(/.test(src)) warn({ file, message: 'alert/prompt/confirm block the page and stall automated verification.', hint: 'Use an in-game overlay instead.' });
       }
