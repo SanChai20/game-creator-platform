@@ -176,6 +176,8 @@ const bridgeId = randomUUID();
 // a starter runs no agent, so it asks for no access to HearthCade's tools: each agent it starts gets its own
 const startBody = () => (starter ? { bridge: bridgeId, starter: true, agent: 'Workbench', host, cwd, os: platform(), version: PKG.version } : { bridge: bridgeId, agent: agent.name, agent_id: agent.id, host, cwd, os: platform(), version: PKG.version });
 let started = await call('/acp/v1/bridges', startBody(), secret);
+// 503: the site is busy or this start took too long and its access was withdrawn; starting again is safe
+for (let i = 0; started.status === 503 && i < 3; i++) { await new Promise((r) => setTimeout(r, 2000 * (i + 1))); started = await call('/acp/v1/bridges', startBody(), secret); }
 if (started.status === 401) { if (child) die('This computer was disconnected in the console.'); forget(); secret = await pair(); started = await call('/acp/v1/bridges', startBody(), secret); }
 if (started.status !== 200) die(started.json.error || `The site answered ${started.status}.`);
 const S = started.json;   // { ws, user, workbench, mcp: { url, access_token, refresh_token, client_id, token_endpoint, expires_in }, system_prompt, scope }
