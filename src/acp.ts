@@ -119,42 +119,76 @@ export async function revokeBridgeGrant(env: Env, bridgeId: string, userId: stri
     .bind(now(), bridgeId, userId, ...(linkId ? [linkId] : [])).first<{ grant_id: string | null; grant_revoked_at: number | null }>();
   if (!row?.grant_id || row.grant_revoked_at) return true;
   try { await grantApi(env).revokeGrant(row.grant_id, userId); }
-  catch { return false; }
+  catch {
+    await env.DB.prepare(`UPDATE acp_bridges SET retry_n = retry_n + 1, retry_at = ?1 + ${BACKOFF_SQL} WHERE id = ?2`).bind(now(), bridgeId).run().catch(() => {});
+    return false;
+  }
   await env.DB.prepare('UPDATE acp_bridges SET grant_revoked_at = ? WHERE id = ? AND grant_id = ?').bind(now(), bridgeId, row.grant_id).run();
   return true;
 }
+/** The wait before the next attempt of a revoke or disconnection that failed: a minute, doubling, at most an hour
+ *  (retry_n: the failures so far, before this one is counted). */
+export const BACKOFF_MS = (n: number) => Math.min(3600_000, 60_000 * 2 ** Math.min(n, 6));
+const BACKOFF_SQL = 'MIN(3600000, 60000 * (1 << MIN(retry_n, 6)))';
 /** A disconnected machine's live connections close (its bridges, on the hub). True once the hub did it. */
 async function dropLinkNow(env: Env, userId: string, linkId: string): Promise<boolean> {
-  if (env.ACP) { try { await acpHub(env, userId).dropLink(linkId); } catch { return false; } }
+  if (env.ACP) {
+    try { await acpHub(env, userId).dropLink(linkId); }
+    catch {
+      await env.DB.prepare(`UPDATE acp_links SET retry_n = retry_n + 1, retry_at = ?1 + ${BACKOFF_SQL} WHERE id = ?2`).bind(now(), linkId).run().catch(() => {});
+      return false;
+    }
+  }
   await env.DB.prepare('UPDATE acp_links SET dropped_at = ? WHERE id = ? AND dropped_at IS NULL').bind(now(), linkId).run();
   return true;
 }
 /** Revokes and disconnections that failed are tried again (every minute, from the scheduled handler), a few at a time,
- *  until none is left. A run of a disconnected machine counts as to be revoked even if it was never marked stopped. */
-export async function retryAcpRevokes(env: Env, max = 25): Promise<{ grants: number; links: number; left: number }> {
+ *  until none is left, each failing one after a growing wait (so a few that keep failing never hold up the rest). A run
+ *  of a disconnected machine counts as to be revoked even if it was never marked stopped. */
+export async function retryAcpRevokes(env: Env, max = 25, t = now()): Promise<{ grants: number; links: number; left: number }> {
   let grants = 0, links = 0, left = 0;
-  const bs = await env.DB.prepare(`SELECT id, user_id FROM acp_bridges WHERE grant_id IS NOT NULL AND grant_revoked_at IS NULL
-    AND (stopped_at IS NOT NULL OR link_id IN (SELECT id FROM acp_links WHERE revoked_at IS NOT NULL)) ORDER BY COALESCE(stopped_at, 0) LIMIT ?`).bind(max).all<{ id: string; user_id: string }>();
+  const bs = await env.DB.prepare(`SELECT id, user_id FROM acp_bridges WHERE grant_id IS NOT NULL AND grant_revoked_at IS NULL AND COALESCE(retry_at, 0) <= ?1
+    AND (stopped_at IS NOT NULL OR link_id IN (SELECT id FROM acp_links WHERE revoked_at IS NOT NULL)) ORDER BY COALESCE(retry_at, 0), COALESCE(stopped_at, 0) LIMIT ?2`).bind(t, max).all<{ id: string; user_id: string }>();
   for (const b of bs.results) if (await revokeBridgeGrant(env, b.id, b.user_id)) grants++; else left++;
-  const ls = await env.DB.prepare('SELECT id, user_id FROM acp_links WHERE revoked_at IS NOT NULL AND dropped_at IS NULL ORDER BY revoked_at LIMIT ?').bind(max).all<{ id: string; user_id: string }>();
+  const ls = await env.DB.prepare('SELECT id, user_id FROM acp_links WHERE revoked_at IS NOT NULL AND dropped_at IS NULL AND COALESCE(retry_at, 0) <= ?1 ORDER BY COALESCE(retry_at, 0), revoked_at LIMIT ?2').bind(t, max).all<{ id: string; user_id: string }>();
   for (const l of ls.results) if (await dropLinkNow(env, l.user_id, l.id)) links++; else left++;
-  // access issued to a run that never got bound to it (the registration was cut off or turned away)
-  const gs = await env.DB.prepare('SELECT grant_id, user_id FROM acp_grant_revokes WHERE created_at < ? ORDER BY created_at LIMIT ?').bind(now() - UNBOUND_GRANT_MS, max).all<{ grant_id: string; user_id: string }>();
-  for (const g of gs.results) if (await revokeUnbound(env, g.grant_id, g.user_id)) grants++; else left++;
+  // access whose registration did not finish in time
+  const gs = await env.DB.prepare('SELECT id FROM acp_grant_issues WHERE next_at <= ? ORDER BY next_at LIMIT ?').bind(t, max).all<{ id: string }>();
+  for (const g of gs.results) { const r = await revokeIssue(env, g.id, t); if (r === true) grants++; else if (r === false) left++; }
   return { grants, links, left };
 }
-/** How long a registration has to bind the access it was issued before the scheduler takes it for lost. */
+
+/** How long a registration has to bind the access it is issuing before the scheduler takes it for lost. */
 export const UNBOUND_GRANT_MS = 2 * 60_000;
-async function revokeUnbound(env: Env, grantId: string, userId: string): Promise<boolean> {
-  // bound meanwhile: it is the run's, and ends with the run
-  const bound = await env.DB.prepare('SELECT 1 FROM acp_bridges WHERE grant_id = ? AND user_id = ?').bind(grantId, userId).first();
-  if (!bound) { try { await grantApi(env).revokeGrant(grantId, userId); } catch { return false; } }
-  await env.DB.prepare('DELETE FROM acp_grant_revokes WHERE grant_id = ?').bind(grantId).run();
+/** Before a run's access is issued, its registration is recorded (the id goes into the grant's metadata as `reg`):
+ *  whatever happens next, the access is either bound to the run by that registration or revoked by the scheduler. */
+export async function beginGrantIssue(env: Env, r: { userId: string; bridgeId: string }): Promise<string> {
+  const id = 'agi_' + token(12), t = now();
+  await env.DB.prepare('INSERT INTO acp_grant_issues (id, user_id, bridge_id, next_at, created_at) VALUES (?, ?, ?, ?, ?)').bind(id, r.userId, r.bridgeId, t + UNBOUND_GRANT_MS, t).run();
+  return id;
+}
+/** The scheduler takes over a registration that did not finish (or a revoke that failed before) and revokes its access:
+ *  the grant it names, or, if the registration never got to record it, the account's grants issued under its id. The
+ *  claim is one conditional write, so the registration can no longer bind it. True: done; false: failed, tried again
+ *  later; null: someone else had it. */
+export async function revokeIssue(env: Env, id: string, t = now()): Promise<boolean | null> {
+  const row = await env.DB.prepare(`UPDATE acp_grant_issues SET state = 'revoking', attempts = attempts + 1, next_at = ?1 + MIN(3600000, 60000 * (1 << MIN(attempts, 6)))
+    WHERE id = ?2 AND next_at <= ?1 RETURNING user_id, grant_id`).bind(t, id).first<{ user_id: string; grant_id: string | null }>();
+  if (!row) return null;
+  try {
+    if (row.grant_id) await grantApi(env).revokeGrant(row.grant_id, row.user_id);
+    else {
+      let cursor: string | undefined;
+      do {
+        const res = await grantApi(env).listUserGrants(row.user_id, cursor ? { cursor } : undefined);
+        for (const g of res.items as Array<{ id: string; metadata?: { reg?: string } }>) if (g.metadata?.reg === id) await grantApi(env).revokeGrant(g.id, row.user_id);
+        cursor = res.cursor;
+      } while (cursor);
+    }
+  } catch { return false; }
+  await env.DB.prepare("DELETE FROM acp_grant_issues WHERE id = ? AND state = 'revoking'").bind(id).run();
   return true;
 }
-/** Access just issued to a run is a to-do until it is bound to the run: nothing can lose it in between. */
-export const noteIssuedGrantStmt = (env: Env, grantId: string, userId: string) =>
-  env.DB.prepare('INSERT OR IGNORE INTO acp_grant_revokes (grant_id, user_id, created_at) VALUES (?, ?, ?)').bind(grantId, userId, now());
 
 /** The run's row, claimed in one conditional write (see /bridges): created, or taken over only when it is this
  *  machine's, holds no access still to be revoked, and the machine is still connected. No change: not claimed. */
@@ -164,20 +198,28 @@ export const claimRunStmt = (env: Env, r: { bridgeId: string; linkId: string; us
   WHERE acp_bridges.user_id = excluded.user_id AND acp_bridges.link_id = excluded.link_id AND (acp_bridges.grant_id IS NULL OR acp_bridges.grant_revoked_at IS NOT NULL)`).bind(r.bridgeId, r.linkId, r.userId, r.agent, r.cwd, now());
 
 /**
- * The access just issued to a run (already noted with noteIssuedGrantStmt) is bound to the run's row, only if the row is
- * still this machine's claimed, live run and the machine is still connected; binding clears the to-do in the same
- * write. Otherwise (the machine was disconnected, the run was stopped, or another registration took the id meanwhile)
- * the new access is revoked at once, and if that fails the to-do stays for retryAcpRevokes.
+ * The access just issued under registration `reg` is bound to the run's row, in one write that also takes the
+ * registration's record: only while the registration still owns it (the scheduler has not taken it over), the row is
+ * still this machine's claimed, live run and the machine is still connected. Otherwise the new access is revoked:
+ * 'late' when the scheduler took the registration over (it revokes it; the bridge just tries again), 'taken' when the
+ * run is another registration's or was stopped, 'unlinked' when the machine was disconnected.
  */
-export async function bindRunGrant(env: Env, r: { bridgeId: string; linkId: string; userId: string; grantId: string; host?: string }): Promise<'ok' | 'unlinked' | 'taken'> {
+export async function bindRunGrant(env: Env, r: { reg: string; bridgeId: string; linkId: string; userId: string; grantId: string; host?: string }): Promise<'ok' | 'late' | 'unlinked' | 'taken'> {
+  // the grant is written to the registration first, so whoever revokes it from here on knows which one it is
+  const named = await env.DB.prepare("UPDATE acp_grant_issues SET grant_id = ? WHERE id = ? AND state = 'issuing'").bind(r.grantId, r.reg).run();
+  if (!named.meta.changes) return 'late';
   const [b] = await env.DB.batch([
-    env.DB.prepare(`UPDATE acp_bridges SET grant_id = ?1, grant_revoked_at = NULL WHERE id = ?2 AND link_id = ?3 AND user_id = ?4 AND stopped_at IS NULL AND grant_id IS NULL
-      AND EXISTS (SELECT 1 FROM acp_links WHERE id = ?3 AND revoked_at IS NULL)`).bind(r.grantId, r.bridgeId, r.linkId, r.userId),
-    env.DB.prepare('DELETE FROM acp_grant_revokes WHERE grant_id = ?1 AND EXISTS (SELECT 1 FROM acp_bridges WHERE id = ?2 AND grant_id = ?1)').bind(r.grantId, r.bridgeId),
+    env.DB.prepare(`UPDATE acp_bridges SET grant_id = ?1, grant_revoked_at = NULL, retry_n = 0, retry_at = NULL WHERE id = ?2 AND link_id = ?3 AND user_id = ?4 AND stopped_at IS NULL AND grant_id IS NULL
+      AND EXISTS (SELECT 1 FROM acp_links WHERE id = ?3 AND revoked_at IS NULL)
+      AND EXISTS (SELECT 1 FROM acp_grant_issues WHERE id = ?5 AND state = 'issuing' AND grant_id = ?1)`).bind(r.grantId, r.bridgeId, r.linkId, r.userId, r.reg),
+    env.DB.prepare("DELETE FROM acp_grant_issues WHERE id = ?1 AND state = 'issuing' AND EXISTS (SELECT 1 FROM acp_bridges WHERE id = ?2 AND grant_id = ?3)").bind(r.reg, r.bridgeId, r.grantId),
     env.DB.prepare('UPDATE acp_links SET last_used_at = ?, host = COALESCE(?, host) WHERE id = ? AND revoked_at IS NULL').bind(now(), r.host || null, r.linkId),
   ]);
   if (b?.meta.changes) return 'ok';
-  await revokeUnbound(env, r.grantId, r.userId);
+  // not bound: the access goes now (the scheduler finishes it if this fails, or if it already took the record over)
+  await env.DB.prepare("UPDATE acp_grant_issues SET next_at = 0 WHERE id = ? AND state = 'issuing'").bind(r.reg).run();
+  const owned = await revokeIssue(env, r.reg);
+  if (owned === null) return 'late';
   const linked = await env.DB.prepare('SELECT 1 FROM acp_links WHERE id = ? AND revoked_at IS NULL').bind(r.linkId).first();
   return linked ? 'taken' : 'unlinked';
 }
@@ -280,10 +322,11 @@ export function acpMachine(exchange: TokenExchange) {
     const oc = await c.env.OAUTH_PROVIDER.createClient({ clientName: client, redirectUris: [redirectUri], tokenEndpointAuthMethod: 'none', grantTypes: ['authorization_code', 'refresh_token'], responseTypes: ['code'] });
     const verifier = token(32), challenge = b64u(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
     const ids = allowed ? allowed.map((x) => x.id) : null;
+    const reg = await beginGrantIssue(c.env, { userId: user.id, bridgeId });
     const { redirectTo } = await c.env.OAUTH_PROVIDER.completeAuthorization({
       request: { responseType: 'code', clientId: oc.clientId, redirectUri, scope: ['games'], state: 'acp', codeChallenge: challenge, codeChallengeMethod: 'S256', resource },
       userId: user.id,
-      metadata: { client, via: 'workbench', link: link.id, bridge: bridgeId, ...(ids ? { projectIds: ids } : {}) },
+      metadata: { client, via: 'workbench', link: link.id, bridge: bridgeId, reg, ...(ids ? { projectIds: ids } : {}) },
       scope: ['games'],
       props: { userId: user.id, client, ...(ids ? { projectIds: ids } : {}) },
     });
@@ -291,14 +334,15 @@ export function acpMachine(exchange: TokenExchange) {
     const res = await exchange(c.env, c.executionCtx as ExecutionContext, origin, new URLSearchParams({ grant_type: 'authorization_code', code, client_id: oc.clientId, redirect_uri: redirectUri, code_verifier: verifier, resource }));
     const tokens = await res.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
     if (!res.ok || typeof tokens.access_token !== 'string') throw new AppError(500, 'Could not issue the agent\'s access. Try again.', 'internal');
-    const grantId = String(tokens.access_token).split(':')[1] || null;
+    const grantId = String(tokens.access_token).split(':')[1] || '';
     binding = true;
-    if (grantId) {
-      await noteIssuedGrantStmt(c.env, grantId, user.id).run();
-      const bound = await bindRunGrant(c.env, { bridgeId, linkId: link.id, userId: user.id, grantId, host });
-      if (bound !== 'ok') throw bound === 'unlinked'
-        ? new AppError(401, 'This machine\'s connection was removed or has expired. Run the command again to connect it.', 'unauthenticated')
-        : inUse();
+    const bound = grantId ? await bindRunGrant(c.env, { reg, bridgeId, linkId: link.id, userId: user.id, grantId, host }) : 'late';
+    if (bound === 'unlinked') throw new AppError(401, 'This machine\'s connection was removed or has expired. Run the command again to connect it.', 'unauthenticated');
+    if (bound === 'taken') throw inUse();
+    // took too long: its access was revoked meanwhile; the bridge starts again with a new id
+    if (bound === 'late') {
+      await c.env.DB.prepare('UPDATE acp_bridges SET stopped_at = ? WHERE id = ? AND link_id = ? AND grant_id IS NULL AND stopped_at IS NULL').bind(now(), bridgeId, link.id).run();
+      throw new AppError(503, 'Starting the agent took too long. Try again.', 'busy');
     }
     const wsOrigin = origin.replace(/^http/, 'ws');
     return c.json({

@@ -20,6 +20,7 @@ export const ERRORS = {
   "acp.run_bridge_has_ended": "This run of the bridge has ended. Start it again.",
   "acp.bridge_id_in_use": "That bridge id is in use. Start the bridge again.",
   "acp.could_end_agent_s_earlier": "Could not end this agent's earlier access. Try again in a minute.",
+  "acp.starting_agent_took_too": "Starting the agent took too long. Try again.",
   "acp.machine_disconnected_ending_access": "The machine is disconnected, but ending its agents' access has not finished. It is retried automatically: check again in a minute.",
   "acp.decision_approve_or_deny": "decision must be \"approve\" or \"deny\".",
   "acp.expected_websocket": "Expected a WebSocket.",

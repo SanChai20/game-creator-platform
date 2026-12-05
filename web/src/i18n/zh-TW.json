@@ -4942,5 +4942,6 @@
   "Wait until {names} finish starting, then send.": "等 {names} 啟動完成後再傳送。",
   "Could not end this agent's earlier access. Try again in a minute.": "無法結束這個智能體先前的存取權限，請一分鐘後再試。",
   "The machine is disconnected, but ending its agents' access has not finished. It is retried automatically: check again in a minute.": "這台電腦已中斷連線，但結束其智能體存取權限的操作尚未完成。系統會自動重試，請一分鐘後再查看。",
-  "Use whole numbers: tasks 1 to 50, redos 0 to 5, minutes 2 to 1440, consult questions 1 to 60.": "請填寫整數：派單 1 到 50，返工 0 到 5，分鐘 2 到 1440，諮詢 1 到 60。"
+  "Use whole numbers: tasks 1 to 50, redos 0 to 5, minutes 2 to 1440, consult questions 1 to 60.": "請填寫整數：派單 1 到 50，返工 0 到 5，分鐘 2 到 1440，諮詢 1 到 60。",
+  "Starting the agent took too long. Try again.": "啟動智慧體耗時過長，請重試。"
 }
