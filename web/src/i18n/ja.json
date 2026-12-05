@@ -745,7 +745,6 @@
   "Count": "回数",
   "Counted from when the sale started, {days} days ago.": "セール開始時から数えます（{days}日前に開始）。",
   "Counted plays": "カウント対象",
-  "Country of the platform Stripe account (2 letters)": "プラットフォームの Stripe アカウントの国（2文字）",
   "Country of your bank account": "銀行口座の国・地域",
   "Cover": "カバー",
   "Cover uploaded.": "カバーをアップロードしました。",
@@ -4911,5 +4910,7 @@
   "{name} paused team work: {reason}": "{name} がチーム作業を一時停止しました：{reason}",
   "The cover failed validation: {notes}": "カバー画像の検証に失敗しました：{notes}",
   "Valid until {date}": "{date}まで有効",
-  "Pick a colour from the palette.": "パレットから色を選んでください。"
+  "Pick a colour from the palette.": "パレットから色を選んでください。",
+  "Unknown language.": "不明な言語です。",
+  "Theme must be day or night.": "テーマはライトかダークのみです。"
 }

@@ -745,7 +745,6 @@
   "Count": "Veces",
   "Counted from when the sale started, {days} days ago.": "Contado desde que empezó la oferta, hace {days} días.",
   "Counted plays": "Partidas contadas",
-  "Country of the platform Stripe account (2 letters)": "País de la cuenta de Stripe de la plataforma (2 letras)",
   "Country of your bank account": "País de tu cuenta bancaria",
   "Cover": "Portada",
   "Cover uploaded.": "Portada subida.",
@@ -4910,5 +4909,7 @@
   "{name} paused team work: {reason}": "{name} pausó el trabajo del equipo: {reason}",
   "The cover failed validation: {notes}": "La portada no superó la validación: {notes}",
   "Valid until {date}": "Válida hasta el {date}",
-  "Pick a colour from the palette.": "Elige un color de la paleta."
+  "Pick a colour from the palette.": "Elige un color de la paleta.",
+  "Unknown language.": "Idioma desconocido.",
+  "Theme must be day or night.": "El tema debe ser claro u oscuro."
 }

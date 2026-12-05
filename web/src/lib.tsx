@@ -53,6 +53,10 @@ export async function setLang(l: Lang) {
   try { localStorage.setItem('gcp.lang', l); } catch { /* private mode */ }
   apply(l); langSubs.forEach((f) => f());
 }
+/** Calls f after each language change. */
+export const onLang = (f: () => void) => { langSubs.add(f); return () => { langSubs.delete(f); }; };
+/** The language this browser picked itself (menu, cookie or ?lang=), or null while it follows the device. */
+export const chosenLang = (): Lang | null => urlLang || cookieLang || stored;
 export const useLang = () => useSyncExternalStore((f) => { langSubs.add(f); return () => langSubs.delete(f); }, getLang);
 
 export const usd = (cents: number) => `${cents < 0 ? '−' : ''}$${(Math.abs(cents || 0) / 100).toFixed(2)}`;
@@ -210,7 +214,7 @@ export function Link({ to, className, children, onClick, title, scroll, ...rest 
 /** A creator license (src/license.ts). `creator` on Me is true only while it is valid. */
 export interface License { active: boolean; plan: 'term' | 'lifetime' | null; until: number | null; since: number | null; expired: boolean }
 /** makes_games: also a creator (a creator license or games of their own). Every account is a player; only creators see the console in the main navigation. */
-export interface Me { id: string; email: string; name: string; role: string; creator: boolean; license: License; makes_games?: boolean; payouts_enabled: boolean; has_payout_account: boolean; payout_country: string | null; two_factor?: boolean }
+export interface Me { id: string; email: string; name: string; role: string; creator: boolean; license: License; makes_games?: boolean; payouts_enabled: boolean; has_payout_account: boolean; payout_country: string | null; two_factor?: boolean; prefs?: { lang: string | null; theme: string | null } }
 export interface Config { settings: Record<string, any>; payments: boolean; mcp_url: string; origin: string; site?: Site; sites?: RuntimeSites }
 export interface AppState { user: Me | null; config: Config; refresh: () => Promise<void>; toast: (msg: string, bad?: boolean) => void }
 export const AppCtx = createContext<AppState>(null as unknown as AppState);
@@ -411,12 +415,17 @@ export function rememberPlay(g: { slug: string; title: string; cover: string | n
 }
 /** Games this browser has opened or skipped, for the discovery queue. */
 const SEEN_KEY = 'gcp.seen';
+// Signed in, the list follows the account too (account-prefs.ts listens here and keeps the copies in step).
 export const seenGames = (): string[] => readJson<string[]>(SEEN_KEY, []);
+let seenSink: ((slug: string | null) => void) | null = null;
+/** account-prefs.ts: told of each game marked seen, and of a reset (null). */
+export const onSeenChange = (f: ((slug: string | null) => void) | null) => { seenSink = f; };
+export function writeSeen(list: string[]) { try { localStorage.setItem(SEEN_KEY, JSON.stringify(list.slice(0, 400))); } catch { /* private mode */ } }
 export function markSeen(slug: string) {
-  const list = [slug, ...seenGames().filter((s) => s !== slug)].slice(0, 400);
-  try { localStorage.setItem(SEEN_KEY, JSON.stringify(list)); } catch { /* private mode */ }
+  writeSeen([slug, ...seenGames().filter((s) => s !== slug)]);
+  seenSink?.(slug);
 }
-export function resetSeen() { try { localStorage.removeItem(SEEN_KEY); } catch { /* private mode */ } }
+export function resetSeen() { try { localStorage.removeItem(SEEN_KEY); } catch { /* private mode */ } seenSink?.(null); }
 /** When this browser was last here before this visit (null on a first visit). Stays the same for the whole session. */
 export function lastVisit(): number | null {
   let prev: number | null;
