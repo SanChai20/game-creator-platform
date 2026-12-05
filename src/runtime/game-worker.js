@@ -286,7 +286,7 @@ function inject(html, env, auth, token, base, page = '/') {
   const manifest = JSON.parse(env.MANIFEST || '{}');
   if (manifest.imports) manifest.imports = rehome(manifest.imports, env.PLATFORM);
   const cfg = {
-    api: env.PLATFORM, token, gameId: env.GAME_ID, slug: env.SLUG, title: env.TITLE, version: Number(env.VERSION), env: env.ENV, base,
+    api: env.PLATFORM, sites: framers(env), token, gameId: env.GAME_ID, slug: env.SLUG, title: env.TITLE, version: Number(env.VERSION), env: env.ENV, base,
     player: { id: auth.u, name: auth.n, guest: String(auth.u).startsWith('guest_') }, kind: auth.k, session: auth.s,
   };
   // An engine export sees its address without the play token (the SDK's stable-url fix); the token path goes in <base>,
@@ -413,7 +413,8 @@ export async function handle(request, env, ctx, base = '') {
       // Its own agent cluster, so Chrome gives the game a process of its own even though the platform page that frames it
       // is on the same site (both on <account>.workers.dev): a game busy loading no longer freezes the page around it.
       'origin-agent-cluster': '?1',
-      'content-security-policy': `frame-ancestors 'self' ${env.PLATFORM}`,
+      // the platform's own sites may frame it: Play (the store) and Creator (the console's and the Workbench's preview)
+      'content-security-policy': `frame-ancestors 'self' ${framers(env).join(' ')}`,
       // The token lives only as long as it is valid; the address-bar copy is removed by the SDK and never sent on.
       'set-cookie': tokenCookie(token, root, secure, Math.max(60, Math.floor(auth.x - Date.now() / 1000))),
       'referrer-policy': 'strict-origin-when-cross-origin',
@@ -473,6 +474,14 @@ function withoutRange(request) {
 /** Cross-origin isolation for a game that needs threads (env.ISOLATION = "require-corp", from the version's manifest).
     The page gets COOP and COEP, which make it cross-origin isolated (SharedArrayBuffer) inside a frame whose page is
     isolated too; every file gets CORP, so an isolated page of the platform may embed it. Nothing for other games. */
+/** The platform origins that may frame a game page and talk to it: PLATFORM, and its other sites (FRAMERS, space
+    separated: the Creator site the console and the Workbench preview run on). Only http(s) origins. */
+export function framers(env) {
+  const out = [env.PLATFORM];
+  for (const o of String(env.FRAMERS || '').split(/\s+/)) if (/^https?:\/\/[a-z0-9.-]+(:\d+)?$/i.test(o) && !out.includes(o)) out.push(o);
+  return out;
+}
+
 export function isolationHeaders(env, page) {
   if (!env || env.ISOLATION !== 'require-corp') return {};
   return page

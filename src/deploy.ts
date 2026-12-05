@@ -10,6 +10,7 @@ import { hmacHex, now, parseJson, sha256 } from './util';
 // @ts-ignore plain JS module
 import { fontPreloads } from './runtime/game-worker.js';
 import { isolationOf } from './go-live';
+import { resolveSiteOrigins } from './sites';
 import { getVersion, verKey } from './projects';
 import {
   GAME_COMPAT_DATE, GAME_COMPAT_FLAGS, GAME_MAIN_MODULE, MATCH_MIGRATION_TAG, RETIRE_AFTER_MS, gameLimits, gameUrlFor, hostId, hostKind,
@@ -116,10 +117,17 @@ export async function gameUrl(env: Env, origin: string, pid: string, e: GameEnv)
   return urlIn(env, row?.host || hostId(env), script, origin);
 }
 
+/** The platform's other sites a game page may be framed by (and take the console's requests from): the Creator site,
+    where the console and the Workbench show the preview, when the sites are split. Space separated; empty otherwise. */
+export function framerOrigins(env: Env, origin: string): string {
+  let s; try { s = resolveSiteOrigins(env, new URL(origin)); } catch { return ''; }
+  return [s.creator].filter((o) => o && o !== origin).join(' ');
+}
+
 /** The bindings a game Worker runs with. Also used to build the env for the local driver. */
 export async function gameBindings(env: Env, origin: string, p: Project, v: Version, e: GameEnv): Promise<Record<string, string>> {
   return {
-    PREFIX: verKey(p.id, v.n, ''), PLATFORM: origin, GAME_ID: p.id, SLUG: p.slug, TITLE: p.title, VERSION: String(v.n), ENV: e,
+    PREFIX: verKey(p.id, v.n, ''), PLATFORM: origin, FRAMERS: framerOrigins(env, origin), GAME_ID: p.id, SLUG: p.slug, TITLE: p.title, VERSION: String(v.n), ENV: e,
     // the game Worker needs the import map and flags, not the compatibility record (bindings are size-limited)
     MANIFEST: (() => { try { const { compat: _c, meta: _m, controls: _t, ...m } = JSON.parse(v.manifest || '{}'); return JSON.stringify(m); } catch { return v.manifest; } })(), PLAY_KEY: await playKey(env, p.id), STORE_KEY: await storeKey(env, p.id, e),
     FONTS: JSON.stringify(fontPreloads(v.files)),

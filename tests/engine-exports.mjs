@@ -1046,3 +1046,21 @@ test('Item 2: over-quota plan distinguishes sufficient temporary headroom from r
   assert.equal(bigPlan.temp_space.preclear_required, true);
   assert.deepEqual((await clearForPlan(env, 'p1', bigPlan)).sort(), ['old1.wasm', 'old2.wasm']);
 });
+
+test('a game page may be framed by the platform\'s Creator site too (the console and the Workbench preview), and no other', async () => {
+  const page = '<!doctype html><html><head></head><body></body></html>';
+  const split = await served({ 'index.html': page }, { FRAMERS: 'https://creator.hearthcade.com javascript:alert(1) https://creator.hearthcade.com' });
+  const r = await split.get('index.html');
+  assert.equal(r.headers.get('content-security-policy'), "frame-ancestors 'self' https://hearthcade.com https://creator.hearthcade.com");
+  assert.match(await r.text(), /"sites":\["https:\/\/hearthcade\.com","https:\/\/creator\.hearthcade\.com"\]/, 'the SDK takes the console\'s requests from there too');
+  const one = await (await served({ 'index.html': page })).get('index.html');
+  assert.equal(one.headers.get('content-security-policy'), "frame-ancestors 'self' https://hearthcade.com");
+  // the bindings name the Creator site when the sites are split, nothing when they are not
+  const { framerOrigins } = await import('../src/deploy.ts');
+  assert.equal(framerOrigins({ PUBLIC_ORIGIN: 'https://hearthcade.com' }, 'https://hearthcade.com'), 'https://creator.hearthcade.com');
+  assert.equal(framerOrigins({}, 'http://127.0.0.1:8787'), '');
+  // the SDK answers the console (pictures, clips) from either site
+  const sdk = readFileSync(new URL('../web/public/sdk/gcp.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(sdk, /e\.origin === platformOrigin/);
+  assert.match(sdk, /platformOrigins = \[platformOrigin\]\.concat\(Array\.isArray\(cfg\.sites\)/);
+});

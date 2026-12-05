@@ -2592,6 +2592,9 @@
   //     fails, the older redraw (domPicture: computed styles written on each element) is tried, then the canvases alone
   //     are sent and the console says page elements are missing.
   var platformOrigin = ''; try { platformOrigin = new URL(cfg.api || location.origin, location.href).origin; } catch (e) { /* no platform */ }
+  // the platform's sites that may frame the game: the store, and the Creator site where the console shows the preview
+  var platformOrigins = [platformOrigin].concat(Array.isArray(cfg.sites) ? cfg.sites : []);
+  var fromPlatform = function (o) { return !!o && platformOrigins.indexOf(o) >= 0; };
   // Canvases the page cannot read by itself, seen from the start on the preview (the only place pictures are taken):
   //   - a canvas handed to a Web Worker (transferControlToOffscreen) is drawn there, and the page only holds a stand-in
   //     whose pixels it cannot read. The platform adds a small helper to the preview's worker scripts (WORKER_HELPER in
@@ -3418,13 +3421,13 @@
     var d = e.data;
     if (e.source === window.parent && d && d.gcp === 'capture') {
       var cid = String(d.id || '').slice(0, 40);
-      if (cfg.env === 'preview' && cfg.kind === 'owner' && e.origin === platformOrigin) captureGame(d.picture !== false, function (res) { res.gcp = 'capture_result'; res.id = cid; toParent(res); });
+      if (cfg.env === 'preview' && cfg.kind === 'owner' && fromPlatform(e.origin)) captureGame(d.picture !== false, function (res) { res.gcp = 'capture_result'; res.id = cid; toParent(res); });
       else toParent({ gcp: 'capture_result', id: String(d.id || '').slice(0, 40), error: 'not_allowed' });
       return;
     }
     // A clip (2.16.0): the platform page asks for a short recording of the game's frame for the player to share.
-    if (e.source === window.parent && d && e.origin === platformOrigin && d.gcp === 'clip_start') { clipStart(String(d.id || '').slice(0, 40), +d.max || 30000); return; }
-    if (e.source === window.parent && d && e.origin === platformOrigin && d.gcp === 'clip_stop') { clipStop(String(d.id || '').slice(0, 40)); return; }
+    if (e.source === window.parent && d && fromPlatform(e.origin) && d.gcp === 'clip_start') { clipStart(String(d.id || '').slice(0, 40), +d.max || 30000); return; }
+    if (e.source === window.parent && d && fromPlatform(e.origin) && d.gcp === 'clip_stop') { clipStop(String(d.id || '').slice(0, 40)); return; }
     // The player's watchdog: an answer proves the game's main thread is free. A game stuck in a long loop cannot answer,
     // and the player then offers Wait or Quit game.
     if (e.source === window.parent && d && d.gcp === 'ping') { toParent({ gcp: 'pong', n: d.n, frames: S.frames, ready: S.ready }); return; }
@@ -3432,7 +3435,7 @@
     if (e.source === window.parent && d && d.gcp === 'pause_request') { pauseRequest(); return; }
     if (e.source === window.parent && d && d.gcp === 'lang') { setLang(d.lang); return; }
     // friends, from the platform page around the game (only that page: the origin is the platform's)
-    if (e.source === window.parent && d && e.origin === platformOrigin && friendsOk) {
+    if (e.source === window.parent && d && fromPlatform(e.origin) && friendsOk) {
       if (d.gcp === 'friends_changed') { frEmit('change'); return; }
       if (d.gcp === 'friends_join' && d.join && typeof d.join.id === 'string') { frEmit('join', d.join); return; }
       if (d.gcp === 'friends_answer') { frEmit('answer', { id: String(d.id || ''), accepted: !!d.accepted, by: d.by || null }); return; }
