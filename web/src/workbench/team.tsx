@@ -542,7 +542,7 @@ export function TeamPanel({ team, focus }: { team: Team; focus?: string }) {
             <Segmented<TaskFilter> label={t('Show tasks', '筛选任务')} value={filter} onChange={setFilter} options={[
               ['all', t('All', '全部')],
               ['active', t('Active', '进行中')],
-              ['review', <>{t('To review', '待验收')}{reviews > 0 && <span className="badge sig plain wb-count tnum">{reviews}</span>}</>],
+              ['review', <>{t('Review', '待验收')}{reviews > 0 && <span className="badge sig plain wb-count tnum">{reviews}</span>}</>],
               ['blocked', <>{t('Blocked', '阻塞')}{blocked > 0 && <span className="badge plain wb-count tnum">{blocked}</span>}</>],
             ]} />
           </div>
