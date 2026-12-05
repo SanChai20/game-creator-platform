@@ -155,7 +155,10 @@ test('scripts a page pins with an integrity hash are left as uploaded, or the br
   const html = `<!doctype html><script type="importmap">{"imports":{},"integrity":{"./lib/a.js":"sha384-x"}}</script>
 <script src="src/main.js" integrity="sha384-abc" crossorigin></script><link rel="modulepreload" href='./src/b.js' integrity=sha384-y>
 <script src="src/free.js"></script><script src="https://cdn.example/x.js" integrity="sha384-z"></script>`;
-  assert.deepEqual([...pinnedScripts([{ path: 'index.html', text: html }, { path: 'levels/one.html', text: '<script src="../src/c.js" integrity="sha256-q"></script>' }])].sort(), ['lib/a.js', 'src/b.js', 'src/c.js', 'src/main.js']);
+  assert.deepEqual([...pinnedScripts([{ path: 'index.html', text: html }, { path: 'levels/one.html', text: '<script src="../src/c.js" integrity="sha256-q"></script>' }])].filter((p) => !p.endsWith('.gz')).sort(), ['lib/a.js', 'src/b.js', 'src/c.js', 'src/main.js']);
+  // a <base href> moves where the browser loads from, and a precompressed twin is pinned with its script
+  const based = pinnedScripts([{ path: 'play/index.html', text: '<base href="../scripts/"><script src="game.js" integrity="sha384-g"></script>' }]);
+  assert.deepEqual([...based].sort(), ['scripts/game.js', 'scripts/game.js.gz']);
   const store = { 'index.html': html, 'src/main.js': 'function longName(argumentOne) {\n  return argumentOne; // x\n}\n', 'src/free.js': 'function longName(argumentOne) {\n  return argumentOne; // x\n}\n' };
   const files = Object.entries(store).map(([path, v]) => ({ path, size: Buffer.byteLength(v) }));
   const r = await buildPlayerCopies(files, async (p) => new Uint8Array(Buffer.from(store[p])), async () => {});

@@ -113,22 +113,29 @@ async function gunzipAtMost(bytes, max) {
  */
 export function pinnedScripts(pages) {
   const out = new Set();
-  const add = (page, ref) => {
-    const r = String(ref || '').trim().split(/[?#]/)[0];
-    if (!r || /^[a-z][a-z0-9+.-]*:|^\/\//i.test(r)) return;   // another site's file is not ours to change
-    const parts = r.startsWith('/') ? [] : page.split('/').slice(0, -1);
-    for (const seg of r.replace(/^\/+/, '').split('/')) { if (seg === '..') parts.pop(); else if (seg && seg !== '.') parts.push(seg); }
-    try { out.add(decodeURIComponent(parts.join('/'))); } catch { out.add(parts.join('/')); }
+  const ORIGIN = 'https://game.invalid';
+  const add = (base, ref) => {
+    let u;
+    try { u = new URL(String(ref || '').trim(), base); } catch { return; }
+    if (u.origin !== ORIGIN) return;   // another site's file is not ours to change
+    let p = u.pathname.replace(/^\/+/, '');
+    try { p = decodeURIComponent(p); } catch { /* keep as written */ }
+    out.add(p);
+    out.add(p + '.gz');   // a precompressed twin is served for the same URL
   };
   for (const { path, text } of pages) {
+    // references resolve against the page's own <base href>, as the browser resolves them
+    let base = `${ORIGIN}/${path}`;
+    const b = /<base\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(text);
+    if (b) { try { base = new URL((b[1] ?? b[2] ?? b[3]).trim(), base).href; } catch { /* ignored, as browsers do */ } }
     for (const m of text.matchAll(/<(?:script|link)\b[^>]*>/gi)) {
       const tag = m[0];
       if (!/\bintegrity\s*=/i.test(tag)) continue;
       const ref = /\b(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
-      if (ref) add(path, ref[1] ?? ref[2] ?? ref[3]);
+      if (ref) add(base, ref[1] ?? ref[2] ?? ref[3]);
     }
     for (const m of text.matchAll(/<script\b[^>]*type\s*=\s*["']?importmap["']?[^>]*>([\s\S]*?)<\/script>/gi)) {
-      try { for (const k of Object.keys(JSON.parse(m[1]).integrity || {})) add(path, k); } catch { /* not JSON */ }
+      try { for (const k of Object.keys(JSON.parse(m[1]).integrity || {})) add(base, k); } catch { /* not JSON */ }
     }
   }
   return out;
