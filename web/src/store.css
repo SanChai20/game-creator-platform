@@ -93,13 +93,13 @@
   border-radius: var(--r-2xl); overflow: hidden; background: var(--key); color: var(--on-key);
   transition: background-color var(--dur-slow) var(--ease), color var(--dur-slow) var(--ease);
 }
-.pl-stage .copy { display: grid; gap: 28px; align-content: center; position: relative; z-index: 1; min-width: 0; container-type: inline-size; }
+.pl-stage .copy { display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px; align-content: center; position: relative; z-index: 1; min-width: 0; container-type: inline-size; }
 .pl-stage .kicker { display: flex; flex-wrap: wrap; gap: 8px; }
 .pl-stage .kicker span { display: inline-flex; align-items: center; height: 34px; padding: 0 14px; border-radius: 999px; background: rgb(0 0 0 / .14); font-weight: 650; font-size: 14px; }
 .pl-stage h1 { font-size: min(var(--fs-6xl), max(30px, calc(98cqi / var(--title-em, 7.6)))); overflow-wrap: anywhere; }
 /* --title-em is sized to the longest word, so whole words fit: break only between words when wrapping. */
 .pl-stage h1 { overflow-wrap: break-word; }
-:lang(zh) .pl-stage h1, :lang(ja) .pl-stage h1, :lang(ko) .pl-stage h1 { font-size: min(clamp(48px, 7.6vw, 124px), 24cqi); }
+:lang(zh) .pl-stage h1, :lang(ja) .pl-stage h1, :lang(ko) .pl-stage h1 { font-size: min(clamp(48px, 7.6vw, 124px), 24cqi, max(30px, calc(98cqi / var(--title-em, 4)))); }
 .pl-stage p { font-size: var(--fs-lg); max-width: 40ch; opacity: .86; }
 .pl-stage .acts { display: flex; flex-wrap: wrap; gap: 12px; }
 @media (max-width: 560px) {
@@ -116,7 +116,8 @@
 }
 .pl-stage .art { position: relative; align-self: stretch; min-height: 320px; border-radius: var(--r-xl); overflow: hidden; background: rgb(0 0 0 / .12); }
 .pl-stage .art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transition: opacity var(--dur-slow) var(--ease); }
-.pl-stage .live { position: absolute; left: 18px; bottom: 18px; display: inline-flex; align-items: center; gap: 10px; height: 40px; padding: 0 16px; border-radius: 999px; background: rgb(0 0 0 / .5); color: #fff; font-weight: 650; font-size: 14px; }
+/* Top-left: cover art usually carries its logo along the bottom. */
+.pl-stage .live { position: absolute; left: 18px; top: 18px; display: inline-flex; align-items: center; gap: 10px; height: 40px; padding: 0 16px; border-radius: 999px; background: rgb(0 0 0 / .5); color: #fff; font-weight: 650; font-size: 14px; }
 .pl-stage .live i { width: 8px; height: 8px; border-radius: 50%; background: #ff5a4a; animation: hc-pulse 1.8s ease-in-out infinite; }
 @media (max-width: 900px) {
   .pl-stage { grid-template-columns: minmax(0, 1fr); min-height: 0; }

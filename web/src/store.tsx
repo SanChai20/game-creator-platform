@@ -149,7 +149,8 @@ export function Spotlight({ games }: { games: GameCard[]; stats?: StoreStats }) 
 
   if (!g) return null;
   const to = `/g/${g.slug}`, trial = trialOf(g), genre = g.tags[0];
-  const longestWord = Math.max(4, ...g.title.split(/\s+/).map((word) => [...word].length));
+  // CJK text can break between any two characters, so only runs of other letters count as one word.
+  const longestWord = Math.max(4, ...g.title.split(/[\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/u).map((word) => [...word].length));
 
   return (
     <section aria-label={t('Today\'s picks', '今日推荐')}>
