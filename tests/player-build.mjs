@@ -132,3 +132,21 @@ test('the bucket audit takes player copies its version recorded, and flags any o
   assert.match(auditObject({ key: 'pv/game01/3/src/main.js', size: 40, uploaded: 5000 + 3600e3 }, version, null), /written after/);
   assert.match(auditObject({ key: 'pv/game01/3/src/main.js', size: 40, uploaded: 5000 }, null, null), /no version record/);
 });
+
+test('import.meta only in a comment or a string leaves a classic script classic (its top level is kept)', async () => {
+  const src = '// module builds use import.meta.url\nvar label = "import.meta";\nfunction bootGame(levelNumber) { return levelNumber + 1; }\nwindow.go = bootGame;\n';
+  assert.equal(isModule(src), false);
+  const out = await minifyScript(src);
+  const ctx = vm.createContext({ window: {} });
+  vm.runInContext(out, ctx);
+  assert.equal(typeof ctx.bootGame, 'function');
+  assert.equal(isModule('console.log(import.meta.url);'), true);
+});
+
+test('a gzip that inflates past the limits is left as it is, never inflated whole', async () => {
+  const bomb = gzipSync(Buffer.alloc(40 * 1024 * 1024, 32));   // 40 MB of spaces, a few KB packed
+  const files = [{ path: 'bomb.js.gz', size: bomb.length }];
+  const r = await buildPlayerCopies(files, async () => new Uint8Array(bomb), async () => { throw new Error('nothing is written'); });
+  assert.deepEqual(r.skipped, [{ path: 'bomb.js.gz', why: 'too large once inflated' }]);
+  assert.deepEqual(r.made, []);
+});

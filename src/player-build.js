@@ -47,8 +47,19 @@ export function looksMinified(text) {
 export function isModule(text) {
   try {
     const ast = parse(text, { ecmaVersion: 'latest', sourceType: 'module', allowHashBang: true });
-    return ast.body.some((n) => /^(?:Import|Export)/.test(n.type)) || /\bimport\.meta\b/.test(text);
+    return ast.body.some((n) => /^(?:Import|Export)/.test(n.type)) || usesImportMeta(ast);
   } catch { return false; }
+}
+/** import.meta in the code itself (not in a comment or a string): a MetaProperty node anywhere in the tree. */
+function usesImportMeta(node) {
+  const stack = [node];
+  while (stack.length) {
+    const n = stack.pop();
+    if (!n || typeof n !== 'object') continue;
+    if (n.type === 'MetaProperty' && n.meta && n.meta.name === 'import') return true;
+    for (const k in n) { const v = n[k]; if (v && typeof v === 'object') stack.push(v); }
+  }
+  return false;
 }
 
 const SOURCE_MAP_COMMENT = /^[ \t]*\/\/[#@][ \t]*sourceMappingURL=.*$/gm;
@@ -79,6 +90,21 @@ export async function minifyScript(text) {
 
 const enc = new TextEncoder(), dec = new TextDecoder();
 async function through(bytes, stream) { return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer()); }
+/** Inflates gzip up to `max` bytes; null past it (a small file that expands without end never fills memory). */
+async function gunzipAtMost(bytes, max) {
+  const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')).getReader(), parts = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.byteLength;
+    if (n > max) { await reader.cancel().catch(() => {}); return null; }
+    parts.push(value);
+  }
+  const out = new Uint8Array(n); let at = 0;
+  for (const p of parts) { out.set(p, at); at += p.byteLength; }
+  return out;
+}
 
 /**
  * Makes the player copies of one version. read(path) gives a file's bytes (Uint8Array), write(path, bytes) stores a copy.
@@ -93,7 +119,12 @@ export async function buildPlayerCopies(files, read, write) {
     const gz = /\.gz$/i.test(f.path);
     let bytes = await read(f.path);
     if (!bytes) { skipped.push({ path: f.path, why: 'missing' }); continue; }
-    if (gz) { try { bytes = await through(bytes, new DecompressionStream('gzip')); } catch { skipped.push({ path: f.path, why: 'not valid gzip' }); continue; } }
+    if (gz) {
+      // counted at its inflated size, against both limits
+      try { bytes = await gunzipAtMost(bytes, Math.min(MAX_FILE, MAX_TOTAL - (total - f.size))); } catch { skipped.push({ path: f.path, why: 'not valid gzip' }); continue; }
+      if (!bytes) { skipped.push({ path: f.path, why: 'too large once inflated' }); total -= f.size; continue; }
+      total += bytes.byteLength - f.size;
+    }
     const text = dec.decode(bytes);
     if (looksMinified(text)) { skipped.push({ path: f.path, why: 'already minified' }); continue; }
     const code = await minifyScript(text);
