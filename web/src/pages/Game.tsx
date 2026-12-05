@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { usePlayClock } from '../play-clock';
 import { ago, api, blurb, needsIsolation, useIsolation, clock, count, date, Fail, genreName, Link, local, shown, loginUrl, markSeen, matureName, navigate, num, playTime, price, query, RARITY, rarity, rarityHint, rememberPlay, saleEnds, saleOn, t, getLang, trialLabel, useAct, useApp, useData, Verdict } from '../lib';
-import { Badge, BrandMark, Button, Card, EmptyState, Icon, keyColorFor, keyStyle, KeyValue, ListPager, Notice, PlayButton, Select, setDocumentKeyColor, Textarea } from '../ui';
+import { Badge, BrandMark, Button, Card, EmptyState, Icon, keyColorFor, keyStyle, wordFit, KeyValue, ListPager, Notice, PlayButton, Select, setDocumentKeyColor, Textarea } from '../ui';
 import { SkShelf } from '../skeletons';
 import { Sk, SkBtn, SkLines, Skeleton, SkT } from '../ui/skeleton';
 import { MoreFrom, MoreLike, SectionHead } from '../store';
@@ -400,7 +400,7 @@ export function Game({ slug }: { slug: string }) {
               {meta?.rating && <AgeBadge age={meta.rating.age} />}
               {paid && data.owned && !data.is_owner && <span className="hc-badge" style={{ background: 'rgb(0 0 0 / .22)', color: 'inherit' }}>✓ {t('Owned', '已拥有')}</span>}
             </div>
-            <h1 className="hc-display" data-long-title={title.length > 44 || undefined}>{title}</h1>
+            <h1 className="hc-display" data-long-title={title.length + (title.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu)?.length || 0) > 44 || undefined} style={wordFit(title)}>{title}</h1>
             <p>{tagline ? `${tagline} · ${g.author}` : g.author}</p>
           </div>
 

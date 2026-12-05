@@ -126,3 +126,13 @@ export function setDocumentKeyColor(kc: KeyColor | string | null) {
   st.setProperty('--on-key', c.onKey);
   st.setProperty('--key-rgb', c.rgb);
 }
+
+/** Sets --word-em on a display heading: the longest run of letters that cannot break (CJK can break anywhere),
+ *  in em of the display face, so CSS can shrink the heading until that word fits its container on one line. */
+export function wordFit(text?: string | null): CSSProperties {
+  const str = String(text || '');
+  const longest = Math.max(4, ...str.split(/[\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/u).map((w) => [...w].length));
+  // A short CJK title (up to six characters, about 1em each) reads best on one line; longer ones wrap anywhere.
+  const cjk = Math.max(0, ...(str.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu) || []).map((w) => Math.min([...w].length, 6)));
+  return { '--word-em': Math.max(longest * 0.74, cjk * 1.02).toFixed(2) } as CSSProperties;
+}

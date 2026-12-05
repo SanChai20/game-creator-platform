@@ -1,7 +1,7 @@
 // HearthCade 2027 · Key Colour Creator public profile (`/creator/:id`)
 import { useEffect, useRef, useState } from 'react';
 import { api, Fail, GameTile, num, t, useData, Verdict, type GameCard } from '../lib';
-import { Button, EmptyState, Icon, keyColorFor, keyStyle, ListPager, Notice, Segmented, setDocumentKeyColor } from '../ui';
+import { Button, EmptyState, Icon, keyColorFor, keyStyle, wordFit, ListPager, Notice, Segmented, setDocumentKeyColor } from '../ui';
 import { Skeleton, Sk, SkBtn, SkT } from '../ui/skeleton';
 import { SkGrid, SkSectionHead } from '../skeletons';
 import { SectionHead } from '../store';
@@ -50,7 +50,7 @@ export function Creator({ id }: { id: string }) {
         <span className="hc-avatar">{Array.from(c.name)[0]?.toUpperCase()}</span>
         <div>
           <span className="hc-badge" style={{ background: 'rgb(0 0 0 / .18)', color: 'inherit', marginBottom: 10 }}>{t('Creator', '创作者')}</span>
-          <h1 className="hc-display" title={c.name}>{c.name}</h1>
+          <h1 className="hc-display" title={c.name} style={wordFit(c.name)}>{c.name}</h1>
           <p>{t('Joined {when}', '加入于 {when}', { when: monthYear(c.joined_at) })}</p>
           <div className="nums">
             <div><b>{num(fans)}</b><span>{t('Followers', '关注者')}</span></div>
