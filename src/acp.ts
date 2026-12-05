@@ -153,8 +153,8 @@ export async function retryAcpRevokes(env: Env, max = 25, t = now()): Promise<{ 
   const ls = await env.DB.prepare('SELECT id, user_id FROM acp_links WHERE revoked_at IS NOT NULL AND dropped_at IS NULL AND COALESCE(retry_at, 0) <= ?1 ORDER BY COALESCE(retry_at, 0), revoked_at LIMIT ?2').bind(t, max).all<{ id: string; user_id: string }>();
   for (const l of ls.results) if (await dropLinkNow(env, l.user_id, l.id)) links++; else left++;
   // access whose registration did not finish in time
-  const gs = await env.DB.prepare('SELECT id FROM acp_grant_issues WHERE next_at <= ? ORDER BY next_at LIMIT ?').bind(t, max).all<{ id: string }>();
-  for (const g of gs.results) { const r = await revokeIssue(env, g.id, t); if (r === true) grants++; else if (r === false) left++; }
+  const gs = await env.DB.prepare("SELECT id FROM acp_grant_issues WHERE state IN ('issuing', 'revoking') AND next_at <= ? ORDER BY next_at LIMIT ?").bind(t, max).all<{ id: string }>();
+  for (const g of gs.results) { const r = await revokeIssue(env, g.id, t); if (r === 'revoked') grants++; else if (r === 'failed' || r === 'waiting') left++; }
   return { grants, links, left };
 }
 
@@ -167,27 +167,48 @@ export async function beginGrantIssue(env: Env, r: { userId: string; bridgeId: s
   await env.DB.prepare('INSERT INTO acp_grant_issues (id, user_id, bridge_id, next_at, created_at) VALUES (?, ?, ?, ?, ?)').bind(id, r.userId, r.bridgeId, t + UNBOUND_GRANT_MS, t).run();
   return id;
 }
-/** The scheduler takes over a registration that did not finish (or a revoke that failed before) and revokes its access:
- *  the grant it names, or, if the registration never got to record it, the account's grants issued under its id. The
- *  claim is one conditional write, so the registration can no longer bind it. True: done; false: failed, tried again
- *  later; null: someone else had it. */
-export async function revokeIssue(env: Env, id: string, t = now()): Promise<boolean | null> {
+/** How long a registration whose grant cannot be found is looked for again before it counts as having issued none. A
+ *  grant that shows up even later is still revoked: its registration queues it itself (bindRunGrant, 'late'). */
+export const ISSUE_SETTLE_MS = 30 * 60_000;
+/**
+ * The scheduler takes over a registration that did not finish (or a revoke that failed before) and revokes its access:
+ * the grant it names, or, if the registration never got to record it, the account's grants issued under its id. The
+ * claim is one conditional write, so the registration can no longer bind it. The record stays, marked:
+ * 'revoked': its grant is confirmed revoked; 'waiting': no grant found yet, looked for again with a growing delay (the
+ * registration may still be issuing it), until ISSUE_SETTLE_MS, then 'none'; 'failed': revoking failed, tried again
+ * later; null: the record was not this caller's to take (not due, or already finished).
+ */
+export async function revokeIssue(env: Env, id: string, t = now()): Promise<'revoked' | 'waiting' | 'none' | 'failed' | null> {
   const row = await env.DB.prepare(`UPDATE acp_grant_issues SET state = 'revoking', attempts = attempts + 1, next_at = ?1 + MIN(3600000, 60000 * (1 << MIN(attempts, 6)))
-    WHERE id = ?2 AND next_at <= ?1 RETURNING user_id, grant_id`).bind(t, id).first<{ user_id: string; grant_id: string | null }>();
+    WHERE id = ?2 AND state IN ('issuing', 'revoking') AND next_at <= ?1 RETURNING user_id, grant_id, created_at`).bind(t, id).first<{ user_id: string; grant_id: string | null; created_at: number }>();
   if (!row) return null;
+  const found: string[] = [];
   try {
-    if (row.grant_id) await grantApi(env).revokeGrant(row.grant_id, row.user_id);
+    if (row.grant_id) { await grantApi(env).revokeGrant(row.grant_id, row.user_id); found.push(row.grant_id); }
     else {
       let cursor: string | undefined;
       do {
         const res = await grantApi(env).listUserGrants(row.user_id, cursor ? { cursor } : undefined);
-        for (const g of res.items as Array<{ id: string; metadata?: { reg?: string } }>) if (g.metadata?.reg === id) await grantApi(env).revokeGrant(g.id, row.user_id);
+        for (const g of res.items as Array<{ id: string; metadata?: { reg?: string } }>) if (g.metadata?.reg === id) { await grantApi(env).revokeGrant(g.id, row.user_id); found.push(g.id); }
         cursor = res.cursor;
       } while (cursor);
     }
-  } catch { return false; }
-  await env.DB.prepare("DELETE FROM acp_grant_issues WHERE id = ? AND state = 'revoking'").bind(id).run();
-  return true;
+  } catch { return 'failed'; }
+  if (found.length) {
+    // only if nothing new was queued meanwhile (a late registration naming its grant puts it back to 'revoking')
+    await env.DB.prepare("UPDATE acp_grant_issues SET state = 'revoked', grant_id = COALESCE(grant_id, ?1), done_at = ?2 WHERE id = ?3 AND state = 'revoking' AND (grant_id IS NULL OR grant_id = ?1)").bind(found[0], t, id).run();
+    return 'revoked';
+  }
+  // nothing issued under it yet: kept, and looked for again (already rescheduled by the claim)
+  if (t - row.created_at < ISSUE_SETTLE_MS) return 'waiting';
+  await env.DB.prepare("UPDATE acp_grant_issues SET state = 'none', done_at = ? WHERE id = ? AND state = 'revoking' AND grant_id IS NULL").bind(t, id).run();
+  return 'none';
+}
+/** A registration that comes back with its grant after the scheduler took its record over queues that grant for
+ *  revoking, idempotently: the record names it and is due now, unless it is already confirmed revoked. */
+async function queueLateGrant(env: Env, reg: string, grantId: string): Promise<void> {
+  await env.DB.prepare(`UPDATE acp_grant_issues SET grant_id = ?1, state = 'revoking', next_at = 0, done_at = NULL
+    WHERE id = ?2 AND state != 'issuing' AND NOT (state = 'revoked' AND grant_id = ?1)`).bind(grantId, reg).run();
 }
 
 /** The run's row, claimed in one conditional write (see /bridges): created, or taken over only when it is this
@@ -207,7 +228,12 @@ export const claimRunStmt = (env: Env, r: { bridgeId: string; linkId: string; us
 export async function bindRunGrant(env: Env, r: { reg: string; bridgeId: string; linkId: string; userId: string; grantId: string; host?: string }): Promise<'ok' | 'late' | 'unlinked' | 'taken'> {
   // the grant is written to the registration first, so whoever revokes it from here on knows which one it is
   const named = await env.DB.prepare("UPDATE acp_grant_issues SET grant_id = ? WHERE id = ? AND state = 'issuing'").bind(r.grantId, r.reg).run();
-  if (!named.meta.changes) return 'late';
+  if (!named.meta.changes) {
+    // the scheduler took it over: whatever it found or did not find, this grant is queued and revoked
+    await queueLateGrant(env, r.reg, r.grantId);
+    await revokeIssue(env, r.reg).catch(() => null);
+    return 'late';
+  }
   const [b] = await env.DB.batch([
     env.DB.prepare(`UPDATE acp_bridges SET grant_id = ?1, grant_revoked_at = NULL, retry_n = 0, retry_at = NULL WHERE id = ?2 AND link_id = ?3 AND user_id = ?4 AND stopped_at IS NULL AND grant_id IS NULL
       AND EXISTS (SELECT 1 FROM acp_links WHERE id = ?3 AND revoked_at IS NULL)
@@ -219,7 +245,7 @@ export async function bindRunGrant(env: Env, r: { reg: string; bridgeId: string;
   // not bound: the access goes now (the scheduler finishes it if this fails, or if it already took the record over)
   await env.DB.prepare("UPDATE acp_grant_issues SET next_at = 0 WHERE id = ? AND state = 'issuing'").bind(r.reg).run();
   const owned = await revokeIssue(env, r.reg);
-  if (owned === null) return 'late';
+  if (owned === null) { await queueLateGrant(env, r.reg, r.grantId); await revokeIssue(env, r.reg).catch(() => null); return 'late'; }
   const linked = await env.DB.prepare('SELECT 1 FROM acp_links WHERE id = ? AND revoked_at IS NULL').bind(r.linkId).first();
   return linked ? 'taken' : 'unlinked';
 }
@@ -478,6 +504,8 @@ export const acpCleanupStmts = (env: Env, t: number) => [
   env.DB.prepare(`DELETE FROM acp_links WHERE ((revoked_at IS NOT NULL AND revoked_at < ?1 AND dropped_at IS NOT NULL) OR (revoked_at IS NULL AND expires_at < ?1))
     AND NOT EXISTS (SELECT 1 FROM acp_bridges b WHERE b.link_id = acp_links.id AND b.grant_id IS NOT NULL AND b.grant_revoked_at IS NULL)`).bind(t - 30 * 86400_000),
   env.DB.prepare('DELETE FROM acp_bridges WHERE stopped_at IS NOT NULL AND stopped_at < ? AND (grant_id IS NULL OR grant_revoked_at IS NOT NULL)').bind(t - 30 * 86400_000),
+  // grant issues: only finished ones (confirmed revoked, or none issued), a month on
+  env.DB.prepare("DELETE FROM acp_grant_issues WHERE state IN ('revoked', 'none') AND done_at < ?").bind(t - 30 * 86400_000),
 ];
 
 // ----- the relay ---------------------------------------------------------------------------------------------------------
