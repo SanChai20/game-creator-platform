@@ -229,7 +229,7 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 
 .ap-project-errors .hc-table td:first-child, .ap-team-data .hc-table :is(td:first-child, .ap-change-title) { white-space: normal; overflow-wrap: anywhere; }
 .ap-project-errors .hc-table :is(th, td), .ap-team-data .hc-table :is(th, td) { line-height: 1.35; }
-.ap-creator-shell .ap-split.side > aside .cover-up {
+.ap-creator-shell :is(.ap-split.side > aside, .ap-look) .cover-up {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
 }
 
@@ -612,3 +612,38 @@ html.app body::before { content: ''; position: fixed; top: 0; left: 0; right: 0;
 .ap-shell :is(.hc-notice, .notice):not(.hc-notice--good, .hc-notice--warn, .hc-notice--bad, .good, .warn, .bad) { background: var(--surface); }
 .ap-shell :is(.hc-notice, .notice):not(.hc-notice--good, .hc-notice--warn, .hc-notice--bad, .good, .warn, .bad) .ic { background: var(--text); color: var(--surface); }
 .ap-shell :is(.hc-notice, .notice):is(.hc-notice--good, .hc-notice--warn, .hc-notice--bad, .good, .warn, .bad) { background: rgb(var(--t) / .08); }
+
+/* ---- License card: a membership card built from the page's own facts -------------------------- */
+.lic-card { position: relative; isolation: isolate; overflow: hidden; display: grid; grid-template-rows: auto 1fr auto; gap: 28px; min-height: 360px; }
+.lic-card .lc-orb { position: absolute; z-index: -1; width: 320px; height: 320px; right: -110px; top: -120px; border-radius: 50%; background: var(--brand-orb); opacity: .12; filter: blur(2px); pointer-events: none; }
+.lic-card .lc-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.lic-card .lc-top .hc-mark { color: inherit; font-size: 17px; }
+.lic-card .lc-main { display: grid; gap: 10px; align-content: center; }
+.lic-card .lc-main small { font-size: 13px; font-weight: 650; opacity: .6; }
+.ap-creator-shell .lic-card .v, .lic-card .v { font: 780 clamp(40px, 4.6vw, 60px)/1 var(--font-sans); letter-spacing: -.04em; overflow-wrap: break-word; }
+.lic-card .lc-main p { font-size: 15px; opacity: .72; }
+.lic-card .lc-meter { display: block; height: 6px; margin-top: 8px; border-radius: 999px; background: color-mix(in srgb, currentColor 14%, transparent); overflow: hidden; }
+.lic-card .lc-meter i { display: block; height: 100%; border-radius: inherit; background: var(--good); }
+.lic-card .lc-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 20px; margin: 0; padding-top: 20px; border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent); }
+.lic-card .lc-fields .wide { grid-column: 1 / -1; }
+.lic-card .lc-fields dt { font-size: 12.5px; font-weight: 600; opacity: .58; }
+.lic-card .lc-fields dd { margin: 4px 0 0; font-size: 15px; font-weight: 650; overflow-wrap: break-word; font-variant-numeric: tabular-nums; }
+/* Stacked: the card leads, the detail list follows. */
+@media (max-width: 1000px) { .ap-license > .lic-card { order: -1; min-height: 0; } }
+@media (max-width: 600px) { .lic-card { gap: 22px; } }
+
+/* Page actions sit on the title's line, not on the subtitle's. */
+.ap-head { align-items: flex-start; }
+.ap-head .acts { min-height: calc(clamp(32px, 3.4vw, 46px) * 1.05); align-items: center; }
+
+/* Store look: cover and key colour side by side, equal height. */
+.ap-look { align-items: stretch; }
+.ap-look > .ap-panel { align-content: start; }
+@media (max-width: 1400px) { .ap-look { grid-template-columns: minmax(0, 1fr); } }
+
+/* Key colour: a small store-stage preview in the chosen colour. */
+.ap-keycolor .kc-preview { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "chip chip" "title btn"; align-items: center; gap: 14px 16px; padding: 22px; border-radius: var(--r-xl, 20px); background: var(--key); color: var(--on-key); transition: background-color var(--dur) var(--ease); }
+.ap-keycolor .kc-chip { grid-area: chip; justify-self: start; display: inline-flex; align-items: center; height: 26px; padding: 0 11px; border-radius: 999px; background: rgb(0 0 0 / .16); font: 650 12.5px/1 var(--font-sans); }
+.ap-keycolor .kc-preview b { grid-area: title; min-width: 0; font: 780 clamp(22px, 2vw, 28px)/1.1 var(--font-sans); letter-spacing: -.03em; overflow-wrap: break-word; }
+.ap-keycolor .kc-btn { grid-area: btn; display: inline-flex; align-items: center; gap: 8px; height: 40px; padding: 0 16px; border-radius: 999px; background: var(--on-key); color: var(--key); font: 650 14px/1 var(--font-sans); white-space: nowrap; }
+.ap-keycolor .kc-btn svg { width: 14px; height: 14px; }

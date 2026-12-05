@@ -296,6 +296,7 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "admin.action_must_dismiss_hide": (p) => t("action must be dismiss, hide or unhide.", "action 必须是 dismiss、hide 或 unhide。", p),
   "admin.status_must_dismissed_actioned": (p) => t("status must be dismissed, actioned or open.", "status 必须是 dismissed、actioned 或 open。", p),
   "admin.such_report": (p) => t("No such report.", "没有这条举报。", p),
+  "api.pick_colour_from_palette": (p) => t("Pick a colour from the palette.", "请从调色板中选择颜色。", p),
   "api.we_could_send_email": (p) => t("We could not send the email right now. Try again in a few minutes.", "暂时无法发送邮件，请几分钟后再试。", p),
   "api.sign_ups_closed_right": (p) => t("Sign-ups are closed right now.", "目前暂停注册。", p),
   "api.enter_valid_email_address": (p) => t("Enter a valid email address.", "请输入有效的邮箱地址。", p),

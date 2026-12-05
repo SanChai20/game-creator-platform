@@ -300,6 +300,7 @@ export const ERRORS = {
   "admin.action_must_dismiss_hide": "action must be dismiss, hide or unhide.",
   "admin.status_must_dismissed_actioned": "status must be dismissed, actioned or open.",
   "admin.such_report": "No such report.",
+  "api.pick_colour_from_palette": "Pick a colour from the palette.",
   "api.we_could_send_email": "We could not send the email right now. Try again in a few minutes.",
   "api.sign_ups_closed_right": "Sign-ups are closed right now.",
   "api.enter_valid_email_address": "Enter a valid email address.",

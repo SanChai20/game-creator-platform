@@ -133,7 +133,7 @@ function standing(license: Lic, termDays: number) {
 function MyLicense() {
   const { user, config } = useApp(), lic = user!.license;
   const termDays = Math.max(1, Number(config.settings.license_term_days) || 365);
-  const { life, left } = standing(lic, termDays);
+  const { life, left, share } = standing(lic, termDays);
   const brand = String(config.settings.brand_name || 'HearthCade');
   const opens: [IconKind, string, string, string][] = [
     ['desk', '/console', t('Creator console', '创作者控制台'), t('Follow your games, previews and players.', '管理你的游戏、预览与玩家。')],
@@ -171,13 +171,23 @@ function MyLicense() {
           </div>
         </section>
 
-        <div className="ap-price">
-          <div className="hc-row" style={{ justifyContent: 'space-between' }}>
-            <span style={{ opacity: 0.72, fontWeight: 700 }}>{brand}</span>
+        <div className="ap-price lic-card">
+          <i className="lc-orb" aria-hidden="true" />
+          <div className="lc-top">
+            <span className="hc-mark"><i aria-hidden="true" />{brand}</span>
             <Badge tone="good">{t('Active', '有效')}</Badge>
           </div>
-          <div className="v" style={{ fontSize: 38 }}>{life ? t('Lifetime', '永久') : t('{n} days left', '剩余 {n} 天', { n: left })}</div>
-          <p style={{ opacity: 0.75 }}>{t('Creator license', '创作者许可')} · {user!.name}</p>
+          <div className="lc-main">
+            <small>{t('Creator license', '创作者许可')}</small>
+            <div className="v">{life ? t('Lifetime', '永久') : t('{n} days left', '剩余 {n} 天', { n: left })}</div>
+            <p>{life ? t('Never expires, nothing to renew', '永不过期，无需续期') : t('Valid until {date}', '有效期至 {date}', { date: date(lic.until) })}</p>
+            <span className="lc-meter" role="img" aria-label={life ? t('Lifetime', '永久') : t('{n} days left', '剩余 {n} 天', { n: left })}><i style={{ width: `${Math.round(share * 100)}%` }} /></span>
+          </div>
+          <dl className="lc-fields">
+            <div className="wide"><dt>{t('Holder', '持有人')}</dt><dd>{user!.name}</dd></div>
+            <div><dt>{t('Since', '开始于')}</dt><dd>{date(lic.since)}</dd></div>
+            <div><dt>{t('Ends', '到期')}</dt><dd>{life ? t('Never', '永不') : date(lic.until)}</dd></div>
+          </dl>
         </div>
       </div>
 
@@ -229,10 +239,10 @@ export function LicenseSkeleton({ active }: { active?: boolean }) {
               ))}
             </div>
           </section>
-          <div className="ap-price">
-            <div className="hc-row" style={{ justifyContent: 'space-between' }}><SkT w={90} /><Sk kind="tag" /></div>
-            <div className="v" style={{ fontSize: 38 }}><SkT w={110} /></div>
-            <SkText lines={1} />
+          <div className="ap-price lic-card">
+            <div className="lc-top"><SkT w={110} /><Sk kind="tag" /></div>
+            <div className="lc-main"><small><SkT w={90} /></small><div className="v"><SkT w={150} /></div><SkText lines={1} /></div>
+            <dl className="lc-fields"><div className="wide"><dt><SkT w={60} /></dt><dd><SkT w={120} /></dd></div><div><dt><SkT w={50} /></dt><dd><SkT w={90} /></dd></div><div><dt><SkT w={50} /></dt><dd><SkT w={90} /></dd></div></dl>
           </div>
         </div>
       ) : (

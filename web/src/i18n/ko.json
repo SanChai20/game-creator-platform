@@ -4909,5 +4909,7 @@
   "queued {d}": "대기 {d}",
   "started {t}": "{t} 시작",
   "{name} paused team work: {reason}": "{name}이(가) 팀 작업을 일시 중지했습니다: {reason}",
-  "The cover failed validation: {notes}": "커버 검증에 실패했습니다: {notes}"
+  "The cover failed validation: {notes}": "커버 검증에 실패했습니다: {notes}",
+  "Valid until {date}": "{date}까지 유효",
+  "Pick a colour from the palette.": "팔레트에서 색을 선택하세요."
 }
