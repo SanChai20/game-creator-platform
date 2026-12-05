@@ -1,6 +1,7 @@
 // The server-settled template (web/public/templates/server-settled): its server code runs inside the real game runtime,
 // over the real server store (src/player-data.js on SQLite with the real migrations). Proves what the template promises:
-// the page cannot decide an outcome or a reward, a forged score is ignored, a retried or doubled finish pays once, a
+// the page cannot decide an outcome or a reward, a forged score is ignored, the move that ends a run pays it in the same write, so
+// a dropped connection, a retry or a new run cannot lose or repeat a reward, a
 // request without a play session is refused, and the run's hidden state never reaches the page.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -65,26 +66,53 @@ test('a run is played and settled on the server; a forged score is ignored and t
   const { api } = game();
   const s = await playOut(api, 'u_alice');
   assert.ok(s.run.over && s.run.round >= 1 && s.run.round <= rules.ROUNDS);
+  // the move that ended the run paid it, in the same write
+  assert.equal(s.paid, rules.reward({ score: s.run.score, round: s.run.round, lives: s.run.lives }));
+  assert.equal(s.coins, s.paid);
   const f = await api('u_alice', 'run/finish', { run: s.run.id, score: 999999, coins: 1e9, reward: 1e9 });
   assert.equal(f.status, 200);
-  assert.equal(f.body.paid, rules.reward({ score: s.run.score, round: s.run.round, lives: s.run.lives }));
-  assert.equal(f.body.coins, f.body.paid);
-  assert.ok(f.body.paid < 1000, 'the body\'s score had no effect');
+  assert.equal(f.body.paid, s.paid); assert.equal(f.body.coins, s.paid, 'the body\'s score had no effect, and nothing more was paid');
 });
 
-test('a retried or doubled finish pays exactly once', async () => {
+test('a dropped connection before the reward, a lost answer or a new run started next: paid exactly once', async () => {
   const { api } = game();
-  const s = await playOut(api, 'u_bob');
-  const both = await Promise.all([api('u_bob', 'run/finish', { run: s.run.id }), api('u_bob', 'run/finish', { run: s.run.id })]);
-  const paid = both.find((r) => !r.body.again).body.paid;
-  assert.ok(both.every((r) => r.status === 200 && r.body.coins === paid), JSON.stringify(both));
-  const retry = await api('u_bob', 'run/finish', { run: s.run.id });
-  assert.equal(retry.body.again, true); assert.equal(retry.body.coins, paid);
-  // a second run adds its own reward once more, and the first one is still not paid again
-  const s2 = await playOut(api, 'u_bob', (r) => r % 3);
-  const f2 = await api('u_bob', 'run/finish', { run: s2.run.id });
-  assert.equal(f2.body.coins, paid + f2.body.paid);
-  assert.equal((await api('u_bob', 'run/finish', { run: s.run.id })).body.coins, paid + f2.body.paid);
+  // play to the last move, and lose its answer (the connection drops after the server decided)
+  let s = (await api('u_bob', 'run/start')).body;
+  let last;
+  while (!s.run.over) {
+    await pause(rules.MIN_PICK_MS + 10);
+    last = { run: s.run.id, round: s.run.round, door: 0 };
+    s = (await api('u_bob', 'run/pick', last)).body;
+  }
+  const due = s.paid;
+  // reopen: the wallet already holds the reward, nothing to claim
+  const w = (await api('u_bob', 'wallet')).body;
+  assert.equal(w.coins, due);
+  // the page retries the lost move, twice at once: answered with what happened, paid nothing more
+  const retries = await Promise.all([api('u_bob', 'run/pick', last), api('u_bob', 'run/pick', last)]);
+  for (const r of retries) { assert.equal(r.status, 200); assert.equal(r.body.paid, due); assert.equal(r.body.coins, due); }
+  // a new run started before asking about the old one: the old run is still paid once, with its receipt
+  const s2 = (await api('u_bob', 'run/start')).body;
+  assert.equal(s2.coins, due);
+  const old = await api('u_bob', 'run/finish', { run: s.run.id });
+  assert.equal(old.status, 200); assert.equal(old.body.paid, due); assert.equal(old.body.coins, due);
+  // the second run adds its own reward once
+  const s3 = await playOut(api, 'u_bob', (r) => r % 3);
+  assert.equal(s3.coins, due + s3.paid);
+  assert.equal((await api('u_bob', 'wallet')).body.coins, due + s3.paid);
+});
+
+test('the last move sent twice at once ends and pays the run once', async () => {
+  const { api } = game();
+  let s = (await api('u_e', 'run/start')).body;
+  while (s.run.round < rules.ROUNDS - 1 && s.run.lives > 1) { await pause(rules.MIN_PICK_MS + 10); s = (await api('u_e', 'run/pick', { run: s.run.id, round: s.run.round, door: 1 })).body; }
+  if (s.run.over) return;   // this seed ended early: covered by the test above
+  await pause(rules.MIN_PICK_MS + 10);
+  const move = { run: s.run.id, round: s.run.round, door: 2 };
+  const both = await Promise.all([api('u_e', 'run/pick', move), api('u_e', 'run/pick', move)]);
+  const w = (await api('u_e', 'wallet')).body;
+  for (const r of both) assert.equal(r.status, 200, JSON.stringify(r.body));
+  if (w.run.over) { assert.ok(both.every((r) => r.body.paid === w.coins)); assert.equal(w.coins, both[0].body.paid); }
 });
 
 test('moves are checked: out of turn, a door that does not exist, too fast, an old run, an unfinished run', async () => {
@@ -96,6 +124,7 @@ test('moves are checked: out of turn, a door that does not exist, too fast, an o
   assert.equal((await api('u_c', 'run/pick', { run: s.run.id, round: 4, door: 0 })).status, 409, 'out of turn');
   assert.equal((await api('u_c', 'run/pick', { run: 'made-up', round: 0, door: 0 })).status, 409, 'not the current run');
   assert.equal((await api('u_c', 'run/finish', { run: s.run.id })).status, 409, 'the run is not over');
+  assert.equal((await api('u_c', 'run/finish', { run: 'made-up' })).status, 409, 'no such run');
   const one = await api('u_c', 'run/pick', { run: s.run.id, round: 0, door: 1 });
   assert.equal(one.status, 200);
   const again = await api('u_c', 'run/pick', { run: s.run.id, round: 0, door: 1 });

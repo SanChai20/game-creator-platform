@@ -1082,3 +1082,17 @@ test('debug source maps are named at deploy as kept from players; gcp.json publi
   const rc = await checkProject(c.env, c.p, 'https://hearthcade.com', 'p1');
   assert.equal(rc.manifest.minify, undefined); assert.ok(!rc.warnings.some((x) => /debug source map/.test(x.message)));
 });
+
+test('inline source maps are named at deploy: cleaned for players, or to rebuild when an integrity hash pins the file', async () => {
+  const { checkProject } = await import('../src/projects.ts');
+  const inline = '\n//# sourceMappingURL=data:application/json;base64,eyJzb3VyY2VzQ29udGVudCI6WyJzZWNyZXQiXX0=\n';
+  const html = '<!doctype html><meta name="viewport" content="width=device-width"><canvas></canvas><script type="module" src="main.js"></script><script src="lib.min.js" integrity="sha384-x"></script>';
+  const main = 'addEventListener("keydown", () => {}); requestAnimationFrame(function f() { requestAnimationFrame(f); }); GCP.ready();' + inline;
+  const a = await workspace({ 'index.html': html, 'main.js': main, 'lib.min.js': 'var l=1;' + inline });
+  const r = await checkProject(a.env, a.p, 'https://hearthcade.com', 'p1');
+  const stuck = r.warnings.find((x) => /byte for byte/.test(x.message)), cleaned = r.warnings.find((x) => /Players get it without it/.test(x.message));
+  assert.ok(stuck && /lib\.min\.js/.test(stuck.message) && /Rebuild/.test(stuck.hint), JSON.stringify(r.warnings.map((x) => x.message)));
+  assert.ok(cleaned && /main\.js/.test(cleaned.message) && !/lib\.min\.js/.test(cleaned.message));
+  const c = await workspace({ 'index.html': html, 'main.js': main.replace(inline, ''), 'lib.min.js': 'var l=1;' });
+  assert.ok(!(await checkProject(c.env, c.p, 'https://hearthcade.com', 'p1')).warnings.some((x) => /inline source map/.test(x.message)));
+});

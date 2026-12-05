@@ -165,3 +165,43 @@ test('scripts a page pins with an integrity hash are left as uploaded, or the br
   assert.deepEqual(r.made.map((f) => f.path), ['src/free.js']);
   assert.deepEqual(r.skipped, [{ path: 'src/main.js', why: 'pinned by an integrity hash' }]);
 });
+
+test('inline source maps are taken out of what players get, with minify off, in .min.js, vendored files, CSS and .gz', async () => {
+  const { gzipSync, gunzipSync } = await import('node:zlib');
+  const map = '//# sourceMappingURL=data:application/json;base64,eyJzb3VyY2VzQ29udGVudCI6WyJzZWNyZXQiXX0=';
+  const store = {
+    'index.html': '<script src="game.min.js"></script><script src="lib/pinned.js" integrity="sha384-p"></script>',
+    'game.js': `function play() { return 1; }\n${map}\n`,
+    'game.min.js': `function play(){return 1}\n${map}`,
+    'vendor/lib.js': `var lib = 1;\n${map}\n`,
+    'style.css': 'body{margin:0}\n/*# sourceMappingURL=data:application/json;base64,e30= */\n',
+    'zipped.js': gzipSync(`var z = 2;\n${map}\n`),
+    'lib/pinned.js': `var p = 3;\n${map}\n`,
+    'big.js.br': Buffer.from('opaque'),
+    'clean.js': 'var c = 4;\n',
+    'server/index.js': `export default {};\n${map}\n`,
+  };
+  const files = Object.entries(store).map(([path, v]) => ({ path: path === 'zipped.js' ? 'zipped.js.gz' : path, size: Buffer.byteLength(v) }));
+  const read = async (p) => { const v = store[p.replace(/\.gz$/, '')] ?? store[p]; return v == null ? null : new Uint8Array(Buffer.from(v)); };
+  for (const minify of [false, true]) {
+    const out = {};
+    const r = await buildPlayerCopies(files, read, async (p, b) => { out[p] = Buffer.from(b); }, { minify });
+    for (const p of ['game.min.js', 'vendor/lib.js', 'style.css', 'zipped.js.gz', 'game.js']) assert.ok(out[p], `${p} has a player copy (minify ${minify})`);
+    for (const [p, b] of Object.entries(out)) {
+      const text = (p.endsWith('.gz') ? gunzipSync(b) : b).toString();
+      assert.ok(!/sourceMappingURL=data:/.test(text), `${p} still carries its inline map`);
+    }
+    assert.match(out['game.min.js'].toString(), /function play\(\)\{return 1\}/, 'a file left unminified keeps its code');
+    assert.ok(!out['clean.js'] || minify, 'a file without a map needs no copy unless minified');
+    assert.ok(!out['server/index.js'] && !out['lib/pinned.js'], 'server code is never served; a pinned file keeps its bytes');
+    assert.deepEqual(r.kept.map((k) => k.path).sort(), ['big.js.br', 'lib/pinned.js']);
+    assert.match(r.kept.find((k) => k.path === 'lib/pinned.js').why, /rebuild/);
+  }
+});
+
+test('an inline map that is not on a line of its own is reported, not half-removed', async () => {
+  const text = 'var a = 1; //# sourceMappingURL=data:application/json;base64,e30=\n';
+  const r = await buildPlayerCopies([{ path: 'a.js', size: text.length }], async () => new Uint8Array(Buffer.from(text)), async () => { throw new Error('no copy'); }, { minify: false });
+  assert.deepEqual(r.made, []);
+  assert.match(r.kept[0].why, /not on a line of its own/);
+});

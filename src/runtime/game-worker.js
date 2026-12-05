@@ -217,7 +217,7 @@ const READ_HEADERS = ['range', 'if-none-match', 'if-match', 'if-modified-since',
 // Debug source maps (<name>.js.map, .css.map, precompressed too) are the original source when they carry sourcesContent:
 // never served to players, only to the game's owner in the preview (src/player-build.js keeps the same pattern).
 export const DEBUG_MAP = /\.(?:m?js|cjs|css)\.map(?:\.(?:gz|br))?$/i;
-// The files this version serves minified (gcp.json "publish": { "minify": true }, src/player-build.js): read from the
+// The files this version serves as player copies (minified, or without inline source maps; src/player-build.js): read from the
 // player copies instead of the files as uploaded. Parsed once per manifest.
 let copiesOf = { manifest: null, set: new Set() };
 function playerCopies(env) {

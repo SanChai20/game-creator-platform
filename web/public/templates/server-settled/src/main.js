@@ -37,9 +37,9 @@ run(async (boot) => {
     S.note = a.last.kind === 'trap' ? 'A trap! You lose a life.' : `${a.last.kind === 'gem' ? 'A gem' : 'Coins'}: +${a.last.points}`;
     if (G) G.score(a.run.score);
     if (a.run.over) {
-      const f = await call('run/finish', { run: a.run.id, score: 999999 });   // the score sent here is ignored: the server pays from the run it played
-      apply(f); S.paid = f.paid;
-      S.note = `Run over. The server paid ${f.paid} coins.`;
+      // the server paid this run in the same step that ended it, from the run it played: nothing to claim, nothing to lose
+      S.paid = a.paid;
+      S.note = `Run over. The server paid ${a.paid} coins.`;
       if (G) G.gameOver({ outcome: a.run.lives > 0 ? 'win' : 'lose', score: a.run.score });
     }
   });
@@ -96,9 +96,9 @@ run(async (boot) => {
       for (let i = 0; i < 20 && S.run && !S.run.over; i++) { await t.wait(300); await idle(); await open(i % 3); }
       t.assert(S.run.over, `the run did not end: ${S.note}`);
       t.assert(S.coins === before + S.paid, 'the coins shown are not what the server paid');
-      t.step('a second finish for the same run pays nothing more');
-      const again = await call('run/finish', { run: S.run.id });
-      t.assert(again.again === true && again.coins === S.coins, 'the same run was paid twice');
+      t.step('asking again about the same run pays nothing more');
+      const again = await call('run/finish', { run: S.run.id, score: 999999 });
+      t.assert(again.paid === S.paid && again.coins === S.coins, 'the same run was paid twice');
     });
   }
 

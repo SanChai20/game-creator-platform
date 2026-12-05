@@ -24,7 +24,7 @@ export function auditObject(o: { key: string; size: number; uploaded: number; ty
     if (o.uploaded > version.created_at + SLACK_MS) return 'written after its version was frozen';
     return null;
   }
-  // a minified copy players are served (src/player-build.js): one the pipeline recorded in its version's manifest
+  // a player copy (minified, or without inline source maps; src/player-build.js): one the pipeline recorded in its version's manifest
   m = /^pv\/([a-z0-9]{6,16})\/(\d+)\/(.+)$/.exec(k);
   if (m) {
     if (!version) return 'player copy with no version record';

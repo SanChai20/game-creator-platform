@@ -2,7 +2,7 @@
 // move, decides the outcome and pays the reward, once. Run by the platform for requests under the game's /api/.
 //
 // Everything this file keeps for a player is under one key, server:progress, so one conditional write (ifMatch) changes the
-// run, the wallet and the receipts together or not at all. Keys starting with server: are private to server code: the
+// run, the wallet and the receipts together or not at all: the move that ends a run also pays it. Keys starting with server: are private to server code: the
 // page can neither read nor change them (GCP.save refuses them), so the run's seed and the wallet stay out of reach.
 import { ROUNDS, LIVES, DOORS, MIN_PICK_MS, roll, reward } from './rules.js';
 
@@ -60,13 +60,13 @@ function start(p) {
 function pick(p, body) {
   const run = p.run;
   if (!run || run.id !== body.run) throw new Refused('That run is not the current one. Start a new run.');
-  if (run.over) throw new Refused('This run is over.');
   if (body.round !== run.round) {
     // the same pick sent twice (a retry): answer with what already happened, change nothing
     const done = run.log[body.round];
-    if (done && done.door === body.door) return { unchanged: true, reply: { ...view(p), last: done } };
+    if (done && done.door === body.door) return { unchanged: true, reply: { ...view(p), last: done, ...paidFor(p, run.id) } };
     throw new Refused('Out of turn.');
   }
+  if (run.over) throw new Refused('This run is over.');
   const door = body.door;
   if (!Number.isInteger(door) || door < 0 || door >= DOORS) throw new Refused('No such door.');
   if (Date.now() - run.at < MIN_PICK_MS) throw new Refused('Too fast.');
@@ -75,23 +75,30 @@ function pick(p, body) {
   if (found.kind === 'trap') run.lives -= 1; else run.score += found.points;
   const last = { door, kind: found.kind, points: found.points };
   run.log.push(last); run.round += 1; run.at = Date.now();
-  if (run.lives <= 0 || run.round >= ROUNDS) run.over = true;
-  return { reply: { ...view(p), last } };
+  if (run.lives <= 0 || run.round >= ROUNDS) {
+    run.over = true;
+    // 5. The reward, paid in the SAME conditional write that ends the run: there is no moment when a run is over and
+    // unpaid, so a dropped connection, a lost answer or a new run started next cannot lose or repeat a payout.
+    settle(p, run);
+  }
+  return { reply: { ...view(p), last, ...paidFor(p, run.id) } };
 }
 
-// 5. The reward: computed here from the run the server played, never from a score the page sends (a body's score is
-// ignored), and paid once. The receipt and the coins are written in the same conditional write.
-function finish(p, body) {
-  const run = p.run;
-  const receipt = p.paid.find((r) => r.run === body.run);
-  if (receipt) return { unchanged: true, reply: { ...view(p), paid: receipt.coins, again: true } };
-  if (!run || run.id !== body.run) throw new Refused('That run is not the current one.');
-  if (!run.over) throw new Refused('The run is not over yet.');
+// The reward: computed here from the run the server played, never from a score the page sends, with its receipt.
+function settle(p, run) {
   const coins = reward(run);
   p.coins += coins;
   p.paid = [{ run: run.id, coins, score: run.score }, ...p.paid].slice(0, KEEP_RECEIPTS);
   p.best = Math.max(p.best || 0, run.score);
-  return { reply: { ...view(p), paid: coins } };
+}
+const paidFor = (p, id) => { const r = p.paid.find((x) => x.run === id); return r ? { paid: r.coins } : {}; };
+
+// What a run paid, for a page that lost the answer to its last pick. Reads only: paying happens when the run ends.
+function finish(p, body) {
+  const receipt = p.paid.find((r) => r.run === body.run);
+  if (receipt) return { unchanged: true, reply: { ...view(p), paid: receipt.coins } };
+  if (p.run && p.run.id === body.run && !p.run.over) throw new Refused('The run is not over yet.');
+  throw new Refused('No such run.');
 }
 
 // What the page may see: the public part of the state. Never the seed, never the table.
