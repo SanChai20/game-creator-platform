@@ -167,8 +167,8 @@ export function Spotlight({ games }: { games: GameCard[]; stats?: StoreStats }) 
             <span>{price(g.price_cents)}</span>
             {!!trial && <span>{trialLabel(trial, true)}</span>}
           </div>
-          <h1 className="hc-display" style={{ '--title-em': longestWord * 0.98 } as CSSProperties}>{g.title}</h1>
-          {blurb(g) && <p>{blurb(g)}</p>}
+          <h1 className="hc-display" style={{ '--title-em': longestWord * 0.98, '--title-len': textEm(g.title, 0.62) } as CSSProperties}>{g.title}</h1>
+          {blurb(g) && <p style={{ '--blurb-len': textEm(blurb(g), 0.5) } as CSSProperties}>{blurb(g)}</p>}
           <div className="acts">
             <Button to={g.price_cents > 0 ? to : `${to}?play=1`} variant="onkey" size="lg" icon={<Icon kind="play" />}>
               {g.price_cents > 0 ? t('View game', '查看游戏') : t('Play now', '立即游玩')}
@@ -462,3 +462,10 @@ export function MoreFrom({ owner, author, slug }: { owner?: string; author: stri
 }
 
 export { Pager } from './ui';
+
+/** Rough width of a line of text in em: CJK characters are about 1em, other characters about `latin` em. */
+function textEm(text: string, latin: number) {
+  let em = 0;
+  for (const ch of String(text || '')) em += /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(ch) ? 1 : latin;
+  return Math.max(4, em).toFixed(1);
+}
