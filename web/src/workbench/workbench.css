@@ -681,6 +681,7 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-mh .wb-side-btn.btn { --wb-small-button-inset: 2px; height: 22px; padding: 0 6px; font-size: 11.5px; }
 .wb-row-input { flex: 1; min-width: 0; height: 26px; padding: 0 6px; border: 0; border-radius: var(--r-sm, 6px); background: var(--surface); box-shadow: 0 0 0 1px var(--line-3); color: var(--text); font: 600 13px/1 var(--font-sans); outline: 0; }
 .wb-menu { position: absolute; z-index: 20; top: calc(100% - 2px); right: 0; display: grid; min-width: 180px; padding: 4px; border-radius: var(--r-md); }
+.wb-menu.up { top: auto; bottom: calc(100% - 2px); }
 .wb-menu button { padding: 6px 10px; border: 0; border-radius: var(--r-sm, 6px); background: none; color: var(--text); font-size: 13px; text-align: left; cursor: pointer; }
 .wb-menu button:hover, .wb-menu button:focus-visible { background: var(--pill-fill); outline: 0; }
 .wb-role { flex-basis: 100%; display: grid; gap: 6px; margin: 2px 0 6px 8px; padding: 8px; }
@@ -701,7 +702,7 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-member-pills .wb-set-pop { left: auto; right: 0; }
 @container member (max-width: 900px) { .wb-member-pills .wb-pills-rest { display: none; } .wb-member-pills .wb-set { display: inline-flex; } }
 @container member (max-width: 520px) { .wb-memberbar-t { display: none; } .wb-member-pills { flex: 1 1 auto; } }
-.wb-bar-btn.btn-sm { flex: none; height: 26px; padding: 0 10px; font-size: 12px; }
+html[data-workbench="1"] .wb-bar-btn.btn-sm { flex: none; height: 26px; padding: 0 10px; font-size: 12px; }
 .wb-stop:hover { color: var(--bad); }
 /* stepping in keeps the bar's 38px and its divider on the line; only a wrapped message grows it, upward */
 .wb-stepbar { align-items: flex-end; gap: 6px; padding: 5px 16px; }
@@ -944,6 +945,7 @@ html[data-workbench="1"] .wb-pv-btn[aria-pressed="false"]:not(:hover, :focus-vis
 .wb .badge { --pl: rgb(var(--text-rgb) / .065); height: 18px; padding: 0 7px; gap: 4px; color: var(--text-2); font: 500 11px/1 var(--font-sans); letter-spacing: 0; }
 .wb .badge:is(.good, .bad, .warn, .sig, .info) { --pl: rgb(var(--text-rgb) / .065); padding-left: 15px; color: var(--text-2); background: radial-gradient(circle at 8px 50%, rgb(var(--t)) 2.5px, transparent 3px); }
 .wb .badge.sig { --t: var(--accent-rgb); color: var(--text); }
+.wb .badge:is(.good, .bad, .warn, .sig, .info) > i { display: none; }
 .wb .badge.wb-count, .wb .wb-task-filter .badge.wb-count { padding: 0 4px; background: none; }
 .wb .wb-row-st { font-size: 11.5px; }
 .wb-rail .wb-meter { height: 4px; }
