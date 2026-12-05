@@ -119,7 +119,7 @@ export function Game({ slug }: { slug: string }) {
   useIsolation(data?.isolated);
 
   // Recolour `:root --key` so the dock orb & meters match this game's key colour
-  useEffect(() => { setDocumentKeyColor(keyColorFor(slug)); }, [slug]);
+  useEffect(() => { setDocumentKeyColor(keyColorFor(slug, data?.game?.key_color)); }, [slug, data?.game?.key_color]);
 
   const [wished, setWished] = useState(false);
   useEffect(() => { setWished(!!data?.wished); }, [data?.wished]);

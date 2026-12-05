@@ -4,7 +4,7 @@ import { Button, Notice } from './ui/components';
 import { detectLang, langTag, matchLang, type Lang } from './i18n/langs';
 import { offeredListings, pickListing } from './languages';
 import { hue as tone } from './ui/tokens';
-import { keyStyle } from './ui/keycolor';
+import { keyStyle, rememberKeyColors } from './ui/keycolor';
 import { Icon } from './ui/icons';
 import { deviceKind } from './device-kind';
 import { resolveAppTarget, sharedCookieAttr, type RuntimeSites, type Site } from './site';
@@ -135,6 +135,7 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
       headers: opts.body !== undefined ? { 'content-type': 'application/json' } : undefined, body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
     }).catch(() => { throw new ApiError(t('Could not reach the server. Check your connection and try again.', '无法连接服务器。请检查网络后重试。'), 0, 'network'); });
     j = await r.json().catch(() => ({}));
+    if (r.ok) rememberKeyColors(j);
     if (r.status !== 503 || j.code !== 'busy' || attempt >= 4) break;
     await new Promise((ok) => setTimeout(ok, (500 << attempt) * (0.5 + Math.random())));
   }

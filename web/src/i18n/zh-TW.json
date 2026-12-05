@@ -4930,5 +4930,7 @@
   "queued {d}": "排隊 {d}",
   "started {t}": "開始於 {t}",
   "{name} paused team work: {reason}": "{name} 已暫停團隊任務：{reason}",
-  "The cover failed validation: {notes}": "封面未通過驗證：{notes}"
+  "The cover failed validation: {notes}": "封面未通過驗證：{notes}",
+  "Valid until {date}": "有效期至 {date}",
+  "Pick a colour from the palette.": "請從調色盤中選擇顏色。"
 }

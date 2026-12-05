@@ -107,6 +107,8 @@ function card(origin: string, r: Record<string, any>, at = now()) {
     author: r.author, author_id: r.owner_id, featured: !!r.featured, published_at: r.published_at, status: r.status, open_implementation: !!r.open_implementation, skill_price_cents: Number(r.skill_price_cents) || 0, playing: Number(r.playing) || 0,
     // adults-only games: the store blurs the cover and labels it 18+ (sexual, violence, other)
     age: r.age || null, mature: matureList(r),
+    // the creator's chosen store Key Colour (null: the store derives one from the slug)
+    key_color: r.key_color || null,
     // on today's picks: why the game was picked (featured, trending, rising, new, gem, free, more)
     ...(r.pick ? { pick: r.pick } : {}),
     // the listing's own language and the title, tagline and cover in every other platform language the game is
@@ -2562,6 +2564,12 @@ api.patch('/console/projects/:id', async (c) => {
   if (b.skill_price_cents !== undefined) await setSkillPrice(c.env, await getSettings(c.env), p, b.skill_price_cents, 'console');
   if (b.sale !== undefined) await applySale(c.env, p, b.sale, 'console');
   if (typeof b.open_implementation === 'boolean') await setOpenImplementation(c.env, p, b.open_implementation, 'console');
+  // the store Key Colour (a #rrggbb from the console palette, or null for the colour derived from the slug)
+  if (b.key_color !== undefined) {
+    const hex = b.key_color === null || b.key_color === '' ? null : String(b.key_color).toLowerCase();
+    if (hex !== null && !/^#[0-9a-f]{6}$/.test(hex)) throw new AppError(400, 'Pick a colour from the palette.', 'bad_key_color');
+    await c.env.DB.prepare('UPDATE projects SET key_color = ? WHERE id = ?').bind(hex, p.id).run();
+  }
   return c.json({ ok: true });
 });
 // What other developers' agents see when this game's implementation is open (a preview while it is not).

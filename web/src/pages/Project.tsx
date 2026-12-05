@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { usePlayClock } from '../play-clock';
 import { ago, api, bytes, needsIsolation, dateTime, Fail, genreName, navigate, num, playTime, series, Stars, t, usd, useAct, useApp, useData, count } from '../lib';
 import { withPlayLang, type Orientation, type StageCtl } from '../player';
-import { Badge, Bars, Button, Card, ChartBlock, CheckRow, EmptyState, Help, Icon, Input, KEY_COLORS, KeyValue, Label, ListPager, Modal, Notice, Stat, StatusBadge, Switch, Table, getStoredProjectKeyColor, setStoredProjectKeyColor } from '../ui';
+import { Badge, Bars, Button, Card, ChartBlock, CheckRow, EmptyState, Help, Icon, Input, KEY_COLORS, KeyValue, Label, ListPager, Modal, Notice, Stat, StatusBadge, Switch, Table, keyColorFor, setChosenKeyColor, setStoredProjectKeyColor } from '../ui';
 import { Sk, Skeleton, SkBars, SkBtn, SkLines, SkT, SkText } from '../ui/skeleton';
 import { Stage } from './Game';
 import { DeviceSwitch, PreviewSize, usePreviewScreen } from '../preview-tools';
@@ -66,23 +66,37 @@ function StoreMetadata({ m }: { m: { version: number; required: boolean; missing
   );
 }
 
-/** Key Colour swatch picker: lets creators choose the Play storefront's Key Colour for this game. */
-function KeyColorPanel({ slug }: { slug: string }) {
+/** Key Colour swatch picker: the Play storefront's Key Colour for this game, saved on the project. */
+function KeyColorPanel({ id, slug, title, initial }: { id: string; slug: string; title: string; initial: string | null }) {
   const { toast } = useApp();
-  const [picked, setPicked] = useState<string>(() => getStoredProjectKeyColor(slug) || '');
-  const pick = (hex: string) => {
-    setPicked(hex);
-    setStoredProjectKeyColor(slug, hex || null);
-    toast(t('Game key colour updated.', '游戏主色已更新。'));
+  const [picked, setPicked] = useState<string>(() => initial || '');
+  const [busy, setBusy] = useState(false);
+  const pick = async (hex: string) => {
+    if (busy) return;
+    const before = picked;
+    setPicked(hex); setBusy(true);
+    try {
+      await api(`/console/projects/${id}`, { method: 'PATCH', body: { key_color: hex || null } });
+      setChosenKeyColor(slug, hex || null); setChosenKeyColor(id, hex || null);
+      setStoredProjectKeyColor(slug, null);
+      toast(t('Game key colour updated.', '游戏主色已更新。'));
+    } catch (e: any) { setPicked(before); toast(e.message, true); }
+    finally { setBusy(false); }
   };
+  const kc = keyColorFor(slug, picked || null);
   return (
-    <section className="ap-panel">
+    <section className="ap-panel ap-keycolor">
       <header>
         <h3>{t('Game key colour', '游戏主色')}</h3>
         <span className="hc-spacer" />
-        {picked && <Button size="sm" variant="ghost" onClick={() => pick('')}>{t('Reset', '恢复默认')}</Button>}
+        {picked && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void pick('')}>{t('Reset', '恢复默认')}</Button>}
       </header>
       <p>{t('Used on the Play store stage, buttons, and category page.', '商店舞台、按钮和分类页会用这个颜色。')}</p>
+      <div className="kc-preview" style={{ ['--key' as string]: kc.hex, ['--on-key' as string]: kc.onKey }} aria-hidden="true">
+        <span className="kc-chip">{t('Preview', '预览')}</span>
+        <b>{title}</b>
+        <span className="kc-btn"><Icon kind="play" />{t('Play now', '立即游玩')}</span>
+      </div>
       <div className="hc-row wrap" style={{ gap: 8 }}>
         {KEY_COLORS.map((swatch) => {
           const active = picked.toLowerCase() === swatch.hex.toLowerCase();
@@ -92,8 +106,9 @@ function KeyColorPanel({ slug }: { slug: string }) {
               type="button"
               className="hc-chip"
               aria-pressed={active}
+              disabled={busy}
               style={{ ['--key' as string]: swatch.hex, ['--on-key' as string]: swatch.onKey }}
-              onClick={() => pick(swatch.hex)}
+              onClick={() => void pick(swatch.hex)}
             >
               <span className="hc-dot" style={{ background: swatch.hex }} />
               {swatch.name}
@@ -551,7 +566,15 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
                 </div>
               </section>
 
-              <KeyColorPanel slug={p.slug || p.id} />
+              <div className="ap-split even ap-look">
+                {p.status !== 'removed' && (
+                  <section className="ap-panel">
+                    <header><h3>{t('Cover', '封面')}</h3></header>
+                    <CoverUpload id={id} onChange={() => void reload()} />
+                  </section>
+                )}
+                <KeyColorPanel id={p.id} slug={p.slug || p.id} title={p.title} initial={(p as any).key_color || null} />
+              </div>
 
               <ProjectErrorsCard id={id} initial={data.errors} total={data.errors_total ?? data.errors.length} />
             </div>
@@ -564,12 +587,6 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
                 <section className="ap-panel">
                   <header><h3>{t('Upload build', '上传构建')}</h3></header>
                   <UploadBuildCard id={id} onDeployed={() => void reload()} />
-                </section>
-              )}
-              {p.status !== 'removed' && (
-                <section className="ap-panel">
-                  <header><h3>{t('Cover', '封面')}</h3></header>
-                  <CoverUpload id={id} onChange={() => void reload()} />
                 </section>
               )}
               <section className="ap-panel">

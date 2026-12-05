@@ -92,6 +92,20 @@ function hashSeed(s: string): number {
   return h >>> 0;
 }
 
+/** Key Colours the creators chose, as the server lists them on game cards (slug or id -> #rrggbb). */
+const chosen = new Map<string, string>();
+/** Remember every `key_color` found on the objects of an API response (game cards carry slug, id and key_color). */
+export function rememberKeyColors(data: unknown, depth = 0) {
+  if (!data || typeof data !== 'object' || depth > 6) return;
+  if (Array.isArray(data)) { for (const x of data) rememberKeyColors(x, depth + 1); return; }
+  const o = data as Record<string, unknown>;
+  if ('key_color' in o && (typeof o.slug === 'string' || typeof o.id === 'string')) {
+    for (const k of [o.slug, o.id]) if (typeof k === 'string') { if (typeof o.key_color === 'string' && o.key_color) chosen.set(k, o.key_color); else chosen.delete(k); }
+  }
+  for (const v of Object.values(o)) if (v && typeof v === 'object') rememberKeyColors(v, depth + 1);
+}
+export function setChosenKeyColor(key: string, hex: string | null) { if (hex) chosen.set(key, hex); else chosen.delete(key); }
+
 /** Deterministic, accessible Key Colour for any game slug, project id, tag, or user handle. */
 export function keyColorFor(seed?: string | null, overrideHex?: string | null): KeyColor {
   if (overrideHex) {
@@ -99,7 +113,7 @@ export function keyColorFor(seed?: string | null, overrideHex?: string | null): 
     if (parsed) return parsed;
   }
   if (seed) {
-    const stored = getStoredProjectKeyColor(seed);
+    const stored = chosen.get(seed) || getStoredProjectKeyColor(seed);
     if (stored) {
       const parsed = keyColorFromHex(stored);
       if (parsed) return parsed;

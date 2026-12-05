@@ -4909,5 +4909,7 @@
   "queued {d}": "待機 {d}",
   "started {t}": "{t} 開始",
   "{name} paused team work: {reason}": "{name} がチーム作業を一時停止しました：{reason}",
-  "The cover failed validation: {notes}": "カバー画像の検証に失敗しました：{notes}"
+  "The cover failed validation: {notes}": "カバー画像の検証に失敗しました：{notes}",
+  "Valid until {date}": "{date}まで有効",
+  "Pick a colour from the palette.": "パレットから色を選んでください。"
 }
