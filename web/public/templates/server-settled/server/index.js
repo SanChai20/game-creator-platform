@@ -1,0 +1,101 @@
+// Server-settled rules: the page sends only what the player chose; this code checks who is asking, checks the run and the
+// move, decides the outcome and pays the reward, once. Run by the platform for requests under the game's /api/.
+//
+// Everything this file keeps for a player is under one key, server:progress, so one conditional write (ifMatch) changes the
+// run, the wallet and the receipts together or not at all. Keys starting with server: are private to server code: the
+// page can neither read nor change them (GCP.save refuses them), so the run's seed and the wallet stay out of reach.
+import { ROUNDS, LIVES, DOORS, MIN_PICK_MS, roll, reward } from './rules.js';
+
+const KEY = 'server:progress';
+const KEEP_RECEIPTS = 20;          // receipts of the latest runs paid, so a retried finish never pays twice
+
+export default {
+  async fetch(request, env) {
+    const path = new URL(request.url).pathname.replace(/^.*\/api\//, '');
+    if (request.method !== 'POST') return json({ error: 'Use POST.' }, 405);
+    // 1. Who is asking. Only a valid play session has a player; anything else is refused before anything is read or written.
+    if (!env.player) return json({ error: 'Open the game from its page to play.' }, 401);
+    const body = await request.json().catch(() => ({}));
+    try {
+      if (path === 'run/start') return json(await change(env, (p) => start(p)));
+      if (path === 'run/pick') return json(await change(env, (p) => pick(p, body)));
+      if (path === 'run/finish') return json(await change(env, (p) => finish(p, body)));
+      if (path === 'wallet') return json(view(await load(env)));   // the player's coins and best, and a run to carry on
+      return json({ error: 'Not found.' }, 404);
+    } catch (e) {
+      if (e instanceof Refused) return json({ error: e.message }, 409);
+      throw e;
+    }
+  },
+};
+
+class Refused extends Error {}
+
+const json = (data, status = 200) => Response.json(data, { status, headers: { 'cache-control': 'no-store' } });
+const fresh = () => ({ coins: 0, run: null, paid: [] });
+
+async function load(env) { return (await env.store.get(KEY, { player: env.player.id })) || fresh(); }
+
+// Read, decide, write only if nobody changed it in between (ifMatch), and decide again on a clash. Two requests racing
+// from the same state (a double tap, a retry after a timeout) cannot both win.
+async function change(env, decide) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const stored = await env.store.get(KEY, { player: env.player.id });
+    const next = structuredClone(stored || fresh());
+    const answer = decide(next);
+    if (answer.unchanged) return answer.reply;
+    if (await env.store.set(KEY, next, { player: env.player.id, ifMatch: stored })) return answer.reply;
+  }
+  throw new Refused('Busy, try again.');
+}
+
+// 2. The run. A new seed each time, drawn here and never sent to the page.
+function start(p) {
+  const seed = crypto.getRandomValues(new Uint32Array(1))[0];
+  p.run = { id: crypto.randomUUID(), seed, round: 0, lives: LIVES, score: 0, over: false, at: Date.now(), log: [] };
+  return { reply: view(p) };
+}
+
+// 3. One move: checked against the run (its id, the round it is in, a door that exists, a pace a person can keep).
+function pick(p, body) {
+  const run = p.run;
+  if (!run || run.id !== body.run) throw new Refused('That run is not the current one. Start a new run.');
+  if (run.over) throw new Refused('This run is over.');
+  if (body.round !== run.round) {
+    // the same pick sent twice (a retry): answer with what already happened, change nothing
+    const done = run.log[body.round];
+    if (done && done.door === body.door) return { unchanged: true, reply: { ...view(p), last: done } };
+    throw new Refused('Out of turn.');
+  }
+  const door = body.door;
+  if (!Number.isInteger(door) || door < 0 || door >= DOORS) throw new Refused('No such door.');
+  if (Date.now() - run.at < MIN_PICK_MS) throw new Refused('Too fast.');
+  // 4. The outcome, decided here from the hidden seed. The page only learns what was behind the door it opened.
+  const found = roll(run.seed, run.round, door);
+  if (found.kind === 'trap') run.lives -= 1; else run.score += found.points;
+  const last = { door, kind: found.kind, points: found.points };
+  run.log.push(last); run.round += 1; run.at = Date.now();
+  if (run.lives <= 0 || run.round >= ROUNDS) run.over = true;
+  return { reply: { ...view(p), last } };
+}
+
+// 5. The reward: computed here from the run the server played, never from a score the page sends (a body's score is
+// ignored), and paid once. The receipt and the coins are written in the same conditional write.
+function finish(p, body) {
+  const run = p.run;
+  const receipt = p.paid.find((r) => r.run === body.run);
+  if (receipt) return { unchanged: true, reply: { ...view(p), paid: receipt.coins, again: true } };
+  if (!run || run.id !== body.run) throw new Refused('That run is not the current one.');
+  if (!run.over) throw new Refused('The run is not over yet.');
+  const coins = reward(run);
+  p.coins += coins;
+  p.paid = [{ run: run.id, coins, score: run.score }, ...p.paid].slice(0, KEEP_RECEIPTS);
+  p.best = Math.max(p.best || 0, run.score);
+  return { reply: { ...view(p), paid: coins } };
+}
+
+// What the page may see: the public part of the state. Never the seed, never the table.
+function view(p) {
+  const r = p.run;
+  return { coins: p.coins, best: p.best || 0, run: r && { id: r.id, round: r.round, rounds: ROUNDS, lives: r.lives, score: r.score, over: r.over } };
+}

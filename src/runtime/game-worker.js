@@ -143,16 +143,57 @@ const b64u = (buf) => { const u = new Uint8Array(buf); let s = ''; for (let i = 
 const unb64u = (s) => { const b = I.atob(s.replace(/-/g, '+').replace(/_/g, '/')), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; };
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-export async function verifyPlayToken(token, key, gameId, envName) {
+/**
+ * The payload of a play token signed for this game and environment, or null. A token past its end is null, unless
+ * graceS is given: then a token that ended less than graceS ago comes back marked stale, and only the platform can say
+ * whether its session goes on (renewedToken).
+ */
+export async function verifyPlayToken(token, key, gameId, envName, graceS = 0) {
   try {
     const [body, sig] = String(token || '').split('.');
     if (!body || !sig) return null;
     const k = await I.importKey('raw', I.encode(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
     if (!(await I.verify('HMAC', k, unb64u(sig), I.encode(body)))) return null;
-    const p = I.parse(I.decode(unb64u(body)));
-    if (p.g !== gameId || p.e !== envName || !(p.x > Date.now() / 1000)) return null;
+    const p = I.parse(I.decode(unb64u(body))), t = Date.now() / 1000;
+    if (p.g !== gameId || p.e !== envName || !(p.x > t - graceS)) return null;
+    if (!(p.x > t)) p.stale = true;
     return p;
   } catch { return null; }
+}
+
+// Play tokens last 30 minutes (src/routes/rt.ts) and the SDK renews them as they run out, but a token already sits in
+// addresses the page resolved earlier: the /~t/<token>/ path of its <base>, its module scripts, its workers, a CSS file's
+// url()s. Where the browser keeps no cookie for the game (third-party cookies refused), a level, a sound or a module
+// loaded late in a long session still carries the first token. Such a stale token is taken for up to STALE_GRACE_S after
+// it ended, and only while the platform still renews its session (signed in, not signed out, still owning a paid game,
+// not a trial that ran out): so a refund or a sign-out stops new file reads within minutes, and a copied address stops
+// working with the session it was copied from.
+export const STALE_GRACE_S = 12 * 3600;
+const RENEWED_MS = 5 * 60 * 1000, REFUSED_MS = 60 * 1000, UNREACHED_MS = 30 * 1000;
+const renewals = new Map();
+/** A fresh token for a stale one's session (a string), null when the platform refused it, undefined when it could not be
+    reached. Answers are kept a few minutes per session, so a page loading many files asks once. */
+export function renewedToken(env, token, p) {
+  const key = `${p.g}:${p.e}:${p.s}:${p.u}`, t = Date.now(), hit = renewals.get(key);
+  if (hit && hit.until > t) return hit.answer;
+  if (renewals.size > 5000) renewals.clear();
+  const entry = { until: t + UNREACHED_MS, answer: null };
+  entry.answer = platformFetch(env)(`${env.PLATFORM}/api/rt/renew`, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: I.stringify({ t: token }), signal: AbortSignal.timeout(4000) })
+    .then(async (r) => {
+      if (r.status === 401 || r.status === 402 || r.status === 409 || r.status === 404) { entry.until = Date.now() + REFUSED_MS; return null; }
+      const j = r.ok ? await r.json() : null;
+      if (j && typeof j.token === 'string') { entry.until = Date.now() + RENEWED_MS; return j.token; }
+      return undefined;
+    }, () => undefined);
+  renewals.set(key, entry);
+  return entry.answer;
+}
+/** Whether a token verified with the grace may be used: a current one always, a stale one while its session is renewed. */
+async function current(env, token, p) {
+  if (!p) return false;
+  if (!p.stale) return true;
+  // only a clear renewal: with the platform out of reach a stale token opens nothing (a fresh one still does)
+  return typeof (await renewedToken(env, token, p)) === 'string';
 }
 export async function signPlayToken(payload, key) {
   const body = b64u(I.encode(I.stringify(payload)));
@@ -326,7 +367,12 @@ function storeClient(env) {
   };
   return {
     get: async (key, opts = {}) => (await call('get', { key, player: opts.player || '' })).value,
-    set: async (key, value, opts = {}) => { await call('set', { key, value, player: opts.player || '' }); },
+    // with { ifMatch }: written only while the key still holds that value (null: only while it does not exist); true
+    // when written, false when another request changed it first (read it again and decide again)
+    set: async (key, value, opts = {}) => {
+      if (!I.hasOwn(opts, 'ifMatch')) { await call('set', { key, value, player: opts.player || '' }); return true; }
+      return (await call('set', { key, value, player: opts.player || '', ifMatch: opts.ifMatch === undefined ? null : opts.ifMatch })).written === true;
+    },
     delete: async (key, opts = {}) => { await call('delete', { key, player: opts.player || '' }); },
     list: async (prefix = '', opts = {}) => (await call('list', { prefix, player: opts.player || '' })).keys,
   };
@@ -362,7 +408,8 @@ export async function handle(request, env, ctx, base = '') {
   // The SDK hands over a renewed token so a reload later in a long session still opens (POST, same origin, signed token only).
   if (path === '/__gcp/token' && request.method === 'POST') {
     const next = String(await request.text().catch(() => '')).trim(), ok = await verifyPlayToken(next, env.PLAY_KEY, env.GAME_ID, env.ENV);
-    const cur = await verifyPlayToken(token, env.PLAY_KEY, env.GAME_ID, env.ENV);
+    // the one this origin holds may have run out while the page slept: the new one is checked in full, this one only for who it is
+    const cur = await verifyPlayToken(token, env.PLAY_KEY, env.GAME_ID, env.ENV, STALE_GRACE_S);
     // only a token for the same player and session as the one this origin already holds: a page cannot swap players
     if (!ok || !cur || ok.u !== cur.u || ok.s !== cur.s) return Response.json({ ok: false }, { status: 400, headers: { 'cache-control': 'no-store' } });
     return Response.json({ ok: true }, { headers: { 'cache-control': 'no-store', 'set-cookie': tokenCookie(next, root, url.protocol === 'https:', Math.max(60, Math.floor(ok.x - Date.now() / 1000))) } });
@@ -370,7 +417,9 @@ export async function handle(request, env, ctx, base = '') {
   if (path === '/__gcp/match') return matchRoute(request, env, url);
   if (path.startsWith('/api/')) {
     if (!userServer || typeof userServer.fetch !== 'function') return Response.json({ error: 'This game has no server code.' }, { status: 404 });
-    const auth = await verifyPlayToken(request.headers.get('x-gcp-token') || token, env.PLAY_KEY, env.GAME_ID, env.ENV);
+    const asker = request.headers.get('x-gcp-token') || token;
+    let auth = await verifyPlayToken(asker, env.PLAY_KEY, env.GAME_ID, env.ENV, STALE_GRACE_S);
+    if (auth && !(await current(env, asker, auth))) auth = null;
     const safeEnv = { GAME: { id: env.GAME_ID, slug: env.SLUG, version: Number(env.VERSION), env: env.ENV }, player: auth ? { id: auth.u, name: auth.n, guest: String(auth.u).startsWith('guest_') } : null, store: storeClient(env) };
     try { return await userServer.fetch(request, safeEnv, ctx); }
     catch (e) {
@@ -389,8 +438,18 @@ export async function handle(request, env, ctx, base = '') {
   const rel = path.slice(1);
 
   if (ext === 'html' || ext === 'htm') {   // a page, whichever way its name is written: it gets the runtime and the sign-in gate
-    const auth = await verifyPlayToken(token, env.PLAY_KEY, env.GAME_ID, env.ENV);
+    const auth = await verifyPlayToken(token, env.PLAY_KEY, env.GAME_ID, env.ENV, STALE_GRACE_S);
     if (!auth) return gate(env);
+    // A page opened again (a reload, a second page of the game) with a token that has run out: on with a fresh one, in
+    // the address and the cookie, while the platform renews the session; the game page's prompt otherwise.
+    if (auth.stale) {
+      const fresh = await renewedToken(env, token, auth);
+      if (typeof fresh !== 'string') return gate(env);
+      const q = new URLSearchParams(url.search); q.delete('gcp_t');
+      const to = `${root}/~t/${fresh}${encodeURI(asked)}${q.toString() ? '?' + q : ''}`;
+      const life = (await verifyPlayToken(fresh, env.PLAY_KEY, env.GAME_ID, env.ENV))?.x - Date.now() / 1000;
+      return new Response(null, { status: 302, headers: { location: to, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'set-cookie': tokenCookie(fresh, root, url.protocol === 'https:', Math.max(60, Math.floor(life || 60))), ...isolationHeaders(env, true) } });
+    }
     // A token from the address bar was signed a moment ago for this launch. One kept in this origin's cookie (a reload, a
     // second page of the game) may be from before the player signed out or switched accounts: the platform decides.
     // A guest's token is checked every time, even fresh from the address bar: guest play exists only while the platform
@@ -425,7 +484,7 @@ export async function handle(request, env, ctx, base = '') {
 
   // Every other file needs the same play token as the page (the page's cookie comes along with its own requests), so a
   // paid game's code and assets cannot be fetched without a session, and a trial that ended stops loading them.
-  if (!(await verifyPlayToken(token, env.PLAY_KEY, env.GAME_ID, env.ENV))) return new Response('A play session is needed.', { status: 401, headers: { 'cache-control': 'no-store' } });
+  if (!(await current(env, token, await verifyPlayToken(token, env.PLAY_KEY, env.GAME_ID, env.ENV, STALE_GRACE_S)))) return new Response('A play session is needed.', { status: 401, headers: { 'cache-control': 'no-store' } });
   const asset = assetOf(path);
   // a worker script of the preview: whole, with the feedback-picture helper at its end (see WORKER_HELPER). The browser
   // marks a worker's script Sec-Fetch-Dest: worker; the SDK also adds ?__gcpw=1 to the scripts the page starts workers

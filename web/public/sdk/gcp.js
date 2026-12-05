@@ -37,7 +37,7 @@
   //     behaviour only on the devices that need it);
   //   - it never throws: a fix that cannot be applied is skipped, and the game runs as it would without it;
   //   - a game that handles something itself wins (its own CSS, its own touch controls, its own context-loss handling).
-  var RT = S.runtime = { version: '2.19.1', fixes: {} };
+  var RT = S.runtime = { version: '2.20.0', fixes: {} };
   function fix(id, active) { RT.fixes[id] = !!active; return !!active; }
 
   // ---- Fonts before the first frame. A game draws its loading screen at once, often in a canvas, while its fonts are
@@ -578,6 +578,12 @@
   function api(path, body, method) {
     if (standalone) return Promise.reject(new Error('offline'));
     if (ended) return Promise.reject(new Error(ended.message));
+    // a token that ran out while the page slept (a phone in a pocket, a background tab): renewed first, then the call
+    if (path !== 'renew' && stale()) return renew().then(function () { return send(path, body, method); });
+    return send(path, body, method);
+  }
+  function send(path, body, method) {
+    if (ended) return Promise.reject(new Error(ended.message));
     return fetch(cfg.api + '/api/rt/' + path, { method: method || 'POST', headers: { 'content-type': 'text/plain' }, body: JSON.stringify(Object.assign({ t: cfg.token }, body || {})) })
       .then(function (r) { return r.json().then(function (j) { noteCall(path, body, r.status, r.ok ? (j && j.recorded === false ? 'not recorded (verification browser)' : '') : (j.error || ('HTTP ' + r.status))); if (!r.ok) { if (r.status === 401 && j.code === 'session_ended') sessionEnded(j); throw new Error(j.error || ('HTTP ' + r.status)); } return j; }); }, function (e) { noteCall(path, body, 0, e && e.message || 'network error'); throw e; });
   }
@@ -602,15 +608,29 @@
   // Long sessions: a fresh token shortly before this one runs out, while the session is still bound, so saves never start
   // failing in the middle of play. The game's own origin gets it too, so a reload later still opens.
   function tokenExp(tk) { try { return JSON.parse(atob(String(tk).split('.')[0].replace(/-/g, '+').replace(/_/g, '/'))).x * 1000; } catch (e) { return 0; } }
+  // Tokens last 30 minutes (the platform's src/routes/rt.ts), so this runs about twice an hour. One request at a time.
+  var renewing = null;
+  function renewable() { return !standalone && !ended && !!cfg.token && cfg.kind !== 'verify' && !trial; }
+  function stale() { var x = renewable() && tokenExp(cfg.token); return !!x && x - Date.now() < 5000; }
   function renew() {
-    if (standalone || ended || !cfg.token) return;
-    api('renew', {}).then(function (r) {
+    if (!renewable()) return Promise.resolve();
+    if (renewing) return renewing;
+    renewing = send('renew', {}).then(function (r) {
       if (!r || !r.token) return;
       cfg.token = r.token;
       fetch((cfg.base || '') + '/__gcp/token', { method: 'POST', body: r.token, credentials: 'same-origin' }).catch(function () { });
-    }).catch(function () { });
+    }).catch(function () { }).then(function () { renewing = null; });
+    return renewing;
   }
-  if (!standalone && cfg.kind !== 'verify') setInterval(function () { var x = tokenExp(cfg.token); if (!trial && x && x - Date.now() < 15 * 60000) renew(); }, 60000);
+  function renewIfDue() { var x = renewable() && tokenExp(cfg.token); if (x && x - Date.now() < 15 * 60000) renew(); }
+  if (!standalone && cfg.kind !== 'verify') {
+    setInterval(renewIfDue, 60000);
+    // timers sleep with the page: on waking (back in front, back from the back-forward cache, back online) at once
+    try {
+      document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') renewIfDue(); });
+      window.addEventListener('pageshow', renewIfDue); window.addEventListener('online', renewIfDue);
+    } catch (e) { /* the minute timer still runs */ }
+  }
 
   // Free trial of a paid game: the platform signs a trial token that ends with the trial. The server counts the time
   // and refuses the platform services once it is used; here the game is paused and the platform page is told.

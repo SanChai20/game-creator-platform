@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { handle, signPlayToken, WORKER_HELPER } from '../src/runtime/game-worker.js';
+import { handle, signPlayToken, verifyPlayToken, STALE_GRACE_S, WORKER_HELPER } from '../src/runtime/game-worker.js';
 import { saveOp, statOp, scopeOf } from '../src/player-data.js';
 import { bindingProblem, claimGuest, claimedGuestCleanupStmts, guestProgress } from '../src/session-binding.js';
 
@@ -224,10 +224,54 @@ test('a game opens and loads its files from the token in the path, with no cooki
   const other = await signPlayToken({ g: 'gameb2', e: 'live', u: 'u_alice', n: 'a', k: 'player', s: 'ps_1', x: now() + 3600 }, KEY);
   assert.equal((await handle(new Request(`https://g.example/~t/${other}/src/main.js`), { ...env, ...files }, {})).status, 401, "another game's token");
   assert.equal((await handle(new Request(`https://g.example/~t/${t.slice(0, -2)}xx/src/main.js`), { ...env, ...files }, {})).status, 401, 'a forged token');
-  // the token in the path ran out, a renewed one is in the cookie: the cookie is used
+  // the token in the path ran out, a renewed one is in the cookie: the cookie is used, the platform is not asked
   const old = await sign('u_alice', 'ps_1', now() - 10), fresh = await sign('u_alice', 'ps_1');
-  assert.equal((await handle(new Request(`https://g.example/~t/${old}/src/main.js`), { ...env, ...files }, {})).status, 401);
-  assert.equal((await handle(new Request(`https://g.example/~t/${old}/src/main.js`, { headers: { cookie: `__Host-gcp_t=${fresh}` } }), { ...env, ...files }, {})).status, 200);
+  await withPlatform(() => { throw new Error('unreachable'); }, async (calls) => {
+    assert.equal((await handle(new Request(`https://g.example/~t/${old}/src/main.js`, { headers: { cookie: `__Host-gcp_t=${fresh}` } }), { ...env, ...files }, {})).status, 200);
+    assert.equal(calls.length, 0);
+    // without a cookie, and the platform out of reach: a token that ran out opens nothing
+    assert.equal((await handle(new Request(`https://g.example/~t/${old}/src/main.js`), { ...env, ...files }, {})).status, 401);
+  });
+});
+
+// Tokens last 30 minutes. A page keeps the first one in addresses it resolved early (its <base>, its module scripts, its
+// workers), so where the browser keeps no cookie, a file loaded late in a long session carries a token that ran out:
+// it opens while the platform renews that session, and stops with a sign-out or a refund.
+test('a file asked for late with a token that ran out opens while the platform renews the session, and stops when it refuses', async () => {
+  const files = { FILES: { get: async (k) => k.endsWith('.html') ? { text: async () => '<!doctype html><html><head></head><body>game</body></html>' } : { body: 'level', size: 5, httpEtag: '"e"', httpMetadata: {} } } };
+  const e = () => ({ ...env, ...files });   // made inside withPlatform, which hands the platform in through env
+  const old = await sign('u_late', 'ps_late', now() - 40 * 60), fresh = await sign('u_late', 'ps_late', now() + 1800);
+  await withPlatform(() => Response.json({ token: fresh, expires_in: 1800 }), async (calls) => {
+    for (const f of ['levels/5.json', 'audio/boss.ogg', 'src/late-module.js']) assert.equal((await handle(new Request(`https://g.example/~t/${old}/${f}`), e(), {})).status, 200, f);
+    assert.equal(calls.length, 1, 'one renewal for the whole session, not one per file');
+    assert.match(calls[0].url, /\/api\/rt\/renew$/); assert.equal(JSON.parse(calls[0].body).t, old);
+    // a reload from the old address: on to the page at a fresh address, with the fresh cookie
+    const page = await handle(new Request(`https://g.example/~t/${old}/index.html?lvl=2`), e(), {});
+    assert.equal(page.status, 302); assert.equal(page.headers.get('location'), `/~t/${fresh}/index.html?lvl=2`);
+    assert.match(page.headers.get('set-cookie'), new RegExp('__Host-gcp_t=' + fresh.replace(/[.]/g, '\\.')));
+  });
+  // signed out or refunded: the platform refuses to renew, and the old token opens nothing more
+  const gone = await sign('u_gone', 'ps_gone', now() - 60);
+  await withPlatform(() => Response.json({ error: 'Buy the game to keep playing.', code: 'not_owned' }, { status: 402 }), async (calls) => {
+    assert.equal((await handle(new Request(`https://g.example/~t/${gone}/levels/5.json`), e(), {})).status, 401);
+    assert.equal((await handle(new Request(`https://g.example/~t/${gone}/audio/boss.ogg`), e(), {})).status, 401);
+    assert.equal(calls.length, 1, 'the refusal is kept too');
+    assert.equal((await handle(new Request(`https://g.example/~t/${gone}/index.html`), e(), {})).status, 401, 'the page shows the gate');
+  });
+  // a token that ran out more than the grace ago, or a forged one, is not even sent to the platform
+  const ancient = await sign('u_old', 'ps_old', now() - STALE_GRACE_S - 60);
+  await withPlatform(() => Response.json({ token: fresh }), async (calls) => {
+    assert.equal((await handle(new Request(`https://g.example/~t/${ancient}/levels/5.json`), e(), {})).status, 401);
+    assert.equal((await handle(new Request(`https://g.example/~t/${old.slice(0, -2)}xx/levels/5.json`), e(), {})).status, 401);
+    assert.equal(calls.length, 0);
+  });
+});
+
+test('game server code gets the player for a token that ran out only while the platform renews it', async () => {
+  const old = await sign('u_srv', 'ps_srv', now() - 120);
+  const p = await verifyPlayToken(old, KEY, 'gamea1', 'live', STALE_GRACE_S);
+  assert.equal(p.stale, true); assert.equal(p.u, 'u_srv');
+  assert.equal(await verifyPlayToken(old, KEY, 'gamea1', 'live'), null, 'without the grace a token that ran out is refused as before');
 });
 
 // An iPad cannot share a tab, so a preview's feedback picture is drawn by the game's page, which cannot read a canvas a

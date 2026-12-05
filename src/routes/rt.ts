@@ -36,10 +36,13 @@ import { bindingProblem } from '../session-binding.js';
 // @ts-ignore plain JS module
 import { currentMatch } from '../match-seats.js';
 // @ts-ignore plain JS module
-import { isServerPath, signPlayToken } from '../runtime/game-worker.js';
+import { STALE_GRACE_S, isServerPath, signPlayToken } from '../runtime/game-worker.js';
 
-export const PLAY_SESSION_S = 6 * 3600;   // an account's play token; renewed while the sign-in lasts
-export const GUEST_SESSION_S = 3600;      // a guest's, short so switching "Require login to play" on ends guest play within the hour
+// How long one play token lasts. Short, because a token is what opens a game's files (src/runtime/game-worker.js): a
+// sign-out, a refund or "Require login to play" switched on stops new file reads within this time. The SDK renews it
+// while the session goes on, and the game Worker has a token that ran out renewed for files the page asks for with it.
+export const PLAY_SESSION_S = 30 * 60;    // an account's play token; renewed while the sign-in lasts
+export const GUEST_SESSION_S = 30 * 60;   // a guest's; renewed while guest play is allowed
 interface Tok { g: string; e: 'preview' | 'live'; u: string; n: string; k: 'player' | 'owner' | 'verify' | 'bot'; s: string; x: number; tr?: 1; dbg?: 1 }
 
 // The token names its own game and environment; the signature is checked against that game's key.
@@ -54,8 +57,8 @@ async function throttle(rl: RateLimit | undefined, key: string): Promise<void> {
 const roomForGameData = async (env: Env) => assertGameDataRoom(env, Number((await getSettings(env)).game_data_max_db_gb) || 0);
 const READ_OPS = new Set(['get', 'list', 'all', 'top']);
 
-async function authAny(env: Env, token: unknown): Promise<Tok> {
-  const tok = await guard(() => authToken(token, (g: string) => playKey(env, g))) as Tok;
+async function authAny(env: Env, token: unknown, graceS = 0): Promise<Tok> {
+  const tok = await guard(() => authToken(token, (g: string) => playKey(env, g), graceS)) as Tok;
   // Guest sessions exist only while "Require login to play" is off; switching it on ends them for every service at once.
   if (isGuestId(tok.u) && (await getSettings(env)).require_login_to_play) throw new AppError(401, 'Sign in to play.', 'unauthenticated');
   // The session must still belong to the identity that started it: the same sign-in for an account (not signed out, not
@@ -182,8 +185,11 @@ rt.post('/check', async (c) => {
 // Same session, player and game; a free-trial token is never renewed (it ends with the trial), and a paid game is renewed
 // only while the player still owns it (a refund ends access here too).
 const RENEW_WITHIN_S = 20 * 60;
+// A token that ran out is renewed too, for STALE_GRACE_S: a phone that put the game to sleep for an hour, and the game
+// Worker asking for a file a page requested with an old token (game-worker.js renewedToken). The session must still be
+// bound to its sign-in (authAny) and, below, a paid game still owned: the same checks as for a current token.
 rt.post('/renew', async (c) => {
-  const b = await body(c), env = c.env, tok = await authAny(env, b.t);
+  const b = await body(c), env = c.env, tok = await authAny(env, b.t, STALE_GRACE_S);
   if (tok.tr) throw new AppError(409, 'A free-trial session is not renewed.', 'trial');
   if (tok.k !== 'player' && tok.k !== 'owner') throw new AppError(409, 'This session is not renewed.', 'not_renewable');
   const left = tok.x - Math.floor(now() / 1000);

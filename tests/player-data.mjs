@@ -205,3 +205,39 @@ test('one player cannot fill the database by spreading saves over many games', a
   const other = await auth('gamex00', 'u_other');
   assert.deepEqual(await saveOp(db, other, { op: 'set', key: 'a', value: 1 }), { ok: true });
 });
+
+test('server: keys are private to server code: the page can neither read, list, write nor delete them', async () => {
+  const db = d1(), alice = await auth('gamea1', 'u_alice');
+  await serverStoreOp(db, 'gamea1', 'live', { op: 'set', key: 'server:run', value: { seed: 42 }, player: 'u_alice' });
+  await serverStoreOp(db, 'gamea1', 'live', { op: 'set', key: 'server:table', value: { gold: 9 } });
+  await saveOp(db, alice, { op: 'set', key: 'slot1', value: 1 });
+  for (const b of [{ op: 'get', key: 'server:run' }, { op: 'set', key: 'server:run', value: { seed: 1 } }, { op: 'delete', key: 'server:run' }, { op: 'set', key: 'server:wallet', value: 1e9 }, { op: 'get', key: 'server:table', shared: true }]) {
+    await assert.rejects(saveOp(db, alice, b), (e) => e.status === 403 && e.code === 'server_only', JSON.stringify(b));
+  }
+  assert.deepEqual((await saveOp(db, alice, { op: 'list' })).keys, ['slot1'], 'listing leaves server keys out');
+  assert.deepEqual((await serverStoreOp(db, 'gamea1', 'live', { op: 'get', key: 'server:run', player: 'u_alice' })).value, { seed: 42 }, 'unchanged and readable by server code');
+  assert.deepEqual((await serverStoreOp(db, 'gamea1', 'live', { op: 'list', prefix: 'server:', player: 'u_alice' })).keys, ['server:run']);
+  // a key that only looks alike stays the player's
+  await saveOp(db, alice, { op: 'set', key: 'Server:x', value: 1 });
+  await saveOp(db, alice, { op: 'set', key: 'my server:x', value: 1 });
+});
+
+test('a conditional set in server code writes once, so two payouts racing from the same read pay once', async () => {
+  const db = d1(), op = (b) => serverStoreOp(db, 'gamea1', 'live', { player: 'u_alice', ...b });
+  // only while absent
+  assert.deepEqual(await op({ op: 'set', key: 'server:wallet', value: { coins: 5 }, ifMatch: null }), { ok: true, written: true });
+  assert.deepEqual(await op({ op: 'set', key: 'server:wallet', value: { coins: 7 }, ifMatch: null }), { ok: true, written: false });
+  // two requests that both read { coins: 5 }: only the first write lands
+  const seen = (await op({ op: 'get', key: 'server:wallet' })).value;
+  const [a, b] = await Promise.all([op({ op: 'set', key: 'server:wallet', value: { coins: 15 }, ifMatch: seen }), op({ op: 'set', key: 'server:wallet', value: { coins: 15 }, ifMatch: seen })]);
+  assert.deepEqual([a.written, b.written].sort(), [false, true]);
+  assert.deepEqual((await op({ op: 'get', key: 'server:wallet' })).value, { coins: 15 });
+  // a stale value, and another player's key, are never overwritten
+  assert.equal((await op({ op: 'set', key: 'server:wallet', value: { coins: 99 }, ifMatch: { coins: 5 } })).written, false);
+  assert.equal((await serverStoreOp(db, 'gamea1', 'live', { op: 'set', key: 'server:wallet', value: { coins: 1 }, ifMatch: { coins: 15 }, player: 'u_bob' })).written, false);
+  assert.equal((await serverStoreOp(db, 'gamea1', 'live', { op: 'get', key: 'server:wallet', player: 'u_bob' })).value, null);
+  // shared data too, and a plain set still overwrites as before
+  assert.equal((await serverStoreOp(db, 'gamea1', 'live', { op: 'set', key: 'season', value: 1, ifMatch: null })).written, true);
+  assert.deepEqual(await op({ op: 'set', key: 'server:wallet', value: { coins: 0 } }), { ok: true });
+  assert.deepEqual((await op({ op: 'get', key: 'server:wallet' })).value, { coins: 0 });
+});

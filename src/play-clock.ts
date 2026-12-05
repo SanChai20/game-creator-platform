@@ -24,7 +24,7 @@ export const MAX_CREDIT_MS = 60_000;
 export const MIN_GAP_MS = 2_000;
 /** A player adds at most one counted play per game in this time, however many sessions they open. */
 export const COUNT_EVERY_MS = 3600_000;
-/** Sessions older than this no longer take check-ins (a play token lasts six hours and is renewed; this leaves room). */
+/** Sessions older than this no longer take check-ins (a play token lasts 30 minutes and is renewed while the session goes on; this leaves room). */
 export const MAX_SESSION_MS = 12 * 3600_000;
 
 export interface PlayRow {

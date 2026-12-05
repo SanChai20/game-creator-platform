@@ -964,7 +964,7 @@ async function startPlay(
     const opened = await playClock(c.env, u.id).open(row, t).then(() => true, (e: unknown) => { console.error('clock open failed', String((e as Error)?.message || e)); return false; });
     if (counts && !opened) await sessionStartStmt(c.env.DB, p.id, t).run();
   }
-  // A trial token lasts only as long as the trial time left (plus a little slack for the last heartbeat); a full one six hours.
+  // A trial token lasts only as long as the trial time left (plus a little slack for the last heartbeat); a full one 30 minutes, renewed by the SDK (rt.ts).
   const exp = trial && trialUntil !== null ? Math.floor(trialUntil / 1000) + 20 : Math.floor(now() / 1000) + lifeS;
   const token = await signPlayToken({ g: p.id, e: envName, u: u.id, n: u.name, k: tokKind, s: sid, x: exp, ...(trial ? { tr: 1 } : {}) }, await playKey(c.env, p.id));
   return { url: `${await gameUrl(c.env, c.get('origin'), p.id, envName)}?gcp_t=${token}`, isolated: (envName === 'live' ? p.live_isolation : p.preview_isolation) === 'require-corp', session: sid, clock: await clockTicket(c.env.SESSION_SECRET, sid, u.id, login), version, player: { id: u.id, name: u.name, guest: isGuestId(u.id) }, ...(trial ? { trial: { remaining_seconds: trialSeconds } } : {}) };

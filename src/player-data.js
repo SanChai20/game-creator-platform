@@ -40,18 +40,25 @@ const bad = (m) => new DataError(400, m, 'bad_request');
 const expired = () => new DataError(401, 'Play session expired. Reopen the game from its page.', 'bad_token');
 
 export const keyOk = (k) => typeof k === 'string' && k.length > 0 && k.length <= 120;
+/** Keys that start with this are private to the game's server code: a player's page can neither read, list, write nor
+    delete them (GCP.save, GCP.shared), so server code can keep what players must not see or change there (a run's
+    seed, a wallet, a reward table, receipts of what it paid). Server code and the creator (game_data) use them freely. */
+export const SERVER_PREFIX = 'server:';
+export const serverOnly = (k) => typeof k === 'string' && k.startsWith(SERVER_PREFIX);
+const privateKey = () => new DataError(403, `Keys that start with "${SERVER_PREFIX}" belong to the game's server code: the page cannot read or change them.`, 'server_only');
 const statOk = (k) => typeof k === 'string' && k.length > 0 && k.length <= 60;
 export const scopeOf = (game, env) => `${game}${env === 'preview' ? ':preview' : ''}`;
 export const verifierId = (session) => `verify:${session}`;
 /** The identity a token's data is stored under. */
 export const playerOf = (tok) => (tok.k === 'verify' ? verifierId(tok.s) : String(tok.u || ''));
 
-/** Checks a play token against the key of the game it names. keyFor(gameId) returns that game's play key. */
-export async function authToken(token, keyFor) {
+/** Checks a play token against the key of the game it names. keyFor(gameId) returns that game's play key. With graceS, a
+    token that ended less than graceS ago is taken too, marked stale (only renewing one does that). */
+export async function authToken(token, keyFor, graceS = 0) {
   let body = null;
   try { body = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(String(token).split('.')[0].replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)))); } catch { /* invalid */ }
   if (!body || !/^[a-z0-9]{6,16}$/.test(String(body.g)) || (body.e !== 'live' && body.e !== 'preview')) throw expired();
-  const ok = await verifyPlayToken(token, await keyFor(body.g), body.g, body.e);
+  const ok = await verifyPlayToken(token, await keyFor(body.g), body.g, body.e, graceS);
   if (!ok || !ok.u) throw expired();
   return ok;
 }
@@ -89,10 +96,12 @@ async function putSaveWithin(db, scope, owner, key, v, t, maxKeys, maxBytes, tot
 export async function saveOp(db, tok, b, t = Date.now()) {
   const scope = scopeOf(tok.g, tok.e), owner = b.shared ? '' : playerOf(tok);
   if (b.op === 'list' && !b.shared) {
-    const rows = await db.prepare('SELECT k FROM saves WHERE project_id = ? AND user_id = ? ORDER BY k LIMIT 100').bind(scope, owner).all();
+    // substr, not LIKE: a key may hold % or _, and server-only keys never reach the page
+    const rows = await db.prepare(`SELECT k FROM saves WHERE project_id = ? AND user_id = ? AND substr(k, 1, ${SERVER_PREFIX.length}) != ? ORDER BY k LIMIT 100`).bind(scope, owner, SERVER_PREFIX).all();
     return { keys: rows.results.map((r) => r.k) };
   }
   if (!keyOk(b.key)) throw bad('key must be a string of 1–120 characters.');
+  if (serverOnly(b.key)) throw privateKey();
   if (b.op === 'get') return { value: await getSave(db, scope, owner, b.key) };
   if (b.shared) throw new DataError(403, 'Shared data is written by game server code only.', 'forbidden');
   if (b.op === 'set') {
@@ -256,6 +265,7 @@ export async function serverStoreOp(db, game, envName, b, t = Date.now()) {
   }
   if (!keyOk(b.key)) throw bad('key must be a string of 1–120 characters.');
   if (b.op === 'get') return { value: await getSave(db, scope, owner, b.key) };
+  if (b.op === 'set' && Object.prototype.hasOwnProperty.call(b, 'ifMatch')) return conditionalSet(db, scope, owner, b, t);
   if (b.op === 'set') {
     // Server code has its own, larger allowance per game and environment, over the rows it wrote (by_server = 1), checked
     // in one statement. Players' own saves are not counted: they have their own quotas.
@@ -275,6 +285,33 @@ export async function serverStoreOp(db, game, envName, b, t = Date.now()) {
   }
   if (b.op === 'delete') { await db.prepare('DELETE FROM saves WHERE project_id = ? AND user_id = ? AND k = ?').bind(scope, owner, b.key).run(); return { ok: true }; }
   throw bad('op must be get, set, delete or list.');
+}
+
+/**
+ * env.store.set(key, value, { ifMatch }) in server code: writes only while the key still holds `ifMatch` (null: only
+ * while the key does not exist), in one statement, so two requests that read the same value cannot both write after it.
+ * Returns { ok, written }. This is what makes a payout happen once: read, decide, write with ifMatch, and on
+ * written: false read again and decide again.
+ */
+async function conditionalSet(db, scope, owner, b, t) {
+  const v = encode(b.value), maxBytes = scope.endsWith(':preview') ? MAX_SERVER_BYTES_PREVIEW : MAX_SERVER_BYTES;
+  const room = `(SELECT COUNT(*) FROM saves WHERE project_id = ?1 AND by_server = 1 AND NOT (user_id = ?2 AND k = ?3)) < ?6
+          AND (SELECT COALESCE(SUM(LENGTH(CAST(v AS BLOB))), 0) FROM saves WHERE project_id = ?1 AND by_server = 1 AND NOT (user_id = ?2 AND k = ?3)) + LENGTH(CAST(?4 AS BLOB)) <= ?7`;
+  let r;
+  if (b.ifMatch === null) {
+    r = await db.prepare(`INSERT INTO saves (project_id, user_id, k, v, updated_at, by_server) SELECT ?1, ?2, ?3, ?4, ?5, 1 WHERE ${room}
+        ON CONFLICT(project_id, user_id, k) DO NOTHING`).bind(scope, owner, b.key, v, t, MAX_SERVER_KEYS, maxBytes).run();
+  } else {
+    const was = encode(b.ifMatch);
+    r = await db.prepare(`UPDATE saves SET v = ?4, updated_at = ?5, by_server = 1 WHERE project_id = ?1 AND user_id = ?2 AND k = ?3 AND v = ?8 AND ${room}`)
+      .bind(scope, owner, b.key, v, t, MAX_SERVER_KEYS, maxBytes, was).run();
+  }
+  if (r?.meta?.changes) return { ok: true, written: true };
+  // not written: either the key no longer holds what the caller read (the normal case), or the game's data is full
+  const cur = await db.prepare('SELECT v FROM saves WHERE project_id = ? AND user_id = ? AND k = ?').bind(scope, owner, b.key).first();
+  const holds = b.ifMatch === null ? !cur : !!cur && cur.v === encode(b.ifMatch);
+  if (!holds) return { ok: true, written: false };
+  throw bad(`Game data full: this game may keep ${MAX_SERVER_KEYS} keys and ${maxBytes / 1024 / 1024} MB in this environment. Delete keys you no longer need.`);
 }
 
 /** Daily cleanup: progress of guests who have not played for `before` (ms epoch) and never signed in to keep it. */
