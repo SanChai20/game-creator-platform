@@ -18,7 +18,7 @@ export function coverRules(origin = '') {
   return `A cover is a designed 16:9 image, ${COVER.width}x${COVER.height} (at least ${COVER.min_width}x${COVER.min_height}), png, jpg or webp under 2 MB. ` +
     `Use the centre for the main subject. The template's recommended composition area is x ${pct(s.x0)} to ${pct(s.x1)}, y ${pct(s.y0)} to ${pct(s.y1)} ` +
     `(${px(s.x0, COVER.width)} to ${px(s.x1, COVER.width)} px across and ${px(s.y0, COVER.height)} to ${px(s.y1, COVER.height)} px down at 1920x1080). ` +
-    'Leave room around the subject and avoid essential text at the edges. When the art contains text, use language-neutral lettering or supply localized covers (covers). ' +
+    'Leave room around the subject. Recommended: make the cover text-free art, with no title or other lettering baked in. The store renders the title itself in the player\'s language, so one text-free cover serves all six platform languages and no per-language covers are needed. If the art does contain text, use language-neutral lettering or supply localized covers (covers); this is a recommendation, not a requirement. ' +
     'Preview 16:10 cards and thumbnails, the 21:9 skill banner, and variable crops in the home spotlight, game detail poster, and sign-in and registration art. A search thumbnail is 48 px wide. ' +
     `Template with composition and crop guides: ${origin}${COVER.template} (also the MCP resource gcp://templates/cover); guide: ${origin}${COVER.guide}.`;
 }
