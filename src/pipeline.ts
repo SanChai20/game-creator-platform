@@ -4,7 +4,10 @@ import { DurableObject } from 'cloudflare:workers';
 import type { Env, Project, Version } from './env';
 import { deployGame, onSharedHost, playKey, undeployGame, waitHealthy } from './deploy';
 import { captureLiveSnapshot, isolationOf, switchLive } from './go-live';
-import { getProject, getVersion, logEvent } from './projects';
+import { getProject, getVersion, logEvent, verKey } from './projects';
+import { buildPlayerCopies, playerKey, wantsMinify } from './player-build.js';
+import { parseAssetPath } from './asset-path.js';
+const fileType = (path: string) => parseAssetPath(path).type || 'application/octet-stream';
 import { browserVerify } from './verify';
 import { afterPublish } from './implementations';
 import { announceFirstRelease } from './creator-news';
@@ -84,6 +87,17 @@ async function runJob(env: Env, job: PersistedJob, ctx: ActiveJobContext): Promi
   return runPublish(env, job, p, v, ctx);
 }
 
+/** Writes the player copies of a version (src/player-build.js) and records them in its manifest. */
+async function makePlayerCopies(env: Env, v: Version): Promise<void> {
+  const files = parseJson<{ path: string; size: number }[]>(v.files, []);
+  const r = await buildPlayerCopies(files,
+    async (path: string) => { const o = await env.FILES.get(verKey(v.project_id, v.n, path)); return o ? new Uint8Array(await o.arrayBuffer()) : null; },
+    async (path: string, bytes: Uint8Array) => { await env.FILES.put(playerKey(v.project_id, v.n, path), bytes, { httpMetadata: { contentType: fileType(path) } }); });
+  const m = parseJson<Record<string, unknown>>(v.manifest, {});
+  m.min = { at: now(), files: r.made, saved: r.saved, skipped: r.skipped.length };
+  await env.DB.prepare('UPDATE versions SET manifest = ? WHERE project_id = ? AND n = ?').bind(JSON.stringify(m), v.project_id, v.n).run();
+}
+
 const stage = (env: Env, v: Version, status: string, text: string) =>
   env.DB.prepare('UPDATE versions SET status = ?, stage = ? WHERE project_id = ? AND n = ?').bind(status, text, v.project_id, v.n).run();
 
@@ -97,6 +111,15 @@ async function runPreview(env: Env, job: PersistedJob, p: Project, v: Version, c
     }
     await ctx.markStep('preview_event');
     return { ok, detail: v.stage || '' };
+  }
+  // gcp.json "publish": { "minify": true }: the minified copies players get, made before anything serves this version
+  if (!ctx.hasStep('player_copies')) {
+    if (wantsMinify(parseJson(v.manifest, {}))) {
+      await stage(env, v, 'deploying', 'Minifying the scripts players download');
+      await makePlayerCopies(env, v);
+      v = (await getVersion(env, p.id, v.n)) || v;
+    }
+    await ctx.markStep('player_copies');
   }
   await ctx.checkpoint({ stage: 'deploying' });
   await stage(env, v, 'deploying', 'Deploying the preview Worker');

@@ -1064,3 +1064,21 @@ test('a game page may be framed by the platform\'s Creator site too (the console
   assert.doesNotMatch(sdk, /e\.origin === platformOrigin/);
   assert.match(sdk, /platformOrigins = \[platformOrigin\]\.concat\(Array\.isArray\(cfg\.sites\)/);
 });
+
+test('debug source maps are named at deploy as kept from players; gcp.json publish.minify is read, and checked', async () => {
+  const { checkProject } = await import('../src/projects.ts');
+  const html = '<!doctype html><meta name="viewport" content="width=device-width"><canvas></canvas><script type="module" src="main.js"></script>';
+  const main = 'addEventListener("keydown", () => {}); requestAnimationFrame(function f() { requestAnimationFrame(f); }); GCP.ready();\n//# sourceMappingURL=main.js.map\n';
+  const map = '{"version":3,"sources":["src/main.ts"],"sourcesContent":["secret"],"mappings":"AAAA"}';
+  const a = await workspace({ 'index.html': html, 'main.js': main, 'main.js.map': map, 'level1.map': 'tiles', 'gcp.json': '{"publish":{"minify":true}}' });
+  const r = await checkProject(a.env, a.p, 'https://hearthcade.com', 'p1');
+  assert.deepEqual(r.errors.map((e) => e.message), []);
+  const w = r.warnings.find((x) => /debug source map/.test(x.message));
+  assert.ok(w && /main\.js\.map/.test(w.message) && !/level1\.map/.test(w.message), w && w.message);
+  assert.equal(r.manifest.minify, true);
+  const b = await workspace({ 'index.html': html, 'main.js': main, 'gcp.json': '{"publish":{"minify":"yes"}}' });
+  assert.ok((await checkProject(b.env, b.p, 'https://hearthcade.com', 'p1')).errors.some((e) => /publish must be an object/.test(e.message)));
+  const c = await workspace({ 'index.html': html, 'main.js': main });
+  const rc = await checkProject(c.env, c.p, 'https://hearthcade.com', 'p1');
+  assert.equal(rc.manifest.minify, undefined); assert.ok(!rc.warnings.some((x) => /debug source map/.test(x.message)));
+});

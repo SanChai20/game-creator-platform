@@ -214,14 +214,30 @@ const READ_HEADERS = ['range', 'if-none-match', 'if-match', 'if-modified-since',
  * matched (304), or null when there is no such file. A FILES binding is only ever present in the local driver and tests;
  * a deployed game Worker reads through the platform, which only opens this game's own files.
  */
-async function readFile(env, path, request) {
+// Debug source maps (<name>.js.map, .css.map, precompressed too) are the original source when they carry sourcesContent:
+// never served to players, only to the game's owner in the preview (src/player-build.js keeps the same pattern).
+export const DEBUG_MAP = /\.(?:m?js|cjs|css)\.map(?:\.(?:gz|br))?$/i;
+// The files this version serves minified (gcp.json "publish": { "minify": true }, src/player-build.js): read from the
+// player copies instead of the files as uploaded. Parsed once per manifest.
+let copiesOf = { manifest: null, set: new Set() };
+function playerCopies(env) {
+  if (copiesOf.manifest !== env.MANIFEST) {
+    let set = new Set();
+    try { const m = I.parse(env.MANIFEST || '{}'); if (m && m.min && Array.isArray(m.min.files)) set = new Set(m.min.files.map((f) => f && f.path)); } catch { /* none */ }
+    copiesOf = { manifest: env.MANIFEST, set };
+  }
+  return copiesOf.set;
+}
+
+async function readFile(env, path, request, copy = false) {
   if (I.hasOwn(env, 'FILES') && env.FILES) {
-    return request ? env.FILES.get(env.PREFIX + path, { range: request.headers, onlyIf: request.headers }) : env.FILES.get(env.PREFIX + path);
+    const key = (copy ? String(env.PREFIX).replace(/^v\//, 'pv/') : env.PREFIX) + path;
+    return request ? env.FILES.get(key, { range: request.headers, onlyIf: request.headers }) : env.FILES.get(key);
   }
   const headers = { 'x-gcp-game': env.GAME_ID, 'x-gcp-env': env.ENV, 'x-gcp-key': env.STORE_KEY || '' };
   if (request) for (const h of READ_HEADERS) { const v = request.headers.get(h); if (v) headers[h] = v; }
   const enc = path.split('/').map((s) => encodeURIComponent(s)).join('/');
-  const r = await platformFetch(env)(`${env.PLATFORM}/api/rt/file/${encodeURIComponent(env.VERSION)}/${enc}`, { headers });
+  const r = await platformFetch(env)(`${env.PLATFORM}/api/rt/file/${encodeURIComponent(env.VERSION)}/${enc}${copy ? '?copy=player' : ''}`, { headers });
   if (r.status === 404) return null;
   const etag = r.headers.get('etag') || '', size = Number(r.headers.get('x-gcp-size')) || 0;
   const base = { size, httpEtag: etag, httpMetadata: { contentType: r.headers.get('x-gcp-type') || undefined } };
@@ -484,7 +500,10 @@ export async function handle(request, env, ctx, base = '') {
 
   // Every other file needs the same play token as the page (the page's cookie comes along with its own requests), so a
   // paid game's code and assets cannot be fetched without a session, and a trial that ended stops loading them.
-  if (!(await current(env, token, await verifyPlayToken(token, env.PLAY_KEY, env.GAME_ID, env.ENV, STALE_GRACE_S)))) return new Response('A play session is needed.', { status: 401, headers: { 'cache-control': 'no-store' } });
+  const fileAuth = await verifyPlayToken(token, env.PLAY_KEY, env.GAME_ID, env.ENV, STALE_GRACE_S);
+  if (!(await current(env, token, fileAuth))) return new Response('A play session is needed.', { status: 401, headers: { 'cache-control': 'no-store' } });
+  if (DEBUG_MAP.test(rel) && !(env.ENV === 'preview' && fileAuth.k === 'owner')) return new Response('Not found', { status: 404, headers: { 'cache-control': 'no-store' } });
+  const copy = playerCopies(env).has(rel);
   const asset = assetOf(path);
   // a worker script of the preview: whole, with the feedback-picture helper at its end (see WORKER_HELPER). The browser
   // marks a worker's script Sec-Fetch-Dest: worker; the SDK also adds ?__gcpw=1 to the scripts the page starts workers
@@ -493,7 +512,7 @@ export async function handle(request, env, ctx, base = '') {
   const dest = request.headers.get('sec-fetch-dest') || '';
   const asWorker = (dest === 'worker' || url.searchParams.get('__gcpw') === '1') && !/worklet/i.test(dest) && !/worklet/i.test(path);
   if (env.ENV === 'preview' && !asset.encoding && (ext === 'js' || ext === 'mjs') && asWorker && request.method !== 'HEAD') {
-    const whole = await readFile(env, rel);
+    const whole = await readFile(env, rel, null, copy);
     if (!whole || typeof whole.text !== 'function') return new Response('Not found: ' + path, { status: 404 });
     const text = await whole.text();
     const helper = /ENVIRONMENT_IS_PTHREAD|\bpthread\b|emscripten/i.test(text) ? '' : WORKER_HELPER;
@@ -501,7 +520,7 @@ export async function handle(request, env, ctx, base = '') {
   }
   // A precompressed file is sent as stored with its Content-Encoding, whole: a range of a compressed stream cannot be
   // decoded on its own, so ranges are only for files stored as they are.
-  const obj = await readFile(env, rel, asset.encoding ? withoutRange(request) : request);
+  const obj = await readFile(env, rel, asset.encoding ? withoutRange(request) : request, copy);
   if (!obj) return new Response('Not found: ' + path, { status: 404 });
   const headers = new Headers({
     'content-type': TYPES[asset.ext] || obj.httpMetadata?.contentType || 'application/octet-stream', etag: obj.httpEtag,

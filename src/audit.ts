@@ -12,7 +12,7 @@ const PICTURE = /^image\/(png|jpeg|webp)$/;
 
 /** Pure: what is wrong with one object, given what the database says about it. Exported for tests. */
 export function auditObject(o: { key: string; size: number; uploaded: number; type?: string },
-  version: { created_at: number; files: { path: string; size: number }[] } | null | undefined,
+  version: { created_at: number; files: { path: string; size: number }[]; min?: { at: number; files: { path: string; size: number }[] } | null } | null | undefined,
   workspace: { size: number; updated_at: number } | null | undefined): string | null {
   const k = o.key;
   let m = /^v\/([a-z0-9]{6,16})\/(\d+)\/(.+)$/.exec(k);
@@ -22,6 +22,16 @@ export function auditObject(o: { key: string; size: number; uploaded: number; ty
     if (!f) return 'file is not part of its version';
     if (f.size !== o.size) return `size differs from the version record (${f.size} recorded)`;
     if (o.uploaded > version.created_at + SLACK_MS) return 'written after its version was frozen';
+    return null;
+  }
+  // a minified copy players are served (src/player-build.js): one the pipeline recorded in its version's manifest
+  m = /^pv\/([a-z0-9]{6,16})\/(\d+)\/(.+)$/.exec(k);
+  if (m) {
+    if (!version) return 'player copy with no version record';
+    const f = version.min?.files.find((x) => x.path === m![3]);
+    if (!f) return 'player copy its version does not list';
+    if (f.size !== o.size) return `size differs from the player copy record (${f.size} recorded)`;
+    if (o.uploaded > (version.min?.at || 0) + SLACK_MS) return 'written after its player copies were recorded';
     return null;
   }
   m = /^ws\/([a-z0-9]{6,16})\/(.+)$/.exec(k);
@@ -41,16 +51,16 @@ export function auditObject(o: { key: string; size: number; uploaded: number; ty
 
 export async function auditFiles(env: Env, cursor?: string, limit = 500): Promise<{ checked: number; flags: AuditFlag[]; cursor: string | null }> {
   const page = await env.FILES.list({ cursor, limit: Math.min(Math.max(limit, 1), 1000), include: ['httpMetadata'] } as R2ListOptions);
-  const versions = new Map<string, { created_at: number; files: { path: string; size: number }[] } | null>();
+  const versions = new Map<string, { created_at: number; files: { path: string; size: number }[]; min?: { at: number; files: { path: string; size: number }[] } | null } | null>();
   const flags: AuditFlag[] = [];
   for (const o of page.objects) {
     let version, workspace;
-    const v = /^v\/([a-z0-9]{6,16})\/(\d+)\//.exec(o.key);
+    const v = /^p?v\/([a-z0-9]{6,16})\/(\d+)\//.exec(o.key);
     if (v) {
       const id = `${v[1]}/${v[2]}`;
       if (!versions.has(id)) {
-        const r = await env.DB.prepare('SELECT created_at, files FROM versions WHERE project_id = ? AND n = ?').bind(v[1], Number(v[2])).first<{ created_at: number; files: string }>();
-        versions.set(id, r ? { created_at: r.created_at, files: parseJson(r.files, []) } : null);
+        const r = await env.DB.prepare('SELECT created_at, files, manifest FROM versions WHERE project_id = ? AND n = ?').bind(v[1], Number(v[2])).first<{ created_at: number; files: string; manifest: string }>();
+        versions.set(id, r ? { created_at: r.created_at, files: parseJson(r.files, []), min: parseJson<{ min?: { at: number; files: { path: string; size: number }[] } }>(r.manifest, {}).min || null } : null);
       }
       version = versions.get(id);
     }

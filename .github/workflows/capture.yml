@@ -4,10 +4,10 @@
 name: capture
 on:
   pull_request:
-    paths: ['web/public/sdk/**', 'web/public/kits/**', 'web/public/templates/**', 'src/runtime/**', 'src/verify-core.js', 'tests/**capture**', 'tests/fixtures/sdk-capture/**', 'tests/token-renew-browser.mjs', '.github/workflows/capture.yml']
+    paths: ['web/public/sdk/**', 'web/public/kits/**', 'web/public/templates/**', 'src/runtime/**', 'src/verify-core.js', 'src/player-build.js', 'tests/**capture**', 'tests/fixtures/sdk-capture/**', 'tests/token-renew-browser.mjs', '.github/workflows/capture.yml']
   push:
     branches: [main]
-    paths: ['web/public/sdk/**', 'web/public/kits/**', 'web/public/templates/**', 'src/runtime/**', 'src/verify-core.js', 'tests/**capture**', 'tests/fixtures/sdk-capture/**', 'tests/token-renew-browser.mjs', '.github/workflows/capture.yml']
+    paths: ['web/public/sdk/**', 'web/public/kits/**', 'web/public/templates/**', 'src/runtime/**', 'src/verify-core.js', 'src/player-build.js', 'tests/**capture**', 'tests/fixtures/sdk-capture/**', 'tests/token-renew-browser.mjs', '.github/workflows/capture.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -52,3 +52,7 @@ jobs:
       - run: npm run test:capture-contract
       # play tokens that run out mid-session: late files with no cookie, renewals on waking, refusals after a refund
       - run: npm run test:token-renew
+      # the same templates as players get them with gcp.json "publish": { "minify": true } (src/player-build.js)
+      - run: npm run test:capture-contract
+        env:
+          MINIFY: '1'
