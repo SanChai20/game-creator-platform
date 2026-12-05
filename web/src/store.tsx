@@ -4,7 +4,7 @@
 // SearchBox, QueueBand, MoreLike, MoreFrom.
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { SkHits, SkShelf } from './skeletons';
-import { ago, api, blurb, shown, count, CoverImg, GameTile, genreHue, genreName, lastVisit, Link, navigate, num, price, PriceTag, recentPlays, SaleTag, seenGames, t, trialLabel, trialOf, MatureTag, Verdict, type GameCard } from './lib';
+import { ago, api, blurb, shown, count, CoverImg, GameTile, genreHue, genreName, lastVisit, Link, navigate, num, price, PriceTag, recentPlays, SaleTag, seenGames, t, trialLabel, trialOf, MatureTag, useLang, Verdict, type GameCard } from './lib';
 import { Button, Icon, keyColorFor, keyStyle, setDocumentKeyColor, wordFit } from './ui';
 import { creatorPath } from './follow';
 
@@ -128,7 +128,9 @@ function pickLabel(g: GameCard, i: number): string {
 }
 
 export function Spotlight({ games }: { games: GameCard[]; stats?: StoreStats }) {
-  const picks = useMemo(() => games.slice(0, 5).map(shown), [games]);
+  const lang = useLang();
+  // shown() picks each game's title, blurb and cover in the reader's language, so a language switch redoes it
+  const picks = useMemo(() => games.slice(0, 5).map(shown), [games, lang]);
   const [i, setI] = useState(0);
   const [paused, setPaused] = useState(false);
   const calm = useMemo(still, []);
@@ -179,6 +181,7 @@ export function Spotlight({ games }: { games: GameCard[]; stats?: StoreStats }) 
           </div>
         </div>
         <Link to={to} className="art" aria-label={g.title}>
+          {g.cover && <img className="art-bg" src={g.cover} alt="" aria-hidden="true" decoding="async" />}
           {g.cover ? <CoverImg g={g} src={g.cover} lazy={false} /> : <span className="hc-cover-fallback">{g.title}</span>}
           <MatureTag g={g} />
           {(g.playing ?? 0) > 0 ? (
