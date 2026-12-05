@@ -425,7 +425,7 @@ function IdleBench({ ov, ovError, conn, starters, pair, accountEmail, onPairDone
           <div className="wb-foot wb-side-foot">
             <div className="wb-prefs">
               <Link to="/console" className="btn btn-sm btn-ghost wb-side-btn wb-console-link">{t('Console', '控制台')}</Link>
-              <LangPicker short /><ThemeSwitch />
+              <LangPicker short up portal /><ThemeSwitch />
             </div>
           </div>
         </aside>
@@ -443,7 +443,7 @@ function IdleBench({ ov, ovError, conn, starters, pair, accountEmail, onPairDone
               <small className="dim clip wb-idle-stat">{connText}</small>
             </div>
             {accountEmail && <span className="wb-idle-acct dim clip" title={accountEmail}>{accountEmail}</span>}
-            <div className="wb-prefs wb-top-prefs"><LangPicker short /><ThemeSwitch /></div>
+            <div className="wb-prefs wb-top-prefs"><LangPicker short portal /><ThemeSwitch /></div>
             <button type="button" className="btn btn-sm btn-ghost" onClick={() => setHelpOpen(true)}>{t('How it works', '使用说明')}</button>
           </header>
 
@@ -780,7 +780,7 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
         </div>
         <div className="wb-foot wb-side-foot">
           <DevicesHint />
-          <div className="wb-prefs"><Link to="/console" className="btn btn-sm btn-ghost wb-side-btn wb-console-link">{t('Console', '控制台')}</Link><LangPicker short /><ThemeSwitch /></div>
+          <div className="wb-prefs"><Link to="/console" className="btn btn-sm btn-ghost wb-side-btn wb-console-link">{t('Console', '控制台')}</Link><LangPicker short up portal /><ThemeSwitch /></div>
         </div>
       </aside>
 
@@ -1006,6 +1006,14 @@ function AgentRow({ x, team, m, on, onClick, lead, where }: { x: BridgeState; te
   }, [menu]);
   const canEdit = !!(team && m && m.canTeam !== false);
   const name = m ? memberName(m) : agentTitle(x);
+  // the row menu opens upward when the list it sits in has no room below it, so the list never clips it
+  const flipMenu = (el: HTMLDivElement | null) => {
+    if (!el) return;
+    let box: HTMLElement | null = el.parentElement;
+    while (box && !/(auto|scroll|hidden)/.test(getComputedStyle(box).overflowY)) box = box.parentElement;
+    const bottom = box ? box.getBoundingClientRect().bottom : innerHeight, r = el.getBoundingClientRect();
+    if (r.bottom > bottom - 4) el.classList.add('up');
+  };
   // one line per agent: what it does, which agent it is and where it runs go in the tooltip (and the right panel)
   const tip = [name, lead ? t('Lead', '主导') : '', m?.role || '', agentTitle(x) !== name ? agentTitle(x) : '', where || ''].filter(Boolean).join(' · ');
   const st = agentStatus(x);
@@ -1034,7 +1042,7 @@ function AgentRow({ x, team, m, on, onClick, lead, where }: { x: BridgeState; te
         </button>
       )}
       {menu && (
-        <div className="wb-menu surface-float" role="menu">
+        <div className="wb-menu surface-float" role="menu" ref={flipMenu}>
           {canEdit && <button role="menuitem" onClick={() => { setMenu(false); setEdit('name'); }}>{t('Rename', '重命名')}</button>}
           {canEdit && <button role="menuitem" onClick={() => { setMenu(false); setEdit('role'); }}>{m?.role ? t('Edit what it does', '编辑职责') : t('Describe what it does', '描述职责')}</button>}
           {canLead && <button role="menuitem" onClick={() => { setMenu(false); teamOp(team!.place, 'lead', { member: m!.key }); }}>{t('Make it the lead', '设为主导')}</button>}
@@ -1296,7 +1304,7 @@ function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff,
           <b className="clip">{title}</b>
           <small className="dim clip">{tm?.role === 'lead' ? `${t('Leads the team', '团队主导')} · ` : tm?.role === 'member' ? `${t('Works for {lead}', '为 {lead} 工作', { lead: memberName(tm.lead) })} · ` : ''}{tm?.me.name ? `${tm.me.name} · ` : ''}{agentTitle(b)}{b.init?.agentInfo?.version ? ` ${b.init.agentInfo.version}` : ''} · <span className="mono">{b.info.cwd || b.cwd}</span></small>
         </div>
-        <div className="wb-prefs wb-top-prefs"><LangPicker short /><ThemeSwitch /></div>
+        <div className="wb-prefs wb-top-prefs"><LangPicker short portal /><ThemeSwitch /></div>
         <button className={`wb-tog wb-pv-btn${previewOn ? ' on' : ''}`} onClick={onPreview} aria-pressed={previewOn} title={t('Game preview', '游戏预览')}>
           <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="4" width="15" height="11" rx="2" fill="none" stroke="currentColor" strokeWidth="1.5" /><path d="M8.5 7.5v4l3.5-2z" fill="currentColor" /><path d="M7 17.5h6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
           <span>{t('Preview', '预览')}</span>
