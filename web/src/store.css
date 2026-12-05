@@ -847,3 +847,15 @@ button.pl-receipt:hover, button.pl-receipt[aria-current="true"] { background: va
 .showcase-pick.hc-btn { max-width: 100%; height: auto; min-height: var(--btn-h-sm, 40px); padding-block: 8px; white-space: normal; text-align: left; overflow-wrap: break-word; }
 /* Phones: the jam's big entry count is decoration only (aria-hidden); the hero stays one tight card. */
 @media (max-width: 720px) { .pl-jam-media.is-count { display: none; } }
+
+/* The footer is a band that reaches the bottom of every page; the floating dock sits over its lower padding, so the
+   footer never floats above empty space. Short pages still push it down (the shell is a min-height column). */
+.pl-shell { padding-bottom: 0; }
+.pl-foot {
+  margin-top: var(--section-gap);
+  padding: 28px 0 calc(var(--dock-h) + 48px + env(safe-area-inset-bottom, 0px));
+  background: var(--sunk);
+  box-shadow: 0 0 0 100vmax var(--sunk);
+  clip-path: inset(0 -100vmax);
+  border-top: 0;
+}
