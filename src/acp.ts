@@ -153,7 +153,7 @@ export async function retryAcpRevokes(env: Env, max = 25, t = now()): Promise<{ 
   const ls = await env.DB.prepare('SELECT id, user_id FROM acp_links WHERE revoked_at IS NOT NULL AND dropped_at IS NULL AND COALESCE(retry_at, 0) <= ?1 ORDER BY COALESCE(retry_at, 0), revoked_at LIMIT ?2').bind(t, max).all<{ id: string; user_id: string }>();
   for (const l of ls.results) if (await dropLinkNow(env, l.user_id, l.id)) links++; else left++;
   // access whose registration did not finish in time
-  const gs = await env.DB.prepare("SELECT id FROM acp_grant_issues WHERE state IN ('issuing', 'revoking') AND next_at <= ? ORDER BY next_at LIMIT ?").bind(t, max).all<{ id: string }>();
+  const gs = await env.DB.prepare("SELECT id FROM acp_grant_issues WHERE state IN ('issuing', 'revoking', 'none') AND next_at <= ? ORDER BY next_at LIMIT ?").bind(t, max).all<{ id: string }>();
   for (const g of gs.results) { const r = await revokeIssue(env, g.id, t); if (r === 'revoked') grants++; else if (r === 'failed' || r === 'waiting') left++; }
   return { grants, links, left };
 }
@@ -170,17 +170,22 @@ export async function beginGrantIssue(env: Env, r: { userId: string; bridgeId: s
 /** How long a registration whose grant cannot be found is looked for again before it counts as having issued none. A
  *  grant that shows up even later is still revoked: its registration queues it itself (bindRunGrant, 'late'). */
 export const ISSUE_SETTLE_MS = 30 * 60_000;
+/** A record marked 'none' is still looked at again this often, for as long as it is kept (30 days, acpCleanupStmts):
+ *  a grant that only becomes visible after a long outage of the grant store is revoked then. */
+export const NONE_RECHECK_MS = 6 * 3600_000;
 /**
  * The scheduler takes over a registration that did not finish (or a revoke that failed before) and revokes its access:
  * the grant it names, or, if the registration never got to record it, the account's grants issued under its id. The
  * claim is one conditional write, so the registration can no longer bind it. The record stays, marked:
  * 'revoked': its grant is confirmed revoked; 'waiting': no grant found yet, looked for again with a growing delay (the
- * registration may still be issuing it), until ISSUE_SETTLE_MS, then 'none'; 'failed': revoking failed, tried again
+ * registration may still be issuing it), until ISSUE_SETTLE_MS, then 'none' (still looked at every NONE_RECHECK_MS); 'failed': revoking failed, tried again
  * later; null: the record was not this caller's to take (not due, or already finished).
  */
 export async function revokeIssue(env: Env, id: string, t = now()): Promise<'revoked' | 'waiting' | 'none' | 'failed' | null> {
-  const row = await env.DB.prepare(`UPDATE acp_grant_issues SET state = 'revoking', attempts = attempts + 1, next_at = ?1 + MIN(3600000, 60000 * (1 << MIN(attempts, 6)))
-    WHERE id = ?2 AND state IN ('issuing', 'revoking') AND next_at <= ?1 RETURNING user_id, grant_id, created_at`).bind(t, id).first<{ user_id: string; grant_id: string | null; created_at: number }>();
+  // a 'none' record keeps its state and is only rescheduled: it is looked at again every NONE_RECHECK_MS while it is kept
+  const row = await env.DB.prepare(`UPDATE acp_grant_issues SET state = CASE state WHEN 'none' THEN 'none' ELSE 'revoking' END, attempts = attempts + 1,
+    next_at = ?1 + CASE state WHEN 'none' THEN ?3 ELSE MIN(3600000, 60000 * (1 << MIN(attempts, 6))) END
+    WHERE id = ?2 AND state IN ('issuing', 'revoking', 'none') AND next_at <= ?1 RETURNING user_id, grant_id, created_at, state`).bind(t, id, NONE_RECHECK_MS).first<{ user_id: string; grant_id: string | null; created_at: number; state: string }>();
   if (!row) return null;
   const found: string[] = [];
   try {
@@ -196,12 +201,13 @@ export async function revokeIssue(env: Env, id: string, t = now()): Promise<'rev
   } catch { return 'failed'; }
   if (found.length) {
     // only if nothing new was queued meanwhile (a late registration naming its grant puts it back to 'revoking')
-    await env.DB.prepare("UPDATE acp_grant_issues SET state = 'revoked', grant_id = COALESCE(grant_id, ?1), done_at = ?2 WHERE id = ?3 AND state = 'revoking' AND (grant_id IS NULL OR grant_id = ?1)").bind(found[0], t, id).run();
+    await env.DB.prepare("UPDATE acp_grant_issues SET state = 'revoked', grant_id = COALESCE(grant_id, ?1), done_at = ?2 WHERE id = ?3 AND state IN ('revoking', 'none') AND (grant_id IS NULL OR grant_id = ?1)").bind(found[0], t, id).run();
     return 'revoked';
   }
   // nothing issued under it yet: kept, and looked for again (already rescheduled by the claim)
+  if (row.state === 'none') return 'none';
   if (t - row.created_at < ISSUE_SETTLE_MS) return 'waiting';
-  await env.DB.prepare("UPDATE acp_grant_issues SET state = 'none', done_at = ? WHERE id = ? AND state = 'revoking' AND grant_id IS NULL").bind(t, id).run();
+  await env.DB.prepare("UPDATE acp_grant_issues SET state = 'none', done_at = ?1, next_at = ?1 + ?2 WHERE id = ?3 AND state = 'revoking' AND grant_id IS NULL").bind(t, NONE_RECHECK_MS, id).run();
   return 'none';
 }
 /** A registration that comes back with its grant after the scheduler took its record over queues that grant for
