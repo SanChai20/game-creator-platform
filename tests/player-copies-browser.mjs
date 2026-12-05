@@ -35,15 +35,22 @@ const GAMES = {
   big: { 'index.html': `<!doctype html><html><head><link rel="stylesheet" href="style.css" integrity="${sri(style)}"></head><body><script>window.level = "${'x'.repeat(3.2 * 1024 * 1024)}";</script><script src="main.js" integrity="${sri(main)}"></script></body></html>`, 'main.js': main, 'style.css': style },
   // a textarea showing a script, and an inline module with an editor's data-src carrying a map
   text: { 'index.html': `<!doctype html><html><head></head><body><textarea id="t"><script>example();\n${MAP}\n</script></textarea><script type="module" data-src="src/main.ts">${inlineBoot}</script></body></html>` },
+  // a loader that sets the first level's integrity hash at run time, then runs the level (with and without publish.keep)
+  loader: { 'index.html': '<!doctype html><html><head></head><body><script src="loader.js"></script></body></html>', 'loader.js': `const s = document.createElement("script"); s.src = "levels/1.js"; s.integrity = "${sri(main)}"; document.body.append(s);\n${MAP}\n`, 'levels/1.js': main },
+  loaderkeep: { 'index.html': '<!doctype html><html><head></head><body><script src="loader.js"></script></body></html>', 'loader.js': `const s = document.createElement("script"); s.src = "levels/1.js"; s.integrity = "${sri(main)}"; document.body.append(s);\n${MAP}\n`, 'levels/1.js': main, keep: ['levels/*.js'] },
+  // a help <template> with a <base> of its own: the main script resolves against the page
+  template: { 'index.html': `<!doctype html><html><head></head><body><template id="help"><base href="help/"><p>Help</p></template><script src="main.js" integrity="${sri(main)}"></script></body></html>`, 'main.js': main, 'help/main.js': `${MAP}\n` },
   // CSS whose map comment alone keeps two numbers apart
   css: { 'index.html': '<!doctype html><html><head><link rel="stylesheet" href="o.css"></head><body><div id="d" style="width:100px;height:40px"></div><script src="main.js"></script></body></html>', 'o.css': `#d{transform-origin:0${CSSMAP}.5px}\n`, 'main.js': main },
 };
 
 // the build of each game, as the pipeline makes it before anything serves the version
 const BUILT = {};
-for (const [g, files] of Object.entries(GAMES)) {
+for (const [g, all] of Object.entries(GAMES)) {
+  const { keep = null, ...files } = all;
+  GAMES[g] = files;
   const copies = {};
-  const r = await buildPlayerCopies(Object.entries(files).map(([path, v]) => ({ path, size: Buffer.byteLength(v) })), async (p) => (files[p] == null ? null : new Uint8Array(Buffer.from(files[p]))), async (p, b) => { copies[p] = Buffer.from(b); }, { minify: false });
+  const r = await buildPlayerCopies(Object.entries(files).map(([path, v]) => ({ path, size: Buffer.byteLength(v) })), async (p) => (files[p] == null ? null : new Uint8Array(Buffer.from(files[p]))), async (p, b) => { copies[p] = Buffer.from(b); }, { minify: false, keep });
   BUILT[g] = { copies, r };
 }
 
@@ -116,6 +123,12 @@ await check('what the build reports matches what players get', async () => {
   assert.deepEqual(BUILT.csp.r.kept.map((k) => k.path), ['index.html']);
   assert.ok(BUILT.css.r.kept.some((k) => k.path === 'o.css'));
   assert.ok(BUILT.css.copies['main.js'], 'an unpinned script is still cleaned');
+  // a run-time integrity loader: nothing changed without publish.keep; with it, only the level keeps its bytes
+  assert.deepEqual(BUILT.loader.r.made, []);
+  assert.ok(BUILT.loader.r.kept.some((k) => k.path === 'loader.js' && /run time/.test(k.why)));
+  assert.ok(!BUILT.loaderkeep.copies['levels/1.js'] && BUILT.loaderkeep.copies['loader.js']);
+  // the template's <base> is not the page's: main.js is the pinned one
+  assert.ok(!BUILT.template.copies['main.js']);
 });
 
 await browser.close(); server.close();
