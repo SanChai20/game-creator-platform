@@ -1,0 +1,82 @@
+// One reading of an HTML page for everything that has to know what the browser will see in it: the build of the files
+// players get (src/player-build.js: integrity hashes, the page's own scripts and styles, a CSP that pins them) and
+// the static check (src/projects.ts: the scripts to check, the files they load). A real HTML parser (parse5, the
+// WHATWG algorithm), so attribute names are whole names (data-src is not src), attributes come in any order, a ">"
+// inside a quoted value is text, and a <textarea>, a comment or a <template>'s text is never taken for a script.
+//
+// Plain JavaScript so the pipeline, the static checks and node tests share it.
+import { parse } from 'parse5';
+
+const HTML_NS = 'http://www.w3.org/1999/xhtml';
+// what the browser runs as a classic script (the HTML standard's JavaScript MIME type essence matches, and no type)
+const CLASSIC = new Set(['', 'text/javascript', 'application/javascript', 'application/ecmascript', 'application/x-ecmascript', 'application/x-javascript',
+  'text/ecmascript', 'text/javascript1.0', 'text/javascript1.1', 'text/javascript1.2', 'text/javascript1.3', 'text/javascript1.4', 'text/javascript1.5',
+  'text/jscript', 'text/livescript', 'text/x-ecmascript', 'text/x-javascript']);
+
+/** How the browser treats a <script> by its type attribute: 'classic', 'module', 'importmap', or 'data' (not run). */
+export function scriptKind(attrs) {
+  if (!Object.prototype.hasOwnProperty.call(attrs, 'type')) return 'classic';
+  const t = String(attrs.type).trim().toLowerCase();
+  if (t === 'module') return 'module';
+  if (t === 'importmap') return 'importmap';
+  return CLASSIC.has(t) ? 'classic' : 'data';
+}
+
+const lineAt = (text, offset) => { let n = 1; for (let i = text.indexOf('\n'); i !== -1 && i < offset; i = text.indexOf('\n', i + 1)) n++; return n; };
+
+/**
+ * The page as the browser reads it. Elements: { tag, attrs (lower-case names, first of a repeated name wins), html (in
+ * the HTML namespace), line, body: { start, end, text } | null }. body is the raw text between the start and end tag of
+ * a <script> or <style>, by source offsets, or null when it has no end tag (it then runs to the end of the page).
+ */
+export function scanHtml(text) {
+  text = String(text);
+  const doc = parse(text, { sourceCodeLocationInfo: true });
+  const els = [];
+  const walk = (node) => {
+    for (const n of node.childNodes || []) {
+      if (n.tagName) {
+        const attrs = {};
+        for (const a of n.attrs || []) if (!Object.prototype.hasOwnProperty.call(attrs, a.name)) attrs[a.name] = a.value;
+        const loc = n.sourceCodeLocation;
+        let body = null;
+        if ((n.tagName === 'script' || n.tagName === 'style') && loc && loc.startTag && loc.endTag) {
+          const start = loc.startTag.endOffset, end = loc.endTag.startOffset;
+          body = { start, end, text: text.slice(start, end) };
+        }
+        // a script with no end tag (the page ends inside it): its text, read only, never changed
+        const open = (n.tagName === 'script' || n.tagName === 'style') && loc && loc.startTag && !loc.endTag ? text.slice(loc.startTag.endOffset) : null;
+        els.push({ tag: n.tagName, attrs, html: n.namespaceURI === HTML_NS, line: loc ? loc.startLine : lineAt(text, 0), body, open });
+        if (n.content) walk(n.content);   // a <template>'s content: cloned into the page, its scripts then run
+      }
+      walk(n);
+    }
+  };
+  walk(doc);
+  return els;
+}
+
+/** The first <base href> of the page, as the browser takes it, or null. */
+export const baseHref = (els) => { const b = els.find((e) => e.html && e.tag === 'base' && Object.prototype.hasOwnProperty.call(e.attrs, 'href')); return b ? b.attrs.href.trim() : null; };
+
+/** Whether a <meta http-equiv="Content-Security-Policy"> pins inline code by hash, whatever the order of its attributes. */
+export const cspPinsInline = (els) => els.some((e) => e.html && e.tag === 'meta' && String(e.attrs['http-equiv'] || '').trim().toLowerCase() === 'content-security-policy'
+  && /'sha(?:256|384|512)-/i.test(String(e.attrs.content || '')));
+
+/** The page's own code: scripts the browser runs from the page (no src) and stylesheets in <style>. */
+export const inlineCode = (els) => els.filter((e) => (e.tag === 'script' && !Object.prototype.hasOwnProperty.call(e.attrs, 'src') && (scriptKind(e.attrs) === 'classic' || scriptKind(e.attrs) === 'module')) || e.tag === 'style');
+
+/** References an integrity hash pins: <script src integrity>, <link href integrity>, and an import map's integrity keys. */
+export function integrityRefs(els) {
+  const out = [];
+  for (const e of els) {
+    if (!e.html) continue;
+    const pinned = String(e.attrs.integrity || '').trim() !== '';
+    if (e.tag === 'script' && pinned && Object.prototype.hasOwnProperty.call(e.attrs, 'src')) out.push(e.attrs.src);
+    if (e.tag === 'link' && pinned && Object.prototype.hasOwnProperty.call(e.attrs, 'href')) out.push(e.attrs.href);
+    if (e.tag === 'script' && scriptKind(e.attrs) === 'importmap' && e.body) {
+      try { for (const k of Object.keys(JSON.parse(e.body.text).integrity || {})) out.push(k); } catch { /* not JSON */ }
+    }
+  }
+  return out;
+}
