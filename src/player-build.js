@@ -107,13 +107,45 @@ async function gunzipAtMost(bytes, max) {
 }
 
 /**
+ * Scripts a page pins with Subresource Integrity (<script integrity=…>, <link rel=modulepreload integrity=…>, an import
+ * map's "integrity" section): their bytes must stay as uploaded, or the browser refuses to run them. Paths from the
+ * bundle root, resolved against the page's folder.
+ */
+export function pinnedScripts(pages) {
+  const out = new Set();
+  const add = (page, ref) => {
+    const r = String(ref || '').trim().split(/[?#]/)[0];
+    if (!r || /^[a-z][a-z0-9+.-]*:|^\/\//i.test(r)) return;   // another site's file is not ours to change
+    const parts = r.startsWith('/') ? [] : page.split('/').slice(0, -1);
+    for (const seg of r.replace(/^\/+/, '').split('/')) { if (seg === '..') parts.pop(); else if (seg && seg !== '.') parts.push(seg); }
+    try { out.add(decodeURIComponent(parts.join('/'))); } catch { out.add(parts.join('/')); }
+  };
+  for (const { path, text } of pages) {
+    for (const m of text.matchAll(/<(?:script|link)\b[^>]*>/gi)) {
+      const tag = m[0];
+      if (!/\bintegrity\s*=/i.test(tag)) continue;
+      const ref = /\b(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
+      if (ref) add(path, ref[1] ?? ref[2] ?? ref[3]);
+    }
+    for (const m of text.matchAll(/<script\b[^>]*type\s*=\s*["']?importmap["']?[^>]*>([\s\S]*?)<\/script>/gi)) {
+      try { for (const k of Object.keys(JSON.parse(m[1]).integrity || {})) add(path, k); } catch { /* not JSON */ }
+    }
+  }
+  return out;
+}
+
+/**
  * Makes the player copies of one version. read(path) gives a file's bytes (Uint8Array), write(path, bytes) stores a copy.
  * Returns the copies made ({ path, size }), the files left as they were and why, and the bytes saved.
  */
 export async function buildPlayerCopies(files, read, write) {
   const made = [], skipped = [];
   let total = 0, saved = 0;
+  const pages = [];
+  for (const f of files) if (/\.html?$/i.test(f.path) && f.size <= MAX_FILE) { const b = await read(f.path); if (b) pages.push({ path: f.path, text: dec.decode(b) }); }
+  const pinned = pinnedScripts(pages);
   for (const f of candidates(files)) {
+    if (pinned.has(f.path)) { skipped.push({ path: f.path, why: 'pinned by an integrity hash' }); continue; }
     if (total + f.size > MAX_TOTAL) { skipped.push({ path: f.path, why: 'over the amount one version minifies' }); continue; }
     total += f.size;
     const gz = /\.gz$/i.test(f.path);

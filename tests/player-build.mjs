@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { gzipSync, gunzipSync } from 'node:zlib';
-import { DEBUG_MAP, buildPlayerCopies, candidates, isDebugMap, isModule, looksMinified, minifyScript, playerKey, wantsMinify } from '../src/player-build.js';
+import { DEBUG_MAP, pinnedScripts, buildPlayerCopies, candidates, isDebugMap, isModule, looksMinified, minifyScript, playerKey, wantsMinify } from '../src/player-build.js';
 import { DEBUG_MAP as RUNTIME_DEBUG_MAP, handle, signPlayToken } from '../src/runtime/game-worker.js';
 import { register } from 'node:module';
 
@@ -149,4 +149,16 @@ test('a gzip that inflates past the limits is left as it is, never inflated whol
   const r = await buildPlayerCopies(files, async () => new Uint8Array(bomb), async () => { throw new Error('nothing is written'); });
   assert.deepEqual(r.skipped, [{ path: 'bomb.js.gz', why: 'too large once inflated' }]);
   assert.deepEqual(r.made, []);
+});
+
+test('scripts a page pins with an integrity hash are left as uploaded, or the browser would refuse them', async () => {
+  const html = `<!doctype html><script type="importmap">{"imports":{},"integrity":{"./lib/a.js":"sha384-x"}}</script>
+<script src="src/main.js" integrity="sha384-abc" crossorigin></script><link rel="modulepreload" href='./src/b.js' integrity=sha384-y>
+<script src="src/free.js"></script><script src="https://cdn.example/x.js" integrity="sha384-z"></script>`;
+  assert.deepEqual([...pinnedScripts([{ path: 'index.html', text: html }, { path: 'levels/one.html', text: '<script src="../src/c.js" integrity="sha256-q"></script>' }])].sort(), ['lib/a.js', 'src/b.js', 'src/c.js', 'src/main.js']);
+  const store = { 'index.html': html, 'src/main.js': 'function longName(argumentOne) {\n  return argumentOne; // x\n}\n', 'src/free.js': 'function longName(argumentOne) {\n  return argumentOne; // x\n}\n' };
+  const files = Object.entries(store).map(([path, v]) => ({ path, size: Buffer.byteLength(v) }));
+  const r = await buildPlayerCopies(files, async (p) => new Uint8Array(Buffer.from(store[p])), async () => {});
+  assert.deepEqual(r.made.map((f) => f.path), ['src/free.js']);
+  assert.deepEqual(r.skipped, [{ path: 'src/main.js', why: 'pinned by an integrity hash' }]);
 });
