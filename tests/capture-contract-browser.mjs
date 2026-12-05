@@ -4,7 +4,8 @@
 // hook hands over the wrong picture. The game's world is drawn by a module Web Worker (WebGL, frames not kept), its UI
 // on a 2D canvas over it. Needs Playwright's Chromium:   npm run test:sdk-capture
 import { createServer } from 'node:http';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
@@ -63,13 +64,37 @@ if (!process.env.ONLY) await check('a menu of page elements over the game is all
 // import map in front of the page, the platform's own files on another origin)
 const PUB = new URL('../web/public/', import.meta.url).pathname, templates = JSON.parse(readFileSync(join(PUB, 'templates/index.json'), 'utf8'));
 const TYPES = { js: 'text/javascript', mjs: 'text/javascript', html: 'text/html', json: 'application/json', css: 'text/css', png: 'image/png', woff2: 'font/woff2', wasm: 'application/wasm', glb: 'model/gltf-binary', bin: 'application/octet-stream' };
-const platform = await new Promise((ok) => { const s = createServer((q, r) => {
+// A template with server code (server/index.js) gets it run here, over an in-memory store that keeps the platform's
+// rules (server: keys, ifMatch), so its play-through plays against its real rules, as on the platform.
+const servers = new Map(), mem = new Map();
+const memStore = {
+  get: async (k, o = {}) => (mem.has(`${o.player || ''}|${k}`) ? JSON.parse(mem.get(`${o.player || ''}|${k}`)) : null),
+  set: async (k, v, o = {}) => {
+    const id = `${o.player || ''}|${k}`;
+    if (Object.prototype.hasOwnProperty.call(o, 'ifMatch') && (o.ifMatch == null ? mem.has(id) : mem.get(id) !== JSON.stringify(o.ifMatch))) return false;
+    mem.set(id, JSON.stringify(v ?? null)); return true;
+  },
+  delete: async (k, o = {}) => { mem.delete(`${o.player || ''}|${k}`); },
+  list: async (prefix = '', o = {}) => [...mem.keys()].filter((id) => id.startsWith(`${o.player || ''}|${prefix}`)).map((id) => id.split('|').slice(1).join('|')),
+};
+async function serverOf(tpl) {
+  if (!servers.has(tpl)) servers.set(tpl, existsSync(join(PUB, `templates/${tpl}/server/index.js`)) ? (await import(pathToFileURL(join(PUB, `templates/${tpl}/server/index.js`)).href)).default : null);
+  return servers.get(tpl);
+}
+const platform = await new Promise((ok) => { const s = createServer(async (q, r) => {
   const p = decodeURIComponent(new URL(q.url, 'http://x').pathname), ext = p.split('.').pop();
-  if (p.startsWith('/api/')) { r.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': '*' }); r.end('{}'); return; }   // the platform's API, answered empty
+  const own = /^\/game\/([^/]+)\/api\//.exec(p), code = own && await serverOf(own[1]);
+  if (code) {
+    const chunks = []; for await (const c of q) chunks.push(c);
+    const req = new Request('http://x' + q.url, { method: q.method, headers: { 'content-type': 'application/json' }, ...(q.method === 'GET' ? {} : { body: Buffer.concat(chunks) }) });
+    const res = await code.fetch(req, { GAME: { id: 'tpl', slug: 'tpl', version: 1, env: 'preview' }, player: { id: 'u_test', name: 'Test', guest: false }, store: memStore });
+    r.writeHead(res.status, { 'content-type': 'application/json' }); r.end(await res.text()); return;
+  }
+  if (p.startsWith('/api/') || /^\/game\/[^/]+\/api\//.test(p)) { r.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': '*' }); r.end('{}'); return; }   // the platform's API, answered empty
   try {
     let body = readFileSync(join(PUB, p.replace(/^\/(game\/[^/]+)\//, (m, g) => `templates/${g.slice(5)}/`).replace(/\.\.+/g, '')));
     if (/^\/game\/[^/]+\/(index\.html)?$/.test(p) || p.endsWith('/index.html')) {
-      const cfg = { env: 'preview', kind: 'verify', gameId: 'tpl', version: '1', api: 'http://127.0.0.1:8933', player: { id: 'u_test', name: 'Test' } };
+      const cfg = { env: 'preview', kind: 'verify', gameId: 'tpl', version: '1', api: 'http://127.0.0.1:8933', base: p.replace(/\/(index\.html)?$/, ''), player: { id: 'u_test', name: 'Test' } };
       const imports = { three: '/vendor/three-0.187.0/build/three.module.js', 'three/webgpu': '/vendor/three-0.187.0/build/three.webgpu.js', 'three/tsl': '/vendor/three-0.187.0/build/three.tsl.js', 'three/addons/': '/vendor/three-0.187.0/examples/jsm/', '@gcp/': '/kits/v1/' };
       body = String(body).replace(/<head>/i, `<head><script>window.__GCP_CONFIG=${JSON.stringify(cfg)}</script><script src="/sdk/gcp.js"></script><script type="importmap">${JSON.stringify({ imports })}</script>`);
     }

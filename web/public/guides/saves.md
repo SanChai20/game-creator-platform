@@ -150,9 +150,35 @@ What the server module receives in `env`:
 | --- | --- |
 | `env.GAME` | `{ id, slug, version, env }` |
 | `env.player` | `{ id, name, guest }` of the caller, or `null` when the request carries no valid play session |
-| `env.store` | `get(key, { player })`, `set(key, value, { player })`, `delete(key, { player })`, `list(prefix, { player })`. Without `player` the data is game-wide and is what `GCP.shared.get` reads. With `player` it is that player's save, the same data `GCP.save` uses. |
+| `env.store` | `get(key, { player })`, `set(key, value, { player, ifMatch })`, `delete(key, { player })`, `list(prefix, { player })`. Without `player` the data is game-wide and is what `GCP.shared.get` reads. With `player` it is that player's save, the same data `GCP.save` uses. Keys that start with `server:` are private to server code (see below). With `ifMatch`, `set` writes only while the key still holds that value (`null`: only while the key does not exist) and returns `true` when it wrote, `false` when another request changed the key first. |
 
 Rules for server code: it is an ES module with a default export that has `fetch`; it may import other files under `server/` by relative path; it has no access to the platform's own data or secrets (and `import { env } from 'cloudflare:workers'` is empty: use the `env` argument); keep each request short, because each one has a CPU time budget and a budget of outgoing requests, counting `env.store` calls (see `platform_services`, `server_code.limits`), and a request past either fails with HTTP 503 and code `limit_exceeded`. Files under `server/` are never served to players (the game host answers 404 for them), but there is no secrets store: a key written there stays readable to you and to the platform's checks, so use keys you can revoke. `deploy_preview` validates the syntax, and whether this platform allows server code is shown by `get_started` under `account.limits`.
+
+## Server-settled rules: what a copy of the page cannot take
+
+Everything in the bundle except `server/` reaches the player's device, and a determined player can save it, read it and host it elsewhere. Minifying makes that slower, never impossible. What stays yours is what never leaves the server: put there the rules that decide outcomes, the hidden state (a deck, a map's secrets, a run's seed), the reward and drop tables, and the economy. The page then only sends what the player chose and draws what the server answers, so a copy of the page is a picture of the game without its rules.
+
+The template **Server-settled rules** ([`{{ORIGIN}}/templates/server-settled/`]({{ORIGIN}}/templates/server-settled/index.html): `index.html`, `src/main.js`, `server/index.js`, `server/rules.js`) is a complete small game built this way. Its server code does five things in order, and so should yours:
+
+1. **Check who is asking.** `env.player` is `null` without a valid play session: refuse before reading or writing anything. A guest has `env.player.guest` true; decide whether guests may earn.
+2. **Keep the hidden state in `server:` keys.** Keys that start with `server:` are private to server code: `GCP.save` cannot read, list, write or delete them, and `GCP.shared.get` cannot read them. Any other key is readable and writable by the player's page, so never keep a secret or a balance under a plain key. The creator still sees them with `game_data`.
+3. **Check every move against that state.** The current run (its id), the turn it is on, values in range, a pace a person can keep. Answer a repeated request (a retry after a timeout) with what already happened instead of playing it again.
+4. **Decide the outcome and the reward on the server.** Never take a score, a reward or a result from the request body: compute it from the run the server played.
+5. **Pay once.** Keep the player's balance, the current run and receipts of the latest runs paid in one `server:` key, and write it with `ifMatch` set to the value you read. When two requests race (a double tap, a retry), only one write lands; the other gets `false`, reads again, finds the receipt and pays nothing more:
+
+```js
+async function change(env, decide) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const stored = await env.store.get('server:progress', { player: env.player.id });
+    const next = structuredClone(stored || { coins: 0, run: null, paid: [] });
+    const reply = decide(next);                       // checks the move, changes next, returns what the page may see
+    if (await env.store.set('server:progress', next, { player: env.player.id, ifMatch: stored })) return reply;
+  }
+  throw new Error('Busy, try again.');
+}
+```
+
+What this does not protect: anything the page needs to draw (art, sound, levels it shows, the public part of the state) and any rule the page runs itself to feel responsive. Shared modules under `shared/` are served to players. Each server call costs a round trip, so keep moves coarse (a choice, a turn, a finished level) and keep movement and animation on the page; a fast real-time game decided on the server is a [server-run match](matches.md). The game no longer plays offline, and each request counts toward server code's limits. Everything server code writes for players counts toward the game's server data (`platform_services`, `server_code.limits`), so keep one key per player rather than one per run.
 
 ## Privacy
 
