@@ -4916,5 +4916,6 @@
   "quiet {n} min": "{n} min sin actividad",
   "A safety net only: a task keeps running while its agent works, and the lead checks in on long tasks. One that shows no sign of work for an hour is stopped as stuck.": "Solo es una red de seguridad: una tarea sigue mientras su agente trabaja, y el líder revisa las tareas largas. Una tarea sin señales de trabajo durante una hora se detiene por atascada.",
   "Longest a task may run (minutes, 1440 = 24 h)": "Duración máxima de una tarea (minutos, 1440 = 24 h)",
-  "Last sign of work": "Última señal de trabajo"
+  "Last sign of work": "Última señal de trabajo",
+  "Wait until {names} finish starting, then send.": "Espera a que {names} termine de iniciarse y luego envía."
 }
