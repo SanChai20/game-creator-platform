@@ -4912,5 +4912,10 @@
   "Valid until {date}": "{date}まで有効",
   "Pick a colour from the palette.": "パレットから色を選んでください。",
   "Unknown language.": "不明な言語です。",
-  "Theme must be day or night.": "テーマはライトかダークのみです。"
+  "Theme must be day or night.": "テーマはライトかダークのみです。",
+  "Check-in on the team": "チームの巡回確認",
+  "quiet {n} min": "{n} 分間動きなし",
+  "A safety net only: a task keeps running while its agent works, and the lead checks in on long tasks. One that shows no sign of work for an hour is stopped as stuck.": "安全のための上限です。エージェントが作業している限りタスクは続き、リーダーが長いタスクを定期的に確認します。1 時間まったく動きがないタスクは停止したものとみなして止めます。",
+  "Longest a task may run (minutes, 1440 = 24 h)": "タスクの最長実行時間（分、1440 = 24 時間）",
+  "Last sign of work": "最後の作業の兆候"
 }

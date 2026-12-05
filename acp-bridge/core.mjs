@@ -698,7 +698,7 @@ export class BridgeCore {
     if (s.running) return { error: new Error('The agent is still working on the last message.'), stopReason: 'error' };
     this.stopAsked.delete(sid);
     // the agent does not echo a live prompt back, so the bridge records it for every view
-    for (const block of record) this.record(sid, { sessionUpdate: 'user_message_chunk', content: block, _by: o.by ?? null, _final: true, ...(o.task ? { _task: o.task } : {}), ...(o.consult ? { _consult: o.consult } : {}), ...(o.reports ? { _reports: o.reports } : {}), ...(o.intervene ? { _intervene: true } : {}) });
+    for (const block of record) this.record(sid, { sessionUpdate: 'user_message_chunk', content: block, _by: o.by ?? null, _final: true, ...(o.task ? { _task: o.task } : {}), ...(o.consult ? { _consult: o.consult } : {}), ...(o.reports ? { _reports: o.reports } : {}), ...(o.patrol ? { _patrol: o.patrol } : {}), ...(o.intervene ? { _intervene: true } : {}) });
     if (!s.title) {
       const first = record.find((b) => b?.type === 'text' && String(b.text || '').trim());
       if (first) s.title = String(first.text).replace(/[*_`#>~]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 80);

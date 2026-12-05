@@ -30,8 +30,23 @@ export const FAILED_END: ReadonlySet<TaskStatus> = new Set(['blocked', 'failed',
 
 /** maxConsults: questions the lead may put to members (team_consult, one per member asked) for one message from the creator. */
 export interface Limits { maxRounds: number; maxRework: number; timeoutMin: number; maxConsults: number }
-export const DEFAULT_LIMITS: Limits = { maxRounds: 12, maxRework: 2, timeoutMin: 20, maxConsults: 16 };
-export const LIMIT_RANGE: Record<keyof Limits, [number, number]> = { maxRounds: [1, 50], maxRework: [0, 5], timeoutMin: [2, 120], maxConsults: [1, 60] };
+/** timeoutMin is a safety net, not a working limit: a long task runs as long as its member shows signs of work (see
+ *  STALL_MIN), up to a day by default. */
+export const DEFAULT_LIMITS: Limits = { maxRounds: 12, maxRework: 2, timeoutMin: 1440, maxConsults: 16 };
+export const LIMIT_RANGE: Record<keyof Limits, [number, number]> = { maxRounds: [1, 50], maxRework: [0, 5], timeoutMin: [2, 1440], maxConsults: [1, 60] };
+/** Limits a team stored before LIMITS_REV had a 20-minute default and a 120-minute ceiling: they move to the new default. */
+export const LIMITS_REV = 2;
+/** A running task whose member showed no sign of work (no agent output, progress, question or answer) for this long is
+ *  taken to be stuck and ends. The lead's bridge checks in on long tasks well before this (acp-bridge PATROL_MS). */
+export const STALL_MIN = 60;
+/** The last sign of work on a task: its member's agent output, its progress, its start, or the answer to its question. */
+export function lastActive(task: Task): number {
+  let at = Math.max(task.activeAt || 0, task.startedAt || 0, task.progress?.updatedAt || 0);
+  for (const c of task.clarifications || []) at = Math.max(at, c.answeredAt || 0, c.askedAt || 0);
+  return at;
+}
+/** How the task time limit reads: "24 hours", "90 minutes". */
+export const limitWords = (min: number) => (min % 60 === 0 ? `${min / 60} hour${min === 60 ? '' : 's'}` : `${min} minutes`);
 /** A consult turn ends unanswered after this long; a question to the lead after CLARIFY_TIMEOUT_MIN (the task is then
  *  blocked). Asking moves the task's deadline on by CLARIFY_EXTEND_MIN, and so does the answer, from when it comes. */
 export const CONSULT_TIMEOUT_MIN = 5, CLARIFY_TIMEOUT_MIN = 15, CLARIFY_EXTEND_MIN = 5;
@@ -101,6 +116,8 @@ export interface Task {
   /** Optional end-to-end ceiling separate from per-execution timeout. */
   overallDeadline?: number;
   clarifications: Clarification[];
+  /** The last sign of work the hub saw from its member's agent while it ran (its output), for stall detection. */
+  activeAt?: number;
   /** The member's last word on how far it is (task_progress); sent to the views, not a report. */
   progress?: { pct?: number; message: string; updatedAt: number };
   /** Tasks that must be approved before this one starts (it waits as `waiting_deps` until then). */
@@ -161,13 +178,15 @@ export interface Team {
   executorBlocked?: Record<string, { reason: string; since: number; taskId?: string }>;
   /** Bounded idempotency log for create operations (op_id -> OpRecord). */
   ops?: Record<string, OpRecord>;
+  /** Which defaults its limits were set under (LIMITS_REV); absent on a team from before. */
+  limitsRev?: number;
 }
 /** An agent connected now, as the hub knows it. `ready`: its agent has started (false while it downloads, starts, or after it exited). */
 export interface Live { bridge: string; key: string; agent: string; agentId: string; caps: string[]; team: boolean; at: number; ready?: boolean }
 const isReady = (l: Live) => l.ready !== false;
 
 export function newTeam(): Team {
-  return { v: 2, lead: null, epoch: 1, seq: 0, members: {}, order: [], board: { goal: '', contracts: [], decisions: [], risks: [] }, tasks: [], rounds: 0, paused: null, limits: { ...DEFAULT_LIMITS }, consults: [], consultRounds: 0, offlineSince: {}, reworkExtra: {}, pausedRoot: null, lastTurn: null };
+  return { v: 2, lead: null, epoch: 1, seq: 0, members: {}, order: [], board: { goal: '', contracts: [], decisions: [], risks: [] }, tasks: [], rounds: 0, paused: null, limits: { ...DEFAULT_LIMITS }, consults: [], consultRounds: 0, offlineSince: {}, reworkExtra: {}, pausedRoot: null, lastTurn: null, limitsRev: LIMITS_REV };
 }
 
 /** Text from an agent or a page: no control characters but newlines and tabs, trimmed, at most `max` characters. */
@@ -258,6 +277,14 @@ export function loadTeam(raw: unknown): Team {
   if (Number.isFinite(r.consultRounds)) t.consultRounds = Number(r.consultRounds);
   if (typeof r.paused === 'string') t.paused = r.paused;
   t.limits = cleanLimits(r.limits as any);
+  // limits from before LIMITS_REV: the old 20-minute task limit (120 at most) cut long tasks off mid-work
+  if (r.limitsRev !== LIMITS_REV) {
+    if (t.limits.timeoutMin <= 120) {
+      t.limits.timeoutMin = DEFAULT_LIMITS.timeoutMin;
+      for (const x of t.tasks) if (OPEN.has(x.status)) x.deadline = Math.max(x.deadline, (x.startedAt ?? x.queuedAt ?? x.createdAt) + t.limits.timeoutMin * 60_000);
+    }
+  }
+  t.limitsRev = LIMITS_REV;
   if (r.offlineSince && typeof r.offlineSince === 'object') t.offlineSince = { ...r.offlineSince };
   if (r.executorBlocked && typeof r.executorBlocked === 'object') {
     const eb: NonNullable<Team['executorBlocked']> = {};
@@ -852,7 +879,9 @@ export function sweep(team: Team, live: Live[], now: number): Swept {
     // a question nobody answered: the member cannot go on, and its turn is stopped
     else if (q) { if (now > q.askedAt + CLARIFY_TIMEOUT_MIN * 60_000) { task.status = 'blocked'; task.note = `No answer to its question within ${CLARIFY_TIMEOUT_MIN} minutes: "${cleanLine(q.question, 160)}"`; task.endedAt = now; tasks.push(task); } }
     // the member stops its own turn at the deadline; a minute later the hub gives up waiting for it to say so
-    else if (now > task.deadline + 60_000) { task.status = 'timeout'; task.note = `Stopped after ${team.limits.timeoutMin} minutes.`; task.endedAt = now; tasks.push(task); }
+    else if (now > task.deadline + 60_000) { task.status = 'timeout'; task.note = `Stopped at the ${limitWords(team.limits.timeoutMin)} safety limit.`; task.endedAt = now; tasks.push(task); }
+    // no sign of work for a long time: the agent is stuck (a long task that keeps working is never cut off)
+    else if (task.status === 'running' && now > lastActive(task) + STALL_MIN * 60_000) { task.status = 'failed'; task.note = `No sign of work from the agent for ${STALL_MIN} minutes: it looks stuck, so the task was stopped.`; task.endedAt = now; tasks.push(task); }
   }
   for (const { thread, turn } of openTurns(team)) {
     if (gone(turn.to)) { turn.status = 'failed'; turn.note = 'The agent disconnected.'; }
@@ -869,7 +898,12 @@ export function sweep(team: Team, live: Live[], now: number): Swept {
 export function nextDeadline(team: Team): number | null {
   let at = Infinity;
   const off = (k: string) => { const t = team.offlineSince[k]; if (t) at = Math.min(at, t + OFFLINE_GRACE_MS); };
-  for (const x of team.tasks) if (ACTIVE.has(x.status)) { const q = openQuestion(x); at = Math.min(at, q ? q.askedAt + CLARIFY_TIMEOUT_MIN * 60_000 + 1 : x.deadline + 60_001); off(x.to); }
+  for (const x of team.tasks) if (ACTIVE.has(x.status)) {
+    const q = openQuestion(x);
+    at = Math.min(at, q ? q.askedAt + CLARIFY_TIMEOUT_MIN * 60_000 + 1 : x.deadline + 60_001);
+    if (!q && x.status === 'running') at = Math.min(at, lastActive(x) + STALL_MIN * 60_000 + 1);
+    off(x.to);
+  }
   for (const { turn } of openTurns(team)) { at = Math.min(at, turn.deadline + 1); off(turn.to); }
   return Number.isFinite(at) ? at : null;
 }
@@ -1094,8 +1128,23 @@ export function taskProgress(team: Team, fromKey: string, args: { taskId?: unkno
   const message = cleanLine(args.message, 300);
   if (!message) return null;
   const pct = Number(args.pct);
+  task.activeAt = now;
   task.progress = { message, updatedAt: now, ...(args.pct !== undefined && args.pct !== null && Number.isFinite(pct) ? { pct: Math.max(0, Math.min(100, Math.round(pct))) } : {}) };
   return task;
+}
+
+/** How often a task's activity is written down (and shown): the stall check needs minutes, not every message. */
+export const ACTIVITY_SAVE_MS = 120_000;
+/** Output from a member's agent: a sign its running task is being worked on. True when that is worth saving now. */
+export function taskActivity(team: Team, fromKey: string, now: number): boolean {
+  let save = false;
+  for (const x of team.tasks) {
+    if (x.to !== fromKey || x.status !== 'running') continue;
+    const was = x.activeAt || 0;
+    x.activeAt = now;
+    if (now - was >= ACTIVITY_SAVE_MS) save = true;
+  }
+  return save;
 }
 
 /**
