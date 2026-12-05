@@ -13,7 +13,9 @@ export async function resolve(s, c, n) { return s === 'cloudflare:workers' ? { u
 export async function load(u, c, n) { return u.startsWith('file:') && u.endsWith('.json') && !c.importAttributes?.type ? { format: 'module', source: 'export default ' + await readFile(new URL(u), 'utf8'), shortCircuit: true } : n(u, c); }`));
 register('./ts-hook.mjs', import.meta.url);
 globalThis.Cloudflare ??= { compatibilityFlags: { global_fetch_strictly_public: true } };
-const { AcpHub, revokeBridgeGrant, retryAcpRevokes, bindRunGrant, claimRunStmt, beginGrantIssue, revokeIssue, acpCleanupStmts, acpApi, UNBOUND_GRANT_MS, ISSUE_SETTLE_MS } = await import('../src/acp.ts');
+const due = (e, id) => e.env.DB.sql.prepare('SELECT next_at FROM acp_grant_issues WHERE id = ?').get(id).next_at;
+const made = (e, id) => e.env.DB.sql.prepare('SELECT created_at FROM acp_grant_issues WHERE id = ?').get(id).created_at;
+const { AcpHub, revokeBridgeGrant, retryAcpRevokes, bindRunGrant, claimRunStmt, beginGrantIssue, revokeIssue, acpCleanupStmts, acpApi, UNBOUND_GRANT_MS, ISSUE_SETTLE_MS, NONE_RECHECK_MS } = await import('../src/acp.ts');
 
 function d1() {
   const sql = new DatabaseSync(':memory:');
@@ -164,9 +166,9 @@ test('a registration and the scheduler claim the same record exclusively: a late
   await claimRunStmt(e.env, { bridgeId: 'b-slow', linkId: 'L1', userId: 'u1', agent: 'x', cwd: null }).run();
   const reg = await beginGrantIssue(e.env, { userId: 'u1', bridgeId: 'b-slow' });
   e.grants.set('g-slow', { id: 'g-slow', userId: 'u1', metadata: { via: 'workbench', reg } });   // issued, not yet named
-  assert.equal((await retryAcpRevokes(e.env, 25, T0 + 60_000)).grants, 0, 'still within its time');
+  assert.equal((await retryAcpRevokes(e.env, 25, made(e, reg) + 60_000)).grants, 0, 'still within its time');
   // the registration is slow: the scheduler takes the record over and revokes the grant it finds under its id
-  assert.equal((await retryAcpRevokes(e.env, 25, T0 + UNBOUND_GRANT_MS + 1)).grants, 1);
+  assert.equal((await retryAcpRevokes(e.env, 25, due(e, reg))).grants, 1);
   assert.deepEqual(e.revoked, ['g-slow:u1']);
   assert.deepEqual(issues().map((x) => [x.state, x.grant_id]), [['revoked', 'g-slow']], 'kept, marked confirmed revoked');
   // the registration comes back: it may not bind, and is told to try again
@@ -222,7 +224,7 @@ test('a grant that appears only after the scheduler first looked for it is still
   await claimRunStmt(e.env, { bridgeId: 'b-z', linkId: 'L1', userId: 'u1', agent: 'x', cwd: null }).run();
   const reg = await beginGrantIssue(e.env, { userId: 'u1', bridgeId: 'b-z' });
   // the registration is slow: the scheduler looks and finds nothing yet. The record is kept, awaiting, not counted done
-  assert.deepEqual(await retryAcpRevokes(e.env, 25, T0 + UNBOUND_GRANT_MS + 1), { grants: 0, links: 0, left: 1 });
+  assert.deepEqual(await retryAcpRevokes(e.env, 25, due(e, reg)), { grants: 0, links: 0, left: 1 });
   assert.equal(rec(reg).state, 'revoking'); assert.equal(rec(reg).done_at, null);
   // the grant shows up later (issued, not yet named): the next look finds it by its registration id
   e.grants.set('g-z', { id: 'g-z', userId: 'u1', metadata: { via: 'workbench', reg } });
@@ -240,10 +242,12 @@ test('a registration found to have issued nothing is marked so, and still queues
   const rec = (id) => { const r = e.env.DB.sql.prepare('SELECT state, grant_id FROM acp_grant_issues WHERE id = ?').get(id); return r && { ...r }; };
   await claimRunStmt(e.env, { bridgeId: 'b-y', linkId: 'L1', userId: 'u1', agent: 'x', cwd: null }).run();
   const reg = await beginGrantIssue(e.env, { userId: 'u1', bridgeId: 'b-y' });
-  assert.equal(await revokeIssue(e.env, reg, T0 + UNBOUND_GRANT_MS + 1), 'waiting');
-  assert.equal(await revokeIssue(e.env, reg, T0 + ISSUE_SETTLE_MS + 3600_000), 'none');
+  assert.equal(await revokeIssue(e.env, reg, due(e, reg)), 'waiting');
+  assert.equal(await revokeIssue(e.env, reg, made(e, reg) + ISSUE_SETTLE_MS + 3600_000), 'none');
   assert.equal(rec(reg).state, 'none');
-  assert.equal((await retryAcpRevokes(e.env, 25, T0 + 10 * 3600_000)).left, 0, 'finished: not looked at again');
+  assert.equal(await revokeIssue(e.env, reg, due(e, reg) - 1), null, 'not looked at again before its recheck');
+  assert.equal((await retryAcpRevokes(e.env, 25, due(e, reg))).left, 0, 'a recheck that still finds nothing leaves it as it was');
+  assert.equal(rec(reg).state, 'none');
   // ...and then the registration finally comes back with a grant: queued and revoked at once
   assert.equal(await bindRunGrant(e.env, { reg, bridgeId: 'b-y', linkId: 'L1', userId: 'u1', grantId: 'g-y' }), 'late');
   assert.deepEqual(e.revoked, ['g-y:u1']);
@@ -261,4 +265,17 @@ test('a registration found to have issued nothing is marked so, and still queues
   const open = await beginGrantIssue(e.env, { userId: 'u1', bridgeId: 'b-y' });
   for (const st of acpCleanupStmts(e.env, Date.now() + 40 * 86400_000)) await st.run();
   assert.equal(rec(reg), undefined); assert.ok(rec(open));
+});
+
+test('a grant that becomes visible only after its record was marked "none" is revoked at a later recheck', async () => {
+  const e = env();
+  const st = (id) => e.env.DB.sql.prepare('SELECT state, grant_id FROM acp_grant_issues WHERE id = ?').get(id).state;
+  const reg = await beginGrantIssue(e.env, { userId: 'u1', bridgeId: 'b-w' });
+  // the grant store hides it for longer than the settle time (the registration was cut off: nobody calls back)
+  while (st(reg) !== 'none') await retryAcpRevokes(e.env, 25, Math.max(due(e, reg), made(e, reg) + ISSUE_SETTLE_MS));
+  e.grants.set('g-w', { id: 'g-w', userId: 'u1', metadata: { via: 'workbench', reg } });
+  assert.equal((await retryAcpRevokes(e.env, 25, due(e, reg))).grants, 1, 'found at the recheck');
+  assert.deepEqual(e.revoked, ['g-w:u1']);
+  assert.equal(st(reg), 'revoked');
+  assert.equal((await retryAcpRevokes(e.env, 25, due(e, reg) + NONE_RECHECK_MS * 10)).grants, 0, 'confirmed revoked: done');
 });
