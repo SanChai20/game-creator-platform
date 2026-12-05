@@ -7,6 +7,7 @@
 // Needs Playwright's Chromium:   npm run test:player-copies
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
+import { brotliCompressSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
@@ -37,6 +38,8 @@ const GAMES = {
   text: { 'index.html': `<!doctype html><html><head></head><body><textarea id="t"><script>example();\n${MAP}\n</script></textarea><script type="module" data-src="src/main.ts">${inlineBoot}</script></body></html>` },
   // a loader that sets the first level's integrity hash at run time, then runs the level (with and without publish.keep)
   loader: { 'index.html': '<!doctype html><html><head></head><body><script src="loader.js"></script></body></html>', 'loader.js': `const s = document.createElement("script"); s.src = "levels/1.js"; s.integrity = "${sri(main)}"; document.body.append(s);\n${MAP}\n`, 'levels/1.js': main },
+  // the same loader uploaded Brotli-compressed (fetch with the integrity shorthand): read like any other script
+  loaderbr: { 'index.html': '<!doctype html><html><head></head><body><script src="loader.js.br"></script></body></html>', 'loader.js.br': brotliCompressSync(Buffer.from(`const integrity = "${sri(main)}"; fetch("levels/1.js", { integrity }).then((r) => r.text()).then((t) => { const s = document.createElement("script"); s.textContent = t; document.body.append(s); });\n`)), 'levels/1.js': main },
   loaderkeep: { 'index.html': '<!doctype html><html><head></head><body><script src="loader.js"></script></body></html>', 'loader.js': `const s = document.createElement("script"); s.src = "levels/1.js"; s.integrity = "${sri(main)}"; document.body.append(s);\n${MAP}\n`, 'levels/1.js': main, keep: ['levels/*.js'] },
   // a help <template> with a <base> of its own: the main script resolves against the page
   template: { 'index.html': `<!doctype html><html><head></head><body><template id="help"><base href="help/"><p>Help</p></template><script src="main.js" integrity="${sri(main)}"></script></body></html>`, 'main.js': main, 'help/main.js': `${MAP}\n` },
@@ -127,6 +130,8 @@ await check('what the build reports matches what players get', async () => {
   assert.deepEqual(BUILT.loader.r.made, []);
   assert.ok(BUILT.loader.r.kept.some((k) => k.path === 'loader.js' && /run time/.test(k.why)));
   assert.ok(!BUILT.loaderkeep.copies['levels/1.js'] && BUILT.loaderkeep.copies['loader.js']);
+  assert.deepEqual(BUILT.loaderbr.r.made, []);
+  assert.ok(BUILT.loaderbr.r.runtimeIntegrity === 'loader.js.br' && BUILT.loaderbr.r.kept.some((k) => k.path === 'levels/1.js'));
   // the template's <base> is not the page's: main.js is the pinned one
   assert.ok(!BUILT.template.copies['main.js']);
 });
