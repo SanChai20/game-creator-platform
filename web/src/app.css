@@ -548,7 +548,7 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 .pv-bezel.pv-tablet .stage { border-radius: 10px; }
 .pv-bezel .stage-splash { container-type: inline-size; }
 .pv-bezel .splash-mark { gap: clamp(8px, 4cqi, 16px); }
-.pv-bezel .splash-mark .logo { width: clamp(24px, 14cqi, 56px); height: clamp(24px, 14cqi, 56px); }
+.pv-bezel .splash-mark :is(.logo, .hc-mark-ico) { width: clamp(24px, 14cqi, 56px); height: clamp(24px, 14cqi, 56px); }
 .pv-bezel .splash-mark b { font-size: clamp(16px, 9cqi, 34px); }
 .pv-bezel .splash-bar { width: clamp(72px, 34cqi, 150px); }
 

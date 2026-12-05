@@ -18,7 +18,7 @@
 // every second and offers Wait or Quit game when it stops answering.
 import { useCallback, useEffect, useImperativeHandle, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode, type Ref } from 'react';
 import { artStyle, getLang, t, useApp, useLang } from './lib';
-import { Button } from './ui';
+import { BrandMark, Button } from './ui';
 import { attachFrame, fromGame } from './social';
 import { sanitizeControls, type TouchControls } from './touch-controls';
 import { elementFullscreen, isIOSDevice, thisDevice } from './install';
@@ -233,7 +233,7 @@ function Splash({ out, mark }: { out: boolean; mark?: ReactNode }) {
   const brand = String(app?.config?.settings?.brand_name || 'HearthCade');
   return (
     <div className={'stage-splash' + (out ? ' out' : '')} role="status" aria-label={t('Loading', '加载中')}>
-      <div className="splash-mark">{mark ?? <i className="logo" aria-hidden="true" />}<b>{brand}</b></div>
+      <div className="splash-mark">{mark ?? <BrandMark />}<b>{brand}</b></div>
       <span className="splash-bar" aria-hidden="true"><i /></span>
     </div>
   );
