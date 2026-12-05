@@ -187,21 +187,29 @@ export async function revokeIssue(env: Env, id: string, t = now()): Promise<'rev
     next_at = ?1 + CASE state WHEN 'none' THEN ?3 ELSE MIN(3600000, 60000 * (1 << MIN(attempts, 6))) END
     WHERE id = ?2 AND state IN ('issuing', 'revoking', 'none') AND next_at <= ?1 RETURNING user_id, grant_id, created_at, state`).bind(t, id, NONE_RECHECK_MS).first<{ user_id: string; grant_id: string | null; created_at: number; state: string }>();
   if (!row) return null;
-  const found: string[] = [];
-  try {
-    if (row.grant_id) { await grantApi(env).revokeGrant(row.grant_id, row.user_id); found.push(row.grant_id); }
-    else {
+  // find the grant first (the one the record names, or the account's grants issued under its id) ...
+  let found: string[] = row.grant_id ? [row.grant_id] : [];
+  if (!row.grant_id) {
+    try {
       let cursor: string | undefined;
       do {
         const res = await grantApi(env).listUserGrants(row.user_id, cursor ? { cursor } : undefined);
-        for (const g of res.items as Array<{ id: string; metadata?: { reg?: string } }>) if (g.metadata?.reg === id) { await grantApi(env).revokeGrant(g.id, row.user_id); found.push(g.id); }
+        for (const g of res.items as Array<{ id: string; metadata?: { reg?: string } }>) if (g.metadata?.reg === id) found.push(g.id);
         cursor = res.cursor;
       } while (cursor);
+    } catch { return 'failed'; }
+    if (found.length) {
+      // ... and write it down as awaiting revocation before revoking it: a revoke that fails then leaves a record that
+      // names the grant, is retried with backoff, and is never cleaned up (only 'revoked' and 'none' records are)
+      await env.DB.prepare(`UPDATE acp_grant_issues SET grant_id = ?1, state = 'revoking', done_at = NULL, next_at = ?2 + MIN(3600000, 60000 * (1 << MIN(attempts - 1, 6)))
+        WHERE id = ?3 AND (grant_id IS NULL OR grant_id = ?1)`).bind(found[0], t, id).run();
     }
-  } catch { return 'failed'; }
+  }
   if (found.length) {
+    try { for (const g of found) await grantApi(env).revokeGrant(g, row.user_id); }
+    catch { return 'failed'; }
     // only if nothing new was queued meanwhile (a late registration naming its grant puts it back to 'revoking')
-    await env.DB.prepare("UPDATE acp_grant_issues SET state = 'revoked', grant_id = COALESCE(grant_id, ?1), done_at = ?2 WHERE id = ?3 AND state IN ('revoking', 'none') AND (grant_id IS NULL OR grant_id = ?1)").bind(found[0], t, id).run();
+    await env.DB.prepare("UPDATE acp_grant_issues SET state = 'revoked', done_at = ?2 WHERE id = ?3 AND state = 'revoking' AND grant_id = ?1").bind(found[0], t, id).run();
     return 'revoked';
   }
   // nothing issued under it yet: kept, and looked for again (already rescheduled by the claim)
