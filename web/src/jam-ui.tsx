@@ -2,7 +2,7 @@
 import { JAM_TEXT as JAM_LIMITS } from '../../src/public-text.js';
 import { useEffect, useState, type ReactNode } from 'react';
 import { api, date, Fail, GameTile, getLang, Link, loginUrl, navigate, num, t, useAct, useApp, useData, type GameCard } from './lib';
-import { Badge, Button, EmptyState, Field, Icon, Input, Label, Segmented, Textarea, keyStyle, setDocumentKeyColor } from './ui';
+import { Badge, Button, EmptyState, Field, Icon, Input, Label, Segmented, Textarea, keyStyle, setDocumentKeyColor, wordFit } from './ui';
 import { SectionHead } from './store';
 import './follow.css';
 import { SkGame } from './skeletons';
@@ -145,7 +145,7 @@ export function JamsPage() {
               <Badge solid>{phaseLabel(lead)}</Badge>
               {lead.featured && <Badge style={{ background: 'rgb(0 0 0 / .16)', color: 'inherit' }}>{t('HearthCade event', 'HearthCade 官方活动')}</Badge>}
             </span>
-            <h1 className="hc-display" title={lead.title}>{lead.title}</h1>
+            <h1 className="hc-display" title={lead.title} style={wordFit(lead.title)}>{lead.title}</h1>
             <p style={{ fontSize: 'var(--fs-lg)', maxWidth: '42ch', opacity: 0.9 }}>
               {lead.theme ? `${t('Theme: {theme}', '主题：{theme}', { theme: lead.theme })} · ` : ''}
               {lead.description || t('Make a game on a theme in a few days, or find new games together for a festival.', '在几天内围绕主题制作游戏，或在游戏节一起发现新游戏。')}
@@ -304,7 +304,7 @@ export function JamPage({ slug }: { slug: string }) {
             <Badge style={{ background: 'rgb(0 0 0 / .16)', color: 'inherit' }}>{data.entries.length === 1 ? t('1 entry', '1 个参赛作品') : t('{n} entries', '{n} 个参赛作品', { n: num(data.entries.length) })}</Badge>
             {j.featured && <Badge style={{ background: 'rgb(0 0 0 / .16)', color: 'inherit' }}>{t('HearthCade event', 'HearthCade 官方活动')}</Badge>}
           </span>
-          <h1 className="hc-display" title={j.title}>{j.title}</h1>
+          <h1 className="hc-display" title={j.title} style={wordFit(j.title)}>{j.title}</h1>
           <p style={{ fontSize: 'var(--fs-lg)', maxWidth: '42ch', opacity: 0.9 }}>
             {t('Hosted by {name}', '主办：{name}', { name: j.host.name })}
             {j.kind === 'jam' ? ` · ${t('Theme', '主题')}: ${j.theme ?? t('Revealed when the jam starts', '活动开始时公布')}` : ''}

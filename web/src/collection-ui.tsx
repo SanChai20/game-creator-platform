@@ -1,7 +1,7 @@
 // Curated collections (src/collections.js): /collections, /collections/:slug, game page "Add to list", and home staff picks.
 import { useState, type ReactNode } from 'react';
 import { api, Fail, GameTile, Link, local, loginUrl, navigate, num, price, shown, t, useAct, useApp, useData, type GameCard } from './lib';
-import { Badge, Button, EmptyState, Icon, Input, Modal, Spinner, Textarea, keyStyle } from './ui';
+import { Badge, Button, EmptyState, Icon, Input, Modal, Spinner, Textarea, keyStyle, wordFit } from './ui';
 import { SectionHead } from './store';
 import './follow.css';
 import { Sk, Skeleton, SkBtn, SkLines, SkT } from './ui/skeleton';
@@ -120,7 +120,7 @@ export function CollectionPage({ slug }: { slug: string }) {
           {l.staff_pick && <Badge tone="good">{t('Staff pick', '编辑精选')}</Badge>}
           {!l.public && <Badge>{t('Private', '私密')}</Badge>}
         </div>
-        <h1 className="hc-display" title={l.title}>{l.title}</h1>
+        <h1 className="hc-display" title={l.title} style={wordFit(l.title)}>{l.title}</h1>
         {!edit && l.description && <p>{l.description}</p>}
         <div className="hc-row wrap">
           {!data.mine && (
