@@ -29,7 +29,7 @@ import { isDebugMap, wantsMinify } from './player-build.js';
 import { buildCompat, type Compat, type CompatIssue } from '../web/src/compat';
 import { buildControls, type TouchControls } from '../web/src/touch-controls';
 import { buildMeta, genreTags, genresOf, normGenre, GENRES, type Genre, type MetaIssue, type MetaRecord } from '../web/src/gamemeta';
-import { hasDesignedCover } from './listing';
+import { hasDesignedCover, mergeListingText } from './listing';
 import { listingLangCode, parseListings } from '../web/src/languages';
 import { MAX_TAGS, normalizeStoredTags, parseTags, TAG_GROUPS, tagsOnly, type TagIssue } from '../web/src/tags';
 
@@ -131,10 +131,7 @@ export async function updateProjectMeta(env: Env, p: Project, input: Record<stri
     const parsed = parseListings(input.listing_translations);
     const errs = parsed.issues.filter((i) => i.level === 'error');
     if (errs.length) throw bad(errs.map((i) => i.message + (i.hint ? ` ${i.hint}` : '')).join(' · '));
-    const cur = JSON.parse(p.listing_i18n || '{}') as Record<string, Record<string, string>>;
-    // a language's cover (update_project covers) stays when its text is replaced; null removes the language, cover too
-    for (const [k, v] of Object.entries(parsed.value)) { if (v === null) delete cur[k]; else if (!Object.keys(v).length && !cur[k]?.cover_key) delete cur[k]; else cur[k] = { ...v, ...(cur[k]?.cover_key ? { cover_key: cur[k].cover_key } : {}) }; }
-    put('listing_i18n', JSON.stringify(cur));
+    put('listing_i18n', JSON.stringify(mergeListingText(JSON.parse(p.listing_i18n || '{}'), parsed.value)));
   }
   // the language the project's own listing (title, tagline, description, controls, cover) is written in
   if (input.listing_language !== undefined) {

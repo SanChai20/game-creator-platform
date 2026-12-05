@@ -123,3 +123,14 @@ test('a live game\'s portrait covers are public, like its covers; other files un
   assert.equal((await get('covers/game-zh-pc3.png')).status, 200);
   assert.equal((await get('covers/game-old.png')).status, 404);
 });
+
+test('new listing text for a language keeps that language\'s cover and portrait cover; only removal drops them', async () => {
+  const { mergeListingText } = await import('../src/listing.ts');
+  const stored = { zh: { title: '旧', tagline: 't', cover_key: 'covers/g-zh-a.png', portrait_key: 'covers/g-zh-pb.png' }, ja: { title: 'x', portrait_key: 'covers/g-ja-pc.png' } };
+  const out = mergeListingText(stored, { zh: { title: '新标题' }, ja: {} });
+  assert.deepEqual(out.zh, { title: '新标题', cover_key: 'covers/g-zh-a.png', portrait_key: 'covers/g-zh-pb.png' });
+  assert.deepEqual(out.ja, { portrait_key: 'covers/g-ja-pc.png' });
+  assert.deepEqual(mergeListingText(stored, { zh: null }), { ja: stored.ja });
+  assert.deepEqual(mergeListingText({ ko: { title: 'k' } }, { ko: {} }), {});
+  assert.equal(stored.zh.title, '旧', 'the stored record is not changed in place');
+});

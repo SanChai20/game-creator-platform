@@ -51,6 +51,26 @@ export function listingLangs(r: Row, fields: ListingField[], media: (key: string
   return { lang, i18n: Object.fromEntries(offered.map((k) => [k, { ...Object.fromEntries(fields.map((f) => [f, all[k][f]])), ...(all[k].cover_key ? { cover: media(all[k].cover_key!) } : {}), ...(all[k].portrait_key ? { portrait: media(all[k].portrait_key!) } : {}) }])) };
 }
 
+/** The pictures a language's listing holds besides its text: its cover and its portrait cover (update_project covers, portraits). */
+const LISTING_PICTURES = ['cover_key', 'portrait_key'] as const;
+
+/**
+ * New listing text merged into the stored translations (game_metadata listing_translations). A language's text is
+ * replaced as a whole, and its cover and portrait cover stay: only null (the whole language) or update_project
+ * covers/portraits {lang: null} removes a picture.
+ */
+export function mergeListingText(stored: Record<string, StoredListing>, incoming: Partial<Record<string, StoredListing | null>>): Record<string, StoredListing> {
+  const out: Record<string, StoredListing> = { ...stored };
+  for (const [k, v] of Object.entries(incoming)) {
+    if (v === undefined) continue;
+    if (v === null) { delete out[k]; continue; }
+    const pictures = Object.fromEntries(LISTING_PICTURES.filter((f) => out[k]?.[f]).map((f) => [f, out[k][f]])) as StoredListing;
+    if (!Object.keys(v).length && !Object.keys(pictures).length) delete out[k];
+    else out[k] = { ...v, ...pictures };
+  }
+  return out;
+}
+
 /** Just the names, for places that show a game by name only (friends, invites, chat): {lang, i18n: {zh: {title}}}. */
 export const listingTitles = (r: Row) => listingLangs(r, ['title'], () => null);
 
