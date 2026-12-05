@@ -31,7 +31,7 @@ export function ProfileSettings() {
         <span className="dim fs-sm">{t('Pick up to 6 games to show first. With none picked, your most played games show.', '最多选择 6 款游戏优先展示。未选择时显示你玩得最多的游戏。')}</span>
         {data.choices.length ? <div className="row wrap-row">{data.choices.slice(0, 40).map((g) => {
           const on = !!pick?.includes(g.id);
-          return <Button key={g.id} size="sm" variant={on ? 'primary' : 'ghost'} onClick={() => toggle(g.id)} aria-pressed={on}>{on ? `${(pick || []).indexOf(g.id) + 1}. ` : ''}{g.title}{g.seconds ? ` · ${playTime(g.seconds)}` : ''}</Button>;
+          return <Button key={g.id} size="sm" className="showcase-pick" variant={on ? 'primary' : 'secondary'} onClick={() => toggle(g.id)} aria-pressed={on}>{on ? `${(pick || []).indexOf(g.id) + 1}. ` : ''}{g.title}{g.seconds ? ` · ${playTime(g.seconds)}` : ''}</Button>;
         })}</div> : <span className="mute fs-sm">{t('Play a game and it shows up here.', '玩过的游戏会出现在这里。')}</span>}
       </div>
       <div className="row"><Button variant="primary" onClick={() => void save()} disabled={!changed || busy === 'profile' || (bioChanged && textLength(bio) > PROFILE_TEXT.bioMax)}>{t('Save profile', '保存资料')}</Button><Link className="sig fs-sm" to={`/u/${encodeURIComponent(data.id)}`}>{t('View your profile', '查看我的资料')} →</Link></div>

@@ -336,9 +336,9 @@ function StorageRequests({ onChange }: { onChange: () => void }) {
       <Table stickyEnd>
         <thead><tr><th>{t('Game', '游戏')}</th><th className="n">{t('Asked for', '申请')}</th><th className="n">{t('Has', '现有')}</th><th className="n">{t('Used', '已用')}</th><th>{t('Why', '原因')}</th><th>{t('Status', '状态')}</th><th /></tr></thead>
         <tbody>{data.requests.map((r: any) => <tr key={r.id}>
-          <td><b>{r.title}</b><div className="hc-small">{r.author} · {r.author_email} · {ago(r.created_at)}</div></td>
+          <td style={{ minWidth: 200, maxWidth: 300, whiteSpace: 'normal' }}><b>{r.title}</b><div className="hc-small">{r.author} · {r.author_email} · {ago(r.created_at)}</div></td>
           <td className="n">{bytes(r.bytes)}</td><td className="n">{bytes(r.storage_bytes ?? data.default_bytes)}</td><td className="n">{bytes(r.used_now)}</td>
-          <td className="hc-small" style={{ maxWidth: 360, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{r.reason}{r.note && <div className="hc-mute">{t('Answer', '答复')}: {r.note}</div>}</td>
+          <td className="hc-small" style={{ minWidth: 240, maxWidth: 360, whiteSpace: 'pre-wrap', overflowWrap: 'break-word' }}>{r.reason}{r.note && <div className="hc-mute">{t('Answer', '答复')}: {r.note}</div>}</td>
           <td><StatusBadge status={r.status} />{r.status === 'approved' && r.granted_bytes ? <div className="hc-small">{bytes(r.granted_bytes)}</div> : null}</td>
           <td className="n">{r.status === 'pending' && <div className="hc-row" style={{ justifyContent: 'flex-end' }}><Button size="sm" variant="primary" disabled={busy === r.id} onClick={() => decide(r, true)}>{t('Approve', '批准')}</Button><Button size="sm" variant="danger" disabled={busy === r.id} onClick={() => decide(r, false)}>{t('Deny', '拒绝')}</Button></div>}</td>
         </tr>)}</tbody>

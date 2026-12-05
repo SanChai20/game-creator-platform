@@ -107,9 +107,9 @@
 .pl-stage p { font-size: var(--fs-lg); max-width: 40ch; opacity: .86; }
 .pl-stage .acts { display: flex; flex-wrap: wrap; gap: 12px; }
 @media (max-width: 560px) {
-  .pl-stage .acts, .pl-jam .copy > .hc-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-  .pl-jam .copy > .hc-row { grid-template-columns: minmax(0, 1fr); }
-  .pl-stage .acts .hc-btn, .pl-jam .copy > .hc-row .hc-btn { min-width: 0; height: var(--btn-h); padding-inline: 12px; font-size: var(--fs-md); }
+  .pl-stage .acts, .pl-jam .copy > .hc-row:has(> .hc-btn) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .pl-jam .copy > .hc-row:has(> .hc-btn) { grid-template-columns: minmax(0, 1fr); }
+  .pl-stage .acts .hc-btn, .pl-jam .copy > .hc-row:has(> .hc-btn) .hc-btn { min-width: 0; height: var(--btn-h); padding-inline: 12px; font-size: var(--fs-md); }
   .pl-stage .copy { gap: 20px; }
 }
 .pl-stage .hc-btn--onkey, .pl-gh > .buy .hc-btn--onkey, .pl-prof .hc-btn--onkey, .pl-jam .hc-btn--onkey {
@@ -231,9 +231,10 @@
 .pl-poster.sk { background: var(--surface); }
 .pl-poster { container-type: inline-size; }
 /* --word-em (wordFit) shrinks the title until its longest word fits; words only break when even the floor can't hold them. */
-.pl-poster h3 { font: 900 min(clamp(36px, 3.6vw, 54px), max(22px, calc((100cqi - 66px) / var(--word-em, 1))))/.92 var(--font-display); overflow-wrap: break-word; min-width: 0; font-stretch: var(--wdth-display); letter-spacing: -.035em; text-wrap: balance; color: #fff; }
+.pl-poster h3 { font: 900 min(clamp(36px, 3.6vw, 54px), max(18px, calc((100cqi - 66px) / var(--word-em, 1))))/.92 var(--font-display); overflow-wrap: break-word; min-width: 0; font-stretch: var(--wdth-display); letter-spacing: -.035em; text-wrap: balance; color: #fff; }
 @media (max-width: 560px) { .pl-poster { padding: 22px; } }
 .pl-poster .row { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
+.pl-poster .row > .pill { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; line-height: 36px; }
 .pl-poster .pill { display: inline-flex; align-items: center; height: 36px; padding: 0 16px; border-radius: 999px; background: rgb(0 0 0 / .35); color: #fff; font-weight: 650; font-size: 14px; }
 .pl-poster .round { width: 56px; height: 56px; border-radius: 50%; display: grid; place-items: center; background: #fff; color: #111114; flex: none; }
 .pl-poster .round svg { width: 22px; height: 22px; }
@@ -419,7 +420,7 @@
 .pl-player-profile p { overflow-wrap: anywhere; }
 .pl-collection-hero h1, .pl-jam h1 {
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3;
-  overflow: hidden; overflow-wrap: anywhere;
+  overflow: hidden; overflow-wrap: break-word;
 }
 .pl-prof p { opacity: .85; font-size: var(--fs-lg); margin-top: 10px; max-width: 52ch; }
 .pl-prof .nums { display: flex; gap: 32px; margin-top: 22px; flex-wrap: wrap; }
@@ -497,7 +498,7 @@
 .pl-jam { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0; border-radius: var(--r-2xl); overflow: hidden; background: var(--key); color: var(--on-key); }
 .pl-jam > * { min-width: 0; }
 .pl-jam .copy { display: grid; gap: 22px; align-content: center; padding: clamp(28px, 4vw, 64px); container-type: inline-size; }
-.pl-jam h2, .pl-jam h1 { font-size: min(var(--fs-5xl), 11.5cqi); overflow-wrap: break-word; }
+.pl-jam h2, .pl-jam h1 { font-size: min(var(--fs-5xl), 11.5cqi, max(22px, calc(96cqi / var(--word-em, 1)))); overflow-wrap: break-word; }
 .pl-jam:not(:has(> img, > .pl-jam-media)) { grid-template-columns: minmax(0, 1fr); }
 .pl-jam img { width: 100%; height: 100%; object-fit: cover; min-height: 320px; }
 @media (max-width: 860px) { .pl-jam { grid-template-columns: minmax(0, 1fr); } .pl-jam img { min-height: 0; aspect-ratio: 16 / 9; order: -1; } }
@@ -524,8 +525,10 @@
 .pl-stack .fan > :nth-child(1) { left: 0; transform: rotate(-6deg); top: 22px; }
 .pl-stack .fan > :nth-child(2) { left: 19%; z-index: 1; top: 6px; }
 .pl-stack .fan > :nth-child(3) { right: 0; transform: rotate(6deg); top: 22px; z-index: 2; }
-.pl-stack b { font: 800 var(--fs-xl)/1.2 var(--font-sans); letter-spacing: -.015em; overflow-wrap: anywhere; }
-.pl-stack small { color: var(--text-2); overflow-wrap: anywhere; }
+.pl-stack b { font: 800 var(--fs-xl)/1.2 var(--font-sans); letter-spacing: -.015em; overflow-wrap: break-word; }
+.pl-stack small { color: var(--text-2); overflow-wrap: break-word; }
+/* Lists keep one card a row on phones: two fanned covers and a title need the width. */
+@media (max-width: 560px) { .pl-grid:has(> :is(.pl-stack, .pl-poster)) { grid-template-columns: minmax(0, 1fr); } }
 .pl-collection-hero { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
 .pl-collection-hero .hc-row > * { min-width: 0; }
 .pl-bundle-games { grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); }
@@ -805,3 +808,8 @@ button.pl-receipt:hover, button.pl-receipt[aria-current="true"] { background: va
 .compat, .glance, .langs { display: grid; gap: 16px; min-width: 0; }
 .cgate { display: grid; gap: 16px; padding: 24px; border-radius: var(--r-xl); background: var(--surface); }
 .board-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+
+/* Account showcase picks: pills that wrap a long title instead of running off the card. */
+.showcase-pick.hc-btn { max-width: 100%; height: auto; min-height: var(--btn-h-sm, 40px); padding-block: 8px; white-space: normal; text-align: left; overflow-wrap: break-word; }
+/* Phones: the jam's big entry count is decoration only (aria-hidden); the hero stays one tight card. */
+@media (max-width: 720px) { .pl-jam-media.is-count { display: none; } }

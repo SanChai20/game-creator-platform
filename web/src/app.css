@@ -187,7 +187,7 @@ body.ap { min-height: 100svh; }
 .ap-split.side { grid-template-columns: minmax(0, 1fr) 340px; }
 @media (max-width: 1100px) { .ap-split, .ap-split.even, .ap-split.side { grid-template-columns: minmax(0, 1fr); } }
 .ap-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: var(--grid-gap, 16px); }
-.ap-panel { display: grid; gap: 20px; padding: var(--card-pad); border-radius: var(--r-xl); background: var(--surface); align-content: start; min-width: 0; }
+.ap-panel { display: grid; gap: 20px; padding: var(--card-pad); border-radius: var(--r-xl); background: var(--surface); grid-template-columns: minmax(0, 1fr); align-content: start; min-width: 0; }
 .ap-panel > header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .ap-panel > header h3 { font: 680 17px/1.3 var(--font-sans); }
 .ap-panel > header .hc-spacer { min-width: 0; }
@@ -639,11 +639,27 @@ html.app body::before { content: ''; position: fixed; top: 0; left: 0; right: 0;
 /* Store look: cover and key colour side by side, equal height. */
 .ap-look { align-items: stretch; }
 .ap-look > .ap-panel { align-content: start; }
-@media (max-width: 1400px) { .ap-look { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 1500px) { .ap-split.ap-look { grid-template-columns: minmax(0, 1fr); } }
 
 /* Key colour: a small store-stage preview in the chosen colour. */
-.ap-keycolor .kc-preview { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "chip chip" "title btn"; align-items: center; gap: 14px 16px; padding: 22px; border-radius: var(--r-xl, 20px); background: var(--key); color: var(--on-key); transition: background-color var(--dur) var(--ease); }
+.ap-keycolor .kc-preview { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "chip chip" "title btn"; align-items: center; container-type: inline-size; gap: 14px 16px; padding: 22px; border-radius: var(--r-xl, 20px); background: var(--key); color: var(--on-key); transition: background-color var(--dur) var(--ease); }
 .ap-keycolor .kc-chip { grid-area: chip; justify-self: start; display: inline-flex; align-items: center; height: 26px; padding: 0 11px; border-radius: 999px; background: rgb(0 0 0 / .16); font: 650 12.5px/1 var(--font-sans); }
-.ap-keycolor .kc-preview b { grid-area: title; min-width: 0; font: 780 clamp(22px, 2vw, 28px)/1.1 var(--font-sans); letter-spacing: -.03em; overflow-wrap: break-word; }
+.ap-keycolor .kc-preview b { grid-area: title; min-width: 0; font: 780 clamp(20px, 2vw, 26px)/1.15 var(--font-sans); letter-spacing: -.03em; overflow-wrap: break-word; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+@container (max-width: 380px) { .ap-keycolor .kc-preview { grid-template-areas: "chip chip" "title title" "btn btn"; } .ap-keycolor .kc-btn { justify-self: start; } }
 .ap-keycolor .kc-btn { grid-area: btn; display: inline-flex; align-items: center; gap: 8px; height: 40px; padding: 0 16px; border-radius: 999px; background: var(--on-key); color: var(--key); font: 650 14px/1 var(--font-sans); white-space: nowrap; }
 .ap-keycolor .kc-btn svg { width: 14px; height: 14px; }
+
+/* Tables: a cell never splits a word to fit; a wide table scrolls in its own box instead. */
+:root .hc-table :is(th, td), :root .hc-table :is(th, td) * { overflow-wrap: break-word; }
+.hc-table th { white-space: nowrap; }
+/* Figures shrink with their tile, so a five-up row keeps $21,270.61 on one line. */
+.ap-stats > * { container-type: inline-size; }
+.ap-stats :is(.hc-stat .v, .stat-v) { font-size: min(30px, 14cqi); overflow-wrap: normal; white-space: nowrap; }
+@media (max-width: 600px) { .ap-stats :is(.hc-stat .v, .stat-v) { font-size: min(24px, 14cqi); } }
+
+/* A version's compatibility block is a section inside a panel: panel-sized heading, not a page heading. */
+.ver .compat-title { font: 700 var(--fs-lg, 18px)/1.2 var(--font-sans); font-stretch: 100%; letter-spacing: -.01em; }
+/* A version with no screenshot says so in one quiet line instead of a full empty state. */
+.ver .body .hc-empty.compact { display: flex; align-items: center; justify-content: center; min-height: 0; padding: 18px; gap: 8px; border-radius: var(--r-lg, 16px); background: var(--fill); }
+.ver .body .hc-empty.compact > :not(h3) { display: none; }
+.ver .body .hc-empty.compact h3 { font: 600 14px/1.3 var(--font-sans); color: var(--text-3); }
