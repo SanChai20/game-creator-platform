@@ -33,7 +33,7 @@ export function scanHtml(text) {
   text = String(text);
   const doc = parse(text, { sourceCodeLocationInfo: true });
   const els = [];
-  const walk = (node) => {
+  const walk = (node, inTemplate) => {
     for (const n of node.childNodes || []) {
       if (n.tagName) {
         const attrs = {};
@@ -46,18 +46,45 @@ export function scanHtml(text) {
         }
         // a script with no end tag (the page ends inside it): its text, read only, never changed
         const open = (n.tagName === 'script' || n.tagName === 'style') && loc && loc.startTag && !loc.endTag ? text.slice(loc.startTag.endOffset) : null;
-        els.push({ tag: n.tagName, attrs, html: n.namespaceURI === HTML_NS, line: loc ? loc.startLine : lineAt(text, 0), body, open });
-        if (n.content) walk(n.content);   // a <template>'s content: cloned into the page, its scripts then run
+        els.push({ tag: n.tagName, attrs, html: n.namespaceURI === HTML_NS, line: loc ? loc.startLine : lineAt(text, 0), body, open, inTemplate });
+        if (n.content) walk(n.content, true);   // a <template>'s content: not part of the page until cloned into it
       }
-      walk(n);
+      walk(n, inTemplate);
     }
   };
-  walk(doc);
+  walk(doc, false);
   return els;
 }
 
-/** The first <base href> of the page, as the browser takes it, or null. */
-export const baseHref = (els) => { const b = els.find((e) => e.html && e.tag === 'base' && Object.prototype.hasOwnProperty.call(e.attrs, 'href')); return b ? b.attrs.href.trim() : null; };
+/** The first <base href> of the document, as the browser takes it, or null. One inside a <template> is not the
+    document's: the browser never applies it until that content is put in the page. */
+export const baseHref = (els) => { const b = els.find((e) => e.html && !e.inTemplate && e.tag === 'base' && Object.prototype.hasOwnProperty.call(e.attrs, 'href')); return b ? b.attrs.href.trim() : null; };
+
+const ORIGIN = 'https://game.invalid';
+/**
+ * Where a reference in a page points inside the bundle, resolved as the browser resolves it: against the page's own
+ * <base href>, then the page's address. A path from the bundle root (no leading slash, decoded, without ?query or
+ * #hash), or null for another site, a data: or blob: address, or one that does not parse. The build (integrity
+ * hashes) and the static check (files a page loads) both use this, so they agree on which file a page means.
+ */
+export function resolveRef(pagePath, els, ref) {
+  let base = `${ORIGIN}/${String(pagePath).replace(/^\/+/, '')}`;
+  const b = baseHref(els);
+  if (b != null) { try { base = new URL(b, base).href; } catch { /* ignored, as browsers do */ } }
+  let u;
+  try { u = new URL(String(ref ?? '').trim(), base); } catch { return null; }
+  if (u.origin !== ORIGIN) return null;
+  let p = u.pathname.replace(/^\/+/, '');
+  try { p = decodeURIComponent(p); } catch { /* keep as written */ }
+  return p;
+}
+
+/** The text a data: address carries (base64 or percent-encoded), or null when it is not one. */
+export function dataUrlText(ref) {
+  const m = /^\s*data:([^,]*),([\s\S]*)$/i.exec(String(ref ?? ''));
+  if (!m) return null;
+  try { return /;base64\s*$/i.test(m[1]) ? new TextDecoder().decode(Uint8Array.from(atob(m[2].replace(/\s+/g, '')), (c) => c.charCodeAt(0))) : decodeURIComponent(m[2]); } catch { return null; }
+}
 
 /** Whether a <meta http-equiv="Content-Security-Policy"> pins inline code by hash, whatever the order of its attributes. */
 export const cspPinsInline = (els) => els.some((e) => e.html && e.tag === 'meta' && String(e.attrs['http-equiv'] || '').trim().toLowerCase() === 'content-security-policy'

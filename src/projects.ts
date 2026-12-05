@@ -25,8 +25,8 @@ import { parseAchievements } from './achievements.js';
 import { parseFunnel } from './events.js';
 // @ts-ignore plain JS module shared with the tests
 import { apiFindings, deviceIssues, syntaxFindings } from './device-checks.js';
-import { scanHtml, scriptKind } from './html-scan.js';
-import { cleanInlineMaps, isDebugMap, MAX_SCAN_FILE, pinnedScripts, textKind, wantsMinify } from './player-build.js';
+import { inlineCode, resolveRef, scanHtml, scriptKind } from './html-scan.js';
+import { keepMatcher, setsIntegrityAtRunTime, cleanInlineMaps, isDebugMap, MAX_SCAN_FILE, pinnedScripts, textKind, wantsMinify } from './player-build.js';
 import { buildCompat, type Compat, type CompatIssue } from '../web/src/compat';
 import { buildControls, type TouchControls } from '../web/src/touch-controls';
 import { buildMeta, genreTags, genresOf, normGenre, GENRES, type Genre, type MetaIssue, type MetaRecord } from '../web/src/gamemeta';
@@ -322,6 +322,8 @@ export interface Manifest {
   achievements?: { id: string; name: string | Record<string, string>; description?: string | Record<string, string>; hidden?: boolean; stat?: string; goal?: number }[];
   /** gcp.json "publish": { "minify": true }: players get minified copies of the game's own scripts (src/player-build.js). */
   minify?: boolean;
+  /** gcp.json "publish": { "keep": [...] }: files players get byte for byte (patterns with * and **). */
+  keep?: string[];
   /** The player copies made for this version by the pipeline: their paths and sizes, and when they were written. */
   min?: { at: number; files: { path: string; size: number }[]; saved: number; skipped: number; kept?: { path: string; why: string }[] };
 }
@@ -528,7 +530,8 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
       if (kindOfText(file) !== 'html') continue;
       for (const e of pageOf(file, src)) {
         const srcAttr = e.tag === 'script' && e.html && scriptKind(e.attrs) === 'module' ? e.attrs.src?.trim() : undefined;
-        if (srcAttr && !/^(https?:)?\/\/|^data:|^blob:/.test(srcAttr)) queue.push(srcAttr.startsWith('/') ? srcAttr.slice(1).split(/[?#]/)[0] : resolveRel(file, srcAttr));
+        const target = srcAttr ? resolveRef(file, pageOf(file, src), srcAttr) : null;
+        if (target) queue.push(target);
       }
     }
     while (queue.length) {
@@ -570,7 +573,7 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
           const srcAttr = e.attrs.src.trim();
           if (!srcAttr) continue;
           if (/^(https?:)?\/\//.test(srcAttr)) warn({ file, line: line + 1, message: `Loads a script from an external host: ${srcAttr}`, hint: 'Ship the file in the bundle or use the platform-hosted modules so the game keeps working.' });
-          else if (!/^data:|^blob:/.test(srcAttr)) { const target = srcAttr.startsWith('/') ? srcAttr.slice(1).split(/[?#]/)[0] : resolveRel(file, srcAttr.split(/[?#]/)[0]); if (!paths.has(target)) err({ file, line: line + 1, message: `Script not found: "${srcAttr}".`, hint: 'Upload the file or fix the src.' }); }
+          else { const target = resolveRef(file, page, srcAttr); if (target != null && !paths.has(target)) err({ file, line: line + 1, message: `Script not found: "${srcAttr}" (looked for ${target}).`, hint: 'Upload the file or fix the src. Relative addresses count from the page\'s <base href> when it has one.' }); }
           continue;
         }
         if (kind !== 'classic' && kind !== 'module') continue;
@@ -584,10 +587,10 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
         if (!e.html) continue;
         const attr = e.tag === 'link' ? 'href' : ['img', 'audio', 'video', 'source'].includes(e.tag) ? 'src' : '';
         const raw = attr && Object.prototype.hasOwnProperty.call(e.attrs, attr) ? e.attrs[attr].trim() : '';
-        const u = raw.split(/[?#]/)[0];
-        if (!u || /^(https?:)?\/\/|^data:|^blob:|^mailto:/.test(u)) continue;
-        const target = u.startsWith('/') ? u.slice(1) : resolveRel(file, u);
-        if (target && !paths.has(target)) err({ file, message: `Referenced file not found: "${raw}".`, hint: 'Upload it or remove the reference.' });
+        if (!raw || /^mailto:/i.test(raw)) continue;
+        // resolved as the browser and the build resolve it: the page's <base href>, then the page (src/html-scan.js)
+        const target = resolveRef(file, page, raw);
+        if (target && !paths.has(target)) err({ file, message: `Referenced file not found: "${raw}" (looked for ${target}).`, hint: 'Upload it or remove the reference. Relative addresses count from the page\'s <base href> when it has one.' });
       }
       if (file === 'index.html') {
         if (!pageOf(file, src).some((e) => e.html && e.tag === 'script')) err({ file, message: 'index.html has no <script>, so nothing can run.' });
@@ -680,31 +683,38 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
   // and gcp.json "publish": { "minify": true } has the game's own scripts minified for players.
   const maps = files.filter((f) => isDebugMap(f.path)).map((f) => f.path);
   if (maps.length) warn({ message: `${maps.length === 1 ? 'This debug source map is' : `These ${maps.length} debug source maps are`} kept in the version but never served to players: ${maps.slice(0, 5).join(', ')}${maps.length > 5 ? ' …' : ''}.`, hint: 'Players cannot download them, so the original source in them stays yours; in the preview the game\'s owner still gets them for the browser\'s developer tools. Nothing to do. To keep them out of the version too, delete them from the workspace.' });
+  const pub = gcpRaw.publish && typeof gcpRaw.publish === 'object' && !Array.isArray(gcpRaw.publish) ? gcpRaw.publish as Record<string, unknown> : null;
+  const keepOk = pub?.keep === undefined || (Array.isArray(pub.keep) && pub.keep.length <= 200 && pub.keep.every((g) => typeof g === 'string' && g.trim() && g.length <= 200));
+  if (gcpRaw.publish !== undefined && (!pub || (pub.minify !== undefined && typeof pub.minify !== 'boolean') || !keepOk)) err({ file: 'gcp.json', message: 'publish must be an object like { "minify": true, "keep": ["levels/*.js"] }.', hint: '"minify": true has the platform minify the game\'s own scripts for players; "keep" lists files (with * and ** patterns) players must get byte for byte, such as scripts a loader checks with an integrity hash it sets at run time.' });
+  else if (Array.isArray(pub?.keep) && pub.keep.length) manifest.keep = (pub.keep as string[]).map((g) => g.trim());
+  if (pub?.minify === true && keepOk) {
+    manifest.minify = true;
+    if (!wantsMinify(manifest)) warn({ file: 'gcp.json', message: `publish.minify is on, but this is a ${manifest.engine?.name || 'engine'} export: the engine already ships its build minified, so nothing is minified.`, hint: 'Leave it off for engine exports, or minify in the engine\'s own build settings.' });
+  }
   // Inline source maps (//# sourceMappingURL=data:…) carry the original source inside the file: players get copies
   // without them, except where the bytes must stay as uploaded (an integrity hash pins the file, or it is brotli).
   // the same function the build uses (src/player-build.js), so this says what players will get
-  const inline: { file: string; cleanable: boolean }[] = [];
+  const inline: { file: string; cleanable: boolean; why: string }[] = [];
   for (const [f, src] of texts) {
     const kind = textKind(f);
     if (!kind || f.startsWith('server/')) continue;
     const r = cleanInlineMaps(src, kind);
-    if (r.found) inline.push({ file: f, cleanable: r.text != null });
+    if (r.found) inline.push({ file: f, cleanable: r.text != null && !(r.left && r.left.length), why: r.left && r.left.length ? r.left.join('; ') : '' });
   }
+  // a loader that sets integrity hashes at run time pins files no page names: as in the build, nothing is changed then
+  // unless publish.keep names them
+  const runtimeSri = manifest.keep?.length ? '' : ([...texts].find(([f, src]) => !f.startsWith('server/') && (textKind(f) === 'js' ? setsIntegrityAtRunTime(src) : textKind(f) === 'html' && inlineCode(pageOf(f, src)).some((e: { tag: string; body: { text: string } | null; open: string | null }) => e.tag === 'script' && setsIntegrityAtRunTime(e.body?.text ?? e.open ?? ''))))?.[0] || '');
+  if (runtimeSri) warn({ file: runtimeSri, message: `${runtimeSri} sets integrity hashes at run time, so which files they pin cannot be known before the game runs: players get every file exactly as uploaded${inline.length ? `, inline source maps included (${inline.slice(0, 5).map((x) => x.file).join(', ')})` : ''}${manifest.minify ? ', and nothing is minified' : ''}.`, hint: 'List the files the loader checks in gcp.json "publish": { "keep": ["levels/*.js"] } so the platform leaves exactly those as uploaded, and build without inline source maps (esbuild --sourcemap=external, Vite build.sourcemap true or false).' });
   const bigPages = files.filter((f) => textKind(f.path) === 'html' && !f.path.startsWith('server/') && (f.size > MAX_SCAN_FILE || /\.br$/i.test(f.path))).map((f) => f.path);
   if (bigPages.length) warn({ file: bigPages[0], message: `${bigPages[0]} is too large (over ${MAX_SCAN_FILE / 1024 / 1024} MB) or Brotli-compressed to be read for the integrity hashes it declares, so players get every script and stylesheet exactly as uploaded: none is minified and inline source maps stay in.`, hint: 'Move large level data out of the page into its own file (fetch it at boot), or build without inline source maps.' });
-  else if (inline.length) {
-    const pinned = pinnedScripts([...texts].filter(([f]) => textKind(f) === 'html').map(([path, text]) => ({ path: path.replace(/\.gz$/i, ''), text })));
+  else if (inline.length && !runtimeSri) {
+    const kept = keepMatcher(manifest.keep), hashed = pinnedScripts([...texts].filter(([f]) => textKind(f) === 'html').map(([path, text]) => ({ path: path.replace(/\.gz$/i, ''), text })));
+    const pinned = { has: (f: string) => hashed.has(f) || kept(f) };
     const stuck = inline.filter((x) => pinned.has(x.file) || /\.br$/i.test(x.file) || !x.cleanable).map((x) => x.file), cleaned = inline.map((x) => x.file).filter((f) => !stuck.includes(f));
-    if (stuck.length) warn({ file: stuck[0], message: `${stuck.length === 1 ? 'This file carries' : `These ${stuck.length} files carry`} an inline source map (your original source) that players WILL get, because the file must reach them byte for byte (an integrity hash pins it, it is Brotli-compressed) or the map cannot be taken out safely: ${stuck.slice(0, 5).join(', ')}${stuck.length > 5 ? ' …' : ''}.`, hint: 'Rebuild without inline source maps (esbuild --sourcemap=external or none, Vite build.sourcemap false or true, tsc without inlineSourceMap), and update any integrity hash.' });
+    if (stuck.length) warn({ file: stuck[0], message: `${stuck.length === 1 ? 'This file carries' : `These ${stuck.length} files carry`} an inline source map (your original source) that players WILL get, because the file must reach them byte for byte (an integrity hash or publish.keep pins it, it is Brotli-compressed) or the map cannot be taken out safely: ${stuck.slice(0, 5).map((f) => { const w = inline.find((x) => x.file === f)?.why; return w ? `${f} (${w})` : f; }).join(', ')}${stuck.length > 5 ? ' …' : ''}.`, hint: 'Rebuild without inline source maps (esbuild --sourcemap=external or none, Vite build.sourcemap false or true, tsc without inlineSourceMap), and update any integrity hash.' });
     // a page too large for this check (but read by the build) may pin one of them: then the build is what tells
     const unchecked = files.some((f) => textKind(f.path) === 'html' && !f.path.startsWith('server/') && !texts.has(f.path));
     if (cleaned.length) warn({ message: `${cleaned.length === 1 ? 'This file carries' : `These ${cleaned.length} files carry`} an inline source map (your original source): ${cleaned.slice(0, 5).join(', ')}${cleaned.length > 5 ? ' …' : ''}. Players get ${cleaned.length === 1 ? 'it' : 'them'} without it${unchecked ? ', unless a page too large to read here pins it with an integrity hash: the version\'s player_copies.inline_maps_left (list_versions) has the final word' : ''}.`, hint: 'Nothing to do: the version keeps the file as uploaded and players get a copy without the map. To keep the map out of the version too, build without inline source maps.' });
-  }
-  const pub = gcpRaw.publish && typeof gcpRaw.publish === 'object' && !Array.isArray(gcpRaw.publish) ? gcpRaw.publish as Record<string, unknown> : null;
-  if (gcpRaw.publish !== undefined && (!pub || (pub.minify !== undefined && typeof pub.minify !== 'boolean'))) err({ file: 'gcp.json', message: 'publish must be an object like { "minify": true }.', hint: '"publish": { "minify": true } has the platform minify the game\'s own scripts for players; the version keeps them as uploaded.' });
-  else if (pub?.minify === true) {
-    manifest.minify = true;
-    if (!wantsMinify(manifest)) warn({ file: 'gcp.json', message: `publish.minify is on, but this is a ${manifest.engine?.name || 'engine'} export: the engine already ships its build minified, so nothing is minified.`, hint: 'Leave it off for engine exports, or minify in the engine\'s own build settings.' });
   }
   // player-made levels: the game shares levels players make (src/levels.js); gcp.json "levels": false keeps the shelf off
   if (gcpRaw.levels === true || (gcpRaw.levels !== false && [...texts.values()].some((src) => /\blevels\s*\.\s*publish\s*\(/.test(src)))) manifest.levels = true;

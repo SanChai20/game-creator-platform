@@ -1122,3 +1122,28 @@ test('the static check reads pages as the browser does: a > in a quoted attribut
   assert.deepEqual(r.errors.map((e) => e.message), [], 'no false syntax error, no "Script not found" for data-src');
   assert.ok(r.warnings.some((x) => /inline source map/.test(x.message) && /index\.html/.test(x.message) && /Players get it without it/.test(x.message)), JSON.stringify(r.warnings.map((x) => x.message)));
 });
+
+test('the static check resolves against <base href> as the build does, and names maps it cannot keep from players', async () => {
+  const { checkProject } = await import('../src/projects.ts');
+  const boot = 'addEventListener("keydown", () => {}); requestAnimationFrame(function f() { requestAnimationFrame(f); }); GCP.ready();';
+  const map = '//# sourceMappingURL=data:application/json;base64,eyJzb3VyY2VzQ29udGVudCI6WyJ0eXBlIFQgPSAxIl19';
+  const head = '<!doctype html><meta name="viewport" content="width=device-width">';
+  // <base href="assets/">: main.js is assets/main.js, as in the browser
+  const a = await workspace({ 'index.html': `${head}<base href="assets/"><link rel="stylesheet" href="s.css"><script src="main.js"></script>`, 'assets/main.js': boot, 'assets/s.css': 'b{}' });
+  assert.deepEqual((await checkProject(a.env, a.p, 'https://hearthcade.com', 'p1')).errors.map((e) => e.message), []);
+  const miss = await workspace({ 'index.html': `${head}<base href="assets/"><script src="main.js"></script>`, 'main.js': boot });
+  assert.ok((await checkProject(miss.env, miss.p, 'https://hearthcade.com', 'p1')).errors.some((e) => /Script not found: "main\.js" \(looked for assets\/main\.js\)/.test(e.message)));
+  // a data: script and an iframe srcdoc that carry a map: named as reaching players
+  const js = `${boot}\n${map}\n`;
+  const b = await workspace({ 'index.html': `${head}<script src="data:text/javascript;base64,${Buffer.from(js).toString('base64')}"></script><iframe srcdoc="<script>1;&#10;${map}&#10;</script>"></iframe>` });
+  const rb = await checkProject(b.env, b.p, 'https://hearthcade.com', 'p1');
+  assert.ok(rb.warnings.some((x) => /WILL get/.test(x.message) && /data: script/.test(x.message) && /srcdoc/.test(x.message)), JSON.stringify(rb.warnings.map((x) => x.message)));
+  // a loader that sets integrity at run time: warned, with publish.keep as the fix
+  const c = await workspace({ 'index.html': `${head}<script src="main.js"></script>`, 'main.js': `${boot} const s = document.createElement("script"); s.integrity = "sha384-x";\n${map}\n` });
+  const rc = await checkProject(c.env, c.p, 'https://hearthcade.com', 'p1');
+  assert.ok(rc.warnings.some((x) => /sets integrity hashes at run time/.test(x.message) && /publish/.test(x.hint)), JSON.stringify(rc.warnings.map((x) => x.message)));
+  const d = await workspace({ 'index.html': `${head}<script src="main.js"></script>`, 'main.js': `${boot} const s = document.createElement("script"); s.integrity = "sha384-x";`, 'gcp.json': '{"publish":{"keep":["levels/*.js"]}}' });
+  const rd = await checkProject(d.env, d.p, 'https://hearthcade.com', 'p1');
+  assert.deepEqual(rd.manifest.keep, ['levels/*.js']);
+  assert.ok(!rd.warnings.some((x) => /at run time/.test(x.message)));
+});

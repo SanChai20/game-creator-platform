@@ -215,7 +215,7 @@ test('only the map comment goes: CSS after it, later comments, and strings that 
   const j = cleanInlineMaps(js, 'js');
   assert.equal(j.text, 'const tutorial = `line one\n//# sourceMappingURL=data:not-a-map\nline three`;\nconsole.log(tutorial);\n\n');
   // a string alone that mentions one is not a map
-  assert.deepEqual(cleanInlineMaps('var s = "//# sourceMappingURL=data:x";\n', 'js'), { found: false, text: 'var s = "//# sourceMappingURL=data:x";\n' });
+  assert.deepEqual(cleanInlineMaps('var s = "//# sourceMappingURL=data:x";\n', 'js'), { found: false, text: 'var s = "//# sourceMappingURL=data:x";\n', left: [] });
   // a block map between two tokens becomes the space it stood for
   assert.equal(cleanInlineMaps('var a = 1/*# sourceMappingURL=data:x */+2;', 'js').text, 'var a = 1 +2;');
   // in CSS a comment that alone keeps two words apart cannot go without changing the selector
@@ -231,7 +231,7 @@ test('a page\'s own <script> and <style> are cleaned too, unless a CSP hash pins
   const c = cleanInlineMaps(page, 'html');
   assert.equal(c.text, '<!doctype html><style>b{color:red}\n</style><script type="module">import "./x.js";\n\n</script><script type="application/json">{"//# sourceMappingURL=data:": 1}</script>');
   const csp = `<meta http-equiv="Content-Security-Policy" content="script-src 'sha256-abc'">` + page;
-  assert.deepEqual(cleanInlineMaps(csp, 'html'), { found: true, text: null });
+  { const c = cleanInlineMaps(csp, 'html'); assert.equal(c.found, true); assert.equal(c.text, null); assert.match(c.left[0], /Content-Security-Policy/); }
   const out = {};
   const r = await buildPlayerCopies([{ path: 'index.html', size: page.length }], async () => new Uint8Array(Buffer.from(page)), async (p, b) => { out[p] = Buffer.from(b).toString(); }, { minify: false });
   assert.equal(out['index.html'], c.text); assert.deepEqual(r.kept, []);
@@ -262,13 +262,13 @@ test('pages are read by a real HTML parser: data-src is not src, CSP attributes 
   assert.ok(pinned.has('main.js') && !pinned.has('editor/main.ts'));
   // a CSP meta whose content comes before http-equiv still pins the page's inline code
   const csp = `<meta content="script-src 'sha256-abc'" http-equiv="content-security-policy"><script>run();\n${map}\n</script>`;
-  assert.deepEqual(cleanInlineMaps(csp, 'html'), { found: true, text: null });
+  { const c = cleanInlineMaps(csp, 'html'); assert.equal(c.found, true); assert.equal(c.text, null); assert.match(c.left[0], /Content-Security-Policy/); }
   // an inline module with an editor's data-src runs from the page: cleaned
   const mod = `<script type="module" data-src="src/main.ts">run();\n${map}\n</script>`;
   assert.equal(cleanInlineMaps(mod, 'html').text, '<script type="module" data-src="src/main.ts">run();\n\n</script>');
   // a <textarea> showing a script is text for the player: left alone
   const ta = `<textarea><script>example();\n${map}\n</script></textarea>`;
-  assert.deepEqual(cleanInlineMaps(ta, 'html'), { found: false, text: ta });
+  assert.deepEqual(cleanInlineMaps(ta, 'html'), { found: false, text: ta, left: [] });
   // a > inside a quoted attribute does not end the tag
   const gt = `<script title="1 > 0" type="module">run();\n${map}\n</script>`;
   assert.equal(cleanInlineMaps(gt, 'html').text, '<script title="1 > 0" type="module">run();\n\n</script>');
@@ -276,7 +276,7 @@ test('pages are read by a real HTML parser: data-src is not src, CSP attributes 
 
 test('a CSS map comment that alone keeps two tokens apart stays, and the file is reported', async () => {
   const css = '.a{transform-origin:0/*# sourceMappingURL=data:e30= */.5px}\n';
-  assert.deepEqual(cleanInlineMaps(css, 'css'), { found: true, text: null });
+  assert.deepEqual(cleanInlineMaps(css, 'css'), { found: true, text: null, left: [] });
   const r = await buildPlayerCopies([{ path: 'a.css', size: css.length }], async () => new Uint8Array(Buffer.from(css)), async () => { throw new Error('no copy'); }, { minify: false });
   assert.match(r.kept[0].why, /safely/);
 });
@@ -287,4 +287,48 @@ test('minify never edits its output with a pattern: a String.raw line that shows
   await buildPlayerCopies([{ path: 'help.js', size: text.length }], async () => new Uint8Array(Buffer.from(text)), async (p, b) => { out[p] = Buffer.from(b).toString(); }, { minify: true });
   const code = out['help.js'] ?? text;
   assert.match(code, /first line\n\/\/# sourceMappingURL=data:application\/json;base64,e30=\nlast line/);
+});
+
+test('a loader that sets integrity hashes at run time: every file stays as uploaded, unless publish.keep names the pinned ones', async () => {
+  const map = '\n//# sourceMappingURL=data:application/json;base64,e30=\n';
+  const store = {
+    'index.html': '<script src="loader.js"></script>',
+    'loader.js': 'const s = document.createElement("script"); s.src = "levels/1.js"; s.integrity = "sha384-abc"; s.crossOrigin = "anonymous"; document.head.append(s);' + map,
+    'levels/1.js': 'window.level = 1;' + map,
+    'ui.js': 'window.ui = 1;' + map,
+  };
+  const files = Object.entries(store).map(([path, v]) => ({ path, size: Buffer.byteLength(v) }));
+  const read = async (p) => new Uint8Array(Buffer.from(store[p]));
+  const r = await buildPlayerCopies(files, read, async () => { throw new Error('no copies'); }, { minify: true });
+  assert.deepEqual(r.made, []);
+  assert.equal(r.runtimeIntegrity, 'loader.js');
+  assert.deepEqual(r.kept.map((k) => k.path).sort(), ['levels/1.js', 'loader.js', 'ui.js']);
+  assert.match(r.kept[0].why, /publish.*keep/);
+  // with publish.keep: exactly those stay, the rest is cleaned
+  const out = {};
+  const k = await buildPlayerCopies(files, read, async (p, b) => { out[p] = Buffer.from(b).toString(); }, { minify: false, keep: ['levels/*.js'] });
+  assert.ok(!out['levels/1.js'] && out['ui.js'] && out['loader.js']);
+  assert.deepEqual(k.kept.map((x) => x.path), ['levels/1.js']);
+  assert.match(k.kept[0].why, /publish\.keep/);
+});
+
+test('a <base> inside a <template> is not the page\'s: integrity hashes resolve against the page', () => {
+  const pinned = pinnedScripts([{ path: 'index.html', text: '<template id="help"><base href="help/"><p>Help</p></template><script src="main.js" integrity="sha384-m"></script>' }]);
+  assert.ok(pinned.has('main.js') && !pinned.has('help/main.js'));
+  const real = pinnedScripts([{ path: 'index.html', text: '<base href="assets/"><script src="main.js" integrity="sha384-m"></script>' }]);
+  assert.ok(real.has('assets/main.js'));
+});
+
+test('code a page carries in a data: address or an iframe srcdoc is named as still carrying its map', async () => {
+  const map = '//# sourceMappingURL=data:application/json;base64,eyJzb3VyY2VzQ29udGVudCI6WyJ0eXBlIFQgPSAxIl19';
+  const js = `window.mini = 1;\n${map}\n`;
+  const page = `<!doctype html><script src="data:text/javascript;base64,${Buffer.from(js).toString('base64')}"></script>`
+    + `<iframe srcdoc="<script>window.inner = 1;&#10;${map}&#10;</script>"></iframe>`;
+  const c = cleanInlineMaps(page, 'html');
+  assert.equal(c.found, true);
+  assert.equal(c.left.length, 2);
+  assert.match(c.left.join(' '), /data: script/); assert.match(c.left.join(' '), /srcdoc/);
+  const r = await buildPlayerCopies([{ path: 'index.html', size: page.length }], async () => new Uint8Array(Buffer.from(page)), async () => { throw new Error('nothing to clean'); }, { minify: false });
+  assert.deepEqual(r.kept.map((k) => k.path), ['index.html']);
+  assert.match(r.kept[0].why, /file of its own/);
 });
