@@ -2,7 +2,7 @@
 // .pl-tiles solid colour plates + Key Colour category banner (.pl-prof) that recolours `:root --key`.
 import { useEffect, useMemo, useState } from 'react';
 import { api, genreName, Link, num, t, tagGroupName, useData, useLang, type GameCard } from '../lib';
-import { Button, Chip, Icon, keyColorFor, keyStyle, setDocumentKeyColor } from '../ui';
+import { Button, Chip, Icon, keyColorFor, keyStyle, wordFit, setDocumentKeyColor } from '../ui';
 import { SkPosterRail, SkShelf, SkTiles } from '../skeletons';
 import { SkBtn, SkT } from '../ui/skeleton';
 import { Cartridge, PosterRail, Shelf, useGenres } from '../store';
@@ -108,7 +108,7 @@ export function Category({ tag, pending }: { tag: string; pending?: boolean }) {
           <span className="hc-badge" style={{ background: 'rgb(0 0 0 / .18)', color: 'inherit', marginBottom: 12 }}>
             <Link to="/categories">{t('Category', '分类')}</Link>
           </span>
-          <h1 className="hc-display">{name}</h1>
+          <h1 className="hc-display" style={wordFit(name)}>{name}</h1>
           {(pending || loading) && !data ? <p><SkT w={200} /></p> : data && (
             <p>
               {t('{n} games', '{n} 款游戏', { n: num(data.games) })}

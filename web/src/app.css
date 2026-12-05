@@ -168,6 +168,8 @@ body.ap { min-height: 100svh; }
   .ap-stats, .ap-stats.cols-3, .ap-stats.cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .ap-stats > :last-child:nth-child(odd) { grid-column: 1 / -1; }
   .ap-stats .hc-stat .v, .ap-stats .stat-v { font-size: 24px; }
+  .ap-stats > * { padding: 18px 16px; }
+  .ap-stats :is(.hc-stat .v, .stat-v) { overflow-wrap: break-word; }
   .ap-head .acts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); width: 100%; margin-left: 0; }
   .ap-head .acts > .hc-btn { width: 100%; }
   .ap-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
@@ -433,6 +435,9 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 .ap-creator-shell .ap-price .v { font-size: clamp(42px, 5vw, 72px); }
 .ap-creator-shell .ap-price .v small { display: block; margin: 8px 0 0; }
 .ap-creator-shell .ap-license .ap-list .r { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
+/* Labels keep their width; the value beside them wraps (a long holder name used to squeeze "Holder" to one letter a line). */
+.ap-license .ap-list > * > :first-child:not(.r) { flex: none; max-width: 50%; }
+.ap-license .ap-list .r { overflow-wrap: break-word; }
 @media (max-width: 1000px) { .ap-license { grid-template-columns: minmax(0, 1fr); } }
 
 .ap-center { display: grid; justify-items: center; text-align: center; gap: 24px; padding: 64px 0; }
@@ -600,3 +605,10 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 html.app, html.app body { overscroll-behavior: none; }
 html.app { touch-action: pan-x pan-y; -webkit-text-size-adjust: 100%; }
 html.app body::before { content: ''; position: fixed; top: 0; left: 0; right: 0; z-index: calc(var(--z-nav) + 1); height: env(safe-area-inset-top, 0px); background: var(--paper); pointer-events: none; }
+
+/* ---- Quiet palette (Creator & Admin) ----------------------------------------------------------
+   Information is neutral: a plain surface with an ink badge, so colour is left for state that
+   needs attention (good, warn, bad) and for the one accent. */
+.ap-shell :is(.hc-notice, .notice):not(.hc-notice--good, .hc-notice--warn, .hc-notice--bad, .good, .warn, .bad) { background: var(--surface); }
+.ap-shell :is(.hc-notice, .notice):not(.hc-notice--good, .hc-notice--warn, .hc-notice--bad, .good, .warn, .bad) .ic { background: var(--text); color: var(--surface); }
+.ap-shell :is(.hc-notice, .notice):is(.hc-notice--good, .hc-notice--warn, .hc-notice--bad, .good, .warn, .bad) { background: rgb(var(--t) / .08); }

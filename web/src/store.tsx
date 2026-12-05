@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { SkHits, SkShelf } from './skeletons';
 import { ago, api, blurb, shown, count, CoverImg, GameTile, genreHue, genreName, lastVisit, Link, navigate, num, price, PriceTag, recentPlays, SaleTag, seenGames, t, trialLabel, trialOf, MatureTag, Verdict, type GameCard } from './lib';
-import { Button, Icon, keyColorFor, keyStyle, setDocumentKeyColor } from './ui';
+import { Button, Icon, keyColorFor, keyStyle, setDocumentKeyColor, wordFit } from './ui';
 import { creatorPath } from './follow';
 
 export { genreHue, genreName, lastVisit };
@@ -284,7 +284,7 @@ export function PosterRail({ title, games, to }: { title: ReactNode; games: Game
               <span className="pill">{g.tags[0] ? genreName(g.tags[0]) : price(g.price_cents)}</span>
             </span>
             <span className="row" style={{ alignItems: 'flex-end' }}>
-              <h3>{g.title}</h3>
+              <h3 style={wordFit(g.title)}>{g.title}</h3>
               <span className="round" aria-hidden="true"><Icon kind="play" /></span>
             </span>
           </Link>

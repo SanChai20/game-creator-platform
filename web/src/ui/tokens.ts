@@ -2,7 +2,7 @@
 // - hearthcade.com (Play): No brand colour of its own; each game brings --key / --on-key / --key-rgb.
 //   Hubot Sans (wide display) + Mona Sans (body) + JetBrains Mono (code). Neutral tone steps, no box borders.
 // - creator.hearthcade.com (Creator) & admin.hearthcade.com (Admin): Quiet software in neutral tone steps,
-//   Mona Sans + JetBrains Mono, single clear blue accent (#2d5bff / night #4d74ff), 12px buttons, 256px sidebar.
+//   Mona Sans + JetBrains Mono, single deep indigo accent (#3d4fd1 / night #5b69d6), 12px buttons, 256px sidebar.
 // - ACP Workbench (data-workbench="1"): separate density, type and Studio Teal controls, with Creator's night surfaces.
 // Plain data and strings only: imported by both the browser app and the Cloudflare Worker.
 
@@ -52,18 +52,19 @@ export const creatorDayTheme: Theme = {
   paper: '#f3f4f6', surface: '#ffffff', rise: '#fafafb', sunk: '#e9eaee', high: '#ffffff',
   text: '#15161a', text2: '#565b66', text3: '#80858f', edge: '#15161a',
   ink: '#15161a', ink2: '#202127', ink3: '#2c2d34', onInk: '#f3f4f6', onInk2: '#b4b8c1', onInk3: '#8b9099',
-  accent: '#2d5bff', accentHi: '#1f4af0', accentLo: '#1a3fd1', accentText: '#2350f0', onAccent: '#ffffff',
-  good: '#14804a', bad: '#d1341f', warn: '#a35a00', info: '#2459d6',
-  onText: '#ffffff', focusRing: '#2d5bff',
+  // A deep, slightly desaturated indigo and quieter status tones: premium and restrained rather than electric.
+  accent: '#3d4fd1', accentHi: '#3444b8', accentLo: '#2c3a9e', accentText: '#3a4bc4', onAccent: '#ffffff',
+  good: '#1d7552', bad: '#bf3a2b', warn: '#94610f', info: '#4553b8',
+  onText: '#ffffff', focusRing: '#3d4fd1',
 };
 
 export const creatorNightTheme: Theme = {
   paper: '#121316', surface: '#1b1c20', rise: '#222328', sunk: '#0c0d0f', high: '#2a2b31',
   text: '#edeef1', text2: '#a5a9b3', text3: '#7c818b', edge: '#edeef1',
   ink: '#edeef1', ink2: '#dcdde2', ink3: '#cbccd2', onInk: '#121316', onInk2: '#4b4f58', onInk3: '#6b707a',
-  accent: '#4d74ff', accentHi: '#6a8bff', accentLo: '#3a62f0', accentText: '#8aa6ff', onAccent: '#ffffff',
-  good: '#4fd08c', bad: '#ff6f5c', warn: '#f2b33d', info: '#79a6ff',
-  onText: '#121316', focusRing: '#4d74ff',
+  accent: '#5b69d6', accentHi: '#6e7be0', accentLo: '#4c5ac4', accentText: '#a2abee', onAccent: '#ffffff',
+  good: '#62c193', bad: '#ec7d6e', warn: '#dcb05a', info: '#99a3ea',
+  onText: '#121316', focusRing: '#7d89e4',
 };
 
 // ---- ACP Workbench ---------------------------------------------------------------------------
@@ -92,7 +93,7 @@ export const hue = {
   lilac: '#6fb7e8', plum: '#1d2433', gold: '#f2b23a', mint: '#3fbf86',
 } as const;
 export const creatorHue = {
-  cream: '#e8efff', peach: '#7da2ff', flare: '#2d5bff', wine: '#0c236b',
+  cream: '#eceefb', peach: '#9aa4e6', flare: '#3d4fd1', wine: '#1d2463',
   lilac: '#6fb7e8', plum: '#1d2433', gold: '#f2b23a', mint: '#3fbf86',
 } as const;
 export const creatorDay = {

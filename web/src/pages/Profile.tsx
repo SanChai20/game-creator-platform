@@ -1,7 +1,7 @@
 // HearthCade 2027 · Key Colour Player Profile (`/u/:id`)
 import { useEffect, useId, useState } from 'react';
 import { api, date, Fail, getLang, Link, num, playTime, shown, t, useAct, useApp, useData, type GameCard } from '../lib';
-import { Button, EmptyState, Icon, keyColorFor, keyStyle, setDocumentKeyColor } from '../ui';
+import { Button, EmptyState, Icon, keyColorFor, keyStyle, wordFit, setDocumentKeyColor } from '../ui';
 import { Skeleton, Sk, SkBtn, SkT } from '../ui/skeleton';
 import { SkGrid } from '../skeletons';
 import { creatorPath } from '../follow';
@@ -67,7 +67,7 @@ export function Profile({ id }: { id: string }) {
       <section className="pl-prof pl-player-profile" style={ks}>
         <span className="hc-avatar">{Array.from(p.name)[0]?.toUpperCase()}</span>
         <div>
-          <h1 className="hc-display" title={p.name}>{p.name}</h1>
+          <h1 className="hc-display" title={p.name} style={wordFit(p.name)}>{p.name}</h1>
           <p>
             {p.bio ? (longBio && !bioExpanded ? limitText(p.bio, 64) + '…' : p.bio) : t('Joined {date}', '{date} 加入', { date: date(p.joined_at) })}
             {longBio && <> <button type="button" className="hc-link" style={{ color: 'inherit' }} aria-expanded={bioExpanded} onClick={() => setBioExpanded(!bioExpanded)}>
