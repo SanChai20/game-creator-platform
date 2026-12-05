@@ -4917,5 +4917,6 @@
   "quiet {n} min": "{n}분 동안 활동 없음",
   "A safety net only: a task keeps running while its agent works, and the lead checks in on long tasks. One that shows no sign of work for an hour is stopped as stuck.": "안전장치일 뿐입니다. 에이전트가 작업하는 동안 작업은 계속 실행되고, 리더가 긴 작업을 주기적으로 확인합니다. 한 시간 동안 아무 활동이 없는 작업은 멈춘 것으로 보고 중지합니다.",
   "Longest a task may run (minutes, 1440 = 24 h)": "작업 최대 실행 시간(분, 1440 = 24시간)",
-  "Last sign of work": "마지막 활동"
+  "Last sign of work": "마지막 활동",
+  "Wait until {names} finish starting, then send.": "{names}의 시작이 끝난 뒤 보내세요."
 }

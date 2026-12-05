@@ -1214,6 +1214,9 @@ function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff,
   // a member of a team works for the lead: its pane is read-only until the creator steps in
   const [stepIn, setStepIn] = useState(false);
   const member = tm?.role === 'member', readOnly = member && !stepIn;
+  // the lead takes no message while a member is still starting: what it hands out would find that member not ready
+  const starting = tm?.role === 'lead' ? tm.team.members.filter((m) => m.key !== tm.team.lead && m.online && m.ready === false) : [];
+  const startingHold = starting.length ? t('Wait until {names} finish starting, then send.', '等 {names} 启动完成后再发送。', { names: starting.map(memberName).join(', ') }) : null;
   useEffect(() => { if (!member) setStepIn(false); }, [member]);
   const send = async (blocks: any[]) => {
     const id = s?.sessionId || await newSession();
@@ -1344,7 +1347,7 @@ function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff,
         ? <MemberBar team={tm!.team} me={tm!.me} lead={tm!.lead} running={!!s?.running} onStop={() => s && cancel(b.info.id, s.sessionId)} onStepIn={() => setStepIn(true)} controls={s ? <SessionControls b={b} s={s} /> : undefined} />
         : member && stepIn
           ? <SteppingIn lead={tm!.lead} running={!!s?.running} onSend={(text) => send([{ type: 'text', text }])} onStop={() => s && cancel(b.info.id, s.sessionId)} onDone={() => setStepIn(false)} />
-          : <Composer key={pane.n} b={b} s={s} onSend={send} onQueue={enqueue} fillRef={fill} queued={queue.length} disabled={b.status !== 'ready' || creating} />}
+          : <Composer key={pane.n} b={b} s={s} onSend={send} onQueue={enqueue} fillRef={fill} queued={queue.length} disabled={b.status !== 'ready' || creating} hold={startingHold} />}
     </>
   );
 }
@@ -1982,7 +1985,8 @@ const WHY: Record<Why, (name: string) => string> = {
   empty: (name) => t('{name} has no text in it.', '{name} 里没有文字。', { name }),
 };
 
-function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled }: { b: BridgeState; s: SessionInfo | null; onSend: (blocks: any[]) => Promise<boolean>; onQueue: (blocks: any[]) => void; fillRef: { current: ((blocks: any[]) => void) | null }; queued: number; disabled: boolean }) {
+/** `hold`: why nothing may be sent now (typing still works, the draft is kept), e.g. team members still starting. */
+function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled, hold }: { b: BridgeState; s: SessionInfo | null; onSend: (blocks: any[]) => Promise<boolean>; onQueue: (blocks: any[]) => void; fillRef: { current: ((blocks: any[]) => void) | null }; queued: number; disabled: boolean; hold?: string | null }) {
   const { toast } = useApp();
   // what was typed and not sent is kept per agent and session: switching away and back finds it again; sending clears it
   const dkey = draftKey(b.info.id, s?.sessionId);
@@ -2040,7 +2044,7 @@ function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled }: { b: Bri
   };
   const submit = async () => {
     const body = text.trim();
-    if ((!body && !imgs.length && !docs.length) || disabled || reading) return;
+    if ((!body && !imgs.length && !docs.length) || disabled || hold || reading) return;
     const blocks: any[] = [];
     if (body) blocks.push({ type: 'text', text: body });
     for (const d of docs) blocks.push(docBlock(d, canCtx));
@@ -2087,13 +2091,13 @@ function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled }: { b: Bri
         <label className="wb-icon" title={canImg ? t('Attach pictures or files', '添加图片或文件') : t('Attach files', '添加文件')}><input type="file" accept={(canImg ? 'image/png,image/jpeg,image/gif,image/webp,' : '') + DOC_ACCEPT} multiple hidden onChange={(e) => { if (e.target.files) void addFiles(e.target.files); e.target.value = ''; }} /><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15.5 9.2 9.6 15.1a3.6 3.6 0 0 1-5.1-5.1l6.4-6.4a2.4 2.4 0 0 1 3.4 3.4l-6.3 6.3a1.2 1.2 0 0 1-1.7-1.7l5.7-5.7" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg><span className="sr-only">{canImg ? t('Attach pictures or files', '添加图片或文件') : t('Attach files', '添加文件')}</span></label>
         <div className="wb-pills">{s && <SessionControls b={b} s={s} />}</div>
         {s?.usage && s.usage.size > 0 && <span className="wb-usage" title={t('Context used', '已用上下文')}><i style={{ width: `${Math.min(100, (100 * s.usage.used) / s.usage.size)}%` }} />{Math.round((100 * s.usage.used) / s.usage.size)}%{s.usage.cost ? <span className="wb-usage-cost">{` · ${s.usage.cost.amount.toFixed(2)} ${s.usage.cost.currency}`}</span> : ''}</span>}
-        {s?.running && (text.trim() || imgs.length > 0 || docs.length > 0) && <button className="wb-send queue" onClick={() => void submit()} disabled={disabled} title={t('Queue: sends when the agent finishes', '排队：智能体完成后发送')} aria-label={t('Queue the message', '把消息加入队列')}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12M4 10h12M4 14h7" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /><path d="M14 12.5v4M12 14.5h4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg></button>}
+        {s?.running && (text.trim() || imgs.length > 0 || docs.length > 0) && <button className="wb-send queue" onClick={() => void submit()} disabled={disabled || !!hold} title={t('Queue: sends when the agent finishes', '排队：智能体完成后发送')} aria-label={t('Queue the message', '把消息加入队列')}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12M4 10h12M4 14h7" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /><path d="M14 12.5v4M12 14.5h4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg></button>}
         {s?.running
           ? <button className="wb-send stop" onClick={() => cancel(b.info.id, s.sessionId)} title={t('Stop', '停止')} aria-label={t('Stop', '停止')}><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="6" y="6" width="8" height="8" rx="1.5" fill="currentColor" /></svg></button>
-          : <button className="wb-send" onClick={() => void submit()} disabled={disabled || reading > 0 || (!text.trim() && !imgs.length && !docs.length)} title={t('Send', '发送')} aria-label={t('Send', '发送')}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4M4.5 9.5L10 4l5.5 5.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg></button>}
+          : <button className="wb-send" onClick={() => void submit()} disabled={disabled || !!hold || reading > 0 || (!text.trim() && !imgs.length && !docs.length)} title={t('Send', '发送')} aria-label={t('Send', '发送')}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4M4.5 9.5L10 4l5.5 5.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg></button>}
       </div>
       </div>
-      <p className="wb-hint">{busy ? t('Enter to queue: it sends when the agent finishes · Esc to stop', 'Enter 加入队列，智能体完成后发送 · Esc 停止') : t('Enter to send · Shift+Enter for a new line', 'Enter 发送 · Shift+Enter 换行')}</p>
+      <p className="wb-hint" role={hold ? 'status' : undefined}>{hold ? hold : busy ? t('Enter to queue: it sends when the agent finishes · Esc to stop', 'Enter 加入队列，智能体完成后发送 · Esc 停止') : t('Enter to send · Shift+Enter for a new line', 'Enter 发送 · Shift+Enter 换行')}</p>
     </div>
   );
 }
