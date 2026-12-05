@@ -1,6 +1,7 @@
 // HearthCade 2027 · Key Colour Discovery Queue
 import { useEffect, useState } from 'react';
 import { api, blurb, shown, count, CoverImg, MatureTag, Link, markSeen, navigate, num, price, resetSeen, seenGames, t, type GameCard } from '../lib';
+import { seenReady } from '../account-prefs';
 import { Button, EmptyState, keyColorFor, keyStyle, setDocumentKeyColor } from '../ui';
 import { SkGameRow } from '../skeletons';
 import { Skeleton, SkBtn, SkT } from '../ui/skeleton';
@@ -16,9 +17,10 @@ export function Queue() {
       api<{ games: GameCard[] }>('/games?sort=trending&limit=60&facets=0'),
       api<{ games: GameCard[] }>('/games?sort=new&limit=30&facets=0'),
       api<{ games: GameCard[] }>('/games?sort=top&limit=30&facets=0'),
-    ]).then((rs) => {
+      seenReady(),   // signed in, the games already shown on another device count too
+    ]).then(([trending, fresh, top]) => {
       const seen = new Set(seenGames());
-      const all = rs.flatMap((r) => r.games).filter((g, k, a) => a.findIndex((x) => x.id === g.id) === k);
+      const all = [trending, fresh, top].flatMap((r) => r.games).filter((g, k, a) => a.findIndex((x) => x.id === g.id) === k);
       setPool(all.filter((g) => !seen.has(g.slug)).slice(0, PER));
       setSkipped([]);
     }, () => setPool([]));

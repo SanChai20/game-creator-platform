@@ -747,7 +747,6 @@
   "Count": "次數",
   "Counted from when the sale started, {days} days ago.": "從特價開始時計算，已進行 {days} 天。",
   "Counted plays": "遊玩達標",
-  "Country of the platform Stripe account (2 letters)": "平台 Stripe 帳戶所在國家/地區（2 位字母代碼）",
   "Country of your bank account": "銀行帳戶所在國家/地區",
   "Cover": "封面",
   "Cover uploaded.": "封面已上傳。",
@@ -4932,5 +4931,7 @@
   "{name} paused team work: {reason}": "{name} 已暫停團隊任務：{reason}",
   "The cover failed validation: {notes}": "封面未通過驗證：{notes}",
   "Valid until {date}": "有效期至 {date}",
-  "Pick a colour from the palette.": "請從調色盤中選擇顏色。"
+  "Pick a colour from the palette.": "請從調色盤中選擇顏色。",
+  "Unknown language.": "未知的語言。",
+  "Theme must be day or night.": "主題只能是日間或夜間。"
 }

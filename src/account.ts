@@ -56,6 +56,7 @@ export async function deleteAccount(env: Env, userId: string): Promise<void> {
     db.prepare('DELETE FROM challenge_streaks WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM player_profiles WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM rec_dismissed WHERE user_id = ?').bind(userId),
+    db.prepare('DELETE FROM queue_seen WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM trials WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM match_ratings WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM match_seats WHERE user_id = ?').bind(userId),

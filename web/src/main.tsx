@@ -23,6 +23,7 @@ import { FriendsButton, SocialRoot } from './social';
 import { NotificationsButton } from './follow';
 import { InstallAppLink, InstallPrompt } from './install-tip';
 import { pushLanguage, startPwa } from './pwa';
+import { syncAccount } from './account-prefs';
 import { PadPrompt } from './bigscreen';
 import { startPadNav } from './gamepad';
 import { ConfirmHost } from './confirm';
@@ -775,6 +776,7 @@ function App() {
     setRuntimeSites(cfg.site, cfg.sites);
     setTrialRules(cfg.settings);
     setState({ user: me.user, config: cfg });
+    syncAccount(me.user);
     saveShell(cfg.settings.brand_name as string, me.user);
   }, []);
   const signedIn = !!state?.user;

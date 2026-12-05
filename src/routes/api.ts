@@ -87,13 +87,15 @@ import { LibraryError, addToLibrary, libraryCounts, libraryList, libraryState, r
 import { deleteFacts, deleteProject, deleteVerdict } from '../project-delete';
 import { pageMeta, parsePage } from '../paging';
 import { normalizeProjectIds } from '../mcp/scope';
+import { addSeen, clearSeen, seenList, setPrefs } from '../account-prefs';
 
 type App = { Bindings: Env; Variables: AppVariables };
 export const api = new Hono<App>();
 
 const media = (origin: string, key: string | null) => (key ? `${origin}/api/media/${key}` : null);
 const pubUser = (u: User) => ({ id: u.id, email: u.email, name: u.name, role: u.role, creator: !!u.creator, creator_since: u.creator_since,
-  license: licenseOf({ ...u, creator: u.creator_licensed ?? u.creator }), payouts_enabled: !!u.stripe_payouts_enabled, has_payout_account: !!u.stripe_account, payout_country: u.payout_country, two_factor: !!u.totp_enabled_at });
+  license: licenseOf({ ...u, creator: u.creator_licensed ?? u.creator }), payouts_enabled: !!u.stripe_payouts_enabled, has_payout_account: !!u.stripe_account, payout_country: u.payout_country, two_factor: !!u.totp_enabled_at,
+  prefs: { lang: u.lang ?? null, theme: u.theme ?? null } });
 
 function card(origin: string, r: Record<string, any>, at = now()) {
   // price_cents is what a buyer pays now; during a limited-time sale (src/sales.ts) that is the sale price, and `sale`
@@ -143,6 +145,19 @@ api.get('/me', async (c) => {
   const makes = !!u.creator || !!u.creator_licensed || !!(await c.env.DB.prepare("SELECT 1 FROM projects WHERE owner_id = ? AND status != 'removed' LIMIT 1").bind(u.id).first());
   return c.json({ user: { ...pubUser(u), makes_games: makes } });
 });
+
+// Preferences that follow the account across devices (src/account-prefs.ts): language, day/night, and the games the
+// discovery queue has already shown.
+api.put('/me/prefs', async (c) => {
+  const u = requireUser(c);
+  return c.json({ prefs: await setPrefs(c.env.DB, u.id, await c.req.json().catch(() => ({}))) });
+});
+api.get('/me/queue-seen', async (c) => c.json({ slugs: await seenList(c.env.DB, requireUser(c).id) }));
+api.post('/me/queue-seen', async (c) => {
+  const u = requireUser(c), b = await c.req.json<{ slugs?: unknown }>().catch(() => ({} as { slugs?: unknown }));
+  return c.json({ slugs: await addSeen(c.env.DB, u.id, b.slugs) });
+});
+api.delete('/me/queue-seen', async (c) => { await clearSeen(c.env.DB, requireUser(c).id); return c.json({ slugs: [] }); });
 
 // ----- signing up and signing in: no passwords (src/email-auth.ts, src/passkey.ts) ---------------------------------
 // Sign-up is an emailed link, and the account exists only once it is opened; sign-in is a code emailed to the account,

@@ -463,6 +463,8 @@ export const ERRORS = {
   "api.voter_wait": "New accounts can rate and vote after 3 days, or after their first purchase. You can still play.",
   "api.admin_only": "Only administrator accounts can sign in here.",
   "api.cover_failed_validation": "The cover failed validation: {notes}",
+  "api.unknown_language": "Unknown language.",
+  "api.theme_day_or_night": "Theme must be day or night.",
 };
 
 const esc = (s) => s.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&');

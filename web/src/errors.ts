@@ -459,6 +459,8 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "api.voter_wait": (p) => t("New accounts can rate and vote after 3 days, or after their first purchase. You can still play.", "新账户需满 3 天或完成首次购买后才能评分和投票。你仍然可以游玩。", p),
   "api.admin_only": (p) => t("Only administrator accounts can sign in here.", "仅管理员账户可在此登录。", p),
   "api.cover_failed_validation": (p) => t("The cover failed validation: {notes}", "封面未通过校验：{notes}", p),
+  "api.unknown_language": (p) => t("Unknown language.", "未知的语言。", p),
+  "api.theme_day_or_night": (p) => t("Theme must be day or night.", "主题只能是日间或夜间。", p),
 };
 
 /** The message for an error key in the current language, or null for a key this build does not know. */
