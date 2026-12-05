@@ -71,7 +71,7 @@ import { giftCleanupStmts } from './gifts';
 import { ensurePicks, oldPicksStmt, runJob } from './rankings';
 import { engagementStmt, graduate, tuneStmts } from './store-quality';
 import { desktop } from './desktop';
-import { acpApi, acpCleanupStmts, acpMachine, acpRegistry, BRIDGE_FILE, reconcileWorkbenchGrants, retryAcpRevokes } from './acp';
+import { acpApi, acpCleanupStmts, acpMachine, acpRegistry, BRIDGE_FILE, retryAcpRevokes } from './acp';
 import { serveInstaller } from '../acp-bridge/install/fill.mjs';
 export { GameRoom } from './room';
 export { Matchmaker } from './matchmaker';
@@ -857,9 +857,6 @@ const handler = {
     job('debug sessions', () => reapDebugSessions(env));
     // live games published before the identity index get their keys (a no-op once all have them; src/originality-check.ts)
     job('identity index', () => backfillIdentity(env, 10));
-    // Workbench grants that no live run holds are revoked: a full pass over the accounts each day, a few per run
-    // (src/acp.ts reconcileWorkbenchGrants; it also catches what the 0080 migration marked revoked without revoking)
-    job('workbench grants', () => reconcileWorkbenchGrants(env));
     if (event.cron !== DAILY_CRON) return;
     job('payouts', () => autoPayouts(env));
     const t = now();

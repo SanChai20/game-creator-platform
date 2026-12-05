@@ -87,8 +87,6 @@ export interface Team {
   };
   tasks: TeamTask[]; rounds: number; paused: string | null; limits: TeamLimits;
   consults: ConsultThread[]; consultRounds: number;
-  /** The long-task change moved the team's task limit to 24 hours (from: the limit before, null when unknown). */
-  limitsNotice?: { from: number | null; at: number };
 }
 /** The open question of a task waiting for an answer, or null. */
 export const openQuestion = (x: TeamTask) => (x.status === 'awaiting_clarification' ? [...(x.clarifications || [])].reverse().find((c) => c.answer === null) || null : null);

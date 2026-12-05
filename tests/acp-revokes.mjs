@@ -13,7 +13,7 @@ export async function resolve(s, c, n) { return s === 'cloudflare:workers' ? { u
 export async function load(u, c, n) { return u.startsWith('file:') && u.endsWith('.json') && !c.importAttributes?.type ? { format: 'module', source: 'export default ' + await readFile(new URL(u), 'utf8'), shortCircuit: true } : n(u, c); }`));
 register('./ts-hook.mjs', import.meta.url);
 globalThis.Cloudflare ??= { compatibilityFlags: { global_fetch_strictly_public: true } };
-const { AcpHub, revokeBridgeGrant, retryAcpRevokes, reconcileWorkbenchGrants, bindRunGrant, claimRunStmt, acpCleanupStmts, acpApi, RECONCILE_GRACE_MS } = await import('../src/acp.ts');
+const { AcpHub, revokeBridgeGrant, retryAcpRevokes, bindRunGrant, claimRunStmt, noteIssuedGrantStmt, acpCleanupStmts, acpApi, UNBOUND_GRANT_MS } = await import('../src/acp.ts');
 
 function d1() {
   const sql = new DatabaseSync(':memory:');
@@ -135,38 +135,12 @@ test('a run of a disconnected machine that was never marked stopped is still rev
   assert.deepEqual(e.revoked, ['g2:u1']); assert.ok(e.row('b-pc').stopped_at);
 });
 
-test('historic Workbench grants that no live run holds are revoked, once, and the pass is idempotent', async () => {
-  const e = env(), T = 1_800_000_000_000, old = T / 1000 - 3600;
-  const g = (id, extra = {}) => e.grants.set(id, { id, userId: 'u1', createdAt: old, metadata: { via: 'workbench' }, ...extra });
-  g('g1'); g('g2');                                            // held by the two live runs: kept
-  g('g-mig');                                                  // its run was marked revoked by the 0080 migration without revoking it
-  e.env.DB.sql.prepare("INSERT INTO acp_bridges (id, link_id, user_id, grant_id, agent, created_at, stopped_at, grant_revoked_at) VALUES ('b-old', 'L1', 'u1', 'g-mig', 'Codex', 0, 1, 1)").run();
-  g('g-lost');                                                 // a registration that lost its row
-  g('g-new', { createdAt: T / 1000 - 60 });                    // still registering: left alone
-  g('mcp', { metadata: { client: 'Claude Desktop' } });       // not the workbench's
-  const r = await reconcileWorkbenchGrants(e.env, 20, T);
-  assert.deepEqual(r, { users: 1, revoked: 2, failed: 0, done: true });
-  assert.deepEqual(e.revoked.sort(), ['g-lost:u1', 'g-mig:u1']);
-  assert.deepEqual([...e.grants.keys()].sort(), ['g-new', 'g1', 'g2', 'mcp']);
-  assert.deepEqual(await reconcileWorkbenchGrants(e.env, 20, T + 60_000), { users: 0, revoked: 0, failed: 0, done: true }, 'the day\'s pass is done');
-  assert.deepEqual(await reconcileWorkbenchGrants(e.env, 20, T + 86400_000), { users: 1, revoked: 1, failed: 0, done: true }, 'next day: the one that was too new then');
-  assert.deepEqual(await reconcileWorkbenchGrants(e.env, 20, T + 2 * 86400_000), { users: 1, revoked: 0, failed: 0, done: true }, 'nothing left: idempotent');
-  // a run of a disconnected machine does not keep its grant either
-  e.env.DB.sql.prepare('UPDATE acp_links SET revoked_at = 5 WHERE id = ?').run('L2');
-  await reconcileWorkbenchGrants(e.env, 20, T + 3 * 86400_000);
-  assert.ok(e.revoked.includes('g2:u1')); assert.ok(e.row('b-pc').grant_revoked_at);
-  // a store that is down: nothing marked done, the user is visited again
-  g('g-x'); e.setOauth(true);
-  assert.equal((await reconcileWorkbenchGrants(e.env, 20, T + 4 * 86400_000)).failed, 1);
-  e.setOauth(false);
-  assert.equal((await reconcileWorkbenchGrants(e.env, 20, T + 4 * 86400_000)).revoked, 1);
-  assert.equal(RECONCILE_GRACE_MS >= 5 * 60_000, true);
-});
-
 test('two registrations of the same run at once: one binds its access, the other\'s is revoked at once', async () => {
   const e = env(), claim = (agent) => claimRunStmt(e.env, { bridgeId: 'b-new', linkId: 'L1', userId: 'u1', agent, cwd: null }).run();
+  const issue = (g) => noteIssuedGrantStmt(e.env, g, 'u1').run();
   assert.equal((await claim('Codex')).meta.changes, 1, 'A claims it');
   assert.equal((await claim('Codex')).meta.changes, 1, 'B too: neither holds access yet');
+  await issue('gA'); await issue('gB');
   assert.equal(await bindRunGrant(e.env, { bridgeId: 'b-new', linkId: 'L1', userId: 'u1', grantId: 'gA' }), 'ok');
   assert.equal(await bindRunGrant(e.env, { bridgeId: 'b-new', linkId: 'L1', userId: 'u1', grantId: 'gB' }), 'taken');
   assert.equal(e.row('b-new').grant_id, 'gA', 'the first one keeps its access');
@@ -180,4 +154,28 @@ test('two registrations of the same run at once: one binds its access, the other
   assert.equal(await bindRunGrant(e.env, { bridgeId: 'b-late', linkId: 'L2', userId: 'u1', grantId: 'gL' }), 'unlinked');
   assert.ok(e.revoked.includes('gL:u1'));
   assert.equal((await claimRunStmt(e.env, { bridgeId: 'b-later', linkId: 'L2', userId: 'u1', agent: 'x', cwd: null }).run()).meta.changes, 0, 'a disconnected machine claims nothing');
+});
+
+test('access issued to a run is a to-do until it is bound: a registration cut off, or one whose revoke failed, never leaks it', async () => {
+  const e = env(), T0 = Date.now();
+  const todo = () => e.env.DB.sql.prepare('SELECT grant_id FROM acp_grant_revokes ORDER BY grant_id').all().map((r) => r.grant_id);
+  // bound: the to-do goes in the same write
+  await claimRunStmt(e.env, { bridgeId: 'b-ok', linkId: 'L1', userId: 'u1', agent: 'x', cwd: null }).run();
+  await noteIssuedGrantStmt(e.env, 'g-ok', 'u1').run();
+  assert.equal(await bindRunGrant(e.env, { bridgeId: 'b-ok', linkId: 'L1', userId: 'u1', grantId: 'g-ok' }), 'ok');
+  assert.deepEqual(todo(), []);
+  // turned away while the store is down: the to-do stays, and the scheduler revokes it
+  await noteIssuedGrantStmt(e.env, 'g-lost', 'u1').run();
+  e.setOauth(true);
+  assert.equal(await bindRunGrant(e.env, { bridgeId: 'b-ok', linkId: 'L1', userId: 'u1', grantId: 'g-lost' }), 'taken');
+  // cut off before binding at all
+  await noteIssuedGrantStmt(e.env, 'g-cut', 'u1').run();
+  assert.deepEqual(todo(), ['g-cut', 'g-lost']);
+  e.setOauth(false);
+  assert.equal((await retryAcpRevokes(e.env)).grants, 0, 'a registration still in progress is given time to bind');
+  e.env.DB.sql.prepare('UPDATE acp_grant_revokes SET created_at = ?').run(T0 - UNBOUND_GRANT_MS - 1);
+  assert.equal((await retryAcpRevokes(e.env)).grants, 2);
+  assert.deepEqual(e.revoked.sort(), ['g-cut:u1', 'g-lost:u1']);
+  assert.deepEqual(todo(), []);
+  assert.equal(e.row('b-ok').grant_revoked_at, null, 'the bound run keeps its access');
 });

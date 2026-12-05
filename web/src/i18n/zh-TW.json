@@ -4942,10 +4942,5 @@
   "Wait until {names} finish starting, then send.": "等 {names} 啟動完成後再傳送。",
   "Could not end this agent's earlier access. Try again in a minute.": "無法結束這個智能體先前的存取權限，請一分鐘後再試。",
   "The machine is disconnected, but ending its agents' access has not finished. It is retried automatically: check again in a minute.": "這台電腦已中斷連線，但結束其智能體存取權限的操作尚未完成。系統會自動重試，請一分鐘後再查看。",
-  "Task limit is now {min} minutes": "任務時限現在是 {min} 分鐘",
-  "Keep it": "保持不變",
-  "Set back to {min} minutes": "改回 {min} 分鐘",
-  "Long tasks were being stopped at the old {from}-minute default, so this team's limit was raised to {min} minutes (24 hours). Tasks still stop when they show no sign of work for an hour. You can set it back, or to any value, in the team settings.": "長任務常在舊的 {from} 分鐘預設時限被中止，所以這個團隊的時限已提高到 {min} 分鐘（24 小時）。連續一小時沒有動靜的任務仍會被停止。你可以改回原值，或在團隊設定中改成任意值。",
-  "Long tasks used to be stopped at a 20-minute default, so this team's limit was raised to {min} minutes (24 hours). Tasks still stop when they show no sign of work for an hour. If you had chosen a shorter limit, set it again in the team settings.": "長任務過去常在 20 分鐘預設時限被中止，所以這個團隊的時限已提高到 {min} 分鐘（24 小時）。連續一小時沒有動靜的任務仍會被停止。如果你之前設定過更短的時限，請在團隊設定中重新設定。",
   "Use whole numbers: tasks 1 to 50, redos 0 to 5, minutes 2 to 1440, consult questions 1 to 60.": "請填寫整數：派單 1 到 50，返工 0 到 5，分鐘 2 到 1440，諮詢 1 到 60。"
 }

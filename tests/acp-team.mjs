@@ -1533,20 +1533,6 @@ test('long tasks: no short time limit; a task ends only when its agent shows no 
   assert.equal(t2.activeAt, undefined);
 });
 
-test('limits stored before the long-task change move to the new default once; a limit set after stays', () => {
-  const { team, l } = setup();
-  const t1 = T.dispatch(team, l, 'claude', { to: 'codex', task: 'x' }, NOW).task;
-  const old = JSON.parse(JSON.stringify(team));
-  delete old.limitsRev; old.limits.timeoutMin = 20; old.tasks[0].deadline = NOW + 20 * 60_000;
-  const back = T.loadTeam(old);
-  assert.equal(back.limits.timeoutMin, 1440);
-  assert.equal(back.tasks[0].deadline, NOW + 1440 * 60_000, 'an open task gets the new limit too');
-  assert.equal(back.limitsRev, T.LIMITS_REV);
-  T.configure(back, l, { op: 'limits', limits: { timeoutMin: 90 } }, NOW);
-  assert.equal(T.loadTeam(JSON.parse(JSON.stringify(back))).limits.timeoutMin, 90, 'the creator\'s own choice is kept');
-  assert.ok(t1);
-});
-
 test('steady output keeps a task alive across a hub restart: its activity is written every few minutes, not once', () => {
   for (const [label, every, alive] of [['every minute', 1, true], ['every 3 minutes', 3, true], ['silent', 0, false]]) {
     const { team, l } = setup();
@@ -1589,38 +1575,4 @@ test('only output in the task\'s own session counts as work on it: another sessi
   T.taskUpdate(team, 'gemini', { taskId: t2.id, status: 'running' }, NOW);
   T.taskActivity(team, 'gemini', NOW + 40 * 60_000, 's-any');
   assert.deepEqual(T.sweep(team, l, NOW + 61 * 60_000).tasks, []);
-});
-
-test('the long-task change moves only the old 20-minute default; a limit the creator chose stays', () => {
-  const { team } = setup();
-  const old = (min) => { const o = JSON.parse(JSON.stringify(team)); delete o.limitsRev; o.limits.timeoutMin = min; return T.loadTeam(o).limits.timeoutMin; };
-  assert.equal(old(20), 1440);
-  assert.equal(old(90), 90);
-  assert.equal(old(120), 120);
-  assert.equal(old(2), 2);
-});
-
-test('a team whose task limit the long-task change moved is told so, with the way back, until the creator chooses', () => {
-  const { team, l } = setup();
-  const load = (rev, min, extra = {}) => { const o = JSON.parse(JSON.stringify(team)); if (rev === undefined) delete o.limitsRev; else o.limitsRev = rev; o.limits.timeoutMin = min; Object.assign(o, extra); return T.loadTeam(o); };
-  const moved = load(undefined, 20);
-  assert.equal(moved.limits.timeoutMin, 1440);
-  assert.equal(moved.limitsNotice.from, 20, 'it says what the limit was');
-  assert.equal(T.view('p', moved, l).limitsNotice.from, 20, 'and the page sees it');
-  assert.equal(load(undefined, 90).limitsNotice, undefined, 'a limit the creator chose was not moved: nothing to say');
-  // moved by the earlier release, which did not say so: told now, without claiming what it was
-  const rev2 = load(2, 1440);
-  assert.deepEqual([rev2.limits.timeoutMin, rev2.limitsNotice.from], [1440, null]);
-  assert.equal(load(2, 90).limitsNotice, undefined);
-  assert.equal(load(3, 1440).limitsNotice, undefined, 'a team already on this release is not told again');
-  // saved and loaded again it stays, until the creator keeps the limit or sets one
-  const again = T.loadTeam(JSON.parse(JSON.stringify(moved)));
-  assert.equal(again.limitsNotice.from, 20);
-  assert.equal(T.configure(again, l, { op: 'limits_seen' }, NOW), true);
-  assert.equal(again.limitsNotice, undefined);
-  assert.equal(T.loadTeam(JSON.parse(JSON.stringify(again))).limitsNotice, undefined, 'dismissed for good');
-  const back = T.loadTeam(JSON.parse(JSON.stringify(moved)));
-  assert.equal(T.configure(back, l, { op: 'limits', limits: { ...back.limits, timeoutMin: 20 } }, NOW), true);
-  assert.equal(back.limits.timeoutMin, 20); assert.equal(back.limitsNotice, undefined);
-  assert.equal(T.loadTeam(JSON.parse(JSON.stringify(back))).limits.timeoutMin, 20, 'set back, it is not moved again');
 });
