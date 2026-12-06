@@ -103,6 +103,7 @@ async function through(bytes, stream) { return new Uint8Array(await new Response
  * bundle root, resolved against the page's folder.
  */
 export function pinnedScripts(pages) {
+  /** @type {Set<string> & { tooDeep?: boolean }} */
   const out = new Set();
   // resolved as the browser resolves them: the document's <base href>, then the page's address (src/html-scan.js); an
   // iframe's srcdoc page counts from its parent's base, and its own tags pin files just the same
@@ -114,7 +115,7 @@ export function pinnedScripts(pages) {
       out.add(p + '.gz');   // a precompressed twin is served for the same URL
       out.add(p + '.br');
     }
-    if (depth >= 3) return;
+    if (depth >= MAX_FRAME_DEPTH) { if (els.some((e) => e.tag === 'iframe' && Object.prototype.hasOwnProperty.call(e.attrs, 'srcdoc'))) out.tooDeep = true; return; }
     const inner = docBase(base, els);
     if (inner == null) return;
     for (const e of els) if (e.tag === 'iframe' && Object.prototype.hasOwnProperty.call(e.attrs, 'srcdoc')) walk(inner, scanHtml(e.attrs.srcdoc), depth + 1);
@@ -124,105 +125,71 @@ export function pinnedScripts(pages) {
 }
 
 /**
- * Whether code sets an integrity hash at run time, which pins a file no page names. Read from the syntax tree:
- *   - el.setAttribute('integrity', v), el.integrity = v, el['integrity'] = v: an explicit integrity set on something
- *     the code got in any way (createElement, createElementNS, a template's clone, another module's factory), so it
- *     counts whatever the element, unless v can only be a number or a flag;
- *   - an "integrity" property in an object literal ({ integrity }, { integrity: h }): when its value is a string, or
- *     the object goes to fetch, new Request or Object.assign (directly or through a variable), or the same file makes
- *     a request or an element and the value cannot be worked out.
- * A value is worked out through the file's own constants (const stats = { hp: 90 }; { integrity: stats.hp } is a
- * number), so game state is not taken for a hash. Text without the word is not parsed at all; code that does not parse,
- * with the word in it, counts: nothing is changed on a guess.
+ * Where code may set an integrity hash at run time, which pins a file no page names: null when it provably cannot,
+ * else { line, what }. The default is to keep: every use of an "integrity" property, attribute or key must be one
+ * that can only give a number or a flag, or the version keeps its bytes. Allowed, and nothing else:
+ *   - reading it (hull.integrity > 0, show(hull.integrity));
+ *   - setting it to a constant number, flag or nothing ({ integrity: 90 }, hull.integrity = false), to arithmetic
+ *     (hull.integrity = hull.integrity - dmg, hull.integrity -= 5: always a number), a comparison or a negation;
+ *   - a variable of that name, used only as a variable.
+ * Anything else counts, wherever the element, the request or the value comes from: a string ("intact" is not a hash,
+ * but nothing tells it apart from one), a variable or a parameter (it may hold a hash however it is assigned), a
+ * key held as a string ("integrity" alone), code that does not parse. Text without the word is not parsed at all.
  */
-export function setsIntegrityAtRunTime(text) {
+export function integrityUse(text) {
   text = String(text || '');
-  if (!/integrity/i.test(text)) return false;
+  if (!/integrity/i.test(text)) return null;
   let ast = null;
   for (const sourceType of ['module', 'script']) {
-    try { ast = parse(text, { ecmaVersion: 'latest', sourceType, allowHashBang: true, allowReturnOutsideFunction: sourceType === 'script', allowAwaitOutsideFunction: sourceType === 'module' }); break; } catch { /* the other */ }
+    try { ast = parse(text, { ecmaVersion: 'latest', sourceType, locations: true, allowHashBang: true, allowReturnOutsideFunction: sourceType === 'script', allowAwaitOutsideFunction: sourceType === 'module' }); break; } catch { /* the other */ }
   }
-  if (!ast) return true;
-  const named = (k) => k && ((k.type === 'Identifier' && k.name === 'integrity') || (k.type === 'Literal' && k.value === 'integrity'));
-  const nodes = [], decls = new Map();   // every node; a name's initial values, wherever declared
+  if (!ast) return { line: 0, what: 'code that does not parse mentions integrity' };
+  const named = (k) => k && ((k.type === 'Identifier' && /^integrity$/i.test(k.name)) || (k.type === 'Literal' && typeof k.value === 'string' && /^integrity$/i.test(k.value)));
+  // a value that can only be a number, a flag or nothing, whatever the variables in it hold
+  const constant = (v) => {
+    if (!v) return true;
+    switch (v.type) {
+      case 'Literal': return typeof v.value !== 'string' && !v.regex;
+      case 'Identifier': return v.name === 'undefined' || v.name === 'NaN' || v.name === 'Infinity';
+      case 'UnaryExpression': return v.operator !== 'typeof';
+      case 'UpdateExpression': return true;
+      case 'BinaryExpression': return v.operator === '+' ? constant(v.left) && constant(v.right) : true;   // + of a string is a string
+      case 'LogicalExpression': return constant(v.left) && constant(v.right);
+      case 'ConditionalExpression': return constant(v.consequent) && constant(v.alternate);
+      default: return false;
+    }
+  };
+  const NUMERIC_OPS = new Set(['-=', '*=', '/=', '%=', '**=', '|=', '&=', '^=', '<<=', '>>=', '>>>=']);
+  const at = (n, what) => ({ line: n.loc ? n.loc.start.line : 0, what: `${what}: ${text.slice(n.start, Math.min(n.end, n.start + 80))}` });
+  // the string-literal nodes that are a property key or a member name, handled with their property or member
+  const keys = new Set();
+  const nodes = [];
   for (const stack = [ast]; stack.length;) {
     const n = stack.pop();
     if (!n || typeof n !== 'object') continue;
     if (n.type) nodes.push(n);
-    if (n.type === 'VariableDeclarator' && n.id.type === 'Identifier') { const l = decls.get(n.id.name) || []; l.push(n.init); decls.set(n.id.name, l); }
-    for (const k in n) { if (k === 'type' || k === 'start' || k === 'end') continue; const v = n[k]; if (v && typeof v === 'object') stack.push(v); }
+    if (n.type === 'Property' && n.key) keys.add(n.key);
+    if (n.type === 'MemberExpression' && n.property) keys.add(n.property);
+    for (const k in n) { if (k === 'type' || k === 'start' || k === 'end' || k === 'loc') continue; const v = n[k]; if (v && typeof v === 'object') stack.push(v); }
   }
-  // what a value can be: 'num' (a number, a flag or nothing: never a hash), 'str' (a string), '?' (cannot be worked out)
-  const kind = (v, depth = 0) => {
-    if (!v) return 'num';
-    if (depth > 8) return '?';
-    switch (v.type) {
-      case 'Literal': return typeof v.value === 'string' ? 'str' : v.regex ? '?' : 'num';
-      case 'TemplateLiteral': return 'str';
-      case 'UnaryExpression': return v.operator === 'typeof' ? 'str' : 'num';
-      case 'UpdateExpression': return 'num';
-      case 'BinaryExpression': {
-        if (v.operator !== '+') return 'num';
-        const l = kind(v.left, depth + 1), r = kind(v.right, depth + 1);
-        return l === 'num' && r === 'num' ? 'num' : l === 'str' || r === 'str' ? 'str' : '?';
-      }
-      case 'LogicalExpression': case 'ConditionalExpression': {
-        const ks = (v.type === 'LogicalExpression' ? [v.left, v.right] : [v.consequent, v.alternate]).map((x) => kind(x, depth + 1));
-        return ks.every((k) => k === 'num') ? 'num' : ks.includes('str') ? 'str' : '?';
-      }
-      case 'CallExpression': return v.callee.type === 'MemberExpression' && v.callee.object.type === 'Identifier' && v.callee.object.name === 'Math' ? 'num' : '?';
-      case 'Identifier': {
-        const l = decls.get(v.name);
-        if (!l) return v.name === 'undefined' || v.name === 'NaN' || v.name === 'Infinity' ? 'num' : '?';
-        const ks = l.map((x) => kind(x, depth + 1));
-        return ks.every((k) => k === 'num') ? 'num' : ks.includes('str') ? 'str' : '?';
-      }
-      case 'MemberExpression': {
-        // stats.hp where const stats = { hp: 90 }
-        if (v.computed || v.object.type !== 'Identifier' || !decls.has(v.object.name)) return '?';
-        const ks = decls.get(v.object.name).map((init) => {
-          if (!init || init.type !== 'ObjectExpression') return '?';
-          const p = init.properties.find((q) => q.type === 'Property' && !q.computed && (q.key.name || q.key.value) === v.property.name);
-          return p ? kind(p.value, depth + 1) : '?';
-        });
-        return ks.every((k) => k === 'num') ? 'num' : ks.includes('str') ? 'str' : '?';
-      }
-      default: return '?';
-    }
-  };
-  const callName = (c) => c && (c.type === 'MemberExpression' ? (c.property && (c.property.name || c.property.value)) : c.name);
-  const REQUEST = new Set(['fetch', 'assign', 'importScripts']);
-  // objects and variables handed to a request or Object.assign
-  const handed = new Set(), handedNames = new Set();
-  let makes = false;
+  nodes.sort((x, y) => x.start - y.start);
   for (const n of nodes) {
-    const isCall = n.type === 'CallExpression', isReq = n.type === 'NewExpression' && n.callee && n.callee.name === 'Request';
-    if (n.type === 'ImportExpression' || isReq) makes = true;
-    if (isCall && /^(?:fetch|importScripts|createElement|createElementNS|cloneNode|importNode)$/.test(String(callName(n.callee)))) makes = true;
-    if ((isCall && REQUEST.has(callName(n.callee))) || isReq) for (const a of n.arguments || []) { if (a.type === 'ObjectExpression') handed.add(a); if (a.type === 'Identifier') handedNames.add(a.name); }
-  }
-  for (const n of nodes) {
-    if (n.type === 'CallExpression' && callName(n.callee) === 'setAttribute') {
+    // { integrity: v }, { integrity }
+    if (n.type === 'Property' && named(n.key) && !constant(n.value)) return at(n, 'an "integrity" set to a value that is not a constant number or flag');
+    // x.integrity = v, x['integrity'] = v
+    if (n.type === 'AssignmentExpression' && n.left.type === 'MemberExpression' && named(n.left.property) && !NUMERIC_OPS.has(n.operator) && !constant(n.right)) return at(n, 'an "integrity" set to a value that is not a constant number or flag');
+    // el.setAttribute('integrity', v), and any other call that names the attribute with a value that is not constant
+    if (n.type === 'CallExpression') {
       const [k, v] = n.arguments || [];
-      if (k && k.type === 'Literal' && String(k.value).toLowerCase() === 'integrity' && kind(v) !== 'num') return true;
+      if (k && named(k) && !keys.has(k) && !constant(v)) return at(n, 'the "integrity" attribute set to a value that is not a constant number or flag');
     }
-    if (n.type === 'AssignmentExpression' && n.left.type === 'MemberExpression' && named(n.left.property)) {
-      const numeric = ['-=', '*=', '/=', '%=', '**=', '|=', '&=', '^=', '<<=', '>>=', '>>>='].includes(n.operator) || kind(n.right) === 'num';
-      if (!numeric) return true;
-    }
+    // "integrity" held as a key anywhere else ([k, v] lists, el[name] = …): what it sets cannot be followed
+    if (n.type === 'Literal' && named(n) && !keys.has(n) && !nodes.some((c) => c.type === 'CallExpression' && c.arguments && c.arguments[0] === n)) return at(n, 'the name "integrity" held as a string');
   }
-  for (const n of nodes) {
-    if (n.type !== 'ObjectExpression') continue;
-    const p = n.properties.find((q) => q.type === 'Property' && !q.computed && named(q.key));
-    if (!p) continue;
-    const k = kind(p.value);
-    if (k === 'num') continue;
-    if (k === 'str' || handed.has(n) || makes) return true;
-  }
-  // an object with an integrity property stored in a variable that goes to a request
-  for (const [name, inits] of decls) if (handedNames.has(name) && inits.some((i) => i && i.type === 'ObjectExpression' && i.properties.some((q) => q.type === 'Property' && !q.computed && named(q.key) && kind(q.value) !== 'num'))) return true;
-  return false;
+  return null;
 }
+/** Whether code may set an integrity hash at run time (integrityUse). */
+export function setsIntegrityAtRunTime(text) { return integrityUse(text) != null; }
 
 /**
  * gcp.json "publish": { "keep": ["levels/*.js", "boot.js", "levels/**\u002f*.js"] }: files players get byte for byte.
@@ -398,7 +365,7 @@ export const scanned = (files) => files.filter((f) => textKind(f.path) && !/^ser
 
 /** The code a file runs, piece by piece: a script's text; a page's own inline scripts, its data: scripts, and the
     scripts of its srcdoc and data: iframe pages, a few levels deep. */
-function codeRun(path, text, depth = 0) {
+function codeRun(path, text, depth = 0, flags = {}) {
   if (textKind(path) !== 'html') return [text];
   const out = [];
   for (const e of scanHtml(text)) {
@@ -409,14 +376,17 @@ function codeRun(path, text, depth = 0) {
       const k = scriptKind(e.attrs);
       if (k === 'classic' || k === 'module') out.push(e.body ? e.body.text : e.open || '');
     }
-    if (e.tag === 'iframe' && depth < 3) {
+    if (e.tag === 'iframe') {
       const sub = Object.prototype.hasOwnProperty.call(e.attrs, 'srcdoc') ? e.attrs.srcdoc : dataUrlText(e.attrs.src);
-      if (sub != null) out.push(...codeRun('x.html', sub, depth + 1));
+      if (sub != null && depth >= MAX_FRAME_DEPTH) flags.tooDeep = true;
+      else if (sub != null) out.push(...codeRun('x.html', sub, depth + 1, flags));
     }
   }
   return out;
 }
 
+// srcdoc and data: frame pages are read this many levels deep; a page that nests deeper keeps every file as uploaded
+export const MAX_FRAME_DEPTH = 8;
 const KEEP_TEXT = 16 * 1024 * 1024;   // texts the plan holds for the build to reuse; past it the build reads again
 
 /**
@@ -468,33 +438,43 @@ export async function planPlayerCopies(files, readText, opts = {}) {
   if (unread.length) {
     const why = `left as uploaded: ${unread[0]}${unread.length > 1 ? ` and ${unread.length - 1} more` : ''} could not be read for integrity hashes (over ${MAX_SCAN_FILE / 1024 / 1024} MB once inflated, or not valid)`;
     for (const f of list) kept.push({ path: f.path, why });
-    return { work, skipped, kept, unread, runtime: '', runtimeWhy: '', keepUnmatched };
+    return { work, skipped, kept, unread, unreadWhy: `could not be read (over ${MAX_SCAN_FILE / 1024 / 1024} MB once inflated, or not valid)`, runtime: '', runtimeWhy: '', keepUnmatched };
   }
   const hashed = pinnedScripts(pages);
+  if (hashed.tooDeep) {
+    // a srcdoc page deeper than the build reads may pin files with its own tags: nothing is changed
+    const deep = pages.filter((p) => pinnedScripts([p]).tooDeep).map((p) => p.file);
+    const why = `left as uploaded: ${deep[0]} nests iframe srcdoc pages more than ${MAX_FRAME_DEPTH} deep, too deep to read for the integrity hashes they declare`;
+    for (const f of list) kept.push({ path: f.path, why });
+    return { work, skipped, kept, unread: deep, unreadWhy: `nests iframe srcdoc pages more than ${MAX_FRAME_DEPTH} deep, too deep to read`, runtime: '', runtimeWhy: '', keepUnmatched };
+  }
   const pinned = { has: (p) => hashed.has(p) || keepHas(p), why: (p) => (hashed.has(p) ? 'pinned by an integrity hash' : 'kept as uploaded by gcp.json publish.keep') };
   // Code that sets integrity hashes at run time pins files no page names (setsIntegrityAtRunTime). Each piece of code the
   // game runs is read: every script, a page's own inline scripts, its data: scripts and its srcdoc pages' scripts. A
   // script that cannot be read could be such a loader, so it counts as one.
   let runtime = '', runtimeWhy = '';
   if (!keepList.length || keepUnmatched.length) {
-    let pinsAt = '', unreadable = '';
+    let pinsAt = '', unreadable = '', use = { line: 0, what: '' };
     for (const f of list) {
       if (textKind(f.path) === 'css') continue;
       const text = await get(f);
       if (text == null) { if (!unreadable && tooLarge.has(f.path)) unreadable = f.path; continue; }
-      if (!pinsAt && codeRun(f.path, text).some((code) => setsIntegrityAtRunTime(code))) pinsAt = f.path;
+      if (pinsAt) continue;
+      const flags = {};
+      for (const code of codeRun(f.path, text, 0, flags)) { const u = integrityUse(code); if (u) { pinsAt = f.path; use = u; break; } }
+      if (!pinsAt && flags.tooDeep) { pinsAt = f.path; use = { line: 0, what: `frame pages nested more than ${MAX_FRAME_DEPTH} deep, not read` }; }
     }
-    if (pinsAt) { runtime = pinsAt; runtimeWhy = `${pinsAt} sets integrity hashes at run time`; }
+    if (pinsAt) { runtime = pinsAt; runtimeWhy = `${pinsAt}${use.line && textKind(pinsAt) !== 'html' ? ` (line ${use.line})` : ''} may set an integrity hash at run time (${use.what})`; }
     else if (unreadable) { runtime = unreadable; runtimeWhy = `${unreadable} is too large to read (over ${MAX_SCAN_FILE / 1024 / 1024} MB once inflated, or past the ${MAX_SCAN_TOTAL / 1024 / 1024} MB one version reads) to see whether it sets integrity hashes at run time`; }
   }
   if (runtime) {
-    const why = `left as uploaded: ${runtimeWhy}, so the files it pins cannot be known. List them in gcp.json "publish": { "keep": [...] }, and rebuild without inline source maps`;
+    const why = `left as uploaded: ${runtimeWhy}, so which files must keep their bytes cannot be known. List them in gcp.json "publish": { "keep": [...] }; if it is the game's own state, not a hash, give it another name; and rebuild without inline source maps`;
     for (const f of list) {
       const text = await get(f);
       if (text == null) kept.push({ path: f.path, why: `${why} (too large to check)` });
       else if (cleanInlineMaps(text, textKind(f.path)).found) kept.push({ path: f.path, why });
     }
-    return { work, skipped, kept, unread, runtime, runtimeWhy, keepUnmatched };
+    return { work, skipped, kept, unread, unreadWhy: '', runtime, runtimeWhy, keepUnmatched };
   }
   const want = new Set(minify ? candidates(files).map((f) => f.path) : []);
   for (const f of list) {
@@ -526,7 +506,7 @@ export async function planPlayerCopies(files, readText, opts = {}) {
     }
     if (candidate || cleaned != null) work.push({ path: f.path, size: f.size, text: cache.has(f.path) ? text : null, cleaned, minify: candidate });
   }
-  return { work, skipped, kept, unread, runtime, runtimeWhy, keepUnmatched };
+  return { work, skipped, kept, unread, unreadWhy: '', runtime, runtimeWhy, keepUnmatched };
 }
 
 /** A file's text from its bytes, a .gz or .br inflated: null when missing or not valid; a RangeError past MAX_SCAN_FILE. */

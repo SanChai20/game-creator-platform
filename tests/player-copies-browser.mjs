@@ -49,6 +49,11 @@ const GAMES = {
   loaderns: { 'index.html': '<!doctype html><html><head></head><body><script src="loader.js"></script></body></html>', 'loader.js': `const tag = document.createElementNS("http://www.w3.org/1999/xhtml", "script"); tag.integrity = "${sri(main)}"; tag.src = "levels/1.js"; document.body.append(tag);\n`, 'levels/1.js': main },
   // the level pinned by a static hash on a tag inside an iframe srcdoc page (it runs in the frame and reports to the page)
   srcdocpin: { 'index.html': `<!doctype html><html><head></head><body><iframe srcdoc="${`<script src="levels/1.js" integrity="${sri(frameMain)}"></script>`.replaceAll('"', '&quot;')}"></iframe></body></html>`, 'levels/1.js': frameMain },
+  // a hash assigned later, in a field filled at start, through a parameter, and request options built in another module
+  loaderlater: { 'index.html': '<!doctype html><html><head></head><body><script src="loader.js"></script></body></html>', 'loader.js': `let checksum; checksum = "${sri(main)}"; const tag = document.createElement("script"); tag.src = "levels/1.js"; tag.integrity = checksum; document.body.append(tag);\n`, 'levels/1.js': main },
+  loaderfield: { 'index.html': '<!doctype html><html><head></head><body><script src="loader.js"></script></body></html>', 'loader.js': `const buildInfo = { checksum: null }; buildInfo.checksum = "${sri(main)}"; const tag = document.createElement("script"); tag.src = "levels/1.js"; tag.setAttribute("integrity", buildInfo.checksum); document.body.append(tag);\n`, 'levels/1.js': main },
+  loaderparam: { 'index.html': '<!doctype html><html><head></head><body><script src="loader.js"></script></body></html>', 'loader.js': `function health() { const checksum = 0; return checksum; } function start(checksum) { const tag = document.createElement("script"); tag.src = "levels/1.js"; tag.integrity = checksum; document.body.append(tag); } start("${sri(main)}");\n`, 'levels/1.js': main },
+  loaderoptions: { 'index.html': '<!doctype html><html><head></head><body><script src="factory.js"></script><script src="loader.js"></script></body></html>', 'factory.js': 'function levelOptions(checksum) { return { integrity: checksum }; }\n', 'loader.js': `fetch("levels/1.js", levelOptions("${sri(main)}")).then((r) => r.text()).then((t) => { const s = document.createElement("script"); s.textContent = t; document.body.append(s); });\n`, 'levels/1.js': main },
   loaderkeep: { 'index.html': '<!doctype html><html><head></head><body><script src="loader.js"></script></body></html>', 'loader.js': `const s = document.createElement("script"); s.src = "levels/1.js"; s.integrity = "${sri(main)}"; document.body.append(s);\n${MAP}\n`, 'levels/1.js': main, keep: ['levels/*.js'] },
   // a help <template> with a <base> of its own: the main script resolves against the page
   template: { 'index.html': `<!doctype html><html><head></head><body><template id="help"><base href="help/"><p>Help</p></template><script src="main.js" integrity="${sri(main)}"></script></body></html>`, 'main.js': main, 'help/main.js': `${MAP}\n` },
@@ -139,7 +144,7 @@ await check('what the build reports matches what players get', async () => {
   assert.deepEqual(BUILT.loader.r.made, []);
   assert.ok(BUILT.loader.r.kept.some((k) => k.path === 'loader.js' && /run time/.test(k.why)));
   assert.ok(!BUILT.loaderkeep.copies['levels/1.js'] && BUILT.loaderkeep.copies['loader.js']);
-  for (const g of ['loaderopts', 'loadersplit', 'loadertemplate', 'loaderns']) assert.ok(BUILT[g].r.runtimeIntegrity && !BUILT[g].copies['levels/1.js'], g);
+  for (const g of ['loaderopts', 'loadersplit', 'loadertemplate', 'loaderns', 'loaderlater', 'loaderfield', 'loaderparam', 'loaderoptions']) assert.ok(BUILT[g].r.runtimeIntegrity && !BUILT[g].copies['levels/1.js'], g);
   assert.ok(!BUILT.srcdocpin.copies['levels/1.js'] && BUILT.srcdocpin.r.kept.some((k) => k.path === 'levels/1.js' && /integrity hash/.test(k.why)));
   assert.deepEqual(BUILT.loaderbr.r.made, []);
   assert.ok(BUILT.loaderbr.r.runtimeIntegrity === 'loader.js.br' && BUILT.loaderbr.r.kept.some((k) => k.path === 'levels/1.js'));
