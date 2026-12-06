@@ -39,7 +39,7 @@ run(async (boot) => {
     if (a.run.over) {
       // the server paid this run in the same step that ended it, from the run it played: nothing to claim, nothing to lose
       S.paid = a.paid;
-      S.note = `Run over. The server paid ${a.paid} coins.`;
+      S.note = a.paid === 0 && a.paid_runs_left === 0 ? 'Run over. Today\'s paid runs are used up: this one counts for the board only.' : `Run over. The server paid ${a.paid} coins.`;
       if (G) G.gameOver({ outcome: a.run.lives > 0 ? 'win' : 'lose', score: a.run.score });
     }
   });

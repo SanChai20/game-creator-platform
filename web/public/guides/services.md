@@ -205,7 +205,7 @@ await GCP.leaderboard.submit('time', 42.5, 'asc');           // keeps each playe
 const rows = await GCP.leaderboard.top('time', 10, 'asc');   // [{ name, score, me }], 1 to 100 rows
 ```
 
-Board names are yours (up to 40 characters), so per-level or per-season boards are just names. `game_data {action: "leaderboard"}` reads one and `clear_leaderboard` resets it. Scores sent from the page can be forged by a determined player: for boards that matter, check the run in server code and keep the trusted score there.
+Board names are yours (up to 40 characters), so per-level or per-season boards are just names. `game_data {action: "leaderboard"}` reads one and `clear_leaderboard` resets it. Scores sent from the page can be forged with one request (answered `verified: false`). For boards that matter, play the run in server code and submit from there with `env.leaderboard.submit(board, score)`, and list the board in `gcp.json` `"services": { "server_only": { "boards": [...] } }` (or `"trusted": true` for every board, stat and achievement): the page's writes to it are refused, `top` answers `rows.verified === true`, and only such boards can be the platform's daily challenge. The same goes for stats (`env.stats`) and achievements (`env.achievements.unlock`). See [saves](saves.md), "Leaderboards".
 
 ## Realtime multiplayer rooms
 

@@ -34,12 +34,18 @@ const rt = await import(pathToFileURL(join(dir, 'game-worker.js')).href);
 const rules = await import(pathToFileURL(join(dir, 'server/rules.js')).href);
 
 function game() {
-  const db = d1(), calls = [];
+  const db = d1(), calls = [], boards = [];
   const env = {
     PREFIX: 'v/', GAME_ID: 'game01', SLUG: 'doors', VERSION: '1', ENV: 'live', PLAY_KEY: 'k', STORE_KEY: 'sk', PLATFORM: 'https://p',
     FILES: { get: async () => null },
     // the platform's server-store endpoint, answered by the real store code
     __testFetch: async (url, init) => {
+      if (String(url) === 'https://p/api/rt/server-call') return new Response(null, { status: 204 });   // under the per-player limit
+      if (String(url) === 'https://p/api/rt/server-services') {
+        // the platform's server-only leaderboard: the player is the one whose request it is (x-gcp-play)
+        const b = JSON.parse(init.body); boards.push({ ...b, caller: !!init.headers['x-gcp-play'] });
+        return Response.json({ ok: true, best: b.score, verified: true });
+      }
       assert.equal(String(url), 'https://p/api/rt/server-store');
       const b = JSON.parse(init.body); calls.push(b);
       try { return Response.json(await serverStoreOp(db, 'game01', 'live', b)); } catch (e) { return Response.json({ error: e.message }, { status: e.status || 500 }); }
@@ -52,12 +58,13 @@ function game() {
     const r = await rt.handle(new Request(`https://g.example/api/${path}`, { method: 'POST', headers, body: JSON.stringify(body || {}) }), env, {});
     return { status: r.status, body: await r.json() };
   };
-  return { db, env, api, calls, token };
+  return { db, env, api, calls, token, boards };
 }
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function playOut(api, u, pickDoor = () => 0) {
   let s = (await api(u, 'run/start')).body;
+  assert.ok(s.run, JSON.stringify(s));
   while (!s.run.over) { await pause(rules.MIN_PICK_MS + 10); s = (await api(u, 'run/pick', { run: s.run.id, round: s.run.round, door: pickDoor(s.run.round) })).body; }
   return s;
 }
@@ -92,11 +99,13 @@ test('a dropped connection before the reward, a lost answer or a new run started
   const retries = await Promise.all([api('u_bob', 'run/pick', last), api('u_bob', 'run/pick', last)]);
   for (const r of retries) { assert.equal(r.status, 200); assert.equal(r.body.paid, due); assert.equal(r.body.coins, due); }
   // a new run started before asking about the old one: the old run is still paid once, with its receipt
+  await pause(rules.START_GAP_MS);
   const s2 = (await api('u_bob', 'run/start')).body;
   assert.equal(s2.coins, due);
   const old = await api('u_bob', 'run/finish', { run: s.run.id });
   assert.equal(old.status, 200); assert.equal(old.body.paid, due); assert.equal(old.body.coins, due);
   // the second run adds its own reward once
+  await pause(rules.START_GAP_MS);
   const s3 = await playOut(api, 'u_bob', (r) => r % 3);
   assert.equal(s3.coins, due + s3.paid);
   assert.equal((await api('u_bob', 'wallet')).body.coins, due + s3.paid);
@@ -130,7 +139,10 @@ test('moves are checked: out of turn, a door that does not exist, too fast, an o
   const again = await api('u_c', 'run/pick', { run: s.run.id, round: 0, door: 1 });
   assert.deepEqual(again.body, one.body, 'the same pick sent twice is answered, not played twice');
   assert.equal((await api('u_c', 'run/pick', { run: s.run.id, round: 0, door: 2 })).status, 409, 'a different door for a round already played');
-  const old = s.run.id; const s2 = (await api('u_c', 'run/start')).body;
+  const old = s.run.id;
+  assert.equal((await api('u_c', 'run/start')).status, 409, 'a new run straight after the last one: a script rerolling');
+  await pause(rules.START_GAP_MS);
+  const s2 = (await api('u_c', 'run/start')).body;
   assert.notEqual(s2.run.id, old);
   await pause(rules.MIN_PICK_MS + 10);
   assert.equal((await api('u_c', 'run/pick', { run: old, round: 1, door: 0 })).status, 409, 'an abandoned run cannot be played on');
@@ -163,4 +175,25 @@ test('outcomes come from the hidden seed: one trap per round, the same door alwa
     assert.equal(kinds.filter((k) => k === 'trap').length, 1, `${seed}/${r}`);
     assert.deepEqual([0, 1, 2].map((d) => rules.roll(seed, r, d).kind), kinds);
   }
+});
+
+test('a finished run goes on the server-only board from server code; the page cannot post a score at all', async () => {
+  const { api, boards } = game();
+  const s = await playOut(api, 'u_f');
+  assert.deepEqual(boards.map((b) => [b.op, b.board, b.score, b.player, b.caller]), [['score', 'best', s.run.score, '', true]]);
+  const declared = JSON.parse(readFileSync(new URL('gcp.json', tpl), 'utf8'));
+  assert.deepEqual(declared.services, { trusted: true }, 'the template declares every board server-only');
+});
+
+test('a script farming runs: one start per gap, and coins for a limited number of runs a day', async () => {
+  const { api, db } = game();
+  assert.equal((await api('u_g', 'run/start')).status, 200);
+  assert.equal((await api('u_g', 'run/start')).status, 409);
+  // the day's paid runs used up (as the server keeps them in the player's record): the next run pays nothing
+  const stored = (await serverStoreOp(db, 'game01', 'live', { op: 'get', key: 'server:progress', player: 'u_g' })).value;
+  stored.today = { day: new Date().toISOString().slice(0, 10), paid: rules.PAID_RUNS_PER_DAY };
+  await serverStoreOp(db, 'game01', 'live', { op: 'set', key: 'server:progress', value: stored, player: 'u_g' });
+  await pause(rules.START_GAP_MS);
+  const s = await playOut(api, 'u_g');
+  assert.equal(s.paid, 0); assert.equal(s.coins, 0); assert.equal(s.paid_runs_left, 0);
 });
