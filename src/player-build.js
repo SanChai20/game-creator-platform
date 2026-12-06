@@ -23,6 +23,12 @@ import { cspPinsInline, dataUrlText, docBase, inlineCode, integrityRefs, resolve
     (src/runtime/game-worker.js, DEBUG_MAP) keeps a copy of this pattern; tests/player-build.mjs checks they agree. */
 export const DEBUG_MAP = /\.(?:m?js|cjs|css)\.map(?:\.(?:gz|br))?$/i;
 export const isDebugMap = (path) => DEBUG_MAP.test(String(path || ''));
+/** A file under the bundle's server/ folder, which the game Worker never serves (src/runtime/game-worker.js, isServerPath). */
+export function isServerPath(path) {
+  const parts = [];
+  for (const seg of String(path).split('/')) { if (!seg || seg === '.') continue; if (seg === '..') parts.pop(); else parts.push(seg); }
+  return parts[0] === 'server';
+}
 
 export const playerKey = (pid, n, path) => `pv/${pid}/${n}/${path}`;
 export const MAX_FILE = 3 * 1024 * 1024;      // a larger script is a library or an engine build: left as it is
@@ -405,19 +411,69 @@ async function digestsOf(bytes) {
   for (const algo of ['SHA-256', 'SHA-384', 'SHA-512']) out.push(b64(new Uint8Array(await crypto.subtle.digest(algo, bytes))));
   return out;
 }
-/** Digests written in some bytes, as base64 or base64url, alone or after "sha384-", also inside JSON escapes (\/, \u002B). */
-function digestsIn(bytes, want, onHit) {
+/** Digests written in some bytes, as base64 or base64url, alone or after "sha384-", also inside JSON escapes (\/,
+    \u002B) and URL escapes (%2B), in UTF-16 text (searched again without its zero bytes), and inside base64 data: URLs
+    (decoded and searched in turn, a few levels deep). budget.left is what may still be searched, in bytes: every view
+    and every decoded data: URL is charged; past it a RangeError, and the plan leaves every file as uploaded. */
+function digestsIn(bytes, want, onHit, budget, depth = 0) {
+  charge(budget, bytes.length);
+  searchView(bytes, want, onHit);
+  if (bytes.includes(0)) {
+    // UTF-16 (either byte order, with or without a BOM): the digest's ASCII letters sit between zero bytes
+    charge(budget, bytes.length);
+    const text = bytes.filter((b) => b !== 0);
+    searchView(text, want, onHit);
+    if (depth < MAX_DATA_DEPTH) dataUrlBodies(text, (body) => digestsIn(body, want, onHit, budget, depth + 1));
+  }
+  if (depth < MAX_DATA_DEPTH) dataUrlBodies(bytes, (body) => digestsIn(body, want, onHit, budget, depth + 1));
+}
+const MAX_DATA_DEPTH = 4;
+function charge(budget, n) { budget.left -= n; if (budget.left < 0) throw new RangeError(); }
+function searchView(bytes, want, onHit) {
   const STEP = 4 * 1024 * 1024, OVERLAP = 1024;
   for (let at = 0; at < bytes.length; at += STEP) {
     let view = '';
     const end = Math.min(bytes.length, at + STEP + OVERLAP);
     for (let i = at; i < end; i += 8192) view += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, Math.min(end, i + 8192))));
-    // the text a JSON or JavaScript string reader would give: \/ is /, \u002b is +
-    view = view.replace(/\\u00([0-7][0-9a-fA-F])/g, (_, h) => String.fromCharCode(parseInt(h, 16))).replace(/\\([/+=])/g, '$1');
+    // the text a JSON or JavaScript string reader would give (\/ is /, \u002b is +), and a URL decoder (%2B is +)
+    view = view.replace(/\\u00([0-7][0-9a-fA-F])/g, (_, h) => String.fromCharCode(parseInt(h, 16))).replace(/\\([/+=])/g, '$1')
+      .replace(/%([0-7][0-9a-fA-F])/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
     for (const m of view.matchAll(/[A-Za-z0-9+/_-]{43,}/g)) {
       const run = m[0].replace(/-/g, '+').replace(/_/g, '/');
-      for (const cand of [run, run.replace(/^sha(?:256|384|512)\+/, '')]) { const hit = want.get(cand); if (hit) onHit(hit); }
+      // the whole run, or a digest at its end (after "sha384-" or any other word run into it)
+      for (const cand of [run, run.slice(-43), run.slice(-64), run.slice(-86)]) { const hit = want.get(cand); if (hit) onHit(hit); }
     }
+  }
+}
+/** Every base64 data: URL in some bytes (data:<type>;base64,<body>, the body also with \/ and %2B escapes), decoded. */
+function dataUrlBodies(bytes, onBody) {
+  const B64 = (c) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 43 || c === 47 || c === 45 || c === 95;
+  for (let i = bytes.indexOf(100); i >= 0 && i < bytes.length; i = bytes.indexOf(100, i + 1)) {
+    if (bytes[i + 1] !== 97 || bytes[i + 2] !== 116 || bytes[i + 3] !== 97 || bytes[i + 4] !== 58) continue;   // "data:"
+    const comma = bytes.subarray(i + 5, i + 5 + 512).indexOf(44);
+    if (comma < 0) continue;
+    let head = '';
+    for (const b of bytes.subarray(i + 5, i + 5 + comma)) head += String.fromCharCode(b);
+    if (!/;\s*base64\s*$/i.test(head.replace(/\\u003[bB]/g, ';'))) continue;
+    let j = i + 5 + comma + 1, body = '', part = [];
+    const flush = () => { if (part.length) { body += String.fromCharCode.apply(null, part); part = []; } };
+    while (j < bytes.length) {
+      const c = bytes[j];
+      if (B64(c)) { part.push(c === 45 ? 43 : c === 95 ? 47 : c); j++; }
+      else if (c === 92 && bytes[j + 1] === 47) { part.push(47); j += 2; }                                    // \/
+      else if (c === 37 && /^%(?:2[bBfF]|3[dD])$/.test(String.fromCharCode(c, bytes[j + 1], bytes[j + 2]))) {
+        const v = parseInt(String.fromCharCode(bytes[j + 1], bytes[j + 2]), 16); if (v !== 61) part.push(v); j += 3;
+      } else if (c === 61 || c === 10 || c === 13 || c === 32 || c === 9) j++;                                 // padding, wrapping
+      else break;
+      if (part.length >= 8192) flush();
+    }
+    flush();
+    i = j - 1;
+    const whole = body.length - (body.length % 4 === 1 ? 1 : 0);
+    if (whole < 4) continue;
+    let out;
+    try { out = Uint8Array.from(atob(body.slice(0, whole).padEnd(Math.ceil(whole / 4) * 4, '=')), (ch) => ch.charCodeAt(0)); } catch { continue; }
+    onBody(out);
   }
 }
 const KEEP_TEXT = 16 * 1024 * 1024;   // texts the plan holds for the build to reuse; past it the build reads again
@@ -553,15 +609,17 @@ export async function planPlayerCopies(files, readBytes, opts = {}) {
       for (const d of digests.get(w.path) || []) { const l = want.get(d) || new Set(); l.add(w.path); want.set(d, l); }
     }
     const found = new Map();   // path -> where its digest is written
-    let blind = '', searched = 0;
+    let blind = '';
+    const budget = { left: opts.searchTotal ?? MAX_SEARCH_TOTAL };   // charged by the bytes searched (inflated, decoded), not the stored size
     for (const f of files) {
-      if (NOT_SEARCHED.test(f.path) || f.size <= 0) continue;
-      let bytes = null;
-      if (f.size > MAX_SEARCH_FILE || searched + f.size > MAX_SEARCH_TOTAL) { blind = f.path; break; }
-      searched += f.size;
-      try { bytes = await readBytes(f.path, MAX_SEARCH_FILE); } catch (e) { if (!(e instanceof RangeError)) throw e; blind = f.path; break; }
-      if (!bytes) continue;
-      digestsIn(bytes, want, (paths) => { for (const p of paths) if (!found.has(p)) found.set(p, f.path); });
+      // only what players can fetch: a debug map and server/ code answer 404, so a digest there checks nothing
+      if (NOT_SEARCHED.test(f.path) || isDebugMap(f.path) || isServerPath(f.path) || f.size <= 0) continue;
+      // the stored size is a floor on what reading it would search: no read when that is already too much
+      if (f.size > MAX_SEARCH_FILE || f.size > budget.left) { blind = f.path; break; }
+      try {
+        const bytes = await readBytes(f.path, MAX_SEARCH_FILE);
+        if (bytes) digestsIn(bytes, want, (paths) => { for (const p of paths) if (!found.has(p)) found.set(p, f.path); }, budget);
+      } catch (e) { if (!(e instanceof RangeError)) throw e; blind = f.path; break; }
     }
     if (blind) {
       const why = `left as uploaded: ${blind} is too large to search for the integrity digests of the files it could pin`;
