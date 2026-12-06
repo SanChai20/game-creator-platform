@@ -57,6 +57,8 @@ const GAMES = {
   // request options from a JSON asset list, and from a class instance
   loadermanifest: { 'index.html': '<!doctype html><html><head></head><body><script src="loader.js"></script></body></html>', 'loader.js': 'fetch("assets.json").then((r) => r.json()).then((m) => fetch(m.first.url, m.first.request)).then((r) => r.text()).then((t) => { const s = document.createElement("script"); s.textContent = t; document.body.append(s); });\n', 'assets.json': JSON.stringify({ first: { url: 'levels/1.js', request: { integrity: sri(main) } } }), 'levels/1.js': main },
   loaderclass: { 'index.html': '<!doctype html><html><head></head><body><script src="loader.js"></script></body></html>', 'loader.js': `class LevelOptions { integrity = "${sri(main)}"; } fetch("levels/1.js", new LevelOptions()).then((r) => r.text()).then((t) => { const s = document.createElement("script"); s.textContent = t; document.body.append(s); });\n`, 'levels/1.js': main },
+  // the same level under two names (and gzipped), the asset list naming the first with its slashes escaped
+  loadertwins: { 'index.html': '<!doctype html><html><head></head><body><script src="loader.js"></script></body></html>', 'loader.js': 'fetch("assets.json").then((r) => r.json()).then((m) => fetch(m.first.url, m.first.request)).then((r) => r.text()).then((t) => { const s = document.createElement("script"); s.textContent = t; document.body.append(s); });\n', 'assets.json': JSON.stringify({ first: { url: 'levels/1.js', request: { integrity: sri(main) } } }).replace(/\//g, '\\/'), 'levels/1.js': main, 'levels/2.js': main },
   loaderkeep: { 'index.html': '<!doctype html><html><head></head><body><script src="loader.js"></script></body></html>', 'loader.js': `const s = document.createElement("script"); s.src = "levels/1.js"; s.integrity = "${sri(main)}"; document.body.append(s);\n${MAP}\n`, 'levels/1.js': main, keep: ['levels/*.js'] },
   // a help <template> with a <base> of its own: the main script resolves against the page
   template: { 'index.html': `<!doctype html><html><head></head><body><template id="help"><base href="help/"><p>Help</p></template><script src="main.js" integrity="${sri(main)}"></script></body></html>`, 'main.js': main, 'help/main.js': `${MAP}\n` },
@@ -150,6 +152,7 @@ await check('what the build reports matches what players get', async () => {
   for (const g of ['loaderopts', 'loadersplit', 'loadertemplate', 'loaderns', 'loaderlater', 'loaderfield', 'loaderparam', 'loaderoptions', 'loaderclass']) assert.ok(BUILT[g].r.runtimeIntegrity && !BUILT[g].copies['levels/1.js'], g);
   assert.ok(!BUILT.srcdocpin.copies['levels/1.js'] && BUILT.srcdocpin.r.kept.some((k) => k.path === 'levels/1.js' && /integrity hash/.test(k.why)));
   assert.ok(!BUILT.loadermanifest.copies['levels/1.js'] && /digest is written in assets\.json/.test(BUILT.loadermanifest.r.kept.find((k) => k.path === 'levels/1.js').why));
+  assert.ok(!BUILT.loadertwins.copies['levels/1.js'] && !BUILT.loadertwins.copies['levels/2.js']);
   assert.deepEqual(BUILT.loaderbr.r.made, []);
   assert.ok(BUILT.loaderbr.r.runtimeIntegrity === 'loader.js.br' && BUILT.loaderbr.r.kept.some((k) => k.path === 'levels/1.js'));
   // the template's <base> is not the page's: main.js is the pinned one

@@ -403,7 +403,7 @@ test('every file left with a map is listed, past fifty, and each file is read on
   const r = await buildPlayerCopies(files, async (p) => { reads++; return read(p); }, async () => {});
   assert.equal(r.kept.length, 60);
   assert.equal(reads, files.length);
-  const plan = await planPlayerCopies(files, async (p) => Buffer.from(store[p]).toString());
+  const plan = await planPlayerCopies(files, async (p) => new Uint8Array(Buffer.from(store[p])));
   assert.equal(plan.kept.length, 60);
 });
 
@@ -530,4 +530,47 @@ test('class fields count as integrity sets; destructuring and a variable given t
   assert.equal(setsIntegrityAtRunTime('const stats = JSON.parse(\'{"integrity":90}\'); const { integrity: armor } = stats; show(armor);'), false);
   assert.equal(setsIntegrityAtRunTime('const integrity = 90, label = document.body; function display(v, n) { n.dataset.a = String(v); } display(integrity, label);'), false);
   assert.equal(setsIntegrityAtRunTime('el.setAttribute("integrity", h);'), true);
+});
+
+test('digests: every path with the same bytes, the bytes as served (BOM, not UTF-8), any file, JSON escapes', async () => {
+  const { createHash } = await import('node:crypto');
+  const { gzipSync } = await import('node:zlib');
+  const level = Buffer.from('var l = 1;' + MAP);
+  const sri = (b) => 'sha384-' + createHash('sha384').update(b).digest('base64');
+  const build = async (store) => {
+    const files = Object.entries(store).map(([path, v]) => ({ path, size: Buffer.byteLength(v) }));
+    const out = {};
+    const r = await buildPlayerCopies(files, async (p) => (store[p] == null ? null : new Uint8Array(Buffer.from(store[p]))), async (p, b) => { out[p] = b; }, { minify: false });
+    return { r, out };
+  };
+  const list = (b, path = 'levels/first.js') => JSON.stringify({ first: { url: path, request: { integrity: sri(b) } } });
+  // two names, one content: both keep their bytes, whichever the list names
+  for (const target of ['levels/first.js', 'levels/second.js']) {
+    const { out } = await build({ 'index.html': '<script src="boot.js"></script>', 'boot.js': 'var b = 1;', 'levels/first.js': level, 'levels/second.js': level, 'assets.json': list(level, target) });
+    assert.deepEqual(Object.keys(out), [], target);
+  }
+  // a .js and its .js.gz
+  assert.deepEqual(Object.keys((await build({ 'index.html': '', 'levels/first.js': level, 'levels/first.js.gz': gzipSync(level), 'assets.json': list(level) })).out), []);
+  // a byte-order mark, gzipped; a comment byte that is not UTF-8
+  const bom = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), level]);
+  assert.deepEqual(Object.keys((await build({ 'index.html': '', 'levels/first.js.gz': gzipSync(bom), 'assets.json': list(bom) })).out), []);
+  const latin = Buffer.concat([Buffer.from('/* caf'), Buffer.from([0xe9]), Buffer.from(' */\n'), level]);
+  assert.deepEqual(Object.keys((await build({ 'index.html': '', 'levels/first.js': latin, 'assets.json': list(latin) })).out), []);
+  // JSON with escaped slashes, a .data file
+  const escaped = list(level).replace(/\//g, '\\/');
+  assert.ok(escaped.includes('\\/'));
+  assert.deepEqual(Object.keys((await build({ 'index.html': '', 'levels/first.js': level, 'assets.json': escaped })).out), []);
+  assert.deepEqual(Object.keys((await build({ 'index.html': '', 'levels/first.js': level, 'game.data': Buffer.concat([Buffer.from([0, 1, 2]), Buffer.from(list(level))]) })).out), []);
+  // with no digest written anywhere it is cleaned
+  assert.deepEqual(Object.keys((await build({ 'index.html': '', 'levels/first.js': level })).out), ['levels/first.js']);
+});
+
+test('a file too large to search keeps every file as uploaded, with one entry per path', async () => {
+  const { planPlayerCopies, MAX_SEARCH_FILE } = await import('../src/player-build.js');
+  const page = `<!doctype html><script>var own = 1;${MAP}</script><iframe srcdoc="<script>var s = 1;${MAP.replace(/"/g, '&quot;')}</script>"></iframe>`;
+  const files = [{ path: 'index.html', size: page.length }, { path: 'big.json', size: MAX_SEARCH_FILE + 1 }];
+  const plan = await planPlayerCopies(files, async (p) => (p === 'index.html' ? new Uint8Array(Buffer.from(page)) : null), { minify: false });
+  assert.deepEqual(plan.work, []);
+  assert.deepEqual(plan.kept.map((k) => k.path), ['index.html']);
+  assert.match(plan.kept[0].why, /too large to search/);
 });
