@@ -27,6 +27,7 @@ const boot = 'window.booted = (window.booted || 0) + 1;';
 
 const main = `${boot}\n${MAP}\n`, style = `body{color:rgb(1, 2, 3)}\n${CSSMAP}\n`;
 const inlineBoot = `\n${boot}\n${MAP}\n`;
+const frameMain = `parent.booted = (parent.booted || 0) + 1;\n${MAP}\n`;
 const GAMES = {
   // an editor's data-src before the real src; the hash pins main.js and style.css as uploaded
   datasrc: { 'index.html': `<!doctype html><html><head><link rel="stylesheet" href="style.css" integrity="${sri(style)}"></head><body><script data-src="src/main.ts" src="main.js" integrity="${sri(main)}"></script></body></html>`, 'main.js': main, 'style.css': style },
@@ -43,6 +44,11 @@ const GAMES = {
   // the hash in a request options variable, and a loader split over two scripts (one makes the element, one pins it)
   loaderopts: { 'index.html': '<!doctype html><html><head></head><body><script src="loader.js"></script></body></html>', 'loader.js': `const options = { integrity: "${sri(main)}" }; fetch("levels/1.js", options).then((r) => r.text()).then((t) => { const s = document.createElement("script"); s.textContent = t; document.body.append(s); });\n`, 'levels/1.js': main },
   loadersplit: { 'index.html': '<!doctype html><html><head></head><body><script src="factory.js"></script><script src="loader.js"></script></body></html>', 'factory.js': 'function newLevelTag() { return document.createElement("script"); }\n', 'loader.js': `const tag = newLevelTag(); tag.src = "levels/1.js"; tag.integrity = "${sri(main)}"; document.body.append(tag);\n`, 'levels/1.js': main },
+  // a script element cloned from a template, and one made with createElementNS: the hash set on it still pins the level
+  loadertemplate: { 'index.html': '<!doctype html><html><head></head><body><template id="t"><script></script></template><script src="loader.js"></script></body></html>', 'loader.js': `const tag = document.getElementById("t").content.firstElementChild.cloneNode(); tag.setAttribute("integrity", "${sri(main)}"); tag.src = "levels/1.js"; document.body.append(tag);\n`, 'levels/1.js': main },
+  loaderns: { 'index.html': '<!doctype html><html><head></head><body><script src="loader.js"></script></body></html>', 'loader.js': `const tag = document.createElementNS("http://www.w3.org/1999/xhtml", "script"); tag.integrity = "${sri(main)}"; tag.src = "levels/1.js"; document.body.append(tag);\n`, 'levels/1.js': main },
+  // the level pinned by a static hash on a tag inside an iframe srcdoc page (it runs in the frame and reports to the page)
+  srcdocpin: { 'index.html': `<!doctype html><html><head></head><body><iframe srcdoc="${`<script src="levels/1.js" integrity="${sri(frameMain)}"></script>`.replaceAll('"', '&quot;')}"></iframe></body></html>`, 'levels/1.js': frameMain },
   loaderkeep: { 'index.html': '<!doctype html><html><head></head><body><script src="loader.js"></script></body></html>', 'loader.js': `const s = document.createElement("script"); s.src = "levels/1.js"; s.integrity = "${sri(main)}"; document.body.append(s);\n${MAP}\n`, 'levels/1.js': main, keep: ['levels/*.js'] },
   // a help <template> with a <base> of its own: the main script resolves against the page
   template: { 'index.html': `<!doctype html><html><head></head><body><template id="help"><base href="help/"><p>Help</p></template><script src="main.js" integrity="${sri(main)}"></script></body></html>`, 'main.js': main, 'help/main.js': `${MAP}\n` },
@@ -133,7 +139,8 @@ await check('what the build reports matches what players get', async () => {
   assert.deepEqual(BUILT.loader.r.made, []);
   assert.ok(BUILT.loader.r.kept.some((k) => k.path === 'loader.js' && /run time/.test(k.why)));
   assert.ok(!BUILT.loaderkeep.copies['levels/1.js'] && BUILT.loaderkeep.copies['loader.js']);
-  for (const g of ['loaderopts', 'loadersplit']) assert.ok(BUILT[g].r.runtimeIntegrity && !BUILT[g].copies['levels/1.js'], g);
+  for (const g of ['loaderopts', 'loadersplit', 'loadertemplate', 'loaderns']) assert.ok(BUILT[g].r.runtimeIntegrity && !BUILT[g].copies['levels/1.js'], g);
+  assert.ok(!BUILT.srcdocpin.copies['levels/1.js'] && BUILT.srcdocpin.r.kept.some((k) => k.path === 'levels/1.js' && /integrity hash/.test(k.why)));
   assert.deepEqual(BUILT.loaderbr.r.made, []);
   assert.ok(BUILT.loaderbr.r.runtimeIntegrity === 'loader.js.br' && BUILT.loaderbr.r.kept.some((k) => k.path === 'levels/1.js'));
   // the template's <base> is not the page's: main.js is the pinned one

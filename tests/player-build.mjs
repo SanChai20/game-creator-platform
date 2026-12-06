@@ -408,9 +408,8 @@ test('every file left with a map is listed, past fifty, and each file is read on
 });
 
 test('run-time integrity across a whole game: an options variable, a loader split over two files; game fields are not', async () => {
-  const { integritySignals } = await import('../src/player-build.js');
-  assert.deepEqual(integritySignals('const options = { integrity: "sha384-x" }; fetch("levels/1.js", options);'), { pins: true, makes: true });
-  assert.deepEqual(integritySignals('const hull = {}; Object.assign(hull, { integrity: 90 }); hull.integrity = hull.integrity - dmg;'), { pins: false, makes: false });
+  assert.equal(setsIntegrityAtRunTime('const options = { integrity: "sha384-x" }; fetch("levels/1.js", options);'), true);
+  assert.equal(setsIntegrityAtRunTime('const hull = {}; Object.assign(hull, { integrity: 90 }); hull.integrity = hull.integrity - dmg;'), false);
   const level = 'var l = 1;' + MAP;
   for (const store of [
     { 'index.html': '<script src="loader.js"></script>', 'loader.js': 'const options = { integrity: "sha384-x" }; fetch("levels/1.js", options);', 'levels/1.js': level },
@@ -456,4 +455,28 @@ test('the version lists every file left with a map, past five hundred', async ()
   const left = publicVersion(v, 'https://hearthcade.com').player_copies.inline_maps_left;
   assert.equal(left.length, 501);
   assert.equal(left[500].path, 'levels/500.js');
+});
+
+test('an explicit integrity set counts however the element was made; game numbers do not, whatever else the game fetches', async () => {
+  const set = 'tag.setAttribute("integrity", "sha384-x"); tag.src = "levels/1.js"; document.body.append(tag);';
+  assert.equal(setsIntegrityAtRunTime('const tag = document.getElementById("t").content.firstElementChild.cloneNode();' + set), true);
+  assert.equal(setsIntegrityAtRunTime('const tag = document.createElementNS("http://www.w3.org/1999/xhtml", "script");' + set), true);
+  assert.equal(setsIntegrityAtRunTime('export function pin(tag, h) { tag.integrity = h; }'), true);
+  // numbers worked out through the file's constants, with an unrelated request in the same file
+  assert.equal(setsIntegrityAtRunTime('const spawnStats = { initialHP: 90 }; const hull = { integrity: spawnStats.initialHP }; fetch("text.json");'), false);
+  assert.equal(setsIntegrityAtRunTime('const max = 90; const hull = { integrity: max }; hull.integrity = max - 1;'), false);
+  assert.equal(setsIntegrityAtRunTime('var a = 1;'), false);
+  const { files, read } = project({ 'index.html': '<script src="ship.js"></script><script src="lang.js"></script><script src="levels/1.js"></script>', 'ship.js': 'const spawnStats = { initialHP: 90 }; const hull = { integrity: spawnStats.initialHP };', 'lang.js': 'fetch("text.json").then((r) => r.json());', 'levels/1.js': 'var l = 1;' + MAP });
+  const r = await buildPlayerCopies(files, read, async () => {}, { minify: false });
+  assert.equal(r.runtimeIntegrity, undefined);
+  assert.deepEqual(r.made.map((m) => m.path), ['levels/1.js']);
+});
+
+test('integrity hashes on tags inside an iframe srcdoc page pin their files, from the parent page\'s base', async () => {
+  const attr = (s) => s.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
+  const page = `<!doctype html><base href="game/"><iframe srcdoc="${attr('<script src="levels/1.js" integrity="sha384-x"></script>')}"></iframe>`;
+  assert.ok(pinnedScripts([{ path: 'index.html', text: page }]).has('game/levels/1.js'));
+  const { files, read } = project({ 'index.html': page, 'game/levels/1.js': 'var l = 1;' + MAP });
+  const r = await buildPlayerCopies(files, read, async () => { throw new Error('nothing is written'); }, { minify: false });
+  assert.match(r.kept.find((k) => k.path === 'game/levels/1.js').why, /integrity hash/);
 });

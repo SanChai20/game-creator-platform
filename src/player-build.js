@@ -17,7 +17,7 @@
 // Plain JavaScript so the pipeline, the static checks and node tests share it.
 import { parse } from 'acorn';
 import { inflateStart } from './upload-check.js';
-import { cspPinsInline, dataUrlText, inlineCode, integrityRefs, resolveRef, scanHtml, scriptKind } from './html-scan.js';
+import { cspPinsInline, dataUrlText, docBase, inlineCode, integrityRefs, resolveRef, scanHtml, scriptKind } from './html-scan.js';
 
 /** A debug source map by its name: <name>.js.map, .mjs.map, .cjs.map, .css.map, optionally precompressed. The game Worker
     (src/runtime/game-worker.js, DEBUG_MAP) keeps a copy of this pattern; tests/player-build.mjs checks they agree. */
@@ -104,79 +104,125 @@ async function through(bytes, stream) { return new Uint8Array(await new Response
  */
 export function pinnedScripts(pages) {
   const out = new Set();
-  for (const { path, text, els } of pages) {
-    const page = els || scanHtml(text);
-    // resolved as the browser resolves them: the document's <base href>, then the page's address (src/html-scan.js)
-    for (const ref of integrityRefs(page)) {
-      const p = resolveRef(path, page, ref);
+  // resolved as the browser resolves them: the document's <base href>, then the page's address (src/html-scan.js); an
+  // iframe's srcdoc page counts from its parent's base, and its own tags pin files just the same
+  const walk = (base, els, depth) => {
+    for (const ref of integrityRefs(els)) {
+      const p = resolveRef(base, els, ref);
       if (p == null) continue;   // another site's file is not ours to change
       out.add(p);
       out.add(p + '.gz');   // a precompressed twin is served for the same URL
       out.add(p + '.br');
     }
-  }
+    if (depth >= 3) return;
+    const inner = docBase(base, els);
+    if (inner == null) return;
+    for (const e of els) if (e.tag === 'iframe' && Object.prototype.hasOwnProperty.call(e.attrs, 'srcdoc')) walk(inner, scanHtml(e.attrs.srcdoc), depth + 1);
+  };
+  for (const { path, text, els } of pages) walk(path, els || scanHtml(text), 0);
   return out;
 }
 
 /**
- * What one piece of code says about integrity hashes set at run time: { pins, makes }.
- *   pins: it sets an integrity value that may be a hash: el.setAttribute('integrity', …), an "integrity" property in
- *         any object literal ({ integrity }, { integrity: h }, a request options variable), x.integrity = h,
- *         x['integrity'] = h. A value that can only be a number or a flag (hull.integrity -= 5, { integrity: 90 },
- *         Object.assign(hull, { integrity: hp - 10 })) is a game's own field, not a hash.
- *   makes: it makes a script or link element (createElement('script' | 'link'), or with a name it computes) or a
- *         request (fetch, new Request, import(), importScripts).
- * A version pins files at run time when some code pins and some code, in the same file or another, makes: a loader
- * split over modules counts. Code that does not parse, with the word in it, counts as both: nothing is changed on a
- * guess.
+ * Whether code sets an integrity hash at run time, which pins a file no page names. Read from the syntax tree:
+ *   - el.setAttribute('integrity', v), el.integrity = v, el['integrity'] = v: an explicit integrity set on something
+ *     the code got in any way (createElement, createElementNS, a template's clone, another module's factory), so it
+ *     counts whatever the element, unless v can only be a number or a flag;
+ *   - an "integrity" property in an object literal ({ integrity }, { integrity: h }): when its value is a string, or
+ *     the object goes to fetch, new Request or Object.assign (directly or through a variable), or the same file makes
+ *     a request or an element and the value cannot be worked out.
+ * A value is worked out through the file's own constants (const stats = { hp: 90 }; { integrity: stats.hp } is a
+ * number), so game state is not taken for a hash. Text without the word is not parsed at all; code that does not parse,
+ * with the word in it, counts: nothing is changed on a guess.
  */
-export function integritySignals(text) {
+export function setsIntegrityAtRunTime(text) {
   text = String(text || '');
+  if (!/integrity/i.test(text)) return false;
   let ast = null;
   for (const sourceType of ['module', 'script']) {
     try { ast = parse(text, { ecmaVersion: 'latest', sourceType, allowHashBang: true, allowReturnOutsideFunction: sourceType === 'script', allowAwaitOutsideFunction: sourceType === 'module' }); break; } catch { /* the other */ }
   }
-  if (!ast) return /integrity/.test(text) ? { pins: true, makes: true } : { pins: false, makes: /\bfetch\b|createElement|\bimport\s*\(|\bRequest\b/.test(text) };
+  if (!ast) return true;
   const named = (k) => k && ((k.type === 'Identifier' && k.name === 'integrity') || (k.type === 'Literal' && k.value === 'integrity'));
-  // a value that can only be a number, a flag or nothing: never an SRI hash
-  const benign = (v) => {
-    if (!v) return true;
-    switch (v.type) {
-      case 'Literal': return typeof v.value !== 'string' && !v.regex;
-      case 'UnaryExpression': return v.operator !== 'typeof';
-      case 'UpdateExpression': return true;
-      // arithmetic gives a number, a comparison a flag; + only adds numbers when both sides are
-      case 'BinaryExpression': return v.operator === '+' ? benign(v.left) && benign(v.right) : true;
-      case 'LogicalExpression': return benign(v.left) && benign(v.right);
-      case 'ConditionalExpression': return benign(v.consequent) && benign(v.alternate);
-      case 'CallExpression': return v.callee.type === 'MemberExpression' && v.callee.object.type === 'Identifier' && v.callee.object.name === 'Math';
-      default: return false;
-    }
-  };
-  let pins = false, makes = false;
-  const stack = [ast];
-  while (stack.length && !(pins && makes)) {
+  const nodes = [], decls = new Map();   // every node; a name's initial values, wherever declared
+  for (const stack = [ast]; stack.length;) {
     const n = stack.pop();
     if (!n || typeof n !== 'object') continue;
-    if (n.type === 'CallExpression') {
-      const c = n.callee, name = c && (c.type === 'MemberExpression' ? (c.property && (c.property.name || c.property.value)) : c.name);
-      const first = n.arguments && n.arguments[0];
-      if (name === 'setAttribute' && first && first.type === 'Literal' && String(first.value).toLowerCase() === 'integrity') pins = true;
-      if (name === 'createElement' && first && (first.type !== 'Literal' || /^(?:script|link)$/i.test(String(first.value)))) makes = true;
-      if (name === 'fetch' || name === 'importScripts') makes = true;
-    }
-    if (n.type === 'ImportExpression' || (n.type === 'NewExpression' && n.callee && n.callee.name === 'Request')) makes = true;
-    if (n.type === 'Property' && !n.computed && named(n.key) && !benign(n.value)) pins = true;
-    if (n.type === 'AssignmentExpression' && n.left.type === 'MemberExpression' && named(n.left.property)) {
-      const numeric = ['-=', '*=', '/=', '%=', '**=', '|=', '&=', '^=', '<<=', '>>=', '>>>='].includes(n.operator) || (n.operator === '+=' && benign(n.right)) || (n.operator === '=' && benign(n.right));
-      if (!numeric) pins = true;
-    }
+    if (n.type) nodes.push(n);
+    if (n.type === 'VariableDeclarator' && n.id.type === 'Identifier') { const l = decls.get(n.id.name) || []; l.push(n.init); decls.set(n.id.name, l); }
     for (const k in n) { if (k === 'type' || k === 'start' || k === 'end') continue; const v = n[k]; if (v && typeof v === 'object') stack.push(v); }
   }
-  return { pins, makes };
+  // what a value can be: 'num' (a number, a flag or nothing: never a hash), 'str' (a string), '?' (cannot be worked out)
+  const kind = (v, depth = 0) => {
+    if (!v) return 'num';
+    if (depth > 8) return '?';
+    switch (v.type) {
+      case 'Literal': return typeof v.value === 'string' ? 'str' : v.regex ? '?' : 'num';
+      case 'TemplateLiteral': return 'str';
+      case 'UnaryExpression': return v.operator === 'typeof' ? 'str' : 'num';
+      case 'UpdateExpression': return 'num';
+      case 'BinaryExpression': {
+        if (v.operator !== '+') return 'num';
+        const l = kind(v.left, depth + 1), r = kind(v.right, depth + 1);
+        return l === 'num' && r === 'num' ? 'num' : l === 'str' || r === 'str' ? 'str' : '?';
+      }
+      case 'LogicalExpression': case 'ConditionalExpression': {
+        const ks = (v.type === 'LogicalExpression' ? [v.left, v.right] : [v.consequent, v.alternate]).map((x) => kind(x, depth + 1));
+        return ks.every((k) => k === 'num') ? 'num' : ks.includes('str') ? 'str' : '?';
+      }
+      case 'CallExpression': return v.callee.type === 'MemberExpression' && v.callee.object.type === 'Identifier' && v.callee.object.name === 'Math' ? 'num' : '?';
+      case 'Identifier': {
+        const l = decls.get(v.name);
+        if (!l) return v.name === 'undefined' || v.name === 'NaN' || v.name === 'Infinity' ? 'num' : '?';
+        const ks = l.map((x) => kind(x, depth + 1));
+        return ks.every((k) => k === 'num') ? 'num' : ks.includes('str') ? 'str' : '?';
+      }
+      case 'MemberExpression': {
+        // stats.hp where const stats = { hp: 90 }
+        if (v.computed || v.object.type !== 'Identifier' || !decls.has(v.object.name)) return '?';
+        const ks = decls.get(v.object.name).map((init) => {
+          if (!init || init.type !== 'ObjectExpression') return '?';
+          const p = init.properties.find((q) => q.type === 'Property' && !q.computed && (q.key.name || q.key.value) === v.property.name);
+          return p ? kind(p.value, depth + 1) : '?';
+        });
+        return ks.every((k) => k === 'num') ? 'num' : ks.includes('str') ? 'str' : '?';
+      }
+      default: return '?';
+    }
+  };
+  const callName = (c) => c && (c.type === 'MemberExpression' ? (c.property && (c.property.name || c.property.value)) : c.name);
+  const REQUEST = new Set(['fetch', 'assign', 'importScripts']);
+  // objects and variables handed to a request or Object.assign
+  const handed = new Set(), handedNames = new Set();
+  let makes = false;
+  for (const n of nodes) {
+    const isCall = n.type === 'CallExpression', isReq = n.type === 'NewExpression' && n.callee && n.callee.name === 'Request';
+    if (n.type === 'ImportExpression' || isReq) makes = true;
+    if (isCall && /^(?:fetch|importScripts|createElement|createElementNS|cloneNode|importNode)$/.test(String(callName(n.callee)))) makes = true;
+    if ((isCall && REQUEST.has(callName(n.callee))) || isReq) for (const a of n.arguments || []) { if (a.type === 'ObjectExpression') handed.add(a); if (a.type === 'Identifier') handedNames.add(a.name); }
+  }
+  for (const n of nodes) {
+    if (n.type === 'CallExpression' && callName(n.callee) === 'setAttribute') {
+      const [k, v] = n.arguments || [];
+      if (k && k.type === 'Literal' && String(k.value).toLowerCase() === 'integrity' && kind(v) !== 'num') return true;
+    }
+    if (n.type === 'AssignmentExpression' && n.left.type === 'MemberExpression' && named(n.left.property)) {
+      const numeric = ['-=', '*=', '/=', '%=', '**=', '|=', '&=', '^=', '<<=', '>>=', '>>>='].includes(n.operator) || kind(n.right) === 'num';
+      if (!numeric) return true;
+    }
+  }
+  for (const n of nodes) {
+    if (n.type !== 'ObjectExpression') continue;
+    const p = n.properties.find((q) => q.type === 'Property' && !q.computed && named(q.key));
+    if (!p) continue;
+    const k = kind(p.value);
+    if (k === 'num') continue;
+    if (k === 'str' || handed.has(n) || makes) return true;
+  }
+  // an object with an integrity property stored in a variable that goes to a request
+  for (const [name, inits] of decls) if (handedNames.has(name) && inits.some((i) => i && i.type === 'ObjectExpression' && i.properties.some((q) => q.type === 'Property' && !q.computed && named(q.key) && kind(q.value) !== 'num'))) return true;
+  return false;
 }
-/** One text that both sets an integrity hash and makes the element or request it goes on. */
-export function setsIntegrityAtRunTime(text) { const s = integritySignals(text); return s.pins && s.makes; }
 
 /**
  * gcp.json "publish": { "keep": ["levels/*.js", "boot.js", "levels/**\u002f*.js"] }: files players get byte for byte.
@@ -382,7 +428,7 @@ const KEEP_TEXT = 16 * 1024 * 1024;   // texts the plan holds for the build to r
  *   - publish.keep with a pattern that matches no file: the pattern is a typo, so keep is not trusted to name what a
  *     loader pins (its matches still stay as uploaded) and the run-time check below still runs; the static check
  *     refuses the version;
- *   - code that sets integrity hashes at run time (integritySignals: some code pins, some code makes the element or request, in any files) or a script that cannot be read, and no trusted keep: every file stays;
+ *   - code that sets integrity hashes at run time (setsIntegrityAtRunTime, in any file) or a script that cannot be read, and no trusted keep: every file stays;
  *   - otherwise, file by file: pinned (an integrity hash or keep) and .br files stay; the rest get a copy without inline
  *     maps, and with minify the game's own scripts a minified copy.
  * Returns { work: [{ path, text, cleaned, minify }], skipped, kept, unread, runtime, keepUnmatched }: work is what the
@@ -426,23 +472,19 @@ export async function planPlayerCopies(files, readText, opts = {}) {
   }
   const hashed = pinnedScripts(pages);
   const pinned = { has: (p) => hashed.has(p) || keepHas(p), why: (p) => (hashed.has(p) ? 'pinned by an integrity hash' : 'kept as uploaded by gcp.json publish.keep') };
-  // Code that sets integrity hashes at run time pins files no page names (integritySignals). Each piece of code the
+  // Code that sets integrity hashes at run time pins files no page names (setsIntegrityAtRunTime). Each piece of code the
   // game runs is read: every script, a page's own inline scripts, its data: scripts and its srcdoc pages' scripts. A
   // script that cannot be read could be such a loader, so it counts as one.
   let runtime = '', runtimeWhy = '';
   if (!keepList.length || keepUnmatched.length) {
-    let pinsAt = '', makes = false, unreadable = '';
+    let pinsAt = '', unreadable = '';
     for (const f of list) {
       if (textKind(f.path) === 'css') continue;
       const text = await get(f);
       if (text == null) { if (!unreadable && tooLarge.has(f.path)) unreadable = f.path; continue; }
-      for (const code of codeRun(f.path, text)) {
-        const sig = integritySignals(code);
-        if (sig.pins && !pinsAt) pinsAt = f.path;
-        if (sig.makes) makes = true;
-      }
+      if (!pinsAt && codeRun(f.path, text).some((code) => setsIntegrityAtRunTime(code))) pinsAt = f.path;
     }
-    if (pinsAt && makes) { runtime = pinsAt; runtimeWhy = `${pinsAt} sets integrity hashes at run time`; }
+    if (pinsAt) { runtime = pinsAt; runtimeWhy = `${pinsAt} sets integrity hashes at run time`; }
     else if (unreadable) { runtime = unreadable; runtimeWhy = `${unreadable} is too large to read (over ${MAX_SCAN_FILE / 1024 / 1024} MB once inflated, or past the ${MAX_SCAN_TOTAL / 1024 / 1024} MB one version reads) to see whether it sets integrity hashes at run time`; }
   }
   if (runtime) {
@@ -479,7 +521,7 @@ export async function planPlayerCopies(files, readText, opts = {}) {
       // one entry per file, saying exactly what is left: partly cleaned (the page's own maps go, others stay) or not
       const where = clean.left.join('; ');
       kept.push(cleaned != null
-        ? { path: f.path, partial: true, why: `partly cleaned: players get the page without its own inline source maps, but ${where}. Rebuild without inline source maps` }
+        ? { path: f.path, partial: true, why: `partly cleaned: players get a copy with some inline source maps taken out, but these are still in it: ${where}. Rebuild without inline source maps` }
         : { path: f.path, why: where ? `inline source map left in: ${where}. Rebuild without inline source maps` : 'its inline source map could not be taken out safely: rebuild it without one' });
     }
     if (candidate || cleaned != null) work.push({ path: f.path, size: f.size, text: cache.has(f.path) ? text : null, cleaned, minify: candidate });
