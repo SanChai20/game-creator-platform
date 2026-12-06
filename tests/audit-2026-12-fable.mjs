@@ -221,3 +221,28 @@ test('F-05: a source map under any name is held back from players by the game ho
   }
   assert.equal((await handle(new Request(`https://g.example/~t/${await tok('player', 'live')}/levels/world.map`), env('live'), {})).status, 200);
 });
+
+// ---- F-08: after reading others' content, a sensitive call waits for a confirmation before it runs ----------------------
+test('F-08: a call that changes something is held, with nothing changed, until it comes back with its confirmation', async () => {
+  const w = base();
+  w.q("INSERT INTO users (id, email, name, pw_hash, status, created_at) VALUES ('u_player', 'p@x', 'Player', '', 'active', 1)");
+  w.q("INSERT INTO reviews (project_id, user_id, rating, body, created_at, updated_at) VALUES ('game01aa', 'u_player', 1, ?, ?, ?)", INJECT, w.t, w.t);
+  const value = (k) => w.DB.sql.prepare("SELECT v FROM saves WHERE project_id = 'game01aa' AND user_id = '' AND k = ?").get(k)?.v;
+  // before any read: runs at once
+  assert.equal((await w.mcp('game_data', { project: 'game01aa', action: 'set', key: 'a', value: 1 })).isError, false);
+  assert.equal(value('a'), '1');
+  await w.mcp('community', { project: 'game01aa', action: 'reviews' });
+  // reads still answer
+  assert.equal(JSON.parse((await w.mcp('game_data', { project: 'game01aa', action: 'summary' })).text).env, 'live');
+  const held = JSON.parse((await w.mcp('game_data', { project: 'game01aa', action: 'set', key: 'b', value: 2 })).text);
+  assert.equal(held.done, false); assert.match(held.caution, /nothing was changed/i);
+  assert.equal(value('b'), undefined, 'not run');
+  // the confirmation is for this call only: other arguments or a made-up one are held again
+  assert.equal(JSON.parse((await w.mcp('game_data', { project: 'game01aa', action: 'set', key: 'b', value: 3, after_untrusted: held.after_untrusted })).text).done, false);
+  assert.equal(JSON.parse((await w.mcp('game_data', { project: 'game01aa', action: 'set', key: 'b', value: 2, after_untrusted: 'x'.repeat(24) })).text).done, false);
+  assert.equal(value('b'), undefined);
+  const ran = await w.mcp('game_data', { project: 'game01aa', action: 'set', key: 'b', value: 2, after_untrusted: held.after_untrusted });
+  assert.equal(ran.isError, false, ran.text); assert.equal(value('b'), '2');
+  // tools that are not sensitive never wait
+  assert.equal(JSON.parse((await w.mcp('get_stats', { project: 'game01aa', only_now: true })).text).done, undefined);
+});
