@@ -4,7 +4,8 @@
 //   1. Debug source maps (game.js.map, style.css.map, and their .gz/.br) are never served to players: a map with
 //      sourcesContent is the original source, word for word. They stay in the version for the creator (pull_version) and
 //      are served in the preview to the game's owner only, for the browser's developer tools. Always on. A file that is
-//      only called .map (a tile map, game.map) is the game's own data and is served as before.
+//      only called .map is told apart by what it holds: a source map (game.wasm.map, main.ts.map) is held back the same
+//      way (the deploy lists it in the manifest, debugMaps), the game's own data (a tile map, game.map) is served as before.
 //   2. The game's own JavaScript is minified for players: on for every version deployed since 2026-12-06 (audit F-04),
 //      off with gcp.json "publish": { "minify": false }; the deploy records the choice in the manifest. The version keeps
 //      the files as uploaded (pull_version, diff_versions, merges and the release checks see them); the minified copies
@@ -24,6 +25,16 @@ import { cspPinsInline, dataUrlText, docBase, inlineCode, integrityRefs, resolve
     (src/runtime/game-worker.js, DEBUG_MAP) keeps a copy of this pattern; tests/player-build.mjs checks they agree. */
 export const DEBUG_MAP = /\.(?:m?js|cjs|css)\.map(?:\.(?:gz|br))?$/i;
 export const isDebugMap = (path) => DEBUG_MAP.test(String(path || ''));
+/** Any other file named .map (game.wasm.map, main.ts.map, app.bundle.map, main.map, precompressed too): a source map or
+    the game's own data (a tile map). Told apart by what it holds (audit 2026-12-06 F-05): isSourceMapText. */
+export const OTHER_MAP = /\.map(?:\.(?:gz|br))?$/i;
+/** The start of a file is a source map (JSON with "version": 3 and its sources, mappings or sections), with or without
+    the )]}' prefix some tools write. A source map lists "sources" (and sourcesContent) before "mappings" as a rule, so
+    the first 64 KB tell. */
+export function isSourceMapText(text) {
+  const t = String(text || '').slice(0, 65536).replace(/^\uFEFF/, '').replace(/^\)\]\}'[^\n]*\n/, '').trimStart();
+  return t.startsWith('{') && /"version"\s*:\s*3\b/.test(t) && /"(?:sources|mappings|sections)"\s*:/.test(t);
+}
 /** A file under the bundle's server/ folder, which the game Worker never serves (src/runtime/game-worker.js, isServerPath). */
 export function isServerPath(path) {
   const parts = [];

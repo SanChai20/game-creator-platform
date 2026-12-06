@@ -194,3 +194,30 @@ test('F-07: a token whose sign-in ended is answered as a call without a player b
   const ok = await w.worker('/server-call', await w.session('u_alice'));
   assert.equal(ok.headers.get('x-gcp-unbound'), null);
 });
+
+// ---- F-04, F-05: what players download --------------------------------------------------------------------------------
+const { wantsMinify, isSourceMapText } = await load('src/player-build.js');
+const { handle } = await load('src/runtime/game-worker.js');
+
+test('F-04: a version records whether it is minified; versions deployed before stay as they were', () => {
+  assert.equal(wantsMinify({ minify: true }), true, 'what a new version without a "publish" block records');
+  assert.equal(wantsMinify({ minify: true, engine: { id: 'three' } }), true);
+  assert.equal(wantsMinify({ minify: false }), false, '"minify": false');
+  assert.equal(wantsMinify({}), false, 'an older version, deployed before the default changed');
+  assert.equal(wantsMinify({ minify: true, engine: { id: 'unity' } }), false, 'engine exports are left alone');
+});
+
+test('F-05: a source map under any name is held back from players by the game host; map data is served', async () => {
+  const map = JSON.stringify({ version: 3, sources: ['a.ts'], sourcesContent: ['secret'], mappings: 'AAAA' });
+  assert.equal(isSourceMapText(map), true); assert.equal(isSourceMapText(")]}'\n" + map), true);
+  assert.equal(isSourceMapText('tiles 1 2 3'), false); assert.equal(isSourceMapText('{"version":3,"tiles":[1]}'), false);
+  const debugMaps = ['Build/game.wasm.map', 'dist/main.ts.map', 'dist/app.bundle.map', 'dist/main.map', 'dist/App.jsx.map', 'dist/worker.mts.map'];
+  const env = (e) => ({ PREFIX: 'v/game01/3/', GAME_ID: 'game01', SLUG: 'g', VERSION: '3', ENV: e, PLAY_KEY: 'k', PLATFORM: 'https://p', MANIFEST: JSON.stringify({ debugMaps }),
+    FILES: { get: async (key) => ({ body: 'x:' + key, size: 3, httpEtag: '"e"', httpMetadata: {}, text: async () => 'x:' + key }) } });
+  const tok = (k, e) => signPlayToken({ g: 'game01', e, u: 'u1', n: 'P', k, s: 'ps', x: Math.floor(Date.now() / 1000) + 600 }, 'k');
+  for (const [e, k, status] of [['live', 'player', 404], ['live', 'owner', 404], ['preview', 'player', 404], ['preview', 'owner', 200]]) {
+    const t = await tok(k, e);
+    for (const f of debugMaps) assert.equal((await handle(new Request(`https://g.example/~t/${t}/${f}`), env(e), {})).status, status, `${e} ${k} ${f}`);
+  }
+  assert.equal((await handle(new Request(`https://g.example/~t/${await tok('player', 'live')}/levels/world.map`), env('live'), {})).status, 200);
+});

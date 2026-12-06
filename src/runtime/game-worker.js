@@ -217,6 +217,17 @@ const READ_HEADERS = ['range', 'if-none-match', 'if-match', 'if-modified-since',
 // Debug source maps (<name>.js.map, .css.map, precompressed too) are the original source when they carry sourcesContent:
 // never served to players, only to the game's owner in the preview (src/player-build.js keeps the same pattern).
 export const DEBUG_MAP = /\.(?:m?js|cjs|css)\.map(?:\.(?:gz|br))?$/i;
+// Source maps under another name (game.wasm.map, main.ts.map), found by their content at deploy (manifest.debugMaps,
+// audit 2026-12-06 F-05): held back the same way. Parsed once per manifest.
+let mapsOf = { manifest: null, set: new Set() };
+function debugMapsOf(env) {
+  if (mapsOf.manifest !== env.MANIFEST) {
+    let set = new Set();
+    try { const m = I.parse(env.MANIFEST || '{}'); if (m && Array.isArray(m.debugMaps)) set = new Set(m.debugMaps.filter((p) => typeof p === 'string')); } catch { /* none */ }
+    mapsOf = { manifest: env.MANIFEST, set };
+  }
+  return mapsOf.set;
+}
 // The files this version serves as player copies (minified, or without inline source maps; src/player-build.js): read from the
 // player copies instead of the files as uploaded. Parsed once per manifest.
 let copiesOf = { manifest: null, set: new Set() };
@@ -560,7 +571,7 @@ export async function handle(request, env, ctx, base = '') {
   // paid game's code and assets cannot be fetched without a session, and a trial that ended stops loading them.
   const fileAuth = await verifyPlayToken(token, env.PLAY_KEY, env.GAME_ID, env.ENV, STALE_GRACE_S);
   if (!(await current(env, token, fileAuth))) return new Response('A play session is needed.', { status: 401, headers: { 'cache-control': 'no-store' } });
-  if (DEBUG_MAP.test(rel) && !(env.ENV === 'preview' && fileAuth.k === 'owner')) return new Response('Not found', { status: 404, headers: { 'cache-control': 'no-store' } });
+  if ((DEBUG_MAP.test(rel) || debugMapsOf(env).has(rel)) && !(env.ENV === 'preview' && fileAuth.k === 'owner')) return new Response('Not found', { status: 404, headers: { 'cache-control': 'no-store' } });
   const copy = playerCopies(env).has(rel);
   const asset = assetOf(path);
   // a worker script of the preview: whole, with the feedback-picture helper at its end (see WORKER_HELPER). The browser

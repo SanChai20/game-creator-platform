@@ -1086,6 +1086,19 @@ test('debug source maps are named at deploy as kept from players; minifying is o
   assert.equal((await checkProject(d.env, d.p, 'https://hearthcade.com', 'p1')).manifest.minify, false);
 });
 
+test('a source map under another name is found by its content at deploy and listed for the game host (F-05)', async () => {
+  const { checkProject } = await import('../src/projects.ts');
+  const { gzipSync } = await import('node:zlib');
+  const html = '<!doctype html><meta name="viewport" content="width=device-width"><canvas></canvas><script type="module" src="main.js"></script>';
+  const main = 'addEventListener("keydown", () => {}); requestAnimationFrame(function f() { requestAnimationFrame(f); }); GCP.ready();\n';
+  const map = JSON.stringify({ version: 3, sources: ['src/main.rs'], sourcesContent: ['fn main() {}'], names: [], mappings: 'AAAA' });
+  const a = await workspace({ 'index.html': html, 'main.js': main, 'Build/game.wasm.map': map, 'dist/main.ts.map': ")]}'\n" + map, 'dist/app.bundle.map': map, 'dist/main.map.gz': gzipSync(map), 'levels/world.map': 'tiles 1 2 3', 'levels/data.map': '{"version":3,"tiles":[1,2]}' });
+  const r = await checkProject(a.env, a.p, 'https://hearthcade.com', 'p1');
+  assert.deepEqual(r.errors.map((e) => e.message), []);
+  assert.deepEqual([...r.manifest.debugMaps].sort(), ['Build/game.wasm.map', 'dist/app.bundle.map', 'dist/main.map.gz', 'dist/main.ts.map']);
+  assert.ok(r.warnings.some((x) => /debug source map/.test(x.message) && /game\.wasm\.map/.test(x.message)));
+});
+
 test('inline source maps are named at deploy: cleaned for players, or to rebuild when an integrity hash pins the file', async () => {
   const { checkProject } = await import('../src/projects.ts');
   const inline = '\n//# sourceMappingURL=data:application/json;base64,eyJzb3VyY2VzQ29udGVudCI6WyJzZWNyZXQiXX0=\n';

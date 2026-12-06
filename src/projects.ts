@@ -11,7 +11,7 @@ import { cleanPath, encodingOf, isText, kindOfText, now, parseJson, rid, sha256,
 
 import { WEB_ONLY_HINT, nonWebPage, nonWebTail } from './web-only.js';
 // @ts-ignore plain JS module
-import { UPLOAD_HEAD, inflateText, nonWebUpload } from './upload-check.js';
+import { UPLOAD_HEAD, inflateStart, inflateText, nonWebUpload } from './upload-check.js';
 // @ts-ignore plain JS module
 import { detectEngine, engineRecord } from './engine-detect.js';
 import { regionBlockedRefs, regionWarning } from './region-hosts.js';
@@ -28,7 +28,7 @@ import { parseFunnel } from './events.js';
 // @ts-ignore plain JS module shared with the tests
 import { apiFindings, deviceIssues, syntaxFindings } from './device-checks.js';
 import { inlineCode, resolveRef, scanHtml, scriptKind } from './html-scan.js';
-import { bytesOf, isDebugMap, MAX_SCAN_FILE, planPlayerCopies, textKind, wantsMinify } from './player-build.js';
+import { bytesOf, isDebugMap, isSourceMapText, MAX_SCAN_FILE, OTHER_MAP, planPlayerCopies, textKind, wantsMinify } from './player-build.js';
 import { buildCompat, type Compat, type CompatIssue } from '../web/src/compat';
 import { buildControls, type TouchControls } from '../web/src/touch-controls';
 import { buildMeta, genreTags, genresOf, normGenre, GENRES, type Genre, type MetaIssue, type MetaRecord } from '../web/src/gamemeta';
@@ -329,6 +329,8 @@ export interface Manifest {
   /** Players get minified copies of the game's own scripts (src/player-build.js): true for every version deployed since
       minifying became the default, unless gcp.json "publish": { "minify": false }; absent in older versions (not minified). */
   minify?: boolean;
+  /** Source maps under a name other than *.js.map / *.css.map, found by their content: never served to players. */
+  debugMaps?: string[];
   /** gcp.json "publish": { "keep": [...] }: files players get byte for byte (patterns with * and **). */
   keep?: string[];
   /** The player copies made for this version by the pipeline: their paths and sizes, and when they were written. */
@@ -706,6 +708,18 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
   // What players download: debug source maps are never served to them (the game host answers 404; src/player-build.js),
   // and the game's own scripts are minified for players unless gcp.json says "publish": { "minify": false }.
   const maps = files.filter((f) => isDebugMap(f.path)).map((f) => f.path);
+  // a source map under another name (game.wasm.map, main.ts.map, app.bundle.map, main.map): found by what it holds and
+  // listed in the manifest, so the game host holds it back the same way (audit 2026-12-06 F-05)
+  const otherMaps: string[] = [];
+  for (const f of files.filter((x) => OTHER_MAP.test(x.path) && !isDebugMap(x.path) && !x.path.startsWith('server/')).slice(0, 2000)) {
+    const packed = /\.(?:gz|br)$/i.test(f.path);
+    const obj = await env.FILES.get(fileObjectKey(ws, f), packed ? undefined : { range: { offset: 0, length: 65536 } });
+    if (!obj) continue;
+    const raw = new Uint8Array(await obj.arrayBuffer());
+    const head = packed ? await inflateStart(raw, /\.br$/i.test(f.path) ? 'br' : 'gzip', { want: 65536, step: 16384 }).then((r: { bytes: Uint8Array; full: boolean; error: unknown }) => (r.error && !r.full ? null : r.bytes), () => null) : raw;
+    if (head && isSourceMapText(new TextDecoder().decode(head))) otherMaps.push(f.path);
+  }
+  if (otherMaps.length) { manifest.debugMaps = otherMaps; maps.push(...otherMaps); }
   if (maps.length) warn({ message: `${maps.length === 1 ? 'This debug source map is' : `These ${maps.length} debug source maps are`} kept in the version but never served to players: ${maps.slice(0, 5).join(', ')}${maps.length > 5 ? ' …' : ''}.`, hint: 'Players cannot download them, so the original source in them stays yours; in the preview the game\'s owner still gets them for the browser\'s developer tools. Nothing to do. To keep them out of the version too, delete them from the workspace.' });
   const pub = gcpRaw.publish && typeof gcpRaw.publish === 'object' && !Array.isArray(gcpRaw.publish) ? gcpRaw.publish as Record<string, unknown> : null;
   const keepOk = pub?.keep === undefined || (Array.isArray(pub.keep) && pub.keep.length <= 200 && pub.keep.every((g) => typeof g === 'string' && g.trim() && g.length <= 200));
