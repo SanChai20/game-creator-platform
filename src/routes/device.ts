@@ -141,7 +141,8 @@ deviceApi.post('/:code', async (c) => {
   // An approved agent gets the whole account, so a fresh proof that this is the owner comes first (audit D10).
   if (status === 'approved' && !(await confirmedUntil(c.env, await loginIdOf(c.req.raw)))) throw new AppError(403, 'Confirm it is you first.', 'confirm_required');
   let storedProjectIds: string | null = null;
-  if (status === 'approved' && (b.project_scope === 'selected' || (b.project_scope !== 'all' && Array.isArray(b.project_ids)))) {
+  // every game only when asked for in so many words; anything else names the games (none named: refused, never "all")
+  if (status === 'approved' && b.project_scope !== 'all') {
     const valid = await resolveAllowedProjects(c.env, u.id, b.project_ids);
     storedProjectIds = JSON.stringify(valid);
   }
