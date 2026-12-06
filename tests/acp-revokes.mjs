@@ -309,3 +309,32 @@ test('a grant found at a recheck whose revoke fails stays on record, awaiting re
   for (const st of acpCleanupStmts(e.env, clock + 31 * 86400_000)) await st.run();
   assert.equal(rec(reg), undefined, 'confirmed: cleaned up a month on');
 });
+
+test('a match on an earlier page is written down before a later page fails: kept through cleanup, revoked on recovery', async () => {
+  const e = env();
+  const rec = (id) => { const r = e.env.DB.sql.prepare('SELECT state, grant_id, done_at FROM acp_grant_issues WHERE id = ?').get(id); return r && { ...r }; };
+  const reg = await beginGrantIssue(e.env, { userId: 'u1', bridgeId: 'b-p' });
+  let clock = made(e, reg);
+  while (rec(reg).state !== 'none') { clock = Math.max(due(e, reg), made(e, reg) + ISSUE_SETTLE_MS); await retryAcpRevokes(e.env, 25, clock); }
+  // the listing has two pages of two: the target is on the first, the second page fails
+  e.grants.set('g-p', { id: 'g-p', userId: 'u1', metadata: { via: 'workbench', reg } });
+  e.grants.set('x1', { id: 'x1', userId: 'u1', metadata: { via: 'workbench', reg: 'agi_other' } });
+  e.grants.set('x2', { id: 'x2', userId: 'u1', metadata: { via: 'workbench', reg: 'agi_other2' } });
+  const list = e.env.OAUTH_PROVIDER.listUserGrants;
+  let page2Down = true, listed = 0;
+  e.env.OAUTH_PROVIDER.listUserGrants = async (uid, o) => { listed++; if (o?.cursor && page2Down) throw new Error('page 2 unavailable'); return list(uid, o); };
+  clock = due(e, reg);
+  assert.deepEqual(await retryAcpRevokes(e.env, 25, clock), { grants: 0, links: 0, left: 1 });
+  assert.equal(listed, 2, 'the first page was read, the second failed');
+  assert.deepEqual(rec(reg), { state: 'revoking', grant_id: 'g-p', done_at: null }, 'the match from page one is on record');
+  for (const st of acpCleanupStmts(e.env, clock + 60 * 86400_000)) await st.run();
+  assert.equal(rec(reg).grant_id, 'g-p', 'cleanup keeps it');
+  // recovery: the named grant is revoked without listing again; repeated runs change nothing more
+  page2Down = false;
+  clock = due(e, reg);
+  assert.equal((await retryAcpRevokes(e.env, 25, clock)).grants, 1);
+  assert.deepEqual(e.revoked, ['g-p:u1']);
+  assert.equal(rec(reg).state, 'revoked');
+  assert.equal((await retryAcpRevokes(e.env, 25, clock + 30 * 86400_000)).grants, 0);
+  assert.deepEqual(e.revoked, ['g-p:u1']);
+});
