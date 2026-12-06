@@ -374,10 +374,11 @@ function inject(html, env, auth, token, base, page = '/') {
 // it goes through the captured fetch, so server code that replaced globalThis.fetch never sees the key.
 // `caller` is the play token of the player whose request this is (or ''): the platform counts the store calls against that
 // session (audit 2026-12-06 M-03) and takes it as the default player of env.leaderboard, env.stats and env.achievements.
-const gameHeaders = (env, caller) => ({ 'content-type': 'application/json', 'x-gcp-game': env.GAME_ID, 'x-gcp-env': env.ENV, 'x-gcp-key': env.STORE_KEY || '', ...(caller ? { 'x-gcp-play': caller } : {}) });
-function storeClient(env, caller = '') {
+// `ip` is the address the request came from: the platform also counts calls per network (audit 2026-12-06 F-02).
+const gameHeaders = (env, caller, ip = '') => ({ 'content-type': 'application/json', 'x-gcp-game': env.GAME_ID, 'x-gcp-env': env.ENV, 'x-gcp-key': env.STORE_KEY || '', ...(caller ? { 'x-gcp-play': caller } : {}), ...(ip ? { 'x-gcp-ip': ip } : {}) });
+function storeClient(env, caller = '', ip = '') {
   const call = async (op, body) => {
-    const r = await platformFetch(env)(`${env.PLATFORM}/api/rt/server-store`, { method: 'POST', headers: gameHeaders(env, caller), body: I.stringify({ op, ...body }) });
+    const r = await platformFetch(env)(`${env.PLATFORM}/api/rt/server-store`, { method: 'POST', headers: gameHeaders(env, caller, ip), body: I.stringify({ op, ...body }) });
     if (!r.ok) throw new Error(`store ${op} failed: ${r.status}`);
     return r.json();
   };
@@ -400,9 +401,9 @@ function storeClient(env, caller = '') {
 class ServiceError extends Error {
   constructor(status, j) { super((j && j.error) || `failed: ${status}`); this.status = status; this.code = j && j.code; }
 }
-function servicesClient(env, caller = '') {
+function servicesClient(env, caller = '', ip = '') {
   const call = async (op, body) => {
-    const r = await platformFetch(env)(`${env.PLATFORM}/api/rt/server-services`, { method: 'POST', headers: gameHeaders(env, caller), body: I.stringify({ op, ...body }) });
+    const r = await platformFetch(env)(`${env.PLATFORM}/api/rt/server-services`, { method: 'POST', headers: gameHeaders(env, caller, ip), body: I.stringify({ op, ...body }) });
     const j = await r.json().catch(() => null);
     if (!r.ok) throw new ServiceError(r.status, j);
     return j;
@@ -419,14 +420,15 @@ function servicesClient(env, caller = '') {
   };
 }
 
-/** Asks the platform whether this caller may run the game's server code now (per-player limits, audit 2026-12-06 M-03).
-    Only a clear 429 refuses: if the platform cannot be reached, the store calls are still limited there. */
-async function overLimit(env, caller, request) {
-  if (!env.STORE_KEY || !env.PLATFORM) return false;
+/** Asks the platform whether this caller may run the game's server code now (per-player limits, audit 2026-12-06 M-03),
+    and whether its token's session is still bound to its player (F-07): { limited, unbound }. Only a clear 429 refuses:
+    if the platform cannot be reached, the store calls are still limited and checked there. */
+async function serverCallCheck(env, caller, ip) {
+  if (!env.STORE_KEY || !env.PLATFORM) return { limited: false, unbound: false };
   try {
-    const r = await platformFetch(env)(`${env.PLATFORM}/api/rt/server-call`, { method: 'POST', headers: { ...gameHeaders(env, caller), 'x-gcp-ip': request.headers.get('cf-connecting-ip') || '' }, signal: AbortSignal.timeout(2500) });
-    return r.status === 429;
-  } catch { return false; }
+    const r = await platformFetch(env)(`${env.PLATFORM}/api/rt/server-call`, { method: 'POST', headers: gameHeaders(env, caller, ip), signal: AbortSignal.timeout(2500) });
+    return { limited: r.status === 429, unbound: !!caller && r.headers.get('x-gcp-unbound') === '1' };
+  } catch { return { limited: false, unbound: false }; }
 }
 
 /** True for any request path that names a file under the bundle's server/ folder. */
@@ -483,11 +485,15 @@ export async function handle(request, env, ctx, base = '') {
     const asker = request.headers.get('x-gcp-token') || fromUrl || pathToken;
     let auth = await verifyPlayToken(asker, env.PLAY_KEY, env.GAME_ID, env.ENV, STALE_GRACE_S);
     if (auth && !(await current(env, asker, auth))) auth = null;
-    const caller = auth ? asker : '';
+    let caller = auth ? asker : '';
+    const ip = request.headers.get('cf-connecting-ip') || '';
     // limited per player before any of the creator's code runs: one player cannot use up the game's allowance
-    if (await overLimit(env, caller, request)) return Response.json({ error: 'Too many calls. Slow down and try again in a minute.', code: 'rate_limited' }, { status: 429, headers: { 'retry-after': '60', 'cache-control': 'no-store' } });
-    const services = servicesClient(env, caller);
-    const safeEnv = { GAME: { id: env.GAME_ID, slug: env.SLUG, version: Number(env.VERSION), env: env.ENV }, player: auth ? { id: auth.u, name: auth.n, guest: String(auth.u).startsWith('guest_') } : null, store: storeClient(env, caller), leaderboard: services.leaderboard, stats: services.stats, achievements: services.achievements };
+    const check = await serverCallCheck(env, caller, ip);
+    if (check.limited) return Response.json({ error: 'Too many calls. Slow down and try again in a minute.', code: 'rate_limited' }, { status: 429, headers: { 'retry-after': '60', 'cache-control': 'no-store' } });
+    // a token whose session ended (signed out, refunded, banned) is nobody's: the request runs as one without a player
+    if (check.unbound) { auth = null; caller = ''; }
+    const services = servicesClient(env, caller, ip);
+    const safeEnv = { GAME: { id: env.GAME_ID, slug: env.SLUG, version: Number(env.VERSION), env: env.ENV }, player: auth ? { id: auth.u, name: auth.n, guest: String(auth.u).startsWith('guest_') } : null, store: storeClient(env, caller, ip), leaderboard: services.leaderboard, stats: services.stats, achievements: services.achievements };
     try { return await userServer.fetch(request, safeEnv, ctx); }
     catch (e) {
       // Marked so the verifier reports it as the game's server code failing, not as a missing file. A preview also says where.

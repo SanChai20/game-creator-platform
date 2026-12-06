@@ -54,7 +54,8 @@
     { "name": "PLAY_RL", "namespace_id": "4201", "simple": { "limit": 240, "period": 60 } },
     { "name": "SERVER_RL", "namespace_id": "4202", "simple": { "limit": 3000, "period": 60 } },
     { "name": "GAME_SESSION_RL", "namespace_id": "4203", "simple": { "limit": 240, "period": 60 } },
-    { "name": "GAME_ANON_RL", "namespace_id": "4204", "simple": { "limit": 30, "period": 60 } }
+    { "name": "GAME_ANON_RL", "namespace_id": "4204", "simple": { "limit": 30, "period": 60 } },
+    { "name": "GAME_NET_RL", "namespace_id": "4205", "simple": { "limit": 1000, "period": 60 } }
   ],
   "browser": { "binding": "BROWSER" },
   "ai": { "binding": "AI" },

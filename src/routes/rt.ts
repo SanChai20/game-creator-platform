@@ -5,7 +5,7 @@ import { readOptions } from '../file-read';
 import { Hono, type Context } from 'hono';
 import { AppError, bad, type Env } from '../env';
 import { dailyFor, recordScore as recordDailyScore } from '../challenges.js';
-import { isGuestId, rateLimit } from '../auth';
+import { isGuestId, netOf, rateLimit } from '../auth';
 import { playKey, storeKey } from '../deploy';
 import { getSettings } from '../settings';
 import { playClock } from '../clock-do';
@@ -364,23 +364,47 @@ async function callerOf(c: { env: Env; req: { header(n: string): string | undefi
   } catch { return null; }
 }
 
-// Calls to a game's server code and its store calls are limited per player (audit 2026-12-06 M-03): one player, or one
-// address without a session, can never use up what the game's other players need. A session's calls count against its
-// own allowance and the game's; calls with no session against their address, and the store calls they make against an
-// allowance for anonymous calls of their own (a separate key), never the signed-in players'.
+// Whether a token's session is still bound to its player (signed in, not refunded, not a guest who signed in since):
+// checked for server code's calls too (audit 2026-12-06 F-07), and kept a short while per session, so a busy game does
+// not read the database for every call. An ended session is answered as a call without a player.
+const BOUND_CACHE_MS = 30_000, bound = new Map<string, { ok: boolean; until: number }>();
+async function stillBound(env: Env, tok: Tok): Promise<boolean> {
+  const key = `${tok.g}:${tok.e}:${tok.s}:${tok.u}`, t = now(), hit = bound.get(key);
+  if (hit && hit.until > t) return hit.ok;
+  const ok = !(await bindingProblem(env.DB, tok, t));
+  if (bound.size > 10_000) bound.clear();
+  bound.set(key, { ok, until: t + BOUND_CACHE_MS });
+  return ok;
+}
+/** The play token of a server code call, or null when there is none or its session ended. */
+async function boundCallerOf(c: { env: Env; req: { header(n: string): string | undefined } }, g: string, e: string): Promise<{ caller: Tok | null; unbound: boolean }> {
+  const tok = await callerOf(c, g, e);
+  if (!tok) return { caller: null, unbound: false };
+  return (await stillBound(c.env, tok)) ? { caller: tok, unbound: false } : { caller: null, unbound: true };
+}
+
+// Calls to a game's server code and its store calls are limited per player (audit 2026-12-06 M-03, F-02): one player,
+// however many sessions they open, or one network without a session, can never use up what the game's other players
+// need. A player's calls count against their own allowance (by account or guest id, not by session), against their
+// network's, and the store calls against the game's; calls with no session against their network (an IPv6 address as
+// its /64, F-06), and the store calls they make against an allowance for anonymous calls of their own (a separate key).
 async function throttleServer(env: Env, g: string, e: string, caller: Tok | null, what: 'call' | 'store', ip = '') {
+  const net = ip ? netOf(ip).slice(0, 64) : '';
   if (caller) {
-    await throttle(env.GAME_SESSION_RL, `${what}:${g}:${e}:${caller.s}`);
+    await throttle(env.GAME_SESSION_RL, `${what}:${g}:${e}:${playerOf(caller)}`);
+    if (net) await throttle(env.GAME_NET_RL, `${what}:${g}:${e}:${net}`);
     if (what === 'store') await throttle(env.SERVER_RL, `store:${g}:${e}`);
-  } else if (what === 'call') await throttle(env.GAME_ANON_RL, `call:${g}:${e}:${ip.slice(0, 64) || 'unknown'}`);
+  } else if (what === 'call') await throttle(env.GAME_ANON_RL, `call:${g}:${e}:${net || 'unknown'}`);
   else await throttle(env.SERVER_RL, `store-anon:${g}:${e}`);
 }
 
-// The runtime asks before it runs the game's server code for a request: 429 means the caller is over its allowance.
+// The runtime asks before it runs the game's server code for a request: 429 means the caller is over its allowance, and
+// x-gcp-unbound: 1 that the token's session ended, so the request runs without a player.
 rt.post('/server-call', async (c) => {
   const { g, e } = await gameWorker(c);
-  await throttleServer(c.env, g, e, await callerOf(c, g, e), 'call', c.req.header('x-gcp-ip') || '');
-  return c.body(null, 204);
+  const { caller, unbound } = await boundCallerOf(c, g, e);
+  await throttleServer(c.env, g, e, caller, 'call', c.req.header('x-gcp-ip') || '');
+  return c.body(null, 204, unbound ? { 'x-gcp-unbound': '1' } : {});
 });
 
 // Leaderboards, stats and achievements written by the game's server code (env.leaderboard, env.stats,
@@ -388,10 +412,9 @@ rt.post('/server-call', async (c) => {
 // game and environment it names.
 rt.post('/server-services', async (c) => {
   const { g, e } = await gameWorker(c), db = c.env.DB;
-  let caller = await callerOf(c, g, e);
-  await throttleServer(c.env, g, e, caller, 'store');
   // a session that ended (signed out, refunded, a guest who signed in) is nobody's any more
-  if (caller && await bindingProblem(db, caller, now())) caller = null;
+  const { caller } = await boundCallerOf(c, g, e);
+  await throttleServer(c.env, g, e, caller, 'store', c.req.header('x-gcp-ip') || '');
   const b = await body(c);
   const who = await guard(() => serverPlayer(db, g, e, b.player, caller)) as { id: string; user: string; name: string; kind: string; keeps: boolean };
   if (b.op === 'score') {
@@ -426,7 +449,7 @@ rt.post('/server-services', async (c) => {
 
 rt.post('/server-store', async (c) => {
   const { g, e } = await gameWorker(c);
-  await throttleServer(c.env, g, e, await callerOf(c, g, e), 'store');
+  await throttleServer(c.env, g, e, (await boundCallerOf(c, g, e)).caller, 'store', c.req.header('x-gcp-ip') || '');
   const b = await body(c);
   if (b.op === 'set') await roomForGameData(c.env);
   return c.json(await guard(() => serverStoreOp(c.env.DB, g, e, b, now())));

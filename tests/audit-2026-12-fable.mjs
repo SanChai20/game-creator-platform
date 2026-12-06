@@ -137,3 +137,60 @@ test('F-01: game_data board_order turns a board a player made the wrong way roun
   assert.equal(r.isError, false, r.text);
   assert.equal(w.DB.sql.prepare("SELECT asc FROM boards WHERE board = 'speed'").get().asc, 1);
 });
+
+// ---- F-02, F-06, F-07: server code allowances per player and per network; ended sessions are nobody's -----------------
+async function serverWorld(rl = {}) {
+  // the limits of wrangler.jsonc: GAME_SESSION_RL 240/min, SERVER_RL 3000/min, GAME_ANON_RL 30/min, GAME_NET_RL 1000/min
+  const w = base({ GAME_SESSION_RL: limiter(240), SERVER_RL: limiter(3000), GAME_ANON_RL: limiter(30), GAME_NET_RL: limiter(1000), ...rl });
+  const key = await storeKey(w.env, 'game01aa', 'live');
+  w.worker = (path, play, extra = {}, body) => w.app.request('https://hearthcade.com/api/rt' + path, { method: 'POST', headers: { 'x-gcp-game': 'game01aa', 'x-gcp-env': 'live', 'x-gcp-key': key, ...(play ? { 'x-gcp-play': play } : {}), ...extra }, body: body ? JSON.stringify(body) : undefined }, w.env);
+  return w;
+}
+
+test('F-02: one account\'s sessions share one allowance: another player\'s settlement still goes through', async () => {
+  const w = await serverWorld();
+  let served = 0;
+  for (let i = 0; i < 13; i++) {
+    const play = await w.session('u_attacker', { sid: 'ps_attacker_' + i });
+    for (let n = 0; n < 240; n++) { const r = await w.worker('/server-store', play, { 'x-gcp-ip': '203.0.113.' + (i + 1) }, { op: 'get', key: 'k' }); if (r.status === 200) served++; }
+  }
+  assert.equal(served, 240, 'thirteen sessions of one account get one player\'s allowance');
+  const alice = await w.worker('/server-store', await w.session('u_alice'), {}, { op: 'set', key: 'run:alice', value: { reward: 10 } });
+  assert.equal(alice.status, 200);
+});
+
+test('F-02: many accounts on one network share that network\'s allowance, well under the game\'s', async () => {
+  const w = await serverWorld({ GAME_NET_RL: limiter(1000) });
+  let served = 0;
+  for (let i = 0; i < 13; i++) {
+    const play = await w.session('u_sock' + i);
+    for (let n = 0; n < 240; n++) { const r = await w.worker('/server-store', play, { 'x-gcp-ip': '2001:db8:1:2::' + (i + 1).toString(16) }, { op: 'get', key: 'k' }); if (r.status === 200) served++; }
+  }
+  assert.equal(served, 1000);
+  assert.equal((await w.worker('/server-store', await w.session('u_alice'), { 'x-gcp-ip': '198.51.100.7' }, { op: 'get', key: 'k' })).status, 200);
+});
+
+test('F-06: calls without a session are counted per IPv6 /64, not per address', async () => {
+  const w = await serverWorld();
+  for (let n = 0; n < 30; n++) assert.equal((await w.worker('/server-call', null, { 'x-gcp-ip': '2001:db8:1:2::1' })).status, 204);
+  assert.equal((await w.worker('/server-call', null, { 'x-gcp-ip': '2001:db8:1:2::1' })).status, 429);
+  assert.equal((await w.worker('/server-call', null, { 'x-gcp-ip': '2001:db8:1:2::2' })).status, 429, 'the neighbour in the same /64 shares it');
+  assert.equal((await w.worker('/server-call', null, { 'x-gcp-ip': '2001:db8:1:3::1' })).status, 204, 'another /64 has its own');
+});
+
+test('F-07: a token whose sign-in ended is answered as a call without a player by every server code route', async () => {
+  const w = await serverWorld(), t = Date.now();
+  w.q("INSERT INTO users (id, email, name, pw_hash, status, created_at) VALUES ('u_gone', 'g@x', 'Gone', '', 'active', 1)");
+  w.q('INSERT INTO sessions (id, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)', 'login_gone', 'u_gone', t - 10_000, t - 1);
+  w.q("INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at, login_id) VALUES ('ps_gone', 'game01aa', 1, 'live', 'u_gone', 'player', ?, ?, 'login_gone')", t - 5000, t - 5000);
+  const play = await signPlayToken({ g: 'game01aa', e: 'live', u: 'u_gone', n: 'u_gone', k: 'player', s: 'ps_gone', x: Math.floor(t / 1000) + 600 }, await playKey(w.env, 'game01aa', 'live'));
+  assert.equal((await w.call('/check', { t: play })).status, 401);
+  const r = await w.worker('/server-call', play, { 'x-gcp-ip': '192.0.2.9' });
+  assert.equal(r.status, 204);
+  assert.equal(r.headers.get('x-gcp-unbound'), '1', 'the runtime runs the request with no player');
+  assert.ok(![...w.env.GAME_SESSION_RL.seen.keys()].some((k) => k.endsWith(':u_gone')), 'not counted as that player');
+  assert.ok(w.env.GAME_ANON_RL.seen.has('call:game01aa:live:192.0.2.9'));
+  // a player still signed in is not marked
+  const ok = await w.worker('/server-call', await w.session('u_alice'));
+  assert.equal(ok.headers.get('x-gcp-unbound'), null);
+});

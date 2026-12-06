@@ -147,14 +147,16 @@ test('the daily challenge only picks, takes and records boards server code write
   assert.equal((await w.page('score', { op: 'submit', board: 'best', score: 9e9 })).status, 403);
 });
 
-test('calls to the game\'s server code are limited per session, and per address without one (M-03)', async () => {
+test('calls to the game\'s server code are limited per player, and per network without a session (M-03, F-02)', async () => {
   const count = (limit) => { const seen = new Map(); return { limit: async ({ key }) => { const n = (seen.get(key) || 0) + 1; seen.set(key, n); return { success: n <= limit }; }, seen }; };
   const session = count(3), anon = count(2), game = count(1000);
   const w = await world(null, { GAME_SESSION_RL: session, GAME_ANON_RL: anon, SERVER_RL: game });
   for (let i = 0; i < 3; i++) assert.equal((await w.server('server-call')).status, 204);
-  assert.equal((await w.server('server-call')).status, 429, 'over this session\'s allowance');
+  assert.equal((await w.server('server-call')).status, 429, 'over this player\'s allowance');
   // another player's session still gets through
-  w.q("INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at) VALUES ('ps_b', 'game01', 1, 'live', 'u_bob', 'player', 1, 1)");
+  w.q("INSERT INTO users (id, email, name, pw_hash, status, created_at) VALUES ('u_bob', 'b@x', 'Bob', '', 'active', 1)");
+  w.q('INSERT INTO sessions (id, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)', 'login_b', 'u_bob', Date.now(), Date.now() + 86400_000);
+  w.q("INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at, login_id) VALUES ('ps_b', 'game01', 1, 'live', 'u_bob', 'player', 1, 1, 'login_b')");
   const bob = await signPlayToken({ g: 'game01', e: 'live', u: 'u_bob', n: 'Bob', k: 'player', s: 'ps_b', x: nowS() + 600 }, await playKey(w.env, 'game01', 'live'));
   assert.equal((await w.server('server-call', undefined, { caller: bob })).status, 204);
   // no session: by address, with a smaller allowance
@@ -163,7 +165,7 @@ test('calls to the game\'s server code are limited per session, and per address 
   // store calls: a session's own allowance, anonymous ones on a key of their own (never the signed-in players')
   await w.server('server-store', { op: 'get', key: 'k' }, { caller: bob });
   await w.server('server-store', { op: 'get', key: 'k' }, { caller: null });
-  assert.ok(session.seen.has('store:game01:live:ps_b'));
+  assert.ok(session.seen.has('store:game01:live:u_bob'), [...session.seen.keys()].join());
   assert.ok(game.seen.has('store:game01:live') && game.seen.has('store-anon:game01:live'));
   // a token from another game or a forged one counts as no session
   assert.equal((await w.server('server-call', undefined, { caller: 'x.y' })).status, 204);
