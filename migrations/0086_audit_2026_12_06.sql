@@ -8,3 +8,10 @@ ALTER TABLE uploads ADD COLUMN grant_id TEXT;
 ALTER TABLE downloads ADD COLUMN grant_id TEXT;
 CREATE INDEX uploads_grant ON uploads(grant_id);
 CREATE INDEX downloads_grant ON downloads(grant_id);
+-- M-02: when an agent (by its grant) last read text written by players or other creators; a tool that cannot be undone,
+-- called within the hour after, answers with a caution.
+CREATE TABLE mcp_reads (
+  who TEXT PRIMARY KEY,          -- 'g:<oauth grant id>' or 'u:<user id>'
+  at INTEGER NOT NULL,
+  source TEXT
+);

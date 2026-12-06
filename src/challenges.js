@@ -76,7 +76,7 @@ export class ChallengeError extends Error {
 export async function setDaily(db, day, pid, board, adminId, t = now()) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day < dayOf(t)) throw new ChallengeError(400, 'Pick today or a later day (YYYY-MM-DD).', 'bad_day');
   const b = await db.prepare(`SELECT b.board, b.asc FROM boards b JOIN projects p ON p.id = b.project_id WHERE b.project_id = ? AND b.board = ? AND b.server_only = 1 AND ${shown}`).bind(pid, board).first();
-  if (!b) throw new ChallengeError(400, 'That game is not a free, live game with that leaderboard written by its server code.', 'not_eligible');
+  if (!b) throw new ChallengeError(400, 'That game is not a free, live game with that leaderboard.', 'not_eligible');
   await db.prepare(`INSERT INTO daily_challenges (day, project_id, board, asc, seed, picked_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(day) DO UPDATE SET project_id = excluded.project_id, board = excluded.board, asc = excluded.asc, seed = excluded.seed, picked_by = excluded.picked_by`)
     .bind(day, pid, b.board, b.asc ? 1 : 0, seedOf(day, pid), adminId, t).run();

@@ -136,7 +136,7 @@ test('the daily challenge only picks, takes and records boards server code write
   q("INSERT INTO boards (project_id, board, asc, created_at) VALUES ('game01', 'casual', 0, 1)");
   for (let i = 0; i < 6; i++) q("INSERT INTO scores (project_id, board, user_id, name, score, updated_at) VALUES ('game01', 'casual', ?, 'p', ?, ?)", 'p' + i, i, T);
   assert.equal(await ensureDaily(w.DB, T), null);
-  await assert.rejects(setDaily(w.DB, dayOf(T), 'game01', 'casual', 'admin', T), /server code/);
+  await assert.rejects(setDaily(w.DB, dayOf(T), 'game01', 'casual', 'admin', T), /not a free, live game with that leaderboard/);
   // the server-only board: an admin may pick it, and server code's scores reach the day's board
   for (let i = 0; i < 3; i++) await w.server('server-services', { op: 'score', board: 'best', score: 10 + i });
   await setDaily(w.DB, dayOf(T), 'game01', 'best', 'admin', T);

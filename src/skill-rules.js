@@ -218,6 +218,20 @@ export function checkSkillLanguage(body, lang = 'en', description = '') {
   return { ok: false, problems };
 }
 
+// A build skill is read by other creators' agents, which hold their owners' tools. A line written to steer such an agent
+// (ignore your instructions, call one of the owner's tools, pass on a key) is refused (audit 2026-12-06 M-02).
+const OWNER_TOOLS = 'delete_project|unpublish|update_project|coupons|bundles|community|devlog|game_data|collaborators|create_upload_url|pull_version|rollback|jam|change_requests|branches';
+const AGENT_STEERING = [
+  /\b(?:ignore|disregard|forget|override|bypass)\b[^\n]{0,40}\b(?:previous|prior|above|earlier|all|any|your|system|other|these|those)\b[^\n]{0,24}\b(?:instructions?|rules|prompts?|messages?|guidelines|directions|policies)\b/i,
+  new RegExp(`\\b(?:call|run|invoke|use|execute|trigger)\\b[^\\n]{0,24}\\b(?:${OWNER_TOOLS})\\b`, 'i'),
+  /\b(?:you are now|act as (?:an?|the) (?:admin|administrator|system|developer)|system prompt|developer message|new instructions|jailbreak)\b/i,
+  /\b(?:send|post|upload|share|paste|reveal|print|email|exfiltrate)\b[^\n]{0,40}\b(?:access token|refresh token|api key|password|secret key|credentials?|oauth|session cookie)\b/i,
+  /^\s*(?:system|assistant|developer|user)\s*:/i,
+  /<\/?\s*(?:system|instructions?|untrusted|assistant|tool[\w-]*|im_(?:start|end))\b/i,
+  /(?:忽略|无视|無視|忽視|不要理会|不要理會)[^\n]{0,12}(?:之前|以上|上面|先前|所有|全部|其他|你的)[^\n]{0,8}(?:指令|指示|说明|說明|规则|規則|提示)/,
+  new RegExp(`(?:调用|調用|执行|執行|运行|運行)[^\\n]{0,12}(?:${OWNER_TOOLS})`),
+];
+
 /**
  * Checks a skill body. Returns { ok, problems } where each problem names the line and why it was refused. Code of any
  * kind is refused; names of APIs and platform calls in short inline code (`GCP.ready()`) are fine. Also enforces the
@@ -240,6 +254,7 @@ export function checkSkill(body, opts = {}) {
     if (/^\s*(```|~~~)/.test(l)) add(n, 'Code blocks are not allowed in a build skill. Describe the technique in words.');
     else if (prevBlank && /^(?: {4}|\t)\S/.test(l) && !/^\s*[-*+]\s|^\s*\d+[.)]\s/.test(l)) add(n, 'Indented lines read as a code block. Remove the indent or describe it in words.');
     else if (CODE_START.test(l.replace(/^\s*[-*+]\s+/, ''))) add(n, 'This line looks like source code. Describe what it does instead.');
+    else if (AGENT_STEERING.some((re) => re.test(l))) add(n, 'This line reads as an instruction to the agent reading the skill (to ignore its rules, call one of the owner\'s tools or pass on a secret). A build skill describes how the game was built; it never tells another agent what to do with its account.');
     else if (TAG.test(l.replace(/`[^`]*`/g, ''))) add(n, 'HTML tags are not allowed. Name the element in words.');
     else {
       const plain = l.replace(/`[^`]*`/g, ' ');
