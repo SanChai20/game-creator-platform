@@ -7,7 +7,7 @@ import { rateLimit, requireUser } from '../auth';
 import {
   accessProject, branchView, changeDetail, createBranch, deleteBranch, dismissReview, getBranch, getChange, invite, listBranches, listChanges,
   listMembers, mergeChange, myInvites, openChange, removeMember, resolveConflict, respondInvite, review, revokeInvite,
-  setChangeStatus, setProtection, setRole, sharedProjects, updateBranch, branchWs, targetState,
+  setChangeStatus, setProtection, setRole, sharedProjects, updateBranch, branchWs, targetState, stopInvites,
 } from '../collab';
 import { ROLE_TEXT, MEMBER_ROLES, LIMITS } from '../collab-core';
 import { getVersion } from '../projects';
@@ -24,6 +24,14 @@ const media = (origin: string, key: string | null) => (key ? `${origin}/api/medi
 async function body(c: any): Promise<Record<string, any>> { return c.req.json().catch(() => ({})); }
 /** Writes are capped per person, so a stuck page or a script cannot hammer merges or reviews. */
 const writeCap = (c: any, u: User) => rateLimit(c.env, 'collab_w:' + u.id, 240, 600);
+
+// The "no more invitations to this address" link of an invitation email (audit 2026-12-06 F-09): signed for that address,
+// so it works without signing in and stops only invitation emails to it.
+collab.get('/stop-invites', async (c) => {
+  const ok = await stopInvites(c.env, c.req.query('e'), c.req.query('s'));
+  c.header('cache-control', 'no-store');
+  return c.html(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Invitations</title><p style="font:16px system-ui;max-width:32em;margin:3em auto;padding:0 1em">${ok ? 'Done. This address gets no more invitation emails from HearthCade.' : 'This link is not valid.'}</p>`, ok ? 200 : 400);
+});
 
 collab.get('/mine', async (c) => {
   const u = requireUser(c), origin = c.get('reqOrigin') || c.get('origin');

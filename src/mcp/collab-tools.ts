@@ -13,6 +13,23 @@ import {
 import { DEFAULT_PROTECTION, LIMITS, MEMBER_ROLES, ROLE_TEXT, type Role } from '../collab-core';
 import { diffLine, isSame } from '../version-sync';
 import { scopedProject } from './scope';
+import { untrusted } from './untrusted';
+
+// Text other people wrote reaches the agent wrapped as untrusted (audit 2026-12-06 F-03): an invitation's project title and
+// inviter, collaborators' names, change request titles and descriptions, review text and who wrote it. A collaborator,
+// or anyone who invites this account, can word them as instructions. Ids, numbers, roles, verdicts and branch names
+// (lowercase letters, digits and . _ - /) stay plain, so the agent can still pass them back.
+const LINE_FIELDS = new Set(['title', 'invited_by', 'author', 'by', 'created_by']), TEXT_FIELDS = new Set(['body']);
+export function wrapOthers(v: unknown, key = '', depth = 0, inPeople = false): unknown {
+  if (typeof v === 'string') {
+    if (LINE_FIELDS.has(key) || (inPeople && key === 'name')) return untrusted('collaboration', v, { line: true, max: 200 });
+    if (TEXT_FIELDS.has(key)) return untrusted('collaboration', v);
+    return v;
+  }
+  if (!v || typeof v !== 'object' || depth > 8) return v;
+  if (Array.isArray(v)) return v.map((x) => wrapOthers(x, key, depth + 1, inPeople));
+  return Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, wrapOthers(x, k, depth + 1, inPeople || k === 'members')]));
+}
 
 interface Ctx { env: Env; user: User; origin: string; client: string; allowedProjects: string[] | null; tool?: string; roles?: Map<string, Role> }
 interface Tool {
@@ -38,7 +55,7 @@ export const COLLAB_TOOLS: Tool[] = [
       user_id: { type: 'string', description: 'set_role, remove: the collaborator (from list).' },
       invite: { type: 'string', description: 'revoke, accept, decline: the invitation id.' },
     }),
-    run: async (a, c) => {
+    run: async (a, c) => wrapOthers(await (async () => {
       const action = a.action || 'list';
       if (action === 'invitations') {
         const rows = await myInvites(c.env, c.user);
@@ -56,7 +73,7 @@ export const COLLAB_TOOLS: Tool[] = [
       if (action === 'remove') return await removeMember(c.env, c.user, role, p, String(need(a.user_id, 'user_id')), via(c));
       if (action === 'leave') return await removeMember(c.env, c.user, role, p, c.user.id, via(c));
       throw bad(`Unknown action "${action}".`);
-    },
+    })()),
   },
   {
     name: 'branches', title: 'Branches: a working copy of your own, kept up to date with main',
@@ -71,7 +88,7 @@ export const COLLAB_TOOLS: Tool[] = [
       required_approvals: { type: 'integer', minimum: 0, maximum: 5 }, require_verified: { type: 'boolean' }, dismiss_stale: { type: 'boolean' },
       main_writers: { type: 'string', enum: ['maintain', 'admin', 'owner'] }, allow_bypass: { type: 'boolean' },
     }, ['project']),
-    run: async (a, c) => {
+    run: async (a, c) => wrapOthers(await (async () => {
       const p = await scopedProject(c as any, a.project), role = roleOn(c, p.id), action = a.action || 'list';
       if (action === 'list') return { your_role: role, ...(await listBranches(c.env, p)) };
       if (action === 'status') {
@@ -91,7 +108,7 @@ export const COLLAB_TOOLS: Tool[] = [
         return await setProtection(c.env, c.user, role, p, input, via(c));
       }
       throw bad(`Unknown action "${action}".`);
-    },
+    })()),
   },
   {
     name: 'change_requests', title: 'Change requests: propose a branch for main, review it, merge it',
@@ -111,7 +128,7 @@ export const COLLAB_TOOLS: Tool[] = [
       delete_branch: { type: 'boolean', description: 'merge: delete the branch after merging.' },
       bypass: { type: 'boolean', description: 'merge, admins only: merge although approvals or verification are missing (never with conflicts). Recorded in the activity log.' },
     }, ['project']),
-    run: async (a, c) => {
+    run: async (a, c) => wrapOthers(await (async () => {
       const p = await scopedProject(c as any, a.project), role = roleOn(c, p.id), action = a.action || 'list';
       if (action === 'list') return { your_role: role, change_requests: await listChanges(c.env, p, a.status) };
       if (action === 'open') return await openChange(c.env, c.user, role, p, String(need(a.branch, 'branch')), a.title, a.body, via(c));
@@ -126,7 +143,7 @@ export const COLLAB_TOOLS: Tool[] = [
         });
       }
       throw bad(`Unknown action "${action}".`);
-    },
+    })()),
   },
 ];
 

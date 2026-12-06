@@ -17,8 +17,8 @@ import { checkProject, deleteFile, fileObjectKey, getProject, getVersion, listFi
 import { getSettings } from './settings';
 import { assertFits } from './storage';
 import { sendMail } from './mail';
-import { rateLimit } from './auth';
-import { isText, now, parseJson, rid } from './util';
+import { hasMark, rateLimit, setMark, underLimit } from './auth';
+import { hmacHex, isText, now, parseJson, rid } from './util';
 import { diffFiles, diffLine, isSame, type FileSig } from './version-sync';
 import {
   LIMITS, PERMS, ROLE_TEXT, atLeast, branchName, can, hasConflictMarkers, inviteOpen, isMemberRole, looksLikeEmail, mayManage, mayPushMain,
@@ -190,12 +190,33 @@ export async function invite(env: Env, actor: User, role: Role, p: Project, rawE
   await logEvent(env, p.id, 'member_invited', `${actor.name} invited ${email} as ${rawRole}`, null, via);
   const creatorOrigin = env.CREATOR_ORIGIN ? env.CREATOR_ORIGIN.replace(/\/+$/, '') : origin;
   const link = `${creatorOrigin}/team`;
-  const sent = await sendMail(env, {
+  // The email goes out from the platform's own address, so it is held to what an address may get (audit 2026-12-06
+  // F-09): at most INVITE_MAILS_PER_DAY a day to one address from every inviter together, none to an address that
+  // asked for no more, and to an address with no account only a plain note (no title or name the inviter wrote). The
+  // invitation itself is made either way, and waits on the team page.
+  const stop = `${creatorOrigin}/api/collab/stop-invites?e=${encodeURIComponent(email)}&s=${await inviteStopSig(env, email)}`;
+  const mailOk = !(await hasMark(env, INVITE_BLOCK + email)) && await underLimit(env, 'invite_mail:' + email, INVITE_MAILS_PER_DAY, 86400);
+  const plain = !existing;
+  const sent = !mailOk ? false : await sendMail(env, plain ? {
+    to: email, subject: 'You were invited to work on a game on HearthCade',
+    text: `Someone invited this email address to work on a game on HearthCade as ${rawRole}.\n\nIf you expected it, create an account or sign in with this email address and accept: ${link}\nIf not, you can ignore this email. The invitation is open for ${LIMITS.invite_days} days.\n\nNo more invitations to this address: ${stop}`,
+    html: `<p>Someone invited this email address to work on a game on HearthCade as <b>${rawRole}</b>.</p><p>If you expected it, <a href="${esc(link)}">create an account or sign in with this email address and accept</a>. If not, you can ignore this email. The invitation is open for ${LIMITS.invite_days} days.</p><p><a href="${esc(stop)}">No more invitations to this address</a></p>`,
+  } : {
     to: email, subject: `${actor.name} invited you to work on ${p.title}`,
-    text: `${actor.name} invited you to work on "${p.title}" on HearthCade as ${rawRole}.\n\n${ROLE_TEXT[rawRole]}\n\nSign in with this email address and accept: ${link}\n\nThe invitation is open for ${LIMITS.invite_days} days.`,
-    html: `<p>${esc(actor.name)} invited you to work on <b>${esc(p.title)}</b> on HearthCade as <b>${rawRole}</b>.</p><p>${esc(ROLE_TEXT[rawRole])}</p><p><a href="${esc(link)}">Sign in with this email address and accept</a>. The invitation is open for ${LIMITS.invite_days} days.</p>`,
+    text: `${actor.name} invited you to work on "${p.title}" on HearthCade as ${rawRole}.\n\n${ROLE_TEXT[rawRole]}\n\nSign in with this email address and accept: ${link}\n\nThe invitation is open for ${LIMITS.invite_days} days.\n\nNo more invitations to this address: ${stop}`,
+    html: `<p>${esc(actor.name)} invited you to work on <b>${esc(p.title)}</b> on HearthCade as <b>${rawRole}</b>.</p><p>${esc(ROLE_TEXT[rawRole])}</p><p><a href="${esc(link)}">Sign in with this email address and accept</a>. The invitation is open for ${LIMITS.invite_days} days.</p><p><a href="${esc(stop)}">No more invitations to this address</a></p>`,
   }).catch(() => false);
   return { invite: { id, email, role: rawRole, expires_at: exp }, emailed: sent };
+}
+export const INVITE_MAILS_PER_DAY = 3;
+const INVITE_BLOCK = 'invite_block:';
+const inviteStopSig = async (env: Env, email: string) => (await hmacHex(String(env.SESSION_SECRET || ''), 'invite-stop|' + email)).slice(0, 32);
+/** The "no more invitations" link of an invitation email: true when the address and its signature agree. */
+export async function stopInvites(env: Env, rawEmail: unknown, sig: unknown): Promise<boolean> {
+  const email = normEmail(rawEmail);
+  if (!looksLikeEmail(email) || typeof sig !== 'string' || sig !== await inviteStopSig(env, email)) return false;
+  await setMark(env, INVITE_BLOCK + email, 10 * 365 * 86400);
+  return true;
 }
 const esc = (s: string) => s.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]!));
 

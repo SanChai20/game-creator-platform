@@ -1065,7 +1065,7 @@ test('a game page may be framed by the platform\'s Creator site too (the console
   assert.match(sdk, /platformOrigins = \[platformOrigin\]\.concat\(Array\.isArray\(cfg\.sites\)/);
 });
 
-test('debug source maps are named at deploy as kept from players; gcp.json publish.minify is read, and checked', async () => {
+test('debug source maps are named at deploy as kept from players; minifying is on by default, gcp.json publish.minify is read, and checked', async () => {
   const { checkProject } = await import('../src/projects.ts');
   const html = '<!doctype html><meta name="viewport" content="width=device-width"><canvas></canvas><script type="module" src="main.js"></script>';
   const main = 'addEventListener("keydown", () => {}); requestAnimationFrame(function f() { requestAnimationFrame(f); }); GCP.ready();\n//# sourceMappingURL=main.js.map\n';
@@ -1080,7 +1080,23 @@ test('debug source maps are named at deploy as kept from players; gcp.json publi
   assert.ok((await checkProject(b.env, b.p, 'https://hearthcade.com', 'p1')).errors.some((e) => /publish must be an object/.test(e.message)));
   const c = await workspace({ 'index.html': html, 'main.js': main });
   const rc = await checkProject(c.env, c.p, 'https://hearthcade.com', 'p1');
-  assert.equal(rc.manifest.minify, undefined); assert.ok(!rc.warnings.some((x) => /debug source map/.test(x.message)));
+  // minifying is the default for a new version (audit 2026-12-06 F-04); "minify": false turns it off
+  assert.equal(rc.manifest.minify, true); assert.ok(!rc.warnings.some((x) => /debug source map/.test(x.message)));
+  const d = await workspace({ 'index.html': html, 'main.js': main, 'gcp.json': '{"publish":{"minify":false}}' });
+  assert.equal((await checkProject(d.env, d.p, 'https://hearthcade.com', 'p1')).manifest.minify, false);
+});
+
+test('a source map under another name is found by its content at deploy and listed for the game host (F-05)', async () => {
+  const { checkProject } = await import('../src/projects.ts');
+  const { gzipSync } = await import('node:zlib');
+  const html = '<!doctype html><meta name="viewport" content="width=device-width"><canvas></canvas><script type="module" src="main.js"></script>';
+  const main = 'addEventListener("keydown", () => {}); requestAnimationFrame(function f() { requestAnimationFrame(f); }); GCP.ready();\n';
+  const map = JSON.stringify({ version: 3, sources: ['src/main.rs'], sourcesContent: ['fn main() {}'], names: [], mappings: 'AAAA' });
+  const a = await workspace({ 'index.html': html, 'main.js': main, 'Build/game.wasm.map': map, 'dist/main.ts.map': ")]}'\n" + map, 'dist/app.bundle.map': map, 'dist/main.map.gz': gzipSync(map), 'levels/world.map': 'tiles 1 2 3', 'levels/data.map': '{"version":3,"tiles":[1,2]}' });
+  const r = await checkProject(a.env, a.p, 'https://hearthcade.com', 'p1');
+  assert.deepEqual(r.errors.map((e) => e.message), []);
+  assert.deepEqual([...r.manifest.debugMaps].sort(), ['Build/game.wasm.map', 'dist/app.bundle.map', 'dist/main.map.gz', 'dist/main.ts.map']);
+  assert.ok(r.warnings.some((x) => /debug source map/.test(x.message) && /game\.wasm\.map/.test(x.message)));
 });
 
 test('inline source maps are named at deploy: cleaned for players, or to rebuild when an integrity hash pins the file', async () => {

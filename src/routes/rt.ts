@@ -5,7 +5,7 @@ import { readOptions } from '../file-read';
 import { Hono, type Context } from 'hono';
 import { AppError, bad, type Env } from '../env';
 import { dailyFor, recordScore as recordDailyScore } from '../challenges.js';
-import { isGuestId, rateLimit } from '../auth';
+import { isGuestId, netOf, rateLimit } from '../auth';
 import { playKey, storeKey } from '../deploy';
 import { getSettings } from '../settings';
 import { playClock } from '../clock-do';
@@ -34,7 +34,7 @@ import { keepsUnlocks, rarityOf, reachedBy, unlock, unlocksOf, viewOf } from '..
 // @ts-ignore plain JS module
 import { bindingProblem } from '../session-binding.js';
 // @ts-ignore plain JS module
-import { assertClientBoard, assertClientStat, assertClientUnlock, clientUnlockable, rulesFor, serverPlayer, serverScore } from '../server-services.js';
+import { PLAYER_NEW_BOARDS_PER_DAY, assertClientBoard, assertClientStat, assertClientUnlock, clientUnlockable, declaredBoard, rulesFor, serverPlayer, serverScore } from '../server-services.js';
 // @ts-ignore plain JS module
 import { currentMatch } from '../match-seats.js';
 // @ts-ignore plain JS module
@@ -288,27 +288,40 @@ rt.post('/score', async (c) => {
   const board = String(b.board || 'default').slice(0, 40), scope = scopeOf(tok.g, tok.e), me = playerOf(tok), db = c.env.DB;
   // A board's order is fixed by the first submit to it (boards table), so a later call cannot flip lowest-wins and
   // highest-wins; a game has at most MAX_BOARDS boards per environment.
+  // A game that declares its boards in gcp.json "leaderboards" fixes their order itself, and its page writes only to
+  // them; otherwise each player's page may make only a few boards a day (audit 2026-12-06 F-01, src/server-services.js).
+  const rules = await rulesFor(db, tok.g, tok.e), declared = declaredBoard(rules.boards, board);
   const fixed = await db.prepare('SELECT asc, server_only FROM boards WHERE project_id = ? AND board = ?').bind(scope, board).first<{ asc: number; server_only: number }>();
-  let asc = fixed ? !!fixed.asc : b.order === 'asc';
+  let asc = declared ? declared.asc : fixed ? !!fixed.asc : b.order === 'asc';
   // The verification browser's scores are never kept; an agent's debug_preview session (dbg) is a test the agent reads
   // back with game_data, so its scores are kept on the preview's boards (preview only: its token names the preview).
   const keeps = tok.k !== 'verify' || (!!tok.dbg && tok.e === 'preview');
   if (b.op === 'submit') {
     // A board the game's server code keeps (declared in gcp.json "services", or made by server code) is never written
     // from the page: a page's score is whatever the player sends (audit 2026-12-06 H-02, src/server-services.js).
-    await guard(async () => assertClientBoard(db, scope, await rulesFor(db, tok.g, tok.e), board));
+    await guard(async () => assertClientBoard(db, scope, rules, board));
+    if (rules.boards && !declared) throw new AppError(403, `The leaderboard "${board}" is not one this game declares in gcp.json "leaderboards".`, 'undeclared_board');
     await roomForGameData(c.env);
     const score = Number(b.score);
     if (!Number.isFinite(score) || Math.abs(score) > MAX_SCORE) throw bad(`score must be a number between -${MAX_SCORE} and ${MAX_SCORE}.`);
     if (!fixed && keeps) {
+      // undeclared boards: a player's page (a guest's never) makes at most a few new ones a day in this game, so one
+      // player cannot fill the game's board slots; the game's owner and the debug session are not counted
+      if (!declared && (tok.k === 'player' || isGuestId(tok.u))) {
+        if (isGuestId(tok.u)) throw new AppError(403, 'A guest cannot start a new leaderboard. Sign in, or the game can declare its boards in gcp.json "leaderboards".', 'new_board_refused');
+        try { await rateLimit(c.env, `newboard:${scope}:${me}`, PLAYER_NEW_BOARDS_PER_DAY, 86400); }
+        catch (e) { if (e instanceof AppError && e.status === 429) throw new AppError(429, `This player already started ${PLAYER_NEW_BOARDS_PER_DAY} new leaderboards in this game today. Submit to an existing one.`, 'new_board_limit'); throw e; }
+      }
       await db.prepare('INSERT INTO boards (project_id, board, asc, created_at) SELECT ?1, ?2, ?3, ?4 WHERE (SELECT COUNT(*) FROM boards WHERE project_id = ?1) < ?5 ON CONFLICT DO NOTHING')
         .bind(scope, board, asc ? 1 : 0, now(), MAX_BOARDS).run();
       const row = await db.prepare('SELECT asc, server_only FROM boards WHERE project_id = ? AND board = ?').bind(scope, board).first<{ asc: number; server_only: number }>();
       if (!row) throw bad(`This game already has ${MAX_BOARDS} leaderboards. Reuse one of them.`);
       // server code made it a moment ago
       if (row.server_only) throw new AppError(403, `The leaderboard "${board}" is written only by this game's server code.`, 'server_only');
-      asc = !!row.asc;
+      asc = declared ? declared.asc : !!row.asc;
     }
+    // a board made the wrong way round before the game declared it is turned the declared way
+    if (declared && fixed && !!fixed.asc !== declared.asc) await db.prepare('UPDATE boards SET asc = ? WHERE project_id = ? AND board = ?').bind(declared.asc ? 1 : 0, scope, board).run();
     // A score that would take first place on a board other players are on must come from a session that has been open a
     // while (by the platform's clock, not the game's): a script cannot start a session and post a record at once (audit D3).
     if (keeps && tok.k === 'player') {
@@ -351,23 +364,47 @@ async function callerOf(c: { env: Env; req: { header(n: string): string | undefi
   } catch { return null; }
 }
 
-// Calls to a game's server code and its store calls are limited per player (audit 2026-12-06 M-03): one player, or one
-// address without a session, can never use up what the game's other players need. A session's calls count against its
-// own allowance and the game's; calls with no session against their address, and the store calls they make against an
-// allowance for anonymous calls of their own (a separate key), never the signed-in players'.
+// Whether a token's session is still bound to its player (signed in, not refunded, not a guest who signed in since):
+// checked for server code's calls too (audit 2026-12-06 F-07), and kept a short while per session, so a busy game does
+// not read the database for every call. An ended session is answered as a call without a player.
+const BOUND_CACHE_MS = 30_000, bound = new Map<string, { ok: boolean; until: number }>();
+async function stillBound(env: Env, tok: Tok): Promise<boolean> {
+  const key = `${tok.g}:${tok.e}:${tok.s}:${tok.u}`, t = now(), hit = bound.get(key);
+  if (hit && hit.until > t) return hit.ok;
+  const ok = !(await bindingProblem(env.DB, tok, t));
+  if (bound.size > 10_000) bound.clear();
+  bound.set(key, { ok, until: t + BOUND_CACHE_MS });
+  return ok;
+}
+/** The play token of a server code call, or null when there is none or its session ended. */
+async function boundCallerOf(c: { env: Env; req: { header(n: string): string | undefined } }, g: string, e: string): Promise<{ caller: Tok | null; unbound: boolean }> {
+  const tok = await callerOf(c, g, e);
+  if (!tok) return { caller: null, unbound: false };
+  return (await stillBound(c.env, tok)) ? { caller: tok, unbound: false } : { caller: null, unbound: true };
+}
+
+// Calls to a game's server code and its store calls are limited per player (audit 2026-12-06 M-03, F-02): one player,
+// however many sessions they open, or one network without a session, can never use up what the game's other players
+// need. A player's calls count against their own allowance (by account or guest id, not by session), against their
+// network's, and the store calls against the game's; calls with no session against their network (an IPv6 address as
+// its /64, F-06), and the store calls they make against an allowance for anonymous calls of their own (a separate key).
 async function throttleServer(env: Env, g: string, e: string, caller: Tok | null, what: 'call' | 'store', ip = '') {
+  const net = ip ? netOf(ip).slice(0, 64) : '';
   if (caller) {
-    await throttle(env.GAME_SESSION_RL, `${what}:${g}:${e}:${caller.s}`);
+    await throttle(env.GAME_SESSION_RL, `${what}:${g}:${e}:${playerOf(caller)}`);
+    if (net) await throttle(env.GAME_NET_RL, `${what}:${g}:${e}:${net}`);
     if (what === 'store') await throttle(env.SERVER_RL, `store:${g}:${e}`);
-  } else if (what === 'call') await throttle(env.GAME_ANON_RL, `call:${g}:${e}:${ip.slice(0, 64) || 'unknown'}`);
+  } else if (what === 'call') await throttle(env.GAME_ANON_RL, `call:${g}:${e}:${net || 'unknown'}`);
   else await throttle(env.SERVER_RL, `store-anon:${g}:${e}`);
 }
 
-// The runtime asks before it runs the game's server code for a request: 429 means the caller is over its allowance.
+// The runtime asks before it runs the game's server code for a request: 429 means the caller is over its allowance, and
+// x-gcp-unbound: 1 that the token's session ended, so the request runs without a player.
 rt.post('/server-call', async (c) => {
   const { g, e } = await gameWorker(c);
-  await throttleServer(c.env, g, e, await callerOf(c, g, e), 'call', c.req.header('x-gcp-ip') || '');
-  return c.body(null, 204);
+  const { caller, unbound } = await boundCallerOf(c, g, e);
+  await throttleServer(c.env, g, e, caller, 'call', c.req.header('x-gcp-ip') || '');
+  return c.body(null, 204, unbound ? { 'x-gcp-unbound': '1' } : {});
 });
 
 // Leaderboards, stats and achievements written by the game's server code (env.leaderboard, env.stats,
@@ -375,15 +412,14 @@ rt.post('/server-call', async (c) => {
 // game and environment it names.
 rt.post('/server-services', async (c) => {
   const { g, e } = await gameWorker(c), db = c.env.DB;
-  let caller = await callerOf(c, g, e);
-  await throttleServer(c.env, g, e, caller, 'store');
   // a session that ended (signed out, refunded, a guest who signed in) is nobody's any more
-  if (caller && await bindingProblem(db, caller, now())) caller = null;
+  const { caller } = await boundCallerOf(c, g, e);
+  await throttleServer(c.env, g, e, caller, 'store', c.req.header('x-gcp-ip') || '');
   const b = await body(c);
   const who = await guard(() => serverPlayer(db, g, e, b.player, caller)) as { id: string; user: string; name: string; kind: string; keeps: boolean };
   if (b.op === 'score') {
     if (who.keeps) await roomForGameData(c.env);
-    const r = await guard(() => serverScore(db, g, e, who, b, now())) as { ok: boolean; best: number; board?: string; recorded?: boolean };
+    const r = await guard(async () => serverScore(db, g, e, who, b, now(), (await rulesFor(db, g, e)).boards)) as { ok: boolean; best: number; board?: string; recorded?: boolean };
     // today's daily challenge (src/challenges.js): a signed-in player's score on its board also goes on the day's board
     const daily = r.board && e === 'live' && (who.kind === 'player' || who.kind === 'guest_extra') && !isGuestId(who.user) ? await recordDailyScore(db, g, r.board, who.user, who.name, Number(b.score)) : false;
     return c.json({ ok: true, best: r.best, verified: true, ...(daily ? { daily: true } : {}), ...(r.recorded === false ? { recorded: false } : {}) });
@@ -413,7 +449,7 @@ rt.post('/server-services', async (c) => {
 
 rt.post('/server-store', async (c) => {
   const { g, e } = await gameWorker(c);
-  await throttleServer(c.env, g, e, await callerOf(c, g, e), 'store');
+  await throttleServer(c.env, g, e, (await boundCallerOf(c, g, e)).caller, 'store', c.req.header('x-gcp-ip') || '');
   const b = await body(c);
   if (b.op === 'set') await roomForGameData(c.env);
   return c.json(await guard(() => serverStoreOp(c.env.DB, g, e, b, now())));

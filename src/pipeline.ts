@@ -121,7 +121,7 @@ async function runPreview(env: Env, job: PersistedJob, p: Project, v: Version, c
     return { ok, detail: v.stage || '' };
   }
   // What players download (src/player-build.js), made before anything serves this version: every version's scripts and
-  // stylesheets without inline source maps, and with gcp.json "publish": { "minify": true } the game's own scripts minified
+  // stylesheets without inline source maps, and (unless gcp.json "publish": { "minify": false }) the game's own scripts minified
   if (!ctx.hasStep('player_copies')) {
     await stage(env, v, 'deploying', wantsMinify(parseJson(v.manifest, {})) ? 'Minifying the scripts players download' : 'Preparing the files players download');
     await makePlayerCopies(env, v);

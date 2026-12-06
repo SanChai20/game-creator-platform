@@ -660,6 +660,23 @@ async function publishVersion(a: Record<string, any>, c: ToolCtx, rollback: bool
   return { live, version: v.n, ...drift, status, job_id: job.id, store, compatibility: compatSummary(vm.compat), metadata: metaSummary(q, vm.compat, vm.meta), game_page: `${c.origin}/g/${p.slug}`, price: q.price_cents ? usd(q.price_cents) : 'free', free_trial: trialText(q, await getSettings(c.env)), open_implementation: await sharingSource(c, q, a.open_implementation), ...(await coverAdvice(c, q, v)), ...coverLangHint, ...portraitHint, ...standardsOut, next: live ? 'The game is live. Share the game page with the user.' : 'Going live is taking longer than usual (a first deploy or health check needs a moment). Call list_projects {project} in a little while to confirm.' };
 }
 
+
+// What get_stats hands the agent from the analytics the console shows: every string a player's game or browser chose (room
+// codes, GCP.track event names, the error messages the heartbeat reports) wrapped as written by players (audit 2026-12-06
+// F-03). The console page keeps the plain values (src/routes/api.ts).
+type Online = Awaited<ReturnType<typeof onlineNow>>;
+function nowForAgent<T extends Online>(o: T) {
+  return { ...o, rooms: { ...o.rooms, busiest: untrusted('room_codes', o.rooms.busiest, { line: true, max: 60 }) } };
+}
+function forAgent(an: Awaited<ReturnType<typeof gameAnalytics>>) {
+  return {
+    ...an,
+    now: nowForAgent(an.now),
+    events: { ...an.events, names: untrusted('event_names', an.events.names, { line: true, max: 120 }), daily: untrusted('event_names', an.events.daily, { line: true, max: 120 }) },
+    reported_by_game: { ...an.reported_by_game, errors: { ...an.reported_by_game.errors, top: untrusted('runtime_errors', an.reported_by_game.errors.top, { line: true, max: 600 }) } },
+  };
+}
+
 export const TOOLS: Tool[] = [
   {
     name: 'get_started', title: 'Start here',
@@ -1528,16 +1545,16 @@ The whole set as one page: get_started {topic: "standards"}.`,
   },
   {
     name: 'game_data', title: 'Game database: shared data, saves and leaderboards',
-    description: 'Manages what the platform database holds for one game, in its preview or live environment (they are kept apart). Shared data is game-wide JSON every player reads with GCP.shared.get(key): use set to seed levels, configuration or a message of the day without server code. Player saves (GCP.save) and stats (GCP.playerStats) are private to each player and game; summary counts and aggregates them (players, sessions, play time, each stat\'s sum, average, min and max) without showing any one player\'s data. Leaderboards are what GCP.leaderboard.submit wrote. Actions: summary, list (shared keys, optional prefix), get, set, delete (one shared key), leaderboard (top rows of a board), clear_leaderboard. Writes take effect for players at once.',
+    description: 'Manages what the platform database holds for one game, in its preview or live environment (they are kept apart). Shared data is game-wide JSON every player reads with GCP.shared.get(key): use set to seed levels, configuration or a message of the day without server code. Player saves (GCP.save) and stats (GCP.playerStats) are private to each player and game; summary counts and aggregates them (players, sessions, play time, each stat\'s sum, average, min and max) without showing any one player\'s data. Leaderboards are what GCP.leaderboard.submit wrote. Actions: summary, list (shared keys, optional prefix), get, set, delete (one shared key), leaderboard (top rows of a board), clear_leaderboard, board_order {board, order} (turns a board the other way round: a board the page wrote is otherwise sorted the way its first submit asked, unless gcp.json "leaderboards" declares it). Writes take effect for players at once.',
     inputSchema: obj({
       project: PROJECT,
-      action: { type: 'string', enum: ['summary', 'list', 'get', 'set', 'delete', 'leaderboard', 'clear_leaderboard'] },
+      action: { type: 'string', enum: ['summary', 'list', 'get', 'set', 'delete', 'leaderboard', 'clear_leaderboard', 'board_order'] },
       env: { type: 'string', enum: ['preview', 'live'], description: 'Default live, for every action: a key set with env "preview" is read, listed and deleted with env "preview" too. Previews have their own separate data.' },
       key: { type: 'string', description: 'Shared data key (1 to 120 characters), for get, set and delete.' },
       value: { description: 'Any JSON value, for set. 256 KB at most.' },
       prefix: { type: 'string', description: 'Only keys starting with this, for list.' },
       board: { type: 'string', description: 'Leaderboard name, for leaderboard and clear_leaderboard. Default "default".' },
-      order: { type: 'string', enum: ['desc', 'asc'], description: 'For leaderboard: desc (highest first, default) or asc (lowest first, for times).' },
+      order: { type: 'string', enum: ['desc', 'asc'], description: 'For leaderboard: desc (highest first, default) or asc (lowest first, for times). For board_order: the order the board keeps from now on.' },
       limit: { type: 'integer', description: 'Rows for leaderboard, 1 to 100. Default 20.' },
     }, ['project', 'action']), annotations: { destructiveHint: true },
     run: async (a, c) => {
@@ -1608,7 +1625,15 @@ The whole set as one page: get_started {topic: "standards"}.`,
           await logEvent(c.env, p.id, 'leaderboard_cleared', `${env}: ${board}`, null, c.client);
           return { ok: true, env, board, removed: r.meta.changes || 0 };
         }
-        default: throw bad('action must be summary, list, get, set, delete, leaderboard or clear_leaderboard.');
+        case 'board_order': {
+          // a board a player made the wrong way round (audit 2026-12-06 F-01): each player's best is kept from here on
+          if (a.order !== 'asc' && a.order !== 'desc') throw bad('order must be "desc" (highest first) or "asc" (lowest first) for board_order.');
+          const r = await db.prepare('UPDATE boards SET asc = ? WHERE project_id = ? AND board = ?').bind(a.order === 'asc' ? 1 : 0, scope, board).run();
+          if (!r.meta.changes) throw bad(`No leaderboard "${board}" in ${env}. game_data {action: "summary"} lists them.`);
+          await logEvent(c.env, p.id, 'leaderboard_order', `${env}: ${board} ${a.order}`, null, c.client);
+          return { ok: true, env, board, order: a.order, note: 'Scores already kept stay as they are; from now on each player\'s best is kept this way round. Declaring the board in gcp.json "leaderboards" fixes its order for good.' };
+        }
+        default: throw bad('action must be summary, list, get, set, delete, leaderboard, clear_leaderboard or board_order.');
       }
     },
   },
@@ -1687,7 +1712,7 @@ The whole set as one page: get_started {topic: "standards"}.`,
     description: 'Returns how the game is doing. now: players online at this moment (live and preview) and players in multiplayer rooms. analytics, over the last days (default 30, at most 90): sessions, unique, new and returning players, play time with average and median session length, session-length spread, players per day and per hour for the last 24 hours, a breakdown by version, device, browser and operating system, retention (day 1, 7 and 30, weekly cohorts), how long new players\' first session lasted, the store funnel from page views to returning players, and the events the game counts with GCP.track with its gcp.json funnel (pass funnel to try other steps). Every play number is measured by the platform itself (it starts each session, and the page that shows the game checks in every 30 seconds), never taken from the game; what the game reports about itself (whether it reached GCP.ready, the errors it caught) is under analytics.reported_by_game and in runtime_errors, apart from the rest. Also plays, ratings and recent reviews, and sales. Pass only_now: true for just the live counts, which is cheap enough to poll.',
     inputSchema: obj({ project: PROJECT, days: { type: 'integer', description: 'Window for analytics, 1 to 90 days. Default 30.' }, only_now: { type: 'boolean', description: 'Return only players online now and room occupancy.' }, funnel: { type: 'array', items: { type: 'string' }, description: 'Event names in order for the events funnel, instead of the live version\'s gcp.json "funnel".' } }, ['project']), annotations: { readOnlyHint: true },
     run: async (a, c) => {
-      if (a.only_now) { const p = await scopedProject(c, a.project); return { status: p.status, ...(await onlineNow(c.env, p.id)) }; }
+      if (a.only_now) { const p = await scopedProject(c, a.project); return { status: p.status, ...nowForAgent(await onlineNow(c.env, p.id)) }; }
       const p = await scopedProject(c, a.project), db = c.env.DB;
       const [daily, errors, reviews, sales] = await Promise.all([
         db.prepare('SELECT day, sessions, plays, seconds FROM game_daily WHERE project_id = ? AND day >= ? ORDER BY day').bind(p.id, addDays(dayOf(now()), -13)).all<any>(),
@@ -1700,10 +1725,12 @@ The whole set as one page: get_started {topic: "standards"}.`,
         price: p.price_cents ? usd(p.price_cents) : 'free', sales: sales?.n || 0, creator_earnings: usd(sales?.net || 0),
         free_trial: { setting: trialText(p, await getSettings(c.env)), ...(await trialStats(c.env, p.id)) },   // players who started the trial, and how many then bought
         last_14_days: daily.results.map((d) => ({ day: d.day, sessions: d.sessions, plays: d.plays, minutes: Math.round(d.seconds / 60) })),
-        runtime_errors: errors.results,   // reported by the game, not observed by the platform
-        recent_reviews: reviews.results,
+        // reported by the game, not observed by the platform: text a player's browser sent, wrapped like every other text
+        // written by players (audit 2026-12-06 F-03)
+        runtime_errors: untrusted('runtime_errors', errors.results, { line: true, max: 600 }),
+        recent_reviews: untrusted('player_reviews', reviews.results),
         wishlists: await wishCount(db, p.id, now() - 7 * 86400_000),   // players who wishlisted the game: total, and in the last 7 days
-        analytics: await gameAnalytics(c.env, p.id, Number(a.days) || 30, Array.isArray(a.funnel) ? a.funnel.map(String) : undefined),
+        analytics: forAgent(await gameAnalytics(c.env, p.id, Number(a.days) || 30, Array.isArray(a.funnel) ? a.funnel.map(String) : undefined)),
         console_page: `${c.origin}/console/p/${p.id}/analytics`,
       };
     },
