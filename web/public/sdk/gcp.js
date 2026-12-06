@@ -2317,9 +2317,11 @@
     /** Game-wide data every player can read. Written only by the game's server code. */
     shared: { get: function (key) { return api('save', { op: 'get', key: key, shared: true }).then(function (r) { return r.value; }).catch(function () { return null; }); } },
     leaderboard: {
-      /** Keeps each player's best score per board. order: 'desc' (default, higher is better) or 'asc'. */
+      /** Keeps each player's best score per board. order: 'desc' (default, higher is better) or 'asc'. A board the game's
+          server code keeps (gcp.json "services") is refused here: the server code submits to it with env.leaderboard. */
       submit: function (board, score, order) { S.outcome.submits++; if (YT && (order || 'desc') === 'desc') ytScore(score); return api('score', { op: 'submit', board: board, score: +score, order: order || 'desc' }).catch(function () { return null; }); },
-      top: function (board, limit, order) { return api('score', { op: 'top', board: board, limit: limit || 10, order: order || 'desc' }).then(function (r) { return r.rows; }).catch(function () { return []; }); },
+      /** The best scores, as an array; rows.verified is true when the board is written only by the game's server code. */
+      top: function (board, limit, order) { return api('score', { op: 'top', board: board, limit: limit || 10, order: order || 'desc' }).then(function (r) { var rows = r.rows || []; rows.verified = !!r.verified; return rows; }).catch(function () { return []; }); },
     },
     /** Realtime room on the platform (Durable Object WebSocket relay). First player in is the host. */
     room: function (code, opts) { return new Room(String(code || 'lobby').slice(0, 40), opts); },

@@ -30,7 +30,7 @@ export interface Seat {
 export const TICKET_TTL_S = 2 * 3600;
 const TICK_MS = 1000, RECHECK_MS = 10_000, MAX_WAITING = 2000;
 
-export const matchTicketKey = async (env: Env, g: string) => hmacHex(await playKey(env, g), 'match-ticket');
+export const matchTicketKey = async (env: Env, g: string, e: string) => hmacHex(await playKey(env, g, e), 'match-ticket');
 
 export class Matchmaker extends DurableObject<Env> {
   private seats(): { ws: WebSocket; s: Seat }[] {
@@ -152,7 +152,7 @@ export class Matchmaker extends DurableObject<Env> {
       for (const { ws } of live) { this.send(ws, { t: 'error', code: 'match_failed', message: 'Could not start the match. Try again.' }); try { ws.close(1011, 'Match failed'); } catch { /* closed */ } }
       return;
     }
-    const key = await matchTicketKey(this.env, first.g), x = Math.floor(Date.now() / 1000) + TICKET_TTL_S;
+    const key = await matchTicketKey(this.env, first.g, first.e), x = Math.floor(Date.now() / 1000) + TICKET_TTL_S;
     const r = roster.map((p) => ({ id: p.id, name: p.name, team: p.team }));
     for (const { ws, s } of live) {
       const ticket = await signPlayToken({ typ: 'match', g: s.g, e: s.e, m: id, u: s.u, n: s.n, s: s.s, k: s.k, px: s.px, tr: s.tr ? 1 : 0, x, h: hint, q: s.q, seed, min: s.min, r, o: s.mode ? { mode: s.mode } : {} }, key);

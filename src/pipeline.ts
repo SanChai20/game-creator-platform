@@ -144,7 +144,7 @@ async function runPreview(env: Env, job: PersistedJob, p: Project, v: Version, c
     await stage(env, v, 'verifying', 'Running the game in a browser');
     // The verifier plays under a throwaway identity of its own: it starts from no save and never touches the creator's progress.
     // The two-player check's guest page gets a second one, so a server-run match (seated by player id) sees two players.
-    const [sid, sid2] = ['vf_' + rid(12), 'vf_' + rid(12)], key = await playKey(env, p.id), x = Math.floor(now() / 1000) + 900;
+    const [sid, sid2] = ['vf_' + rid(12), 'vf_' + rid(12)], key = await playKey(env, p.id, 'preview'), x = Math.floor(now() / 1000) + 900;
     const play = env.DB.prepare("INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at) VALUES (?, ?, ?, 'preview', ?, 'verify', ?, ?)");
     await env.DB.batch([play.bind(sid, p.id, v.n, p.owner_id, now(), now()), play.bind(sid2, p.id, v.n, p.owner_id, now(), now())]);
     const token = await signPlayToken({ g: p.id, e: 'preview', u: verifierId(sid), n: 'Verifier', k: 'verify', s: sid, x }, key);

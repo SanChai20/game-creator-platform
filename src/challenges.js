@@ -6,10 +6,12 @@
 // (tests/challenges.mjs).
 //
 // Rules, enforced here and nowhere else:
-//   - A daily challenge is a live, listed, free game that is not adults-only, with a leaderboard on which at least
+//   - A daily challenge is a live, listed, free game that is not adults-only, with a leaderboard its server code writes
+//     (boards.server_only: a board players' pages write can be faked with one request, audit 2026-12-06 H-02) on which at least
 //     3 players scored in the last 90 days, that was not the challenge in the last 14 days and is not this week's goal
 //     game. The pick is fixed per day.
-//   - The day's board counts only scores sent that UTC day, on that board, from signed-in players of the live game.
+//   - The day's board counts only scores the game's server code sent that UTC day, on that board, for signed-in players of
+//     the live game (src/routes/rt.ts /server-services, never a player's page).
 //   - A streak counts the days in a row on which a signed-in player started the daily challenge game.
 //   - The weekly goal is a free, live, listed game that is not adults-only, not picked in the last 4 weeks, and was
 //     played in the last 14 days; its goal is half again the minutes it was played the week before (at least 300).
@@ -36,7 +38,7 @@ export async function ensureDaily(db, t = now()) {
   const since = t - 90 * DAY, recent = dayOf(t - LIMITS.daily_gap_days * DAY);
   const rows = (await db.prepare(`SELECT p.id, b.board, b.asc, COUNT(s.user_id) AS scorers FROM projects p JOIN boards b ON b.project_id = p.id
       JOIN scores s ON s.project_id = p.id AND s.board = b.board AND s.updated_at >= ?1
-      WHERE ${shown} AND p.id NOT IN (SELECT project_id FROM daily_challenges WHERE day >= ?2) AND p.id != ?4
+      WHERE ${shown} AND b.server_only = 1 AND p.id NOT IN (SELECT project_id FROM daily_challenges WHERE day >= ?2) AND p.id != ?4
       GROUP BY p.id, b.board HAVING COUNT(s.user_id) >= ?3 ORDER BY p.plays DESC, scorers DESC LIMIT 200`).bind(since, recent, LIMITS.min_scorers, weekly).all()).results;
   // the busiest board of each game, then one of the 20 most played games, chosen by the day
   const best = new Map();
@@ -73,8 +75,8 @@ export class ChallengeError extends Error {
 /** An admin sets the game of a day (today or later), with the board the day's scores come from. */
 export async function setDaily(db, day, pid, board, adminId, t = now()) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day < dayOf(t)) throw new ChallengeError(400, 'Pick today or a later day (YYYY-MM-DD).', 'bad_day');
-  const b = await db.prepare(`SELECT b.board, b.asc FROM boards b JOIN projects p ON p.id = b.project_id WHERE b.project_id = ? AND b.board = ? AND ${shown}`).bind(pid, board).first();
-  if (!b) throw new ChallengeError(400, 'That game is not a free, live game with that leaderboard.', 'not_eligible');
+  const b = await db.prepare(`SELECT b.board, b.asc FROM boards b JOIN projects p ON p.id = b.project_id WHERE b.project_id = ? AND b.board = ? AND b.server_only = 1 AND ${shown}`).bind(pid, board).first();
+  if (!b) throw new ChallengeError(400, 'That game is not a free, live game with that leaderboard written by its server code.', 'not_eligible');
   await db.prepare(`INSERT INTO daily_challenges (day, project_id, board, asc, seed, picked_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(day) DO UPDATE SET project_id = excluded.project_id, board = excluded.board, asc = excluded.asc, seed = excluded.seed, picked_by = excluded.picked_by`)
     .bind(day, pid, b.board, b.asc ? 1 : 0, seedOf(day, pid), adminId, t).run();
@@ -90,7 +92,7 @@ export async function clearDaily(db, day, t = now()) {
 }
 
 /** The admin's view: today and the next six days with their game (today's is picked now if it was not yet), and the
- * games that can be picked: free, live, listed, not adults-only, with a leaderboard, most played first. */
+ * games that can be picked: free, live, listed, not adults-only, with a leaderboard its server code writes, most played first. */
 export async function schedule(db, t = now(), days = 7) {
   await ensureDaily(db, t);
   const from = dayOf(t), to = dayOf(t + (days - 1) * DAY);
@@ -102,7 +104,7 @@ export async function schedule(db, t = now(), days = 7) {
     const day = dayOf(t + i * DAY), r = byDay.get(day);
     list.push({ day, game: r && r.id ? { id: r.id, slug: r.slug, title: r.title } : null, board: r?.board ?? null, picked_by: r ? (r.picked_by === 'auto' ? 'auto' : 'admin') : null });
   }
-  const games = (await db.prepare(`SELECT p.id, p.slug, p.title, GROUP_CONCAT(b.board, char(31)) AS boards FROM projects p JOIN boards b ON b.project_id = p.id
+  const games = (await db.prepare(`SELECT p.id, p.slug, p.title, GROUP_CONCAT(b.board, char(31)) AS boards FROM projects p JOIN boards b ON b.project_id = p.id AND b.server_only = 1
       WHERE ${shown} GROUP BY p.id ORDER BY p.plays DESC LIMIT 200`).all()).results || [];
   return { days: list, games: games.map((g) => ({ id: g.id, slug: g.slug, title: g.title, boards: String(g.boards || '').split('\u001f').filter(Boolean) })) };
 }
@@ -114,7 +116,8 @@ export async function dailyFor(db, game, t = now()) {
   return { day, seed: seedOf(day, game), challenge: on, board: on ? c.board : null, ends_at: dayMs(day) + DAY };
 }
 
-/** A score sent by a signed-in player of the live game: kept on the day's board when it is today's challenge board. */
+/** A score the game's server code sent for a signed-in player of the live game: kept on the day's board when it is today's
+    challenge board (a server-only board: only those are picked). */
 export async function recordScore(db, game, board, uid, name, score, t = now()) {
   const day = dayOf(t), c = await db.prepare('SELECT project_id, board, asc FROM daily_challenges WHERE day = ?').bind(day).first();
   if (!c || c.project_id !== game || c.board !== board) return false;

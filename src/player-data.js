@@ -52,13 +52,13 @@ export const verifierId = (session) => `verify:${session}`;
 /** The identity a token's data is stored under. */
 export const playerOf = (tok) => (tok.k === 'verify' ? verifierId(tok.s) : String(tok.u || ''));
 
-/** Checks a play token against the key of the game it names. keyFor(gameId) returns that game's play key. With graceS, a
+/** Checks a play token against the key of the game it names. keyFor(gameId, env) returns that game's play key for that environment. With graceS, a
     token that ended less than graceS ago is taken too, marked stale (only renewing one does that). */
 export async function authToken(token, keyFor, graceS = 0) {
   let body = null;
   try { body = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(String(token).split('.')[0].replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)))); } catch { /* invalid */ }
   if (!body || !/^[a-z0-9]{6,16}$/.test(String(body.g)) || (body.e !== 'live' && body.e !== 'preview')) throw expired();
-  const ok = await verifyPlayToken(token, await keyFor(body.g), body.g, body.e, graceS);
+  const ok = await verifyPlayToken(token, await keyFor(body.g, body.e), body.g, body.e, graceS);
   if (!ok || !ok.u) throw expired();
   return ok;
 }

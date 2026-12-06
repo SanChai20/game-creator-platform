@@ -14,11 +14,11 @@ export interface Lobby { typ: 'lobby'; g: string; e: string; c: string; q: strin
 export const newLobbyCode = () => [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(16).padStart(2, '0')).join('');
 
 export async function signLobby(env: Env, l: Omit<Lobby, 'typ' | 'x'>): Promise<string> {
-  return signPlayToken({ typ: 'lobby', ...l, x: Math.floor(Date.now() / 1000) + LOBBY_TTL_S }, await matchTicketKey(env, l.g));
+  return signPlayToken({ typ: 'lobby', ...l, x: Math.floor(Date.now() / 1000) + LOBBY_TTL_S }, await matchTicketKey(env, l.g, l.e));
 }
 /** The lobby a token names, if it is genuine, for this game and environment, and not expired. */
 export async function readLobby(env: Env, token: unknown, g: string, e: string): Promise<Lobby | null> {
   if (typeof token !== 'string' || token.length > 400) return null;
-  const p = await verifyPlayToken(token, await matchTicketKey(env, g), g, e) as Lobby | null;
+  const p = await verifyPlayToken(token, await matchTicketKey(env, g, e), g, e) as Lobby | null;
   return p && p.typ === 'lobby' && /^[a-f0-9]{24}$/.test(String(p.c)) ? p : null;
 }

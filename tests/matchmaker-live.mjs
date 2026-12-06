@@ -12,7 +12,7 @@ import { verifyTicket } from '../src/runtime/game-worker.js';
 
 const PORT = Number(process.env.MM_PORT || 8792), BASE = `ws://127.0.0.1:${PORT}`, HTTP = `http://127.0.0.1:${PORT}`;
 const CONFIG = 'tests/rt/wrangler.matchmaker.jsonc', SECRET = 'test-session-secret';
-const PLAY_KEY = createHmac('sha256', SECRET).update('play:g1').digest('hex');   // what playKey(env, 'g1') gives
+const PLAY_KEY = createHmac('sha256', SECRET).update('play:g1:live').digest('hex');   // what playKey(env, 'g1', 'live') gives
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const root = new URL('..', import.meta.url);
 let dev;

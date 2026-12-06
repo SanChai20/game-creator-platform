@@ -16,6 +16,8 @@ export interface Env {
   BROWSER?: Fetcher;
   PLAY_RL?: RateLimit;               // game service calls per play session (wrangler.jsonc ratelimits)
   SERVER_RL?: RateLimit;             // game server code's store calls per game and environment
+  GAME_SESSION_RL?: RateLimit;       // calls to a game's server code, and its store calls, per play session (audit 2026-12-06 M-03)
+  GAME_ANON_RL?: RateLimit;          // calls to a game's server code without a play session, per address
   // Cloudflare Email Service (send_email binding): payout emails to creators (src/mail.ts)
   EMAIL?: { send(m: { from: { email: string; name: string }; to: string; subject: string; text: string; html: string }): Promise<{ messageId: string }> };
   AI?: Ai;                          // Workers AI: plain-language summaries of open implementations

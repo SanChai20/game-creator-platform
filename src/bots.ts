@@ -401,7 +401,7 @@ export async function startBots(env: Env, origin: string, u: User, projectId: st
     and the Durable Object in its region. platform and game are the public addresses the bots connect to. */
 export async function launchFleet(env: Env, o: { project: string; version: number; owner: string; cfg: any; platform: string; game: string; minutes?: number }): Promise<string> {
   const cfg = o.cfg, t = now(), fleet = rid(16), name = fleetName(o.project, o.owner, cfg.region), endsAt = t + cfg.minutes * 60_000;
-  const key = await playKey(env, o.project), x = Math.floor(t / 1000) + BOT_SESSION_S, tokens: { id: string; token: string }[] = [], stmts: D1PreparedStatement[] = [];
+  const key = await playKey(env, o.project, 'preview'), x = Math.floor(t / 1000) + BOT_SESSION_S, tokens: { id: string; token: string }[] = [], stmts: D1PreparedStatement[] = [];
   for (let i = 0; i < cfg.bots; i++) {
     const id = botId(fleet, i), sid = 'ps_' + rid(16);
     stmts.push(env.DB.prepare("INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at, ua) VALUES (?, ?, ?, 'preview', ?, 'bot', ?, ?, 'HearthCade preview test bot')").bind(sid, o.project, o.version, id, t, t));

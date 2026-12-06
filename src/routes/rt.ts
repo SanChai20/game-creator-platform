@@ -6,7 +6,7 @@ import { Hono, type Context } from 'hono';
 import { AppError, bad, type Env } from '../env';
 import { dailyFor, recordScore as recordDailyScore } from '../challenges.js';
 import { isGuestId, rateLimit } from '../auth';
-import { playKey, runtimeHash, storeKey } from '../deploy';
+import { playKey, storeKey } from '../deploy';
 import { getSettings } from '../settings';
 import { playClock } from '../clock-do';
 import { assertGameDataRoom } from '../db-guard';
@@ -30,9 +30,11 @@ import { DataError, authToken, playerOf, playerSummary, resumeOp, saveOp, scopeO
 // @ts-ignore plain JS module
 import { EventError, trackOp } from '../events.js';
 // @ts-ignore plain JS module
-import { declaredFor, keepsUnlocks, rarityOf, reachedBy, unlock, unlocksOf, viewOf } from '../achievements.js';
+import { keepsUnlocks, rarityOf, reachedBy, unlock, unlocksOf, viewOf } from '../achievements.js';
 // @ts-ignore plain JS module
 import { bindingProblem } from '../session-binding.js';
+// @ts-ignore plain JS module
+import { assertClientBoard, assertClientStat, assertClientUnlock, clientUnlockable, rulesFor, serverPlayer, serverScore } from '../server-services.js';
 // @ts-ignore plain JS module
 import { currentMatch } from '../match-seats.js';
 // @ts-ignore plain JS module
@@ -59,7 +61,7 @@ const roomForGameData = async (env: Env) => assertGameDataRoom(env, Number((awai
 const READ_OPS = new Set(['get', 'list', 'all', 'top']);
 
 async function authAny(env: Env, token: unknown, graceS = 0): Promise<Tok> {
-  const tok = await guard(() => authToken(token, (g: string) => playKey(env, g), graceS)) as Tok;
+  const tok = await guard(() => authToken(token, (g: string, e: string) => playKey(env, g, e), graceS)) as Tok;
   // Guest sessions exist only while "Require login to play" is off; switching it on ends them for every service at once.
   if (isGuestId(tok.u) && (await getSettings(env)).require_login_to_play) throw new AppError(401, 'Sign in to play.', 'unauthenticated');
   // The session must still belong to the identity that started it: the same sign-in for an account (not signed out, not
@@ -123,7 +125,7 @@ rt.post('/beat', async (c) => {
   // At scale (play_clock_do) the heartbeat goes to the player's clock, which confirms the session binding once a minute
   // instead of on every beat (src/clock-do.ts). Free-trial and verifier sessions stay on the database path below.
   if (s.play_clock_do && env.PLAY_CLOCK) {
-    const tok = await guard(() => authToken(b.t, (g: string) => playKey(env, g))) as Tok;
+    const tok = await guard(() => authToken(b.t, (g: string, e: string) => playKey(env, g, e))) as Tok;
     if (!tok.tr && tok.k !== 'verify') {
       if (isGuestId(tok.u) && s.require_login_to_play) throw new AppError(401, 'Sign in to play.', 'unauthenticated');
       await throttle(env.PLAY_RL, 'play:' + tok.s);
@@ -206,7 +208,7 @@ rt.post('/renew', async (c) => {
     if (!ok) throw new AppError(402, tok.e === 'preview' ? 'This playtest has closed.' : 'Buy the game to keep playing.', 'not_owned');
   }
   const life = isGuestId(tok.u) ? GUEST_SESSION_S : PLAY_SESSION_S, x = Math.floor(now() / 1000) + life;
-  const token = await signPlayToken({ g: tok.g, e: tok.e, u: tok.u, n: tok.n, k: tok.k, s: tok.s, x, ...(tok.dbg ? { dbg: 1 } : {}) }, await playKey(env, tok.g));
+  const token = await signPlayToken({ g: tok.g, e: tok.e, u: tok.u, n: tok.n, k: tok.k, s: tok.s, x, ...(tok.dbg ? { dbg: 1 } : {}) }, await playKey(env, tok.g, tok.e));
   return c.json({ token, expires_in: life });
 });
 
@@ -219,12 +221,15 @@ rt.post('/save', async (c) => {
 // GCP.playerStats: named numbers per player and game.
 rt.post('/stats', async (c) => {
   const b = await body(c), tok = await authPlay(c.env, b.t);
-  if (!READ_OPS.has(b.op)) await roomForGameData(c.env);
+  const write = !READ_OPS.has(b.op), rules = write ? await rulesFor(c.env.DB, tok.g, tok.e) : null;
+  // a stat the game's server code keeps is not the page's to change (gcp.json "services", src/server-services.js)
+  if (write) { await guard(async () => assertClientStat(rules, b.name)); await roomForGameData(c.env); }
   const r = await guard(() => statOp(c.env.DB, tok, b, now())) as { ok?: boolean; value?: number };
-  // A stat that reaches an achievement's goal unlocks it (src/achievements.js); the answer names what was new.
-  if (r.ok && typeof r.value === 'number') {
-    const defs = await declaredFor(c.env.DB, tok.g, tok.e);
-    const ids = reachedBy(defs, b.name, r.value) as string[];
+  // A stat that reaches an achievement's goal unlocks it (src/achievements.js); the answer names what was new. Never a
+  // server-only achievement: a page's stat is not proof of it.
+  if (r.ok && typeof r.value === 'number' && rules) {
+    const defs = rules.achievements;
+    const ids = clientUnlockable(rules, reachedBy(defs, b.name, r.value) as string[]) as string[];
     if (ids.length) {
       const u = await guard(() => unlock(c.env.DB, scopeOf(tok.g, tok.e), playerOf(tok), defs, ids, now(), keepsUnlocks(tok))) as { unlocked: string[] };
       if (u.unlocked.length) return c.json({ ...r, unlocked: u.unlocked });
@@ -244,8 +249,9 @@ rt.post('/track', async (c) => {
 // GCP.achievements: unlock what the version declares in gcp.json "achievements", list them with the player's unlocks and rarity.
 rt.post('/achievements', async (c) => {
   const b = await body(c), tok = await authPlay(c.env, b.t), db = c.env.DB;
-  const scope = scopeOf(tok.g, tok.e), me = playerOf(tok), defs = await declaredFor(db, tok.g, tok.e);
+  const scope = scopeOf(tok.g, tok.e), me = playerOf(tok), rules = await rulesFor(db, tok.g, tok.e), defs = rules.achievements;
   if (b.op === 'unlock') {
+    await guard(async () => assertClientUnlock(rules, b.id ?? b.ids));
     await roomForGameData(c.env);
     return c.json(await guard(() => unlock(db, scope, me, defs, b.id ?? b.ids, now(), keepsUnlocks(tok))));
   }
@@ -282,20 +288,25 @@ rt.post('/score', async (c) => {
   const board = String(b.board || 'default').slice(0, 40), scope = scopeOf(tok.g, tok.e), me = playerOf(tok), db = c.env.DB;
   // A board's order is fixed by the first submit to it (boards table), so a later call cannot flip lowest-wins and
   // highest-wins; a game has at most MAX_BOARDS boards per environment.
-  const fixed = await db.prepare('SELECT asc FROM boards WHERE project_id = ? AND board = ?').bind(scope, board).first<{ asc: number }>();
+  const fixed = await db.prepare('SELECT asc, server_only FROM boards WHERE project_id = ? AND board = ?').bind(scope, board).first<{ asc: number; server_only: number }>();
   let asc = fixed ? !!fixed.asc : b.order === 'asc';
   // The verification browser's scores are never kept; an agent's debug_preview session (dbg) is a test the agent reads
   // back with game_data, so its scores are kept on the preview's boards (preview only: its token names the preview).
   const keeps = tok.k !== 'verify' || (!!tok.dbg && tok.e === 'preview');
   if (b.op === 'submit') {
+    // A board the game's server code keeps (declared in gcp.json "services", or made by server code) is never written
+    // from the page: a page's score is whatever the player sends (audit 2026-12-06 H-02, src/server-services.js).
+    await guard(async () => assertClientBoard(db, scope, await rulesFor(db, tok.g, tok.e), board));
     await roomForGameData(c.env);
     const score = Number(b.score);
     if (!Number.isFinite(score) || Math.abs(score) > MAX_SCORE) throw bad(`score must be a number between -${MAX_SCORE} and ${MAX_SCORE}.`);
     if (!fixed && keeps) {
       await db.prepare('INSERT INTO boards (project_id, board, asc, created_at) SELECT ?1, ?2, ?3, ?4 WHERE (SELECT COUNT(*) FROM boards WHERE project_id = ?1) < ?5 ON CONFLICT DO NOTHING')
         .bind(scope, board, asc ? 1 : 0, now(), MAX_BOARDS).run();
-      const row = await db.prepare('SELECT asc FROM boards WHERE project_id = ? AND board = ?').bind(scope, board).first<{ asc: number }>();
+      const row = await db.prepare('SELECT asc, server_only FROM boards WHERE project_id = ? AND board = ?').bind(scope, board).first<{ asc: number; server_only: number }>();
       if (!row) throw bad(`This game already has ${MAX_BOARDS} leaderboards. Reuse one of them.`);
+      // server code made it a moment ago
+      if (row.server_only) throw new AppError(403, `The leaderboard "${board}" is written only by this game's server code.`, 'server_only');
       asc = !!row.asc;
     }
     // A score that would take first place on a board other players are on must come from a session that has been open a
@@ -309,33 +320,100 @@ rt.post('/score', async (c) => {
     }
     if (keeps) await c.env.DB.prepare(`INSERT INTO scores (project_id, board, user_id, name, score, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(project_id, board, user_id) DO UPDATE SET score = ${asc ? 'MIN' : 'MAX'}(score, excluded.score), name = excluded.name, updated_at = excluded.updated_at`).bind(scope, board, me, tok.n, score, now()).run();
     const mine = await c.env.DB.prepare('SELECT score FROM scores WHERE project_id = ? AND board = ? AND user_id = ?').bind(scope, board, me).first<{ score: number }>();
-    // today's daily challenge (src/challenges.js): a signed-in player's score on its board also goes on the day's board
-    const daily = keeps && tok.e === 'live' && tok.k === 'player' && !isGuestId(tok.u) ? await recordDailyScore(db, tok.g, board, tok.u, tok.n, score) : false;
-    return c.json({ ok: true, best: mine?.score ?? score, ...(daily ? { daily: true } : {}), ...(keeps ? {} : { recorded: false }) });
+    // a page's score is the player's word: never verified, never on the daily challenge (only server code's scores are)
+    return c.json({ ok: true, best: mine?.score ?? score, verified: false, ...(keeps ? {} : { recorded: false }) });
   }
   const rows = await c.env.DB.prepare(`SELECT name, score, user_id = ?4 AS me FROM scores WHERE project_id = ?1 AND board = ?2 ORDER BY score ${asc ? 'ASC' : 'DESC'} LIMIT ?3`).bind(scope, board, clamp(Number(b.limit) || 10, 1, 100), me).all();
-  return c.json({ rows: rows.results });
+  // verified: the board is written only by the game's server code
+  return c.json({ rows: rows.results, verified: !!fixed?.server_only });
 });
 
 // Game server code (running in the game's own Worker) reads and writes game data with the game's key.
 /** A call from a game's own Worker (its server code or a running match), authenticated with the game's store key. */
-async function gameWorker(c: { env: Env; req: { header(n: string): string | undefined } }, legacyPlayKey = false): Promise<{ g: string; e: 'live' | 'preview' }> {
+async function gameWorker(c: { env: Env; req: { header(n: string): string | undefined } }): Promise<{ g: string; e: 'live' | 'preview' }> {
   const g = c.req.header('x-gcp-game') || '', e = c.req.header('x-gcp-env') || 'live', key = c.req.header('x-gcp-key') || '';
   if (!/^[a-z0-9]{6,16}$/.test(g) || (e !== 'live' && e !== 'preview')) throw new AppError(401, 'Bad game key.');
-  // The store key names one game AND environment, so a preview's server code cannot reach live data.
-  if (!safeEqual(key, await storeKey(c.env, g, e))) {
-    if (!legacyPlayKey) throw new AppError(401, 'Bad game key.');
-    // Game Workers deployed before store keys existed still send the play key until the runtime rollout redeploys them.
-    const row = await c.env.DB.prepare('SELECT runtime FROM game_workers WHERE project_id = ? AND env = ?').bind(g, e).first<{ runtime: string | null }>().catch(() => null);
-    const legacy = !!row && !String(row.runtime || '').startsWith(await runtimeHash());
-    if (!legacy || !safeEqual(key, await playKey(c.env, g))) throw new AppError(401, 'Bad game key.');
-  }
+  // The store key names one game AND environment, so a preview's server code cannot reach live data. Nothing else is
+  // taken: a play key (which signs play tokens) never opens the store (audit 2026-12-06 L-02).
+  if (!safeEqual(key, await storeKey(c.env, g, e))) throw new AppError(401, 'Bad game key.');
   return { g, e };
 }
 
+/** The play token of the player whose request the game's server code is answering, as the runtime forwards it
+    (x-gcp-play; src/runtime/game-worker.js), when it is genuine and for this game and environment. Server code never
+    sees the header: the runtime adds it to its own calls. */
+async function callerOf(c: { env: Env; req: { header(n: string): string | undefined } }, g: string, e: string): Promise<Tok | null> {
+  const t = c.req.header('x-gcp-play') || '';
+  if (!t || t.length > 4096) return null;
+  try {
+    const tok = await authToken(t, (gg: string, ee: string) => playKey(c.env, gg, ee), STALE_GRACE_S) as Tok;
+    return tok.g === g && tok.e === e ? tok : null;
+  } catch { return null; }
+}
+
+// Calls to a game's server code and its store calls are limited per player (audit 2026-12-06 M-03): one player, or one
+// address without a session, can never use up what the game's other players need. A session's calls count against its
+// own allowance and the game's; calls with no session against their address, and the store calls they make against an
+// allowance for anonymous calls of their own (a separate key), never the signed-in players'.
+async function throttleServer(env: Env, g: string, e: string, caller: Tok | null, what: 'call' | 'store', ip = '') {
+  if (caller) {
+    await throttle(env.GAME_SESSION_RL, `${what}:${g}:${e}:${caller.s}`);
+    if (what === 'store') await throttle(env.SERVER_RL, `store:${g}:${e}`);
+  } else if (what === 'call') await throttle(env.GAME_ANON_RL, `call:${g}:${e}:${ip.slice(0, 64) || 'unknown'}`);
+  else await throttle(env.SERVER_RL, `store-anon:${g}:${e}`);
+}
+
+// The runtime asks before it runs the game's server code for a request: 429 means the caller is over its allowance.
+rt.post('/server-call', async (c) => {
+  const { g, e } = await gameWorker(c);
+  await throttleServer(c.env, g, e, await callerOf(c, g, e), 'call', c.req.header('x-gcp-ip') || '');
+  return c.body(null, 204);
+});
+
+// Leaderboards, stats and achievements written by the game's server code (env.leaderboard, env.stats,
+// env.achievements; src/server-services.js). The player is the one whose request it answers, or another player of this
+// game and environment it names.
+rt.post('/server-services', async (c) => {
+  const { g, e } = await gameWorker(c), db = c.env.DB;
+  let caller = await callerOf(c, g, e);
+  await throttleServer(c.env, g, e, caller, 'store');
+  // a session that ended (signed out, refunded, a guest who signed in) is nobody's any more
+  if (caller && await bindingProblem(db, caller, now())) caller = null;
+  const b = await body(c);
+  const who = await guard(() => serverPlayer(db, g, e, b.player, caller)) as { id: string; user: string; name: string; kind: string; keeps: boolean };
+  if (b.op === 'score') {
+    if (who.keeps) await roomForGameData(c.env);
+    const r = await guard(() => serverScore(db, g, e, who, b, now())) as { ok: boolean; best: number; board?: string; recorded?: boolean };
+    // today's daily challenge (src/challenges.js): a signed-in player's score on its board also goes on the day's board
+    const daily = r.board && e === 'live' && (who.kind === 'player' || who.kind === 'guest_extra') && !isGuestId(who.user) ? await recordDailyScore(db, g, r.board, who.user, who.name, Number(b.score)) : false;
+    return c.json({ ok: true, best: r.best, verified: true, ...(daily ? { daily: true } : {}), ...(r.recorded === false ? { recorded: false } : {}) });
+  }
+  if (b.op === 'stat') {
+    if (!['add', 'set', 'max', 'min', 'get'].includes(b.stat)) throw bad('stat must be add, set, max, min or get.');
+    if (b.stat !== 'get') await roomForGameData(c.env);
+    const tok = { g, e, u: who.id, k: 'player' } as unknown as Tok;
+    if (!who.keeps && b.stat !== 'get') return c.json({ ok: true, value: null, recorded: false });
+    const r = await guard(() => statOp(db, tok, { op: b.stat, name: b.name, value: b.value }, now())) as { ok?: boolean; value?: number };
+    if (r.ok && typeof r.value === 'number') {
+      const rules = await rulesFor(db, g, e), ids = reachedBy(rules.achievements, b.name, r.value) as string[];
+      if (ids.length) {
+        const u = await guard(() => unlock(db, scopeOf(g, e), who.id, rules.achievements, ids, now(), true)) as { unlocked: string[] };
+        if (u.unlocked.length) return c.json({ ...r, unlocked: u.unlocked });
+      }
+    }
+    return c.json(r);
+  }
+  if (b.op === 'unlock') {
+    await roomForGameData(c.env);
+    const rules = await rulesFor(db, g, e);
+    return c.json(await guard(() => unlock(db, scopeOf(g, e), who.id, rules.achievements, b.ids, now(), who.keeps)));
+  }
+  throw bad('op must be score, stat or unlock.');
+});
+
 rt.post('/server-store', async (c) => {
-  const { g, e } = await gameWorker(c, true);
-  await throttle(c.env.SERVER_RL, `store:${g}:${e}`);
+  const { g, e } = await gameWorker(c);
+  await throttleServer(c.env, g, e, await callerOf(c, g, e), 'store');
   const b = await body(c);
   if (b.op === 'set') await roomForGameData(c.env);
   return c.json(await guard(() => serverStoreOp(c.env.DB, g, e, b, now())));
@@ -447,7 +525,7 @@ rt.post('/match-current', async (c) => {
   const m = await currentMatch(c.env.DB, tok, t) as { id: string; queue: string; mode: string; region: string | null; started: number; roster: { id: string; name: string; team: unknown }[] } | null;
   if (!m) return c.json({ match: null });
   const ticket = await signPlayToken({ typ: 'match', rj: 1, g: tok.g, e: tok.e, m: m.id, u: tok.u, n: tok.n, s: tok.s, k: tok.k, px: tok.x, tr: tok.tr ? 1 : 0,
-    x: Math.floor(t / 1000) + TICKET_TTL_S, h: m.region, q: m.queue, r: m.roster, o: m.mode ? { mode: m.mode } : {} }, await matchTicketKey(c.env, tok.g));
+    x: Math.floor(t / 1000) + TICKET_TTL_S, h: m.region, q: m.queue, r: m.roster, o: m.mode ? { mode: m.mode } : {} }, await matchTicketKey(c.env, tok.g, tok.e));
   return c.json({ match: m.id, ticket, queue: m.queue, mode: m.mode, region: m.region, players: m.roster, started: m.started });
 });
 
