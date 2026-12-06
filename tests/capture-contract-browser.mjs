@@ -79,6 +79,19 @@ const memStore = {
   delete: async (k, o = {}) => { mem.delete(`${o.player || ''}|${k}`); },
   list: async (prefix = '', o = {}) => [...mem.keys()].filter((id) => id.startsWith(`${o.player || ''}|${prefix}`)).map((id) => id.split('|').slice(1).join('|')),
 };
+// The env clients the runtime gives server code next to `store`, kept in memory here.
+const best = new Map(), statsMem = new Map();
+const memServices = {
+  leaderboard: { submit: async (board, score) => { const was = best.get(board); const top = was == null || score > was; if (top) best.set(board, score); return { ok: true, best: top ? score : was, verified: true }; } },
+  stats: {
+    add: async (k, n = 1) => { statsMem.set(k, (statsMem.get(k) || 0) + n); return { value: statsMem.get(k) }; },
+    set: async (k, n) => { statsMem.set(k, n); return { value: n }; },
+    max: async (k, n) => { statsMem.set(k, Math.max(statsMem.get(k) ?? n, n)); return { value: statsMem.get(k) }; },
+    min: async (k, n) => { statsMem.set(k, Math.min(statsMem.get(k) ?? n, n)); return { value: statsMem.get(k) }; },
+    get: async (k) => ({ value: statsMem.get(k) ?? 0 }),
+  },
+  achievements: { unlock: async (ids) => ({ unlocked: [].concat(ids) }) },
+};
 async function serverOf(tpl) {
   if (!servers.has(tpl)) servers.set(tpl, existsSync(join(PUB, `templates/${tpl}/server/index.js`)) ? (await import(pathToFileURL(join(PUB, `templates/${tpl}/server/index.js`)).href)).default : null);
   return servers.get(tpl);
@@ -89,7 +102,7 @@ const platform = await new Promise((ok) => { const s = createServer(async (q, r)
   if (code) {
     const chunks = []; for await (const c of q) chunks.push(c);
     const req = new Request('http://x' + q.url, { method: q.method, headers: { 'content-type': 'application/json' }, ...(q.method === 'GET' ? {} : { body: Buffer.concat(chunks) }) });
-    const res = await code.fetch(req, { GAME: { id: 'tpl', slug: 'tpl', version: 1, env: 'preview' }, player: { id: 'u_test', name: 'Test', guest: false }, store: memStore });
+    const res = await code.fetch(req, { GAME: { id: 'tpl', slug: 'tpl', version: 1, env: 'preview' }, player: { id: 'u_test', name: 'Test', guest: false }, store: memStore, ...memServices });
     r.writeHead(res.status, { 'content-type': 'application/json' }); r.end(await res.text()); return;
   }
   if (p.startsWith('/api/') || /^\/game\/[^/]+\/api\//.test(p)) { r.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': '*' }); r.end('{}'); return; }   // the platform's API, answered empty
