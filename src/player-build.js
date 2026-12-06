@@ -16,7 +16,7 @@
 //
 // Plain JavaScript so the pipeline, the static checks and node tests share it.
 import { parse } from 'acorn';
-import { inflateText } from './upload-check.js';
+import { inflateStart } from './upload-check.js';
 import { cspPinsInline, dataUrlText, inlineCode, integrityRefs, resolveRef, scanHtml, scriptKind } from './html-scan.js';
 
 /** A debug source map by its name: <name>.js.map, .mjs.map, .cjs.map, .css.map, optionally precompressed. The game Worker
@@ -119,45 +119,64 @@ export function pinnedScripts(pages) {
 }
 
 /**
- * Code that sets an integrity hash itself, at run time: a loader that gives a <script> or <link> it makes an integrity
- * (el.integrity = …, el.setAttribute('integrity', …)), or a request with one (fetch(url, { integrity }), new
- * Request(url, { integrity: h })). Which file it pins cannot be known before the game runs, so a version with such code
- * keeps every file as uploaded unless gcp.json "publish": { "keep": [...] } names them. Read from the syntax tree, so a
- * game's own field of that name (hull.integrity -= 5) in code that makes no script or link element is not taken for one.
- * Code that does not parse is taken as one: nothing is changed on a guess.
+ * What one piece of code says about integrity hashes set at run time: { pins, makes }.
+ *   pins: it sets an integrity value that may be a hash: el.setAttribute('integrity', …), an "integrity" property in
+ *         any object literal ({ integrity }, { integrity: h }, a request options variable), x.integrity = h,
+ *         x['integrity'] = h. A value that can only be a number or a flag (hull.integrity -= 5, { integrity: 90 },
+ *         Object.assign(hull, { integrity: hp - 10 })) is a game's own field, not a hash.
+ *   makes: it makes a script or link element (createElement('script' | 'link'), or with a name it computes) or a
+ *         request (fetch, new Request, import(), importScripts).
+ * A version pins files at run time when some code pins and some code, in the same file or another, makes: a loader
+ * split over modules counts. Code that does not parse, with the word in it, counts as both: nothing is changed on a
+ * guess.
  */
-export function setsIntegrityAtRunTime(text) {
+export function integritySignals(text) {
   text = String(text || '');
-  if (!/integrity/.test(text)) return false;
   let ast = null;
   for (const sourceType of ['module', 'script']) {
     try { ast = parse(text, { ecmaVersion: 'latest', sourceType, allowHashBang: true, allowReturnOutsideFunction: sourceType === 'script', allowAwaitOutsideFunction: sourceType === 'module' }); break; } catch { /* the other */ }
   }
-  if (!ast) return true;
+  if (!ast) return /integrity/.test(text) ? { pins: true, makes: true } : { pins: false, makes: /\bfetch\b|createElement|\bimport\s*\(|\bRequest\b/.test(text) };
   const named = (k) => k && ((k.type === 'Identifier' && k.name === 'integrity') || (k.type === 'Literal' && k.value === 'integrity'));
-  let makesElement = false, assigns = false, found = false;
+  // a value that can only be a number, a flag or nothing: never an SRI hash
+  const benign = (v) => {
+    if (!v) return true;
+    switch (v.type) {
+      case 'Literal': return typeof v.value !== 'string' && !v.regex;
+      case 'UnaryExpression': return v.operator !== 'typeof';
+      case 'UpdateExpression': return true;
+      // arithmetic gives a number, a comparison a flag; + only adds numbers when both sides are
+      case 'BinaryExpression': return v.operator === '+' ? benign(v.left) && benign(v.right) : true;
+      case 'LogicalExpression': return benign(v.left) && benign(v.right);
+      case 'ConditionalExpression': return benign(v.consequent) && benign(v.alternate);
+      case 'CallExpression': return v.callee.type === 'MemberExpression' && v.callee.object.type === 'Identifier' && v.callee.object.name === 'Math';
+      default: return false;
+    }
+  };
+  let pins = false, makes = false;
   const stack = [ast];
-  while (stack.length && !found) {
+  while (stack.length && !(pins && makes)) {
     const n = stack.pop();
     if (!n || typeof n !== 'object') continue;
     if (n.type === 'CallExpression') {
       const c = n.callee, name = c && (c.type === 'MemberExpression' ? (c.property && (c.property.name || c.property.value)) : c.name);
       const first = n.arguments && n.arguments[0];
-      // el.setAttribute('integrity', …)
-      if (name === 'setAttribute' && first && first.type === 'Literal' && String(first.value).toLowerCase() === 'integrity') found = true;
-      // document.createElement('script' | 'link')
-      if (name === 'createElement' && first && first.type === 'Literal' && /^(?:script|link)$/i.test(String(first.value))) makesElement = true;
-      // a request with an integrity option, fetch(url, { integrity }), or Object.assign(el, { integrity }); a game's own
-      // function given such an object (makeShip({ integrity: 100 })) is not a request
-      if (name === 'fetch' || name === 'assign') for (const arg of n.arguments || []) if (arg && arg.type === 'ObjectExpression' && arg.properties.some((p) => p.type === 'Property' && !p.computed && named(p.key))) found = true;
+      if (name === 'setAttribute' && first && first.type === 'Literal' && String(first.value).toLowerCase() === 'integrity') pins = true;
+      if (name === 'createElement' && first && (first.type !== 'Literal' || /^(?:script|link)$/i.test(String(first.value)))) makes = true;
+      if (name === 'fetch' || name === 'importScripts') makes = true;
     }
-    if (n.type === 'NewExpression' && n.callee && n.callee.name === 'Request') for (const arg of n.arguments || []) if (arg && arg.type === 'ObjectExpression' && arg.properties.some((p) => p.type === 'Property' && !p.computed && named(p.key))) found = true;
-    // x.integrity = h, Object.assign(el, { integrity })
-    if (n.type === 'AssignmentExpression' && n.operator === '=' && n.left.type === 'MemberExpression' && (named(n.left.property) || (n.left.computed && named(n.left.property)))) assigns = true;
+    if (n.type === 'ImportExpression' || (n.type === 'NewExpression' && n.callee && n.callee.name === 'Request')) makes = true;
+    if (n.type === 'Property' && !n.computed && named(n.key) && !benign(n.value)) pins = true;
+    if (n.type === 'AssignmentExpression' && n.left.type === 'MemberExpression' && named(n.left.property)) {
+      const numeric = ['-=', '*=', '/=', '%=', '**=', '|=', '&=', '^=', '<<=', '>>=', '>>>='].includes(n.operator) || (n.operator === '+=' && benign(n.right)) || (n.operator === '=' && benign(n.right));
+      if (!numeric) pins = true;
+    }
     for (const k in n) { if (k === 'type' || k === 'start' || k === 'end') continue; const v = n[k]; if (v && typeof v === 'object') stack.push(v); }
   }
-  return found || (assigns && makesElement);
+  return { pins, makes };
 }
+/** One text that both sets an integrity hash and makes the element or request it goes on. */
+export function setsIntegrityAtRunTime(text) { const s = integritySignals(text); return s.pins && s.makes; }
 
 /**
  * gcp.json "publish": { "keep": ["levels/*.js", "boot.js", "levels/**\u002f*.js"] }: files players get byte for byte.
@@ -178,8 +197,13 @@ function segMatch(pat, s) {
   return p === pat.length;
 }
 export function globMatch(glob, path) {
+  // the file's own name (levels/1.js.gz) matches, and so does its name without the compression (levels/*.js)
+  path = String(path);
+  return globMatchOne(glob, path) || (/\.(?:gz|br)$/i.test(path) && globMatchOne(glob, path.replace(/\.(?:gz|br)$/i, '')));
+}
+function globMatchOne(glob, path) {
   const g = String(glob).trim().replace(/^\.?\/+/, '').split('/').filter((x, i, a) => x !== '' || i === a.length - 1);
-  const t = String(path).replace(/\.(?:gz|br)$/i, '').split('/');
+  const t = path.split('/');
   // reachable[j]: the pattern so far can end having used the first j segments of the path
   let reach = new Array(t.length + 1).fill(false); reach[0] = true;
   for (const seg of g) {
@@ -294,7 +318,7 @@ function cleanHtml(page) {
     if (e.tag === 'iframe' && Object.prototype.hasOwnProperty.call(e.attrs, 'srcdoc')) inAttr.push(['an iframe srcdoc page', e.attrs.srcdoc, 'html']);
     if (e.tag === 'iframe' && dataUrlText(e.attrs.src) != null) inAttr.push(['a data: iframe page', dataUrlText(e.attrs.src), 'html']);
     for (const [what, body, kind] of inAttr) {
-      if (!mayHaveInlineMap(body)) continue;
+      if (kind !== 'html' && !mayHaveInlineMap(body)) continue;   // a page inside may hide one in a base64 data: address
       const r = cleanInlineMaps(body, kind);
       if (r.found) { found = true; left.push(`${what} (line ${e.line}) carries one: put that code in a file of its own`); }
     }
@@ -326,6 +350,27 @@ function cleanHtml(page) {
 /** The files checked for inline maps: every script, stylesheet and page players can download (server code never is). */
 export const scanned = (files) => files.filter((f) => textKind(f.path) && !/^server\//.test(f.path) && f.size > 0);
 
+/** The code a file runs, piece by piece: a script's text; a page's own inline scripts, its data: scripts, and the
+    scripts of its srcdoc and data: iframe pages, a few levels deep. */
+function codeRun(path, text, depth = 0) {
+  if (textKind(path) !== 'html') return [text];
+  const out = [];
+  for (const e of scanHtml(text)) {
+    if (e.tag === 'script') {
+      const d = dataUrlText(e.attrs.src);
+      if (d != null) { out.push(d); continue; }
+      if (Object.prototype.hasOwnProperty.call(e.attrs, 'src')) continue;
+      const k = scriptKind(e.attrs);
+      if (k === 'classic' || k === 'module') out.push(e.body ? e.body.text : e.open || '');
+    }
+    if (e.tag === 'iframe' && depth < 3) {
+      const sub = Object.prototype.hasOwnProperty.call(e.attrs, 'srcdoc') ? e.attrs.srcdoc : dataUrlText(e.attrs.src);
+      if (sub != null) out.push(...codeRun('x.html', sub, depth + 1));
+    }
+  }
+  return out;
+}
+
 const KEEP_TEXT = 16 * 1024 * 1024;   // texts the plan holds for the build to reuse; past it the build reads again
 
 /**
@@ -337,7 +382,7 @@ const KEEP_TEXT = 16 * 1024 * 1024;   // texts the plan holds for the build to r
  *   - publish.keep with a pattern that matches no file: the pattern is a typo, so keep is not trusted to name what a
  *     loader pins (its matches still stay as uploaded) and the run-time check below still runs; the static check
  *     refuses the version;
- *   - code that sets integrity hashes at run time (setsIntegrityAtRunTime) and no trusted keep: every file stays;
+ *   - code that sets integrity hashes at run time (integritySignals: some code pins, some code makes the element or request, in any files) or a script that cannot be read, and no trusted keep: every file stays;
  *   - otherwise, file by file: pinned (an integrity hash or keep) and .br files stay; the rest get a copy without inline
  *     maps, and with minify the game's own scripts a minified copy.
  * Returns { work: [{ path, text, cleaned, minify }], skipped, kept, unread, runtime, keepUnmatched }: work is what the
@@ -350,13 +395,15 @@ export async function planPlayerCopies(files, readText, opts = {}) {
   const { minify = true, keep = null } = opts;
   const list = scanned(files);
   const work = [], skipped = [], kept = [];
-  const cache = new Map(), counted = new Set();
+  const cache = new Map(), counted = new Set(), tooLarge = new Set();
   let readTotal = 0, held = 0;
   const get = async (f) => {
     if (cache.has(f.path)) return cache.get(f.path);
-    if (f.size > MAX_SCAN_FILE) return null;
-    if (!counted.has(f.path)) { if (readTotal + f.size > MAX_SCAN_TOTAL) return null; readTotal += f.size; counted.add(f.path); }
-    const t = await readText(f.path);
+    // too large to read is remembered apart from missing or not valid: such a script may still run
+    if (f.size > MAX_SCAN_FILE) { tooLarge.add(f.path); return null; }
+    if (!counted.has(f.path)) { if (readTotal + f.size > MAX_SCAN_TOTAL) { tooLarge.add(f.path); return null; } readTotal += f.size; counted.add(f.path); }
+    let t;
+    try { t = await readText(f.path); } catch (e) { if (!(e instanceof RangeError)) throw e; tooLarge.add(f.path); t = null; }
     if (t != null && held + t.length <= KEEP_TEXT) { cache.set(f.path, t); held += t.length; }
     else if (t == null) cache.set(f.path, null);
     return t;
@@ -375,29 +422,37 @@ export async function planPlayerCopies(files, readText, opts = {}) {
   if (unread.length) {
     const why = `left as uploaded: ${unread[0]}${unread.length > 1 ? ` and ${unread.length - 1} more` : ''} could not be read for integrity hashes (over ${MAX_SCAN_FILE / 1024 / 1024} MB once inflated, or not valid)`;
     for (const f of list) kept.push({ path: f.path, why });
-    return { work, skipped, kept, unread, runtime: '', keepUnmatched };
+    return { work, skipped, kept, unread, runtime: '', runtimeWhy: '', keepUnmatched };
   }
   const hashed = pinnedScripts(pages);
   const pinned = { has: (p) => hashed.has(p) || keepHas(p), why: (p) => (hashed.has(p) ? 'pinned by an integrity hash' : 'kept as uploaded by gcp.json publish.keep') };
-  // the code each file runs: a page's own inline scripts (an import map's "integrity" section is a declaration, read
-  // above), a script's whole text
-  const runs = (f, text) => (textKind(f.path) === 'html' ? inlineCode(scanHtml(text)).filter((e) => e.tag === 'script').map((e) => (e.body ? e.body.text : e.open || '')).join('\n') : text);
-  let runtime = '';
+  // Code that sets integrity hashes at run time pins files no page names (integritySignals). Each piece of code the
+  // game runs is read: every script, a page's own inline scripts, its data: scripts and its srcdoc pages' scripts. A
+  // script that cannot be read could be such a loader, so it counts as one.
+  let runtime = '', runtimeWhy = '';
   if (!keepList.length || keepUnmatched.length) {
+    let pinsAt = '', makes = false, unreadable = '';
     for (const f of list) {
       if (textKind(f.path) === 'css') continue;
       const text = await get(f);
-      if (text != null && setsIntegrityAtRunTime(runs(f, text))) { runtime = f.path; break; }
+      if (text == null) { if (!unreadable && tooLarge.has(f.path)) unreadable = f.path; continue; }
+      for (const code of codeRun(f.path, text)) {
+        const sig = integritySignals(code);
+        if (sig.pins && !pinsAt) pinsAt = f.path;
+        if (sig.makes) makes = true;
+      }
     }
+    if (pinsAt && makes) { runtime = pinsAt; runtimeWhy = `${pinsAt} sets integrity hashes at run time`; }
+    else if (unreadable) { runtime = unreadable; runtimeWhy = `${unreadable} is too large to read (over ${MAX_SCAN_FILE / 1024 / 1024} MB once inflated, or past the ${MAX_SCAN_TOTAL / 1024 / 1024} MB one version reads) to see whether it sets integrity hashes at run time`; }
   }
   if (runtime) {
-    const why = `left as uploaded: ${runtime} sets integrity hashes at run time, so the files it pins cannot be known. List them in gcp.json "publish": { "keep": [...] }, and rebuild without inline source maps`;
+    const why = `left as uploaded: ${runtimeWhy}, so the files it pins cannot be known. List them in gcp.json "publish": { "keep": [...] }, and rebuild without inline source maps`;
     for (const f of list) {
       const text = await get(f);
       if (text == null) kept.push({ path: f.path, why: `${why} (too large to check)` });
       else if (cleanInlineMaps(text, textKind(f.path)).found) kept.push({ path: f.path, why });
     }
-    return { work, skipped, kept, unread, runtime, keepUnmatched };
+    return { work, skipped, kept, unread, runtime, runtimeWhy, keepUnmatched };
   }
   const want = new Set(minify ? candidates(files).map((f) => f.path) : []);
   for (const f of list) {
@@ -419,20 +474,30 @@ export async function planPlayerCopies(files, readText, opts = {}) {
       if (clean.found) kept.push({ path: f.path, why: 'Brotli files are served as uploaded: rebuild it without an inline source map' });
       continue;
     }
-    if (clean.found && (clean.text == null || clean.left.length)) {
-      kept.push({ path: f.path, why: clean.left.length ? `inline source map left in: ${clean.left.join('; ')}. Rebuild without inline source maps` : 'its inline source map could not be taken out safely: rebuild it without one' });
-    }
     const cleaned = clean.found && clean.text != null && clean.text !== text ? clean.text : null;
+    if (clean.found && (clean.text == null || clean.left.length)) {
+      // one entry per file, saying exactly what is left: partly cleaned (the page's own maps go, others stay) or not
+      const where = clean.left.join('; ');
+      kept.push(cleaned != null
+        ? { path: f.path, partial: true, why: `partly cleaned: players get the page without its own inline source maps, but ${where}. Rebuild without inline source maps` }
+        : { path: f.path, why: where ? `inline source map left in: ${where}. Rebuild without inline source maps` : 'its inline source map could not be taken out safely: rebuild it without one' });
+    }
     if (candidate || cleaned != null) work.push({ path: f.path, size: f.size, text: cache.has(f.path) ? text : null, cleaned, minify: candidate });
   }
-  return { work, skipped, kept, unread, runtime, keepUnmatched };
+  return { work, skipped, kept, unread, runtime, runtimeWhy, keepUnmatched };
 }
 
-/** A file's text from its bytes: a .gz or .br inflated (up to MAX_SCAN_FILE), else null. */
+/** A file's text from its bytes, a .gz or .br inflated: null when missing or not valid; a RangeError past MAX_SCAN_FILE. */
 export async function textOf(path, bytes) {
   if (!bytes) return null;
-  if (/\.(?:gz|br)$/i.test(path)) return inflateText(bytes, /\.br$/i.test(path) ? 'br' : 'gzip', MAX_SCAN_FILE);
-  return bytes.byteLength > MAX_SCAN_FILE ? null : dec.decode(bytes);
+  let out = bytes;
+  if (/\.(?:gz|br)$/i.test(path)) {
+    const r = await inflateStart(bytes, /\.br$/i.test(path) ? 'br' : 'gzip', { want: MAX_SCAN_FILE + 1, whole: true, step: 16384 });
+    if (r.error) return null;   // not valid: the browser cannot run it either
+    out = r.bytes;
+  }
+  if (out.byteLength > MAX_SCAN_FILE) throw new RangeError();   // caught by the plan: never shown
+  return dec.decode(out);
 }
 
 /**
@@ -449,7 +514,7 @@ export async function buildPlayerCopies(files, read, write, opts = {}) {
   const made = [], skipped = [...plan.skipped], kept = [...plan.kept];
   let total = 0, saved = 0;
   for (const w of plan.work) {
-    const text = w.text != null ? w.text : await readText(w.path);
+    const text = w.text != null ? w.text : await readText(w.path).catch((e) => { if (e instanceof RangeError) return null; throw e; });
     if (text == null) { kept.push({ path: w.path, why: 'too large to check' }); continue; }
     let code = null;
     if (w.minify) {

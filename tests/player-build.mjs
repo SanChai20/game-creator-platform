@@ -147,8 +147,11 @@ test('a gzip that inflates past the limits is left as it is, never inflated whol
   const bomb = gzipSync(Buffer.alloc(40 * 1024 * 1024, 32));   // 40 MB of spaces, a few KB packed
   const files = [{ path: 'bomb.js.gz', size: bomb.length }];
   const r = await buildPlayerCopies(files, async () => new Uint8Array(bomb), async () => { throw new Error('nothing is written'); });
-  assert.deepEqual(r.skipped, [{ path: 'bomb.js.gz', why: 'over the amount one version reads, or not readable' }]);
-  assert.deepEqual(r.kept, [{ path: 'bomb.js.gz', why: 'too large to check' }]);
+  // too large to read, so it could be a loader that pins files at run time: everything stays as uploaded
+  assert.deepEqual(r.skipped, []);
+  assert.equal(r.runtimeIntegrity, 'bomb.js.gz');
+  assert.deepEqual(r.kept.map((k) => k.path), ['bomb.js.gz']);
+  assert.match(r.kept[0].why, /too large to read/);
   assert.deepEqual(r.made, []);
 });
 
@@ -402,4 +405,55 @@ test('every file left with a map is listed, past fifty, and each file is read on
   assert.equal(reads, files.length);
   const plan = await planPlayerCopies(files, async (p) => Buffer.from(store[p]).toString());
   assert.equal(plan.kept.length, 60);
+});
+
+test('run-time integrity across a whole game: an options variable, a loader split over two files; game fields are not', async () => {
+  const { integritySignals } = await import('../src/player-build.js');
+  assert.deepEqual(integritySignals('const options = { integrity: "sha384-x" }; fetch("levels/1.js", options);'), { pins: true, makes: true });
+  assert.deepEqual(integritySignals('const hull = {}; Object.assign(hull, { integrity: 90 }); hull.integrity = hull.integrity - dmg;'), { pins: false, makes: false });
+  const level = 'var l = 1;' + MAP;
+  for (const store of [
+    { 'index.html': '<script src="loader.js"></script>', 'loader.js': 'const options = { integrity: "sha384-x" }; fetch("levels/1.js", options);', 'levels/1.js': level },
+    { 'index.html': '<script src="factory.js"></script><script src="loader.js"></script>', 'factory.js': 'function newTag() { return document.createElement("script"); }', 'loader.js': 'const t = newTag(); t.src = "levels/1.js"; t.integrity = "sha384-x"; document.body.append(t);', 'levels/1.js': level },
+    // a loader inside an iframe srcdoc page counts too
+    { 'index.html': `<iframe srcdoc="${'<script>fetch(&quot;levels/1.js&quot;, { integrity: h });</script>'}"></iframe>`, 'levels/1.js': level },
+  ]) {
+    const { files, read } = project(store);
+    const r = await buildPlayerCopies(files, read, async () => { throw new Error('nothing is written'); }, { minify: false });
+    assert.ok(r.runtimeIntegrity, JSON.stringify(r));
+    assert.ok(r.kept.some((k) => k.path === 'levels/1.js'));
+  }
+  const { files, read } = project({ 'index.html': '<script src="ship.js"></script><script src="levels/1.js"></script>', 'ship.js': 'const hull = {}; Object.assign(hull, { integrity: 90 }); document.body.append(document.createElement("script"));', 'levels/1.js': level });
+  const r = await buildPlayerCopies(files, read, async () => {}, { minify: false });
+  assert.equal(r.runtimeIntegrity, undefined);
+  assert.deepEqual(r.made.map((m) => m.path), ['levels/1.js']);
+});
+
+test('publish.keep names a compressed file by its own name or by the name inside it', () => {
+  assert.ok(globMatch('levels/first.js.gz', 'levels/first.js.gz'));
+  assert.ok(globMatch('levels/first.js.br', 'levels/first.js.br'));
+  assert.ok(globMatch('levels/first.js', 'levels/first.js.gz'));
+  assert.ok(globMatch('levels/*.js', 'levels/first.js.br'));
+  assert.ok(!globMatch('levels/first.js.gz', 'levels/first.js'));
+  assert.deepEqual(keepMatcher(['levels/first.js.gz', 'levles/*.js'], ['levels/first.js.gz']).unmatched, ['levles/*.js']);
+});
+
+test('a page partly cleaned is one entry saying what is left; a srcdoc page hiding a base64 data: script is read', async () => {
+  const sub = `<script src="data:text/javascript;base64,${Buffer.from('var s = 1;' + MAP).toString('base64')}"></script>`;
+  const page = `<!doctype html><script>var own = 1;${MAP}</script><iframe srcdoc='${sub}'></iframe>`;
+  const { files, read } = project({ 'index.html': page });
+  const out = {};
+  const r = await buildPlayerCopies(files, read, async (p, b) => { out[p] = Buffer.from(b).toString(); }, { minify: false });
+  assert.equal(r.kept.length, 1);
+  assert.ok(r.kept[0].partial && /partly cleaned/.test(r.kept[0].why) && /srcdoc/.test(r.kept[0].why), JSON.stringify(r.kept));
+  assert.ok(out['index.html'] && !out['index.html'].includes('var own = 1;' + MAP) && out['index.html'].includes('srcdoc'));
+});
+
+test('the version lists every file left with a map, past five hundred', async () => {
+  const { publicVersion } = await import('../src/projects.ts');
+  const paths = Array.from({ length: 501 }, (_, i) => `levels/${i}.js`);
+  const v = { n: 1, manifest: JSON.stringify({ min: { at: 0, files: [], saved: 0, skipped: 0, kept: [{ why: 'kept as uploaded by gcp.json publish.keep: rebuild it without an inline source map', paths }] } }) };
+  const left = publicVersion(v, 'https://hearthcade.com').player_copies.inline_maps_left;
+  assert.equal(left.length, 501);
+  assert.equal(left[500].path, 'levels/500.js');
 });

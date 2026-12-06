@@ -1090,7 +1090,7 @@ test('inline source maps are named at deploy: cleaned for players, or to rebuild
   const main = 'addEventListener("keydown", () => {}); requestAnimationFrame(function f() { requestAnimationFrame(f); }); GCP.ready();' + inline;
   const a = await workspace({ 'index.html': html, 'main.js': main, 'lib.min.js': 'var l=1;' + inline });
   const r = await checkProject(a.env, a.p, 'https://hearthcade.com', 'p1');
-  const stuck = r.warnings.find((x) => /byte for byte/.test(x.message)), cleaned = r.warnings.find((x) => /Players get it without it/.test(x.message));
+  const stuck = r.warnings.find((x) => /byte for byte/.test(x.message) && /WITH an inline source map/.test(x.message)), cleaned = r.warnings.find((x) => /Players get it without it/.test(x.message));
   assert.ok(stuck && /lib\.min\.js/.test(stuck.message) && /Rebuild/.test(stuck.hint), JSON.stringify(r.warnings.map((x) => x.message)));
   assert.ok(cleaned && /main\.js/.test(cleaned.message) && !/lib\.min\.js/.test(cleaned.message));
   const c = await workspace({ 'index.html': html, 'main.js': main.replace(inline, ''), 'lib.min.js': 'var l=1;' });
@@ -1105,10 +1105,10 @@ test('deploy_preview says what the build does: a line-end map is cleaned, a page
   const r = await checkProject(a.env, a.p, 'https://hearthcade.com', 'p1');
   const cleaned = r.warnings.find((x) => /Players get them without it/.test(x.message));
   assert.ok(cleaned && /index\.html/.test(cleaned.message) && /tail\.js/.test(cleaned.message), JSON.stringify(r.warnings.map((x) => x.message)));
-  assert.ok(!r.warnings.some((x) => /WILL get/.test(x.message)));
+  assert.ok(!r.warnings.some((x) => /WITH an inline source map/.test(x.message)));
   const b = await workspace({ 'index.html': html.replace('<script src="tail.js">', '<script src="bad.js">'), 'bad.js': `var = ;\n${map}\n` });
   const rb = await checkProject(b.env, b.p, 'https://hearthcade.com', 'p1');
-  assert.ok(rb.warnings.some((x) => /WILL get/.test(x.message) && /bad\.js/.test(x.message)), JSON.stringify(rb.warnings.map((x) => x.message)));
+  assert.ok(rb.warnings.some((x) => /WITH an inline source map/.test(x.message) && /bad\.js/.test(x.message)), JSON.stringify(rb.warnings.map((x) => x.message)));
 });
 
 test('the static check reads pages as the browser does: a > in a quoted attribute, data-src, and an inline module\'s map', async () => {
@@ -1137,7 +1137,7 @@ test('the static check resolves against <base href> as the build does, and names
   const js = `${boot}\n${map}\n`;
   const b = await workspace({ 'index.html': `${head}<script src="data:text/javascript;base64,${Buffer.from(js).toString('base64')}"></script><iframe srcdoc="<script>1;&#10;${map}&#10;</script>"></iframe>` });
   const rb = await checkProject(b.env, b.p, 'https://hearthcade.com', 'p1');
-  assert.ok(rb.warnings.some((x) => /WILL get/.test(x.message) && /data: script/.test(x.message) && /srcdoc/.test(x.message)), JSON.stringify(rb.warnings.map((x) => x.message)));
+  assert.ok(rb.warnings.some((x) => /WITH an inline source map/.test(x.message) && /data: script/.test(x.message) && /srcdoc/.test(x.message)), JSON.stringify(rb.warnings.map((x) => x.message)));
   // a loader that sets integrity at run time: warned, with publish.keep as the fix
   const c = await workspace({ 'index.html': `${head}<script src="main.js"></script>`, 'main.js': `${boot} const s = document.createElement("script"); s.integrity = "sha384-x";\n${map}\n` });
   const rc = await checkProject(c.env, c.p, 'https://hearthcade.com', 'p1');
@@ -1161,11 +1161,27 @@ test('the static check reports a page whose only map is in a data: script, and r
   const js = Buffer.from('var x = 1;\n//# sourceMappingURL=data:application/json;base64,eyJ9\n').toString('base64');
   const a = await workspace({ 'index.html': `${head}<script src="data:text/javascript;base64,${js}"></script><script src="main.js"></script>`, 'main.js': boot });
   const ra = await checkProject(a.env, a.p, 'https://hearthcade.com', 'p1');
-  assert.ok(ra.warnings.some((x) => /byte for byte/.test(x.message) && /data: script/.test(x.message)), JSON.stringify(ra.warnings.map((x) => x.message)));
+  assert.ok(ra.warnings.some((x) => /WITH an inline source map/.test(x.message) && /data: script/.test(x.message)), JSON.stringify(ra.warnings.map((x) => x.message)));
   const b = await workspace({ 'index.html': `${head}<base href="game/"><script type="module">import "./main.js";</script>`, 'game/main.js': boot });
   const rb = await checkProject(b.env, b.p, 'https://hearthcade.com', 'p1');
   assert.ok(!rb.errors.some((x) => /Import not found/.test(x.message)), JSON.stringify(rb.errors));
   const c = await workspace({ 'index.html': `${head}<base href="game/"><script type="module">import "./main.js";</script>`, 'main.js': boot });
   const rc = await checkProject(c.env, c.p, 'https://hearthcade.com', 'p1');
   assert.ok(rc.errors.some((x) => /Import not found/.test(x.message) && /game\/main\.js/.test(x.message)), JSON.stringify(rc.errors));
+});
+
+test('the static check gives one answer per page (partly cleaned), and accepts keep by a compressed file\'s own name', async () => {
+  const { checkProject } = await import('../src/projects.ts');
+  const { gzipSync } = await import('node:zlib');
+  const boot = 'addEventListener("keydown", () => {}); requestAnimationFrame(function f() { requestAnimationFrame(f); }); GCP.ready();';
+  const head = '<!doctype html><meta name="viewport" content="width=device-width"><canvas></canvas>';
+  const map = '\n//# sourceMappingURL=data:application/json;base64,eyJ9\n';
+  const a = await workspace({ 'index.html': `${head}<script>${boot}${map}</script><iframe srcdoc="<script>var s = 1;${map}</script>"></iframe>` });
+  const ra = await checkProject(a.env, a.p, 'https://hearthcade.com', 'p1');
+  const msgs = ra.warnings.map((x) => x.message);
+  assert.ok(msgs.some((m) => /index\.html \(partly cleaned/.test(m) && /srcdoc/.test(m)), JSON.stringify(msgs));
+  assert.ok(!msgs.some((m) => /Players get it without it/.test(m)), JSON.stringify(msgs));
+  const b = await workspace({ 'index.html': `${head}<script src="main.js"></script><script src="levels/first.js.gz"></script>`, 'main.js': boot, 'levels/first.js.gz': gzipSync('var l = 1;'), 'gcp.json': '{"publish":{"keep":["levels/first.js.gz"]}}' });
+  const rb = await checkProject(b.env, b.p, 'https://hearthcade.com', 'p1');
+  assert.ok(!rb.errors.some((x) => /publish\.keep/.test(x.message)), JSON.stringify(rb.errors));
 });

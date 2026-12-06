@@ -325,7 +325,7 @@ export interface Manifest {
   /** gcp.json "publish": { "keep": [...] }: files players get byte for byte (patterns with * and **). */
   keep?: string[];
   /** The player copies made for this version by the pipeline: their paths and sizes, and when they were written. */
-  min?: { at: number; files: { path: string; size: number }[]; saved: number; skipped: number; kept?: { path: string; why: string }[]; kept_total?: number };
+  min?: { at: number; files: { path: string; size: number }[]; saved: number; skipped: number; kept?: { why: string; paths: string[] }[] };
 }
 
 export function defaultImports(origin: string): Record<string, string> {
@@ -704,11 +704,13 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
   const firstFive = (xs: string[]) => `${xs.slice(0, 5).join(', ')}${xs.length > 5 ? ` … (${xs.length} in all)` : ''}`;
   if (plan.keepUnmatched.length) err({ file: 'gcp.json', message: `publish.keep ${plan.keepUnmatched.length === 1 ? 'pattern' : 'patterns'} ${plan.keepUnmatched.map((g: string) => JSON.stringify(g)).join(', ')} ${plan.keepUnmatched.length === 1 ? 'matches' : 'match'} no file in the bundle, so keep cannot be trusted to name the files a loader pins.`, hint: 'Fix the pattern or remove it. Patterns go from the bundle root: "*" is any part of one name, "**" any number of folders, none included ("levels/**/*.js" matches levels/1.js and levels/a/1.js).' });
   if (plan.unread.length) warn({ file: plan.unread[0], message: `${firstFive(plan.unread)} could not be read for the integrity hashes ${plan.unread.length === 1 ? 'it declares' : 'they declare'} (over ${MAX_SCAN_FILE / 1024 / 1024} MB once inflated, or not valid), so players get every script, stylesheet and page exactly as uploaded: none is minified and inline source maps stay in.`, hint: 'Move large level data out of the page into its own file (fetch it at boot), or build without inline source maps.' });
-  else if (plan.runtime) warn({ file: plan.runtime, message: `${plan.runtime} sets integrity hashes at run time, so which files they pin cannot be known before the game runs: players get every file exactly as uploaded${plan.kept.length ? `, inline source maps included (${firstFive(plan.kept.map((x: { path: string }) => x.path))})` : ''}${manifest.minify ? ', and nothing is minified' : ''}.`, hint: 'List the files the loader checks in gcp.json "publish": { "keep": ["levels/*.js"] } so the platform leaves exactly those as uploaded, and build without inline source maps (esbuild --sourcemap=external, Vite build.sourcemap true or false).' });
+  else if (plan.runtime) warn({ file: plan.runtime, message: `${plan.runtimeWhy}, so which files it pins cannot be known before the game runs: players get every file exactly as uploaded${plan.kept.length ? `, inline source maps included (${firstFive(plan.kept.map((x: { path: string }) => x.path))})` : ''}${manifest.minify ? ', and nothing is minified' : ''}.`, hint: 'List the files the loader checks in gcp.json "publish": { "keep": ["levels/*.js"] } so the platform leaves exactly those as uploaded, and build without inline source maps (esbuild --sourcemap=external, Vite build.sourcemap true or false).' });
   else {
-    const stuck = plan.kept as { path: string; why: string }[];
-    if (stuck.length) warn({ file: stuck[0].path, message: `${stuck.length === 1 ? 'This file carries' : `These ${stuck.length} files carry`} an inline source map (your original source), or could not be checked, and players WILL get it byte for byte, as uploaded: ${stuck.slice(0, 5).map((x) => `${x.path} (${x.why})`).join(', ')}${stuck.length > 5 ? ' …' : ''}.`, hint: 'Rebuild without inline source maps (esbuild --sourcemap=external or none, Vite build.sourcemap false or true, tsc without inlineSourceMap), and update any integrity hash.' });
-    const cleaned = (plan.work as { path: string; cleaned: string | null }[]).filter((w) => w.cleaned != null).map((w) => w.path);
+    // one line per file: what players still get from it, all of it (as uploaded) or a part (a partly cleaned page)
+    const stuck = plan.kept as { path: string; why: string; partial?: boolean }[];
+    if (stuck.length) warn({ file: stuck[0].path, message: `${stuck.length === 1 ? 'This file still reaches' : `These ${stuck.length} files still reach`} players WITH an inline source map (your original source), or could not be checked: ${stuck.slice(0, 5).map((x) => `${x.path} (${x.partial ? '' : 'as uploaded, byte for byte: '}${x.why})`).join(', ')}${stuck.length > 5 ? ' …' : ''}.`, hint: 'Rebuild without inline source maps (esbuild --sourcemap=external or none, Vite build.sourcemap false or true, tsc without inlineSourceMap), and update any integrity hash.' });
+    const partly = new Set(stuck.filter((x) => x.partial).map((x) => x.path));
+    const cleaned = (plan.work as { path: string; cleaned: string | null }[]).filter((w) => w.cleaned != null && !partly.has(w.path)).map((w) => w.path);
     if (cleaned.length) warn({ message: `${cleaned.length === 1 ? 'This file carries' : `These ${cleaned.length} files carry`} an inline source map (your original source): ${firstFive(cleaned)}. Players get ${cleaned.length === 1 ? 'it' : 'them'} without it.`, hint: 'Nothing to do: the version keeps the file as uploaded and players get a copy without the map. To keep the map out of the version too, build without inline source maps.' });
   }
   // player-made levels: the game shares levels players make (src/levels.js); gcp.json "levels": false keeps the shelf off
@@ -833,7 +835,7 @@ export function publicVersion(v: Version, origin: string) {
     controls: parseJson<Manifest>(v.manifest, {} as Manifest).controls ?? null,
     // gcp.json "publish": { "minify": true }: the scripts players get minified (src/player-build.js)
     // and every version: the files players get without inline source maps, and those that still carry one (to rebuild)
-    player_copies: ((m) => (m ? { files: m.files.map((f) => f.path), bytes_saved: m.saved, not_minified: m.skipped, inline_maps_left: m.kept || [], inline_maps_left_total: m.kept_total ?? (m.kept || []).length } : null))(parseJson<Manifest>(v.manifest, {} as Manifest).min),
+    player_copies: ((m) => (m ? { files: m.files.map((f) => f.path), bytes_saved: m.saved, not_minified: m.skipped, inline_maps_left: (m.kept || []).flatMap((g) => g.paths.map((path) => ({ path, why: g.why }))), inline_maps_left_total: (m.kept || []).reduce((n, g) => n + g.paths.length, 0) } : null))(parseJson<Manifest>(v.manifest, {} as Manifest).min),
   };
 }
 
