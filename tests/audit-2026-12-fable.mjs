@@ -246,3 +246,26 @@ test('F-08: a call that changes something is held, with nothing changed, until i
   // tools that are not sensitive never wait
   assert.equal(JSON.parse((await w.mcp('get_stats', { project: 'game01aa', only_now: true })).text).done, undefined);
 });
+
+// ---- F-09: invitation emails ----------------------------------------------------------------------------------------
+test('F-09: one address gets at most 3 invitation emails a day, a plain note when it has no account, and can stop them', async () => {
+  const { invite, stopInvites } = await load('src/collab.ts');
+  const mails = [];
+  const w = base({ EMAIL: { send: async (m) => { mails.push(m); } }, PUBLIC_ORIGIN: 'https://hearthcade.com' });
+  w.q("UPDATE projects SET title = 'Click http://evil.example now' WHERE id = 'game01aa'");
+  const p = w.DB.sql.prepare("SELECT * FROM projects WHERE id = 'game01aa'").get();
+  const owner = { id: 'u_owner', name: 'Free prizes at evil.example', email: 'o@x' };
+  const sent = [];
+  for (let i = 0; i < 5; i++) sent.push((await invite(w.env, owner, 'owner', p, 'victim@example.com', 'read', 'https://creator.hearthcade.com')).emailed);
+  assert.deepEqual(sent, [true, true, true, false, false], 'the 4th and 5th are not emailed');
+  assert.equal(mails.length, 3);
+  const texts = JSON.stringify(mails);
+  assert.ok(!texts.includes('evil.example'), 'nothing the inviter wrote reaches an address with no account');
+  assert.ok(texts.includes('/api/collab/stop-invites?e=victim%40example.com'));
+  // the stop link: only with its signature
+  assert.equal(await stopInvites(w.env, 'victim2@example.com', 'nope'), false);
+  const { hmacHex } = await load('src/util.ts');
+  const sig = (await hmacHex('test-secret', 'invite-stop|victim2@example.com')).slice(0, 32);
+  assert.equal(await stopInvites(w.env, 'victim2@example.com', sig), true);
+  assert.equal((await invite(w.env, owner, 'owner', p, 'victim2@example.com', 'read', 'https://creator.hearthcade.com')).emailed, false);
+});
