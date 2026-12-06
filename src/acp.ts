@@ -185,7 +185,7 @@ export async function revokeIssue(env: Env, id: string, t = now()): Promise<'rev
   // a 'none' record keeps its state and is only rescheduled: it is looked at again every NONE_RECHECK_MS while it is kept
   const row = await env.DB.prepare(`UPDATE acp_grant_issues SET state = CASE state WHEN 'none' THEN 'none' ELSE 'revoking' END, attempts = attempts + 1,
     next_at = ?1 + CASE state WHEN 'none' THEN ?3 ELSE MIN(3600000, 60000 * (1 << MIN(attempts, 6))) END
-    WHERE id = ?2 AND state IN ('issuing', 'revoking', 'none') AND next_at <= ?1 RETURNING user_id, grant_id, created_at, state`).bind(t, id, NONE_RECHECK_MS).first<{ user_id: string; grant_id: string | null; created_at: number; state: string }>();
+    WHERE id = ?2 AND state IN ('issuing', 'revoking', 'none') AND next_at <= ?1 RETURNING user_id, bridge_id, grant_id, created_at, attempts, state`).bind(t, id, NONE_RECHECK_MS).first<{ user_id: string; bridge_id: string; grant_id: string | null; created_at: number; attempts: number; state: string }>();
   if (!row) return null;
   // find the grant first (the one the record names, or the account's grants issued under its id) ...
   const found: string[] = row.grant_id ? [row.grant_id] : [];
@@ -193,8 +193,12 @@ export async function revokeIssue(env: Env, id: string, t = now()): Promise<'rev
     // ... and write a match down as awaiting revocation the moment a page shows it, before reading the next page or
     // revoking: a later page or a revoke that fails then leaves a record that names the grant, is retried with backoff,
     // and is never cleaned up (only 'revoked' and 'none' records are)
-    const keep = (g: string) => env.DB.prepare(`UPDATE acp_grant_issues SET grant_id = ?1, state = 'revoking', done_at = NULL, next_at = ?2 + MIN(3600000, 60000 * (1 << MIN(attempts - 1, 6)))
-      WHERE id = ?3 AND (grant_id IS NULL OR grant_id = ?1)`).bind(g, t, id).run();
+    // An upsert: if the record was cleaned up while this lookup ran (a 'none' record at the end of its retention), it is
+    // put back, now naming the grant, in the same write; a record already naming another grant is left as it is.
+    const keep = (g: string) => env.DB.prepare(`INSERT INTO acp_grant_issues (id, user_id, bridge_id, grant_id, state, attempts, next_at, created_at)
+      VALUES (?3, ?4, ?5, ?1, 'revoking', ?6, ?2 + MIN(3600000, 60000 * (1 << MIN(?6 - 1, 6))), ?7)
+      ON CONFLICT(id) DO UPDATE SET grant_id = ?1, state = 'revoking', done_at = NULL, next_at = excluded.next_at
+      WHERE acp_grant_issues.grant_id IS NULL OR acp_grant_issues.grant_id = ?1`).bind(g, t, id, row.user_id, row.bridge_id, row.attempts, row.created_at).run();
     try {
       let cursor: string | undefined;
       do {
