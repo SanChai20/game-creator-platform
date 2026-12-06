@@ -364,3 +364,40 @@ test('cleanup racing a recheck in flight never loses a grant the recheck found, 
     assert.equal(rec(reg).state, 'revoked');
   }
 });
+
+test('a recheck in flight is out of cleanup\'s reach; a lookup that fails, or a revoke that fails, leaves a retryable record', async () => {
+  for (const fails of ['lookup', 'revoke']) {
+    const e = env();
+    const rec = (id) => { const r = e.env.DB.sql.prepare('SELECT state, grant_id, done_at FROM acp_grant_issues WHERE id = ?').get(id); return r && { ...r }; };
+    const reg = await beginGrantIssue(e.env, { userId: 'u1', bridgeId: 'b-f' });
+    let clock = made(e, reg);
+    while (rec(reg).state !== 'none') { clock = Math.max(due(e, reg), made(e, reg) + ISSUE_SETTLE_MS); await retryAcpRevokes(e.env, 25, clock); }
+    // the recheck at the end of retention: cleanup (whose cut-off has passed) runs a minute into it
+    clock = due(e, reg);
+    const doneAt = rec(reg).done_at;
+    const cleanupAt = Math.max(clock, doneAt + 30 * 86400_000 + 1) + 60_000;
+    const cleanup = async (at) => { for (const st of acpCleanupStmts(e.env, at)) await st.run(); };
+    e.grants.set('g-f', { id: 'g-f', userId: 'u1', metadata: { via: 'workbench', reg } });
+    const list = e.env.OAUTH_PROVIDER.listUserGrants, revoke = e.env.OAUTH_PROVIDER.revokeGrant;
+    let down = true;
+    e.env.OAUTH_PROVIDER.listUserGrants = async (uid, o) => {
+      await cleanup(cleanupAt);
+      assert.ok(rec(reg), `${fails}: a recheck in flight is not cleaned up`);
+      if (fails === 'lookup' && down) throw new Error('list down');
+      return list(uid, o);
+    };
+    e.env.OAUTH_PROVIDER.revokeGrant = async (id, uid) => { if (fails === 'revoke' && down) throw new Error('revoke down'); return revoke(id, uid); };
+    assert.equal((await retryAcpRevokes(e.env, 25, Math.max(clock, cleanupAt - 60_000))).left, 1, fails);
+    const r = rec(reg);
+    assert.equal(r.state, 'revoking', `${fails}: retryable`);
+    assert.equal(r.done_at, null);
+    assert.equal(r.grant_id, fails === 'lookup' ? null : 'g-f', `${fails}: the grant is named once it was seen`);
+    // cleanup long after the recheck: still kept
+    await cleanup(cleanupAt + 40 * 86400_000);
+    assert.ok(rec(reg), `${fails}: kept while it is unresolved`);
+    down = false;
+    assert.equal((await retryAcpRevokes(e.env, 25, due(e, reg))).grants, 1, fails);
+    assert.deepEqual(e.revoked, ['g-f:u1'], fails);
+    assert.equal(rec(reg).state, 'revoked');
+  }
+});
