@@ -26,7 +26,7 @@ import { parseFunnel } from './events.js';
 // @ts-ignore plain JS module shared with the tests
 import { apiFindings, deviceIssues, syntaxFindings } from './device-checks.js';
 import { inlineCode, resolveRef, scanHtml, scriptKind } from './html-scan.js';
-import { isDebugMap, MAX_SCAN_FILE, planPlayerCopies, textKind, textOf, wantsMinify } from './player-build.js';
+import { bytesOf, isDebugMap, MAX_SCAN_FILE, planPlayerCopies, textKind, wantsMinify } from './player-build.js';
 import { buildCompat, type Compat, type CompatIssue } from '../web/src/compat';
 import { buildControls, type TouchControls } from '../web/src/touch-controls';
 import { buildMeta, genreTags, genresOf, normGenre, GENRES, type Genre, type MetaIssue, type MetaRecord } from '../web/src/gamemeta';
@@ -695,11 +695,12 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
   // What players get, decided by the same plan the build follows (src/player-build.js planPlayerCopies): which files
   // must reach them byte for byte, which get a copy without inline source maps (//# sourceMappingURL=data:…, the
   // original source inside the file), and which keep one
-  const plan = await planPlayerCopies(files, async (path: string) => {
-    if (texts.has(path)) return texts.get(path)!;
+  // the stored bytes, as the build reads them (never the decoded texts above: a byte-order mark or a byte that is not
+  // UTF-8 would give another digest)
+  const plan = await planPlayerCopies(files, async (path: string, cap?: number) => {
     const f = byPath.get(path);
     const obj = f ? await env.FILES.get(fileObjectKey(ws, f)) : null;
-    return obj ? textOf(path, new Uint8Array(await obj.arrayBuffer())) : null;
+    return obj ? bytesOf(path, new Uint8Array(await obj.arrayBuffer()), cap) : null;
   }, { minify: wantsMinify(manifest), keep: manifest.keep || null });
   const firstFive = (xs: string[]) => `${xs.slice(0, 5).join(', ')}${xs.length > 5 ? ` … (${xs.length} in all)` : ''}`;
   if (plan.keepUnmatched.length) err({ file: 'gcp.json', message: `publish.keep ${plan.keepUnmatched.length === 1 ? 'pattern' : 'patterns'} ${plan.keepUnmatched.map((g: string) => JSON.stringify(g)).join(', ')} ${plan.keepUnmatched.length === 1 ? 'matches' : 'match'} no file in the bundle, so keep cannot be trusted to name the files a loader pins.`, hint: 'Fix the pattern or remove it. Patterns go from the bundle root: "*" is any part of one name, "**" any number of folders, none included ("levels/**/*.js" matches levels/1.js and levels/a/1.js).' });

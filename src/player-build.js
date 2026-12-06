@@ -393,16 +393,41 @@ function codeRun(path, text, depth = 0, flags = {}) {
 
 // srcdoc and data: frame pages are read this many levels deep; a page that nests deeper keeps every file as uploaded
 export const MAX_FRAME_DEPTH = 8;
-// files searched for integrity digests: anything that is text (code, pages, JSON and other data, configs), compressed or not
-const SEARCHED = /\.(?:m?js|cjs|ts|json|json5|jsonc|html?|css|txt|xml|csv|tsv|ya?ml|toml|ini|cfg|md|webmanifest|svg|atlas|fnt|tmx|tsx|ldtk|plist)(?:\.(?:gz|br))?$|(?:^|\/)[^./]+$/i;
+// Files searched for integrity digests: every file but pictures, sound, video and fonts (a JSON asset list may be
+// called anything, .data included), read as bytes, inflated when .gz or .br.
+const NOT_SEARCHED = /\.(?:png|jpe?g|gif|webp|avif|ico|bmp|mp3|ogg|oga|wav|flac|m4a|aac|opus|mp4|webm|mov|m4v|woff2?|ttf|otf|ktx2?|basis)(?:\.(?:gz|br))?$/i;
+export const MAX_SEARCH_FILE = 64 * 1024 * 1024;     // a larger file cannot be searched: every file stays as uploaded
+export const MAX_SEARCH_TOTAL = 256 * 1024 * 1024;   // what one version searches at most, the same
 const b64 = (bytes) => { let s = ''; for (const b of bytes) s += String.fromCharCode(b); return btoa(s).replace(/=+$/, ''); };
+/** The SRI digests a file's bytes would be checked against (base64 without padding). */
+async function digestsOf(bytes) {
+  const out = [];
+  for (const algo of ['SHA-256', 'SHA-384', 'SHA-512']) out.push(b64(new Uint8Array(await crypto.subtle.digest(algo, bytes))));
+  return out;
+}
+/** Digests written in some bytes, as base64 or base64url, alone or after "sha384-", also inside JSON escapes (\/, \u002B). */
+function digestsIn(bytes, want, onHit) {
+  const STEP = 4 * 1024 * 1024, OVERLAP = 1024;
+  for (let at = 0; at < bytes.length; at += STEP) {
+    let view = '';
+    const end = Math.min(bytes.length, at + STEP + OVERLAP);
+    for (let i = at; i < end; i += 8192) view += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, Math.min(end, i + 8192))));
+    // the text a JSON or JavaScript string reader would give: \/ is /, \u002b is +
+    view = view.replace(/\\u00([0-7][0-9a-fA-F])/g, (_, h) => String.fromCharCode(parseInt(h, 16))).replace(/\\([/+=])/g, '$1');
+    for (const m of view.matchAll(/[A-Za-z0-9+/_-]{43,}/g)) {
+      const run = m[0].replace(/-/g, '+').replace(/_/g, '/');
+      for (const cand of [run, run.replace(/^sha(?:256|384|512)\+/, '')]) { const hit = want.get(cand); if (hit) onHit(hit); }
+    }
+  }
+}
 const KEEP_TEXT = 16 * 1024 * 1024;   // texts the plan holds for the build to reuse; past it the build reads again
 
 /**
  * The one answer to "which bytes must players get exactly as uploaded, and which get a copy", given by the static check
  * (src/projects.ts, deploy_preview) and by the build alike, so what the check says is what the build does.
- * readText(path) gives a file's text (a .gz or .br inflated), or null when it cannot be read (missing, not valid, over
- * MAX_SCAN_FILE inflated). Every page is read first, for the integrity hashes it declares; then:
+ * readBytes(path, cap) gives a file's bytes as the browser gets them (a .gz or .br inflated), null when it cannot be
+ * read (missing, not valid), a RangeError past cap (bytesOf). Both callers read the stored bytes, never a decoded copy,
+ * so digests are the ones the browser checks. Every page is read first, for the integrity hashes it declares; then:
  *   - a page that cannot be read: every file stays as uploaded (a hash missed is a file changed under it);
  *   - publish.keep with a pattern that matches no file: the pattern is a typo, so keep is not trusted to name what a
  *     loader pins (its matches still stay as uploaded) and the run-time check below still runs; the static check
@@ -413,15 +438,16 @@ const KEEP_TEXT = 16 * 1024 * 1024;   // texts the plan holds for the build to r
  * Returns { work: [{ path, text, cleaned, minify }], skipped, kept, unread, runtime, keepUnmatched }: work is what the
  * build writes copies of (text null: read it again), kept the files players get with an inline map (or unchecked) and why.
  * @param {{ path: string, size: number }[]} files
- * @param {(path: string) => Promise<string | null>} readText
+ * @param {(path: string, cap?: number) => Promise<Uint8Array | null>} readBytes
  * @param {{ minify?: boolean, keep?: string[] | null }} [opts]
  */
-export async function planPlayerCopies(files, readText, opts = {}) {
+export async function planPlayerCopies(files, readBytes, opts = {}) {
   const { minify = true, keep = null } = opts;
   const list = scanned(files);
   const work = [], skipped = [], kept = [];
-  const cache = new Map(), counted = new Set(), tooLarge = new Set();
+  const cache = new Map(), counted = new Set(), tooLarge = new Set(), digests = new Map();
   let readTotal = 0, held = 0;
+  const readText = async (path) => { const b = await readBytes(path, MAX_SCAN_FILE); if (!b) return null; digests.set(path, await digestsOf(b)); return dec.decode(b); };
   const get = async (f) => {
     if (cache.has(f.path)) return cache.get(f.path);
     // too large to read is remembered apart from missing or not valid: such a script may still run
@@ -516,34 +542,33 @@ export async function planPlayerCopies(files, readText, opts = {}) {
     if (candidate || cleaned != null) work.push({ path: f.path, size: f.size, text: cache.has(f.path) ? text : null, cleaned, minify: candidate });
   }
   // Whatever the code looks like, a file whose SRI digest is written anywhere in the game (a JSON asset list, a
-  // config, a script, a page) is one some code may check: it keeps its bytes. Every text file is searched; one too
-  // large to search leaves every file as uploaded.
+  // config, a data file, a script, a page) is one some code may check: it keeps its bytes. The digests are those of
+  // the bytes the browser gets; every file but media is searched, as bytes; one too large to search, or past what
+  // one version searches, leaves every file as uploaded.
+  const setKept = (path, why) => { const j = kept.findIndex((k) => k.path === path); if (j >= 0) kept[j] = { path, why }; else kept.push({ path, why }); };
   if (work.length) {
-    const want = new Map();   // digest (base64, no padding) -> file
+    const want = new Map();   // digest -> every path with those bytes (a copy under two names, a .js and its .js.gz)
     for (const w of work) {
-      const text = w.text != null ? w.text : await readText(w.path).catch(() => null);
-      if (text == null) continue;
-      const bytes = enc.encode(text);
-      for (const algo of ['SHA-256', 'SHA-384', 'SHA-512']) want.set(b64(new Uint8Array(await crypto.subtle.digest(algo, bytes))), w.path);
+      if (!digests.has(w.path)) await readText(w.path).catch(() => null);
+      for (const d of digests.get(w.path) || []) { const l = want.get(d) || new Set(); l.add(w.path); want.set(d, l); }
     }
-    const found = new Map();   // file -> where its digest is written
-    let blind = '';
+    const found = new Map();   // path -> where its digest is written
+    let blind = '', searched = 0;
     for (const f of files) {
-      if (!SEARCHED.test(f.path) || f.size <= 0) continue;
-      const text = await get(f);
-      if (text == null) { if (tooLarge.has(f.path) && !blind) blind = f.path; continue; }
-      for (const m of text.matchAll(/[A-Za-z0-9+/_-]{43,}/g)) {
-        const run = m[0].replace(/-/g, '+').replace(/_/g, '/');
-        // a digest alone, or after its "sha384-" prefix (taken into the run by the "-")
-        for (const cand of [run, run.replace(/^sha(?:256|384|512)\+/, '')]) {
-          const hit = want.get(cand);
-          if (hit && !found.has(hit)) found.set(hit, f.path);
-        }
-      }
+      if (NOT_SEARCHED.test(f.path) || f.size <= 0) continue;
+      let bytes = null;
+      if (f.size > MAX_SEARCH_FILE || searched + f.size > MAX_SEARCH_TOTAL) { blind = f.path; break; }
+      searched += f.size;
+      try { bytes = await readBytes(f.path, MAX_SEARCH_FILE); } catch (e) { if (!(e instanceof RangeError)) throw e; blind = f.path; break; }
+      if (!bytes) continue;
+      digestsIn(bytes, want, (paths) => { for (const p of paths) if (!found.has(p)) found.set(p, f.path); });
     }
     if (blind) {
       const why = `left as uploaded: ${blind} is too large to search for the integrity digests of the files it could pin`;
-      for (const w of work.splice(0)) if (w.cleaned != null || w.minify) kept.push({ path: w.path, why });
+      for (const w of work.splice(0)) {
+        if (w.minify) skipped.push({ path: w.path, why: 'left as uploaded: a file too large to search for integrity digests' });
+        if (w.cleaned != null || kept.some((k) => k.path === w.path)) setKept(w.path, why);
+      }
       return { work, skipped, kept, unread, unreadWhy: '', runtime: blind, runtimeWhy: `${blind} is too large to search for integrity digests`, keepUnmatched };
     }
     for (let i = work.length - 1; i >= 0; i--) {
@@ -551,26 +576,24 @@ export async function planPlayerCopies(files, readText, opts = {}) {
       if (!at) continue;
       const [w] = work.splice(i, 1);
       if (w.minify) skipped.push({ path: w.path, why: `pinned: its integrity digest is written in ${at}` });
-      const j = kept.findIndex((k) => k.path === w.path);
-      const why = `pinned: its integrity digest is written in ${at}: rebuild it without an inline source map`;
-      if (j >= 0) kept[j] = { path: w.path, why };
-      else if (w.cleaned != null) kept.push({ path: w.path, why });
+      if (w.cleaned != null || kept.some((k) => k.path === w.path)) setKept(w.path, `pinned: its integrity digest is written in ${at}: rebuild it without an inline source map`);
     }
   }
   return { work, skipped, kept, unread, unreadWhy: '', runtime, runtimeWhy, keepUnmatched };
 }
 
-/** A file's text from its bytes, a .gz or .br inflated: null when missing or not valid; a RangeError past MAX_SCAN_FILE. */
-export async function textOf(path, bytes) {
+/** A file's bytes as the browser gets them: a .gz or .br inflated. null when missing or not valid (the browser cannot
+    run it either); a RangeError past cap, caught by the plan and never shown. */
+export async function bytesOf(path, bytes, cap = MAX_SCAN_FILE) {
   if (!bytes) return null;
   let out = bytes;
   if (/\.(?:gz|br)$/i.test(path)) {
-    const r = await inflateStart(bytes, /\.br$/i.test(path) ? 'br' : 'gzip', { want: MAX_SCAN_FILE + 1, whole: true, step: 16384 });
-    if (r.error) return null;   // not valid: the browser cannot run it either
+    const r = await inflateStart(bytes, /\.br$/i.test(path) ? 'br' : 'gzip', { want: cap + 1, whole: true, step: 16384 });
+    if (r.error) return null;
     out = r.bytes;
   }
-  if (out.byteLength > MAX_SCAN_FILE) throw new RangeError();   // caught by the plan: never shown
-  return dec.decode(out);
+  if (out.byteLength > cap) throw new RangeError();
+  return out;
 }
 
 /**
@@ -582,8 +605,9 @@ export async function textOf(path, bytes) {
  * @param {{ minify?: boolean, keep?: string[] | null }} [opts]
  */
 export async function buildPlayerCopies(files, read, write, opts = {}) {
-  const readText = async (path) => textOf(path, await read(path));
-  const plan = await planPlayerCopies(files, readText, opts);
+  const readBytes = async (path, cap) => bytesOf(path, await read(path), cap);
+  const readText = async (path) => { const b = await readBytes(path, MAX_SCAN_FILE); return b && dec.decode(b); };
+  const plan = await planPlayerCopies(files, readBytes, opts);
   const made = [], skipped = [...plan.skipped], kept = [...plan.kept];
   let total = 0, saved = 0;
   for (const w of plan.work) {

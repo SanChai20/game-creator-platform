@@ -70,7 +70,7 @@ const { checkProject } = await import('../src/projects.ts');
 function envWith(files) {
   const enc = new TextEncoder(), rows = Object.entries(files).map(([path, s]) => ({ path, size: enc.encode(s).length, sha: 'x', ctype: 'text/plain', updated_at: 0 }));
   const DB = { prepare: (sql) => { const q = { bind: () => q, all: async () => ({ results: /FROM files/.test(sql) ? rows : [] }), first: async () => null, run: async () => ({}) }; return q; } };
-  const FILES = { get: async (key) => { const path = Object.keys(files).find((p) => key.endsWith('/' + p)); return path === undefined ? null : { text: async () => files[path] }; } };
+  const FILES = { get: async (key) => { const path = Object.keys(files).find((p) => key.endsWith('/' + p)); return path === undefined ? null : { text: async () => files[path], arrayBuffer: async () => new TextEncoder().encode(files[path]).buffer }; } };
   return { DB, FILES };
 }
 const project = { id: 'p1', slug: 'g', owner_id: 'u' };

@@ -750,16 +750,24 @@ function accessHelp(origin: string, hadToken: boolean, accessTtl: number) {
 // They also refuse to be framed by any other site (clickjacking of sign-in, purchase and consent buttons).
 function isolated(res: Response): Response {
   if (res.headers.has('origin-agent-cluster') || !(res.headers.get('content-type') || '').includes('text/html') || res.status === 101) return res;
-  const h = new Headers(res.headers); h.set('origin-agent-cluster', '?1');
-  if (!h.has('content-security-policy')) h.set('content-security-policy', "frame-ancestors 'self'");
-  // the embed card (/embed/:slug) is the one page other sites may frame: it says so in its own CSP
-  if (!h.has('x-frame-options') && !/frame-ancestors \*/.test(h.get('content-security-policy') || '')) h.set('x-frame-options', 'SAMEORIGIN');
+  const set = (h: Headers) => {
+    h.set('origin-agent-cluster', '?1');
+    if (!h.has('content-security-policy')) h.set('content-security-policy', "frame-ancestors 'self'");
+    // the embed card (/embed/:slug) is the one page other sites may frame: it says so in its own CSP
+    if (!h.has('x-frame-options') && !/frame-ancestors \*/.test(h.get('content-security-policy') || '')) h.set('x-frame-options', 'SAMEORIGIN');
+  };
+  // in place where possible, so a precompressed body keeps its encodeBody "manual" (see unlisted)
+  try { set(res.headers); return res; } catch { /* headers of a fetched response */ }
+  const h = new Headers(res.headers); set(h);
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
 }
 
 /** Personal pages, sign-in, the API and MCP are never indexed, whatever answers them (src/seo.ts). */
 function unlisted(path: string, res: Response): Response {
   if (!isPrivatePath(path) || res.status === 101 || res.headers.has('x-robots-tag')) return res;
+  // set in place where the headers can be changed: a new Response would lose encodeBody "manual" (a precompressed game
+  // file would be compressed a second time)
+  try { res.headers.set('x-robots-tag', 'noindex, nofollow'); return res; } catch { /* headers of a fetched response */ }
   const h = new Headers(res.headers); h.set('x-robots-tag', 'noindex, nofollow');
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
 }
