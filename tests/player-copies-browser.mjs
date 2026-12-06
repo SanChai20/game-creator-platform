@@ -40,6 +40,9 @@ const GAMES = {
   loader: { 'index.html': '<!doctype html><html><head></head><body><script src="loader.js"></script></body></html>', 'loader.js': `const s = document.createElement("script"); s.src = "levels/1.js"; s.integrity = "${sri(main)}"; document.body.append(s);\n${MAP}\n`, 'levels/1.js': main },
   // the same loader uploaded Brotli-compressed (fetch with the integrity shorthand): read like any other script
   loaderbr: { 'index.html': '<!doctype html><html><head></head><body><script src="loader.js.br"></script></body></html>', 'loader.js.br': brotliCompressSync(Buffer.from(`const integrity = "${sri(main)}"; fetch("levels/1.js", { integrity }).then((r) => r.text()).then((t) => { const s = document.createElement("script"); s.textContent = t; document.body.append(s); });\n`)), 'levels/1.js': main },
+  // the hash in a request options variable, and a loader split over two scripts (one makes the element, one pins it)
+  loaderopts: { 'index.html': '<!doctype html><html><head></head><body><script src="loader.js"></script></body></html>', 'loader.js': `const options = { integrity: "${sri(main)}" }; fetch("levels/1.js", options).then((r) => r.text()).then((t) => { const s = document.createElement("script"); s.textContent = t; document.body.append(s); });\n`, 'levels/1.js': main },
+  loadersplit: { 'index.html': '<!doctype html><html><head></head><body><script src="factory.js"></script><script src="loader.js"></script></body></html>', 'factory.js': 'function newLevelTag() { return document.createElement("script"); }\n', 'loader.js': `const tag = newLevelTag(); tag.src = "levels/1.js"; tag.integrity = "${sri(main)}"; document.body.append(tag);\n`, 'levels/1.js': main },
   loaderkeep: { 'index.html': '<!doctype html><html><head></head><body><script src="loader.js"></script></body></html>', 'loader.js': `const s = document.createElement("script"); s.src = "levels/1.js"; s.integrity = "${sri(main)}"; document.body.append(s);\n${MAP}\n`, 'levels/1.js': main, keep: ['levels/*.js'] },
   // a help <template> with a <base> of its own: the main script resolves against the page
   template: { 'index.html': `<!doctype html><html><head></head><body><template id="help"><base href="help/"><p>Help</p></template><script src="main.js" integrity="${sri(main)}"></script></body></html>`, 'main.js': main, 'help/main.js': `${MAP}\n` },
@@ -130,6 +133,7 @@ await check('what the build reports matches what players get', async () => {
   assert.deepEqual(BUILT.loader.r.made, []);
   assert.ok(BUILT.loader.r.kept.some((k) => k.path === 'loader.js' && /run time/.test(k.why)));
   assert.ok(!BUILT.loaderkeep.copies['levels/1.js'] && BUILT.loaderkeep.copies['loader.js']);
+  for (const g of ['loaderopts', 'loadersplit']) assert.ok(BUILT[g].r.runtimeIntegrity && !BUILT[g].copies['levels/1.js'], g);
   assert.deepEqual(BUILT.loaderbr.r.made, []);
   assert.ok(BUILT.loaderbr.r.runtimeIntegrity === 'loader.js.br' && BUILT.loaderbr.r.kept.some((k) => k.path === 'levels/1.js'));
   // the template's <base> is not the page's: main.js is the pinned one

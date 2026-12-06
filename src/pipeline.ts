@@ -87,6 +87,13 @@ async function runJob(env: Env, job: PersistedJob, ctx: ActiveJobContext): Promi
   return runPublish(env, job, p, v, ctx);
 }
 
+/** Every file players still get with an inline map, grouped by the reason (one version has up to its file limit). */
+const groupKept = (kept: { path: string; why: string }[]) => {
+  const by = new Map<string, string[]>();
+  for (const k of kept) { const l = by.get(k.why); if (l) l.push(k.path); else by.set(k.why, [k.path]); }
+  return [...by].map(([why, paths]) => ({ why, paths }));
+};
+
 /** Writes the player copies of a version (src/player-build.js) and records them in its manifest. */
 async function makePlayerCopies(env: Env, v: Version): Promise<void> {
   const files = parseJson<{ path: string; size: number }[]>(v.files, []);
@@ -95,7 +102,7 @@ async function makePlayerCopies(env: Env, v: Version): Promise<void> {
     async (path: string, bytes: Uint8Array) => { await env.FILES.put(playerKey(v.project_id, v.n, path), bytes, { httpMetadata: { contentType: fileType(path) } }); },
     { minify: wantsMinify(parseJson(v.manifest, {})), keep: parseJson<{ keep?: string[] }>(v.manifest, {}).keep || null });
   const m = parseJson<Record<string, unknown>>(v.manifest, {});
-  m.min = { at: now(), files: r.made, saved: r.saved, skipped: r.skipped.length, kept: r.kept.slice(0, 500), kept_total: r.kept.length };
+  m.min = { at: now(), files: r.made, saved: r.saved, skipped: r.skipped.length, kept: groupKept(r.kept) };
   await env.DB.prepare('UPDATE versions SET manifest = ? WHERE project_id = ? AND n = ?').bind(JSON.stringify(m), v.project_id, v.n).run();
 }
 
