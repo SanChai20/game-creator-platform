@@ -401,3 +401,26 @@ test('a recheck in flight is out of cleanup\'s reach; a lookup that fails, or a 
     assert.equal(rec(reg).state, 'revoked');
   }
 });
+
+test('a finished recheck does not shield its record: a "none" record is cleaned up on schedule despite 6-hour rechecks', async () => {
+  const e = env();
+  const rec = (id) => e.env.DB.sql.prepare('SELECT state, done_at, claimed_at FROM acp_grant_issues WHERE id = ?').get(id);
+  const reg = await beginGrantIssue(e.env, { userId: 'u1', bridgeId: 'b-c' });
+  let clock = made(e, reg);
+  while (rec(reg).state !== 'none') { clock = Math.max(due(e, reg), made(e, reg) + ISSUE_SETTLE_MS); await retryAcpRevokes(e.env, 25, clock); }
+  const doneAt = rec(reg).done_at;
+  assert.equal(rec(reg).claimed_at, null, 'the mark comes off when the run ends');
+  // every 6 hours a recheck finds nothing; a daily cleanup runs a minute after one of them
+  let gone = null;
+  for (let day = 1; day <= 61 && !gone; day++) {
+    for (let k = 0; k < 4; k++) {
+      clock = due(e, reg);
+      assert.equal(await revokeIssue(e.env, reg, clock), 'none');
+      assert.equal(rec(reg).claimed_at, null);
+    }
+    for (const st of acpCleanupStmts(e.env, clock + 60_000)) await st.run();
+    if (!rec(reg)) gone = clock + 60_000;
+  }
+  assert.ok(gone, 'cleaned up');
+  assert.ok(gone - doneAt >= 30 * 86400_000 && gone - doneAt <= 31 * 86400_000 + 6 * 3600_000, 'about 30 days after it was marked none');
+});

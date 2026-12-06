@@ -189,50 +189,56 @@ export async function revokeIssue(env: Env, id: string, t = now()): Promise<'rev
     next_at = ?1 + CASE state WHEN 'none' THEN ?3 ELSE MIN(3600000, 60000 * (1 << MIN(attempts, 6))) END
     WHERE id = ?2 AND state IN ('issuing', 'revoking', 'none') AND next_at <= ?1 RETURNING user_id, bridge_id, grant_id, created_at, attempts, state`).bind(t, id, NONE_RECHECK_MS).first<{ user_id: string; bridge_id: string; grant_id: string | null; created_at: number; attempts: number; state: string }>();
   if (!row) return null;
-  // find the grant first (the one the record names, or the account's grants issued under its id) ...
-  const found: string[] = row.grant_id ? [row.grant_id] : [];
-  if (!row.grant_id) {
-    // ... and write a match down as awaiting revocation the moment a page shows it, before reading the next page or
-    // revoking: a later page or a revoke that fails then leaves a record that names the grant, is retried with backoff,
-    // and is never cleaned up (only 'revoked' and 'none' records are)
-    // An upsert: if the record was cleaned up while this lookup ran (a 'none' record at the end of its retention), it is
-    // put back, now naming the grant, in the same write; a record already naming another grant is left as it is.
-    const keep = (g: string) => env.DB.prepare(`INSERT INTO acp_grant_issues (id, user_id, bridge_id, grant_id, state, attempts, next_at, created_at)
-      VALUES (?3, ?4, ?5, ?1, 'revoking', ?6, ?2 + MIN(3600000, 60000 * (1 << MIN(?6 - 1, 6))), ?7)
-      ON CONFLICT(id) DO UPDATE SET grant_id = ?1, state = 'revoking', done_at = NULL, next_at = excluded.next_at
-      WHERE acp_grant_issues.grant_id IS NULL OR acp_grant_issues.grant_id = ?1`).bind(g, t, id, row.user_id, row.bridge_id, row.attempts, row.created_at).run();
-    try {
-      let cursor: string | undefined;
-      do {
-        const res = await grantApi(env).listUserGrants(row.user_id, cursor ? { cursor } : undefined);
-        for (const g of res.items as Array<{ id: string; metadata?: { reg?: string } }>) {
-          if (g.metadata?.reg !== id) continue;
-          if (!found.length) await keep(g.id);
-          found.push(g.id);
-        }
-        cursor = res.cursor;
-      } while (cursor);
-    } catch {
-      // the lookup failed: a 'none' record becomes awaiting again, on the short backoff and out of cleanup's reach,
-      // so an unfinished recheck at the end of retention is never dropped (put back if cleanup took it meanwhile)
-      if (row.state === 'none' && !found.length) await env.DB.prepare(`INSERT INTO acp_grant_issues (id, user_id, bridge_id, state, attempts, next_at, created_at, claimed_at)
-        VALUES (?1, ?2, ?3, 'revoking', ?4, ?5 + 60000, ?6, ?5)
-        ON CONFLICT(id) DO UPDATE SET state = 'revoking', done_at = NULL, next_at = excluded.next_at WHERE acp_grant_issues.state = 'none'`).bind(id, row.user_id, row.bridge_id, row.attempts, t, row.created_at).run();
-      return 'failed';
+  // the claim marks the record as being worked on (cleanup leaves it alone meanwhile); once this run is done, by any
+  // path, the mark is taken off again, only if it is still this run's: a finished recheck does not shield the record
+  const work = async (): Promise<'revoked' | 'waiting' | 'none' | 'failed'> => {
+    // find the grant first (the one the record names, or the account's grants issued under its id) ...
+    const found: string[] = row.grant_id ? [row.grant_id] : [];
+    if (!row.grant_id) {
+      // ... and write a match down as awaiting revocation the moment a page shows it, before reading the next page or
+      // revoking: a later page or a revoke that fails then leaves a record that names the grant, is retried with backoff,
+      // and is never cleaned up (only 'revoked' and 'none' records are)
+      // An upsert: if the record was cleaned up while this lookup ran (a 'none' record at the end of its retention), it is
+      // put back, now naming the grant, in the same write; a record already naming another grant is left as it is.
+      const keep = (g: string) => env.DB.prepare(`INSERT INTO acp_grant_issues (id, user_id, bridge_id, grant_id, state, attempts, next_at, created_at)
+        VALUES (?3, ?4, ?5, ?1, 'revoking', ?6, ?2 + MIN(3600000, 60000 * (1 << MIN(?6 - 1, 6))), ?7)
+        ON CONFLICT(id) DO UPDATE SET grant_id = ?1, state = 'revoking', done_at = NULL, next_at = excluded.next_at
+        WHERE acp_grant_issues.grant_id IS NULL OR acp_grant_issues.grant_id = ?1`).bind(g, t, id, row.user_id, row.bridge_id, row.attempts, row.created_at).run();
+      try {
+        let cursor: string | undefined;
+        do {
+          const res = await grantApi(env).listUserGrants(row.user_id, cursor ? { cursor } : undefined);
+          for (const g of res.items as Array<{ id: string; metadata?: { reg?: string } }>) {
+            if (g.metadata?.reg !== id) continue;
+            if (!found.length) await keep(g.id);
+            found.push(g.id);
+          }
+          cursor = res.cursor;
+        } while (cursor);
+      } catch {
+        // the lookup failed: a 'none' record becomes awaiting again, on the short backoff and out of cleanup's reach,
+        // so an unfinished recheck at the end of retention is never dropped (put back if cleanup took it meanwhile)
+        if (row.state === 'none' && !found.length) await env.DB.prepare(`INSERT INTO acp_grant_issues (id, user_id, bridge_id, state, attempts, next_at, created_at, claimed_at)
+          VALUES (?1, ?2, ?3, 'revoking', ?4, ?5 + 60000, ?6, ?5)
+          ON CONFLICT(id) DO UPDATE SET state = 'revoking', done_at = NULL, next_at = excluded.next_at WHERE acp_grant_issues.state = 'none'`).bind(id, row.user_id, row.bridge_id, row.attempts, t, row.created_at).run();
+        return 'failed';
+      }
     }
-  }
-  if (found.length) {
-    try { for (const g of found) await grantApi(env).revokeGrant(g, row.user_id); }
-    catch { return 'failed'; }
-    // only if nothing new was queued meanwhile (a late registration naming its grant puts it back to 'revoking')
-    await env.DB.prepare("UPDATE acp_grant_issues SET state = 'revoked', done_at = ?2 WHERE id = ?3 AND state = 'revoking' AND grant_id = ?1").bind(found[0], t, id).run();
-    return 'revoked';
-  }
-  // nothing issued under it yet: kept, and looked for again (already rescheduled by the claim)
-  if (row.state === 'none') return 'none';
-  if (t - row.created_at < ISSUE_SETTLE_MS) return 'waiting';
-  await env.DB.prepare("UPDATE acp_grant_issues SET state = 'none', done_at = ?1, next_at = ?1 + ?2 WHERE id = ?3 AND state = 'revoking' AND grant_id IS NULL").bind(t, NONE_RECHECK_MS, id).run();
-  return 'none';
+    if (found.length) {
+      try { for (const g of found) await grantApi(env).revokeGrant(g, row.user_id); }
+      catch { return 'failed'; }
+      // only if nothing new was queued meanwhile (a late registration naming its grant puts it back to 'revoking')
+      await env.DB.prepare("UPDATE acp_grant_issues SET state = 'revoked', done_at = ?2 WHERE id = ?3 AND state = 'revoking' AND grant_id = ?1").bind(found[0], t, id).run();
+      return 'revoked';
+    }
+    // nothing issued under it yet: kept, and looked for again (already rescheduled by the claim)
+    if (row.state === 'none') return 'none';
+    if (t - row.created_at < ISSUE_SETTLE_MS) return 'waiting';
+    await env.DB.prepare("UPDATE acp_grant_issues SET state = 'none', done_at = ?1, next_at = ?1 + ?2 WHERE id = ?3 AND state = 'revoking' AND grant_id IS NULL").bind(t, NONE_RECHECK_MS, id).run();
+    return 'none';
+  };
+  try { return await work(); }
+  finally { await env.DB.prepare('UPDATE acp_grant_issues SET claimed_at = NULL WHERE id = ? AND claimed_at = ?').bind(id, t).run().catch(() => {}); }
 }
 /** A registration that comes back with its grant after the scheduler took its record over queues that grant for
  *  revoking, idempotently: the record names it and is due now, unless it is already confirmed revoked. */
