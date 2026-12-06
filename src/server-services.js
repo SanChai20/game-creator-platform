@@ -141,7 +141,10 @@ export async function serverPlayer(db, game, env, asked, caller) {
   return { id: want, user: want, name: String(u?.name || (want.startsWith('guest_') ? 'Guest' : 'Player')).slice(0, 60), kind: p.kind === 'guest_extra' ? 'player' : p.kind, keeps: true };
 }
 
-/** Server code's score. Makes the board (server-only, with its order) on first use. Returns { ok, best, board, scope }. */
+/** Server code's score. Makes the board (server-only, with its order) on first use. Returns { ok, best, board, scope }.
+    decl: the version's gcp.json "leaderboards" (rulesFor(...).boards), whose order wins over the call's.
+    @param {any} db @param {string} game @param {string} env @param {any} who @param {any} b @param {number} [t]
+    @param {{ name: string, prefix: boolean, asc: boolean }[] | null} [decl] */
 export async function serverScore(db, game, env, who, b, t = Date.now(), decl = null) {
   const board = String(b.board || 'default').slice(0, 40), scope = scopeOf(game, env), score = Number(b.score);
   const declared = declaredBoard(decl, board);
