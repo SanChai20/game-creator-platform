@@ -877,6 +877,7 @@ const handler = {
       env.DB.prepare('DELETE FROM device_codes WHERE expires_at < ?').bind(t - 86400000),
       ...acpCleanupStmts(env, t),
       env.DB.prepare('DELETE FROM rate_limits WHERE reset_at < ?').bind(t),
+      env.DB.prepare('DELETE FROM mcp_reads WHERE at < ?').bind(t - 86400_000),
       env.DB.prepare('DELETE FROM login_challenges WHERE expires_at < ?').bind(t),
       env.DB.prepare('DELETE FROM email_codes WHERE expires_at < ?').bind(t),
       env.DB.prepare('DELETE FROM signup_links WHERE expires_at < ?').bind(t),

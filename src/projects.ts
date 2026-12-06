@@ -22,6 +22,8 @@ import { deviceProblems } from './platform-requirements.js';
 // @ts-ignore plain JS module
 import { parseAchievements } from './achievements.js';
 // @ts-ignore plain JS module
+import { parseServices } from './server-services.js';
+// @ts-ignore plain JS module
 import { parseFunnel } from './events.js';
 // @ts-ignore plain JS module shared with the tests
 import { apiFindings, deviceIssues, syntaxFindings } from './device-checks.js';
@@ -319,6 +321,8 @@ export interface Manifest {
   engine?: { id: string; name: string; majorVersion?: string; autoAdapt: boolean; isolation: 'none' | 'require-corp'; usesWasm: boolean; compression: string[]; usesServiceWorker?: boolean; wasmBytes?: number };
   /** "require-corp": the game needs threads, so it and its play page are served cross-origin isolated (COOP/COEP). */
   isolation?: 'none' | 'require-corp';
+  /** gcp.json "services": the boards, stats and achievements only server code writes (src/server-services.js). */
+  serverOnly?: { all?: true; boards?: string[]; stats?: string[]; achievements?: string[] };
   achievements?: { id: string; name: string | Record<string, string>; description?: string | Record<string, string>; hidden?: boolean; stat?: string; goal?: number }[];
   /** gcp.json "publish": { "minify": true }: players get minified copies of the game's own scripts (src/player-build.js). */
   minify?: boolean;
@@ -676,6 +680,14 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
   const ach = parseAchievements(gcpRaw.achievements);
   for (const i of ach.issues) (i.level === 'error' ? err : warn)({ file: 'gcp.json', message: `${i.field}: ${i.message}`, hint: 'gcp.json "achievements": [{ "id": "first_win", "name": "First win", "description": "Win a match", "hidden": false, "stat": "wins", "goal": 1 }]. platform_services {service: "achievements"} has the details.' });
   if (ach.list.length) manifest.achievements = ach.list;
+  // Boards, stats and achievements only the game's server code writes (audit 2026-12-06 H-02): a page cannot change them.
+  const svc = parseServices(gcpRaw.services, !!manifest.hasServer && paths.has('server/index.js'));
+  for (const i of svc.issues) (i.level === 'error' ? err : warn)({ file: 'gcp.json', message: `${i.field}: ${i.message}`, hint: i.hint || 'gcp.json "services": { "trusted": true } (every board, stat and achievement) or { "server_only": { "boards": ["default"] } }. platform_services {service: "server"} has the details.' });
+  if (svc.record) {
+    manifest.serverOnly = svc.record;
+    const unknown = (((svc.record as { achievements?: string[] }).achievements) || []).filter((id: string) => !ach.list.some((a: { id: string }) => a.id === id));
+    if (unknown.length) err({ file: 'gcp.json', message: `services.server_only.achievements names ${unknown.map((x: string) => `"${x}"`).join(', ')}, which gcp.json "achievements" does not declare.` });
+  }
   // Funnel: the order of the game's own GCP.track events, charted in the console's analytics.
   const fun = parseFunnel(gcpRaw.funnel);
   for (const i of fun.issues) (i.level === 'error' ? err : warn)({ file: 'gcp.json', message: `${i.field}: ${i.message}`, hint: 'gcp.json "funnel": ["tutorial_start", "tutorial_done", "level_3"], the names the game sends with GCP.track(name).' });

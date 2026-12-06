@@ -97,10 +97,25 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) save(
 
 ```js
 const r = await GCP.leaderboard.submit('time', 42.5, 'asc');   // 'asc': lower is better. Default 'desc'.
-const rows = await GCP.leaderboard.top('time', 10, 'asc');     // [{ name, score, me }]
+const rows = await GCP.leaderboard.top('time', 10, 'asc');     // [{ name, score, me }], rows.verified
 ```
 
-The platform keeps each player's best score per board. Board names are yours (`'score'`, `'level-3-time'`). Scores submitted from the page can be forged by a determined player; for boards that matter, submit from server code after checking the run.
+The platform keeps each player's best score per board. Board names are yours (`'score'`, `'level-3-time'`). A score the page submits is whatever the player sends: one request with their play token can post any number, so such a board answers `verified: false` and is never the platform's daily challenge.
+
+For boards that matter, let server code play the run and submit the score itself, and declare the board in `gcp.json` so the page cannot write it:
+
+```json
+{ "services": { "server_only": { "boards": ["best"], "stats": ["wins"], "achievements": ["champion"] } } }
+```
+
+```js
+// server/index.js, in the request that ends a run the server played
+await env.leaderboard.submit('best', run.score);           // for env.player; { player: id } for another player of this game
+await env.stats.add('wins', 1);                            // a stat reaching an achievement's goal unlocks it
+await env.achievements.unlock('champion');
+```
+
+`"services": { "trusted": true }` makes every board, stat and achievement of the game server-only. The page's writes to a server-only name are refused with 403 `server_only`; reads (`GCP.leaderboard.top`, `GCP.playerStats.get`, `GCP.achievements.list`) work as before, and `top` answers `rows.verified === true`. A board server code made stays server-only. Server code cannot write to a board the page already wrote to (409 `board_not_server_only`): use a new name or clear it with `game_data`. `services` needs `server/index.js`.
 
 ## Shared data
 
@@ -110,7 +125,7 @@ const daily = await GCP.shared.get('daily');       // readable by every player, 
 
 ## Server code
 
-Most games need none. Add it when something must be decided where players cannot tamper with it (validating a score, a daily challenge, a shared world). Put a module at `server/index.js` in the bundle:
+Most games need none. Add it when something must be decided where players cannot tamper with it (a score that counts, a daily challenge, a shared world, an economy). Put a module at `server/index.js` in the bundle:
 
 ```js
 // server/index.js — run by the platform in a sandbox of its own, for requests under /api/
@@ -126,10 +141,11 @@ export default {
     if (url.pathname.endsWith('/api/finish') && request.method === 'POST') {
       if (!env.player) return Response.json({ error: 'Sign in to play.' }, { status: 401 });
       const run = await request.json();
+      // a score the page reports is only a claim: a plausibility check stops nonsense, not a player who sends 9,999.
+      // To be sure of it, play the run on the server (see "Server-settled rules" below).
       if (!plausible(run)) return Response.json({ error: 'Rejected.' }, { status: 400 });
-      const best = (await env.store.get('best', { player: env.player.id })) || 0;
-      if (run.score > best) await env.store.set('best', run.score, { player: env.player.id });
-      return Response.json({ best: Math.max(best, run.score) });
+      const r = await env.leaderboard.submit('best', run.score);    // the board is server-only (gcp.json "services")
+      return Response.json({ best: r.best });
     }
     return new Response('Not found', { status: 404 });
   },
@@ -150,7 +166,12 @@ What the server module receives in `env`:
 | --- | --- |
 | `env.GAME` | `{ id, slug, version, env }` |
 | `env.player` | `{ id, name, guest }` of the caller, or `null` when the request carries no valid play session |
+| `env.leaderboard` | `submit(board, score, { player, order })`: a score on a server-only board (made server-only on first use), for `env.player` or `{ player: id }` of another player of this game. Resolves `{ ok, best, verified: true, daily? }`. |
+| `env.stats` | `add(name, n, { player })`, `set`, `max`, `min` and `get(name, { player })`: the player's stats, as `GCP.playerStats` sees them. A stat reaching an achievement's goal unlocks it. |
+| `env.achievements` | `unlock(ids, { player })`: one id or a list of declared achievement ids. |
 | `env.store` | `get(key, { player })`, `set(key, value, { player, ifMatch })`, `delete(key, { player })`, `list(prefix, { player })`. Without `player` the data is game-wide and is what `GCP.shared.get` reads. With `player` it is that player's save, the same data `GCP.save` uses. Keys that start with `server:` are private to server code (see below). With `ifMatch`, `set` writes only while the key still holds that value (`null`: only while the key does not exist) and returns `true` when it wrote, `false` when another request changed the key first. |
+
+Who can call it: only the game's own page. The platform refuses a call another site or another game makes a player's browser send (by its `Origin` and `Sec-Fetch-Site`) before your code runs, and `env.player` comes only from the play token `GCP.server` sends with the request, never from a cookie. Still decide everything from `env.player`, never from a player id in the request. Calls are limited per play session, and per address for calls without one; past the limit the platform answers 429 without running your code, so check `env.player` before you touch the store.
 
 Rules for server code: it is an ES module with a default export that has `fetch`; it may import other files under `server/` by relative path; it has no access to the platform's own data or secrets (and `import { env } from 'cloudflare:workers'` is empty: use the `env` argument); keep each request short, because each one has a CPU time budget and a budget of outgoing requests, counting `env.store` calls (see `platform_services`, `server_code.limits`), and a request past either fails with HTTP 503 and code `limit_exceeded`. Files under `server/` are never served to players (the game host answers 404 for them), but there is no secrets store: a key written there stays readable to you and to the platform's checks, so use keys you can revoke. `deploy_preview` validates the syntax, and whether this platform allows server code is shown by `get_started` under `account.limits`.
 
@@ -177,6 +198,8 @@ async function change(env, decide) {
   throw new Error('Busy, try again.');
 }
 ```
+
+6. **Limit what a script can farm.** A script plays as fast as the server lets it. The template allows a new run only some seconds after the last one started and pays rewards for a number of runs a day (both kept in the same `server:` key, so they cannot be raced), and its best score goes on a server-only board with `env.leaderboard.submit`.
 
 What this does not protect: anything the page needs to draw (art, sound, levels it shows, the public part of the state) and any rule the page runs itself to feel responsive. Shared modules under `shared/` are served to players. Each server call costs a round trip, so keep moves coarse (a choice, a turn, a finished level) and keep movement and animation on the page; a fast real-time game decided on the server is a [server-run match](matches.md). The game no longer plays offline, and each request counts toward server code's limits. Everything server code writes for players counts toward the game's server data (`platform_services`, `server_code.limits`), so keep one key per player rather than one per run.
 

@@ -119,7 +119,7 @@ export async function openDebug(env: DebugEnv, origin: string, user: User, p: Pr
   await ensurePreview(env, origin, p);   // a preview Worker removed for being idle is deployed again first
   const life = Math.min(10, Math.max(1, s.debug_session_minutes)) * 60000;
   // the game runs as a verifier: its own empty save, kept apart from the creator's and players' data, cleaned up daily
-  const sid = 'vf_' + rid(12), key = await playKey(env, p.id), x = Math.floor((t + life) / 1000) + 120;
+  const sid = 'vf_' + rid(12), key = await playKey(env, p.id, 'preview'), x = Math.floor((t + life) / 1000) + 120;
   await env.DB.prepare("INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at) VALUES (?, ?, ?, 'preview', ?, 'verify', ?, ?)").bind(sid, p.id, p.preview_version, p.owner_id, t, t).run();
   // dbg: the agent is testing, so what the game submits (leaderboard scores) is kept on the preview's boards, under "Debugger"
   const token = await signPlayToken({ g: p.id, e: 'preview', u: verifierId(sid), n: 'Debugger', k: 'verify', s: sid, x, dbg: 1 }, key);

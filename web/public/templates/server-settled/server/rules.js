@@ -5,6 +5,8 @@ export const ROUNDS = 8;           // doors to open in one run
 export const LIVES = 3;
 export const DOORS = 3;
 export const MIN_PICK_MS = 250;    // faster than a person can look and tap: a script, refused
+export const START_GAP_MS = 1500;  // a new run at most this often: a script cannot reroll or farm runs back to back
+export const PAID_RUNS_PER_DAY = 30;   // runs a day that pay coins; later runs still play and count for the board, for 0 coins
 
 // What lies behind a door. Rolled per run and round from the run's seed, which stays in a server: key.
 export function roll(seed, round, door) {

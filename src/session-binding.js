@@ -21,7 +21,7 @@ export const SESSION_ENDED = 'session_ended';
  */
 export async function bindingProblem(db, tok, t = Date.now()) {
   const guest = String(tok.u || '').startsWith('guest_');
-  const r = await db.prepare(`SELECT p.user_id, p.login_id, p.kind, p.project_id, p.env, s.user_id AS login_user, s.expires_at AS login_expires,
+  const r = await db.prepare(`SELECT p.user_id, p.login_id, p.kind, p.trial, p.project_id, p.env, s.user_id AS login_user, s.expires_at AS login_expires,
       EXISTS (SELECT 1 FROM guest_claims g WHERE g.guest_id = ?2) AS claimed
     FROM (SELECT 1) LEFT JOIN plays p ON p.id = ?1 LEFT JOIN sessions s ON s.id = p.login_id`).bind(String(tok.s || ''), guest ? String(tok.u) : '').first();
   const unknown = { code: SESSION_ENDED, reason: 'unknown', message: 'This play session is no longer valid. Reopen the game from its page.' };
@@ -32,6 +32,11 @@ export async function bindingProblem(db, tok, t = Date.now()) {
   if (r.project_id !== tok.g || (r.env != null && r.env !== tok.e)) return unknown;
   if (tok.k === 'verify') return r.kind === 'verify' && tok.u === `verify:${tok.s}` ? null : unknown;
   if (r.kind === 'verify') return unknown;
+  // The token says what the session is as the platform started it: the same kind of player (an owner's session is never
+  // re-signed as a player's or the other way round) and the same trial mark, so a re-signed token cannot drop either
+  // (audit 2026-12-06 L-02).
+  if (tok.k !== 'bot' && r.kind !== 'bot' && !(r.kind === tok.k || (r.kind === 'guest_extra' && (tok.k === 'player' || tok.k === 'guest_extra')))) return unknown;
+  if (!!tok.tr !== !!r.trial) return unknown;
   // A preview test bot (src/bots.ts): a session of kind 'bot' in the preview of this game, nowhere else. Its row is
   // removed when the creator's fleet stops, which ends it (unknown above).
   if (tok.k === 'bot' || r.kind === 'bot') return tok.k === 'bot' && r.kind === 'bot' && r.env === 'preview' && tok.e === 'preview' && r.user_id === tok.u ? null : unknown;

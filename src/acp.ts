@@ -19,6 +19,8 @@ import { Hono, type Context } from 'hono';
 import { getOAuthApi, type OAuthHelpers } from '@cloudflare/workers-oauth-provider';
 import { AppError, bad, notFound, type Env, type User } from './env';
 import { clientNet, loginIdOf, rateLimit, requireUser, userById, type AppVariables } from './auth';
+import { confirmedUntil } from './email-auth';
+import { dropGrantLinks } from './grant-links';
 import { getSettings } from './settings';
 import { b64u, now, sha256, token } from './util';
 import { listSelectableProjects, parseStoredProjectIds, resolveAllowedProjects } from './mcp/scope';
@@ -118,7 +120,7 @@ export async function revokeBridgeGrant(env: Env, bridgeId: string, userId: stri
   const row = await env.DB.prepare(`UPDATE acp_bridges SET stopped_at = COALESCE(stopped_at, ?) WHERE id = ? AND user_id = ?${linkId ? ' AND link_id = ?' : ''} RETURNING grant_id, grant_revoked_at`)
     .bind(now(), bridgeId, userId, ...(linkId ? [linkId] : [])).first<{ grant_id: string | null; grant_revoked_at: number | null }>();
   if (!row?.grant_id || row.grant_revoked_at) return true;
-  try { await grantApi(env).revokeGrant(row.grant_id, userId); }
+  try { await grantApi(env).revokeGrant(row.grant_id, userId); await dropGrantLinks(env, row.grant_id); }
   catch {
     await env.DB.prepare(`UPDATE acp_bridges SET retry_n = retry_n + 1, retry_at = ?1 + ${BACKOFF_SQL} WHERE id = ?2`).bind(now(), bridgeId).run().catch(() => {});
     return false;
@@ -225,7 +227,7 @@ export async function revokeIssue(env: Env, id: string, t = now()): Promise<'rev
       }
     }
     if (found.length) {
-      try { for (const g of found) await grantApi(env).revokeGrant(g, row.user_id); }
+      try { for (const g of found) { await grantApi(env).revokeGrant(g, row.user_id); await dropGrantLinks(env, g); } }
       catch { return 'failed'; }
       // only if nothing new was queued meanwhile (a late registration naming its grant puts it back to 'revoking')
       await env.DB.prepare("UPDATE acp_grant_issues SET state = 'revoked', done_at = ?2 WHERE id = ?3 AND state = 'revoking' AND grant_id = ?1").bind(found[0], t, id).run();
@@ -491,8 +493,12 @@ acpApi.post('/pair/:code', async (c) => {
   const b = await c.req.json<{ decision?: string; project_scope?: string; project_ids?: string[] }>().catch(() => ({} as { decision?: string; project_scope?: string; project_ids?: string[] }));
   if (b.decision !== 'approve' && b.decision !== 'deny') throw bad('decision must be "approve" or "deny".');
   const status = b.decision === 'approve' ? 'approved' : 'denied';
+  // A paired computer gets a 90-day link that starts agents with the creator's games unattended: as much as an MCP
+  // grant, so approving it needs the same fresh proof that this is the owner (audit 2026-12-06 M-01). Declining does not.
+  if (status === 'approved' && !(await confirmedUntil(c.env, await loginIdOf(c.req.raw)))) throw new AppError(403, 'Confirm it is you first.', 'confirm_required');
   let ids: string | null = null;
-  if (status === 'approved' && b.project_scope === 'selected') ids = JSON.stringify(await resolveAllowedProjects(c.env, u.id, b.project_ids));
+  // Every game only when asked for in so many words; anything else names the games (none named: refused, never "all").
+  if (status === 'approved' && b.project_scope !== 'all') ids = JSON.stringify(await resolveAllowedProjects(c.env, u.id, b.project_ids));
   const r = await c.env.DB.prepare("UPDATE acp_pairs SET status = ?, user_id = ?, project_ids = ? WHERE id = ? AND status = 'pending' AND expires_at > ?").bind(status, u.id, ids, row.id, now()).run();
   if (!r.meta.changes) throw notFound('That code is not valid any more. Run the command again.');
   return c.json({ ok: true, status });
@@ -523,7 +529,9 @@ acpApi.get('/ws', async (c) => {
   const u = creatorOnly(c);
   // a WebSocket carries the cookie from any site: only our own pages may open one (cross-site WebSocket hijacking)
   const o = c.req.header('origin'), sites = c.get('sites');
-  const allowed = o && (o === c.get('reqOrigin') || o === c.get('origin') || o === new URL(c.req.url).origin || (sites && (o === sites.play || o === sites.creator || o === sites.admin)));
+  // The Workbench is a Creator page: the store (where players' content is) and the admin site never open one (audit
+  // 2026-12-06 L-01). Without separate sites (one origin) the Creator site is that origin.
+  const allowed = !!o && o === (sites ? sites.creator : new URL(c.req.url).origin);
   if (!allowed) throw new AppError(403, 'Cross-site request refused.', 'csrf');
   if (c.req.header('upgrade') !== 'websocket') throw new AppError(426, 'Expected a WebSocket.', 'upgrade_required');
   if (!c.env.ACP) throw new AppError(501, 'The workbench is not available here.', 'unavailable');

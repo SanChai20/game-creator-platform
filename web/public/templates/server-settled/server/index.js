@@ -4,7 +4,12 @@
 // Everything this file keeps for a player is under one key, server:progress, so one conditional write (ifMatch) changes the
 // run, the wallet and the receipts together or not at all: the move that ends a run also pays it. Keys starting with server: are private to server code: the
 // page can neither read nor change them (GCP.save refuses them), so the run's seed and the wallet stay out of reach.
-import { ROUNDS, LIVES, DOORS, MIN_PICK_MS, roll, reward } from './rules.js';
+//
+// A script plays as fast as the server allows, so the server also limits what it can farm: a new run at most every
+// START_GAP_MS, and coins for PAID_RUNS_PER_DAY runs a day (kept in the same key, so racing requests cannot get round it).
+// The best score goes on the "best" leaderboard from here (env.leaderboard), and gcp.json "services": { "trusted": true }
+// makes every board, stat and achievement of the game server-only: the page cannot post a score at all.
+import { ROUNDS, LIVES, DOORS, MIN_PICK_MS, START_GAP_MS, PAID_RUNS_PER_DAY, roll, reward } from './rules.js';
 
 const KEY = 'server:progress';
 const KEEP_RECEIPTS = 20;          // receipts of the latest runs paid, so a retried finish never pays twice
@@ -44,15 +49,23 @@ async function change(env, decide) {
     const next = structuredClone(stored || fresh());
     const answer = decide(next);
     if (answer.unchanged) return answer.reply;
-    if (await env.store.set(KEY, next, { player: env.player.id, ifMatch: stored })) return answer.reply;
+    if (await env.store.set(KEY, next, { player: env.player.id, ifMatch: stored })) {
+      // a run that ended in this write goes on the leaderboard. The board keeps each player's best, so a retry that sends
+      // it again changes nothing; if the platform cannot be reached, the run is still paid and the next best goes on.
+      if (answer.board != null) await env.leaderboard.submit('best', answer.board).catch(() => null);
+      return answer.reply;
+    }
   }
   throw new Refused('Busy, try again.');
 }
 
 // 2. The run. A new seed each time, drawn here and never sent to the page.
 function start(p) {
+  const t = Date.now();
+  if (p.started && t - p.started < START_GAP_MS) throw new Refused('Wait a moment before starting another run.');
   const seed = crypto.getRandomValues(new Uint32Array(1))[0];
-  p.run = { id: crypto.randomUUID(), seed, round: 0, lives: LIVES, score: 0, over: false, at: Date.now(), log: [] };
+  p.started = t;
+  p.run = { id: crypto.randomUUID(), seed, round: 0, lives: LIVES, score: 0, over: false, at: t, log: [] };
   return { reply: view(p) };
 }
 
@@ -80,13 +93,20 @@ function pick(p, body) {
     // 5. The reward, paid in the SAME conditional write that ends the run: there is no moment when a run is over and
     // unpaid, so a dropped connection, a lost answer or a new run started next cannot lose or repeat a payout.
     settle(p, run);
+    return { reply: { ...view(p), last, ...paidFor(p, run.id) }, board: run.score };
   }
   return { reply: { ...view(p), last, ...paidFor(p, run.id) } };
 }
 
 // The reward: computed here from the run the server played, never from a score the page sends, with its receipt.
+// Coins only for the first PAID_RUNS_PER_DAY runs of the player's (UTC) day: a script running all day earns no more than a
+// keen player.
 function settle(p, run) {
-  const coins = reward(run);
+  const day = new Date().toISOString().slice(0, 10);
+  if (!p.today || p.today.day !== day) p.today = { day, paid: 0 };
+  const capped = p.today.paid >= PAID_RUNS_PER_DAY;
+  const coins = capped ? 0 : reward(run);
+  if (!capped) p.today.paid += 1;
   p.coins += coins;
   p.paid = [{ run: run.id, coins, score: run.score }, ...p.paid].slice(0, KEEP_RECEIPTS);
   p.best = Math.max(p.best || 0, run.score);
@@ -103,6 +123,7 @@ function finish(p, body) {
 
 // What the page may see: the public part of the state. Never the seed, never the table.
 function view(p) {
-  const r = p.run;
-  return { coins: p.coins, best: p.best || 0, run: r && { id: r.id, round: r.round, rounds: ROUNDS, lives: r.lives, score: r.score, over: r.over } };
+  const r = p.run, day = new Date().toISOString().slice(0, 10);
+  const paidToday = p.today && p.today.day === day ? p.today.paid : 0;
+  return { coins: p.coins, best: p.best || 0, paid_runs_left: Math.max(0, PAID_RUNS_PER_DAY - paidToday), run: r && { id: r.id, round: r.round, rounds: ROUNDS, lives: r.lives, score: r.score, over: r.over } };
 }

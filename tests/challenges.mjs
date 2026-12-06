@@ -24,7 +24,7 @@ function world() {
   q("INSERT INTO users (id, email, name, pw_hash, status, created_at) VALUES ('u_c', 'c@x', 'Maker', '', 'active', 1)");
   const game = (id, extra = {}) => q('INSERT INTO projects (id, owner_id, slug, title, status, live_version, price_cents, age, plays, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, 1, 1)', id, 'u_c', id, 'Game ' + id, extra.status || 'live', extra.price || 0, extra.age ?? null, extra.plays ?? 10);
   game('g1', { plays: 100 }); game('g2', { plays: 50 }); game('paid', { price: 500, plays: 999 }); game('adult', { age: 18, plays: 999 }); game('few', { plays: 999 });
-  const board = (pid, b, asc, n) => { q('INSERT INTO boards (project_id, board, asc, created_at) VALUES (?, ?, ?, 1)', pid, b, asc); for (let i = 0; i < n; i++) q('INSERT INTO scores (project_id, board, user_id, name, score, updated_at) VALUES (?, ?, ?, ?, ?, ?)', pid, b, `${pid}-${b}-${i}`, 'p', i, T - D); };
+  const board = (pid, b, asc, n, so = 1) => { q('INSERT INTO boards (project_id, board, asc, created_at, server_only) VALUES (?, ?, ?, 1, ?)', pid, b, asc, so); for (let i = 0; i < n; i++) q('INSERT INTO scores (project_id, board, user_id, name, score, updated_at) VALUES (?, ?, ?, ?, ?, ?)', pid, b, `${pid}-${b}-${i}`, 'p', i, T - D); };
   board('g1', 'default', 0, 5); board('g1', 'time', 1, 3); board('g2', 'default', 0, 4); board('paid', 'default', 0, 9); board('adult', 'default', 0, 9); board('few', 'default', 0, 2);
   return { db, q };
 }

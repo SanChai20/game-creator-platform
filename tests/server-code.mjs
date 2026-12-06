@@ -166,3 +166,42 @@ test('the game page starts the version\'s fonts with the page and tells the SDK 
   const bare = await (await handle(new Request(`https://g.example/~t/${tok}/index.html`), { ...env, FONTS: '[]' }, {})).text();
   assert.ok(!bare.includes('data-gcp-font') && !bare.includes('"fonts"'));
 });
+
+// ---- audit 2026-12-06 H-01: another game (or site) cannot act as the player through the token cookie -------------------
+test('/api/* never takes the player from the cookie and refuses calls another site or game made the browser send', async () => {
+  const mod = await runtimeWith("export default { async fetch(request, env) { globalThis.__ran = (globalThis.__ran || 0) + 1; return Response.json({ player: env.player }); } };\n");
+  const env = { PREFIX: 'v/', GAME_ID: 'abc123', SLUG: 's', VERSION: '1', ENV: 'live', PLAY_KEY: 'k', PLATFORM: 'https://p', FILES: { get: async () => null } };
+  const tok = await mod.signPlayToken({ g: 'abc123', e: 'live', u: 'u1', n: 'P', k: 'player', s: 'ps', x: Math.floor(Date.now() / 1000) + 600 }, 'k');
+  const call = (headers, path = '/api/run/start') => mod.handle(new Request('https://g.example' + path, { method: 'POST', body: '{}', headers }), env, {});
+  // the cookie alone: the creator's code runs, but for nobody
+  const c = await call({ cookie: '__Host-gcp_t=' + tok, 'sec-fetch-site': 'same-origin', origin: 'https://g.example' });
+  assert.equal(c.status, 200); assert.equal((await c.json()).player, null);
+  // what another game's page makes the browser send: refused before the creator's code runs
+  globalThis.__ran = 0;
+  for (const h of [
+    { cookie: '__Host-gcp_t=' + tok, 'sec-fetch-site': 'same-site', origin: 'https://other-game.example' },
+    { cookie: '__Host-gcp_t=' + tok, 'sec-fetch-site': 'cross-site', origin: 'https://evil.example' },
+    { 'x-gcp-token': tok, 'sec-fetch-site': 'cross-site' },
+    { 'x-gcp-token': tok, origin: 'https://other-game.example' },
+    { 'x-gcp-token': tok, origin: 'null' },
+  ]) assert.equal((await call(h)).status, 403, JSON.stringify(h));
+  assert.equal(globalThis.__ran, 0);
+  // GCP.server: the header from the game's own page
+  const ok = await call({ 'x-gcp-token': tok, 'sec-fetch-site': 'same-origin', origin: 'https://g.example' });
+  assert.equal(ok.status, 200); assert.equal((await ok.json()).player.id, 'u1');
+  // the token in the address (the page's own path) also names the player
+  const viaPath = await call({ 'sec-fetch-site': 'same-origin', origin: 'https://g.example' }, `/~t/${tok}/api/run/start`);
+  assert.equal((await viaPath.json()).player.id, 'u1');
+});
+
+test('files: the token cookie only opens them for the game\'s own requests', async () => {
+  const env = { PREFIX: 'v/', GAME_ID: 'abc123', ENV: 'live', PLAY_KEY: 'k', PLATFORM: 'https://p', FILES: { get: async () => ({ body: 'x', size: 1, httpEtag: '"e"', httpMetadata: {} }) } };
+  const tok = await signPlayToken({ g: 'abc123', e: 'live', u: 'u1', n: 'P', s: 'pl_1', x: Math.floor(Date.now() / 1000) + 600 }, 'k');
+  const get = (site) => handle(new Request('https://g.example/game.js', { headers: { cookie: '__Host-gcp_t=' + tok, ...(site ? { 'sec-fetch-site': site } : {}) } }), env, {});
+  assert.equal((await get('same-origin')).status, 200);
+  assert.equal((await get('none')).status, 200);
+  assert.equal((await get('same-site')).status, 401);    // <script src> from another game on the games domain
+  assert.equal((await get('cross-site')).status, 401);
+  // the token in the path still works from anywhere (it is the game page's own address; nobody else knows it)
+  assert.equal((await handle(new Request(`https://g.example/~t/${tok}/game.js`, { headers: { 'sec-fetch-site': 'cross-site' } }), env, {})).status, 200);
+});

@@ -23,7 +23,9 @@ const NO_CTX = { waitUntil() {}, passThroughOnException() {}, props: {} } as unk
 
 export type { GameEnv } from './hosting';
 export const workerName = scriptName;
-export const playKey = (env: Env, pid: string) => hmacHex(env.SESSION_SECRET, 'play:' + pid);
+/** The key that signs a game's play tokens: one per game AND environment, so a token (or a key) of the preview is never
+    good for the live game (audit 2026-12-06 L-02). */
+export const playKey = (env: Env, pid: string, e: string) => hmacHex(env.SESSION_SECRET, `play:${pid}:${e === 'preview' ? 'preview' : 'live'}`);
 /** The key a game's server code uses for the game data service: only good for that game AND environment, so a preview's
     server code cannot write live data, and it cannot sign play tokens. */
 export const storeKey = (env: Env, pid: string, e: string) => hmacHex(env.SESSION_SECRET, `store:${pid}:${e === 'preview' ? 'preview' : 'live'}`);
@@ -129,7 +131,7 @@ export async function gameBindings(env: Env, origin: string, p: Project, v: Vers
   return {
     PREFIX: verKey(p.id, v.n, ''), PLATFORM: origin, FRAMERS: framerOrigins(env, origin), GAME_ID: p.id, SLUG: p.slug, TITLE: p.title, VERSION: String(v.n), ENV: e,
     // the game Worker needs the import map and flags, not the compatibility record (bindings are size-limited)
-    MANIFEST: (() => { try { const { compat: _c, meta: _m, controls: _t, ...m } = JSON.parse(v.manifest || '{}'); return JSON.stringify(m); } catch { return v.manifest; } })(), PLAY_KEY: await playKey(env, p.id), STORE_KEY: await storeKey(env, p.id, e),
+    MANIFEST: (() => { try { const { compat: _c, meta: _m, controls: _t, ...m } = JSON.parse(v.manifest || '{}'); return JSON.stringify(m); } catch { return v.manifest; } })(), PLAY_KEY: await playKey(env, p.id, e), STORE_KEY: await storeKey(env, p.id, e),
     FONTS: JSON.stringify(fontPreloads(v.files)),
     // threads (SharedArrayBuffer): the game's pages and files are served cross-origin isolated (src/runtime/game-worker.js)
     ISOLATION: isolationOf(v.manifest),

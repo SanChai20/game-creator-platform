@@ -693,7 +693,9 @@ export async function buildPlayerCopies(files, read, write, opts = {}) {
     let out = enc.encode(code);
     if (/\.gz$/i.test(w.path)) out = await through(out, new CompressionStream('gzip'));
     await write(w.path, out);
-    made.push({ path: w.path, size: out.byteLength });
+    // its digest (as version files record theirs: sha-256, 32 hex digits), so the release gate can tell it is unchanged
+    const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', out))].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 32);
+    made.push({ path: w.path, size: out.byteLength, sha: digest });
     saved += Math.max(0, w.size - out.byteLength);
   }
   return { made, skipped, kept, saved, runtimeIntegrity: plan.runtime || undefined, keepUnmatched: plan.keepUnmatched };

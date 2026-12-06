@@ -38,7 +38,7 @@ async function world({ price = 0 } = {}) {
   DB.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('game01', 'u_maker', 'g', 'G', 'live', ?, 0, 0)").run(price);
   DB.sql.prepare("INSERT INTO sessions (id, user_id, created_at, expires_at) VALUES ('login_a', 'u_alice', ?, ?)").run(t, t + 86400000);
   DB.sql.prepare("INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at, login_id) VALUES ('ps_a', 'game01', 1, 'live', 'u_alice', 'player', ?, ?, 'login_a')").run(t, t);
-  const key = await playKey(env, 'game01');
+  const key = await playKey(env, 'game01', 'live');
   const token = (x, extra = {}) => signPlayToken({ g: 'game01', e: 'live', u: 'u_alice', n: 'Alice', k: 'player', s: 'ps_a', x, ...extra }, key);
   const renew = async (t) => { const r = await app.request('/renew', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: JSON.stringify({ t }) }, env); return { status: r.status, body: await r.json() }; };
   return { DB, env, key, token, renew };
@@ -74,6 +74,12 @@ test('no renewal after a sign-out, after a refund, for a trial, or past the grac
   assert.equal((await paid.renew(await paid.token(now() - 60))).status, 402, 'refunded: no more');
 
   const tw = await world();
+  // a token that drops or adds the trial mark of its session is not the session's (audit 2026-12-06 L-02)
+  assert.equal((await tw.renew(await tw.token(now() - 60, { tr: 1 }))).status, 401, 'a trial mark the session does not have');
+  tw.DB.sql.prepare("UPDATE plays SET trial = 1").run();
   assert.equal((await tw.renew(await tw.token(now() - 60, { tr: 1 }))).status, 409, 'a trial ends with its token');
+  assert.equal((await tw.renew(await tw.token(now() - 60))).status, 401, 'a trial session re-signed without its mark');
+  tw.DB.sql.prepare("UPDATE plays SET trial = 0").run();
+  assert.equal((await tw.renew(await tw.token(now() - 60, { k: 'owner' }))).status, 401, 'a player session re-signed as the owner');
   assert.equal((await tw.renew(await tw.token(now() - STALE_GRACE_S - 60))).status, 401, 'past the grace');
 });

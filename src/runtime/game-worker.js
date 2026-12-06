@@ -372,12 +372,12 @@ function inject(html, env, auth, token, base, page = '/') {
 // A small client for the platform's game data service, handed to the game's server code. It authenticates with
 // STORE_KEY, which is only good for this game's store in this environment (never PLAY_KEY, which signs play tokens), and
 // it goes through the captured fetch, so server code that replaced globalThis.fetch never sees the key.
-function storeClient(env) {
+// `caller` is the play token of the player whose request this is (or ''): the platform counts the store calls against that
+// session (audit 2026-12-06 M-03) and takes it as the default player of env.leaderboard, env.stats and env.achievements.
+const gameHeaders = (env, caller) => ({ 'content-type': 'application/json', 'x-gcp-game': env.GAME_ID, 'x-gcp-env': env.ENV, 'x-gcp-key': env.STORE_KEY || '', ...(caller ? { 'x-gcp-play': caller } : {}) });
+function storeClient(env, caller = '') {
   const call = async (op, body) => {
-    const r = await platformFetch(env)(`${env.PLATFORM}/api/rt/server-store`, {
-      method: 'POST', headers: { 'content-type': 'application/json', 'x-gcp-game': env.GAME_ID, 'x-gcp-env': env.ENV, 'x-gcp-key': env.STORE_KEY || env.PLAY_KEY },
-      body: I.stringify({ op, ...body }),
-    });
+    const r = await platformFetch(env)(`${env.PLATFORM}/api/rt/server-store`, { method: 'POST', headers: gameHeaders(env, caller), body: I.stringify({ op, ...body }) });
     if (!r.ok) throw new Error(`store ${op} failed: ${r.status}`);
     return r.json();
   };
@@ -392,6 +392,41 @@ function storeClient(env) {
     delete: async (key, opts = {}) => { await call('delete', { key, player: opts.player || '' }); },
     list: async (prefix = '', opts = {}) => (await call('list', { prefix, player: opts.player || '' })).keys,
   };
+}
+
+// Leaderboards, stats and achievements written by the game's server code, after it checked the run (audit 2026-12-06
+// H-02; src/server-services.js). Boards, stats and achievements gcp.json "services" declares server-only are written here
+// and nowhere else. opts.player: another player of this game (default: the player whose request this is).
+class ServiceError extends Error {
+  constructor(status, j) { super((j && j.error) || `failed: ${status}`); this.status = status; this.code = j && j.code; }
+}
+function servicesClient(env, caller = '') {
+  const call = async (op, body) => {
+    const r = await platformFetch(env)(`${env.PLATFORM}/api/rt/server-services`, { method: 'POST', headers: gameHeaders(env, caller), body: I.stringify({ op, ...body }) });
+    const j = await r.json().catch(() => null);
+    if (!r.ok) throw new ServiceError(r.status, j);
+    return j;
+  };
+  const who = (opts) => (opts && opts.player ? String(opts.player) : '');
+  const stat = (op) => (name, value, opts = {}) => call('stat', { stat: op, name, value, player: who(opts) });
+  return {
+    leaderboard: {
+      // submit(board, score, { player, order: 'asc' for lowest-wins on a new board }) -> { ok, best, verified: true, daily? }
+      submit: (board, score, opts = {}) => call('score', { board, score, order: opts.order === 'asc' ? 'asc' : 'desc', player: who(opts) }),
+    },
+    stats: { add: stat('add'), set: stat('set'), max: stat('max'), min: stat('min'), get: (name, opts = {}) => call('stat', { stat: 'get', name, player: who(opts) }) },
+    achievements: { unlock: (ids, opts = {}) => call('unlock', { ids, player: who(opts) }) },
+  };
+}
+
+/** Asks the platform whether this caller may run the game's server code now (per-player limits, audit 2026-12-06 M-03).
+    Only a clear 429 refuses: if the platform cannot be reached, the store calls are still limited there. */
+async function overLimit(env, caller, request) {
+  if (!env.STORE_KEY || !env.PLATFORM) return false;
+  try {
+    const r = await platformFetch(env)(`${env.PLATFORM}/api/rt/server-call`, { method: 'POST', headers: { ...gameHeaders(env, caller), 'x-gcp-ip': request.headers.get('cf-connecting-ip') || '' }, signal: AbortSignal.timeout(2500) });
+    return r.status === 429;
+  } catch { return false; }
 }
 
 /** True for any request path that names a file under the bundle's server/ folder. */
@@ -418,7 +453,13 @@ export async function handle(request, env, ctx, base = '') {
   let pathToken = null; const root = base;
   const tm = path.match(/^\/~t\/([A-Za-z0-9_.-]{16,4096})(\/.*)?$/);
   if (tm) { pathToken = tm[1]; path = tm[2] || '/'; base = base + '/~t/' + pathToken; }
-  const fromUrl = url.searchParams.get('gcp_t'), fromCookie = cookie(request, url.protocol === 'https:' ? '__Host-gcp_t' : 'gcp_t');
+  // A browser says who made it send a request (Sec-Fetch-Site). The token cookie counts only for this game's own requests
+  // (or one the player typed or bookmarked): another game on the games domain, or any other site, can make the browser
+  // send it, and must never act or read as the player with it. Requests without the header come from outside a browser,
+  // where nobody holds the player's cookie but the player.
+  const site = request.headers.get('sec-fetch-site');
+  const ownSite = !site || site === 'same-origin' || site === 'none';
+  const fromUrl = url.searchParams.get('gcp_t'), fromCookie = ownSite ? cookie(request, url.protocol === 'https:' ? '__Host-gcp_t' : 'gcp_t') : null;
   // A path token stops working when it expires; a renewed one the SDK handed over may be in the cookie (where cookies work).
   const token = fromUrl || (pathToken && (fromCookie === pathToken || !fromCookie || await verifyPlayToken(pathToken, env.PLAY_KEY, env.GAME_ID, env.ENV)) ? pathToken : fromCookie || pathToken);
   // The SDK hands over a renewed token so a reload later in a long session still opens (POST, same origin, signed token only).
@@ -433,10 +474,20 @@ export async function handle(request, env, ctx, base = '') {
   if (path === '/__gcp/match') return matchRoute(request, env, url);
   if (path.startsWith('/api/')) {
     if (!userServer || typeof userServer.fetch !== 'function') return Response.json({ error: 'This game has no server code.' }, { status: 404 });
-    const asker = request.headers.get('x-gcp-token') || token;
+    // The game's server code is only for the game's own page: a call another game or site made a player's browser send
+    // is refused before the creator's code runs, whatever it carries.
+    const origin = request.headers.get('origin');
+    if (!ownSite || (origin && origin !== url.origin)) return Response.json({ error: 'Calls from other sites are refused.' }, { status: 403, headers: { 'cache-control': 'no-store' } });
+    // Only a token the caller names (GCP.server's x-gcp-token header, or the address) says who the player is, never the
+    // cookie: a cookie is sent by the browser whoever asked it to.
+    const asker = request.headers.get('x-gcp-token') || fromUrl || pathToken;
     let auth = await verifyPlayToken(asker, env.PLAY_KEY, env.GAME_ID, env.ENV, STALE_GRACE_S);
     if (auth && !(await current(env, asker, auth))) auth = null;
-    const safeEnv = { GAME: { id: env.GAME_ID, slug: env.SLUG, version: Number(env.VERSION), env: env.ENV }, player: auth ? { id: auth.u, name: auth.n, guest: String(auth.u).startsWith('guest_') } : null, store: storeClient(env) };
+    const caller = auth ? asker : '';
+    // limited per player before any of the creator's code runs: one player cannot use up the game's allowance
+    if (await overLimit(env, caller, request)) return Response.json({ error: 'Too many calls. Slow down and try again in a minute.', code: 'rate_limited' }, { status: 429, headers: { 'retry-after': '60', 'cache-control': 'no-store' } });
+    const services = servicesClient(env, caller);
+    const safeEnv = { GAME: { id: env.GAME_ID, slug: env.SLUG, version: Number(env.VERSION), env: env.ENV }, player: auth ? { id: auth.u, name: auth.n, guest: String(auth.u).startsWith('guest_') } : null, store: storeClient(env, caller), leaderboard: services.leaderboard, stats: services.stats, achievements: services.achievements };
     try { return await userServer.fetch(request, safeEnv, ctx); }
     catch (e) {
       // Marked so the verifier reports it as the game's server code failing, not as a missing file. A preview also says where.
