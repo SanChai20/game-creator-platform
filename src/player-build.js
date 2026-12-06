@@ -95,7 +95,8 @@ export async function minifyScript(text) {
   return code;
 }
 
-const enc = new TextEncoder(), dec = new TextDecoder();
+// a byte-order mark stays in the text, so a file's text gives back its bytes (its integrity digest) exactly
+const enc = new TextEncoder(), dec = new TextDecoder('utf-8', { ignoreBOM: true });
 async function through(bytes, stream) { return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer()); }
 /**
  * Scripts a page pins with Subresource Integrity (<script integrity=…>, <link rel=modulepreload integrity=…>, an import
@@ -162,26 +163,31 @@ export function integrityUse(text) {
   const NUMERIC_OPS = new Set(['-=', '*=', '/=', '%=', '**=', '|=', '&=', '^=', '<<=', '>>=', '>>>=']);
   const at = (n, what) => ({ line: n.loc ? n.loc.start.line : 0, what: `${what}: ${text.slice(n.start, Math.min(n.end, n.start + 80))}` });
   // the string-literal nodes that are a property key or a member name, handled with their property or member
-  const keys = new Set();
+  const keys = new Set(), reads = new Set();
   const nodes = [];
   for (const stack = [ast]; stack.length;) {
     const n = stack.pop();
     if (!n || typeof n !== 'object') continue;
     if (n.type) nodes.push(n);
-    if (n.type === 'Property' && n.key) keys.add(n.key);
+    if ((n.type === 'Property' || n.type === 'PropertyDefinition' || n.type === 'MethodDefinition') && n.key) keys.add(n.key);
     if (n.type === 'MemberExpression' && n.property) keys.add(n.property);
+    // const { integrity: armor } = stats reads the field: a pattern's properties set nothing
+    if (n.type === 'ObjectPattern') for (const q of n.properties) reads.add(q);
     for (const k in n) { if (k === 'type' || k === 'start' || k === 'end' || k === 'loc') continue; const v = n[k]; if (v && typeof v === 'object') stack.push(v); }
   }
   nodes.sort((x, y) => x.start - y.start);
   for (const n of nodes) {
     // { integrity: v }, { integrity }
-    if (n.type === 'Property' && named(n.key) && !constant(n.value)) return at(n, 'an "integrity" set to a value that is not a constant number or flag');
+    if (n.type === 'Property' && !reads.has(n) && named(n.key) && !constant(n.value)) return at(n, 'an "integrity" set to a value that is not a constant number or flag');
+    // class Options { integrity = h }, a getter or method of that name
+    if ((n.type === 'PropertyDefinition' && named(n.key) && !constant(n.value)) || (n.type === 'MethodDefinition' && named(n.key))) return at(n, 'an "integrity" class field or accessor that is not a constant number or flag');
     // x.integrity = v, x['integrity'] = v
     if (n.type === 'AssignmentExpression' && n.left.type === 'MemberExpression' && named(n.left.property) && !NUMERIC_OPS.has(n.operator) && !constant(n.right)) return at(n, 'an "integrity" set to a value that is not a constant number or flag');
     // el.setAttribute('integrity', v), and any other call that names the attribute with a value that is not constant
     if (n.type === 'CallExpression') {
       const [k, v] = n.arguments || [];
-      if (k && named(k) && !keys.has(k) && !constant(v)) return at(n, 'the "integrity" attribute set to a value that is not a constant number or flag');
+      // the name as a string: a variable named integrity given to a function is only a value
+      if (k && k.type === 'Literal' && named(k) && !constant(v)) return at(n, 'the "integrity" attribute set to a value that is not a constant number or flag');
     }
     // "integrity" held as a key anywhere else ([k, v] lists, el[name] = …): what it sets cannot be followed
     if (n.type === 'Literal' && named(n) && !keys.has(n) && !nodes.some((c) => c.type === 'CallExpression' && c.arguments && c.arguments[0] === n)) return at(n, 'the name "integrity" held as a string');
@@ -387,6 +393,9 @@ function codeRun(path, text, depth = 0, flags = {}) {
 
 // srcdoc and data: frame pages are read this many levels deep; a page that nests deeper keeps every file as uploaded
 export const MAX_FRAME_DEPTH = 8;
+// files searched for integrity digests: anything that is text (code, pages, JSON and other data, configs), compressed or not
+const SEARCHED = /\.(?:m?js|cjs|ts|json|json5|jsonc|html?|css|txt|xml|csv|tsv|ya?ml|toml|ini|cfg|md|webmanifest|svg|atlas|fnt|tmx|tsx|ldtk|plist)(?:\.(?:gz|br))?$|(?:^|\/)[^./]+$/i;
+const b64 = (bytes) => { let s = ''; for (const b of bytes) s += String.fromCharCode(b); return btoa(s).replace(/=+$/, ''); };
 const KEEP_TEXT = 16 * 1024 * 1024;   // texts the plan holds for the build to reuse; past it the build reads again
 
 /**
@@ -505,6 +514,48 @@ export async function planPlayerCopies(files, readText, opts = {}) {
         : { path: f.path, why: where ? `inline source map left in: ${where}. Rebuild without inline source maps` : 'its inline source map could not be taken out safely: rebuild it without one' });
     }
     if (candidate || cleaned != null) work.push({ path: f.path, size: f.size, text: cache.has(f.path) ? text : null, cleaned, minify: candidate });
+  }
+  // Whatever the code looks like, a file whose SRI digest is written anywhere in the game (a JSON asset list, a
+  // config, a script, a page) is one some code may check: it keeps its bytes. Every text file is searched; one too
+  // large to search leaves every file as uploaded.
+  if (work.length) {
+    const want = new Map();   // digest (base64, no padding) -> file
+    for (const w of work) {
+      const text = w.text != null ? w.text : await readText(w.path).catch(() => null);
+      if (text == null) continue;
+      const bytes = enc.encode(text);
+      for (const algo of ['SHA-256', 'SHA-384', 'SHA-512']) want.set(b64(new Uint8Array(await crypto.subtle.digest(algo, bytes))), w.path);
+    }
+    const found = new Map();   // file -> where its digest is written
+    let blind = '';
+    for (const f of files) {
+      if (!SEARCHED.test(f.path) || f.size <= 0) continue;
+      const text = await get(f);
+      if (text == null) { if (tooLarge.has(f.path) && !blind) blind = f.path; continue; }
+      for (const m of text.matchAll(/[A-Za-z0-9+/_-]{43,}/g)) {
+        const run = m[0].replace(/-/g, '+').replace(/_/g, '/');
+        // a digest alone, or after its "sha384-" prefix (taken into the run by the "-")
+        for (const cand of [run, run.replace(/^sha(?:256|384|512)\+/, '')]) {
+          const hit = want.get(cand);
+          if (hit && !found.has(hit)) found.set(hit, f.path);
+        }
+      }
+    }
+    if (blind) {
+      const why = `left as uploaded: ${blind} is too large to search for the integrity digests of the files it could pin`;
+      for (const w of work.splice(0)) if (w.cleaned != null || w.minify) kept.push({ path: w.path, why });
+      return { work, skipped, kept, unread, unreadWhy: '', runtime: blind, runtimeWhy: `${blind} is too large to search for integrity digests`, keepUnmatched };
+    }
+    for (let i = work.length - 1; i >= 0; i--) {
+      const at = found.get(work[i].path);
+      if (!at) continue;
+      const [w] = work.splice(i, 1);
+      if (w.minify) skipped.push({ path: w.path, why: `pinned: its integrity digest is written in ${at}` });
+      const j = kept.findIndex((k) => k.path === w.path);
+      const why = `pinned: its integrity digest is written in ${at}: rebuild it without an inline source map`;
+      if (j >= 0) kept[j] = { path: w.path, why };
+      else if (w.cleaned != null) kept.push({ path: w.path, why });
+    }
   }
   return { work, skipped, kept, unread, unreadWhy: '', runtime, runtimeWhy, keepUnmatched };
 }

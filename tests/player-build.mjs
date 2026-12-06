@@ -504,3 +504,30 @@ test('srcdoc pages nested deeper than the build reads keep every file as uploade
     assert.match(why, deep ? /more than \d+ deep/ : /integrity hash/, `${depth}: ${why}`);
   }
 });
+
+test('a file whose integrity digest is written anywhere in the game keeps its bytes, whatever the code looks like', async () => {
+  const { createHash } = await import('node:crypto');
+  const level = 'var l = 1;' + MAP;
+  const d = (a) => createHash(a).update(level).digest('base64');
+  for (const [where, store] of [
+    ['asset-list.json', { 'asset-list.json': JSON.stringify({ first: { url: 'levels/1.js', request: { integrity: 'sha384-' + d('sha384') } } }) }],
+    ['hashes.txt', { 'hashes.txt': `levels/1.js ${d('sha256').replace(/=+$/, '')}\n` }],
+    ['boot.js', { 'boot.js': `const H = "sha512-${d('sha512')}";` }],
+  ]) {
+    const { files, read } = project({ 'index.html': '<script src="levels/1.js"></script>', 'levels/1.js': level, ...store });
+    const r = await buildPlayerCopies(files, read, async () => { throw new Error('nothing is written'); }, { minify: false });
+    assert.match(r.kept.find((k) => k.path === 'levels/1.js').why, new RegExp(`digest is written in ${where.replace('.', '\\.')}`));
+  }
+  // another file's digest pins nothing here
+  const { files, read } = project({ 'index.html': '<script src="levels/1.js"></script>', 'levels/1.js': level, 'list.json': JSON.stringify({ x: 'sha384-' + createHash('sha384').update('other').digest('base64') }) });
+  const r = await buildPlayerCopies(files, read, async () => {}, { minify: false });
+  assert.deepEqual(r.made.map((m) => m.path), ['levels/1.js']);
+});
+
+test('class fields count as integrity sets; destructuring and a variable given to a function are reads', () => {
+  assert.equal(setsIntegrityAtRunTime('class LevelOptions { integrity = "sha384-x"; } fetch("levels/1.js", new LevelOptions());'), true);
+  assert.equal(setsIntegrityAtRunTime('class O { get integrity() { return h; } }'), true);
+  assert.equal(setsIntegrityAtRunTime('const stats = JSON.parse(\'{"integrity":90}\'); const { integrity: armor } = stats; show(armor);'), false);
+  assert.equal(setsIntegrityAtRunTime('const integrity = 90, label = document.body; function display(v, n) { n.dataset.a = String(v); } display(integrity, label);'), false);
+  assert.equal(setsIntegrityAtRunTime('el.setAttribute("integrity", h);'), true);
+});
