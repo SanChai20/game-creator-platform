@@ -94,6 +94,16 @@ export const cspPinsInline = (els) => els.some((e) => e.html && e.tag === 'meta'
 export const inlineCode = (els) => els.filter((e) => (e.tag === 'script' && !Object.prototype.hasOwnProperty.call(e.attrs, 'src') && (scriptKind(e.attrs) === 'classic' || scriptKind(e.attrs) === 'module')) || e.tag === 'style');
 
 /** References an integrity hash pins: <script src integrity>, <link href integrity>, and an import map's integrity keys. */
+/** The address a document's relative references count from, as a path from the bundle root ("assets/", "index.html"),
+    or null when its <base href> points to another site. A srcdoc page inside it starts from this. */
+export function docBase(pagePath, els) {
+  let base = `${ORIGIN}/${String(pagePath).replace(/^\/+/, '')}`;
+  const b = baseHref(els);
+  if (b != null) { try { base = new URL(b, base).href; } catch { /* ignored, as browsers do */ } }
+  const u = new URL(base);
+  return u.origin === ORIGIN ? u.pathname.replace(/^\/+/, '') : null;
+}
+
 export function integrityRefs(els) {
   const out = [];
   for (const e of els) {
