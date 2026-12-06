@@ -22,7 +22,7 @@ import { deviceProblems } from './platform-requirements.js';
 // @ts-ignore plain JS module
 import { parseAchievements } from './achievements.js';
 // @ts-ignore plain JS module
-import { parseServices } from './server-services.js';
+import { parseLeaderboards, parseServices } from './server-services.js';
 // @ts-ignore plain JS module
 import { parseFunnel } from './events.js';
 // @ts-ignore plain JS module shared with the tests
@@ -323,6 +323,8 @@ export interface Manifest {
   isolation?: 'none' | 'require-corp';
   /** gcp.json "services": the boards, stats and achievements only server code writes (src/server-services.js). */
   serverOnly?: { all?: true; boards?: string[]; stats?: string[]; achievements?: string[] };
+  /** gcp.json "leaderboards": the boards the page writes and their order (src/server-services.js parseLeaderboards). */
+  boards?: { name: string; prefix: boolean; asc: boolean }[];
   achievements?: { id: string; name: string | Record<string, string>; description?: string | Record<string, string>; hidden?: boolean; stat?: string; goal?: number }[];
   /** gcp.json "publish": { "minify": true }: players get minified copies of the game's own scripts (src/player-build.js). */
   minify?: boolean;
@@ -687,6 +689,14 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
     manifest.serverOnly = svc.record;
     const unknown = (((svc.record as { achievements?: string[] }).achievements) || []).filter((id: string) => !ach.list.some((a: { id: string }) => a.id === id));
     if (unknown.length) err({ file: 'gcp.json', message: `services.server_only.achievements names ${unknown.map((x: string) => `"${x}"`).join(', ')}, which gcp.json "achievements" does not declare.` });
+  }
+  // Leaderboards the page writes and which way each sorts (audit 2026-12-06 F-01): declared, no player can fix a board's
+  // order first or fill the game's board slots with names of their own.
+  const lbs = parseLeaderboards(gcpRaw.leaderboards);
+  for (const i of lbs.issues) (i.level === 'error' ? err : warn)({ file: 'gcp.json', message: `${i.field}: ${i.message}`, hint: 'gcp.json "leaderboards": { "default": "desc", "speedrun": "asc", "daily-*": "desc" }. platform_services {service: "leaderboards"} has the details.' });
+  if (lbs.record) manifest.boards = lbs.record;
+  else if (!svc.record && !lbs.issues.length && [...texts.values()].some((t) => /\bleaderboard\s*\.\s*submit\s*\(/.test(t))) {
+    warn({ file: 'gcp.json', message: 'The game submits leaderboard scores from its page but gcp.json does not declare its "leaderboards", so the first player to submit to a board fixes which way it sorts, and each player may start a few boards of their own.', hint: 'Declare every board and its order: "leaderboards": { "default": "desc", "speedrun": "asc", "daily-*": "desc" }. The page can then write only to those boards, always sorted the declared way.' });
   }
   // Funnel: the order of the game's own GCP.track events, charted in the console's analytics.
   const fun = parseFunnel(gcpRaw.funnel);

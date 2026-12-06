@@ -54,6 +54,36 @@ export function parseServices(raw, hasServer) {
   return { record, issues };
 }
 
+// gcp.json "leaderboards" (audit 2026-12-06 F-01): the boards the game's page writes and which way each sorts, e.g.
+//   "leaderboards": { "default": "desc", "speedrun": "asc", "daily-*": "desc" }
+// A name ending in * covers every board starting with the rest. Once a game declares its boards, the declared order wins
+// over what any call asks for (a board made the wrong way round is turned the right way), and a page can submit only to
+// a declared board, so no player can fix a board's order first or fill the game's board slots with names of their own.
+export const MAX_DECLARED_BOARDS = 50;
+/** gcp.json "leaderboards" → { record, issues }. record: [{ name, prefix, asc }] (prefix: name ended in *), or null. */
+export function parseLeaderboards(raw) {
+  const issues = [];
+  if (raw == null) return { record: null, issues };
+  if (typeof raw !== 'object' || Array.isArray(raw)) return { record: null, issues: [{ level: 'error', field: 'leaderboards', message: 'must be an object of board names and orders, like { "default": "desc", "speedrun": "asc", "daily-*": "desc" }.' }] };
+  const out = [];
+  for (const [k, v] of Object.entries(raw)) {
+    const prefix = k.endsWith('*'), name = prefix ? k.slice(0, -1) : k;
+    if (!(prefix ? name.length <= 39 : NAME.test(name) && name.length <= 40) || name.includes('*') || (name && !NAME.test(name))) { issues.push({ level: 'error', field: `leaderboards.${k.slice(0, 60)}`, message: 'must be a board name of 1 to 40 characters, or a start of one ending in * (like "daily-*").' }); continue; }
+    if (v !== 'asc' && v !== 'desc') { issues.push({ level: 'error', field: `leaderboards.${k.slice(0, 60)}`, message: 'must be "desc" (highest first) or "asc" (lowest first, for times).' }); continue; }
+    out.push({ name, prefix, asc: v === 'asc' });
+  }
+  if (out.length > MAX_DECLARED_BOARDS) { issues.push({ level: 'error', field: 'leaderboards', message: `declares ${out.length} boards; at most ${MAX_DECLARED_BOARDS}.` }); return { record: null, issues }; }
+  return { record: out.length ? out : null, issues };
+}
+/** The declared entry for a board (an exact name first, then the longest matching start), or null. */
+export function declaredBoard(decl, board) {
+  if (!Array.isArray(decl)) return null;
+  const b = String(board);
+  return decl.find((d) => !d.prefix && d.name === b) || decl.filter((d) => d.prefix && b.startsWith(d.name)).sort((x, y) => y.name.length - x.name.length)[0] || null;
+}
+/** New boards one player's page may make in a game per day when the game declares none (guests: none). */
+export const PLAYER_NEW_BOARDS_PER_DAY = 2;
+
 /** Whether `name` of `kind` ('boards' | 'stats' | 'achievements') is written only by server code under these rules. */
 export function isServerOnly(rules, kind, name) {
   if (!rules) return false;
@@ -66,10 +96,10 @@ const refused = (what) => new DataError(403, `${what} is written only by this ga
 /** The version's declared achievements and server-only rules (preview reads the preview version, live the live one). */
 export async function rulesFor(db, game, env) {
   const col = env === 'preview' ? 'preview_version' : 'live_version';
-  const r = await db.prepare(`SELECT json_extract(v.manifest, '$.achievements') AS a, json_extract(v.manifest, '$.serverOnly') AS so FROM projects p JOIN versions v ON v.project_id = p.id AND v.n = p.${col} WHERE p.id = ?`).bind(game).first();
+  const r = await db.prepare(`SELECT json_extract(v.manifest, '$.achievements') AS a, json_extract(v.manifest, '$.serverOnly') AS so, json_extract(v.manifest, '$.boards') AS b FROM projects p JOIN versions v ON v.project_id = p.id AND v.n = p.${col} WHERE p.id = ?`).bind(game).first();
   const parse = (s) => { try { return s ? JSON.parse(s) : null; } catch { return null; } };
-  const a = parse(r?.a), so = parse(r?.so);
-  return { achievements: Array.isArray(a) ? a : [], serverOnly: so && typeof so === 'object' ? so : null };
+  const a = parse(r?.a), so = parse(r?.so), b = parse(r?.b);
+  return { achievements: Array.isArray(a) ? a : [], serverOnly: so && typeof so === 'object' ? so : null, boards: Array.isArray(b) && b.length ? b : null };
 }
 
 /** Refuses a page's write to a server-only stat. */
@@ -112,8 +142,9 @@ export async function serverPlayer(db, game, env, asked, caller) {
 }
 
 /** Server code's score. Makes the board (server-only, with its order) on first use. Returns { ok, best, board, scope }. */
-export async function serverScore(db, game, env, who, b, t = Date.now()) {
+export async function serverScore(db, game, env, who, b, t = Date.now(), decl = null) {
   const board = String(b.board || 'default').slice(0, 40), scope = scopeOf(game, env), score = Number(b.score);
+  const declared = declaredBoard(decl, board);
   if (!board.trim()) throw new DataError(400, 'board must be a name of 1 to 40 characters.', 'bad_request');
   if (!Number.isFinite(score) || Math.abs(score) > MAX_SCORE) throw new DataError(400, `score must be a number between -${MAX_SCORE} and ${MAX_SCORE}.`, 'bad_request');
   let row = await db.prepare('SELECT asc, server_only FROM boards WHERE project_id = ? AND board = ?').bind(scope, board).first();
@@ -121,11 +152,12 @@ export async function serverScore(db, game, env, who, b, t = Date.now()) {
   if (!who.keeps) return { ok: true, best: score, recorded: false };
   if (!row) {
     await db.prepare('INSERT INTO boards (project_id, board, asc, created_at, server_only) SELECT ?1, ?2, ?3, ?4, 1 WHERE (SELECT COUNT(*) FROM boards WHERE project_id = ?1) < ?5 ON CONFLICT DO NOTHING')
-      .bind(scope, board, b.order === 'asc' ? 1 : 0, t, MAX_BOARDS).run();
+      .bind(scope, board, (declared ? declared.asc : b.order === 'asc') ? 1 : 0, t, MAX_BOARDS).run();
     row = await db.prepare('SELECT asc, server_only FROM boards WHERE project_id = ? AND board = ?').bind(scope, board).first();
     if (!row) throw new DataError(400, `This game already has ${MAX_BOARDS} leaderboards. Reuse one of them.`, 'bad_request');
     if (!row.server_only) throw new DataError(409, `Players' pages already wrote to the leaderboard "${board}".`, 'board_not_server_only');
   }
+  if (declared && !!row.asc !== declared.asc) { await db.prepare('UPDATE boards SET asc = ? WHERE project_id = ? AND board = ?').bind(declared.asc ? 1 : 0, scope, board).run(); row = { ...row, asc: declared.asc ? 1 : 0 }; }
   const asc = !!row.asc;
   await db.prepare(`INSERT INTO scores (project_id, board, user_id, name, score, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(project_id, board, user_id) DO UPDATE SET score = ${asc ? 'MIN' : 'MAX'}(score, excluded.score), name = excluded.name, updated_at = excluded.updated_at`)
     .bind(scope, board, who.id, who.name, score, t).run();

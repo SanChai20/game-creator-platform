@@ -34,7 +34,7 @@ import { keepsUnlocks, rarityOf, reachedBy, unlock, unlocksOf, viewOf } from '..
 // @ts-ignore plain JS module
 import { bindingProblem } from '../session-binding.js';
 // @ts-ignore plain JS module
-import { assertClientBoard, assertClientStat, assertClientUnlock, clientUnlockable, rulesFor, serverPlayer, serverScore } from '../server-services.js';
+import { PLAYER_NEW_BOARDS_PER_DAY, assertClientBoard, assertClientStat, assertClientUnlock, clientUnlockable, declaredBoard, rulesFor, serverPlayer, serverScore } from '../server-services.js';
 // @ts-ignore plain JS module
 import { currentMatch } from '../match-seats.js';
 // @ts-ignore plain JS module
@@ -288,27 +288,40 @@ rt.post('/score', async (c) => {
   const board = String(b.board || 'default').slice(0, 40), scope = scopeOf(tok.g, tok.e), me = playerOf(tok), db = c.env.DB;
   // A board's order is fixed by the first submit to it (boards table), so a later call cannot flip lowest-wins and
   // highest-wins; a game has at most MAX_BOARDS boards per environment.
+  // A game that declares its boards in gcp.json "leaderboards" fixes their order itself, and its page writes only to
+  // them; otherwise each player's page may make only a few boards a day (audit 2026-12-06 F-01, src/server-services.js).
+  const rules = await rulesFor(db, tok.g, tok.e), declared = declaredBoard(rules.boards, board);
   const fixed = await db.prepare('SELECT asc, server_only FROM boards WHERE project_id = ? AND board = ?').bind(scope, board).first<{ asc: number; server_only: number }>();
-  let asc = fixed ? !!fixed.asc : b.order === 'asc';
+  let asc = declared ? declared.asc : fixed ? !!fixed.asc : b.order === 'asc';
   // The verification browser's scores are never kept; an agent's debug_preview session (dbg) is a test the agent reads
   // back with game_data, so its scores are kept on the preview's boards (preview only: its token names the preview).
   const keeps = tok.k !== 'verify' || (!!tok.dbg && tok.e === 'preview');
   if (b.op === 'submit') {
     // A board the game's server code keeps (declared in gcp.json "services", or made by server code) is never written
     // from the page: a page's score is whatever the player sends (audit 2026-12-06 H-02, src/server-services.js).
-    await guard(async () => assertClientBoard(db, scope, await rulesFor(db, tok.g, tok.e), board));
+    await guard(async () => assertClientBoard(db, scope, rules, board));
+    if (rules.boards && !declared) throw new AppError(403, `The leaderboard "${board}" is not one this game declares in gcp.json "leaderboards".`, 'undeclared_board');
     await roomForGameData(c.env);
     const score = Number(b.score);
     if (!Number.isFinite(score) || Math.abs(score) > MAX_SCORE) throw bad(`score must be a number between -${MAX_SCORE} and ${MAX_SCORE}.`);
     if (!fixed && keeps) {
+      // undeclared boards: a player's page (a guest's never) makes at most a few new ones a day in this game, so one
+      // player cannot fill the game's board slots; the game's owner and the debug session are not counted
+      if (!declared && (tok.k === 'player' || isGuestId(tok.u))) {
+        if (isGuestId(tok.u)) throw new AppError(403, 'A guest cannot start a new leaderboard. Sign in, or the game can declare its boards in gcp.json "leaderboards".', 'new_board_refused');
+        try { await rateLimit(c.env, `newboard:${scope}:${me}`, PLAYER_NEW_BOARDS_PER_DAY, 86400); }
+        catch (e) { if (e instanceof AppError && e.status === 429) throw new AppError(429, `This player already started ${PLAYER_NEW_BOARDS_PER_DAY} new leaderboards in this game today. Submit to an existing one.`, 'new_board_limit'); throw e; }
+      }
       await db.prepare('INSERT INTO boards (project_id, board, asc, created_at) SELECT ?1, ?2, ?3, ?4 WHERE (SELECT COUNT(*) FROM boards WHERE project_id = ?1) < ?5 ON CONFLICT DO NOTHING')
         .bind(scope, board, asc ? 1 : 0, now(), MAX_BOARDS).run();
       const row = await db.prepare('SELECT asc, server_only FROM boards WHERE project_id = ? AND board = ?').bind(scope, board).first<{ asc: number; server_only: number }>();
       if (!row) throw bad(`This game already has ${MAX_BOARDS} leaderboards. Reuse one of them.`);
       // server code made it a moment ago
       if (row.server_only) throw new AppError(403, `The leaderboard "${board}" is written only by this game's server code.`, 'server_only');
-      asc = !!row.asc;
+      asc = declared ? declared.asc : !!row.asc;
     }
+    // a board made the wrong way round before the game declared it is turned the declared way
+    if (declared && fixed && !!fixed.asc !== declared.asc) await db.prepare('UPDATE boards SET asc = ? WHERE project_id = ? AND board = ?').bind(declared.asc ? 1 : 0, scope, board).run();
     // A score that would take first place on a board other players are on must come from a session that has been open a
     // while (by the platform's clock, not the game's): a script cannot start a session and post a record at once (audit D3).
     if (keeps && tok.k === 'player') {
@@ -383,7 +396,7 @@ rt.post('/server-services', async (c) => {
   const who = await guard(() => serverPlayer(db, g, e, b.player, caller)) as { id: string; user: string; name: string; kind: string; keeps: boolean };
   if (b.op === 'score') {
     if (who.keeps) await roomForGameData(c.env);
-    const r = await guard(() => serverScore(db, g, e, who, b, now())) as { ok: boolean; best: number; board?: string; recorded?: boolean };
+    const r = await guard(async () => serverScore(db, g, e, who, b, now(), (await rulesFor(db, g, e)).boards)) as { ok: boolean; best: number; board?: string; recorded?: boolean };
     // today's daily challenge (src/challenges.js): a signed-in player's score on its board also goes on the day's board
     const daily = r.board && e === 'live' && (who.kind === 'player' || who.kind === 'guest_extra') && !isGuestId(who.user) ? await recordDailyScore(db, g, r.board, who.user, who.name, Number(b.score)) : false;
     return c.json({ ok: true, best: r.best, verified: true, ...(daily ? { daily: true } : {}), ...(r.recorded === false ? { recorded: false } : {}) });

@@ -84,3 +84,56 @@ test('F-03: collaboration tools wrap titles, bodies and names other people wrote
   assert.equal(got.branches[0].change_request.title.untrusted, 'collaboration');
   assert.ok(!JSON.stringify(got).includes('<system>'));
 });
+
+// ---- F-01: no player fixes a board's order first or fills the game's board slots --------------------------------------
+const declare = (w, boards) => w.q("UPDATE versions SET manifest = ? WHERE project_id = 'game01aa' AND n = 1", JSON.stringify({ boards }));
+const { parseLeaderboards, declaredBoard } = await load('src/server-services.js');
+
+test('F-01: gcp.json "leaderboards" is parsed, with exact names and starts of names', () => {
+  const { record, issues } = parseLeaderboards({ default: 'desc', speedrun: 'asc', 'daily-*': 'desc', 'daily-hard-*': 'asc' });
+  assert.deepEqual(issues, []);
+  assert.equal(declaredBoard(record, 'speedrun').asc, true);
+  assert.equal(declaredBoard(record, 'daily-2026-12-07').asc, false);
+  assert.equal(declaredBoard(record, 'daily-hard-1').asc, true, 'the longest matching start wins');
+  assert.equal(declaredBoard(record, 'junk'), null);
+  assert.ok(parseLeaderboards({ x: 'up' }).issues.length); assert.ok(parseLeaderboards(['x']).issues.length); assert.ok(parseLeaderboards({ 'a*b': 'asc' }).issues.length);
+});
+
+test('F-01: a declared board keeps its declared order whatever a player sends first, and a wrong existing board is turned', async () => {
+  const w = base({ PLAY_RL: limiter(240) });
+  declare(w, parseLeaderboards({ 'daily-*': 'desc', level: 'desc' }).record);
+  const attacker = await w.session('u_attacker'), alice = await w.session('u_alice');
+  assert.equal((await w.call('/score', { t: attacker, op: 'submit', board: 'daily-2026-12-07', order: 'asc', score: -1e15 })).status, 200);
+  assert.equal(w.DB.sql.prepare("SELECT asc FROM boards WHERE board = 'daily-2026-12-07'").get().asc, 0, 'made highest-first, as declared');
+  await w.call('/score', { t: alice, op: 'submit', board: 'daily-2026-12-07', order: 'desc', score: 5000 });
+  const second = await w.call('/score', { t: alice, op: 'submit', board: 'daily-2026-12-07', order: 'asc', score: 900 });
+  assert.equal(second.body.best, 5000, 'her best stays her best');
+  const top = await w.call('/score', { t: alice, op: 'top', board: 'daily-2026-12-07', order: 'asc' });
+  assert.equal(top.body.rows[0].name, 'u_alice');
+  // a board made lowest-first before the game declared it is turned on the next submit
+  w.q("INSERT INTO boards (project_id, board, asc, created_at) VALUES ('game01aa', 'level', 1, 0)");
+  await w.call('/score', { t: alice, op: 'submit', board: 'level', score: 7 });
+  assert.equal(w.DB.sql.prepare("SELECT asc FROM boards WHERE board = 'level'").get().asc, 0);
+  // and the page cannot write to a board the game does not declare
+  const junk = await w.call('/score', { t: attacker, op: 'submit', board: 'junk-1', score: 1 });
+  assert.equal(junk.status, 403); assert.equal(junk.body.code, 'undeclared_board');
+});
+
+test('F-01: without a declaration one player starts at most 2 boards a day: the game\'s own next board still works', async () => {
+  const w = base({ PLAY_RL: limiter(240) });
+  const attacker = await w.session('u_attacker'), alice = await w.session('u_alice');
+  let made = 0;
+  for (let i = 0; i < 50; i++) if ((await w.call('/score', { t: attacker, op: 'submit', board: 'junk-' + i, score: 1 })).status === 200) made++;
+  assert.equal(made, 2);
+  assert.equal((await w.call('/score', { t: attacker, op: 'submit', board: 'junk-0', score: 5 })).status, 200, 'writing to a board that exists is not limited');
+  const r = await w.call('/score', { t: alice, op: 'submit', board: 'level-1', score: 123 });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+});
+
+test('F-01: game_data board_order turns a board a player made the wrong way round', async () => {
+  const w = base();
+  w.q("INSERT INTO boards (project_id, board, asc, created_at) VALUES ('game01aa', 'speed', 0, 0)");
+  const r = await w.mcp('game_data', { project: 'game01aa', action: 'board_order', board: 'speed', order: 'asc' });
+  assert.equal(r.isError, false, r.text);
+  assert.equal(w.DB.sql.prepare("SELECT asc FROM boards WHERE board = 'speed'").get().asc, 1);
+});

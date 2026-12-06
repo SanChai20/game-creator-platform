@@ -1545,16 +1545,16 @@ The whole set as one page: get_started {topic: "standards"}.`,
   },
   {
     name: 'game_data', title: 'Game database: shared data, saves and leaderboards',
-    description: 'Manages what the platform database holds for one game, in its preview or live environment (they are kept apart). Shared data is game-wide JSON every player reads with GCP.shared.get(key): use set to seed levels, configuration or a message of the day without server code. Player saves (GCP.save) and stats (GCP.playerStats) are private to each player and game; summary counts and aggregates them (players, sessions, play time, each stat\'s sum, average, min and max) without showing any one player\'s data. Leaderboards are what GCP.leaderboard.submit wrote. Actions: summary, list (shared keys, optional prefix), get, set, delete (one shared key), leaderboard (top rows of a board), clear_leaderboard. Writes take effect for players at once.',
+    description: 'Manages what the platform database holds for one game, in its preview or live environment (they are kept apart). Shared data is game-wide JSON every player reads with GCP.shared.get(key): use set to seed levels, configuration or a message of the day without server code. Player saves (GCP.save) and stats (GCP.playerStats) are private to each player and game; summary counts and aggregates them (players, sessions, play time, each stat\'s sum, average, min and max) without showing any one player\'s data. Leaderboards are what GCP.leaderboard.submit wrote. Actions: summary, list (shared keys, optional prefix), get, set, delete (one shared key), leaderboard (top rows of a board), clear_leaderboard, board_order {board, order} (turns a board the other way round: a board the page wrote is otherwise sorted the way its first submit asked, unless gcp.json "leaderboards" declares it). Writes take effect for players at once.',
     inputSchema: obj({
       project: PROJECT,
-      action: { type: 'string', enum: ['summary', 'list', 'get', 'set', 'delete', 'leaderboard', 'clear_leaderboard'] },
+      action: { type: 'string', enum: ['summary', 'list', 'get', 'set', 'delete', 'leaderboard', 'clear_leaderboard', 'board_order'] },
       env: { type: 'string', enum: ['preview', 'live'], description: 'Default live, for every action: a key set with env "preview" is read, listed and deleted with env "preview" too. Previews have their own separate data.' },
       key: { type: 'string', description: 'Shared data key (1 to 120 characters), for get, set and delete.' },
       value: { description: 'Any JSON value, for set. 256 KB at most.' },
       prefix: { type: 'string', description: 'Only keys starting with this, for list.' },
       board: { type: 'string', description: 'Leaderboard name, for leaderboard and clear_leaderboard. Default "default".' },
-      order: { type: 'string', enum: ['desc', 'asc'], description: 'For leaderboard: desc (highest first, default) or asc (lowest first, for times).' },
+      order: { type: 'string', enum: ['desc', 'asc'], description: 'For leaderboard: desc (highest first, default) or asc (lowest first, for times). For board_order: the order the board keeps from now on.' },
       limit: { type: 'integer', description: 'Rows for leaderboard, 1 to 100. Default 20.' },
     }, ['project', 'action']), annotations: { destructiveHint: true },
     run: async (a, c) => {
@@ -1625,7 +1625,15 @@ The whole set as one page: get_started {topic: "standards"}.`,
           await logEvent(c.env, p.id, 'leaderboard_cleared', `${env}: ${board}`, null, c.client);
           return { ok: true, env, board, removed: r.meta.changes || 0 };
         }
-        default: throw bad('action must be summary, list, get, set, delete, leaderboard or clear_leaderboard.');
+        case 'board_order': {
+          // a board a player made the wrong way round (audit 2026-12-06 F-01): each player's best is kept from here on
+          if (a.order !== 'asc' && a.order !== 'desc') throw bad('order must be "desc" (highest first) or "asc" (lowest first) for board_order.');
+          const r = await db.prepare('UPDATE boards SET asc = ? WHERE project_id = ? AND board = ?').bind(a.order === 'asc' ? 1 : 0, scope, board).run();
+          if (!r.meta.changes) throw bad(`No leaderboard "${board}" in ${env}. game_data {action: "summary"} lists them.`);
+          await logEvent(c.env, p.id, 'leaderboard_order', `${env}: ${board} ${a.order}`, null, c.client);
+          return { ok: true, env, board, order: a.order, note: 'Scores already kept stay as they are; from now on each player\'s best is kept this way round. Declaring the board in gcp.json "leaderboards" fixes its order for good.' };
+        }
+        default: throw bad('action must be summary, list, get, set, delete, leaderboard, clear_leaderboard or board_order.');
       }
     },
   },
