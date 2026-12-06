@@ -604,7 +604,11 @@ rt.post('/levels', async (c) => {
     if (me) await rateLimit(c.env, 'level:' + me, 30, 3600);
     return c.json({ ok: true, ...await publishLevel(db, { id: tok.u, kind: tok.k }, { id: p.id, open, age: p.age, version: p.n }, tok.e, b, t).catch(levelErr) });
   }
-  if (b.op === 'rate') return c.json({ ok: true, ...await rateLevel(db, id, me, b.stars, t).catch(levelErr) });
+  if (b.op === 'rate') {
+    // a level of this game and environment only, like get and remove (audit 2026-12-06 I-01)
+    if (!(await getLevel(db, id, { projectId: p.id, env: tok.e, me }))) throw new AppError(404, 'No such level.', 'not_found');
+    return c.json({ ok: true, ...await rateLevel(db, id, me, b.stars, t).catch(levelErr) });
+  }
   if (b.op === 'remove') {
     const l = await getLevel(db, id, { projectId: p.id, env: tok.e, me });
     if (!l) throw new AppError(404, 'No such level.', 'not_found');

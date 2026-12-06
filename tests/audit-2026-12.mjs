@@ -90,3 +90,23 @@ test('L-01: the Workbench WebSocket opens only from the Creator site', async () 
   // from the Creator site it gets past the origin check (and here stops at the missing hub)
   assert.equal((await w.call('/acp/ws', { headers: { origin: SITES.creator, upgrade: 'websocket' } })).status, 501);
 });
+
+test('L-03: upload and download links end with the grant that asked for them', async () => {
+  const { grantOfRequest, dropGrantLinks } = await import('../src/grant-links.ts');
+  const { upload } = await import('../src/routes/upload.ts');
+  const req = (auth) => new Request('https://x/mcp', { headers: auth ? { authorization: auth } : {} });
+  assert.equal(grantOfRequest(req('Bearer u_1:gr_abc:s3cret')), 'gr_abc');
+  assert.equal(grantOfRequest(req('Bearer nonsense')), null);
+  assert.equal(grantOfRequest(req()), null);
+  const w = world(), t = Date.now(), hash = (x) => createHash('sha256').update(x).digest('hex');
+  w.q('INSERT INTO uploads (token_hash, project_id, user_id, expires_at, grant_id) VALUES (?, ?, ?, ?, ?)', hash('up-token'), 'g1', 'u_c', t + 600_000, 'gr_abc');
+  w.q('INSERT INTO uploads (token_hash, project_id, user_id, expires_at, grant_id) VALUES (?, ?, ?, ?, ?)', hash('other-token'), 'g1', 'u_c', t + 600_000, 'gr_other');
+  w.q('INSERT INTO downloads (token_hash, project_id, user_id, expires_at, grant_id) VALUES (?, ?, ?, ?, ?)', hash('down-token'), 'g1', 'u_c', t + 600_000, 'gr_abc');
+  await dropGrantLinks(w.env, 'gr_abc');
+  const app = new Hono().route('/api/upload', upload);
+  app.onError((e) => Response.json({ error: e.message, code: e.code }, { status: e.status || 500 }));
+  const put = await app.request('https://creator.hearthcade.com/api/upload/up-token?path=index.html', { method: 'PUT', body: 'x' }, w.env);
+  assert.equal(put.status, 401);
+  assert.equal(w.DB.sql.prepare('SELECT COUNT(*) AS n FROM downloads').get().n, 0);
+  assert.equal(w.DB.sql.prepare('SELECT COUNT(*) AS n FROM uploads').get().n, 1, 'another grant\'s link is left alone');
+});

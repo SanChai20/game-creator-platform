@@ -23,7 +23,7 @@ import { capGate } from './store-quality';
 import { checkCover, coverRules } from './cover-spec.js';
 
 /** The ruleset's version. Bump it whenever a rule is added or tightened; each stored outcome names the one it used. */
-export const RULESET = '2026-12-03.1';
+export const RULESET = '2026-12-06.1';
 
 export type GateMode = 'publish' | 'rollback' | 'restore';
 export type RuleStatus = 'pass' | 'fail' | 'waived' | 'skipped';
@@ -46,8 +46,9 @@ export const RULES: { id: string; title: string; modes: GateMode[]; waivable: bo
   { id: 'account', title: 'The creator\'s account is in good standing', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'A suspended account cannot put games live.' },
   { id: 'license', title: 'The creator has a valid creator license', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'Publishing needs a creator license while the platform requires one.' },
   { id: 'release_kind', title: 'The release is what it says it is', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'A rollback only goes back to a version that was live before, and putting a game back online only brings back its last live version. Anything else is a new release and meets every rule.' },
+  { id: 'main_line', title: 'It is a version of the game, not of a branch', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'A version deployed from a collaborator\'s branch never goes live by any path: the change is merged into the game first, and the merged version is what goes live.' },
   { id: 'files_kept', title: 'The version\'s files are still kept', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'Versions older than the platform keeps files for cannot go live.' },
-  { id: 'files_intact', title: 'The files are the ones that were verified', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'Every file of the version is present, the size it was frozen at, and unchanged since.' },
+  { id: 'files_intact', title: 'The files are the ones that were verified', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'Every file of the version is present, the size it was frozen at, and unchanged since; its pages, gcp.json, server code and the player copies are compared byte for byte with the digests recorded when they were made.' },
   { id: 'verified', title: 'It passed verification', modes: ['publish', 'rollback', 'restore'], waivable: true, what: 'The automated browser check passed (boots with GCP.ready(), keeps answering, a real picture, survives input, serves every file, no uncaught errors, stays on the page, keeps running on an emulated iPhone and iPad through taps and a drag, and is playable: it reacts to the player\'s input, keeps running through bot play (random keys, clicks, drags and taps); a score or an ending is optional and only lifts its ranking), or a person approved a version the browser could not run. An admin can waive only checks a verifier can get wrong; boot, conduct, originality and content failures stand.' },
   { id: 'current_checks', title: 'It was verified against today\'s requirements', modes: ['publish'], waivable: true, what: 'A new release must have been checked by every verification check the platform runs today: the frame hand-over (capture, advice only), the phone and tablet pass, and the rest. A version verified before a check existed is deployed again first.' },
   { id: 'every_device', title: 'It is playable on computers, and by touch on the tablets and phones it lists', modes: ['publish'], waivable: false, what: 'Every game on the platform must be playable on computers: requirements.devices lists desktop, and a computer player can play with a keyboard or a mouse. Tablets and phones are the game\'s choice; when it lists them, a phone or tablet player can play by touch (touch controls of the game\'s own, or the platform\'s on-screen controls standing in for its keys). The store shows a game only to players on a device it lists. Which way up the game is played (landscape, portrait or both) is the game\'s own design choice and is not part of this.' },
@@ -100,9 +101,21 @@ export function currentChecks(v: Version, s: Pick<Settings, 'verify_capture_requ
 /** Files are written just before their version's record; anything this much later was rewritten (as in src/audit.ts). */
 const FROZEN_SLACK_MS = 10 * 60 * 1000;
 
+/** The files whose bytes are compared with their recorded digest, not only their size and time (audit 2026-12-06 L-04):
+    what decides what runs (pages, gcp.json, server code and the modules it shares). Player copies are all compared. */
+const KEY_FILE = /^(?:[^/]*\.html?|gcp\.json|server\/.+|shared\/.+)$/i;
+const HASH_BUDGET = 64 * 1024 * 1024;   // bytes read for digests in one check; past it, the rest are checked by size and time
+async function digestOf(env: Env, key: string): Promise<string | null> {
+  const o = await env.FILES.get(key);
+  if (!o) return null;
+  const d = new Uint8Array(await crypto.subtle.digest('SHA-256', await o.arrayBuffer()));
+  return [...d].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 32);
+}
+
 async function filesIntact(env: Env, v: Version): Promise<string | null> {
-  const files = parseJson<{ path: string; size: number }[]>(v.files, []), want = new Map(files.map((f) => [f.path, f]));
+  const files = parseJson<{ path: string; size: number; sha?: string }[]>(v.files, []), want = new Map(files.map((f) => [f.path, f]));
   const prefix = `v/${v.project_id}/${v.n}/`, seen = new Set<string>(), problems: string[] = [];
+  const toHash: { key: string; path: string; sha: string; size: number; copy: boolean }[] = [];
   let cursor: string | undefined;
   for (let page = 0; page < 20; page++) {
     const l = await env.FILES.list({ prefix, cursor, limit: 1000 } as R2ListOptions);
@@ -113,13 +126,14 @@ async function filesIntact(env: Env, v: Version): Promise<string | null> {
       const f = want.get(path);
       const why = !f ? 'not part of its version' : f.size !== o.size ? `size differs from the version record (${f.size} recorded)` : o.uploaded.getTime() > v.created_at + FROZEN_SLACK_MS ? 'written after its version was frozen' : null;
       if (why && problems.length < 5) problems.push(`${path}: ${why}`);
+      if (!why && f && f.sha && KEY_FILE.test(path)) toHash.push({ key: o.key, path, sha: f.sha, size: o.size, copy: false });
     }
     if (!l.truncated) break;
     cursor = (l as { cursor?: string }).cursor;
   }
   for (const p of want.keys()) if (!seen.has(p) && problems.length < 5) problems.push(`${p}: missing`);
   // the player copies served instead (minified, or without inline source maps; src/player-build.js): exactly the ones the pipeline recorded
-  const min = parseJson<{ min?: { at: number; files: { path: string; size: number }[] } }>(v.manifest, {}).min;
+  const min = parseJson<{ min?: { at: number; files: { path: string; size: number; sha?: string }[] } }>(v.manifest, {}).min;
   if (min?.files?.length) {
     const copies = new Map(min.files.map((f) => [f.path, f])), cprefix = `pv/${v.project_id}/${v.n}/`, cseen = new Set<string>();
     let cur: string | undefined;
@@ -130,11 +144,20 @@ async function filesIntact(env: Env, v: Version): Promise<string | null> {
         cseen.add(path);
         const why = !f ? 'player copy not recorded' : f.size !== o.size ? `player copy size differs (${f.size} recorded)` : o.uploaded.getTime() > min.at + FROZEN_SLACK_MS ? 'player copy written after it was recorded' : null;
         if (why && problems.length < 5) problems.push(`${path}: ${why}`);
+        if (!why && f && f.sha) toHash.push({ key: o.key, path, sha: f.sha, size: o.size, copy: true });
       }
       if (!l.truncated) break;
       cur = (l as { cursor?: string }).cursor;
     }
     for (const p of copies.keys()) if (!cseen.has(p) && problems.length < 5) problems.push(`${p}: player copy missing`);
+  }
+  // the bytes of what decides what runs, against the digests recorded when they were frozen (player copies first: every
+  // one of them is served in place of a verified file)
+  let budget = HASH_BUDGET;
+  for (const h of toHash.sort((a, b) => Number(b.copy) - Number(a.copy))) {
+    if (problems.length >= 5 || h.size > budget) continue;
+    budget -= h.size;
+    if ((await digestOf(env, h.key)) !== h.sha) problems.push(`${h.path}: ${h.copy ? 'player copy ' : ''}content differs from the ${h.copy ? 'one recorded' : 'version record'}`);
   }
   return problems.length ? problems.join('; ') : null;
 }
@@ -173,6 +196,10 @@ export async function releaseGate(env: Env, p: Project, v: Version, input: GateI
   const el = versionEligible(v, s.verify_browser_required);
   rule('release_kind', kind ? { code: 'bad_request', http: 400, reason: kind, fix: el.ok ? `Publish version ${v.n} as a new release instead (publish {project, version: ${v.n}}).`
     : `Publishing version ${v.n} as a new release is refused too, because it has not passed verification (see the next item). Fix what list_versions {project, version: ${v.n}} reports, deploy_preview, and publish the new version.` } : null);
+
+  // a branch's version: never live, whichever way it is asked for (audit 2026-12-06 L-04)
+  const branch = (v as { branch?: string | null }).branch;
+  rule('main_line', branch ? { code: 'branch_version', http: 409, reason: `Version ${v.n} was deployed from the branch "${branch}", so it cannot go live.`, fix: 'Merge the branch into the game (collab {action: "merge"}), then publish the merged version.' } : null);
 
   const purged = (v as { purged_at?: number | null }).purged_at;
   rule('files_kept', purged ? { code: 'files_purged', http: 400, reason: `Version ${v.n} is older than the platform keeps files for.`, fix: 'Call deploy_preview to make a new version from the workspace, then publish that.' } : null);

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
+import { createHash } from 'node:crypto';
 
 register('./ts-hook.mjs', import.meta.url);
 const { releaseGate, gateError, gateText, currentChecks, waive, unwaive, noteWaivers, recordGate, storedGate, RULES, RULESET, REQUIRED_CHECKS, PLAYABILITY_CHECKS } = await import('../src/release-gate.ts');
@@ -52,7 +53,8 @@ const defaults = Object.fromEntries(Object.entries(SETTING_DEFS).map(([k, d]) =>
 const S = { ...defaults, metadata_required: false };
 const ok = (id) => ({ id, ok: true, label: id, detail: '' });
 const FULL = { ok: true, browser: 'cloudflare-browser-rendering', devices: [], checks: [...REQUIRED_CHECKS, ...PLAYABILITY_CHECKS, 'renders', 'input', 'responds', 'original', 'is_game', 'content'].map(ok), originality: {} };
-const FILES = [{ path: 'index.html', size: 5, sha: 'x' }];
+const sha32 = (t) => createHash('sha256').update(t).digest('hex').slice(0, 32);
+const FILES = [{ path: 'index.html', size: 5, sha: sha32('<p>x<') }];
 const MANIFEST = { compat: { requirements: { input: ['keyboard', 'mouse', 'touch'], devices: ['desktop', 'tablet', 'mobile'], orientation: 'landscape' } }, controls: { mode: 'auto' } };
 
 function world({ report = FULL, status = 'verified', project = {}, user = {}, version = {} } = {}) {
@@ -156,6 +158,26 @@ test('files changed after verification can never go live', async () => {
   assert.match(g.rules.find((r) => r.id === 'files_intact').reason, /index\.html: missing/);
   const w3 = world(); w3.FILESB.put('v/g1/3/extra.js', 'x');
   assert.match((await gate(w3)).rules.find((r) => r.id === 'files_intact').reason, /not part of its version/);
+  // the same size and time, other bytes: a page is compared with its digest (audit 2026-12-06 L-04)
+  const w4 = world(); w4.FILESB.put('v/g1/3/index.html', '<b>y<');
+  assert.match((await gate(w4)).rules.find((r) => r.id === 'files_intact').reason, /index\.html: content differs/);
+  // a player copy too
+  const copy = { min: { at: 2000, files: [{ path: 'index.html', size: 5, sha: sha32('<p>z<') }] } };
+  const w5 = world({ version: { manifest: JSON.stringify({ ...MANIFEST, ...copy }) } }); w5.FILESB.put('pv/g1/3/index.html', '<p>q<');
+  assert.match((await gate(w5)).rules.find((r) => r.id === 'files_intact').reason, /player copy content differs/);
+  const w6 = world({ version: { manifest: JSON.stringify({ ...MANIFEST, ...copy }) } }); w6.FILESB.put('pv/g1/3/index.html', '<p>z<');
+  assert.equal(statusOf(await gate(w6), 'files_intact'), 'pass');
+});
+
+test('a branch\'s version never goes live, by any path (audit 2026-12-06 L-04)', async () => {
+  for (const mode of ['publish', 'rollback', 'restore']) {
+    const w = world({ version: { published_at: 5 }, project: { status: mode === 'restore' ? 'offline' : 'live', live_version: 3 } });
+    w.v = { ...w.v, branch: 'alice' };
+    const g = await gate(w, mode);
+    assert.equal(statusOf(g, 'main_line'), 'fail', mode);
+    assert.equal(g.ok, false);
+  }
+  assert.equal(statusOf(await gate(world()), 'main_line'), 'pass');
 });
 
 test('rollback and putting a game back online: only versions that were live, held to the rules that still matter', async () => {

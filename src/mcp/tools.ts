@@ -59,7 +59,7 @@ import { assertCan, autoResolve, branchWs, mainHead, target, withLock, type Targ
 import type { Role } from '../collab-core';
 import { COLLAB_TOOLS } from './collab-tools';
 
-export interface ToolCtx { env: Env; user: User; origin: string; client: string; allowedProjects: string[] | null; tool?: string; roles?: Map<string, Role> }
+export interface ToolCtx { env: Env; user: User; origin: string; client: string; allowedProjects: string[] | null; tool?: string; roles?: Map<string, Role>; /** the OAuth grant of the call (src/grant-links.ts) */ grant?: string | null }
 /** A tool answer with pictures: the JSON part is sent as text, each image as an MCP image block after it. */
 export class WithImages { constructor(public data: unknown, public images: { data: Uint8Array; type: string }[]) {} }
 interface Tool {
@@ -1046,7 +1046,8 @@ export const TOOLS: Tool[] = [
     inputSchema: obj({ project: PROJECT, branch: BRANCH_ARG }, ['project']),
     run: async (a, c) => {
       const p = await scopedProject(c, a.project), w = await wsTarget(c, p, a.branch, 'write'), t = randomToken(24);
-      await c.env.DB.prepare('INSERT INTO uploads (token_hash, project_id, user_id, expires_at, ws) VALUES (?, ?, ?, ?, ?)').bind(await sha256(t), p.id, c.user.id, now() + 30 * 60000, w.branch ? w.ws : null).run();
+      // the link ends with the agent's grant (src/grant-links.ts), not only after its 30 minutes
+      await c.env.DB.prepare('INSERT INTO uploads (token_hash, project_id, user_id, expires_at, ws, grant_id) VALUES (?, ?, ?, ?, ?, ?)').bind(await sha256(t), p.id, c.user.id, now() + 30 * 60000, w.branch ? w.ws : null, c.grant ?? null).run();
       const base = `${c.origin}/api/upload/${t}`;
       return {
         expires_in_minutes: 30,
@@ -1367,7 +1368,7 @@ The whole set as one page: get_started {topic: "standards"}.`,
       const contents: Record<string, string> = {};
       for (const f of pick) { const o = await readSourceFile(c.env, p, source, f.path); if (o) contents[f.path] = await o.text(); }
       const tk = randomToken(24);
-      await c.env.DB.prepare('INSERT INTO downloads (token_hash, project_id, user_id, version, expires_at, ws) VALUES (?, ?, ?, ?, ?, ?)').bind(await sha256(tk), p.id, c.user.id, v ? v.n : null, now() + 30 * 60000, !v && t.branch ? t.ws : null).run();
+      await c.env.DB.prepare('INSERT INTO downloads (token_hash, project_id, user_id, version, expires_at, ws, grant_id) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(await sha256(tk), p.id, c.user.id, v ? v.n : null, now() + 30 * 60000, !v && t.branch ? t.ws : null, c.grant ?? null).run();
       const url = `${c.origin}/api/download/${tk}`, base = v ? v.n : (line.base ?? newest);
       const folder = v ? `${p.slug}-v${v.n}` : `${p.slug}-workspace`;
       await logEvent(c.env, p.id, 'pulled', v ? `Version ${v.n} downloaded` : 'Workspace downloaded', v ? v.n : null, c.client);

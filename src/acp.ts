@@ -20,6 +20,7 @@ import { getOAuthApi, type OAuthHelpers } from '@cloudflare/workers-oauth-provid
 import { AppError, bad, notFound, type Env, type User } from './env';
 import { clientNet, loginIdOf, rateLimit, requireUser, userById, type AppVariables } from './auth';
 import { confirmedUntil } from './email-auth';
+import { dropGrantLinks } from './grant-links';
 import { getSettings } from './settings';
 import { b64u, now, sha256, token } from './util';
 import { listSelectableProjects, parseStoredProjectIds, resolveAllowedProjects } from './mcp/scope';
@@ -119,7 +120,7 @@ export async function revokeBridgeGrant(env: Env, bridgeId: string, userId: stri
   const row = await env.DB.prepare(`UPDATE acp_bridges SET stopped_at = COALESCE(stopped_at, ?) WHERE id = ? AND user_id = ?${linkId ? ' AND link_id = ?' : ''} RETURNING grant_id, grant_revoked_at`)
     .bind(now(), bridgeId, userId, ...(linkId ? [linkId] : [])).first<{ grant_id: string | null; grant_revoked_at: number | null }>();
   if (!row?.grant_id || row.grant_revoked_at) return true;
-  try { await grantApi(env).revokeGrant(row.grant_id, userId); }
+  try { await grantApi(env).revokeGrant(row.grant_id, userId); await dropGrantLinks(env, row.grant_id); }
   catch {
     await env.DB.prepare(`UPDATE acp_bridges SET retry_n = retry_n + 1, retry_at = ?1 + ${BACKOFF_SQL} WHERE id = ?2`).bind(now(), bridgeId).run().catch(() => {});
     return false;
@@ -226,7 +227,7 @@ export async function revokeIssue(env: Env, id: string, t = now()): Promise<'rev
       }
     }
     if (found.length) {
-      try { for (const g of found) await grantApi(env).revokeGrant(g, row.user_id); }
+      try { for (const g of found) { await grantApi(env).revokeGrant(g, row.user_id); await dropGrantLinks(env, g); } }
       catch { return 'failed'; }
       // only if nothing new was queued meanwhile (a late registration naming its grant puts it back to 'revoking')
       await env.DB.prepare("UPDATE acp_grant_issues SET state = 'revoked', done_at = ?2 WHERE id = ?3 AND state = 'revoking' AND grant_id = ?1").bind(found[0], t, id).run();
