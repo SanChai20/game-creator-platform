@@ -338,3 +338,29 @@ test('a match on an earlier page is written down before a later page fails: kept
   assert.equal((await retryAcpRevokes(e.env, 25, clock + 30 * 86400_000)).grants, 0);
   assert.deepEqual(e.revoked, ['g-p:u1']);
 });
+
+test('cleanup racing a recheck in flight never loses a grant the recheck found, in either order', async () => {
+  for (const order of ['cleanup during the lookup', 'cleanup during the revoke']) {
+    const e = env();
+    const rec = (id) => { const r = e.env.DB.sql.prepare('SELECT state, grant_id FROM acp_grant_issues WHERE id = ?').get(id); return r && { ...r }; };
+    const reg = await beginGrantIssue(e.env, { userId: 'u1', bridgeId: 'b-r' });
+    let clock = made(e, reg);
+    while (rec(reg).state !== 'none') { clock = Math.max(due(e, reg), made(e, reg) + ISSUE_SETTLE_MS); await retryAcpRevokes(e.env, 25, clock); }
+    // the last recheck before the end of retention: the record is due, and cleanup's cut-off has just passed
+    clock = due(e, reg);
+    const cleanup = async () => { for (const st of acpCleanupStmts(e.env, clock + 31 * 86400_000)) await st.run(); };
+    e.grants.set('g-r', { id: 'g-r', userId: 'u1', metadata: { via: 'workbench', reg } });
+    const list = e.env.OAUTH_PROVIDER.listUserGrants, revoke = e.env.OAUTH_PROVIDER.revokeGrant;
+    let down = true;
+    e.env.OAUTH_PROVIDER.listUserGrants = async (uid, o) => { if (order === 'cleanup during the lookup') { await cleanup(); assert.equal(rec(reg), undefined, 'deleted mid-lookup'); } return list(uid, o); };
+    e.env.OAUTH_PROVIDER.revokeGrant = async (id, uid) => { if (order === 'cleanup during the revoke') await cleanup(); if (down) throw new Error('revoke down'); return revoke(id, uid); };
+    assert.equal((await retryAcpRevokes(e.env, 25, clock)).left, 1, order);
+    assert.deepEqual(rec(reg), { state: 'revoking', grant_id: 'g-r' }, `${order}: the found grant is on record, awaiting revocation`);
+    await cleanup();
+    assert.ok(rec(reg), `${order}: and cleanup keeps it`);
+    e.env.OAUTH_PROVIDER.listUserGrants = list; down = false;
+    assert.equal((await retryAcpRevokes(e.env, 25, due(e, reg))).grants, 1, order);
+    assert.deepEqual(e.revoked, ['g-r:u1'], order);
+    assert.equal(rec(reg).state, 'revoked');
+  }
+});
