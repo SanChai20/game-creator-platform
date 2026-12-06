@@ -5,7 +5,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { gzipSync, gunzipSync } from 'node:zlib';
-import { DEBUG_MAP, MAX_SCAN_FILE, cleanInlineMaps, pinnedScripts, buildPlayerCopies, candidates, isDebugMap, isModule, looksMinified, minifyScript, playerKey, wantsMinify } from '../src/player-build.js';
+import { createHash } from 'node:crypto';
+import { DEBUG_MAP, MAX_SCAN_FILE, bytesOf, cleanInlineMaps, pinnedScripts, buildPlayerCopies, candidates, isDebugMap, isModule, looksMinified, minifyScript, playerKey, wantsMinify } from '../src/player-build.js';
 import { DEBUG_MAP as RUNTIME_DEBUG_MAP, handle, signPlayToken } from '../src/runtime/game-worker.js';
 import { register } from 'node:module';
 
@@ -573,4 +574,49 @@ test('a file too large to search keeps every file as uploaded, with one entry pe
   assert.deepEqual(plan.work, []);
   assert.deepEqual(plan.kept.map((k) => k.path), ['index.html']);
   assert.match(plan.kept[0].why, /too large to search/);
+});
+
+test('digests in UTF-16 text and in base64 data: URLs pin; a debug map or server/ file does not', async () => {
+  const level = Buffer.from('window.level = 27;' + MAP);
+  const sri = (b) => 'sha384-' + createHash('sha384').update(b).digest('base64');
+  const build = async (store) => {
+    const files = Object.entries(store).map(([path, v]) => ({ path, size: Buffer.byteLength(v) }));
+    const out = {};
+    await buildPlayerCopies(files, async (p) => (store[p] == null ? null : new Uint8Array(Buffer.from(store[p]))), async (p, b) => { out[p] = b; }, { minify: false });
+    return Object.keys(out);
+  };
+  const list = JSON.stringify({ first: { url: 'levels/first.js', request: { integrity: sri(level) } } });
+  const base = { 'index.html': '', 'levels/first.js': level };
+  // UTF-16LE with a BOM, UTF-16BE without one
+  assert.deepEqual(await build({ ...base, 'levels.data': Buffer.from('﻿' + list, 'utf16le') }), []);
+  assert.deepEqual(await build({ ...base, 'levels.data': Buffer.from(list, 'utf16le').swap16() }), []);
+  // a JSON list in a base64 data: URL inside a script, also base64url-free plain, JSON-escaped and percent-escaped
+  const url = 'data:application/json;base64,' + Buffer.from(list).toString('base64');
+  assert.deepEqual(await build({ ...base, 'loader.js': `fetch(${JSON.stringify(url)})` }), []);
+  assert.deepEqual(await build({ ...base, 'loader.js': `fetch(${JSON.stringify(url).replace(/\//g, '\\/')})` }), []);
+  assert.deepEqual(await build({ ...base, 'loader.js': `fetch("${url.replace(/\+/g, '%2B').replace(/\//g, '%2F')}")` }), []);
+  assert.deepEqual(await build({ ...base, 'loader.js': `fetch("data:application/json,${encodeURIComponent(list)}")` }), []);
+  // two levels deep: a data: URL whose JSON holds another data: URL
+  const inner = 'data:application/json;base64,' + Buffer.from(JSON.stringify({ list: url })).toString('base64');
+  assert.deepEqual(await build({ ...base, 'loader.js': `fetch(${JSON.stringify(inner)})` }), []);
+  // in UTF-16 text, a data: URL
+  assert.deepEqual(await build({ ...base, 'pack.data': Buffer.from('﻿' + JSON.stringify({ url }), 'utf16le') }), []);
+  // files players cannot fetch say nothing about what a loader checks
+  assert.deepEqual(await build({ ...base, 'author-ui.js.map': JSON.stringify({ sourcesContent: [list] }) }), ['levels/first.js']);
+  assert.deepEqual(await build({ ...base, 'server/levels.json': list }), ['levels/first.js']);
+  assert.deepEqual(await build({ ...base, 'levels.json': list }), []);
+});
+
+test('the search budget is charged by the bytes searched, inflated, not the stored size', async () => {
+  const { planPlayerCopies } = await import('../src/player-build.js');
+  const big = Buffer.alloc(300000, 'a');
+  const store = { 'index.html': '<script src="boot.js"></script>', 'boot.js': 'var b = 1;' + MAP, 'pack.json.gz': gzipSync(big) };
+  const files = Object.entries(store).map(([path, v]) => ({ path, size: Buffer.byteLength(v) }));
+  const read = async (p, cap) => bytesOf(p, new Uint8Array(Buffer.from(store[p])), cap);
+  assert.ok(files.reduce((n, f) => n + f.size, 0) < 200000);
+  const tight = await planPlayerCopies(files, read, { minify: false, searchTotal: 200000 });
+  assert.deepEqual(tight.work, []);
+  assert.equal(tight.runtime, 'pack.json.gz');
+  const room = await planPlayerCopies(files, read, { minify: false, searchTotal: 400000 });
+  assert.deepEqual(room.work.map((w) => w.path), ['boot.js']);
 });
