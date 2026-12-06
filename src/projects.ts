@@ -326,7 +326,8 @@ export interface Manifest {
   /** gcp.json "leaderboards": the boards the page writes and their order (src/server-services.js parseLeaderboards). */
   boards?: { name: string; prefix: boolean; asc: boolean }[];
   achievements?: { id: string; name: string | Record<string, string>; description?: string | Record<string, string>; hidden?: boolean; stat?: string; goal?: number }[];
-  /** gcp.json "publish": { "minify": true }: players get minified copies of the game's own scripts (src/player-build.js). */
+  /** Players get minified copies of the game's own scripts (src/player-build.js): true for every version deployed since
+      minifying became the default, unless gcp.json "publish": { "minify": false }; absent in older versions (not minified). */
   minify?: boolean;
   /** gcp.json "publish": { "keep": [...] }: files players get byte for byte (patterns with * and **). */
   keep?: string[];
@@ -703,17 +704,20 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
   for (const i of fun.issues) (i.level === 'error' ? err : warn)({ file: 'gcp.json', message: `${i.field}: ${i.message}`, hint: 'gcp.json "funnel": ["tutorial_start", "tutorial_done", "level_3"], the names the game sends with GCP.track(name).' });
   if (fun.steps.length) manifest.funnel = fun.steps;
   // What players download: debug source maps are never served to them (the game host answers 404; src/player-build.js),
-  // and gcp.json "publish": { "minify": true } has the game's own scripts minified for players.
+  // and the game's own scripts are minified for players unless gcp.json says "publish": { "minify": false }.
   const maps = files.filter((f) => isDebugMap(f.path)).map((f) => f.path);
   if (maps.length) warn({ message: `${maps.length === 1 ? 'This debug source map is' : `These ${maps.length} debug source maps are`} kept in the version but never served to players: ${maps.slice(0, 5).join(', ')}${maps.length > 5 ? ' …' : ''}.`, hint: 'Players cannot download them, so the original source in them stays yours; in the preview the game\'s owner still gets them for the browser\'s developer tools. Nothing to do. To keep them out of the version too, delete them from the workspace.' });
   const pub = gcpRaw.publish && typeof gcpRaw.publish === 'object' && !Array.isArray(gcpRaw.publish) ? gcpRaw.publish as Record<string, unknown> : null;
   const keepOk = pub?.keep === undefined || (Array.isArray(pub.keep) && pub.keep.length <= 200 && pub.keep.every((g) => typeof g === 'string' && g.trim() && g.length <= 200));
-  if (gcpRaw.publish !== undefined && (!pub || (pub.minify !== undefined && typeof pub.minify !== 'boolean') || !keepOk)) err({ file: 'gcp.json', message: 'publish must be an object like { "minify": true, "keep": ["levels/*.js"] }.', hint: '"minify": true has the platform minify the game\'s own scripts for players; "keep" lists files (with * and ** patterns) players must get byte for byte, such as scripts a loader checks with an integrity hash it sets at run time.' });
+  if (gcpRaw.publish !== undefined && (!pub || (pub.minify !== undefined && typeof pub.minify !== 'boolean') || !keepOk)) err({ file: 'gcp.json', message: 'publish must be an object like { "minify": true, "keep": ["levels/*.js"] }.', hint: '"minify" (on unless set to false) has the platform minify the game\'s own scripts for players; "keep" lists files (with * and ** patterns) players must get byte for byte, such as scripts a loader checks with an integrity hash it sets at run time.' });
   else if (Array.isArray(pub?.keep) && pub.keep.length) manifest.keep = (pub.keep as string[]).map((g) => g.trim());
-  if (pub?.minify === true && keepOk) {
+  // Minifying is on unless gcp.json says "minify": false (audit 2026-12-06 F-04): recorded in each new version's manifest,
+  // so versions deployed before this keep what they had (wantsMinify reads only the recorded true). Engine exports are
+  // left alone either way: the engine already ships its build minified.
+  if (keepOk && pub?.minify !== false && (pub?.minify === true || typeof pub?.minify !== 'boolean')) {
     manifest.minify = true;
-    if (!wantsMinify(manifest)) warn({ file: 'gcp.json', message: `publish.minify is on, but this is a ${manifest.engine?.name || 'engine'} export: the engine already ships its build minified, so nothing is minified.`, hint: 'Leave it off for engine exports, or minify in the engine\'s own build settings.' });
-  }
+    if (pub?.minify === true && !wantsMinify(manifest)) warn({ file: 'gcp.json', message: `publish.minify is on, but this is a ${manifest.engine?.name || 'engine'} export: the engine already ships its build minified, so nothing is minified.`, hint: 'Leave it out for engine exports, or minify in the engine\'s own build settings.' });
+  } else if (pub?.minify === false) manifest.minify = false;
   // What players get, decided by the same plan the build follows (src/player-build.js planPlayerCopies): which files
   // must reach them byte for byte, which get a copy without inline source maps (//# sourceMappingURL=data:…, the
   // original source inside the file), and which keep one
@@ -856,7 +860,7 @@ export function publicVersion(v: Version, origin: string) {
     compat: parseJson<Manifest>(v.manifest, {} as Manifest).compat ?? null,
     meta: parseJson<Manifest>(v.manifest, {} as Manifest).meta ?? null,
     controls: parseJson<Manifest>(v.manifest, {} as Manifest).controls ?? null,
-    // gcp.json "publish": { "minify": true }: the scripts players get minified (src/player-build.js)
+    // the scripts players get minified (the default; gcp.json "publish": { "minify": false } turns it off; src/player-build.js)
     // and every version: the files players get without inline source maps, and those that still carry one (to rebuild)
     player_copies: ((m) => (m ? { files: m.files.map((f) => f.path), bytes_saved: m.saved, not_minified: m.skipped, inline_maps_left: (m.kept || []).flatMap((g) => g.paths.map((path) => ({ path, why: g.why }))), inline_maps_left_total: (m.kept || []).reduce((n, g) => n + g.paths.length, 0) } : null))(parseJson<Manifest>(v.manifest, {} as Manifest).min),
   };

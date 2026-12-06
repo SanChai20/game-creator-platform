@@ -1065,7 +1065,7 @@ test('a game page may be framed by the platform\'s Creator site too (the console
   assert.match(sdk, /platformOrigins = \[platformOrigin\]\.concat\(Array\.isArray\(cfg\.sites\)/);
 });
 
-test('debug source maps are named at deploy as kept from players; gcp.json publish.minify is read, and checked', async () => {
+test('debug source maps are named at deploy as kept from players; minifying is on by default, gcp.json publish.minify is read, and checked', async () => {
   const { checkProject } = await import('../src/projects.ts');
   const html = '<!doctype html><meta name="viewport" content="width=device-width"><canvas></canvas><script type="module" src="main.js"></script>';
   const main = 'addEventListener("keydown", () => {}); requestAnimationFrame(function f() { requestAnimationFrame(f); }); GCP.ready();\n//# sourceMappingURL=main.js.map\n';
@@ -1080,7 +1080,10 @@ test('debug source maps are named at deploy as kept from players; gcp.json publi
   assert.ok((await checkProject(b.env, b.p, 'https://hearthcade.com', 'p1')).errors.some((e) => /publish must be an object/.test(e.message)));
   const c = await workspace({ 'index.html': html, 'main.js': main });
   const rc = await checkProject(c.env, c.p, 'https://hearthcade.com', 'p1');
-  assert.equal(rc.manifest.minify, undefined); assert.ok(!rc.warnings.some((x) => /debug source map/.test(x.message)));
+  // minifying is the default for a new version (audit 2026-12-06 F-04); "minify": false turns it off
+  assert.equal(rc.manifest.minify, true); assert.ok(!rc.warnings.some((x) => /debug source map/.test(x.message)));
+  const d = await workspace({ 'index.html': html, 'main.js': main, 'gcp.json': '{"publish":{"minify":false}}' });
+  assert.equal((await checkProject(d.env, d.p, 'https://hearthcade.com', 'p1')).manifest.minify, false);
 });
 
 test('inline source maps are named at deploy: cleaned for players, or to rebuild when an integrity hash pins the file', async () => {

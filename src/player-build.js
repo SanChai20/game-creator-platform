@@ -5,7 +5,8 @@
 //      sourcesContent is the original source, word for word. They stay in the version for the creator (pull_version) and
 //      are served in the preview to the game's owner only, for the browser's developer tools. Always on. A file that is
 //      only called .map (a tile map, game.map) is the game's own data and is served as before.
-//   2. With gcp.json "publish": { "minify": true }, the game's own JavaScript is minified for players. The version keeps
+//   2. The game's own JavaScript is minified for players: on for every version deployed since 2026-12-06 (audit F-04),
+//      off with gcp.json "publish": { "minify": false }; the deploy records the choice in the manifest. The version keeps
 //      the files as uploaded (pull_version, diff_versions, merges and the release checks see them); the minified copies
 //      sit beside it under pv/<project>/<version>/ and the game host serves them in their place. Verification plays the
 //      copies, so what is verified is what players get.
@@ -37,7 +38,8 @@ export const MAX_TOTAL = 4 * 1024 * 1024;     // what one version minifies at mo
 // phaser, babylon) and plain games are the creator's own code around a library, and are minified.
 const CODE_ENGINES = new Set(['custom', 'three', 'pixi', 'phaser', 'babylon']);
 
-/** Whether this version asks for minifying and can have it. */
+/** Whether this version is minified for players and can be (manifest.minify is recorded at deploy: true unless gcp.json
+    says "minify": false; older versions without it stay as they were). */
 export function wantsMinify(manifest) {
   return !!(manifest && manifest.minify === true && (!manifest.engine || CODE_ENGINES.has(manifest.engine.id)));
 }
@@ -656,8 +658,8 @@ export async function bytesOf(path, bytes, cap = MAX_SCAN_FILE) {
 
 /**
  * Makes the player copies of one version. read(path) gives a file's bytes (Uint8Array), write(path, bytes) stores a copy.
- * What changes is decided by planPlayerCopies, the same plan the static check reports. With minify (gcp.json
- * "publish": { "minify": true }): the game's own scripts get minified copies. Returns the copies made ({ path, size }),
+ * What changes is decided by planPlayerCopies, the same plan the static check reports. With minify (the default; gcp.json
+ * "publish": { "minify": false } turns it off): the game's own scripts get minified copies. Returns the copies made ({ path, size }),
  * the scripts not minified and why, the files players still get with an inline map (or that could not be checked) and
  * why, and the bytes saved.
  * @param {{ minify?: boolean, keep?: string[] | null }} [opts]
