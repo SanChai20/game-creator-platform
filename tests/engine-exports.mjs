@@ -1141,7 +1141,7 @@ test('the static check resolves against <base href> as the build does, and names
   // a loader that sets integrity at run time: warned, with publish.keep as the fix
   const c = await workspace({ 'index.html': `${head}<script src="main.js"></script>`, 'main.js': `${boot} const s = document.createElement("script"); s.integrity = "sha384-x";\n${map}\n` });
   const rc = await checkProject(c.env, c.p, 'https://hearthcade.com', 'p1');
-  assert.ok(rc.warnings.some((x) => /sets integrity hashes at run time/.test(x.message) && /publish/.test(x.hint)), JSON.stringify(rc.warnings.map((x) => x.message)));
+  assert.ok(rc.warnings.some((x) => /may set an integrity hash at run time/.test(x.message) && /publish/.test(x.hint)), JSON.stringify(rc.warnings.map((x) => x.message)));
   const d = await workspace({ 'index.html': `${head}<script src="main.js"></script>`, 'main.js': `${boot} const s = document.createElement("script"); s.integrity = "sha384-x";`, 'levels/1.js': 'var l1 = 1;', 'gcp.json': '{"publish":{"keep":["levels/*.js"]}}' });
   const rd = await checkProject(d.env, d.p, 'https://hearthcade.com', 'p1');
   assert.deepEqual(rd.manifest.keep, ['levels/*.js']);
@@ -1151,7 +1151,7 @@ test('the static check resolves against <base href> as the build does, and names
   const e = await workspace({ 'index.html': `${head}<script src="main.js"></script>`, 'main.js': `${boot} const s = document.createElement("script"); s.integrity = "sha384-x";`, 'levels/1.js': 'var l1 = 1;', 'gcp.json': '{"publish":{"keep":["levels/*.js","level/*.js"]}}' });
   const re = await checkProject(e.env, e.p, 'https://hearthcade.com', 'p1');
   assert.ok(re.errors.some((x) => /publish\.keep/.test(x.message) && /"level\/\*\.js"/.test(x.message) && !/"levels\/\*\.js"/.test(x.message)), JSON.stringify(re.errors));
-  assert.ok(re.warnings.some((x) => /sets integrity hashes at run time/.test(x.message)));
+  assert.ok(re.warnings.some((x) => /may set an integrity hash at run time/.test(x.message)));
 });
 
 test('the static check reports a page whose only map is in a data: script, and resolves an inline module against <base>', async () => {

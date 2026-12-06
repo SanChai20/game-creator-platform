@@ -457,16 +457,21 @@ test('the version lists every file left with a map, past five hundred', async ()
   assert.equal(left[500].path, 'levels/500.js');
 });
 
-test('an explicit integrity set counts however the element was made; game numbers do not, whatever else the game fetches', async () => {
+test('only a provably constant integrity is safe: any other set counts however the element or value was made', async () => {
   const set = 'tag.setAttribute("integrity", "sha384-x"); tag.src = "levels/1.js"; document.body.append(tag);';
   assert.equal(setsIntegrityAtRunTime('const tag = document.getElementById("t").content.firstElementChild.cloneNode();' + set), true);
   assert.equal(setsIntegrityAtRunTime('const tag = document.createElementNS("http://www.w3.org/1999/xhtml", "script");' + set), true);
   assert.equal(setsIntegrityAtRunTime('export function pin(tag, h) { tag.integrity = h; }'), true);
-  // numbers worked out through the file's constants, with an unrelated request in the same file
-  assert.equal(setsIntegrityAtRunTime('const spawnStats = { initialHP: 90 }; const hull = { integrity: spawnStats.initialHP }; fetch("text.json");'), false);
-  assert.equal(setsIntegrityAtRunTime('const max = 90; const hull = { integrity: max }; hull.integrity = max - 1;'), false);
+  // only a constant number or flag, or arithmetic, is provably not a hash: a variable may hold one however it is set
+  assert.equal(setsIntegrityAtRunTime('const hull = { integrity: 90 }; hull.integrity = hull.integrity - dmg; hull.integrity -= 5; fetch("text.json");'), false);
+  assert.equal(setsIntegrityAtRunTime('const spawnStats = { initialHP: 90 }; const hull = { integrity: spawnStats.initialHP };'), true);
+  assert.equal(setsIntegrityAtRunTime('const hull = { integrity: "intact" };'), true);
+  assert.equal(setsIntegrityAtRunTime('let c; c = "sha384-x"; tag.integrity = c;'), true);
+  assert.equal(setsIntegrityAtRunTime('function levelOptions(c) { return { integrity: c }; }'), true);
+  assert.equal(setsIntegrityAtRunTime('show("Hull integrity: " + hull.integrity); let integrity = 100; integrity -= 5;'), false);
+  assert.equal(setsIntegrityAtRunTime('const attrs = [["integrity", h]];'), true);
   assert.equal(setsIntegrityAtRunTime('var a = 1;'), false);
-  const { files, read } = project({ 'index.html': '<script src="ship.js"></script><script src="lang.js"></script><script src="levels/1.js"></script>', 'ship.js': 'const spawnStats = { initialHP: 90 }; const hull = { integrity: spawnStats.initialHP };', 'lang.js': 'fetch("text.json").then((r) => r.json());', 'levels/1.js': 'var l = 1;' + MAP });
+  const { files, read } = project({ 'index.html': '<script src="ship.js"></script><script src="lang.js"></script><script src="levels/1.js"></script>', 'ship.js': 'const hull = { integrity: 90 }; hull.integrity -= 5;', 'lang.js': 'fetch("text.json").then((r) => r.json());', 'levels/1.js': 'var l = 1;' + MAP });
   const r = await buildPlayerCopies(files, read, async () => {}, { minify: false });
   assert.equal(r.runtimeIntegrity, undefined);
   assert.deepEqual(r.made.map((m) => m.path), ['levels/1.js']);
@@ -479,4 +484,23 @@ test('integrity hashes on tags inside an iframe srcdoc page pin their files, fro
   const { files, read } = project({ 'index.html': page, 'game/levels/1.js': 'var l = 1;' + MAP });
   const r = await buildPlayerCopies(files, read, async () => { throw new Error('nothing is written'); }, { minify: false });
   assert.match(r.kept.find((k) => k.path === 'game/levels/1.js').why, /integrity hash/);
+});
+
+test('a string game field named integrity keeps the bytes and says where, so the creator can rename it', async () => {
+  const { files, read } = project({ 'index.html': '<script src="ship.js"></script><script src="levels/1.js"></script>', 'ship.js': 'const hull = {\n  integrity: "intact" };', 'levels/1.js': 'var l = 1;' + MAP });
+  const r = await buildPlayerCopies(files, read, async () => { throw new Error('nothing is written'); }, { minify: false });
+  assert.equal(r.runtimeIntegrity, 'ship.js');
+  assert.match(r.kept.find((k) => k.path === 'levels/1.js').why, /ship\.js \(line 2\).*integrity: "intact".*another name/);
+});
+
+test('srcdoc pages nested deeper than the build reads keep every file as uploaded', async () => {
+  const esc = (s) => s.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
+  const nest = (n) => { let inside = '<script src="levels/1.js" integrity="sha384-x"></script>'; for (let i = 0; i < n; i++) inside = `<iframe srcdoc="${esc(inside)}"></iframe>`; return inside; };
+  const { MAX_FRAME_DEPTH } = await import('../src/player-build.js');
+  for (const [depth, deep] of [[MAX_FRAME_DEPTH, false], [MAX_FRAME_DEPTH + 1, true]]) {
+    const { files, read } = project({ 'index.html': nest(depth), 'levels/1.js': 'var l = 1;' + MAP });
+    const r = await buildPlayerCopies(files, read, async () => { throw new Error('nothing is written'); }, { minify: false });
+    const why = r.kept.find((k) => k.path === 'levels/1.js').why;
+    assert.match(why, deep ? /more than \d+ deep/ : /integrity hash/, `${depth}: ${why}`);
+  }
 });
