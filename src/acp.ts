@@ -173,6 +173,8 @@ export const ISSUE_SETTLE_MS = 30 * 60_000;
 /** A record marked 'none' is still looked at again this often, for as long as it is kept (30 days, acpCleanupStmts):
  *  a grant that only becomes visible after a long outage of the grant store is revoked then. */
 export const NONE_RECHECK_MS = 6 * 3600_000;
+/** How long after a recheck takes a record cleanup leaves it alone (far longer than a scheduled run may last). */
+export const RECHECK_INFLIGHT_MS = 60 * 60_000;
 /**
  * The scheduler takes over a registration that did not finish (or a revoke that failed before) and revokes its access:
  * the grant it names, or, if the registration never got to record it, the account's grants issued under its id. The
@@ -183,7 +185,7 @@ export const NONE_RECHECK_MS = 6 * 3600_000;
  */
 export async function revokeIssue(env: Env, id: string, t = now()): Promise<'revoked' | 'waiting' | 'none' | 'failed' | null> {
   // a 'none' record keeps its state and is only rescheduled: it is looked at again every NONE_RECHECK_MS while it is kept
-  const row = await env.DB.prepare(`UPDATE acp_grant_issues SET state = CASE state WHEN 'none' THEN 'none' ELSE 'revoking' END, attempts = attempts + 1,
+  const row = await env.DB.prepare(`UPDATE acp_grant_issues SET state = CASE state WHEN 'none' THEN 'none' ELSE 'revoking' END, attempts = attempts + 1, claimed_at = ?1,
     next_at = ?1 + CASE state WHEN 'none' THEN ?3 ELSE MIN(3600000, 60000 * (1 << MIN(attempts, 6))) END
     WHERE id = ?2 AND state IN ('issuing', 'revoking', 'none') AND next_at <= ?1 RETURNING user_id, bridge_id, grant_id, created_at, attempts, state`).bind(t, id, NONE_RECHECK_MS).first<{ user_id: string; bridge_id: string; grant_id: string | null; created_at: number; attempts: number; state: string }>();
   if (!row) return null;
@@ -210,7 +212,14 @@ export async function revokeIssue(env: Env, id: string, t = now()): Promise<'rev
         }
         cursor = res.cursor;
       } while (cursor);
-    } catch { return 'failed'; }
+    } catch {
+      // the lookup failed: a 'none' record becomes awaiting again, on the short backoff and out of cleanup's reach,
+      // so an unfinished recheck at the end of retention is never dropped (put back if cleanup took it meanwhile)
+      if (row.state === 'none' && !found.length) await env.DB.prepare(`INSERT INTO acp_grant_issues (id, user_id, bridge_id, state, attempts, next_at, created_at, claimed_at)
+        VALUES (?1, ?2, ?3, 'revoking', ?4, ?5 + 60000, ?6, ?5)
+        ON CONFLICT(id) DO UPDATE SET state = 'revoking', done_at = NULL, next_at = excluded.next_at WHERE acp_grant_issues.state = 'none'`).bind(id, row.user_id, row.bridge_id, row.attempts, t, row.created_at).run();
+      return 'failed';
+    }
   }
   if (found.length) {
     try { for (const g of found) await grantApi(env).revokeGrant(g, row.user_id); }
@@ -526,7 +535,8 @@ export const acpCleanupStmts = (env: Env, t: number) => [
     AND NOT EXISTS (SELECT 1 FROM acp_bridges b WHERE b.link_id = acp_links.id AND b.grant_id IS NOT NULL AND b.grant_revoked_at IS NULL)`).bind(t - 30 * 86400_000),
   env.DB.prepare('DELETE FROM acp_bridges WHERE stopped_at IS NOT NULL AND stopped_at < ? AND (grant_id IS NULL OR grant_revoked_at IS NOT NULL)').bind(t - 30 * 86400_000),
   // grant issues: only finished ones (confirmed revoked, or none issued), a month on
-  env.DB.prepare("DELETE FROM acp_grant_issues WHERE state IN ('revoked', 'none') AND done_at < ?").bind(t - 30 * 86400_000),
+  // (never one a recheck took in the last RECHECK_INFLIGHT_MS: it may still be running)
+  env.DB.prepare("DELETE FROM acp_grant_issues WHERE state IN ('revoked', 'none') AND done_at < ?1 AND (claimed_at IS NULL OR claimed_at < ?2)").bind(t - 30 * 86400_000, t - RECHECK_INFLIGHT_MS),
 ];
 
 // ----- the relay ---------------------------------------------------------------------------------------------------------
