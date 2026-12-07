@@ -1621,3 +1621,26 @@ test('migration stage 7: HearthCade\'s game tools are the hearthcade-games plugi
   assert.doesNotMatch(p.systemPrompt.content[0].text, /"hearthcade" MCP server/);
   assert.match(p.systemPrompt.content[0].text, /HearthCade workbench/, 'the rest stays');
 });
+
+test('migration stage 8: with every official feature off, the workbench is a plain chat host', async () => {
+  const { BUILTIN_PLUGINS } = await import('../src/acp-builtin-plugins.ts');
+  const carriers = BUILTIN_PLUGINS.filter((p) => p.contributes.features?.length);
+  assert.deepEqual(carriers.map((p) => p.contributes.features[0]).sort(), [...P.FEATURES].sort(), 'every feature has its official plugin');
+  const off = carriers.map((p) => ({ plugin: p.id, entry: null, place: null, on: false }));
+  assert.deepEqual(P.agentPlugins(BUILTIN_PLUGINS, off, 'f', null).featuresOff.sort(), [...P.FEATURES].sort());
+  // what is left in the right rail is the plugins' slots and Environment
+  assert.deepEqual(P.RAIL_SECTIONS.filter((x) => !P.RAIL_OWNER[x]), ['env', 'views', 'sidelinks']);
+  // the bridge: no game tools, no MCP servers of the workbench, no files, no team tools
+  const { BridgeCore, FILES_OFF } = await import('../acp-bridge/core.mjs');
+  const userMcp = { file: 'x', key: 'a', view: () => ({ servers: [] }), forAgent: () => [{ name: 'mine', command: 'node', args: [], env: [] }], apply: () => {} };
+  const core = new BridgeCore({ agent: { id: 'a', name: 'A', command: 'x' }, cwd: '/tmp', userMcp, send: () => {} });
+  core.mcp = { stdio: { command: 'node', args: ['x'], env: [] } };
+  core.onView({ type: 'team_state', plugins: { off: [], remote: [], views: [], featuresOff: [...P.FEATURES] } });
+  const names = core.withPlatform({}).mcpServers.map((x) => x.name);
+  assert.ok(!names.includes('hearthcade') && !names.includes('mine'), names.join());
+  assert.ok(FILES_OFF);
+  // the management buttons are the workbench's own, outside every rail and layout
+  const wb = readFileSync(new URL('../web/src/pages/Workbench.tsx', import.meta.url), 'utf8');
+  assert.match(wb, /<FootMcp b=\{b\} \/><PluginsButton /);
+  assert.doesNotMatch(wb, /slot\('(plugins|mcp)'/);
+});
