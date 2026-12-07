@@ -51,3 +51,20 @@ templates, so they follow the account and go with it when it is deleted. Page op
 'install' | 'uninstall' | 'switch' | 'board' | 'list' }`, answered with `plugin_reply`. Tests: `tests/acp-plugins.mjs`.
 
 An example manifest is in `tests/acp-plugins.mjs` (`manifest()`).
+
+## Phase 3: cards, agents, themes (live)
+
+- **Cards.** A plugin declares `cards: [{ "id": "sheet-preview", "tool": "<its server>.<tool>" }]` (permission `cards`).
+  When that tool's call finishes, the page reads the card from the result's `_meta.hearthcade.card` (or
+  `structuredContent.hearthcade_card`) and draws it under the call with the page's own pieces, labelled with the
+  plugin's name: a title, up to 20 label/value fields, a table (8 columns, 50 rows), a progress bar (0..1), an image
+  that is a relative path in the game's folder (opened read-only like any file the agent names), and up to 3 actions.
+  An action only puts its text in the message box; it never sends, answers a permission request or approves anything.
+  No HTML, script or style is ever drawn (`cleanCard` in `src/acp-plugin-core.ts`). A card is on per account or folder.
+- **Agents.** `agents` entries (permission `agents:local`, tier 3) are confirmed in the terminal like any command.
+  The folder's workbench reports which are confirmed; Add an agent lists them under "From plugins on <host>", and
+  starting one sends only `plugin:<plugin>.<agent>`. The bridge (2.11.0) looks it up among its own confirmed entries
+  and refuses anything else. A terminal can start one too: `hearthcade-acp plugin:<plugin>.<agent>`.
+- **Themes.** `themes: [{ "id", "name", "colors": { accent, canvas, side, nightAccent, nightCanvas, nightSide } }]`,
+  each `#rrggbb`. Colours only: the creator picks one with "Use this theme" (kept in this browser) and the workbench
+  takes its accent, canvas and side panel colours, day ones by day and night ones at night.

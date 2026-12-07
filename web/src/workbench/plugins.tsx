@@ -5,12 +5,14 @@
 // The page only ever sends a plugin's data. Whatever a plugin would run on a computer (a tool server started by a
 // command, an agent command, a hook script) is shown by name as "install on your computer": a page never makes a
 // computer run anything, and the hub keeps no command.
-import { useRef, useState } from 'react';
+import { useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { locale, t, useApp } from '../lib';
 import { Badge, Button, Code, Notice, Switch } from '../ui';
 import BRIDGE_PKG from '../../../acp-bridge/package.json';
 import { checkPlugin, installPlugin, switchPlugin, uninstallPlugin, usePluginContributions, usePlugins, type BridgeState, type ManifestDiff, type Plugin, type PluginCheck } from './store';
-import { isOn, templateEntry, txt as txtOf, type Permission, type Txt } from '../../../src/acp-plugin-core';
+import { cleanCard, isOn, templateEntry, txt as txtOf, type Card as PluginCardData, type Contributions, type Permission, type Txt } from '../../../src/acp-plugin-core';
+import { FileOpen } from './files';
+import type { ToolCall } from './store';
 
 /** The kind a plugin file carries (src/acp-plugins.ts PLUGIN_KIND). */
 const KIND = 'hearthcade-plugin';
@@ -43,7 +45,7 @@ function rowsOf(p: Plugin): { entry: string; kind: string; label: string; detail
     ...c.boardTemplates.map((x) => ({ entry: 'boardTemplates ' + x.id, kind: 'boardTemplates', label: tx(x.name), detail: [...x.contracts.map((y) => y.key), ...(x.criteria.length ? [t('{n} acceptance criteria', '{n} 条验收标准', { n: x.criteria.length })] : [])].join(' · ') })),
     ...c.limitPresets.map((x) => ({ entry: 'limitPresets ' + x.id, kind: 'limitPresets', label: tx(x.name), detail: limitsLine(x.limits) })),
     ...c.commands.map((x) => ({ entry: 'commands ' + x.id, kind: 'commands', label: '/' + x.id, detail: tx(x.description) || tx(x.title) })),
-    ...p.pending.filter((x) => x.kind === 'mcpServers' || x.kind === 'agents' || x.kind === 'hooks').map((x) => ({ entry: `${x.kind} ${x.name}`, kind: x.kind, label: x.title || x.name, detail: x.url || (x.on ? t('on {event}', '在 {event} 时', { event: x.on }) : ''), tier: x.tier })),
+    ...p.pending.map((x) => ({ entry: `${x.kind} ${x.name}`, kind: x.kind, label: x.title || x.name, detail: x.url || (x.on ? t('on {event}', '在 {event} 时', { event: x.on }) : x.tool ? t('Draws the results of {tool}', '显示 {tool} 的结果', { tool: x.tool }) : ''), tier: x.tier })),
     ...(c.briefing ? [{ entry: 'briefing', kind: 'briefing', label: c.briefing.to === 'lead' ? t('To the lead', '给主导') : c.briefing.to === 'members' ? t('To the members', '给成员') : t('To every agent', '给所有智能体'), detail: tx(c.briefing.text) }] : []),
   ];
 }
@@ -181,6 +183,7 @@ export function PluginManager({ place, folder, member, b }: { place: string | nu
                         <div className="wb-plg-entry-main">
                           <span className="fs-sm"><Badge>{KIND_TEXT()[r.kind]}</Badge> {r.label}{r.tier === 3 && b && (confirmedHere(p.id, r.entry) ? <Badge tone="good">{t('Confirmed on {host}', '已在 {host} 上确认', { host: b.info.host || t('this computer', '这台电脑') })}</Badge> : <Badge tone="warn">{t('Not confirmed on {host}', '未在 {host} 上确认', { host: b.info.host || t('this computer', '这台电脑') })}</Badge>)}</span>
                           {r.detail && <small className="dim clip2">{r.detail}</small>}
+                          {r.kind === 'themes' && on && <ThemeUse plugin={p.id} id={r.entry.slice(7)} />}
                           {/* tools go to one agent or not, from the agent this panel was opened from */}
                           {r.kind === 'mcpServers' && place && member && on && (
                             <label className="row s fs-xs"><Switch checked={isOn(switches, p.id, r.entry, place, member)} disabled={busy === `${p.id}|${r.entry}|${place}|${member}`} onChange={(e) => void flip(p.id, r.entry, place, e.target.checked, member)} />{t('For this agent', '给这个智能体')}</label>
@@ -290,4 +293,118 @@ export function fillCommand(prompt: string, selection: string): { text: string; 
 export function usePluginRoles(place: string | null) {
   const c = usePluginContributions(place);
   return c.roles.map((r) => ({ id: r.key, name: tx(r.name), role: tx(r.role), readonly: r.readonly, scope: r.scope, from: r.pluginName }));
+}
+
+// ----- cards (phase 3) --------------------------------------------------------------------------------------------------
+/** The server and tool a call names, in the spellings agents use: "mcp__srv__tool", "srv: tool", "srv.tool", "srv-tool: tool". */
+export function callTool(c: ToolCall): { server: string; tool: string } | null {
+  const title = (c.title || '').trim();
+  const mcp = title.match(/^mcp__([\w-]+)__([\w-]+)$/);
+  if (mcp) return { server: mcp[1], tool: mcp[2] };
+  const m = title.match(/^([\w@/-]+?)(?:[-_.]([\w.-]+))?:\s*([\w.-]+)$/);
+  if (m && (!m[2] || m[2] === m[3])) return { server: m[1], tool: m[3] };
+  const dot = title.match(/^([\w-]+)\.([\w-]+)$/);
+  if (dot) return { server: dot[1], tool: dot[2] };
+  return null;
+}
+const dig = (x: any, ...path: string[]) => path.reduce((v, k) => (v && typeof v === 'object' ? v[k] : undefined), x);
+/** The card a plugin's finished tool call brings, cleaned to the shapes the page draws, with the plugin that drew it.
+ *  Only a tool the plugin declared a card for (and that is switched on here) draws one. */
+export function cardOf(c: ToolCall, cards: Contributions['cards']): { card: PluginCardData; plugin: string } | null {
+  if (!cards.length || c.status !== 'completed') return null;
+  const at = callTool(c);
+  if (!at) return null;
+  const decl = cards.find((x) => x.tool === at.tool && x.server === at.server);
+  if (!decl) return null;
+  const raw = dig(c.meta, 'hearthcade', 'card') ?? dig(c.rawOutput, '_meta', 'hearthcade', 'card') ?? dig(c.rawOutput, 'structuredContent', 'hearthcade_card');
+  const card = cleanCard(raw);
+  return card ? { card, plugin: decl.pluginName } : null;
+}
+
+/** A plugin's card, drawn with the page's own pieces. Its buttons only put text in the message box. */
+export function PluginCard({ card, plugin, onAction }: { card: PluginCardData; plugin: string; onAction?: (text: string) => void }) {
+  return (
+    <div className="surface-sub wb-plg-card">
+      <div className="wb-plg-card-h">{card.title && <b className="clip">{card.title}</b>}<span className="grow" /><Badge>{plugin}</Badge></div>
+      {card.progress !== null && <div className="wb-plg-bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(card.progress * 100)}><span style={{ width: `${card.progress * 100}%` }} /></div>}
+      {card.fields.length > 0 && <dl className="wb-plg-fields">{card.fields.map((f, i) => <div key={i}><dt>{f.label}</dt><dd>{f.value}</dd></div>)}</dl>}
+      {card.table && (
+        <div className="wb-plg-table"><table>
+          <thead><tr>{card.table.columns.map((c, i) => <th key={i}>{c}</th>)}</tr></thead>
+          <tbody>{card.table.rows.map((r, i) => <tr key={i}>{r.map((v, j) => <td key={j}>{v}</td>)}</tr>)}</tbody>
+        </table></div>
+      )}
+      {card.image && <FileOpen path={card.image} className="wb-chip mono">{card.image}</FileOpen>}
+      {card.actions.length > 0 && onAction && (
+        <div className="row wb-plg-acts">{card.actions.map((a, i) => <Button key={i} size="sm" onClick={() => onAction(a.text)} title={t('Puts this text in the message box', '把这段文字放进输入框')}>{a.label}</Button>)}</div>
+      )}
+    </div>
+  );
+}
+
+// ----- themes (phase 3) -------------------------------------------------------------------------------------------------
+/** The plugin theme the creator picked, on this browser: "<plugin> <theme>", or none. */
+const THEME_KEY = 'wb.plugin-theme';
+const themeSubs = new Set<() => void>();
+const readTheme = () => { try { return localStorage.getItem(THEME_KEY) || ''; } catch { return ''; } };
+function setTheme(v: string) { try { if (v) localStorage.setItem(THEME_KEY, v); else localStorage.removeItem(THEME_KEY); } catch { /* private */ } themeSubs.forEach((f) => f()); }
+const useThemeChoice = () => useSyncExternalStore((f) => { themeSubs.add(f); return () => { themeSubs.delete(f); }; }, readTheme, () => '');
+
+function ThemeUse({ plugin, id }: { plugin: string; id: string }) {
+  const cur = useThemeChoice(), me = `${plugin} ${id}`;
+  return (
+    <span className="row s">
+      {cur === me
+        ? <><Badge tone="good">{t('In use', '使用中')}</Badge><Button size="sm" variant="ghost" onClick={() => setTheme('')}>{t('Stop using', '停用')}</Button></>
+        : <Button size="sm" onClick={() => setTheme(me)}>{t('Use this theme', '使用这个主题')}</Button>}
+    </span>
+  );
+}
+
+const rgbOf = (hex: string) => { const n = parseInt(hex.length === 4 ? hex.slice(1).split('').map((c) => c + c).join('') : hex.slice(1, 7), 16); return `${(n >> 16) & 255} ${(n >> 8) & 255} ${n & 255}`; };
+/** The picked theme's colours on the workbench, as classes and variables (workbench.css "plugin themes"). Only colours:
+ *  a theme can't change layout, text or anything else. Day colours apply in the day theme, night colours at night. */
+export function usePluginTheme(place: string | null): { className: string; style: CSSProperties } {
+  const cur = useThemeChoice(), themes = usePluginContributions(place).themes;
+  const th = cur ? themes.find((x) => `${x.plugin} ${x.id}` === cur) : undefined;
+  if (!th) return { className: '', style: {} };
+  const c = th.colors, cls: string[] = [], st: Record<string, string> = {};
+  const put = (tok: string, name: string, rgb?: boolean) => { if (!c[tok]) return; cls.push('pt-' + name); st['--pt-' + name] = c[tok]; if (rgb) st['--pt-' + name + '-rgb'] = rgbOf(c[tok]); };
+  put('accent', 'accent', true); put('canvas', 'canvas'); put('side', 'side');
+  put('nightAccent', 'accent-n', true); put('nightCanvas', 'canvas-n'); put('nightSide', 'side-n');
+  return { className: cls.map((x) => ' ' + x).join(''), style: st as CSSProperties };
+}
+
+// ----- agents (phase 3) -------------------------------------------------------------------------------------------------
+/** The plugin agents a folder's workbench can start: confirmed in that computer's terminal, and switched on here.
+ *  The page sends only the agent's name ("plugin:<plugin>.<agent>"); the computer runs what its terminal confirmed. */
+export function pluginAgentsOf(b: BridgeState | undefined, plugins: Plugin[], switches: Parameters<typeof isOn>[0], place: string | null): { id: string; name: string; plugin: string }[] {
+  if (!b?.info.plugins) return [];
+  const out: { id: string; name: string; plugin: string }[] = [];
+  for (const x of b.info.plugins) {
+    const p = plugins.find((y) => y.id === x.id);
+    for (const e of x.entries) {
+      if (!e.startsWith('agents ')) continue;
+      const name = e.slice(7);
+      if (p && !isOn(switches, p.id, e, place)) continue;
+      out.push({ id: `plugin:${x.id}.${name}`, name: p?.pending.find((y) => y.kind === 'agents' && y.name === name)?.title || name, plugin: p?.name || x.id });
+    }
+  }
+  return out;
+}
+export function PluginAgents({ b, place, onStart, busy }: { b: BridgeState | undefined; place: string | null; onStart: (id: string, name: string) => void; busy: boolean }) {
+  const { plugins, switches } = usePlugins();
+  const list = pluginAgentsOf(b, plugins, switches, place);
+  if (!list.length) return null;
+  return (
+    <div className="stack s">
+      <span className="fs-sm dim">{t('From plugins on {host}', '来自 {host} 上的插件', { host: b?.info.host || t('this computer', '这台电脑') })}</span>
+      {list.map((a) => (
+        <div key={a.id} className="surface-sub wb-plg-agent">
+          <span className="grow clip"><b>{a.name}</b> <Badge>{a.plugin}</Badge></span>
+          <Button size="sm" onClick={() => onStart(a.id, a.name)} disabled={busy}>{t('Start {name}', '启动 {name}', { name: a.name })}</Button>
+        </div>
+      ))}
+    </div>
+  );
 }

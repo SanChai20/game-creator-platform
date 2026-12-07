@@ -143,6 +143,9 @@ export type From<T> = T & { plugin: string; pluginName: string; key: string };
 export interface Contributions {
   roles: From<PluginRole>[]; teamTemplates: From<PluginTemplate>[]; boardTemplates: From<PluginBoard>[];
   limitPresets: From<PluginLimits>[]; commands: From<PluginCommand>[]; briefing: From<PluginBriefing>[];
+  /** The tools whose results the page draws as the plugin's cards: the MCP server's name as agents get it and the tool. */
+  cards: From<{ id: string; server: string; tool: string }>[];
+  themes: From<{ id: string; name: string; colors: Record<string, string> }>[];
 }
 /**
  * What the plugins switched on in a place bring there (place null: on the account as a whole). Plugins in install
@@ -150,7 +153,7 @@ export interface Contributions {
  * which is how the rest of the workbench refers to it (a member's preset is the key of the role it started from).
  */
 export function contributionsFor(plugins: Plugin[], switches: Switch[], place: string | null): Contributions {
-  const out: Contributions = { roles: [], teamTemplates: [], boardTemplates: [], limitPresets: [], commands: [], briefing: [] };
+  const out: Contributions = { roles: [], teamTemplates: [], boardTemplates: [], limitPresets: [], commands: [], briefing: [], cards: [], themes: [] };
   const on = plugins.filter((p) => isOn(switches, p.id, null, place)).slice(0, MAX_ENABLED_PER_PLACE);
   for (const p of on) {
     const tag = <T extends object>(x: T, eid: string): From<T> => ({ ...x, plugin: p.id, pluginName: p.name, key: `${p.id}.${eid}` });
@@ -161,6 +164,13 @@ export function contributionsFor(plugins: Plugin[], switches: Switch[], place: s
     for (const x of c.limitPresets) if (isOn(switches, p.id, 'limitPresets ' + x.id, place)) out.limitPresets.push(tag(x, x.id));
     for (const x of c.commands) if (isOn(switches, p.id, 'commands ' + x.id, place)) out.commands.push(tag(x, x.id));
     if (c.briefing && isOn(switches, p.id, 'briefing', place)) out.briefing.push(tag(c.briefing, 'briefing'));
+    for (const x of p.pending) {
+      if (x.kind === 'cards' && x.tool && isOn(switches, p.id, 'cards ' + x.name, place)) {
+        const [srv, tool] = x.tool.split('.');
+        out.cards.push(tag({ id: x.name, server: pluginServerName(p.id, srv), tool }, x.name));
+      }
+      if (x.kind === 'themes' && x.colors && isOn(switches, p.id, 'themes ' + x.name, place)) out.themes.push(tag({ id: x.name, name: x.title || x.name, colors: x.colors }, x.name));
+    }
   }
   return out;
 }
@@ -175,3 +185,55 @@ export function guidanceFor(c: Contributions, role: 'lead' | 'member'): { plugin
     .map((b) => ({ plugin: b.plugin, name: b.pluginName, text: [b.text.en, b.text.zh].filter(Boolean).join('\n\n').slice(0, MAX_BRIEFING * 2) }));
 }
 
+
+/** The name a plugin's tool server goes by where agents get it (acp-bridge/plugins.mjs prefixed). */
+export const pluginServerName = (plugin: string, server: string) => `${plugin}_${server}`.slice(0, 40);
+
+// ----- themes ---------------------------------------------------------------------------------------------------------
+/** The colour tokens a theme may set: the workbench's accent and its canvas and side panels, for day and night. Only
+ *  colours: a theme cannot change layout, fonts or anything else. */
+export const THEME_TOKENS = ['accent', 'canvas', 'side', 'nightAccent', 'nightCanvas', 'nightSide'] as const;
+export const HEX = /^#[0-9a-fA-F]{6}$/;
+export function cleanColors(raw: unknown): Record<string, string> | null {
+  if (!isObj(raw)) return null;
+  const out: Record<string, string> = {};
+  for (const k of THEME_TOKENS) if (typeof raw[k] === 'string' && HEX.test(raw[k])) out[k] = raw[k].toLowerCase();
+  return Object.keys(out).length ? out : null;
+}
+
+// ----- cards ------------------------------------------------------------------------------------------------------------
+/**
+ * A card a plugin's tool returns with its result (`_meta.hearthcade.card`), as the page may draw it: text only, in the
+ * fixed shapes below, each with its limits. Anything else is dropped; null when nothing is left. The page draws it with
+ * its own components (no HTML, no script, no style), labelled with the plugin's name; an action only fills the message
+ * box, never sends, answers a permission request, approves or starts anything.
+ */
+export interface Card {
+  title: string;
+  fields: { label: string; value: string }[];
+  table: { columns: string[]; rows: string[][] } | null;
+  /** A file of the game's folder, opened read-only like any file the agent names. */
+  image: string | null;
+  progress: number | null;
+  actions: { label: string; text: string }[];
+}
+const line = (x: unknown, max: number) => (typeof x === 'string' || typeof x === 'number' ? String(x).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) : '');
+export function cleanCard(raw: unknown): Card | null {
+  if (!isObj(raw)) return null;
+  const fields = (Array.isArray(raw.fields) ? raw.fields : []).filter(isObj).map((f: any) => ({ label: line(f.label, 60), value: line(f.value, 300) })).filter((f: { label: string; value: string }) => f.label || f.value).slice(0, 20);
+  let table: Card['table'] = null;
+  if (isObj(raw.table) && Array.isArray(raw.table.columns)) {
+    const columns = raw.table.columns.slice(0, 8).map((c: unknown) => line(c, 60));
+    const rows = (Array.isArray(raw.table.rows) ? raw.table.rows : []).filter(Array.isArray).slice(0, 50).map((r: unknown[]) => columns.map((_: string, i: number) => line(r[i], 200)));
+    if (columns.length) table = { columns, rows };
+  }
+  const img = typeof raw.image === 'string' ? raw.image : isObj(raw.image) && typeof raw.image.path === 'string' ? raw.image.path : '';
+  const path = img.replace(/\\/g, '/').trim();
+  const image = path && !path.startsWith('/') && !/^[a-z]:/i.test(path) && !path.split('/').includes('..') && !/^[a-z]+:/i.test(path) && path.length <= 300 ? path : null;
+  const pr = Number(raw.progress);
+  const progress = raw.progress !== undefined && Number.isFinite(pr) ? Math.max(0, Math.min(1, pr)) : null;
+  const actions = (Array.isArray(raw.actions) ? raw.actions : []).filter(isObj).map((a: any) => ({ label: line(a.label, 40), text: typeof a.text === 'string' ? a.text.replace(/\r\n?/g, '\n').slice(0, 2000) : '' })).filter((a: { label: string; text: string }) => a.label && a.text).slice(0, 3);
+  const title = line(raw.title, 80);
+  if (!title && !fields.length && !table && !image && progress === null && !actions.length) return null;
+  return { title, fields, table, image, progress, actions };
+}

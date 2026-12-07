@@ -206,8 +206,9 @@ test('the bridge with no agent: asks for no access of its own and says so in its
   assert.match(hub, /if \(p\.starter === true\) \{[\s\S]{0,300}claim\('Workbench'\)/);
   assert.match(hub, /claimRunStmt = [\s\S]{0,200}INSERT INTO acp_bridges \(id, link_id, user_id, grant_id, agent, cwd, created_at\)\s+SELECT \?1, \?2, \?3, NULL, \?4/);
   assert.match(hub, /if \(t\.starter \?\? meta\.starter === true\) \{ for \(const k of \['agent', 'agentId', 'child', 'team', 'ready', 'instance'\]\) delete safe\[k\]/);
-  // still only agents from the list start from the page
-  assert.match(bin, /const e = findAgent\(CATALOG, String\(m\.agentId \|\| ''\)\);\s+if \(!e\) return reply\(false/);
+  // still only agents from the list, or a plugin agent this computer's terminal confirmed, start from the page
+  assert.match(bin, /const pa = want0\.startsWith\('plugin:'\) \? localPlugins\.agents\(\)\.find\(\(x\) => x\.id === want0\) : null;/);
+  assert.match(bin, /const e = pa \? \{ id: pa\.id, name: pa\.name \} : findAgent\(CATALOG, want0\);\s+if \(!e\) return reply\(false/);
 });
 
 test('the bridge\'s connection (V2 Task 1.6, source checks): reports come back through resync, not the outbox; the meta follows being let in', () => {

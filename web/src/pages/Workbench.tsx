@@ -17,7 +17,7 @@ import { useFillWindow } from '../chromeless';
 import { LangPicker, ThemeSwitch } from '../prefs-ui';
 import { PreviewPane } from '../workbench/preview';
 import { McpEditor, McpPanel, useMcpSignInReturn } from '../workbench/mcp';
-import { fillCommand, PluginManager, PluginsPanel, tx, usePluginRoles } from '../workbench/plugins';
+import { cardOf, fillCommand, PluginAgents, PluginCard, PluginManager, PluginsPanel, tx, usePluginRoles, usePluginTheme } from '../workbench/plugins';
 import { startLine, TeamTemplates, usePrefs } from '../workbench/templates';
 import { useSiteUpdate } from '../workbench/fresh';
 import { RecruitButton, RecruitCard, RecruitEmptyRow, RecruitTab, RecruitWelcome, askRecruit, canRecruit, leadOf, recruitPrompt, recruitTipDone, updateHint, useBenchEvents, useRecruitAsks } from '../workbench/recruit';
@@ -706,6 +706,7 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
   };
 
   const side = useWidth('wb.side.w', 250, 200, 420), railW = useWidth('wb.rail.w', 290, 240, 480);
+  const ptheme = usePluginTheme(placeOf(b));
 
   const choose = (id: string) => { setSel(id); setSid(''); setDrawer(false); };
   // the recruit card's links: a member's conversation, the folder's templates panel
@@ -733,8 +734,8 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
   const row = (m: TeamMember, team: Team) => { const x = bridges.find((y) => y.info.id === m.bridge)!; return <AgentRow key={x.info.id} x={x} team={team} m={m} on={x === b} onClick={() => choose(x.info.id)} lead={m.key === team.lead} />; };
 
   return (
-    <div ref={benchRef} className={`wb${rail ? ' rail-open' : ''}${sideOff ? ' side-off' : ''}${railOff ? ' rail-off' : ''}${!isNarrow && pvOn ? ' pv-on' : ''}${isNarrow && pvTab ? ' pv-tab' : ''}${isPhone && drawer ? ' side-open' : ''}`}
-      style={{ ...(pvW ? { ['--pv-w' as string]: `${pvW}px` } : {}), ['--side-w' as string]: `${side.w}px`, ['--rail-w' as string]: `${railW.w}px` }}>
+    <div ref={benchRef} className={`wb${rail ? ' rail-open' : ''}${sideOff ? ' side-off' : ''}${railOff ? ' rail-off' : ''}${!isNarrow && pvOn ? ' pv-on' : ''}${isNarrow && pvTab ? ' pv-tab' : ''}${isPhone && drawer ? ' side-open' : ''}${ptheme.className}`}
+      style={{ ...ptheme.style, ...(pvW ? { ['--pv-w' as string]: `${pvW}px` } : {}), ['--side-w' as string]: `${side.w}px`, ['--rail-w' as string]: `${railW.w}px` }}>
       <Resizer edge="side" width={side} box={benchRef} label={t('Resize the agent list', '调整智能体列表宽度')} />
       <Resizer edge="rail" width={railW} box={benchRef} label={t('Resize the side panel', '调整侧边面板宽度')} />
       {isPhone && drawer && <div className="wb-scrim" onClick={() => setDrawer(false)} aria-hidden="true" />}
@@ -1004,6 +1005,11 @@ function AddAgent({ ov, bridges, starters, current, onStarted, onFolder }: { ov:
         </div>
         <Button variant="primary" onClick={start} disabled={already || busy === 'launch'}>{already ? t('Already running', '已在运行') : again ? t('Start another {name}', '再启动一个 {name}', { name: a.name }) : t('Start {name}', '启动 {name}', { name: a.name })}</Button>
       </div>
+      <PluginAgents b={tb} place={placeOf(tb)} busy={busy === 'plugin-launch'} onStart={(id) => act('plugin-launch', async () => {
+        setErr('');
+        try { await launchAgent(tb.info.id, id); onStarted({ agentId: id, link: tb.info.link, folder: folderKey(tb.info.cwd, tb.info.os), skip: bridges.map((x) => x.info.id) }); }
+        catch (e: any) { setErr(String(e?.message || e)); }
+      })} />
       {err && <Notice tone="bad">{err}</Notice>}
       <p className="dim fs-sm">
         {startsHow(a)}{' '}
@@ -1287,6 +1293,7 @@ function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onS
   }, [qs]);
   const setQueue = (f: (q: Queued[]) => Queued[]) => setQs((x) => ({ key: x.key, items: f(x.items) }));
   const sending = useRef(0), urgent = useRef<string | null>(null), fill = useRef<((blocks: any[]) => void) | null>(null);
+  const plgCards = usePluginContributions(placeOf(b)).cards;
   const enqueue = (blocks: any[]) => setQueue((q) => [...q, { id: Math.random().toString(36).slice(2), blocks }]);
   const lastEnd = [...items].reverse().find((x) => x.kind === 'end') as Extract<Item, { kind: 'end' }> | undefined;
   // after a turn that you stopped or that failed, the queue waits for you instead of carrying on by itself
@@ -1386,7 +1393,7 @@ function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onS
             <Fragment key={it.key}>
               {it.kind !== 'user' && it.kind !== 'end' && it.kind !== 'notice' && (i === 0 || rows[i - 1].kind === 'user') && <div className="wb-who"><AgentMark id={b.info.agentId || ''} name={agentTitle(b)} size="xs" /><b>{agentTitle(b)}</b></div>}
               {it.kind === 'steps'
-                ? <Steps steps={it.steps} cwd={b.info.cwd} live={liveAt === i} />
+                ? <Steps steps={it.steps} cwd={b.info.cwd} live={liveAt === i} cards={plgCards} onAction={(text) => fill.current?.([{ type: 'text', text }])} />
                 : <ItemView it={it} cwd={b.info.cwd} b={b} mode={s?.modes?.availableModes?.find((m) => m.id === s.modes?.currentModeId)} />}
               {cards.after.get(i)?.map((c) => <TeamCardView key={cardKey(c)} team={cardTeam!} c={c} />)}
             </Fragment>
@@ -1883,7 +1890,13 @@ function stepsSummary(steps: Step[]): string {
 
 /** One group of steps: a single line that opens into the list. While the agent works, the line shows its current step.
  *  A failed step shows only in the list, on its own row. */
-function Steps({ steps, cwd, live }: { steps: Step[]; cwd?: string; live: boolean }) {
+function Steps({ steps, cwd, live, cards = [], onAction }: { steps: Step[]; cwd?: string; live: boolean; cards?: PluginCards; onAction?: (text: string) => void }) {
+  const drawn = cards.length ? steps.map((s) => (s.kind === 'tool' ? cardOf(s.call, cards) : null)).filter((x) => x !== null) : [];
+  if (!drawn.length) return <StepsGroup steps={steps} cwd={cwd} live={live} />;
+  return <>{<StepsGroup steps={steps} cwd={cwd} live={live} />}{drawn.map((d, i) => <PluginCard key={i} card={d!.card} plugin={d!.plugin} onAction={onAction} />)}</>;
+}
+type PluginCards = ReturnType<typeof usePluginContributions>['cards'];
+function StepsGroup({ steps, cwd, live }: { steps: Step[]; cwd?: string; live: boolean }) {
   if (steps.length === 1 && !live) return <div className="wb-work solo"><StepRow it={steps[0]} cwd={cwd} /></div>;
   const cur = steps[steps.length - 1];
   const now = cur.kind === 'thought' ? t('Thinking', '思考中') : toolName(cur.call).name;

@@ -5216,5 +5216,11 @@
   "Not confirmed on {host}": "{host} で未確認",
   "For this agent": "このエージェントに",
   "These run commands, so only your computer's terminal can install them. Run this there; it shows each command and asks before it may run: {list}.": "これらはコマンドを実行するため、コンピューターのターミナルでのみインストールできます。そこで次を実行すると、コマンドを一つずつ表示して許可を求めます：{list}。",
-  "{name} only takes a sign-in on the computer that runs the agent. If the sign-in tab ends on an error, open this page on {host} and sign in there.": "{name} は、エージェントを動かしているコンピューター上でのサインインのみ受け付けます。サインインのタブがエラーで終わった場合は、{host} でこのページを開いてサインインしてください。"
+  "{name} only takes a sign-in on the computer that runs the agent. If the sign-in tab ends on an error, open this page on {host} and sign in there.": "{name} は、エージェントを動かしているコンピューター上でのサインインのみ受け付けます。サインインのタブがエラーで終わった場合は、{host} でこのページを開いてサインインしてください。",
+  "Draws the results of {tool}": "{tool} の結果を表示",
+  "Puts this text in the message box": "このテキストを入力欄に入れます",
+  "In use": "使用中",
+  "Stop using": "使用をやめる",
+  "Use this theme": "このテーマを使う",
+  "From plugins on {host}": "{host} のプラグインから"
 }
