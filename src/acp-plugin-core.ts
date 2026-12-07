@@ -97,7 +97,7 @@ export const STUDIO = 'hearthcade-studio';
 export const TEAM_PLUGIN = 'hearthcade-team';
 /** The workbench's own features an official plugin can carry (plugin-migration plan): each is on wherever a plugin that
  *  carries it is on, and on everywhere while no installed plugin carries it. */
-export const FEATURES = ['team', 'plan', 'mcp', 'preview', 'files', 'games'] as const;
+export const FEATURES = ['team', 'plan', 'mcp', 'preview', 'files', 'games', 'panel'] as const;
 export type Feature = (typeof FEATURES)[number];
 /** Whether a feature of the workbench is on in a place. */
 export function featureOn(plugins: Plugin[], switches: Switch[], place: string | null, feature: Feature): boolean {

@@ -253,9 +253,12 @@ Each built-in feature is an official plugin that carries one platform-only `feat
 | `hearthcade-preview` | No Preview button and no preview pane |
 | `hearthcade-files` | Paths are plain text, no pictures under messages, no folder browser; the bridge serves no file |
 | `hearthcade-games` | No `hearthcade` tool server, no line about it in the system prompt, no game examples or tools row |
+| `hearthcade-panel` | No right side panel (plan, team, Environment, plugin sections), no resizer and no button to open it |
 
-With all six off the workbench is a plain chat with any agent: the conversation, sessions, permission requests, the
-message box, session controls, Environment (agent, computer, folder) and whatever plugins add. Environment is a slot
+With all seven off the workbench is a plain chat with any agent: the agent list (folders, agents, sessions and its bottom
+icons) and the conversation (permission requests, the message box, session controls). These two are the workbench's own
+and no plugin can turn them off: with every plugin off, agents still start and can still write and propose plugins
+(the `plugin_*` tools stay; "with every plugin off" in `tests/acp-plugins.mjs`). Everything else is a plugin's. Environment, in the panel, is a slot
 host: plugins add lines to it (`env` views, briefing and checks rows). `tests/acp-plugins.mjs` ("migration stage 8")
 keeps this true.
 

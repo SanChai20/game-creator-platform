@@ -687,6 +687,9 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
   // own on narrow ones
   // only while the preview plugin is on in this agent's folder (plugins stage 5): off, no button and no pane
   const pvFeat = useFeature(placeOf(b), 'preview');
+  // the right side panel is the hearthcade-panel plugin (plugins 6h): off, no panel and no button; the agent list and the
+  // conversation are the workbench's own and always there
+  const panelOn = useFeature(placeOf(b), 'panel');
   const [pvKept, setPvOn] = useStored('wb.preview'), [pvTab, setPvTab] = useState(false), pvOn = pvKept && pvFeat;
   const [pvW, setPvW] = useState(() => { try { return Number(localStorage.getItem('wb.preview.w')) || 0; } catch { return 0; } });
   const [isNarrow, setNarrow] = useState(narrow);
@@ -749,10 +752,10 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
   const row = (m: TeamMember, team: Team) => { const x = bridges.find((y) => y.info.id === m.bridge)!; return <AgentRow key={x.info.id} x={x} team={team} m={m} on={x === b} onClick={() => choose(x.info.id)} lead={m.key === team.lead} />; };
 
   return (
-    <div ref={benchRef} className={`wb${rail ? ' rail-open' : ''}${sideOff ? ' side-off' : ''}${railOff ? ' rail-off' : ''}${!isNarrow && pvOn ? ' pv-on' : ''}${isNarrow && pvTab ? ' pv-tab' : ''}${isPhone && drawer ? ' side-open' : ''}${ptheme.className}`}
+    <div ref={benchRef} className={`wb${rail && panelOn ? ' rail-open' : ''}${sideOff ? ' side-off' : ''}${railOff || !panelOn ? ' rail-off' : ''}${!isNarrow && pvOn ? ' pv-on' : ''}${isNarrow && pvTab ? ' pv-tab' : ''}${isPhone && drawer ? ' side-open' : ''}${ptheme.className}`}
       style={{ ...ptheme.style, ...(pvW ? { ['--pv-w' as string]: `${pvW}px` } : {}), ['--side-w' as string]: `${side.w}px`, ['--rail-w' as string]: `${railW.w}px` }}>
       <Resizer edge="side" width={side} box={benchRef} label={t('Resize the agent list', '调整智能体列表宽度')} />
-      <Resizer edge="rail" width={railW} box={benchRef} label={t('Resize the side panel', '调整侧边面板宽度')} />
+      {panelOn && <Resizer edge="rail" width={railW} box={benchRef} label={t('Resize the side panel', '调整侧边面板宽度')} />}
       {isPhone && drawer && <div className="wb-scrim" onClick={() => setDrawer(false)} aria-hidden="true" />}
       <aside className={`wb-side${isPhone ? ' surface-side' : ''}${sessionsFirst ? ' sessions-first' : ''}`} aria-label={t('Agents and sessions', '智能体与会话')}>
         <div className="wb-side-h wb-head">
@@ -827,14 +830,14 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
       </aside>
 
       <section className="wb-main" aria-label={t('Conversation', '对话')}>
-        <FolderScope b={b}><Conversation key={b.info.id} b={b} s={s} tm={tm} lead={leadOf(teams, b)} autoStart={autoStart} onSession={setSid} onRail={toggleRail} onSide={() => (isPhone ? setDrawer(!drawer) : setSideOff(!sideOff))} sideOff={isPhone ? !drawer : sideOff} otherAsks={otherAsks} railOff={isNarrow ? !rail : pvOn || railOff} onPreview={pvFeat ? togglePv : undefined} previewOn={pvShown} /></FolderScope>
+        <FolderScope b={b}><Conversation key={b.info.id} b={b} s={s} tm={tm} lead={leadOf(teams, b)} autoStart={autoStart} onSession={setSid} onRail={panelOn ? toggleRail : undefined} onSide={() => (isPhone ? setDrawer(!drawer) : setSideOff(!sideOff))} sideOff={isPhone ? !drawer : sideOff} otherAsks={otherAsks} railOff={!panelOn || (isNarrow ? !rail : pvOn || railOff)} onPreview={pvFeat ? togglePv : undefined} previewOn={pvShown} /></FolderScope>
       </section>
       <div className="wb-pv-drag" role="separator" aria-orientation="vertical" aria-label={t('Resize the preview', '调整预览宽度')} onPointerDown={drag} onDoubleClick={() => { setPvW(0); try { localStorage.removeItem('wb.preview.w'); } catch { /* fine */ } }} />
       {pvShown && <PreviewPane onClose={() => (isNarrow ? setPvTab(false) : setPvOn(false))} closeIcon={isNarrow ? 'back' : 'x'} closeLabel={isNarrow ? t('Back to the conversation', '返回对话') : t('Close the preview', '关闭预览')} />}
 
-      <aside className="wb-rail" aria-label={t('Plan and files', '计划与文件')}>
+      {panelOn && <aside className="wb-rail" aria-label={t('Plan and files', '计划与文件')}>
         <Rail key={b.info.id + '|' + (s?.sessionId || '')} b={b} s={s} tm={tm ?? teamOf(grouped, b)} onClose={() => (isNarrow ? setRail(false) : setRailOff(true))} />
-      </aside>
+      </aside>}
       <FileViewerHost />
 
       {teamSet && grouped.find((x) => x.place === teamSet) && (
@@ -1213,7 +1216,7 @@ function folded(entries: Parameters<typeof fold>[0]): ReturnType<typeof fold> {
 }
 
 // ----- one conversation -------------------------------------------------------------------------------------------
-function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onSide, sideOff, otherAsks = 0, railOff, onPreview, previewOn }: { b: BridgeState; s: SessionInfo | null; tm: ReturnType<typeof teamOf>; lead?: ReturnType<typeof leadOf>; autoStart: boolean; onSession: (id: string) => void; onRail: () => void; onSide: () => void; sideOff: boolean; otherAsks?: number; railOff: boolean; onPreview?: () => void; previewOn: boolean }) {
+function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onSide, sideOff, otherAsks = 0, railOff, onPreview, previewOn }: { b: BridgeState; s: SessionInfo | null; tm: ReturnType<typeof teamOf>; lead?: ReturnType<typeof leadOf>; autoStart: boolean; onSession: (id: string) => void; onRail?: () => void; onSide: () => void; sideOff: boolean; otherAsks?: number; railOff: boolean; onPreview?: () => void; previewOn: boolean }) {
   const { toast } = useApp();
   // development mode in this folder (any of its agents): always said beside the title while it is on
   const devOn = devModeIn(useWorkbench().bridges.values(), placeOf(b));
@@ -1420,7 +1423,7 @@ function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onS
           <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="4" width="15" height="11" rx="2" fill="none" stroke="currentColor" strokeWidth="1.5" /><path d="M8.5 7.5v4l3.5-2z" fill="currentColor" /><path d="M7 17.5h6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
           <span>{t('Preview', '预览')}</span>
         </button>}
-        {railOff && <button className="wb-tog" onClick={onRail} title={t('Show plan, files and agent', '显示计划、文件与智能体')} aria-label={t('Show plan, files and agent', '显示计划、文件与智能体')}><PanelIcon side="right" /></button>}
+        {railOff && onRail && <button className="wb-tog" onClick={onRail} title={t('Show plan, files and agent', '显示计划、文件与智能体')} aria-label={t('Show plan, files and agent', '显示计划、文件与智能体')}><PanelIcon side="right" /></button>}
       </header>
 
       <div className="wb-scroll" ref={scroller} onScroll={onScroll}>

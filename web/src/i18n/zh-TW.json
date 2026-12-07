@@ -5421,5 +5421,6 @@
   "Temporary": "臨時",
   "The plugins in {folder}/.hearthcade/plugins run here as they are and reload on each change, without asking. They are only in this folder: open one and install it to have it everywhere.": "{folder}/.hearthcade/plugins 裡的外掛在這裡按原樣執行，每次修改自動重新載入，不再逐次確認。它們只在本資料夾生效：開啟一個並安裝，就能在所有地方使用。",
   "Try plugins before installing them: runs the plugins agents write in {folder}/.hearthcade/plugins as they are, in this folder only, until you turn it off or the agents stop. Agents can write and propose plugins without it.": "先試用再安裝：在本資料夾中按原樣執行智慧體寫在 {folder}/.hearthcade/plugins 裡的外掛，直到你關閉或智慧體停止。不開它，智慧體也能編寫和提交外掛。",
-  "A temporary plugin runs only in the folder it is written in, while temporary plugins are on there. Install it to have it in every folder and session, and on your other computers (each asks you once).": "臨時外掛只在編寫它的資料夾裡、並且開啟「臨時外掛」時執行。安裝後，它會在所有資料夾和工作階段中可用，你的其他電腦也能用（每台會先問你一次）。"
+  "A temporary plugin runs only in the folder it is written in, while temporary plugins are on there. Install it to have it in every folder and session, and on your other computers (each asks you once).": "臨時外掛只在編寫它的資料夾裡、並且開啟「臨時外掛」時執行。安裝後，它會在所有資料夾和工作階段中可用，你的其他電腦也能用（每台會先問你一次）。",
+  "The side panel on the right of the conversation: this session's plan, team, Environment and the sections other plugins add. Off, the workbench is the agent list and the conversation.": "對話右側的側邊面板：本會話的計畫、團隊、環境，以及其他外掛加進來的區塊。關閉後，工作台只剩智能體列表和對話。"
 }
