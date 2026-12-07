@@ -38,8 +38,9 @@ export interface PendingEntry {
   on?: string; title?: string;
   /** A card: the tool (`<server>.<tool>`) whose results it draws. */
   tool?: string;
-  /** A theme: its colour tokens. */
-  colors?: Record<string, string>;
+  /** A theme: its colour tokens, and its name in the site's languages when the manifest gives them (`title` is the
+   *  English, or the one it has). */
+  colors?: Record<string, string>; names?: Txt;
 }
 
 export interface PluginContributes {
@@ -166,7 +167,7 @@ export interface Contributions {
   limitPresets: From<PluginLimits>[]; commands: From<PluginCommand>[]; briefing: From<PluginBriefing>[];
   /** The tools whose results the page draws as the plugin's cards: the MCP server's name as agents get it and the tool. */
   cards: From<{ id: string; server: string; tool: string }>[];
-  themes: From<{ id: string; name: string; colors: Record<string, string> }>[];
+  themes: From<{ id: string; name: string; names?: Txt; colors: Record<string, string> }>[];
 }
 /**
  * What the plugins switched on in a place bring there (place null: on the account as a whole). Plugins in install
@@ -190,7 +191,7 @@ export function contributionsFor(plugins: Plugin[], switches: Switch[], place: s
         const [srv, tool] = x.tool.split('.');
         out.cards.push(tag({ id: x.name, server: pluginServerName(p.id, srv), tool }, x.name));
       }
-      if (x.kind === 'themes' && x.colors && isOn(switches, p.id, 'themes ' + x.name, place)) out.themes.push(tag({ id: x.name, name: x.title || x.name, colors: x.colors }, x.name));
+      if (x.kind === 'themes' && x.colors && isOn(switches, p.id, 'themes ' + x.name, place)) out.themes.push(tag({ id: x.name, name: x.title || x.name, ...(x.names ? { names: x.names } : {}), colors: x.colors }, x.name));
     }
   }
   return out;

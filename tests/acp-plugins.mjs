@@ -191,7 +191,7 @@ test('the hub: check, install, switch, board, apply a plugin template, briefing 
   r = await say({ type: 'plugin', op: 'install', rid: 'p3', manifest: manifest(), from: 'https://example.com/hearthcade-plugin.json' });
   assert.equal(r.ok, true);
   assert.equal(r.plugin.from, 'https://example.com/hearthcade-plugin.json');
-  assert.deepEqual(view.sent.find((x) => x.type === 'plugins').plugins.map((x) => x.id), ['hearthcade-studio', 'hearthcade-publishing', 'pixel-studio'], 'every page hears the list');
+  assert.deepEqual(view.sent.find((x) => x.type === 'plugins').plugins.map((x) => x.id), ['hearthcade-studio', 'hearthcade-publishing', 'hearthcade-themes', 'pixel-studio'], 'every page hears the list');
   // the agents of the folder hear the briefing with their team state, and nothing else of the plugin
   const lead = b1.sent.filter((x) => x.type === 'team_state').at(-1);
   assert.equal(lead.guidance[0].text, 'Keep every sprite on the 32 px grid.');
@@ -679,9 +679,9 @@ test('5a: the platform plugins pass the same check, bring data only, and take a 
     assert.ok(id.startsWith(P.BUILTIN_PREFIX));
     assert.equal(r.plugin.source, 'builtin');
     assert.deepEqual(r.plugin.permissions.filter((p) => p !== 'briefing'), [], `${id}: no address, no computer`);
-    assert.deepEqual(r.plugin.pending, [], `${id}: nothing that runs or reaches anything`);
+    assert.deepEqual(r.plugin.pending.filter((x) => x.kind !== 'themes' || x.tier !== 1 || x.url), [], `${id}: nothing that runs or reaches anything (a theme is colours only)`);
     // every text in all six languages
-    const texts = [...r.plugin.contributes.roles.flatMap((x) => [x.name, x.role]), ...r.plugin.contributes.boardTemplates.map((x) => x.name), ...r.plugin.contributes.commands.flatMap((x) => [x.title, x.description].filter(Boolean)), ...(r.plugin.contributes.briefing ? [r.plugin.contributes.briefing.text] : [])];
+    const texts = [...r.plugin.contributes.roles.flatMap((x) => [x.name, x.role]), ...r.plugin.contributes.boardTemplates.map((x) => x.name), ...r.plugin.contributes.commands.flatMap((x) => [x.title, x.description].filter(Boolean)), ...(r.plugin.contributes.briefing ? [r.plugin.contributes.briefing.text] : []), ...r.plugin.pending.filter((x) => x.kind === 'themes').map((x) => x.names)];
     for (const x of texts) assert.deepEqual(Object.keys(x).sort(), [...P.TXT_LANGS].sort(), `${id}: ${x.en}`);
   }
   // no one else takes the prefix: not from a page, a computer or an agent
@@ -725,7 +725,7 @@ test('5a, the hub: the platform plugin is every account\'s, first, outside the l
   const say = async (m) => { view.sent.length = 0; await h.webSocketMessage(view, JSON.stringify(m)); return view.sent.find((x) => x.type === 'plugin_reply'); };
   let r = await say({ type: 'plugin', op: 'list', rid: 'l' });
   const first = view.sent.find((x) => x.type === 'plugins').plugins;
-  assert.deepEqual(first.map((p) => [p.id, p.source]), [['hearthcade-studio', 'builtin'], ['hearthcade-publishing', 'builtin']]);
+  assert.deepEqual(first.map((p) => [p.id, p.source]), [['hearthcade-studio', 'builtin'], ['hearthcade-publishing', 'builtin'], ['hearthcade-themes', 'builtin']]);
   assert.ok(![...st.data.keys()].some((k) => k.startsWith('plg:')), 'not stored');
   // never removed, by a page or by a manifest that takes its id
   r = await say({ type: 'plugin', op: 'uninstall', rid: 'u', plugin: 'hearthcade-studio' });
@@ -851,4 +851,25 @@ test('5d: plugin_guide shows the real hearthcade-publishing manifest, kept in st
   assert.deepEqual(copy, two(src), 'run the snippet in this test to refresh acp-bridge/plugin-example.json');
   assert.ok(L.PLUGIN_GUIDE.includes('"id": "hearthcade-publishing"') && L.PLUGIN_GUIDE.includes('publish-check'));
   assert.ok(!('error' in P.cleanManifest(copy, { source: 'builtin' })), 'the copy is a valid manifest');
+});
+
+// ----- phase 5c (themes only, as sanchai chose): hearthcade-themes ----------------------------------------------------
+test('5c: hearthcade-themes brings colour themes only, none picked by default, none violet, light text readable on each accent', async () => {
+  const { BUILTIN_PLUGINS } = await import('../src/acp-builtin-plugins.ts');
+  const p = BUILTIN_PLUGINS.find((x) => x.id === 'hearthcade-themes');
+  assert.deepEqual(p.permissions, []);
+  const c = P.contributionsFor(BUILTIN_PLUGINS, [], 'L|/g');
+  assert.deepEqual(c.themes.map((x) => x.key), ['hearthcade-themes.ember', 'hearthcade-themes.forest', 'hearthcade-themes.ocean', 'hearthcade-themes.graphite']);
+  assert.equal(P.txt(c.themes[0].names, 'ja'), 'エンバー');
+  // the default look is untouched: a theme applies only when the creator picks it on a browser (usePluginTheme); the
+  // page's own tokens are not in the manifest
+  const lin = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  const lum = (h) => { const [r, g, b] = lin(h); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((m, n) => n - m); return (x + 0.05) / (y + 0.05); };
+  const hue = (h) => { const [r, g, b] = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255), mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn; if (!d) return null; const x = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4; return ((x * 60) + 360) % 360; };
+  for (const t of c.themes) {
+    assert.deepEqual(Object.keys(t.colors).sort(), [...P.THEME_TOKENS].sort(), `${t.id}: day and night`);
+    for (const k of ['accent', 'nightAccent']) assert.ok(contrast(t.colors[k], '#ffffff') >= 4.5, `${t.id} ${k}: white text on it`);
+    for (const v of Object.values(t.colors)) { const h = hue(v); assert.ok(h === null || h < 250 || h > 330, `${t.id}: ${v} is not violet (DESIGN.md Zero-Violet)`); }
+  }
 });

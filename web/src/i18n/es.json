@@ -5245,5 +5245,6 @@
   "Its file, to start your own plugin from: change the id first.": "Su archivo, para empezar tu propio plugin: cambia primero el id.",
   "Download the manifest": "Descargar el manifiesto",
   "Comes with HearthCade: switch it off where you do not want it. It cannot be removed.": "Viene con HearthCade: desactívalo donde no lo quieras. No se puede quitar.",
-  "How to get a game ready for the store: guidance the agents get when they start, a release checklist for the board, and slash commands to check before publishing and to deploy a preview.": "Cómo dejar un juego listo para la tienda: la guía que reciben los agentes al empezar, una lista de publicación para el tablero y dos comandos de barra para comprobar antes de publicar y desplegar una vista previa."
+  "How to get a game ready for the store: guidance the agents get when they start, a release checklist for the board, and slash commands to check before publishing and to deploy a preview.": "Cómo dejar un juego listo para la tienda: la guía que reciben los agentes al empezar, una lista de publicación para el tablero y dos comandos de barra para comprobar antes de publicar y desplegar una vista previa.",
+  "Extra colour themes for the workbench, each with day and night colours. They change colours only, on this browser; the default look stays as it is.": "Temas de color extra para el banco de trabajo, cada uno con colores de día y de noche. Solo cambian los colores, en este navegador; el aspecto predeterminado sigue igual."
 }

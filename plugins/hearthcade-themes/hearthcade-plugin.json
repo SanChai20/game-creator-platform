@@ -1,0 +1,91 @@
+{
+  "kind": "hearthcade-plugin",
+  "v": 1,
+  "id": "hearthcade-themes",
+  "name": "HearthCade Themes",
+  "version": "1.0.0",
+  "author": "HearthCade",
+  "homepage": "https://hearthcade.com",
+  "description": "Extra colour themes for the workbench, each with day and night colours. They change colours only, on the browser where you pick one; the default look stays as it is. Platform plugin: copy it to make your own theme.",
+  "permissions": [],
+  "contributes": {
+    "themes": [
+      {
+        "id": "ember",
+        "name": {
+          "en": "Ember",
+          "zh": "余烬",
+          "zh-TW": "餘燼",
+          "ja": "エンバー",
+          "ko": "엠버",
+          "es": "Brasa"
+        },
+        "colors": {
+          "accent": "#b4471a",
+          "canvas": "#fbf7f3",
+          "side": "#f4ece4",
+          "nightAccent": "#c2521f",
+          "nightCanvas": "#1d1916",
+          "nightSide": "#171310"
+        }
+      },
+      {
+        "id": "forest",
+        "name": {
+          "en": "Forest",
+          "zh": "森林",
+          "zh-TW": "森林",
+          "ja": "フォレスト",
+          "ko": "숲",
+          "es": "Bosque"
+        },
+        "colors": {
+          "accent": "#2f6b3a",
+          "canvas": "#f6f8f4",
+          "side": "#ecf1e8",
+          "nightAccent": "#3a7d47",
+          "nightCanvas": "#161b17",
+          "nightSide": "#111512"
+        }
+      },
+      {
+        "id": "ocean",
+        "name": {
+          "en": "Ocean",
+          "zh": "海洋",
+          "zh-TW": "海洋",
+          "ja": "オーシャン",
+          "ko": "바다",
+          "es": "Océano"
+        },
+        "colors": {
+          "accent": "#1d5fa8",
+          "canvas": "#f5f8fb",
+          "side": "#e8eff7",
+          "nightAccent": "#2f6fba",
+          "nightCanvas": "#141a21",
+          "nightSide": "#0f141a"
+        }
+      },
+      {
+        "id": "graphite",
+        "name": {
+          "en": "Graphite",
+          "zh": "石墨",
+          "zh-TW": "石墨",
+          "ja": "グラファイト",
+          "ko": "그래파이트",
+          "es": "Grafito"
+        },
+        "colors": {
+          "accent": "#3b4048",
+          "canvas": "#f6f6f5",
+          "side": "#ebebea",
+          "nightAccent": "#5c636d",
+          "nightCanvas": "#18191b",
+          "nightSide": "#121314"
+        }
+      }
+    ]
+  }
+}

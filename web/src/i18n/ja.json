@@ -5246,5 +5246,6 @@
   "Its file, to start your own plugin from: change the id first.": "このファイルを自分のプラグインの出発点にできます。まず id を変えてください。",
   "Download the manifest": "マニフェストをダウンロード",
   "Comes with HearthCade: switch it off where you do not want it. It cannot be removed.": "HearthCade に付属しています。不要な場所ではオフにしてください。削除はできません。",
-  "How to get a game ready for the store: guidance the agents get when they start, a release checklist for the board, and slash commands to check before publishing and to deploy a preview.": "ゲームをストアに出す準備：エージェントが起動時に受け取るガイダンス、ボードに置ける公開チェックリスト、そして「公開前のチェック」と「プレビューをデプロイ」の 2 つのスラッシュコマンド。"
+  "How to get a game ready for the store: guidance the agents get when they start, a release checklist for the board, and slash commands to check before publishing and to deploy a preview.": "ゲームをストアに出す準備：エージェントが起動時に受け取るガイダンス、ボードに置ける公開チェックリスト、そして「公開前のチェック」と「プレビューをデプロイ」の 2 つのスラッシュコマンド。",
+  "Extra colour themes for the workbench, each with day and night colours. They change colours only, on this browser; the default look stays as it is.": "ワークベンチの追加の配色。それぞれ昼と夜の色があります。変わるのは色だけで、このブラウザでのみ有効です。既定の見た目はそのままです。"
 }
