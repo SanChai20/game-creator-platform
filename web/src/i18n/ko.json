@@ -5463,5 +5463,15 @@
   "Strip above the message box": "입력창 위 영역",
   "Where its views put it: the right rail, the drawer, the strip above the message box or a page": "뷰가 지정한 위치에 표시: 오른쪽 레일, 서랍, 입력창 위 영역 또는 페이지",
   "Drag to change the height": "드래그하여 높이 조절",
-  "Fold {name}": "{name} 접기"
+  "Fold {name}": "{name} 접기",
+  "Lets its pages read the plan and the team's tasks": "페이지가 계획과 팀 작업을 읽을 수 있게 합니다",
+  "Lets its pages read the conversation: everything you and the agents said in it": "페이지가 대화를 읽을 수 있게 합니다: 당신과 에이전트가 말한 모든 내용",
+  "Lets its pages read the files of the workspace (not hidden files such as .env)": "페이지가 작업 공간의 파일을 읽을 수 있게 합니다(.env 같은 숨김 파일 제외)",
+  "Your conversation": "당신의 대화",
+  "Your data": "당신의 데이터",
+  "A page that reads your data can also send it on: to the addresses it lists, or by opening another address. Allow it only for a plugin you trust. Each computer confirms it again with the page.": "데이터를 읽는 페이지는 그것을 보낼 수도 있습니다: 나열된 주소로, 또는 다른 주소를 열어서. 신뢰하는 플러그인에만 허용하세요. 각 컴퓨터에서 페이지와 함께 다시 확인합니다.",
+  "the plan and tasks": "계획과 작업",
+  "the conversation": "대화",
+  "the workspace's files": "작업 공간 파일",
+  "; reads {what}": "; {what} 읽기"
 }

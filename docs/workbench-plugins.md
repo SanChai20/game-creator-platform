@@ -421,8 +421,8 @@ conversation's place, and closes again (other places: "Regions and layout" below
   page on the install card and covered by its confirmation.
 - **Look.** The frame starts from a compact stylesheet in the theme's tokens (`surface`, `surface-sub`, `row`, `stack`,
   `dim`, `btn-primary`, `pill`, plain controls), with crisp corners and no accent bars.
-- **Known gap for later steps.** A sandboxed frame can still navigate itself. Before any data permission (`ui:team`,
-  `ui:transcript`, `ui:files`) hands it the creator's data, that data has to count as able to leave.
+- **Known gap.** A sandboxed frame can still navigate itself, so data a page reads counts as able to leave (see "Data
+  permissions for pages").
 
 ## Regions and layout (2026-12-07, bridge 2.33.0)
 
@@ -444,6 +444,29 @@ folds or drags, their choice in that browser wins. `cleanLayout` keeps a layout 
 The manifest check (`src/acp-plugins.ts`) accepts a `ui` view in `UI_SLOTS` (`rail`, `side`, `bottom`, `page`) and
 keeps `height` for `rail` and `bottom` (`cleanUiHeight`). The height is part of the view's signature only when it is
 set, so a page that was already confirmed is not asked again.
+
+## Data permissions for pages (2026-12-07, bridge 2.34.0)
+
+Step 3 of the design. A plugin's pages may read the creator's data only with a permission each, read only, for the
+agent shown now:
+
+| Permission | `hc` call | What it gives |
+| --- | --- | --- |
+| `ui:team` | `hc.team()` | the plan shown now, the team's members, and its tasks (title, state, assignee, progress; never a task's text or results) |
+| `ui:transcript` | `hc.transcript()` | the conversation's messages as text, the creator's and the agent's, the last 200 (marked red on the cards) |
+| `ui:files` | `hc.files.read(path)` | a text file, an image or a folder listing of the workspace, through the bridge's `read_file` |
+
+- **Two keys.** The hub keeps the permission only when the plugin has a page (`used`), and the view carries `reads`.
+  The bridge puts the reads into the `ui` entry's hash (only when there are any, so pages confirmed earlier stay
+  confirmed) and says them on the terminal confirmation; `plugin_ui` returns the reads it confirmed. The frame gets
+  only what both allow (`plugin-frame.tsx`), and `hc.reads` lists it.
+- **Files.** Paths are relative to the workspace. Hidden files and folders (`.env`, `.git`, `.ssh`, …), key files
+  (`.pem`, `.key`, `id_*`) and names with secret, credential or password are refused in the page, before the bridge's
+  own check that the file is inside the folder. Nothing is written.
+- **Freshness.** Data is read when the page asks (`setFrameSource` in `Workbench.tsx` holds getters, not copies).
+  `hc.on('change', f)` tells a reading page that `team` or `transcript` changed.
+- **It can leave.** Install and proposal cards list each permission with a badge (the conversation in red) and a note
+  that a page which reads data can send it on, to its `connect` addresses or by navigating itself.
 
 ## Workspaces (2026-12-07)
 

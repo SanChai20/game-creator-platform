@@ -1808,6 +1808,40 @@ test('regions: a plugin\'s page in the rail, the drawer or the strip above the m
   for (const w of ['"bottom" the strip above the message box', '"open" (true/false)', '"rail" (a section of the right rail) or "bottom"']) assert.ok(L.PLUGIN_GUIDE.includes(w), w);
 });
 
+test('data permissions: a page reads the team, the conversation or the files only when the plugin asks and the computer confirmed it', async () => {
+  const { mkdtempSync: mk, writeFileSync: wf, mkdirSync: md } = await import('node:fs');
+  const { join: j } = await import('node:path');
+  const { tmpdir: td } = await import('node:os');
+  const ui = { kind: 'hearthcade-plugin', v: 1, id: 'reader', name: 'Reader', version: '1.0.0', permissions: ['ui', 'views', 'ui:team', 'ui:transcript'],
+    contributes: { ui: [{ id: 'p', file: './ui/p.html' }], views: [{ id: 'p', slot: 'side', ui: 'p' }] } };
+  // the hub: the permissions are kept only with a page, and the view carries what it may read
+  const r = P.cleanManifest(ui, { now: NOW });
+  assert.deepEqual(r.plugin.permissions.filter((x) => x.startsWith('ui:')), ['ui:team', 'ui:transcript']);
+  assert.deepEqual(P.contributionsFor([r.plugin], [], 'L|/a').views[0].reads, ['team', 'transcript']);
+  const none = P.cleanManifest({ ...ui, permissions: ['ui:files'], contributes: { commands: [{ id: 'c', title: 'C', prompt: 'p' }] } });
+  assert.equal(none.plugin.permissions.length, 0, 'no page, no data permission');
+  assert.equal(P.contributionsFor([P.cleanManifest({ ...ui, permissions: ['ui', 'views'] }).plugin], [], 'L|/a').views[0].reads, undefined);
+  // the bridge: what a page reads is part of what the computer confirms
+  const src = mk(j(td(), 'plg-rd-')); md(j(src, 'ui')); wf(j(src, 'ui', 'p.html'), '<p>x</p>'); wf(j(src, 'hearthcade-plugin.json'), JSON.stringify(ui));
+  const home = mk(j(td(), 'plg-home-')), lp = new L.LocalPlugins({ home });
+  lp.install(src, ui); lp.trust('reader', ['ui p']);
+  assert.deepEqual(lp.uiPage('reader', 'p').reads, ['team', 'transcript']);
+  const plain = L.readManifest({ ...ui, permissions: ['ui', 'views'] }, src).entries.find((e) => e.kind === 'ui');
+  const reading = L.readManifest(ui, src).entries.find((e) => e.kind === 'ui');
+  assert.notEqual(plain.hash, reading.hash, 'reading more is a new page to confirm');
+  assert.deepEqual(plain.reads, []);
+  // the page: hidden files, keys and paths out of the workspace are refused
+  const fr = readFileSync(new URL('../web/src/workbench/plugin-frame.tsx', import.meta.url), 'utf8');
+  assert.match(fr, /const reads: string\[\] = \(v\.reads \|\| \[\]\)\.filter\(\(k\) => page\.reads\.includes\(k\)\)/, 'both the account and the computer');
+  const src2 = fr.slice(fr.indexOf('export function readablePath'), fr.indexOf('const READ_NAME'));
+  const readablePath = new Function(`${src2.replace('export function readablePath(raw: string): string | null', 'return function (raw)')}`)();
+  for (const bad of ['.env', 'a/.git/config', '../x', '/etc/passwd', 'C:/x', 'keys/server.pem', 'id_rsa', 'secrets.json', '']) assert.equal(readablePath(bad), null, bad);
+  assert.equal(readablePath('./src/main.js'), 'src/main.js'); assert.equal(readablePath('assets\\a.png'), 'assets/a.png');
+  const boot = readFileSync(new URL('../src/plugin-ui.ts', import.meta.url), 'utf8');
+  for (const w of ["type: 'read-team'", "type: 'read-transcript'", "type: 'read-file'", 'change: new Set()']) assert.ok(boot.includes(w), w);
+  for (const w of ['"ui:team": await hc.team()', '"ui:transcript": await hc.transcript()', '"ui:files": await hc.files.read(']) assert.ok(L.PLUGIN_GUIDE.includes(w), w);
+});
+
 test('the isolated pane: a frame with no network, held only by the workbench\'s sites', async () => {
   const { pluginUiFrame } = await import('../src/plugin-ui.ts');
   const r = pluginUiFrame(['https://hearthcade.com', 'https://creator.hearthcade.com', 'javascript:x']);

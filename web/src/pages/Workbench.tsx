@@ -22,7 +22,7 @@ import { featureOn, RAIL_OWNER, teamOnIn } from '../../../src/acp-plugin-core';
 import { cardOf, fillCommand, PluginAgents, PluginCard, ProposalCard, PluginEnvRows, PluginsButton, ThemeMenu, PluginManager, popAt, openPage, useOpenPage, usePluginMenus, usePluginViews, type WbPage, tx, useGoTo, usePluginMcp, RailViews, EnvViews, BoardViews, SideViewLinks, SideViewBody, sideViewTitle, BottomViews, openDrawer, useDrawer, StatusViews, putInComposer, useComposerFill, MessageMenu, ComposerMenu, type PluginViewDecl, usePluginRoles, usePluginTheme, type Preset } from '../workbench/plugins';
 import { startLine, TeamTemplates, usePrefs } from '../workbench/templates';
 import { useSiteUpdate } from '../workbench/fresh';
-import { PluginFrame } from '../workbench/plugin-frame';
+import { PluginFrame, setFrameSource } from '../workbench/plugin-frame';
 import { RecruitButton, RecruitCard, RecruitEmptyRow, RecruitTab, RecruitWelcome, askRecruit, canRecruit, leadOf, recruitPrompt, recruitTipDone, updateHint, useBenchEvents, useRecruitAsks } from '../workbench/recruit';
 import type { Recruit, RecruitSource } from '../workbench/store';
 import '../workbench/workbench.css';
@@ -721,6 +721,11 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
   // the tree groups a folder's agents while the team has more than one member, even if only one is online now, so its
   // tasks, settings and Forget stay in reach; who leads whom still follows the online members
   const shown = shownTeams(teams), tm = teamOf(shown, b);
+  // what plugin pages with a data permission read: this agent's plan and team, its conversation shown now (read when
+  // a page asks, never before; pages that read them are told when they change)
+  useEffect(() => { const entries = (s && b.transcripts.get(s.sessionId)) || EMPTY;
+    setFrameSource({ b: b.info.id, team: () => teamSnapshot(tm, entries), transcript: () => transcriptSnapshot(entries) },
+      { team: b.info.id + (tm ? tm.team.tasks.map((x) => x.id + ':' + x.status + ':' + (x.progress?.updatedAt || 0)).join(',') : '') + '|' + (s?.sessionId || '') + ':' + transcriptRev(entries), transcript: b.info.id + '|' + (s?.sessionId || '') + ':' + entries.length + ':' + transcriptRev(entries) }); });
   // the lead's session the creator is looking at is where its members' reports wake it (Task 1.4)
   useEffect(() => { if (tm?.role === 'lead' && s && !s.team && s.attached) focusSession(b.info.id, s.sessionId); }, [b.info.id, s?.sessionId, s?.attached, tm?.role]);
   const grouped = teams.filter((x) => x.members.length >= 2 && x.members.some((m) => m.online && m.bridge && bridges.some((y) => y.info.id === m.bridge)));
@@ -1277,6 +1282,25 @@ function RowIcon({ x, tone, label }: { x: BridgeState; tone: string; label: stri
 /** fold() once per transcript length: the conversation and the side rail read the same transcript, and a streamed
     chunk would otherwise fold the whole of it twice. */
 const foldCache = new WeakMap<object, { n: number; rev: number; r: ReturnType<typeof fold> }>();
+/** What a page with "ui:team" reads: the plan shown now and the team's members and tasks (titles, states, progress;
+ *  never a task's full text or results). */
+function teamSnapshot(tm: ReturnType<typeof teamOf>, entries: Parameters<typeof fold>[0]) {
+  const plan = folded(entries).plan;
+  return {
+    plan: Array.isArray(plan) ? plan.slice(0, 100).map((p) => ({ content: String(p.content || '').slice(0, 500), status: p.status, priority: p.priority })) : plan ? { markdown: plan.markdown.slice(0, 20_000) } : null,
+    members: tm ? tm.team.members.map((m) => ({ key: m.key, name: memberName(m), role: m.role, online: m.online, lead: m.key === tm.team.lead })) : [],
+    tasks: tm ? tm.team.tasks.slice(-200).map((x) => ({ id: x.id, title: x.title.slice(0, 200), status: x.status, to: x.to, by: x.by, dependsOn: x.dependsOn || [], progress: x.progress ? { pct: x.progress.pct ?? null, message: x.progress.message.slice(0, 300) } : null, createdAt: x.createdAt, endedAt: x.endedAt })) : [],
+  };
+}
+/** What a page with "ui:transcript" reads: the conversation's messages as text (yours and the agent's), the last 200. */
+function transcriptSnapshot(entries: Parameters<typeof fold>[0]) {
+  const out: { role: 'user' | 'agent'; text: string }[] = [];
+  for (const it of folded(entries).items) {
+    if (it.kind === 'agent') out.push({ role: 'agent', text: it.text.slice(0, 8000) });
+    else if (it.kind === 'user') { const text = (it.blocks || []).filter((x: any) => x?.type === 'text').map((x: any) => String(x.text ?? '')).join('\n'); if (text) out.push({ role: 'user', text: text.slice(0, 8000) }); }
+  }
+  return { messages: out.slice(-200) };
+}
 function folded(entries: Parameters<typeof fold>[0]): ReturnType<typeof fold> {
   const c = foldCache.get(entries), rev = transcriptRev(entries);
   if (c && c.n === entries.length && c.rev === rev) return c.r;

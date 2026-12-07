@@ -270,7 +270,7 @@ function onMessage(m: any) {
   }
   if (m.type === 'plugin_ui_result') {
     const p = pending.get(id + '|' + m.id);
-    if (p) { pending.delete(id + '|' + m.id); m.ok && typeof m.html === 'string' ? p.resolve({ html: m.html, hash: String(m.hash || '') }) : p.reject(new Error(m.error || 'The page could not be read.')); }
+    if (p) { pending.delete(id + '|' + m.id); m.ok && typeof m.html === 'string' ? p.resolve({ html: m.html, hash: String(m.hash || ''), reads: Array.isArray(m.reads) ? m.reads.filter((x: unknown) => typeof x === 'string') : [] }) : p.reject(new Error(m.error || 'The page could not be read.')); }
     return;
   }
   if (m.type === 'plugin_ui_call_result') {
@@ -530,7 +530,7 @@ export function pluginView(b: string, plugin: string, view: string, force = fals
 /** A plugin's own page (a view drawn by a "ui" entry), from the computer of agent `b` (bridge 2.31.0): the HTML of the
  *  file confirmed there, which the page runs only in its isolated pane (PluginFrame). Only the plugin and the view are
  *  sent. */
-export function pluginUi(b: string, plugin: string, view: string): Promise<{ html: string; hash: string }> {
+export function pluginUi(b: string, plugin: string, view: string): Promise<{ html: string; hash: string; reads: string[] }> {
   return new Promise((resolve, reject) => {
     if (!ws || ws.readyState !== 1) { reject(new Error('Not connected to the workbench.')); return; }
     const id = 'u' + ++rid, key = b + '|' + id;

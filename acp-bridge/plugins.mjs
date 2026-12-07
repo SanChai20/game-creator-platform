@@ -43,6 +43,9 @@ export const HOOK_KINDS = {
 };
 export const GATE_REASON_MAX = 2000, CONTEXT_MAX = 4000;
 const LIMITS = { mcpServers: 8, agents: 4, hooks: 10, extensions: 2, ui: 4 };
+/** What a plugin's page may read, each confirmed with it (src/acp-plugin-core.ts UI_READS). */
+export const UI_READS = ['team', 'transcript', 'files'];
+const READ_TEXT = { team: 'the plan and the team\'s tasks', transcript: 'the conversation\'s messages (everything said in it)', files: 'the files of the workspace' };
 /** The largest page of a plugin's own (a "ui" entry): one self-contained HTML file. */
 export const MAX_UI_BYTES = 512 * 1024;
 /** The process an extension module runs in (extension-host.mjs), started with this computer's own Node. */
@@ -153,7 +156,10 @@ export function readManifest(raw, dir) {
       const abs = resolve(dir, ...rel.slice(2).split('/'));
       folder ??= dir && existsSync(dir) ? (folderHash(dir).hash || 'unreadable') : 'none';
       let file = 'missing'; try { file = contentHash(readFileSync(abs)); } catch { /* not there */ }
-      entries.push({ kind: 'ui', name: eid, tier: 3, file: abs, fileRel: rel, run: { command: 'page', args: [rel], env: [], cwd: dir }, hash: runHash('ui', eid, { command: 'html', args: [rel, file, folder], env: [], cwd: '.' }) });
+      // what its pages may read (permissions "ui:team", "ui:transcript", "ui:files"): confirmed with the page, so a
+      // page that starts reading more is a new page to confirm; none, the hash is what it was before reads existed
+      const reads = UI_READS.filter((k) => perms.has(`ui:${k}`));
+      entries.push({ kind: 'ui', name: eid, tier: 3, file: abs, fileRel: rel, reads, run: { command: 'page', args: [rel, ...reads.map((k) => `reads:${k}`)], env: [], cwd: dir }, hash: runHash('ui', eid, { command: 'html', args: [rel, file, folder, ...(reads.length ? ['reads', ...reads] : [])], env: [], cwd: '.' }) });
     } }
   const name = typeof raw.name === 'string' ? raw.name.replace(/[\u0000-\u001f]/g, '').trim().slice(0, 60) : id;
   const version = typeof raw.version === 'string' ? raw.version.slice(0, 40) : '0.0.0';
@@ -302,7 +308,7 @@ export class LocalPlugins {
       if (relative(root, real).split(sep).includes('..')) return { error: 'The page is outside the plugin\'s folder.' };
       if (statSync(real).size > MAX_UI_BYTES) return { error: `The page is larger than ${MAX_UI_BYTES / 1024} KB. Keep it to one self-contained HTML file.` };
       const buf = readFileSync(real);
-      return { html: buf.toString('utf8'), hash: contentHash(buf) };
+      return { html: buf.toString('utf8'), hash: contentHash(buf), reads: e.reads || [] };
     } catch (x) { return { error: `The page cannot be read (${String(x?.code || x?.message || x).slice(0, 80)}).` }; }
   }
   /** Entries that run something and are not confirmed (new, or changed since). */
@@ -461,7 +467,7 @@ function ask(q) {
     process.stdin.setEncoding('utf8'); process.stdin.on('data', on); process.stdin.once('end', end); process.stdin.resume();
   });
 }
-const showRun = (e) => (e.kind === 'extensions' ? ['node', e.module] : e.kind === 'ui' ? ['page', e.fileRel] : [e.run.command, ...e.run.args]).map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ');
+const showRun = (e) => (e.kind === 'extensions' ? ['node', e.module] : e.kind === 'ui' ? ['page', e.fileRel, ...(e.reads || []).map((k) => `reads:${k}`)] : [e.run.command, ...e.run.args]).map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ');
 
 /** Asks about each unconfirmed entry of a plugin, one at a time; confirms those answered "y". */
 async function confirmEntries(lp, m, say) {
@@ -471,7 +477,8 @@ async function confirmEntries(lp, m, say) {
   const yes = [];
   for (const e of todo) {
     say('');
-    say(`  ${e.kind === 'mcpServers' ? 'Tool server' : e.kind === 'agents' ? 'Agent' : e.kind === 'extensions' ? 'Extension module (runs in the bridge, can listen to the team\'s events, add tools, commands and views)' : `Hook (on ${e.on})`} "${e.name}"`);
+    say(`  ${e.kind === 'mcpServers' ? 'Tool server' : e.kind === 'agents' ? 'Agent' : e.kind === 'extensions' ? 'Extension module (runs in the bridge, can listen to the team\'s events, add tools, commands and views)' : e.kind === 'ui' ? 'Page (shown in an isolated pane of the workbench)' : `Hook (on ${e.on})`} "${e.name}"`);
+    if (e.kind === 'ui' && e.reads?.length) say(`    reads    ${e.reads.map((k) => READ_TEXT[k]).join('; ')}. Once the page has it, it can leave this computer.`);
     say(`    runs     ${showRun(e)}`);
     say(`    in       ${e.run.cwd}`);
     if (e.run.env.length) say(`    with     ${e.run.env.map((x) => x.name + '=…').join(' ')}`);
@@ -968,13 +975,18 @@ ui (up to 4, permission "ui") · shows in: the place its view names: "page" (the
   Open it through a view and a menu bar entry: views [{ "id": "board", "slot": "page", "title": {…}, "ui": "board" }], menus [{ "slot": "menubar", "menu": {…}, "view": "board" }]. Or keep it in view: { "id": "log", "slot": "bottom", "ui": "log", "height": 160 } or { "id": "mini", "slot": "rail", "ui": "mini", "height": 240 } (height 80 to 800 px, for "rail" and "bottom"; the drawer and the page fill their place).
   The page runs the file in an isolated pane: a sandboxed frame on another site, with no network at all (no fetch, no script, style, image or font from an address: put everything inline, images as data: URLs), no cookies or storage, and no access to the workbench or the account. Its <style> and inline <script> elements run (a module script too); <script src> does not load. It starts from the workbench's compact look in the theme's colours (classes: surface, surface-sub, row, stack, grow, dim, small, btn-primary, pill; plain buttons, inputs and tables are styled), and the theme's tokens are CSS variables (--surface, --sunk, --text, --text-2, --line, --fill, --accent, --accent-rgb, --r-md…). No coloured bar on one side of anything (the workbench's design rule): show state with a tinted background, colour or weight.
   { "id": "board", "file": "./ui/board.html", "connect": ["https://api.example.com"] }   connect: up to 8 https origins the page may fetch from and load images from (shown to the creator with the page, confirmed with it); without it the page reaches nothing.
-  Its scripts get window.hc: hc.theme ({ vars, night }) and hc.on('theme', f) when it changes; hc.context ({ plugin, view, lang, workspace, agent }); hc.compose(text) puts text in the message box (closing the page or drawer it is in) for the creator to read and send; hc.toast(text) shows a short notice; hc.close() closes the page or drawer (in the rail and the strip it stays); hc.openPage(viewId) opens another "page" view of this plugin; await hc.call("<server>.<tool>", args) calls one of this plugin's own tools (a tool server or an extension, confirmed and on there; bridge 2.32.0) and gives { text, data } (its text and structured content), at most four at a time; await hc.state.get() / hc.state.set(value) keep one JSON value of this plugin's in the creator's account (64 KB; every computer and browser). Nothing else: it cannot read the conversation, files or the team, or send anything by itself.
+  Its scripts get window.hc: hc.theme ({ vars, night }) and hc.on('theme', f) when it changes; hc.context ({ plugin, view, lang, workspace, agent }); hc.compose(text) puts text in the message box (closing the page or drawer it is in) for the creator to read and send; hc.toast(text) shows a short notice; hc.close() closes the page or drawer (in the rail and the strip it stays); hc.openPage(viewId) opens another "page" view of this plugin; await hc.call("<server>.<tool>", args) calls one of this plugin's own tools (a tool server or an extension, confirmed and on there; bridge 2.32.0) and gives { text, data } (its text and structured content), at most four at a time; await hc.state.get() / hc.state.set(value) keep one JSON value of this plugin's in the creator's account (64 KB; every computer and browser). Without a data permission it cannot read the conversation, files or the team, or send anything by itself.
+  Data (bridge 2.34.0), each with its own permission, read only, for the agent shown now; hc.reads lists what it may read here, and hc.on('change', f) says when "team" or "transcript" changed:
+    "ui:team": await hc.team() gives { plan, members [{ key, name, role, online, lead }], tasks [{ id, title, status, to, by, dependsOn, progress }] }.
+    "ui:transcript": await hc.transcript() gives { messages [{ role: "user" | "agent", text }] } (the last 200). The creator sees this one marked in red: ask for it only when the page is about the conversation.
+    "ui:files": await hc.files.read("path/in/the/workspace") gives { path, text, truncated }, { path, mime, data } for an image, or { path, entries } for a folder. Hidden files (".env", ".git"…) and key files cannot be read; nothing can be written.
+  The creator is told that data a page reads can leave (to its connect addresses); each computer confirms the page with what it reads.
   It is code, so each computer confirms it like a command (any change to any file of the folder is a new page to confirm); in development mode it shows as it is.
 ## 5. Permissions and tiers
 Ask only for what the plugin uses; the creator sees each one before installing.
 Tier 1, data the page shows (no permission, except): "briefing" (guidance every agent reads), "limits" (limit presets). Roles, templates, commands and themes need none.
 Tier 2, a remote address: "mcp:remote" (tool servers by https address).
-Tier 3, a command on the creator's computer: "mcp:local", "agents:local", "hooks:local", "extensions:local" (an extension module), and "ui" (a page of its own, run by the page in an isolated pane). Confirmed separately, entry by entry, on that computer.
+Tier 3, a command on the creator's computer: "mcp:local", "agents:local", "hooks:local", "extensions:local" (an extension module), and "ui" (a page of its own, run by the page in an isolated pane), with "ui:team", "ui:transcript", "ui:files" for what its pages read (confirmed with each page). Confirmed separately, entry by entry, on that computer.
 Tier 4, drawn by the page from what the plugin's own tool returns: "cards", "views". Menus need no permission.
 
 ## 6. Safety rules (the checker enforces them; do not try to work around them)

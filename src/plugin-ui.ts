@@ -55,7 +55,7 @@ const BOOT = `(() => {
   addEventListener('message', (e) => {
     if (started || e.source !== parent || !e.data || e.data.type !== 'hc-init' || !e.ports || !e.ports[0]) return;
     started = true;
-    const port = e.ports[0], d = e.data, subs = { theme: new Set() };
+    const port = e.ports[0], d = e.data, subs = { theme: new Set(), change: new Set() };
     const root = document.documentElement;
     const apply = (th) => {
       if (!th || typeof th !== 'object') return;
@@ -67,6 +67,7 @@ const BOOT = `(() => {
     port.onmessage = (m) => {
       const x = m.data;
       if (x && x.type === 'theme') { theme = x.theme; apply(theme); subs.theme.forEach((f) => { try { f(theme); } catch (err) { console.error(err); } }); }
+      if (x && x.type === 'changed') subs.change.forEach((f) => { try { f(String(x.what || '')); } catch (err) { console.error(err); } });
       if (x && x.type === 'reply' && waiting.has(x.rid)) { const w = waiting.get(x.rid); waiting.delete(x.rid); x.ok ? w.resolve(x.value) : w.reject(new Error(String(x.error || 'It did not work.'))); }
     };
     const say = (type, text) => port.postMessage({ type, text: String(text == null ? '' : text).slice(0, MAX) });
@@ -84,6 +85,11 @@ const BOOT = `(() => {
       openPage(view) { port.postMessage({ type: 'open', view: String(view || '').slice(0, 40) }); },
       call(tool, args) { return ask({ type: 'call', tool: String(tool || ''), args: args && typeof args === 'object' ? args : {} }); },
       state: Object.freeze({ get() { return ask({ type: 'state-get' }); }, set(value) { return ask({ type: 'state-set', value: value === undefined ? null : value }); } }),
+      // what it may read, each with its own permission, confirmed on the computer (none: these refuse)
+      reads: Object.freeze([...((d.context && Array.isArray(d.context.reads)) ? d.context.reads : [])]),
+      team() { return ask({ type: 'read-team' }); },
+      transcript() { return ask({ type: 'read-transcript' }); },
+      files: Object.freeze({ read(path) { return ask({ type: 'read-file', path: String(path || '').slice(0, 500) }); } }),
     });
     Object.defineProperty(window, 'hc', { value: hc, enumerable: true });
     port.start();
