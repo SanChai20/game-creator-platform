@@ -5377,5 +5377,8 @@
   "Lets you manage each agent's MCP servers from the workbench: the MCP servers section in the side panel, the server list and editor, and signing in to servers. Off for a folder or your account, agents there get no servers from the workbench's list; what an agent is set up with on its own computer still applies.": "各エージェントの MCP サーバーをワークベンチから管理します：サイドパネルの「MCP サーバー」、サーバー一覧とエディター、サーバーへのサインイン。フォルダーやアカウントでオフにすると、そこのエージェントはワークベンチの一覧からサーバーを受け取りません。エージェント自身のコンピューターでの設定はそのまま使われます。",
   "The MCP servers section, the server list and editor, and the servers agents get from it.": "「MCP サーバー」、サーバー一覧とエディター、そこからエージェントが受け取るサーバー。",
   "Plugins: {n} to confirm": "プラグイン：確認待ち {n} 件",
-  "From plugins:": "プラグインから："
+  "From plugins:": "プラグインから：",
+  "The game preview beside the conversation: a pane on wide screens, a tab on narrow ones.": "会話の横のゲームプレビュー：広い画面ではペイン、狭い画面ではタブ。",
+  "The Preview button above the conversation and the game preview pane.": "会話の上の「プレビュー」ボタンとゲームプレビューのペイン。",
+  "The MCP button at the bottom left, the server list and editor, and the servers agents get from it.": "左下の MCP ボタン、サーバー一覧とエディター、そしてエージェントがそこから受け取るサーバー。"
 }

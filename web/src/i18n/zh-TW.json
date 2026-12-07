@@ -5398,5 +5398,8 @@
   "Lets you manage each agent's MCP servers from the workbench: the MCP servers section in the side panel, the server list and editor, and signing in to servers. Off for a folder or your account, agents there get no servers from the workbench's list; what an agent is set up with on its own computer still applies.": "在工作台裡管理每個智慧體的 MCP 伺服器：側邊面板裡的「MCP 伺服器」區塊、伺服器列表和編輯器，以及登入伺服器。對某個資料夾或整個帳戶關閉後，那裡的智慧體不會從工作台的列表拿到伺服器，智慧體在自己電腦上的設定照常生效。",
   "The MCP servers section, the server list and editor, and the servers agents get from it.": "「MCP 伺服器」區塊、伺服器列表和編輯器，以及智慧體從中拿到的伺服器。",
   "Plugins: {n} to confirm": "外掛：{n} 個待確認",
-  "From plugins:": "來自外掛："
+  "From plugins:": "來自外掛：",
+  "The game preview beside the conversation: a pane on wide screens, a tab on narrow ones.": "對話旁邊的遊戲預覽：寬螢幕時是一個窗格，窄螢幕時是一個分頁。",
+  "The Preview button above the conversation and the game preview pane.": "對話上方的「預覽」按鈕和遊戲預覽窗格。",
+  "The MCP button at the bottom left, the server list and editor, and the servers agents get from it.": "左下角的 MCP 按鈕、伺服器清單和編輯器，以及智慧體從中取得的伺服器。"
 }

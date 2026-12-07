@@ -1,0 +1,15 @@
+{
+  "kind": "hearthcade-plugin",
+  "v": 1,
+  "id": "hearthcade-preview",
+  "name": "HearthCade Preview",
+  "version": "1.0.0",
+  "author": "HearthCade",
+  "homepage": "https://hearthcade.com",
+  "description": "The game preview beside the conversation: a pane on wide screens, a tab on narrow ones. Platform plugin.",
+  "contributes": {
+    "features": [
+      "preview"
+    ]
+  }
+}
