@@ -103,7 +103,9 @@ a.nb-row:hover { background: var(--fill); }
 .board-head { all: unset; box-sizing: border-box; display: flex; width: 100%; padding: 16px 20px; cursor: pointer; transition: background-color var(--dur-fast); }
 .board-head:hover { background: var(--fill); }
 .board-body { padding: 4px 20px 18px; }
-.board-post { padding: 12px 0; border-top: 1px solid var(--line); display: grid; gap: 6px; }
+.board-post { padding: 12px 0; border-top: 1px solid var(--line); display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+/* Long player names wrap inside the row instead of pushing badges and dates past the card edge. */
+.board-post > .row b, .rv-reply .row b, .board-head b, .board-head .dim { min-width: 0; overflow-wrap: anywhere; }
 .board-post:first-child { border-top: 0; }
 .board-post.off { opacity: .68; }
 .board-post .prose { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
