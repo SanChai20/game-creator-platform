@@ -90,20 +90,21 @@ export const TEAM_TOOLS = [
     }, additionalProperties: false } },
   { name: 'team_candidates', description: 'The agents this computer can start for a team (HearthCade workbench): each one\'s id, how ready it is here (ready: it worked here before; installed; or download: its first start downloads it and may ask the creator to sign in), how many already run in this folder and how many more may, the members here now, the role presets and the limits. Call it before team_recruit.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true } },
-  { name: 'team_recruit', description: 'Lead only: propose members for what the creator wants to build. Each row starts an agent (agent: an id from team_candidates) or gives a member already here its role (member: its name), with the name the creator will call it, its role in the creator\'s language, a preset, read-only, the folders it writes in and why it is needed. Nothing starts yet: the creator sees the proposal as a card, takes out the agents they do not want and approves; the workbench then starts and sets them up, and the result comes to you in a new message. A new call replaces a proposal still waiting.',
+  { name: 'team_recruit', description: 'Lead only: propose changes to the team: add, update, restart or remove members. Each row starts an agent (agent: an id from team_candidates, with name and role), gives a member already here a new name or role (member: its name, with name and role), restarts a member whose agent is stuck (member, action "restart") or stops a member and takes it out of the team (member, action "remove"; only one the workbench started). Say why in reason. Nothing happens yet: the creator sees the proposal as a card, takes out the rows they do not want and approves; the workbench then does them one by one, and the result comes to you in a new message. A new call replaces a proposal still waiting.',
     inputSchema: { type: 'object', properties: {
       summary: { type: 'string', description: 'Why this team, in one sentence (up to 300 characters), in the creator\'s language' },
       asked: { type: 'boolean', description: 'The creator asked for a team (default true). false when you offer one unasked' },
       members: { type: 'array', minItems: 1, maxItems: MAX_RECRUIT_ROWS, items: { type: 'object', properties: {
         agent: { type: 'string', description: 'An agent to start: its id from team_candidates' },
         member: { type: 'string', description: 'Or a member already here: its name as team_roster lists it' },
+        action: { type: 'string', enum: ['role', 'restart', 'remove'], description: 'For a member: role (default: give it the name and role below), restart (its agent starts again; open work it was doing ends) or remove (it stops and leaves the team; its open tasks end)' },
         name: { type: 'string', description: 'What the creator will call it (up to 40 characters, unique)' },
         role: { type: 'string', description: 'What it is responsible for, in the creator\'s language (up to 600 characters)' },
         preset: { type: 'string', enum: Object.keys(RECRUIT_PRESETS) },
         readonly: { type: 'boolean', description: 'Changes no files (default: true for tester and reviewer)' },
         write_scope: { type: 'array', items: { type: 'string' }, description: 'The folders it writes in, relative to this one (give writers folders that do not overlap)' },
         reason: { type: 'string', description: 'Why it is needed, shown on the card (up to 200 characters)' },
-      }, required: ['name', 'role'], additionalProperties: false } },
+      }, additionalProperties: false } },
       op_id: { type: 'string', description: 'Optional idempotency key' },
     }, required: ['summary', 'members'], additionalProperties: false } },
   { name: 'task_ask_lead', description: 'Member only, during a task: ask the lead a question when the task is unclear or two things conflict, instead of guessing. Waits for the answer (up to 4 minutes; call it again to keep waiting), then go on with the task in this same turn. At most 3 questions per task.',
@@ -402,9 +403,9 @@ export function recruitReport(team, r) {
       const who = `${one(x.name)} (${one(x.kind === 'start' ? x.agent + (x.instance > 1 ? ' ' + x.instance : '') : x.agent)})`;
       const how = [x.readonly ? 'read-only' : x.scope?.length ? `writes only in: ${x.scope.map(one).join(', ')}` : '', `role: ${one(x.role).slice(0, 240)}`].filter(Boolean).join(' · ');
       if (!x.picked) lines.push(`Taken out by the creator: ${who}`);
-      else if (x.state === 'joined') lines.push(`${x.kind === 'assign' ? 'Role set' : 'Joined'}: ${who} · ${how}`);
-      else if (x.state === 'failed') lines.push(`Not started: ${who}: ${one(x.error || 'it did not start.')}`);
-      else if (x.state === 'skipped') lines.push(`Not started (the creator stopped it): ${who}`);
+      else if (x.state === 'joined') lines.push(x.kind === 'restart' ? `Restarted: ${who}` : x.kind === 'remove' ? `Removed from the team: ${who}` : `${x.kind === 'assign' ? 'Role set' : 'Joined'}: ${who} · ${how}`);
+      else if (x.state === 'failed') lines.push(`${x.kind === 'start' ? 'Not started' : 'Not done'}: ${who}: ${one(x.error || 'it did not start.')}`);
+      else if (x.state === 'skipped') lines.push(`${x.kind === 'start' ? 'Not started' : 'Not done'} (the creator stopped it): ${who}`);
     }
     const out = r.rows.filter((x) => !x.picked).length;
     lines.push(`Go on with the creator's request with the team you have.${out ? ' Do not propose the agents the creator took out again unless they ask.' : ''}`);
@@ -468,7 +469,7 @@ export function briefing(state) {
     `3. Hand out the work with team_dispatch: a complete task each (what to do, which files, what to hand back) with its acceptance_criteria and write_scope, to the member that fits it. Plan the whole job at once: depends_on makes a task wait until the tasks it needs are approved, then it starts by itself.`,
     `4. Follow up with team_wait: it returns task reports, consult answers, and questions members ask you mid-task (clarification_request). Answer those quickly with team_reply: the member waits with its work open. If the answer is the creator's call, ask the creator.`,
     `5. Review what is handed in: a finished task waits for you (in_review). Check it and team_review it: approve (the tasks depending on it start), or request_changes with what to change (it goes back to the member).`,
-    'Need another specialist? team_candidates and team_recruit propose new members; the creator approves them.',
+    'Need another specialist, a new role for a member, or a member restarted or removed? team_candidates and team_recruit propose it; the creator approves it on a card.',
     `Check what comes back and answer the creator. You do not have to keep waiting: when you have nothing else to do, end your turn, and the news comes to you in a new message. Do small things, and anything no member fits, yourself.`,
     'Members:', ...(rows.length ? rows : ['- (none connected)']),
   ];
@@ -841,8 +842,8 @@ export class TeamAgent {
       return { ...r, agent: x.id, agent_name: x.name, avail: x.avail };
     });
     const r = (await this.hub('recruit', { summary: a.summary, asked: a.asked, members: rows, ...(a.op_id !== undefined ? { op_id: a.op_id } : {}) })).recruit;
-    const start = r.rows.filter((x) => x.kind === 'start').length, assign = r.rows.length - start;
-    const what = [start && `${start} to start`, assign && `${assign} role change${assign > 1 ? 's' : ''}`].filter(Boolean).join(', ');
+    const n = (k) => r.rows.filter((x) => x.kind === k).length;
+    const what = [n('start') && `${n('start')} to start`, n('assign') && `${n('assign')} role change${n('assign') > 1 ? 's' : ''}`, n('restart') && `${n('restart')} to restart`, n('remove') && `${n('remove')} to remove`].filter(Boolean).join(', ');
     const warn = r.warnings?.length ? `\n\nWarnings (not refused): ${r.warnings.map(defang).join(' ')}` : '';
     return `Proposal ${r.id} is with the creator: ${what}. Nothing starts until the creator approves it on the page. Tell the creator in one or two sentences what you proposed and why, then end your turn: the result comes to you in a new message. To change it, call team_recruit again: the new proposal replaces this one.${warn}`;
   }

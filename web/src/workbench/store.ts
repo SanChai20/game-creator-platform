@@ -105,7 +105,7 @@ export type RecruitStatus = 'proposed' | 'starting' | 'done' | 'declined' | 'wit
 export type RecruitRowState = 'pending' | 'starting' | 'joined' | 'failed' | 'skipped';
 export type RecruitSource = 'welcome' | 'composer' | 'slash' | 'add_panel' | 'side_list';
 export interface RecruitRow {
-  id: string; kind: 'start' | 'assign'; agentId: string; agent: string; key?: string; bridge?: string;
+  id: string; kind: 'start' | 'assign' | 'restart' | 'remove'; agentId: string; agent: string; key?: string; bridge?: string;
   name: string; role: string; preset: string; readonly: boolean; scope: string[]; reason: string;
   avail?: 'ready' | 'installed' | 'download'; was?: { name: string; role: string; preset: string; readonly: boolean; scope: string[] };
   picked: boolean; state: RecruitRowState; instance?: number; error?: string; startedAt?: number; deadline?: number; endedAt?: number; bytes?: number; total?: number | null;

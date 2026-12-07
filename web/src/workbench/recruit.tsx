@@ -161,8 +161,9 @@ const AVAIL = (): Record<string, [string, 'good' | 'neutral' | 'warn']> => ({
 const presetName = (id: string) => PRESETS().find((p) => p.id === id)?.name || '';
 const mb = (n: number) => `${Math.max(1, Math.round(n / 1048576))} MB`;
 function rowState(r: RecruitRow): { label: string; tone: 'good' | 'bad' | 'neutral' | 'accent' } {
-  if (r.state === 'joined') return { label: r.kind === 'assign' ? t('Role set', '已改角色') : t('Joined', '已加入'), tone: 'good' };
-  if (r.state === 'failed') return { label: t('Did not start', '未启动'), tone: 'bad' };
+  if (r.state === 'joined') return { label: r.kind === 'assign' ? t('Role set', '已改角色') : r.kind === 'restart' ? t('Restarted', '已重启') : r.kind === 'remove' ? t('Removed', '已移除') : t('Joined', '已加入'), tone: 'good' };
+  if (r.state === 'failed') return { label: r.kind === 'start' ? t('Did not start', '未启动') : t('Not done', '未完成'), tone: 'bad' };
+  if (r.state === 'starting' && r.kind === 'remove') return { label: t('Stopping…', '正在停止…'), tone: 'accent' };
   if (r.state === 'skipped') return { label: t('Skipped', '已跳过'), tone: 'neutral' };
   if (r.state === 'starting') return { label: r.bytes ? t('Downloading {n}', '下载中 {n}', { n: mb(r.bytes) }) : t('Starting…', '正在启动…'), tone: 'accent' };
   return { label: t('Waiting', '等待中'), tone: 'neutral' };
@@ -185,13 +186,15 @@ function Row({ r, team, picked, onPick, live, rid, open }: { r: RecruitRow; team
           {r.kind === 'assign' && <span className="dim fs-sm"> · {t('New role', '改角色')}{r.was ? ` (${r.was.name || r.agent} → ${r.name})` : ''}</span>}
         </label>
         <span className="wb-recruit-tags">
+          {r.kind === 'restart' && <Badge tone="warn">{t('Restart', '重启')}</Badge>}
+          {r.kind === 'remove' && <Badge tone="bad">{t('Remove', '移除')}</Badge>}
           {av && <Badge tone={av[1]}>{av[0]}</Badge>}
           {r.readonly && <Badge tone="info">{t('Read-only', '只读')}</Badge>}
           {preset && <Badge tone="neutral">{preset}</Badge>}
           {st && <Badge tone={st.tone}>{st.label}</Badge>}
         </span>
       </div>
-      <p className={`fs-sm wb-recruit-role${more ? '' : ' clamp'}`}>{r.role}</p>
+      {r.role && (r.kind === 'start' || r.kind === 'assign') && <p className={`fs-sm wb-recruit-role${more ? '' : ' clamp'}`}>{r.role}</p>}
       {r.role.length > 120 && <button type="button" className="linkish fs-sm" onClick={() => setMore(!more)} aria-expanded={more}>{more ? t('Less', '收起') : t('More', '展开')}</button>}
       {r.reason && <p className="dim fs-sm">{r.reason}</p>}
       {r.scope.length > 0 && <p className="fs-sm"><span className="dim">{t('Writes to', '写入范围')} </span><span className="mono">{r.scope.join(', ')}</span></p>}
@@ -217,13 +220,15 @@ export function RecruitCard({ team, r }: { team: Team; r: Recruit }) {
   const [picked, setPicked] = useState<Set<string>>(() => new Set(r.rows.filter((x) => x.picked !== false).map((x) => x.id)));
   const [busy, setBusy] = useState(''), [err, setErr] = useState(''), [open, setOpen] = useState(false);
   const act = async (what: string, f: () => Promise<unknown>) => { setBusy(what); setErr(''); try { await f(); } catch (e: any) { setErr(String(e?.message || e)); } finally { setBusy(''); } };
-  const title = t('Team proposed by {lead}', '{lead} 提出的团队', { lead });
+  // a proposal that starts nobody changes the team that is here (new roles, a restart, a removal)
+  const changes = !r.rows.some((x) => x.kind === 'start');
+  const title = changes ? t('Team changes proposed by {lead}', '{lead} 提出的团队调整', { lead }) : t('Team proposed by {lead}', '{lead} 提出的团队', { lead });
   const status = r.status;
   // what a screen reader hears as rows join or fail
   const said = r.rows.filter((x) => x.picked && (x.state === 'joined' || x.state === 'failed')).map((x) => `${x.name} ${rowState(x).label}`).join(', ');
 
   if (status === 'declined' || status === 'withdrawn' || status === 'expired') {
-    const line = status === 'declined' ? t('You chose not to build a team.', '你选择了不组建团队。') : status === 'withdrawn' ? t('The proposal was withdrawn.', '方案已撤回。') : t('The proposal expired.', '方案已过期。');
+    const line = status === 'declined' ? (changes ? t('You chose to keep the team as it is.', '你选择了不调整团队。') : t('You chose not to build a team.', '你选择了不组建团队。')) : status === 'withdrawn' ? t('The proposal was withdrawn.', '方案已撤回。') : t('The proposal expired.', '方案已过期。');
     return <p className="dim fs-sm wb-recruit-closed" role="group" aria-label={title}>{line}</p>;
   }
   if (status === 'proposed') {
@@ -235,12 +240,13 @@ export function RecruitCard({ team, r }: { team: Team; r: Recruit }) {
           {r.rows.map((x) => <Row key={x.id} r={x} team={team} rid={r.id} live picked={picked.has(x.id)} onPick={(v) => setPicked((s) => { const c = new Set(s); if (v) c.add(x.id); else c.delete(x.id); return c; })} />)}
         </div>
         {!!r.warnings?.length && <Notice tone="warn">{r.warnings.map((w, i) => <div key={i}>{w}</div>)}</Notice>}
+        {starts.some((x) => x.kind === 'restart' || x.kind === 'remove') && <Notice tone="warn">{t('A restart or a removal ends the work that member has open. Removing stops its agent and takes it out of the team; the agent stays installed and signed in.', '重启或移除会中断该成员正在进行的工作。移除会停止它的智能体并把它从团队中去掉；智能体本身仍然安装着、保持登录。')}</Notice>}
         <p className="dim fs-sm">{t('Each agent uses its own account and quota; one used for the first time may ask you to sign in.', '每个智能体用它自己的账号和额度；首次使用的可能需要你登录。')}</p>
         <div className="wb-recruit-foot">
           <Button variant="primary" onClick={() => act('go', () => recruitDecide(team.place, r.id, [...picked]))} disabled={!n || !!busy} loading={busy === 'go'}>
-            {starts.every((x) => x.kind === 'assign') ? t('Set {n} roles', '设置 {n} 个角色', { n }) : t('Recruit {n} members', '招募 {n} 个成员', { n })}
+            {starts.every((x) => x.kind === 'start') ? t('Recruit {n} members', '招募 {n} 个成员', { n }) : starts.every((x) => x.kind === 'assign') ? t('Set {n} roles', '设置 {n} 个角色', { n }) : t('Confirm {n} changes', '确认 {n} 项调整', { n })}
           </Button>
-          <Button variant="ghost" onClick={() => act('no', () => recruitDecline(team.place, r.id))} disabled={!!busy}>{t('No team, let it work alone', '不需要，让它自己做')}</Button>
+          <Button variant="ghost" onClick={() => act('no', () => recruitDecline(team.place, r.id))} disabled={!!busy}>{changes ? t('No, keep the team as it is', '不需要，保持现状') : t('No team, let it work alone', '不需要，让它自己做')}</Button>
         </div>
         <p className="dim fs-sm">{t('Want other agents or another split? Tell {lead} below.', '想换人或改分工？直接在下面告诉 {lead}。', { lead })}</p>
         {err && <Notice tone="bad">{err}</Notice>}
@@ -254,7 +260,7 @@ export function RecruitCard({ team, r }: { team: Team; r: Recruit }) {
       <div className="wb-recruit wb-recruit-done surface-sub" role="group" aria-label={title}>
         <button type="button" className="wb-card-line" onClick={() => setOpen(true)} aria-expanded={false}>
           <span className="wb-card-k">{t('Team', '团队')}</span>
-          <b className="grow clip">{t('Recruited {n} members', '已招募 {n} 个成员', { n: joined })}{failed ? ` · ${t('{n} did not start', '{n} 个未启动', { n: failed })}` : ''}</b>
+          <b className="grow clip">{kept.every((x) => x.kind === 'start') ? t('Recruited {n} members', '已招募 {n} 个成员', { n: joined }) : t('{n} team changes done', '已完成 {n} 项团队调整', { n: joined })}{failed ? ` · ${kept.every((x) => x.kind === 'start') ? t('{n} did not start', '{n} 个未启动', { n: failed }) : t('{n} not done', '{n} 项未完成', { n: failed })}` : ''}</b>
           <span className="wb-chev" aria-hidden="true" />
         </button>
         <p className="fs-sm"><button type="button" className="linkish" onClick={() => openTemplates(team.place)}>{t('Save as a team template', '保存为团队模板')}</button></p>
@@ -265,7 +271,7 @@ export function RecruitCard({ team, r }: { team: Team; r: Recruit }) {
     <div className="wb-recruit surface" role="group" aria-label={title}>
       <div className="wb-recruit-h">
         <b>{title}</b>
-        <p className="mute fs-sm">{status === 'starting' ? t('Starting the agents one at a time.', '正在逐个启动智能体。') : t('Recruited {n} members', '已招募 {n} 个成员', { n: joined })}</p>
+        <p className="mute fs-sm">{status === 'starting' ? t('Making the changes one at a time.', '正在逐项执行。') : kept.every((x) => x.kind === 'start') ? t('Recruited {n} members', '已招募 {n} 个成员', { n: joined }) : t('{n} team changes done', '已完成 {n} 项团队调整', { n: joined })}</p>
       </div>
       <div className="wb-recruit-rows">{kept.map((x) => <Row key={x.id} r={x} team={team} rid={r.id} live={status === 'starting' || status === 'done'} open={status === 'starting'} />)}</div>
       <span className="sr-only" role="status">{said}</span>

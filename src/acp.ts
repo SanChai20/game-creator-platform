@@ -1171,7 +1171,21 @@ export class AcpHub extends DurableObject<Env> {
       const row = Recruit.nextLaunch(team, Date.now());
       if (!row) break;
       changed = true;
-      const r = team.recruit!;
+      const r = team.recruit!, now = Date.now();
+      // a member's agent started again, or stopped and taken out of the team: through its own bridge
+      if (row.kind === 'restart' || row.kind === 'remove') {
+        const live = this.live(place), l = live.find((x) => x.key === row.key);
+        if (row.kind === 'remove' && Recruit.removeIfGone(team, live, r, row, now)) continue;
+        if (!l) { Recruit.endRecruitRow(team, live, r, row, 'failed', now, 'It is not connected now.'); continue; }
+        if (row.kind === 'remove' && !l.child) { Recruit.endRecruitRow(team, live, r, row, 'failed', now, 'It was started from a terminal: stop it there with Ctrl+C.'); continue; }
+        row.bridge = l.bridge;
+        const sent = this.put(l.ws, JSON.stringify(row.kind === 'restart' ? { type: 'restart', from: '@recruit' } : { type: 'quit', from: '@recruit' }));
+        if (!sent) { Recruit.endRecruitRow(team, live, r, row, 'failed', now, 'It could not be reached.'); continue; }
+        // a restart is under way once sent (the member shows as starting until its agent is back); a removal waits
+        // until the member has gone (recruitLive)
+        if (row.kind === 'restart') { Recruit.endRecruitRow(team, live, r, row, 'joined', now); continue; }
+        break;
+      }
       const bound = row.bridge ? this.bridges().find((b) => b.t.id === row.bridge) : null;
       if (bound && this.put(bound.ws, JSON.stringify({ type: 'restart', from: '@recruit' }))) break;
       const launcher = this.launcherOf(place);
