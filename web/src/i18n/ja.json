@@ -5222,5 +5222,6 @@
   "In use": "使用中",
   "Stop using": "使用をやめる",
   "Use this theme": "このテーマを使う",
-  "From plugins on {host}": "{host} のプラグインから"
+  "From plugins on {host}": "{host} のプラグインから",
+  "Colours only, on this browser": "色だけ、このブラウザーのみ"
 }

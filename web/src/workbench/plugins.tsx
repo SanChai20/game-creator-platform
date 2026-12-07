@@ -151,47 +151,56 @@ export function PluginManager({ place, folder, member, b }: { place: string | nu
         {plugins.map((p) => {
           const acct = isOn(switches, p.id, null, null), here = place ? isOn(switches, p.id, null, place) : acct;
           const rows = rowsOf(p), expanded = open === p.id;
+          const groups = [...new Set(rows.map((r) => r.kind))].map((k) => ({ kind: k, rows: rows.filter((r) => r.kind === k) }));
           return (
             <div key={p.id} className="surface-sub wb-plg-item">
-              <div className="wb-plg-top">
+              <div className="wb-plg-line">
                 <div className="wb-plg-title">
                   <b className="clip">{p.name}</b>
-                  <small className="dim">{p.version}{p.author ? ` · ${p.author}` : ''}</small>
+                  <small className="dim">{[p.version, p.author].filter(Boolean).join(' · ')}</small>
                 </div>
-                <label className="row s fs-sm" title={t('On for every folder of this account', '对这个账户的所有文件夹启用')}><Switch checked={acct} disabled={busy === `${p.id}|null|null`} onChange={(e) => void flip(p.id, null, null, e.target.checked)} aria-label={t('{name} on for the account', '{name} 对账户启用', { name: p.name })} />{t('Account', '账户')}</label>
+                <Switch checked={acct} disabled={busy === `${p.id}|null|null`} onChange={(e) => void flip(p.id, null, null, e.target.checked)} aria-label={t('{name} on for the account', '{name} 对账户启用', { name: p.name })} title={t('On for every folder of this account', '对这个账户的所有文件夹启用')} />
               </div>
-              {p.description && <p className="dim fs-xs">{p.description}</p>}
-              {place && (
-                <label className="row s fs-sm wb-plg-here"><Switch checked={here} disabled={busy === `${p.id}|null|${place}`} onChange={(e) => void flip(p.id, null, place, e.target.checked)} />{t('On in {folder}', '在 {folder} 中启用', { folder })}</label>
+              {p.description && <p className="dim fs-sm">{p.description}</p>}
+              {place && acct && (
+                <label className="wb-plg-line fs-sm"><span className="grow">{t('On in {folder}', '在 {folder} 中启用', { folder })}</span><Switch checked={here} disabled={busy === `${p.id}|null|${place}`} onChange={(e) => void flip(p.id, null, place, e.target.checked)} /></label>
               )}
-              <div className="row s wb-tpl-acts">
-                <Button size="sm" variant="ghost" onClick={() => setOpen(expanded ? null : p.id)} aria-expanded={expanded}>{expanded ? t('Hide what it brings', '收起内容') : t('What it brings ({n})', '包含的内容（{n}）', { n: rows.length + p.pending.length })}</Button>
-                {p.source === 'local' ? <small className="dim">{t('Installed on a computer: remove it there with "plugin remove {id}", or switch it off here.', '安装在电脑上：请在那台电脑上用“plugin remove {id}”移除，或在这里关闭。', { id: p.id })}</small>
+              <div className="wb-plg-line wb-plg-acts">
+                <Button size="sm" variant="ghost" onClick={() => setOpen(expanded ? null : p.id)} aria-expanded={expanded}>{expanded ? t('Hide what it brings', '收起内容') : t('What it brings ({n})', '包含的内容（{n}）', { n: rows.length })}</Button>
+                <span className="grow" />
+                {p.source === 'local' ? null
                 : confirmDel === p.id ? <>
                   <span className="fs-sm">{t('Remove it?', '移除它？')}</span>
                   <Button size="sm" variant="danger" onClick={() => void remove(p)} disabled={busy === 'rm:' + p.id}>{t('Remove', '移除')}</Button>
                   <Button size="sm" variant="ghost" onClick={() => setConfirmDel(null)}>{t('Cancel', '取消')}</Button>
                 </> : <Button size="sm" variant="ghost" onClick={() => setConfirmDel(p.id)}>{t('Remove', '移除')}</Button>}
               </div>
+              {p.source === 'local' && <small className="dim">{t('Installed on a computer: remove it there with "plugin remove {id}", or switch it off here.', '安装在电脑上：请在那台电脑上用“plugin remove {id}”移除，或在这里关闭。', { id: p.id })}</small>}
               {expanded && (
-                <div className="stack s wb-plg-entries">
-                  {rows.map((r) => {
-                    const on = isOn(switches, p.id, r.entry, null);
-                    return (
-                      <div key={r.entry} className="wb-plg-entry">
-                        <Switch checked={on} disabled={!acct || busy === `${p.id}|${r.entry}|null`} onChange={(e) => void flip(p.id, r.entry, null, e.target.checked)} aria-label={`${KIND_TEXT()[r.kind]}: ${r.label}`} />
-                        <div className="wb-plg-entry-main">
-                          <span className="fs-sm"><Badge>{KIND_TEXT()[r.kind]}</Badge> {r.label}{r.tier === 3 && b && (confirmedHere(p.id, r.entry) ? <Badge tone="good">{t('Confirmed on {host}', '已在 {host} 上确认', { host: b.info.host || t('this computer', '这台电脑') })}</Badge> : <Badge tone="warn">{t('Not confirmed on {host}', '未在 {host} 上确认', { host: b.info.host || t('this computer', '这台电脑') })}</Badge>)}</span>
-                          {r.detail && <small className="dim clip2">{r.detail}</small>}
-                          {r.kind === 'themes' && on && <ThemeUse plugin={p.id} id={r.entry.slice(7)} />}
-                          {/* tools go to one agent or not, from the agent this panel was opened from */}
-                          {r.kind === 'mcpServers' && place && member && on && (
-                            <label className="row s fs-xs"><Switch checked={isOn(switches, p.id, r.entry, place, member)} disabled={busy === `${p.id}|${r.entry}|${place}|${member}`} onChange={(e) => void flip(p.id, r.entry, place, e.target.checked, member)} />{t('For this agent', '给这个智能体')}</label>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
+                <div className="wb-plg-entries">
+                  {groups.map((g) => (
+                    <div key={g.kind} className="wb-plg-group">
+                      <span className="eyebrow">{KIND_TEXT()[g.kind]}</span>
+                      {g.rows.map((r) => {
+                        const on = isOn(switches, p.id, r.entry, null), ok = r.tier === 3 && b ? confirmedHere(p.id, r.entry) : null;
+                        return (
+                          <div key={r.entry} className="wb-plg-entry">
+                            <div className="wb-plg-entry-main">
+                              <span className="fs-sm wb-plg-name">{r.label}</span>
+                              {r.detail && <small className="dim clip2">{r.detail}</small>}
+                              {ok !== null && <small className={ok ? 'good' : 'wb-mcp-warn'}>{ok ? t('Confirmed on {host}', '已在 {host} 上确认', { host: b!.info.host || t('this computer', '这台电脑') }) : t('Not confirmed on {host}', '未在 {host} 上确认', { host: b!.info.host || t('this computer', '这台电脑') })}</small>}
+                            </div>
+                            <Switch checked={on} disabled={!acct || busy === `${p.id}|${r.entry}|null`} onChange={(e) => void flip(p.id, r.entry, null, e.target.checked)} aria-label={`${KIND_TEXT()[r.kind]}: ${r.label}`} />
+                              {r.kind === 'themes' && on && <ThemeUse plugin={p.id} id={r.entry.slice(7)} />}
+                              {/* tools go to one agent or not, from the agent this panel was opened from */}
+                              {r.kind === 'mcpServers' && place && member && on && (
+                                <label className="wb-plg-sub fs-xs"><span className="grow dim">{t('For this agent', '给这个智能体')}</span><Switch checked={isOn(switches, p.id, r.entry, place, member)} disabled={busy === `${p.id}|${r.entry}|${place}|${member}`} onChange={(e) => void flip(p.id, r.entry, place, e.target.checked, member)} /></label>
+                              )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ))}
                   <Pending plugin={p} />
                 </div>
               )}
@@ -353,10 +362,10 @@ const useThemeChoice = () => useSyncExternalStore((f) => { themeSubs.add(f); ret
 function ThemeUse({ plugin, id }: { plugin: string; id: string }) {
   const cur = useThemeChoice(), me = `${plugin} ${id}`;
   return (
-    <span className="row s">
+    <span className="wb-plg-sub fs-xs">
       {cur === me
-        ? <><Badge tone="good">{t('In use', '使用中')}</Badge><Button size="sm" variant="ghost" onClick={() => setTheme('')}>{t('Stop using', '停用')}</Button></>
-        : <Button size="sm" onClick={() => setTheme(me)}>{t('Use this theme', '使用这个主题')}</Button>}
+        ? <><span className="good grow">{t('In use', '使用中')}</span><Button size="sm" variant="ghost" onClick={() => setTheme('')}>{t('Stop using', '停用')}</Button></>
+        : <><span className="dim grow">{t('Colours only, on this browser', '只改颜色，仅在这个浏览器')}</span><Button size="sm" onClick={() => setTheme(me)}>{t('Use this theme', '使用这个主题')}</Button></>}
     </span>
   );
 }

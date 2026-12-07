@@ -5221,5 +5221,6 @@
   "In use": "En uso",
   "Stop using": "Dejar de usar",
   "Use this theme": "Usar este tema",
-  "From plugins on {host}": "De los plugins en {host}"
+  "From plugins on {host}": "De los plugins en {host}",
+  "Colours only, on this browser": "Solo colores, en este navegador"
 }
