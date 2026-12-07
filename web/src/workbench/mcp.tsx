@@ -8,7 +8,7 @@ import { useEffect, useState } from 'react';
 import { t, useApp } from '../lib';
 import { Badge, Button, Code, Notice, Segmented, Switch } from '../ui';
 import { FootBubble } from './plugins';
-import { agentTitle, mcpOp, type BridgeState, type Conn, type McpServer } from './store';
+import { agentTitle, placeOf, useFeature, mcpOp, type BridgeState, type Conn, type McpServer } from './store';
 
 const older = (v: string | undefined, than: string) => { const a = String(v || '0').split('.').map(Number), b = than.split('.').map(Number); for (let i = 0; i < 3; i++) if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) < (b[i] || 0); return false; };
 const kindLabel = (s: McpServer) => (s.kind === 'stdio' ? t('Command', '命令') : s.kind === 'sse' ? 'SSE' : 'HTTP');
@@ -29,7 +29,8 @@ const SAMPLE = `{
  */
 export function McpButton({ b, plugins = [] }: { b: BridgeState; plugins?: { name: string; plugin: string }[] }) {
   const own = (b.mcpServers?.servers || []).filter((s) => s.on && s.usable && (s.auth !== 'oauth' || s.signedIn));
-  const names = [...(b.mcp ? ['HearthCade'] : []), ...own.map((s) => s.name)];
+  const games = useFeature(placeOf(b), 'games');
+  const names = [...(b.mcp && games ? ['HearthCade'] : []), ...own.map((s) => s.name)];
   const fromPlugins = plugins.filter((x) => !names.includes(x.name));
   return (
     <FootBubble icon="plug" className="wb-mcp-btn" opensOn="mcp" label={t('MCP servers', 'MCP 服务器')} title={t('MCP servers of {agent}', '{agent} 的 MCP 服务器', { agent: agentTitle(b) })}>
@@ -88,7 +89,7 @@ const blank = (can: { http?: boolean; sse?: boolean }): Draft => ({ was: null, n
 /** The full list for one agent, in the MCP bubble. */
 export function McpEditor({ b }: { b: BridgeState }) {
   const { toast } = useApp();
-  const v = b.mcpServers, id = b.info.id, agent = agentTitle(b);
+  const v = b.mcpServers, id = b.info.id, agent = agentTitle(b), games = useFeature(placeOf(b), 'games');
   const [draft, setDraft] = useState<Draft | null>(null), [busy, setBusy] = useState(''), [confirm, setConfirm] = useState('');
   // another agent of this computer (or a hand on the file) may have changed the list since this page last heard of it
   useEffect(() => { if (v) mcpOp(id, 'list').catch(() => {}); }, [id, !!v]);
@@ -133,7 +134,7 @@ export function McpEditor({ b }: { b: BridgeState }) {
       <p className="small dim">{t('MCP servers give {agent} more tools. The list is kept on {host}, and a change reaches the next session you start.', 'MCP 服务器为 {agent} 提供更多工具。列表保存在 {host} 上，改动会在你下次新建会话时生效。', { agent, host: b.info.host || t('that computer', '那台电脑') })}</p>
       {v.problems.length > 0 && <Notice tone="warn" title={t('Some entries of the file were left out', '文件中的部分条目未被采用')}><ul className="wb-mcp-problems">{v.problems.map((p, i) => <li key={i}>{p}</li>)}</ul></Notice>}
       <div className="stack s">
-        {b.mcp && (
+        {b.mcp && games && (
           <div className="wb-mcp-row surface-sub">
             <div className="wb-mcp-main"><b>HearthCade</b><span className="small dim clip">{t('The platform\'s own tools for your games', '平台为你的游戏提供的工具')}</span></div>
             <Badge>{t('Built in', '内置')}</Badge>

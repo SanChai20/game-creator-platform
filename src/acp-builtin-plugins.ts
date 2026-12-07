@@ -11,10 +11,11 @@ import PLAN_P from '../plugins/hearthcade-plan/hearthcade-plugin.json';
 import MCP_P from '../plugins/hearthcade-mcp/hearthcade-plugin.json';
 import PREVIEW_P from '../plugins/hearthcade-preview/hearthcade-plugin.json';
 import FILES_P from '../plugins/hearthcade-files/hearthcade-plugin.json';
+import GAMES_P from '../plugins/hearthcade-games/hearthcade-plugin.json';
 import { cleanManifest, type Plugin } from './acp-plugins';
 
 /** The raw manifests, by id: what the page's "download the manifest" gives. */
-export const BUILTIN_MANIFESTS: Record<string, unknown> = { 'hearthcade-studio': STUDIO, 'hearthcade-publishing': PUBLISHING, 'hearthcade-themes': THEMES, 'hearthcade-team': TEAM, 'hearthcade-plan': PLAN_P, 'hearthcade-mcp': MCP_P, 'hearthcade-preview': PREVIEW_P, 'hearthcade-files': FILES_P };
+export const BUILTIN_MANIFESTS: Record<string, unknown> = { 'hearthcade-studio': STUDIO, 'hearthcade-publishing': PUBLISHING, 'hearthcade-themes': THEMES, 'hearthcade-team': TEAM, 'hearthcade-plan': PLAN_P, 'hearthcade-mcp': MCP_P, 'hearthcade-preview': PREVIEW_P, 'hearthcade-files': FILES_P, 'hearthcade-games': GAMES_P };
 
 /** The platform's plugins as the hub keeps a plugin. A manifest that does not pass is left out (a test keeps it from
  *  happening). */

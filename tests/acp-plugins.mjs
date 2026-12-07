@@ -191,7 +191,7 @@ test('the hub: check, install, switch, board, apply a plugin template, briefing 
   r = await say({ type: 'plugin', op: 'install', rid: 'p3', manifest: manifest(), from: 'https://example.com/hearthcade-plugin.json' });
   assert.equal(r.ok, true);
   assert.equal(r.plugin.from, 'https://example.com/hearthcade-plugin.json');
-  assert.deepEqual(view.sent.find((x) => x.type === 'plugins').plugins.map((x) => x.id), ['hearthcade-studio', 'hearthcade-publishing', 'hearthcade-themes', 'hearthcade-team', 'hearthcade-plan', 'hearthcade-mcp', 'hearthcade-preview', 'hearthcade-files', 'pixel-studio'], 'every page hears the list');
+  assert.deepEqual(view.sent.find((x) => x.type === 'plugins').plugins.map((x) => x.id), ['hearthcade-studio', 'hearthcade-publishing', 'hearthcade-themes', 'hearthcade-team', 'hearthcade-plan', 'hearthcade-mcp', 'hearthcade-preview', 'hearthcade-files', 'hearthcade-games', 'pixel-studio'], 'every page hears the list');
   // the agents of the folder hear the briefing with their team state, and nothing else of the plugin
   const lead = b1.sent.filter((x) => x.type === 'team_state').at(-1);
   assert.equal(lead.guidance[0].text, 'Keep every sprite on the 32 px grid.');
@@ -775,7 +775,7 @@ test('5a, the hub: the platform plugin is every account\'s, first, outside the l
   const say = async (m) => { view.sent.length = 0; await h.webSocketMessage(view, JSON.stringify(m)); return view.sent.find((x) => x.type === 'plugin_reply'); };
   let r = await say({ type: 'plugin', op: 'list', rid: 'l' });
   const first = view.sent.find((x) => x.type === 'plugins').plugins;
-  assert.deepEqual(first.map((p) => [p.id, p.source]), [['hearthcade-studio', 'builtin'], ['hearthcade-publishing', 'builtin'], ['hearthcade-themes', 'builtin'], ['hearthcade-team', 'builtin'], ['hearthcade-plan', 'builtin'], ['hearthcade-mcp', 'builtin'], ['hearthcade-preview', 'builtin'], ['hearthcade-files', 'builtin']]);
+  assert.deepEqual(first.map((p) => [p.id, p.source]), [['hearthcade-studio', 'builtin'], ['hearthcade-publishing', 'builtin'], ['hearthcade-themes', 'builtin'], ['hearthcade-team', 'builtin'], ['hearthcade-plan', 'builtin'], ['hearthcade-mcp', 'builtin'], ['hearthcade-preview', 'builtin'], ['hearthcade-files', 'builtin'], ['hearthcade-games', 'builtin']]);
   assert.ok(![...st.data.keys()].some((k) => k.startsWith('plg:')), 'not stored');
   // never removed, by a page or by a manifest that takes its id
   r = await say({ type: 'plugin', op: 'uninstall', rid: 'u', plugin: 'hearthcade-studio' });
@@ -1599,4 +1599,25 @@ test('migration stage 6: files are the hearthcade-files plugin; off in a folder,
   assert.match(files, /const on = useFeature\(placeOf\(b\), 'files'\);\n\s+return <FolderCtx\.Provider value=\{on \? b : null\}>/);
   const wb = readFileSync(new URL('../web/src/pages/Workbench.tsx', import.meta.url), 'utf8');
   assert.match(wb, /\{filesOn \? <button type="button" className="wb-env-open/);
+});
+
+test('migration stage 7: HearthCade\'s game tools are the hearthcade-games plugin; off in a folder, the agent gets no hearthcade server and is not told about it', async () => {
+  const { BUILTIN_PLUGINS } = await import('../src/acp-builtin-plugins.ts');
+  const off = [{ plugin: 'hearthcade-games', entry: null, place: 'f', on: false }];
+  assert.deepEqual(P.agentPlugins(BUILTIN_PLUGINS, off, 'f', null).featuresOff, ['games']);
+  const { BridgeCore, GAMES_LINE } = await import('../acp-bridge/core.mjs');
+  const { systemPrompt } = await import('../src/acp.ts');
+  const sp = systemPrompt('https://x', { name: 'Ann' }, null, []);
+  assert.ok(sp.split('\n').some((l) => l.startsWith(GAMES_LINE)), 'the hub\'s line about the tools is the one left out');
+  const core = new BridgeCore({ agent: { id: 'a', name: 'A', command: 'x' }, cwd: '/tmp', systemPrompt: sp, send: () => {} });
+  core.mcp = { stdio: { command: 'node', args: ['x'], env: [] } };
+  core.init = { agentCapabilities: { sessionCapabilities: { systemPrompt: true } } };
+  let p = core.withPlatform({});
+  assert.ok(p.mcpServers.some((x) => x.name === 'hearthcade'));
+  assert.match(p.systemPrompt.content[0].text, /"hearthcade" MCP server/);
+  core.onView({ type: 'team_state', plugins: { off: [], remote: [], views: [], featuresOff: ['games'] } });
+  p = core.withPlatform({});
+  assert.ok(!p.mcpServers.some((x) => x.name === 'hearthcade'), 'no game tools');
+  assert.doesNotMatch(p.systemPrompt.content[0].text, /"hearthcade" MCP server/);
+  assert.match(p.systemPrompt.content[0].text, /HearthCade workbench/, 'the rest stays');
 });

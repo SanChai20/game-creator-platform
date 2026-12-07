@@ -1,0 +1,15 @@
+{
+  "kind": "hearthcade-plugin",
+  "v": 1,
+  "id": "hearthcade-games",
+  "name": "HearthCade Games",
+  "version": "1.0.0",
+  "author": "HearthCade",
+  "homepage": "https://hearthcade.com",
+  "description": "HearthCade's game tools for agents (create, deploy, preview, verify and publish games in your account) and the game examples to start from. Platform plugin.",
+  "contributes": {
+    "features": [
+      "games"
+    ]
+  }
+}

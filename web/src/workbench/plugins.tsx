@@ -20,6 +20,7 @@ import PLAN_P from '../../../plugins/hearthcade-plan/hearthcade-plugin.json';
 import MCP_P from '../../../plugins/hearthcade-mcp/hearthcade-plugin.json';
 import PREVIEW_P from '../../../plugins/hearthcade-preview/hearthcade-plugin.json';
 import FILES_P from '../../../plugins/hearthcade-files/hearthcade-plugin.json';
+import GAMES_P from '../../../plugins/hearthcade-games/hearthcade-plugin.json';
 import TEAM_MANIFEST from '../../../plugins/hearthcade-team/hearthcade-plugin.json';
 import { setAccountLayout, setPluginSetting, usePanelLayout, type PluginLayout, type PluginSetting, useWorkbench, pluginView, onViewPush, setAccountTheme, answerBundle, type LibraryPending, setDevMode, devModeIn, placeOf, checkPlugin, decideProposal, installPlugin, switchPlugin, uninstallPlugin, type PluginProposal, usePluginContributions, usePlugins, type BridgeState, type ExtensionInfo, type ManifestDiff, type Plugin, type PluginCheck } from './store';
 import { cleanCard, featureOn, RAIL_OWNER, isOn, templateEntry, txt as txtOf, type Card as PluginCardData, type Contributions, type Permission, type Txt } from '../../../src/acp-plugin-core';
@@ -36,6 +37,7 @@ export const tx = (x: Txt | null | undefined) => txtOf(x, getLang());
  *  and what each is for in the creator's language (a manifest's description has one language). */
 const BUILTIN_FILES: Record<string, unknown> = { 'hearthcade-studio': STUDIO_MANIFEST, 'hearthcade-publishing': PUBLISHING_MANIFEST, 'hearthcade-themes': THEMES_MANIFEST, 'hearthcade-team': TEAM_MANIFEST, 'hearthcade-plan': PLAN_P };
 const BUILTIN_TEXT = (): Record<string, string> => ({
+  'hearthcade-games': t('HearthCade\'s game tools for agents (create, deploy, preview, verify and publish games in your account) and the game examples to start from.', '给智能体的 HearthCade 游戏工具（在你的账户里创建、部署、预览、验证和发布游戏），以及可以直接开始的游戏示例。'),
   'hearthcade-files': t('Opens the files agents name from their folder: pictures under messages, file chips and links, and the folder browser.', '从智能体的文件夹里打开它们提到的文件：消息下的图片、文件标签和链接，以及文件夹浏览。'),
   'hearthcade-preview': t('The game preview beside the conversation: a pane on wide screens, a tab on narrow ones.', '对话旁边的游戏预览：宽屏时是一个窗格，窄屏时是一个标签页。'),
   'hearthcade-mcp': t('Lets you manage each agent\'s MCP servers from the workbench: the MCP servers section in the side panel, the server list and editor, and signing in to servers. Off for a folder or your account, agents there get no servers from the workbench\'s list; what an agent is set up with on its own computer still applies.', '在工作台里管理每个智能体的 MCP 服务器：侧边面板里的「MCP 服务器」区块、服务器列表和编辑器，以及登录服务器。对某个文件夹或整个账户关闭后，那里的智能体不会从工作台的列表拿到服务器，智能体在自己电脑上的配置照常生效。'),
@@ -80,6 +82,7 @@ const KIND_TEXT = (): Record<string, string> => ({
   layout: t('Layout', '布局'), settings: t('Settings', '设置'), features: t('Workbench features', '工作台功能'),
 });
 const FEATURE_TEXT = (): Record<string, [string, string]> => ({
+  games: [t('HearthCade game tools', 'HearthCade 游戏工具'), t('The hearthcade tool server agents get, what they are told about it, and the game examples on a new session. Off, agents here work without HearthCade\'s tools.', '智能体拿到的 hearthcade 工具服务器、告诉它们的相关说明，以及新会话里的游戏示例。关闭后，这里的智能体不使用 HearthCade 的工具。')],
   files: [t('Files in the agent\'s folder', '智能体文件夹里的文件'), t('Pictures under messages, opening the files and links agents name, and browsing the folder from Environment. Off, paths show as plain text and the agent\'s computer serves no files to the page.', '消息下的图片、打开智能体提到的文件和链接，以及从「环境」浏览文件夹。关闭后，路径显示为纯文本，智能体的电脑也不再向页面提供文件。')],
   preview: [t('Game preview', '游戏预览'), t('The Preview button above the conversation and the game preview pane.', '对话上方的「预览」按钮和游戏预览窗格。')],
   mcp: [t('MCP servers', 'MCP 服务器'), t('The MCP button at the bottom left, the server list and editor, and the servers agents get from it.', '左下角的 MCP 按钮、服务器列表和编辑器，以及智能体从中拿到的服务器。')],
