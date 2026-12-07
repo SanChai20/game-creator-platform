@@ -5250,5 +5250,10 @@
   "A new one is on in this folder only; widen it in Plugins.": "新しいものはこのフォルダーでのみ有効です。範囲はプラグインで広げられます。",
   "Turned down": "却下済み",
   "Draft changed": "下書きが変更されました",
-  "Proposed by agents": "エージェントが提案したプラグイン"
+  "Proposed by agents": "エージェントが提案したプラグイン",
+  "Installing on the computer…": "コンピューターにインストール中…",
+  "It runs on {host} (read each command)": "{host} で実行されます（各コマンドを確認してください）",
+  "the agent's computer": "エージェントのコンピューター",
+  "(no command found)": "（コマンドが見つかりません）",
+  "They run in the plugin's own folder, from the files listed below. If any of its files changes afterwards, nothing of it runs until it is proposed and confirmed again.": "プラグイン自身のフォルダーで、下に一覧のファイルから実行されます。後でいずれかのファイルが変わると、再提案して確認するまで何も実行されません。"
 }

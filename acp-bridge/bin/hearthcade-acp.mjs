@@ -411,6 +411,18 @@ function connect() {
     }
     if (m.type === 'view_open') { if (verbose) say(dim('bridge │ a console page joined')); return; }
     if (m.type === 'view_close') return;
+    // what the console confirmed of the plugins agents wrote (plugin, folder hash, entry names): never a command
+    if (m.type === 'plugin_confirmed') { localPlugins.setConsole(m.list); return; }
+    // the creator installed an agent's plugin that runs commands: copy the draft from this folder if it still has the
+    // hash they saw, and say so. The message names the draft and the hash only
+    if (m.type === 'plugin_install') {
+      let error = null;
+      try { localPlugins.installDraft(cwd, String(m.plugin || ''), String(m.hash || '')); say(green('✓ ') + `Installed the plugin "${m.plugin}" an agent wrote, as the creator confirmed in the console.`); }
+      catch (e) { error = String(e?.message || e).slice(0, 300); say(yellow('! ') + `Did not install the plugin "${m.plugin}": ${error}`); }
+      sendWs({ type: 'plugin_installed', proposal: m.proposal ?? null, ok: !error, ...(error ? { error } : {}) });
+      if (!error) { if (core) core.sendPlugins(); else sendWs({ type: 'plugins_local', plugins: localPlugins.report() }); }
+      return;
+    }
     if (m.type === 'launch') { launch(m); return; }
     if (m.type === 'quit') { if (child) { say(dim('bridge │ ') + 'Stopped from the console.'); shutdown(EXIT_QUIT); } return; }
     // a page opens a file the agent named: read from this folder only (files.mjs); a starter serves it too

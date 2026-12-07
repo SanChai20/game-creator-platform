@@ -5271,5 +5271,10 @@
   "A new one is on in this folder only; widen it in Plugins.": "新外掛只在這個資料夾啟用，可以在外掛面板裡擴大範圍。",
   "Turned down": "已拒絕",
   "Draft changed": "草稿已改動",
-  "Proposed by agents": "智慧體提交的外掛"
+  "Proposed by agents": "智慧體提交的外掛",
+  "Installing on the computer…": "正在電腦上安裝…",
+  "It runs on {host} (read each command)": "它會在 {host} 上執行（請逐條查看命令）",
+  "the agent's computer": "智慧體所在的電腦",
+  "(no command found)": "（沒有讀到命令）",
+  "They run in the plugin's own folder, from the files listed below. If any of its files changes afterwards, nothing of it runs until it is proposed and confirmed again.": "它們在外掛自己的資料夾裡執行，內容就是下面列出的檔案。之後只要有任何一個檔案被改動，它就不會再執行，需要重新提交並確認。"
 }

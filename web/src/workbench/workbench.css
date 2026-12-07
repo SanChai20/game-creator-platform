@@ -1161,3 +1161,4 @@ html[data-theme="night"] .wb.pt-side-n .wb-side { background: var(--pt-side-n); 
 .wb-check-out summary { cursor: pointer; }
 .wb-check-out pre { margin: 4px 0 0; max-height: 220px; overflow: auto; white-space: pre-wrap; }
 .wb-plg-prop textarea { width: 100%; }
+.wb-plg-cmd { display: block; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; padding: 6px 8px; border-radius: var(--r-sm, 6px); background: var(--sunk); }

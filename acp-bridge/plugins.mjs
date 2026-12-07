@@ -61,6 +61,7 @@ export function readManifest(raw, dir) {
   const perms = new Set(strings(raw.permissions));
   const c = isObj(raw.contributes) ? raw.contributes : {};
   const entries = [], problems = [];
+  let folder = null;
   const inside = (p) => {
     if (typeof p !== 'string') return p;
     if (!p.startsWith('./') && !p.startsWith('.\\')) return p;
@@ -87,7 +88,9 @@ export function readManifest(raw, dir) {
       const run = { command, args, env: envOf(x.env), cwd: dir };
       // the files of the plugin's folder it names are part of what it runs: one edited is a new command to confirm
       const files = [command, ...args].filter((a) => typeof a === 'string' && isAbsolute(a) && a.startsWith(dir)).map((f) => { try { return createHash('sha256').update(readFileSync(f)).digest('hex'); } catch { return 'missing'; } });
-      const e = { kind, name: eid, tier: 3, run, hash: runHash(kind, eid, { ...run, cwd: '.', command: x.command.trim(), args: [...strings(x.args), ...files] }) };
+      // and so is every other file of its folder (a script it loads, a config): one changed is a new command to confirm
+      folder ??= dir && existsSync(dir) ? (folderHash(dir).hash || 'unreadable') : 'none';
+      const e = { kind, name: eid, tier: 3, run, hash: runHash(kind, eid, { ...run, cwd: '.', command: x.command.trim(), args: [...strings(x.args), ...files, folder] }) };
       if (kind === 'hooks') { e.on = x.on; e.timeoutSec = Math.min(300, Math.max(1, Math.round(Number(x.timeoutSec) || 60))); }
       if (kind === 'agents') e.title = typeof x.name === 'string' ? x.name.replace(/[\u0000-\u001f]/g, '').slice(0, 60) : eid;
       entries.push(e);
@@ -119,11 +122,20 @@ export function publicManifest(m) {
 
 /** The plugins installed on this computer and what was confirmed of them. `home` is for tests. */
 export class LocalPlugins {
-  constructor(o = {}) { this.home = o.home || homedir(); this.dir = o.dir || pluginsDir(this.home); this.file = o.file || trustFile(this.home); }
+  constructor(o = {}) { this.home = o.home || homedir(); this.dir = o.dir || pluginsDir(this.home); this.file = o.file || trustFile(this.home); this.console = []; }
+
+  /**
+   * What the console confirmed for this computer of the plugins agents wrote (from the hub: plugin, folder hash, entry
+   * names). Such a plugin's commands run only while its folder has that hash; this computer's own trust file has no say.
+   */
+  setConsole(list) {
+    this.console = (Array.isArray(list) ? list : []).filter((x) => x && ID.test(String(x.plugin)) && /^[a-f0-9]{64}$/.test(String(x.hash)) && Array.isArray(x.entries))
+      .slice(0, 60).map((x) => ({ plugin: x.plugin, hash: x.hash, entries: x.entries.filter((k) => typeof k === 'string').slice(0, 30) }));
+  }
 
   readTrust() {
-    try { const t = JSON.parse(readFileSync(this.file, 'utf8')); return { trusted: isObj(t.trusted) ? t.trusted : {}, secrets: isObj(t.secrets) ? t.secrets : {} }; }
-    catch { return { trusted: {}, secrets: {} }; }
+    try { const t = JSON.parse(readFileSync(this.file, 'utf8')); return { trusted: isObj(t.trusted) ? t.trusted : {}, secrets: isObj(t.secrets) ? t.secrets : {}, agent: isObj(t.agent) ? t.agent : {} }; }
+    catch { return { trusted: {}, secrets: {}, agent: {} }; }
   }
   writeTrust(t) {
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
@@ -149,7 +161,15 @@ export class LocalPlugins {
     let ids = [];
     try { ids = readdirSync(this.dir, { withFileTypes: true }).filter((d) => d.isDirectory() && ID.test(d.name)).map((d) => d.name).sort(); } catch { /* none */ }
     const t = this.readTrust();
-    return ids.map((id) => this.read(id)).filter(Boolean).map((m) => (m.error ? m : { ...m, entries: m.entries.map((e) => ({ ...e, trusted: e.tier !== 3 || t.trusted[m.id]?.[`${e.kind} ${e.name}`] === e.hash })) }));
+    return ids.map((id) => this.read(id)).filter(Boolean).map((m) => {
+      if (m.error) return m;
+      if (t.agent[m.id]) {
+        // written by an agent and confirmed in the console: its whole folder must still have the confirmed hash
+        const c = this.console.find((x) => x.plugin === m.id), now = c ? folderHash(join(this.dir, m.id)).hash : null;
+        return { ...m, agent: true, entries: m.entries.map((e) => ({ ...e, trusted: e.tier !== 3 || (!!c && now === c.hash && c.entries.includes(`${e.kind} ${e.name}`)) })) };
+      }
+      return { ...m, entries: m.entries.map((e) => ({ ...e, trusted: e.tier !== 3 || t.trusted[m.id]?.[`${e.kind} ${e.name}`] === e.hash })) };
+    });
   }
   /** Entries that run something and are not confirmed (new, or changed since). */
   unconfirmed() { return this.all().flatMap((m) => (m.error ? [] : m.entries.filter((e) => e.tier === 3 && !e.trusted).map((e) => ({ plugin: m.id, ...e })))); }
@@ -158,6 +178,7 @@ export class LocalPlugins {
   trust(id, keys) {
     const m = this.read(id);
     if (!m || m.error) throw new Error(m?.error || `No plugin "${id}" on this computer.`);
+    if (this.readTrust().agent[id]) throw new Error(`"${id}" was written by an agent: its commands are confirmed in the console, not here.`);
     const t = this.readTrust(), mine = { ...(t.trusted[id] || {}) };
     for (const e of m.entries) if (e.tier === 3 && keys.includes(`${e.kind} ${e.name}`)) mine[`${e.kind} ${e.name}`] = e.hash;
     // a confirmation of an entry the plugin no longer has goes
@@ -180,12 +201,30 @@ export class LocalPlugins {
     rmSync(dest, { recursive: true, force: true });
     if (src) cpSync(src, dest, { recursive: true, filter: (p) => !/[\\/](node_modules|\.git)([\\/]|$)/.test(p) });
     else { mkdirSync(dest, { recursive: true }); writeFileSync(join(dest, MANIFEST_FILE), JSON.stringify(raw, null, 2) + '\n'); }
+    const t = this.readTrust();
+    if (t.agent[m.id]) { delete t.agent[m.id]; this.writeTrust(t); }
     return this.read(m.id);
+  }
+  /**
+   * An agent's draft the creator confirmed in the console: copied here when it still has the hash they saw, and marked
+   * as confirmed there (the console's word is what runs it, never this computer's trust file). Returns the plugin.
+   */
+  installDraft(cwd, id, hash) {
+    const d = readDraft(cwd, id);
+    if (d.error) throw new Error(d.error);
+    if (d.hash !== hash) throw new Error('The draft changed after it was proposed, so it was not installed. Propose it again.');
+    const dest = join(this.dir, id);
+    mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    rmSync(dest, { recursive: true, force: true });
+    cpSync(d.dir, dest, { recursive: true });
+    if (folderHash(dest).hash !== hash) { rmSync(dest, { recursive: true, force: true }); throw new Error('The copy does not match the draft the creator saw.'); }
+    const t = this.readTrust(); t.agent[id] = true; delete t.trusted[id]; this.writeTrust(t);
+    return this.read(id);
   }
   remove(id) {
     if (!ID.test(String(id)) || !existsSync(join(this.dir, id))) return false;
     rmSync(join(this.dir, id), { recursive: true, force: true });
-    const t = this.readTrust(); delete t.trusted[id]; delete t.secrets[id]; this.writeTrust(t);
+    const t = this.readTrust(); delete t.trusted[id]; delete t.secrets[id]; delete t.agent[id]; this.writeTrust(t);
     return true;
   }
 

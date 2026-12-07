@@ -5249,5 +5249,10 @@
   "A new one is on in this folder only; widen it in Plugins.": "Uno nuevo solo se activa en esta carpeta; amplíalo en Plugins.",
   "Turned down": "Rechazado",
   "Draft changed": "Borrador cambiado",
-  "Proposed by agents": "Propuestos por agentes"
+  "Proposed by agents": "Propuestos por agentes",
+  "Installing on the computer…": "Instalando en el ordenador…",
+  "It runs on {host} (read each command)": "Se ejecuta en {host} (lee cada comando)",
+  "the agent's computer": "el ordenador del agente",
+  "(no command found)": "(no se encontró ningún comando)",
+  "They run in the plugin's own folder, from the files listed below. If any of its files changes afterwards, nothing of it runs until it is proposed and confirmed again.": "Se ejecutan en la carpeta del propio plugin, a partir de los archivos de abajo. Si cualquiera de sus archivos cambia después, no se ejecuta nada hasta que se proponga y confirme de nuevo."
 }

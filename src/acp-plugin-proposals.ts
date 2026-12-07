@@ -8,7 +8,7 @@
 import { cleanManifest, templateEntry, type Plugin } from './acp-plugins';
 import { cleanLine, cleanText } from './acp-team';
 
-export const PROPOSAL_TTL_MS = 24 * 60 * 60 * 1000;
+export const PROPOSAL_TTL_MS = 24 * 60 * 60 * 1000, INSTALL_WAIT_MS = 10 * 60 * 1000;
 /** Waiting for the creator at once: per agent, per folder. Turned down this many times, an id waits for the creator. */
 export const MAX_PENDING_AGENT = 1, MAX_PENDING_FOLDER = 3, MAX_REJECTS = 3;
 /** Proposals kept, decided ones included (the oldest decided go first). */
@@ -16,7 +16,7 @@ export const MAX_PROPOSALS = 50;
 export const MAX_DRAFT_FILES = 200;
 const HASH = /^[a-f0-9]{64}$/;
 
-export type ProposalStatus = 'pending' | 'installed' | 'rejected' | 'expired' | 'void';
+export type ProposalStatus = 'pending' | 'installing' | 'installed' | 'rejected' | 'expired' | 'void';
 export interface DraftFile { path: string; size: number }
 export interface Proposal {
   id: string;
@@ -30,6 +30,9 @@ export interface Proposal {
   /** The draft folder's hash when it was proposed (acp-bridge/plugins.mjs folderHash), and its files. */
   hash: string;
   files: DraftFile[];
+  /** What its command entries run, as the bridge read them from the draft: shown to the creator word for word, never
+   *  sent to any bridge (a bridge runs what its own copy of the files says, and only with this hash). */
+  commands: { entry: string; line: string }[];
   /** The version installed when it was proposed (an update), if any. */
   installed: string | null;
   status: ProposalStatus;
@@ -40,6 +43,8 @@ export interface Proposal {
 }
 type Fail = { error: string; code?: string };
 
+/** A command and its arguments as one line to read, quoted where a word has spaces; control characters shown as spaces. */
+const cmdLine = (command: string, args: unknown[]) => [command, ...args.filter((a): a is string => typeof a === 'string')].map((a) => a.replace(/[\u0000-\u001f\u007f]/g, ' ')).map((a) => (/[\s"']/.test(a) || !a ? JSON.stringify(a) : a)).join(' ').slice(0, 2000);
 const cleanPath = (x: unknown) => {
   if (typeof x !== 'string') return '';
   const p = x.replace(/\\/g, '/');
@@ -57,10 +62,13 @@ export function cleanProposal(raw: unknown, o: { now: number; id: string; place:
   if ('error' in c) return { error: c.error, code: 'manifest' };
   if (typeof r.hash !== 'string' || !HASH.test(r.hash)) return { error: 'The draft has no valid hash.', code: 'bad' };
   const files = (Array.isArray(r.files) ? r.files : []).slice(0, MAX_DRAFT_FILES).map((f: any) => ({ path: cleanPath(f?.path), size: Math.max(0, Math.floor(Number(f?.size) || 0)) })).filter((f) => f.path);
+  const runs = new Set(c.plugin.pending.filter((x) => x.tier === 3).map((x) => `${x.kind} ${x.name}`));
+  const commands = (Array.isArray(r.commands) ? r.commands : []).filter((x: any) => x && typeof x.entry === 'string' && runs.has(x.entry) && typeof x.command === 'string')
+    .slice(0, 30).map((x: any) => ({ entry: x.entry as string, line: cmdLine(x.command, Array.isArray(x.args) ? x.args : []) }));
   return {
     id: o.id, place: o.place, by: o.by, byName: cleanLine(o.byName, 60), bridge: o.bridge,
     plugin: { ...c.plugin, source: 'agent', by: o.byName ? cleanLine(o.byName, 60) : o.by },
-    notes: c.notes, note: cleanText(r.note, 300), hash: r.hash, files, installed: o.installed,
+    notes: c.notes, note: cleanText(r.note, 300), hash: r.hash, files, commands, installed: o.installed,
     status: 'pending', dropped: [], comment: '', createdAt: o.now, expiresAt: o.now + PROPOSAL_TTL_MS, decidedAt: null,
   };
 }
@@ -68,7 +76,11 @@ export function cleanProposal(raw: unknown, o: { now: number; id: string; place:
 /** Pending ones past their time become expired. True when any changed. */
 export function expire(list: Proposal[], now: number): boolean {
   let changed = false;
-  for (const p of list) if (p.status === 'pending' && now >= p.expiresAt) { p.status = 'expired'; p.decidedAt = now; changed = true; }
+  for (const p of list) {
+    if (p.status === 'pending' && now >= p.expiresAt) { p.status = 'expired'; p.decidedAt = now; changed = true; }
+    // the computer never said it copied the draft: nothing of it is installed
+    if (p.status === 'installing' && now - (p.decidedAt || 0) > INSTALL_WAIT_MS) { p.status = 'void'; p.comment = (p.comment ? p.comment + ' ' : '') + '(The computer did not install it in time.)'; changed = true; }
+  }
   return changed;
 }
 
@@ -99,6 +111,8 @@ export function decide(p: Proposal, d: { decision: unknown; drop?: unknown; comm
   if (p.status === 'installed') {
     const keys = new Set(entryKeys(p.plugin));
     p.dropped = (Array.isArray(d.drop) ? d.drop : []).filter((x): x is string => typeof x === 'string' && keys.has(x)).slice(0, 60);
+    // commands kept: the computer copies the draft and checks its hash first; installed once it says so
+    if (keptCommands(p).length) p.status = 'installing';
   }
   return p;
 }
@@ -109,7 +123,7 @@ export function entryKeys(p: Plugin): string[] {
   return [
     ...c.roles.map((x) => 'roles ' + x.id), ...c.teamTemplates.map((x) => 'teamTemplates ' + templateEntry(x.id)),
     ...c.boardTemplates.map((x) => 'boardTemplates ' + x.id), ...c.limitPresets.map((x) => 'limitPresets ' + x.id),
-    ...c.commands.map((x) => 'commands ' + x.id), ...(c.briefing ? ['briefing'] : []), ...p.pending.filter((x) => x.tier !== 3).map((x) => x.kind + ' ' + x.name),
+    ...c.commands.map((x) => 'commands ' + x.id), ...(c.briefing ? ['briefing'] : []), ...p.pending.map((x) => x.kind + ' ' + x.name),
   ];
 }
 
@@ -117,3 +131,18 @@ export function entryKeys(p: Plugin): string[] {
 export function reportOf(p: Proposal): { id: string; plugin: string; name: string; version: string; status: ProposalStatus; comment: string; dropped: string[]; by: string } {
   return { id: p.id, plugin: p.plugin.id, name: p.plugin.name, version: p.plugin.version, status: p.status, comment: p.comment, dropped: p.dropped, by: p.byName || p.by };
 }
+
+/** The command entries the creator kept: what the computer will run, once its copy has the confirmed hash. */
+export const keptCommands = (p: Proposal): string[] => p.plugin.pending.filter((x) => x.tier === 3 && !p.dropped.includes(`${x.kind} ${x.name}`)).map((x) => `${x.kind} ${x.name}`);
+
+/**
+ * A confirmation made in the console: this computer (link) may run these entries of this plugin while its folder has
+ * this hash. Kept by the hub, sent to that computer's bridges as names and a hash only.
+ */
+export interface Confirmation { plugin: string; link: string; hash: string; entries: string[]; by: string; at: number }
+export const MAX_CONFIRMATIONS = 60;
+export function confirm(list: Confirmation[], c: Confirmation): Confirmation[] {
+  return [...list.filter((x) => !(x.plugin === c.plugin && x.link === c.link)), c].slice(-MAX_CONFIRMATIONS);
+}
+/** What one computer's bridges hear: plugin, hash and entry names. */
+export const confirmationsFor = (list: Confirmation[], link: string | undefined) => list.filter((x) => x.link === link).map((x) => ({ plugin: x.plugin, hash: x.hash, entries: x.entries }));
