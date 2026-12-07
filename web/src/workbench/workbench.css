@@ -1252,12 +1252,12 @@ html[data-workbench="1"] .wb-pv-btn[aria-pressed="false"]:not(:hover, :focus-vis
 .wb-plg-table td { padding: 4px 8px; overflow-wrap: anywhere; }
 .wb-plg-table tbody tr:nth-child(odd) { background: var(--sunk); }
 /* plugin themes (plugins.tsx usePluginTheme): colours only, day ones by day and night ones at night */
-html:not([data-theme="night"]) .wb.pt-accent { --accent: var(--pt-accent); --accent-rgb: var(--pt-accent-rgb); }
-html:not([data-theme="night"]) .wb.pt-canvas { --wb-canvas: var(--pt-canvas); }
-html:not([data-theme="night"]) .wb.pt-side .wb-side { background: var(--pt-side); }
-html[data-theme="night"] .wb.pt-accent-n { --accent: var(--pt-accent-n); --accent-rgb: var(--pt-accent-n-rgb); }
-html[data-theme="night"] .wb.pt-canvas-n { --wb-canvas: var(--pt-canvas-n); }
-html[data-theme="night"] .wb.pt-side-n .wb-side { background: var(--pt-side-n); }
+html:not([data-theme="night"]) :is(.wb, .wb-pt-root).pt-accent { --accent: var(--pt-accent); --accent-rgb: var(--pt-accent-rgb); }
+html:not([data-theme="night"]) :is(.wb, .wb-pt-root).pt-canvas { --wb-canvas: var(--pt-canvas); }
+html:not([data-theme="night"]) :is(.wb, .wb-pt-root).pt-side .wb-side { background: var(--pt-side); }
+html[data-theme="night"] :is(.wb, .wb-pt-root).pt-accent-n { --accent: var(--pt-accent-n); --accent-rgb: var(--pt-accent-n-rgb); }
+html[data-theme="night"] :is(.wb, .wb-pt-root).pt-canvas-n { --wb-canvas: var(--pt-canvas-n); }
+html[data-theme="night"] :is(.wb, .wb-pt-root).pt-side-n .wb-side { background: var(--pt-side-n); }
 .wb-plg-agent { display: flex; align-items: center; gap: 10px; padding: 8px 10px; min-width: 0; }
 .wb-check-out summary { cursor: pointer; }
 .wb-check-out pre { margin: 4px 0 0; max-height: 220px; overflow: auto; white-space: pre-wrap; }
@@ -1273,27 +1273,27 @@ html[data-theme="night"] .wb.pt-side-n .wb-side { background: var(--pt-side-n); 
 .wb-plg-lib .wb-plg-row-s { white-space: normal; }
 .wb-plg-lib-cmds { display: flex; flex-direction: column; gap: 2px; }
 /* plugin themes, more colours (plugins 6g): the panels' surfaces and text, day and night, inside the workbench only */
-html:not([data-theme="night"]) .wb.pt-surface { --surface: var(--pt-surface); --wb-canvas: var(--pt-canvas, var(--pt-surface)); }
-html:not([data-theme="night"]) .wb.pt-sunk { --sunk: var(--pt-sunk); }
-html:not([data-theme="night"]) .wb.pt-text { --text: var(--pt-text); --text-rgb: var(--pt-text-rgb); }
-html:not([data-theme="night"]) .wb.pt-text2 { --text-2: var(--pt-text2); --text-3: var(--pt-text2); }
-html[data-theme="night"] .wb.pt-surface-n { --surface: var(--pt-surface-n); }
-html[data-theme="night"] .wb.pt-sunk-n { --sunk: var(--pt-sunk-n); }
-html[data-theme="night"] .wb.pt-text-n { --text: var(--pt-text-n); --text-rgb: var(--pt-text-n-rgb); }
-html[data-theme="night"] .wb.pt-text2-n { --text-2: var(--pt-text2-n); --text-3: var(--pt-text2-n); }
+html:not([data-theme="night"]) :is(.wb, .wb-pt-root).pt-surface { --surface: var(--pt-surface); --wb-canvas: var(--pt-canvas, var(--pt-surface)); }
+html:not([data-theme="night"]) :is(.wb, .wb-pt-root).pt-sunk { --sunk: var(--pt-sunk); }
+html:not([data-theme="night"]) :is(.wb, .wb-pt-root).pt-text { --text: var(--pt-text); --text-rgb: var(--pt-text-rgb); }
+html:not([data-theme="night"]) :is(.wb, .wb-pt-root).pt-text2 { --text-2: var(--pt-text2); --text-3: var(--pt-text2); }
+html[data-theme="night"] :is(.wb, .wb-pt-root).pt-surface-n { --surface: var(--pt-surface-n); }
+html[data-theme="night"] :is(.wb, .wb-pt-root).pt-sunk-n { --sunk: var(--pt-sunk-n); }
+html[data-theme="night"] :is(.wb, .wb-pt-root).pt-text-n { --text: var(--pt-text-n); --text-rgb: var(--pt-text-n-rgb); }
+html[data-theme="night"] :is(.wb, .wb-pt-root).pt-text2-n { --text-2: var(--pt-text2-n); --text-3: var(--pt-text2-n); }
 /* plugin themes, steps (plugins 6g): corners, type size and density, each one of three fixed steps */
-.wb.pt-radius-sharp { --r-xs: 2px; --r-sm: 3px; --r-md: 4px; --r-lg: 6px; --r-xl: 6px; --r-2xl: 8px; --r-card: 6px; --r-ctrl: 4px; }
-.wb.pt-radius-round { --r-xs: 8px; --r-sm: 12px; --r-md: 16px; --r-lg: 20px; --r-xl: 24px; --r-2xl: 28px; --r-card: 24px; --r-ctrl: 14px; }
-.wb.pt-fs-small > :is(.wb-side, .wb-main, .wb-rail) { zoom: .92; }
-.wb.pt-fs-large > :is(.wb-side, .wb-main, .wb-rail) { zoom: 1.08; }
-.wb.pt-dense-compact .wb-row-main { height: 28px; }
-.wb.pt-dense-compact .wb-session { padding-block: 3px; }
-.wb.pt-dense-compact .wb-rail .wb-panel { gap: 4px; padding: 6px 0; }
-.wb.pt-dense-compact .wb-thread { gap: 6px; }
-.wb.pt-dense-comfortable .wb-row-main { height: 38px; }
-.wb.pt-dense-comfortable .wb-session { padding-block: 8px; }
-.wb.pt-dense-comfortable .wb-rail .wb-panel { gap: 9px; padding: 14px 0; }
-.wb.pt-dense-comfortable .wb-thread { gap: 18px; }
+:is(.wb, .wb-pt-root).pt-radius-sharp { --r-xs: 2px; --r-sm: 3px; --r-md: 4px; --r-lg: 6px; --r-xl: 6px; --r-2xl: 8px; --r-card: 6px; --r-ctrl: 4px; }
+:is(.wb, .wb-pt-root).pt-radius-round { --r-xs: 8px; --r-sm: 12px; --r-md: 16px; --r-lg: 20px; --r-xl: 24px; --r-2xl: 28px; --r-card: 24px; --r-ctrl: 14px; }
+:is(.wb, .wb-pt-root).pt-fs-small > :is(.wb-side, .wb-main, .wb-rail) { zoom: .92; }
+:is(.wb, .wb-pt-root).pt-fs-large > :is(.wb-side, .wb-main, .wb-rail) { zoom: 1.08; }
+:is(.wb, .wb-pt-root).pt-dense-compact .wb-row-main { height: 28px; }
+:is(.wb, .wb-pt-root).pt-dense-compact .wb-session { padding-block: 3px; }
+:is(.wb, .wb-pt-root).pt-dense-compact .wb-rail .wb-panel { gap: 4px; padding: 6px 0; }
+:is(.wb, .wb-pt-root).pt-dense-compact .wb-thread { gap: 6px; }
+:is(.wb, .wb-pt-root).pt-dense-comfortable .wb-row-main { height: 38px; }
+:is(.wb, .wb-pt-root).pt-dense-comfortable .wb-session { padding-block: 8px; }
+:is(.wb, .wb-pt-root).pt-dense-comfortable .wb-rail .wb-panel { gap: 9px; padding: 14px 0; }
+:is(.wb, .wb-pt-root).pt-dense-comfortable .wb-thread { gap: 18px; }
 /* the right rail's sections in the order the layout gives (plugins 6g); a folded one shows its heading only */
 .wb-rail-slot { min-width: 0; }
 .wb-rail-slot:empty, .wb-rail-slot[hidden] { display: none !important; }
@@ -1334,3 +1334,14 @@ html[data-theme="night"] .wb.pt-text2-n { --text-2: var(--pt-text2-n); --text-3:
 html[data-workbench="1"] .wb-side-foot .wb-prefs { gap: 0; flex-shrink: 0; }
 html[data-workbench="1"] .wb-side-foot .wb-prefs .icon-btn { width: 32px; height: 32px; }
 html[data-workbench="1"] .wb-side-foot .wb-prefs .lang { padding: 0 6px; }
+/* plugin themes reach everything the workbench opens (plugins 6h): the page's body carries the theme too (.wb-pt-root,
+   Workbench.tsx), so menus, popovers, toasts, drawers and dialogs drawn outside .wb take its colours. The tokens the
+   workbench derives from accent, surface and text follow them here. */
+html:not([data-theme="night"]) .wb-pt-root.pt-canvas { --paper: var(--pt-canvas); }
+html[data-theme="night"] .wb-pt-root.pt-canvas-n { --paper: var(--pt-canvas-n); }
+html:not([data-theme="night"]) :is(.wb, .wb-pt-root).pt-accent { --accent-hi: color-mix(in srgb, var(--pt-accent), #fff 16%); --accent-lo: color-mix(in srgb, var(--pt-accent), #000 18%); --accent-text: color-mix(in srgb, var(--pt-accent), #000 12%); --focus-ring: var(--pt-accent); --accent-wash: rgb(var(--pt-accent-rgb) / .09); }
+html[data-theme="night"] :is(.wb, .wb-pt-root).pt-accent-n { --accent-hi: color-mix(in srgb, var(--pt-accent-n), #fff 18%); --accent-lo: color-mix(in srgb, var(--pt-accent-n), #000 16%); --accent-text: color-mix(in srgb, var(--pt-accent-n), #fff 45%); --focus-ring: color-mix(in srgb, var(--pt-accent-n), #fff 45%); --accent-wash: rgb(var(--pt-accent-n-rgb) / .16); }
+html:not([data-theme="night"]) :is(.wb, .wb-pt-root).pt-surface { --rise: var(--pt-surface); --high: var(--pt-surface); }
+html[data-theme="night"] :is(.wb, .wb-pt-root).pt-surface-n { --rise: color-mix(in srgb, var(--pt-surface-n), #fff 5%); --high: color-mix(in srgb, var(--pt-surface-n), #fff 9%); }
+html:not([data-theme="night"]) :is(.wb, .wb-pt-root).pt-text { --edge: var(--pt-text); --line: rgb(var(--pt-text-rgb) / .11); --line-2: rgb(var(--pt-text-rgb) / .19); --line-3: rgb(var(--pt-text-rgb) / .32); --fill: rgb(var(--pt-text-rgb) / .06); --fill-2: rgb(var(--pt-text-rgb) / .1); --fill-3: rgb(var(--pt-text-rgb) / .16); }
+html[data-theme="night"] :is(.wb, .wb-pt-root).pt-text-n { --edge: var(--pt-text-n); --line: rgb(var(--pt-text-n-rgb) / .11); --line-2: rgb(var(--pt-text-n-rgb) / .2); --line-3: rgb(var(--pt-text-n-rgb) / .34); --fill: rgb(var(--pt-text-n-rgb) / .06); --fill-2: rgb(var(--pt-text-n-rgb) / .1); --fill-3: rgb(var(--pt-text-n-rgb) / .16); }
