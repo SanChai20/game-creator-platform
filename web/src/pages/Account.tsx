@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } 
 import qrcode from 'qrcode-generator';
 import { announceAuth } from '../account-sync';
 import { ago, api, navigate, t, useApp, useData } from '../lib';
+import { ask } from '../ask';
 import { Badge, Button, Field, Icon, Input, ListPager, Notice, keyStyle, useClientPage, type IconKind } from '../ui';
 import { Sk, Skeleton, SkBtn, SkT, SkText } from '../ui/skeleton';
 import { FriendsSettings } from '../social';
@@ -288,7 +289,7 @@ function PasskeysCard({ keys, reload, run }: { keys: Passkey[]; reload: () => Pr
     setBusy('');
   };
   const add = () => act('add', async () => { const o = await api<Parameters<typeof createPasskey>[0]>('/account/passkeys/options', { body: {} }); await api('/account/passkeys', { body: { credential: await createPasskey(o) } }); }, t('Passkey added. Next time, choose Sign in with a passkey.', '通行密钥已添加。下次登录时，选择“使用通行密钥登录”即可。'));
-  const remove = (p: Passkey) => { if (confirm(t('Remove the passkey {name}? You can still sign in with an email code.', '要移除通行密钥 {name} 吗？你仍可使用邮箱验证码登录。', { name: p.name }))) void act('del' + p.id, () => api(`/account/passkeys/${encodeURIComponent(p.id)}/delete`, { body: {} }).then(() => {}), t('Passkey removed. Also delete it from your device or password manager.', '通行密钥已移除。也请从你的设备或密码管理器中删除它。')); };
+  const remove = async (p: Passkey) => { if (await ask({ title: t('Remove the passkey {name}? You can still sign in with an email code.', '要移除通行密钥 {name} 吗？你仍可使用邮箱验证码登录。', { name: p.name }), confirm: t('Remove', '移除'), danger: true })) void act('del' + p.id, () => api(`/account/passkeys/${encodeURIComponent(p.id)}/delete`, { body: {} }).then(() => {}), t('Passkey removed. Also delete it from your device or password manager.', '通行密钥已移除。也请从你的设备或密码管理器中删除它。')); };
   const rename = (e: FormEvent) => { e.preventDefault(); if (!edit) return; const p = edit; setEdit(null); void act('ren', () => api(`/account/passkeys/${encodeURIComponent(p.id)}/rename`, { body: { name: p.name } }).then(() => {}), t('Passkey renamed.', '通行密钥已重命名。')); };
 
   return (
@@ -380,6 +381,16 @@ function Devices({ sessions, reload }: { sessions: Session[]; reload: () => Prom
   );
 }
 
+// why the account cannot be deleted yet (src/account.ts deleteBlocker), in the reader's language
+function blockerText(b: string): string {
+  let m: RegExpMatchArray | null;
+  if (b.startsWith('An admin account cannot be deleted')) return t('An admin account cannot be deleted. Ask another admin to remove your admin role first.', '管理员账户无法删除。请先让其他管理员移除你的管理员角色。');
+  if ((m = b.match(/^You have (a game|(\d+) games) on the platform\./))) return t('You have {n} games on the platform. To delete a creator account, write to us, so the players of your games can be looked after.', '你在平台上有 {n} 款游戏。删除创作者账户需要联系我们，以便妥善安排你游戏的玩家。', { n: m[2] || 1 });
+  if (b.startsWith('You still have earnings')) return t('You still have earnings on your account. Withdraw them first, or contact us.', '你的账户里还有收益。请先提现，或联系我们。');
+  if (b.startsWith('A withdrawal is still on its way')) return t('A withdrawal is still on its way. Wait for it to finish first.', '还有一笔提现正在处理中，请等它完成后再操作。');
+  return b;
+}
+
 function DeleteCard({ blocker, run }: { blocker: string | null; run: Run }) {
   const { refresh } = useApp(), [sure, setSure] = useState(false), [err, setErr] = useState(''), [busy, setBusy] = useState(false);
   const deleteIt = async (e: FormEvent) => {
@@ -390,7 +401,7 @@ function DeleteCard({ blocker, run }: { blocker: string | null; run: Run }) {
   return (
     <form onSubmit={deleteIt} className="hc-col" style={{ gap: 16 }}>
       <p className="hc-mute">{t('This removes your email, name, passkeys, saves, stats, scores and reviews, and signs you out everywhere. Your purchase records are kept, because the law requires us to keep them, but no longer show who you are. It cannot be undone.', '这会删除你的邮箱、名称、通行密钥、存档、统计、分数和评价，并在所有设备上退出登录。购买记录依法保留，但不再显示你是谁。此操作无法撤销。')}</p>
-      {blocker ? <Notice tone="info">{blocker}</Notice> : (
+      {blocker ? <Notice tone="info">{blockerText(blocker)}</Notice> : (
         <>
           <label className="hc-row hc-small" style={{ cursor: 'pointer' }}>
             <input className="hc-check" type="checkbox" checked={sure} onChange={(e) => setSure(e.target.checked)} />

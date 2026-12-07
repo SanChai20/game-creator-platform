@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { SkHits, SkShelf } from './skeletons';
 import { ago, api, blurb, shown, count, CoverImg, GameTile, genreHue, genreName, lastVisit, Link, navigate, num, price, PriceTag, recentPlays, SaleTag, seenGames, t, trialLabel, trialOf, MatureTag, useLang, Verdict, type GameCard } from './lib';
-import { Button, Icon, keyColorFor, keyStyle, setDocumentKeyColor, wordFit } from './ui';
+import { Button, Icon, keyColorFor, coverFit, keyStyle, setDocumentKeyColor, wordFit } from './ui';
 import { creatorPath } from './follow';
 import { useTallFrame } from './portrait';
 
@@ -188,7 +188,7 @@ export function Spotlight({ games }: { games: GameCard[]; stats?: StoreStats }) 
         </div>
         <Link to={to} className={'art' + (tall ? ' is-portrait' : '')} aria-label={g.title}>
           {g.cover && !tall && <img className="art-bg" src={g.cover} alt="" aria-hidden="true" decoding="async" />}
-          {tall && g.portrait ? <CoverImg g={g} src={g.portrait} lazy={false} /> : g.cover ? <CoverImg g={g} src={g.cover} lazy={false} /> : <span className="hc-cover-fallback">{g.title}</span>}
+          {tall && g.portrait ? <CoverImg g={g} src={g.portrait} lazy={false} /> : g.cover ? <CoverImg g={g} src={g.cover} lazy={false} /> : <span className="hc-cover-fallback" title={g.title} style={coverFit(g.title)}><span>{g.title}</span></span>}
           <MatureTag g={g} />
           {(g.playing ?? 0) > 0 ? (
             <span className="live"><i aria-hidden="true" />{t('{n} playing now', '{n} 人正在玩', { n: num(g.playing ?? 0) })}</span>
@@ -247,6 +247,8 @@ export function RailArrows({ rail, count }: { rail: RefObject<HTMLDivElement | n
     const el = rail.current;
     if (el) el.scrollBy({ left: direction * el.clientWidth * 0.82, behavior: still() ? 'auto' : 'smooth' });
   };
+  // nothing to scroll to (the rail fits on screen): no arrows, rather than two that do nothing
+  if (!edges.previous && !edges.next) return null;
   return (
     <div className="pl-arrows">
       <button type="button" className="hc-btn back" disabled={!edges.previous} onClick={() => scroll(-1)} aria-label={t('Previous', '上一组')}><Icon kind="arrow" /></button>
@@ -293,7 +295,7 @@ export function PosterRail({ title, games, to }: { title: ReactNode; games: Game
               <span className="pill">{g.tags[0] ? genreName(g.tags[0]) : price(g.price_cents)}</span>
             </span>
             <span className="row" style={{ alignItems: 'flex-end' }}>
-              <h3 style={wordFit(g.title)}>{g.title}</h3>
+              <h3 title={g.title} style={{ ...wordFit(g.title), '--title-len': textEm(g.title, 0.6) } as CSSProperties}>{g.title}</h3>
               <span className="round" aria-hidden="true"><Icon kind="play" /></span>
             </span>
           </Link>
@@ -329,11 +331,10 @@ export function TabbedLists({ title, tabs }: { n?: string; title: ReactNode; tab
             </span>
             <span style={{ minWidth: 0 }}>
               <b>{g.title}</b>
-              <small>{[g.tags[0] && genreName(g.tags[0]), count(g.plays, 'play', 'plays', '次游玩')].filter(Boolean).join(' · ')}</small>
+              <small>{[g.rating != null && g.rating_count > 0 && `★ ${g.rating.toFixed(1)}`, g.tags[0] && genreName(g.tags[0]), count(g.plays, 'play', 'plays', '次游玩')].filter(Boolean).join(' · ')}</small>
             </span>
-            <span className="d">
-              {g.rating != null && g.rating_count > 0 ? `★ ${g.rating.toFixed(1)}` : price(g.price_cents)}
-            </span>
+            {/* one kind of value in one place: the rating goes with the details, the price always sits on the right */}
+            <span className="d">{price(g.price_cents)}</span>
           </Link>
         ))}
       </div>

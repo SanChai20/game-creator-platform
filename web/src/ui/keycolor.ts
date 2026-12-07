@@ -1,6 +1,7 @@
 // HearthCade 2027 · Key Colour system.
 // Every game and category carries its own --key, --on-key, and --key-rgb.
-// Zero violet anywhere; all 12 curated swatches pass WCAG contrast with their paired onKey text colour.
+// Zero violet anywhere. Every swatch's onKey passes WCAG AA for large text (3:1); Ember, Neon, Tidal and Forest keep
+// white for their look and reach 3.7 to 4.15:1, so small text on them is always the solid onKey, never a faded one.
 import type { CSSProperties } from 'react';
 
 export interface KeyColor {
@@ -50,6 +51,9 @@ function parseHex(hex?: string | null): [number, number, number] | null {
   return [parseInt(s.slice(0, 2), 16), parseInt(s.slice(2, 4), 16), parseInt(s.slice(4, 6), 16)];
 }
 
+/** Relative luminance of #111114, the dark text used on light key colours. */
+const DARK_LUM = 0.0056;
+
 export function keyColorFromHex(hex: string): KeyColor | null {
   const norm = hex.trim().toLowerCase();
   const preset = KEY_COLORS.find((c) => c.hex === norm);
@@ -61,9 +65,12 @@ export function keyColorFromHex(hex: string): KeyColor | null {
     return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
   });
   const lum = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+  // a creator's own colour gets whichever of white and near-black reads better on it (the higher contrast ratio),
+  // which is the same as switching to dark text above a luminance of about 0.18
+  const onWhite = 1.05 / (lum + 0.05), onDark = (lum + 0.05) / (DARK_LUM + 0.05);
   return {
     hex: norm,
-    onKey: lum > 0.34 ? '#111114' : '#ffffff',
+    onKey: onDark > onWhite ? '#111114' : '#ffffff',
     rgb: nums.join(' '),
     name: norm,
     zh: norm,
@@ -143,6 +150,13 @@ export function setDocumentKeyColor(kc: KeyColor | string | null) {
 
 /** Sets --word-em on a display heading: the longest run of letters that cannot break (CJK can break anywhere),
  *  in em of the display face, so CSS can shrink the heading until that word fits its container on one line. */
+/** For a cover drawn from the title alone (no cover image): the title's width in em (--title-len) and its longest word
+ *  (--word-em), so the CSS can size it to fit three lines of the cover before it ends in an ellipsis. */
+export function coverFit(text?: string | null): CSSProperties {
+  let em = 0;
+  for (const ch of String(text || '')) em += /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(ch) ? 1 : 0.6;
+  return { ...wordFit(text), '--title-len': Math.max(4, em).toFixed(1) } as CSSProperties;
+}
 export function wordFit(text?: string | null): CSSProperties {
   const str = String(text || '');
   const longest = Math.max(4, ...str.split(/[\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/u).map((w) => [...w].length));

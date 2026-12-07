@@ -1,7 +1,7 @@
 // Project Analytics (/console/p/:id/analytics) & shared projectTabs (.ap-subnav).
 import { useEffect, useState, type ReactNode } from 'react';
 import { ago, api, count, Fail, Link, num, t, useData } from '../lib';
-import { Badge, Bars, ChartBlock, EmptyState, ListPager, Notice, Segmented, Share, Stat, StatusBadge, Table, useClientPage } from '../ui';
+import { Badge, Bars, Button, ChartBlock, EmptyState, Icon, ListPager, Notice, Segmented, Share, Stat, StatusBadge, Table, useClientPage } from '../ui';
 import { Sk, Skeleton, SkBars, SkShare, SkT, SkTable } from '../ui/skeleton';
 import { EventsCard, FirstSessionCard, RetentionCard, StoreFunnelCard } from '../retention-ui';
 import { ProjectIdentity } from './ProjectIdentity';
@@ -65,7 +65,7 @@ const ERR_PER = 15;
 function AnalyticsErrors({ id, days, totalReports, kinds }: { id: string; days: string; totalReports: number; kinds: number }) {
   const [page, setPage] = useState(1);
   useEffect(() => { setPage(1); }, [id, days]);
-  const { data, error, loading, reload } = useData<{ errors: any[]; total: number; pages: number }>(`/console/projects/${id}/errors?env=live&days=${days}&sort=count&page=${page}&per_page=${ERR_PER}`);
+  const { data, error, loading, stale, reload } = useData<{ errors: any[]; total: number; pages: number }>(`/console/projects/${id}/errors?env=live&days=${days}&sort=count&page=${page}&per_page=${ERR_PER}`);
   useEffect(() => { if (data && page > data.pages) setPage(data.pages); }, [data, page]);
   return (
     <section className="ap-sec">
@@ -75,7 +75,7 @@ function AnalyticsErrors({ id, days, totalReports, kinds }: { id: string; days: 
         <span className="hc-small">{count(totalReports, 'report', 'reports', '次报告')} · {count(kinds, 'kind', 'kinds', '种')}</span>
       </header>
       {error && !data ? <Fail error={error} retry={reload} />
-        : loading && !data ? <Skeleton><SkTable rows={3} head={[t('Message', '信息'), t('Version', '版本'), t('Count', '次数'), t('Last seen', '最近出现')]} num={[2, 3]} /></Skeleton>
+        : (loading && !data) || stale ? <Skeleton><SkTable rows={stale ? data?.errors?.length || 3 : 3} head={[t('Message', '信息'), t('Version', '版本'), t('Count', '次数'), t('Last seen', '最近出现')]} num={[2, 3]} /></Skeleton>
         : data?.errors?.length ? (
           <>
             <Table className="ap-project-errors">
@@ -93,10 +93,11 @@ const WINDOWS = () => [['7', t('7 days', '7 天')], ['30', t('30 days', '30 天'
 const ONLINE_NOTE = () => t('Online means the page showing the game checked in with the platform in the last minute; the game\'s own heartbeats do not count. Rooms count players connected to GCP.room now.', '在线指显示游戏的页面在最近一分钟内向平台报到过；游戏自己的心跳不计入。房间人数为当前连接到 GCP.room 的玩家。');
 const MEASURED = () => t('Sessions, play time and players are measured by the platform: from when a player presses Play, and from the game page checking in every 30 seconds while the game is on screen. Nothing the game reports about itself changes them.', '会话、游玩时长和玩家数由平台自己测量：从玩家点击“开始”起，并由游戏页面在游戏显示期间每 30 秒报到一次。游戏自己上报的内容不会改变这些数字。');
 
-export const AnalyticsSkeleton = ({ id, days = '30' }: { id: string; days?: string }) => (
+export const AnalyticsSkeleton = ({ id, days = '30', project }: { id: string; days?: string; project?: any }) => (
   <Skeleton className="hc-col" style={{ gap: 24 }}>
     <div className="ap-head">
-      <ProjectIdentity title={<SkT w={240} />} subtitle={<SkT w={100} />} />
+      {project ? <ProjectIdentity compact project={project} badge={<StatusBadge status={project.status} />} subtitle={t('Analytics', '数据分析')} />
+        : <ProjectIdentity compact title={<SkT w={240} />} subtitle={<SkT w={100} />} />}
     </div>
     {projectTabs(id, 'analytics')}
     <div className="hc-row wrap"><Segmented label={t('Window', '时间范围')} value={days} onChange={() => {}} options={WINDOWS()} /></div>
@@ -129,11 +130,12 @@ export const AnalyticsSkeleton = ({ id, days = '30' }: { id: string; days?: stri
 
 export function Analytics({ id }: { id: string }) {
   const [days, setDays] = useState<'7' | '30' | '90'>('30');
-  const { data, error, loading, reload } = useData<any>(`/console/projects/${id}/analytics?days=${days}`);
+  const { data, error, loading, stale, reload } = useData<any>(`/console/projects/${id}/analytics?days=${days}`);
   const verPg = useClientPage<any>(data?.versions || [], 10, [id, days]);
   const errVerPg = useClientPage<any>(data?.reported_by_game?.versions || [], 10, [id, days]);
   if (error && !data) return <div className="ap-page"><Fail error={error} retry={reload} /></div>;
-  if (loading && !data) return <AnalyticsSkeleton id={id} days={days} />;
+  // a new window keeps the game's header and shows the rest as its skeleton until that window's numbers arrive
+  if ((loading && !data) || stale) return <AnalyticsSkeleton id={id} days={days} project={stale ? data.project : undefined} />;
   const p = data.project, x = data.totals, daily = data.daily as any[], g = data.reported_by_game;
   const bar = (k: string) => daily.map((d) => ({ label: d.day, value: d[k] }));
   const empty = !x.sessions;
@@ -141,7 +143,11 @@ export function Analytics({ id }: { id: string }) {
   return (
     <div className="hc-col" style={{ gap: 24 }}>
       <div className="ap-head">
-        <ProjectIdentity project={p} badge={<StatusBadge status={p.status} />} subtitle={t('Analytics', '数据分析')} />
+        <ProjectIdentity compact project={p} badge={<StatusBadge status={p.status} />} subtitle={t('Analytics', '数据分析')} />
+        <div className="acts">
+          {p.status === 'live' && <Button to={`/g/${p.slug}`}><Icon kind="eye" />{t('Store page', '商店页面')}</Button>}
+          <Button to="/console/workbench" variant="primary"><Icon kind="wand" />{t('Open Web Workbench', '打开网页工作台')}</Button>
+        </div>
       </div>
 
       {projectTabs(id, 'analytics')}

@@ -1,7 +1,7 @@
 // HearthCade 2027 · Key Colour Player Profile (`/u/:id`)
 import { useEffect, useId, useState } from 'react';
 import { api, date, Fail, getLang, Link, num, playTime, shown, t, useAct, useApp, useData, type GameCard } from '../lib';
-import { Button, EmptyState, Icon, keyColorFor, keyStyle, wordFit, setDocumentKeyColor } from '../ui';
+import { Button, coverFit, EmptyState, Icon, keyColorFor, keyStyle, wordFit, setDocumentKeyColor } from '../ui';
 import { Skeleton, Sk, SkBtn, SkT } from '../ui/skeleton';
 import { SkGrid } from '../skeletons';
 import { creatorPath } from '../follow';
@@ -126,7 +126,7 @@ export function Profile({ id }: { id: string }) {
                   return (
                     <Link key={g.id} to={`/g/${g.slug}`} className="pl-card" style={keyStyle(g.slug)}>
                       <span className="hc-cover">
-                        {g.cover ? <img src={g.cover} alt="" loading="lazy" /> : <span className="hc-cover-fallback">{g.title}</span>}
+                        {g.cover ? <img src={g.cover} alt="" loading="lazy" /> : <span className="hc-cover-fallback" title={g.title} style={coverFit(g.title)}><span>{g.title}</span></span>}
                         <span className="go" aria-hidden="true"><Icon kind="play" /></span>
                       </span>
                       <span className="t"><b>{g.title}</b></span>

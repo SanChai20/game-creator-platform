@@ -86,7 +86,7 @@ body.ap { min-height: 100svh; }
 .ap-creator-shell .ap-crumbs a { overflow: hidden; text-overflow: ellipsis; }
 .ap-creator-shell .ap-crumbs > :first-child { flex: none; }
 .ap-creator-shell .ap-crumbs > :nth-child(n+3):last-child { flex-shrink: 0; max-width: 55%; }
-.ap-cmd { display: flex; align-items: center; gap: 10px; height: 42px; width: min(300px, 30vw); margin-left: auto; padding: 0 8px 0 14px; border: 0; border-radius: 12px; background: var(--fill); color: var(--text-3); font-weight: 550; font-size: 14px; cursor: pointer; transition: background-color var(--dur-fast); }
+.ap-cmd { display: flex; flex: none; align-items: center; gap: 10px; height: 42px; width: min(300px, 30vw); margin-left: auto; padding: 0 8px 0 14px; border: 0; border-radius: 12px; background: var(--fill); color: var(--text-3); font-weight: 550; font-size: 14px; cursor: pointer; transition: background-color var(--dur-fast); }
 .ap-cmd:hover { background: var(--fill-2); color: var(--text-2); }
 .ap-cmd svg { width: 17px; height: 17px; flex: none; }
 .ap-cmd .hc-kbd { margin-left: auto; height: 24px; }
@@ -104,17 +104,31 @@ body.ap { min-height: 100svh; }
 .ap-head .id { display: flex; align-items: center; gap: 18px; min-width: 0; }
 .ap-head .id .hc-thumb { width: 88px; border-radius: 16px; }
 .ap-creator-shell .ap-head > :not(.acts), .ap-creator-shell .ap-head .id > :last-child { min-width: 0; overflow-wrap: anywhere; }
-.ap-head .ap-project-identity { align-items: flex-start; max-width: 100%; }
-.ap-head .ap-project-identity[data-stacked] { flex-direction: column; width: 100%; }
-.ap-head .ap-project-identity .hc-thumb { width: var(--project-thumb-width, 88px); max-width: 100%; }
+.ap-head .ap-project-identity { align-items: center; max-width: 100%; }
+/* a fixed cover: a long title never makes the header (or the cover) grow; the title takes two lines at most and gets
+   smaller with its length (--title-len, set by ProjectIdentity) before it ends in an ellipsis */
+.ap-head .ap-project-identity .hc-thumb { width: 160px; flex: none; }
 .ap-project-identity .hc-thumb > :is(img, b) { position: absolute; inset: 0; }
 .ap-project-identity .hc-thumb > b { display: grid; place-items: center; color: var(--on-key); }
 .ap-project-copy { min-width: 0; overflow-wrap: anywhere; }
-.ap-project-copy .hc-row { gap: 10px; }
+.ap-project-copy .hc-row { gap: 10px; flex-wrap: nowrap; }
+.ap-project-copy .hc-row > :not(h1) { flex: none; }
+.ap-head .ap-project-identity h1 {
+  min-width: 0; font-size: max(22px, min(clamp(32px, 3.4vw, 46px), calc(1100px / var(--title-len, 1))));
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
+.ap-head .ap-project-identity p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+/* the sub-tabs' header: small cover, one line */
+.ap-head .ap-project-identity.compact .hc-thumb { width: 88px; border-radius: 12px; }
+.ap-head .ap-project-identity.compact h1 { font-size: clamp(22px, 2.2vw, 28px); -webkit-line-clamp: 1; }
+.ap-head .ap-project-identity.compact p { margin-top: 4px; font-size: 14px; -webkit-line-clamp: 1; }
 @media (max-width: 600px) {
-  .ap-project-identity[data-stacked] .hc-row { display: block; }
-  .ap-project-identity[data-stacked] h1 { display: inline; margin-inline-end: 10px; font-size: clamp(24px, 7vw, 32px); }
-  .ap-project-identity[data-stacked] .hc-badge { vertical-align: middle; }
+  .ap-head .ap-project-identity { align-items: flex-start; }
+  .ap-head .ap-project-identity .hc-thumb { width: 96px; border-radius: 12px; }
+  .ap-head .ap-project-identity h1 { font-size: max(20px, min(clamp(24px, 7vw, 32px), calc(640px / var(--title-len, 1)))); }
+  .ap-head .ap-project-identity.compact .hc-thumb { width: 64px; }
+  .ap-head .ap-project-identity.compact h1 { font-size: 20px; }
+  .ap-project-copy .hc-row { flex-wrap: wrap; }
 }
 .ap-sec { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sec-inner, 16px); min-width: 0; }
 .ap-sec > header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
@@ -132,12 +146,18 @@ body.ap { min-height: 100svh; }
   height: auto; max-width: 100%; padding-block: 6px; white-space: normal; overflow-wrap: anywhere; line-height: 1.3;
 }
 .ap-creator-shell .ap-subnav a { min-height: 38px; }
-.ap-creator-shell .hc-seg button { min-height: calc(var(--btn-h-sm) - 4px); }
+.ap-creator-shell .hc-seg button { min-height: var(--btn-h-sm); }
 @media (max-width: 600px) {
   /* Phones: page tabs stay one tidy row that scrolls sideways, instead of wrapping into ragged lines. */
   .ap-creator-shell .ap-subnav { flex-wrap: nowrap; overflow-x: auto; width: 100%; scrollbar-width: none; }
   .ap-creator-shell .ap-subnav::-webkit-scrollbar { display: none; }
   .ap-creator-shell .ap-subnav a { white-space: nowrap; }
+  /* the row fades out at its right edge, which says there is more to scroll to; the end padding lets the last tab
+     scroll clear of the fade. The console's status filter does the same instead of folding onto two lines. */
+  .ap-creator-shell :is(.ap-subnav, .hc-seg.ap-scroll-seg) { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent); padding-inline-end: 32px; }
+  .ap-creator-shell .hc-seg.ap-scroll-seg { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; scrollbar-width: none; }
+  .ap-creator-shell .hc-seg.ap-scroll-seg::-webkit-scrollbar { display: none; }
+  .ap-creator-shell .hc-seg.ap-scroll-seg button { flex: none; white-space: nowrap; }
 }
 
 /* ---- Grids, Panels, Project Cards, Lists ------------------------------------------------------ */
@@ -198,7 +218,7 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 .ap-pcard:hover { transform: translateY(-2px); box-shadow: var(--shadow-2); }
 .ap-pcard .hc-cover { border-radius: 14px; }
 .ap-pcard .b { display: grid; gap: 8px; padding: 0; }
-.ap-pcard .b b { font-weight: 680; font-size: 16.5px; }
+.ap-pcard .b b { font-weight: 680; font-size: 16.5px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; line-height: 1.3; min-height: 2.6em; }
 .ap-pcard .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; color: var(--text-3); font-size: 13.5px; }
 .ap-creator-shell .ap-pcard { grid-template-columns: minmax(0, 1fr); }
 .ap-creator-shell .ap-pcard .b { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
@@ -219,12 +239,25 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 .ap-list a:hover b { color: var(--accent-text); }
 .ap-creator-shell .ap-list > * > :not(.ap-ic):not(.r) { min-width: 0; overflow-wrap: anywhere; }
 
-/* Earnings tables share the standard row heights. Let headings and descriptions fit their columns. */
+/* Earnings tables share the standard row heights. The title or note column takes the room that is left and wraps (two
+   lines at most, then an ellipsis); headings, dates, kinds and figures stay on one line so a table never scrolls. */
 .ap-earnings-sales .hc-table :is(th, td) { padding-inline: 10px; }
-.ap-earnings-sales .hc-table td:not(.n), .ap-earnings-history .hc-table td:not(.n) { white-space: normal; overflow-wrap: anywhere; }
-.ap-earnings-sales .hc-table th, .ap-earnings-history .hc-table th { white-space: normal; line-height: 1.25; }
+.ap-earnings-sales .hc-table th, .ap-earnings-history .hc-table th { white-space: nowrap; }
+.ap-earnings-sales .hc-table td:first-child, .ap-earnings-history .hc-table td.note { white-space: normal; overflow-wrap: anywhere; width: 100%; max-width: 0; }
+.ap-earnings-history .hc-table td.note > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.ap-earnings-history .hc-table td:is(.when, .what, .n) { white-space: nowrap; }
 @media (max-width: 600px) {
-  .ap-earnings-history .hc-table :is(th, td) { padding-inline: 8px; }
+  /* a phone shows each entry as a small card: kind and amount on one line, the note under it, then the time */
+  .ap-earnings-history .hc-table thead { display: none; }
+  .ap-earnings-history .hc-table, .ap-earnings-history .hc-table tbody { display: block; }
+  .ap-earnings-history .hc-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "what amt" "note note" "when when"; gap: 4px 12px; padding: 14px 16px; border-top: 1px solid var(--line); }
+  .ap-earnings-history .hc-table tbody tr:first-child { border-top: 0; }
+  .ap-earnings-history .hc-table td { display: block; height: auto; padding: 0; border: 0; max-width: none; width: auto; }
+  .ap-earnings-history .hc-table td.what { grid-area: what; font-weight: 650; }
+  .ap-earnings-history .hc-table td.n { grid-area: amt; }
+  .ap-earnings-history .hc-table td.note { grid-area: note; display: block; width: auto; max-width: none; }
+  .ap-earnings-history .hc-table td.note:empty { display: none; }
+  .ap-earnings-history .hc-table td.when { grid-area: when; font-size: 13px; }
 }
 
 .ap-project-errors .hc-table td:first-child, .ap-team-data .hc-table :is(td:first-child, .ap-change-title) { white-space: normal; overflow-wrap: anywhere; }

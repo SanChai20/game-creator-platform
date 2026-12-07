@@ -3,6 +3,7 @@
 // greyed out and every reason is listed under it (more than a day since buying, 10 minutes or more played, refunded
 // once before). An eligible refund goes through at once; an account that refunds too often sends a request instead.
 import { api, dateTime, t, useAct, useApp } from './lib';
+import { ask as askFirst } from './ask';
 import { Button } from './ui';
 
 export type RefundReason = 'window' | 'played' | 'refunded_before' | 'not_charged' | 'gift' | 'off' | 'denied' | 'not_paid';
@@ -48,11 +49,11 @@ export function RefundBox({ st, title, onDone, compact }: { st: RefundState; tit
       <p className="mute fs-sm">{t('Sent {when}. The platform reviews it, usually within 2 business days, and emails you the decision.', '已于 {when} 提交。平台通常会在 2 个工作日内审核，并通过邮件告知结果。', { when: dateTime(req.created_at) })}</p>
     </div>
   );
-  const go = () => {
+  const go = async () => {
     const ask = st.review
       ? t('Ask the platform to refund {title}? Refunds from your account are reviewed by the platform, usually within 2 business days.', '要向平台申请退款 {title} 吗？你的账户的退款需由平台审核，通常需要 2 个工作日。', { title })
       : t('Refund {title}? The game leaves your library, and a game refunded once cannot be refunded again if you buy it later.', '确定为 {title} 退款吗？该游戏将从你的游戏库中移除；退款后如再次购买，将不能再次退款。', { title });
-    if (!confirm(`${ask}\n\n${TIMELINE()}`)) return;
+    if (!(await askFirst({ title: ask, body: TIMELINE(), confirm: st.review ? t('Ask for a refund', '申请退款') : t('Refund', '退款'), danger: true }))) return;
     void act('refund', async () => {
       const r = await api<{ status: 'refunded' | 'pending' }>(`/me/purchases/${encodeURIComponent(st.purchase_id)}/refund`, { method: 'POST', body: {} });
       if (r.status === 'refunded') toast(t('Refunded. {timeline}', '已退款。{timeline}', { timeline: TIMELINE() }));

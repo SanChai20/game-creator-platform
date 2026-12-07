@@ -27,6 +27,7 @@ async function fromZip(f: File): Promise<Picked[]> {
   catch (e) { if ((e as Error).message === 'too_large') throw tooLarge(); throw e; }
   return Object.entries(out).map(([p, data]) => ({ path: p, size: data.byteLength, blob: new Blob([data]) }));
 }
+const unreachable = () => t('Could not reach the upload server. Check your connection, then try again.', '无法连接上传服务器。请检查网络连接后重试。');
 const fromFolder = (list: FileList): Picked[] => [...list].map((f) => ({ path: (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name, size: f.size, blob: f }));
 
 export function UploadBuildCard({ id, onDeployed }: { id: string; onDeployed?: () => void }) {
@@ -49,7 +50,8 @@ export function UploadBuildCard({ id, onDeployed }: { id: string; onDeployed?: (
       }
       const u = await api<{ base: string }>(`/console/projects/${encodeURIComponent(id)}/upload-url`, { method: 'POST', body: {} });
       const post = async <T,>(url: string, body: unknown): Promise<T> => {
-        const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+        // a network failure is TypeError('Failed to fetch'): said in the creator's language, with what to do
+        const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).catch(() => { throw new Error(unreachable()); });
         const j = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(j.error ? await errorMessage(j, r.status) : t('The upload failed. Try again.', '上传失败，请重试。'));
         return j as T;
@@ -67,7 +69,7 @@ export function UploadBuildCard({ id, onDeployed }: { id: string; onDeployed?: (
             const r = await fetch(`${u.base}?path=${encodeURIComponent(path)}&sha=${sha}`, { method: 'PUT', body: f.blob }).catch(() => null);
             if (r?.ok) break;
             const j = r ? await r.json().catch(() => ({})) : {};
-            if (attempt >= 2 || (r && r.status < 500 && (r.status !== 409 || j.code === 'stale_plan'))) throw new Error(`${path}: ${j.error || t('the upload failed', '上传失败')}`);
+            if (attempt >= 2 || (r && r.status < 500 && (r.status !== 409 || j.code === 'stale_plan'))) throw new Error(`${path}: ${j.error || (r ? t('the upload failed', '上传失败') : unreachable())}`);
             await new Promise((w) => setTimeout(w, 1500 * 2 ** attempt));
           }
           done++; sent += f.size;

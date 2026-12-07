@@ -3,12 +3,13 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { t } from './lib';
 import { Button, Notice, Switch } from './ui';
+import { Skeleton, SkRows } from './ui/skeleton';
 import { pushState, setPushKinds, testPush, turnPushOff, turnPushOn, type PushState } from './pwa';
 
 export function PushSettings() {
   const [st, setSt] = useState<PushState | null>(null), [off, setOff] = useState<string[]>([]), [busy, setBusy] = useState(false), [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   useEffect(() => { void pushState().then((r) => { setSt(r.state); setOff(r.off); }, () => setSt('unsupported')); }, []);
-  if (!st) return <div className="mute">{t('Loading…', '加载中…')}</div>;
+  if (!st) return <Skeleton><SkRows n={2} thumb={false} tail={44} /></Skeleton>;
   const run = async (fn: () => Promise<void>) => { setBusy(true); setMsg(null); try { await fn(); } catch (e) { setMsg({ ok: false, text: (e as Error).message }); } setBusy(false); };
   const on = () => run(async () => {
     const s = await turnPushOn(); setSt(s);

@@ -8,12 +8,14 @@ import { mainHead, withLock } from './collab';
 import { enqueue } from './pipeline';
 import { now, sha256, token as randomToken } from './util';
 
-/** A fresh upload address for main (30 minutes), as create_upload_url gives an agent. */
-export async function consoleUploadUrl(env: Env, origin: string, u: User, p: Project) {
+/** A fresh upload address for main (30 minutes), as create_upload_url gives an agent. `base` is on the page's own
+ *  origin (`pageOrigin`, e.g. the creator site) so the browser's JSON POSTs stay same-origin: the upload API sends no
+ *  CORS headers. The command line copy keeps the play site's address. */
+export async function consoleUploadUrl(env: Env, origin: string, u: User, p: Project, pageOrigin: string = origin) {
   const t = randomToken(24);
   await env.DB.prepare('INSERT INTO uploads (token_hash, project_id, user_id, expires_at, ws) VALUES (?, ?, ?, ?, NULL)').bind(await sha256(t), p.id, u.id, now() + 30 * 60000).run();
-  const base = `${origin}/api/upload/${t}`;
-  return { base, plan: `${base}/plan`, commit: `${base}/commit`, expires_in_s: 1800, sync_command: `curl -fsS ${origin}/cli/sync.mjs -o /tmp/hearthcade-sync.mjs && node /tmp/hearthcade-sync.mjs . "${base}" --clean` };
+  const base = `${pageOrigin}/api/upload/${t}`, cli = `${origin}/api/upload/${t}`;
+  return { base, plan: `${base}/plan`, commit: `${base}/commit`, expires_in_s: 1800, sync_command: `curl -fsS ${origin}/cli/sync.mjs -o /tmp/hearthcade-sync.mjs && node /tmp/hearthcade-sync.mjs . "${cli}" --clean` };
 }
 
 const line = (i: { file?: string; message: string; hint?: string }) => ({ file: i.file || null, message: i.message, hint: i.hint || null });

@@ -10,7 +10,7 @@ interface ProjectItem { id: string; title: string; slug: string | null; status: 
 import { BrandMark, Button, CommandPalette, EmptyState, Icon, keyStyle, type IconKind, type PaletteItem } from './ui';
 import { applyTheme } from './ui/theme';
 import { RouteSkeleton } from './route-skeleton';
-import { Sk } from './ui/skeleton';
+import { Sk, SkT } from './ui/skeleton';
 import { Auth, ClaimAdmin, Verify } from './pages/Auth';
 import { Account } from './pages/Account';
 import { adminTabs } from './pages/Admin';
@@ -27,6 +27,7 @@ import { syncAccount } from './account-prefs';
 import { PadPrompt } from './bigscreen';
 import { startPadNav } from './gamepad';
 import { ConfirmHost } from './confirm';
+import { AskHost } from './ask';
 import { currentSite, setRuntimeSites, siteUrl, type Site } from './site';
 import { needsSignIn, type GateSite } from './sign-in-gate';
 
@@ -273,6 +274,8 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
   const [palOpen, setPalOpen] = useState(false);
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [projectTotal, setProjectTotal] = useState(0);
+  // the switcher's list: loading (a skeleton line), failed (says so and retries when pressed) or loaded
+  const [projState, setProjState] = useState<'loading' | 'failed' | 'ok'>('loading'), [projTry, setProjTry] = useState(0);
   const [resolvedActive, setResolvedActive] = useState<ProjectItem | null>(null);
   const projMenu = useDropdown(loc);
   const userMenu = useDropdown(loc);
@@ -293,16 +296,18 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
   useEffect(() => {
     if (!showProjects) { setProjects([]); setProjectTotal(0); return; }
     let alive = true;
+    setProjState('loading');
     api<{ projects: ProjectItem[]; total?: number }>('/console/projects?per_page=12')
       .then((r) => {
         if (!alive) return;
         const list = r.projects || [];
         setProjects(list);
         setProjectTotal(typeof r.total === 'number' ? r.total : list.length);
+        setProjState('ok');
       })
-      .catch(() => {});
+      .catch(() => { if (alive) setProjState('failed'); });
     return () => { alive = false; };
-  }, [showProjects, user?.id]);
+  }, [showProjects, user?.id, projTry]);
 
   const activeProjectId = path.match(/^\/console\/(?:p|projects)\/([^/]+)/)?.[1] || null;
   const activeInRecent = projects.find((p) => p.id === activeProjectId) || null;
@@ -412,14 +417,18 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
         {/* Project switcher (Creator with projects) */}
         {showProjects ? (
           <div className="ap-proj-wrap" ref={projMenu.ref}>
-            <button type="button" className="ap-proj" onClick={() => projMenu.setOpen(!projMenu.open)} aria-haspopup="menu" aria-expanded={projMenu.open}>
-              <span className="hc-thumb" style={keyStyle(switcherProject?.slug || switcherProject?.id || 'console')}>
+            <button type="button" className="ap-proj" onClick={() => (projState === 'failed' ? setProjTry((n) => n + 1) : projMenu.setOpen(!projMenu.open))} aria-haspopup="menu" aria-expanded={projMenu.open} aria-busy={projState === 'loading' && !switcherProject ? true : undefined}>
+              <span className={projState === 'loading' && !switcherProject ? 'hc-thumb sk' : 'hc-thumb'} style={projState === 'loading' && !switcherProject ? undefined : keyStyle(switcherProject?.slug || switcherProject?.id || 'console')}>
                 {switcherProject?.cover && <img src={switcherProject.cover} alt="" loading="lazy" />}
               </span>
-              <span title={switcherProject?.title}>
-                <b>{switcherProject ? switcherProject.title : (activeProjectId ? t('Project', '项目') : t('All projects', '全部项目'))}</b>
-                <small>{projectTotal ? count(projectTotal, 'project', 'projects', '款项目') : t('No projects yet', '暂无项目')}</small>
-              </span>
+              {projState === 'loading' && !switcherProject ? (
+                <span><b><SkT w={110} /></b><small><SkT w={64} /></small></span>
+              ) : (
+                <span title={switcherProject?.title}>
+                  <b>{switcherProject ? switcherProject.title : (activeProjectId ? t('Project', '项目') : t('All projects', '全部项目'))}</b>
+                  <small>{projState === 'failed' ? t('Could not load. Press to retry', '加载失败，点按重试') : projectTotal ? count(projectTotal, 'project', 'projects', '款项目') : t('No projects yet', '暂无项目')}</small>
+                </span>
+              )}
               <Icon kind="chev" />
             </button>
             {projMenu.open && (
@@ -726,7 +735,8 @@ function CreatorRoutes({ user }: { user: Me | null }) {
   if (path === '/console/earnings') return <Earnings />;
   if (path === '/console/workbench' || path === '/workbench') return <Workbench />;
   if ((m = path.match(/^\/console\/(?:p|projects)\/([^/]+)$/))) return <Project key={m[1]} id={m[1]} />;
-  if ((m = path.match(/^\/console\/p\/([^/]+)\/(selling|community)$/))) return <Project key={m[1] + m[2]} id={m[1]} section={m[2] as 'selling' | 'community'} />;
+  // one key for a project's tabs: switching tabs keeps its header and data instead of loading the page again
+  if ((m = path.match(/^\/console\/p\/([^/]+)\/(selling|community)$/))) return <Project key={m[1]} id={m[1]} section={m[2] as 'selling' | 'community'} />;
   if ((m = path.match(/^\/console\/p\/([^/]+)\/analytics$/))) return <Analytics key={m[1]} id={m[1]} />;
   if ((m = path.match(/^\/console\/p\/([^/]+)\/team$/))) return <TeamProject key={m[1]} id={m[1]} inConsole />;
   return <NotFound />;
@@ -848,6 +858,7 @@ function App() {
       {wrapWithShell(routes, state.user, brand, logout)}
       {site === 'play' && <GuestProgressPrompt user={state.user} toast={toast} />}
       {state.user && <ConfirmHost />}
+      <AskHost />
       {!bare && site === 'play' && <SocialRoot />}
       {!bare && site === 'play' && <InstallPrompt />}
       {!bare && site === 'play' && <PadPrompt />}

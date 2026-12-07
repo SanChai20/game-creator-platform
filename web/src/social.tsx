@@ -6,6 +6,8 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ago, api, ApiError, local, navigate, t, useApp } from './lib';
+import { ask } from './ask';
+import { Skeleton, SkRows } from './ui/skeleton';
 import { Button, Field, Input, ListPager, RowMenu, Select, Switch, Textarea, useClientPage } from './ui';
 import { notesArrived } from './follow';
 import { inviteToParty, partyEvent, partyGame, partyUser, PartyBox, VoiceBar } from './party';
@@ -412,7 +414,7 @@ function FriendList() {
       .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
   }, [list, q]);
   const pg = useClientPage(sorted, 20, [q]);
-  if (!list) return <div className="fr-empty">{t('Loading…', '加载中…')}</div>;
+  if (!list) return <Skeleton><SkRows n={4} tail={false} /></Skeleton>;
   if (!list.length) return <div className="fr-empty"><b>{t('No friends yet', '还没有好友')}</b><span>{t('Find people by name or friend code under Add friend.', '在“添加好友”里按名字或好友码查找。')}</span><Button size="sm" variant="primary" onClick={() => { S.open = { ...S.open!, tab: 'add' }; emit(); }}>{t('Add friend', '添加好友')}</Button></div>;
   const counts = [
     sorted.filter((f) => rank(f) === 0).length,
@@ -461,15 +463,18 @@ function FriendList() {
   </>;
 }
 async function removeFriend(f: { id: string; name: string }) {
-  if (!confirmDialog(t('Remove {name} from your friends?', '要把 {name} 从好友中删除吗？', { name: f.name }))) return;
+  if (!(await confirmDialog(t('Remove {name} from your friends?', '要把 {name} 从好友中删除吗？', { name: f.name }), t('Remove', '删除')))) return;
   try { await api(`/social/friends/${f.id}`, { method: 'DELETE' }); soonFriends(); } catch (e) { fail(e); }
 }
 async function blockUser(f: { id: string; name: string }) {
-  if (!confirmDialog(t('Block {name}? They will no longer be your friend and cannot find, message or invite you.', '要屏蔽 {name} 吗？对方将不再是你的好友，也无法找到你、给你发消息或邀请你。', { name: f.name }))) return;
+  if (!(await confirmDialog(t('Block {name}? They will no longer be your friend and cannot find, message or invite you.', '要屏蔽 {name} 吗？对方将不再是你的好友，也无法找到你、给你发消息或邀请你。', { name: f.name }), t('Block', '屏蔽')))) return;
   try { await api('/social/blocks', { body: { id: f.id } }); soonFriends(); soonSummary(); if (S.open?.peer?.id === f.id) { S.open = { ...S.open, peer: null }; S.chat = null; emit(); } } catch (e) { fail(e); }
 }
-// window.confirm stays out of a fullscreen game's way less well than a card would, but it is reliable on every device
-const confirmDialog = (q: string) => { try { return window.confirm(q); } catch { return true; } };
+// the site's own dialog; over a fullscreen game (where a page dialog would sit behind it) the browser's
+const confirmDialog = (q: string, label: string): Promise<boolean> => {
+  if (document.fullscreenElement) { try { return Promise.resolve(window.confirm(q)); } catch { return Promise.resolve(true); } }
+  return ask({ title: q, confirm: label, danger: true });
+};
 
 // ---- reporting ------------------------------------------------------------------------------------------------------------
 let reportFor: { id: string; name: string; messages?: number[] } | null = null;
@@ -515,7 +520,7 @@ function Requests() {
   useEffect(() => { void load().then(() => api('/social/notifications/read', { method: 'POST' })).then(() => soonSummary()).catch(() => {}); }, [S.summary?.counts?.requests]); // eslint-disable-line react-hooks/exhaustive-deps
   const inPg = useClientPage(d?.incoming || [], 10);
   const outPg = useClientPage(d?.outgoing || [], 10);
-  if (!d) return <div className="fr-empty">{t('Loading…', '加载中…')}</div>;
+  if (!d) return <Skeleton><SkRows n={3} tail={false} /></Skeleton>;
   const act = async (path: string, method = 'POST') => { try { await api(path, { method }); await load(); soonSummary(); soonFriends(); } catch (e) { fail(e); } };
   const accepted = d.notifications.filter((n) => n.kind === 'friend_accepted').slice(0, 10);
   if (!d.incoming.length && !d.outgoing.length && !accepted.length) return <div className="fr-empty"><b>{t('No requests', '没有请求')}</b><span>{t('Friend requests you get and send show here.', '你收到和发出的好友请求会显示在这里。')}</span></div>;
@@ -593,7 +598,7 @@ function Chat({ peer }: { peer: { id: string; name: string } }) {
       <button type="button" className="fr-x big" aria-label={t('Close', '关闭')} onClick={closePanel}>×</button>
     </header>
     <div className="fr-msgs" ref={list}>
-      {!chat ? <div className="fr-empty">{t('Loading…', '加载中…')}</div> : <>
+      {!chat ? <Skeleton><SkRows n={4} thumb={false} tail={false} /></Skeleton> : <>
         {chat.more && <button type="button" className="fr-older" onClick={() => void loadChat(peer.id, true)}>{t('Earlier messages', '更早的消息')}</button>}
         {!chat.messages.length && <div className="fr-empty small">{t('Say hello to {name}.', '和 {name} 打个招呼吧。', { name: peer.name })}</div>}
         {chat.messages.map((m) => <Bubble key={m.id} m={m} mine={m.from === s.user?.id} name={peer.name} />)}
@@ -639,7 +644,7 @@ export function FriendsSettings() {
     return () => { live = false; };
   }, [blkPage, blkStamp]);
   if (s.summary?.enabled === false) return null;
-  if (!p) return <div className="mute">{t('Loading…', '加载中…')}</div>;
+  if (!p) return <Skeleton><SkRows n={4} thumb={false} tail={44} /></Skeleton>;
   const patch = async (b: Partial<Profile>) => { try { const r = await api<{ profile: Profile; me: Presence | null }>('/social/profile', { method: 'PATCH', body: b }); if (S.summary) { S.summary = { ...S.summary, profile: r.profile, me: r.me || S.summary.me }; emit(); } } catch (e) { fail(e); } };
   const row = (label: ReactNode, el: ReactNode) => <label className="fr-set"><span>{label}</span>{el}</label>;
   return <div className="fr-settings">
@@ -652,7 +657,7 @@ export function FriendsSettings() {
     {row(t('Let friends join my game when it has room', '游戏有空位时允许好友加入'), <Switch checked={p.joinable} onChange={(e) => void patch({ joinable: e.target.checked })} />)}
     {row(t('Let people find me by name', '允许别人按名字找到我'), <Switch checked={p.searchable} onChange={(e) => void patch({ searchable: e.target.checked })} />)}
     <div className="fr-blocked"><b>{t('Blocked players', '已屏蔽的玩家')}</b>
-      {!blocked ? <span className="mute">{t('Loading…', '加载中…')}</span> : !blkTotal && !blocked.length ? <span className="mute">{t('Nobody is blocked.', '没有屏蔽任何人。')}</span>
+      {!blocked ? <Skeleton><SkRows n={2} thumb={false} tail={false} /></Skeleton> : !blkTotal && !blocked.length ? <span className="mute">{t('Nobody is blocked.', '没有屏蔽任何人。')}</span>
         : <>
           {blocked.map((b) => <div key={b.id} className="row" style={{ justifyContent: 'space-between' }}><span>{b.name}</span><Button size="sm" variant="ghost" onClick={async () => { try { await api(`/social/blocks/${b.id}`, { method: 'DELETE' }); setBlkStamp((n) => n + 1); } catch (e) { fail(e); } }}>{t('Unblock', '取消屏蔽')}</Button></div>)}
           <ListPager compact page={blkPage} total={blkTotal} perPage={BLOCKS_PER} onPage={setBlkPage} />

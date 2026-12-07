@@ -6,7 +6,7 @@ import { Badge, Button, EmptyState, Field, Icon, Input, Label, Table, Textarea, 
 import { usePlayClock } from './play-clock';
 import { Stage, withPlayLang, type Orientation } from './player';
 import './follow.css';
-import { Sk, SkBtn, Skeleton, SkLines, SkT } from './ui/skeleton';
+import { Sk, SkBtn, Skeleton, SkLines, SkRows, SkT } from './ui/skeleton';
 
 interface Invite {
   title: string; note: string | null; questions: string[]; closes_at: number; open: boolean; full: boolean; owner: boolean;
@@ -132,7 +132,7 @@ interface Results {
 
 function ResultsView({ pid, pt }: { pid: string; pt: string }) {
   const { data } = useData<Results>(`/console/projects/${pid}/playtests/${pt}`);
-  if (!data) return <p className="hc-small">{t('Loading…', '加载中……')}</p>;
+  if (!data) return <Skeleton><SkRows n={3} thumb={false} /></Skeleton>;
   const r = data, qs = r.playtest.questions;
   if (!r.testers.length) return <p className="hc-mute hc-small">{t('No testers yet. Share the link.', '还没有测试者，分享链接吧。')}</p>;
   return (

@@ -2,6 +2,7 @@
 // creator posts. A post on a live game is announced under the bell to the players who follow, keep, bought or played it.
 import { useEffect, useState } from 'react';
 import { api, date, num, t, useAct, useData } from './lib';
+import { ask } from './ask';
 import { Badge, Button, Card, Field, Input, Textarea } from './ui';
 import { SectionHead } from './store';
 
@@ -55,7 +56,7 @@ export function DevlogCard({ id, slug, live }: { id: string; live: boolean; slug
     setTitle(''); setBody(''); setWriting(false); await reload();
     return r;
   }, t('Posted. Your players will see it on the game page and under the bell.', '已发布。玩家会在游戏页面和通知中看到它。'));
-  const remove = (d: Devlog) => { if (confirm(t('Delete "{title}"? Players will no longer see it.', '删除“{title}”？玩家将不再看到它。', { title: d.title }))) void act('del:' + d.id, async () => { await api(`/console/projects/${id}/devlogs/${d.id}`, { method: 'DELETE' }); await reload(); }); };
+  const remove = async (d: Devlog) => { if (await ask({ title: t('Delete "{title}"? Players will no longer see it.', '删除“{title}”？玩家将不再看到它。', { title: d.title }), confirm: t('Delete', '删除'), danger: true })) void act('del:' + d.id, async () => { await api(`/console/projects/${id}/devlogs/${d.id}`, { method: 'DELETE' }); await reload(); }); };
   return (
     <Card title={t('News for players', '给玩家的动态')} pad>
       {!live ? <p className="mute fs-sm">{t('Once the game is live, or its coming soon page is up, post news and updates here. Players who follow you, wishlisted, keep, bought or lately played the game are told under the bell. Your agent adds patch notes when it publishes an update.', '游戏上线或即将推出页面上线后，可在这里发布新闻和更新。关注你、加入愿望单、收藏、购买或最近玩过这款游戏的玩家会在通知中收到。智能体在发布更新时会附上更新说明。')}</p> : <>

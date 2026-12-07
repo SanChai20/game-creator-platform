@@ -1,8 +1,8 @@
 // HearthCade 2027 · Key Colour Library page (`/library`)
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { ago, api, CoverImg, Fail, Link, num, playTime, shown, t, useAct, useData, type GameCard } from '../lib';
+import { ago, api, CoverImg, Fail, Link, navigate, num, playTime, shown, t, useAct, useData, type GameCard } from '../lib';
 import { WishlistSection } from '../wishlist-ui';
-import { Button, Chip, EmptyState, Icon, keyStyle, ListPager } from '../ui';
+import { Button, Chip, coverFit, EmptyState, Icon, keyStyle, ListPager, RowMenu } from '../ui';
 import { Skeleton, SkT } from '../ui/skeleton';
 import { SkGame } from '../skeletons';
 import { ContinueCard, ContinueCardSkeleton, useHide, whereLeft, type ContinueGame } from '../continue';
@@ -10,6 +10,8 @@ import { SectionHead } from '../store';
 import { FollowingList, FollowingSkeleton } from '../follow';
 
 const CONT_PER = 12;
+/** A title's width in em (CJK characters about 1em, Latin about .6em), for sizing it to fit its lines. */
+const titleEm = (s: string) => { let em = 0; for (const ch of s) em += /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(ch) ? 1 : 0.6; return Math.max(4, em).toFixed(1); };
 const OWN_PER = 24;
 
 type Filter = 'all' | 'bought' | 'added';
@@ -34,7 +36,7 @@ export function Library() {
   const [ownPage, setOwnPage] = useState(1);
   const [owned, setOwned] = useState<OwnedGame[] | null>(null);
   const [ownTotal, setOwnTotal] = useState(0);
-  const [counts, setCounts] = useState<Record<Filter, number>>({ all: 0, bought: 0, added: 0 });
+  const [countsSet, setCounts] = useState<Record<Filter, number> | null>(null);
   const [ownBusy, setOwnBusy] = useState(false);
   const [qText, setQText] = useState('');
   const [debouncedQ, setDebouncedQ] = useState('');
@@ -118,6 +120,8 @@ export function Library() {
   if (error && !data) return <Fail error={error} retry={reload} />;
   if (loading && !data) return <LibrarySkeleton />;
 
+  // derived from the first answer itself, so the frame it lands in never shows an empty library
+  const counts = countsSet ?? data!.counts ?? { all: 0, bought: 0, added: 0 };
   const played = playedList ?? data!.games;
   const kept = owned ?? data!.owned?.games ?? [];
   const hasCont = (data!.total ?? data!.games.length) > 0 || played.length > 0;
@@ -172,7 +176,7 @@ export function Library() {
           <Link to={lead.progress.owned ? `/g/${lead.slug}?play=1` : `/g/${lead.slug}`} className="main" style={keyStyle(lead.slug)}>
             {lead.cover && <CoverImg g={lead} src={lead.cover} />}
             <small>{whereLeft(lead.progress)} · {ago(lead.progress.last_played)}</small>
-            <h2 className="hc-display">{lead.title}</h2>
+            <h2 className="hc-display" title={lead.title} style={{ '--title-len': titleEm(lead.title) } as CSSProperties}>{lead.title}</h2>
             {lead.progress.resume?.progress != null && <div className="hc-meter"><i style={{ '--w': `${Math.round(lead.progress.resume.progress * 100)}%` } as CSSProperties} /></div>}
           </Link>
           {side.length > 0 && <div className="side">{side.map((g) => <ContinueCard key={g.id} g={g} onHide={hide} />)}</div>}
@@ -203,8 +207,10 @@ export function Library() {
           <WishlistSection bare query={qText} />
         ) : view === 'recent' ? (
           <>
-            {played.length ? (
-              <div className="hc-col" style={{ gap: 16 }} aria-busy={busy}>
+            {busy ? (
+              <Skeleton className="hc-col" style={{ gap: 16 }}>{Array.from({ length: Math.max(1, Math.min(CONT_PER, played.length || CONT_PER)) }, (_, i) => <ContinueCardSkeleton key={i} />)}</Skeleton>
+            ) : played.length ? (
+              <div className="hc-col" style={{ gap: 16 }}>
                 {played.map((g) => <ContinueCard key={g.id} g={g} onHide={hide} />)}
               </div>
             ) : (
@@ -214,15 +220,17 @@ export function Library() {
           </>
         ) : hasOwn ? (
           <>
-            {kept.length ? (
-              <div className="pl-grid sm" aria-busy={ownBusy}>
+            {ownBusy ? (
+              <Skeleton className="pl-grid sm">{Array.from({ length: Math.max(1, Math.min(OWN_PER, kept.length || OWN_PER)) }, (_, i) => <div className="lib-tile" key={i}><SkGame withPrice={false} /></div>)}</Skeleton>
+            ) : kept.length ? (
+              <div className="pl-grid sm">
                 {kept.map((raw) => {
                   const g = shown(raw), L = raw.library;
                   return (
                     <div key={g.id} className="lib-tile">
                       <Link to={L.owned ? `/g/${g.slug}?play=1` : `/g/${g.slug}`} className="pl-card" style={keyStyle(g.slug)}>
                         <span className="hc-cover">
-                          {g.cover ? <CoverImg g={g} src={g.cover} /> : <span className="hc-cover-fallback">{g.title}</span>}
+                          {g.cover ? <CoverImg g={g} src={g.cover} /> : <span className="hc-cover-fallback" title={g.title} style={coverFit(g.title)}><span>{g.title}</span></span>}
                           <span className="go" aria-hidden="true"><Icon kind="play" /></span>
                         </span>
                         <span className="t"><b>{g.title}</b></span>
@@ -232,15 +240,17 @@ export function Library() {
                           {L.achievements ? <span>★ {L.achievements.unlocked}/{L.achievements.total}</span> : null}
                         </span>
                       </Link>
-                      {L.source === 'added'
-                        ? <button type="button" className="hc-link hc-small" onClick={() => remove(raw)}>{t('Remove', '移除')}</button>
-                        : <Link to="/purchases" className="hc-link hc-small">{t('Refund', '退款')}</Link>}
+                      <RowMenu icon className="lib-more" label={t('More for {title}', '{title} 的更多操作', { title: g.title })} actions={[
+                        L.source === 'added'
+                          ? { label: t('Remove from library', '从游戏库移除'), onClick: () => void remove(raw), danger: true }
+                          : { label: t('Ask for a refund', '申请退款'), onClick: () => navigate('/purchases') },
+                      ]} />
                     </div>
                   );
                 })}
               </div>
             ) : <p className="hc-mute">{t('No matching games in your library.', '游戏库里没有匹配的游戏。')}</p>}
-            <ListPager page={ownPage} total={ownTotal} perPage={OWN_PER} onPage={(p) => void loadOwned(filter, p, true)} />
+            <ListPager page={ownPage} total={ownTotal || data!.owned?.total || 0} perPage={OWN_PER} onPage={(p) => void loadOwned(filter, p, true)} />
           </>
         ) : (
           <EmptyState icon="shelf" title={t('No games added yet', '还没有加入的游戏')} action={<Button to="/" variant="ink">{t('Find a game', '去找游戏')}</Button>} />
@@ -278,7 +288,7 @@ export const LibrarySkeleton = () => (
         </div>
       </div>
       <div className="pl-grid sm">
-        {Array.from({ length: 6 }, (_, i) => <div className="lib-tile" key={i}><SkGame withPrice={false} /><span className="hc-small"><SkT w={55} /></span></div>)}
+        {Array.from({ length: 6 }, (_, i) => <div className="lib-tile" key={i}><SkGame withPrice={false} /></div>)}
       </div>
     </section>
     <FollowingSection list={<FollowingSkeleton />} />

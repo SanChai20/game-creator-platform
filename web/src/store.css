@@ -145,7 +145,9 @@
 .pl-stage p { -webkit-line-clamp: 3; line-height: 1.5; }
 .pl-stage .acts { flex: none; }
 @media (min-width: 901px) {
-  .pl-stage { height: clamp(500px, calc(100svh - 120px), 720px); min-height: 0; }
+  /* the stage and the picks under it fit above the floating dock: 100px of top bar and gap, the picks row (69px) and
+     its 24px gap, and the dock's 88px plus a little air, so no pick sits under the dock on the first screen */
+  .pl-stage { height: clamp(420px, calc(100svh - 300px), 720px); min-height: 0; }
   .pl-stage .art { min-height: 0; height: 100%; }
 }
 @media (max-width: 900px) {
@@ -266,6 +268,12 @@
 .pl-poster { container-type: inline-size; }
 /* --word-em (wordFit) shrinks the title until its longest word fits; words only break when even the floor can't hold them. */
 .pl-poster h3 { font: 900 min(clamp(36px, 3.6vw, 54px), max(18px, calc((100cqi - 66px) / var(--word-em, 1))))/.92 var(--font-display); overflow-wrap: break-word; min-width: 0; font-stretch: var(--wdth-display); letter-spacing: -.035em; text-wrap: balance; color: #fff; }
+/* Two lines at most: a long title (--title-len, its width in em) first gets smaller so it fits two lines beside the play
+   button, then ends in an ellipsis. The line height leaves room for Chinese, Japanese and Korean, whose glyphs fill the em. */
+.pl-poster h3 {
+  font-size: min(clamp(36px, 3.6vw, 54px), max(18px, calc((100cqi - 66px) / var(--word-em, 1))), max(20px, calc((100cqi - 130px) * 1.9 / var(--title-len, 8))));
+  line-height: 1.08; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; padding-block: .04em;
+}
 @media (max-width: 560px) { .pl-poster { padding: 22px; } }
 .pl-poster .row { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
 .pl-poster .row > .pill { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; line-height: 36px; }
@@ -308,7 +316,8 @@
   .pl-tile, .pl-tile.lg { min-height: 132px; padding: 18px; border-radius: var(--r-lg); container-type: inline-size; }
   .pl-tile b, .pl-tile.lg b { font-size: min(26px, 16cqi); font-stretch: 100%; overflow-wrap: break-word; }
   .pl-tile span { font-size: var(--fs-sm); }
-  .pl-tile img { width: 62%; right: -18%; bottom: -30%; border-radius: 14px; }
+  /* a phone tile is short: the cover sits higher and larger so most of it shows, not a strip along the bottom */
+  .pl-tile img { width: 70%; right: -12%; bottom: -10%; border-radius: 14px; }
 }
 
 /* Page hero & filters */
@@ -323,6 +332,9 @@
 .pl-filters .chips .hc-chip { flex: none; min-height: 48px; padding: 8px 22px; }
 .pl-active-filters .hc-chip { min-height: 40px; padding-block: 6px; }
 .pl-filter-actions { gap: 12px 16px; }
+/* the search beside the filter chips never squeezes below a usable width: it moves to its own line instead */
+.pl-filters > .hc-search { min-width: min(100%, 240px); }
+@media (max-width: 720px) { .pl-filters > .hc-search { flex: 1 1 100%; width: 100% !important; } }
 @media (max-width: 720px) {
   .pl-filters .chips { flex-basis: 100%; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-inline: calc(var(--gut) * -1); padding-inline: var(--gut); }
   .pl-filters .chips::-webkit-scrollbar { display: none; }
@@ -361,6 +373,8 @@
 .pl-gh .shot .poster::after { content: none; }
 .pl-gh .shot .over:has(.play-btn) { place-items: end start; padding: 20px; }
 .pl-gh .shot .play-btn { --b-bg: rgb(0 0 0 / .65); --b-hover: rgb(0 0 0 / .8); --b-fg: #fff; }
+/* a phone shows the panel's Play button right under the art: the second one on the art goes */
+@media (max-width: 720px) { .pl-gh .shot .pl-play-dup { display: none; } }
 .pl-gh .shot .splash-mark > .hc-mark-ico { width: clamp(34px, 7vmin, 60px); height: clamp(34px, 7vmin, 60px); }
 .pl-gh > .buy { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; align-content: space-between; container-type: inline-size; padding: clamp(20px, 2.4vw, 28px); border-radius: var(--r-2xl); background: var(--key); color: var(--on-key); overflow-wrap: anywhere; }
 .pl-gh > .buy h1 { font-size: clamp(32px, 14cqi, 52px); line-height: 1.04; }
@@ -395,6 +409,9 @@
 .pl-cols .pl-head h2 { font-size: var(--fs-3xl); }
 .pl-cols > aside { display: grid; gap: var(--grid-gap, 16px); position: sticky; top: 88px; }
 @media (max-width: 1040px) { .pl-cols { grid-template-columns: minmax(0, 1fr); } .pl-cols > aside { position: static; } }
+/* the creator and follow card: in the sidebar on wide screens, right under the description on one column */
+.pl-creator-main { display: none; }
+@media (max-width: 1040px) { .pl-creator-main { display: flex; } .pl-cols > aside > .pl-creator-side { display: none; } }
 
 .pl-prose { display: grid; gap: 16px; font-size: var(--fs-lg); line-height: 1.7; max-width: 68ch; }
 .pl-prose h2 { font-size: var(--fs-3xl); margin-top: 16px; }
@@ -414,7 +431,8 @@
 .pl-review { display: grid; gap: 16px; padding: var(--card-pad, 28px); border-radius: var(--r-xl); background: var(--surface); }
 .pl-review header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .pl-review header .rv-who { flex: 1 1 160px; min-width: 0; }
-.pl-review header b { display: block; font-weight: 700; }
+.pl-review header b { display: block; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-review header .rv-who a { display: block; min-width: 0; }
 .pl-review header small { color: var(--text-3); display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .pl-review .vote { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; }
 .pl-review p { color: var(--text-2); line-height: 1.65; overflow-wrap: anywhere; }
@@ -473,7 +491,11 @@
 .pl-continue .main { position: relative; display: grid; align-content: end; gap: 16px; min-height: 380px; padding: 36px; border-radius: var(--r-2xl); background: var(--key); color: var(--on-key); overflow: hidden; isolation: isolate; }
 .pl-continue .main img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: -2; }
 .pl-continue .main::after { content: ""; position: absolute; inset: 0; z-index: -1; background: linear-gradient(180deg, transparent 30%, rgb(0 0 0 / .65)); }
-.pl-continue .main h2 { font-size: var(--fs-4xl); color: #fff; }
+.pl-continue .main h2 { font-size: var(--fs-4xl); color: #fff; line-height: 1.08; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.pl-continue .main { container-type: inline-size; }
+.pl-continue .main h2 { font-size: min(var(--fs-4xl), max(24px, calc((100cqi - 72px) * 1.9 / var(--title-len, 8)))); }
+/* the side list's titles: two lines at most */
+.pl-continue .side .pl-lrow b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .pl-continue .main .hc-meter { max-width: 360px; background: rgb(255 255 255 / .25); }
 .pl-continue .main .hc-meter > i { background: #fff; }
 .pl-continue .main small { color: rgb(255 255 255 / .84); font-weight: 600; }
@@ -604,6 +626,9 @@
 .pl-authart img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: -1; }
 .pl-authart h2 { font-size: var(--fs-4xl); max-width: 12ch; }
 .pl-authart.has-art { color: #fff; text-shadow: 0 2px 16px rgb(0 0 0 / .8), 0 1px 4px rgb(0 0 0 / .8); }
+/* Over cover art the words sit on a solid plate of the game's colour, so they never run into the art's own lettering. */
+.pl-authart.has-art :is(h2, .hc-mark) { justify-self: start; max-width: 100%; padding: 14px 20px; border-radius: var(--r-xl); background: var(--key); color: var(--on-key); text-shadow: none; }
+.pl-authart.has-art .hc-mark { padding: 10px 16px; border-radius: 999px; }
 .pl-authform { display: grid; align-content: center; gap: 28px; min-height: calc(100svh - 32px); padding: clamp(24px, 4vw, 56px); overflow-wrap: anywhere; }
 .pl-authform h1 { font-size: var(--fs-4xl); }
 .pl-authform .auth-fields { gap: 18px; }
@@ -837,14 +862,26 @@ button.pl-receipt:hover, button.pl-receipt[aria-current="true"] { background: va
 .devlog { display: grid; gap: 12px; padding: 24px; border-radius: var(--r-xl); background: var(--surface); }
 .devlog-body { white-space: pre-line; color: var(--text-2); line-height: 1.68; overflow-wrap: anywhere; }
 .devlog-body.clamp { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
-.lib-tile { display: grid; gap: 8px; align-content: start; justify-items: start; min-width: 0; }
+.lib-tile { display: grid; gap: 8px; align-content: start; justify-items: start; min-width: 0; position: relative; }
 .lib-tile > .pl-card { width: 100%; }
+/* a tile's less common actions (remove, refund) sit behind one "…" button on the cover's corner */
+.lib-tile > .lib-more { position: absolute; top: 8px; right: 8px; z-index: 2; background: rgb(0 0 0 / .45); color: #fff; }
+.lib-tile > .lib-more:hover, .lib-tile > .lib-more.on { background: rgb(0 0 0 / .62); }
 .compat, .glance, .langs { display: grid; gap: 16px; min-width: 0; }
+/* Languages: a table on wide screens, one row per language on phones (the table would be cut off) */
+.langs .lrows { display: none; list-style: none; margin: 0; padding: 0; gap: 8px; }
+.langs .lrows li { display: block; padding: 12px 16px; overflow-wrap: anywhere; }
+.langs .lrows li.you { background: rgb(var(--accent-rgb) / .1); }
+.langs .lrows small { display: block; margin-top: 4px; color: var(--text-2); font-size: var(--fs-sm); }
+@media (max-width: 600px) {
+  .langs .lrows { display: grid; }
+  .langs .tbl-wrap { display: none; }
+}
 .cgate { display: grid; gap: 16px; padding: 24px; border-radius: var(--r-xl); background: var(--surface); }
 .board-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
 
 /* Account showcase picks: pills that wrap a long title instead of running off the card. */
-.showcase-pick.hc-btn { max-width: 100%; height: auto; min-height: var(--btn-h-sm, 40px); padding-block: 8px; white-space: normal; text-align: left; overflow-wrap: break-word; }
+.showcase-pick.hc-btn { max-width: 100%; min-width: 0; height: auto; min-height: var(--btn-h-sm, 40px); padding-block: 8px; white-space: normal; text-align: left; overflow-wrap: anywhere; }
 /* Phones: the jam's big entry count is decoration only (aria-hidden); the hero stays one tight card. */
 @media (max-width: 720px) { .pl-jam-media.is-count { display: none; } }
 
@@ -870,3 +907,8 @@ button.pl-receipt:hover, button.pl-receipt[aria-current="true"] { background: va
 /* A game's portrait cover (3:4) fills a tall frame: no letterbox, no blurred copy (web/src/portrait.ts picks it). */
 .pl-stage .art.is-portrait img { object-fit: cover; }
 .pl-stage .art.is-portrait img:not(.mature-blur) { filter: none; }
+
+/* Small text on a key colour is the solid --on-key, never a faded one: four presets (Ember, Neon, Tidal, Forest) keep
+   white for their look at 3.7 to 4.15:1, and fading it would drop small text well below that. */
+.pl-prof p, .pl-prof .nums span, .pl-gh > .buy p, .pl-gh > .buy .facts span, .pl-tile span, .pl-stage p, .pl-count span { opacity: 1; }
+.pl-continue .main small { color: #fff; }
