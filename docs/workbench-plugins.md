@@ -68,3 +68,35 @@ An example manifest is in `tests/acp-plugins.mjs` (`manifest()`).
 - **Themes.** `themes: [{ "id", "name", "colors": { accent, canvas, side, nightAccent, nightCanvas, nightSide } }]`,
   each `#rrggbb`. Colours only: the creator picks one with "Use this theme" (kept in this browser) and the workbench
   takes its accent, canvas and side panel colours, day ones by day and night ones at night.
+
+## Phase 4: check hooks and the directory (live)
+
+- **Check hooks.** `hooks: [{ "id", "on", "kind": "check", "command", "args", "env", "timeoutSec" }]` (permission
+  `hooks:local`, tier 3, confirmed in the terminal like any command). Events: `task.submitted` (the member handed its
+  task in, before the review), `task.failed` (failed, timed out or cancelled), `task.approved`, `turn.ended`. The
+  member's bridge (2.12.0) runs the confirmed checks of the event one after the other in the plugin's folder, with the
+  event as JSON on standard input (`event`, `folder`, and `task` with id, title, status, summary, files, criteria;
+  or `sessionId` and `stopReason` for `turn.ended`) and the game folder in `HEARTHCADE_FOLDER`. Exit code 0 passed,
+  anything else did not; at most 2000 characters of output are kept; the time limit is `timeoutSec` (default 60,
+  at most 300). Only `check` exists; a hook of any other kind is left out.
+- **What a check can do.** Report, nothing else. The results go with the task's report: the review card shows "Plugin
+  checks" with each result and its output, and the lead reads them in `<plugin_check>` blocks inside the member's
+  report, defanged. A check that did not pass sends a task dispatched with `require_review: false` to review instead of
+  approving it; it never approves, rejects, cancels or redoes anything. `task.approved` results are added to the task as
+  a note afterwards (it stays approved), and `turn.ended` results are a notice in the conversation. A hook switched off
+  for the account, the folder or the agent does not run.
+- **The directory.** `plugins/directory.json` is the platform's own list, reviewed like code and shipped with each
+  release. It lists data and remote-tool plugins with their manifest (installed from Plugins > From the directory after
+  the same review as any file) and plugins that run commands by their link only (the page shows the command that
+  installs them in a computer's terminal). `tests/acp-plugins.mjs` checks every listed manifest installs cleanly and
+  brings no command. To list a plugin, open a pull request that adds it.
+
+## Not yet: a plugin's own side panel (design note)
+
+A plugin that needs its own interface would get a side panel: an iframe served from a separate origin (as games are),
+with `sandbox="allow-scripts"` and no `allow-same-origin`, so it can reach neither the workbench's cookies nor its
+socket. The page would send it read-only data over `postMessage` (the folder's board, the tasks and their reports,
+never transcripts, files or credentials), each message checked against a fixed schema, and the panel could answer only
+with the same kind of action a card has: text put in the message box, never sent. Its content would be the plugin's
+files, served from the directory's review copy rather than any address the plugin names. This needs its own security
+review before it is built, so it is not part of the plugin format yet.

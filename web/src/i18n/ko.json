@@ -5223,5 +5223,13 @@
   "Stop using": "사용 중지",
   "Use this theme": "이 테마 사용",
   "From plugins on {host}": "{host}의 플러그인에서",
-  "Colours only, on this browser": "색만, 이 브라우저에서만"
+  "Colours only, on this browser": "색만, 이 브라우저에서만",
+  "From the directory": "디렉터리에서",
+  "Review the update": "업데이트 검토",
+  "Review and install": "검토 후 설치",
+  "It runs commands, so it is installed in your computer's terminal:": "명령을 실행하므로 컴퓨터의 터미널에서 설치합니다:",
+  "Plugin checks": "플러그인 검사",
+  "after approval": "승인 후",
+  "after it ended": "종료 후",
+  "Output": "출력"
 }

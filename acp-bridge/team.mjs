@@ -356,6 +356,8 @@ export function report(team, task) {
   if (asked.length) lines.push(`Questions it asked: ${asked.map((c) => `"${defang(c.question).replace(/\s+/g, ' ').slice(0, 120)}" → ${defang(c.answer).replace(/\s+/g, ' ').slice(0, 120)}`).join('; ')}`);
   if (r.files?.length) lines.push(`Files: ${r.files.map(defang).join(', ')}`);
   if (r.outside?.length) lines.push(`Wrote outside its folders: ${r.outside.map(defang).join(', ')}`);
+  // plugin checks: a plugin's material, labelled and defanged like its guidance, never the creator's or the lead's words
+  for (const c of (r.checks || []).slice(0, 10)) lines.push(`<plugin_check plugin="${attr(c.plugin)}" name="${attr(c.name)}" event="${attr(c.event || 'task.submitted')}" result="${c.ok ? 'passed' : 'did not pass'}">${c.output ? '\n' + defang(c.output) + '\n' : ''}</plugin_check>`);
   if (task.status === 'in_review') {
     const crit = task.acceptanceCriteria || [];
     if (crit.length) lines.push(`Criteria you set: ${crit.map(defang).join('; ')}`);
@@ -556,6 +558,7 @@ export class TeamAgent {
     this.core = core;
     this.now = o.now || (() => Date.now());
     this.state = null;                  // the hub's team_state: { you, role, team }
+    this.approvedChecked = new Set();   // tasks whose task.approved checks ran here
     this.calls = new Map(); this.nextCall = 1;
     this.waiters = new Set();
     this.queue = [];                    // tasks waiting for this member's session
@@ -619,6 +622,18 @@ export class TeamAgent {
           const t = m.team.tasks.find((x) => x.id === this.current.task.id);
           const q = t?.clarifications?.find((c) => c.id === this.current.pendingQ && c.answer !== null);
           if (t && q) this.deliverClarification(this.current, q.id, q.answer, q.answeredBy, t.deadline, m.now);
+        }
+        // this member's tasks approved since the last state: the plugins' task.approved checks run here, and their
+        // results go to the task as a note (it stays approved)
+        if (m.team && m.you && was?.team) {
+          for (const x of m.team.tasks) {
+            if (x.to !== m.you || x.status !== 'approved' || this.approvedChecked.has(x.id)) continue;
+            const before = was.team.tasks.find((y) => y.id === x.id);
+            if (!before || before.status === 'approved') continue;
+            this.approvedChecked.add(x.id);
+            void this.checks('task.approved', { task: { id: x.id, title: x.title, status: x.status, summary: x.result?.summary || '', files: x.result?.files || [] } })
+              .then((checks) => { if (checks.length) this.core.send({ type: 'task_checks', taskId: x.id, checks }); });
+          }
         }
         for (const w of [...this.waiters]) w.check();
         this.wakeSoon();
@@ -1548,7 +1563,12 @@ export class TeamAgent {
     if (cur.blocked.size) note = (note ? note + ' ' : '') + (ro ? `Turned down (a read-only member): ${[...cur.blocked].slice(0, 8).join(', ')}.` : `Writes turned down (outside its folders): ${[...cur.blocked].join(', ')}.`);
     const metrics = cur.startedAt != null ? taskMetrics({ durationMs: cur.stoppedAt - cur.startedAt - cur.pausedMs, usage: cur.usage, costBefore: cur.costBefore, costAfter: cur.sid ? this.core.sessions.get(cur.sid)?.usage?.cost : null }) : null;
     if (unnamed.length) note = (note ? note + ' ' : '') + `Changed on disk during the task without a tool call naming them (a command, or another agent or the creator at the same time): ${unnamed.slice(0, 12).map((x) => x.shown).join(', ')}${unnamed.length > 12 ? ` and ${unnamed.length - 12} more` : ''}.`;
-    this.keep(task.id, { type: 'task_update', taskId: task.id, status, note, result: { summary: sub ? sub.summary : tail(cur.text), files, outside, stopReason, submitted: !!sub, criteria: sub?.criteria || [], ...(unnamed.length ? { unattributed: unnamed.map((x) => x.shown).slice(0, 40) } : {}), ...(metrics ? { metrics } : {}) } });
+    // the plugins' check hooks (plugins.mjs runChecks): handed in, before the review; or ended without it. They report and
+    // never decide: a check that did not pass only sends a task that would have been approved by itself to review (hub)
+    const summary = sub ? sub.summary : tail(cur.text);
+    const event = status === 'done' || status === 'blocked' ? 'task.submitted' : 'task.failed';
+    const checks = cur.abandoned ? [] : await this.checks(event, { task: { id: task.id, title: task.title, status, summary, files, criteria: sub?.criteria || [] } });
+    this.keep(task.id, { type: 'task_update', taskId: task.id, status, note, result: { summary, files, outside, stopReason, submitted: !!sub, criteria: sub?.criteria || [], ...(unnamed.length ? { unattributed: unnamed.map((x) => x.shown).slice(0, 40) } : {}), ...(metrics ? { metrics } : {}), ...(checks.length ? { checks } : {}) } });
     if (cur.abandoned) {
       if (!this.core.hasHumanSessions()) this.recycling = true;
       this.current = null;
@@ -1558,6 +1578,14 @@ export class TeamAgent {
     }
     this.current = null;
     void this.pump();
+  }
+
+  /** Runs the plugins' confirmed check hooks for an event on this computer; each as { plugin, name, event, ok, output }. */
+  async checks(event, payload) {
+    const lp = this.core.plugins;
+    if (!lp || typeof this.core.runChecks !== 'function') return [];
+    try { return (await this.core.runChecks(event, { folder: this.core.cwd, ...payload })).map((c) => ({ plugin: c.plugin, name: c.name, event, ok: c.ok, output: c.output })); }
+    catch { return []; }
   }
 
   /** A consult question: a turn in the consult session, read-only, whose answer goes back to the lead. */

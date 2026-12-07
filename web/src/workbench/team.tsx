@@ -353,6 +353,16 @@ export function ReviewCard({ team, task, files, metrics = true }: { team: Team; 
       )}
       {r.outside.length > 0 && <p className="fs-sm wb-outside"><span className="badge bad plain">{t('Outside its folders', '越界写入')}</span> <span className="mono">{r.outside.join(', ')}</span></p>}
       {!!r.unattributed?.length && <p className="fs-sm dim">{t('Unattributed disk changes (check if from a command, another agent, or your own edits):', '未归属的磁盘改动（可能来自终端命令、其他智能体或你的并行修改，供人工核对）：')} <span className="mono">{r.unattributed.join(', ')}</span></p>}
+      {!!r.checks?.length && (
+        <div className="fs-sm">
+          <span className="dim">{t('Plugin checks', '插件检查')} · {r.checks.filter((c) => c.ok).length}/{r.checks.length}</span>
+          <ul className="wb-crit">{r.checks.map((c, i) => (
+            <li key={i} className={c.ok ? 'good' : 'bad'}><span aria-hidden="true">{c.ok ? '✓' : '✗'}</span>
+              <span>{c.plugin} / {c.name}{c.event === 'task.approved' ? <span className="dim"> · {t('after approval', '通过后')}</span> : c.event === 'task.failed' ? <span className="dim"> · {t('after it ended', '结束后')}</span> : null}
+                {c.output && <details className="wb-check-out"><summary className="dim">{t('Output', '输出')}</summary><pre className="wb-pre small">{c.output}</pre></details>}</span></li>
+          ))}</ul>
+        </div>
+      )}
       {task.review?.comment && <p className="fs-sm"><span className="dim">{task.review.decision === 'approve' ? t('Review note', '验收备注') : t('Asked to change', '修改意见')} · </span>{task.review.comment}</p>}
       {task.status === 'in_review' && <ReviewActions team={team} task={task} draft={reviewDraft} setDraft={setReviewDraft} error={reviewErr} setError={setReviewErr} />}
       {task.status !== 'in_review' && reviewDraft.trim() && (

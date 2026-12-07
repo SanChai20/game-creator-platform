@@ -64,7 +64,7 @@ export const taskOpen = (s: TaskStatus) => taskActive(s) || s === 'waiting_deps'
 /** A member's report (task_submit): `submitted` false when the bridge took the end of what it said instead. */
 /** What a task cost, as its member's bridge measured it (bridge 2.1.0): only what the agent reported is there. */
 export interface TaskMetrics { durationMs: number; inputTokens?: number; outputTokens?: number; cost?: { amount: number; currency: string } }
-export interface TaskResult { summary: string; files: string[]; outside: string[]; stopReason: string | null; submitted?: boolean; criteria?: { criterion: string; met: boolean; note: string }[]; metrics?: TaskMetrics; unattributed?: string[] }
+export interface TaskResult { summary: string; files: string[]; outside: string[]; stopReason: string | null; submitted?: boolean; criteria?: { criterion: string; met: boolean; note: string }[]; metrics?: TaskMetrics; unattributed?: string[]; checks?: { plugin: string; name: string; event: string; ok: boolean; output: string }[] }
 /** A member's question to the lead during a task, and the answer (from the lead, or the creator on this page). */
 export interface Clarification { id: string; askedAt: number; question: string; options: string[]; answeredAt: number | null; answeredBy: string | null; answer: string | null }
 export interface TeamTask {

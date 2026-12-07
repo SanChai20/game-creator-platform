@@ -560,7 +560,7 @@ type Tag = { kind: 'view' | 'bridge'; id: string; uid: string; link?: string; lo
 /** What a page may send to an agent's bridge. Everything else from a page (a task, a team's state) is the hub's to send. */
 const VIEW_TO_BRIDGE = new Set(['hello', 'transcript_since', 'rpc', 'cancel', 'answer', 'restart', 'launch', 'quit', 'focus_session', 'read_file', 'mcp']);
 /** What a bridge tells the hub about its team work (fromBridge): the lead's tools, a member's tasks and consults. */
-const BRIDGE_TEAM = new Set(['team', 'task_update', 'creator_turn', 'intervened', 'tasks_held', 'consult_update', 'task_progress', 'task_clarify', 'team_executor_state']);
+const BRIDGE_TEAM = new Set(['team', 'task_update', 'creator_turn', 'intervened', 'tasks_held', 'consult_update', 'task_progress', 'task_clarify', 'team_executor_state', 'task_checks']);
 /** What the hub tells agents about their capabilities: a fixed vocabulary, nothing an agent can make up. */
 const CAPS = new Set(['images', 'audio', 'context', 'resume', 'terminal', 'edits', 'web', 'search', 'makes_images', 'hearthcade']);
 /** The text a bridge may say about itself, and how long each may be: anything else (an object, a long string) is dropped,
@@ -1035,6 +1035,10 @@ export class AcpHub extends DurableObject<Env> {
       // still sees a task that keeps reporting as alive
       const task = Team.taskProgress(team, me, m, now);
       if (task) { if (Team.markActive(task, now)) await this.saveTeam(place, team); await this.publish([place]); }
+      return;
+    }
+    if (m.type === 'task_checks') {
+      if (Team.taskChecks(team, me, m)) { await this.saveTeam(place, team); await this.publish([place]); }
       return;
     }
     if (m.type === 'task_clarify') {

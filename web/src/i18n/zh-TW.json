@@ -5244,5 +5244,13 @@
   "Stop using": "停用",
   "Use this theme": "使用這個主題",
   "From plugins on {host}": "來自 {host} 上的外掛",
-  "Colours only, on this browser": "只改顏色，僅在這個瀏覽器"
+  "Colours only, on this browser": "只改顏色，僅在這個瀏覽器",
+  "From the directory": "外掛目錄",
+  "Review the update": "查看更新",
+  "Review and install": "查看並安裝",
+  "It runs commands, so it is installed in your computer's terminal:": "它會執行命令，需要在電腦終端機裡安裝：",
+  "Plugin checks": "外掛檢查",
+  "after approval": "通過後",
+  "after it ended": "結束後",
+  "Output": "輸出"
 }

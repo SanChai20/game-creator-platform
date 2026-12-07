@@ -18,6 +18,7 @@
 // state). What runs is read from the files here.
 import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync, readdirSync, rmSync, cpSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { spawn as nodeSpawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join, dirname, resolve, isAbsolute, relative, sep } from 'node:path';
 
@@ -332,4 +333,47 @@ export async function pluginCli(argv, { say = console.log, home, fetchImpl = fet
   }
   say('Usage: plugin add <folder|file|https link> | list | trust <id> | remove <id> | secret <id> <server> <Header>');
   return 2;
+}
+
+// ----- check hooks (phase 4) --------------------------------------------------------------------------------------------
+export const CHECK_OUTPUT_MAX = 2000;
+const winLine = (command, args) => [command, ...args].map((a) => (/[\s"&|<>^()]/.test(a) ? `"${String(a).replace(/"/g, '""')}"` : a)).join(' ');
+/**
+ * Runs the confirmed check hooks of an event, one after the other, each with the event as JSON on its standard input.
+ * A check reports and nothing else: exit code 0 passed, anything else (or no exit within its time) did not, with at
+ * most CHECK_OUTPUT_MAX characters of what it printed. It runs in its plugin's folder; the game folder is in the event
+ * (`folder`) and in HEARTHCADE_FOLDER. Never throws: a check that cannot start did not pass.
+ */
+export async function runChecks(lp, event, payload, o = {}) {
+  if (!lp) return [];
+  let hooks;
+  try { hooks = lp.hooks(event, o.off || []); } catch { return []; }
+  const out = [];
+  for (const h of hooks.slice(0, 10)) out.push(await runCheck(h, event, payload, o));
+  return out;
+}
+function runCheck(h, event, payload, o) {
+  const spawn = o.spawn || nodeSpawn, began = Date.now(), win = (o.platform || process.platform) === 'win32';
+  const env = { ...process.env, ...Object.fromEntries(h.run.env.map((x) => [x.name, x.value])), HEARTHCADE_EVENT: event, HEARTHCADE_FOLDER: String(payload?.folder || '') };
+  const ms = Math.min(300, Math.max(1, h.timeoutSec || 60)) * 1000;
+  return new Promise((done) => {
+    let text = '', settled = false, timer = null, p;
+    const finish = (ok, extra) => {
+      if (settled) return; settled = true; clearTimeout(timer);
+      let output = (text + (extra ? (text ? '\n' : '') + extra : '')).replace(/\x1b\[[0-9;]*m/g, '').trim();
+      if (output.length > CHECK_OUTPUT_MAX) output = output.slice(0, CHECK_OUTPUT_MAX - 1) + '…';
+      done({ plugin: h.plugin, pluginName: h.pluginName, name: h.name, event, ok, output, ms: Date.now() - began });
+    };
+    try {
+      p = win ? spawn(winLine(h.run.command, h.run.args), [], { cwd: h.run.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], shell: true, windowsHide: true })
+        : spawn(h.run.command, h.run.args, { cwd: h.run.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    } catch (e) { finish(false, `It could not start: ${e?.message || e}`); return; }
+    const take = (d) => { if (text.length < CHECK_OUTPUT_MAX * 2) text += String(d); };
+    p.stdout?.on('data', take); p.stderr?.on('data', take);
+    p.stdin?.on('error', () => {});
+    try { p.stdin?.end(JSON.stringify({ event, ...payload })); } catch { /* it does not read it */ }
+    timer = setTimeout(() => { try { p.kill(); } catch { /* gone */ } finish(false, `It did not finish within ${ms / 1000} s.`); }, ms);
+    p.on('error', (e) => finish(false, e?.code === 'ENOENT' ? `Command not found: ${h.run.command}` : `It could not start: ${e?.message || e}`));
+    p.on('close', (code) => finish(code === 0, code === 0 ? '' : `Exit code ${code}.`));
+  });
 }

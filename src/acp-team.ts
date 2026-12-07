@@ -97,7 +97,9 @@ export function cleanPrefs(raw: unknown): Prefs | null {
 export interface TaskMetrics { durationMs: number; inputTokens?: number; outputTokens?: number; cost?: { amount: number; currency: string } }
 /** A member's report. `submitted`: it came from task_submit (false: the bridge took the end of what the member said,
  *  and the lead has to check it). `criteria`: the member's own check against what the task asked for. */
-export interface TaskResult { summary: string; files: string[]; outside: string[]; stopReason: string | null; submitted: boolean; criteria: { criterion: string; met: boolean; note: string }[]; metrics?: TaskMetrics; unattributed?: string[] }
+/** A plugin's check hook as the member's bridge ran it (acp-bridge/plugins.mjs runChecks): it reports, it never decides. */
+export interface PluginCheck { plugin: string; name: string; event: string; ok: boolean; output: string }
+export interface TaskResult { summary: string; files: string[]; outside: string[]; stopReason: string | null; submitted: boolean; criteria: { criterion: string; met: boolean; note: string }[]; metrics?: TaskMetrics; unattributed?: string[]; checks?: PluginCheck[] }
 /** A member's question to the lead during a task (task_ask_lead), and the answer, from the lead or the creator. */
 export interface Clarification { id: string; askedAt: number; question: string; options: string[]; answeredAt: number | null; answeredBy: string | null; answer: string | null }
 export type WaitReason = 'deps' | 'capacity';
@@ -754,6 +756,12 @@ export function taskUpdate(team: Team, fromKey: string, u: { taskId?: unknown; s
     const unmet = [...new Set([...failedCrit, ...missingReq])];
     if (unmet.length) holdReason = `Sent to review because acceptance criteria were not met: ${unmet.slice(0, 4).join('; ')}.`;
   }
+  const checks = cleanChecks(r.checks);
+  // a plugin check that did not pass never approves anything by itself: the task waits for a review
+  if (st === 'done' && submitted && !task.requireReview && !holdReason) {
+    const failed = checks.filter((c) => !c.ok).map((c) => `${c.plugin}/${c.name}`);
+    if (failed.length) holdReason = `Sent to review because a plugin check did not pass: ${failed.slice(0, 4).join(', ')}.`;
+  }
   // a turn that ended without task_submit (or with unmet criteria) is never approved unchecked
   task.status = st === 'done' ? (task.requireReview || !submitted || holdReason ? 'in_review' : 'approved') : st as TaskStatus;
   task.endedAt = now;
@@ -768,6 +776,7 @@ export function taskUpdate(team: Team, fromKey: string, u: { taskId?: unknown; s
     submitted,
     criteria,
     ...(unattributed.length ? { unattributed } : {}),
+    ...(checks.length ? { checks } : {}),
   };
   const metrics = cleanMetrics(r.metrics);
   if (metrics) task.result.metrics = metrics;
@@ -1133,6 +1142,25 @@ export function replyClarification(team: Team, by: { lead?: string; creator?: bo
   task.status = 'running';
   task.deadline = Math.max(task.deadline, now + CLARIFY_EXTEND_MIN * 60_000);
   return { task, clarification: q };
+}
+
+export const MAX_CHECKS = 20, CHECK_OUTPUT_MAX = 2000;
+const CHECK_EVENTS = new Set(['task.submitted', 'task.approved', 'task.failed']);
+/** Plugin check results as a bridge sent them, cleaned: a plugin id and hook name, the event, passed or not, the output. */
+export function cleanChecks(x: unknown): PluginCheck[] {
+  if (!Array.isArray(x)) return [];
+  const id = (v: unknown) => (typeof v === 'string' && /^[a-z0-9][a-z0-9_-]{0,39}$/.test(v) ? v : '');
+  return x.filter((c) => c && typeof c === 'object').map((c: any) => ({ plugin: id(c.plugin), name: id(c.name), event: CHECK_EVENTS.has(c.event) ? c.event : 'task.submitted', ok: c.ok === true, output: cleanText(c.output, CHECK_OUTPUT_MAX) }))
+    .filter((c) => c.plugin && c.name).slice(0, MAX_CHECKS);
+}
+/** The checks a member's bridge ran after its task was approved: a note on the task, nothing else (it stays approved). */
+export function taskChecks(team: Team, fromKey: string, args: { taskId?: unknown; checks?: unknown }): Task | null {
+  const task = team.tasks.find((x) => x.id === String(args.taskId || ''));
+  if (!task || task.to !== fromKey || task.status !== 'approved' || !task.result) return null;
+  const add = cleanChecks(args.checks).filter((c) => c.event === 'task.approved');
+  if (!add.length) return null;
+  task.result.checks = [...(task.result.checks || []).filter((c) => c.event !== 'task.approved'), ...add].slice(0, MAX_CHECKS);
+  return task;
 }
 
 /** A member's word on how far its running task is (task_progress). Shown to the views; not kept as news. */
