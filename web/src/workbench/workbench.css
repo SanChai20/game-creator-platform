@@ -1298,6 +1298,10 @@ html[data-theme="night"] .wb.pt-text2-n { --text-2: var(--pt-text2-n); --text-3:
 .wb-rail-slot.folded .wb-panel > h3 { color: var(--text-2); }
 /* the left rail's groups in the layout's order (inline order on each part); the footer stays last */
 .wb-side > .wb-side-foot { order: 9; }
+/* the head and the foot stay; only the lists between them scroll (sessions-first reorders inside it) */
+.wb-side:has(> .wb-side-scroll) { overflow: hidden; }
+.wb-side-scroll { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: auto; overflow-x: hidden; }
+.wb-side:has(> .wb-side-scroll) > .wb-side-foot { position: static; flex: none; }
 .wb-side.sessions-first .wb-sessions { flex: none; }
 .wb-side.sessions-first .wb-tree { flex: 1; align-content: start; padding-bottom: 10px; }
 /* Plugins > Settings (plugins 6g) */

@@ -754,6 +754,8 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
             <button className="wb-tog on" onClick={() => (isPhone ? setDrawer(false) : setSideOff(true))} title={t('Hide agents and sessions', '隐藏智能体与会话')} aria-label={t('Hide agents and sessions', '隐藏智能体与会话')}><PanelIcon side="left" /></button>
           </span>
         </div>
+        {/* the lists scroll between the fixed head and foot: the scrollbar stops above the buttons at the bottom */}
+        <div className="wb-side-scroll">
         {sessionsFirst && <div className="wb-side-h" style={{ order: 3 }}><span className="wb-side-t">{t('Agents', '智能体')}</span></div>}
         <div className="wb-tree" style={sessionsFirst ? { order: 4 } : undefined}>
           {folders.map((f) => {
@@ -808,6 +810,7 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
               <small className="dim">{x.running ? <><span className="wb-dot pulse" />{t('working', '工作中')}</> : ago(x.updatedAt)}{[...b.asks.values()].some((a) => a.sessionId === x.sessionId) && <Badge tone="accent">{t('Needs you', '需要你处理')}</Badge>}</small>
             </button>
           )) : <p className="wb-empty">{t('No sessions yet.', '还没有会话。')}</p>}
+        </div>
         </div>
         <div className="wb-foot wb-side-foot">
           <DevicesHint />
