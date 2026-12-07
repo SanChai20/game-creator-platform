@@ -5373,5 +5373,7 @@
   "The whole workbench": "ワークベンチ全体",
   "Shows the steps the agent plans and how far it is: the Plan section in the side panel and the plan bar above the conversation. Off for a folder or your account, the plan is not shown there.": "エージェントが計画した手順と進み具合を表示します：サイドパネルの「計画」とチャット上部の計画バー。フォルダーやアカウントでオフにすると、そこでは計画を表示しません。",
   "The agent's plan": "エージェントの計画",
-  "The Plan section in the side panel and the plan bar above the conversation.": "サイドパネルの「計画」とチャット上部の計画バー。"
+  "The Plan section in the side panel and the plan bar above the conversation.": "サイドパネルの「計画」とチャット上部の計画バー。",
+  "Lets you manage each agent's MCP servers from the workbench: the MCP servers section in the side panel, the server list and editor, and signing in to servers. Off for a folder or your account, agents there get no servers from the workbench's list; what an agent is set up with on its own computer still applies.": "各エージェントの MCP サーバーをワークベンチから管理します：サイドパネルの「MCP サーバー」、サーバー一覧とエディター、サーバーへのサインイン。フォルダーやアカウントでオフにすると、そこのエージェントはワークベンチの一覧からサーバーを受け取りません。エージェント自身のコンピューターでの設定はそのまま使われます。",
+  "The MCP servers section, the server list and editor, and the servers agents get from it.": "「MCP サーバー」、サーバー一覧とエディター、そこからエージェントが受け取るサーバー。"
 }

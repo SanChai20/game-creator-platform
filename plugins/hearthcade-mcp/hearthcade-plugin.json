@@ -1,0 +1,15 @@
+{
+  "kind": "hearthcade-plugin",
+  "v": 1,
+  "id": "hearthcade-mcp",
+  "name": "HearthCade MCP",
+  "version": "1.0.0",
+  "author": "HearthCade",
+  "homepage": "https://hearthcade.com",
+  "description": "Lets you manage each agent's MCP servers from the workbench: the MCP servers section in the side panel, the server list and editor, and signing in to servers. Off for a folder or your account, agents there get no servers from the workbench's list; what an agent is set up with on its own computer still applies. Platform plugin.",
+  "contributes": {
+    "features": [
+      "mcp"
+    ]
+  }
+}

@@ -5372,5 +5372,7 @@
   "The whole workbench": "Todo el banco de trabajo",
   "Shows the steps the agent plans and how far it is: the Plan section in the side panel and the plan bar above the conversation. Off for a folder or your account, the plan is not shown there.": "Muestra los pasos que planea el agente y cuánto lleva: la sección Plan del panel lateral y la barra de plan sobre la conversación. Desactivado en una carpeta o en tu cuenta, el plan no se muestra ahí.",
   "The agent's plan": "El plan del agente",
-  "The Plan section in the side panel and the plan bar above the conversation.": "La sección Plan del panel lateral y la barra de plan sobre la conversación."
+  "The Plan section in the side panel and the plan bar above the conversation.": "La sección Plan del panel lateral y la barra de plan sobre la conversación.",
+  "Lets you manage each agent's MCP servers from the workbench: the MCP servers section in the side panel, the server list and editor, and signing in to servers. Off for a folder or your account, agents there get no servers from the workbench's list; what an agent is set up with on its own computer still applies.": "Te permite gestionar los servidores MCP de cada agente desde el banco de trabajo: la sección Servidores MCP del panel lateral, la lista y el editor de servidores, y el inicio de sesión en servidores. Desactivado en una carpeta o en tu cuenta, los agentes de ahí no reciben servidores de la lista del banco de trabajo; lo que cada agente tenga configurado en su propio ordenador sigue valiendo.",
+  "The MCP servers section, the server list and editor, and the servers agents get from it.": "La sección Servidores MCP, la lista y el editor de servidores, y los servidores que los agentes reciben de ella."
 }

@@ -185,7 +185,7 @@ export function setSwitch(switches: Switch[], s: Switch): Switch[] {
  * on for it (address, transport, header names). A tool server one of a plugin's roles names (`mcp`) goes only to the
  * members started from such a role, unless a switch says otherwise. Never a command: the hub has none.
  */
-export function agentPlugins(plugins: Plugin[], switches: Switch[], place: string, member: string | null, preset = '', values: Record<string, Record<string, unknown>> = {}): { off: string[]; remote: { plugin: string; name: string; url: string; type: 'http' | 'sse'; headers: string[] }[]; views: { plugin: string; id: string; tool: string; extension?: string }[]; settings: Record<string, Record<string, boolean | number | string>> } {
+export function agentPlugins(plugins: Plugin[], switches: Switch[], place: string, member: string | null, preset = '', values: Record<string, Record<string, unknown>> = {}): { off: string[]; remote: { plugin: string; name: string; url: string; type: 'http' | 'sse'; headers: string[] }[]; views: { plugin: string; id: string; tool: string; extension?: string }[]; settings: Record<string, Record<string, boolean | number | string>>; featuresOff: Feature[] } {
   const off: string[] = [], remote: { plugin: string; name: string; url: string; type: 'http' | 'sse'; headers: string[] }[] = [];
   // the views a page may ask this agent's computer to fetch: plugin, view and the tool it calls (never a command)
   const views = contributionsFor(plugins, switches, place).views.map((v) => {
@@ -210,7 +210,9 @@ export function agentPlugins(plugins: Plugin[], switches: Switch[], place: strin
   // the settings of the plugins on here (not the secret ones: those are set on each computer)
   const settings: Record<string, Record<string, boolean | number | string>> = {};
   for (const p of here) if (p.contributes.settings?.some((x) => !x.secret)) settings[p.id] = settingValues(p, values[p.id]);
-  return { off: off.slice(0, 200), remote: remote.slice(0, 16), views, settings };
+  // the workbench's own features switched off here (their official plugins): the agent's computer leaves out its part
+  const featuresOff = FEATURES.filter((f) => !featureOn(plugins, switches, place, f));
+  return { off: off.slice(0, 200), remote: remote.slice(0, 16), views, settings, featuresOff };
 }
 
 /** Something a plugin brings, with which plugin brought it (for "from Pixel Studio"). */
