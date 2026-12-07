@@ -8,7 +8,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { getLang, locale, t, useApp } from '../lib';
-import { Badge, Button, Code, Icon, Notice, RowMenu, SearchInput, Segmented, Switch } from '../ui';
+import { Badge, Button, Code, Icon, Input, Notice, RowMenu, SearchInput, Segmented, Select, Switch } from '../ui';
 import { onTheme, setTheme as setDayNight, theme as dayNight } from '../ui/theme';
 import { ThemeSwitch } from '../prefs-ui';
 import BRIDGE_PKG from '../../../acp-bridge/package.json';
@@ -16,7 +16,7 @@ import DIRECTORY from '../../../plugins/directory.json';
 import STUDIO_MANIFEST from '../../../plugins/hearthcade-studio/hearthcade-plugin.json';
 import PUBLISHING_MANIFEST from '../../../plugins/hearthcade-publishing/hearthcade-plugin.json';
 import THEMES_MANIFEST from '../../../plugins/hearthcade-themes/hearthcade-plugin.json';
-import { useWorkbench, pluginView, onViewPush, setAccountTheme, answerBundle, type LibraryPending, setDevMode, devModeIn, placeOf, checkPlugin, decideProposal, installPlugin, switchPlugin, uninstallPlugin, type PluginProposal, usePluginContributions, usePlugins, type BridgeState, type ExtensionInfo, type ManifestDiff, type Plugin, type PluginCheck } from './store';
+import { setAccountLayout, setPluginSetting, usePanelLayout, type PluginLayout, type PluginSetting, useWorkbench, pluginView, onViewPush, setAccountTheme, answerBundle, type LibraryPending, setDevMode, devModeIn, placeOf, checkPlugin, decideProposal, installPlugin, switchPlugin, uninstallPlugin, type PluginProposal, usePluginContributions, usePlugins, type BridgeState, type ExtensionInfo, type ManifestDiff, type Plugin, type PluginCheck } from './store';
 import { cleanCard, isOn, templateEntry, txt as txtOf, type Card as PluginCardData, type Contributions, type Permission, type Txt } from '../../../src/acp-plugin-core';
 import { FileOpen } from './files';
 import type { ToolCall } from './store';
@@ -33,7 +33,7 @@ const BUILTIN_FILES: Record<string, unknown> = { 'hearthcade-studio': STUDIO_MAN
 const BUILTIN_TEXT = (): Record<string, string> => ({
   'hearthcade-studio': t('The roles of a small game studio to start a member from: a producer for the lead, and a programmer, artist, game designer, sound designer, writer, tester and code reviewer.', '小型游戏工作室的角色，成员可以从中选一个作为起点：给主导的制作人，以及玩法程序、美术、数值策划、音效、文案、测试和代码审查。'),
   'hearthcade-publishing': t('How to get a game ready for the store: guidance the agents get when they start, a release checklist for the board, and slash commands to check before publishing and to deploy a preview.', '如何让游戏准备好上架：智能体启动时收到的发布指引、可放到看板上的发布验收清单，以及“发布前检查”和“部署预览”两个斜杠命令。'),
-  'hearthcade-themes': t('Extra colour themes for the workbench, each with day and night colours. They change colours only, on this browser; the default look stays as it is.', '工作台的额外配色，每套都有白天和夜间两种颜色。只改颜色，只在这个浏览器生效；默认外观保持不变。'),
+  'hearthcade-themes': t('Extra colour themes for the workbench, each with day and night colours. They change colours only, and the one you pick follows your account; the default look stays as it is.', '工作台的额外配色，每套都有白天和夜间两种颜色。只改颜色，选中的配色跟随账户；默认外观保持不变。'),
 });
 function downloadManifest(id: string) {
   const a = document.createElement('a');
@@ -168,7 +168,7 @@ export function PluginsPanel({ place, onManage }: { place: string | null; onMana
 export function PluginManager({ place, folder, b }: { place: string | null; folder: string; member?: string | null; b?: BridgeState }) {
   const { toast } = useApp();
   const { plugins: every, switches, proposals, known } = usePlugins(), plugins = forPlace(every, place);
-  const [tab, setTab] = useState<'installed' | 'catalog'>('installed'), [q, setQ] = useState('');
+  const [tab, setTab] = useState<'installed' | 'catalog' | 'settings'>('installed'), [q, setQ] = useState('');
   const [detail, setDetail] = useState<string | null>(null), [shut, setShut] = useState<Set<string>>(() => new Set());
   const [review, setReview] = useState<{ check: PluginCheck; manifest: unknown; from?: string } | null>(null);
   const [busy, setBusy] = useState('');
@@ -234,9 +234,9 @@ export function PluginManager({ place, folder, b }: { place: string | null; fold
     <div className="wb-plg wb-plg-list">
       <div className="wb-plg-top">
         <SearchInput className="grow" value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('Search plugins', '搜索插件')} aria-label={t('Search plugins', '搜索插件')} />
-        <Segmented value={tab} onChange={setTab} label={t('Plugins', '插件')} options={[['installed', t('Installed', '已安装')], ['catalog', t('Catalog', '目录')]]} />
+        <Segmented value={tab} onChange={setTab} label={t('Plugins', '插件')} options={[['installed', t('Installed', '已安装')], ['catalog', t('Catalog', '目录')], ['settings', t('Settings', '设置')]]} />
       </div>
-      {tab === 'installed' ? <>
+      {tab === 'settings' ? <PluginSettings place={place} q={q} /> : tab === 'installed' ? <>
         {place && b && <DevModeRow place={place} folder={folder} />}
         <LibraryCards />
         {group('wait', t('To confirm', '待确认'), waiting.length, waiting.map((p) => (
@@ -254,6 +254,92 @@ export function PluginManager({ place, folder, b }: { place: string | null; fold
         {place && <p className="dim fs-xs wb-plg-foot">{t('A switch turns a plugin on or off for your whole account. To turn one off in {folder} only, use its … menu.', '开关作用于整个账户。只想在 {folder} 中禁用，请用行尾的 … 菜单。', { folder })}</p>}
       </> : <Catalog installed={plugins} q={q} busy={busy} onReview={(m, from) => void check(m, from)} />}
     </div>
+  );
+}
+
+// ----- Plugins > Settings (design 14.3) --------------------------------------------------------------------------------
+const RAIL_LABEL = (): Record<string, string> => ({
+  board: t('Studio board', '工作室看板'), team: t('Team tasks', '团队任务'), plan: t('Plan', '计划'), env: t('Environment', '环境'),
+  views: t('Plugin views', '插件视图'), sidelinks: t('Side panels', '侧边面板'), mcp: t('MCP servers', 'MCP 服务器'), plugins: t('Plugins', '插件'),
+});
+/**
+ * How the panels are arranged, and the settings of the plugins on here. The arrangement is the creator's own once they
+ * change it (kept in the account; Reset hands it back to the plugins and the site); the settings' values follow the
+ * account too. A secret setting is never shown or sent: the page says which command sets it on a computer.
+ */
+function PluginSettings({ place, q }: { place: string | null; q: string }) {
+  const { toast } = useApp();
+  const { plugins: every, switches, prefs, settings: values } = usePlugins();
+  const c = usePluginContributions(place), lay = usePanelLayout(place), mine = prefs.layout || null;
+  const [busy, setBusy] = useState(false);
+  const labels = RAIL_LABEL();
+  const save = async (next: PluginLayout | null) => {
+    setBusy(true);
+    try { await setAccountLayout(next); } catch (e: any) { toast(e.message, true); } finally { setBusy(false); }
+  };
+  const edit = (fn: (l: PluginLayout) => void) => { const l: PluginLayout = JSON.parse(JSON.stringify(lay)); fn(l); void save(l); };
+  const move = (id: string, by: number) => edit((l) => { const o = l.rail.order, i = o.indexOf(id), j = i + by; if (j < 0 || j >= o.length) return; [o[i], o[j]] = [o[j], o[i]]; });
+  const flag = (k: 'hidden' | 'collapsed', id: string, on: boolean) => edit((l) => { l.rail[k] = on ? [...new Set([...l.rail[k], id])] : l.rail[k].filter((x) => x !== id); });
+  const by = !mine && c.layout[0] ? c.layout[0].pluginName : '';
+  const withSettings = forPlace(every, place).filter((p) => (p.contributes.settings || []).length && isOn(switches, p.id, null, place))
+    .filter((p) => !q.trim() || `${p.name} ${p.id}`.toLowerCase().includes(q.trim().toLowerCase()));
+  return (
+    <div className="wb-plg-set">
+      <section className="wb-plg-set-sec surface-sub" aria-label={t('Panel layout', '面板布局')}>
+        <h4><span className="grow">{t('Panel layout', '面板布局')}</span>{mine && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void save(null)}>{t('Reset', '重置')}</Button>}</h4>
+        <span className="wb-plg-row-s">{mine ? t('Your own arrangement, kept in your account.', '你自己的布局，保存在账户中。') : by ? t('Arranged by {name}. A change here makes it your own.', '当前由 {name} 安排。在这里修改后会成为你自己的布局。', { name: by }) : t('The workbench\'s own arrangement. A change here is kept in your account.', '工作台的默认布局。在这里的修改会保存到账户中。')}</span>
+        <div role="list" aria-label={t('Right rail', '右侧栏')}>
+          {lay.rail.order.map((id, i) => {
+            const hidden = lay.rail.hidden.includes(id), folded = lay.rail.collapsed.includes(id);
+            return (
+              <div key={id} role="listitem" className={`wb-plg-lay-row${hidden ? ' off' : ''}`}>
+                <span className="grow clip">{labels[id] || id}</span>
+                <Button size="sm" variant="ghost" iconOnly disabled={busy || i === 0} onClick={() => move(id, -1)} aria-label={t('Move {name} up', '上移 {name}', { name: labels[id] || id })}>↑</Button>
+                <Button size="sm" variant="ghost" iconOnly disabled={busy || i === lay.rail.order.length - 1} onClick={() => move(id, 1)} aria-label={t('Move {name} down', '下移 {name}', { name: labels[id] || id })}>↓</Button>
+                <label className="row s fs-xs dim" title={t('Starts folded: only its heading shows', '默认折叠：只显示标题')}><input type="checkbox" checked={folded} disabled={busy || hidden} onChange={(e) => flag('collapsed', id, e.target.checked)} />{t('Folded', '折叠')}</label>
+                {id !== 'plugins' ? <Switch checked={!hidden} disabled={busy} onChange={(e) => flag('hidden', id, !e.target.checked)} aria-label={t('Show {name}', '显示 {name}', { name: labels[id] || id })} /> : <span className="fs-xs dim" title={t('Plugins always shows, so you can always get here.', '插件区始终显示，确保你总能回到这里。')}>{t('Always', '始终')}</span>}
+              </div>
+            );
+          })}
+        </div>
+        <div className="row s">
+          <span className="grow fs-sm">{t('Left rail', '左侧栏')}</span>
+          <Segmented value={lay.side.order[0] === 'sessions' ? 'sessions' : 'agents'} onChange={(v) => edit((l) => { l.side.order = v === 'sessions' ? ['sessions', 'agents'] : ['agents', 'sessions']; })} label={t('Left rail', '左侧栏')} options={[['agents', t('Agents first', '智能体在前')], ['sessions', t('Sessions first', '会话在前')]]} />
+        </div>
+      </section>
+      {withSettings.map((p) => <PluginSettingsOf key={p.id} p={p} values={values[p.id] || {}} />)}
+      {!withSettings.length && <p className="dim fs-sm wb-plg-empty">{t('No plugin on here has settings.', '这里启用的插件都没有设置项。')}</p>}
+    </div>
+  );
+}
+function PluginSettingsOf({ p, values }: { p: Plugin; values: Record<string, boolean | number | string> }) {
+  const { toast } = useApp();
+  const [busy, setBusy] = useState('');
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const put = async (id: string, v: boolean | number | string | null) => {
+    setBusy(id);
+    try { await setPluginSetting(p.id, id, v); setDraft((d) => { const x = { ...d }; delete x[id]; return x; }); } catch (e: any) { toast(e.message, true); } finally { setBusy(''); }
+  };
+  const field = (s: PluginSetting) => {
+    const v = s.id in values ? values[s.id] : s.default, dis = busy === s.id;
+    if (s.secret) return <code className="wb-plg-cmd" title={t('Run this in a terminal on each computer that needs it. The value stays on that computer.', '在需要它的每台电脑的终端中运行。值只保存在那台电脑上。')}>{`npx -y ${location.origin}/acp/hearthcade-acp-${BRIDGE_PKG.version}.tgz plugin setting ${p.id} ${s.id}`}</code>;
+    if (s.type === 'toggle') return <Switch checked={v === true} disabled={dis} onChange={(e) => void put(s.id, e.target.checked)} aria-label={tx(s.title)} />;
+    if (s.type === 'select') return <Select value={String(v)} disabled={dis} onChange={(e) => void put(s.id, e.target.value)} aria-label={tx(s.title)}>{(s.options || []).map((o) => <option key={o.value} value={o.value}>{tx(o.label) || o.value}</option>)}</Select>;
+    const text = draft[s.id] ?? String(v);
+    const commit = () => { if (draft[s.id] === undefined) return; if (s.type === 'number') { const n = Number(text); if (text.trim() === '' || !Number.isFinite(n)) { setDraft((d) => { const x = { ...d }; delete x[s.id]; return x; }); return; } void put(s.id, n); } else void put(s.id, text); };
+    return <Input type={s.type === 'number' ? 'number' : 'text'} value={text} min={s.min} max={s.max} maxLength={s.type === 'text' ? 200 : undefined} disabled={dis} onChange={(e) => setDraft((d) => ({ ...d, [s.id]: e.target.value }))} onBlur={commit} onKeyDown={(e) => { if (e.key === 'Enter') commit(); }} aria-label={tx(s.title)} />;
+  };
+  return (
+    <section className="wb-plg-set-sec surface-sub" aria-label={p.name}>
+      <h4><span className="grow clip">{p.name}</span><span className="wb-plg-ver">v{p.version}</span></h4>
+      {(p.contributes.settings || []).map((s) => (
+        <div key={s.id} className="wb-plg-field">
+          <span className="fs-sm clip">{tx(s.title)}{s.secret && <> <Badge dot={false}>{t('This computer only', '仅本机')}</Badge></>}{!s.secret && s.id in values && <> <button type="button" className="linkish fs-xs" disabled={busy === s.id} onClick={() => void put(s.id, null)}>{t('Default', '默认值')}</button></>}</span>
+          {field(s)}
+          {s.description && <span className="wb-plg-row-s">{tx(s.description)}</span>}
+        </div>
+      ))}
+    </section>
   );
 }
 
@@ -828,6 +914,14 @@ export function usePluginTheme(place: string | null): { className: string; style
   const put = (tok: string, name: string, rgb?: boolean) => { if (!c[tok]) return; cls.push('pt-' + name); st['--pt-' + name] = c[tok]; if (rgb) st['--pt-' + name + '-rgb'] = rgbOf(c[tok]); };
   put('accent', 'accent', true); put('canvas', 'canvas'); put('side', 'side');
   put('nightAccent', 'accent-n', true); put('nightCanvas', 'canvas-n'); put('nightSide', 'side-n');
+  // the panels' surfaces and text (design 14.3): the checker kept text only with its surface, at a contrast of 4.5
+  put('surface', 'surface'); put('sunk', 'sunk'); put('text', 'text', true); put('text2', 'text2');
+  put('nightSurface', 'surface-n'); put('nightSunk', 'sunk-n'); put('nightText', 'text-n', true); put('nightText2', 'text2-n');
+  // and its steps: one of three fixed ones each
+  const sp = th.steps || {};
+  if (sp.radius === 'sharp' || sp.radius === 'round') cls.push('pt-radius-' + sp.radius);
+  if (sp.fontSize === 'small' || sp.fontSize === 'large') cls.push('pt-fs-' + sp.fontSize);
+  if (sp.density === 'compact' || sp.density === 'comfortable') cls.push('pt-dense-' + sp.density);
   return { className: cls.map((x) => ' ' + x).join(''), style: st as CSSProperties };
 }
 

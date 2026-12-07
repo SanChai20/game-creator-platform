@@ -623,8 +623,11 @@ export class BridgeCore {
     const off = Array.isArray(x?.off) ? x.off.filter((k) => typeof k === 'string' && k.length < 200).slice(0, 200) : [];
     const remote = Array.isArray(x?.remote) ? x.remote.filter((r) => r && typeof r === 'object').slice(0, 16) : [];
     const views = Array.isArray(x?.views) ? x.views.filter((v) => v && typeof v.plugin === 'string' && typeof v.id === 'string' && (typeof v.tool === 'string' || typeof v.extension === 'string')).slice(0, 40) : [];
-    const changed = !this.pluginStateSeen || JSON.stringify(off) !== JSON.stringify(this.pluginState.off);
-    this.pluginState = { off, remote, views };
+    // the account's values for the settings of the plugins on here (never a secret one: those are this computer's)
+    const settings = {};
+    if (x?.settings && typeof x.settings === 'object') for (const [id, v] of Object.entries(x.settings).slice(0, 60)) if (v && typeof v === 'object' && !Array.isArray(v)) settings[id] = Object.fromEntries(Object.entries(v).filter(([, y]) => ['boolean', 'number', 'string'].includes(typeof y)).slice(0, 20));
+    const changed = !this.pluginStateSeen || JSON.stringify(off) !== JSON.stringify(this.pluginState.off) || JSON.stringify(settings) !== JSON.stringify(this.pluginState.settings || {});
+    this.pluginState = { off, remote, views, settings };
     this.pluginStateSeen = true;
     // the extension modules start once the hub said what is switched off here, and follow each change of it
     if (changed) this.extHost()?.sync(off);
@@ -682,10 +685,12 @@ export class BridgeCore {
     } catch (e) { reply(false, { error: String(e?.message || e).slice(0, 300) }); }
   }
   /** The extension modules of this computer's plugins (extensions.mjs), made when first needed. */
+  /** A plugin's settings as its hooks, tool servers and extension modules get them (plugins.mjs settingsFor). */
+  pluginSettingsOf = (id) => { try { return this.plugins?.settingsFor ? this.plugins.settingsFor(id, this.pluginState.settings) : {}; } catch { return {}; } };
   extHost() {
     if (!this.plugins || this.closed || this.noExtensions) return null;
     this.ext ??= new Extensions({
-      lp: this.plugins, folder: this.cwd, log: (t) => this.log('bridge', t),
+      lp: this.plugins, folder: this.cwd, log: (t) => this.log('bridge', t), settings: this.pluginSettingsOf,
       onChange: () => this.send({ type: 'extensions', extensions: this.ext.list() }),
       onView: (plugin, view, card) => { this.viewCache?.delete(`${plugin}.${view}`); this.send({ type: 'plugin_view_push', plugin, view }); },
     });
@@ -702,20 +707,20 @@ export class BridgeCore {
   /** Tells the hub which plugins this computer has and which of their commands were confirmed here: no command leaves. */
   /** The plugins' check hooks for an event, with what is switched off for this agent (plugins.mjs runChecks). */
   async runChecks(event, payload) {
-    const a = await runChecks(this.plugins, event, payload, { off: this.pluginState.off });
+    const a = await runChecks(this.plugins, event, payload, { off: this.pluginState.off, settings: this.pluginSettingsOf });
     return this.ext ? [...a, ...(await this.ext.checks(event, { folder: this.cwd, ...payload }))] : a;
   }
   /** Its gate and context hooks (design 12.5): a gate may stop a step, context adds labelled text. A paused hook is said
    *  in the bridge's log, which the console shows. */
   async runGates(event, payload) {
-    const r = await runGates(this.plugins, event, { folder: this.cwd, ...payload }, { off: this.pluginState.off });
+    const r = await runGates(this.plugins, event, { folder: this.cwd, ...payload }, { off: this.pluginState.off, settings: this.pluginSettingsOf });
     // then the extensions' gates (extensions.mjs), unless a hook stopped the step already
     if (!r.blocked && this.ext) { const x = await this.ext.gates(event, { folder: this.cwd, ...payload }); r.blocked = x.blocked; r.ran.push(...x.ran); }
     for (const n of r.notes) this.log('bridge', n);
     return r;
   }
   async runContext(event, payload) {
-    const r = await runContext(this.plugins, event, { folder: this.cwd, ...payload }, { off: this.pluginState.off });
+    const r = await runContext(this.plugins, event, { folder: this.cwd, ...payload }, { off: this.pluginState.off, settings: this.pluginSettingsOf });
     if (this.ext) r.blocks.push(...(await this.ext.context(event, { folder: this.cwd, ...payload })).blocks);
     for (const n of r.notes) this.log('bridge', n);
     return r;
@@ -824,7 +829,7 @@ export class BridgeCore {
     // the plugins' tools: confirmed commands of this computer and the account's remote servers, under their plugin's
     // prefix; never a name taken already, and never past the most an agent gets
     if (this.plugins) try {
-      for (const x of this.plugins.mcpServers({ off: this.pluginState.off, remote: this.pluginState.remote, caps, folder: this.cwd, hasTools: (p, n) => !!this.ext?.hasTools(p, n) })) {
+      for (const x of this.plugins.mcpServers({ off: this.pluginState.off, remote: this.pluginState.remote, caps, folder: this.cwd, hasTools: (p, n) => !!this.ext?.hasTools(p, n), settings: this.pluginSettingsOf })) {
         if (servers.length >= 24) break;
         if (!MCP_RESERVED.has(x.name.toLowerCase()) && !servers.some((y) => y.name.toLowerCase() === x.name.toLowerCase())) servers.push(x);
       }

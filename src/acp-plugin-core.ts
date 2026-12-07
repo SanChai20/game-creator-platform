@@ -52,7 +52,7 @@ export interface PendingEntry {
   tool?: string;
   /** A theme: its colour tokens, and its name in the site's languages when the manifest gives them (`title` is the
    *  English, or the one it has). */
-  colors?: Record<string, string>; names?: Txt;
+  colors?: Record<string, string>; names?: Txt; steps?: Record<string, string>;
   /** A view: its place (`on` is the slot), the tool whose result it draws, and when it is fetched again ("manual",
    *  "task": when the team's tasks change, or a number of seconds). */
   slot?: ViewSlot; refresh?: 'manual' | 'task' | number;
@@ -63,6 +63,8 @@ export interface PendingEntry {
 export interface PluginContributes {
   roles: PluginRole[]; teamTemplates: PluginTemplate[]; boardTemplates: PluginBoard[]; limitPresets: PluginLimits[];
   commands: PluginCommand[]; briefing: PluginBriefing | null;
+  /** How it arranges the panels (design 14.3), and its settings. */
+  layout?: PluginLayout | null; settings?: PluginSetting[];
 }
 /** A plugin as the hub keeps it: checked, trimmed, data only. */
 export interface Plugin {
@@ -125,7 +127,7 @@ export const templateEntry = (id: string) => id.replace(/^tp-[^.]+\./, '');
  */
 export interface Switch { plugin: string; entry: string | null; place: string | null; member?: string | null; on: boolean }
 export const MAX_SWITCHES = 400;
-const ENTRY_KEY = /^(?:briefing|(?:roles|teamTemplates|boardTemplates|limitPresets|commands|mcpServers|agents|hooks|cards|themes|views) [a-z0-9][a-z0-9_-]{0,39})$/;
+const ENTRY_KEY = /^(?:briefing|layout|(?:roles|teamTemplates|boardTemplates|limitPresets|commands|mcpServers|agents|hooks|cards|themes|views) [a-z0-9][a-z0-9_-]{0,39})$/;
 export function cleanSwitch(raw: unknown): Switch | null {
   if (!isObj(raw)) return null;
   const plugin = typeof raw.plugin === 'string' && ID.test(raw.plugin) ? raw.plugin : null;
@@ -163,7 +165,7 @@ export function setSwitch(switches: Switch[], s: Switch): Switch[] {
  * on for it (address, transport, header names). A tool server one of a plugin's roles names (`mcp`) goes only to the
  * members started from such a role, unless a switch says otherwise. Never a command: the hub has none.
  */
-export function agentPlugins(plugins: Plugin[], switches: Switch[], place: string, member: string | null, preset = ''): { off: string[]; remote: { plugin: string; name: string; url: string; type: 'http' | 'sse'; headers: string[] }[]; views: { plugin: string; id: string; tool: string; extension?: string }[] } {
+export function agentPlugins(plugins: Plugin[], switches: Switch[], place: string, member: string | null, preset = '', values: Record<string, Record<string, unknown>> = {}): { off: string[]; remote: { plugin: string; name: string; url: string; type: 'http' | 'sse'; headers: string[] }[]; views: { plugin: string; id: string; tool: string; extension?: string }[]; settings: Record<string, Record<string, boolean | number | string>> } {
   const off: string[] = [], remote: { plugin: string; name: string; url: string; type: 'http' | 'sse'; headers: string[] }[] = [];
   // the views a page may ask this agent's computer to fetch: plugin, view and the tool it calls (never a command)
   const views = contributionsFor(plugins, switches, place).views.map((v) => {
@@ -185,7 +187,10 @@ export function agentPlugins(plugins: Plugin[], switches: Switch[], place: strin
       if (e.kind === 'mcpServers' && e.tier === 2 && e.url && (p.source === 'web' || p.source === 'agent')) remote.push({ plugin: p.id, name: e.name, url: e.url, type: e.type === 'sse' ? 'sse' : 'http', headers: e.headers || [] });
     }
   }
-  return { off: off.slice(0, 200), remote: remote.slice(0, 16), views };
+  // the settings of the plugins on here (not the secret ones: those are set on each computer)
+  const settings: Record<string, Record<string, boolean | number | string>> = {};
+  for (const p of here) if (p.contributes.settings?.some((x) => !x.secret)) settings[p.id] = settingValues(p, values[p.id]);
+  return { off: off.slice(0, 200), remote: remote.slice(0, 16), views, settings };
 }
 
 /** Something a plugin brings, with which plugin brought it (for "from Pixel Studio"). */
@@ -195,7 +200,9 @@ export interface Contributions {
   limitPresets: From<PluginLimits>[]; commands: From<PluginCommand>[]; briefing: From<PluginBriefing>[];
   /** The tools whose results the page draws as the plugin's cards: the MCP server's name as agents get it and the tool. */
   cards: From<{ id: string; server: string; tool: string }>[];
-  themes: From<{ id: string; name: string; names?: Txt; colors: Record<string, string> }>[];
+  themes: From<{ id: string; name: string; names?: Txt; colors: Record<string, string>; steps?: Record<string, string> }>[];
+  /** The layouts of the plugins on here, in install order. */
+  layout: From<PluginLayout>[];
   /** The views on here, by place: drawn by the page from what their tool returns (the same vocabulary as a card). */
   views: From<{ id: string; title: string; names?: Txt; slot: ViewSlot; server: string; tool: string; extension?: string; refresh: 'manual' | 'task' | number }>[];
 }
@@ -205,7 +212,7 @@ export interface Contributions {
  * which is how the rest of the workbench refers to it (a member's preset is the key of the role it started from).
  */
 export function contributionsFor(plugins: Plugin[], switches: Switch[], place: string | null): Contributions {
-  const out: Contributions = { roles: [], teamTemplates: [], boardTemplates: [], limitPresets: [], commands: [], briefing: [], cards: [], themes: [], views: [] };
+  const out: Contributions = { roles: [], teamTemplates: [], boardTemplates: [], limitPresets: [], commands: [], briefing: [], cards: [], themes: [], views: [], layout: [] };
   const on = enabledHere(plugins, switches, place);
   for (const p of on) {
     const tag = <T extends object>(x: T, eid: string): From<T> => ({ ...x, plugin: p.id, pluginName: p.name, key: `${p.id}.${eid}` });
@@ -216,6 +223,7 @@ export function contributionsFor(plugins: Plugin[], switches: Switch[], place: s
     for (const x of c.limitPresets) if (isOn(switches, p.id, 'limitPresets ' + x.id, place)) out.limitPresets.push(tag(x, x.id));
     for (const x of c.commands) if (isOn(switches, p.id, 'commands ' + x.id, place)) out.commands.push(tag(x, x.id));
     if (c.briefing && isOn(switches, p.id, 'briefing', place)) out.briefing.push(tag(c.briefing, 'briefing'));
+    if (c.layout && isOn(switches, p.id, 'layout', place)) out.layout.push(tag(c.layout, 'layout'));
     for (const x of p.pending) {
       if (x.kind === 'cards' && x.tool && isOn(switches, p.id, 'cards ' + x.name, place)) {
         const [srv, tool] = x.tool.split('.');
@@ -225,7 +233,7 @@ export function contributionsFor(plugins: Plugin[], switches: Switch[], place: s
         const [srv, tool] = (x.tool || '.').split('.');
         out.views.push(tag({ id: x.name, title: x.title || x.name, ...(x.names ? { names: x.names } : {}), slot: x.slot, server: srv ? pluginServerName(p.id, srv) : '', tool, ...(x.extension ? { extension: x.extension } : {}), refresh: x.refresh ?? 'manual' }, x.name));
       }
-      if (x.kind === 'themes' && x.colors && isOn(switches, p.id, 'themes ' + x.name, place)) out.themes.push(tag({ id: x.name, name: x.title || x.name, ...(x.names ? { names: x.names } : {}), colors: x.colors }, x.name));
+      if (x.kind === 'themes' && (x.colors || x.steps) && isOn(switches, p.id, 'themes ' + x.name, place)) out.themes.push(tag({ id: x.name, name: x.title || x.name, ...(x.names ? { names: x.names } : {}), colors: x.colors || {}, ...(x.steps ? { steps: x.steps } : {}) }, x.name));
     }
   }
   return out;
@@ -257,12 +265,72 @@ export const pluginServerName = (plugin: string, server: string) => `${plugin}_$
 /** The colour tokens a theme may set: the workbench's accent and its canvas and side panels, for day and night. Only
  *  colours: a theme cannot change layout, fonts or anything else. */
 export const THEME_TOKENS = ['accent', 'canvas', 'side', 'nightAccent', 'nightCanvas', 'nightSide'] as const;
+/** And the text and surface layers (design 14.3): main text, secondary text, the panels and the boxes sunk into them,
+ *  for day and night. Text is kept only where it reads on its surface (contrast at least 4.5). */
+export const THEME_MORE = ['text', 'text2', 'surface', 'sunk', 'nightText', 'nightText2', 'nightSurface', 'nightSunk'] as const;
+export const THEME_COLORS = [...THEME_TOKENS, ...THEME_MORE] as const;
+/** Steps a theme may set besides colours: the corner radius, the type size and the density of rows. Fixed steps only. */
+export const THEME_STEPS = { radius: ['sharp', 'default', 'round'], fontSize: ['small', 'default', 'large'], density: ['compact', 'default', 'comfortable'] } as const;
 export const HEX = /^#[0-9a-fA-F]{6}$/;
+const lum = (hex: string) => { const n = parseInt(hex.slice(1), 16); const c = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; };
+/** The contrast of two #rrggbb colours (WCAG). */
+export const contrast = (a: string, b: string) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
 export function cleanColors(raw: unknown): Record<string, string> | null {
   if (!isObj(raw)) return null;
   const out: Record<string, string> = {};
-  for (const k of THEME_TOKENS) if (typeof raw[k] === 'string' && HEX.test(raw[k])) out[k] = raw[k].toLowerCase();
+  for (const k of THEME_COLORS) if (typeof raw[k] === 'string' && HEX.test(raw[k])) out[k] = raw[k].toLowerCase();
+  // text that would not read on the theme's own surface is dropped (the site's text stays)
+  for (const [tx, bg] of [['text', 'surface'], ['text2', 'surface'], ['nightText', 'nightSurface'], ['nightText2', 'nightSurface']] as const) if (out[tx] && (!out[bg] || contrast(out[tx], out[bg]) < 4.5)) delete out[tx];
   return Object.keys(out).length ? out : null;
+}
+export function cleanSteps(raw: unknown): Record<string, string> | null {
+  if (!isObj(raw)) return null;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(THEME_STEPS)) if ((v as readonly string[]).includes(raw[k]) && raw[k] !== 'default') out[k] = raw[k];
+  return Object.keys(out).length ? out : null;
+}
+
+// ----- layout and settings (design 14.3) ---------------------------------------------------------------------------
+/** The sections of the right rail and the groups of the left one a layout may order, hide or fold. */
+export const RAIL_SECTIONS = ['board', 'team', 'plan', 'env', 'views', 'sidelinks', 'mcp', 'plugins'] as const;
+export const SIDE_GROUPS = ['agents', 'sessions'] as const;
+export interface PluginLayout { rail: { order: string[]; hidden: string[]; collapsed: string[] }; side: { order: string[] } }
+const oneOf = (list: readonly string[], raw: unknown) => (Array.isArray(raw) ? [...new Set(raw.filter((x): x is string => typeof x === 'string' && list.includes(x)))] : []);
+export function cleanLayout(raw: unknown): PluginLayout | null {
+  if (!isObj(raw)) return null;
+  const r = isObj(raw.rail) ? raw.rail : {}, sd = isObj(raw.side) ? raw.side : {};
+  const out: PluginLayout = { rail: { order: oneOf(RAIL_SECTIONS, r.order), hidden: oneOf(RAIL_SECTIONS, r.hidden).filter((x) => x !== 'plugins'), collapsed: oneOf(RAIL_SECTIONS, r.collapsed) }, side: { order: oneOf(SIDE_GROUPS, sd.order) } };
+  return out.rail.order.length || out.rail.hidden.length || out.rail.collapsed.length || out.side.order.length ? out : null;
+}
+/** The layout in use in a place: the creator's own, else the first plugin's on here, else the site's. The
+ *  Plugins section is never hidden: it is the way back. */
+export function layoutFor(fromPlugins: PluginLayout[], mine: PluginLayout | null): PluginLayout {
+  // the creator's own arrangement is whole (the page saves all of it); else the first plugin's on here; else the site's
+  const src = mine || fromPlugins[0] || null;
+  const order: string[] = src?.rail.order || [], side: string[] = src?.side.order || [];
+  return {
+    rail: { order: [...order, ...RAIL_SECTIONS.filter((x) => !order.includes(x))], hidden: (src?.rail.hidden || []).filter((x) => x !== 'plugins'), collapsed: [...(src?.rail.collapsed || [])] },
+    side: { order: [...side, ...SIDE_GROUPS.filter((x) => !side.includes(x))] },
+  };
+}
+export type SettingType = 'toggle' | 'select' | 'number' | 'text';
+/** A plugin's setting (shown in the plugin's Settings tab): its value is the account's, passed to its hooks and extension
+ *  modules; a secret one is set on each computer only and never leaves it. */
+export interface PluginSetting { id: string; type: SettingType; title: Txt; description: Txt | null; default: boolean | number | string; options?: { value: string; label: Txt }[]; min?: number; max?: number; secret?: boolean }
+export const MAX_SETTING_TEXT = 200;
+/** A value for a setting, as the hub keeps it: the right type, in range, one of the options; else null. */
+export function cleanSettingValue(s: PluginSetting, v: unknown): boolean | number | string | null {
+  if (s.secret) return null;
+  if (s.type === 'toggle') return typeof v === 'boolean' ? v : null;
+  if (s.type === 'number') { const n = Number(v); return typeof v === 'number' && Number.isFinite(n) && (s.min === undefined || n >= s.min) && (s.max === undefined || n <= s.max) ? n : null; }
+  if (s.type === 'select') return typeof v === 'string' && !!s.options?.some((o) => o.value === v) ? v : null;
+  return typeof v === 'string' && v.length <= MAX_SETTING_TEXT && !/[\u0000-\u001f]/.test(v) ? v : null;
+}
+/** Every setting of a plugin with its value in use: the account's, else the default. Secret ones are left out. */
+export function settingValues(p: Plugin, values: Record<string, unknown> | undefined): Record<string, boolean | number | string> {
+  const out: Record<string, boolean | number | string> = {};
+  for (const s of p.contributes.settings || []) if (!s.secret) { const v = values && s.id in values ? cleanSettingValue(s, values[s.id]) : null; out[s.id] = v ?? s.default; }
+  return out;
 }
 
 // ----- cards ------------------------------------------------------------------------------------------------------------

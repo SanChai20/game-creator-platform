@@ -3,8 +3,8 @@
 // agent's state; this keeps a copy for the page: each bridge's status, its sessions, their transcripts and the permission
 // requests waiting for an answer.
 import { useMemo, useSyncExternalStore } from 'react';
-import { contributionsFor, type Contributions, type ManifestDiff, type Plugin, type Switch as PluginSwitch } from '../../../src/acp-plugin-core';
-export type { Contributions, ManifestDiff, Plugin, PluginSwitch };
+import { contributionsFor, layoutFor, type Contributions, type ManifestDiff, type Plugin, type PluginLayout, type PluginSetting, type Switch as PluginSwitch } from '../../../src/acp-plugin-core';
+export type { Contributions, ManifestDiff, Plugin, PluginSwitch, PluginLayout, PluginSetting };
 import { applyBatch, applyUpdate } from './sync';
 
 export interface BridgeInfo { id: string; link?: string; at: number; agent?: string; agentId?: string; host?: string; cwd?: string; os?: string; version?: string; startedAt?: number; launch?: boolean; child?: boolean; starter?: boolean; plugins?: { id: string; entries: string[] }[] }
@@ -218,7 +218,7 @@ function onMessage(m: any) {
   if (m.type === 'offline') { if (typeof m.b === 'string') { failPending(m.b, 'This agent is not connected any more.'); send({ type: 'list' }); } return; }
   if (m.type === 'teams') { teams = Array.isArray(m.teams) ? m.teams : []; teamsKnown = true; changed(); return; }
   if (m.type === 'templates') { templates = Array.isArray(m.templates) ? m.templates : []; changed(); return; }
-  if (m.type === 'plugins') { setPlugins({ plugins: Array.isArray(m.plugins) ? m.plugins : [], switches: Array.isArray(m.switches) ? m.switches : [], proposals: Array.isArray(m.proposals) ? m.proposals : [], bundles: Array.isArray(m.bundles) ? m.bundles : [], prefs: m.prefs && typeof m.prefs === 'object' ? m.prefs : {}, known: true }); return; }
+  if (m.type === 'plugins') { setPlugins({ plugins: Array.isArray(m.plugins) ? m.plugins : [], switches: Array.isArray(m.switches) ? m.switches : [], proposals: Array.isArray(m.proposals) ? m.proposals : [], bundles: Array.isArray(m.bundles) ? m.bundles : [], prefs: m.prefs && typeof m.prefs === 'object' ? m.prefs : {}, settings: m.settings && typeof m.settings === 'object' ? m.settings : {}, known: true }); return; }
   if (m.type === 'plugin_reply') {
     const p = pending.get('@plg|' + m.rid);
     if (p) { pending.delete('@plg|' + m.rid); m.ok ? p.resolve(m) : p.reject(new Error(m.error || 'That did not work.')); }
@@ -547,9 +547,11 @@ export const applyTemplate = (place: string, id: string) => templateCall<{ missi
 /** A plugin kept in the account's library (acp-bridge/library.mjs): which computer it came from and when. */
 export interface PluginBundle { plugin: string; version: string; hash: string; size: number; from: string; at: number }
 /** The creator's workbench choices that follow the account: the theme in use ("<plugin> <theme>", or none). */
-export interface PluginPrefs { theme?: string }
-export interface PluginsState { plugins: Plugin[]; switches: PluginSwitch[]; proposals: PluginProposal[]; bundles: PluginBundle[]; prefs: PluginPrefs; known: boolean }
-const NO_PLUGINS: PluginsState = { plugins: [], switches: [], proposals: [], bundles: [], prefs: {}, known: false };
+export interface PluginPrefs { theme?: string; layout?: PluginLayout }
+/** The account's values for plugin settings, by plugin and setting (never a secret one). */
+export type PluginSettingValues = Record<string, Record<string, boolean | number | string>>;
+export interface PluginsState { plugins: Plugin[]; switches: PluginSwitch[]; proposals: PluginProposal[]; bundles: PluginBundle[]; prefs: PluginPrefs; settings: PluginSettingValues; known: boolean }
+const NO_PLUGINS: PluginsState = { plugins: [], switches: [], proposals: [], bundles: [], prefs: {}, settings: {}, known: false };
 export type { Proposal as PluginProposal } from '../../../src/acp-plugin-proposals';
 import type { Proposal as PluginProposal } from '../../../src/acp-plugin-proposals';
 let pluginsNow: PluginsState = NO_PLUGINS;
@@ -582,6 +584,15 @@ export const decideProposal = (id: string, decision: 'approve' | 'reject', drop:
 export const switchPlugin = (plugin: string, entry: string | null, place: string | null, on: boolean, member: string | null = null) => pluginCall<unknown>('switch', { plugin, entry, place, on, ...(member ? { member } : {}) });
 /** The theme in use, for the account (every computer and browser). */
 export const setAccountTheme = (theme: string) => pluginCall<unknown>('prefs', { theme });
+/** How the panels are arranged, for the account (null: as the plugins and the site arrange them). */
+export const setAccountLayout = (layout: PluginLayout | null) => pluginCall<unknown>('prefs', { layout });
+/** A value for a plugin's setting, kept in the account (null: back to its default). */
+export const setPluginSetting = (plugin: string, id: string, value: boolean | number | string | null) => pluginCall<unknown>('setting', { plugin, id, value });
+/** The panels' arrangement in a folder: the creator's own, else the first plugin's on here, else the site's. */
+export function usePanelLayout(place: string | null): PluginLayout {
+  const p = usePlugins(), from = usePluginContributions(place).layout;
+  return useMemo(() => layoutFor(from, p.prefs.layout || null), [from, p.prefs.layout]);
+}
 /** The creator's answer to the library's card on one computer (acp-bridge/library.mjs; bridge 2.21.0): install the
  *  plugin it downloaded, with the hash they were shown, or not. */
 export function answerBundle(b: string, plugin: string, hash: string, install: boolean): Promise<void> {

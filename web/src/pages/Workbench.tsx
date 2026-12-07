@@ -2,12 +2,12 @@
 // The platform hosts no agent. A bridge on the creator's machine (acp-bridge/) runs it and relays to this page; see
 // src/acp.ts for the platform side and web/src/workbench/store.ts for the live connection.
 import { createPortal } from 'react-dom';
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { ago, api, date, Fail, getLang, Link, navigate, num, query, t, useAct, useApp, useData, useLocation } from '../lib';
 import { Badge, Button, Card, Code, Label, Modal, Notice, Segmented } from '../ui';
 import { Sk, Skeleton, SkBtn, SkRows, SkT, SkText } from '../ui/skeleton';
 import { StartCommand } from './Creators';
-import { agentTitle, answer, usePluginContributions, usePlugins, cancel, connWhy, draftKey, getDraft, setDraft, focusSession, fold, requestTranscript, launchAgent, MAX_SEND, pluginCommand, folderKey, placeOf, devModeIn, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, syncWorkbenchUser, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTemplate, type StartRun, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
+import { agentTitle, answer, usePluginContributions, usePlugins, usePanelLayout, cancel, connWhy, draftKey, getDraft, setDraft, focusSession, fold, requestTranscript, launchAgent, MAX_SEND, pluginCommand, folderKey, placeOf, devModeIn, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, syncWorkbenchUser, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTemplate, type StartRun, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
 import { ClarifyCard, ConsultAsk, ConsultCard, MemberBar, ReadonlySwitch, ReviewCard, SteppingIn, StudioBoardPanel, TeamPanel, TeamPaused, TeamSettings, hasClarifyDraft, idleReason, memberLoad, memberName, shownTeams, teamOf } from '../workbench/team';
 import { Diff, diffLines, Markdown } from '../workbench/render';
 import { agentBooting, historyMissing } from '../workbench/booting';
@@ -708,6 +708,8 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
 
   const side = useWidth('wb.side.w', 250, 200, 420), railW = useWidth('wb.rail.w', 290, 240, 480);
   const ptheme = usePluginTheme(placeOf(b));
+  // the left rail's groups in the order the layout gives (plugins 6g): the agents first unless it says the sessions
+  const sessionsFirst = usePanelLayout(placeOf(b)).side.order[0] === 'sessions';
 
   const choose = (id: string) => { setSel(id); setSid(''); setDrawer(false); };
   // the recruit card's links: a member's conversation, the folder's templates panel
@@ -740,7 +742,7 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
       <Resizer edge="side" width={side} box={benchRef} label={t('Resize the agent list', '调整智能体列表宽度')} />
       <Resizer edge="rail" width={railW} box={benchRef} label={t('Resize the side panel', '调整侧边面板宽度')} />
       {isPhone && drawer && <div className="wb-scrim" onClick={() => setDrawer(false)} aria-hidden="true" />}
-      <aside className={`wb-side${isPhone ? ' surface-side' : ''}`} aria-label={t('Agents and sessions', '智能体与会话')}>
+      <aside className={`wb-side${isPhone ? ' surface-side' : ''}${sessionsFirst ? ' sessions-first' : ''}`} aria-label={t('Agents and sessions', '智能体与会话')}>
         <div className="wb-side-h wb-head">
           <span className="wb-side-t">{t('Agents', '智能体')}{otherAsks > 0 && <Badge tone="accent">{otherAsks}</Badge>}</span>
           <span className="wb-side-acts">
@@ -748,7 +750,8 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
             <button className="wb-tog on" onClick={() => (isPhone ? setDrawer(false) : setSideOff(true))} title={t('Hide agents and sessions', '隐藏智能体与会话')} aria-label={t('Hide agents and sessions', '隐藏智能体与会话')}><PanelIcon side="left" /></button>
           </span>
         </div>
-        <div className="wb-tree">
+        {sessionsFirst && <div className="wb-side-h" style={{ order: 3 }}><span className="wb-side-t">{t('Agents', '智能体')}</span></div>}
+        <div className="wb-tree" style={sessionsFirst ? { order: 4 } : undefined}>
           {folders.map((f) => {
             // a folder: its name, Add (an agent here) and the team's settings; then the lead and the members, or its agents
             const team = f.team, folder = f.at.info.cwd || f.at.cwd || '';
@@ -781,11 +784,11 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
           })}
         </div>
 
-        <div className="wb-side-h">
+        <div className="wb-side-h" style={sessionsFirst ? { order: 1 } : undefined}>
           <span className="wb-side-t">{t('Sessions', '会话')}</span>
           <button className="btn btn-sm btn-ghost wb-side-btn" onClick={() => { setSid(draft ? draft.sessionId : NEW); setDrawer(false); }} disabled={b.status !== 'ready'}>{t('New', '新建')}</button>
         </div>
-        <div className="wb-sessions">
+        <div className="wb-sessions" style={sessionsFirst ? { order: 2 } : undefined}>
           {sessions.some((x) => !blank(x) || x.sessionId === sid) ? sessions.filter((x) => !blank(x) || x.sessionId === sid).map((x) => (
             <button key={x.sessionId} className={`wb-session ${x.sessionId === sid ? 'on' : ''}`} onClick={() => { setSid(x.sessionId); setDrawer(false); }}>
               <span className="clip">{x.title || t('New session', '新会话')}</span>
@@ -2241,6 +2244,14 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
   const place = placeOf(b), plgMcp = usePluginMcp(place), env = useRef<HTMLElement>(null);
   // plugin views (design 12.4): fetched from this agent's computer; "task" views again when the team's tasks change
   const [sideView, setSideView] = useState<PluginViewDecl | null>(null);
+  // the sections in the order the layout gives (plugins 6g), hidden or folded as it says; a fold the creator clicks here
+  // is kept in this browser (the default folds are set in Plugins > Settings, for the account)
+  const lay = usePanelLayout(place), [folds, setFolds] = useRailFolds();
+  const slot = (id: string, node: ReactNode) => {
+    const folded = folds[id] ?? lay.rail.collapsed.includes(id);
+    const click = (e: ReactMouseEvent<HTMLDivElement>) => { const el = e.target as HTMLElement; if (el.closest('h3') && !el.closest('button, a, input, select, label, summary, [role="button"]')) setFolds(id, !folded); };
+    return <div key={id} className={`wb-rail-slot foldable${folded ? ' folded' : ''}`} data-rail={id} style={{ order: lay.rail.order.indexOf(id) }} hidden={lay.rail.hidden.includes(id) || undefined} onClick={click}>{node || null}</div>;
+  };
   const rev = tm ? tm.team.tasks.map((x) => x.id + ':' + x.status).join(',') : '';
   // a plugin's detail asks for the place its feature shows: the MCP list, or this environment
   useGoTo((to) => {
@@ -2254,11 +2265,11 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
     {plgOpen && <SidePanel title={t('Plugins', '插件')} onClose={() => setPlgOpen(false)}><PluginManager place={placeOf(b)} folder={base(b.info.cwd || b.cwd || '')} member={tm?.me.key ?? null} b={b} /></SidePanel>}
     <div className="wb-rail-h wb-head"><span className="wb-side-t">{t('This session', '本会话')}</span><button className="wb-tog on" onClick={onClose} title={t('Hide plan, files and agent', '隐藏计划、文件与智能体')} aria-label={t('Hide plan, files and agent', '隐藏计划、文件与智能体')}><PanelIcon side="right" /></button></div>
     <div className="stack wb-rail-in">
-      {tm && <StudioBoardPanel team={tm.team} extra={<BoardViews b={b.info.id} place={place} rev={rev} onAction={putInComposer} />} />}
-      {tm && <TeamPanel team={tm.team} focus={tm.role === 'member' ? tm.me.key : undefined} />}
+      {slot('board', tm && <StudioBoardPanel team={tm.team} extra={<BoardViews b={b.info.id} place={place} rev={rev} onAction={putInComposer} />} />)}
+      {slot('team', tm && <TeamPanel team={tm.team} focus={tm.role === 'member' ? tm.me.key : undefined} />)}
       {/* the plan shows only while the agent has one */}
-      {!loading && plan && (!Array.isArray(plan) || plan.length > 0) && <PlanView plan={plan} stale={planStale && !s?.running} />}
-      <section className="wb-panel wb-env" ref={env}>
+      {slot('plan', !loading && plan && (!Array.isArray(plan) || plan.length > 0) && <PlanView plan={plan} stale={planStale && !s?.running} />)}
+      {slot('env', <section className="wb-panel wb-env" ref={env}>
         <h3>{t('Environment', '环境')}</h3>
         <dl className="wb-kv small">
           <dt>{t('Agent', '智能体')}</dt><dd className="clip" title={agentTitle(b)}>{agentTitle(b)}{b.init?.agentInfo?.version ? ` ${b.init.agentInfo.version}` : ''}</dd>
@@ -2270,11 +2281,11 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
           <EnvViews b={b.info.id} place={place} rev={rev} />
         </dl>
         {(b.status === 'exited' || b.status === 'failed') && <div><Button size="sm" onClick={() => restart(b.info.id, true)}>{t('Retry', '重试')}</Button></div>}
-      </section>
-      <RailViews b={b.info.id} place={place} rev={rev} onAction={putInComposer} />
-      <SideViewLinks place={place} onOpen={(v) => { setPlgOpen(false); setMcpOpen(false); setSideView(v); }} />
-      <McpPanel b={b} plugins={plgMcp} onManage={() => setMcpOpen((o) => !o)} />
-      <PluginsPanel place={place} onManage={() => { setMcpOpen(false); setPlgOpen((o) => !o); }} />
+      </section>)}
+      {slot('views', <RailViews b={b.info.id} place={place} rev={rev} onAction={putInComposer} />)}
+      {slot('sidelinks', <SideViewLinks place={place} onOpen={(v) => { setPlgOpen(false); setMcpOpen(false); setSideView(v); }} />)}
+      {slot('mcp', <McpPanel b={b} plugins={plgMcp} onManage={() => setMcpOpen((o) => !o)} />)}
+      {slot('plugins', <PluginsPanel place={place} onManage={() => { setMcpOpen(false); setPlgOpen((o) => !o); }} />)}
     </div>
     <div className="wb-foot wb-rail-foot">
       <StatusDot b={b} />
@@ -2283,6 +2294,13 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
     </div>
     </>
   );
+}
+
+/** The rail sections the creator folded or opened in this browser, over the layout's default folds. */
+function useRailFolds(): [Record<string, boolean>, (id: string, folded: boolean) => void] {
+  const read = () => { try { const v = JSON.parse(localStorage.getItem('wb.rail.folds') || '{}'); return v && typeof v === 'object' ? v as Record<string, boolean> : {}; } catch { return {}; } };
+  const [f, setF] = useState<Record<string, boolean>>(read);
+  return [f, (id, folded) => { const next = { ...f, [id]: folded }; setF(next); try { localStorage.setItem('wb.rail.folds', JSON.stringify(next)); } catch { /* private mode */ } }];
 }
 
 // The plan keeps a fixed height, sized for whole rows, and pages through the rest.

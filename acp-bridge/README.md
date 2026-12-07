@@ -44,6 +44,9 @@ Needs Node.js 22 or newer. The first run shows a code to approve in the console;
 - The account's plugin library (from 2.21.0, `library.mjs`): uploads a plugin installed and confirmed here, by its
   folder's hash; downloads what the account has and this computer lacks, checks the hash and waits for the creator's
   yes on the page for this computer (`bundle_confirm`). Kept and declined copies are noted in `plugins.json`.
+- Plugin settings (from 2.22.0): the account's values come with the team state; hooks and tool servers get them in
+  `HEARTHCADE_SETTINGS`, extension modules in `hc.settings` (restarted when they change). Secret ones are set here only,
+  `plugin setting <plugin> <id>`, and kept in `plugins.json`.
 - Plugin views (from 2.17.0, `views.mjs`): a page asks for a view by plugin and view id (`plugin_view`); the bridge
   calls the tool the hub listed for it on the plugin's own server, as agents get it, and answers with the card it
   returned. A minimal MCP client (stdio and streamable http), 20 s per call.

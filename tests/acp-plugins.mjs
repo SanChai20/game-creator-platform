@@ -1347,3 +1347,138 @@ test('6f: the theme in use follows the account', async () => {
   await h.webSocketMessage(v1, JSON.stringify({ type: 'plugin', op: 'prefs', rid: 'b', theme: '<script>' }));
   assert.equal(v1.sent.find((m) => m.rid === 'b').ok, false);
 });
+
+// ----- phase 6g: appearance, layout and settings ----------------------------------------------------------------------
+const base6g = (contributes, permissions = []) => ({ kind: 'hearthcade-plugin', v: 1, id: 'look', name: 'Look', version: '1.0.0', permissions, contributes });
+test('6g: a theme brings fixed colours and steps only; text that does not read on its surface is dropped', () => {
+  const r = P.cleanManifest(base6g({ themes: [
+    { id: 'steps', name: 'Steps', steps: { radius: 'round', fontSize: 'huge', density: 'compact', css: 'x' } },
+    { id: 'paper', name: 'Paper', colors: { surface: '#fafaf7', text: '#1a1a1a', text2: '#fafaf0', nightText: '#ffffff', font: '#000000' } },
+    { id: 'none', name: 'None', steps: { radius: 'default' } },
+  ] }));
+  assert.ok(!('error' in r));
+  const [a, b] = r.plugin.pending;
+  assert.deepEqual(a.steps, { radius: 'round', density: 'compact' }, 'only the fixed steps; "default" and unknown ones go');
+  assert.equal(a.colors, undefined);
+  assert.deepEqual(b.colors, { surface: '#fafaf7', text: '#1a1a1a' }, 'unreadable text2 and night text without its surface go');
+  assert.equal(r.plugin.pending.length, 2, 'a theme with nothing left is left out');
+  assert.ok(r.notes.some((n) => /contrast below 4.5/.test(n)) && r.notes.some((n) => /"none"/.test(n)));
+  const c = P.contributionsFor([r.plugin], [], null);
+  assert.deepEqual(c.themes.map((x) => [x.id, x.colors, x.steps || null]), [['steps', {}, { radius: 'round', density: 'compact' }], ['paper', b.colors, null]]);
+  // the guide lists every colour and step
+  for (const k of [...P.THEME_COLORS, ...Object.keys(P.THEME_STEPS)]) assert.ok(L.PLUGIN_GUIDE.includes(`"${k}"`), `the guide does not list ${k}`);
+});
+
+test('6g: a layout names known sections only; the creator\'s own wins over the first plugin\'s; Plugins cannot be hidden', () => {
+  const r = P.cleanManifest(base6g({ layout: { rail: { order: ['views', 'nope', 'board', 'views'], hidden: ['mcp', 'plugins'], collapsed: ['env'] }, side: { order: ['sessions'] } } }));
+  assert.ok(!('error' in r), 'a layout alone is a plugin');
+  assert.deepEqual(r.plugin.contributes.layout, { rail: { order: ['views', 'board'], hidden: ['mcp'], collapsed: ['env'] }, side: { order: ['sessions'] } });
+  assert.equal(r.plugin.permissions.length, 0, 'no permission');
+  const bad = P.cleanManifest(base6g({ layout: { rail: { order: ['x'] } }, commands: [{ id: 'c', title: 'C', prompt: 'p' }] }));
+  assert.equal(bad.plugin.contributes.layout, undefined); assert.ok(bad.notes.some((n) => /layout names no section/.test(n)));
+  assert.deepEqual(Object.keys(L.RAIL_SECTIONS), [...P.RAIL_SECTIONS], 'the guide names the sections the page has');
+  assert.deepEqual(Object.keys(L.SIDE_GROUPS), [...P.SIDE_GROUPS]);
+  // on here, and switchable like any entry
+  let c = P.contributionsFor([r.plugin], [], 'f');
+  assert.equal(c.layout.length, 1);
+  const lay = P.layoutFor(c.layout, null);
+  assert.deepEqual(lay.rail.order, ['views', 'board', 'team', 'plan', 'env', 'sidelinks', 'mcp', 'plugins']);
+  assert.deepEqual(lay.side.order, ['sessions', 'agents']);
+  assert.ok(P.cleanSwitch({ plugin: 'look', entry: 'layout', place: null, on: false }));
+  c = P.contributionsFor([r.plugin], [{ plugin: 'look', entry: 'layout', place: 'f', on: false }], 'f');
+  assert.equal(c.layout.length, 0, 'switched off in a folder');
+  const mine = P.cleanLayout({ rail: { order: ['mcp'], hidden: [], collapsed: [] }, side: { order: [] } });
+  const both = P.layoutFor([r.plugin.contributes.layout], mine);
+  assert.deepEqual([both.rail.order[0], both.rail.hidden, both.side.order], ['mcp', [], ['agents', 'sessions']], 'the creator\'s own wins');
+});
+
+test('6g: settings are checked by type; a secret one is never kept by the hub; values follow the account and reach the agent\'s computer', async () => {
+  const r = P.cleanManifest(base6g({ settings: [
+    { id: 'grid', type: 'number', title: { en: 'Grid', zh: '网格' }, default: 500, min: 8, max: 128 },
+    { id: 'style', type: 'select', title: 'Style', options: [{ value: 'pixel', label: 'Pixel' }, 'smooth', { value: 'bad value!' }], default: 'smooth' },
+    { id: 'strict', type: 'toggle', title: 'Strict', default: 'yes' },
+    { id: 'prefix', type: 'text', title: 'Prefix', default: 'hc-' },
+    { id: 'token', type: 'text', secret: true, title: 'Token', default: 'leak' },
+    { id: 'bad', type: 'toggle', secret: true, title: 'Bad' },
+    { id: 'empty', type: 'select', title: 'Empty', options: [] },
+    { id: 'what', type: 'colour', title: 'What' },
+  ] }));
+  assert.ok(!('error' in r), 'settings alone are a plugin');
+  const S = r.plugin.contributes.settings;
+  assert.deepEqual(S.map((s) => [s.id, s.default]), [['grid', 8], ['style', 'smooth'], ['strict', false], ['prefix', 'hc-'], ['token', '']]);
+  assert.deepEqual(S[1].options.map((o) => o.value), ['pixel', 'smooth']);
+  assert.equal(S[4].secret, true);
+  assert.ok(['bad', 'empty', 'what'].every((id) => r.notes.some((n) => n.includes(`"${id}"`))));
+  // the hub: values by type, never a secret one; the agent gets them with its plugin state
+  const st = memStorage(), sockets = [];
+  const ctx = { storage: st, getWebSockets: () => sockets.filter((w) => !w.closed), acceptWebSocket: (w) => sockets.push(w), waitUntil: () => {} };
+  const h = new AcpHub(ctx, { DB: { prepare: () => ({ bind: () => ({ first: async () => null, run: async () => {}, all: async () => ({ results: [] }) }) }) } });
+  const socket = (tag) => { const w = { sent: [], closed: null, att: structuredClone(tag), serializeAttachment(a) { this.att = structuredClone(a); }, deserializeAttachment() { return this.att; }, send(d) { this.sent.push(JSON.parse(d)); }, close(code) { this.closed ??= { code }; } }; sockets.push(w); return w; };
+  const v = socket({ kind: 'view', id: 'v1', uid: 'u1', at: Date.now() }), v2 = socket({ kind: 'view', id: 'v2', uid: 'u1', at: Date.now() });
+  const say = async (m) => { await h.webSocketMessage(v, JSON.stringify(m)); return v.sent.find((x) => x.rid === m.rid); };
+  assert.equal((await say({ type: 'plugin', op: 'install', rid: 'i', manifest: base6g({ settings: S.map((s) => ({ ...s })) }) })).ok, true);
+  assert.equal((await say({ type: 'plugin', op: 'setting', rid: 'a', plugin: 'look', id: 'grid', value: 64 })).ok, true);
+  assert.equal((await say({ type: 'plugin', op: 'setting', rid: 'b', plugin: 'look', id: 'grid', value: 4 })).ok, false, 'out of range');
+  assert.equal((await say({ type: 'plugin', op: 'setting', rid: 'c', plugin: 'look', id: 'style', value: 'other' })).ok, false, 'not an option');
+  assert.equal((await say({ type: 'plugin', op: 'setting', rid: 'd', plugin: 'look', id: 'token', value: 'sk-1' })).ok, false, 'a secret one is refused');
+  assert.equal((await say({ type: 'plugin', op: 'setting', rid: 'e', plugin: 'look', id: 'strict', value: true })).ok, true);
+  assert.deepEqual(v2.sent.filter((m) => m.type === 'plugins').at(-1).settings, { look: { grid: 64, strict: true } }, 'another browser hears them');
+  assert.ok(!JSON.stringify([...st.data.values()]).includes('sk-1'));
+  assert.equal((await say({ type: 'plugin', op: 'setting', rid: 'f', plugin: 'look', id: 'grid', value: null })).ok, true, 'back to the default');
+  const plugin = (await h.pluginState()).plugins.find((p) => p.id === 'look');
+  const ap = P.agentPlugins([plugin], [], 'f', null, '', { look: { strict: true } });
+  assert.deepEqual(ap.settings, { look: { grid: 8, style: 'smooth', strict: true, prefix: 'hc-' } }, 'defaults filled in; no secret one');
+  // the layout follows the account; a bad one is refused; null hands it back
+  assert.equal((await say({ type: 'plugin', op: 'prefs', rid: 'l1', layout: { rail: { order: ['mcp'], hidden: ['plan'], collapsed: [] }, side: { order: ['sessions'] } } })).ok, true);
+  assert.deepEqual(v2.sent.filter((m) => m.type === 'plugins').at(-1).prefs.layout.rail.hidden, ['plan']);
+  assert.equal((await say({ type: 'plugin', op: 'prefs', rid: 'l2', layout: { rail: { order: ['<b>'] } } })).ok, false);
+  assert.equal((await say({ type: 'plugin', op: 'prefs', rid: 'l3', layout: null })).ok, true);
+  assert.equal(v2.sent.filter((m) => m.type === 'plugins').at(-1).prefs.layout, undefined);
+  // uninstalled: its values go
+  await say({ type: 'plugin', op: 'setting', rid: 'g', plugin: 'look', id: 'strict', value: true });
+  await say({ type: 'plugin', op: 'uninstall', rid: 'u', plugin: 'look' });
+  assert.deepEqual(v2.sent.filter((m) => m.type === 'plugins').at(-1).settings, {});
+});
+
+test('6g on the computer: hooks, tool servers and extension modules get the settings; a secret one only from this computer; a change restarts a module', async () => {
+  const { BridgeCore } = await import('../acp-bridge/core.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'hc-set-')), game = mkdtempSync(join(tmpdir(), 'hc-game-'));
+  const dir = join(home, '.hearthcade', 'plugins', 'set-demo');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'hearthcade-plugin.json'), JSON.stringify({ kind: 'hearthcade-plugin', v: 1, id: 'set-demo', name: 'Set demo', version: '1.0.0', permissions: ['extensions:local', 'hooks:local', 'mcp:local'], contributes: {
+    extensions: [{ id: 'main', module: './ext.mjs' }],
+    hooks: [{ on: 'task.approved', kind: 'check', name: 'show', command: 'node', args: ['-e', 'process.stdout.write(process.env.HEARTHCADE_SETTINGS)'] }],
+    mcpServers: { tools: { command: 'node', args: ['./server.mjs'] } },
+    settings: [{ id: 'grid', type: 'number', title: 'Grid', default: 8 }, { id: 'token', type: 'text', secret: true, title: 'Token' }],
+  } }));
+  writeFileSync(join(dir, 'ext.mjs'), `export default function (hc) { hc.registerCommand({ name: 'show', run: async () => JSON.stringify(hc.settings) }); }\n`);
+  writeFileSync(join(dir, 'server.mjs'), '');
+  const lp = new L.LocalPlugins({ home });
+  lp.trust('set-demo', ['extensions main', 'hooks show', 'mcpServers tools']);
+  lp.setSecretSetting('set-demo', 'token', 'sk-local');
+  lp.setSecretSetting('set-demo', 'nope', 'x');
+  assert.deepEqual(lp.settingsFor('set-demo', { 'set-demo': { grid: 16, token: 'from-hub' } }), { grid: 16, token: 'sk-local' }, 'a secret one comes from this computer only');
+  // the terminal: only a declared secret one
+  const said = [];
+  assert.equal(await L.pluginCli(['setting', 'set-demo', 'grid'], { home, say: (x) => said.push(x) }), 1);
+  assert.match(said.join('\n'), /not a secret setting/);
+  const sent = [];
+  const core = new BridgeCore({ agent: { id: 'a', name: 'A', command: 'x' }, cwd: game, plugins: lp, send: (m) => sent.push(m) });
+  try {
+    core.onView({ type: 'team_state', plugins: { off: [], remote: [], views: [], settings: { 'set-demo': { grid: 16 } } } });
+    await until(() => core.ext?.list()[0]?.status === 'running');
+    await core.onView({ type: 'plugin_command', from: 'p1', id: 1, plugin: 'set-demo', name: 'show', input: '' });
+    assert.deepEqual(JSON.parse(sent.at(-1).text), { grid: 16, token: 'sk-local' });
+    const c = await core.runChecks('task.approved', { task: { id: 't' } });
+    assert.deepEqual(JSON.parse(c[0].output), { grid: 16, token: 'sk-local' });
+    const srv = lp.mcpServers({ folder: game, settings: core.pluginSettingsOf }).find((s) => s.name.endsWith('tools'));
+    assert.deepEqual(JSON.parse(srv.env.find((e) => e.name === 'HEARTHCADE_SETTINGS').value), { grid: 16, token: 'sk-local' });
+    // the creator changes a value: the module starts again with it
+    core.onView({ type: 'team_state', plugins: { off: [], remote: [], views: [], settings: { 'set-demo': { grid: 32 } } } });
+    await until(() => core.ext?.list()[0]?.status === 'running');
+    await core.onView({ type: 'plugin_command', from: 'p1', id: 2, plugin: 'set-demo', name: 'show', input: '' });
+    assert.equal(JSON.parse(sent.at(-1).text).grid, 32);
+  } finally { core.ext?.stop(); }
+  assert.ok(lp.remove('set-demo'));
+  assert.equal(lp.readTrust().settings['set-demo'], undefined, 'removed: its secret settings go');
+});

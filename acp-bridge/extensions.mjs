@@ -20,7 +20,8 @@ export class Extensions {
    * `lp`: LocalPlugins. `folder`: the game folder (HEARTHCADE_FOLDER). `log(text)`: the bridge's log. `onChange()`: an
    * extension's state, commands or a view changed (the pages are told). `fork`: for tests.
    */
-  constructor({ lp, folder, log = () => {}, onChange = () => {}, onView = () => {}, fork = nodeFork, backoff = 1000 }) {
+  constructor({ lp, folder, log = () => {}, onChange = () => {}, onView = () => {}, fork = nodeFork, backoff = 1000, settings = () => ({}) }) {
+    this.settings = settings;
     this.lp = lp; this.folder = folder || ''; this.log = log; this.onChange = onChange; this.onView = onView; this.fork = fork; this.backoff = backoff;
     this.running = new Map();   // "<plugin> <name>" → extension
     this.off = [];
@@ -37,10 +38,11 @@ export class Extensions {
     const keys = new Set(want.map((w) => `${w.plugin} ${w.name}`));
     for (const [k, x] of this.running) if (!keys.has(k)) this.stopOne(x, true);
     for (const w of want) {
-      const k = `${w.plugin} ${w.name}`, cur = this.running.get(k);
-      if (cur && cur.hash === w.hash) continue;
+      // its settings as it gets them (hc.settings): a change starts it again with the new ones
+      const k = `${w.plugin} ${w.name}`, cur = this.running.get(k), settings = JSON.stringify(this.settings(w.plugin) || {});
+      if (cur && cur.hash === w.hash && cur.settings === settings) continue;
       if (cur) this.stopOne(cur, true);
-      this.startOne({ ...w, key: k, restarts: 0, logs: [], views: new Map(), commands: [], tools: [], events: [], status: 'starting', error: '', calls: new Map() });
+      this.startOne({ ...w, key: k, settings, restarts: 0, logs: [], views: new Map(), commands: [], tools: [], events: [], status: 'starting', error: '', calls: new Map() });
     }
   }
 
@@ -52,7 +54,7 @@ export class Extensions {
     try {
       child = this.fork(EXTENSION_HOST, [x.module], {
         cwd: x.dir, stdio: ['ignore', 'pipe', 'pipe', 'ipc'], serialization: 'json', windowsHide: true,
-        env: { ...process.env, HEARTHCADE_PLUGIN: x.plugin, HEARTHCADE_FOLDER: this.folder },
+        env: { ...process.env, HEARTHCADE_PLUGIN: x.plugin, HEARTHCADE_FOLDER: this.folder, HEARTHCADE_SETTINGS: x.settings || '{}' },
       });
     } catch (e) { return this.failed(x, `It could not start: ${e?.message || e}`); }
     x.child = child;

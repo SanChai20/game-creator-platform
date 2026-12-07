@@ -202,6 +202,25 @@ creator's normal confirmation (section 10), after which the installed copy runs 
 - Hashes are the same on every system: paths with `/`, and text files hashed with LF line endings (`contentHash`).
 - Plugins in development (`.hearthcade/plugins/` in a game folder) stay with the folder and are never uploaded.
 
+## Phase 6g: appearance, layout and settings (live, bridge 2.22.0)
+
+- Themes: besides the six colours, `surface`, `sunk`, `text`, `text2` and their night forms, scoped to the workbench. A
+  text colour is kept only with its surface, at a contrast of at least 4.5 (`cleanColors`). And three steps, each one
+  of three fixed values: `radius` (sharp, default, round), `fontSize` (small, default, large) and `density` (compact,
+  default, comfortable), drawn by `.pt-radius-*`, `.pt-fs-*` and `.pt-dense-*` in `workbench.css`. No CSS from a
+  plugin, ever.
+- Layout (`contributes.layout`, no permission, switchable as the entry `layout`): the right rail's sections (board,
+  team, plan, env, views, sidelinks, mcp, plugins) in an order, hidden or folded by default, and the left rail's groups
+  (agents, sessions) in an order. Plugins can never be hidden. The creator's own arrangement, made in Plugins >
+  Settings, is kept in the account (`prefs` op, `layout`; null hands it back) and wins over the first plugin's on
+  here (`layoutFor`). A fold clicked on a section's heading is kept in that browser only.
+- Settings (`contributes.settings`, up to 20, no permission): toggle, select, number or text, with a default the
+  checker makes fit. Shown in Plugins > Settings; values kept in the account (`plg-settings`, op `setting`, checked
+  with `cleanSettingValue`) and sent to each agent's bridge with its plugin state. Hooks and tool servers get them as
+  JSON in `HEARTHCADE_SETTINGS`, extension modules as `hc.settings` (a change restarts the module). A setting marked
+  `secret` (text only) is never accepted by the hub: it is set on each computer with
+  `hearthcade-acp plugin setting <plugin> <id>` and kept in that computer's `plugins.json`.
+
 ## Not yet: a plugin's own side panel (design note)
 
 A plugin that needs its own interface would get a side panel: an iframe served from a separate origin (as games are),

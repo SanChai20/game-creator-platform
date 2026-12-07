@@ -36,14 +36,21 @@ export const EVENT_KINDS = {
 export const defaultKind = (event) => (EVENT_KINDS[event]?.includes('check') ? 'check' : EVENT_KINDS[event]?.[0]);
 const NAME = /^[A-Za-z0-9_-]{1,64}$/;
 
+/** The settings the bridge passed (HEARTHCADE_SETTINGS), or none. */
+export function readSettings(env = process.env) {
+  try { const v = JSON.parse(env.HEARTHCADE_SETTINGS || '{}'); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch { return {}; }
+}
 /** The `hc` a module gets. `send` reports to whoever started this process; `folder` is the game folder. */
-export function makeApi({ plugin, folder, send }) {
+export function makeApi({ plugin, folder, send, settings = readSettings() }) {
   const handlers = new Map(), tools = new Map(), commands = new Map(), views = new Map();
   const stateFile = join(folder || process.cwd(), '.hearthcade', 'plugin-state', `${plugin}.json`);
   const readState = () => { try { return JSON.parse(readFileSync(stateFile, 'utf8')) || {}; } catch { return {}; } };
   const log = (level) => (...a) => send({ type: 'log', level, text: a.map((x) => (typeof x === 'string' ? x : (() => { try { return JSON.stringify(x); } catch { return String(x); } })())).join(' ').slice(0, 2000) });
   const hc = {
     plugin, folder,
+    /** The plugin's settings (design 14.3): the account's values, and its secret ones set on this computer. Read only;
+     *  a change starts the module again with the new values. */
+    settings: Object.freeze({ ...settings }),
     on(event, fn, o = {}) {
       const kind = o?.kind ?? defaultKind(event);
       if (!EVENT_KINDS[event]) throw new Error(`hc.on: no event "${event}". The events: ${Object.keys(EVENT_KINDS).join(', ')}.`);
