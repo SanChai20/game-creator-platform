@@ -627,7 +627,9 @@ export class BridgeCore {
     const settings = {};
     if (x?.settings && typeof x.settings === 'object') for (const [id, v] of Object.entries(x.settings).slice(0, 60)) if (v && typeof v === 'object' && !Array.isArray(v)) settings[id] = Object.fromEntries(Object.entries(v).filter(([, y]) => ['boolean', 'number', 'string'].includes(typeof y)).slice(0, 20));
     const changed = !this.pluginStateSeen || JSON.stringify(off) !== JSON.stringify(this.pluginState.off) || JSON.stringify(settings) !== JSON.stringify(this.pluginState.settings || {});
-    this.pluginState = { off, remote, views, settings };
+    // the workbench's features switched off here (their official plugins), by name
+    const featuresOff = Array.isArray(x?.featuresOff) ? x.featuresOff.filter((f) => typeof f === 'string' && /^[a-z]{1,20}$/.test(f)).slice(0, 20) : [];
+    this.pluginState = { off, remote, views, settings, featuresOff };
     this.pluginStateSeen = true;
     // the extension modules start once the hub said what is switched off here, and follow each change of it
     if (changed) this.extHost()?.sync(off);
@@ -685,6 +687,8 @@ export class BridgeCore {
     } catch (e) { reply(false, { error: String(e?.message || e).slice(0, 300) }); }
   }
   /** The extension modules of this computer's plugins (extensions.mjs), made when first needed. */
+  /** Whether a feature of the workbench is switched off here (its official plugin), as the hub said. */
+  featureOff(f) { return !!this.pluginState.featuresOff?.includes(f); }
   /** A plugin's settings as its hooks, tool servers and extension modules get them (plugins.mjs settingsFor). */
   pluginSettingsOf = (id) => { try { return this.plugins?.settingsFor ? this.plugins.settingsFor(id, this.pluginState.settings) : {}; } catch { return {}; } };
   extHost() {
@@ -770,6 +774,7 @@ export class BridgeCore {
   async mcpOp(m, from) {
     const reply = (ok, error, more) => this.send({ type: 'mcp_result', to: from, id: m.id ?? null, ok, ...(error ? { error } : {}), ...(more || {}) });
     if (!this.userMcp) return reply(false, 'This agent takes no MCP servers from the workbench.');
+    if (this.featureOff('mcp')) return reply(false, 'The MCP plugin is off in this folder: the workbench does not manage MCP servers here.');
     // signing in to a server that asks for OAuth (oauth.mjs): the bridge starts it and answers with the address to
     // open; the page brings back the code the browser returned with
     if (m.op === 'oauth_start' || m.op === 'oauth_finish' || m.op === 'oauth_signout') {
@@ -825,7 +830,7 @@ export class BridgeCore {
     add(TEAM_SERVER, this.teamMcp);
     // the creator's own, from this computer's file: never under a name of the two above, and one broken file never
     // stops a session from starting
-    if (this.userMcp) try { for (const x of this.userMcp.forAgent(caps)) if (!MCP_RESERVED.has(x.name.toLowerCase())) servers.push(x); } catch (e) { this.log('bridge', `The MCP servers of ${this.userMcp.file} were left out: ${e?.message || e}`); }
+    if (this.userMcp && !this.featureOff('mcp')) try { for (const x of this.userMcp.forAgent(caps)) if (!MCP_RESERVED.has(x.name.toLowerCase())) servers.push(x); } catch (e) { this.log('bridge', `The MCP servers of ${this.userMcp.file} were left out: ${e?.message || e}`); }
     // the plugins' tools: confirmed commands of this computer and the account's remote servers, under their plugin's
     // prefix; never a name taken already, and never past the most an agent gets
     if (this.plugins) try {

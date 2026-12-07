@@ -17,6 +17,7 @@ import STUDIO_MANIFEST from '../../../plugins/hearthcade-studio/hearthcade-plugi
 import PUBLISHING_MANIFEST from '../../../plugins/hearthcade-publishing/hearthcade-plugin.json';
 import THEMES_MANIFEST from '../../../plugins/hearthcade-themes/hearthcade-plugin.json';
 import PLAN_P from '../../../plugins/hearthcade-plan/hearthcade-plugin.json';
+import MCP_P from '../../../plugins/hearthcade-mcp/hearthcade-plugin.json';
 import TEAM_MANIFEST from '../../../plugins/hearthcade-team/hearthcade-plugin.json';
 import { setAccountLayout, setPluginSetting, usePanelLayout, type PluginLayout, type PluginSetting, useWorkbench, pluginView, onViewPush, setAccountTheme, answerBundle, type LibraryPending, setDevMode, devModeIn, placeOf, checkPlugin, decideProposal, installPlugin, switchPlugin, uninstallPlugin, type PluginProposal, usePluginContributions, usePlugins, type BridgeState, type ExtensionInfo, type ManifestDiff, type Plugin, type PluginCheck } from './store';
 import { cleanCard, featureOn, RAIL_OWNER, isOn, templateEntry, txt as txtOf, type Card as PluginCardData, type Contributions, type Permission, type Txt } from '../../../src/acp-plugin-core';
@@ -33,6 +34,7 @@ export const tx = (x: Txt | null | undefined) => txtOf(x, getLang());
  *  and what each is for in the creator's language (a manifest's description has one language). */
 const BUILTIN_FILES: Record<string, unknown> = { 'hearthcade-studio': STUDIO_MANIFEST, 'hearthcade-publishing': PUBLISHING_MANIFEST, 'hearthcade-themes': THEMES_MANIFEST, 'hearthcade-team': TEAM_MANIFEST, 'hearthcade-plan': PLAN_P };
 const BUILTIN_TEXT = (): Record<string, string> => ({
+  'hearthcade-mcp': t('Lets you manage each agent\'s MCP servers from the workbench: the MCP servers section in the side panel, the server list and editor, and signing in to servers. Off for a folder or your account, agents there get no servers from the workbench\'s list; what an agent is set up with on its own computer still applies.', '在工作台里管理每个智能体的 MCP 服务器：侧边面板里的「MCP 服务器」区块、服务器列表和编辑器，以及登录服务器。对某个文件夹或整个账户关闭后，那里的智能体不会从工作台的列表拿到服务器，智能体在自己电脑上的配置照常生效。'),
   'hearthcade-plan': t('Shows the steps the agent plans and how far it is: the Plan section in the side panel and the plan bar above the conversation. Off for a folder or your account, the plan is not shown there.', '显示智能体计划的步骤和进度：侧边面板里的「计划」区块，以及对话上方的计划条。对某个文件夹或整个账户关闭后，那里不再显示计划。'),
   'hearthcade-team': t('Agents in one folder work as a team: one leads, the others are members, with tasks, consults, the studio board, recruiting, team templates and the team panels. Off for a folder or your account, the agents there are flat: each one is used on its own.', '同一文件夹里的智能体组成团队：一个主导，其余是成员，带任务、讨论、工作室看板、招募、团队模板和团队面板。对某个文件夹或整个账户关闭后，那里的智能体平铺显示，各自独立使用。'),
   'hearthcade-studio': t('The roles of a small game studio to start a member from: a producer for the lead, and a programmer, artist, game designer, sound designer, writer, tester and code reviewer.', '小型游戏工作室的角色，成员可以从中选一个作为起点：给主导的制作人，以及玩法程序、美术、数值策划、音效、文案、测试和代码审查。'),
@@ -74,6 +76,7 @@ const KIND_TEXT = (): Record<string, string> => ({
   layout: t('Layout', '布局'), settings: t('Settings', '设置'), features: t('Workbench features', '工作台功能'),
 });
 const FEATURE_TEXT = (): Record<string, [string, string]> => ({
+  mcp: [t('MCP servers', 'MCP 服务器'), t('The MCP servers section, the server list and editor, and the servers agents get from it.', '「MCP 服务器」区块、服务器列表和编辑器，以及智能体从中拿到的服务器。')],
   plan: [t('The agent\'s plan', '智能体的计划'), t('The Plan section in the side panel and the plan bar above the conversation.', '侧边面板里的「计划」区块和对话上方的计划条。')],
   team: [t('Teams: lead and members', '团队：主导与成员'), t('One agent leads, the others are members: tasks, consults, the studio board, recruiting, team templates and the team panels. Off, the agents here are flat and each is used on its own.', '一个智能体主导，其余是成员：任务、讨论、工作室看板、招募、团队模板和团队面板。关闭后，这里的智能体平铺，各自独立使用。')],
 });

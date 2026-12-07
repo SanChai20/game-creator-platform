@@ -191,7 +191,7 @@ test('the hub: check, install, switch, board, apply a plugin template, briefing 
   r = await say({ type: 'plugin', op: 'install', rid: 'p3', manifest: manifest(), from: 'https://example.com/hearthcade-plugin.json' });
   assert.equal(r.ok, true);
   assert.equal(r.plugin.from, 'https://example.com/hearthcade-plugin.json');
-  assert.deepEqual(view.sent.find((x) => x.type === 'plugins').plugins.map((x) => x.id), ['hearthcade-studio', 'hearthcade-publishing', 'hearthcade-themes', 'hearthcade-team', 'hearthcade-plan', 'pixel-studio'], 'every page hears the list');
+  assert.deepEqual(view.sent.find((x) => x.type === 'plugins').plugins.map((x) => x.id), ['hearthcade-studio', 'hearthcade-publishing', 'hearthcade-themes', 'hearthcade-team', 'hearthcade-plan', 'hearthcade-mcp', 'pixel-studio'], 'every page hears the list');
   // the agents of the folder hear the briefing with their team state, and nothing else of the plugin
   const lead = b1.sent.filter((x) => x.type === 'team_state').at(-1);
   assert.equal(lead.guidance[0].text, 'Keep every sprite on the 32 px grid.');
@@ -775,7 +775,7 @@ test('5a, the hub: the platform plugin is every account\'s, first, outside the l
   const say = async (m) => { view.sent.length = 0; await h.webSocketMessage(view, JSON.stringify(m)); return view.sent.find((x) => x.type === 'plugin_reply'); };
   let r = await say({ type: 'plugin', op: 'list', rid: 'l' });
   const first = view.sent.find((x) => x.type === 'plugins').plugins;
-  assert.deepEqual(first.map((p) => [p.id, p.source]), [['hearthcade-studio', 'builtin'], ['hearthcade-publishing', 'builtin'], ['hearthcade-themes', 'builtin'], ['hearthcade-team', 'builtin'], ['hearthcade-plan', 'builtin']]);
+  assert.deepEqual(first.map((p) => [p.id, p.source]), [['hearthcade-studio', 'builtin'], ['hearthcade-publishing', 'builtin'], ['hearthcade-themes', 'builtin'], ['hearthcade-team', 'builtin'], ['hearthcade-plan', 'builtin'], ['hearthcade-mcp', 'builtin']]);
   assert.ok(![...st.data.keys()].some((k) => k.startsWith('plg:')), 'not stored');
   // never removed, by a page or by a manifest that takes its id
   r = await say({ type: 'plugin', op: 'uninstall', rid: 'u', plugin: 'hearthcade-studio' });
@@ -1551,4 +1551,21 @@ test('migration: every official plugin that carries a feature is the platform\'s
     assert.equal(P.featureOn(BUILTIN_PLUGINS, [{ plugin: p.id, entry: null, place: null, on: false }], 'f', p.contributes.features[0]), false);
   }
   assert.ok(carriers.some((p) => p.id === 'hearthcade-plan'));
+});
+
+test('migration stage 4: with hearthcade-mcp off, the agent\'s computer gets no servers from the workbench\'s list and refuses to change it', async () => {
+  const { BUILTIN_PLUGINS } = await import('../src/acp-builtin-plugins.ts');
+  const off = [{ plugin: 'hearthcade-mcp', entry: null, place: 'f', on: false }];
+  assert.deepEqual(P.agentPlugins(BUILTIN_PLUGINS, off, 'f', null).featuresOff, ['mcp']);
+  assert.deepEqual(P.agentPlugins(BUILTIN_PLUGINS, off, 'g', null).featuresOff, []);
+  const { BridgeCore } = await import('../acp-bridge/core.mjs');
+  const sent = [];
+  const userMcp = { file: 'x', key: 'a', view: () => ({ servers: [] }), forAgent: () => [{ name: 'mine', command: 'node', args: [], env: [] }], apply: () => {} };
+  const core = new BridgeCore({ agent: { id: 'a', name: 'A', command: 'x' }, cwd: '/tmp', userMcp, send: (m) => sent.push(m) });
+  core.onView({ type: 'team_state', plugins: { off: [], remote: [], views: [], featuresOff: ['mcp'] } });
+  assert.equal(core.featureOff('mcp'), true);
+  await core.onView({ type: 'mcp', from: 'p', id: 1, op: 'list' });
+  assert.match(JSON.stringify(sent.at(-1)), /MCP plugin is off/);
+  core.onView({ type: 'team_state', plugins: { off: [], remote: [], views: [], featuresOff: [] } });
+  assert.equal(core.featureOff('mcp'), false);
 });

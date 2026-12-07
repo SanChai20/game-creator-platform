@@ -2246,7 +2246,7 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
   const { plan, planStale } = useMemo(() => folded(entries), [entries, entries.length, transcriptRev(entries)]);
   const loading = isRestoring(b, s);
   const [mcpOpen, setMcpOpen] = useState(false), [plgOpen, setPlgOpen] = useState(false);
-  const place = placeOf(b), plgMcp = usePluginMcp(place), env = useRef<HTMLElement>(null);
+  const place = placeOf(b), plgMcp = usePluginMcp(place), env = useRef<HTMLElement>(null), mcpOn = useFeature(place, 'mcp');
   // plugin views (design 12.4): fetched from this agent's computer; "task" views again when the team's tasks change
   const [sideView, setSideView] = useState<PluginViewDecl | null>(null);
   // the sections in the order the layout gives (plugins 6g), hidden or folded as it says; a fold the creator clicks here
@@ -2268,7 +2268,7 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
   });
   return (
     <>
-    {mcpOpen && <SidePanel title={t('MCP servers of {agent}', '{agent} 的 MCP 服务器', { agent: agentTitle(b) })} onClose={() => setMcpOpen(false)}><McpEditor b={b} /></SidePanel>}
+    {mcpOpen && mcpOn && <SidePanel title={t('MCP servers of {agent}', '{agent} 的 MCP 服务器', { agent: agentTitle(b) })} onClose={() => setMcpOpen(false)}><McpEditor b={b} /></SidePanel>}
     {sideView && <SidePanel title={sideViewTitle(sideView)} onClose={() => setSideView(null)}><SideViewBody b={b.info.id} v={sideView} rev={rev} onAction={putInComposer} /></SidePanel>}
     {plgOpen && <SidePanel title={t('Plugins', '插件')} onClose={() => setPlgOpen(false)}><PluginManager place={placeOf(b)} folder={base(b.info.cwd || b.cwd || '')} member={tm?.me.key ?? null} b={b} /></SidePanel>}
     <div className="wb-rail-h wb-head"><span className="wb-side-t">{t('This session', '本会话')}</span><button className="wb-tog on" onClick={onClose} title={t('Hide plan, files and agent', '隐藏计划、文件与智能体')} aria-label={t('Hide plan, files and agent', '隐藏计划、文件与智能体')}><PanelIcon side="right" /></button></div>
