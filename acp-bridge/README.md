@@ -38,6 +38,9 @@ Needs Node.js 22 or newer. The first run shows a code to approve in the console;
   `hc.registerTool` (served to agents by `extension-host.mjs --mcp <module>`), `hc.registerCommand` (the / menu fills
   the message box), `hc.setView` (views declared with `"extension"`) and `hc.state` (64 KB in the game folder). Started
   again when it stops, at most 3 times. The page asks for a command by plugin and name (`plugin_command`), never code.
+- Development mode (from 2.20.0): turned on only by a page (`dev_mode`), for this folder and session; the plugins in
+  `<folder>/.hearthcade/plugins/` run as they are and reload on change (`plugins_dev` tells the hub, without
+  commands). Agent tools `plugin_scaffold`, `plugin_reload`, `plugin_logs`.
 - Plugin views (from 2.17.0, `views.mjs`): a page asks for a view by plugin and view id (`plugin_view`); the bridge
   calls the tool the hub listed for it on the plugin's own server, as agents get it, and answers with the card it
   returned. A minimal MCP client (stdio and streamable http), 20 s per call.

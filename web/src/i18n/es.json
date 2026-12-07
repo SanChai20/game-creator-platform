@@ -5317,5 +5317,11 @@
   "Runs on the computer of each agent; its tools, / commands and views show where those do": "Se ejecuta en el ordenador de cada agente; sus herramientas, comandos / y vistas aparecen en su sitio",
   "{n} tools": "{n} herramientas",
   "{n} commands": "{n} comandos",
-  "Extension modules need the bridge 2.19.0 or later on {host}.": "Las extensiones necesitan el puente 2.19.0 o posterior en {host}."
+  "Extension modules need the bridge 2.19.0 or later on {host}.": "Las extensiones necesitan el puente 2.19.0 o posterior en {host}.",
+  "Plugins in .hearthcade/plugins run as they are. Turn it off in Plugins.": "Los plugins de .hearthcade/plugins se ejecutan tal cual. Desactívalo en Plugins.",
+  "Development mode": "Modo de desarrollo",
+  "In development": "En desarrollo",
+  "Plugins in {folder}/.hearthcade/plugins run as they are and reload on each change, without asking. Turn it off when you are done.": "Los plugins de {folder}/.hearthcade/plugins se ejecutan tal cual y se recargan con cada cambio, sin preguntar. Desactívalo al terminar.",
+  "For writing plugins: runs the plugins in {folder}/.hearthcade/plugins as they are, in this folder only, until you turn it off or the agents stop.": "Para escribir plugins: ejecuta tal cual los plugins de {folder}/.hearthcade/plugins, solo en esta carpeta, hasta que lo desactives o se detengan los agentes.",
+  "Needs the bridge 2.20.0 or later.": "Necesita el puente 2.20.0 o posterior."
 }

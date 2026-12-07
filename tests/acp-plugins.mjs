@@ -558,7 +558,7 @@ test('a draft: read from .hearthcade/plugin-drafts/<id>/ only, plain files only,
   writeFileSync(join(dir, 'notes', 'a.md'), 'two');
   assert.notEqual(L.readDraft(cwd, 'playtest-kit').hash, d.hash, 'any file edited: another hash');
   assert.match(L.readDraft(cwd, '../x').error, /lower-case/);
-  assert.match(L.readDraft(cwd, 'nope').error, /no draft/);
+  assert.match(L.readDraft(cwd, 'nope').error, /no plugin at/);
   symlinkSync('/etc/hostname', join(dir, 'link'));
   assert.match(L.readDraft(cwd, 'playtest-kit').error, /is a link/);
   rmSync(join(dir, 'link'));
@@ -1163,4 +1163,71 @@ test('6d, the bridge: hooks and extensions together, a view drawn by an extensio
     core.onView({ type: 'team_state', plugins: { off: ['ext-demo extensions main'], remote: [], views: [] } });
     assert.deepEqual(core.ext.list(), []);
   } finally { core.ext?.stop(); }
+});
+
+// ----- phase 6e: the development loop ----------------------------------------------------------------------------------
+test('6e: plugins in .hearthcade/plugins run only in development mode, which only a page turns on; a change reloads; the hub shows them in that folder only', async () => {
+  const { BridgeCore } = await import('../acp-bridge/core.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'hc-dev-')), game = mkdtempSync(join(tmpdir(), 'hc-game-'));
+  const lp = new L.LocalPlugins({ home });
+  // the minimal example ships with the bridge and passes the hub's check as written
+  const sc = L.scaffold(game, 'my-tool', { name: 'My tool' });
+  assert.deepEqual(sc.files, ['.hearthcade/plugins/my-tool/hearthcade-plugin.json', '.hearthcade/plugins/my-tool/extension.mjs']);
+  assert.match(L.scaffold(game, 'my-tool').error, /exists already/);
+  assert.match(L.scaffold(game, 'hearthcade-x').error, /hearthcade-/);
+  const d = L.readDraft(game, 'my-tool');
+  assert.equal(d.at, '.hearthcade/plugins/my-tool');
+  const r = P.cleanManifest(d.manifest);
+  assert.ok(!('error' in r) && !r.notes.length, 'the scaffold installs as written');
+  assert.deepEqual(d.commands, [{ entry: 'extensions main', command: 'node', args: ['./extension.mjs'] }]);
+  assert.ok(!L.SCAFFOLD_MODULE.match(/require\(|child_process|\bsh\b|\.bat|\\\\/), 'cross-platform: node modules and node:path only');
+
+  const sent = [];
+  const core = new BridgeCore({ agent: { id: 'a', name: 'A', command: 'x' }, cwd: game, plugins: lp, send: (m) => sent.push(m) });
+  try {
+    assert.deepEqual(lp.all(), [], 'off: the folder\'s plugins are not read');
+    // the hub's own messages carry no `from`: they cannot turn it on
+    await core.onView({ type: 'dev_mode', on: true });
+    assert.ok(!core.devMode && !lp.devFolder);
+    // an agent's tool cannot either
+    const team = new B.TeamAgent(core); core.team = team; team.callTool = (n, a) => team.tool(n, a);
+    assert.match(await team.callTool('plugin_reload', {}), /Development mode is off/);
+    // the creator, on the page
+    await core.onView({ type: 'dev_mode', from: 'page1', on: true });
+    assert.equal(core.devMode, true);
+    assert.equal(core.state().devMode, true);
+    await until(() => core.ext?.list()[0]?.status === 'running');
+    assert.deepEqual(lp.all().map((m) => [m.id, m.dev, m.entries.every((e) => e.trusted)]), [['my-tool', true, true]]);
+    assert.deepEqual(lp.report(), [], 'never reported as installed on the account');
+    const dev = sent.filter((m) => m.type === 'plugins_dev').at(-1);
+    assert.equal(dev.on, true);
+    assert.equal(dev.plugins[0].manifest.id, 'my-tool');
+    assert.ok(!JSON.stringify(dev).includes(process.execPath), 'no command leaves');
+    assert.ok(lp.mcpServers({ folder: game, hasTools: (p, n) => core.ext.hasTools(p, n) }).some((s) => s.name === 'my-tool_main'));
+    const reload = await team.callTool('plugin_reload', {});
+    assert.match(reload, /my-tool 0\.1\.0: loaded; extension main running/);
+    // a change reloads by itself: the extension restarts with the new code
+    writeFileSync(join(game, '.hearthcade/plugins/my-tool/extension.mjs'), L.SCAFFOLD_MODULE.replace("'Review this: '", "'Look at: '"));
+    let text = '';
+    for (let i = 0; i < 80 && !text.startsWith('Look'); i++) { try { text = await core.ext.command('my-tool', 'review', 'x'); } catch { /* restarting */ } await new Promise((res) => setTimeout(res, 100)); }
+    assert.equal(text, 'Look at: x');
+    assert.match(await team.callTool('plugin_logs', { id: 'my-tool' }), /extension main: running/);
+    // off: it stops, and the hub hears there is none
+    await core.onView({ type: 'dev_mode', from: 'page1', on: false });
+    assert.equal(core.devMode, false);
+    assert.deepEqual(core.ext.list(), []);
+    assert.deepEqual(sent.filter((m) => m.type === 'plugins_dev').at(-1), { type: 'plugins_dev', on: false, plugins: [] });
+  } finally { core.stop(); }
+
+  // the hub: a plugin in development is on in its folder only, and stands for the plugin with its id there
+  const acct = P.cleanManifest(d.manifest, { source: 'web' }).plugin;
+  const devp = { ...P.cleanManifest({ ...d.manifest, name: 'My tool (dev)' }, { source: 'dev' }).plugin, devPlace: 'L|/g' };
+  const plugins = [acct, devp];
+  assert.deepEqual(P.enabledHere(plugins, [], 'L|/g').map((p) => p.name), ['My tool (dev)']);
+  assert.deepEqual(P.enabledHere(plugins, [], 'L|/other').map((p) => p.name), ['My tool']);
+  assert.deepEqual(P.enabledHere([devp], [], null), [], 'never on for the account as a whole');
+  const off = [{ plugin: 'my-tool', entry: null, place: null, on: false }];
+  assert.deepEqual(P.enabledHere(plugins, off, 'L|/g').map((p) => p.name), ['My tool (dev)'], 'switches do not turn it off: development mode does');
+  assert.ok(!P.agentPlugins(plugins, [], 'L|/g', 'k').off.includes('my-tool extensions main'), 'its extension is on for the folder\'s agents');
+  assert.ok(P.agentPlugins([devp], [], 'L|/other', 'k').off.length === 0, 'another folder\'s plugin in development says nothing elsewhere');
 });

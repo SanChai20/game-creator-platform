@@ -192,7 +192,9 @@ export class LocalPlugins {
     let ids = [];
     try { ids = readdirSync(this.dir, { withFileTypes: true }).filter((d) => d.isDirectory() && ID.test(d.name)).map((d) => d.name).sort(); } catch { /* none */ }
     const t = this.readTrust();
-    return ids.map((id) => this.read(id)).filter(Boolean).map((m) => {
+    // in development mode, the folder's own plugins (devPlugins) come too, and take the place of one with their id
+    const dev = this.devPlugins();
+    const own = ids.filter((id) => !dev.some((d) => d.id === id)).map((id) => this.read(id)).filter(Boolean).map((m) => {
       if (m.error) return m;
       if (t.agent[m.id]) {
         // written by an agent and confirmed in the console: its whole folder must still have the confirmed hash
@@ -201,6 +203,56 @@ export class LocalPlugins {
       }
       return { ...m, entries: m.entries.map((e) => ({ ...e, trusted: e.tier !== 3 || t.trusted[m.id]?.[`${e.kind} ${e.name}`] === e.hash })) };
     });
+    return [...own, ...dev];
+  }
+
+  // ----- development mode (design 13.4) -----
+  /**
+   * Development mode for one game folder: its plugins in <folder>/.hearthcade/plugins/<id>/ are used as they are, each
+   * change at once, with no confirmation per hash. Only the creator turns it on, on the page (core.mjs setDevMode), for
+   * this bridge's session; it is never kept, and nothing an agent or the hub sends turns it on. null turns it off.
+   */
+  setDev(folder) { this.devFolder = folder ? resolve(folder) : null; }
+  get devDir() { return this.devFolder ? join(this.devFolder, DEV_DIR) : null; }
+  /** The folder's plugins while development mode is on (else none): every entry counts as confirmed, marked `dev`. */
+  devPlugins() {
+    const dir = this.devDir;
+    if (!dir || resolve(dir) === resolve(this.dir)) return [];
+    let ids = [];
+    try { ids = readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory() && ID.test(d.name)).map((d) => d.name).sort().slice(0, 10); } catch { return []; }
+    return ids.map((id) => {
+      const f = join(dir, id, MANIFEST_FILE);
+      try {
+        if (lstatSync(join(dir, id)).isSymbolicLink()) return { id, dev: true, error: 'Its folder is a link. Write the plugin as a plain folder.' };
+        if (statSync(f).size > MAX_MANIFEST) return { id, dev: true, error: 'Its manifest is larger than 256 KB.' };
+        const m = readManifest(JSON.parse(readFileSync(f, 'utf8')), join(dir, id));
+        if (m.error) return { id, dev: true, error: m.error };
+        if (m.id !== id) return { id, dev: true, error: `Its folder is "${id}" but its id is "${m.id}".` };
+        return { ...m, dev: true, entries: m.entries.map((e) => ({ ...e, trusted: true })) };
+      } catch (e) { return existsSync(f) ? { id, dev: true, error: `Its manifest cannot be read (${String(e?.message || e).slice(0, 160)}).` } : null; }
+    }).filter(Boolean);
+  }
+  /** A cheap fingerprint of the development folder (names, sizes and times of its files): a change reloads. */
+  devStamp() {
+    const dir = this.devDir;
+    if (!dir) return '';
+    const parts = [];
+    const walk = (d, depth) => {
+      let list = [];
+      try { list = readdirSync(d, { withFileTypes: true }); } catch { return; }
+      for (const x of list) {
+        if (parts.length > 2000 || x.name === 'node_modules' || x.name === '.git') continue;
+        const p = join(d, x.name);
+        if (x.isDirectory() && depth < 6) walk(p, depth + 1);
+        else if (x.isFile()) { try { const st = statSync(p); parts.push(`${p}|${st.size}|${st.mtimeMs}`); } catch { /* gone */ } }
+      }
+    };
+    walk(dir, 0);
+    return parts.sort().join('\n');
+  }
+  /** The development plugins as the hub shows them for this folder only: no command, as report(). */
+  devReport() {
+    return this.devPlugins().map((m) => (m.error ? { id: m.id, error: m.error } : { manifest: publicManifest(m), problems: m.problems.slice(0, 20) }));
   }
   /** Entries that run something and are not confirmed (new, or changed since). */
   unconfirmed() { return this.all().flatMap((m) => (m.error ? [] : m.entries.filter((e) => e.tier === 3 && !e.trusted).map((e) => ({ plugin: m.id, ...e })))); }
@@ -321,7 +373,7 @@ export class LocalPlugins {
   }
   /** What this computer tells the hub: each plugin's manifest without anything it runs, and which entries are confirmed. */
   report() {
-    return this.all().filter((m) => !m.error).slice(0, 30).map((m) => ({ manifest: publicManifest(m), confirmed: m.entries.filter((e) => e.tier === 3 && e.trusted).map((e) => `${e.kind} ${e.name}`) }));
+    return this.all().filter((m) => !m.error && !m.dev).slice(0, 30).map((m) => ({ manifest: publicManifest(m), confirmed: m.entries.filter((e) => e.tier === 3 && e.trusted).map((e) => `${e.kind} ${e.name}`) }));
   }
 }
 
@@ -528,6 +580,8 @@ function runCheck(h, event, payload, o) {
 // (plugin_validate) and proposes it (plugin_propose). The bridge reads the draft and hashes the whole folder; the
 // creator decides in the console. Nothing here installs anything.
 export const DRAFTS = join('.hearthcade', 'plugin-drafts');
+/** Where plugins in development live in a game folder (design 13.4): used as they are while development mode is on. */
+export const DEV_DIR = join('.hearthcade', 'plugins');
 export const MAX_DRAFT_FILES = 200, MAX_DRAFT_BYTES = 5 * 1024 * 1024;
 const DRAFT_ID = /^[a-z0-9][a-z0-9-]{1,39}$/;
 
@@ -562,14 +616,17 @@ export function folderHash(dir) {
 /** A draft in a game folder: its manifest, the whole folder's hash and files, and the entries that would run here. */
 export function readDraft(cwd, id) {
   if (typeof id !== 'string' || !DRAFT_ID.test(id)) return { error: 'Name the draft by its plugin id: lower-case letters, digits and "-", 2 to 40 characters.' };
-  const root = join(cwd, DRAFTS), dir = join(root, id);
+  // a plugin in development (.hearthcade/plugins/<id>/) or a draft (.hearthcade/plugin-drafts/<id>/): the same check
+  const base = existsSync(join(cwd, DEV_DIR, id)) && resolve(cwd, DEV_DIR) !== resolve(pluginsDir()) ? DEV_DIR : DRAFTS;
+  const DR = base.replace(/\\/g, '/');
+  const root = join(cwd, base), dir = join(root, id);
   let real;
-  try { if (lstatSync(dir).isSymbolicLink()) return { error: `${DRAFTS}/${id} is a link. Write the draft as a plain folder.` }; real = realpathSync(dir); }
-  catch { return { error: `There is no draft at ${DRAFTS}/${id}/. Write the plugin there first, with its manifest in hearthcade-plugin.json.` }; }
+  try { if (lstatSync(dir).isSymbolicLink()) return { error: `${DR}/${id} is a link. Write the draft as a plain folder.` }; real = realpathSync(dir); }
+  catch { return { error: `There is no plugin at ${DEV_DIR.replace(/\\/g, '/')}/${id}/ or ${DRAFTS.replace(/\\/g, '/')}/${id}/. Write the plugin there first, with its manifest in hearthcade-plugin.json.` }; }
   let realRoot; try { realRoot = realpathSync(root); } catch { realRoot = root; }
-  if (relative(realRoot, real).split(sep).includes('..') || !statSync(real).isDirectory()) return { error: `The draft must be a folder inside ${DRAFTS}/.` };
+  if (relative(realRoot, real).split(sep).includes('..') || !statSync(real).isDirectory()) return { error: `The draft must be a folder inside ${DR}/.` };
   const f = join(real, 'hearthcade-plugin.json');
-  if (!existsSync(f)) return { error: `${DRAFTS}/${id}/hearthcade-plugin.json is missing.` };
+  if (!existsSync(f)) return { error: `${DR}/${id}/hearthcade-plugin.json is missing.` };
   if (statSync(f).size > MAX_MANIFEST) return { error: 'hearthcade-plugin.json is larger than 256 KB.' };
   let manifest;
   try { manifest = JSON.parse(readFileSync(f, 'utf8')); } catch (e) { return { error: `hearthcade-plugin.json is not valid JSON: ${e?.message || e}` }; }
@@ -577,8 +634,58 @@ export function readDraft(cwd, id) {
   const fh = folderHash(real);
   if (fh.error) return { error: fh.error };
   const local = readManifest(manifest, real);
-  return { dir: real, manifest, hash: fh.hash, files: fh.files, commands: local.error ? [] : local.entries.filter((e) => e.tier === 3).map((e) => ({ entry: `${e.kind} ${e.name}`, ...(e.kind === 'extensions' ? { command: 'node', args: [e.moduleRel] } : { command: e.run.command, args: e.run.args }) })), localError: local.error || null };
+  return { dir: real, at: `${DR}/${id}`, manifest, hash: fh.hash, files: fh.files, commands: local.error ? [] : local.entries.filter((e) => e.tier === 3).map((e) => ({ entry: `${e.kind} ${e.name}`, ...(e.kind === 'extensions' ? { command: 'node', args: [e.moduleRel] } : { command: e.run.command, args: e.run.args }) })), localError: local.error || null };
 }
+
+/**
+ * A new plugin in development, written from the minimal example that ships with the bridge: a manifest, and (unless
+ * `data`) an extension module with a command, a tool, a view in the right rail and context for new sessions. Refused
+ * when the folder exists. Returns the files written, relative to the game folder.
+ */
+export function scaffold(cwd, id, { name, data = false } = {}) {
+  if (typeof id !== 'string' || !DRAFT_ID.test(id) || RESERVED.has(id) || id.startsWith('hearthcade-')) return { error: 'Give the plugin an id: lower-case letters, digits and "-", 2 to 40 characters, not starting with "hearthcade-".' };
+  const dir = join(cwd, DEV_DIR, id), at = `${DEV_DIR.replace(/\\/g, '/')}/${id}`;
+  if (existsSync(dir)) return { error: `${at}/ exists already. Edit it, or pick another id.` };
+  const title = typeof name === 'string' && name.trim() ? name.trim().slice(0, 60) : id;
+  const manifest = data
+    ? { kind: PLUGIN_KIND, v: 1, id, name: title, version: '0.1.0', description: 'What it adds, in one line.', permissions: [], contributes: { commands: [{ id: 'hello', title: { en: 'Hello', zh: '你好' }, description: { en: 'An example command', zh: '示例命令' }, prompt: 'Say hello and list the files of this game. {{input}}' }] } }
+    : { kind: PLUGIN_KIND, v: 1, id, name: title, version: '0.1.0', description: 'What it adds, in one line.', permissions: ['extensions:local', 'views'], contributes: { extensions: [{ id: 'main', module: './extension.mjs' }], views: [{ id: 'status', title: { en: title, zh: title }, slot: 'rail', extension: 'main' }] } };
+  const files = { [MANIFEST_FILE]: JSON.stringify(manifest, null, 2) + '\n' };
+  if (!data) files['extension.mjs'] = SCAFFOLD_MODULE;
+  mkdirSync(dir, { recursive: true });
+  for (const [f, text] of Object.entries(files)) writeFileSync(join(dir, f), text);
+  return { at, files: Object.keys(files).map((f) => `${at}/${f}`) };
+}
+/** The extension module a new plugin starts from: every part of hc, in a few lines, cross-platform. */
+export const SCAFFOLD_MODULE = `// An extension module (plugin_guide, "extensions"). It runs on the creator's computer in a process of its own.
+// Cross-platform: Node's own modules only, paths with node:path, no shell.
+import { readdirSync } from 'node:fs';
+
+export default function (hc) {
+  // context for every new session of an agent in this folder
+  hc.on('session.started', () => 'This game keeps its sprites in assets/.');
+
+  // a check when a member hands a task in: it reports, the lead reads it
+  hc.on('task.submitted', async (e) => {
+    const n = ((await hc.state.get('handedIn')) || 0) + 1;
+    await hc.state.set('handedIn', n);
+    hc.setView('status', { title: n + ' tasks handed in', fields: [{ label: 'Last', value: e.task?.title || '' }] });
+    return { ok: true, output: 'Counted.' };
+  });
+
+  // a tool agents can call
+  hc.registerTool({
+    name: 'list_files', description: 'Lists the files at the top of the game folder.',
+    parameters: { type: 'object', properties: {} },
+    execute: async () => readdirSync(hc.folder).join('\\n'),
+  });
+
+  // a / command: the text goes in the message box, to read and send
+  hc.registerCommand({ name: 'review', title: 'Review', description: 'Ask for a review', run: async (selection) => 'Review this: ' + (selection || '') });
+
+  hc.setView('status', { title: 'Ready' });
+}
+`;
 
 /** A plugin in real use: the platform's hearthcade-publishing (plugins/hearthcade-publishing in the site's repo), its
  *  text cut to English and 简体中文 (tests/acp-plugins.mjs keeps the copy in step). */
@@ -641,6 +748,10 @@ The creator only ever switches a plugin on or off (for the whole account, or off
 4. You hear their answer in a <plugin_report> with your next turn (or call plugin_status). Do not edit the draft after proposing: the console pins the folder's hash, and a changed folder cannot be installed (its commands would not run).
 5. To change an installed plugin: edit the draft, raise "version" (1.0.0 to 1.0.1), validate and propose again. The creator sees what changed.
 One proposal of yours may wait at a time. You cannot install, switch on, switch off or remove a plugin, and nothing you write can do it for you. Any agent in the folder may write one: the lead or a member.
+
+### Development mode: try it while you write it
+A plugin in ${DEV_DIR.replace(/\\/g, '/')}/<id>/ of the game folder (start one with plugin_scaffold) is checked and proposed like a draft: plugin_validate and plugin_propose read it there too. While the creator has development mode on for this folder, it also runs as it is, for this folder only: its data shows on the page labelled "In development", its tools, hooks and extension modules run without a confirmation per change, and every change reloads within a few seconds. plugin_reload reloads at once and says how each plugin is; plugin_logs shows what an extension module wrote and why it stopped.
+Only the creator turns development mode on, with the switch in Plugins; you cannot, and nothing you write can. It ends when they turn it off or the agents stop. To keep a plugin, propose it (plugin_propose): installing it goes through the creator's normal confirmation, and the installed copy runs only once confirmed, like any other.
 
 ## 3. The manifest
 {
