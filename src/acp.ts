@@ -27,6 +27,7 @@ import { listSelectableProjects, parseStoredProjectIds, resolveAllowedProjects }
 import type { TokenExchange } from './routes/device';
 import BRIDGE_PKG from '../acp-bridge/package.json';
 import REGISTRY_SNAPSHOT from '../acp-bridge/registry.json';
+import { BUILTIN_PLUGINS } from './acp-builtin-plugins';
 import { TOOLS } from './mcp/tools';
 import * as Team from './acp-team';
 import { TeamStore } from './acp-store';
@@ -1086,7 +1087,8 @@ export class AcpHub extends DurableObject<Env> {
       case 'recruit': {
         // the lead proposes members (team_recruit): it only proposes. Nothing starts until the creator approves on a page
         // (recruit_decide, fromView), which no bridge can send
-        const r = Recruit.proposeRecruit(team, live, me, args, { agents: await this.recruitAgents(args), accountAgents: this.agentCount() }, now);
+        const roles = (await this.contributions(place)).roles.map((x) => ({ key: x.key, readonly: x.readonly, ...(x.lead ? { lead: true } : {}) }));
+        const r = Recruit.proposeRecruit(team, live, me, args, { agents: await this.recruitAgents(args), accountAgents: this.agentCount(), roles }, now);
         if ('error' in r) return reply(false, r);
         await this.saveTeam(place, team); await this.publish([place]);
         return reply(true, { recruit: r });
@@ -1331,7 +1333,7 @@ export class AcpHub extends DurableObject<Env> {
   }
 
   // ----- plugins: what developers bring to the workbench, data only from a page (src/acp-plugins.ts) ------------------
-  private plugins = new Plg.PluginStore(this.ctx.storage);
+  private plugins = new Plg.PluginStore(this.ctx.storage, BUILTIN_PLUGINS);
   /** What the plugins switched on in a place bring there. */
   private async contributions(place: string | null): Promise<Plg.Contributions> {
     const { plugins, switches } = await this.pluginState();
@@ -1472,6 +1474,7 @@ export class AcpHub extends DurableObject<Env> {
       return reply(true, { plugin: saved, notes: r.notes, ...(diff ? { diff } : {}) });
     }
     if (m.op === 'uninstall') {
+      if (this.plugins.isBuiltin(m.plugin)) return reply(false, { error: 'This is one of the platform\'s own plugins: switch it off instead. It cannot be removed.' });
       if (!(await this.plugins.remove(m.plugin))) return reply(false, { error: 'That plugin is not installed.' });
       const conf = await this.confirmations(), keep = conf.filter((x) => x.plugin !== m.plugin);
       if (keep.length !== conf.length) { await this.ctx.storage.put('plg-confirm', keep); for (const l of new Set(conf.filter((x) => x.plugin === m.plugin).map((x) => x.link))) this.sendConfirmations(l, keep); }

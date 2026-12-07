@@ -81,7 +81,7 @@ class Hub {
       this.answered(r); this.publish(); return reply(true, { task: r.task, clarification: r.clarification });
     }
     if (m.op === 'recruit') {
-      const r = R.proposeRecruit(this.team, live, a.key, m.args, { agents: new Map([['gemini', 'Gemini CLI'], ['codex-acp', 'Codex']]), accountAgents: live.length }, now);
+      const r = R.proposeRecruit(this.team, live, a.key, m.args, { agents: new Map([['gemini', 'Gemini CLI'], ['codex-acp', 'Codex']]), accountAgents: live.length, roles: [{ key: 'hearthcade-studio.artist', readonly: false }, { key: 'hearthcade-studio.tester', readonly: true }] }, now);
       if (r.error) return reply(false, r);
       this.publish(); return reply(true, { recruit: r });
     }

@@ -8,7 +8,7 @@ import { Badge, Button, Card, Code, Label, Modal, Notice, Segmented } from '../u
 import { Sk, Skeleton, SkBtn, SkRows, SkT, SkText } from '../ui/skeleton';
 import { StartCommand } from './Creators';
 import { agentTitle, answer, usePluginContributions, usePlugins, cancel, connWhy, draftKey, getDraft, setDraft, focusSession, fold, launchAgent, MAX_SEND, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, syncWorkbenchUser, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTemplate, type StartRun, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
-import { ClarifyCard, ConsultAsk, ConsultCard, MemberBar, ReadonlySwitch, ReviewCard, SteppingIn, StudioBoardPanel, TeamPanel, TeamPaused, TeamSettings, hasClarifyDraft, idleReason, memberLoad, memberName, presetsFor, shownTeams, teamOf, type Preset } from '../workbench/team';
+import { ClarifyCard, ConsultAsk, ConsultCard, MemberBar, ReadonlySwitch, ReviewCard, SteppingIn, StudioBoardPanel, TeamPanel, TeamPaused, TeamSettings, hasClarifyDraft, idleReason, memberLoad, memberName, shownTeams, teamOf } from '../workbench/team';
 import { Diff, diffLines, Markdown } from '../workbench/render';
 import { agentBooting } from '../workbench/booting';
 import { DOC_ACCEPT, DOC_MAX, DOC_RAW_MAX, DOC_TOTAL_MAX, docBlock, docOf, extOf, fmtSize, readDoc, whyOf, type Why, splitDocs, type Doc } from '../workbench/attach';
@@ -18,7 +18,7 @@ import { useFillWindow } from '../chromeless';
 import { LangPicker, ThemeSwitch } from '../prefs-ui';
 import { PreviewPane } from '../workbench/preview';
 import { McpEditor, McpPanel, useMcpSignInReturn } from '../workbench/mcp';
-import { cardOf, fillCommand, PluginAgents, PluginCard, ProposalCard, PluginManager, PluginsPanel, tx, usePluginRoles, usePluginTheme } from '../workbench/plugins';
+import { cardOf, fillCommand, PluginAgents, PluginCard, ProposalCard, PluginManager, PluginsPanel, tx, usePluginRoles, usePluginTheme, type Preset } from '../workbench/plugins';
 import { startLine, TeamTemplates, usePrefs } from '../workbench/templates';
 import { useSiteUpdate } from '../workbench/fresh';
 import { RecruitButton, RecruitCard, RecruitEmptyRow, RecruitTab, RecruitWelcome, askRecruit, canRecruit, leadOf, recruitPrompt, recruitTipDone, updateHint, useBenchEvents, useRecruitAsks } from '../workbench/recruit';
@@ -1102,9 +1102,9 @@ function NameInput({ value, placeholder, onDone }: { value: string; placeholder:
 
 /** What the agent does in this game, edited under its row: start from a common role or write your own. */
 function RoleEdit({ m, place, isLead, onSave, onCancel }: { m: TeamMember; place: string; isLead: boolean; onSave: (patch: Record<string, unknown>) => void; onCancel: () => void }) {
-  // the built-in roles, then those the plugins switched on in this folder bring (with the plugin's name)
-  const pluginRoles = usePluginRoles(place);
-  const presets: (Preset & { scope?: string[]; from?: string })[] = [...presetsFor(isLead), ...pluginRoles];
+  // the roles the plugins switched on in this folder bring: the platform's own first, then others with the plugin's
+  // name; the lead's (the producer) only for the lead
+  const presets: Preset[] = usePluginRoles(place).filter((p) => isLead || !p.lead);
   const [role, setRole] = useState(m.role), [preset, setPreset] = useState(m.preset), [name, setName] = useState(''), [readonly, setReadonly] = useState(!!m.readonly);
   // the lead takes no tasks: read-only is a member's setting
   // a plugin role's folders come with it when the member has none set

@@ -10,21 +10,6 @@ import { Button, Segmented, Switch } from '../ui';
 import { Markdown } from './render';
 import { adoptConsult, applyPluginBoard, cancelConsult, usePluginContributions, openQuestion, replyClarification, restart, reviewTask, setContract, setRisk, taskActive, taskOpen, teamOp, turnOpen, type BridgeState, type Clarification, type ConsultThread, type TaskMetrics, type Team, type TeamMember, type TeamTask } from './store';
 
-/** A role in a small game studio, to start a member's description from (the creator can edit it). `lead`: offered only
- *  for the lead. `readonly`: the member starts read-only (it changes no files; the creator can switch that off). */
-export interface Preset { id: string; name: string; role: string; lead?: boolean; readonly?: boolean }
-export const PRESETS = (): Preset[] => [
-  { id: 'producer', lead: true, name: t('Producer', '制作人'), role: t('Leads the studio: talks the request through with the members it concerns before deciding, writes what everyone must match on the board as contracts, splits the work into tasks with their dependencies, acceptance criteria and folders, and checks each hand-in against its criteria before approving it.', '主导整个工作室：先与相关成员讨论再做决定，把所有人都要遵守的约定作为契约写到看板上，把工作拆成带依赖、验收标准和写入范围的任务，并在通过验收前对照标准逐项核对每份交付。') },
-  { id: 'programmer', name: t('Gameplay programmer', '玩法程序'), role: t('Writes and fixes the game code: mechanics, controls, the game loop and the UI. Follows the contracts on the board and runs the game to check each change before handing it in.', '编写和修复游戏代码：机制、操作、游戏循环和界面。遵守看板上的契约，每次改动在交付前都运行游戏检查。') },
-  { id: 'artist', name: t('Artist', '美术资源'), role: t('Makes and edits the art: sprites, textures, icons, backgrounds and UI images, in one consistent style and at the sizes and formats the board sets. Keeps them in the art folder.', '制作和修改美术资源：精灵图、贴图、图标、背景和界面图片，风格统一，尺寸与格式遵循看板约定，并放在美术文件夹中。') },
-  { id: 'designer', name: t('Game designer', '数值策划'), role: t('Designs levels, numbers and progression: difficulty, rewards, economy and pacing. Keeps them in the data files and explains each change and what it should do to the game.', '设计关卡、数值和成长：难度、奖励、经济和节奏。写在数据文件中，并说明每处改动的理由和预期效果。') },
-  { id: 'sound', name: t('Sound designer', '音效设计'), role: t('Makes sound effects and music and wires them into the game, with sensible volumes, short files and a consistent mood.', '制作音效和音乐并接入游戏，音量合适、文件精简、风格一致。') },
-  { id: 'writer', name: t('Writer', '文案编剧'), role: t('Writes the story, dialogue, item and level text, and store copy, in the game\'s voice, and keeps names and terms the same everywhere.', '撰写故事、对白、物品与关卡文字以及商店文案，保持游戏的语气，并让名称和术语前后一致。') },
-  { id: 'tester', readonly: true, name: t('Tester', '测试专员'), role: t('Plays and tests the game against each task\'s acceptance criteria, finds bugs and rough edges, and reports clear steps to reproduce them. Changes no files.', '对照每个任务的验收标准试玩和测试游戏，找出 bug 和体验问题，给出清晰的复现步骤。不修改任何文件。') },
-  { id: 'reviewer', readonly: true, name: t('Code reviewer', '代码审查'), role: t('Reviews changes for bugs, performance, readability and the board\'s contracts, and says what to fix and where. Changes no files.', '审查改动中的 bug、性能、可读性以及是否符合看板契约，指出要改什么、改在哪里。不修改任何文件。') },
-];
-/** The presets for a member, or for the lead (the producer only there). */
-export const presetsFor = (isLead: boolean) => PRESETS().filter((p) => isLead || !p.lead);
 
 /** How long a task worked: "45s", "2m 14s", "1h 3m". */
 export function fmtDuration(ms: number): string {

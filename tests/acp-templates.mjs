@@ -38,7 +38,7 @@ test('a template keeps the setup, never the work', () => {
   assert.equal(tpl.lead, 'claude-acp');
   assert.deepEqual(tpl.members.map((m) => m.key), ['claude-acp', 'codex-acp', 'codex-acp#2']);
   const art = tpl.members[1];
-  assert.deepEqual(art, { key: 'codex-acp', agent: 'Codex', name: 'Artist', role: 'Draws.', preset: 'artist', scope: ['assets/art', 'assets/ui'], prefs: { model: 'gpt-5', thought_level: 'high' } });
+  assert.deepEqual(art, { key: 'codex-acp', agent: 'Codex', name: 'Artist', role: 'Draws.', preset: 'hearthcade-studio.artist', scope: ['assets/art', 'assets/ui'], prefs: { model: 'gpt-5', thought_level: 'high' } });
   assert.equal(tpl.members[2].readonly, true);
   assert.deepEqual(tpl.limits, { ...T.DEFAULT_LIMITS, maxRounds: 7, maxRework: 1 });
   assert.equal(tpl.board, undefined, 'the board only when asked for');
