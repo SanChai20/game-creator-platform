@@ -762,6 +762,7 @@ test('5b: with hearthcade-publishing on, the system prompt is word for word what
   const before = (projects) => [
     `You are running inside the HearthCade workbench (${origin}/console/workbench): Sam is talking to you from the HearthCade console, and you work in this folder on their machine.`,
     `The "hearthcade" MCP server gives you HearthCade's tools for ${projects}. Call its get_started tool before creating, deploying or publishing a game, and follow what it returns.`,
+    `You can also extend the workbench itself with plugins (roles, templates, slash commands, guidance, themes, tools, check hooks): when the creator asks for one, or a repeated need would be better as one, call plugin_guide (the workbench team tools) first and follow it; the creator installs what you propose.`,
     ...OLD_PUBLISHING,
   ].join('\n');
   assert.equal(systemPrompt(origin, user, null), before('every project in Sam\'s account'), 'the default is every switch on');
@@ -851,6 +852,31 @@ test('5d: plugin_guide shows the real hearthcade-publishing manifest, kept in st
   assert.deepEqual(copy, two(src), 'run the snippet in this test to refresh acp-bridge/plugin-example.json');
   assert.ok(L.PLUGIN_GUIDE.includes('"id": "hearthcade-publishing"') && L.PLUGIN_GUIDE.includes('publish-check'));
   assert.ok(!('error' in P.cleanManifest(copy, { source: 'builtin' })), 'the copy is a valid manifest');
+});
+
+test('plugin_guide is the complete reference: every contribution, permission, hook event, limit and colour the checker knows', async () => {
+  const G = L.PLUGIN_GUIDE;
+  const { LIMIT_RANGE } = await import('../src/acp-team.ts');
+  const { THEME_TOKENS } = await import('../src/acp-plugin-core.ts');
+  // every contribution kind the checker reads has its own entry saying where it shows, and its limit
+  for (const k of P.KNOWN) {
+    assert.ok(new RegExp(`\\n${k} \\(.*\\) · shows in: `).test(G) || (k === 'briefing' && /\nbriefing \(one, permission "briefing"\) · shows in: /.test(G)), `the guide has no entry for "${k}"`);
+    if (k !== 'briefing') assert.ok(G.includes(`${k} ${P.LIMITS[k]}`), `the guide does not give the limit of ${k} (${P.LIMITS[k]})`);
+  }
+  for (const p of (await import("../src/acp-plugin-core.ts")).PERMISSIONS) assert.ok(G.includes(`"${p}"`), `the guide does not explain the permission "${p}"`);
+  for (const e of L.HOOK_EVENTS) assert.ok(G.includes(e), `the guide does not list the hook event ${e}`);
+  for (const t of THEME_TOKENS) assert.ok(G.includes(`"${t}"`), `the guide does not list the theme colour ${t}`);
+  for (const [k, [lo, hi]] of Object.entries(LIMIT_RANGE)) assert.ok(G.includes(`${k} ${lo}-${hi}`), `the guide does not give the range of ${k}`);
+  for (const w of ['plugin_validate', 'plugin_propose', 'plugin_status', '<plugin_report>', 'raise "version"', 'hearthcade-', '256 KB', String(L.MAX_DRAFT_FILES)]) assert.ok(G.includes(w), `the guide does not say ${w}`);
+  // its examples are real: the theme installs with nothing dropped, the command example is the repo's test-on-submit
+  const theme = JSON.parse(G.slice(G.indexOf('{\n "kind"'), G.indexOf('}\n\nA plugin that runs commands') + 1));
+  const r = P.cleanManifest(theme);
+  assert.ok(!('error' in r) && !r.notes.length, 'the theme example installs as written');
+  const real = JSON.parse(readFileSync(new URL('../plugins/examples/test-on-submit/hearthcade-plugin.json', import.meta.url), 'utf8'));
+  const at = G.indexOf('{\n  "kind": "hearthcade-plugin", "v": 1, "id": "test-on-submit"');
+  const shown = JSON.parse(G.slice(at, G.indexOf('\n}', at) + 2));
+  assert.deepEqual(shown.contributes, real.contributes, 'the command example is plugins/examples/test-on-submit as it is');
+  assert.deepEqual(shown.permissions, real.permissions);
 });
 
 // ----- phase 5c (themes only, as sanchai chose): hearthcade-themes ----------------------------------------------------

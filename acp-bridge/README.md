@@ -30,6 +30,10 @@ Needs Node.js 22 or newer. The first run shows a code to approve in the console;
   name and pass the account's remote tool addresses; it never sends a command.
 - Agent-written plugins with commands (from 2.14.0): `plugin_install` copies a draft only with the hash the creator
   confirmed in the console; its commands run only while the folder keeps that hash (`plugin_confirmed`).
+- `plugin_guide` (from 2.16.0) is the complete reference agents write plugins from: the write, validate and propose
+  steps, the manifest, every contribution with where it shows and its rules, permissions and tiers, the safety rules,
+  the limits, and three worked examples (a theme, `test-on-submit`, `hearthcade-publishing`). `tests/acp-plugins.mjs`
+  fails if a contribution kind, permission, hook event, limit or theme colour the checker knows is missing from it.
 - `plugin_guide` (from 2.15.0) ends with a plugin in real use, the platform's `hearthcade-publishing`
   (`plugin-example.json`, kept in step with `plugins/hearthcade-publishing` by `tests/acp-plugins.mjs`).
 - Agent-written plugins (from 2.13.0): `plugin_guide`, `plugin_validate`, `plugin_propose` and `plugin_status` on the

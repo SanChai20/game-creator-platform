@@ -74,7 +74,7 @@ function entries(raw: unknown): [string | null, any][] {
   return [];
 }
 
-const KNOWN = ['roles', 'teamTemplates', 'boardTemplates', 'limitPresets', 'commands', 'briefing', 'themes', 'mcpServers', 'agents', 'hooks', 'cards'] as const;
+export const KNOWN = ['roles', 'teamTemplates', 'boardTemplates', 'limitPresets', 'commands', 'briefing', 'themes', 'mcpServers', 'agents', 'hooks', 'cards'] as const;
 
 /**
  * A manifest as a page sent it: checked and trimmed to what the hub may keep (data only). Refused whole (a Fail) when it
