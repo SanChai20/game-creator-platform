@@ -57,7 +57,7 @@ export function cleanTemplate(raw: unknown, o: { id?: string; now?: number } = {
     if (!KEY.test(key) || members.some((x) => x.key === key)) continue;
     const prefs = cleanPrefs(m.prefs);
     members.push({
-      key, agent: cleanLine(m.agent, 60) || key.replace(/^custom:/, ''), name: cleanLine(m.name, MAX_NAME), role: cleanText(m.role, MAX_ROLE), preset: cleanLine(m.preset, 30),
+      key, agent: cleanLine(m.agent, 60) || key.replace(/^custom:/, ''), name: cleanLine(m.name, MAX_NAME), role: cleanText(m.role, MAX_ROLE), preset: cleanLine(m.preset, 90),
       scope: cleanScopes(m.scope), ...(m.readonly === true ? { readonly: true } : {}), ...(prefs ? { prefs } : {}),
     });
     if (members.length >= MAX_TEMPLATE_MEMBERS) break;

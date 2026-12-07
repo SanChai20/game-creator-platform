@@ -4,10 +4,11 @@
 // tasks as they run.
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import { ago, locale, num, t } from '../lib';
+import { ago, locale, num, t, useApp } from '../lib';
+import { limitsLine, tx } from './plugins';
 import { Button, Segmented, Switch } from '../ui';
 import { Markdown } from './render';
-import { adoptConsult, cancelConsult, openQuestion, replyClarification, restart, reviewTask, setContract, setRisk, taskActive, taskOpen, teamOp, turnOpen, type BridgeState, type Clarification, type ConsultThread, type TaskMetrics, type Team, type TeamMember, type TeamTask } from './store';
+import { adoptConsult, applyPluginBoard, cancelConsult, usePluginContributions, openQuestion, replyClarification, restart, reviewTask, setContract, setRisk, taskActive, taskOpen, teamOp, turnOpen, type BridgeState, type Clarification, type ConsultThread, type TaskMetrics, type Team, type TeamMember, type TeamTask } from './store';
 
 /** A role in a small game studio, to start a member's description from (the creator can edit it). `lead`: offered only
  *  for the lead. `readonly`: the member starts read-only (it changes no files; the creator can switch that off). */
@@ -114,6 +115,14 @@ export function TeamSettings({ team, onClose }: { team: Team; onClose: () => voi
   const valid = limits.maxRounds !== null && limits.maxRework !== null && limits.timeoutMin !== null && limits.maxConsults !== null;
   const same = limits.maxRounds === team.limits.maxRounds && limits.maxRework === team.limits.maxRework && limits.timeoutMin === team.limits.timeoutMin && limits.maxConsults === team.limits.maxConsults;
   const setLimits = (x: Partial<Record<keyof typeof RANGE, string>>) => setTyped({ ...typed, ...x });
+  // what the plugins switched on in this folder offer here: limit presets (they only fill the fields) and board templates
+  const plug = usePluginContributions(team.place);
+  const { toast } = useApp();
+  const [boardBusy, setBoardBusy] = useState('');
+  const putBoard = async (key: string) => {
+    setBoardBusy(key);
+    try { await applyPluginBoard(team.place, key); toast(t('Put on the board.', '已写到看板。')); } catch (e: any) { toast(e.message, true); } finally { setBoardBusy(''); }
+  };
   return (
     <div className="stack l wb-team-set">
       <p className="mute">{t('The agents in this folder work as one team. The lead plans the work and hands tasks to the others; you talk to the lead, approve the members\' requests, and can step in on any of them.', '这个文件夹里的智能体组成一个团队。主导负责规划并把任务分给其他成员；你与主导对话，审批成员的请求，也可以随时直接介入任意成员。')}</p>
@@ -133,9 +142,29 @@ export function TeamSettings({ team, onClose }: { team: Team; onClose: () => voi
           <label className="stack s"><span className="fs-sm" title={t('A safety net only: a task keeps running while its agent works, and the lead checks in on long tasks. One that shows no sign of work for an hour is stopped as stuck.', '仅作兜底：只要智能体还在干活，任务就会一直运行，主导会定期巡检长任务；连续一小时没有任何动静的任务会被视为卡住并停止。')}>{t('Longest a task may run (minutes, 1440 = 24 h)', '单个任务最长时限（分钟，1440 = 24 小时）')}</span><input className="input" type="number" min={2} max={1440} value={typed.timeoutMin} aria-invalid={limits.timeoutMin === null} onChange={(e) => setLimits({ timeoutMin: e.target.value })} /></label>
           <label className="stack s"><span className="fs-sm">{t('Consult questions per message to the lead', '每条消息最多咨询次数')}</span><input className="input" type="number" min={1} max={60} value={typed.maxConsults} aria-invalid={limits.maxConsults === null} onChange={(e) => setLimits({ maxConsults: e.target.value })} /></label>
         </div>
+        {plug.limitPresets.length > 0 && (
+          <div className="row s wb-plg-presets">
+            <span className="dim fs-sm">{t('Presets from plugins:', '插件的限额预设：')}</span>
+            {plug.limitPresets.map((x) => <Button key={x.key} size="sm" variant="ghost" title={`${limitsLine(x.limits)} · ${x.pluginName}`} onClick={() => setTyped(asText(x.limits))}>{tx(x.name)}</Button>)}
+          </div>
+        )}
         {!valid && <p className="fs-sm bad">{t('Use whole numbers: tasks 1 to 50, redos 0 to 5, minutes 2 to 1440, consult questions 1 to 60.', '请填写整数：派单 1 到 50，返工 0 到 5，分钟 2 到 1440，咨询 1 到 60。')}</p>}
         <div className="row"><Button size="sm" onClick={() => valid && teamOp(team.place, 'limits', { limits })} disabled={!valid || same}>{t('Save limits', '保存护栏')}</Button></div>
       </section>
+
+      {plug.boardTemplates.length > 0 && (
+        <section className="stack">
+          <h3 className="wb-set-h">{t('Board templates from plugins', '插件的看板模板')}</h3>
+          <p className="dim fs-sm">{t('Puts its contracts and acceptance criteria on the board, as if you wrote them. Every member works to them and the lead checks hand-ins against them.', '把它的契约和验收标准写到看板上，等同于你亲自写的。每个成员都按它们工作，主导也按它们验收。')}</p>
+          {plug.boardTemplates.map((x) => (
+            <div key={x.key} className="surface-sub wb-tpl-item">
+              <div className="wb-tpl-top"><b className="clip">{tx(x.name)}</b><small className="dim">{x.pluginName}</small></div>
+              <p className="dim fs-xs clip2">{[...x.contracts.map((c) => `${c.key}: ${c.value}`), ...x.criteria].join(' · ')}</p>
+              <div className="row s wb-tpl-acts"><Button size="sm" disabled={boardBusy === x.key} onClick={() => void putBoard(x.key)}>{t('Put on the board', '写到看板')}</Button></div>
+            </div>
+          ))}
+        </section>
+      )}
     </div>
   );
 }

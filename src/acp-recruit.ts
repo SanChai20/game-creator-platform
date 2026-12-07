@@ -432,7 +432,7 @@ export function cleanRecruit(raw: unknown): Recruit | null {
     if (typeof y.key === 'string') row.key = y.key.slice(0, 80);
     if (typeof y.bridge === 'string') row.bridge = y.bridge.slice(0, 64);
     if (AVAILS.includes(y.avail as Avail)) row.avail = y.avail;
-    if (y.was && typeof y.was === 'object') row.was = { name: cleanLine(y.was.name, MAX_NAME), role: cleanText(y.was.role, MAX_ROLE), preset: cleanLine(y.was.preset, 30), readonly: y.was.readonly === true, scope: cleanScopes(y.was.scope) };
+    if (y.was && typeof y.was === 'object') row.was = { name: cleanLine(y.was.name, MAX_NAME), role: cleanText(y.was.role, MAX_ROLE), preset: cleanLine(y.was.preset, 90), readonly: y.was.readonly === true, scope: cleanScopes(y.was.scope) };
     for (const k of ['instance', 'startedAt', 'deadline', 'endedAt', 'bytes'] as const) { const v = num(y[k]); if (v !== undefined) row[k] = v; }
     if (y.total === null || Number.isFinite(y.total)) row.total = y.total ?? null;
     if (typeof y.error === 'string' && y.error) row.error = cleanLine(y.error, 300);

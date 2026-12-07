@@ -32,6 +32,7 @@ import * as Team from './acp-team';
 import { TeamStore } from './acp-store';
 import * as Tpl from './acp-templates';
 import * as Recruit from './acp-recruit';
+import * as Plg from './acp-plugins';
 
 export const BRIDGE_VERSION: string = BRIDGE_PKG.version;
 export const BRIDGE_FILE = `hearthcade-acp-${BRIDGE_VERSION}.tgz`;
@@ -629,6 +630,7 @@ export class AcpHub extends DurableObject<Env> {
       this.put(pair[1], JSON.stringify({ type: 'welcome', id, bridges: this.list() }));
       this.put(pair[1], JSON.stringify({ type: 'teams', teams: await this.teamViews() }));
       this.put(pair[1], JSON.stringify({ type: 'templates', templates: await this.templates.list() }));
+      this.put(pair[1], JSON.stringify({ type: 'plugins', ...(await this.pluginState()) }));
       for (const b of this.bridges()) this.put(b.ws, JSON.stringify({ type: 'view_open', from: id }));
     }
     return new Response(null, { status: 101, webSocket: pair[0] });
@@ -660,6 +662,7 @@ export class AcpHub extends DurableObject<Env> {
       if (m.type === 'list') { this.put(ws, JSON.stringify({ type: 'bridges', bridges: this.list() })); return; }
       if (m.type === 'team') { await this.fromView(ws, m); return; }
       if (m.type === 'template') { await this.templateOp(ws, m); return; }
+      if (m.type === 'plugin') { await this.pluginOp(ws, m); return; }
       if (!VIEW_TO_BRIDGE.has(m.type)) return;
       const target = String(m.b || '');
       const b = this.bridges().find((x) => x.t.id === target);
@@ -825,7 +828,7 @@ export class AcpHub extends DurableObject<Env> {
   async purge(): Promise<void> {
     for (const v of this.views()) this.retire(v.ws, CLOSE.signedOut, 'Signed out');
     for (const b of this.bridges()) this.retire(b.ws, 4401, 'This machine was disconnected.');
-    this.teamCache.clear(); this.teamLoads.clear(); this.teamStore.reset();
+    this.teamCache.clear(); this.teamLoads.clear(); this.teamStore.reset(); this.plgCache = null;
     await this.ctx.storage.deleteAlarm().catch(() => {});
     await this.ctx.storage.deleteAll();
   }
@@ -905,7 +908,14 @@ export class AcpHub extends DurableObject<Env> {
     for (const place of new Set(places.filter((p): p is string => !!p))) {
       const team = await this.team(place), live = this.live(place), v = Team.view(place, team, live);
       const tNow = Date.now();
-      for (const l of live) this.put(l.ws, JSON.stringify({ type: 'team_state', you: l.key, role: !v.active ? 'solo' : l.key === team.lead ? 'lead' : 'member', team: v, now: tNow }));
+      // the briefing text of the plugins switched on here (src/acp-plugins.ts): the bridge gives it to the agent apart
+      // from the creator's words, labelled as the plugin's (<plugin_guidance>)
+      const c = await this.contributions(place);
+      for (const l of live) {
+        const role = !v.active ? 'solo' : l.key === team.lead ? 'lead' : 'member';
+        const guidance = Plg.guidanceFor(c, role === 'member' ? 'member' : 'lead');
+        this.put(l.ws, JSON.stringify({ type: 'team_state', you: l.key, role, team: v, now: tNow, ...(guidance.length ? { guidance } : {}) }));
+      }
     }
     const msg = JSON.stringify({ type: 'teams', teams: await this.teamViews() });
     for (const v of this.views()) this.put(v.ws, msg);
@@ -1253,7 +1263,8 @@ export class AcpHub extends DurableObject<Env> {
     }
     if (m.op === 'apply') {
       if (!here()) return reply(false, { error: 'No agent is connected in that folder.' });
-      const tpl = await this.templates.get(m.id);
+      // a saved template, or one a plugin switched on in this folder brings (by its key, "<plugin>.<template>")
+      const tpl = typeof m.key === 'string' ? (await this.contributions(place)).teamTemplates.find((x) => x.key === m.key) || null : await this.templates.get(m.id);
       if (!tpl) return reply(false, { error: 'That template is gone.' });
       const team = await this.team(place), live = this.live(place);
       Team.join(team, live, now);
@@ -1265,6 +1276,79 @@ export class AcpHub extends DurableObject<Env> {
       return reply(true, { missing: r.missing.map((x) => ({ key: x.key, agent: x.agent, name: x.name, agentId: Tpl.startableAgent(x.key), run: Tpl.runOf(x.key) })) });
     }
     if (m.op === 'list') { this.put(ws, JSON.stringify({ type: 'templates', templates: await this.templates.list() })); return reply(true); }
+    return reply(false, { error: 'Unknown change.' });
+  }
+
+  // ----- plugins: what developers bring to the workbench, data only from a page (src/acp-plugins.ts) ------------------
+  private plugins = new Plg.PluginStore(this.ctx.storage);
+  /** What the plugins switched on in a place bring there. */
+  private async contributions(place: string | null): Promise<Plg.Contributions> {
+    const { plugins, switches } = await this.pluginState();
+    return Plg.contributionsFor(plugins, switches, place);
+  }
+  /** The plugins and switches, read once and kept until they change (every team update asks for the briefing). */
+  private plgCache: Promise<{ plugins: Plg.Plugin[]; switches: Plg.Switch[] }> | null = null;
+  private pluginState() { return (this.plgCache ??= this.plugins.all().catch((e) => { this.plgCache = null; throw e; })); }
+  /** Every page hears the plugins and switches after they changed, and the agents their new briefing. */
+  private async announcePlugins() {
+    this.plgCache = null;
+    const msg = JSON.stringify({ type: 'plugins', ...(await this.pluginState()) });
+    for (const v of this.views()) this.put(v.ws, msg);
+    await this.publish([...new Set(this.bridges().map((b) => teamPlace(b.t.link, b.t.meta)))]);
+  }
+  /**
+   * check (a manifest: what installing it would keep, with its notes and, for an update, what changes), install,
+   * uninstall, switch (one switch: a plugin or an entry, the account or a folder), board (a plugin's board template onto
+   * a folder's board), and list. Each is answered with plugin_reply and its call's id.
+   *
+   * Only data is ever kept: cleanManifest drops what a command-type entry would run and keeps its name. Nothing here
+   * reaches a bridge but the briefing text inside the team state, and no message from a page can make a computer run
+   * anything (the design's one rule).
+   */
+  private async pluginOp(ws: WebSocket, m: Record<string, unknown>) {
+    const rid = typeof m.rid === 'string' ? m.rid.slice(0, 40) : null;
+    const reply = (ok: boolean, body: Record<string, unknown> = {}) => this.put(ws, JSON.stringify({ type: 'plugin_reply', rid, ok, ...body }));
+    const now = Date.now();
+    if (m.op === 'check' || m.op === 'install') {
+      const r = Plg.cleanManifest(m.manifest, { now, source: 'web', from: typeof m.from === 'string' ? m.from : undefined });
+      if ('error' in r) return reply(false, { error: r.error });
+      const old = await this.plugins.get(r.plugin.id);
+      const diff = old ? Plg.diffManifest(old, r.plugin) : null;
+      if (m.op === 'check') return reply(true, { plugin: r.plugin, notes: r.notes, ...(old ? { installed: old.version, diff } : {}) });
+      const saved = await this.plugins.save(r.plugin);
+      if ('error' in saved) return reply(false, { error: saved.error });
+      await this.announcePlugins();
+      return reply(true, { plugin: saved, notes: r.notes, ...(diff ? { diff } : {}) });
+    }
+    if (m.op === 'uninstall') {
+      if (!(await this.plugins.remove(m.plugin))) return reply(false, { error: 'That plugin is not installed.' });
+      await this.announcePlugins();
+      return reply(true);
+    }
+    if (m.op === 'switch') {
+      const s = Plg.cleanSwitch(m);
+      if (!s) return reply(false, { error: 'Unknown switch.' });
+      if (s.place && !this.bridges().some((b) => teamPlace(b.t.link, b.t.meta) === s.place)) return reply(false, { error: 'No agent is connected in that folder.' });
+      if (!(await this.plugins.setSwitch(s))) return reply(false, { error: 'That plugin is not installed, or it has too many switches.' });
+      await this.announcePlugins();
+      return reply(true);
+    }
+    if (m.op === 'board') {
+      // a plugin's board template onto a folder's board: its contracts, its acceptance criteria as one contract every
+      // member works to, and its goal when the board has none. As if the creator wrote them
+      const place = String(m.place || '');
+      if (!this.bridges().some((b) => teamPlace(b.t.link, b.t.meta) === place)) return reply(false, { error: 'No agent is connected in that folder.' });
+      const bt = (await this.contributions(place)).boardTemplates.find((x) => x.key === m.key);
+      if (!bt) return reply(false, { error: 'That board template is not switched on in this folder.' });
+      const team = await this.team(place), live = this.live(place);
+      Team.join(team, live, now);
+      const r = Plg.applyBoard(team, bt, now);
+      if ('error' in r) return reply(false, { error: r.error });
+      await this.saveTeam(place, team);
+      await this.publish([place]);
+      return reply(true, r);
+    }
+    if (m.op === 'list') { this.put(ws, JSON.stringify({ type: 'plugins', ...(await this.pluginState()) })); return reply(true); }
     return reply(false, { error: 'Unknown change.' });
   }
 

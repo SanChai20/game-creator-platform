@@ -261,7 +261,7 @@ export function loadTeam(raw: unknown): Team {
   if (typeof r.lead === 'string') t.lead = r.lead;
   if (Number.isFinite(r.epoch)) t.epoch = Number(r.epoch);
   if (Number.isFinite(r.seq)) t.seq = Number(r.seq);
-  if (r.members && typeof r.members === 'object') for (const [k, m] of Object.entries(r.members)) if (m && typeof m === 'object') t.members[k] = { name: cleanLine(m.name, MAX_NAME), role: cleanText(m.role, MAX_ROLE), preset: cleanLine(m.preset, 30), scope: cleanScopes(m.scope), joinedAt: Number(m.joinedAt) || 0, ...(typeof m.agent === 'string' && m.agent ? { agent: cleanLine(m.agent, 60) } : {}), ...(m.readonly === true ? { readonly: true } : {}), ...withPrefs(m.prefs) };
+  if (r.members && typeof r.members === 'object') for (const [k, m] of Object.entries(r.members)) if (m && typeof m === 'object') t.members[k] = { name: cleanLine(m.name, MAX_NAME), role: cleanText(m.role, MAX_ROLE), preset: cleanLine(m.preset, 90), scope: cleanScopes(m.scope), joinedAt: Number(m.joinedAt) || 0, ...(typeof m.agent === 'string' && m.agent ? { agent: cleanLine(m.agent, 60) } : {}), ...(m.readonly === true ? { readonly: true } : {}), ...withPrefs(m.prefs) };
   if (Array.isArray(r.order)) t.order = r.order.filter((k) => typeof k === 'string' && t.members[k]);
   for (const k of Object.keys(t.members)) if (!t.order.includes(k)) t.order.push(k);
   if (r.board && typeof r.board === 'object') {
@@ -1277,7 +1277,7 @@ export function setMember(team: Team, key: string, op: { name?: unknown; role?: 
   if (sc && 'error' in sc) return fail('bad', sc.error);
   if (op.name !== undefined) m.name = cleanLine(op.name, MAX_NAME);
   if (op.role !== undefined) m.role = cleanText(op.role, MAX_ROLE);
-  if (op.preset !== undefined) m.preset = cleanLine(op.preset, 30);
+  if (op.preset !== undefined) m.preset = cleanLine(op.preset, 90);
   if (sc) m.scope = sc.scopes;
   if (typeof op.readonly === 'boolean') { if (op.readonly) m.readonly = true; else delete m.readonly; }
   if (op.prefs !== undefined) { const p = cleanPrefs(op.prefs); if (p) m.prefs = p; else delete m.prefs; }
