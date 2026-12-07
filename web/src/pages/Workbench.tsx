@@ -1284,8 +1284,12 @@ function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onS
   const send = async (blocks: any[]) => {
     // every way in (the message box, the queue, the welcome page's suggestions) waits for the members to start
     if (startingHold) { toast(startingHold, true); return false; }
-    const id = s?.sessionId || await newSession();
+    // an empty session kept from an earlier run (the bridge restarted before anything was said in it): a new one takes
+    // the message, since an agent may never reopen a session it has nothing of; the empty one goes
+    const stale = !!s && s.attached === false && !s.title && !s.running && !(b.transcripts.get(s.sessionId)?.length);
+    const id = (!stale && s?.sessionId) || await newSession();
     if (!id) return false;
+    if (stale && s) rpc(b.info.id, 'session/close', { sessionId: s.sessionId }).catch(() => {});
     atBottom.current = true;
     // a failed turn shows in the conversation (the bridge records it); a message that never reached the agent (too large,
     // the connection dropped) comes back into the message box, so nothing written is lost (B-04)
