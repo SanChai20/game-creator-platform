@@ -285,11 +285,12 @@ const wbLegacyShared: Record<string, string | number> = {
   'font-display': wbFont.display, 'font-sans': wbFont.sans, 'font-mono': wbFont.mono,
   'wdth-display': '82%',
   'display-weight': 700, 'display-stretch': '82%', 'display-tracking': '-0.02em', 'display-tracking-xl': '-0.025em',
-  'fs-base': '15px', 'fs-xs': '12px', 'fs-sm': '13px', 'fs-md': '15px', 'fs-lg': '17px', 'fs-xl': '20px', 'fs-2xl': '26px',
-  'sp-1': '4px', 'sp-2': '8px', 'sp-3': '12px', 'sp-4': '16px', 'sp-5': '24px', 'sp-6': '32px', 'sp-7': '48px', 'sp-8': '64px', 'sp-9': '96px', 'sp-10': '128px', 'sp-11': '144px',
+  // compact everywhere in the workbench (sanchai, 2026-12-07): editor-sized type, rows and controls
+  'fs-base': '13px', 'fs-xs': '11px', 'fs-sm': '12px', 'fs-md': '13px', 'fs-lg': '15px', 'fs-xl': '17px', 'fs-2xl': '21px',
+  'sp-1': '4px', 'sp-2': '6px', 'sp-3': '10px', 'sp-4': '12px', 'sp-5': '16px', 'sp-6': '24px', 'sp-7': '32px', 'sp-8': '48px', 'sp-9': '64px', 'sp-10': '96px', 'sp-11': '112px',
   'r-xs': '6px', 'r-sm': '8px', 'r-md': '12px', 'r-lg': '16px', 'r-xl': '18px', 'r-2xl': '24px', 'r-card': '18px', 'r-btn': '999px', 'r-ctrl': '8px',
-  'btn-h': '40px', 'btn-h-sm': '32px', 'btn-h-lg': '48px', 'ctrl-h': '40px', 'row-h': '48px', 'card-pad': '24px', 'section-gap': '48px',
-  'grid-gap': '16px', 'grid-row-gap': '32px', 'sec-inner': '16px',
+  'btn-h': '30px', 'btn-h-sm': '26px', 'btn-h-lg': '36px', 'ctrl-h': '30px', 'row-h': '32px', 'card-pad': '14px', 'section-gap': '24px',
+  'grid-gap': '10px', 'grid-row-gap': '16px', 'sec-inner': '10px',
   ease: 'cubic-bezier(0.23, 1, 0.32, 1)', 'dur-fast': '150ms', dur: '220ms', 'dur-slow': '360ms',
   wrap: '1320px', 'nav-h': '74px',
 };
