@@ -1757,7 +1757,7 @@ test('a plugin\'s own page (ui): a confirmed HTML file of its folder, opened as 
   // without the permission, refused; outside the folder, or in another slot, left out
   assert.match(P.cleanManifest({ ...ui, permissions: ['views'] }).error, /"ui" permission/);
   assert.equal(P.cleanManifest({ ...ui, contributes: { ...ui.contributes, ui: [{ id: 'board', file: '../x.html' }] } }).plugin?.pending.filter((x) => x.kind === 'ui').length ?? 0, 0);
-  assert.equal(P.cleanManifest({ ...ui, contributes: { ...ui.contributes, views: [{ id: 'board', slot: 'rail', ui: 'board' }] } }).plugin.pending.filter((x) => x.kind === 'views').length, 0);
+  assert.equal(P.cleanManifest({ ...ui, contributes: { ...ui.contributes, views: [{ id: 'board', slot: 'env', ui: 'board' }] } }).plugin.pending.filter((x) => x.kind === 'views').length, 0);
 
   // the bridge: a tier-3 entry whose hash covers the file and the folder; served only once confirmed, and again only
   // after a change is confirmed
@@ -1773,6 +1773,39 @@ test('a plugin\'s own page (ui): a confirmed HTML file of its folder, opened as 
   assert.match(lp.uiPage('sprite-board', 'board').error, /not confirmed/, 'a changed page is a new page to confirm');
   assert.match(lp.uiPage('sprite-board', 'nope').error, /not in the plugin/);
   assert.equal(JSON.stringify(lp.report()).includes('<h1>'), false, 'the hub never gets the page');
+});
+
+test('regions: a plugin\'s page in the rail, the drawer or the strip above the message box, at a height; a layout starts the rail and the strip', () => {
+  const ui = { kind: 'hearthcade-plugin', v: 1, id: 'regions', name: 'Regions', version: '1.0.0', permissions: ['ui', 'views'],
+    contributes: { ui: [{ id: 'p', file: './ui/p.html' }], views: [
+      { id: 'r', slot: 'rail', ui: 'p', height: 5000 }, { id: 's', slot: 'side', ui: 'p', height: 300 }, { id: 'b', slot: 'bottom', ui: 'p', height: 160 }, { id: 'pg', slot: 'page', ui: 'p' },
+    ], menus: [{ slot: 'menubar', menu: { en: 'R' }, view: 's' }] } };
+  const r = P.cleanManifest(ui, { now: NOW });
+  assert.ok(!('error' in r), r.error);
+  const views = r.plugin.pending.filter((x) => x.kind === 'views');
+  assert.deepEqual(views.map((x) => [x.name, x.slot, x.height]), [['r', 'rail', 800], ['s', 'side', undefined], ['b', 'bottom', 160], ['pg', 'page', undefined]], 'heights in range, only where they count');
+  const c = P.contributionsFor([r.plugin], [], 'L|/a');
+  assert.deepEqual(c.views.map((v) => [v.slot, v.ui, v.height]), [['rail', 'p', 800], ['side', 'p', undefined], ['bottom', 'p', 160], ['page', 'p', undefined]]);
+  assert.equal(c.menuBar[0].view, 'regions.s');
+  // a page view confirmed before heights were known keeps its signature
+  const plain = P.cleanManifest({ ...ui, contributes: { ...ui.contributes, views: [{ id: 'pg', slot: 'page', ui: 'p' }], menus: [] } }).plugin.pending.find((x) => x.name === 'pg');
+  assert.equal(plain.sig, views.find((x) => x.name === 'pg').sig);
+  // card views go in the strip too
+  assert.ok(P.VIEW_SLOTS.includes('bottom'));
+  // a layout: the rail's start and the strip's, alone enough to be a layout
+  assert.deepEqual(P.cleanLayout({ rail: { open: false }, bottom: { height: 20, collapsed: true } }), { rail: { order: [], hidden: [], collapsed: [], open: false }, side: { order: [] }, bottom: { height: 80, collapsed: true } });
+  assert.equal(P.cleanLayout({ rail: { open: 'no' }, bottom: { height: 'x' } }), null);
+  const lay = P.layoutFor([P.cleanLayout({ rail: { open: false }, bottom: { height: 300 } })], null);
+  assert.equal(lay.rail.open, false); assert.deepEqual(lay.bottom, { height: 300, collapsed: false });
+  assert.deepEqual(P.layoutFor([], null).bottom, { height: 200, collapsed: false }); assert.equal(P.layoutFor([], null).rail.open, undefined);
+  // the page: the drawer opens from the menu bar and the rail; the strip sits above the message box
+  const pl = readFileSync(new URL('../web/src/workbench/plugins.tsx', import.meta.url), 'utf8'), wb = readFileSync(new URL('../web/src/pages/Workbench.tsx', import.meta.url), 'utf8');
+  assert.match(pl, /v\.slot === 'side'\)\) openDrawer\(m\.view\)/);
+  assert.match(pl, /export function BottomViews/);
+  assert.match(wb, /<PluginDrawer b=\{b\}/); assert.match(wb, /<BottomViews /); assert.match(wb, /openDrawer\(v\.key\)/);
+  assert.match(wb, /useStored\('wb\.rail-off', railStart === false\)/);
+  // the guide says where pages go
+  for (const w of ['"bottom" the strip above the message box', '"open" (true/false)', '"rail" (a section of the right rail) or "bottom"']) assert.ok(L.PLUGIN_GUIDE.includes(w), w);
 });
 
 test('the isolated pane: a frame with no network, held only by the workbench\'s sites', async () => {

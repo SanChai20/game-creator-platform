@@ -5458,5 +5458,10 @@
   "Lets you manage each agent's MCP servers from the workbench: the MCP servers section in the side panel, the server list and editor, and signing in to servers. Off for a workspace or your account, agents there get no servers from the workbench's list; what an agent is set up with on its own computer still applies.": "各エージェントの MCP サーバーをワークベンチから管理します：サイドパネルの「MCP サーバー」、サーバー一覧とエディター、サーバーへのサインイン。ワークスペースやアカウントでオフにすると、そこのエージェントはワークベンチの一覧からサーバーを受け取りません。エージェント自身のコンピューターでの設定はそのまま使われます。",
   "Files in the agent's workspace": "エージェントのワークスペース内のファイル",
   "Pictures under messages, opening the files and links agents name, and browsing the workspace from Environment. Off, paths show as plain text and the agent's computer serves no files to the page.": "メッセージの下の画像、エージェントが挙げたファイルとリンクを開くこと、「環境」からのワークスペース閲覧。オフにすると、パスはただのテキストになり、エージェントのコンピューターはページにファイルを渡しません。",
-  "{file}, run in an isolated pane that may reach {hosts}": "{file}、隔離されたペインで実行（{hosts} にアクセス可）"
+  "{file}, run in an isolated pane that may reach {hosts}": "{file}、隔離されたペインで実行（{hosts} にアクセス可）",
+  "Drawer from the right": "右からのドロワー",
+  "Strip above the message box": "入力欄の上の帯",
+  "Where its views put it: the right rail, the drawer, the strip above the message box or a page": "ビューが指定する場所に表示：右レール、ドロワー、入力欄の上、またはページ",
+  "Drag to change the height": "ドラッグして高さを変更",
+  "Fold {name}": "{name} を折りたたむ"
 }

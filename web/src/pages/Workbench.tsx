@@ -19,7 +19,7 @@ import { LangPicker, ThemeSwitch } from '../prefs-ui';
 import { PreviewPane } from '../workbench/preview';
 import { McpPage, useMcpSignInReturn } from '../workbench/mcp';
 import { featureOn, RAIL_OWNER, teamOnIn } from '../../../src/acp-plugin-core';
-import { cardOf, fillCommand, PluginAgents, PluginCard, ProposalCard, PluginEnvRows, PluginsButton, ThemeMenu, PluginManager, popAt, openPage, useOpenPage, usePluginMenus, usePluginViews, type WbPage, tx, useGoTo, usePluginMcp, RailViews, EnvViews, BoardViews, SideViewLinks, SideViewBody, sideViewTitle, StatusViews, putInComposer, useComposerFill, MessageMenu, ComposerMenu, type PluginViewDecl, usePluginRoles, usePluginTheme, type Preset } from '../workbench/plugins';
+import { cardOf, fillCommand, PluginAgents, PluginCard, ProposalCard, PluginEnvRows, PluginsButton, ThemeMenu, PluginManager, popAt, openPage, useOpenPage, usePluginMenus, usePluginViews, type WbPage, tx, useGoTo, usePluginMcp, RailViews, EnvViews, BoardViews, SideViewLinks, SideViewBody, sideViewTitle, BottomViews, openDrawer, useDrawer, StatusViews, putInComposer, useComposerFill, MessageMenu, ComposerMenu, type PluginViewDecl, usePluginRoles, usePluginTheme, type Preset } from '../workbench/plugins';
 import { startLine, TeamTemplates, usePrefs } from '../workbench/templates';
 import { useSiteUpdate } from '../workbench/fresh';
 import { PluginFrame } from '../workbench/plugin-frame';
@@ -82,9 +82,10 @@ const rel = (cwd: string | undefined, p: unknown) => { if (typeof p !== 'string'
 const base = (p: unknown) => { const s = typeof p === 'string' ? p : String(p ?? ''); return s.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || s; };
 const NEW = '\u0000new';
 /** A yes/no the creator sets once and the page remembers (folded panels). */
-function useStored(key: string): [boolean, (v: boolean) => void] {
-  const [v, setV] = useState(() => { try { return localStorage.getItem(key) === '1'; } catch { return false; } });
-  return [v, (x: boolean) => { setV(x); try { localStorage.setItem(key, x ? '1' : '0'); } catch { /* private mode */ } }];
+function useStored(key: string, fallback = false): [boolean, (v: boolean) => void] {
+  // null: never chosen in this browser, so the fallback (a plugin's layout may give one) holds
+  const [v, setV] = useState<boolean | null>(() => { try { const x = localStorage.getItem(key); return x === null ? null : x === '1'; } catch { return null; } });
+  return [v ?? fallback, (x: boolean) => { setV(x); try { localStorage.setItem(key, x ? '1' : '0'); } catch { /* private mode */ } }];
 }
 const PanelIcon = ({ side }: { side: 'left' | 'right' }) => (
   <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="13" rx="2" fill="none" stroke="currentColor" strokeWidth="1.5" /><rect x={side === 'left' ? 2.5 : 12.5} y="3.5" width="5" height="13" rx="1" fill="currentColor" opacity=".35" /><path d={side === 'left' ? 'M7.5 4v12' : 'M12.5 4v12'} stroke="currentColor" strokeWidth="1.5" /></svg>
@@ -659,7 +660,9 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
     const i = setTimeout(() => { setWant(null); toast(t('The new agent has not connected yet. The terminal running the workbench shows what happened.', '新的智能体还没有连接上。运行工作台的终端里会显示原因。'), true); }, LAUNCH_WAIT_MS);
     return () => clearTimeout(i);
   }, [want]);
-  const [sideOff, setSideOff] = useStored('wb.side-off'), [railOff, setRailOff] = useStored('wb.rail-off');
+  // the rail starts as the layout says (a plugin's "rail.open"), until the creator opens or closes it here
+  const railStart = usePanelLayout(placeOf(b)).rail.open;
+  const [sideOff, setSideOff] = useStored('wb.side-off'), [railOff, setRailOff] = useStored('wb.rail-off', railStart === false);
   useEffect(() => { try { sessionStorage.setItem('wb.bridge', b.info.id); } catch { /* fine */ } }, [b.info.id]);
   useEffect(() => { if (sid !== NEW && !s && sessions.length) setSid(pickSession(b, sessions, blank).sessionId); }, [sid, s, sessions]);
   // on narrow screens the rail is a panel over the chat; on wide ones it is a column that can fold away
@@ -923,7 +926,7 @@ function Resizer({ edge, width, box, label }: { edge: 'side' | 'rail'; width: Re
  * the conversation stays in view. Escape, the close button or a click outside closes it (a list it opened, which floats
  * outside it, counts as inside).
  */
-function SidePanel({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+function SidePanel({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLElement>(null);
   const close = useRef(onClose); close.current = onClose;
   useEffect(() => {
@@ -939,7 +942,7 @@ function SidePanel({ title, onClose, children }: { title: string; onClose: () =>
     return () => { removeEventListener('keydown', key); document.removeEventListener('mousedown', down); document.removeEventListener('touchstart', down); back?.focus?.(); };
   }, []);
   return createPortal(
-    <aside className="wb-sheet surface-side" ref={ref} tabIndex={-1} role="dialog" aria-label={title}>
+    <aside className={`wb-sheet surface-side${wide ? ' is-frame' : ''}`} ref={ref} tabIndex={-1} role="dialog" aria-label={title}>
       <header className="wb-sheet-h">
         <h2>{title}</h2>
         <button type="button" className="wb-x" onClick={onClose} aria-label={t('Close', '关闭')}><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg></button>
@@ -1293,6 +1296,9 @@ function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onS
   const rows = useMemo(() => groupSteps(items), [items]);
   const cards = useMemo(() => teamCards(rows, tm, lead), [rows, tm?.team, tm?.role, lead?.team]);
   const cardTeam = (tm || lead)?.team;
+  // the plugins' views here: "task" views again when the team's tasks change; their pages know the workspace and agent
+  const taskRev = tm ? tm.team.tasks.map((x) => x.id + ':' + x.status).join(',') : '';
+  const frameCtx = useMemo(() => ({ workspace: base(b.info.cwd || b.cwd || ''), agent: agentTitle(b) }), [b.info.cwd, b.cwd, b.info.id]);
   const asks = [...b.asks.values()].filter((a) => s && a.sessionId === s.sessionId);
   // the steps the agent is taking right now: the last group, while the turn runs and nothing waits for an answer
   const liveAt = s?.running && !asks.length && rows.length && rows[rows.length - 1].kind === 'steps' ? rows.length - 1 : -1;
@@ -1514,6 +1520,8 @@ function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onS
         </div>
       </div>
 
+      <PluginDrawer b={b} rev={taskRev} />
+      {!booting && <BottomViews b={b.info.id} place={placeOf(b)} rev={taskRev} onAction={putInComposer} context={frameCtx} />}
       {!booting && railOff && planOn && Array.isArray(plan) && plan.length > 0 && plan.some((p) => p.status === 'pending' || p.status === 'in_progress') && (s?.running || !planStale) && <PlanStrip plan={plan} />}
       {queue.length > 0 && <QueueList queue={queue} paused={paused && !s?.running} onSendNow={sendNow} onEdit={editQueued} onRemove={(id) => setQueue((q) => q.filter((x) => x.id !== id))} />}
       {tm?.role === 'lead' && tm.team.paused && <div className="wb-team-paused-bar"><TeamPaused team={tm.team} /></div>}
@@ -2354,10 +2362,20 @@ function CenterPage({ page, b, onClose }: { page: WbPage; b: BridgeState; onClos
         {page === 'plugins' && <PluginManager place={place} folder={base(b.info.cwd || b.cwd || '')} b={b} />}
         {page === 'mcp' && (mcpOn ? <McpPage b={b} plugins={plgMcp} /> : <p className="dim">{t('The MCP plugin is off in this workspace.', 'MCP 插件在这个工作区里已关闭。')}</p>)}
         {page === 'devices' && <p className="wb-page-text">{DEVICES_TEXT()}</p>}
-        {page.startsWith('view:') && (pv?.ui ? <PluginFrame b={b.info.id} v={pv} onClose={onClose} context={{ workspace: base(b.info.cwd || b.cwd || ''), agent: agentTitle(b) }} /> : pv ? <SideViewBody b={b.info.id} v={pv} rev="" onAction={(text) => { onClose(); putInComposer(text); }} /> : <p className="dim">{t('This plugin page is not on here.', '这里没有启用这个插件页面。')}</p>)}
+        {page.startsWith('view:') && (pv?.ui ? <PluginFrame b={b.info.id} v={pv} onClose={onClose} context={{ workspace: base(b.info.cwd || b.cwd || ''), agent: agentTitle(b) }} /> : pv ? <SideViewBody b={b.info.id} v={pv} rev="" onAction={(text) => { onClose(); putInComposer(text); }} onClose={onClose} /> : <p className="dim">{t('This plugin page is not on here.', '这里没有启用这个插件页面。')}</p>)}
       </div>
     </div>
   );
+}
+
+/** The drawer from the right: a plugin's view in the "side" place, opened from a rail line or the menu bar. */
+function PluginDrawer({ b, rev }: { b: BridgeState; rev: string }) {
+  const [key, setKey] = useDrawer();
+  const v = usePluginViews(placeOf(b), 'side').find((x) => x.key === key);
+  const ctx = useMemo(() => ({ workspace: base(b.info.cwd || b.cwd || ''), agent: agentTitle(b) }), [b.info.cwd, b.cwd, b.info.id]);
+  if (!v) return null;
+  const close = () => setKey(null);
+  return <SidePanel title={sideViewTitle(v)} onClose={close} wide={!!v.ui}><SideViewBody b={b.info.id} v={v} rev={rev} onAction={putInComposer} onClose={close} context={ctx} /></SidePanel>;
 }
 
 // ----- the side rail: plan, files, agent ----------------------------------------------------------------------------
@@ -2367,7 +2385,7 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
   const loading = isRestoring(b, s);
   const place = placeOf(b), env = useRef<HTMLElement>(null), filesOn = useFeature(place, 'files'), gamesOn = useFeature(place, 'games');
   // plugin views (design 12.4): fetched from this agent's computer; "task" views again when the team's tasks change
-  const [sideView, setSideView] = useState<PluginViewDecl | null>(null);
+  const ctx = useMemo(() => ({ workspace: base(b.info.cwd || b.cwd || ''), agent: agentTitle(b) }), [b.info.cwd, b.cwd, b.info.id]);
   // the sections in the order the layout gives (plugins 6g), hidden or folded as it says; a fold the creator clicks here
   // is kept in this browser (the default folds are set in Plugins > Settings, for the account)
   const lay = usePanelLayout(place), [folds, setFolds] = useRailFolds(), plgs = usePlugins();
@@ -2386,7 +2404,6 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
   });
   return (
     <>
-    {sideView && <SidePanel title={sideViewTitle(sideView)} onClose={() => setSideView(null)}><SideViewBody b={b.info.id} v={sideView} rev={rev} onAction={putInComposer} /></SidePanel>}
     <div className="wb-rail-h wb-head"><span className="wb-side-t">{t('This session', '本会话')}</span></div>
     <div className="stack wb-rail-in">
       {slot('board', tm && <StudioBoardPanel team={tm.team} extra={<BoardViews b={b.info.id} place={place} rev={rev} onAction={putInComposer} />} />)}
@@ -2406,8 +2423,8 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
         </dl>
         {(b.status === 'exited' || b.status === 'failed') && <div><Button size="sm" onClick={() => restart(b.info.id, true)}>{t('Retry', '重试')}</Button></div>}
       </section>)}
-      {slot('views', <RailViews b={b.info.id} place={place} rev={rev} onAction={putInComposer} />)}
-      {slot('sidelinks', <SideViewLinks place={place} onOpen={(v) => setSideView(v)} />)}
+      {slot('views', <RailViews b={b.info.id} place={place} rev={rev} onAction={putInComposer} context={ctx} />)}
+      {slot('sidelinks', <SideViewLinks place={place} onOpen={(v) => openDrawer(v.key)} />)}
     </div>
     <div className="wb-foot wb-rail-foot">
       <StatusDot b={b} />
