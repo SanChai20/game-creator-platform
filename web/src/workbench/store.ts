@@ -2,7 +2,9 @@
 // connected bridge (an agent on one of the creator's machines, acp-bridge/core.mjs) is reached. The bridge owns the
 // agent's state; this keeps a copy for the page: each bridge's status, its sessions, their transcripts and the permission
 // requests waiting for an answer.
-import { useSyncExternalStore } from 'react';
+import { useMemo, useSyncExternalStore } from 'react';
+import { contributionsFor, type Contributions, type ManifestDiff, type Plugin, type Switch as PluginSwitch } from '../../../src/acp-plugin-core';
+export type { Contributions, ManifestDiff, Plugin, PluginSwitch };
 import { applyBatch, applyUpdate } from './sync';
 
 export interface BridgeInfo { id: string; link?: string; at: number; agent?: string; agentId?: string; host?: string; cwd?: string; os?: string; version?: string; startedAt?: number; launch?: boolean; child?: boolean; starter?: boolean }
@@ -205,6 +207,12 @@ function onMessage(m: any) {
   if (m.type === 'offline') { if (typeof m.b === 'string') { failPending(m.b, 'This agent is not connected any more.'); send({ type: 'list' }); } return; }
   if (m.type === 'teams') { teams = Array.isArray(m.teams) ? m.teams : []; teamsKnown = true; changed(); return; }
   if (m.type === 'templates') { templates = Array.isArray(m.templates) ? m.templates : []; changed(); return; }
+  if (m.type === 'plugins') { setPlugins({ plugins: Array.isArray(m.plugins) ? m.plugins : [], switches: Array.isArray(m.switches) ? m.switches : [], known: true }); return; }
+  if (m.type === 'plugin_reply') {
+    const p = pending.get('@plg|' + m.rid);
+    if (p) { pending.delete('@plg|' + m.rid); m.ok ? p.resolve(m) : p.reject(new Error(m.error || 'That did not work.')); }
+    return;
+  }
   if (m.type === 'template_reply') {
     const p = pending.get('@tpl|' + m.rid);
     if (p) { pending.delete('@tpl|' + m.rid); m.ok ? p.resolve(m) : p.reject(new Error(m.error || 'That did not work.')); }
@@ -375,7 +383,7 @@ function subscribe(f: Listener) {
       }
       const s = ws; ws = null; try { s?.close(); } catch { /* closed */ }
       for (const [k, p] of pending) { pending.delete(k); p.reject(new Error('The workbench page closed.')); }
-      bridges.clear(); teams = []; templates = []; starts = new Map(); teamsKnown = false; teamError = null; conn = 'closed';
+      bridges.clear(); teams = []; templates = []; starts = new Map(); teamsKnown = false; teamError = null; conn = 'closed'; setPlugins(NO_PLUGINS);
     }, 3000);
   };
 }
@@ -387,7 +395,7 @@ export function syncWorkbenchUser(uid: string | null) {
   clearTimeout(timer); attempt = 0;
   const s = ws; ws = null; try { s?.close(); } catch { /* closed */ }
   for (const [k, p] of pending) { pending.delete(k); p.reject(new Error('Account changed.')); }
-  bridges.clear(); teams = []; templates = []; starts = new Map(); teamsKnown = false; teamError = null; connWhy = ''; conn = 'closed';
+  bridges.clear(); teams = []; templates = []; starts = new Map(); teamsKnown = false; teamError = null; connWhy = ''; conn = 'closed'; setPlugins(NO_PLUGINS);
   changed();
   if (users > 0 && uid) open();
 }
@@ -460,6 +468,41 @@ export const importTemplate = (template: unknown) => templateCall<{ template: Te
 export const deleteTemplate = (id: string) => templateCall<unknown>('delete', { id });
 /** Sets a folder's team up from a template; says which of its agents are not connected there. */
 export const applyTemplate = (place: string, id: string) => templateCall<{ missing: MissingMember[] }>('apply', { place, id });
+// ----- plugins (src/acp-plugins.ts): what the account has installed and switched on, kept apart from the snapshot so
+// only the parts that show plugins draw again when they change
+export interface PluginsState { plugins: Plugin[]; switches: PluginSwitch[]; known: boolean }
+const NO_PLUGINS: PluginsState = { plugins: [], switches: [], known: false };
+let pluginsNow: PluginsState = NO_PLUGINS;
+const pluginFns = new Set<Listener>();
+function setPlugins(x: PluginsState) { pluginsNow = x; pluginFns.forEach((f) => f()); }
+const subPlugins = (fn: Listener) => { pluginFns.add(fn); return () => { pluginFns.delete(fn); }; };
+export function usePlugins(): PluginsState { return useSyncExternalStore(subPlugins, () => pluginsNow); }
+/** What the plugins switched on in a folder bring there (place null: the account). */
+export function usePluginContributions(place: string | null): Contributions {
+  const p = usePlugins();
+  return useMemo(() => contributionsFor(p.plugins, p.switches, place), [p, place]);
+}
+function pluginCall<T>(op: string, args: Record<string, unknown>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    if (!ws || ws.readyState !== 1) { reject(new Error('Not connected to the workbench.')); return; }
+    const id = 'p' + ++rid, key = '@plg|' + id;
+    pending.set(key, { resolve, reject });
+    send({ type: 'plugin', op, rid: id, ...args });
+    setTimeout(() => { if (pending.delete(key)) reject(new Error('The workbench did not answer. Try again.')); }, 30_000);
+  });
+}
+export interface PluginCheck { plugin: Plugin; notes: string[]; installed?: string; diff?: ManifestDiff }
+/** What installing a manifest would keep, and for an update what it changes; nothing is saved. */
+export const checkPlugin = (manifest: unknown, from?: string) => pluginCall<PluginCheck>('check', { manifest, ...(from ? { from } : {}) });
+export const installPlugin = (manifest: unknown, from?: string) => pluginCall<PluginCheck>('install', { manifest, ...(from ? { from } : {}) });
+export const uninstallPlugin = (plugin: string) => pluginCall<unknown>('uninstall', { plugin });
+/** One switch: a plugin (entry null) or one of its entries, for the account (place null) or a folder. */
+export const switchPlugin = (plugin: string, entry: string | null, place: string | null, on: boolean) => pluginCall<unknown>('switch', { plugin, entry, place, on });
+/** A plugin's board template onto a folder's board. */
+export const applyPluginBoard = (place: string, key: string) => pluginCall<{ contracts: number }>('board', { place, key });
+/** Sets a folder's team up from a plugin's team template (by its key); says which of its agents are not here. */
+export const applyPluginTemplate = (place: string, key: string) => templateCall<{ missing: MissingMember[] }>('apply', { place, key });
+
 /** How long one agent may take to connect and start (a first download included) before the next one starts. */
 const START_WAIT_MS = 4 * 60_000;
 /**

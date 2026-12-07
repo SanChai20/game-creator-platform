@@ -1080,6 +1080,21 @@ html[data-workbench="1"] .wb-pv-btn[aria-pressed="false"]:not(:hover, :focus-vis
 .wb-mcp-file[open] summary { margin-bottom: 10px; }
 .wb-mcp-sample { margin: 0; padding: 12px 14px; font-size: 12px; line-height: 1.5; overflow-x: auto; }
 
+/* ----- plugins (plugins.tsx): layout only; the boxes are .surface-sub, the buttons Button, the labels Badge ----- */
+.wb-plg p { margin: 0; }
+.wb-plg-item { display: grid; gap: 6px; padding: 10px 12px; }
+.wb-plg-top { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.wb-plg-title { flex: 1; min-width: 0; display: grid; gap: 2px; font-size: 13px; }
+.wb-plg-title b { font-weight: 600; }
+.wb-plg-top label, .wb-plg-here { flex: none; }
+.wb-plg-entries { margin-top: 4px; }
+.wb-plg-entry { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+.wb-plg-entry .switch { flex: none; margin-top: 2px; }
+.wb-plg-entry-main { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.wb-plg-perms { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 13px; overflow-wrap: anywhere; }
+.wb-plg-brief { padding: 10px 12px; font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; }
+.wb-plg-presets { flex-wrap: wrap; align-items: center; }
+
 /* ----- the lead recruits (recruit.tsx): layout and spacing only; the boxes are .surface / .surface-sub / .surface-float */
 .wb-recruit { display: grid; gap: 10px; min-width: 0; margin-top: 8px; padding: 12px 14px; font-size: 13px; line-height: 1.45; }
 .wb-recruit p { margin: 0; }

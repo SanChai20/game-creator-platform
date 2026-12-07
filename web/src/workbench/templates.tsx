@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ago, t, useApp } from '../lib';
 import { Badge, Button, Notice, Switch } from '../ui';
-import { applyTemplate, deleteTemplate, importTemplate, rpc, saveTemplate, startMembers, type StartRun, type BridgeState, type MissingMember, type Prefs, type SessionInfo, type Team, type TeamTemplate } from './store';
+import { applyPluginTemplate, applyTemplate, deleteTemplate, usePluginContributions, importTemplate, rpc, saveTemplate, startMembers, type StartRun, type BridgeState, type MissingMember, type Prefs, type SessionInfo, type Team, type TeamTemplate } from './store';
 
 /** The kind a downloaded template carries (src/acp-templates.ts FILE_KIND). */
 const FILE_KIND = 'hearthcade-team-template';
@@ -95,9 +95,11 @@ export function TeamTemplates({ place, team, agents, launcher, templates, starts
     catch (e: any) { toast(e.message, true); }
     finally { setBusy(null); }
   };
-  const apply = async (tpl: TeamTemplate) => {
+  // the team templates of the plugins switched on in this folder, applied by their key
+  const fromPlugins = usePluginContributions(place).teamTemplates;
+  const apply = async (tpl: TeamTemplate, key?: string) => {
     setBusy(tpl.id); setDone(null);
-    try { const r = await applyTemplate(place, tpl.id); setDone({ name: tpl.name, missing: r.missing || [] }); }
+    try { const r = key ? await applyPluginTemplate(place, key) : await applyTemplate(place, tpl.id); setDone({ name: tpl.name, missing: r.missing || [] }); }
     catch (e: any) { toast(e.message, true); }
     finally { setBusy(null); }
   };
@@ -193,6 +195,25 @@ export function TeamTemplates({ place, team, agents, launcher, templates, starts
           );
         })}
       </section>
+
+      {fromPlugins.length > 0 && (
+        <section className="stack">
+          <h3 className="wb-set-h">{t('From plugins', '来自插件')}</h3>
+          {fromPlugins.map((tpl) => {
+            const lead = leadOf(tpl);
+            return (
+              <div key={tpl.key} className="surface-sub wb-tpl-item">
+                <div className="wb-tpl-top"><b className="clip">{tpl.name}</b>{tpl.board && <Badge>{t('Board', '看板')}</Badge>}<small className="dim">{tpl.pluginName}</small></div>
+                <p className="dim fs-xs clip2">
+                  {lead && <>{t('Lead: {who}', '主导：{who}', { who: who(lead) })} · </>}
+                  {tpl.members.filter((m) => m !== lead).map(who).join(t(', ', '、')) || t('no members', '无成员')}
+                </p>
+                <div className="row s wb-tpl-acts"><Button size="sm" onClick={() => void apply(tpl, tpl.key)} disabled={!!busy}>{busy === tpl.id ? t('Applying…', '正在套用…') : t('Apply here', '套用到这里')}</Button></div>
+              </div>
+            );
+          })}
+        </section>
+      )}
     </div>
   );
 }

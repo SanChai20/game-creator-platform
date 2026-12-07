@@ -7,8 +7,8 @@ import { ago, api, date, Fail, getLang, Link, navigate, num, query, t, useAct, u
 import { Badge, Button, Card, Code, Label, Modal, Notice, Segmented } from '../ui';
 import { Sk, Skeleton, SkBtn, SkRows, SkT, SkText } from '../ui/skeleton';
 import { StartCommand } from './Creators';
-import { agentTitle, answer, cancel, connWhy, draftKey, getDraft, setDraft, focusSession, fold, launchAgent, MAX_SEND, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, syncWorkbenchUser, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTemplate, type StartRun, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
-import { ClarifyCard, ConsultAsk, ConsultCard, MemberBar, ReadonlySwitch, ReviewCard, SteppingIn, StudioBoardPanel, TeamPanel, TeamPaused, TeamSettings, hasClarifyDraft, idleReason, memberLoad, memberName, presetsFor, shownTeams, teamOf } from '../workbench/team';
+import { agentTitle, answer, usePluginContributions, cancel, connWhy, draftKey, getDraft, setDraft, focusSession, fold, launchAgent, MAX_SEND, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, syncWorkbenchUser, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTemplate, type StartRun, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
+import { ClarifyCard, ConsultAsk, ConsultCard, MemberBar, ReadonlySwitch, ReviewCard, SteppingIn, StudioBoardPanel, TeamPanel, TeamPaused, TeamSettings, hasClarifyDraft, idleReason, memberLoad, memberName, presetsFor, shownTeams, teamOf, type Preset } from '../workbench/team';
 import { Diff, diffLines, Markdown } from '../workbench/render';
 import { DOC_ACCEPT, DOC_MAX, DOC_RAW_MAX, DOC_TOTAL_MAX, docBlock, docOf, extOf, fmtSize, readDoc, whyOf, type Why, splitDocs, type Doc } from '../workbench/attach';
 import { FileOpen, FileViewerHost, FolderScope, ImageThumbs, openFile } from '../workbench/files';
@@ -17,6 +17,7 @@ import { useFillWindow } from '../chromeless';
 import { LangPicker, ThemeSwitch } from '../prefs-ui';
 import { PreviewPane } from '../workbench/preview';
 import { McpEditor, McpPanel } from '../workbench/mcp';
+import { fillCommand, PluginManager, PluginsPanel, tx, usePluginRoles } from '../workbench/plugins';
 import { startLine, TeamTemplates, usePrefs } from '../workbench/templates';
 import { useSiteUpdate } from '../workbench/fresh';
 import { RecruitButton, RecruitCard, RecruitEmptyRow, RecruitTab, RecruitWelcome, askRecruit, canRecruit, leadOf, recruitPrompt, recruitTipDone, updateHint, useBenchEvents, useRecruitAsks } from '../workbench/recruit';
@@ -1078,7 +1079,7 @@ function AgentRow({ x, team, m, on, onClick, lead, where }: { x: BridgeState; te
           {x.info.child && <button role="menuitem" className="wb-menu-danger" onClick={() => { setMenu(false); quitAgent(x.info.id); }}>{t('Stop this agent', '停止这个智能体')}</button>}
         </div>
       )}
-      {edit === 'role' && team && m && <RoleEdit m={m} isLead={m.key === team.lead} onSave={(patch) => { save(patch); setEdit(''); }} onCancel={() => setEdit('')} />}
+      {edit === 'role' && team && m && <RoleEdit m={m} place={team.place} isLead={m.key === team.lead} onSave={(patch) => { save(patch); setEdit(''); }} onCancel={() => setEdit('')} />}
     </div>
   );
 }
@@ -1092,18 +1093,22 @@ function NameInput({ value, placeholder, onDone }: { value: string; placeholder:
 }
 
 /** What the agent does in this game, edited under its row: start from a common role or write your own. */
-function RoleEdit({ m, isLead, onSave, onCancel }: { m: TeamMember; isLead: boolean; onSave: (patch: Record<string, unknown>) => void; onCancel: () => void }) {
-  const presets = presetsFor(isLead);
+function RoleEdit({ m, place, isLead, onSave, onCancel }: { m: TeamMember; place: string; isLead: boolean; onSave: (patch: Record<string, unknown>) => void; onCancel: () => void }) {
+  // the built-in roles, then those the plugins switched on in this folder bring (with the plugin's name)
+  const pluginRoles = usePluginRoles(place);
+  const presets: (Preset & { scope?: string[]; from?: string })[] = [...presetsFor(isLead), ...pluginRoles];
   const [role, setRole] = useState(m.role), [preset, setPreset] = useState(m.preset), [name, setName] = useState(''), [readonly, setReadonly] = useState(!!m.readonly);
   // the lead takes no tasks: read-only is a member's setting
-  const patch = () => ({ role: role.trim(), preset, ...(name && !m.name ? { name } : {}), ...(!isLead && readonly !== !!m.readonly ? { readonly } : {}) });
+  // a plugin role's folders come with it when the member has none set
+  const scope = presets.find((x) => x.id === preset)?.scope;
+  const patch = () => ({ role: role.trim(), preset, ...(name && !m.name ? { name } : {}), ...(!isLead && readonly !== !!m.readonly ? { readonly } : {}), ...(!isLead && scope?.length && !m.scope.length && preset !== m.preset ? { scope } : {}) });
   return (
     <form className="wb-role surface-sub" onSubmit={(e) => { e.preventDefault(); onSave(patch()); }}
       onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); onCancel(); } else if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && (e.target as HTMLElement).tagName === 'TEXTAREA') { e.preventDefault(); onSave(patch()); } }}>
       {/* a tester or a reviewer starts read-only; the switch below changes it */}
       <select className="input input-sm" value={preset} aria-label={t('Start from a role', '从角色模板开始')} onChange={(e) => { const p = presets.find((x) => x.id === e.target.value); setPreset(e.target.value); if (p) { setRole(p.role); setName(p.name); setReadonly(!!p.readonly); } }}>
         <option value="">{t('Your own description', '自定义描述')}</option>
-        {presets.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+        {presets.map((p) => <option key={p.id} value={p.id}>{p.from ? `${p.name} · ${p.from}` : p.name}</option>)}
       </select>
       <textarea className="input input-sm" rows={3} maxLength={600} autoFocus value={role} onChange={(e) => { setRole(e.target.value); setPreset(''); }} aria-label={t('What it does in this game', '在这个游戏项目中的职责')}
         placeholder={isLead ? t('For example: plans the game and reviews the others\' work', '例如：规划游戏并审核其他成员的产出') : t('For example: makes the sprites and UI art', '例如：制作精灵图和界面美术')} />
@@ -2065,8 +2070,17 @@ function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled, hold, recr
   const slash = text.match(/^\/(\S*)$/);
   // the lead's own /recruit comes before the agent's commands; it fills the request instead of sending a command
   const own = onRecruit ? [{ name: 'recruit', description: t('Ask the lead to propose team members for what you want to build', '让主导按你的需求提出团队成员方案'), input: null as any, mine: true }] : [];
-  const cmds = slash ? [...own, ...(s ? s.commands : [])].filter((c) => c.name.toLowerCase().startsWith(slash[1].toLowerCase())).slice(0, 8) as (SessionInfo['commands'][number] & { mine?: boolean })[] : [];
-  const pickCmd = (c: { name: string; mine?: boolean }) => { if (c.mine) { setText(''); onRecruit!('slash'); } else setText('/' + c.name + ' '); setMenu(0); };
+  // the slash commands of the plugins switched on in this folder: each fills its prompt in, to read and send
+  const plugCmds = usePluginContributions(placeOf(b)).commands.map((c) => ({ name: c.id, description: `${tx(c.description) || tx(c.title)} · ${c.pluginName}`, input: null as any, plugin: c.prompt }));
+  const cmds = slash ? [...own, ...(s ? s.commands : []), ...plugCmds].filter((c) => c.name.toLowerCase().startsWith(slash[1].toLowerCase())).slice(0, 8) as (SessionInfo['commands'][number] & { mine?: boolean; plugin?: string })[] : [];
+  const pickCmd = (c: { name: string; mine?: boolean; plugin?: string }) => {
+    setMenu(0);
+    if (c.mine) { setText(''); onRecruit!('slash'); return; }
+    if (c.plugin === undefined) { setText('/' + c.name + ' '); return; }
+    const f = fillCommand(c.plugin, String(getSelection?.() || ''));
+    setText(f.text);
+    requestAnimationFrame(() => { const el = box.current; if (!el) return; el.focus(); const [a, z] = f.caret || [f.text.length, f.text.length]; el.setSelectionRange(a, z); });
+  };
   // a recruit request: what is written already becomes the need, and the caret waits where the need goes
   if (recruitRef) recruitRef.current = (need) => {
     const typed = need ?? (/^\/\S*$/.test(text.trim()) ? '' : text);
@@ -2150,7 +2164,7 @@ function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled, hold, recr
     <div className="wb-compose" onDragOver={(e) => e.preventDefault()} onDrop={drop}>
       {cmds.length > 0 && (
         <div className="wb-cmds" role="listbox">
-          {cmds.map((c, i) => <button key={c.name} role="option" aria-selected={i === menu} className={i === menu ? 'on' : ''} onMouseDown={(e) => { e.preventDefault(); pickCmd(c); box.current?.focus(); }}><b className="mono">/{c.name}</b><span className="dim clip">{c.description}{c.input?.hint ? ` · ${c.input.hint}` : ''}</span></button>)}
+          {cmds.map((c, i) => <button key={c.name + (c.plugin !== undefined ? '|p' : '')} role="option" aria-selected={i === menu} className={i === menu ? 'on' : ''} onMouseDown={(e) => { e.preventDefault(); pickCmd(c); box.current?.focus(); }}><b className="mono">/{c.name}</b><span className="dim clip">{c.description}{c.input?.hint ? ` · ${c.input.hint}` : ''}</span></button>)}
         </div>
       )}
       {(imgs.length > 0 || docs.length > 0 || reading > 0) && (
@@ -2184,10 +2198,11 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
   const entries = (s && b.transcripts.get(s.sessionId)) || EMPTY;
   const { plan, planStale } = useMemo(() => folded(entries), [entries, entries.length, transcriptRev(entries)]);
   const loading = isRestoring(b, s);
-  const [mcpOpen, setMcpOpen] = useState(false);
+  const [mcpOpen, setMcpOpen] = useState(false), [plgOpen, setPlgOpen] = useState(false);
   return (
     <>
     {mcpOpen && <SidePanel title={t('MCP servers of {agent}', '{agent} 的 MCP 服务器', { agent: agentTitle(b) })} onClose={() => setMcpOpen(false)}><McpEditor b={b} /></SidePanel>}
+    {plgOpen && <SidePanel title={t('Plugins', '插件')} onClose={() => setPlgOpen(false)}><PluginManager place={placeOf(b)} folder={base(b.info.cwd || b.cwd || '')} /></SidePanel>}
     <div className="wb-rail-h wb-head"><span className="wb-side-t">{t('This session', '本会话')}</span><button className="wb-tog on" onClick={onClose} title={t('Hide plan, files and agent', '隐藏计划、文件与智能体')} aria-label={t('Hide plan, files and agent', '隐藏计划、文件与智能体')}><PanelIcon side="right" /></button></div>
     <div className="stack wb-rail-in">
       {tm && <StudioBoardPanel team={tm.team} />}
@@ -2206,6 +2221,7 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
         {(b.status === 'exited' || b.status === 'failed') && <div><Button size="sm" onClick={() => restart(b.info.id, true)}>{t('Retry', '重试')}</Button></div>}
       </section>
       <McpPanel b={b} onManage={() => setMcpOpen((o) => !o)} />
+      <PluginsPanel place={placeOf(b)} onManage={() => { setMcpOpen(false); setPlgOpen((o) => !o); }} />
     </div>
     <div className="wb-foot wb-rail-foot">
       <StatusDot b={b} />

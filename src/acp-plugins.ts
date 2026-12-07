@@ -1,0 +1,371 @@
+// Workbench plugins: one declarative file, `hearthcade-plugin.json`, opens the workbench's extension points to
+// developers (roles, team templates, board templates, limit presets, slash commands, briefing text, and later tools,
+// agents, hooks and cards), and the creator turns each one on for the account or a folder.
+//
+// The one rule that does not bend: data may come from the web, code only from the creator's own computer. A plugin
+// installed here (from a file or a link on the page) is checked by cleanManifest and only its data is kept. Whatever
+// would make a computer run something (an MCP server started by a command, an agent command, a hook script) is never
+// stored, never sent to a bridge and never run: it is listed by name only, as "install on your computer", and the
+// computer's own terminal is the only place that can confirm it (a later phase, acp-bridge/plugins.mjs).
+//
+// Design: /mnt/project-files/acp-workbench/plugin-system-design.md. Phase 1 makes the data kinds work: `roles`,
+// `teamTemplates`, `boardTemplates`, `limitPresets`, `commands` and `briefing`. The others are read, checked and shown,
+// so a developer can write the whole manifest now, and come into use in later phases.
+//
+// The hub (AcpHub in src/acp.ts) keeps the installed plugins in its storage (PluginStore), so they follow the account
+// to every computer. No Cloudflare imports, so tests run it in Node.
+import { addDecision, cleanLimits, cleanLine, cleanScopes, cleanText, setContract, MAX_CONTRACT_KEY, MAX_CONTRACT_VALUE, MAX_CONTRACTS, MAX_NAME, MAX_ROLE, type Fail, type Limits, type Team } from './acp-team';
+import { cleanTemplate, type TeamTemplate } from './acp-templates';
+import type { KeyStore } from './acp-store';
+import {
+  cleanSwitch, setSwitch, txt, PERMISSIONS, MAX_BRIEFING, MAX_SWITCHES, templateEntry,
+  type Permission, type PendingEntry, type Plugin, type PluginBoard, type PluginBriefing, type PluginCommand, type PluginContributes, type PluginLimits, type PluginRole, type PluginTemplate, type Switch, type Txt, type Checked, type From, type ManifestDiff,
+} from './acp-plugin-core';
+export * from './acp-plugin-core';
+
+/** What a plugin file says it is, so an import can tell it from any other JSON. */
+export const PLUGIN_KIND = 'hearthcade-plugin';
+/** The manifest format this understands. Another number is refused whole. */
+export const MANIFEST_V = 1;
+export const MAX_MANIFEST_BYTES = 256 * 1024;
+/** Installed per account, and switched on at once in one folder. */
+export const MAX_PLUGINS = 30;
+/** Ids a plugin cannot take: the platform's own names. */
+export const RESERVED_IDS = new Set(['hearthcade', 'workbench', 'custom', 'plugin', 'builtin']);
+const ID = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
+const ENTRY_ID = /^[a-z0-9](?:[a-z0-9_-]{0,38}[a-z0-9])?$/;
+const SEMVER = /^\d{1,6}\.\d{1,6}\.\d{1,6}(?:-[0-9A-Za-z.-]{1,40})?(?:\+[0-9A-Za-z.-]{1,40})?$/;
+
+/** How many of each kind one plugin may bring. */
+export const LIMITS = { roles: 20, teamTemplates: 10, boardTemplates: 10, limitPresets: 5, commands: 30, themes: 5, mcpServers: 8, agents: 4, hooks: 10, cards: 10 } as const;
+export const MAX_PROMPT = 4000, MAX_CRITERIA = 12, MAX_CRITERION = 300;
+
+
+const isObj = (x: unknown): x is Record<string, any> => !!x && typeof x === 'object' && !Array.isArray(x);
+const fail = (error: string): Fail => ({ code: 'bad', error });
+
+/** Text in one or both languages: a plain string counts for both. Null when there is none. */
+export function cleanTxt(raw: unknown, max: number, line = true): Txt | null {
+  const one = (x: unknown) => (line ? cleanLine(x, max) : cleanText(x, max));
+  if (typeof raw === 'string') { const s = one(raw); return s ? { en: s } : null; }
+  if (!isObj(raw)) return null;
+  const en = one(raw.en), zh = one(raw.zh);
+  return en || zh ? { ...(en ? { en } : {}), ...(zh ? { zh } : {}) } : null;
+}
+/** A short fingerprint (FNV-1a, 32 bits): enough to tell that what an entry runs or reaches changed, not a secret. */
+export function sig(x: unknown): string {
+  const s = JSON.stringify(x ?? null);
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return h.toString(16).padStart(8, '0');
+}
+
+/** An https address, as the creator will be shown it; anything else is not one. */
+function httpsUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.length > 500) return null;
+  try { const u = new URL(raw); return u.protocol === 'https:' && !u.username && !u.password ? u.href : null; } catch { return null; }
+}
+
+/** Entries of one kind, as a list: a manifest may write an object keyed by id instead (as mcpServers usually is). */
+function entries(raw: unknown): [string | null, any][] {
+  if (Array.isArray(raw)) return raw.map((x) => [isObj(x) && typeof x.id === 'string' ? x.id : null, x]);
+  if (isObj(raw)) return Object.entries(raw).map(([k, v]) => [k, isObj(v) ? { ...v, id: v.id ?? k } : v]);
+  return [];
+}
+
+const KNOWN = ['roles', 'teamTemplates', 'boardTemplates', 'limitPresets', 'commands', 'briefing', 'themes', 'mcpServers', 'agents', 'hooks', 'cards'] as const;
+
+/**
+ * A manifest as a page sent it: checked and trimmed to what the hub may keep (data only). Refused whole (a Fail) when it
+ * is not a plugin, is of another format version, has no valid id, name or version, takes a reserved id, is too large, or
+ * uses a kind it did not ask permission for. Otherwise each entry that is malformed is dropped with a note, and keys it
+ * does not know are noted and ignored.
+ */
+export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 'local'; from?: string } = {}): Checked | Fail {
+  if (!isObj(raw)) return fail('That is not a HearthCade plugin.');
+  let size = 0;
+  try { size = JSON.stringify(raw).length; } catch { return fail('That is not a HearthCade plugin.'); }
+  if (size > MAX_MANIFEST_BYTES) return fail('That plugin file is too large (at most 256 KB).');
+  if (raw.kind !== PLUGIN_KIND) return fail('That is not a HearthCade plugin: its "kind" is not "hearthcade-plugin".');
+  if (raw.v !== MANIFEST_V) return fail(`This plugin is written for manifest format ${JSON.stringify(raw.v ?? null).slice(0, 10)}; the workbench reads format ${MANIFEST_V}.`);
+  const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+  if (!ID.test(id)) return fail('The plugin\'s "id" must be lowercase letters, digits and hyphens, at most 40.');
+  if (RESERVED_IDS.has(id)) return fail(`"${id}" is a name the workbench keeps for itself. Give the plugin another id.`);
+  const name = cleanLine(raw.name, 60);
+  if (!name) return fail('The plugin has no "name".');
+  const version = typeof raw.version === 'string' ? raw.version.trim() : '';
+  if (!SEMVER.test(version)) return fail('The plugin\'s "version" must be a version like 1.2.0.');
+  const notes: string[] = [];
+  const perms: Permission[] = [];
+  for (const p of Array.isArray(raw.permissions) ? raw.permissions : []) {
+    if ((PERMISSIONS as readonly string[]).includes(p)) { if (!perms.includes(p)) perms.push(p); }
+    else notes.push(`Unknown permission "${cleanLine(p, 30)}" ignored.`);
+  }
+  const c = isObj(raw.contributes) ? raw.contributes : {};
+  for (const k of Object.keys(c)) if (!(KNOWN as readonly string[]).includes(k)) notes.push(`Unknown contribution "${cleanLine(k, 30)}" ignored.`);
+  const need = (p: Permission, what: string) => (perms.includes(p) ? null : fail(`The plugin brings ${what} but does not ask for the "${p}" permission.`));
+
+  const ids = (kind: string, max: number) => {
+    const seen = new Set<string>();
+    return (eid: unknown): string | null => {
+      const e = typeof eid === 'string' ? eid.trim() : '';
+      if (!ENTRY_ID.test(e)) { notes.push(`A ${kind} entry without a valid id was left out.`); return null; }
+      if (seen.has(e)) { notes.push(`A second ${kind} entry "${e}" was left out.`); return null; }
+      if (seen.size >= max) { notes.push(`Only the first ${max} ${kind} entries are kept.`); return null; }
+      seen.add(e); return e;
+    };
+  };
+
+  // ----- tier 1: data -----
+  const roles: PluginRole[] = [];
+  { const take = ids('roles', LIMITS.roles);
+    for (const [, r] of entries(c.roles)) {
+      if (!isObj(r)) continue;
+      const eid = take(r.id); if (!eid) continue;
+      const nm = cleanTxt(r.name, MAX_NAME), role = cleanTxt(r.role, MAX_ROLE, false);
+      if (!nm || !role) { notes.push(`Role "${eid}" has no name or no description and was left out.`); continue; }
+      roles.push({ id: eid, name: nm, role, readonly: r.readonly === true, scope: cleanScopes(r.scope), mcp: (Array.isArray(r.mcp) ? r.mcp : []).filter((x: unknown) => typeof x === 'string' && ENTRY_ID.test(x)).slice(0, 8) });
+    } }
+  const teamTemplates: PluginTemplate[] = [];
+  { const take = ids('teamTemplates', LIMITS.teamTemplates);
+    for (const [i, t] of entries(c.teamTemplates).map((x, n) => [n, x[1]] as const)) {
+      if (!isObj(t)) continue;
+      if (typeof t.file === 'string' && !t.members) { notes.push(`Team template "${cleanLine(t.file, 60)}" is a separate file: only templates written inside the manifest can be installed from the web.`); continue; }
+      const eid = take(t.id ?? `t${i + 1}`); if (!eid) continue;
+      const tpl = cleanTemplate({ ...t, id: undefined }, { id: `tp-${id}.${eid}`, now: 0 });
+      if (!tpl) { notes.push(`Team template "${eid}" has no name or no members and was left out.`); continue; }
+      teamTemplates.push({ ...tpl, savedAt: 0 });
+    } }
+  const boardTemplates: PluginBoard[] = [];
+  { const take = ids('boardTemplates', LIMITS.boardTemplates);
+    for (const [, b] of entries(c.boardTemplates)) {
+      if (!isObj(b)) continue;
+      const eid = take(b.id); if (!eid) continue;
+      const contracts: { key: string; value: string }[] = [];
+      for (const x of Array.isArray(b.contracts) ? b.contracts : []) {
+        const key = cleanLine(x?.key, MAX_CONTRACT_KEY), value = cleanText(x?.value, MAX_CONTRACT_VALUE);
+        if (key && value && !contracts.some((y) => y.key === key)) contracts.push({ key, value });
+        if (contracts.length >= MAX_CONTRACTS) break;
+      }
+      const criteria = (Array.isArray(b.criteria) ? b.criteria : []).map((x: unknown) => cleanLine(x, MAX_CRITERION)).filter(Boolean).slice(0, MAX_CRITERIA);
+      const goal = cleanText(b.goal, 1000);
+      if (!contracts.length && !criteria.length && !goal) { notes.push(`Board template "${eid}" is empty and was left out.`); continue; }
+      boardTemplates.push({ id: eid, name: cleanTxt(b.name, 60) || { en: eid }, goal, contracts, criteria });
+    } }
+  const limitPresets: PluginLimits[] = [];
+  { const take = ids('limitPresets', LIMITS.limitPresets);
+    for (const [, l] of entries(c.limitPresets)) {
+      if (!isObj(l)) continue;
+      const eid = take(l.id); if (!eid) continue;
+      // the same ranges as the team settings: a value past them is brought back inside (cleanLimits)
+      limitPresets.push({ id: eid, name: cleanTxt(l.name, 60) || { en: eid }, limits: cleanLimits(isObj(l.limits) ? l.limits : l) });
+    }
+    if (limitPresets.length) { const e = need('limits', 'limit presets'); if (e) return e; } }
+  const commands: PluginCommand[] = [];
+  { const take = ids('commands', LIMITS.commands);
+    for (const [, x] of entries(c.commands)) {
+      if (!isObj(x)) continue;
+      const eid = take(x.id); if (!eid) continue;
+      const prompt = cleanText(x.prompt, MAX_PROMPT);
+      if (!prompt) { notes.push(`Command "${eid}" has no prompt and was left out.`); continue; }
+      commands.push({ id: eid, title: cleanTxt(x.title, 60) || { en: eid }, description: cleanTxt(x.description, 160), prompt });
+    } }
+  let briefing: PluginBriefing | null = null;
+  if (c.briefing !== undefined) {
+    const b = isObj(c.briefing) && (c.briefing.text !== undefined) ? c.briefing : { text: c.briefing };
+    const text = cleanTxt(b.text, MAX_BRIEFING, false);
+    if (text) {
+      const e = need('briefing', 'briefing text for the agents'); if (e) return e;
+      briefing = { text, to: b.to === 'lead' || b.to === 'members' ? b.to : 'all' };
+    } else notes.push('The briefing is empty and was left out.');
+  }
+
+  // ----- later phases: kept by name only -----
+  const pending: PendingEntry[] = [];
+  { const take = ids('mcpServers', LIMITS.mcpServers);
+    for (const [, s] of entries(c.mcpServers)) {
+      if (!isObj(s)) continue;
+      const eid = take(s.id); if (!eid) continue;
+      if (typeof s.command === 'string') {
+        const e = need('mcp:local', 'tools that run on the computer (mcpServers with a command)'); if (e) return e;
+        pending.push({ kind: 'mcpServers', name: eid, tier: 3, sig: sig([s.command, s.args, s.env, s.cwd]) });
+      } else {
+        const url = httpsUrl(s.url);
+        if (!url) { notes.push(`Tool server "${eid}" has neither a command nor an https address and was left out.`); continue; }
+        const e = need('mcp:remote', 'remote tools (mcpServers with a url)'); if (e) return e;
+        // the header names only: their values are the creator's to fill in, on their computer
+        const headers = isObj(s.headers) ? Object.keys(s.headers).slice(0, 12).sort() : [];
+        pending.push({ kind: 'mcpServers', name: eid, tier: 2, url, sig: sig([url, s.type, headers]) });
+      }
+    } }
+  { const take = ids('agents', LIMITS.agents);
+    for (const [, a] of entries(c.agents)) {
+      if (!isObj(a)) continue;
+      const eid = take(a.id); if (!eid) continue;
+      const e = need('agents:local', 'an agent started by a command'); if (e) return e;
+      pending.push({ kind: 'agents', name: eid, tier: 3, sig: sig([a.command, a.args, a.env]) });
+    } }
+  { const take = ids('hooks', LIMITS.hooks);
+    for (const [i, h] of entries(c.hooks).map((x, n) => [n, x[1]] as const)) {
+      if (!isObj(h)) continue;
+      const eid = take(h.id ?? h.name ?? `hook${i + 1}`); if (!eid) continue;
+      const e = need('hooks:local', 'hooks that run on the computer'); if (e) return e;
+      pending.push({ kind: 'hooks', name: eid, tier: 3, sig: sig([h.on, h.kind, h.command, h.args, h.timeoutSec]) });
+    } }
+  { const take = ids('cards', LIMITS.cards);
+    for (const [, x] of entries(c.cards)) {
+      if (!isObj(x)) continue;
+      const eid = take(x.id); if (!eid) continue;
+      const e = need('cards', 'cards of its own in the conversation'); if (e) return e;
+      pending.push({ kind: 'cards', name: eid, tier: 4, sig: sig([x.tool]) });
+    } }
+  { const take = ids('themes', LIMITS.themes);
+    for (const [, x] of entries(c.themes)) {
+      if (!isObj(x)) continue;
+      const eid = take(x.id); if (!eid) continue;
+      pending.push({ kind: 'themes', name: eid, tier: 1, sig: sig(x.colors ?? x) });
+    } }
+  // a role may only name tools of its own plugin
+  for (const r of roles) r.mcp = r.mcp.filter((m) => pending.some((p) => p.kind === 'mcpServers' && p.name === m));
+
+  const now = o.now ?? Date.now();
+  const bridge = isObj(raw.engines) && typeof raw.engines.bridge === 'string' ? cleanLine(raw.engines.bridge, 30) : '';
+  const plugin: Plugin = {
+    v: 1, id, name, description: cleanLine(raw.description, 300), version, author: cleanLine(raw.author, 60), homepage: httpsUrl(raw.homepage) || '',
+    bridge: bridge || null, permissions: perms.filter((p) => used(p, { roles, teamTemplates, boardTemplates, limitPresets, commands, briefing }, pending)),
+    contributes: { roles, teamTemplates, boardTemplates, limitPresets, commands, briefing }, pending,
+    source: o.source === 'local' ? 'local' : 'web', from: httpsUrl(o.from) || '', installedAt: now, updatedAt: now,
+  };
+  for (const p of perms) if (!plugin.permissions.includes(p)) notes.push(`The permission "${p}" is not used by anything in the plugin and was dropped.`);
+  if (!roles.length && !teamTemplates.length && !boardTemplates.length && !limitPresets.length && !commands.length && !briefing && !pending.length) return fail('The plugin brings nothing the workbench can use.');
+  return { plugin, notes: notes.slice(0, 30) };
+}
+/** Whether a permission is needed by what the plugin brings (one that is not is dropped: the creator is not asked for it). */
+function used(p: Permission, c: PluginContributes, pending: PendingEntry[]): boolean {
+  switch (p) {
+    case 'briefing': return !!c.briefing;
+    case 'limits': return c.limitPresets.length > 0;
+    case 'mcp:remote': return pending.some((x) => x.kind === 'mcpServers' && x.tier === 2);
+    case 'mcp:local': return pending.some((x) => x.kind === 'mcpServers' && x.tier === 3);
+    case 'agents:local': return pending.some((x) => x.kind === 'agents');
+    case 'hooks:local': return pending.some((x) => x.kind === 'hooks');
+    case 'cards': return pending.some((x) => x.kind === 'cards');
+  }
+}
+
+/** A plugin read back from storage (already checked once): the same shape, or null if the record is damaged. */
+export function loadPlugin(raw: unknown): Plugin | null {
+  if (!isObj(raw) || raw.v !== 1 || typeof raw.id !== 'string' || !ID.test(raw.id) || !isObj(raw.contributes)) return null;
+  return raw as Plugin;
+}
+
+// ----- updates ------------------------------------------------------------------------------------------------------
+const keysOf = (p: Plugin): string[] => [
+  ...p.contributes.roles.map((x) => 'roles ' + x.id), ...p.contributes.teamTemplates.map((x) => 'teamTemplates ' + templateEntry(x.id)),
+  ...p.contributes.boardTemplates.map((x) => 'boardTemplates ' + x.id), ...p.contributes.limitPresets.map((x) => 'limitPresets ' + x.id),
+  ...p.contributes.commands.map((x) => 'commands ' + x.id), ...(p.contributes.briefing ? ['briefing'] : []), ...p.pending.map((x) => x.kind + ' ' + x.name),
+];
+/** What an update (the same id installed again) changes. */
+export function diffManifest(old: Plugin, next: Plugin): ManifestDiff {
+  const a = keysOf(old), b = keysOf(next);
+  const added = b.filter((k) => !a.includes(k)), removed = a.filter((k) => !b.includes(k));
+  const addedPermissions = next.permissions.filter((p) => !old.permissions.includes(p)), removedPermissions = old.permissions.filter((p) => !next.permissions.includes(p));
+  const urls: { name: string; url: string }[] = [], commands: string[] = [];
+  for (const p of next.pending) {
+    const was = old.pending.find((x) => x.kind === p.kind && x.name === p.name);
+    if (was && was.sig === p.sig && was.tier === p.tier) continue;
+    if (p.tier === 2 && p.url) urls.push({ name: p.name, url: p.url });
+    if (p.tier === 3) commands.push(`${p.kind} ${p.name}`);
+  }
+  const briefingChanged = JSON.stringify(old.contributes.briefing) !== JSON.stringify(next.contributes.briefing);
+  return { textOnly: !added.length && !removed.length && !addedPermissions.length && !urls.length && !commands.length, addedPermissions, removedPermissions, urls, commands, added, removed, briefingChanged };
+}
+
+// ----- board templates ----------------------------------------------------------------------------------------------
+/** The contract a board template's acceptance criteria become: every member is shown contracts, and the lead checks
+ *  each hand-in against them. */
+export const CRITERIA_CONTRACT = 'acceptance criteria';
+/**
+ * A plugin's board template onto a team's board, as if the creator wrote it: each contract (one with the same key is
+ * replaced), the acceptance criteria as one contract, and the goal when the board has none yet. Past MAX_CONTRACTS the
+ * rest is refused, and nothing is written.
+ */
+export function applyBoard(team: Team, b: From<PluginBoard>, now: number): { contracts: number } | Fail {
+  const list = [...b.contracts];
+  if (b.criteria.length) list.push({ key: CRITERIA_CONTRACT, value: b.criteria.map((c) => '- ' + c).join('\n').slice(0, MAX_CONTRACT_VALUE) });
+  const fresh = list.filter((c) => !team.board.contracts.some((x) => x.key.toLowerCase() === c.key.toLowerCase())).length;
+  if (team.board.contracts.length + fresh > MAX_CONTRACTS) return { code: 'limit', error: `The board would have more than ${MAX_CONTRACTS} contracts. Remove some first.` };
+  for (const c of list) { const r = setContract(team, 'creator', c, now); if ('error' in r) return r; }
+  if (b.goal && !team.board.goal) team.board.goal = b.goal;
+  addDecision(team, { at: now, by: 'creator', kind: 'note', text: `The creator put the board template "${txt(b.name)}" from the plugin ${b.pluginName} on the board.` });
+  return { contracts: list.length };
+}
+
+// ----- storage ------------------------------------------------------------------------------------------------------
+/**
+ * The account's plugins in the hub's storage: one record each (`plg:<id>`), the list of ids in install order (`plgs`),
+ * and the switches (`plg-on`). Writes go one at a time, in order.
+ */
+export class PluginStore {
+  private chain: Promise<unknown> = Promise.resolve();
+  constructor(private storage: KeyStore) {}
+  private run<T>(fn: () => Promise<T>): Promise<T> { const next = this.chain.catch(() => {}).then(fn); this.chain = next.catch(() => {}); return next; }
+  private async ids(): Promise<string[]> { const v = await this.storage.get<string[]>('plgs'); return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []; }
+  private async sw(): Promise<Switch[]> { const v = await this.storage.get<unknown[]>('plg-on'); return Array.isArray(v) ? v.map(cleanSwitch).filter((x): x is Switch => !!x) : []; }
+
+  /** Every plugin, in install order, and the switches. */
+  all(): Promise<{ plugins: Plugin[]; switches: Switch[] }> {
+    return this.run(async () => {
+      const plugins: Plugin[] = [];
+      for (const id of await this.ids()) { const p = loadPlugin(await this.storage.get('plg:' + id)); if (p) plugins.push(p); }
+      return { plugins, switches: await this.sw() };
+    });
+  }
+  get(id: unknown): Promise<Plugin | null> {
+    const k = String(id || '');
+    return this.run(async () => ((await this.ids()).includes(k) ? loadPlugin(await this.storage.get('plg:' + k)) : null));
+  }
+  /**
+   * Installs a plugin, or updates the one with its id (keeping when it was first installed and the creator's switches
+   * for entries it still has). Past MAX_PLUGINS a new one is refused.
+   */
+  save(p: Plugin): Promise<Plugin | Fail> {
+    return this.run(async () => {
+      const ids = await this.ids();
+      const old = ids.includes(p.id) ? loadPlugin(await this.storage.get('plg:' + p.id)) : null;
+      if (!old && ids.length >= MAX_PLUGINS) return { code: 'limit', error: `You have ${MAX_PLUGINS} plugins, the most there can be. Remove one you no longer use first.` } as Fail;
+      const out: Plugin = { ...p, installedAt: old?.installedAt ?? p.installedAt };
+      await this.storage.put('plg:' + p.id, out);
+      if (!ids.includes(p.id)) await this.storage.put('plgs', [...ids, p.id]);
+      if (old) {
+        // switches for entries the update took out go with them
+        const keep = new Set(keysOf(out).filter((k) => !k.startsWith('mcpServers ') && !k.startsWith('agents ') && !k.startsWith('hooks ') && !k.startsWith('cards ') && !k.startsWith('themes ')));
+        const sw = await this.sw();
+        const next = sw.filter((s) => s.plugin !== p.id || s.entry === null || keep.has(s.entry));
+        if (next.length !== sw.length) await this.storage.put('plg-on', next);
+      }
+      return out;
+    });
+  }
+  remove(id: unknown): Promise<boolean> {
+    const k = String(id || '');
+    return this.run(async () => {
+      const ids = await this.ids();
+      if (!ids.includes(k)) return false;
+      await this.storage.put('plgs', ids.filter((x) => x !== k));
+      await this.storage.delete('plg:' + k);
+      await this.storage.put('plg-on', (await this.sw()).filter((s) => s.plugin !== k));
+      return true;
+    });
+  }
+  /** Sets one switch. False when the plugin is not installed, or past MAX_SWITCHES. */
+  setSwitch(s: Switch): Promise<boolean> {
+    return this.run(async () => {
+      if (!(await this.ids()).includes(s.plugin)) return false;
+      const next = setSwitch(await this.sw(), s);
+      if (next.length > MAX_SWITCHES) return false;
+      await this.storage.put('plg-on', next);
+      return true;
+    });
+  }
+}
