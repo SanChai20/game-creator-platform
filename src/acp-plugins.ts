@@ -24,7 +24,7 @@ import { addDecision, cleanLimits, cleanLine, cleanScopes, cleanText, setContrac
 import { cleanTemplate, type TeamTemplate } from './acp-templates';
 import type { KeyStore } from './acp-store';
 import {
-  cleanSwitch, cleanColors, cleanSteps, cleanLayout, cleanSettingValue, THEME_COLORS, THEME_STEPS, HEX, RAIL_SECTIONS, SIDE_GROUPS, setSwitch, txt, PERMISSIONS, TXT_LANGS, BUILTIN_PREFIX, THEME_TOKENS, MAX_BRIEFING, MAX_SWITCHES, templateEntry, VIEW_SLOTS, MENU_SLOTS, VIEWS_PER_SLOT, VIEW_MIN_REFRESH,
+  cleanSwitch, cleanColors, cleanSteps, cleanLayout, cleanSettingValue, FEATURES, THEME_COLORS, THEME_STEPS, HEX, RAIL_SECTIONS, SIDE_GROUPS, setSwitch, txt, PERMISSIONS, TXT_LANGS, BUILTIN_PREFIX, THEME_TOKENS, MAX_BRIEFING, MAX_SWITCHES, templateEntry, VIEW_SLOTS, MENU_SLOTS, VIEWS_PER_SLOT, VIEW_MIN_REFRESH,
   type ViewSlot, type MenuSlot, type PluginLayout, type PluginSetting, type SettingType,
   type Permission, type PendingEntry, type Plugin, type PluginBoard, type PluginBriefing, type PluginCommand, type PluginContributes, type PluginLimits, type PluginRole, type PluginTemplate, type Switch, type Txt, type Checked, type From, type ManifestDiff,
 } from './acp-plugin-core';
@@ -44,7 +44,7 @@ const ENTRY_ID = /^[a-z0-9](?:[a-z0-9_-]{0,38}[a-z0-9])?$/;
 const SEMVER = /^\d{1,6}\.\d{1,6}\.\d{1,6}(?:-[0-9A-Za-z.-]{1,40})?(?:\+[0-9A-Za-z.-]{1,40})?$/;
 
 /** How many of each kind one plugin may bring. */
-export const LIMITS = { roles: 20, teamTemplates: 10, boardTemplates: 10, limitPresets: 5, commands: 30, themes: 5, mcpServers: 8, agents: 4, hooks: 10, cards: 10, views: 10, menus: 30, extensions: 2, layout: 1, settings: 20 } as const;
+export const LIMITS = { roles: 20, teamTemplates: 10, boardTemplates: 10, limitPresets: 5, commands: 30, themes: 5, mcpServers: 8, agents: 4, hooks: 10, cards: 10, views: 10, menus: 30, extensions: 2, layout: 1, settings: 20, features: 8 } as const;
 export const MAX_PROMPT = 4000, MAX_CRITERIA = 12, MAX_CRITERION = 300;
 
 
@@ -86,7 +86,7 @@ export const HOOK_KINDS: Record<string, ('check' | 'gate' | 'context')[]> = {
   'session.started': ['context'], 'task.dispatching': ['gate', 'context'], 'task.submitted': ['check', 'gate'],
   'task.approved': ['check'], 'task.failed': ['check'], 'turn.ended': ['check'],
 };
-export const KNOWN = ['roles', 'teamTemplates', 'boardTemplates', 'limitPresets', 'commands', 'briefing', 'themes', 'mcpServers', 'agents', 'hooks', 'cards', 'views', 'menus', 'extensions', 'layout', 'settings'] as const;
+export const KNOWN = ['roles', 'teamTemplates', 'boardTemplates', 'limitPresets', 'commands', 'briefing', 'themes', 'mcpServers', 'agents', 'hooks', 'cards', 'views', 'menus', 'extensions', 'layout', 'settings', 'features'] as const;
 
 const SETTING_TYPES = ['toggle', 'select', 'number', 'text'] as const;
 /** One setting as the manifest gives it, checked; or why it was left out. */
@@ -320,6 +320,12 @@ export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 
   // ----- layout and settings (data; no permission) -----
   let layout: PluginLayout | null = null;
   if (c.layout !== undefined) { layout = cleanLayout(c.layout); if (!layout) notes.push(`The layout names no section or group the workbench has (right rail: ${RAIL_SECTIONS.join(', ')}; left rail: ${SIDE_GROUPS.join(', ')}) and was left out.`); }
+  // ----- platform features (official plugins only): a part of the workbench itself this plugin switches -----
+  const features: string[] = [];
+  if (c.features !== undefined) {
+    if (o.source !== 'builtin') notes.push('"features" are the platform\'s own plugins\' and were left out.');
+    else for (const f of Array.isArray(c.features) ? c.features : []) if ((FEATURES as readonly string[]).includes(f) && !features.includes(f)) features.push(f);
+  }
   const settings: PluginSetting[] = [];
   { const take = ids('settings', LIMITS.settings);
     for (const [, x] of entries(c.settings)) {
@@ -337,11 +343,11 @@ export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 
   const plugin: Plugin = {
     v: 1, id, name, description: cleanLine(raw.description, 300), version, author: cleanLine(raw.author, 60), homepage: httpsUrl(raw.homepage) || '',
     bridge: bridge || null, permissions: perms.filter((p) => used(p, { roles, teamTemplates, boardTemplates, limitPresets, commands, briefing }, pending)),
-    contributes: { roles, teamTemplates, boardTemplates, limitPresets, commands, briefing, ...(layout ? { layout } : {}), ...(settings.length ? { settings } : {}) }, pending,
+    contributes: { roles, teamTemplates, boardTemplates, limitPresets, commands, briefing, ...(layout ? { layout } : {}), ...(settings.length ? { settings } : {}), ...(features.length ? { features } : {}) }, pending,
     source: o.source === 'local' || o.source === 'builtin' || o.source === 'dev' ? o.source : 'web', from: httpsUrl(o.from) || '', installedAt: now, updatedAt: now,
   };
   for (const p of perms) if (!plugin.permissions.includes(p)) notes.push(`The permission "${p}" is not used by anything in the plugin and was dropped.`);
-  if (!roles.length && !teamTemplates.length && !boardTemplates.length && !limitPresets.length && !commands.length && !briefing && !layout && !settings.length && !pending.length) return fail('The plugin brings nothing the workbench can use.');
+  if (!roles.length && !teamTemplates.length && !boardTemplates.length && !limitPresets.length && !commands.length && !briefing && !layout && !settings.length && !features.length && !pending.length) return fail('The plugin brings nothing the workbench can use.');
   return { plugin, notes: notes.slice(0, 30) };
 }
 /** Whether a permission is needed by what the plugin brings (one that is not is dropped: the creator is not asked for it). */

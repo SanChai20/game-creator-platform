@@ -18,6 +18,7 @@ import { useFillWindow } from '../chromeless';
 import { LangPicker, ThemeSwitch } from '../prefs-ui';
 import { PreviewPane } from '../workbench/preview';
 import { McpEditor, McpPanel, useMcpSignInReturn } from '../workbench/mcp';
+import { teamOnIn } from '../../../src/acp-plugin-core';
 import { cardOf, fillCommand, PluginAgents, PluginCard, ProposalCard, PluginEnvRows, PluginManager, PluginsPanel, ThemeMenu, tx, useGoTo, usePluginMcp, RailViews, EnvViews, BoardViews, SideViewLinks, SideViewBody, sideViewTitle, StatusViews, putInComposer, useComposerFill, MessageMenu, ComposerMenu, type PluginViewDecl, usePluginRoles, usePluginTheme, type Preset } from '../workbench/plugins';
 import { startLine, TeamTemplates, usePrefs } from '../workbench/templates';
 import { useSiteUpdate } from '../workbench/fresh';
@@ -707,7 +708,7 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
   };
 
   const side = useWidth('wb.side.w', 250, 200, 420), railW = useWidth('wb.rail.w', 290, 240, 480);
-  const ptheme = usePluginTheme(placeOf(b));
+  const ptheme = usePluginTheme(placeOf(b)), plgs = usePlugins();
   // the left rail's groups in the order the layout gives (plugins 6g): the agents first unless it says the sessions
   const sessionsFirst = usePanelLayout(placeOf(b)).side.order[0] === 'sessions';
 
@@ -757,6 +758,8 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
             const team = f.team, folder = f.at.info.cwd || f.at.cwd || '';
             // a folder whose team nobody has set up yet (no names, no roles) is where a saved template helps
             const record = teams.find((x) => x.place === f.place), fresh = !record || record.members.every((m) => !m.name && !m.role);
+            // the Team plugin off here: the agents are flat, with no team templates, settings or recruiting
+            const teamHere = teamOnIn(plgs.plugins, plgs.switches, f.place);
             const openTpl = () => { setAdding(false); setAddFolder(false); setTeamSet(null); setDrawer(false); setTplAt((v) => (v === f.place ? null : f.place)); };
             const rows = team ? team.members.filter((m) => m.online && m.bridge && f.agents.some((x) => x.info.id === m.bridge)) : [];
             const lead = team ? rows.find((m) => m.key === team.lead) : undefined;
@@ -766,7 +769,7 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
                 <div className="wb-group-h">
                   <span className="wb-group-name clip" title={`${f.at.info.host || ''} · ${folder}`}>{base(folder)}{manyHosts && <small className="dim"> · {f.at.info.host}</small>}</span>
                   {f.launcher && addIn(f.launcher)}
-                  <button className="wb-ico" data-opens-panel onClick={openTpl} aria-expanded={tplAt === f.place} title={t('Team templates: save this team, or set it up from a saved one', '团队模板：保存这个团队，或用已保存的模板配置')} aria-label={t('Team templates', '团队模板')}><TemplateIcon /></button>
+                  {teamHere && <button className="wb-ico" data-opens-panel onClick={openTpl} aria-expanded={tplAt === f.place} title={t('Team templates: save this team, or set it up from a saved one', '团队模板：保存这个团队，或用已保存的模板配置')} aria-label={t('Team templates', '团队模板')}><TemplateIcon /></button>}
                   {team && <button className="wb-ico" data-opens-panel onClick={() => { setAdding(false); setAddFolder(false); setTplAt(null); setDrawer(false); setTeamSet((v) => (v === team.place ? null : team.place)); }} title={t('Team settings: limits and folders', '团队设置：护栏与文件夹')} aria-label={t('Team settings', '团队设置')}><GearIcon /></button>}
                 </div>
                 {lead && <div className="wb-mh">{t('Lead', '主导')}</div>}
@@ -778,7 +781,7 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
                 {!f.agents.length && <p className="wb-group-note">{t('No agents here yet: Add starts one in this folder.', '这里还没有智能体：点“添加”在这个文件夹中启动一个。')}</p>}
                 {team && !team.active && <p className="wb-group-note">{idleReason(team)}</p>}
                 {starts.get(f.place) && !starts.get(f.place)!.done && <p className="wb-group-note" role="status">{startLine(starts.get(f.place)!)}</p>}
-                {fresh && templates.length > 0 && tplAt !== f.place && <p className="wb-group-note"><button className="linkish" data-opens-panel onClick={openTpl}>{t('Set up from a saved team', '用已保存的团队配置')}</button></p>}
+                {teamHere && fresh && templates.length > 0 && tplAt !== f.place && <p className="wb-group-note"><button className="linkish" data-opens-panel onClick={openTpl}>{t('Set up from a saved team', '用已保存的团队配置')}</button></p>}
               </div>
             );
           })}

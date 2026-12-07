@@ -37,6 +37,8 @@ import * as Plg from './acp-plugins';
 import * as Prop from './acp-plugin-proposals';
 
 export const BRIDGE_VERSION: string = BRIDGE_PKG.version;
+/** What a team op hears while the Team plugin is off in its folder. */
+const TEAM_OFF = 'The Team plugin is off in this folder, so its agents work on their own: there is no lead, no members and no team tasks. Turn it on in Plugins to work as a team.';
 export const BRIDGE_FILE = `hearthcade-acp-${BRIDGE_VERSION}.tgz`;
 /** A plugin folder kept in the account's library (design 14.2): where it came from, never what is in it. */
 interface BundleMeta { plugin: string; version: string; hash: string; size: number; chunks: number; from: string; at: number }
@@ -919,11 +921,17 @@ export class AcpHub extends DurableObject<Env> {
       ready: b.t.meta!.ready !== false, ...(b.t.meta!.child === true ? { child: true } : {}),
     }));
   }
+  /** Whether the official Team plugin (hearthcade-team) is on in a folder: without it the agents there are flat, each
+   *  used on its own, with no lead, members, tasks or board (the team's record is kept for when it is on again). */
+  private async teamOn(place: string | null): Promise<boolean> {
+    const { plugins, switches } = await this.pluginState();
+    return Plg.teamOnIn(plugins, switches, place);
+  }
   private async teamViews(): Promise<Team.TeamView[]> {
     const places = new Set<string>();
     for (const b of this.bridges()) { const p = memberKey(b.t.meta) && teamPlace(b.t.link, b.t.meta); if (p) places.add(p); }
     const out: Team.TeamView[] = [];
-    for (const p of places) out.push(Team.view(p, await this.team(p), this.live(p)));
+    for (const p of places) if (await this.teamOn(p)) out.push(Team.view(p, await this.team(p), this.live(p)));
     return out;
   }
   /** Tells the views and every agent of these places where the team stands. */
@@ -931,6 +939,16 @@ export class AcpHub extends DurableObject<Env> {
     for (const place of new Set(places.filter((p): p is string => !!p))) {
       const team = await this.team(place), live = this.live(place), v = Team.view(place, team, live);
       const tNow = Date.now();
+      if (!(await this.teamOn(place))) {
+        // the Team plugin is off here: each agent works on its own (no team, no team tools), with its plugins as ever
+        const c = await this.contributions(place), ps = await this.pluginState(), values = await this.plgSettings();
+        for (const l of live) {
+          const guidance = Plg.guidanceFor(c, 'lead');
+          const plugins = Plg.agentPlugins(ps.plugins, ps.switches, place, l.key, '', values);
+          this.put(l.ws, JSON.stringify({ type: 'team_state', you: l.key, role: 'solo', team: null, teamOff: true, now: tNow, ...(guidance.length ? { guidance } : {}), plugins }));
+        }
+        continue;
+      }
       // the briefing text of the plugins switched on here (src/acp-plugins.ts): the bridge gives it to the agent apart
       // from the creator's words, labelled as the plugin's (<plugin_guidance>)
       const c = await this.contributions(place), ps = await this.pluginState(), values = await this.plgSettings();
@@ -948,6 +966,7 @@ export class AcpHub extends DurableObject<Env> {
   /** After an agent came, changed or left: members join, tasks of agents gone too long end, and everyone hears of it. */
   private async syncTeams(places: (string | null)[], persist = true) {
     for (const place of new Set(places.filter((p): p is string => !!p))) {
+      if (!(await this.teamOn(place))) continue;
       const team = await this.team(place), live = this.live(place);
       const changed = Team.join(team, live, Date.now());
       const before = waitingIds(team);
@@ -1012,8 +1031,11 @@ export class AcpHub extends DurableObject<Env> {
     // the lead's tools and a member's question are asked and answered (team_reply, by the call's id); the rest is news
     const reply = (ok: boolean, body: Record<string, unknown>) => { if (m.type === 'team' || m.type === 'task_clarify') this.put(ws, JSON.stringify({ type: 'team_reply', id: m.id ?? null, ok, ...body })); };
     if (!place || !me) return reply(false, { error: 'This agent is not in a folder the workbench knows yet.' });
+    // with the Team plugin off here only an agent's plugin tools (plugin_*) are answered: they are not the team's
+    const on = await this.teamOn(place);
+    if (!on && !(m.type === 'team' && typeof m.op === 'string' && m.op.startsWith('plugin_'))) return reply(false, { error: TEAM_OFF, code: 'team_off' });
     const team = await this.team(place), live = this.live(place), now = Date.now();
-    Team.join(team, live, now);
+    if (on) Team.join(team, live, now);
     // tasks waiting on others now: one this message makes ready goes to its member (sendReady)
     const before = waitingIds(team);
     if (m.type === 'creator_turn') { if (Team.creatorTurn(team, me, { epoch: m.epoch, turnSeq: m.turnSeq, bridge: t.id })) { await this.saveTeam(place, team); await this.publish([place]); } return; }
@@ -1306,6 +1328,8 @@ export class AcpHub extends DurableObject<Env> {
     const reply = (ok: boolean, body: Record<string, unknown> = {}) => this.put(ws, JSON.stringify({ type: 'template_reply', rid, ok, ...body }));
     const place = String(m.place || ''), now = Date.now();
     const here = () => this.bridges().some((b) => teamPlace(b.t.link, b.t.meta) === place);
+    // saving a folder's team or setting one up from a template is the Team plugin's
+    if ((m.op === 'save' || m.op === 'apply') && !(await this.teamOn(place))) return reply(false, { error: TEAM_OFF });
     if (m.op === 'save') {
       if (!here()) return reply(false, { error: 'No agent is connected in that folder.' });
       const team = await this.team(place);
@@ -1647,6 +1671,7 @@ export class AcpHub extends DurableObject<Env> {
       // member works to, and its goal when the board has none. As if the creator wrote them
       const place = String(m.place || '');
       if (!this.bridges().some((b) => teamPlace(b.t.link, b.t.meta) === place)) return reply(false, { error: 'No agent is connected in that folder.' });
+      if (!(await this.teamOn(place))) return reply(false, { error: TEAM_OFF });
       const bt = (await this.contributions(place)).boardTemplates.find((x) => x.key === m.key);
       if (!bt) return reply(false, { error: 'That board template is not switched on in this folder.' });
       const team = await this.team(place), live = this.live(place);
@@ -1701,6 +1726,7 @@ export class AcpHub extends DurableObject<Env> {
     };
     // a page names a place, which must be one of this account's agents' places right now
     if (!this.bridges().some((b) => teamPlace(b.t.link, b.t.meta) === place)) return fail('No agent is connected in that folder.', 'offline');
+    if (!(await this.teamOn(place))) return fail(TEAM_OFF, 'team_off');
     const team = await this.team(place), live = this.live(place), now = Date.now();
     Team.join(team, live, now);
     // what members hold now (to stop what this change ends) and what waits on other tasks (to send what it makes ready)

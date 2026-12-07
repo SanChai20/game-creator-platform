@@ -16,6 +16,7 @@ import DIRECTORY from '../../../plugins/directory.json';
 import STUDIO_MANIFEST from '../../../plugins/hearthcade-studio/hearthcade-plugin.json';
 import PUBLISHING_MANIFEST from '../../../plugins/hearthcade-publishing/hearthcade-plugin.json';
 import THEMES_MANIFEST from '../../../plugins/hearthcade-themes/hearthcade-plugin.json';
+import TEAM_MANIFEST from '../../../plugins/hearthcade-team/hearthcade-plugin.json';
 import { setAccountLayout, setPluginSetting, usePanelLayout, type PluginLayout, type PluginSetting, useWorkbench, pluginView, onViewPush, setAccountTheme, answerBundle, type LibraryPending, setDevMode, devModeIn, placeOf, checkPlugin, decideProposal, installPlugin, switchPlugin, uninstallPlugin, type PluginProposal, usePluginContributions, usePlugins, type BridgeState, type ExtensionInfo, type ManifestDiff, type Plugin, type PluginCheck } from './store';
 import { cleanCard, isOn, templateEntry, txt as txtOf, type Card as PluginCardData, type Contributions, type Permission, type Txt } from '../../../src/acp-plugin-core';
 import { FileOpen } from './files';
@@ -29,8 +30,9 @@ export const tx = (x: Txt | null | undefined) => txtOf(x, getLang());
 
 /** The platform's own plugins (src/acp-builtin-plugins.ts): their files as in the repo, for "Download the manifest",
  *  and what each is for in the creator's language (a manifest's description has one language). */
-const BUILTIN_FILES: Record<string, unknown> = { 'hearthcade-studio': STUDIO_MANIFEST, 'hearthcade-publishing': PUBLISHING_MANIFEST, 'hearthcade-themes': THEMES_MANIFEST };
+const BUILTIN_FILES: Record<string, unknown> = { 'hearthcade-studio': STUDIO_MANIFEST, 'hearthcade-publishing': PUBLISHING_MANIFEST, 'hearthcade-themes': THEMES_MANIFEST, 'hearthcade-team': TEAM_MANIFEST };
 const BUILTIN_TEXT = (): Record<string, string> => ({
+  'hearthcade-team': t('Agents in one folder work as a team: one leads, the others are members, with tasks, consults, the studio board, recruiting, team templates and the team panels. Off for a folder or your account, the agents there are flat: each one is used on its own.', '同一文件夹里的智能体组成团队：一个主导，其余是成员，带任务、讨论、工作室看板、招募、团队模板和团队面板。对某个文件夹或整个账户关闭后，那里的智能体平铺显示，各自独立使用。'),
   'hearthcade-studio': t('The roles of a small game studio to start a member from: a producer for the lead, and a programmer, artist, game designer, sound designer, writer, tester and code reviewer.', '小型游戏工作室的角色，成员可以从中选一个作为起点：给主导的制作人，以及玩法程序、美术、数值策划、音效、文案、测试和代码审查。'),
   'hearthcade-publishing': t('How to get a game ready for the store: guidance the agents get when they start, a release checklist for the board, and slash commands to check before publishing and to deploy a preview.', '如何让游戏准备好上架：智能体启动时收到的发布指引、可放到看板上的发布验收清单，以及“发布前检查”和“部署预览”两个斜杠命令。'),
   'hearthcade-themes': t('Extra colour themes for the workbench, each with day and night colours. They change colours only, and the one you pick follows your account; the default look stays as it is.', '工作台的额外配色，每套都有白天和夜间两种颜色。只改颜色，选中的配色跟随账户；默认外观保持不变。'),
@@ -67,6 +69,10 @@ export const SLOT_TEXT = (): Record<string, string> => ({
 const KIND_TEXT = (): Record<string, string> => ({
   roles: t('Roles', '角色'), teamTemplates: t('Team templates', '团队模板'), boardTemplates: t('Board templates', '看板模板'), limitPresets: t('Limit presets', '限额预设'),
   commands: t('Slash commands', '斜杠命令'), briefing: t('Briefing', '简报附加说明'), mcpServers: t('Tools (MCP)', '工具（MCP）'), agents: t('Agents', '智能体'), hooks: t('Hooks', '钩子'), cards: t('Cards', '卡片'), themes: t('Themes', '主题'), views: t('Views', '视图'), extensions: t('Extensions', '扩展模块'),
+  layout: t('Layout', '布局'), settings: t('Settings', '设置'), features: t('Workbench features', '工作台功能'),
+});
+const FEATURE_TEXT = (): Record<string, [string, string]> => ({
+  team: [t('Teams: lead and members', '团队：主导与成员'), t('One agent leads, the others are members: tasks, consults, the studio board, recruiting, team templates and the team panels. Off, the agents here are flat and each is used on its own.', '一个智能体主导，其余是成员：任务、讨论、工作室看板、招募、团队模板和团队面板。关闭后，这里的智能体平铺，各自独立使用。')],
 });
 
 /** The entries of a plugin as rows: their switch key ("roles pixel-artist"), kind and label. */
@@ -79,6 +85,9 @@ function rowsOf(p: Plugin): { entry: string; kind: string; label: string; detail
     ...c.limitPresets.map((x) => ({ entry: 'limitPresets ' + x.id, kind: 'limitPresets', label: tx(x.name), detail: limitsLine(x.limits) })),
     ...c.commands.map((x) => ({ entry: 'commands ' + x.id, kind: 'commands', label: '/' + x.id, detail: [tx(x.description) || tx(x.title), ...(x.slots || []).map((sl) => SLOT_TEXT()[sl])].filter(Boolean).join(' · ') })),
     ...p.pending.map((x) => ({ entry: `${x.kind} ${x.name}`, kind: x.kind, label: tx(x.names) || x.title || x.name, detail: x.url || (x.kind === 'views' && x.slot ? `${SLOT_TEXT()[x.slot]} · ${x.tool || t('drawn by {ext}', '由 {ext} 绘制', { ext: x.extension || '' })}` : x.kind === 'extensions' ? t('A module run on your computer, in a process of its own', '在你电脑上以独立进程运行的模块') : x.kind === 'hooks' && x.on ? `${HOOK_TEXT()[x.hook || 'check']} · ${x.on}` : x.on ? t('on {event}', '在 {event} 时', { event: x.on }) : x.tool ? t('Draws the results of {tool}', '显示 {tool} 的结果', { tool: x.tool }) : ''), tier: x.tier })),
+    ...(c.features || []).map((f) => ({ entry: 'features ' + f, kind: 'features', label: FEATURE_TEXT()[f]?.[0] || f, detail: FEATURE_TEXT()[f]?.[1] })),
+    ...(c.layout ? [{ entry: 'layout', kind: 'layout', label: t('Panel layout', '面板布局'), detail: t('Arranges the side panels while it is on; your own arrangement wins', '启用时调整侧边面板；你自己的布局优先') }] : []),
+    ...(c.settings || []).map((x) => ({ entry: 'settings ' + x.id, kind: 'settings', label: tx(x.title), detail: x.secret ? t('Set on each computer', '在每台电脑上设置') : tx(x.description) || '' })),
     ...(c.briefing ? [{ entry: 'briefing', kind: 'briefing', label: c.briefing.to === 'lead' ? t('To the lead', '给主导') : c.briefing.to === 'members' ? t('To the members', '给成员') : t('To every agent', '给所有智能体'), detail: tx(c.briefing.text) }] : []),
   ];
 }
@@ -113,6 +122,9 @@ const WHERE = (): Record<string, [string, GoTo?]> => ({
   views: [t('The panel named on each view', '每个视图所写的面板')],
   hooks: [t('Environment: Checks and hooks', '环境：检查与钩子'), 'env'],
   cards: [t('Under the tool call that returns one', '对应工具调用的下方')],
+  layout: [t('The side panels', '侧边面板')],
+  settings: [t('Plugins: Settings', '插件：设置')],
+  features: [t('The whole workbench', '整个工作台')],
   extensions: [t('Runs on the computer of each agent; its tools, / commands and views show where those do', '在每个智能体的电脑上运行；它的工具、/ 命令和视图出现在各自的位置')],
 });
 

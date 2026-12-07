@@ -877,6 +877,7 @@ settings (up to 20) · shows in: Plugins > Settings, under the plugin's name; th
    { "id": "prefix", "type": "text", "title": {…}, "default": "" },
    { "id": "token", "type": "text", "secret": true, "title": {…} }]
   type: "toggle" (true/false), "select" (one of up to 20 options), "number" (min, max) or "text" (up to 200 characters, one line). A default that does not fit is replaced by the type's own (false, min or 0, the first option, ""). Hooks and tool servers get the values as JSON in HEARTHCADE_SETTINGS; extension modules in hc.settings (read only; a change starts the module again). A secret one (type "text" only) is never sent to the account or the page: the creator sets it on each computer with "hearthcade-acp plugin setting <plugin> <id>", and only that computer's hooks, tool servers and modules get it. Settings run nothing and need no permission.
+features (up to 8, the platform's own plugins only) · shows in: the whole workbench: a part of it the official plugin switches, such as "team" (hearthcade-team: the lead and members, tasks, consults, the board and their panels). Left out of any other plugin.
 extensions (up to 2, permission "extensions:local") · shows in: Plugins, the plugin's detail (running, starting or failed); what it adds shows where those things do (agents' tools, the / menu, its views).
   { "id": "main", "module": "./extension.mjs" }   (a JavaScript ES module of the plugin's folder, a "./" path with forward slashes, .mjs or .js)
   The bridge runs it on the creator's computer, after confirmation, in a process of its own (never the bridge's), with that computer's Node.js 22 or later, and starts it again when it stops (at most 3 times, then it shows as failed). The module exports a function the bridge calls once with hc:
@@ -911,7 +912,7 @@ Tier 4, drawn by the page from what the plugin's own tool returns: "cards", "vie
 - Up to 30 plugins per account and 12 switched on in one place (the platform's own do not count).
 
 ## 7. Limits
-roles 20, teamTemplates 10, boardTemplates 10, limitPresets 5, commands 30, themes 5, mcpServers 8, agents 4, hooks 10, cards 10, views 10 (2 per slot), menus 30, extensions 2 (each up to 20 tools, 20 commands, 10 views, 64 KB of state), layout 1, settings 20 (select options 20, text 200 characters); briefing 2000 characters; a command prompt 4000; the manifest 256 KB; the draft folder ${MAX_DRAFT_FILES} files and 5 MB, plain files only (no links).
+roles 20, teamTemplates 10, boardTemplates 10, limitPresets 5, commands 30, themes 5, mcpServers 8, agents 4, hooks 10, cards 10, views 10 (2 per slot), menus 30, extensions 2 (each up to 20 tools, 20 commands, 10 views, 64 KB of state), layout 1, settings 20 (select options 20, text 200 characters), features 8; briefing 2000 characters; a command prompt 4000; the manifest 256 KB; the draft folder ${MAX_DRAFT_FILES} files and 5 MB, plain files only (no links).
 
 ## 8. Examples
 A theme (data only, installs from the web; needs no permission):

@@ -65,6 +65,8 @@ export interface PluginContributes {
   commands: PluginCommand[]; briefing: PluginBriefing | null;
   /** How it arranges the panels (design 14.3), and its settings. */
   layout?: PluginLayout | null; settings?: PluginSetting[];
+  /** The parts of the workbench itself an official plugin switches (FEATURES); never a developer's. */
+  features?: string[];
 }
 /** A plugin as the hub keeps it: checked, trimmed, data only. */
 export interface Plugin {
@@ -90,6 +92,17 @@ export const isBuiltin = (p: Pick<Plugin, 'source'>) => p.source === 'builtin';
 /** The platform's roles, from before they became the hearthcade-studio plugin: teams, templates and recruit proposals
  *  saved then keep the bare id ("artist"), read as the plugin role's key. */
 export const STUDIO = 'hearthcade-studio';
+/** The official Team plugin: the lead and members of a folder, their tasks, consults, board and panels. Off in a
+ *  folder, its agents are flat, each used on its own. */
+export const TEAM_PLUGIN = 'hearthcade-team';
+/** The workbench's own features an official plugin can carry. */
+export const FEATURES = ['team'] as const;
+/** Whether the Team plugin is on in a place (on where it is not installed: an account from before it existed has it
+ *  through the built-in list, so this only says no when it is switched off). */
+export function teamOnIn(plugins: Plugin[], switches: Switch[], place: string | null): boolean {
+  if (!plugins.some((p) => p.id === TEAM_PLUGIN)) return true;
+  return isOn(switches, TEAM_PLUGIN, null, place);
+}
 const LEGACY_PRESETS = new Set(['producer', 'programmer', 'artist', 'designer', 'sound', 'writer', 'tester', 'reviewer']);
 export const presetKey = (id: string) => (LEGACY_PRESETS.has(id) ? `${STUDIO}.${id}` : id);
 /** The plugins switched on in a place, in install order: the platform's own, then up to MAX_ENABLED_PER_PLACE others. */

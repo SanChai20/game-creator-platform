@@ -221,6 +221,16 @@ creator's normal confirmation (section 10), after which the installed copy runs 
   `secret` (text only) is never accepted by the hub: it is set on each computer with
   `hearthcade-acp plugin setting <plugin> <id>` and kept in that computer's `plugins.json`.
 
+## Official plugin: HearthCade Team (live, bridge 2.23.0)
+
+The lead and members of a folder are now the official plugin `hearthcade-team` (`plugins/hearthcade-team`, the
+platform-only contribution `features: ["team"]`). On by default like every official plugin, so nothing changes until
+it is switched off. Off for the account or a folder (`teamOnIn`): the hub sends the page no team for that folder (the
+agents are listed flat, with no lead or members header, team panels, studio board, recruiting, team settings or team
+templates), sends each agent `team_state` with `teamOff` (role solo, no team), and refuses team ops from pages and
+bridges (`team_off`). An agent's plugin tools (`plugin_*`) still work. The bridge (2.23.0) lists only the plugin tools
+then. The team's record is kept, so switching it back on brings the team back as it was.
+
 ## Not yet: a plugin's own side panel (design note)
 
 A plugin that needs its own interface would get a side panel: an iframe served from a separate origin (as games are),

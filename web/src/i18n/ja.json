@@ -5360,5 +5360,15 @@
   "No plugin on here has settings.": "ここで有効なプラグインに設定項目はありません。",
   "Run this in a terminal on each computer that needs it. The value stays on that computer.": "必要な各コンピューターのターミナルで実行してください。値はそのコンピューターにだけ保存されます。",
   "This computer only": "このコンピューターのみ",
-  "Extra colour themes for the workbench, each with day and night colours. They change colours only, and the one you pick follows your account; the default look stays as it is.": "ワークベンチ用の追加の配色で、それぞれ昼と夜の色があります。変えるのは色だけで、選んだ配色はアカウントに従います。標準の見た目はそのままです。"
+  "Extra colour themes for the workbench, each with day and night colours. They change colours only, and the one you pick follows your account; the default look stays as it is.": "ワークベンチ用の追加の配色で、それぞれ昼と夜の色があります。変えるのは色だけで、選んだ配色はアカウントに従います。標準の見た目はそのままです。",
+  "Agents in one folder work as a team: one leads, the others are members, with tasks, consults, the studio board, recruiting, team templates and the team panels. Off for a folder or your account, the agents there are flat: each one is used on its own.": "同じフォルダーのエージェントがチームとして働きます。1 つがリードし、残りがメンバーです。タスク、相談、スタジオボード、募集、チームテンプレート、チームのパネルを含みます。フォルダーやアカウントでオフにすると、そこのエージェントはフラットになり、それぞれ単独で使います。",
+  "Layout": "レイアウト",
+  "Workbench features": "ワークベンチの機能",
+  "Teams: lead and members": "チーム：リードとメンバー",
+  "One agent leads, the others are members: tasks, consults, the studio board, recruiting, team templates and the team panels. Off, the agents here are flat and each is used on its own.": "1 つのエージェントがリードし、残りはメンバーです：タスク、相談、スタジオボード、募集、チームテンプレート、チームのパネル。オフにすると、ここのエージェントはフラットになり、それぞれ単独で使います。",
+  "Arranges the side panels while it is on; your own arrangement wins": "オンの間サイドパネルを配置します。あなた自身の配置が優先されます",
+  "Set on each computer": "各コンピューターで設定",
+  "The side panels": "サイドパネル",
+  "Plugins: Settings": "プラグイン：設定",
+  "The whole workbench": "ワークベンチ全体"
 }
