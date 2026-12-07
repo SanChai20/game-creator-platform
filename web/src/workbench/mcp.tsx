@@ -7,7 +7,6 @@
 import { useEffect, useState } from 'react';
 import { t, useApp } from '../lib';
 import { Badge, Button, Code, Notice, Segmented, Switch } from '../ui';
-import { FootBubble } from './plugins';
 import { agentTitle, placeOf, useFeature, mcpOp, type BridgeState, type Conn, type McpServer } from './store';
 
 const older = (v: string | undefined, than: string) => { const a = String(v || '0').split('.').map(Number), b = than.split('.').map(Number); for (let i = 0; i < 3; i++) if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) < (b[i] || 0); return false; };
@@ -27,16 +26,17 @@ const SAMPLE = `{
  * The MCP button at the bottom left: the servers this agent's new sessions get, and the full list, in a bubble that grows
  * toward the middle (the rails are left to plugins). A plugin's "Go there" for its tool servers opens it.
  */
-export function McpButton({ b, plugins = [] }: { b: BridgeState; plugins?: { name: string; plugin: string }[] }) {
+/** The MCP page's content (opened from the menu bar): the servers this agent gets, and their editor. */
+export function McpPage({ b, plugins = [] }: { b: BridgeState; plugins?: { name: string; plugin: string }[] }) {
   const own = (b.mcpServers?.servers || []).filter((s) => s.on && s.usable && (s.auth !== 'oauth' || s.signedIn));
   const games = useFeature(placeOf(b), 'games');
   const names = [...(b.mcp && games ? ['HearthCade'] : []), ...own.map((s) => s.name)];
   const fromPlugins = plugins.filter((x) => !names.includes(x.name));
   return (
-    <FootBubble icon="plug" className="wb-mcp-btn" opensOn="mcp" label={t('MCP servers', 'MCP 服务器')} title={t('MCP servers of {agent}', '{agent} 的 MCP 服务器', { agent: agentTitle(b) })}>
+    <>
       {fromPlugins.length > 0 && <p className="small dim wb-mcp-names">{t('From plugins:', '来自插件：')} {fromPlugins.map((x, i) => <span key={x.plugin + x.name}>{i ? ' · ' : ''}{x.name} <span className="wb-tag">{x.plugin}</span></span>)}</p>}
       <McpEditor b={b} />
-    </FootBubble>
+    </>
   );
 }
 

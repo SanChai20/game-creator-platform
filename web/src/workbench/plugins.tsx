@@ -177,40 +177,33 @@ export function forPlace(plugins: Plugin[], place: string | null): Plugin[] {
  * lives (plugins, MCP servers), so the left and right rails stay the plugins' to arrange and stay in sight while the
  * creator changes them. `badge`: a number on the button. `opensOn`: a "Go there" that opens it; any other one closes it.
  */
-export function FootBubble({ icon, label, title, badge = 0, opensOn, className = '', children }: { icon: IconKind; label: string; title: string; badge?: number; opensOn?: GoTo; className?: string; children: ReactNode }) {
-  const btn = useRef<HTMLButtonElement>(null), pop = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState<{ left: number; bottom: number; maxH: number } | null>(null);
-  const open = () => { const r = btn.current?.getBoundingClientRect(); if (r) setPos({ left: Math.max(8, Math.min(r.left, innerWidth - 568)), bottom: innerHeight - r.top + 8, maxH: Math.max(240, r.top - 24) }); };
-  const close = () => setPos(null);
-  useGoTo((to) => (to === opensOn ? open() : close()));
-  useEffect(() => {
-    if (!pos) return;
-    const inside = (el: EventTarget | null) => el instanceof Node && (!!pop.current?.contains(el) || !!btn.current?.contains(el) || (el instanceof Element && !!el.closest('.hc-menu-portal, [role="dialog"]:not(.wb-foot-pop), .toast, .toasts')));
-    const away = (e: Event) => { if (!inside(e.target)) close(); };
-    const key = (e: KeyboardEvent) => { if (e.key === 'Escape' && ![...document.querySelectorAll('[role="dialog"]')].some((d) => d !== pop.current)) { e.preventDefault(); close(); btn.current?.focus(); } };
-    document.addEventListener('mousedown', away); document.addEventListener('touchstart', away); addEventListener('keydown', key); addEventListener('resize', close, { once: true });
-    return () => { document.removeEventListener('mousedown', away); document.removeEventListener('touchstart', away); removeEventListener('keydown', key); removeEventListener('resize', close); };
-  }, [pos]);
-  return <>
-    <button ref={btn} type="button" className={`icon-btn wb-foot-btn ${className}`} aria-haspopup="dialog" aria-expanded={!!pos} onClick={() => (pos ? close() : open())} aria-label={label} title={title}>
-      <Icon kind={icon} />
-      {badge > 0 && <span className="wb-foot-btn-n" aria-hidden="true">{badge}</span>}
-    </button>
-    {pos && createPortal(
-      <div ref={pop} className="surface-float wb-foot-pop" role="dialog" aria-label={label} style={{ left: pos.left, bottom: pos.bottom, maxHeight: pos.maxH }}>
-        <div className="wb-foot-pop-h"><strong className="grow clip">{title}</strong><button type="button" className="icon-btn" onClick={() => { close(); btn.current?.focus(); }} aria-label={t('Close', '关闭')}><Icon kind="x" /></button></div>
-        <div className="wb-foot-pop-b">{children}</div>
-      </div>, document.fullscreenElement || document.body)}
-  </>;
+/** Where a popover opens from a button: below it when the button is in the top half (the menu bar), above it otherwise. */
+export function popAt(r: DOMRect, width: number): { left: number; top?: number; bottom?: number; maxHeight: number } {
+  const left = Math.max(8, Math.min(r.left, innerWidth - width - 8));
+  return r.top < innerHeight / 2 ? { left, top: r.bottom + 8, maxHeight: Math.max(240, innerHeight - r.bottom - 24) } : { left, bottom: innerHeight - r.top + 8, maxHeight: Math.max(240, r.top - 24) };
 }
 
-/** The plugin button at the bottom left; the number on it counts the plugins waiting to be confirmed here. */
-export function PluginsButton({ place, folder, b }: { place: string | null; folder: string; b?: BridgeState }) {
-  const { proposals } = usePlugins();
-  const waiting = proposals.filter((p) => p.status === 'pending' && (!place || p.place === place)).length;
-  return <FootBubble icon="puzzle" className="wb-plg-btn" label={t('Plugins', '插件')} title={waiting ? t('Plugins: {n} to confirm', '插件：{n} 个待确认', { n: waiting }) : t('Plugins', '插件')} badge={waiting}>
-    <PluginManager place={place} folder={folder} b={b} />
-  </FootBubble>;
+
+/**
+ * The workbench's own pages (sanchai, 2026-12-07): opened from the menu bar, they take the conversation's place until
+ * closed, as an editor tab in VS Code; the conversation stays as it was under them.
+ */
+export type WbPage = 'plugins' | 'mcp' | 'devices';
+const pageSubs = new Set<(p: WbPage) => void>();
+export const openPage = (p: WbPage) => pageSubs.forEach((f) => f(p));
+export function useOpenPage(f: (p: WbPage) => void) {
+  const cb = useRef(f); cb.current = f;
+  useEffect(() => { const g = (p: WbPage) => cb.current(p); pageSubs.add(g); return () => { pageSubs.delete(g); }; }, []);
+}
+export const usePluginsWaiting = (place: string | null) => usePlugins().proposals.filter((p) => p.status === 'pending' && (!place || p.place === place)).length;
+
+/** The plugin button in the menu bar: opens the Plugins page; the number on it counts the plugins waiting here. */
+export function PluginsButton({ place }: { place: string | null }) {
+  const waiting = usePluginsWaiting(place);
+  return <button type="button" className="icon-btn wb-foot-btn wb-plg-btn" onClick={() => openPage('plugins')} aria-label={t('Plugins', '插件')} title={waiting ? t('Plugins: {n} to confirm', '插件：{n} 个待确认', { n: waiting }) : t('Plugins', '插件')}>
+    <Icon kind="puzzle" />
+    {waiting > 0 && <span className="wb-foot-btn-n" aria-hidden="true">{waiting}</span>}
+  </button>;
 }
 
 /**
@@ -1005,8 +998,8 @@ export function ThemeMenu({ place }: { place: string | null }) {
   const themes = usePluginContributions(place).themes, cur = useThemeChoice();
   const dn = useSyncExternalStore(onTheme, dayNight);
   const btn = useRef<HTMLButtonElement>(null), list = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState<{ left: number; bottom: number } | null>(null);
-  const open = () => { const r = btn.current?.getBoundingClientRect(); if (r) setPos({ left: Math.max(8, r.left), bottom: innerHeight - r.top + 6 }); };
+  const [pos, setPos] = useState<ReturnType<typeof popAt> | null>(null);
+  const open = () => { const r = btn.current?.getBoundingClientRect(); if (r) setPos(popAt(r, 240)); };
   useGoTo((to) => { if (to === 'theme') open(); });
   useEffect(() => {
     if (!pos) return;
@@ -1038,7 +1031,7 @@ export function ThemeMenu({ place }: { place: string | null }) {
       {inUse && <span className="wb-tm-mark" style={{ background: (dn === 'night' ? inUse.colors.nightAccent : inUse.colors.accent) || inUse.colors.accent || inUse.colors.nightAccent }} aria-hidden="true" />}
     </button>
     {pos && createPortal(
-      <div ref={list} className="pop row-menu hc-menu-portal wb-tm" role="menu" aria-label={t('Theme', '主题')} style={{ position: 'fixed', left: pos.left, bottom: pos.bottom }}>
+      <div ref={list} className="pop row-menu hc-menu-portal wb-tm" role="menu" aria-label={t('Theme', '主题')} style={{ position: 'fixed', ...pos, overflow: 'auto' }}>
         {item(dn === 'day', t('Light', '浅色'), () => setDayNight('day'))}
         {item(dn === 'night', t('Dark', '深色'), () => setDayNight('night'))}
         <div className="wb-tm-sep" role="separator" />
