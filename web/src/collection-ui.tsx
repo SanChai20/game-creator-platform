@@ -1,7 +1,7 @@
 // Curated collections (src/collections.js): /collections, /collections/:slug, game page "Add to list", and home staff picks.
 import { useState, type ReactNode } from 'react';
 import { api, Fail, GameTile, Link, local, loginUrl, navigate, num, price, shown, t, useAct, useApp, useData, type GameCard } from './lib';
-import { Badge, Button, EmptyState, Icon, Input, Modal, Spinner, Textarea, keyStyle, wordFit } from './ui';
+import { Badge, Button, EmptyState, Icon, Input, Modal, Textarea, keyStyle, wordFit } from './ui';
 import { SectionHead } from './store';
 import './follow.css';
 import { Sk, Skeleton, SkBtn, SkLines, SkT } from './ui/skeleton';
@@ -220,7 +220,7 @@ export function AddToList({ slug }: { slug: string }) {
       {open && (
         <Modal title={t('Add to list', '加入清单')} onClose={() => setOpen(false)}>
           <div className="hc-col" style={{ gap: 14 }}>
-            {error ? <Fail error={error} retry={reload} /> : !data && <Spinner />}
+            {error ? <Fail error={error} retry={reload} /> : !data && <Skeleton className="hc-col" style={{ gap: 14 }}>{[0, 1, 2].map((i) => <span key={i} className="hc-row hc-small"><Sk kind="tag" w={18} h={18} /><SkT w={`${40 + i * 12}%`} /></span>)}</Skeleton>}
             {data?.lists.map((l) => (
               <label key={l.id} className="hc-row hc-small" style={{ cursor: 'pointer' }}>
                 <input className="hc-check" type="checkbox" checked={l.has} disabled={!!busy} onChange={() => void toggle(l)} />

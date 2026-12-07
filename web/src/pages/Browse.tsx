@@ -160,9 +160,10 @@ export function Catalogue({ pinned, base = '/browse', genres: own, head, pending
             {active.map(([l, off], k) => (
               <Chip key={k} active onClick={off}>{l} <Icon kind="x" /></Chip>
             ))}
-            <Button variant="ghost" size="sm" onClick={() => navigate(base + (sort !== 'trending' ? '?sort=' + sort : ''), false)}>
+            {/* with no results the empty state's own button clears them: one way to clear, not two */}
+            {!(matched && !matched.games.length) && <Button variant="ghost" size="sm" onClick={() => navigate(base + (sort !== 'trending' ? '?sort=' + sort : ''), false)}>
               {t('Clear all', '全部清除')}
-            </Button>
+            </Button>}
           </div>
         )}
       </div>

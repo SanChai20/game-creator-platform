@@ -1,10 +1,11 @@
 // Working together on a game (/team, /team/:id, /console/p/:id/team) in Creator quiet-software style.
 import { useState } from 'react';
 import { ago, api, dateTime, Fail, Link, navigate, t, useAct, useApp, useData } from '../lib';
+import { ask } from '../ask';
 import { Badge, Button, CheckRow, EmptyState, Field, Help, Icon, Input, Label, Modal, Notice, Segmented, Select, Steps, Switch, Table, Textarea, keyStyle, type Tone } from '../ui';
 import { projectTabs } from './Analytics';
 import { ProjectIdentity } from './ProjectIdentity';
-import { Sk, SkBtn, Skeleton, SkT, SkTable } from '../ui/skeleton';
+import { Sk, SkBtn, Skeleton, SkLines, SkRows, SkT, SkTable } from '../ui/skeleton';
 
 type Role = 'read' | 'write' | 'maintain' | 'admin' | 'owner';
 const ROLES: Role[] = ['read', 'write', 'maintain', 'admin'];
@@ -236,7 +237,7 @@ function ChangeDetail({ id, number, onClose }: { id: string; number: number; onC
   const post = (path: string, body: unknown, ok: string) => act(path, async () => { await api(`/collab/projects/${id}/changes/${number}/${path}`, { method: 'POST', body }); await d.reload(); }, ok);
   return (
     <Modal wide onClose={onClose} title={c ? `#${c.number} ${c.title}` : `#${number}`}>
-      {!c ? (d.error ? <Fail error={d.error} retry={d.reload} /> : <p className="hc-mute">{t('Loading…', '加载中…')}</p>) : (
+      {!c ? (d.error ? <Fail error={d.error} retry={d.reload} /> : <Skeleton className="hc-col" style={{ gap: 18 }}><SkLines lines={3} /><SkRows n={3} thumb={false} /></Skeleton>) : (
         <div className="hc-col" style={{ gap: 18 }}>
           <div className="hc-row wrap" style={{ justifyContent: 'space-between' }}>
             <p className="hc-small">
@@ -361,7 +362,7 @@ function Branches({ id, role, data, reload }: { id: string; role: Role; data: an
               <td className="n">
                 <div className="hc-row" style={{ justifyContent: 'flex-end' }}>
                   {atLeast(role, 'write') && b.main_versions_since_base > 0 && <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => void call('update', { name: b.name }, t('main brought into the branch', '已将 main 合入分支'))}>{t('Bring in main', '合入 main')}</Button>}
-                  {(atLeast(role, 'maintain') || b.created_by_id === user?.id) && <Button size="sm" variant="danger" disabled={!!busy} onClick={() => { if (confirm(t('Delete branch {name}? Its open change request is closed.', '删除分支 {name}？其进行中的变更请求将被关闭。', { name: b.name }))) void call('delete', { name: b.name }, t('Branch deleted', '分支已删除')); }}>{t('Delete', '删除')}</Button>}
+                  {(atLeast(role, 'maintain') || b.created_by_id === user?.id) && <Button size="sm" variant="danger" disabled={!!busy} onClick={async () => { if (await ask({ title: t('Delete branch {name}? Its open change request is closed.', '删除分支 {name}？其进行中的变更请求将被关闭。', { name: b.name }), confirm: t('Delete', '删除'), danger: true })) void call('delete', { name: b.name }, t('Branch deleted', '分支已删除')); }}>{t('Delete', '删除')}</Button>}
                 </div>
               </td>
             </tr>
@@ -411,7 +412,7 @@ function People({ id, role, data, reload }: { id: string; role: Role; data: any;
                 {grantable.map((r) => <option key={r} value={r}>{roleName(r)}</option>)}
               </Select>) : <RoleBadge role={m.role} />}</td>
             <td className="n">{m.role !== 'owner' && (manageable(m.role) || m.user_id === user?.id) && (
-              <Button size="sm" variant="danger" disabled={!!busy} onClick={() => { if (confirm(m.user_id === user?.id ? t('Leave this game?', '确定离开这个游戏？') : t('Remove {name}?', '移除 {name}？', { name: m.name }))) void act('rm' + m.user_id, async () => { await api(`/collab/projects/${id}/members/${m.user_id}`, { method: 'DELETE' }); if (m.user_id === user?.id) navigate('/team'); else await reload(); }, t('Removed', '已移除')); }}>
+              <Button size="sm" variant="danger" disabled={!!busy} onClick={async () => { if (await ask({ title: m.user_id === user?.id ? t('Leave this game?', '确定离开这个游戏？') : t('Remove {name}?', '移除 {name}？', { name: m.name }), confirm: m.user_id === user?.id ? t('Leave', '离开') : t('Remove', '移除'), danger: true })) void act('rm' + m.user_id, async () => { await api(`/collab/projects/${id}/members/${m.user_id}`, { method: 'DELETE' }); if (m.user_id === user?.id) navigate('/team'); else await reload(); }, t('Removed', '已移除')); }}>
                 {m.user_id === user?.id ? t('Leave', '离开') : t('Remove', '移除')}
               </Button>)}</td>
           </tr>

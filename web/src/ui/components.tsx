@@ -188,7 +188,7 @@ export function Table({ children, className, stickyEnd, dense }: { children: Rea
 
 export type RowAction = { label: ReactNode; onClick: () => void; danger?: boolean } | false | null | undefined;
 /** A row's actions behind one compact button, portaled to <body> so overflow-x tables never clip it. */
-export function RowMenu({ actions, disabled, label }: { actions: RowAction[]; disabled?: boolean; label?: string }) {
+export function RowMenu({ actions, disabled, label, icon, className }: { actions: RowAction[]; disabled?: boolean; label?: string; icon?: boolean; className?: string }) {
   const items = actions.filter(Boolean) as Exclude<RowAction, false | null | undefined>[];
   const [pos, setPos] = useState<{ top: number; right: number; up: boolean } | null>(null);
   const btn = useRef<HTMLButtonElement>(null), list = useRef<HTMLDivElement>(null);
@@ -213,8 +213,8 @@ export function RowMenu({ actions, disabled, label }: { actions: RowAction[]; di
   };
   if (!items.length) return null;
   return <>
-    <button ref={btn} type="button" className={cx('btn hc-btn btn-secondary btn-sm hc-btn--sm row-menu-btn', pos && 'on')} disabled={disabled} aria-haspopup="menu" aria-expanded={!!pos} aria-label={label} onClick={() => (pos ? close() : open())}>
-      {t('Actions', '操作')}<span className="row-menu-caret" aria-hidden="true" />
+    <button ref={btn} type="button" className={cx('btn hc-btn btn-secondary btn-sm hc-btn--sm row-menu-btn', icon && 'hc-btn--icon', pos && 'on', className)} disabled={disabled} aria-haspopup="menu" aria-expanded={!!pos} aria-label={label || (icon ? t('Actions', '操作') : undefined)} onClick={() => (pos ? close() : open())}>
+      {icon ? <Icon kind="more" /> : <>{t('Actions', '操作')}<span className="row-menu-caret" aria-hidden="true" /></>}
     </button>
     {pos && createPortal(<div ref={list} className="pop row-menu hc-menu-portal" role="menu" onKeyDown={move} style={{ position: 'fixed', right: pos.right, ...(pos.up ? { top: 'auto', bottom: innerHeight - pos.top } : { top: pos.top }) }}>
       {items.map((a, i) => <button key={i} type="button" role="menuitem" className={a.danger ? 'bad danger' : undefined} onClick={() => { close(true); a.onClick(); }}>{a.label}</button>)}
@@ -280,6 +280,46 @@ export function EmptyState({ title, children, action, compact, icon }: { title: 
       {children && <p>{children}</p>}
       {action && <div className="empty-a">{action}</div>}
     </div>
+  );
+}
+
+/** Whether a folded part is open: starts at `initial`, and opens when the address names `id` (`#languages`). */
+export function useAnchorOpen(id: string | undefined, initial: boolean) {
+  const [open, setOpen] = useState(initial);
+  useEffect(() => { setOpen(initial); }, [initial]);
+  useEffect(() => {
+    if (!id) return;
+    const check = () => { if (location.hash === '#' + id) setOpen(true); };
+    check(); addEventListener('hashchange', check); return () => removeEventListener('hashchange', check);
+  }, [id]);
+  return [open, setOpen] as const;
+}
+
+/** The line under a section's heading that shows or hides its detail: a summary ("10 checks, all passed") and a chevron. */
+export function MoreToggle({ open, onToggle, summary, controls }: { open: boolean; onToggle: () => void; summary: ReactNode; controls?: string }) {
+  return (
+    <button type="button" className={cx('hc-more', open && 'open')} aria-expanded={open} aria-controls={controls} onClick={onToggle}>
+      <span className="hc-more-s">{summary}</span>
+      <span className="hc-more-a">{open ? t('Hide', '收起') : t('Show all', '展开')}</span>
+      <span className="hc-fold-chev" aria-hidden="true" />
+    </button>
+  );
+}
+
+/** A section that folds to one summary line (a heading, a short summary, a chevron) and opens on demand: for long,
+ *  rarely needed detail. `open` is where it starts; it also opens when the address names its `id` (`#languages`). */
+export function Fold({ id, title, summary, open: initial = false, className, children }: { id?: string; title: ReactNode; summary?: ReactNode; open?: boolean; className?: string; children: ReactNode }) {
+  const [open, setOpen] = useAnchorOpen(id, initial);
+  const body = useRef('fold-' + Math.random().toString(36).slice(2, 9)).current;
+  return (
+    <section id={id} className={cx('hc-fold', open && 'open', className)}>
+      <button type="button" className="hc-fold-head" aria-expanded={open} aria-controls={body} onClick={() => setOpen(!open)}>
+        <span className="hc-fold-t">{title}</span>
+        {summary != null && <span className="hc-fold-s">{summary}</span>}
+        <span className="hc-fold-chev" aria-hidden="true" />
+      </button>
+      {open && <div className="hc-fold-body" id={body}>{children}</div>}
+    </section>
   );
 }
 
@@ -754,7 +794,7 @@ export function CommandPalette({
   return createPortal(
     <div className="hc-palette-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="hc-palette-dialog" role="dialog" aria-modal="true" aria-label={placeholder || t('Search', '搜索')}>
-        <div className={cx('hc-search', loading && 'is-loading')}>
+        <div className="hc-search">
           <Icon kind="search" />
           <input
             ref={inputRef}
@@ -792,6 +832,12 @@ export function CommandPalette({
               ))}
             </div>
           ))}
+          {/* results on their way: rows shaped like the results (skeleton.tsx's look, drawn here to keep this file free of it) */}
+          {loading && (
+            <div className="skel" role="status" aria-busy="true" aria-label={t('Loading', '加载中')}>
+              {[0, 1, 2].map((i) => <div key={i} className="hc-palette-item"><span className="sk sk-art hc-thumb" aria-hidden="true" /><span className="sk sk-t" style={{ width: `${38 + i * 14}%` }} aria-hidden="true" /></div>)}
+            </div>
+          )}
           {!combined.length && !loading && (
             <p className="hc-mute hc-palette-empty">{t('No matches — try another keyword.', '没有找到，换个词试试。')}</p>
           )}

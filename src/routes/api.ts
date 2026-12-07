@@ -2472,7 +2472,7 @@ export async function trialStats(env: Env, pid: string): Promise<{ players: numb
 // Analytics: the full picture for a window of days, and the cheap live count the dashboard polls.
 api.get('/console/projects/:id/analytics', async (c) => {
   const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
-  return c.json({ project: { id: p.id, title: p.title, slug: p.slug, status: p.status, live_version: p.live_version }, ...(await gameAnalytics(c.env, p.id, Number(c.req.query('days')) || 30, c.req.query('funnel') ? String(c.req.query('funnel')).split(',').slice(0, 10) : undefined)) });
+  return c.json({ project: { id: p.id, title: p.title, slug: p.slug, status: p.status, live_version: p.live_version, cover: media(c.get('reqOrigin') || c.get('origin'), p.cover_key) }, ...(await gameAnalytics(c.env, p.id, Number(c.req.query('days')) || 30, c.req.query('funnel') ? String(c.req.query('funnel')).split(',').slice(0, 10) : undefined)) });
 });
 api.get('/console/projects/:id/online', async (c) => {
   const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
@@ -2482,7 +2482,7 @@ api.get('/console/projects/:id/online', async (c) => {
 // Upload build (web/src/upload-build.tsx): an upload address for the browser's folder sync, then a deploy of main.
 api.post('/console/projects/:id/upload-url', async (c) => {
   const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
-  return c.json(await consoleUploadUrl(c.env, c.get('origin'), u, p));
+  return c.json(await consoleUploadUrl(c.env, c.get('origin'), u, p, c.get('reqOrigin')));
 });
 api.post('/console/projects/:id/deploy', async (c) => {
   const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));

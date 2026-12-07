@@ -3,8 +3,10 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { usePlayClock } from '../play-clock';
 import { ago, api, bytes, needsIsolation, dateTime, Fail, genreName, navigate, num, playTime, series, Stars, t, usd, useAct, useApp, useData, count } from '../lib';
 import { withPlayLang, type Orientation, type StageCtl } from '../player';
-import { Badge, Bars, Button, Card, ChartBlock, CheckRow, EmptyState, Help, Icon, Input, KEY_COLORS, KeyValue, Label, ListPager, Modal, Notice, Stat, StatusBadge, Switch, Table, keyColorFor, setChosenKeyColor, setStoredProjectKeyColor } from '../ui';
-import { Sk, Skeleton, SkBars, SkBtn, SkLines, SkT, SkText } from '../ui/skeleton';
+import { Badge, Bars, Button, Card, ChartBlock, CheckRow, EmptyState, Fold, Help, Icon, Input, KEY_COLORS, KeyValue, Label, ListPager, Modal, Notice, Stat, StatusBadge, Switch, Table, keyColorFor, setChosenKeyColor, setStoredProjectKeyColor } from '../ui';
+import { Sk, Skeleton, SkBars, SkBtn, SkLines, SkRows, SkT, SkTable, SkText } from '../ui/skeleton';
+import { eventDetail, eventKind, stageText } from '../event-text';
+import { ask } from '../ask';
 import { Stage } from './Game';
 import { DeviceSwitch, PreviewSize, usePreviewScreen } from '../preview-tools';
 import { CaptureButtons, FeedbackEditor, FeedbackQueue, FeedbackQueueSkeleton, type Shot } from '../feedback';
@@ -303,7 +305,7 @@ function SaleCard({ id, regular, sale, reload }: { id: string; regular: number; 
     if (!Number.isInteger(days) || days < 1 || days > r.max_days) throw new Error(t('Enter a whole number of days from 1 to {max}.', '请输入 1 到 {max} 之间的整数天数。', { max: r.max_days }));
     await api(`/console/projects/${id}`, { method: 'PATCH', body: { sale: { price_cents: cents, days } } }); setForm(null); await reload();
   }, run ? t('Sale updated.', '特价已更新。') : t('Sale started. The store shows it now.', '特价已开始，商店已同步显示。'));
-  const end = () => { if (confirm(t('End the sale now? The game goes back to {price} at once.', '确定现在结束特价吗？游戏将立即恢复为 {price}。', { price: usd(regular) }))) void act('sale', async () => { await api(`/console/projects/${id}`, { method: 'PATCH', body: { sale: null } }); await reload(); }, t('Sale ended.', '特价已结束。')); };
+  const end = async () => { if (await ask({ title: t('End the sale now?', '现在结束特价吗？'), body: t('The game goes back to {price} at once.', '游戏将立即恢复为 {price}。', { price: usd(regular) }), confirm: t('End sale', '结束特价'), danger: true })) void act('sale', async () => { await api(`/console/projects/${id}`, { method: 'PATCH', body: { sale: null } }); await reload(); }, t('Sale ended.', '特价已结束。')); };
   const waiting = !run && sale.next_sale_at && sale.next_sale_at > Date.now() ? sale.next_sale_at : null;
 
   return (
@@ -368,7 +370,7 @@ const SkVersion = ({ open }: { open?: boolean }) => (
 export const ProjectSkeleton = ({ id, section = 'overview' }: { id: string; section?: 'overview' | 'selling' | 'community' }) => (
   <Skeleton className="ap-flow">
     <div className="ap-head">
-      <ProjectIdentity title={<SkT w={260} />} subtitle={<SkT w={220} />} />
+      <ProjectIdentity title={<SkT w={260} />} subtitle={<SkT w={220} />} compact={section !== 'overview'} />
       <div className="acts"><SkBtn w={130} /><SkBtn w={100} /></div>
     </div>
     {projectTabs(id, section)}
@@ -376,14 +378,20 @@ export const ProjectSkeleton = ({ id, section = 'overview' }: { id: string; sect
       <div className="hc-col" style={{ gap: 24 }}>
         <p className="hc-mute">{SELLING_NOTE()}</p>
         <div className="ap-split even">
+          {/* the same cards as the loaded tab, in the same columns */}
           <div className="hc-col" style={{ gap: 20 }}>
             <section className="ap-panel">
               <header><h3>{t('Price', '价格')}</h3><span className="hc-spacer" /><SkBtn size="sm" w={76} /></header>
               <b style={{ fontSize: 32 }}><SkT w={62} /></b><SkText lines={2} className="hc-small" />
             </section>
+            <section className="ap-panel"><header><h3>{t('Limited-time sale', '限时特价')}</h3></header><SkText lines={2} /><SkBtn size="sm" w={110} /></section>
+            <section className="ap-panel"><header><h3>{t('Free trial', '免费试玩')}</h3></header><SkText lines={2} /><SkBtn size="sm" w={90} /></section>
           </div>
           <div className="hc-col" style={{ gap: 20 }}>
+            <Card title={t('Discount codes and keys', '折扣码与激活码')} pad><SkText lines={2} /><SkBtn size="sm" w={120} /></Card>
+            <section className="ap-panel"><header><h3>{t('Bundles', '合集')}</h3></header><SkText lines={2} /></section>
             <section className="ap-panel"><header><h3>{t('Build skill', '构建技能')}</h3></header><SkText lines={3} /><SkBtn size="sm" w={124} /></section>
+            <Card title={t('Publish elsewhere', '发布到其他平台')} pad><SkText lines={2} /></Card>
           </div>
         </div>
       </div>
@@ -432,6 +440,7 @@ export const ProjectSkeleton = ({ id, section = 'overview' }: { id: string; sect
 export function Project({ id, section = 'overview' }: { id: string; section?: 'overview' | 'selling' | 'community' }) {
   const { config } = useApp(), { busy, act } = useAct(), s = config.settings;
   const { data, error, loading, reload } = useData<any>(`/console/projects/${id}`);
+  const [pvOpen, setPvOpen] = useState<{ error?: string } | null>(null);
   const [open, setOpen] = useState<number | null>(null), [preview, setPreview] = useState<string | null>(null), [previewSession, setPreviewSession] = useState<string | null>(null), [previewClock, setPreviewClock] = useState<string | null>(null), [previewOrient, setPreviewOrient] = useState<Orientation>('any'), [priceText, setPriceText] = useState<string | null>(null);
   usePlayClock(preview ? previewSession : null, preview ? previewClock : null);
   const stage = useRef<StageCtl>(null), stageBox = useRef<HTMLDivElement>(null), [shot, setShot] = useState<Shot | null>(null), [fbStamp, setFbStamp] = useState(0), [canCapture, setCanCapture] = useState(false);
@@ -445,19 +454,30 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
   if (loading && !data) return <ProjectSkeleton id={id} section={section} />;
   const p = data.project, versions = data.versions as any[], reg: number = p.regular_price_cents ?? p.price_cents;
 
-  const playPreview = () => act('pv', async () => {
-    const r = await api<{ url: string; isolated?: boolean; session: string; clock?: string; orientation?: Orientation }>(`/console/projects/${id}/preview`, { method: 'POST' });
-    if (needsIsolation(r.isolated)) return;
-    const orient = r.orientation ?? 'any';
-    setPreviewSession(r.session); setPreviewClock(r.clock || null); setPreviewOrient(orient);
-    screen.reset(orient);
-    setPreview(withPlayLang(r.url));
-  });
-  const offline = () => { if (confirm(t('Take this game offline? Players will not be able to open it until you put it back.', '确定下线这款游戏吗？在重新上线之前，玩家将无法打开它。'))) void act('off', async () => { await api(`/console/projects/${id}/offline`, { method: 'POST' }); await reload(); }, t('The game is offline.', '游戏已下线。')); };
-  const remove = () => {
-    const typed = prompt(t('Delete "{title}"? It stops counting toward your project limit and its preview stops working. Players\' saves are deleted after 30 days. Type its address ({slug}) to confirm.', '确定删除“{title}”吗？它将不再计入你的项目上限，预览也会停止。玩家存档会在 30 天后删除。请输入它的地址（{slug}）确认。', { title: p.title, slug: p.slug }));
-    if (typed === null) return;
-    void act('del', async () => { await api(`/console/projects/${id}/delete`, { method: 'POST', body: { confirm: typed.trim() } }); navigate('/console', true); }, t('Project deleted.', '项目已删除。'));
+  // the preview window opens at once on the game's start screen; the game loads into it when the platform answers,
+  // and a failure is said inside it
+  const playPreview = async () => {
+    setPvOpen({}); setShot(null);
+    try {
+      const r = await api<{ url: string; isolated?: boolean; session: string; clock?: string; orientation?: Orientation }>(`/console/projects/${id}/preview`, { method: 'POST' });
+      if (needsIsolation(r.isolated)) return;
+      const orient = r.orientation ?? 'any';
+      setPreviewSession(r.session); setPreviewClock(r.clock || null); setPreviewOrient(orient);
+      screen.reset(orient);
+      setPreview(withPlayLang(r.url));
+    } catch (e) { setPvOpen({ error: (e as Error).message || t('The preview could not start. Try again.', '预览无法启动，请重试。') }); }
+  };
+  const closePreview = () => { setPreview(null); setPvOpen(null); setShot(null); void reload(); };
+  const offline = async () => { if (await ask({ title: t('Take this game offline?', '下线这款游戏吗？'), body: t('Players will not be able to open it until you put it back.', '在重新上线之前，玩家将无法打开它。'), confirm: t('Take offline', '下线'), danger: true })) void act('off', async () => { await api(`/console/projects/${id}/offline`, { method: 'POST' }); await reload(); }, t('The game is offline.', '游戏已下线。')); };
+  const remove = async () => {
+    const ok = await ask({
+      title: t('Delete "{title}"?', '删除“{title}”吗？', { title: p.title }),
+      body: t('It stops counting toward your project limit and its preview stops working. Players\' saves are deleted after 30 days.', '它将不再计入你的项目上限，预览也会停止。玩家存档会在 30 天后删除。'),
+      confirm: t('Delete project', '删除项目'), danger: true, typed: p.slug,
+      typedLabel: t('Type its address ({slug}) to confirm', '请输入它的地址（{slug}）确认', { slug: p.slug }),
+    });
+    if (!ok) return;
+    void act('del', async () => { await api(`/console/projects/${id}/delete`, { method: 'POST', body: { confirm: p.slug } }); navigate('/console', true); }, t('Project deleted.', '项目已删除。'));
   };
   const online = () => act('on', async () => { await api(`/console/projects/${id}/online`, { method: 'POST' }); await reload(); }, t('Going back online. This takes a moment.', '正在重新上线，请稍候。'));
   const savePrice = () => act('price', async () => {
@@ -473,12 +493,13 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
       <div className="ap-head">
         <ProjectIdentity
           project={p}
+          compact={section !== 'overview'}
           badge={<StatusBadge status={p.status} />}
           subtitle={`${p.live_version ? `v${p.live_version}` : t('not published', '未发布')}${p.tagline ? ` · ${p.tagline}` : ''}`}
         />
         <div className="acts">
           {p.status === 'live' && <Button to={`/g/${p.slug}`}><Icon kind="eye" />{t('Store page', '商店页面')}</Button>}
-          {p.preview_version && <Button onClick={playPreview} disabled={busy === 'pv'}><Icon kind="play" />{t('Play preview', '试玩预览')} v{p.preview_version}</Button>}
+          {p.preview_version && <Button onClick={() => void playPreview()} disabled={!!pvOpen && !preview && !pvOpen.error}><Icon kind="play" />{t('Play preview', '试玩预览')} v{p.preview_version}</Button>}
           <Button to="/console/workbench" variant="primary"><Icon kind="wand" />{t('Open Web Workbench', '打开网页工作台')}</Button>
           {p.status === 'live' && <Button variant="danger" onClick={offline} disabled={busy === 'off'}>{t('Take offline', '下线')}</Button>}
           {p.status === 'offline' && p.live_version && <Button variant="primary" onClick={online} disabled={busy === 'on'}>{t('Put back online', '重新上线')}</Button>}
@@ -566,15 +587,17 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
                 </div>
               </section>
 
-              <div className="ap-split even ap-look">
-                {p.status !== 'removed' && (
-                  <section className="ap-panel">
-                    <header><h3>{t('Cover', '封面')}</h3></header>
-                    <CoverUpload id={id} onChange={() => void reload()} />
-                  </section>
-                )}
-                <KeyColorPanel id={p.id} slug={p.slug || p.id} title={p.title} initial={(p as any).key_color || null} />
-              </div>
+              <Fold className="surface" title={t('Look', '外观')} summary={t('Cover and theme colour', '封面和主题色')} open={!p.cover && p.status !== 'removed'}>
+                <div className="ap-split even ap-look">
+                  {p.status !== 'removed' && (
+                    <section className="ap-panel">
+                      <header><h3>{t('Cover', '封面')}</h3></header>
+                      <CoverUpload id={id} onChange={() => void reload()} />
+                    </section>
+                  )}
+                  <KeyColorPanel id={p.id} slug={p.slug || p.id} title={p.title} initial={(p as any).key_color || null} />
+                </div>
+              </Fold>
 
               <ProjectErrorsCard id={id} initial={data.errors} total={data.errors_total ?? data.errors.length} />
             </div>
@@ -589,6 +612,7 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
                   <UploadBuildCard id={id} onDeployed={() => void reload()} />
                 </section>
               )}
+              <Fold className="surface" title={t('Project settings', '项目设置')} summary={t('Address, storage, project id, delete', '地址、存储空间、项目 ID、删除')}>
               <section className="ap-panel">
                 <header><h3>{t('Details', '详情')}</h3></header>
                 <KeyValue items={[
@@ -600,7 +624,6 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
                   [t('Project id', '项目 ID'), p.id, 'mono'],
                 ]} />
               </section>
-              <ProjectActivityCard id={id} initial={data.events} total={data.events_total ?? data.events.length} />
               {p.status !== 'removed' && (
                 <section className="ap-panel">
                   <header><h3>{t('Delete project', '删除项目')}</h3></header>
@@ -610,22 +633,24 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
                   <div><Button variant="danger" size="sm" onClick={remove} disabled={p.status === 'live' || busy === 'del'}>{t('Delete project', '删除项目')}</Button></div>
                 </section>
               )}
+              </Fold>
+              <ProjectActivityCard id={id} initial={data.events} total={data.events_total ?? data.events.length} />
             </aside>
           </div>
         </div>
       )}
 
-      {preview && (() => {
+      {(preview || pvOpen) && (() => {
         const capture = (compact: boolean) => s.feedback_enabled !== false ? <CaptureButtons compact={compact} supported={canCapture} version={p.preview_version} capture={(pic) => stage.current!.capture(pic)}
           fullscreen={() => !!stage.current?.isActive()} onShot={(sh) => { if (stage.current?.isActive()) stage.current.exit(); (document.activeElement as HTMLElement | null)?.blur?.(); setShot(sh); }} /> : null;
         return (
-          <Modal wide game onClose={() => { setPreview(null); setShot(null); void reload(); }}><div className="stack">
+          <Modal wide game onClose={closePreview}><div className="stack">
             <div className="pv-head">
               <div className="pv-head-id">
                 <b className="clip">{p.title}</b>
                 <Badge tone="info">{t('Preview', '预览')} v{p.preview_version}</Badge>
               </div>
-              <Button size="sm" onClick={() => { setPreview(null); setShot(null); void reload(); }}>{t('Close', '关闭')}</Button>
+              <Button size="sm" onClick={closePreview}>{t('Close', '关闭')}</Button>
             </div>
             <div className="pv-bar">
               <DeviceSwitch screen={screen} />
@@ -633,7 +658,8 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
             </div>
             <div className="fb-stack">
               <div ref={stageBox} inert={shot ? true : undefined}>
-                <Stage ctl={stage} poster={null} seed={p.slug} url={preview} orientation={previewOrient} viewport={screen.viewport} controls={versions.find((v) => v.version === p.preview_version)?.controls ?? null} onQuit={() => { setPreview(null); setShot(null); void reload(); }} tools={capture(false)} badge={capture(true)} onCaptureHook={setCanCapture} />
+                {pvOpen?.error && !preview && <Notice tone="bad" role="alert" actions={<Button size="sm" onClick={() => void playPreview()}>{t('Retry', '重试')}</Button>}>{pvOpen.error}</Notice>}
+                <Stage ctl={stage} poster={null} seed={p.slug} url={preview} starting={!preview && !pvOpen?.error} orientation={previewOrient} viewport={screen.viewport} controls={versions.find((v) => v.version === p.preview_version)?.controls ?? null} onQuit={closePreview} tools={capture(false)} badge={capture(true)} onCaptureHook={setCanCapture} />
               </div>
               {shot && <div className="fb-over"><FeedbackEditor projectId={id} shot={shot} onCancel={() => setShot(null)} onDone={() => { setShot(null); setFbStamp((n) => n + 1); }} /></div>}
             </div>
@@ -671,8 +697,8 @@ function ProjectVersionsCard({ id, project: p, initial, total, open, setOpen }: 
         <span className="hc-spacer" />
         <span className="hc-small">{VERSIONS_ASIDE()}</span>
       </header>
-      <div aria-busy={loading}>
-        {rows.length ? rows.map((v) => (
+      <div>
+        {loading ? <Skeleton>{rows.map((v) => <SkVersion key={v.version} />)}</Skeleton> : rows.length ? rows.map((v) => (
           <div className={'ver' + (open === v.version ? ' open' : '')} key={v.version}>
             <button onClick={() => setOpen(open === v.version ? null : v.version)} aria-expanded={open === v.version}>
               <span className="chev" aria-hidden="true" />
@@ -680,7 +706,7 @@ function ProjectVersionsCard({ id, project: p, initial, total, open, setOpen }: 
               {p.live_version === v.version && <Badge tone="good" dot={false}>{t('Live', '线上')}</Badge>}
               {p.preview_version === v.version && <Badge tone="info" dot={false}>{t('Preview', '预览')}</Badge>}
               {v.human_ok && <Badge dot={false}>{t('Verified by play', '试玩验证')}</Badge>}
-              <span className="hc-mute clip" style={{ flex: 1, fontSize: 13 }}>{v.note || v.stage}</span>
+              <span className="hc-mute clip" style={{ flex: 1, fontSize: 13 }}>{v.note || stageText(v.stage)}</span>
               <span className="hc-small" style={{ whiteSpace: 'nowrap' }}>{ago(v.created_at)}</span>
             </button>
             {open === v.version && (
@@ -731,11 +757,11 @@ function ProjectErrorsCard({ id, initial, total }: { id: string; initial: any[];
         <span className="hc-spacer" />
         <span className="hc-small">{t('Reported by the game', '游戏自己上报的')}</span>
       </header>
-      <div aria-busy={loading}>
-        <Table className="ap-project-errors">
+      <div>
+        {loading ? <Skeleton><SkTable rows={rows.length || 3} head={[t('Message', '信息'), t('Version', '版本'), t('Count', '次数'), t('Last seen', '最近出现')]} num={[2, 3]} /></Skeleton> : <Table className="ap-project-errors">
           <thead><tr><th>{t('Message', '信息')}</th><th>{t('Version', '版本')}</th><th className="n">{t('Count', '次数')}</th><th className="n">{t('Last seen', '最近出现')}</th></tr></thead>
           <tbody>{rows.map((e: any, i: number) => <tr key={`${page}-${i}`}><td className="hc-code" style={{ color: 'var(--bad)' }}>{e.message}</td><td>v{e.version} · {e.env}</td><td className="n">{e.count}</td><td className="n">{ago(e.last_at)}</td></tr>)}</tbody>
-        </Table>
+        </Table>}
         <ListPager flush page={page} total={countTotal} perPage={ERR_PER} onPage={setPage} />
       </div>
     </section>
@@ -761,14 +787,14 @@ function ProjectActivityCard({ id, initial, total }: { id: string; initial: any[
   return (
     <section className="ap-panel">
       <header><h3>{t('Activity', '动态')}</h3></header>
-      <div aria-busy={loading}>
-        {rows.length ? (
+      <div>
+        {loading ? <Skeleton><SkRows n={rows.length || 3} thumb={false} /></Skeleton> : rows.length ? (
           <div className="ap-list">
             {rows.map((e: any, i: number) => (
               <div key={`${page}-${i}`}>
                 <span>
-                  <Badge dot={false}>{String(e.kind).replace(/_/g, ' ')}</Badge>
-                  <small style={{ marginTop: 4 }}>{e.version ? `v${e.version} ` : ''}{e.detail}</small>
+                  <Badge dot={false}>{eventKind(e.kind)}</Badge>
+                  <small style={{ marginTop: 4 }}>{e.version ? `v${e.version} ` : ''}{eventDetail(e.detail)}</small>
                 </span>
                 <span className="r hc-small">{ago(e.created_at)}</span>
               </div>

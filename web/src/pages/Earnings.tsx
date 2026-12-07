@@ -1,31 +1,57 @@
 // Creator Earnings (/console/earnings): quiet software .ap-head + .ap-stats + payout controls + .hc-table-wrap history.
 import { useEffect, useState } from 'react';
 import { api, dateTime, Fail, Link, navigate, num, query, t, usd, useAct, useApp, useData } from '../lib';
+import { ask } from '../ask';
 import { Badge, Button, Field, Help, ListPager, Modal, Notice, Select, Stat, StatusBadge, Table, Textarea } from '../ui';
 import { Skeleton, SkBtn, SkRows, SkT, SkTable } from '../ui/skeleton';
 import { useConfirmGate } from '../confirm';
 
 const COUNTRIES = 'US United States,GB United Kingdom,CA Canada,AU Australia,NZ New Zealand,SG Singapore,HK Hong Kong,JP Japan,DE Germany,FR France,ES Spain,IT Italy,NL Netherlands,BE Belgium,AT Austria,CH Switzerland,IE Ireland,PT Portugal,SE Sweden,NO Norway,DK Denmark,FI Finland,PL Poland,CZ Czechia,RO Romania,BG Bulgaria,GR Greece,HU Hungary,HR Croatia,SK Slovakia,SI Slovenia,EE Estonia,LV Latvia,LT Lithuania,LU Luxembourg,MT Malta,CY Cyprus,MX Mexico,BR Brazil,TH Thailand,MY Malaysia,AE United Arab Emirates,IN India,ID Indonesia,PH Philippines,KR South Korea,TW Taiwan,VN Vietnam,TR Türkiye,ZA South Africa,IL Israel,CL Chile,CO Colombia,PE Peru,AR Argentina'.split(',').map((x) => [x.slice(0, 2), x.slice(3)]);
 
+// Ledger notes are written in English when the money moves (src/earnings.ts, src/refunds.ts, src/payouts.ts); the known
+// ones are shown in the creator's language, anything else (an admin's own note) as written.
+const NOTE_FIXED: Record<string, () => string> = {
+  'Withdrawal': () => t('Withdrawal', '提现'),
+  'Refunded sale': () => t('Refunded sale', '已退款的销售'),
+  'Refunded skill sale': () => t('Refunded skill sale', '已退款的技能销售'),
+  'Disputed sale (chargeback)': () => t('Disputed sale (chargeback)', '被拒付的销售'),
+  'Disputed skill sale (chargeback)': () => t('Disputed skill sale (chargeback)', '被拒付的技能销售'),
+  'Dispute won, sale restored': () => t('Dispute won, sale restored', '拒付胜诉，销售已恢复'),
+  'Partly refunded sale': () => t('Partly refunded sale', '部分退款的销售'),
+  'Withdrawal failed, returned': () => t('Withdrawal failed, returned', '提现失败，已退回'),
+  'Withdrawal rejected, returned': () => t('Withdrawal rejected, returned', '提现被拒，已退回'),
+  'Adjustment by admin': () => t('Adjustment by admin', '管理员调整'),
+};
+export function ledgerNote(note: string): string {
+  if (NOTE_FIXED[note]) return NOTE_FIXED[note]();
+  let m: RegExpMatchArray | null;
+  if ((m = note.match(/^Gift sale of (.+)$/s))) return t('Gift sale of {title}', '礼物销售：{title}', { title: m[1] });
+  if ((m = note.match(/^Skill sale of (.+)$/s))) return t('Skill sale of {title}', '技能销售：{title}', { title: m[1] });
+  if ((m = note.match(/^Sale of (.+)$/s))) return t('Sale of {title}', '销售：{title}', { title: m[1] });
+  if ((m = note.match(/^Payment fee kept on the refund of (.+)$/s))) return t('Payment fee kept on the refund of {title}', '{title} 退款时保留的支付手续费', { title: m[1] });
+  if ((m = note.match(/^Taken back from payout (\S+) for a refund$/))) return t('Taken back from payout {ref} for a refund', '因退款从打款 {ref} 中收回', { ref: m[1] });
+  return note;
+}
+
 function LedgerCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
   const [page, setPage] = useState(1);
-  const { data, error, loading, reload } = useData<any>(pending ? null : `/console/earnings/ledger?page=${page}&per_page=20`);
+  const { data, error, loading, stale, reload } = useData<any>(pending ? null : `/console/earnings/ledger?page=${page}&per_page=20`);
   useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
   const kinds: Record<string, string> = { sale: t('Game sale', '游戏销售'), skill_sale: t('Skill sale', '技能销售'), partial_refund: t('Partial refund', '部分退款'), dispute: t('Chargeback', '拒付'), dispute_won: t('Chargeback won', '拒付胜诉'), refund: t('Refund', '退款'), refund_fee: t('Refund payment fee', '退款手续费'), transfer_reversal: t('Taken back from a payout', '从已打款中收回'), withdrawal: t('Withdrawal', '提现'), withdrawal_reversal: t('Withdrawal returned', '提现退回'), adjustment: t('Adjustment', '调整') };
   return (
     <section className="ap-sec ap-earnings-history">
       <header><h2>{t('History', '收支记录')}</h2></header>
       {error && !data ? <Fail error={error} retry={reload} />
-        : (pending || loading) && !data ? <Skeleton><SkTable rows={3} head={[t('When', '时间'), t('What', '类型'), t('Note', '说明'), t('Amount', '金额')]} num={[3]} /></Skeleton>
+        : pending || (loading && !data) || stale ? <Skeleton><SkTable rows={stale ? data.ledger?.length || 3 : 3} head={[t('When', '时间'), t('What', '类型'), t('Note', '说明'), t('Amount', '金额')]} num={[3]} /></Skeleton>
         : data?.ledger?.length ? (
           <>
             <Table>
               <thead><tr><th>{t('When', '时间')}</th><th>{t('What', '类型')}</th><th>{t('Note', '说明')}</th><th className="n">{t('Amount', '金额')}</th></tr></thead>
               <tbody>{data.ledger.map((l: any, i: number) => (
                 <tr key={`${page}-${i}`}>
-                  <td className="hc-mute">{dateTime(l.created_at)}</td>
-                  <td><span className="hc-row wrap" style={{ gap: 8 }}>{kinds[l.kind] || l.kind}{l.amount_cents > 0 && l.available_at > Date.now() && <Badge tone="warn" dot={false}>{t('pending', '待结算')}</Badge>}</span></td>
-                  <td className="hc-mute">{l.note}</td>
+                  <td className="hc-mute when">{dateTime(l.created_at)}</td>
+                  <td className="what"><span className="hc-row" style={{ gap: 8, flexWrap: 'nowrap' }}>{kinds[l.kind] || l.kind}{l.amount_cents > 0 && l.available_at > Date.now() && <Badge tone="warn" dot={false}>{t('pending', '待结算')}</Badge>}</span></td>
+                  <td className="hc-mute note">{l.note ? <span title={ledgerNote(l.note)}>{ledgerNote(l.note)}</span> : null}</td>
                   <td className="n" style={l.amount_cents >= 0 ? { color: 'var(--good)', fontWeight: 700 } : { fontWeight: 700 }}>{l.amount_cents > 0 ? '+' : ''}{usd(l.amount_cents)}</td>
                 </tr>
               ))}</tbody>
@@ -39,13 +65,13 @@ function LedgerCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
 
 function ByGameCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
   const [page, setPage] = useState(1);
-  const { data, error, loading, reload } = useData<any>(pending ? null : `/console/earnings/by-game?page=${page}&per_page=10`);
+  const { data, error, loading, stale, reload } = useData<any>(pending ? null : `/console/earnings/by-game?page=${page}&per_page=10`);
   useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <section className="ap-sec ap-earnings-sales">
       <header><h2>{t('Game sales by game', '按游戏统计游戏销售')}</h2></header>
       {error && !data ? <Fail error={error} retry={reload} />
-        : (pending || loading) && !data ? <Skeleton><SkTable rows={3} head={[t('Game', '游戏'), t('Sales', '销量'), t('You earned', '你的收益')]} num={[1, 2]} /></Skeleton>
+        : pending || (loading && !data) || stale ? <Skeleton><SkTable rows={stale ? data.by_game?.length || 3 : 3} head={[t('Game', '游戏'), t('Sales', '销量'), t('You earned', '你的收益')]} num={[1, 2]} /></Skeleton>
         : data?.by_game?.length ? (
           <>
             <Table>
@@ -61,7 +87,7 @@ function ByGameCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
 
 function BySkillCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
   const [page, setPage] = useState(1);
-  const { data, error, loading, reload } = useData<any>(pending ? null : `/console/earnings/by-skill?page=${page}&per_page=10`);
+  const { data, error, loading, stale, reload } = useData<any>(pending ? null : `/console/earnings/by-skill?page=${page}&per_page=10`);
   useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <section className="ap-sec ap-earnings-sales">
@@ -71,7 +97,7 @@ function BySkillCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
         <Link className="hc-link hc-small" to="/creator-store">{t('Creator Store', '创作者商店')} →</Link>
       </header>
       {error && !data ? <Fail error={error} retry={reload} />
-        : (pending || loading) && !data ? <Skeleton><SkTable rows={3} head={[t('Skill of', '技能所属游戏'), t('Copies', '复制次数'), t('Sales', '销量'), t('You earned', '你的收益')]} num={[1, 2, 3]} /></Skeleton>
+        : pending || (loading && !data) || stale ? <Skeleton><SkTable rows={stale ? data.by_skill?.length || 3 : 3} head={[t('Skill of', '技能所属游戏'), t('Copies', '复制次数'), t('Sales', '销量'), t('You earned', '你的收益')]} num={[1, 2, 3]} /></Skeleton>
         : data?.by_skill?.length ? (
           <>
             <Table>
@@ -87,13 +113,13 @@ function BySkillCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
 
 function WithdrawalsCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
   const [page, setPage] = useState(1);
-  const { data, error, loading, reload } = useData<any>(pending ? null : `/console/earnings/withdrawals?page=${page}&per_page=10`);
+  const { data, error, loading, stale, reload } = useData<any>(pending ? null : `/console/earnings/withdrawals?page=${page}&per_page=10`);
   useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <section className="ap-panel">
       <header><h3>{t('Withdrawals', '提现记录')}</h3></header>
       {error && !data ? <Fail error={error} retry={reload} />
-        : (pending || loading) && !data ? <Skeleton><SkRows n={3} thumb={false} /></Skeleton>
+        : pending || (loading && !data) || stale ? <Skeleton><SkRows n={stale ? data.withdrawals?.length || 3 : 3} thumb={false} /></Skeleton>
         : data?.withdrawals?.length ? (
           <>
             <div className="ap-list">
@@ -159,7 +185,7 @@ export function Earnings() {
   const b = data.balance, u = data.user, ready = u.payouts_enabled, enough = b.available >= data.min_cents;
   const pending = !!data.has_pending_withdrawal;
   const setup = () => act('acct', () => gate.run(async () => { const r = await api<{ url: string }>('/billing/payout-account', { body: { country } }); location.href = r.url; }));
-  const resetCountry = () => { if (confirm(t('Start the payout setup again with another country? What you entered with Stripe so far is dropped.', '要用其他国家/地区重新开始收款设置吗？你目前在 Stripe 填写的内容将被丢弃。'))) act('reset', () => gate.run(async () => { await api('/billing/payout-account/reset', { body: {} }); await reload(); }), t('Choose the country of your bank account, then set up payouts again.', '请选择银行账户所在的国家/地区，然后重新开始设置。')); };
+  const resetCountry = async () => { if (await ask({ title: t('Start the payout setup again with another country? What you entered with Stripe so far is dropped.', '要用其他国家/地区重新开始收款设置吗？你目前在 Stripe 填写的内容将被丢弃。'), confirm: t('Start again', '重新开始'), danger: true })) act('reset', () => gate.run(async () => { await api('/billing/payout-account/reset', { body: {} }); await reload(); }), t('Choose the country of your bank account, then set up payouts again.', '请选择银行账户所在的国家/地区，然后重新开始设置。')); };
   const withdraw = (method: 'stripe' | 'manual') => act('wd', async () => { await gate.run(async () => { await api('/billing/withdraw', { body: { method, details } }); }); setManual(false); setDetails(''); await reload(); setStamp((n) => n + 1); },
     method === 'stripe' ? t('Withdrawal sent to your payout account.', '提现已发送至你的收款账户。') : t('Withdrawal requested. An administrator will send it.', '已提交提现申请，管理员将为你打款。'));
 

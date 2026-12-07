@@ -4,7 +4,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { evaluate, type Compat, type Device, type Feature, type Graphics, type Input, type Requirements, type Row, type Verdict } from './compat';
 import { probe } from './compat-probe';
 import { localNote, t } from './lib';
-import { Button } from './ui';
+import { Button, MoreToggle, useAnchorOpen } from './ui';
 
 export type GameCompat = Pick<Compat, 'requirements' | 'declared' | 'download_bytes'>;
 
@@ -69,15 +69,23 @@ export function CompatPill({ v, big }: { v: Verdict | null; big?: boolean }) {
 }
 
 /** The Compatibility section on the store page. */
-export function CompatSection({ c, v }: { c: GameCompat; v: Verdict | null }) {
+export function CompatSection({ c, v, foldable }: { c: GameCompat; v: Verdict | null; foldable?: boolean }) {
   const r: Requirements = c.requirements;
   const rows = v ? v.rows : [];
+  // On the store page the checks fold to one line while all pass; one that fails or cannot be told opens them.
+  const attention = rows.filter((x) => x.state === 'no' || x.state === 'unknown').length;
+  const [open, setOpen] = useAnchorOpen('compatibility', !foldable || attention > 0);
+  const checks = rows.filter((x) => x.state !== 'info').length;
   return (
     <section className="stack l compat" id="compatibility">
       <div className="compat-head">
         <h2 className="compat-title">{t('Compatibility', '兼容性')}</h2>
         <CompatPill v={v} />
       </div>
+      {foldable && v && <MoreToggle open={open} onToggle={() => setOpen(!open)} controls="compat-detail" summary={attention
+        ? t('{n} of {total} checks need attention', '{total} 项中有 {n} 项需要注意', { n: attention, total: checks })
+        : t('{n} checks, all passed', '{n} 项全部通过', { n: checks })} />}
+      {open && <div className="stack l" id="compat-detail">
       <div className="compat-grid">
         {rows.map((row) => { const x = rowText(row); return (
           <div key={row.id} className={`crow surface s-${row.state}`}>
@@ -91,6 +99,7 @@ export function CompatSection({ c, v }: { c: GameCompat; v: Verdict | null }) {
       <p className="dim fs-sm">{c.declared
         ? t('Requirements listed by the creator and checked by the platform against the game\'s code. Your browser was checked on this device just now; nothing was sent anywhere.', '要求由作者列出，并由平台对照游戏代码核对。刚才已在此设备上检测了你的浏览器，没有发送任何数据。')
         : t('Requirements detected by the platform from the game\'s code; the creator has not listed them yet. Your browser was checked on this device just now; nothing was sent anywhere.', '要求由平台根据游戏代码检测得出，作者尚未列出。刚才已在此设备上检测了你的浏览器，没有发送任何数据。')}</p>
+      </div>}
     </section>
   );
 }

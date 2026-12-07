@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react';
 import { api, blurb, shown, count, CoverImg, MatureTag, Link, markSeen, navigate, num, price, resetSeen, seenGames, t, type GameCard } from '../lib';
 import { seenReady } from '../account-prefs';
-import { Button, EmptyState, keyColorFor, keyStyle, setDocumentKeyColor } from '../ui';
+import { Button, coverFit, EmptyState, keyColorFor, keyStyle, setDocumentKeyColor } from '../ui';
 import { SkGameRow } from '../skeletons';
 import { Skeleton, SkBtn, SkT } from '../ui/skeleton';
 import { SectionHead } from '../store';
@@ -62,7 +62,7 @@ export function Queue() {
               return (
                 <article className="pl-lrow" key={g.id} style={keyStyle(g.slug)}>
                   <Link to={to} className="hc-thumb" onClick={open} aria-label={g.title}>
-                    {g.cover ? <CoverImg g={g} src={g.cover} /> : <span className="hc-cover-fallback">{g.title}</span>}
+                    {g.cover ? <CoverImg g={g} src={g.cover} /> : <span className="hc-cover-fallback" title={g.title} style={coverFit(g.title)}><span>{g.title}</span></span>}
                   </Link>
                   <div>
                     <Link to={to} onClick={open}><b>{g.title}</b></Link>

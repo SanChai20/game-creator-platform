@@ -1,7 +1,7 @@
 // Creator license purchase, status and console entry.
 import { useEffect, useState, type ReactNode } from 'react';
 import { api, date, Link, navigate, query, t, usd, useApp, type License as Lic } from '../lib';
-import { Badge, Button, Icon, Notice, Spinner, Ticks, type IconKind } from '../ui';
+import { Badge, Button, Icon, Notice, Ticks, type IconKind } from '../ui';
 import { Skeleton, Sk, SkBtn, SkT, SkText } from '../ui/skeleton';
 import { gameCommission, releaseTerms } from '../license-terms';
 import '../license.css';
@@ -60,7 +60,7 @@ export function License() {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (user?.creator && busy !== 'confirm') return <MyLicense />;
-  if (busy === 'confirm') return <div className="ap-center" style={{ paddingTop: 64 }}><Spinner /><p>{t('Activating your license…', '正在激活许可…')}</p></div>;
+  if (busy === 'confirm') return <div className="ap-center" style={{ paddingTop: 64 }}><Skeleton className="ap-panel" style={{ width: 'min(420px, 100%)' }}><SkT w="60%" /><SkText lines={2} /></Skeleton><p role="status">{t('Activating your license…', '正在激活许可…')}</p></div>;
 
   const pick = async (plan: Plan) => {
     setBusy(plan);

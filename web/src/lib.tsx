@@ -4,7 +4,7 @@ import { Button, Notice } from './ui/components';
 import { detectLang, langTag, matchLang, type Lang } from './i18n/langs';
 import { offeredListings, pickListing } from './languages';
 import { hue as tone } from './ui/tokens';
-import { keyStyle, rememberKeyColors } from './ui/keycolor';
+import { coverFit, keyStyle, rememberKeyColors } from './ui/keycolor';
 import { Icon } from './ui/icons';
 import { deviceKind } from './device-kind';
 import { resolveAppTarget, sharedCookieAttr, type RuntimeSites, type Site } from './site';
@@ -152,15 +152,18 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
   return j as T;
 }
 export function useData<T = any>(path: string | null) {
-  const [state, set] = useState<{ data: T | null; error: ApiError | null; loading: boolean }>({ data: null, error: null, loading: !!path });
+  // `of` is the path the data was loaded for: after the path changes (a filter, a page, a search) the old data stays in
+  // `data` for callers that want it, and `stale` says it is not this path's, so a page shows its skeleton, not old rows.
+  const [state, set] = useState<{ data: T | null; error: ApiError | null; loading: boolean; of: string | null }>({ data: null, error: null, loading: !!path, of: null });
   const seq = useRef(0);
   const reload = useCallback(() => {
     if (!path) return Promise.resolve();
     const n = ++seq.current;
-    return api<T>(path).then((data) => { if (n === seq.current) set({ data, error: null, loading: false }); }, (error) => { if (n === seq.current) set((s) => ({ data: s.data, error, loading: false })); });
+    return api<T>(path).then((data) => { if (n === seq.current) set({ data, error: null, loading: false, of: path }); }, (error) => { if (n === seq.current) set((s) => ({ ...s, error, loading: false })); });
   }, [path]);
   useEffect(() => { set((s) => ({ ...s, loading: !!path })); void reload(); }, [reload, path]);
-  return { ...state, reload };
+  const { of, ...rest } = state;
+  return { ...rest, stale: rest.data !== null && of !== path, reload };
 }
 
 // ---- router -----------------------------------------------------------------------------------
@@ -378,7 +381,7 @@ export function GameTile({ g: raw, to, fresh }: { g: GameCard; to?: string; fres
   return (
     <Link to={to || `/g/${g.slug}`} className="pl-card" style={keyStyle(g.slug)}>
       <span className="hc-cover">
-        {g.cover ? <CoverImg g={g} src={g.cover} /> : <span className="hc-cover-fallback">{g.title}</span>}
+        {g.cover ? <CoverImg g={g} src={g.cover} /> : <span className="hc-cover-fallback" title={g.title} style={coverFit(g.title)}><span>{g.title}</span></span>}
         <MatureTag g={g} />
         {g.coming_soon
           ? <span className="hc-tag">{t('Coming soon', '即将推出')}</span>

@@ -121,10 +121,10 @@ function AllGames({ id, total }: { id: string; total: number }) {
           />
         )}
       </SectionHead>
-      {games === null ? (
-        <SkGrid n={Math.min(total, 6)} />
+      {games === null || busy ? (
+        <SkGrid n={games?.length || Math.min(total, 6)} />
       ) : (
-        <div className="pl-grid" aria-busy={busy}>{games.map((g) => <GameTile key={g.id} g={g} />)}</div>
+        <div className="pl-grid">{games.map((g) => <GameTile key={g.id} g={g} />)}</div>
       )}
       <ListPager page={page} total={totalCount} perPage={PAGE} onPage={go} />
     </section>

@@ -127,6 +127,7 @@ export function Console() {
                 <input className="hc-input" type="search" placeholder={t('Search {n} games', '搜索 {n} 款游戏', { n: totalOwned })} value={q} onChange={(e) => setQ(e.target.value)} aria-label={t('Search your games', '搜索你的游戏')} />
               </div>
               <Segmented
+                className="ap-scroll-seg"
                 label={t('Status', '状态')}
                 value={st}
                 onChange={setSt}
@@ -147,13 +148,13 @@ export function Console() {
         </header>
 
         {proj.error && !proj.data && <Fail error={proj.error} retry={proj.reload} />}
-        {proj.loading && !proj.data && <ProjectCardsSkeleton />}
+        {((proj.loading && !proj.data) || proj.stale) && <ProjectCardsSkeleton />}
 
-        {proj.data && totalOwned > 0 && !projects.length && (
+        {proj.data && !proj.stale && totalOwned > 0 && !projects.length && (
           <div className="ap-panel"><p className="hc-mute">{t('No game matches that.', '没有符合条件的游戏。')}</p></div>
         )}
 
-        {proj.data && totalOwned > 0 && projects.length > 0 && (
+        {proj.data && !proj.stale && totalOwned > 0 && projects.length > 0 && (
           <>
             <div className="ap-cards">
               {projects.map((p) => {
@@ -197,7 +198,7 @@ export function Console() {
           </>
         )}
 
-        {proj.data && totalOwned === 0 && (
+        {proj.data && !proj.stale && totalOwned === 0 && (
           <div className="ap-panel" style={{ gap: 16 }}>
             <h3>{t('No games yet', '还没有游戏')}</h3>
             <p>{t('Games are made by your agent, not in this console. Connect it, then ask for a game. The platform hosts web games only: games that run in a browser page, not native, mobile, console or desktop builds.', '游戏由你的智能体创作，而不是在控制台里手动创建。先连接智能体，再让它为你做一款游戏。平台仅托管网页游戏，即在浏览器页面中运行的游戏，不接受原生、移动端、主机或桌面端构建。')}</p>

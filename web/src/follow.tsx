@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react';
 import { ago, api, ApiError, CoverImg, Link, loginUrl, navigate, num, shown, t, useApp, type ListingI18n } from './lib';
 import { Button, Icon, ListPager, keyStyle } from './ui';
-import { SkBtn, SkT } from './ui/skeleton';
+import { Skeleton, SkBtn, SkRows, SkT } from './ui/skeleton';
 import './follow.css';
 
 // ---- following ------------------------------------------------------------------------------------------------------
@@ -153,7 +153,7 @@ export function NotificationsButton() {
             <b>{t('Notifications', '通知')}</b>
             {s.unread > 0 && <button type="button" className="hc-link hc-small" onClick={markAll}>{t('Mark all read', '全部标为已读')}</button>}
           </div>
-          {s.items === null ? <div className="nb-empty hc-mute hc-small">{t('Loading…', '加载中…')}</div>
+          {s.items === null ? <Skeleton><SkRows n={3} tail={false} /></Skeleton>
             : !list.length ? (
               <div className="nb-empty">
                 <b>{t('Nothing new yet', '暂无新通知')}</b>

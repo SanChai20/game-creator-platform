@@ -41,7 +41,7 @@ export function CreatorStore({ pending }: { pending?: boolean }) {
   useEffect(() => { const h = setTimeout(() => setQ(typed.trim()), 250); return () => clearTimeout(h); }, [typed]);
   useEffect(() => { setPage(1); }, [q, price, sort]);
   const path = `/creator-store?${new URLSearchParams({ ...(q ? { q } : {}), ...(price !== 'all' ? { price } : {}), sort, page: String(page), per_page: String(PER) }).toString()}`;
-  const { data, error, loading, reload } = useData<{ total: number; page: number; per_page: number; pages: number; skills: SkillEntry[] }>(pending ? null : path);
+  const { data, error, loading, stale, reload } = useData<{ total: number; page: number; per_page: number; pages: number; skills: SkillEntry[] }>(pending ? null : path);
   useEffect(() => { if (data && page > data.pages) setPage(data.pages); }, [data, page]);
   const user = useApp()?.user;
 
@@ -71,7 +71,7 @@ export function CreatorStore({ pending }: { pending?: boolean }) {
       </div>
 
       {error && !data ? <Fail error={error} retry={reload} />
-        : (pending || loading) && !data ? (
+        : pending || (loading && !data) || stale ? (
           <Skeleton className="ap-cards">{[0, 1, 2, 3, 4, 5].map((i) => <SkillCardSkeleton key={i} />)}</Skeleton>
         ) : !data!.skills.length ? (
           <div className="ap-panel">

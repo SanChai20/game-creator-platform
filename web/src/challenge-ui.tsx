@@ -28,7 +28,9 @@ export function ChallengesCard() {
 
   return (
     <section className="pl-sec" id="challenges">
-      <SectionHead title={t('Daily challenge', '每日挑战')} note={t('One game for everyone today. Come back tomorrow to keep your streak.', '今天大家玩同一款游戏。明天再来，保持连续记录。')} />
+      {/* the heading says what is there: the daily challenge, or only the weekly goal */}
+      {d ? <SectionHead title={t('Daily challenge', '每日挑战')} note={t('One game for everyone today. Come back tomorrow to keep your streak.', '今天大家玩同一款游戏。明天再来，保持连续记录。')} />
+        : <SectionHead title={t('Challenges', '挑战')} note={t('No daily challenge today. The weekly goal is still on.', '今天没有每日挑战，每周目标照常进行。')} />}
       <div className="pl-2col">
         {d && (
           <div className="hc-surface hc-pad hc-col" style={{ gap: 20 }}>

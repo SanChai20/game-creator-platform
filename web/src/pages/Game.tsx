@@ -320,6 +320,18 @@ export function Game({ slug }: { slug: string }) {
   const sale = saleOn(g);
   const ks = keyStyle(g.slug);
 
+  const creatorCard = (cls: string) => (
+    <div className={'hc-surface hc-pad hc-row ' + cls} style={{ gap: 14 }}>
+      <Link to={creatorPath(g.owner_id)} className="hc-avatar" style={{ ...ks, width: 52, height: 52, fontSize: 20 }}>
+        {String(g.author || '?').slice(0, 1).toUpperCase()}
+      </Link>
+      <div style={{ minWidth: 0, flex: 1 }}>
+        <Link to={creatorPath(g.owner_id)}><b style={{ display: 'block', overflowWrap: 'anywhere' }}>{g.author}</b></Link>
+        <small className="hc-mute">{t('Creator', '开发者')}</small>
+      </div>
+      {!data.is_owner && <FollowButton id={g.owner_id} name={g.author} size="sm" quiet />}
+    </div>
+  );
   return (
     <div className="pl-main tight" style={ks}>
       {tv && <div><Button size="sm" variant="ghost" onClick={() => navigate('/tv')} data-pad-start>{t('Back to big screen', '返回大屏模式')}</Button></div>}
@@ -378,7 +390,7 @@ export function Game({ slug }: { slug: string }) {
                 </>
               ) : (
                 <>
-                  <PlayButton onClick={() => { wantCont.current = true; play(); }} disabled={busy === 'play'}>
+                  <PlayButton className="pl-play-dup" onClick={() => { wantCont.current = true; play(); }} disabled={busy === 'play'}>
                     {busy === 'play' ? t('Starting…', '启动中…') : cont ? t('Continue', '继续游戏') : t('Play now', '立即游玩')}
                   </PlayButton>
                   {cont && <span className="hc-tag">{resumeLine(cont)}</span>}
@@ -427,7 +439,7 @@ export function Game({ slug }: { slug: string }) {
                   )
                 ) : (
                   <Button variant="onkey" size="lg" block onClick={() => toStage()} disabled={busy === 'play' || !!url} icon={<Icon kind="play" />}>
-                    {url ? t('Playing', '游玩中') : cont ? t('Continue playing', '继续游玩') : t('Play now', '立即游玩')}
+                    {busy === 'play' ? t('Starting…', '启动中…') : url ? t('Playing', '游玩中') : cont ? t('Continue playing', '继续游玩') : t('Play now', '立即游玩')}
                   </Button>
                 )}
 
@@ -507,9 +519,10 @@ export function Game({ slug }: { slug: string }) {
             </section>
           )}
 
+          {creatorCard('pl-creator-main')}
           {meta && <Glance meta={meta} tags={g.tags} />}
-          {data.compat && <CompatSection c={data.compat} v={cv} />}
-          {meta && <LanguagesSection l={meta.languages} declared={meta.languages_declared} listings={listings} />}
+          {data.compat && <CompatSection c={data.compat} v={cv} foldable />}
+          {meta && <LanguagesSection l={meta.languages} declared={meta.languages_declared} listings={listings} foldable />}
           {(live || soon) && <DevlogSection slug={slug} />}
 
           {/* Reviews section with fixed thumbs-up / rating alignment */}
@@ -606,17 +619,8 @@ export function Game({ slug }: { slug: string }) {
 
         {/* Sticky right sidebar */}
         <aside>
-          {/* Creator card */}
-          <div className="hc-surface hc-pad hc-row" style={{ gap: 14 }}>
-            <Link to={creatorPath(g.owner_id)} className="hc-avatar" style={{ ...ks, width: 52, height: 52, fontSize: 20 }}>
-              {String(g.author || '?').slice(0, 1).toUpperCase()}
-            </Link>
-            <div style={{ minWidth: 0, flex: 1 }}>
-              <Link to={creatorPath(g.owner_id)}><b style={{ display: 'block' }}>{g.author}</b></Link>
-              <small className="hc-mute">{t('Creator', '开发者')}</small>
-            </div>
-            {!data.is_owner && <FollowButton id={g.owner_id} name={g.author} size="sm" quiet />}
-          </div>
+          {/* Creator card (on one column it sits under the description instead) */}
+          {creatorCard('pl-creator-side')}
 
           {/* Purchase extras: coupon, bundle offer, gift requests and refund */}
           {live && (locked || data.refund || data.gift || (data.bundles?.length > 0)) && (
@@ -783,8 +787,16 @@ function ReviewsList({ slug, initial, total, owner, onChange }: { slug: string; 
   const go = (p: number) => { setPage(p); box.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
 
   return (
-    <div ref={box} className="hc-col" style={{ gap: 14 }} aria-busy={loading}>
-      {rows.map((r: any, i: number) => {
+    <div ref={box} className="hc-col" style={{ gap: 14 }}>
+      {loading ? <Skeleton className="hc-col" style={{ gap: 14 }}>{rows.map((_: any, i: number) => (
+        <article className="pl-review" key={i}>
+          <header>
+            <Sk kind="dot" className="hc-avatar" />
+            <span className="rv-who"><b><SkT w={110} /></b><small><SkT w={70} /></small></span>
+          </header>
+          <SkLines lines={2} />
+        </article>
+      ))}</Skeleton> : rows.map((r: any, i: number) => {
         const up = r.rating >= 4;
         const down = r.rating <= 2;
         return (
@@ -832,7 +844,7 @@ export const GameSkeleton = ({ tv = query().get('tv') === '1' }: { tv?: boolean 
       </div>
     </section>
     <nav className="pl-gtabs" aria-hidden="true">
-      {[64, 76, 96, 60].map((w) => <a key={w}><SkT w={w} /></a>)}
+      {[t('About', '介绍'), t('Reviews', '评价'), t('Community', '社区'), t('More', '更多')].map((l, i) => <a key={i} aria-current={i ? undefined : 'true'}>{l}</a>)}
     </nav>
     <div className="pl-cols">
       <div className="hc-col" style={{ gap: 'var(--section-gap)' }}>

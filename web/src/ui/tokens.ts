@@ -29,10 +29,12 @@ export interface Theme {
 }
 
 // ---- Play (hearthcade.com): Key Colour neutrals; action colour is ink itself ------------------
+// --text-3 and --on-ink-3 (the faintest text: help, table heads, captions) reach 4.5:1 on every surface of their theme,
+// fills included, in both sites' day and night themes.
 export const day: Theme = {
   paper: '#ececef', surface: '#ffffff', rise: '#f6f6f8', sunk: '#e2e2e6', high: '#ffffff',
-  text: '#111114', text2: '#54545e', text3: '#7d7d88', edge: '#111114',
-  ink: '#111114', ink2: '#1c1c21', ink3: '#2a2a31', onInk: '#f6f6f8', onInk2: '#b6b6c0', onInk3: '#8a8a95',
+  text: '#111114', text2: '#54545e', text3: '#62626b', edge: '#111114',
+  ink: '#111114', ink2: '#1c1c21', ink3: '#2a2a31', onInk: '#f6f6f8', onInk2: '#b6b6c0', onInk3: '#90909b',
   accent: '#111114', accentHi: '#2a2a31', accentLo: '#000000', accentText: '#111114', onAccent: '#ffffff',
   good: '#14804a', bad: '#d1341f', warn: '#a35a00', info: '#2459d6',
   onText: '#ffffff', focusRing: '#111114',
@@ -40,8 +42,8 @@ export const day: Theme = {
 
 export const night: Theme = {
   paper: '#16161a', surface: '#1f1f24', rise: '#29292f', sunk: '#101013', high: '#34343b',
-  text: '#f4f4f6', text2: '#a9a9b3', text3: '#80808b', edge: '#f4f4f6',
-  ink: '#f4f4f6', ink2: '#e6e6ea', ink3: '#d6d6dc', onInk: '#16161a', onInk2: '#4a4a55', onInk3: '#6a6a75',
+  text: '#f4f4f6', text2: '#a9a9b3', text3: '#9c9ca5', edge: '#f4f4f6',
+  ink: '#f4f4f6', ink2: '#e6e6ea', ink3: '#d6d6dc', onInk: '#16161a', onInk2: '#4a4a55', onInk3: '#5d5d66',
   accent: '#f4f4f6', accentHi: '#ffffff', accentLo: '#d6d6dc', accentText: '#f4f4f6', onAccent: '#16161a',
   good: '#4fd08c', bad: '#ff6f5c', warn: '#f2b33d', info: '#79a6ff',
   onText: '#16161a', focusRing: '#f4f4f6',
@@ -50,8 +52,8 @@ export const night: Theme = {
 // ---- Creator & Admin (creator.hearthcade.com & admin.hearthcade.com): Quiet software ----------
 export const creatorDayTheme: Theme = {
   paper: '#f3f4f6', surface: '#ffffff', rise: '#fafafb', sunk: '#e9eaee', high: '#ffffff',
-  text: '#15161a', text2: '#565b66', text3: '#80858f', edge: '#15161a',
-  ink: '#15161a', ink2: '#202127', ink3: '#2c2d34', onInk: '#f3f4f6', onInk2: '#b4b8c1', onInk3: '#8b9099',
+  text: '#15161a', text2: '#565b66', text3: '#646871', edge: '#15161a',
+  ink: '#15161a', ink2: '#202127', ink3: '#2c2d34', onInk: '#f3f4f6', onInk2: '#b4b8c1', onInk3: '#90959e',
   // A deep, slightly desaturated indigo and quieter status tones: premium and restrained rather than electric.
   accent: '#3d4fd1', accentHi: '#3444b8', accentLo: '#2c3a9e', accentText: '#3a4bc4', onAccent: '#ffffff',
   good: '#1d7552', bad: '#bf3a2b', warn: '#94610f', info: '#4553b8',
@@ -60,8 +62,8 @@ export const creatorDayTheme: Theme = {
 
 export const creatorNightTheme: Theme = {
   paper: '#121316', surface: '#1b1c20', rise: '#222328', sunk: '#0c0d0f', high: '#2a2b31',
-  text: '#edeef1', text2: '#a5a9b3', text3: '#7c818b', edge: '#edeef1',
-  ink: '#edeef1', ink2: '#dcdde2', ink3: '#cbccd2', onInk: '#121316', onInk2: '#4b4f58', onInk3: '#6b707a',
+  text: '#edeef1', text2: '#a5a9b3', text3: '#9599a1', edge: '#edeef1',
+  ink: '#edeef1', ink2: '#dcdde2', ink3: '#cbccd2', onInk: '#121316', onInk2: '#4b4f58', onInk3: '#53575f',
   accent: '#5b69d6', accentHi: '#6e7be0', accentLo: '#4c5ac4', accentText: '#a2abee', onAccent: '#ffffff',
   good: '#62c193', bad: '#ec7d6e', warn: '#dcb05a', info: '#99a3ea',
   onText: '#121316', focusRing: '#7d89e4',
