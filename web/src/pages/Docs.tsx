@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { bytes, price, t, usd, useApp } from '../lib';
 import { termLength } from './License';
 import { gameCommission, releaseTerms } from '../license-terms';
-import { Badge, Code, Icon, Table, Ticks } from '../ui';
+import { Badge, Code, Table, Ticks } from '../ui';
 import { ConnectChoice, starterPrompt } from './Creators';
 import { docsGroups } from './DocsSkeleton';
 
@@ -14,7 +14,6 @@ const DOC_IDS = ['connect', 'prompt', 'rules', 'engines', 'cli', 'features', 'pr
 export function Docs() {
   const { config } = useApp(), s = config.settings;
   const [active, setActive] = useState<string>(() => location.hash.slice(1) || 'connect');
-  const [qDocs, setQDocs] = useState('');
 
   useEffect(() => {
     const id = location.hash.slice(1);
@@ -29,45 +28,19 @@ export function Docs() {
   }, []);
 
   const groups = docsGroups();
-  const allSections = groups.flatMap((g) => g.items);
-  const needle = qDocs.trim().toLowerCase();
-  const shownSections = needle ? allSections.filter(([id, label]) => label.toLowerCase().includes(needle) || id.includes(needle)) : allSections;
-
-  const jump = (id: string) => {
-    setActive(id);
-    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' });
-  };
 
   return (
     <div className="ap-docs">
       <nav aria-label={t('Docs', '文档')}>
-        <div className="hc-search">
-          <Icon kind="search" />
-          <input
-            className="hc-input"
-            type="search"
-            value={qDocs}
-            onChange={(e) => setQDocs(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter' && shownSections[0]) jump(shownSections[0][0]); }}
-            placeholder={t('Search docs', '搜索文档')}
-            aria-label={t('Search docs', '搜索文档')}
-          />
-        </div>
         <div className="ap-doc-links">
-          {needle ? (
-            shownSections.map(([id, label]) => (
-              <a key={id} href={`#${id}`} aria-current={active === id ? 'page' : undefined} onClick={() => setActive(id)}>{label}</a>
-            ))
-          ) : (
-            groups.map((g) => (
-              <div key={g.cap}>
-                <div className="cap">{g.cap}</div>
-                {g.items.map(([id, label]) => (
-                  <a key={id} href={`#${id}`} aria-current={active === id ? 'page' : undefined} onClick={() => setActive(id)}>{label}</a>
-                ))}
-              </div>
-            ))
-          )}
+          {groups.map((g) => (
+            <div key={g.cap}>
+              <div className="cap">{g.cap}</div>
+              {g.items.map(([id, label]) => (
+                <a key={id} href={`#${id}`} aria-current={active === id ? 'page' : undefined} onClick={() => setActive(id)}>{label}</a>
+              ))}
+            </div>
+          ))}
         </div>
       </nav>
 
@@ -291,7 +264,7 @@ export function Docs() {
 
       <aside className="toc">
         <b>{t('On this page', '本页')}</b>
-        {allSections.map(([id, label]) => (
+        {groups.flatMap((g) => g.items).map(([id, label]) => (
           <a key={id} href={`#${id}`} className={active === id ? 'on' : undefined} onClick={() => setActive(id)}>{label}</a>
         ))}
       </aside>
