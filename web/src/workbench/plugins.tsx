@@ -9,6 +9,7 @@ import { useRef, useState, useSyncExternalStore, type CSSProperties } from 'reac
 import { locale, t, useApp } from '../lib';
 import { Badge, Button, Code, Notice, Switch } from '../ui';
 import BRIDGE_PKG from '../../../acp-bridge/package.json';
+import DIRECTORY from '../../../plugins/directory.json';
 import { checkPlugin, installPlugin, switchPlugin, uninstallPlugin, usePluginContributions, usePlugins, type BridgeState, type ManifestDiff, type Plugin, type PluginCheck } from './store';
 import { cleanCard, isOn, templateEntry, txt as txtOf, type Card as PluginCardData, type Contributions, type Permission, type Txt } from '../../../src/acp-plugin-core';
 import { FileOpen } from './files';
@@ -144,6 +145,8 @@ export function PluginManager({ place, folder, member, b }: { place: string | nu
           <small className="dim">{t('Nothing is installed until you confirm.', '确认之前不会安装任何东西。')}</small>
         </div>
       </section>
+
+      <Directory installed={plugins} busy={!!busy} onReview={(m, from) => void check(m, from)} />
 
       <section className="stack">
         <h3 className="wb-set-h">{t('Installed', '已安装')}</h3>
@@ -415,5 +418,34 @@ export function PluginAgents({ b, place, onStart, busy }: { b: BridgeState | und
         </div>
       ))}
     </div>
+  );
+}
+
+// ----- the curated directory (phase 4) ----------------------------------------------------------------------------------
+type DirEntry = { id: string; manifest?: any; name?: string; description?: string; link?: string };
+/** The platform's own list (plugins/directory.json, reviewed like code): data and remote-tool plugins install from here
+ *  after the same review as any file; one that runs commands shows the command that installs it on a computer. */
+function Directory({ installed, busy, onReview }: { installed: Plugin[]; busy: boolean; onReview: (manifest: unknown, from: string) => void }) {
+  const list = (DIRECTORY.plugins as DirEntry[]);
+  if (!list.length) return null;
+  return (
+    <section className="stack">
+      <h3 className="wb-set-h">{t('From the directory', '插件目录')}</h3>
+      {list.map((d) => {
+        const m = d.manifest, name = m?.name || d.name || d.id, desc = m?.description || d.description || '';
+        const have = installed.find((p) => p.id === d.id), newer = !!(have && m && m.version !== have.version);
+        return (
+          <div key={d.id} className="surface-sub wb-plg-item">
+            <div className="wb-plg-line">
+              <div className="wb-plg-title"><b className="clip">{name}</b><small className="dim">{[m?.version, m?.author].filter(Boolean).join(' · ')}</small></div>
+              {m ? (have && !newer ? <small className="good">{t('Installed', '已安装')}</small>
+                : <Button size="sm" onClick={() => onReview(m, 'directory:' + d.id)} disabled={busy}>{newer ? t('Review the update', '查看更新') : t('Review and install', '查看并安装')}</Button>) : null}
+            </div>
+            {desc && <p className="dim fs-sm">{desc}</p>}
+            {!m && d.link && <><small className="dim">{t('It runs commands, so it is installed in your computer\'s terminal:', '它会运行命令，需要在电脑终端里安装：')}</small><Code text={addCommand(d.link)} /></>}
+          </div>
+        );
+      })}
+    </section>
   );
 }

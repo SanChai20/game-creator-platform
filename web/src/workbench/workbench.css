@@ -1158,3 +1158,5 @@ html[data-theme="night"] .wb.pt-accent-n { --accent: var(--pt-accent-n); --accen
 html[data-theme="night"] .wb.pt-canvas-n { --wb-canvas: var(--pt-canvas-n); }
 html[data-theme="night"] .wb.pt-side-n .wb-side { background: var(--pt-side-n); }
 .wb-plg-agent { display: flex; align-items: center; gap: 10px; padding: 8px 10px; min-width: 0; }
+.wb-check-out summary { cursor: pointer; }
+.wb-check-out pre { margin: 4px 0 0; max-height: 220px; overflow: auto; white-space: pre-wrap; }

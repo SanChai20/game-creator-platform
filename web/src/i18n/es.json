@@ -5222,5 +5222,13 @@
   "Stop using": "Dejar de usar",
   "Use this theme": "Usar este tema",
   "From plugins on {host}": "De los plugins en {host}",
-  "Colours only, on this browser": "Solo colores, en este navegador"
+  "Colours only, on this browser": "Solo colores, en este navegador",
+  "From the directory": "Del directorio",
+  "Review the update": "Revisar la actualización",
+  "Review and install": "Revisar e instalar",
+  "It runs commands, so it is installed in your computer's terminal:": "Ejecuta comandos, así que se instala en la terminal de tu ordenador:",
+  "Plugin checks": "Comprobaciones de plugins",
+  "after approval": "tras la aprobación",
+  "after it ended": "al terminar",
+  "Output": "Salida"
 }

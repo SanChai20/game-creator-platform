@@ -28,6 +28,8 @@ Needs Node.js 22 or newer. The first run shows a code to approve in the console;
 - Plugin tools (from 2.9.0): `plugins.mjs` reads `~/.hearthcade/plugins/`, and only what was confirmed in this
   terminal (`plugin add`, `plugin trust`, hashed in `~/.hearthcade/plugins.json`) runs. The hub can switch an entry off by
   name and pass the account's remote tool addresses; it never sends a command.
+- Plugin check hooks (from 2.12.0): `runChecks` in `plugins.mjs` runs the confirmed `check` hooks of a task or turn event
+  and sends their results with the report; they never change a task's status.
 - Plugin agents (from 2.11.0): a confirmed `agents` entry starts as `hearthcade-acp plugin:<plugin>.<agent>` or from the
   page's Add an agent. The page names it only; the bridge runs it as this terminal confirmed it, and refuses one that
   is not confirmed. A folder's starter reports its plugins too, so the page can list what it may start.

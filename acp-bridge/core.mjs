@@ -36,6 +36,7 @@ import { watchNpxDownload } from './download.mjs';
 import { TeamAgent, TEAM_SERVER, TEAM_TOOL_NAMES } from './team.mjs';
 import { RESERVED as MCP_RESERVED } from './mcp.mjs';
 import { noteSeen } from './available.mjs';
+import { runChecks } from './plugins.mjs';
 
 export const INIT_TIMEOUT = 60 * 60_000;
 /** While starting, no new bytes and no output for this long: the console says it looks stuck and offers Retry. */
@@ -607,6 +608,9 @@ export class BridgeCore {
     this.pluginState = { off, remote };
   }
   /** Tells the hub which plugins this computer has and which of their commands were confirmed here: no command leaves. */
+  /** The plugins' check hooks for an event, with what is switched off for this agent (plugins.mjs runChecks). */
+  runChecks(event, payload) { return runChecks(this.plugins, event, payload, { off: this.pluginState.off }); }
+
   sendPlugins() {
     if (!this.plugins) return;
     try { this.send({ type: 'plugins_local', plugins: this.plugins.report() }); } catch (e) { this.log('bridge', `The plugins of this computer could not be read: ${e?.message || e}`); }
@@ -841,6 +845,13 @@ export class BridgeCore {
       this.record(s.sessionId, { sessionUpdate: '_turn_end', stopReason: s.stopReason, usage: result?.usage || null, ...(by ? { by } : {}) });
       this.emitSession(s);
       this.team?.onTurnEnd(s.sessionId, s.stopReason, null);
+      // turn.ended checks: a note in the conversation, nothing else
+      if (this.plugins) {
+        const sid = s.sessionId, stop = s.stopReason;
+        void this.runChecks('turn.ended', { folder: this.cwd, sessionId: sid, stopReason: stop }).then((cs) => {
+          for (const c of cs) this.record(sid, { sessionUpdate: '_notice', text: `Plugin check ${c.pluginName || c.plugin} / ${c.name}: ${c.ok ? 'passed' : 'did not pass'}${c.output ? ` — ${c.output.slice(0, 600)}` : ''}` });
+        }).catch(() => {});
+      }
     } else if (method === 'session/set_mode') {
       const s = this.sessions.get(params.sessionId);
       if (!o.keepPrefs) this.prefs = { ...this.prefs, modeId: params.modeId };

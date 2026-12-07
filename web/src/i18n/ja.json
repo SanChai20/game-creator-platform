@@ -5223,5 +5223,13 @@
   "Stop using": "使用をやめる",
   "Use this theme": "このテーマを使う",
   "From plugins on {host}": "{host} のプラグインから",
-  "Colours only, on this browser": "色だけ、このブラウザーのみ"
+  "Colours only, on this browser": "色だけ、このブラウザーのみ",
+  "From the directory": "ディレクトリから",
+  "Review the update": "更新を確認",
+  "Review and install": "確認してインストール",
+  "It runs commands, so it is installed in your computer's terminal:": "コマンドを実行するため、コンピューターのターミナルでインストールします：",
+  "Plugin checks": "プラグインのチェック",
+  "after approval": "承認後",
+  "after it ended": "終了後",
+  "Output": "出力"
 }

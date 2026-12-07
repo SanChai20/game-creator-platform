@@ -1,0 +1,33 @@
+{
+  "v": 1,
+  "note": "The curated plugin directory (docs/workbench-plugins.md, phase 4). Maintained by the platform and reviewed like code: data and remote-tool plugins are listed with their manifest and install from the page; a plugin that runs commands is listed with its link only, and the page shows the command that installs it on a computer. Add one by pull request.",
+  "plugins": [
+    {
+      "id": "playtest-kit",
+      "manifest": {
+        "kind": "hearthcade-plugin", "v": 1, "id": "playtest-kit", "name": "Playtest kit", "version": "1.0.0",
+        "description": "A playtester role, a release checklist for the board and a /playtest command.",
+        "author": "HearthCade", "homepage": "https://hearthcade.com/docs",
+        "permissions": [],
+        "contributes": {
+          "roles": [{ "id": "playtester", "name": { "en": "Playtester", "zh": "试玩测试" }, "role": { "en": "Plays the game in the preview, reports bugs with steps to reproduce, and checks each fix. Changes no code.", "zh": "在预览里试玩，按复现步骤报告问题，并逐个验证修复。不改代码。" }, "readonly": true }],
+          "boardTemplates": [{ "id": "release-checklist", "name": { "en": "Release checklist", "zh": "发布检查清单" }, "contracts": [{ "key": "target devices", "value": "desktop and phone, touch and keyboard" }], "criteria": ["Starts without console errors", "Playable with touch and with keyboard", "Pausing and resuming keep the game state", "Sound starts only after the first tap or key"] }],
+          "commands": [{ "id": "playtest", "title": { "en": "Playtest the current build", "zh": "试玩当前版本" }, "description": { "en": "Ask for a playtest pass with steps to reproduce", "zh": "请智能体试玩一遍并写出复现步骤" }, "prompt": "Playtest the current build in the preview. List every problem with the steps to reproduce it, what you expected and what happened, most serious first. {{input}}" }]
+        }
+      }
+    },
+    {
+      "id": "small-steps",
+      "manifest": {
+        "kind": "hearthcade-plugin", "v": 1, "id": "small-steps", "name": "Small steps", "version": "1.0.0",
+        "description": "Guidance and limits for working in small, reviewable steps.",
+        "author": "HearthCade", "homepage": "https://hearthcade.com/docs",
+        "permissions": ["briefing", "limits"],
+        "contributes": {
+          "briefing": { "text": { "en": "Work in small steps: one change per task, and say in the report how to check it.", "zh": "小步推进：每个任务只做一处改动，并在汇报里写明怎么验证。" }, "to": "all" },
+          "limitPresets": [{ "id": "careful", "name": { "en": "Careful", "zh": "谨慎" }, "limits": { "maxRounds": 8, "maxRework": 2, "timeoutMin": 30, "maxConsults": 8 } }]
+        }
+      }
+    }
+  ]
+}
