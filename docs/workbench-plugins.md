@@ -373,3 +373,16 @@ from: how to write, validate and propose; the manifest; every contribution with 
 rules; permissions and tiers; the safety rules; the limits; and three worked examples (a theme, `test-on-submit` and
 `hearthcade-publishing`). Every agent's system prompt names it. `tests/acp-plugins.mjs` keeps it complete: a new
 contribution kind, permission, hook event, limit or theme colour fails the test until the guide explains it.
+
+## The menu bar (2026-12-07)
+
+The workbench's own parts are the menu bar, the agent list and the conversation; no plugin changes them, and a theme
+colours them like the rest. The menu bar has "< Console", the agent list's toggle, File (Add folder) and View (the
+panels, Plugins, MCP servers, Any device); on the right Any device, language and theme (dropdowns), MCP and Plugins.
+Plugins, MCP and the devices note open as a page in the conversation's place, closed with ✕ or Escape.
+
+A plugin adds menus of its own after File and View, as VS Code's `menus`: entries `{ "slot": "menubar", "menu":
+<text>, "command" | "view": <id> }` share a menu by name. A command puts its prompt in the message box; a view (best
+with `"slot": "page"`) opens as a page in the conversation's place. "File" and "View" cannot be used. Code:
+`src/acp-plugins.ts` (menus), `src/acp-plugin-core.ts` (`menuBar` in `contributionsFor`), `web/src/pages/Workbench.tsx`
+(`MenuBar`, `CenterPage`), `usePluginMenus` in `web/src/workbench/plugins.tsx`.

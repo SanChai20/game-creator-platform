@@ -5403,5 +5403,12 @@
   "The side panel on the right of the conversation: this session's plan, team, Environment and the sections other plugins add. Off, the workbench is the agent list and the conversation.": "El panel lateral a la derecha de la conversación: el plan de esta sesión, el equipo, el entorno y las secciones que añaden otros plugins. Si lo apagas, el banco de trabajo queda en la lista de agentes y la conversación.",
   "Workbench menu": "Menú del banco de trabajo",
   "File": "Archivo",
-  "The MCP plugin is off in this folder.": "El plugin MCP está apagado en esta carpeta."
+  "The MCP plugin is off in this folder.": "El plugin MCP está apagado en esta carpeta.",
+  "This plugin page is not on here.": "Esta página de plugin no está activa aquí.",
+  "Page from the menu bar": "Página desde la barra de menús",
+  "Menu bar": "Barra de menús",
+  "Menu bar entries": "Entradas de la barra de menús",
+  "Arranges the side panels while it is on": "Ordena los paneles laterales mientras está activo",
+  "Its defaults: ask an agent to change them": "Sus valores por defecto: pide a un agente que los cambie",
+  "The menu bar at the top": "La barra de menús de arriba"
 }

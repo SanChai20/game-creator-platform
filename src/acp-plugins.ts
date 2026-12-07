@@ -216,12 +216,24 @@ export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 
       commands.push({ id: eid, title: cleanTxt(x.title, 60) || { en: eid }, description: cleanTxt(x.description, 160), prompt });
     } }
   // menus: a command of this plugin offered in another place too (the / menu always has it)
+  const menuBar: NonNullable<PluginContributes['menuBar']> = [];
   { let n = 0;
     for (const x of Array.isArray(c.menus) ? c.menus : []) {
       if (!isObj(x)) continue;
+      if (x.slot === 'menubar') {
+        // the menu bar: a menu of the plugin's own (never one of the workbench's), a command or a view (checked below)
+        const menu = cleanTxt(x.menu, 24);
+        const cmd = typeof x.command === 'string' ? commands.find((y) => y.id === x.command) : undefined;
+        if (menu && Object.values(menu).some((v) => ['file', 'view', '文件', '视图', '檔案', '檢視'].includes(String(v).trim().toLowerCase()))) { notes.push('A menu bar entry was left out: "File" and "View" are the workbench\'s own menus.'); continue; }
+        if (!menu || (!cmd && typeof x.view !== 'string')) { notes.push('A menu bar entry was left out: it needs "menu" (the name of its menu) and one of this plugin\'s commands or views.'); continue; }
+        if (++n > LIMITS.menus) { notes.push(`Only the first ${LIMITS.menus} menu entries are kept.`); break; }
+        menuBar.push(cmd ? { menu, command: cmd.id } : { menu, view: String(x.view) });
+        continue;
+      }
       const cmd = commands.find((y) => y.id === x.command), slot = (MENU_SLOTS as readonly string[]).includes(x.slot) ? x.slot as MenuSlot : null;
       if (!cmd || !slot) { notes.push(`A menu entry was left out: it must name one of this plugin's commands and a place (${MENU_SLOTS.join(', ')}).`); continue; }
       if (++n > LIMITS.menus) { notes.push(`Only the first ${LIMITS.menus} menu entries are kept.`); break; }
+      if (slot === 'menubar') continue;
       if (!cmd.slots?.includes(slot)) cmd.slots = [...(cmd.slots || []), slot];
     } }
   let briefing: PluginBriefing | null = null;
@@ -317,6 +329,11 @@ export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 
       const names = isObj(x.name) ? cleanTxt(x.name, 40) : null;
       pending.push({ kind: 'themes', name: eid, tier: 1, title: cleanLine(typeof x.name === 'string' ? x.name : (x.name?.en || x.name?.zh || eid), 40), ...(names ? { names } : {}), ...(colors ? { colors } : {}), ...(steps ? { steps } : {}), sig: sig(steps ? [colors || {}, steps] : colors) });
     } }
+  // a menu bar entry's view must be one of the plugin's views
+  for (let i = menuBar.length - 1; i >= 0; i--) {
+    const v = menuBar[i].view;
+    if (v && !pending.some((p) => p.kind === 'views' && p.name === v)) { notes.push(`A menu bar entry names view "${v}", which this plugin does not have, and was left out.`); menuBar.splice(i, 1); }
+  }
   // ----- layout and settings (data; no permission) -----
   let layout: PluginLayout | null = null;
   if (c.layout !== undefined) { layout = cleanLayout(c.layout); if (!layout) notes.push(`The layout names no section or group the workbench has (right rail: ${RAIL_SECTIONS.join(', ')}; left rail: ${SIDE_GROUPS.join(', ')}) and was left out.`); }
@@ -343,7 +360,7 @@ export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 
   const plugin: Plugin = {
     v: 1, id, name, description: cleanLine(raw.description, 300), version, author: cleanLine(raw.author, 60), homepage: httpsUrl(raw.homepage) || '',
     bridge: bridge || null, permissions: perms.filter((p) => used(p, { roles, teamTemplates, boardTemplates, limitPresets, commands, briefing }, pending)),
-    contributes: { roles, teamTemplates, boardTemplates, limitPresets, commands, briefing, ...(layout ? { layout } : {}), ...(settings.length ? { settings } : {}), ...(features.length ? { features } : {}) }, pending,
+    contributes: { roles, teamTemplates, boardTemplates, limitPresets, commands, briefing, ...(layout ? { layout } : {}), ...(settings.length ? { settings } : {}), ...(features.length ? { features } : {}), ...(menuBar.length ? { menuBar } : {}) }, pending,
     source: o.source === 'local' || o.source === 'builtin' || o.source === 'dev' ? o.source : 'web', from: httpsUrl(o.from) || '', installedAt: now, updatedAt: now,
   };
   for (const p of perms) if (!plugin.permissions.includes(p)) notes.push(`The permission "${p}" is not used by anything in the plugin and was dropped.`);

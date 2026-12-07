@@ -5425,5 +5425,12 @@
   "The side panel on the right of the conversation: this session's plan, team, Environment and the sections other plugins add. Off, the workbench is the agent list and the conversation.": "對話右側的側邊面板：本會話的計畫、團隊、環境，以及其他外掛加進來的區塊。關閉後，工作台只剩智能體列表和對話。",
   "Workbench menu": "工作台選單",
   "File": "檔案",
-  "The MCP plugin is off in this folder.": "MCP 外掛在這個資料夾裡已關閉。"
+  "The MCP plugin is off in this folder.": "MCP 外掛在這個資料夾裡已關閉。",
+  "This plugin page is not on here.": "這裡沒有啟用這個外掛頁面。",
+  "Page from the menu bar": "選單列開啟的頁面",
+  "Menu bar": "選單列",
+  "Menu bar entries": "選單列項目",
+  "Arranges the side panels while it is on": "啟用時調整側邊面板",
+  "Its defaults: ask an agent to change them": "取預設值：請讓智能體修改",
+  "The menu bar at the top": "頂部選單列"
 }

@@ -7,12 +7,14 @@ import type { TeamTemplate } from './acp-templates';
 export const MAX_ENABLED_PER_PLACE = 12, MAX_BRIEFING = 2000;
 export const PERMISSIONS = ['briefing', 'limits', 'mcp:remote', 'mcp:local', 'agents:local', 'hooks:local', 'cards', 'views', 'extensions:local'] as const;
 /** The fixed places a plugin's view may show (design 12.4): a section of the right rail, a line of Environment, a tab
- *  of the studio board, a panel opened from the rail, a line of the rail's status bar. */
-export const VIEW_SLOTS = ['rail', 'env', 'board', 'side', 'status'] as const;
+ *  of the studio board, a panel opened from the rail, a line of the rail's status bar, a page opened from the menu bar
+ *  in the conversation's place. */
+export const VIEW_SLOTS = ['rail', 'env', 'board', 'side', 'status', 'page'] as const;
 export type ViewSlot = typeof VIEW_SLOTS[number];
 /** The places a slash command may also be offered (design 12.4 menus): a task's ⋯ menu, a message's ⋯ menu, the
- *  message box's toolbar. The / menu always has it. */
-export const MENU_SLOTS = ['task', 'message', 'composer'] as const;
+ *  message box's toolbar, or a menu of the plugin's own in the menu bar (with a view to open, too). The / menu always has
+ *  it. */
+export const MENU_SLOTS = ['task', 'message', 'composer', 'menubar'] as const;
 export type MenuSlot = typeof MENU_SLOTS[number];
 /** At most this many views of one plugin in one place; a view refreshes no more often than every VIEW_MIN_REFRESH s. */
 export const VIEWS_PER_SLOT = 2, VIEW_MIN_REFRESH = 30;
@@ -67,6 +69,9 @@ export interface PluginContributes {
   layout?: PluginLayout | null; settings?: PluginSetting[];
   /** The parts of the workbench itself an official plugin switches (FEATURES); never a developer's. */
   features?: string[];
+  /** Its entries in the menu bar (menus with slot "menubar"): under a menu of its own named `menu`, a command (put in
+   *  the message box) or one of its views (opened in the conversation's place). */
+  menuBar?: { menu: Txt; command?: string; view?: string }[];
 }
 /** A plugin as the hub keeps it: checked, trimmed, data only. */
 export interface Plugin {
@@ -227,6 +232,9 @@ export interface Contributions {
   layout: From<PluginLayout>[];
   /** The views on here, by place: drawn by the page from what their tool returns (the same vocabulary as a card). */
   views: From<{ id: string; title: string; names?: Txt; slot: ViewSlot; server: string; tool: string; extension?: string; refresh: 'manual' | 'task' | number }>[];
+  /** The plugins' menu bar entries on here: the menu, the entry's title, and the prompt it puts in the message box or
+   *  the key of the view it opens. */
+  menuBar: From<{ id: string; menu: Txt; title: Txt; prompt?: string; view?: string }>[];
 }
 /**
  * What the plugins switched on in a place bring there (place null: on the account as a whole). Plugins in install
@@ -234,7 +242,7 @@ export interface Contributions {
  * which is how the rest of the workbench refers to it (a member's preset is the key of the role it started from).
  */
 export function contributionsFor(plugins: Plugin[], switches: Switch[], place: string | null): Contributions {
-  const out: Contributions = { roles: [], teamTemplates: [], boardTemplates: [], limitPresets: [], commands: [], briefing: [], cards: [], themes: [], views: [], layout: [] };
+  const out: Contributions = { roles: [], teamTemplates: [], boardTemplates: [], limitPresets: [], commands: [], briefing: [], cards: [], themes: [], views: [], layout: [], menuBar: [] };
   const on = enabledHere(plugins, switches, place);
   for (const p of on) {
     const tag = <T extends object>(x: T, eid: string): From<T> => ({ ...x, plugin: p.id, pluginName: p.name, key: `${p.id}.${eid}` });
@@ -257,6 +265,13 @@ export function contributionsFor(plugins: Plugin[], switches: Switch[], place: s
       }
       if (x.kind === 'themes' && (x.colors || x.steps) && isOn(switches, p.id, 'themes ' + x.name, place)) out.themes.push(tag({ id: x.name, name: x.title || x.name, ...(x.names ? { names: x.names } : {}), colors: x.colors || {}, ...(x.steps ? { steps: x.steps } : {}) }, x.name));
     }
+    // its menu bar entries: only while the command or view they name is on here
+    (c.menuBar || []).forEach((m, i) => {
+      const cmd = m.command ? out.commands.find((x) => x.plugin === p.id && x.id === m.command) : undefined;
+      const view = m.view ? out.views.find((x) => x.plugin === p.id && x.id === m.view) : undefined;
+      if (cmd) out.menuBar.push(tag({ id: 'menubar-' + i, menu: m.menu, title: cmd.title, prompt: cmd.prompt }, 'menubar-' + i));
+      else if (view) out.menuBar.push(tag({ id: 'menubar-' + i, menu: m.menu, title: view.names || { en: view.title }, view: view.key }, 'menubar-' + i));
+    });
   }
   return out;
 }
