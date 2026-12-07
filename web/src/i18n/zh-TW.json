@@ -5408,5 +5408,8 @@
   "Pictures under messages, opening the files and links agents name, and browsing the folder from Environment. Off, paths show as plain text and the agent's computer serves no files to the page.": "訊息下的圖片、開啟智慧體提到的檔案和連結，以及從「環境」瀏覽資料夾。關閉後，路徑顯示為純文字，智慧體的電腦也不再向頁面提供檔案。",
   "HearthCade's game tools for agents (create, deploy, preview, verify and publish games in your account) and the game examples to start from.": "給智慧體的 HearthCade 遊戲工具（在你的帳戶裡建立、部署、預覽、驗證和發布遊戲），以及可以直接開始的遊戲範例。",
   "HearthCade game tools": "HearthCade 遊戲工具",
-  "The hearthcade tool server agents get, what they are told about it, and the game examples on a new session. Off, agents here work without HearthCade's tools.": "智慧體拿到的 hearthcade 工具伺服器、告訴它們的相關說明，以及新工作階段裡的遊戲範例。關閉後，這裡的智慧體不使用 HearthCade 的工具。"
+  "The hearthcade tool server agents get, what they are told about it, and the game examples on a new session. Off, agents here work without HearthCade's tools.": "智慧體拿到的 hearthcade 工具伺服器、告訴它們的相關說明，以及新工作階段裡的遊戲範例。關閉後，這裡的智慧體不使用 HearthCade 的工具。",
+  "Show the agents in this folder": "展開這個資料夾的智慧體",
+  "Fold this folder": "摺疊這個資料夾",
+  "An agent here needs you": "這裡有智慧體需要你處理"
 }
