@@ -92,7 +92,7 @@ async function main() {
   const home = mkdtempSync(join(tmpdir(), 'acp-team-'));
   const b1 = startBridge(home);
   const [, code] = await b1.wait(/code is ([A-Z]{4}-[A-Z]{4})/);
-  must(await owner.post(`/api/acp/pair/${code}`, { decision: 'approve' }));
+  must(await owner.post(`/api/acp/pair/${code}`, { decision: 'approve', project_scope: 'all' }));
   await b1.wait(/Connected to the console/);
   const v = view(owner); await v.opened;
   const first = (await v.until((m) => (m.type === 'bridges' || m.type === 'welcome') && m.bridges.some((b) => b.agent))).bridges;

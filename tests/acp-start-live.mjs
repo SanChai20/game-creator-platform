@@ -101,8 +101,8 @@ async function main() {
   const pairInfo = must(await owner.get(`/api/acp/pair/${code}`));
   assert.equal(pairInfo.agent, 'Workbench');
   assert.equal(pairInfo.cwd, game);
-  must(await owner.post(`/api/acp/pair/${code}`, { decision: 'approve' }));
-  await s1.wait(/Connected\. Pick an agent in the workbench page/);
+  must(await owner.post(`/api/acp/pair/${code}`, { decision: 'approve', project_scope: 'all' }));
+  await s1.wait(/Connected.*\. Pick an agent in the workbench page/);
   assert.match(s1.text(), new RegExp(`workspace ${game.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
   ok('started with no agent: paired, and the terminal names the folder as the workspace');
 

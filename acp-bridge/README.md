@@ -19,3 +19,9 @@ Needs Node.js 22 or newer. The first run shows a code to approve in the console;
   it in with its own tools, and asks for permission in the console.
 - Files the agent names (a picture it made, a doc, code) open in the console from any computer: the page asks the bridge,
   which reads them from this folder only (`files.mjs`; never outside it, never a write). From bridge 2.2.0.
+- Your own MCP servers reach the agents too (from bridge 2.4.0). They are kept in `~/.hearthcade/mcp.json` on this
+  computer, in the `mcpServers` shape Claude Code, Cursor and Zed read, and given to an agent when a session starts
+  (ACP's `mcpServers`). The console adds and removes the servers reached by an address (HTTP or SSE) and switches
+  each server on or off per agent; a server that is a command is written in the file by hand, because a page never
+  makes this computer run a command (`mcp.mjs`). Optional keys per server: `"agents": ["claude-acp"]` (only these
+  agents), `"except": [...]`, `"enabled": false`.

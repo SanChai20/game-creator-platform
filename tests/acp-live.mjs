@@ -94,11 +94,11 @@ async function main() {
   const other = client(); await signUp(other, `acp2-${run}@example.com`, `Other ${run}`);
   assert.equal((await other.get(`/api/acp/pair/${code}`)).status, 403, 'a player without a creator license cannot pair');
   must(await owner.get('/api/acp/pair/ABCD-EFGH'), 404);
-  must(await owner.post(`/api/acp/pair/${code}`, { decision: 'approve' }));
+  must(await owner.post(`/api/acp/pair/${code}`, { decision: 'approve', project_scope: 'all' }));
   await b1.wait(/Connected as/);
   const cred = JSON.parse(readFileSync(join(home, '.hearthcade', 'workbench.json'), 'utf8'))[BASE];
   assert.ok(cred.secret.startsWith('hcw_'));
-  must(await owner.post(`/api/acp/pair/${code}`, { decision: 'approve' }), 404);   // a code works once
+  must(await owner.post(`/api/acp/pair/${code}`, { decision: 'approve', project_scope: 'all' }), 404);   // a code works once
   ok('paired a machine with a code approved in the console');
 
   // ---- a page joins and drives the agent ----------------------------------------------------------------------------

@@ -16,6 +16,7 @@ import REGISTRY from '../workbench/registry.json';
 import { useFillWindow } from '../chromeless';
 import { LangPicker, ThemeSwitch } from '../prefs-ui';
 import { PreviewPane } from '../workbench/preview';
+import { McpEditor, McpPanel } from '../workbench/mcp';
 import { startLine, TeamTemplates, usePrefs } from '../workbench/templates';
 import '../workbench/workbench.css';
 
@@ -2111,8 +2112,10 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
   const entries = (s && b.transcripts.get(s.sessionId)) || EMPTY;
   const { plan, planStale } = useMemo(() => folded(entries), [entries, entries.length, transcriptRev(entries)]);
   const loading = isRestoring(b, s);
+  const [mcpOpen, setMcpOpen] = useState(false);
   return (
     <>
+    {mcpOpen && <SidePanel title={t('MCP servers of {agent}', '{agent} 的 MCP 服务器', { agent: agentTitle(b) })} onClose={() => setMcpOpen(false)}><McpEditor b={b} /></SidePanel>}
     <div className="wb-rail-h wb-head"><span className="wb-side-t">{t('This session', '本会话')}</span><button className="wb-tog on" onClick={onClose} title={t('Hide plan, files and agent', '隐藏计划、文件与智能体')} aria-label={t('Hide plan, files and agent', '隐藏计划、文件与智能体')}><PanelIcon side="right" /></button></div>
     <div className="stack wb-rail-in">
       {tm && <StudioBoardPanel team={tm.team} />}
@@ -2130,6 +2133,7 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
         </dl>
         {(b.status === 'exited' || b.status === 'failed') && <div><Button size="sm" onClick={() => restart(b.info.id, true)}>{t('Retry', '重试')}</Button></div>}
       </section>
+      <McpPanel b={b} onManage={() => setMcpOpen((o) => !o)} />
     </div>
     <div className="wb-foot wb-rail-foot">
       <StatusDot b={b} />
