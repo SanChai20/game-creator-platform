@@ -1160,13 +1160,19 @@ function MenuBarIn({ plugins = [], otherAsks = 0, mcpOn = false, b, addFolder, o
         <span>{t('Console', '控制台')}</span>
       </Link>
       {onSide && <button type="button" className={`wb-tog wb-menubar-side${sideShown ? ' on' : ''}`} onClick={onSide} aria-pressed={!!sideShown} title={sideShown ? t('Hide agents and sessions', '隐藏智能体与会话') : t('Show agents and sessions', '显示智能体与会话')} aria-label={t('Agents and sessions', '智能体与会话')}><PanelIcon side="left" />{!sideShown && otherAsks > 0 && <span className="wb-tog-n"><Badge tone="accent">{otherAsks}</Badge></span>}</button>}
-      {file.length > 0 && <BarMenu label={t('File', '文件')} items={file} />}
-      {view.length > 0 && <BarMenu label={t('View', '视图')} items={view} />}
-      {/* the plugins' own menus, after the workbench's (menus with slot "menubar") */}
-      {plugins.map((m) => <BarMenu key={m.label} label={m.label} items={m.items.map((x) => ({ label: x.label, hint: x.plugin, run: x.run }))} />)}
+      <span className="wb-menubar-full">
+        {file.length > 0 && <BarMenu label={t('File', '文件')} items={file} />}
+        {view.length > 0 && <BarMenu label={t('View', '视图')} items={view} />}
+        {/* the plugins' own menus, after the workbench's (menus with slot "menubar") */}
+        {plugins.map((m) => <BarMenu key={m.label} label={m.label} items={m.items.map((x) => ({ label: x.label, hint: x.plugin, run: x.run }))} />)}
+      </span>
+      {/* a narrow window: every menu in one, with Any device */}
+      <span className="wb-menubar-more">
+        <BarMenu label={t('Menu', '菜单')} icon items={[...file, ...view, ...(b ? [{ label: t('Any device', '多设备'), run: () => openPage('devices') }] : []), ...plugins.flatMap((m) => m.items.map((x) => ({ label: `${m.label} · ${x.label}`, hint: x.plugin, run: x.run })))]} />
+      </span>
       <span className="grow" />
       <div className="wb-prefs">
-        {b ? <button type="button" className="btn btn-sm btn-ghost wb-side-btn" onClick={() => openPage('devices')}>{t('Any device', '多设备')}</button> : <DevicesHint />}
+        {b ? <button type="button" className="btn btn-sm btn-ghost wb-side-btn wb-devices" onClick={() => openPage('devices')}>{t('Any device', '多设备')}</button> : <DevicesHint />}
         <LangPicker short portal />
         {b ? <><FootMcp b={b} /><PluginsButton place={placeOf(b)} /><ThemeMenu place={placeOf(b)} /></> : <ThemeSwitch />}
         {/* the right panel's toggle: there only while its official plugin (HearthCade Panel) is on */}
@@ -1178,7 +1184,7 @@ function MenuBarIn({ plugins = [], otherAsks = 0, mcpOn = false, b, addFolder, o
 
 type MenuItem = { label: string; hint?: string; checked?: boolean; run: () => void };
 /** One menu of the menu bar: a plain button that opens a list below it. */
-function BarMenu({ label, items }: { label: string; items: MenuItem[] }) {
+function BarMenu({ label, items, icon }: { label: string; items: MenuItem[]; icon?: boolean }) {
   const btn = useRef<HTMLButtonElement>(null), list = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   useEffect(() => {
@@ -1196,7 +1202,7 @@ function BarMenu({ label, items }: { label: string; items: MenuItem[] }) {
   }, [pos]);
   const open = () => { const r = btn.current?.getBoundingClientRect(); if (r) setPos({ left: Math.max(8, Math.min(r.left, innerWidth - 248)), top: r.bottom + 6 }); };
   return <>
-    <button ref={btn} type="button" className="wb-menubar-btn" aria-haspopup="menu" aria-expanded={!!pos} onClick={() => (pos ? setPos(null) : open())}>{label}</button>
+    <button ref={btn} type="button" className="wb-menubar-btn" aria-haspopup="menu" aria-expanded={!!pos} onClick={() => (pos ? setPos(null) : open())} {...(icon ? { 'aria-label': label, title: label } : {})}>{icon ? <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h11" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg> : label}</button>
     {pos && createPortal(
       <div ref={list} className="pop row-menu hc-menu-portal wb-tm" role="menu" aria-label={label} style={{ position: 'fixed', left: pos.left, top: pos.top }}>
         {items.map((x) => (
