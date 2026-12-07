@@ -556,7 +556,7 @@ export const acpCleanupStmts = (env: Env, t: number) => [
 ];
 
 // ----- the relay ---------------------------------------------------------------------------------------------------------
-type Tag = { kind: 'view' | 'bridge'; id: string; uid: string; link?: string; login?: string; starter?: boolean; accepted?: boolean; meta?: Record<string, unknown> | null; at: number; seen?: number; caps?: string[] };
+type Tag = { kind: 'view' | 'bridge'; id: string; uid: string; link?: string; login?: string; starter?: boolean; accepted?: boolean; meta?: Record<string, unknown> | null; at: number; seen?: number; caps?: string[]; plugins?: { id: string; entries: string[] }[] };
 /** What a page may send to an agent's bridge. Everything else from a page (a task, a team's state) is the hub's to send. */
 const VIEW_TO_BRIDGE = new Set(['hello', 'transcript_since', 'rpc', 'cancel', 'answer', 'restart', 'launch', 'quit', 'focus_session', 'read_file', 'mcp']);
 /** What a bridge tells the hub about its team work (fromBridge): the lead's tools, a member's tasks and consults. */
@@ -594,7 +594,7 @@ export class AcpHub extends DurableObject<Env> {
   /** The bridges connected now (their ids), for the grant clean-up in /acp/v1/bridges. */
   async connectedBridges(): Promise<string[]> { return this.bridges().map((b) => b.t.id); }
   private list() {
-    return this.bridges().map(({ t }) => ({ id: t.id, link: t.link, at: t.at, ...(t.meta || {}) })).sort((a, b) => a.at - b.at);
+    return this.bridges().map(({ t }) => ({ id: t.id, link: t.link, at: t.at, ...(t.meta || {}), ...(t.plugins?.length ? { plugins: t.plugins } : {}) })).sort((a, b) => a.at - b.at);
   }
   private announce() {
     const msg = JSON.stringify({ type: 'bridges', bridges: this.list() });
@@ -750,6 +750,7 @@ export class AcpHub extends DurableObject<Env> {
       return;
     }
     if (BRIDGE_TEAM.has(m.type)) { await this.fromBridge(ws, t, m); return; }
+    if (m.type === 'plugins_local') { await this.localPlugins(ws, t, m); return; }
     // what only the hub tells the pages
     if (m.type === 'teams' || m.type === 'team_error' || m.type === 'welcome' || m.type === 'bridges') return;
     if (m.type === 'team_op_reply') return;
@@ -910,11 +911,13 @@ export class AcpHub extends DurableObject<Env> {
       const tNow = Date.now();
       // the briefing text of the plugins switched on here (src/acp-plugins.ts): the bridge gives it to the agent apart
       // from the creator's words, labelled as the plugin's (<plugin_guidance>)
-      const c = await this.contributions(place);
+      const c = await this.contributions(place), ps = await this.pluginState();
       for (const l of live) {
         const role = !v.active ? 'solo' : l.key === team.lead ? 'lead' : 'member';
         const guidance = Plg.guidanceFor(c, role === 'member' ? 'member' : 'lead');
-        this.put(l.ws, JSON.stringify({ type: 'team_state', you: l.key, role, team: v, now: tNow, ...(guidance.length ? { guidance } : {}) }));
+        // which plugin entries are off for this agent, and the account's remote tools on for it: names and addresses only
+        const plugins = Plg.agentPlugins(ps.plugins, ps.switches, place, l.key, team.members[l.key]?.preset || '');
+        this.put(l.ws, JSON.stringify({ type: 'team_state', you: l.key, role, team: v, now: tNow, ...(guidance.length ? { guidance } : {}), plugins }));
       }
     }
     const msg = JSON.stringify({ type: 'teams', teams: await this.teamViews() });
@@ -1310,6 +1313,33 @@ export class AcpHub extends DurableObject<Env> {
     for (const v of this.views()) this.put(v.ws, msg);
     await this.publish([...new Set(this.bridges().map((b) => teamPlace(b.t.link, b.t.meta)))]);
   }
+  /**
+   * A computer says which plugins are installed on it and which of their commands were confirmed in its terminal. The
+   * manifests come without any command (each is only a hash: acp-bridge/plugins.mjs publicManifest), so what the hub
+   * keeps is data, as from a page. A plugin the account does not have yet is added (source "local"); one installed from
+   * the page is left as the page installed it. Which entries are confirmed where is kept on the socket, for the pages.
+   */
+  private async localPlugins(ws: WebSocket, t: Tag, m: Record<string, unknown>) {
+    const list = Array.isArray(m.plugins) ? m.plugins.slice(0, 30) : [];
+    const confirmed: { id: string; entries: string[] }[] = [];
+    let changed = false;
+    const { plugins } = await this.pluginState();
+    for (const x of list) {
+      if (!x || typeof x !== 'object') continue;
+      const r = Plg.cleanManifest((x as Record<string, unknown>).manifest, { source: 'local' });
+      if ('error' in r) continue;
+      const entries = (Array.isArray((x as Record<string, unknown>).confirmed) ? (x as { confirmed: unknown[] }).confirmed : []).filter((e): e is string => typeof e === 'string' && r.plugin.pending.some((p) => `${p.kind} ${p.name}` === e)).slice(0, 30);
+      confirmed.push({ id: r.plugin.id, entries });
+      const had = plugins.find((p) => p.id === r.plugin.id);
+      if (had && (had.source === 'web' || (had.version === r.plugin.version && JSON.stringify(had.pending) === JSON.stringify(r.plugin.pending)))) continue;
+      if (!('error' in (await this.plugins.save(r.plugin)))) changed = true;
+    }
+    t.plugins = confirmed.slice(0, 30);
+    try { ws.serializeAttachment(t); } catch { t.plugins = []; ws.serializeAttachment(t); }
+    this.announce();
+    if (changed) await this.announcePlugins();
+  }
+
   /**
    * check (a manifest: what installing it would keep, with its notes and, for an update, what changes), install,
    * uninstall, switch (one switch: a plugin or an entry, the account or a folder), board (a plugin's board template onto

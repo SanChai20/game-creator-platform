@@ -25,6 +25,9 @@ Needs Node.js 22 or newer. The first run shows a code to approve in the console;
   each server on or off per agent; a server that is a command is written in the file by hand, because a page never
   makes this computer run a command (`mcp.mjs`). Optional keys per server: `"agents": ["claude-acp"]` (only these
   agents), `"except": [...]`, `"enabled": false`.
+- Plugin tools (from 2.9.0): `plugins.mjs` reads `~/.hearthcade/plugins/`, and only what was confirmed in this
+  terminal (`plugin add`, `plugin trust`, hashed in `~/.hearthcade/plugins.json`) runs. The hub can switch an entry off by
+  name and pass the account's remote tool addresses; it never sends a command.
 - Plugins (from 2.6.0): the hub sends the briefing text of the plugins the creator switched on with the team state;
   the bridge gives it to the agent in its own `<plugin_guidance>` block, defanged, as the plugin's material and never the
   creator's words (`team.mjs` `guidanceBlocks`, `TAGS`). Nothing of a plugin runs here yet.

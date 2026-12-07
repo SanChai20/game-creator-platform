@@ -5208,5 +5208,12 @@
   "No, keep the team as it is": "不要、チームはこのまま",
   "{n} team changes done": "{n} 件のチーム変更を完了",
   "{n} not done": "{n} 件は未完了",
-  "Making the changes one at a time.": "変更を1つずつ実行しています。"
+  "Making the changes one at a time.": "変更を1つずつ実行しています。",
+  "on {event}": "{event} のとき",
+  "Installed on a computer: remove it there with \"plugin remove {id}\", or switch it off here.": "コンピューターにインストールされています。そのコンピューターで「plugin remove {id}」を実行して削除するか、ここでオフにしてください。",
+  "Confirmed on {host}": "{host} で確認済み",
+  "this computer": "このコンピューター",
+  "Not confirmed on {host}": "{host} で未確認",
+  "For this agent": "このエージェントに",
+  "These run commands, so only your computer's terminal can install them. Run this there; it shows each command and asks before it may run: {list}.": "これらはコマンドを実行するため、コンピューターのターミナルでのみインストールできます。そこで次を実行すると、コマンドを一つずつ表示して許可を求めます：{list}。"
 }

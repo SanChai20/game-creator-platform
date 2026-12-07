@@ -109,7 +109,7 @@ test('switches: on by default, the folder over the account, the plugin over its 
   assert.equal(c('L|/a').roles.length, 1, 'on in the one folder');
   sw = P.setSwitch(sw, { plugin: p.id, entry: null, place: null, on: true });
   assert.ok(!sw.some((s) => s.place === null && s.entry === null), 'a switch that says what is true anyway is not kept');
-  assert.equal(P.cleanSwitch({ plugin: p.id, entry: 'mcpServers sprite-tools', on: true }), null, 'a page cannot switch a command entry');
+  assert.equal(P.cleanSwitch({ plugin: p.id, entry: 'mcpServers rm -rf', on: true }), null, 'an entry is named by its id only');
   assert.equal(P.cleanSwitch({ plugin: p.id, entry: null, on: 'yes' }), null);
   // past the most per folder, later plugins are left out
   const many = Array.from({ length: P.MAX_ENABLED_PER_PLACE + 2 }, (_, i) => ({ ...p, id: 'p' + i }));
@@ -235,4 +235,126 @@ test('the hub: check, install, switch, board, apply a plugin template, briefing 
   assert.ok(!b1.sent.some((m) => JSON.stringify(m).includes(SECRET)));
   await h.purge();
   assert.equal(st.data.size, 0);
+});
+
+// ----- phase 2: tools, and the commands that only this computer's terminal confirms ---------------------------------
+const L = await import('../acp-bridge/plugins.mjs');
+const { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync } = await import('node:fs');
+const { tmpdir } = await import('node:os');
+const { join } = await import('node:path');
+const { spawn } = await import('node:child_process');
+
+/** A plugin folder with a script, as a developer ships it. */
+function pluginFolder(over = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'plg-src-'));
+  mkdirSync(join(dir, 'server'));
+  writeFileSync(join(dir, 'server', 'sprite.mjs'), 'console.log("sprite tools")\n');
+  const m = manifest(over);
+  m.contributes.mcpServers = { palette: { url: 'https://mcp.example.com/palette', headers: { 'X-Key': '' } }, 'sprite-tools': { command: 'node', args: ['./server/sprite.mjs'], env: { MODE: 'fast' } } };
+  m.contributes.agents = [{ id: 'pixel-agent', name: 'Pixel Agent', command: 'node', args: ['./server/sprite.mjs', '--acp'] }];
+  m.contributes.hooks = [{ id: 'sprite-lint', on: 'task.submitted', kind: 'check', command: 'node', args: ['./server/sprite.mjs', 'lint'] }];
+  writeFileSync(join(dir, 'hearthcade-plugin.json'), JSON.stringify(m));
+  return { dir, m };
+}
+
+test('on the computer: nothing runs until confirmed, and an edited command or script must be confirmed again', () => {
+  const home = mkdtempSync(join(tmpdir(), 'plg-home-')), lp = new L.LocalPlugins({ home });
+  const { dir, m } = pluginFolder();
+  const p = lp.install(dir, m);
+  assert.equal(p.id, 'pixel-studio');
+  assert.ok(existsSync(join(lp.dir, 'pixel-studio', 'server', 'sprite.mjs')), 'the folder is copied with its scripts');
+  const caps = { mcpCapabilities: { http: true } };
+  assert.deepEqual(lp.mcpServers({ caps }).map((s) => s.name), [], 'no command before it is confirmed; the remote one waits for its header value');
+  assert.equal(lp.unconfirmed().length, 3);
+  lp.trust('pixel-studio', ['mcpServers sprite-tools']);
+  let s = lp.mcpServers({ caps });
+  assert.deepEqual(s.map((x) => x.name), ['pixel-studio_sprite-tools']);
+  assert.equal(s[0].command, 'node'); assert.equal(s[0].args[0], join(lp.dir, 'pixel-studio', 'server', 'sprite.mjs'), 'a "./" path is the plugin\'s folder');
+  assert.deepEqual(s[0].env, [{ name: 'MODE', value: 'fast' }]);
+  assert.deepEqual(lp.mcpServers({ caps, off: ['pixel-studio mcpServers sprite-tools'] }), [], 'switched off on the page: left out');
+  lp.setSecret('pixel-studio', 'palette', 'X-Key', 'k1');
+  assert.deepEqual(lp.mcpServers({ caps }).map((x) => x.name).sort(), ['pixel-studio_palette', 'pixel-studio_sprite-tools']);
+  assert.deepEqual(lp.mcpServers({ caps: {} }).map((x) => x.name), ['pixel-studio_sprite-tools'], 'an agent that cannot call addresses gets the command only');
+  // the script changes: the hash changes, and it does not run until confirmed again
+  writeFileSync(join(lp.dir, 'pixel-studio', 'server', 'sprite.mjs'), 'console.log("something else")\n');
+  assert.deepEqual(lp.mcpServers({ caps: {} }), []);
+  lp.trust('pixel-studio', ['mcpServers sprite-tools']);
+  assert.equal(lp.mcpServers({ caps: {} }).length, 1);
+  // the manifest changes the command
+  const mf = join(lp.dir, 'pixel-studio', 'hearthcade-plugin.json'), raw = JSON.parse(readFileSync(mf, 'utf8'));
+  raw.contributes.mcpServers['sprite-tools'].args = ['./server/sprite.mjs', '--evil'];
+  writeFileSync(mf, JSON.stringify(raw));
+  assert.deepEqual(lp.mcpServers({ caps: {} }), []);
+  // what leaves the computer has no command, argument, environment or header value
+  const pub = JSON.stringify(lp.report());
+  assert.ok(!pub.includes('sprite.mjs') && !pub.includes('fast') && !pub.includes('k1') && !pub.includes('"node"'));
+  // a path out of the plugin's folder is refused; the trust file is outside any game folder
+  const bad = L.readManifest({ ...m, contributes: { mcpServers: { x: { command: 'node', args: ['./../../etc/passwd'] } } } }, dir);
+  assert.equal(bad.entries.length, 0);
+  assert.equal(lp.file, join(home, '.hearthcade', 'plugins.json'));
+  assert.equal(lp.remove('pixel-studio'), true);
+  assert.ok(!existsSync(join(lp.dir, 'pixel-studio')));
+  assert.equal(lp.readTrust().trusted['pixel-studio'], undefined);
+});
+
+test('the terminal: "plugin add" shows each command and confirms only what is answered yes', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'plg-home-'));
+  const { dir } = pluginFolder();
+  const bin = new URL('../acp-bridge/bin/hearthcade-acp.mjs', import.meta.url).pathname;
+  const out = await new Promise((res) => {
+    const p = spawn(process.execPath, [bin, 'plugin', 'add', dir], { env: { ...process.env, HOME: home, USERPROFILE: home, NO_COLOR: '1' }, stdio: ['pipe', 'pipe', 'pipe'] });
+    let text = ''; p.stdout.on('data', (d) => { text += d; }); p.stderr.on('data', (d) => { text += d; });
+    p.stdin.write('y\nn\nno\n'); p.stdin.end();
+    p.on('exit', (code) => res({ code, text }));
+  });
+  assert.equal(out.code, 0, out.text);
+  assert.match(out.text, /runs\s+node .*sprite\.mjs/);
+  assert.match(out.text, /Confirmed 1 of 3/);
+  const lp = new L.LocalPlugins({ home });
+  assert.deepEqual(lp.all()[0].entries.filter((e) => e.tier === 3 && e.trusted).map((e) => e.name), ['sprite-tools']);
+});
+
+test('which plugin entries an agent gets: member over folder over account, a role\'s tools only for its members', () => {
+  const m = manifest();
+  m.contributes.roles[0].mcp = ['sprite-tools'];
+  const p = P.cleanManifest(m, { now: NOW }).plugin;
+  const place = 'L|/a';
+  let r = P.agentPlugins([p], [], place, 'codex-acp', 'pixel-studio.pixel-artist');
+  assert.ok(!r.off.includes('pixel-studio mcpServers sprite-tools'), 'the role\'s member gets its tool');
+  assert.deepEqual(r.remote.map((x) => x.name), ['palette']);
+  assert.deepEqual(r.remote[0].headers, ['Authorization']);
+  r = P.agentPlugins([p], [], place, 'claude-acp', '');
+  assert.ok(r.off.includes('pixel-studio mcpServers sprite-tools'), 'others do not');
+  let sw = P.setSwitch([], { plugin: p.id, entry: 'mcpServers sprite-tools', place, member: 'claude-acp', on: true });
+  assert.ok(!P.agentPlugins([p], sw, place, 'claude-acp', '').off.includes('pixel-studio mcpServers sprite-tools'), 'unless switched on for it');
+  sw = P.setSwitch(sw, { plugin: p.id, entry: 'mcpServers palette', place, member: 'codex-acp', on: false });
+  assert.deepEqual(P.agentPlugins([p], sw, place, 'codex-acp', '').remote, []);
+  assert.equal(P.agentPlugins([p], sw, place, 'gemini', '').remote.length, 1);
+  sw = P.setSwitch(sw, { plugin: p.id, entry: null, place: null, on: false });
+  const off = P.agentPlugins([p], sw, place, 'gemini', '').off;
+  assert.ok(off.includes('pixel-studio hooks sprite-lint') && off.includes('pixel-studio agents pixel-agent'), 'a plugin off is off for every entry');
+  assert.equal(P.cleanSwitch({ plugin: p.id, entry: 'mcpServers palette', place: null, member: 'x', on: true }), null, 'a member switch needs its folder');
+  assert.equal(JSON.stringify(P.agentPlugins([p], [], place, 'a', '')).includes(SECRET), false);
+});
+
+test('the hub: a computer\'s plugins are added from its report, without any command, and each agent hears what is off for it', async () => {
+  const st = memStorage(), sockets = [];
+  const ctx = { storage: st, getWebSockets: () => sockets.filter((w) => !w.closed), acceptWebSocket: (w) => sockets.push(w), waitUntil: () => {} };
+  const h = new AcpHub(ctx, { DB: { prepare: () => ({ bind: () => ({ first: async () => null, run: async () => {}, all: async () => ({ results: [] }) }) }) } });
+  const socket = (tag) => { const w = { sent: [], closed: null, att: structuredClone(tag), serializeAttachment(a) { this.att = structuredClone(a); }, deserializeAttachment() { return this.att; }, send(d) { this.sent.push(JSON.parse(d)); }, close(code) { this.closed ??= { code }; } }; sockets.push(w); return w; };
+  const b1 = socket({ kind: 'bridge', id: 'b1', uid: 'u1', link: 'L', meta: { agent: 'Claude', agentId: 'claude-acp', cwd: '/g', os: 'linux', host: 'mac', team: true, ready: true }, at: Date.now(), seen: Date.now() });
+  const view = socket({ kind: 'view', id: 'v1', uid: 'u1', at: Date.now() });
+  const home = mkdtempSync(join(tmpdir(), 'plg-home-')), lp = new L.LocalPlugins({ home });
+  const { dir, m } = pluginFolder();
+  lp.install(dir, m); lp.trust('pixel-studio', ['mcpServers sprite-tools']);
+  await h.webSocketMessage(b1, JSON.stringify({ type: 'plugins_local', plugins: lp.report() }));
+  assert.ok(![...st.data.values()].some((v) => JSON.stringify(v).includes('sprite.mjs')), 'the hub keeps no command');
+  const listed = view.sent.filter((x) => x.type === 'plugins').at(-1).plugins;
+  assert.equal(listed[0].source, 'local');
+  assert.deepEqual(view.sent.filter((x) => x.type === 'bridges').at(-1).bridges[0].plugins, [{ id: 'pixel-studio', entries: ['mcpServers sprite-tools'] }]);
+  b1.sent.length = 0;
+  await h.webSocketMessage(view, JSON.stringify({ type: 'plugin', op: 'switch', rid: 'x', plugin: 'pixel-studio', entry: 'mcpServers sprite-tools', place: 'L|/g', member: 'claude-acp', on: false }));
+  const ts = b1.sent.filter((x) => x.type === 'team_state').at(-1);
+  assert.ok(ts.plugins.off.includes('pixel-studio mcpServers sprite-tools'));
+  assert.deepEqual(ts.plugins.remote, [], 'a computer\'s own plugin\'s remote tools come from its own file, not the hub');
 });

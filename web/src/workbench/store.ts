@@ -7,7 +7,7 @@ import { contributionsFor, type Contributions, type ManifestDiff, type Plugin, t
 export type { Contributions, ManifestDiff, Plugin, PluginSwitch };
 import { applyBatch, applyUpdate } from './sync';
 
-export interface BridgeInfo { id: string; link?: string; at: number; agent?: string; agentId?: string; host?: string; cwd?: string; os?: string; version?: string; startedAt?: number; launch?: boolean; child?: boolean; starter?: boolean }
+export interface BridgeInfo { id: string; link?: string; at: number; agent?: string; agentId?: string; host?: string; cwd?: string; os?: string; version?: string; startedAt?: number; launch?: boolean; child?: boolean; starter?: boolean; plugins?: { id: string; entries: string[] }[] }
 export interface SessionInfo {
   sessionId: string; title: string; cwd: string; createdAt: number; updatedAt: number; running: boolean; attached: boolean; stopReason: string | null; trimmed?: boolean;
   /** A member's task session (its bridge made it for the lead's tasks). */
@@ -499,7 +499,7 @@ export const checkPlugin = (manifest: unknown, from?: string) => pluginCall<Plug
 export const installPlugin = (manifest: unknown, from?: string) => pluginCall<PluginCheck>('install', { manifest, ...(from ? { from } : {}) });
 export const uninstallPlugin = (plugin: string) => pluginCall<unknown>('uninstall', { plugin });
 /** One switch: a plugin (entry null) or one of its entries, for the account (place null) or a folder. */
-export const switchPlugin = (plugin: string, entry: string | null, place: string | null, on: boolean) => pluginCall<unknown>('switch', { plugin, entry, place, on });
+export const switchPlugin = (plugin: string, entry: string | null, place: string | null, on: boolean, member: string | null = null) => pluginCall<unknown>('switch', { plugin, entry, place, on, ...(member ? { member } : {}) });
 /** A plugin's board template onto a folder's board. */
 export const applyPluginBoard = (place: string, key: string) => pluginCall<{ contracts: number }>('board', { place, key });
 /** Sets a folder's team up from a plugin's team template (by its key); says which of its agents are not here. */

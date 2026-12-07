@@ -1,0 +1,335 @@
+// Workbench plugins on this computer: the only place a plugin's commands come from.
+//
+// A plugin (a folder with hearthcade-plugin.json, src/acp-plugins.ts has the format) installed on this computer lives in
+//
+//   ~/.hearthcade/plugins/<id>/hearthcade-plugin.json
+//
+// and each entry that runs something here (a tool server started by a command, an agent command, a hook) is confirmed
+// once, in this computer's terminal (`hearthcade-acp plugin add` / `plugin trust`). The confirmation is kept in
+//
+//   ~/.hearthcade/plugins.json   { "trusted": { "<plugin>": { "<kind> <name>": "<sha256 of what it runs>" } },
+//                                  "secrets": { "<plugin>": { "<server>": { "<Header>": "<value>" } } } }
+//
+// outside any game folder, so a repository can never confirm itself. A changed entry (another command, argument,
+// environment or working folder) has another hash and is not run until it is confirmed again. Game folders are not
+// read for plugins at all (the creator's decision: only ~/.hearthcade/plugins for now).
+//
+// The page and the hub never send a command: they can only switch an entry off by its name (`off`, from the hub's team
+// state). What runs is read from the files here.
+import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync, readdirSync, rmSync, cpSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { homedir } from 'node:os';
+import { join, dirname, resolve, isAbsolute, relative, sep } from 'node:path';
+
+export const PLUGIN_KIND = 'hearthcade-plugin', MANIFEST_FILE = 'hearthcade-plugin.json';
+export const MAX_MANIFEST = 256 * 1024;
+const ID = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
+const ENTRY = /^[a-z0-9](?:[a-z0-9_-]{0,38}[a-z0-9])?$/;
+const RESERVED = new Set(['hearthcade', 'workbench', 'custom', 'plugin', 'builtin']);
+export const HOOK_EVENTS = new Set(['task.submitted', 'task.approved', 'task.failed', 'turn.ended']);
+const LIMITS = { mcpServers: 8, agents: 4, hooks: 10 };
+const NEED = { local: { mcpServers: 'mcp:local', agents: 'agents:local', hooks: 'hooks:local' } };
+
+export const pluginsDir = (home = homedir()) => join(home, '.hearthcade', 'plugins');
+export const trustFile = (home = homedir()) => join(home, '.hearthcade', 'plugins.json');
+
+const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+const strings = (x) => (Array.isArray(x) ? x.filter((s) => typeof s === 'string').map((s) => s.slice(0, 2000)).slice(0, 40) : []);
+const envOf = (x) => (isObj(x) ? Object.entries(x).filter(([k, v]) => /^[A-Za-z_][A-Za-z0-9_]{0,79}$/.test(k) && ['string', 'number', 'boolean'].includes(typeof v)).map(([name, v]) => ({ name, value: String(v) })).slice(0, 30) : []);
+const list = (raw) => (Array.isArray(raw) ? raw.map((x) => [isObj(x) && typeof x.id === 'string' ? x.id : isObj(x) && typeof x.name === 'string' ? x.name : null, x]) : isObj(raw) ? Object.entries(raw).map(([k, v]) => [isObj(v) && typeof v.id === 'string' ? v.id : k, v]) : []);
+
+/** The name an entry of a plugin goes by where it meets others' (an MCP server's name): "<plugin>_<entry>". */
+export const prefixed = (plugin, name) => `${plugin}_${name}`.slice(0, 40);
+
+/** What an entry runs, as the hash covers it: the command, its arguments, its environment and its folder. */
+export function runHash(kind, name, run) {
+  return createHash('sha256').update(JSON.stringify([kind, name, run.command, run.args, run.env.map((e) => [e.name, e.value]), run.cwd || '.'])).digest('hex');
+}
+
+/**
+ * A plugin's manifest read on this computer: its id, name, version, and the entries that run here, each with what it
+ * runs (paths that start with "./" are inside the plugin's folder) and its hash. Remote tool servers come too (they run
+ * nothing here, and are listed so a plugin installed only here can still use them). `problems` says what was left out;
+ * `error` refuses the whole file, as the hub would (src/acp-plugins.ts cleanManifest).
+ */
+export function readManifest(raw, dir) {
+  if (!isObj(raw) || raw.kind !== PLUGIN_KIND) return { error: 'This is not a HearthCade plugin ("kind" is not "hearthcade-plugin").' };
+  if (raw.v !== 1) return { error: 'This plugin is written for another manifest format.' };
+  const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+  if (!ID.test(id) || RESERVED.has(id)) return { error: 'The plugin\'s "id" is not one the workbench can use.' };
+  const perms = new Set(strings(raw.permissions));
+  const c = isObj(raw.contributes) ? raw.contributes : {};
+  const entries = [], problems = [];
+  const inside = (p) => {
+    if (typeof p !== 'string') return p;
+    if (!p.startsWith('./') && !p.startsWith('.\\')) return p;
+    const abs = resolve(dir, p);
+    return relative(dir, abs).split(sep).includes('..') ? null : abs;
+  };
+  for (const kind of ['mcpServers', 'agents', 'hooks']) {
+    let n = 0;
+    for (const [eid, x] of list(c[kind])) {
+      if (!isObj(x) || typeof eid !== 'string' || !ENTRY.test(eid)) { problems.push(`A ${kind} entry without a valid id was left out.`); continue; }
+      if (++n > LIMITS[kind]) { problems.push(`Only the first ${LIMITS[kind]} ${kind} entries are used.`); break; }
+      if (kind === 'mcpServers' && typeof x.command !== 'string') {
+        if (!perms.has('mcp:remote')) return { error: 'The plugin brings remote tools but does not ask for the "mcp:remote" permission.' };
+        let url = null; try { const u = new URL(String(x.url)); if (u.protocol === 'https:' && !u.username && !u.password) url = u.href; } catch { /* not one */ }
+        if (!url) { problems.push(`Tool server "${eid}" has neither a command nor an https address.`); continue; }
+        entries.push({ kind, name: eid, tier: 2, url, type: x.type === 'sse' ? 'sse' : 'http', headers: isObj(x.headers) ? Object.keys(x.headers).filter((h) => /^[A-Za-z0-9-]{1,80}$/.test(h)).slice(0, 12) : [] });
+        continue;
+      }
+      if (!perms.has(NEED.local[kind])) return { error: `The plugin brings ${kind} that run on this computer but does not ask for the "${NEED.local[kind]}" permission.` };
+      if (typeof x.command !== 'string' || !x.command.trim()) { problems.push(`"${eid}" has no command.`); continue; }
+      if (kind === 'hooks' && (!HOOK_EVENTS.has(x.on) || (x.kind ?? 'check') !== 'check')) { problems.push(`Hook "${eid}": only "check" hooks on ${[...HOOK_EVENTS].join(', ')}.`); continue; }
+      const command = inside(x.command.trim()), args = strings(x.args).map(inside);
+      if (command === null || args.includes(null)) { problems.push(`"${eid}" points outside the plugin's folder and was left out.`); continue; }
+      const run = { command, args, env: envOf(x.env), cwd: dir };
+      // the files of the plugin's folder it names are part of what it runs: one edited is a new command to confirm
+      const files = [command, ...args].filter((a) => typeof a === 'string' && isAbsolute(a) && a.startsWith(dir)).map((f) => { try { return createHash('sha256').update(readFileSync(f)).digest('hex'); } catch { return 'missing'; } });
+      const e = { kind, name: eid, tier: 3, run, hash: runHash(kind, eid, { ...run, cwd: '.', command: x.command.trim(), args: [...strings(x.args), ...files] }) };
+      if (kind === 'hooks') { e.on = x.on; e.timeoutSec = Math.min(300, Math.max(1, Math.round(Number(x.timeoutSec) || 60))); }
+      if (kind === 'agents') e.title = typeof x.name === 'string' ? x.name.replace(/[\u0000-\u001f]/g, '').slice(0, 60) : eid;
+      entries.push(e);
+    }
+  }
+  const name = typeof raw.name === 'string' ? raw.name.replace(/[\u0000-\u001f]/g, '').trim().slice(0, 60) : id;
+  const version = typeof raw.version === 'string' ? raw.version.slice(0, 40) : '0.0.0';
+  return { id, name, version, entries, problems, raw };
+}
+
+/**
+ * The manifest as it may leave this computer (to the hub, which shows it on the page): every command, argument,
+ * environment and header value replaced by nothing but its hash, so the hub can tell an entry changed without ever
+ * holding what it runs.
+ */
+export function publicManifest(m) {
+  const raw = structuredClone(m.raw);
+  const c = isObj(raw.contributes) ? raw.contributes : {};
+  for (const kind of ['mcpServers', 'agents', 'hooks']) {
+    for (const [eid, x] of list(c[kind])) {
+      if (!isObj(x)) continue;
+      const e = m.entries.find((y) => y.kind === kind && y.name === eid);
+      if (typeof x.command === 'string') { x.command = e?.hash || 'x'; delete x.args; delete x.env; delete x.cwd; }
+      if (isObj(x.headers)) x.headers = Object.fromEntries(Object.keys(x.headers).map((k) => [k, '']));
+    }
+  }
+  return raw;
+}
+
+/** The plugins installed on this computer and what was confirmed of them. `home` is for tests. */
+export class LocalPlugins {
+  constructor(o = {}) { this.home = o.home || homedir(); this.dir = o.dir || pluginsDir(this.home); this.file = o.file || trustFile(this.home); }
+
+  readTrust() {
+    try { const t = JSON.parse(readFileSync(this.file, 'utf8')); return { trusted: isObj(t.trusted) ? t.trusted : {}, secrets: isObj(t.secrets) ? t.secrets : {} }; }
+    catch { return { trusted: {}, secrets: {} }; }
+  }
+  writeTrust(t) {
+    mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
+    const tmp = this.file + '.' + process.pid + '.tmp';
+    writeFileSync(tmp, JSON.stringify(t, null, 2) + '\n', { mode: 0o600 });
+    renameSync(tmp, this.file);
+  }
+
+  /** One installed plugin, or null. */
+  read(id) {
+    if (!ID.test(String(id))) return null;
+    const dir = join(this.dir, id), f = join(dir, MANIFEST_FILE);
+    try {
+      if (statSync(f).size > MAX_MANIFEST) return { id, error: 'Its manifest is larger than 256 KB.' };
+      const m = readManifest(JSON.parse(readFileSync(f, 'utf8')), dir);
+      if (m.error) return { id, error: m.error };
+      if (m.id !== id) return { id, error: `Its folder is "${id}" but its id is "${m.id}".` };
+      return m;
+    } catch (e) { return existsSync(f) ? { id, error: `Its manifest cannot be read (${String(e?.message || e).slice(0, 100)}).` } : null; }
+  }
+  /** Every installed plugin, each entry with `trusted` (confirmed with this exact hash). */
+  all() {
+    let ids = [];
+    try { ids = readdirSync(this.dir, { withFileTypes: true }).filter((d) => d.isDirectory() && ID.test(d.name)).map((d) => d.name).sort(); } catch { /* none */ }
+    const t = this.readTrust();
+    return ids.map((id) => this.read(id)).filter(Boolean).map((m) => (m.error ? m : { ...m, entries: m.entries.map((e) => ({ ...e, trusted: e.tier !== 3 || t.trusted[m.id]?.[`${e.kind} ${e.name}`] === e.hash })) }));
+  }
+  /** Entries that run something and are not confirmed (new, or changed since). */
+  unconfirmed() { return this.all().flatMap((m) => (m.error ? [] : m.entries.filter((e) => e.tier === 3 && !e.trusted).map((e) => ({ plugin: m.id, ...e })))); }
+
+  /** Confirms entries of a plugin (each `kind name` with the hash it has now). */
+  trust(id, keys) {
+    const m = this.read(id);
+    if (!m || m.error) throw new Error(m?.error || `No plugin "${id}" on this computer.`);
+    const t = this.readTrust(), mine = { ...(t.trusted[id] || {}) };
+    for (const e of m.entries) if (e.tier === 3 && keys.includes(`${e.kind} ${e.name}`)) mine[`${e.kind} ${e.name}`] = e.hash;
+    // a confirmation of an entry the plugin no longer has goes
+    for (const k of Object.keys(mine)) if (!m.entries.some((e) => `${e.kind} ${e.name}` === k)) delete mine[k];
+    t.trusted[id] = mine;
+    this.writeTrust(t);
+  }
+  setSecret(id, server, header, value) {
+    const t = this.readTrust();
+    t.secrets[id] ??= {}; t.secrets[id][server] ??= {};
+    if (value) t.secrets[id][server][header] = String(value).slice(0, 4000); else delete t.secrets[id][server][header];
+    this.writeTrust(t);
+  }
+  /** Installs a plugin's folder (or one manifest file) here, replacing the one with its id. Nothing is confirmed. */
+  install(src, raw) {
+    const m = readManifest(raw, src || this.dir);
+    if (m.error) throw new Error(m.error);
+    const dest = join(this.dir, m.id);
+    mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    rmSync(dest, { recursive: true, force: true });
+    if (src) cpSync(src, dest, { recursive: true, filter: (p) => !/[\\/](node_modules|\.git)([\\/]|$)/.test(p) });
+    else { mkdirSync(dest, { recursive: true }); writeFileSync(join(dest, MANIFEST_FILE), JSON.stringify(raw, null, 2) + '\n'); }
+    return this.read(m.id);
+  }
+  remove(id) {
+    if (!ID.test(String(id)) || !existsSync(join(this.dir, id))) return false;
+    rmSync(join(this.dir, id), { recursive: true, force: true });
+    const t = this.readTrust(); delete t.trusted[id]; delete t.secrets[id]; this.writeTrust(t);
+    return true;
+  }
+
+  /**
+   * The tool servers of the plugins for one agent's new sessions, as ACP's `mcpServers` takes them: the confirmed
+   * command servers installed here, and the remote servers (installed here, or on the account: `remote`, from the hub).
+   * `off`: "<plugin> <kind> <name>" switched off for this agent on the page. A remote server whose headers have no value
+   * set here is left out (its values are only ever kept on this computer).
+   */
+  mcpServers({ off = [], remote = [], caps = {} } = {}) {
+    const out = [], t = this.readTrust(), skip = new Set(off);
+    const header = (plugin, name, hs) => { const v = t.secrets[plugin]?.[name] || {}; const got = hs.map((h) => ({ name: h, value: v[h] })); return got.every((h) => typeof h.value === 'string' && h.value) ? got : null; };
+    const pushRemote = (plugin, e) => {
+      if (skip.has(`${plugin} mcpServers ${e.name}`) || out.some((s) => s.name === prefixed(plugin, e.name))) return;
+      if (!caps?.mcpCapabilities?.[e.type === 'sse' ? 'sse' : 'http']) return;
+      const headers = header(plugin, e.name, e.headers || []);
+      if (headers) out.push({ type: e.type === 'sse' ? 'sse' : 'http', name: prefixed(plugin, e.name), url: e.url, headers });
+    };
+    for (const m of this.all()) {
+      if (m.error) continue;
+      for (const e of m.entries) {
+        if (e.kind !== 'mcpServers') continue;
+        if (e.tier === 2) { pushRemote(m.id, e); continue; }
+        if (!e.trusted || skip.has(`${m.id} mcpServers ${e.name}`)) continue;
+        out.push({ name: prefixed(m.id, e.name), command: e.run.command, args: e.run.args, env: e.run.env });
+      }
+    }
+    for (const r of Array.isArray(remote) ? remote : []) {
+      if (!isObj(r) || !ID.test(String(r.plugin)) || !ENTRY.test(String(r.name))) continue;
+      let url = null; try { const u = new URL(String(r.url)); if (u.protocol === 'https:' && !u.username && !u.password) url = u.href; } catch { /* not one */ }
+      if (url) pushRemote(r.plugin, { name: r.name, url, type: r.type, headers: strings(r.headers).filter((h) => /^[A-Za-z0-9-]{1,80}$/.test(h)) });
+    }
+    return out.slice(0, 16);
+  }
+  /** Confirmed agent commands, by id "plugin:<plugin>.<agent>". */
+  agents() {
+    return this.all().flatMap((m) => (m.error ? [] : m.entries.filter((e) => e.kind === 'agents' && e.trusted).map((e) => ({ id: `plugin:${m.id}.${e.name}`, name: e.title || e.name, plugin: m.id, run: e.run }))));
+  }
+  /** Confirmed hooks for an event. */
+  hooks(event, off = []) {
+    const skip = new Set(off);
+    return this.all().flatMap((m) => (m.error ? [] : m.entries.filter((e) => e.kind === 'hooks' && e.trusted && e.on === event && !skip.has(`${m.id} hooks ${e.name}`)).map((e) => ({ plugin: m.id, pluginName: m.name, ...e }))));
+  }
+  /** What this computer tells the hub: each plugin's manifest without anything it runs, and which entries are confirmed. */
+  report() {
+    return this.all().filter((m) => !m.error).slice(0, 30).map((m) => ({ manifest: publicManifest(m), confirmed: m.entries.filter((e) => e.tier === 3 && e.trusted).map((e) => `${e.kind} ${e.name}`) }));
+  }
+}
+
+// ----- the terminal -------------------------------------------------------------------------------------------------
+/** Reads one line from the terminal (or whatever stdin is): lines that came in together wait for the next question. */
+let inBuf = '', inEnded = false;
+function ask(q) {
+  process.stdout.write(q);
+  return new Promise((res) => {
+    const take = () => { const i = inBuf.indexOf('\n'); if (i < 0 && !inEnded) return false; const line = i < 0 ? inBuf : inBuf.slice(0, i); inBuf = i < 0 ? '' : inBuf.slice(i + 1); res(line.trim()); return true; };
+    if (take()) return;
+    const on = (d) => { inBuf += d; if (take()) { process.stdin.off('data', on); process.stdin.off('end', end); process.stdin.pause(); } };
+    const end = () => { inEnded = true; process.stdin.off('data', on); take(); };
+    process.stdin.setEncoding('utf8'); process.stdin.on('data', on); process.stdin.once('end', end); process.stdin.resume();
+  });
+}
+const showRun = (e) => [e.run.command, ...e.run.args].map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ');
+
+/** Asks about each unconfirmed entry of a plugin, one at a time; confirms those answered "y". */
+async function confirmEntries(lp, m, say) {
+  const todo = m.entries.filter((e) => e.tier === 3 && !e.trusted);
+  if (!todo.length) { say('  Nothing in it runs on this computer, or all of it is confirmed already.'); return []; }
+  say(`  ${m.name} wants to run ${todo.length === 1 ? 'this command' : 'these commands'} on this computer:`);
+  const yes = [];
+  for (const e of todo) {
+    say('');
+    say(`  ${e.kind === 'mcpServers' ? 'Tool server' : e.kind === 'agents' ? 'Agent' : `Hook (on ${e.on})`} "${e.name}"`);
+    say(`    runs     ${showRun(e)}`);
+    say(`    in       ${e.run.cwd}`);
+    if (e.run.env.length) say(`    with     ${e.run.env.map((x) => x.name + '=…').join(' ')}`);
+    const a = (await ask('    Allow it? [y/N] ')).toLowerCase();
+    if (a === 'y' || a === 'yes') yes.push(`${e.kind} ${e.name}`);
+  }
+  if (yes.length) lp.trust(m.id, yes);
+  say('');
+  say(`  Confirmed ${yes.length} of ${todo.length}. ${yes.length < todo.length ? `Run "plugin trust ${m.id}" to be asked again.` : ''}`);
+  return yes;
+}
+
+/**
+ * `hearthcade-acp plugin add <folder | manifest file | https link>`, `plugin list`, `plugin trust <id>`,
+ * `plugin remove <id>`, `plugin secret <id> <server> <Header>`. Returns the exit code.
+ */
+export async function pluginCli(argv, { say = console.log, home, fetchImpl = fetch } = {}) {
+  const lp = new LocalPlugins(home ? { home } : {});
+  const [op, ...rest] = argv;
+  if (op === 'add') {
+    const src = rest[0];
+    if (!src) { say('Usage: plugin add <folder | hearthcade-plugin.json | https://…>'); return 2; }
+    let raw, folder = null;
+    if (/^https:\/\//i.test(src)) {
+      const r = await fetchImpl(src, { redirect: 'follow' });
+      if (!r.ok) { say(`Could not download ${src} (${r.status}).`); return 1; }
+      const text = await r.text();
+      if (text.length > MAX_MANIFEST) { say('That plugin file is larger than 256 KB.'); return 1; }
+      try { raw = JSON.parse(text); } catch { say('That link is not a plugin file.'); return 1; }
+    } else {
+      const p = resolve(src);
+      if (!existsSync(p)) { say(`${p} does not exist.`); return 1; }
+      // a folder is copied whole (its scripts with it); a single file is the manifest alone
+      if (statSync(p).isDirectory()) folder = p;
+      const f = folder ? join(p, MANIFEST_FILE) : p;
+      try { raw = JSON.parse(readFileSync(f, 'utf8')); } catch { say(`${f} is not a plugin file.`); return 1; }
+    }
+    let m;
+    try { m = lp.install(folder, raw); } catch (e) { say(String(e.message || e)); return 1; }
+    say(`  Installed ${m.name} ${m.version} in ${join(lp.dir, m.id)}`);
+    for (const p of m.problems) say(`  note: ${p}`);
+    const t = lp.all().find((x) => x.id === m.id);
+    await confirmEntries(lp, t, say);
+    say('  It shows in the workbench the next time an agent starts on this computer.');
+    return 0;
+  }
+  if (op === 'trust') {
+    const m = lp.all().find((x) => x.id === rest[0]);
+    if (!m) { say(`No plugin "${rest[0] || ''}" on this computer. "plugin list" shows them.`); return 1; }
+    if (m.error) { say(m.error); return 1; }
+    await confirmEntries(lp, m, say);
+    return 0;
+  }
+  if (op === 'remove') { const ok = lp.remove(rest[0]); say(ok ? `  Removed ${rest[0]} and what was confirmed of it.` : `No plugin "${rest[0] || ''}" on this computer.`); return ok ? 0 : 1; }
+  if (op === 'secret') {
+    const [id, server, header] = rest;
+    if (!id || !server || !header) { say('Usage: plugin secret <plugin> <server> <Header>'); return 2; }
+    const v = await ask(`  Value of ${header} for ${id} ${server} (empty removes it): `);
+    lp.setSecret(id, server, header, v);
+    say('  Kept on this computer only.');
+    return 0;
+  }
+  if (op === 'list' || !op) {
+    const all = lp.all();
+    if (!all.length) { say(`  No plugins in ${lp.dir}.`); return 0; }
+    for (const m of all) {
+      if (m.error) { say(`  ${m.id}: ${m.error}`); continue; }
+      say(`  ${m.name} ${m.version} (${m.id})`);
+      for (const e of m.entries) say(`    ${e.tier === 3 ? (e.trusted ? '✓' : '✗ not confirmed') : '·'} ${e.kind} ${e.name}${e.tier === 3 ? '  ' + showRun(e) : e.url ? '  ' + e.url : ''}`);
+    }
+    return 0;
+  }
+  say('Usage: plugin add <folder|file|https link> | list | trust <id> | remove <id> | secret <id> <server> <Header>');
+  return 2;
+}
