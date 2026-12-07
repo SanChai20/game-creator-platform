@@ -110,7 +110,7 @@ export function TeamSettings({ team, onClose }: { team: Team; onClose: () => voi
   };
   return (
     <div className="stack l wb-team-set">
-      <p className="mute">{t('The agents in this folder work as one team. The lead plans the work and hands tasks to the others; you talk to the lead, approve the members\' requests, and can step in on any of them.', '这个文件夹里的智能体组成一个团队。主导负责规划并把任务分给其他成员；你与主导对话，审批成员的请求，也可以随时直接介入任意成员。')}</p>
+      <p className="mute">{t('The agents in this workspace work as one team. The lead plans the work and hands tasks to the others; you talk to the lead, approve the members\' requests, and can step in on any of them.', '这个工作区里的智能体组成一个团队。主导负责规划并把任务分给其他成员；你与主导对话，审批成员的请求，也可以随时直接介入任意成员。')}</p>
 
       <section className="stack">
         <h3 className="wb-set-h">{t('Members', '成员')}</h3>

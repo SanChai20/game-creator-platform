@@ -422,3 +422,10 @@ conversation's place, and closes again. Design: the Claude Doc "插件前端框�
   `dim`, `btn-primary`, `pill`, plain controls), with crisp corners and no accent bars.
 - **Known gap for later steps.** A sandboxed frame can still navigate itself. Before any data permission (`ui:team`,
   `ui:transcript`, `ui:files`) hands it the creator's data, that data has to count as able to leave.
+
+## Workspaces (2026-12-07)
+
+The workbench calls the folder an agent works in a **workspace** (工作区). The File menu's entry is "Open a workspace"
+(打开工作区). A plugin's own setting for one place is per workspace. Real folders keep their name: a plugin's folder,
+the folders a member may write in, the file browser, and the folder a terminal command runs in. In code and in the
+hub's data it is still a `place` (`<link>|<folder>`).

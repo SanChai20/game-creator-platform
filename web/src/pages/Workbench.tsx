@@ -251,7 +251,7 @@ function PairApproval({ code, onDone }: { code: string; onDone: () => void }) {
         <dl className="wb-kv">
           <dt>{t('Computer', '电脑')}</dt><dd>{p.host}{p.os ? <span className="dim"> · {p.os}</span> : null}</dd>
           {p.agent !== 'Workbench' && <><dt>{t('Agent', '智能体')}</dt><dd>{p.agent}</dd></>}
-          {p.cwd && <><dt>{t('Folder', '文件夹')}</dt><dd className="mono clip">{p.cwd}</dd></>}
+          {p.cwd && <><dt>{t('Workspace', '工作区')}</dt><dd className="mono clip">{p.cwd}</dd></>}
           {p.from && <><dt>{t('Requested from', '请求来源')}</dt><dd>{p.from}</dd></>}
         </dl>
         {p.elsewhere && <Notice tone="bad" title={t('This request comes from another country than you', '此请求来自与你不同的国家')}>{t('If you did not just run the command yourself, decline it.', '如果这不是你刚刚运行的命令，请拒绝。')}</Notice>}
@@ -453,7 +453,7 @@ function IdleBench({ ov, ovError, conn, starters, pair, accountEmail, onPairDone
                 <Card className="wb-idle-card">
                   <div className="wb-idle-body">
                     <div className="wb-idle-head">
-                      <h1 className="wb-idle-h">{t('Connect a local game folder', '连接你的本地游戏目录')}</h1>
+                      <h1 className="wb-idle-h">{t('Connect a local game workspace', '连接你的本地游戏目录')}</h1>
                       <p className="wb-idle-sub">{t('Run this once in your game folder. Connected agents appear on the left.', '在游戏项目目录中运行一次下方命令，连接后智能体将出现在左侧。')}</p>
                     </div>
                     <StartCommand compact origin={ov?.server ?? location.origin} accountEmail={accountEmail} />
@@ -468,7 +468,7 @@ function IdleBench({ ov, ovError, conn, starters, pair, accountEmail, onPairDone
         {sideOpen && <div className="wb-scrim" onClick={() => setSideOpen(false)} aria-hidden="true" />}
 
         {folderOpen && (
-          <SidePanel title={t('Add a folder or computer', '添加文件夹或电脑')} onClose={() => setFolderOpen(false)}>
+          <SidePanel title={t('Open a workspace or add a computer', '打开工作区或添加电脑')} onClose={() => setFolderOpen(false)}>
             <div className="stack">
               <p className="mute fs-sm">{t('Run this command inside any game directory on your computer to attach it to the Workbench.', '在电脑任意游戏目录中运行此命令，即可将该工作区接入工作台。')}</p>
               {ov ? <><StartCommand origin={ov.server} /><Machines ov={ov} reload={reloadOv} /></> : <StartCommand origin={location.origin} />}
@@ -524,7 +524,7 @@ function StartFirst({ starters }: { starters: BridgeState[] }) {
         <div className="wb-first-step"><span className="wb-first-n done">✓</span><div className="stack s grow">
           <h2>{t('Your computer is ready', '你的电脑已就绪')}</h2>
           {starters.length > 1
-            ? <select className="input" value={tb.info.id} onChange={(e) => setTarget(e.target.value)} aria-label={t('Computer and folder', '电脑和文件夹')}>
+            ? <select className="input" value={tb.info.id} onChange={(e) => setTarget(e.target.value)} aria-label={t('Computer and workspace', '电脑和工作区')}>
                 {starters.map((x) => <option key={x.info.id} value={x.info.id}>{x.info.host} · {x.info.cwd}</option>)}
               </select>
             : <p className="mute">{t('Workspace', '工作区')}: <span className="mono">{tb.info.cwd}</span> <span className="dim">· {tb.info.host}</span></p>}
@@ -532,7 +532,7 @@ function StartFirst({ starters }: { starters: BridgeState[] }) {
         </div></div>
         <div className="wb-first-step"><span className="wb-first-n">2</span><div className="stack s grow">
           <h2>{t('Pick an agent to start', '选择要启动的智能体')}</h2>
-          <p className="mute">{t('It works in that folder with your files. Add more agents later and they work as a team.', '它会在该文件夹中使用你的文件工作。之后可以添加更多智能体，它们会组成团队协作。')}</p>
+          <p className="mute">{t('It works in that workspace with your files. Add more agents later and they work as a team.', '它会在该工作区中使用你的文件工作。之后可以添加更多智能体，它们会组成团队协作。')}</p>
         </div></div>
         <AgentSelect value={agent} onChange={(id) => { setAgent(id); setErr(''); setSent(''); }} />
         {agent === 'custom'
@@ -723,7 +723,7 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
   const grouped = teams.filter((x) => x.members.length >= 2 && x.members.some((m) => m.online && m.bridge && bridges.some((y) => y.info.id === m.bridge)));
   const otherAsks = bridges.filter((x) => x !== b && x.asks.size).length;
   // "Add" sits on the Members header of a team, or in the panel's head while there is no team yet
-  const addIn = (at: BridgeState | undefined) => <button className="btn btn-sm btn-ghost wb-side-btn" data-opens-panel onClick={() => { setTeamSet(null); setTplAt(null); setAddFolder(false); setDrawer(false); setAddAt(at?.info.id || null); setAdding((v) => !v || addAt !== (at?.info.id || null)); }} aria-expanded={adding && addAt === (at?.info.id || null)} title={t('Start an agent in this folder', '在这个文件夹中启动智能体')}>{t('Add', '添加')}</button>;
+  const addIn = (at: BridgeState | undefined) => <button className="btn btn-sm btn-ghost wb-side-btn" data-opens-panel onClick={() => { setTeamSet(null); setTplAt(null); setAddFolder(false); setDrawer(false); setAddAt(at?.info.id || null); setAdding((v) => !v || addAt !== (at?.info.id || null)); }} aria-expanded={adding && addAt === (at?.info.id || null)} title={t('Start an agent in this workspace', '在这个工作区中启动智能体')}>{t('Add', '添加')}</button>;
   // the folders the workbench runs in: each one a group as soon as it connects, with or without agents yet
   type Folder = { at: BridgeState; launcher?: BridgeState; agents: BridgeState[]; team?: Team; place: string };
   const folders: Folder[] = [];
@@ -775,13 +775,13 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
             return (
               <div key={gkey} className={`wb-group${folded ? ' folded' : ''}`} role="group" aria-label={t('Agents in {folder}', '{folder} 中的智能体', { folder: base(folder) })}>
                 <div className="wb-group-h">
-                  <button type="button" className="wb-group-name clip" aria-expanded={!folded} onClick={() => setGroupFold(gkey, !groupFolds[gkey])} title={`${f.at.info.host || ''} · ${folder}\n${folded ? t('Show the agents in this folder', '展开这个文件夹的智能体') : t('Fold this folder', '折叠这个文件夹')}`}>
+                  <button type="button" className="wb-group-name clip" aria-expanded={!folded} onClick={() => setGroupFold(gkey, !groupFolds[gkey])} title={`${f.at.info.host || ''} · ${folder}\n${folded ? t('Show the agents in this workspace', '展开这个工作区的智能体') : t('Fold this workspace', '折叠这个工作区')}`}>
                     <svg className={`wb-group-chev${folded ? '' : ' open'}`} viewBox="0 0 10 10" aria-hidden="true"><path d="M3.5 2 7 5l-3.5 3" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg><span className="clip">{base(folder)}</span>{manyHosts && <small className="dim clip wb-group-host">· {f.at.info.host}</small>}
                     {folded && <small className="dim wb-group-n">· {f.agents.length}</small>}{folded && asking && <span className="wb-dot pulse" aria-label={t('An agent here needs you', '这里有智能体需要你处理')} />}
                   </button>
                   {f.launcher && addIn(f.launcher)}
                   {teamHere && <button className="wb-ico" data-opens-panel onClick={openTpl} aria-expanded={tplAt === f.place} title={t('Team templates: save this team, or set it up from a saved one', '团队模板：保存这个团队，或用已保存的模板配置')} aria-label={t('Team templates', '团队模板')}><TemplateIcon /></button>}
-                  {team && <button className="wb-ico" data-opens-panel onClick={() => { setAdding(false); setAddFolder(false); setTplAt(null); setDrawer(false); setTeamSet((v) => (v === team.place ? null : team.place)); }} title={t('Team settings: limits and folders', '团队设置：护栏与文件夹')} aria-label={t('Team settings', '团队设置')}><GearIcon /></button>}
+                  {team && <button className="wb-ico" data-opens-panel onClick={() => { setAdding(false); setAddFolder(false); setTplAt(null); setDrawer(false); setTeamSet((v) => (v === team.place ? null : team.place)); }} title={t('Team settings: limits and workspaces', '团队设置：护栏与工作区')} aria-label={t('Team settings', '团队设置')}><GearIcon /></button>}
                 </div>
                 {lead && <div className="wb-mh">{t('Lead', '主导')}</div>}
                 {lead && row(lead, team!)}
@@ -789,7 +789,7 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
                 {rows.filter((m) => m !== lead).map((m) => row(m, team!))}
                 {loose.map((x) => { const own = teamOf(teams, x); return <AgentRow key={x.info.id} x={x} team={own?.team} m={own?.me} on={x === b} onClick={() => choose(x.info.id)} where={`${x.info.host} · ${base(x.info.cwd || x.cwd || '')}`} />; })}
                 {!team && f.agents.length === 1 && f.agents[0].status === 'ready' && leadOf(teams, f.agents[0]) && <RecruitEmptyRow ok={canRecruit(f.agents[0])} onClick={() => askRecruit({ bridge: f.agents[0].info.id, place: leadOf(teams, f.agents[0])!.team.place, source: 'side_list' })} />}
-                {!f.agents.length && <p className="wb-group-note">{t('No agents here yet: Add starts one in this folder.', '这里还没有智能体：点“添加”在这个文件夹中启动一个。')}</p>}
+                {!f.agents.length && <p className="wb-group-note">{t('No agents here yet: Add starts one in this workspace.', '这里还没有智能体：点“添加”在这个工作区中启动一个。')}</p>}
                 {team && !team.active && <p className="wb-group-note">{idleReason(team)}</p>}
                 {starts.get(f.place) && !starts.get(f.place)!.done && <p className="wb-group-note" role="status">{startLine(starts.get(f.place)!)}</p>}
                 {teamHere && fresh && templates.length > 0 && tplAt !== f.place && <p className="wb-group-note"><button className="linkish" data-opens-panel onClick={openTpl}>{t('Set up from a saved team', '用已保存的团队配置')}</button></p>}
@@ -839,7 +839,7 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
         );
       })()}
       {addFolder && (
-        <SidePanel title={t('Add a folder or computer', '添加文件夹或电脑')} onClose={() => setAddFolder(false)}>
+        <SidePanel title={t('Open a workspace or add a computer', '打开工作区或添加电脑')} onClose={() => setAddFolder(false)}>
           <div className="stack l">
             <p className="mute">{t('Open a terminal in the folder (on this computer or another one) and run the command for its system. The folder shows up in the list on the left as soon as it connects; then Add on it starts agents there.', '在那个文件夹中打开终端（这台电脑或另一台都可以），运行对应系统的命令。连接后，这个文件夹会立刻出现在左侧列表中，再点它的“添加”即可在那里启动智能体。')}</p>
             {ov ? <><StartCommand origin={ov.server} /><Machines ov={ov} reload={reloadOv} /></>
@@ -1004,7 +1004,7 @@ function AddAgent({ ov, bridges, starters, current, onStarted, onFolder }: { ov:
         <div className="grow stack s">
           <span className="fs-sm dim">{t('Starts on', '启动位置')}</span>
           {targets.length > 1
-            ? <select className="input" value={tb.info.id} onChange={(e) => setTarget(e.target.value)} aria-label={t('Computer and folder', '电脑和文件夹')}>
+            ? <select className="input" value={tb.info.id} onChange={(e) => setTarget(e.target.value)} aria-label={t('Computer and workspace', '电脑和工作区')}>
                 {targets.map((x) => <option key={x.info.id} value={x.info.id}>{x.info.host} · {x.info.cwd}</option>)}
               </select>
             : <span><b>{tb.info.host}</b> · <span className="mono">{tb.info.cwd}</span></span>}
@@ -1021,9 +1021,9 @@ function AddAgent({ ov, bridges, starters, current, onStarted, onFolder }: { ov:
         {startsHow(a)}{' '}
         {tb.info.starter
           ? t('It stops when the workbench in that terminal stops (Ctrl+C).', '当该终端中的工作台停止时（Ctrl+C），它也会停止。')
-          : t('It stops when the first agent in that folder stops.', '该文件夹中的第一个智能体停止时，它也会停止。')}
+          : t('It stops when the first agent in that workspace stops.', '该工作区中的第一个智能体停止时，它也会停止。')}
       </p>
-      <p className="dim fs-sm">{t('Another folder or computer?', '其他文件夹或电脑？')} <button className="linkish" onClick={onFolder}>{t('Add a folder', '添加文件夹')}</button></p>
+      <p className="dim fs-sm">{t('Another workspace or computer?', '其他工作区或电脑？')} <button className="linkish" onClick={onFolder}>{t('Open a workspace', '打开工作区')}</button></p>
     </div>
   );
 }
@@ -1148,7 +1148,7 @@ function MenuBar(props: Parameters<typeof MenuBarIn>[0]) { return props.b ? <Men
 function MenuBarOf(props: Parameters<typeof MenuBarIn>[0] & { b: BridgeState }) { const mcpOn = useFeature(placeOf(props.b), 'mcp'), plugins = usePluginMenus(placeOf(props.b)); return <MenuBarIn {...props} mcpOn={mcpOn} plugins={plugins} />; }
 function MenuBarIn({ plugins = [], otherAsks = 0, mcpOn = false, b, addFolder, onAddFolder, sideShown, onSide, railShown, onRail, previewShown, onPreview }: { plugins?: ReturnType<typeof usePluginMenus>; otherAsks?: number; mcpOn?: boolean; b?: BridgeState; addFolder?: boolean; onAddFolder?: () => void; sideShown?: boolean; onSide?: () => void; railShown?: boolean | null; onRail?: () => void; previewShown?: boolean | null; onPreview?: () => void }) {
   const file: MenuItem[] = [
-    ...(onAddFolder ? [{ label: t('Add folder', '添加文件夹'), hint: t('Work in another folder, or on another computer', '在另一个文件夹或另一台电脑上工作'), checked: addFolder, run: onAddFolder }] : []),
+    ...(onAddFolder ? [{ label: t('Open a workspace', '打开工作区'), hint: t('Work in another workspace, or on another computer', '在另一个工作区或另一台电脑上工作'), checked: addFolder, run: onAddFolder }] : []),
   ];
   const view: MenuItem[] = [
     ...(previewShown != null && onPreview ? [{ label: t('Preview', '预览'), checked: previewShown, run: onPreview }] : []),
@@ -1477,7 +1477,7 @@ function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onS
 
         {/* one row: the session's title, then who works here and in which folder (the whole path on hover) */}
         <div className="grow row s wb-title-row">
-          <b className="clip wb-title">{title}</b>{devOn && <span title={t('Temporary plugins: the plugins in .hearthcade/plugins run here as they are, in this folder only. Turn it off in Plugins.', '临时插件：.hearthcade/plugins 里的插件在这里按原样运行，只在本文件夹生效。可在“插件”中关闭。')}><Badge tone="warn" dot={false}>{t('Temporary plugins', '临时插件')}</Badge></span>}
+          <b className="clip wb-title">{title}</b>{devOn && <span title={t('Temporary plugins: the plugins in .hearthcade/plugins run here as they are, in this workspace only. Turn it off in Plugins.', '临时插件：.hearthcade/plugins 里的插件在这里按原样运行，只在本工作区生效。可在“插件”中关闭。')}><Badge tone="warn" dot={false}>{t('Temporary plugins', '临时插件')}</Badge></span>}
           <small className="dim clip wb-title-sub" title={`${agentTitle(b)}${b.init?.agentInfo?.version ? ` ${b.init.agentInfo.version}` : ''} · ${b.info.cwd || b.cwd}`}>{tm?.role === 'lead' ? `${t('Leads the team', '团队主导')} · ` : tm?.role === 'member' ? `${t('Works for {lead}', '为 {lead} 工作', { lead: memberName(tm.lead) })} · ` : ''}{tm?.me.name ? `${tm.me.name} · ` : ''}{agentTitle(b)} · {base(b.info.cwd || b.cwd || '')}</small>
         </div>
         <div className="wb-prefs wb-top-prefs"><LangPicker short portal /><ThemeSwitch /></div>
@@ -1606,7 +1606,7 @@ function AuthCard({ b, detail, onDone }: { b: BridgeState; detail: string; onDon
 
 const SUGGEST = () => [
   t('Make a small web game about a lighthouse keeper catching falling stars, deploy a preview and show me.', '做一款关于灯塔守护者接住坠落星星的网页小游戏，部署预览并给我看看。'),
-  t('Deploy a preview of the game in this folder and fix whatever verification reports.', '为这个文件夹里的游戏部署预览，并修复验证报告中的问题。'),
+  t('Deploy a preview of the game in this workspace and fix whatever verification reports.', '为这个工作区里的游戏部署预览，并修复验证报告中的问题。'),
   t('Check my game against the HearthCade game standards and list what to fix.', '按照 HearthCade 游戏标准检查我的游戏，列出需要修复的地方。'),
 ];
 /** Whether the page is still getting this session's history from the bridge (after a load or a reconnect). */
@@ -2352,7 +2352,7 @@ function CenterPage({ page, b, onClose }: { page: WbPage; b: BridgeState; onClos
       </header>
       <div className={`wb-page-b${pv?.ui ? ' is-frame' : ''}`}>
         {page === 'plugins' && <PluginManager place={place} folder={base(b.info.cwd || b.cwd || '')} b={b} />}
-        {page === 'mcp' && (mcpOn ? <McpPage b={b} plugins={plgMcp} /> : <p className="dim">{t('The MCP plugin is off in this folder.', 'MCP 插件在这个文件夹里已关闭。')}</p>)}
+        {page === 'mcp' && (mcpOn ? <McpPage b={b} plugins={plgMcp} /> : <p className="dim">{t('The MCP plugin is off in this workspace.', 'MCP 插件在这个工作区里已关闭。')}</p>)}
         {page === 'devices' && <p className="wb-page-text">{DEVICES_TEXT()}</p>}
         {page.startsWith('view:') && (pv?.ui ? <PluginFrame b={b.info.id} v={pv} onClose={onClose} /> : pv ? <SideViewBody b={b.info.id} v={pv} rev="" onAction={(text) => { onClose(); putInComposer(text); }} /> : <p className="dim">{t('This plugin page is not on here.', '这里没有启用这个插件页面。')}</p>)}
       </div>
@@ -2399,7 +2399,7 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
           <dt>{t('Agent', '智能体')}</dt><dd className="clip" title={agentTitle(b)}>{agentTitle(b)}{b.init?.agentInfo?.version ? ` ${b.init.agentInfo.version}` : ''}</dd>
           {tm && <><dt>{t('Role', '角色')}</dt><dd className="clip" title={tm.me.role || undefined}>{tm.role === 'lead' ? t('Lead', '主导') : tm.role === 'member' ? t('Works for {lead}', '为 {lead} 工作', { lead: memberName(tm.lead) }) : t('On its own', '独立工作')}{tm.me.role ? ` · ${tm.me.role}` : ''}</dd></>}
           <dt>{t('Computer', '电脑')}</dt><dd className="clip" title={b.info.host}>{b.info.host}</dd>
-          <dt>{t('Folder', '文件夹')}</dt><dd className="wb-env-dir">{filesOn ? <button type="button" className="wb-env-open mono clip" onClick={() => openFile(b, '')} title={t('Browse the files in this folder', '浏览这个文件夹里的文件')}>{b.info.cwd}</button> : <span className="mono clip" title={b.info.cwd}>{b.info.cwd}</span>}<CopyIcon text={b.info.cwd || ''} label={t('Copy the folder path', '复制文件夹路径')} /></dd>
+          <dt>{t('Workspace', '工作区')}</dt><dd className="wb-env-dir">{filesOn ? <button type="button" className="wb-env-open mono clip" onClick={() => openFile(b, '')} title={t('Browse the files in this folder', '浏览这个文件夹里的文件')}>{b.info.cwd}</button> : <span className="mono clip" title={b.info.cwd}>{b.info.cwd}</span>}<CopyIcon text={b.info.cwd || ''} label={t('Copy the folder path', '复制文件夹路径')} /></dd>
           {gamesOn && <><dt>{t('Tools', '工具')}</dt><dd>{b.mcp ? t('HearthCade connected', 'HearthCade 已连接') : t('HearthCade not connected', 'HearthCade 未连接')}</dd></>}
           <PluginEnvRows place={place} />
           <EnvViews b={b.info.id} place={place} rev={rev} />

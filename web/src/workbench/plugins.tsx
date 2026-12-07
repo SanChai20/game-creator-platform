@@ -27,9 +27,9 @@ const BUILTIN_TEXT = (): Record<string, string> => ({
   'hearthcade-files': t('Opens the files agents name from their folder: pictures under messages, file chips and links, and the folder browser.', '从智能体的文件夹里打开它们提到的文件：消息下的图片、文件标签和链接，以及文件夹浏览。'),
   'hearthcade-panel': t('The side panel on the right of the conversation: this session\'s plan, team, Environment and the sections other plugins add. Off, the workbench is the agent list and the conversation.', '对话右侧的侧边面板：本会话的计划、团队、环境，以及其他插件加进来的区块。关闭后，工作台只剩智能体列表和对话。'),
   'hearthcade-preview': t('The game preview beside the conversation: a pane on wide screens, a tab on narrow ones.', '对话旁边的游戏预览：宽屏时是一个窗格，窄屏时是一个标签页。'),
-  'hearthcade-mcp': t('Lets you manage each agent\'s MCP servers from the workbench: the MCP servers section in the side panel, the server list and editor, and signing in to servers. Off for a folder or your account, agents there get no servers from the workbench\'s list; what an agent is set up with on its own computer still applies.', '在工作台里管理每个智能体的 MCP 服务器：侧边面板里的「MCP 服务器」区块、服务器列表和编辑器，以及登录服务器。对某个文件夹或整个账户关闭后，那里的智能体不会从工作台的列表拿到服务器，智能体在自己电脑上的配置照常生效。'),
-  'hearthcade-plan': t('Shows the steps the agent plans and how far it is: the Plan section in the side panel and the plan bar above the conversation. Off for a folder or your account, the plan is not shown there.', '显示智能体计划的步骤和进度：侧边面板里的「计划」区块，以及对话上方的计划条。对某个文件夹或整个账户关闭后，那里不再显示计划。'),
-  'hearthcade-team': t('Agents in one folder work as a team: one leads, the others are members, with tasks, consults, the studio board, recruiting, team templates and the team panels. Off for a folder or your account, the agents there are flat: each one is used on its own.', '同一文件夹里的智能体组成团队：一个主导，其余是成员，带任务、讨论、工作室看板、招募、团队模板和团队面板。对某个文件夹或整个账户关闭后，那里的智能体平铺显示，各自独立使用。'),
+  'hearthcade-mcp': t('Lets you manage each agent\'s MCP servers from the workbench: the MCP servers section in the side panel, the server list and editor, and signing in to servers. Off for a workspace or your account, agents there get no servers from the workbench\'s list; what an agent is set up with on its own computer still applies.', '在工作台里管理每个智能体的 MCP 服务器：侧边面板里的「MCP 服务器」区块、服务器列表和编辑器，以及登录服务器。对某个工作区或整个账户关闭后，那里的智能体不会从工作台的列表拿到服务器，智能体在自己电脑上的配置照常生效。'),
+  'hearthcade-plan': t('Shows the steps the agent plans and how far it is: the Plan section in the side panel and the plan bar above the conversation. Off for a workspace or your account, the plan is not shown there.', '显示智能体计划的步骤和进度：侧边面板里的「计划」区块，以及对话上方的计划条。对某个工作区或整个账户关闭后，那里不再显示计划。'),
+  'hearthcade-team': t('Agents in one workspace work as a team: one leads, the others are members, with tasks, consults, the studio board, recruiting, team templates and the team panels. Off for a workspace or your account, the agents there are flat: each one is used on its own.', '同一工作区里的智能体组成团队：一个主导，其余是成员，带任务、讨论、工作室看板、招募、团队模板和团队面板。对某个工作区或整个账户关闭后，那里的智能体平铺显示，各自独立使用。'),
   'hearthcade-studio': t('The roles of a small game studio to start a member from: a producer for the lead, and a programmer, artist, game designer, sound designer, writer, tester and code reviewer.', '小型游戏工作室的角色，成员可以从中选一个作为起点：给主导的制作人，以及玩法程序、美术、数值策划、音效、文案、测试和代码审查。'),
   'hearthcade-publishing': t('How to get a game ready for the store: guidance the agents get when they start, a release checklist for the board, and slash commands to check before publishing and to deploy a preview.', '如何让游戏准备好上架：智能体启动时收到的发布指引、可放到看板上的发布验收清单，以及“发布前检查”和“部署预览”两个斜杠命令。'),
   'hearthcade-themes': t('Extra colour themes for the workbench, each with day and night colours. They change colours only, and the one you pick follows your account; the default look stays as it is.', '工作台的额外配色，每套都有白天和夜间两种颜色。只改颜色，选中的配色跟随账户；默认外观保持不变。'),
@@ -64,7 +64,7 @@ const KIND_TEXT = (): Record<string, string> => ({
 });
 const FEATURE_TEXT = (): Record<string, [string, string]> => ({
   games: [t('HearthCade game tools', 'HearthCade 游戏工具'), t('The hearthcade tool server agents get, what they are told about it, and the game examples on a new session. Off, agents here work without HearthCade\'s tools.', '智能体拿到的 hearthcade 工具服务器、告诉它们的相关说明，以及新会话里的游戏示例。关闭后，这里的智能体不使用 HearthCade 的工具。')],
-  files: [t('Files in the agent\'s folder', '智能体文件夹里的文件'), t('Pictures under messages, opening the files and links agents name, and browsing the folder from Environment. Off, paths show as plain text and the agent\'s computer serves no files to the page.', '消息下的图片、打开智能体提到的文件和链接，以及从「环境」浏览文件夹。关闭后，路径显示为纯文本，智能体的电脑也不再向页面提供文件。')],
+  files: [t('Files in the agent\'s workspace', '智能体工作区里的文件'), t('Pictures under messages, opening the files and links agents name, and browsing the workspace from Environment. Off, paths show as plain text and the agent\'s computer serves no files to the page.', '消息下的图片、打开智能体提到的文件和链接，以及从「环境」浏览工作区。关闭后，路径显示为纯文本，智能体的电脑也不再向页面提供文件。')],
   preview: [t('Game preview', '游戏预览'), t('The Preview button above the conversation and the game preview pane.', '对话上方的「预览」按钮和游戏预览窗格。')],
   mcp: [t('MCP servers', 'MCP 服务器'), t('The MCP button at the bottom left, the server list and editor, and the servers agents get from it.', '左下角的 MCP 按钮、服务器列表和编辑器，以及智能体从中拿到的服务器。')],
   plan: [t('The agent\'s plan', '智能体的计划'), t('The Plan section in the side panel and the plan bar above the conversation.', '侧边面板里的「计划」区块和对话上方的计划条。')],
@@ -275,7 +275,7 @@ export function PluginManager({ place, folder, b }: { place: string | null; fold
         {group('on', t('On', '已启用'), on.length, on.map((p) => row(p, true)))}
         {group('off', t('Off', '已禁用'), off.length, off.map((p) => row(p, false)))}
         {known && !shown.length && !waiting.length && <p className="dim fs-sm wb-plg-empty">{q.trim() ? t('No plugin matches.', '没有匹配的插件。') : t('No plugins yet.', '还没有插件。')}</p>}
-        <p className="dim fs-xs wb-plg-foot">{t('Plugins belong to your account: a switch turns one on or off everywhere. To set one folder apart, open the plugin.', '插件属于账户：开关对所有地方生效。要让某个文件夹单独开启或关闭，请打开插件详情。')}</p>
+        <p className="dim fs-xs wb-plg-foot">{t('Plugins belong to your account: a switch turns one on or off everywhere. To set one workspace apart, open the plugin.', '插件属于账户：开关对所有地方生效。要让某个工作区单独开启或关闭，请打开插件详情。')}</p>
       </>}
     </div>
   );
@@ -336,8 +336,8 @@ function DevModeRow({ place, folder }: { place: string; folder: string }) {
       <div className="grow stack">
         <span className="wb-plg-row-t"><b>{t('Temporary plugins', '临时插件')}</b>{on && <Badge tone="warn" dot={false}>{t('On', '已开启')}</Badge>}</span>
         <span className="wb-plg-row-s">{on
-          ? t('The plugins in {folder}/.hearthcade/plugins run here as they are and reload on each change, without asking. They are only in this folder: open one and install it to have it everywhere.', '{folder}/.hearthcade/plugins 里的插件在这里按原样运行，每次修改自动重新加载，不再逐次确认。它们只在本文件夹生效：打开一个并安装，就能在所有地方使用。', { folder })
-          : t('Try plugins before installing them: runs the plugins agents write in {folder}/.hearthcade/plugins as they are, in this folder only, until you turn it off or the agents stop. Agents can write and propose plugins without it.', '先试用再安装：在本文件夹中按原样运行智能体写在 {folder}/.hearthcade/plugins 里的插件，直到你关闭或智能体停止。不开它，智能体也能编写和提交插件。', { folder })}</span>
+          ? t('The plugins in {folder}/.hearthcade/plugins run here as they are and reload on each change, without asking. They are only in this workspace: open one and install it to have it everywhere.', '{folder}/.hearthcade/plugins 里的插件在这里按原样运行，每次修改自动重新加载，不再逐次确认。它们只在本工作区生效：打开一个并安装，就能在所有地方使用。', { folder })
+          : t('Try plugins before installing them: runs the plugins agents write in {folder}/.hearthcade/plugins as they are, in this workspace only, until you turn it off or the agents stop. Agents can write and propose plugins without it.', '先试用再安装：在本工作区中按原样运行智能体写在 {folder}/.hearthcade/plugins 里的插件，直到你关闭或智能体停止。不开它，智能体也能编写和提交插件。', { folder })}</span>
         {old && <span className="wb-mcp-warn fs-xs">{t('Needs the bridge 2.20.0 or later.', '需要桥接程序 2.20.0 或更高版本。')}</span>}
       </div>
       <Switch checked={on} onChange={(e) => setDevMode(place, e.target.checked)} aria-label={t('Temporary plugins', '临时插件')} />
@@ -378,7 +378,7 @@ function PluginDetail({ p, place, folder, b, busy, onBack, onToggle, onFolder }:
   const promote = async () => {
     if (!b) return;
     setPromoting(true);
-    try { await promotePlugin(b.info.id, p.id); toast(t('Proposed: confirm it under "To confirm" to install {name} for every folder.', '已提交：在「待确认」中确认后，{name} 就会安装到所有文件夹。', { name: p.name })); onBack(); }
+    try { await promotePlugin(b.info.id, p.id); toast(t('Proposed: confirm it under "To confirm" to install {name} for every workspace.', '已提交：在「待确认」中确认后，{name} 就会安装到所有工作区。', { name: p.name })); onBack(); }
     catch (e: any) { toast(e.message, true); }
     finally { setPromoting(false); }
   };
@@ -408,8 +408,8 @@ function PluginDetail({ p, place, folder, b, busy, onBack, onToggle, onFolder }:
       {p.source === 'dev' && b && (
         <Notice tone="info" title={t('Only in {folder} for now', '目前只在 {folder} 中可用', { folder })}>
           <div className="stack s">
-            <span className="fs-sm">{t('A temporary plugin runs only in the folder it is written in, while temporary plugins are on there. Install it to have it in every folder and session, and on your other computers (each asks you once).', '临时插件只在编写它的文件夹里、并且开启“临时插件”时运行。安装后，它会在所有文件夹和会话中可用，你的其他电脑也能用（每台会先问你一次）。')}</span>
-            <div><Button size="sm" variant="primary" disabled={promoting} onClick={() => void promote()}>{t('Install for every folder', '安装到所有文件夹')}</Button></div>
+            <span className="fs-sm">{t('A temporary plugin runs only in the workspace it is written in, while temporary plugins are on there. Install it to have it in every workspace and session, and on your other computers (each asks you once).', '临时插件只在编写它的工作区里、并且开启“临时插件”时运行。安装后，它会在所有工作区和会话中可用，你的其他电脑也能用（每台会先问你一次）。')}</span>
+            <div><Button size="sm" variant="primary" disabled={promoting} onClick={() => void promote()}>{t('Install for every workspace', '安装到所有工作区')}</Button></div>
           </div>
         </Notice>
       )}
@@ -965,7 +965,7 @@ export function ProposalCard({ p, compact = false }: { p: PluginProposal; compac
       <div className="row s">
         <Button size="sm" variant="primary" onClick={() => void go('approve')} disabled={!!busy}>{busy === 'approve' ? t('Installing…', '正在安装…') : p.installed ? t('Update', '更新') : t('Install', '安装')}</Button>
         <Button size="sm" variant="ghost" onClick={() => void go('reject')} disabled={!!busy}>{t('Turn down', '拒绝')}</Button>
-        <small className="dim">{t('A new one is on in this folder only; widen it in Plugins.', '新插件只在这个文件夹启用，可以在插件面板里扩大范围。')}</small>
+        <small className="dim">{t('A new one is on in this workspace only; widen it in Plugins.', '新插件只在这个工作区启用，可以在插件面板里扩大范围。')}</small>
       </div>
     </div>
   );
