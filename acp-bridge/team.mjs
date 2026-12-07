@@ -23,9 +23,10 @@ import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { availability } from './available.mjs';
 import { findAgent } from './registry.mjs';
+import { PLUGIN_GUIDE, readDraft, DRAFTS } from './plugins.mjs';
 
 export const TEAM_SERVER = 'workbench';
-export const TEAM_TOOL_NAMES = ['team_roster', 'team_consult', 'team_dispatch', 'team_wait', 'team_reply', 'team_review', 'team_cancel', 'team_board', 'team_candidates', 'team_recruit', 'task_ask_lead', 'task_progress', 'task_submit'];
+export const TEAM_TOOL_NAMES = ['team_roster', 'team_consult', 'team_dispatch', 'team_wait', 'team_reply', 'team_review', 'team_cancel', 'team_board', 'team_candidates', 'team_recruit', 'task_ask_lead', 'task_progress', 'task_submit', 'plugin_guide', 'plugin_validate', 'plugin_propose', 'plugin_status'];
 /** The roles a recruited member can start from (src/acp-recruit.ts PRESET_IDS), as the lead reads them. */
 export const RECRUIT_PRESETS = { programmer: 'gameplay code', artist: 'sprites, textures, icons and UI images', designer: 'levels, numbers and progression', sound: 'sound effects and music', writer: 'story, dialogue and store text', tester: 'plays and tests against the criteria; read-only', reviewer: 'reviews code changes; read-only' };
 const MAX_RECRUIT_ROWS = 8, MAX_SAME_AGENT = 4;
@@ -118,10 +119,19 @@ export const TEAM_TOOLS = [
       files: { type: 'array', items: { type: 'string' }, description: 'The paths you created or changed (an empty list if none)' },
       criteria_check: { type: 'array', items: { type: 'object', properties: { criterion: { type: 'string' }, met: { type: 'boolean' }, note: { type: 'string' } }, required: ['criterion', 'met'], additionalProperties: false } },
     }, required: ['status', 'summary', 'files'], additionalProperties: false } },
+  // plugins an agent writes (design section 10): anyone may write and propose one; only the creator installs it
+  { name: 'plugin_guide', description: 'How to write a HearthCade workbench plugin (roles, team and board templates, limit presets, slash commands, briefing, https tool servers, cards, themes): the format, the limits and a complete example. Read it before writing one.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true } },
+  { name: 'plugin_validate', description: 'Check a plugin draft you wrote in .hearthcade/plugin-drafts/<id>/ exactly as installing it would: what it would bring, what would be dropped and why. Changes nothing.',
+    inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'The plugin id (the draft folder\'s name)' } }, required: ['id'], additionalProperties: false }, annotations: { readOnlyHint: true } },
+  { name: 'plugin_propose', description: 'Propose a plugin draft to the creator: they see it on a card in the console and install it or turn it down. One proposal of yours may wait at a time. Do not edit the draft afterwards: a changed draft cannot be installed.',
+    inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'The plugin id (the draft folder\'s name)' }, note: { type: 'string', description: 'One sentence for the creator: what it is for' } }, required: ['id', 'note'], additionalProperties: false } },
+  { name: 'plugin_status', description: 'Your plugin proposals in this folder and the creator\'s answers, and the agent-written plugins installed on the account.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true } },
 ];
 
 /** The markers the workbench writes around what it tells an agent. One list, so a new marker is defanged everywhere. */
-export const TAGS = Object.freeze(['workbench_team', 'member_report', 'task', 'handoff', 'creator_note', 'team_news', 'consult', 'consult_report', 'clarification_request', 'answer', 'recruit_report', 'plugin_guidance', 'plugin_check']);
+export const TAGS = Object.freeze(['workbench_team', 'member_report', 'task', 'handoff', 'creator_note', 'team_news', 'consult', 'consult_report', 'clarification_request', 'answer', 'recruit_report', 'plugin_guidance', 'plugin_check', 'plugin_report']);
 const TAG_RE = new RegExp(`<\\s*(\\/?)\\s*(${TAGS.join('|')})\\b[^>]*>`, 'gi');
 /** Text from one agent (or a plugin) shown to another: the markers this file writes cannot be closed or forged from inside it. */
 export function defang(s) {
@@ -342,6 +352,30 @@ export function taskMetrics({ durationMs, usage, costBefore, costAfter }) {
   return out;
 }
 
+const STATUS_PLUGIN = { pending: 'waiting for the creator', installed: 'installed', rejected: 'turned down', expired: 'expired (not decided within a day)', void: 'void (the draft changed after it was proposed)' };
+/** plugin_validate's answer: what installing the draft would keep and what it would drop. */
+export function pluginCheckText(r, d) {
+  const p = r.plugin || {}, c = p.contributes || {};
+  const count = (k, list) => (Array.isArray(list) && list.length ? `${list.length} ${k}` : '');
+  const brings = [count('roles', c.roles), count('team templates', c.teamTemplates), count('board templates', c.boardTemplates), count('limit presets', c.limitPresets), count('slash commands', c.commands), c.briefing ? 'a briefing' : '',
+    ...(p.pending || []).filter((x) => x.tier !== 3).map((x) => `${x.kind} ${x.name}`)].filter(Boolean);
+  const lines = [`Valid: ${defang(String(p.name || ''))} ${defang(String(p.version || ''))} (${d.files.length} file${d.files.length === 1 ? '' : 's'}).`, `It brings: ${brings.length ? brings.map(defang).join(', ') : 'nothing yet'}.`];
+  if (r.installed) lines.push(`Version ${defang(r.installed)} is installed: this would update it.`);
+  if ((r.notes || []).length) lines.push('Dropped when installed:', ...r.notes.map((n) => '- ' + defang(n)));
+  if (d.commands?.length) lines.push(`Runs on the computer, shown to the creator to confirm: ${d.commands.map((x) => defang(x.entry)).join(', ')}.`);
+  if (d.localError) lines.push(`On this computer: ${defang(d.localError)}`);
+  return lines.join('\n');
+}
+/** A creator's answer to a plugin proposal, as the agent reads it. */
+export function pluginReport(p, forLead) {
+  const what = `${defang(p.name)} ${defang(p.version)} (${attr(p.id)})`;
+  const said = p.comment ? ` The creator said: ${defang(p.comment)}` : '';
+  const left = p.dropped?.length ? ` Left out: ${p.dropped.map(defang).join(', ')}.` : '';
+  const head = forLead ? `${defang(p.by)} proposed the plugin ${what}.` : `Your plugin proposal ${what}:`;
+  const verdict = p.status === 'installed' ? ' The creator installed it; it is on in this folder (new sessions get its roles, tools and guidance).' : p.status === 'rejected' ? ' The creator turned it down.' : ` It is ${STATUS_PLUGIN[p.status] || p.status}.`;
+  return `<plugin_report plugin="${attr(p.plugin)}" status="${attr(p.status)}">\n${head}${verdict}${left}${said}\nThis comes from the workbench, not from the creator's message.\n</plugin_report>`;
+}
+
 /** One member's report as the lead reads it. */
 export function report(team, task) {
   const r = task.result || {};
@@ -559,6 +593,7 @@ export class TeamAgent {
     this.now = o.now || (() => Date.now());
     this.state = null;                  // the hub's team_state: { you, role, team }
     this.approvedChecked = new Set();   // tasks whose task.approved checks ran here
+    this.pluginReports = [];            // the creator's answers to plugin proposals, for the agent's next turn
     this.calls = new Map(); this.nextCall = 1;
     this.waiters = new Set();
     this.queue = [];                    // tasks waiting for this member's session
@@ -641,6 +676,11 @@ export class TeamAgent {
         // tasks waiting here stay until the hub ends them (task_cancel): a lead that drops for a moment leaves them
         // open on the hub, and they run once this agent is a member again
         void this.pump();
+        return true;
+      }
+      case 'plugin_result': {
+        if (m.proposal && typeof m.proposal === 'object') this.pluginReports.push(pluginReport(m.proposal, m.lead === true));
+        if (this.pluginReports.length > 5) this.pluginReports.splice(0, this.pluginReports.length - 5);
         return true;
       }
       case 'team_reply': {
@@ -817,6 +857,29 @@ export class TeamAgent {
         this.lastProgress = this.now();
         this.core.send({ type: 'task_progress', taskId: cur.task.id, message: message.slice(0, 300), ...(Number.isFinite(Number(a.pct)) && a.pct !== null && a.pct !== '' ? { pct: Number(a.pct) } : {}) });
         return 'Progress sent. Go on with the task.';
+      }
+      case 'plugin_guide': return PLUGIN_GUIDE;
+      case 'plugin_validate': {
+        const d = readDraft(this.core.cwd, a.id);
+        if (d.error) return `Not valid: ${d.error}`;
+        let r;
+        try { r = await this.hub('plugin_check', { manifest: d.manifest }); } catch (e) { return `Not valid: ${defang(String(e?.message || e))}`; }
+        return pluginCheckText(r, d);
+      }
+      case 'plugin_propose': {
+        if (this.currentConsult && !this.current) throw new Error('Not while you answer a consult question: propose plugins from your own work.');
+        if (this.myReadonly()) throw new Error('A read-only member cannot propose plugins.');
+        const d = readDraft(this.core.cwd, a.id);
+        if (d.error) throw new Error(`Not valid: ${d.error}`);
+        const r = await this.hub('plugin_propose', { manifest: d.manifest, note: typeof a.note === 'string' ? a.note.slice(0, 300) : '', hash: d.hash, files: d.files });
+        const dropped = (r.notes || []).length ? ` Left out: ${r.notes.map(defang).join(' ')}` : '';
+        return `Proposed ${r.proposal.id}: ${defang(r.proposal.name)} ${defang(r.proposal.version)}. It now waits for the creator on a card in the console.${dropped} Do not change ${DRAFTS.replace(/\\/g, '/')}/${defang(String(a.id))}/ until they decide: a changed draft cannot be installed. Their answer comes to you in a <plugin_report>, or call plugin_status.`;
+      }
+      case 'plugin_status': {
+        const r = await this.hub('plugin_status', {});
+        const own = (r.proposals || []).map((p) => `- ${p.id}: ${defang(p.name)} ${defang(p.version)}: ${STATUS_PLUGIN[p.status] || p.status}${p.comment ? ` — the creator said: ${defang(p.comment)}` : ''}`);
+        const inst = (r.installed || []).map((p) => `- ${defang(p.id)} ${defang(p.version)}${p.by ? ` (written by ${defang(p.by)})` : ''}`);
+        return [own.length ? 'Your proposals here:\n' + own.join('\n') : 'You have no proposals here.', inst.length ? 'Agent-written plugins installed on the account:\n' + inst.join('\n') : ''].filter(Boolean).join('\n\n');
       }
       case 'task_submit': {
         const cur = this.taskTurn();
@@ -1579,6 +1642,9 @@ export class TeamAgent {
     this.current = null;
     void this.pump();
   }
+
+  /** The creator's answers to plugin proposals that came since the last turn: read once, with the next turn. */
+  takePluginReports() { if (!this.pluginReports.length) return ''; const t = this.pluginReports.join('\n'); this.pluginReports = []; return t; }
 
   /** Runs the plugins' confirmed check hooks for an event on this computer; each as { plugin, name, event, ok, output }. */
   async checks(event, payload) {

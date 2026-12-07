@@ -209,7 +209,7 @@ function onMessage(m: any) {
   if (m.type === 'offline') { if (typeof m.b === 'string') { failPending(m.b, 'This agent is not connected any more.'); send({ type: 'list' }); } return; }
   if (m.type === 'teams') { teams = Array.isArray(m.teams) ? m.teams : []; teamsKnown = true; changed(); return; }
   if (m.type === 'templates') { templates = Array.isArray(m.templates) ? m.templates : []; changed(); return; }
-  if (m.type === 'plugins') { setPlugins({ plugins: Array.isArray(m.plugins) ? m.plugins : [], switches: Array.isArray(m.switches) ? m.switches : [], known: true }); return; }
+  if (m.type === 'plugins') { setPlugins({ plugins: Array.isArray(m.plugins) ? m.plugins : [], switches: Array.isArray(m.switches) ? m.switches : [], proposals: Array.isArray(m.proposals) ? m.proposals : [], known: true }); return; }
   if (m.type === 'plugin_reply') {
     const p = pending.get('@plg|' + m.rid);
     if (p) { pending.delete('@plg|' + m.rid); m.ok ? p.resolve(m) : p.reject(new Error(m.error || 'That did not work.')); }
@@ -472,8 +472,10 @@ export const deleteTemplate = (id: string) => templateCall<unknown>('delete', { 
 export const applyTemplate = (place: string, id: string) => templateCall<{ missing: MissingMember[] }>('apply', { place, id });
 // ----- plugins (src/acp-plugins.ts): what the account has installed and switched on, kept apart from the snapshot so
 // only the parts that show plugins draw again when they change
-export interface PluginsState { plugins: Plugin[]; switches: PluginSwitch[]; known: boolean }
-const NO_PLUGINS: PluginsState = { plugins: [], switches: [], known: false };
+export interface PluginsState { plugins: Plugin[]; switches: PluginSwitch[]; proposals: PluginProposal[]; known: boolean }
+const NO_PLUGINS: PluginsState = { plugins: [], switches: [], proposals: [], known: false };
+export type { Proposal as PluginProposal } from '../../../src/acp-plugin-proposals';
+import type { Proposal as PluginProposal } from '../../../src/acp-plugin-proposals';
 let pluginsNow: PluginsState = NO_PLUGINS;
 const pluginFns = new Set<Listener>();
 function setPlugins(x: PluginsState) { pluginsNow = x; pluginFns.forEach((f) => f()); }
@@ -498,6 +500,8 @@ export interface PluginCheck { plugin: Plugin; notes: string[]; installed?: stri
 export const checkPlugin = (manifest: unknown, from?: string) => pluginCall<PluginCheck>('check', { manifest, ...(from ? { from } : {}) });
 export const installPlugin = (manifest: unknown, from?: string) => pluginCall<PluginCheck>('install', { manifest, ...(from ? { from } : {}) });
 export const uninstallPlugin = (plugin: string) => pluginCall<unknown>('uninstall', { plugin });
+/** The creator's answer to a plugin an agent proposed: install (leaving out some entries) or turn it down. */
+export const decideProposal = (id: string, decision: 'approve' | 'reject', drop: string[], comment: string) => pluginCall<unknown>('proposal', { id, decision, drop, comment });
 /** One switch: a plugin (entry null) or one of its entries, for the account (place null) or a folder. */
 export const switchPlugin = (plugin: string, entry: string | null, place: string | null, on: boolean, member: string | null = null) => pluginCall<unknown>('switch', { plugin, entry, place, on, ...(member ? { member } : {}) });
 /** A plugin's board template onto a folder's board. */

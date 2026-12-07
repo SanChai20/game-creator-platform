@@ -16,7 +16,7 @@
 //
 // The page and the hub never send a command: they can only switch an entry off by its name (`off`, from the hub's team
 // state). What runs is read from the files here.
-import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync, readdirSync, rmSync, cpSync, statSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync, readdirSync, rmSync, cpSync, statSync, lstatSync, realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawn as nodeSpawn } from 'node:child_process';
 import { homedir } from 'node:os';
@@ -377,3 +377,88 @@ function runCheck(h, event, payload, o) {
     p.on('close', (code) => finish(code === 0, code === 0 ? '' : `Exit code ${code}.`));
   });
 }
+
+// ----- plugins an agent writes (design section 10) ----------------------------------------------------------------------
+// An agent writes a plugin in the game folder's .hearthcade/plugin-drafts/<id>/ with its own file tools, checks it
+// (plugin_validate) and proposes it (plugin_propose). The bridge reads the draft and hashes the whole folder; the
+// creator decides in the console. Nothing here installs anything.
+export const DRAFTS = join('.hearthcade', 'plugin-drafts');
+export const MAX_DRAFT_FILES = 200, MAX_DRAFT_BYTES = 5 * 1024 * 1024;
+const DRAFT_ID = /^[a-z0-9][a-z0-9-]{1,39}$/;
+
+/**
+ * The hash of a whole folder: every file, sorted by path, its path and its content's hash. A link (to a file or a
+ * folder) is refused, and so is a folder past MAX_DRAFT_FILES files or MAX_DRAFT_BYTES in all: { hash, files } or
+ * { error }.
+ */
+export function folderHash(dir) {
+  const files = [];
+  let bytes = 0;
+  const walk = (rel) => {
+    const abs = rel ? join(dir, rel) : dir;
+    for (const name of readdirSync(abs).sort()) {
+      const r = rel ? rel + '/' + name : name, st = lstatSync(join(abs, name));
+      if (st.isSymbolicLink()) throw new Error(`${r} is a link. A plugin folder holds plain files only.`);
+      if (st.isDirectory()) { walk(r); continue; }
+      if (!st.isFile()) throw new Error(`${r} is not a plain file.`);
+      if (files.length >= MAX_DRAFT_FILES) throw new Error(`The folder has more than ${MAX_DRAFT_FILES} files.`);
+      bytes += st.size;
+      if (bytes > MAX_DRAFT_BYTES) throw new Error(`The folder is larger than ${MAX_DRAFT_BYTES / 1024 / 1024} MB.`);
+      files.push({ path: r, size: st.size });
+    }
+  };
+  try { walk(''); } catch (e) { return { error: String(e?.message || e) }; }
+  files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const h = createHash('sha256');
+  for (const f of files) h.update(f.path + '\0' + createHash('sha256').update(readFileSync(join(dir, f.path))).digest('hex') + '\n');
+  return { hash: h.digest('hex'), files };
+}
+
+/** A draft in a game folder: its manifest, the whole folder's hash and files, and the entries that would run here. */
+export function readDraft(cwd, id) {
+  if (typeof id !== 'string' || !DRAFT_ID.test(id)) return { error: 'Name the draft by its plugin id: lower-case letters, digits and "-", 2 to 40 characters.' };
+  const root = join(cwd, DRAFTS), dir = join(root, id);
+  let real;
+  try { if (lstatSync(dir).isSymbolicLink()) return { error: `${DRAFTS}/${id} is a link. Write the draft as a plain folder.` }; real = realpathSync(dir); }
+  catch { return { error: `There is no draft at ${DRAFTS}/${id}/. Write the plugin there first, with its manifest in hearthcade-plugin.json.` }; }
+  let realRoot; try { realRoot = realpathSync(root); } catch { realRoot = root; }
+  if (relative(realRoot, real).split(sep).includes('..') || !statSync(real).isDirectory()) return { error: `The draft must be a folder inside ${DRAFTS}/.` };
+  const f = join(real, 'hearthcade-plugin.json');
+  if (!existsSync(f)) return { error: `${DRAFTS}/${id}/hearthcade-plugin.json is missing.` };
+  if (statSync(f).size > MAX_MANIFEST) return { error: 'hearthcade-plugin.json is larger than 256 KB.' };
+  let manifest;
+  try { manifest = JSON.parse(readFileSync(f, 'utf8')); } catch (e) { return { error: `hearthcade-plugin.json is not valid JSON: ${e?.message || e}` }; }
+  if (!isObj(manifest) || manifest.id !== id) return { error: `The manifest's "id" must be "${id}", the draft folder's name.` };
+  const fh = folderHash(real);
+  if (fh.error) return { error: fh.error };
+  const local = readManifest(manifest, real);
+  return { dir: real, manifest, hash: fh.hash, files: fh.files, commands: local.error ? [] : local.entries.filter((e) => e.tier === 3).map((e) => ({ entry: `${e.kind} ${e.name}`, command: e.run.command, args: e.run.args })), localError: local.error || null };
+}
+
+/** What plugin_guide tells an agent: the format, the limits and a complete example (docs/workbench-plugins.md). */
+export const PLUGIN_GUIDE = `How to write a HearthCade workbench plugin.
+
+Write it in this game folder, in ${DRAFTS.replace(/\\/g, '/')}/<id>/, with your own file tools; the manifest is <id>/hearthcade-plugin.json. Then call plugin_validate with the id, fix what it reports, and call plugin_propose with the id and one sentence on what it is for. The creator reads it on a card in the console and installs it or turns it down; you hear their answer in a <plugin_report> (or call plugin_status). You cannot install, switch on or remove a plugin yourself. To update one, raise "version" and propose it again.
+
+The manifest:
+{
+  "kind": "hearthcade-plugin", "v": 1,
+  "id": "<lower-case id, the folder's name>", "name": "<shown name>", "version": "1.0.0",
+  "description": "<one line>", "author": "<you>",
+  "permissions": [ <only those it uses: "briefing", "limits", "mcp:remote", "cards"> ],
+  "contributes": {
+    "roles": [{ "id": "playtester", "name": { "en": "Playtester", "zh": "试玩测试" }, "role": { "en": "What this member does." }, "readonly": true, "scope": ["tests"] }],
+    "teamTemplates": [{ "id": "duo", "name": "Duo", "lead": "claude-acp", "members": [{ "key": "claude-acp", "name": "Lead", "role": "Plans and reviews." }, { "key": "codex-acp", "name": "Tester", "preset": "<id>.playtester" }] }],
+    "boardTemplates": [{ "id": "release", "name": { "en": "Release checklist" }, "contracts": [{ "key": "target", "value": "desktop and phone" }], "criteria": ["Starts without console errors"] }],
+    "limitPresets": [{ "id": "careful", "name": { "en": "Careful" }, "limits": { "maxRounds": 8, "maxRework": 2, "timeoutMin": 30, "maxConsults": 8 } }],
+    "commands": [{ "id": "playtest", "title": { "en": "Playtest" }, "description": { "en": "Ask for a playtest pass" }, "prompt": "Playtest the build. {{input}}" }],
+    "briefing": { "text": { "en": "Guidance every agent reads, labelled as this plugin's." }, "to": "all" },
+    "mcpServers": { "palette": { "url": "https://example.com/mcp", "headers": { "Authorization": "" } } },
+    "cards": [{ "id": "preview", "tool": "palette.preview" }],
+    "themes": [{ "id": "dusk", "name": "Dusk", "colors": { "accent": "#0b6e68", "canvas": "#f7f5f0", "nightAccent": "#4fd1c5", "nightCanvas": "#161a1d" } }]
+  }
+}
+
+Limits: up to 20 roles, 10 team templates, 10 board templates, 5 limit presets, 30 slash commands, 5 themes, 8 tool servers, 10 cards; the briefing up to 2000 characters; the manifest up to 256 KB; the draft folder up to ${MAX_DRAFT_FILES} files and 5 MB, plain files only (no links).
+Text is shown as written ({ "en": ..., "zh": ... } or a plain string). Tool servers from a proposal are https addresses only; header values are left empty and the creator fills them in. Entries that run a command on the computer (a tool server with "command", "agents", "hooks") are shown to the creator separately and need their confirmation.
+Everything you write is checked exactly like a plugin the creator installs from a file: plugin_validate tells you what would be dropped and why.`;

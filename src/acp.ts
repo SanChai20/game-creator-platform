@@ -33,6 +33,7 @@ import { TeamStore } from './acp-store';
 import * as Tpl from './acp-templates';
 import * as Recruit from './acp-recruit';
 import * as Plg from './acp-plugins';
+import * as Prop from './acp-plugin-proposals';
 
 export const BRIDGE_VERSION: string = BRIDGE_PKG.version;
 export const BRIDGE_FILE = `hearthcade-acp-${BRIDGE_VERSION}.tgz`;
@@ -630,7 +631,7 @@ export class AcpHub extends DurableObject<Env> {
       this.put(pair[1], JSON.stringify({ type: 'welcome', id, bridges: this.list() }));
       this.put(pair[1], JSON.stringify({ type: 'teams', teams: await this.teamViews() }));
       this.put(pair[1], JSON.stringify({ type: 'templates', templates: await this.templates.list() }));
-      this.put(pair[1], JSON.stringify({ type: 'plugins', ...(await this.pluginState()) }));
+      this.put(pair[1], await this.pluginsMsg());
       for (const b of this.bridges()) this.put(b.ws, JSON.stringify({ type: 'view_open', from: id }));
     }
     return new Response(null, { status: 101, webSocket: pair[0] });
@@ -1053,6 +1054,34 @@ export class AcpHub extends DurableObject<Env> {
     const args = (m.args && typeof m.args === 'object' ? m.args : {}) as Record<string, unknown>;
     switch (m.op) {
       case 'roster': { const v = Team.view(place, team, live); return reply(true, { team: v, you: me, role: !v.active ? 'solo' : me === team.lead ? 'lead' : 'member' }); }
+      // plugins an agent wrote (src/acp-plugin-proposals.ts): it may check and propose; only a page decides
+      case 'plugin_check': {
+        const r = Plg.cleanManifest(args.manifest, { now, source: 'web' });
+        if ('error' in r) return reply(false, { error: r.error });
+        const old = await this.plugins.get(r.plugin.id);
+        return reply(true, { plugin: r.plugin, notes: r.notes, ...(old ? { installed: old.version, installedBy: old.source, diff: Plg.diffManifest(old, r.plugin) } : {}) });
+      }
+      case 'plugin_propose': {
+        if (team.members[me]?.readonly) return reply(false, { error: 'A read-only member cannot propose plugins.' });
+        const man = (args.manifest && typeof args.manifest === 'object' ? args.manifest : {}) as Record<string, unknown>;
+        const old = await this.plugins.get(man.id);
+        if (old && old.source === 'local') return reply(false, { error: `"${String(man.id)}" is installed on a computer from its terminal. Use another id.` });
+        const out = await this.withProposals<Prop.Proposal | { error: string; code?: string }>(async (list) => {
+          const p = Prop.cleanProposal(args, { now, id: 'pp' + crypto.randomUUID().slice(0, 8), place, by: me, byName: team.members[me]?.name || (typeof t.meta?.agent === 'string' ? t.meta.agent : '') || me, bridge: t.id, installed: old?.version ?? null });
+          if ('error' in p) return { out: p };
+          const no = Prop.mayPropose(list, { place, by: me, plugin: p.plugin.id });
+          if (no) return { out: no };
+          return { list: Prop.add(list, p), out: p };
+        });
+        if ('error' in out) return reply(false, { error: out.error, code: out.code });
+        await this.announcePlugins();
+        return reply(true, { proposal: Prop.reportOf(out), notes: out.notes });
+      }
+      case 'plugin_status': {
+        const list = (await this.proposals()).filter((p) => p.place === place && p.by === me).slice(-10).map(Prop.reportOf);
+        const { plugins } = await this.pluginState();
+        return reply(true, { proposals: list, installed: plugins.filter((p) => p.source === 'agent').map((p) => ({ id: p.id, version: p.version, by: p.by || '' })) });
+      }
       case 'recruit': {
         // the lead proposes members (team_recruit): it only proposes. Nothing starts until the creator approves on a page
         // (recruit_decide, fromView), which no bridge can send
@@ -1310,10 +1339,35 @@ export class AcpHub extends DurableObject<Env> {
   /** The plugins and switches, read once and kept until they change (every team update asks for the briefing). */
   private plgCache: Promise<{ plugins: Plg.Plugin[]; switches: Plg.Switch[] }> | null = null;
   private pluginState() { return (this.plgCache ??= this.plugins.all().catch((e) => { this.plgCache = null; throw e; })); }
+  /** What a page hears about plugins: every plugin, the switches, and the proposals agents made (pending and decided). */
+  private async pluginsMsg() { return JSON.stringify({ type: 'plugins', ...(await this.pluginState()), proposals: await this.proposals() }); }
+  /** The proposals agents made (src/acp-plugin-proposals.ts); pending ones past their time expire as they are read. */
+  private async proposals(): Promise<Prop.Proposal[]> {
+    const v = await this.ctx.storage.get<Prop.Proposal[]>('plg-props');
+    const list = Array.isArray(v) ? v : [];
+    if (Prop.expire(list, Date.now())) await this.ctx.storage.put('plg-props', list);
+    return list;
+  }
+  private propChain: Promise<unknown> = Promise.resolve();
+  /** One change to the proposals at a time. */
+  private withProposals<T>(fn: (list: Prop.Proposal[]) => Promise<{ list?: Prop.Proposal[]; out: T }>): Promise<T> {
+    const next = this.propChain.catch(() => {}).then(async () => { const r = await fn(await this.proposals()); if (r.list) await this.ctx.storage.put('plg-props', r.list); return r.out; });
+    this.propChain = next.catch(() => {});
+    return next;
+  }
+  /** The agent that proposed a plugin hears the creator's answer, and so does its folder's lead when that is another. */
+  private tellProposal(p: Prop.Proposal, lead: string | null) {
+    for (const b of this.bridges()) {
+      if (teamPlace(b.t.link, b.t.meta) !== p.place) continue;
+      const key = memberKey(b.t.meta);
+      if (b.t.id === p.bridge || (lead && key === lead && key !== p.by)) this.put(b.ws, JSON.stringify({ type: 'plugin_result', proposal: Prop.reportOf(p), lead: b.t.id !== p.bridge }));
+    }
+  }
+
   /** Every page hears the plugins and switches after they changed, and the agents their new briefing. */
   private async announcePlugins() {
     this.plgCache = null;
-    const msg = JSON.stringify({ type: 'plugins', ...(await this.pluginState()) });
+    const msg = await this.pluginsMsg();
     for (const v of this.views()) this.put(v.ws, msg);
     await this.publish([...new Set(this.bridges().map((b) => teamPlace(b.t.link, b.t.meta)))]);
   }
@@ -1335,7 +1389,7 @@ export class AcpHub extends DurableObject<Env> {
       const entries = (Array.isArray((x as Record<string, unknown>).confirmed) ? (x as { confirmed: unknown[] }).confirmed : []).filter((e): e is string => typeof e === 'string' && r.plugin.pending.some((p) => `${p.kind} ${p.name}` === e)).slice(0, 30);
       confirmed.push({ id: r.plugin.id, entries });
       const had = plugins.find((p) => p.id === r.plugin.id);
-      if (had && (had.source === 'web' || (had.version === r.plugin.version && JSON.stringify(had.pending) === JSON.stringify(r.plugin.pending)))) continue;
+      if (had && (had.source !== 'local' || (had.version === r.plugin.version && JSON.stringify(had.pending) === JSON.stringify(r.plugin.pending)))) continue;
       if (!('error' in (await this.plugins.save(r.plugin)))) changed = true;
     }
     t.plugins = confirmed.slice(0, 30);
@@ -1396,7 +1450,32 @@ export class AcpHub extends DurableObject<Env> {
       await this.publish([place]);
       return reply(true, r);
     }
-    if (m.op === 'list') { this.put(ws, JSON.stringify({ type: 'plugins', ...(await this.pluginState()) })); return reply(true); }
+    if (m.op === 'proposal') {
+      // the creator's answer to a plugin an agent proposed: this is a page's socket (pluginOp is only reached from one)
+      const out = await this.withProposals<Prop.Proposal | { error: string; code?: string }>(async (list) => {
+        const p = list.find((x) => x.id === m.id);
+        if (!p) return { out: { error: 'That proposal is gone.' } };
+        const r = Prop.decide(p, { decision: m.decision, drop: m.drop, comment: m.comment }, now);
+        return { list, out: r };
+      });
+      if ('error' in out) return reply(false, { error: out.error });
+      if (out.status === 'installed') {
+        const isNew = !(await this.plugins.get(out.plugin.id));
+        const saved = await this.plugins.save({ ...out.plugin, installedAt: now, updatedAt: now });
+        if ('error' in saved) {
+          await this.withProposals(async (list) => { const p = list.find((x) => x.id === out.id); if (p) { p.status = 'pending'; p.decidedAt = null; p.dropped = []; } return { list, out: null }; });
+          return reply(false, { error: saved.error });
+        }
+        // a new one is on in the folder it was written in only; the creator can widen it to the account
+        if (isNew) { await this.plugins.setSwitch({ plugin: out.plugin.id, entry: null, place: null, on: false }); await this.plugins.setSwitch({ plugin: out.plugin.id, entry: null, place: out.place, on: true }); }
+        for (const e of out.dropped) for (const where of [null, out.place]) await this.plugins.setSwitch({ plugin: out.plugin.id, entry: e, place: where, on: false });
+      }
+      const team = await this.team(out.place);
+      this.tellProposal(out, team.lead || null);
+      await this.announcePlugins();
+      return reply(true, { proposal: Prop.reportOf(out) });
+    }
+    if (m.op === 'list') { this.put(ws, await this.pluginsMsg()); return reply(true); }
     return reply(false, { error: 'Unknown change.' });
   }
 

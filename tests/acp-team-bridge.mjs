@@ -174,7 +174,7 @@ test('the tools: a fixed list, MCP initialize and errors, notifications get no a
     assert.equal(init.result.protocolVersion, '2025-03-26'); assert.equal(init.result.serverInfo.name, 'workbench');
     assert.equal((await a.core.team.mcp({ jsonrpc: '2.0', id: 2, method: 'initialize', params: { protocolVersion: '1999' } })).result.protocolVersion, '2025-06-18');
     assert.equal(await a.core.team.mcp({ jsonrpc: '2.0', method: 'notifications/initialized' }), null);
-    assert.equal((await a.core.team.mcp({ jsonrpc: '2.0', id: 3, method: 'tools/list' })).result.tools.length, TEAM_TOOLS.length); assert.equal(TEAM_TOOLS.length, 13);
+    assert.equal((await a.core.team.mcp({ jsonrpc: '2.0', id: 3, method: 'tools/list' })).result.tools.length, TEAM_TOOLS.length); assert.equal(TEAM_TOOLS.length, 17);
     assert.equal((await a.core.team.mcp({ jsonrpc: '2.0', id: 4, method: 'nope' })).error.code, -32601);
     const bad = await a.core.team.mcp({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'rm_rf', arguments: {} } });
     assert.equal(bad.result.isError, true);
