@@ -8,7 +8,8 @@
 // once, in this computer's terminal (`hearthcade-acp plugin add` / `plugin trust`). The confirmation is kept in
 //
 //   ~/.hearthcade/plugins.json   { "trusted": { "<plugin>": { "<kind> <name>": "<sha256 of what it runs>" } },
-//                                  "secrets": { "<plugin>": { "<server>": { "<Header>": "<value>" } } } }
+//                                  "secrets": { "<plugin>": { "<server>": { "<Header>": "<value>" } } },
+//                                  "settings": { "<plugin>": { "<setting>": "<value>" } } }   (secret settings only)
 //
 // outside any game folder, so a repository can never confirm itself. A changed entry (another command, argument,
 // environment or working folder) has another hash and is not run until it is confirmed again. Game folders are not
@@ -139,7 +140,9 @@ export function readManifest(raw, dir) {
     } }
   const name = typeof raw.name === 'string' ? raw.name.replace(/[\u0000-\u001f]/g, '').trim().slice(0, 60) : id;
   const version = typeof raw.version === 'string' ? raw.version.slice(0, 40) : '0.0.0';
-  return { id, name, version, entries, problems, raw };
+  // settings marked secret (design 14.3): set on each computer (`plugin setting`), never sent anywhere
+  const secretSettings = list(c.settings).filter(([sid, x]) => typeof sid === 'string' && ENTRY.test(sid) && isObj(x) && x.secret === true && x.type === 'text').map(([sid]) => sid).slice(0, 20);
+  return { id, name, version, entries, problems, raw, secretSettings };
 }
 
 /**
@@ -176,8 +179,8 @@ export class LocalPlugins {
 
   readTrust() {
     // account / declined: the account library's copies this computer holds, and the ones the creator turned down here
-    try { const t = JSON.parse(readFileSync(this.file, 'utf8')); return { trusted: isObj(t.trusted) ? t.trusted : {}, secrets: isObj(t.secrets) ? t.secrets : {}, agent: isObj(t.agent) ? t.agent : {}, account: isObj(t.account) ? t.account : {}, declined: isObj(t.declined) ? t.declined : {} }; }
-    catch { return { trusted: {}, secrets: {}, agent: {}, account: {}, declined: {} }; }
+    try { const t = JSON.parse(readFileSync(this.file, 'utf8')); return { trusted: isObj(t.trusted) ? t.trusted : {}, secrets: isObj(t.secrets) ? t.secrets : {}, settings: isObj(t.settings) ? t.settings : {}, agent: isObj(t.agent) ? t.agent : {}, account: isObj(t.account) ? t.account : {}, declined: isObj(t.declined) ? t.declined : {} }; }
+    catch { return { trusted: {}, secrets: {}, settings: {}, agent: {}, account: {}, declined: {} }; }
   }
   writeTrust(t) {
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
@@ -286,6 +289,25 @@ export class LocalPlugins {
     if (value) t.secrets[id][server][header] = String(value).slice(0, 4000); else delete t.secrets[id][server][header];
     this.writeTrust(t);
   }
+  /** A secret setting of a plugin, kept on this computer only (empty removes it). */
+  setSecretSetting(id, setting, value) {
+    const t = this.readTrust();
+    t.settings[id] ??= {};
+    if (value) t.settings[id][setting] = String(value).slice(0, 4000); else delete t.settings[id][setting];
+    if (!Object.keys(t.settings[id]).length) delete t.settings[id];
+    this.writeTrust(t);
+  }
+  /**
+   * The settings a plugin's hooks and extension modules get (HEARTHCADE_SETTINGS, hc.settings): the account's values
+   * (`account`, from the hub: never a secret one), and the secret ones its manifest declares, from this computer.
+   */
+  settingsFor(id, account = {}) {
+    const m = this.all().find((x) => x.id === id && !x.error);
+    const out = { ...(isObj(account?.[id]) ? account[id] : {}) };
+    const mine = this.readTrust().settings[id] || {};
+    for (const k of m?.secretSettings || []) if (typeof mine[k] === 'string') out[k] = mine[k];
+    return out;
+  }
   /** Installs a plugin's folder (or one manifest file) here, replacing the one with its id. Nothing is confirmed. */
   install(src, raw) {
     const m = readManifest(raw, src || this.dir);
@@ -318,7 +340,7 @@ export class LocalPlugins {
   remove(id) {
     if (!ID.test(String(id)) || !existsSync(join(this.dir, id))) return false;
     rmSync(join(this.dir, id), { recursive: true, force: true });
-    const t = this.readTrust(); delete t.trusted[id]; delete t.secrets[id]; delete t.agent[id]; this.writeTrust(t);
+    const t = this.readTrust(); delete t.trusted[id]; delete t.secrets[id]; delete t.settings[id]; delete t.agent[id]; this.writeTrust(t);
     return true;
   }
 
@@ -328,8 +350,9 @@ export class LocalPlugins {
    * `off`: "<plugin> <kind> <name>" switched off for this agent on the page. A remote server whose headers have no value
    * set here is left out (its values are only ever kept on this computer).
    */
-  mcpServers({ off = [], remote = [], caps = {}, folder = '', hasTools = null } = {}) {
+  mcpServers({ off = [], remote = [], caps = {}, folder = '', hasTools = null, settings = null } = {}) {
     const out = [], t = this.readTrust(), skip = new Set(off);
+    const withSettings = (id, env) => (settings ? [...env.filter((x) => x.name !== 'HEARTHCADE_SETTINGS'), { name: 'HEARTHCADE_SETTINGS', value: JSON.stringify(settings(id)) }] : env);
     const header = (plugin, name, hs) => { const v = t.secrets[plugin]?.[name] || {}; const got = hs.map((h) => ({ name: h, value: v[h] })); return got.every((h) => typeof h.value === 'string' && h.value) ? got : null; };
     const pushRemote = (plugin, e) => {
       if (skip.has(`${plugin} mcpServers ${e.name}`) || out.some((s) => s.name === prefixed(plugin, e.name))) return;
@@ -343,14 +366,14 @@ export class LocalPlugins {
         if (e.kind !== 'mcpServers') continue;
         if (e.tier === 2) { pushRemote(m.id, e); continue; }
         if (!e.trusted || skip.has(`${m.id} mcpServers ${e.name}`)) continue;
-        out.push({ name: prefixed(m.id, e.name), command: e.run.command, args: e.run.args, env: e.run.env });
+        out.push({ name: prefixed(m.id, e.name), command: e.run.command, args: e.run.args, env: withSettings(m.id, e.run.env) });
       }
       // an extension's tools (hc.registerTool): the module again, in a process the agent starts, serving them over MCP;
       // only one the bridge's own copy says registers tools (`hasTools`)
       for (const e of m.entries) {
         if (e.kind !== 'extensions' || !e.trusted || skip.has(`${m.id} extensions ${e.name}`) || (hasTools && !hasTools(m.id, e.name))) continue;
         if (out.some((s) => s.name === prefixed(m.id, e.name))) continue;
-        out.push({ name: prefixed(m.id, e.name), command: process.execPath, args: [EXTENSION_HOST, '--mcp', e.module], env: [{ name: 'HEARTHCADE_PLUGIN', value: m.id }, { name: 'HEARTHCADE_FOLDER', value: String(folder || '') }] });
+        out.push({ name: prefixed(m.id, e.name), command: process.execPath, args: [EXTENSION_HOST, '--mcp', e.module], env: withSettings(m.id, [{ name: 'HEARTHCADE_PLUGIN', value: m.id }, { name: 'HEARTHCADE_FOLDER', value: String(folder || '') }]) });
       }
     }
     for (const r of Array.isArray(remote) ? remote : []) {
@@ -426,7 +449,7 @@ async function confirmEntries(lp, m, say) {
 
 /**
  * `hearthcade-acp plugin add <folder | manifest file | https link>`, `plugin list`, `plugin trust <id>`,
- * `plugin remove <id>`, `plugin secret <id> <server> <Header>`. Returns the exit code.
+ * `plugin remove <id>`, `plugin secret <id> <server> <Header>`, `plugin setting <id> <setting>`. Returns the exit code.
  */
 export async function pluginCli(argv, { say = console.log, home, fetchImpl = fetch } = {}) {
   const lp = new LocalPlugins(home ? { home } : {});
@@ -474,6 +497,17 @@ export async function pluginCli(argv, { say = console.log, home, fetchImpl = fet
     say('  Kept on this computer only.');
     return 0;
   }
+  if (op === 'setting') {
+    const [id, setting] = rest;
+    if (!id || !setting) { say('Usage: plugin setting <plugin> <setting>'); return 2; }
+    const m = lp.all().find((x) => x.id === id && !x.error);
+    if (!m) { say(`No plugin "${id}" on this computer. "plugin list" shows them.`); return 1; }
+    if (!m.secretSettings?.includes(setting)) { say(`"${setting}" is not a secret setting of ${id}. Its other settings are set in the workbench, under Plugins > Settings.`); return 1; }
+    const v = await ask(`  Value of ${setting} for ${id} (empty removes it): `);
+    lp.setSecretSetting(id, setting, v);
+    say('  Kept on this computer only. Agents started from now on use it.');
+    return 0;
+  }
   if (op === 'list' || !op) {
     const all = lp.all();
     if (!all.length) { say(`  No plugins in ${lp.dir}.`); return 0; }
@@ -484,7 +518,7 @@ export async function pluginCli(argv, { say = console.log, home, fetchImpl = fet
     }
     return 0;
   }
-  say('Usage: plugin add <folder|file|https link> | list | trust <id> | remove <id> | secret <id> <server> <Header>');
+  say('Usage: plugin add <folder|file|https link> | list | trust <id> | remove <id> | secret <id> <server> <Header> | setting <id> <setting>');
   return 2;
 }
 
@@ -562,7 +596,7 @@ export async function runContext(lp, event, payload, o = {}) {
 }
 function runCheck(h, event, payload, o) {
   const spawn = o.spawn || nodeSpawn, began = Date.now(), win = (o.platform || process.platform) === 'win32';
-  const env = { ...process.env, ...Object.fromEntries(h.run.env.map((x) => [x.name, x.value])), HEARTHCADE_EVENT: event, HEARTHCADE_FOLDER: String(payload?.folder || '') };
+  const env = { ...process.env, ...Object.fromEntries(h.run.env.map((x) => [x.name, x.value])), HEARTHCADE_EVENT: event, HEARTHCADE_FOLDER: String(payload?.folder || ''), HEARTHCADE_SETTINGS: JSON.stringify(o.settings?.(h.plugin) || {}) };
   const ms = Math.min(300, Math.max(1, h.timeoutSec || 60)) * 1000, max = o.max || CHECK_OUTPUT_MAX;
   return new Promise((done) => {
     let text = '', settled = false, timer = null, p, finished = false;
@@ -740,6 +774,10 @@ const COMMAND_EXAMPLE = `{
   }
 }`;
 
+/** The right rail's sections and the left rail's groups a layout names (src/acp-plugin-core.ts RAIL_SECTIONS, SIDE_GROUPS). */
+export const RAIL_SECTIONS = { board: 'the studio board', team: 'team tasks', plan: 'the plan', env: 'Environment', views: 'plugin views (slot "rail")', sidelinks: 'side panel links (slot "side")', mcp: 'MCP servers', plugins: 'Plugins' };
+export const SIDE_GROUPS = { agents: 'the agents', sessions: 'the sessions' };
+const RAIL_NAMES = Object.entries(RAIL_SECTIONS).map(([k, v]) => `"${k}" ${v}`).join(', '), SIDE_NAMES = Object.entries(SIDE_GROUPS).map(([k, v]) => `"${k}" ${v}`).join(', ');
 /**
  * What plugin_guide tells an agent: everything needed to write a plugin that installs the first time. Connected agents
  * are the main authors of plugins, so this is the full reference, kept in step with the checker (src/acp-plugins.ts
@@ -749,8 +787,8 @@ const COMMAND_EXAMPLE = `{
 export const PLUGIN_GUIDE = `How to write a HearthCade workbench plugin (the complete reference).
 
 ## 1. What a plugin is
-A plugin is one JSON file, hearthcade-plugin.json, that adds things to the HearthCade workbench: roles a team member can start from, team and board templates, limit presets, slash commands and where else they are offered (menus), guidance text for agents, colour themes, tool servers (MCP), agents, check hooks, cards in the conversation, views in fixed places of the panels, and extension modules (JavaScript that listens to the team's events and adds tools, commands and views). Most of it is plain data the page shows; only tool servers with a "command", "agents", "hooks" and "extensions" run anything, and those run only on the creator's computer after the creator confirms them.
-The creator only ever switches a plugin on or off (for the whole account, or off in one folder). They do not configure it, so make every entry useful as written.
+A plugin is one JSON file, hearthcade-plugin.json, that adds things to the HearthCade workbench: roles a team member can start from, team and board templates, limit presets, slash commands and where else they are offered (menus), guidance text for agents, colour themes (colours, corners, type size and density), a panel layout, settings the creator sets, tool servers (MCP), agents, check hooks, cards in the conversation, views in fixed places of the panels, and extension modules (JavaScript that listens to the team's events and adds tools, commands and views). Most of it is plain data the page shows; only tool servers with a "command", "agents", "hooks" and "extensions" run anything, and those run only on the creator's computer after the creator confirms them.
+The creator switches a plugin on or off (for the whole account, or off in one folder), and sets the settings it declares (settings, below). Make every entry useful as written, with defaults that work.
 
 ## 2. How you write and hand one in
 1. Write it in this game folder, in ${DRAFTS.replace(/\\/g, '/')}/<id>/, with your own file tools. The manifest is <id>/hearthcade-plugin.json; files a command entry runs (a script, a server) go in the same folder and are named with "./" paths.
@@ -797,9 +835,10 @@ commands (up to 30) · shows in: the / menu of the message box, tagged with the 
   Picking one puts the prompt in the message box for the creator to read and send; it never sends by itself. {{selection}} becomes the selected text; the cursor lands on {{input}} or {{file}}. Prompt up to 4000 characters.
 briefing (one, permission "briefing") · shows in: Environment, Briefing; agents get it with the creator's message, labelled as this plugin's (<plugin_guidance>), never as the creator's words.
   { "text": {…up to 2000 characters…}, "to": "all" }   ("to": "lead", "members" or "all")
-themes (up to 5) · shows in: the theme button at the bottom left of the workbench.
-  { "id": "dusk", "name": {…}, "colors": { "accent": "#rrggbb", "canvas": …, "side": …, "nightAccent": …, "nightCanvas": …, "nightSide": … } }
-  Only these six colours, as #rrggbb; day colours apply by day, night colours at night. Text on the accent is white: keep a contrast of at least 4.5. A theme changes colours only. No violet or purple accents.
+themes (up to 5) · shows in: the theme button at the bottom left of the workbench; the theme chosen follows the creator's account.
+  { "id": "dusk", "name": {…}, "colors": { "accent": "#rrggbb", "canvas": …, "side": …, "nightAccent": …, "nightCanvas": …, "nightSide": … }, "steps": { "radius": "round", "fontSize": "default", "density": "compact" } }
+  colors, as #rrggbb, day ones by day and night ones at night: "accent", "canvas", "side", "nightAccent", "nightCanvas", "nightSide", and for the panels "surface" (cards and panels), "sunk" (boxes inside them, inputs), "text", "text2" (secondary text), "nightSurface", "nightSunk", "nightText", "nightText2". A text colour is kept only with the surface colour it sits on, at a contrast of at least 4.5 (else it is dropped with a note). Text on the accent is white: keep a contrast of at least 4.5. No violet or purple accents.
+  steps, each one of three fixed steps: "radius" sharp, default or round (corners); "fontSize" small, default or large; "density" compact, default or comfortable (row height). Nothing else: a theme sets no CSS, font or picture. A theme may bring colors, steps or both.
 mcpServers (up to 8) · shows in: MCP servers in the side rail, tagged with the plugin's name; agents get the tools.
   Remote (permission "mcp:remote"): { "palette": { "url": "https://…", "type": "http", "headers": { "Authorization": "" } } }. https only; leave header values empty, the creator fills them in on their computer.
   Local (permission "mcp:local"): { "tests": { "command": "node", "args": ["./server.mjs"], "env": { "PORT": "0" } } }. Runs on the computer after confirmation.
@@ -828,6 +867,16 @@ views (up to 10, permission "views") · shows in: the place named by "slot", lab
 menus (up to 30) · shows in: the place named by "slot", besides the / menu, for one of this plugin's commands:
   { "command": "why-failed", "slot": "task" }
   "task" a button in a task's open row ({{task.id}}, {{task.title}}, {{task.summary}}), "message" the ⋯ menu of an agent's message ({{message.text}}), "composer" a ⋯ menu in the message box's toolbar. Like the / menu, it only puts the prompt in the message box.
+layout (one) · shows in: how the panels are arranged, while the plugin is on; the creator's own arrangement (Plugins > Settings, kept in the account) always wins.
+  { "rail": { "order": ["board", "team", "views"], "hidden": ["mcp"], "collapsed": ["env"] }, "side": { "order": ["sessions", "agents"] } }
+  rail: sections of the right rail, ${RAIL_NAMES}; "order" puts the named ones first in that order (the rest follow as they were), "hidden" hides them (never "plugins"), "collapsed" starts them folded. side: groups of the left rail, ${SIDE_NAMES}. Unknown names are dropped. When several plugins on bring a layout, the first one installed counts.
+settings (up to 20) · shows in: Plugins > Settings, under the plugin's name; the creator sets them, and the values follow the account.
+  [{ "id": "grid", "type": "number", "title": { "en": "Grid size", "zh": "网格大小" }, "description": {…}, "default": 32, "min": 8, "max": 128 },
+   { "id": "style", "type": "select", "title": {…}, "options": [{ "value": "pixel", "label": {…} }, { "value": "smooth", "label": {…} }], "default": "pixel" },
+   { "id": "strict", "type": "toggle", "title": {…}, "default": false },
+   { "id": "prefix", "type": "text", "title": {…}, "default": "" },
+   { "id": "token", "type": "text", "secret": true, "title": {…} }]
+  type: "toggle" (true/false), "select" (one of up to 20 options), "number" (min, max) or "text" (up to 200 characters, one line). A default that does not fit is replaced by the type's own (false, min or 0, the first option, ""). Hooks and tool servers get the values as JSON in HEARTHCADE_SETTINGS; extension modules in hc.settings (read only; a change starts the module again). A secret one (type "text" only) is never sent to the account or the page: the creator sets it on each computer with "hearthcade-acp plugin setting <plugin> <id>", and only that computer's hooks, tool servers and modules get it. Settings run nothing and need no permission.
 extensions (up to 2, permission "extensions:local") · shows in: Plugins, the plugin's detail (running, starting or failed); what it adds shows where those things do (agents' tools, the / menu, its views).
   { "id": "main", "module": "./extension.mjs" }   (a JavaScript ES module of the plugin's folder, a "./" path with forward slashes, .mjs or .js)
   The bridge runs it on the creator's computer, after confirmation, in a process of its own (never the bridge's), with that computer's Node.js 22 or later, and starts it again when it stops (at most 3 times, then it shows as failed). The module exports a function the bridge calls once with hc:
@@ -862,7 +911,7 @@ Tier 4, drawn by the page from what the plugin's own tool returns: "cards", "vie
 - Up to 30 plugins per account and 12 switched on in one place (the platform's own do not count).
 
 ## 7. Limits
-roles 20, teamTemplates 10, boardTemplates 10, limitPresets 5, commands 30, themes 5, mcpServers 8, agents 4, hooks 10, cards 10, views 10 (2 per slot), menus 30, extensions 2 (each up to 20 tools, 20 commands, 10 views, 64 KB of state); briefing 2000 characters; a command prompt 4000; the manifest 256 KB; the draft folder ${MAX_DRAFT_FILES} files and 5 MB, plain files only (no links).
+roles 20, teamTemplates 10, boardTemplates 10, limitPresets 5, commands 30, themes 5, mcpServers 8, agents 4, hooks 10, cards 10, views 10 (2 per slot), menus 30, extensions 2 (each up to 20 tools, 20 commands, 10 views, 64 KB of state), layout 1, settings 20 (select options 20, text 200 characters); briefing 2000 characters; a command prompt 4000; the manifest 256 KB; the draft folder ${MAX_DRAFT_FILES} files and 5 MB, plain files only (no links).
 
 ## 8. Examples
 A theme (data only, installs from the web; needs no permission):

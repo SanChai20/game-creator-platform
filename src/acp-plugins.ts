@@ -24,8 +24,8 @@ import { addDecision, cleanLimits, cleanLine, cleanScopes, cleanText, setContrac
 import { cleanTemplate, type TeamTemplate } from './acp-templates';
 import type { KeyStore } from './acp-store';
 import {
-  cleanSwitch, cleanColors, setSwitch, txt, PERMISSIONS, TXT_LANGS, BUILTIN_PREFIX, THEME_TOKENS, MAX_BRIEFING, MAX_SWITCHES, templateEntry, VIEW_SLOTS, MENU_SLOTS, VIEWS_PER_SLOT, VIEW_MIN_REFRESH,
-  type ViewSlot, type MenuSlot,
+  cleanSwitch, cleanColors, cleanSteps, cleanLayout, cleanSettingValue, THEME_COLORS, THEME_STEPS, HEX, RAIL_SECTIONS, SIDE_GROUPS, setSwitch, txt, PERMISSIONS, TXT_LANGS, BUILTIN_PREFIX, THEME_TOKENS, MAX_BRIEFING, MAX_SWITCHES, templateEntry, VIEW_SLOTS, MENU_SLOTS, VIEWS_PER_SLOT, VIEW_MIN_REFRESH,
+  type ViewSlot, type MenuSlot, type PluginLayout, type PluginSetting, type SettingType,
   type Permission, type PendingEntry, type Plugin, type PluginBoard, type PluginBriefing, type PluginCommand, type PluginContributes, type PluginLimits, type PluginRole, type PluginTemplate, type Switch, type Txt, type Checked, type From, type ManifestDiff,
 } from './acp-plugin-core';
 export * from './acp-plugin-core';
@@ -44,7 +44,7 @@ const ENTRY_ID = /^[a-z0-9](?:[a-z0-9_-]{0,38}[a-z0-9])?$/;
 const SEMVER = /^\d{1,6}\.\d{1,6}\.\d{1,6}(?:-[0-9A-Za-z.-]{1,40})?(?:\+[0-9A-Za-z.-]{1,40})?$/;
 
 /** How many of each kind one plugin may bring. */
-export const LIMITS = { roles: 20, teamTemplates: 10, boardTemplates: 10, limitPresets: 5, commands: 30, themes: 5, mcpServers: 8, agents: 4, hooks: 10, cards: 10, views: 10, menus: 30, extensions: 2 } as const;
+export const LIMITS = { roles: 20, teamTemplates: 10, boardTemplates: 10, limitPresets: 5, commands: 30, themes: 5, mcpServers: 8, agents: 4, hooks: 10, cards: 10, views: 10, menus: 30, extensions: 2, layout: 1, settings: 20 } as const;
 export const MAX_PROMPT = 4000, MAX_CRITERIA = 12, MAX_CRITERION = 300;
 
 
@@ -86,7 +86,39 @@ export const HOOK_KINDS: Record<string, ('check' | 'gate' | 'context')[]> = {
   'session.started': ['context'], 'task.dispatching': ['gate', 'context'], 'task.submitted': ['check', 'gate'],
   'task.approved': ['check'], 'task.failed': ['check'], 'turn.ended': ['check'],
 };
-export const KNOWN = ['roles', 'teamTemplates', 'boardTemplates', 'limitPresets', 'commands', 'briefing', 'themes', 'mcpServers', 'agents', 'hooks', 'cards', 'views', 'menus', 'extensions'] as const;
+export const KNOWN = ['roles', 'teamTemplates', 'boardTemplates', 'limitPresets', 'commands', 'briefing', 'themes', 'mcpServers', 'agents', 'hooks', 'cards', 'views', 'menus', 'extensions', 'layout', 'settings'] as const;
+
+const SETTING_TYPES = ['toggle', 'select', 'number', 'text'] as const;
+/** One setting as the manifest gives it, checked; or why it was left out. */
+function cleanSetting(id: string, x: Record<string, any>): PluginSetting | string {
+  const type = (SETTING_TYPES as readonly string[]).includes(x.type) ? (x.type as SettingType) : null;
+  if (!type) return `has no "type" the workbench shows (${SETTING_TYPES.join(', ')})`;
+  const title = isObj(x.title) ? cleanTxt(x.title, 60) : cleanTxt({ en: x.title }, 60);
+  if (!title) return 'has no "title"';
+  const description = isObj(x.description) ? cleanTxt(x.description, 200, false) : typeof x.description === 'string' ? cleanTxt({ en: x.description }, 200, false) : null;
+  const s: PluginSetting = { id, type, title, description, default: '' };
+  if (x.secret === true) { if (type !== 'text') return 'is secret but not of type "text"'; s.secret = true; return s; }
+  if (type === 'select') {
+    const seen = new Set<string>();
+    s.options = (Array.isArray(x.options) ? x.options : []).flatMap((o: any) => {
+      const value = typeof o === 'string' ? o : isObj(o) && typeof o.value === 'string' ? o.value : '';
+      if (!/^[A-Za-z0-9_.-]{1,40}$/.test(value) || seen.has(value) || seen.size >= 20) return [];
+      seen.add(value);
+      const label = isObj(o) && isObj(o.label) ? cleanTxt(o.label, 40) : cleanTxt({ en: isObj(o) && typeof o.label === 'string' ? o.label : value }, 40);
+      return [{ value, label: label || { en: value } }];
+    });
+    if (!s.options!.length) return 'is a select with no options (at most 20, each a value of letters, digits, "_", "." or "-")';
+  }
+  if (type === 'number') {
+    if (typeof x.min === 'number' && Number.isFinite(x.min)) s.min = x.min;
+    if (typeof x.max === 'number' && Number.isFinite(x.max)) s.max = x.max;
+    if (s.min !== undefined && s.max !== undefined && s.min > s.max) return 'has "min" above "max"';
+  }
+  const fallback = type === 'toggle' ? false : type === 'number' ? (s.min ?? 0) : type === 'select' ? s.options![0].value : '';
+  s.default = fallback;
+  s.default = x.default === undefined ? fallback : (cleanSettingValue(s, x.default) ?? fallback);
+  return s;
+}
 
 /**
  * A manifest as a page sent it: checked and trimmed to what the hub may keep (data only). Refused whole (a Fail) when it
@@ -279,10 +311,23 @@ export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 
     for (const [, x] of entries(c.themes)) {
       if (!isObj(x)) continue;
       const eid = take(x.id); if (!eid) continue;
-      const colors = cleanColors(x.colors);
-      if (!colors) { notes.push(`Theme "${eid}" has no colour the workbench takes (${THEME_TOKENS.join(', ')} as #rrggbb) and was left out.`); continue; }
+      const colors = cleanColors(x.colors), steps = cleanSteps(x.steps);
+      if (!colors && !steps) { notes.push(`Theme "${eid}" has no colour (${THEME_COLORS.join(', ')} as #rrggbb) or step (${Object.keys(THEME_STEPS).join(', ')}) the workbench takes and was left out.`); continue; }
+      if (isObj(x.colors) && THEME_COLORS.some((k) => typeof x.colors[k] === 'string' && HEX.test(x.colors[k]) && !colors?.[k])) notes.push(`Theme "${eid}": a text colour was dropped because it has no surface colour beside it or does not read on it (contrast below 4.5).`);
       const names = isObj(x.name) ? cleanTxt(x.name, 40) : null;
-      pending.push({ kind: 'themes', name: eid, tier: 1, title: cleanLine(typeof x.name === 'string' ? x.name : (x.name?.en || x.name?.zh || eid), 40), ...(names ? { names } : {}), colors, sig: sig(colors) });
+      pending.push({ kind: 'themes', name: eid, tier: 1, title: cleanLine(typeof x.name === 'string' ? x.name : (x.name?.en || x.name?.zh || eid), 40), ...(names ? { names } : {}), ...(colors ? { colors } : {}), ...(steps ? { steps } : {}), sig: sig(steps ? [colors || {}, steps] : colors) });
+    } }
+  // ----- layout and settings (data; no permission) -----
+  let layout: PluginLayout | null = null;
+  if (c.layout !== undefined) { layout = cleanLayout(c.layout); if (!layout) notes.push(`The layout names no section or group the workbench has (right rail: ${RAIL_SECTIONS.join(', ')}; left rail: ${SIDE_GROUPS.join(', ')}) and was left out.`); }
+  const settings: PluginSetting[] = [];
+  { const take = ids('settings', LIMITS.settings);
+    for (const [, x] of entries(c.settings)) {
+      if (!isObj(x)) continue;
+      const eid = take(x.id); if (!eid) continue;
+      const s = cleanSetting(eid, x);
+      if (typeof s === 'string') { notes.push(`Setting "${eid}" ${s} and was left out.`); continue; }
+      settings.push(s);
     } }
   // a role may only name tools of its own plugin
   for (const r of roles) r.mcp = r.mcp.filter((m) => pending.some((p) => p.kind === 'mcpServers' && p.name === m));
@@ -292,11 +337,11 @@ export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 
   const plugin: Plugin = {
     v: 1, id, name, description: cleanLine(raw.description, 300), version, author: cleanLine(raw.author, 60), homepage: httpsUrl(raw.homepage) || '',
     bridge: bridge || null, permissions: perms.filter((p) => used(p, { roles, teamTemplates, boardTemplates, limitPresets, commands, briefing }, pending)),
-    contributes: { roles, teamTemplates, boardTemplates, limitPresets, commands, briefing }, pending,
+    contributes: { roles, teamTemplates, boardTemplates, limitPresets, commands, briefing, ...(layout ? { layout } : {}), ...(settings.length ? { settings } : {}) }, pending,
     source: o.source === 'local' || o.source === 'builtin' || o.source === 'dev' ? o.source : 'web', from: httpsUrl(o.from) || '', installedAt: now, updatedAt: now,
   };
   for (const p of perms) if (!plugin.permissions.includes(p)) notes.push(`The permission "${p}" is not used by anything in the plugin and was dropped.`);
-  if (!roles.length && !teamTemplates.length && !boardTemplates.length && !limitPresets.length && !commands.length && !briefing && !pending.length) return fail('The plugin brings nothing the workbench can use.');
+  if (!roles.length && !teamTemplates.length && !boardTemplates.length && !limitPresets.length && !commands.length && !briefing && !layout && !settings.length && !pending.length) return fail('The plugin brings nothing the workbench can use.');
   return { plugin, notes: notes.slice(0, 30) };
 }
 /** Whether a permission is needed by what the plugin brings (one that is not is dropped: the creator is not asked for it). */
@@ -324,7 +369,8 @@ export function loadPlugin(raw: unknown): Plugin | null {
 const keysOf = (p: Plugin): string[] => [
   ...p.contributes.roles.map((x) => 'roles ' + x.id), ...p.contributes.teamTemplates.map((x) => 'teamTemplates ' + templateEntry(x.id)),
   ...p.contributes.boardTemplates.map((x) => 'boardTemplates ' + x.id), ...p.contributes.limitPresets.map((x) => 'limitPresets ' + x.id),
-  ...p.contributes.commands.map((x) => 'commands ' + x.id), ...(p.contributes.briefing ? ['briefing'] : []), ...p.pending.map((x) => x.kind + ' ' + x.name),
+  ...p.contributes.commands.map((x) => 'commands ' + x.id), ...(p.contributes.briefing ? ['briefing'] : []), ...(p.contributes.layout ? ['layout'] : []),
+  ...(p.contributes.settings || []).map((x) => 'settings ' + x.id), ...p.pending.map((x) => x.kind + ' ' + x.name),
 ];
 /** What an update (the same id installed again) changes. */
 export function diffManifest(old: Plugin, next: Plugin): ManifestDiff {

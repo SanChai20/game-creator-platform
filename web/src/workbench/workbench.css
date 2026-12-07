@@ -1263,3 +1263,48 @@ html[data-theme="night"] .wb.pt-side-n .wb-side { background: var(--pt-side-n); 
 .wb-plg-lib { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; margin: 2px 0 8px; border-radius: var(--r-md, 10px); }
 .wb-plg-lib .wb-plg-row-s { white-space: normal; }
 .wb-plg-lib-cmds { display: flex; flex-direction: column; gap: 2px; }
+/* plugin themes, more colours (plugins 6g): the panels' surfaces and text, day and night, inside the workbench only */
+html:not([data-theme="night"]) .wb.pt-surface { --surface: var(--pt-surface); --wb-canvas: var(--pt-canvas, var(--pt-surface)); }
+html:not([data-theme="night"]) .wb.pt-sunk { --sunk: var(--pt-sunk); }
+html:not([data-theme="night"]) .wb.pt-text { --text: var(--pt-text); --text-rgb: var(--pt-text-rgb); }
+html:not([data-theme="night"]) .wb.pt-text2 { --text-2: var(--pt-text2); --text-3: var(--pt-text2); }
+html[data-theme="night"] .wb.pt-surface-n { --surface: var(--pt-surface-n); }
+html[data-theme="night"] .wb.pt-sunk-n { --sunk: var(--pt-sunk-n); }
+html[data-theme="night"] .wb.pt-text-n { --text: var(--pt-text-n); --text-rgb: var(--pt-text-n-rgb); }
+html[data-theme="night"] .wb.pt-text2-n { --text-2: var(--pt-text2-n); --text-3: var(--pt-text2-n); }
+/* plugin themes, steps (plugins 6g): corners, type size and density, each one of three fixed steps */
+.wb.pt-radius-sharp { --r-xs: 2px; --r-sm: 3px; --r-md: 4px; --r-lg: 6px; --r-xl: 6px; --r-2xl: 8px; --r-card: 6px; --r-ctrl: 4px; }
+.wb.pt-radius-round { --r-xs: 8px; --r-sm: 12px; --r-md: 16px; --r-lg: 20px; --r-xl: 24px; --r-2xl: 28px; --r-card: 24px; --r-ctrl: 14px; }
+.wb.pt-fs-small > :is(.wb-side, .wb-main, .wb-rail) { zoom: .92; }
+.wb.pt-fs-large > :is(.wb-side, .wb-main, .wb-rail) { zoom: 1.08; }
+.wb.pt-dense-compact .wb-row-main { height: 28px; }
+.wb.pt-dense-compact .wb-session { padding-block: 3px; }
+.wb.pt-dense-compact .wb-rail .wb-panel { gap: 4px; padding: 6px 0; }
+.wb.pt-dense-compact .wb-thread { gap: 6px; }
+.wb.pt-dense-comfortable .wb-row-main { height: 38px; }
+.wb.pt-dense-comfortable .wb-session { padding-block: 8px; }
+.wb.pt-dense-comfortable .wb-rail .wb-panel { gap: 9px; padding: 14px 0; }
+.wb.pt-dense-comfortable .wb-thread { gap: 18px; }
+/* the right rail's sections in the order the layout gives (plugins 6g); a folded one shows its heading only */
+.wb-rail-slot { min-width: 0; }
+.wb-rail-slot:empty, .wb-rail-slot[hidden] { display: none !important; }
+.wb-rail-slot.folded .wb-panel > :not(h3) { display: none; }
+.wb-rail-slot .wb-panel > h3 { cursor: default; }
+.wb-rail-slot.foldable .wb-panel > h3 { cursor: pointer; }
+.wb-rail-slot.folded .wb-panel { padding-bottom: 6px; }
+.wb-rail-slot.folded .wb-panel > h3 { color: var(--text-2); }
+/* the left rail's groups in the layout's order (inline order on each part); the footer stays last */
+.wb-side > .wb-side-foot { order: 9; }
+.wb-side.sessions-first .wb-sessions { flex: none; }
+.wb-side.sessions-first .wb-tree { flex: 1; align-content: start; padding-bottom: 10px; }
+/* Plugins > Settings (plugins 6g) */
+.wb-plg-set { display: grid; gap: 10px; }
+.wb-plg-set-sec { display: grid; gap: 6px; padding: 10px 12px; }
+.wb-plg-set-sec h4 { margin: 0; font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+.wb-plg-lay-row { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 4px; border-radius: var(--r-sm); }
+.wb-plg-lay-row .grow { min-width: 0; }
+.wb-plg-lay-row.off .grow { color: var(--text-3); text-decoration: line-through; }
+.wb-plg-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; padding: 6px 0; }
+.wb-plg-field + .wb-plg-field { border-top: 1px solid var(--line); }
+.wb-plg-field .wb-plg-row-s { grid-column: 1 / -1; white-space: normal; }
+.wb-plg-field input[type="text"], .wb-plg-field input[type="number"], .wb-plg-field select { width: 150px; max-width: 100%; }

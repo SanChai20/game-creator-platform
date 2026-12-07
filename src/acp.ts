@@ -933,12 +933,12 @@ export class AcpHub extends DurableObject<Env> {
       const tNow = Date.now();
       // the briefing text of the plugins switched on here (src/acp-plugins.ts): the bridge gives it to the agent apart
       // from the creator's words, labelled as the plugin's (<plugin_guidance>)
-      const c = await this.contributions(place), ps = await this.pluginState();
+      const c = await this.contributions(place), ps = await this.pluginState(), values = await this.plgSettings();
       for (const l of live) {
         const role = !v.active ? 'solo' : l.key === team.lead ? 'lead' : 'member';
         const guidance = Plg.guidanceFor(c, role === 'member' ? 'member' : 'lead');
         // which plugin entries are off for this agent, and the account's remote tools on for it: names and addresses only
-        const plugins = Plg.agentPlugins(ps.plugins, ps.switches, place, l.key, team.members[l.key]?.preset || '');
+        const plugins = Plg.agentPlugins(ps.plugins, ps.switches, place, l.key, team.members[l.key]?.preset || '', values);
         this.put(l.ws, JSON.stringify({ type: 'team_state', you: l.key, role, team: v, now: tNow, ...(guidance.length ? { guidance } : {}), plugins }));
       }
     }
@@ -1368,7 +1368,9 @@ export class AcpHub extends DurableObject<Env> {
   // the pieces in R2 and a short record per plugin; it never reads, runs or sends them anywhere unasked. Another
   // computer's bridge asks for them, checks the hash itself and asks the creator before anything runs.
   private uploads = new Map<string, { plugin: string; version: string; size: number; chunks: number; got: Set<number>; writes: Promise<void>[]; from: string; by: string }>();
-  private async plgPrefs(): Promise<{ theme?: string }> { return (await this.ctx.storage.get<{ theme?: string }>('plg-prefs')) || {}; }
+  private async plgPrefs(): Promise<{ theme?: string; layout?: Plg.PluginLayout }> { return (await this.ctx.storage.get<{ theme?: string; layout?: Plg.PluginLayout }>('plg-prefs')) || {}; }
+  /** The account's values for plugin settings (design 14.3), by plugin and setting. Never a secret one. */
+  private async plgSettings(): Promise<Record<string, Record<string, boolean | number | string>>> { return (await this.ctx.storage.get<Record<string, Record<string, boolean | number | string>>>('plg-settings')) || {}; }
   private async bundleKey(hash: string, i: number) { return `acp-bundles/${(await this.ctx.storage.get<string>('uid')) || 'x'}/${hash}/${i}`; }
   private async bundles(): Promise<Record<string, BundleMeta>> { return (await this.ctx.storage.get<Record<string, BundleMeta>>('plg-bundles')) || {}; }
   private async bundleList(): Promise<BundleMeta[]> { return Object.values(await this.bundles()); }
@@ -1457,7 +1459,7 @@ export class AcpHub extends DurableObject<Env> {
     return true;
   }
   /** What a page hears about plugins: every plugin, the switches, and the proposals agents made (pending and decided). */
-  private async pluginsMsg() { return JSON.stringify({ type: 'plugins', ...(await this.pluginState()), proposals: await this.proposals(), prefs: await this.plgPrefs(), bundles: (await this.bundleList()).map(({ chunks, ...b }) => b) }); }
+  private async pluginsMsg() { return JSON.stringify({ type: 'plugins', ...(await this.pluginState()), proposals: await this.proposals(), prefs: await this.plgPrefs(), settings: await this.plgSettings(), bundles: (await this.bundleList()).map(({ chunks, ...b }) => b) }); }
   /** The proposals agents made (src/acp-plugin-proposals.ts); pending ones past their time expire as they are read. */
   private async proposals(): Promise<Prop.Proposal[]> {
     const v = await this.ctx.storage.get<Prop.Proposal[]>('plg-props');
@@ -1592,16 +1594,43 @@ export class AcpHub extends DurableObject<Env> {
       if (!(await this.plugins.remove(m.plugin))) return reply(false, { error: 'That plugin is not installed.' });
       // its copy in the account's library goes too: each computer that took it from there removes it
       if (await this.dropBundle(String(m.plugin))) await this.sendBundles();
+      { const all = await this.plgSettings(); if (all[String(m.plugin)]) { delete all[String(m.plugin)]; await this.ctx.storage.put('plg-settings', all); } }
       const conf = await this.confirmations(), keep = conf.filter((x) => x.plugin !== m.plugin);
       if (keep.length !== conf.length) { await this.ctx.storage.put('plg-confirm', keep); for (const l of new Set(conf.filter((x) => x.plugin === m.plugin).map((x) => x.link))) this.sendConfirmations(l, keep); }
       await this.announcePlugins();
       return reply(true);
     }
     if (m.op === 'prefs') {
-      // the creator's workbench choices that follow the account (design 14.1): the theme in use, by "<plugin> <theme>"
-      const theme = typeof m.theme === 'string' && /^([a-z0-9-]{1,40} [a-z0-9_-]{1,40})?$/.test(m.theme) ? m.theme : null;
-      if (theme === null) return reply(false, { error: 'Unknown theme.' });
-      await this.ctx.storage.put('plg-prefs', { ...(await this.plgPrefs()), theme });
+      // the creator's workbench choices that follow the account (design 14.1, 14.3): the theme in use, by "<plugin>
+      // <theme>", and how the panels are arranged (null: as the plugins and the site arrange them)
+      const next = { ...(await this.plgPrefs()) };
+      if ('theme' in m) {
+        const theme = typeof m.theme === 'string' && /^([a-z0-9-]{1,40} [a-z0-9_-]{1,40})?$/.test(m.theme) ? m.theme : null;
+        if (theme === null) return reply(false, { error: 'Unknown theme.' });
+        next.theme = theme;
+      }
+      if ('layout' in m) {
+        const layout = m.layout === null ? null : Plg.cleanLayout(m.layout);
+        if (m.layout !== null && !layout) return reply(false, { error: 'Unknown layout.' });
+        if (layout) next.layout = layout; else delete next.layout;
+      }
+      await this.ctx.storage.put('plg-prefs', next);
+      await this.announcePlugins();
+      return reply(true);
+    }
+    if (m.op === 'setting') {
+      // a value for one of a plugin's settings, kept in the account (null: back to the plugin's default). A secret one
+      // is never taken here: it is set on each computer (hearthcade-acp plugin setting).
+      const p = (await this.pluginState()).plugins.find((x) => x.id === m.plugin);
+      const def = p?.contributes.settings?.find((x) => x.id === m.id);
+      if (!p || !def) return reply(false, { error: 'That plugin has no such setting.' });
+      if (def.secret) return reply(false, { error: 'A secret setting is set on each computer, in its terminal, and never sent to the account.' });
+      const v = m.value === null ? null : Plg.cleanSettingValue(def, m.value);
+      if (m.value !== null && v === null) return reply(false, { error: 'That value does not fit the setting.' });
+      const all = await this.plgSettings(), mine = { ...(all[p.id] || {}) };
+      if (v === null) delete mine[def.id]; else mine[def.id] = v;
+      if (Object.keys(mine).length) all[p.id] = mine; else delete all[p.id];
+      await this.ctx.storage.put('plg-settings', all);
       await this.announcePlugins();
       return reply(true);
     }
