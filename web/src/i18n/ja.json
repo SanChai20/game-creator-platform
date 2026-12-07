@@ -5384,5 +5384,8 @@
   "The Files plugin is off in this folder.": "このフォルダーではファイルプラグインがオフです。",
   "Opens the files agents name from their folder: pictures under messages, file chips and links, and the folder browser.": "エージェントが名前を挙げたファイルをそのフォルダーから開きます：メッセージの下の画像、ファイルのチップとリンク、フォルダーの閲覧。",
   "Files in the agent's folder": "エージェントのフォルダー内のファイル",
-  "Pictures under messages, opening the files and links agents name, and browsing the folder from Environment. Off, paths show as plain text and the agent's computer serves no files to the page.": "メッセージの下の画像、エージェントが挙げたファイルとリンクを開くこと、「環境」からのフォルダー閲覧。オフにすると、パスはただのテキストになり、エージェントのコンピューターはページにファイルを渡しません。"
+  "Pictures under messages, opening the files and links agents name, and browsing the folder from Environment. Off, paths show as plain text and the agent's computer serves no files to the page.": "メッセージの下の画像、エージェントが挙げたファイルとリンクを開くこと、「環境」からのフォルダー閲覧。オフにすると、パスはただのテキストになり、エージェントのコンピューターはページにファイルを渡しません。",
+  "HearthCade's game tools for agents (create, deploy, preview, verify and publish games in your account) and the game examples to start from.": "エージェント向けの HearthCade のゲームツール（アカウントでゲームを作成、デプロイ、プレビュー、検証、公開）と、すぐ始められるゲームの例。",
+  "HearthCade game tools": "HearthCade のゲームツール",
+  "The hearthcade tool server agents get, what they are told about it, and the game examples on a new session. Off, agents here work without HearthCade's tools.": "エージェントが受け取る hearthcade ツールサーバー、それについての説明、新しいセッションのゲームの例。オフにすると、ここのエージェントは HearthCade のツールなしで作業します。"
 }

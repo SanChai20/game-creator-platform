@@ -1539,14 +1539,16 @@ function HistoryLoading() {
 }
 
 function Welcome({ b, onPick, busy, recruit }: { b: BridgeState; onPick: (text: string) => void; busy: boolean; recruit?: ReactNode }) {
+  // HearthCade's tools and the game examples: the Games plugin's (plugins stage 7)
+  const games = useFeature(placeOf(b), 'games');
   return (
     <div className="wb-welcome">
       <AgentMark id={b.info.agentId || ''} name={agentTitle(b)} size="l" />
       <h2>{t('What should {name} work on?', '{name} 要做什么？', { name: agentTitle(b) })}</h2>
-      <p className="mute">{b.mcp ? t('It works in {folder} on your computer and has HearthCade\'s tools for your account.', '它在你电脑上的 {folder} 中工作，并可以使用你账户的 HearthCade 工具。', { folder: base(b.info.cwd || b.cwd) }) : t('It works in {folder} on your computer.', '它在你电脑上的 {folder} 中工作。', { folder: base(b.info.cwd || b.cwd) })}</p>
+      <p className="mute">{b.mcp && games ? t('It works in {folder} on your computer and has HearthCade\'s tools for your account.', '它在你电脑上的 {folder} 中工作，并可以使用你账户的 HearthCade 工具。', { folder: base(b.info.cwd || b.cwd) }) : t('It works in {folder} on your computer.', '它在你电脑上的 {folder} 中工作。', { folder: base(b.info.cwd || b.cwd) })}</p>
       {isSystemFolder(b.info.cwd || b.cwd) && <Notice tone="accent" title={t('This is a system folder', '这是一个系统文件夹')}>{t('The agent works in {folder}, where a terminal opened as administrator starts. Agents often cannot work there. Stop it with Ctrl+C, open a terminal in your game\'s folder, and run the command again.', '智能体在 {folder} 中工作，以管理员身份打开的终端会从这里开始。智能体通常无法在这里正常工作。请按 Ctrl+C 停止，在你的游戏文件夹中打开终端，然后重新运行命令。', { folder: b.info.cwd || b.cwd })}</Notice>}
       {recruit}
-      <div className="wb-suggest">{SUGGEST().map((x) => <button key={x} onClick={() => onPick(x)} disabled={busy}>{x}</button>)}</div>
+      {games && <div className="wb-suggest">{SUGGEST().map((x) => <button key={x} onClick={() => onPick(x)} disabled={busy}>{x}</button>)}</div>}
     </div>
   );
 }
@@ -2253,7 +2255,7 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
   const entries = (s && b.transcripts.get(s.sessionId)) || EMPTY;
   const { plan, planStale } = useMemo(() => folded(entries), [entries, entries.length, transcriptRev(entries)]);
   const loading = isRestoring(b, s);
-  const place = placeOf(b), env = useRef<HTMLElement>(null), filesOn = useFeature(place, 'files');
+  const place = placeOf(b), env = useRef<HTMLElement>(null), filesOn = useFeature(place, 'files'), gamesOn = useFeature(place, 'games');
   // plugin views (design 12.4): fetched from this agent's computer; "task" views again when the team's tasks change
   const [sideView, setSideView] = useState<PluginViewDecl | null>(null);
   // the sections in the order the layout gives (plugins 6g), hidden or folded as it says; a fold the creator clicks here
@@ -2288,7 +2290,7 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
           {tm && <><dt>{t('Role', '角色')}</dt><dd className="clip" title={tm.me.role || undefined}>{tm.role === 'lead' ? t('Lead', '主导') : tm.role === 'member' ? t('Works for {lead}', '为 {lead} 工作', { lead: memberName(tm.lead) }) : t('On its own', '独立工作')}{tm.me.role ? ` · ${tm.me.role}` : ''}</dd></>}
           <dt>{t('Computer', '电脑')}</dt><dd className="clip" title={b.info.host}>{b.info.host}</dd>
           <dt>{t('Folder', '文件夹')}</dt><dd className="wb-env-dir">{filesOn ? <button type="button" className="wb-env-open mono clip" onClick={() => openFile(b, '')} title={t('Browse the files in this folder', '浏览这个文件夹里的文件')}>{b.info.cwd}</button> : <span className="mono clip" title={b.info.cwd}>{b.info.cwd}</span>}<CopyIcon text={b.info.cwd || ''} label={t('Copy the folder path', '复制文件夹路径')} /></dd>
-          <dt>{t('Tools', '工具')}</dt><dd>{b.mcp ? t('HearthCade connected', 'HearthCade 已连接') : t('HearthCade not connected', 'HearthCade 未连接')}</dd>
+          {gamesOn && <><dt>{t('Tools', '工具')}</dt><dd>{b.mcp ? t('HearthCade connected', 'HearthCade 已连接') : t('HearthCade not connected', 'HearthCade 未连接')}</dd></>}
           <PluginEnvRows place={place} />
           <EnvViews b={b.info.id} place={place} rev={rev} />
         </dl>

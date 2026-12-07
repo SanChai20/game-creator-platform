@@ -53,6 +53,8 @@ const CHUNKS = new Set(['agent_message_chunk', 'agent_thought_chunk', 'user_mess
 const sizes = new WeakMap();
 const MAX_ENTRIES = 20000, MAX_CHARS = 24_000_000, MAX_LINE = 64 * 1024 * 1024;
 const TRANSCRIPT_BATCH = 400;
+/** The line of the hub's system prompt about HearthCade's game tools: left out while the Games plugin is off. */
+export const GAMES_LINE = 'The "hearthcade" MCP server';
 /** What the page hears when it asks for a file while the Files plugin is off in this folder. */
 export const FILES_OFF = 'The Files plugin is off in this folder: the workbench does not open files from it.';
 /** How often development mode looks for changed plugin files. */
@@ -828,7 +830,8 @@ export class BridgeCore {
       if (m?.http && caps.mcpCapabilities?.http) servers.push({ type: 'http', name, url: m.http, headers: m.headers || [] });
       else if (m?.stdio) servers.push({ name, command: m.stdio.command, args: m.stdio.args, env: m.stdio.env || [] });
     };
-    add('hearthcade', this.mcp);
+    // HearthCade's game tools: only while the Games plugin is on in this folder (plugins stage 7)
+    if (!this.featureOff('games')) add('hearthcade', this.mcp);
     add(TEAM_SERVER, this.teamMcp);
     // the creator's own, from this computer's file: never under a name of the two above, and one broken file never
     // stops a session from starting
@@ -842,7 +845,8 @@ export class BridgeCore {
       }
     } catch (e) { this.log('bridge', `The plugins' tools were left out: ${e?.message || e}`); }
     p.mcpServers = servers;
-    if (this.systemPrompt && caps.sessionCapabilities?.systemPrompt) p.systemPrompt = { mode: 'append', content: [{ type: 'text', text: this.systemPrompt }] };
+    const sp = this.featureOff('games') ? this.systemPrompt.split('\n').filter((l) => !l.startsWith(GAMES_LINE)).join('\n') : this.systemPrompt;
+    if (sp && caps.sessionCapabilities?.systemPrompt) p.systemPrompt = { mode: 'append', content: [{ type: 'text', text: sp }] };
     else delete p.systemPrompt;
     delete p.additionalDirectories;
     // Claude Agent (claude-agent-acp) reads its SDK options from _meta.claudeCode: a page cannot set them, and the
