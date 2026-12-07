@@ -684,7 +684,9 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
   };
   // the game preview: a pane beside the conversation on wide screens (its width dragged and remembered), a tab of its
   // own on narrow ones
-  const [pvOn, setPvOn] = useStored('wb.preview'), [pvTab, setPvTab] = useState(false);
+  // only while the preview plugin is on in this agent's folder (plugins stage 5): off, no button and no pane
+  const pvFeat = useFeature(placeOf(b), 'preview');
+  const [pvKept, setPvOn] = useStored('wb.preview'), [pvTab, setPvTab] = useState(false), pvOn = pvKept && pvFeat;
   const [pvW, setPvW] = useState(() => { try { return Number(localStorage.getItem('wb.preview.w')) || 0; } catch { return 0; } });
   const [isNarrow, setNarrow] = useState(narrow);
   useEffect(() => { const m = window.matchMedia('(max-width: 1279px)'), f = () => setNarrow(m.matches); m.addEventListener('change', f); return () => m.removeEventListener('change', f); }, []);
@@ -692,7 +694,7 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
   const [isPhone, setPhone] = useState(phoneWide), [drawer, setDrawer] = useState(false);
   useEffect(() => { const m = window.matchMedia(PHONE), f = () => { setPhone(m.matches); setDrawer(false); }; m.addEventListener('change', f); return () => m.removeEventListener('change', f); }, []);
   useEffect(() => { if (!drawer) return; const k = (e: globalThis.KeyboardEvent) => { if (e.key === 'Escape') setDrawer(false); }; addEventListener('keydown', k); return () => removeEventListener('keydown', k); }, [drawer]);
-  const pvShown = isNarrow ? pvTab : pvOn;
+  const pvShown = isNarrow ? pvTab && pvFeat : pvOn;
   const togglePv = () => { setRail(false); if (isNarrow) setPvTab(!pvTab); else setPvOn(!pvOn); };
   const benchRef = useRef<HTMLDivElement>(null);
   const drag = (e: React.PointerEvent) => {
@@ -806,7 +808,7 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
       </aside>
 
       <section className="wb-main" aria-label={t('Conversation', '对话')}>
-        <FolderScope b={b}><Conversation key={b.info.id} b={b} s={s} tm={tm} lead={leadOf(teams, b)} autoStart={autoStart} onSession={setSid} onRail={toggleRail} onSide={() => (isPhone ? setDrawer(!drawer) : setSideOff(!sideOff))} sideOff={isPhone ? !drawer : sideOff} otherAsks={otherAsks} railOff={isNarrow ? !rail : pvOn || railOff} onPreview={togglePv} previewOn={pvShown} /></FolderScope>
+        <FolderScope b={b}><Conversation key={b.info.id} b={b} s={s} tm={tm} lead={leadOf(teams, b)} autoStart={autoStart} onSession={setSid} onRail={toggleRail} onSide={() => (isPhone ? setDrawer(!drawer) : setSideOff(!sideOff))} sideOff={isPhone ? !drawer : sideOff} otherAsks={otherAsks} railOff={isNarrow ? !rail : pvOn || railOff} onPreview={pvFeat ? togglePv : undefined} previewOn={pvShown} /></FolderScope>
       </section>
       <div className="wb-pv-drag" role="separator" aria-orientation="vertical" aria-label={t('Resize the preview', '调整预览宽度')} onPointerDown={drag} onDoubleClick={() => { setPvW(0); try { localStorage.removeItem('wb.preview.w'); } catch { /* fine */ } }} />
       {pvShown && <PreviewPane onClose={() => (isNarrow ? setPvTab(false) : setPvOn(false))} closeIcon={isNarrow ? 'back' : 'x'} closeLabel={isNarrow ? t('Back to the conversation', '返回对话') : t('Close the preview', '关闭预览')} />}
@@ -1192,7 +1194,7 @@ function folded(entries: Parameters<typeof fold>[0]): ReturnType<typeof fold> {
 }
 
 // ----- one conversation -------------------------------------------------------------------------------------------
-function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onSide, sideOff, otherAsks = 0, railOff, onPreview, previewOn }: { b: BridgeState; s: SessionInfo | null; tm: ReturnType<typeof teamOf>; lead?: ReturnType<typeof leadOf>; autoStart: boolean; onSession: (id: string) => void; onRail: () => void; onSide: () => void; sideOff: boolean; otherAsks?: number; railOff: boolean; onPreview: () => void; previewOn: boolean }) {
+function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onSide, sideOff, otherAsks = 0, railOff, onPreview, previewOn }: { b: BridgeState; s: SessionInfo | null; tm: ReturnType<typeof teamOf>; lead?: ReturnType<typeof leadOf>; autoStart: boolean; onSession: (id: string) => void; onRail: () => void; onSide: () => void; sideOff: boolean; otherAsks?: number; railOff: boolean; onPreview?: () => void; previewOn: boolean }) {
   const { toast } = useApp();
   // development mode in this folder (any of its agents): always said beside the title while it is on
   const devOn = devModeIn(useWorkbench().bridges.values(), placeOf(b));
@@ -1391,10 +1393,10 @@ function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onS
           <small className="dim clip">{tm?.role === 'lead' ? `${t('Leads the team', '团队主导')} · ` : tm?.role === 'member' ? `${t('Works for {lead}', '为 {lead} 工作', { lead: memberName(tm.lead) })} · ` : ''}{tm?.me.name ? `${tm.me.name} · ` : ''}{agentTitle(b)}{b.init?.agentInfo?.version ? ` ${b.init.agentInfo.version}` : ''} · <span className="mono">{b.info.cwd || b.cwd}</span></small>
         </div>
         <div className="wb-prefs wb-top-prefs"><LangPicker short portal /><ThemeSwitch /></div>
-        <button className={`wb-tog wb-pv-btn${previewOn ? ' on' : ''}`} onClick={onPreview} aria-pressed={previewOn} title={t('Game preview', '游戏预览')}>
+        {onPreview && <button className={`wb-tog wb-pv-btn${previewOn ? ' on' : ''}`} onClick={onPreview} aria-pressed={previewOn} title={t('Game preview', '游戏预览')}>
           <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="4" width="15" height="11" rx="2" fill="none" stroke="currentColor" strokeWidth="1.5" /><path d="M8.5 7.5v4l3.5-2z" fill="currentColor" /><path d="M7 17.5h6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
           <span>{t('Preview', '预览')}</span>
-        </button>
+        </button>}
         {railOff && <button className="wb-tog" onClick={onRail} title={t('Show plan, files and agent', '显示计划、文件与智能体')} aria-label={t('Show plan, files and agent', '显示计划、文件与智能体')}><PanelIcon side="right" /></button>}
       </header>
 

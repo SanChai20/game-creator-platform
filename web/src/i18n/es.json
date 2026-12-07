@@ -5376,5 +5376,8 @@
   "Lets you manage each agent's MCP servers from the workbench: the MCP servers section in the side panel, the server list and editor, and signing in to servers. Off for a folder or your account, agents there get no servers from the workbench's list; what an agent is set up with on its own computer still applies.": "Te permite gestionar los servidores MCP de cada agente desde el banco de trabajo: la sección Servidores MCP del panel lateral, la lista y el editor de servidores, y el inicio de sesión en servidores. Desactivado en una carpeta o en tu cuenta, los agentes de ahí no reciben servidores de la lista del banco de trabajo; lo que cada agente tenga configurado en su propio ordenador sigue valiendo.",
   "The MCP servers section, the server list and editor, and the servers agents get from it.": "La sección Servidores MCP, la lista y el editor de servidores, y los servidores que los agentes reciben de ella.",
   "Plugins: {n} to confirm": "Plugins: {n} por confirmar",
-  "From plugins:": "De plugins:"
+  "From plugins:": "De plugins:",
+  "The game preview beside the conversation: a pane on wide screens, a tab on narrow ones.": "La vista previa del juego junto a la conversación: un panel en pantallas anchas, una pestaña en las estrechas.",
+  "The Preview button above the conversation and the game preview pane.": "El botón Vista previa sobre la conversación y el panel de vista previa del juego.",
+  "The MCP button at the bottom left, the server list and editor, and the servers agents get from it.": "El botón MCP abajo a la izquierda, la lista y el editor de servidores, y los servidores que reciben los agentes."
 }

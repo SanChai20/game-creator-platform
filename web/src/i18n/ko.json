@@ -5377,5 +5377,8 @@
   "Lets you manage each agent's MCP servers from the workbench: the MCP servers section in the side panel, the server list and editor, and signing in to servers. Off for a folder or your account, agents there get no servers from the workbench's list; what an agent is set up with on its own computer still applies.": "워크벤치에서 각 에이전트의 MCP 서버를 관리합니다: 사이드 패널의 'MCP 서버' 섹션, 서버 목록과 편집기, 서버 로그인. 폴더나 계정에서 끄면 그곳의 에이전트는 워크벤치 목록에서 서버를 받지 않으며, 에이전트 자신의 컴퓨터 설정은 그대로 적용됩니다.",
   "The MCP servers section, the server list and editor, and the servers agents get from it.": "'MCP 서버' 섹션, 서버 목록과 편집기, 그리고 에이전트가 거기서 받는 서버.",
   "Plugins: {n} to confirm": "플러그인: 확인 대기 {n}개",
-  "From plugins:": "플러그인에서:"
+  "From plugins:": "플러그인에서:",
+  "The game preview beside the conversation: a pane on wide screens, a tab on narrow ones.": "대화 옆의 게임 미리보기: 넓은 화면에서는 창, 좁은 화면에서는 탭입니다.",
+  "The Preview button above the conversation and the game preview pane.": "대화 위의 「미리보기」 버튼과 게임 미리보기 창.",
+  "The MCP button at the bottom left, the server list and editor, and the servers agents get from it.": "왼쪽 아래의 MCP 버튼, 서버 목록과 편집기, 그리고 에이전트가 거기서 받는 서버."
 }
