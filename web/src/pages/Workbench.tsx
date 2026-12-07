@@ -1150,10 +1150,8 @@ function MenuBarIn({ plugins = [], otherAsks = 0, mcpOn = false, b, addFolder, o
     ...(onAddFolder ? [{ label: t('Add folder', '添加文件夹'), hint: t('Work in another folder, or on another computer', '在另一个文件夹或另一台电脑上工作'), checked: addFolder, run: onAddFolder }] : []),
   ];
   const view: MenuItem[] = [
-    ...(onSide ? [{ label: t('Agents and sessions', '智能体与会话'), checked: !!sideShown, run: onSide }] : []),
-    ...(railShown != null && onRail ? [{ label: t('Side panel', '侧边面板'), checked: railShown, run: onRail }] : []),
     ...(previewShown != null && onPreview ? [{ label: t('Preview', '预览'), checked: previewShown, run: onPreview }] : []),
-    ...(b ? [{ label: t('Plugins', '插件'), run: () => openPage('plugins') }, ...(mcpOn ? [{ label: t('MCP servers', 'MCP 服务器'), run: () => openPage('mcp') }] : []), { label: t('Any device', '多设备'), run: () => openPage('devices') }] : []),
+    ...(b ? [{ label: t('Plugins', '插件'), run: () => openPage('plugins') }, ...(mcpOn ? [{ label: t('MCP servers', 'MCP 服务器'), run: () => openPage('mcp') }] : [])] : []),
   ];
   return (
     <nav className="wb-menubar" aria-label={t('Workbench menu', '工作台菜单')}>
