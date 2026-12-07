@@ -105,6 +105,8 @@ export function McpEditor({ b }: { b: BridgeState }) {
       const r = await mcpOp(id, 'oauth_start', { name: s.name });
       if (!r || !/^https?:\/\//i.test(r.url)) throw new Error(t('The server sent no sign-in address.', '服务器没有返回登录地址。'));
       rememberOauth(r.state, id);
+      // this server takes a sign-in back only on the computer that runs the agent
+      if (r.local) toast(t('{name} only takes a sign-in on the computer that runs the agent. If the sign-in tab ends on an error, open this page on {host} and sign in there.', '{name} 只接受在运行智能体的那台电脑上登录。如果登录标签页最后报错，请在 {host} 上打开这个页面再登录。', { name: s.name, host: b.info.host || t('that computer', '那台电脑') }));
       if (tab) tab.location.href = r.url; else location.href = r.url;
     } catch (e: any) { tab?.close(); toast(e?.message || String(e), true); } finally { setBusy(''); }
   };

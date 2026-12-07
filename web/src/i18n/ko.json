@@ -5215,5 +5215,6 @@
   "this computer": "이 컴퓨터",
   "Not confirmed on {host}": "{host}에서 확인 안 됨",
   "For this agent": "이 에이전트에게",
-  "These run commands, so only your computer's terminal can install them. Run this there; it shows each command and asks before it may run: {list}.": "이 항목들은 명령을 실행하므로 컴퓨터의 터미널에서만 설치할 수 있습니다. 그곳에서 아래 명령을 실행하면 명령을 하나씩 보여 주고 허락을 묻습니다: {list}."
+  "These run commands, so only your computer's terminal can install them. Run this there; it shows each command and asks before it may run: {list}.": "이 항목들은 명령을 실행하므로 컴퓨터의 터미널에서만 설치할 수 있습니다. 그곳에서 아래 명령을 실행하면 명령을 하나씩 보여 주고 허락을 묻습니다: {list}.",
+  "{name} only takes a sign-in on the computer that runs the agent. If the sign-in tab ends on an error, open this page on {host} and sign in there.": "{name}은(는) 에이전트를 실행하는 컴퓨터에서만 로그인을 받습니다. 로그인 탭이 오류로 끝나면 {host}에서 이 페이지를 열어 로그인하세요."
 }

@@ -9,10 +9,15 @@
 //   →  the bridge trades it for tokens, with the PKCE verifier only it holds, and keeps them on this computer
 //   (~/.hearthcade/mcp-auth.json, the owner's alone).
 //
+// Some servers take a sign-in back only on the computer itself (a "loopback" callback, as for a desktop app, RFC 8252)
+// and turn the workbench page down. For those the bridge listens on 127.0.0.1 for the one sign-in, and the browser must
+// be on this computer.
+//
 // The code alone is worth nothing: neither the site it passes through nor a page can redeem it without the verifier.
 // The tokens never leave this computer: the agent gets 127.0.0.1 (local.mjs), and `proxy` adds the access token to
 // each request and renews it when it runs out.
 import { createHash, randomBytes } from 'node:crypto';
+import { createServer } from 'node:http';
 import { readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -35,7 +40,8 @@ export class McpAuth {
     this.fetch = o.fetch || ((...a) => fetch(...a));
     this.clientName = o.clientName || 'HearthCade Workbench';
     this.userAgent = o.userAgent || 'hearthcade-acp';
-    this.pending = new Map();   // state → { url, verifier, client, as, at }
+    this.onChange = o.onChange || null;   // a sign-in finished on this computer's own callback: the pages hear it
+    this.pending = new Map();   // state → { url, verifier, client, as, redirect, at, close? }
     this.renewing = new Map();  // url → the renewal under way
   }
 
@@ -89,26 +95,75 @@ export class McpAuth {
     return { as: { authorization_endpoint: meta.authorization_endpoint, token_endpoint: meta.token_endpoint, registration_endpoint: okUrl(meta.registration_endpoint) ? meta.registration_endpoint : null }, scope: scope.slice(0, 1000) };
   }
 
-  /** Begins a sign-in: the address to open in a browser. `clientId`: an app registered by hand (the file's "oauth"). */
+  /** Registers the workbench with the authorization server for one callback address; null when it is turned down. */
+  async register(as, redirect, scope) {
+    const { r, j } = await this.json(as.registration_endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client_name: this.clientName, redirect_uris: [redirect], grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none', ...(scope ? { scope } : {}) }) });
+    if (!r.ok || typeof j?.client_id !== 'string') return { refused: `${r.status}${j?.error_description ? ': ' + String(j.error_description).slice(0, 200) : j?.error ? ': ' + String(j.error).slice(0, 80) : ''}`, status: r.status };
+    return { client: { client_id: j.client_id, ...(typeof j.client_secret === 'string' ? { client_secret: j.client_secret } : {}), redirect, registration: as.registration_endpoint } };
+  }
+
+  /**
+   * This computer's own callback for one sign-in: http://127.0.0.1:<a free port>/callback. The browser comes back to it
+   * with the code, the sign-in is finished here, and the tab says so and closes. It serves that one request, then stops.
+   */
+  listen() {
+    return new Promise((ok, no) => {
+      const page = (title, text) => `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${title}</title><body style="font:16px/1.5 system-ui,sans-serif;max-width:32em;margin:18vh auto;padding:0 20px;text-align:center"><h1 style="font-size:22px">${title}</h1><p>${text}</p><script>setTimeout(function(){window.close()},1500)</script>`;
+      const esc = (x) => String(x).replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+      const srv = createServer(async (req, res) => {
+        const u = new URL(req.url || '/', 'http://127.0.0.1');
+        const host = String(req.headers.host || ''), port = srv.address()?.port;
+        if (u.pathname !== '/callback' || (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`)) { res.writeHead(404).end(); return; }
+        let html;
+        try {
+          const err = u.searchParams.get('error_description') || u.searchParams.get('error');
+          if (err) throw fail(`The server answered: ${err.slice(0, 200)}`);
+          await this.finish(u.searchParams.get('state'), u.searchParams.get('code'));
+          html = page('Signed in', 'You can close this tab and go back to the workbench. The agent gets this server in the next session you start.');
+        } catch (e) { html = page('The sign-in did not work', esc(e?.mcp ? e.message : 'Start it again in the workbench.')); }
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' }).end(html);
+        close();
+        try { this.onChange?.(); } catch { /* a page hears it at its next look */ }
+      });
+      const timer = setTimeout(() => close(), PENDING_MS); timer.unref?.();
+      const close = () => { clearTimeout(timer); try { srv.close(); } catch { /* closed */ } };
+      srv.on('error', no);
+      srv.listen(0, '127.0.0.1', () => { srv.unref(); ok({ redirect: `http://127.0.0.1:${srv.address().port}/callback`, close }); });
+    });
+  }
+
+  /**
+   * Begins a sign-in: the address to open in a browser, and `local` when the browser must be on this computer (the
+   * server takes the sign-in back only on 127.0.0.1). `clientId`: an app registered by hand (the file's "oauth").
+   */
   async start(url, clientId = null) {
-    if (!this.redirect || checkUrl(this.redirect)) throw fail('This workbench cannot take a sign-in back.');
     if (checkUrl(url)) throw fail('That server\'s address cannot be used.');
+    const web = this.redirect && !checkUrl(this.redirect) ? this.redirect : null;
     const { as, scope } = await this.discover(url);
     const all = this.load(), kept = all[url];
-    let client = clientId ? { client_id: String(clientId) } : kept?.client?.redirect === this.redirect && kept.client.registration === as.registration_endpoint ? kept.client : null;
+    let redirect = web, listener = null;
+    let client = clientId ? { client_id: String(clientId) } : web && kept?.client?.redirect === web && kept.client.registration === as.registration_endpoint ? kept.client : null;
     if (!client) {
       if (!as.registration_endpoint) throw fail('This server does not let an app register itself. Register one with it by hand and put its id in the file: "oauth": { "client_id": "…" }.');
-      const { r, j } = await this.json(as.registration_endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client_name: this.clientName, redirect_uris: [this.redirect], grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none', ...(scope ? { scope } : {}) }) });
-      if (!r.ok || typeof j?.client_id !== 'string') throw fail(`The server turned down the workbench's registration (${r.status}${j?.error_description ? ': ' + String(j.error_description).slice(0, 160) : ''}).`);
-      client = { client_id: j.client_id, ...(typeof j.client_secret === 'string' ? { client_secret: j.client_secret } : {}), redirect: this.redirect, registration: as.registration_endpoint };
+      // the workbench page first; a server that takes a sign-in back only on the computer itself turns that down, and
+      // is remembered so the next sign-in goes straight to this computer's own callback
+      let refused = null;
+      if (web && !kept?.loopback) { const r = await this.register(as, web, scope); if (r.client) client = r.client; else refused = r; }
+      if (!client && (!refused || (refused.status >= 400 && refused.status < 500))) {
+        listener = await this.listen(); redirect = listener.redirect;
+        const r = await this.register(as, redirect, scope);
+        if (r.client) client = r.client; else { listener.close(); refused = refused || r; }
+      }
+      if (!client) throw fail(`The server turned down the workbench's registration (${refused.refused}).`);
     }
-    all[url] = { ...(kept || {}), as, client }; this.save(all);
+    if (!redirect) throw fail('This workbench cannot take a sign-in back.');
+    all[url] = { ...(kept || {}), as, client, ...(listener ? { loopback: true } : {}) }; this.save(all);
     const verifier = b64(randomBytes(48)), state = STATE_PREFIX + b64(randomBytes(24));
-    for (const [k, p] of this.pending) if (Date.now() - p.at > PENDING_MS) this.pending.delete(k);
-    this.pending.set(state, { url, verifier, client, as, at: Date.now() });
+    for (const [k, p] of this.pending) if (Date.now() - p.at > PENDING_MS) { p.close?.(); this.pending.delete(k); }
+    this.pending.set(state, { url, verifier, client, as, redirect, at: Date.now(), close: listener?.close });
     const a = new URL(as.authorization_endpoint);
-    for (const [k, v] of Object.entries({ response_type: 'code', client_id: client.client_id, redirect_uri: this.redirect, state, code_challenge: b64(createHash('sha256').update(verifier).digest()), code_challenge_method: 'S256', resource: url, ...(scope ? { scope } : {}) })) a.searchParams.set(k, v);
-    return { url: a.href, state };
+    for (const [k, v] of Object.entries({ response_type: 'code', client_id: client.client_id, redirect_uri: redirect, state, code_challenge: b64(createHash('sha256').update(verifier).digest()), code_challenge_method: 'S256', resource: url, ...(scope ? { scope } : {}) })) a.searchParams.set(k, v);
+    return { url: a.href, state, ...(listener ? { local: true } : {}) };
   }
 
   async tokenCall(as, client, params) {
@@ -124,8 +179,9 @@ export class McpAuth {
     if (!p || Date.now() - p.at > PENDING_MS) throw fail('This sign-in was not started here, or took too long. Start it again.');
     if (typeof code !== 'string' || !code || code.length > 4000) throw fail('The sign-in sent no code.');
     this.pending.delete(state);
-    const tokens = await this.tokenCall(p.as, p.client, { grant_type: 'authorization_code', code, redirect_uri: this.redirect, code_verifier: p.verifier, resource: p.url });
-    const all = this.load(); all[p.url] = { as: p.as, client: p.client, tokens }; this.save(all);
+    if (p.redirect !== this.redirect) setTimeout(() => p.close?.(), 2000).unref?.();   // its own callback has answered by then
+    const tokens = await this.tokenCall(p.as, p.client, { grant_type: 'authorization_code', code, redirect_uri: p.redirect, code_verifier: p.verifier, resource: p.url });
+    const all = this.load(); all[p.url] = { ...(all[p.url]?.loopback ? { loopback: true } : {}), as: p.as, client: p.client, tokens }; this.save(all);
     return p.url;
   }
 

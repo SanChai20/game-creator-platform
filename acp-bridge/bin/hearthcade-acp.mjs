@@ -280,7 +280,7 @@ function sendMeta() {
 // sign in with OAuth are reached through the local server, and the browser comes back to the workbench page
 const userMcp = starter ? null : new McpConfig({
   agentKey: mcpAgentKey(customCmd ? agent : { id: agent.id }), ...(process.env.HEARTHCADE_MCP_FILE ? { file: process.env.HEARTHCADE_MCP_FILE } : {}),
-  auth: new McpAuth({ redirect: S.workbench, userAgent: UA, ...(process.env.HEARTHCADE_MCP_FILE ? { file: process.env.HEARTHCADE_MCP_FILE.replace(/\.json$/, '') + '-auth.json' } : {}) }),
+  auth: new McpAuth({ redirect: S.workbench, userAgent: UA, onChange: () => core?.send({ type: 'mcp', mcpServers: core.mcpView() }), ...(process.env.HEARTHCADE_MCP_FILE ? { file: process.env.HEARTHCADE_MCP_FILE.replace(/\.json$/, '') + '-auth.json' } : {}) }),
   local: (name) => localMcp(`${local}/u/${encodeURIComponent(name)}`, localToken, fileURLToPath(import.meta.url)),
 });
 const localPlugins = new LocalPlugins();
