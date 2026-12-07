@@ -5318,5 +5318,11 @@
   "Runs on the computer of each agent; its tools, / commands and views show where those do": "각 에이전트의 컴퓨터에서 실행되며, 도구·/ 명령·뷰는 각자의 자리에 표시됩니다",
   "{n} tools": "도구 {n}개",
   "{n} commands": "명령 {n}개",
-  "Extension modules need the bridge 2.19.0 or later on {host}.": "확장 모듈에는 {host}의 브리지 2.19.0 이상이 필요합니다."
+  "Extension modules need the bridge 2.19.0 or later on {host}.": "확장 모듈에는 {host}의 브리지 2.19.0 이상이 필요합니다.",
+  "Plugins in .hearthcade/plugins run as they are. Turn it off in Plugins.": ".hearthcade/plugins의 플러그인이 그대로 실행됩니다. '플러그인'에서 끌 수 있습니다.",
+  "Development mode": "개발 모드",
+  "In development": "개발 중",
+  "Plugins in {folder}/.hearthcade/plugins run as they are and reload on each change, without asking. Turn it off when you are done.": "{folder}/.hearthcade/plugins의 플러그인이 그대로 실행되며, 변경할 때마다 확인 없이 다시 불러옵니다. 끝나면 꺼 주세요.",
+  "For writing plugins: runs the plugins in {folder}/.hearthcade/plugins as they are, in this folder only, until you turn it off or the agents stop.": "플러그인 작성용: {folder}/.hearthcade/plugins의 플러그인을 이 폴더에서만, 끄거나 에이전트가 멈출 때까지 그대로 실행합니다.",
+  "Needs the bridge 2.20.0 or later.": "브리지 2.20.0 이상이 필요합니다."
 }

@@ -52,6 +52,8 @@ const CHUNKS = new Set(['agent_message_chunk', 'agent_thought_chunk', 'user_mess
 const sizes = new WeakMap();
 const MAX_ENTRIES = 20000, MAX_CHARS = 24_000_000, MAX_LINE = 64 * 1024 * 1024;
 const TRANSCRIPT_BATCH = 400;
+/** How often development mode looks for changed plugin files. */
+const DEV_POLL_MS = 1500;
 
 /** One agent subprocess and the ACP client state around it. */
 export class BridgeCore {
@@ -334,7 +336,7 @@ export class BridgeCore {
     if (this.platform === 'win32' && p.pid) { try { this.spawn('taskkill', ['/pid', String(p.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on?.('error', () => {}); } catch { /* gone */ } }
     try { p.kill(); } catch { /* gone */ }
   }
-  stop() { this.closed = true; this.ext?.stop(); this.endWatch(); this.kill(); this.team?.onExit('The workbench stopped.'); this.persist(true); }
+  stop() { this.closed = true; clearInterval(this.devTimer); this.ext?.stop(); this.endWatch(); this.kill(); this.team?.onExit('The workbench stopped.'); this.persist(true); }
   /** Start again; with force, also when the agent is still running (a start that looks stuck). */
   async restart(force = false) {
     // two presses of Retry (or two pages) start it once (B-13)
@@ -543,7 +545,7 @@ export class BridgeCore {
       agent: { id: this.agent.id, name: this.agent.name, command: [this.agent.command, ...(this.agent.args || [])].join(' ') },
       cwd: this.cwd, init: this.init, stderr: this.stderr.slice(-40), mcp: !!this.mcp,
       ...(this.userMcp ? { mcpServers: this.mcpView() } : {}),
-      ...(this.ext ? { extensions: this.ext.list() } : {}),
+      ...(this.ext ? { extensions: this.ext.list() } : {}), devMode: !!this.devMode,
       sessions: [...this.sessions.values()].map((s) => this.summary(s)),
       asks: [...this.asks].map(([key, a]) => ({ key, sessionId: a.sessionId, params: a.params })),
     };
@@ -604,6 +606,8 @@ export class BridgeCore {
       case 'mcp': return this.mcpOp(m, from);
       case 'plugin_view': return this.pluginView(m, from);
       case 'plugin_command': return this.pluginCommand(m, from);
+      // development mode: only from a page (a message the hub sends on its own has no `from`), the creator's switch
+      case 'dev_mode': if (from) this.setDevMode(m.on === true); return;
     }
   }
 
@@ -618,6 +622,40 @@ export class BridgeCore {
     this.pluginStateSeen = true;
     // the extension modules start once the hub said what is switched off here, and follow each change of it
     if (changed) this.extHost()?.sync(off);
+  }
+  /**
+   * Development mode (design 13.4), for this folder and this session only: the plugins in <folder>/.hearthcade/plugins/
+   * run as they are, and a change reloads them within DEV_POLL_MS. Off when the creator turns it off or the bridge stops;
+   * never kept on disk.
+   */
+  setDevMode(on) {
+    if (!this.plugins || this.closed || on === !!this.devMode) return this.sendDevState();
+    this.devMode = on;
+    this.plugins.setDev?.(on ? this.cwd : null);
+    clearInterval(this.devTimer); this.devTimer = null;
+    this.log('bridge', on ? `Development mode is on: the plugins in ${this.cwd}/.hearthcade/plugins run as they are until it is turned off or this bridge stops.` : 'Development mode is off.');
+    if (on) {
+      this.devStampNow = this.plugins.devStamp();
+      this.devTimer = setInterval(() => { const st = this.plugins.devStamp(); if (st !== this.devStampNow) { this.devStampNow = st; void this.reloadDev(); } }, DEV_POLL_MS);
+      this.devTimer.unref?.();
+    }
+    void this.reloadDev();
+  }
+  /** Loads the development plugins again: the extensions follow, the hub and the pages hear. Returns how each is. */
+  async reloadDev() {
+    this.extHost()?.sync(this.pluginState.off);
+    this.sendDevState();
+    const ext = this.ext;
+    // give a changed extension a moment to start, so the answer says whether it runs
+    for (let i = 0; i < 40 && ext?.list().some((x) => x.status === 'starting'); i++) await new Promise((r) => setTimeout(r, 100));
+    return (this.devMode ? this.plugins.devPlugins() : []).map((m) => ({ id: m.id, version: m.version, error: m.error, problems: m.problems, extensions: (ext?.list() || []).filter((x) => x.plugin === m.id) }));
+  }
+  /** Tells the hub (which shows the folder's plugins on the page, for this folder only) and the pages. */
+  sendDevState() {
+    if (!this.plugins) return;
+    let report = [];
+    try { report = this.devMode ? this.plugins.devReport() : []; } catch (e) { this.log('bridge', `The plugins in development could not be read: ${e?.message || e}`); }
+    this.send({ type: 'plugins_dev', on: !!this.devMode, plugins: report });
   }
   /** The extension modules of this computer's plugins (extensions.mjs), made when first needed. */
   extHost() {
@@ -663,6 +701,7 @@ export class BridgeCore {
     if (!this.plugins) return;
     // a plugin installed or confirmed here since: its extensions start (or stop) now
     if (this.pluginStateSeen) this.extHost()?.sync();
+    if (this.devMode) this.sendDevState();
     try { this.send({ type: 'plugins_local', plugins: this.plugins.report() }); } catch (e) { this.log('bridge', `The plugins of this computer could not be read: ${e?.message || e}`); }
   }
 

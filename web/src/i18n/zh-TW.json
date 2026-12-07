@@ -5339,5 +5339,11 @@
   "Runs on the computer of each agent; its tools, / commands and views show where those do": "在每個智能體的電腦上執行；它的工具、/ 命令和視圖出現在各自的位置",
   "{n} tools": "{n} 個工具",
   "{n} commands": "{n} 個命令",
-  "Extension modules need the bridge 2.19.0 or later on {host}.": "擴充模組需要 {host} 上的橋接程式 2.19.0 或更新版本。"
+  "Extension modules need the bridge 2.19.0 or later on {host}.": "擴充模組需要 {host} 上的橋接程式 2.19.0 或更新版本。",
+  "Plugins in .hearthcade/plugins run as they are. Turn it off in Plugins.": ".hearthcade/plugins 裡的外掛按原樣執行。可在「外掛」中關閉。",
+  "Development mode": "開發模式",
+  "In development": "開發中",
+  "Plugins in {folder}/.hearthcade/plugins run as they are and reload on each change, without asking. Turn it off when you are done.": "{folder}/.hearthcade/plugins 裡的外掛按原樣執行，每次修改自動重新載入，不再逐次確認。用完請關閉。",
+  "For writing plugins: runs the plugins in {folder}/.hearthcade/plugins as they are, in this folder only, until you turn it off or the agents stop.": "用於撰寫外掛：在本資料夾中按原樣執行 {folder}/.hearthcade/plugins 裡的外掛，直到你關閉或智能體停止。",
+  "Needs the bridge 2.20.0 or later.": "需要橋接程式 2.20.0 或更新版本。"
 }

@@ -16,7 +16,7 @@ import DIRECTORY from '../../../plugins/directory.json';
 import STUDIO_MANIFEST from '../../../plugins/hearthcade-studio/hearthcade-plugin.json';
 import PUBLISHING_MANIFEST from '../../../plugins/hearthcade-publishing/hearthcade-plugin.json';
 import THEMES_MANIFEST from '../../../plugins/hearthcade-themes/hearthcade-plugin.json';
-import { useWorkbench, pluginView, onViewPush, checkPlugin, decideProposal, installPlugin, switchPlugin, uninstallPlugin, type PluginProposal, usePluginContributions, usePlugins, type BridgeState, type ExtensionInfo, type ManifestDiff, type Plugin, type PluginCheck } from './store';
+import { useWorkbench, pluginView, onViewPush, setDevMode, devModeIn, placeOf, checkPlugin, decideProposal, installPlugin, switchPlugin, uninstallPlugin, type PluginProposal, usePluginContributions, usePlugins, type BridgeState, type ExtensionInfo, type ManifestDiff, type Plugin, type PluginCheck } from './store';
 import { cleanCard, isOn, templateEntry, txt as txtOf, type Card as PluginCardData, type Contributions, type Permission, type Txt } from '../../../src/acp-plugin-core';
 import { FileOpen } from './files';
 import type { ToolCall } from './store';
@@ -96,6 +96,7 @@ function SourceBadge({ p }: { p: Plugin }) {
   if (p.source === 'builtin') return <Badge tone="neutral" dot={false}>{t('Official', '官方')}</Badge>;
   if (p.source === 'local') return <Badge tone="neutral" dot={false}>{t('This computer', '本机')}</Badge>;
   if (p.source === 'agent') return <Badge tone="warn" dot={false}>{t('Written by an agent', '智能体编写')}</Badge>;
+  if (p.source === 'dev') return <Badge tone="warn" dot={false}>{t('In development', '开发中')}</Badge>;
   return null;
 }
 /** Where each kind shows in the workbench (design 12.3), and the place "Go there" opens, when there is one. */
@@ -137,9 +138,15 @@ export function useComposerFill(f: (text: string) => void) {
   useEffect(() => { const h = (x: string) => ref.current(x); fillSubs.add(h); return () => { fillSubs.delete(h); }; }, []);
 }
 
+/** The plugins as one folder sees them: one in development only in its own folder, where it stands for the plugin with
+ *  its id (src/acp-plugin-core.ts enabledHere). */
+export function forPlace(plugins: Plugin[], place: string | null): Plugin[] {
+  const dev = plugins.filter((p) => p.source === 'dev' && place !== null && p.devPlace === place);
+  return plugins.filter((p) => (p.source === 'dev' ? dev.includes(p) : !dev.some((d) => d.id === p.id)));
+}
 /** The right rail's one line: how many plugins are on here, how many wait for the creator, and the way to manage them. */
 export function PluginsPanel({ place, onManage }: { place: string | null; onManage: () => void }) {
-  const { plugins, switches, proposals } = usePlugins();
+  const { plugins: every, switches, proposals } = usePlugins(), plugins = forPlace(every, place);
   const on = plugins.filter((p) => isOn(switches, p.id, null, place)).length;
   const waiting = proposals.filter((p) => p.status === 'pending' && (!place || p.place === place)).length;
   return (
@@ -160,7 +167,7 @@ export function PluginsPanel({ place, onManage }: { place: string | null; onMana
  */
 export function PluginManager({ place, folder, b }: { place: string | null; folder: string; member?: string | null; b?: BridgeState }) {
   const { toast } = useApp();
-  const { plugins, switches, proposals, known } = usePlugins();
+  const { plugins: every, switches, proposals, known } = usePlugins(), plugins = forPlace(every, place);
   const [tab, setTab] = useState<'installed' | 'catalog'>('installed'), [q, setQ] = useState('');
   const [detail, setDetail] = useState<string | null>(null), [shut, setShut] = useState<Set<string>>(() => new Set());
   const [review, setReview] = useState<{ check: PluginCheck; manifest: unknown; from?: string } | null>(null);
@@ -214,8 +221,8 @@ export function PluginManager({ place, folder, b }: { place: string | null; fold
         <span className="wb-plg-row-t"><b className="clip">{p.name}</b>{p.version && <span className="wb-plg-ver">v{p.version}</span>}<SourceBadge p={p} /></span>
         <span className="wb-plg-row-s clip">{descOf(p) || summaryOf(p)}</span>
       </button>
-      <Switch checked={isOnHere} disabled={busy.startsWith(p.id + '|')} onChange={(e) => void toggle(p, e.target.checked)} aria-label={t('{name} on', '启用 {name}', { name: p.name })} />
-      {place && <RowMenu icon label={t('More for {name}', '{name} 的更多操作', { name: p.name })} className="wb-plg-more" actions={[
+      {p.source !== 'dev' && <Switch checked={isOnHere} disabled={busy.startsWith(p.id + '|')} onChange={(e) => void toggle(p, e.target.checked)} aria-label={t('{name} on', '启用 {name}', { name: p.name })} />}
+      {place && p.source !== 'dev' && <RowMenu icon label={t('More for {name}', '{name} 的更多操作', { name: p.name })} className="wb-plg-more" actions={[
         isOn(switches, p.id, null, place) ? { label: t('Turn off in {folder} only', '仅在 {folder} 中禁用', { folder }), onClick: () => void flip(p.id, place, false) }
           : isOn(switches, p.id, null, null) && { label: t('Turn back on in {folder}', '在 {folder} 中重新启用', { folder }), onClick: () => void flip(p.id, place, true) },
         { label: t('Details', '详情'), onClick: () => setDetail(p.id) },
@@ -230,6 +237,7 @@ export function PluginManager({ place, folder, b }: { place: string | null; fold
         <Segmented value={tab} onChange={setTab} label={t('Plugins', '插件')} options={[['installed', t('Installed', '已安装')], ['catalog', t('Catalog', '目录')]]} />
       </div>
       {tab === 'installed' ? <>
+        {place && b && <DevModeRow place={place} folder={folder} />}
         {group('wait', t('To confirm', '待确认'), waiting.length, waiting.map((p) => (
           <div key={p.id} className="wb-plg-row">
             <button type="button" className="wb-plg-row-main" onClick={() => setDetail('prop:' + p.id)}>
@@ -244,6 +252,27 @@ export function PluginManager({ place, folder, b }: { place: string | null; fold
         {known && !shown.length && !waiting.length && <p className="dim fs-sm wb-plg-empty">{q.trim() ? t('No plugin matches.', '没有匹配的插件。') : t('No plugins yet.', '还没有插件。')}</p>}
         {place && <p className="dim fs-xs wb-plg-foot">{t('A switch turns a plugin on or off for your whole account. To turn one off in {folder} only, use its … menu.', '开关作用于整个账户。只想在 {folder} 中禁用，请用行尾的 … 菜单。', { folder })}</p>}
       </> : <Catalog installed={plugins} q={q} busy={busy} onReview={(m, from) => void check(m, from)} />}
+    </div>
+  );
+}
+
+/**
+ * Development mode for this folder (design 13.4): the plugins in .hearthcade/plugins/ run as they are, reloading on each
+ * change, with no confirmation per change. Only this switch turns it on; it ends when it is turned off or the agents stop.
+ */
+function DevModeRow({ place, folder }: { place: string; folder: string }) {
+  const { bridges } = useWorkbench(), on = devModeIn(bridges.values(), place);
+  const old = [...bridges.values()].some((x) => placeOf(x) === place && !atLeast(x.info.version, '2.20.0'));
+  return (
+    <div className={`wb-plg-dev${on ? ' surface-sub' : ''}`}>
+      <div className="grow stack">
+        <span className="wb-plg-row-t"><b>{t('Development mode', '开发模式')}</b>{on && <Badge tone="warn" dot={false}>{t('On', '已开启')}</Badge>}</span>
+        <span className="wb-plg-row-s">{on
+          ? t('Plugins in {folder}/.hearthcade/plugins run as they are and reload on each change, without asking. Turn it off when you are done.', '{folder}/.hearthcade/plugins 里的插件按原样运行，每次修改自动重新加载，不再逐次确认。用完请关闭。', { folder })
+          : t('For writing plugins: runs the plugins in {folder}/.hearthcade/plugins as they are, in this folder only, until you turn it off or the agents stop.', '用于编写插件：在本文件夹中按原样运行 {folder}/.hearthcade/plugins 里的插件，直到你关闭或智能体停止。', { folder })}</span>
+        {old && <span className="wb-mcp-warn fs-xs">{t('Needs the bridge 2.20.0 or later.', '需要桥接程序 2.20.0 或更高版本。')}</span>}
+      </div>
+      <Switch checked={on} onChange={(e) => setDevMode(place, e.target.checked)} aria-label={t('Development mode', '开发模式')} />
     </div>
   );
 }
@@ -284,12 +313,12 @@ function PluginDetail({ p, place, folder, b, busy, onBack, onToggle, onFolder }:
           <span className="wb-plg-row-t"><b className="clip">{p.name}</b><SourceBadge p={p} /></span>
           <span className="wb-plg-row-s">{[p.author, p.version && 'v' + p.version, p.source === 'agent' && p.by ? t('written by {who}', '由 {who} 编写', { who: p.by }) : ''].filter(Boolean).join(' · ')}</span>
         </div>
-        <Switch checked={here} disabled={busy.startsWith(p.id + '|')} onChange={(e) => onToggle(e.target.checked)} aria-label={t('{name} on', '启用 {name}', { name: p.name })} />
-        <RowMenu icon label={t('More for {name}', '{name} 的更多操作', { name: p.name })} className="wb-plg-more" actions={[
+        {p.source !== 'dev' && <Switch checked={here} disabled={busy.startsWith(p.id + '|')} onChange={(e) => onToggle(e.target.checked)} aria-label={t('{name} on', '启用 {name}', { name: p.name })} />}
+        {p.source !== 'dev' && <RowMenu icon label={t('More for {name}', '{name} 的更多操作', { name: p.name })} className="wb-plg-more" actions={[
           !!place && (here ? { label: t('Turn off in {folder} only', '仅在 {folder} 中禁用', { folder }), onClick: () => onFolder(false) } : acct && { label: t('Turn back on in {folder}', '在 {folder} 中重新启用', { folder }), onClick: () => onFolder(true) }),
           p.source === 'builtin' && !!BUILTIN_FILES[p.id] && { label: t('Download the manifest', '下载清单'), onClick: () => downloadManifest(p.id) },
           (p.source === 'web' || p.source === 'agent') && { label: t('Uninstall', '卸载'), danger: true, onClick: () => setDel(true) },
-        ]} />
+        ]} />}
       </div>
       {desc && <p className="wb-plg-desc">{desc}</p>}
       {del && (
@@ -806,14 +835,14 @@ export function ThemeMenu({ place }: { place: string | null }) {
 // ----- what plugins bring to the rail (design 12.3) -------------------------------------------------------------------
 /** The tool servers plugins bring that are on here, with the plugin's name (the MCP line tags them). */
 export function usePluginMcp(place: string | null): { name: string; plugin: string }[] {
-  const { plugins, switches } = usePlugins();
+  const { plugins: every, switches } = usePlugins(), plugins = forPlace(every, place);
   return plugins.filter((p) => isOn(switches, p.id, null, place)).flatMap((p) => p.pending.filter((x) => x.kind === 'mcpServers' && isOn(switches, p.id, `mcpServers ${x.name}`, place)).map((x) => ({ name: x.title || x.name, plugin: p.name })));
 }
 
 /** The environment's plugin lines: the briefing text and the checks and hooks plugins add here, by plugin. A plugin's
  *  detail can point here ("Go there"): the lines open. */
 export function PluginEnvRows({ place }: { place: string | null }) {
-  const { plugins, switches } = usePlugins(), c = usePluginContributions(place);
+  const { plugins: every, switches } = usePlugins(), plugins = forPlace(every, place), c = usePluginContributions(place);
   const [open, setOpen] = useState(false);
   useGoTo((to) => { if (to === 'env') setOpen(true); });
   const brief = [...new Set(c.briefing.map((x) => x.pluginName))];
@@ -848,7 +877,7 @@ export function pluginAgentsOf(b: BridgeState | undefined, plugins: Plugin[], sw
   return out;
 }
 export function PluginAgents({ b, place, onStart, busy }: { b: BridgeState | undefined; place: string | null; onStart: (id: string, name: string) => void; busy: boolean }) {
-  const { plugins, switches } = usePlugins();
+  const { plugins: every, switches } = usePlugins(), plugins = forPlace(every, place);
   const list = pluginAgentsOf(b, plugins, switches, place);
   if (!list.length) return null;
   return (

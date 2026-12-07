@@ -42,6 +42,8 @@ export interface BridgeState {
   info: BridgeInfo; ready: boolean;   // ready: the bridge answered hello
   /** The extension modules running on its computer, with the commands they registered. */
   extensions: ExtensionInfo[];
+  /** Development mode is on for its folder (bridge 2.20.0). */
+  devMode: boolean;
   /** The creator's own MCP servers for this agent; null from a bridge before 2.4.0. */
   mcpServers: McpView | null;
   status: string; detail: string; since: number | null; progress: StartProgress | null; init: AgentInit | null; cwd: string; stderr: string[]; mcp: boolean;
@@ -167,7 +169,7 @@ function mcpView(x: any): McpView | null {
 function bridge(id: string): BridgeState {
   let b = bridges.get(id);
   if (!b) {
-    b = { info: { id, at: Date.now() }, ready: false, status: 'connecting', detail: '', since: null, progress: null, init: null, cwd: '', stderr: [], mcp: false, mcpServers: null, extensions: [], agent: null, sessions: new Map(), transcripts: new Map(), asks: new Map(), answered: new Map(), restoring: new Set(), asked: false, seqs: new Map() };
+    b = { info: { id, at: Date.now() }, ready: false, status: 'connecting', detail: '', since: null, progress: null, init: null, cwd: '', stderr: [], mcp: false, mcpServers: null, extensions: [], devMode: false, agent: null, sessions: new Map(), transcripts: new Map(), asks: new Map(), answered: new Map(), restoring: new Set(), asked: false, seqs: new Map() };
     bridges.set(id, b);
   }
   return b;
@@ -268,7 +270,7 @@ function onMessage(m: any) {
   const b = bridge(id);
   switch (m.type) {
     case 'state':
-      b.ready = true; b.status = m.status; b.detail = m.detail || ''; b.since = m.since ?? null; b.progress = m.progress ?? null; b.init = m.init; b.cwd = m.cwd; b.stderr = m.stderr || []; b.mcp = !!m.mcp; b.mcpServers = mcpView(m.mcpServers); b.agent = m.agent; b.extensions = Array.isArray(m.extensions) ? m.extensions : [];
+      b.ready = true; b.status = m.status; b.detail = m.detail || ''; b.since = m.since ?? null; b.progress = m.progress ?? null; b.init = m.init; b.cwd = m.cwd; b.stderr = m.stderr || []; b.mcp = !!m.mcp; b.mcpServers = mcpView(m.mcpServers); b.agent = m.agent; b.extensions = Array.isArray(m.extensions) ? m.extensions : []; b.devMode = m.devMode === true;
       b.sessions = new Map((m.sessions || []).map((s: SessionInfo) => [s.sessionId, s]));
       b.asks = new Map((m.asks || []).map((a: Ask) => [a.key, a]));
       for (const sid of [...b.transcripts.keys()]) if (!b.sessions.has(sid)) { b.transcripts.delete(sid); b.seqs.delete(sid); }
@@ -290,6 +292,7 @@ function onMessage(m: any) {
       break;
     case 'mcp': b.mcpServers = mcpView(m.mcpServers); break;
     case 'extensions': b.extensions = Array.isArray(m.extensions) ? m.extensions : []; break;
+    case 'dev_mode': b.devMode = m.on === true; break;
     case 'progress': b.progress = m.progress ?? null; if (m.stderr) b.stderr = m.stderr; break;
     // a new Map each time, so the lists drawn from it (the side list's sessions) see the change
     case 'session': b.sessions = new Map(b.sessions).set(m.session.sessionId, m.session); break;
@@ -417,6 +420,25 @@ export function syncWorkbenchUser(uid: string | null) {
   changed();
   if (users > 0 && uid) open();
 }
+/** A folder as its computer sees it (the hub's folderKey): F:\games, f:/games/ and F:/games are one folder on Windows. */
+export const folderKey = (cwd: unknown, os: unknown) => {
+  let p = String(cwd ?? '').trim().replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+  if (p.length > 1) p = p.replace(/\/+$/, '');
+  if (/^[a-z]:$/i.test(p)) p += '/';
+  return os === 'win32' || os === 'darwin' || /^[a-z]:\//i.test(p) ? p.toLowerCase() : p;
+};
+// one computer is one link (the connection the creator approved), never a host name two computers can share; the hub keys
+// places the same way (agentPlaceKey in src/acp-team.ts)
+/** A folder's place as the hub keys its team (teamPlace in src/acp-team.ts): the computer's link and the folder. */
+export const placeOf = (x: BridgeState) => (x.info.link || '') + '|' + folderKey(x.info.cwd, x.info.os);
+/** Development mode (acp-bridge/core.mjs setDevMode; bridge 2.20.0) for every agent of a folder: its plugins in
+ *  .hearthcade/plugins/ run as they are until it is turned off or those agents stop. Only this, the creator's switch,
+ *  turns it on. */
+export function setDevMode(place: string, on: boolean) {
+  for (const b of bridges.values()) if (placeOf(b) === place) send({ b: b.info.id, type: 'dev_mode', on });
+}
+/** Whether development mode is on for any agent of a folder. */
+export const devModeIn = (list: Iterable<BridgeState>, place: string | null) => !!place && [...list].some((b) => b.devMode && placeOf(b) === place);
 const getSnapshot = () => snapshot;
 /** Pages use the connection while they are open; it closes a moment after the last one leaves. */
 export function useWorkbench() { return useSyncExternalStore(subscribe, getSnapshot); }

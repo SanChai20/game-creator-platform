@@ -160,6 +160,28 @@ The module gets `hc`:
 
 The plugin's detail on the page shows each extension as running, starting or failed (with why).
 
+## Phase 6e: development mode and the agent dev loop (live, bridge 2.20.0)
+
+A plugin being written lives in the game folder, `.hearthcade/plugins/<id>/` (`plugin_scaffold` starts one from the
+minimal example that ships with the bridge: a manifest and an extension module using every part of `hc`).
+`plugin_validate` and `plugin_propose` read it there as they read `.hearthcade/plugin-drafts/<id>/`.
+
+Development mode is per folder and per session, off by default. Only the creator turns it on, with the switch at the
+top of Plugins: the page sends `dev_mode` to each agent of the folder, and a bridge takes it only from a page (a message
+with `from`), so neither the hub on its own nor an agent can. While it is on:
+
+- the bridge (`LocalPlugins.setDev`) reads the folder's plugins and treats every entry as confirmed, for this folder
+  only; one with the id of an installed plugin takes its place there;
+- it looks for changed files every 1.5 s and reloads: extensions restart with the new code, the hub hears the new
+  manifests (`plugins_dev`, commands replaced by hashes as always);
+- the hub keeps them per agent (`plg-dev`), source `dev`, on in their folder only (`enabledHere`), never on the account,
+  dropped when that agent leaves; the page labels them "In development", without switches;
+- the page shows a "Development mode" badge beside the conversation title.
+
+It ends when the creator turns it off or the bridge stops; nothing is kept. `plugin_reload` reloads at once and says how
+each plugin is; `plugin_logs` shows an extension's last lines. Keeping a plugin goes through `plugin_propose` and the
+creator's normal confirmation (section 10), after which the installed copy runs only once confirmed.
+
 ## Not yet: a plugin's own side panel (design note)
 
 A plugin that needs its own interface would get a side panel: an iframe served from a separate origin (as games are),

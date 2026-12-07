@@ -568,7 +568,7 @@ export const acpCleanupStmts = (env: Env, t: number) => [
 // ----- the relay ---------------------------------------------------------------------------------------------------------
 type Tag = { kind: 'view' | 'bridge'; id: string; uid: string; link?: string; login?: string; starter?: boolean; accepted?: boolean; meta?: Record<string, unknown> | null; at: number; seen?: number; caps?: string[]; plugins?: { id: string; entries: string[] }[] };
 /** What a page may send to an agent's bridge. Everything else from a page (a task, a team's state) is the hub's to send. */
-const VIEW_TO_BRIDGE = new Set(['hello', 'transcript_since', 'rpc', 'cancel', 'answer', 'restart', 'launch', 'quit', 'focus_session', 'read_file', 'mcp', 'plugin_view', 'plugin_command']);
+const VIEW_TO_BRIDGE = new Set(['hello', 'transcript_since', 'rpc', 'cancel', 'answer', 'restart', 'launch', 'quit', 'focus_session', 'read_file', 'mcp', 'plugin_view', 'plugin_command', 'dev_mode']);
 /** What a bridge tells the hub about its team work (fromBridge): the lead's tools, a member's tasks and consults. */
 const BRIDGE_TEAM = new Set(['team', 'task_update', 'creator_turn', 'intervened', 'tasks_held', 'consult_update', 'task_progress', 'task_clarify', 'team_executor_state', 'task_checks']);
 /** What the hub tells agents about their capabilities: a fixed vocabulary, nothing an agent can make up. */
@@ -763,6 +763,9 @@ export class AcpHub extends DurableObject<Env> {
     }
     if (BRIDGE_TEAM.has(m.type)) { await this.fromBridge(ws, t, m); return; }
     if (m.type === 'plugins_local') { await this.localPlugins(ws, t, m); return; }
+    // a folder's plugins in development (design 13.4): shown for that folder only, kept while that agent is here; the
+    // pages hear only that development mode is on or off
+    if (m.type === 'plugins_dev') { await this.devPlugins(t, m); m = { type: 'dev_mode', on: m.on === true }; }
     if (m.type === 'plugin_installed') { await this.proposalInstalled(t, m); return; }
     // what only the hub tells the pages
     if (m.type === 'teams' || m.type === 'team_error' || m.type === 'welcome' || m.type === 'bridges') return;
@@ -786,6 +789,7 @@ export class AcpHub extends DurableObject<Env> {
     try { ws.close(code === 1005 || code === 1006 ? 1000 : code, 'closed'); } catch { /* already */ }
     if (!t) return;
     if (t.kind === 'bridge') {
+      if (await this.dropDev(t.id)) await this.announcePlugins();
       this.closing.add(ws);
       try { this.announce(); await this.syncTeams([teamPlace(t.link, t.meta)]); } finally { this.closing.delete(ws); }
     }
@@ -1351,7 +1355,38 @@ export class AcpHub extends DurableObject<Env> {
   }
   /** The plugins and switches, read once and kept until they change (every team update asks for the briefing). */
   private plgCache: Promise<{ plugins: Plg.Plugin[]; switches: Plg.Switch[] }> | null = null;
-  private pluginState() { return (this.plgCache ??= this.plugins.all().catch((e) => { this.plgCache = null; throw e; })); }
+  private pluginState() {
+    return (this.plgCache ??= Promise.all([this.plugins.all(), this.devList()]).then(([a, dev]) => (dev.length ? { ...a, plugins: [...a.plugins, ...dev] } : a)).catch((e) => { this.plgCache = null; throw e; }));
+  }
+  /** The plugins in development of the agents here (by bridge): source "dev", each on in its own folder only. */
+  private async devList(): Promise<Plg.Plugin[]> {
+    const all = (await this.ctx.storage.get<Record<string, Plg.Plugin[]>>('plg-dev')) || {};
+    const live = new Set(this.bridges().map((b) => b.t.id));
+    // every agent of a folder reports the same folder: each plugin once per folder
+    const seen = new Set<string>();
+    return Object.entries(all).filter(([id]) => live.has(id)).flatMap(([, list]) => list)
+      .filter((p) => { const k = `${p.devPlace}|${p.id}`; if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 20);
+  }
+  private async devPlugins(t: Tag, m: Record<string, unknown>) {
+    const place = teamPlace(t.link, t.meta);
+    const list: Plg.Plugin[] = [];
+    if (m.on === true && place) for (const x of (Array.isArray(m.plugins) ? m.plugins : []).slice(0, 10)) {
+      const r = Plg.cleanManifest((x as Record<string, unknown>)?.manifest, { source: 'dev' });
+      if (!('error' in r)) list.push({ ...r.plugin, devPlace: place });
+    }
+    const all = (await this.ctx.storage.get<Record<string, Plg.Plugin[]>>('plg-dev')) || {};
+    if (JSON.stringify(all[t.id] || []) === JSON.stringify(list)) return;
+    if (list.length) all[t.id] = list; else delete all[t.id];
+    await this.ctx.storage.put('plg-dev', all);
+    await this.announcePlugins();
+  }
+  private async dropDev(id: string): Promise<boolean> {
+    const all = (await this.ctx.storage.get<Record<string, Plg.Plugin[]>>('plg-dev')) || {};
+    if (!all[id]) return false;
+    delete all[id];
+    await this.ctx.storage.put('plg-dev', all);
+    return true;
+  }
   /** What a page hears about plugins: every plugin, the switches, and the proposals agents made (pending and decided). */
   private async pluginsMsg() { return JSON.stringify({ type: 'plugins', ...(await this.pluginState()), proposals: await this.proposals() }); }
   /** The proposals agents made (src/acp-plugin-proposals.ts); pending ones past their time expire as they are read. */

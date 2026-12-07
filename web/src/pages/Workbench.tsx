@@ -7,7 +7,7 @@ import { ago, api, date, Fail, getLang, Link, navigate, num, query, t, useAct, u
 import { Badge, Button, Card, Code, Label, Modal, Notice, Segmented } from '../ui';
 import { Sk, Skeleton, SkBtn, SkRows, SkT, SkText } from '../ui/skeleton';
 import { StartCommand } from './Creators';
-import { agentTitle, answer, usePluginContributions, usePlugins, cancel, connWhy, draftKey, getDraft, setDraft, focusSession, fold, requestTranscript, launchAgent, MAX_SEND, pluginCommand, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, syncWorkbenchUser, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTemplate, type StartRun, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
+import { agentTitle, answer, usePluginContributions, usePlugins, cancel, connWhy, draftKey, getDraft, setDraft, focusSession, fold, requestTranscript, launchAgent, MAX_SEND, pluginCommand, folderKey, placeOf, devModeIn, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, syncWorkbenchUser, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTemplate, type StartRun, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
 import { ClarifyCard, ConsultAsk, ConsultCard, MemberBar, ReadonlySwitch, ReviewCard, SteppingIn, StudioBoardPanel, TeamPanel, TeamPaused, TeamSettings, hasClarifyDraft, idleReason, memberLoad, memberName, shownTeams, teamOf } from '../workbench/team';
 import { Diff, diffLines, Markdown } from '../workbench/render';
 import { agentBooting, historyMissing } from '../workbench/booting';
@@ -933,17 +933,6 @@ function SidePanel({ title, onClose, children }: { title: string; onClose: () =>
   );
 }
 
-/** A folder as its computer sees it (the hub's folderKey): F:\games, f:/games/ and F:/games are one folder on Windows. */
-const folderKey = (cwd: unknown, os: unknown) => {
-  let p = String(cwd ?? '').trim().replace(/\\/g, '/').replace(/\/{2,}/g, '/');
-  if (p.length > 1) p = p.replace(/\/+$/, '');
-  if (/^[a-z]:$/i.test(p)) p += '/';
-  return os === 'win32' || os === 'darwin' || /^[a-z]:\//i.test(p) ? p.toLowerCase() : p;
-};
-// one computer is one link (the connection the creator approved), never a host name two computers can share; the hub keys
-// places the same way (agentPlaceKey in src/acp-team.ts)
-/** A folder's place as the hub keys its team (teamPlace in src/acp-team.ts): the computer's link and the folder. */
-const placeOf = (x: BridgeState) => (x.info.link || '') + '|' + folderKey(x.info.cwd, x.info.os);
 const samePlace = (a: BridgeState, b: BridgeState) => !!a.info.link && a.info.link === b.info.link && folderKey(a.info.cwd, a.info.os) === folderKey(b.info.cwd, b.info.os);
 
 /** Another agent: started from here in a folder where one already runs, or by its command anywhere else. */
@@ -1199,6 +1188,8 @@ function folded(entries: Parameters<typeof fold>[0]): ReturnType<typeof fold> {
 // ----- one conversation -------------------------------------------------------------------------------------------
 function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onSide, sideOff, otherAsks = 0, railOff, onPreview, previewOn }: { b: BridgeState; s: SessionInfo | null; tm: ReturnType<typeof teamOf>; lead?: ReturnType<typeof leadOf>; autoStart: boolean; onSession: (id: string) => void; onRail: () => void; onSide: () => void; sideOff: boolean; otherAsks?: number; railOff: boolean; onPreview: () => void; previewOn: boolean }) {
   const { toast } = useApp();
+  // development mode in this folder (any of its agents): always said beside the title while it is on
+  const devOn = devModeIn(useWorkbench().bridges.values(), placeOf(b));
   const entries = (s && b.transcripts.get(s.sessionId)) || EMPTY;
   const rev = transcriptRev(entries);
   const { items, plan, planStale } = useMemo(() => folded(entries), [entries, entries.length, rev]);
@@ -1388,7 +1379,7 @@ function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onS
         {/* each panel's toggle lives in its own header; a closed panel's comes back here, at its edge */}
         {sideOff && <button className="wb-tog" onClick={onSide} aria-pressed={!sideOff} title={sideOff ? t('Show agents and sessions', '显示智能体与会话') : t('Hide agents and sessions', '隐藏智能体与会话')}><PanelIcon side="left" />{sideOff && otherAsks > 0 && <span className="wb-tog-n"><Badge tone="accent">{otherAsks}</Badge></span>}</button> }
         <div className="grow stack s">
-          <b className="clip">{title}</b>
+          <span className="row s wb-title-row"><b className="clip">{title}</b>{devOn && <span title={t('Plugins in .hearthcade/plugins run as they are. Turn it off in Plugins.', '.hearthcade/plugins 里的插件按原样运行。可在“插件”中关闭。')}><Badge tone="warn" dot={false}>{t('Development mode', '开发模式')}</Badge></span>}</span>
           <small className="dim clip">{tm?.role === 'lead' ? `${t('Leads the team', '团队主导')} · ` : tm?.role === 'member' ? `${t('Works for {lead}', '为 {lead} 工作', { lead: memberName(tm.lead) })} · ` : ''}{tm?.me.name ? `${tm.me.name} · ` : ''}{agentTitle(b)}{b.init?.agentInfo?.version ? ` ${b.init.agentInfo.version}` : ''} · <span className="mono">{b.info.cwd || b.cwd}</span></small>
         </div>
         <div className="wb-prefs wb-top-prefs"><LangPicker short portal /><ThemeSwitch /></div>

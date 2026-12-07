@@ -70,7 +70,9 @@ export interface Plugin {
   bridge: string | null; permissions: Permission[]; contributes: PluginContributes; pending: PendingEntry[];
   /** Where it was installed from: the page (a file or a link), a computer's terminal, or an agent's proposal; or
    *  "builtin", a platform plugin (plugins/<id>/ in the repo) every account has, which can be switched off, not removed. */
-  source: 'web' | 'local' | 'agent' | 'builtin'; from: string; installedAt: number; updatedAt: number;
+  source: 'web' | 'local' | 'agent' | 'builtin' | 'dev'; from: string; installedAt: number; updatedAt: number;
+  /** A plugin in development (source "dev"): the folder it is on in, and only there, while development mode is on. */
+  devPlace?: string;
   /** The agent that wrote it (source "agent"). */
   by?: string;
 }
@@ -90,8 +92,11 @@ const LEGACY_PRESETS = new Set(['producer', 'programmer', 'artist', 'designer', 
 export const presetKey = (id: string) => (LEGACY_PRESETS.has(id) ? `${STUDIO}.${id}` : id);
 /** The plugins switched on in a place, in install order: the platform's own, then up to MAX_ENABLED_PER_PLACE others. */
 export function enabledHere(plugins: Plugin[], switches: Switch[], place: string | null, member: string | null = null): Plugin[] {
-  const on = plugins.filter((p) => isOn(switches, p.id, null, place, member));
-  return [...on.filter(isBuiltin), ...on.filter((p) => !isBuiltin(p)).slice(0, MAX_ENABLED_PER_PLACE)];
+  // a plugin in development is on in its folder only, whatever the switches say, and takes the place of the plugin
+  // with its id there
+  const dev = plugins.filter((p) => p.source === 'dev' && place !== null && p.devPlace === place);
+  const on = plugins.filter((p) => p.source !== 'dev' && !dev.some((d) => d.id === p.id) && isOn(switches, p.id, null, place, member));
+  return [...on.filter(isBuiltin), ...dev, ...on.filter((p) => !isBuiltin(p)).slice(0, MAX_ENABLED_PER_PLACE)];
 }
 
 
@@ -165,8 +170,9 @@ export function agentPlugins(plugins: Plugin[], switches: Switch[], place: strin
     const e = plugins.find((p) => p.id === v.plugin)?.pending.find((x) => x.kind === 'views' && x.name === v.id);
     return { plugin: v.plugin, id: v.id, tool: e?.tool || '', ...(e?.extension ? { extension: e.extension } : {}) };
   }).filter((v) => v.tool || v.extension).slice(0, 40);
-  const on = new Set(enabledHere(plugins, switches, place, member).map((p) => p.id));
-  for (const p of plugins) {
+  const here = enabledHere(plugins, switches, place, member), on = new Set(here.map((p) => p.id));
+  // a plugin in development counts only in its own folder, and there it stands for the plugin with its id
+  for (const p of plugins.filter((x) => (x.source === 'dev' ? x.devPlace === place : !here.some((d) => d.source === 'dev' && d.id === x.id)))) {
     const byRole = new Set(p.contributes.roles.flatMap((r) => r.mcp));
     const mine = new Set(p.contributes.roles.filter((r) => preset === `${p.id}.${r.id}`).flatMap((r) => r.mcp));
     for (const e of p.pending) {

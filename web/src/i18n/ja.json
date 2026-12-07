@@ -5318,5 +5318,11 @@
   "Runs on the computer of each agent; its tools, / commands and views show where those do": "各エージェントのコンピューターで動作し、ツール・/ コマンド・ビューはそれぞれの場所に表示されます",
   "{n} tools": "ツール {n} 個",
   "{n} commands": "コマンド {n} 個",
-  "Extension modules need the bridge 2.19.0 or later on {host}.": "拡張モジュールには {host} のブリッジ 2.19.0 以降が必要です。"
+  "Extension modules need the bridge 2.19.0 or later on {host}.": "拡張モジュールには {host} のブリッジ 2.19.0 以降が必要です。",
+  "Plugins in .hearthcade/plugins run as they are. Turn it off in Plugins.": ".hearthcade/plugins のプラグインがそのまま動いています。「プラグイン」でオフにできます。",
+  "Development mode": "開発モード",
+  "In development": "開発中",
+  "Plugins in {folder}/.hearthcade/plugins run as they are and reload on each change, without asking. Turn it off when you are done.": "{folder}/.hearthcade/plugins のプラグインはそのまま動き、変更のたびに確認なしで再読み込みされます。終わったらオフにしてください。",
+  "For writing plugins: runs the plugins in {folder}/.hearthcade/plugins as they are, in this folder only, until you turn it off or the agents stop.": "プラグイン作成用：{folder}/.hearthcade/plugins のプラグインを、このフォルダーだけで、オフにするかエージェントが止まるまでそのまま動かします。",
+  "Needs the bridge 2.20.0 or later.": "ブリッジ 2.20.0 以降が必要です。"
 }

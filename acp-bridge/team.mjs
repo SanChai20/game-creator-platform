@@ -23,10 +23,10 @@ import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { availability } from './available.mjs';
 import { findAgent } from './registry.mjs';
-import { PLUGIN_GUIDE, readDraft, DRAFTS } from './plugins.mjs';
+import { PLUGIN_GUIDE, readDraft, DRAFTS, DEV_DIR, scaffold, resetHookPauses } from './plugins.mjs';
 
 export const TEAM_SERVER = 'workbench';
-export const TEAM_TOOL_NAMES = ['team_roster', 'team_consult', 'team_dispatch', 'team_wait', 'team_reply', 'team_review', 'team_cancel', 'team_board', 'team_candidates', 'team_recruit', 'task_ask_lead', 'task_progress', 'task_submit', 'plugin_guide', 'plugin_validate', 'plugin_propose', 'plugin_status'];
+export const TEAM_TOOL_NAMES = ['team_roster', 'team_consult', 'team_dispatch', 'team_wait', 'team_reply', 'team_review', 'team_cancel', 'team_board', 'team_candidates', 'team_recruit', 'task_ask_lead', 'task_progress', 'task_submit', 'plugin_guide', 'plugin_validate', 'plugin_propose', 'plugin_status', 'plugin_scaffold', 'plugin_reload', 'plugin_logs'];
 /** The roles a recruited member can start from (src/acp-recruit.ts PRESET_IDS), as the lead reads them. */
 export const RECRUIT_PRESETS = { programmer: 'gameplay code', artist: 'sprites, textures, icons and UI images', designer: 'levels, numbers and progression', sound: 'sound effects and music', writer: 'story, dialogue and store text', tester: 'plays and tests against the criteria; read-only', reviewer: 'reviews code changes; read-only' };
 const MAX_RECRUIT_ROWS = 8, MAX_SAME_AGENT = 4;
@@ -122,12 +122,20 @@ export const TEAM_TOOLS = [
   // plugins an agent writes (design section 10): anyone may write and propose one; only the creator installs it
   { name: 'plugin_guide', description: 'The complete reference for writing a HearthCade workbench plugin: how to write, validate and propose one; the manifest; every contribution (roles, team and board templates, limit presets, slash commands, briefing, themes, tool servers, agents, check hooks, cards) with where it shows and its rules; permissions; safety rules; limits; and worked examples. Read it before writing or changing a plugin.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true } },
-  { name: 'plugin_validate', description: 'Check a plugin draft you wrote in .hearthcade/plugin-drafts/<id>/ exactly as installing it would: what it would bring, what would be dropped and why. Changes nothing.',
+  { name: 'plugin_validate', description: 'Check a plugin you wrote in .hearthcade/plugins/<id>/ (or a draft in .hearthcade/plugin-drafts/<id>/) exactly as installing it would: what it would bring, what would be dropped and why. Changes nothing.',
     inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'The plugin id (the draft folder\'s name)' } }, required: ['id'], additionalProperties: false }, annotations: { readOnlyHint: true } },
   { name: 'plugin_propose', description: 'Propose a plugin draft to the creator: they see it on a card in the console and install it or turn it down. One proposal of yours may wait at a time. Do not edit the draft afterwards: a changed draft cannot be installed.',
     inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'The plugin id (the draft folder\'s name)' }, note: { type: 'string', description: 'One sentence for the creator: what it is for' } }, required: ['id', 'note'], additionalProperties: false } },
   { name: 'plugin_status', description: 'Your plugin proposals in this folder and the creator\'s answers, and the agent-written plugins installed on the account.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true } },
+  // the development loop (design 13.4): a plugin in .hearthcade/plugins/<id>/ runs as it is while the creator has
+  // development mode on for this folder; only they turn it on, on the page
+  { name: 'plugin_scaffold', description: 'Start a new plugin in development in .hearthcade/plugins/<id>/ from the minimal example: a manifest and an extension module (a command, a tool, a view, context), or data only. Refused when the folder exists.',
+    inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'The plugin id: lower-case letters, digits and "-"' }, name: { type: 'string', description: 'Its shown name' }, data: { type: 'boolean', description: 'true: a manifest with one slash command and no code' } }, required: ['id'], additionalProperties: false } },
+  { name: 'plugin_reload', description: 'Load the plugins in .hearthcade/plugins/ again now (they also reload by themselves within a few seconds of a change) and say how each is: loaded, its problems, and whether its extension runs. Only while the creator has development mode on in this folder.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true } },
+  { name: 'plugin_logs', description: 'The last lines an extension module of a plugin wrote (console.log, hc.log, errors, restarts) and whether it runs.',
+    inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'The plugin id' }, lines: { type: 'number', description: 'How many lines, at most 200 (default 50)' } }, required: ['id'], additionalProperties: false }, annotations: { readOnlyHint: true } },
 ];
 
 /** The markers the workbench writes around what it tells an agent. One list, so a new marker is defanged everywhere. */
@@ -885,7 +893,28 @@ export class TeamAgent {
         if (d.error) throw new Error(`Not valid: ${d.error}`);
         const r = await this.hub('plugin_propose', { manifest: d.manifest, note: typeof a.note === 'string' ? a.note.slice(0, 300) : '', hash: d.hash, files: d.files, commands: d.commands });
         const dropped = (r.notes || []).length ? ` Left out: ${r.notes.map(defang).join(' ')}` : '';
-        return `Proposed ${r.proposal.id}: ${defang(r.proposal.name)} ${defang(r.proposal.version)}. It now waits for the creator on a card in the console.${dropped} Do not change ${DRAFTS.replace(/\\/g, '/')}/${defang(String(a.id))}/ until they decide: a changed draft cannot be installed. Their answer comes to you in a <plugin_report>, or call plugin_status.`;
+        return `Proposed ${r.proposal.id}: ${defang(r.proposal.name)} ${defang(r.proposal.version)}. It now waits for the creator on a card in the console.${dropped} Do not change ${defang(d.at || `${DRAFTS.replace(/\\/g, '/')}/${a.id}`)}/ until they decide: a changed draft cannot be installed. Their answer comes to you in a <plugin_report>, or call plugin_status.`;
+      }
+      case 'plugin_scaffold': {
+        if (this.myReadonly()) throw new Error('A read-only member cannot write plugins.');
+        const r = scaffold(this.core.cwd, a.id, { name: a.name, data: a.data === true });
+        if (r.error) throw new Error(r.error);
+        return `Wrote ${r.files.join(', ')}. Read plugin_guide, edit them, then call plugin_validate with "${defang(String(a.id))}". ${this.core.devMode ? 'Development mode is on in this folder: it loads within a few seconds of each change (plugin_reload, plugin_logs).' : 'Development mode is off in this folder, so it does not run yet: the creator can turn it on in the workbench (Plugins); you cannot. Without it, propose it with plugin_propose when it is ready.'}`;
+      }
+      case 'plugin_reload': {
+        if (!this.core.devMode) return `Development mode is off in this folder, so ${DEV_DIR.replace(/\\/g, '/')}/ is not loaded. Only the creator turns it on, in the workbench (Plugins); ask them if you need it. plugin_validate checks a plugin without it.`;
+        resetHookPauses();
+        const list = await this.core.reloadDev();
+        if (!list.length) return `No plugins in ${DEV_DIR.replace(/\\/g, '/')}/. plugin_scaffold starts one.`;
+        return list.map((p) => `- ${defang(p.id)}${p.version ? ' ' + defang(p.version) : ''}: ${p.error ? 'not loaded: ' + defang(p.error) : 'loaded'}${(p.problems || []).length ? ` (left out: ${p.problems.map(defang).join(' ')})` : ''}${(p.extensions || []).map((x) => `; extension ${defang(x.name)} ${x.status}${x.error ? ': ' + defang(x.error) : ''}`).join('')}`).join('\n');
+      }
+      case 'plugin_logs': {
+        const id = String(a.id || '');
+        const ext = this.core.ext;
+        const xs = ext ? ext.list().filter((x) => x.plugin === id) : [];
+        const lines = ext ? ext.logs(id, null, Math.min(200, Math.max(1, Number(a.lines) || 50))) : [];
+        if (!xs.length && !lines.length) return `No extension of "${defang(id)}" runs on this computer${this.core.devMode ? '' : ' (development mode is off in this folder, and an installed one runs only once confirmed)'}.`;
+        return [...xs.map((x) => `extension ${defang(x.name)}: ${x.status}${x.error ? ' — ' + defang(x.error) : ''}`), ...lines.map((l) => `${new Date(l.at).toISOString().slice(11, 19)} ${l.level} ${defang(l.text)}`)].join('\n');
       }
       case 'plugin_status': {
         const r = await this.hub('plugin_status', {});

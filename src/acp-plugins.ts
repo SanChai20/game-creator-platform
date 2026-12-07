@@ -88,7 +88,7 @@ export const KNOWN = ['roles', 'teamTemplates', 'boardTemplates', 'limitPresets'
  * uses a kind it did not ask permission for. Otherwise each entry that is malformed is dropped with a note, and keys it
  * does not know are noted and ignored.
  */
-export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 'local' | 'builtin'; from?: string } = {}): Checked | Fail {
+export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 'local' | 'builtin' | 'dev'; from?: string } = {}): Checked | Fail {
   if (!isObj(raw)) return fail('That is not a HearthCade plugin.');
   let size = 0;
   try { size = JSON.stringify(raw).length; } catch { return fail('That is not a HearthCade plugin.'); }
@@ -287,7 +287,7 @@ export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 
     v: 1, id, name, description: cleanLine(raw.description, 300), version, author: cleanLine(raw.author, 60), homepage: httpsUrl(raw.homepage) || '',
     bridge: bridge || null, permissions: perms.filter((p) => used(p, { roles, teamTemplates, boardTemplates, limitPresets, commands, briefing }, pending)),
     contributes: { roles, teamTemplates, boardTemplates, limitPresets, commands, briefing }, pending,
-    source: o.source === 'local' || o.source === 'builtin' ? o.source : 'web', from: httpsUrl(o.from) || '', installedAt: now, updatedAt: now,
+    source: o.source === 'local' || o.source === 'builtin' || o.source === 'dev' ? o.source : 'web', from: httpsUrl(o.from) || '', installedAt: now, updatedAt: now,
   };
   for (const p of perms) if (!plugin.permissions.includes(p)) notes.push(`The permission "${p}" is not used by anything in the plugin and was dropped.`);
   if (!roles.length && !teamTemplates.length && !boardTemplates.length && !limitPresets.length && !commands.length && !briefing && !pending.length) return fail('The plugin brings nothing the workbench can use.');
