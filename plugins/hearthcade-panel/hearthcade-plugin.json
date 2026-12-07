@@ -1,0 +1,15 @@
+{
+  "kind": "hearthcade-plugin",
+  "v": 1,
+  "id": "hearthcade-panel",
+  "name": "HearthCade Panel",
+  "version": "1.0.0",
+  "author": "HearthCade",
+  "homepage": "https://hearthcade.com",
+  "description": "The side panel on the right of the conversation: this session's plan, team, Environment and the sections other plugins add. Platform plugin.",
+  "contributes": {
+    "features": [
+      "panel"
+    ]
+  }
+}
