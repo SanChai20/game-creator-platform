@@ -5401,5 +5401,9 @@
   "From plugins:": "來自外掛：",
   "The game preview beside the conversation: a pane on wide screens, a tab on narrow ones.": "對話旁邊的遊戲預覽：寬螢幕時是一個窗格，窄螢幕時是一個分頁。",
   "The Preview button above the conversation and the game preview pane.": "對話上方的「預覽」按鈕和遊戲預覽窗格。",
-  "The MCP button at the bottom left, the server list and editor, and the servers agents get from it.": "左下角的 MCP 按鈕、伺服器清單和編輯器，以及智慧體從中取得的伺服器。"
+  "The MCP button at the bottom left, the server list and editor, and the servers agents get from it.": "左下角的 MCP 按鈕、伺服器清單和編輯器，以及智慧體從中取得的伺服器。",
+  "The Files plugin is off in this folder.": "這個資料夾關閉了檔案外掛。",
+  "Opens the files agents name from their folder: pictures under messages, file chips and links, and the folder browser.": "從智慧體的資料夾裡開啟它們提到的檔案：訊息下的圖片、檔案標籤和連結，以及資料夾瀏覽。",
+  "Files in the agent's folder": "智慧體資料夾裡的檔案",
+  "Pictures under messages, opening the files and links agents name, and browsing the folder from Environment. Off, paths show as plain text and the agent's computer serves no files to the page.": "訊息下的圖片、開啟智慧體提到的檔案和連結，以及從「環境」瀏覽資料夾。關閉後，路徑顯示為純文字，智慧體的電腦也不再向頁面提供檔案。"
 }

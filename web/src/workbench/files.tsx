@@ -9,12 +9,16 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyn
 import { t } from '../lib';
 import { Modal, Segmented } from '../ui';
 import { Markdown } from './render';
-import { readFile, type BridgeState, type FolderFile } from './store';
+import { placeOf, readFile, useFeature, type BridgeState, type FolderFile } from './store';
 import { IMG, imagesIn } from './paths';
 
-/** The bridge whose folder the paths on this part of the page belong to. */
+/** The bridge whose folder the paths on this part of the page belong to: none while the Files plugin is off in its
+ *  folder (plugins stage 6), so paths there are plain text and no picture is read. */
 const FolderCtx = createContext<BridgeState | null>(null);
-export const FolderScope = ({ b, children }: { b: BridgeState; children: ReactNode }) => <FolderCtx.Provider value={b}>{children}</FolderCtx.Provider>;
+export function FolderScope({ b, children }: { b: BridgeState; children: ReactNode }) {
+  const on = useFeature(placeOf(b), 'files');
+  return <FolderCtx.Provider value={on ? b : null}>{children}</FolderCtx.Provider>;
+}
 
 // ----- pictures an agent names show under its message -------------------------------------------------------------
 /** What this page read already, by bridge and path: a picture shown twice is read once. The viewer reads afresh. */
@@ -86,6 +90,7 @@ const WHY: Record<string, () => string> = {
   outside: () => t('Only files in the agent\'s folder can be opened here.', '这里只能打开智能体文件夹里的文件。'),
   too_big: () => t('This file is too large to preview (more than 8 MB).', '文件太大，无法预览（超过 8 MB）。'),
   gone: () => t('The agent\'s folder is not there any more.', '智能体的文件夹已不存在。'),
+  off: () => t('The Files plugin is off in this folder.', '这个文件夹关闭了文件插件。'),
 };
 
 /** The viewer, mounted once by the workbench page. */

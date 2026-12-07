@@ -1,0 +1,15 @@
+{
+  "kind": "hearthcade-plugin",
+  "v": 1,
+  "id": "hearthcade-files",
+  "name": "HearthCade Files",
+  "version": "1.0.0",
+  "author": "HearthCade",
+  "homepage": "https://hearthcade.com",
+  "description": "Opens the files agents name from their folder: pictures under messages, file chips and links, and the folder browser. Platform plugin.",
+  "contributes": {
+    "features": [
+      "files"
+    ]
+  }
+}
