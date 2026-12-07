@@ -777,8 +777,8 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
               <div key={gkey} className={`wb-group${folded ? ' folded' : ''}`} role="group" aria-label={t('Agents in {folder}', '{folder} 中的智能体', { folder: base(folder) })}>
                 <div className="wb-group-h">
                   <button type="button" className="wb-group-name clip" aria-expanded={!folded} onClick={() => setGroupFold(gkey, !groupFolds[gkey])} title={`${f.at.info.host || ''} · ${folder}\n${folded ? t('Show the agents in this folder', '展开这个文件夹的智能体') : t('Fold this folder', '折叠这个文件夹')}`}>
-                    <span className="wb-group-chev" aria-hidden="true">{folded ? '▸' : '▾'}</span>{base(folder)}{manyHosts && <small className="dim"> · {f.at.info.host}</small>}
-                    {folded && <small className="dim wb-group-n"> · {f.agents.length}</small>}{folded && asking && <span className="wb-dot pulse" aria-label={t('An agent here needs you', '这里有智能体需要你处理')} />}
+                    <svg className={`wb-group-chev${folded ? '' : ' open'}`} viewBox="0 0 10 10" aria-hidden="true"><path d="M3.5 2 7 5l-3.5 3" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg><span className="clip">{base(folder)}</span>{manyHosts && <small className="dim clip wb-group-host">· {f.at.info.host}</small>}
+                    {folded && <small className="dim wb-group-n">· {f.agents.length}</small>}{folded && asking && <span className="wb-dot pulse" aria-label={t('An agent here needs you', '这里有智能体需要你处理')} />}
                   </button>
                   {f.launcher && addIn(f.launcher)}
                   {teamHere && <button className="wb-ico" data-opens-panel onClick={openTpl} aria-expanded={tplAt === f.place} title={t('Team templates: save this team, or set it up from a saved one', '团队模板：保存这个团队，或用已保存的模板配置')} aria-label={t('Team templates', '团队模板')}><TemplateIcon /></button>}
