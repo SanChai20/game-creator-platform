@@ -16,7 +16,7 @@ import REGISTRY from '../workbench/registry.json';
 import { useFillWindow } from '../chromeless';
 import { LangPicker, ThemeSwitch } from '../prefs-ui';
 import { PreviewPane } from '../workbench/preview';
-import { McpEditor, McpPanel } from '../workbench/mcp';
+import { McpEditor, McpPanel, useMcpSignInReturn } from '../workbench/mcp';
 import { fillCommand, PluginManager, PluginsPanel, tx, usePluginRoles } from '../workbench/plugins';
 import { startLine, TeamTemplates, usePrefs } from '../workbench/templates';
 import { useSiteUpdate } from '../workbench/fresh';
@@ -194,6 +194,7 @@ function WorkbenchPage() {
   const bridgeSig = [...wb.bridges.keys()].sort().join(',');
   useEffect(() => { if (bridgeSig) void ov.reload(); }, [bridgeSig]);
   const live = [...wb.bridges.values()].filter((b) => b.info.agent && !b.info.starter);
+  useMcpSignInReturn(wb.conn, live);
   // folders where the workbench runs with no agent of its own yet: agents start there from this page
   const starters = [...wb.bridges.values()].filter((b) => b.info.starter);
   void loc;

@@ -871,3 +871,139 @@ test('recruiting (2.5.0): a launch takes the run number the workbench asks for w
   assert.match(src, /if \(want >= 1 && want <= MAX_SAME && !taken\.has\(want\)\) n = want;/);
   assert.match(src, /Tip: ask the first agent to recruit a team/);
 });
+
+// ----- signing in to an MCP server with OAuth (acp-bridge/oauth.mjs) ---------------------------------------------------
+import { McpAuth, STATE_PREFIX } from '../acp-bridge/oauth.mjs';
+import { createServer as httpServer } from 'node:http';
+
+/** An MCP server behind OAuth 2.1 (metadata, registration, PKCE, refresh), as the MCP authorization spec describes. */
+async function oauthMcp({ ttl = 3600 } = {}) {
+  const seen = { registered: [], calls: [], tokens: 0 }, codes = new Map(), live = new Set(), refresh = new Map();
+  const srv = httpServer(async (req, res) => {
+    const u = new URL(req.url, 'http://x'); let body = ''; for await (const c of req) body += c;
+    const json = (status, j, h = {}) => res.writeHead(status, { 'content-type': 'application/json', ...h }).end(JSON.stringify(j));
+    const base = `http://127.0.0.1:${srv.address().port}`;
+    if (u.pathname === '/.well-known/oauth-protected-resource/mcp') return json(200, { resource: base + '/mcp', authorization_servers: [base], scopes_supported: ['read', 'write'] });
+    if (u.pathname === '/.well-known/oauth-authorization-server') return json(200, { issuer: base, authorization_endpoint: base + '/authorize', token_endpoint: base + '/token', registration_endpoint: base + '/register', code_challenge_methods_supported: ['S256'] });
+    if (u.pathname === '/register') { const j = JSON.parse(body); seen.registered.push(j); return json(201, { client_id: 'c' + seen.registered.length }); }
+    if (u.pathname === '/authorize') {
+      // the creator signs in: the browser goes back to the workbench page with a code
+      const code = 'code' + codes.size; codes.set(code, { challenge: u.searchParams.get('code_challenge'), client: u.searchParams.get('client_id'), redirect: u.searchParams.get('redirect_uri') });
+      const back = new URL(u.searchParams.get('redirect_uri')); back.searchParams.set('code', code); back.searchParams.set('state', u.searchParams.get('state'));
+      return res.writeHead(302, { location: back.href }).end();
+    }
+    if (u.pathname === '/token') {
+      const f = new URLSearchParams(body); seen.tokens++;
+      const issue = () => { const a = 'at' + seen.tokens, r = 'rt' + seen.tokens; live.add(a); refresh.set(r, true); return json(200, { access_token: a, refresh_token: r, expires_in: ttl, token_type: 'Bearer' }); };
+      if (f.get('grant_type') === 'authorization_code') {
+        const c = codes.get(f.get('code')); codes.delete(f.get('code'));
+        if (!c || c.client !== f.get('client_id') || c.redirect !== f.get('redirect_uri') || createHash('sha256').update(f.get('code_verifier') || '').digest('base64url') !== c.challenge) return json(400, { error: 'invalid_grant' });
+        return issue();
+      }
+      if (f.get('grant_type') === 'refresh_token' && refresh.delete(f.get('refresh_token'))) { live.clear(); return issue(); }
+      return json(400, { error: 'invalid_grant' });
+    }
+    if (u.pathname === '/mcp') {
+      const tok = String(req.headers.authorization || '').replace(/^Bearer /, '');
+      if (!live.has(tok)) return json(401, { error: 'unauthorized' }, { 'www-authenticate': `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource/mcp"` });
+      seen.calls.push({ tok, body });
+      return json(200, { jsonrpc: '2.0', id: JSON.parse(body).id, result: { hello: 'tools' } });
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise((ok) => srv.listen(0, '127.0.0.1', ok));
+  return { url: `http://127.0.0.1:${srv.address().port}/mcp`, seen, expire: () => live.clear(), close: () => srv.close() };
+}
+/** The browser: follows the sign-in address to where it lands, and answers the code and state it came back with. */
+async function browserSignIn(url) {
+  const r = await fetch(url, { redirect: 'manual' }); assert.equal(r.status, 302);
+  const back = new URL(r.headers.get('location'));
+  return { code: back.searchParams.get('code'), state: back.searchParams.get('state'), back };
+}
+
+test('OAuth: the bridge signs in to an MCP server (discovery, registration, PKCE), keeps and renews the token, and never shows it', async () => {
+  const m = await oauthMcp();
+  const dir = mkdtempSync(join(tmpdir(), 'acp-oauth-')), file = join(dir, 'mcp-auth.json');
+  const auth = new McpAuth({ file, redirect: 'http://127.0.0.1:9/console/workbench' });
+  try {
+    assert.equal(auth.signedIn(m.url), false);
+    assert.equal(await auth.token(m.url), null);
+    const s = await auth.start(m.url);
+    const a = new URL(s.url);
+    assert.ok(s.state.startsWith(STATE_PREFIX));
+    assert.equal(a.searchParams.get('code_challenge_method'), 'S256');
+    assert.equal(a.searchParams.get('resource'), m.url);
+    assert.equal(a.searchParams.get('scope'), 'read write');
+    assert.deepEqual(m.seen.registered[0].redirect_uris, ['http://127.0.0.1:9/console/workbench']);
+    assert.equal(m.seen.registered[0].token_endpoint_auth_method, 'none');
+    const b = await browserSignIn(s.url);
+    assert.equal(b.back.origin + b.back.pathname, 'http://127.0.0.1:9/console/workbench');
+    // a code for a sign-in not started here, or without its verifier, gets nothing
+    await assert.rejects(auth.finish(STATE_PREFIX + 'other', b.code), /not started here/);
+    await assert.rejects(new McpAuth({ file, redirect: 'http://127.0.0.1:9/console/workbench' }).finish(b.state, b.code), /not started here/);
+    assert.equal(await auth.finish(b.state, b.code), m.url);
+    await assert.rejects(auth.finish(b.state, b.code), /not started here/, 'a state works once');
+    assert.equal(auth.signedIn(m.url), true);
+    assert.equal(statSync(file).mode & 0o077, 0, 'only the owner reads the tokens');
+    assert.equal(await auth.token(m.url), 'at1');
+    // signing in again registers nothing new
+    await auth.start(m.url); assert.equal(m.seen.registered.length, 1);
+    // the proxy: the agent's request goes on with the token; a token the server no longer takes is renewed once
+    const local = await startLocalServer('tok', (req, res) => auth.proxy(req, res, m.url, 'docs'));
+    const call = (id) => fetch(local.url + '/u/docs', { method: 'POST', headers: { authorization: 'Bearer tok', 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/list' }) });
+    let r = await call(1); assert.equal(r.status, 200); assert.deepEqual((await r.json()).result, { hello: 'tools' });
+    assert.equal(m.seen.calls[0].tok, 'at1');
+    m.expire();
+    r = await call(2); assert.equal(r.status, 200); assert.equal(m.seen.calls[1].tok, 'at2');
+    assert.equal(await auth.token(m.url), 'at2');
+    // the renewal refused too: signed out, and the agent is told where to sign in again
+    m.expire(); const all = auth.load(); all[m.url].tokens.refresh_token = 'gone'; auth.save(all);
+    r = await call(3); assert.equal(r.status, 401); assert.match((await r.json()).error.message, /Sign in to it again/);
+    assert.equal(auth.signedIn(m.url), false);
+    r = await call(4); assert.match((await r.json()).error.message, /Not signed in to docs/);
+    local.close();
+    // a server without OAuth says so
+    const plain = httpServer((req, res) => res.writeHead(404).end()); await new Promise((ok) => plain.listen(0, '127.0.0.1', ok));
+    await assert.rejects(auth.start(`http://127.0.0.1:${plain.address().port}/mcp`), /does not say how to sign in/);
+    plain.close();
+  } finally { m.close(); }
+});
+
+test('OAuth: a page starts and finishes the sign-in through the bridge; the agent then gets this computer, not the server or a token', async () => {
+  const m = await oauthMcp();
+  const dir = mkdtempSync(join(tmpdir(), 'acp-oauth2-')), file = join(dir, 'mcp.json');
+  const auth = new McpAuth({ file: join(dir, 'mcp-auth.json'), redirect: 'http://127.0.0.1:9/console/workbench' });
+  const mk = (agentKey) => new McpConfig({ file, agentKey, auth, local: (name) => localMcp(`http://127.0.0.1:7/u/${name}`, 'LOCAL', '/bridge.mjs') });
+  const h = harness({}, { userMcp: mk('mock') });
+  try {
+    await h.core.start();
+    h.core.onView({ type: 'mcp', from: 'v1', id: 1, op: 'save', server: { name: 'docs', type: 'sse', url: m.url, auth: 'oauth', headers: [{ name: 'X', value: 'dropped' }], scope: 'all' } });
+    assert.equal((await h.until((x) => x.type === 'mcp_result' && x.id === 1)).ok, true);
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).mcpServers.docs, { type: 'http', url: m.url, auth: 'oauth' });
+    let v = (await h.until((x) => x.type === 'mcp' && !x.to)).mcpServers.servers[0];
+    assert.deepEqual([v.auth, v.signedIn, v.usable, v.kind], ['oauth', false, true, 'http']);
+    // not signed in yet: the agent does not get it
+    let s = await h.rpc('v1', 'session/new', {});
+    assert.deepEqual(s.result._seen.mcpServers.map((x) => x.name), ['hearthcade']);
+    h.core.onView({ type: 'mcp', from: 'v1', id: 2, op: 'oauth_start', name: 'docs' });
+    const st = await h.until((x) => x.type === 'mcp_result' && x.id === 2);
+    assert.equal(st.ok, true); assert.equal(st.to, 'v1');
+    const b = await browserSignIn(st.url);
+    h.out.length = 0;
+    h.core.onView({ type: 'mcp', from: 'v2', id: 3, op: 'oauth_finish', state: b.state, code: b.code });
+    assert.equal((await h.until((x) => x.type === 'mcp_result' && x.id === 3)).ok, true);
+    v = (await h.until((x) => x.type === 'mcp' && !x.to)).mcpServers.servers[0];
+    assert.equal(v.signedIn, true);
+    assert.ok(!/at1|rt1/.test(JSON.stringify(h.out)), 'no token goes to a page');
+    s = await h.rpc('v1', 'session/new', {});
+    assert.deepEqual(s.result._seen.mcpServers[1], { type: 'http', name: 'docs', url: 'http://127.0.0.1:7/u/docs', headers: [{ name: 'Authorization', value: 'Bearer LOCAL' }] });
+    assert.ok(!JSON.stringify(s.result._seen).includes('at1'));
+    // an agent that takes no HTTP servers reaches it through the stdio helper
+    assert.deepEqual(mk('other').forAgent({}).map((x) => [x.name, x.command, x.args]), [['docs', process.execPath, ['/bridge.mjs', '--mcp-stdio']]]);
+    h.core.onView({ type: 'mcp', from: 'v1', id: 4, op: 'oauth_start', name: 'nope' });
+    assert.equal((await h.until((x) => x.type === 'mcp_result' && x.id === 4)).ok, false);
+    h.core.onView({ type: 'mcp', from: 'v1', id: 5, op: 'oauth_signout', name: 'docs' });
+    await h.until((x) => x.type === 'mcp_result' && x.id === 5);
+    assert.equal(auth.signedIn(m.url), false);
+  } finally { h.core.stop(); m.close(); }
+});

@@ -31,7 +31,9 @@ export interface AgentInit {
   authMethods?: { id: string; name: string; description?: string; type?: string }[];
 }
 /** One of the creator's own MCP servers as its bridge shows it (acp-bridge/mcp.mjs): never a header's value. */
-export interface McpServer { name: string; kind: 'http' | 'sse' | 'stdio'; on: boolean; all: boolean; enabled: boolean; usable: boolean; url?: string; headers?: string[]; command?: string }
+export interface McpServer { name: string; kind: 'http' | 'sse' | 'stdio'; on: boolean; all: boolean; enabled: boolean; usable: boolean; url?: string; headers?: string[]; command?: string;
+  /** Signs in with OAuth, through its bridge (acp-bridge/oauth.mjs; bridge 2.7.0), and whether it is signed in now. */
+  auth?: 'oauth'; signedIn?: boolean }
 /** The MCP servers kept on an agent's computer (bridge 2.4.0): the file, this agent's name in it, and what it gets. */
 export interface McpView { file: string; agent: string; servers: McpServer[]; problems: string[]; can: { http?: boolean; sse?: boolean } }
 export interface BridgeState {
@@ -153,7 +155,7 @@ function mcpView(x: any): McpView | null {
     file: String(x.file || ''), agent: String(x.agent || ''), problems: (Array.isArray(x.problems) ? x.problems : []).map(String).slice(0, 8), can: { http: !!x.can?.http, sse: !!x.can?.sse },
     servers: x.servers.filter((s: any) => s && typeof s.name === 'string').slice(0, 40).map((s: any): McpServer => ({
       name: s.name, kind: s.kind === 'stdio' || s.kind === 'sse' ? s.kind : 'http', on: !!s.on, all: !!s.all, enabled: s.enabled !== false, usable: s.usable !== false,
-      ...(typeof s.url === 'string' ? { url: s.url } : {}), ...(Array.isArray(s.headers) ? { headers: s.headers.map(String) } : {}), ...(typeof s.command === 'string' ? { command: s.command } : {}),
+      ...(typeof s.url === 'string' ? { url: s.url } : {}), ...(Array.isArray(s.headers) ? { headers: s.headers.map(String) } : {}), ...(typeof s.command === 'string' ? { command: s.command } : {}), ...(s.auth === 'oauth' ? { auth: 'oauth' as const, signedIn: !!s.signedIn } : {}),
     })),
   };
 }
@@ -239,7 +241,7 @@ function onMessage(m: any) {
   }
   if (m.type === 'mcp_result') {
     const p = pending.get(id + '|' + m.id);
-    if (p) { pending.delete(id + '|' + m.id); m.ok ? p.resolve(undefined) : p.reject(new Error(m.error || 'That could not be saved.')); }
+    if (p) { pending.delete(id + '|' + m.id); m.ok ? p.resolve(typeof m.url === 'string' ? { url: m.url, state: String(m.state || '') } : undefined) : p.reject(new Error(m.error || 'That could not be saved.')); }
     return;
   }
   if (m.type === 'launch_result') {
@@ -443,7 +445,7 @@ export function launchAgent(b: string, agentId: string): Promise<void> {
   });
 }
 /** Lists or changes the creator's own MCP servers of an agent, on its computer (acp-bridge/mcp.mjs; bridge 2.4.0). */
-export function mcpOp(b: string, op: 'list' | 'save' | 'remove' | 'toggle', args: Record<string, unknown> = {}): Promise<void> {
+export function mcpOp(b: string, op: 'list' | 'save' | 'remove' | 'toggle' | 'oauth_start' | 'oauth_finish' | 'oauth_signout', args: Record<string, unknown> = {}): Promise<{ url: string; state: string } | undefined> {
   return new Promise((resolve, reject) => {
     if (!ws || ws.readyState !== 1) { reject(new Error('Not connected to the workbench.')); return; }
     const id = 'm' + ++rid, key = b + '|' + id;
