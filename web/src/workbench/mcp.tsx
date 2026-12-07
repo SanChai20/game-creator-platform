@@ -96,7 +96,7 @@ export function McpEditor({ b }: { b: BridgeState }) {
       </Notice>
     );
   }
-  const canOauth = !older(b.info.version, '2.6.0');
+  const canOauth = !older(b.info.version, '2.7.0');
   // the tab opens with the click (a browser lets a click open one), and goes to the sign-in once the bridge has found it
   const signIn = async (s: McpServer) => {
     const tab = window.open('', '_blank');

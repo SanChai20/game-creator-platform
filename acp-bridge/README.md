@@ -25,10 +25,13 @@ Needs Node.js 22 or newer. The first run shows a code to approve in the console;
   each server on or off per agent; a server that is a command is written in the file by hand, because a page never
   makes this computer run a command (`mcp.mjs`). Optional keys per server: `"agents": ["claude-acp"]` (only these
   agents), `"except": [...]`, `"enabled": false`.
+- Plugins (from 2.6.0): the hub sends the briefing text of the plugins the creator switched on with the team state;
+  the bridge gives it to the agent in its own `<plugin_guidance>` block, defanged, as the plugin's material and never the
+  creator's words (`team.mjs` `guidanceBlocks`, `TAGS`). Nothing of a plugin runs here yet.
 - A lead can recruit (from 2.5.0): `team_candidates` lists the registry agents this computer can start and how ready
   each is (`available.mjs`: run here before, on `PATH`, or a first download; nothing is run), and `team_recruit` proposes
   members. The proposal waits for the creator on a card in the console; nothing starts until they press Recruit.
-- A server that asks for OAuth is signed in to by the bridge (from 2.6.0): mark it `"auth": "oauth"` (the console's
+- A server that asks for OAuth is signed in to by the bridge (from 2.7.0): mark it `"auth": "oauth"` (the console's
   "OAuth" choice), press Sign in in the console, and sign in in your browser on any device. The bridge finds the
   server's authorization server, registers itself, and trades the code the browser brings back (PKCE: the code is
   useless without the verifier only the bridge holds). Tokens stay in `~/.hearthcade/mcp-auth.json`; the agent reaches
