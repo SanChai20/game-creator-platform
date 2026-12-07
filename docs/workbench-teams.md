@@ -115,7 +115,11 @@ by hand, editing names and roles, and team templates are unchanged; the Add pane
    start, each `ready` (run here before, `~/.hearthcade/agents-seen.json`), `installed` (its command is on `PATH`) or
    `download`. Nothing is run or read beyond file names.
 3. The lead calls `team_recruit` with 1 to 8 rows (a new agent, or `member` to give one already here a role), a name,
-   role, preset, read-only and folders each. The hub checks it (`src/acp-recruit.ts proposeRecruit`: only the ready
+   role, preset, read-only and folders each. From bridge 2.8.0 a row can also be `action: "restart"` or
+   `action: "remove"` with a `member` (never the lead, one row per member). A restart sends that member's bridge
+   `restart`; a remove sends `quit` to a member the workbench started and, once it has left, forgets it (its open tasks
+   end). A member started from a terminal can be restarted but not removed: it is stopped there with Ctrl+C. A member
+   that is not connected is simply forgotten. Both go on the same card, with a warning, and wait for the creator. The hub checks it (`src/acp-recruit.ts proposeRecruit`: only the ready
    lead, registry ids only, at most 4 of one agent per folder and 24 agents per account, 5 proposals in 10 minutes) and
    keeps it on `team.recruit`. The lead's conversation shows the card; its row in the side list says "Needs your OK".
 4. The creator unticks what they don't want and presses Recruit. Only a page sends `recruit_decide` (and
@@ -159,7 +163,7 @@ no in the last week.
 - `tests/acp-team-live.mjs` (in `npm run test:acp`): the full path through `wrangler dev`.
 - `tests/acp-recruit.mjs`: the recruiting rules (every check, the launch order, deadlines, retries, expiry, a fuzz test that no launch goes out before the creator decides) and that a bridge cannot decide.
 
-Bridge 2.5.0 adds recruiting (`team_candidates`, `team_recruit`, `<recruit_report>`, the solo lead's briefing); older bridges keep working and the page shows an update hint instead of the entry points. Bridge 2.1.0 adds task metrics and read-only members on top of 2.0.0, which speaks the Phase 3 protocol (dependencies, `team_review`, the studio board) on top of Phase 2
+Bridge 2.8.0 lets the lead propose restarting or removing members on the same card. Bridge 2.5.0 adds recruiting (`team_candidates`, `team_recruit`, `<recruit_report>`, the solo lead's briefing); older bridges keep working and the page shows an update hint instead of the entry points. Bridge 2.1.0 adds task metrics and read-only members on top of 2.0.0, which speaks the Phase 3 protocol (dependencies, `team_review`, the studio board) on top of Phase 2
 (consults, questions, `task_submit`), and no longer reads `<handoff>`
 blocks; there is no fallback for older bridges in a team. Bridges older than 1.1.0 still work as solo agents; they need a restart to join a team. Bridges older than 1.3.0 work in
 teams but without the reconnect and clock fixes above; running the start command again updates them.

@@ -31,6 +31,8 @@ Needs Node.js 22 or newer. The first run shows a code to approve in the console;
 - A lead can recruit (from 2.5.0): `team_candidates` lists the registry agents this computer can start and how ready
   each is (`available.mjs`: run here before, on `PATH`, or a first download; nothing is run), and `team_recruit` proposes
   members. The proposal waits for the creator on a card in the console; nothing starts until they press Recruit.
+  From 2.8.0 the same proposal can also restart or remove members (`action: "restart"` / `"remove"`), and the
+  creator confirms those on the card too.
 - A server that asks for OAuth is signed in to by the bridge (from 2.7.0): mark it `"auth": "oauth"` (the console's
   "OAuth" choice), press Sign in in the console, and sign in in your browser on any device. The bridge finds the
   server's authorization server, registers itself, and trades the code the browser brings back (PKCE: the code is

@@ -5217,5 +5217,17 @@
   "Board templates from plugins": "外掛的看板範本",
   "Puts its contracts and acceptance criteria on the board, as if you wrote them. Every member works to them and the lead checks hand-ins against them.": "把它的契約和驗收標準寫到看板上，等同於你親自寫的。每個成員都依照它們工作，主導也依照它們驗收。",
   "Put on the board": "寫到看板",
-  "From plugins": "來自外掛"
+  "From plugins": "來自外掛",
+  "Restarted": "已重新啟動",
+  "Not done": "未完成",
+  "Stopping…": "正在停止…",
+  "Restart": "重新啟動",
+  "Team changes proposed by {lead}": "{lead} 提出的團隊調整",
+  "You chose to keep the team as it is.": "你選擇了不調整團隊。",
+  "A restart or a removal ends the work that member has open. Removing stops its agent and takes it out of the team; the agent stays installed and signed in.": "重新啟動或移除會中斷該成員正在進行的工作。移除會停止它的智慧體並把它從團隊中移出；智慧體本身仍保持安裝與登入。",
+  "Confirm {n} changes": "確認 {n} 項調整",
+  "No, keep the team as it is": "不需要，維持現狀",
+  "{n} team changes done": "已完成 {n} 項團隊調整",
+  "{n} not done": "{n} 項未完成",
+  "Making the changes one at a time.": "正在逐項執行。"
 }

@@ -8,9 +8,11 @@
 // (recruit_decide, from a page's connection: never from a bridge). Every proposal is one card in the lead's
 // conversation, a launch at a time, and the result goes back to the lead as news (acp-bridge/team.mjs recruit_report).
 import type { Fail, Live, Member, Team } from './acp-team';
-import { MAX_NAME, MAX_ROLE, MAX_SCOPE, OFFLINE_GRACE_MS, addDecision, canonicalAgent, cleanLine, cleanScopes, cleanText, displayName, parseScopes, resolveMember, setMember } from './acp-team';
+import { MAX_NAME, MAX_ROLE, MAX_SCOPE, OFFLINE_GRACE_MS, addDecision, canonicalAgent, cleanLine, cleanScopes, cleanText, configure, displayName, parseScopes, resolveMember, setMember } from './acp-team';
 
 export type RecruitStatus = 'proposed' | 'starting' | 'done' | 'declined' | 'withdrawn' | 'expired';
+export type RowKind = 'start' | 'assign' | 'restart' | 'remove';
+export const ROW_KINDS: readonly RowKind[] = ['start', 'assign', 'restart', 'remove'];
 export type RowState = 'pending' | 'starting' | 'joined' | 'failed' | 'skipped';
 export type Avail = 'ready' | 'installed' | 'download';
 export type RecruitSource = 'welcome' | 'composer' | 'slash' | 'add_panel' | 'side_list' | 'typed' | 'lead_offer';
@@ -27,7 +29,9 @@ const READONLY_PRESETS = new Set(['tester', 'reviewer']);
 export interface Was { name: string; role: string; preset: string; readonly: boolean; scope: string[] }
 export interface RecruitRow {
   id: string;                    // 'r1'…'r8'
-  kind: 'start' | 'assign';      // start a new agent, or give a member already here its role
+  /** start a new agent; give a member already here its role (assign); restart a member's agent; or stop a member and
+   *  take it out of the team (remove) */
+  kind: RowKind;
   agentId: string;               // the registry id (start); the member's agent (assign)
   agent: string;                 // its display name
   key?: string;                  // assign: the member; start: the member it became once its agent connected
@@ -102,6 +106,22 @@ export function proposeRecruit(team: Team, live: Live[], fromKey: string, args: 
     const r = raw as Record<string, unknown>;
     const hasAgent = r.agent !== undefined && r.agent !== null && r.agent !== '', hasMember = r.member !== undefined && r.member !== null && r.member !== '';
     if (hasAgent === hasMember) return fail('bad', `${at}: give either agent (an agent to start, by its id from team_candidates) or member (a member already here), not ${hasAgent ? 'both' : 'neither'}.`);
+    const action = r.action === undefined || r.action === null || r.action === '' ? 'role' : String(r.action);
+    if (!['role', 'restart', 'remove'].includes(action)) return fail('bad', `${at}: action is "role" (the default), "restart" or "remove".`);
+    if (action !== 'role' && !hasMember) return fail('bad', `${at}: ${action} is for a member already here: give member, not agent.`);
+    if (action !== 'role') {
+      // restart or remove a member: its name and role stay as they are
+      const key = resolveMember(team, live, r.member) || (action === 'remove' ? offlineMember(team, r.member) : null);
+      if (!key) return fail('unknown', `${at}: no member called "${cleanLine(r.member, 60)}" is ${action === 'remove' ? 'in the team' : 'connected here'}. Members: ${team.order.filter((k) => k !== team.lead).map((k) => displayName(team, k, live)).join(', ') || 'none'}.`);
+      if (key === team.lead) return fail('bad', `${at}: that is you. You cannot ${action} yourself; the creator can, in the side list.`);
+      if (rows.some((x) => x.key === key)) return fail('bad', `${at}: ${displayName(team, key, live)} is in the proposal twice.`);
+      const l = live.find((x) => x.key === key), m = team.members[key];
+      if (action === 'remove' && l && l.child !== true) return fail('bad', `${at}: ${displayName(team, key, live)} was started from a terminal, so the workbench cannot stop it. Ask the creator to stop it there (Ctrl+C).`);
+      rows.push({ id: 'r' + (i + 1), kind: action as RowKind, agentId: l?.agentId || agentOfKey(key), agent: cleanLine(l?.agent || m?.agent || agentOfKey(key), 60), key,
+        name: displayName(team, key, live), role: m?.role || '', preset: m?.preset || '', readonly: m?.readonly === true, scope: [...(m?.scope || [])],
+        reason: cleanLine(r.reason, MAX_REASON), picked: true, state: 'pending' });
+      continue;
+    }
     const name = cleanLine(r.name, MAX_NAME), role = cleanText(r.role, MAX_ROLE);
     if (!name) return fail('bad', `${at}: name is missing (what the creator will call it, up to ${MAX_NAME} characters).`);
     if (!role) return fail('bad', `${at}: role is missing (what it is responsible for, in the creator's language).`);
@@ -121,7 +141,7 @@ export function proposeRecruit(team: Team, live: Live[], fromKey: string, args: 
       const key = resolveMember(team, live, r.member);
       if (!key) return fail('unknown', `${at}: no member called "${cleanLine(r.member, 60)}" is connected here. Members: ${live.filter((l) => l.key !== team.lead).map((l) => displayName(team, l.key, live)).join(', ') || 'none'}.`);
       if (key === team.lead) return fail('bad', `${at}: that is you. Recruiting gives roles to members, not to the lead.`);
-      if (rows.some((x) => x.kind === 'assign' && x.key === key)) return fail('bad', `${at}: ${displayName(team, key, live)} is in the proposal twice.`);
+      if (rows.some((x) => x.key === key)) return fail('bad', `${at}: ${displayName(team, key, live)} is in the proposal twice.`);
       const m = team.members[key];
       // its own name is free for it to keep
       if (m?.name) names.delete(m.name.toLowerCase());
@@ -149,6 +169,14 @@ export function proposeRecruit(team: Team, live: Live[], fromKey: string, args: 
   team.recruit = recruit;
   team.recruitLog = [...log, now].slice(-RECRUIT_RATE);
   return recruit;
+}
+
+/** A member of the team that is not connected now, by its key or its name. */
+function offlineMember(team: Team, raw: unknown): string | null {
+  const want = cleanLine(raw, 120).toLowerCase();
+  if (!want) return null;
+  const hits = team.order.filter((k) => k.toLowerCase() === want || (team.members[k]?.name || '').toLowerCase() === want);
+  return hits.length === 1 ? hits[0] : null;
 }
 
 /** Why starting these rows would go past a limit now (four of one agent in a folder, 24 agents on the account), or null. */
@@ -242,7 +270,7 @@ export function decideRecruit(team: Team, live: Live[], args: { id?: unknown; pi
     const n = pickRun(team, live, row.agentId, held);
     row.instance = n; held.add(keyFor(row.agentId, n));
   }
-  if (!ctx.launcher) for (const row of r.rows) if (row.state === 'pending') endRow(row, 'failed', now, NO_LAUNCHER);
+  if (!ctx.launcher) for (const row of r.rows) if (row.state === 'pending' && row.kind === 'start') endRow(row, 'failed', now, NO_LAUNCHER);
   r.status = 'starting';
   finishIfDone(team, live, r, now);
   return r;
@@ -274,8 +302,12 @@ export function nextLaunch(team: Team, now: number): RecruitRow | null {
 export function finishIfDone(team: Team, live: Live[], r: Recruit, now: number): boolean {
   if (r.status !== 'starting' || r.rows.some((x) => x.state === 'pending' || x.state === 'starting')) return false;
   endRecruit(r, 'done', '', now);
-  const joined = r.rows.filter((x) => x.state === 'joined'), failed = r.rows.filter((x) => x.state === 'failed');
-  addDecision(team, { at: now, by: 'creator', kind: 'note', text: `Recruited for ${displayName(team, r.by, live)} (${r.id}, from ${r.source}): ${joined.map((x) => `${x.name} (${x.agent})`).join(', ') || 'nobody'}${failed.length ? `; not started: ${failed.map((x) => x.name).join(', ')}` : ''}.` });
+  const done = (k: RowKind) => r.rows.filter((x) => x.kind === k && x.state === 'joined').map((x) => `${x.name} (${x.agent})`);
+  const failed = r.rows.filter((x) => x.state === 'failed');
+  const parts = [done('start').length ? `joined: ${done('start').join(', ')}` : '', done('assign').length ? `new roles: ${done('assign').join(', ')}` : '',
+    done('restart').length ? `restarted: ${done('restart').join(', ')}` : '', done('remove').length ? `removed: ${done('remove').join(', ')}` : '',
+    failed.length ? `not done: ${failed.map((x) => x.name).join(', ')}` : ''].filter(Boolean);
+  addDecision(team, { at: now, by: 'creator', kind: 'note', text: `Team changes for ${displayName(team, r.by, live)} (${r.id}, from ${r.source}): ${parts.join('; ') || 'nothing'}.` });
   return true;
 }
 
@@ -304,7 +336,8 @@ export function recruitEvent(team: Team, live: Live[], ev: RecruitEvent, now: nu
       break;
     }
     case 'status': {
-      if (row.bridge !== ev.bridge) return false;
+      // a member being removed says it stopped: that is what was asked (recruitLive ends the row once it is gone)
+      if (row.bridge !== ev.bridge || row.kind === 'remove') return false;
       if (ev.status === 'failed' || ev.status === 'exited') endRow(row, 'failed', now, ev.detail || `It ${ev.status === 'exited' ? 'stopped' : 'failed to start'}.`);
       else if (ev.status === 'ready') endRow(row, 'joined', now);
       else return false;
@@ -333,6 +366,8 @@ export function recruitLive(team: Team, live: (Live & { child?: boolean })[], no
   if (!r || r.status !== 'starting') return false;
   const row = r.rows.find((x) => x.state === 'starting');
   if (!row) return false;
+  if (row.kind === 'remove') return removeIfGone(team, live, r, row, now);
+  if (row.kind !== 'start') return false;
   let changed = false;
   if (!row.bridge) {
     const bound = new Set(r.rows.map((x) => x.bridge).filter(Boolean));
@@ -350,6 +385,22 @@ export function recruitLive(team: Team, live: (Live & { child?: boolean })[], no
   }
   if (changed) finishIfDone(team, live, r, now);
   return changed;
+}
+
+/** The hub ended a row itself (a restart it sent, a member it could not reach): the proposal goes on or ends. */
+export function endRecruitRow(team: Team, live: Live[], r: Recruit, row: RecruitRow, state: 'joined' | 'failed', now: number, error?: string) {
+  endRow(row, state, now, error);
+  finishIfDone(team, live, r, now);
+}
+
+/** A member being removed that is gone from the folder: it leaves the team (its open work ends, as when the creator
+ *  forgets it). Returns whether it did. */
+export function removeIfGone(team: Team, live: Live[], r: Recruit, row: RecruitRow, now: number): boolean {
+  if (!row.key || live.some((l) => l.key === row.key)) return false;
+  if (team.members[row.key]) configure(team, live, { op: 'forget', member: row.key }, now);
+  endRow(row, 'joined', now);
+  finishIfDone(team, live, r, now);
+  return true;
 }
 
 /**
@@ -397,7 +448,7 @@ export function recruitRowOp(team: Team, live: Live[], op: 'retry' | 'skip' | 's
     return r;
   }
   const row = r.rows.find((x) => x.id === String(args.row || ''));
-  if (!row || !row.picked || row.kind !== 'start') return fail('bad', 'That proposal has no such agent to start.');
+  if (!row || !row.picked || row.kind === 'assign') return fail('bad', 'That proposal has no such row to try again.');
   if (row.state !== 'failed') return fail('bad', `That agent is ${row.state}, not failed.`);
   if (r.status !== 'starting' && r.status !== 'done') return fail('bad', `That proposal is ${r.status}.`);
   if (op === 'skip') { row.state = 'skipped'; finishIfDone(team, live, r, now); return r; }
@@ -423,7 +474,7 @@ export function cleanRecruit(raw: unknown): Recruit | null {
   const num = (v: unknown) => (Number.isFinite(v) ? Number(v) : undefined);
   const rows: RecruitRow[] = [];
   for (const y of x.rows.slice(0, MAX_RECRUIT_ROWS)) {
-    if (!y || typeof y !== 'object' || typeof y.id !== 'string' || (y.kind !== 'start' && y.kind !== 'assign') || !states.includes(y.state)) continue;
+    if (!y || typeof y !== 'object' || typeof y.id !== 'string' || !ROW_KINDS.includes(y.kind) || !states.includes(y.state)) continue;
     const row: RecruitRow = {
       id: cleanLine(y.id, 4), kind: y.kind, agentId: cleanLine(y.agentId, 64), agent: cleanLine(y.agent, 60), name: cleanLine(y.name, MAX_NAME), role: cleanText(y.role, MAX_ROLE),
       preset: (PRESET_IDS as readonly string[]).includes(y.preset) ? y.preset : '', readonly: y.readonly === true, scope: cleanScopes(y.scope).slice(0, MAX_SCOPE), reason: cleanLine(y.reason, MAX_REASON),

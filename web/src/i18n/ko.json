@@ -5196,5 +5196,17 @@
   "Board templates from plugins": "플러그인 보드 템플릿",
   "Puts its contracts and acceptance criteria on the board, as if you wrote them. Every member works to them and the lead checks hand-ins against them.": "계약과 수락 기준을 직접 쓴 것처럼 보드에 추가합니다. 모든 멤버가 이를 따르고 리드는 이를 기준으로 제출물을 검토합니다.",
   "Put on the board": "보드에 추가",
-  "From plugins": "플러그인에서"
+  "From plugins": "플러그인에서",
+  "Restarted": "다시 시작됨",
+  "Not done": "완료되지 않음",
+  "Stopping…": "중지하는 중…",
+  "Restart": "다시 시작",
+  "Team changes proposed by {lead}": "{lead}가 제안한 팀 변경",
+  "You chose to keep the team as it is.": "팀을 그대로 두기로 했습니다.",
+  "A restart or a removal ends the work that member has open. Removing stops its agent and takes it out of the team; the agent stays installed and signed in.": "다시 시작하거나 제거하면 그 멤버가 진행 중인 작업이 끝납니다. 제거하면 에이전트가 멈추고 팀에서 빠지며, 에이전트 자체는 설치와 로그인 상태가 유지됩니다.",
+  "Confirm {n} changes": "변경 {n}개 확인",
+  "No, keep the team as it is": "필요 없음, 팀 그대로 두기",
+  "{n} team changes done": "팀 변경 {n}개 완료",
+  "{n} not done": "{n}개 완료되지 않음",
+  "Making the changes one at a time.": "변경을 하나씩 진행하는 중입니다."
 }

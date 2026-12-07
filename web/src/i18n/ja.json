@@ -5196,5 +5196,17 @@
   "Board templates from plugins": "プラグインのボードテンプレート",
   "Puts its contracts and acceptance criteria on the board, as if you wrote them. Every member works to them and the lead checks hand-ins against them.": "契約と受け入れ基準を、あなたが書いたものとしてボードに追加します。すべてのメンバーがそれに従い、リードはそれに照らして提出物を確認します。",
   "Put on the board": "ボードに追加",
-  "From plugins": "プラグインから"
+  "From plugins": "プラグインから",
+  "Restarted": "再起動済み",
+  "Not done": "未完了",
+  "Stopping…": "停止中…",
+  "Restart": "再起動",
+  "Team changes proposed by {lead}": "{lead} が提案したチームの変更",
+  "You chose to keep the team as it is.": "チームをそのままにすることを選びました。",
+  "A restart or a removal ends the work that member has open. Removing stops its agent and takes it out of the team; the agent stays installed and signed in.": "再起動や削除をすると、そのメンバーが進めている作業は終了します。削除するとエージェントが止まりチームから外れます。エージェント自体はインストールされたまま、サインインも残ります。",
+  "Confirm {n} changes": "{n} 件の変更を確定",
+  "No, keep the team as it is": "不要、チームはこのまま",
+  "{n} team changes done": "{n} 件のチーム変更を完了",
+  "{n} not done": "{n} 件は未完了",
+  "Making the changes one at a time.": "変更を1つずつ実行しています。"
 }

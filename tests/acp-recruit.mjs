@@ -144,7 +144,7 @@ test('deciding: the rows kept, roles for members here written at once, run numbe
   assert.equal(R.recruitSweep(team, l, second.deadline + 1), true);
   assert.equal(second.state, 'failed'); assert.match(second.error, /not ready within/);
   assert.equal(r.status, 'done');
-  assert.ok(team.board.decisions.some((x) => /Recruited for .*Art \(Gemini CLI\).*not started: Art two/.test(x.text)), 'the board says what came of it');
+  assert.ok(team.board.decisions.some((x) => /Team changes for .*joined: Art \(Gemini CLI\).*not done: Art two/.test(x.text)), 'the board says what came of it');
   assert.equal(team.members['gemini#3'], undefined, 'a failed start leaves no member');
   // retry brings it back to starting; skip ends it
   assert.equal(R.recruitRowOp(team, l, 'retry', { id: r.id, row: 'r1' }, NOW).code, 'bad', 'an assign row never starts');
@@ -327,4 +327,71 @@ test('the hub: a lead proposes; a bridge cannot decide; nothing launches until a
   // the lead hears of it through its team state
   const ts = lead.sent.filter((m) => m.type === 'team_state').at(-1);
   assert.equal(ts.team.recruit.status, 'done');
+});
+
+test('restart and remove rows: members only, never the lead, one row a member, terminal runs stay, a member gone is forgotten', () => {
+  const team = T.newTeam();
+  let l = [live('claude-acp'), live('codex-acp', { at: 1, child: true }), live('gemini', { at: 2 })];
+  T.join(team, l, NOW);
+  team.members['qwen-code'] = { ...team.members['codex-acp'], name: 'Old sound', agent: 'qwen-code' };
+  team.order.push('qwen-code');
+  const bad = (members, code = 'bad') => assert.equal(R.proposeRecruit(team, l, 'claude-acp', { members }, ctx(3), NOW).code, code, JSON.stringify(members));
+  bad([{ action: 'restart' }]);                                       // no member
+  bad([{ action: 'restart', member: 'claude-acp' }]);                 // never the lead
+  bad([{ action: 'remove', member: 'claude-acp' }]);
+  bad([{ action: 'remove', member: 'gemini' }]);                      // started from a terminal
+  bad([{ action: 'restart', member: 'codex-acp' }, { action: 'remove', member: 'codex-acp' }]);   // one row a member
+  bad([{ action: 'explode', member: 'codex-acp' }]);
+  const r = R.proposeRecruit(team, l, 'claude-acp', { members: [
+    { action: 'restart', member: 'gemini' }, { action: 'remove', member: 'codex-acp' }, { action: 'remove', member: 'Old sound' },
+  ] }, ctx(3), NOW);
+  assert.equal(r.status, 'proposed', JSON.stringify(r));
+  assert.deepEqual(r.rows.map((x) => [x.kind, x.key]), [['restart', 'gemini'], ['remove', 'codex-acp'], ['remove', 'qwen-code']]);
+  // no launcher needed: these never start an agent
+  R.decideRecruit(team, l, { id: r.id, picked: ['r1', 'r2', 'r3'] }, { accountAgents: 3, launcher: false }, NOW);
+  assert.equal(r.status, 'starting');
+  assert.deepEqual(r.rows.map((x) => x.state), ['pending', 'pending', 'pending']);
+  // the offline member is forgotten as soon as it comes up; the live one only once it has left
+  assert.equal(R.removeIfGone(team, l, r, r.rows[2], NOW), true);
+  assert.equal(team.members['qwen-code'], undefined);
+  assert.equal(R.removeIfGone(team, l, r, r.rows[1], NOW), false, 'still connected');
+  r.rows[1].state = 'starting';
+  l = l.filter((x) => x.key !== 'codex-acp');
+  assert.equal(R.recruitLive(team, l, NOW + 10), true);
+  assert.equal(r.rows[1].state, 'joined'); assert.equal(team.members['codex-acp'], undefined);
+  R.endRecruitRow(team, l, r, r.rows[0], 'joined', NOW + 20);
+  assert.equal(r.status, 'done');
+  assert.ok(team.board.decisions.some((x) => /restarted: .*removed: /.test(x.text)), 'the board says what came of it');
+});
+
+test('the hub: restart and remove are sent to the member only after a page decides', async () => {
+  const { h, socket } = hub();
+  const at = Date.now(), place = 'acl_1|/games/star';
+  const meta = (agentId, extra = {}) => ({ agent: agentId, agentId, host: 'mac', cwd: '/games/star', os: 'linux', team: true, ready: true, ...extra });
+  const lead = socket({ kind: 'bridge', id: 'b-lead', uid: 'u1', link: 'acl_1', at, seen: at, accepted: true, caps: [], meta: meta('claude-acp', { child: true }) });
+  const art = socket({ kind: 'bridge', id: 'b-art', uid: 'u1', link: 'acl_1', at: at + 1, seen: at, accepted: true, caps: [], meta: meta('gemini', { child: true }) });
+  const qa = socket({ kind: 'bridge', id: 'b-qa', uid: 'u1', link: 'acl_1', at: at + 2, seen: at, accepted: true, caps: [], meta: meta('codex-acp', { child: true }) });
+  const page = socket({ kind: 'view', id: 'v1', uid: 'u1', at });
+  await h.syncTeams([place]);
+  const msg = (ws, m) => h.webSocketMessage(ws, JSON.stringify(m));
+  const reply = (ws, id) => ws.sent.find((m) => (m.type === 'team_reply' && m.id === id) || (m.type === 'team_op_reply' && m.rid === id));
+  const told = (ws) => ws.sent.filter((m) => m.type === 'restart' || m.type === 'quit');
+  await msg(lead, { type: 'team', id: 'p1', op: 'recruit', args: { members: [{ action: 'restart', member: 'gemini' }, { action: 'remove', member: 'codex-acp' }] } });
+  const p = reply(lead, 'p1');
+  assert.equal(p.ok, true, JSON.stringify(p));
+  await msg(lead, { type: 'team', id: 'x1', op: 'recruit_decide', args: { id: p.recruit.id, picked: ['r1', 'r2'] } });
+  assert.equal(reply(lead, 'x1').ok, false);
+  assert.equal(told(art).length + told(qa).length, 0, 'nothing until a page decides');
+  await msg(page, { type: 'team', place, op: 'recruit_decide', rid: 'd1', id: p.recruit.id, picked: ['r1', 'r2'] });
+  assert.equal(reply(page, 'd1').ok, true);
+  assert.deepEqual(told(art).map((m) => m.type), ['restart']);
+  assert.deepEqual(told(qa).map((m) => m.type), ['quit']);
+  const team = h.teamCache.get(place);
+  assert.equal(team.recruit.rows[0].state, 'joined');
+  assert.equal(team.recruit.rows[1].state, 'starting', 'waits for the member to leave');
+  qa.closed = { code: 1000 };
+  await h.syncTeams([place]);
+  assert.equal(team.recruit.rows[1].state, 'joined');
+  assert.equal(team.members['codex-acp'], undefined);
+  assert.equal(team.recruit.status, 'done');
 });

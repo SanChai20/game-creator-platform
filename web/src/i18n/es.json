@@ -5195,5 +5195,17 @@
   "Board templates from plugins": "Plantillas de tablero de plugins",
   "Puts its contracts and acceptance criteria on the board, as if you wrote them. Every member works to them and the lead checks hand-ins against them.": "Pone sus contratos y criterios de aceptación en el tablero, como si los hubieras escrito tú. Todos los miembros trabajan según ellos y el líder revisa las entregas con ellos.",
   "Put on the board": "Poner en el tablero",
-  "From plugins": "De plugins"
+  "From plugins": "De plugins",
+  "Restarted": "Reiniciado",
+  "Not done": "No hecho",
+  "Stopping…": "Deteniendo…",
+  "Restart": "Reiniciar",
+  "Team changes proposed by {lead}": "Cambios de equipo propuestos por {lead}",
+  "You chose to keep the team as it is.": "Elegiste dejar el equipo como está.",
+  "A restart or a removal ends the work that member has open. Removing stops its agent and takes it out of the team; the agent stays installed and signed in.": "Reiniciar o quitar termina el trabajo que ese miembro tenga abierto. Quitarlo detiene su agente y lo saca del equipo; el agente sigue instalado y con la sesión iniciada.",
+  "Confirm {n} changes": "Confirmar {n} cambios",
+  "No, keep the team as it is": "No, dejar el equipo como está",
+  "{n} team changes done": "{n} cambios de equipo hechos",
+  "{n} not done": "{n} sin hacer",
+  "Making the changes one at a time.": "Haciendo los cambios de uno en uno."
 }
