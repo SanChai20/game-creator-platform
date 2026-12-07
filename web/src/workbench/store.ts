@@ -38,12 +38,15 @@ export interface McpServer { name: string; kind: 'http' | 'sse' | 'stdio'; on: b
 export interface McpView { file: string; agent: string; servers: McpServer[]; problems: string[]; can: { http?: boolean; sse?: boolean } }
 /** An extension module of a plugin running on an agent's computer (acp-bridge/extensions.mjs; bridge 2.19.0). */
 export interface ExtensionInfo { plugin: string; pluginName: string; name: string; status: 'starting' | 'running' | 'failed'; error: string; restarts: number; tools: string[]; commands: { name: string; title: string; description: string }[]; events: string[] }
+export interface LibraryPending { plugin: string; name: string; version: string; hash: string; from: string; at: number; size: number; commands: { entry: string; run: string }[]; update: { version: string; added: string[]; removed: string[]; changed: string[] } | null }
 export interface BridgeState {
   info: BridgeInfo; ready: boolean;   // ready: the bridge answered hello
   /** The extension modules running on its computer, with the commands they registered. */
   extensions: ExtensionInfo[];
   /** Development mode is on for its folder (bridge 2.20.0). */
   devMode: boolean;
+  /** Plugins from the account's library waiting for the creator's yes on its computer (bridge 2.21.0). */
+  library: LibraryPending[];
   /** The creator's own MCP servers for this agent; null from a bridge before 2.4.0. */
   mcpServers: McpView | null;
   status: string; detail: string; since: number | null; progress: StartProgress | null; init: AgentInit | null; cwd: string; stderr: string[]; mcp: boolean;
@@ -169,7 +172,7 @@ function mcpView(x: any): McpView | null {
 function bridge(id: string): BridgeState {
   let b = bridges.get(id);
   if (!b) {
-    b = { info: { id, at: Date.now() }, ready: false, status: 'connecting', detail: '', since: null, progress: null, init: null, cwd: '', stderr: [], mcp: false, mcpServers: null, extensions: [], devMode: false, agent: null, sessions: new Map(), transcripts: new Map(), asks: new Map(), answered: new Map(), restoring: new Set(), asked: false, seqs: new Map() };
+    b = { info: { id, at: Date.now() }, ready: false, status: 'connecting', detail: '', since: null, progress: null, init: null, cwd: '', stderr: [], mcp: false, mcpServers: null, extensions: [], devMode: false, library: [], agent: null, sessions: new Map(), transcripts: new Map(), asks: new Map(), answered: new Map(), restoring: new Set(), asked: false, seqs: new Map() };
     bridges.set(id, b);
   }
   return b;
@@ -215,7 +218,7 @@ function onMessage(m: any) {
   if (m.type === 'offline') { if (typeof m.b === 'string') { failPending(m.b, 'This agent is not connected any more.'); send({ type: 'list' }); } return; }
   if (m.type === 'teams') { teams = Array.isArray(m.teams) ? m.teams : []; teamsKnown = true; changed(); return; }
   if (m.type === 'templates') { templates = Array.isArray(m.templates) ? m.templates : []; changed(); return; }
-  if (m.type === 'plugins') { setPlugins({ plugins: Array.isArray(m.plugins) ? m.plugins : [], switches: Array.isArray(m.switches) ? m.switches : [], proposals: Array.isArray(m.proposals) ? m.proposals : [], known: true }); return; }
+  if (m.type === 'plugins') { setPlugins({ plugins: Array.isArray(m.plugins) ? m.plugins : [], switches: Array.isArray(m.switches) ? m.switches : [], proposals: Array.isArray(m.proposals) ? m.proposals : [], bundles: Array.isArray(m.bundles) ? m.bundles : [], prefs: m.prefs && typeof m.prefs === 'object' ? m.prefs : {}, known: true }); return; }
   if (m.type === 'plugin_reply') {
     const p = pending.get('@plg|' + m.rid);
     if (p) { pending.delete('@plg|' + m.rid); m.ok ? p.resolve(m) : p.reject(new Error(m.error || 'That did not work.')); }
@@ -250,6 +253,11 @@ function onMessage(m: any) {
     if (p) { pending.delete(id + '|' + m.id); m.ok ? p.resolve(typeof m.url === 'string' ? { url: m.url, state: String(m.state || ''), local: !!m.local } : undefined) : p.reject(new Error(m.error || 'That could not be saved.')); }
     return;
   }
+  if (m.type === 'bundle_result') {
+    const p = pending.get(id + '|' + m.id);
+    if (p) { pending.delete(id + '|' + m.id); m.ok ? p.resolve(undefined) : p.reject(new Error(m.error || 'It was not installed.')); }
+    return;
+  }
   if (m.type === 'plugin_command_result') {
     const p = pending.get(id + '|' + m.id);
     if (p) { pending.delete(id + '|' + m.id); m.ok ? p.resolve(String(m.text || '')) : p.reject(new Error(m.error || 'The command did not run.')); }
@@ -270,7 +278,7 @@ function onMessage(m: any) {
   const b = bridge(id);
   switch (m.type) {
     case 'state':
-      b.ready = true; b.status = m.status; b.detail = m.detail || ''; b.since = m.since ?? null; b.progress = m.progress ?? null; b.init = m.init; b.cwd = m.cwd; b.stderr = m.stderr || []; b.mcp = !!m.mcp; b.mcpServers = mcpView(m.mcpServers); b.agent = m.agent; b.extensions = Array.isArray(m.extensions) ? m.extensions : []; b.devMode = m.devMode === true;
+      b.ready = true; b.status = m.status; b.detail = m.detail || ''; b.since = m.since ?? null; b.progress = m.progress ?? null; b.init = m.init; b.cwd = m.cwd; b.stderr = m.stderr || []; b.mcp = !!m.mcp; b.mcpServers = mcpView(m.mcpServers); b.agent = m.agent; b.extensions = Array.isArray(m.extensions) ? m.extensions : []; b.devMode = m.devMode === true; b.library = Array.isArray(m.library) ? m.library : [];
       b.sessions = new Map((m.sessions || []).map((s: SessionInfo) => [s.sessionId, s]));
       b.asks = new Map((m.asks || []).map((a: Ask) => [a.key, a]));
       for (const sid of [...b.transcripts.keys()]) if (!b.sessions.has(sid)) { b.transcripts.delete(sid); b.seqs.delete(sid); }
@@ -293,6 +301,7 @@ function onMessage(m: any) {
     case 'mcp': b.mcpServers = mcpView(m.mcpServers); break;
     case 'extensions': b.extensions = Array.isArray(m.extensions) ? m.extensions : []; break;
     case 'dev_mode': b.devMode = m.on === true; break;
+    case 'library': b.library = Array.isArray(m.pending) ? m.pending : []; break;
     case 'progress': b.progress = m.progress ?? null; if (m.stderr) b.stderr = m.stderr; break;
     // a new Map each time, so the lists drawn from it (the side list's sessions) see the change
     case 'session': b.sessions = new Map(b.sessions).set(m.session.sessionId, m.session); break;
@@ -535,8 +544,12 @@ export const deleteTemplate = (id: string) => templateCall<unknown>('delete', { 
 export const applyTemplate = (place: string, id: string) => templateCall<{ missing: MissingMember[] }>('apply', { place, id });
 // ----- plugins (src/acp-plugins.ts): what the account has installed and switched on, kept apart from the snapshot so
 // only the parts that show plugins draw again when they change
-export interface PluginsState { plugins: Plugin[]; switches: PluginSwitch[]; proposals: PluginProposal[]; known: boolean }
-const NO_PLUGINS: PluginsState = { plugins: [], switches: [], proposals: [], known: false };
+/** A plugin kept in the account's library (acp-bridge/library.mjs): which computer it came from and when. */
+export interface PluginBundle { plugin: string; version: string; hash: string; size: number; from: string; at: number }
+/** The creator's workbench choices that follow the account: the theme in use ("<plugin> <theme>", or none). */
+export interface PluginPrefs { theme?: string }
+export interface PluginsState { plugins: Plugin[]; switches: PluginSwitch[]; proposals: PluginProposal[]; bundles: PluginBundle[]; prefs: PluginPrefs; known: boolean }
+const NO_PLUGINS: PluginsState = { plugins: [], switches: [], proposals: [], bundles: [], prefs: {}, known: false };
 export type { Proposal as PluginProposal } from '../../../src/acp-plugin-proposals';
 import type { Proposal as PluginProposal } from '../../../src/acp-plugin-proposals';
 let pluginsNow: PluginsState = NO_PLUGINS;
@@ -567,6 +580,19 @@ export const uninstallPlugin = (plugin: string) => pluginCall<unknown>('uninstal
 export const decideProposal = (id: string, decision: 'approve' | 'reject', drop: string[], comment: string) => pluginCall<unknown>('proposal', { id, decision, drop, comment });
 /** One switch: a plugin (entry null) or one of its entries, for the account (place null) or a folder. */
 export const switchPlugin = (plugin: string, entry: string | null, place: string | null, on: boolean, member: string | null = null) => pluginCall<unknown>('switch', { plugin, entry, place, on, ...(member ? { member } : {}) });
+/** The theme in use, for the account (every computer and browser). */
+export const setAccountTheme = (theme: string) => pluginCall<unknown>('prefs', { theme });
+/** The creator's answer to the library's card on one computer (acp-bridge/library.mjs; bridge 2.21.0): install the
+ *  plugin it downloaded, with the hash they were shown, or not. */
+export function answerBundle(b: string, plugin: string, hash: string, install: boolean): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (!ws || ws.readyState !== 1) { reject(new Error('Not connected to the workbench.')); return; }
+    const id = 'l' + ++rid, key = b + '|' + id;
+    pending.set(key, { resolve, reject });
+    send({ b, type: install ? 'bundle_confirm' : 'bundle_decline', id, plugin, hash });
+    setTimeout(() => { if (pending.delete(key)) reject(new Error('That computer did not answer.')); }, 30_000);
+  });
+}
 /** A plugin's board template onto a folder's board. */
 export const applyPluginBoard = (place: string, key: string) => pluginCall<{ contracts: number }>('board', { place, key });
 /** Sets a folder's team up from a plugin's team template (by its key); says which of its agents are not here. */

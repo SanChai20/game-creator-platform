@@ -16,7 +16,7 @@ import DIRECTORY from '../../../plugins/directory.json';
 import STUDIO_MANIFEST from '../../../plugins/hearthcade-studio/hearthcade-plugin.json';
 import PUBLISHING_MANIFEST from '../../../plugins/hearthcade-publishing/hearthcade-plugin.json';
 import THEMES_MANIFEST from '../../../plugins/hearthcade-themes/hearthcade-plugin.json';
-import { useWorkbench, pluginView, onViewPush, setDevMode, devModeIn, placeOf, checkPlugin, decideProposal, installPlugin, switchPlugin, uninstallPlugin, type PluginProposal, usePluginContributions, usePlugins, type BridgeState, type ExtensionInfo, type ManifestDiff, type Plugin, type PluginCheck } from './store';
+import { useWorkbench, pluginView, onViewPush, setAccountTheme, answerBundle, type LibraryPending, setDevMode, devModeIn, placeOf, checkPlugin, decideProposal, installPlugin, switchPlugin, uninstallPlugin, type PluginProposal, usePluginContributions, usePlugins, type BridgeState, type ExtensionInfo, type ManifestDiff, type Plugin, type PluginCheck } from './store';
 import { cleanCard, isOn, templateEntry, txt as txtOf, type Card as PluginCardData, type Contributions, type Permission, type Txt } from '../../../src/acp-plugin-core';
 import { FileOpen } from './files';
 import type { ToolCall } from './store';
@@ -238,6 +238,7 @@ export function PluginManager({ place, folder, b }: { place: string | null; fold
       </div>
       {tab === 'installed' ? <>
         {place && b && <DevModeRow place={place} folder={folder} />}
+        <LibraryCards />
         {group('wait', t('To confirm', '待确认'), waiting.length, waiting.map((p) => (
           <div key={p.id} className="wb-plg-row">
             <button type="button" className="wb-plg-row-main" onClick={() => setDetail('prop:' + p.id)}>
@@ -255,6 +256,48 @@ export function PluginManager({ place, folder, b }: { place: string | null; fold
     </div>
   );
 }
+
+/**
+ * Plugins from the account's library waiting on a computer (design 14.2): its bridge downloaded one and checked its
+ * hash, and it runs there only once the creator says yes here, for that computer. One card per computer and plugin.
+ */
+function LibraryCards() {
+  const { bridges } = useWorkbench();
+  const seen = new Set<string>(), cards: { b: BridgeState; p: LibraryPending }[] = [];
+  for (const b of bridges.values()) for (const p of b.library || []) { const k = `${b.info.link || b.info.host}|${p.plugin}|${p.hash}`; if (!seen.has(k)) { seen.add(k); cards.push({ b, p }); } }
+  if (!cards.length) return null;
+  return <>{cards.map(({ b, p }) => <LibraryCard key={`${b.info.id}|${p.hash}`} b={b} p={p} />)}</>;
+}
+function LibraryCard({ b, p }: { b: BridgeState; p: LibraryPending }) {
+  const { toast } = useApp();
+  const [busy, setBusy] = useState(false);
+  const host = b.info.host || t('this computer', '这台电脑');
+  const go = async (install: boolean) => {
+    setBusy(true);
+    try { await answerBundle(b.info.id, p.plugin, p.hash, install); if (install) toast(t('Installed {name} on {host}.', '已在 {host} 上安装 {name}。', { name: p.name, host })); }
+    catch (e: any) { toast(e.message, true); setBusy(false); }
+  };
+  const u = p.update;
+  return (
+    <div className="wb-plg-lib surface-sub">
+      <span className="wb-plg-row-t"><b className="clip">{p.name}</b><span className="wb-plg-ver">v{p.version}</span><Badge tone="warn" dot={false}>{u ? t('Update', '更新') : t('From your account', '来自账户')}</Badge></span>
+      <span className="wb-plg-row-s">{u
+        ? t('An update from v{old}, made on {from} {when}. Install it on {host}?', '从 v{old} 更新，{when}在 {from} 上制作。要在 {host} 上安装吗？', { old: u.version, from: p.from || '?', when: ago(p.at), host })
+        : t('Installed on {from} {when}. Install it on {host} too?', '{when}安装在 {from} 上。也要在 {host} 上安装吗？', { from: p.from || '?', when: ago(p.at), host })}</span>
+      {p.commands.length > 0 && <div className="wb-plg-lib-cmds">
+        <span className="fs-xs dim">{t('It runs on {host}:', '它会在 {host} 上运行：', { host })}</span>
+        {p.commands.map((c) => <div key={c.entry} className="mono fs-xs clip" title={c.run}>{c.entry} · {c.run}</div>)}
+      </div>}
+      {u && <div className="fs-xs dim">{[u.changed.length && t('{n} changed', '{n} 个修改', { n: u.changed.length }), u.added.length && t('{n} added', '{n} 个新增', { n: u.added.length }), u.removed.length && t('{n} removed', '{n} 个删除', { n: u.removed.length })].filter(Boolean).join(' · ')}{u.changed.length + u.added.length + u.removed.length ? ': ' : ''}<span className="mono">{[...u.changed, ...u.added, ...u.removed].slice(0, 8).join(', ')}</span></div>}
+      <span className="mono fs-xs dim" title={p.hash}>{t('Hash', '哈希')} {p.hash.slice(0, 16)}…</span>
+      <div className="row s">
+        <Button size="sm" variant="primary" disabled={busy} onClick={() => void go(true)}>{t('Install on {host}', '在 {host} 上安装', { host })}</Button>
+        <Button size="sm" variant="ghost" disabled={busy} onClick={() => void go(false)}>{t('Not here', '不在这里安装')}</Button>
+      </div>
+    </div>
+  );
+}
+const ago = (at: number) => { const m = Math.round((Date.now() - at) / 60000); return m < 1 ? t('just now', '刚刚') : m < 60 ? t('{n} min ago', '{n} 分钟前', { n: m }) : m < 1440 ? t('{n} h ago', '{n} 小时前', { n: Math.round(m / 60) }) : t('{n} days ago', '{n} 天前', { n: Math.round(m / 1440) }); };
 
 /**
  * Development mode for this folder (design 13.4): the plugins in .hearthcade/plugins/ run as they are, reloading on each
@@ -292,7 +335,7 @@ function ExtStatus({ x }: { x?: ExtensionInfo }) {
 /** One plugin, read-only: what it brings and where each shows ("Features"), and what it may do ("Permissions"). */
 function PluginDetail({ p, place, folder, b, busy, onBack, onToggle, onFolder }: { p: Plugin; place: string | null; folder: string; b?: BridgeState; busy: string; onBack: () => void; onToggle: (on: boolean) => void; onFolder: (on: boolean) => void }) {
   const { toast } = useApp();
-  const { switches } = usePlugins();
+  const { switches, bundles } = usePlugins(), kept = bundles.find((x) => x.plugin === p.id);
   const [tab, setTab] = useState<'features' | 'permissions'>('features'), [del, setDel] = useState(false), [removing, setRemoving] = useState(false);
   const rows = rowsOf(p), kinds = [...new Set(rows.map((r) => r.kind))], where = WHERE();
   const here = isOn(switches, p.id, null, place), acct = isOn(switches, p.id, null, null);
@@ -317,10 +360,11 @@ function PluginDetail({ p, place, folder, b, busy, onBack, onToggle, onFolder }:
         {p.source !== 'dev' && <RowMenu icon label={t('More for {name}', '{name} 的更多操作', { name: p.name })} className="wb-plg-more" actions={[
           !!place && (here ? { label: t('Turn off in {folder} only', '仅在 {folder} 中禁用', { folder }), onClick: () => onFolder(false) } : acct && { label: t('Turn back on in {folder}', '在 {folder} 中重新启用', { folder }), onClick: () => onFolder(true) }),
           p.source === 'builtin' && !!BUILTIN_FILES[p.id] && { label: t('Download the manifest', '下载清单'), onClick: () => downloadManifest(p.id) },
-          (p.source === 'web' || p.source === 'agent') && { label: t('Uninstall', '卸载'), danger: true, onClick: () => setDel(true) },
+          (p.source === 'web' || p.source === 'agent' || (p.source === 'local' && !!kept)) && { label: t('Uninstall', '卸载'), danger: true, onClick: () => setDel(true) },
         ]} />}
       </div>
       {desc && <p className="wb-plg-desc">{desc}</p>}
+      {kept && <p className="fs-xs dim">{t('Kept in your account (v{v}, from {from}): your other computers can install it, each asking you first. Uninstalling removes it from every computer.', '已保存在账户中（v{v}，来自 {from}）：你的其他电脑可以安装它，每台都会先询问你。卸载会从所有电脑上移除。', { v: kept.version, from: kept.from || '?' })}</p>}
       {del && (
         <div className="wb-plg-confirm surface-sub">
           <span className="grow fs-sm">{t('Uninstall {name} from your account?', '从账户中卸载 {name}？', { name: p.name })}</span>
@@ -757,8 +801,21 @@ export function fillPlace(prompt: string, vars: Record<string, string>): string 
 const THEME_KEY = 'wb.plugin-theme';
 const themeSubs = new Set<() => void>();
 const readTheme = () => { try { return localStorage.getItem(THEME_KEY) || ''; } catch { return ''; } };
-function setPluginTheme(v: string) { try { if (v) localStorage.setItem(THEME_KEY, v); else localStorage.removeItem(THEME_KEY); } catch { /* private */ } themeSubs.forEach((f) => f()); }
-const useThemeChoice = () => useSyncExternalStore((f) => { themeSubs.add(f); return () => { themeSubs.delete(f); }; }, readTheme, () => '');
+const keepTheme = (v: string) => { try { if (v) localStorage.setItem(THEME_KEY, v); else localStorage.removeItem(THEME_KEY); } catch { /* private */ } themeSubs.forEach((f) => f()); };
+/** The theme follows the account (design 14.1): kept by the hub, every browser and computer of the account uses it. This
+ *  browser's copy only draws it at once, before the hub has answered. */
+function setPluginTheme(v: string) { keepTheme(v); setAccountTheme(v).catch(() => { /* kept here; the account takes it next time */ }); }
+const useThemeChoice = () => {
+  const local = useSyncExternalStore((f) => { themeSubs.add(f); return () => { themeSubs.delete(f); }; }, readTheme, () => '');
+  const { prefs, known } = usePlugins();
+  const acct = known && typeof prefs.theme === 'string' ? prefs.theme : null;
+  useEffect(() => {
+    if (acct !== null && acct !== local) keepTheme(acct);
+    // picked in this browser before the theme followed the account: the account takes it
+    else if (known && prefs.theme === undefined && local) setAccountTheme(local).catch(() => {});
+  }, [acct, known]);
+  return acct ?? local;
+};
 
 const rgbOf = (hex: string) => { const n = parseInt(hex.length === 4 ? hex.slice(1).split('').map((c) => c + c).join('') : hex.slice(1, 7), 16); return `${(n >> 16) & 255} ${(n >> 8) & 255} ${n & 255}`; };
 /** The picked theme's colours on the workbench, as classes and variables (workbench.css "plugin themes"). Only colours:

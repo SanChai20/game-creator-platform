@@ -5345,5 +5345,21 @@
   "In development": "開發中",
   "Plugins in {folder}/.hearthcade/plugins run as they are and reload on each change, without asking. Turn it off when you are done.": "{folder}/.hearthcade/plugins 裡的外掛按原樣執行，每次修改自動重新載入，不再逐次確認。用完請關閉。",
   "For writing plugins: runs the plugins in {folder}/.hearthcade/plugins as they are, in this folder only, until you turn it off or the agents stop.": "用於撰寫外掛：在本資料夾中按原樣執行 {folder}/.hearthcade/plugins 裡的外掛，直到你關閉或智能體停止。",
-  "Needs the bridge 2.20.0 or later.": "需要橋接程式 2.20.0 或更新版本。"
+  "Needs the bridge 2.20.0 or later.": "需要橋接程式 2.20.0 或更新版本。",
+  "Installed {name} on {host}.": "已在 {host} 上安裝 {name}。",
+  "From your account": "來自帳戶",
+  "An update from v{old}, made on {from} {when}. Install it on {host}?": "從 v{old} 更新，{when}在 {from} 上製作。要在 {host} 上安裝嗎？",
+  "Installed on {from} {when}. Install it on {host} too?": "{when}安裝在 {from} 上。也要在 {host} 上安裝嗎？",
+  "It runs on {host}:": "它會在 {host} 上執行：",
+  "{n} changed": "{n} 個修改",
+  "{n} added": "{n} 個新增",
+  "{n} removed": "{n} 個刪除",
+  "Hash": "雜湊",
+  "Install on {host}": "在 {host} 上安裝",
+  "Not here": "不在這裡安裝",
+  "just now": "剛剛",
+  "{n} min ago": "{n} 分鐘前",
+  "{n} h ago": "{n} 小時前",
+  "{n} days ago": "{n} 天前",
+  "Kept in your account (v{v}, from {from}): your other computers can install it, each asking you first. Uninstalling removes it from every computer.": "已保存在帳戶中（v{v}，來自 {from}）：你的其他電腦可以安裝它，每台都會先詢問你。解除安裝會從所有電腦上移除。"
 }

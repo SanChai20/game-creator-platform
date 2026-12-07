@@ -4,9 +4,15 @@
 //
 // The one rule that does not bend: data may come from the web, code only from the creator's own computer. A plugin
 // installed here (from a file or a link on the page) is checked by cleanManifest and only its data is kept. Whatever
-// would make a computer run something (an MCP server started by a command, an agent command, a hook script) is never
-// stored, never sent to a bridge and never run: it is listed by name only, as "install on your computer", and the
-// computer's own terminal is the only place that can confirm it (a later phase, acp-bridge/plugins.mjs).
+// would make a computer run something (an MCP server started by a command, an agent command, a hook script, an
+// extension module) is listed here by name and fingerprint only, never sent to a bridge as something to run, and never
+// run because of anything the web says.
+//
+// Code follows the account only as the account's plugin library (design 14.2, acp-bridge/library.mjs): a bridge
+// uploads a plugin folder it installed and confirmed on its own computer, and the hub (AcpHub, src/acp.ts) stores it as
+// it is, by the folder's hash, without reading, running or pushing it. Each other computer's bridge downloads it when
+// it asks, checks the hash itself and runs nothing until the creator confirms it for that computer; the confirmation
+// stays on that computer, and an update is shown as what changed and confirmed again.
 //
 // Design: /mnt/project-files/acp-workbench/plugin-system-design.md. Phase 1 makes the data kinds work: `roles`,
 // `teamTemplates`, `boardTemplates`, `limitPresets`, `commands` and `briefing`. The others are read, checked and shown,

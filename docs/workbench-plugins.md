@@ -182,6 +182,26 @@ It ends when the creator turns it off or the bridge stops; nothing is kept. `plu
 each plugin is; `plugin_logs` shows an extension's last lines. Keeping a plugin goes through `plugin_propose` and the
 creator's normal confirmation (section 10), after which the installed copy runs only once confirmed.
 
+## Phase 6f: the account follows (live, bridge 2.21.0)
+
+- The theme in use is kept in the account (`plg-prefs`, plugin op `prefs`): every browser and computer uses it; a
+  theme picked in a browser before this is taken by the account once.
+- The account's plugin library (`acp-bridge/library.mjs`, hub `bundle_*`): code is saved now, but only like this. A
+  bridge uploads a plugin folder that is installed on its computer with every command confirmed there, as it is (each
+  file base64, in pieces of 256 KB, at most 5 MB), under the folder's hash; never a folder holding a file that looks
+  like a secret (`.env`, keys, `.npmrc`). The hub keeps the pieces in R2 (`acp-bundles/<uid>/<hash>/<i>`) and a record
+  per plugin (`plg-bundles`: version, hash, size, the computer it came from, when); it never reads them, runs them or
+  sends them unasked.
+- Each bridge hears the list (`bundles`), asks for what its computer lacks or has older (`bundle_get`), unpacks it into
+  `~/.hearthcade/plugin-inbox/<hash>/` with every path checked, and checks the hash itself. The page shows a card for
+  that computer: what it runs, the hash, the computer it came from and when, and for an update the files changed,
+  added and removed. "Install" (`bundle_confirm`, only from a page) installs it if it still has that hash and confirms
+  its commands in that computer's `plugins.json`; "Not here" is remembered for that hash.
+- Switching off follows the account as before. Uninstalling a plugin on the page removes its library copy, and each
+  computer that took it from there (or gave it) removes it.
+- Hashes are the same on every system: paths with `/`, and text files hashed with LF line endings (`contentHash`).
+- Plugins in development (`.hearthcade/plugins/` in a game folder) stay with the folder and are never uploaded.
+
 ## Not yet: a plugin's own side panel (design note)
 
 A plugin that needs its own interface would get a side panel: an iframe served from a separate origin (as games are),
