@@ -712,6 +712,14 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
 
   const side = useWidth('wb.side.w', 250, 200, 420), railW = useWidth('wb.rail.w', 290, 240, 480);
   const ptheme = usePluginTheme(placeOf(b)), plgs = usePlugins();
+  // the theme also on the page's body (plugins 6h): menus, popovers, toasts, drawers and dialogs are drawn there, outside .wb
+  const ptKey = ptheme.className + JSON.stringify(ptheme.style);
+  useLayoutEffect(() => {
+    const el = document.body, cls = ['wb-pt-root', ...ptheme.className.split(' ').filter(Boolean)], vars = Object.entries(ptheme.style as Record<string, string>);
+    if (cls.length < 2) return;
+    el.classList.add(...cls); vars.forEach(([k, v]) => el.style.setProperty(k, v));
+    return () => { el.classList.remove(...cls); vars.forEach(([k]) => el.style.removeProperty(k)); };
+  }, [ptKey]);
   // the left rail's groups in the order the layout gives (plugins 6g): the agents first unless it says the sessions
   const sessionsFirst = usePanelLayout(placeOf(b)).side.order[0] === 'sessions';
 
