@@ -670,4 +670,6 @@ export interface Draft { text: string; imgs: { mimeType: string; data: string; n
 const drafts = new Map<string, Draft>();
 export const draftKey = (b: string, sessionId: string | null | undefined) => `${b}|${sessionId || ''}`;
 export const getDraft = (key: string): Draft | undefined => drafts.get(key);
+/** Whether anything typed and not sent is kept in this tab (it lives only here: a reload would lose it). */
+export const hasDrafts = () => drafts.size > 0;
 export function setDraft(key: string, d: Draft) { if (d.text || d.imgs.length || d.docs?.length) drafts.set(key, d); else drafts.delete(key); }

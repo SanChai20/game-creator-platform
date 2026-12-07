@@ -5112,5 +5112,7 @@
   "Stop the rest": "残りの起動を止める",
   "Fold": "たたむ",
   "Needs your OK": "確認待ち",
-  "The lead can recruit its own team. Tell it what you want to build (or press Recruit members beside the message box) and it proposes members from the agents on your computer, each with a name, a role and the folders it may write to. Nothing starts until you untick the ones you do not want and press Recruit on the card; adding agents yourself works as before.": "リードは自分でチームを募集できます。作りたいものを伝える（またはメッセージ欄の横の「メンバーを募集」を押す）と、このパソコンで使えるエージェントからメンバー案を出します。各メンバーには名前、役割、書き込めるフォルダーが付きます。不要なもののチェックを外してカードの「募集」を押すまで、何も起動しません。自分でエージェントを追加する方法もこれまでどおり使えます。"
+  "The lead can recruit its own team. Tell it what you want to build (or press Recruit members beside the message box) and it proposes members from the agents on your computer, each with a name, a role and the folders it may write to. Nothing starts until you untick the ones you do not want and press Recruit on the card; adding agents yourself works as before.": "リードは自分でチームを募集できます。作りたいものを伝える（またはメッセージ欄の横の「メンバーを募集」を押す）と、このパソコンで使えるエージェントからメンバー案を出します。各メンバーには名前、役割、書き込めるフォルダーが付きます。不要なもののチェックを外してカードの「募集」を押すまで、何も起動しません。自分でエージェントを追加する方法もこれまでどおり使えます。",
+  "A new version of the workbench is out.": "ワークベンチの新しいバージョンがあります。",
+  "Reload to use it": "再読み込みして使う"
 }

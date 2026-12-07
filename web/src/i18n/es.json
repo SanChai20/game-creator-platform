@@ -5111,5 +5111,7 @@
   "Stop the rest": "Detener el resto",
   "Fold": "Plegar",
   "Needs your OK": "Espera tu visto bueno",
-  "The lead can recruit its own team. Tell it what you want to build (or press Recruit members beside the message box) and it proposes members from the agents on your computer, each with a name, a role and the folders it may write to. Nothing starts until you untick the ones you do not want and press Recruit on the card; adding agents yourself works as before.": "El líder puede reclutar su propio equipo. Dile qué quieres crear (o pulsa Reclutar miembros junto al cuadro de mensaje) y propondrá miembros entre los agentes de tu ordenador, cada uno con un nombre, un rol y las carpetas en las que puede escribir. No empieza nada hasta que desmarques los que no quieras y pulses Reclutar en la tarjeta; añadir agentes tú mismo funciona como antes."
+  "The lead can recruit its own team. Tell it what you want to build (or press Recruit members beside the message box) and it proposes members from the agents on your computer, each with a name, a role and the folders it may write to. Nothing starts until you untick the ones you do not want and press Recruit on the card; adding agents yourself works as before.": "El líder puede reclutar su propio equipo. Dile qué quieres crear (o pulsa Reclutar miembros junto al cuadro de mensaje) y propondrá miembros entre los agentes de tu ordenador, cada uno con un nombre, un rol y las carpetas en las que puede escribir. No empieza nada hasta que desmarques los que no quieras y pulses Reclutar en la tarjeta; añadir agentes tú mismo funciona como antes.",
+  "A new version of the workbench is out.": "Hay una nueva versión del banco de trabajo.",
+  "Reload to use it": "Recarga para usarla"
 }

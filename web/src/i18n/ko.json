@@ -5112,5 +5112,7 @@
   "Stop the rest": "나머지 시작 중지",
   "Fold": "접기",
   "Needs your OK": "확인 필요",
-  "The lead can recruit its own team. Tell it what you want to build (or press Recruit members beside the message box) and it proposes members from the agents on your computer, each with a name, a role and the folders it may write to. Nothing starts until you untick the ones you do not want and press Recruit on the card; adding agents yourself works as before.": "리드는 직접 팀을 모집할 수 있습니다. 만들고 싶은 것을 알려 주면(또는 메시지 입력란 옆의 '멤버 모집'을 누르면) 컴퓨터에서 쓸 수 있는 에이전트로 멤버를 제안하며, 각 멤버에는 이름, 역할, 쓸 수 있는 폴더가 붙습니다. 원하지 않는 멤버를 해제하고 카드의 '모집'을 누르기 전에는 아무것도 시작되지 않습니다. 에이전트를 직접 추가하는 방법도 그대로 쓸 수 있습니다."
+  "The lead can recruit its own team. Tell it what you want to build (or press Recruit members beside the message box) and it proposes members from the agents on your computer, each with a name, a role and the folders it may write to. Nothing starts until you untick the ones you do not want and press Recruit on the card; adding agents yourself works as before.": "리드는 직접 팀을 모집할 수 있습니다. 만들고 싶은 것을 알려 주면(또는 메시지 입력란 옆의 '멤버 모집'을 누르면) 컴퓨터에서 쓸 수 있는 에이전트로 멤버를 제안하며, 각 멤버에는 이름, 역할, 쓸 수 있는 폴더가 붙습니다. 원하지 않는 멤버를 해제하고 카드의 '모집'을 누르기 전에는 아무것도 시작되지 않습니다. 에이전트를 직접 추가하는 방법도 그대로 쓸 수 있습니다.",
+  "A new version of the workbench is out.": "워크벤치의 새 버전이 나왔습니다.",
+  "Reload to use it": "새로고침해서 사용하기"
 }
