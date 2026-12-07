@@ -5134,6 +5134,8 @@
   "Fold": "收起",
   "Needs your OK": "待你確認",
   "The lead can recruit its own team. Tell it what you want to build (or press Recruit members beside the message box) and it proposes members from the agents on your computer, each with a name, a role and the folders it may write to. Nothing starts until you untick the ones you do not want and press Recruit on the card; adding agents yourself works as before.": "主導可以自己招募團隊。告訴它你想做什麼（或點輸入框旁的「招募成員」），它會從你電腦上可用的智慧體中提出成員方案，每個成員帶有名字、角色和可寫入的資料夾。在你取消不想要的成員並點卡片上的「招募」之前，什麼都不會啟動；自己新增智慧體的方式照舊可用。",
+  "A new version of the workbench is out.": "工作台有新版本了。",
+  "Reload to use it": "重新整理以使用新版本",
   "Plugins": "外掛",
   "Adds its own guidance to what the agents are told": "會給智慧體追加說明文字",
   "Suggests team limits": "會建議團隊限額",

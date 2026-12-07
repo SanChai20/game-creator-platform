@@ -19,6 +19,7 @@ import { PreviewPane } from '../workbench/preview';
 import { McpEditor, McpPanel } from '../workbench/mcp';
 import { fillCommand, PluginManager, PluginsPanel, tx, usePluginRoles } from '../workbench/plugins';
 import { startLine, TeamTemplates, usePrefs } from '../workbench/templates';
+import { useSiteUpdate } from '../workbench/fresh';
 import { RecruitButton, RecruitCard, RecruitEmptyRow, RecruitTab, RecruitWelcome, askRecruit, canRecruit, leadOf, recruitPrompt, recruitTipDone, updateHint, useBenchEvents, useRecruitAsks } from '../workbench/recruit';
 import type { Recruit, RecruitSource } from '../workbench/store';
 import '../workbench/workbench.css';
@@ -199,13 +200,15 @@ function WorkbenchPage() {
   // The workbench always opens directly as a standalone full-window workspace without passing through a Console config page.
   useFillWindow(true);
   const full = live.length > 0 && !pair;
+  // a tab open since before a deploy runs the old page: it says so (and reloads by itself while in the background)
+  const updated = useSiteUpdate();
   const reconnecting = wb.conn === 'unavailable'
     ? <div className="wb-conn" role="status"><span className="wb-dot warn" />{connWhy || t('The workbench is not available.', '工作台不可用。')} <button className="linkish" onClick={() => location.reload()}>{t('Reload', '重新加载')}</button></div>
     : wb.conn !== 'open' && live.length > 0 && <div className="wb-conn" role="status"><span className="wb-dot warn" />{t('Reconnecting to your agents…', '正在重新连接你的智能体…')} <button className="linkish" onClick={reconnectNow}>{t('Retry now', '立即重试')}</button></div>;
   if (full) {
     return (
       <div className="wb-full">
-        {reconnecting}
+        {reconnecting || (updated && <div className="wb-conn" role="status">{t('A new version of the workbench is out.', '工作台有新版本了。')} <button className="linkish" onClick={() => location.reload()}>{t('Reload to use it', '刷新以使用新版本')}</button></div>)}
         <Bench bridges={live} starters={starters} teams={wb.teams} teamsKnown={wb.teamsKnown} teamError={wb.teamError} templates={wb.templates} starts={wb.starts} ov={ov.data} ovFailed={!!ov.error && !ov.data} reloadOv={ov.reload} />
       </div>
     );
