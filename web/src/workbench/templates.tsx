@@ -133,7 +133,7 @@ export function TeamTemplates({ place, team, agents, launcher, templates, starts
 
   return (
     <div className="stack l wb-team-set wb-tpl">
-      <p className="mute">{t('A template keeps a team\'s setup on your account: who leads, each member\'s name, role, folders and model, and the limits. Apply it in any folder, on any computer.', '模板把团队配置保存在你的账户里：谁是主导，每个成员的名称、职责、可写文件夹和模型，以及护栏。可以在任意文件夹、任意电脑上套用。')}</p>
+      <p className="mute">{t('A template keeps a team\'s setup on your account: who leads, each member\'s name, role, folders and model, and the limits. Apply it in any workspace, on any computer.', '模板把团队配置保存在你的账户里：谁是主导，每个成员的名称、职责、可写文件夹和模型，以及护栏。可以在任意工作区、任意电脑上套用。')}</p>
 
       {done && (
         <Notice tone="good" title={t('Applied "{name}"', '已套用“{name}”', { name: done.name })}
@@ -147,7 +147,7 @@ export function TeamTemplates({ place, team, agents, launcher, templates, starts
       )}
 
       <section className="stack">
-        <h3 className="wb-set-h">{t('Save this folder\'s team', '保存当前文件夹的团队')}</h3>
+        <h3 className="wb-set-h">{t('Save this workspace\'s team', '保存当前工作区的团队')}</h3>
         {canSave ? <>
           <div className="wb-tpl-save">
             <input className="input" value={name} maxLength={60} placeholder={t('Name, e.g. Pixel studio', '名称，例如：像素工作室')} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void save(); } }} aria-label={t('Template name', '模板名称')} />
@@ -155,7 +155,7 @@ export function TeamTemplates({ place, team, agents, launcher, templates, starts
           </div>
           {hasBoard && <label className="row s fs-sm"><Switch checked={board} onChange={(e) => setBoard(e.target.checked)} /> {t('Include the board\'s goal and contracts', '包含看板的目标和契约')}</label>}
           {taken && <p className="dim fs-xs">{t('A template with this name exists: saving replaces it.', '已有同名模板：保存会覆盖它。')}</p>}
-        </> : <p className="dim fs-sm">{t('Start an agent in this folder to save its team.', '在这个文件夹中启动智能体后即可保存它的团队。')}</p>}
+        </> : <p className="dim fs-sm">{t('Start an agent in this workspace to save its team.', '在这个工作区中启动智能体后即可保存它的团队。')}</p>}
       </section>
 
       <section className="stack">

@@ -133,7 +133,7 @@ export function RecruitEmptyRow({ onClick, ok }: { onClick: () => void; ok: bool
 export function RecruitTab({ lead, place, onSent }: { lead: BridgeState | null; place: string; onSent: () => void }) {
   const [need, setNeed] = useState('');
   const name = lead ? lead.info.agent || lead.info.agentId || t('the lead', '主导') : t('the lead', '主导');
-  const why = !lead ? t('There is no lead in this folder yet: start an agent first.', '这个文件夹还没有主导：请先启动一个智能体。')
+  const why = !lead ? t('There is no lead in this workspace yet: start an agent first.', '这个工作区还没有主导：请先启动一个智能体。')
     : lead.status !== 'ready' ? t('{lead} is not ready yet.', '{lead} 还没有就绪。', { lead: name })
     : !canRecruit(lead) ? updateHint() : '';
   const go = () => {
