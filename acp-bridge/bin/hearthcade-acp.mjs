@@ -550,9 +550,12 @@ function launch(m) {
 }
 
 async function shutdown(code = 0) {
-  if (stopping) return; stopping = true;
+  // a second Ctrl+C, or a stop that takes too long, ends it at once: stopping never hangs the terminal
+  if (stopping) { process.exit(code); return; }
+  stopping = true;
+  setTimeout(() => process.exit(code), 8000).unref?.();
   for (const p of children.values()) { try { p.stdin.end(); } catch { /* gone */ } }
-  core?.stop();
+  try { core?.stop(); } catch (e) { say(dim('bridge │ ') + `Stopping: ${e?.message || e}`); }
   try { ws?.close(1000, 'bye'); } catch { /* fine */ }
   // one quick try: Ctrl+C without a network should not hang (the site retires a run that never said it stopped)
   await call(`/acp/v1/bridges/${bridgeId}/stop`, {}, secret, { tries: 1, timeout: 5000, soft: true }).catch(() => {});

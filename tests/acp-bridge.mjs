@@ -503,6 +503,34 @@ test('kept between runs: sessions, conversations and settings come back; earlier
   assert.deepEqual(store().agents(), [{ id: 'codex-acp', instance: 2 }, { id: 'claude-acp', instance: 1 }]);
 });
 
+test('kept between runs: an agent that never reopens an earlier conversation gives the message back in time, with why', async () => {
+  const { FolderStore } = await import('../acp-bridge/store.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'home-'));
+  const store = () => new FolderStore({ server: 'http://x', cwd: '/games/hang', home, platform: 'linux' });
+  const a = harness({}, { store: store(), storeKey: 'mock#1' });
+  await a.core.start();
+  const sid = (await a.rpc('v1', 'session/new', {})).result.sessionId;
+  await a.rpc('v1', 'session/prompt', { sessionId: sid, prompt: [{ type: 'text', text: 'hello' }] });
+  a.core.stop();
+  const b = harness({ MOCK_LOAD_HANG: '1' }, { store: store(), storeKey: 'mock#1', loadTimeout: 300 });
+  await b.core.start();
+  const t0 = Date.now();
+  const r = await b.rpc('v2', 'session/prompt', { sessionId: sid, prompt: [{ type: 'text', text: 'again' }] });
+  assert.ok(Date.now() - t0 < 5000);
+  assert.match(r.error.message, /did not reopen this conversation from an earlier run within 0 s|did not reopen this conversation/);
+  assert.ok(!r.error.recorded, 'the page puts the message back in the box');
+  assert.ok(b.core.sessions.get(sid).entries.some((e) => e.content?.text === 'hello'), 'its history stays');
+  assert.ok(!b.core.sessions.get(sid).running);
+  b.core.stop();
+});
+
+test('stopping the workbench never hangs: a second Ctrl+C or a slow stop ends it', () => {
+  const bin = readFileSync(new URL('../acp-bridge/bin/hearthcade-acp.mjs', import.meta.url), 'utf8');
+  assert.match(bin, /if \(stopping\) \{ process\.exit\(code\); return; \}/);
+  assert.match(bin, /setTimeout\(\(\) => process\.exit\(code\), 8000\)/);
+  assert.match(bin, /try \{ core\?\.stop\(\); \} catch/);
+});
+
 // ----- V2 PR 1: the local server's token (acp-bridge/local.mjs) --------------------------------------------------------
 
 /** A raw request to the local server, with the headers exactly as given (fetch would set Host itself). */

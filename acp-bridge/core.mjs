@@ -72,6 +72,8 @@ export class BridgeCore {
     this.pluginState = { off: [], remote: [] };   // from the hub: entries switched off for this agent, the account's remote tools
     this.userMcp = o.userMcp || null;     // the creator's own MCP servers on this computer (mcp.mjs, McpConfig)
     this.systemPrompt = o.systemPrompt || '';
+    // how long an agent may take to open a conversation from an earlier run again before the message is given back
+    this.loadTimeout = o.loadTimeout ?? 60_000;
     this.send = o.send;                   // (msg) => void, to the relay
     this.log = o.log || (() => {});
     this.spawn = o.spawn || nodeSpawn;
@@ -156,7 +158,15 @@ export class BridgeCore {
       s.entries = []; s.chars = 0;
       this.send({ type: 'transcript', sessionId: sid, entries: [], reset: true, done: true });   // the agent replays it
       try {
-        const r = await this.request('session/load', this.withPlatform({ sessionId: sid }));
+        this.log('bridge', `Opening a conversation from an earlier run again (${this.agent?.name || 'the agent'} replays it first)…`);
+        let r;
+        try { r = await this.request('session/load', this.withPlatform({ sessionId: sid }), this.loadTimeout); }
+        catch (e) {
+          if (!/timed out/.test(String(e?.message))) throw e;
+          const message = `${this.agent?.name || 'The agent'} did not reopen this conversation from an earlier run within ${Math.round(this.loadTimeout / 1000)} s. Its history stays here: start a new session to go on.`;
+          this.log('bridge', message);
+          throw Object.assign(new Error(message), { rpc: { code: -32603, message } });
+        }
         this.after('session/load', { sessionId: sid }, r);
         // an agent that opens it without replaying it: the conversation kept here stays
         if (!s.entries.length && keep.entries.length) { s.entries = keep.entries; s.chars = keep.chars; this.sendTranscript(null, sid); }

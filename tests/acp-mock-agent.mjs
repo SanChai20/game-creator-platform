@@ -60,6 +60,7 @@ async function handle(m) {
           configOptions: configOptions(), _seen: { cwd: params.cwd, mcpServers: params.mcpServers, systemPrompt: params.systemPrompt } });
       }
       case 'session/load': {
+        if (process.env.MOCK_LOAD_HANG) return;   // an agent that never answers
         const s = sessions.get(params.sessionId) || { cwd: params.cwd };
         sessions.set(params.sessionId, { ...s, cancel: false });
         update(params.sessionId, { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'replayed question' } });
