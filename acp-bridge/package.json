@@ -1,10 +1,10 @@
 {
   "name": "hearthcade-acp",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "description": "Use your own coding agent in the HearthCade console, over the Agent Client Protocol (ACP).",
   "type": "module",
   "bin": { "hearthcade-acp": "bin/hearthcade-acp.mjs" },
-  "files": ["bin", "core.mjs", "download.mjs", "files.mjs", "local.mjs", "mcp.mjs", "registry.mjs", "registry.json", "team.mjs", "store.mjs", "README.md"],
+  "files": ["bin", "available.mjs", "core.mjs", "download.mjs", "files.mjs", "local.mjs", "mcp.mjs", "registry.mjs", "registry.json", "team.mjs", "store.mjs", "README.md"],
   "engines": { "node": ">=22" },
   "license": "MIT",
   "hearthcade": { "server": "https://hearthcade.com" }

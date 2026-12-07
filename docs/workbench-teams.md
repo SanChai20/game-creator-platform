@@ -102,6 +102,36 @@ designer, sound designer, writer, tester and code reviewer. Picking the tester o
 member to read-only; the switch in the role editor and in the team settings turns it off again. `team_consult` tells the
 lead when a member asked is busy with a task: its answer starts once that task ends.
 
+## Recruiting
+
+The lead can propose its own members. Adding agents
+by hand, editing names and roles, and team templates are unchanged; the Add panel still opens on "Pick them yourself".
+
+1. The creator tells the lead what they want to build. Five entry points put the request in the lead's message box
+   (the welcome page's "Build a team" block, the "Recruit members" button beside attach, `/recruit`, the side list's
+   empty Members row or the "Recruit" button on its header) or send it (the Add panel's "Let the lead recruit" tab).
+   Each one sends `recruit_intent` with its source, kept on the proposal that follows within 10 minutes.
+2. The lead calls `team_candidates` (bridge 2.5.0, `acp-bridge/available.mjs`): the registry agents this computer can
+   start, each `ready` (run here before, `~/.hearthcade/agents-seen.json`), `installed` (its command is on `PATH`) or
+   `download`. Nothing is run or read beyond file names.
+3. The lead calls `team_recruit` with 1 to 8 rows (a new agent, or `member` to give one already here a role), a name,
+   role, preset, read-only and folders each. The hub checks it (`src/acp-recruit.ts proposeRecruit`: only the ready
+   lead, registry ids only, at most 4 of one agent per folder and 24 agents per account, 5 proposals in 10 minutes) and
+   keeps it on `team.recruit`. The lead's conversation shows the card; its row in the side list says "Needs your OK".
+4. The creator unticks what they don't want and presses Recruit. Only a page sends `recruit_decide` (and
+   `recruit_retry`, `recruit_skip`, `recruit_stop`): the hub handles them in `fromView`; a bridge sending them gets
+   `Unknown`. "No team" closes it and the lead offers none unasked for 7 days.
+5. The hub starts the kept agents one at a time through the folder's launcher (`launch` with `from: '@recruit'`, the run
+   number in `instance`), 4 minutes each (up to 15 while a first download progresses). A new bridge of that agent in the
+   folder takes the row's name, role, preset, read-only and folders when it joins (`setMember`); one that fails leaves
+   no member behind and can be retried or skipped. Joined members stay if a later row fails.
+6. When every row ends, the lead's bridge hands it `<recruit_report>` (in `team_wait`, or a wake when it is idle) and
+   the lead carries on with the request. The board notes the proposal, its source and its result.
+
+A proposal expires after 24 hours and is withdrawn when the lead changes or stays away. A solo lead (alone in the
+folder, `team.lead` pointing at it) gets a short `<workbench_team>` briefing that it can recruit, unless the creator said
+no in the last week.
+
 ## Risks and what guards them
 
 | Risk | Guard |
@@ -116,6 +146,10 @@ lead when a member asked is busy with a task: its answer starts once that task e
 | Clocks | No clock on the creator's computer is compared with the hub's. `team_wait` returns each report and each piece of news once (the bridge remembers what it returned); a task's deadline is turned into this computer's time with the hub's clock sent along with the task. |
 | Agents still starting | From bridge 1.3.0 the bridge tells the hub whether its agent has started (`meta.ready`, sent again when it changes). One that has not is shown as starting, takes no tasks and cannot be the active lead. |
 | A lead that drops for a moment | Its members keep their waiting tasks (the hub still has them open) and run them when the lead is back. A member made the lead has its own open tasks cancelled. |
+| An agent approving its own proposal | `recruit_decide` and the row operations exist only in the hub's view branch (`fromView`); a bridge's message of the same name is refused. No `launch` goes out before the creator decides (tested). |
+| Prompt injection spending the creator's quota | Nothing starts without the creator's click; at most 8 rows, 4 of one agent per folder, 24 agents per account, 5 proposals in 10 minutes, 24-hour expiry. The card says each agent uses its own account. |
+| Recruiting to run a command | A row names a registry id only, checked against the hub's registry and again by the launcher (`findAgent`). Names, roles and reasons are team text (`cleanText`, `defang()`), never a command line or environment. Custom-command agents can't be recruited. |
+| A forged recruit result | `<recruit_report>` is in `defang()`'s list; the lead's own bridge writes it from the hub's team state. |
 | Places | A place is the computer's link (the connection the creator approved, the server's id) plus the folder. The host name a bridge reports is never part of it, so the same path on two computers is two places, and two computers with the same name never conflict. |
 
 ## Tests
@@ -123,8 +157,9 @@ lead when a member asked is busy with a task: its answer starts once that task e
 - `tests/acp-team.mjs`: the rules, including a fuzz test and a check that views can reach bridges only with allowed types.
 - `tests/acp-team-bridge.mjs`: real bridges with mock agents and an in-process hub.
 - `tests/acp-team-live.mjs` (in `npm run test:acp`): the full path through `wrangler dev`.
+- `tests/acp-recruit.mjs`: the recruiting rules (every check, the launch order, deadlines, retries, expiry, a fuzz test that no launch goes out before the creator decides) and that a bridge cannot decide.
 
-Bridge 2.1.0 adds task metrics and read-only members on top of 2.0.0, which speaks the Phase 3 protocol (dependencies, `team_review`, the studio board) on top of Phase 2
+Bridge 2.5.0 adds recruiting (`team_candidates`, `team_recruit`, `<recruit_report>`, the solo lead's briefing); older bridges keep working and the page shows an update hint instead of the entry points. Bridge 2.1.0 adds task metrics and read-only members on top of 2.0.0, which speaks the Phase 3 protocol (dependencies, `team_review`, the studio board) on top of Phase 2
 (consults, questions, `task_submit`), and no longer reads `<handoff>`
 blocks; there is no fallback for older bridges in a team. Bridges older than 1.1.0 still work as solo agents; they need a restart to join a team. Bridges older than 1.3.0 work in
 teams but without the reconnect and clock fixes above; running the start command again updates them.

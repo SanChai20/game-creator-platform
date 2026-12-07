@@ -25,3 +25,6 @@ Needs Node.js 22 or newer. The first run shows a code to approve in the console;
   each server on or off per agent; a server that is a command is written in the file by hand, because a page never
   makes this computer run a command (`mcp.mjs`). Optional keys per server: `"agents": ["claude-acp"]` (only these
   agents), `"except": [...]`, `"enabled": false`.
+- A lead can recruit (from 2.5.0): `team_candidates` lists the registry agents this computer can start and how ready
+  each is (`available.mjs`: run here before, on `PATH`, or a first download; nothing is run), and `team_recruit` proposes
+  members. The proposal waits for the creator on a card in the console; nothing starts until they press Recruit.

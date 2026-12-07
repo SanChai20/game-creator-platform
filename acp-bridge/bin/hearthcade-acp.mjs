@@ -274,6 +274,8 @@ if (!starter) core = new BridgeCore({
   clientInfo: { name: 'hearthcade-workbench', title: 'HearthCade Workbench', version: PKG.version },
   store, storeKey: agent.id === 'custom' ? 'custom-' + agent.name : `${agent.id}#${instance}`,
   send: sendWs,
+  // recruiting: the lead's team_candidates reads the catalog, and each agent that starts is remembered as one that works here
+  team: { catalog: () => CATALOG }, noteSeen: true,
   log: (who, line) => { if (who === 'agent' && !verbose) return; say(dim(`${who === 'agent' ? agent.name : 'bridge'} │ `) + line); },
 });
 
@@ -365,6 +367,7 @@ function connect() {
       else if (!accepted) say(green('✓ ') + (starter
       ? `Connected${asWho}. Pick an agent in the workbench page (${S.workbench}) to start it in ${cwd}. Leave this running while you work; press Ctrl+C to stop.`
       : `Connected to the console${asWho}. Leave this running while you work; press Ctrl+C to stop.`));
+      if (!accepted && !child && !full) say(dim('  Tip: ask the first agent to recruit a team for what you want to build.'));
       // a folder's workbench starts again the agents that were working in it when it last stopped
       if (starter && !accepted) for (const a of store.agents()) launch({ agentId: a.id, instance: a.instance, restore: true });
       accepted = true; admitted = true; full = false;
@@ -440,10 +443,11 @@ function launch(m) {
   if (agent?.id === e.id) taken.add(instance);
   // and the runs the hub knows of here: one started in another terminal holds its number too
   for (const k of Array.isArray(m.taken) ? m.taken : []) if (Number.isInteger(k)) taken.add(k);
-  // the same number as last time when it comes back, so it is the same member with the same sessions
+  // the same number as last time when it comes back, so it is the same member with the same sessions; and the number the
+  // workbench asked for when it recruits (2.5.0), so a new member never takes over one the creator set up
   let n = 1; while (taken.has(n)) n++;
   const want = Math.floor(Number(m.instance));
-  if (m.restore && want >= 1 && want <= MAX_SAME && !taken.has(want)) n = want;
+  if (want >= 1 && want <= MAX_SAME && !taken.has(want)) n = want;
   if (n > MAX_SAME) return reply(false, `Up to ${MAX_SAME} of ${e.name} can work in one folder.`);
   const slot = `${e.id}#${n}`;
   const label = `${e.name}${n > 1 ? ' ' + n : ''}`, tag = dim(`[${label}] `), began = Date.now();

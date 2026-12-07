@@ -338,6 +338,7 @@ test('the relay forwards only a page\'s own kinds of message to an agent, and ke
   const text = require_('src/acp.ts');
   assert.match(text, /VIEW_TO_BRIDGE = new Set\(\['hello', 'transcript_since', 'rpc', 'cancel', 'answer', 'restart', 'launch', 'quit', 'focus_session', 'read_file', 'mcp'\]\)/);
   assert.doesNotMatch(text, /VIEW_TO_BRIDGE[^\n]*'transcript'/, 'a page asks for what changed since its seq, never the old whole transcript');
+  assert.doesNotMatch(text, /VIEW_TO_BRIDGE[^\n]*recruit/, 'a page decides on a proposal with the hub, never by talking to a bridge');
   assert.match(text, /if \(!VIEW_TO_BRIDGE\.has\(m\.type\)\) return;/);
   assert.match(require_('src/acp-team.ts'), /return String\(link\) \+ '\|' \+ folderKey\(meta\.cwd, meta\.os\)/);
   assert.match(text, /export const \{ teamPlace, memberKey, folderKey, agentPlaceKey \} = Team;/);

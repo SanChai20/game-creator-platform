@@ -1079,3 +1079,36 @@ html[data-workbench="1"] .wb-pv-btn[aria-pressed="false"]:not(:hover, :focus-vis
 .wb-mcp-file summary { cursor: pointer; color: var(--text-2); }
 .wb-mcp-file[open] summary { margin-bottom: 10px; }
 .wb-mcp-sample { margin: 0; padding: 12px 14px; font-size: 12px; line-height: 1.5; overflow-x: auto; }
+
+/* ----- the lead recruits (recruit.tsx): layout and spacing only; the boxes are .surface / .surface-sub / .surface-float */
+.wb-recruit { display: grid; gap: 10px; min-width: 0; margin-top: 8px; padding: 12px 14px; font-size: 13px; line-height: 1.45; }
+.wb-recruit p { margin: 0; }
+.wb-recruit-h { display: grid; gap: 2px; }
+.wb-recruit-rows { display: grid; gap: 6px; }
+.wb-recruit-row { display: grid; gap: 4px; min-width: 0; padding: 8px 10px; }
+.wb-recruit-row.off { opacity: .55; }
+.wb-recruit-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.wb-recruit-top input[type="checkbox"] { flex: none; width: 16px; height: 16px; margin: 0; }
+.wb-recruit-who { min-width: 0; overflow-wrap: anywhere; cursor: pointer; }
+.wb-recruit-tags { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+.wb-recruit-role.clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.wb-recruit-row > .linkish { justify-self: start; }
+.wb-recruit-acts:empty { display: none; }
+.wb-recruit-acts, .wb-recruit-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.wb-recruit-foot:empty { display: none; }
+.wb-recruit-done { gap: 0; padding: 0; }
+.wb-recruit-done > p { padding: 0 12px 8px; }
+.wb-recruit-closed { margin: 8px 0 0; }
+.wb-recruit-welcome { display: flex; align-items: center; gap: 12px; width: 100%; margin-top: 8px; padding: 12px 14px; text-align: left; }
+.wb-recruit-btn { position: relative; display: inline-flex; flex: none; }
+.wb-recruit-go.btn { gap: 5px; height: 28px; padding: 0 8px; }
+.wb-recruit-tip { position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 5; display: grid; gap: 6px; width: max-content; max-width: 260px; padding: 10px 12px; font-size: 12.5px; line-height: 1.45; }
+.wb-recruit-tip .linkish { justify-self: start; }
+.wb-recruit-empty { display: flex; align-items: center; gap: 8px; padding: 2px 4px 2px 8px; }
+@media (max-width: 640px) {
+  .wb-recruit-top { flex-wrap: wrap; }
+  .wb-recruit-tags { flex-basis: 100%; justify-content: flex-start; }
+  .wb-recruit-foot { flex-direction: column; align-items: stretch; }
+  .wb-recruit-welcome { flex-direction: column; align-items: stretch; }
+}
+@media (max-width: 520px) { .wb-recruit-label { display: none; } }

@@ -34,6 +34,7 @@ import { existsSync } from 'node:fs';
 import { watchNpxDownload } from './download.mjs';
 import { TeamAgent, TEAM_SERVER, TEAM_TOOL_NAMES } from './team.mjs';
 import { RESERVED as MCP_RESERVED } from './mcp.mjs';
+import { noteSeen } from './available.mjs';
 
 export const INIT_TIMEOUT = 60 * 60_000;
 /** While starting, no new bytes and no output for this long: the console says it looks stuck and offers Retry. */
@@ -79,6 +80,7 @@ export class BridgeCore {
     this.proc = null; this.buf = '';
     this.lastStopConfirmed = true;
     this.closed = false;
+    this.seenHome = o.noteSeen ? (typeof o.noteSeen === 'string' ? o.noteSeen : '') : undefined;   // where agents-seen.json lives ('' : the home folder); off in the tests
     this.team = o.team === false ? null : new TeamAgent(this, o.team && typeof o.team === 'object' ? o.team : {});   // working with the other agents in this folder
     // what this agent kept on this computer from earlier runs in this folder (store.mjs): its sessions come back
     // listed with their conversations, and are reopened (session/load) when the creator writes in one again
@@ -232,6 +234,8 @@ export class BridgeCore {
       }
       this.init = r;
       this.setStatus('ready', '');
+      // remembered as an agent that works on this computer: a lead recruiting ranks it "ready" (available.mjs)
+      if (this.seenHome !== undefined) noteSeen(this.agent?.id, { home: this.seenHome || undefined });
       this.team?.sendCaps();
       this.team?.onReady();
     } catch (e) {

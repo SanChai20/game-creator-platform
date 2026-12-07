@@ -820,3 +820,54 @@ test('own MCP servers reach the agent\'s sessions next to the platform\'s; a pag
   assert.deepEqual(s2.result._seen.mcpServers.map((x) => x.name), ['hearthcade', 'docs']);
   h.core.stop();
 });
+
+test('recruiting (2.5.0): which agents this computer can start, and how ready each is; nothing is run', async () => {
+  const { availability, loadSeen, noteSeen, onPath } = await import('../acp-bridge/available.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'hc-avail-')), agentsDir = join(home, '.hearthcade', 'agents'), bin = join(home, 'bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'codex'), '#!/bin/sh\n', { mode: 0o755 });
+  const catalog = [
+    { id: 'claude-acp', name: 'Claude Agent', distribution: { npx: { package: '@x/claude-acp' } } },
+    { id: 'codex-acp', name: 'Codex', distribution: { npx: { package: '@x/codex-acp' } } },
+    { id: 'gemini', name: 'Gemini CLI', distribution: { npx: { package: '@x/gemini' } } },
+    { id: 'py-agent', name: 'Py', distribution: { uvx: { package: 'py-agent' } } },
+    { id: 'nowhere', name: 'Nowhere', distribution: { binary: { 'plan9-mips': { archive: 'https://example.com/x.zip', cmd: './x' } } } },
+    { id: 'custom', name: 'Custom' },
+    { id: 'mock2', name: 'Mock Two', launch: { bin: 'node', args: ['mock.mjs'] } },
+  ];
+  // a workbench from before 2.5.0 kept sessions of claude here: it counts as ready, and is written down once
+  const wb = join(home, '.hearthcade', 'workbench', 'f1');
+  mkdirSync(wb, { recursive: true });
+  writeFileSync(join(wb, 'agent-claude-acp_1.json'), JSON.stringify({ sessions: [{ id: 's', updatedAt: 5 }] }));
+  const got = availability(catalog, { home, agentsDir, path: bin, platform: 'linux', arch: 'x64' });
+  const tier = Object.fromEntries(got.map((x) => [x.id, x.avail]));
+  assert.equal(tier['claude-acp'], 'ready');
+  assert.equal(tier['codex-acp'], 'installed', 'its own command is on PATH');
+  assert.equal(tier.gemini, 'download');
+  assert.equal(tier.mock2, 'installed', 'a test catalog command');
+  assert.ok(!('py-agent' in tier), 'needs uv, which is not here');
+  assert.ok(!('nowhere' in tier) && !('custom' in tier), 'no build for this computer; never a custom command');
+  assert.deepEqual(got.map((x) => x.avail), [...got.map((x) => x.avail)].sort((a, b) => ['ready', 'installed', 'download'].indexOf(a) - ['ready', 'installed', 'download'].indexOf(b)), 'ready first');
+  assert.ok(existsSync(join(home, '.hearthcade', 'agents-seen.json')), 'the old records are written down once');
+  // an agent that reaches ready is remembered
+  noteSeen('gemini', { home, now: 9 });
+  assert.equal(loadSeen({ home }).gemini, 9);
+  assert.equal(availability(catalog, { home, agentsDir, path: bin, platform: 'linux', arch: 'x64' }).find((x) => x.id === 'gemini').avail, 'ready');
+  noteSeen('custom', { home });
+  assert.ok(!('custom' in loadSeen({ home })));
+  // uv on PATH lets a uvx agent in; Windows looks for its extensions
+  writeFileSync(join(bin, 'uv'), '', { mode: 0o755 });
+  assert.equal(availability(catalog, { home, agentsDir, path: bin, platform: 'linux', arch: 'x64' }).find((x) => x.id === 'py-agent').avail, 'download');
+  writeFileSync(join(bin, 'gemini.CMD'), '');
+  assert.equal(onPath('gemini', { path: bin, platform: 'win32', exts: '.EXE;.CMD' }), true);
+  assert.equal(onPath('nothing', { path: bin, platform: 'linux' }), false);
+  // the module only looks at files: it starts no process
+  const src = readFileSync(new URL('../acp-bridge/available.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(src, /child_process|\bspawn\(|(?<![.\w])exec(Sync|File)?\(/);
+});
+
+test('recruiting (2.5.0): a launch takes the run number the workbench asks for when it is free', () => {
+  const src = readFileSync(new URL('../acp-bridge/bin/hearthcade-acp.mjs', import.meta.url), 'utf8');
+  assert.match(src, /if \(want >= 1 && want <= MAX_SAME && !taken\.has\(want\)\) n = want;/);
+  assert.match(src, /Tip: ask the first agent to recruit a team/);
+});

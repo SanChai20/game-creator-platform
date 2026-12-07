@@ -211,6 +211,8 @@ function CopyDraftButton({ text }: { text: string }) {
 /** The one thing worth a badge on a member's row, most urgent first: a request waiting for approval, a question waiting
  *  for an answer, a consult it answers, a task it works on. Null when it is free. */
 export function memberLoad(team: Team, key: string, asks: number): { label: string; tone: 'accent' | 'neutral' } | null {
+  // the lead's proposal of members waits for the creator's choice on its card
+  if (key === team.lead && team.recruit?.status === 'proposed') return { label: t('Needs your OK', '待你确认'), tone: 'accent' };
   if (asks > 0) return { label: t('Needs approval', '需审批'), tone: 'accent' };
   if (team.tasks.some((x) => x.to === key && x.status === 'awaiting_clarification')) return { label: t('Asking', '待请示'), tone: 'accent' };
   if ((team.consults || []).some((c) => c.turns.some((x) => x.to === key && turnOpen(x)))) return { label: t('Discussing', '讨论中'), tone: 'neutral' };

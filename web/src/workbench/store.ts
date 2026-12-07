@@ -93,7 +93,20 @@ export interface Team {
   };
   tasks: TeamTask[]; rounds: number; paused: string | null; limits: TeamLimits;
   consults: ConsultThread[]; consultRounds: number;
+  /** The lead's proposal of members (src/acp-recruit.ts), and when the creator last said no to one (hubs before recruiting: absent). */
+  recruit?: Recruit | null; recruitDeclinedAt?: number | null;
 }
+/** A proposal of members, as the hub keeps it (src/acp-recruit.ts). */
+export type RecruitStatus = 'proposed' | 'starting' | 'done' | 'declined' | 'withdrawn' | 'expired';
+export type RecruitRowState = 'pending' | 'starting' | 'joined' | 'failed' | 'skipped';
+export type RecruitSource = 'welcome' | 'composer' | 'slash' | 'add_panel' | 'side_list';
+export interface RecruitRow {
+  id: string; kind: 'start' | 'assign'; agentId: string; agent: string; key?: string; bridge?: string;
+  name: string; role: string; preset: string; readonly: boolean; scope: string[]; reason: string;
+  avail?: 'ready' | 'installed' | 'download'; was?: { name: string; role: string; preset: string; readonly: boolean; scope: string[] };
+  picked: boolean; state: RecruitRowState; instance?: number; error?: string; startedAt?: number; deadline?: number; endedAt?: number; bytes?: number; total?: number | null;
+}
+export interface Recruit { id: string; by: string; epoch: number; at: number; expiresAt: number; status: RecruitStatus; summary: string; source: string; asked: boolean; rows: RecruitRow[]; decidedAt?: number; endedAt?: number; note?: string; warnings?: string[] }
 /** The open question of a task waiting for an answer, or null. */
 export const openQuestion = (x: TeamTask) => (x.status === 'awaiting_clarification' ? [...(x.clarifications || [])].reverse().find((c) => c.answer === null) || null : null);
 
@@ -507,6 +520,16 @@ export function teamOpAck(place: string, op: string, args: Record<string, unknow
     ws.send(JSON.stringify({ type: 'team', place, op, rid: id, ...args }));
   });
 }
+/** The creator's decision on the lead's proposal of members: the rows kept, or no team at all. Only a page can send it. */
+export const recruitDecide = (place: string, id: string, picked: string[]) => teamOpAck(place, 'recruit_decide', { id, picked });
+export const recruitDecline = (place: string, id: string) => teamOpAck(place, 'recruit_decide', { id, decline: true });
+/** An agent of the proposal that did not start: try it again, or leave it. */
+export const recruitRetry = (place: string, id: string, row: string) => teamOpAck(place, 'recruit_retry', { id, row });
+export const recruitSkip = (place: string, id: string, row: string) => teamOpAck(place, 'recruit_skip', { id, row });
+/** Stops the agents of the proposal that have not started yet (the one starting goes on). */
+export const recruitStop = (place: string, id: string) => teamOpAck(place, 'recruit_stop', { id });
+/** Which entry point the creator used, so the proposal that follows says where it came from. */
+export const recruitIntent = (place: string, source: RecruitSource) => teamOp(place, 'recruit_intent', { source });
 /** The creator answers a member's question in the lead's stead: resolves once accepted by the hub. */
 export const replyClarification = (place: string, task: string, clarification: string, answer: string) => teamOpAck(place, 'reply_clarification', { task, clarification, answer });
 /** Stops a whole consult (its id) or one member's part of it (a turn's id). */
