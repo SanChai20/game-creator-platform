@@ -5222,5 +5222,6 @@
   "In use": "사용 중",
   "Stop using": "사용 중지",
   "Use this theme": "이 테마 사용",
-  "From plugins on {host}": "{host}의 플러그인에서"
+  "From plugins on {host}": "{host}의 플러그인에서",
+  "Colours only, on this browser": "색만, 이 브라우저에서만"
 }

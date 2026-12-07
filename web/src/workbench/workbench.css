@@ -1082,15 +1082,22 @@ html[data-workbench="1"] .wb-pv-btn[aria-pressed="false"]:not(:hover, :focus-vis
 
 /* ----- plugins (plugins.tsx): layout only; the boxes are .surface-sub, the buttons Button, the labels Badge ----- */
 .wb-plg p { margin: 0; }
-.wb-plg-item { display: grid; gap: 6px; padding: 10px 12px; }
-.wb-plg-top { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.wb-plg-title { flex: 1; min-width: 0; display: grid; gap: 2px; font-size: 13px; }
-.wb-plg-title b { font-weight: 600; }
-.wb-plg-top label, .wb-plg-here { flex: none; }
-.wb-plg-entries { margin-top: 4px; }
-.wb-plg-entry { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
-.wb-plg-entry .switch { flex: none; margin-top: 2px; }
-.wb-plg-entry-main { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.wb-plg-item { display: grid; gap: 10px; padding: 14px 16px; }
+.wb-plg-line { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.wb-plg-line .switch, .wb-plg-entry .switch, .wb-plg-sub .switch { flex: none; }
+.wb-plg-title { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.wb-plg-title b { font-weight: 600; font-size: 14px; }
+.wb-plg-acts { gap: 6px; flex-wrap: wrap; margin-inline: -8px; }
+.wb-plg-entries { display: grid; gap: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.wb-plg-group { display: grid; gap: 2px; }
+.wb-plg-group .eyebrow { font-size: 12px; margin-bottom: 4px; }
+.wb-plg-entry { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 6px 12px; min-width: 0; padding: 8px 0; }
+.wb-plg-entry + .wb-plg-entry { border-top: 1px solid var(--line); }
+.wb-plg-entry > .switch { margin-top: 1px; }
+.wb-plg-entry-main { flex: 1; min-width: 0; display: grid; gap: 3px; justify-items: start; }
+.wb-plg-entry-main > * { max-width: 100%; }
+.wb-plg-name { font-weight: 500; overflow-wrap: anywhere; }
+.wb-plg-sub { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; min-height: 28px; padding: 4px 0 0; }
 .wb-plg-perms { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 13px; overflow-wrap: anywhere; }
 .wb-plg-brief { padding: 10px 12px; font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; }
 .wb-plg-presets { flex-wrap: wrap; align-items: center; }
@@ -1131,6 +1138,7 @@ html[data-workbench="1"] .wb-pv-btn[aria-pressed="false"]:not(:hover, :focus-vis
 .wb-plg-card { display: grid; gap: 8px; padding: 10px 12px; margin: 6px 0; font-size: 13px; min-width: 0; }
 .wb-plg-card-h { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .wb-plg-card-h b { font-weight: 600; }
+.wb-plg-card .wb-plg-acts { margin-inline: 0; }
 .wb-plg-bar { height: 6px; border-radius: 999px; background: var(--sunk); overflow: hidden; }
 .wb-plg-bar span { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
 .wb-plg-fields { margin: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 6px 14px; }
@@ -1142,7 +1150,6 @@ html[data-workbench="1"] .wb-pv-btn[aria-pressed="false"]:not(:hover, :focus-vis
 .wb-plg-table th { text-align: left; font-weight: 600; color: var(--text-2); padding: 4px 8px; }
 .wb-plg-table td { padding: 4px 8px; overflow-wrap: anywhere; }
 .wb-plg-table tbody tr:nth-child(odd) { background: var(--sunk); }
-.wb-plg-acts { flex-wrap: wrap; gap: 6px; }
 /* plugin themes (plugins.tsx usePluginTheme): colours only, day ones by day and night ones at night */
 html:not([data-theme="night"]) .wb.pt-accent { --accent: var(--pt-accent); --accent-rgb: var(--pt-accent-rgb); }
 html:not([data-theme="night"]) .wb.pt-canvas { --wb-canvas: var(--pt-canvas); }
