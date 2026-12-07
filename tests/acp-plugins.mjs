@@ -1644,3 +1644,23 @@ test('migration stage 8: with every official feature off, the workbench is a pla
   assert.match(wb, /<FootMcp b=\{b\} \/><PluginsButton /);
   assert.doesNotMatch(wb, /slot\('(plugins|mcp)'/);
 });
+
+test('a plugin in development can be installed for every folder: the page names its id, the computer proposes it', async () => {
+  const { BridgeCore } = await import('../acp-bridge/core.mjs');
+  const L = await import('../acp-bridge/plugins.mjs');
+  const cwd = mkdtempSync(join(tmpdir(), 'promo-'));
+  L.scaffold(cwd, 'my-look', { name: 'My look', data: true });
+  const sent = [], asked = [];
+  const core = new BridgeCore({ agent: { id: 'a', name: 'A', command: 'x' }, cwd, plugins: new L.LocalPlugins({ home: mkdtempSync(join(tmpdir(), 'promo-home-')) }), send: (m) => sent.push(m) });
+  core.team = { hub: async (op, args) => { asked.push([op, args]); return { proposal: { id: 'p1' } }; } };
+  await core.onView({ type: 'plugin_promote', from: 'page', id: 'x1', plugin: 'my-look' });
+  assert.equal(asked[0][0], 'plugin_propose');
+  assert.equal(asked[0][1].manifest.id, 'my-look');
+  assert.ok(asked[0][1].hash);
+  assert.deepEqual(sent.at(-1), { type: 'plugin_promote_result', to: 'page', id: 'x1', ok: true, proposal: 'p1' });
+  // a message the hub sends on its own (no page) does nothing; an unknown id is refused
+  await core.onView({ type: 'plugin_promote', id: 'x2', plugin: 'my-look' });
+  assert.equal(asked.length, 1);
+  await core.onView({ type: 'plugin_promote', from: 'page', id: 'x3', plugin: 'nope-nope' });
+  assert.equal(sent.at(-1).ok, false);
+});

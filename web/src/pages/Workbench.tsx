@@ -1404,7 +1404,7 @@ function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onS
         {/* each panel's toggle lives in its own header; a closed panel's comes back here, at its edge */}
         {sideOff && <button className="wb-tog" onClick={onSide} aria-pressed={!sideOff} title={sideOff ? t('Show agents and sessions', '显示智能体与会话') : t('Hide agents and sessions', '隐藏智能体与会话')}><PanelIcon side="left" />{sideOff && otherAsks > 0 && <span className="wb-tog-n"><Badge tone="accent">{otherAsks}</Badge></span>}</button> }
         <div className="grow stack s">
-          <span className="row s wb-title-row"><b className="clip">{title}</b>{devOn && <span title={t('Plugins in .hearthcade/plugins run as they are. Turn it off in Plugins.', '.hearthcade/plugins 里的插件按原样运行。可在“插件”中关闭。')}><Badge tone="warn" dot={false}>{t('Development mode', '开发模式')}</Badge></span>}</span>
+          <span className="row s wb-title-row"><b className="clip">{title}</b>{devOn && <span title={t('Temporary plugins: the plugins in .hearthcade/plugins run here as they are, in this folder only. Turn it off in Plugins.', '临时插件：.hearthcade/plugins 里的插件在这里按原样运行，只在本文件夹生效。可在“插件”中关闭。')}><Badge tone="warn" dot={false}>{t('Temporary plugins', '临时插件')}</Badge></span>}</span>
           <small className="dim clip">{tm?.role === 'lead' ? `${t('Leads the team', '团队主导')} · ` : tm?.role === 'member' ? `${t('Works for {lead}', '为 {lead} 工作', { lead: memberName(tm.lead) })} · ` : ''}{tm?.me.name ? `${tm.me.name} · ` : ''}{agentTitle(b)}{b.init?.agentInfo?.version ? ` ${b.init.agentInfo.version}` : ''} · <span className="mono">{b.info.cwd || b.cwd}</span></small>
         </div>
         <div className="wb-prefs wb-top-prefs"><LangPicker short portal /><ThemeSwitch /></div>

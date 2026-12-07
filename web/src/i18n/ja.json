@@ -5390,5 +5390,15 @@
   "The hearthcade tool server agents get, what they are told about it, and the game examples on a new session. Off, agents here work without HearthCade's tools.": "エージェントが受け取る hearthcade ツールサーバー、それについての説明、新しいセッションのゲームの例。オフにすると、ここのエージェントは HearthCade のツールなしで作業します。",
   "Show the agents in this folder": "このフォルダーのエージェントを表示",
   "Fold this folder": "このフォルダーを折りたたむ",
-  "An agent here needs you": "ここに対応が必要なエージェントがいます"
+  "An agent here needs you": "ここに対応が必要なエージェントがいます",
+  "Proposed: confirm it under \"To confirm\" to install {name} for every folder.": "提案しました：「確認待ち」で確認すると、{name} がすべてのフォルダーにインストールされます。",
+  "Only in {folder} for now": "今は {folder} でのみ使えます",
+  "A plugin in development runs only in the folder it is written in, while development mode is on there. Install it to have it in every folder and session, and on your other computers (each asks you once).": "開発中のプラグインは、書かれたフォルダーで開発モードがオンのときだけ動きます。インストールすると、すべてのフォルダーとセッション、そして他のコンピューターでも使えます（各コンピューターで一度確認します）。",
+  "Install for every folder": "すべてのフォルダーにインストール",
+  "Temporary plugins: the plugins in .hearthcade/plugins run here as they are, in this folder only. Turn it off in Plugins.": "一時プラグイン：.hearthcade/plugins のプラグインがこのフォルダーでのみそのまま動きます。「プラグイン」でオフにできます。",
+  "Temporary plugins": "一時プラグイン",
+  "Temporary": "一時",
+  "The plugins in {folder}/.hearthcade/plugins run here as they are and reload on each change, without asking. They are only in this folder: open one and install it to have it everywhere.": "{folder}/.hearthcade/plugins のプラグインがここでそのまま動き、変更のたびに確認なしで再読み込みされます。このフォルダーだけで有効です。開いてインストールすると、どこでも使えます。",
+  "Try plugins before installing them: runs the plugins agents write in {folder}/.hearthcade/plugins as they are, in this folder only, until you turn it off or the agents stop. Agents can write and propose plugins without it.": "インストールする前に試せます：エージェントが {folder}/.hearthcade/plugins に書いたプラグインを、このフォルダーでのみ、オフにするかエージェントが止まるまでそのまま動かします。これがなくても、エージェントはプラグインを書いて提案できます。",
+  "A temporary plugin runs only in the folder it is written in, while temporary plugins are on there. Install it to have it in every folder and session, and on your other computers (each asks you once).": "一時プラグインは、書かれたフォルダーで「一時プラグイン」がオンのときだけ動きます。インストールすると、すべてのフォルダーとセッション、そして他のコンピューターでも使えます（各コンピューターで一度確認します）。"
 }

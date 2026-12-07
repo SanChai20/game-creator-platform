@@ -5389,5 +5389,15 @@
   "The hearthcade tool server agents get, what they are told about it, and the game examples on a new session. Off, agents here work without HearthCade's tools.": "El servidor de herramientas hearthcade que reciben los agentes, lo que se les dice de él y los ejemplos de juegos en una sesión nueva. Desactivado, los agentes de aquí trabajan sin las herramientas de HearthCade.",
   "Show the agents in this folder": "Mostrar los agentes de esta carpeta",
   "Fold this folder": "Plegar esta carpeta",
-  "An agent here needs you": "Un agente de aquí te necesita"
+  "An agent here needs you": "Un agente de aquí te necesita",
+  "Proposed: confirm it under \"To confirm\" to install {name} for every folder.": "Propuesto: confírmalo en «Por confirmar» para instalar {name} en todas las carpetas.",
+  "Only in {folder} for now": "Por ahora solo en {folder}",
+  "A plugin in development runs only in the folder it is written in, while development mode is on there. Install it to have it in every folder and session, and on your other computers (each asks you once).": "Un plugin en desarrollo solo se ejecuta en la carpeta donde está escrito, con el modo de desarrollo activado allí. Instálalo para tenerlo en todas las carpetas y sesiones, y en tus otros ordenadores (cada uno te pregunta una vez).",
+  "Install for every folder": "Instalar en todas las carpetas",
+  "Temporary plugins: the plugins in .hearthcade/plugins run here as they are, in this folder only. Turn it off in Plugins.": "Plugins temporales: los plugins de .hearthcade/plugins se ejecutan aquí tal cual, solo en esta carpeta. Desactívalo en Plugins.",
+  "Temporary plugins": "Plugins temporales",
+  "Temporary": "Temporal",
+  "The plugins in {folder}/.hearthcade/plugins run here as they are and reload on each change, without asking. They are only in this folder: open one and install it to have it everywhere.": "Los plugins de {folder}/.hearthcade/plugins se ejecutan aquí tal cual y se recargan con cada cambio, sin preguntar. Solo están en esta carpeta: abre uno e instálalo para tenerlo en todas partes.",
+  "Try plugins before installing them: runs the plugins agents write in {folder}/.hearthcade/plugins as they are, in this folder only, until you turn it off or the agents stop. Agents can write and propose plugins without it.": "Prueba los plugins antes de instalarlos: ejecuta tal cual los plugins que los agentes escriben en {folder}/.hearthcade/plugins, solo en esta carpeta, hasta que lo desactives o los agentes se detengan. Los agentes pueden escribir y proponer plugins sin esto.",
+  "A temporary plugin runs only in the folder it is written in, while temporary plugins are on there. Install it to have it in every folder and session, and on your other computers (each asks you once).": "Un plugin temporal solo se ejecuta en la carpeta donde está escrito, con los plugins temporales activados allí. Instálalo para tenerlo en todas las carpetas y sesiones, y en tus otros ordenadores (cada uno te pregunta una vez)."
 }

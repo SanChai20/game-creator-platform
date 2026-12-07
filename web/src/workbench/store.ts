@@ -258,6 +258,11 @@ function onMessage(m: any) {
     if (p) { pending.delete(id + '|' + m.id); m.ok ? p.resolve(undefined) : p.reject(new Error(m.error || 'It was not installed.')); }
     return;
   }
+  if (m.type === 'plugin_promote_result') {
+    const p = pending.get(id + '|' + m.id);
+    if (p) { pending.delete(id + '|' + m.id); m.ok ? p.resolve(undefined) : p.reject(new Error(m.error || 'It was not proposed.')); }
+    return;
+  }
   if (m.type === 'plugin_command_result') {
     const p = pending.get(id + '|' + m.id);
     if (p) { pending.delete(id + '|' + m.id); m.ok ? p.resolve(String(m.text || '')) : p.reject(new Error(m.error || 'The command did not run.')); }
@@ -517,6 +522,17 @@ const viewPushes = new Set<(key: string) => void>();
 export function onViewPush(f: (key: string) => void): () => void { viewPushes.add(f); return () => { viewPushes.delete(f); }; }
 /** Runs a command an extension registered, on the computer of agent `b` (acp-bridge/extensions.mjs; bridge 2.19.0): by
  *  plugin and name, with the selected text. The text it returns is for the message box, never sent. */
+/** Asks an agent's computer to propose its plugin in development (by id only), so the creator can install it for every
+ *  folder and computer on the proposal card. */
+export function promotePlugin(b: string, plugin: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (!ws || ws.readyState !== 1) { reject(new Error('Not connected to the workbench.')); return; }
+    const id = 'pp' + ++rid, key = b + '|' + id;
+    pending.set(key, { resolve, reject });
+    send({ b, type: 'plugin_promote', id, plugin });
+    setTimeout(() => { if (pending.delete(key)) reject(new Error('That computer did not answer.')); }, 30_000);
+  });
+}
 export function pluginCommand(b: string, plugin: string, name: string, input: string): Promise<string> {
   return new Promise((resolve, reject) => {
     if (!ws || ws.readyState !== 1) { reject(new Error('Not connected to the workbench.')); return; }

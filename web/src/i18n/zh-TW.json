@@ -5411,5 +5411,15 @@
   "The hearthcade tool server agents get, what they are told about it, and the game examples on a new session. Off, agents here work without HearthCade's tools.": "智慧體拿到的 hearthcade 工具伺服器、告訴它們的相關說明，以及新工作階段裡的遊戲範例。關閉後，這裡的智慧體不使用 HearthCade 的工具。",
   "Show the agents in this folder": "展開這個資料夾的智慧體",
   "Fold this folder": "摺疊這個資料夾",
-  "An agent here needs you": "這裡有智慧體需要你處理"
+  "An agent here needs you": "這裡有智慧體需要你處理",
+  "Proposed: confirm it under \"To confirm\" to install {name} for every folder.": "已提交：在「待確認」中確認後，{name} 就會安裝到所有資料夾。",
+  "Only in {folder} for now": "目前只在 {folder} 中可用",
+  "A plugin in development runs only in the folder it is written in, while development mode is on there. Install it to have it in every folder and session, and on your other computers (each asks you once).": "開發中的外掛只在編寫它的資料夾裡、並且開發模式開啟時執行。安裝後，它會在所有資料夾和工作階段中可用，你的其他電腦也能用（每台會先問你一次）。",
+  "Install for every folder": "安裝到所有資料夾",
+  "Temporary plugins: the plugins in .hearthcade/plugins run here as they are, in this folder only. Turn it off in Plugins.": "臨時外掛：.hearthcade/plugins 裡的外掛在這裡按原樣執行，只在本資料夾生效。可在「外掛」中關閉。",
+  "Temporary plugins": "臨時外掛",
+  "Temporary": "臨時",
+  "The plugins in {folder}/.hearthcade/plugins run here as they are and reload on each change, without asking. They are only in this folder: open one and install it to have it everywhere.": "{folder}/.hearthcade/plugins 裡的外掛在這裡按原樣執行，每次修改自動重新載入，不再逐次確認。它們只在本資料夾生效：開啟一個並安裝，就能在所有地方使用。",
+  "Try plugins before installing them: runs the plugins agents write in {folder}/.hearthcade/plugins as they are, in this folder only, until you turn it off or the agents stop. Agents can write and propose plugins without it.": "先試用再安裝：在本資料夾中按原樣執行智慧體寫在 {folder}/.hearthcade/plugins 裡的外掛，直到你關閉或智慧體停止。不開它，智慧體也能編寫和提交外掛。",
+  "A temporary plugin runs only in the folder it is written in, while temporary plugins are on there. Install it to have it in every folder and session, and on your other computers (each asks you once).": "臨時外掛只在編寫它的資料夾裡、並且開啟「臨時外掛」時執行。安裝後，它會在所有資料夾和工作階段中可用，你的其他電腦也能用（每台會先問你一次）。"
 }
