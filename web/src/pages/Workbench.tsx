@@ -151,7 +151,6 @@ export function WorkbenchSkeleton() {
         </aside>
         <div className="wb-main">
           <header className="wb-top wb-head">
-            <Sk kind="btn" w={76} h={30} className="wb-back" />
             <Sk kind="btn" w={28} h={28} className="wb-idle-mob-tog" />
             <div className="grow row s" style={{ minWidth: 0 }}>
               <span className="wb-dot" />
@@ -432,10 +431,6 @@ function IdleBench({ ov, ovError, conn, starters, pair, accountEmail, onPairDone
 
         <div className="wb-main">
           <header className="wb-top wb-head">
-            <Link to="/console" className="wb-back" title={t('Back to the console', '返回控制台')} aria-label={t('Back to the console', '返回控制台')}>
-              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
-              <span>{t('Console', '控制台')}</span>
-            </Link>
             <button className="wb-tog wb-idle-mob-tog" onClick={() => setSideOpen((v) => !v)} aria-label={t('Show agents and sessions', '显示智能体与会话')}><PanelIcon side="left" /></button>
             <div className="grow row s" style={{ minWidth: 0 }}>
               <span className={`wb-dot ${conn === 'open' ? 'pulse' : 'warn'}`} aria-hidden="true" />
@@ -747,7 +742,7 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
   useGoTo((to) => { if (to === 'mcp') setPage('mcp'); });
   const addFolderNow = () => { setTeamSet(null); setTplAt(null); setAdding(false); setDrawer(false); setAddFolder((v) => !v); };
   return (<>
-    <MenuBar b={b} addFolder={addFolder} onAddFolder={addFolderNow} sideShown={isPhone ? drawer : !sideOff} onSide={() => (isPhone ? setDrawer(!drawer) : setSideOff(!sideOff))} railShown={panelOn ? (isNarrow ? rail : !railOff && !pvOn) : null} onRail={toggleRail} previewShown={pvFeat ? pvShown : null} onPreview={togglePv} />
+    <MenuBar b={b} otherAsks={otherAsks} addFolder={addFolder} onAddFolder={addFolderNow} sideShown={isPhone ? drawer : !sideOff} onSide={() => (isPhone ? setDrawer(!drawer) : setSideOff(!sideOff))} railShown={panelOn ? (isNarrow ? rail : !railOff && !pvOn) : null} onRail={toggleRail} previewShown={pvFeat ? pvShown : null} onPreview={togglePv} />
     <div ref={benchRef} className={`wb${rail && panelOn ? ' rail-open' : ''}${sideOff ? ' side-off' : ''}${railOff || !panelOn ? ' rail-off' : ''}${!isNarrow && pvOn ? ' pv-on' : ''}${isNarrow && pvTab ? ' pv-tab' : ''}${isPhone && drawer ? ' side-open' : ''}${ptheme.className}`}
       style={{ ...ptheme.style, ...(pvW ? { ['--pv-w' as string]: `${pvW}px` } : {}), ['--side-w' as string]: `${side.w}px`, ['--rail-w' as string]: `${railW.w}px` }}>
       <Resizer edge="side" width={side} box={benchRef} label={t('Resize the agent list', '调整智能体列表宽度')} />
@@ -756,9 +751,6 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
       <aside className={`wb-side${isPhone ? ' surface-side' : ''}${sessionsFirst ? ' sessions-first' : ''}`} aria-label={t('Agents and sessions', '智能体与会话')}>
         <div className="wb-side-h wb-head">
           <span className="wb-side-t">{t('Agents', '智能体')}{otherAsks > 0 && <Badge tone="accent">{otherAsks}</Badge>}</span>
-          <span className="wb-side-acts">
-            <button className="wb-tog on" onClick={() => (isPhone ? setDrawer(false) : setSideOff(true))} title={t('Hide agents and sessions', '隐藏智能体与会话')} aria-label={t('Hide agents and sessions', '隐藏智能体与会话')}><PanelIcon side="left" /></button>
-          </span>
         </div>
         {/* the lists scroll between the fixed head and foot: the scrollbar stops above the buttons at the bottom */}
         <div className="wb-side-scroll">
@@ -1153,10 +1145,9 @@ function RoleEdit({ m, place, isLead, onSave, onCancel }: { m: TeamMember; place
  */
 function MenuBar(props: Parameters<typeof MenuBarIn>[0]) { return props.b ? <MenuBarOf {...props} b={props.b} /> : <MenuBarIn {...props} />; }
 function MenuBarOf(props: Parameters<typeof MenuBarIn>[0] & { b: BridgeState }) { const mcpOn = useFeature(placeOf(props.b), 'mcp'); return <MenuBarIn {...props} mcpOn={mcpOn} />; }
-function MenuBarIn({ mcpOn = false, b, addFolder, onAddFolder, sideShown, onSide, railShown, onRail, previewShown, onPreview }: { mcpOn?: boolean; b?: BridgeState; addFolder?: boolean; onAddFolder?: () => void; sideShown?: boolean; onSide?: () => void; railShown?: boolean | null; onRail?: () => void; previewShown?: boolean | null; onPreview?: () => void }) {
+function MenuBarIn({ otherAsks = 0, mcpOn = false, b, addFolder, onAddFolder, sideShown, onSide, railShown, onRail, previewShown, onPreview }: { otherAsks?: number; mcpOn?: boolean; b?: BridgeState; addFolder?: boolean; onAddFolder?: () => void; sideShown?: boolean; onSide?: () => void; railShown?: boolean | null; onRail?: () => void; previewShown?: boolean | null; onPreview?: () => void }) {
   const file: MenuItem[] = [
     ...(onAddFolder ? [{ label: t('Add folder', '添加文件夹'), hint: t('Work in another folder, or on another computer', '在另一个文件夹或另一台电脑上工作'), checked: addFolder, run: onAddFolder }] : []),
-    { label: t('Console', '控制台'), run: () => navigate('/console') },
   ];
   const view: MenuItem[] = [
     ...(onSide ? [{ label: t('Agents and sessions', '智能体与会话'), checked: !!sideShown, run: onSide }] : []),
@@ -1166,8 +1157,12 @@ function MenuBarIn({ mcpOn = false, b, addFolder, onAddFolder, sideShown, onSide
   ];
   return (
     <nav className="wb-menubar" aria-label={t('Workbench menu', '工作台菜单')}>
-      <span className="wb-brand"><span className="wb-brand-dot" /><b>{t('Workbench', '工作台')}</b></span>
-      <BarMenu label={t('File', '文件')} items={file} />
+      <Link to="/console" className="wb-back" title={t('Back to the console', '返回控制台')} aria-label={t('Back to the console', '返回控制台')}>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
+        <span>{t('Console', '控制台')}</span>
+      </Link>
+      {onSide && <button type="button" className={`wb-tog wb-menubar-side${sideShown ? ' on' : ''}`} onClick={onSide} aria-pressed={!!sideShown} title={sideShown ? t('Hide agents and sessions', '隐藏智能体与会话') : t('Show agents and sessions', '显示智能体与会话')} aria-label={t('Agents and sessions', '智能体与会话')}><PanelIcon side="left" />{!sideShown && otherAsks > 0 && <span className="wb-tog-n"><Badge tone="accent">{otherAsks}</Badge></span>}</button>}
+      {file.length > 0 && <BarMenu label={t('File', '文件')} items={file} />}
       {view.length > 0 && <BarMenu label={t('View', '视图')} items={view} />}
       <span className="grow" />
       <div className="wb-prefs">
@@ -1469,12 +1464,8 @@ function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onS
   return (
     <>
       <header className="wb-top wb-head">
-        <Link to="/console" className="wb-back" title={t('Back to the console', '返回控制台')} aria-label={t('Back to the console', '返回控制台')}>
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
-          <span>{t('Console', '控制台')}</span>
-        </Link>
         {/* each panel's toggle lives in its own header; a closed panel's comes back here, at its edge */}
-        {sideOff && <button className="wb-tog" onClick={onSide} aria-pressed={!sideOff} title={sideOff ? t('Show agents and sessions', '显示智能体与会话') : t('Hide agents and sessions', '隐藏智能体与会话')}><PanelIcon side="left" />{sideOff && otherAsks > 0 && <span className="wb-tog-n"><Badge tone="accent">{otherAsks}</Badge></span>}</button> }
+
         <div className="grow stack s">
           <span className="row s wb-title-row"><b className="clip">{title}</b>{devOn && <span title={t('Temporary plugins: the plugins in .hearthcade/plugins run here as they are, in this folder only. Turn it off in Plugins.', '临时插件：.hearthcade/plugins 里的插件在这里按原样运行，只在本文件夹生效。可在“插件”中关闭。')}><Badge tone="warn" dot={false}>{t('Temporary plugins', '临时插件')}</Badge></span>}</span>
           <small className="dim clip">{tm?.role === 'lead' ? `${t('Leads the team', '团队主导')} · ` : tm?.role === 'member' ? `${t('Works for {lead}', '为 {lead} 工作', { lead: memberName(tm.lead) })} · ` : ''}{tm?.me.name ? `${tm.me.name} · ` : ''}{agentTitle(b)}{b.init?.agentInfo?.version ? ` ${b.init.agentInfo.version}` : ''} · <span className="mono">{b.info.cwd || b.cwd}</span></small>
