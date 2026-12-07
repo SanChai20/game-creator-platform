@@ -659,6 +659,14 @@ export class TeamAgent {
   onHub(m) {
     switch (m.type) {
       case 'team_state': {
+        if (m.teamOff) {
+          // the Team plugin is off in this folder: this agent works on its own; whatever waited on the team ends
+          this.state = { you: m.you, role: 'solo', team: null, teamOff: true, now: m.now, seenAt: this.now(), guidance: Array.isArray(m.guidance) ? m.guidance : [] };
+          for (const [cid] of this.clarifyWaiters) this.release(cid, 'The Team plugin was turned off in this folder: stop working on this task.');
+          for (const w of [...this.waiters]) w.check();
+          this.prepare();
+          return true;
+        }
         const was = this.state;
         this.state = { you: m.you, role: m.role, team: m.team, now: m.now, seenAt: this.now(), guidance: Array.isArray(m.guidance) ? m.guidance : [] };
         // what had ended is not news: tasks, consult answers, board notes (a question still open is: it waits for an answer)
@@ -799,10 +807,11 @@ export class TeamAgent {
       case 'initialize': {
         const want = params?.protocolVersion;
         return ok({ protocolVersion: ['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25'].includes(want) ? want : '2025-06-18', capabilities: { tools: { listChanged: false } }, serverInfo: { name: TEAM_SERVER, title: 'HearthCade workbench team', version: '2' },
-          instructions: 'Tools for working as a team with the other agents in this folder. Each message from the creator says whether you lead: the lead uses the team_* tools, a member working on a task the task_* tools.' });
+          instructions: this.state?.teamOff ? 'Tools for writing workbench plugins (plugin_*). The Team plugin is off in this folder: you work on your own.' : 'Tools for working as a team with the other agents in this folder. Each message from the creator says whether you lead: the lead uses the team_* tools, a member working on a task the task_* tools.' });
       }
       case 'ping': return ok({});
-      case 'tools/list': return ok({ tools: TEAM_TOOLS });
+      // with the Team plugin off here, only the tools that are not the team's (writing plugins)
+      case 'tools/list': return ok({ tools: this.state?.teamOff ? TEAM_TOOLS.filter((t) => !/^(team|task)_/.test(t.name)) : TEAM_TOOLS });
       case 'tools/call': {
         try { return ok({ content: [{ type: 'text', text: await this.tool(String(params?.name || ''), params?.arguments || {}) }] }); }
         catch (e) { return ok({ content: [{ type: 'text', text: String(e?.message || e) }], isError: true }); }
@@ -814,6 +823,7 @@ export class TeamAgent {
   }
 
   async tool(name, a) {
+    if (this.state?.teamOff && /^(team|task)_/.test(name)) throw new Error('The Team plugin is off in this folder: you work on your own here, with no lead, members or team tasks.');
     const names = (keys) => keys.map((k) => defang(nameOf(this.state?.team || { members: [] }, k))).join(', ');
     switch (name) {
       case 'team_roster': {

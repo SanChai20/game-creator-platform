@@ -1,0 +1,13 @@
+{
+  "kind": "hearthcade-plugin",
+  "v": 1,
+  "id": "hearthcade-team",
+  "name": "HearthCade Team",
+  "version": "1.0.0",
+  "author": "HearthCade",
+  "homepage": "https://hearthcade.com",
+  "description": "Agents in one folder work as a team: one leads, the others are members. It brings the lead's and members' tools (tasks, consults, the studio board, recruiting), team templates and the team panels. Off for a folder or the account, the agents there are flat: each one is used on its own. Platform plugin.",
+  "contributes": {
+    "features": ["team"]
+  }
+}

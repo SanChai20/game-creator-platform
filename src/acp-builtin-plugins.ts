@@ -6,10 +6,11 @@
 import STUDIO from '../plugins/hearthcade-studio/hearthcade-plugin.json';
 import PUBLISHING from '../plugins/hearthcade-publishing/hearthcade-plugin.json';
 import THEMES from '../plugins/hearthcade-themes/hearthcade-plugin.json';
+import TEAM from '../plugins/hearthcade-team/hearthcade-plugin.json';
 import { cleanManifest, type Plugin } from './acp-plugins';
 
 /** The raw manifests, by id: what the page's "download the manifest" gives. */
-export const BUILTIN_MANIFESTS: Record<string, unknown> = { 'hearthcade-studio': STUDIO, 'hearthcade-publishing': PUBLISHING, 'hearthcade-themes': THEMES };
+export const BUILTIN_MANIFESTS: Record<string, unknown> = { 'hearthcade-studio': STUDIO, 'hearthcade-publishing': PUBLISHING, 'hearthcade-themes': THEMES, 'hearthcade-team': TEAM };
 
 /** The platform's plugins as the hub keeps a plugin. A manifest that does not pass is left out (a test keeps it from
  *  happening). */

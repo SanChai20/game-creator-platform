@@ -5381,5 +5381,15 @@
   "No plugin on here has settings.": "這裡啟用的外掛都沒有設定項。",
   "Run this in a terminal on each computer that needs it. The value stays on that computer.": "在需要它的每台電腦的終端機中執行。值只儲存在那台電腦上。",
   "This computer only": "僅本機",
-  "Extra colour themes for the workbench, each with day and night colours. They change colours only, and the one you pick follows your account; the default look stays as it is.": "工作台的額外配色，每套都有白天和夜間兩種顏色。只改顏色，選中的配色跟隨帳戶；預設外觀保持不變。"
+  "Extra colour themes for the workbench, each with day and night colours. They change colours only, and the one you pick follows your account; the default look stays as it is.": "工作台的額外配色，每套都有白天和夜間兩種顏色。只改顏色，選中的配色跟隨帳戶；預設外觀保持不變。",
+  "Agents in one folder work as a team: one leads, the others are members, with tasks, consults, the studio board, recruiting, team templates and the team panels. Off for a folder or your account, the agents there are flat: each one is used on its own.": "同一資料夾裡的智慧體組成團隊：一個主導，其餘是成員，帶任務、討論、工作室看板、招募、團隊範本和團隊面板。對某個資料夾或整個帳戶關閉後，那裡的智慧體平鋪顯示，各自獨立使用。",
+  "Layout": "佈局",
+  "Workbench features": "工作台功能",
+  "Teams: lead and members": "團隊：主導與成員",
+  "One agent leads, the others are members: tasks, consults, the studio board, recruiting, team templates and the team panels. Off, the agents here are flat and each is used on its own.": "一個智慧體主導，其餘是成員：任務、討論、工作室看板、招募、團隊範本和團隊面板。關閉後，這裡的智慧體平鋪，各自獨立使用。",
+  "Arranges the side panels while it is on; your own arrangement wins": "啟用時調整側邊面板；你自己的佈局優先",
+  "Set on each computer": "在每台電腦上設定",
+  "The side panels": "側邊面板",
+  "Plugins: Settings": "外掛：設定",
+  "The whole workbench": "整個工作台"
 }

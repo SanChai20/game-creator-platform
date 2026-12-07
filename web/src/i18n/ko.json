@@ -5360,5 +5360,15 @@
   "No plugin on here has settings.": "여기서 켜진 플러그인에는 설정이 없습니다.",
   "Run this in a terminal on each computer that needs it. The value stays on that computer.": "필요한 각 컴퓨터의 터미널에서 실행하세요. 값은 그 컴퓨터에만 저장됩니다.",
   "This computer only": "이 컴퓨터만",
-  "Extra colour themes for the workbench, each with day and night colours. They change colours only, and the one you pick follows your account; the default look stays as it is.": "워크벤치용 추가 색상 테마로, 각각 낮과 밤 색상이 있습니다. 색상만 바꾸며 고른 테마는 계정을 따릅니다. 기본 모습은 그대로입니다."
+  "Extra colour themes for the workbench, each with day and night colours. They change colours only, and the one you pick follows your account; the default look stays as it is.": "워크벤치용 추가 색상 테마로, 각각 낮과 밤 색상이 있습니다. 색상만 바꾸며 고른 테마는 계정을 따릅니다. 기본 모습은 그대로입니다.",
+  "Agents in one folder work as a team: one leads, the others are members, with tasks, consults, the studio board, recruiting, team templates and the team panels. Off for a folder or your account, the agents there are flat: each one is used on its own.": "한 폴더의 에이전트가 팀으로 일합니다. 하나가 리드하고 나머지는 멤버이며, 작업, 상담, 스튜디오 보드, 모집, 팀 템플릿과 팀 패널이 함께합니다. 폴더나 계정에서 끄면 그곳의 에이전트는 평평하게 나열되어 각자 따로 쓰입니다.",
+  "Layout": "레이아웃",
+  "Workbench features": "워크벤치 기능",
+  "Teams: lead and members": "팀: 리드와 멤버",
+  "One agent leads, the others are members: tasks, consults, the studio board, recruiting, team templates and the team panels. Off, the agents here are flat and each is used on its own.": "에이전트 하나가 리드하고 나머지는 멤버입니다: 작업, 상담, 스튜디오 보드, 모집, 팀 템플릿, 팀 패널. 끄면 이곳의 에이전트는 평평하게 나열되어 각자 따로 쓰입니다.",
+  "Arranges the side panels while it is on; your own arrangement wins": "켜져 있는 동안 사이드 패널을 배치합니다. 내 배치가 우선합니다",
+  "Set on each computer": "각 컴퓨터에서 설정",
+  "The side panels": "사이드 패널",
+  "Plugins: Settings": "플러그인: 설정",
+  "The whole workbench": "워크벤치 전체"
 }

@@ -5359,5 +5359,15 @@
   "No plugin on here has settings.": "Ningún plugin activo aquí tiene ajustes.",
   "Run this in a terminal on each computer that needs it. The value stays on that computer.": "Ejecútalo en una terminal de cada ordenador que lo necesite. El valor se queda en ese ordenador.",
   "This computer only": "Solo este ordenador",
-  "Extra colour themes for the workbench, each with day and night colours. They change colours only, and the one you pick follows your account; the default look stays as it is.": "Temas de color extra para el banco de trabajo, cada uno con colores de día y de noche. Solo cambian los colores, y el que elijas sigue a tu cuenta; el aspecto por defecto se queda como está."
+  "Extra colour themes for the workbench, each with day and night colours. They change colours only, and the one you pick follows your account; the default look stays as it is.": "Temas de color extra para el banco de trabajo, cada uno con colores de día y de noche. Solo cambian los colores, y el que elijas sigue a tu cuenta; el aspecto por defecto se queda como está.",
+  "Agents in one folder work as a team: one leads, the others are members, with tasks, consults, the studio board, recruiting, team templates and the team panels. Off for a folder or your account, the agents there are flat: each one is used on its own.": "Los agentes de una carpeta trabajan en equipo: uno dirige y los demás son miembros, con tareas, consultas, el tablero del estudio, reclutamiento, plantillas de equipo y los paneles del equipo. Desactivado en una carpeta o en tu cuenta, los agentes de ahí quedan al mismo nivel: cada uno se usa por separado.",
+  "Layout": "Disposición",
+  "Workbench features": "Funciones del banco de trabajo",
+  "Teams: lead and members": "Equipos: líder y miembros",
+  "One agent leads, the others are members: tasks, consults, the studio board, recruiting, team templates and the team panels. Off, the agents here are flat and each is used on its own.": "Un agente dirige y los demás son miembros: tareas, consultas, el tablero del estudio, reclutamiento, plantillas de equipo y los paneles del equipo. Desactivado, los agentes de aquí quedan al mismo nivel y cada uno se usa por separado.",
+  "Arranges the side panels while it is on; your own arrangement wins": "Ordena los paneles laterales mientras está activo; tu propia disposición manda",
+  "Set on each computer": "Se configura en cada ordenador",
+  "The side panels": "Los paneles laterales",
+  "Plugins: Settings": "Plugins: Ajustes",
+  "The whole workbench": "Todo el banco de trabajo"
 }

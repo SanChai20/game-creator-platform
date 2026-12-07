@@ -191,7 +191,7 @@ test('the hub: check, install, switch, board, apply a plugin template, briefing 
   r = await say({ type: 'plugin', op: 'install', rid: 'p3', manifest: manifest(), from: 'https://example.com/hearthcade-plugin.json' });
   assert.equal(r.ok, true);
   assert.equal(r.plugin.from, 'https://example.com/hearthcade-plugin.json');
-  assert.deepEqual(view.sent.find((x) => x.type === 'plugins').plugins.map((x) => x.id), ['hearthcade-studio', 'hearthcade-publishing', 'hearthcade-themes', 'pixel-studio'], 'every page hears the list');
+  assert.deepEqual(view.sent.find((x) => x.type === 'plugins').plugins.map((x) => x.id), ['hearthcade-studio', 'hearthcade-publishing', 'hearthcade-themes', 'hearthcade-team', 'pixel-studio'], 'every page hears the list');
   // the agents of the folder hear the briefing with their team state, and nothing else of the plugin
   const lead = b1.sent.filter((x) => x.type === 'team_state').at(-1);
   assert.equal(lead.guidance[0].text, 'Keep every sprite on the 32 px grid.');
@@ -775,7 +775,7 @@ test('5a, the hub: the platform plugin is every account\'s, first, outside the l
   const say = async (m) => { view.sent.length = 0; await h.webSocketMessage(view, JSON.stringify(m)); return view.sent.find((x) => x.type === 'plugin_reply'); };
   let r = await say({ type: 'plugin', op: 'list', rid: 'l' });
   const first = view.sent.find((x) => x.type === 'plugins').plugins;
-  assert.deepEqual(first.map((p) => [p.id, p.source]), [['hearthcade-studio', 'builtin'], ['hearthcade-publishing', 'builtin'], ['hearthcade-themes', 'builtin']]);
+  assert.deepEqual(first.map((p) => [p.id, p.source]), [['hearthcade-studio', 'builtin'], ['hearthcade-publishing', 'builtin'], ['hearthcade-themes', 'builtin'], ['hearthcade-team', 'builtin']]);
   assert.ok(![...st.data.keys()].some((k) => k.startsWith('plg:')), 'not stored');
   // never removed, by a page or by a manifest that takes its id
   r = await say({ type: 'plugin', op: 'uninstall', rid: 'u', plugin: 'hearthcade-studio' });
@@ -1481,4 +1481,49 @@ test('6g on the computer: hooks, tool servers and extension modules get the sett
   } finally { core.ext?.stop(); }
   assert.ok(lp.remove('set-demo'));
   assert.equal(lp.readTrust().settings['set-demo'], undefined, 'removed: its secret settings go');
+});
+
+// ----- the official Team plugin ----------------------------------------------------------------------------------------
+test('hearthcade-team: on by default; off in a folder, its agents are flat: no team view, no team tools or ops; plugin tools still work', async () => {
+  const st = memStorage(), sockets = [];
+  const ctx = { storage: st, getWebSockets: () => sockets.filter((w) => !w.closed), acceptWebSocket: (w) => sockets.push(w), waitUntil: () => {} };
+  const h = new AcpHub(ctx, { DB: { prepare: () => ({ bind: () => ({ first: async () => null, run: async () => {}, all: async () => ({ results: [] }) }) }) } });
+  const socket = (tag) => { const w = { sent: [], closed: null, att: structuredClone(tag), serializeAttachment(a) { this.att = structuredClone(a); }, deserializeAttachment() { return this.att; }, send(d) { this.sent.push(JSON.parse(d)); }, close(code) { this.closed ??= { code }; } }; sockets.push(w); return w; };
+  const meta = (agentId, agent, cwd) => ({ agent, agentId, cwd, os: 'linux', host: 'mac', team: true, ready: true });
+  const b1 = socket({ kind: 'bridge', id: 'b1', uid: 'u1', link: 'L', meta: meta('claude-acp', 'Claude Agent', '/games/farm'), at: Date.now(), seen: Date.now() });
+  socket({ kind: 'bridge', id: 'b2', uid: 'u1', link: 'L', meta: meta('codex-acp', 'Codex', '/games/farm'), at: Date.now() + 1, seen: Date.now() });
+  const view = socket({ kind: 'view', id: 'v1', uid: 'u1', at: Date.now() });
+  const farm = 'L|/games/farm';
+  const say = async (m) => { view.sent.length = 0; await h.webSocketMessage(view, JSON.stringify(m)); return view.sent; };
+  const team = (await import('../src/acp-builtin-plugins.ts')).BUILTIN_PLUGINS.find((p) => p.id === P.TEAM_PLUGIN);
+  assert.deepEqual(team.contributes.features, ['team']);
+  assert.equal(P.cleanManifest({ ...base6g({ features: ['team'], commands: [{ id: 'c', title: 'C', prompt: 'p' }] }) }).plugin.contributes.features, undefined, 'only the platform\'s plugins carry features');
+  // on: a team with a lead
+  await say({ type: 'plugin', op: 'list', rid: 'l' });
+  await h.webSocketMessage(b1, JSON.stringify({ type: 'team', op: 'roster', id: 'r1', args: {} }));
+  assert.equal(b1.sent.find((m) => m.type === 'team_reply' && m.id === 'r1').ok, true);
+  // off for the account
+  let out = await say({ type: 'plugin', op: 'switch', rid: 's', plugin: P.TEAM_PLUGIN, entry: null, place: null, on: false });
+  assert.equal(out.find((m) => m.type === 'plugin_reply').ok, true);
+  assert.deepEqual(out.filter((m) => m.type === 'teams').at(-1).teams, [], 'the page hears no team: the agents are flat');
+  const ts = b1.sent.filter((m) => m.type === 'team_state').at(-1);
+  assert.deepEqual([ts.role, ts.team, ts.teamOff], ['solo', null, true]);
+  await h.webSocketMessage(b1, JSON.stringify({ type: 'team', op: 'dispatch', id: 'd1', args: { to: 'x', task: 'y' } }));
+  assert.match(b1.sent.find((m) => m.id === 'd1').error, /Team plugin is off/);
+  await h.webSocketMessage(b1, JSON.stringify({ type: 'team', op: 'plugin_status', id: 'p1', args: {} }));
+  assert.equal(b1.sent.find((m) => m.id === 'p1').ok, true, 'writing plugins is not the team\'s');
+  out = await say({ type: 'team', op: 'cancel_task', place: farm, rid: 'c', task: 't1' });
+  assert.equal(out.find((m) => m.type === 'team_op_reply')?.code, 'team_off');
+  // back on in that folder only: the team is there again
+  out = await say({ type: 'plugin', op: 'switch', rid: 's2', plugin: P.TEAM_PLUGIN, entry: null, place: farm, on: true });
+  assert.equal(out.filter((m) => m.type === 'teams').at(-1).teams.length, 1);
+  assert.notEqual(b1.sent.filter((m) => m.type === 'team_state').at(-1).teamOff, true);
+  // the bridge: with the plugin off, the agent's workbench tools are the plugin ones only
+  const core = { send: () => {}, sessions: new Map(), log: () => {} };
+  const ta = new B.TeamAgent(core);
+  ta.onHub({ type: 'team_state', you: 'k', role: 'solo', team: null, teamOff: true, now: Date.now() });
+  const names = (await ta.mcp({ jsonrpc: '2.0', id: 1, method: 'tools/list' })).result.tools.map((x) => x.name);
+  assert.ok(names.length && names.every((n) => n.startsWith('plugin_')), names.join(','));
+  const r = await ta.mcp({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'team_dispatch', arguments: {} } });
+  assert.match(r.result.content[0].text, /Team plugin is off/);
 });
