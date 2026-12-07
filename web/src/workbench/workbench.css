@@ -1383,3 +1383,4 @@ html[data-theme="night"] .wb-pt-root.pt-canvas-n .wb-menubar { background: var(-
 .wb-page-b > * { max-width: 860px; margin-inline: auto; }
 .wb-page-text { color: var(--text-2); line-height: 1.6; }
 .wb-menubar .wb-back { height: 26px; margin-right: 2px; }
+.wb-plg-scope { padding: 6px 10px; align-items: center; }

@@ -113,6 +113,12 @@ test('switches: on by default, the folder over the account, the plugin over its 
   assert.ok(!sw.some((s) => s.place === null && s.entry === null), 'a switch that says what is true anyway is not kept');
   assert.equal(P.cleanSwitch({ plugin: p.id, entry: 'mcpServers rm -rf', on: true }), null, 'an entry is named by its id only');
   assert.equal(P.cleanSwitch({ plugin: p.id, entry: null, on: 'yes' }), null);
+  // a folder set apart follows the account again when its switch is taken away (on: null; never for the account)
+  const off = P.setSwitch([], { plugin: p.id, entry: null, place: 'L|/a', on: false });
+  assert.equal(P.isOn(off, p.id, null, 'L|/a'), false);
+  const back = P.setSwitch(off, P.cleanSwitch({ plugin: p.id, entry: null, place: 'L|/a', on: null }));
+  assert.equal(back.length, 0); assert.equal(P.isOn(back, p.id, null, 'L|/a'), true);
+  assert.equal(P.cleanSwitch({ plugin: p.id, entry: null, place: null, on: null }), null);
   // past the most per folder, later plugins are left out
   const many = Array.from({ length: P.MAX_ENABLED_PER_PLACE + 2 }, (_, i) => ({ ...p, id: 'p' + i }));
   assert.equal(P.contributionsFor(many, [], null).roles.length, P.MAX_ENABLED_PER_PLACE);
