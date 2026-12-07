@@ -53,6 +53,8 @@ const CHUNKS = new Set(['agent_message_chunk', 'agent_thought_chunk', 'user_mess
 const sizes = new WeakMap();
 const MAX_ENTRIES = 20000, MAX_CHARS = 24_000_000, MAX_LINE = 64 * 1024 * 1024;
 const TRANSCRIPT_BATCH = 400;
+/** What the page hears when it asks for a file while the Files plugin is off in this folder. */
+export const FILES_OFF = 'The Files plugin is off in this folder: the workbench does not open files from it.';
 /** How often development mode looks for changed plugin files. */
 const DEV_POLL_MS = 1500;
 

@@ -21,7 +21,7 @@ import { join, resolve, dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { BridgeCore, splitCommand, systemFolder } from '../core.mjs';
+import { BridgeCore, FILES_OFF, splitCommand, systemFolder } from '../core.mjs';
 import { FolderStore } from '../store.mjs';
 import { MCP_TOKEN_ENV, MCP_URL_ENV, localMcp, newLocalToken, startLocalServer } from '../local.mjs';
 import { findAgent, installBinary, launchPlan, loadRegistry } from '../registry.mjs';
@@ -426,7 +426,11 @@ function connect() {
     if (m.type === 'launch') { launch(m); return; }
     if (m.type === 'quit') { if (child) { say(dim('bridge │ ') + 'Stopped from the console.'); shutdown(EXIT_QUIT); } return; }
     // a page opens a file the agent named: read from this folder only (files.mjs); a starter serves it too
-    if (m.type === 'read_file') { answerReadFile(cwd, m, sendWs).catch(() => {}); return; }
+    // ...unless the Files plugin is off in this folder (plugins stage 6): then the page is served no file here
+    if (m.type === 'read_file') {
+      if (core?.featureOff('files')) { sendWs({ type: 'file_result', to: m.from, id: m.id ?? null, ok: false, code: 'off', error: FILES_OFF }); return; }
+      answerReadFile(cwd, m, sendWs).catch(() => {}); return;
+    }
     if (!core) return;   // a starter has no agent to talk to
     if (m.type === 'rpc' && m.method === 'session/prompt') say(dim('bridge │ ') + 'Message from the console');
     core.onView(m).catch((e) => say(dim('bridge │ ') + red(String(e?.message || e))));

@@ -5379,5 +5379,9 @@
   "From plugins:": "De plugins:",
   "The game preview beside the conversation: a pane on wide screens, a tab on narrow ones.": "La vista previa del juego junto a la conversación: un panel en pantallas anchas, una pestaña en las estrechas.",
   "The Preview button above the conversation and the game preview pane.": "El botón Vista previa sobre la conversación y el panel de vista previa del juego.",
-  "The MCP button at the bottom left, the server list and editor, and the servers agents get from it.": "El botón MCP abajo a la izquierda, la lista y el editor de servidores, y los servidores que reciben los agentes."
+  "The MCP button at the bottom left, the server list and editor, and the servers agents get from it.": "El botón MCP abajo a la izquierda, la lista y el editor de servidores, y los servidores que reciben los agentes.",
+  "The Files plugin is off in this folder.": "El plugin de archivos está desactivado en esta carpeta.",
+  "Opens the files agents name from their folder: pictures under messages, file chips and links, and the folder browser.": "Abre desde su carpeta los archivos que nombran los agentes: imágenes bajo los mensajes, fichas y enlaces de archivos, y el explorador de la carpeta.",
+  "Files in the agent's folder": "Archivos en la carpeta del agente",
+  "Pictures under messages, opening the files and links agents name, and browsing the folder from Environment. Off, paths show as plain text and the agent's computer serves no files to the page.": "Imágenes bajo los mensajes, abrir los archivos y enlaces que nombran los agentes y explorar la carpeta desde Entorno. Desactivado, las rutas se ven como texto y el ordenador del agente no sirve archivos a la página."
 }

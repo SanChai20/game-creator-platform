@@ -2253,7 +2253,7 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
   const entries = (s && b.transcripts.get(s.sessionId)) || EMPTY;
   const { plan, planStale } = useMemo(() => folded(entries), [entries, entries.length, transcriptRev(entries)]);
   const loading = isRestoring(b, s);
-  const place = placeOf(b), env = useRef<HTMLElement>(null);
+  const place = placeOf(b), env = useRef<HTMLElement>(null), filesOn = useFeature(place, 'files');
   // plugin views (design 12.4): fetched from this agent's computer; "task" views again when the team's tasks change
   const [sideView, setSideView] = useState<PluginViewDecl | null>(null);
   // the sections in the order the layout gives (plugins 6g), hidden or folded as it says; a fold the creator clicks here
@@ -2287,7 +2287,7 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
           <dt>{t('Agent', '智能体')}</dt><dd className="clip" title={agentTitle(b)}>{agentTitle(b)}{b.init?.agentInfo?.version ? ` ${b.init.agentInfo.version}` : ''}</dd>
           {tm && <><dt>{t('Role', '角色')}</dt><dd className="clip" title={tm.me.role || undefined}>{tm.role === 'lead' ? t('Lead', '主导') : tm.role === 'member' ? t('Works for {lead}', '为 {lead} 工作', { lead: memberName(tm.lead) }) : t('On its own', '独立工作')}{tm.me.role ? ` · ${tm.me.role}` : ''}</dd></>}
           <dt>{t('Computer', '电脑')}</dt><dd className="clip" title={b.info.host}>{b.info.host}</dd>
-          <dt>{t('Folder', '文件夹')}</dt><dd className="wb-env-dir"><button type="button" className="wb-env-open mono clip" onClick={() => openFile(b, '')} title={t('Browse the files in this folder', '浏览这个文件夹里的文件')}>{b.info.cwd}</button><CopyIcon text={b.info.cwd || ''} label={t('Copy the folder path', '复制文件夹路径')} /></dd>
+          <dt>{t('Folder', '文件夹')}</dt><dd className="wb-env-dir">{filesOn ? <button type="button" className="wb-env-open mono clip" onClick={() => openFile(b, '')} title={t('Browse the files in this folder', '浏览这个文件夹里的文件')}>{b.info.cwd}</button> : <span className="mono clip" title={b.info.cwd}>{b.info.cwd}</span>}<CopyIcon text={b.info.cwd || ''} label={t('Copy the folder path', '复制文件夹路径')} /></dd>
           <dt>{t('Tools', '工具')}</dt><dd>{b.mcp ? t('HearthCade connected', 'HearthCade 已连接') : t('HearthCade not connected', 'HearthCade 未连接')}</dd>
           <PluginEnvRows place={place} />
           <EnvViews b={b.info.id} place={place} rev={rev} />

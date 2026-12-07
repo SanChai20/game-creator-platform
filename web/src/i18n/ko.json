@@ -5380,5 +5380,9 @@
   "From plugins:": "플러그인에서:",
   "The game preview beside the conversation: a pane on wide screens, a tab on narrow ones.": "대화 옆의 게임 미리보기: 넓은 화면에서는 창, 좁은 화면에서는 탭입니다.",
   "The Preview button above the conversation and the game preview pane.": "대화 위의 「미리보기」 버튼과 게임 미리보기 창.",
-  "The MCP button at the bottom left, the server list and editor, and the servers agents get from it.": "왼쪽 아래의 MCP 버튼, 서버 목록과 편집기, 그리고 에이전트가 거기서 받는 서버."
+  "The MCP button at the bottom left, the server list and editor, and the servers agents get from it.": "왼쪽 아래의 MCP 버튼, 서버 목록과 편집기, 그리고 에이전트가 거기서 받는 서버.",
+  "The Files plugin is off in this folder.": "이 폴더에서는 파일 플러그인이 꺼져 있습니다.",
+  "Opens the files agents name from their folder: pictures under messages, file chips and links, and the folder browser.": "에이전트가 언급한 파일을 그 폴더에서 엽니다: 메시지 아래의 그림, 파일 칩과 링크, 폴더 탐색.",
+  "Files in the agent's folder": "에이전트 폴더의 파일",
+  "Pictures under messages, opening the files and links agents name, and browsing the folder from Environment. Off, paths show as plain text and the agent's computer serves no files to the page.": "메시지 아래의 그림, 에이전트가 언급한 파일과 링크 열기, 「환경」에서 폴더 탐색. 끄면 경로는 일반 텍스트로 보이고 에이전트의 컴퓨터는 페이지에 파일을 제공하지 않습니다."
 }

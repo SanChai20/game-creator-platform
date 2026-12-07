@@ -191,7 +191,7 @@ test('the hub: check, install, switch, board, apply a plugin template, briefing 
   r = await say({ type: 'plugin', op: 'install', rid: 'p3', manifest: manifest(), from: 'https://example.com/hearthcade-plugin.json' });
   assert.equal(r.ok, true);
   assert.equal(r.plugin.from, 'https://example.com/hearthcade-plugin.json');
-  assert.deepEqual(view.sent.find((x) => x.type === 'plugins').plugins.map((x) => x.id), ['hearthcade-studio', 'hearthcade-publishing', 'hearthcade-themes', 'hearthcade-team', 'hearthcade-plan', 'hearthcade-mcp', 'hearthcade-preview', 'pixel-studio'], 'every page hears the list');
+  assert.deepEqual(view.sent.find((x) => x.type === 'plugins').plugins.map((x) => x.id), ['hearthcade-studio', 'hearthcade-publishing', 'hearthcade-themes', 'hearthcade-team', 'hearthcade-plan', 'hearthcade-mcp', 'hearthcade-preview', 'hearthcade-files', 'pixel-studio'], 'every page hears the list');
   // the agents of the folder hear the briefing with their team state, and nothing else of the plugin
   const lead = b1.sent.filter((x) => x.type === 'team_state').at(-1);
   assert.equal(lead.guidance[0].text, 'Keep every sprite on the 32 px grid.');
@@ -775,7 +775,7 @@ test('5a, the hub: the platform plugin is every account\'s, first, outside the l
   const say = async (m) => { view.sent.length = 0; await h.webSocketMessage(view, JSON.stringify(m)); return view.sent.find((x) => x.type === 'plugin_reply'); };
   let r = await say({ type: 'plugin', op: 'list', rid: 'l' });
   const first = view.sent.find((x) => x.type === 'plugins').plugins;
-  assert.deepEqual(first.map((p) => [p.id, p.source]), [['hearthcade-studio', 'builtin'], ['hearthcade-publishing', 'builtin'], ['hearthcade-themes', 'builtin'], ['hearthcade-team', 'builtin'], ['hearthcade-plan', 'builtin'], ['hearthcade-mcp', 'builtin'], ['hearthcade-preview', 'builtin']]);
+  assert.deepEqual(first.map((p) => [p.id, p.source]), [['hearthcade-studio', 'builtin'], ['hearthcade-publishing', 'builtin'], ['hearthcade-themes', 'builtin'], ['hearthcade-team', 'builtin'], ['hearthcade-plan', 'builtin'], ['hearthcade-mcp', 'builtin'], ['hearthcade-preview', 'builtin'], ['hearthcade-files', 'builtin']]);
   assert.ok(![...st.data.keys()].some((k) => k.startsWith('plg:')), 'not stored');
   // never removed, by a page or by a manifest that takes its id
   r = await say({ type: 'plugin', op: 'uninstall', rid: 'u', plugin: 'hearthcade-studio' });
@@ -1584,4 +1584,19 @@ test('migration stage 5: the game preview is the hearthcade-preview plugin; off 
   assert.match(src, /pvOn = pvKept && pvFeat/);
   assert.match(src, /onPreview=\{pvFeat \? togglePv : undefined\}/);
   assert.match(src, /\{onPreview && <button className=\{`wb-tog wb-pv-btn/);
+});
+
+test('migration stage 6: files are the hearthcade-files plugin; off in a folder, paths are plain text and the agent\'s computer serves no file', async () => {
+  const { BUILTIN_PLUGINS } = await import('../src/acp-builtin-plugins.ts');
+  const off = [{ plugin: 'hearthcade-files', entry: null, place: 'f', on: false }];
+  assert.deepEqual(P.agentPlugins(BUILTIN_PLUGINS, off, 'f', null).featuresOff, ['files']);
+  assert.equal(P.featureOn(BUILTIN_PLUGINS, off, 'g', 'files'), true);
+  const { FILES_OFF } = await import('../acp-bridge/core.mjs');
+  assert.match(FILES_OFF, /Files plugin is off/);
+  const bin = readFileSync(new URL('../acp-bridge/bin/hearthcade-acp.mjs', import.meta.url), 'utf8');
+  assert.match(bin, /if \(core\?\.featureOff\('files'\)\) \{ sendWs\(\{ type: 'file_result', to: m\.from, id: m\.id \?\? null, ok: false, code: 'off', error: FILES_OFF \}\); return; \}\n\s+answerReadFile/);
+  const files = readFileSync(new URL('../web/src/workbench/files.tsx', import.meta.url), 'utf8');
+  assert.match(files, /const on = useFeature\(placeOf\(b\), 'files'\);\n\s+return <FolderCtx\.Provider value=\{on \? b : null\}>/);
+  const wb = readFileSync(new URL('../web/src/pages/Workbench.tsx', import.meta.url), 'utf8');
+  assert.match(wb, /\{filesOn \? <button type="button" className="wb-env-open/);
 });

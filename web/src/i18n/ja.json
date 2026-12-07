@@ -5380,5 +5380,9 @@
   "From plugins:": "プラグインから：",
   "The game preview beside the conversation: a pane on wide screens, a tab on narrow ones.": "会話の横のゲームプレビュー：広い画面ではペイン、狭い画面ではタブ。",
   "The Preview button above the conversation and the game preview pane.": "会話の上の「プレビュー」ボタンとゲームプレビューのペイン。",
-  "The MCP button at the bottom left, the server list and editor, and the servers agents get from it.": "左下の MCP ボタン、サーバー一覧とエディター、そしてエージェントがそこから受け取るサーバー。"
+  "The MCP button at the bottom left, the server list and editor, and the servers agents get from it.": "左下の MCP ボタン、サーバー一覧とエディター、そしてエージェントがそこから受け取るサーバー。",
+  "The Files plugin is off in this folder.": "このフォルダーではファイルプラグインがオフです。",
+  "Opens the files agents name from their folder: pictures under messages, file chips and links, and the folder browser.": "エージェントが名前を挙げたファイルをそのフォルダーから開きます：メッセージの下の画像、ファイルのチップとリンク、フォルダーの閲覧。",
+  "Files in the agent's folder": "エージェントのフォルダー内のファイル",
+  "Pictures under messages, opening the files and links agents name, and browsing the folder from Environment. Off, paths show as plain text and the agent's computer serves no files to the page.": "メッセージの下の画像、エージェントが挙げたファイルとリンクを開くこと、「環境」からのフォルダー閲覧。オフにすると、パスはただのテキストになり、エージェントのコンピューターはページにファイルを渡しません。"
 }
