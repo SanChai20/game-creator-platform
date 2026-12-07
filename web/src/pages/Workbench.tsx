@@ -10,6 +10,7 @@ import { StartCommand } from './Creators';
 import { agentTitle, answer, usePluginContributions, cancel, connWhy, draftKey, getDraft, setDraft, focusSession, fold, launchAgent, MAX_SEND, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, syncWorkbenchUser, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTemplate, type StartRun, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
 import { ClarifyCard, ConsultAsk, ConsultCard, MemberBar, ReadonlySwitch, ReviewCard, SteppingIn, StudioBoardPanel, TeamPanel, TeamPaused, TeamSettings, hasClarifyDraft, idleReason, memberLoad, memberName, presetsFor, shownTeams, teamOf, type Preset } from '../workbench/team';
 import { Diff, diffLines, Markdown } from '../workbench/render';
+import { agentBooting } from '../workbench/booting';
 import { DOC_ACCEPT, DOC_MAX, DOC_RAW_MAX, DOC_TOTAL_MAX, docBlock, docOf, extOf, fmtSize, readDoc, whyOf, type Why, splitDocs, type Doc } from '../workbench/attach';
 import { FileOpen, FileViewerHost, FolderScope, ImageThumbs, openFile } from '../workbench/files';
 import REGISTRY from '../workbench/registry.json';
@@ -1256,6 +1257,8 @@ function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onS
   // a member of a team works for the lead: its pane is read-only until the creator steps in
   const [stepIn, setStepIn] = useState(false);
   const member = tm?.role === 'member', readOnly = member && !stepIn;
+  // while the agent starts, the pane shows only its starting card: no history, and no box to type in
+  const booting = agentBooting(b);
   // the lead takes no message while a member is still starting: what it hands out would find that member not ready
   const starting = tm?.role === 'lead' ? tm.team.members.filter((m) => m.key !== tm.team.lead && m.online && m.ready === false) : [];
   const startingHold = starting.length ? t('Wait until {names} finish starting, then send.', '等 {names} 启动完成后再发送。', { names: starting.map(memberName).join(', ') }) : null;
@@ -1383,13 +1386,13 @@ function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onS
           <AgentState b={b} />
           {authNeeded !== null && <AuthCard b={b} detail={authNeeded} onDone={() => { setAuthNeeded(null); void newSession(); }} />}
           {failure && <AgentError b={b} f={failure} onRetry={() => void newSession()} />}
-          {s?.trimmed && <p className="dim fs-sm wb-trim">{t('The start of this long session is not shown.', '这个长会话的开头部分未显示。')}</p>}
-          {loading && <HistoryLoading />}
+          {!booting && s?.trimmed && <p className="dim fs-sm wb-trim">{t('The start of this long session is not shown.', '这个长会话的开头部分未显示。')}</p>}
+          {!booting && loading && <HistoryLoading />}
           {!loading && (!s || !items.length) && b.status === 'ready' && authNeeded === null && !failure && (member
             ? <div className="wb-welcome"><AgentMark id={b.info.agentId || ''} name={agentTitle(b)} size="l" /><h2>{t('{name} works for {lead}', '{name} 为 {lead} 工作', { name: memberName(tm!.me), lead: memberName(tm!.lead) })}</h2><p className="mute">{t('Tasks from the lead show up here as they run. Talk to the lead to get work done; step in here to adjust something yourself.', '主导派发的任务会在这里实时显示。要推进工作请与主导对话；需要亲自调整时可在这里临时介入。')}</p></div>
             : <Welcome b={b} onPick={(text) => void send([{ type: 'text', text }])} busy={creating || !!startingHold}
                 recruit={lead && lead.team.members.filter((m) => m.online).length < 2 ? <RecruitWelcome lead={agentTitle(b)} ok={recruitOk} onClick={() => recruitHere('welcome')} busy={creating} /> : null} />)}
-          {!loading && rows.map((it, i) => (
+          {!booting && !loading && rows.map((it, i) => (
             <Fragment key={it.key}>
               {it.kind !== 'user' && it.kind !== 'end' && it.kind !== 'notice' && (i === 0 || rows[i - 1].kind === 'user') && <div className="wb-who"><AgentMark id={b.info.agentId || ''} name={agentTitle(b)} size="xs" /><b>{agentTitle(b)}</b></div>}
               {it.kind === 'steps'
@@ -1398,20 +1401,20 @@ function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onS
               {cards.after.get(i)?.map((c) => <TeamCardView key={cardKey(c)} team={cardTeam!} c={c} />)}
             </Fragment>
           ))}
-          {!loading && cards.tail.map((c) => <TeamCardView key={cardKey(c)} team={cardTeam!} c={c} />)}
-          {asks.map((a) => <AskCard key={a.key} b={b} a={a} />)}
-          {s?.running && !asks.length && liveAt < 0 && <div className="wb-working" role="status"><span className="wb-spin" aria-hidden="true" /><span className="wb-shimmer">{t('Working…', '工作中…')}</span></div>}
+          {!booting && !loading && cards.tail.map((c) => <TeamCardView key={cardKey(c)} team={cardTeam!} c={c} />)}
+          {!booting && asks.map((a) => <AskCard key={a.key} b={b} a={a} />)}
+          {!booting && s?.running && !asks.length && liveAt < 0 && <div className="wb-working" role="status"><span className="wb-spin" aria-hidden="true" /><span className="wb-shimmer">{t('Working…', '工作中…')}</span></div>}
         </div>
       </div>
 
-      {railOff && Array.isArray(plan) && plan.length > 0 && plan.some((p) => p.status === 'pending' || p.status === 'in_progress') && (s?.running || !planStale) && <PlanStrip plan={plan} />}
+      {!booting && railOff && Array.isArray(plan) && plan.length > 0 && plan.some((p) => p.status === 'pending' || p.status === 'in_progress') && (s?.running || !planStale) && <PlanStrip plan={plan} />}
       {queue.length > 0 && <QueueList queue={queue} paused={paused && !s?.running} onSendNow={sendNow} onEdit={editQueued} onRemove={(id) => setQueue((q) => q.filter((x) => x.id !== id))} />}
       {tm?.role === 'lead' && tm.team.paused && <div className="wb-team-paused-bar"><TeamPaused team={tm.team} /></div>}
-      {readOnly
-        ? <MemberBar team={tm!.team} me={tm!.me} lead={tm!.lead} running={!!s?.running} onStop={() => s && cancel(b.info.id, s.sessionId)} onStepIn={() => setStepIn(true)} controls={s ? <SessionControls b={b} s={s} /> : undefined} />
+      {readOnly || (member && booting)
+        ? <MemberBar booting={booting} team={tm!.team} me={tm!.me} lead={tm!.lead} running={!!s?.running} onStop={() => s && cancel(b.info.id, s.sessionId)} onStepIn={() => setStepIn(true)} controls={s ? <SessionControls b={b} s={s} /> : undefined} />
         : member && stepIn
           ? <SteppingIn lead={tm!.lead} running={!!s?.running} onSend={(text) => send([{ type: 'text', text }])} onStop={() => s && cancel(b.info.id, s.sessionId)} onDone={() => setStepIn(false)} />
-          : <Composer key={pane.n} b={b} s={s} onSend={send} onQueue={enqueue} fillRef={fill} queued={queue.length} disabled={b.status !== 'ready' || creating} hold={startingHold} recruitRef={lead ? recruitFill : undefined} onRecruit={lead ? recruitHere : undefined} />}
+          : <Composer key={pane.n} b={b} s={s} onSend={send} onQueue={enqueue} fillRef={fill} queued={queue.length} disabled={booting || b.status !== 'ready' || creating} hold={startingHold} recruitRef={lead ? recruitFill : undefined} onRecruit={lead ? recruitHere : undefined} />}
     </>
   );
 }
@@ -2190,7 +2193,7 @@ function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled, hold, recr
       )}
       <div className="wb-box">
       <textarea ref={box} rows={2} value={text} disabled={disabled} onChange={(e) => { setText(e.target.value); setMenu(0); }} onKeyDown={key} onPaste={paste}
-        placeholder={disabled ? t('The agent is not ready.', '智能体尚未就绪。') : s?.commands.length || onRecruit ? t('Message {name} · / for commands', '给 {name} 发消息 · 输入 / 查看命令', { name: agentTitle(b) }) : t('Message {name}', '给 {name} 发消息', { name: agentTitle(b) })} aria-label={t('Message', '消息')} />
+        placeholder={disabled ? (agentBooting(b) ? t('Starting {name}…', '正在启动 {name}…', { name: agentTitle(b) }) : t('The agent is not ready.', '智能体尚未就绪。')) : s?.commands.length || onRecruit ? t('Message {name} · / for commands', '给 {name} 发消息 · 输入 / 查看命令', { name: agentTitle(b) }) : t('Message {name}', '给 {name} 发消息', { name: agentTitle(b) })} aria-label={t('Message', '消息')} />
       <div className="wb-compose-bar">
         <label className="wb-icon" title={canImg ? t('Attach pictures or files', '添加图片或文件') : t('Attach files', '添加文件')}><input type="file" accept={(canImg ? 'image/png,image/jpeg,image/gif,image/webp,' : '') + DOC_ACCEPT} multiple hidden onChange={(e) => { if (e.target.files) void addFiles(e.target.files); e.target.value = ''; }} /><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15.5 9.2 9.6 15.1a3.6 3.6 0 0 1-5.1-5.1l6.4-6.4a2.4 2.4 0 0 1 3.4 3.4l-6.3 6.3a1.2 1.2 0 0 1-1.7-1.7l5.7-5.7" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg><span className="sr-only">{canImg ? t('Attach pictures or files', '添加图片或文件') : t('Attach files', '添加文件')}</span></label>
         {onRecruit && <RecruitButton lead={agentTitle(b)} onClick={() => onRecruit('composer')} />}

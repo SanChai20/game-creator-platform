@@ -4919,6 +4919,7 @@
   "Longest a task may run (minutes, 1440 = 24 h)": "작업 최대 실행 시간(분, 1440 = 24시간)",
   "Last sign of work": "마지막 활동",
   "Wait until {names} finish starting, then send.": "{names}의 시작이 끝난 뒤 보내세요.",
+  "Wait until it finishes starting": "시작이 끝날 때까지 기다리세요",
   "Could not end this agent's earlier access. Try again in a minute.": "이 에이전트의 이전 접근 권한을 끝내지 못했습니다. 1분 후 다시 시도하세요.",
   "The machine is disconnected, but ending its agents' access has not finished. It is retried automatically: check again in a minute.": "이 컴퓨터는 연결이 끊겼지만 에이전트의 접근 권한 종료가 아직 끝나지 않았습니다. 자동으로 다시 시도합니다. 1분 후 확인하세요.",
   "Use whole numbers: tasks 1 to 50, redos 0 to 5, minutes 2 to 1440, consult questions 1 to 60.": "정수로 입력하세요: 작업 1~50, 재작업 0~5, 분 2~1440, 상담 1~60.",
