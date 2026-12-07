@@ -502,7 +502,7 @@ export async function pluginCli(argv, { say = console.log, home, fetchImpl = fet
     if (!id || !setting) { say('Usage: plugin setting <plugin> <setting>'); return 2; }
     const m = lp.all().find((x) => x.id === id && !x.error);
     if (!m) { say(`No plugin "${id}" on this computer. "plugin list" shows them.`); return 1; }
-    if (!m.secretSettings?.includes(setting)) { say(`"${setting}" is not a secret setting of ${id}. Its other settings are set in the workbench, under Plugins > Settings.`); return 1; }
+    if (!m.secretSettings?.includes(setting)) { say(`"${setting}" is not a secret setting of ${id}. Its other settings come from the plugin: ask an agent to change their defaults.`); return 1; }
     const v = await ask(`  Value of ${setting} for ${id} (empty removes it): `);
     lp.setSecretSetting(id, setting, v);
     say('  Kept on this computer only. Agents started from now on use it.');
@@ -788,14 +788,14 @@ export const PLUGIN_GUIDE = `How to write a HearthCade workbench plugin (the com
 
 ## 1. What a plugin is
 A plugin is one JSON file, hearthcade-plugin.json, that adds things to the HearthCade workbench: roles a team member can start from, team and board templates, limit presets, slash commands and where else they are offered (menus), guidance text for agents, colour themes (colours, corners, type size and density), a panel layout, settings the creator sets, tool servers (MCP), agents, check hooks, cards in the conversation, views in fixed places of the panels, and extension modules (JavaScript that listens to the team's events and adds tools, commands and views). Most of it is plain data the page shows; only tool servers with a "command", "agents", "hooks" and "extensions" run anything, and those run only on the creator's computer after the creator confirms them.
-The creator switches a plugin on or off (for the whole account, or off in one folder), and sets the settings it declares (settings, below). Make every entry useful as written, with defaults that work.
+The creator switches a plugin on or off (for the whole account, or off in one folder). There is no settings page and no catalog: the creator's plugins are the ones agents write for them, and to change one (a setting's value, how the panels are arranged, a theme's colours, a command) they ask an agent. Make every entry useful as written, with defaults that work.
 
 ## 2. How you write and hand one in
 1. Write it in this game folder, in ${DRAFTS.replace(/\\/g, '/')}/<id>/, with your own file tools. The manifest is <id>/hearthcade-plugin.json; files a command entry runs (a script, a server) go in the same folder and are named with "./" paths.
 2. Call plugin_validate with the id. It checks the draft exactly as installing it would and says what would be kept, what would be dropped and why. Fix everything it reports and validate again until it reports nothing you did not mean.
 3. Call plugin_propose with the id and one sentence on what it is for. The creator reads it on a card in the console: every permission, every address, the whole briefing, and each command it would run on their computer. They install it or turn it down.
 4. You hear their answer in a <plugin_report> with your next turn (or call plugin_status). Do not edit the draft after proposing: the console pins the folder's hash, and a changed folder cannot be installed (its commands would not run).
-5. To change an installed plugin: edit the draft, raise "version" (1.0.0 to 1.0.1), validate and propose again. The creator sees what changed.
+5. To change an installed plugin: edit the draft, raise "version" (1.0.0 to 1.0.1), validate and propose again. The creator sees what changed. When the creator asks you to change a setting or the layout, do it this way: change the setting's "default" (or the "layout", "themes", ...) in the plugin's own draft (or ~/.hearthcade/plugins/<id>/ copied into a draft when it was installed from this computer), raise the version and propose it. The official hearthcade-* plugins cannot be changed or replaced under their id: to arrange the panels another way, write a plugin of your own with a "layout" (and switch-off advice for the creator, who can turn an official plugin off).
 One proposal of yours may wait at a time. You cannot install, switch on, switch off or remove a plugin, and nothing you write can do it for you. Any agent in the folder may write one: the lead or a member.
 
 ### Development mode: try it while you write it
@@ -867,10 +867,10 @@ views (up to 10, permission "views") · shows in: the place named by "slot", lab
 menus (up to 30) · shows in: the place named by "slot", besides the / menu, for one of this plugin's commands:
   { "command": "why-failed", "slot": "task" }
   "task" a button in a task's open row ({{task.id}}, {{task.title}}, {{task.summary}}), "message" the ⋯ menu of an agent's message ({{message.text}}), "composer" a ⋯ menu in the message box's toolbar. Like the / menu, it only puts the prompt in the message box.
-layout (one) · shows in: how the panels are arranged, while the plugin is on; the creator's own arrangement (Plugins > Settings, kept in the account) always wins.
+layout (one) · shows in: how the panels are arranged, while the plugin is on. The creator changes it by asking an agent to change the plugin.
   { "rail": { "order": ["board", "team", "views"], "hidden": ["plan"], "collapsed": ["env"] }, "side": { "order": ["sessions", "agents"] } }
   rail: sections of the right rail, ${RAIL_NAMES}; "order" puts the named ones first in that order (the rest follow as they were), "hidden" hides them (plugins and MCP servers are not sections: they open from buttons at the bottom left; the right and left rails are left to plugins), "collapsed" starts them folded. side: groups of the left rail, ${SIDE_NAMES}. Unknown names are dropped. When several plugins on bring a layout, the first one installed counts.
-settings (up to 20) · shows in: Plugins > Settings, under the plugin's name; the creator sets them, and the values follow the account.
+settings (up to 20) · shows in: nothing on the page; each setting's "default" is its value (a secret one is set on each computer with the plugin command). To change a value, change the default and propose the new version.
   [{ "id": "grid", "type": "number", "title": { "en": "Grid size", "zh": "网格大小" }, "description": {…}, "default": 32, "min": 8, "max": 128 },
    { "id": "style", "type": "select", "title": {…}, "options": [{ "value": "pixel", "label": {…} }, { "value": "smooth", "label": {…} }], "default": "pixel" },
    { "id": "strict", "type": "toggle", "title": {…}, "default": false },

@@ -611,8 +611,9 @@ export const setAccountLayout = (layout: PluginLayout | null) => pluginCall<unkn
 export const setPluginSetting = (plugin: string, id: string, value: boolean | number | string | null) => pluginCall<unknown>('setting', { plugin, id, value });
 /** The panels' arrangement in a folder: the creator's own, else the first plugin's on here, else the site's. */
 export function usePanelLayout(place: string | null): PluginLayout {
-  const p = usePlugins(), from = usePluginContributions(place).layout;
-  return useMemo(() => layoutFor(from, p.prefs.layout || null), [from, p.prefs.layout]);
+  // the plugins' layout only (sanchai, 2026-12-07): to change it, the creator asks an agent to change the plugin
+  const from = usePluginContributions(place).layout;
+  return useMemo(() => layoutFor(from, null), [from]);
 }
 /** The creator's answer to the library's card on one computer (acp-bridge/library.mjs; bridge 2.21.0): install the
  *  plugin it downloaded, with the hash they were shown, or not. */
