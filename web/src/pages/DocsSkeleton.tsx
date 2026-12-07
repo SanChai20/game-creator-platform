@@ -1,5 +1,5 @@
 import { t } from '../lib';
-import { Badge, Icon } from '../ui';
+import { Badge } from '../ui';
 import { Skeleton, SkText } from '../ui/skeleton';
 import { ConnectChoice } from './Creators';
 
@@ -35,10 +35,6 @@ export function DocsSkeleton() {
   return (
     <Skeleton className="ap-docs">
       <nav aria-label={t('Docs', '文档')}>
-        <div className="hc-search">
-          <Icon kind="search" />
-          <input className="hc-input" type="search" placeholder={t('Search docs', '搜索文档')} aria-label={t('Search docs', '搜索文档')} disabled />
-        </div>
         <div className="ap-doc-links">
           {groups.map(({ cap, items }) => (
             <div key={cap}>
