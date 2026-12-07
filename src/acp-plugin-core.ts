@@ -106,7 +106,7 @@ export function featureOn(plugins: Plugin[], switches: Switch[], place: string |
   return carriers.some((p) => isOn(switches, p.id, null, place));
 }
 /** The feature each section of the right rail belongs to (null: the workbench's own, always there). */
-export const RAIL_OWNER: Record<string, Feature | null> = { board: 'team', team: 'team', plan: 'plan', env: null, views: null, sidelinks: null, mcp: 'mcp', plugins: null };
+export const RAIL_OWNER: Record<string, Feature | null> = { board: 'team', team: 'team', plan: 'plan', env: null, views: null, sidelinks: null };
 export function teamOnIn(plugins: Plugin[], switches: Switch[], place: string | null): boolean {
   return featureOn(plugins, switches, place, 'team');
 }
@@ -314,24 +314,24 @@ export function cleanSteps(raw: unknown): Record<string, string> | null {
 
 // ----- layout and settings (design 14.3) ---------------------------------------------------------------------------
 /** The sections of the right rail and the groups of the left one a layout may order, hide or fold. */
-export const RAIL_SECTIONS = ['board', 'team', 'plan', 'env', 'views', 'sidelinks', 'mcp', 'plugins'] as const;
+export const RAIL_SECTIONS = ['board', 'team', 'plan', 'env', 'views', 'sidelinks'] as const;
 export const SIDE_GROUPS = ['agents', 'sessions'] as const;
 export interface PluginLayout { rail: { order: string[]; hidden: string[]; collapsed: string[] }; side: { order: string[] } }
 const oneOf = (list: readonly string[], raw: unknown) => (Array.isArray(raw) ? [...new Set(raw.filter((x): x is string => typeof x === 'string' && list.includes(x)))] : []);
 export function cleanLayout(raw: unknown): PluginLayout | null {
   if (!isObj(raw)) return null;
   const r = isObj(raw.rail) ? raw.rail : {}, sd = isObj(raw.side) ? raw.side : {};
-  const out: PluginLayout = { rail: { order: oneOf(RAIL_SECTIONS, r.order), hidden: oneOf(RAIL_SECTIONS, r.hidden).filter((x) => x !== 'plugins'), collapsed: oneOf(RAIL_SECTIONS, r.collapsed) }, side: { order: oneOf(SIDE_GROUPS, sd.order) } };
+  const out: PluginLayout = { rail: { order: oneOf(RAIL_SECTIONS, r.order), hidden: oneOf(RAIL_SECTIONS, r.hidden), collapsed: oneOf(RAIL_SECTIONS, r.collapsed) }, side: { order: oneOf(SIDE_GROUPS, sd.order) } };
   return out.rail.order.length || out.rail.hidden.length || out.rail.collapsed.length || out.side.order.length ? out : null;
 }
-/** The layout in use in a place: the creator's own, else the first plugin's on here, else the site's. The
- *  Plugins section is never hidden: it is the way back. */
+/** The layout in use in a place: the creator's own, else the first plugin's on here, else the site's. Plugins and MCP
+ *  servers are not rail sections (they open from buttons at the bottom left), so the way back is never hidden. */
 export function layoutFor(fromPlugins: PluginLayout[], mine: PluginLayout | null): PluginLayout {
   // the creator's own arrangement is whole (the page saves all of it); else the first plugin's on here; else the site's
   const src = mine || fromPlugins[0] || null;
-  const order: string[] = src?.rail.order || [], side: string[] = src?.side.order || [];
+  const order: string[] = oneOf(RAIL_SECTIONS, src?.rail.order), side: string[] = src?.side.order || [];
   return {
-    rail: { order: [...order, ...RAIL_SECTIONS.filter((x) => !order.includes(x))], hidden: (src?.rail.hidden || []).filter((x) => x !== 'plugins'), collapsed: [...(src?.rail.collapsed || [])] },
+    rail: { order: [...order, ...RAIL_SECTIONS.filter((x) => !order.includes(x))], hidden: oneOf(RAIL_SECTIONS, src?.rail.hidden), collapsed: oneOf(RAIL_SECTIONS, src?.rail.collapsed) },
     side: { order: [...side, ...SIDE_GROUPS.filter((x) => !side.includes(x))] },
   };
 }

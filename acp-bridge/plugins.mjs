@@ -775,7 +775,7 @@ const COMMAND_EXAMPLE = `{
 }`;
 
 /** The right rail's sections and the left rail's groups a layout names (src/acp-plugin-core.ts RAIL_SECTIONS, SIDE_GROUPS). */
-export const RAIL_SECTIONS = { board: 'the studio board', team: 'team tasks', plan: 'the plan', env: 'Environment', views: 'plugin views (slot "rail")', sidelinks: 'side panel links (slot "side")', mcp: 'MCP servers', plugins: 'Plugins' };
+export const RAIL_SECTIONS = { board: 'the studio board', team: 'team tasks', plan: 'the plan', env: 'Environment', views: 'plugin views (slot "rail")', sidelinks: 'side panel links (slot "side")' };
 export const SIDE_GROUPS = { agents: 'the agents', sessions: 'the sessions' };
 const RAIL_NAMES = Object.entries(RAIL_SECTIONS).map(([k, v]) => `"${k}" ${v}`).join(', '), SIDE_NAMES = Object.entries(SIDE_GROUPS).map(([k, v]) => `"${k}" ${v}`).join(', ');
 /**
@@ -839,7 +839,7 @@ themes (up to 5) · shows in: the theme button at the bottom left of the workben
   { "id": "dusk", "name": {…}, "colors": { "accent": "#rrggbb", "canvas": …, "side": …, "nightAccent": …, "nightCanvas": …, "nightSide": … }, "steps": { "radius": "round", "fontSize": "default", "density": "compact" } }
   colors, as #rrggbb, day ones by day and night ones at night: "accent", "canvas", "side", "nightAccent", "nightCanvas", "nightSide", and for the panels "surface" (cards and panels), "sunk" (boxes inside them, inputs), "text", "text2" (secondary text), "nightSurface", "nightSunk", "nightText", "nightText2". A text colour is kept only with the surface colour it sits on, at a contrast of at least 4.5 (else it is dropped with a note). Text on the accent is white: keep a contrast of at least 4.5. No violet or purple accents.
   steps, each one of three fixed steps: "radius" sharp, default or round (corners); "fontSize" small, default or large; "density" compact, default or comfortable (row height). Nothing else: a theme sets no CSS, font or picture. A theme may bring colors, steps or both.
-mcpServers (up to 8) · shows in: MCP servers in the side rail, tagged with the plugin's name; agents get the tools.
+mcpServers (up to 8) · shows in: MCP servers (the button at the bottom left), tagged with the plugin's name; agents get the tools.
   Remote (permission "mcp:remote"): { "palette": { "url": "https://…", "type": "http", "headers": { "Authorization": "" } } }. https only; leave header values empty, the creator fills them in on their computer.
   Local (permission "mcp:local"): { "tests": { "command": "node", "args": ["./server.mjs"], "env": { "PORT": "0" } } }. Runs on the computer after confirmation.
 agents (up to 4, permission "agents:local") · shows in: adding an agent, tagged with the plugin's name.
@@ -868,8 +868,8 @@ menus (up to 30) · shows in: the place named by "slot", besides the / menu, for
   { "command": "why-failed", "slot": "task" }
   "task" a button in a task's open row ({{task.id}}, {{task.title}}, {{task.summary}}), "message" the ⋯ menu of an agent's message ({{message.text}}), "composer" a ⋯ menu in the message box's toolbar. Like the / menu, it only puts the prompt in the message box.
 layout (one) · shows in: how the panels are arranged, while the plugin is on; the creator's own arrangement (Plugins > Settings, kept in the account) always wins.
-  { "rail": { "order": ["board", "team", "views"], "hidden": ["mcp"], "collapsed": ["env"] }, "side": { "order": ["sessions", "agents"] } }
-  rail: sections of the right rail, ${RAIL_NAMES}; "order" puts the named ones first in that order (the rest follow as they were), "hidden" hides them (never "plugins"), "collapsed" starts them folded. side: groups of the left rail, ${SIDE_NAMES}. Unknown names are dropped. When several plugins on bring a layout, the first one installed counts.
+  { "rail": { "order": ["board", "team", "views"], "hidden": ["plan"], "collapsed": ["env"] }, "side": { "order": ["sessions", "agents"] } }
+  rail: sections of the right rail, ${RAIL_NAMES}; "order" puts the named ones first in that order (the rest follow as they were), "hidden" hides them (plugins and MCP servers are not sections: they open from buttons at the bottom left; the right and left rails are left to plugins), "collapsed" starts them folded. side: groups of the left rail, ${SIDE_NAMES}. Unknown names are dropped. When several plugins on bring a layout, the first one installed counts.
 settings (up to 20) · shows in: Plugins > Settings, under the plugin's name; the creator sets them, and the values follow the account.
   [{ "id": "grid", "type": "number", "title": { "en": "Grid size", "zh": "网格大小" }, "description": {…}, "default": 32, "min": 8, "max": 128 },
    { "id": "style", "type": "select", "title": {…}, "options": [{ "value": "pixel", "label": {…} }, { "value": "smooth", "label": {…} }], "default": "pixel" },

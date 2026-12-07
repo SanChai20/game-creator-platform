@@ -8,7 +8,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { getLang, locale, t, useApp } from '../lib';
-import { Badge, Button, Code, Icon, Input, Notice, RowMenu, SearchInput, Segmented, Select, Switch } from '../ui';
+import { Badge, Button, Code, Icon, type IconKind, Input, Notice, RowMenu, SearchInput, Segmented, Select, Switch } from '../ui';
 import { onTheme, setTheme as setDayNight, theme as dayNight } from '../ui/theme';
 import { ThemeSwitch } from '../prefs-ui';
 import BRIDGE_PKG from '../../../acp-bridge/package.json';
@@ -162,28 +162,53 @@ export function forPlace(plugins: Plugin[], place: string | null): Plugin[] {
   const dev = plugins.filter((p) => p.source === 'dev' && place !== null && p.devPlace === place);
   return plugins.filter((p) => (p.source === 'dev' ? dev.includes(p) : !dev.some((d) => d.id === p.id)));
 }
-/** The right rail's one line: how many plugins are on here, how many wait for the creator, and the way to manage them. */
-export function PluginsPanel({ place, onManage }: { place: string | null; onManage: () => void }) {
-  const { plugins: every, switches, proposals } = usePlugins(), plugins = forPlace(every, place);
-  const on = plugins.filter((p) => isOn(switches, p.id, null, place)).length;
+/**
+ * A button at the bottom left that opens a bubble growing up and toward the middle: where the workbench's own management
+ * lives (plugins, MCP servers), so the left and right rails stay the plugins' to arrange and stay in sight while the
+ * creator changes them. `badge`: a number on the button. `opensOn`: a "Go there" that opens it; any other one closes it.
+ */
+export function FootBubble({ icon, label, title, badge = 0, opensOn, className = '', children }: { icon: IconKind; label: string; title: string; badge?: number; opensOn?: GoTo; className?: string; children: ReactNode }) {
+  const btn = useRef<HTMLButtonElement>(null), pop = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ left: number; bottom: number; maxH: number } | null>(null);
+  const open = () => { const r = btn.current?.getBoundingClientRect(); if (r) setPos({ left: Math.max(8, Math.min(r.left, innerWidth - 568)), bottom: innerHeight - r.top + 8, maxH: Math.max(240, r.top - 24) }); };
+  const close = () => setPos(null);
+  useGoTo((to) => (to === opensOn ? open() : close()));
+  useEffect(() => {
+    if (!pos) return;
+    const inside = (el: EventTarget | null) => el instanceof Node && (!!pop.current?.contains(el) || !!btn.current?.contains(el) || (el instanceof Element && !!el.closest('.hc-menu-portal, [role="dialog"]:not(.wb-foot-pop), .toast, .toasts')));
+    const away = (e: Event) => { if (!inside(e.target)) close(); };
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape' && ![...document.querySelectorAll('[role="dialog"]')].some((d) => d !== pop.current)) { e.preventDefault(); close(); btn.current?.focus(); } };
+    document.addEventListener('mousedown', away); document.addEventListener('touchstart', away); addEventListener('keydown', key); addEventListener('resize', close, { once: true });
+    return () => { document.removeEventListener('mousedown', away); document.removeEventListener('touchstart', away); removeEventListener('keydown', key); removeEventListener('resize', close); };
+  }, [pos]);
+  return <>
+    <button ref={btn} type="button" className={`icon-btn wb-foot-btn ${className}`} aria-haspopup="dialog" aria-expanded={!!pos} onClick={() => (pos ? close() : open())} aria-label={label} title={title}>
+      <Icon kind={icon} />
+      {badge > 0 && <span className="wb-foot-btn-n" aria-hidden="true">{badge}</span>}
+    </button>
+    {pos && createPortal(
+      <div ref={pop} className="surface-float wb-foot-pop" role="dialog" aria-label={label} style={{ left: pos.left, bottom: pos.bottom, maxHeight: pos.maxH }}>
+        <div className="wb-foot-pop-h"><strong className="grow clip">{title}</strong><button type="button" className="icon-btn" onClick={() => { close(); btn.current?.focus(); }} aria-label={t('Close', '关闭')}><Icon kind="x" /></button></div>
+        <div className="wb-foot-pop-b">{children}</div>
+      </div>, document.fullscreenElement || document.body)}
+  </>;
+}
+
+/** The plugin button at the bottom left; the number on it counts the plugins waiting to be confirmed here. */
+export function PluginsButton({ place, folder, b }: { place: string | null; folder: string; b?: BridgeState }) {
+  const { proposals } = usePlugins();
   const waiting = proposals.filter((p) => p.status === 'pending' && (!place || p.place === place)).length;
-  return (
-    <section className="wb-panel wb-plg-panel">
-      <h3>
-        <span className="grow">{t('Plugins', '插件')} <span className="wb-plg-count">{t('{n} on', '{n} 个已启用', { n: on })}</span></span>
-        {waiting > 0 && <Badge tone="warn" dot={false}>{t('{n} to confirm', '{n} 待确认', { n: waiting })}</Badge>}
-        <Button size="sm" data-opens-panel onClick={onManage}>{t('Manage', '管理')}</Button>
-      </h3>
-    </section>
-  );
+  return <FootBubble icon="puzzle" className="wb-plg-btn" label={t('Plugins', '插件')} title={waiting ? t('Plugins: {n} to confirm', '插件：{n} 个待确认', { n: waiting }) : t('Plugins', '插件')} badge={waiting}>
+    <PluginManager place={place} folder={folder} b={b} />
+  </FootBubble>;
 }
 
 /**
- * The plugin page, in the side sheet, as in VS Code: it only switches plugins on and off. A search box, "Installed" and
+ * The plugin page, in the bubble from the bottom left, as in VS Code: it only switches plugins on and off. A search box, "Installed" and
  * "Catalog", and three groups (to confirm, on, off), a row each with one switch. What a plugin brings shows where it
  * works (design 12.3); a row opens a read-only detail. `place`: the folder of the agent it was opened from.
  */
-export function PluginManager({ place, folder, b }: { place: string | null; folder: string; member?: string | null; b?: BridgeState }) {
+export function PluginManager({ place, folder, b }: { place: string | null; folder: string; b?: BridgeState }) {
   const { toast } = useApp();
   const { plugins: every, switches, proposals, known } = usePlugins(), plugins = forPlace(every, place);
   const [tab, setTab] = useState<'installed' | 'catalog' | 'settings'>('installed'), [q, setQ] = useState('');
@@ -278,7 +303,7 @@ export function PluginManager({ place, folder, b }: { place: string | null; fold
 // ----- Plugins > Settings (design 14.3) --------------------------------------------------------------------------------
 const RAIL_LABEL = (): Record<string, string> => ({
   board: t('Studio board', '工作室看板'), team: t('Team tasks', '团队任务'), plan: t('Plan', '计划'), env: t('Environment', '环境'),
-  views: t('Plugin views', '插件视图'), sidelinks: t('Side panels', '侧边面板'), mcp: t('MCP servers', 'MCP 服务器'), plugins: t('Plugins', '插件'),
+  views: t('Plugin views', '插件视图'), sidelinks: t('Side panels', '侧边面板'), mcp: t('MCP servers', 'MCP 服务器'),
 });
 /**
  * How the panels are arranged, and the settings of the plugins on here. The arrangement is the creator's own once they
@@ -317,7 +342,7 @@ function PluginSettings({ place, q }: { place: string | null; q: string }) {
                 <Button size="sm" variant="ghost" iconOnly disabled={busy || i === 0} onClick={() => move(id, -1)} aria-label={t('Move {name} up', '上移 {name}', { name: labels[id] || id })}>↑</Button>
                 <Button size="sm" variant="ghost" iconOnly disabled={busy || i === shown.length - 1} onClick={() => move(id, 1)} aria-label={t('Move {name} down', '下移 {name}', { name: labels[id] || id })}>↓</Button>
                 <label className="row s fs-xs dim" title={t('Starts folded: only its heading shows', '默认折叠：只显示标题')}><input type="checkbox" checked={folded} disabled={busy || hidden} onChange={(e) => flag('collapsed', id, e.target.checked)} />{t('Folded', '折叠')}</label>
-                {id !== 'plugins' ? <Switch checked={!hidden} disabled={busy} onChange={(e) => flag('hidden', id, !e.target.checked)} aria-label={t('Show {name}', '显示 {name}', { name: labels[id] || id })} /> : <span className="fs-xs dim" title={t('Plugins always shows, so you can always get here.', '插件区始终显示，确保你总能回到这里。')}>{t('Always', '始终')}</span>}
+                <Switch checked={!hidden} disabled={busy} onChange={(e) => flag('hidden', id, !e.target.checked)} aria-label={t('Show {name}', '显示 {name}', { name: labels[id] || id })} />
               </div>
             );
           })}

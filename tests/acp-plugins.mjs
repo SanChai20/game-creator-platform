@@ -1369,10 +1369,10 @@ test('6g: a theme brings fixed colours and steps only; text that does not read o
   for (const k of [...P.THEME_COLORS, ...Object.keys(P.THEME_STEPS)]) assert.ok(L.PLUGIN_GUIDE.includes(`"${k}"`), `the guide does not list ${k}`);
 });
 
-test('6g: a layout names known sections only; the creator\'s own wins over the first plugin\'s; Plugins cannot be hidden', () => {
-  const r = P.cleanManifest(base6g({ layout: { rail: { order: ['views', 'nope', 'board', 'views'], hidden: ['mcp', 'plugins'], collapsed: ['env'] }, side: { order: ['sessions'] } } }));
+test('6g: a layout names known sections only; the creator\'s own wins over the first plugin\'s; plugins are not a rail section', () => {
+  const r = P.cleanManifest(base6g({ layout: { rail: { order: ['views', 'nope', 'board', 'views'], hidden: ['plan', 'plugins', 'mcp'], collapsed: ['env'] }, side: { order: ['sessions'] } } }));
   assert.ok(!('error' in r), 'a layout alone is a plugin');
-  assert.deepEqual(r.plugin.contributes.layout, { rail: { order: ['views', 'board'], hidden: ['mcp'], collapsed: ['env'] }, side: { order: ['sessions'] } });
+  assert.deepEqual(r.plugin.contributes.layout, { rail: { order: ['views', 'board'], hidden: ['plan'], collapsed: ['env'] }, side: { order: ['sessions'] } });
   assert.equal(r.plugin.permissions.length, 0, 'no permission');
   const bad = P.cleanManifest(base6g({ layout: { rail: { order: ['x'] } }, commands: [{ id: 'c', title: 'C', prompt: 'p' }] }));
   assert.equal(bad.plugin.contributes.layout, undefined); assert.ok(bad.notes.some((n) => /layout names no section/.test(n)));
@@ -1382,14 +1382,16 @@ test('6g: a layout names known sections only; the creator\'s own wins over the f
   let c = P.contributionsFor([r.plugin], [], 'f');
   assert.equal(c.layout.length, 1);
   const lay = P.layoutFor(c.layout, null);
-  assert.deepEqual(lay.rail.order, ['views', 'board', 'team', 'plan', 'env', 'sidelinks', 'mcp', 'plugins']);
+  assert.deepEqual(lay.rail.order, ['views', 'board', 'team', 'plan', 'env', 'sidelinks']);
+  // a layout saved before plugins left the rail still reads
+  assert.deepEqual(P.layoutFor([], { rail: { order: ['plugins', 'mcp', 'env'], hidden: ['plugins'], collapsed: [] }, side: { order: [] } }).rail.order.slice(0, 2), ['env', 'board']);
   assert.deepEqual(lay.side.order, ['sessions', 'agents']);
   assert.ok(P.cleanSwitch({ plugin: 'look', entry: 'layout', place: null, on: false }));
   c = P.contributionsFor([r.plugin], [{ plugin: 'look', entry: 'layout', place: 'f', on: false }], 'f');
   assert.equal(c.layout.length, 0, 'switched off in a folder');
-  const mine = P.cleanLayout({ rail: { order: ['mcp'], hidden: [], collapsed: [] }, side: { order: [] } });
+  const mine = P.cleanLayout({ rail: { order: ['env'], hidden: [], collapsed: [] }, side: { order: [] } });
   const both = P.layoutFor([r.plugin.contributes.layout], mine);
-  assert.deepEqual([both.rail.order[0], both.rail.hidden, both.side.order], ['mcp', [], ['agents', 'sessions']], 'the creator\'s own wins');
+  assert.deepEqual([both.rail.order[0], both.rail.hidden, both.side.order], ['env', [], ['agents', 'sessions']], 'the creator\'s own wins');
 });
 
 test('6g: settings are checked by type; a secret one is never kept by the hub; values follow the account and reach the agent\'s computer', async () => {
@@ -1429,7 +1431,7 @@ test('6g: settings are checked by type; a secret one is never kept by the hub; v
   const ap = P.agentPlugins([plugin], [], 'f', null, '', { look: { strict: true } });
   assert.deepEqual(ap.settings, { look: { grid: 8, style: 'smooth', strict: true, prefix: 'hc-' } }, 'defaults filled in; no secret one');
   // the layout follows the account; a bad one is refused; null hands it back
-  assert.equal((await say({ type: 'plugin', op: 'prefs', rid: 'l1', layout: { rail: { order: ['mcp'], hidden: ['plan'], collapsed: [] }, side: { order: ['sessions'] } } })).ok, true);
+  assert.equal((await say({ type: 'plugin', op: 'prefs', rid: 'l1', layout: { rail: { order: ['env'], hidden: ['plan'], collapsed: [] }, side: { order: ['sessions'] } } })).ok, true);
   assert.deepEqual(v2.sent.filter((m) => m.type === 'plugins').at(-1).prefs.layout.rail.hidden, ['plan']);
   assert.equal((await say({ type: 'plugin', op: 'prefs', rid: 'l2', layout: { rail: { order: ['<b>'] } } })).ok, false);
   assert.equal((await say({ type: 'plugin', op: 'prefs', rid: 'l3', layout: null })).ok, true);

@@ -11,7 +11,7 @@ export type IconKind =
   | 'flag' | 'gear' | 'chart' | 'file' | 'folder' | 'send' | 'refresh' | 'phone'
   | 'tv' | 'gift' | 'film' | 'ticket' | 'download' | 'lock' | 'star' | 'thumb'
   | 'thumbDown' | 'chat' | 'menu' | 'trophy' | 'key' | 'copy' | 'globe' | 'expand'
-  | 'pause' | 'share' | 'cal' | 'volume' | 'logout' | 'bolt' | 'eye' | 'tag';
+  | 'pause' | 'share' | 'cal' | 'volume' | 'logout' | 'bolt' | 'eye' | 'tag' | 'puzzle' | 'plug';
 
 const HOME = <path d="M4 10.5 12 4l8 6.5V20h-5v-6H9v6H4z" />;
 
@@ -80,6 +80,8 @@ const PATHS: Record<IconKind, ReactNode> = {
   pad: <><path d="M7 7h10a4 4 0 0 1 3.9 3.3l.9 5.2a2.2 2.2 0 0 1-3.7 2L15.8 15H8.2l-2.3 2.5a2.2 2.2 0 0 1-3.7-2l.9-5.2A4 4 0 0 1 7 7Z" /><path d="M7.5 10v3M6 11.5h3" /><circle cx="15.5" cy="10.5" r=".8" fill="currentColor" stroke="none" /><circle cx="17.2" cy="12.3" r=".8" fill="currentColor" stroke="none" /></>,
   link: <><path d="M10 14a3.8 3.8 0 0 0 5.4 0l3-3a3.8 3.8 0 0 0-5.4-5.4L11.5 7" /><path d="M14 10a3.8 3.8 0 0 0-5.4 0l-3 3a3.8 3.8 0 0 0 5.4 5.4l1.5-1.4" /></>,
   ship: <path d="M7 17 17 7M9 7h8v8" />,
+  plug: <path d="M9 3v5M15 3v5M7 8h10v3a5 5 0 0 1-10 0zM12 16v5" />,
+  puzzle: <path d="M5 8h3.5a2 2 0 1 1 4 0H16v3.5a2 2 0 1 1 0 4V19h-3.5a2 2 0 1 0-4 0H5v-3.5a2 2 0 1 0 0-4z" />,
 };
 
 export const Icon = ({ kind, className, size }: { kind: IconKind; className?: string; size?: number }) => (
