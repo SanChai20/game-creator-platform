@@ -17,9 +17,9 @@ import REGISTRY from '../workbench/registry.json';
 import { useFillWindow } from '../chromeless';
 import { LangPicker, ThemeSwitch } from '../prefs-ui';
 import { PreviewPane } from '../workbench/preview';
-import { McpEditor, McpPanel, useMcpSignInReturn } from '../workbench/mcp';
+import { McpButton, useMcpSignInReturn } from '../workbench/mcp';
 import { featureOn, RAIL_OWNER, teamOnIn } from '../../../src/acp-plugin-core';
-import { cardOf, fillCommand, PluginAgents, PluginCard, ProposalCard, PluginEnvRows, PluginManager, PluginsPanel, ThemeMenu, tx, useGoTo, usePluginMcp, RailViews, EnvViews, BoardViews, SideViewLinks, SideViewBody, sideViewTitle, StatusViews, putInComposer, useComposerFill, MessageMenu, ComposerMenu, type PluginViewDecl, usePluginRoles, usePluginTheme, type Preset } from '../workbench/plugins';
+import { cardOf, fillCommand, PluginAgents, PluginCard, ProposalCard, PluginEnvRows, PluginsButton, ThemeMenu, tx, useGoTo, usePluginMcp, RailViews, EnvViews, BoardViews, SideViewLinks, SideViewBody, sideViewTitle, StatusViews, putInComposer, useComposerFill, MessageMenu, ComposerMenu, type PluginViewDecl, usePluginRoles, usePluginTheme, type Preset } from '../workbench/plugins';
 import { startLine, TeamTemplates, usePrefs } from '../workbench/templates';
 import { useSiteUpdate } from '../workbench/fresh';
 import { RecruitButton, RecruitCard, RecruitEmptyRow, RecruitTab, RecruitWelcome, askRecruit, canRecruit, leadOf, recruitPrompt, recruitTipDone, updateHint, useBenchEvents, useRecruitAsks } from '../workbench/recruit';
@@ -801,7 +801,7 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
         </div>
         <div className="wb-foot wb-side-foot">
           <DevicesHint />
-          <div className="wb-prefs"><Link to="/console" className="btn btn-sm btn-ghost wb-side-btn wb-console-link">{t('Console', '控制台')}</Link><LangPicker short up portal /><ThemeMenu place={placeOf(b)} /></div>
+          <div className="wb-prefs"><Link to="/console" className="btn btn-sm btn-ghost wb-side-btn wb-console-link">{t('Console', '控制台')}</Link><LangPicker short up portal /><FootMcp b={b} /><PluginsButton place={placeOf(b)} folder={base(b.info.cwd || b.cwd || '')} b={b} /><ThemeMenu place={placeOf(b)} /></div>
         </div>
       </aside>
 
@@ -2240,13 +2240,18 @@ function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled, hold, recr
   );
 }
 
+/** The MCP button at the bottom left, while the MCP plugin is on in this agent's folder. */
+function FootMcp({ b }: { b: BridgeState }) {
+  const place = placeOf(b), on = useFeature(place, 'mcp'), plgMcp = usePluginMcp(place);
+  return on ? <McpButton b={b} plugins={plgMcp} /> : null;
+}
+
 // ----- the side rail: plan, files, agent ----------------------------------------------------------------------------
 function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm: ReturnType<typeof teamOf>; onClose: () => void }) {
   const entries = (s && b.transcripts.get(s.sessionId)) || EMPTY;
   const { plan, planStale } = useMemo(() => folded(entries), [entries, entries.length, transcriptRev(entries)]);
   const loading = isRestoring(b, s);
-  const [mcpOpen, setMcpOpen] = useState(false), [plgOpen, setPlgOpen] = useState(false);
-  const place = placeOf(b), plgMcp = usePluginMcp(place), env = useRef<HTMLElement>(null), mcpOn = useFeature(place, 'mcp');
+  const place = placeOf(b), env = useRef<HTMLElement>(null);
   // plugin views (design 12.4): fetched from this agent's computer; "task" views again when the team's tasks change
   const [sideView, setSideView] = useState<PluginViewDecl | null>(null);
   // the sections in the order the layout gives (plugins 6g), hidden or folded as it says; a fold the creator clicks here
@@ -2261,16 +2266,13 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
     return <div key={id} className={`wb-rail-slot foldable${folded ? ' folded' : ''}`} data-rail={id} style={{ order: lay.rail.order.indexOf(id) }} hidden={lay.rail.hidden.includes(id) || undefined} onClick={click}>{node || null}</div>;
   };
   const rev = tm ? tm.team.tasks.map((x) => x.id + ':' + x.status).join(',') : '';
-  // a plugin's detail asks for the place its feature shows: the MCP list, or this environment
+  // a plugin's detail asks for the place its feature shows: this environment (the MCP list is its own bubble)
   useGoTo((to) => {
-    if (to === 'mcp') { setPlgOpen(false); setMcpOpen(true); }
-    if (to === 'env') { setPlgOpen(false); env.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); env.current?.classList.add('wb-flash'); setTimeout(() => env.current?.classList.remove('wb-flash'), 1200); }
+    if (to === 'env') { env.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); env.current?.classList.add('wb-flash'); setTimeout(() => env.current?.classList.remove('wb-flash'), 1200); }
   });
   return (
     <>
-    {mcpOpen && mcpOn && <SidePanel title={t('MCP servers of {agent}', '{agent} 的 MCP 服务器', { agent: agentTitle(b) })} onClose={() => setMcpOpen(false)}><McpEditor b={b} /></SidePanel>}
     {sideView && <SidePanel title={sideViewTitle(sideView)} onClose={() => setSideView(null)}><SideViewBody b={b.info.id} v={sideView} rev={rev} onAction={putInComposer} /></SidePanel>}
-    {plgOpen && <SidePanel title={t('Plugins', '插件')} onClose={() => setPlgOpen(false)}><PluginManager place={placeOf(b)} folder={base(b.info.cwd || b.cwd || '')} member={tm?.me.key ?? null} b={b} /></SidePanel>}
     <div className="wb-rail-h wb-head"><span className="wb-side-t">{t('This session', '本会话')}</span><button className="wb-tog on" onClick={onClose} title={t('Hide plan, files and agent', '隐藏计划、文件与智能体')} aria-label={t('Hide plan, files and agent', '隐藏计划、文件与智能体')}><PanelIcon side="right" /></button></div>
     <div className="stack wb-rail-in">
       {slot('board', tm && <StudioBoardPanel team={tm.team} extra={<BoardViews b={b.info.id} place={place} rev={rev} onAction={putInComposer} />} />)}
@@ -2291,9 +2293,7 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
         {(b.status === 'exited' || b.status === 'failed') && <div><Button size="sm" onClick={() => restart(b.info.id, true)}>{t('Retry', '重试')}</Button></div>}
       </section>)}
       {slot('views', <RailViews b={b.info.id} place={place} rev={rev} onAction={putInComposer} />)}
-      {slot('sidelinks', <SideViewLinks place={place} onOpen={(v) => { setPlgOpen(false); setMcpOpen(false); setSideView(v); }} />)}
-      {slot('mcp', <McpPanel b={b} plugins={plgMcp} onManage={() => setMcpOpen((o) => !o)} />)}
-      {slot('plugins', <PluginsPanel place={place} onManage={() => { setMcpOpen(false); setPlgOpen((o) => !o); }} />)}
+      {slot('sidelinks', <SideViewLinks place={place} onOpen={(v) => setSideView(v)} />)}
     </div>
     <div className="wb-foot wb-rail-foot">
       <StatusDot b={b} />

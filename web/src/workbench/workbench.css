@@ -1139,8 +1139,6 @@ html[data-workbench="1"] .wb-pv-btn[aria-pressed="false"]:not(:hover, :focus-vis
 .wb-plg-row .wb-plg-more:not(.on) { opacity: 0; }
 .wb-plg-row:hover .wb-plg-more, .wb-plg-row:focus-within .wb-plg-more { opacity: 1; }
 @media (hover: none) { .wb-plg-row .wb-plg-more:not(.on) { opacity: 1; } }
-.wb-plg-count { color: var(--text-3); font-weight: 400; margin-left: 4px; }
-.wb-plg-panel h3 { display: flex; align-items: center; gap: 8px; }
 .wb-plg-empty, .wb-plg-foot { padding: 4px 8px; }
 .wb-plg-back { justify-self: start; display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; margin-left: -6px; font-size: var(--wb-fs-s); color: var(--text-2); }
 .wb-plg-dh { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -1308,3 +1306,16 @@ html[data-theme="night"] .wb.pt-text2-n { --text-2: var(--pt-text2-n); --text-3:
 .wb-plg-field + .wb-plg-field { border-top: 1px solid var(--line); }
 .wb-plg-field .wb-plg-row-s { grid-column: 1 / -1; white-space: normal; }
 .wb-plg-field input[type="text"], .wb-plg-field input[type="number"], .wb-plg-field select { width: 150px; max-width: 100%; }
+
+/* ----- the buttons at the bottom left and their bubbles (FootBubble: plugins, MCP servers): a bubble grows up and toward
+   the middle, so the rails stay in sight. The box is .surface-float; here only place and size. */
+.wb-foot-btn { position: relative; }
+.wb-foot-btn-n { position: absolute; top: -2px; right: -3px; min-width: 15px; height: 15px; padding: 0 4px; border-radius: 999px; background: var(--accent); color: var(--on-accent, #fff); font-size: 10px; font-weight: 600; line-height: 15px; text-align: center; }
+.wb-foot-pop { position: fixed; z-index: calc(var(--z-modal, 50) - 1); width: min(560px, calc(100vw - 16px)); display: flex; flex-direction: column; overflow: hidden; transform-origin: bottom left; }
+.wb-foot-pop-h { display: flex; align-items: center; gap: 8px; padding: 10px 10px 4px 16px; font-size: 14px; }
+.wb-foot-pop-h .icon-btn { width: 28px; height: 28px; }
+.wb-foot-pop-b { overflow: auto; padding: 4px 16px 16px; min-height: 0; }
+/* the bottom left holds the language, MCP, plugin and theme buttons: a little smaller there, so all of them fit */
+html[data-workbench="1"] .wb-side-foot .wb-prefs { gap: 0; flex-shrink: 0; }
+html[data-workbench="1"] .wb-side-foot .wb-prefs .icon-btn { width: 32px; height: 32px; }
+html[data-workbench="1"] .wb-side-foot .wb-prefs .lang { padding: 0 6px; }

@@ -7,6 +7,7 @@
 import { useEffect, useState } from 'react';
 import { t, useApp } from '../lib';
 import { Badge, Button, Code, Notice, Segmented, Switch } from '../ui';
+import { FootBubble } from './plugins';
 import { agentTitle, mcpOp, type BridgeState, type Conn, type McpServer } from './store';
 
 const older = (v: string | undefined, than: string) => { const a = String(v || '0').split('.').map(Number), b = than.split('.').map(Number); for (let i = 0; i < 3; i++) if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) < (b[i] || 0); return false; };
@@ -22,16 +23,19 @@ const SAMPLE = `{
   }
 }`;
 
-/** The servers this agent's new sessions get, in the right panel, with the way to the full list. */
-export function McpPanel({ b, onManage, plugins = [] }: { b: BridgeState; onManage: () => void; plugins?: { name: string; plugin: string }[] }) {
+/**
+ * The MCP button at the bottom left: the servers this agent's new sessions get, and the full list, in a bubble that grows
+ * toward the middle (the rails are left to plugins). A plugin's "Go there" for its tool servers opens it.
+ */
+export function McpButton({ b, plugins = [] }: { b: BridgeState; plugins?: { name: string; plugin: string }[] }) {
   const own = (b.mcpServers?.servers || []).filter((s) => s.on && s.usable && (s.auth !== 'oauth' || s.signedIn));
   const names = [...(b.mcp ? ['HearthCade'] : []), ...own.map((s) => s.name)];
   const fromPlugins = plugins.filter((x) => !names.includes(x.name));
   return (
-    <section className="wb-panel wb-mcp-panel">
-      <h3><span className="grow">{t('MCP servers', 'MCP 服务器')}</span><Button size="sm" data-opens-panel onClick={onManage}>{t('Manage', '管理')}</Button></h3>
-      <p className="small dim wb-mcp-names">{names.length || fromPlugins.length ? <>{names.join(' · ')}{fromPlugins.map((x, i) => <span key={x.plugin + x.name}>{names.length || i ? ' · ' : ''}{x.name} <span className="wb-tag">{x.plugin}</span></span>)}</> : t('None', '无')}</p>
-    </section>
+    <FootBubble icon="plug" className="wb-mcp-btn" opensOn="mcp" label={t('MCP servers', 'MCP 服务器')} title={t('MCP servers of {agent}', '{agent} 的 MCP 服务器', { agent: agentTitle(b) })}>
+      {fromPlugins.length > 0 && <p className="small dim wb-mcp-names">{t('From plugins:', '来自插件：')} {fromPlugins.map((x, i) => <span key={x.plugin + x.name}>{i ? ' · ' : ''}{x.name} <span className="wb-tag">{x.plugin}</span></span>)}</p>}
+      <McpEditor b={b} />
+    </FootBubble>
   );
 }
 
@@ -81,7 +85,7 @@ export function useMcpSignInReturn(conn: Conn, bridges: BridgeState[]) {
 type Draft = { was: string | null; name: string; type: 'http' | 'sse'; url: string; auth: 'headers' | 'oauth'; headers: { name: string; value: string; kept: boolean }[]; scope: 'agent' | 'all' };
 const blank = (can: { http?: boolean; sse?: boolean }): Draft => ({ was: null, name: '', type: can.http || !can.sse ? 'http' : 'sse', url: '', auth: 'headers', headers: [], scope: 'agent' });
 
-/** The full list for one agent, in the side sheet. */
+/** The full list for one agent, in the MCP bubble. */
 export function McpEditor({ b }: { b: BridgeState }) {
   const { toast } = useApp();
   const v = b.mcpServers, id = b.info.id, agent = agentTitle(b);

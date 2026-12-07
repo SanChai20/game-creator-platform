@@ -5396,5 +5396,7 @@
   "The agent's plan": "智慧體的計畫",
   "The Plan section in the side panel and the plan bar above the conversation.": "側邊面板裡的「計畫」區塊和對話上方的計畫條。",
   "Lets you manage each agent's MCP servers from the workbench: the MCP servers section in the side panel, the server list and editor, and signing in to servers. Off for a folder or your account, agents there get no servers from the workbench's list; what an agent is set up with on its own computer still applies.": "在工作台裡管理每個智慧體的 MCP 伺服器：側邊面板裡的「MCP 伺服器」區塊、伺服器列表和編輯器，以及登入伺服器。對某個資料夾或整個帳戶關閉後，那裡的智慧體不會從工作台的列表拿到伺服器，智慧體在自己電腦上的設定照常生效。",
-  "The MCP servers section, the server list and editor, and the servers agents get from it.": "「MCP 伺服器」區塊、伺服器列表和編輯器，以及智慧體從中拿到的伺服器。"
+  "The MCP servers section, the server list and editor, and the servers agents get from it.": "「MCP 伺服器」區塊、伺服器列表和編輯器，以及智慧體從中拿到的伺服器。",
+  "Plugins: {n} to confirm": "外掛：{n} 個待確認",
+  "From plugins:": "來自外掛："
 }
