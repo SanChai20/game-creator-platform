@@ -8,7 +8,7 @@ for await (const chunk of process.stdin) input += chunk;
 let event = {};
 try { event = JSON.parse(input || '{}'); } catch { /* the folder is enough */ }
 const folder = process.env.HEARTHCADE_FOLDER || event.folder || process.cwd();
-const r = runTests(folder);
+const r = runTests(folder, 170, 'the check on submit');
 const task = event.task?.title ? `Task "${event.task.title}": ` : '';
 console.log(task + r.text);
 process.exit(r.ok ? 0 : 1);

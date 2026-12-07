@@ -37,6 +37,7 @@ import { TeamAgent, TEAM_SERVER, TEAM_TOOL_NAMES } from './team.mjs';
 import { RESERVED as MCP_RESERVED } from './mcp.mjs';
 import { noteSeen } from './available.mjs';
 import { runChecks } from './plugins.mjs';
+import { callTool, cardOfResult } from './views.mjs';
 
 export const INIT_TIMEOUT = 60 * 60_000;
 /** While starting, no new bytes and no output for this long: the console says it looks stuck and offers Retry. */
@@ -597,6 +598,7 @@ export class BridgeCore {
       // the creator is looking at this session: as the lead, reports wake it there (Task 1.4)
       case 'focus_session': this.team?.focusSession(String(m.sessionId || '')); return;
       case 'mcp': return this.mcpOp(m, from);
+      case 'plugin_view': return this.pluginView(m, from);
     }
   }
 
@@ -605,7 +607,8 @@ export class BridgeCore {
   setPluginState(x) {
     const off = Array.isArray(x?.off) ? x.off.filter((k) => typeof k === 'string' && k.length < 200).slice(0, 200) : [];
     const remote = Array.isArray(x?.remote) ? x.remote.filter((r) => r && typeof r === 'object').slice(0, 16) : [];
-    this.pluginState = { off, remote };
+    const views = Array.isArray(x?.views) ? x.views.filter((v) => v && typeof v.plugin === 'string' && typeof v.id === 'string' && typeof v.tool === 'string').slice(0, 40) : [];
+    this.pluginState = { off, remote, views };
   }
   /** Tells the hub which plugins this computer has and which of their commands were confirmed here: no command leaves. */
   /** The plugins' check hooks for an event, with what is switched off for this agent (plugins.mjs runChecks). */
@@ -614,6 +617,28 @@ export class BridgeCore {
   sendPlugins() {
     if (!this.plugins) return;
     try { this.send({ type: 'plugins_local', plugins: this.plugins.report() }); } catch (e) { this.log('bridge', `The plugins of this computer could not be read: ${e?.message || e}`); }
+  }
+
+  /**
+   * A page asks for a plugin view (views.mjs): by plugin and view id only. The tool is the one the hub listed for that
+   * view (switched on here); it is called on one of the plugin's own servers, as agents get them. One call at a time
+   * per view, and a view asked again within 10 s gets the last answer.
+   */
+  async pluginView(m, from) {
+    const reply = (ok, more) => this.send({ type: 'plugin_view_result', to: from, id: m.id ?? null, ok, ...more });
+    const v = (this.pluginState.views || []).find((x) => x.plugin === m.plugin && x.id === m.view);
+    if (!v || !this.plugins) return reply(false, { error: 'This view is not on here.' });
+    const key = `${v.plugin}.${v.id}`, now = Date.now();
+    this.viewCache ??= new Map();
+    const hit = this.viewCache.get(key);
+    if (hit && (hit.pending || now - hit.at < 10_000) && !m.force) { try { return reply(true, { card: (await hit.pending) ?? hit.card }); } catch (e) { return reply(false, { error: String(e?.message || e).slice(0, 300) }); } }
+    const [server, tool] = v.tool.split('.');
+    const spec = this.plugins.viewServer(v.plugin, server, this.pluginState);
+    if (!spec) return reply(false, { error: 'Its tool server is not on this computer, or not confirmed here yet.' });
+    const pending = callTool(spec.url ? spec : { ...spec, env: [...(spec.env || []), { name: 'HEARTHCADE_FOLDER', value: String(this.cwd || '') }] }, tool, {}).then((r) => cardOfResult(r, ''));
+    this.viewCache.set(key, { pending, at: now });
+    try { const card = await pending; this.viewCache.set(key, { card, at: Date.now() }); reply(true, { card }); }
+    catch (e) { this.viewCache.delete(key); reply(false, { error: String(e?.message || e).slice(0, 300) }); }
   }
 
   // ----- the creator's own MCP servers (mcp.mjs) ----------------------------------------------------------------------

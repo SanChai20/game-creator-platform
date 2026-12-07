@@ -18,7 +18,8 @@ import { addDecision, cleanLimits, cleanLine, cleanScopes, cleanText, setContrac
 import { cleanTemplate, type TeamTemplate } from './acp-templates';
 import type { KeyStore } from './acp-store';
 import {
-  cleanSwitch, cleanColors, setSwitch, txt, PERMISSIONS, TXT_LANGS, BUILTIN_PREFIX, THEME_TOKENS, MAX_BRIEFING, MAX_SWITCHES, templateEntry,
+  cleanSwitch, cleanColors, setSwitch, txt, PERMISSIONS, TXT_LANGS, BUILTIN_PREFIX, THEME_TOKENS, MAX_BRIEFING, MAX_SWITCHES, templateEntry, VIEW_SLOTS, MENU_SLOTS, VIEWS_PER_SLOT, VIEW_MIN_REFRESH,
+  type ViewSlot, type MenuSlot,
   type Permission, type PendingEntry, type Plugin, type PluginBoard, type PluginBriefing, type PluginCommand, type PluginContributes, type PluginLimits, type PluginRole, type PluginTemplate, type Switch, type Txt, type Checked, type From, type ManifestDiff,
 } from './acp-plugin-core';
 export * from './acp-plugin-core';
@@ -37,7 +38,7 @@ const ENTRY_ID = /^[a-z0-9](?:[a-z0-9_-]{0,38}[a-z0-9])?$/;
 const SEMVER = /^\d{1,6}\.\d{1,6}\.\d{1,6}(?:-[0-9A-Za-z.-]{1,40})?(?:\+[0-9A-Za-z.-]{1,40})?$/;
 
 /** How many of each kind one plugin may bring. */
-export const LIMITS = { roles: 20, teamTemplates: 10, boardTemplates: 10, limitPresets: 5, commands: 30, themes: 5, mcpServers: 8, agents: 4, hooks: 10, cards: 10 } as const;
+export const LIMITS = { roles: 20, teamTemplates: 10, boardTemplates: 10, limitPresets: 5, commands: 30, themes: 5, mcpServers: 8, agents: 4, hooks: 10, cards: 10, views: 10, menus: 30 } as const;
 export const MAX_PROMPT = 4000, MAX_CRITERIA = 12, MAX_CRITERION = 300;
 
 
@@ -74,7 +75,7 @@ function entries(raw: unknown): [string | null, any][] {
   return [];
 }
 
-export const KNOWN = ['roles', 'teamTemplates', 'boardTemplates', 'limitPresets', 'commands', 'briefing', 'themes', 'mcpServers', 'agents', 'hooks', 'cards'] as const;
+export const KNOWN = ['roles', 'teamTemplates', 'boardTemplates', 'limitPresets', 'commands', 'briefing', 'themes', 'mcpServers', 'agents', 'hooks', 'cards', 'views', 'menus'] as const;
 
 /**
  * A manifest as a page sent it: checked and trimmed to what the hub may keep (data only). Refused whole (a Fail) when it
@@ -171,6 +172,15 @@ export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 
       if (!prompt) { notes.push(`Command "${eid}" has no prompt and was left out.`); continue; }
       commands.push({ id: eid, title: cleanTxt(x.title, 60) || { en: eid }, description: cleanTxt(x.description, 160), prompt });
     } }
+  // menus: a command of this plugin offered in another place too (the / menu always has it)
+  { let n = 0;
+    for (const x of Array.isArray(c.menus) ? c.menus : []) {
+      if (!isObj(x)) continue;
+      const cmd = commands.find((y) => y.id === x.command), slot = (MENU_SLOTS as readonly string[]).includes(x.slot) ? x.slot as MenuSlot : null;
+      if (!cmd || !slot) { notes.push(`A menu entry was left out: it must name one of this plugin's commands and a place (${MENU_SLOTS.join(', ')}).`); continue; }
+      if (++n > LIMITS.menus) { notes.push(`Only the first ${LIMITS.menus} menu entries are kept.`); break; }
+      if (!cmd.slots?.includes(slot)) cmd.slots = [...(cmd.slots || []), slot];
+    } }
   let briefing: PluginBriefing | null = null;
   if (c.briefing !== undefined) {
     const b = isObj(c.briefing) && (c.briefing.text !== undefined) ? c.briefing : { text: c.briefing };
@@ -223,6 +233,22 @@ export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 
       if (!tool || !pending.some((p) => p.kind === 'mcpServers' && p.name === tool.split('.')[0])) { notes.push(`Card "${eid}" does not name a tool of this plugin ("<server>.<tool>") and was left out.`); continue; }
       pending.push({ kind: 'cards', name: eid, tier: 4, tool, sig: sig([x.tool]) });
     } }
+  { const take = ids('views', LIMITS.views), per = new Map<string, number>();
+    for (const [, x] of entries(c.views)) {
+      if (!isObj(x)) continue;
+      const eid = take(x.id); if (!eid) continue;
+      const e = need('views', 'views of its own on the workbench\'s panels'); if (e) return e;
+      const slot = (VIEW_SLOTS as readonly string[]).includes(x.slot) ? x.slot as ViewSlot : null;
+      if (!slot) { notes.push(`View "${eid}" has no place the workbench has (${VIEW_SLOTS.join(', ')}) and was left out.`); continue; }
+      if ((per.get(slot) || 0) >= VIEWS_PER_SLOT) { notes.push(`Only ${VIEWS_PER_SLOT} views of a plugin go in one place ("${slot}"): "${eid}" was left out.`); continue; }
+      // like a card, a view draws a tool of the plugin's own: "<its server>.<tool>"
+      const tool = typeof x.tool === 'string' && /^[a-z0-9][a-z0-9_-]{0,39}\.[A-Za-z0-9_-]{1,64}$/.test(x.tool) ? x.tool : null;
+      if (!tool || !pending.some((p) => p.kind === 'mcpServers' && p.name === tool.split('.')[0])) { notes.push(`View "${eid}" does not name a tool of this plugin ("<server>.<tool>") and was left out.`); continue; }
+      const r = x.refresh, refresh: 'manual' | 'task' | number = r === 'task' ? 'task' : typeof r === 'number' && Number.isFinite(r) ? Math.min(3600, Math.max(VIEW_MIN_REFRESH, Math.round(r))) : 'manual';
+      const names = isObj(x.title) ? cleanTxt(x.title, 40) : null;
+      per.set(slot, (per.get(slot) || 0) + 1);
+      pending.push({ kind: 'views', name: eid, tier: 4, slot, on: slot, tool, refresh, title: cleanLine(typeof x.title === 'string' ? x.title : (x.title?.en || x.title?.zh || eid), 40) || eid, ...(names ? { names } : {}), sig: sig([x.tool, slot, refresh]) });
+    } }
   { const take = ids('themes', LIMITS.themes);
     for (const [, x] of entries(c.themes)) {
       if (!isObj(x)) continue;
@@ -257,6 +283,7 @@ function used(p: Permission, c: PluginContributes, pending: PendingEntry[]): boo
     case 'agents:local': return pending.some((x) => x.kind === 'agents');
     case 'hooks:local': return pending.some((x) => x.kind === 'hooks');
     case 'cards': return pending.some((x) => x.kind === 'cards');
+    case 'views': return pending.some((x) => x.kind === 'views');
   }
 }
 

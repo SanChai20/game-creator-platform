@@ -91,6 +91,28 @@ An example manifest is in `tests/acp-plugins.mjs` (`manifest()`).
   installs them in a computer's terminal). `tests/acp-plugins.mjs` checks every listed manifest installs cleanly and
   brings no command. To list a plugin, open a pull request that adds it.
 
+## Phase 6b: views and menus, the panels' plugin slots (live, bridge 2.17.0)
+
+The workbench keeps fixed places in its panels that plugins can fill, as VS Code keeps view containers and menus. The
+page draws everything there with its own components; a plugin never brings HTML, script or style.
+
+- **`views`** (permission `views`, up to 10, 2 per slot per plugin): `{ id, title, slot, tool, refresh }`. Slots:
+  `rail` (a section of the right rail), `env` (a line of Environment), `board` (a section of the studio board), `side`
+  (a line of the right rail that opens a side panel), `status` (a short item in the rail's status bar). The content is
+  what `tool`, one of the plugin's own tool servers (`<server>.<tool>`), returns: the card vocabulary of phase 3
+  (`_meta.hearthcade.card`, cleaned by `cleanCard`), or its text. The page asks the agent's computer by plugin and view
+  id only (`plugin_view`); the hub lists which tool that is for each agent (`agentPlugins(...).views`), and the bridge
+  (`acp-bridge/views.mjs`) calls it on the server as agents get it: a command this computer confirmed, or an https
+  address with the header values kept on this computer. `refresh`: `manual`, `task` (when the team's tasks change) or
+  seconds, at least 30. One call per view at a time, answers reused for 10 s, 20 s per call.
+- **`menus`** (up to 30): `{ command, slot }` offers one of the plugin's commands in another place too: `task` (a
+  button in a task's open row: `{{task.id}}`, `{{task.title}}`, `{{task.summary}}`), `message` (the ⋯ menu of an
+  agent's message: `{{message.text}}`), `composer` (a ⋯ menu in the message box's toolbar). Like the / menu, it only
+  puts text in the message box.
+
+`plugins/examples/test-on-submit` 1.1.0 shows both: its `test_status` tool feeds a rail section and a status item with
+the last test run, and its `why-failed` command is offered in each task's row.
+
 ## Not yet: a plugin's own side panel (design note)
 
 A plugin that needs its own interface would get a side panel: an iframe served from a separate origin (as games are),

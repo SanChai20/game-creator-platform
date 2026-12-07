@@ -5290,5 +5290,20 @@
   "Copy the command": "コマンドをコピー",
   "Theme: {name}": "テーマ：{name}",
   "Default colours": "既定の配色",
-  "Checks and hooks": "チェックとフック"
+  "Checks and hooks": "チェックとフック",
+  "Shows views of its own on the workbench's panels": "ワークベンチのパネルに独自のビューを表示します",
+  "Right rail": "右サイドバー",
+  "Side panel": "サイドパネル",
+  "Status bar": "ステータスバー",
+  "Task menu": "タスクメニュー",
+  "Message menu": "メッセージメニュー",
+  "Message box toolbar": "入力欄のツールバー",
+  "Views": "ビュー",
+  "The panel named on each view": "各ビューに書かれたパネル",
+  "Refresh {name}": "{name} を更新",
+  "Refresh": "更新",
+  "Nothing to show yet.": "まだ表示する内容はありません。",
+  "Unavailable": "利用できません",
+  "Plugin commands for this message": "このメッセージのプラグインコマンド",
+  "Plugin commands": "プラグインコマンド"
 }

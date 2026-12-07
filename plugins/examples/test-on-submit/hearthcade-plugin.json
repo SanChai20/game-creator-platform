@@ -3,17 +3,77 @@
   "v": 1,
   "id": "test-on-submit",
   "name": "Test on submit",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "HearthCade",
   "homepage": "https://hearthcade.com",
-  "description": "Runs the game's own tests (npm test) whenever a team member hands a task in, and gives agents a run_tests tool. An example of a plugin that runs commands: install it with \"plugin add\" and confirm it in the terminal.",
-  "permissions": ["hooks:local", "mcp:local"],
+  "description": "Runs the game's own tests (npm test) whenever a team member hands a task in, gives agents a run_tests tool, and shows the last run in the workbench's right rail and status bar. An example of a plugin that runs commands: install it with \"plugin add\" and confirm it in the terminal.",
+  "permissions": [
+    "hooks:local",
+    "mcp:local",
+    "views"
+  ],
   "contributes": {
     "hooks": [
-      { "id": "run-tests", "on": "task.submitted", "kind": "check", "command": "node", "args": ["./run-tests.mjs"], "timeoutSec": 180 }
+      {
+        "id": "run-tests",
+        "on": "task.submitted",
+        "kind": "check",
+        "command": "node",
+        "args": [
+          "./run-tests.mjs"
+        ],
+        "timeoutSec": 180
+      }
     ],
     "mcpServers": {
-      "tests": { "command": "node", "args": ["./server.mjs"] }
-    }
+      "tests": {
+        "command": "node",
+        "args": [
+          "./server.mjs"
+        ]
+      }
+    },
+    "views": [
+      {
+        "id": "tests",
+        "title": {
+          "en": "Tests",
+          "zh": "测试"
+        },
+        "slot": "rail",
+        "tool": "tests.test_status",
+        "refresh": "task"
+      },
+      {
+        "id": "tests-status",
+        "title": {
+          "en": "Tests",
+          "zh": "测试"
+        },
+        "slot": "status",
+        "tool": "tests.test_status",
+        "refresh": 60
+      }
+    ],
+    "commands": [
+      {
+        "id": "why-failed",
+        "title": {
+          "en": "Why did the tests fail?",
+          "zh": "测试为什么失败？"
+        },
+        "description": {
+          "en": "Ask about a task's failing tests",
+          "zh": "询问某个任务的测试失败原因"
+        },
+        "prompt": "Run run_tests and explain why the tests fail after task {{task.id}} ({{task.title}}). Fix it if it is small."
+      }
+    ],
+    "menus": [
+      {
+        "command": "why-failed",
+        "slot": "task"
+      }
+    ]
   }
 }

@@ -5289,5 +5289,20 @@
   "Copy the command": "Copiar el comando",
   "Theme: {name}": "Tema: {name}",
   "Default colours": "Colores predeterminados",
-  "Checks and hooks": "Comprobaciones y hooks"
+  "Checks and hooks": "Comprobaciones y hooks",
+  "Shows views of its own on the workbench's panels": "Muestra sus propias vistas en los paneles del banco de trabajo",
+  "Right rail": "Barra derecha",
+  "Side panel": "Panel lateral",
+  "Status bar": "Barra de estado",
+  "Task menu": "Menú de tarea",
+  "Message menu": "Menú de mensaje",
+  "Message box toolbar": "Barra del cuadro de mensaje",
+  "Views": "Vistas",
+  "The panel named on each view": "El panel indicado en cada vista",
+  "Refresh {name}": "Actualizar {name}",
+  "Refresh": "Actualizar",
+  "Nothing to show yet.": "Aún no hay nada que mostrar.",
+  "Unavailable": "No disponible",
+  "Plugin commands for this message": "Comandos de plugins para este mensaje",
+  "Plugin commands": "Comandos de plugins"
 }

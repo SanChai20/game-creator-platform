@@ -30,6 +30,9 @@ Needs Node.js 22 or newer. The first run shows a code to approve in the console;
   name and pass the account's remote tool addresses; it never sends a command.
 - Agent-written plugins with commands (from 2.14.0): `plugin_install` copies a draft only with the hash the creator
   confirmed in the console; its commands run only while the folder keeps that hash (`plugin_confirmed`).
+- Plugin views (from 2.17.0, `views.mjs`): a page asks for a view by plugin and view id (`plugin_view`); the bridge
+  calls the tool the hub listed for it on the plugin's own server, as agents get it, and answers with the card it
+  returned. A minimal MCP client (stdio and streamable http), 20 s per call.
 - `plugin_guide` (from 2.16.0) is the complete reference agents write plugins from: the write, validate and propose
   steps, the manifest, every contribution with where it shows and its rules, permissions and tiers, the safety rules,
   the limits, and three worked examples (a theme, `test-on-submit`, `hearthcade-publishing`). `tests/acp-plugins.mjs`
