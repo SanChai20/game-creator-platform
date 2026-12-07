@@ -1345,3 +1345,24 @@ html:not([data-theme="night"]) :is(.wb, .wb-pt-root).pt-surface { --rise: var(--
 html[data-theme="night"] :is(.wb, .wb-pt-root).pt-surface-n { --rise: color-mix(in srgb, var(--pt-surface-n), #fff 5%); --high: color-mix(in srgb, var(--pt-surface-n), #fff 9%); }
 html:not([data-theme="night"]) :is(.wb, .wb-pt-root).pt-text { --edge: var(--pt-text); --line: rgb(var(--pt-text-rgb) / .11); --line-2: rgb(var(--pt-text-rgb) / .19); --line-3: rgb(var(--pt-text-rgb) / .32); --fill: rgb(var(--pt-text-rgb) / .06); --fill-2: rgb(var(--pt-text-rgb) / .1); --fill-3: rgb(var(--pt-text-rgb) / .16); }
 html[data-theme="night"] :is(.wb, .wb-pt-root).pt-text-n { --edge: var(--pt-text-n); --line: rgb(var(--pt-text-n-rgb) / .11); --line-2: rgb(var(--pt-text-n-rgb) / .2); --line-3: rgb(var(--pt-text-n-rgb) / .34); --fill: rgb(var(--pt-text-n-rgb) / .06); --fill-2: rgb(var(--pt-text-n-rgb) / .1); --fill-3: rgb(var(--pt-text-n-rgb) / .16); }
+/* the menu bar across the top (Workbench.tsx MenuBar): the workbench's own; the theme colours it like the canvas */
+.wb-menubar { flex: none; display: flex; align-items: center; gap: 2px; height: 36px; padding: 0 8px 0 12px; background: var(--surface); border-bottom: 1px solid var(--line); font-size: 13px; }
+html[data-theme="night"] .wb-menubar { background: var(--paper); }
+html:not([data-theme="night"]) .wb-pt-root.pt-canvas .wb-menubar { background: var(--pt-canvas); }
+html[data-theme="night"] .wb-pt-root.pt-canvas-n .wb-menubar { background: var(--pt-canvas-n); }
+.wb-menubar .wb-brand { margin-right: 10px; display: inline-flex; align-items: center; gap: 6px; }
+.wb-menubar-btn { height: 26px; padding: 0 9px; border: 0; border-radius: var(--r-sm, 6px); background: none; color: var(--text-2); font: inherit; cursor: pointer; }
+.wb-menubar-btn:hover, .wb-menubar-btn[aria-expanded="true"] { background: var(--fill); color: var(--text); }
+.wb-menubar .wb-prefs { gap: 0; }
+.wb-menubar .wb-prefs .icon-btn { width: 30px; height: 28px; }
+.wb-menubar .wb-prefs .lang { height: 28px; padding: 0 6px; }
+.wb-menubar .wb-side-btn { height: 26px; }
+.wb-foot-pop[style*="top"] { transform-origin: top left; }
+/* a page from the menu bar in the conversation's place (Workbench.tsx CenterPage); the conversation stays under it */
+.wb-chat { display: contents; }
+.wb-chat[hidden] { display: none; }
+.wb-page { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.wb-page-h { display: flex; align-items: center; gap: 8px; padding: 0 12px 0 var(--wb-pad); font-size: 14px; }
+.wb-page-b { flex: 1; min-height: 0; overflow: auto; padding: 16px var(--wb-pad) 32px; }
+.wb-page-b > * { max-width: 860px; margin-inline: auto; }
+.wb-page-text { color: var(--text-2); line-height: 1.6; }

@@ -4,7 +4,7 @@
 import { createPortal } from 'react-dom';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { ago, api, date, Fail, getLang, Link, navigate, num, query, t, useAct, useApp, useData, useLocation } from '../lib';
-import { Badge, Button, Card, Code, Label, Modal, Notice, Segmented } from '../ui';
+import { Badge, Button, Card, Code, Icon, Label, Modal, Notice, Segmented } from '../ui';
 import { Sk, Skeleton, SkBtn, SkRows, SkT, SkText } from '../ui/skeleton';
 import { StartCommand } from './Creators';
 import { agentTitle, answer, usePluginContributions, usePlugins, usePanelLayout, useFeature, cancel, connWhy, draftKey, getDraft, setDraft, focusSession, fold, requestTranscript, launchAgent, MAX_SEND, pluginCommand, folderKey, placeOf, devModeIn, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, syncWorkbenchUser, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTemplate, type StartRun, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
@@ -17,9 +17,9 @@ import REGISTRY from '../workbench/registry.json';
 import { useFillWindow } from '../chromeless';
 import { LangPicker, ThemeSwitch } from '../prefs-ui';
 import { PreviewPane } from '../workbench/preview';
-import { McpButton, useMcpSignInReturn } from '../workbench/mcp';
+import { McpPage, useMcpSignInReturn } from '../workbench/mcp';
 import { featureOn, RAIL_OWNER, teamOnIn } from '../../../src/acp-plugin-core';
-import { cardOf, fillCommand, PluginAgents, PluginCard, ProposalCard, PluginEnvRows, PluginsButton, ThemeMenu, tx, useGoTo, usePluginMcp, RailViews, EnvViews, BoardViews, SideViewLinks, SideViewBody, sideViewTitle, StatusViews, putInComposer, useComposerFill, MessageMenu, ComposerMenu, type PluginViewDecl, usePluginRoles, usePluginTheme, type Preset } from '../workbench/plugins';
+import { cardOf, fillCommand, PluginAgents, PluginCard, ProposalCard, PluginEnvRows, PluginsButton, ThemeMenu, PluginManager, popAt, openPage, useOpenPage, type WbPage, tx, useGoTo, usePluginMcp, RailViews, EnvViews, BoardViews, SideViewLinks, SideViewBody, sideViewTitle, StatusViews, putInComposer, useComposerFill, MessageMenu, ComposerMenu, type PluginViewDecl, usePluginRoles, usePluginTheme, type Preset } from '../workbench/plugins';
 import { startLine, TeamTemplates, usePrefs } from '../workbench/templates';
 import { useSiteUpdate } from '../workbench/fresh';
 import { RecruitButton, RecruitCard, RecruitEmptyRow, RecruitTab, RecruitWelcome, askRecruit, canRecruit, leadOf, recruitPrompt, recruitTipDone, updateHint, useBenchEvents, useRecruitAsks } from '../workbench/recruit';
@@ -138,17 +138,16 @@ export function WorkbenchSkeleton() {
   useFillWindow(true);
   return (
     <div className="wb-full">
+      <div className="wb-menubar" aria-hidden="true"><SkT w={92} /></div>
       <div className="wb wb-idle rail-off">
         <aside className="wb-side" aria-hidden="true">
           <div className="wb-side-h wb-head">
-            <span className="wb-brand"><span className="wb-brand-dot" /><b>{t('Workbench', '工作台')}</b></span>
-            <span className="wb-side-acts"><SkBtn size="sm" w={86} className="wb-side-btn" /></span>
+            <span className="wb-side-t">{t('Agents', '智能体')}</span>
           </div>
           <div className="wb-side-h"><span className="wb-side-t dim fs-xs">{t('Agents', '智能体')}</span><SkBtn size="sm" w={54} className="wb-side-btn" /></div>
           <div className="wb-tree"><SkT w={140} /></div>
           <div className="wb-side-h"><span className="wb-side-t dim fs-xs">{t('Sessions', '会话')}</span></div>
           <div className="wb-sessions"><SkT w={160} /></div>
-          <div className="wb-foot wb-side-foot"><SkT w={92} /></div>
         </aside>
         <div className="wb-main">
           <header className="wb-top wb-head">
@@ -397,15 +396,12 @@ function IdleBench({ ov, ovError, conn, starters, pair, accountEmail, onPairDone
   return (
     <div className="wb-full">
       {banner}
+      <MenuBar onAddFolder={() => setFolderOpen(true)} />
       <div className={`wb wb-idle rail-off${sideOpen ? ' side-open' : ''}`}>
         <aside className="wb-side" aria-label={t('Agents and workspace', '智能体与工作区')}>
           <div className="wb-side-h wb-head">
-            <Link to="/console" className="wb-brand">
-              <span className="wb-brand-dot" aria-hidden="true" />
-              <b>{t('Workbench', '工作台')}</b>
-            </Link>
+            <span className="wb-side-t">{t('Agents', '智能体')}</span>
             <div className="wb-side-acts">
-              <button className="btn btn-sm btn-ghost wb-side-btn" onClick={() => setFolderOpen(true)}>{t('+ Folder', '+ 文件夹')}</button>
               {isPhone && <button className="wb-tog on" onClick={() => setSideOpen(false)} aria-label={t('Hide sidebar', '隐藏侧栏')}><PanelIcon side="left" /></button>}
             </div>
           </div>
@@ -432,12 +428,6 @@ function IdleBench({ ov, ovError, conn, starters, pair, accountEmail, onPairDone
             <p className="wb-empty">{t('Start an agent to begin a session.', '启动智能体后即可开始对话。')}</p>
           </div>
 
-          <div className="wb-foot wb-side-foot">
-            <div className="wb-prefs">
-              <Link to="/console" className="btn btn-sm btn-ghost wb-side-btn wb-console-link">{t('Console', '控制台')}</Link>
-              <LangPicker short up portal /><ThemeSwitch />
-            </div>
-          </div>
         </aside>
 
         <div className="wb-main">
@@ -751,7 +741,13 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
   const manyHosts = new Set(folders.map((f) => f.at.info.host)).size > 1;
   const row = (m: TeamMember, team: Team) => { const x = bridges.find((y) => y.info.id === m.bridge)!; return <AgentRow key={x.info.id} x={x} team={team} m={m} on={x === b} onClick={() => choose(x.info.id)} lead={m.key === team.lead} />; };
 
-  return (
+  // a page from the menu bar in the conversation's place (Plugins, MCP, devices) until closed
+  const [page, setPage] = useState<WbPage | null>(null);
+  useOpenPage((p) => { setPage(p); setDrawer(false); });
+  useGoTo((to) => { if (to === 'mcp') setPage('mcp'); });
+  const addFolderNow = () => { setTeamSet(null); setTplAt(null); setAdding(false); setDrawer(false); setAddFolder((v) => !v); };
+  return (<>
+    <MenuBar b={b} addFolder={addFolder} onAddFolder={addFolderNow} sideShown={isPhone ? drawer : !sideOff} onSide={() => (isPhone ? setDrawer(!drawer) : setSideOff(!sideOff))} railShown={panelOn ? (isNarrow ? rail : !railOff && !pvOn) : null} onRail={toggleRail} previewShown={pvFeat ? pvShown : null} onPreview={togglePv} />
     <div ref={benchRef} className={`wb${rail && panelOn ? ' rail-open' : ''}${sideOff ? ' side-off' : ''}${railOff || !panelOn ? ' rail-off' : ''}${!isNarrow && pvOn ? ' pv-on' : ''}${isNarrow && pvTab ? ' pv-tab' : ''}${isPhone && drawer ? ' side-open' : ''}${ptheme.className}`}
       style={{ ...ptheme.style, ...(pvW ? { ['--pv-w' as string]: `${pvW}px` } : {}), ['--side-w' as string]: `${side.w}px`, ['--rail-w' as string]: `${railW.w}px` }}>
       <Resizer edge="side" width={side} box={benchRef} label={t('Resize the agent list', '调整智能体列表宽度')} />
@@ -761,7 +757,6 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
         <div className="wb-side-h wb-head">
           <span className="wb-side-t">{t('Agents', '智能体')}{otherAsks > 0 && <Badge tone="accent">{otherAsks}</Badge>}</span>
           <span className="wb-side-acts">
-            <button className="btn btn-sm btn-ghost wb-side-btn" data-opens-panel onClick={() => { setTeamSet(null); setTplAt(null); setAdding(false); setDrawer(false); setAddFolder((v) => !v); }} aria-expanded={addFolder} title={t('Work in another folder, or on another computer', '在另一个文件夹或另一台电脑上工作')}>{t('Add folder', '添加文件夹')}</button>
             <button className="wb-tog on" onClick={() => (isPhone ? setDrawer(false) : setSideOff(true))} title={t('Hide agents and sessions', '隐藏智能体与会话')} aria-label={t('Hide agents and sessions', '隐藏智能体与会话')}><PanelIcon side="left" /></button>
           </span>
         </div>
@@ -823,14 +818,11 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
           )) : <p className="wb-empty">{t('No sessions yet.', '还没有会话。')}</p>}
         </div>
         </div>
-        <div className="wb-foot wb-side-foot">
-          <DevicesHint />
-          <div className="wb-prefs"><Link to="/console" className="btn btn-sm btn-ghost wb-side-btn wb-console-link">{t('Console', '控制台')}</Link><LangPicker short up portal /><FootMcp b={b} /><PluginsButton place={placeOf(b)} folder={base(b.info.cwd || b.cwd || '')} b={b} /><ThemeMenu place={placeOf(b)} /></div>
-        </div>
       </aside>
 
       <section className="wb-main" aria-label={t('Conversation', '对话')}>
-        <FolderScope b={b}><Conversation key={b.info.id} b={b} s={s} tm={tm} lead={leadOf(teams, b)} autoStart={autoStart} onSession={setSid} onRail={panelOn ? toggleRail : undefined} onSide={() => (isPhone ? setDrawer(!drawer) : setSideOff(!sideOff))} sideOff={isPhone ? !drawer : sideOff} otherAsks={otherAsks} railOff={!panelOn || (isNarrow ? !rail : pvOn || railOff)} onPreview={pvFeat ? togglePv : undefined} previewOn={pvShown} /></FolderScope>
+        {page && <CenterPage page={page} b={b} onClose={() => setPage(null)} />}
+        <div className="wb-chat" hidden={!!page}><FolderScope b={b}><Conversation key={b.info.id} b={b} s={s} tm={tm} lead={leadOf(teams, b)} autoStart={autoStart} onSession={setSid} onRail={panelOn ? toggleRail : undefined} onSide={() => (isPhone ? setDrawer(!drawer) : setSideOff(!sideOff))} sideOff={isPhone ? !drawer : sideOff} otherAsks={otherAsks} railOff={!panelOn || (isNarrow ? !rail : pvOn || railOff)} onPreview={pvFeat ? togglePv : undefined} previewOn={pvShown} /></FolderScope></div>
       </section>
       <div className="wb-pv-drag" role="separator" aria-orientation="vertical" aria-label={t('Resize the preview', '调整预览宽度')} onPointerDown={drag} onDoubleClick={() => { setPvW(0); try { localStorage.removeItem('wb.preview.w'); } catch { /* fine */ } }} />
       {pvShown && <PreviewPane onClose={() => (isNarrow ? setPvTab(false) : setPvOn(false))} closeIcon={isNarrow ? 'back' : 'x'} closeLabel={isNarrow ? t('Back to the conversation', '返回对话') : t('Close the preview', '关闭预览')} />}
@@ -882,6 +874,7 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
         </SidePanel>
       )}
     </div>
+  </>
   );
 }
 
@@ -1153,16 +1146,84 @@ function RoleEdit({ m, place, isLead, onSave, onCancel }: { m: TeamMember; place
 }
 
 /** One computer runs the agents; every device signed in to the account can use them. Said where the creator works. */
+/**
+ * The menu bar across the top of the workbench (sanchai, 2026-12-07): the workbench's own, as the agent list and the
+ * conversation are. No plugin changes what is in it; a theme colours it like the rest. "File" and "View" menus on the
+ * left; on the right the devices note, language, MCP, plugins and theme, each opening below.
+ */
+function MenuBar(props: Parameters<typeof MenuBarIn>[0]) { return props.b ? <MenuBarOf {...props} b={props.b} /> : <MenuBarIn {...props} />; }
+function MenuBarOf(props: Parameters<typeof MenuBarIn>[0] & { b: BridgeState }) { const mcpOn = useFeature(placeOf(props.b), 'mcp'); return <MenuBarIn {...props} mcpOn={mcpOn} />; }
+function MenuBarIn({ mcpOn = false, b, addFolder, onAddFolder, sideShown, onSide, railShown, onRail, previewShown, onPreview }: { mcpOn?: boolean; b?: BridgeState; addFolder?: boolean; onAddFolder?: () => void; sideShown?: boolean; onSide?: () => void; railShown?: boolean | null; onRail?: () => void; previewShown?: boolean | null; onPreview?: () => void }) {
+  const file: MenuItem[] = [
+    ...(onAddFolder ? [{ label: t('Add folder', '添加文件夹'), hint: t('Work in another folder, or on another computer', '在另一个文件夹或另一台电脑上工作'), checked: addFolder, run: onAddFolder }] : []),
+    { label: t('Console', '控制台'), run: () => navigate('/console') },
+  ];
+  const view: MenuItem[] = [
+    ...(onSide ? [{ label: t('Agents and sessions', '智能体与会话'), checked: !!sideShown, run: onSide }] : []),
+    ...(railShown != null && onRail ? [{ label: t('Side panel', '侧边面板'), checked: railShown, run: onRail }] : []),
+    ...(previewShown != null && onPreview ? [{ label: t('Preview', '预览'), checked: previewShown, run: onPreview }] : []),
+    ...(b ? [{ label: t('Plugins', '插件'), run: () => openPage('plugins') }, ...(mcpOn ? [{ label: t('MCP servers', 'MCP 服务器'), run: () => openPage('mcp') }] : []), { label: t('Any device', '多设备'), run: () => openPage('devices') }] : []),
+  ];
+  return (
+    <nav className="wb-menubar" aria-label={t('Workbench menu', '工作台菜单')}>
+      <span className="wb-brand"><span className="wb-brand-dot" /><b>{t('Workbench', '工作台')}</b></span>
+      <BarMenu label={t('File', '文件')} items={file} />
+      {view.length > 0 && <BarMenu label={t('View', '视图')} items={view} />}
+      <span className="grow" />
+      <div className="wb-prefs">
+        {b ? <button type="button" className="btn btn-sm btn-ghost wb-side-btn" onClick={() => openPage('devices')}>{t('Any device', '多设备')}</button> : <DevicesHint />}
+        <LangPicker short portal />
+        {b ? <><FootMcp b={b} /><PluginsButton place={placeOf(b)} /><ThemeMenu place={placeOf(b)} /></> : <ThemeSwitch />}
+      </div>
+    </nav>
+  );
+}
+
+type MenuItem = { label: string; hint?: string; checked?: boolean; run: () => void };
+/** One menu of the menu bar: a plain button that opens a list below it. */
+function BarMenu({ label, items }: { label: string; items: MenuItem[] }) {
+  const btn = useRef<HTMLButtonElement>(null), list = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  useEffect(() => {
+    if (!pos) return;
+    list.current?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
+    const away = (e: Event) => { if (!list.current?.contains(e.target as Node) && !btn.current?.contains(e.target as Node)) setPos(null); };
+    const key = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); setPos(null); btn.current?.focus(); return; }
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      const all = [...(list.current?.querySelectorAll('button') || [])] as HTMLButtonElement[], i = all.indexOf(document.activeElement as HTMLButtonElement);
+      e.preventDefault(); all[(i + (e.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length]?.focus();
+    };
+    document.addEventListener('mousedown', away); document.addEventListener('touchstart', away); addEventListener('keydown', key); addEventListener('resize', () => setPos(null), { once: true });
+    return () => { document.removeEventListener('mousedown', away); document.removeEventListener('touchstart', away); removeEventListener('keydown', key); };
+  }, [pos]);
+  const open = () => { const r = btn.current?.getBoundingClientRect(); if (r) setPos({ left: Math.max(8, Math.min(r.left, innerWidth - 248)), top: r.bottom + 6 }); };
+  return <>
+    <button ref={btn} type="button" className="wb-menubar-btn" aria-haspopup="menu" aria-expanded={!!pos} onClick={() => (pos ? setPos(null) : open())}>{label}</button>
+    {pos && createPortal(
+      <div ref={list} className="pop row-menu hc-menu-portal wb-tm" role="menu" aria-label={label} style={{ position: 'fixed', left: pos.left, top: pos.top }}>
+        {items.map((x) => (
+          <button key={x.label} type="button" role={x.checked === undefined ? 'menuitem' : 'menuitemcheckbox'} aria-checked={x.checked} title={x.hint} onClick={() => { setPos(null); x.run(); }}>
+            <span className="grow">{x.label}</span>
+            <span className="wb-tm-check" aria-hidden="true">{x.checked ? '✓' : ''}</span>
+          </button>
+        ))}
+      </div>, document.body)}
+  </>;
+}
+
+const DEVICES_TEXT = () => t('Your agents run on the computer where you ran the command. Open the workbench on your phone, tablet or another computer, signed in to this account, to start agents, lead them and approve their work there.', '你的智能体运行在你运行命令的那台电脑上。在登录此账号的手机、平板或其他电脑上打开工作台，就能在那里启动智能体、指挥它们并批准它们的工作。');
+
 function DevicesHint() {
   const [open, setOpen] = useState(false), ref = useRef<HTMLDivElement>(null), pop = useRef<HTMLDivElement>(null);
   // the note floats over the page (not inside the panel, which would clip it and scroll sideways), above the button
-  const [at, setAt] = useState<{ left: number; bottom: number; width: number } | null>(null);
+  const [at, setAt] = useState<{ left: number; top?: number; bottom?: number; width: number } | null>(null);
   useLayoutEffect(() => {
     if (!open) { setAt(null); return; }
     const r = ref.current?.getBoundingClientRect();
-    if (r) { const left = Math.max(8, r.left); setAt({ left, bottom: innerHeight - r.top + 6, width: Math.min(280, innerWidth - left - 8) }); }
+    if (r) { const { left, top, bottom } = popAt(r, 280); setAt({ left, top, bottom, width: Math.min(280, innerWidth - left - 8) }); }
   }, [open]);
-  const text = t('Your agents run on the computer where you ran the command. Open the workbench on your phone, tablet or another computer, signed in to this account, to start agents, lead them and approve their work there.', '你的智能体运行在你运行命令的那台电脑上。在登录此账号的手机、平板或其他电脑上打开工作台，就能在那里启动智能体、指挥它们并批准它们的工作。');
+  const text = DEVICES_TEXT();
   useEffect(() => {
     if (!open) return;
     const down = (e: MouseEvent | TouchEvent) => { if (!ref.current?.contains(e.target as Node) && !pop.current?.contains(e.target as Node)) setOpen(false); };
@@ -1174,7 +1235,7 @@ function DevicesHint() {
   return (
     <div className="wb-devices" ref={ref}>
       <button className="btn btn-sm btn-ghost wb-side-btn" onClick={() => setOpen(!open)} aria-expanded={open} title={text}>{t('Any device', '多设备')}</button>
-      {open && at && createPortal(<div ref={pop} className="wb-devices-pop surface-float" role="note" style={{ left: at.left, bottom: at.bottom, width: at.width }}><b>{t('Use it from any device', '在任何设备上使用')}</b>{text}</div>, document.body)}
+      {open && at && createPortal(<div ref={pop} className="wb-devices-pop surface-float" role="note" style={{ left: at.left, top: at.top, bottom: at.bottom, width: at.width }}><b>{t('Use it from any device', '在任何设备上使用')}</b>{text}</div>, document.body)}
     </div>
   );
 }
@@ -2271,9 +2332,30 @@ function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled, hold, recr
 }
 
 /** The MCP button at the bottom left, while the MCP plugin is on in this agent's folder. */
+/** The MCP button in the menu bar, while the MCP plugin is on here: opens the MCP page. */
 function FootMcp({ b }: { b: BridgeState }) {
-  const place = placeOf(b), on = useFeature(place, 'mcp'), plgMcp = usePluginMcp(place);
-  return on ? <McpButton b={b} plugins={plgMcp} /> : null;
+  const on = useFeature(placeOf(b), 'mcp');
+  return on ? <button type="button" className="icon-btn wb-foot-btn wb-mcp-btn" onClick={() => openPage('mcp')} aria-label={t('MCP servers', 'MCP 服务器')} title={t('MCP servers of {agent}', '{agent} 的 MCP 服务器', { agent: agentTitle(b) })}><Icon kind="plug" /></button> : null;
+}
+
+/** A page from the menu bar in the conversation's place (Plugins, MCP, devices), with a close button back to it. */
+function CenterPage({ page, b, onClose }: { page: WbPage; b: BridgeState; onClose: () => void }) {
+  const place = placeOf(b), mcpOn = useFeature(place, 'mcp'), plgMcp = usePluginMcp(place);
+  const title = page === 'plugins' ? t('Plugins', '插件') : page === 'mcp' ? t('MCP servers of {agent}', '{agent} 的 MCP 服务器', { agent: agentTitle(b) }) : t('Use it from any device', '在任何设备上使用');
+  useEffect(() => { const k = (e: globalThis.KeyboardEvent) => { if (e.key === 'Escape' && !document.querySelector('[role="dialog"], [role="menu"]')) onClose(); }; addEventListener('keydown', k); return () => removeEventListener('keydown', k); }, []);
+  return (
+    <div className="wb-page" role="region" aria-label={title}>
+      <header className="wb-top wb-head wb-page-h">
+        <strong className="grow clip">{title}</strong>
+        <button type="button" className="icon-btn" onClick={onClose} aria-label={t('Close', '关闭')} title={t('Back to the conversation', '返回对话')}><Icon kind="x" /></button>
+      </header>
+      <div className="wb-page-b">
+        {page === 'plugins' && <PluginManager place={place} folder={base(b.info.cwd || b.cwd || '')} b={b} />}
+        {page === 'mcp' && (mcpOn ? <McpPage b={b} plugins={plgMcp} /> : <p className="dim">{t('The MCP plugin is off in this folder.', 'MCP 插件在这个文件夹里已关闭。')}</p>)}
+        {page === 'devices' && <p className="wb-page-text">{DEVICES_TEXT()}</p>}
+      </div>
+    </div>
+  );
 }
 
 // ----- the side rail: plan, files, agent ----------------------------------------------------------------------------

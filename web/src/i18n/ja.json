@@ -5401,5 +5401,8 @@
   "The plugins in {folder}/.hearthcade/plugins run here as they are and reload on each change, without asking. They are only in this folder: open one and install it to have it everywhere.": "{folder}/.hearthcade/plugins のプラグインがここでそのまま動き、変更のたびに確認なしで再読み込みされます。このフォルダーだけで有効です。開いてインストールすると、どこでも使えます。",
   "Try plugins before installing them: runs the plugins agents write in {folder}/.hearthcade/plugins as they are, in this folder only, until you turn it off or the agents stop. Agents can write and propose plugins without it.": "インストールする前に試せます：エージェントが {folder}/.hearthcade/plugins に書いたプラグインを、このフォルダーでのみ、オフにするかエージェントが止まるまでそのまま動かします。これがなくても、エージェントはプラグインを書いて提案できます。",
   "A temporary plugin runs only in the folder it is written in, while temporary plugins are on there. Install it to have it in every folder and session, and on your other computers (each asks you once).": "一時プラグインは、書かれたフォルダーで「一時プラグイン」がオンのときだけ動きます。インストールすると、すべてのフォルダーとセッション、そして他のコンピューターでも使えます（各コンピューターで一度確認します）。",
-  "The side panel on the right of the conversation: this session's plan, team, Environment and the sections other plugins add. Off, the workbench is the agent list and the conversation.": "会話の右にあるサイドパネル：このセッションの計画、チーム、環境、ほかのプラグインが加えるセクション。オフにすると、ワークベンチはエージェント一覧と会話だけになります。"
+  "The side panel on the right of the conversation: this session's plan, team, Environment and the sections other plugins add. Off, the workbench is the agent list and the conversation.": "会話の右にあるサイドパネル：このセッションの計画、チーム、環境、ほかのプラグインが加えるセクション。オフにすると、ワークベンチはエージェント一覧と会話だけになります。",
+  "Workbench menu": "ワークベンチのメニュー",
+  "File": "ファイル",
+  "The MCP plugin is off in this folder.": "このフォルダーでは MCP プラグインがオフです。"
 }
