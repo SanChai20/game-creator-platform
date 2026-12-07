@@ -1,0 +1,70 @@
+{
+ "kind": "hearthcade-plugin",
+ "v": 1,
+ "id": "hearthcade-publishing",
+ "name": "HearthCade Publishing",
+ "version": "1.0.0",
+ "author": "HearthCade",
+ "homepage": "https://hearthcade.com",
+ "description": "How to get a game ready for the HearthCade store: guidance for the agents, a release checklist for the board, and two slash commands (check before publishing, deploy a preview). Platform plugin: switch it off for a folder or the account, or copy it to start your own.",
+ "permissions": [
+  "briefing"
+ ],
+ "contributes": {
+  "briefing": {
+   "to": "all",
+   "text": {
+    "en": "Before publishing, complete all required store assets and metadata via game_metadata and update_project: a designed 16:9 cover (>=1280x720, plus per-language covers if the cover has text), plain-text listing_language/tagline/description/controls, complete plain-text listing_translations in all 6 platform languages (en, zh, zh-TW, ja, ko, es), genre, 2-8 tags, requirements, languages, players, and content — then verify with publish {dry_run: true}.\nHearthCade hosts web games only (HTML, JavaScript, CSS, WebAssembly that run in a browser page). Deploy previews to check your work; publish only when the user asks.",
+    "zh": "发布前，用 game_metadata 和 update_project 备齐商店需要的全部素材和信息：一张设计过的 16:9 封面（至少 1280x720，封面上有文字时每种语言各一张）、纯文本的 listing_language、tagline、description、controls，6 种平台语言（en、zh、zh-TW、ja、ko、es）齐全的纯文本 listing_translations，以及 genre、2 到 8 个 tags、requirements、languages、players 和 content，然后用 publish {dry_run: true} 核对。\nHearthCade 只托管网页游戏（在浏览器页面里运行的 HTML、JavaScript、CSS、WebAssembly）。用预览部署检查你的工作；只有用户要求时才发布。"
+   }
+  },
+  "boardTemplates": [
+   {
+    "id": "release-checklist",
+    "name": {
+     "en": "Store release checklist",
+     "zh": "上架发布验收清单"
+    },
+    "contracts": [
+     {
+      "key": "platform languages",
+      "value": "en, zh, zh-TW, ja, ko, es"
+     }
+    ],
+    "criteria": [
+     "A designed 16:9 cover of at least 1280x720, with one per language if it has text",
+     "Tagline, description and controls written as plain text, in all 6 platform languages",
+     "Genre, 2-8 tags, requirements, languages, players and content set",
+     "A preview deployed and played through without console errors",
+     "publish {dry_run: true} reports nothing missing"
+    ]
+   }
+  ],
+  "commands": [
+   {
+    "id": "publish-check",
+    "title": {
+     "en": "Check before publishing",
+     "zh": "发布前检查"
+    },
+    "description": {
+     "en": "Run publish {dry_run: true} and list what is missing",
+     "zh": "运行 publish {dry_run: true}，列出缺少的内容"
+    },
+    "prompt": "Check whether this game is ready to publish on HearthCade: call publish with {dry_run: true} and list everything it reports missing or wrong, most important first, with how you would fix each. Do not publish. {{input}}"
+   },
+   {
+    "id": "deploy-preview",
+    "title": {
+     "en": "Deploy a preview",
+     "zh": "部署预览"
+    },
+    "description": {
+     "en": "Deploy the current build as a preview and share the link",
+     "zh": "把当前版本部署为预览并给出链接"
+    },
+    "prompt": "Deploy the current build of this game as a HearthCade preview (not a publish), play it through once, and give me the preview link with anything that did not work. {{input}}"
+   }
+  ]
+ }
+}

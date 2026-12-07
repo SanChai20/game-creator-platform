@@ -474,6 +474,13 @@ export function readDraft(cwd, id) {
   return { dir: real, manifest, hash: fh.hash, files: fh.files, commands: local.error ? [] : local.entries.filter((e) => e.tier === 3).map((e) => ({ entry: `${e.kind} ${e.name}`, command: e.run.command, args: e.run.args })), localError: local.error || null };
 }
 
+/** A plugin in real use: the platform's hearthcade-publishing (plugins/hearthcade-publishing in the site's repo), its
+ *  text cut to English and 简体中文 (tests/acp-plugins.mjs keeps the copy in step). */
+function realExample() {
+  try { return JSON.stringify(JSON.parse(readFileSync(new URL('./plugin-example.json', import.meta.url), 'utf8')), null, 1); } catch { return ''; }
+}
+const EXAMPLE = realExample();
+
 /** What plugin_guide tells an agent: the format, the limits and a complete example (docs/workbench-plugins.md). */
 export const PLUGIN_GUIDE = `How to write a HearthCade workbench plugin.
 
@@ -484,9 +491,9 @@ The manifest:
   "kind": "hearthcade-plugin", "v": 1,
   "id": "<lower-case id, the folder's name>", "name": "<shown name>", "version": "1.0.0",
   "description": "<one line>", "author": "<you>",
-  "permissions": [ <only those it uses: "briefing", "limits", "mcp:remote", "cards"> ],
+  "permissions": [ <only those it uses: "briefing", "limits", "mcp:remote", "cards", and for commands "mcp:local", "hooks:local", "agents:local"> ],
   "contributes": {
-    "roles": [{ "id": "playtester", "name": { "en": "Playtester", "zh": "试玩测试" }, "role": { "en": "What this member does." }, "readonly": true, "scope": ["tests"] }],
+    "roles": [{ "id": "playtester", "name": { "en": "Playtester", "zh": "试玩测试" }, "role": { "en": "What this member does." }, "readonly": true, "scope": ["tests"] }, { "id": "director", "lead": true, "name": { "en": "Director" }, "role": { "en": "Offered only for the team's lead." } }],
     "teamTemplates": [{ "id": "duo", "name": "Duo", "lead": "claude-acp", "members": [{ "key": "claude-acp", "name": "Lead", "role": "Plans and reviews." }, { "key": "codex-acp", "name": "Tester", "preset": "<id>.playtester" }] }],
     "boardTemplates": [{ "id": "release", "name": { "en": "Release checklist" }, "contracts": [{ "key": "target", "value": "desktop and phone" }], "criteria": ["Starts without console errors"] }],
     "limitPresets": [{ "id": "careful", "name": { "en": "Careful" }, "limits": { "maxRounds": 8, "maxRework": 2, "timeoutMin": 30, "maxConsults": 8 } }],
@@ -499,5 +506,8 @@ The manifest:
 }
 
 Limits: up to 20 roles, 10 team templates, 10 board templates, 5 limit presets, 30 slash commands, 5 themes, 8 tool servers, 10 cards; the briefing up to 2000 characters; the manifest up to 256 KB; the draft folder up to ${MAX_DRAFT_FILES} files and 5 MB, plain files only (no links).
-Text is shown as written ({ "en": ..., "zh": ... } or a plain string). Tool servers from a proposal are https addresses only; header values are left empty and the creator fills them in. Entries that run a command on the computer (a tool server with "command", "agents", "hooks") are shown to the creator separately and need their confirmation.
-Everything you write is checked exactly like a plugin the creator installs from a file: plugin_validate tells you what would be dropped and why.`;
+Text is shown as written: a plain string, or { "en", "zh", "zh-TW", "ja", "ko", "es" }, any of them optional (繁體中文 falls back on 简体, the rest on English). Ids starting with "hearthcade-" are the platform's and are refused. Tool servers from a proposal are https addresses only; header values are left empty and the creator fills them in. Entries that run a command on the computer (a tool server with "command", "agents", "hooks") are shown to the creator separately and need their confirmation.
+Everything you write is checked exactly like a plugin the creator installs from a file: plugin_validate tells you what would be dropped and why.${EXAMPLE ? `
+
+A plugin in real use, the platform's own hearthcade-publishing (its guidance is given to every agent, its checklist goes on the board, its commands fill the message box; give yours its own id):
+${EXAMPLE}` : ''}`;
