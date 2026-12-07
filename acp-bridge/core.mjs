@@ -36,7 +36,7 @@ import { watchNpxDownload } from './download.mjs';
 import { TeamAgent, TEAM_SERVER, TEAM_TOOL_NAMES } from './team.mjs';
 import { RESERVED as MCP_RESERVED } from './mcp.mjs';
 import { noteSeen } from './available.mjs';
-import { runChecks, runGates, runContext } from './plugins.mjs';
+import { readDraft, runChecks, runGates, runContext } from './plugins.mjs';
 import { Extensions } from './extensions.mjs';
 import { Library } from './library.mjs';
 import { callTool, cardOfResult } from './views.mjs';
@@ -628,6 +628,8 @@ export class BridgeCore {
       case 'plugin_command': return this.pluginCommand(m, from);
       // development mode: only from a page (a message the hub sends on its own has no `from`), the creator's switch
       case 'dev_mode': if (from) this.setDevMode(m.on === true); return;
+      // the creator asks to keep a plugin in development for every folder: proposed as an agent proposes it, by id only
+      case 'plugin_promote': if (from) return this.promoteDev(m, from); return;
     }
   }
 
@@ -716,6 +718,22 @@ export class BridgeCore {
   }
   /** A page runs a command an extension registered (hc.registerCommand), by plugin and name: the text it returns goes in
    *  that page's message box, to read and send. */
+  /**
+   * A plugin in development (.hearthcade/plugins/<id>/ of this folder) runs only in this folder. The creator asks, from the
+   * page, to have it everywhere: the bridge reads it and proposes it, as plugin_propose does (the page names the id only,
+   * never what runs). The creator then installs it on the proposal card: installed on this computer it is on in every
+   * folder, and once its commands are confirmed here it goes to the account's library for the other computers.
+   */
+  async promoteDev(m, from) {
+    const reply = (ok, more) => this.send({ type: 'plugin_promote_result', to: from, id: m.id ?? null, ok, ...more });
+    if (!this.plugins || !this.team) return reply(false, { error: 'This agent cannot propose plugins (update the workbench on this computer).' });
+    const d = readDraft(this.cwd, String(m.plugin || ''));
+    if (d.error) return reply(false, { error: String(d.error).slice(0, 300) });
+    try {
+      const r = await this.team.hub('plugin_propose', { manifest: d.manifest, note: 'You asked to install this plugin in development for every folder and computer.', hash: d.hash, files: d.files, commands: d.commands });
+      reply(true, { proposal: r?.proposal?.id ?? null });
+    } catch (e) { reply(false, { error: String(e?.message || e).slice(0, 300) }); }
+  }
   async pluginCommand(m, from) {
     const reply = (ok, more) => this.send({ type: 'plugin_command_result', to: from, id: m.id ?? null, ok, ...more });
     if (!this.ext) return reply(false, { error: 'No extension runs here.' });

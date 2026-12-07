@@ -22,7 +22,7 @@ import PREVIEW_P from '../../../plugins/hearthcade-preview/hearthcade-plugin.jso
 import FILES_P from '../../../plugins/hearthcade-files/hearthcade-plugin.json';
 import GAMES_P from '../../../plugins/hearthcade-games/hearthcade-plugin.json';
 import TEAM_MANIFEST from '../../../plugins/hearthcade-team/hearthcade-plugin.json';
-import { setAccountLayout, setPluginSetting, usePanelLayout, type PluginLayout, type PluginSetting, useWorkbench, pluginView, onViewPush, setAccountTheme, answerBundle, type LibraryPending, setDevMode, devModeIn, placeOf, checkPlugin, decideProposal, installPlugin, switchPlugin, uninstallPlugin, type PluginProposal, usePluginContributions, usePlugins, type BridgeState, type ExtensionInfo, type ManifestDiff, type Plugin, type PluginCheck } from './store';
+import { setAccountLayout, setPluginSetting, usePanelLayout, type PluginLayout, type PluginSetting, useWorkbench, pluginView, onViewPush, setAccountTheme, answerBundle, type LibraryPending, setDevMode, devModeIn, placeOf, promotePlugin, checkPlugin, decideProposal, installPlugin, switchPlugin, uninstallPlugin, type PluginProposal, usePluginContributions, usePlugins, type BridgeState, type ExtensionInfo, type ManifestDiff, type Plugin, type PluginCheck } from './store';
 import { cleanCard, featureOn, RAIL_OWNER, isOn, templateEntry, txt as txtOf, type Card as PluginCardData, type Contributions, type Permission, type Txt } from '../../../src/acp-plugin-core';
 import { FileOpen } from './files';
 import type { ToolCall } from './store';
@@ -120,7 +120,7 @@ function SourceBadge({ p }: { p: Plugin }) {
   if (p.source === 'builtin') return <Badge tone="neutral" dot={false}>{t('Official', '官方')}</Badge>;
   if (p.source === 'local') return <Badge tone="neutral" dot={false}>{t('This computer', '本机')}</Badge>;
   if (p.source === 'agent') return <Badge tone="warn" dot={false}>{t('Written by an agent', '智能体编写')}</Badge>;
-  if (p.source === 'dev') return <Badge tone="warn" dot={false}>{t('In development', '开发中')}</Badge>;
+  if (p.source === 'dev') return <Badge tone="warn" dot={false}>{t('Temporary', '临时')}</Badge>;
   return null;
 }
 /** Where each kind shows in the workbench (design 12.3), and the place "Go there" opens, when there is one. */
@@ -449,13 +449,13 @@ function DevModeRow({ place, folder }: { place: string; folder: string }) {
   return (
     <div className={`wb-plg-dev${on ? ' surface-sub' : ''}`}>
       <div className="grow stack">
-        <span className="wb-plg-row-t"><b>{t('Development mode', '开发模式')}</b>{on && <Badge tone="warn" dot={false}>{t('On', '已开启')}</Badge>}</span>
+        <span className="wb-plg-row-t"><b>{t('Temporary plugins', '临时插件')}</b>{on && <Badge tone="warn" dot={false}>{t('On', '已开启')}</Badge>}</span>
         <span className="wb-plg-row-s">{on
-          ? t('Plugins in {folder}/.hearthcade/plugins run as they are and reload on each change, without asking. Turn it off when you are done.', '{folder}/.hearthcade/plugins 里的插件按原样运行，每次修改自动重新加载，不再逐次确认。用完请关闭。', { folder })
-          : t('For writing plugins: runs the plugins in {folder}/.hearthcade/plugins as they are, in this folder only, until you turn it off or the agents stop.', '用于编写插件：在本文件夹中按原样运行 {folder}/.hearthcade/plugins 里的插件，直到你关闭或智能体停止。', { folder })}</span>
+          ? t('The plugins in {folder}/.hearthcade/plugins run here as they are and reload on each change, without asking. They are only in this folder: open one and install it to have it everywhere.', '{folder}/.hearthcade/plugins 里的插件在这里按原样运行，每次修改自动重新加载，不再逐次确认。它们只在本文件夹生效：打开一个并安装，就能在所有地方使用。', { folder })
+          : t('Try plugins before installing them: runs the plugins agents write in {folder}/.hearthcade/plugins as they are, in this folder only, until you turn it off or the agents stop. Agents can write and propose plugins without it.', '先试用再安装：在本文件夹中按原样运行智能体写在 {folder}/.hearthcade/plugins 里的插件，直到你关闭或智能体停止。不开它，智能体也能编写和提交插件。', { folder })}</span>
         {old && <span className="wb-mcp-warn fs-xs">{t('Needs the bridge 2.20.0 or later.', '需要桥接程序 2.20.0 或更高版本。')}</span>}
       </div>
-      <Switch checked={on} onChange={(e) => setDevMode(place, e.target.checked)} aria-label={t('Development mode', '开发模式')} />
+      <Switch checked={on} onChange={(e) => setDevMode(place, e.target.checked)} aria-label={t('Temporary plugins', '临时插件')} />
     </div>
   );
 }
@@ -487,6 +487,14 @@ function PluginDetail({ p, place, folder, b, busy, onBack, onToggle, onFolder }:
     try { await uninstallPlugin(p.id); toast(t('Removed {name}.', '已移除 {name}。', { name: p.name })); onBack(); }
     catch (e: any) { toast(e.message, true); setRemoving(false); }
   };
+  const [promoting, setPromoting] = useState(false);
+  const promote = async () => {
+    if (!b) return;
+    setPromoting(true);
+    try { await promotePlugin(b.info.id, p.id); toast(t('Proposed: confirm it under "To confirm" to install {name} for every folder.', '已提交：在「待确认」中确认后，{name} 就会安装到所有文件夹。', { name: p.name })); onBack(); }
+    catch (e: any) { toast(e.message, true); }
+    finally { setPromoting(false); }
+  };
   const perms = PERMISSION_TEXT(), urls = p.pending.filter((x) => x.url), local = p.pending.filter((x) => x.tier === 3);
   return (
     <div className="wb-plg wb-plg-detail">
@@ -504,6 +512,14 @@ function PluginDetail({ p, place, folder, b, busy, onBack, onToggle, onFolder }:
         ]} />}
       </div>
       {desc && <p className="wb-plg-desc">{desc}</p>}
+      {p.source === 'dev' && b && (
+        <Notice tone="info" title={t('Only in {folder} for now', '目前只在 {folder} 中可用', { folder })}>
+          <div className="stack s">
+            <span className="fs-sm">{t('A temporary plugin runs only in the folder it is written in, while temporary plugins are on there. Install it to have it in every folder and session, and on your other computers (each asks you once).', '临时插件只在编写它的文件夹里、并且开启“临时插件”时运行。安装后，它会在所有文件夹和会话中可用，你的其他电脑也能用（每台会先问你一次）。')}</span>
+            <div><Button size="sm" variant="primary" disabled={promoting} onClick={() => void promote()}>{t('Install for every folder', '安装到所有文件夹')}</Button></div>
+          </div>
+        </Notice>
+      )}
       {kept && <p className="fs-xs dim">{t('Kept in your account (v{v}, from {from}): your other computers can install it, each asking you first. Uninstalling removes it from every computer.', '已保存在账户中（v{v}，来自 {from}）：你的其他电脑可以安装它，每台都会先询问你。卸载会从所有电脑上移除。', { v: kept.version, from: kept.from || '?' })}</p>}
       {del && (
         <div className="wb-plg-confirm surface-sub">
