@@ -394,3 +394,31 @@ grouped by that switch. A folder can be set apart in the plugin's detail: "As th
 account" takes the folder's own switch away (a `switch` op with `on: null`), so the folder follows the account again. A
 row whose folder is set apart says so ("Off in gamecreator"). There is no per-session switch: tools, hooks and
 extensions are loaded per agent, and a folder's sessions share their agent.
+
+## A plugin's own page: the isolated pane (2026-12-07, bridge 2.31.0)
+
+A plugin can bring a page of its own: a `ui` entry (permission `"ui"`, up to 4), one self-contained HTML file of its
+folder (at most 512 KB). It opens through a view in the `page` slot (`"ui": "<entry id>"`) and a menu bar entry, in the
+conversation's place, and closes again. Design: the Claude Doc "插件前端框架设计：隔离窗格 + 声明式区域", step 1.
+
+- **It is code.** The `ui` entry is tier 3. Each computer confirms it like a command, and its hash covers the file
+  and every other file of the folder. The bridge's `plugin_ui` (page → bridge: plugin and view id only) answers
+  with the HTML only for a confirmed entry that is switched on, a plain file inside the plugin's folder. The hub
+  never holds the HTML.
+- **The page never runs it in its own document.** `web/src/workbench/plugin-frame.tsx` opens
+  `<iframe sandbox="allow-scripts">` at `/plugin-ui/frame`, which redirects to `https://plugin-ui.<GAME_HOST>/frame`
+  (`src/plugin-ui.ts`; locally it is served in place). The frame has an opaque origin, so it has no cookies, no
+  storage and no access to the page. Its CSP is `default-src 'none'`, inline scripts and styles only, `data:`/`blob:`
+  images, `connect-src 'none'`, `form-action 'none'` and `frame-ancestors` set to the workbench's sites.
+  `plugin-ui` is a reserved label on the game host, and games are `gcp-<pid>-<env>`, so the frame is never a game and
+  game previews are untouched.
+- **Hand-over.** The frame says `hc-ready` to its parent. The page answers once, only to that frame's window, with
+  `{ html, theme, context }` and a MessagePort. The frame builds its document from the HTML and runs the inline
+  scripts in order with `window.hc`.
+- **`hc`** is `theme` plus `on('theme')`, `context` (`plugin`, `view`, `lang`), `compose(text)` (closes the page and
+  fills the message box, never sends), `toast(text)` and `close()`. The page checks each message against that list and
+  ignores anything else.
+- **Look.** The frame starts from a compact stylesheet in the theme's tokens (`surface`, `surface-sub`, `row`, `stack`,
+  `dim`, `btn-primary`, `pill`, plain controls), with crisp corners and no accent bars.
+- **Known gap for later steps.** A sandboxed frame can still navigate itself. Before any data permission (`ui:team`,
+  `ui:transcript`, `ui:files`) hands it the creator's data, that data has to count as able to leave.

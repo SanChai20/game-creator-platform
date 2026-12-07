@@ -1382,5 +1382,10 @@ html[data-theme="night"] .wb-pt-root.pt-canvas-n .wb-menubar { background: var(-
 .wb-page-b { flex: 1; min-height: 0; overflow: auto; padding: 16px var(--wb-pad) 32px; }
 .wb-page-b > * { max-width: 860px; margin-inline: auto; }
 .wb-page-text { color: var(--text-2); line-height: 1.6; }
+/* a plugin's own page (plugin-frame.tsx): the isolated pane fills the conversation's place */
+.wb-page-b.is-frame { padding: 0; overflow: hidden; display: flex; }
+.wb-page-b.is-frame > * { max-width: none; margin: 0; }
+.wb-plg-frame { flex: 1; display: block; width: 100%; min-height: 0; border: 0; background: var(--surface); }
+.wb-page-b.is-frame > p { padding: 16px var(--wb-pad); }
 .wb-menubar .wb-back { height: 26px; margin-right: 2px; }
 .wb-plg-scope { padding: 6px 10px; align-items: center; }

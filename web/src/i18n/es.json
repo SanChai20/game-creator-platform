@@ -5410,5 +5410,18 @@
   "Menu bar entries": "Entradas de la barra de menús",
   "Arranges the side panels while it is on": "Ordena los paneles laterales mientras está activo",
   "Its defaults: ask an agent to change them": "Sus valores por defecto: pide a un agente que los cambie",
-  "The menu bar at the top": "La barra de menús de arriba"
+  "The menu bar at the top": "La barra de menús de arriba",
+  "Menu": "Menú",
+  "Shows pages of its own, in an isolated pane with no network and no access to your account (confirm them on your computer)": "Muestra páginas propias, en un panel aislado sin red ni acceso a tu cuenta (confírmalas en tu ordenador)",
+  "its own page {ui}": "su propia página {ui}",
+  "{file}, run in an isolated pane": "{file}, ejecutado en un panel aislado",
+  "Opened from the menu bar, in the conversation's place": "Se abre desde la barra de menús, en el lugar de la conversación",
+  "Off in {folder}": "Desactivado en {folder}",
+  "Plugins belong to your account: a switch turns one on or off everywhere. To set one folder apart, open the plugin.": "Los plugins pertenecen a tu cuenta: un interruptor lo activa o desactiva en todas partes. Para tratar una carpeta aparte, abre el plugin.",
+  "{name} on for your account": "{name} activado en tu cuenta",
+  "For your whole account": "Para toda tu cuenta",
+  "In {folder}": "En {folder}",
+  "{name} in {folder}": "{name} en {folder}",
+  "As the account (on)": "Como la cuenta (activado)",
+  "As the account (off)": "Como la cuenta (desactivado)"
 }

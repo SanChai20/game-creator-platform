@@ -268,6 +268,11 @@ function onMessage(m: any) {
     if (p) { pending.delete(id + '|' + m.id); m.ok ? p.resolve(String(m.text || '')) : p.reject(new Error(m.error || 'The command did not run.')); }
     return;
   }
+  if (m.type === 'plugin_ui_result') {
+    const p = pending.get(id + '|' + m.id);
+    if (p) { pending.delete(id + '|' + m.id); m.ok && typeof m.html === 'string' ? p.resolve({ html: m.html, hash: String(m.hash || '') }) : p.reject(new Error(m.error || 'The page could not be read.')); }
+    return;
+  }
   if (m.type === 'plugin_view_push') { const k = `${id}|${String(m.plugin)}.${String(m.view)}`; viewPushes.forEach((f) => f(k)); return; }
   if (m.type === 'plugin_view_result') {
     const p = pending.get(id + '|' + m.id);
@@ -515,6 +520,18 @@ export function pluginView(b: string, plugin: string, view: string, force = fals
     pending.set(key, { resolve, reject });
     send({ b, type: 'plugin_view', id, plugin, view, ...(force ? { force: true } : {}) });
     setTimeout(() => { if (pending.delete(key)) reject(Object.assign(new Error('That computer did not answer. Its bridge may need an update (2.17.0 or later).'), { code: 'timeout' })); }, 30_000);
+  });
+}
+/** A plugin's own page (a view drawn by a "ui" entry), from the computer of agent `b` (bridge 2.31.0): the HTML of the
+ *  file confirmed there, which the page runs only in its isolated pane (PluginFrame). Only the plugin and the view are
+ *  sent. */
+export function pluginUi(b: string, plugin: string, view: string): Promise<{ html: string; hash: string }> {
+  return new Promise((resolve, reject) => {
+    if (!ws || ws.readyState !== 1) { reject(new Error('Not connected to the workbench.')); return; }
+    const id = 'u' + ++rid, key = b + '|' + id;
+    pending.set(key, { resolve, reject });
+    send({ b, type: 'plugin_ui', id, plugin, view });
+    setTimeout(() => { if (pending.delete(key)) reject(Object.assign(new Error('That computer did not answer. Its bridge may need an update (2.31.0 or later).'), { code: 'timeout' })); }, 30_000);
   });
 }
 /** Views an extension redrew ("<bridge>|<plugin>.<view>"): a view on screen fetches itself again. */

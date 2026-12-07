@@ -46,6 +46,7 @@ export const PERMISSION_TEXT = (): Record<Permission, string> => ({
   cards: t('Shows cards of its own in the conversation', '会在对话里显示自己的卡片'),
   views: t('Shows views of its own on the workbench\'s panels', '会在工作台面板上显示自己的视图'),
   'extensions:local': t('Runs a JavaScript module of its own on your computer, which can listen to the team\'s events and add tools, commands and views (install it there)', '会在你的电脑上运行它自己的 JavaScript 模块，可监听团队事件并添加工具、命令和视图（需在那台电脑上安装）'),
+  ui: t('Shows pages of its own, in an isolated pane with no network and no access to your account (confirm them on your computer)', '会显示它自己的页面，运行在隔离窗格里，不能联网，也碰不到你的账户（需在你的电脑上确认）'),
 });
 /** The kinds of hook, as the creator reads them: what each may do. */
 const HOOK_TEXT = (): Record<string, string> => ({ check: t('Check (reports)', '检查（只汇报）'), gate: t('Gate (can stop the step)', '关卡（可拦下这一步）'), context: t('Context (adds text for the agent)', '上下文（给智能体补充文字）') });
@@ -58,7 +59,7 @@ export const SLOT_TEXT = (): Record<string, string> => ({
 });
 const KIND_TEXT = (): Record<string, string> => ({
   roles: t('Roles', '角色'), teamTemplates: t('Team templates', '团队模板'), boardTemplates: t('Board templates', '看板模板'), limitPresets: t('Limit presets', '限额预设'),
-  commands: t('Slash commands', '斜杠命令'), briefing: t('Briefing', '简报附加说明'), mcpServers: t('Tools (MCP)', '工具（MCP）'), agents: t('Agents', '智能体'), hooks: t('Hooks', '钩子'), cards: t('Cards', '卡片'), themes: t('Themes', '主题'), views: t('Views', '视图'), extensions: t('Extensions', '扩展模块'),
+  commands: t('Slash commands', '斜杠命令'), briefing: t('Briefing', '简报附加说明'), mcpServers: t('Tools (MCP)', '工具（MCP）'), agents: t('Agents', '智能体'), hooks: t('Hooks', '钩子'), cards: t('Cards', '卡片'), themes: t('Themes', '主题'), views: t('Views', '视图'), extensions: t('Extensions', '扩展模块'), ui: t('Pages', '页面'),
   layout: t('Layout', '布局'), menuBar: t('Menu bar entries', '菜单栏条目'), settings: t('Settings', '设置'), features: t('Workbench features', '工作台功能'),
 });
 const FEATURE_TEXT = (): Record<string, [string, string]> => ({
@@ -79,7 +80,7 @@ function rowsOf(p: Plugin): { entry: string; kind: string; label: string; detail
     ...c.boardTemplates.map((x) => ({ entry: 'boardTemplates ' + x.id, kind: 'boardTemplates', label: tx(x.name), detail: [...x.contracts.map((y) => y.key), ...(x.criteria.length ? [t('{n} acceptance criteria', '{n} 条验收标准', { n: x.criteria.length })] : [])].join(' · ') })),
     ...c.limitPresets.map((x) => ({ entry: 'limitPresets ' + x.id, kind: 'limitPresets', label: tx(x.name), detail: limitsLine(x.limits) })),
     ...c.commands.map((x) => ({ entry: 'commands ' + x.id, kind: 'commands', label: '/' + x.id, detail: [tx(x.description) || tx(x.title), ...(x.slots || []).map((sl) => SLOT_TEXT()[sl])].filter(Boolean).join(' · ') })),
-    ...p.pending.map((x) => ({ entry: `${x.kind} ${x.name}`, kind: x.kind, label: tx(x.names) || x.title || x.name, detail: x.url || (x.kind === 'views' && x.slot ? `${SLOT_TEXT()[x.slot]} · ${x.tool || t('drawn by {ext}', '由 {ext} 绘制', { ext: x.extension || '' })}` : x.kind === 'extensions' ? t('A module run on your computer, in a process of its own', '在你电脑上以独立进程运行的模块') : x.kind === 'hooks' && x.on ? `${HOOK_TEXT()[x.hook || 'check']} · ${x.on}` : x.on ? t('on {event}', '在 {event} 时', { event: x.on }) : x.tool ? t('Draws the results of {tool}', '显示 {tool} 的结果', { tool: x.tool }) : ''), tier: x.tier })),
+    ...p.pending.map((x) => ({ entry: `${x.kind} ${x.name}`, kind: x.kind, label: tx(x.names) || x.title || x.name, detail: x.url || (x.kind === 'views' && x.slot ? `${SLOT_TEXT()[x.slot]} · ${x.tool || (x.ui ? t('its own page {ui}', '它自己的页面 {ui}', { ui: x.ui }) : t('drawn by {ext}', '由 {ext} 绘制', { ext: x.extension || '' }))}` : x.kind === 'ui' ? t('{file}, run in an isolated pane', '{file}，在隔离窗格中运行', { file: x.file || '' }) : x.kind === 'extensions' ? t('A module run on your computer, in a process of its own', '在你电脑上以独立进程运行的模块') : x.kind === 'hooks' && x.on ? `${HOOK_TEXT()[x.hook || 'check']} · ${x.on}` : x.on ? t('on {event}', '在 {event} 时', { event: x.on }) : x.tool ? t('Draws the results of {tool}', '显示 {tool} 的结果', { tool: x.tool }) : ''), tier: x.tier })),
     ...(c.features || []).map((f) => ({ entry: 'features ' + f, kind: 'features', label: FEATURE_TEXT()[f]?.[0] || f, detail: FEATURE_TEXT()[f]?.[1] })),
     ...(c.layout ? [{ entry: 'layout', kind: 'layout', label: t('Panel layout', '面板布局'), detail: t('Arranges the side panels while it is on', '启用时调整侧边面板') }] : []),
     ...(c.menuBar || []).map((x, i) => ({ entry: 'menubar ' + i, kind: 'menuBar', label: tx(x.menu), detail: x.command ? '/' + x.command : tx(p.pending.find((y) => y.kind === 'views' && y.name === x.view)?.names) || x.view || '' })),
@@ -122,6 +123,7 @@ const WHERE = (): Record<string, [string, GoTo?]> => ({
   settings: [t('Its defaults: ask an agent to change them', '取默认值：请让智能体修改')],
   menuBar: [t('The menu bar at the top', '顶部菜单栏')],
   features: [t('The whole workbench', '整个工作台')],
+  ui: [t('Opened from the menu bar, in the conversation\'s place', '从菜单栏打开，显示在对话区域')],
   extensions: [t('Runs on the computer of each agent; its tools, / commands and views show where those do', '在每个智能体的电脑上运行；它的工具、/ 命令和视图出现在各自的位置')],
 });
 
