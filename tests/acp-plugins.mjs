@@ -1527,3 +1527,16 @@ test('hearthcade-team: on by default; off in a folder, its agents are flat: no t
   const r = await ta.mcp({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'team_dispatch', arguments: {} } });
   assert.match(r.result.content[0].text, /Team plugin is off/);
 });
+
+test('migration stage 2: a workbench feature is on while no plugin carries it, else where a plugin carrying it is on; rail sections belong to features', () => {
+  const carrier = (id, f) => P.cleanManifest({ kind: 'hearthcade-plugin', v: 1, id, name: id, version: '1.0.0', contributes: { features: [f] } }, { source: 'builtin' }).plugin;
+  assert.equal(P.featureOn([], [], 'f', 'plan'), true, 'no plugin carries it: the workbench as it was');
+  const plan = carrier('hearthcade-plan', 'plan');
+  assert.deepEqual(plan.contributes.features, ['plan']);
+  assert.equal(P.featureOn([plan], [], 'f', 'plan'), true, 'on by default');
+  assert.equal(P.featureOn([plan], [{ plugin: 'hearthcade-plan', entry: null, place: 'f', on: false }], 'f', 'plan'), false);
+  assert.equal(P.featureOn([plan], [{ plugin: 'hearthcade-plan', entry: null, place: 'f', on: false }], 'g', 'plan'), true, 'off in one folder only');
+  assert.equal(P.featureOn([plan], [{ plugin: 'hearthcade-plan', entry: null, place: null, on: false }], 'g', 'team'), true, 'another feature is not touched');
+  for (const k of P.RAIL_SECTIONS) assert.ok(k in P.RAIL_OWNER, `the rail section ${k} has an owner`);
+  for (const f of Object.values(P.RAIL_OWNER)) assert.ok(f === null || P.FEATURES.includes(f));
+});
