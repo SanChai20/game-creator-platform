@@ -210,8 +210,9 @@ creator's normal confirmation (section 10), after which the installed copy runs 
   default, comfortable), drawn by `.pt-radius-*`, `.pt-fs-*` and `.pt-dense-*` in `workbench.css`. No CSS from a
   plugin, ever.
 - Layout (`contributes.layout`, no permission, switchable as the entry `layout`): the right rail's sections (board,
-  team, plan, env, views, sidelinks, mcp, plugins) in an order, hidden or folded by default, and the left rail's groups
-  (agents, sessions) in an order. Plugins can never be hidden. The creator's own arrangement, made in Plugins >
+  team, plan, env, views, sidelinks) in an order, hidden or folded by default, and the left rail's groups (agents,
+  sessions) in an order. Plugins and MCP servers are not sections: they open from fixed buttons at the bottom left (see
+  below), so no layout can hide the way back. The creator's own arrangement, made in Plugins >
   Settings, is kept in the account (`prefs` op, `layout`; null hands it back) and wins over the first plugin's on
   here (`layoutFor`). A fold clicked on a section's heading is kept in that browser only.
 - Settings (`contributes.settings`, up to 20, no permission): toggle, select, number or text, with a default the
@@ -230,6 +231,33 @@ agents are listed flat, with no lead or members header, team panels, studio boar
 templates), sends each agent `team_state` with `teamOff` (role solo, no team), and refuses team ops from pages and
 bridges (`team_off`). An agent's plugin tools (`plugin_*`) still work. The bridge (2.23.0) lists only the plugin tools
 then. The team's record is kept, so switching it back on brings the team back as it was.
+
+## The workbench as a plugin host (stages 2 to 8, live, bridge 2.28.0)
+
+The rails belong to plugins; the workbench's own management does not live in them. Plugins (puzzle icon) and MCP
+servers (plug icon) are buttons at the bottom left, beside the language and theme buttons, and each opens a bubble
+(`FootBubble` in `web/src/workbench/plugins.tsx`, a `.surface-float`) that grows up and toward the middle, so both
+rails stay in sight while the creator changes the layout. These buttons are fixed: no plugin can move, hide or restyle
+them. A number on the plugin button counts plugins waiting to be confirmed; a plugin's "Go there" for its tool servers
+opens the MCP bubble.
+
+Each built-in feature is an official plugin that carries one platform-only `features` entry, named
+`hearthcade-<feature>`, on by default and switchable for the account or a folder like any plugin (`featureOn`;
+`agentPlugins` sends each bridge `featuresOff`):
+
+| Plugin | Off in a folder |
+|---|---|
+| `hearthcade-team` | Agents are flat: no lead, members, tasks, board, recruiting or team templates; team ops refused |
+| `hearthcade-plan` | No Plan section and no plan bar |
+| `hearthcade-mcp` | No MCP button; the bridge starts none of the workbench's MCP servers there and refuses MCP ops |
+| `hearthcade-preview` | No Preview button and no preview pane |
+| `hearthcade-files` | Paths are plain text, no pictures under messages, no folder browser; the bridge serves no file |
+| `hearthcade-games` | No `hearthcade` tool server, no line about it in the system prompt, no game examples or tools row |
+
+With all six off the workbench is a plain chat with any agent: the conversation, sessions, permission requests, the
+message box, session controls, Environment (agent, computer, folder) and whatever plugins add. Environment is a slot
+host: plugins add lines to it (`env` views, briefing and checks rows). `tests/acp-plugins.mjs` ("migration stage 8")
+keeps this true.
 
 ## Not yet: a plugin's own side panel (design note)
 
