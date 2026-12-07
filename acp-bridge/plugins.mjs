@@ -55,6 +55,16 @@ const strings = (x) => (Array.isArray(x) ? x.filter((s) => typeof s === 'string'
 const envOf = (x) => (isObj(x) ? Object.entries(x).filter(([k, v]) => /^[A-Za-z_][A-Za-z0-9_]{0,79}$/.test(k) && ['string', 'number', 'boolean'].includes(typeof v)).map(([name, v]) => ({ name, value: String(v) })).slice(0, 30) : []);
 const list = (raw) => (Array.isArray(raw) ? raw.map((x) => [isObj(x) && typeof x.id === 'string' ? x.id : isObj(x) && typeof x.name === 'string' ? x.name : null, x]) : isObj(raw) ? Object.entries(raw).map(([k, v]) => [isObj(v) && typeof v.id === 'string' ? v.id : k, v]) : []);
 
+/**
+ * The hash of one file's content, the same on every system (design 14.2): a text file (no NUL byte) is hashed with its
+ * line endings as LF, so a plugin checked out with CRLF on Windows and LF on Linux has one hash. Binary files as they are.
+ */
+export function contentHash(buf) {
+  const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+  const text = !b.includes(0) && b.includes(13);
+  return createHash('sha256').update(text ? Buffer.from(b.toString('latin1').replace(/\r\n/g, '\n'), 'latin1') : b).digest('hex');
+}
+
 /** The name an entry of a plugin goes by where it meets others' (an MCP server's name): "<plugin>_<entry>". */
 export const prefixed = (plugin, name) => `${plugin}_${name}`.slice(0, 40);
 
@@ -103,7 +113,7 @@ export function readManifest(raw, dir) {
       if (command === null || args.includes(null)) { problems.push(`"${eid}" points outside the plugin's folder and was left out.`); continue; }
       const run = { command, args, env: envOf(x.env), cwd: dir };
       // the files of the plugin's folder it names are part of what it runs: one edited is a new command to confirm
-      const files = [command, ...args].filter((a) => typeof a === 'string' && isAbsolute(a) && a.startsWith(dir)).map((f) => { try { return createHash('sha256').update(readFileSync(f)).digest('hex'); } catch { return 'missing'; } });
+      const files = [command, ...args].filter((a) => typeof a === 'string' && isAbsolute(a) && a.startsWith(dir)).map((f) => { try { return contentHash(readFileSync(f)); } catch { return 'missing'; } });
       // and so is every other file of its folder (a script it loads, a config): one changed is a new command to confirm
       folder ??= dir && existsSync(dir) ? (folderHash(dir).hash || 'unreadable') : 'none';
       const e = { kind, name: eid, tier: 3, run, hash: runHash(kind, eid, { ...run, cwd: '.', command: x.command.trim(), args: [...strings(x.args), ...files, folder] }) };
@@ -124,7 +134,7 @@ export function readManifest(raw, dir) {
       if (++n > LIMITS.extensions) { problems.push(`Only the first ${LIMITS.extensions} extensions are used.`); break; }
       const abs = resolve(dir, ...mod.slice(2).split('/'));
       folder ??= dir && existsSync(dir) ? (folderHash(dir).hash || 'unreadable') : 'none';
-      let file = 'missing'; try { file = createHash('sha256').update(readFileSync(abs)).digest('hex'); } catch { /* not there */ }
+      let file = 'missing'; try { file = contentHash(readFileSync(abs)); } catch { /* not there */ }
       entries.push({ kind: 'extensions', name: eid, tier: 3, module: abs, moduleRel: mod, run: { command: process.execPath, args: [EXTENSION_HOST, abs], env: [], cwd: dir }, hash: runHash('extensions', eid, { command: 'node', args: [mod, file, folder], env: [], cwd: '.' }) });
     } }
   const name = typeof raw.name === 'string' ? raw.name.replace(/[\u0000-\u001f]/g, '').trim().slice(0, 60) : id;
@@ -165,8 +175,9 @@ export class LocalPlugins {
   }
 
   readTrust() {
-    try { const t = JSON.parse(readFileSync(this.file, 'utf8')); return { trusted: isObj(t.trusted) ? t.trusted : {}, secrets: isObj(t.secrets) ? t.secrets : {}, agent: isObj(t.agent) ? t.agent : {} }; }
-    catch { return { trusted: {}, secrets: {}, agent: {} }; }
+    // account / declined: the account library's copies this computer holds, and the ones the creator turned down here
+    try { const t = JSON.parse(readFileSync(this.file, 'utf8')); return { trusted: isObj(t.trusted) ? t.trusted : {}, secrets: isObj(t.secrets) ? t.secrets : {}, agent: isObj(t.agent) ? t.agent : {}, account: isObj(t.account) ? t.account : {}, declined: isObj(t.declined) ? t.declined : {} }; }
+    catch { return { trusted: {}, secrets: {}, agent: {}, account: {}, declined: {} }; }
   }
   writeTrust(t) {
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
@@ -609,7 +620,7 @@ export function folderHash(dir) {
   try { walk(''); } catch (e) { return { error: String(e?.message || e) }; }
   files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const h = createHash('sha256');
-  for (const f of files) h.update(f.path + '\0' + createHash('sha256').update(readFileSync(join(dir, f.path))).digest('hex') + '\n');
+  for (const f of files) h.update(f.path + '\0' + contentHash(readFileSync(join(dir, f.path))) + '\n');
   return { hash: h.digest('hex'), files };
 }
 
@@ -847,7 +858,7 @@ Tier 4, drawn by the page from what the plugin's own tool returns: "cards", "vie
 - Make it work on every computer: a plugin written on Windows must run on macOS and Linux, and the other way round. Write what runs as Node.js scripts (.mjs, "command": "node", "args": ["./script.mjs"]) using only Node's own modules (node:fs, node:path, node:child_process, node:os); build paths with node:path (join, resolve), never by joining strings with "/" or "\\"; write "./" paths in the manifest with forward slashes; no shell syntax (pipes, &&, $VAR, %VAR%), no .sh, .bat or .ps1 files, no programs only one system has; read the game folder from HEARTHCADE_FOLDER. Keep text files in UTF-8. No dependencies to install: a plugin folder is used as it is.
 - A plugin can only tighten, never loosen. It can add choices, report (check), stop a step with a reason (gate) and add labelled text (context). It cannot approve a task, answer a permission request, send a message, start or install anything, change anyone's words, change the creator's settings, turn other plugins off, or loosen a rule (no "allow everything" switch). A check can only send work to review, never pass it.
 - The briefing is labelled as the plugin's. Do not write it as if it came from the creator or the platform, and do not put instructions in it to call plugin tools or to propose plugins.
-- No secrets in a manifest: leave header values empty.
+- No secrets in a manifest or the plugin's folder: leave header values empty. A plugin installed on one computer follows the account to the creator's other computers (its whole folder, by hash; each computer asks the creator before anything runs), so a folder holding a file that looks like a secret (.env, *.pem, *.key, .npmrc, credentials.json) is not kept in the account.
 - Up to 30 plugins per account and 12 switched on in one place (the platform's own do not count).
 
 ## 7. Limits

@@ -38,6 +38,9 @@ import * as Prop from './acp-plugin-proposals';
 
 export const BRIDGE_VERSION: string = BRIDGE_PKG.version;
 export const BRIDGE_FILE = `hearthcade-acp-${BRIDGE_VERSION}.tgz`;
+/** A plugin folder kept in the account's library (design 14.2): where it came from, never what is in it. */
+interface BundleMeta { plugin: string; version: string; hash: string; size: number; chunks: number; from: string; at: number }
+const BUNDLE_MAX = 5 * 1024 * 1024, BUNDLE_CHUNKS = 40, BUNDLE_CHUNK_CHARS = 300 * 1024;
 const PAIR_TTL_S = 900, PAIR_INTERVAL_S = 3, LINK_TTL_DAYS = 90;
 // Agents connected at once (a folder's starter, which runs no agent, has its own allowance and holds none of these).
 // A bridge that has not pinged for STALE_MS (every 25 s it does) is gone, its computer asleep or off the network: it
@@ -568,7 +571,7 @@ export const acpCleanupStmts = (env: Env, t: number) => [
 // ----- the relay ---------------------------------------------------------------------------------------------------------
 type Tag = { kind: 'view' | 'bridge'; id: string; uid: string; link?: string; login?: string; starter?: boolean; accepted?: boolean; meta?: Record<string, unknown> | null; at: number; seen?: number; caps?: string[]; plugins?: { id: string; entries: string[] }[] };
 /** What a page may send to an agent's bridge. Everything else from a page (a task, a team's state) is the hub's to send. */
-const VIEW_TO_BRIDGE = new Set(['hello', 'transcript_since', 'rpc', 'cancel', 'answer', 'restart', 'launch', 'quit', 'focus_session', 'read_file', 'mcp', 'plugin_view', 'plugin_command', 'dev_mode']);
+const VIEW_TO_BRIDGE = new Set(['hello', 'transcript_since', 'rpc', 'cancel', 'answer', 'restart', 'launch', 'quit', 'focus_session', 'read_file', 'mcp', 'plugin_view', 'plugin_command', 'dev_mode', 'bundle_confirm', 'bundle_decline']);
 /** What a bridge tells the hub about its team work (fromBridge): the lead's tools, a member's tasks and consults. */
 const BRIDGE_TEAM = new Set(['team', 'task_update', 'creator_turn', 'intervened', 'tasks_held', 'consult_update', 'task_progress', 'task_clarify', 'team_executor_state', 'task_checks']);
 /** What the hub tells agents about their capabilities: a fixed vocabulary, nothing an agent can make up. */
@@ -762,7 +765,9 @@ export class AcpHub extends DurableObject<Env> {
       return;
     }
     if (BRIDGE_TEAM.has(m.type)) { await this.fromBridge(ws, t, m); return; }
-    if (m.type === 'plugins_local') { await this.localPlugins(ws, t, m); return; }
+    if (m.type === 'plugins_local') { await this.localPlugins(ws, t, m); this.put(ws, JSON.stringify({ type: 'bundles', list: await this.bundleList() })); return; }
+    // the account's plugin library (design 14.2): a bridge's upload, kept as it is, and handed back to a bridge
+    if (m.type === 'bundle_put' || m.type === 'bundle_chunk' || m.type === 'bundle_put_end' || m.type === 'bundle_get') { await this.bundleMsg(ws, t, m); return; }
     // a folder's plugins in development (design 13.4): shown for that folder only, kept while that agent is here; the
     // pages hear only that development mode is on or off
     if (m.type === 'plugins_dev') { await this.devPlugins(t, m); m = { type: 'dev_mode', on: m.on === true }; }
@@ -1358,6 +1363,70 @@ export class AcpHub extends DurableObject<Env> {
   private pluginState() {
     return (this.plgCache ??= Promise.all([this.plugins.all(), this.devList()]).then(([a, dev]) => (dev.length ? { ...a, plugins: [...a.plugins, ...dev] } : a)).catch((e) => { this.plgCache = null; throw e; }));
   }
+  // ----- the account's plugin library (design 14.2; acp-bridge/library.mjs) ---------------------------------------------
+  // A bridge uploads a plugin folder it installed and confirmed, as text in pieces, under the folder's hash. The hub keeps
+  // the pieces in R2 and a short record per plugin; it never reads, runs or sends them anywhere unasked. Another
+  // computer's bridge asks for them, checks the hash itself and asks the creator before anything runs.
+  private uploads = new Map<string, { plugin: string; version: string; size: number; chunks: number; got: Set<number>; writes: Promise<void>[]; from: string; by: string }>();
+  private async plgPrefs(): Promise<{ theme?: string }> { return (await this.ctx.storage.get<{ theme?: string }>('plg-prefs')) || {}; }
+  private async bundleKey(hash: string, i: number) { return `acp-bundles/${(await this.ctx.storage.get<string>('uid')) || 'x'}/${hash}/${i}`; }
+  private async bundles(): Promise<Record<string, BundleMeta>> { return (await this.ctx.storage.get<Record<string, BundleMeta>>('plg-bundles')) || {}; }
+  private async bundleList(): Promise<BundleMeta[]> { return Object.values(await this.bundles()); }
+  private async sendBundles() {
+    const msg = JSON.stringify({ type: 'bundles', list: await this.bundleList() });
+    for (const b of this.bridges()) this.put(b.ws, msg);
+    await this.announcePlugins();
+  }
+  private async dropBundle(plugin: string): Promise<boolean> {
+    const all = await this.bundles(), b = all[plugin];
+    if (!b) return false;
+    delete all[plugin];
+    await this.ctx.storage.put('plg-bundles', all);
+    for (let i = 0; i < b.chunks; i++) await this.env.FILES.delete(await this.bundleKey(b.hash, i)).catch(() => {});
+    return true;
+  }
+  private async bundleMsg(ws: WebSocket, t: Tag, m: Record<string, unknown>) {
+    const hash = typeof m.hash === 'string' && /^[a-f0-9]{64}$/.test(m.hash) ? m.hash : null;
+    if (!hash) return;
+    if (m.type === 'bundle_put') {
+      const plugin = typeof m.plugin === 'string' && /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/.test(m.plugin) ? m.plugin : null;
+      const chunks = Number(m.chunks), size = Number(m.size);
+      if (!plugin || !(chunks >= 1 && chunks <= BUNDLE_CHUNKS) || !(size >= 0 && size <= BUNDLE_MAX)) return;
+      // set before any await: the pieces that follow are handled while this one waits
+      this.uploads.set(hash, { plugin, version: clean(m.version, 40), size, chunks, got: new Set(), writes: [], from: clean(t.meta?.host, 60) || '', by: t.id });
+      return;
+    }
+    if (m.type === 'bundle_chunk') {
+      const u = this.uploads.get(hash), i = Number(m.i);
+      if (!u || u.by !== t.id || !(Number.isInteger(i) && i >= 0 && i < u.chunks) || typeof m.data !== 'string' || m.data.length > BUNDLE_CHUNK_CHARS) return;
+      const w = this.bundleKey(hash, i).then((k) => this.env.FILES.put(k, m.data as string)).then(() => { u.got.add(i); });
+      u.writes.push(w.catch(() => {}));
+      await w;
+      return;
+    }
+    if (m.type === 'bundle_put_end') {
+      const u = this.uploads.get(hash);
+      if (!u || u.by !== t.id) return;
+      this.uploads.delete(hash);
+      await Promise.all(u.writes);
+      const all = await this.bundles(), old = all[u.plugin];
+      if (u.got.size !== u.chunks || (!old && Object.keys(all).length >= Plg.MAX_PLUGINS)) { if (old?.hash !== hash) for (const i of u.got) await this.env.FILES.delete(await this.bundleKey(hash, i)).catch(() => {}); return; }
+      if (old && old.hash !== hash) for (let i = 0; i < old.chunks; i++) await this.env.FILES.delete(await this.bundleKey(old.hash, i)).catch(() => {});
+      all[u.plugin] = { plugin: u.plugin, version: u.version, hash, size: u.size, chunks: u.chunks, from: u.from, at: Date.now() };
+      await this.ctx.storage.put('plg-bundles', all);
+      await this.sendBundles();
+      return;
+    }
+    // bundle_get: the pieces, to the bridge that asked
+    const b = (await this.bundleList()).find((x) => x.hash === hash);
+    if (!b) return;
+    for (let i = 0; i < b.chunks; i++) {
+      const o = await this.env.FILES.get(await this.bundleKey(hash, i));
+      if (!o) return;
+      this.put(ws, JSON.stringify({ type: 'bundle_data', hash, i, n: b.chunks, data: await o.text() }));
+    }
+  }
+
   /** The plugins in development of the agents here (by bridge): source "dev", each on in its own folder only. */
   private async devList(): Promise<Plg.Plugin[]> {
     const all = (await this.ctx.storage.get<Record<string, Plg.Plugin[]>>('plg-dev')) || {};
@@ -1388,7 +1457,7 @@ export class AcpHub extends DurableObject<Env> {
     return true;
   }
   /** What a page hears about plugins: every plugin, the switches, and the proposals agents made (pending and decided). */
-  private async pluginsMsg() { return JSON.stringify({ type: 'plugins', ...(await this.pluginState()), proposals: await this.proposals() }); }
+  private async pluginsMsg() { return JSON.stringify({ type: 'plugins', ...(await this.pluginState()), proposals: await this.proposals(), prefs: await this.plgPrefs(), bundles: (await this.bundleList()).map(({ chunks, ...b }) => b) }); }
   /** The proposals agents made (src/acp-plugin-proposals.ts); pending ones past their time expire as they are read. */
   private async proposals(): Promise<Prop.Proposal[]> {
     const v = await this.ctx.storage.get<Prop.Proposal[]>('plg-props');
@@ -1521,8 +1590,18 @@ export class AcpHub extends DurableObject<Env> {
     if (m.op === 'uninstall') {
       if (this.plugins.isBuiltin(m.plugin)) return reply(false, { error: 'This is one of the platform\'s own plugins: switch it off instead. It cannot be removed.' });
       if (!(await this.plugins.remove(m.plugin))) return reply(false, { error: 'That plugin is not installed.' });
+      // its copy in the account's library goes too: each computer that took it from there removes it
+      if (await this.dropBundle(String(m.plugin))) await this.sendBundles();
       const conf = await this.confirmations(), keep = conf.filter((x) => x.plugin !== m.plugin);
       if (keep.length !== conf.length) { await this.ctx.storage.put('plg-confirm', keep); for (const l of new Set(conf.filter((x) => x.plugin === m.plugin).map((x) => x.link))) this.sendConfirmations(l, keep); }
+      await this.announcePlugins();
+      return reply(true);
+    }
+    if (m.op === 'prefs') {
+      // the creator's workbench choices that follow the account (design 14.1): the theme in use, by "<plugin> <theme>"
+      const theme = typeof m.theme === 'string' && /^([a-z0-9-]{1,40} [a-z0-9_-]{1,40})?$/.test(m.theme) ? m.theme : null;
+      if (theme === null) return reply(false, { error: 'Unknown theme.' });
+      await this.ctx.storage.put('plg-prefs', { ...(await this.plgPrefs()), theme });
       await this.announcePlugins();
       return reply(true);
     }

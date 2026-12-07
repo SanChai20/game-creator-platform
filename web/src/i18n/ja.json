@@ -5324,5 +5324,21 @@
   "In development": "開発中",
   "Plugins in {folder}/.hearthcade/plugins run as they are and reload on each change, without asking. Turn it off when you are done.": "{folder}/.hearthcade/plugins のプラグインはそのまま動き、変更のたびに確認なしで再読み込みされます。終わったらオフにしてください。",
   "For writing plugins: runs the plugins in {folder}/.hearthcade/plugins as they are, in this folder only, until you turn it off or the agents stop.": "プラグイン作成用：{folder}/.hearthcade/plugins のプラグインを、このフォルダーだけで、オフにするかエージェントが止まるまでそのまま動かします。",
-  "Needs the bridge 2.20.0 or later.": "ブリッジ 2.20.0 以降が必要です。"
+  "Needs the bridge 2.20.0 or later.": "ブリッジ 2.20.0 以降が必要です。",
+  "Installed {name} on {host}.": "{host} に {name} をインストールしました。",
+  "From your account": "アカウントから",
+  "An update from v{old}, made on {from} {when}. Install it on {host}?": "v{old} からの更新です（{from} で {when}）。{host} にインストールしますか？",
+  "Installed on {from} {when}. Install it on {host} too?": "{from} に {when} インストールされました。{host} にもインストールしますか？",
+  "It runs on {host}:": "{host} で実行されるもの：",
+  "{n} changed": "変更 {n}",
+  "{n} added": "追加 {n}",
+  "{n} removed": "削除 {n}",
+  "Hash": "ハッシュ",
+  "Install on {host}": "{host} にインストール",
+  "Not here": "ここには入れない",
+  "just now": "たった今",
+  "{n} min ago": "{n} 分前",
+  "{n} h ago": "{n} 時間前",
+  "{n} days ago": "{n} 日前",
+  "Kept in your account (v{v}, from {from}): your other computers can install it, each asking you first. Uninstalling removes it from every computer.": "アカウントに保存済み（v{v}、{from} から）：他のコンピューターでもインストールでき、それぞれ先に確認します。アンインストールするとすべてのコンピューターから削除されます。"
 }

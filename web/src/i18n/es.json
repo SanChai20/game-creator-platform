@@ -5323,5 +5323,21 @@
   "In development": "En desarrollo",
   "Plugins in {folder}/.hearthcade/plugins run as they are and reload on each change, without asking. Turn it off when you are done.": "Los plugins de {folder}/.hearthcade/plugins se ejecutan tal cual y se recargan con cada cambio, sin preguntar. Desactívalo al terminar.",
   "For writing plugins: runs the plugins in {folder}/.hearthcade/plugins as they are, in this folder only, until you turn it off or the agents stop.": "Para escribir plugins: ejecuta tal cual los plugins de {folder}/.hearthcade/plugins, solo en esta carpeta, hasta que lo desactives o se detengan los agentes.",
-  "Needs the bridge 2.20.0 or later.": "Necesita el puente 2.20.0 o posterior."
+  "Needs the bridge 2.20.0 or later.": "Necesita el puente 2.20.0 o posterior.",
+  "Installed {name} on {host}.": "{name} instalado en {host}.",
+  "From your account": "De tu cuenta",
+  "An update from v{old}, made on {from} {when}. Install it on {host}?": "Una actualización desde v{old}, hecha en {from} {when}. ¿Instalarla en {host}?",
+  "Installed on {from} {when}. Install it on {host} too?": "Instalado en {from} {when}. ¿Instalarlo también en {host}?",
+  "It runs on {host}:": "Ejecuta en {host}:",
+  "{n} changed": "{n} cambiados",
+  "{n} added": "{n} añadidos",
+  "{n} removed": "{n} eliminados",
+  "Hash": "Hash",
+  "Install on {host}": "Instalar en {host}",
+  "Not here": "Aquí no",
+  "just now": "ahora mismo",
+  "{n} min ago": "hace {n} min",
+  "{n} h ago": "hace {n} h",
+  "{n} days ago": "hace {n} días",
+  "Kept in your account (v{v}, from {from}): your other computers can install it, each asking you first. Uninstalling removes it from every computer.": "Guardado en tu cuenta (v{v}, de {from}): tus otros ordenadores pueden instalarlo, cada uno te pregunta antes. Desinstalarlo lo quita de todos."
 }

@@ -38,6 +38,7 @@ import { RESERVED as MCP_RESERVED } from './mcp.mjs';
 import { noteSeen } from './available.mjs';
 import { runChecks, runGates, runContext } from './plugins.mjs';
 import { Extensions } from './extensions.mjs';
+import { Library } from './library.mjs';
 import { callTool, cardOfResult } from './views.mjs';
 import { contextBlocks } from './team.mjs';
 
@@ -545,7 +546,7 @@ export class BridgeCore {
       agent: { id: this.agent.id, name: this.agent.name, command: [this.agent.command, ...(this.agent.args || [])].join(' ') },
       cwd: this.cwd, init: this.init, stderr: this.stderr.slice(-40), mcp: !!this.mcp,
       ...(this.userMcp ? { mcpServers: this.mcpView() } : {}),
-      ...(this.ext ? { extensions: this.ext.list() } : {}), devMode: !!this.devMode,
+      ...(this.ext ? { extensions: this.ext.list() } : {}), devMode: !!this.devMode, ...(this.library ? { library: this.library.pending() } : {}),
       sessions: [...this.sessions.values()].map((s) => this.summary(s)),
       asks: [...this.asks].map(([key, a]) => ({ key, sessionId: a.sessionId, params: a.params })),
     };
@@ -582,6 +583,11 @@ export class BridgeCore {
     const from = m.from;
     if (!m || typeof m.type !== 'string') return;
     switch (m.type) {
+      // the account's plugin library (library.mjs): only the hub sends these
+      case 'bundles': if (!from) this.lib()?.onList(m.list); return;
+      case 'bundle_data': if (!from) this.lib()?.onData(m); return;
+      // the creator answers the library's card for this computer, on a page
+      case 'bundle_confirm': case 'bundle_decline': return this.bundleAnswer(m, from);
       case 'team_state': case 'team_reply': case 'task': case 'task_cancel': case 'consult': case 'consult_cancel': case 'clarification_reply': case 'plugin_result':
         // only the hub sends these (it never forwards them from a page, and a page's message always carries `from`)
         if (!from) {
@@ -656,6 +662,24 @@ export class BridgeCore {
     let report = [];
     try { report = this.devMode ? this.plugins.devReport() : []; } catch (e) { this.log('bridge', `The plugins in development could not be read: ${e?.message || e}`); }
     this.send({ type: 'plugins_dev', on: !!this.devMode, plugins: report });
+  }
+  /** The account's plugin library on this computer (library.mjs), made when first needed. */
+  lib() {
+    if (!this.plugins || this.closed || this.noExtensions) return null;
+    this.library ??= new Library({
+      lp: this.plugins, send: (m) => this.send(m), log: (t) => this.log('bridge', t),
+      onChange: () => this.send({ type: 'library', pending: this.library.pending() }),
+    });
+    return this.library;
+  }
+  async bundleAnswer(m, from) {
+    const reply = (ok, more) => this.send({ type: 'bundle_result', to: from, id: m.id ?? null, ok, ...more });
+    if (!from || !this.library) return reply(false, { error: 'Nothing waits on this computer.' });
+    try {
+      if (m.type === 'bundle_decline') this.library.decline(String(m.plugin || ''), String(m.hash || ''));
+      else { const p = this.library.confirm(String(m.plugin || ''), String(m.hash || '')); this.log('bridge', `Installed the plugin "${p.name}" ${p.version} from the account, as confirmed on the page.`); this.sendPlugins(); }
+      reply(true);
+    } catch (e) { reply(false, { error: String(e?.message || e).slice(0, 300) }); }
   }
   /** The extension modules of this computer's plugins (extensions.mjs), made when first needed. */
   extHost() {

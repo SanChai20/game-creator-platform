@@ -1259,3 +1259,7 @@ html[data-theme="night"] .wb.pt-side-n .wb-side { background: var(--pt-side-n); 
 .wb-plg-dev .wb-plg-row-s { white-space: normal; }
 .wb-title-row { min-width: 0; align-items: center; gap: 8px; }
 .wb-title-row .badge { flex: none; font-size: 11px; padding: 0 6px; min-height: 18px; }
+/* the account library's card for one computer (plugins 6f) */
+.wb-plg-lib { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; margin: 2px 0 8px; border-radius: var(--r-md, 10px); }
+.wb-plg-lib .wb-plg-row-s { white-space: normal; }
+.wb-plg-lib-cmds { display: flex; flex-direction: column; gap: 2px; }

@@ -1231,3 +1231,119 @@ test('6e: plugins in .hearthcade/plugins run only in development mode, which onl
   assert.ok(!P.agentPlugins(plugins, [], 'L|/g', 'k').off.includes('my-tool extensions main'), 'its extension is on for the folder\'s agents');
   assert.ok(P.agentPlugins([devp], [], 'L|/other', 'k').off.length === 0, 'another folder\'s plugin in development says nothing elsewhere');
 });
+
+// ----- phase 6f: the account follows -------------------------------------------------------------------------------------
+test('6f: hashes are the same on every system: text with CRLF or LF, paths with /', () => {
+  const a = mkdtempSync(join(tmpdir(), 'hc-h-')), b = mkdtempSync(join(tmpdir(), 'hc-h-'));
+  for (const [d, nl] of [[a, '\r\n'], [b, '\n']]) { mkdirSync(join(d, 'lib')); writeFileSync(join(d, 'lib', 'x.mjs'), ['export const a = 1;', 'export const b = 2;', ''].join(nl)); writeFileSync(join(d, 'pic.bin'), Buffer.from([0, 13, 10, 1])); }
+  assert.equal(L.folderHash(a).hash, L.folderHash(b).hash);
+  assert.notEqual(L.contentHash(Buffer.from([0, 13, 10])), L.contentHash(Buffer.from([0, 10])), 'binary files as they are');
+  assert.deepEqual(L.folderHash(a).files.map((f) => f.path), ['lib/x.mjs', 'pic.bin']);
+});
+
+test('6f: the account library: uploaded only by the computer that confirmed it, stored as it is, confirmed again on each other computer; updates and removal follow', async () => {
+  const Lib = await import('../acp-bridge/library.mjs');
+  // a hub with an R2 stand-in
+  const st = memStorage(), sockets = [], r2 = new Map();
+  const ctx = { storage: st, getWebSockets: () => sockets.filter((w) => !w.closed), acceptWebSocket: (w) => sockets.push(w), waitUntil: () => {} };
+  const FILES = { put: async (k, v) => { r2.set(k, String(v)); }, get: async (k) => (r2.has(k) ? { text: async () => r2.get(k) } : null), delete: async (k) => { r2.delete(k); } };
+  const h = new AcpHub(ctx, { FILES, DB: { prepare: () => ({ bind: () => ({ first: async () => null, run: async () => {}, all: async () => ({ results: [] }) }) }) } });
+  await st.put('uid', 'u1');
+  const socket = (tag) => { const w = { sent: [], closed: null, att: structuredClone(tag), serializeAttachment(a) { this.att = structuredClone(a); }, deserializeAttachment() { return this.att; }, send(d) { this.sent.push(JSON.parse(d)); }, close(code) { this.closed ??= { code }; } }; sockets.push(w); return w; };
+  const meta = (host) => ({ agent: 'A', agentId: 'claude-acp', cwd: '/g', os: 'linux', host, team: true, ready: true });
+  const wsA = socket({ kind: 'bridge', id: 'bA', uid: 'u1', link: 'LA', meta: meta('desk'), at: Date.now(), seen: Date.now(), accepted: true });
+  const wsB = socket({ kind: 'bridge', id: 'bB', uid: 'u1', link: 'LB', meta: meta('laptop'), at: Date.now(), seen: Date.now(), accepted: true });
+  const view = socket({ kind: 'view', id: 'v1', uid: 'u1', at: Date.now() });
+  // two computers
+  const mk = (ws) => {
+    const home = mkdtempSync(join(tmpdir(), 'hc-lib-')), lp = new L.LocalPlugins({ home }), out = [];
+    const lib = new Lib.Library({ lp, send: (m) => out.push(m), log: () => {} });
+    const flush = async () => { while (out.length) await h.webSocketMessage(ws, JSON.stringify(out.shift())); };
+    const hear = (type) => { const got = ws.sent.filter((m) => m.type === type); ws.sent.length = 0; return got; };
+    return { home, lp, lib, out, flush, hear };
+  };
+  const A = mk(wsA), B = mk(wsB);
+  const src = mkdtempSync(join(tmpdir(), 'hc-src-'));
+  writeFileSync(join(src, 'hearthcade-plugin.json'), JSON.stringify({ kind: 'hearthcade-plugin', v: 1, id: 'sprite-kit', name: 'Sprite kit', version: '1.0.0', permissions: ['hooks:local'], contributes: { hooks: [{ id: 'lint', on: 'task.submitted', command: 'node', args: ['./lint.mjs'] }] } }));
+  writeFileSync(join(src, 'lint.mjs'), 'console.log("ok")\n');
+  A.lp.install(src, JSON.parse(readFileSync(join(src, 'hearthcade-plugin.json'), 'utf8')));
+  // not confirmed on A: nothing goes up
+  A.lib.onList([]); assert.deepEqual(A.out, []);
+  A.lp.trust('sprite-kit', ['hooks lint']);
+  A.lib.onList([]);
+  assert.deepEqual(A.out.map((m) => m.type), ['bundle_put', 'bundle_chunk', 'bundle_put_end']);
+  await A.flush();
+  const list = A.hear('bundles').at(-1).list;
+  assert.deepEqual(list.map((b) => [b.plugin, b.version, b.from]), [['sprite-kit', '1.0.0', 'desk']]);
+  const hash = list[0].hash;
+  assert.equal(hash, L.folderHash(join(A.lp.dir, 'sprite-kit')).hash, 'by the folder\'s hash');
+  assert.ok([...r2.keys()].every((k) => k.startsWith(`acp-bundles/u1/${hash}/`)), 'kept as it is, under the hash');
+  assert.ok(!view.sent.some((m) => m.type === 'bundle_data' || m.type === 'bundle_chunk'), 'the pages never get the code');
+  assert.deepEqual(view.sent.filter((m) => m.type === 'plugins').at(-1).bundles.map((b) => b.plugin), ['sprite-kit']);
+  A.lib.onList(list);
+  assert.equal(A.lp.readTrust().account['sprite-kit'], hash, 'A holds the account\'s copy');
+  // B: asks, checks, waits for the creator; nothing installed or run yet
+  B.lib.onList(list);
+  assert.deepEqual(B.out, [{ type: 'bundle_get', hash }]);
+  await B.flush();
+  for (const m of B.hear('bundle_data')) B.lib.onData(m);
+  const p = B.lib.pending();
+  assert.deepEqual(p.map((x) => [x.plugin, x.version, x.hash, x.from, x.update]), [['sprite-kit', '1.0.0', hash, 'desk', null]]);
+  assert.deepEqual(p[0].commands, [{ entry: 'hooks lint', run: 'node ./lint.mjs' }]);
+  assert.deepEqual(B.lp.all(), [], 'not installed before the creator says so');
+  // a hub that sends something else under that hash is not offered
+  assert.throws(() => B.lib.confirm('sprite-kit', 'f'.repeat(64)), /not waiting/);
+  B.lib.confirm('sprite-kit', hash);
+  const got = B.lp.all()[0];
+  assert.equal(got.entries[0].trusted, true, 'confirmed on B, in B\'s own file');
+  assert.equal(L.folderHash(join(B.lp.dir, 'sprite-kit')).hash, hash);
+  // an update made on A: B is asked again, with what changed
+  writeFileSync(join(A.lp.dir, 'sprite-kit', 'lint.mjs'), 'console.log("better")\n');
+  A.lib.onList(list); assert.deepEqual(A.out, [], 'changed but not confirmed again: not uploaded');
+  A.lp.trust('sprite-kit', ['hooks lint']); A.lib.uploaded.clear();
+  A.lib.onList(list);
+  await A.flush();
+  const list2 = A.hear('bundles').at(-1).list, hash2 = list2[0].hash;
+  assert.notEqual(hash2, hash);
+  assert.ok(![...r2.keys()].some((k) => k.includes(hash)), 'the old copy is gone');
+  B.lib.onList(list2); await B.flush();
+  for (const m of B.hear('bundle_data')) B.lib.onData(m);
+  assert.deepEqual(B.lib.pending()[0].update, { version: '1.0.0', added: [], removed: [], changed: ['lint.mjs'] });
+  B.lib.decline('sprite-kit', hash2);
+  B.lib.onList(list2); assert.deepEqual(B.out, [], 'turned down: not asked again for that copy');
+  assert.equal(readFileSync(join(B.lp.dir, 'sprite-kit', 'lint.mjs'), 'utf8'), 'console.log("ok")\n', 'B keeps what it confirmed');
+  // uninstalled on the page: every computer that had it from the account removes it
+  view.sent.length = 0;
+  await h.webSocketMessage(view, JSON.stringify({ type: 'plugin', op: 'uninstall', rid: 'u', plugin: 'sprite-kit' }));
+  // (installed through the computers' reports in real use; here the record is put first)
+  if (!view.sent.find((m) => m.type === 'plugin_reply')?.ok) {
+    await h.webSocketMessage(wsA, JSON.stringify({ type: 'plugins_local', plugins: A.lp.report() }));
+    await h.webSocketMessage(view, JSON.stringify({ type: 'plugin', op: 'uninstall', rid: 'u2', plugin: 'sprite-kit' }));
+  }
+  const empty = wsB.sent.filter((m) => m.type === 'bundles').at(-1).list;
+  assert.deepEqual(empty, []);
+  assert.equal(r2.size, 0);
+  B.lib.onList(empty); A.lib.onList(empty);
+  assert.deepEqual(B.lp.all(), []); assert.deepEqual(A.lp.all(), []);
+});
+
+test('6f: a folder with a secret is not uploaded, and a bundle cannot write outside its folder', async () => {
+  const Lib = await import('../acp-bridge/library.mjs');
+  const d = mkdtempSync(join(tmpdir(), 'hc-s-'));
+  writeFileSync(join(d, 'hearthcade-plugin.json'), '{}'); writeFileSync(join(d, '.env'), 'TOKEN=x');
+  assert.match(Lib.bundleOf(d).error, /\.env looks like a secret/);
+  const to = mkdtempSync(join(tmpdir(), 'hc-u-'));
+  for (const path of ['../x', '/etc/x', 'a/../../x', 'C:/x', 'a\\b']) assert.throws(() => Lib.unpack(JSON.stringify({ v: 1, files: [{ path, data: '' }] }), join(to, 'in')), /outside/);
+});
+
+test('6f: the theme in use follows the account', async () => {
+  const st = memStorage(), sockets = [];
+  const ctx = { storage: st, getWebSockets: () => sockets.filter((w) => !w.closed), acceptWebSocket: (w) => sockets.push(w), waitUntil: () => {} };
+  const h = new AcpHub(ctx, { DB: { prepare: () => ({ bind: () => ({ first: async () => null, run: async () => {}, all: async () => ({ results: [] }) }) }) } });
+  const socket = (tag) => { const w = { sent: [], closed: null, att: structuredClone(tag), serializeAttachment(a) { this.att = structuredClone(a); }, deserializeAttachment() { return this.att; }, send(d) { this.sent.push(JSON.parse(d)); }, close(code) { this.closed ??= { code }; } }; sockets.push(w); return w; };
+  const v1 = socket({ kind: 'view', id: 'v1', uid: 'u1', at: Date.now() }), v2 = socket({ kind: 'view', id: 'v2', uid: 'u1', at: Date.now() });
+  await h.webSocketMessage(v1, JSON.stringify({ type: 'plugin', op: 'prefs', rid: 'a', theme: 'hearthcade-themes ocean' }));
+  assert.equal(v2.sent.filter((m) => m.type === 'plugins').at(-1).prefs.theme, 'hearthcade-themes ocean', 'another browser hears it');
+  await h.webSocketMessage(v1, JSON.stringify({ type: 'plugin', op: 'prefs', rid: 'b', theme: '<script>' }));
+  assert.equal(v1.sent.find((m) => m.rid === 'b').ok, false);
+});
