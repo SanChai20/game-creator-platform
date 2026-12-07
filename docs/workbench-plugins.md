@@ -262,15 +262,9 @@ and no plugin can turn them off: with every plugin off, agents still start and c
 host: plugins add lines to it (`env` views, briefing and checks rows). `tests/acp-plugins.mjs` ("migration stage 8")
 keeps this true.
 
-## Not yet: a plugin's own side panel (design note)
+## A plugin's own side panel (done)
 
-A plugin that needs its own interface would get a side panel: an iframe served from a separate origin (as games are),
-with `sandbox="allow-scripts"` and no `allow-same-origin`, so it can reach neither the workbench's cookies nor its
-socket. The page would send it read-only data over `postMessage` (the folder's board, the tasks and their reports,
-never transcripts, files or credentials), each message checked against a fixed schema, and the panel could answer only
-with the same kind of action a card has: text put in the message box, never sent. Its content would be the plugin's
-files, served from the directory's review copy rather than any address the plugin names. This needs its own security
-review before it is built, so it is not part of the plugin format yet.
+The design note that stood here is built: see "A plugin's own page" and "Regions and layout" below.
 
 ## Agents write plugins (step A: data and https tools, live)
 
@@ -399,8 +393,8 @@ extensions are loaded per agent, and a folder's sessions share their agent.
 ## A plugin's own page: the isolated pane (2026-12-07, bridge 2.31.0)
 
 A plugin can bring a page of its own: a `ui` entry (permission `"ui"`, up to 4), one self-contained HTML file of its
-folder (at most 512 KB). It opens through a view in the `page` slot (`"ui": "<entry id>"`) and a menu bar entry, in the
-conversation's place, and closes again. Design: the Claude Doc "插件前端框架设计：隔离窗格 + 声明式区域", step 1.
+folder (at most 512 KB). It opens through a view (`"ui": "<entry id>"`), in the `page` slot from a menu bar entry, in the
+conversation's place, and closes again (other places: "Regions and layout" below). Design: the Claude Doc "插件前端框架设计：隔离窗格 + 声明式区域", step 1.
 
 - **It is code.** The `ui` entry is tier 3. Each computer confirms it like a command, and its hash covers the file
   and every other file of the folder. The bridge's `plugin_ui` (page → bridge: plugin and view id only) answers
@@ -429,6 +423,27 @@ conversation's place, and closes again. Design: the Claude Doc "插件前端框�
   `dim`, `btn-primary`, `pill`, plain controls), with crisp corners and no accent bars.
 - **Known gap for later steps.** A sandboxed frame can still navigate itself. Before any data permission (`ui:team`,
   `ui:transcript`, `ui:files`) hands it the creator's data, that data has to count as able to leave.
+
+## Regions and layout (2026-12-07, bridge 2.33.0)
+
+Step 2 of the design: a plugin's own page (`ui`) can sit in four places, named by its view's `slot`:
+
+- `page`: the conversation's place, opened from the menu bar and closed again (step 1);
+- `side`: the drawer from the right, opened from its line in the rail or from a menu bar entry naming the view; it
+  fills the drawer, and `hc.close()` and `hc.compose()` close the drawer;
+- `rail`: a section of the right rail, at the view's `height` (80 to 800 px, default 240);
+- `bottom` (new): the strip above the message box. Card views can go there too. One tab per view, a fold button, and
+  a grip on the top edge to drag its height. The creator's height, fold and tab are kept in that browser
+  (`wb.bottom`). In the rail and the strip `hc.compose()` only fills the message box and `hc.close()` does nothing.
+
+The drawer is a global (`openDrawer(key)` in `web/src/workbench/plugins.tsx`, rendered by `PluginDrawer` in the
+conversation), so the menu bar opens it without the rail. A layout gains `rail.open` (whether the right rail starts
+open) and `bottom: { height, collapsed }` (the strip's start). Both are starts only: once the creator opens, closes,
+folds or drags, their choice in that browser wins. `cleanLayout` keeps a layout that only has these.
+
+The manifest check (`src/acp-plugins.ts`) accepts a `ui` view in `UI_SLOTS` (`rail`, `side`, `bottom`, `page`) and
+keeps `height` for `rail` and `bottom` (`cleanUiHeight`). The height is part of the view's signature only when it is
+set, so a page that was already confirmed is not asked again.
 
 ## Workspaces (2026-12-07)
 

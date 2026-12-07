@@ -24,7 +24,9 @@ function themeOf(el: Element) {
   return { vars, night: document.documentElement.getAttribute('data-theme') === 'night' };
 }
 
-export function PluginFrame({ b, v, onClose, context = {} }: { b: string; v: PluginViewDecl; onClose: () => void; context?: Record<string, string> }) {
+/** A plugin's own page. `onClose`: where it can close (a page, the drawer); in the rail and the strip it stays, and text
+ *  it puts in the message box goes there without closing anything. */
+export function PluginFrame({ b, v, onClose, context = {} }: { b: string; v: PluginViewDecl; onClose?: () => void; context?: Record<string, string> }) {
   const { toast } = useApp();
   const [page, setPage] = useState<{ html: string; hash: string } | null>(null);
   const [error, setError] = useState('');
@@ -57,9 +59,9 @@ export function PluginFrame({ b, v, onClose, context = {} }: { b: string; v: Plu
         if (!x || typeof x !== 'object') return;
         const text = typeof x.text === 'string' ? x.text.slice(0, 8000) : '';
         const answer = (p: Promise<unknown>) => { const rid = x.rid; if (typeof rid !== 'number') return; p.then((value) => port?.postMessage({ type: 'reply', rid, ok: true, value }), (e) => port?.postMessage({ type: 'reply', rid, ok: false, error: String(e?.message || e).slice(0, 300) })); };
-        if (x.type === 'compose' && text.trim()) { close.current(); putInComposer(text); }
+        if (x.type === 'compose' && text.trim()) { close.current?.(); putInComposer(text); }
         else if (x.type === 'toast' && text.trim()) toast(`${v.pluginName}: ${text.slice(0, 200)}`);
-        else if (x.type === 'close') close.current();
+        else if (x.type === 'close') close.current?.();
         // another page of the same plugin: by its view id
         else if (x.type === 'open' && typeof x.view === 'string' && /^[a-z0-9][a-z0-9_-]{0,39}$/.test(x.view)) openPage(`view:${v.plugin}.${x.view}`);
         // its own plugin's tools, and its own small store in the account: nothing of anyone else's

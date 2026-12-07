@@ -1386,6 +1386,19 @@ html[data-theme="night"] .wb-pt-root.pt-canvas-n .wb-menubar { background: var(-
 .wb-page-b.is-frame { padding: 0; overflow: hidden; display: flex; }
 .wb-page-b.is-frame > * { max-width: none; margin: 0; }
 .wb-plg-frame { flex: 1; display: block; width: 100%; min-height: 0; border: 0; background: var(--surface); }
+/* a plugin's own page in the rail (its height), in the drawer (filling it) and in the strip above the message box */
+.wb-plg-frame-box { display: flex; min-height: 0; overflow: hidden; border-radius: var(--r-sm); }
+.wb-plg-frame-box.is-fill { flex: 1; height: 100%; }
+.wb-sheet.is-frame { width: min(560px, calc(100vw - 16px)); }
+.wb-sheet.is-frame .wb-sheet-b { display: flex; flex-direction: column; overflow: hidden; padding: 8px 12px 12px; }
+.wb-plg-bottom { position: relative; flex: none; margin: 0 var(--wb-pad, 16px) 6px; padding: 4px 6px 6px; display: flex; flex-direction: column; min-width: 0; }
+.wb-plg-bottom-h { align-items: center; min-height: 28px; padding: 0 2px; }
+.wb-plg-bottom-h .seg { min-width: 0; overflow-x: auto; }
+.wb-plg-bottom-b { display: flex; flex-direction: column; min-height: 0; overflow: auto; padding: 4px 2px 0; }
+.wb-plg-bottom-b.is-frame { overflow: hidden; padding: 4px 0 0; }
+.wb-plg-bottom-grip { position: absolute; left: 0; right: 0; top: -4px; height: 9px; cursor: row-resize; touch-action: none; z-index: 1; }
+body.wb-resizing-y, body.wb-resizing-y * { cursor: row-resize !important; user-select: none; }
+body.wb-resizing-y iframe { pointer-events: none; }
 .wb-page-b.is-frame > p { padding: 16px var(--wb-pad); }
 .wb-menubar .wb-back { height: 26px; margin-right: 2px; }
 .wb-plg-scope { padding: 6px 10px; align-items: center; }

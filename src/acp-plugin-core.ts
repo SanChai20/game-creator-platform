@@ -9,7 +9,12 @@ export const PERMISSIONS = ['briefing', 'limits', 'mcp:remote', 'mcp:local', 'ag
 /** The fixed places a plugin's view may show (design 12.4): a section of the right rail, a line of Environment, a tab
  *  of the studio board, a panel opened from the rail, a line of the rail's status bar, a page opened from the menu bar
  *  in the conversation's place. */
-export const VIEW_SLOTS = ['rail', 'env', 'board', 'side', 'status', 'page'] as const;
+export const VIEW_SLOTS = ['rail', 'env', 'board', 'side', 'status', 'page', 'bottom'] as const;
+/** The places a plugin's own page (a "ui" view) may open in: a rail section, the drawer, the strip above the message box,
+ *  the conversation's place. The others are one-line places. */
+export const UI_SLOTS = ['rail', 'side', 'bottom', 'page'] as const;
+/** A page's height in the rail and the strip, in px (the drawer and the page fill their place). */
+export const UI_HEIGHT = { min: 80, max: 800 } as const;
 export type ViewSlot = typeof VIEW_SLOTS[number];
 /** The places a slash command may also be offered (design 12.4 menus): a task's ⋯ menu, a message's ⋯ menu, the
  *  message box's toolbar, or a menu of the plugin's own in the menu bar (with a view to open, too). The / menu always has
@@ -63,6 +68,8 @@ export interface PendingEntry {
   /** A view drawn by a page of the plugin's own (a "ui" entry: its HTML runs in an isolated pane, design "plugin UI"):
    *  that entry's id. On a "ui" entry: the file, a "./" path of the plugin's folder. */
   ui?: string; file?: string;
+  /** A view drawn by a page: its height in the rail or the strip above the message box (UI_HEIGHT), px. */
+  height?: number;
   /** A "ui" entry: the https origins its page may reach (none: no network at all). */
   connect?: string[];
 }
@@ -239,7 +246,7 @@ export interface Contributions {
   /** The layouts of the plugins on here, in install order. */
   layout: From<PluginLayout>[];
   /** The views on here, by place: drawn by the page from what their tool returns (the same vocabulary as a card). */
-  views: From<{ id: string; title: string; names?: Txt; slot: ViewSlot; server: string; tool: string; extension?: string; ui?: string; connect?: string[]; refresh: 'manual' | 'task' | number }>[];
+  views: From<{ id: string; title: string; names?: Txt; slot: ViewSlot; server: string; tool: string; extension?: string; ui?: string; connect?: string[]; height?: number; refresh: 'manual' | 'task' | number }>[];
   /** The plugins' menu bar entries on here: the menu, the entry's title, and the prompt it puts in the message box or
    *  the key of the view it opens. */
   menuBar: From<{ id: string; menu: Txt; title: Txt; prompt?: string; view?: string }>[];
@@ -269,7 +276,7 @@ export function contributionsFor(plugins: Plugin[], switches: Switch[], place: s
       }
       if (x.kind === 'views' && (x.tool || x.extension || x.ui) && x.slot && isOn(switches, p.id, 'views ' + x.name, place) && (!x.ui || isOn(switches, p.id, 'ui ' + x.ui, place))) {
         const [srv, tool] = (x.tool || '.').split('.');
-        out.views.push(tag({ id: x.name, title: x.title || x.name, ...(x.names ? { names: x.names } : {}), slot: x.slot, server: srv ? pluginServerName(p.id, srv) : '', tool, ...(x.extension ? { extension: x.extension } : {}), ...(x.ui ? { ui: x.ui, ...(() => { const c = p.pending.find((y) => y.kind === 'ui' && y.name === x.ui)?.connect; return c?.length ? { connect: c } : {}; })() } : {}), refresh: x.refresh ?? 'manual' }, x.name));
+        out.views.push(tag({ id: x.name, title: x.title || x.name, ...(x.names ? { names: x.names } : {}), slot: x.slot, server: srv ? pluginServerName(p.id, srv) : '', tool, ...(x.extension ? { extension: x.extension } : {}), ...(x.ui ? { ui: x.ui, ...(x.height ? { height: x.height } : {}), ...(() => { const c = p.pending.find((y) => y.kind === 'ui' && y.name === x.ui)?.connect; return c?.length ? { connect: c } : {}; })() } : {}), refresh: x.refresh ?? 'manual' }, x.name));
       }
       if (x.kind === 'themes' && (x.colors || x.steps) && isOn(switches, p.id, 'themes ' + x.name, place)) out.themes.push(tag({ id: x.name, name: x.title || x.name, ...(x.names ? { names: x.names } : {}), colors: x.colors || {}, ...(x.steps ? { steps: x.steps } : {}) }, x.name));
     }
@@ -339,14 +346,23 @@ export function cleanSteps(raw: unknown): Record<string, string> | null {
 /** The sections of the right rail and the groups of the left one a layout may order, hide or fold. */
 export const RAIL_SECTIONS = ['board', 'team', 'plan', 'env', 'views', 'sidelinks'] as const;
 export const SIDE_GROUPS = ['agents', 'sessions'] as const;
-export interface PluginLayout { rail: { order: string[]; hidden: string[]; collapsed: string[] }; side: { order: string[] } }
+/** A layout: the rail's sections (order, hidden, folded) and whether it starts open; the left rail's groups; the strip of
+ *  pages above the message box (its height, whether it starts folded). Where the creator has clicked, their choice in
+ *  this browser wins over the layout's start. */
+export interface PluginLayout { rail: { order: string[]; hidden: string[]; collapsed: string[]; open?: boolean }; side: { order: string[] }; bottom?: { height?: number; collapsed?: boolean } }
 const oneOf = (list: readonly string[], raw: unknown) => (Array.isArray(raw) ? [...new Set(raw.filter((x): x is string => typeof x === 'string' && list.includes(x)))] : []);
+const heightOf = (raw: unknown) => (typeof raw === 'number' && Number.isFinite(raw) ? Math.min(UI_HEIGHT.max, Math.max(UI_HEIGHT.min, Math.round(raw))) : undefined);
 export function cleanLayout(raw: unknown): PluginLayout | null {
   if (!isObj(raw)) return null;
-  const r = isObj(raw.rail) ? raw.rail : {}, sd = isObj(raw.side) ? raw.side : {};
+  const r = isObj(raw.rail) ? raw.rail : {}, sd = isObj(raw.side) ? raw.side : {}, bt = isObj(raw.bottom) ? raw.bottom : {};
   const out: PluginLayout = { rail: { order: oneOf(RAIL_SECTIONS, r.order), hidden: oneOf(RAIL_SECTIONS, r.hidden), collapsed: oneOf(RAIL_SECTIONS, r.collapsed) }, side: { order: oneOf(SIDE_GROUPS, sd.order) } };
-  return out.rail.order.length || out.rail.hidden.length || out.rail.collapsed.length || out.side.order.length ? out : null;
+  if (typeof r.open === 'boolean') out.rail.open = r.open;
+  const h = heightOf(bt.height), bottom = { ...(h ? { height: h } : {}), ...(typeof bt.collapsed === 'boolean' ? { collapsed: bt.collapsed } : {}) };
+  if (Object.keys(bottom).length) out.bottom = bottom;
+  return out.rail.order.length || out.rail.hidden.length || out.rail.collapsed.length || out.rail.open !== undefined || out.side.order.length || out.bottom ? out : null;
 }
+/** The height a page asks for, kept in UI_HEIGHT (none: the place's own). */
+export const cleanUiHeight = heightOf;
 /** The layout in use in a place: the creator's own, else the first plugin's on here, else the site's. Plugins and MCP
  *  servers are not rail sections (they open from buttons at the bottom left), so the way back is never hidden. */
 export function layoutFor(fromPlugins: PluginLayout[], mine: PluginLayout | null): PluginLayout {
@@ -354,8 +370,9 @@ export function layoutFor(fromPlugins: PluginLayout[], mine: PluginLayout | null
   const src = mine || fromPlugins[0] || null;
   const order: string[] = oneOf(RAIL_SECTIONS, src?.rail.order), side: string[] = src?.side.order || [];
   return {
-    rail: { order: [...order, ...RAIL_SECTIONS.filter((x) => !order.includes(x))], hidden: oneOf(RAIL_SECTIONS, src?.rail.hidden), collapsed: oneOf(RAIL_SECTIONS, src?.rail.collapsed) },
+    rail: { order: [...order, ...RAIL_SECTIONS.filter((x) => !order.includes(x))], hidden: oneOf(RAIL_SECTIONS, src?.rail.hidden), collapsed: oneOf(RAIL_SECTIONS, src?.rail.collapsed), ...(typeof src?.rail.open === 'boolean' ? { open: src.rail.open } : {}) },
     side: { order: [...side, ...SIDE_GROUPS.filter((x) => !side.includes(x))] },
+    bottom: { height: heightOf(src?.bottom?.height) ?? 200, collapsed: src?.bottom?.collapsed === true },
   };
 }
 export type SettingType = 'toggle' | 'select' | 'number' | 'text';

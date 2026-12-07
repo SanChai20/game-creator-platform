@@ -5,16 +5,17 @@
 // The page only ever sends a plugin's data. Whatever a plugin would run on a computer (a tool server started by a
 // command, an agent command, a hook script) is shown by name as "install on your computer": a page never makes a
 // computer run anything, and the hub keeps no command.
-import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { getLang, t, useApp } from '../lib';
 import { Badge, Button, Code, Icon, Notice, RowMenu, SearchInput, Segmented, Switch } from '../ui';
 import { onTheme, setTheme as setDayNight, theme as dayNight } from '../ui/theme';
 import { ThemeSwitch } from '../prefs-ui';
 import BRIDGE_PKG from '../../../acp-bridge/package.json';
-import { useWorkbench, pluginView, onViewPush, setAccountTheme, answerBundle, type LibraryPending, setDevMode, devModeIn, placeOf, promotePlugin, decideProposal, switchPlugin, uninstallPlugin, type PluginProposal, usePluginContributions, usePlugins, type BridgeState, type ExtensionInfo, type Plugin } from './store';
+import { useWorkbench, pluginView, onViewPush, setAccountTheme, answerBundle, type LibraryPending, setDevMode, devModeIn, placeOf, usePanelLayout, promotePlugin, decideProposal, switchPlugin, uninstallPlugin, type PluginProposal, usePluginContributions, usePlugins, type BridgeState, type ExtensionInfo, type Plugin } from './store';
 import { cleanCard, isOn, templateEntry, txt as txtOf, type Card as PluginCardData, type Contributions, type Permission, type Txt } from '../../../src/acp-plugin-core';
 import { FileOpen } from './files';
+import { PluginFrame } from './plugin-frame';
 import type { ToolCall } from './store';
 
 /** A plugin's text in the creator's language. */
@@ -54,7 +55,7 @@ const HOOK_TEXT = (): Record<string, string> => ({ check: t('Check (reports)', '
 const atLeast = (v: string | undefined, want: string) => { const a = String(v || '0').split('.').map(Number), b = want.split('.').map(Number); for (let i = 0; i < 3; i++) { if ((a[i] || 0) !== b[i]) return (a[i] || 0) > b[i]; } return true; };
 /** The places a view can show, as the creator reads them. */
 export const SLOT_TEXT = (): Record<string, string> => ({
-  rail: t('Right rail', '右栏'), env: t('Environment', '环境'), board: t('Studio board', '工作室看板'), side: t('Side panel', '侧边面板'), status: t('Status bar', '状态栏'), page: t('Page from the menu bar', '菜单栏打开的页面'),
+  rail: t('Right rail', '右栏'), env: t('Environment', '环境'), board: t('Studio board', '工作室看板'), side: t('Drawer from the right', '右侧抽屉'), status: t('Status bar', '状态栏'), page: t('Page from the menu bar', '菜单栏打开的页面'), bottom: t('Strip above the message box', '输入框上方的区域'),
   task: t('Task menu', '任务菜单'), message: t('Message menu', '消息菜单'), composer: t('Message box toolbar', '输入框工具条'), menubar: t('Menu bar', '菜单栏'),
 });
 const KIND_TEXT = (): Record<string, string> => ({
@@ -123,7 +124,7 @@ const WHERE = (): Record<string, [string, GoTo?]> => ({
   settings: [t('Its defaults: ask an agent to change them', '取默认值：请让智能体修改')],
   menuBar: [t('The menu bar at the top', '顶部菜单栏')],
   features: [t('The whole workbench', '整个工作台')],
-  ui: [t('Opened from the menu bar, in the conversation\'s place', '从菜单栏打开，显示在对话区域')],
+  ui: [t('Where its views put it: the right rail, the drawer, the strip above the message box or a page', '显示在视图所指定的位置：右栏、右侧抽屉、输入框上方或页面')],
   extensions: [t('Runs on the computer of each agent; its tools, / commands and views show where those do', '在每个智能体的电脑上运行；它的工具、/ 命令和视图出现在各自的位置')],
 });
 
@@ -176,6 +177,14 @@ const pageSubs = new Set<(p: WbPage | null) => void>();
 /** Opens a page in the conversation's place; null closes it (back to the conversation). A plugin's page is
  *  "view:<its view's key>". */
 export const openPage = (p: WbPage | null) => pageSubs.forEach((f) => f(p));
+/** The drawer from the right (views in the "side" place): opened from a rail line or the menu bar, by the view's key. */
+const drawerSubs = new Set<(key: string | null) => void>();
+export const openDrawer = (key: string | null) => drawerSubs.forEach((f) => f(key));
+export function useDrawer(): [string | null, (key: string | null) => void] {
+  const [key, setKey] = useState<string | null>(null);
+  useEffect(() => { drawerSubs.add(setKey); return () => { drawerSubs.delete(setKey); }; }, []);
+  return [key, setKey];
+}
 export function useOpenPage(f: (p: WbPage | null) => void) {
   const cb = useRef(f); cb.current = f;
   useEffect(() => { const g = (p: WbPage | null) => cb.current(p); pageSubs.add(g); return () => { pageSubs.delete(g); }; }, []);
@@ -183,14 +192,16 @@ export function useOpenPage(f: (p: WbPage | null) => void) {
 /** The plugins' menus for the menu bar (menus with slot "menubar"), by menu name in the order they first come: each
  *  entry puts its command's prompt in the message box or opens its view as a page. */
 export function usePluginMenus(place: string | null): { label: string; items: { label: string; plugin: string; run: () => void }[] }[] {
-  const list = usePluginContributions(place).menuBar;
+  const { menuBar: list, views } = usePluginContributions(place);
   const out: { label: string; items: { label: string; plugin: string; run: () => void }[] }[] = [];
   for (const m of list) {
     const label = tx(m.menu) || '…';
     let g = out.find((x) => x.label === label);
     if (!g) out.push(g = { label, items: [] });
     g.items.push({ label: tx(m.title) || m.id, plugin: m.pluginName, run: () => {
-      if (m.view) openPage(`view:${m.view}`);
+      // a view of the drawer opens there; any other as a page in the conversation's place
+      if (m.view && views.some((v) => v.key === m.view && v.slot === 'side')) openDrawer(m.view);
+      else if (m.view) openPage(`view:${m.view}`);
       else { openPage(null); putInComposer(fillCommand(m.prompt || '', '').text); }
     } });
   }
@@ -620,8 +631,21 @@ const RefreshBtn = ({ busy, onClick, name }: { busy: boolean; onClick: () => voi
   </button>
 );
 
-/** A view in the right rail: a section of its own, titled, with the plugin's name and a refresh button. */
-function RailView({ b, v, rev, onAction }: { b?: string; v: PluginViewDecl; rev: string; onAction?: (text: string) => void }) {
+/** What a plugin's own page knows of where it is: the workspace's name and the agent's. */
+export type FrameContext = Record<string, string>;
+/** A view in the right rail: a section of its own, titled, with the plugin's name and a refresh button; a view drawn by
+ *  the plugin's own page shows that page, at the height it asks for. */
+function RailView({ b, v, rev, onAction, context }: { b?: string; v: PluginViewDecl; rev: string; onAction?: (text: string) => void; context?: FrameContext }) {
+  const name = viewTitle(v);
+  if (v.ui) return (
+    <section className="wb-panel wb-plg-view" data-plugin-slot="rail">
+      <h3><span className="grow clip">{name}</span><span className="wb-tag">{v.pluginName}</span></h3>
+      {b ? <div className="wb-plg-frame-box" style={{ height: v.height || 240 }}><PluginFrame b={b} v={v} context={context} /></div> : null}
+    </section>
+  );
+  return <RailCard b={b} v={v} rev={rev} onAction={onAction} />;
+}
+function RailCard({ b, v, rev, onAction }: { b?: string; v: PluginViewDecl; rev: string; onAction?: (text: string) => void }) {
   const d = useViewData(b, v, rev), name = viewTitle(v);
   return (
     <section className="wb-panel wb-plg-view" data-plugin-slot="rail">
@@ -631,9 +655,9 @@ function RailView({ b, v, rev, onAction }: { b?: string; v: PluginViewDecl; rev:
   );
 }
 /** The right rail's plugin views. */
-export function RailViews({ b, place, rev, onAction }: { b?: string; place: string | null; rev: string; onAction?: (text: string) => void }) {
+export function RailViews({ b, place, rev, onAction, context }: { b?: string; place: string | null; rev: string; onAction?: (text: string) => void; context?: FrameContext }) {
   const list = usePluginViews(place, 'rail');
-  return <>{list.map((v) => <RailView key={v.key} b={b} v={v} rev={rev} onAction={onAction} />)}</>;
+  return <>{list.map((v) => <RailView key={v.key} b={b} v={v} rev={rev} onAction={onAction} context={context} />)}</>;
 }
 
 function EnvView({ b, v, rev }: { b?: string; v: PluginViewDecl; rev: string }) {
@@ -671,14 +695,69 @@ export function SideViewLinks({ place, onOpen }: { place: string | null; onOpen:
     </section>
   );
 }
-/** A plugin's panel at the side: the whole card. */
-export function SideViewBody({ b, v, rev, onAction }: { b?: string; v: PluginViewDecl; rev: string; onAction?: (text: string) => void }) {
+/** A plugin's panel at the side (the drawer): the whole card, or the plugin's own page filling it. */
+export function SideViewBody({ b, v, rev, onAction, onClose, context }: { b?: string; v: PluginViewDecl; rev: string; onAction?: (text: string) => void; onClose?: () => void; context?: FrameContext }) {
+  if (v.ui) return b ? <div className="wb-plg-frame-box is-fill"><PluginFrame b={b} v={v} onClose={onClose} context={context} /></div> : null;
+  return <SideCard b={b} v={v} rev={rev} onAction={onAction} />;
+}
+function SideCard({ b, v, rev, onAction }: { b?: string; v: PluginViewDecl; rev: string; onAction?: (text: string) => void }) {
   const d = useViewData(b, v, rev);
   return (
     <div className="wb-plg stack s">
       <div className="row"><span className="wb-tag">{v.pluginName}</span><span className="grow" /><RefreshBtn busy={d.busy} onClick={d.reload} name={viewTitle(v)} /></div>
       {d.card ? <PluginCard bare card={d.card} plugin={v.pluginName} onAction={onAction} /> : <p className="dim fs-sm">{d.error || t('Nothing to show yet.', '暂无内容。')}</p>}
     </div>
+  );
+}
+
+// ----- the strip above the message box (views in the "bottom" place) ---------------------------------------------------
+type BottomState = { h?: number; folded?: boolean; tab?: string };
+const BOTTOM_KEY = 'wb.bottom';
+const readBottom = (): BottomState => { try { const x = JSON.parse(localStorage.getItem(BOTTOM_KEY) || '{}'); return x && typeof x === 'object' ? x : {}; } catch { return {}; } };
+function BottomCard({ b, v, rev, onAction }: { b?: string; v: PluginViewDecl; rev: string; onAction?: (text: string) => void }) {
+  const d = useViewData(b, v, rev);
+  return d.card ? <PluginCard bare card={d.card} plugin={v.pluginName} onAction={onAction} /> : <p className="dim fs-sm">{d.error || (d.busy ? t('Loading…', '正在加载…') : t('Nothing to show yet.', '暂无内容。'))}</p>;
+}
+/**
+ * The strip above the message box: the views in the "bottom" place, one at a time (a tab each), folded to its title line
+ * or open at a height the creator drags. The layout gives the start (height, folded); what the creator chooses here is
+ * kept in this browser.
+ */
+export function BottomViews({ b, place, rev, onAction, context }: { b?: string; place: string | null; rev: string; onAction?: (text: string) => void; context?: FrameContext }) {
+  const list = usePluginViews(place, 'bottom'), lay = usePanelLayout(place);
+  const [st, setSt] = useState<BottomState>(readBottom);
+  const save = (x: BottomState) => { const n = { ...st, ...x }; setSt(n); try { localStorage.setItem(BOTTOM_KEY, JSON.stringify(n)); } catch { /* private mode */ } };
+  const [drag, setDrag] = useState<number | null>(null);
+  if (!list.length) return null;
+  const cur = list.find((v) => v.key === st.tab) || list[0], name = viewTitle(cur);
+  const folded = st.folded ?? lay.bottom?.collapsed ?? false;
+  const max = Math.max(120, Math.round(innerHeight * 0.6));
+  const h = Math.min(max, Math.max(80, drag ?? st.h ?? cur.height ?? lay.bottom?.height ?? 200));
+  const grip = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const y0 = e.clientY, h0 = h; let last = h0;
+    const move = (m: PointerEvent) => { last = Math.min(max, Math.max(80, h0 + (y0 - m.clientY))); setDrag(last); };
+    const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); document.body.classList.remove('wb-resizing-y'); setDrag(null); save({ h: last }); };
+    document.body.classList.add('wb-resizing-y');
+    addEventListener('pointermove', move); addEventListener('pointerup', up);
+  };
+  return (
+    <section className="surface-sub wb-plg-bottom" data-plugin-slot="bottom" aria-label={name}>
+      {!folded && <div className="wb-plg-bottom-grip" onPointerDown={grip} role="separator" aria-orientation="horizontal" aria-label={t('Drag to change the height', '拖动调整高度')} title={t('Drag to change the height', '拖动调整高度')} />}
+      <div className="row s wb-plg-bottom-h">
+        {list.length > 1
+          ? <Segmented options={list.map((v) => [v.key, viewTitle(v)] as [string, ReactNode])} value={cur.key} onChange={(k) => save({ tab: k, folded: false })} label={t('Plugin views', '插件视图')} />
+          : <span className="clip fs-sm">{name}</span>}
+        <span className="wb-tag">{cur.pluginName}</span>
+        <span className="grow" />
+        <button type="button" className="icon-btn" onClick={() => save({ folded: !folded })} aria-expanded={!folded} aria-label={folded ? t('Show {name}', '展开 {name}', { name }) : t('Fold {name}', '收起 {name}', { name })} title={folded ? t('Show', '展开') : t('Fold', '收起')}>
+          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d={folded ? 'M4 10l4-4 4 4' : 'M4 6l4 4 4-4'} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
+        </button>
+      </div>
+      {!folded && <div className={`wb-plg-bottom-b${cur.ui ? ' is-frame' : ''}`} style={{ height: h }}>
+        {cur.ui ? (b ? <PluginFrame key={cur.key} b={b} v={cur} context={context} /> : null) : <BottomCard key={cur.key} b={b} v={cur} rev={rev} onAction={onAction} />}
+      </div>}
+    </section>
   );
 }
 export const sideViewTitle = viewTitle;

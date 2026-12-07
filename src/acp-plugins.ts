@@ -24,7 +24,7 @@ import { addDecision, cleanLimits, cleanLine, cleanScopes, cleanText, setContrac
 import { cleanTemplate, type TeamTemplate } from './acp-templates';
 import type { KeyStore } from './acp-store';
 import {
-  cleanSwitch, cleanColors, cleanSteps, cleanLayout, cleanSettingValue, FEATURES, THEME_COLORS, THEME_STEPS, HEX, RAIL_SECTIONS, SIDE_GROUPS, setSwitch, txt, PERMISSIONS, TXT_LANGS, BUILTIN_PREFIX, THEME_TOKENS, MAX_BRIEFING, MAX_SWITCHES, templateEntry, VIEW_SLOTS, MENU_SLOTS, VIEWS_PER_SLOT, VIEW_MIN_REFRESH,
+  cleanSwitch, cleanColors, cleanSteps, cleanLayout, cleanSettingValue, FEATURES, THEME_COLORS, THEME_STEPS, HEX, RAIL_SECTIONS, SIDE_GROUPS, setSwitch, txt, PERMISSIONS, TXT_LANGS, BUILTIN_PREFIX, THEME_TOKENS, MAX_BRIEFING, MAX_SWITCHES, templateEntry, VIEW_SLOTS, MENU_SLOTS, VIEWS_PER_SLOT, VIEW_MIN_REFRESH, UI_SLOTS, cleanUiHeight,
   type ViewSlot, type MenuSlot, type PluginLayout, type PluginSetting, type SettingType,
   type Permission, type PendingEntry, type Plugin, type PluginBoard, type PluginBriefing, type PluginCommand, type PluginContributes, type PluginLimits, type PluginRole, type PluginTemplate, type Switch, type Txt, type Checked, type From, type ManifestDiff,
 } from './acp-plugin-core';
@@ -331,14 +331,15 @@ export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 
       // like a card, a view draws a tool of the plugin's own: "<its server>.<tool>"; or what one of its extension
       // modules sets (hc.setView with the view's id)
       const ui = typeof x.ui === 'string' && pending.some((p) => p.kind === 'ui' && p.name === x.ui) ? x.ui : null;
-      if (typeof x.ui === 'string' && (!ui || slot !== 'page')) { notes.push(`View "${eid}": a page of the plugin's own ("ui") opens only in the "page" place and must name one of its "ui" entries; it was left out.`); continue; }
+      if (typeof x.ui === 'string' && (!ui || !(UI_SLOTS as readonly string[]).includes(slot))) { notes.push(`View "${eid}": a page of the plugin's own ("ui") opens in ${UI_SLOTS.join(', ')} only and must name one of its "ui" entries; it was left out.`); continue; }
+      const height = ui && (slot === 'rail' || slot === 'bottom') ? cleanUiHeight(x.height) : undefined;
       const ext = !ui && typeof x.extension === 'string' && pending.some((p) => p.kind === 'extensions' && p.name === x.extension) ? x.extension : null;
       const tool = !ext && !ui && typeof x.tool === 'string' && /^[a-z0-9][a-z0-9_-]{0,39}\.[A-Za-z0-9_-]{1,64}$/.test(x.tool) ? x.tool : null;
       if (!ext && !ui && (!tool || !pending.some((p) => p.kind === 'mcpServers' && p.name === tool.split('.')[0]))) { notes.push(`View "${eid}" names neither a tool of this plugin ("<server>.<tool>") nor one of its extensions and was left out.`); continue; }
       const r = x.refresh, refresh: 'manual' | 'task' | number = r === 'task' ? 'task' : typeof r === 'number' && Number.isFinite(r) ? Math.min(3600, Math.max(VIEW_MIN_REFRESH, Math.round(r))) : 'manual';
       const names = isObj(x.title) ? cleanTxt(x.title, 40) : null;
       per.set(slot, (per.get(slot) || 0) + 1);
-      pending.push({ kind: 'views', name: eid, tier: 4, slot, on: slot, ...(tool ? { tool } : {}), ...(ext ? { extension: ext } : {}), ...(ui ? { ui } : {}), refresh, title: cleanLine(typeof x.title === 'string' ? x.title : (x.title?.en || x.title?.zh || eid), 40) || eid, ...(names ? { names } : {}), sig: sig(ui ? ['ui', ui, slot] : ext ? ['extension', ext, slot, refresh] : [tool, slot, refresh]) });
+      pending.push({ kind: 'views', name: eid, tier: 4, slot, on: slot, ...(tool ? { tool } : {}), ...(ext ? { extension: ext } : {}), ...(ui ? { ui, ...(height ? { height } : {}) } : {}), refresh, title: cleanLine(typeof x.title === 'string' ? x.title : (x.title?.en || x.title?.zh || eid), 40) || eid, ...(names ? { names } : {}), sig: sig(ui ? ['ui', ui, slot, ...(height ? [height] : [])] : ext ? ['extension', ext, slot, refresh] : [tool, slot, refresh]) });
     } }
   { const take = ids('themes', LIMITS.themes);
     for (const [, x] of entries(c.themes)) {
