@@ -113,6 +113,27 @@ page draws everything there with its own components; a plugin never brings HTML,
 `plugins/examples/test-on-submit` 1.1.0 shows both: its `test_status` tool feeds a rail section and a status item with
 the last test run, and its `why-failed` command is offered in each task's row.
 
+## Phase 6c: gate and context hooks (live, bridge 2.18.0)
+
+Hooks now come in three kinds (`hooks[].kind`), and each event takes only some (`HOOK_KINDS`, the same in
+`src/acp-plugins.ts` and `acp-bridge/plugins.mjs`; a test keeps them equal):
+
+| Event | When | Kinds |
+|---|---|---|
+| `session.started` | an agent's session, before its first turn | context |
+| `task.dispatching` | on the member's computer, before it starts a task | gate, context |
+| `task.submitted` | the member hands a task in | check, gate |
+| `task.approved`, `task.failed`, `turn.ended` | after review; a task ends; a turn ends | check |
+
+- **gate**: exit 0 lets the step go on; anything else stops it, with what it printed (2000 characters) as the reason.
+  On `task.dispatching` the task ends as blocked and the lead reads the reason; on `task.submitted` the member's
+  `task_submit` is turned down with it and the member works on. A gate that times out or cannot start stops the step.
+- **context**: what it prints with exit 0 (4000 characters) goes to the agent in a `<plugin_context>` block labelled
+  with the plugin, defanged like every marker (`TAGS`), never as the creator's words.
+- A hook that does not finish 3 times in a row is paused until the bridge starts again, and the bridge's log says so.
+- The general rule (design 12.6): a plugin can only tighten. No hook approves, answers a permission request, sends, or
+  changes anyone's words. Older bridges skip gate and context hooks; the plugin's detail says the bridge needs 2.18.0.
+
 ## Not yet: a plugin's own side panel (design note)
 
 A plugin that needs its own interface would get a side panel: an iframe served from a separate origin (as games are),

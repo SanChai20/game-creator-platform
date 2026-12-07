@@ -75,6 +75,11 @@ function entries(raw: unknown): [string | null, any][] {
   return [];
 }
 
+/** The events hooks run on and the kinds each takes (the bridge's copy is acp-bridge/plugins.mjs HOOK_KINDS). */
+export const HOOK_KINDS: Record<string, ('check' | 'gate' | 'context')[]> = {
+  'session.started': ['context'], 'task.dispatching': ['gate', 'context'], 'task.submitted': ['check', 'gate'],
+  'task.approved': ['check'], 'task.failed': ['check'], 'turn.ended': ['check'],
+};
 export const KNOWN = ['roles', 'teamTemplates', 'boardTemplates', 'limitPresets', 'commands', 'briefing', 'themes', 'mcpServers', 'agents', 'hooks', 'cards', 'views', 'menus'] as const;
 
 /**
@@ -221,7 +226,10 @@ export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 
       if (!isObj(h)) continue;
       const eid = take(h.id ?? h.name ?? `hook${i + 1}`); if (!eid) continue;
       const e = need('hooks:local', 'hooks that run on the computer'); if (e) return e;
-      pending.push({ kind: 'hooks', name: eid, tier: 3, ...(typeof h.on === 'string' ? { on: cleanLine(h.on, 30) } : {}), sig: sig([h.on, h.kind, h.command, h.args, h.timeoutSec]) });
+      // which kinds each event takes (acp-bridge/plugins.mjs HOOK_KINDS): a check reports, a gate stops, context adds
+      const kind = h.kind ?? 'check';
+      if (!HOOK_KINDS[h.on]?.includes(kind)) { notes.push(`Hook "${eid}": "${cleanLine(String(kind), 20)}" hooks do not run on ${typeof h.on === 'string' ? `"${cleanLine(h.on, 30)}"` : 'that event'} and it was left out.`); continue; }
+      pending.push({ kind: 'hooks', name: eid, tier: 3, on: h.on, hook: kind, sig: sig([h.on, h.kind, h.command, h.args, h.timeoutSec]) });
     } }
   { const take = ids('cards', LIMITS.cards);
     for (const [, x] of entries(c.cards)) {

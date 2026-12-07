@@ -30,6 +30,9 @@ Needs Node.js 22 or newer. The first run shows a code to approve in the console;
   name and pass the account's remote tool addresses; it never sends a command.
 - Agent-written plugins with commands (from 2.14.0): `plugin_install` copies a draft only with the hash the creator
   confirmed in the console; its commands run only while the folder keeps that hash (`plugin_confirmed`).
+- Gate and context hooks (from 2.18.0): `runGates` stops `task.dispatching` (the task ends blocked) or a
+  `task.submitted` hand-in (`task_submit` is turned down) with the gate's reason; `runContext` adds `<plugin_context>`
+  blocks on `session.started` and `task.dispatching`. A hook that does not finish 3 times in a row is paused.
 - Plugin views (from 2.17.0, `views.mjs`): a page asks for a view by plugin and view id (`plugin_view`); the bridge
   calls the tool the hub listed for it on the plugin's own server, as agents get it, and answers with the card it
   returned. A minimal MCP client (stdio and streamable http), 20 s per call.

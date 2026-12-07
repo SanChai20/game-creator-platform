@@ -27,7 +27,19 @@ export const MAX_MANIFEST = 256 * 1024;
 const ID = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
 const ENTRY = /^[a-z0-9](?:[a-z0-9_-]{0,38}[a-z0-9])?$/;
 const RESERVED = new Set(['hearthcade', 'workbench', 'custom', 'plugin', 'builtin']);
-export const HOOK_EVENTS = new Set(['task.submitted', 'task.approved', 'task.failed', 'turn.ended']);
+export const HOOK_EVENTS = new Set(['task.submitted', 'task.approved', 'task.failed', 'turn.ended', 'task.dispatching', 'session.started']);
+/**
+ * The kinds of hook each event takes (design 12.5). A check reports; a gate stops the step and says why, to whoever
+ * took it; context adds text, labelled as the plugin's, to what the agent is given. None can approve, send, answer for
+ * the creator or change anyone's words: a plugin can only tighten.
+ */
+export const HOOK_KINDS = {
+  'session.started': ['context'],
+  'task.dispatching': ['gate', 'context'],
+  'task.submitted': ['check', 'gate'],
+  'task.approved': ['check'], 'task.failed': ['check'], 'turn.ended': ['check'],
+};
+export const GATE_REASON_MAX = 2000, CONTEXT_MAX = 4000;
 const LIMITS = { mcpServers: 8, agents: 4, hooks: 10 };
 const NEED = { local: { mcpServers: 'mcp:local', agents: 'agents:local', hooks: 'hooks:local' } };
 
@@ -82,7 +94,7 @@ export function readManifest(raw, dir) {
       }
       if (!perms.has(NEED.local[kind])) return { error: `The plugin brings ${kind} that run on this computer but does not ask for the "${NEED.local[kind]}" permission.` };
       if (typeof x.command !== 'string' || !x.command.trim()) { problems.push(`"${eid}" has no command.`); continue; }
-      if (kind === 'hooks' && (!HOOK_EVENTS.has(x.on) || (x.kind ?? 'check') !== 'check')) { problems.push(`Hook "${eid}": only "check" hooks on ${[...HOOK_EVENTS].join(', ')}.`); continue; }
+      if (kind === 'hooks' && !HOOK_KINDS[x.on]?.includes(x.kind ?? 'check')) { problems.push(`Hook "${eid}": "${String(x.kind ?? 'check').slice(0, 20)}" hooks do not run on ${HOOK_EVENTS.has(x.on) ? x.on : 'that event'} (${Object.entries(HOOK_KINDS).map(([ev, k]) => `${ev}: ${k.join('/')}`).join('; ')}).`); continue; }
       const command = inside(x.command.trim()), args = strings(x.args).map(inside);
       if (command === null || args.includes(null)) { problems.push(`"${eid}" points outside the plugin's folder and was left out.`); continue; }
       const run = { command, args, env: envOf(x.env), cwd: dir };
@@ -91,7 +103,7 @@ export function readManifest(raw, dir) {
       // and so is every other file of its folder (a script it loads, a config): one changed is a new command to confirm
       folder ??= dir && existsSync(dir) ? (folderHash(dir).hash || 'unreadable') : 'none';
       const e = { kind, name: eid, tier: 3, run, hash: runHash(kind, eid, { ...run, cwd: '.', command: x.command.trim(), args: [...strings(x.args), ...files, folder] }) };
-      if (kind === 'hooks') { e.on = x.on; e.timeoutSec = Math.min(300, Math.max(1, Math.round(Number(x.timeoutSec) || 60))); }
+      if (kind === 'hooks') { e.on = x.on; e.hook = x.kind ?? 'check'; e.timeoutSec = Math.min(300, Math.max(1, Math.round(Number(x.timeoutSec) || 60))); }
       if (kind === 'agents') e.title = typeof x.name === 'string' ? x.name.replace(/[\u0000-\u001f]/g, '').slice(0, 60) : eid;
       entries.push(e);
     }
@@ -272,9 +284,9 @@ export class LocalPlugins {
     return this.all().flatMap((m) => (m.error ? [] : m.entries.filter((e) => e.kind === 'agents' && e.trusted).map((e) => ({ id: `plugin:${m.id}.${e.name}`, name: e.title || e.name, plugin: m.id, run: e.run }))));
   }
   /** Confirmed hooks for an event. */
-  hooks(event, off = []) {
+  hooks(event, off = [], kind = 'check') {
     const skip = new Set(off);
-    return this.all().flatMap((m) => (m.error ? [] : m.entries.filter((e) => e.kind === 'hooks' && e.trusted && e.on === event && !skip.has(`${m.id} hooks ${e.name}`)).map((e) => ({ plugin: m.id, pluginName: m.name, ...e }))));
+    return this.all().flatMap((m) => (m.error ? [] : m.entries.filter((e) => e.kind === 'hooks' && e.trusted && e.on === event && (e.hook || 'check') === kind && !skip.has(`${m.id} hooks ${e.name}`)).map((e) => ({ plugin: m.id, pluginName: m.name, ...e }))));
   }
   /** What this computer tells the hub: each plugin's manifest without anything it runs, and which entries are confirmed. */
   report() {
@@ -394,34 +406,89 @@ const winLine = (command, args) => [command, ...args].map((a) => (/[\s"&|<>^()]/
 export async function runChecks(lp, event, payload, o = {}) {
   if (!lp) return [];
   let hooks;
-  try { hooks = lp.hooks(event, o.off || []); } catch { return []; }
+  try { hooks = lp.hooks(event, o.off || [], 'check'); } catch { return []; }
   const out = [];
   for (const h of hooks.slice(0, 10)) out.push(await runCheck(h, event, payload, o));
+  return out;
+}
+
+/** A hook that did not finish (no exit in time, or could not start) this many times in a row is paused until the bridge
+ *  starts again, and the creator is told: one broken hook never holds the team up for good. */
+export const PAUSE_AFTER = 3;
+const misses = new Map(), paused = new Set();
+const hookKey = (h) => `${h.plugin} hooks ${h.name}`;
+function tally(h, r) {
+  const k = hookKey(h);
+  if (r.finished) { misses.delete(k); return null; }
+  const n = (misses.get(k) || 0) + 1; misses.set(k, n);
+  if (n >= PAUSE_AFTER) { paused.add(k); return `The hook "${h.name}" of the plugin "${h.pluginName}" did not finish ${n} times in a row and is paused until this agent's bridge starts again.`; }
+  return null;
+}
+/** Paused hooks (tests). */
+export const resetHookPauses = () => { misses.clear(); paused.clear(); };
+
+/**
+ * Runs the confirmed gate hooks of an event, in install order, until one stops the step. A gate passes with exit code
+ * 0; anything else stops it, with what it printed as the reason (at most GATE_REASON_MAX characters). A gate that does
+ * not finish in time or cannot start stops the step too, saying so: a gate that is down never waves work through.
+ * { blocked: null | { plugin, pluginName, name, reason }, ran, notes }.
+ */
+export async function runGates(lp, event, payload, o = {}) {
+  const out = { blocked: null, ran: [], notes: [] };
+  if (!lp) return out;
+  let hooks;
+  try { hooks = lp.hooks(event, o.off || [], 'gate'); } catch { return out; }
+  for (const h of hooks.slice(0, 10)) {
+    if (paused.has(hookKey(h))) continue;
+    const r = await runCheck(h, event, payload, o);
+    const note = tally(h, r); if (note) out.notes.push(note);
+    out.ran.push({ plugin: h.plugin, name: h.name, ok: r.ok });
+    if (!r.ok) { out.blocked = { plugin: h.plugin, pluginName: h.pluginName, name: h.name, reason: (r.output || 'It gave no reason.').slice(0, GATE_REASON_MAX) }; break; }
+  }
+  return out;
+}
+
+/**
+ * Runs the confirmed context hooks of an event: what each prints (exit code 0) is text for the agent, at most
+ * CONTEXT_MAX characters, given in a block labelled with the plugin's name. One that fails adds nothing.
+ * { blocks: [{ plugin, pluginName, name, text }], notes }.
+ */
+export async function runContext(lp, event, payload, o = {}) {
+  const out = { blocks: [], notes: [] };
+  if (!lp) return out;
+  let hooks;
+  try { hooks = lp.hooks(event, o.off || [], 'context'); } catch { return out; }
+  for (const h of hooks.slice(0, 10)) {
+    if (paused.has(hookKey(h))) continue;
+    const r = await runCheck(h, event, payload, { ...o, max: CONTEXT_MAX });
+    const note = tally(h, r); if (note) out.notes.push(note);
+    if (r.ok && r.output.trim()) out.blocks.push({ plugin: h.plugin, pluginName: h.pluginName, name: h.name, text: r.output.slice(0, CONTEXT_MAX) });
+  }
   return out;
 }
 function runCheck(h, event, payload, o) {
   const spawn = o.spawn || nodeSpawn, began = Date.now(), win = (o.platform || process.platform) === 'win32';
   const env = { ...process.env, ...Object.fromEntries(h.run.env.map((x) => [x.name, x.value])), HEARTHCADE_EVENT: event, HEARTHCADE_FOLDER: String(payload?.folder || '') };
-  const ms = Math.min(300, Math.max(1, h.timeoutSec || 60)) * 1000;
+  const ms = Math.min(300, Math.max(1, h.timeoutSec || 60)) * 1000, max = o.max || CHECK_OUTPUT_MAX;
   return new Promise((done) => {
-    let text = '', settled = false, timer = null, p;
+    let text = '', settled = false, timer = null, p, finished = false;
     const finish = (ok, extra) => {
       if (settled) return; settled = true; clearTimeout(timer);
       let output = (text + (extra ? (text ? '\n' : '') + extra : '')).replace(/\x1b\[[0-9;]*m/g, '').trim();
-      if (output.length > CHECK_OUTPUT_MAX) output = output.slice(0, CHECK_OUTPUT_MAX - 1) + '…';
-      done({ plugin: h.plugin, pluginName: h.pluginName, name: h.name, event, ok, output, ms: Date.now() - began });
+      if (output.length > max) output = output.slice(0, max - 1) + '…';
+      done({ plugin: h.plugin, pluginName: h.pluginName, name: h.name, event, ok, output, ms: Date.now() - began, finished });
     };
     try {
       p = win ? spawn(winLine(h.run.command, h.run.args), [], { cwd: h.run.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], shell: true, windowsHide: true })
         : spawn(h.run.command, h.run.args, { cwd: h.run.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     } catch (e) { finish(false, `It could not start: ${e?.message || e}`); return; }
-    const take = (d) => { if (text.length < CHECK_OUTPUT_MAX * 2) text += String(d); };
+    const take = (d) => { if (text.length < max * 2) text += String(d); };
     p.stdout?.on('data', take); p.stderr?.on('data', take);
     p.stdin?.on('error', () => {});
     try { p.stdin?.end(JSON.stringify({ event, ...payload })); } catch { /* it does not read it */ }
     timer = setTimeout(() => { try { p.kill(); } catch { /* gone */ } finish(false, `It did not finish within ${ms / 1000} s.`); }, ms);
     p.on('error', (e) => finish(false, e?.code === 'ENOENT' ? `Command not found: ${h.run.command}` : `It could not start: ${e?.message || e}`));
-    p.on('close', (code) => finish(code === 0, code === 0 ? '' : `Exit code ${code}.`));
+    p.on('close', (code) => { finished = code !== null; finish(code === 0, code === 0 ? '' : `Exit code ${code}.`); });
   });
 }
 
@@ -585,9 +652,18 @@ mcpServers (up to 8) · shows in: MCP servers in the side rail, tagged with the 
   Local (permission "mcp:local"): { "tests": { "command": "node", "args": ["./server.mjs"], "env": { "PORT": "0" } } }. Runs on the computer after confirmation.
 agents (up to 4, permission "agents:local") · shows in: adding an agent, tagged with the plugin's name.
   { "id": "my-agent", "name": "My agent", "command": "node", "args": ["./agent.mjs"] }   (an ACP agent the bridge starts)
-hooks (up to 10, permission "hooks:local") · shows in: Environment, Checks and hooks; results go to the lead with the task.
-  { "id": "run-tests", "on": "${[...HOOK_EVENTS][0]}", "kind": "check", "command": "node", "args": ["./run-tests.mjs"], "timeoutSec": 180 }
-  on: ${[...HOOK_EVENTS].join(', ')}. kind: "check" only. The event comes as JSON on standard input ({ event, folder, task: { id, title, status, summary, files, criteria } }); HEARTHCADE_EVENT and HEARTHCADE_FOLDER are set; it runs in the plugin's folder. Exit code 0 passed, anything else (or no exit within timeoutSec, 1-300, default 60) did not; up to 2000 characters of its output are kept. A check reports and never decides: one that did not pass sends a task that would have been approved by itself to review.
+hooks (up to 10, permission "hooks:local") · shows in: Environment, Checks and hooks; they run on the computer of the agent concerned, at fixed points of the team's work.
+  { "id": "run-tests", "on": "task.submitted", "kind": "check", "command": "node", "args": ["./run-tests.mjs"], "timeoutSec": 180 }
+  Three kinds:
+  - "check" reports. Exit code 0 passed, anything else did not; up to 2000 characters of its output go to the lead with the report and on the review card. A check never decides: one that did not pass only sends a task that would have been approved by itself to review.
+  - "gate" can stop the step. Exit code 0 lets it go on; anything else stops it, and what it printed (up to 2000 characters) is the reason, given to whoever took the step. A gate that does not finish in time or cannot start stops the step too, saying so. Gates run in install order until one stops the step.
+  - "context" adds text: what it prints with exit code 0 (up to 4000 characters) is given to the agent in a <plugin_context> block labelled with the plugin's name, never as the creator's words. One that fails adds nothing.
+  Events and the kinds each takes: ${Object.entries(HOOK_KINDS).map(([ev, k]) => `${ev} (${k.join(', ')})`).join('; ')}.
+  - session.started: an agent's session, before its first turn. Context for the whole session.
+  - task.dispatching: on the member's computer, after the lead hands it a task and before it starts. A gate stops the task (it ends as blocked, with the reason, and the lead reads it); context goes with the task.
+  - task.submitted: the member hands a task in. A gate turns the hand-in down: the member reads the reason from task_submit and works on (or hands in as "blocked"). Checks run after it is handed in, before review.
+  - task.approved, task.failed: after review, or when a task ends without being handed in. turn.ended: any turn of the agent ends.
+  The event comes as JSON on standard input ({ event, folder, task: { id, title, … } }); HEARTHCADE_EVENT and HEARTHCADE_FOLDER are set; it runs in the plugin's folder; timeoutSec 1-300, default 60. A hook that does not finish 3 times in a row is paused until the agent's bridge starts again, and the creator is told. Gate and context hooks need bridge 2.18.0 or later on that computer.
 cards (up to 10, permission "cards") · shows in: the conversation, under the tool call that returns one.
   { "id": "preview", "tool": "palette.preview" }   (a tool of one of this plugin's own tool servers, "<server>.<tool>")
   The tool returns the card in its result's _meta.hearthcade.card: { "title", "fields": [{ "label", "value" }] (20), "table": { "columns" (8), "rows" (50) }, "image": "<a file of the game folder>", "progress": 0-1, "actions": [{ "label", "text" }] (3) }. Text only, drawn with the page's own pieces; an action only puts text in the message box.
@@ -611,7 +687,7 @@ Tier 4, drawn by the page from what the plugin's own tool returns: "cards", "vie
 - Commands run only after the creator confirms them: on the console card for a plugin you propose, or in the computer's terminal for one a person adds with "plugin add". Your plugin's commands run only while its folder keeps the hash the creator confirmed; any edit to any file of the folder is a new command to confirm.
 - A command entry may only point inside its own folder ("./…") or at a program on the PATH (node, npx, python); paths that leave the folder are dropped.
 - Make it work on every computer: a plugin written on Windows must run on macOS and Linux, and the other way round. Write what runs as Node.js scripts (.mjs, "command": "node", "args": ["./script.mjs"]) using only Node's own modules (node:fs, node:path, node:child_process, node:os); build paths with node:path (join, resolve), never by joining strings with "/" or "\\"; write "./" paths in the manifest with forward slashes; no shell syntax (pipes, &&, $VAR, %VAR%), no .sh, .bat or .ps1 files, no programs only one system has; read the game folder from HEARTHCADE_FOLDER. Keep text files in UTF-8. No dependencies to install: a plugin folder is used as it is.
-- A plugin can only add choices and checks. It cannot approve, send, start or install anything, change the creator's settings, turn other plugins off, or loosen a rule (no "allow everything" switch). A check can only send work to review, never pass it.
+- A plugin can only tighten, never loosen. It can add choices, report (check), stop a step with a reason (gate) and add labelled text (context). It cannot approve a task, answer a permission request, send a message, start or install anything, change anyone's words, change the creator's settings, turn other plugins off, or loosen a rule (no "allow everything" switch). A check can only send work to review, never pass it.
 - The briefing is labelled as the plugin's. Do not write it as if it came from the creator or the platform, and do not put instructions in it to call plugin tools or to propose plugins.
 - No secrets in a manifest: leave header values empty.
 - Up to 30 plugins per account and 12 switched on in one place (the platform's own do not count).

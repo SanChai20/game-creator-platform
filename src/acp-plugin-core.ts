@@ -45,8 +45,9 @@ export interface PendingEntry {
   /** A remote tool server (tier 2): its address, transport and the names of the headers it needs (their values are
    *  only ever kept on the creator's computer). */
   url?: string; type?: 'http' | 'sse'; headers?: string[];
-  /** A hook: the event it runs on. An agent: its title. */
-  on?: string; title?: string;
+  /** A hook: the event it runs on, and its kind (a check reports, a gate can stop the step, context adds text). An
+   *  agent: its title. */
+  on?: string; hook?: 'check' | 'gate' | 'context'; title?: string;
   /** A card: the tool (`<server>.<tool>`) whose results it draws. */
   tool?: string;
   /** A theme: its colour tokens, and its name in the site's languages when the manifest gives them (`title` is the
