@@ -16,7 +16,7 @@ import DIRECTORY from '../../../plugins/directory.json';
 import STUDIO_MANIFEST from '../../../plugins/hearthcade-studio/hearthcade-plugin.json';
 import PUBLISHING_MANIFEST from '../../../plugins/hearthcade-publishing/hearthcade-plugin.json';
 import THEMES_MANIFEST from '../../../plugins/hearthcade-themes/hearthcade-plugin.json';
-import { useWorkbench, checkPlugin, decideProposal, installPlugin, switchPlugin, uninstallPlugin, type PluginProposal, usePluginContributions, usePlugins, type BridgeState, type ManifestDiff, type Plugin, type PluginCheck } from './store';
+import { useWorkbench, pluginView, checkPlugin, decideProposal, installPlugin, switchPlugin, uninstallPlugin, type PluginProposal, usePluginContributions, usePlugins, type BridgeState, type ManifestDiff, type Plugin, type PluginCheck } from './store';
 import { cleanCard, isOn, templateEntry, txt as txtOf, type Card as PluginCardData, type Contributions, type Permission, type Txt } from '../../../src/acp-plugin-core';
 import { FileOpen } from './files';
 import type { ToolCall } from './store';
@@ -52,10 +52,16 @@ export const PERMISSION_TEXT = (): Record<Permission, string> => ({
   'agents:local': t('Starts an agent command on your computer (install it there)', '会在你的电脑上启动智能体命令（需在那台电脑上安装）'),
   'hooks:local': t('Runs commands on your computer when tasks change (install them there)', '会在任务事件发生时在你的电脑上运行命令（需在那台电脑上安装）'),
   cards: t('Shows cards of its own in the conversation', '会在对话里显示自己的卡片'),
+  views: t('Shows views of its own on the workbench\'s panels', '会在工作台面板上显示自己的视图'),
+});
+/** The places a view can show, as the creator reads them. */
+export const SLOT_TEXT = (): Record<string, string> => ({
+  rail: t('Right rail', '右栏'), env: t('Environment', '环境'), board: t('Studio board', '工作室看板'), side: t('Side panel', '侧边面板'), status: t('Status bar', '状态栏'),
+  task: t('Task menu', '任务菜单'), message: t('Message menu', '消息菜单'), composer: t('Message box toolbar', '输入框工具条'),
 });
 const KIND_TEXT = (): Record<string, string> => ({
   roles: t('Roles', '角色'), teamTemplates: t('Team templates', '团队模板'), boardTemplates: t('Board templates', '看板模板'), limitPresets: t('Limit presets', '限额预设'),
-  commands: t('Slash commands', '斜杠命令'), briefing: t('Briefing', '简报附加说明'), mcpServers: t('Tools (MCP)', '工具（MCP）'), agents: t('Agents', '智能体'), hooks: t('Hooks', '钩子'), cards: t('Cards', '卡片'), themes: t('Themes', '主题'),
+  commands: t('Slash commands', '斜杠命令'), briefing: t('Briefing', '简报附加说明'), mcpServers: t('Tools (MCP)', '工具（MCP）'), agents: t('Agents', '智能体'), hooks: t('Hooks', '钩子'), cards: t('Cards', '卡片'), themes: t('Themes', '主题'), views: t('Views', '视图'),
 });
 
 /** The entries of a plugin as rows: their switch key ("roles pixel-artist"), kind and label. */
@@ -66,8 +72,8 @@ function rowsOf(p: Plugin): { entry: string; kind: string; label: string; detail
     ...c.teamTemplates.map((x) => ({ entry: 'teamTemplates ' + templateEntry(x.id), kind: 'teamTemplates', label: x.name, detail: x.members.map((m) => m.name || m.agent).join(t(', ', '、')) })),
     ...c.boardTemplates.map((x) => ({ entry: 'boardTemplates ' + x.id, kind: 'boardTemplates', label: tx(x.name), detail: [...x.contracts.map((y) => y.key), ...(x.criteria.length ? [t('{n} acceptance criteria', '{n} 条验收标准', { n: x.criteria.length })] : [])].join(' · ') })),
     ...c.limitPresets.map((x) => ({ entry: 'limitPresets ' + x.id, kind: 'limitPresets', label: tx(x.name), detail: limitsLine(x.limits) })),
-    ...c.commands.map((x) => ({ entry: 'commands ' + x.id, kind: 'commands', label: '/' + x.id, detail: tx(x.description) || tx(x.title) })),
-    ...p.pending.map((x) => ({ entry: `${x.kind} ${x.name}`, kind: x.kind, label: tx(x.names) || x.title || x.name, detail: x.url || (x.on ? t('on {event}', '在 {event} 时', { event: x.on }) : x.tool ? t('Draws the results of {tool}', '显示 {tool} 的结果', { tool: x.tool }) : ''), tier: x.tier })),
+    ...c.commands.map((x) => ({ entry: 'commands ' + x.id, kind: 'commands', label: '/' + x.id, detail: [tx(x.description) || tx(x.title), ...(x.slots || []).map((sl) => SLOT_TEXT()[sl])].filter(Boolean).join(' · ') })),
+    ...p.pending.map((x) => ({ entry: `${x.kind} ${x.name}`, kind: x.kind, label: tx(x.names) || x.title || x.name, detail: x.url || (x.kind === 'views' && x.slot ? `${SLOT_TEXT()[x.slot]} · ${x.tool}` : x.on ? t('on {event}', '在 {event} 时', { event: x.on }) : x.tool ? t('Draws the results of {tool}', '显示 {tool} 的结果', { tool: x.tool }) : ''), tier: x.tier })),
     ...(c.briefing ? [{ entry: 'briefing', kind: 'briefing', label: c.briefing.to === 'lead' ? t('To the lead', '给主导') : c.briefing.to === 'members' ? t('To the members', '给成员') : t('To every agent', '给所有智能体'), detail: tx(c.briefing.text) }] : []),
   ];
 }
@@ -98,6 +104,7 @@ const WHERE = (): Record<string, [string, GoTo?]> => ({
   briefing: [t('Environment: Briefing', '环境：简报'), 'env'],
   mcpServers: [t('MCP servers', 'MCP 服务器'), 'mcp'],
   agents: [t('Add an agent', '添加智能体')],
+  views: [t('The panel named on each view', '每个视图所写的面板')],
   hooks: [t('Environment: Checks and hooks', '环境：检查与钩子'), 'env'],
   cards: [t('Under the tool call that returns one', '对应工具调用的下方')],
 });
@@ -114,6 +121,14 @@ export function goTo(to: GoTo) { goSubs.forEach((f) => f(to)); }
 export function useGoTo(f: (to: GoTo) => void) {
   const ref = useRef(f); ref.current = f;
   useEffect(() => { const h = (to: GoTo) => ref.current(to); goSubs.add(h); return () => { goSubs.delete(h); }; }, []);
+}
+
+/** Puts text in the message box of the agent on screen (a plugin view's action, a menu command): never sends it. */
+const fillSubs = new Set<(text: string) => void>();
+export function putInComposer(text: string) { fillSubs.forEach((f) => f(text)); }
+export function useComposerFill(f: (text: string) => void) {
+  const ref = useRef(f); ref.current = f;
+  useEffect(() => { const h = (x: string) => ref.current(x); fillSubs.add(h); return () => { fillSubs.delete(h); }; }, []);
 }
 
 /** The right rail's one line: how many plugins are on here, how many wait for the creator, and the way to manage them. */
@@ -529,10 +544,11 @@ export function cardOf(c: ToolCall, cards: Contributions['cards']): { card: Plug
 }
 
 /** A plugin's card, drawn with the page's own pieces. Its buttons only put text in the message box. */
-export function PluginCard({ card, plugin, onAction }: { card: PluginCardData; plugin: string; onAction?: (text: string) => void }) {
+export function PluginCard({ card, plugin, onAction, bare }: { card: PluginCardData; plugin: string; onAction?: (text: string) => void; bare?: boolean }) {
   return (
-    <div className="surface-sub wb-plg-card">
-      <div className="wb-plg-card-h">{card.title && <b className="clip">{card.title}</b>}<span className="grow" /><Badge>{plugin}</Badge></div>
+    <div className={bare ? 'wb-plg-card bare' : 'surface-sub wb-plg-card'}>
+      {!bare && <div className="wb-plg-card-h">{card.title && <b className="clip">{card.title}</b>}<span className="grow" /><Badge>{plugin}</Badge></div>}
+      {bare && card.title && <b className="clip">{card.title}</b>}
       {card.progress !== null && <div className="wb-plg-bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(card.progress * 100)}><span style={{ width: `${card.progress * 100}%` }} /></div>}
       {card.fields.length > 0 && <dl className="wb-plg-fields">{card.fields.map((f, i) => <div key={i}><dt>{f.label}</dt><dd>{f.value}</dd></div>)}</dl>}
       {card.table && (
@@ -547,6 +563,144 @@ export function PluginCard({ card, plugin, onAction }: { card: PluginCardData; p
       )}
     </div>
   );
+}
+
+// ----- views (phase 6b): plugins' own content in fixed places of the panels ---------------------------------------------
+export type PluginViewDecl = Contributions['views'][number];
+/** The views on here for one place of the panels (design 12.4). */
+export function usePluginViews(place: string | null, slot: PluginViewDecl['slot']): PluginViewDecl[] {
+  return usePluginContributions(place).views.filter((v) => v.slot === slot);
+}
+/** A card in one line, for a line of Environment or the status bar: its title, else its first field, else its progress. */
+export const cardLine = (c: PluginCardData | null) => !c ? '' : c.title || (c.fields[0] ? [c.fields[0].label, c.fields[0].value].filter(Boolean).join(': ') : '') || (c.progress !== null ? `${Math.round(c.progress * 100)}%` : '');
+/**
+ * What one view shows now, fetched from the agent's computer (acp-bridge/views.mjs): when it first shows, when asked
+ * ("manual"), when the team's tasks change ("task": `rev` changes), or every N seconds (at least 30).
+ */
+export function useViewData(b: string | undefined, v: PluginViewDecl, rev = '') {
+  const [state, setState] = useState<{ card: PluginCardData | null; error: string; busy: boolean; at: number }>({ card: null, error: '', busy: false, at: 0 });
+  const load = (force = false) => {
+    if (!b) return;
+    setState((x) => ({ ...x, busy: true }));
+    pluginView(b, v.plugin, v.id, force).then((raw) => setState({ card: cleanCard(raw), error: '', busy: false, at: Date.now() }))
+      .catch((e: Error) => setState((x) => ({ ...x, error: e.message, busy: false })));
+  };
+  useEffect(() => { load(); }, [b, v.key]);
+  useEffect(() => { if (v.refresh === 'task' && rev) load(); }, [rev]);
+  useEffect(() => {
+    if (typeof v.refresh !== 'number') return;
+    const h = setInterval(() => { if (!document.hidden) load(); }, Math.max(30, v.refresh) * 1000);
+    return () => clearInterval(h);
+  }, [b, v.key, v.refresh]);
+  return { ...state, reload: () => load(true) };
+}
+const viewTitle = (v: PluginViewDecl) => tx(v.names) || v.title;
+const RefreshBtn = ({ busy, onClick, name }: { busy: boolean; onClick: () => void; name: string }) => (
+  <button type="button" className="wb-plg-vr" onClick={onClick} disabled={busy} aria-label={t('Refresh {name}', '刷新 {name}', { name })} title={t('Refresh', '刷新')}>
+    <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" className={busy ? 'spin' : undefined}><path d="M13 8a5 5 0 1 1-1.5-3.5M13 3v2.5h-2.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+  </button>
+);
+
+/** A view in the right rail: a section of its own, titled, with the plugin's name and a refresh button. */
+function RailView({ b, v, rev, onAction }: { b?: string; v: PluginViewDecl; rev: string; onAction?: (text: string) => void }) {
+  const d = useViewData(b, v, rev), name = viewTitle(v);
+  return (
+    <section className="wb-panel wb-plg-view" data-plugin-slot="rail">
+      <h3><span className="grow clip">{name}</span><span className="wb-tag">{v.pluginName}</span><RefreshBtn busy={d.busy} onClick={d.reload} name={name} /></h3>
+      {d.card ? <PluginCard bare card={d.card} plugin={v.pluginName} onAction={onAction} /> : <p className="dim fs-xs">{d.error || (d.busy ? t('Loading…', '正在加载…') : t('Nothing to show yet.', '暂无内容。'))}</p>}
+    </section>
+  );
+}
+/** The right rail's plugin views. */
+export function RailViews({ b, place, rev, onAction }: { b?: string; place: string | null; rev: string; onAction?: (text: string) => void }) {
+  const list = usePluginViews(place, 'rail');
+  return <>{list.map((v) => <RailView key={v.key} b={b} v={v} rev={rev} onAction={onAction} />)}</>;
+}
+
+function EnvView({ b, v, rev }: { b?: string; v: PluginViewDecl; rev: string }) {
+  const d = useViewData(b, v, rev), line = cardLine(d.card);
+  return <><dt className="clip" title={`${viewTitle(v)} · ${v.pluginName}`}>{viewTitle(v)}</dt><dd className="clip" title={d.error || line || undefined}>{d.error ? <span className="dim">{t('Unavailable', '不可用')}</span> : line || <span className="dim">…</span>}</dd></>;
+}
+/** Environment's plugin lines: a key and a one-line value each. */
+export function EnvViews({ b, place, rev }: { b?: string; place: string | null; rev: string }) {
+  const list = usePluginViews(place, 'env');
+  return <>{list.map((v) => <EnvView key={v.key} b={b} v={v} rev={rev} />)}</>;
+}
+
+function BoardView({ b, v, rev, onAction }: { b?: string; v: PluginViewDecl; rev: string; onAction?: (text: string) => void }) {
+  const d = useViewData(b, v, rev), name = viewTitle(v);
+  return (
+    <div className="stack s" data-plugin-slot="board">
+      <div className="wb-board-sub"><span className="dim grow clip">{name}</span><span className="wb-tag">{v.pluginName}</span><RefreshBtn busy={d.busy} onClick={d.reload} name={name} /></div>
+      {d.card ? <PluginCard bare card={d.card} plugin={v.pluginName} onAction={onAction} /> : <p className="dim">{d.error || t('Nothing to show yet.', '暂无内容。')}</p>}
+    </div>
+  );
+}
+/** The studio board's plugin sections, under its own. */
+export function BoardViews({ b, place, rev, onAction }: { b?: string; place: string | null; rev: string; onAction?: (text: string) => void }) {
+  const list = usePluginViews(place, 'board');
+  return <>{list.map((v) => <BoardView key={v.key} b={b} v={v} rev={rev} onAction={onAction} />)}</>;
+}
+
+/** The rail's lines that open a plugin's panel at the side. */
+export function SideViewLinks({ place, onOpen }: { place: string | null; onOpen: (v: PluginViewDecl) => void }) {
+  const list = usePluginViews(place, 'side');
+  if (!list.length) return null;
+  return (
+    <section className="wb-panel wb-plg-sides" data-plugin-slot="side">
+      {list.map((v) => <button key={v.key} type="button" className="wb-plg-side-link" data-opens-panel onClick={() => onOpen(v)}><span className="grow clip">{viewTitle(v)}</span><span className="wb-tag">{v.pluginName}</span><span className="wb-chev" aria-hidden="true" /></button>)}
+    </section>
+  );
+}
+/** A plugin's panel at the side: the whole card. */
+export function SideViewBody({ b, v, rev, onAction }: { b?: string; v: PluginViewDecl; rev: string; onAction?: (text: string) => void }) {
+  const d = useViewData(b, v, rev);
+  return (
+    <div className="wb-plg stack s">
+      <div className="row"><span className="wb-tag">{v.pluginName}</span><span className="grow" /><RefreshBtn busy={d.busy} onClick={d.reload} name={viewTitle(v)} /></div>
+      {d.card ? <PluginCard bare card={d.card} plugin={v.pluginName} onAction={onAction} /> : <p className="dim fs-sm">{d.error || t('Nothing to show yet.', '暂无内容。')}</p>}
+    </div>
+  );
+}
+export const sideViewTitle = viewTitle;
+
+function StatusView({ b, v, rev }: { b?: string; v: PluginViewDecl; rev: string }) {
+  const d = useViewData(b, v, rev), line = cardLine(d.card);
+  if (!line) return null;
+  return <span className="wb-plg-status clip" title={`${viewTitle(v)} · ${v.pluginName}`}>{line}</span>;
+}
+/** The status bar's plugin items: one short line each. */
+export function StatusViews({ b, place, rev }: { b?: string; place: string | null; rev: string }) {
+  const list = usePluginViews(place, 'status');
+  return <>{list.map((v) => <StatusView key={v.key} b={b} v={v} rev={rev} />)}</>;
+}
+
+/** The plugin commands offered in a place besides the / menu (menus), with what is there put in their prompt. */
+export function usePluginMenu(place: string | null, slot: 'task' | 'message' | 'composer') {
+  return usePluginContributions(place).commands.filter((c) => c.slots?.includes(slot));
+}
+/** A ⋯ menu of the plugin commands offered for a message (menus slot "message"): each puts its prompt, with the
+ *  message's text, in the message box. Nothing when no plugin offers one. */
+export function MessageMenu({ place, text }: { place: string | null; text: string }) {
+  const cmds = usePluginMenu(place, 'message');
+  if (!cmds.length) return null;
+  return <RowMenu icon className="wb-msg-plg" label={t('Plugin commands for this message', '这条消息的插件命令')} actions={cmds.map((c) => ({ label: `${tx(c.title) || c.id} · ${c.pluginName}`, onClick: () => putInComposer(fillPlace(c.prompt, { 'message.text': text })) }))} />;
+}
+/** The task's plugin commands (menus slot "task"), as small buttons in its open row. */
+export function TaskMenu({ place, task }: { place: string; task: { id: string; title: string; result?: { summary?: string } | null } }) {
+  const cmds = usePluginMenu(place, 'task');
+  if (!cmds.length) return null;
+  return <div className="row s wrapx">{cmds.map((c) => <Button key={c.key} size="sm" variant="ghost" title={c.pluginName} onClick={() => putInComposer(fillPlace(c.prompt, { 'task.title': task.title, 'task.id': task.id, 'task.summary': task.result?.summary || '' }))}>{tx(c.title) || c.id}</Button>)}</div>;
+}
+/** The message box toolbar's plugin commands (menus slot "composer"): one button opening them. */
+export function ComposerMenu({ place }: { place: string | null }) {
+  const cmds = usePluginMenu(place, 'composer');
+  if (!cmds.length) return null;
+  return <RowMenu icon className="wb-compose-plg" label={t('Plugin commands', '插件命令')} actions={cmds.map((c) => ({ label: `${tx(c.title) || c.id} · ${c.pluginName}`, onClick: () => putInComposer(fillPlace(c.prompt, {})) }))} />;
+}
+/** A command's prompt with a place's values: {{task.title}}, {{task.id}}, {{message.text}} (and {{selection}}). */
+export function fillPlace(prompt: string, vars: Record<string, string>): string {
+  return prompt.replace(/\{\{\s*(task\.title|task\.id|task\.summary|message\.text)\s*\}\}/g, (_, k: string) => (vars[k] ?? '').slice(0, 2000));
 }
 
 // ----- themes (phase 3) -------------------------------------------------------------------------------------------------

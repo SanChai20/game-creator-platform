@@ -1170,6 +1170,25 @@ html[data-workbench="1"] .wb-pv-btn[aria-pressed="false"]:not(:hover, :focus-vis
 .wb-tm-check { width: 14px; text-align: center; color: var(--accent); }
 .wb-tm-sep { height: 1px; margin: 5px 4px; background: var(--line); }
 .wb-tm-g { display: grid; }
+.wb-plg-view h3 { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.wb-plg-vr { flex: none; display: inline-grid; place-items: center; width: 22px; height: 22px; border: 0; border-radius: 6px; background: none; color: var(--text-3); cursor: pointer; }
+.wb-plg-vr:hover { background: rgb(var(--text-rgb) / .06); color: var(--text-2); }
+.wb-plg-vr .spin { animation: wb-plg-spin .9s linear infinite; }
+@keyframes wb-plg-spin { to { transform: rotate(360deg); } }
+.wb-plg-card.bare { padding: 0; margin: 0; gap: 6px; font-size: var(--wb-fs-s); }
+.wb-plg-card.bare .wb-plg-fields { grid-template-columns: 1fr; gap: 2px; }
+.wb-plg-card.bare .wb-plg-fields div { grid-template-columns: minmax(56px, auto) minmax(0, 1fr); align-items: baseline; gap: 8px; }
+.wb-plg-card.bare .wb-plg-acts { margin-inline: 0; }
+.wb-plg-sides { gap: 0; }
+.wb-plg-side-link { display: flex; align-items: center; gap: 6px; width: 100%; min-height: var(--wb-row-h); padding: 0 6px; border: 0; border-radius: 7px; background: none; color: var(--text-2); font: inherit; font-size: var(--wb-fs); text-align: left; cursor: pointer; min-width: 0; }
+.wb-plg-side-link:hover { background: rgb(var(--text-rgb) / .05); color: var(--text); }
+.wb-plg-side-link .wb-chev { transform: rotate(-45deg); }
+.wb-plg-status { flex: 0 1 auto; min-width: 0; max-width: 40%; margin-left: auto; padding: 1px 8px; border-radius: 999px; background: var(--pill-fill); color: var(--text-2); font-size: 11.5px; }
+.wb-plg-status + .wb-plg-status { margin-left: 0; }
+.wb-msg.agent { position: relative; }
+.wb-msg-plg { position: absolute; top: -4px; right: 0; opacity: 0; }
+.wb-msg.agent:hover .wb-msg-plg, .wb-msg-plg:focus-visible, .wb-msg-plg.on { opacity: 1; }
+@media (hover: none) { .wb-msg-plg { opacity: 1; } }
 .wb-env-list { grid-column: 1 / -1; display: grid; gap: 2px; padding: 4px 8px; border-radius: 8px; background: var(--sunk); font-size: var(--wb-fs-s); }
 .wb-panel.wb-flash { background: rgb(var(--accent-rgb) / .08); border-radius: 10px; transition: background .4s; }
 .wb-slash-from { flex: none; margin-left: auto; padding-left: 12px; color: var(--text-3); font-size: var(--wb-fs-s); }

@@ -5290,5 +5290,20 @@
   "Copy the command": "명령 복사",
   "Theme: {name}": "테마: {name}",
   "Default colours": "기본 색상",
-  "Checks and hooks": "검사와 훅"
+  "Checks and hooks": "검사와 훅",
+  "Shows views of its own on the workbench's panels": "워크벤치 패널에 자체 보기를 표시합니다",
+  "Right rail": "오른쪽 레일",
+  "Side panel": "사이드 패널",
+  "Status bar": "상태 표시줄",
+  "Task menu": "작업 메뉴",
+  "Message menu": "메시지 메뉴",
+  "Message box toolbar": "입력창 도구 모음",
+  "Views": "보기",
+  "The panel named on each view": "각 보기에 적힌 패널",
+  "Refresh {name}": "{name} 새로 고침",
+  "Refresh": "새로 고침",
+  "Nothing to show yet.": "아직 표시할 내용이 없습니다.",
+  "Unavailable": "사용할 수 없음",
+  "Plugin commands for this message": "이 메시지의 플러그인 명령",
+  "Plugin commands": "플러그인 명령"
 }

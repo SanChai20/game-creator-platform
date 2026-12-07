@@ -811,7 +811,10 @@ test('5d: the test-on-submit example installs from a folder, runs nothing until 
   // as a page would see it: the commands are named, never kept
   const web = P.cleanManifest(m);
   assert.ok(!('error' in web)); assert.ok(!JSON.stringify(web.plugin).includes('run-tests.mjs'));
-  assert.deepEqual(web.plugin.pending.map((x) => [x.kind, x.name, x.tier]).sort(), [['hooks', 'run-tests', 3], ['mcpServers', 'tests', 3]]);
+  assert.deepEqual(web.plugin.pending.map((x) => [x.kind, x.name, x.tier]).sort(), [['hooks', 'run-tests', 3], ['mcpServers', 'tests', 3], ['views', 'tests', 4], ['views', 'tests-status', 4]]);
+  // its command is offered in each task's row too (menus), and its views go in the rail and the status bar
+  assert.deepEqual(web.plugin.contributes.commands.map((c) => [c.id, c.slots]), [['why-failed', ['task']]]);
+  assert.deepEqual(web.plugin.pending.filter((x) => x.kind === 'views').map((x) => [x.slot, x.tool, x.refresh]), [['rail', 'tests.test_status', 'task'], ['status', 'tests.test_status', 60]]);
   const home = mkdtempSync(join(tmpdir(), 'plg-home-')), lp = new L.LocalPlugins({ home });
   lp.install(src, m);
   assert.deepEqual(lp.unconfirmed().map((x) => `${x.kind} ${x.name}`).sort(), ['hooks run-tests', 'mcpServers tests']);
@@ -839,10 +842,18 @@ test('5d: the test-on-submit example installs from a folder, runs nothing until 
   const rpc = async (id, method, params) => { p.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n'); for (let n = 0; n < 200; n++) { const x = lines.find((l) => l.id === id); if (x) return x; await new Promise((ok) => setTimeout(ok, 25)); } throw new Error('no answer to ' + method); };
   try {
     assert.equal((await rpc(1, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } })).result.serverInfo.name, 'test-on-submit');
-    assert.deepEqual((await rpc(2, 'tools/list', {})).result.tools.map((x) => x.name), ['run_tests']);
+    assert.deepEqual((await rpc(2, 'tools/list', {})).result.tools.map((x) => x.name), ['run_tests', 'test_status']);
     const call = (await rpc(3, 'tools/call', { name: 'run_tests', arguments: {} })).result;
     assert.equal(call.isError, true); assert.match(call.content[0].text, /npm test failed/);
   } finally { p.kill(); }
+  // the view, as the bridge fetches it for a page (views.mjs): the last run, as a card the page cleans and draws
+  const V = await import('../acp-bridge/views.mjs');
+  const spec = lp.viewServer('test-on-submit', 'tests');
+  assert.ok(spec && /test-on-submit$/.test(spec.cwd), 'the confirmed command, in its plugin folder');
+  const res = await V.callTool({ ...spec, env: [...spec.env, { name: 'HEARTHCADE_FOLDER', value: failing }] }, 'test_status');
+  const card = P.cleanCard(V.cardOfResult(res));
+  assert.equal(card.title, 'Tests failed'); assert.match(card.fields[0].value, /an agent \(run_tests\)/); assert.equal(card.actions[0].label, 'Fix the failures');
+  assert.equal(lp.viewServer('test-on-submit', 'tests', { off: ['test-on-submit mcpServers tests'] }), null, 'switched off: no view either');
 });
 
 test('5d: plugin_guide shows the real hearthcade-publishing manifest, kept in step with the platform\'s copy', () => {
@@ -852,6 +863,53 @@ test('5d: plugin_guide shows the real hearthcade-publishing manifest, kept in st
   assert.deepEqual(copy, two(src), 'run the snippet in this test to refresh acp-bridge/plugin-example.json');
   assert.ok(L.PLUGIN_GUIDE.includes('"id": "hearthcade-publishing"') && L.PLUGIN_GUIDE.includes('publish-check'));
   assert.ok(!('error' in P.cleanManifest(copy, { source: 'builtin' })), 'the copy is a valid manifest');
+});
+
+test('6b: views go only in the fixed places, draw a tool of the plugin\'s own, and are listed for each agent by name', () => {
+  const base = (contributes, permissions = ['mcp:remote', 'views']) => ({ kind: 'hearthcade-plugin', v: 1, id: 'viewer', name: 'Viewer', version: '1.0.0', permissions, contributes: { mcpServers: { srv: { url: 'https://example.com/mcp' } }, ...contributes } });
+  // without the permission: refused
+  assert.ok('error' in P.cleanManifest(base({ views: [{ id: 'a', slot: 'rail', tool: 'srv.status' }] }, ['mcp:remote'])));
+  const r = P.cleanManifest(base({ views: [
+    { id: 'a', title: { en: 'Status', zh: '状态' }, slot: 'rail', tool: 'srv.status', refresh: 5 },
+    { id: 'b', slot: 'rail', tool: 'srv.status', refresh: 'task' },
+    { id: 'c', slot: 'rail', tool: 'srv.status' },                 // a third in one place
+    { id: 'd', slot: 'toolbar', tool: 'srv.status' },              // no such place
+    { id: 'e', slot: 'env', tool: 'other.status' },                // not its own server
+    { id: 'f', slot: 'status', tool: 'srv.status', refresh: 'often' },
+  ], commands: [{ id: 'ask', prompt: 'About {{task.title}}' }], menus: [{ command: 'ask', slot: 'task' }, { command: 'ask', slot: 'message' }, { command: 'nope', slot: 'task' }, { command: 'ask', slot: 'sidebar' }] }));
+  assert.ok(!('error' in r));
+  const views = r.plugin.pending.filter((x) => x.kind === 'views');
+  assert.deepEqual(views.map((x) => [x.name, x.slot, x.refresh, x.tier]), [['a', 'rail', 30, 4], ['b', 'rail', 'task', 4], ['f', 'status', 'manual', 4]], 'refresh at least 30 s; unknown is manual');
+  assert.equal(r.notes.filter((n) => /[Vv]iews? .*"(c|d|e)"/.test(n)).length, 3);
+  assert.deepEqual(r.plugin.contributes.commands[0].slots, ['task', 'message']);
+  assert.equal(r.notes.filter((n) => /menu entry was left out/.test(n)).length, 2);
+  // switched on in a place: the page gets them by slot, an agent gets plugin, id and tool (never a command)
+  const plugins = [{ ...r.plugin, source: 'web' }];
+  const c = P.contributionsFor(plugins, [], 'L|/g');
+  assert.deepEqual(c.views.map((v) => [v.key, v.slot, v.server, v.tool]), [['viewer.a', 'rail', 'viewer_srv', 'status'], ['viewer.b', 'rail', 'viewer_srv', 'status'], ['viewer.f', 'status', 'viewer_srv', 'status']]);
+  assert.deepEqual(P.agentPlugins(plugins, [], 'L|/g', 'k').views, [{ plugin: 'viewer', id: 'a', tool: 'srv.status' }, { plugin: 'viewer', id: 'b', tool: 'srv.status' }, { plugin: 'viewer', id: 'f', tool: 'srv.status' }]);
+  const off = [{ plugin: 'viewer', entry: 'views a', place: 'L|/g', on: false }];
+  assert.deepEqual(P.agentPlugins(plugins, off, 'L|/g', 'k').views.map((v) => v.id), ['b', 'f'], 'a view switched off is not listed: the computer will not fetch it');
+});
+
+test('6b: the bridge fetches a view only by the name the hub listed, and reads the card from the tool\'s result', async () => {
+  const V = await import('../acp-bridge/views.mjs');
+  assert.deepEqual(V.cardOfResult({ content: [{ type: 'text', text: 'x' }], _meta: { hearthcade: { card: { title: 'T' } } } }), { title: 'T' });
+  assert.deepEqual(V.cardOfResult({ structuredContent: { hearthcade_card: { title: 'S' } } }), { title: 'S' });
+  assert.deepEqual(V.cardOfResult({ content: [{ type: 'text', text: '3 open' }] }, 'Bugs'), { title: 'Bugs', fields: [{ label: '', value: '3 open' }] });
+  // over http (streamable, an SSE answer)
+  const calls = [];
+  const fetch = async (url, init) => {
+    const body = JSON.parse(init.body); calls.push([body.method, init.headers['mcp-session-id'] || null, init.headers.Authorization]);
+    const head = new Map([['mcp-session-id', 's1'], ['content-type', body.method === 'tools/call' ? 'text/event-stream' : 'application/json']]);
+    const res = body.id === undefined ? '' : body.method === 'tools/call' ? `event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { _meta: { hearthcade: { card: { title: 'Remote' } } } } })}\n\n` : JSON.stringify({ jsonrpc: '2.0', id: body.id, result: {} });
+    return { ok: true, status: body.id === undefined ? 202 : 200, headers: { get: (k) => head.get(k) ?? null }, text: async () => res };
+  };
+  const r = await V.callTool({ url: 'https://example.com/mcp', headers: [{ name: 'Authorization', value: 'Bearer t' }] }, 'status', {}, { fetch });
+  assert.deepEqual(V.cardOfResult(r), { title: 'Remote' });
+  assert.deepEqual(calls, [['initialize', null, 'Bearer t'], ['notifications/initialized', 's1', 'Bearer t'], ['tools/call', 's1', 'Bearer t']]);
+  // a server that does not answer in time
+  await assert.rejects(V.callTool({ command: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'], env: [] }, 'x', {}, { timeoutMs: 300 }), /did not answer/);
 });
 
 test('plugin_guide is the complete reference: every contribution, permission, hook event, limit and colour the checker knows', async () => {

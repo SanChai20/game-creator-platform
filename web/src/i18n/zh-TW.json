@@ -5311,5 +5311,20 @@
   "Copy the command": "複製命令",
   "Theme: {name}": "主題：{name}",
   "Default colours": "預設配色",
-  "Checks and hooks": "檢查與鉤子"
+  "Checks and hooks": "檢查與鉤子",
+  "Shows views of its own on the workbench's panels": "會在工作台面板上顯示自己的視圖",
+  "Right rail": "右欄",
+  "Side panel": "側邊面板",
+  "Status bar": "狀態列",
+  "Task menu": "任務選單",
+  "Message menu": "訊息選單",
+  "Message box toolbar": "輸入框工具列",
+  "Views": "視圖",
+  "The panel named on each view": "每個視圖所寫的面板",
+  "Refresh {name}": "重新整理 {name}",
+  "Refresh": "重新整理",
+  "Nothing to show yet.": "暫無內容。",
+  "Unavailable": "無法使用",
+  "Plugin commands for this message": "這則訊息的外掛命令",
+  "Plugin commands": "外掛命令"
 }

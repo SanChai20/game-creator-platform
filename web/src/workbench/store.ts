@@ -244,6 +244,11 @@ function onMessage(m: any) {
     if (p) { pending.delete(id + '|' + m.id); m.ok ? p.resolve(typeof m.url === 'string' ? { url: m.url, state: String(m.state || ''), local: !!m.local } : undefined) : p.reject(new Error(m.error || 'That could not be saved.')); }
     return;
   }
+  if (m.type === 'plugin_view_result') {
+    const p = pending.get(id + '|' + m.id);
+    if (p) { pending.delete(id + '|' + m.id); m.ok ? p.resolve(m.card ?? null) : p.reject(new Error(m.error || 'The view could not be read.')); }
+    return;
+  }
   if (m.type === 'launch_result') {
     const p = pending.get(id + '|' + m.id);
     if (p) { pending.delete(id + '|' + m.id); m.ok ? p.resolve(undefined) : p.reject(new Error(m.error || 'Could not start it.')); }
@@ -452,6 +457,17 @@ export function mcpOp(b: string, op: 'list' | 'save' | 'remove' | 'toggle' | 'oa
     pending.set(key, { resolve, reject });
     send({ b, type: 'mcp', id, op, ...args });
     setTimeout(() => { if (pending.delete(key)) reject(new Error('That computer did not answer.')); }, 30_000);
+  });
+}
+/** A plugin view's content, from the computer of agent `b` (acp-bridge/views.mjs; bridge 2.17.0): the card its tool
+ *  returned, not yet cleaned. Only the plugin and the view are sent: the computer knows which tool that is. */
+export function pluginView(b: string, plugin: string, view: string, force = false): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    if (!ws || ws.readyState !== 1) { reject(new Error('Not connected to the workbench.')); return; }
+    const id = 'v' + ++rid, key = b + '|' + id;
+    pending.set(key, { resolve, reject });
+    send({ b, type: 'plugin_view', id, plugin, view, ...(force ? { force: true } : {}) });
+    setTimeout(() => { if (pending.delete(key)) reject(Object.assign(new Error('That computer did not answer. Its bridge may need an update (2.17.0 or later).'), { code: 'timeout' })); }, 30_000);
   });
 }
 /** A change to the account's team templates (src/acp.ts templateOp), answered by the hub. */

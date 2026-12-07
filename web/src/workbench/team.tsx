@@ -5,7 +5,7 @@
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ago, locale, num, t, useApp } from '../lib';
-import { limitsLine, tx } from './plugins';
+import { limitsLine, TaskMenu, tx } from './plugins';
 import { Button, Segmented, Switch } from '../ui';
 import { Markdown } from './render';
 import { adoptConsult, applyPluginBoard, cancelConsult, usePluginContributions, openQuestion, replyClarification, restart, reviewTask, setContract, setRisk, taskActive, taskOpen, teamOp, turnOpen, type BridgeState, type Clarification, type ConsultThread, type TaskMetrics, type Team, type TeamMember, type TeamTask } from './store';
@@ -617,6 +617,7 @@ export function TeamPanel({ team, focus }: { team: Team; focus?: string }) {
                       {x.startedAt ? ` · ${t('started {t}', '开始于 {t}', { t: ago(x.startedAt) })}` : ''}
                       {x.requireReview === false ? ` · ${t('no review', '免验收')}` : ''}
                     </p>
+                    <TaskMenu place={team.place} task={x} />
                     {taskOpen(x.status) && <div><Button size="sm" variant="ghost" onClick={() => teamOp(team.place, 'cancel_task', { task: x.id })}>{t('Cancel task', '取消任务')}</Button></div>}
                     <MetricsLine m={x.result?.metrics} />
                   </div>
@@ -653,7 +654,7 @@ function InlineEdit({ value, placeholder, max, onSave, label }: { value: string;
  * still open, and the decisions. Folded to one line by default; the creator edits it in place (goal, board_contract,
  * board_risk), and the lead hears of each change.
  */
-export function StudioBoardPanel({ team }: { team: Team }) {
+export function StudioBoardPanel({ team, extra }: { team: Team; extra?: ReactNode }) {
   const b = team.board;
   const contracts = b.contracts || [], risks = (b.risks || []).filter((x) => x.status !== 'closed'), openRisks = risks.filter((x) => x.status === 'open');
   const [open, setOpen] = useState(false), [adding, setAdding] = useState<null | 'contract' | 'risk'>(null);
@@ -716,6 +717,7 @@ export function StudioBoardPanel({ team }: { team: Team }) {
               </div>
             )}
           </div>
+          {extra}
           {notes.length > 0 && (
             <details className="wb-notes">
               <summary>{t('Decisions', '决策记录')} · {b.decisions.length}</summary>

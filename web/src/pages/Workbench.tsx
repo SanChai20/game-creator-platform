@@ -18,7 +18,7 @@ import { useFillWindow } from '../chromeless';
 import { LangPicker, ThemeSwitch } from '../prefs-ui';
 import { PreviewPane } from '../workbench/preview';
 import { McpEditor, McpPanel, useMcpSignInReturn } from '../workbench/mcp';
-import { cardOf, fillCommand, PluginAgents, PluginCard, ProposalCard, PluginEnvRows, PluginManager, PluginsPanel, ThemeMenu, tx, useGoTo, usePluginMcp, usePluginRoles, usePluginTheme, type Preset } from '../workbench/plugins';
+import { cardOf, fillCommand, PluginAgents, PluginCard, ProposalCard, PluginEnvRows, PluginManager, PluginsPanel, ThemeMenu, tx, useGoTo, usePluginMcp, RailViews, EnvViews, BoardViews, SideViewLinks, SideViewBody, sideViewTitle, StatusViews, putInComposer, useComposerFill, MessageMenu, ComposerMenu, type PluginViewDecl, usePluginRoles, usePluginTheme, type Preset } from '../workbench/plugins';
 import { startLine, TeamTemplates, usePrefs } from '../workbench/templates';
 import { useSiteUpdate } from '../workbench/fresh';
 import { RecruitButton, RecruitCard, RecruitEmptyRow, RecruitTab, RecruitWelcome, askRecruit, canRecruit, leadOf, recruitPrompt, recruitTipDone, updateHint, useBenchEvents, useRecruitAsks } from '../workbench/recruit';
@@ -1676,7 +1676,7 @@ function ItemView({ it, cwd, b, mode }: { it: Item; cwd?: string; b?: BridgeStat
       return <div className="wb-msg user">{it.intervene && <div className="wb-task-from">{t('You stepped in', '你的临时介入')}</div>}{it.blocks.map((c, i) => <Block key={i} c={c} />)}</div>;
     case 'notice': return <div className="wb-end labelled agent"><span>{it.text}</span></div>;
     case 'agent': {
-      return <div className="wb-msg agent"><Markdown text={it.text} /><ImageThumbs text={it.text} />{it.blocks.map((c, i) => <Block key={i} c={c} />)}</div>;
+      return <div className="wb-msg agent"><Markdown text={it.text} /><ImageThumbs text={it.text} />{it.blocks.map((c, i) => <Block key={i} c={c} />)}{b && <MessageMenu place={placeOf(b)} text={it.text} />}</div>;
     }
     case 'thought': case 'tool': return <Steps steps={[it]} cwd={cwd} live={false} />;
     case 'end':
@@ -2111,6 +2111,8 @@ function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled, hold, recr
   const cmds = slash ? [...own, ...(s ? s.commands : []), ...plugCmds].filter((c) => c.name.toLowerCase().startsWith(slash[1].toLowerCase())).slice(0, 8) as (SessionInfo['commands'][number] & { mine?: boolean; plugin?: string; from?: string })[] : [];
   // a plugin's detail asks to show its commands: the / menu opens
   useGoTo((to) => { if (to === 'slash') { setText('/'); setMenu(0); box.current?.focus(); } });
+  // a plugin view's action or a menu command: its text goes in the box, to read and send
+  useComposerFill((x) => { setText((cur) => (cur.trim() ? cur.replace(/\s*$/, '\n\n') + x : x)); setMenu(0); requestAnimationFrame(() => box.current?.focus()); });
   const pickCmd = (c: { name: string; mine?: boolean; plugin?: string }) => {
     setMenu(0);
     if (c.mine) { setText(''); onRecruit!('slash'); return; }
@@ -2218,6 +2220,7 @@ function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled, hold, recr
       <div className="wb-compose-bar">
         <label className="wb-icon" title={canImg ? t('Attach pictures or files', '添加图片或文件') : t('Attach files', '添加文件')}><input type="file" accept={(canImg ? 'image/png,image/jpeg,image/gif,image/webp,' : '') + DOC_ACCEPT} multiple hidden onChange={(e) => { if (e.target.files) void addFiles(e.target.files); e.target.value = ''; }} /><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15.5 9.2 9.6 15.1a3.6 3.6 0 0 1-5.1-5.1l6.4-6.4a2.4 2.4 0 0 1 3.4 3.4l-6.3 6.3a1.2 1.2 0 0 1-1.7-1.7l5.7-5.7" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg><span className="sr-only">{canImg ? t('Attach pictures or files', '添加图片或文件') : t('Attach files', '添加文件')}</span></label>
         {onRecruit && <RecruitButton lead={agentTitle(b)} onClick={() => onRecruit('composer')} />}
+        <ComposerMenu place={placeOf(b)} />
         <div className="wb-pills">{s && <SessionControls b={b} s={s} />}</div>
         {s?.usage && s.usage.size > 0 && <span className="wb-usage" title={t('Context used', '已用上下文')}><i style={{ width: `${Math.min(100, (100 * s.usage.used) / s.usage.size)}%` }} />{Math.round((100 * s.usage.used) / s.usage.size)}%{s.usage.cost ? <span className="wb-usage-cost">{` · ${s.usage.cost.amount.toFixed(2)} ${s.usage.cost.currency}`}</span> : ''}</span>}
         {s?.running && (text.trim() || imgs.length > 0 || docs.length > 0) && <button className="wb-send queue" onClick={() => void submit()} disabled={disabled || !!hold} title={t('Queue: sends when the agent finishes', '排队：智能体完成后发送')} aria-label={t('Queue the message', '把消息加入队列')}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12M4 10h12M4 14h7" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /><path d="M14 12.5v4M12 14.5h4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg></button>}
@@ -2238,6 +2241,9 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
   const loading = isRestoring(b, s);
   const [mcpOpen, setMcpOpen] = useState(false), [plgOpen, setPlgOpen] = useState(false);
   const place = placeOf(b), plgMcp = usePluginMcp(place), env = useRef<HTMLElement>(null);
+  // plugin views (design 12.4): fetched from this agent's computer; "task" views again when the team's tasks change
+  const [sideView, setSideView] = useState<PluginViewDecl | null>(null);
+  const rev = tm ? tm.team.tasks.map((x) => x.id + ':' + x.status).join(',') : '';
   // a plugin's detail asks for the place its feature shows: the MCP list, or this environment
   useGoTo((to) => {
     if (to === 'mcp') { setPlgOpen(false); setMcpOpen(true); }
@@ -2246,10 +2252,11 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
   return (
     <>
     {mcpOpen && <SidePanel title={t('MCP servers of {agent}', '{agent} 的 MCP 服务器', { agent: agentTitle(b) })} onClose={() => setMcpOpen(false)}><McpEditor b={b} /></SidePanel>}
+    {sideView && <SidePanel title={sideViewTitle(sideView)} onClose={() => setSideView(null)}><SideViewBody b={b.info.id} v={sideView} rev={rev} onAction={putInComposer} /></SidePanel>}
     {plgOpen && <SidePanel title={t('Plugins', '插件')} onClose={() => setPlgOpen(false)}><PluginManager place={placeOf(b)} folder={base(b.info.cwd || b.cwd || '')} member={tm?.me.key ?? null} b={b} /></SidePanel>}
     <div className="wb-rail-h wb-head"><span className="wb-side-t">{t('This session', '本会话')}</span><button className="wb-tog on" onClick={onClose} title={t('Hide plan, files and agent', '隐藏计划、文件与智能体')} aria-label={t('Hide plan, files and agent', '隐藏计划、文件与智能体')}><PanelIcon side="right" /></button></div>
     <div className="stack wb-rail-in">
-      {tm && <StudioBoardPanel team={tm.team} />}
+      {tm && <StudioBoardPanel team={tm.team} extra={<BoardViews b={b.info.id} place={place} rev={rev} onAction={putInComposer} />} />}
       {tm && <TeamPanel team={tm.team} focus={tm.role === 'member' ? tm.me.key : undefined} />}
       {/* the plan shows only while the agent has one */}
       {!loading && plan && (!Array.isArray(plan) || plan.length > 0) && <PlanView plan={plan} stale={planStale && !s?.running} />}
@@ -2262,15 +2269,19 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
           <dt>{t('Folder', '文件夹')}</dt><dd className="wb-env-dir"><button type="button" className="wb-env-open mono clip" onClick={() => openFile(b, '')} title={t('Browse the files in this folder', '浏览这个文件夹里的文件')}>{b.info.cwd}</button><CopyIcon text={b.info.cwd || ''} label={t('Copy the folder path', '复制文件夹路径')} /></dd>
           <dt>{t('Tools', '工具')}</dt><dd>{b.mcp ? t('HearthCade connected', 'HearthCade 已连接') : t('HearthCade not connected', 'HearthCade 未连接')}</dd>
           <PluginEnvRows place={place} />
+          <EnvViews b={b.info.id} place={place} rev={rev} />
         </dl>
         {(b.status === 'exited' || b.status === 'failed') && <div><Button size="sm" onClick={() => restart(b.info.id, true)}>{t('Retry', '重试')}</Button></div>}
       </section>
+      <RailViews b={b.info.id} place={place} rev={rev} onAction={putInComposer} />
+      <SideViewLinks place={place} onOpen={(v) => { setPlgOpen(false); setMcpOpen(false); setSideView(v); }} />
       <McpPanel b={b} plugins={plgMcp} onManage={() => setMcpOpen((o) => !o)} />
       <PluginsPanel place={place} onManage={() => { setMcpOpen(false); setPlgOpen((o) => !o); }} />
     </div>
     <div className="wb-foot wb-rail-foot">
       <StatusDot b={b} />
       <span className="clip dim" title={b.info.child ? undefined : t('To stop this agent, press Ctrl+C in its terminal.', '要停止这个智能体，请在它的终端中按 Ctrl+C。')}>{statusLabel(b)} · {agentTitle(b)}</span>
+      <StatusViews b={b.info.id} place={place} rev={rev} />
     </div>
     </>
   );

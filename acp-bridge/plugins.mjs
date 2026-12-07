@@ -259,6 +259,14 @@ export class LocalPlugins {
     }
     return out.slice(0, 16);
   }
+  /** One plugin tool server as a view calls it (views.mjs): as agents get it, with its folder for a command. */
+  viewServer(plugin, server, { off = [], remote = [] } = {}) {
+    const name = prefixed(plugin, server);
+    const s = this.mcpServers({ off, remote, caps: { mcpCapabilities: { http: true } } }).find((x) => x.name === name);
+    if (!s || s.url) return s || null;
+    const e = this.all().find((m) => m.id === plugin)?.entries.find((x) => x.kind === 'mcpServers' && x.name === server);
+    return { ...s, cwd: e?.run?.cwd };
+  }
   /** Confirmed agent commands, by id "plugin:<plugin>.<agent>". */
   agents() {
     return this.all().flatMap((m) => (m.error ? [] : m.entries.filter((e) => e.kind === 'agents' && e.trusted).map((e) => ({ id: `plugin:${m.id}.${e.name}`, name: e.title || e.name, plugin: m.id, run: e.run }))));
@@ -493,15 +501,26 @@ const THEME_EXAMPLE = `{
  }
 }`;
 const COMMAND_EXAMPLE = `{
-  "kind": "hearthcade-plugin", "v": 1, "id": "test-on-submit", "name": "Test on submit", "version": "1.0.0",
-  "permissions": ["hooks:local", "mcp:local"],
+  "kind": "hearthcade-plugin", "v": 1, "id": "test-on-submit", "name": "Test on submit", "version": "1.1.0",
+  "permissions": ["hooks:local", "mcp:local", "views"],
   "contributes": {
     "hooks": [
       { "id": "run-tests", "on": "task.submitted", "kind": "check", "command": "node", "args": ["./run-tests.mjs"], "timeoutSec": 180 }
     ],
     "mcpServers": {
       "tests": { "command": "node", "args": ["./server.mjs"] }
-    }
+    },
+    "views": [
+      { "id": "tests", "title": { "en": "Tests", "zh": "测试" }, "slot": "rail", "tool": "tests.test_status", "refresh": "task" },
+      { "id": "tests-status", "title": { "en": "Tests", "zh": "测试" }, "slot": "status", "tool": "tests.test_status", "refresh": 60 }
+    ],
+    "commands": [
+      { "id": "why-failed", "title": { "en": "Why did the tests fail?", "zh": "测试为什么失败？" }, "description": { "en": "Ask about a task's failing tests", "zh": "询问某个任务的测试失败原因" },
+        "prompt": "Run run_tests and explain why the tests fail after task {{task.id}} ({{task.title}}). Fix it if it is small." }
+    ],
+    "menus": [
+      { "command": "why-failed", "slot": "task" }
+    ]
   }
 }`;
 
@@ -514,7 +533,7 @@ const COMMAND_EXAMPLE = `{
 export const PLUGIN_GUIDE = `How to write a HearthCade workbench plugin (the complete reference).
 
 ## 1. What a plugin is
-A plugin is one JSON file, hearthcade-plugin.json, that adds things to the HearthCade workbench: roles a team member can start from, team and board templates, limit presets, slash commands, guidance text for agents, colour themes, tool servers (MCP), agents, check hooks and cards. Most of it is plain data the page shows; only tool servers with a "command", "agents" and "hooks" run anything, and those run only on the creator's computer after the creator confirms them.
+A plugin is one JSON file, hearthcade-plugin.json, that adds things to the HearthCade workbench: roles a team member can start from, team and board templates, limit presets, slash commands and where else they are offered (menus), guidance text for agents, colour themes, tool servers (MCP), agents, check hooks, cards in the conversation, and views in fixed places of the panels. Most of it is plain data the page shows; only tool servers with a "command", "agents" and "hooks" run anything, and those run only on the creator's computer after the creator confirms them.
 The creator only ever switches a plugin on or off (for the whole account, or off in one folder). They do not configure it, so make every entry useful as written.
 
 ## 2. How you write and hand one in
@@ -573,30 +592,38 @@ cards (up to 10, permission "cards") · shows in: the conversation, under the to
   { "id": "preview", "tool": "palette.preview" }   (a tool of one of this plugin's own tool servers, "<server>.<tool>")
   The tool returns the card in its result's _meta.hearthcade.card: { "title", "fields": [{ "label", "value" }] (20), "table": { "columns" (8), "rows" (50) }, "image": "<a file of the game folder>", "progress": 0-1, "actions": [{ "label", "text" }] (3) }. Text only, drawn with the page's own pieces; an action only puts text in the message box.
 
+views (up to 10, permission "views") · shows in: the place named by "slot", labelled with the plugin's name:
+  "rail" a section of the right rail · "env" a line of Environment · "board" a section of the studio board · "side" a line of the right rail that opens a side panel · "status" a short item in the rail's status bar.
+  { "id": "tests", "title": {…}, "slot": "rail", "tool": "tests.test_status", "refresh": "task" }
+  At most 2 views of a plugin in one slot. tool: a tool of one of this plugin's own tool servers ("<server>.<tool>"); the bridge calls it on the creator's computer with no arguments (HEARTHCADE_FOLDER is the game folder) and draws the card it returns, in the same vocabulary as cards (below). A tool that returns only text shows that text. "env" and "status" show one line: the card's title, else its first field. refresh: "manual" (default; the refresh button), "task" (when the team's tasks change), or a number of seconds, at least 30. Keep the tool fast and side-effect free: it runs every time the view refreshes (a 20 s limit).
+menus (up to 30) · shows in: the place named by "slot", besides the / menu, for one of this plugin's commands:
+  { "command": "why-failed", "slot": "task" }
+  "task" a button in a task's open row ({{task.id}}, {{task.title}}, {{task.summary}}), "message" the ⋯ menu of an agent's message ({{message.text}}), "composer" a ⋯ menu in the message box's toolbar. Like the / menu, it only puts the prompt in the message box.
 ## 5. Permissions and tiers
 Ask only for what the plugin uses; the creator sees each one before installing.
 Tier 1, data the page shows (no permission, except): "briefing" (guidance every agent reads), "limits" (limit presets). Roles, templates, commands and themes need none.
 Tier 2, a remote address: "mcp:remote" (tool servers by https address).
 Tier 3, a command on the creator's computer: "mcp:local", "agents:local", "hooks:local". Confirmed separately, entry by entry, on that computer.
-Tier 4, drawn by the page: "cards".
+Tier 4, drawn by the page from what the plugin's own tool returns: "cards", "views". Menus need no permission.
 
 ## 6. Safety rules (the checker enforces them; do not try to work around them)
 - The web never carries a command. The hub and the page keep only an entry's name and a fingerprint of what it runs; the command, its arguments and environment stay on the computer.
 - Commands run only after the creator confirms them: on the console card for a plugin you propose, or in the computer's terminal for one a person adds with "plugin add". Your plugin's commands run only while its folder keeps the hash the creator confirmed; any edit to any file of the folder is a new command to confirm.
 - A command entry may only point inside its own folder ("./…") or at a program on the PATH (node, npx, python); paths that leave the folder are dropped.
+- Make it work on every computer: a plugin written on Windows must run on macOS and Linux, and the other way round. Write what runs as Node.js scripts (.mjs, "command": "node", "args": ["./script.mjs"]) using only Node's own modules (node:fs, node:path, node:child_process, node:os); build paths with node:path (join, resolve), never by joining strings with "/" or "\\"; write "./" paths in the manifest with forward slashes; no shell syntax (pipes, &&, $VAR, %VAR%), no .sh, .bat or .ps1 files, no programs only one system has; read the game folder from HEARTHCADE_FOLDER. Keep text files in UTF-8. No dependencies to install: a plugin folder is used as it is.
 - A plugin can only add choices and checks. It cannot approve, send, start or install anything, change the creator's settings, turn other plugins off, or loosen a rule (no "allow everything" switch). A check can only send work to review, never pass it.
 - The briefing is labelled as the plugin's. Do not write it as if it came from the creator or the platform, and do not put instructions in it to call plugin tools or to propose plugins.
 - No secrets in a manifest: leave header values empty.
 - Up to 30 plugins per account and 12 switched on in one place (the platform's own do not count).
 
 ## 7. Limits
-roles 20, teamTemplates 10, boardTemplates 10, limitPresets 5, commands 30, themes 5, mcpServers 8, agents 4, hooks 10, cards 10; briefing 2000 characters; a command prompt 4000; the manifest 256 KB; the draft folder ${MAX_DRAFT_FILES} files and 5 MB, plain files only (no links).
+roles 20, teamTemplates 10, boardTemplates 10, limitPresets 5, commands 30, themes 5, mcpServers 8, agents 4, hooks 10, cards 10, views 10 (2 per slot), menus 30; briefing 2000 characters; a command prompt 4000; the manifest 256 KB; the draft folder ${MAX_DRAFT_FILES} files and 5 MB, plain files only (no links).
 
 ## 8. Examples
 A theme (data only, installs from the web; needs no permission):
 ${THEME_EXAMPLE}
 
-A plugin that runs commands (the repo's plugins/examples/test-on-submit): a check hook that runs the game's tests when a member hands a task in, and a run_tests tool. run-tests.mjs reads the event from standard input, runs "npm test" in the game folder (HEARTHCADE_FOLDER) and exits with its exit code:
+A plugin that runs commands (the repo's plugins/examples/test-on-submit): a check hook that runs the game's tests when a member hands a task in; a tool server with run_tests for agents and test_status for the workbench; the last run as a view in the right rail and the status bar; and a command offered in each task's row. run-tests.mjs reads the event from standard input, runs "npm test" in the game folder (HEARTHCADE_FOLDER) and exits with its exit code. test_status returns { content: [{ type: "text", text: "Tests passed" }], _meta: { hearthcade: { card: { title: "Tests passed", fields: [{ label: "When", value: "…" }], actions: [] } } } }:
 ${COMMAND_EXAMPLE}
 ${EXAMPLE ? `
 A plugin in real use, the platform's own hearthcade-publishing: its guidance goes to every agent, its checklist goes on the board, its commands fill the message box (give yours its own id):

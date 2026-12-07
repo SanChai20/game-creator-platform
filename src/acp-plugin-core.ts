@@ -5,7 +5,17 @@ import type { Limits } from './acp-team';
 import type { TeamTemplate } from './acp-templates';
 
 export const MAX_ENABLED_PER_PLACE = 12, MAX_BRIEFING = 2000;
-export const PERMISSIONS = ['briefing', 'limits', 'mcp:remote', 'mcp:local', 'agents:local', 'hooks:local', 'cards'] as const;
+export const PERMISSIONS = ['briefing', 'limits', 'mcp:remote', 'mcp:local', 'agents:local', 'hooks:local', 'cards', 'views'] as const;
+/** The fixed places a plugin's view may show (design 12.4): a section of the right rail, a line of Environment, a tab
+ *  of the studio board, a panel opened from the rail, a line of the rail's status bar. */
+export const VIEW_SLOTS = ['rail', 'env', 'board', 'side', 'status'] as const;
+export type ViewSlot = typeof VIEW_SLOTS[number];
+/** The places a slash command may also be offered (design 12.4 menus): a task's ⋯ menu, a message's ⋯ menu, the
+ *  message box's toolbar. The / menu always has it. */
+export const MENU_SLOTS = ['task', 'message', 'composer'] as const;
+export type MenuSlot = typeof MENU_SLOTS[number];
+/** At most this many views of one plugin in one place; a view refreshes no more often than every VIEW_MIN_REFRESH s. */
+export const VIEWS_PER_SLOT = 2, VIEW_MIN_REFRESH = 30;
 export type Permission = typeof PERMISSIONS[number];
 const ID = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
 const isObj = (x: unknown): x is Record<string, any> => !!x && typeof x === 'object' && !Array.isArray(x);
@@ -20,7 +30,8 @@ export type Txt = Partial<Record<TxtLang, string>>;
 export interface PluginRole { id: string; name: Txt; role: Txt; readonly: boolean; scope: string[]; mcp: string[]; lead?: boolean }
 export interface PluginBoard { id: string; name: Txt; goal: string; contracts: { key: string; value: string }[]; criteria: string[] }
 export interface PluginLimits { id: string; name: Txt; limits: Limits }
-export interface PluginCommand { id: string; title: Txt; description: Txt | null; prompt: string }
+/** `slots`: the places besides the / menu it is offered (menus), with what is there in the prompt ({{task.title}}…). */
+export interface PluginCommand { id: string; title: Txt; description: Txt | null; prompt: string; slots?: MenuSlot[] }
 export interface PluginBriefing { text: Txt; to: 'lead' | 'members' | 'all' }
 /** A team template a plugin brings: as a saved template is (src/acp-templates.ts), with the plugin's own id. */
 export type PluginTemplate = TeamTemplate;
@@ -30,7 +41,7 @@ export type PluginTemplate = TeamTemplate;
  * fingerprint of what it would run or reach, so an update that changes it can be told apart (diffManifest).
  */
 export interface PendingEntry {
-  kind: 'mcpServers' | 'agents' | 'hooks' | 'cards' | 'themes'; name: string; tier: 1 | 2 | 3 | 4; sig: string;
+  kind: 'mcpServers' | 'agents' | 'hooks' | 'cards' | 'themes' | 'views'; name: string; tier: 1 | 2 | 3 | 4; sig: string;
   /** A remote tool server (tier 2): its address, transport and the names of the headers it needs (their values are
    *  only ever kept on the creator's computer). */
   url?: string; type?: 'http' | 'sse'; headers?: string[];
@@ -41,6 +52,9 @@ export interface PendingEntry {
   /** A theme: its colour tokens, and its name in the site's languages when the manifest gives them (`title` is the
    *  English, or the one it has). */
   colors?: Record<string, string>; names?: Txt;
+  /** A view: its place (`on` is the slot), the tool whose result it draws, and when it is fetched again ("manual",
+   *  "task": when the team's tasks change, or a number of seconds). */
+  slot?: ViewSlot; refresh?: 'manual' | 'task' | number;
 }
 
 export interface PluginContributes {
@@ -103,7 +117,7 @@ export const templateEntry = (id: string) => id.replace(/^tp-[^.]+\./, '');
  */
 export interface Switch { plugin: string; entry: string | null; place: string | null; member?: string | null; on: boolean }
 export const MAX_SWITCHES = 400;
-const ENTRY_KEY = /^(?:briefing|(?:roles|teamTemplates|boardTemplates|limitPresets|commands|mcpServers|agents|hooks|cards|themes) [a-z0-9][a-z0-9_-]{0,39})$/;
+const ENTRY_KEY = /^(?:briefing|(?:roles|teamTemplates|boardTemplates|limitPresets|commands|mcpServers|agents|hooks|cards|themes|views) [a-z0-9][a-z0-9_-]{0,39})$/;
 export function cleanSwitch(raw: unknown): Switch | null {
   if (!isObj(raw)) return null;
   const plugin = typeof raw.plugin === 'string' && ID.test(raw.plugin) ? raw.plugin : null;
@@ -141,14 +155,16 @@ export function setSwitch(switches: Switch[], s: Switch): Switch[] {
  * on for it (address, transport, header names). A tool server one of a plugin's roles names (`mcp`) goes only to the
  * members started from such a role, unless a switch says otherwise. Never a command: the hub has none.
  */
-export function agentPlugins(plugins: Plugin[], switches: Switch[], place: string, member: string | null, preset = ''): { off: string[]; remote: { plugin: string; name: string; url: string; type: 'http' | 'sse'; headers: string[] }[] } {
+export function agentPlugins(plugins: Plugin[], switches: Switch[], place: string, member: string | null, preset = ''): { off: string[]; remote: { plugin: string; name: string; url: string; type: 'http' | 'sse'; headers: string[] }[]; views: { plugin: string; id: string; tool: string }[] } {
   const off: string[] = [], remote: { plugin: string; name: string; url: string; type: 'http' | 'sse'; headers: string[] }[] = [];
+  // the views a page may ask this agent's computer to fetch: plugin, view and the tool it calls (never a command)
+  const views = contributionsFor(plugins, switches, place).views.map((v) => ({ plugin: v.plugin, id: v.id, tool: plugins.find((p) => p.id === v.plugin)?.pending.find((x) => x.kind === 'views' && x.name === v.id)?.tool || '' })).filter((v) => v.tool).slice(0, 40);
   const on = new Set(enabledHere(plugins, switches, place, member).map((p) => p.id));
   for (const p of plugins) {
     const byRole = new Set(p.contributes.roles.flatMap((r) => r.mcp));
     const mine = new Set(p.contributes.roles.filter((r) => preset === `${p.id}.${r.id}`).flatMap((r) => r.mcp));
     for (const e of p.pending) {
-      if (e.kind === 'themes' || e.kind === 'cards') continue;
+      if (e.kind === 'themes' || e.kind === 'cards' || e.kind === 'views') continue;
       const key = `${e.kind} ${e.name}`;
       const set = switches.some((s) => s.plugin === p.id && s.entry === key && (s.place === null || s.place === place) && (!s.member || s.member === member));
       const roleOff = e.kind === 'mcpServers' && byRole.has(e.name) && !mine.has(e.name) && !set;
@@ -157,7 +173,7 @@ export function agentPlugins(plugins: Plugin[], switches: Switch[], place: strin
       if (e.kind === 'mcpServers' && e.tier === 2 && e.url && (p.source === 'web' || p.source === 'agent')) remote.push({ plugin: p.id, name: e.name, url: e.url, type: e.type === 'sse' ? 'sse' : 'http', headers: e.headers || [] });
     }
   }
-  return { off: off.slice(0, 200), remote: remote.slice(0, 16) };
+  return { off: off.slice(0, 200), remote: remote.slice(0, 16), views };
 }
 
 /** Something a plugin brings, with which plugin brought it (for "from Pixel Studio"). */
@@ -168,6 +184,8 @@ export interface Contributions {
   /** The tools whose results the page draws as the plugin's cards: the MCP server's name as agents get it and the tool. */
   cards: From<{ id: string; server: string; tool: string }>[];
   themes: From<{ id: string; name: string; names?: Txt; colors: Record<string, string> }>[];
+  /** The views on here, by place: drawn by the page from what their tool returns (the same vocabulary as a card). */
+  views: From<{ id: string; title: string; names?: Txt; slot: ViewSlot; server: string; tool: string; refresh: 'manual' | 'task' | number }>[];
 }
 /**
  * What the plugins switched on in a place bring there (place null: on the account as a whole). Plugins in install
@@ -175,7 +193,7 @@ export interface Contributions {
  * which is how the rest of the workbench refers to it (a member's preset is the key of the role it started from).
  */
 export function contributionsFor(plugins: Plugin[], switches: Switch[], place: string | null): Contributions {
-  const out: Contributions = { roles: [], teamTemplates: [], boardTemplates: [], limitPresets: [], commands: [], briefing: [], cards: [], themes: [] };
+  const out: Contributions = { roles: [], teamTemplates: [], boardTemplates: [], limitPresets: [], commands: [], briefing: [], cards: [], themes: [], views: [] };
   const on = enabledHere(plugins, switches, place);
   for (const p of on) {
     const tag = <T extends object>(x: T, eid: string): From<T> => ({ ...x, plugin: p.id, pluginName: p.name, key: `${p.id}.${eid}` });
@@ -190,6 +208,10 @@ export function contributionsFor(plugins: Plugin[], switches: Switch[], place: s
       if (x.kind === 'cards' && x.tool && isOn(switches, p.id, 'cards ' + x.name, place)) {
         const [srv, tool] = x.tool.split('.');
         out.cards.push(tag({ id: x.name, server: pluginServerName(p.id, srv), tool }, x.name));
+      }
+      if (x.kind === 'views' && x.tool && x.slot && isOn(switches, p.id, 'views ' + x.name, place)) {
+        const [srv, tool] = x.tool.split('.');
+        out.views.push(tag({ id: x.name, title: x.title || x.name, ...(x.names ? { names: x.names } : {}), slot: x.slot, server: pluginServerName(p.id, srv), tool, refresh: x.refresh ?? 'manual' }, x.name));
       }
       if (x.kind === 'themes' && x.colors && isOn(switches, p.id, 'themes ' + x.name, place)) out.themes.push(tag({ id: x.name, name: x.title || x.name, ...(x.names ? { names: x.names } : {}), colors: x.colors }, x.name));
     }
