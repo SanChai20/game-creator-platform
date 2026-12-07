@@ -1656,7 +1656,9 @@ test('the right side panel is the hearthcade-panel plugin; off in a folder, no p
   assert.match(wb, /\{panelOn && <aside className="wb-rail"/);
   assert.match(wb, /\{panelOn && <Resizer edge="rail"/);
   assert.match(wb, /onRail=\{panelOn \? toggleRail : undefined\}/);
-  assert.match(wb, /\{railOff && onRail && <button className="wb-tog"/);
+  // its toggle is in the menu bar, there only while the plugin is on
+  assert.match(wb, /railShown=\{panelOn \? /);
+  assert.match(wb, /\{railShown != null && onRail && <button type="button" className=\{`wb-tog wb-menubar-side/);
 });
 
 test('with every plugin off, the agent list and the conversation stay, agents start, and an agent can still write and propose a plugin', async () => {
