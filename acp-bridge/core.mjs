@@ -623,7 +623,7 @@ export class BridgeCore {
     // open; the page brings back the code the browser returned with
     if (m.op === 'oauth_start' || m.op === 'oauth_finish' || m.op === 'oauth_signout') {
       try {
-        if (m.op === 'oauth_start') { const s = this.userMcp.oauthServer(String(m.name || '')); const r = await this.userMcp.auth.start(s.url, s.clientId); return reply(true, null, { url: r.url, state: r.state }); }
+        if (m.op === 'oauth_start') { const s = this.userMcp.oauthServer(String(m.name || '')); const r = await this.userMcp.auth.start(s.url, s.clientId); return reply(true, null, { url: r.url, state: r.state, ...(r.local ? { local: true } : {}) }); }
         if (m.op === 'oauth_finish') { if (!this.userMcp.auth) throw Object.assign(new Error('This workbench cannot sign in to servers.'), { mcp: true }); await this.userMcp.auth.finish(String(m.state || ''), m.code); }
         else this.userMcp.auth.signOut(this.userMcp.oauthServer(String(m.name || '')).url);
       } catch (e) { return reply(false, e?.mcp ? e.message : `The sign-in did not work (${String(e?.cause?.code || e?.message || e).slice(0, 160)}).`); }

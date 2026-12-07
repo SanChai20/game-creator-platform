@@ -877,7 +877,7 @@ import { McpAuth, STATE_PREFIX } from '../acp-bridge/oauth.mjs';
 import { createServer as httpServer } from 'node:http';
 
 /** An MCP server behind OAuth 2.1 (metadata, registration, PKCE, refresh), as the MCP authorization spec describes. */
-async function oauthMcp({ ttl = 3600 } = {}) {
+async function oauthMcp({ ttl = 3600, loopbackOnly = false } = {}) {
   const seen = { registered: [], calls: [], tokens: 0 }, codes = new Map(), live = new Set(), refresh = new Map();
   const srv = httpServer(async (req, res) => {
     const u = new URL(req.url, 'http://x'); let body = ''; for await (const c of req) body += c;
@@ -885,7 +885,7 @@ async function oauthMcp({ ttl = 3600 } = {}) {
     const base = `http://127.0.0.1:${srv.address().port}`;
     if (u.pathname === '/.well-known/oauth-protected-resource/mcp') return json(200, { resource: base + '/mcp', authorization_servers: [base], scopes_supported: ['read', 'write'] });
     if (u.pathname === '/.well-known/oauth-authorization-server') return json(200, { issuer: base, authorization_endpoint: base + '/authorize', token_endpoint: base + '/token', registration_endpoint: base + '/register', code_challenge_methods_supported: ['S256'] });
-    if (u.pathname === '/register') { const j = JSON.parse(body); seen.registered.push(j); return json(201, { client_id: 'c' + seen.registered.length }); }
+    if (u.pathname === '/register') { const j = JSON.parse(body); if (loopbackOnly && !/^http:\/\/(127\.0\.0\.1|localhost)[:/]/.test(j.redirect_uris[0])) { seen.refused = (seen.refused || 0) + 1; return json(400, { error: 'invalid_redirect_uri', error_description: `This callback is not accepted: ${j.redirect_uris[0]}. Use a local callback.` }); } seen.registered.push(j); return json(201, { client_id: 'c' + seen.registered.length }); }
     if (u.pathname === '/authorize') {
       // the creator signs in: the browser goes back to the workbench page with a code
       const code = 'code' + codes.size; codes.set(code, { challenge: u.searchParams.get('code_challenge'), client: u.searchParams.get('client_id'), redirect: u.searchParams.get('redirect_uri') });
@@ -1027,4 +1027,37 @@ test('plugins: a session gets the confirmed plugin tools of this computer; the h
   s = await h.rpc('v1', 'session/new', {});
   assert.deepEqual(names(), ['hearthcade', 'kit_web', 'acct_docs']);
   h.core.stop?.();
+});
+
+test('OAuth: a server that takes a sign-in back only on the computer itself gets the bridge\'s own callback on 127.0.0.1', async () => {
+  const m = await oauthMcp({ loopbackOnly: true });
+  const dir = mkdtempSync(join(tmpdir(), 'acp-oauth3-'));
+  let heard = 0;
+  const auth = new McpAuth({ file: join(dir, 'mcp-auth.json'), redirect: 'https://creator.example/console/workbench', onChange: () => heard++ });
+  try {
+    const s = await auth.start(m.url);
+    assert.equal(s.local, true);
+    assert.equal(m.seen.refused, 1, 'the workbench page was offered first');
+    const cb = m.seen.registered[0].redirect_uris[0];
+    assert.match(cb, /^http:\/\/127\.0\.0\.1:\d+\/callback$/);
+    assert.equal(new URL(s.url).searchParams.get('redirect_uri'), cb);
+    // the callback answers only its own path and host, and a sign-in it did not start gets nothing
+    assert.equal((await fetch(cb.replace('/callback', '/other'))).status, 404);
+    const b = await browserSignIn(s.url);
+    assert.equal(b.back.origin + b.back.pathname, cb);
+    const page = await fetch(b.back.href);
+    assert.equal(page.status, 200); assert.match(await page.text(), /Signed in/);
+    assert.equal(auth.signedIn(m.url), true);
+    assert.equal(heard, 1);
+    assert.equal(await auth.token(m.url), 'at1');
+    // it served its one sign-in: nothing listens there any more
+    await assert.rejects(fetch(b.back.href));
+    // the next sign-in goes straight to this computer: the page is not offered again, and a wrong state is told so
+    const s2 = await auth.start(m.url);
+    assert.equal(s2.local, true); assert.equal(m.seen.refused, 1);
+    const cb2 = new URL(s2.url).searchParams.get('redirect_uri');
+    const bad = await fetch(`${cb2}?code=x&state=${STATE_PREFIX}nope`);
+    assert.match(await bad.text(), /did not work/);
+    assert.equal(heard, 2);
+  } finally { m.close(); }
 });

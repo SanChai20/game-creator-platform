@@ -241,7 +241,7 @@ function onMessage(m: any) {
   }
   if (m.type === 'mcp_result') {
     const p = pending.get(id + '|' + m.id);
-    if (p) { pending.delete(id + '|' + m.id); m.ok ? p.resolve(typeof m.url === 'string' ? { url: m.url, state: String(m.state || '') } : undefined) : p.reject(new Error(m.error || 'That could not be saved.')); }
+    if (p) { pending.delete(id + '|' + m.id); m.ok ? p.resolve(typeof m.url === 'string' ? { url: m.url, state: String(m.state || ''), local: !!m.local } : undefined) : p.reject(new Error(m.error || 'That could not be saved.')); }
     return;
   }
   if (m.type === 'launch_result') {
@@ -445,7 +445,7 @@ export function launchAgent(b: string, agentId: string): Promise<void> {
   });
 }
 /** Lists or changes the creator's own MCP servers of an agent, on its computer (acp-bridge/mcp.mjs; bridge 2.4.0). */
-export function mcpOp(b: string, op: 'list' | 'save' | 'remove' | 'toggle' | 'oauth_start' | 'oauth_finish' | 'oauth_signout', args: Record<string, unknown> = {}): Promise<{ url: string; state: string } | undefined> {
+export function mcpOp(b: string, op: 'list' | 'save' | 'remove' | 'toggle' | 'oauth_start' | 'oauth_finish' | 'oauth_signout', args: Record<string, unknown> = {}): Promise<{ url: string; state: string; local?: boolean } | undefined> {
   return new Promise((resolve, reject) => {
     if (!ws || ws.readyState !== 1) { reject(new Error('Not connected to the workbench.')); return; }
     const id = 'm' + ++rid, key = b + '|' + id;
