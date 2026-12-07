@@ -2354,7 +2354,7 @@ function CenterPage({ page, b, onClose }: { page: WbPage; b: BridgeState; onClos
         {page === 'plugins' && <PluginManager place={place} folder={base(b.info.cwd || b.cwd || '')} b={b} />}
         {page === 'mcp' && (mcpOn ? <McpPage b={b} plugins={plgMcp} /> : <p className="dim">{t('The MCP plugin is off in this workspace.', 'MCP 插件在这个工作区里已关闭。')}</p>)}
         {page === 'devices' && <p className="wb-page-text">{DEVICES_TEXT()}</p>}
-        {page.startsWith('view:') && (pv?.ui ? <PluginFrame b={b.info.id} v={pv} onClose={onClose} /> : pv ? <SideViewBody b={b.info.id} v={pv} rev="" onAction={(text) => { onClose(); putInComposer(text); }} /> : <p className="dim">{t('This plugin page is not on here.', '这里没有启用这个插件页面。')}</p>)}
+        {page.startsWith('view:') && (pv?.ui ? <PluginFrame b={b.info.id} v={pv} onClose={onClose} context={{ workspace: base(b.info.cwd || b.cwd || ''), agent: agentTitle(b) }} /> : pv ? <SideViewBody b={b.info.id} v={pv} rev="" onAction={(text) => { onClose(); putInComposer(text); }} /> : <p className="dim">{t('This plugin page is not on here.', '这里没有启用这个插件页面。')}</p>)}
       </div>
     </div>
   );

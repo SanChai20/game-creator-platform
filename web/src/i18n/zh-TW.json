@@ -5478,5 +5478,6 @@
   "Save this workspace's team": "儲存目前工作區的團隊",
   "Lets you manage each agent's MCP servers from the workbench: the MCP servers section in the side panel, the server list and editor, and signing in to servers. Off for a workspace or your account, agents there get no servers from the workbench's list; what an agent is set up with on its own computer still applies.": "在工作台裡管理每個智慧體的 MCP 伺服器：側邊面板裡的「MCP 伺服器」區塊、伺服器列表和編輯器，以及登入伺服器。對某個工作區或整個帳戶關閉後，那裡的智慧體不會從工作台的列表拿到伺服器，智慧體在自己電腦上的設定照常生效。",
   "Files in the agent's workspace": "智慧體工作區裡的檔案",
-  "Pictures under messages, opening the files and links agents name, and browsing the workspace from Environment. Off, paths show as plain text and the agent's computer serves no files to the page.": "訊息下的圖片、開啟智慧體提到的檔案和連結，以及從「環境」瀏覽工作區。關閉後，路徑顯示為純文字，智慧體的電腦也不再向頁面提供檔案。"
+  "Pictures under messages, opening the files and links agents name, and browsing the workspace from Environment. Off, paths show as plain text and the agent's computer serves no files to the page.": "訊息下的圖片、開啟智慧體提到的檔案和連結，以及從「環境」瀏覽工作區。關閉後，路徑顯示為純文字，智慧體的電腦也不再向頁面提供檔案。",
+  "{file}, run in an isolated pane that may reach {hosts}": "{file}，在隔離窗格中執行，可以存取 {hosts}"
 }

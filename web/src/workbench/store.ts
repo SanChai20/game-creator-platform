@@ -273,6 +273,11 @@ function onMessage(m: any) {
     if (p) { pending.delete(id + '|' + m.id); m.ok && typeof m.html === 'string' ? p.resolve({ html: m.html, hash: String(m.hash || '') }) : p.reject(new Error(m.error || 'The page could not be read.')); }
     return;
   }
+  if (m.type === 'plugin_ui_call_result') {
+    const p = pending.get(id + '|' + m.id);
+    if (p) { pending.delete(id + '|' + m.id); m.ok ? p.resolve({ text: String(m.text || ''), data: m.data ?? null }) : p.reject(new Error(m.error || 'The tool failed.')); }
+    return;
+  }
   if (m.type === 'plugin_view_push') { const k = `${id}|${String(m.plugin)}.${String(m.view)}`; viewPushes.forEach((f) => f(k)); return; }
   if (m.type === 'plugin_view_result') {
     const p = pending.get(id + '|' + m.id);
@@ -534,6 +539,19 @@ export function pluginUi(b: string, plugin: string, view: string): Promise<{ htm
     setTimeout(() => { if (pending.delete(key)) reject(Object.assign(new Error('That computer did not answer. Its bridge may need an update (2.31.0 or later).'), { code: 'timeout' })); }, 30_000);
   });
 }
+/** A plugin page calls one of its own plugin's tools (hc.call; bridge 2.32.0): its text and structured content. */
+export function pluginUiCall(b: string, plugin: string, view: string, tool: string, args: unknown): Promise<{ text: string; data: unknown }> {
+  return new Promise((resolve, reject) => {
+    if (!ws || ws.readyState !== 1) { reject(new Error('Not connected to the workbench.')); return; }
+    const id = 'uc' + ++rid, key = b + '|' + id;
+    pending.set(key, { resolve, reject });
+    send({ b, type: 'plugin_ui_call', id, plugin, view, tool, args });
+    setTimeout(() => { if (pending.delete(key)) reject(new Error('That computer did not answer. Its bridge may need an update (2.32.0 or later).')); }, 60_000);
+  });
+}
+/** A plugin page's small store in the account (hc.state): read, or write (null clears it). */
+export const uiStateGet = (plugin: string) => pluginCall<{ value: unknown }>('ui_state', { plugin }).then((r) => r.value ?? null);
+export const uiStateSet = (plugin: string, value: unknown) => pluginCall<unknown>('ui_state', { plugin, value });
 /** Views an extension redrew ("<bridge>|<plugin>.<view>"): a view on screen fetches itself again. */
 const viewPushes = new Set<(key: string) => void>();
 export function onViewPush(f: (key: string) => void): () => void { viewPushes.add(f); return () => { viewPushes.delete(f); }; }

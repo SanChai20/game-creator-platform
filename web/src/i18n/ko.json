@@ -5457,5 +5457,6 @@
   "Save this workspace's team": "이 작업 공간의 팀 저장",
   "Lets you manage each agent's MCP servers from the workbench: the MCP servers section in the side panel, the server list and editor, and signing in to servers. Off for a workspace or your account, agents there get no servers from the workbench's list; what an agent is set up with on its own computer still applies.": "워크벤치에서 각 에이전트의 MCP 서버를 관리합니다: 사이드 패널의 'MCP 서버' 섹션, 서버 목록과 편집기, 서버 로그인. 작업 공간나 계정에서 끄면 그곳의 에이전트는 워크벤치 목록에서 서버를 받지 않으며, 에이전트 자신의 컴퓨터 설정은 그대로 적용됩니다.",
   "Files in the agent's workspace": "에이전트 작업 공간의 파일",
-  "Pictures under messages, opening the files and links agents name, and browsing the workspace from Environment. Off, paths show as plain text and the agent's computer serves no files to the page.": "메시지 아래의 그림, 에이전트가 언급한 파일과 링크 열기, 「환경」에서 작업 공간 탐색. 끄면 경로는 일반 텍스트로 보이고 에이전트의 컴퓨터는 페이지에 파일을 제공하지 않습니다."
+  "Pictures under messages, opening the files and links agents name, and browsing the workspace from Environment. Off, paths show as plain text and the agent's computer serves no files to the page.": "메시지 아래의 그림, 에이전트가 언급한 파일과 링크 열기, 「환경」에서 작업 공간 탐색. 끄면 경로는 일반 텍스트로 보이고 에이전트의 컴퓨터는 페이지에 파일을 제공하지 않습니다.",
+  "{file}, run in an isolated pane that may reach {hosts}": "{file}, 격리된 창에서 실행({hosts}에 접근 가능)"
 }

@@ -1,0 +1,47 @@
+<!doctype html>
+<html>
+<head>
+<style>
+  /* the workbench's look is already in the pane (surface, row, stack, dim, btn-primary, pill…): only layout here */
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+  .cell { min-height: 56px; display: flex; flex-direction: column; justify-content: center; gap: 2px; }
+  .cell b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+</style>
+</head>
+<body>
+  <div class="row"><h1 class="grow">Sprite board</h1><span class="pill" id="where"></span></div>
+  <p class="dim" id="note">Reading the sprites of this workspace…</p>
+  <div class="surface stack">
+    <div class="grid" id="grid"></div>
+    <div class="row">
+      <input id="what" class="grow" placeholder="A slime, 32x32, three frames">
+      <button class="btn-primary" id="ask">Ask the agent to draw it</button>
+      <button id="reload">Reload</button>
+    </div>
+  </div>
+  <script>
+    // hc: the workbench, through the pane's only door (plugin_guide, "ui")
+    const $ = (id) => document.getElementById(id);
+    $('where').textContent = hc.context.workspace || '';
+    async function load() {
+      $('note').textContent = 'Reading the sprites of this workspace…';
+      try {
+        const r = await hc.call('sprites.list_sprites', {});
+        const list = (r.data && r.data.sprites) || [];
+        $('grid').replaceChildren(...list.map((s) => {
+          const d = document.createElement('div'); d.className = 'surface-sub cell';
+          const b = document.createElement('b'); b.textContent = s.path.split('/').pop();
+          const m = document.createElement('span'); m.className = 'small dim'; m.textContent = s.path + ' · ' + Math.round(s.bytes / 1024) + ' KB';
+          d.append(b, m); return d;
+        }));
+        const seen = (await hc.state.get()) || {};
+        await hc.state.set({ ...seen, lastCount: list.length });
+        $('note').textContent = list.length ? list.length + ' sprites' + (seen.lastCount !== undefined && seen.lastCount !== list.length ? ' (' + seen.lastCount + ' last time)' : '') : 'No sprites under assets/ yet.';
+      } catch (e) { $('note').textContent = e.message; }
+    }
+    $('ask').onclick = () => hc.compose('Draw a sprite for this game: ' + ($('what').value || 'a slime, 32x32, three frames') + '. Save it under assets/sprites/.');
+    $('reload').onclick = load;
+    load();
+  </script>
+</body>
+</html>

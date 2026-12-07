@@ -1,0 +1,19 @@
+{
+  "kind": "hearthcade-plugin",
+  "v": 1,
+  "id": "sprite-board",
+  "name": "Sprite board",
+  "version": "1.0.0",
+  "author": "HearthCade",
+  "homepage": "https://hearthcade.com",
+  "description": "A page of its own, opened from the menu bar: the game's sprites at a glance, with a button that asks the agent to draw one. An example of a plugin page in the isolated pane, calling its own tool and keeping a little state in the account.",
+  "permissions": ["ui", "views", "mcp:local"],
+  "contributes": {
+    "mcpServers": {
+      "sprites": { "command": "node", "args": ["./server.mjs"] }
+    },
+    "ui": [{ "id": "board", "file": "./ui/board.html" }],
+    "views": [{ "id": "board", "slot": "page", "title": { "en": "Sprite board", "zh": "精灵看板" }, "ui": "board" }],
+    "menus": [{ "slot": "menubar", "menu": { "en": "Sprites", "zh": "精灵" }, "view": "board" }]
+  }
+}

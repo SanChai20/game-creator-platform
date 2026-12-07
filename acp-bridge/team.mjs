@@ -130,8 +130,8 @@ export const TEAM_TOOLS = [
     inputSchema: { type: 'object', properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true } },
   // the development loop (design 13.4): a plugin in .hearthcade/plugins/<id>/ runs as it is while the creator has
   // development mode on for this folder; only they turn it on, on the page
-  { name: 'plugin_scaffold', description: 'Start a new plugin in development in .hearthcade/plugins/<id>/ from the minimal example: a manifest and an extension module (a command, a tool, a view, context), or data only. Refused when the folder exists.',
-    inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'The plugin id: lower-case letters, digits and "-"' }, name: { type: 'string', description: 'Its shown name' }, data: { type: 'boolean', description: 'true: a manifest with one slash command and no code' } }, required: ['id'], additionalProperties: false } },
+  { name: 'plugin_scaffold', description: 'Start a new plugin in development in .hearthcade/plugins/<id>/ from the minimal example: a manifest and an extension module (a command, a tool, a view, context), data only, or a page of its own. Refused when the folder exists.',
+    inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'The plugin id: lower-case letters, digits and "-"' }, name: { type: 'string', description: 'Its shown name' }, data: { type: 'boolean', description: 'true: a manifest with one slash command and no code' }, page: { type: 'boolean', description: 'true: a page of its own (ui/index.html) opened from the menu bar, in an isolated pane' } }, required: ['id'], additionalProperties: false } },
   { name: 'plugin_reload', description: 'Load the plugins in .hearthcade/plugins/ again now (they also reload by themselves within a few seconds of a change) and say how each is: loaded, its problems, and whether its extension runs. Only while the creator has development mode ("Temporary plugins" on the page) on in this folder.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true } },
   { name: 'plugin_logs', description: 'The last lines an extension module of a plugin wrote (console.log, hc.log, errors, restarts) and whether it runs.',
@@ -907,7 +907,7 @@ export class TeamAgent {
       }
       case 'plugin_scaffold': {
         if (this.myReadonly()) throw new Error('A read-only member cannot write plugins.');
-        const r = scaffold(this.core.cwd, a.id, { name: a.name, data: a.data === true });
+        const r = scaffold(this.core.cwd, a.id, { name: a.name, data: a.data === true, page: a.page === true });
         if (r.error) throw new Error(r.error);
         return `Wrote ${r.files.join(', ')}. Read plugin_guide, edit them, then call plugin_validate with "${defang(String(a.id))}". ${this.core.devMode ? 'Development mode ("Temporary plugins") is on in this folder: it loads within a few seconds of each change (plugin_reload, plugin_logs). It is only in this folder until it is installed: propose it with plugin_propose when it works.' : 'Development mode ("Temporary plugins" on the page) is off in this folder, so it does not run yet: the creator can turn it on in the workbench (Plugins); you cannot. Without it, propose it with plugin_propose when it is ready.'}`;
       }

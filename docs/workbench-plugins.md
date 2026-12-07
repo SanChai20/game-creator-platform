@@ -366,6 +366,7 @@ copy one, change the id, and it is the start of your own.
 | [`plugins/hearthcade-themes`](../plugins/hearthcade-themes/hearthcade-plugin.json) | `themes`: colour tokens for day and night, with a name in each language | Every account has it (platform plugin) |
 | [`plugins/hearthcade-publishing`](../plugins/hearthcade-publishing/hearthcade-plugin.json) | One plugin using three kinds: `briefing`, `boardTemplates` (a release checklist) and `commands` (`/publish-check`, `/deploy-preview`) | Every account has it (platform plugin) |
 | [`plugins/directory.json`](../plugins/directory.json) | Data plugins listed in the directory: `playtest-kit` (a role, a checklist, a command), `small-steps` | Plugins > From the directory |
+| [`plugins/examples/sprite-board`](../plugins/examples/sprite-board/) | A page of its own (`ui`) opened from the menu bar, calling the plugin's own tool (`hc.call`) and keeping state in the account (`hc.state`) | `plugin add ./sprite-board` in a terminal, which asks to confirm the page and the tool server |
 | [`plugins/examples/test-on-submit`](../plugins/examples/test-on-submit/) | Tier 3, commands on the computer: a `task.submitted` check hook that runs the game's `npm test` (the result shows on the review card under "Plugin checks"), and a stdio tool server with a `run_tests` tool. No dependencies | `plugin add ./test-on-submit` in a terminal, which asks to confirm each command |
 
 Connected agents are the main authors of plugins, so `plugin_guide` (bridge 2.16.0) is the complete reference they write
@@ -415,9 +416,15 @@ conversation's place, and closes again. Design: the Claude Doc "插件前端框�
 - **Hand-over.** The frame says `hc-ready` to its parent. The page answers once, only to that frame's window, with
   `{ html, theme, context }` and a MessagePort. The frame builds its document from the HTML and runs the inline
   scripts in order with `window.hc`.
-- **`hc`** is `theme` plus `on('theme')`, `context` (`plugin`, `view`, `lang`), `compose(text)` (closes the page and
-  fills the message box, never sends), `toast(text)` and `close()`. The page checks each message against that list and
-  ignores anything else.
+- **`hc`** is `theme` plus `on('theme')`, `context` (`plugin`, `view`, `lang`, `workspace`, `agent`), `compose(text)`
+  (closes the page and fills the message box, never sends), `toast(text)`, `close()`, `openPage(view)` (another page
+  of the same plugin), `call("<server>.<tool>", args)` (the plugin's own tool servers and extensions, through the
+  bridge's `plugin_ui_call`, bridge 2.32.0, four at a time) and `state.get()` / `state.set(v)` (one JSON value per
+  plugin in the account, 64 KB, the hub's `ui_state` op). The page checks each message against that list and ignores
+  anything else.
+- **Network.** A `ui` entry may name up to 8 https origins in `connect`. The page builds the frame's address with them
+  (`?c=`), and the frame's CSP allows those and nothing else for `connect-src` and `img-src`. They are shown with the
+  page on the install card and covered by its confirmation.
 - **Look.** The frame starts from a compact stylesheet in the theme's tokens (`surface`, `surface-sub`, `row`, `stack`,
   `dim`, `btn-primary`, `pill`, plain controls), with crisp corners and no accent bars.
 - **Known gap for later steps.** A sandboxed frame can still navigate itself. Before any data permission (`ui:team`,
