@@ -5,9 +5,12 @@
 // The page only ever sends a plugin's data. Whatever a plugin would run on a computer (a tool server started by a
 // command, an agent command, a hook script) is shown by name as "install on your computer": a page never makes a
 // computer run anything, and the hub keeps no command.
-import { useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { getLang, locale, t, useApp } from '../lib';
-import { Badge, Button, Code, Notice, Switch } from '../ui';
+import { Badge, Button, Code, Icon, Notice, RowMenu, SearchInput, Segmented, Switch } from '../ui';
+import { onTheme, setTheme as setDayNight, theme as dayNight } from '../ui/theme';
+import { ThemeSwitch } from '../prefs-ui';
 import BRIDGE_PKG from '../../../acp-bridge/package.json';
 import DIRECTORY from '../../../plugins/directory.json';
 import STUDIO_MANIFEST from '../../../plugins/hearthcade-studio/hearthcade-plugin.json';
@@ -71,26 +74,76 @@ function rowsOf(p: Plugin): { entry: string; kind: string; label: string; detail
 export const limitsLine = (l: { maxRounds: number; maxRework: number; timeoutMin: number; maxConsults?: number }) =>
   t('{r} tasks · {w} redos · {m} min · {c} consults', '{r} 个任务 · 返工 {w} 次 · {m} 分钟 · {c} 次讨论', { r: l.maxRounds, w: l.maxRework, m: l.timeoutMin, c: l.maxConsults ?? 16 });
 
-/** The plugins switched on for this agent's folder, in the right panel, with the way to manage them. */
+/** A plugin's contributions in one short line: "Themes 4 · Slash commands 2". */
+function summaryOf(p: Plugin): string {
+  const counts = new Map<string, number>();
+  for (const r of rowsOf(p)) counts.set(r.kind, (counts.get(r.kind) || 0) + 1);
+  return [...counts].map(([k, n]) => `${KIND_TEXT()[k]} ${n}`).join(' · ');
+}
+/** Where a plugin's source is said beside its name: official, installed on a computer, written by an agent. */
+function SourceBadge({ p }: { p: Plugin }) {
+  if (p.source === 'builtin') return <Badge tone="neutral" dot={false}>{t('Official', '官方')}</Badge>;
+  if (p.source === 'local') return <Badge tone="neutral" dot={false}>{t('This computer', '本机')}</Badge>;
+  if (p.source === 'agent') return <Badge tone="warn" dot={false}>{t('Written by an agent', '智能体编写')}</Badge>;
+  return null;
+}
+/** Where each kind shows in the workbench (design 12.3), and the place "Go there" opens, when there is one. */
+const WHERE = (): Record<string, [string, GoTo?]> => ({
+  themes: [t('The theme button, bottom left', '左下角主题按钮'), 'theme'],
+  roles: [t('The role list of a member, and recruiting', '成员的角色列表和招募')],
+  teamTemplates: [t('Team templates', '团队模板')],
+  boardTemplates: [t('Team settings: board templates', '团队设置：看板模板')],
+  limitPresets: [t('Team settings: limits', '团队设置：额度')],
+  commands: [t('The / menu of the message box', '输入框的 / 菜单'), 'slash'],
+  briefing: [t('Environment: Briefing', '环境：简报'), 'env'],
+  mcpServers: [t('MCP servers', 'MCP 服务器'), 'mcp'],
+  agents: [t('Add an agent', '添加智能体')],
+  hooks: [t('Environment: Checks and hooks', '环境：检查与钩子'), 'env'],
+  cards: [t('Under the tool call that returns one', '对应工具调用的下方')],
+});
+
+/** A plugin's description in the creator's language (the platform's own are translated here). */
+const descOf = (p: Plugin) => (p.source === 'builtin' ? BUILTIN_TEXT()[p.id] || p.description : p.description);
+
+// ----- "Go there": a plugin's detail opens the place its contribution shows ----------------------------------------
+export type GoTo = 'theme' | 'slash' | 'mcp' | 'env';
+const goSubs = new Set<(to: GoTo) => void>();
+/** Asks the workbench to open a place (the theme menu, the / menu, the MCP list, the environment). */
+export function goTo(to: GoTo) { goSubs.forEach((f) => f(to)); }
+/** Called when a plugin's detail asks for this place. */
+export function useGoTo(f: (to: GoTo) => void) {
+  const ref = useRef(f); ref.current = f;
+  useEffect(() => { const h = (to: GoTo) => ref.current(to); goSubs.add(h); return () => { goSubs.delete(h); }; }, []);
+}
+
+/** The right rail's one line: how many plugins are on here, how many wait for the creator, and the way to manage them. */
 export function PluginsPanel({ place, onManage }: { place: string | null; onManage: () => void }) {
-  const { plugins, switches } = usePlugins();
-  const on = plugins.filter((p) => isOn(switches, p.id, null, place));
+  const { plugins, switches, proposals } = usePlugins();
+  const on = plugins.filter((p) => isOn(switches, p.id, null, place)).length;
+  const waiting = proposals.filter((p) => p.status === 'pending' && (!place || p.place === place)).length;
   return (
     <section className="wb-panel wb-plg-panel">
-      <h3><span className="grow">{t('Plugins', '插件')}</span><Button size="sm" data-opens-panel onClick={onManage}>{t('Manage', '管理')}</Button></h3>
-      <p className="small dim wb-mcp-names">{on.length ? on.map((p) => p.name).join(' · ') : t('None', '无')}</p>
+      <h3>
+        <span className="grow">{t('Plugins', '插件')} <span className="wb-plg-count">{t('{n} on', '{n} 个已启用', { n: on })}</span></span>
+        {waiting > 0 && <Badge tone="warn" dot={false}>{t('{n} to confirm', '{n} 待确认', { n: waiting })}</Badge>}
+        <Button size="sm" data-opens-panel onClick={onManage}>{t('Manage', '管理')}</Button>
+      </h3>
     </section>
   );
 }
 
-/** The full list and the way to add one, in the side sheet. `place`: the folder of the agent it was opened from. */
-export function PluginManager({ place, folder, member, b }: { place: string | null; folder: string; member?: string | null; b?: BridgeState }) {
-  const confirmedHere = (plugin: string, entry: string) => !!b?.info.plugins?.some((x) => x.id === plugin && x.entries.includes(entry));
+/**
+ * The plugin page, in the side sheet, as in VS Code: it only switches plugins on and off. A search box, "Installed" and
+ * "Catalog", and three groups (to confirm, on, off), a row each with one switch. What a plugin brings shows where it
+ * works (design 12.3); a row opens a read-only detail. `place`: the folder of the agent it was opened from.
+ */
+export function PluginManager({ place, folder, b }: { place: string | null; folder: string; member?: string | null; b?: BridgeState }) {
   const { toast } = useApp();
-  const { plugins, switches, known } = usePlugins();
+  const { plugins, switches, proposals, known } = usePlugins();
+  const [tab, setTab] = useState<'installed' | 'catalog'>('installed'), [q, setQ] = useState('');
+  const [detail, setDetail] = useState<string | null>(null), [shut, setShut] = useState<Set<string>>(() => new Set());
   const [review, setReview] = useState<{ check: PluginCheck; manifest: unknown; from?: string } | null>(null);
-  const [url, setUrl] = useState(''), [busy, setBusy] = useState(''), [open, setOpen] = useState<string | null>(null), [confirmDel, setConfirmDel] = useState<string | null>(null);
-  const file = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState('');
 
   const check = async (manifest: unknown, from?: string) => {
     if (!manifest || typeof manifest !== 'object' || (manifest as any).kind !== KIND) { toast(t('That is not a HearthCade plugin file.', '这不是 HearthCade 插件文件。'), true); return; }
@@ -99,19 +152,203 @@ export function PluginManager({ place, folder, member, b }: { place: string | nu
     catch (e: any) { toast(e.message, true); }
     finally { setBusy(''); }
   };
+  const install = async () => {
+    if (!review) return;
+    setBusy('install');
+    try { const r = await installPlugin(review.manifest, review.from); toast(review.check.installed ? t('Updated {name}.', '已更新 {name}。', { name: r.plugin.name }) : t('Installed {name}.', '已安装 {name}。', { name: r.plugin.name })); setReview(null); setTab('installed'); setDetail(r.plugin.id); }
+    catch (e: any) { toast(e.message, true); }
+    finally { setBusy(''); }
+  };
+  const flip = async (plugin: string, where: string | null, on: boolean) => {
+    setBusy(`${plugin}|${where}`);
+    try { await switchPlugin(plugin, null, where, on, null); } catch (e: any) { toast(e.message, true); } finally { setBusy(''); }
+  };
+  /** The row's switch: on is on here (the account, and this folder if it was off here); off is off for the account. */
+  const toggle = async (p: Plugin, on: boolean) => {
+    if (!on) return flip(p.id, null, false);
+    if (!isOn(switches, p.id, null, null)) await flip(p.id, null, true);
+    if (place && !isOn(switches, p.id, null, place)) await flip(p.id, place, true);
+  };
+
+  if (review) return <InstallReview check={review.check} from={review.from} busy={busy === 'install'} onInstall={() => void install()} onCancel={() => setReview(null)} />;
+  const prop = detail?.startsWith('prop:') ? proposals.find((x) => x.id === detail.slice(5)) : undefined;
+  if (prop) return <div className="wb-plg"><BackLine onBack={() => setDetail(null)} /><ProposalCard p={prop} /></div>;
+  const open = detail ? plugins.find((p) => p.id === detail) : undefined;
+  if (open) return <PluginDetail p={open} place={place} folder={folder} b={b} busy={busy} onBack={() => setDetail(null)} onToggle={(on) => void toggle(open, on)} onFolder={(on) => void flip(open.id, place, on)} />;
+
+  const match = (p: Plugin) => !q.trim() || `${p.name} ${p.id} ${p.description} ${summaryOf(p)}`.toLowerCase().includes(q.trim().toLowerCase());
+  const waiting = proposals.filter((p) => (p.status === 'pending' || p.status === 'installing') && (!place || p.place === place) && (!q.trim() || p.plugin.name.toLowerCase().includes(q.trim().toLowerCase())));
+  const shown = plugins.filter(match), on = shown.filter((p) => isOn(switches, p.id, null, place)), off = shown.filter((p) => !isOn(switches, p.id, null, place));
+  const group = (id: string, title: string, n: number, body: ReactNode) => n > 0 && (
+    <section key={id} className="wb-plg-sec">
+      <button type="button" className="wb-plg-sec-h" aria-expanded={!shut.has(id)} onClick={() => setShut((s) => { const x = new Set(s); if (x.has(id)) x.delete(id); else x.add(id); return x; })}>
+        <span className="wb-plg-caret" aria-hidden="true" />{title} <span className="tnum">{n}</span>
+      </button>
+      {!shut.has(id) && body}
+    </section>
+  );
+  const row = (p: Plugin, isOnHere: boolean) => (
+    <div key={p.id} className={`wb-plg-row${isOnHere ? '' : ' off'}`}>
+      <button type="button" className="wb-plg-row-main" onClick={() => setDetail(p.id)} title={summaryOf(p) || undefined}>
+        <span className="wb-plg-row-t"><b className="clip">{p.name}</b>{p.version && <span className="wb-plg-ver">v{p.version}</span>}<SourceBadge p={p} /></span>
+        <span className="wb-plg-row-s clip">{descOf(p) || summaryOf(p)}</span>
+      </button>
+      <Switch checked={isOnHere} disabled={busy.startsWith(p.id + '|')} onChange={(e) => void toggle(p, e.target.checked)} aria-label={t('{name} on', '启用 {name}', { name: p.name })} />
+      {place && <RowMenu icon label={t('More for {name}', '{name} 的更多操作', { name: p.name })} className="wb-plg-more" actions={[
+        isOn(switches, p.id, null, place) ? { label: t('Turn off in {folder} only', '仅在 {folder} 中禁用', { folder }), onClick: () => void flip(p.id, place, false) }
+          : isOn(switches, p.id, null, null) && { label: t('Turn back on in {folder}', '在 {folder} 中重新启用', { folder }), onClick: () => void flip(p.id, place, true) },
+        { label: t('Details', '详情'), onClick: () => setDetail(p.id) },
+      ]} />}
+    </div>
+  );
+
+  return (
+    <div className="wb-plg wb-plg-list">
+      <div className="wb-plg-top">
+        <SearchInput className="grow" value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('Search plugins', '搜索插件')} aria-label={t('Search plugins', '搜索插件')} />
+        <Segmented value={tab} onChange={setTab} label={t('Plugins', '插件')} options={[['installed', t('Installed', '已安装')], ['catalog', t('Catalog', '目录')]]} />
+      </div>
+      {tab === 'installed' ? <>
+        {group('wait', t('To confirm', '待确认'), waiting.length, waiting.map((p) => (
+          <div key={p.id} className="wb-plg-row">
+            <button type="button" className="wb-plg-row-main" onClick={() => setDetail('prop:' + p.id)}>
+              <span className="wb-plg-row-t"><b className="clip">{p.plugin.name}</b><Badge tone="warn" dot={false}>{t('Written by an agent', '智能体编写')}</Badge></span>
+              <span className="wb-plg-row-s clip">{p.status === 'installing' ? t('Installing on the computer…', '正在电脑上安装…') : p.commands.length ? t('Brings {n} commands for this computer: confirm them to turn it on', '带 {n} 条本机命令，需要你确认后才能启用', { n: p.commands.length }) : summaryOf(p.plugin)}</span>
+            </button>
+            <Button size="sm" onClick={() => setDetail('prop:' + p.id)}>{t('Review', '查看')}</Button>
+          </div>
+        )))}
+        {group('on', t('On', '已启用'), on.length, on.map((p) => row(p, true)))}
+        {group('off', t('Off', '已禁用'), off.length, off.map((p) => row(p, false)))}
+        {known && !shown.length && !waiting.length && <p className="dim fs-sm wb-plg-empty">{q.trim() ? t('No plugin matches.', '没有匹配的插件。') : t('No plugins yet.', '还没有插件。')}</p>}
+        {place && <p className="dim fs-xs wb-plg-foot">{t('A switch turns a plugin on or off for your whole account. To turn one off in {folder} only, use its … menu.', '开关作用于整个账户。只想在 {folder} 中禁用，请用行尾的 … 菜单。', { folder })}</p>}
+      </> : <Catalog installed={plugins} q={q} busy={busy} onReview={(m, from) => void check(m, from)} />}
+    </div>
+  );
+}
+
+function BackLine({ onBack }: { onBack: () => void }) {
+  return <button type="button" className="wb-plg-back linkish" onClick={onBack}><span aria-hidden="true">‹</span> {t('Back', '返回')}</button>;
+}
+
+/** One plugin, read-only: what it brings and where each shows ("Features"), and what it may do ("Permissions"). */
+function PluginDetail({ p, place, folder, b, busy, onBack, onToggle, onFolder }: { p: Plugin; place: string | null; folder: string; b?: BridgeState; busy: string; onBack: () => void; onToggle: (on: boolean) => void; onFolder: (on: boolean) => void }) {
+  const { toast } = useApp();
+  const { switches } = usePlugins();
+  const [tab, setTab] = useState<'features' | 'permissions'>('features'), [del, setDel] = useState(false), [removing, setRemoving] = useState(false);
+  const rows = rowsOf(p), kinds = [...new Set(rows.map((r) => r.kind))], where = WHERE();
+  const here = isOn(switches, p.id, null, place), acct = isOn(switches, p.id, null, null);
+  const host = b?.info.host || t('this computer', '这台电脑');
+  const confirmed = (entry: string) => !!b?.info.plugins?.some((x) => x.id === p.id && x.entries.includes(entry));
+  const desc = descOf(p);
+  const remove = async () => {
+    setRemoving(true);
+    try { await uninstallPlugin(p.id); toast(t('Removed {name}.', '已移除 {name}。', { name: p.name })); onBack(); }
+    catch (e: any) { toast(e.message, true); setRemoving(false); }
+  };
+  const perms = PERMISSION_TEXT(), urls = p.pending.filter((x) => x.url), local = p.pending.filter((x) => x.tier === 3);
+  return (
+    <div className="wb-plg wb-plg-detail">
+      <BackLine onBack={onBack} />
+      <div className="wb-plg-dh">
+        <div className="wb-plg-dt">
+          <span className="wb-plg-row-t"><b className="clip">{p.name}</b><SourceBadge p={p} /></span>
+          <span className="wb-plg-row-s">{[p.author, p.version && 'v' + p.version, p.source === 'agent' && p.by ? t('written by {who}', '由 {who} 编写', { who: p.by }) : ''].filter(Boolean).join(' · ')}</span>
+        </div>
+        <Switch checked={here} disabled={busy.startsWith(p.id + '|')} onChange={(e) => onToggle(e.target.checked)} aria-label={t('{name} on', '启用 {name}', { name: p.name })} />
+        <RowMenu icon label={t('More for {name}', '{name} 的更多操作', { name: p.name })} className="wb-plg-more" actions={[
+          !!place && (here ? { label: t('Turn off in {folder} only', '仅在 {folder} 中禁用', { folder }), onClick: () => onFolder(false) } : acct && { label: t('Turn back on in {folder}', '在 {folder} 中重新启用', { folder }), onClick: () => onFolder(true) }),
+          p.source === 'builtin' && !!BUILTIN_FILES[p.id] && { label: t('Download the manifest', '下载清单'), onClick: () => downloadManifest(p.id) },
+          (p.source === 'web' || p.source === 'agent') && { label: t('Uninstall', '卸载'), danger: true, onClick: () => setDel(true) },
+        ]} />
+      </div>
+      {desc && <p className="wb-plg-desc">{desc}</p>}
+      {del && (
+        <div className="wb-plg-confirm surface-sub">
+          <span className="grow fs-sm">{t('Uninstall {name} from your account?', '从账户中卸载 {name}？', { name: p.name })}</span>
+          <Button size="sm" variant="danger" onClick={() => void remove()} disabled={removing}>{t('Uninstall', '卸载')}</Button>
+          <Button size="sm" variant="ghost" onClick={() => setDel(false)}>{t('Cancel', '取消')}</Button>
+        </div>
+      )}
+      <Segmented value={tab} onChange={setTab} label={t('Plugin detail', '插件详情')} options={[['features', t('Features', '功能')], ['permissions', t('Permissions', '权限')]]} />
+      {tab === 'features' ? (
+        <div className="wb-plg-feats">
+          {!kinds.length && <p className="dim fs-sm">{t('It brings nothing the workbench shows.', '它没有在工作台里显示的内容。')}</p>}
+          {kinds.map((k) => {
+            const list = rows.filter((r) => r.kind === k), [at, go] = where[k] || [''];
+            return (
+              <section key={k} className="wb-plg-feat">
+                <div className="wb-plg-feat-h">
+                  <span className="grow">{KIND_TEXT()[k]} <span className="tnum">{list.length}</span></span>
+                  {at && <span className="wb-plg-where clip" title={at}>{t('Shows in: {where}', '出现在：{where}', { where: at })}</span>}
+                  {go && here && <button type="button" className="linkish fs-xs" onClick={() => goTo(go)}>{t('Go there', '前往')}</button>}
+                </div>
+                {list.map((r) => {
+                  const off = !isOn(switches, p.id, r.entry, place), theme = k === 'themes' ? p.pending.find((x) => x.kind === 'themes' && `themes ${x.name}` === r.entry) : undefined;
+                  return (
+                    <div key={r.entry} className={`wb-plg-li${off ? ' off' : ''}`} title={r.detail || undefined}>
+                      {theme?.colors && <span className="wb-plg-dot" style={{ background: theme.colors.accent || theme.colors.nightAccent }} aria-hidden="true" />}
+                      <span className="clip wb-plg-li-l">{r.label}</span>
+                      {r.detail && k !== 'themes' && <span className="clip wb-plg-li-d">{r.detail}</span>}
+                      {r.tier === 3 && b && <span className={`wb-plg-li-s ${confirmed(r.entry) ? 'good' : 'wb-mcp-warn'}`}>{confirmed(r.entry) ? t('Confirmed', '已确认') : t('Not confirmed', '未确认')}</span>}
+                      {off && <span className="wb-plg-li-s dim">{t('Off', '已关闭')}</span>}
+                    </div>
+                  );
+                })}
+              </section>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="wb-plg-feats">
+          <section className="wb-plg-feat">
+            <div className="wb-plg-feat-h"><span className="grow">{t('It can', '它会')}</span></div>
+            {p.permissions.length ? p.permissions.map((x) => <div key={x} className="wb-plg-li"><span className="wb-plg-li-l">{perms[x]}</span></div>)
+              : <p className="dim fs-sm">{t('Nothing beyond adding the choices it brings. They only act when you pick them.', '只添加它带来的选项，只有在你选用时才起作用。')}</p>}
+          </section>
+          {urls.length > 0 && (
+            <section className="wb-plg-feat">
+              <div className="wb-plg-feat-h"><span className="grow">{t('Addresses', '地址')}</span></div>
+              {urls.map((x) => <div key={x.name} className="wb-plg-li mono fs-xs"><span className="wb-plg-li-l">{x.name}</span><span className="clip wb-plg-li-d">{x.url}</span></div>)}
+            </section>
+          )}
+          {local.length > 0 && (
+            <section className="wb-plg-feat">
+              <div className="wb-plg-feat-h"><span className="grow">{t('Commands on {host}', '{host} 上的命令', { host })}</span></div>
+              {local.map((x) => {
+                const e = `${x.kind} ${x.name}`, ok = confirmed(e);
+                return <div key={e} className="wb-plg-li"><span className="wb-plg-li-l">{KIND_TEXT()[x.kind]} · {x.title || x.name}{x.on ? ` · ${x.on}` : ''}</span><span className="mono wb-plg-li-d" title={t('Fingerprint of what it runs', '它所运行内容的指纹')}>{x.sig}</span>{b && <span className={`wb-plg-li-s ${ok ? 'good' : 'wb-mcp-warn'}`}>{ok ? t('Confirmed', '已确认') : t('Not confirmed', '未确认')}</span>}</div>;
+              })}
+              <small className="dim">{t('The commands themselves never leave the computer: confirm or read them in its terminal ("plugin list").', '命令本身不会离开那台电脑：在它的终端里确认或查看（“plugin list”）。')}</small>
+              {b && local.some((x) => !confirmed(`${x.kind} ${x.name}`)) && <Pending plugin={p} />}
+            </section>
+          )}
+          {p.source === 'builtin' && <small className="dim">{t('Comes with HearthCade: switch it off where you do not want it. It cannot be removed.', '随 HearthCade 提供：在不需要的地方关闭即可，不能移除。')}</small>}
+          {p.source === 'local' && <small className="dim">{t('Installed on a computer: remove it there with "plugin remove {id}", or switch it off here.', '安装在电脑上：请在那台电脑上用“plugin remove {id}”移除，或在这里关闭。', { id: p.id })}</small>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The catalog: install from a link or a file, and the platform's directory (plugins/directory.json). */
+function Catalog({ installed, q, busy, onReview }: { installed: Plugin[]; q: string; busy: string; onReview: (manifest: unknown, from?: string) => void }) {
+  const { toast } = useApp();
+  const [url, setUrl] = useState(''), [reading, setReading] = useState(false);
+  const file = useRef<HTMLInputElement>(null);
   const pick = async (f: File | undefined) => {
     if (file.current) file.current.value = '';
     if (!f) return;
     if (f.size > MAX_FILE) { toast(t('That file is too large to be a plugin (at most 256 KB).', '这个文件太大，不是插件（最大 256 KB）。'), true); return; }
     let raw: unknown;
     try { raw = JSON.parse(await f.text()); } catch { toast(t('That file is not a HearthCade plugin file.', '这不是 HearthCade 插件文件。'), true); return; }
-    await check(raw);
+    onReview(raw);
   };
   const fetchUrl = async () => {
     let u: URL;
     try { u = new URL(url.trim()); } catch { toast(t('Paste a link that starts with https://', '请粘贴以 https:// 开头的链接'), true); return; }
     if (u.protocol !== 'https:') { toast(t('Paste a link that starts with https://', '请粘贴以 https:// 开头的链接'), true); return; }
-    setBusy('fetch');
+    setReading(true);
     let raw: unknown;
     try {
       // fetched by this page, with no cookies: the hub never fetches addresses for a page
@@ -123,117 +360,41 @@ export function PluginManager({ place, folder, member, b }: { place: string | nu
     } catch {
       toast(t('That link could not be read here (the site may not allow it). Download the file and import it instead.', '无法在这里读取这个链接（对方网站可能不允许）。请下载文件后再导入。'), true);
       return;
-    } finally { setBusy(''); }
-    await check(raw, u.href);
+    } finally { setReading(false); }
+    onReview(raw, u.href);
   };
-  const install = async () => {
-    if (!review) return;
-    setBusy('install');
-    try { const r = await installPlugin(review.manifest, review.from); toast(review.check.installed ? t('Updated {name}.', '已更新 {name}。', { name: r.plugin.name }) : t('Installed {name}.', '已安装 {name}。', { name: r.plugin.name })); setReview(null); setUrl(''); setOpen(r.plugin.id); }
-    catch (e: any) { toast(e.message, true); }
-    finally { setBusy(''); }
-  };
-  const flip = async (plugin: string, entry: string | null, where: string | null, on: boolean, who: string | null = null) => {
-    const key = `${plugin}|${entry}|${where}${who ? '|' + who : ''}`;
-    setBusy(key);
-    try { await switchPlugin(plugin, entry, where, on, who); } catch (e: any) { toast(e.message, true); } finally { setBusy(''); }
-  };
-  const remove = async (p: Plugin) => {
-    setBusy('rm:' + p.id);
-    try { await uninstallPlugin(p.id); setConfirmDel(null); toast(t('Removed {name}.', '已移除 {name}。', { name: p.name })); }
-    catch (e: any) { toast(e.message, true); }
-    finally { setBusy(''); }
-  };
-
-  if (review) return <InstallReview check={review.check} from={review.from} busy={busy === 'install'} onInstall={() => void install()} onCancel={() => setReview(null)} />;
-
+  const list = (DIRECTORY.plugins as DirEntry[]).filter((d) => !q.trim() || `${d.manifest?.name || d.name || d.id} ${d.manifest?.description || d.description || ''}`.toLowerCase().includes(q.trim().toLowerCase()));
   return (
-    <div className="stack l wb-plg">
-      <p className="mute">{t('Plugins add roles, team and board templates, limit presets, slash commands and guidance for the agents. Installed here, they follow your account to every computer. A plugin that runs something on your computer is installed in that computer\'s terminal: this page never makes it run anything.', '插件可以添加角色、团队和看板模板、限额预设、斜杠命令和给智能体的说明。在这里安装后，它们跟随你的账户出现在每台电脑上。需要在电脑上运行的部分要在那台电脑的终端里安装：这个页面永远不会让电脑执行任何东西。')}</p>
-
-      <section className="stack">
-        <h3 className="wb-set-h">{t('Add a plugin', '添加插件')}</h3>
-        <div className="wb-tpl-save">
-          <input className="input" value={url} placeholder="https://…/hearthcade-plugin.json" onChange={(e) => setUrl(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void fetchUrl(); } }} aria-label={t('Link to a plugin file', '插件文件链接')} />
-          <Button size="sm" onClick={() => void fetchUrl()} disabled={!url.trim() || !!busy}>{busy === 'fetch' || busy === 'check' ? t('Reading…', '正在读取…') : t('Open', '打开')}</Button>
-        </div>
-        <div className="row s">
+    <>
+      <section className="wb-plg-sec">
+        <div className="wb-plg-sec-h static">{t('Add from a link or a file', '从链接或文件添加')}</div>
+        <div className="wb-plg-add">
+          <input className="input input-sm" value={url} placeholder="https://…/hearthcade-plugin.json" onChange={(e) => setUrl(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void fetchUrl(); } }} aria-label={t('Link to a plugin file', '插件文件链接')} />
+          <Button size="sm" onClick={() => void fetchUrl()} disabled={!url.trim() || reading || !!busy}>{reading || busy === 'check' ? t('Reading…', '正在读取…') : t('Open', '打开')}</Button>
           <Button size="sm" variant="ghost" onClick={() => file.current?.click()} disabled={!!busy}>{t('Import a file', '导入文件')}</Button>
           <input ref={file} type="file" accept=".json,application/json" hidden onChange={(e) => void pick(e.target.files?.[0])} />
-          <small className="dim">{t('Nothing is installed until you confirm.', '确认之前不会安装任何东西。')}</small>
         </div>
+        <small className="dim fs-xs">{t('Nothing is installed until you confirm. A plugin that runs something on your computer is installed in that computer\'s terminal.', '确认之前不会安装任何东西。需要在电脑上运行的插件要在那台电脑的终端里安装。')}</small>
       </section>
-
-      <Proposals place={null} />
-
-      <Directory installed={plugins} busy={!!busy} onReview={(m, from) => void check(m, from)} />
-
-      <section className="stack">
-        <h3 className="wb-set-h">{t('Installed', '已安装')}</h3>
-        {known && !plugins.some((p) => p.source !== 'builtin') && <p className="dim fs-sm">{t('No plugins yet.', '还没有插件。')}</p>}
-        {plugins.map((p) => {
-          const acct = isOn(switches, p.id, null, null), here = place ? isOn(switches, p.id, null, place) : acct;
-          const rows = rowsOf(p), expanded = open === p.id;
-          const groups = [...new Set(rows.map((r) => r.kind))].map((k) => ({ kind: k, rows: rows.filter((r) => r.kind === k) }));
+      <section className="wb-plg-sec">
+        <div className="wb-plg-sec-h static">{t('Directory', '插件目录')} <span className="tnum">{list.length}</span></div>
+        {list.map((d) => {
+          const m = d.manifest, name = m?.name || d.name || d.id, desc = m?.description || d.description || '';
+          const have = installed.find((p) => p.id === d.id), newer = !!(have && m && m.version !== have.version);
           return (
-            <div key={p.id} className="surface-sub wb-plg-item">
-              <div className="wb-plg-line">
-                <div className="wb-plg-title">
-                  <span className="row s"><b className="clip">{p.name}</b>{p.source === 'builtin' && <Badge tone="neutral">{t('Official', '官方')}</Badge>}</span>
-                  <small className="dim">{[p.version, p.author, p.source === 'agent' && p.by ? t('written by {who}', '由 {who} 编写', { who: p.by }) : ''].filter(Boolean).join(' · ')}</small>
-                </div>
-                <Switch checked={acct} disabled={busy === `${p.id}|null|null`} onChange={(e) => void flip(p.id, null, null, e.target.checked)} aria-label={t('{name} on for the account', '{name} 对账户启用', { name: p.name })} title={t('On for every folder of this account', '对这个账户的所有文件夹启用')} />
+            <div key={d.id} className="wb-plg-row">
+              <div className="wb-plg-row-main static" title={desc || undefined}>
+                <span className="wb-plg-row-t"><b className="clip">{name}</b>{m?.version && <span className="dim fs-xs">{m.version}</span>}</span>
+                <span className="wb-plg-row-s clip">{desc}</span>
               </div>
-              {(p.source === 'builtin' ? BUILTIN_TEXT()[p.id] || p.description : p.description) && <p className="dim fs-sm">{p.source === 'builtin' ? BUILTIN_TEXT()[p.id] || p.description : p.description}</p>}
-              {place && (
-                <label className="wb-plg-line fs-sm"><span className="grow">{t('On in {folder}', '在 {folder} 中启用', { folder })}</span><Switch checked={here} disabled={busy === `${p.id}|null|${place}`} onChange={(e) => void flip(p.id, null, place, e.target.checked)} /></label>
-              )}
-              <div className="wb-plg-line wb-plg-acts">
-                <Button size="sm" variant="ghost" onClick={() => setOpen(expanded ? null : p.id)} aria-expanded={expanded}>{expanded ? t('Hide what it brings', '收起内容') : t('What it brings ({n})', '包含的内容（{n}）', { n: rows.length })}</Button>
-                <span className="grow" />
-                {p.source === 'builtin' ? BUILTIN_FILES[p.id] ? <Button size="sm" variant="ghost" onClick={() => downloadManifest(p.id)} title={t('Its file, to start your own plugin from: change the id first.', '它的清单文件，可以作为你自己插件的起点：先改掉 id。')}>{t('Download the manifest', '下载清单')}</Button> : null
-                : p.source === 'local' ? null
-                : confirmDel === p.id ? <>
-                  <span className="fs-sm">{t('Remove it?', '移除它？')}</span>
-                  <Button size="sm" variant="danger" onClick={() => void remove(p)} disabled={busy === 'rm:' + p.id}>{t('Remove', '移除')}</Button>
-                  <Button size="sm" variant="ghost" onClick={() => setConfirmDel(null)}>{t('Cancel', '取消')}</Button>
-                </> : <Button size="sm" variant="ghost" onClick={() => setConfirmDel(p.id)}>{t('Remove', '移除')}</Button>}
-              </div>
-              {p.source === 'builtin' && <small className="dim">{t('Comes with HearthCade: switch it off where you do not want it. It cannot be removed.', '随 HearthCade 提供：在不需要的地方关闭即可，不能移除。')}</small>}
-              {p.source === 'local' && <small className="dim">{t('Installed on a computer: remove it there with "plugin remove {id}", or switch it off here.', '安装在电脑上：请在那台电脑上用“plugin remove {id}”移除，或在这里关闭。', { id: p.id })}</small>}
-              {expanded && (
-                <div className="wb-plg-entries">
-                  {groups.map((g) => (
-                    <div key={g.kind} className="wb-plg-group">
-                      <span className="eyebrow">{KIND_TEXT()[g.kind]}</span>
-                      {g.rows.map((r) => {
-                        const on = isOn(switches, p.id, r.entry, null), ok = r.tier === 3 && b ? confirmedHere(p.id, r.entry) : null;
-                        return (
-                          <div key={r.entry} className="wb-plg-entry">
-                            <div className="wb-plg-entry-main">
-                              <span className="fs-sm wb-plg-name">{r.label}</span>
-                              {r.detail && <small className="dim clip2">{r.detail}</small>}
-                              {ok !== null && <small className={ok ? 'good' : 'wb-mcp-warn'}>{ok ? t('Confirmed on {host}', '已在 {host} 上确认', { host: b!.info.host || t('this computer', '这台电脑') }) : t('Not confirmed on {host}', '未在 {host} 上确认', { host: b!.info.host || t('this computer', '这台电脑') })}</small>}
-                            </div>
-                            <Switch checked={on} disabled={(!acct && !here) || busy === `${p.id}|${r.entry}|null`} onChange={(e) => void flip(p.id, r.entry, null, e.target.checked)} aria-label={`${KIND_TEXT()[r.kind]}: ${r.label}`} />
-                              {r.kind === 'themes' && on && <ThemeUse plugin={p.id} id={r.entry.slice(7)} />}
-                              {/* tools go to one agent or not, from the agent this panel was opened from */}
-                              {r.kind === 'mcpServers' && place && member && on && (
-                                <label className="wb-plg-sub fs-xs"><span className="grow dim">{t('For this agent', '给这个智能体')}</span><Switch checked={isOn(switches, p.id, r.entry, place, member)} disabled={busy === `${p.id}|${r.entry}|${place}|${member}`} onChange={(e) => void flip(p.id, r.entry, place, e.target.checked, member)} /></label>
-                              )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ))}
-                  <Pending plugin={p} />
-                </div>
-              )}
+              {m ? (have && !newer ? <span className="good fs-xs">{t('Installed', '已安装')}</span>
+                : <Button size="sm" onClick={() => onReview(m, 'directory:' + d.id)} disabled={!!busy}>{newer ? t('Update', '更新') : t('Install', '安装')}</Button>)
+                : d.link ? <Button size="sm" variant="ghost" onClick={() => { void navigator.clipboard?.writeText(addCommand(d.link!)); toast(t('Copied the command: run it in your computer\'s terminal.', '已复制命令：请在电脑终端里运行。')); }} title={addCommand(d.link)}>{t('Copy the command', '复制命令')}</Button> : null}
             </div>
           );
         })}
       </section>
-    </div>
+    </>
   );
 }
 
@@ -325,12 +486,12 @@ export function fillCommand(prompt: string, selection: string): { text: string; 
 
 /** A role to start a member from, as the role editor offers it. `lead`: offered only for the lead. `from`: the plugin's
  *  name, said beside a role that is not the platform's own. */
-export interface Preset { id: string; name: string; role: string; lead?: boolean; readonly?: boolean; scope?: string[]; from?: string }
+export interface Preset { id: string; name: string; role: string; lead?: boolean; readonly?: boolean; scope?: string[]; from?: string; group?: string }
 /** The plugin roles switched on in a folder, as the role editor's presets: the platform's (hearthcade-studio) first. */
 export function usePluginRoles(place: string | null): Preset[] {
   const c = usePluginContributions(place), { plugins } = usePlugins();
   const official = new Set(plugins.filter((p) => p.source === 'builtin').map((p) => p.id));
-  return c.roles.map((r) => ({ id: r.key, name: tx(r.name), role: tx(r.role), ...(r.lead ? { lead: true } : {}), readonly: r.readonly, scope: r.scope, ...(official.has(r.plugin) ? {} : { from: r.pluginName }) }));
+  return c.roles.map((r) => ({ id: r.key, name: tx(r.name), role: tx(r.role), ...(r.lead ? { lead: true } : {}), readonly: r.readonly, scope: r.scope, group: r.pluginName, ...(official.has(r.plugin) ? {} : { from: r.pluginName }) }));
 }
 /** A role's name by its key, from any installed plugin (on here or not): for a recruit row that names one. */
 export function usePresetName(): (key: string) => string {
@@ -393,19 +554,8 @@ export function PluginCard({ card, plugin, onAction }: { card: PluginCardData; p
 const THEME_KEY = 'wb.plugin-theme';
 const themeSubs = new Set<() => void>();
 const readTheme = () => { try { return localStorage.getItem(THEME_KEY) || ''; } catch { return ''; } };
-function setTheme(v: string) { try { if (v) localStorage.setItem(THEME_KEY, v); else localStorage.removeItem(THEME_KEY); } catch { /* private */ } themeSubs.forEach((f) => f()); }
+function setPluginTheme(v: string) { try { if (v) localStorage.setItem(THEME_KEY, v); else localStorage.removeItem(THEME_KEY); } catch { /* private */ } themeSubs.forEach((f) => f()); }
 const useThemeChoice = () => useSyncExternalStore((f) => { themeSubs.add(f); return () => { themeSubs.delete(f); }; }, readTheme, () => '');
-
-function ThemeUse({ plugin, id }: { plugin: string; id: string }) {
-  const cur = useThemeChoice(), me = `${plugin} ${id}`;
-  return (
-    <span className="wb-plg-sub fs-xs">
-      {cur === me
-        ? <><span className="good grow">{t('In use', '使用中')}</span><Button size="sm" variant="ghost" onClick={() => setTheme('')}>{t('Stop using', '停用')}</Button></>
-        : <><span className="dim grow">{t('Colours only, on this browser', '只改颜色，仅在这个浏览器')}</span><Button size="sm" onClick={() => setTheme(me)}>{t('Use this theme', '使用这个主题')}</Button></>}
-    </span>
-  );
-}
 
 const rgbOf = (hex: string) => { const n = parseInt(hex.length === 4 ? hex.slice(1).split('').map((c) => c + c).join('') : hex.slice(1, 7), 16); return `${(n >> 16) & 255} ${(n >> 8) & 255} ${n & 255}`; };
 /** The picked theme's colours on the workbench, as classes and variables (workbench.css "plugin themes"). Only colours:
@@ -419,6 +569,91 @@ export function usePluginTheme(place: string | null): { className: string; style
   put('accent', 'accent', true); put('canvas', 'canvas'); put('side', 'side');
   put('nightAccent', 'accent-n', true); put('nightCanvas', 'canvas-n'); put('nightSide', 'side-n');
   return { className: cls.map((x) => ' ' + x).join(''), style: st as CSSProperties };
+}
+
+/**
+ * The theme button at the bottom left (design 12.3): with no plugin theme on here it is the plain day/night switch;
+ * with some, it opens a menu as in an editor: light and dark, then each plugin's colours with a check on the one in use.
+ * A plugin's detail can open it ("Go there").
+ */
+export function ThemeMenu({ place }: { place: string | null }) {
+  const themes = usePluginContributions(place).themes, cur = useThemeChoice();
+  const dn = useSyncExternalStore(onTheme, dayNight);
+  const btn = useRef<HTMLButtonElement>(null), list = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ left: number; bottom: number } | null>(null);
+  const open = () => { const r = btn.current?.getBoundingClientRect(); if (r) setPos({ left: Math.max(8, r.left), bottom: innerHeight - r.top + 6 }); };
+  useGoTo((to) => { if (to === 'theme') open(); });
+  useEffect(() => {
+    if (!pos) return;
+    (list.current?.querySelector('[aria-checked="true"]') as HTMLButtonElement | null)?.focus({ preventScroll: true });
+    const away = (e: Event) => { if (!list.current?.contains(e.target as Node) && !btn.current?.contains(e.target as Node)) setPos(null); };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); setPos(null); btn.current?.focus(); return; }
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      const all = [...(list.current?.querySelectorAll('button') || [])] as HTMLButtonElement[], i = all.indexOf(document.activeElement as HTMLButtonElement);
+      e.preventDefault(); all[(i + (e.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length]?.focus();
+    };
+    document.addEventListener('mousedown', away); document.addEventListener('touchstart', away); addEventListener('keydown', key); addEventListener('resize', () => setPos(null), { once: true });
+    return () => { document.removeEventListener('mousedown', away); document.removeEventListener('touchstart', away); removeEventListener('keydown', key); };
+  }, [pos]);
+  if (!themes.length) return <ThemeSwitch />;
+  const inUse = themes.find((x) => `${x.plugin} ${x.id}` === cur);
+  const groups = [...new Set(themes.map((x) => x.plugin))];
+  const item = (checked: boolean, label: ReactNode, onPick: () => void, dot?: string) => (
+    <button key={String(label)} type="button" role="menuitemradio" aria-checked={checked} onClick={() => { onPick(); setPos(null); btn.current?.focus(); }}>
+      {dot !== undefined ? <span className="wb-plg-dot" style={dot ? { background: dot } : undefined} aria-hidden="true" /> : null}
+      <span className="grow">{label}</span>
+      <span className="wb-tm-check" aria-hidden="true">{checked ? '✓' : ''}</span>
+    </button>
+  );
+  const name = inUse ? tx(inUse.names) || inUse.name : '';
+  return <>
+    <button ref={btn} type="button" className="icon-btn wb-tm-btn" aria-haspopup="menu" aria-expanded={!!pos} onClick={() => (pos ? setPos(null) : open())} aria-label={t('Theme', '主题')} title={name ? t('Theme: {name}', '主题：{name}', { name }) : t('Theme', '主题')}>
+      <Icon kind={dn === 'night' ? 'moon' : 'sun'} />
+      {inUse && <span className="wb-tm-mark" style={{ background: (dn === 'night' ? inUse.colors.nightAccent : inUse.colors.accent) || inUse.colors.accent || inUse.colors.nightAccent }} aria-hidden="true" />}
+    </button>
+    {pos && createPortal(
+      <div ref={list} className="pop row-menu hc-menu-portal wb-tm" role="menu" aria-label={t('Theme', '主题')} style={{ position: 'fixed', left: pos.left, bottom: pos.bottom }}>
+        {item(dn === 'day', t('Light', '浅色'), () => setDayNight('day'))}
+        {item(dn === 'night', t('Dark', '深色'), () => setDayNight('night'))}
+        <div className="wb-tm-sep" role="separator" />
+        {item(!inUse, t('Default colours', '默认配色'), () => setPluginTheme(''), '')}
+        {groups.map((g) => {
+          const mine = themes.filter((x) => x.plugin === g);
+          return <div key={g} role="group" aria-label={mine[0].pluginName} className="wb-tm-g">
+            <span className="wb-tm-gh">{mine[0].pluginName}</span>
+            {mine.map((x) => item(inUse === x, tx(x.names) || x.name, () => setPluginTheme(`${x.plugin} ${x.id}`), (dn === 'night' ? x.colors.nightAccent : x.colors.accent) || x.colors.accent || x.colors.nightAccent || ''))}
+          </div>;
+        })}
+      </div>, document.fullscreenElement || document.body)}
+  </>;
+}
+
+// ----- what plugins bring to the rail (design 12.3) -------------------------------------------------------------------
+/** The tool servers plugins bring that are on here, with the plugin's name (the MCP line tags them). */
+export function usePluginMcp(place: string | null): { name: string; plugin: string }[] {
+  const { plugins, switches } = usePlugins();
+  return plugins.filter((p) => isOn(switches, p.id, null, place)).flatMap((p) => p.pending.filter((x) => x.kind === 'mcpServers' && isOn(switches, p.id, `mcpServers ${x.name}`, place)).map((x) => ({ name: x.title || x.name, plugin: p.name })));
+}
+
+/** The environment's plugin lines: the briefing text and the checks and hooks plugins add here, by plugin. A plugin's
+ *  detail can point here ("Go there"): the lines open. */
+export function PluginEnvRows({ place }: { place: string | null }) {
+  const { plugins, switches } = usePlugins(), c = usePluginContributions(place);
+  const [open, setOpen] = useState(false);
+  useGoTo((to) => { if (to === 'env') setOpen(true); });
+  const brief = [...new Set(c.briefing.map((x) => x.pluginName))];
+  const hooks = plugins.filter((p) => isOn(switches, p.id, null, place)).flatMap((p) => p.pending.filter((x) => x.kind === 'hooks' && isOn(switches, p.id, `hooks ${x.name}`, place)).map((x) => ({ name: x.title || x.name, on: x.on, plugin: p.name })));
+  if (!brief.length && !hooks.length) return null;
+  const line = (label: string, n: number, names: string[]) => <>
+    <dt>{label}</dt>
+    <dd className="wb-env-plg"><button type="button" className="wb-env-open clip" aria-expanded={open} onClick={() => setOpen((o) => !o)} title={names.join(' · ')}>{n} · {names.join(' · ')}</button></dd>
+  </>;
+  return <>
+    {brief.length > 0 && line(t('Briefing', '简报'), brief.length, brief)}
+    {hooks.length > 0 && line(t('Checks and hooks', '检查与钩子'), hooks.length, [...new Set(hooks.map((h) => h.plugin))])}
+    {open && hooks.length > 0 && <dd className="wb-env-list">{hooks.map((h) => <span key={h.plugin + h.name} className="clip"><b>{h.name}</b>{h.on ? ` · ${h.on}` : ''} <span className="dim">{h.plugin}</span></span>)}</dd>}
+  </>;
 }
 
 // ----- agents (phase 3) -------------------------------------------------------------------------------------------------
@@ -446,9 +681,9 @@ export function PluginAgents({ b, place, onStart, busy }: { b: BridgeState | und
     <div className="stack s">
       <span className="fs-sm dim">{t('From plugins on {host}', '来自 {host} 上的插件', { host: b?.info.host || t('this computer', '这台电脑') })}</span>
       {list.map((a) => (
-        <div key={a.id} className="surface-sub wb-plg-agent">
-          <span className="grow clip"><b>{a.name}</b> <Badge>{a.plugin}</Badge></span>
-          <Button size="sm" onClick={() => onStart(a.id, a.name)} disabled={busy}>{t('Start {name}', '启动 {name}', { name: a.name })}</Button>
+        <div key={a.id} className="wb-plg-row">
+          <span className="wb-plg-row-main static"><span className="wb-plg-row-t"><b className="clip">{a.name}</b><span className="wb-tag">{a.plugin}</span></span></span>
+          <Button size="sm" onClick={() => onStart(a.id, a.name)} disabled={busy}>{t('Start', '启动')}</Button>
         </div>
       ))}
     </div>
@@ -457,32 +692,6 @@ export function PluginAgents({ b, place, onStart, busy }: { b: BridgeState | und
 
 // ----- the curated directory (phase 4) ----------------------------------------------------------------------------------
 type DirEntry = { id: string; manifest?: any; name?: string; description?: string; link?: string };
-/** The platform's own list (plugins/directory.json, reviewed like code): data and remote-tool plugins install from here
- *  after the same review as any file; one that runs commands shows the command that installs it on a computer. */
-function Directory({ installed, busy, onReview }: { installed: Plugin[]; busy: boolean; onReview: (manifest: unknown, from: string) => void }) {
-  const list = (DIRECTORY.plugins as DirEntry[]);
-  if (!list.length) return null;
-  return (
-    <section className="stack">
-      <h3 className="wb-set-h">{t('From the directory', '插件目录')}</h3>
-      {list.map((d) => {
-        const m = d.manifest, name = m?.name || d.name || d.id, desc = m?.description || d.description || '';
-        const have = installed.find((p) => p.id === d.id), newer = !!(have && m && m.version !== have.version);
-        return (
-          <div key={d.id} className="surface-sub wb-plg-item">
-            <div className="wb-plg-line">
-              <div className="wb-plg-title"><b className="clip">{name}</b><small className="dim">{[m?.version, m?.author].filter(Boolean).join(' · ')}</small></div>
-              {m ? (have && !newer ? <small className="good">{t('Installed', '已安装')}</small>
-                : <Button size="sm" onClick={() => onReview(m, 'directory:' + d.id)} disabled={busy}>{newer ? t('Review the update', '查看更新') : t('Review and install', '查看并安装')}</Button>) : null}
-            </div>
-            {desc && <p className="dim fs-sm">{desc}</p>}
-            {!m && d.link && <><small className="dim">{t('It runs commands, so it is installed in your computer\'s terminal:', '它会运行命令，需要在电脑终端里安装：')}</small><Code text={addCommand(d.link)} /></>}
-          </div>
-        );
-      })}
-    </section>
-  );
-}
 
 // ----- plugins an agent proposed (design section 10) --------------------------------------------------------------------
 /** A plugin an agent wrote and proposed: everything it would bring, its files, and the creator's answer. Only this card

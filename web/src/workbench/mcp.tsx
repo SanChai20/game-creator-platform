@@ -23,13 +23,14 @@ const SAMPLE = `{
 }`;
 
 /** The servers this agent's new sessions get, in the right panel, with the way to the full list. */
-export function McpPanel({ b, onManage }: { b: BridgeState; onManage: () => void }) {
+export function McpPanel({ b, onManage, plugins = [] }: { b: BridgeState; onManage: () => void; plugins?: { name: string; plugin: string }[] }) {
   const own = (b.mcpServers?.servers || []).filter((s) => s.on && s.usable && (s.auth !== 'oauth' || s.signedIn));
   const names = [...(b.mcp ? ['HearthCade'] : []), ...own.map((s) => s.name)];
+  const fromPlugins = plugins.filter((x) => !names.includes(x.name));
   return (
     <section className="wb-panel wb-mcp-panel">
       <h3><span className="grow">{t('MCP servers', 'MCP 服务器')}</span><Button size="sm" data-opens-panel onClick={onManage}>{t('Manage', '管理')}</Button></h3>
-      <p className="small dim wb-mcp-names">{names.length ? names.join(' · ') : t('None', '无')}</p>
+      <p className="small dim wb-mcp-names">{names.length || fromPlugins.length ? <>{names.join(' · ')}{fromPlugins.map((x, i) => <span key={x.plugin + x.name}>{names.length || i ? ' · ' : ''}{x.name} <span className="wb-tag">{x.plugin}</span></span>)}</> : t('None', '无')}</p>
     </section>
   );
 }
