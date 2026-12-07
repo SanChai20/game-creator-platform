@@ -18,7 +18,7 @@ import { addDecision, cleanLimits, cleanLine, cleanScopes, cleanText, setContrac
 import { cleanTemplate, type TeamTemplate } from './acp-templates';
 import type { KeyStore } from './acp-store';
 import {
-  cleanSwitch, cleanColors, setSwitch, txt, PERMISSIONS, THEME_TOKENS, MAX_BRIEFING, MAX_SWITCHES, templateEntry,
+  cleanSwitch, cleanColors, setSwitch, txt, PERMISSIONS, TXT_LANGS, BUILTIN_PREFIX, THEME_TOKENS, MAX_BRIEFING, MAX_SWITCHES, templateEntry,
   type Permission, type PendingEntry, type Plugin, type PluginBoard, type PluginBriefing, type PluginCommand, type PluginContributes, type PluginLimits, type PluginRole, type PluginTemplate, type Switch, type Txt, type Checked, type From, type ManifestDiff,
 } from './acp-plugin-core';
 export * from './acp-plugin-core';
@@ -44,13 +44,14 @@ export const MAX_PROMPT = 4000, MAX_CRITERIA = 12, MAX_CRITERION = 300;
 const isObj = (x: unknown): x is Record<string, any> => !!x && typeof x === 'object' && !Array.isArray(x);
 const fail = (error: string): Fail => ({ code: 'bad', error });
 
-/** Text in one or both languages: a plain string counts for both. Null when there is none. */
+/** Text in the site's languages (TXT_LANGS): a plain string counts for all. Null when there is none. */
 export function cleanTxt(raw: unknown, max: number, line = true): Txt | null {
   const one = (x: unknown) => (line ? cleanLine(x, max) : cleanText(x, max));
   if (typeof raw === 'string') { const s = one(raw); return s ? { en: s } : null; }
   if (!isObj(raw)) return null;
-  const en = one(raw.en), zh = one(raw.zh);
-  return en || zh ? { ...(en ? { en } : {}), ...(zh ? { zh } : {}) } : null;
+  const out: Txt = {};
+  for (const l of TXT_LANGS) { const v = one(raw[l]); if (v) out[l] = v; }
+  return Object.keys(out).length ? out : null;
 }
 /** A short fingerprint (FNV-1a, 32 bits): enough to tell that what an entry runs or reaches changed, not a secret. */
 export function sig(x: unknown): string {
@@ -81,7 +82,7 @@ const KNOWN = ['roles', 'teamTemplates', 'boardTemplates', 'limitPresets', 'comm
  * uses a kind it did not ask permission for. Otherwise each entry that is malformed is dropped with a note, and keys it
  * does not know are noted and ignored.
  */
-export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 'local'; from?: string } = {}): Checked | Fail {
+export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 'local' | 'builtin'; from?: string } = {}): Checked | Fail {
   if (!isObj(raw)) return fail('That is not a HearthCade plugin.');
   let size = 0;
   try { size = JSON.stringify(raw).length; } catch { return fail('That is not a HearthCade plugin.'); }
@@ -90,7 +91,7 @@ export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 
   if (raw.v !== MANIFEST_V) return fail(`This plugin is written for manifest format ${JSON.stringify(raw.v ?? null).slice(0, 10)}; the workbench reads format ${MANIFEST_V}.`);
   const id = typeof raw.id === 'string' ? raw.id.trim() : '';
   if (!ID.test(id)) return fail('The plugin\'s "id" must be lowercase letters, digits and hyphens, at most 40.');
-  if (RESERVED_IDS.has(id)) return fail(`"${id}" is a name the workbench keeps for itself. Give the plugin another id.`);
+  if (RESERVED_IDS.has(id) || (id.startsWith(BUILTIN_PREFIX) && o.source !== 'builtin')) return fail(`"${id}" is a name the workbench keeps for itself. Give the plugin another id.`);
   const name = cleanLine(raw.name, 60);
   if (!name) return fail('The plugin has no "name".');
   const version = typeof raw.version === 'string' ? raw.version.trim() : '';
@@ -124,7 +125,7 @@ export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 
       const eid = take(r.id); if (!eid) continue;
       const nm = cleanTxt(r.name, MAX_NAME), role = cleanTxt(r.role, MAX_ROLE, false);
       if (!nm || !role) { notes.push(`Role "${eid}" has no name or no description and was left out.`); continue; }
-      roles.push({ id: eid, name: nm, role, readonly: r.readonly === true, scope: cleanScopes(r.scope), mcp: (Array.isArray(r.mcp) ? r.mcp : []).filter((x: unknown) => typeof x === 'string' && ENTRY_ID.test(x)).slice(0, 8) });
+      roles.push({ id: eid, name: nm, role, readonly: r.readonly === true, scope: cleanScopes(r.scope), mcp: (Array.isArray(r.mcp) ? r.mcp : []).filter((x: unknown) => typeof x === 'string' && ENTRY_ID.test(x)).slice(0, 8), ...(r.lead === true ? { lead: true } : {}) });
     } }
   const teamTemplates: PluginTemplate[] = [];
   { const take = ids('teamTemplates', LIMITS.teamTemplates);
@@ -239,7 +240,7 @@ export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 
     v: 1, id, name, description: cleanLine(raw.description, 300), version, author: cleanLine(raw.author, 60), homepage: httpsUrl(raw.homepage) || '',
     bridge: bridge || null, permissions: perms.filter((p) => used(p, { roles, teamTemplates, boardTemplates, limitPresets, commands, briefing }, pending)),
     contributes: { roles, teamTemplates, boardTemplates, limitPresets, commands, briefing }, pending,
-    source: o.source === 'local' ? 'local' : 'web', from: httpsUrl(o.from) || '', installedAt: now, updatedAt: now,
+    source: o.source === 'local' || o.source === 'builtin' ? o.source : 'web', from: httpsUrl(o.from) || '', installedAt: now, updatedAt: now,
   };
   for (const p of perms) if (!plugin.permissions.includes(p)) notes.push(`The permission "${p}" is not used by anything in the plugin and was dropped.`);
   if (!roles.length && !teamTemplates.length && !boardTemplates.length && !limitPresets.length && !commands.length && !briefing && !pending.length) return fail('The plugin brings nothing the workbench can use.');
@@ -313,7 +314,9 @@ export function applyBoard(team: Team, b: From<PluginBoard>, now: number): { con
  */
 export class PluginStore {
   private chain: Promise<unknown> = Promise.resolve();
-  constructor(private storage: KeyStore) {}
+  /** `builtin`: the platform's own plugins (src/acp-builtin-plugins.ts). Every account has them, first, without storing
+   *  them; they take no place among MAX_PLUGINS, can be switched off and cannot be removed. */
+  constructor(private storage: KeyStore, private builtin: Plugin[] = []) {}
   private run<T>(fn: () => Promise<T>): Promise<T> { const next = this.chain.catch(() => {}).then(fn); this.chain = next.catch(() => {}); return next; }
   private async ids(): Promise<string[]> { const v = await this.storage.get<string[]>('plgs'); return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []; }
   private async sw(): Promise<Switch[]> { const v = await this.storage.get<unknown[]>('plg-on'); return Array.isArray(v) ? v.map(cleanSwitch).filter((x): x is Switch => !!x) : []; }
@@ -322,12 +325,16 @@ export class PluginStore {
   all(): Promise<{ plugins: Plugin[]; switches: Switch[] }> {
     return this.run(async () => {
       const plugins: Plugin[] = [];
-      for (const id of await this.ids()) { const p = loadPlugin(await this.storage.get('plg:' + id)); if (p) plugins.push(p); }
-      return { plugins, switches: await this.sw() };
+      const own = new Set(this.builtin.map((p) => p.id));
+      for (const id of await this.ids()) { const p = own.has(id) ? null : loadPlugin(await this.storage.get('plg:' + id)); if (p) plugins.push(p); }
+      return { plugins: [...this.builtin, ...plugins], switches: await this.sw() };
     });
   }
+  /** Whether an id is one of the platform's own plugins. */
+  isBuiltin(id: unknown): boolean { return this.builtin.some((p) => p.id === id); }
   get(id: unknown): Promise<Plugin | null> {
-    const k = String(id || '');
+    const k = String(id || ''), b = this.builtin.find((p) => p.id === k);
+    if (b) return Promise.resolve(b);
     return this.run(async () => ((await this.ids()).includes(k) ? loadPlugin(await this.storage.get('plg:' + k)) : null));
   }
   /**
@@ -335,6 +342,7 @@ export class PluginStore {
    * for entries it still has). Past MAX_PLUGINS a new one is refused.
    */
   save(p: Plugin): Promise<Plugin | Fail> {
+    if (this.isBuiltin(p.id) || p.source === 'builtin') return Promise.resolve({ code: 'bad', error: `"${p.id}" is one of the platform's own plugins.` } as Fail);
     return this.run(async () => {
       const ids = await this.ids();
       const old = ids.includes(p.id) ? loadPlugin(await this.storage.get('plg:' + p.id)) : null;
@@ -356,7 +364,7 @@ export class PluginStore {
     const k = String(id || '');
     return this.run(async () => {
       const ids = await this.ids();
-      if (!ids.includes(k)) return false;
+      if (!ids.includes(k) || this.isBuiltin(k)) return false;
       await this.storage.put('plgs', ids.filter((x) => x !== k));
       await this.storage.delete('plg:' + k);
       await this.storage.put('plg-on', (await this.sw()).filter((s) => s.plugin !== k));
@@ -366,7 +374,7 @@ export class PluginStore {
   /** Sets one switch. False when the plugin is not installed, or past MAX_SWITCHES. */
   setSwitch(s: Switch): Promise<boolean> {
     return this.run(async () => {
-      if (!(await this.ids()).includes(s.plugin)) return false;
+      if (!this.isBuiltin(s.plugin) && !(await this.ids()).includes(s.plugin)) return false;
       const next = setSwitch(await this.sw(), s);
       if (next.length > MAX_SWITCHES) return false;
       await this.storage.put('plg-on', next);

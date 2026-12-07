@@ -146,3 +146,31 @@ update.
 Code: `src/acp-plugin-proposals.ts` (the rules), `src/acp.ts` (`plugin_check`, `plugin_propose`, `plugin_status`, the
 `proposal` page op), `acp-bridge/plugins.mjs` (`readDraft`, `folderHash`), `acp-bridge/team.mjs` (the tools and
 `pluginReport`), `web/src/workbench/plugins.tsx` (`ProposalCard`).
+
+## Platform plugins (phase 5)
+
+Built-in workbench features are moving into plugins the platform ships, written in the same manifest format a
+developer uses, so each is both the feature and a working example. They live in the repo at
+`plugins/<id>/hearthcade-plugin.json` and go into the Worker with its build (`src/acp-builtin-plugins.ts`), through the
+same `cleanManifest`.
+
+- Every account has them, listed first, marked "Official", not stored and not counted among the 30 plugins or the 12
+  switched on per folder.
+- On by default. The creator switches a whole plugin or one entry off for the account, a folder or a member, with the
+  usual switches. They cannot be removed: the hub refuses `uninstall` for them.
+- Data only: a test asserts they ask for no address and nothing that runs on a computer.
+- The id prefix `hearthcade-` is theirs: a manifest from a page, a computer or an agent that uses it is refused.
+- Their text comes in all six of the site's languages. Any plugin may do the same: a text is
+  `{ "en", "zh", "zh-TW", "ja", "ko", "es" }`, any of them optional; 繁體中文 falls back on 简体, the rest on English.
+- The plugin panel offers "Download the manifest" for each: change the id and it is the start of your own.
+
+| Plugin | Brings | Since |
+|---|---|---|
+| [`hearthcade-studio`](../plugins/hearthcade-studio/hearthcade-plugin.json) | The 8 studio roles (`roles`): producer (`"lead": true`, offered only for a team's lead), gameplay programmer, artist, game designer, sound designer, writer, and a tester and a code reviewer who start read-only | 5a |
+
+A role may say `"lead": true`: it is offered only for the lead, and a recruit row cannot name it.
+
+Teams, templates and recruit proposals saved before 5a name a platform role by its bare id (`artist`); the hub reads
+it as `hearthcade-studio.artist` (`presetKey` in `src/acp-plugin-core.ts`), and bridges that still send bare ids keep
+working. A lead's recruit row may name any role switched on in the folder, by key. Switching `hearthcade-studio` off
+takes its roles out of the role editor; a member keeps the name, description and read-only switch it already has.

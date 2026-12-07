@@ -6,10 +6,11 @@
 // command, an agent command, a hook script) is shown by name as "install on your computer": a page never makes a
 // computer run anything, and the hub keeps no command.
 import { useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
-import { locale, t, useApp } from '../lib';
+import { getLang, locale, t, useApp } from '../lib';
 import { Badge, Button, Code, Notice, Switch } from '../ui';
 import BRIDGE_PKG from '../../../acp-bridge/package.json';
 import DIRECTORY from '../../../plugins/directory.json';
+import STUDIO_MANIFEST from '../../../plugins/hearthcade-studio/hearthcade-plugin.json';
 import { useWorkbench, checkPlugin, decideProposal, installPlugin, switchPlugin, uninstallPlugin, type PluginProposal, usePluginContributions, usePlugins, type BridgeState, type ManifestDiff, type Plugin, type PluginCheck } from './store';
 import { cleanCard, isOn, templateEntry, txt as txtOf, type Card as PluginCardData, type Contributions, type Permission, type Txt } from '../../../src/acp-plugin-core';
 import { FileOpen } from './files';
@@ -18,9 +19,22 @@ import type { ToolCall } from './store';
 /** The kind a plugin file carries (src/acp-plugins.ts PLUGIN_KIND). */
 const KIND = 'hearthcade-plugin';
 const MAX_FILE = 256 * 1024;
-const zh = () => locale().toLowerCase().startsWith('zh');
 /** A plugin's text in the creator's language. */
-export const tx = (x: Txt | null | undefined) => txtOf(x, zh() ? 'zh' : 'en');
+export const tx = (x: Txt | null | undefined) => txtOf(x, getLang());
+
+/** The platform's own plugins (src/acp-builtin-plugins.ts): their files as in the repo, for "Download the manifest",
+ *  and what each is for in the creator's language (a manifest's description has one language). */
+const BUILTIN_FILES: Record<string, unknown> = { 'hearthcade-studio': STUDIO_MANIFEST };
+const BUILTIN_TEXT = (): Record<string, string> => ({
+  'hearthcade-studio': t('The roles of a small game studio to start a member from: a producer for the lead, and a programmer, artist, game designer, sound designer, writer, tester and code reviewer.', '小型游戏工作室的角色，成员可以从中选一个作为起点：给主导的制作人，以及玩法程序、美术、数值策划、音效、文案、测试和代码审查。'),
+});
+function downloadManifest(id: string) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(BUILTIN_FILES[id], null, 2) + '\n'], { type: 'application/json' }));
+  a.download = 'hearthcade-plugin.json';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
 
 /** Each permission as the one sentence the creator reads before installing. */
 export const PERMISSION_TEXT = (): Record<Permission, string> => ({
@@ -152,7 +166,7 @@ export function PluginManager({ place, folder, member, b }: { place: string | nu
 
       <section className="stack">
         <h3 className="wb-set-h">{t('Installed', '已安装')}</h3>
-        {known && !plugins.length && <p className="dim fs-sm">{t('No plugins yet.', '还没有插件。')}</p>}
+        {known && !plugins.some((p) => p.source !== 'builtin') && <p className="dim fs-sm">{t('No plugins yet.', '还没有插件。')}</p>}
         {plugins.map((p) => {
           const acct = isOn(switches, p.id, null, null), here = place ? isOn(switches, p.id, null, place) : acct;
           const rows = rowsOf(p), expanded = open === p.id;
@@ -161,25 +175,27 @@ export function PluginManager({ place, folder, member, b }: { place: string | nu
             <div key={p.id} className="surface-sub wb-plg-item">
               <div className="wb-plg-line">
                 <div className="wb-plg-title">
-                  <b className="clip">{p.name}</b>
+                  <span className="row s"><b className="clip">{p.name}</b>{p.source === 'builtin' && <Badge tone="neutral">{t('Official', '官方')}</Badge>}</span>
                   <small className="dim">{[p.version, p.author, p.source === 'agent' && p.by ? t('written by {who}', '由 {who} 编写', { who: p.by }) : ''].filter(Boolean).join(' · ')}</small>
                 </div>
                 <Switch checked={acct} disabled={busy === `${p.id}|null|null`} onChange={(e) => void flip(p.id, null, null, e.target.checked)} aria-label={t('{name} on for the account', '{name} 对账户启用', { name: p.name })} title={t('On for every folder of this account', '对这个账户的所有文件夹启用')} />
               </div>
-              {p.description && <p className="dim fs-sm">{p.description}</p>}
+              {(p.source === 'builtin' ? BUILTIN_TEXT()[p.id] || p.description : p.description) && <p className="dim fs-sm">{p.source === 'builtin' ? BUILTIN_TEXT()[p.id] || p.description : p.description}</p>}
               {place && (
                 <label className="wb-plg-line fs-sm"><span className="grow">{t('On in {folder}', '在 {folder} 中启用', { folder })}</span><Switch checked={here} disabled={busy === `${p.id}|null|${place}`} onChange={(e) => void flip(p.id, null, place, e.target.checked)} /></label>
               )}
               <div className="wb-plg-line wb-plg-acts">
                 <Button size="sm" variant="ghost" onClick={() => setOpen(expanded ? null : p.id)} aria-expanded={expanded}>{expanded ? t('Hide what it brings', '收起内容') : t('What it brings ({n})', '包含的内容（{n}）', { n: rows.length })}</Button>
                 <span className="grow" />
-                {p.source === 'local' ? null
+                {p.source === 'builtin' ? BUILTIN_FILES[p.id] ? <Button size="sm" variant="ghost" onClick={() => downloadManifest(p.id)} title={t('Its file, to start your own plugin from: change the id first.', '它的清单文件，可以作为你自己插件的起点：先改掉 id。')}>{t('Download the manifest', '下载清单')}</Button> : null
+                : p.source === 'local' ? null
                 : confirmDel === p.id ? <>
                   <span className="fs-sm">{t('Remove it?', '移除它？')}</span>
                   <Button size="sm" variant="danger" onClick={() => void remove(p)} disabled={busy === 'rm:' + p.id}>{t('Remove', '移除')}</Button>
                   <Button size="sm" variant="ghost" onClick={() => setConfirmDel(null)}>{t('Cancel', '取消')}</Button>
                 </> : <Button size="sm" variant="ghost" onClick={() => setConfirmDel(p.id)}>{t('Remove', '移除')}</Button>}
               </div>
+              {p.source === 'builtin' && <small className="dim">{t('Comes with HearthCade: switch it off where you do not want it. It cannot be removed.', '随 HearthCade 提供：在不需要的地方关闭即可，不能移除。')}</small>}
               {p.source === 'local' && <small className="dim">{t('Installed on a computer: remove it there with "plugin remove {id}", or switch it off here.', '安装在电脑上：请在那台电脑上用“plugin remove {id}”移除，或在这里关闭。', { id: p.id })}</small>}
               {expanded && (
                 <div className="wb-plg-entries">
@@ -303,10 +319,22 @@ export function fillCommand(prompt: string, selection: string): { text: string; 
   return { text, caret: m ? [m.index, m.index + m[0].length] : null };
 }
 
-/** The plugin roles switched on in a folder, as the role editor's presets. */
-export function usePluginRoles(place: string | null) {
-  const c = usePluginContributions(place);
-  return c.roles.map((r) => ({ id: r.key, name: tx(r.name), role: tx(r.role), readonly: r.readonly, scope: r.scope, from: r.pluginName }));
+/** A role to start a member from, as the role editor offers it. `lead`: offered only for the lead. `from`: the plugin's
+ *  name, said beside a role that is not the platform's own. */
+export interface Preset { id: string; name: string; role: string; lead?: boolean; readonly?: boolean; scope?: string[]; from?: string }
+/** The plugin roles switched on in a folder, as the role editor's presets: the platform's (hearthcade-studio) first. */
+export function usePluginRoles(place: string | null): Preset[] {
+  const c = usePluginContributions(place), { plugins } = usePlugins();
+  const official = new Set(plugins.filter((p) => p.source === 'builtin').map((p) => p.id));
+  return c.roles.map((r) => ({ id: r.key, name: tx(r.name), role: tx(r.role), ...(r.lead ? { lead: true } : {}), readonly: r.readonly, scope: r.scope, ...(official.has(r.plugin) ? {} : { from: r.pluginName }) }));
+}
+/** A role's name by its key, from any installed plugin (on here or not): for a recruit row that names one. */
+export function usePresetName(): (key: string) => string {
+  const { plugins } = usePlugins();
+  return (key: string) => {
+    const dot = key.indexOf('.'), p = plugins.find((x) => x.id === key.slice(0, dot));
+    return tx(p?.contributes.roles.find((r) => r.id === key.slice(dot + 1))?.name);
+  };
 }
 
 // ----- cards (phase 3) --------------------------------------------------------------------------------------------------

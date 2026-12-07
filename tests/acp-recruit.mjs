@@ -4,6 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { register } from 'node:module';
+import { readFileSync } from 'node:fs';
 const shim = 'data:text/javascript,' + encodeURIComponent('export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint {}');
 register('data:text/javascript,' + encodeURIComponent(`import { readFile } from 'node:fs/promises';
 export async function resolve(s, c, n) { return s === 'cloudflare:workers' ? { url: ${JSON.stringify(shim)}, shortCircuit: true } : n(s, c); }
@@ -17,7 +18,10 @@ const { AcpHub } = await import('../src/acp.ts');
 const NOW = 1_700_000_000_000;
 const live = (key, extra = {}) => ({ bridge: 'b-' + key, key, agent: key, agentId: key.replace(/#\d$/, ''), caps: [], team: true, at: extra.at ?? 0, ...extra });
 const AGENTS = new Map([['codex-acp', 'Codex'], ['gemini', 'Gemini CLI'], ['claude-acp', 'Claude Agent'], ['qwen-code', 'Qwen Code']]);
-const ctx = (accountAgents = 1) => ({ agents: AGENTS, accountAgents });
+/** The roles on in the folder: the platform's (plugins/hearthcade-studio), as the hub passes them. */
+const STUDIO = JSON.parse(readFileSync(new URL('../plugins/hearthcade-studio/hearthcade-plugin.json', import.meta.url), 'utf8'));
+const ROLES = STUDIO.contributes.roles.map((r) => ({ key: 'hearthcade-studio.' + r.id, readonly: r.readonly === true, ...(r.lead ? { lead: true } : {}) }));
+const ctx = (accountAgents = 1) => ({ agents: AGENTS, accountAgents, roles: ROLES });
 function solo() {
   const team = T.newTeam(), l = [live('claude-acp')];
   T.join(team, l, NOW);
@@ -55,8 +59,8 @@ test('a proposal: only the ready lead, registry agents only, each row checked, t
   ] }, ctx(), NOW);
   assert.equal(r.status, 'proposed'); assert.equal(r.id.startsWith('rc'), true);
   assert.deepEqual(r.rows.map((x) => [x.id, x.kind, x.agentId, x.agent, x.preset, x.readonly, x.state]), [
-    ['r1', 'start', 'gemini', 'Gemini CLI', 'artist', false, 'pending'],
-    ['r2', 'start', 'codex-acp', 'Codex', 'tester', true, 'pending'],
+    ['r1', 'start', 'gemini', 'Gemini CLI', 'hearthcade-studio.artist', false, 'pending'],
+    ['r2', 'start', 'codex-acp', 'Codex', 'hearthcade-studio.tester', true, 'pending'],
     ['r3', 'start', 'qwen-code', 'Qwen Code', '', false, 'pending'],
   ]);
   assert.deepEqual(r.rows[0].scope, ['assets/art']);
@@ -126,7 +130,7 @@ test('deciding: the rows kept, roles for members here written at once, run numbe
   l = [...l, live('gemini', { at: NOW + 50, child: true, ready: false })];
   T.join(team, l, NOW + 50);
   assert.equal(R.recruitLive(team, l, NOW + 60), true);
-  assert.equal(first.key, 'gemini'); assert.equal(team.members.gemini.name, 'Art'); assert.equal(team.members.gemini.preset, 'artist');
+  assert.equal(first.key, 'gemini'); assert.equal(team.members.gemini.name, 'Art'); assert.equal(team.members.gemini.preset, 'hearthcade-studio.artist');
   assert.equal(first.state, 'starting', 'joined once it has started');
   l = l.map((x) => (x.key === 'gemini' ? { ...x, ready: true } : x));
   R.recruitLive(team, l, NOW + 70);
@@ -310,7 +314,7 @@ test('the hub: a lead proposes; a bridge cannot decide; nothing launches until a
   const art = socket({ kind: 'bridge', id: 'b-art', uid: 'u1', link: 'acl_1', at: Date.now(), seen: Date.now(), accepted: true, caps: [], meta: meta('gemini', { child: true, ready: false }) });
   await h.syncTeams([place]);
   const team = h.teamCache.get(place);
-  assert.equal(team.members.gemini.name, 'Art'); assert.equal(team.members.gemini.preset, 'artist');
+  assert.equal(team.members.gemini.name, 'Art'); assert.equal(team.members.gemini.preset, 'hearthcade-studio.artist');
   assert.equal(launches().length, 1, 'the next waits for this one to start');
   art.att.meta.ready = true;
   await h.syncTeams([place]);

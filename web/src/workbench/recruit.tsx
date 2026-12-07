@@ -7,7 +7,8 @@ import { t } from '../lib';
 import { Badge, Button, Notice } from '../ui';
 import { AgentMark } from '../pages/Workbench';
 import { recruitDecide, recruitDecline, recruitIntent, recruitRetry, recruitSkip, recruitStop, type BridgeState, type Recruit, type RecruitRow, type RecruitSource, type Team, type TeamMember } from './store';
-import { PRESETS, memberName } from './team';
+import { memberName } from './team';
+import { usePresetName } from './plugins';
 
 /** The connector version that has the lead's recruiting tools (team_candidates, team_recruit). */
 export const RECRUIT_VERSION = '2.5.0';
@@ -158,7 +159,6 @@ const AVAIL = (): Record<string, [string, 'good' | 'neutral' | 'warn']> => ({
   installed: [t('Installed', '已安装'), 'neutral'],
   download: [t('Downloads and signs in on first start', '首次启动需下载并登录'), 'warn'],
 });
-const presetName = (id: string) => PRESETS().find((p) => p.id === id)?.name || '';
 const mb = (n: number) => `${Math.max(1, Math.round(n / 1048576))} MB`;
 function rowState(r: RecruitRow): { label: string; tone: 'good' | 'bad' | 'neutral' | 'accent' } {
   if (r.state === 'joined') return { label: r.kind === 'assign' ? t('Role set', '已改角色') : r.kind === 'restart' ? t('Restarted', '已重启') : r.kind === 'remove' ? t('Removed', '已移除') : t('Joined', '已加入'), tone: 'good' };
@@ -173,7 +173,7 @@ function Row({ r, team, picked, onPick, live, rid, open }: { r: RecruitRow; team
   const [more, setMore] = useState(false), [busy, setBusy] = useState(''), [err, setErr] = useState('');
   const act = async (what: string, f: () => Promise<unknown>) => { setBusy(what); setErr(''); try { await f(); } catch (e: any) { setErr(String(e?.message || e)); } finally { setBusy(''); } };
   const av = r.kind === 'start' && r.avail ? AVAIL()[r.avail] : null, st = onPick ? null : rowState(r);
-  const preset = presetName(r.preset), id = `rc-${rid}-${r.id}`;
+  const presetName = usePresetName(), preset = r.preset ? presetName(r.preset) : '', id = `rc-${rid}-${r.id}`;
   const member = r.key ? team.members.find((m) => m.key === r.key) : undefined;
   return (
     <div className={`wb-recruit-row surface-sub${onPick && !picked ? ' off' : ''}`}>

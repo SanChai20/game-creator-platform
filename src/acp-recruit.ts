@@ -9,6 +9,7 @@
 // conversation, a launch at a time, and the result goes back to the lead as news (acp-bridge/team.mjs recruit_report).
 import type { Fail, Live, Member, Team } from './acp-team';
 import { MAX_NAME, MAX_ROLE, MAX_SCOPE, OFFLINE_GRACE_MS, addDecision, canonicalAgent, cleanLine, cleanScopes, cleanText, configure, displayName, parseScopes, resolveMember, setMember } from './acp-team';
+import { presetKey } from './acp-plugin-core';
 
 export type RecruitStatus = 'proposed' | 'starting' | 'done' | 'declined' | 'withdrawn' | 'expired';
 export type RowKind = 'start' | 'assign' | 'restart' | 'remove';
@@ -21,10 +22,14 @@ export const SOURCES: readonly RecruitSource[] = ['welcome', 'composer', 'slash'
 export const PAGE_SOURCES: readonly RecruitSource[] = ['welcome', 'composer', 'slash', 'add_panel', 'side_list'];
 const AVAILS: readonly Avail[] = ['ready', 'installed', 'download'];
 
-/** The roles a member can start from (web/src/workbench/team.tsx PRESETS, the lead's "producer" aside). Testers and
- *  reviewers start read-only. */
-export const PRESET_IDS = ['programmer', 'artist', 'designer', 'sound', 'writer', 'tester', 'reviewer'] as const;
-const READONLY_PRESETS = new Set(['tester', 'reviewer']);
+/** A role a member can start from: a plugin role switched on in the team's folder (the platform's own,
+ *  hearthcade-studio, among them), by its key. `lead`: only the lead's (not for a recruit). */
+export interface RecruitRole { key: string; readonly: boolean; lead?: boolean }
+/** The preset a row names, as the key of a role on here (a bare platform id, "artist", is read as its key), or ''. */
+function presetOf(raw: unknown, roles: RecruitRole[]): RecruitRole | null {
+  const k = presetKey(String(raw ?? '').trim().slice(0, 90));
+  return roles.find((x) => x.key === k && !x.lead) || null;
+}
 
 export interface Was { name: string; role: string; preset: string; readonly: boolean; scope: string[] }
 export interface RecruitRow {
@@ -78,7 +83,7 @@ export const recruitQuiet = (team: Team, now: number) => !!team.recruitDeclinedA
 
 /** What the hub knows when a proposal comes in: the agents the registry lists (id → name), and how many agents the
  *  account has connected now (starters aside). */
-export interface RecruitContext { agents: Map<string, string>; accountAgents: number }
+export interface RecruitContext { agents: Map<string, string>; accountAgents: number; roles?: RecruitRole[] }
 
 /**
  * A proposal from the lead (team_recruit). Only the lead, connected and started, may propose; at most one proposal
@@ -125,8 +130,8 @@ export function proposeRecruit(team: Team, live: Live[], fromKey: string, args: 
     const name = cleanLine(r.name, MAX_NAME), role = cleanText(r.role, MAX_ROLE);
     if (!name) return fail('bad', `${at}: name is missing (what the creator will call it, up to ${MAX_NAME} characters).`);
     if (!role) return fail('bad', `${at}: role is missing (what it is responsible for, in the creator's language).`);
-    const preset = (PRESET_IDS as readonly string[]).includes(String(r.preset)) ? String(r.preset) : '';
-    const readonly = typeof r.readonly === 'boolean' ? r.readonly : READONLY_PRESETS.has(preset);
+    const pr = presetOf(r.preset, ctx.roles || []), preset = pr?.key || '';
+    const readonly = typeof r.readonly === 'boolean' ? r.readonly : !!pr?.readonly;
     const ws = r.write_scope === undefined || r.write_scope === null ? { scopes: [] as string[] } : parseScopes(r.write_scope);
     if ('error' in ws) return fail('bad', `${at}: write_scope: ${ws.error}`);
     const reason = cleanLine(r.reason, MAX_REASON);
@@ -477,13 +482,13 @@ export function cleanRecruit(raw: unknown): Recruit | null {
     if (!y || typeof y !== 'object' || typeof y.id !== 'string' || !ROW_KINDS.includes(y.kind) || !states.includes(y.state)) continue;
     const row: RecruitRow = {
       id: cleanLine(y.id, 4), kind: y.kind, agentId: cleanLine(y.agentId, 64), agent: cleanLine(y.agent, 60), name: cleanLine(y.name, MAX_NAME), role: cleanText(y.role, MAX_ROLE),
-      preset: (PRESET_IDS as readonly string[]).includes(y.preset) ? y.preset : '', readonly: y.readonly === true, scope: cleanScopes(y.scope).slice(0, MAX_SCOPE), reason: cleanLine(y.reason, MAX_REASON),
+      preset: typeof y.preset === 'string' ? presetKey(cleanLine(y.preset, 90)) : '', readonly: y.readonly === true, scope: cleanScopes(y.scope).slice(0, MAX_SCOPE), reason: cleanLine(y.reason, MAX_REASON),
       picked: y.picked !== false, state: y.state,
     };
     if (typeof y.key === 'string') row.key = y.key.slice(0, 80);
     if (typeof y.bridge === 'string') row.bridge = y.bridge.slice(0, 64);
     if (AVAILS.includes(y.avail as Avail)) row.avail = y.avail;
-    if (y.was && typeof y.was === 'object') row.was = { name: cleanLine(y.was.name, MAX_NAME), role: cleanText(y.was.role, MAX_ROLE), preset: cleanLine(y.was.preset, 90), readonly: y.was.readonly === true, scope: cleanScopes(y.was.scope) };
+    if (y.was && typeof y.was === 'object') row.was = { name: cleanLine(y.was.name, MAX_NAME), role: cleanText(y.was.role, MAX_ROLE), preset: presetKey(cleanLine(y.was.preset, 90)), readonly: y.was.readonly === true, scope: cleanScopes(y.was.scope) };
     for (const k of ['instance', 'startedAt', 'deadline', 'endedAt', 'bytes'] as const) { const v = num(y[k]); if (v !== undefined) row[k] = v; }
     if (y.total === null || Number.isFinite(y.total)) row.total = y.total ?? null;
     if (typeof y.error === 'string' && y.error) row.error = cleanLine(y.error, 300);

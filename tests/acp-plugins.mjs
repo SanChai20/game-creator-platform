@@ -16,6 +16,8 @@ const { AcpHub } = await import('../src/acp.ts');
 const B = await import('../acp-bridge/team.mjs');
 
 const NOW = 1_700_000_000_000;
+/** The plugins a test installed: every account also has the platform's own. */
+const own = (list) => list.filter((p) => p.source !== 'builtin');
 const SECRET = 'rm -rf / --no-preserve-root';
 /** The design document's example, with a command in every command-type entry. */
 const manifest = (over = {}) => ({
@@ -189,7 +191,7 @@ test('the hub: check, install, switch, board, apply a plugin template, briefing 
   r = await say({ type: 'plugin', op: 'install', rid: 'p3', manifest: manifest(), from: 'https://example.com/hearthcade-plugin.json' });
   assert.equal(r.ok, true);
   assert.equal(r.plugin.from, 'https://example.com/hearthcade-plugin.json');
-  assert.deepEqual(view.sent.find((x) => x.type === 'plugins').plugins.map((x) => x.id), ['pixel-studio'], 'every page hears the list');
+  assert.deepEqual(view.sent.find((x) => x.type === 'plugins').plugins.map((x) => x.id), ['hearthcade-studio', 'pixel-studio'], 'every page hears the list');
   // the agents of the folder hear the briefing with their team state, and nothing else of the plugin
   const lead = b1.sent.filter((x) => x.type === 'team_state').at(-1);
   assert.equal(lead.guidance[0].text, 'Keep every sprite on the 32 px grid.');
@@ -227,7 +229,7 @@ test('the hub: check, install, switch, board, apply a plugin template, briefing 
   assert.equal(r.ok, false);
   r = await say({ type: 'plugin', op: 'uninstall', rid: 'p9', plugin: 'pixel-studio' });
   assert.equal(r.ok, true);
-  assert.deepEqual(view.sent.find((x) => x.type === 'plugins').plugins, []);
+  assert.deepEqual(own(view.sent.find((x) => x.type === 'plugins').plugins), []);
   assert.equal((await say({ type: 'plugin', op: 'uninstall', rid: 'p10', plugin: 'pixel-studio' })).ok, false);
   // a page that names a plugin op the relay does not know is not passed to any bridge
   b1.sent.length = 0;
@@ -349,7 +351,7 @@ test('the hub: a computer\'s plugins are added from its report, without any comm
   lp.install(dir, m); lp.trust('pixel-studio', ['mcpServers sprite-tools']);
   await h.webSocketMessage(b1, JSON.stringify({ type: 'plugins_local', plugins: lp.report() }));
   assert.ok(![...st.data.values()].some((v) => JSON.stringify(v).includes('sprite.mjs')), 'the hub keeps no command');
-  const listed = view.sent.filter((x) => x.type === 'plugins').at(-1).plugins;
+  const listed = own(view.sent.filter((x) => x.type === 'plugins').at(-1).plugins);
   assert.equal(listed[0].source, 'local');
   assert.deepEqual(view.sent.filter((x) => x.type === 'bridges').at(-1).bridges[0].plugins, [{ id: 'pixel-studio', entries: ['mcpServers sprite-tools'] }]);
   b1.sent.length = 0;
@@ -569,7 +571,7 @@ test('the hub: an agent proposes, only a page installs it, on in that folder onl
   assert.equal((await op(b2, 'plugin_propose', { manifest: m, note: 'again', hash: 'b'.repeat(64), files: [] })).ok, false, 'one waiting per agent');
   const listed = view.sent.filter((x) => x.type === 'plugins').at(-1);
   assert.equal(listed.proposals[0].status, 'pending'); assert.equal(listed.proposals[0].byName, 'Codex');
-  assert.deepEqual(listed.plugins, [], 'nothing installed yet');
+  assert.deepEqual(own(listed.plugins), [], 'nothing installed yet');
   // a bridge cannot decide, however it asks
   await h.webSocketMessage(b2, JSON.stringify({ type: 'plugin', op: 'proposal', rid: 'x', id, decision: 'approve' }));
   await h.webSocketMessage(b1, JSON.stringify({ type: 'team', op: 'proposal', id: 'c2', args: { id, decision: 'approve' } }));
@@ -579,7 +581,7 @@ test('the hub: an agent proposes, only a page installs it, on in that folder onl
   await h.webSocketMessage(view, JSON.stringify({ type: 'plugin', op: 'proposal', rid: 'p1', id, decision: 'approve', drop: ['commands slice', 'mcpServers sprite-tools', 'agents pixel-agent', 'hooks sprite-lint'], comment: 'Nice' }));
   assert.equal(view.sent.find((x) => x.type === 'plugin_reply').ok, true);
   const after = view.sent.filter((x) => x.type === 'plugins').at(-1);
-  assert.equal(after.plugins[0].source, 'agent'); assert.equal(after.plugins[0].by, 'Codex');
+  assert.equal(after.plugins[1].source, 'agent'); assert.equal(after.plugins[1].by, 'Codex');
   assert.equal(P.isOn(after.switches, 'farm-kit', null, null), false, 'not on for the account');
   assert.equal(P.isOn(after.switches, 'farm-kit', null, farm), true, 'on in its folder');
   assert.equal(P.isOn(after.switches, 'farm-kit', 'commands slice', farm), false, 'what the creator left out is off');
@@ -649,7 +651,7 @@ test('the hub, step B: commands are confirmed on the card, installed only by the
   assert.deepEqual(ask, { type: 'plugin_install', proposal: r.proposal.id, plugin: 'pixel-studio', hash });
   assert.ok(!b1.sent.some((x) => x.type === 'plugin_install') && !other.sent.some((x) => x.type === 'plugin_install'), 'only the computer it was written on');
   for (const b of [b1, b2, other]) for (const x of b.sent) assert.ok(!JSON.stringify(x).includes(SECRET), `no command reaches a bridge (${x.type})`);
-  assert.deepEqual(view.sent.filter((x) => x.type === 'plugins').at(-1).plugins, [], 'not installed until the computer says so');
+  assert.deepEqual(own(view.sent.filter((x) => x.type === 'plugins').at(-1).plugins), [], 'not installed until the computer says so');
   // another bridge cannot say it for it
   await h.webSocketMessage(b1, JSON.stringify({ type: 'plugin_installed', proposal: r.proposal.id, ok: true }));
   assert.equal((await op(b2, 'plugin_status', {})).proposals[0].status, 'installing');
@@ -664,4 +666,85 @@ test('the hub, step B: commands are confirmed on the card, installed only by the
   await h.webSocketMessage(view, JSON.stringify({ type: 'plugin', op: 'uninstall', rid: 'p2', plugin: 'pixel-studio' }));
   assert.deepEqual(b1.sent.find((x) => x.type === 'plugin_confirmed').list, []);
   await h.purge();
+});
+
+// ----- phase 5a: the platform's own plugins -------------------------------------------------------------------------
+test('5a: the platform plugins pass the same check, bring data only, and take a prefix no one else may', async () => {
+  const { BUILTIN_MANIFESTS, BUILTIN_PLUGINS } = await import('../src/acp-builtin-plugins.ts');
+  assert.ok(BUILTIN_PLUGINS.length >= 1 && BUILTIN_PLUGINS.length === Object.keys(BUILTIN_MANIFESTS).length, 'every manifest passes');
+  for (const [id, m] of Object.entries(BUILTIN_MANIFESTS)) {
+    const r = P.cleanManifest(m, { source: 'builtin' });
+    assert.ok(!('error' in r), id);
+    assert.deepEqual(r.notes, [], `${id}: nothing ignored or dropped`);
+    assert.ok(id.startsWith(P.BUILTIN_PREFIX));
+    assert.equal(r.plugin.source, 'builtin');
+    assert.deepEqual(r.plugin.permissions.filter((p) => p !== 'briefing'), [], `${id}: no address, no computer`);
+    assert.deepEqual(r.plugin.pending, [], `${id}: nothing that runs or reaches anything`);
+    // every text in all six languages
+    const texts = [...r.plugin.contributes.roles.flatMap((x) => [x.name, x.role]), ...r.plugin.contributes.boardTemplates.map((x) => x.name), ...r.plugin.contributes.commands.flatMap((x) => [x.title, x.description].filter(Boolean)), ...(r.plugin.contributes.briefing ? [r.plugin.contributes.briefing.text] : [])];
+    for (const x of texts) assert.deepEqual(Object.keys(x).sort(), [...P.TXT_LANGS].sort(), `${id}: ${x.en}`);
+  }
+  // no one else takes the prefix: not from a page, a computer or an agent
+  for (const source of ['web', 'local', undefined]) assert.match(P.cleanManifest({ ...manifest(), id: 'hearthcade-studio' }, { source }).error, /keeps for itself/);
+  assert.match(P.cleanManifest({ ...manifest(), id: 'hearthcade-tools' }).error, /keeps for itself/);
+});
+
+test('5a snapshot: with hearthcade-studio on, the roles and their text in all six languages are what the page had before', async () => {
+  const { BUILTIN_PLUGINS } = await import('../src/acp-builtin-plugins.ts');
+  const before = JSON.parse(readFileSync(new URL('./fixtures/studio-roles-before.json', import.meta.url), 'utf8'));
+  const c = P.contributionsFor(BUILTIN_PLUGINS, [], 'L|/g');
+  for (const lang of P.TXT_LANGS) {
+    const now = c.roles.map((r) => ({ id: r.key.replace('hearthcade-studio.', ''), lead: !!r.lead, readonly: r.readonly, name: P.txt(r.name, lang), role: P.txt(r.role, lang) }));
+    assert.deepEqual(now, before[lang], lang);
+  }
+  // the producer only for the lead: what a member is offered is the seven others, in the same order
+  assert.deepEqual(c.roles.filter((r) => !r.lead).map((r) => r.id), before.en.filter((r) => !r.lead).map((r) => r.id));
+});
+
+test('5a: old bare preset ids read as the platform role, in teams, templates and recruit proposals', async () => {
+  const { cleanTemplate } = await import('../src/acp-templates.ts');
+  const { cleanRecruit } = await import('../src/acp-recruit.ts');
+  for (const id of ['producer', 'programmer', 'artist', 'designer', 'sound', 'writer', 'tester', 'reviewer']) assert.equal(P.presetKey(id), 'hearthcade-studio.' + id);
+  assert.equal(P.presetKey('pixel-studio.pixel-artist'), 'pixel-studio.pixel-artist');
+  assert.equal(P.presetKey(''), '');
+  const team = T.loadTeam({ v: 2, lead: 'a', order: ['a', 'b'], members: { a: { name: 'P', role: 'r', preset: 'producer', scope: [], joinedAt: 1 }, b: { name: 'Q', role: 'r', preset: 'tester', scope: [], joinedAt: 1, readonly: true } } });
+  assert.equal(team.members.a.preset, 'hearthcade-studio.producer'); assert.equal(team.members.b.preset, 'hearthcade-studio.tester');
+  const tpl = cleanTemplate({ name: 'Old', lead: 'a', members: [{ key: 'a', name: 'P', role: 'r', preset: 'producer' }, { key: 'b', name: 'A', role: 'r', preset: 'artist' }] }, { id: 'tp1', now: 1 });
+  assert.deepEqual(tpl.members.map((m) => m.preset), ['hearthcade-studio.producer', 'hearthcade-studio.artist']);
+  const rc = cleanRecruit({ id: 'rc1', by: 'a', status: 'proposed', rows: [{ id: 'r1', kind: 'start', state: 'pending', name: 'A', role: 'r', preset: 'artist' }] });
+  assert.equal(rc.rows[0].preset, 'hearthcade-studio.artist');
+});
+
+test('5a, the hub: the platform plugin is every account\'s, first, outside the limits, switchable, never removed', async () => {
+  const st = memStorage(), sockets = [];
+  const ctx = { storage: st, getWebSockets: () => sockets.filter((w) => !w.closed), acceptWebSocket: (w) => sockets.push(w), waitUntil: () => {} };
+  const h = new AcpHub(ctx, { DB: { prepare: () => ({ bind: () => ({ first: async () => null, run: async () => {}, all: async () => ({ results: [] }) }) }) } });
+  const socket = (tag) => { const w = { sent: [], closed: null, att: structuredClone(tag), serializeAttachment(a) { this.att = structuredClone(a); }, deserializeAttachment() { return this.att; }, send(d) { this.sent.push(JSON.parse(d)); }, close(code) { this.closed ??= { code }; } }; sockets.push(w); return w; };
+  socket({ kind: 'bridge', id: 'b1', uid: 'u1', link: 'L', meta: { agent: 'Claude', agentId: 'claude-acp', cwd: '/g', os: 'linux', host: 'mac', team: true, ready: true }, at: Date.now(), seen: Date.now() });
+  const view = socket({ kind: 'view', id: 'v1', uid: 'u1', at: Date.now() });
+  const say = async (m) => { view.sent.length = 0; await h.webSocketMessage(view, JSON.stringify(m)); return view.sent.find((x) => x.type === 'plugin_reply'); };
+  let r = await say({ type: 'plugin', op: 'list', rid: 'l' });
+  const first = view.sent.find((x) => x.type === 'plugins').plugins;
+  assert.deepEqual(first.map((p) => [p.id, p.source]), [['hearthcade-studio', 'builtin']]);
+  assert.ok(![...st.data.keys()].some((k) => k.startsWith('plg:')), 'not stored');
+  // never removed, by a page or by a manifest that takes its id
+  r = await say({ type: 'plugin', op: 'uninstall', rid: 'u', plugin: 'hearthcade-studio' });
+  assert.equal(r.ok, false); assert.match(r.error, /cannot be removed/);
+  r = await say({ type: 'plugin', op: 'install', rid: 'i', manifest: { ...manifest(), id: 'hearthcade-studio' } });
+  assert.equal(r.ok, false);
+  // 12 others on in the folder: the platform's still comes first and is not one of the 12
+  for (let i = 0; i < P.MAX_ENABLED_PER_PLACE; i++) assert.equal((await say({ type: 'plugin', op: 'install', rid: 'n' + i, manifest: { kind: 'hearthcade-plugin', v: 1, id: 'p' + i, name: 'P' + i, version: '1.0.0', contributes: { roles: [{ id: 'r', name: 'R', role: 'Does.' }] } } })).ok, true);
+  const c = await h.contributions('L|/g');
+  assert.equal(c.roles.filter((x) => x.plugin === 'hearthcade-studio').length, 8);
+  assert.equal(c.roles.filter((x) => x.plugin !== 'hearthcade-studio').length, P.MAX_ENABLED_PER_PLACE);
+  assert.equal(c.roles[0].key, 'hearthcade-studio.producer');
+  // switched off in the folder: its roles are gone there, a member's own text stays
+  r = await say({ type: 'plugin', op: 'switch', rid: 's', plugin: 'hearthcade-studio', entry: null, place: 'L|/g', on: false });
+  assert.equal(r.ok, true);
+  assert.equal((await h.contributions('L|/g')).roles.some((x) => x.plugin === 'hearthcade-studio'), false);
+  assert.equal((await h.contributions(null)).roles.filter((x) => x.plugin === 'hearthcade-studio').length, 8, 'still on elsewhere');
+  // one role off for the account
+  r = await say({ type: 'plugin', op: 'switch', rid: 's2', plugin: 'hearthcade-studio', entry: 'roles reviewer', place: null, on: false });
+  assert.equal(r.ok, true);
+  assert.equal((await h.contributions(null)).roles.some((x) => x.key === 'hearthcade-studio.reviewer'), false);
 });

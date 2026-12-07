@@ -10,10 +10,14 @@ export type Permission = typeof PERMISSIONS[number];
 const ID = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
 const isObj = (x: unknown): x is Record<string, any> => !!x && typeof x === 'object' && !Array.isArray(x);
 
-/** Text in the creator's languages: either may be missing, never both. */
-export interface Txt { en?: string; zh?: string }
+/** Text in the creator's languages: any may be missing, never all. English and 简体中文 are the two every plugin writes
+ *  in; a plugin may add the site's other languages (zh-TW, ja, ko, es), as the platform's own plugins do. */
+export const TXT_LANGS = ['en', 'zh', 'zh-TW', 'ja', 'ko', 'es'] as const;
+export type TxtLang = typeof TXT_LANGS[number];
+export type Txt = Partial<Record<TxtLang, string>>;
 
-export interface PluginRole { id: string; name: Txt; role: Txt; readonly: boolean; scope: string[]; mcp: string[] }
+/** `lead`: offered only for a team's lead (the platform's producer). */
+export interface PluginRole { id: string; name: Txt; role: Txt; readonly: boolean; scope: string[]; mcp: string[]; lead?: boolean }
 export interface PluginBoard { id: string; name: Txt; goal: string; contracts: { key: string; value: string }[]; criteria: string[] }
 export interface PluginLimits { id: string; name: Txt; limits: Limits }
 export interface PluginCommand { id: string; title: Txt; description: Txt | null; prompt: string }
@@ -46,16 +50,31 @@ export interface PluginContributes {
 export interface Plugin {
   v: 1; id: string; name: string; description: string; version: string; author: string; homepage: string;
   bridge: string | null; permissions: Permission[]; contributes: PluginContributes; pending: PendingEntry[];
-  /** Where it was installed from: the page (a file or a link), a computer's terminal, or an agent's proposal. */
-  source: 'web' | 'local' | 'agent'; from: string; installedAt: number; updatedAt: number;
+  /** Where it was installed from: the page (a file or a link), a computer's terminal, or an agent's proposal; or
+   *  "builtin", a platform plugin (plugins/<id>/ in the repo) every account has, which can be switched off, not removed. */
+  source: 'web' | 'local' | 'agent' | 'builtin'; from: string; installedAt: number; updatedAt: number;
   /** The agent that wrote it (source "agent"). */
   by?: string;
 }
 /** What cleanManifest found that the creator should know before installing: keys it ignored, entries it dropped. */
 export interface Checked { plugin: Plugin; notes: string[] }
 
-/** The text for a language, falling back on the other. */
-export const txt = (x: Txt | null | undefined, lang: 'en' | 'zh' = 'en') => (x ? (lang === 'zh' ? x.zh || x.en : x.en || x.zh) || '' : '');
+/** The text for a language: its own, else 繁體中文 falls back on 简体, else English, else 简体中文. */
+export const txt = (x: Txt | null | undefined, lang: TxtLang = 'en') => (x ? (lang === 'zh' ? x.zh || x.en : x[lang] || (lang === 'zh-TW' ? x.zh : '') || x.en || x.zh) || '' : '');
+
+/** The prefix of the platform's own plugins: a plugin from anywhere else cannot take it. */
+export const BUILTIN_PREFIX = 'hearthcade-';
+export const isBuiltin = (p: Pick<Plugin, 'source'>) => p.source === 'builtin';
+/** The platform's roles, from before they became the hearthcade-studio plugin: teams, templates and recruit proposals
+ *  saved then keep the bare id ("artist"), read as the plugin role's key. */
+export const STUDIO = 'hearthcade-studio';
+const LEGACY_PRESETS = new Set(['producer', 'programmer', 'artist', 'designer', 'sound', 'writer', 'tester', 'reviewer']);
+export const presetKey = (id: string) => (LEGACY_PRESETS.has(id) ? `${STUDIO}.${id}` : id);
+/** The plugins switched on in a place, in install order: the platform's own, then up to MAX_ENABLED_PER_PLACE others. */
+export function enabledHere(plugins: Plugin[], switches: Switch[], place: string | null, member: string | null = null): Plugin[] {
+  const on = plugins.filter((p) => isOn(switches, p.id, null, place, member));
+  return [...on.filter(isBuiltin), ...on.filter((p) => !isBuiltin(p)).slice(0, MAX_ENABLED_PER_PLACE)];
+}
 
 
 // ----- updates ---
@@ -123,7 +142,7 @@ export function setSwitch(switches: Switch[], s: Switch): Switch[] {
  */
 export function agentPlugins(plugins: Plugin[], switches: Switch[], place: string, member: string | null, preset = ''): { off: string[]; remote: { plugin: string; name: string; url: string; type: 'http' | 'sse'; headers: string[] }[] } {
   const off: string[] = [], remote: { plugin: string; name: string; url: string; type: 'http' | 'sse'; headers: string[] }[] = [];
-  const on = new Set(plugins.filter((p) => isOn(switches, p.id, null, place, member)).slice(0, MAX_ENABLED_PER_PLACE).map((p) => p.id));
+  const on = new Set(enabledHere(plugins, switches, place, member).map((p) => p.id));
   for (const p of plugins) {
     const byRole = new Set(p.contributes.roles.flatMap((r) => r.mcp));
     const mine = new Set(p.contributes.roles.filter((r) => preset === `${p.id}.${r.id}`).flatMap((r) => r.mcp));
@@ -151,12 +170,12 @@ export interface Contributions {
 }
 /**
  * What the plugins switched on in a place bring there (place null: on the account as a whole). Plugins in install
- * order; past MAX_ENABLED_PER_PLACE, the later ones are left out. Each entry carries its key, `<plugin id>.<entry id>`,
+ * order, the platform's own first; past MAX_ENABLED_PER_PLACE, the later ones are left out (the platform's do not count). Each entry carries its key, `<plugin id>.<entry id>`,
  * which is how the rest of the workbench refers to it (a member's preset is the key of the role it started from).
  */
 export function contributionsFor(plugins: Plugin[], switches: Switch[], place: string | null): Contributions {
   const out: Contributions = { roles: [], teamTemplates: [], boardTemplates: [], limitPresets: [], commands: [], briefing: [], cards: [], themes: [] };
-  const on = plugins.filter((p) => isOn(switches, p.id, null, place)).slice(0, MAX_ENABLED_PER_PLACE);
+  const on = enabledHere(plugins, switches, place);
   for (const p of on) {
     const tag = <T extends object>(x: T, eid: string): From<T> => ({ ...x, plugin: p.id, pluginName: p.name, key: `${p.id}.${eid}` });
     const c = p.contributes;

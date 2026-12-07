@@ -1207,7 +1207,7 @@ test('read-only members (2.1.0): set and cleared from the console, shown in the 
   // a round trip through storage, as the hub saves and loads it
   const back = T.loadTeam(JSON.parse(JSON.stringify(team)));
   assert.equal(back.members.codex.readonly, true);
-  assert.equal(back.members.codex.preset, 'tester');
+  assert.equal(back.members.codex.preset, 'hearthcade-studio.tester', 'an old bare id reads as the platform role');
   assert.equal(back.members.gemini.readonly, undefined, 'others stay as they were');
   // a change that does not mention it leaves it; a value that is not true or false is ignored
   T.configure(team, l, { op: 'member', member: 'codex', role: 'Tests the game' }, NOW);
