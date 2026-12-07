@@ -36,8 +36,12 @@ export interface McpServer { name: string; kind: 'http' | 'sse' | 'stdio'; on: b
   auth?: 'oauth'; signedIn?: boolean }
 /** The MCP servers kept on an agent's computer (bridge 2.4.0): the file, this agent's name in it, and what it gets. */
 export interface McpView { file: string; agent: string; servers: McpServer[]; problems: string[]; can: { http?: boolean; sse?: boolean } }
+/** An extension module of a plugin running on an agent's computer (acp-bridge/extensions.mjs; bridge 2.19.0). */
+export interface ExtensionInfo { plugin: string; pluginName: string; name: string; status: 'starting' | 'running' | 'failed'; error: string; restarts: number; tools: string[]; commands: { name: string; title: string; description: string }[]; events: string[] }
 export interface BridgeState {
   info: BridgeInfo; ready: boolean;   // ready: the bridge answered hello
+  /** The extension modules running on its computer, with the commands they registered. */
+  extensions: ExtensionInfo[];
   /** The creator's own MCP servers for this agent; null from a bridge before 2.4.0. */
   mcpServers: McpView | null;
   status: string; detail: string; since: number | null; progress: StartProgress | null; init: AgentInit | null; cwd: string; stderr: string[]; mcp: boolean;
@@ -163,7 +167,7 @@ function mcpView(x: any): McpView | null {
 function bridge(id: string): BridgeState {
   let b = bridges.get(id);
   if (!b) {
-    b = { info: { id, at: Date.now() }, ready: false, status: 'connecting', detail: '', since: null, progress: null, init: null, cwd: '', stderr: [], mcp: false, mcpServers: null, agent: null, sessions: new Map(), transcripts: new Map(), asks: new Map(), answered: new Map(), restoring: new Set(), asked: false, seqs: new Map() };
+    b = { info: { id, at: Date.now() }, ready: false, status: 'connecting', detail: '', since: null, progress: null, init: null, cwd: '', stderr: [], mcp: false, mcpServers: null, extensions: [], agent: null, sessions: new Map(), transcripts: new Map(), asks: new Map(), answered: new Map(), restoring: new Set(), asked: false, seqs: new Map() };
     bridges.set(id, b);
   }
   return b;
@@ -244,6 +248,12 @@ function onMessage(m: any) {
     if (p) { pending.delete(id + '|' + m.id); m.ok ? p.resolve(typeof m.url === 'string' ? { url: m.url, state: String(m.state || ''), local: !!m.local } : undefined) : p.reject(new Error(m.error || 'That could not be saved.')); }
     return;
   }
+  if (m.type === 'plugin_command_result') {
+    const p = pending.get(id + '|' + m.id);
+    if (p) { pending.delete(id + '|' + m.id); m.ok ? p.resolve(String(m.text || '')) : p.reject(new Error(m.error || 'The command did not run.')); }
+    return;
+  }
+  if (m.type === 'plugin_view_push') { const k = `${id}|${String(m.plugin)}.${String(m.view)}`; viewPushes.forEach((f) => f(k)); return; }
   if (m.type === 'plugin_view_result') {
     const p = pending.get(id + '|' + m.id);
     if (p) { pending.delete(id + '|' + m.id); m.ok ? p.resolve(m.card ?? null) : p.reject(new Error(m.error || 'The view could not be read.')); }
@@ -258,7 +268,7 @@ function onMessage(m: any) {
   const b = bridge(id);
   switch (m.type) {
     case 'state':
-      b.ready = true; b.status = m.status; b.detail = m.detail || ''; b.since = m.since ?? null; b.progress = m.progress ?? null; b.init = m.init; b.cwd = m.cwd; b.stderr = m.stderr || []; b.mcp = !!m.mcp; b.mcpServers = mcpView(m.mcpServers); b.agent = m.agent;
+      b.ready = true; b.status = m.status; b.detail = m.detail || ''; b.since = m.since ?? null; b.progress = m.progress ?? null; b.init = m.init; b.cwd = m.cwd; b.stderr = m.stderr || []; b.mcp = !!m.mcp; b.mcpServers = mcpView(m.mcpServers); b.agent = m.agent; b.extensions = Array.isArray(m.extensions) ? m.extensions : [];
       b.sessions = new Map((m.sessions || []).map((s: SessionInfo) => [s.sessionId, s]));
       b.asks = new Map((m.asks || []).map((a: Ask) => [a.key, a]));
       for (const sid of [...b.transcripts.keys()]) if (!b.sessions.has(sid)) { b.transcripts.delete(sid); b.seqs.delete(sid); }
@@ -279,6 +289,7 @@ function onMessage(m: any) {
       b.status = m.status; b.detail = m.detail || ''; b.since = m.since ?? b.since; b.progress = m.progress ?? null; if (m.init !== undefined) b.init = m.init; if (m.stderr) b.stderr = m.stderr;
       break;
     case 'mcp': b.mcpServers = mcpView(m.mcpServers); break;
+    case 'extensions': b.extensions = Array.isArray(m.extensions) ? m.extensions : []; break;
     case 'progress': b.progress = m.progress ?? null; if (m.stderr) b.stderr = m.stderr; break;
     // a new Map each time, so the lists drawn from it (the side list's sessions) see the change
     case 'session': b.sessions = new Map(b.sessions).set(m.session.sessionId, m.session); break;
@@ -468,6 +479,20 @@ export function pluginView(b: string, plugin: string, view: string, force = fals
     pending.set(key, { resolve, reject });
     send({ b, type: 'plugin_view', id, plugin, view, ...(force ? { force: true } : {}) });
     setTimeout(() => { if (pending.delete(key)) reject(Object.assign(new Error('That computer did not answer. Its bridge may need an update (2.17.0 or later).'), { code: 'timeout' })); }, 30_000);
+  });
+}
+/** Views an extension redrew ("<bridge>|<plugin>.<view>"): a view on screen fetches itself again. */
+const viewPushes = new Set<(key: string) => void>();
+export function onViewPush(f: (key: string) => void): () => void { viewPushes.add(f); return () => { viewPushes.delete(f); }; }
+/** Runs a command an extension registered, on the computer of agent `b` (acp-bridge/extensions.mjs; bridge 2.19.0): by
+ *  plugin and name, with the selected text. The text it returns is for the message box, never sent. */
+export function pluginCommand(b: string, plugin: string, name: string, input: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (!ws || ws.readyState !== 1) { reject(new Error('Not connected to the workbench.')); return; }
+    const id = 'x' + ++rid, key = b + '|' + id;
+    pending.set(key, { resolve, reject });
+    send({ b, type: 'plugin_command', id, plugin, name, input: input.slice(0, 4000) });
+    setTimeout(() => { if (pending.delete(key)) reject(new Error('That computer did not answer.')); }, 30_000);
   });
 }
 /** A change to the account's team templates (src/acp.ts templateOp), answered by the hub. */

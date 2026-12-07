@@ -1,0 +1,215 @@
+// Extension modules of this computer's plugins (design 13): each confirmed one runs in a process of its own
+// (extension-host.mjs, started with child_process.fork), never in the bridge's, and talks to the bridge over the IPC
+// channel only. The bridge sends it the team's events by name with their data; it answers what hooks may answer (a
+// check's report, a gate's reason, context text), sets its views and registers commands. It is restarted when it
+// stops, at most RESTARTS times (with a growing wait), and then shown as failed.
+//
+// Nothing here comes from the web: the list of what runs is LocalPlugins.extensions(), the modules confirmed on this
+// computer with the hash they have now. The hub and the page only switch one off by name (`off`), ask for a view by
+// plugin and view id, and ask to run a command by plugin and command name.
+import { fork as nodeFork } from 'node:child_process';
+import { EXTENSION_HOST } from './plugins.mjs';
+
+export const RESTARTS = 3, LOG_LINES = 200;
+/** How long each kind of call may take before it counts as not finished. */
+export const TIMEOUT = { gate: 30_000, context: 10_000, check: 60_000, command: 20_000, ready: 15_000 };
+const GATE_REASON_MAX = 2000, CONTEXT_MAX = 4000, CHECK_OUTPUT_MAX = 2000;
+
+export class Extensions {
+  /**
+   * `lp`: LocalPlugins. `folder`: the game folder (HEARTHCADE_FOLDER). `log(text)`: the bridge's log. `onChange()`: an
+   * extension's state, commands or a view changed (the pages are told). `fork`: for tests.
+   */
+  constructor({ lp, folder, log = () => {}, onChange = () => {}, onView = () => {}, fork = nodeFork, backoff = 1000 }) {
+    this.lp = lp; this.folder = folder || ''; this.log = log; this.onChange = onChange; this.onView = onView; this.fork = fork; this.backoff = backoff;
+    this.running = new Map();   // "<plugin> <name>" → extension
+    this.off = [];
+    this.seq = 0;
+    this.closed = false;
+  }
+
+  /** Starts the confirmed extensions not switched off, stops the others, and restarts one whose files changed. */
+  sync(off = this.off) {
+    if (this.closed || !this.lp) return;
+    this.off = off;
+    let want = [];
+    try { want = this.lp.extensions(off); } catch (e) { this.log(`The plugins' extensions could not be read: ${e?.message || e}`); }
+    const keys = new Set(want.map((w) => `${w.plugin} ${w.name}`));
+    for (const [k, x] of this.running) if (!keys.has(k)) this.stopOne(x, true);
+    for (const w of want) {
+      const k = `${w.plugin} ${w.name}`, cur = this.running.get(k);
+      if (cur && cur.hash === w.hash) continue;
+      if (cur) this.stopOne(cur, true);
+      this.startOne({ ...w, key: k, restarts: 0, logs: [], views: new Map(), commands: [], tools: [], events: [], status: 'starting', error: '', calls: new Map() });
+    }
+  }
+
+  startOne(x) {
+    if (this.closed) return;
+    this.running.set(x.key, x);
+    x.status = 'starting'; x.error = ''; x.stopping = false;
+    let child;
+    try {
+      child = this.fork(EXTENSION_HOST, [x.module], {
+        cwd: x.dir, stdio: ['ignore', 'pipe', 'pipe', 'ipc'], serialization: 'json', windowsHide: true,
+        env: { ...process.env, HEARTHCADE_PLUGIN: x.plugin, HEARTHCADE_FOLDER: this.folder },
+      });
+    } catch (e) { return this.failed(x, `It could not start: ${e?.message || e}`); }
+    x.child = child;
+    const line = (level) => (d) => { for (const l of String(d).split(/\r?\n/)) if (l.trim()) this.addLog(x, level, l); };
+    child.stdout?.on('data', line('info')); child.stderr?.on('data', line('error'));
+    x.readyTimer = setTimeout(() => { if (x.status === 'starting') { this.addLog(x, 'error', `It did not start within ${TIMEOUT.ready / 1000} s.`); try { child.kill(); } catch { /* gone */ } } }, TIMEOUT.ready);
+    x.readyTimer.unref?.();
+    child.on('message', (m) => this.onMessage(x, m));
+    child.on('error', (e) => this.addLog(x, 'error', `It could not start: ${e?.message || e}`));
+    child.on('exit', (code, signal) => this.onExit(x, child, code, signal));
+  }
+
+  onMessage(x, m) {
+    if (!m || typeof m !== 'object') return;
+    if (m.id !== undefined && x.calls.has(m.id)) { const c = x.calls.get(m.id); x.calls.delete(m.id); clearTimeout(c.timer); return m.error !== undefined ? c.reject(new Error(String(m.error))) : c.resolve(m.result); }
+    switch (m.type) {
+      case 'ready':
+        clearTimeout(x.readyTimer);
+        x.status = 'running'; x.restarts = x.restarts || 0;
+        x.tools = Array.isArray(m.tools) ? m.tools.map(String).slice(0, 20) : [];
+        x.events = Array.isArray(m.events) ? m.events.map(String).slice(0, 40) : [];
+        x.commands = cleanCommands(m.commands);
+        this.addLog(x, 'info', `Started${x.tools.length ? `, ${x.tools.length} tools` : ''}${x.commands.length ? `, ${x.commands.length} commands` : ''}${x.events.length ? `, listens to ${x.events.join(', ')}` : ''}.`);
+        return this.onChange();
+      case 'failed': clearTimeout(x.readyTimer); x.loadError = String(m.error || '').slice(0, 2000); this.addLog(x, 'error', `It did not load: ${x.loadError}`); return;
+      case 'log': return this.addLog(x, ['info', 'warn', 'error'].includes(m.level) ? m.level : 'info', String(m.text || ''));
+      case 'commands': x.commands = cleanCommands(m.commands); if (x.status === 'running') this.onChange(); return;
+      case 'view': {
+        const id = String(m.id || '');
+        if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) return;
+        if (!x.views.has(id) && x.views.size >= 10) return;
+        x.views.set(id, m.card ?? null);
+        return this.onView(x.plugin, id, m.card ?? null);
+      }
+    }
+  }
+
+  onExit(x, child, code, signal) {
+    if (x.child !== child) return;
+    clearTimeout(x.readyTimer);
+    x.child = null;
+    for (const c of x.calls.values()) { clearTimeout(c.timer); c.reject(new Error('The extension stopped.')); }
+    x.calls.clear();
+    if (x.stopping || this.closed) return;
+    const why = x.loadError ? `It did not load: ${x.loadError.split('\n')[0]}` : `It stopped (${signal || `exit code ${code}`}).`;
+    if (x.restarts >= RESTARTS) return this.failed(x, `${why} It stopped ${RESTARTS + 1} times and is not started again until the bridge starts again.`);
+    const wait = this.backoff * 2 ** x.restarts;
+    x.restarts++;
+    x.status = 'starting';
+    this.addLog(x, 'warn', `${why} Starting it again in ${Math.round(wait / 1000)} s.`);
+    this.onChange();
+    x.restartTimer = setTimeout(() => { if (this.running.get(x.key) === x && !x.stopping) { x.loadError = ''; this.startOne(x); } }, wait);
+    x.restartTimer.unref?.();
+  }
+
+  failed(x, error) {
+    x.status = 'failed'; x.error = error.slice(0, 2000); x.child = null;
+    this.addLog(x, 'error', x.error);
+    this.log(`The extension "${x.name}" of the plugin "${x.pluginName}" failed: ${x.error}`);
+    this.onChange();
+  }
+
+  stopOne(x, drop) {
+    x.stopping = true;
+    clearTimeout(x.readyTimer); clearTimeout(x.restartTimer);
+    try { x.child?.disconnect?.(); } catch { /* gone */ }
+    const c = x.child;
+    if (c) { const t = setTimeout(() => { try { c.kill(); } catch { /* gone */ } }, 2000); t.unref?.(); }
+    if (drop) { this.running.delete(x.key); for (const id of x.views.keys()) this.onView(x.plugin, id, null); this.onChange(); }
+  }
+
+  /** Stops them all (the bridge is closing). */
+  stop() { this.closed = true; for (const x of this.running.values()) this.stopOne(x, false); this.running.clear(); }
+
+  addLog(x, level, text) {
+    x.logs.push({ at: Date.now(), level, text: String(text).replace(/\x1b\[[0-9;]*m/g, '').slice(0, 2000) });
+    if (x.logs.length > LOG_LINES) x.logs.splice(0, x.logs.length - LOG_LINES);
+  }
+
+  call(x, method, params, ms) {
+    return new Promise((resolve, reject) => {
+      if (!x.child || x.status !== 'running') return reject(new Error('The extension is not running.'));
+      const id = ++this.seq;
+      const timer = setTimeout(() => { x.calls.delete(id); reject(Object.assign(new Error(`It did not answer within ${ms / 1000} s.`), { timeout: true })); }, ms);
+      x.calls.set(id, { resolve, reject, timer });
+      try { x.child.send({ id, method, params }); } catch (e) { clearTimeout(timer); x.calls.delete(id); reject(e); }
+    });
+  }
+  /** The running extensions that listen to an event as a kind. */
+  listening(event, kind) { return [...this.running.values()].filter((x) => x.status === 'running' && x.events.includes(`${event} ${kind}`)); }
+
+  /** Gates: the first that stops the step. One that does not answer in time stops it too (a gate that is down never
+   *  waves work through). { blocked, ran, notes }, as plugins.mjs runGates. */
+  async gates(event, payload) {
+    const out = { blocked: null, ran: [], notes: [] };
+    for (const x of this.listening(event, 'gate')) {
+      let r;
+      try { r = await this.call(x, 'event', { event, kind: 'gate', payload }, TIMEOUT.gate); }
+      catch (e) { r = { block: `The extension "${x.name}" did not answer: ${e?.message || e}` }; this.addLog(x, 'error', `Gate on ${event}: ${e?.message || e}`); }
+      const block = r && typeof r.block === 'string' && r.block.trim() ? r.block.slice(0, GATE_REASON_MAX) : null;
+      out.ran.push({ plugin: x.plugin, name: x.name, ok: !block });
+      if (block) { out.blocked = { plugin: x.plugin, pluginName: x.pluginName, name: x.name, reason: block }; break; }
+    }
+    return out;
+  }
+  /** Context: what each says, labelled with its plugin. { blocks, notes }, as plugins.mjs runContext. */
+  async context(event, payload) {
+    const out = { blocks: [], notes: [] };
+    for (const x of this.listening(event, 'context')) {
+      try {
+        const r = await this.call(x, 'event', { event, kind: 'context', payload }, TIMEOUT.context);
+        const text = typeof r?.context === 'string' ? r.context.slice(0, CONTEXT_MAX) : '';
+        if (text.trim()) out.blocks.push({ plugin: x.plugin, pluginName: x.pluginName, name: x.name, text });
+      } catch (e) { this.addLog(x, 'error', `Context on ${event}: ${e?.message || e}`); }
+    }
+    return out;
+  }
+  /** Checks: each report, as plugins.mjs runChecks. One that does not answer did not pass. */
+  async checks(event, payload) {
+    const out = [];
+    for (const x of this.listening(event, 'check')) {
+      const began = Date.now();
+      try {
+        const r = await this.call(x, 'event', { event, kind: 'check', payload }, TIMEOUT.check);
+        for (const c of (Array.isArray(r?.checks) ? r.checks : []).slice(0, 5)) out.push({ plugin: x.plugin, pluginName: x.pluginName, name: x.name, event, ok: c.ok === true, output: String(c.output || '').slice(0, CHECK_OUTPUT_MAX), ms: Date.now() - began, finished: true });
+      } catch (e) {
+        this.addLog(x, 'error', `Check on ${event}: ${e?.message || e}`);
+        out.push({ plugin: x.plugin, pluginName: x.pluginName, name: x.name, event, ok: false, output: `The extension did not answer: ${e?.message || e}`, ms: Date.now() - began, finished: false });
+      }
+    }
+    return out;
+  }
+
+  /** A page runs one of an extension's commands: the text it returns goes in the message box. */
+  async command(plugin, name, input) {
+    const x = [...this.running.values()].find((y) => y.plugin === plugin && y.status === 'running' && y.commands.some((c) => c.name === name));
+    if (!x) throw new Error('That command is not on here.');
+    const r = await this.call(x, 'command', { name, input: String(input || '').slice(0, 4000) }, TIMEOUT.command);
+    return typeof r?.text === 'string' ? r.text.slice(0, 4000) : '';
+  }
+  /** What an extension set for a view (hc.setView), or undefined when none of them did. */
+  view(plugin, id) {
+    for (const x of this.running.values()) if (x.plugin === plugin && x.views.has(id)) return x.views.get(id);
+    return undefined;
+  }
+  /** Whether a confirmed extension registers tools (it is offered to agents as a tool server only then). */
+  hasTools(plugin, name) { const x = this.running.get(`${plugin} ${name}`); return !!x && x.tools.length > 0; }
+  /** What the pages are told: each extension's state, its commands, and (for the console) its last log lines. */
+  list() {
+    return [...this.running.values()].map((x) => ({ plugin: x.plugin, pluginName: x.pluginName, name: x.name, status: x.status, error: x.error, restarts: x.restarts, tools: x.tools, commands: x.commands, events: x.events }));
+  }
+  logs(plugin, name, n = 50) {
+    return [...this.running.values()].filter((x) => x.plugin === plugin && (!name || x.name === name)).flatMap((x) => x.logs.slice(-n).map((l) => ({ ...l, name: x.name })));
+  }
+}
+
+function cleanCommands(raw) {
+  return (Array.isArray(raw) ? raw : []).filter((c) => c && /^[A-Za-z0-9_-]{1,64}$/.test(String(c.name))).slice(0, 20)
+    .map((c) => ({ name: String(c.name), title: String(c.title || c.name).slice(0, 60), description: String(c.description || '').slice(0, 160) }));
+}

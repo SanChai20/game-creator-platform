@@ -1007,3 +1007,160 @@ test('5c: hearthcade-themes brings colour themes only, none picked by default, n
     for (const v of Object.values(t.colors)) { const h = hue(v); assert.ok(h === null || h < 250 || h > 330, `${t.id}: ${v} is not violet (DESIGN.md Zero-Violet)`); }
   }
 });
+
+// ----- phase 6d: extension modules ------------------------------------------------------------------------------------
+test('6d: an extension is a module of the plugin\'s folder, needs "extensions:local", and the hub keeps only its name and fingerprint', () => {
+  const base = (contributes, permissions = ['extensions:local', 'views']) => ({ kind: 'hearthcade-plugin', v: 1, id: 'ext-demo', name: 'Ext', version: '1.0.0', permissions, contributes });
+  assert.match(P.cleanManifest(base({ extensions: [{ id: 'main', module: './ext.mjs' }] }, ['views'])).error, /extensions:local/);
+  const r = P.cleanManifest(base({
+    extensions: [{ id: 'main', module: './ext.mjs' }, { id: 'up', module: '../ext.mjs' }, { id: 'abs', module: '/tmp/x.mjs' }, { id: 'sh', module: './run.sh' }, { id: 'more', module: './lib/more.js' }, { id: 'third', module: './c.mjs' }],
+    views: [{ id: 'count', slot: 'rail', extension: 'main' }, { id: 'ghost', slot: 'rail', extension: 'nope' }],
+  }));
+  assert.ok(!('error' in r), r.error);
+  assert.deepEqual(r.plugin.pending.filter((x) => x.kind === 'extensions').map((x) => [x.name, x.tier]), [['main', 3], ['more', 3]], 'only modules inside the folder, at most 2');
+  assert.ok(!JSON.stringify(r.plugin).includes('ext.mjs'), 'the module path is not kept: only a fingerprint');
+  assert.deepEqual(r.plugin.permissions, ['extensions:local', 'views']);
+  const v = r.plugin.pending.filter((x) => x.kind === 'views');
+  assert.deepEqual(v.map((x) => [x.name, x.extension, x.tool]), [['count', 'main', undefined]]);
+  const plugins = [{ ...r.plugin, source: 'local' }];
+  assert.deepEqual(P.contributionsFor(plugins, [], 'L|/g').views.map((x) => [x.key, x.extension, x.server]), [['ext-demo.count', 'main', '']]);
+  assert.deepEqual(P.agentPlugins(plugins, [], 'L|/g', 'k').views, [{ plugin: 'ext-demo', id: 'count', tool: '', extension: 'main' }]);
+  // switched off: the computer hears it by name
+  assert.ok(P.agentPlugins(plugins, [{ plugin: 'ext-demo', entry: 'extensions main', place: null, on: false }], 'L|/g', 'k').off.includes('ext-demo extensions main'));
+  // an existing tool view keeps its fingerprint
+  const t = P.cleanManifest({ kind: 'hearthcade-plugin', v: 1, id: 'viewer', name: 'V', version: '1.0.0', permissions: ['mcp:remote', 'views'], contributes: { mcpServers: { srv: { url: 'https://example.com/mcp' } }, views: [{ id: 'a', slot: 'rail', tool: 'srv.status' }] } });
+  assert.equal(t.plugin.pending.find((x) => x.kind === 'views').sig, P.sig(['srv.status', 'rail', 'manual']));
+});
+
+const EXT_MODULE = `export default function (hc) {
+  hc.on('task.submitted', (e) => (String(e.task?.title).includes('psd') ? { block: 'No .psd files.' } : undefined), { kind: 'gate' });
+  hc.on('task.dispatching', () => new Promise(() => {}), { kind: 'gate' });
+  hc.on('session.started', () => 'Sprites are 32x32.');
+  hc.on('task.approved', async () => { const n = ((await hc.state.get('n')) || 0) + 1; await hc.state.set('n', n); hc.setView('count', { title: 'Approved ' + n }); return { ok: true, output: 'counted ' + n }; });
+  hc.registerTool({ name: 'hello', description: 'Says hi', execute: async (a) => 'hi ' + (a.who || '') + ' in ' + hc.folder });
+  hc.registerCommand({ name: 'sprite', title: 'New sprite', run: async (s) => 'Draw ' + s });
+  hc.setView('count', { title: 'Approved 0' });
+  console.log('activated');
+}
+`;
+function extPlugin(home, module = EXT_MODULE) {
+  const dir = join(home, '.hearthcade', 'plugins', 'ext-demo');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'hearthcade-plugin.json'), JSON.stringify({ kind: 'hearthcade-plugin', v: 1, id: 'ext-demo', name: 'Ext demo', version: '1.0.0', permissions: ['extensions:local', 'views'], contributes: { extensions: [{ id: 'main', module: './ext.mjs' }], views: [{ id: 'count', slot: 'rail', extension: 'main' }] } }));
+  writeFileSync(join(dir, 'ext.mjs'), module);
+  return dir;
+}
+const until = async (f, ms = 8000) => { const end = Date.now() + ms; while (!f()) { if (Date.now() > end) throw new Error('timed out'); await new Promise((r) => setTimeout(r, 25)); } };
+
+test('6d on the computer: nothing starts until confirmed, an edited module must be confirmed again; events, tools, commands, views and state', async () => {
+  const X = await import('../acp-bridge/extensions.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'hc-ext-')), game = mkdtempSync(join(tmpdir(), 'hc-game-')), dir = extPlugin(home);
+  const lp = new L.LocalPlugins({ home });
+  const e = lp.all()[0].entries[0];
+  assert.deepEqual([e.kind, e.name, e.tier, e.trusted], ['extensions', 'main', 3, false]);
+  assert.deepEqual(lp.extensions(), [], 'not confirmed: not started');
+  assert.ok(lp.unconfirmed().some((x) => x.kind === 'extensions'));
+  lp.trust('ext-demo', ['extensions main']);
+  assert.equal(lp.extensions().length, 1);
+  assert.deepEqual(lp.extensions(['ext-demo extensions main']), [], 'switched off on the page: not started');
+  const views = [], changes = [];
+  const x = new X.Extensions({ lp, folder: game, onChange: () => changes.push(1), onView: (p, id, card) => views.push([p, id, card?.title ?? null]) });
+  try {
+    x.sync([]);
+    await until(() => x.list()[0]?.status === 'running');
+    const info = x.list()[0];
+    assert.deepEqual(info.tools, ['hello']);
+    assert.deepEqual(info.commands.map((c) => c.name), ['sprite']);
+    assert.deepEqual(info.events.sort(), ['session.started context', 'task.approved check', 'task.dispatching gate', 'task.submitted gate']);
+    assert.deepEqual((await x.gates('task.submitted', { task: { title: 'a psd' } })).blocked?.reason, 'No .psd files.');
+    assert.equal((await x.gates('task.submitted', { task: { title: 'fine' } })).blocked, null);
+    assert.deepEqual((await x.context('session.started', {})).blocks.map((b) => [b.pluginName, b.text]), [['Ext demo', 'Sprites are 32x32.']]);
+    const c = await x.checks('task.approved', {});
+    assert.deepEqual(c.map((y) => [y.ok, y.output]), [[true, 'counted 1']]);
+    assert.equal(await x.command('ext-demo', 'sprite', 'a cat'), 'Draw a cat');
+    await assert.rejects(x.command('ext-demo', 'nope', ''), /not on here/);
+    assert.deepEqual(x.view('ext-demo', 'count'), { title: 'Approved 1' });
+    assert.deepEqual(views.map((v) => v[2]), ['Approved 0', 'Approved 1']);
+    assert.deepEqual(JSON.parse(readFileSync(join(game, '.hearthcade', 'plugin-state', 'ext-demo.json'), 'utf8')), { n: 1 });
+    assert.ok(x.logs('ext-demo').some((l) => l.text === 'activated'), 'console.log goes to its log');
+    // a gate that does not answer in time stops the step
+    const slow = X.TIMEOUT.gate; X.TIMEOUT.gate = 200;
+    try { assert.match((await x.gates('task.dispatching', {})).blocked.reason, /did not answer/); } finally { X.TIMEOUT.gate = slow; }
+    // its tools go to agents as an MCP server: the module again, served by extension-host.mjs --mcp
+    const s = lp.mcpServers({ folder: game, hasTools: (p, n) => x.hasTools(p, n) }).find((y) => y.name === 'ext-demo_main');
+    assert.ok(s && s.args.includes('--mcp') && s.env.some((v) => v.name === 'HEARTHCADE_FOLDER' && v.value === game));
+    assert.ok(!lp.mcpServers({ hasTools: () => false }).some((y) => y.name === 'ext-demo_main'), 'no tools: no server');
+    const V = await import('../acp-bridge/views.mjs');
+    const r = await V.callTool(s, 'hello', { who: 'Ann' });
+    assert.equal(r.content[0].text, `hi Ann in ${game}`);
+    // switched off: it stops and its views go
+    x.sync(['ext-demo extensions main']);
+    assert.deepEqual(x.list(), []);
+    assert.equal(views.at(-1)[2], null);
+    // an edited module is a new one: not run until confirmed again
+    x.sync([]);
+    await until(() => x.list()[0]?.status === 'running');
+    writeFileSync(join(dir, 'ext.mjs'), EXT_MODULE.replace('Draw ', 'Paint '));
+    x.sync([]);
+    assert.deepEqual(x.list(), [], 'changed since confirmed: stopped');
+    lp.trust('ext-demo', ['extensions main']);
+    x.sync([]);
+    await until(() => x.list()[0]?.status === 'running');
+    assert.equal(await x.command('ext-demo', 'sprite', 'a dog'), 'Paint a dog');
+  } finally { x.stop(); }
+});
+
+test('6d: an extension that keeps stopping is started again a few times, then shown as failed; one that throws on load fails with why', async () => {
+  const X = await import('../acp-bridge/extensions.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'hc-ext-'));
+  extPlugin(home, `export default function (hc) { hc.registerCommand({ name: 'x', run: () => 'x' }); setTimeout(() => process.exit(3), 50); }\n`);
+  const lp = new L.LocalPlugins({ home });
+  lp.trust('ext-demo', ['extensions main']);
+  const x = new X.Extensions({ lp, folder: home, backoff: 10 });
+  try {
+    x.sync([]);
+    await until(() => x.list()[0]?.status === 'failed');
+    assert.equal(x.list()[0].restarts, X.RESTARTS);
+    assert.match(x.list()[0].error, /stopped 4 times/);
+  } finally { x.stop(); }
+  extPlugin(home, `export default function (hc) { throw new Error('boom'); }\n`);
+  lp.trust('ext-demo', ['extensions main']);
+  const y = new X.Extensions({ lp, folder: home, backoff: 10 });
+  try {
+    y.sync([]);
+    await until(() => y.list()[0]?.status === 'failed');
+    assert.match(y.list()[0].error, /boom/);
+  } finally { y.stop(); }
+});
+
+test('6d, the bridge: hooks and extensions together, a view drawn by an extension, a command by name; the page names nothing that runs', async () => {
+  const { BridgeCore } = await import('../acp-bridge/core.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'hc-ext-')), game = mkdtempSync(join(tmpdir(), 'hc-game-'));
+  extPlugin(home);
+  const lp = new L.LocalPlugins({ home });
+  lp.trust('ext-demo', ['extensions main']);
+  const sent = [];
+  const core = new BridgeCore({ agent: { id: 'a', name: 'A', command: 'x' }, cwd: game, plugins: lp, send: (m) => sent.push(m) });
+  try {
+    await core.onView({ type: 'plugin_command', from: 'p1', id: 1, plugin: 'ext-demo', name: 'sprite', input: 'x' });
+    assert.equal(sent.at(-1).ok, false, 'before the hub said what is on here, nothing runs');
+    core.onView({ type: 'team_state', plugins: { off: [], remote: [], views: [{ plugin: 'ext-demo', id: 'count', tool: '', extension: 'main' }] } });
+    await until(() => core.ext?.list()[0]?.status === 'running');
+    assert.ok(sent.some((m) => m.type === 'extensions' && m.extensions[0].commands[0].name === 'sprite'));
+    assert.deepEqual(core.state().extensions.map((e) => e.status), ['running']);
+    await core.onView({ type: 'plugin_view', from: 'p1', id: 2, plugin: 'ext-demo', view: 'count' });
+    assert.deepEqual(sent.at(-1), { type: 'plugin_view_result', to: 'p1', id: 2, ok: true, card: { title: 'Approved 0' } });
+    await core.onView({ type: 'plugin_command', from: 'p1', id: 3, plugin: 'ext-demo', name: 'sprite', input: 'a fox' });
+    assert.deepEqual(sent.at(-1), { type: 'plugin_command_result', to: 'p1', id: 3, ok: true, text: 'Draw a fox' });
+    const g = await core.runGates('task.submitted', { task: { title: 'psd here' } });
+    assert.equal(g.blocked.reason, 'No .psd files.');
+    const c = await core.runChecks('task.approved', { task: { id: 't1' } });
+    assert.deepEqual(c.map((y) => y.output), ['counted 1']);
+    assert.ok(sent.some((m) => m.type === 'plugin_view_push' && m.view === 'count' && !('card' in m)), 'the pages hear a view changed, and fetch it');
+    const ctx = await core.runContext('session.started', {});
+    assert.equal(ctx.blocks[0].text, 'Sprites are 32x32.');
+    // switched off by the hub: it stops
+    core.onView({ type: 'team_state', plugins: { off: ['ext-demo extensions main'], remote: [], views: [] } });
+    assert.deepEqual(core.ext.list(), []);
+  } finally { core.ext?.stop(); }
+});

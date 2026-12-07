@@ -134,6 +134,32 @@ Hooks now come in three kinds (`hooks[].kind`), and each event takes only some (
 - The general rule (design 12.6): a plugin can only tighten. No hook approves, answers a permission request, sends, or
   changes anyone's words. Older bridges skip gate and context hooks; the plugin's detail says the bridge needs 2.18.0.
 
+## Phase 6d: extension modules (live, bridge 2.19.0)
+
+`contributes.extensions: [{ "id": "main", "module": "./extension.mjs" }]`, permission `extensions:local`, tier 3, at
+most 2 per plugin. The hub keeps the name and a fingerprint only (`src/acp-plugins.ts`); the module path, its code and
+everything it runs stay on the computer.
+
+On the computer (`acp-bridge/extensions.mjs`), a module confirmed with its hash (the module's file and the whole plugin
+folder, as for every tier-3 entry) and not switched off for the agent is started in a process of its own
+(`extension-host.mjs`, forked with IPC only) once the hub has said what is off. It is started again when it stops, at
+most 3 times with a growing wait, then shown as failed. A changed file stops it until it is confirmed again.
+
+The module gets `hc`:
+
+- `hc.on(event, fn, { kind })`: the hook events and kinds (`check` by default where the event takes it, else
+  `context`). Gates (30 s; one that does not answer stops the step) run after the plugins' gate hooks; context (10 s)
+  and checks (60 s) are added to the hooks'. Same tighten-only rules as hooks.
+- `hc.registerTool`: agents get the tools as the MCP server `<plugin>_<extension>`, served by a second copy of the module
+  (`extension-host.mjs --mcp`), offered only when the bridge's copy registered tools.
+- `hc.registerCommand`: shown in the / menu with the plugin's name; the page asks by plugin and name
+  (`plugin_command`) and the text it returns goes in the message box, never sent.
+- `hc.setView(id, card)`: a view declared with `"extension": "<id>"` instead of `"tool"`; the bridge keeps the last card
+  and tells the pages (`plugin_view_push`), which fetch it again.
+- `hc.state`: JSON in `<game>/.hearthcade/plugin-state/<plugin>.json`, at most 64 KB. `console.log` goes to its log.
+
+The plugin's detail on the page shows each extension as running, starting or failed (with why).
+
 ## Not yet: a plugin's own side panel (design note)
 
 A plugin that needs its own interface would get a side panel: an iframe served from a separate origin (as games are),

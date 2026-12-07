@@ -5310,5 +5310,13 @@
   "Gate (can stop the step)": "ゲート（この手順を止められる）",
   "Context (adds text for the agent)": "コンテキスト（エージェントに文を追加）",
   "Gate and context hooks need the bridge 2.18.0 or later on {host}: until it is updated they do not run, and nothing is stopped or added.": "ゲートとコンテキストのフックには {host} のブリッジ 2.18.0 以降が必要です。更新するまでは実行されず、何も止めたり追加したりしません。",
-  "Views need the bridge 2.17.0 or later on {host}.": "ビューには {host} のブリッジ 2.17.0 以降が必要です。"
+  "Views need the bridge 2.17.0 or later on {host}.": "ビューには {host} のブリッジ 2.17.0 以降が必要です。",
+  "Runs a JavaScript module of its own on your computer, which can listen to the team's events and add tools, commands and views (install it there)": "このコンピューターで独自の JavaScript モジュールを実行し、チームのイベントを受け取ってツール・コマンド・ビューを追加できます（そのコンピューターでインストールします）",
+  "Extensions": "拡張モジュール",
+  "drawn by {ext}": "{ext} が描画",
+  "A module run on your computer, in a process of its own": "このコンピューターで独立したプロセスとして動くモジュール",
+  "Runs on the computer of each agent; its tools, / commands and views show where those do": "各エージェントのコンピューターで動作し、ツール・/ コマンド・ビューはそれぞれの場所に表示されます",
+  "{n} tools": "ツール {n} 個",
+  "{n} commands": "コマンド {n} 個",
+  "Extension modules need the bridge 2.19.0 or later on {host}.": "拡張モジュールには {host} のブリッジ 2.19.0 以降が必要です。"
 }

@@ -5331,5 +5331,13 @@
   "Gate (can stop the step)": "關卡（可攔下這一步）",
   "Context (adds text for the agent)": "上下文（為智慧體補充文字）",
   "Gate and context hooks need the bridge 2.18.0 or later on {host}: until it is updated they do not run, and nothing is stopped or added.": "關卡和上下文鉤子需要 {host} 上的橋接程式 2.18.0 或更新版本：更新之前它們不會執行，不會攔下也不會補充任何內容。",
-  "Views need the bridge 2.17.0 or later on {host}.": "視圖需要 {host} 上的橋接程式 2.17.0 或更新版本。"
+  "Views need the bridge 2.17.0 or later on {host}.": "視圖需要 {host} 上的橋接程式 2.17.0 或更新版本。",
+  "Runs a JavaScript module of its own on your computer, which can listen to the team's events and add tools, commands and views (install it there)": "會在你的電腦上執行它自己的 JavaScript 模組，可監聽團隊事件並新增工具、命令和視圖（需在那台電腦上安裝）",
+  "Extensions": "擴充模組",
+  "drawn by {ext}": "由 {ext} 繪製",
+  "A module run on your computer, in a process of its own": "在你電腦上以獨立程序執行的模組",
+  "Runs on the computer of each agent; its tools, / commands and views show where those do": "在每個智能體的電腦上執行；它的工具、/ 命令和視圖出現在各自的位置",
+  "{n} tools": "{n} 個工具",
+  "{n} commands": "{n} 個命令",
+  "Extension modules need the bridge 2.19.0 or later on {host}.": "擴充模組需要 {host} 上的橋接程式 2.19.0 或更新版本。"
 }
