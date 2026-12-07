@@ -428,8 +428,9 @@
 .pl-facts b, .pl-facts dd { font-weight: 650; text-align: right; min-width: 0; overflow-wrap: anywhere; }
 
 /* Reviews & Score (FIXED: flex-wrap header + clean aligned thumbs-up/down controls) */
-.pl-review { display: grid; gap: 16px; padding: var(--card-pad, 28px); border-radius: var(--r-xl); background: var(--surface); }
-.pl-review header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.pl-review { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; padding: var(--card-pad, 28px); border-radius: var(--r-xl); background: var(--surface); }
+.pl-review header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-width: 0; }
+.pl-review header > .hc-avatar, .pl-review header > .pl-review-badge { flex: none; }
 .pl-review header .rv-who { flex: 1 1 160px; min-width: 0; }
 .pl-review header b { display: block; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pl-review header .rv-who a { display: block; min-width: 0; }
