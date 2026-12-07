@@ -1169,6 +1169,8 @@ function MenuBarIn({ plugins = [], otherAsks = 0, mcpOn = false, b, addFolder, o
         {b ? <button type="button" className="btn btn-sm btn-ghost wb-side-btn" onClick={() => openPage('devices')}>{t('Any device', '多设备')}</button> : <DevicesHint />}
         <LangPicker short portal />
         {b ? <><FootMcp b={b} /><PluginsButton place={placeOf(b)} /><ThemeMenu place={placeOf(b)} /></> : <ThemeSwitch />}
+        {/* the right panel's toggle: there only while its official plugin (HearthCade Panel) is on */}
+        {railShown != null && onRail && <button type="button" className={`wb-tog wb-menubar-side${railShown ? ' on' : ''}`} onClick={onRail} aria-pressed={railShown} title={railShown ? t('Hide plan, files and agent', '隐藏计划、文件与智能体') : t('Show plan, files and agent', '显示计划、文件与智能体')} aria-label={t('Side panel', '侧边面板')}><PanelIcon side="right" /></button>}
       </div>
     </nav>
   );
@@ -1475,7 +1477,6 @@ function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onS
           <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="4" width="15" height="11" rx="2" fill="none" stroke="currentColor" strokeWidth="1.5" /><path d="M8.5 7.5v4l3.5-2z" fill="currentColor" /><path d="M7 17.5h6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
           <span>{t('Preview', '预览')}</span>
         </button>}
-        {railOff && onRail && <button className="wb-tog" onClick={onRail} title={t('Show plan, files and agent', '显示计划、文件与智能体')} aria-label={t('Show plan, files and agent', '显示计划、文件与智能体')}><PanelIcon side="right" /></button>}
       </header>
 
       <div className="wb-scroll" ref={scroller} onScroll={onScroll}>
@@ -2378,7 +2379,7 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
   return (
     <>
     {sideView && <SidePanel title={sideViewTitle(sideView)} onClose={() => setSideView(null)}><SideViewBody b={b.info.id} v={sideView} rev={rev} onAction={putInComposer} /></SidePanel>}
-    <div className="wb-rail-h wb-head"><span className="wb-side-t">{t('This session', '本会话')}</span><button className="wb-tog on" onClick={onClose} title={t('Hide plan, files and agent', '隐藏计划、文件与智能体')} aria-label={t('Hide plan, files and agent', '隐藏计划、文件与智能体')}><PanelIcon side="right" /></button></div>
+    <div className="wb-rail-h wb-head"><span className="wb-side-t">{t('This session', '本会话')}</span></div>
     <div className="stack wb-rail-in">
       {slot('board', tm && <StudioBoardPanel team={tm.team} extra={<BoardViews b={b.info.id} place={place} rev={rev} onAction={putInComposer} />} />)}
       {slot('team', tm && <TeamPanel team={tm.team} focus={tm.role === 'member' ? tm.me.key : undefined} />)}

@@ -288,7 +288,8 @@ const wbLegacyShared: Record<string, string | number> = {
   // compact everywhere in the workbench (sanchai, 2026-12-07): editor-sized type, rows and controls
   'fs-base': '13px', 'fs-xs': '11px', 'fs-sm': '12px', 'fs-md': '13px', 'fs-lg': '15px', 'fs-xl': '17px', 'fs-2xl': '21px',
   'sp-1': '4px', 'sp-2': '6px', 'sp-3': '10px', 'sp-4': '12px', 'sp-5': '16px', 'sp-6': '24px', 'sp-7': '32px', 'sp-8': '48px', 'sp-9': '64px', 'sp-10': '96px', 'sp-11': '112px',
-  'r-xs': '6px', 'r-sm': '8px', 'r-md': '12px', 'r-lg': '16px', 'r-xl': '18px', 'r-2xl': '24px', 'r-card': '18px', 'r-btn': '999px', 'r-ctrl': '8px',
+  // crisp corners, like an editor (sanchai, 2026-12-07): no pill-round buttons in the workbench
+  'r-xs': '3px', 'r-sm': '4px', 'r-md': '6px', 'r-lg': '6px', 'r-xl': '8px', 'r-2xl': '8px', 'r-card': '6px', 'r-btn': '4px', 'r-ctrl': '4px', 'r-pill': '4px',
   'btn-h': '30px', 'btn-h-sm': '26px', 'btn-h-lg': '36px', 'ctrl-h': '30px', 'row-h': '32px', 'card-pad': '14px', 'section-gap': '24px',
   'grid-gap': '10px', 'grid-row-gap': '16px', 'sec-inner': '10px',
   ease: 'cubic-bezier(0.23, 1, 0.32, 1)', 'dur-fast': '150ms', dur: '220ms', 'dur-slow': '360ms',
