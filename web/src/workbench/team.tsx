@@ -734,20 +734,21 @@ export function StudioBoardPanel({ team }: { team: Team }) {
 }
 
 /** Instead of the message box, in a member's pane: one 38px line with who directs it, and Stop and Step in. */
-export function MemberBar({ team, me, lead, running, onStop, onStepIn, controls }: { team: Team; me: TeamMember; lead: TeamMember | null; running: boolean; onStop: () => void; onStepIn: () => void; controls?: ReactNode }) {
+/** `booting`: the agent is still starting, so stepping in waits until it runs. */
+export function MemberBar({ team, me, lead, running, onStop, onStepIn, controls, booting }: { team: Team; me: TeamMember; lead: TeamMember | null; running: boolean; onStop: () => void; onStepIn: () => void; controls?: ReactNode; booting?: boolean }) {
   const open = team.tasks.filter((x) => x.to === me.key && taskActive(x.status)).length;
   const text = me.executorBlocked
     ? t('{name} paused team work: {reason}', '{name} 已暂停团队任务：{reason}', { name: memberName(me), reason: me.executorBlocked.reason })
     : t('{name} directed by {lead} · you can approve, step in or stop at any time', '{name} 由 {lead} 指挥 · 你可随时审批、介入或停止', { lead: memberName(lead), name: memberName(me) }) + (open ? ` · ${t('{n} task(s) open', '{n} 个任务进行中', { n: open })}` : '');
   return (
     <div className="wb-memberbar wb-foot">
-      <span className={`wb-dot ${me.executorBlocked ? 'warn' : running ? 'pulse' : 'good'}`} aria-hidden="true" />
+      <span className={`wb-dot ${me.executorBlocked ? 'warn' : running || booting ? 'pulse' : 'good'}`} aria-hidden="true" />
       <span className="wb-memberbar-t clip" title={text}>{text}</span>
       {/* its model, effort and mode: a member is read-only for messages, not for its settings */}
       {controls && <div className="wb-pills wb-member-pills">{controls}</div>}
       {me.executorBlocked && me.bridge && <button className="btn btn-sm btn-primary wb-bar-btn" onClick={() => restart(me.bridge!, true)}>{t('Restart agent', '重启智能体')}</button>}
       {running && <button className="btn btn-sm btn-ghost wb-bar-btn wb-stop" onClick={onStop}>{t('Stop', '停止')}</button>}
-      <button className="btn btn-sm btn-primary wb-bar-btn" onClick={onStepIn} title={t('Message this agent directly. When it finishes, the lead gets a summary of what changed.', '直接给这个智能体发消息。它完成后，主导会收到变更摘要。')}>{t('Step in', '临时介入')}</button>
+      <button className="btn btn-sm btn-primary wb-bar-btn" onClick={onStepIn} disabled={booting} title={booting ? t('Wait until it finishes starting', '等它启动完成') : t('Message this agent directly. When it finishes, the lead gets a summary of what changed.', '直接给这个智能体发消息。它完成后，主导会收到变更摘要。')}>{t('Step in', '临时介入')}</button>
     </div>
   );
 }

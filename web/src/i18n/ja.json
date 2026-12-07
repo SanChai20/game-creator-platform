@@ -4919,6 +4919,7 @@
   "Longest a task may run (minutes, 1440 = 24 h)": "タスクの最長実行時間（分、1440 = 24 時間）",
   "Last sign of work": "最後の作業の兆候",
   "Wait until {names} finish starting, then send.": "{names} の起動が終わってから送信してください。",
+  "Wait until it finishes starting": "起動が終わるまでお待ちください",
   "Could not end this agent's earlier access. Try again in a minute.": "このエージェントの以前のアクセスを終了できませんでした。1 分後にもう一度お試しください。",
   "The machine is disconnected, but ending its agents' access has not finished. It is retried automatically: check again in a minute.": "このコンピューターは切断されましたが、エージェントのアクセスの終了はまだ完了していません。自動的に再試行されます。1 分後に確認してください。",
   "Use whole numbers: tasks 1 to 50, redos 0 to 5, minutes 2 to 1440, consult questions 1 to 60.": "整数で入力してください：タスク 1〜50、やり直し 0〜5、分 2〜1440、相談 1〜60。",
