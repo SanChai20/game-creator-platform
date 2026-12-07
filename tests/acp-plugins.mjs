@@ -801,3 +801,54 @@ test('5b, the hub: a starting agent\'s briefing follows the switches of its fold
   assert.ok(state, 'the team state went out');
   assert.ok(!JSON.stringify(state).includes('Before publishing'), 'the team state does not repeat it');
 });
+
+// ----- phase 5d: the example that runs commands ----------------------------------------------------------------------
+test('5d: the test-on-submit example installs from a folder, runs nothing until confirmed, then checks a hand-in and serves run_tests', async () => {
+  const { spawn } = await import('node:child_process');
+  const src = new URL('../plugins/examples/test-on-submit/', import.meta.url).pathname;
+  const m = JSON.parse(readFileSync(join(src, 'hearthcade-plugin.json'), 'utf8'));
+  // as a page would see it: the commands are named, never kept
+  const web = P.cleanManifest(m);
+  assert.ok(!('error' in web)); assert.ok(!JSON.stringify(web.plugin).includes('run-tests.mjs'));
+  assert.deepEqual(web.plugin.pending.map((x) => [x.kind, x.name, x.tier]).sort(), [['hooks', 'run-tests', 3], ['mcpServers', 'tests', 3]]);
+  const home = mkdtempSync(join(tmpdir(), 'plg-home-')), lp = new L.LocalPlugins({ home });
+  lp.install(src, m);
+  assert.deepEqual(lp.unconfirmed().map((x) => `${x.kind} ${x.name}`).sort(), ['hooks run-tests', 'mcpServers tests']);
+  const game = (script) => { const d = mkdtempSync(join(tmpdir(), 'game-')); writeFileSync(join(d, 'package.json'), JSON.stringify({ name: 'g', scripts: script ? { test: script } : {} })); return d; };
+  const pass = game('node -e "console.log(\'3 tests passed\')"'), failing = game('node -e "console.error(\'1 failed\'); process.exit(1)"'), none = game(null);
+  const payload = (folder) => ({ folder, task: { id: 't1', title: 'Jump' } });
+  assert.deepEqual(await L.runChecks(lp, 'task.submitted', payload(pass)), [], 'nothing runs before it is confirmed');
+  lp.trust('test-on-submit', ['hooks run-tests', 'mcpServers tests']);
+  let r = await L.runChecks(lp, 'task.submitted', payload(pass));
+  assert.deepEqual(r.map((c) => [c.plugin, c.name, c.ok]), [['test-on-submit', 'run-tests', true]]);
+  assert.match(r[0].output, /Task "Jump": npm test passed[\s\S]*3 tests passed/);
+  r = await L.runChecks(lp, 'task.submitted', payload(failing));
+  assert.equal(r[0].ok, false); assert.match(r[0].output, /npm test failed[\s\S]*1 failed/);
+  r = await L.runChecks(lp, 'task.submitted', payload(none));
+  assert.equal(r[0].ok, true); assert.match(r[0].output, /nothing to run/);
+  assert.deepEqual(await L.runChecks(lp, 'task.approved', payload(pass)), [], 'only on task.submitted');
+  // what the review card gets
+  assert.deepEqual(T.cleanChecks([{ ...r[0], event: 'task.submitted' }]).map((c) => [c.plugin, c.name, c.ok]), [['test-on-submit', 'run-tests', true]]);
+  // the tool server, as an agent starts it
+  const s = lp.mcpServers({ caps: {} }).find((x) => x.name.endsWith('tests'));
+  assert.ok(s, 'confirmed: the agent gets it');
+  const p = spawn(s.command, s.args, { cwd: failing, stdio: ['pipe', 'pipe', 'inherit'] });
+  const lines = []; let buf = '';
+  p.stdout.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { lines.push(JSON.parse(buf.slice(0, i))); buf = buf.slice(i + 1); } });
+  const rpc = async (id, method, params) => { p.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n'); for (let n = 0; n < 200; n++) { const x = lines.find((l) => l.id === id); if (x) return x; await new Promise((ok) => setTimeout(ok, 25)); } throw new Error('no answer to ' + method); };
+  try {
+    assert.equal((await rpc(1, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } })).result.serverInfo.name, 'test-on-submit');
+    assert.deepEqual((await rpc(2, 'tools/list', {})).result.tools.map((x) => x.name), ['run_tests']);
+    const call = (await rpc(3, 'tools/call', { name: 'run_tests', arguments: {} })).result;
+    assert.equal(call.isError, true); assert.match(call.content[0].text, /npm test failed/);
+  } finally { p.kill(); }
+});
+
+test('5d: plugin_guide shows the real hearthcade-publishing manifest, kept in step with the platform\'s copy', () => {
+  const src = JSON.parse(readFileSync(new URL('../plugins/hearthcade-publishing/hearthcade-plugin.json', import.meta.url), 'utf8'));
+  const copy = JSON.parse(readFileSync(new URL('../acp-bridge/plugin-example.json', import.meta.url), 'utf8'));
+  const two = (x) => (Array.isArray(x) ? x.map(two) : x && typeof x === 'object' ? ('en' in x && 'ja' in x ? { en: x.en, zh: x.zh } : Object.fromEntries(Object.entries(x).map(([k, v]) => [k, two(v)]))) : x);
+  assert.deepEqual(copy, two(src), 'run the snippet in this test to refresh acp-bridge/plugin-example.json');
+  assert.ok(L.PLUGIN_GUIDE.includes('"id": "hearthcade-publishing"') && L.PLUGIN_GUIDE.includes('publish-check'));
+  assert.ok(!('error' in P.cleanManifest(copy, { source: 'builtin' })), 'the copy is a valid manifest');
+});

@@ -182,3 +182,18 @@ Teams, templates and recruit proposals saved before 5a name a platform role by i
 it as `hearthcade-studio.artist` (`presetKey` in `src/acp-plugin-core.ts`), and bridges that still send bare ids keep
 working. A lead's recruit row may name any role switched on in the folder, by key. Switching `hearthcade-studio` off
 takes its roles out of the role editor; a member keeps the name, description and read-only switch it already has.
+
+## Examples
+
+Plugins to read and copy, each a real, working manifest. Download any platform plugin's manifest from its row in
+Plugins > Manage ("Download the manifest"), change the id, and it is the start of your own.
+
+| Example | What it shows | How it is installed |
+|---|---|---|
+| [`plugins/hearthcade-studio`](../plugins/hearthcade-studio/hearthcade-plugin.json) | `roles`, including a lead-only role (`"lead": true`), with text in all six languages | Every account has it (platform plugin) |
+| [`plugins/hearthcade-publishing`](../plugins/hearthcade-publishing/hearthcade-plugin.json) | One plugin using three kinds: `briefing`, `boardTemplates` (a release checklist) and `commands` (`/publish-check`, `/deploy-preview`) | Every account has it (platform plugin) |
+| [`plugins/directory.json`](../plugins/directory.json) | Data plugins listed in the directory: `playtest-kit` (a role, a checklist, a command), `small-steps` | Plugins > From the directory |
+| [`plugins/examples/test-on-submit`](../plugins/examples/test-on-submit/) | Tier 3, commands on the computer: a `task.submitted` check hook that runs the game's `npm test` (the result shows on the review card under "Plugin checks"), and a stdio tool server with a `run_tests` tool. No dependencies | `plugin add ./test-on-submit` in a terminal, which asks to confirm each command |
+
+Agents get the same help: `plugin_guide` (bridge 2.15.0) ends with the `hearthcade-publishing` manifest, as a plugin in
+real use to model theirs on.
