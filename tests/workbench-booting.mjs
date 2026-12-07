@@ -54,7 +54,7 @@ test('while booting, no part of the history shows: only the starting card (and a
     assert.match(line, /!booting/, `${what} is hidden while the agent starts`);
   }
   // the plan strip is part of the conversation too
-  assert.match(body, /\{!booting && railOff && Array\.isArray\(plan\)/);
+  assert.match(body, /\{!booting && railOff && planOn && Array\.isArray\(plan\)/);
 });
 
 test('while booting, the message box cannot be edited and a member cannot be stepped into', () => {

@@ -5369,5 +5369,8 @@
   "Set on each computer": "Se configura en cada ordenador",
   "The side panels": "Los paneles laterales",
   "Plugins: Settings": "Plugins: Ajustes",
-  "The whole workbench": "Todo el banco de trabajo"
+  "The whole workbench": "Todo el banco de trabajo",
+  "Shows the steps the agent plans and how far it is: the Plan section in the side panel and the plan bar above the conversation. Off for a folder or your account, the plan is not shown there.": "Muestra los pasos que planea el agente y cuánto lleva: la sección Plan del panel lateral y la barra de plan sobre la conversación. Desactivado en una carpeta o en tu cuenta, el plan no se muestra ahí.",
+  "The agent's plan": "El plan del agente",
+  "The Plan section in the side panel and the plan bar above the conversation.": "La sección Plan del panel lateral y la barra de plan sobre la conversación."
 }

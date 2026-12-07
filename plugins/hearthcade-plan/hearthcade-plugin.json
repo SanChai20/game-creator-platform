@@ -1,0 +1,15 @@
+{
+  "kind": "hearthcade-plugin",
+  "v": 1,
+  "id": "hearthcade-plan",
+  "name": "HearthCade Plan",
+  "version": "1.0.0",
+  "author": "HearthCade",
+  "homepage": "https://hearthcade.com",
+  "description": "Shows the steps the agent plans and how far it is: the Plan section in the side panel and the plan bar above the conversation. Off for a folder or your account, the plan is not shown there. Platform plugin.",
+  "contributes": {
+    "features": [
+      "plan"
+    ]
+  }
+}

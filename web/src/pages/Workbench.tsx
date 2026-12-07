@@ -7,7 +7,7 @@ import { ago, api, date, Fail, getLang, Link, navigate, num, query, t, useAct, u
 import { Badge, Button, Card, Code, Label, Modal, Notice, Segmented } from '../ui';
 import { Sk, Skeleton, SkBtn, SkRows, SkT, SkText } from '../ui/skeleton';
 import { StartCommand } from './Creators';
-import { agentTitle, answer, usePluginContributions, usePlugins, usePanelLayout, cancel, connWhy, draftKey, getDraft, setDraft, focusSession, fold, requestTranscript, launchAgent, MAX_SEND, pluginCommand, folderKey, placeOf, devModeIn, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, syncWorkbenchUser, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTemplate, type StartRun, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
+import { agentTitle, answer, usePluginContributions, usePlugins, usePanelLayout, useFeature, cancel, connWhy, draftKey, getDraft, setDraft, focusSession, fold, requestTranscript, launchAgent, MAX_SEND, pluginCommand, folderKey, placeOf, devModeIn, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, syncWorkbenchUser, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTemplate, type StartRun, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
 import { ClarifyCard, ConsultAsk, ConsultCard, MemberBar, ReadonlySwitch, ReviewCard, SteppingIn, StudioBoardPanel, TeamPanel, TeamPaused, TeamSettings, hasClarifyDraft, idleReason, memberLoad, memberName, shownTeams, teamOf } from '../workbench/team';
 import { Diff, diffLines, Markdown } from '../workbench/render';
 import { agentBooting, historyMissing } from '../workbench/booting';
@@ -1196,6 +1196,8 @@ function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onS
   const { toast } = useApp();
   // development mode in this folder (any of its agents): always said beside the title while it is on
   const devOn = devModeIn(useWorkbench().bridges.values(), placeOf(b));
+  // the plan bar is the Plan plugin's (hearthcade-plan)
+  const planOn = useFeature(placeOf(b), 'plan');
   const entries = (s && b.transcripts.get(s.sessionId)) || EMPTY;
   const rev = transcriptRev(entries);
   const { items, plan, planStale } = useMemo(() => folded(entries), [entries, entries.length, rev]);
@@ -1423,7 +1425,7 @@ function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onS
         </div>
       </div>
 
-      {!booting && railOff && Array.isArray(plan) && plan.length > 0 && plan.some((p) => p.status === 'pending' || p.status === 'in_progress') && (s?.running || !planStale) && <PlanStrip plan={plan} />}
+      {!booting && railOff && planOn && Array.isArray(plan) && plan.length > 0 && plan.some((p) => p.status === 'pending' || p.status === 'in_progress') && (s?.running || !planStale) && <PlanStrip plan={plan} />}
       {queue.length > 0 && <QueueList queue={queue} paused={paused && !s?.running} onSendNow={sendNow} onEdit={editQueued} onRemove={(id) => setQueue((q) => q.filter((x) => x.id !== id))} />}
       {tm?.role === 'lead' && tm.team.paused && <div className="wb-team-paused-bar"><TeamPaused team={tm.team} /></div>}
       {readOnly || (member && booting)

@@ -5370,5 +5370,8 @@
   "Set on each computer": "각 컴퓨터에서 설정",
   "The side panels": "사이드 패널",
   "Plugins: Settings": "플러그인: 설정",
-  "The whole workbench": "워크벤치 전체"
+  "The whole workbench": "워크벤치 전체",
+  "Shows the steps the agent plans and how far it is: the Plan section in the side panel and the plan bar above the conversation. Off for a folder or your account, the plan is not shown there.": "에이전트가 계획한 단계와 진행 상황을 보여 줍니다: 사이드 패널의 '계획' 섹션과 대화 위의 계획 막대. 폴더나 계정에서 끄면 그곳에서는 계획을 표시하지 않습니다.",
+  "The agent's plan": "에이전트의 계획",
+  "The Plan section in the side panel and the plan bar above the conversation.": "사이드 패널의 '계획' 섹션과 대화 위의 계획 막대."
 }

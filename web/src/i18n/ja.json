@@ -5370,5 +5370,8 @@
   "Set on each computer": "各コンピューターで設定",
   "The side panels": "サイドパネル",
   "Plugins: Settings": "プラグイン：設定",
-  "The whole workbench": "ワークベンチ全体"
+  "The whole workbench": "ワークベンチ全体",
+  "Shows the steps the agent plans and how far it is: the Plan section in the side panel and the plan bar above the conversation. Off for a folder or your account, the plan is not shown there.": "エージェントが計画した手順と進み具合を表示します：サイドパネルの「計画」とチャット上部の計画バー。フォルダーやアカウントでオフにすると、そこでは計画を表示しません。",
+  "The agent's plan": "エージェントの計画",
+  "The Plan section in the side panel and the plan bar above the conversation.": "サイドパネルの「計画」とチャット上部の計画バー。"
 }
