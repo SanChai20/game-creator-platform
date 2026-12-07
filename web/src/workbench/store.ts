@@ -28,8 +28,14 @@ export interface AgentInit {
   agentCapabilities?: { loadSession?: boolean; promptCapabilities?: { image?: boolean; audio?: boolean; embeddedContext?: boolean }; mcpCapabilities?: { http?: boolean; sse?: boolean }; sessionCapabilities?: Record<string, unknown> };
   authMethods?: { id: string; name: string; description?: string; type?: string }[];
 }
+/** One of the creator's own MCP servers as its bridge shows it (acp-bridge/mcp.mjs): never a header's value. */
+export interface McpServer { name: string; kind: 'http' | 'sse' | 'stdio'; on: boolean; all: boolean; enabled: boolean; usable: boolean; url?: string; headers?: string[]; command?: string }
+/** The MCP servers kept on an agent's computer (bridge 2.4.0): the file, this agent's name in it, and what it gets. */
+export interface McpView { file: string; agent: string; servers: McpServer[]; problems: string[]; can: { http?: boolean; sse?: boolean } }
 export interface BridgeState {
   info: BridgeInfo; ready: boolean;   // ready: the bridge answered hello
+  /** The creator's own MCP servers for this agent; null from a bridge before 2.4.0. */
+  mcpServers: McpView | null;
   status: string; detail: string; since: number | null; progress: StartProgress | null; init: AgentInit | null; cwd: string; stderr: string[]; mcp: boolean;
   agent: { id: string; name: string; command: string } | null;
   sessions: Map<string, SessionInfo>; transcripts: Map<string, Entry[]>; asks: Map<string, Ask>;
@@ -125,10 +131,22 @@ function changed() {
 }
 const send = (m: unknown) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); };
 
+/** What a bridge said of its MCP servers, kept only in the shape the page draws. */
+function mcpView(x: any): McpView | null {
+  if (!x || typeof x !== 'object' || !Array.isArray(x.servers)) return null;
+  return {
+    file: String(x.file || ''), agent: String(x.agent || ''), problems: (Array.isArray(x.problems) ? x.problems : []).map(String).slice(0, 8), can: { http: !!x.can?.http, sse: !!x.can?.sse },
+    servers: x.servers.filter((s: any) => s && typeof s.name === 'string').slice(0, 40).map((s: any): McpServer => ({
+      name: s.name, kind: s.kind === 'stdio' || s.kind === 'sse' ? s.kind : 'http', on: !!s.on, all: !!s.all, enabled: s.enabled !== false, usable: s.usable !== false,
+      ...(typeof s.url === 'string' ? { url: s.url } : {}), ...(Array.isArray(s.headers) ? { headers: s.headers.map(String) } : {}), ...(typeof s.command === 'string' ? { command: s.command } : {}),
+    })),
+  };
+}
+
 function bridge(id: string): BridgeState {
   let b = bridges.get(id);
   if (!b) {
-    b = { info: { id, at: Date.now() }, ready: false, status: 'connecting', detail: '', since: null, progress: null, init: null, cwd: '', stderr: [], mcp: false, agent: null, sessions: new Map(), transcripts: new Map(), asks: new Map(), answered: new Map(), restoring: new Set(), asked: false, seqs: new Map() };
+    b = { info: { id, at: Date.now() }, ready: false, status: 'connecting', detail: '', since: null, progress: null, init: null, cwd: '', stderr: [], mcp: false, mcpServers: null, agent: null, sessions: new Map(), transcripts: new Map(), asks: new Map(), answered: new Map(), restoring: new Set(), asked: false, seqs: new Map() };
     bridges.set(id, b);
   }
   return b;
@@ -198,6 +216,11 @@ function onMessage(m: any) {
     if (p) { pending.delete(id + '|' + m.id); m.ok && m.file ? p.resolve(m.file) : p.reject(Object.assign(new Error(m.error || 'Could not read that file.'), { code: String(m.code || 'read') })); }
     return;
   }
+  if (m.type === 'mcp_result') {
+    const p = pending.get(id + '|' + m.id);
+    if (p) { pending.delete(id + '|' + m.id); m.ok ? p.resolve(undefined) : p.reject(new Error(m.error || 'That could not be saved.')); }
+    return;
+  }
   if (m.type === 'launch_result') {
     const p = pending.get(id + '|' + m.id);
     if (p) { pending.delete(id + '|' + m.id); m.ok ? p.resolve(undefined) : p.reject(new Error(m.error || 'Could not start it.')); }
@@ -207,7 +230,7 @@ function onMessage(m: any) {
   const b = bridge(id);
   switch (m.type) {
     case 'state':
-      b.ready = true; b.status = m.status; b.detail = m.detail || ''; b.since = m.since ?? null; b.progress = m.progress ?? null; b.init = m.init; b.cwd = m.cwd; b.stderr = m.stderr || []; b.mcp = !!m.mcp; b.agent = m.agent;
+      b.ready = true; b.status = m.status; b.detail = m.detail || ''; b.since = m.since ?? null; b.progress = m.progress ?? null; b.init = m.init; b.cwd = m.cwd; b.stderr = m.stderr || []; b.mcp = !!m.mcp; b.mcpServers = mcpView(m.mcpServers); b.agent = m.agent;
       b.sessions = new Map((m.sessions || []).map((s: SessionInfo) => [s.sessionId, s]));
       b.asks = new Map((m.asks || []).map((a: Ask) => [a.key, a]));
       for (const sid of [...b.transcripts.keys()]) if (!b.sessions.has(sid)) { b.transcripts.delete(sid); b.seqs.delete(sid); }
@@ -227,6 +250,7 @@ function onMessage(m: any) {
     case 'status':
       b.status = m.status; b.detail = m.detail || ''; b.since = m.since ?? b.since; b.progress = m.progress ?? null; if (m.init !== undefined) b.init = m.init; if (m.stderr) b.stderr = m.stderr;
       break;
+    case 'mcp': b.mcpServers = mcpView(m.mcpServers); break;
     case 'progress': b.progress = m.progress ?? null; if (m.stderr) b.stderr = m.stderr; break;
     // a new Map each time, so the lists drawn from it (the side list's sessions) see the change
     case 'session': b.sessions = new Map(b.sessions).set(m.session.sessionId, m.session); break;
@@ -395,6 +419,16 @@ export function launchAgent(b: string, agentId: string): Promise<void> {
     pending.set(key, { resolve, reject });
     send({ b, type: 'launch', id, agentId });
     setTimeout(() => { if (pending.delete(key)) reject(new Error('That computer did not answer.')); }, 90_000);
+  });
+}
+/** Lists or changes the creator's own MCP servers of an agent, on its computer (acp-bridge/mcp.mjs; bridge 2.4.0). */
+export function mcpOp(b: string, op: 'list' | 'save' | 'remove' | 'toggle', args: Record<string, unknown> = {}): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (!ws || ws.readyState !== 1) { reject(new Error('Not connected to the workbench.')); return; }
+    const id = 'm' + ++rid, key = b + '|' + id;
+    pending.set(key, { resolve, reject });
+    send({ b, type: 'mcp', id, op, ...args });
+    setTimeout(() => { if (pending.delete(key)) reject(new Error('That computer did not answer.')); }, 30_000);
   });
 }
 /** A change to the account's team templates (src/acp.ts templateOp), answered by the hub. */

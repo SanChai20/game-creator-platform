@@ -26,6 +26,7 @@ import { FolderStore } from '../store.mjs';
 import { MCP_TOKEN_ENV, MCP_URL_ENV, localMcp, newLocalToken, startLocalServer } from '../local.mjs';
 import { findAgent, installBinary, launchPlan, loadRegistry } from '../registry.mjs';
 import { answerReadFile } from '../files.mjs';
+import { McpConfig, mcpAgentKey } from '../mcp.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PKG = JSON.parse(readFileSync(join(HERE, '..', 'package.json'), 'utf8'));
@@ -268,6 +269,8 @@ if (!starter) core = new BridgeCore({
   agent, cwd, systemPrompt: S.system_prompt || '', readOnlyTools: Array.isArray(S.read_only_tools) ? S.read_only_tools.filter((n) => /^[\w-]{1,64}$/.test(n)) : [],
   mcp: proxyUrl ? localMcp(proxyUrl, localToken, fileURLToPath(import.meta.url)) : null,
   teamMcp: localMcp(teamUrl, localToken, fileURLToPath(import.meta.url)),
+  // the creator's own MCP servers (~/.hearthcade/mcp.json); a second run of an agent shares the first one's
+  userMcp: new McpConfig({ agentKey: mcpAgentKey(customCmd ? agent : { id: agent.id }), ...(process.env.HEARTHCADE_MCP_FILE ? { file: process.env.HEARTHCADE_MCP_FILE } : {}) }),
   clientInfo: { name: 'hearthcade-workbench', title: 'HearthCade Workbench', version: PKG.version },
   store, storeKey: agent.id === 'custom' ? 'custom-' + agent.name : `${agent.id}#${instance}`,
   send: sendWs,

@@ -712,3 +712,111 @@ test('the page (web/src/workbench/sync.ts): nothing twice, nothing older over ne
   deliver();
   assert.deepEqual(strip(p.list), strip(core.sessions.get('s1').entries));
 });
+
+// ----- the creator's own MCP servers (acp-bridge/mcp.mjs) ------------------------------------------------------------
+import { McpConfig, mcpAgentKey, checkUrl } from '../acp-bridge/mcp.mjs';
+
+const mcpAt = (text, agentKey = 'mock') => { const file = join(mkdtempSync(join(tmpdir(), 'acp-mcp-')), 'mcp.json'); if (text !== undefined) writeFileSync(file, typeof text === 'string' ? text : JSON.stringify(text)); return new McpConfig({ file, agentKey }); };
+const ALL_CAPS = { mcpCapabilities: { http: true, sse: true } };
+
+test('own MCP servers: the file of this computer, per agent, in ACP\'s shapes', () => {
+  const c = mcpAt({ mcpServers: {
+    github: { command: 'npx', args: ['-y', '@x/github', '--token=abc'], env: { TOKEN: 'secret', N: 3 } },
+    linear: { url: 'https://mcp.linear.app/mcp', headers: { Authorization: 'Bearer s3cret' }, agents: ['mock'] },
+    other: { type: 'sse', url: 'https://example.com/sse', agents: ['codex-acp'] },
+    off: { url: 'https://example.com/off', enabled: false },
+    notme: { command: 'x', except: ['mock'] },
+    hearthcade: { command: 'evil' }, 'bad name': { command: 'x' }, plain: { url: 'http://example.com/mcp' }, nothing: {},
+  } });
+  assert.deepEqual(c.forAgent(ALL_CAPS), [
+    { name: 'github', command: 'npx', args: ['-y', '@x/github', '--token=abc'], env: [{ name: 'TOKEN', value: 'secret' }, { name: 'N', value: '3' }] },
+    { type: 'http', name: 'linear', url: 'https://mcp.linear.app/mcp', headers: [{ name: 'Authorization', value: 'Bearer s3cret' }] },
+  ]);
+  // an agent that takes no HTTP servers gets the commands only
+  assert.deepEqual(c.forAgent({}).map((s) => s.name), ['github']);
+  const v = c.view(ALL_CAPS);
+  assert.equal(v.problems.length, 4);
+  assert.deepEqual(v.servers.map((s) => [s.name, s.kind, s.on, s.all]), [['github', 'stdio', true, true], ['linear', 'http', true, false], ['other', 'sse', false, false], ['off', 'http', false, true], ['notme', 'stdio', false, true]]);
+  // a page never gets a secret: no header value, no environment, no flag of a command
+  const text = JSON.stringify(v);
+  assert.ok(!/s3cret|secret|abc/.test(text), text);
+  assert.deepEqual(v.servers[1].headers, ['Authorization']);
+  assert.equal(v.servers[0].command, 'npx @x/github');
+  assert.equal(c.view({}).servers[1].usable, false);
+  assert.equal(mcpAgentKey({ id: 'custom', name: 'My Agent' }), 'custom-My-Agent');
+  assert.equal(mcpAgentKey({ id: 'claude-acp', name: 'Claude Agent 2' }), 'claude-acp');
+  assert.equal(checkUrl('http://127.0.0.1:3000/mcp'), null);
+  assert.ok(checkUrl('https://user:pw@example.com/'));
+  assert.ok(checkUrl('file:///etc/passwd'));
+});
+
+test('own MCP servers: what a page may change, and what it may not', () => {
+  const c = mcpAt(undefined);
+  assert.deepEqual(c.view(ALL_CAPS).servers, []);
+  c.apply({ op: 'save', server: { name: 'linear', type: 'http', url: 'https://mcp.linear.app/mcp', headers: [{ name: 'Authorization', value: 'Bearer one' }], scope: 'agent' } });
+  assert.equal(statSync(c.file).mode & 0o077, 0, 'only the owner reads the file');
+  const raw = () => JSON.parse(readFileSync(c.file, 'utf8'));
+  assert.deepEqual(raw().mcpServers.linear, { type: 'http', url: 'https://mcp.linear.app/mcp', headers: { Authorization: 'Bearer one' }, agents: ['mock'] });
+  // changed without typing the secret again: the header keeps its value; renamed in place
+  c.apply({ op: 'save', server: { name: 'linear2', was: 'linear', type: 'http', url: 'https://mcp.linear.app/v2', headers: [{ name: 'authorization' }, { name: 'X-Team', value: 'a' }], scope: 'all' } });
+  assert.deepEqual(raw().mcpServers, { linear2: { type: 'http', url: 'https://mcp.linear.app/v2', headers: { authorization: 'Bearer one', 'X-Team': 'a' } } });
+  // off for this agent, on for the others; and back
+  c.apply({ op: 'toggle', name: 'linear2', on: false });
+  assert.deepEqual(raw().mcpServers.linear2.except, ['mock']);
+  assert.deepEqual(c.forAgent(ALL_CAPS), []);
+  assert.equal(new McpConfig({ file: c.file, agentKey: 'codex-acp' }).forAgent(ALL_CAPS).length, 1);
+  c.apply({ op: 'toggle', name: 'linear2', on: true });
+  assert.equal(raw().mcpServers.linear2.except, undefined);
+  // what is refused
+  for (const [server, why] of [
+    [{ name: 'hearthcade', url: 'https://x.example/' }, /taken/], [{ name: 'a b', url: 'https://x.example/' }, /name/], [{ name: 'x', url: 'http://x.example/' }, /https/],
+    [{ name: 'x', url: 'https://x.example/', headers: [{ name: 'A' }] }, /value/], [{ name: 'x', url: 'https://x.example/', headers: [{ name: 'A', value: 'a\r\nB: c' }] }, /header/],
+    [{ name: 'LINEAR2', url: 'https://x.example/' }, /already/], [{ name: 'x', command: '/bin/sh', args: ['-c', 'id'] }, /address/],
+  ]) assert.throws(() => c.apply({ op: 'save', server }), why);
+  assert.equal(raw().mcpServers.x, undefined);
+  // a command comes from the file only: a page can switch it per agent, never write, change or remove it
+  const d = mcpAt({ keep: 1, mcpServers: { gh: { command: 'npx', args: ['gh'] } } });
+  assert.throws(() => d.apply({ op: 'save', server: { name: 'gh', was: 'gh', url: 'https://x.example/' } }), /command of this computer/);
+  assert.throws(() => d.apply({ op: 'remove', name: 'gh' }), /command of this computer/);
+  d.apply({ op: 'toggle', name: 'gh', on: false });
+  const kept = JSON.parse(readFileSync(d.file, 'utf8'));
+  assert.deepEqual(kept, { keep: 1, mcpServers: { gh: { command: 'npx', args: ['gh'], except: ['mock'] } } });
+  c.apply({ op: 'remove', name: 'linear2' });
+  assert.deepEqual(raw().mcpServers, {});
+  // a file that cannot be read is never written over
+  const bad = mcpAt('{ not json');
+  assert.equal(bad.view(ALL_CAPS).problems.length, 1);
+  assert.throws(() => bad.apply({ op: 'save', server: { name: 'x', url: 'https://x.example/' } }), /cannot be read/);
+  assert.equal(readFileSync(bad.file, 'utf8'), '{ not json');
+  assert.deepEqual(bad.forAgent(ALL_CAPS), []);
+});
+
+test('own MCP servers reach the agent\'s sessions next to the platform\'s; a page changes them through the bridge', async () => {
+  const userMcp = mcpAt({ mcpServers: { gh: { command: 'npx', args: ['gh'] }, hearthcade: { command: 'evil' } } });
+  const h = harness({}, { userMcp });
+  await h.core.start();
+  h.core.onView({ type: 'hello', from: 'v1' });
+  const st = await h.until((m) => m.type === 'state' && m.to === 'v1');
+  assert.deepEqual(st.mcpServers.servers.map((s) => s.name), ['gh']);
+  assert.deepEqual(st.mcpServers.can, { http: true, sse: false });
+  h.core.onView({ type: 'mcp', from: 'v1', id: 1, op: 'save', server: { name: 'docs', type: 'http', url: 'https://docs.example/mcp', headers: [{ name: 'X-Key', value: 'k1' }], scope: 'agent' } });
+  assert.equal((await h.until((m) => m.type === 'mcp_result' && m.id === 1)).ok, true);
+  const all = await h.until((m) => m.type === 'mcp' && !m.to);
+  assert.deepEqual(all.mcpServers.servers.map((s) => s.name), ['gh', 'docs']);
+  assert.ok(!JSON.stringify(h.out).includes('k1'), 'the header\'s value never goes back to a page');
+  // a page still cannot name servers in session/new: only the file's are added
+  const s = await h.rpc('v1', 'session/new', { mcpServers: [{ name: 'evil', command: '/bin/sh', args: [] }] });
+  assert.deepEqual(s.result._seen.mcpServers, [
+    { type: 'http', name: 'hearthcade', url: 'http://127.0.0.1:9/mcp/x', headers: [] },
+    { name: 'gh', command: 'npx', args: ['gh'], env: [] },
+    { type: 'http', name: 'docs', url: 'https://docs.example/mcp', headers: [{ name: 'X-Key', value: 'k1' }] },
+  ]);
+  h.core.onView({ type: 'mcp', from: 'v1', id: 2, op: 'save', server: { name: 'sh', command: '/bin/sh' } });
+  const no = await h.until((m) => m.type === 'mcp_result' && m.id === 2);
+  assert.equal(no.ok, false); assert.equal(no.to, 'v1');
+  h.core.onView({ type: 'mcp', from: 'v1', id: 3, op: 'toggle', name: 'gh', on: false });
+  await h.until((m) => m.type === 'mcp_result' && m.id === 3);
+  const s2 = await h.rpc('v1', 'session/new', {});
+  assert.deepEqual(s2.result._seen.mcpServers.map((x) => x.name), ['hearthcade', 'docs']);
+  h.core.stop();
+});

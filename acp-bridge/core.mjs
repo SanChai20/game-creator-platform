@@ -15,8 +15,11 @@
 //                   { type: 'cancel', sessionId }              session/cancel, and every open permission request of it
 //                   { type: 'answer', key, optionId | null }   the answer to a permission request (null: cancelled)
 //                   { type: 'restart' }                        start the agent again (after it exited)
+//                   { type: 'mcp', id, op, … }                 the creator's own MCP servers for this agent (mcp.mjs):
+//                                                              list | save | remove | toggle
 //   bridge → views  { type: 'state', … }                       agent, capabilities, sessions, open requests
 //                   { type: 'rpc_result', id, result | error } sent only to the view that asked
+//                   { type: 'mcp_result', id, ok, error? } to the view that asked, and { type: 'mcp', mcpServers } to all
 //                   { type: 'update', sessionId, seq, entry, merge? }  one transcript entry, or (merge) text to add to
 //                                                              the entry entry._id; seq is the bridge's, one up each time
 //                   { type: 'transcript', sessionId, entries, reset, done }  entries, in order; reset: the page drops what
@@ -30,6 +33,7 @@ import { spawn as nodeSpawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { watchNpxDownload } from './download.mjs';
 import { TeamAgent, TEAM_SERVER, TEAM_TOOL_NAMES } from './team.mjs';
+import { RESERVED as MCP_RESERVED } from './mcp.mjs';
 
 export const INIT_TIMEOUT = 60 * 60_000;
 /** While starting, no new bytes and no output for this long: the console says it looks stuck and offers Retry. */
@@ -50,6 +54,7 @@ export class BridgeCore {
     this.cwd = o.cwd;
     this.mcp = o.mcp || null;             // { http: url, headers } and/or { stdio: { command, args, env } }: the platform's tools
     this.teamMcp = o.teamMcp || null;     // the same shape: the "workbench" tools this bridge serves (team.mjs)
+    this.userMcp = o.userMcp || null;     // the creator's own MCP servers on this computer (mcp.mjs, McpConfig)
     this.systemPrompt = o.systemPrompt || '';
     this.send = o.send;                   // (msg) => void, to the relay
     this.log = o.log || (() => {});
@@ -525,6 +530,7 @@ export class BridgeCore {
       type: 'state', status: this.status, detail: this.statusDetail, since: this.startedAt || null, progress: this.progress,
       agent: { id: this.agent.id, name: this.agent.name, command: [this.agent.command, ...(this.agent.args || [])].join(' ') },
       cwd: this.cwd, init: this.init, stderr: this.stderr.slice(-40), mcp: !!this.mcp,
+      ...(this.userMcp ? { mcpServers: this.mcpView() } : {}),
       sessions: [...this.sessions.values()].map((s) => this.summary(s)),
       asks: [...this.asks].map(([key, a]) => ({ key, sessionId: a.sessionId, params: a.params })),
     };
@@ -579,7 +585,23 @@ export class BridgeCore {
       case 'rpc': return this.rpc(m, from);
       // the creator is looking at this session: as the lead, reports wake it there (Task 1.4)
       case 'focus_session': this.team?.focusSession(String(m.sessionId || '')); return;
+      case 'mcp': return this.mcpOp(m, from);
     }
+  }
+
+  // ----- the creator's own MCP servers (mcp.mjs) ----------------------------------------------------------------------
+  mcpView() { try { return this.userMcp.view(this.init?.agentCapabilities); } catch (e) { return { file: this.userMcp.file, agent: this.userMcp.key, servers: [], can: {}, problems: [String(e?.message || e).slice(0, 200)] }; } }
+  /** A page lists them, or changes them: the change is kept in the file and every page hears the new list. Sessions get
+   *  their servers when they are made or opened again, so a change reaches the next session. */
+  mcpOp(m, from) {
+    const reply = (ok, error) => this.send({ type: 'mcp_result', to: from, id: m.id ?? null, ok, ...(error ? { error } : {}) });
+    if (!this.userMcp) return reply(false, 'This agent takes no MCP servers from the workbench.');
+    if (m.op !== 'list') {
+      try { this.userMcp.apply(m); }
+      catch (e) { return reply(false, e?.mcp ? e.message : `The MCP servers could not be saved on this computer (${String(e?.code || e?.message || e).slice(0, 120)}).`); }
+    }
+    this.send({ type: 'mcp', mcpServers: this.mcpView(), ...(m.op === 'list' ? { to: from } : {}) });
+    reply(true);
   }
 
   answer(key, optionId, by) {
@@ -616,6 +638,9 @@ export class BridgeCore {
     };
     add('hearthcade', this.mcp);
     add(TEAM_SERVER, this.teamMcp);
+    // the creator's own, from this computer's file: never under a name of the two above, and one broken file never
+    // stops a session from starting
+    if (this.userMcp) try { for (const x of this.userMcp.forAgent(caps)) if (!MCP_RESERVED.has(x.name.toLowerCase())) servers.push(x); } catch (e) { this.log('bridge', `The MCP servers of ${this.userMcp.file} were left out: ${e?.message || e}`); }
     p.mcpServers = servers;
     if (this.systemPrompt && caps.sessionCapabilities?.systemPrompt) p.systemPrompt = { mode: 'append', content: [{ type: 'text', text: this.systemPrompt }] };
     else delete p.systemPrompt;

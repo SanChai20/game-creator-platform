@@ -1063,3 +1063,19 @@ html[data-workbench="1"] .wb-pv-btn[aria-pressed="false"]:not(:hover, :focus-vis
   .wb-idle-wrap { margin-block: 0 auto; gap: 14px; }
   .wb-idle-body { padding: 20px; gap: 18px; }
 }
+
+/* ----- the creator's own MCP servers (mcp.tsx): layout only; the boxes are .surface-sub, the buttons Button ----- */
+.wb-mcp-names { overflow-wrap: anywhere; }
+.wb-mcp p { margin: 0; }
+.wb-mcp-row { display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; border-radius: var(--r-md); }
+.wb-mcp-main { flex: 1; min-width: 0; display: grid; gap: 6px; justify-items: start; }
+.wb-mcp-main > * { max-width: 100%; }
+.wb-mcp-main .row { flex-wrap: wrap; }
+.wb-mcp-row .switch { flex: none; margin-top: 2px; }
+.wb-mcp-warn { color: var(--warn); }
+.wb-mcp-form { display: grid; gap: 14px; padding: 14px; border-radius: var(--r-md); }
+.wb-mcp-header { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: center; gap: 6px; }
+.wb-mcp-problems { margin: 0; padding-left: 18px; }
+.wb-mcp-file summary { cursor: pointer; color: var(--text-2); }
+.wb-mcp-file[open] summary { margin-bottom: 10px; }
+.wb-mcp-sample { margin: 0; padding: 12px 14px; font-size: 12px; line-height: 1.5; overflow-x: auto; }
