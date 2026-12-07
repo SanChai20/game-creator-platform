@@ -37,6 +37,7 @@ import { TeamAgent, TEAM_SERVER, TEAM_TOOL_NAMES } from './team.mjs';
 import { RESERVED as MCP_RESERVED } from './mcp.mjs';
 import { noteSeen } from './available.mjs';
 import { runChecks, runGates, runContext } from './plugins.mjs';
+import { Extensions } from './extensions.mjs';
 import { callTool, cardOfResult } from './views.mjs';
 import { contextBlocks } from './team.mjs';
 
@@ -60,6 +61,7 @@ export class BridgeCore {
     this.mcp = o.mcp || null;             // { http: url, headers } and/or { stdio: { command, args, env } }: the platform's tools
     this.teamMcp = o.teamMcp || null;     // the same shape: the "workbench" tools this bridge serves (team.mjs)
     this.plugins = o.plugins || null;     // the plugins of this computer (plugins.mjs, LocalPlugins)
+    this.noExtensions = o.extensions === false;   // tests: no extension module is started
     this.pluginState = { off: [], remote: [] };   // from the hub: entries switched off for this agent, the account's remote tools
     this.userMcp = o.userMcp || null;     // the creator's own MCP servers on this computer (mcp.mjs, McpConfig)
     this.systemPrompt = o.systemPrompt || '';
@@ -332,7 +334,7 @@ export class BridgeCore {
     if (this.platform === 'win32' && p.pid) { try { this.spawn('taskkill', ['/pid', String(p.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on?.('error', () => {}); } catch { /* gone */ } }
     try { p.kill(); } catch { /* gone */ }
   }
-  stop() { this.closed = true; this.endWatch(); this.kill(); this.team?.onExit('The workbench stopped.'); this.persist(true); }
+  stop() { this.closed = true; this.ext?.stop(); this.endWatch(); this.kill(); this.team?.onExit('The workbench stopped.'); this.persist(true); }
   /** Start again; with force, also when the agent is still running (a start that looks stuck). */
   async restart(force = false) {
     // two presses of Retry (or two pages) start it once (B-13)
@@ -541,6 +543,7 @@ export class BridgeCore {
       agent: { id: this.agent.id, name: this.agent.name, command: [this.agent.command, ...(this.agent.args || [])].join(' ') },
       cwd: this.cwd, init: this.init, stderr: this.stderr.slice(-40), mcp: !!this.mcp,
       ...(this.userMcp ? { mcpServers: this.mcpView() } : {}),
+      ...(this.ext ? { extensions: this.ext.list() } : {}),
       sessions: [...this.sessions.values()].map((s) => this.summary(s)),
       asks: [...this.asks].map(([key, a]) => ({ key, sessionId: a.sessionId, params: a.params })),
     };
@@ -600,6 +603,7 @@ export class BridgeCore {
       case 'focus_session': this.team?.focusSession(String(m.sessionId || '')); return;
       case 'mcp': return this.mcpOp(m, from);
       case 'plugin_view': return this.pluginView(m, from);
+      case 'plugin_command': return this.pluginCommand(m, from);
     }
   }
 
@@ -608,19 +612,57 @@ export class BridgeCore {
   setPluginState(x) {
     const off = Array.isArray(x?.off) ? x.off.filter((k) => typeof k === 'string' && k.length < 200).slice(0, 200) : [];
     const remote = Array.isArray(x?.remote) ? x.remote.filter((r) => r && typeof r === 'object').slice(0, 16) : [];
-    const views = Array.isArray(x?.views) ? x.views.filter((v) => v && typeof v.plugin === 'string' && typeof v.id === 'string' && typeof v.tool === 'string').slice(0, 40) : [];
+    const views = Array.isArray(x?.views) ? x.views.filter((v) => v && typeof v.plugin === 'string' && typeof v.id === 'string' && (typeof v.tool === 'string' || typeof v.extension === 'string')).slice(0, 40) : [];
+    const changed = !this.pluginStateSeen || JSON.stringify(off) !== JSON.stringify(this.pluginState.off);
     this.pluginState = { off, remote, views };
+    this.pluginStateSeen = true;
+    // the extension modules start once the hub said what is switched off here, and follow each change of it
+    if (changed) this.extHost()?.sync(off);
+  }
+  /** The extension modules of this computer's plugins (extensions.mjs), made when first needed. */
+  extHost() {
+    if (!this.plugins || this.closed || this.noExtensions) return null;
+    this.ext ??= new Extensions({
+      lp: this.plugins, folder: this.cwd, log: (t) => this.log('bridge', t),
+      onChange: () => this.send({ type: 'extensions', extensions: this.ext.list() }),
+      onView: (plugin, view, card) => { this.viewCache?.delete(`${plugin}.${view}`); this.send({ type: 'plugin_view_push', plugin, view }); },
+    });
+    return this.ext;
+  }
+  /** A page runs a command an extension registered (hc.registerCommand), by plugin and name: the text it returns goes in
+   *  that page's message box, to read and send. */
+  async pluginCommand(m, from) {
+    const reply = (ok, more) => this.send({ type: 'plugin_command_result', to: from, id: m.id ?? null, ok, ...more });
+    if (!this.ext) return reply(false, { error: 'No extension runs here.' });
+    try { reply(true, { text: await this.ext.command(String(m.plugin || ''), String(m.name || ''), m.input) }); }
+    catch (e) { reply(false, { error: String(e?.message || e).slice(0, 300) }); }
   }
   /** Tells the hub which plugins this computer has and which of their commands were confirmed here: no command leaves. */
   /** The plugins' check hooks for an event, with what is switched off for this agent (plugins.mjs runChecks). */
-  runChecks(event, payload) { return runChecks(this.plugins, event, payload, { off: this.pluginState.off }); }
+  async runChecks(event, payload) {
+    const a = await runChecks(this.plugins, event, payload, { off: this.pluginState.off });
+    return this.ext ? [...a, ...(await this.ext.checks(event, { folder: this.cwd, ...payload }))] : a;
+  }
   /** Its gate and context hooks (design 12.5): a gate may stop a step, context adds labelled text. A paused hook is said
    *  in the bridge's log, which the console shows. */
-  async runGates(event, payload) { const r = await runGates(this.plugins, event, { folder: this.cwd, ...payload }, { off: this.pluginState.off }); for (const n of r.notes) this.log('bridge', n); return r; }
-  async runContext(event, payload) { const r = await runContext(this.plugins, event, { folder: this.cwd, ...payload }, { off: this.pluginState.off }); for (const n of r.notes) this.log('bridge', n); return r; }
+  async runGates(event, payload) {
+    const r = await runGates(this.plugins, event, { folder: this.cwd, ...payload }, { off: this.pluginState.off });
+    // then the extensions' gates (extensions.mjs), unless a hook stopped the step already
+    if (!r.blocked && this.ext) { const x = await this.ext.gates(event, { folder: this.cwd, ...payload }); r.blocked = x.blocked; r.ran.push(...x.ran); }
+    for (const n of r.notes) this.log('bridge', n);
+    return r;
+  }
+  async runContext(event, payload) {
+    const r = await runContext(this.plugins, event, { folder: this.cwd, ...payload }, { off: this.pluginState.off });
+    if (this.ext) r.blocks.push(...(await this.ext.context(event, { folder: this.cwd, ...payload })).blocks);
+    for (const n of r.notes) this.log('bridge', n);
+    return r;
+  }
 
   sendPlugins() {
     if (!this.plugins) return;
+    // a plugin installed or confirmed here since: its extensions start (or stop) now
+    if (this.pluginStateSeen) this.extHost()?.sync();
     try { this.send({ type: 'plugins_local', plugins: this.plugins.report() }); } catch (e) { this.log('bridge', `The plugins of this computer could not be read: ${e?.message || e}`); }
   }
 
@@ -633,6 +675,13 @@ export class BridgeCore {
     const reply = (ok, more) => this.send({ type: 'plugin_view_result', to: from, id: m.id ?? null, ok, ...more });
     const v = (this.pluginState.views || []).find((x) => x.plugin === m.plugin && x.id === m.view);
     if (!v || !this.plugins) return reply(false, { error: 'This view is not on here.' });
+    // a view an extension draws: what it set last (hc.setView); it tells the pages when that changes
+    if (v.extension) {
+      const card = this.ext?.view(v.plugin, v.id);
+      if (card !== undefined) return reply(true, { card });
+      const x = this.ext?.list().find((e) => e.plugin === v.plugin && e.name === v.extension);
+      return x?.status === 'running' ? reply(true, { card: null }) : reply(false, { error: x?.status === 'failed' ? `Its extension failed: ${x.error}`.slice(0, 300) : x ? 'Its extension is starting.' : 'Its extension is not on this computer, or not confirmed here yet.' });
+    }
     const key = `${v.plugin}.${v.id}`, now = Date.now();
     this.viewCache ??= new Map();
     const hit = this.viewCache.get(key);
@@ -712,7 +761,7 @@ export class BridgeCore {
     // the plugins' tools: confirmed commands of this computer and the account's remote servers, under their plugin's
     // prefix; never a name taken already, and never past the most an agent gets
     if (this.plugins) try {
-      for (const x of this.plugins.mcpServers({ off: this.pluginState.off, remote: this.pluginState.remote, caps })) {
+      for (const x of this.plugins.mcpServers({ off: this.pluginState.off, remote: this.pluginState.remote, caps, folder: this.cwd, hasTools: (p, n) => !!this.ext?.hasTools(p, n) })) {
         if (servers.length >= 24) break;
         if (!MCP_RESERVED.has(x.name.toLowerCase()) && !servers.some((y) => y.name.toLowerCase() === x.name.toLowerCase())) servers.push(x);
       }

@@ -20,6 +20,7 @@ import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync, readdir
 import { createHash } from 'node:crypto';
 import { spawn as nodeSpawn } from 'node:child_process';
 import { homedir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { join, dirname, resolve, isAbsolute, relative, sep } from 'node:path';
 
 export const PLUGIN_KIND = 'hearthcade-plugin', MANIFEST_FILE = 'hearthcade-plugin.json';
@@ -40,7 +41,10 @@ export const HOOK_KINDS = {
   'task.approved': ['check'], 'task.failed': ['check'], 'turn.ended': ['check'],
 };
 export const GATE_REASON_MAX = 2000, CONTEXT_MAX = 4000;
-const LIMITS = { mcpServers: 8, agents: 4, hooks: 10 };
+const LIMITS = { mcpServers: 8, agents: 4, hooks: 10, extensions: 2 };
+/** The process an extension module runs in (extension-host.mjs), started with this computer's own Node. */
+export const EXTENSION_HOST = fileURLToPath(new URL('./extension-host.mjs', import.meta.url));
+const MODULE = /^\.\/[A-Za-z0-9_./-]{1,200}\.(mjs|js)$/;
 const NEED = { local: { mcpServers: 'mcp:local', agents: 'agents:local', hooks: 'hooks:local' } };
 
 export const pluginsDir = (home = homedir()) => join(home, '.hearthcade', 'plugins');
@@ -108,6 +112,21 @@ export function readManifest(raw, dir) {
       entries.push(e);
     }
   }
+  // extension modules (design 13): a JavaScript module of the plugin's folder, run by the bridge in a process of its own
+  // with this computer's Node. What runs is the module and every other file of the folder: one changed is a new
+  // module to confirm.
+  { let n = 0;
+    for (const [eid, x] of list(c.extensions)) {
+      if (!isObj(x) || typeof eid !== 'string' || !ENTRY.test(eid)) { problems.push('An extensions entry without a valid id was left out.'); continue; }
+      if (!perms.has('extensions:local')) return { error: 'The plugin brings extension modules but does not ask for the "extensions:local" permission.' };
+      const mod = typeof x.module === 'string' ? x.module.trim() : '';
+      if (!MODULE.test(mod) || mod.split('/').includes('..')) { problems.push(`Extension "${eid}" must name a module of the plugin's folder with a "./" path and forward slashes, like "./extension.mjs".`); continue; }
+      if (++n > LIMITS.extensions) { problems.push(`Only the first ${LIMITS.extensions} extensions are used.`); break; }
+      const abs = resolve(dir, ...mod.slice(2).split('/'));
+      folder ??= dir && existsSync(dir) ? (folderHash(dir).hash || 'unreadable') : 'none';
+      let file = 'missing'; try { file = createHash('sha256').update(readFileSync(abs)).digest('hex'); } catch { /* not there */ }
+      entries.push({ kind: 'extensions', name: eid, tier: 3, module: abs, moduleRel: mod, run: { command: process.execPath, args: [EXTENSION_HOST, abs], env: [], cwd: dir }, hash: runHash('extensions', eid, { command: 'node', args: [mod, file, folder], env: [], cwd: '.' }) });
+    } }
   const name = typeof raw.name === 'string' ? raw.name.replace(/[\u0000-\u001f]/g, '').trim().slice(0, 60) : id;
   const version = typeof raw.version === 'string' ? raw.version.slice(0, 40) : '0.0.0';
   return { id, name, version, entries, problems, raw };
@@ -246,7 +265,7 @@ export class LocalPlugins {
    * `off`: "<plugin> <kind> <name>" switched off for this agent on the page. A remote server whose headers have no value
    * set here is left out (its values are only ever kept on this computer).
    */
-  mcpServers({ off = [], remote = [], caps = {} } = {}) {
+  mcpServers({ off = [], remote = [], caps = {}, folder = '', hasTools = null } = {}) {
     const out = [], t = this.readTrust(), skip = new Set(off);
     const header = (plugin, name, hs) => { const v = t.secrets[plugin]?.[name] || {}; const got = hs.map((h) => ({ name: h, value: v[h] })); return got.every((h) => typeof h.value === 'string' && h.value) ? got : null; };
     const pushRemote = (plugin, e) => {
@@ -263,6 +282,13 @@ export class LocalPlugins {
         if (!e.trusted || skip.has(`${m.id} mcpServers ${e.name}`)) continue;
         out.push({ name: prefixed(m.id, e.name), command: e.run.command, args: e.run.args, env: e.run.env });
       }
+      // an extension's tools (hc.registerTool): the module again, in a process the agent starts, serving them over MCP;
+      // only one the bridge's own copy says registers tools (`hasTools`)
+      for (const e of m.entries) {
+        if (e.kind !== 'extensions' || !e.trusted || skip.has(`${m.id} extensions ${e.name}`) || (hasTools && !hasTools(m.id, e.name))) continue;
+        if (out.some((s) => s.name === prefixed(m.id, e.name))) continue;
+        out.push({ name: prefixed(m.id, e.name), command: process.execPath, args: [EXTENSION_HOST, '--mcp', e.module], env: [{ name: 'HEARTHCADE_PLUGIN', value: m.id }, { name: 'HEARTHCADE_FOLDER', value: String(folder || '') }] });
+      }
     }
     for (const r of Array.isArray(remote) ? remote : []) {
       if (!isObj(r) || !ID.test(String(r.plugin)) || !ENTRY.test(String(r.name))) continue;
@@ -278,6 +304,11 @@ export class LocalPlugins {
     if (!s || s.url) return s || null;
     const e = this.all().find((m) => m.id === plugin)?.entries.find((x) => x.kind === 'mcpServers' && x.name === server);
     return { ...s, cwd: e?.run?.cwd };
+  }
+  /** Confirmed extension modules not switched off: what extensions.mjs starts. */
+  extensions(off = []) {
+    const skip = new Set(off);
+    return this.all().flatMap((m) => (m.error ? [] : m.entries.filter((e) => e.kind === 'extensions' && e.trusted && !skip.has(`${m.id} extensions ${e.name}`)).map((e) => ({ plugin: m.id, pluginName: m.name, name: e.name, module: e.module, dir: e.run.cwd, hash: e.hash }))));
   }
   /** Confirmed agent commands, by id "plugin:<plugin>.<agent>". */
   agents() {
@@ -307,7 +338,7 @@ function ask(q) {
     process.stdin.setEncoding('utf8'); process.stdin.on('data', on); process.stdin.once('end', end); process.stdin.resume();
   });
 }
-const showRun = (e) => [e.run.command, ...e.run.args].map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ');
+const showRun = (e) => (e.kind === 'extensions' ? ['node', e.module] : [e.run.command, ...e.run.args]).map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ');
 
 /** Asks about each unconfirmed entry of a plugin, one at a time; confirms those answered "y". */
 async function confirmEntries(lp, m, say) {
@@ -317,7 +348,7 @@ async function confirmEntries(lp, m, say) {
   const yes = [];
   for (const e of todo) {
     say('');
-    say(`  ${e.kind === 'mcpServers' ? 'Tool server' : e.kind === 'agents' ? 'Agent' : `Hook (on ${e.on})`} "${e.name}"`);
+    say(`  ${e.kind === 'mcpServers' ? 'Tool server' : e.kind === 'agents' ? 'Agent' : e.kind === 'extensions' ? 'Extension module (runs in the bridge, can listen to the team\'s events, add tools, commands and views)' : `Hook (on ${e.on})`} "${e.name}"`);
     say(`    runs     ${showRun(e)}`);
     say(`    in       ${e.run.cwd}`);
     if (e.run.env.length) say(`    with     ${e.run.env.map((x) => x.name + '=…').join(' ')}`);
@@ -546,7 +577,7 @@ export function readDraft(cwd, id) {
   const fh = folderHash(real);
   if (fh.error) return { error: fh.error };
   const local = readManifest(manifest, real);
-  return { dir: real, manifest, hash: fh.hash, files: fh.files, commands: local.error ? [] : local.entries.filter((e) => e.tier === 3).map((e) => ({ entry: `${e.kind} ${e.name}`, command: e.run.command, args: e.run.args })), localError: local.error || null };
+  return { dir: real, manifest, hash: fh.hash, files: fh.files, commands: local.error ? [] : local.entries.filter((e) => e.tier === 3).map((e) => ({ entry: `${e.kind} ${e.name}`, ...(e.kind === 'extensions' ? { command: 'node', args: [e.moduleRel] } : { command: e.run.command, args: e.run.args }) })), localError: local.error || null };
 }
 
 /** A plugin in real use: the platform's hearthcade-publishing (plugins/hearthcade-publishing in the site's repo), its
@@ -600,7 +631,7 @@ const COMMAND_EXAMPLE = `{
 export const PLUGIN_GUIDE = `How to write a HearthCade workbench plugin (the complete reference).
 
 ## 1. What a plugin is
-A plugin is one JSON file, hearthcade-plugin.json, that adds things to the HearthCade workbench: roles a team member can start from, team and board templates, limit presets, slash commands and where else they are offered (menus), guidance text for agents, colour themes, tool servers (MCP), agents, check hooks, cards in the conversation, and views in fixed places of the panels. Most of it is plain data the page shows; only tool servers with a "command", "agents" and "hooks" run anything, and those run only on the creator's computer after the creator confirms them.
+A plugin is one JSON file, hearthcade-plugin.json, that adds things to the HearthCade workbench: roles a team member can start from, team and board templates, limit presets, slash commands and where else they are offered (menus), guidance text for agents, colour themes, tool servers (MCP), agents, check hooks, cards in the conversation, views in fixed places of the panels, and extension modules (JavaScript that listens to the team's events and adds tools, commands and views). Most of it is plain data the page shows; only tool servers with a "command", "agents", "hooks" and "extensions" run anything, and those run only on the creator's computer after the creator confirms them.
 The creator only ever switches a plugin on or off (for the whole account, or off in one folder). They do not configure it, so make every entry useful as written.
 
 ## 2. How you write and hand one in
@@ -675,11 +706,27 @@ views (up to 10, permission "views") · shows in: the place named by "slot", lab
 menus (up to 30) · shows in: the place named by "slot", besides the / menu, for one of this plugin's commands:
   { "command": "why-failed", "slot": "task" }
   "task" a button in a task's open row ({{task.id}}, {{task.title}}, {{task.summary}}), "message" the ⋯ menu of an agent's message ({{message.text}}), "composer" a ⋯ menu in the message box's toolbar. Like the / menu, it only puts the prompt in the message box.
+extensions (up to 2, permission "extensions:local") · shows in: Plugins, the plugin's detail (running, starting or failed); what it adds shows where those things do (agents' tools, the / menu, its views).
+  { "id": "main", "module": "./extension.mjs" }   (a JavaScript ES module of the plugin's folder, a "./" path with forward slashes, .mjs or .js)
+  The bridge runs it on the creator's computer, after confirmation, in a process of its own (never the bridge's), with that computer's Node.js 22 or later, and starts it again when it stops (at most 3 times, then it shows as failed). The module exports a function the bridge calls once with hc:
+    export default function (hc) {
+      hc.on('task.submitted', (e) => (e.task.files.some((f) => f.endsWith('.psd')) ? { block: 'Export .psd files to .png first.' } : undefined), { kind: 'gate' });
+      hc.on('task.approved', async (e) => { const n = ((await hc.state.get('approved')) || 0) + 1; await hc.state.set('approved', n); hc.setView('progress', { title: n + ' approved' }); return { ok: true, output: 'Counted.' }; });
+      hc.on('session.started', () => 'Sprites are 32x32 PNG.');
+      hc.registerTool({ name: 'palette', description: 'The game palette.', parameters: { type: 'object', properties: {} }, execute: async () => 'Sixteen colours: …' });
+      hc.registerCommand({ name: 'sprite', title: 'New sprite', description: 'Asks for a sprite', run: async (selection) => 'Draw a 32x32 sprite of ' + (selection || '…') });
+    }
+  hc.on(event, handler, { kind }): the same events and kinds as hooks (above); kind defaults to "check" where the event takes one, else "context". A check returns { ok, output }; a gate returns { block: "reason" } to stop the step (anything else lets it go on); context returns a string. The handler gets the event's data ({ event, folder, task, … }). Time limits: gate 30 s (one that does not answer stops the step), context 10 s, check 60 s.
+  hc.registerTool({ name, description, parameters, execute(args) }): up to 20; agents get them as the tool server "<plugin id>_<extension id>" (a separate copy of the module serves them, so keep state in hc.state, not in variables). execute returns text, or { content, _meta } as an MCP tool result; a card in _meta.hearthcade.card draws as cards do.
+  hc.registerCommand({ name, title, description, run(selection) }): up to 20, offered in the / menu of the message box, labelled with the plugin's name; what run returns is put in the message box for the creator to read and send (20 s limit). It never sends by itself.
+  hc.setView(id, card): draws one of this plugin's views declared with "extension" instead of "tool" ({ "id": "progress", "slot": "rail", "extension": "main" }), in the card vocabulary; the page redraws it at once. Up to 10.
+  hc.state.get(key) / hc.state.set(key, value): JSON kept in the game folder's .hearthcade/plugin-state/<plugin id>.json, at most 64 KB. hc.folder is the game folder, hc.plugin the plugin id; console.log and hc.log go to the extension's log.
+  It runs with the creator's rights on that computer, like every confirmed command, and like hooks it can only tighten: it cannot approve, answer permission requests, send messages or change anyone's words. Any change to any file of the plugin's folder is a new module to confirm.
 ## 5. Permissions and tiers
 Ask only for what the plugin uses; the creator sees each one before installing.
 Tier 1, data the page shows (no permission, except): "briefing" (guidance every agent reads), "limits" (limit presets). Roles, templates, commands and themes need none.
 Tier 2, a remote address: "mcp:remote" (tool servers by https address).
-Tier 3, a command on the creator's computer: "mcp:local", "agents:local", "hooks:local". Confirmed separately, entry by entry, on that computer.
+Tier 3, a command on the creator's computer: "mcp:local", "agents:local", "hooks:local", "extensions:local" (an extension module). Confirmed separately, entry by entry, on that computer.
 Tier 4, drawn by the page from what the plugin's own tool returns: "cards", "views". Menus need no permission.
 
 ## 6. Safety rules (the checker enforces them; do not try to work around them)
@@ -693,7 +740,7 @@ Tier 4, drawn by the page from what the plugin's own tool returns: "cards", "vie
 - Up to 30 plugins per account and 12 switched on in one place (the platform's own do not count).
 
 ## 7. Limits
-roles 20, teamTemplates 10, boardTemplates 10, limitPresets 5, commands 30, themes 5, mcpServers 8, agents 4, hooks 10, cards 10, views 10 (2 per slot), menus 30; briefing 2000 characters; a command prompt 4000; the manifest 256 KB; the draft folder ${MAX_DRAFT_FILES} files and 5 MB, plain files only (no links).
+roles 20, teamTemplates 10, boardTemplates 10, limitPresets 5, commands 30, themes 5, mcpServers 8, agents 4, hooks 10, cards 10, views 10 (2 per slot), menus 30, extensions 2 (each up to 20 tools, 20 commands, 10 views, 64 KB of state); briefing 2000 characters; a command prompt 4000; the manifest 256 KB; the draft folder ${MAX_DRAFT_FILES} files and 5 MB, plain files only (no links).
 
 ## 8. Examples
 A theme (data only, installs from the web; needs no permission):

@@ -7,7 +7,7 @@ import { ago, api, date, Fail, getLang, Link, navigate, num, query, t, useAct, u
 import { Badge, Button, Card, Code, Label, Modal, Notice, Segmented } from '../ui';
 import { Sk, Skeleton, SkBtn, SkRows, SkT, SkText } from '../ui/skeleton';
 import { StartCommand } from './Creators';
-import { agentTitle, answer, usePluginContributions, usePlugins, cancel, connWhy, draftKey, getDraft, setDraft, focusSession, fold, requestTranscript, launchAgent, MAX_SEND, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, syncWorkbenchUser, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTemplate, type StartRun, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
+import { agentTitle, answer, usePluginContributions, usePlugins, cancel, connWhy, draftKey, getDraft, setDraft, focusSession, fold, requestTranscript, launchAgent, MAX_SEND, pluginCommand, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, syncWorkbenchUser, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTemplate, type StartRun, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
 import { ClarifyCard, ConsultAsk, ConsultCard, MemberBar, ReadonlySwitch, ReviewCard, SteppingIn, StudioBoardPanel, TeamPanel, TeamPaused, TeamSettings, hasClarifyDraft, idleReason, memberLoad, memberName, shownTeams, teamOf } from '../workbench/team';
 import { Diff, diffLines, Markdown } from '../workbench/render';
 import { agentBooting, historyMissing } from '../workbench/booting';
@@ -2108,14 +2108,21 @@ function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled, hold, recr
   const own = onRecruit ? [{ name: 'recruit', description: t('Ask the lead to propose team members for what you want to build', '让主导按你的需求提出团队成员方案'), input: null as any, mine: true }] : [];
   // the slash commands of the plugins switched on in this folder: each fills its prompt in, to read and send
   const plugCmds = usePluginContributions(placeOf(b)).commands.map((c) => ({ name: c.id, description: tx(c.description) || tx(c.title), input: null as any, plugin: c.prompt, from: c.pluginName }));
-  const cmds = slash ? [...own, ...(s ? s.commands : []), ...plugCmds].filter((c) => c.name.toLowerCase().startsWith(slash[1].toLowerCase())).slice(0, 8) as (SessionInfo['commands'][number] & { mine?: boolean; plugin?: string; from?: string })[] : [];
+  // and the commands the plugins' extension modules on the agent's computer registered: the text they return goes in
+  const extCmds = b.extensions.flatMap((x) => x.status === 'running' ? x.commands.map((c) => ({ name: c.name, description: c.description || c.title, input: null as any, ext: { plugin: x.plugin, name: c.name }, from: x.pluginName })) : []);
+  const cmds = slash ? [...own, ...(s ? s.commands : []), ...plugCmds, ...extCmds].filter((c) => c.name.toLowerCase().startsWith(slash[1].toLowerCase())).slice(0, 8) as (SessionInfo['commands'][number] & { mine?: boolean; plugin?: string; from?: string; ext?: { plugin: string; name: string } })[] : [];
   // a plugin's detail asks to show its commands: the / menu opens
   useGoTo((to) => { if (to === 'slash') { setText('/'); setMenu(0); box.current?.focus(); } });
   // a plugin view's action or a menu command: its text goes in the box, to read and send
   useComposerFill((x) => { setText((cur) => (cur.trim() ? cur.replace(/\s*$/, '\n\n') + x : x)); setMenu(0); requestAnimationFrame(() => box.current?.focus()); });
-  const pickCmd = (c: { name: string; mine?: boolean; plugin?: string }) => {
+  const pickCmd = (c: { name: string; mine?: boolean; plugin?: string; ext?: { plugin: string; name: string } }) => {
     setMenu(0);
     if (c.mine) { setText(''); onRecruit!('slash'); return; }
+    if (c.ext) {
+      setText('');
+      pluginCommand(b.info.id, c.ext.plugin, c.ext.name, String(getSelection?.() || '')).then((x) => { setText(x); requestAnimationFrame(() => box.current?.focus()); }).catch((e: Error) => toast(e.message, true));
+      return;
+    }
     if (c.plugin === undefined) { setText('/' + c.name + ' '); return; }
     const f = fillCommand(c.plugin, String(getSelection?.() || ''));
     setText(f.text);
@@ -2204,7 +2211,7 @@ function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled, hold, recr
     <div className="wb-compose" onDragOver={(e) => e.preventDefault()} onDrop={drop}>
       {cmds.length > 0 && (
         <div className="wb-cmds" role="listbox">
-          {cmds.map((c, i) => <button key={c.name + (c.plugin !== undefined ? '|p' : '')} role="option" aria-selected={i === menu} className={i === menu ? 'on' : ''} onMouseDown={(e) => { e.preventDefault(); pickCmd(c); box.current?.focus(); }}><b className="mono">/{c.name}</b><span className="dim clip">{c.description}{c.input?.hint ? ` · ${c.input.hint}` : ''}</span>{c.from && <span className="wb-slash-from clip">{c.from}</span>}</button>)}
+          {cmds.map((c, i) => <button key={c.name + (c.plugin !== undefined ? '|p' : c.ext ? '|x' + c.ext.plugin : '')} role="option" aria-selected={i === menu} className={i === menu ? 'on' : ''} onMouseDown={(e) => { e.preventDefault(); pickCmd(c); box.current?.focus(); }}><b className="mono">/{c.name}</b><span className="dim clip">{c.description}{c.input?.hint ? ` · ${c.input.hint}` : ''}</span>{c.from && <span className="wb-slash-from clip">{c.from}</span>}</button>)}
         </div>
       )}
       {(imgs.length > 0 || docs.length > 0 || reading > 0) && (

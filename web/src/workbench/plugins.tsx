@@ -16,7 +16,7 @@ import DIRECTORY from '../../../plugins/directory.json';
 import STUDIO_MANIFEST from '../../../plugins/hearthcade-studio/hearthcade-plugin.json';
 import PUBLISHING_MANIFEST from '../../../plugins/hearthcade-publishing/hearthcade-plugin.json';
 import THEMES_MANIFEST from '../../../plugins/hearthcade-themes/hearthcade-plugin.json';
-import { useWorkbench, pluginView, checkPlugin, decideProposal, installPlugin, switchPlugin, uninstallPlugin, type PluginProposal, usePluginContributions, usePlugins, type BridgeState, type ManifestDiff, type Plugin, type PluginCheck } from './store';
+import { useWorkbench, pluginView, onViewPush, checkPlugin, decideProposal, installPlugin, switchPlugin, uninstallPlugin, type PluginProposal, usePluginContributions, usePlugins, type BridgeState, type ExtensionInfo, type ManifestDiff, type Plugin, type PluginCheck } from './store';
 import { cleanCard, isOn, templateEntry, txt as txtOf, type Card as PluginCardData, type Contributions, type Permission, type Txt } from '../../../src/acp-plugin-core';
 import { FileOpen } from './files';
 import type { ToolCall } from './store';
@@ -53,6 +53,7 @@ export const PERMISSION_TEXT = (): Record<Permission, string> => ({
   'hooks:local': t('Runs commands on your computer when tasks change (install them there)', '会在任务事件发生时在你的电脑上运行命令（需在那台电脑上安装）'),
   cards: t('Shows cards of its own in the conversation', '会在对话里显示自己的卡片'),
   views: t('Shows views of its own on the workbench\'s panels', '会在工作台面板上显示自己的视图'),
+  'extensions:local': t('Runs a JavaScript module of its own on your computer, which can listen to the team\'s events and add tools, commands and views (install it there)', '会在你的电脑上运行它自己的 JavaScript 模块，可监听团队事件并添加工具、命令和视图（需在那台电脑上安装）'),
 });
 /** The kinds of hook, as the creator reads them: what each may do. */
 const HOOK_TEXT = (): Record<string, string> => ({ check: t('Check (reports)', '检查（只汇报）'), gate: t('Gate (can stop the step)', '关卡（可拦下这一步）'), context: t('Context (adds text for the agent)', '上下文（给智能体补充文字）') });
@@ -65,7 +66,7 @@ export const SLOT_TEXT = (): Record<string, string> => ({
 });
 const KIND_TEXT = (): Record<string, string> => ({
   roles: t('Roles', '角色'), teamTemplates: t('Team templates', '团队模板'), boardTemplates: t('Board templates', '看板模板'), limitPresets: t('Limit presets', '限额预设'),
-  commands: t('Slash commands', '斜杠命令'), briefing: t('Briefing', '简报附加说明'), mcpServers: t('Tools (MCP)', '工具（MCP）'), agents: t('Agents', '智能体'), hooks: t('Hooks', '钩子'), cards: t('Cards', '卡片'), themes: t('Themes', '主题'), views: t('Views', '视图'),
+  commands: t('Slash commands', '斜杠命令'), briefing: t('Briefing', '简报附加说明'), mcpServers: t('Tools (MCP)', '工具（MCP）'), agents: t('Agents', '智能体'), hooks: t('Hooks', '钩子'), cards: t('Cards', '卡片'), themes: t('Themes', '主题'), views: t('Views', '视图'), extensions: t('Extensions', '扩展模块'),
 });
 
 /** The entries of a plugin as rows: their switch key ("roles pixel-artist"), kind and label. */
@@ -77,7 +78,7 @@ function rowsOf(p: Plugin): { entry: string; kind: string; label: string; detail
     ...c.boardTemplates.map((x) => ({ entry: 'boardTemplates ' + x.id, kind: 'boardTemplates', label: tx(x.name), detail: [...x.contracts.map((y) => y.key), ...(x.criteria.length ? [t('{n} acceptance criteria', '{n} 条验收标准', { n: x.criteria.length })] : [])].join(' · ') })),
     ...c.limitPresets.map((x) => ({ entry: 'limitPresets ' + x.id, kind: 'limitPresets', label: tx(x.name), detail: limitsLine(x.limits) })),
     ...c.commands.map((x) => ({ entry: 'commands ' + x.id, kind: 'commands', label: '/' + x.id, detail: [tx(x.description) || tx(x.title), ...(x.slots || []).map((sl) => SLOT_TEXT()[sl])].filter(Boolean).join(' · ') })),
-    ...p.pending.map((x) => ({ entry: `${x.kind} ${x.name}`, kind: x.kind, label: tx(x.names) || x.title || x.name, detail: x.url || (x.kind === 'views' && x.slot ? `${SLOT_TEXT()[x.slot]} · ${x.tool}` : x.kind === 'hooks' && x.on ? `${HOOK_TEXT()[x.hook || 'check']} · ${x.on}` : x.on ? t('on {event}', '在 {event} 时', { event: x.on }) : x.tool ? t('Draws the results of {tool}', '显示 {tool} 的结果', { tool: x.tool }) : ''), tier: x.tier })),
+    ...p.pending.map((x) => ({ entry: `${x.kind} ${x.name}`, kind: x.kind, label: tx(x.names) || x.title || x.name, detail: x.url || (x.kind === 'views' && x.slot ? `${SLOT_TEXT()[x.slot]} · ${x.tool || t('drawn by {ext}', '由 {ext} 绘制', { ext: x.extension || '' })}` : x.kind === 'extensions' ? t('A module run on your computer, in a process of its own', '在你电脑上以独立进程运行的模块') : x.kind === 'hooks' && x.on ? `${HOOK_TEXT()[x.hook || 'check']} · ${x.on}` : x.on ? t('on {event}', '在 {event} 时', { event: x.on }) : x.tool ? t('Draws the results of {tool}', '显示 {tool} 的结果', { tool: x.tool }) : ''), tier: x.tier })),
     ...(c.briefing ? [{ entry: 'briefing', kind: 'briefing', label: c.briefing.to === 'lead' ? t('To the lead', '给主导') : c.briefing.to === 'members' ? t('To the members', '给成员') : t('To every agent', '给所有智能体'), detail: tx(c.briefing.text) }] : []),
   ];
 }
@@ -111,6 +112,7 @@ const WHERE = (): Record<string, [string, GoTo?]> => ({
   views: [t('The panel named on each view', '每个视图所写的面板')],
   hooks: [t('Environment: Checks and hooks', '环境：检查与钩子'), 'env'],
   cards: [t('Under the tool call that returns one', '对应工具调用的下方')],
+  extensions: [t('Runs on the computer of each agent; its tools, / commands and views show where those do', '在每个智能体的电脑上运行；它的工具、/ 命令和视图出现在各自的位置')],
 });
 
 /** A plugin's description in the creator's language (the platform's own are translated here). */
@@ -250,6 +252,14 @@ function BackLine({ onBack }: { onBack: () => void }) {
   return <button type="button" className="wb-plg-back linkish" onClick={onBack}><span aria-hidden="true">‹</span> {t('Back', '返回')}</button>;
 }
 
+/** Whether an extension module runs on the agent's computer now, and what it added; why not when it failed. */
+function ExtStatus({ x }: { x?: ExtensionInfo }) {
+  if (!x) return null;
+  const what = [x.tools.length && t('{n} tools', '{n} 个工具', { n: x.tools.length }), x.commands.length && t('{n} commands', '{n} 个命令', { n: x.commands.length })].filter(Boolean).join(' · ');
+  if (x.status === 'failed') return <span className="wb-plg-li-s wb-mcp-warn" title={x.error}>{t('Failed', '已失败')}</span>;
+  if (x.status === 'starting') return <span className="wb-plg-li-s dim">{t('Starting', '启动中')}</span>;
+  return <span className="wb-plg-li-s good" title={what || undefined}>{t('Running', '运行中')}</span>;
+}
 /** One plugin, read-only: what it brings and where each shows ("Features"), and what it may do ("Permissions"). */
 function PluginDetail({ p, place, folder, b, busy, onBack, onToggle, onFolder }: { p: Plugin; place: string | null; folder: string; b?: BridgeState; busy: string; onBack: () => void; onToggle: (on: boolean) => void; onFolder: (on: boolean) => void }) {
   const { toast } = useApp();
@@ -303,6 +313,7 @@ function PluginDetail({ p, place, folder, b, busy, onBack, onToggle, onFolder }:
                   {go && here && <button type="button" className="linkish fs-xs" onClick={() => goTo(go)}>{t('Go there', '前往')}</button>}
                 </div>
                 {k === 'hooks' && b && !atLeast(b.info.version, '2.18.0') && p.pending.some((x) => x.kind === 'hooks' && x.hook && x.hook !== 'check') && <p className="wb-mcp-warn fs-xs">{t('Gate and context hooks need the bridge 2.18.0 or later on {host}: until it is updated they do not run, and nothing is stopped or added.', '关卡和上下文钩子需要 {host} 上的桥接程序 2.18.0 或更高版本：更新之前它们不会运行，不会拦下也不会补充任何内容。', { host })}</p>}
+                {k === 'extensions' && b && !atLeast(b.info.version, '2.19.0') && <p className="wb-mcp-warn fs-xs">{t('Extension modules need the bridge 2.19.0 or later on {host}.', '扩展模块需要 {host} 上的桥接程序 2.19.0 或更高版本。', { host })}</p>}
                 {k === 'views' && b && !atLeast(b.info.version, '2.17.0') && <p className="wb-mcp-warn fs-xs">{t('Views need the bridge 2.17.0 or later on {host}.', '视图需要 {host} 上的桥接程序 2.17.0 或更高版本。', { host })}</p>}
                 {list.map((r) => {
                   const off = !isOn(switches, p.id, r.entry, place), theme = k === 'themes' ? p.pending.find((x) => x.kind === 'themes' && `themes ${x.name}` === r.entry) : undefined;
@@ -312,6 +323,7 @@ function PluginDetail({ p, place, folder, b, busy, onBack, onToggle, onFolder }:
                       <span className="clip wb-plg-li-l">{r.label}</span>
                       {r.detail && k !== 'themes' && <span className="clip wb-plg-li-d">{r.detail}</span>}
                       {r.tier === 3 && b && <span className={`wb-plg-li-s ${confirmed(r.entry) ? 'good' : 'wb-mcp-warn'}`}>{confirmed(r.entry) ? t('Confirmed', '已确认') : t('Not confirmed', '未确认')}</span>}
+                      {k === 'extensions' && b && <ExtStatus x={b.extensions.find((e) => e.plugin === p.id && `extensions ${e.name}` === r.entry)} />}
                       {off && <span className="wb-plg-li-s dim">{t('Off', '已关闭')}</span>}
                     </div>
                   );
@@ -593,6 +605,8 @@ export function useViewData(b: string | undefined, v: PluginViewDecl, rev = '') 
   };
   useEffect(() => { load(); }, [b, v.key]);
   useEffect(() => { if (v.refresh === 'task' && rev) load(); }, [rev]);
+  // an extension's view is fetched again each time it redraws it (hc.setView)
+  useEffect(() => (v.extension && b ? onViewPush((k) => { if (k === `${b}|${v.plugin}.${v.id}`) load(); }) : undefined), [b, v.key, v.extension]);
   useEffect(() => {
     if (typeof v.refresh !== 'number') return;
     const h = setInterval(() => { if (!document.hidden) load(); }, Math.max(30, v.refresh) * 1000);

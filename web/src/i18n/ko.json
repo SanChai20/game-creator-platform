@@ -5310,5 +5310,13 @@
   "Gate (can stop the step)": "게이트(이 단계를 멈출 수 있음)",
   "Context (adds text for the agent)": "컨텍스트(에이전트에게 글을 추가)",
   "Gate and context hooks need the bridge 2.18.0 or later on {host}: until it is updated they do not run, and nothing is stopped or added.": "게이트와 컨텍스트 훅은 {host}에 브리지 2.18.0 이상이 필요합니다. 업데이트 전까지는 실행되지 않으며 아무것도 멈추거나 추가하지 않습니다.",
-  "Views need the bridge 2.17.0 or later on {host}.": "보기에는 {host}에 브리지 2.17.0 이상이 필요합니다."
+  "Views need the bridge 2.17.0 or later on {host}.": "보기에는 {host}에 브리지 2.17.0 이상이 필요합니다.",
+  "Runs a JavaScript module of its own on your computer, which can listen to the team's events and add tools, commands and views (install it there)": "이 컴퓨터에서 자체 JavaScript 모듈을 실행하며, 팀 이벤트를 듣고 도구·명령·뷰를 추가할 수 있습니다(그 컴퓨터에서 설치)",
+  "Extensions": "확장 모듈",
+  "drawn by {ext}": "{ext}이(가) 그림",
+  "A module run on your computer, in a process of its own": "컴퓨터에서 별도 프로세스로 실행되는 모듈",
+  "Runs on the computer of each agent; its tools, / commands and views show where those do": "각 에이전트의 컴퓨터에서 실행되며, 도구·/ 명령·뷰는 각자의 자리에 표시됩니다",
+  "{n} tools": "도구 {n}개",
+  "{n} commands": "명령 {n}개",
+  "Extension modules need the bridge 2.19.0 or later on {host}.": "확장 모듈에는 {host}의 브리지 2.19.0 이상이 필요합니다."
 }
