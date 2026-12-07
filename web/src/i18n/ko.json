@@ -5305,5 +5305,10 @@
   "Nothing to show yet.": "아직 표시할 내용이 없습니다.",
   "Unavailable": "사용할 수 없음",
   "Plugin commands for this message": "이 메시지의 플러그인 명령",
-  "Plugin commands": "플러그인 명령"
+  "Plugin commands": "플러그인 명령",
+  "Check (reports)": "검사(보고만)",
+  "Gate (can stop the step)": "게이트(이 단계를 멈출 수 있음)",
+  "Context (adds text for the agent)": "컨텍스트(에이전트에게 글을 추가)",
+  "Gate and context hooks need the bridge 2.18.0 or later on {host}: until it is updated they do not run, and nothing is stopped or added.": "게이트와 컨텍스트 훅은 {host}에 브리지 2.18.0 이상이 필요합니다. 업데이트 전까지는 실행되지 않으며 아무것도 멈추거나 추가하지 않습니다.",
+  "Views need the bridge 2.17.0 or later on {host}.": "보기에는 {host}에 브리지 2.17.0 이상이 필요합니다."
 }

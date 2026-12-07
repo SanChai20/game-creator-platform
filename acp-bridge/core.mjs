@@ -36,8 +36,9 @@ import { watchNpxDownload } from './download.mjs';
 import { TeamAgent, TEAM_SERVER, TEAM_TOOL_NAMES } from './team.mjs';
 import { RESERVED as MCP_RESERVED } from './mcp.mjs';
 import { noteSeen } from './available.mjs';
-import { runChecks } from './plugins.mjs';
+import { runChecks, runGates, runContext } from './plugins.mjs';
 import { callTool, cardOfResult } from './views.mjs';
+import { contextBlocks } from './team.mjs';
 
 export const INIT_TIMEOUT = 60 * 60_000;
 /** While starting, no new bytes and no output for this long: the console says it looks stuck and offers Retry. */
@@ -613,6 +614,10 @@ export class BridgeCore {
   /** Tells the hub which plugins this computer has and which of their commands were confirmed here: no command leaves. */
   /** The plugins' check hooks for an event, with what is switched off for this agent (plugins.mjs runChecks). */
   runChecks(event, payload) { return runChecks(this.plugins, event, payload, { off: this.pluginState.off }); }
+  /** Its gate and context hooks (design 12.5): a gate may stop a step, context adds labelled text. A paused hook is said
+   *  in the bridge's log, which the console shows. */
+  async runGates(event, payload) { const r = await runGates(this.plugins, event, { folder: this.cwd, ...payload }, { off: this.pluginState.off }); for (const n of r.notes) this.log('bridge', n); return r; }
+  async runContext(event, payload) { const r = await runContext(this.plugins, event, { folder: this.cwd, ...payload }, { off: this.pluginState.off }); for (const n of r.notes) this.log('bridge', n); return r; }
 
   sendPlugins() {
     if (!this.plugins) return;
@@ -805,6 +810,12 @@ export class BridgeCore {
     // the creator's answers to this agent's plugin proposals go with its next turn, as the workbench's word
     const reports = this.team?.takePluginReports?.();
     if (reports) send = [{ type: 'text', text: reports }, ...send];
+    // a session's first turn: the plugins' session.started context hooks add their text, labelled as theirs
+    if (!s.contextDone && this.plugins) {
+      s.contextDone = true;
+      try { const c = await this.runContext('session.started', { sessionId: sid }); if (c.blocks.length) send = [...send, { type: 'text', text: contextBlocks(c.blocks, 'session.started') }]; }
+      catch (e) { this.log('bridge', `The plugins' context for this session was left out: ${e?.message || e}`); }
+    }
     const { id: rpcId, promise } = this._request('session/prompt', { ...(o.params || {}), sessionId: sid, prompt: send });
     let abandoned = false;
     let settleAbandon;

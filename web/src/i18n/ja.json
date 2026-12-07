@@ -5305,5 +5305,10 @@
   "Nothing to show yet.": "まだ表示する内容はありません。",
   "Unavailable": "利用できません",
   "Plugin commands for this message": "このメッセージのプラグインコマンド",
-  "Plugin commands": "プラグインコマンド"
+  "Plugin commands": "プラグインコマンド",
+  "Check (reports)": "チェック（報告のみ）",
+  "Gate (can stop the step)": "ゲート（この手順を止められる）",
+  "Context (adds text for the agent)": "コンテキスト（エージェントに文を追加）",
+  "Gate and context hooks need the bridge 2.18.0 or later on {host}: until it is updated they do not run, and nothing is stopped or added.": "ゲートとコンテキストのフックには {host} のブリッジ 2.18.0 以降が必要です。更新するまでは実行されず、何も止めたり追加したりしません。",
+  "Views need the bridge 2.17.0 or later on {host}.": "ビューには {host} のブリッジ 2.17.0 以降が必要です。"
 }

@@ -5304,5 +5304,10 @@
   "Nothing to show yet.": "Aún no hay nada que mostrar.",
   "Unavailable": "No disponible",
   "Plugin commands for this message": "Comandos de plugins para este mensaje",
-  "Plugin commands": "Comandos de plugins"
+  "Plugin commands": "Comandos de plugins",
+  "Check (reports)": "Comprobación (solo informa)",
+  "Gate (can stop the step)": "Barrera (puede detener el paso)",
+  "Context (adds text for the agent)": "Contexto (añade texto para el agente)",
+  "Gate and context hooks need the bridge 2.18.0 or later on {host}: until it is updated they do not run, and nothing is stopped or added.": "Los hooks de barrera y de contexto necesitan el puente 2.18.0 o posterior en {host}: hasta actualizarlo no se ejecutan y no detienen ni añaden nada.",
+  "Views need the bridge 2.17.0 or later on {host}.": "Las vistas necesitan el puente 2.17.0 o posterior en {host}."
 }

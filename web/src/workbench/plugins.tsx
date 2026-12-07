@@ -54,6 +54,10 @@ export const PERMISSION_TEXT = (): Record<Permission, string> => ({
   cards: t('Shows cards of its own in the conversation', '会在对话里显示自己的卡片'),
   views: t('Shows views of its own on the workbench\'s panels', '会在工作台面板上显示自己的视图'),
 });
+/** The kinds of hook, as the creator reads them: what each may do. */
+const HOOK_TEXT = (): Record<string, string> => ({ check: t('Check (reports)', '检查（只汇报）'), gate: t('Gate (can stop the step)', '关卡（可拦下这一步）'), context: t('Context (adds text for the agent)', '上下文（给智能体补充文字）') });
+/** Whether a bridge's version is at least `want` (x.y.z). */
+const atLeast = (v: string | undefined, want: string) => { const a = String(v || '0').split('.').map(Number), b = want.split('.').map(Number); for (let i = 0; i < 3; i++) { if ((a[i] || 0) !== b[i]) return (a[i] || 0) > b[i]; } return true; };
 /** The places a view can show, as the creator reads them. */
 export const SLOT_TEXT = (): Record<string, string> => ({
   rail: t('Right rail', '右栏'), env: t('Environment', '环境'), board: t('Studio board', '工作室看板'), side: t('Side panel', '侧边面板'), status: t('Status bar', '状态栏'),
@@ -73,7 +77,7 @@ function rowsOf(p: Plugin): { entry: string; kind: string; label: string; detail
     ...c.boardTemplates.map((x) => ({ entry: 'boardTemplates ' + x.id, kind: 'boardTemplates', label: tx(x.name), detail: [...x.contracts.map((y) => y.key), ...(x.criteria.length ? [t('{n} acceptance criteria', '{n} 条验收标准', { n: x.criteria.length })] : [])].join(' · ') })),
     ...c.limitPresets.map((x) => ({ entry: 'limitPresets ' + x.id, kind: 'limitPresets', label: tx(x.name), detail: limitsLine(x.limits) })),
     ...c.commands.map((x) => ({ entry: 'commands ' + x.id, kind: 'commands', label: '/' + x.id, detail: [tx(x.description) || tx(x.title), ...(x.slots || []).map((sl) => SLOT_TEXT()[sl])].filter(Boolean).join(' · ') })),
-    ...p.pending.map((x) => ({ entry: `${x.kind} ${x.name}`, kind: x.kind, label: tx(x.names) || x.title || x.name, detail: x.url || (x.kind === 'views' && x.slot ? `${SLOT_TEXT()[x.slot]} · ${x.tool}` : x.on ? t('on {event}', '在 {event} 时', { event: x.on }) : x.tool ? t('Draws the results of {tool}', '显示 {tool} 的结果', { tool: x.tool }) : ''), tier: x.tier })),
+    ...p.pending.map((x) => ({ entry: `${x.kind} ${x.name}`, kind: x.kind, label: tx(x.names) || x.title || x.name, detail: x.url || (x.kind === 'views' && x.slot ? `${SLOT_TEXT()[x.slot]} · ${x.tool}` : x.kind === 'hooks' && x.on ? `${HOOK_TEXT()[x.hook || 'check']} · ${x.on}` : x.on ? t('on {event}', '在 {event} 时', { event: x.on }) : x.tool ? t('Draws the results of {tool}', '显示 {tool} 的结果', { tool: x.tool }) : ''), tier: x.tier })),
     ...(c.briefing ? [{ entry: 'briefing', kind: 'briefing', label: c.briefing.to === 'lead' ? t('To the lead', '给主导') : c.briefing.to === 'members' ? t('To the members', '给成员') : t('To every agent', '给所有智能体'), detail: tx(c.briefing.text) }] : []),
   ];
 }
@@ -298,6 +302,8 @@ function PluginDetail({ p, place, folder, b, busy, onBack, onToggle, onFolder }:
                   {at && <span className="wb-plg-where clip" title={at}>{t('Shows in: {where}', '出现在：{where}', { where: at })}</span>}
                   {go && here && <button type="button" className="linkish fs-xs" onClick={() => goTo(go)}>{t('Go there', '前往')}</button>}
                 </div>
+                {k === 'hooks' && b && !atLeast(b.info.version, '2.18.0') && p.pending.some((x) => x.kind === 'hooks' && x.hook && x.hook !== 'check') && <p className="wb-mcp-warn fs-xs">{t('Gate and context hooks need the bridge 2.18.0 or later on {host}: until it is updated they do not run, and nothing is stopped or added.', '关卡和上下文钩子需要 {host} 上的桥接程序 2.18.0 或更高版本：更新之前它们不会运行，不会拦下也不会补充任何内容。', { host })}</p>}
+                {k === 'views' && b && !atLeast(b.info.version, '2.17.0') && <p className="wb-mcp-warn fs-xs">{t('Views need the bridge 2.17.0 or later on {host}.', '视图需要 {host} 上的桥接程序 2.17.0 或更高版本。', { host })}</p>}
                 {list.map((r) => {
                   const off = !isOn(switches, p.id, r.entry, place), theme = k === 'themes' ? p.pending.find((x) => x.kind === 'themes' && `themes ${x.name}` === r.entry) : undefined;
                   return (

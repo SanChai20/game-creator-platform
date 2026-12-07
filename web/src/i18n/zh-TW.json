@@ -5326,5 +5326,10 @@
   "Nothing to show yet.": "暫無內容。",
   "Unavailable": "無法使用",
   "Plugin commands for this message": "這則訊息的外掛命令",
-  "Plugin commands": "外掛命令"
+  "Plugin commands": "外掛命令",
+  "Check (reports)": "檢查（只回報）",
+  "Gate (can stop the step)": "關卡（可攔下這一步）",
+  "Context (adds text for the agent)": "上下文（為智慧體補充文字）",
+  "Gate and context hooks need the bridge 2.18.0 or later on {host}: until it is updated they do not run, and nothing is stopped or added.": "關卡和上下文鉤子需要 {host} 上的橋接程式 2.18.0 或更新版本：更新之前它們不會執行，不會攔下也不會補充任何內容。",
+  "Views need the bridge 2.17.0 or later on {host}.": "視圖需要 {host} 上的橋接程式 2.17.0 或更新版本。"
 }
