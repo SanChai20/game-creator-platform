@@ -5,7 +5,12 @@ import type { Limits } from './acp-team';
 import type { TeamTemplate } from './acp-templates';
 
 export const MAX_ENABLED_PER_PLACE = 12, MAX_BRIEFING = 2000;
-export const PERMISSIONS = ['briefing', 'limits', 'mcp:remote', 'mcp:local', 'agents:local', 'hooks:local', 'cards', 'views', 'extensions:local', 'ui'] as const;
+export const PERMISSIONS = ['briefing', 'limits', 'mcp:remote', 'mcp:local', 'agents:local', 'hooks:local', 'cards', 'views', 'extensions:local', 'ui', 'ui:team', 'ui:transcript', 'ui:files'] as const;
+/** What a plugin's own pages may read, each with a permission of its own ("ui:<what>"): the plan and the team's tasks,
+ *  the conversation's messages, the workspace's files. Read only; once a page has it, it counts as able to leave (the page
+ *  can reach the addresses it names, and a frame can navigate itself). Each computer confirms them with the page. */
+export const UI_READS = ['team', 'transcript', 'files'] as const;
+export type UiRead = typeof UI_READS[number];
 /** The fixed places a plugin's view may show (design 12.4): a section of the right rail, a line of Environment, a tab
  *  of the studio board, a panel opened from the rail, a line of the rail's status bar, a page opened from the menu bar
  *  in the conversation's place. */
@@ -246,7 +251,7 @@ export interface Contributions {
   /** The layouts of the plugins on here, in install order. */
   layout: From<PluginLayout>[];
   /** The views on here, by place: drawn by the page from what their tool returns (the same vocabulary as a card). */
-  views: From<{ id: string; title: string; names?: Txt; slot: ViewSlot; server: string; tool: string; extension?: string; ui?: string; connect?: string[]; height?: number; refresh: 'manual' | 'task' | number }>[];
+  views: From<{ id: string; title: string; names?: Txt; slot: ViewSlot; server: string; tool: string; extension?: string; ui?: string; connect?: string[]; height?: number; reads?: UiRead[]; refresh: 'manual' | 'task' | number }>[];
   /** The plugins' menu bar entries on here: the menu, the entry's title, and the prompt it puts in the message box or
    *  the key of the view it opens. */
   menuBar: From<{ id: string; menu: Txt; title: Txt; prompt?: string; view?: string }>[];
@@ -276,7 +281,7 @@ export function contributionsFor(plugins: Plugin[], switches: Switch[], place: s
       }
       if (x.kind === 'views' && (x.tool || x.extension || x.ui) && x.slot && isOn(switches, p.id, 'views ' + x.name, place) && (!x.ui || isOn(switches, p.id, 'ui ' + x.ui, place))) {
         const [srv, tool] = (x.tool || '.').split('.');
-        out.views.push(tag({ id: x.name, title: x.title || x.name, ...(x.names ? { names: x.names } : {}), slot: x.slot, server: srv ? pluginServerName(p.id, srv) : '', tool, ...(x.extension ? { extension: x.extension } : {}), ...(x.ui ? { ui: x.ui, ...(x.height ? { height: x.height } : {}), ...(() => { const c = p.pending.find((y) => y.kind === 'ui' && y.name === x.ui)?.connect; return c?.length ? { connect: c } : {}; })() } : {}), refresh: x.refresh ?? 'manual' }, x.name));
+        out.views.push(tag({ id: x.name, title: x.title || x.name, ...(x.names ? { names: x.names } : {}), slot: x.slot, server: srv ? pluginServerName(p.id, srv) : '', tool, ...(x.extension ? { extension: x.extension } : {}), ...(x.ui ? { ui: x.ui, ...(x.height ? { height: x.height } : {}), ...(() => { const r = UI_READS.filter((k) => p.permissions.includes(`ui:${k}` as Permission)); return r.length ? { reads: r } : {}; })(), ...(() => { const c = p.pending.find((y) => y.kind === 'ui' && y.name === x.ui)?.connect; return c?.length ? { connect: c } : {}; })() } : {}), refresh: x.refresh ?? 'manual' }, x.name));
       }
       if (x.kind === 'themes' && (x.colors || x.steps) && isOn(switches, p.id, 'themes ' + x.name, place)) out.themes.push(tag({ id: x.name, name: x.title || x.name, ...(x.names ? { names: x.names } : {}), colors: x.colors || {}, ...(x.steps ? { steps: x.steps } : {}) }, x.name));
     }

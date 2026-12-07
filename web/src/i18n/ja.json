@@ -5463,5 +5463,15 @@
   "Strip above the message box": "入力欄の上の帯",
   "Where its views put it: the right rail, the drawer, the strip above the message box or a page": "ビューが指定する場所に表示：右レール、ドロワー、入力欄の上、またはページ",
   "Drag to change the height": "ドラッグして高さを変更",
-  "Fold {name}": "{name} を折りたたむ"
+  "Fold {name}": "{name} を折りたたむ",
+  "Lets its pages read the plan and the team's tasks": "ページが計画とチームのタスクを読み取れるようにします",
+  "Lets its pages read the conversation: everything you and the agents said in it": "ページが会話を読み取れるようにします：あなたとエージェントが話したすべての内容",
+  "Lets its pages read the files of the workspace (not hidden files such as .env)": "ページがワークスペースのファイルを読み取れるようにします（.env などの隠しファイルは除く）",
+  "Your conversation": "あなたの会話",
+  "Your data": "あなたのデータ",
+  "A page that reads your data can also send it on: to the addresses it lists, or by opening another address. Allow it only for a plugin you trust. Each computer confirms it again with the page.": "データを読み取れるページは、それを送ることもできます：記載されたアドレスへ、または別のアドレスを開いて。信頼できるプラグインにだけ許可してください。各コンピューターでページとともに再確認します。",
+  "the plan and tasks": "計画とタスク",
+  "the conversation": "会話",
+  "the workspace's files": "ワークスペースのファイル",
+  "; reads {what}": "；{what}を読み取ります"
 }

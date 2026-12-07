@@ -5484,5 +5484,15 @@
   "Strip above the message box": "輸入框上方的區域",
   "Where its views put it: the right rail, the drawer, the strip above the message box or a page": "顯示在視圖所指定的位置：右欄、右側抽屜、輸入框上方或頁面",
   "Drag to change the height": "拖動調整高度",
-  "Fold {name}": "收起 {name}"
+  "Fold {name}": "收起 {name}",
+  "Lets its pages read the plan and the team's tasks": "會讓它的頁面讀取計畫和團隊任務",
+  "Lets its pages read the conversation: everything you and the agents said in it": "會讓它的頁面讀取對話：你和智能體說過的所有內容",
+  "Lets its pages read the files of the workspace (not hidden files such as .env)": "會讓它的頁面讀取工作區裡的檔案（不含 .env 這類隱藏檔案）",
+  "Your conversation": "你的對話內容",
+  "Your data": "你的資料",
+  "A page that reads your data can also send it on: to the addresses it lists, or by opening another address. Allow it only for a plugin you trust. Each computer confirms it again with the page.": "能讀取你資料的頁面也能把資料傳出去：傳到它列出的位址，或者開啟別的位址。只給你信任的外掛開放。每台電腦都要隨頁面再確認一次。",
+  "the plan and tasks": "計畫和任務",
+  "the conversation": "對話內容",
+  "the workspace's files": "工作區檔案",
+  "; reads {what}": "；讀取{what}"
 }

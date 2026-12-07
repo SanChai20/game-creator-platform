@@ -8,7 +8,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { t, useApp } from '../lib';
-import { pluginUi, pluginUiCall, uiStateGet, uiStateSet } from './store';
+import { pluginUi, pluginUiCall, readFile, uiStateGet, uiStateSet } from './store';
 import { openPage, putInComposer, type PluginViewDecl } from './plugins';
 
 /** The theme's tokens a plugin page gets, read from where the frame sits (so a plugin theme is in them). */
@@ -18,6 +18,32 @@ const TOKENS = [
   '--r-xs', '--r-sm', '--r-md', '--r-lg', '--r-card', '--r-ctrl', '--font-sans', '--font-mono',
 ];
 const SAFE = /^[^;{}<>\\]{0,200}$/;
+
+// ----- what a page may read (permissions "ui:team", "ui:transcript", "ui:files"; step 3 of the design) ---------------
+/** The workbench's data for the agent shown now, read only when a page asks (Workbench.tsx sets it on each render). */
+export type FrameSource = { b: string; team: () => unknown; transcript: () => unknown };
+let source: FrameSource | null = null, sourceRev = '';
+const changeSubs = new Set<(what: string) => void>();
+/** Sets where pages read from; `rev` says what changed (team, transcript), and pages that read it are told. */
+export function setFrameSource(s: FrameSource | null, rev: { team: string; transcript: string }) {
+  source = s;
+  const [team, tr] = sourceRev ? sourceRev.split('\n') : ['', ''];
+  const next = rev.team + '\n' + rev.transcript;
+  if (next === sourceRev) return;
+  sourceRev = next;
+  if (team !== rev.team) changeSubs.forEach((f) => f('team'));
+  if (tr !== rev.transcript) changeSubs.forEach((f) => f('transcript'));
+}
+/** A path a page may read: relative to the workspace, no way up, nothing hidden (".env", ".git", ".ssh"…), no keys. */
+export function readablePath(raw: string): string | null {
+  const p = String(raw || '').replace(/\\/g, '/').replace(/^\.\/+/, '').trim();
+  if (!p || p.length > 400 || p.startsWith('/') || /^[a-z]:/i.test(p) || /[\u0000-\u001f]/.test(p)) return null;
+  const parts = p.split('/').filter(Boolean);
+  if (parts.some((x) => x === '..' || x.startsWith('.'))) return null;
+  if (/(^|\/)(id_[a-z0-9]+|[^/]*\.(pem|key|p12|pfx|keystore|jks))$|secret|credential|password/i.test(p)) return null;
+  return parts.join('/') || null;
+}
+const READ_NAME: Record<string, string> = { team: 'ui:team', transcript: 'ui:transcript', files: 'ui:files' };
 function themeOf(el: Element) {
   const cs = getComputedStyle(el), vars: Record<string, string> = {};
   for (const k of TOKENS) { const v = cs.getPropertyValue(k).trim(); if (v && SAFE.test(v) && !/url\(/i.test(v)) vars[k] = v; }
@@ -28,7 +54,7 @@ function themeOf(el: Element) {
  *  it puts in the message box goes there without closing anything. */
 export function PluginFrame({ b, v, onClose, context = {} }: { b: string; v: PluginViewDecl; onClose?: () => void; context?: Record<string, string> }) {
   const { toast } = useApp();
-  const [page, setPage] = useState<{ html: string; hash: string } | null>(null);
+  const [page, setPage] = useState<{ html: string; hash: string; reads: string[] } | null>(null);
   const [error, setError] = useState('');
   const frame = useRef<HTMLIFrameElement>(null);
   const close = useRef(onClose); close.current = onClose;
@@ -43,7 +69,7 @@ export function PluginFrame({ b, v, onClose, context = {} }: { b: string; v: Plu
   useEffect(() => {
     const el = frame.current;
     if (!page || !el) return;
-    let port: MessagePort | null = null, last = '';
+    let port: MessagePort | null = null, last = '', unsub: (() => void) | null = null;
     const sendTheme = () => {
       if (!port) return;
       const th = themeOf(el), k = JSON.stringify(th);
@@ -68,16 +94,33 @@ export function PluginFrame({ b, v, onClose, context = {} }: { b: string; v: Plu
         else if (x.type === 'call' && typeof x.tool === 'string') answer(pluginUiCall(b, v.plugin, v.id, x.tool.slice(0, 110), x.args && typeof x.args === 'object' && !Array.isArray(x.args) ? x.args : {}));
         else if (x.type === 'state-get') answer(uiStateGet(v.plugin));
         else if (x.type === 'state-set') answer(uiStateSet(v.plugin, x.value ?? null).then(() => undefined));
+        // the creator's data: only what the plugin asks for in the account and this computer confirmed with the page
+        else if (x.type === 'read-team' || x.type === 'read-transcript' || x.type === 'read-file') {
+          const what = x.type === 'read-team' ? 'team' : x.type === 'read-transcript' ? 'transcript' : 'files';
+          if (!reads.includes(what)) answer(Promise.reject(new Error(`This page did not ask for the "${READ_NAME[what]}" permission, or this computer has not confirmed it.`)));
+          else if (!source || source.b !== b) answer(Promise.reject(new Error('This agent is not the one shown now.')));
+          else if (what === 'team') answer(Promise.resolve(source.team()));
+          else if (what === 'transcript') answer(Promise.resolve(source.transcript()));
+          else {
+            const path = readablePath(typeof x.path === 'string' ? x.path : '');
+            answer(!path ? Promise.reject(new Error('Name a file of the workspace by its path inside it (hidden files and keys cannot be read).'))
+              : readFile(b, path).then((f) => (f.kind === 'text' ? { path: f.path, text: f.text, truncated: f.truncated } : f.kind === 'image' ? { path: f.path, mime: f.mime, data: f.data } : f.kind === 'dir' ? { path: f.path, entries: f.entries.filter((e) => !e.name.startsWith('.')) } : Promise.reject(new Error('That file is not text or an image.')))));
+          }
+        }
       };
+      // what it may read: asked for in the account (the view) and confirmed with the page on the computer
+      const reads: string[] = (v.reads || []).filter((k) => page.reads.includes(k));
+      const off = reads.length ? (() => { const f = (what: string) => { if (reads.includes(what)) port?.postMessage({ type: 'changed', what }); }; changeSubs.add(f); return () => { changeSubs.delete(f); }; })() : null;
+      unsub = off;
       const th = themeOf(el); last = JSON.stringify(th);
-      el.contentWindow!.postMessage({ type: 'hc-init', html: page.html, theme: th, context: { ...context, plugin: v.plugin, view: v.id, lang: document.documentElement.lang || 'en' } }, '*', [ch.port2]);
+      el.contentWindow!.postMessage({ type: 'hc-init', html: page.html, theme: th, context: { ...context, plugin: v.plugin, view: v.id, lang: document.documentElement.lang || 'en', reads } }, '*', [ch.port2]);
     };
     addEventListener('message', onMsg);
     // the theme follows: day/night on the root, a plugin theme on the body
     const mo = new MutationObserver(() => sendTheme());
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'class', 'style'] });
     mo.observe(document.body, { attributes: true, attributeFilter: ['class', 'style'] });
-    return () => { removeEventListener('message', onMsg); mo.disconnect(); port?.close(); };
+    return () => { removeEventListener('message', onMsg); mo.disconnect(); port?.close(); unsub?.(); };
   }, [page]);
 
   if (error) return <p className="dim fs-sm">{error}</p>;

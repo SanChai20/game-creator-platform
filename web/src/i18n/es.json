@@ -5462,5 +5462,15 @@
   "Strip above the message box": "Franja sobre el cuadro de mensaje",
   "Where its views put it: the right rail, the drawer, the strip above the message box or a page": "Donde lo indiquen sus vistas: la barra derecha, el panel deslizante, la franja sobre el cuadro de mensaje o una página",
   "Drag to change the height": "Arrastra para cambiar la altura",
-  "Fold {name}": "Plegar {name}"
+  "Fold {name}": "Plegar {name}",
+  "Lets its pages read the plan and the team's tasks": "Permite que sus páginas lean el plan y las tareas del equipo",
+  "Lets its pages read the conversation: everything you and the agents said in it": "Permite que sus páginas lean la conversación: todo lo que tú y los agentes dijisteis",
+  "Lets its pages read the files of the workspace (not hidden files such as .env)": "Permite que sus páginas lean los archivos del espacio de trabajo (no los ocultos como .env)",
+  "Your conversation": "Tu conversación",
+  "Your data": "Tus datos",
+  "A page that reads your data can also send it on: to the addresses it lists, or by opening another address. Allow it only for a plugin you trust. Each computer confirms it again with the page.": "Una página que lee tus datos también puede enviarlos: a las direcciones que indica o abriendo otra dirección. Permítelo solo a plugins de confianza. Cada ordenador lo confirma de nuevo con la página.",
+  "the plan and tasks": "el plan y las tareas",
+  "the conversation": "la conversación",
+  "the workspace's files": "los archivos del espacio de trabajo",
+  "; reads {what}": "; lee {what}"
 }

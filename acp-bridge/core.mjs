@@ -812,7 +812,7 @@ export class BridgeCore {
     if (!v || !this.plugins) return reply(false, { error: 'This page is not on here.' });
     if ((this.pluginState.off || []).includes(`${v.plugin} ui ${v.ui}`)) return reply(false, { error: 'This page is switched off here.' });
     const r = this.plugins.uiPage(v.plugin, v.ui);
-    return r.error ? reply(false, { error: r.error }) : reply(true, { html: r.html, hash: r.hash });
+    return r.error ? reply(false, { error: r.error }) : reply(true, { html: r.html, hash: r.hash, reads: r.reads });
   }
 
   /**

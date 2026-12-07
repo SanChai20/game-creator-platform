@@ -402,6 +402,7 @@ function used(p: Permission, c: PluginContributes, pending: PendingEntry[]): boo
     case 'views': return pending.some((x) => x.kind === 'views');
     case 'extensions:local': return pending.some((x) => x.kind === 'extensions');
     case 'ui': return pending.some((x) => x.kind === 'ui');
+    case 'ui:team': case 'ui:transcript': case 'ui:files': return pending.some((x) => x.kind === 'ui');
   }
 }
 

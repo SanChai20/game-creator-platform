@@ -48,7 +48,26 @@ export const PERMISSION_TEXT = (): Record<Permission, string> => ({
   views: t('Shows views of its own on the workbench\'s panels', '会在工作台面板上显示自己的视图'),
   'extensions:local': t('Runs a JavaScript module of its own on your computer, which can listen to the team\'s events and add tools, commands and views (install it there)', '会在你的电脑上运行它自己的 JavaScript 模块，可监听团队事件并添加工具、命令和视图（需在那台电脑上安装）'),
   ui: t('Shows pages of its own, in an isolated pane with no network and no access to your account (confirm them on your computer)', '会显示它自己的页面，运行在隔离窗格里，不能联网，也碰不到你的账户（需在你的电脑上确认）'),
+  'ui:team': t('Lets its pages read the plan and the team\'s tasks', '会让它的页面读取计划和团队任务'),
+  'ui:transcript': t('Lets its pages read the conversation: everything you and the agents said in it', '会让它的页面读取对话：你和智能体说过的所有内容'),
+  'ui:files': t('Lets its pages read the files of the workspace (not hidden files such as .env)', '会让它的页面读取工作区里的文件（不含 .env 这类隐藏文件）'),
 });
+/** What a plugin's pages read, after a page's line ("" when nothing). */
+const readsText = (perms: Permission[]) => {
+  const r = perms.filter((x) => x.startsWith('ui:')).map((x) => ({ 'ui:team': t('the plan and tasks', '计划和任务'), 'ui:transcript': t('the conversation', '对话内容'), 'ui:files': t('the workspace\'s files', '工作区文件') } as Record<string, string>)[x]).filter(Boolean);
+  return r.length ? t('; reads {what}', '；读取{what}', { what: r.join(t(', ', '、')) }) : '';
+};
+/** A permission line; the ones that hand a page the creator's data are marked, the conversation in red. */
+function PermText({ p }: { p: Permission }) {
+  const text = PERMISSION_TEXT()[p];
+  if (!p.startsWith('ui:')) return <>{text}</>;
+  return <>{text} <Badge tone={p === 'ui:transcript' ? 'bad' : 'warn'}>{p === 'ui:transcript' ? t('Your conversation', '你的对话内容') : t('Your data', '你的数据')}</Badge></>;
+}
+/** Said once under the permissions when a page may read anything: what it reads can leave. */
+function ReadsNote({ perms }: { perms: Permission[] }) {
+  if (!perms.some((x) => x.startsWith('ui:'))) return null;
+  return <Notice tone="warn">{t('A page that reads your data can also send it on: to the addresses it lists, or by opening another address. Allow it only for a plugin you trust. Each computer confirms it again with the page.', '能读取你数据的页面也能把数据发出去：发到它列出的地址，或者打开别的地址。只给你信任的插件开放。每台电脑都要随页面再确认一次。')}</Notice>;
+}
 /** The kinds of hook, as the creator reads them: what each may do. */
 const HOOK_TEXT = (): Record<string, string> => ({ check: t('Check (reports)', '检查（只汇报）'), gate: t('Gate (can stop the step)', '关卡（可拦下这一步）'), context: t('Context (adds text for the agent)', '上下文（给智能体补充文字）') });
 /** Whether a bridge's version is at least `want` (x.y.z). */
@@ -81,7 +100,7 @@ function rowsOf(p: Plugin): { entry: string; kind: string; label: string; detail
     ...c.boardTemplates.map((x) => ({ entry: 'boardTemplates ' + x.id, kind: 'boardTemplates', label: tx(x.name), detail: [...x.contracts.map((y) => y.key), ...(x.criteria.length ? [t('{n} acceptance criteria', '{n} 条验收标准', { n: x.criteria.length })] : [])].join(' · ') })),
     ...c.limitPresets.map((x) => ({ entry: 'limitPresets ' + x.id, kind: 'limitPresets', label: tx(x.name), detail: limitsLine(x.limits) })),
     ...c.commands.map((x) => ({ entry: 'commands ' + x.id, kind: 'commands', label: '/' + x.id, detail: [tx(x.description) || tx(x.title), ...(x.slots || []).map((sl) => SLOT_TEXT()[sl])].filter(Boolean).join(' · ') })),
-    ...p.pending.map((x) => ({ entry: `${x.kind} ${x.name}`, kind: x.kind, label: tx(x.names) || x.title || x.name, detail: x.url || (x.kind === 'views' && x.slot ? `${SLOT_TEXT()[x.slot]} · ${x.tool || (x.ui ? t('its own page {ui}', '它自己的页面 {ui}', { ui: x.ui }) : t('drawn by {ext}', '由 {ext} 绘制', { ext: x.extension || '' }))}` : x.kind === 'ui' ? (x.connect?.length ? t('{file}, run in an isolated pane that may reach {hosts}', '{file}，在隔离窗格中运行，可以访问 {hosts}', { file: x.file || '', hosts: x.connect.join(', ') }) : t('{file}, run in an isolated pane', '{file}，在隔离窗格中运行', { file: x.file || '' })) : x.kind === 'extensions' ? t('A module run on your computer, in a process of its own', '在你电脑上以独立进程运行的模块') : x.kind === 'hooks' && x.on ? `${HOOK_TEXT()[x.hook || 'check']} · ${x.on}` : x.on ? t('on {event}', '在 {event} 时', { event: x.on }) : x.tool ? t('Draws the results of {tool}', '显示 {tool} 的结果', { tool: x.tool }) : ''), tier: x.tier })),
+    ...p.pending.map((x) => ({ entry: `${x.kind} ${x.name}`, kind: x.kind, label: tx(x.names) || x.title || x.name, detail: x.url || (x.kind === 'views' && x.slot ? `${SLOT_TEXT()[x.slot]} · ${x.tool || (x.ui ? t('its own page {ui}', '它自己的页面 {ui}', { ui: x.ui }) : t('drawn by {ext}', '由 {ext} 绘制', { ext: x.extension || '' }))}` : x.kind === 'ui' ? (x.connect?.length ? t('{file}, run in an isolated pane that may reach {hosts}', '{file}，在隔离窗格中运行，可以访问 {hosts}', { file: x.file || '', hosts: x.connect.join(', ') }) : t('{file}, run in an isolated pane', '{file}，在隔离窗格中运行', { file: x.file || '' })) + readsText(p.permissions) : x.kind === 'extensions' ? t('A module run on your computer, in a process of its own', '在你电脑上以独立进程运行的模块') : x.kind === 'hooks' && x.on ? `${HOOK_TEXT()[x.hook || 'check']} · ${x.on}` : x.on ? t('on {event}', '在 {event} 时', { event: x.on }) : x.tool ? t('Draws the results of {tool}', '显示 {tool} 的结果', { tool: x.tool }) : ''), tier: x.tier })),
     ...(c.features || []).map((f) => ({ entry: 'features ' + f, kind: 'features', label: FEATURE_TEXT()[f]?.[0] || f, detail: FEATURE_TEXT()[f]?.[1] })),
     ...(c.layout ? [{ entry: 'layout', kind: 'layout', label: t('Panel layout', '面板布局'), detail: t('Arranges the side panels while it is on', '启用时调整侧边面板') }] : []),
     ...(c.menuBar || []).map((x, i) => ({ entry: 'menubar ' + i, kind: 'menuBar', label: tx(x.menu), detail: x.command ? '/' + x.command : tx(p.pending.find((y) => y.kind === 'views' && y.name === x.view)?.names) || x.view || '' })),
@@ -469,7 +488,7 @@ function PluginDetail({ p, place, folder, b, busy, onBack, onToggle, onFolder }:
         <div className="wb-plg-feats">
           <section className="wb-plg-feat">
             <div className="wb-plg-feat-h"><span className="grow">{t('It can', '它会')}</span></div>
-            {p.permissions.length ? p.permissions.map((x) => <div key={x} className="wb-plg-li"><span className="wb-plg-li-l">{perms[x]}</span></div>)
+            {p.permissions.length ? <>{p.permissions.map((x) => <div key={x} className="wb-plg-li"><span className="wb-plg-li-l"><PermText p={x} /></span></div>)}<ReadsNote perms={p.permissions} /></>
               : <p className="dim fs-sm">{t('Nothing beyond adding the choices it brings. They only act when you pick them.', '只添加它带来的选项，只有在你选用时才起作用。')}</p>}
           </section>
           {urls.length > 0 && (
@@ -997,7 +1016,7 @@ export function ProposalCard({ p, compact = false }: { p: PluginProposal; compac
       {pl.description && <p className="dim fs-sm">{pl.description}</p>}
       <section className="stack s">
         <span className="eyebrow">{t('It can', '它会')}</span>
-        {pl.permissions.length ? <ul className="wb-plg-perms">{pl.permissions.map((x) => <li key={x}>{perms[x]}</li>)}</ul>
+        {pl.permissions.length ? <><ul className="wb-plg-perms">{pl.permissions.map((x) => <li key={x}><PermText p={x} /></li>)}</ul><ReadsNote perms={pl.permissions} /></>
           : <p className="dim fs-sm">{t('Nothing beyond adding the choices below. They only act when you pick them.', '只添加下面这些选项，只有在你选用时才起作用。')}</p>}
         {urls.length > 0 && <ul className="wb-plg-perms mono fs-xs">{urls.map((x) => <li key={x.name}>{x.name}: {x.url}</li>)}</ul>}
       </section>
