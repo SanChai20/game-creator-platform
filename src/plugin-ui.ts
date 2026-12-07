@@ -67,8 +67,13 @@ const BOOT = `(() => {
     port.onmessage = (m) => {
       const x = m.data;
       if (x && x.type === 'theme') { theme = x.theme; apply(theme); subs.theme.forEach((f) => { try { f(theme); } catch (err) { console.error(err); } }); }
+      if (x && x.type === 'reply' && waiting.has(x.rid)) { const w = waiting.get(x.rid); waiting.delete(x.rid); x.ok ? w.resolve(x.value) : w.reject(new Error(String(x.error || 'It did not work.'))); }
     };
     const say = (type, text) => port.postMessage({ type, text: String(text == null ? '' : text).slice(0, MAX) });
+    // a request the page answers (a tool call, the store): by a number of its own
+    let seq = 0;
+    const waiting = new Map();
+    const ask = (msg) => new Promise((resolve, reject) => { const rid = ++seq; waiting.set(rid, { resolve, reject }); port.postMessage({ ...msg, rid }); });
     const hc = Object.freeze({
       get theme() { return theme; },
       context: Object.freeze({ ...(d.context || {}) }),
@@ -76,6 +81,9 @@ const BOOT = `(() => {
       compose(text) { say('compose', text); },
       toast(text) { say('toast', text); },
       close() { port.postMessage({ type: 'close' }); },
+      openPage(view) { port.postMessage({ type: 'open', view: String(view || '').slice(0, 40) }); },
+      call(tool, args) { return ask({ type: 'call', tool: String(tool || ''), args: args && typeof args === 'object' ? args : {} }); },
+      state: Object.freeze({ get() { return ask({ type: 'state-get' }); }, set(value) { return ask({ type: 'state-set', value: value === undefined ? null : value }); } }),
     });
     Object.defineProperty(window, 'hc', { value: hc, enumerable: true });
     port.start();
@@ -111,16 +119,22 @@ const FRAME = `<!doctype html><html><head><meta charset="utf-8"><meta name="view
  * The frame, with a CSP that lets it run inline scripts and styles and reach nothing: no address to fetch, load, post a
  * form to or open as a frame. Only the workbench's own sites may hold it.
  */
-export function pluginUiFrame(ancestors: string[]): Response {
+/** The https addresses a page may reach, as the frame's address carries them (?c=<origin> <origin>): the ones its
+ *  manifest names, which the creator confirmed with the page. Anything else in it is dropped. */
+export function connectOrigins(raw: string | null): string[] {
+  return [...new Set(String(raw || '').split(/\s+/).filter((o) => /^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)+(:\d{1,5})?$/i.test(o)).map((o) => o.toLowerCase()))].slice(0, 8);
+}
+export function pluginUiFrame(ancestors: string[], connect: string[] = []): Response {
   const anc = [...new Set(ancestors.filter((o) => /^https?:\/\/[a-z0-9.:-]+$/i.test(o)))];
+  const net = connectOrigins(connect.join(' ')).join(' ');
   const csp = [
-    "default-src 'none'", "script-src 'unsafe-inline'", "style-src 'unsafe-inline'", 'img-src data: blob:', 'font-src data:', 'media-src data: blob:',
-    "connect-src 'none'", "frame-src 'none'", "worker-src 'none'", "object-src 'none'", "base-uri 'none'", "form-action 'none'", "manifest-src 'none'",
+    "default-src 'none'", "script-src 'unsafe-inline'", "style-src 'unsafe-inline'", `img-src data: blob:${net ? ' ' + net : ''}`, 'font-src data:', 'media-src data: blob:',
+    net ? `connect-src ${net}` : "connect-src 'none'", "frame-src 'none'", "worker-src 'none'", "object-src 'none'", "base-uri 'none'", "form-action 'none'", "manifest-src 'none'",
     `frame-ancestors ${anc.length ? anc.join(' ') : "'none'"}`,
   ].join('; ');
   return new Response(FRAME, {
     headers: {
-      'content-type': 'text/html; charset=utf-8', 'content-security-policy': csp, 'cache-control': 'public, max-age=300',
+      'content-type': 'text/html; charset=utf-8', 'content-security-policy': csp, 'cache-control': 'public, max-age=300', 'vary': 'accept-encoding',
       'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cross-origin-resource-policy': 'cross-origin',
       'permissions-policy': 'camera=(), microphone=(), geolocation=(), usb=(), serial=(), bluetooth=(), payment=(), clipboard-read=()',
       'x-robots-tag': 'noindex, nofollow',

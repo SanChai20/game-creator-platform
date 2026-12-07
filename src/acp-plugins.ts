@@ -301,7 +301,14 @@ export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 
       const file = typeof x.file === 'string' ? x.file.trim() : '';
       if (!/^\.\/[A-Za-z0-9_./-]{1,200}\.html$/.test(file) || file.split('/').includes('..')) { notes.push(`Page "${cleanLine(x.id, 40)}" must name an HTML file of the plugin's folder, like "./ui/page.html", and was left out.`); continue; }
       const eid = take(x.id); if (!eid) continue;
-      pending.push({ kind: 'ui', name: eid, tier: 3, file, sig: sig([file]) });
+      // the https addresses it may reach (the frame allows these and nothing else); none by default
+      const connect: string[] = [];
+      for (const o of Array.isArray(x.connect) ? x.connect : []) {
+        let u: URL | null = null; try { u = new URL(String(o)); } catch { /* not one */ }
+        if (!u || u.protocol !== 'https:' || u.username || u.password || u.origin === 'null' || /^(localhost|127\.|\[)/.test(u.hostname) || !u.hostname.includes('.')) { notes.push(`Page "${eid}": "${cleanLine(String(o), 80)}" is not an https address and was left out.`); continue; }
+        if (!connect.includes(u.origin) && connect.length < 8) connect.push(u.origin);
+      }
+      pending.push({ kind: 'ui', name: eid, tier: 3, file, ...(connect.length ? { connect } : {}), sig: sig([file, connect]) });
     } }
   { const take = ids('cards', LIMITS.cards);
     for (const [, x] of entries(c.cards)) {

@@ -63,6 +63,8 @@ export interface PendingEntry {
   /** A view drawn by a page of the plugin's own (a "ui" entry: its HTML runs in an isolated pane, design "plugin UI"):
    *  that entry's id. On a "ui" entry: the file, a "./" path of the plugin's folder. */
   ui?: string; file?: string;
+  /** A "ui" entry: the https origins its page may reach (none: no network at all). */
+  connect?: string[];
 }
 
 export interface PluginContributes {
@@ -237,7 +239,7 @@ export interface Contributions {
   /** The layouts of the plugins on here, in install order. */
   layout: From<PluginLayout>[];
   /** The views on here, by place: drawn by the page from what their tool returns (the same vocabulary as a card). */
-  views: From<{ id: string; title: string; names?: Txt; slot: ViewSlot; server: string; tool: string; extension?: string; ui?: string; refresh: 'manual' | 'task' | number }>[];
+  views: From<{ id: string; title: string; names?: Txt; slot: ViewSlot; server: string; tool: string; extension?: string; ui?: string; connect?: string[]; refresh: 'manual' | 'task' | number }>[];
   /** The plugins' menu bar entries on here: the menu, the entry's title, and the prompt it puts in the message box or
    *  the key of the view it opens. */
   menuBar: From<{ id: string; menu: Txt; title: Txt; prompt?: string; view?: string }>[];
@@ -267,7 +269,7 @@ export function contributionsFor(plugins: Plugin[], switches: Switch[], place: s
       }
       if (x.kind === 'views' && (x.tool || x.extension || x.ui) && x.slot && isOn(switches, p.id, 'views ' + x.name, place) && (!x.ui || isOn(switches, p.id, 'ui ' + x.ui, place))) {
         const [srv, tool] = (x.tool || '.').split('.');
-        out.views.push(tag({ id: x.name, title: x.title || x.name, ...(x.names ? { names: x.names } : {}), slot: x.slot, server: srv ? pluginServerName(p.id, srv) : '', tool, ...(x.extension ? { extension: x.extension } : {}), ...(x.ui ? { ui: x.ui } : {}), refresh: x.refresh ?? 'manual' }, x.name));
+        out.views.push(tag({ id: x.name, title: x.title || x.name, ...(x.names ? { names: x.names } : {}), slot: x.slot, server: srv ? pluginServerName(p.id, srv) : '', tool, ...(x.extension ? { extension: x.extension } : {}), ...(x.ui ? { ui: x.ui, ...(() => { const c = p.pending.find((y) => y.kind === 'ui' && y.name === x.ui)?.connect; return c?.length ? { connect: c } : {}; })() } : {}), refresh: x.refresh ?? 'manual' }, x.name));
       }
       if (x.kind === 'themes' && (x.colors || x.steps) && isOn(switches, p.id, 'themes ' + x.name, place)) out.themes.push(tag({ id: x.name, name: x.title || x.name, ...(x.names ? { names: x.names } : {}), colors: x.colors || {}, ...(x.steps ? { steps: x.steps } : {}) }, x.name));
     }

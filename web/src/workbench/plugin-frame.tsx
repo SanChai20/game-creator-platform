@@ -8,8 +8,8 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { t, useApp } from '../lib';
-import { pluginUi } from './store';
-import { putInComposer, type PluginViewDecl } from './plugins';
+import { pluginUi, pluginUiCall, uiStateGet, uiStateSet } from './store';
+import { openPage, putInComposer, type PluginViewDecl } from './plugins';
 
 /** The theme's tokens a plugin page gets, read from where the frame sits (so a plugin theme is in them). */
 const TOKENS = [
@@ -24,7 +24,7 @@ function themeOf(el: Element) {
   return { vars, night: document.documentElement.getAttribute('data-theme') === 'night' };
 }
 
-export function PluginFrame({ b, v, onClose }: { b: string; v: PluginViewDecl; onClose: () => void }) {
+export function PluginFrame({ b, v, onClose, context = {} }: { b: string; v: PluginViewDecl; onClose: () => void; context?: Record<string, string> }) {
   const { toast } = useApp();
   const [page, setPage] = useState<{ html: string; hash: string } | null>(null);
   const [error, setError] = useState('');
@@ -56,12 +56,19 @@ export function PluginFrame({ b, v, onClose }: { b: string; v: PluginViewDecl; o
         const x = m.data;
         if (!x || typeof x !== 'object') return;
         const text = typeof x.text === 'string' ? x.text.slice(0, 8000) : '';
+        const answer = (p: Promise<unknown>) => { const rid = x.rid; if (typeof rid !== 'number') return; p.then((value) => port?.postMessage({ type: 'reply', rid, ok: true, value }), (e) => port?.postMessage({ type: 'reply', rid, ok: false, error: String(e?.message || e).slice(0, 300) })); };
         if (x.type === 'compose' && text.trim()) { close.current(); putInComposer(text); }
         else if (x.type === 'toast' && text.trim()) toast(`${v.pluginName}: ${text.slice(0, 200)}`);
         else if (x.type === 'close') close.current();
+        // another page of the same plugin: by its view id
+        else if (x.type === 'open' && typeof x.view === 'string' && /^[a-z0-9][a-z0-9_-]{0,39}$/.test(x.view)) openPage(`view:${v.plugin}.${x.view}`);
+        // its own plugin's tools, and its own small store in the account: nothing of anyone else's
+        else if (x.type === 'call' && typeof x.tool === 'string') answer(pluginUiCall(b, v.plugin, v.id, x.tool.slice(0, 110), x.args && typeof x.args === 'object' && !Array.isArray(x.args) ? x.args : {}));
+        else if (x.type === 'state-get') answer(uiStateGet(v.plugin));
+        else if (x.type === 'state-set') answer(uiStateSet(v.plugin, x.value ?? null).then(() => undefined));
       };
       const th = themeOf(el); last = JSON.stringify(th);
-      el.contentWindow!.postMessage({ type: 'hc-init', html: page.html, theme: th, context: { plugin: v.plugin, view: v.id, lang: document.documentElement.lang || 'en' } }, '*', [ch.port2]);
+      el.contentWindow!.postMessage({ type: 'hc-init', html: page.html, theme: th, context: { ...context, plugin: v.plugin, view: v.id, lang: document.documentElement.lang || 'en' } }, '*', [ch.port2]);
     };
     addEventListener('message', onMsg);
     // the theme follows: day/night on the root, a plugin theme on the body
@@ -79,7 +86,7 @@ export function PluginFrame({ b, v, onClose }: { b: string; v: PluginViewDecl; o
       key={page.hash}
       className="wb-plg-frame"
       title={v.title}
-      src="/plugin-ui/frame"
+      src={`/plugin-ui/frame${v.connect?.length ? `?c=${encodeURIComponent(v.connect.join(' '))}` : ''}`}
       sandbox="allow-scripts"
       allow=""
       referrerPolicy="no-referrer"

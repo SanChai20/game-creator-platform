@@ -724,17 +724,45 @@ export function readDraft(cwd, id) {
  * `data`) an extension module with a command, a tool, a view in the right rail and context for new sessions. Refused
  * when the folder exists. Returns the files written, relative to the game folder.
  */
-export function scaffold(cwd, id, { name, data = false } = {}) {
+const SCAFFOLD_PAGE = `<!doctype html>
+<html>
+<head>
+<style>
+  /* the workbench's look is already here (surface, row, stack, dim, btn-primary, pill…); add only layout */
+  .list { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; }
+</style>
+</head>
+<body>
+  <h1>My page</h1>
+  <p class="dim">A page of this plugin, in an isolated pane: no network, no account. hc talks to the workbench.</p>
+  <div class="surface stack">
+    <div class="row"><span class="grow">Opened <b id="n">…</b> times</span><span class="pill" id="where"></span></div>
+    <div class="row"><button class="btn-primary" id="ask">Ask the agent</button><button id="close">Close</button></div>
+  </div>
+  <script>
+    document.getElementById('where').textContent = hc.context.workspace || '';
+    hc.state.get().then(async (s) => { const n = ((s && s.opened) || 0) + 1; await hc.state.set({ opened: n }); document.getElementById('n').textContent = n; });
+    document.getElementById('ask').onclick = () => hc.compose('List the sprites of this game.');
+    document.getElementById('close').onclick = () => hc.close();
+  </script>
+</body>
+</html>
+`;
+
+export function scaffold(cwd, id, { name, data = false, page = false } = {}) {
   if (typeof id !== 'string' || !DRAFT_ID.test(id) || RESERVED.has(id) || id.startsWith('hearthcade-')) return { error: 'Give the plugin an id: lower-case letters, digits and "-", 2 to 40 characters, not starting with "hearthcade-".' };
   const dir = join(cwd, DEV_DIR, id), at = `${DEV_DIR.replace(/\\/g, '/')}/${id}`;
   if (existsSync(dir)) return { error: `${at}/ exists already. Edit it, or pick another id.` };
   const title = typeof name === 'string' && name.trim() ? name.trim().slice(0, 60) : id;
-  const manifest = data
+  const manifest = page
+    ? { kind: PLUGIN_KIND, v: 1, id, name: title, version: '0.1.0', description: 'What it adds, in one line.', permissions: ['ui', 'views'], contributes: { ui: [{ id: 'main', file: './ui/index.html' }], views: [{ id: 'main', slot: 'page', title: { en: title, zh: title }, ui: 'main' }], menus: [{ slot: 'menubar', menu: { en: title, zh: title }, view: 'main' }] } }
+    : data
     ? { kind: PLUGIN_KIND, v: 1, id, name: title, version: '0.1.0', description: 'What it adds, in one line.', permissions: [], contributes: { commands: [{ id: 'hello', title: { en: 'Hello', zh: '你好' }, description: { en: 'An example command', zh: '示例命令' }, prompt: 'Say hello and list the files of this game. {{input}}' }] } }
     : { kind: PLUGIN_KIND, v: 1, id, name: title, version: '0.1.0', description: 'What it adds, in one line.', permissions: ['extensions:local', 'views'], contributes: { extensions: [{ id: 'main', module: './extension.mjs' }], views: [{ id: 'status', title: { en: title, zh: title }, slot: 'rail', extension: 'main' }] } };
   const files = { [MANIFEST_FILE]: JSON.stringify(manifest, null, 2) + '\n' };
-  if (!data) files['extension.mjs'] = SCAFFOLD_MODULE;
-  mkdirSync(dir, { recursive: true });
+  if (page) files['ui/index.html'] = SCAFFOLD_PAGE;
+  else if (!data) files['extension.mjs'] = SCAFFOLD_MODULE;
+  mkdirSync(page ? join(dir, 'ui') : dir, { recursive: true });
   for (const [f, text] of Object.entries(files)) writeFileSync(join(dir, f), text);
   return { at, files: Object.keys(files).map((f) => `${at}/${f}`) };
 }
@@ -939,7 +967,8 @@ ui (up to 4, permission "ui") · shows in: the conversation's place, as a page t
   { "id": "board", "file": "./ui/board.html" }   (one self-contained HTML file of the plugin's folder, a "./" path, at most 512 KB)
   Open it through a view and a menu bar entry: views [{ "id": "board", "slot": "page", "title": {…}, "ui": "board" }], menus [{ "slot": "menubar", "menu": {…}, "view": "board" }].
   The page runs the file in an isolated pane: a sandboxed frame on another site, with no network at all (no fetch, no script, style, image or font from an address: put everything inline, images as data: URLs), no cookies or storage, and no access to the workbench or the account. Its <style> and inline <script> elements run (a module script too); <script src> does not load. It starts from the workbench's compact look in the theme's colours (classes: surface, surface-sub, row, stack, grow, dim, small, btn-primary, pill; plain buttons, inputs and tables are styled), and the theme's tokens are CSS variables (--surface, --sunk, --text, --text-2, --line, --fill, --accent, --accent-rgb, --r-md…). No coloured bar on one side of anything (the workbench's design rule): show state with a tinted background, colour or weight.
-  Its scripts get window.hc: hc.theme ({ vars, night }) and hc.on('theme', f) when it changes; hc.context ({ plugin, view, lang }); hc.compose(text) closes the page and puts text in the message box for the creator to read and send; hc.toast(text) shows a short notice; hc.close() closes the page. Nothing else: it cannot read the conversation, files or the team, or send anything by itself.
+  { "id": "board", "file": "./ui/board.html", "connect": ["https://api.example.com"] }   connect: up to 8 https origins the page may fetch from and load images from (shown to the creator with the page, confirmed with it); without it the page reaches nothing.
+  Its scripts get window.hc: hc.theme ({ vars, night }) and hc.on('theme', f) when it changes; hc.context ({ plugin, view, lang, workspace, agent }); hc.compose(text) closes the page and puts text in the message box for the creator to read and send; hc.toast(text) shows a short notice; hc.close() closes the page; hc.openPage(viewId) opens another "page" view of this plugin; await hc.call("<server>.<tool>", args) calls one of this plugin's own tools (a tool server or an extension, confirmed and on there; bridge 2.32.0) and gives { text, data } (its text and structured content), at most four at a time; await hc.state.get() / hc.state.set(value) keep one JSON value of this plugin's in the creator's account (64 KB; every computer and browser). Nothing else: it cannot read the conversation, files or the team, or send anything by itself.
   It is code, so each computer confirms it like a command (any change to any file of the folder is a new page to confirm); in development mode it shows as it is.
 ## 5. Permissions and tiers
 Ask only for what the plugin uses; the creator sees each one before installing.

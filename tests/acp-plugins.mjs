@@ -1789,3 +1789,51 @@ test('the isolated pane: a frame with no network, held only by the workbench\'s 
   assert.match(fr, /sandbox="allow-scripts"/); assert.doesNotMatch(fr, /allow-same-origin/);
   assert.match(fr, /e\.source !== el\.contentWindow/);
 });
+
+test('the sprite-board example: a page and its tool server, confirmed on the computer; the page calls the tool and may name the addresses it reaches', async () => {
+  const src = new URL('../plugins/examples/sprite-board/', import.meta.url).pathname;
+  const m = JSON.parse(readFileSync(join(src, 'hearthcade-plugin.json'), 'utf8'));
+  const web = P.cleanManifest(m);
+  assert.ok(!('error' in web), web.error);
+  assert.deepEqual(web.plugin.pending.map((x) => [x.kind, x.name, x.tier]).sort(), [['mcpServers', 'sprites', 3], ['ui', 'board', 3], ['views', 'board', 4]]);
+  assert.equal(web.plugin.contributes.menuBar[0].view, 'board');
+  const home = mkdtempSync(join(tmpdir(), 'plg-home-')), lp = new L.LocalPlugins({ home });
+  lp.install(src, m);
+  assert.deepEqual(lp.unconfirmed().map((x) => `${x.kind} ${x.name}`).sort(), ['mcpServers sprites', 'ui board']);
+  lp.trust('sprite-board', ['mcpServers sprites', 'ui board']);
+  assert.match(lp.uiPage('sprite-board', 'board').html, /hc\.call\('sprites\.list_sprites'/);
+  // its tool, as hc.call reaches it through the bridge (viewServer + callTool)
+  const game = mkdtempSync(join(tmpdir(), 'game-')); mkdirSync(join(game, 'assets', 'sprites'), { recursive: true }); writeFileSync(join(game, 'assets', 'sprites', 'slime.png'), 'x');
+  const { callTool } = await import('../acp-bridge/views.mjs');
+  const spec = lp.viewServer('sprite-board', 'sprites', {});
+  const r = await callTool({ ...spec, env: [...spec.env, { name: 'HEARTHCADE_FOLDER', value: game }] }, 'list_sprites', {});
+  assert.deepEqual(r.structuredContent.sprites.map((s) => s.path), ['assets/sprites/slime.png']);
+
+  // connect: https origins only, at most 8, kept with the entry and given to its views; the frame allows those only
+  const withNet = P.cleanManifest({ ...m, contributes: { ...m.contributes, ui: [{ id: 'board', file: './ui/board.html', connect: ['https://api.example.com/v1', 'http://x.com', 'https://localhost', 'javascript:alert(1)'] }] } });
+  assert.deepEqual(withNet.plugin.pending.find((x) => x.kind === 'ui').connect, ['https://api.example.com']);
+  assert.equal(withNet.notes.filter((n) => /not an https address/.test(n)).length, 3);
+  assert.deepEqual(P.contributionsFor([withNet.plugin], [], 'L|/a').views[0].connect, ['https://api.example.com']);
+  const { pluginUiFrame, connectOrigins } = await import('../src/plugin-ui.ts');
+  assert.deepEqual(connectOrigins('https://api.example.com https://x.y:8443 http://no.pe https://a.b/path javascript:x'), ['https://api.example.com', 'https://x.y:8443']);
+  const csp = pluginUiFrame(['https://hearthcade.com'], ['https://api.example.com']).headers.get('content-security-policy');
+  assert.match(csp, /connect-src https:\/\/api\.example\.com;/); assert.match(csp, /img-src data: blob: https:\/\/api\.example\.com;/);
+  assert.match(pluginUiFrame(['https://hearthcade.com']).headers.get('content-security-policy'), /connect-src 'none'/);
+});
+
+test('plugin_scaffold page: a page plugin that validates, and hc.call / hc.state are only the page\'s own plugin\'s', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'game-'));
+  const r = L.scaffold(cwd, 'my-page', { name: 'My page', page: true });
+  assert.deepEqual(r.files, ['.hearthcade/plugins/my-page/hearthcade-plugin.json', '.hearthcade/plugins/my-page/ui/index.html']);
+  const man = JSON.parse(readFileSync(join(cwd, r.files[0]), 'utf8'));
+  const c = P.cleanManifest(man);
+  assert.ok(!('error' in c), c.error); assert.equal(c.notes.length, 0, c.notes.join(' '));
+  // the page side: a call names the view it comes from, the bridge looks the tool up in that view's plugin only
+  const core = readFileSync(new URL('../acp-bridge/core.mjs', import.meta.url), 'utf8');
+  assert.match(core, /pluginUiCall\(m, from\) \{[\s\S]{0,400}x\.plugin === m\.plugin && x\.id === m\.view && typeof x\.ui === 'string'/);
+  assert.match(core, /this\.plugins\.viewServer\(v\.plugin, server, this\.pluginState\)/);
+  const hub = readFileSync(new URL('../src/acp.ts', import.meta.url), 'utf8');
+  assert.match(hub, /m\.op === 'ui_state'[\s\S]{0,400}p\.pending\.some\(\(x\) => x\.kind === 'ui'\)/);
+  const fr = readFileSync(new URL('../web/src/workbench/plugin-frame.tsx', import.meta.url), 'utf8');
+  assert.match(fr, /pluginUiCall\(b, v\.plugin, v\.id,/); assert.match(fr, /uiStateGet\(v\.plugin\)/);
+});

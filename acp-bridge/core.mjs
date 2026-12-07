@@ -627,6 +627,7 @@ export class BridgeCore {
       case 'plugin_view': return this.pluginView(m, from);
       case 'plugin_command': return this.pluginCommand(m, from);
       case 'plugin_ui': return this.pluginUi(m, from);
+      case 'plugin_ui_call': return this.pluginUiCall(m, from);
       // development mode: only from a page (a message the hub sends on its own has no `from`), the creator's switch
       case 'dev_mode': if (from) this.setDevMode(m.on === true); return;
       // the creator asks to keep a plugin in development for every folder: proposed as an agent proposes it, by id only
@@ -812,6 +813,37 @@ export class BridgeCore {
     if ((this.pluginState.off || []).includes(`${v.plugin} ui ${v.ui}`)) return reply(false, { error: 'This page is switched off here.' });
     const r = this.plugins.uiPage(v.plugin, v.ui);
     return r.error ? reply(false, { error: r.error }) : reply(true, { html: r.html, hash: r.hash });
+  }
+
+  /**
+   * A plugin's page calls one of its own plugin's tools (hc.call): "<server>.<tool>", a tool server or an extension of
+   * that same plugin, confirmed and on here, as a view's tool is called. Only while the plugin has a page on here; the
+   * arguments are a JSON object of at most 16 KB; four calls at a time per plugin. The answer is the tool's text and
+   * structured content.
+   */
+  async pluginUiCall(m, from) {
+    const reply = (ok, more) => this.send({ type: 'plugin_ui_call_result', to: from, id: m.id ?? null, ok, ...more });
+    const v = (this.pluginState.views || []).find((x) => x.plugin === m.plugin && x.id === m.view && typeof x.ui === 'string');
+    if (!v || !this.plugins) return reply(false, { error: 'This page is not on here.' });
+    const tool = String(m.tool || '');
+    if (!/^[a-z0-9][a-z0-9_-]{0,39}\.[A-Za-z0-9_-]{1,64}$/.test(tool)) return reply(false, { error: 'Name a tool of this plugin as "<server>.<tool>".' });
+    const args = m.args && typeof m.args === 'object' && !Array.isArray(m.args) ? m.args : {};
+    if (JSON.stringify(args).length > 16_384) return reply(false, { error: 'The arguments are larger than 16 KB.' });
+    this.uiCalls ??= new Map();
+    const n = this.uiCalls.get(v.plugin) || 0;
+    if (n >= 4) return reply(false, { error: 'Four calls of this plugin are running: wait for one to finish.' });
+    const [server, name] = tool.split('.');
+    const spec = this.plugins.viewServer(v.plugin, server, this.pluginState);
+    if (!spec) return reply(false, { error: `"${server}" is not a tool server of this plugin that is on and confirmed on this computer.` });
+    this.uiCalls.set(v.plugin, n + 1);
+    try {
+      const r = await callTool(spec.url ? spec : { ...spec, env: [...(spec.env || []), { name: 'HEARTHCADE_FOLDER', value: String(this.cwd || '') }] }, name, args);
+      const text = (Array.isArray(r?.content) ? r.content : []).filter((c) => c?.type === 'text').map((c) => String(c.text)).join('\n').slice(0, 65_536);
+      let data = r?.structuredContent ?? null;
+      if (data !== null && JSON.stringify(data).length > 65_536) data = null;
+      reply(!r?.isError, r?.isError ? { error: text.slice(0, 300) || 'The tool failed.' } : { text, data });
+    } catch (e) { reply(false, { error: String(e?.message || e).slice(0, 300) }); }
+    finally { this.uiCalls.set(v.plugin, (this.uiCalls.get(v.plugin) || 1) - 1); }
   }
 
   // ----- the creator's own MCP servers (mcp.mjs) ----------------------------------------------------------------------

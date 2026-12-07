@@ -18,7 +18,7 @@ import { reapDebugSessions } from './debug';
 import { purgeOldFeedback } from './feedback';
 import { dispatchGame, type Namespace } from './dispatch';
 import { gameHostName, hostKind, matchGameRequest, type OutboundParams } from './hosting';
-import { PLUGIN_UI_LABEL, PLUGIN_UI_PATH, pluginUiFrame } from './plugin-ui';
+import { PLUGIN_UI_LABEL, PLUGIN_UI_PATH, pluginUiFrame, connectOrigins } from './plugin-ui';
 import { serveSharedGame } from './game-host';
 import { CLOCK_HEADER } from './clock-ticket';
 import { WorkerEntrypoint } from 'cloudflare:workers';
@@ -805,7 +805,7 @@ const handler = {
     // plugins' own pages run in a frame of their own on the game site (src/plugin-ui.ts): never a game, never the platform
     const uiAncestors = () => [env.PUBLIC_ORIGIN || origin, env.CREATOR_ORIGIN || '', origin];
     if (gh && hostKind(env) !== 'local' && url.host.toLowerCase() === `${PLUGIN_UI_LABEL}.${gh}`) {
-      return url.pathname === PLUGIN_UI_PATH && request.method === 'GET' ? pluginUiFrame(uiAncestors()) : new Response('Not found', { status: 404, headers: { 'x-robots-tag': 'noindex, nofollow' } });
+      return url.pathname === PLUGIN_UI_PATH && request.method === 'GET' ? pluginUiFrame(uiAncestors(), connectOrigins(url.searchParams.get('c'))) : new Response('Not found', { status: 404, headers: { 'x-robots-tag': 'noindex, nofollow' } });
     }
     if (gh && hostKind(env) !== 'local' && url.host.toLowerCase().endsWith('.' + gh)) {
       const exp = (ctx as unknown as { exports?: { GameOutbound?: (o: { props: OutboundParams }) => Fetcher } }).exports;
@@ -813,7 +813,7 @@ const handler = {
       return serveSharedGame(request, env, ctx, matchGameRequest(env, url) || { script: null }, env.PUBLIC_ORIGIN || origin, lc);
     }
     if (url.pathname === PLUGIN_UI_PATH && request.method === 'GET') {
-      return gh && hostKind(env) !== 'local' ? Response.redirect(`https://${PLUGIN_UI_LABEL}.${gh}${PLUGIN_UI_PATH}`, 302) : pluginUiFrame(uiAncestors());
+      return gh && hostKind(env) !== 'local' ? Response.redirect(`https://${PLUGIN_UI_LABEL}.${gh}${PLUGIN_UI_PATH}${url.search}`, 302) : pluginUiFrame(uiAncestors(), connectOrigins(url.searchParams.get('c')));
     }
     const reqSites = resolveSiteOrigins(env, url), reqSite = siteOfUrl(url, reqSites);
     if (reqSites.split && reqSite === 'admin' && /^\/(?:mcp|oauth|authorize|\.well-known|acp)(?:\/|$)/.test(url.pathname)) {

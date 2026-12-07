@@ -573,7 +573,7 @@ export const acpCleanupStmts = (env: Env, t: number) => [
 // ----- the relay ---------------------------------------------------------------------------------------------------------
 type Tag = { kind: 'view' | 'bridge'; id: string; uid: string; link?: string; login?: string; starter?: boolean; accepted?: boolean; meta?: Record<string, unknown> | null; at: number; seen?: number; caps?: string[]; plugins?: { id: string; entries: string[] }[] };
 /** What a page may send to an agent's bridge. Everything else from a page (a task, a team's state) is the hub's to send. */
-const VIEW_TO_BRIDGE = new Set(['hello', 'transcript_since', 'rpc', 'cancel', 'answer', 'restart', 'launch', 'quit', 'focus_session', 'read_file', 'mcp', 'plugin_view', 'plugin_command', 'dev_mode', 'bundle_confirm', 'bundle_decline', 'plugin_promote', 'plugin_ui']);
+const VIEW_TO_BRIDGE = new Set(['hello', 'transcript_since', 'rpc', 'cancel', 'answer', 'restart', 'launch', 'quit', 'focus_session', 'read_file', 'mcp', 'plugin_view', 'plugin_command', 'dev_mode', 'bundle_confirm', 'bundle_decline', 'plugin_promote', 'plugin_ui', 'plugin_ui_call']);
 /** What a bridge tells the hub about its team work (fromBridge): the lead's tools, a member's tasks and consults. */
 const BRIDGE_TEAM = new Set(['team', 'task_update', 'creator_turn', 'intervened', 'tasks_held', 'consult_update', 'task_progress', 'task_clarify', 'team_executor_state', 'task_checks']);
 /** What the hub tells agents about their capabilities: a fixed vocabulary, nothing an agent can make up. */
@@ -1619,6 +1619,7 @@ export class AcpHub extends DurableObject<Env> {
       // its copy in the account's library goes too: each computer that took it from there removes it
       if (await this.dropBundle(String(m.plugin))) await this.sendBundles();
       { const all = await this.plgSettings(); if (all[String(m.plugin)]) { delete all[String(m.plugin)]; await this.ctx.storage.put('plg-settings', all); } }
+      await this.ctx.storage.delete('plg-ui-state:' + String(m.plugin));
       const conf = await this.confirmations(), keep = conf.filter((x) => x.plugin !== m.plugin);
       if (keep.length !== conf.length) { await this.ctx.storage.put('plg-confirm', keep); for (const l of new Set(conf.filter((x) => x.plugin === m.plugin).map((x) => x.link))) this.sendConfirmations(l, keep); }
       await this.announcePlugins();
@@ -1640,6 +1641,20 @@ export class AcpHub extends DurableObject<Env> {
       }
       await this.ctx.storage.put('plg-prefs', next);
       await this.announcePlugins();
+      return reply(true);
+    }
+    if (m.op === 'ui_state') {
+      // a plugin page's own small store (hc.state), kept in the account: one JSON value per plugin, at most 64 KB.
+      // Only a plugin that brings a page has one; the page reads or writes it for that plugin's frame only.
+      const p = (await this.pluginState()).plugins.find((x) => x.id === m.plugin);
+      if (!p || !p.pending.some((x) => x.kind === 'ui')) return reply(false, { error: 'That plugin has no page.' });
+      const key = 'plg-ui-state:' + p.id;
+      if (!('value' in m)) return reply(true, { value: (await this.ctx.storage.get(key)) ?? null });
+      if (m.value === null) { await this.ctx.storage.delete(key); return reply(true); }
+      let text = '';
+      try { text = JSON.stringify(m.value); } catch { /* not JSON */ }
+      if (!text || text.length > 65_536) return reply(false, { error: 'A page keeps at most 64 KB of JSON.' });
+      await this.ctx.storage.put(key, JSON.parse(text));
       return reply(true);
     }
     if (m.op === 'setting') {
