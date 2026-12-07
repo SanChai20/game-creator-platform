@@ -647,6 +647,7 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
   const draft = sessions.find(blank);
   // a member set up from a template opens a fresh session with the template's model and effort
   usePrefs(b, s, teamOf(teams, b)?.me.prefs, !!s && blank(s));
+  const [groupFolds, setGroupFold] = useRailFolds('wb.side.folds');
   useEffect(() => { if (sid === NEW && draft) setSid(draft.sessionId); }, [sid, draft]);
   // a member's work arrives in the lead's "Tasks from …" session, so its pane opens on the welcome note, not a blank session
   const isMember = teamOf(shownTeams(teams), b)?.role === 'member';
@@ -766,10 +767,17 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
             const rows = team ? team.members.filter((m) => m.online && m.bridge && f.agents.some((x) => x.info.id === m.bridge)) : [];
             const lead = team ? rows.find((m) => m.key === team.lead) : undefined;
             const loose = f.agents.filter((x) => !rows.some((m) => m.bridge === x.info.id));
+            // a folder folds away to its name by a click on it (kept in this browser)
+            const gkey = `${f.at.info.link || f.at.info.host}|${folderKey(f.at.info.cwd, f.at.info.os)}`;
+            const folded = !!groupFolds[gkey];
+            const asking = f.agents.some((x) => x.asks.size > 0);
             return (
-              <div key={`${f.at.info.link || f.at.info.host}|${folderKey(f.at.info.cwd, f.at.info.os)}`} className="wb-group" role="group" aria-label={t('Agents in {folder}', '{folder} 中的智能体', { folder: base(folder) })}>
+              <div key={gkey} className={`wb-group${folded ? ' folded' : ''}`} role="group" aria-label={t('Agents in {folder}', '{folder} 中的智能体', { folder: base(folder) })}>
                 <div className="wb-group-h">
-                  <span className="wb-group-name clip" title={`${f.at.info.host || ''} · ${folder}`}>{base(folder)}{manyHosts && <small className="dim"> · {f.at.info.host}</small>}</span>
+                  <button type="button" className="wb-group-name clip" aria-expanded={!folded} onClick={() => setGroupFold(gkey, !groupFolds[gkey])} title={`${f.at.info.host || ''} · ${folder}\n${folded ? t('Show the agents in this folder', '展开这个文件夹的智能体') : t('Fold this folder', '折叠这个文件夹')}`}>
+                    <span className="wb-group-chev" aria-hidden="true">{folded ? '▸' : '▾'}</span>{base(folder)}{manyHosts && <small className="dim"> · {f.at.info.host}</small>}
+                    {folded && <small className="dim wb-group-n"> · {f.agents.length}</small>}{folded && asking && <span className="wb-dot pulse" aria-label={t('An agent here needs you', '这里有智能体需要你处理')} />}
+                  </button>
                   {f.launcher && addIn(f.launcher)}
                   {teamHere && <button className="wb-ico" data-opens-panel onClick={openTpl} aria-expanded={tplAt === f.place} title={t('Team templates: save this team, or set it up from a saved one', '团队模板：保存这个团队，或用已保存的模板配置')} aria-label={t('Team templates', '团队模板')}><TemplateIcon /></button>}
                   {team && <button className="wb-ico" data-opens-panel onClick={() => { setAdding(false); setAddFolder(false); setTplAt(null); setDrawer(false); setTeamSet((v) => (v === team.place ? null : team.place)); }} title={t('Team settings: limits and folders', '团队设置：护栏与文件夹')} aria-label={t('Team settings', '团队设置')}><GearIcon /></button>}
@@ -2313,10 +2321,10 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
 }
 
 /** The rail sections the creator folded or opened in this browser, over the layout's default folds. */
-function useRailFolds(): [Record<string, boolean>, (id: string, folded: boolean) => void] {
-  const read = () => { try { const v = JSON.parse(localStorage.getItem('wb.rail.folds') || '{}'); return v && typeof v === 'object' ? v as Record<string, boolean> : {}; } catch { return {}; } };
+function useRailFolds(key = 'wb.rail.folds'): [Record<string, boolean>, (id: string, folded: boolean) => void] {
+  const read = () => { try { const v = JSON.parse(localStorage.getItem(key) || '{}'); return v && typeof v === 'object' ? v as Record<string, boolean> : {}; } catch { return {}; } };
   const [f, setF] = useState<Record<string, boolean>>(read);
-  return [f, (id, folded) => { const next = { ...f, [id]: folded }; setF(next); try { localStorage.setItem('wb.rail.folds', JSON.stringify(next)); } catch { /* private mode */ } }];
+  return [f, (id, folded) => { const next = { ...f, [id]: folded }; setF(next); try { localStorage.setItem(key, JSON.stringify(next)); } catch { /* private mode */ } }];
 }
 
 // The plan keeps a fixed height, sized for whole rows, and pages through the rest.
