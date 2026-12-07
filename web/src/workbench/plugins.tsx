@@ -16,6 +16,7 @@ import DIRECTORY from '../../../plugins/directory.json';
 import STUDIO_MANIFEST from '../../../plugins/hearthcade-studio/hearthcade-plugin.json';
 import PUBLISHING_MANIFEST from '../../../plugins/hearthcade-publishing/hearthcade-plugin.json';
 import THEMES_MANIFEST from '../../../plugins/hearthcade-themes/hearthcade-plugin.json';
+import PLAN_P from '../../../plugins/hearthcade-plan/hearthcade-plugin.json';
 import TEAM_MANIFEST from '../../../plugins/hearthcade-team/hearthcade-plugin.json';
 import { setAccountLayout, setPluginSetting, usePanelLayout, type PluginLayout, type PluginSetting, useWorkbench, pluginView, onViewPush, setAccountTheme, answerBundle, type LibraryPending, setDevMode, devModeIn, placeOf, checkPlugin, decideProposal, installPlugin, switchPlugin, uninstallPlugin, type PluginProposal, usePluginContributions, usePlugins, type BridgeState, type ExtensionInfo, type ManifestDiff, type Plugin, type PluginCheck } from './store';
 import { cleanCard, featureOn, RAIL_OWNER, isOn, templateEntry, txt as txtOf, type Card as PluginCardData, type Contributions, type Permission, type Txt } from '../../../src/acp-plugin-core';
@@ -30,8 +31,9 @@ export const tx = (x: Txt | null | undefined) => txtOf(x, getLang());
 
 /** The platform's own plugins (src/acp-builtin-plugins.ts): their files as in the repo, for "Download the manifest",
  *  and what each is for in the creator's language (a manifest's description has one language). */
-const BUILTIN_FILES: Record<string, unknown> = { 'hearthcade-studio': STUDIO_MANIFEST, 'hearthcade-publishing': PUBLISHING_MANIFEST, 'hearthcade-themes': THEMES_MANIFEST, 'hearthcade-team': TEAM_MANIFEST };
+const BUILTIN_FILES: Record<string, unknown> = { 'hearthcade-studio': STUDIO_MANIFEST, 'hearthcade-publishing': PUBLISHING_MANIFEST, 'hearthcade-themes': THEMES_MANIFEST, 'hearthcade-team': TEAM_MANIFEST, 'hearthcade-plan': PLAN_P };
 const BUILTIN_TEXT = (): Record<string, string> => ({
+  'hearthcade-plan': t('Shows the steps the agent plans and how far it is: the Plan section in the side panel and the plan bar above the conversation. Off for a folder or your account, the plan is not shown there.', '显示智能体计划的步骤和进度：侧边面板里的「计划」区块，以及对话上方的计划条。对某个文件夹或整个账户关闭后，那里不再显示计划。'),
   'hearthcade-team': t('Agents in one folder work as a team: one leads, the others are members, with tasks, consults, the studio board, recruiting, team templates and the team panels. Off for a folder or your account, the agents there are flat: each one is used on its own.', '同一文件夹里的智能体组成团队：一个主导，其余是成员，带任务、讨论、工作室看板、招募、团队模板和团队面板。对某个文件夹或整个账户关闭后，那里的智能体平铺显示，各自独立使用。'),
   'hearthcade-studio': t('The roles of a small game studio to start a member from: a producer for the lead, and a programmer, artist, game designer, sound designer, writer, tester and code reviewer.', '小型游戏工作室的角色，成员可以从中选一个作为起点：给主导的制作人，以及玩法程序、美术、数值策划、音效、文案、测试和代码审查。'),
   'hearthcade-publishing': t('How to get a game ready for the store: guidance the agents get when they start, a release checklist for the board, and slash commands to check before publishing and to deploy a preview.', '如何让游戏准备好上架：智能体启动时收到的发布指引、可放到看板上的发布验收清单，以及“发布前检查”和“部署预览”两个斜杠命令。'),
@@ -72,6 +74,7 @@ const KIND_TEXT = (): Record<string, string> => ({
   layout: t('Layout', '布局'), settings: t('Settings', '设置'), features: t('Workbench features', '工作台功能'),
 });
 const FEATURE_TEXT = (): Record<string, [string, string]> => ({
+  plan: [t('The agent\'s plan', '智能体的计划'), t('The Plan section in the side panel and the plan bar above the conversation.', '侧边面板里的「计划」区块和对话上方的计划条。')],
   team: [t('Teams: lead and members', '团队：主导与成员'), t('One agent leads, the others are members: tasks, consults, the studio board, recruiting, team templates and the team panels. Off, the agents here are flat and each is used on its own.', '一个智能体主导，其余是成员：任务、讨论、工作室看板、招募、团队模板和团队面板。关闭后，这里的智能体平铺，各自独立使用。')],
 });
 

@@ -191,7 +191,7 @@ test('the hub: check, install, switch, board, apply a plugin template, briefing 
   r = await say({ type: 'plugin', op: 'install', rid: 'p3', manifest: manifest(), from: 'https://example.com/hearthcade-plugin.json' });
   assert.equal(r.ok, true);
   assert.equal(r.plugin.from, 'https://example.com/hearthcade-plugin.json');
-  assert.deepEqual(view.sent.find((x) => x.type === 'plugins').plugins.map((x) => x.id), ['hearthcade-studio', 'hearthcade-publishing', 'hearthcade-themes', 'hearthcade-team', 'pixel-studio'], 'every page hears the list');
+  assert.deepEqual(view.sent.find((x) => x.type === 'plugins').plugins.map((x) => x.id), ['hearthcade-studio', 'hearthcade-publishing', 'hearthcade-themes', 'hearthcade-team', 'hearthcade-plan', 'pixel-studio'], 'every page hears the list');
   // the agents of the folder hear the briefing with their team state, and nothing else of the plugin
   const lead = b1.sent.filter((x) => x.type === 'team_state').at(-1);
   assert.equal(lead.guidance[0].text, 'Keep every sprite on the 32 px grid.');
@@ -775,7 +775,7 @@ test('5a, the hub: the platform plugin is every account\'s, first, outside the l
   const say = async (m) => { view.sent.length = 0; await h.webSocketMessage(view, JSON.stringify(m)); return view.sent.find((x) => x.type === 'plugin_reply'); };
   let r = await say({ type: 'plugin', op: 'list', rid: 'l' });
   const first = view.sent.find((x) => x.type === 'plugins').plugins;
-  assert.deepEqual(first.map((p) => [p.id, p.source]), [['hearthcade-studio', 'builtin'], ['hearthcade-publishing', 'builtin'], ['hearthcade-themes', 'builtin'], ['hearthcade-team', 'builtin']]);
+  assert.deepEqual(first.map((p) => [p.id, p.source]), [['hearthcade-studio', 'builtin'], ['hearthcade-publishing', 'builtin'], ['hearthcade-themes', 'builtin'], ['hearthcade-team', 'builtin'], ['hearthcade-plan', 'builtin']]);
   assert.ok(![...st.data.keys()].some((k) => k.startsWith('plg:')), 'not stored');
   // never removed, by a page or by a manifest that takes its id
   r = await say({ type: 'plugin', op: 'uninstall', rid: 'u', plugin: 'hearthcade-studio' });
@@ -1539,4 +1539,16 @@ test('migration stage 2: a workbench feature is on while no plugin carries it, e
   assert.equal(P.featureOn([plan], [{ plugin: 'hearthcade-plan', entry: null, place: null, on: false }], 'g', 'team'), true, 'another feature is not touched');
   for (const k of P.RAIL_SECTIONS) assert.ok(k in P.RAIL_OWNER, `the rail section ${k} has an owner`);
   for (const f of Object.values(P.RAIL_OWNER)) assert.ok(f === null || P.FEATURES.includes(f));
+});
+
+test('migration: every official plugin that carries a feature is the platform\'s, on by default, and carries only its own feature', async () => {
+  const { BUILTIN_PLUGINS } = await import('../src/acp-builtin-plugins.ts');
+  const carriers = BUILTIN_PLUGINS.filter((p) => p.contributes.features?.length);
+  for (const p of carriers) {
+    assert.equal(p.id, 'hearthcade-' + p.contributes.features[0]);
+    assert.equal(p.contributes.features.length, 1);
+    assert.equal(P.featureOn(BUILTIN_PLUGINS, [], 'f', p.contributes.features[0]), true);
+    assert.equal(P.featureOn(BUILTIN_PLUGINS, [{ plugin: p.id, entry: null, place: null, on: false }], 'f', p.contributes.features[0]), false);
+  }
+  assert.ok(carriers.some((p) => p.id === 'hearthcade-plan'));
 });

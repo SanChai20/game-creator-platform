@@ -5391,5 +5391,8 @@
   "Set on each computer": "在每台電腦上設定",
   "The side panels": "側邊面板",
   "Plugins: Settings": "外掛：設定",
-  "The whole workbench": "整個工作台"
+  "The whole workbench": "整個工作台",
+  "Shows the steps the agent plans and how far it is: the Plan section in the side panel and the plan bar above the conversation. Off for a folder or your account, the plan is not shown there.": "顯示智慧體計畫的步驟和進度：側邊面板裡的「計畫」區塊，以及對話上方的計畫條。對某個資料夾或整個帳戶關閉後，那裡不再顯示計畫。",
+  "The agent's plan": "智慧體的計畫",
+  "The Plan section in the side panel and the plan bar above the conversation.": "側邊面板裡的「計畫」區塊和對話上方的計畫條。"
 }
