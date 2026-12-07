@@ -3,7 +3,7 @@
 // agent's state; this keeps a copy for the page: each bridge's status, its sessions, their transcripts and the permission
 // requests waiting for an answer.
 import { useMemo, useSyncExternalStore } from 'react';
-import { contributionsFor, layoutFor, type Contributions, type ManifestDiff, type Plugin, type PluginLayout, type PluginSetting, type Switch as PluginSwitch } from '../../../src/acp-plugin-core';
+import { contributionsFor, featureOn, layoutFor, type Feature, type Contributions, type ManifestDiff, type Plugin, type PluginLayout, type PluginSetting, type Switch as PluginSwitch } from '../../../src/acp-plugin-core';
 export type { Contributions, ManifestDiff, Plugin, PluginSwitch, PluginLayout, PluginSetting };
 import { applyBatch, applyUpdate } from './sync';
 
@@ -584,6 +584,11 @@ export const decideProposal = (id: string, decision: 'approve' | 'reject', drop:
 export const switchPlugin = (plugin: string, entry: string | null, place: string | null, on: boolean, member: string | null = null) => pluginCall<unknown>('switch', { plugin, entry, place, on, ...(member ? { member } : {}) });
 /** The theme in use, for the account (every computer and browser). */
 export const setAccountTheme = (theme: string) => pluginCall<unknown>('prefs', { theme });
+/** Whether one of the workbench's own features (an official plugin's) is on in a folder. */
+export function useFeature(place: string | null, feature: Feature): boolean {
+  const p = usePlugins();
+  return featureOn(p.plugins, p.switches, place, feature);
+}
 /** How the panels are arranged, for the account (null: as the plugins and the site arrange them). */
 export const setAccountLayout = (layout: PluginLayout | null) => pluginCall<unknown>('prefs', { layout });
 /** A value for a plugin's setting, kept in the account (null: back to its default). */

@@ -18,7 +18,7 @@ import { useFillWindow } from '../chromeless';
 import { LangPicker, ThemeSwitch } from '../prefs-ui';
 import { PreviewPane } from '../workbench/preview';
 import { McpEditor, McpPanel, useMcpSignInReturn } from '../workbench/mcp';
-import { teamOnIn } from '../../../src/acp-plugin-core';
+import { featureOn, RAIL_OWNER, teamOnIn } from '../../../src/acp-plugin-core';
 import { cardOf, fillCommand, PluginAgents, PluginCard, ProposalCard, PluginEnvRows, PluginManager, PluginsPanel, ThemeMenu, tx, useGoTo, usePluginMcp, RailViews, EnvViews, BoardViews, SideViewLinks, SideViewBody, sideViewTitle, StatusViews, putInComposer, useComposerFill, MessageMenu, ComposerMenu, type PluginViewDecl, usePluginRoles, usePluginTheme, type Preset } from '../workbench/plugins';
 import { startLine, TeamTemplates, usePrefs } from '../workbench/templates';
 import { useSiteUpdate } from '../workbench/fresh';
@@ -2249,8 +2249,11 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
   const [sideView, setSideView] = useState<PluginViewDecl | null>(null);
   // the sections in the order the layout gives (plugins 6g), hidden or folded as it says; a fold the creator clicks here
   // is kept in this browser (the default folds are set in Plugins > Settings, for the account)
-  const lay = usePanelLayout(place), [folds, setFolds] = useRailFolds();
+  const lay = usePanelLayout(place), [folds, setFolds] = useRailFolds(), plgs = usePlugins();
   const slot = (id: string, node: ReactNode) => {
+    // a section of a feature switched off here (its official plugin) is not there at all
+    const owner = RAIL_OWNER[id];
+    if (owner && !featureOn(plgs.plugins, plgs.switches, place, owner)) return null;
     const folded = folds[id] ?? lay.rail.collapsed.includes(id);
     const click = (e: ReactMouseEvent<HTMLDivElement>) => { const el = e.target as HTMLElement; if (el.closest('h3') && !el.closest('button, a, input, select, label, summary, [role="button"]')) setFolds(id, !folded); };
     return <div key={id} className={`wb-rail-slot foldable${folded ? ' folded' : ''}`} data-rail={id} style={{ order: lay.rail.order.indexOf(id) }} hidden={lay.rail.hidden.includes(id) || undefined} onClick={click}>{node || null}</div>;

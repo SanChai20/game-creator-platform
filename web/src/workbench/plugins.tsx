@@ -18,7 +18,7 @@ import PUBLISHING_MANIFEST from '../../../plugins/hearthcade-publishing/hearthca
 import THEMES_MANIFEST from '../../../plugins/hearthcade-themes/hearthcade-plugin.json';
 import TEAM_MANIFEST from '../../../plugins/hearthcade-team/hearthcade-plugin.json';
 import { setAccountLayout, setPluginSetting, usePanelLayout, type PluginLayout, type PluginSetting, useWorkbench, pluginView, onViewPush, setAccountTheme, answerBundle, type LibraryPending, setDevMode, devModeIn, placeOf, checkPlugin, decideProposal, installPlugin, switchPlugin, uninstallPlugin, type PluginProposal, usePluginContributions, usePlugins, type BridgeState, type ExtensionInfo, type ManifestDiff, type Plugin, type PluginCheck } from './store';
-import { cleanCard, isOn, templateEntry, txt as txtOf, type Card as PluginCardData, type Contributions, type Permission, type Txt } from '../../../src/acp-plugin-core';
+import { cleanCard, featureOn, RAIL_OWNER, isOn, templateEntry, txt as txtOf, type Card as PluginCardData, type Contributions, type Permission, type Txt } from '../../../src/acp-plugin-core';
 import { FileOpen } from './files';
 import type { ToolCall } from './store';
 
@@ -290,7 +290,9 @@ function PluginSettings({ place, q }: { place: string | null; q: string }) {
     try { await setAccountLayout(next); } catch (e: any) { toast(e.message, true); } finally { setBusy(false); }
   };
   const edit = (fn: (l: PluginLayout) => void) => { const l: PluginLayout = JSON.parse(JSON.stringify(lay)); fn(l); void save(l); };
-  const move = (id: string, by: number) => edit((l) => { const o = l.rail.order, i = o.indexOf(id), j = i + by; if (j < 0 || j >= o.length) return; [o[i], o[j]] = [o[j], o[i]]; });
+  // only the sections shown here move, past the next one shown (a section of a feature that is off keeps its place)
+  const shownIds = lay.rail.order.filter((id) => !RAIL_OWNER[id] || featureOn(every, switches, place, RAIL_OWNER[id]!));
+  const move = (id: string, by: number) => edit((l) => { const k = shownIds.indexOf(id) + by, other = shownIds[k]; if (!other) return; const o = l.rail.order, i = o.indexOf(id), j = o.indexOf(other); [o[i], o[j]] = [o[j], o[i]]; });
   const flag = (k: 'hidden' | 'collapsed', id: string, on: boolean) => edit((l) => { l.rail[k] = on ? [...new Set([...l.rail[k], id])] : l.rail[k].filter((x) => x !== id); });
   const by = !mine && c.layout[0] ? c.layout[0].pluginName : '';
   const withSettings = forPlace(every, place).filter((p) => (p.contributes.settings || []).length && isOn(switches, p.id, null, place))
@@ -301,13 +303,13 @@ function PluginSettings({ place, q }: { place: string | null; q: string }) {
         <h4><span className="grow">{t('Panel layout', '面板布局')}</span>{mine && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void save(null)}>{t('Reset', '重置')}</Button>}</h4>
         <span className="wb-plg-row-s">{mine ? t('Your own arrangement, kept in your account.', '你自己的布局，保存在账户中。') : by ? t('Arranged by {name}. A change here makes it your own.', '当前由 {name} 安排。在这里修改后会成为你自己的布局。', { name: by }) : t('The workbench\'s own arrangement. A change here is kept in your account.', '工作台的默认布局。在这里的修改会保存到账户中。')}</span>
         <div role="list" aria-label={t('Right rail', '右侧栏')}>
-          {lay.rail.order.map((id, i) => {
+          {shownIds.map((id, i, shown) => {
             const hidden = lay.rail.hidden.includes(id), folded = lay.rail.collapsed.includes(id);
             return (
               <div key={id} role="listitem" className={`wb-plg-lay-row${hidden ? ' off' : ''}`}>
                 <span className="grow clip">{labels[id] || id}</span>
                 <Button size="sm" variant="ghost" iconOnly disabled={busy || i === 0} onClick={() => move(id, -1)} aria-label={t('Move {name} up', '上移 {name}', { name: labels[id] || id })}>↑</Button>
-                <Button size="sm" variant="ghost" iconOnly disabled={busy || i === lay.rail.order.length - 1} onClick={() => move(id, 1)} aria-label={t('Move {name} down', '下移 {name}', { name: labels[id] || id })}>↓</Button>
+                <Button size="sm" variant="ghost" iconOnly disabled={busy || i === shown.length - 1} onClick={() => move(id, 1)} aria-label={t('Move {name} down', '下移 {name}', { name: labels[id] || id })}>↓</Button>
                 <label className="row s fs-xs dim" title={t('Starts folded: only its heading shows', '默认折叠：只显示标题')}><input type="checkbox" checked={folded} disabled={busy || hidden} onChange={(e) => flag('collapsed', id, e.target.checked)} />{t('Folded', '折叠')}</label>
                 {id !== 'plugins' ? <Switch checked={!hidden} disabled={busy} onChange={(e) => flag('hidden', id, !e.target.checked)} aria-label={t('Show {name}', '显示 {name}', { name: labels[id] || id })} /> : <span className="fs-xs dim" title={t('Plugins always shows, so you can always get here.', '插件区始终显示，确保你总能回到这里。')}>{t('Always', '始终')}</span>}
               </div>

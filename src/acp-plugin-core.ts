@@ -95,13 +95,20 @@ export const STUDIO = 'hearthcade-studio';
 /** The official Team plugin: the lead and members of a folder, their tasks, consults, board and panels. Off in a
  *  folder, its agents are flat, each used on its own. */
 export const TEAM_PLUGIN = 'hearthcade-team';
-/** The workbench's own features an official plugin can carry. */
-export const FEATURES = ['team'] as const;
-/** Whether the Team plugin is on in a place (on where it is not installed: an account from before it existed has it
- *  through the built-in list, so this only says no when it is switched off). */
+/** The workbench's own features an official plugin can carry (plugin-migration plan): each is on wherever a plugin that
+ *  carries it is on, and on everywhere while no installed plugin carries it. */
+export const FEATURES = ['team', 'plan', 'mcp', 'preview', 'files', 'games'] as const;
+export type Feature = (typeof FEATURES)[number];
+/** Whether a feature of the workbench is on in a place. */
+export function featureOn(plugins: Plugin[], switches: Switch[], place: string | null, feature: Feature): boolean {
+  const carriers = plugins.filter((p) => p.contributes.features?.includes(feature));
+  if (!carriers.length) return true;
+  return carriers.some((p) => isOn(switches, p.id, null, place));
+}
+/** The feature each section of the right rail belongs to (null: the workbench's own, always there). */
+export const RAIL_OWNER: Record<string, Feature | null> = { board: 'team', team: 'team', plan: 'plan', env: null, views: null, sidelinks: null, mcp: 'mcp', plugins: null };
 export function teamOnIn(plugins: Plugin[], switches: Switch[], place: string | null): boolean {
-  if (!plugins.some((p) => p.id === TEAM_PLUGIN)) return true;
-  return isOn(switches, TEAM_PLUGIN, null, place);
+  return featureOn(plugins, switches, place, 'team');
 }
 const LEGACY_PRESETS = new Set(['producer', 'programmer', 'artist', 'designer', 'sound', 'writer', 'tester', 'reviewer']);
 export const presetKey = (id: string) => (LEGACY_PRESETS.has(id) ? `${STUDIO}.${id}` : id);
