@@ -78,17 +78,19 @@ export function bridgeCommand(origin: string, agentId = '<agent>'): string {
 }
 
 /** What the agent is told about where it is, when it accepts system instructions. */
-function systemPrompt(origin: string, user: User, projects: { title: string; slug: string | null }[] | null): string {
+export function systemPrompt(origin: string, user: User, projects: { title: string; slug: string | null }[] | null, briefing: string[] = DEFAULT_BRIEFING): string {
   const scope = projects === null
     ? `every project in ${user.name}'s account`
     : `only these projects: ${projects.map((p) => `${p.title}${p.slug ? ` (${p.slug})` : ''}`).join(', ') || '(none)'}`;
   return [
     `You are running inside the HearthCade workbench (${origin}/console/workbench): ${user.name} is talking to you from the HearthCade console, and you work in this folder on their machine.`,
     `The "hearthcade" MCP server gives you HearthCade's tools for ${scope}. Call its get_started tool before creating, deploying or publishing a game, and follow what it returns.`,
-    'Before publishing, complete all required store assets and metadata via game_metadata and update_project: a designed 16:9 cover (>=1280x720, plus per-language covers if the cover has text), plain-text listing_language/tagline/description/controls, complete plain-text listing_translations in all 6 platform languages (en, zh, zh-TW, ja, ko, es), genre, 2-8 tags, requirements, languages, players, and content — then verify with publish {dry_run: true}.',
-    'HearthCade hosts web games only (HTML, JavaScript, CSS, WebAssembly that run in a browser page). Deploy previews to check your work; publish only when the user asks.',
+    // the publishing guidance: the hearthcade-publishing plugin's briefing, when it is on where the agent works
+    ...briefing,
   ].join('\n');
 }
+/** The platform plugins' briefing with every switch on (what an agent is told when the hub cannot be asked). */
+const DEFAULT_BRIEFING = Plg.platformBriefing(Plg.contributionsFor(BUILTIN_PLUGINS, [], null));
 
 async function linkBySecret(env: Env, req: Request): Promise<{ link: LinkRow; user: User }> {
   const h = req.headers.get('authorization') || '';
@@ -379,6 +381,11 @@ export function acpMachine(exchange: TokenExchange) {
       if (!binding) await c.env.DB.prepare('UPDATE acp_bridges SET stopped_at = ? WHERE id = ? AND link_id = ? AND grant_id IS NULL AND stopped_at IS NULL').bind(now(), bridgeId, link.id).run().catch(() => {});
       throw e;
     }
+  /** The platform briefing on where this agent works (its folder, else the account), from the hub's switches. */
+  async function startBriefing(): Promise<string[]> {
+    if (!c.env.ACP) return DEFAULT_BRIEFING;
+    return acpHub(c.env, user.id).platformBriefing(cwd ? teamPlace(link.id, { cwd, os: p.os }) : null).catch(() => DEFAULT_BRIEFING);
+  }
   async function issueRun() {
     const projectIds = parseStoredProjectIds(link.project_ids);
     // keep the scope to projects that still exist and are still the creator's
@@ -419,7 +426,7 @@ export function acpMachine(exchange: TokenExchange) {
       user: user.name,
       email: user.email,
       scope: allowed === null ? 'all projects' : allowed.length === 1 ? allowed[0].title : `${allowed.length} projects`,
-      system_prompt: systemPrompt(creatorOrigin, user, allowed),
+      system_prompt: systemPrompt(creatorOrigin, user, allowed, await startBriefing()),
       // the platform tools that only read: the bridge lets an agent use them without a permission check of its own
       read_only_tools: TOOLS.filter((x) => x.annotations?.readOnlyHint).map((x) => x.name),
       mcp: { url: resource, access_token: tokens.access_token, refresh_token: tokens.refresh_token, expires_in: tokens.expires_in, client_id: oc.clientId, token_endpoint: `${origin}/oauth/token` },
@@ -595,6 +602,8 @@ export class AcpHub extends DurableObject<Env> {
   private stale(t: Tag) { return Date.now() - Math.max(t.seen || 0, t.at) > STALE_MS; }
   /** The bridges connected now (their ids), for the grant clean-up in /acp/v1/bridges. */
   async connectedBridges(): Promise<string[]> { return this.bridges().map((b) => b.t.id); }
+  /** The platform plugins' briefing switched on in a place (null: the account), for a starting agent's system prompt. */
+  async platformBriefing(place: string | null): Promise<string[]> { return Plg.platformBriefing(await this.contributions(place)); }
   private list() {
     return this.bridges().map(({ t }) => ({ id: t.id, link: t.link, at: t.at, ...(t.meta || {}), ...(t.plugins?.length ? { plugins: t.plugins } : {}) })).sort((a, b) => a.at - b.at);
   }

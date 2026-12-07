@@ -5245,5 +5245,6 @@
   "Official": "공식",
   "Its file, to start your own plugin from: change the id first.": "이 파일로 자신의 플러그인을 시작할 수 있습니다. 먼저 id를 바꾸세요.",
   "Download the manifest": "매니페스트 다운로드",
-  "Comes with HearthCade: switch it off where you do not want it. It cannot be removed.": "HearthCade에 포함되어 있습니다. 원하지 않는 곳에서는 끄세요. 제거할 수는 없습니다."
+  "Comes with HearthCade: switch it off where you do not want it. It cannot be removed.": "HearthCade에 포함되어 있습니다. 원하지 않는 곳에서는 끄세요. 제거할 수는 없습니다.",
+  "How to get a game ready for the store: guidance the agents get when they start, a release checklist for the board, and slash commands to check before publishing and to deploy a preview.": "게임을 스토어에 낼 준비: 에이전트가 시작할 때 받는 안내, 보드에 올릴 수 있는 출시 체크리스트, 그리고 '게시 전 점검'과 '미리보기 배포' 두 슬래시 명령."
 }

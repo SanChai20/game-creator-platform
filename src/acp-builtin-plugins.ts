@@ -4,10 +4,11 @@
 // every account has them: switched on by default, switchable per account, folder and member, never removed. Only data:
 // a test asserts none asks for a permission that reaches an address or a computer.
 import STUDIO from '../plugins/hearthcade-studio/hearthcade-plugin.json';
+import PUBLISHING from '../plugins/hearthcade-publishing/hearthcade-plugin.json';
 import { cleanManifest, type Plugin } from './acp-plugins';
 
 /** The raw manifests, by id: what the page's "download the manifest" gives. */
-export const BUILTIN_MANIFESTS: Record<string, unknown> = { 'hearthcade-studio': STUDIO };
+export const BUILTIN_MANIFESTS: Record<string, unknown> = { 'hearthcade-studio': STUDIO, 'hearthcade-publishing': PUBLISHING };
 
 /** The platform's plugins as the hub keeps a plugin. A manifest that does not pass is left out (a test keeps it from
  *  happening). */

@@ -167,6 +167,14 @@ same `cleanManifest`.
 | Plugin | Brings | Since |
 |---|---|---|
 | [`hearthcade-studio`](../plugins/hearthcade-studio/hearthcade-plugin.json) | The 8 studio roles (`roles`): producer (`"lead": true`, offered only for a team's lead), gameplay programmer, artist, game designer, sound designer, writer, and a tester and a code reviewer who start read-only | 5a |
+| [`hearthcade-publishing`](../plugins/hearthcade-publishing/hearthcade-plugin.json) | The publishing guidance (`briefing`), a "Store release checklist" board template, and the slash commands `/publish-check` (runs `publish {dry_run: true}` and lists what is missing, never publishes) and `/deploy-preview` | 5b |
+
+A platform plugin's briefing is the platform's own words, so it is not sent as a `<plugin_guidance>` block with each
+message. It goes where the publishing paragraphs always were: the end of the system prompt a starting agent gets
+(`POST /acp/v1/bridges`, `systemPrompt` in `src/acp.ts`), in English, once per session, whether the agent works alone or
+in a team. With `hearthcade-publishing` on, that prompt is word for word what it was before 5b; switched off for the
+account or the agent's folder, the two paragraphs are left out. A switch applies to agents started after it. When the
+hub cannot be asked, the agent gets the default (on).
 
 A role may say `"lead": true`: it is offered only for the lead, and a recruit row cannot name it.
 
