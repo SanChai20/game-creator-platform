@@ -352,7 +352,7 @@ export function taskMetrics({ durationMs, usage, costBefore, costAfter }) {
   return out;
 }
 
-const STATUS_PLUGIN = { pending: 'waiting for the creator', installed: 'installed', rejected: 'turned down', expired: 'expired (not decided within a day)', void: 'void (the draft changed after it was proposed)' };
+const STATUS_PLUGIN = { pending: 'waiting for the creator', installing: 'being installed on the computer', installed: 'installed', rejected: 'turned down', expired: 'expired (not decided within a day)', void: 'void (the draft changed after it was proposed)' };
 /** plugin_validate's answer: what installing the draft would keep and what it would drop. */
 export function pluginCheckText(r, d) {
   const p = r.plugin || {}, c = p.contributes || {};
@@ -871,7 +871,7 @@ export class TeamAgent {
         if (this.myReadonly()) throw new Error('A read-only member cannot propose plugins.');
         const d = readDraft(this.core.cwd, a.id);
         if (d.error) throw new Error(`Not valid: ${d.error}`);
-        const r = await this.hub('plugin_propose', { manifest: d.manifest, note: typeof a.note === 'string' ? a.note.slice(0, 300) : '', hash: d.hash, files: d.files });
+        const r = await this.hub('plugin_propose', { manifest: d.manifest, note: typeof a.note === 'string' ? a.note.slice(0, 300) : '', hash: d.hash, files: d.files, commands: d.commands });
         const dropped = (r.notes || []).length ? ` Left out: ${r.notes.map(defang).join(' ')}` : '';
         return `Proposed ${r.proposal.id}: ${defang(r.proposal.name)} ${defang(r.proposal.version)}. It now waits for the creator on a card in the console.${dropped} Do not change ${DRAFTS.replace(/\\/g, '/')}/${defang(String(a.id))}/ until they decide: a changed draft cannot be installed. Their answer comes to you in a <plugin_report>, or call plugin_status.`;
       }

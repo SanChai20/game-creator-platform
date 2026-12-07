@@ -28,6 +28,8 @@ Needs Node.js 22 or newer. The first run shows a code to approve in the console;
 - Plugin tools (from 2.9.0): `plugins.mjs` reads `~/.hearthcade/plugins/`, and only what was confirmed in this
   terminal (`plugin add`, `plugin trust`, hashed in `~/.hearthcade/plugins.json`) runs. The hub can switch an entry off by
   name and pass the account's remote tool addresses; it never sends a command.
+- Agent-written plugins with commands (from 2.14.0): `plugin_install` copies a draft only with the hash the creator
+  confirmed in the console; its commands run only while the folder keeps that hash (`plugin_confirmed`).
 - Agent-written plugins (from 2.13.0): `plugin_guide`, `plugin_validate`, `plugin_propose` and `plugin_status` on the
   workbench MCP server read a draft in `.hearthcade/plugin-drafts/<id>/` and propose it; only the console installs it.
 - Plugin check hooks (from 2.12.0): `runChecks` in `plugins.mjs` runs the confirmed `check` hooks of a task or turn event

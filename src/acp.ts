@@ -752,6 +752,7 @@ export class AcpHub extends DurableObject<Env> {
     }
     if (BRIDGE_TEAM.has(m.type)) { await this.fromBridge(ws, t, m); return; }
     if (m.type === 'plugins_local') { await this.localPlugins(ws, t, m); return; }
+    if (m.type === 'plugin_installed') { await this.proposalInstalled(t, m); return; }
     // what only the hub tells the pages
     if (m.type === 'teams' || m.type === 'team_error' || m.type === 'welcome' || m.type === 'bridges') return;
     if (m.type === 'team_op_reply') return;
@@ -1355,6 +1356,52 @@ export class AcpHub extends DurableObject<Env> {
     this.propChain = next.catch(() => {});
     return next;
   }
+  /**
+   * Installs what a proposal brings: its data on the account (on in its folder only when new, the entries the creator
+   * left out off), and, when its commands were copied on the computer (`link`), the confirmation that computer runs
+   * them by. An error's text, or null.
+   */
+  private async installProposal(out: Prop.Proposal, link: string | null): Promise<string | null> {
+    const now = Date.now();
+    const isNew = !(await this.plugins.get(out.plugin.id));
+    const saved = await this.plugins.save({ ...out.plugin, installedAt: now, updatedAt: now });
+    if ('error' in saved) return saved.error;
+    if (isNew) { await this.plugins.setSwitch({ plugin: out.plugin.id, entry: null, place: null, on: false }); await this.plugins.setSwitch({ plugin: out.plugin.id, entry: null, place: out.place, on: true }); }
+    for (const e of out.dropped) for (const where of [null, out.place]) await this.plugins.setSwitch({ plugin: out.plugin.id, entry: e, place: where, on: false });
+    if (link) {
+      const entries = Prop.keptCommands(out);
+      const list = Prop.confirm(await this.confirmations(), { plugin: out.plugin.id, link, hash: out.hash, entries, by: out.by, at: now });
+      await this.ctx.storage.put('plg-confirm', list);
+      this.sendConfirmations(link, list);
+    }
+    return null;
+  }
+  /** The commands confirmed in the console (src/acp-plugin-proposals.ts Confirmation). */
+  private async confirmations(): Promise<Prop.Confirmation[]> { const v = await this.ctx.storage.get<Prop.Confirmation[]>('plg-confirm'); return Array.isArray(v) ? v : []; }
+  /** A computer's bridges hear what they may run: plugin, hash, entry names; never a command. */
+  private sendConfirmations(link: string | undefined, list: Prop.Confirmation[]) {
+    const msg = JSON.stringify({ type: 'plugin_confirmed', list: Prop.confirmationsFor(list, link) });
+    for (const b of this.bridges()) if (b.t.link === link) this.put(b.ws, msg);
+  }
+  /** The computer copied a proposal's draft (or could not): installed now, or void. Only from the bridge it was sent to. */
+  private async proposalInstalled(t: Tag, m: Record<string, unknown>) {
+    const out = await this.withProposals<Prop.Proposal | null>(async (list) => {
+      const p = list.find((x) => x.id === m.proposal && x.bridge === t.id && x.status === 'installing');
+      if (!p) return { out: null };
+      if (m.ok === true) p.status = 'installed';
+      else { p.status = 'void'; p.comment = (p.comment ? p.comment + ' ' : '') + `(${clean(m.error, 300) || 'The computer could not install it.'})`; }
+      return { list, out: p };
+    });
+    if (!out) return;
+    if (out.status === 'installed') {
+      const err = await this.installProposal(out, t.link || null);
+      if (err) await this.withProposals(async (list) => { const p = list.find((x) => x.id === out.id); if (p) { p.status = 'void'; p.comment = `(${err})`; } return { list, out: null }; });
+    }
+    const team = await this.team(out.place);
+    this.tellProposal(out, team.lead || null);
+    await this.announcePlugins();
+  }
+
   /** The agent that proposed a plugin hears the creator's answer, and so does its folder's lead when that is another. */
   private tellProposal(p: Prop.Proposal, lead: string | null) {
     for (const b of this.bridges()) {
@@ -1392,6 +1439,8 @@ export class AcpHub extends DurableObject<Env> {
       if (had && (had.source !== 'local' || (had.version === r.plugin.version && JSON.stringify(had.pending) === JSON.stringify(r.plugin.pending)))) continue;
       if (!('error' in (await this.plugins.save(r.plugin)))) changed = true;
     }
+    // what this computer may run of the plugins agents wrote: confirmed in the console, by hash
+    this.put(ws, JSON.stringify({ type: 'plugin_confirmed', list: Prop.confirmationsFor(await this.confirmations(), t.link) }));
     t.plugins = confirmed.slice(0, 30);
     try { ws.serializeAttachment(t); } catch { t.plugins = []; ws.serializeAttachment(t); }
     this.announce();
@@ -1424,6 +1473,8 @@ export class AcpHub extends DurableObject<Env> {
     }
     if (m.op === 'uninstall') {
       if (!(await this.plugins.remove(m.plugin))) return reply(false, { error: 'That plugin is not installed.' });
+      const conf = await this.confirmations(), keep = conf.filter((x) => x.plugin !== m.plugin);
+      if (keep.length !== conf.length) { await this.ctx.storage.put('plg-confirm', keep); for (const l of new Set(conf.filter((x) => x.plugin === m.plugin).map((x) => x.link))) this.sendConfirmations(l, keep); }
       await this.announcePlugins();
       return reply(true);
     }
@@ -1459,16 +1510,22 @@ export class AcpHub extends DurableObject<Env> {
         return { list, out: r };
       });
       if ('error' in out) return reply(false, { error: out.error });
-      if (out.status === 'installed') {
-        const isNew = !(await this.plugins.get(out.plugin.id));
-        const saved = await this.plugins.save({ ...out.plugin, installedAt: now, updatedAt: now });
-        if ('error' in saved) {
-          await this.withProposals(async (list) => { const p = list.find((x) => x.id === out.id); if (p) { p.status = 'pending'; p.decidedAt = null; p.dropped = []; } return { list, out: null }; });
-          return reply(false, { error: saved.error });
+      if (out.status === 'installing') {
+        // it brings commands: the agent's computer copies the draft, checks the hash the creator saw, and says so
+        const b = this.bridges().find((x) => x.t.id === out.bridge && x.t.accepted);
+        if (!b || !this.put(b.ws, JSON.stringify({ type: 'plugin_install', proposal: out.id, plugin: out.plugin.id, hash: out.hash }))) {
+          await this.withProposals(async (list) => { const p = list.find((x) => x.id === out.id); if (p) { p.status = 'pending'; p.decidedAt = null; p.dropped = []; p.comment = ''; } return { list, out: null }; });
+          return reply(false, { error: 'The computer the agent works on is not connected. Try again once it is.' });
         }
-        // a new one is on in the folder it was written in only; the creator can widen it to the account
-        if (isNew) { await this.plugins.setSwitch({ plugin: out.plugin.id, entry: null, place: null, on: false }); await this.plugins.setSwitch({ plugin: out.plugin.id, entry: null, place: out.place, on: true }); }
-        for (const e of out.dropped) for (const where of [null, out.place]) await this.plugins.setSwitch({ plugin: out.plugin.id, entry: e, place: where, on: false });
+        await this.announcePlugins();
+        return reply(true, { proposal: Prop.reportOf(out), installing: true });
+      }
+      if (out.status === 'installed') {
+        const r = await this.installProposal(out, null);
+        if (r) {
+          await this.withProposals(async (list) => { const p = list.find((x) => x.id === out.id); if (p) { p.status = 'pending'; p.decidedAt = null; p.dropped = []; } return { list, out: null }; });
+          return reply(false, { error: r });
+        }
       }
       const team = await this.team(out.place);
       this.tellProposal(out, team.lead || null);

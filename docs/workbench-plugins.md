@@ -119,7 +119,29 @@ the files (each opens read-only), and the check's notes. Install or Turn down, w
 socket can decide (`plugin` op `proposal`); a bridge's message never installs anything. An installed one is
 `source: "agent"` with who wrote it, on in that folder only (the creator can widen it to the account). The agent hears
 the answer in a `<plugin_report>` with its next turn (defanged), and so does the folder's lead when another agent
-proposed it. In this step, entries that run commands on the computer are listed on the card and left out.
+proposed it.
+
+### Step B: commands, confirmed on the card (live)
+
+Entries that run commands (a tool server with `command`, `agents`, `hooks`) are on the card too, each with its command
+line word for word as the agent's bridge read it from the draft, and a switch. The creator confirms them by installing
+(sanchai chose the console card over the terminal for agent-written plugins; a person's own `plugin add` still
+confirms in the terminal). Then:
+
+1. The hub sends the proposing bridge (only that one) `plugin_install` with the proposal, the plugin id and the hash
+   the creator saw: names and a hash, never a command.
+2. The bridge (2.14.0) reads the draft again, and copies it to `~/.hearthcade/plugins/<id>/` only when the whole
+   folder still has that hash; else nothing is installed and the proposal is void ("changed after it was proposed").
+3. It answers `plugin_installed`; only then does the hub install the plugin and keep the confirmation (plugin, folder
+   hash, computer, entries, who, when). Each bridge of that computer hears it as `plugin_confirmed` (plugin, hash,
+   entry names).
+4. Before every start (a session's tools, a hook, a plugin agent) the bridge hashes the plugin's folder again; an
+   entry runs only while the hash matches the console's confirmation and the creator kept it. Any file added or
+   changed stops it until it is proposed and confirmed again. The terminal's `plugin trust` refuses such a plugin.
+
+Uninstalling the plugin drops its confirmations. The terminal's own confirmations (`plugin add`, `plugin trust`) now
+also cover every file of the plugin's folder, not only those its command line names, so they ask again once after this
+update.
 
 Code: `src/acp-plugin-proposals.ts` (the rules), `src/acp.ts` (`plugin_check`, `plugin_propose`, `plugin_status`, the
 `proposal` page op), `acp-bridge/plugins.mjs` (`readDraft`, `folderHash`), `acp-bridge/team.mjs` (the tools and

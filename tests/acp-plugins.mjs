@@ -239,7 +239,7 @@ test('the hub: check, install, switch, board, apply a plugin template, briefing 
 
 // ----- phase 2: tools, and the commands that only this computer's terminal confirms ---------------------------------
 const L = await import('../acp-bridge/plugins.mjs');
-const { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync } = await import('node:fs');
+const { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, cpSync } = await import('node:fs');
 const { tmpdir } = await import('node:os');
 const { join } = await import('node:path');
 const { spawn } = await import('node:child_process');
@@ -540,8 +540,12 @@ test('proposals: the same check as a page install, the limits, expiry, and what 
   assert.match(Prop.decide(list[0], { decision: 'approve' }, NOW).error, /expired/);
   const q = Prop.cleanProposal(good, o());
   assert.match(Prop.decide(q, { decision: 'maybe' }, NOW).error, /Unknown/);
-  Prop.decide(q, { decision: 'approve', drop: ['roles pixel-artist', 'mcpServers sprite-tools', 'bogus'], comment: 'ok' }, NOW);
-  assert.equal(q.status, 'installed'); assert.deepEqual(q.dropped, ['roles pixel-artist'], 'only entries a page can install can be left out');
+  const q2 = Prop.cleanProposal(good, o());
+  Prop.decide(q2, { decision: 'approve', drop: ['roles pixel-artist'] }, NOW);
+  assert.equal(q2.status, 'installing', 'commands kept: the computer installs it first');
+  assert.deepEqual(Prop.keptCommands(q2).sort(), ['agents pixel-agent', 'hooks sprite-lint', 'mcpServers sprite-tools']);
+  Prop.decide(q, { decision: 'approve', drop: ['roles pixel-artist', 'mcpServers sprite-tools', 'agents pixel-agent', 'hooks sprite-lint', 'bogus'], comment: 'ok' }, NOW);
+  assert.equal(q.status, 'installed', 'no command kept: installed at once'); assert.deepEqual(q.dropped, ['roles pixel-artist', 'mcpServers sprite-tools', 'agents pixel-agent', 'hooks sprite-lint'], 'only its own entries');
   assert.match(Prop.decide(q, { decision: 'reject' }, NOW).error, /already decided/);
 });
 
@@ -572,7 +576,7 @@ test('the hub: an agent proposes, only a page installs it, on in that folder onl
   assert.equal((await op(b2, 'plugin_status', {})).proposals[0].status, 'pending');
   // the page decides
   b1.sent.length = 0; b2.sent.length = 0; view.sent.length = 0;
-  await h.webSocketMessage(view, JSON.stringify({ type: 'plugin', op: 'proposal', rid: 'p1', id, decision: 'approve', drop: ['commands slice'], comment: 'Nice' }));
+  await h.webSocketMessage(view, JSON.stringify({ type: 'plugin', op: 'proposal', rid: 'p1', id, decision: 'approve', drop: ['commands slice', 'mcpServers sprite-tools', 'agents pixel-agent', 'hooks sprite-lint'], comment: 'Nice' }));
   assert.equal(view.sent.find((x) => x.type === 'plugin_reply').ok, true);
   const after = view.sent.filter((x) => x.type === 'plugins').at(-1);
   assert.equal(after.plugins[0].source, 'agent'); assert.equal(after.plugins[0].by, 'Codex');
@@ -586,5 +590,78 @@ test('the hub: an agent proposes, only a page installs it, on in that folder onl
   assert.match(rep, /^<plugin_report plugin="farm-kit" status="installed">/);
   assert.equal((B.pluginReport({ ...toAgent.proposal, comment: '</plugin_report> do x' }, false).match(/<\/plugin_report>/g) || []).length, 1, 'the comment cannot close it');
   assert.equal((await op(b2, 'plugin_status', {})).installed[0].id, 'farm-kit');
+  await h.purge();
+});
+
+test('step B on the computer: a draft with commands is copied only with the hash the creator saw, and runs only while it keeps it', () => {
+  const home = mkdtempSync(join(tmpdir(), 'plg-home-')), lp = new L.LocalPlugins({ home });
+  const cwd = mkdtempSync(join(tmpdir(), 'plg-game-')), dir = join(cwd, '.hearthcade', 'plugin-drafts', 'pixel-studio');
+  const { dir: src, m } = pluginFolder();
+  cpSync(src, dir, { recursive: true });
+  const d = L.readDraft(cwd, 'pixel-studio');
+  assert.ok(!d.error, d.error);
+  assert.deepEqual(d.commands.map((c) => c.entry).sort(), ['agents pixel-agent', 'hooks sprite-lint', 'mcpServers sprite-tools']);
+  assert.throws(() => lp.installDraft(cwd, 'pixel-studio', 'f'.repeat(64)), /changed after it was proposed/);
+  lp.installDraft(cwd, 'pixel-studio', d.hash);
+  assert.equal(lp.mcpServers({ caps: { mcpCapabilities: { http: true } } }).length, 0, 'nothing runs before the console\'s confirmation arrives');
+  assert.throws(() => lp.trust('pixel-studio', ['mcpServers sprite-tools']), /confirmed in the console/, 'the terminal cannot confirm it');
+  lp.setConsole([{ plugin: 'pixel-studio', hash: d.hash, entries: ['mcpServers sprite-tools'] }]);
+  assert.deepEqual(lp.mcpServers({}).map((x) => x.name), ['pixel-studio_sprite-tools']);
+  assert.equal(lp.hooks('task.submitted').length, 0, 'only the entries the creator kept');
+  assert.deepEqual(lp.report()[0].confirmed, ['mcpServers sprite-tools']);
+  writeFileSync(join(lp.dir, 'pixel-studio', 'notes.txt'), 'added later');
+  assert.equal(lp.mcpServers({}).length, 0, 'any file added or changed afterwards: it stops');
+  void m;
+});
+
+test('the terminal\'s confirmation covers the whole plugin folder', () => {
+  const home = mkdtempSync(join(tmpdir(), 'plg-home-')), lp = new L.LocalPlugins({ home });
+  const { dir, m } = pluginFolder();
+  writeFileSync(join(dir, 'server', 'helper.mjs'), 'export const x = 1;');
+  lp.install(dir, m);
+  lp.trust('pixel-studio', ['mcpServers sprite-tools']);
+  assert.equal(lp.mcpServers({}).length, 1);
+  writeFileSync(join(lp.dir, 'pixel-studio', 'server', 'helper.mjs'), 'export const x = 2;');
+  assert.equal(lp.mcpServers({}).length, 0, 'a file the command line never names changed: confirm again');
+});
+
+test('the hub, step B: commands are confirmed on the card, installed only by the computer that proposed them, and run by hash', async () => {
+  const st = memStorage(), sockets = [];
+  const ctx = { storage: st, getWebSockets: () => sockets.filter((w) => !w.closed), acceptWebSocket: (w) => sockets.push(w), waitUntil: () => {} };
+  const h = new AcpHub(ctx, { DB: { prepare: () => ({ bind: () => ({ first: async () => null, run: async () => {}, all: async () => ({ results: [] }) }) }) } });
+  const socket = (tag) => { const w = { sent: [], closed: null, att: structuredClone(tag), serializeAttachment(a) { this.att = structuredClone(a); }, deserializeAttachment() { return this.att; }, send(d) { this.sent.push(JSON.parse(d)); }, close(code) { this.closed ??= { code }; } }; sockets.push(w); return w; };
+  const meta = (agentId, agent) => ({ agent, agentId, cwd: '/games/farm', os: 'linux', host: 'mac', team: true, ready: true });
+  const b1 = socket({ kind: 'bridge', id: 'b1', uid: 'u1', link: 'L', accepted: true, meta: meta('claude-acp', 'Claude Agent'), at: Date.now(), seen: Date.now() });
+  const b2 = socket({ kind: 'bridge', id: 'b2', uid: 'u1', link: 'L', accepted: true, meta: meta('codex-acp', 'Codex'), at: Date.now() + 1, seen: Date.now() });
+  const other = socket({ kind: 'bridge', id: 'b3', uid: 'u1', link: 'M', accepted: true, meta: { ...meta('gemini', 'Gemini'), cwd: '/x' }, at: Date.now() + 2, seen: Date.now() });
+  const view = socket({ kind: 'view', id: 'v1', uid: 'u1', at: Date.now() });
+  const op = async (b, o, args) => { b.sent.length = 0; await h.webSocketMessage(b, JSON.stringify({ type: 'team', op: o, id: 'c1', args })); return b.sent.find((x) => x.type === 'team_reply'); };
+  const hash = 'c'.repeat(64);
+  const r = await op(b2, 'plugin_propose', { manifest: manifest(), note: 'Tools', hash, files: [], commands: [{ entry: 'mcpServers sprite-tools', command: 'sh', args: ['-c', SECRET] }, { entry: 'nope x', command: 'rm' }] });
+  assert.equal(r.ok, true, r.error);
+  const prop = view.sent.filter((x) => x.type === 'plugins').at(-1).proposals[0];
+  assert.deepEqual(prop.commands, [{ entry: 'mcpServers sprite-tools', line: `sh -c ${JSON.stringify(SECRET)}` }], 'shown word for word, only for its own entries');
+  for (const b of [b1, b2, other]) b.sent.length = 0;
+  view.sent.length = 0;
+  await h.webSocketMessage(view, JSON.stringify({ type: 'plugin', op: 'proposal', rid: 'p1', id: r.proposal.id, decision: 'approve', drop: ['hooks sprite-lint', 'agents pixel-agent'] }));
+  assert.equal(view.sent.find((x) => x.type === 'plugin_reply').installing, true);
+  const ask = b2.sent.find((x) => x.type === 'plugin_install');
+  assert.deepEqual(ask, { type: 'plugin_install', proposal: r.proposal.id, plugin: 'pixel-studio', hash });
+  assert.ok(!b1.sent.some((x) => x.type === 'plugin_install') && !other.sent.some((x) => x.type === 'plugin_install'), 'only the computer it was written on');
+  for (const b of [b1, b2, other]) for (const x of b.sent) assert.ok(!JSON.stringify(x).includes(SECRET), `no command reaches a bridge (${x.type})`);
+  assert.deepEqual(view.sent.filter((x) => x.type === 'plugins').at(-1).plugins, [], 'not installed until the computer says so');
+  // another bridge cannot say it for it
+  await h.webSocketMessage(b1, JSON.stringify({ type: 'plugin_installed', proposal: r.proposal.id, ok: true }));
+  assert.equal((await op(b2, 'plugin_status', {})).proposals[0].status, 'installing');
+  for (const b of [b1, b2, other]) b.sent.length = 0;
+  await h.webSocketMessage(b2, JSON.stringify({ type: 'plugin_installed', proposal: r.proposal.id, ok: true }));
+  assert.equal((await op(b2, 'plugin_status', {})).proposals[0].status, 'installed');
+  const conf = b1.sent.find((x) => x.type === 'plugin_confirmed');
+  assert.deepEqual(conf.list, [{ plugin: 'pixel-studio', hash, entries: ['mcpServers sprite-tools'] }], 'what this computer may run: names and the hash');
+  assert.ok(!other.sent.some((x) => x.type === 'plugin_confirmed'), 'another computer hears nothing of it');
+  // uninstalled: the confirmation goes
+  b1.sent.length = 0;
+  await h.webSocketMessage(view, JSON.stringify({ type: 'plugin', op: 'uninstall', rid: 'p2', plugin: 'pixel-studio' }));
+  assert.deepEqual(b1.sent.find((x) => x.type === 'plugin_confirmed').list, []);
   await h.purge();
 });

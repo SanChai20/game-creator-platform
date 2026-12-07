@@ -5250,5 +5250,10 @@
   "A new one is on in this folder only; widen it in Plugins.": "새 플러그인은 이 폴더에서만 켜집니다. 플러그인에서 범위를 넓힐 수 있습니다.",
   "Turned down": "거절됨",
   "Draft changed": "초안이 변경됨",
-  "Proposed by agents": "에이전트가 제안한 플러그인"
+  "Proposed by agents": "에이전트가 제안한 플러그인",
+  "Installing on the computer…": "컴퓨터에 설치하는 중…",
+  "It runs on {host} (read each command)": "{host}에서 실행됩니다(각 명령을 확인하세요)",
+  "the agent's computer": "에이전트의 컴퓨터",
+  "(no command found)": "(명령을 찾지 못함)",
+  "They run in the plugin's own folder, from the files listed below. If any of its files changes afterwards, nothing of it runs until it is proposed and confirmed again.": "플러그인 자체 폴더에서 아래 나열된 파일로 실행됩니다. 이후 파일이 하나라도 바뀌면 다시 제안하고 확인할 때까지 실행되지 않습니다."
 }

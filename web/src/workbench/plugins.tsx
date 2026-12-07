@@ -10,7 +10,7 @@ import { locale, t, useApp } from '../lib';
 import { Badge, Button, Code, Notice, Switch } from '../ui';
 import BRIDGE_PKG from '../../../acp-bridge/package.json';
 import DIRECTORY from '../../../plugins/directory.json';
-import { checkPlugin, decideProposal, installPlugin, switchPlugin, uninstallPlugin, type PluginProposal, usePluginContributions, usePlugins, type BridgeState, type ManifestDiff, type Plugin, type PluginCheck } from './store';
+import { useWorkbench, checkPlugin, decideProposal, installPlugin, switchPlugin, uninstallPlugin, type PluginProposal, usePluginContributions, usePlugins, type BridgeState, type ManifestDiff, type Plugin, type PluginCheck } from './store';
 import { cleanCard, isOn, templateEntry, txt as txtOf, type Card as PluginCardData, type Contributions, type Permission, type Txt } from '../../../src/acp-plugin-core';
 import { FileOpen } from './files';
 import type { ToolCall } from './store';
@@ -457,9 +457,9 @@ function Directory({ installed, busy, onReview }: { installed: Plugin[]; busy: b
  *  (a page) can install it; the agent cannot. */
 export function ProposalCard({ p, compact = false }: { p: PluginProposal; compact?: boolean }) {
   const { toast } = useApp();
-  const pl = p.plugin, perms = PERMISSION_TEXT(), rows = rowsOf(pl).filter((r) => r.kind !== 'briefing' && !(r.tier === 3));
+  const pl = p.plugin, perms = PERMISSION_TEXT(), rows = rowsOf(pl).filter((r) => r.kind !== 'briefing' && r.tier !== 3);
   const [drop, setDrop] = useState<Set<string>>(() => new Set()), [comment, setComment] = useState(''), [busy, setBusy] = useState('');
-  const urls = pl.pending.filter((x) => x.url), runs = pl.pending.filter((x) => x.tier === 3);
+  const urls = pl.pending.filter((x) => x.url), runs = pl.pending.filter((x) => x.tier === 3), host = useBridgeHost(p.bridge);
   const go = async (decision: 'approve' | 'reject') => {
     setBusy(decision);
     try { await decideProposal(p.id, decision, [...drop], comment.trim()); toast(decision === 'approve' ? t('Installed {name}.', '已安装 {name}。', { name: pl.name }) : t('Turned down {name}.', '已拒绝 {name}。', { name: pl.name })); }
@@ -473,6 +473,7 @@ export function ProposalCard({ p, compact = false }: { p: PluginProposal; compac
         <small className="dim">{p.installed ? t('Updates the installed {v}', '更新已安装的 {v}', { v: p.installed }) : t('New plugin', '新插件')}{' · '}{t('{n} files', '{n} 个文件', { n: p.files.length })}</small>
       </div>
       {p.status === 'pending' ? <Badge tone="warn">{t('Waiting for you', '等你确认')}</Badge>
+        : p.status === 'installing' ? <Badge>{t('Installing on the computer…', '正在电脑上安装…')}</Badge>
         : <Badge tone={p.status === 'installed' ? 'good' : undefined}>{PROPOSAL_STATUS()[p.status]}</Badge>}
     </div>
   );
@@ -505,7 +506,21 @@ export function ProposalCard({ p, compact = false }: { p: PluginProposal; compac
           ))}
         </section>
       )}
-      {runs.length > 0 && <Notice tone="info" title={t('Not installed from here', '不会从这里安装')}>{t('These would run commands on the computer and are left out: {list}.', '这些会在电脑上运行命令，已被排除：{list}。', { list: runs.map((x) => `${KIND_TEXT()[x.kind]} ${x.name}`).join(t(', ', '、')) })}</Notice>}
+      {runs.length > 0 && (
+        <section className="wb-plg-group">
+          <span className="eyebrow">{t('It runs on {host} (read each command)', '它会在 {host} 上运行（请逐条查看命令）', { host: host || t('the agent\'s computer', '智能体所在的电脑') })}</span>
+          {runs.map((x) => {
+            const key = `${x.kind} ${x.name}`, line = p.commands.find((c) => c.entry === key)?.line || '';
+            return (
+              <label key={key} className="wb-plg-entry">
+                <div className="wb-plg-entry-main"><span className="fs-sm wb-plg-name">{KIND_TEXT()[x.kind]} · {x.title || x.name}{x.on ? ` · ${x.on}` : ''}</span><code className="wb-plg-cmd">{line || t('(no command found)', '（没有读到命令）')}</code></div>
+                <Switch checked={!drop.has(key)} onChange={(e) => setDrop((d) => { const n = new Set(d); if (e.target.checked) n.delete(key); else n.add(key); return n; })} />
+              </label>
+            );
+          })}
+          <small className="dim">{t('They run in the plugin\'s own folder, from the files listed below. If any of its files changes afterwards, nothing of it runs until it is proposed and confirmed again.', '它们在插件自己的文件夹里运行，内容就是下面列出的文件。之后只要有任何一个文件被改动，它就不会再运行，需要重新提交并确认。')}</small>
+        </section>
+      )}
       {p.notes.length > 0 && <details className="dim fs-xs"><summary>{t('{n} notes from the check', '校验提示 {n} 条', { n: p.notes.length })}</summary><ul>{p.notes.map((n, i) => <li key={i}>{n}</li>)}</ul></details>}
       {p.files.length > 0 && (
         <details className="fs-sm">
@@ -522,12 +537,12 @@ export function ProposalCard({ p, compact = false }: { p: PluginProposal; compac
     </div>
   );
 }
-const PROPOSAL_STATUS = (): Record<string, string> => ({ pending: t('Waiting for you', '等你确认'), installed: t('Installed', '已安装'), rejected: t('Turned down', '已拒绝'), expired: t('Expired', '已过期'), void: t('Draft changed', '草稿已改动') });
+const PROPOSAL_STATUS = (): Record<string, string> => ({ pending: t('Waiting for you', '等你确认'), installing: t('Installing on the computer…', '正在电脑上安装…'), installed: t('Installed', '已安装'), rejected: t('Turned down', '已拒绝'), expired: t('Expired', '已过期'), void: t('Draft changed', '草稿已改动') });
 
 /** The proposals waiting in a folder (or all, place null), for the plugin sheet. */
 export function Proposals({ place }: { place: string | null }) {
   const { proposals } = usePlugins();
-  const list = proposals.filter((p) => p.status === 'pending' && (!place || p.place === place));
+  const list = proposals.filter((p) => (p.status === 'pending' || p.status === 'installing') && (!place || p.place === place));
   if (!list.length) return null;
   return (
     <section className="stack">
@@ -536,3 +551,6 @@ export function Proposals({ place }: { place: string | null }) {
     </section>
   );
 }
+
+/** The computer a bridge runs on, by its id, for "It runs on …". */
+function useBridgeHost(id: string): string { const { bridges } = useWorkbench(); return bridges.get(id)?.info.host || ''; }
