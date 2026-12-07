@@ -5411,5 +5411,18 @@
   "Menu bar entries": "메뉴 막대 항목",
   "Arranges the side panels while it is on": "켜져 있는 동안 사이드 패널을 배치합니다",
   "Its defaults: ask an agent to change them": "기본값 사용: 바꾸려면 에이전트에게 요청하세요",
-  "The menu bar at the top": "상단 메뉴 막대"
+  "The menu bar at the top": "상단 메뉴 막대",
+  "Menu": "메뉴",
+  "Shows pages of its own, in an isolated pane with no network and no access to your account (confirm them on your computer)": "자체 페이지를 표시합니다. 네트워크와 계정에 접근할 수 없는 격리된 창에서 실행됩니다(컴퓨터에서 확인하세요)",
+  "its own page {ui}": "자체 페이지 {ui}",
+  "{file}, run in an isolated pane": "{file}, 격리된 창에서 실행",
+  "Opened from the menu bar, in the conversation's place": "메뉴 막대에서 열려 대화 자리에 표시",
+  "Off in {folder}": "{folder}에서 꺼짐",
+  "Plugins belong to your account: a switch turns one on or off everywhere. To set one folder apart, open the plugin.": "플러그인은 계정에 속합니다. 스위치는 모든 곳에서 켜고 끕니다. 특정 폴더만 따로 설정하려면 플러그인을 여세요.",
+  "{name} on for your account": "계정에서 {name} 켜기",
+  "For your whole account": "계정 전체에 적용",
+  "In {folder}": "{folder}에서",
+  "{name} in {folder}": "{folder}의 {name}",
+  "As the account (on)": "계정 따르기(켜짐)",
+  "As the account (off)": "계정 따르기(꺼짐)"
 }

@@ -626,6 +626,7 @@ export class BridgeCore {
       case 'mcp': return this.mcpOp(m, from);
       case 'plugin_view': return this.pluginView(m, from);
       case 'plugin_command': return this.pluginCommand(m, from);
+      case 'plugin_ui': return this.pluginUi(m, from);
       // development mode: only from a page (a message the hub sends on its own has no `from`), the creator's switch
       case 'dev_mode': if (from) this.setDevMode(m.on === true); return;
       // the creator asks to keep a plugin in development for every folder: proposed as an agent proposes it, by id only
@@ -638,7 +639,7 @@ export class BridgeCore {
   setPluginState(x) {
     const off = Array.isArray(x?.off) ? x.off.filter((k) => typeof k === 'string' && k.length < 200).slice(0, 200) : [];
     const remote = Array.isArray(x?.remote) ? x.remote.filter((r) => r && typeof r === 'object').slice(0, 16) : [];
-    const views = Array.isArray(x?.views) ? x.views.filter((v) => v && typeof v.plugin === 'string' && typeof v.id === 'string' && (typeof v.tool === 'string' || typeof v.extension === 'string')).slice(0, 40) : [];
+    const views = Array.isArray(x?.views) ? x.views.filter((v) => v && typeof v.plugin === 'string' && typeof v.id === 'string' && (typeof v.tool === 'string' || typeof v.extension === 'string' || typeof v.ui === 'string')).slice(0, 40) : [];
     // the account's values for the settings of the plugins on here (never a secret one: those are this computer's)
     const settings = {};
     if (x?.settings && typeof x.settings === 'object') for (const [id, v] of Object.entries(x.settings).slice(0, 60)) if (v && typeof v === 'object' && !Array.isArray(v)) settings[id] = Object.fromEntries(Object.entries(v).filter(([, y]) => ['boolean', 'number', 'string'].includes(typeof y)).slice(0, 20));
@@ -797,6 +798,20 @@ export class BridgeCore {
     this.viewCache.set(key, { pending, at: now });
     try { const card = await pending; this.viewCache.set(key, { card, at: Date.now() }); reply(true, { card }); }
     catch (e) { this.viewCache.delete(key); reply(false, { error: String(e?.message || e).slice(0, 300) }); }
+  }
+
+  /**
+   * A page asks for a plugin's own page (a view drawn by a "ui" entry), by plugin and view id only: the HTML of the file
+   * confirmed on this computer, which the page runs in an isolated pane (a sandboxed frame on another site, with no
+   * network and no account). Nothing is run here.
+   */
+  pluginUi(m, from) {
+    const reply = (ok, more) => this.send({ type: 'plugin_ui_result', to: from, id: m.id ?? null, ok, ...more });
+    const v = (this.pluginState.views || []).find((x) => x.plugin === m.plugin && x.id === m.view && typeof x.ui === 'string');
+    if (!v || !this.plugins) return reply(false, { error: 'This page is not on here.' });
+    if ((this.pluginState.off || []).includes(`${v.plugin} ui ${v.ui}`)) return reply(false, { error: 'This page is switched off here.' });
+    const r = this.plugins.uiPage(v.plugin, v.ui);
+    return r.error ? reply(false, { error: r.error }) : reply(true, { html: r.html, hash: r.hash });
   }
 
   // ----- the creator's own MCP servers (mcp.mjs) ----------------------------------------------------------------------

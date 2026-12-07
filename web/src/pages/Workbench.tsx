@@ -22,6 +22,7 @@ import { featureOn, RAIL_OWNER, teamOnIn } from '../../../src/acp-plugin-core';
 import { cardOf, fillCommand, PluginAgents, PluginCard, ProposalCard, PluginEnvRows, PluginsButton, ThemeMenu, PluginManager, popAt, openPage, useOpenPage, usePluginMenus, usePluginViews, type WbPage, tx, useGoTo, usePluginMcp, RailViews, EnvViews, BoardViews, SideViewLinks, SideViewBody, sideViewTitle, StatusViews, putInComposer, useComposerFill, MessageMenu, ComposerMenu, type PluginViewDecl, usePluginRoles, usePluginTheme, type Preset } from '../workbench/plugins';
 import { startLine, TeamTemplates, usePrefs } from '../workbench/templates';
 import { useSiteUpdate } from '../workbench/fresh';
+import { PluginFrame } from '../workbench/plugin-frame';
 import { RecruitButton, RecruitCard, RecruitEmptyRow, RecruitTab, RecruitWelcome, askRecruit, canRecruit, leadOf, recruitPrompt, recruitTipDone, updateHint, useBenchEvents, useRecruitAsks } from '../workbench/recruit';
 import type { Recruit, RecruitSource } from '../workbench/store';
 import '../workbench/workbench.css';
@@ -2349,11 +2350,11 @@ function CenterPage({ page, b, onClose }: { page: WbPage; b: BridgeState; onClos
         <strong className="grow clip">{title}</strong>
         <button type="button" className="icon-btn" onClick={onClose} aria-label={t('Close', '关闭')} title={t('Back to the conversation', '返回对话')}><Icon kind="x" /></button>
       </header>
-      <div className="wb-page-b">
+      <div className={`wb-page-b${pv?.ui ? ' is-frame' : ''}`}>
         {page === 'plugins' && <PluginManager place={place} folder={base(b.info.cwd || b.cwd || '')} b={b} />}
         {page === 'mcp' && (mcpOn ? <McpPage b={b} plugins={plgMcp} /> : <p className="dim">{t('The MCP plugin is off in this folder.', 'MCP 插件在这个文件夹里已关闭。')}</p>)}
         {page === 'devices' && <p className="wb-page-text">{DEVICES_TEXT()}</p>}
-        {page.startsWith('view:') && (pv ? <SideViewBody b={b.info.id} v={pv} rev="" onAction={(text) => { onClose(); putInComposer(text); }} /> : <p className="dim">{t('This plugin page is not on here.', '这里没有启用这个插件页面。')}</p>)}
+        {page.startsWith('view:') && (pv?.ui ? <PluginFrame b={b.info.id} v={pv} onClose={onClose} /> : pv ? <SideViewBody b={b.info.id} v={pv} rev="" onAction={(text) => { onClose(); putInComposer(text); }} /> : <p className="dim">{t('This plugin page is not on here.', '这里没有启用这个插件页面。')}</p>)}
       </div>
     </div>
   );

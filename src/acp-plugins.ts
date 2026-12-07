@@ -44,7 +44,7 @@ const ENTRY_ID = /^[a-z0-9](?:[a-z0-9_-]{0,38}[a-z0-9])?$/;
 const SEMVER = /^\d{1,6}\.\d{1,6}\.\d{1,6}(?:-[0-9A-Za-z.-]{1,40})?(?:\+[0-9A-Za-z.-]{1,40})?$/;
 
 /** How many of each kind one plugin may bring. */
-export const LIMITS = { roles: 20, teamTemplates: 10, boardTemplates: 10, limitPresets: 5, commands: 30, themes: 5, mcpServers: 8, agents: 4, hooks: 10, cards: 10, views: 10, menus: 30, extensions: 2, layout: 1, settings: 20, features: 8 } as const;
+export const LIMITS = { roles: 20, teamTemplates: 10, boardTemplates: 10, limitPresets: 5, commands: 30, themes: 5, mcpServers: 8, agents: 4, hooks: 10, cards: 10, views: 10, menus: 30, extensions: 2, ui: 4, layout: 1, settings: 20, features: 8 } as const;
 export const MAX_PROMPT = 4000, MAX_CRITERIA = 12, MAX_CRITERION = 300;
 
 
@@ -86,7 +86,7 @@ export const HOOK_KINDS: Record<string, ('check' | 'gate' | 'context')[]> = {
   'session.started': ['context'], 'task.dispatching': ['gate', 'context'], 'task.submitted': ['check', 'gate'],
   'task.approved': ['check'], 'task.failed': ['check'], 'turn.ended': ['check'],
 };
-export const KNOWN = ['roles', 'teamTemplates', 'boardTemplates', 'limitPresets', 'commands', 'briefing', 'themes', 'mcpServers', 'agents', 'hooks', 'cards', 'views', 'menus', 'extensions', 'layout', 'settings', 'features'] as const;
+export const KNOWN = ['roles', 'teamTemplates', 'boardTemplates', 'limitPresets', 'commands', 'briefing', 'themes', 'mcpServers', 'agents', 'hooks', 'cards', 'views', 'menus', 'extensions', 'ui', 'layout', 'settings', 'features'] as const;
 
 const SETTING_TYPES = ['toggle', 'select', 'number', 'text'] as const;
 /** One setting as the manifest gives it, checked; or why it was left out. */
@@ -291,6 +291,18 @@ export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 
       const eid = take(x.id); if (!eid) continue;
       pending.push({ kind: 'extensions', name: eid, tier: 3, sig: sig([mod]) });
     } }
+  // pages of the plugin's own (design "plugin UI"): one HTML file of its folder, run in an isolated pane of the page
+  // (a sandboxed frame on another site, no network, no account), opened as one of its views. It is code, so each
+  // computer confirms it before any page shows it.
+  { const take = ids('ui', LIMITS.ui);
+    for (const [, x] of entries(c.ui)) {
+      if (!isObj(x)) continue;
+      const e = need('ui', 'pages of its own that run in an isolated pane'); if (e) return e;
+      const file = typeof x.file === 'string' ? x.file.trim() : '';
+      if (!/^\.\/[A-Za-z0-9_./-]{1,200}\.html$/.test(file) || file.split('/').includes('..')) { notes.push(`Page "${cleanLine(x.id, 40)}" must name an HTML file of the plugin's folder, like "./ui/page.html", and was left out.`); continue; }
+      const eid = take(x.id); if (!eid) continue;
+      pending.push({ kind: 'ui', name: eid, tier: 3, file, sig: sig([file]) });
+    } }
   { const take = ids('cards', LIMITS.cards);
     for (const [, x] of entries(c.cards)) {
       if (!isObj(x)) continue;
@@ -311,13 +323,15 @@ export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 
       if ((per.get(slot) || 0) >= VIEWS_PER_SLOT) { notes.push(`Only ${VIEWS_PER_SLOT} views of a plugin go in one place ("${slot}"): "${eid}" was left out.`); continue; }
       // like a card, a view draws a tool of the plugin's own: "<its server>.<tool>"; or what one of its extension
       // modules sets (hc.setView with the view's id)
-      const ext = typeof x.extension === 'string' && pending.some((p) => p.kind === 'extensions' && p.name === x.extension) ? x.extension : null;
-      const tool = !ext && typeof x.tool === 'string' && /^[a-z0-9][a-z0-9_-]{0,39}\.[A-Za-z0-9_-]{1,64}$/.test(x.tool) ? x.tool : null;
-      if (!ext && (!tool || !pending.some((p) => p.kind === 'mcpServers' && p.name === tool.split('.')[0]))) { notes.push(`View "${eid}" names neither a tool of this plugin ("<server>.<tool>") nor one of its extensions and was left out.`); continue; }
+      const ui = typeof x.ui === 'string' && pending.some((p) => p.kind === 'ui' && p.name === x.ui) ? x.ui : null;
+      if (typeof x.ui === 'string' && (!ui || slot !== 'page')) { notes.push(`View "${eid}": a page of the plugin's own ("ui") opens only in the "page" place and must name one of its "ui" entries; it was left out.`); continue; }
+      const ext = !ui && typeof x.extension === 'string' && pending.some((p) => p.kind === 'extensions' && p.name === x.extension) ? x.extension : null;
+      const tool = !ext && !ui && typeof x.tool === 'string' && /^[a-z0-9][a-z0-9_-]{0,39}\.[A-Za-z0-9_-]{1,64}$/.test(x.tool) ? x.tool : null;
+      if (!ext && !ui && (!tool || !pending.some((p) => p.kind === 'mcpServers' && p.name === tool.split('.')[0]))) { notes.push(`View "${eid}" names neither a tool of this plugin ("<server>.<tool>") nor one of its extensions and was left out.`); continue; }
       const r = x.refresh, refresh: 'manual' | 'task' | number = r === 'task' ? 'task' : typeof r === 'number' && Number.isFinite(r) ? Math.min(3600, Math.max(VIEW_MIN_REFRESH, Math.round(r))) : 'manual';
       const names = isObj(x.title) ? cleanTxt(x.title, 40) : null;
       per.set(slot, (per.get(slot) || 0) + 1);
-      pending.push({ kind: 'views', name: eid, tier: 4, slot, on: slot, ...(tool ? { tool } : {}), ...(ext ? { extension: ext } : {}), refresh, title: cleanLine(typeof x.title === 'string' ? x.title : (x.title?.en || x.title?.zh || eid), 40) || eid, ...(names ? { names } : {}), sig: sig(ext ? ['extension', ext, slot, refresh] : [tool, slot, refresh]) });
+      pending.push({ kind: 'views', name: eid, tier: 4, slot, on: slot, ...(tool ? { tool } : {}), ...(ext ? { extension: ext } : {}), ...(ui ? { ui } : {}), refresh, title: cleanLine(typeof x.title === 'string' ? x.title : (x.title?.en || x.title?.zh || eid), 40) || eid, ...(names ? { names } : {}), sig: sig(ui ? ['ui', ui, slot] : ext ? ['extension', ext, slot, refresh] : [tool, slot, refresh]) });
     } }
   { const take = ids('themes', LIMITS.themes);
     for (const [, x] of entries(c.themes)) {
@@ -379,6 +393,7 @@ function used(p: Permission, c: PluginContributes, pending: PendingEntry[]): boo
     case 'cards': return pending.some((x) => x.kind === 'cards');
     case 'views': return pending.some((x) => x.kind === 'views');
     case 'extensions:local': return pending.some((x) => x.kind === 'extensions');
+    case 'ui': return pending.some((x) => x.kind === 'ui');
   }
 }
 
@@ -476,7 +491,7 @@ export class PluginStore {
       if (!ids.includes(p.id)) await this.storage.put('plgs', [...ids, p.id]);
       if (old) {
         // switches for entries the update took out go with them
-        const keep = new Set(keysOf(out).filter((k) => !k.startsWith('mcpServers ') && !k.startsWith('agents ') && !k.startsWith('hooks ') && !k.startsWith('extensions ') && !k.startsWith('cards ') && !k.startsWith('themes ')));
+        const keep = new Set(keysOf(out).filter((k) => !k.startsWith('mcpServers ') && !k.startsWith('agents ') && !k.startsWith('hooks ') && !k.startsWith('extensions ') && !k.startsWith('ui ') && !k.startsWith('cards ') && !k.startsWith('themes ')));
         const sw = await this.sw();
         const next = sw.filter((s) => s.plugin !== p.id || s.entry === null || keep.has(s.entry));
         if (next.length !== sw.length) await this.storage.put('plg-on', next);

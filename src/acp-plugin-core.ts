@@ -5,7 +5,7 @@ import type { Limits } from './acp-team';
 import type { TeamTemplate } from './acp-templates';
 
 export const MAX_ENABLED_PER_PLACE = 12, MAX_BRIEFING = 2000;
-export const PERMISSIONS = ['briefing', 'limits', 'mcp:remote', 'mcp:local', 'agents:local', 'hooks:local', 'cards', 'views', 'extensions:local'] as const;
+export const PERMISSIONS = ['briefing', 'limits', 'mcp:remote', 'mcp:local', 'agents:local', 'hooks:local', 'cards', 'views', 'extensions:local', 'ui'] as const;
 /** The fixed places a plugin's view may show (design 12.4): a section of the right rail, a line of Environment, a tab
  *  of the studio board, a panel opened from the rail, a line of the rail's status bar, a page opened from the menu bar
  *  in the conversation's place. */
@@ -43,7 +43,7 @@ export type PluginTemplate = TeamTemplate;
  * fingerprint of what it would run or reach, so an update that changes it can be told apart (diffManifest).
  */
 export interface PendingEntry {
-  kind: 'mcpServers' | 'agents' | 'hooks' | 'cards' | 'themes' | 'views' | 'extensions'; name: string; tier: 1 | 2 | 3 | 4; sig: string;
+  kind: 'mcpServers' | 'agents' | 'hooks' | 'cards' | 'themes' | 'views' | 'extensions' | 'ui'; name: string; tier: 1 | 2 | 3 | 4; sig: string;
   /** A remote tool server (tier 2): its address, transport and the names of the headers it needs (their values are
    *  only ever kept on the creator's computer). */
   url?: string; type?: 'http' | 'sse'; headers?: string[];
@@ -60,6 +60,9 @@ export interface PendingEntry {
   slot?: ViewSlot; refresh?: 'manual' | 'task' | number;
   /** A view an extension module of the plugin draws (hc.setView) instead of a tool: that extension's id. */
   extension?: string;
+  /** A view drawn by a page of the plugin's own (a "ui" entry: its HTML runs in an isolated pane, design "plugin UI"):
+   *  that entry's id. On a "ui" entry: the file, a "./" path of the plugin's folder. */
+  ui?: string; file?: string;
 }
 
 export interface PluginContributes {
@@ -152,7 +155,7 @@ export const templateEntry = (id: string) => id.replace(/^tp-[^.]+\./, '');
  */
 export interface Switch { plugin: string; entry: string | null; place: string | null; member?: string | null; on: boolean; /** In a request only: take this switch away (the folder follows the account again); never kept. */ follow?: true }
 export const MAX_SWITCHES = 400;
-const ENTRY_KEY = /^(?:briefing|layout|(?:roles|teamTemplates|boardTemplates|limitPresets|commands|mcpServers|agents|hooks|cards|themes|views) [a-z0-9][a-z0-9_-]{0,39})$/;
+const ENTRY_KEY = /^(?:briefing|layout|(?:roles|teamTemplates|boardTemplates|limitPresets|commands|mcpServers|agents|hooks|cards|themes|views|extensions|ui) [a-z0-9][a-z0-9_-]{0,39})$/;
 export function cleanSwitch(raw: unknown): Switch | null {
   if (!isObj(raw)) return null;
   const plugin = typeof raw.plugin === 'string' && ID.test(raw.plugin) ? raw.plugin : null;
@@ -193,13 +196,13 @@ export function setSwitch(switches: Switch[], s: Switch): Switch[] {
  * on for it (address, transport, header names). A tool server one of a plugin's roles names (`mcp`) goes only to the
  * members started from such a role, unless a switch says otherwise. Never a command: the hub has none.
  */
-export function agentPlugins(plugins: Plugin[], switches: Switch[], place: string, member: string | null, preset = '', values: Record<string, Record<string, unknown>> = {}): { off: string[]; remote: { plugin: string; name: string; url: string; type: 'http' | 'sse'; headers: string[] }[]; views: { plugin: string; id: string; tool: string; extension?: string }[]; settings: Record<string, Record<string, boolean | number | string>>; featuresOff: Feature[] } {
+export function agentPlugins(plugins: Plugin[], switches: Switch[], place: string, member: string | null, preset = '', values: Record<string, Record<string, unknown>> = {}): { off: string[]; remote: { plugin: string; name: string; url: string; type: 'http' | 'sse'; headers: string[] }[]; views: { plugin: string; id: string; tool: string; extension?: string; ui?: string }[]; settings: Record<string, Record<string, boolean | number | string>>; featuresOff: Feature[] } {
   const off: string[] = [], remote: { plugin: string; name: string; url: string; type: 'http' | 'sse'; headers: string[] }[] = [];
   // the views a page may ask this agent's computer to fetch: plugin, view and the tool it calls (never a command)
   const views = contributionsFor(plugins, switches, place).views.map((v) => {
     const e = plugins.find((p) => p.id === v.plugin)?.pending.find((x) => x.kind === 'views' && x.name === v.id);
-    return { plugin: v.plugin, id: v.id, tool: e?.tool || '', ...(e?.extension ? { extension: e.extension } : {}) };
-  }).filter((v) => v.tool || v.extension).slice(0, 40);
+    return { plugin: v.plugin, id: v.id, tool: e?.tool || '', ...(e?.extension ? { extension: e.extension } : {}), ...(e?.ui ? { ui: e.ui } : {}) };
+  }).filter((v) => v.tool || v.extension || v.ui).slice(0, 40);
   const here = enabledHere(plugins, switches, place, member), on = new Set(here.map((p) => p.id));
   // a plugin in development counts only in its own folder, and there it stands for the plugin with its id
   for (const p of plugins.filter((x) => (x.source === 'dev' ? x.devPlace === place : !here.some((d) => d.source === 'dev' && d.id === x.id)))) {
@@ -234,7 +237,7 @@ export interface Contributions {
   /** The layouts of the plugins on here, in install order. */
   layout: From<PluginLayout>[];
   /** The views on here, by place: drawn by the page from what their tool returns (the same vocabulary as a card). */
-  views: From<{ id: string; title: string; names?: Txt; slot: ViewSlot; server: string; tool: string; extension?: string; refresh: 'manual' | 'task' | number }>[];
+  views: From<{ id: string; title: string; names?: Txt; slot: ViewSlot; server: string; tool: string; extension?: string; ui?: string; refresh: 'manual' | 'task' | number }>[];
   /** The plugins' menu bar entries on here: the menu, the entry's title, and the prompt it puts in the message box or
    *  the key of the view it opens. */
   menuBar: From<{ id: string; menu: Txt; title: Txt; prompt?: string; view?: string }>[];
@@ -262,9 +265,9 @@ export function contributionsFor(plugins: Plugin[], switches: Switch[], place: s
         const [srv, tool] = x.tool.split('.');
         out.cards.push(tag({ id: x.name, server: pluginServerName(p.id, srv), tool }, x.name));
       }
-      if (x.kind === 'views' && (x.tool || x.extension) && x.slot && isOn(switches, p.id, 'views ' + x.name, place)) {
+      if (x.kind === 'views' && (x.tool || x.extension || x.ui) && x.slot && isOn(switches, p.id, 'views ' + x.name, place) && (!x.ui || isOn(switches, p.id, 'ui ' + x.ui, place))) {
         const [srv, tool] = (x.tool || '.').split('.');
-        out.views.push(tag({ id: x.name, title: x.title || x.name, ...(x.names ? { names: x.names } : {}), slot: x.slot, server: srv ? pluginServerName(p.id, srv) : '', tool, ...(x.extension ? { extension: x.extension } : {}), refresh: x.refresh ?? 'manual' }, x.name));
+        out.views.push(tag({ id: x.name, title: x.title || x.name, ...(x.names ? { names: x.names } : {}), slot: x.slot, server: srv ? pluginServerName(p.id, srv) : '', tool, ...(x.extension ? { extension: x.extension } : {}), ...(x.ui ? { ui: x.ui } : {}), refresh: x.refresh ?? 'manual' }, x.name));
       }
       if (x.kind === 'themes' && (x.colors || x.steps) && isOn(switches, p.id, 'themes ' + x.name, place)) out.themes.push(tag({ id: x.name, name: x.title || x.name, ...(x.names ? { names: x.names } : {}), colors: x.colors || {}, ...(x.steps ? { steps: x.steps } : {}) }, x.name));
     }

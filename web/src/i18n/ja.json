@@ -5411,5 +5411,18 @@
   "Menu bar entries": "メニューバーの項目",
   "Arranges the side panels while it is on": "オンの間、サイドパネルを並べ替えます",
   "Its defaults: ask an agent to change them": "既定値のまま：変更はエージェントに頼んでください",
-  "The menu bar at the top": "上部のメニューバー"
+  "The menu bar at the top": "上部のメニューバー",
+  "Menu": "メニュー",
+  "Shows pages of its own, in an isolated pane with no network and no access to your account (confirm them on your computer)": "独自のページを表示します。ネットワークもアカウントへのアクセスもない隔離されたペインで動きます（お使いのコンピューターで確認してください）",
+  "its own page {ui}": "独自のページ {ui}",
+  "{file}, run in an isolated pane": "{file}、隔離されたペインで実行",
+  "Opened from the menu bar, in the conversation's place": "メニューバーから開き、会話の場所に表示",
+  "Off in {folder}": "{folder} ではオフ",
+  "Plugins belong to your account: a switch turns one on or off everywhere. To set one folder apart, open the plugin.": "プラグインはアカウントに属します。スイッチはすべての場所でオン・オフします。特定のフォルダーだけ変えるには、プラグインを開いてください。",
+  "{name} on for your account": "アカウントで {name} をオン",
+  "For your whole account": "アカウント全体に適用",
+  "In {folder}": "{folder} では",
+  "{name} in {folder}": "{folder} での {name}",
+  "As the account (on)": "アカウントに従う（オン）",
+  "As the account (off)": "アカウントに従う（オフ）"
 }

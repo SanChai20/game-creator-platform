@@ -5432,5 +5432,18 @@
   "Menu bar entries": "選單列項目",
   "Arranges the side panels while it is on": "啟用時調整側邊面板",
   "Its defaults: ask an agent to change them": "取預設值：請讓智能體修改",
-  "The menu bar at the top": "頂部選單列"
+  "The menu bar at the top": "頂部選單列",
+  "Menu": "選單",
+  "Shows pages of its own, in an isolated pane with no network and no access to your account (confirm them on your computer)": "會顯示它自己的頁面，執行在隔離窗格裡，不能連網，也碰不到你的帳戶（需在你的電腦上確認）",
+  "its own page {ui}": "它自己的頁面 {ui}",
+  "{file}, run in an isolated pane": "{file}，在隔離窗格中執行",
+  "Opened from the menu bar, in the conversation's place": "從選單列開啟，顯示在對話區域",
+  "Off in {folder}": "在 {folder} 中關閉",
+  "Plugins belong to your account: a switch turns one on or off everywhere. To set one folder apart, open the plugin.": "外掛屬於帳戶：開關對所有地方生效。要讓某個資料夾單獨開啟或關閉，請打開外掛詳情。",
+  "{name} on for your account": "在帳戶中啟用 {name}",
+  "For your whole account": "對整個帳戶生效",
+  "In {folder}": "在 {folder} 中",
+  "{name} in {folder}": "{name} 在 {folder} 中",
+  "As the account (on)": "跟隨帳戶（開）",
+  "As the account (off)": "跟隨帳戶（關）"
 }

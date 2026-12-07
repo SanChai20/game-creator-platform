@@ -1738,3 +1738,54 @@ test('a plugin adds menus of its own to the menu bar: a command or a page view u
   const wb = readFileSync(new URL('../web/src/pages/Workbench.tsx', import.meta.url), 'utf8');
   assert.match(wb, /<BarMenu label=\{t\('View', '视图'\)\} items=\{view\} \/>\}\n.*\n\s+\{plugins\.map\(\(m\) => <BarMenu/);
 });
+
+test('a plugin\'s own page (ui): a confirmed HTML file of its folder, opened as a "page" view from the menu bar, served only once confirmed', async () => {
+  const { mkdtempSync: mk, writeFileSync: wf, mkdirSync: md } = await import('node:fs');
+  const { join: j } = await import('node:path');
+  const { tmpdir: td } = await import('node:os');
+  const ui = { kind: 'hearthcade-plugin', v: 1, id: 'sprite-board', name: 'Sprite board', version: '1.0.0', permissions: ['ui', 'views'],
+    contributes: { ui: [{ id: 'board', file: './ui/board.html' }], views: [{ id: 'board', slot: 'page', title: { en: 'Board', zh: '看板' }, ui: 'board' }], menus: [{ slot: 'menubar', menu: { en: 'Sprites' }, view: 'board' }] } };
+  // the hub: kept as a tier-3 entry by its file name only, opened as a page view
+  const p = P.cleanManifest(ui, { now: NOW }).plugin;
+  assert.deepEqual(p.pending.find((x) => x.kind === 'ui'), { kind: 'ui', name: 'board', tier: 3, file: './ui/board.html', sig: p.pending.find((x) => x.kind === 'ui').sig });
+  const c = P.contributionsFor([p], [], 'L|/a');
+  assert.equal(c.views[0].ui, 'board'); assert.equal(c.menuBar[0].view, 'sprite-board.board');
+  assert.deepEqual(P.agentPlugins([p], [], 'L|/a', null).views, [{ plugin: 'sprite-board', id: 'board', tool: '', ui: 'board' }]);
+  // switched off, the view is gone
+  assert.equal(P.contributionsFor([p], [{ plugin: 'sprite-board', entry: 'ui board', place: null, on: false }], 'L|/a').views.length, 0);
+  assert.ok(P.cleanSwitch({ plugin: 'sprite-board', entry: 'ui board', place: null, on: false }));
+  // without the permission, refused; outside the folder, or in another slot, left out
+  assert.match(P.cleanManifest({ ...ui, permissions: ['views'] }).error, /"ui" permission/);
+  assert.equal(P.cleanManifest({ ...ui, contributes: { ...ui.contributes, ui: [{ id: 'board', file: '../x.html' }] } }).plugin?.pending.filter((x) => x.kind === 'ui').length ?? 0, 0);
+  assert.equal(P.cleanManifest({ ...ui, contributes: { ...ui.contributes, views: [{ id: 'board', slot: 'rail', ui: 'board' }] } }).plugin.pending.filter((x) => x.kind === 'views').length, 0);
+
+  // the bridge: a tier-3 entry whose hash covers the file and the folder; served only once confirmed, and again only
+  // after a change is confirmed
+  const src = mk(j(td(), 'plg-ui-')); md(j(src, 'ui')); wf(j(src, 'ui', 'board.html'), '<h1>Board</h1><script>hc.toast("hi")</script>'); wf(j(src, 'hearthcade-plugin.json'), JSON.stringify(ui));
+  const home = mk(j(td(), 'plg-home-')), lp = new L.LocalPlugins({ home });
+  lp.install(src, ui);
+  const e = lp.all()[0].entries.find((x) => x.kind === 'ui');
+  assert.equal(e.tier, 3); assert.equal(e.trusted, false);
+  assert.match(lp.uiPage('sprite-board', 'board').error, /not confirmed/);
+  lp.trust('sprite-board', ['ui board']);
+  assert.match(lp.uiPage('sprite-board', 'board').html, /<h1>Board<\/h1>/);
+  wf(j(lp.dir, 'sprite-board', 'ui', 'board.html'), '<h1>Changed</h1>');
+  assert.match(lp.uiPage('sprite-board', 'board').error, /not confirmed/, 'a changed page is a new page to confirm');
+  assert.match(lp.uiPage('sprite-board', 'nope').error, /not in the plugin/);
+  assert.equal(JSON.stringify(lp.report()).includes('<h1>'), false, 'the hub never gets the page');
+});
+
+test('the isolated pane: a frame with no network, held only by the workbench\'s sites', async () => {
+  const { pluginUiFrame } = await import('../src/plugin-ui.ts');
+  const r = pluginUiFrame(['https://hearthcade.com', 'https://creator.hearthcade.com', 'javascript:x']);
+  const csp = r.headers.get('content-security-policy');
+  for (const d of ["default-src 'none'", "connect-src 'none'", "form-action 'none'", "frame-src 'none'", "base-uri 'none'", 'img-src data: blob:']) assert.ok(csp.includes(d), d);
+  assert.match(csp, /frame-ancestors https:\/\/hearthcade\.com https:\/\/creator\.hearthcade\.com$/);
+  const html = await r.text();
+  assert.match(html, /e\.source !== parent/); assert.match(html, /hc-init/);
+  const idx = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
+  assert.match(idx, /url\.host\.toLowerCase\(\) === `\$\{PLUGIN_UI_LABEL\}\.\$\{gh\}`/, 'plugin-ui.<GAME_HOST> answers before the shared game host, and only it');
+  const fr = readFileSync(new URL('../web/src/workbench/plugin-frame.tsx', import.meta.url), 'utf8');
+  assert.match(fr, /sandbox="allow-scripts"/); assert.doesNotMatch(fr, /allow-same-origin/);
+  assert.match(fr, /e\.source !== el\.contentWindow/);
+});

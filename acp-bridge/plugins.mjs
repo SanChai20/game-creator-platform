@@ -42,7 +42,9 @@ export const HOOK_KINDS = {
   'task.approved': ['check'], 'task.failed': ['check'], 'turn.ended': ['check'],
 };
 export const GATE_REASON_MAX = 2000, CONTEXT_MAX = 4000;
-const LIMITS = { mcpServers: 8, agents: 4, hooks: 10, extensions: 2 };
+const LIMITS = { mcpServers: 8, agents: 4, hooks: 10, extensions: 2, ui: 4 };
+/** The largest page of a plugin's own (a "ui" entry): one self-contained HTML file. */
+export const MAX_UI_BYTES = 512 * 1024;
 /** The process an extension module runs in (extension-host.mjs), started with this computer's own Node. */
 export const EXTENSION_HOST = fileURLToPath(new URL('./extension-host.mjs', import.meta.url));
 const MODULE = /^\.\/[A-Za-z0-9_./-]{1,200}\.(mjs|js)$/;
@@ -137,6 +139,21 @@ export function readManifest(raw, dir) {
       folder ??= dir && existsSync(dir) ? (folderHash(dir).hash || 'unreadable') : 'none';
       let file = 'missing'; try { file = contentHash(readFileSync(abs)); } catch { /* not there */ }
       entries.push({ kind: 'extensions', name: eid, tier: 3, module: abs, moduleRel: mod, run: { command: process.execPath, args: [EXTENSION_HOST, abs], env: [], cwd: dir }, hash: runHash('extensions', eid, { command: 'node', args: [mod, file, folder], env: [], cwd: '.' }) });
+    } }
+  // pages of the plugin's own (design "plugin UI"): one HTML file of its folder, which the workbench page runs in an
+  // isolated pane (a sandboxed frame on another site, no network, no account). It is code: what is confirmed is the
+  // file and every other file of the folder, as for an extension.
+  { let n = 0;
+    for (const [eid, x] of list(c.ui)) {
+      if (!isObj(x) || typeof eid !== 'string' || !ENTRY.test(eid)) { problems.push('A ui entry without a valid id was left out.'); continue; }
+      if (!perms.has('ui')) return { error: 'The plugin brings pages of its own ("ui") but does not ask for the "ui" permission.' };
+      const rel = typeof x.file === 'string' ? x.file.trim() : '';
+      if (!/^\.\/[A-Za-z0-9_./-]{1,200}\.html$/.test(rel) || rel.split('/').includes('..')) { problems.push(`Page "${eid}" must name an HTML file of the plugin's folder with a "./" path and forward slashes, like "./ui/page.html".`); continue; }
+      if (++n > LIMITS.ui) { problems.push(`Only the first ${LIMITS.ui} ui entries are used.`); break; }
+      const abs = resolve(dir, ...rel.slice(2).split('/'));
+      folder ??= dir && existsSync(dir) ? (folderHash(dir).hash || 'unreadable') : 'none';
+      let file = 'missing'; try { file = contentHash(readFileSync(abs)); } catch { /* not there */ }
+      entries.push({ kind: 'ui', name: eid, tier: 3, file: abs, fileRel: rel, run: { command: 'page', args: [rel], env: [], cwd: dir }, hash: runHash('ui', eid, { command: 'html', args: [rel, file, folder], env: [], cwd: '.' }) });
     } }
   const name = typeof raw.name === 'string' ? raw.name.replace(/[\u0000-\u001f]/g, '').trim().slice(0, 60) : id;
   const version = typeof raw.version === 'string' ? raw.version.slice(0, 40) : '0.0.0';
@@ -267,6 +284,26 @@ export class LocalPlugins {
   /** The development plugins as the hub shows them for this folder only: no command, as report(). */
   devReport() {
     return this.devPlugins().map((m) => (m.error ? { id: m.id, error: m.error } : { manifest: publicManifest(m), problems: m.problems.slice(0, 20) }));
+  }
+  /**
+   * The HTML of a plugin's page (a "ui" entry), for the workbench page to run in its isolated pane: only an entry
+   * confirmed on this computer with the hash its folder has now (or a plugin in development, in its folder), only a
+   * plain file inside the plugin's folder, at most MAX_UI_BYTES. { html, hash } or { error }.
+   */
+  uiPage(plugin, name) {
+    const m = this.all().find((x) => x.id === plugin && !x.error);
+    const e = m?.entries.find((x) => x.kind === 'ui' && x.name === name);
+    if (!e) return { error: 'This page is not in the plugin on this computer.' };
+    if (!e.trusted) return { error: 'This page is not confirmed on this computer yet: confirm the plugin there (its card in the workbench, or "plugin trust" in a terminal).' };
+    try {
+      const root = realpathSync(e.run.cwd);
+      if (lstatSync(e.file).isSymbolicLink()) return { error: 'The page is a link. Write it as a plain file of the plugin\'s folder.' };
+      const real = realpathSync(e.file);
+      if (relative(root, real).split(sep).includes('..')) return { error: 'The page is outside the plugin\'s folder.' };
+      if (statSync(real).size > MAX_UI_BYTES) return { error: `The page is larger than ${MAX_UI_BYTES / 1024} KB. Keep it to one self-contained HTML file.` };
+      const buf = readFileSync(real);
+      return { html: buf.toString('utf8'), hash: contentHash(buf) };
+    } catch (x) { return { error: `The page cannot be read (${String(x?.code || x?.message || x).slice(0, 80)}).` }; }
   }
   /** Entries that run something and are not confirmed (new, or changed since). */
   unconfirmed() { return this.all().flatMap((m) => (m.error ? [] : m.entries.filter((e) => e.tier === 3 && !e.trusted).map((e) => ({ plugin: m.id, ...e })))); }
@@ -424,7 +461,7 @@ function ask(q) {
     process.stdin.setEncoding('utf8'); process.stdin.on('data', on); process.stdin.once('end', end); process.stdin.resume();
   });
 }
-const showRun = (e) => (e.kind === 'extensions' ? ['node', e.module] : [e.run.command, ...e.run.args]).map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ');
+const showRun = (e) => (e.kind === 'extensions' ? ['node', e.module] : e.kind === 'ui' ? ['page', e.fileRel] : [e.run.command, ...e.run.args]).map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ');
 
 /** Asks about each unconfirmed entry of a plugin, one at a time; confirms those answered "y". */
 async function confirmEntries(lp, m, say) {
@@ -898,11 +935,17 @@ extensions (up to 2, permission "extensions:local") · shows in: Plugins, the pl
   hc.setView(id, card): draws one of this plugin's views declared with "extension" instead of "tool" ({ "id": "progress", "slot": "rail", "extension": "main" }), in the card vocabulary; the page redraws it at once. Up to 10.
   hc.state.get(key) / hc.state.set(key, value): JSON kept in the game folder's .hearthcade/plugin-state/<plugin id>.json, at most 64 KB. hc.folder is the game folder, hc.plugin the plugin id; console.log and hc.log go to the extension's log.
   It runs with the creator's rights on that computer, like every confirmed command, and like hooks it can only tighten: it cannot approve, answer permission requests, send messages or change anyone's words. Any change to any file of the plugin's folder is a new module to confirm.
+ui (up to 4, permission "ui") · shows in: the conversation's place, as a page the creator opens from the menu bar and closes again. Needs bridge 2.31.0 or later on that computer.
+  { "id": "board", "file": "./ui/board.html" }   (one self-contained HTML file of the plugin's folder, a "./" path, at most 512 KB)
+  Open it through a view and a menu bar entry: views [{ "id": "board", "slot": "page", "title": {…}, "ui": "board" }], menus [{ "slot": "menubar", "menu": {…}, "view": "board" }].
+  The page runs the file in an isolated pane: a sandboxed frame on another site, with no network at all (no fetch, no script, style, image or font from an address: put everything inline, images as data: URLs), no cookies or storage, and no access to the workbench or the account. Its <style> and inline <script> elements run (a module script too); <script src> does not load. It starts from the workbench's compact look in the theme's colours (classes: surface, surface-sub, row, stack, grow, dim, small, btn-primary, pill; plain buttons, inputs and tables are styled), and the theme's tokens are CSS variables (--surface, --sunk, --text, --text-2, --line, --fill, --accent, --accent-rgb, --r-md…). No coloured bar on one side of anything (the workbench's design rule): show state with a tinted background, colour or weight.
+  Its scripts get window.hc: hc.theme ({ vars, night }) and hc.on('theme', f) when it changes; hc.context ({ plugin, view, lang }); hc.compose(text) closes the page and puts text in the message box for the creator to read and send; hc.toast(text) shows a short notice; hc.close() closes the page. Nothing else: it cannot read the conversation, files or the team, or send anything by itself.
+  It is code, so each computer confirms it like a command (any change to any file of the folder is a new page to confirm); in development mode it shows as it is.
 ## 5. Permissions and tiers
 Ask only for what the plugin uses; the creator sees each one before installing.
 Tier 1, data the page shows (no permission, except): "briefing" (guidance every agent reads), "limits" (limit presets). Roles, templates, commands and themes need none.
 Tier 2, a remote address: "mcp:remote" (tool servers by https address).
-Tier 3, a command on the creator's computer: "mcp:local", "agents:local", "hooks:local", "extensions:local" (an extension module). Confirmed separately, entry by entry, on that computer.
+Tier 3, a command on the creator's computer: "mcp:local", "agents:local", "hooks:local", "extensions:local" (an extension module), and "ui" (a page of its own, run by the page in an isolated pane). Confirmed separately, entry by entry, on that computer.
 Tier 4, drawn by the page from what the plugin's own tool returns: "cards", "views". Menus need no permission.
 
 ## 6. Safety rules (the checker enforces them; do not try to work around them)
@@ -916,7 +959,7 @@ Tier 4, drawn by the page from what the plugin's own tool returns: "cards", "vie
 - Up to 30 plugins per account and 12 switched on in one place (the platform's own do not count).
 
 ## 7. Limits
-roles 20, teamTemplates 10, boardTemplates 10, limitPresets 5, commands 30, themes 5, mcpServers 8, agents 4, hooks 10, cards 10, views 10 (2 per slot), menus 30, extensions 2 (each up to 20 tools, 20 commands, 10 views, 64 KB of state), layout 1, settings 20 (select options 20, text 200 characters), features 8; briefing 2000 characters; a command prompt 4000; the manifest 256 KB; the draft folder ${MAX_DRAFT_FILES} files and 5 MB, plain files only (no links).
+roles 20, teamTemplates 10, boardTemplates 10, limitPresets 5, commands 30, themes 5, mcpServers 8, agents 4, hooks 10, cards 10, views 10 (2 per slot), menus 30, extensions 2 (each up to 20 tools, 20 commands, 10 views, 64 KB of state), ui 4 (512 KB each), layout 1, settings 20 (select options 20, text 200 characters), features 8; briefing 2000 characters; a command prompt 4000; the manifest 256 KB; the draft folder ${MAX_DRAFT_FILES} files and 5 MB, plain files only (no links).
 
 ## 8. Examples
 A theme (data only, installs from the web; needs no permission):
