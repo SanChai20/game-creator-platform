@@ -552,6 +552,8 @@ export const quitAgent = (b: string) => send({ b, type: 'quit' });
 export const answer = (b: string, key: string, optionId: string | null) => send({ b, type: 'answer', key, optionId });
 export const cancel = (b: string, sessionId: string) => send({ b, type: 'cancel', sessionId });
 /** The creator is looking at this session of the lead: the members' reports wake the lead there. */
+/** Asks the bridge again for a session's history (the pane found none for a session that has some). */
+export function requestTranscript(id: string, sid: string) { const b = bridges.get(id); if (!b || !b.sessions.has(sid)) return; b.seqs.delete(sid); resync(b, sid); changed(); }
 export const focusSession = (b: string, sessionId: string) => send({ b, type: 'focus_session', sessionId });
 export const restart = (b: string, force = false) => send({ b, type: 'restart', ...(force ? { force: true } : {}) });
 /** A change to a folder's team from the creator (src/acp-team.ts, configure): mode, lead, a member's name, role or folders, limits. */
