@@ -4,3 +4,10 @@
 export function agentBooting(b: { ready: boolean; status: string }): boolean {
   return !b.ready || b.status === 'starting' || b.status === 'connecting';
 }
+
+/** A session that has had messages (the bridge titles it from the first one, after recording it) but none of whose
+    history is on this page yet: it is on its way, or the agent is replaying it. The pane shows it loading, never the
+    fresh-start welcome. */
+export function historyMissing(s: { title?: string; trimmed?: boolean } | null, entries: readonly unknown[]): boolean {
+  return !!s && !!(s.title || s.trimmed) && !entries.length;
+}

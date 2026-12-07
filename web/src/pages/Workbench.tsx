@@ -7,10 +7,10 @@ import { ago, api, date, Fail, getLang, Link, navigate, num, query, t, useAct, u
 import { Badge, Button, Card, Code, Label, Modal, Notice, Segmented } from '../ui';
 import { Sk, Skeleton, SkBtn, SkRows, SkT, SkText } from '../ui/skeleton';
 import { StartCommand } from './Creators';
-import { agentTitle, answer, usePluginContributions, usePlugins, cancel, connWhy, draftKey, getDraft, setDraft, focusSession, fold, launchAgent, MAX_SEND, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, syncWorkbenchUser, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTemplate, type StartRun, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
+import { agentTitle, answer, usePluginContributions, usePlugins, cancel, connWhy, draftKey, getDraft, setDraft, focusSession, fold, requestTranscript, launchAgent, MAX_SEND, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, syncWorkbenchUser, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTemplate, type StartRun, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
 import { ClarifyCard, ConsultAsk, ConsultCard, MemberBar, ReadonlySwitch, ReviewCard, SteppingIn, StudioBoardPanel, TeamPanel, TeamPaused, TeamSettings, hasClarifyDraft, idleReason, memberLoad, memberName, shownTeams, teamOf } from '../workbench/team';
 import { Diff, diffLines, Markdown } from '../workbench/render';
-import { agentBooting } from '../workbench/booting';
+import { agentBooting, historyMissing } from '../workbench/booting';
 import { DOC_ACCEPT, DOC_MAX, DOC_RAW_MAX, DOC_TOTAL_MAX, docBlock, docOf, extOf, fmtSize, readDoc, whyOf, type Why, splitDocs, type Doc } from '../workbench/attach';
 import { FileOpen, FileViewerHost, FolderScope, ImageThumbs, openFile } from '../workbench/files';
 import REGISTRY from '../workbench/registry.json';
@@ -1205,7 +1205,16 @@ function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onS
   const asks = [...b.asks.values()].filter((a) => s && a.sessionId === s.sessionId);
   // the steps the agent is taking right now: the last group, while the turn runs and nothing waits for an answer
   const liveAt = s?.running && !asks.length && rows.length && rows[rows.length - 1].kind === 'steps' ? rows.length - 1 : -1;
-  const loading = isRestoring(b, s);
+  // a session with history (it has a title only once a message went in) whose transcript is not on this page: it is still
+  // on its way (or the agent is replaying it), so the pane says it is loading instead of offering a fresh start
+  const missing = historyMissing(s, entries);
+  const loading = isRestoring(b, s) || missing;
+  // ask the bridge once for a session found that way (its history may have been lost on the way to this page)
+  const asked = useRef<string | null>(null);
+  useEffect(() => {
+    if (!missing || !s || !b.ready || isRestoring(b, s) || asked.current === s.sessionId) return;
+    asked.current = s.sessionId; requestTranscript(b.info.id, s.sessionId);
+  }, [missing, s?.sessionId, b.ready]);
   const [authNeeded, setAuthNeeded] = useState<string | null>(null);
   const [failure, setFailure] = useState<AgentFail | null>(null);
   const [creating, setCreating] = useState(false);
@@ -1234,13 +1243,18 @@ function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onS
     setAuthNeeded(null); setFailure(null); setStepIn(false); started.current = false; atBottom.current = true;
   }, [pane.n]);
 
+  // the session shown now: a new session that comes back after the creator opened another one does not take the pane
+  const shown = useRef(sid); shown.current = sid;
   const newSession = async (): Promise<string | null> => {
+    const from = shown.current;
     setCreating(true); setFailure(null);
     try {
       const r = await rpc<{ sessionId: string }>(b.info.id, 'session/new', {});
+      if (shown.current !== from) return r.sessionId;
       made.current = r.sessionId;
       setAuthNeeded(null); onSession(r.sessionId); return r.sessionId;
     } catch (e: any) {
+      if (shown.current !== from) return null;
       if ((e?.code === -32000 || /auth/i.test(String(e?.message))) && b.init?.authMethods?.length) setAuthNeeded(String(e.message || ''));
       else setFailure({ what: 'session', message: String(e?.message || e), code: e?.code ?? null, log: e?.log || [] });
       return null;
@@ -1416,7 +1430,7 @@ function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onS
         ? <MemberBar booting={booting} team={tm!.team} me={tm!.me} lead={tm!.lead} running={!!s?.running} onStop={() => s && cancel(b.info.id, s.sessionId)} onStepIn={() => setStepIn(true)} controls={s ? <SessionControls b={b} s={s} /> : undefined} />
         : member && stepIn
           ? <SteppingIn lead={tm!.lead} running={!!s?.running} onSend={(text) => send([{ type: 'text', text }])} onStop={() => s && cancel(b.info.id, s.sessionId)} onDone={() => setStepIn(false)} />
-          : <Composer key={pane.n} b={b} s={s} onSend={send} onQueue={enqueue} fillRef={fill} queued={queue.length} disabled={booting || b.status !== 'ready' || creating} hold={startingHold} recruitRef={lead ? recruitFill : undefined} onRecruit={lead ? recruitHere : undefined} />}
+          : <Composer key={pane.n} b={b} s={s} onSend={send} onQueue={enqueue} fillRef={fill} queued={queue.length} disabled={booting || b.status !== 'ready' || (creating && !s)} hold={startingHold} recruitRef={lead ? recruitFill : undefined} onRecruit={lead ? recruitHere : undefined} />}
     </>
   );
 }
