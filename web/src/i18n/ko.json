@@ -5208,5 +5208,12 @@
   "No, keep the team as it is": "필요 없음, 팀 그대로 두기",
   "{n} team changes done": "팀 변경 {n}개 완료",
   "{n} not done": "{n}개 완료되지 않음",
-  "Making the changes one at a time.": "변경을 하나씩 진행하는 중입니다."
+  "Making the changes one at a time.": "변경을 하나씩 진행하는 중입니다.",
+  "on {event}": "{event} 때",
+  "Installed on a computer: remove it there with \"plugin remove {id}\", or switch it off here.": "컴퓨터에 설치되어 있습니다. 그 컴퓨터에서 \"plugin remove {id}\"로 제거하거나 여기서 끄세요.",
+  "Confirmed on {host}": "{host}에서 확인됨",
+  "this computer": "이 컴퓨터",
+  "Not confirmed on {host}": "{host}에서 확인 안 됨",
+  "For this agent": "이 에이전트에게",
+  "These run commands, so only your computer's terminal can install them. Run this there; it shows each command and asks before it may run: {list}.": "이 항목들은 명령을 실행하므로 컴퓨터의 터미널에서만 설치할 수 있습니다. 그곳에서 아래 명령을 실행하면 명령을 하나씩 보여 주고 허락을 묻습니다: {list}."
 }

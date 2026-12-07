@@ -27,6 +27,7 @@ import { MCP_TOKEN_ENV, MCP_URL_ENV, localMcp, newLocalToken, startLocalServer }
 import { findAgent, installBinary, launchPlan, loadRegistry } from '../registry.mjs';
 import { answerReadFile } from '../files.mjs';
 import { McpConfig, mcpAgentKey } from '../mcp.mjs';
+import { LocalPlugins, pluginCli } from '../plugins.mjs';
 import { McpAuth } from '../oauth.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -72,6 +73,9 @@ const cmd = args[0] || '';
 const customCmd = custom && custom.length ? custom : !cmd && envCommand ? [envCommand] : null;
 // no agent named: the workbench page picks and starts them here (launch below); this one runs none itself
 const starter = !cmd && !customCmd;
+
+// plugins installed on this computer: the only place a plugin's commands come from, each confirmed here (plugins.mjs)
+if (cmd === 'plugin') process.exit(await pluginCli(args.slice(1), { say }));
 
 // the agents of the ACP Registry, as the site serves it now (HEARTHCADE_ACP_AGENTS: another file, for the tests)
 const CATALOG = await loadRegistry(server);
@@ -279,7 +283,13 @@ const userMcp = starter ? null : new McpConfig({
   auth: new McpAuth({ redirect: S.workbench, userAgent: UA, ...(process.env.HEARTHCADE_MCP_FILE ? { file: process.env.HEARTHCADE_MCP_FILE.replace(/\.json$/, '') + '-auth.json' } : {}) }),
   local: (name) => localMcp(`${local}/u/${encodeURIComponent(name)}`, localToken, fileURLToPath(import.meta.url)),
 });
+const localPlugins = new LocalPlugins();
+if (!starter) {
+  const todo = localPlugins.unconfirmed();
+  if (todo.length) say(yellow('! ') + `${todo.length} plugin command${todo.length === 1 ? ' is' : 's are'} not confirmed on this computer, so ${todo.length === 1 ? 'it does' : 'they do'} not run. Run "plugin trust <id>" to see ${todo.length === 1 ? 'it' : 'them'}: ${[...new Set(todo.map((x) => x.plugin))].join(', ')}.`);
+}
 if (!starter) core = new BridgeCore({
+  plugins: localPlugins,
   agent, cwd, systemPrompt: S.system_prompt || '', readOnlyTools: Array.isArray(S.read_only_tools) ? S.read_only_tools.filter((n) => /^[\w-]{1,64}$/.test(n)) : [],
   mcp: proxyUrl ? localMcp(proxyUrl, localToken, fileURLToPath(import.meta.url)) : null,
   teamMcp: localMcp(teamUrl, localToken, fileURLToPath(import.meta.url)),
@@ -388,7 +398,7 @@ function connect() {
       if (core && readyOf() !== metaReady) sendMeta();
       const kept = outbox; outbox = [];
       for (const k of kept) sendWs(k);
-      if (core) { core.send(core.state()); core.team?.sendCaps(true); core.team?.resync(); }
+      if (core) { core.send(core.state()); core.team?.sendCaps(true); core.team?.resync(); core.sendPlugins(); }
       startAgent(); return;
     }
     if (m.type === 'view_open') { if (verbose) say(dim('bridge │ a console page joined')); return; }

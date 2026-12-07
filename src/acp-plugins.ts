@@ -195,7 +195,7 @@ export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 
         const e = need('mcp:remote', 'remote tools (mcpServers with a url)'); if (e) return e;
         // the header names only: their values are the creator's to fill in, on their computer
         const headers = isObj(s.headers) ? Object.keys(s.headers).slice(0, 12).sort() : [];
-        pending.push({ kind: 'mcpServers', name: eid, tier: 2, url, sig: sig([url, s.type, headers]) });
+        pending.push({ kind: 'mcpServers', name: eid, tier: 2, url, type: s.type === 'sse' ? 'sse' : 'http', headers: headers.filter((h) => /^[A-Za-z0-9-]{1,80}$/.test(h)), sig: sig([url, s.type, headers]) });
       }
     } }
   { const take = ids('agents', LIMITS.agents);

@@ -20,8 +20,27 @@ command or a hook it keeps the name and a fingerprint, never the command, argume
 | `commands` | none | The `/` menu: fills its prompt in (`{{selection}}` filled, the caret on `{{file}}` / `{{input}}`); nothing is sent until the creator sends it |
 | `briefing` (`text`, `to`: `lead`, `members` or `all`) | `briefing` | Sent with the team state; bridge 2.6.0 gives it in a `<plugin_guidance>` block. On by default, can be switched off alone |
 
-`mcpServers`, `agents`, `hooks`, `cards` and `themes` are checked (a kind used without its permission refuses the
-whole file) and listed as "install on your computer" or "later version"; they come in phases 2 to 4.
+## Phase 2: tools (live)
+
+- **Remote tool servers** (`mcpServers` with an https `url`, permission `mcp:remote`): installing on the page is the
+  account's one confirmation. The hub sends each agent the address, transport and header names with its team state
+  (`agentPlugins`); the bridge adds the server as `<plugin>_<server>` to new sessions. Header values are only ever kept
+  on the computer: `hearthcade-acp plugin secret <plugin> <server> <Header>`; a server whose headers have no value
+  there is left out.
+- **Command tool servers** (`command`, permission `mcp:local`): only from `~/.hearthcade/plugins/<id>/` (game folders
+  are never read). `hearthcade-acp plugin add <folder | file | https link>` copies the plugin there and asks about each
+  command in the terminal; `plugin trust <id>` asks again, `plugin list`, `plugin remove <id>`. A confirmation is the
+  SHA-256 of the command, its arguments, environment and the contents of the plugin files it names, kept in
+  `~/.hearthcade/plugins.json`: edit any of them and it does not run until confirmed again. `./` paths are the plugin's
+  folder; a path out of it is refused.
+- **Switches** go down to one member: on the page (Plugins, opened from an agent) "For this agent". A tool a plugin
+  role names in `mcp` goes only to members started from that role unless a switch says otherwise. The hub only sends
+  names that are off (`plugins.off`), never a command; the bridge reads what runs from its own files.
+- A computer reports its plugins (`plugins_local`): manifests with every command replaced by its hash, and the entries
+  confirmed there. The hub adds one it does not have (source `local`); the page shows per agent whether each command
+  is confirmed on that computer.
+
+`cards`, `themes`, `agents` and `hooks` follow in phases 3 and 4.
 
 Limits: 256 KB a manifest, 30 plugins an account, 12 on in one folder. Ids are lowercase letters, digits and hyphens;
 `hearthcade`, `workbench`, `custom`, `plugin` and `builtin` are reserved. Installing the same id again is an update;

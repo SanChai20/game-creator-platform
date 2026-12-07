@@ -7,8 +7,9 @@
 // computer run anything, and the hub keeps no command.
 import { useRef, useState } from 'react';
 import { locale, t, useApp } from '../lib';
-import { Badge, Button, Notice, Switch } from '../ui';
-import { checkPlugin, installPlugin, switchPlugin, uninstallPlugin, usePluginContributions, usePlugins, type ManifestDiff, type Plugin, type PluginCheck } from './store';
+import { Badge, Button, Code, Notice, Switch } from '../ui';
+import BRIDGE_PKG from '../../../acp-bridge/package.json';
+import { checkPlugin, installPlugin, switchPlugin, uninstallPlugin, usePluginContributions, usePlugins, type BridgeState, type ManifestDiff, type Plugin, type PluginCheck } from './store';
 import { isOn, templateEntry, txt as txtOf, type Permission, type Txt } from '../../../src/acp-plugin-core';
 
 /** The kind a plugin file carries (src/acp-plugins.ts PLUGIN_KIND). */
@@ -34,7 +35,7 @@ const KIND_TEXT = (): Record<string, string> => ({
 });
 
 /** The entries of a plugin as rows: their switch key ("roles pixel-artist"), kind and label. */
-function rowsOf(p: Plugin): { entry: string; kind: string; label: string; detail?: string }[] {
+function rowsOf(p: Plugin): { entry: string; kind: string; label: string; detail?: string; tier?: number }[] {
   const c = p.contributes;
   return [
     ...c.roles.map((r) => ({ entry: 'roles ' + r.id, kind: 'roles', label: tx(r.name), detail: tx(r.role) })),
@@ -42,6 +43,7 @@ function rowsOf(p: Plugin): { entry: string; kind: string; label: string; detail
     ...c.boardTemplates.map((x) => ({ entry: 'boardTemplates ' + x.id, kind: 'boardTemplates', label: tx(x.name), detail: [...x.contracts.map((y) => y.key), ...(x.criteria.length ? [t('{n} acceptance criteria', '{n} 条验收标准', { n: x.criteria.length })] : [])].join(' · ') })),
     ...c.limitPresets.map((x) => ({ entry: 'limitPresets ' + x.id, kind: 'limitPresets', label: tx(x.name), detail: limitsLine(x.limits) })),
     ...c.commands.map((x) => ({ entry: 'commands ' + x.id, kind: 'commands', label: '/' + x.id, detail: tx(x.description) || tx(x.title) })),
+    ...p.pending.filter((x) => x.kind === 'mcpServers' || x.kind === 'agents' || x.kind === 'hooks').map((x) => ({ entry: `${x.kind} ${x.name}`, kind: x.kind, label: x.title || x.name, detail: x.url || (x.on ? t('on {event}', '在 {event} 时', { event: x.on }) : ''), tier: x.tier })),
     ...(c.briefing ? [{ entry: 'briefing', kind: 'briefing', label: c.briefing.to === 'lead' ? t('To the lead', '给主导') : c.briefing.to === 'members' ? t('To the members', '给成员') : t('To every agent', '给所有智能体'), detail: tx(c.briefing.text) }] : []),
   ];
 }
@@ -61,7 +63,8 @@ export function PluginsPanel({ place, onManage }: { place: string | null; onMana
 }
 
 /** The full list and the way to add one, in the side sheet. `place`: the folder of the agent it was opened from. */
-export function PluginManager({ place, folder }: { place: string | null; folder: string }) {
+export function PluginManager({ place, folder, member, b }: { place: string | null; folder: string; member?: string | null; b?: BridgeState }) {
+  const confirmedHere = (plugin: string, entry: string) => !!b?.info.plugins?.some((x) => x.id === plugin && x.entries.includes(entry));
   const { toast } = useApp();
   const { plugins, switches, known } = usePlugins();
   const [review, setReview] = useState<{ check: PluginCheck; manifest: unknown; from?: string } | null>(null);
@@ -109,10 +112,10 @@ export function PluginManager({ place, folder }: { place: string | null; folder:
     catch (e: any) { toast(e.message, true); }
     finally { setBusy(''); }
   };
-  const flip = async (plugin: string, entry: string | null, where: string | null, on: boolean) => {
-    const key = `${plugin}|${entry}|${where}`;
+  const flip = async (plugin: string, entry: string | null, where: string | null, on: boolean, who: string | null = null) => {
+    const key = `${plugin}|${entry}|${where}${who ? '|' + who : ''}`;
     setBusy(key);
-    try { await switchPlugin(plugin, entry, where, on); } catch (e: any) { toast(e.message, true); } finally { setBusy(''); }
+    try { await switchPlugin(plugin, entry, where, on, who); } catch (e: any) { toast(e.message, true); } finally { setBusy(''); }
   };
   const remove = async (p: Plugin) => {
     setBusy('rm:' + p.id);
@@ -161,7 +164,8 @@ export function PluginManager({ place, folder }: { place: string | null; folder:
               )}
               <div className="row s wb-tpl-acts">
                 <Button size="sm" variant="ghost" onClick={() => setOpen(expanded ? null : p.id)} aria-expanded={expanded}>{expanded ? t('Hide what it brings', '收起内容') : t('What it brings ({n})', '包含的内容（{n}）', { n: rows.length + p.pending.length })}</Button>
-                {confirmDel === p.id ? <>
+                {p.source === 'local' ? <small className="dim">{t('Installed on a computer: remove it there with "plugin remove {id}", or switch it off here.', '安装在电脑上：请在那台电脑上用“plugin remove {id}”移除，或在这里关闭。', { id: p.id })}</small>
+                : confirmDel === p.id ? <>
                   <span className="fs-sm">{t('Remove it?', '移除它？')}</span>
                   <Button size="sm" variant="danger" onClick={() => void remove(p)} disabled={busy === 'rm:' + p.id}>{t('Remove', '移除')}</Button>
                   <Button size="sm" variant="ghost" onClick={() => setConfirmDel(null)}>{t('Cancel', '取消')}</Button>
@@ -175,8 +179,12 @@ export function PluginManager({ place, folder }: { place: string | null; folder:
                       <div key={r.entry} className="wb-plg-entry">
                         <Switch checked={on} disabled={!acct || busy === `${p.id}|${r.entry}|null`} onChange={(e) => void flip(p.id, r.entry, null, e.target.checked)} aria-label={`${KIND_TEXT()[r.kind]}: ${r.label}`} />
                         <div className="wb-plg-entry-main">
-                          <span className="fs-sm"><Badge>{KIND_TEXT()[r.kind]}</Badge> {r.label}</span>
+                          <span className="fs-sm"><Badge>{KIND_TEXT()[r.kind]}</Badge> {r.label}{r.tier === 3 && b && (confirmedHere(p.id, r.entry) ? <Badge tone="good">{t('Confirmed on {host}', '已在 {host} 上确认', { host: b.info.host || t('this computer', '这台电脑') })}</Badge> : <Badge tone="warn">{t('Not confirmed on {host}', '未在 {host} 上确认', { host: b.info.host || t('this computer', '这台电脑') })}</Badge>)}</span>
                           {r.detail && <small className="dim clip2">{r.detail}</small>}
+                          {/* tools go to one agent or not, from the agent this panel was opened from */}
+                          {r.kind === 'mcpServers' && place && member && on && (
+                            <label className="row s fs-xs"><Switch checked={isOn(switches, p.id, r.entry, place, member)} disabled={busy === `${p.id}|${r.entry}|${place}|${member}`} onChange={(e) => void flip(p.id, r.entry, place, e.target.checked, member)} />{t('For this agent', '给这个智能体')}</label>
+                          )}
                         </div>
                       </div>
                     );
@@ -192,18 +200,21 @@ export function PluginManager({ place, folder }: { place: string | null; folder:
   );
 }
 
-/** The entries a page cannot install: by name, with what they need. */
+/** The command that installs a plugin on a computer: from its link when it came from one. */
+export const addCommand = (from: string) => `npx -y ${location.origin}/acp/hearthcade-acp-${BRIDGE_PKG.version}.tgz plugin add ${from || '<plugin folder>'}`;
+
+/** The entries a page cannot install: those that run something, with the command that installs them on a computer. */
 function Pending({ plugin }: { plugin: Plugin }) {
   if (!plugin.pending.length) return null;
-  const local = plugin.pending.filter((x) => x.tier === 3), later = plugin.pending.filter((x) => x.tier !== 3);
+  const local = plugin.pending.filter((x) => x.tier === 3);
   return (
     <>
       {local.length > 0 && (
         <Notice tone="info" title={t('Install on your computer', '需要在电脑上安装')}>
-          {t('These run commands, so only that computer\'s terminal can install them, in a later version of the workbench: {list}.', '这些条目会运行命令，只能在那台电脑的终端里安装（工作台的后续版本提供）：{list}。', { list: local.map((x) => `${KIND_TEXT()[x.kind]} ${x.name}`).join(t(', ', '、')) })}
+          <p>{t('These run commands, so only your computer\'s terminal can install them. Run this there; it shows each command and asks before it may run: {list}.', '这些条目会运行命令，只能在你电脑的终端里安装。在那台电脑上运行下面的命令，它会逐条显示命令并征得你的同意：{list}。', { list: local.map((x) => `${KIND_TEXT()[x.kind]} ${x.name}`).join(t(', ', '、')) })}</p>
+          <Code text={addCommand(plugin.from)} />
         </Notice>
       )}
-      {later.length > 0 && <p className="dim fs-xs">{t('Coming in a later version: {list}.', '后续版本支持：{list}。', { list: later.map((x) => `${KIND_TEXT()[x.kind]} ${x.name}${x.url ? ` (${x.url})` : ''}`).join(t(', ', '、')) })}</p>}
     </>
   );
 }

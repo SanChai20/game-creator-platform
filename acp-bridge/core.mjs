@@ -56,6 +56,8 @@ export class BridgeCore {
     this.cwd = o.cwd;
     this.mcp = o.mcp || null;             // { http: url, headers } and/or { stdio: { command, args, env } }: the platform's tools
     this.teamMcp = o.teamMcp || null;     // the same shape: the "workbench" tools this bridge serves (team.mjs)
+    this.plugins = o.plugins || null;     // the plugins of this computer (plugins.mjs, LocalPlugins)
+    this.pluginState = { off: [], remote: [] };   // from the hub: entries switched off for this agent, the account's remote tools
     this.userMcp = o.userMcp || null;     // the creator's own MCP servers on this computer (mcp.mjs, McpConfig)
     this.systemPrompt = o.systemPrompt || '';
     this.send = o.send;                   // (msg) => void, to the relay
@@ -574,7 +576,10 @@ export class BridgeCore {
     switch (m.type) {
       case 'team_state': case 'team_reply': case 'task': case 'task_cancel': case 'consult': case 'consult_cancel': case 'clarification_reply':
         // only the hub sends these (it never forwards them from a page, and a page's message always carries `from`)
-        if (!from) this.team?.onHub(m);
+        if (!from) {
+          if (m.type === 'team_state') this.setPluginState(m.plugins);
+          this.team?.onHub(m);
+        }
         return;
       case 'hello': {
         // a page that reconnects says what it holds of each session: it gets only what is newer
@@ -592,6 +597,19 @@ export class BridgeCore {
       case 'focus_session': this.team?.focusSession(String(m.sessionId || '')); return;
       case 'mcp': return this.mcpOp(m, from);
     }
+  }
+
+  // ----- plugins (plugins.mjs) ------------------------------------------------------------------------------------------
+  /** What the hub says of plugins for this agent: names switched off, and the account's remote tools (addresses only). */
+  setPluginState(x) {
+    const off = Array.isArray(x?.off) ? x.off.filter((k) => typeof k === 'string' && k.length < 200).slice(0, 200) : [];
+    const remote = Array.isArray(x?.remote) ? x.remote.filter((r) => r && typeof r === 'object').slice(0, 16) : [];
+    this.pluginState = { off, remote };
+  }
+  /** Tells the hub which plugins this computer has and which of their commands were confirmed here: no command leaves. */
+  sendPlugins() {
+    if (!this.plugins) return;
+    try { this.send({ type: 'plugins_local', plugins: this.plugins.report() }); } catch (e) { this.log('bridge', `The plugins of this computer could not be read: ${e?.message || e}`); }
   }
 
   // ----- the creator's own MCP servers (mcp.mjs) ----------------------------------------------------------------------
@@ -657,6 +675,14 @@ export class BridgeCore {
     // the creator's own, from this computer's file: never under a name of the two above, and one broken file never
     // stops a session from starting
     if (this.userMcp) try { for (const x of this.userMcp.forAgent(caps)) if (!MCP_RESERVED.has(x.name.toLowerCase())) servers.push(x); } catch (e) { this.log('bridge', `The MCP servers of ${this.userMcp.file} were left out: ${e?.message || e}`); }
+    // the plugins' tools: confirmed commands of this computer and the account's remote servers, under their plugin's
+    // prefix; never a name taken already, and never past the most an agent gets
+    if (this.plugins) try {
+      for (const x of this.plugins.mcpServers({ off: this.pluginState.off, remote: this.pluginState.remote, caps })) {
+        if (servers.length >= 24) break;
+        if (!MCP_RESERVED.has(x.name.toLowerCase()) && !servers.some((y) => y.name.toLowerCase() === x.name.toLowerCase())) servers.push(x);
+      }
+    } catch (e) { this.log('bridge', `The plugins' tools were left out: ${e?.message || e}`); }
     p.mcpServers = servers;
     if (this.systemPrompt && caps.sessionCapabilities?.systemPrompt) p.systemPrompt = { mode: 'append', content: [{ type: 'text', text: this.systemPrompt }] };
     else delete p.systemPrompt;

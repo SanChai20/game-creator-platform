@@ -5229,5 +5229,12 @@
   "No, keep the team as it is": "不需要，維持現狀",
   "{n} team changes done": "已完成 {n} 項團隊調整",
   "{n} not done": "{n} 項未完成",
-  "Making the changes one at a time.": "正在逐項執行。"
+  "Making the changes one at a time.": "正在逐項執行。",
+  "on {event}": "在 {event} 時",
+  "Installed on a computer: remove it there with \"plugin remove {id}\", or switch it off here.": "安裝在電腦上：請在那台電腦上用「plugin remove {id}」移除，或在這裡關閉。",
+  "Confirmed on {host}": "已在 {host} 上確認",
+  "this computer": "這台電腦",
+  "Not confirmed on {host}": "未在 {host} 上確認",
+  "For this agent": "給這個智慧體",
+  "These run commands, so only your computer's terminal can install them. Run this there; it shows each command and asks before it may run: {list}.": "這些項目會執行命令，只能在你電腦的終端機裡安裝。在那台電腦上執行下面的命令，它會逐條顯示命令並徵得你的同意：{list}。"
 }

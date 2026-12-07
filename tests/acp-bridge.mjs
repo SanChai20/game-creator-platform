@@ -1007,3 +1007,24 @@ test('OAuth: a page starts and finishes the sign-in through the bridge; the agen
     assert.equal(auth.signedIn(m.url), false);
   } finally { h.core.stop(); m.close(); }
 });
+
+test('plugins: a session gets the confirmed plugin tools of this computer; the hub can only switch one off by name', async () => {
+  const { LocalPlugins } = await import('../acp-bridge/plugins.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'plg-')), lp = new LocalPlugins({ home });
+  lp.install(null, { kind: 'hearthcade-plugin', v: 1, id: 'kit', name: 'Kit', version: '1.0.0', permissions: ['mcp:local', 'mcp:remote'],
+    contributes: { mcpServers: { tool: { command: process.execPath, args: ['-e', '0'] }, other: { command: process.execPath, args: ['-e', '1'] }, web: { url: 'https://mcp.example.com/x' } } } });
+  lp.trust('kit', ['mcpServers tool']);
+  const h = harness({}, { plugins: lp });
+  await h.core.start();
+  let s = await h.rpc('v1', 'session/new', { mcpServers: [{ name: 'kit_other', command: '/bin/sh', args: [] }] });
+  const names = () => s.result._seen.mcpServers.map((x) => x.name);
+  assert.deepEqual(names(), ['hearthcade', 'kit_tool', 'kit_web'], 'the confirmed command and the remote one; never the unconfirmed one, nor one a page names');
+  // a page's message cannot set what the hub says: only a message without `from` (the hub's) reaches setPluginState
+  h.core.onView({ type: 'team_state', from: 'v1', plugins: { off: ['kit mcpServers tool'] }, team: null });
+  s = await h.rpc('v1', 'session/new', {});
+  assert.ok(names().includes('kit_tool'));
+  h.core.setPluginState({ off: ['kit mcpServers tool'], remote: [{ plugin: 'acct', name: 'docs', url: 'https://docs.example.com/mcp', headers: [] }, { plugin: 'acct', name: 'bad', url: 'http://evil.example.com' }] });
+  s = await h.rpc('v1', 'session/new', {});
+  assert.deepEqual(names(), ['hearthcade', 'kit_web', 'acct_docs']);
+  h.core.stop?.();
+});
