@@ -333,7 +333,7 @@ same `cleanManifest`.
 - The id prefix `hearthcade-` is theirs: a manifest from a page, a computer or an agent that uses it is refused.
 - Their text comes in all six of the site's languages. Any plugin may do the same: a text is
   `{ "en", "zh", "zh-TW", "ja", "ko", "es" }`, any of them optional; 繁體中文 falls back on 简体, the rest on English.
-- The plugin panel offers "Download the manifest" for each: change the id and it is the start of your own.
+- Their manifests are in the repository (`plugins/<id>/hearthcade-plugin.json`): copy one, change the id, and it is the start of your own.
 
 | Plugin | Brings | Since |
 |---|---|---|
@@ -357,8 +357,8 @@ takes its roles out of the role editor; a member keeps the name, description and
 
 ## Examples
 
-Plugins to read and copy, each a real, working manifest. Download any platform plugin's manifest from its row in
-Plugins > Manage ("Download the manifest"), change the id, and it is the start of your own.
+Plugins to read and copy, each a real, working manifest. The platform's own are in `plugins/<id>/hearthcade-plugin.json`:
+copy one, change the id, and it is the start of your own.
 
 | Example | What it shows | How it is installed |
 |---|---|---|
@@ -386,3 +386,11 @@ A plugin adds menus of its own after File and View, as VS Code's `menus`: entrie
 with `"slot": "page"`) opens as a page in the conversation's place. "File" and "View" cannot be used. Code:
 `src/acp-plugins.ts` (menus), `src/acp-plugin-core.ts` (`menuBar` in `contributionsFor`), `web/src/pages/Workbench.tsx`
 (`MenuBar`, `CenterPage`), `usePluginMenus` in `web/src/workbench/plugins.tsx`.
+
+## Account-wide switches, a folder set apart (2026-12-07)
+
+Plugins belong to the account. The switch on a plugin's row in Plugins turns it on or off everywhere, and the rows are
+grouped by that switch. A folder can be set apart in the plugin's detail: "As the account", "On" or "Off" there. "As the
+account" takes the folder's own switch away (a `switch` op with `on: null`), so the folder follows the account again. A
+row whose folder is set apart says so ("Off in gamecreator"). There is no per-session switch: tools, hooks and
+extensions are loaded per agent, and a folder's sessions share their agent.

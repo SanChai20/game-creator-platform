@@ -12,11 +12,6 @@ import { Badge, Button, Code, Icon, Notice, RowMenu, SearchInput, Segmented, Swi
 import { onTheme, setTheme as setDayNight, theme as dayNight } from '../ui/theme';
 import { ThemeSwitch } from '../prefs-ui';
 import BRIDGE_PKG from '../../../acp-bridge/package.json';
-import STUDIO_MANIFEST from '../../../plugins/hearthcade-studio/hearthcade-plugin.json';
-import PUBLISHING_MANIFEST from '../../../plugins/hearthcade-publishing/hearthcade-plugin.json';
-import THEMES_MANIFEST from '../../../plugins/hearthcade-themes/hearthcade-plugin.json';
-import PLAN_P from '../../../plugins/hearthcade-plan/hearthcade-plugin.json';
-import TEAM_MANIFEST from '../../../plugins/hearthcade-team/hearthcade-plugin.json';
 import { useWorkbench, pluginView, onViewPush, setAccountTheme, answerBundle, type LibraryPending, setDevMode, devModeIn, placeOf, promotePlugin, decideProposal, switchPlugin, uninstallPlugin, type PluginProposal, usePluginContributions, usePlugins, type BridgeState, type ExtensionInfo, type Plugin } from './store';
 import { cleanCard, isOn, templateEntry, txt as txtOf, type Card as PluginCardData, type Contributions, type Permission, type Txt } from '../../../src/acp-plugin-core';
 import { FileOpen } from './files';
@@ -25,9 +20,8 @@ import type { ToolCall } from './store';
 /** A plugin's text in the creator's language. */
 export const tx = (x: Txt | null | undefined) => txtOf(x, getLang());
 
-/** The platform's own plugins (src/acp-builtin-plugins.ts): their files as in the repo, for "Download the manifest",
- *  and what each is for in the creator's language (a manifest's description has one language). */
-const BUILTIN_FILES: Record<string, unknown> = { 'hearthcade-studio': STUDIO_MANIFEST, 'hearthcade-publishing': PUBLISHING_MANIFEST, 'hearthcade-themes': THEMES_MANIFEST, 'hearthcade-team': TEAM_MANIFEST, 'hearthcade-plan': PLAN_P };
+/** What each of the platform's own plugins (src/acp-builtin-plugins.ts) is for, in the creator's language (a manifest's
+ *  description has one language). */
 const BUILTIN_TEXT = (): Record<string, string> => ({
   'hearthcade-games': t('HearthCade\'s game tools for agents (create, deploy, preview, verify and publish games in your account) and the game examples to start from.', '给智能体的 HearthCade 游戏工具（在你的账户里创建、部署、预览、验证和发布游戏），以及可以直接开始的游戏示例。'),
   'hearthcade-files': t('Opens the files agents name from their folder: pictures under messages, file chips and links, and the folder browser.', '从智能体的文件夹里打开它们提到的文件：消息下的图片、文件标签和链接，以及文件夹浏览。'),
@@ -40,13 +34,6 @@ const BUILTIN_TEXT = (): Record<string, string> => ({
   'hearthcade-publishing': t('How to get a game ready for the store: guidance the agents get when they start, a release checklist for the board, and slash commands to check before publishing and to deploy a preview.', '如何让游戏准备好上架：智能体启动时收到的发布指引、可放到看板上的发布验收清单，以及“发布前检查”和“部署预览”两个斜杠命令。'),
   'hearthcade-themes': t('Extra colour themes for the workbench, each with day and night colours. They change colours only, and the one you pick follows your account; the default look stays as it is.', '工作台的额外配色，每套都有白天和夜间两种颜色。只改颜色，选中的配色跟随账户；默认外观保持不变。'),
 });
-function downloadManifest(id: string) {
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([JSON.stringify(BUILTIN_FILES[id], null, 2) + '\n'], { type: 'application/json' }));
-  a.download = 'hearthcade-plugin.json';
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-}
 
 /** Each permission as the one sentence the creator reads before installing. */
 export const PERMISSION_TEXT = (): Record<Permission, string> => ({
@@ -230,16 +217,13 @@ export function PluginManager({ place, folder, b }: { place: string | null; fold
   const [detail, setDetail] = useState<string | null>(null), [shut, setShut] = useState<Set<string>>(() => new Set());
   const [busy, setBusy] = useState('');
 
-  const flip = async (plugin: string, where: string | null, on: boolean) => {
+  const flip = async (plugin: string, where: string | null, on: boolean | null) => {
     setBusy(`${plugin}|${where}`);
     try { await switchPlugin(plugin, null, where, on, null); } catch (e: any) { toast(e.message, true); } finally { setBusy(''); }
   };
-  /** The row's switch: on is on here (the account, and this folder if it was off here); off is off for the account. */
-  const toggle = async (p: Plugin, on: boolean) => {
-    if (!on) return flip(p.id, null, false);
-    if (!isOn(switches, p.id, null, null)) await flip(p.id, null, true);
-    if (place && !isOn(switches, p.id, null, place)) await flip(p.id, place, true);
-  };
+  /** The row's switch is the account's: plugins belong to the account, on or off everywhere. A folder of its own is set
+   *  in the plugin's detail (sanchai, 2026-12-07). */
+  const toggle = (p: Plugin, on: boolean) => flip(p.id, null, on);
 
   const prop = detail?.startsWith('prop:') ? proposals.find((x) => x.id === detail.slice(5)) : undefined;
   if (prop) return <div className="wb-plg"><BackLine onBack={() => setDetail(null)} /><ProposalCard p={prop} /></div>;
@@ -248,7 +232,9 @@ export function PluginManager({ place, folder, b }: { place: string | null; fold
 
   const match = (p: Plugin) => !q.trim() || `${p.name} ${p.id} ${p.description} ${summaryOf(p)}`.toLowerCase().includes(q.trim().toLowerCase());
   const waiting = proposals.filter((p) => (p.status === 'pending' || p.status === 'installing') && (!place || p.place === place) && (!q.trim() || p.plugin.name.toLowerCase().includes(q.trim().toLowerCase())));
-  const shown = plugins.filter(match), on = shown.filter((p) => isOn(switches, p.id, null, place)), off = shown.filter((p) => !isOn(switches, p.id, null, place));
+  // grouped by the account's switch; a folder set apart says so on its row
+  const shown = plugins.filter(match), on = shown.filter((p) => p.source === 'dev' || isOn(switches, p.id, null, null)), off = shown.filter((p) => p.source !== 'dev' && !isOn(switches, p.id, null, null));
+  const apart = (p: Plugin) => p.source !== 'dev' && !!place && isOn(switches, p.id, null, place) !== isOn(switches, p.id, null, null);
   const group = (id: string, title: string, n: number, body: ReactNode) => n > 0 && (
     <section key={id} className="wb-plg-sec">
       <button type="button" className="wb-plg-sec-h" aria-expanded={!shut.has(id)} onClick={() => setShut((s) => { const x = new Set(s); if (x.has(id)) x.delete(id); else x.add(id); return x; })}>
@@ -260,15 +246,10 @@ export function PluginManager({ place, folder, b }: { place: string | null; fold
   const row = (p: Plugin, isOnHere: boolean) => (
     <div key={p.id} className={`wb-plg-row${isOnHere ? '' : ' off'}`}>
       <button type="button" className="wb-plg-row-main" onClick={() => setDetail(p.id)} title={summaryOf(p) || undefined}>
-        <span className="wb-plg-row-t"><b className="clip">{p.name}</b>{p.version && <span className="wb-plg-ver">v{p.version}</span>}<SourceBadge p={p} /></span>
+        <span className="wb-plg-row-t"><b className="clip">{p.name}</b>{p.version && <span className="wb-plg-ver">v{p.version}</span>}<SourceBadge p={p} />{apart(p) && <Badge tone="neutral" dot={false}>{isOn(switches, p.id, null, place) ? t('On in {folder}', '在 {folder} 中开启', { folder }) : t('Off in {folder}', '在 {folder} 中关闭', { folder })}</Badge>}</span>
         <span className="wb-plg-row-s clip">{descOf(p) || summaryOf(p)}</span>
       </button>
       {p.source !== 'dev' && <Switch checked={isOnHere} disabled={busy.startsWith(p.id + '|')} onChange={(e) => void toggle(p, e.target.checked)} aria-label={t('{name} on', '启用 {name}', { name: p.name })} />}
-      {place && p.source !== 'dev' && <RowMenu icon label={t('More for {name}', '{name} 的更多操作', { name: p.name })} className="wb-plg-more" actions={[
-        isOn(switches, p.id, null, place) ? { label: t('Turn off in {folder} only', '仅在 {folder} 中禁用', { folder }), onClick: () => void flip(p.id, place, false) }
-          : isOn(switches, p.id, null, null) && { label: t('Turn back on in {folder}', '在 {folder} 中重新启用', { folder }), onClick: () => void flip(p.id, place, true) },
-        { label: t('Details', '详情'), onClick: () => setDetail(p.id) },
-      ]} />}
     </div>
   );
 
@@ -292,7 +273,7 @@ export function PluginManager({ place, folder, b }: { place: string | null; fold
         {group('on', t('On', '已启用'), on.length, on.map((p) => row(p, true)))}
         {group('off', t('Off', '已禁用'), off.length, off.map((p) => row(p, false)))}
         {known && !shown.length && !waiting.length && <p className="dim fs-sm wb-plg-empty">{q.trim() ? t('No plugin matches.', '没有匹配的插件。') : t('No plugins yet.', '还没有插件。')}</p>}
-        {place && <p className="dim fs-xs wb-plg-foot">{t('A switch turns a plugin on or off for your whole account. To turn one off in {folder} only, use its … menu.', '开关作用于整个账户。只想在 {folder} 中禁用，请用行尾的 … 菜单。', { folder })}</p>}
+        <p className="dim fs-xs wb-plg-foot">{t('Plugins belong to your account: a switch turns one on or off everywhere. To set one folder apart, open the plugin.', '插件属于账户：开关对所有地方生效。要让某个文件夹单独开启或关闭，请打开插件详情。')}</p>
       </>}
     </div>
   );
@@ -375,12 +356,14 @@ function ExtStatus({ x }: { x?: ExtensionInfo }) {
   return <span className="wb-plg-li-s good" title={what || undefined}>{t('Running', '运行中')}</span>;
 }
 /** One plugin, read-only: what it brings and where each shows ("Features"), and what it may do ("Permissions"). */
-function PluginDetail({ p, place, folder, b, busy, onBack, onToggle, onFolder }: { p: Plugin; place: string | null; folder: string; b?: BridgeState; busy: string; onBack: () => void; onToggle: (on: boolean) => void; onFolder: (on: boolean) => void }) {
+function PluginDetail({ p, place, folder, b, busy, onBack, onToggle, onFolder }: { p: Plugin; place: string | null; folder: string; b?: BridgeState; busy: string; onBack: () => void; onToggle: (on: boolean) => void; onFolder: (on: boolean | null) => void }) {
   const { toast } = useApp();
   const { switches, bundles } = usePlugins(), kept = bundles.find((x) => x.plugin === p.id);
   const [tab, setTab] = useState<'features' | 'permissions'>('features'), [del, setDel] = useState(false), [removing, setRemoving] = useState(false);
   const rows = rowsOf(p), kinds = [...new Set(rows.map((r) => r.kind))], where = WHERE();
   const here = isOn(switches, p.id, null, place), acct = isOn(switches, p.id, null, null);
+  // this folder's own switch, if it has one (null: it follows the account)
+  const folderSet = place ? (switches.find((x) => x.plugin === p.id && x.entry === null && x.place === place && !x.member)?.on ?? null) : null;
   const host = b?.info.host || t('this computer', '这台电脑');
   const confirmed = (entry: string) => !!b?.info.plugins?.some((x) => x.id === p.id && x.entries.includes(entry));
   const desc = descOf(p);
@@ -406,14 +389,20 @@ function PluginDetail({ p, place, folder, b, busy, onBack, onToggle, onFolder }:
           <span className="wb-plg-row-t"><b className="clip">{p.name}</b><SourceBadge p={p} /></span>
           <span className="wb-plg-row-s">{[p.author, p.version && 'v' + p.version, p.source === 'agent' && p.by ? t('written by {who}', '由 {who} 编写', { who: p.by }) : ''].filter(Boolean).join(' · ')}</span>
         </div>
-        {p.source !== 'dev' && <Switch checked={here} disabled={busy.startsWith(p.id + '|')} onChange={(e) => onToggle(e.target.checked)} aria-label={t('{name} on', '启用 {name}', { name: p.name })} />}
+        {p.source !== 'dev' && <Switch checked={acct} disabled={busy.startsWith(p.id + '|')} onChange={(e) => onToggle(e.target.checked)} aria-label={t('{name} on for your account', '在账户中启用 {name}', { name: p.name })} title={t('For your whole account', '对整个账户生效')} />}
         {p.source !== 'dev' && <RowMenu icon label={t('More for {name}', '{name} 的更多操作', { name: p.name })} className="wb-plg-more" actions={[
-          !!place && (here ? { label: t('Turn off in {folder} only', '仅在 {folder} 中禁用', { folder }), onClick: () => onFolder(false) } : acct && { label: t('Turn back on in {folder}', '在 {folder} 中重新启用', { folder }), onClick: () => onFolder(true) }),
-          p.source === 'builtin' && !!BUILTIN_FILES[p.id] && { label: t('Download the manifest', '下载清单'), onClick: () => downloadManifest(p.id) },
           (p.source === 'web' || p.source === 'agent' || (p.source === 'local' && !!kept)) && { label: t('Uninstall', '卸载'), danger: true, onClick: () => setDel(true) },
         ]} />}
       </div>
       {desc && <p className="wb-plg-desc">{desc}</p>}
+      {/* the account's switch is above; one folder may be set apart from it, or follow it again */}
+      {place && p.source !== 'dev' && (
+        <div className="surface-sub row s wb-plg-scope">
+          <span className="grow fs-sm">{t('In {folder}', '在 {folder} 中', { folder })} <span className="dim">· {here ? t('on', '已开启') : t('off', '已关闭')}</span></span>
+          <Segmented value={folderSet === null ? 'follow' : folderSet ? 'on' : 'off'} onChange={(v) => onFolder(v === 'follow' ? null : v === 'on')} label={t('{name} in {folder}', '{name} 在 {folder} 中', { name: p.name, folder })}
+            options={[['follow', acct ? t('As the account (on)', '跟随账户（开）') : t('As the account (off)', '跟随账户（关）')], ['on', t('On', '开启')], ['off', t('Off', '关闭')]]} />
+        </div>
+      )}
       {p.source === 'dev' && b && (
         <Notice tone="info" title={t('Only in {folder} for now', '目前只在 {folder} 中可用', { folder })}>
           <div className="stack s">

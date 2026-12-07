@@ -150,7 +150,7 @@ export const templateEntry = (id: string) => id.replace(/^tp-[^.]+\./, '');
  * installed; a switch turns it, or one entry, off or back on. The narrower switch wins: an entry's over its plugin's, a
  * member's over its folder's, a folder's over the account's.
  */
-export interface Switch { plugin: string; entry: string | null; place: string | null; member?: string | null; on: boolean }
+export interface Switch { plugin: string; entry: string | null; place: string | null; member?: string | null; on: boolean; /** In a request only: take this switch away (the folder follows the account again); never kept. */ follow?: true }
 export const MAX_SWITCHES = 400;
 const ENTRY_KEY = /^(?:briefing|layout|(?:roles|teamTemplates|boardTemplates|limitPresets|commands|mcpServers|agents|hooks|cards|themes|views) [a-z0-9][a-z0-9_-]{0,39})$/;
 export function cleanSwitch(raw: unknown): Switch | null {
@@ -161,8 +161,10 @@ export function cleanSwitch(raw: unknown): Switch | null {
   if (entry === undefined) return null;
   const place = raw.place === null || raw.place === undefined || raw.place === '' ? null : typeof raw.place === 'string' && raw.place.length <= 400 ? raw.place : undefined;
   const member = raw.member === null || raw.member === undefined || raw.member === '' ? null : typeof raw.member === 'string' && raw.member.length <= 80 && place ? raw.member : undefined;
-  if (place === undefined || member === undefined || typeof raw.on !== 'boolean') return null;
-  return { plugin, entry, place, ...(member ? { member } : {}), on: raw.on };
+  // on: null for a folder (or member) takes its switch away: it follows the account again
+  const follow = raw.on === null && place !== null;
+  if (place === undefined || member === undefined || (!follow && typeof raw.on !== 'boolean')) return null;
+  return { plugin, entry, place, ...(member ? { member } : {}), on: follow ? false : raw.on as boolean, ...(follow ? { follow: true as const } : {}) };
 }
 const same = (a: Switch, plugin: string, entry: string | null, place: string | null, member: string | null) => a.plugin === plugin && a.entry === entry && a.place === place && (a.member ?? null) === member;
 /** Whether a plugin, or one of its entries, is on in a place (null: the account as a whole), for one member or all. */
@@ -180,6 +182,7 @@ export function isOn(switches: Switch[], plugin: string, entry: string | null, p
  *  changed; a folder's or member's switch is kept as set, so turning the account off later does not turn it off. */
 export function setSwitch(switches: Switch[], s: Switch): Switch[] {
   const out = switches.filter((x) => !same(x, s.plugin, s.entry, s.place, s.member ?? null));
+  if (s.follow) return out;
   if (s.place !== null || isOn(out, s.plugin, s.entry, null) !== s.on) out.push(s);
   return out;
 }

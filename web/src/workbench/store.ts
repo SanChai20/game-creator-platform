@@ -597,7 +597,8 @@ export const uninstallPlugin = (plugin: string) => pluginCall<unknown>('uninstal
 /** The creator's answer to a plugin an agent proposed: install (leaving out some entries) or turn it down. */
 export const decideProposal = (id: string, decision: 'approve' | 'reject', drop: string[], comment: string) => pluginCall<unknown>('proposal', { id, decision, drop, comment });
 /** One switch: a plugin (entry null) or one of its entries, for the account (place null) or a folder. */
-export const switchPlugin = (plugin: string, entry: string | null, place: string | null, on: boolean, member: string | null = null) => pluginCall<unknown>('switch', { plugin, entry, place, on, ...(member ? { member } : {}) });
+/** on: null takes a folder's switch away, so the folder follows the account again. */
+export const switchPlugin = (plugin: string, entry: string | null, place: string | null, on: boolean | null, member: string | null = null) => pluginCall<unknown>('switch', { plugin, entry, place, on, ...(member ? { member } : {}) });
 /** The theme in use, for the account (every computer and browser). */
 export const setAccountTheme = (theme: string) => pluginCall<unknown>('prefs', { theme });
 /** Whether one of the workbench's own features (an official plugin's) is on in a folder. */
