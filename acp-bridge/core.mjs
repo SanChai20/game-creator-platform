@@ -16,7 +16,8 @@
 //                   { type: 'answer', key, optionId | null }   the answer to a permission request (null: cancelled)
 //                   { type: 'restart' }                        start the agent again (after it exited)
 //                   { type: 'mcp', id, op, … }                 the creator's own MCP servers for this agent (mcp.mjs):
-//                                                              list | save | remove | toggle
+//                                                              list | save | remove | toggle | oauth_start |
+//                                                              oauth_finish | oauth_signout
 //   bridge → views  { type: 'state', … }                       agent, capabilities, sessions, open requests
 //                   { type: 'rpc_result', id, result | error } sent only to the view that asked
 //                   { type: 'mcp_result', id, ok, error? } to the view that asked, and { type: 'mcp', mcpServers } to all
@@ -597,9 +598,20 @@ export class BridgeCore {
   mcpView() { try { return this.userMcp.view(this.init?.agentCapabilities); } catch (e) { return { file: this.userMcp.file, agent: this.userMcp.key, servers: [], can: {}, problems: [String(e?.message || e).slice(0, 200)] }; } }
   /** A page lists them, or changes them: the change is kept in the file and every page hears the new list. Sessions get
    *  their servers when they are made or opened again, so a change reaches the next session. */
-  mcpOp(m, from) {
-    const reply = (ok, error) => this.send({ type: 'mcp_result', to: from, id: m.id ?? null, ok, ...(error ? { error } : {}) });
+  async mcpOp(m, from) {
+    const reply = (ok, error, more) => this.send({ type: 'mcp_result', to: from, id: m.id ?? null, ok, ...(error ? { error } : {}), ...(more || {}) });
     if (!this.userMcp) return reply(false, 'This agent takes no MCP servers from the workbench.');
+    // signing in to a server that asks for OAuth (oauth.mjs): the bridge starts it and answers with the address to
+    // open; the page brings back the code the browser returned with
+    if (m.op === 'oauth_start' || m.op === 'oauth_finish' || m.op === 'oauth_signout') {
+      try {
+        if (m.op === 'oauth_start') { const s = this.userMcp.oauthServer(String(m.name || '')); const r = await this.userMcp.auth.start(s.url, s.clientId); return reply(true, null, { url: r.url, state: r.state }); }
+        if (m.op === 'oauth_finish') { if (!this.userMcp.auth) throw Object.assign(new Error('This workbench cannot sign in to servers.'), { mcp: true }); await this.userMcp.auth.finish(String(m.state || ''), m.code); }
+        else this.userMcp.auth.signOut(this.userMcp.oauthServer(String(m.name || '')).url);
+      } catch (e) { return reply(false, e?.mcp ? e.message : `The sign-in did not work (${String(e?.cause?.code || e?.message || e).slice(0, 160)}).`); }
+      this.send({ type: 'mcp', mcpServers: this.mcpView() });
+      return reply(true);
+    }
     if (m.op !== 'list') {
       try { this.userMcp.apply(m); }
       catch (e) { return reply(false, e?.mcp ? e.message : `The MCP servers could not be saved on this computer (${String(e?.code || e?.message || e).slice(0, 120)}).`); }

@@ -5133,5 +5133,18 @@
   "Stop the rest": "停止剩餘啟動",
   "Fold": "收起",
   "Needs your OK": "待你確認",
-  "The lead can recruit its own team. Tell it what you want to build (or press Recruit members beside the message box) and it proposes members from the agents on your computer, each with a name, a role and the folders it may write to. Nothing starts until you untick the ones you do not want and press Recruit on the card; adding agents yourself works as before.": "主導可以自己招募團隊。告訴它你想做什麼（或點輸入框旁的「招募成員」），它會從你電腦上可用的智慧體中提出成員方案，每個成員帶有名字、角色和可寫入的資料夾。在你取消不想要的成員並點卡片上的「招募」之前，什麼都不會啟動；自己新增智慧體的方式照舊可用。"
+  "The lead can recruit its own team. Tell it what you want to build (or press Recruit members beside the message box) and it proposes members from the agents on your computer, each with a name, a role and the folders it may write to. Nothing starts until you untick the ones you do not want and press Recruit on the card; adding agents yourself works as before.": "主導可以自己招募團隊。告訴它你想做什麼（或點輸入框旁的「招募成員」），它會從你電腦上可用的智慧體中提出成員方案，每個成員帶有名字、角色和可寫入的資料夾。在你取消不想要的成員並點卡片上的「招募」之前，什麼都不會啟動；自己新增智慧體的方式照舊可用。",
+  "The sign-in was not completed: {why}": "登入未完成：{why}",
+  "no code came back": "沒有傳回授權碼",
+  "The sign-in could not be finished. Start it again.": "登入未能完成，請重新開始。",
+  "Signed in. The agent gets this server in the next session you start.": "已登入。智慧體會在你下次建立的新工作階段中用上這個伺服器。",
+  "The server sent no sign-in address.": "伺服器沒有傳回登入位址。",
+  "Signed in": "已登入",
+  "Not signed in": "未登入",
+  "Signing in needs a newer workbench on that computer: run the start command there again.": "登入需要那台電腦上較新版本的工作台：請在那裡重新執行啟動指令。",
+  "{agent} gets it once you have signed in.": "登入後 {agent} 才能用上它。",
+  "How it signs in": "登入方式",
+  "Key or none": "金鑰或無需登入",
+  "OAuth (sign in in the browser)": "OAuth（在瀏覽器中登入）",
+  "After saving, press Sign in. The sign-in is kept on that computer, and the agent reaches the server through it.": "儲存後點「登入」。登入資訊只儲存在那台電腦上，智慧體透過它存取伺服器。"
 }

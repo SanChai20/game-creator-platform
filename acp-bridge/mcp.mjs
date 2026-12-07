@@ -9,7 +9,8 @@
 //   { "mcpServers": {
 //       "github":  { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"], "env": { "GITHUB_TOKEN": "…" } },
 //       "linear":  { "url": "https://mcp.linear.app/mcp", "headers": { "Authorization": "Bearer …" }, "agents": ["claude-acp"] },
-//       "old":     { "type": "sse", "url": "https://example.com/sse", "enabled": false } } }
+//       "old":     { "type": "sse", "url": "https://example.com/sse", "enabled": false },
+//       "notion":  { "url": "https://mcp.notion.com/mcp", "auth": "oauth" } } }
 //
 // The shape is the one Claude Code, Cursor and Zed read, with two more keys: "agents" (the agents that get the server;
 // left out: every agent) and "except" (agents that do not, when it is for every agent). An agent is named by its id in
@@ -18,6 +19,8 @@
 // What a workbench page may do (BridgeCore.mcpOp): add, change and remove the servers reached by an address, and choose
 // which agent uses which server. A server that is a command is written in the file by hand, on this computer: a page
 // never makes this computer run a command of its choosing (the same rule as for the agents themselves). A page never
+// A server with "auth": "oauth" is signed in to by the bridge (oauth.mjs), from the page; the agent then reaches it
+// through this computer's local server, which adds the token. A page never
 // gets a secret back either: it sees the names of a server's headers, never their values or a command's environment.
 import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -73,7 +76,8 @@ function parse(name, x) {
   if (bad) return { problem: `"${name}": ${typeof x.url === 'string' ? bad : 'it needs a "command" or a "url".'}` };
   const headers = headersOf(x.headers);
   if (!headers) return { problem: `"${name}": its headers cannot be used.` };
-  return { server: { name, kind: x.type === 'sse' ? 'sse' : 'http', url: x.url.trim(), headers, ...who } };
+  const oauth = x.auth === 'oauth';
+  return { server: { name, kind: x.type === 'sse' && !oauth ? 'sse' : 'http', url: x.url.trim(), headers: oauth ? [] : headers, ...(oauth ? { auth: 'oauth', clientId: typeof x.oauth?.client_id === 'string' ? x.oauth.client_id : null } : {}), ...who } };
 }
 
 const uses = (s, key) => s.enabled && (s.agents ? s.agents.includes(key) : !s.except.includes(key));
@@ -83,6 +87,8 @@ export class McpConfig {
   constructor(o = {}) {
     this.file = o.file || mcpFile();
     this.key = o.agentKey || 'agent';
+    this.auth = o.auth || null;      // McpAuth (oauth.mjs): the sign-ins of the servers with "auth": "oauth"
+    this.local = o.local || null;    // (name) => { http, headers, stdio }: how an agent reaches such a server here (local.mjs)
   }
 
   /** { raw, servers, problems }: raw is the file as written (kept whole when it is written back), null when unreadable. */
@@ -102,13 +108,18 @@ export class McpConfig {
   }
 
   /** Whether this agent can use a server: every agent starts a command; an address needs the agent to say so. */
-  static usable(s, caps) { return s.kind === 'stdio' || !!caps?.mcpCapabilities?.[s.kind]; }
+  usable(s, caps) { return s.kind === 'stdio' || (s.auth === 'oauth' ? !!(this.auth && this.local) : !!caps?.mcpCapabilities?.[s.kind]); }
+  signedIn(s) { try { return !!this.auth?.signedIn(s.url); } catch { return false; } }
 
   /** The servers of this agent's sessions, as ACP's `mcpServers` takes them. */
   forAgent(caps) {
-    return this.read().servers.filter((s) => uses(s, this.key) && McpConfig.usable(s, caps)).map((s) => (s.kind === 'stdio'
-      ? { name: s.name, command: s.command, args: s.args, env: s.env }
-      : { type: s.kind, name: s.name, url: s.url, headers: s.headers }));
+    return this.read().servers.filter((s) => uses(s, this.key) && this.usable(s, caps) && (s.auth !== 'oauth' || this.signedIn(s))).map((s) => {
+      if (s.kind === 'stdio') return { name: s.name, command: s.command, args: s.args, env: s.env };
+      if (s.auth !== 'oauth') return { type: s.kind, name: s.name, url: s.url, headers: s.headers };
+      // signed in to here: the agent calls this computer, over HTTP when it can, else through the stdio helper
+      const m = this.local(s.name);
+      return caps?.mcpCapabilities?.http ? { type: 'http', name: s.name, url: m.http, headers: m.headers || [] } : { name: s.name, command: m.stdio.command, args: m.stdio.args, env: m.stdio.env || [] };
+    });
   }
 
   /** What a page sees: no header value, no environment, and of a command only its first words. */
@@ -117,9 +128,9 @@ export class McpConfig {
     return {
       file: this.file, agent: this.key, problems, can: { http: !!caps?.mcpCapabilities?.http, sse: !!caps?.mcpCapabilities?.sse },
       servers: servers.map((s) => ({
-        name: s.name, kind: s.kind, on: uses(s, this.key), all: !s.agents, enabled: s.enabled, usable: McpConfig.usable(s, caps),
+        name: s.name, kind: s.kind, on: uses(s, this.key), all: !s.agents, enabled: s.enabled, usable: this.usable(s, caps),
         ...(s.kind === 'stdio' ? { command: [s.command.split(/[\\/]/).pop(), ...s.args.filter((a) => !/^-/.test(a)).slice(0, 1)].join(' ').slice(0, 120) }
-          : { url: s.url, headers: s.headers.map((h) => h.name) }),
+          : { url: s.url, headers: s.headers.map((h) => h.name), ...(s.auth === 'oauth' ? { auth: 'oauth', signedIn: this.signedIn(s) } : {}) }),
       })),
     };
   }
@@ -129,6 +140,14 @@ export class McpConfig {
     const tmp = this.file + '.' + process.pid + '.' + Math.random().toString(36).slice(2, 8) + '.tmp';
     writeFileSync(tmp, JSON.stringify(raw, null, 2) + '\n', { mode: 0o600 });
     renameSync(tmp, this.file);
+  }
+
+  /** The server a page names for a sign-in: one of the file's, with "auth": "oauth". */
+  oauthServer(name) {
+    const s = this.read().servers.find((x) => x.name === name);
+    if (!s || s.auth !== 'oauth') throw fail('That server does not sign in with OAuth.');
+    if (!this.auth) throw fail('This workbench cannot sign in to servers.');
+    return s;
   }
 
   /**
@@ -154,7 +173,9 @@ export class McpConfig {
       const s = find(String(m.name || ''));
       if (!s) return;
       if (s.kind === 'stdio') throw fail(`"${s.name}" is a command of this computer: remove it in ${this.file}.`);
-      delete list[s.name]; this.write(raw); return;
+      delete list[s.name]; this.write(raw);
+      if (s.auth === 'oauth' && !servers.some((o) => o !== s && o.url === s.url)) try { this.auth?.signOut(s.url); } catch { /* nothing kept */ }
+      return;
     }
     if (m.op !== 'save') throw fail('Unknown change.');
     const x = m.server && typeof m.server === 'object' ? m.server : {};
@@ -168,19 +189,21 @@ export class McpConfig {
     if (!old && Object.keys(list).length >= MAX_SERVERS) throw fail(`Up to ${MAX_SERVERS} servers.`);
     const bad = checkUrl(x.url);
     if (bad) throw fail(bad);
+    const oauth = x.auth === 'oauth';
     // a header the page left blank keeps the value it had: the page never held it
     const given = Array.isArray(x.headers) ? x.headers.filter((h) => h && typeof h.name === 'string' && h.name.trim()) : [];
     const pairs = given.map((h) => {
       const n = h.name.trim(), kept = old?.headers.find((o) => o.name.toLowerCase() === n.toLowerCase());
       return { name: n, value: typeof h.value === 'string' && h.value !== '' ? h.value : kept ? kept.value : null };
     });
-    if (pairs.some((h) => h.value === null)) throw fail('Every header needs a value.');
+    if (!oauth && pairs.some((h) => h.value === null)) throw fail('Every header needs a value.');
     if (new Set(pairs.map((h) => h.name.toLowerCase())).size !== pairs.length) throw fail('Two headers have the same name.');
-    const headers = headersOf(pairs);
+    const headers = oauth ? [] : headersOf(pairs);
     if (!headers) throw fail(`A header's name or value cannot be used (${MAX_HEADERS} headers at most, one line each).`);
     const e = old ? { ...list[was] } : {};
     delete e.command; delete e.args; delete e.env;
-    e.type = x.type === 'sse' ? 'sse' : 'http'; e.url = String(x.url).trim();
+    e.type = x.type === 'sse' && !oauth ? 'sse' : 'http'; e.url = String(x.url).trim();
+    if (oauth) e.auth = 'oauth'; else { delete e.auth; delete e.oauth; }
     if (headers.length) e.headers = Object.fromEntries(headers.map((h) => [h.name, h.value])); else delete e.headers;
     if (x.scope === 'all') { delete e.agents; delete e.except; delete e.enabled; delete e.disabled; }
     else if (!old || !old.agents || !old.enabled) { e.agents = [this.key]; delete e.except; delete e.enabled; delete e.disabled; }

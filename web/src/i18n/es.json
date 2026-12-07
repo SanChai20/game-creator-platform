@@ -5111,5 +5111,18 @@
   "Stop the rest": "Detener el resto",
   "Fold": "Plegar",
   "Needs your OK": "Espera tu visto bueno",
-  "The lead can recruit its own team. Tell it what you want to build (or press Recruit members beside the message box) and it proposes members from the agents on your computer, each with a name, a role and the folders it may write to. Nothing starts until you untick the ones you do not want and press Recruit on the card; adding agents yourself works as before.": "El líder puede reclutar su propio equipo. Dile qué quieres crear (o pulsa Reclutar miembros junto al cuadro de mensaje) y propondrá miembros entre los agentes de tu ordenador, cada uno con un nombre, un rol y las carpetas en las que puede escribir. No empieza nada hasta que desmarques los que no quieras y pulses Reclutar en la tarjeta; añadir agentes tú mismo funciona como antes."
+  "The lead can recruit its own team. Tell it what you want to build (or press Recruit members beside the message box) and it proposes members from the agents on your computer, each with a name, a role and the folders it may write to. Nothing starts until you untick the ones you do not want and press Recruit on the card; adding agents yourself works as before.": "El líder puede reclutar su propio equipo. Dile qué quieres crear (o pulsa Reclutar miembros junto al cuadro de mensaje) y propondrá miembros entre los agentes de tu ordenador, cada uno con un nombre, un rol y las carpetas en las que puede escribir. No empieza nada hasta que desmarques los que no quieras y pulses Reclutar en la tarjeta; añadir agentes tú mismo funciona como antes.",
+  "The sign-in was not completed: {why}": "El inicio de sesión no se completó: {why}",
+  "no code came back": "no se devolvió ningún código",
+  "The sign-in could not be finished. Start it again.": "No se pudo completar el inicio de sesión. Empiézalo de nuevo.",
+  "Signed in. The agent gets this server in the next session you start.": "Sesión iniciada. El agente tendrá este servidor en la próxima sesión que inicies.",
+  "The server sent no sign-in address.": "El servidor no envió ninguna dirección de inicio de sesión.",
+  "Signed in": "Sesión iniciada",
+  "Not signed in": "Sin iniciar sesión",
+  "Signing in needs a newer workbench on that computer: run the start command there again.": "Iniciar sesión necesita un banco de trabajo más reciente en ese ordenador: ejecuta allí de nuevo el comando de inicio.",
+  "{agent} gets it once you have signed in.": "{agent} lo tendrá cuando hayas iniciado sesión.",
+  "How it signs in": "Cómo inicia sesión",
+  "Key or none": "Clave o ninguna",
+  "OAuth (sign in in the browser)": "OAuth (inicia sesión en el navegador)",
+  "After saving, press Sign in. The sign-in is kept on that computer, and the agent reaches the server through it.": "Después de guardar, pulsa Iniciar sesión. La sesión se guarda en ese ordenador y el agente llega al servidor a través de él."
 }

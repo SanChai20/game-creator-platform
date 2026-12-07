@@ -27,6 +27,7 @@ import { MCP_TOKEN_ENV, MCP_URL_ENV, localMcp, newLocalToken, startLocalServer }
 import { findAgent, installBinary, launchPlan, loadRegistry } from '../registry.mjs';
 import { answerReadFile } from '../files.mjs';
 import { McpConfig, mcpAgentKey } from '../mcp.mjs';
+import { McpAuth } from '../oauth.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PKG = JSON.parse(readFileSync(join(HERE, '..', 'package.json'), 'utf8'));
@@ -208,6 +209,12 @@ const fresher = () => (refreshing ||= refreshToken().finally(() => { refreshing 
 async function handleLocal(req, res) {
   const path = (req.url || '').split('?')[0];
   if (path === '/team') { await teamServer(req, res); return; }
+  // one of the creator's own servers that signs in with OAuth: passed on with its token (oauth.mjs)
+  if (path.startsWith('/u/')) {
+    let s = null; try { s = userMcp.oauthServer(decodeURIComponent(path.slice(3))); } catch { /* not one */ }
+    if (!s) { res.writeHead(404).end(); return; }
+    await userMcp.auth.proxy(req, res, s.url, s.name); return;
+  }
   if (path !== '/mcp' || !mcpState) { res.writeHead(404).end(); return; }
   // a bounded body (files go by upload URLs)
   const chunks = []; let size = 0;
@@ -265,12 +272,18 @@ function sendMeta() {
   // site still lists here is one that ended without saying so (killed, or the computer restarted): it is let go
   try { ws.send(JSON.stringify({ type: 'meta', meta: starter ? { host, cwd, os: platform(), version: PKG.version, startedAt, launch: true, starter: true, takeover: true } : { agent: agent.name, agentId: agent.id, host, cwd, os: platform(), version: PKG.version, startedAt, launch: !child, child, team: true, ready: metaReady, ...(instance > 1 ? { instance } : {}), ...(child ? { takeover: true } : {}) } })); } catch { /* reconnecting */ }
 }
+// the creator's own MCP servers (~/.hearthcade/mcp.json); a second run of an agent shares the first one's. Those that
+// sign in with OAuth are reached through the local server, and the browser comes back to the workbench page
+const userMcp = starter ? null : new McpConfig({
+  agentKey: mcpAgentKey(customCmd ? agent : { id: agent.id }), ...(process.env.HEARTHCADE_MCP_FILE ? { file: process.env.HEARTHCADE_MCP_FILE } : {}),
+  auth: new McpAuth({ redirect: S.workbench, userAgent: UA, ...(process.env.HEARTHCADE_MCP_FILE ? { file: process.env.HEARTHCADE_MCP_FILE.replace(/\.json$/, '') + '-auth.json' } : {}) }),
+  local: (name) => localMcp(`${local}/u/${encodeURIComponent(name)}`, localToken, fileURLToPath(import.meta.url)),
+});
 if (!starter) core = new BridgeCore({
   agent, cwd, systemPrompt: S.system_prompt || '', readOnlyTools: Array.isArray(S.read_only_tools) ? S.read_only_tools.filter((n) => /^[\w-]{1,64}$/.test(n)) : [],
   mcp: proxyUrl ? localMcp(proxyUrl, localToken, fileURLToPath(import.meta.url)) : null,
   teamMcp: localMcp(teamUrl, localToken, fileURLToPath(import.meta.url)),
-  // the creator's own MCP servers (~/.hearthcade/mcp.json); a second run of an agent shares the first one's
-  userMcp: new McpConfig({ agentKey: mcpAgentKey(customCmd ? agent : { id: agent.id }), ...(process.env.HEARTHCADE_MCP_FILE ? { file: process.env.HEARTHCADE_MCP_FILE } : {}) }),
+  userMcp,
   clientInfo: { name: 'hearthcade-workbench', title: 'HearthCade Workbench', version: PKG.version },
   store, storeKey: agent.id === 'custom' ? 'custom-' + agent.name : `${agent.id}#${instance}`,
   send: sendWs,
