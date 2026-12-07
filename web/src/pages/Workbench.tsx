@@ -1468,9 +1468,10 @@ function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onS
       <header className="wb-top wb-head">
         {/* each panel's toggle lives in its own header; a closed panel's comes back here, at its edge */}
 
-        <div className="grow stack s">
-          <span className="row s wb-title-row"><b className="clip">{title}</b>{devOn && <span title={t('Temporary plugins: the plugins in .hearthcade/plugins run here as they are, in this folder only. Turn it off in Plugins.', '临时插件：.hearthcade/plugins 里的插件在这里按原样运行，只在本文件夹生效。可在“插件”中关闭。')}><Badge tone="warn" dot={false}>{t('Temporary plugins', '临时插件')}</Badge></span>}</span>
-          <small className="dim clip">{tm?.role === 'lead' ? `${t('Leads the team', '团队主导')} · ` : tm?.role === 'member' ? `${t('Works for {lead}', '为 {lead} 工作', { lead: memberName(tm.lead) })} · ` : ''}{tm?.me.name ? `${tm.me.name} · ` : ''}{agentTitle(b)}{b.init?.agentInfo?.version ? ` ${b.init.agentInfo.version}` : ''} · <span className="mono">{b.info.cwd || b.cwd}</span></small>
+        {/* one row: the session's title, then who works here and in which folder (the whole path on hover) */}
+        <div className="grow row s wb-title-row">
+          <b className="clip wb-title">{title}</b>{devOn && <span title={t('Temporary plugins: the plugins in .hearthcade/plugins run here as they are, in this folder only. Turn it off in Plugins.', '临时插件：.hearthcade/plugins 里的插件在这里按原样运行，只在本文件夹生效。可在“插件”中关闭。')}><Badge tone="warn" dot={false}>{t('Temporary plugins', '临时插件')}</Badge></span>}
+          <small className="dim clip wb-title-sub" title={`${agentTitle(b)}${b.init?.agentInfo?.version ? ` ${b.init.agentInfo.version}` : ''} · ${b.info.cwd || b.cwd}`}>{tm?.role === 'lead' ? `${t('Leads the team', '团队主导')} · ` : tm?.role === 'member' ? `${t('Works for {lead}', '为 {lead} 工作', { lead: memberName(tm.lead) })} · ` : ''}{tm?.me.name ? `${tm.me.name} · ` : ''}{agentTitle(b)} · {base(b.info.cwd || b.cwd || '')}</small>
         </div>
         <div className="wb-prefs wb-top-prefs"><LangPicker short portal /><ThemeSwitch /></div>
         {onPreview && <button className={`wb-tog wb-pv-btn${previewOn ? ' on' : ''}`} onClick={onPreview} aria-pressed={previewOn} title={t('Game preview', '游戏预览')}>
