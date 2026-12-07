@@ -31,6 +31,7 @@ import { TOOLS } from './mcp/tools';
 import * as Team from './acp-team';
 import { TeamStore } from './acp-store';
 import * as Tpl from './acp-templates';
+import * as Recruit from './acp-recruit';
 
 export const BRIDGE_VERSION: string = BRIDGE_PKG.version;
 export const BRIDGE_FILE = `hearthcade-acp-${BRIDGE_VERSION}.tgz`;
@@ -749,6 +750,12 @@ export class AcpHub extends DurableObject<Env> {
     // what only the hub tells the pages
     if (m.type === 'teams' || m.type === 'team_error' || m.type === 'welcome' || m.type === 'bridges') return;
     if (m.type === 'team_op_reply') return;
+    // recruiting: the answer to a launch the hub sent is the hub's own; a launch that failed, and a new agent's state and
+    // first download, move the proposal on (and still reach the pages)
+    if (m.type === 'launch_result' && m.to === '@recruit') { await this.recruitNews(t, { kind: 'launch_result', ref: String(m.id ?? ''), ok: m.ok === true, error: typeof m.error === 'string' ? m.error : undefined }); return; }
+    if (m.type === 'launch_failed') await this.recruitNews(t, { kind: 'launch_failed', agentId: String(m.agentId || ''), error: clean(m.error, 300) || 'It did not start.' });
+    else if (m.type === 'status') await this.recruitNews(t, { kind: 'status', bridge: t.id, status: String(m.status || ''), detail: clean(m.detail, 300) });
+    else if (m.type === 'progress') { const p = (m.progress && typeof m.progress === 'object' ? m.progress : {}) as Record<string, unknown>; await this.recruitNews(t, { kind: 'progress', bridge: t.id, bytes: Number(p.bytes), total: Number.isFinite(p.total) ? Number(p.total) : null }); }
     // a member's agent wrote something: its running task is being worked on (what the stall check goes by)
     if (m.type === 'update') await this.noteActivity(t, m.sessionId);
     const to = typeof m.to === 'string' ? m.to : null;
@@ -883,7 +890,7 @@ export class AcpHub extends DurableObject<Env> {
   private live(place: string, without?: WebSocket): (Team.Live & { ws: WebSocket })[] {
     return this.bridges().filter((b) => b.ws !== without && !this.stale(b.t) && b.t.meta && teamPlace(b.t.link, b.t.meta) === place && memberKey(b.t.meta)).map((b) => ({
       ws: b.ws, bridge: b.t.id, key: memberKey(b.t.meta)!, agent: String(b.t.meta!.agent || 'Agent'), agentId: String(b.t.meta!.agentId || ''), caps: b.t.caps || [], team: b.t.meta!.team === true, at: b.t.at,
-      ready: b.t.meta!.ready !== false,
+      ready: b.t.meta!.ready !== false, ...(b.t.meta!.child === true ? { child: true } : {}),
     }));
   }
   private async teamViews(): Promise<Team.TeamView[]> {
@@ -911,7 +918,10 @@ export class AcpHub extends DurableObject<Env> {
       const before = waitingIds(team);
       const ended = Team.sweep(team, live, Date.now());
       this.tellEnded(place, ended.tasks); this.tellTurnsEnded(place, ended.turns.map((x) => x.turn)); this.sendReady(place, team, before);
-      if ((changed || ended.tasks.length || ended.turns.length) && persist) await this.saveTeam(place, team);
+      // a proposal of members: a new agent it started has connected or started, or its lead changed
+      const recruited = Recruit.recruitLive(team, live, Date.now()) || Recruit.recruitSweep(team, live, Date.now());
+      if (recruited) this.driveRecruit(place, team);
+      if ((changed || ended.tasks.length || ended.turns.length || recruited) && persist) await this.saveTeam(place, team);
     }
     await this.publish(places);
   }
@@ -945,8 +955,11 @@ export class AcpHub extends DurableObject<Env> {
       const team = await this.team(place);
       const before = waitingIds(team);
       const ended = Team.sweep(team, this.live(place), Date.now());
+      // a proposal that expired, or an agent it started that was not ready in time (the next one starts then)
+      const recruited = Recruit.recruitSweep(team, this.live(place), Date.now());
+      if (recruited) this.driveRecruit(place, team);
       // only a team that changed is written again; ending an active task may also free a slot for a waiting task
-      if (ended.tasks.length || ended.turns.length) {
+      if (ended.tasks.length || ended.turns.length || recruited) {
         this.tellEnded(place, ended.tasks);
         this.tellTurnsEnded(place, ended.turns.map((x) => x.turn));
         touched.push(place);
@@ -1023,6 +1036,14 @@ export class AcpHub extends DurableObject<Env> {
     const args = (m.args && typeof m.args === 'object' ? m.args : {}) as Record<string, unknown>;
     switch (m.op) {
       case 'roster': { const v = Team.view(place, team, live); return reply(true, { team: v, you: me, role: !v.active ? 'solo' : me === team.lead ? 'lead' : 'member' }); }
+      case 'recruit': {
+        // the lead proposes members (team_recruit): it only proposes. Nothing starts until the creator approves on a page
+        // (recruit_decide, fromView), which no bridge can send
+        const r = Recruit.proposeRecruit(team, live, me, args, { agents: await this.recruitAgents(args), accountAgents: this.agentCount() }, now);
+        if ('error' in r) return reply(false, r);
+        await this.saveTeam(place, team); await this.publish([place]);
+        return reply(true, { recruit: r });
+      }
       case 'dispatch': {
         const r = Team.dispatch(team, live, me, args, now);
         if ('error' in r) { await this.saveTeam(place, team); await this.publish([place]); return reply(false, r); }
@@ -1108,6 +1129,87 @@ export class AcpHub extends DurableObject<Env> {
     for (const l of this.live(place)) if (l.key === task.to) this.put(l.ws, JSON.stringify({ type: 'clarification_reply', taskId: task.id, clarificationId: c.id, answer: c.answer, by: c.answeredBy, deadline: task.deadline, now: Date.now() }));
   }
 
+  // ----- recruiting: the lead proposes members, the creator approves, the hub starts them (src/acp-recruit.ts) ----------
+  /** Agents connected on the account now (a folder's starter runs none). */
+  private agentCount() { return this.bridges().filter((x) => !this.isStarter(x.t) && !this.stale(x.t)).length; }
+  private regCache: { at: number; agents: Map<string, string> } | null = null;
+  /** The agents a proposal may name: the registry's, as this site serves it (cached for an hour). In local development
+   *  (DEV_MAIL), also the test catalog's agents the lead's bridge names, which the bridge itself checks again on launch. */
+  private async recruitAgents(args: Record<string, unknown>): Promise<Map<string, string>> {
+    if (!this.regCache || Date.now() - this.regCache.at > 3600_000) {
+      const reg = await acpRegistry().catch(() => ({ agents: [] as RegistryAgent[] }));
+      this.regCache = { at: Date.now(), agents: new Map(reg.agents.map((a) => [a.id, clean(a.name, 60)])) };
+    }
+    if (this.env.DEV_MAIL !== '1') return this.regCache.agents;
+    const extra = new Map(this.regCache.agents);
+    for (const r of Array.isArray(args.members) ? args.members : []) if (r && typeof r === 'object' && typeof (r as any).agent === 'string' && /^[a-z0-9-]{1,64}$/.test((r as any).agent)) extra.set((r as any).agent, clean((r as any).agent_name, 60) || (r as any).agent);
+    return extra;
+  }
+  /** The folder's bridge that starts agents: its workbench (starter), else an agent started from a terminal there. */
+  private launcherOf(place: string) {
+    const here = this.bridges().filter((b) => b.t.accepted && !this.stale(b.t) && teamPlace(b.t.link, b.t.meta) === place);
+    return here.find((b) => this.isStarter(b.t)) || here.find((b) => b.t.meta?.launch === true) || null;
+  }
+  /**
+   * Starts the next agent of a proposal the creator approved, when none is starting: a launch to the folder's workbench
+   * (as "Add an agent" sends, with the run number the hub picked), or a restart for a row whose agent is here already.
+   * A row that cannot be sent fails, and the next one is tried. Returns whether the proposal changed.
+   */
+  private driveRecruit(place: string, team: Team.Team): boolean {
+    let changed = false;
+    for (let guard = 0; guard < 10; guard++) {
+      const row = Recruit.nextLaunch(team, Date.now());
+      if (!row) break;
+      changed = true;
+      const r = team.recruit!;
+      const bound = row.bridge ? this.bridges().find((b) => b.t.id === row.bridge) : null;
+      if (bound && this.put(bound.ws, JSON.stringify({ type: 'restart', from: '@recruit' }))) break;
+      const launcher = this.launcherOf(place);
+      if (launcher) {
+        const want = Team.canonicalAgent(row.agentId);
+        const taken = this.bridges().filter((x) => Team.canonicalAgent(x.t.meta?.agentId) === want && teamPlace(x.t.link, x.t.meta) === place).map((x) => Number(x.t.meta?.instance) || 1);
+        delete row.bridge; delete row.key;
+        if (this.put(launcher.ws, JSON.stringify({ type: 'launch', id: `${r.id}:${row.id}`, agentId: row.agentId, taken, instance: row.instance || 1, from: '@recruit' }))) break;
+      }
+      row.state = 'failed'; row.endedAt = Date.now(); delete row.deadline; row.error = Recruit.NO_LAUNCHER;
+      Recruit.finishIfDone(team, this.live(place), r, Date.now());
+    }
+    return changed;
+  }
+  /** News for a proposal that is starting its agents: from the folder's workbench (a launch's answer) or from the new
+   *  agent's own bridge (its state, its first download). */
+  private async recruitNews(t: Tag, ev: Recruit.RecruitEvent) {
+    const place = teamPlace(t.link, t.meta);
+    if (!place) return;
+    const cached = this.teamCache.get(place);
+    if (!cached || cached.recruit?.status !== 'starting') return;
+    const team = await this.team(place), live = this.live(place);
+    if (!Recruit.recruitEvent(team, live, ev, Date.now())) return;
+    this.driveRecruit(place, team);
+    await this.saveTeam(place, team);
+    // a download's bytes are shown without being written each time: the next real change writes them
+    await this.publish([place]);
+  }
+  /** The creator on a proposal (a page only): decide, retry or skip an agent that did not start, stop what has not
+   *  started, or say which entry point they used. */
+  private async recruitOp(ws: WebSocket, place: string, team: Team.Team, live: Team.Live[], m: Record<string, unknown>, rid: string | null, fail: (error: string, code?: string) => void) {
+    const now = Date.now();
+    if (m.op === 'recruit_intent') {
+      if (Recruit.recruitIntent(team, m.source, now)) await this.saveTeam(place, team);
+      if (rid) this.put(ws, JSON.stringify({ type: 'team_op_reply', rid, ok: true, place }));
+      return;
+    }
+    let r: Recruit.Recruit | Team.Fail;
+    if (m.op === 'recruit_decide') r = Recruit.decideRecruit(team, live, { id: m.id, picked: m.picked, decline: m.decline }, { accountAgents: this.agentCount(), launcher: !!this.launcherOf(place) }, now);
+    else if (m.op === 'recruit_retry' || m.op === 'recruit_skip' || m.op === 'recruit_stop') r = Recruit.recruitRowOp(team, live, m.op.slice(8) as 'retry' | 'skip' | 'stop', { id: m.id, row: m.row }, now);
+    else return fail('Unknown change.');
+    if ('error' in r) return fail(r.error, r.code);
+    this.driveRecruit(place, team);
+    await this.saveTeam(place, team);
+    await this.publish([place]);
+    if (rid) this.put(ws, JSON.stringify({ type: 'team_op_reply', rid, ok: true, place }));
+  }
+
   // ----- team templates: a team's setup saved on the account, to set another folder up with (src/acp-templates.ts) -----
   private templates = new Tpl.TemplateStore(this.ctx.storage);
   /** Every page hears the list after it changed. */
@@ -1182,6 +1284,7 @@ export class AcpHub extends DurableObject<Env> {
     const before = waitingIds(team);
     const openTurns = new Set(Team.openTurns(team).map((x) => x.turn.id));
     let also: Team.Task[] = [];
+    if (typeof m.op === 'string' && m.op.startsWith('recruit_')) return this.recruitOp(ws, place, team, live, m, rid, fail);
     if (m.op === 'cancel_task') {
       const r = Team.cancelTask(team, m.task, { creator: true }, now);
       if ('error' in r) return fail(r.error, r.code);

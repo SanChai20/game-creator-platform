@@ -149,6 +149,28 @@ async function main() {
   await v.until((m) => m.type === 'bridges' && m.bridges.filter((b) => b.agentId === 'mock2').length === 1, 30000);
   ok('picked an agent on the page: it starts in the workspace; the same agent again is its own member, up to four');
 
+  // recruiting (2.5.0): the lone agent leads; it proposes a member, nothing starts until the page decides, then the
+  // workbench starts it with the role on the card, and the lead hears the result
+  {
+    const lsid = (await v.rpc(A.id, 'session/new', {})).result.sessionId;
+    const before = v.got.filter((m) => m.type === 'bridges').at(-1).bridges.filter((b) => b.agentId === 'mock2').length;
+    v.send({ type: 'team', place: team.place, op: 'recruit_intent', source: 'composer' });
+    assert.ok(!(await v.rpc(A.id, 'session/prompt', { sessionId: lsid, prompt: [{ type: 'text', text: 'team team_recruit {"summary":"A helper","members":[{"agent":"mock2","name":"Helper","role":"Checks the levels","preset":"tester"}]}' }] })).error);
+    const prop = (await v.until((m) => m.type === 'teams' && m.teams.find((x) => x.place === team.place)?.recruit?.status === 'proposed', 30000)).teams.find((x) => x.place === team.place).recruit;
+    assert.equal(prop.source, 'composer'); assert.equal(prop.rows[0].avail, 'ready', 'it ran here a moment ago (agents-seen.json)'); assert.equal(prop.rows[0].readonly, true);
+    await sleep(800);
+    assert.equal(v.got.filter((m) => m.type === 'bridges').at(-1).bridges.filter((b) => b.agentId === 'mock2').length, before, 'a proposal starts nothing');
+    v.send({ type: 'team', place: team.place, op: 'recruit_decide', rid: 'rd1', id: prop.id, picked: ['r1'] });
+    assert.equal((await v.until((m) => m.type === 'team_op_reply' && m.rid === 'rd1')).ok, true);
+    const done = (await v.until((m) => m.type === 'teams' && m.teams.find((x) => x.place === team.place)?.recruit?.status === 'done', 60000)).teams.find((x) => x.place === team.place);
+    assert.equal(done.recruit.rows[0].state, 'joined', JSON.stringify(done.recruit));
+    const helper = done.members.find((x) => x.key === done.recruit.rows[0].key);
+    assert.equal(helper.name, 'Helper'); assert.equal(helper.role, 'Checks the levels'); assert.equal(helper.readonly, true);
+    for (const b of v.got.filter((m) => m.type === 'bridges').at(-1).bridges.filter((b) => b.agentId === 'mock2' && b.id !== A.id)) v.send({ b: b.id, type: 'quit' });
+    await v.until((m) => m.type === 'bridges' && m.bridges.filter((b) => b.agentId === 'mock2').length === 1, 30000);
+    ok('the lone agent recruits: nothing starts before the page decides; the member starts with its role');
+  }
+
   // one starter per folder
   const s2 = startBridge(home, [], game);
   await s2.wait(/workbench is already running in/);

@@ -4,7 +4,7 @@
 import { createPortal } from 'react-dom';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { ago, api, date, Fail, getLang, Link, navigate, num, query, t, useAct, useApp, useData, useLocation } from '../lib';
-import { Badge, Button, Card, Code, Label, Modal, Notice } from '../ui';
+import { Badge, Button, Card, Code, Label, Modal, Notice, Segmented } from '../ui';
 import { Sk, Skeleton, SkBtn, SkRows, SkT, SkText } from '../ui/skeleton';
 import { StartCommand } from './Creators';
 import { agentTitle, answer, cancel, connWhy, draftKey, getDraft, setDraft, focusSession, fold, launchAgent, MAX_SEND, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, syncWorkbenchUser, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTemplate, type StartRun, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
@@ -18,6 +18,8 @@ import { LangPicker, ThemeSwitch } from '../prefs-ui';
 import { PreviewPane } from '../workbench/preview';
 import { McpEditor, McpPanel } from '../workbench/mcp';
 import { startLine, TeamTemplates, usePrefs } from '../workbench/templates';
+import { RecruitButton, RecruitCard, RecruitEmptyRow, RecruitTab, RecruitWelcome, askRecruit, canRecruit, leadOf, recruitPrompt, recruitTipDone, updateHint, useBenchEvents, useRecruitAsks } from '../workbench/recruit';
+import type { Recruit, RecruitSource } from '../workbench/store';
 import '../workbench/workbench.css';
 
 /** An agent of the official ACP Registry (github.com/agentclientprotocol/registry), the list Zed and JetBrains offer. */
@@ -701,6 +703,8 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
   const side = useWidth('wb.side.w', 250, 200, 420), railW = useWidth('wb.rail.w', 290, 240, 480);
 
   const choose = (id: string) => { setSel(id); setSid(''); setDrawer(false); };
+  // the recruit card's links: a member's conversation, the folder's templates panel
+  useBenchEvents((place) => { setAdding(false); setAddFolder(false); setTeamSet(null); setDrawer(false); setTplAt(place); }, (id) => { if (id !== b.info.id && bridges.some((x) => x.info.id === id)) choose(id); });
   // the tree groups a folder's agents while the team has more than one member, even if only one is online now, so its
   // tasks, settings and Forget stay in reach; who leads whom still follows the online members
   const shown = shownTeams(teams), tm = teamOf(shown, b);
@@ -757,9 +761,10 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
                 </div>
                 {lead && <div className="wb-mh">{t('Lead', '主导')}</div>}
                 {lead && row(lead, team!)}
-                {lead && rows.length > 1 && <div className="wb-mh">{t('Members', '成员')}</div>}
+                {lead && rows.length > 1 && <div className="wb-mh">{t('Members', '成员')}{canRecruit(bridges.find((x) => x.info.id === lead.bridge)) && <button type="button" className="btn btn-sm btn-ghost wb-side-btn" onClick={() => askRecruit({ bridge: lead.bridge!, place: team!.place, source: 'side_list' })} title={t('Ask the lead to recruit more members', '让主导招募更多成员')}>{t('Recruit', '招募')}</button>}</div>}
                 {rows.filter((m) => m !== lead).map((m) => row(m, team!))}
                 {loose.map((x) => { const own = teamOf(teams, x); return <AgentRow key={x.info.id} x={x} team={own?.team} m={own?.me} on={x === b} onClick={() => choose(x.info.id)} where={`${x.info.host} · ${base(x.info.cwd || x.cwd || '')}`} />; })}
+                {!team && f.agents.length === 1 && f.agents[0].status === 'ready' && leadOf(teams, f.agents[0]) && <RecruitEmptyRow ok={canRecruit(f.agents[0])} onClick={() => askRecruit({ bridge: f.agents[0].info.id, place: leadOf(teams, f.agents[0])!.team.place, source: 'side_list' })} />}
                 {!f.agents.length && <p className="wb-group-note">{t('No agents here yet: Add starts one in this folder.', '这里还没有智能体：点“添加”在这个文件夹中启动一个。')}</p>}
                 {team && !team.active && <p className="wb-group-note">{idleReason(team)}</p>}
                 {starts.get(f.place) && !starts.get(f.place)!.done && <p className="wb-group-note" role="status">{startLine(starts.get(f.place)!)}</p>}
@@ -788,7 +793,7 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
       </aside>
 
       <section className="wb-main" aria-label={t('Conversation', '对话')}>
-        <FolderScope b={b}><Conversation key={b.info.id} b={b} s={s} tm={tm} autoStart={autoStart} onSession={setSid} onRail={toggleRail} onSide={() => (isPhone ? setDrawer(!drawer) : setSideOff(!sideOff))} sideOff={isPhone ? !drawer : sideOff} otherAsks={otherAsks} railOff={isNarrow ? !rail : pvOn || railOff} onPreview={togglePv} previewOn={pvShown} /></FolderScope>
+        <FolderScope b={b}><Conversation key={b.info.id} b={b} s={s} tm={tm} lead={leadOf(teams, b)} autoStart={autoStart} onSession={setSid} onRail={toggleRail} onSide={() => (isPhone ? setDrawer(!drawer) : setSideOff(!sideOff))} sideOff={isPhone ? !drawer : sideOff} otherAsks={otherAsks} railOff={isNarrow ? !rail : pvOn || railOff} onPreview={togglePv} previewOn={pvShown} /></FolderScope>
       </section>
       <div className="wb-pv-drag" role="separator" aria-orientation="vertical" aria-label={t('Resize the preview', '调整预览宽度')} onPointerDown={drag} onDoubleClick={() => { setPvW(0); try { localStorage.removeItem('wb.preview.w'); } catch { /* fine */ } }} />
       {pvShown && <PreviewPane onClose={() => (isNarrow ? setPvTab(false) : setPvOn(false))} closeIcon={isNarrow ? 'back' : 'x'} closeLabel={isNarrow ? t('Back to the conversation', '返回对话') : t('Close the preview', '关闭预览')} />}
@@ -824,10 +829,18 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
       {adding && (
         <SidePanel title={t('Add an agent', '添加智能体')} onClose={() => setAdding(false)}>
           <div className="stack l">
-            <p className="mute">{t('Run more agents in the same folder and the first one leads. The same agent can run more than once (up to four), each as its own member. Each shows up in the list on the left.', '在同一文件夹中运行更多智能体，第一个担任主导。同一种智能体可以运行多个（最多四个），每个都是独立的成员。每个都会出现在左侧列表中。')}</p>
-            {ov ? <AddAgent key={addAt || ''} ov={ov} bridges={bridges} starters={starters} current={[...bridges, ...starters].find((x) => x.info.id === addAt) || b} onStarted={(want) => { setWant(want); setAdding(false); }} onFolder={() => { setAdding(false); setAddFolder(true); }} />
-              : ovFailed ? <Notice tone="bad">{t('The list of agents did not load.', '智能体列表没有加载出来。')} <Button size="sm" onClick={reloadOv}>{t('Try again', '重试')}</Button></Notice>
-              : null}
+            <p className="mute">{t('Run more agents in the same folder and the first one leads. The same agent can run more than once (up to four), each as its own member. Each shows up in the list on the left. Or let the lead recruit them for what you want to build.', '在同一文件夹中运行更多智能体，第一个担任主导。同一种智能体可以运行多个（最多四个），每个都是独立的成员。每个都会出现在左侧列表中。也可以让主导按你的需求来招募。')}</p>
+            {(() => {
+              // the folder's lead, when it has one: the second tab asks it for a team
+              const at = [...bridges, ...starters].find((x) => x.info.id === addAt) || b;
+              const rec = teams.find((x) => x.place === placeOf(at)), leadM = rec?.members.find((m) => m.key === rec.lead && m.online && m.bridge);
+              const leadB = leadM ? bridges.find((y) => y.info.id === leadM.bridge) || null : null;
+              const manual = ov ? <AddAgent key={addAt || ''} ov={ov} bridges={bridges} starters={starters} current={at} onStarted={(want) => { setWant(want); setAdding(false); }} onFolder={() => { setAdding(false); setAddFolder(true); }} />
+                : ovFailed ? <Notice tone="bad">{t('The list of agents did not load.', '智能体列表没有加载出来。')} <Button size="sm" onClick={reloadOv}>{t('Try again', '重试')}</Button></Notice>
+                : null;
+              if (!rec || !leadB) return manual;
+              return <AddTabs manual={manual} recruit={<RecruitTab lead={leadB} place={rec.place} onSent={() => setAdding(false)} />} />;
+            })()}
           </div>
         </SidePanel>
       )}
@@ -929,6 +942,16 @@ const samePlace = (a: BridgeState, b: BridgeState) => !!a.info.link && a.info.li
 /** Another agent: started from here in a folder where one already runs, or by its command anywhere else. */
 /** An agent started from the page, waited for until it connects. */
 type Want = { agentId: string; link?: string; folder: string; skip?: string[] };
+/** The Add panel's two ways: pick agents yourself (the default, as before) or let the lead recruit. */
+function AddTabs({ manual, recruit }: { manual: ReactNode; recruit: ReactNode }) {
+  const [tab, setTab] = useState<'manual' | 'recruit'>('manual');
+  return (
+    <div className="stack">
+      <Segmented options={[['manual', t('Pick them yourself', '自己挑选')], ['recruit', t('Let the lead recruit', '让主导招募')]]} value={tab} onChange={setTab} label={t('How to add agents', '添加方式')} />
+      {tab === 'manual' ? manual : recruit}
+    </div>
+  );
+}
 const canonical = (id: unknown) => { const s = String(id || '').toLowerCase(); return ALIASES[s] || s; };
 function AddAgent({ ov, bridges, starters, current, onStarted, onFolder }: { ov: Overview; bridges: BridgeState[]; starters: BridgeState[]; current: BridgeState; onStarted: (want: Want) => void; onFolder: () => void }) {
   // the folders an agent can be started in from the console: where a bridge that can start others runs
@@ -1155,13 +1178,14 @@ function folded(entries: Parameters<typeof fold>[0]): ReturnType<typeof fold> {
 }
 
 // ----- one conversation -------------------------------------------------------------------------------------------
-function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff, otherAsks = 0, railOff, onPreview, previewOn }: { b: BridgeState; s: SessionInfo | null; tm: ReturnType<typeof teamOf>; autoStart: boolean; onSession: (id: string) => void; onRail: () => void; onSide: () => void; sideOff: boolean; otherAsks?: number; railOff: boolean; onPreview: () => void; previewOn: boolean }) {
+function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onSide, sideOff, otherAsks = 0, railOff, onPreview, previewOn }: { b: BridgeState; s: SessionInfo | null; tm: ReturnType<typeof teamOf>; lead?: ReturnType<typeof leadOf>; autoStart: boolean; onSession: (id: string) => void; onRail: () => void; onSide: () => void; sideOff: boolean; otherAsks?: number; railOff: boolean; onPreview: () => void; previewOn: boolean }) {
   const { toast } = useApp();
   const entries = (s && b.transcripts.get(s.sessionId)) || EMPTY;
   const rev = transcriptRev(entries);
   const { items, plan, planStale } = useMemo(() => folded(entries), [entries, entries.length, rev]);
   const rows = useMemo(() => groupSteps(items), [items]);
-  const cards = useMemo(() => teamCards(rows, tm), [rows, tm?.team, tm?.role]);
+  const cards = useMemo(() => teamCards(rows, tm, lead), [rows, tm?.team, tm?.role, lead?.team]);
+  const cardTeam = (tm || lead)?.team;
   const asks = [...b.asks.values()].filter((a) => s && a.sessionId === s.sessionId);
   // the steps the agent is taking right now: the last group, while the turn runs and nothing waits for an answer
   const liveAt = s?.running && !asks.length && rows.length && rows[rows.length - 1].kind === 'steps' ? rows.length - 1 : -1;
@@ -1299,6 +1323,23 @@ function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff,
     return () => removeEventListener('keydown', onKey);
   }, []);
 
+  // the lead recruits (web/src/workbench/recruit.tsx): an entry point puts the request in the message box, or (the Add
+  // panel's tab) sends what the creator wrote there
+  const recruitFill = useRef<((need?: string) => void) | null>(null);
+  const recruitOk = !!lead && canRecruit(b);
+  const recruitHere = (source: RecruitSource) => {
+    if (!lead) return;
+    if (!recruitOk) { toast(updateHint(), true); return; }
+    recruitTipDone(); askRecruit({ bridge: b.info.id, place: lead.team.place, source });
+  };
+  useRecruitAsks(b.info.id, (ask) => {
+    if (!recruitOk || b.status !== 'ready') return false;
+    recruitTipDone();
+    if (ask.send) { void send([{ type: 'text', text: recruitPrompt(ask.need).text }]); return true; }
+    if (!recruitFill.current) return false;
+    recruitFill.current(ask.need); return true;
+  }, b.status === 'ready' && !!s);
+
   const title = s?.title || (s ? t('New session', '新会话') : t('Start a session', '开始会话'));
   return (
     <>
@@ -1330,17 +1371,18 @@ function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff,
           {loading && <HistoryLoading />}
           {!loading && (!s || !items.length) && b.status === 'ready' && authNeeded === null && !failure && (member
             ? <div className="wb-welcome"><AgentMark id={b.info.agentId || ''} name={agentTitle(b)} size="l" /><h2>{t('{name} works for {lead}', '{name} 为 {lead} 工作', { name: memberName(tm!.me), lead: memberName(tm!.lead) })}</h2><p className="mute">{t('Tasks from the lead show up here as they run. Talk to the lead to get work done; step in here to adjust something yourself.', '主导派发的任务会在这里实时显示。要推进工作请与主导对话；需要亲自调整时可在这里临时介入。')}</p></div>
-            : <Welcome b={b} onPick={(text) => void send([{ type: 'text', text }])} busy={creating || !!startingHold} />)}
+            : <Welcome b={b} onPick={(text) => void send([{ type: 'text', text }])} busy={creating || !!startingHold}
+                recruit={lead && lead.team.members.filter((m) => m.online).length < 2 ? <RecruitWelcome lead={agentTitle(b)} ok={recruitOk} onClick={() => recruitHere('welcome')} busy={creating} /> : null} />)}
           {!loading && rows.map((it, i) => (
             <Fragment key={it.key}>
               {it.kind !== 'user' && it.kind !== 'end' && it.kind !== 'notice' && (i === 0 || rows[i - 1].kind === 'user') && <div className="wb-who"><AgentMark id={b.info.agentId || ''} name={agentTitle(b)} size="xs" /><b>{agentTitle(b)}</b></div>}
               {it.kind === 'steps'
                 ? <Steps steps={it.steps} cwd={b.info.cwd} live={liveAt === i} />
                 : <ItemView it={it} cwd={b.info.cwd} b={b} mode={s?.modes?.availableModes?.find((m) => m.id === s.modes?.currentModeId)} />}
-              {cards.after.get(i)?.map((c) => <TeamCardView key={cardKey(c)} team={tm!.team} c={c} />)}
+              {cards.after.get(i)?.map((c) => <TeamCardView key={cardKey(c)} team={cardTeam!} c={c} />)}
             </Fragment>
           ))}
-          {!loading && cards.tail.map((c) => <TeamCardView key={cardKey(c)} team={tm!.team} c={c} />)}
+          {!loading && cards.tail.map((c) => <TeamCardView key={cardKey(c)} team={cardTeam!} c={c} />)}
           {asks.map((a) => <AskCard key={a.key} b={b} a={a} />)}
           {s?.running && !asks.length && liveAt < 0 && <div className="wb-working" role="status"><span className="wb-spin" aria-hidden="true" /><span className="wb-shimmer">{t('Working…', '工作中…')}</span></div>}
         </div>
@@ -1353,7 +1395,7 @@ function Conversation({ b, s, tm, autoStart, onSession, onRail, onSide, sideOff,
         ? <MemberBar team={tm!.team} me={tm!.me} lead={tm!.lead} running={!!s?.running} onStop={() => s && cancel(b.info.id, s.sessionId)} onStepIn={() => setStepIn(true)} controls={s ? <SessionControls b={b} s={s} /> : undefined} />
         : member && stepIn
           ? <SteppingIn lead={tm!.lead} running={!!s?.running} onSend={(text) => send([{ type: 'text', text }])} onStop={() => s && cancel(b.info.id, s.sessionId)} onDone={() => setStepIn(false)} />
-          : <Composer key={pane.n} b={b} s={s} onSend={send} onQueue={enqueue} fillRef={fill} queued={queue.length} disabled={b.status !== 'ready' || creating} hold={startingHold} />}
+          : <Composer key={pane.n} b={b} s={s} onSend={send} onQueue={enqueue} fillRef={fill} queued={queue.length} disabled={b.status !== 'ready' || creating} hold={startingHold} recruitRef={lead ? recruitFill : undefined} onRecruit={lead ? recruitHere : undefined} />}
     </>
   );
 }
@@ -1457,13 +1499,14 @@ function HistoryLoading() {
   );
 }
 
-function Welcome({ b, onPick, busy }: { b: BridgeState; onPick: (text: string) => void; busy: boolean }) {
+function Welcome({ b, onPick, busy, recruit }: { b: BridgeState; onPick: (text: string) => void; busy: boolean; recruit?: ReactNode }) {
   return (
     <div className="wb-welcome">
       <AgentMark id={b.info.agentId || ''} name={agentTitle(b)} size="l" />
       <h2>{t('What should {name} work on?', '{name} 要做什么？', { name: agentTitle(b) })}</h2>
       <p className="mute">{b.mcp ? t('It works in {folder} on your computer and has HearthCade\'s tools for your account.', '它在你电脑上的 {folder} 中工作，并可以使用你账户的 HearthCade 工具。', { folder: base(b.info.cwd || b.cwd) }) : t('It works in {folder} on your computer.', '它在你电脑上的 {folder} 中工作。', { folder: base(b.info.cwd || b.cwd) })}</p>
       {isSystemFolder(b.info.cwd || b.cwd) && <Notice tone="accent" title={t('This is a system folder', '这是一个系统文件夹')}>{t('The agent works in {folder}, where a terminal opened as administrator starts. Agents often cannot work there. Stop it with Ctrl+C, open a terminal in your game\'s folder, and run the command again.', '智能体在 {folder} 中工作，以管理员身份打开的终端会从这里开始。智能体通常无法在这里正常工作。请按 Ctrl+C 停止，在你的游戏文件夹中打开终端，然后重新运行命令。', { folder: b.info.cwd || b.cwd })}</Notice>}
+      {recruit}
       <div className="wb-suggest">{SUGGEST().map((x) => <button key={x} onClick={() => onPick(x)} disabled={busy}>{x}</button>)}</div>
     </div>
   );
@@ -1680,11 +1723,13 @@ function groupSteps(items: Item[]): Row[] {
 }
 
 // ----- the team's cards in a conversation: consults, questions and reports, where they come up ------------------------
-type TeamCard = { kind: 'consult'; thread: ConsultThread } | { kind: 'clarify'; task: TeamTask; q: Clarification } | { kind: 'result'; task: TeamTask };
-const cardKey = (c: TeamCard) => (c.kind === 'consult' ? c.thread.id : c.kind === 'clarify' ? c.q.id : 'r' + c.task.id);
+type TeamCard = { kind: 'recruit'; r: Recruit } | { kind: 'consult'; thread: ConsultThread } | { kind: 'clarify'; task: TeamTask; q: Clarification } | { kind: 'result'; task: TeamTask };
+const cardKey = (c: TeamCard) => (c.kind === 'recruit' ? c.r.id : c.kind === 'consult' ? c.thread.id : c.kind === 'clarify' ? c.q.id : 'r' + c.task.id);
 /** The text of a tool call (its input, output and content), to find the team ids it names. */
 const callText = (c: ToolCall) => { try { return JSON.stringify([c.rawInput ?? null, c.rawOutput ?? null, c.content]); } catch { return ''; } };
-const TEAM_TOOL = /team_(consult|wait|reply|board)/i, ASK_TOOL = /task_ask_lead/i;
+/** Proposals shown at the end of a conversation in this tab: kept there after they end. */
+const shownRecruits = new Set<string>();
+const TEAM_TOOL = /team_(consult|wait|reply|board)/i, ASK_TOOL = /task_ask_lead/i, RECRUIT_TOOL = /team_recruit/i;
 
 /**
  * Where each card goes in the conversation, after the row that brings it up. In the lead's: a consult after the
@@ -1692,8 +1737,19 @@ const TEAM_TOOL = /team_(consult|wait|reply|board)/i, ASK_TOOL = /task_ask_lead/
  * wake). In a member's: each question after the task_ask_lead call that asked it, and its report where the task's turn
  * ends. Anything still waiting that no row brought up (an agent that names its tools differently) goes at the end.
  */
-function teamCards(rows: Row[], tm: ReturnType<typeof teamOf>): { after: Map<number, TeamCard[]>; tail: TeamCard[] } {
+function teamCards(rows: Row[], tm: ReturnType<typeof teamOf>, lead: ReturnType<typeof leadOf> = null): { after: Map<number, TeamCard[]>; tail: TeamCard[] } {
   const after = new Map<number, TeamCard[]>(), tail: TeamCard[] = [];
+  // the lead's proposal of members, alone or with a team: after the team_recruit call that names it, else (still open) at the end
+  const r = lead?.team.recruit;
+  let placed = false;
+  if (r) {
+    rows.forEach((x, i) => {
+      if (x.kind !== 'steps') return;
+      for (const st of x.steps) if (st.kind === 'tool' && RECRUIT_TOOL.test(st.call.title + ' ' + callText(st.call).slice(0, 400)) && new RegExp('\\b' + r.id + '\\b').test(callText(st.call))) { after.set(i, [...(after.get(i) || []), { kind: 'recruit', r }]); placed = true; return; }
+    });
+    // one the creator saw here stays here once it ends (its result, and "Save as a team template")
+    if (!placed && (r.status === 'proposed' || r.status === 'starting' || shownRecruits.has(r.id))) { tail.push({ kind: 'recruit', r }); shownRecruits.add(r.id); }
+  }
   if (!tm || tm.role === 'solo') return { after, tail };
   const team = tm.team, seen = new Set<string>();
   const put = (i: number, c: TeamCard) => { const k = cardKey(c); if (seen.has(k)) return; seen.add(k); after.set(i, [...(after.get(i) || []), c]); };
@@ -1748,6 +1804,7 @@ function teamCards(rows: Row[], tm: ReturnType<typeof teamOf>): { after: Map<num
   return { after, tail };
 }
 function TeamCardView({ team, c }: { team: Team; c: TeamCard }) {
+  if (c.kind === 'recruit') return <RecruitCard key={c.r.id} team={team} r={c.r} />;
   if (c.kind === 'consult') return <ConsultCard team={team} thread={c.thread} />;
   if (c.kind === 'clarify') return <ClarifyCard team={team} task={c.task} q={c.q} />;
   return <ReviewCard team={team} task={c.task} files={(list) => <div className="wb-artifacts">{list.map((f) => <ArtifactRow key={f} path={f} />)}</div>} />;
@@ -1991,7 +2048,7 @@ const WHY: Record<Why, (name: string) => string> = {
 };
 
 /** `hold`: why nothing may be sent now (typing still works, the draft is kept), e.g. team members still starting. */
-function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled, hold }: { b: BridgeState; s: SessionInfo | null; onSend: (blocks: any[]) => Promise<boolean>; onQueue: (blocks: any[]) => void; fillRef: { current: ((blocks: any[]) => void) | null }; queued: number; disabled: boolean; hold?: string | null }) {
+function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled, hold, recruitRef, onRecruit }: { b: BridgeState; s: SessionInfo | null; onSend: (blocks: any[]) => Promise<boolean>; onQueue: (blocks: any[]) => void; fillRef: { current: ((blocks: any[]) => void) | null }; queued: number; disabled: boolean; hold?: string | null; recruitRef?: { current: ((need?: string) => void) | null }; onRecruit?: (source: RecruitSource) => void }) {
   const { toast } = useApp();
   // what was typed and not sent is kept per agent and session: switching away and back finds it again; sending clears it
   const dkey = draftKey(b.info.id, s?.sessionId);
@@ -2003,7 +2060,18 @@ function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled, hold }: { 
   // documents go as embedded text where the agent takes embedded context, else as text blocks: every agent reads them
   const canCtx = !!b.init?.agentCapabilities?.promptCapabilities?.embeddedContext;
   const slash = text.match(/^\/(\S*)$/);
-  const cmds = slash && s ? s.commands.filter((c) => c.name.toLowerCase().startsWith(slash[1].toLowerCase())).slice(0, 8) : [];
+  // the lead's own /recruit comes before the agent's commands; it fills the request instead of sending a command
+  const own = onRecruit ? [{ name: 'recruit', description: t('Ask the lead to propose team members for what you want to build', '让主导按你的需求提出团队成员方案'), input: null as any, mine: true }] : [];
+  const cmds = slash ? [...own, ...(s ? s.commands : [])].filter((c) => c.name.toLowerCase().startsWith(slash[1].toLowerCase())).slice(0, 8) as (SessionInfo['commands'][number] & { mine?: boolean })[] : [];
+  const pickCmd = (c: { name: string; mine?: boolean }) => { if (c.mine) { setText(''); onRecruit!('slash'); } else setText('/' + c.name + ' '); setMenu(0); };
+  // a recruit request: what is written already becomes the need, and the caret waits where the need goes
+  if (recruitRef) recruitRef.current = (need) => {
+    const typed = need ?? (/^\/\S*$/.test(text.trim()) ? '' : text);
+    const { text: v, caret } = recruitPrompt(typed);
+    setText(v);
+    requestAnimationFrame(() => { const el = box.current; if (el) { el.focus(); el.setSelectionRange(caret, caret); } });
+  };
+  useEffect(() => () => { if (recruitRef) recruitRef.current = null; }, []);
   useEffect(() => { box.current?.focus(); }, [s?.sessionId]);
   // a queued message taken back for editing comes back here, pictures and all
   fillRef.current = (blocks) => {
@@ -2067,7 +2135,7 @@ function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled, hold }: { 
     // an input method choosing characters has the keys (P-05)
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (cmds.length && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); setMenu((m) => (m + (e.key === 'ArrowDown' ? 1 : cmds.length - 1)) % cmds.length); return; }
-    if (cmds.length && (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey))) { e.preventDefault(); setText('/' + cmds[Math.min(menu, cmds.length - 1)].name + ' '); setMenu(0); return; }
+    if (cmds.length && (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey))) { e.preventDefault(); pickCmd(cmds[Math.min(menu, cmds.length - 1)]); return; }
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); }
     // Esc stops the turn, but not the Esc that closes an input method's candidate list
     if (e.key === 'Escape' && s?.running && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); cancel(b.info.id, s.sessionId); }
@@ -2079,7 +2147,7 @@ function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled, hold }: { 
     <div className="wb-compose" onDragOver={(e) => e.preventDefault()} onDrop={drop}>
       {cmds.length > 0 && (
         <div className="wb-cmds" role="listbox">
-          {cmds.map((c, i) => <button key={c.name} role="option" aria-selected={i === menu} className={i === menu ? 'on' : ''} onMouseDown={(e) => { e.preventDefault(); setText('/' + c.name + ' '); box.current?.focus(); }}><b className="mono">/{c.name}</b><span className="dim clip">{c.description}{c.input?.hint ? ` · ${c.input.hint}` : ''}</span></button>)}
+          {cmds.map((c, i) => <button key={c.name} role="option" aria-selected={i === menu} className={i === menu ? 'on' : ''} onMouseDown={(e) => { e.preventDefault(); pickCmd(c); box.current?.focus(); }}><b className="mono">/{c.name}</b><span className="dim clip">{c.description}{c.input?.hint ? ` · ${c.input.hint}` : ''}</span></button>)}
         </div>
       )}
       {(imgs.length > 0 || docs.length > 0 || reading > 0) && (
@@ -2091,9 +2159,10 @@ function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled, hold }: { 
       )}
       <div className="wb-box">
       <textarea ref={box} rows={2} value={text} disabled={disabled} onChange={(e) => { setText(e.target.value); setMenu(0); }} onKeyDown={key} onPaste={paste}
-        placeholder={disabled ? t('The agent is not ready.', '智能体尚未就绪。') : s?.commands.length ? t('Message {name} · / for commands', '给 {name} 发消息 · 输入 / 查看命令', { name: agentTitle(b) }) : t('Message {name}', '给 {name} 发消息', { name: agentTitle(b) })} aria-label={t('Message', '消息')} />
+        placeholder={disabled ? t('The agent is not ready.', '智能体尚未就绪。') : s?.commands.length || onRecruit ? t('Message {name} · / for commands', '给 {name} 发消息 · 输入 / 查看命令', { name: agentTitle(b) }) : t('Message {name}', '给 {name} 发消息', { name: agentTitle(b) })} aria-label={t('Message', '消息')} />
       <div className="wb-compose-bar">
         <label className="wb-icon" title={canImg ? t('Attach pictures or files', '添加图片或文件') : t('Attach files', '添加文件')}><input type="file" accept={(canImg ? 'image/png,image/jpeg,image/gif,image/webp,' : '') + DOC_ACCEPT} multiple hidden onChange={(e) => { if (e.target.files) void addFiles(e.target.files); e.target.value = ''; }} /><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15.5 9.2 9.6 15.1a3.6 3.6 0 0 1-5.1-5.1l6.4-6.4a2.4 2.4 0 0 1 3.4 3.4l-6.3 6.3a1.2 1.2 0 0 1-1.7-1.7l5.7-5.7" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg><span className="sr-only">{canImg ? t('Attach pictures or files', '添加图片或文件') : t('Attach files', '添加文件')}</span></label>
+        {onRecruit && <RecruitButton lead={agentTitle(b)} onClick={() => onRecruit('composer')} />}
         <div className="wb-pills">{s && <SessionControls b={b} s={s} />}</div>
         {s?.usage && s.usage.size > 0 && <span className="wb-usage" title={t('Context used', '已用上下文')}><i style={{ width: `${Math.min(100, (100 * s.usage.used) / s.usage.size)}%` }} />{Math.round((100 * s.usage.used) / s.usage.size)}%{s.usage.cost ? <span className="wb-usage-cost">{` · ${s.usage.cost.amount.toFixed(2)} ${s.usage.cost.currency}`}</span> : ''}</span>}
         {s?.running && (text.trim() || imgs.length > 0 || docs.length > 0) && <button className="wb-send queue" onClick={() => void submit()} disabled={disabled || !!hold} title={t('Queue: sends when the agent finishes', '排队：智能体完成后发送')} aria-label={t('Queue the message', '把消息加入队列')}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12M4 10h12M4 14h7" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /><path d="M14 12.5v4M12 14.5h4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg></button>}

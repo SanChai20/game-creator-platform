@@ -19,6 +19,9 @@
  * `in_review` until the lead (or the creator) checks it (team_review), and `approved`, the only way a task succeeds.
  * `blocked`, `failed`, `cancelled` and `timeout` end it without success, and the tasks waiting on it are blocked too.
  */
+import { OPEN_RECRUIT, cleanRecruit, recruitDeadline, SOURCES, type Recruit, type RecruitSource } from './acp-recruit';
+export { PRESET_IDS } from './acp-recruit';
+
 export type TaskStatus = 'waiting_deps' | 'queued' | 'running' | 'awaiting_clarification' | 'in_review' | 'approved' | 'blocked' | 'failed' | 'cancelled' | 'timeout';
 /** With its member now: in its bridge's queue, under way, or waiting for an answer. Only these take a member's slot,
  *  have a deadline, and end when the member leaves. */
@@ -182,9 +185,17 @@ export interface Team {
   executorBlocked?: Record<string, { reason: string; since: number; taskId?: string }>;
   /** Bounded idempotency log for create operations (op_id -> OpRecord). */
   ops?: Record<string, OpRecord>;
+  /** The lead's proposal of members (team_recruit, src/acp-recruit.ts): at most one, kept until the next one. */
+  recruit?: Recruit | null;
+  /** When the creator last said no to a proposed team ("No team"): the lead offers none unasked for a week. */
+  recruitDeclinedAt?: number;
+  /** The page's entry point used last (recruit_intent), so the proposal that follows says where it came from. */
+  recruitIntent?: { source: RecruitSource; at: number };
+  /** When the lead's last proposals came (at most RECRUIT_RATE kept), for the rate limit. */
+  recruitLog?: number[];
 }
 /** An agent connected now, as the hub knows it. `ready`: its agent has started (false while it downloads, starts, or after it exited). */
-export interface Live { bridge: string; key: string; agent: string; agentId: string; caps: string[]; team: boolean; at: number; ready?: boolean }
+export interface Live { bridge: string; key: string; agent: string; agentId: string; caps: string[]; team: boolean; at: number; ready?: boolean; /** started by the folder's workbench (a launch), not from a terminal */ child?: boolean }
 const isReady = (l: Live) => l.ready !== false;
 
 export function newTeam(): Team {
@@ -314,6 +325,13 @@ export function loadTeam(raw: unknown): Team {
   if (r.leadAuto === true && t.lead) { t.leadAuto = true; t.leadSince = Number(r.leadSince) || 0; }
   const lt = r.lastTurn as { bridge?: unknown; seq?: unknown } | null | undefined;
   if (lt && typeof lt.bridge === 'string' && Number.isInteger(lt.seq)) t.lastTurn = { bridge: lt.bridge.slice(0, 64), seq: Number(lt.seq) };
+  // recruiting (src/acp-recruit.ts): a damaged proposal is dropped, never half kept
+  const rc = cleanRecruit(r.recruit);
+  if (rc) t.recruit = rc;
+  if (Number.isFinite(r.recruitDeclinedAt)) t.recruitDeclinedAt = Number(r.recruitDeclinedAt);
+  const ri = r.recruitIntent as { source?: unknown; at?: unknown } | undefined;
+  if (ri && SOURCES.includes(ri.source as RecruitSource) && Number.isFinite(ri.at)) t.recruitIntent = { source: ri.source as RecruitSource, at: Number(ri.at) };
+  if (Array.isArray(r.recruitLog)) { const log = r.recruitLog.filter((x) => Number.isFinite(x)).map(Number).slice(-5); if (log.length) t.recruitLog = log; }
   return t;
 }
 
@@ -389,8 +407,8 @@ export function join(team: Team, live: Live[], now: number): boolean {
 
 /** A member has a task or a consult turn with it (waiting in its bridge or under way). */
 export const hasOpenWork = (team: Team, key: string) => team.tasks.some((x) => x.to === key && ACTIVE.has(x.status)) || openTurns(team).some((x) => x.turn.to === key);
-/** A team with work not ended (tasks waiting on others or for review too): its record is not forgotten, and the alarm keeps checking it. */
-export const hasOpen = (team: Team) => team.tasks.some((x) => OPEN.has(x.status)) || openTurns(team).length > 0;
+/** A team with work not ended (tasks waiting on others or for review too, a proposal of members): its record is not forgotten, and the alarm keeps checking it. */
+export const hasOpen = (team: Team) => team.tasks.some((x) => OPEN.has(x.status)) || openTurns(team).length > 0 || (!!team.recruit && OPEN_RECRUIT.has(team.recruit.status));
 /** A team with work with its members now: the alarm checks it every minute (a member that went quiet is noticed). */
 export const hasActive = (team: Team) => team.tasks.some((x) => ACTIVE.has(x.status)) || openTurns(team).length > 0;
 /** Every consult turn waiting or under way, with its thread. */
@@ -900,6 +918,7 @@ export function nextDeadline(team: Team): number | null {
     off(x.to);
   }
   for (const { turn } of openTurns(team)) { at = Math.min(at, turn.deadline + 1); off(turn.to); }
+  at = Math.min(at, recruitDeadline(team) ?? Infinity);
   return Number.isFinite(at) ? at : null;
 }
 
@@ -1249,24 +1268,28 @@ export function setLead(team: Team, live: Live[], key: unknown, now: number): tr
   return true;
 }
 
+/** A member's setup: its name, role, preset, folders, read-only switch and settings (each only when given). The creator's
+ *  menu and recruiting (src/acp-recruit.ts) both write through here, so the same rules hold. */
+export function setMember(team: Team, key: string, op: { name?: unknown; role?: unknown; preset?: unknown; scope?: unknown; readonly?: unknown; prefs?: unknown }): true | Fail {
+  const m = team.members[key];
+  if (!m) return fail('unknown', 'That agent is not in this team.');
+  const sc = op.scope !== undefined ? parseScopes(op.scope) : null;
+  if (sc && 'error' in sc) return fail('bad', sc.error);
+  if (op.name !== undefined) m.name = cleanLine(op.name, MAX_NAME);
+  if (op.role !== undefined) m.role = cleanText(op.role, MAX_ROLE);
+  if (op.preset !== undefined) m.preset = cleanLine(op.preset, 30);
+  if (sc) m.scope = sc.scopes;
+  if (typeof op.readonly === 'boolean') { if (op.readonly) m.readonly = true; else delete m.readonly; }
+  if (op.prefs !== undefined) { const p = cleanPrefs(op.prefs); if (p) m.prefs = p; else delete m.prefs; }
+  return true;
+}
+
 /** A change from the creator's console. */
 export function configure(team: Team, live: Live[], op: Record<string, unknown>, now: number): true | Fail {
   const key = String(op.member || '');
   switch (op.op) {
     case 'lead': return setLead(team, live, op.member, now);
-    case 'member': {
-      const m = team.members[key];
-      if (!m) return fail('unknown', 'That agent is not in this team.');
-      const sc = op.scope !== undefined ? parseScopes(op.scope) : null;
-      if (sc && 'error' in sc) return fail('bad', sc.error);
-      if (op.name !== undefined) m.name = cleanLine(op.name, MAX_NAME);
-      if (op.role !== undefined) m.role = cleanText(op.role, MAX_ROLE);
-      if (op.preset !== undefined) m.preset = cleanLine(op.preset, 30);
-      if (sc) m.scope = sc.scopes;
-      if (typeof op.readonly === 'boolean') { if (op.readonly) m.readonly = true; else delete m.readonly; }
-      if (op.prefs !== undefined) { const p = cleanPrefs(op.prefs); if (p) m.prefs = p; else delete m.prefs; }
-      return true;
-    }
+    case 'member': return setMember(team, key, op);
     case 'forget': {
       if (!team.members[key]) return fail('unknown', 'That agent is not in this team.');
       if (live.some((l) => l.key === key)) return fail('busy', 'Stop the agent first.');
@@ -1415,6 +1438,8 @@ export interface TeamView {
   members: { key: string; name: string; agent: string; agentId: string; role: string; preset: string; scope: string[]; readonly: boolean; prefs?: Prefs; caps: string[]; online: boolean; bridge: string | null; canTeam: boolean; ready: boolean; executorBlocked?: { reason: string; since: number; taskId?: string } }[];
   board: Team['board']; tasks: Task[]; rounds: number; paused: string | null; limits: Limits;
   consults: ConsultThread[]; consultRounds: number;
+  /** The lead's proposal of members, as it stands (src/acp-recruit.ts), and when the creator last said no to one. */
+  recruit: Recruit | null; recruitDeclinedAt: number | null;
 }
 export function view(place: string, team: Team, live: Live[]): TeamView {
   const keys = [...team.order.filter((k) => live.some((l) => l.key === k)), ...team.order.filter((k) => !live.some((l) => l.key === k))];
@@ -1426,5 +1451,6 @@ export function view(place: string, team: Team, live: Live[]): TeamView {
     }),
     board: team.board, tasks: team.tasks, rounds: team.rounds, paused: team.paused, limits: team.limits,
     consults: team.consults, consultRounds: team.consultRounds,
+    recruit: team.recruit || null, recruitDeclinedAt: team.recruitDeclinedAt ?? null,
   };
 }
