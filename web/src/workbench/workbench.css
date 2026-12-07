@@ -1355,7 +1355,19 @@ html[data-theme="night"] .wb-menubar { background: var(--paper); }
 html:not([data-theme="night"]) .wb-pt-root.pt-canvas .wb-menubar { background: var(--pt-canvas); }
 html[data-theme="night"] .wb-pt-root.pt-canvas-n .wb-menubar { background: var(--pt-canvas-n); }
 .wb-menubar-side { position: relative; width: 28px; height: 28px; margin-right: 4px; }
-.wb-menubar-btn { display: inline-flex; align-items: center; height: 26px; line-height: 1; padding: 0 9px; border: 0; border-radius: var(--r-sm); background: none; color: var(--text-2); font: inherit; cursor: pointer; }
+.wb-menubar > *, .wb-menubar .wb-prefs > * { flex: none; }
+.wb-menubar > .grow { flex: 1 1 0; min-width: 0; }
+.wb-menubar-full { display: contents; }
+.wb-menubar-more { display: none; }
+/* a narrow window: the menus fold into one, the Console link and Any device keep to their icon / the menu */
+@media (max-width: 640px) {
+  .wb-menubar-full { display: none; }
+  .wb-menubar-more { display: contents; }
+  .wb-menubar .wb-devices { display: none; }
+  .wb-menubar .wb-back span { display: none; }
+  .wb-title-row .wb-title-sub { display: none; }
+}
+.wb-menubar-btn { white-space: nowrap; flex: none; display: inline-flex; align-items: center; height: 26px; line-height: 1; padding: 0 9px; border: 0; border-radius: var(--r-sm); background: none; color: var(--text-2); font: inherit; cursor: pointer; }
 .wb-menubar-btn:hover, .wb-menubar-btn[aria-expanded="true"] { background: var(--fill); color: var(--text); }
 .wb-menubar .wb-prefs { gap: 0; }
 .wb-menubar .wb-prefs .icon-btn { width: 30px; height: 28px; }
