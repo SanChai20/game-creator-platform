@@ -652,12 +652,18 @@ details.wb-agent-info:not([open]) { padding-bottom: 12px; }
 .wb-empty { margin: 0; padding: 4px 8px; color: var(--text-3); font-size: 12.5px; }
 .wb-group { display: grid; gap: 1px; padding-bottom: 6px; }
 .wb-group + .wb-group, .wb-group + .wb-row, .wb-row + .wb-group { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--line); }
-.wb-group-h { display: flex; align-items: center; gap: 6px; min-height: 26px; padding-left: 8px; }
+.wb-group-h { display: flex; align-items: center; gap: 6px; min-height: 28px; padding-left: 8px; }
+.wb-group-h > .btn, .wb-group-h > .wb-ico { flex: none; align-self: center; }
 .wb-group-name { flex: 1; min-width: 0; font-size: 12.5px; font-weight: 600; color: var(--text-2); }
-button.wb-group-name { display: flex; align-items: center; gap: 4px; padding: 0; background: none; border: 0; text-align: left; cursor: pointer; }
+/* the folder's name folds it; every part sits on the row's middle line (line-height 1, so a font's extra room above
+   CJK or Latin glyphs does not lift the text over the buttons beside it) */
+button.wb-group-name { display: flex; align-items: center; gap: 4px; height: 28px; padding: 0; background: none; border: 0; text-align: left; line-height: 1; cursor: pointer; }
+button.wb-group-name > * { line-height: 1; }
 button.wb-group-name:hover { color: var(--text); }
-.wb-group-chev { width: 10px; flex: none; font-size: 10px; color: var(--text-3); }
-.wb-group-n { font-weight: 400; }
+.wb-group-chev { width: 10px; height: 10px; flex: none; color: var(--text-3); transition: transform var(--dur-fast, .16s) ease-out; }
+.wb-group-chev.open { transform: rotate(90deg); }
+.wb-group-host { flex: 0 1 auto; font-size: 11px; }
+.wb-group-n { flex: none; font-size: 11px; font-weight: 400; }
 .wb-group.folded > :not(.wb-group-h) { display: none; }
 .wb-group-note { margin: 4px 0 0 8px; color: var(--text-3); font-size: 12px; line-height: 1.45; }
 .wb-ico { display: inline-grid; place-items: center; flex: none; width: 24px; height: 24px; padding: 0; border: 0; border-radius: var(--r-sm, 6px); background: none; color: var(--text-3); cursor: pointer; }
