@@ -596,7 +596,7 @@ export type Item =
   | { kind: 'tool'; key: string; call: ToolCall }
   | { kind: 'end'; key: string; stopReason: string; by?: 'you' | 'agent'; error?: string; code?: number | null; log?: string[] }
   | { kind: 'notice'; key: string; text: string };
-export interface ToolCall { toolCallId: string; title: string; kind: string; status: string; content: any[]; locations: { path: string; line?: number }[]; rawInput?: unknown; rawOutput?: unknown }
+export interface ToolCall { toolCallId: string; title: string; kind: string; status: string; content: any[]; locations: { path: string; line?: number }[]; rawInput?: unknown; rawOutput?: unknown; meta?: unknown }
 export type Plan = { content: string; priority: string; status: string }[] | { markdown: string };
 
 const textOf = (c: any) => (c && c.type === 'text' ? String(c.text ?? '') : '');
@@ -666,6 +666,7 @@ export function fold(entries: Entry[]): { items: Item[]; plan: Plan | null; file
         if (Array.isArray(e.locations)) c.locations = e.locations;
         if (e.rawInput != null) c.rawInput = e.rawInput;
         if (e.rawOutput != null) c.rawOutput = e.rawOutput;
+        if (e._meta != null) c.meta = e._meta;
         for (const l of c.locations) if (l?.path) files.set(l.path, c.kind);
         for (const x of c.content) if (x?.type === 'diff' && x.path) files.set(x.path, 'edit');
         // a to-do tool (Cursor's todo_write, Claude's TodoWrite) is the agent's plan when it sends no plan updates;

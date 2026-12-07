@@ -82,11 +82,18 @@ const CATALOG = await loadRegistry(server);
 if (cmd === 'list') { listAgents(); process.exit(0); }
 if (cmd === 'logout') { forget(); say(green('✓ ') + `This machine is no longer connected to ${server}.`); process.exit(0); }
 
+// the plugins installed on this computer (~/.hearthcade/plugins), with what this terminal confirmed of them
+const localPlugins = new LocalPlugins();
 let agent = null;
 if (customCmd) {
   const parts = (customCmd.length === 1 ? splitCommand(customCmd[0]) : customCmd).filter((x) => typeof x === 'string');
   if (!parts.length || !parts[0].trim()) die('The agent\'s command is empty. Pass it after --, for example: -- my-agent --acp');
   agent = { id: 'custom', name: (nameArg && nameArg.trim().slice(0, 60)) || (cmd && cmd !== 'custom' ? cmd : parts[0].split(/[\\/]/).pop()), command: parts[0], args: parts.slice(1) };
+} else if (!starter && cmd.startsWith('plugin:')) {
+  // a plugin's agent (plugins.mjs): only one confirmed in this computer's terminal, as it was confirmed
+  const pa = localPlugins.agents().find((x) => x.id === cmd);
+  if (!pa) die(`"${cmd}" is not a confirmed plugin agent on this computer. Run "plugin list" to see the plugins here.`);
+  agent = pluginAgent(pa);
 } else if (!starter) {
   const e = findAgent(CATALOG, cmd);
   if (!e) die(`Unknown agent "${cmd}". Run with "list" to see the agents of the ACP Registry, or start any ACP agent with: -- <its command>`);
@@ -283,7 +290,6 @@ const userMcp = starter ? null : new McpConfig({
   auth: new McpAuth({ redirect: S.workbench, userAgent: UA, onChange: () => core?.send({ type: 'mcp', mcpServers: core.mcpView() }), ...(process.env.HEARTHCADE_MCP_FILE ? { file: process.env.HEARTHCADE_MCP_FILE.replace(/\.json$/, '') + '-auth.json' } : {}) }),
   local: (name) => localMcp(`${local}/u/${encodeURIComponent(name)}`, localToken, fileURLToPath(import.meta.url)),
 });
-const localPlugins = new LocalPlugins();
 if (!starter) {
   const todo = localPlugins.unconfirmed();
   if (todo.length) say(yellow('! ') + `${todo.length} plugin command${todo.length === 1 ? ' is' : 's are'} not confirmed on this computer, so ${todo.length === 1 ? 'it does' : 'they do'} not run. Run "plugin trust <id>" to see ${todo.length === 1 ? 'it' : 'them'}: ${[...new Set(todo.map((x) => x.plugin))].join(', ')}.`);
@@ -399,6 +405,8 @@ function connect() {
       const kept = outbox; outbox = [];
       for (const k of kept) sendWs(k);
       if (core) { core.send(core.state()); core.team?.sendCaps(true); core.team?.resync(); core.sendPlugins(); }
+      // a folder's starter tells which plugin agents it can start
+      else if (starter) { try { sendWs({ type: 'plugins_local', plugins: localPlugins.report() }); } catch { /* unreadable: none */ } }
       startAgent(); return;
     }
     if (m.type === 'view_open') { if (verbose) say(dim('bridge │ a console page joined')); return; }
@@ -459,7 +467,11 @@ function launch(m) {
   // an agent started again because it ran here last time (restore) answers no page: its trouble goes to this terminal
   const reply = (ok, error) => { if (m.restore) { if (!ok) say(yellow('! ') + `Could not start ${m.agentId} again: ${error}`); return; } sendWs({ type: 'launch_result', to: m.from, id: m.id ?? null, agentId: m.agentId ?? null, ok, ...(error ? { error } : {}) }); };
   if (child) return reply(false, 'Start other agents from the first agent in this folder.');
-  const e = findAgent(CATALOG, String(m.agentId || ''));
+  const want0 = String(m.agentId || '');
+  // a plugin's agent starts only as this computer's terminal confirmed it: the page names it, never its command
+  const pa = want0.startsWith('plugin:') ? localPlugins.agents().find((x) => x.id === want0) : null;
+  if (want0.startsWith('plugin:') && !pa) return reply(false, 'That plugin agent is not confirmed on this computer. Run "plugin trust" in its terminal first.');
+  const e = pa ? { id: pa.id, name: pa.name } : findAgent(CATALOG, want0);
   if (!e) return reply(false, 'Unknown agent. Agents outside the list start from a terminal.');
   // the same agent again is its own member: the first free number from 1 (this bridge's own agent holds its number)
   const taken = new Set([...children.keys()].filter((k) => k.split('#')[0] === e.id).map((k) => Number(k.split('#')[1])));
@@ -481,7 +493,7 @@ function launch(m) {
   };
   let p;
   try {
-    const plan = launchPlan(e);
+    const plan = pa ? {} : launchPlan(e);
     if (plan.error) return reply(false, plan.error);
     p = spawn(process.execPath, [fileURLToPath(import.meta.url), e.id, '--cwd', cwd, '--server', server, '--child', ...(n > 1 ? ['--instance', String(n)] : []), ...(verbose ? ['--verbose'] : [])], { cwd, env: { ...process.env, HEARTHCADE_NO_BROWSER: '1' }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   } catch (err) { rejectStart(err); return; }
@@ -551,6 +563,10 @@ function listAgents() {
 }
 
 /** The agent to start, from its registry entry: a command, or a binary to fetch first. */
+/** A confirmed plugin agent as this bridge runs it. */
+function pluginAgent(pa) {
+  return { id: pa.id, name: pa.name, command: pa.run.command, args: pa.run.args, env: Object.fromEntries(pa.run.env.map((x) => [x.name, x.value])) };
+}
 function agentFrom(e) {
   const plan = launchPlan(e);
   if (plan.error) return { error: plan.error };

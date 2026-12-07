@@ -358,3 +358,69 @@ test('the hub: a computer\'s plugins are added from its report, without any comm
   assert.ok(ts.plugins.off.includes('pixel-studio mcpServers sprite-tools'));
   assert.deepEqual(ts.plugins.remote, [], 'a computer\'s own plugin\'s remote tools come from its own file, not the hub');
 });
+
+test('cards and themes: a card names a tool of the plugin\'s own, a theme only colours; the page gets them where they are on', () => {
+  const m = manifest({ contributes: {
+    cards: [{ id: 'sheet-preview', tool: 'sprite-tools.preview' }, { id: 'foreign', tool: 'other.preview' }, { id: 'bare', tool: 'preview' }],
+    themes: [{ id: 'neon', name: 'Neon', colors: { accent: '#FF00aa', canvas: '#101010', nightSide: '#000000', font: 'Comic Sans', side: 'red; background:url(x)' } }, { id: 'empty', colors: { accent: 'blue' } }],
+  } });
+  const r = P.cleanManifest(m, { now: NOW });
+  assert.ok(!('error' in r), r.error);
+  const p = r.plugin;
+  assert.deepEqual(p.pending.filter((x) => x.kind === 'cards').map((x) => [x.name, x.tool]), [['sheet-preview', 'sprite-tools.preview']]);
+  assert.ok(r.notes.some((n) => /foreign/.test(n)) && r.notes.some((n) => /bare/.test(n)) && r.notes.some((n) => /empty/.test(n)));
+  const th = p.pending.find((x) => x.kind === 'themes');
+  assert.deepEqual(th.colors, { accent: '#ff00aa', canvas: '#101010', nightSide: '#000000' }, 'only known tokens, only hex colours');
+  const c = P.contributionsFor([p], [], 'L|/a');
+  assert.deepEqual(c.cards.map((x) => [x.id, x.server, x.tool]), [['sheet-preview', 'pixel-studio_sprite-tools', 'preview']], 'the server as agents know it');
+  assert.equal(c.themes[0].name, 'Neon');
+  const off = P.setSwitch([], { plugin: p.id, entry: 'cards sheet-preview', place: 'L|/a', on: false });
+  assert.deepEqual(P.contributionsFor([p], off, 'L|/a').cards, []);
+  assert.equal(P.contributionsFor([p], off, 'L|/b').cards.length, 1);
+  assert.equal(P.cleanColors({ accent: '#12345' }), null);
+});
+
+test('a card is text in fixed shapes: no markup, no paths outside the folder, at most 3 actions that only fill the message box', () => {
+  assert.equal(P.cleanCard(null), null);
+  assert.equal(P.cleanCard({ html: '<b>x</b>' }), null, 'nothing the page draws: no card');
+  const rows = Array.from({ length: 80 }, (_, i) => [String(i), 'x'.repeat(500), 'extra']);
+  const c = P.cleanCard({
+    title: 'Sheet\u0007 preview', progress: 7,
+    fields: [{ label: 'Frames', value: 12 }, { label: '', value: '' }, 'nope'],
+    table: { columns: ['#', 'name'], rows },
+    image: '../secret.png',
+    actions: [{ label: 'Slice', text: 'Slice it' }, { label: 'x' }, { label: 'a', text: 'a' }, { label: 'b', text: 'b' }, { label: 'c', text: 'c' }],
+  });
+  assert.equal(c.title, 'Sheet  preview');
+  assert.equal(c.progress, 1);
+  assert.deepEqual(c.fields, [{ label: 'Frames', value: '12' }]);
+  assert.equal(c.table.rows.length, 50); assert.equal(c.table.rows[0].length, 2); assert.equal(c.table.rows[0][1].length, 200);
+  assert.equal(c.image, null);
+  assert.deepEqual(c.actions.map((a) => a.label), ['Slice', 'a', 'b']);
+  for (const bad of ['/etc/passwd', 'C:/x.png', 'https://x/y.png', 'javascript:alert(1)', 'a/../../b']) assert.equal(P.cleanCard({ image: bad }), null, bad);
+  assert.equal(P.cleanCard({ image: 'assets/sheet.png' }).image, 'assets/sheet.png');
+});
+
+test('a plugin agent: only one confirmed in the terminal is listed, and a bridge will not start one that is not', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'plg-home-')), lp = new L.LocalPlugins({ home });
+  const { dir, m } = pluginFolder();
+  lp.install(dir, m);
+  assert.deepEqual(lp.agents(), [], 'not confirmed: not offered');
+  lp.trust('pixel-studio', ['agents pixel-agent']);
+  const a = lp.agents();
+  assert.deepEqual(a.map((x) => [x.id, x.name]), [['plugin:pixel-studio.pixel-agent', 'Pixel Agent']]);
+  assert.equal(a[0].run.args[0], join(lp.dir, 'pixel-studio', 'server', 'sprite.mjs'));
+  assert.ok(lp.report()[0].confirmed.includes('agents pixel-agent'), 'the hub hears it is confirmed, never its command');
+  assert.equal(JSON.stringify(lp.report()).includes('sprite.mjs'), false);
+  const bin = new URL('../acp-bridge/bin/hearthcade-acp.mjs', import.meta.url).pathname;
+  const run = (h) => new Promise((res) => {
+    const p = spawn(process.execPath, [bin, 'plugin:pixel-studio.pixel-agent', '--cwd', dir, '--server', 'http://127.0.0.1:9'], { env: { ...process.env, HOME: h, USERPROFILE: h, NO_COLOR: '1', HEARTHCADE_NO_BROWSER: '1', HEARTHCADE_ACP_AGENTS: new URL('../acp-bridge/registry.json', import.meta.url).pathname }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let text = ''; p.stdout.on('data', (d) => { text += d; }); p.stderr.on('data', (d) => { text += d; });
+    const kill = setTimeout(() => p.kill(), 4000);
+    p.on('exit', (code) => { clearTimeout(kill); res({ code, text }); });
+  });
+  const no = await run(mkdtempSync(join(tmpdir(), 'plg-home-')));
+  assert.notEqual(no.code, 0); assert.match(no.text, /not a confirmed plugin agent/);
+  const yes = await run(home);
+  assert.doesNotMatch(yes.text, /not a confirmed plugin agent/, 'a confirmed one is known');
+});

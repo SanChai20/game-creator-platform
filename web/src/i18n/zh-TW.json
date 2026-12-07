@@ -5237,5 +5237,11 @@
   "Not confirmed on {host}": "未在 {host} 上確認",
   "For this agent": "給這個智慧體",
   "These run commands, so only your computer's terminal can install them. Run this there; it shows each command and asks before it may run: {list}.": "這些項目會執行命令，只能在你電腦的終端機裡安裝。在那台電腦上執行下面的命令，它會逐條顯示命令並徵得你的同意：{list}。",
-  "{name} only takes a sign-in on the computer that runs the agent. If the sign-in tab ends on an error, open this page on {host} and sign in there.": "{name} 只接受在執行智慧體的那台電腦上登入。如果登入分頁最後出現錯誤，請在 {host} 上開啟這個頁面再登入。"
+  "{name} only takes a sign-in on the computer that runs the agent. If the sign-in tab ends on an error, open this page on {host} and sign in there.": "{name} 只接受在執行智慧體的那台電腦上登入。如果登入分頁最後出現錯誤，請在 {host} 上開啟這個頁面再登入。",
+  "Draws the results of {tool}": "顯示 {tool} 的結果",
+  "Puts this text in the message box": "把這段文字放進輸入框",
+  "In use": "使用中",
+  "Stop using": "停用",
+  "Use this theme": "使用這個主題",
+  "From plugins on {host}": "來自 {host} 上的外掛"
 }

@@ -148,6 +148,12 @@ async function prompt({ sessionId, prompt: blocks }) {
   }
   if (text === 'fail') { process.stderr.write('Error: EPERM: operation not permitted, open C:\\Windows\\System32\\.claude\n'); throw new Error('Internal error'); }
   if (text === 'give up') { update(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'call_9', title: 'list_files', kind: 'read', status: 'failed' }); return { stopReason: 'cancelled' }; }   // ends the turn itself, as Claude's Auto mode can
+  // a plugin's tool whose result brings a card (the workbench draws it when the plugin declared one for that tool)
+  if (text === 'plugin card') {
+    update(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'pc' + Date.now(), title: 'mcp__pixel-studio_sprite-tools__preview', kind: 'other', status: 'completed', _meta: { hearthcade: { card: { title: 'hero.png 切图预览', progress: 0.75, fields: [{ label: '帧数', value: '12' }, { label: '尺寸', value: '32×32' }, { label: '透明背景', value: '是' }], table: { columns: ['动画', '帧', '状态'], rows: [['idle', '4', '完成'], ['run', '6', '完成'], ['jump', '2', '缺 1 帧']] }, image: 'assets/sprites/hero.png', actions: [{ label: '补齐 jump', text: '请把 jump 动画补到 3 帧，保持 32×32。' }] } } } });
+    await say('Preview ready.');
+    return { stopReason: 'end_turn' };
+  }
   if (text === 'crash') { setTimeout(() => process.exit(3), 10); return new Promise(() => {}); }
   if (text === 'edit') {
     update(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'call_1', title: 'Write index.html', kind: 'edit', status: 'pending', locations: [{ path: s.cwd + '/index.html' }] });

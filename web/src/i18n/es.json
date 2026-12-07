@@ -5215,5 +5215,11 @@
   "Not confirmed on {host}": "Sin confirmar en {host}",
   "For this agent": "Para este agente",
   "These run commands, so only your computer's terminal can install them. Run this there; it shows each command and asks before it may run: {list}.": "Estos ejecutan comandos, así que solo la terminal de tu ordenador puede instalarlos. Ejecuta esto allí; muestra cada comando y pide permiso antes de ejecutarlo: {list}.",
-  "{name} only takes a sign-in on the computer that runs the agent. If the sign-in tab ends on an error, open this page on {host} and sign in there.": "{name} solo acepta el inicio de sesión en el ordenador que ejecuta el agente. Si la pestaña de inicio de sesión termina en un error, abre esta página en {host} e inicia sesión allí."
+  "{name} only takes a sign-in on the computer that runs the agent. If the sign-in tab ends on an error, open this page on {host} and sign in there.": "{name} solo acepta el inicio de sesión en el ordenador que ejecuta el agente. Si la pestaña de inicio de sesión termina en un error, abre esta página en {host} e inicia sesión allí.",
+  "Draws the results of {tool}": "Muestra los resultados de {tool}",
+  "Puts this text in the message box": "Pone este texto en el cuadro de mensaje",
+  "In use": "En uso",
+  "Stop using": "Dejar de usar",
+  "Use this theme": "Usar este tema",
+  "From plugins on {host}": "De los plugins en {host}"
 }

@@ -18,7 +18,7 @@ import { addDecision, cleanLimits, cleanLine, cleanScopes, cleanText, setContrac
 import { cleanTemplate, type TeamTemplate } from './acp-templates';
 import type { KeyStore } from './acp-store';
 import {
-  cleanSwitch, setSwitch, txt, PERMISSIONS, MAX_BRIEFING, MAX_SWITCHES, templateEntry,
+  cleanSwitch, cleanColors, setSwitch, txt, PERMISSIONS, THEME_TOKENS, MAX_BRIEFING, MAX_SWITCHES, templateEntry,
   type Permission, type PendingEntry, type Plugin, type PluginBoard, type PluginBriefing, type PluginCommand, type PluginContributes, type PluginLimits, type PluginRole, type PluginTemplate, type Switch, type Txt, type Checked, type From, type ManifestDiff,
 } from './acp-plugin-core';
 export * from './acp-plugin-core';
@@ -203,27 +203,32 @@ export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 
       if (!isObj(a)) continue;
       const eid = take(a.id); if (!eid) continue;
       const e = need('agents:local', 'an agent started by a command'); if (e) return e;
-      pending.push({ kind: 'agents', name: eid, tier: 3, sig: sig([a.command, a.args, a.env]) });
+      pending.push({ kind: 'agents', name: eid, tier: 3, title: cleanLine(typeof a.name === 'string' ? a.name : eid, 60) || eid, sig: sig([a.command, a.args, a.env]) });
     } }
   { const take = ids('hooks', LIMITS.hooks);
     for (const [i, h] of entries(c.hooks).map((x, n) => [n, x[1]] as const)) {
       if (!isObj(h)) continue;
       const eid = take(h.id ?? h.name ?? `hook${i + 1}`); if (!eid) continue;
       const e = need('hooks:local', 'hooks that run on the computer'); if (e) return e;
-      pending.push({ kind: 'hooks', name: eid, tier: 3, sig: sig([h.on, h.kind, h.command, h.args, h.timeoutSec]) });
+      pending.push({ kind: 'hooks', name: eid, tier: 3, ...(typeof h.on === 'string' ? { on: cleanLine(h.on, 30) } : {}), sig: sig([h.on, h.kind, h.command, h.args, h.timeoutSec]) });
     } }
   { const take = ids('cards', LIMITS.cards);
     for (const [, x] of entries(c.cards)) {
       if (!isObj(x)) continue;
       const eid = take(x.id); if (!eid) continue;
       const e = need('cards', 'cards of its own in the conversation'); if (e) return e;
-      pending.push({ kind: 'cards', name: eid, tier: 4, sig: sig([x.tool]) });
+      // a card belongs to a tool of the plugin's own: "<its server>.<tool>"
+      const tool = typeof x.tool === 'string' && /^[a-z0-9][a-z0-9_-]{0,39}\.[A-Za-z0-9_-]{1,64}$/.test(x.tool) ? x.tool : null;
+      if (!tool || !pending.some((p) => p.kind === 'mcpServers' && p.name === tool.split('.')[0])) { notes.push(`Card "${eid}" does not name a tool of this plugin ("<server>.<tool>") and was left out.`); continue; }
+      pending.push({ kind: 'cards', name: eid, tier: 4, tool, sig: sig([x.tool]) });
     } }
   { const take = ids('themes', LIMITS.themes);
     for (const [, x] of entries(c.themes)) {
       if (!isObj(x)) continue;
       const eid = take(x.id); if (!eid) continue;
-      pending.push({ kind: 'themes', name: eid, tier: 1, sig: sig(x.colors ?? x) });
+      const colors = cleanColors(x.colors);
+      if (!colors) { notes.push(`Theme "${eid}" has no colour the workbench takes (${THEME_TOKENS.join(', ')} as #rrggbb) and was left out.`); continue; }
+      pending.push({ kind: 'themes', name: eid, tier: 1, title: cleanLine(typeof x.name === 'string' ? x.name : (x.name?.en || x.name?.zh || eid), 40), colors, sig: sig(colors) });
     } }
   // a role may only name tools of its own plugin
   for (const r of roles) r.mcp = r.mcp.filter((m) => pending.some((p) => p.kind === 'mcpServers' && p.name === m));
