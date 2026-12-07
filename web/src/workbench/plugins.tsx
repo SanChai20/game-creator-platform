@@ -66,13 +66,13 @@ const HOOK_TEXT = (): Record<string, string> => ({ check: t('Check (reports)', '
 const atLeast = (v: string | undefined, want: string) => { const a = String(v || '0').split('.').map(Number), b = want.split('.').map(Number); for (let i = 0; i < 3; i++) { if ((a[i] || 0) !== b[i]) return (a[i] || 0) > b[i]; } return true; };
 /** The places a view can show, as the creator reads them. */
 export const SLOT_TEXT = (): Record<string, string> => ({
-  rail: t('Right rail', '右栏'), env: t('Environment', '环境'), board: t('Studio board', '工作室看板'), side: t('Side panel', '侧边面板'), status: t('Status bar', '状态栏'),
-  task: t('Task menu', '任务菜单'), message: t('Message menu', '消息菜单'), composer: t('Message box toolbar', '输入框工具条'),
+  rail: t('Right rail', '右栏'), env: t('Environment', '环境'), board: t('Studio board', '工作室看板'), side: t('Side panel', '侧边面板'), status: t('Status bar', '状态栏'), page: t('Page from the menu bar', '菜单栏打开的页面'),
+  task: t('Task menu', '任务菜单'), message: t('Message menu', '消息菜单'), composer: t('Message box toolbar', '输入框工具条'), menubar: t('Menu bar', '菜单栏'),
 });
 const KIND_TEXT = (): Record<string, string> => ({
   roles: t('Roles', '角色'), teamTemplates: t('Team templates', '团队模板'), boardTemplates: t('Board templates', '看板模板'), limitPresets: t('Limit presets', '限额预设'),
   commands: t('Slash commands', '斜杠命令'), briefing: t('Briefing', '简报附加说明'), mcpServers: t('Tools (MCP)', '工具（MCP）'), agents: t('Agents', '智能体'), hooks: t('Hooks', '钩子'), cards: t('Cards', '卡片'), themes: t('Themes', '主题'), views: t('Views', '视图'), extensions: t('Extensions', '扩展模块'),
-  layout: t('Layout', '布局'), settings: t('Settings', '设置'), features: t('Workbench features', '工作台功能'),
+  layout: t('Layout', '布局'), menuBar: t('Menu bar entries', '菜单栏条目'), settings: t('Settings', '设置'), features: t('Workbench features', '工作台功能'),
 });
 const FEATURE_TEXT = (): Record<string, [string, string]> => ({
   games: [t('HearthCade game tools', 'HearthCade 游戏工具'), t('The hearthcade tool server agents get, what they are told about it, and the game examples on a new session. Off, agents here work without HearthCade\'s tools.', '智能体拿到的 hearthcade 工具服务器、告诉它们的相关说明，以及新会话里的游戏示例。关闭后，这里的智能体不使用 HearthCade 的工具。')],
@@ -94,7 +94,8 @@ function rowsOf(p: Plugin): { entry: string; kind: string; label: string; detail
     ...c.commands.map((x) => ({ entry: 'commands ' + x.id, kind: 'commands', label: '/' + x.id, detail: [tx(x.description) || tx(x.title), ...(x.slots || []).map((sl) => SLOT_TEXT()[sl])].filter(Boolean).join(' · ') })),
     ...p.pending.map((x) => ({ entry: `${x.kind} ${x.name}`, kind: x.kind, label: tx(x.names) || x.title || x.name, detail: x.url || (x.kind === 'views' && x.slot ? `${SLOT_TEXT()[x.slot]} · ${x.tool || t('drawn by {ext}', '由 {ext} 绘制', { ext: x.extension || '' })}` : x.kind === 'extensions' ? t('A module run on your computer, in a process of its own', '在你电脑上以独立进程运行的模块') : x.kind === 'hooks' && x.on ? `${HOOK_TEXT()[x.hook || 'check']} · ${x.on}` : x.on ? t('on {event}', '在 {event} 时', { event: x.on }) : x.tool ? t('Draws the results of {tool}', '显示 {tool} 的结果', { tool: x.tool }) : ''), tier: x.tier })),
     ...(c.features || []).map((f) => ({ entry: 'features ' + f, kind: 'features', label: FEATURE_TEXT()[f]?.[0] || f, detail: FEATURE_TEXT()[f]?.[1] })),
-    ...(c.layout ? [{ entry: 'layout', kind: 'layout', label: t('Panel layout', '面板布局'), detail: t('Arranges the side panels while it is on; your own arrangement wins', '启用时调整侧边面板；你自己的布局优先') }] : []),
+    ...(c.layout ? [{ entry: 'layout', kind: 'layout', label: t('Panel layout', '面板布局'), detail: t('Arranges the side panels while it is on', '启用时调整侧边面板') }] : []),
+    ...(c.menuBar || []).map((x, i) => ({ entry: 'menubar ' + i, kind: 'menuBar', label: tx(x.menu), detail: x.command ? '/' + x.command : tx(p.pending.find((y) => y.kind === 'views' && y.name === x.view)?.names) || x.view || '' })),
     ...(c.settings || []).map((x) => ({ entry: 'settings ' + x.id, kind: 'settings', label: tx(x.title), detail: x.secret ? t('Set on each computer', '在每台电脑上设置') : tx(x.description) || '' })),
     ...(c.briefing ? [{ entry: 'briefing', kind: 'briefing', label: c.briefing.to === 'lead' ? t('To the lead', '给主导') : c.briefing.to === 'members' ? t('To the members', '给成员') : t('To every agent', '给所有智能体'), detail: tx(c.briefing.text) }] : []),
   ];
@@ -131,7 +132,8 @@ const WHERE = (): Record<string, [string, GoTo?]> => ({
   hooks: [t('Environment: Checks and hooks', '环境：检查与钩子'), 'env'],
   cards: [t('Under the tool call that returns one', '对应工具调用的下方')],
   layout: [t('The side panels', '侧边面板')],
-  settings: [t('Plugins: Settings', '插件：设置')],
+  settings: [t('Its defaults: ask an agent to change them', '取默认值：请让智能体修改')],
+  menuBar: [t('The menu bar at the top', '顶部菜单栏')],
   features: [t('The whole workbench', '整个工作台')],
   extensions: [t('Runs on the computer of each agent; its tools, / commands and views show where those do', '在每个智能体的电脑上运行；它的工具、/ 命令和视图出现在各自的位置')],
 });
@@ -180,12 +182,30 @@ export function popAt(r: DOMRect, width: number): { left: number; top?: number; 
  * The workbench's own pages (sanchai, 2026-12-07): opened from the menu bar, they take the conversation's place until
  * closed, as an editor tab in VS Code; the conversation stays as it was under them.
  */
-export type WbPage = 'plugins' | 'mcp' | 'devices';
-const pageSubs = new Set<(p: WbPage) => void>();
-export const openPage = (p: WbPage) => pageSubs.forEach((f) => f(p));
-export function useOpenPage(f: (p: WbPage) => void) {
+export type WbPage = 'plugins' | 'mcp' | 'devices' | `view:${string}`;
+const pageSubs = new Set<(p: WbPage | null) => void>();
+/** Opens a page in the conversation's place; null closes it (back to the conversation). A plugin's page is
+ *  "view:<its view's key>". */
+export const openPage = (p: WbPage | null) => pageSubs.forEach((f) => f(p));
+export function useOpenPage(f: (p: WbPage | null) => void) {
   const cb = useRef(f); cb.current = f;
-  useEffect(() => { const g = (p: WbPage) => cb.current(p); pageSubs.add(g); return () => { pageSubs.delete(g); }; }, []);
+  useEffect(() => { const g = (p: WbPage | null) => cb.current(p); pageSubs.add(g); return () => { pageSubs.delete(g); }; }, []);
+}
+/** The plugins' menus for the menu bar (menus with slot "menubar"), by menu name in the order they first come: each
+ *  entry puts its command's prompt in the message box or opens its view as a page. */
+export function usePluginMenus(place: string | null): { label: string; items: { label: string; plugin: string; run: () => void }[] }[] {
+  const list = usePluginContributions(place).menuBar;
+  const out: { label: string; items: { label: string; plugin: string; run: () => void }[] }[] = [];
+  for (const m of list) {
+    const label = tx(m.menu) || '…';
+    let g = out.find((x) => x.label === label);
+    if (!g) out.push(g = { label, items: [] });
+    g.items.push({ label: tx(m.title) || m.id, plugin: m.pluginName, run: () => {
+      if (m.view) openPage(`view:${m.view}`);
+      else { openPage(null); putInComposer(fillCommand(m.prompt || '', '').text); }
+    } });
+  }
+  return out;
 }
 export const usePluginsWaiting = (place: string | null) => usePlugins().proposals.filter((p) => p.status === 'pending' && (!place || p.place === place)).length;
 

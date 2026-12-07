@@ -5404,5 +5404,12 @@
   "The side panel on the right of the conversation: this session's plan, team, Environment and the sections other plugins add. Off, the workbench is the agent list and the conversation.": "会話の右にあるサイドパネル：このセッションの計画、チーム、環境、ほかのプラグインが加えるセクション。オフにすると、ワークベンチはエージェント一覧と会話だけになります。",
   "Workbench menu": "ワークベンチのメニュー",
   "File": "ファイル",
-  "The MCP plugin is off in this folder.": "このフォルダーでは MCP プラグインがオフです。"
+  "The MCP plugin is off in this folder.": "このフォルダーでは MCP プラグインがオフです。",
+  "This plugin page is not on here.": "このプラグインのページはここでは有効になっていません。",
+  "Page from the menu bar": "メニューバーから開くページ",
+  "Menu bar": "メニューバー",
+  "Menu bar entries": "メニューバーの項目",
+  "Arranges the side panels while it is on": "オンの間、サイドパネルを並べ替えます",
+  "Its defaults: ask an agent to change them": "既定値のまま：変更はエージェントに頼んでください",
+  "The menu bar at the top": "上部のメニューバー"
 }

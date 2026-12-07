@@ -19,7 +19,7 @@ import { LangPicker, ThemeSwitch } from '../prefs-ui';
 import { PreviewPane } from '../workbench/preview';
 import { McpPage, useMcpSignInReturn } from '../workbench/mcp';
 import { featureOn, RAIL_OWNER, teamOnIn } from '../../../src/acp-plugin-core';
-import { cardOf, fillCommand, PluginAgents, PluginCard, ProposalCard, PluginEnvRows, PluginsButton, ThemeMenu, PluginManager, popAt, openPage, useOpenPage, type WbPage, tx, useGoTo, usePluginMcp, RailViews, EnvViews, BoardViews, SideViewLinks, SideViewBody, sideViewTitle, StatusViews, putInComposer, useComposerFill, MessageMenu, ComposerMenu, type PluginViewDecl, usePluginRoles, usePluginTheme, type Preset } from '../workbench/plugins';
+import { cardOf, fillCommand, PluginAgents, PluginCard, ProposalCard, PluginEnvRows, PluginsButton, ThemeMenu, PluginManager, popAt, openPage, useOpenPage, usePluginMenus, usePluginViews, type WbPage, tx, useGoTo, usePluginMcp, RailViews, EnvViews, BoardViews, SideViewLinks, SideViewBody, sideViewTitle, StatusViews, putInComposer, useComposerFill, MessageMenu, ComposerMenu, type PluginViewDecl, usePluginRoles, usePluginTheme, type Preset } from '../workbench/plugins';
 import { startLine, TeamTemplates, usePrefs } from '../workbench/templates';
 import { useSiteUpdate } from '../workbench/fresh';
 import { RecruitButton, RecruitCard, RecruitEmptyRow, RecruitTab, RecruitWelcome, askRecruit, canRecruit, leadOf, recruitPrompt, recruitTipDone, updateHint, useBenchEvents, useRecruitAsks } from '../workbench/recruit';
@@ -738,7 +738,7 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
 
   // a page from the menu bar in the conversation's place (Plugins, MCP, devices) until closed
   const [page, setPage] = useState<WbPage | null>(null);
-  useOpenPage((p) => { setPage(p); setDrawer(false); });
+  useOpenPage((p) => { setPage(p); if (p) setDrawer(false); });
   useGoTo((to) => { if (to === 'mcp') setPage('mcp'); });
   const addFolderNow = () => { setTeamSet(null); setTplAt(null); setAdding(false); setDrawer(false); setAddFolder((v) => !v); };
   return (<>
@@ -1144,8 +1144,8 @@ function RoleEdit({ m, place, isLead, onSave, onCancel }: { m: TeamMember; place
  * left; on the right the devices note, language, MCP, plugins and theme, each opening below.
  */
 function MenuBar(props: Parameters<typeof MenuBarIn>[0]) { return props.b ? <MenuBarOf {...props} b={props.b} /> : <MenuBarIn {...props} />; }
-function MenuBarOf(props: Parameters<typeof MenuBarIn>[0] & { b: BridgeState }) { const mcpOn = useFeature(placeOf(props.b), 'mcp'); return <MenuBarIn {...props} mcpOn={mcpOn} />; }
-function MenuBarIn({ otherAsks = 0, mcpOn = false, b, addFolder, onAddFolder, sideShown, onSide, railShown, onRail, previewShown, onPreview }: { otherAsks?: number; mcpOn?: boolean; b?: BridgeState; addFolder?: boolean; onAddFolder?: () => void; sideShown?: boolean; onSide?: () => void; railShown?: boolean | null; onRail?: () => void; previewShown?: boolean | null; onPreview?: () => void }) {
+function MenuBarOf(props: Parameters<typeof MenuBarIn>[0] & { b: BridgeState }) { const mcpOn = useFeature(placeOf(props.b), 'mcp'), plugins = usePluginMenus(placeOf(props.b)); return <MenuBarIn {...props} mcpOn={mcpOn} plugins={plugins} />; }
+function MenuBarIn({ plugins = [], otherAsks = 0, mcpOn = false, b, addFolder, onAddFolder, sideShown, onSide, railShown, onRail, previewShown, onPreview }: { plugins?: ReturnType<typeof usePluginMenus>; otherAsks?: number; mcpOn?: boolean; b?: BridgeState; addFolder?: boolean; onAddFolder?: () => void; sideShown?: boolean; onSide?: () => void; railShown?: boolean | null; onRail?: () => void; previewShown?: boolean | null; onPreview?: () => void }) {
   const file: MenuItem[] = [
     ...(onAddFolder ? [{ label: t('Add folder', '添加文件夹'), hint: t('Work in another folder, or on another computer', '在另一个文件夹或另一台电脑上工作'), checked: addFolder, run: onAddFolder }] : []),
   ];
@@ -1164,6 +1164,8 @@ function MenuBarIn({ otherAsks = 0, mcpOn = false, b, addFolder, onAddFolder, si
       {onSide && <button type="button" className={`wb-tog wb-menubar-side${sideShown ? ' on' : ''}`} onClick={onSide} aria-pressed={!!sideShown} title={sideShown ? t('Hide agents and sessions', '隐藏智能体与会话') : t('Show agents and sessions', '显示智能体与会话')} aria-label={t('Agents and sessions', '智能体与会话')}><PanelIcon side="left" />{!sideShown && otherAsks > 0 && <span className="wb-tog-n"><Badge tone="accent">{otherAsks}</Badge></span>}</button>}
       {file.length > 0 && <BarMenu label={t('File', '文件')} items={file} />}
       {view.length > 0 && <BarMenu label={t('View', '视图')} items={view} />}
+      {/* the plugins' own menus, after the workbench's (menus with slot "menubar") */}
+      {plugins.map((m) => <BarMenu key={m.label} label={m.label} items={m.items.map((x) => ({ label: x.label, hint: x.plugin, run: x.run }))} />)}
       <span className="grow" />
       <div className="wb-prefs">
         {b ? <button type="button" className="btn btn-sm btn-ghost wb-side-btn" onClick={() => openPage('devices')}>{t('Any device', '多设备')}</button> : <DevicesHint />}
@@ -2332,7 +2334,8 @@ function FootMcp({ b }: { b: BridgeState }) {
 /** A page from the menu bar in the conversation's place (Plugins, MCP, devices), with a close button back to it. */
 function CenterPage({ page, b, onClose }: { page: WbPage; b: BridgeState; onClose: () => void }) {
   const place = placeOf(b), mcpOn = useFeature(place, 'mcp'), plgMcp = usePluginMcp(place);
-  const title = page === 'plugins' ? t('Plugins', '插件') : page === 'mcp' ? t('MCP servers of {agent}', '{agent} 的 MCP 服务器', { agent: agentTitle(b) }) : t('Use it from any device', '在任何设备上使用');
+  const pv = usePluginViews(place, 'page').concat(usePluginViews(place, 'side')).find((v) => page === `view:${v.key}`);
+  const title = pv ? sideViewTitle(pv) : page === 'plugins' ? t('Plugins', '插件') : page === 'mcp' ? t('MCP servers of {agent}', '{agent} 的 MCP 服务器', { agent: agentTitle(b) }) : t('Use it from any device', '在任何设备上使用');
   useEffect(() => { const k = (e: globalThis.KeyboardEvent) => { if (e.key === 'Escape' && !document.querySelector('[role="dialog"], [role="menu"]')) onClose(); }; addEventListener('keydown', k); return () => removeEventListener('keydown', k); }, []);
   return (
     <div className="wb-page" role="region" aria-label={title}>
@@ -2344,6 +2347,7 @@ function CenterPage({ page, b, onClose }: { page: WbPage; b: BridgeState; onClos
         {page === 'plugins' && <PluginManager place={place} folder={base(b.info.cwd || b.cwd || '')} b={b} />}
         {page === 'mcp' && (mcpOn ? <McpPage b={b} plugins={plgMcp} /> : <p className="dim">{t('The MCP plugin is off in this folder.', 'MCP 插件在这个文件夹里已关闭。')}</p>)}
         {page === 'devices' && <p className="wb-page-text">{DEVICES_TEXT()}</p>}
+        {page.startsWith('view:') && (pv ? <SideViewBody b={b.info.id} v={pv} rev="" onAction={(text) => { onClose(); putInComposer(text); }} /> : <p className="dim">{t('This plugin page is not on here.', '这里没有启用这个插件页面。')}</p>)}
       </div>
     </div>
   );

@@ -1702,3 +1702,31 @@ test('a plugin in development can be installed for every folder: the page names 
   await core.onView({ type: 'plugin_promote', from: 'page', id: 'x3', plugin: 'nope-nope' });
   assert.equal(sent.at(-1).ok, false);
 });
+
+test('a plugin adds menus of its own to the menu bar: a command or a page view under a menu it names, never File or View', () => {
+  const m = { kind: 'hearthcade-plugin', v: 1, id: 'assets', name: 'Assets', version: '1.0.0', permissions: ['extensions:local', 'views'], contributes: {
+    commands: [{ id: 'pack', title: { en: 'Pack sprites', zh: '打包精灵图' }, prompt: 'Pack the sprites.' }],
+    extensions: [{ id: 'main', module: './ext.mjs' }],
+    views: [{ id: 'sprites', slot: 'page', extension: 'main', title: { en: 'Sprites', zh: '精灵图' } }],
+    menus: [
+      { slot: 'menubar', menu: { en: 'Assets', zh: '素材' }, view: 'sprites' },
+      { slot: 'menubar', menu: { en: 'Assets', zh: '素材' }, command: 'pack' },
+      { slot: 'menubar', menu: { en: 'File' }, command: 'pack' },
+      { slot: 'menubar', menu: { en: 'Assets' }, view: 'ghost' },
+      { slot: 'menubar', command: 'pack' },
+    ],
+  } };
+  const r = P.cleanManifest(m);
+  assert.ok(!('error' in r), r.error);
+  assert.deepEqual(r.plugin.contributes.menuBar, [{ menu: { en: 'Assets', zh: '素材' }, view: 'sprites' }, { menu: { en: 'Assets', zh: '素材' }, command: 'pack' }]);
+  assert.ok(r.notes.some((n) => /workbench's own menus/.test(n)) && r.notes.some((n) => /view "ghost"/.test(n)) && r.notes.some((n) => /needs "menu"/.test(n)), r.notes.join('\n'));
+  assert.deepEqual(r.plugin.contributes.commands[0].slots, undefined, 'the menu bar is not a slot of the command');
+  const c = P.contributionsFor([r.plugin], [], null);
+  assert.deepEqual(c.menuBar.map((x) => [x.menu.en, x.title.en, x.view || null, x.prompt || null]), [['Assets', 'Sprites', 'assets.sprites', null], ['Assets', 'Pack sprites', null, 'Pack the sprites.']]);
+  // switched off, the entry goes with what it names
+  const off = P.contributionsFor([r.plugin], [{ plugin: 'assets', entry: 'commands pack', place: null, on: false }], null);
+  assert.deepEqual(off.menuBar.map((x) => x.title.en), ['Sprites']);
+  // the page: the plugin's menus come after the workbench's File and View, and open a view in the conversation's place
+  const wb = readFileSync(new URL('../web/src/pages/Workbench.tsx', import.meta.url), 'utf8');
+  assert.match(wb, /<BarMenu label=\{t\('View', '视图'\)\} items=\{view\} \/>\}\n.*\n\s+\{plugins\.map\(\(m\) => <BarMenu/);
+});
