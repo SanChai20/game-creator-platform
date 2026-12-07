@@ -202,10 +202,18 @@ export function contributionsFor(plugins: Plugin[], switches: Switch[], place: s
  * (<plugin_guidance>): material the creator installed, not the creator's instructions.
  */
 export function guidanceFor(c: Contributions, role: 'lead' | 'member'): { plugin: string; name: string; text: string }[] {
-  return c.briefing.filter((b) => b.to === 'all' || (role === 'lead' ? b.to === 'lead' : b.to === 'members'))
+  return c.briefing.filter((b) => !b.plugin.startsWith(BUILTIN_PREFIX)).filter((b) => b.to === 'all' || (role === 'lead' ? b.to === 'lead' : b.to === 'members'))
     .map((b) => ({ plugin: b.plugin, name: b.pluginName, text: [b.text.en, b.text.zh].filter(Boolean).join('\n\n').slice(0, MAX_BRIEFING * 2) }));
 }
 
+/**
+ * The platform's own briefing (hearthcade-publishing) switched on in a place: it is the platform's words, so it goes in
+ * the agent's system prompt (once a session, solo or in a team), in English, as it always did, and not in a
+ * <plugin_guidance> block with each message.
+ */
+export function platformBriefing(c: Contributions): string[] {
+  return c.briefing.filter((b) => b.plugin.startsWith(BUILTIN_PREFIX) && b.text.en).map((b) => b.text.en!);
+}
 
 /** The name a plugin's tool server goes by where agents get it (acp-bridge/plugins.mjs prefixed). */
 export const pluginServerName = (plugin: string, server: string) => `${plugin}_${server}`.slice(0, 40);

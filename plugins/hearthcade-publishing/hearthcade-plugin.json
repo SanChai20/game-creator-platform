@@ -1,0 +1,94 @@
+{
+  "kind": "hearthcade-plugin",
+  "v": 1,
+  "id": "hearthcade-publishing",
+  "name": "HearthCade Publishing",
+  "version": "1.0.0",
+  "author": "HearthCade",
+  "homepage": "https://hearthcade.com",
+  "description": "How to get a game ready for the HearthCade store: guidance for the agents, a release checklist for the board, and two slash commands (check before publishing, deploy a preview). Platform plugin: switch it off for a folder or the account, or copy it to start your own.",
+  "permissions": [
+    "briefing"
+  ],
+  "contributes": {
+    "briefing": {
+      "to": "all",
+      "text": {
+        "en": "Before publishing, complete all required store assets and metadata via game_metadata and update_project: a designed 16:9 cover (>=1280x720, plus per-language covers if the cover has text), plain-text listing_language/tagline/description/controls, complete plain-text listing_translations in all 6 platform languages (en, zh, zh-TW, ja, ko, es), genre, 2-8 tags, requirements, languages, players, and content — then verify with publish {dry_run: true}.\nHearthCade hosts web games only (HTML, JavaScript, CSS, WebAssembly that run in a browser page). Deploy previews to check your work; publish only when the user asks.",
+        "zh": "发布前，用 game_metadata 和 update_project 备齐商店需要的全部素材和信息：一张设计过的 16:9 封面（至少 1280x720，封面上有文字时每种语言各一张）、纯文本的 listing_language、tagline、description、controls，6 种平台语言（en、zh、zh-TW、ja、ko、es）齐全的纯文本 listing_translations，以及 genre、2 到 8 个 tags、requirements、languages、players 和 content，然后用 publish {dry_run: true} 核对。\nHearthCade 只托管网页游戏（在浏览器页面里运行的 HTML、JavaScript、CSS、WebAssembly）。用预览部署检查你的工作；只有用户要求时才发布。",
+        "zh-TW": "發佈前，用 game_metadata 和 update_project 備齊商店需要的全部素材和資訊：一張設計過的 16:9 封面（至少 1280x720，封面上有文字時每種語言各一張）、純文字的 listing_language、tagline、description、controls，6 種平台語言（en、zh、zh-TW、ja、ko、es）齊全的純文字 listing_translations，以及 genre、2 到 8 個 tags、requirements、languages、players 和 content，然後用 publish {dry_run: true} 核對。\nHearthCade 只託管網頁遊戲（在瀏覽器頁面裡執行的 HTML、JavaScript、CSS、WebAssembly）。用預覽部署檢查你的工作；只有使用者要求時才發佈。",
+        "ja": "公開する前に、game_metadata と update_project でストアに必要な素材と情報をすべてそろえてください：デザインした 16:9 のカバー（1280x720 以上、カバーに文字があれば言語ごとに 1 枚）、プレーンテキストの listing_language・tagline・description・controls、プラットフォームの 6 言語（en、zh、zh-TW、ja、ko、es）すべてのプレーンテキストの listing_translations、genre、2〜8 個の tags、requirements、languages、players、content。そのあと publish {dry_run: true} で確認します。\nHearthCade がホストするのは Web ゲームだけです（ブラウザのページで動く HTML、JavaScript、CSS、WebAssembly）。プレビューをデプロイして作業を確認し、公開はユーザーに頼まれたときだけにします。",
+        "ko": "게시하기 전에 game_metadata와 update_project로 스토어에 필요한 자료와 정보를 모두 갖추세요: 디자인한 16:9 커버(1280x720 이상, 커버에 글자가 있으면 언어마다 한 장), 일반 텍스트 listing_language·tagline·description·controls, 플랫폼 6개 언어(en, zh, zh-TW, ja, ko, es)를 모두 갖춘 일반 텍스트 listing_translations, genre, 2~8개의 tags, requirements, languages, players, content. 그다음 publish {dry_run: true}로 확인합니다.\nHearthCade는 웹 게임만 호스팅합니다(브라우저 페이지에서 실행되는 HTML, JavaScript, CSS, WebAssembly). 미리보기를 배포해 작업을 확인하고, 게시는 사용자가 요청할 때만 합니다.",
+        "es": "Antes de publicar, completa con game_metadata y update_project todo el material y los datos que pide la tienda: una portada 16:9 diseñada (de al menos 1280x720, y una por idioma si la portada lleva texto), listing_language, tagline, description y controls en texto plano, listing_translations completas en texto plano en los 6 idiomas de la plataforma (en, zh, zh-TW, ja, ko, es), genre, de 2 a 8 tags, requirements, languages, players y content; después compruébalo con publish {dry_run: true}.\nHearthCade solo aloja juegos web (HTML, JavaScript, CSS y WebAssembly que se ejecutan en una página del navegador). Despliega vistas previas para comprobar tu trabajo; publica solo cuando el usuario lo pida."
+      }
+    },
+    "boardTemplates": [
+      {
+        "id": "release-checklist",
+        "name": {
+          "en": "Store release checklist",
+          "zh": "上架发布验收清单",
+          "zh-TW": "上架發佈驗收清單",
+          "ja": "ストア公開チェックリスト",
+          "ko": "스토어 출시 체크리스트",
+          "es": "Lista para publicar en la tienda"
+        },
+        "contracts": [
+          {
+            "key": "platform languages",
+            "value": "en, zh, zh-TW, ja, ko, es"
+          }
+        ],
+        "criteria": [
+          "A designed 16:9 cover of at least 1280x720, with one per language if it has text",
+          "Tagline, description and controls written as plain text, in all 6 platform languages",
+          "Genre, 2-8 tags, requirements, languages, players and content set",
+          "A preview deployed and played through without console errors",
+          "publish {dry_run: true} reports nothing missing"
+        ]
+      }
+    ],
+    "commands": [
+      {
+        "id": "publish-check",
+        "title": {
+          "en": "Check before publishing",
+          "zh": "发布前检查",
+          "zh-TW": "發佈前檢查",
+          "ja": "公開前のチェック",
+          "ko": "게시 전 점검",
+          "es": "Comprobar antes de publicar"
+        },
+        "description": {
+          "en": "Run publish {dry_run: true} and list what is missing",
+          "zh": "运行 publish {dry_run: true}，列出缺少的内容",
+          "zh-TW": "執行 publish {dry_run: true}，列出缺少的內容",
+          "ja": "publish {dry_run: true} を実行して足りないものを挙げる",
+          "ko": "publish {dry_run: true}를 실행하고 빠진 것을 나열",
+          "es": "Ejecuta publish {dry_run: true} y enumera lo que falta"
+        },
+        "prompt": "Check whether this game is ready to publish on HearthCade: call publish with {dry_run: true} and list everything it reports missing or wrong, most important first, with how you would fix each. Do not publish. {{input}}"
+      },
+      {
+        "id": "deploy-preview",
+        "title": {
+          "en": "Deploy a preview",
+          "zh": "部署预览",
+          "zh-TW": "部署預覽",
+          "ja": "プレビューをデプロイ",
+          "ko": "미리보기 배포",
+          "es": "Desplegar una vista previa"
+        },
+        "description": {
+          "en": "Deploy the current build as a preview and share the link",
+          "zh": "把当前版本部署为预览并给出链接",
+          "zh-TW": "把目前版本部署為預覽並給出連結",
+          "ja": "今のビルドをプレビューとしてデプロイしてリンクを共有",
+          "ko": "현재 빌드를 미리보기로 배포하고 링크를 공유",
+          "es": "Despliega la versión actual como vista previa y comparte el enlace"
+        },
+        "prompt": "Deploy the current build of this game as a HearthCade preview (not a publish), play it through once, and give me the preview link with anything that did not work. {{input}}"
+      }
+    ]
+  }
+}

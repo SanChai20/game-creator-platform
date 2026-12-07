@@ -191,7 +191,7 @@ test('the hub: check, install, switch, board, apply a plugin template, briefing 
   r = await say({ type: 'plugin', op: 'install', rid: 'p3', manifest: manifest(), from: 'https://example.com/hearthcade-plugin.json' });
   assert.equal(r.ok, true);
   assert.equal(r.plugin.from, 'https://example.com/hearthcade-plugin.json');
-  assert.deepEqual(view.sent.find((x) => x.type === 'plugins').plugins.map((x) => x.id), ['hearthcade-studio', 'pixel-studio'], 'every page hears the list');
+  assert.deepEqual(view.sent.find((x) => x.type === 'plugins').plugins.map((x) => x.id), ['hearthcade-studio', 'hearthcade-publishing', 'pixel-studio'], 'every page hears the list');
   // the agents of the folder hear the briefing with their team state, and nothing else of the plugin
   const lead = b1.sent.filter((x) => x.type === 'team_state').at(-1);
   assert.equal(lead.guidance[0].text, 'Keep every sprite on the 32 px grid.');
@@ -581,7 +581,7 @@ test('the hub: an agent proposes, only a page installs it, on in that folder onl
   await h.webSocketMessage(view, JSON.stringify({ type: 'plugin', op: 'proposal', rid: 'p1', id, decision: 'approve', drop: ['commands slice', 'mcpServers sprite-tools', 'agents pixel-agent', 'hooks sprite-lint'], comment: 'Nice' }));
   assert.equal(view.sent.find((x) => x.type === 'plugin_reply').ok, true);
   const after = view.sent.filter((x) => x.type === 'plugins').at(-1);
-  assert.equal(after.plugins[1].source, 'agent'); assert.equal(after.plugins[1].by, 'Codex');
+  assert.equal(own(after.plugins)[0].source, 'agent'); assert.equal(own(after.plugins)[0].by, 'Codex');
   assert.equal(P.isOn(after.switches, 'farm-kit', null, null), false, 'not on for the account');
   assert.equal(P.isOn(after.switches, 'farm-kit', null, farm), true, 'on in its folder');
   assert.equal(P.isOn(after.switches, 'farm-kit', 'commands slice', farm), false, 'what the creator left out is off');
@@ -725,7 +725,7 @@ test('5a, the hub: the platform plugin is every account\'s, first, outside the l
   const say = async (m) => { view.sent.length = 0; await h.webSocketMessage(view, JSON.stringify(m)); return view.sent.find((x) => x.type === 'plugin_reply'); };
   let r = await say({ type: 'plugin', op: 'list', rid: 'l' });
   const first = view.sent.find((x) => x.type === 'plugins').plugins;
-  assert.deepEqual(first.map((p) => [p.id, p.source]), [['hearthcade-studio', 'builtin']]);
+  assert.deepEqual(first.map((p) => [p.id, p.source]), [['hearthcade-studio', 'builtin'], ['hearthcade-publishing', 'builtin']]);
   assert.ok(![...st.data.keys()].some((k) => k.startsWith('plg:')), 'not stored');
   // never removed, by a page or by a manifest that takes its id
   r = await say({ type: 'plugin', op: 'uninstall', rid: 'u', plugin: 'hearthcade-studio' });
@@ -747,4 +747,57 @@ test('5a, the hub: the platform plugin is every account\'s, first, outside the l
   r = await say({ type: 'plugin', op: 'switch', rid: 's2', plugin: 'hearthcade-studio', entry: 'roles reviewer', place: null, on: false });
   assert.equal(r.ok, true);
   assert.equal((await h.contributions(null)).roles.some((x) => x.key === 'hearthcade-studio.reviewer'), false);
+});
+
+// ----- phase 5b: hearthcade-publishing --------------------------------------------------------------------------------
+/** The system prompt's publishing paragraphs as they were written in src/acp.ts before 5b. */
+const OLD_PUBLISHING = [
+  'Before publishing, complete all required store assets and metadata via game_metadata and update_project: a designed 16:9 cover (>=1280x720, plus per-language covers if the cover has text), plain-text listing_language/tagline/description/controls, complete plain-text listing_translations in all 6 platform languages (en, zh, zh-TW, ja, ko, es), genre, 2-8 tags, requirements, languages, players, and content — then verify with publish {dry_run: true}.',
+  'HearthCade hosts web games only (HTML, JavaScript, CSS, WebAssembly that run in a browser page). Deploy previews to check your work; publish only when the user asks.',
+];
+test('5b: with hearthcade-publishing on, the system prompt is word for word what it was; off, the two paragraphs are gone', async () => {
+  const { systemPrompt } = await import('../src/acp.ts');
+  const { BUILTIN_PLUGINS } = await import('../src/acp-builtin-plugins.ts');
+  const user = { name: 'Sam' }, origin = 'https://hearthcade.com';
+  const before = (projects) => [
+    `You are running inside the HearthCade workbench (${origin}/console/workbench): Sam is talking to you from the HearthCade console, and you work in this folder on their machine.`,
+    `The "hearthcade" MCP server gives you HearthCade's tools for ${projects}. Call its get_started tool before creating, deploying or publishing a game, and follow what it returns.`,
+    ...OLD_PUBLISHING,
+  ].join('\n');
+  assert.equal(systemPrompt(origin, user, null), before('every project in Sam\'s account'), 'the default is every switch on');
+  const on = P.platformBriefing(P.contributionsFor(BUILTIN_PLUGINS, [], 'L|/g'));
+  assert.equal(systemPrompt(origin, user, [{ title: 'Farm', slug: 'farm' }], on), before('only these projects: Farm (farm)'));
+  const off = P.platformBriefing(P.contributionsFor(BUILTIN_PLUGINS, [{ plugin: 'hearthcade-publishing', entry: 'briefing', place: 'L|/g', on: false }], 'L|/g'));
+  assert.deepEqual(off, []);
+  const p = systemPrompt(origin, user, null, off);
+  assert.ok(!p.includes('Before publishing') && !p.includes('web games only'));
+  assert.ok(p.includes('get_started'), 'the platform\'s own two paragraphs stay');
+  // never also as a <plugin_guidance> block with each message: once a session, in the system prompt
+  for (const role of ['lead', 'member']) assert.deepEqual(P.guidanceFor(P.contributionsFor(BUILTIN_PLUGINS, [], 'L|/g'), role), []);
+  // what it adds besides: the board checklist and two slash commands
+  const c = P.contributionsFor(BUILTIN_PLUGINS, [], 'L|/g');
+  assert.deepEqual(c.boardTemplates.map((x) => x.key), ['hearthcade-publishing.release-checklist']);
+  assert.deepEqual(c.commands.map((x) => x.key), ['hearthcade-publishing.publish-check', 'hearthcade-publishing.deploy-preview']);
+  assert.ok(c.commands.every((x) => !/publish(?! with \{dry_run| \{dry_run)/.test(x.prompt.replace('Do not publish.', '').replace('(not a publish)', '').replace('ready to publish', ''))), 'no command publishes');
+});
+
+test('5b, the hub: a starting agent\'s briefing follows the switches of its folder; a team\'s state carries none of it', async () => {
+  const st = memStorage(), sockets = [];
+  const ctx = { storage: st, getWebSockets: () => sockets.filter((w) => !w.closed), acceptWebSocket: (w) => sockets.push(w), waitUntil: () => {} };
+  const h = new AcpHub(ctx, { DB: { prepare: () => ({ bind: () => ({ first: async () => null, run: async () => {}, all: async () => ({ results: [] }) }) }) } });
+  const socket = (tag) => { const w = { sent: [], closed: null, att: structuredClone(tag), serializeAttachment(a) { this.att = structuredClone(a); }, deserializeAttachment() { return this.att; }, send(d) { this.sent.push(JSON.parse(d)); }, close(code) { this.closed ??= { code }; } }; sockets.push(w); return w; };
+  const b1 = socket({ kind: 'bridge', id: 'b1', uid: 'u1', link: 'L', meta: { agent: 'Claude', agentId: 'claude-acp', cwd: '/g', os: 'linux', host: 'mac', team: true, ready: true }, at: Date.now(), seen: Date.now() });
+  socket({ kind: 'bridge', id: 'b2', uid: 'u1', link: 'L', meta: { agent: 'Codex', agentId: 'codex-acp', cwd: '/g', os: 'linux', host: 'mac', team: true, ready: true }, at: Date.now() + 1, seen: Date.now() });
+  const view = socket({ kind: 'view', id: 'v1', uid: 'u1', at: Date.now() });
+  assert.deepEqual(await h.platformBriefing('L|/g'), [OLD_PUBLISHING.join('\n')]);
+  assert.deepEqual(await h.platformBriefing(null), [OLD_PUBLISHING.join('\n')]);
+  await h.webSocketMessage(view, JSON.stringify({ type: 'plugin', op: 'switch', rid: 's', plugin: 'hearthcade-publishing', entry: null, place: 'L|/g', on: false }));
+  assert.deepEqual(await h.platformBriefing('L|/g'), [], 'off in the folder');
+  assert.deepEqual(await h.platformBriefing('L|/other'), [OLD_PUBLISHING.join('\n')], 'on elsewhere');
+  await h.webSocketMessage(view, JSON.stringify({ type: 'plugin', op: 'switch', rid: 's2', plugin: 'hearthcade-publishing', entry: null, place: 'L|/g', on: true }));
+  await h.webSocketMessage(view, JSON.stringify({ type: 'plugin', op: 'uninstall', rid: 'u', plugin: 'hearthcade-publishing' }));
+  assert.deepEqual(await h.platformBriefing('L|/g'), [OLD_PUBLISHING.join('\n')], 'not removed');
+  const state = b1.sent.filter((x) => x.type === 'team_state').at(-1);
+  assert.ok(state, 'the team state went out');
+  assert.ok(!JSON.stringify(state).includes('Before publishing'), 'the team state does not repeat it');
 });

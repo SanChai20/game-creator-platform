@@ -5266,5 +5266,6 @@
   "Official": "官方",
   "Its file, to start your own plugin from: change the id first.": "它的清單檔案，可以作為你自己外掛的起點：先改掉 id。",
   "Download the manifest": "下載清單",
-  "Comes with HearthCade: switch it off where you do not want it. It cannot be removed.": "隨 HearthCade 提供：在不需要的地方關閉即可，不能移除。"
+  "Comes with HearthCade: switch it off where you do not want it. It cannot be removed.": "隨 HearthCade 提供：在不需要的地方關閉即可，不能移除。",
+  "How to get a game ready for the store: guidance the agents get when they start, a release checklist for the board, and slash commands to check before publishing and to deploy a preview.": "如何讓遊戲準備好上架：智慧體啟動時收到的發佈指引、可放到看板上的發佈驗收清單，以及「發佈前檢查」和「部署預覽」兩個斜線指令。"
 }
