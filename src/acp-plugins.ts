@@ -229,7 +229,8 @@ export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 
       const eid = take(x.id); if (!eid) continue;
       const colors = cleanColors(x.colors);
       if (!colors) { notes.push(`Theme "${eid}" has no colour the workbench takes (${THEME_TOKENS.join(', ')} as #rrggbb) and was left out.`); continue; }
-      pending.push({ kind: 'themes', name: eid, tier: 1, title: cleanLine(typeof x.name === 'string' ? x.name : (x.name?.en || x.name?.zh || eid), 40), colors, sig: sig(colors) });
+      const names = isObj(x.name) ? cleanTxt(x.name, 40) : null;
+      pending.push({ kind: 'themes', name: eid, tier: 1, title: cleanLine(typeof x.name === 'string' ? x.name : (x.name?.en || x.name?.zh || eid), 40), ...(names ? { names } : {}), colors, sig: sig(colors) });
     } }
   // a role may only name tools of its own plugin
   for (const r of roles) r.mcp = r.mcp.filter((m) => pending.some((p) => p.kind === 'mcpServers' && p.name === m));

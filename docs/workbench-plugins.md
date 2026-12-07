@@ -168,6 +168,7 @@ same `cleanManifest`.
 |---|---|---|
 | [`hearthcade-studio`](../plugins/hearthcade-studio/hearthcade-plugin.json) | The 8 studio roles (`roles`): producer (`"lead": true`, offered only for a team's lead), gameplay programmer, artist, game designer, sound designer, writer, and a tester and a code reviewer who start read-only | 5a |
 | [`hearthcade-publishing`](../plugins/hearthcade-publishing/hearthcade-plugin.json) | The publishing guidance (`briefing`), a "Store release checklist" board template, and the slash commands `/publish-check` (runs `publish {dry_run: true}` and lists what is missing, never publishes) and `/deploy-preview` | 5b |
+| [`hearthcade-themes`](../plugins/hearthcade-themes/hearthcade-plugin.json) | Four extra colour `themes` (Ember, Forest, Ocean, Graphite), each with day and night colours; theme names in six languages. None is picked by default, so the default look is unchanged; picking one is per browser. Accents keep white text at 4.5:1 or more, and none is violet (DESIGN.md) | 5c |
 
 A platform plugin's briefing is the platform's own words, so it is not sent as a `<plugin_guidance>` block with each
 message. It goes where the publishing paragraphs always were: the end of the system prompt a starting agent gets
@@ -191,6 +192,7 @@ Plugins > Manage ("Download the manifest"), change the id, and it is the start o
 | Example | What it shows | How it is installed |
 |---|---|---|
 | [`plugins/hearthcade-studio`](../plugins/hearthcade-studio/hearthcade-plugin.json) | `roles`, including a lead-only role (`"lead": true`), with text in all six languages | Every account has it (platform plugin) |
+| [`plugins/hearthcade-themes`](../plugins/hearthcade-themes/hearthcade-plugin.json) | `themes`: colour tokens for day and night, with a name in each language | Every account has it (platform plugin) |
 | [`plugins/hearthcade-publishing`](../plugins/hearthcade-publishing/hearthcade-plugin.json) | One plugin using three kinds: `briefing`, `boardTemplates` (a release checklist) and `commands` (`/publish-check`, `/deploy-preview`) | Every account has it (platform plugin) |
 | [`plugins/directory.json`](../plugins/directory.json) | Data plugins listed in the directory: `playtest-kit` (a role, a checklist, a command), `small-steps` | Plugins > From the directory |
 | [`plugins/examples/test-on-submit`](../plugins/examples/test-on-submit/) | Tier 3, commands on the computer: a `task.submitted` check hook that runs the game's `npm test` (the result shows on the review card under "Plugin checks"), and a stdio tool server with a `run_tests` tool. No dependencies | `plugin add ./test-on-submit` in a terminal, which asks to confirm each command |
