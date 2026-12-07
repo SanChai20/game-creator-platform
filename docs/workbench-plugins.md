@@ -100,3 +100,27 @@ never transcripts, files or credentials), each message checked against a fixed s
 with the same kind of action a card has: text put in the message box, never sent. Its content would be the plugin's
 files, served from the directory's review copy rather than any address the plugin names. This needs its own security
 review before it is built, so it is not part of the plugin format yet.
+
+## Agents write plugins (step A: data and https tools, live)
+
+Any agent in the workbench (the lead, a member, one working alone) can write a plugin and propose it; only the creator
+installs it. The bridge's `workbench` MCP server (2.13.0) has four tools:
+
+| Tool | What it does |
+|---|---|
+| `plugin_guide` | The format, the limits and a full example (`PLUGIN_GUIDE` in `acp-bridge/plugins.mjs`) |
+| `plugin_validate` | Reads `<game folder>/.hearthcade/plugin-drafts/<id>/` (plain files only, no links, at most 200 files and 5 MB) and checks its manifest with the hub's `cleanManifest`, exactly as an install would |
+| `plugin_propose` | Proposes the draft with one sentence: the manifest, the whole folder's hash and its file list go to the hub. Refused from a consult turn and for a read-only member; one waiting per agent, three per folder; an id turned down three times in a folder is paused; a proposal expires after a day |
+| `plugin_status` | The agent's proposals here and the creator's answers |
+
+The creator sees the proposal on a card in that agent's conversation and under Plugins > Proposed by agents: who
+proposed it, its note, permissions, every address, the briefing in full, each entry (untick what they do not want),
+the files (each opens read-only), and the check's notes. Install or Turn down, with a word for the agent. Only a page's
+socket can decide (`plugin` op `proposal`); a bridge's message never installs anything. An installed one is
+`source: "agent"` with who wrote it, on in that folder only (the creator can widen it to the account). The agent hears
+the answer in a `<plugin_report>` with its next turn (defanged), and so does the folder's lead when another agent
+proposed it. In this step, entries that run commands on the computer are listed on the card and left out.
+
+Code: `src/acp-plugin-proposals.ts` (the rules), `src/acp.ts` (`plugin_check`, `plugin_propose`, `plugin_status`, the
+`proposal` page op), `acp-bridge/plugins.mjs` (`readDraft`, `folderHash`), `acp-bridge/team.mjs` (the tools and
+`pluginReport`), `web/src/workbench/plugins.tsx` (`ProposalCard`).

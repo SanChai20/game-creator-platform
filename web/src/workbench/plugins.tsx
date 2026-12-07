@@ -10,7 +10,7 @@ import { locale, t, useApp } from '../lib';
 import { Badge, Button, Code, Notice, Switch } from '../ui';
 import BRIDGE_PKG from '../../../acp-bridge/package.json';
 import DIRECTORY from '../../../plugins/directory.json';
-import { checkPlugin, installPlugin, switchPlugin, uninstallPlugin, usePluginContributions, usePlugins, type BridgeState, type ManifestDiff, type Plugin, type PluginCheck } from './store';
+import { checkPlugin, decideProposal, installPlugin, switchPlugin, uninstallPlugin, type PluginProposal, usePluginContributions, usePlugins, type BridgeState, type ManifestDiff, type Plugin, type PluginCheck } from './store';
 import { cleanCard, isOn, templateEntry, txt as txtOf, type Card as PluginCardData, type Contributions, type Permission, type Txt } from '../../../src/acp-plugin-core';
 import { FileOpen } from './files';
 import type { ToolCall } from './store';
@@ -146,6 +146,8 @@ export function PluginManager({ place, folder, member, b }: { place: string | nu
         </div>
       </section>
 
+      <Proposals place={null} />
+
       <Directory installed={plugins} busy={!!busy} onReview={(m, from) => void check(m, from)} />
 
       <section className="stack">
@@ -160,12 +162,12 @@ export function PluginManager({ place, folder, member, b }: { place: string | nu
               <div className="wb-plg-line">
                 <div className="wb-plg-title">
                   <b className="clip">{p.name}</b>
-                  <small className="dim">{[p.version, p.author].filter(Boolean).join(' · ')}</small>
+                  <small className="dim">{[p.version, p.author, p.source === 'agent' && p.by ? t('written by {who}', '由 {who} 编写', { who: p.by }) : ''].filter(Boolean).join(' · ')}</small>
                 </div>
                 <Switch checked={acct} disabled={busy === `${p.id}|null|null`} onChange={(e) => void flip(p.id, null, null, e.target.checked)} aria-label={t('{name} on for the account', '{name} 对账户启用', { name: p.name })} title={t('On for every folder of this account', '对这个账户的所有文件夹启用')} />
               </div>
               {p.description && <p className="dim fs-sm">{p.description}</p>}
-              {place && acct && (
+              {place && (
                 <label className="wb-plg-line fs-sm"><span className="grow">{t('On in {folder}', '在 {folder} 中启用', { folder })}</span><Switch checked={here} disabled={busy === `${p.id}|null|${place}`} onChange={(e) => void flip(p.id, null, place, e.target.checked)} /></label>
               )}
               <div className="wb-plg-line wb-plg-acts">
@@ -193,7 +195,7 @@ export function PluginManager({ place, folder, member, b }: { place: string | nu
                               {r.detail && <small className="dim clip2">{r.detail}</small>}
                               {ok !== null && <small className={ok ? 'good' : 'wb-mcp-warn'}>{ok ? t('Confirmed on {host}', '已在 {host} 上确认', { host: b!.info.host || t('this computer', '这台电脑') }) : t('Not confirmed on {host}', '未在 {host} 上确认', { host: b!.info.host || t('this computer', '这台电脑') })}</small>}
                             </div>
-                            <Switch checked={on} disabled={!acct || busy === `${p.id}|${r.entry}|null`} onChange={(e) => void flip(p.id, r.entry, null, e.target.checked)} aria-label={`${KIND_TEXT()[r.kind]}: ${r.label}`} />
+                            <Switch checked={on} disabled={(!acct && !here) || busy === `${p.id}|${r.entry}|null`} onChange={(e) => void flip(p.id, r.entry, null, e.target.checked)} aria-label={`${KIND_TEXT()[r.kind]}: ${r.label}`} />
                               {r.kind === 'themes' && on && <ThemeUse plugin={p.id} id={r.entry.slice(7)} />}
                               {/* tools go to one agent or not, from the agent this panel was opened from */}
                               {r.kind === 'mcpServers' && place && member && on && (
@@ -446,6 +448,91 @@ function Directory({ installed, busy, onReview }: { installed: Plugin[]; busy: b
           </div>
         );
       })}
+    </section>
+  );
+}
+
+// ----- plugins an agent proposed (design section 10) --------------------------------------------------------------------
+/** A plugin an agent wrote and proposed: everything it would bring, its files, and the creator's answer. Only this card
+ *  (a page) can install it; the agent cannot. */
+export function ProposalCard({ p, compact = false }: { p: PluginProposal; compact?: boolean }) {
+  const { toast } = useApp();
+  const pl = p.plugin, perms = PERMISSION_TEXT(), rows = rowsOf(pl).filter((r) => r.kind !== 'briefing' && !(r.tier === 3));
+  const [drop, setDrop] = useState<Set<string>>(() => new Set()), [comment, setComment] = useState(''), [busy, setBusy] = useState('');
+  const urls = pl.pending.filter((x) => x.url), runs = pl.pending.filter((x) => x.tier === 3);
+  const go = async (decision: 'approve' | 'reject') => {
+    setBusy(decision);
+    try { await decideProposal(p.id, decision, [...drop], comment.trim()); toast(decision === 'approve' ? t('Installed {name}.', '已安装 {name}。', { name: pl.name }) : t('Turned down {name}.', '已拒绝 {name}。', { name: pl.name })); }
+    catch (e: any) { toast(e.message, true); }
+    finally { setBusy(''); }
+  };
+  const head = (
+    <div className="wb-plg-line">
+      <div className="wb-plg-title">
+        <b className="clip">{t('{who} proposes a plugin: {name} {v}', '{who} 提交了插件：{name} {v}', { who: p.byName || p.by, name: pl.name, v: pl.version })}</b>
+        <small className="dim">{p.installed ? t('Updates the installed {v}', '更新已安装的 {v}', { v: p.installed }) : t('New plugin', '新插件')}{' · '}{t('{n} files', '{n} 个文件', { n: p.files.length })}</small>
+      </div>
+      {p.status === 'pending' ? <Badge tone="warn">{t('Waiting for you', '等你确认')}</Badge>
+        : <Badge tone={p.status === 'installed' ? 'good' : undefined}>{PROPOSAL_STATUS()[p.status]}</Badge>}
+    </div>
+  );
+  if (p.status !== 'pending' || compact) return <div className="surface-sub wb-plg-item wb-plg-prop">{head}{p.comment && <p className="fs-sm"><span className="dim">{t('You said', '你的意见')} · </span>{p.comment}</p>}</div>;
+  return (
+    <div className="surface-sub wb-plg-item wb-plg-prop">
+      {head}
+      {p.note && <p className="fs-sm"><span className="dim">{t('The agent says', '智能体的说明')} · </span>{p.note}</p>}
+      {pl.description && <p className="dim fs-sm">{pl.description}</p>}
+      <section className="stack s">
+        <span className="eyebrow">{t('It can', '它会')}</span>
+        {pl.permissions.length ? <ul className="wb-plg-perms">{pl.permissions.map((x) => <li key={x}>{perms[x]}</li>)}</ul>
+          : <p className="dim fs-sm">{t('Nothing beyond adding the choices below. They only act when you pick them.', '只添加下面这些选项，只有在你选用时才起作用。')}</p>}
+        {urls.length > 0 && <ul className="wb-plg-perms mono fs-xs">{urls.map((x) => <li key={x.name}>{x.name}: {x.url}</li>)}</ul>}
+      </section>
+      {pl.contributes.briefing && (
+        <section className="stack s">
+          <span className="eyebrow">{t('What it tells the agents', '它会告诉智能体的内容')}</span>
+          <div className="surface-sub wb-plg-brief">{tx(pl.contributes.briefing.text)}</div>
+        </section>
+      )}
+      {rows.length > 0 && (
+        <section className="wb-plg-group">
+          <span className="eyebrow">{t('It brings (untick what you do not want)', '包含（不想要的可以取消勾选）')}</span>
+          {rows.map((r) => (
+            <label key={r.entry} className="wb-plg-entry">
+              <div className="wb-plg-entry-main"><span className="fs-sm wb-plg-name">{KIND_TEXT()[r.kind]} · {r.label}</span>{r.detail && <small className="dim clip2">{r.detail}</small>}</div>
+              <Switch checked={!drop.has(r.entry)} onChange={(e) => setDrop((d) => { const n = new Set(d); if (e.target.checked) n.delete(r.entry); else n.add(r.entry); return n; })} />
+            </label>
+          ))}
+        </section>
+      )}
+      {runs.length > 0 && <Notice tone="info" title={t('Not installed from here', '不会从这里安装')}>{t('These would run commands on the computer and are left out: {list}.', '这些会在电脑上运行命令，已被排除：{list}。', { list: runs.map((x) => `${KIND_TEXT()[x.kind]} ${x.name}`).join(t(', ', '、')) })}</Notice>}
+      {p.notes.length > 0 && <details className="dim fs-xs"><summary>{t('{n} notes from the check', '校验提示 {n} 条', { n: p.notes.length })}</summary><ul>{p.notes.map((n, i) => <li key={i}>{n}</li>)}</ul></details>}
+      {p.files.length > 0 && (
+        <details className="fs-sm">
+          <summary className="dim">{t('Its files ({n})', '它的文件（{n}）', { n: p.files.length })}</summary>
+          <div className="wb-locs">{p.files.map((f) => <FileOpen key={f.path} path={`.hearthcade/plugin-drafts/${pl.id}/${f.path}`} className="wb-chip mono">{f.path}</FileOpen>)}</div>
+        </details>
+      )}
+      <textarea className="input input-sm" rows={2} value={comment} onChange={(e) => setComment(e.target.value)} placeholder={t('A word for the agent (optional)', '给智能体的意见（可选）')} aria-label={t('A word for the agent', '给智能体的意见')} />
+      <div className="row s">
+        <Button size="sm" variant="primary" onClick={() => void go('approve')} disabled={!!busy}>{busy === 'approve' ? t('Installing…', '正在安装…') : p.installed ? t('Update', '更新') : t('Install', '安装')}</Button>
+        <Button size="sm" variant="ghost" onClick={() => void go('reject')} disabled={!!busy}>{t('Turn down', '拒绝')}</Button>
+        <small className="dim">{t('A new one is on in this folder only; widen it in Plugins.', '新插件只在这个文件夹启用，可以在插件面板里扩大范围。')}</small>
+      </div>
+    </div>
+  );
+}
+const PROPOSAL_STATUS = (): Record<string, string> => ({ pending: t('Waiting for you', '等你确认'), installed: t('Installed', '已安装'), rejected: t('Turned down', '已拒绝'), expired: t('Expired', '已过期'), void: t('Draft changed', '草稿已改动') });
+
+/** The proposals waiting in a folder (or all, place null), for the plugin sheet. */
+export function Proposals({ place }: { place: string | null }) {
+  const { proposals } = usePlugins();
+  const list = proposals.filter((p) => p.status === 'pending' && (!place || p.place === place));
+  if (!list.length) return null;
+  return (
+    <section className="stack">
+      <h3 className="wb-set-h">{t('Proposed by agents', '智能体提交的插件')}</h3>
+      {list.map((p) => <ProposalCard key={p.id} p={p} />)}
     </section>
   );
 }

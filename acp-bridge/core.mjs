@@ -575,7 +575,7 @@ export class BridgeCore {
     const from = m.from;
     if (!m || typeof m.type !== 'string') return;
     switch (m.type) {
-      case 'team_state': case 'team_reply': case 'task': case 'task_cancel': case 'consult': case 'consult_cancel': case 'clarification_reply':
+      case 'team_state': case 'team_reply': case 'task': case 'task_cancel': case 'consult': case 'consult_cancel': case 'clarification_reply': case 'plugin_result':
         // only the hub sends these (it never forwards them from a page, and a page's message always carries `from`)
         if (!from) {
           if (m.type === 'team_state') this.setPluginState(m.plugins);
@@ -777,6 +777,9 @@ export class BridgeCore {
     }
     const execId = 'ex' + this.nextExec++;
     s.running = true; s.stopReason = null; s.updatedAt = Date.now(); this.emitSession(s);
+    // the creator's answers to this agent's plugin proposals go with its next turn, as the workbench's word
+    const reports = this.team?.takePluginReports?.();
+    if (reports) send = [{ type: 'text', text: reports }, ...send];
     const { id: rpcId, promise } = this._request('session/prompt', { ...(o.params || {}), sessionId: sid, prompt: send });
     let abandoned = false;
     let settleAbandon;

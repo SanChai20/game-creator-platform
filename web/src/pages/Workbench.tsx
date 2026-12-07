@@ -7,7 +7,7 @@ import { ago, api, date, Fail, getLang, Link, navigate, num, query, t, useAct, u
 import { Badge, Button, Card, Code, Label, Modal, Notice, Segmented } from '../ui';
 import { Sk, Skeleton, SkBtn, SkRows, SkT, SkText } from '../ui/skeleton';
 import { StartCommand } from './Creators';
-import { agentTitle, answer, usePluginContributions, cancel, connWhy, draftKey, getDraft, setDraft, focusSession, fold, launchAgent, MAX_SEND, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, syncWorkbenchUser, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTemplate, type StartRun, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
+import { agentTitle, answer, usePluginContributions, usePlugins, cancel, connWhy, draftKey, getDraft, setDraft, focusSession, fold, launchAgent, MAX_SEND, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, syncWorkbenchUser, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTemplate, type StartRun, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
 import { ClarifyCard, ConsultAsk, ConsultCard, MemberBar, ReadonlySwitch, ReviewCard, SteppingIn, StudioBoardPanel, TeamPanel, TeamPaused, TeamSettings, hasClarifyDraft, idleReason, memberLoad, memberName, presetsFor, shownTeams, teamOf, type Preset } from '../workbench/team';
 import { Diff, diffLines, Markdown } from '../workbench/render';
 import { agentBooting } from '../workbench/booting';
@@ -18,7 +18,7 @@ import { useFillWindow } from '../chromeless';
 import { LangPicker, ThemeSwitch } from '../prefs-ui';
 import { PreviewPane } from '../workbench/preview';
 import { McpEditor, McpPanel, useMcpSignInReturn } from '../workbench/mcp';
-import { cardOf, fillCommand, PluginAgents, PluginCard, PluginManager, PluginsPanel, tx, usePluginRoles, usePluginTheme } from '../workbench/plugins';
+import { cardOf, fillCommand, PluginAgents, PluginCard, ProposalCard, PluginManager, PluginsPanel, tx, usePluginRoles, usePluginTheme } from '../workbench/plugins';
 import { startLine, TeamTemplates, usePrefs } from '../workbench/templates';
 import { useSiteUpdate } from '../workbench/fresh';
 import { RecruitButton, RecruitCard, RecruitEmptyRow, RecruitTab, RecruitWelcome, askRecruit, canRecruit, leadOf, recruitPrompt, recruitTipDone, updateHint, useBenchEvents, useRecruitAsks } from '../workbench/recruit';
@@ -1297,6 +1297,7 @@ function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onS
   const setQueue = (f: (q: Queued[]) => Queued[]) => setQs((x) => ({ key: x.key, items: f(x.items) }));
   const sending = useRef(0), urgent = useRef<string | null>(null), fill = useRef<((blocks: any[]) => void) | null>(null);
   const plgCards = usePluginContributions(placeOf(b)).cards;
+  const proposalsHere = usePlugins().proposals.filter((p) => p.bridge === b.info.id && p.status === 'pending');
   const enqueue = (blocks: any[]) => setQueue((q) => [...q, { id: Math.random().toString(36).slice(2), blocks }]);
   const lastEnd = [...items].reverse().find((x) => x.kind === 'end') as Extract<Item, { kind: 'end' }> | undefined;
   // after a turn that you stopped or that failed, the queue waits for you instead of carrying on by itself
@@ -1403,6 +1404,7 @@ function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onS
           ))}
           {!booting && !loading && cards.tail.map((c) => <TeamCardView key={cardKey(c)} team={cardTeam!} c={c} />)}
           {!booting && asks.map((a) => <AskCard key={a.key} b={b} a={a} />)}
+          {!booting && proposalsHere.map((p) => <ProposalCard key={p.id} p={p} />)}
           {!booting && s?.running && !asks.length && liveAt < 0 && <div className="wb-working" role="status"><span className="wb-spin" aria-hidden="true" /><span className="wb-shimmer">{t('Working…', '工作中…')}</span></div>}
         </div>
       </div>

@@ -46,8 +46,10 @@ export interface PluginContributes {
 export interface Plugin {
   v: 1; id: string; name: string; description: string; version: string; author: string; homepage: string;
   bridge: string | null; permissions: Permission[]; contributes: PluginContributes; pending: PendingEntry[];
-  /** Where it was installed from: the page (a file or a link) or, later, a computer. */
-  source: 'web' | 'local'; from: string; installedAt: number; updatedAt: number;
+  /** Where it was installed from: the page (a file or a link), a computer's terminal, or an agent's proposal. */
+  source: 'web' | 'local' | 'agent'; from: string; installedAt: number; updatedAt: number;
+  /** The agent that wrote it (source "agent"). */
+  by?: string;
 }
 /** What cleanManifest found that the creator should know before installing: keys it ignored, entries it dropped. */
 export interface Checked { plugin: Plugin; notes: string[] }
@@ -132,7 +134,7 @@ export function agentPlugins(plugins: Plugin[], switches: Switch[], place: strin
       const roleOff = e.kind === 'mcpServers' && byRole.has(e.name) && !mine.has(e.name) && !set;
       const isOnHere = on.has(p.id) && !roleOff && isOn(switches, p.id, key, place, member);
       if (!isOnHere) { off.push(`${p.id} ${key}`); continue; }
-      if (e.kind === 'mcpServers' && e.tier === 2 && e.url && p.source === 'web') remote.push({ plugin: p.id, name: e.name, url: e.url, type: e.type === 'sse' ? 'sse' : 'http', headers: e.headers || [] });
+      if (e.kind === 'mcpServers' && e.tier === 2 && e.url && (p.source === 'web' || p.source === 'agent')) remote.push({ plugin: p.id, name: e.name, url: e.url, type: e.type === 'sse' ? 'sse' : 'http', headers: e.headers || [] });
     }
   }
   return { off: off.slice(0, 200), remote: remote.slice(0, 16) };
