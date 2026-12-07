@@ -18,7 +18,7 @@ import { useFillWindow } from '../chromeless';
 import { LangPicker, ThemeSwitch } from '../prefs-ui';
 import { PreviewPane } from '../workbench/preview';
 import { McpEditor, McpPanel, useMcpSignInReturn } from '../workbench/mcp';
-import { cardOf, fillCommand, PluginAgents, PluginCard, ProposalCard, PluginManager, PluginsPanel, tx, usePluginRoles, usePluginTheme, type Preset } from '../workbench/plugins';
+import { cardOf, fillCommand, PluginAgents, PluginCard, ProposalCard, PluginEnvRows, PluginManager, PluginsPanel, ThemeMenu, tx, useGoTo, usePluginMcp, usePluginRoles, usePluginTheme, type Preset } from '../workbench/plugins';
 import { startLine, TeamTemplates, usePrefs } from '../workbench/templates';
 import { useSiteUpdate } from '../workbench/fresh';
 import { RecruitButton, RecruitCard, RecruitEmptyRow, RecruitTab, RecruitWelcome, askRecruit, canRecruit, leadOf, recruitPrompt, recruitTipDone, updateHint, useBenchEvents, useRecruitAsks } from '../workbench/recruit';
@@ -795,7 +795,7 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
         </div>
         <div className="wb-foot wb-side-foot">
           <DevicesHint />
-          <div className="wb-prefs"><Link to="/console" className="btn btn-sm btn-ghost wb-side-btn wb-console-link">{t('Console', '控制台')}</Link><LangPicker short up portal /><ThemeSwitch /></div>
+          <div className="wb-prefs"><Link to="/console" className="btn btn-sm btn-ghost wb-side-btn wb-console-link">{t('Console', '控制台')}</Link><LangPicker short up portal /><ThemeMenu place={placeOf(b)} /></div>
         </div>
       </aside>
 
@@ -916,7 +916,7 @@ function SidePanel({ title, onClose, children }: { title: string; onClose: () =>
     const key = (e: globalThis.KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented) close.current(); };
     const down = (e: MouseEvent | TouchEvent) => {
       const el = e.target as Element | null;
-      if (!el || !el.isConnected || ref.current?.contains(el) || el.closest('.wb-asel-pop, [data-opens-panel], .toast, .modal')) return;
+      if (!el || !el.isConnected || ref.current?.contains(el) || el.closest('.wb-asel-pop, .hc-menu-portal, [data-opens-panel], .toast, .modal')) return;
       close.current();
     };
     addEventListener('keydown', key); document.addEventListener('mousedown', down); document.addEventListener('touchstart', down);
@@ -1116,7 +1116,10 @@ function RoleEdit({ m, place, isLead, onSave, onCancel }: { m: TeamMember; place
       {/* a tester or a reviewer starts read-only; the switch below changes it */}
       <select className="input input-sm" value={preset} aria-label={t('Start from a role', '从角色模板开始')} onChange={(e) => { const p = presets.find((x) => x.id === e.target.value); setPreset(e.target.value); if (p) { setRole(p.role); setName(p.name); setReadonly(!!p.readonly); } }}>
         <option value="">{t('Your own description', '自定义描述')}</option>
-        {presets.map((p) => <option key={p.id} value={p.id}>{p.from ? `${p.name} · ${p.from}` : p.name}</option>)}
+        {/* roles from more than one plugin: grouped by plugin, as an editor groups a picker's entries */}
+        {new Set(presets.map((p) => p.group)).size > 1
+          ? [...new Set(presets.map((p) => p.group))].map((g) => <optgroup key={g} label={g}>{presets.filter((p) => p.group === g).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</optgroup>)
+          : presets.map((p) => <option key={p.id} value={p.id}>{p.from ? `${p.name} · ${p.from}` : p.name}</option>)}
       </select>
       <textarea className="input input-sm" rows={3} maxLength={600} autoFocus value={role} onChange={(e) => { setRole(e.target.value); setPreset(''); }} aria-label={t('What it does in this game', '在这个游戏项目中的职责')}
         placeholder={isLead ? t('For example: plans the game and reviews the others\' work', '例如：规划游戏并审核其他成员的产出') : t('For example: makes the sprites and UI art', '例如：制作精灵图和界面美术')} />
@@ -2090,8 +2093,10 @@ function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled, hold, recr
   // the lead's own /recruit comes before the agent's commands; it fills the request instead of sending a command
   const own = onRecruit ? [{ name: 'recruit', description: t('Ask the lead to propose team members for what you want to build', '让主导按你的需求提出团队成员方案'), input: null as any, mine: true }] : [];
   // the slash commands of the plugins switched on in this folder: each fills its prompt in, to read and send
-  const plugCmds = usePluginContributions(placeOf(b)).commands.map((c) => ({ name: c.id, description: `${tx(c.description) || tx(c.title)} · ${c.pluginName}`, input: null as any, plugin: c.prompt }));
-  const cmds = slash ? [...own, ...(s ? s.commands : []), ...plugCmds].filter((c) => c.name.toLowerCase().startsWith(slash[1].toLowerCase())).slice(0, 8) as (SessionInfo['commands'][number] & { mine?: boolean; plugin?: string })[] : [];
+  const plugCmds = usePluginContributions(placeOf(b)).commands.map((c) => ({ name: c.id, description: tx(c.description) || tx(c.title), input: null as any, plugin: c.prompt, from: c.pluginName }));
+  const cmds = slash ? [...own, ...(s ? s.commands : []), ...plugCmds].filter((c) => c.name.toLowerCase().startsWith(slash[1].toLowerCase())).slice(0, 8) as (SessionInfo['commands'][number] & { mine?: boolean; plugin?: string; from?: string })[] : [];
+  // a plugin's detail asks to show its commands: the / menu opens
+  useGoTo((to) => { if (to === 'slash') { setText('/'); setMenu(0); box.current?.focus(); } });
   const pickCmd = (c: { name: string; mine?: boolean; plugin?: string }) => {
     setMenu(0);
     if (c.mine) { setText(''); onRecruit!('slash'); return; }
@@ -2183,7 +2188,7 @@ function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled, hold, recr
     <div className="wb-compose" onDragOver={(e) => e.preventDefault()} onDrop={drop}>
       {cmds.length > 0 && (
         <div className="wb-cmds" role="listbox">
-          {cmds.map((c, i) => <button key={c.name + (c.plugin !== undefined ? '|p' : '')} role="option" aria-selected={i === menu} className={i === menu ? 'on' : ''} onMouseDown={(e) => { e.preventDefault(); pickCmd(c); box.current?.focus(); }}><b className="mono">/{c.name}</b><span className="dim clip">{c.description}{c.input?.hint ? ` · ${c.input.hint}` : ''}</span></button>)}
+          {cmds.map((c, i) => <button key={c.name + (c.plugin !== undefined ? '|p' : '')} role="option" aria-selected={i === menu} className={i === menu ? 'on' : ''} onMouseDown={(e) => { e.preventDefault(); pickCmd(c); box.current?.focus(); }}><b className="mono">/{c.name}</b><span className="dim clip">{c.description}{c.input?.hint ? ` · ${c.input.hint}` : ''}</span>{c.from && <span className="wb-slash-from clip">{c.from}</span>}</button>)}
         </div>
       )}
       {(imgs.length > 0 || docs.length > 0 || reading > 0) && (
@@ -2218,6 +2223,12 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
   const { plan, planStale } = useMemo(() => folded(entries), [entries, entries.length, transcriptRev(entries)]);
   const loading = isRestoring(b, s);
   const [mcpOpen, setMcpOpen] = useState(false), [plgOpen, setPlgOpen] = useState(false);
+  const place = placeOf(b), plgMcp = usePluginMcp(place), env = useRef<HTMLElement>(null);
+  // a plugin's detail asks for the place its feature shows: the MCP list, or this environment
+  useGoTo((to) => {
+    if (to === 'mcp') { setPlgOpen(false); setMcpOpen(true); }
+    if (to === 'env') { setPlgOpen(false); env.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); env.current?.classList.add('wb-flash'); setTimeout(() => env.current?.classList.remove('wb-flash'), 1200); }
+  });
   return (
     <>
     {mcpOpen && <SidePanel title={t('MCP servers of {agent}', '{agent} 的 MCP 服务器', { agent: agentTitle(b) })} onClose={() => setMcpOpen(false)}><McpEditor b={b} /></SidePanel>}
@@ -2228,7 +2239,7 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
       {tm && <TeamPanel team={tm.team} focus={tm.role === 'member' ? tm.me.key : undefined} />}
       {/* the plan shows only while the agent has one */}
       {!loading && plan && (!Array.isArray(plan) || plan.length > 0) && <PlanView plan={plan} stale={planStale && !s?.running} />}
-      <section className="wb-panel wb-env">
+      <section className="wb-panel wb-env" ref={env}>
         <h3>{t('Environment', '环境')}</h3>
         <dl className="wb-kv small">
           <dt>{t('Agent', '智能体')}</dt><dd className="clip" title={agentTitle(b)}>{agentTitle(b)}{b.init?.agentInfo?.version ? ` ${b.init.agentInfo.version}` : ''}</dd>
@@ -2236,11 +2247,12 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
           <dt>{t('Computer', '电脑')}</dt><dd className="clip" title={b.info.host}>{b.info.host}</dd>
           <dt>{t('Folder', '文件夹')}</dt><dd className="wb-env-dir"><button type="button" className="wb-env-open mono clip" onClick={() => openFile(b, '')} title={t('Browse the files in this folder', '浏览这个文件夹里的文件')}>{b.info.cwd}</button><CopyIcon text={b.info.cwd || ''} label={t('Copy the folder path', '复制文件夹路径')} /></dd>
           <dt>{t('Tools', '工具')}</dt><dd>{b.mcp ? t('HearthCade connected', 'HearthCade 已连接') : t('HearthCade not connected', 'HearthCade 未连接')}</dd>
+          <PluginEnvRows place={place} />
         </dl>
         {(b.status === 'exited' || b.status === 'failed') && <div><Button size="sm" onClick={() => restart(b.info.id, true)}>{t('Retry', '重试')}</Button></div>}
       </section>
-      <McpPanel b={b} onManage={() => setMcpOpen((o) => !o)} />
-      <PluginsPanel place={placeOf(b)} onManage={() => { setMcpOpen(false); setPlgOpen((o) => !o); }} />
+      <McpPanel b={b} plugins={plgMcp} onManage={() => setMcpOpen((o) => !o)} />
+      <PluginsPanel place={place} onManage={() => { setMcpOpen(false); setPlgOpen((o) => !o); }} />
     </div>
     <div className="wb-foot wb-rail-foot">
       <StatusDot b={b} />
