@@ -197,5 +197,8 @@ Plugins > Manage ("Download the manifest"), change the id, and it is the start o
 | [`plugins/directory.json`](../plugins/directory.json) | Data plugins listed in the directory: `playtest-kit` (a role, a checklist, a command), `small-steps` | Plugins > From the directory |
 | [`plugins/examples/test-on-submit`](../plugins/examples/test-on-submit/) | Tier 3, commands on the computer: a `task.submitted` check hook that runs the game's `npm test` (the result shows on the review card under "Plugin checks"), and a stdio tool server with a `run_tests` tool. No dependencies | `plugin add ./test-on-submit` in a terminal, which asks to confirm each command |
 
-Agents get the same help: `plugin_guide` (bridge 2.15.0) ends with the `hearthcade-publishing` manifest, as a plugin in
-real use to model theirs on.
+Connected agents are the main authors of plugins, so `plugin_guide` (bridge 2.16.0) is the complete reference they write
+from: how to write, validate and propose; the manifest; every contribution with where it shows in the workbench and its
+rules; permissions and tiers; the safety rules; the limits; and three worked examples (a theme, `test-on-submit` and
+`hearthcade-publishing`). Every agent's system prompt names it. `tests/acp-plugins.mjs` keeps it complete: a new
+contribution kind, permission, hook event, limit or theme colour fails the test until the guide explains it.

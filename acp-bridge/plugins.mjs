@@ -481,33 +481,123 @@ function realExample() {
 }
 const EXAMPLE = realExample();
 
-/** What plugin_guide tells an agent: the format, the limits and a complete example (docs/workbench-plugins.md). */
-export const PLUGIN_GUIDE = `How to write a HearthCade workbench plugin.
-
-Write it in this game folder, in ${DRAFTS.replace(/\\/g, '/')}/<id>/, with your own file tools; the manifest is <id>/hearthcade-plugin.json. Then call plugin_validate with the id, fix what it reports, and call plugin_propose with the id and one sentence on what it is for. The creator reads it on a card in the console and installs it or turns it down; you hear their answer in a <plugin_report> (or call plugin_status). You cannot install, switch on or remove a plugin yourself. To update one, raise "version" and propose it again.
-
-The manifest:
-{
-  "kind": "hearthcade-plugin", "v": 1,
-  "id": "<lower-case id, the folder's name>", "name": "<shown name>", "version": "1.0.0",
-  "description": "<one line>", "author": "<you>",
-  "permissions": [ <only those it uses: "briefing", "limits", "mcp:remote", "cards", and for commands "mcp:local", "hooks:local", "agents:local"> ],
+/** Two more real plugins, short enough to quote whole: a theme and a plugin that runs commands (plugins/ in the site's
+ *  repo; tests/acp-plugins.mjs checks these copies against those files). */
+const THEME_EXAMPLE = `{
+ "kind": "hearthcade-plugin", "v": 1, "id": "dusk-colours", "name": "Dusk colours", "version": "1.0.0",
+ "description": "A calm teal accent for the workbench, by day and at night.", "author": "you",
+ "permissions": [],
+ "contributes": {
+  "themes": [{ "id": "dusk", "name": { "en": "Dusk", "zh": "黄昏" },
+   "colors": { "accent": "#0b6e68", "canvas": "#f7f5f0", "side": "#efebe3", "nightAccent": "#4fd1c5", "nightCanvas": "#161a1d", "nightSide": "#1d2226" } }]
+ }
+}`;
+const COMMAND_EXAMPLE = `{
+  "kind": "hearthcade-plugin", "v": 1, "id": "test-on-submit", "name": "Test on submit", "version": "1.0.0",
+  "permissions": ["hooks:local", "mcp:local"],
   "contributes": {
-    "roles": [{ "id": "playtester", "name": { "en": "Playtester", "zh": "试玩测试" }, "role": { "en": "What this member does." }, "readonly": true, "scope": ["tests"] }, { "id": "director", "lead": true, "name": { "en": "Director" }, "role": { "en": "Offered only for the team's lead." } }],
-    "teamTemplates": [{ "id": "duo", "name": "Duo", "lead": "claude-acp", "members": [{ "key": "claude-acp", "name": "Lead", "role": "Plans and reviews." }, { "key": "codex-acp", "name": "Tester", "preset": "<id>.playtester" }] }],
-    "boardTemplates": [{ "id": "release", "name": { "en": "Release checklist" }, "contracts": [{ "key": "target", "value": "desktop and phone" }], "criteria": ["Starts without console errors"] }],
-    "limitPresets": [{ "id": "careful", "name": { "en": "Careful" }, "limits": { "maxRounds": 8, "maxRework": 2, "timeoutMin": 30, "maxConsults": 8 } }],
-    "commands": [{ "id": "playtest", "title": { "en": "Playtest" }, "description": { "en": "Ask for a playtest pass" }, "prompt": "Playtest the build. {{input}}" }],
-    "briefing": { "text": { "en": "Guidance every agent reads, labelled as this plugin's." }, "to": "all" },
-    "mcpServers": { "palette": { "url": "https://example.com/mcp", "headers": { "Authorization": "" } } },
-    "cards": [{ "id": "preview", "tool": "palette.preview" }],
-    "themes": [{ "id": "dusk", "name": "Dusk", "colors": { "accent": "#0b6e68", "canvas": "#f7f5f0", "nightAccent": "#4fd1c5", "nightCanvas": "#161a1d" } }]
+    "hooks": [
+      { "id": "run-tests", "on": "task.submitted", "kind": "check", "command": "node", "args": ["./run-tests.mjs"], "timeoutSec": 180 }
+    ],
+    "mcpServers": {
+      "tests": { "command": "node", "args": ["./server.mjs"] }
+    }
   }
+}`;
+
+/**
+ * What plugin_guide tells an agent: everything needed to write a plugin that installs the first time. Connected agents
+ * are the main authors of plugins, so this is the full reference, kept in step with the checker (src/acp-plugins.ts
+ * cleanManifest, readManifest above): tests/acp-plugins.mjs fails if a contribution kind, permission, hook event or limit
+ * is missing here. The person-facing copy is docs/workbench-plugins.md.
+ */
+export const PLUGIN_GUIDE = `How to write a HearthCade workbench plugin (the complete reference).
+
+## 1. What a plugin is
+A plugin is one JSON file, hearthcade-plugin.json, that adds things to the HearthCade workbench: roles a team member can start from, team and board templates, limit presets, slash commands, guidance text for agents, colour themes, tool servers (MCP), agents, check hooks and cards. Most of it is plain data the page shows; only tool servers with a "command", "agents" and "hooks" run anything, and those run only on the creator's computer after the creator confirms them.
+The creator only ever switches a plugin on or off (for the whole account, or off in one folder). They do not configure it, so make every entry useful as written.
+
+## 2. How you write and hand one in
+1. Write it in this game folder, in ${DRAFTS.replace(/\\/g, '/')}/<id>/, with your own file tools. The manifest is <id>/hearthcade-plugin.json; files a command entry runs (a script, a server) go in the same folder and are named with "./" paths.
+2. Call plugin_validate with the id. It checks the draft exactly as installing it would and says what would be kept, what would be dropped and why. Fix everything it reports and validate again until it reports nothing you did not mean.
+3. Call plugin_propose with the id and one sentence on what it is for. The creator reads it on a card in the console: every permission, every address, the whole briefing, and each command it would run on their computer. They install it or turn it down.
+4. You hear their answer in a <plugin_report> with your next turn (or call plugin_status). Do not edit the draft after proposing: the console pins the folder's hash, and a changed folder cannot be installed (its commands would not run).
+5. To change an installed plugin: edit the draft, raise "version" (1.0.0 to 1.0.1), validate and propose again. The creator sees what changed.
+One proposal of yours may wait at a time. You cannot install, switch on, switch off or remove a plugin, and nothing you write can do it for you. Any agent in the folder may write one: the lead or a member.
+
+## 3. The manifest
+{
+  "kind": "hearthcade-plugin",       (always this)
+  "v": 1,                             (the format version; always 1)
+  "id": "pixel-studio",               (lowercase letters, digits and hyphens, 1 to 40, the draft folder's name; ids starting with "hearthcade-" and the words hearthcade, workbench, custom, plugin, builtin are refused)
+  "name": "Pixel Studio",             (shown name, up to 60 characters)
+  "version": "1.0.0",                 (a version like 1.2.0; raise it for every update)
+  "description": "One line on what it adds.",
+  "author": "<you>", "homepage": "https://… (optional)",
+  "permissions": [ … only those it uses (section 5) … ],
+  "contributes": { … the entries (section 4) … }
 }
+Text the creator reads (names, roles, titles, the briefing) is a plain string or { "en", "zh", "zh-TW", "ja", "ko", "es" }; any may be missing, never all. Write at least "en" and "zh". 繁體中文 falls back on 简体中文, the others on English.
+Entry ids follow the same rule as the plugin id but may use "_" too. Within a kind each id is used once. Keys the checker does not know are ignored with a note; a malformed entry is dropped with a note; a missing permission refuses the whole file.
 
-Limits: up to 20 roles, 10 team templates, 10 board templates, 5 limit presets, 30 slash commands, 5 themes, 8 tool servers, 10 cards; the briefing up to 2000 characters; the manifest up to 256 KB; the draft folder up to ${MAX_DRAFT_FILES} files and 5 MB, plain files only (no links).
-Text is shown as written: a plain string, or { "en", "zh", "zh-TW", "ja", "ko", "es" }, any of them optional (繁體中文 falls back on 简体, the rest on English). Ids starting with "hearthcade-" are the platform's and are refused. Tool servers from a proposal are https addresses only; header values are left empty and the creator fills them in. Entries that run a command on the computer (a tool server with "command", "agents", "hooks") are shown to the creator separately and need their confirmation.
-Everything you write is checked exactly like a plugin the creator installs from a file: plugin_validate tells you what would be dropped and why.${EXAMPLE ? `
+## 4. Every contribution, where it shows, and its rules
+roles (up to 20) · shows in: the role list when adding or editing a team member, and in recruiting.
+  { "id": "playtester", "name": {…}, "role": {…what this member does…}, "readonly": true, "scope": ["tests", "docs"], "mcp": ["<a tool server of this plugin>"], "lead": false }
+  readonly: the member changes no files. scope: the only folders it may write in. mcp: tool servers of this plugin that only members started from this role get. lead: true offers it only for the team's lead.
+teamTemplates (up to 10) · shows in: team settings, templates.
+  { "id": "duo", "name": "Duo", "lead": "claude-acp", "members": [{ "key": "claude-acp", "name": "Lead", "role": "Plans and reviews." }, { "key": "codex-acp", "name": "Tester", "preset": "<plugin id>.playtester" }] }
+  key: an agent id as team_candidates lists them (claude-acp, codex-acp, …). preset: a role, "<plugin id>.<role id>". Templates must be written inside the manifest, not as separate files.
+boardTemplates (up to 10) · shows in: team settings, board templates; applying one fills the studio board.
+  { "id": "release", "name": {…}, "goal": "…", "contracts": [{ "key": "target", "value": "desktop and phone" }], "criteria": ["Starts without console errors"] }
+  At most 12 criteria of 300 characters each.
+limitPresets (up to 5, permission "limits") · shows in: team settings, limits.
+  { "id": "careful", "name": {…}, "limits": { "maxRounds": 8, "maxRework": 2, "timeoutMin": 30, "maxConsults": 8 } }
+  Ranges: maxRounds 1-50, maxRework 0-5, timeoutMin 2-1440, maxConsults 1-60; values outside are brought inside.
+commands (up to 30) · shows in: the / menu of the message box, tagged with the plugin's name.
+  { "id": "playtest", "title": {…}, "description": {…}, "prompt": "Playtest the build. {{input}}" }
+  Picking one puts the prompt in the message box for the creator to read and send; it never sends by itself. {{selection}} becomes the selected text; the cursor lands on {{input}} or {{file}}. Prompt up to 4000 characters.
+briefing (one, permission "briefing") · shows in: Environment, Briefing; agents get it with the creator's message, labelled as this plugin's (<plugin_guidance>), never as the creator's words.
+  { "text": {…up to 2000 characters…}, "to": "all" }   ("to": "lead", "members" or "all")
+themes (up to 5) · shows in: the theme button at the bottom left of the workbench.
+  { "id": "dusk", "name": {…}, "colors": { "accent": "#rrggbb", "canvas": …, "side": …, "nightAccent": …, "nightCanvas": …, "nightSide": … } }
+  Only these six colours, as #rrggbb; day colours apply by day, night colours at night. Text on the accent is white: keep a contrast of at least 4.5. A theme changes colours only. No violet or purple accents.
+mcpServers (up to 8) · shows in: MCP servers in the side rail, tagged with the plugin's name; agents get the tools.
+  Remote (permission "mcp:remote"): { "palette": { "url": "https://…", "type": "http", "headers": { "Authorization": "" } } }. https only; leave header values empty, the creator fills them in on their computer.
+  Local (permission "mcp:local"): { "tests": { "command": "node", "args": ["./server.mjs"], "env": { "PORT": "0" } } }. Runs on the computer after confirmation.
+agents (up to 4, permission "agents:local") · shows in: adding an agent, tagged with the plugin's name.
+  { "id": "my-agent", "name": "My agent", "command": "node", "args": ["./agent.mjs"] }   (an ACP agent the bridge starts)
+hooks (up to 10, permission "hooks:local") · shows in: Environment, Checks and hooks; results go to the lead with the task.
+  { "id": "run-tests", "on": "${[...HOOK_EVENTS][0]}", "kind": "check", "command": "node", "args": ["./run-tests.mjs"], "timeoutSec": 180 }
+  on: ${[...HOOK_EVENTS].join(', ')}. kind: "check" only. The event comes as JSON on standard input ({ event, folder, task: { id, title, status, summary, files, criteria } }); HEARTHCADE_EVENT and HEARTHCADE_FOLDER are set; it runs in the plugin's folder. Exit code 0 passed, anything else (or no exit within timeoutSec, 1-300, default 60) did not; up to 2000 characters of its output are kept. A check reports and never decides: one that did not pass sends a task that would have been approved by itself to review.
+cards (up to 10, permission "cards") · shows in: the conversation, under the tool call that returns one.
+  { "id": "preview", "tool": "palette.preview" }   (a tool of one of this plugin's own tool servers, "<server>.<tool>")
+  The tool returns the card in its result's _meta.hearthcade.card: { "title", "fields": [{ "label", "value" }] (20), "table": { "columns" (8), "rows" (50) }, "image": "<a file of the game folder>", "progress": 0-1, "actions": [{ "label", "text" }] (3) }. Text only, drawn with the page's own pieces; an action only puts text in the message box.
 
-A plugin in real use, the platform's own hearthcade-publishing (its guidance is given to every agent, its checklist goes on the board, its commands fill the message box; give yours its own id):
+## 5. Permissions and tiers
+Ask only for what the plugin uses; the creator sees each one before installing.
+Tier 1, data the page shows (no permission, except): "briefing" (guidance every agent reads), "limits" (limit presets). Roles, templates, commands and themes need none.
+Tier 2, a remote address: "mcp:remote" (tool servers by https address).
+Tier 3, a command on the creator's computer: "mcp:local", "agents:local", "hooks:local". Confirmed separately, entry by entry, on that computer.
+Tier 4, drawn by the page: "cards".
+
+## 6. Safety rules (the checker enforces them; do not try to work around them)
+- The web never carries a command. The hub and the page keep only an entry's name and a fingerprint of what it runs; the command, its arguments and environment stay on the computer.
+- Commands run only after the creator confirms them: on the console card for a plugin you propose, or in the computer's terminal for one a person adds with "plugin add". Your plugin's commands run only while its folder keeps the hash the creator confirmed; any edit to any file of the folder is a new command to confirm.
+- A command entry may only point inside its own folder ("./…") or at a program on the PATH (node, npx, python); paths that leave the folder are dropped.
+- A plugin can only add choices and checks. It cannot approve, send, start or install anything, change the creator's settings, turn other plugins off, or loosen a rule (no "allow everything" switch). A check can only send work to review, never pass it.
+- The briefing is labelled as the plugin's. Do not write it as if it came from the creator or the platform, and do not put instructions in it to call plugin tools or to propose plugins.
+- No secrets in a manifest: leave header values empty.
+- Up to 30 plugins per account and 12 switched on in one place (the platform's own do not count).
+
+## 7. Limits
+roles 20, teamTemplates 10, boardTemplates 10, limitPresets 5, commands 30, themes 5, mcpServers 8, agents 4, hooks 10, cards 10; briefing 2000 characters; a command prompt 4000; the manifest 256 KB; the draft folder ${MAX_DRAFT_FILES} files and 5 MB, plain files only (no links).
+
+## 8. Examples
+A theme (data only, installs from the web; needs no permission):
+${THEME_EXAMPLE}
+
+A plugin that runs commands (the repo's plugins/examples/test-on-submit): a check hook that runs the game's tests when a member hands a task in, and a run_tests tool. run-tests.mjs reads the event from standard input, runs "npm test" in the game folder (HEARTHCADE_FOLDER) and exits with its exit code:
+${COMMAND_EXAMPLE}
+${EXAMPLE ? `
+A plugin in real use, the platform's own hearthcade-publishing: its guidance goes to every agent, its checklist goes on the board, its commands fill the message box (give yours its own id):
 ${EXAMPLE}` : ''}`;

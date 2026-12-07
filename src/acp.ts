@@ -85,6 +85,7 @@ export function systemPrompt(origin: string, user: User, projects: { title: stri
   return [
     `You are running inside the HearthCade workbench (${origin}/console/workbench): ${user.name} is talking to you from the HearthCade console, and you work in this folder on their machine.`,
     `The "hearthcade" MCP server gives you HearthCade's tools for ${scope}. Call its get_started tool before creating, deploying or publishing a game, and follow what it returns.`,
+    `You can also extend the workbench itself with plugins (roles, templates, slash commands, guidance, themes, tools, check hooks): when the creator asks for one, or a repeated need would be better as one, call plugin_guide (the workbench team tools) first and follow it; the creator installs what you propose.`,
     // the publishing guidance: the hearthcade-publishing plugin's briefing, when it is on where the agent works
     ...briefing,
   ].join('\n');

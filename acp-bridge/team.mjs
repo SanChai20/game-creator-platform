@@ -120,7 +120,7 @@ export const TEAM_TOOLS = [
       criteria_check: { type: 'array', items: { type: 'object', properties: { criterion: { type: 'string' }, met: { type: 'boolean' }, note: { type: 'string' } }, required: ['criterion', 'met'], additionalProperties: false } },
     }, required: ['status', 'summary', 'files'], additionalProperties: false } },
   // plugins an agent writes (design section 10): anyone may write and propose one; only the creator installs it
-  { name: 'plugin_guide', description: 'How to write a HearthCade workbench plugin (roles, team and board templates, limit presets, slash commands, briefing, https tool servers, cards, themes): the format, the limits and a complete example. Read it before writing one.',
+  { name: 'plugin_guide', description: 'The complete reference for writing a HearthCade workbench plugin: how to write, validate and propose one; the manifest; every contribution (roles, team and board templates, limit presets, slash commands, briefing, themes, tool servers, agents, check hooks, cards) with where it shows and its rules; permissions; safety rules; limits; and worked examples. Read it before writing or changing a plugin.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true } },
   { name: 'plugin_validate', description: 'Check a plugin draft you wrote in .hearthcade/plugin-drafts/<id>/ exactly as installing it would: what it would bring, what would be dropped and why. Changes nothing.',
     inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'The plugin id (the draft folder\'s name)' } }, required: ['id'], additionalProperties: false }, annotations: { readOnlyHint: true } },
