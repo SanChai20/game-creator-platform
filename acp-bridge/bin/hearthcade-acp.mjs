@@ -16,18 +16,18 @@
 // the console) before it acts, the way it would in an editor. It also gets the HearthCade tools (MCP) for your account,
 // through a local proxy that holds the access token, so the token never reaches the agent or its logs.
 import { readFileSync, writeFileSync, mkdirSync, existsSync, unlinkSync, statSync, realpathSync } from 'node:fs';
-import { homedir, hostname, platform, release } from 'node:os';
+import { hostname, platform, release } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { BridgeCore, FILES_OFF, splitCommand, systemFolder } from '../core.mjs';
-import { FolderStore } from '../store.mjs';
+import { FolderStore, hcHome } from '../store.mjs';
 import { MCP_TOKEN_ENV, MCP_URL_ENV, localMcp, newLocalToken, startLocalServer } from '../local.mjs';
 import { findAgent, installBinary, launchPlan, loadRegistry } from '../registry.mjs';
 import { answerReadFile } from '../files.mjs';
 import { McpConfig, mcpAgentKey } from '../mcp.mjs';
-import { LocalPlugins, pluginCli } from '../plugins.mjs';
+import { LocalPlugins, killProcessTree, pluginCli } from '../plugins.mjs';
 import { McpAuth } from '../oauth.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -109,7 +109,7 @@ try { cwd = realpathSync(resolve(cwdArg || process.cwd())); if (!statSync(cwd).i
 const store = new FolderStore({ server, cwd });
 
 // ----- this machine's connection to the site ----------------------------------------------------------------------------
-const CRED_FILE = join(homedir(), '.hearthcade', 'workbench.json');
+const CRED_FILE = join(hcHome(), 'workbench.json');
 function creds() { try { return JSON.parse(readFileSync(CRED_FILE, 'utf8')); } catch { return {}; } }
 function saveCred(v) {
   const all = creds(); all[server] = v;
@@ -214,7 +214,10 @@ async function refreshToken() {
   mcpState.expiresAt = Date.now() + (j.expires_in || 3600) * 1000;
 }
 let refreshing = null;
-const fresher = () => (refreshing ||= refreshToken().finally(() => { refreshing = null; }));
+const fresher = (failedAccessToken = null) => {
+  if (failedAccessToken && mcpState.access_token !== failedAccessToken) return Promise.resolve();
+  return (refreshing ||= refreshToken().finally(() => { refreshing = null; }));
+};
 
 /** A request to the local server that passed its gate (local.mjs): the HearthCade tools or the workbench tools. */
 async function handleLocal(req, res) {
@@ -234,11 +237,19 @@ async function handleLocal(req, res) {
   let rid = null; try { const j = body && JSON.parse(body.toString('utf8')); if (j && !Array.isArray(j) && (typeof j.id === 'string' || typeof j.id === 'number')) rid = j.id; } catch { /* not JSON */ }
   const pass = {};
   for (const h of ['content-type', 'accept', 'mcp-session-id', 'mcp-protocol-version', 'last-event-id']) if (req.headers[h]) pass[h] = String(req.headers[h]);
-  const go = () => fetch(mcpState.url, { method: req.method, headers: { ...pass, 'user-agent': `${UA} via ${agent?.name || 'workbench'}`, authorization: `Bearer ${mcpState.access_token}` }, body: req.method === 'GET' || req.method === 'HEAD' ? undefined : body });
+  const ac = new AbortController();
+  const onClose = () => { if (!res.writableEnded) ac.abort(); };
+  res.on('close', onClose);
+  const go = () => fetch(mcpState.url, { method: req.method, headers: { ...pass, 'user-agent': `${UA} via ${agent?.name || 'workbench'}`, authorization: `Bearer ${mcpState.access_token}` }, body: req.method === 'GET' || req.method === 'HEAD' ? undefined : body, signal: ac.signal });
   try {
     if (Date.now() > mcpState.expiresAt - 60_000) await fresher().catch(() => {});
+    const usedTok = mcpState.access_token;
     let r = await go();
-    if (r.status === 401) { await fresher(); r = await go(); }
+    if (r.status === 401) {
+      try { await r.body?.cancel(); } catch { /* read */ }
+      await fresher(usedTok);
+      r = await go();
+    }
     const out = {};
     r.headers.forEach((v, k) => { if (!['content-encoding', 'content-length', 'transfer-encoding', 'connection'].includes(k)) out[k] = v; });
     res.writeHead(r.status, out);
@@ -246,9 +257,9 @@ async function handleLocal(req, res) {
     res.end();
   } catch (e) {
     // the answer had begun: it can only be cut off, so the agent sees it failed rather than a half answer
-    if (res.headersSent) { res.destroy(); return; }
+    if (ac.signal.aborted || res.headersSent) { res.destroy(); return; }
     res.writeHead(502, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: rid, error: { code: -32603, message: `HearthCade is not reachable: ${e?.message || e}` } }));
-  }
+  } finally { res.off('close', onClose); }
 }
 
 /** The "workbench" MCP server: Streamable HTTP, answering each POST with JSON (no event stream). */
@@ -269,8 +280,15 @@ let ws = null, wsOpen = false;
 const KEEP = new Set(['intervened', 'creator_turn']);
 let outbox = [];
 const sendWs = (m) => {
-  if (wsOpen) { try { ws.send(JSON.stringify(m)); } catch { /* reconnecting */ } }
-  else if (KEEP.has(m.type)) { outbox.push(m); if (outbox.length > 50) outbox.shift(); }
+  if (wsOpen && admitted) {
+    try { ws.send(JSON.stringify(m)); }
+    catch {
+      if (KEEP.has(m.type)) { outbox.push(m); if (outbox.length > 50) outbox.shift(); }
+    }
+  } else if (KEEP.has(m.type)) {
+    outbox.push(m);
+    if (outbox.length > 50) outbox.shift();
+  }
   // the hub lets the lead hand tasks only to an agent that has started: tell it when that changes, once this connection
   // was let in (before that, the meta sent when it opened is the one the hub is deciding on)
   if (m.type === 'status' && wsOpen && admitted && readyOf() !== metaReady) sendMeta();
@@ -287,7 +305,7 @@ function sendMeta() {
 // sign in with OAuth are reached through the local server, and the browser comes back to the workbench page
 const userMcp = starter ? null : new McpConfig({
   agentKey: mcpAgentKey(customCmd ? agent : { id: agent.id }), ...(process.env.HEARTHCADE_MCP_FILE ? { file: process.env.HEARTHCADE_MCP_FILE } : {}),
-  auth: new McpAuth({ redirect: S.workbench, userAgent: UA, onChange: () => core?.send({ type: 'mcp', mcpServers: core.mcpView() }), ...(process.env.HEARTHCADE_MCP_FILE ? { file: process.env.HEARTHCADE_MCP_FILE.replace(/\.json$/, '') + '-auth.json' } : {}) }),
+  auth: new McpAuth({ redirect: S.workbench, platformOrigin: server, userAgent: UA, onChange: () => core?.send({ type: 'mcp', mcpServers: core.mcpView() }), ...(process.env.HEARTHCADE_MCP_FILE ? { file: process.env.HEARTHCADE_MCP_FILE.replace(/\.json$/, '') + '-auth.json' } : {}) }),
   local: (name) => localMcp(`${local}/u/${encodeURIComponent(name)}`, localToken, fileURLToPath(import.meta.url)),
 });
 if (!starter) {
@@ -326,6 +344,7 @@ if (systemFolder(cwd)) {
 let attempt = 0, stopping = false, accepted = false, full = false;
 /** The workbench let the current connection in (accepted is whether it ever did, for what the terminal says). */
 let admitted = false;
+let starterFeaturesOff = [];
 const PING_EVERY_MS = 25_000;
 const NO_REPLY_MS = 3 * PING_EVERY_MS;
 function connect() {
@@ -402,22 +421,26 @@ function connect() {
       accepted = true; admitted = true; full = false;
       // the agent started or stopped while the workbench was deciding: the hub hears it now
       if (core && readyOf() !== metaReady) sendMeta();
-      const kept = outbox; outbox = [];
-      for (const k of kept) sendWs(k);
-      if (core) { core.send(core.state()); core.team?.sendCaps(true); core.team?.resync(); core.sendPlugins(); }
+      while (outbox.length && wsOpen && admitted) {
+        const k = outbox.shift();
+        try { ws.send(JSON.stringify(k)); }
+        catch { outbox.unshift(k); break; }
+      }
+      if (core) { core.send({ ...core.state(), unsolicited: true }); core.team?.sendCaps(true); core.team?.resync(); core.sendPlugins(); }
       // a folder's starter tells which plugin agents it can start
       else if (starter) { try { sendWs({ type: 'plugins_local', plugins: localPlugins.report() }); } catch { /* unreadable: none */ } }
       startAgent(); return;
     }
+    if (m.type === 'starter_plugins') { if (!core) starterFeaturesOff = Array.isArray(m.featuresOff) ? m.featuresOff : []; return; }
     if (m.type === 'view_open') { if (verbose) say(dim('bridge │ a console page joined')); return; }
     if (m.type === 'view_close') return;
     // what the console confirmed of the plugins agents wrote (plugin, folder hash, entry names): never a command
-    if (m.type === 'plugin_confirmed') { localPlugins.setConsole(m.list); return; }
+    if (m.type === 'plugin_confirmed') { localPlugins.setConsole(m.list); if (core?.pluginStateSeen) core.extHost()?.sync(); return; }
     // the creator installed an agent's plugin that runs commands: copy the draft from this folder if it still has the
     // hash they saw, and say so. The message names the draft and the hash only
     if (m.type === 'plugin_install') {
       let error = null;
-      try { localPlugins.installDraft(cwd, String(m.plugin || ''), String(m.hash || '')); say(green('✓ ') + `Installed the plugin "${m.plugin}" an agent wrote, as the creator confirmed in the console.`); }
+      try { localPlugins.installDraft(cwd, String(m.plugin || ''), String(m.hash || ''), m.from); say(green('✓ ') + `Installed the plugin "${m.plugin}" an agent wrote, as the creator confirmed in the console.`); }
       catch (e) { error = String(e?.message || e).slice(0, 300); say(yellow('! ') + `Did not install the plugin "${m.plugin}": ${error}`); }
       sendWs({ type: 'plugin_installed', proposal: m.proposal ?? null, ok: !error, ...(error ? { error } : {}) });
       if (!error) { if (core) core.sendPlugins(); else sendWs({ type: 'plugins_local', plugins: localPlugins.report() }); }
@@ -428,6 +451,7 @@ function connect() {
     // a page opens a file the agent named: read from this folder only (files.mjs); a starter serves it too
     // ...unless the Files plugin is off in this folder (plugins stage 6): then the page is served no file here
     if (m.type === 'read_file') {
+      if (!core && starterFeaturesOff.includes('files')) { sendWs({ type: 'file_result', to: m.from, id: m.id ?? null, ok: false, code: 'off', error: FILES_OFF }); return; }
       if (core?.featureOff('files')) { sendWs({ type: 'file_result', to: m.from, id: m.id ?? null, ok: false, code: 'off', error: FILES_OFF }); return; }
       answerReadFile(cwd, m, sendWs).catch(() => {}); return;
     }
@@ -554,8 +578,13 @@ async function shutdown(code = 0) {
   if (stopping) { process.exit(code); return; }
   stopping = true;
   setTimeout(() => process.exit(code), 8000).unref?.();
+  try { userMcp?.auth?.close?.(); } catch { /* ignore */ }
   for (const p of children.values()) { try { p.stdin.end(); } catch { /* gone */ } }
+  try {
+    if (core?.ext?.stopAndWait) { core.closed = true; clearInterval(core.devTimer); core.library?.close?.(); await core.ext.stopAndWait(1500); core.ext = null; }
+  } catch (e) { say(dim('bridge │ ') + `Stopping: ${e?.message || e}`); }
   try { core?.stop(); } catch (e) { say(dim('bridge │ ') + `Stopping: ${e?.message || e}`); }
+  for (const p of children.values()) { try { killProcessTree(p); } catch { /* gone */ } }
   try { ws?.close(1000, 'bye'); } catch { /* fine */ }
   // one quick try: Ctrl+C without a network should not hang (the site retires a run that never said it stopped)
   await call(`/acp/v1/bridges/${bridgeId}/stop`, {}, secret, { tries: 1, timeout: 5000, soft: true }).catch(() => {});

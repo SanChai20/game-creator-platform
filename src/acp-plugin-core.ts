@@ -101,6 +101,8 @@ export interface Plugin {
   devPlace?: string;
   /** The agent that wrote it (source "agent"). */
   by?: string;
+  /** The paired computer link that reported a local plugin, so another machine cannot silently overwrite it. */
+  fromLink?: string;
 }
 /** What cleanManifest found that the creator should know before installing: keys it ignored, entries it dropped. */
 export interface Checked { plugin: Plugin; notes: string[] }
@@ -169,7 +171,7 @@ export const templateEntry = (id: string) => id.replace(/^tp-[^.]+\./, '');
  */
 export interface Switch { plugin: string; entry: string | null; place: string | null; member?: string | null; on: boolean; /** In a request only: take this switch away (the folder follows the account again); never kept. */ follow?: true }
 export const MAX_SWITCHES = 400;
-const ENTRY_KEY = /^(?:briefing|layout|(?:roles|teamTemplates|boardTemplates|limitPresets|commands|mcpServers|agents|hooks|cards|themes|views|extensions|ui) [a-z0-9][a-z0-9_-]{0,39})$/;
+const ENTRY_KEY = /^(?:briefing|layout|menubar \d{1,3}|(?:roles|teamTemplates|boardTemplates|limitPresets|commands|mcpServers|agents|hooks|cards|themes|views|extensions|ui|settings|features) [a-z0-9][a-z0-9_-]{0,39})$/;
 export function cleanSwitch(raw: unknown): Switch | null {
   if (!isObj(raw)) return null;
   const plugin = typeof raw.plugin === 'string' && ID.test(raw.plugin) ? raw.plugin : null;
@@ -200,7 +202,8 @@ export function isOn(switches: Switch[], plugin: string, entry: string | null, p
 export function setSwitch(switches: Switch[], s: Switch): Switch[] {
   const out = switches.filter((x) => !same(x, s.plugin, s.entry, s.place, s.member ?? null));
   if (s.follow) return out;
-  if (s.place !== null || isOn(out, s.plugin, s.entry, null) !== s.on) out.push(s);
+  const keep = s.place !== null || (s.entry !== null ? !s.on : isOn(out, s.plugin, null, null) !== s.on);
+  if (keep) out.push(s);
   return out;
 }
 
@@ -212,9 +215,10 @@ export function setSwitch(switches: Switch[], s: Switch): Switch[] {
  */
 export function agentPlugins(plugins: Plugin[], switches: Switch[], place: string, member: string | null, preset = '', values: Record<string, Record<string, unknown>> = {}): { off: string[]; remote: { plugin: string; name: string; url: string; type: 'http' | 'sse'; headers: string[] }[]; views: { plugin: string; id: string; tool: string; extension?: string; ui?: string }[]; settings: Record<string, Record<string, boolean | number | string>>; featuresOff: Feature[] } {
   const off: string[] = [], remote: { plugin: string; name: string; url: string; type: 'http' | 'sse'; headers: string[] }[] = [];
+  const hereAll = enabledHere(plugins, switches, place);
   // the views a page may ask this agent's computer to fetch: plugin, view and the tool it calls (never a command)
   const views = contributionsFor(plugins, switches, place).views.map((v) => {
-    const e = plugins.find((p) => p.id === v.plugin)?.pending.find((x) => x.kind === 'views' && x.name === v.id);
+    const e = hereAll.find((p) => p.id === v.plugin)?.pending.find((x) => x.kind === 'views' && x.name === v.id);
     return { plugin: v.plugin, id: v.id, tool: e?.tool || '', ...(e?.extension ? { extension: e.extension } : {}), ...(e?.ui ? { ui: e.ui } : {}) };
   }).filter((v) => v.tool || v.extension || v.ui).slice(0, 40);
   const here = enabledHere(plugins, switches, place, member), on = new Set(here.map((p) => p.id));
@@ -234,7 +238,12 @@ export function agentPlugins(plugins: Plugin[], switches: Switch[], place: strin
   }
   // the settings of the plugins on here (not the secret ones: those are set on each computer)
   const settings: Record<string, Record<string, boolean | number | string>> = {};
-  for (const p of here) if (p.contributes.settings?.some((x) => !x.secret)) settings[p.id] = settingValues(p, values[p.id]);
+  for (const p of here) if (p.contributes.settings?.some((x) => !x.secret)) {
+    const sv = settingValues(p, values[p.id]);
+    const kept: Record<string, boolean | number | string> = {};
+    for (const [k, v] of Object.entries(sv)) if (isOn(switches, p.id, 'settings ' + k, place, member)) kept[k] = v;
+    if (Object.keys(kept).length) settings[p.id] = kept;
+  }
   // the workbench's own features switched off here (their official plugins): the agent's computer leaves out its part
   const featuresOff = FEATURES.filter((f) => !featureOn(plugins, switches, place, f));
   return { off: off.slice(0, 200), remote: remote.slice(0, 16), views, settings, featuresOff };
@@ -285,8 +294,9 @@ export function contributionsFor(plugins: Plugin[], switches: Switch[], place: s
       }
       if (x.kind === 'themes' && (x.colors || x.steps) && isOn(switches, p.id, 'themes ' + x.name, place)) out.themes.push(tag({ id: x.name, name: x.title || x.name, ...(x.names ? { names: x.names } : {}), colors: x.colors || {}, ...(x.steps ? { steps: x.steps } : {}) }, x.name));
     }
-    // its menu bar entries: only while the command or view they name is on here
+    // its menu bar entries: only while the command or view they name is on here, and the menubar entry itself is on
     (c.menuBar || []).forEach((m, i) => {
+      if (!isOn(switches, p.id, 'menubar ' + i, place)) return;
       const cmd = m.command ? out.commands.find((x) => x.plugin === p.id && x.id === m.command) : undefined;
       const view = m.view ? out.views.find((x) => x.plugin === p.id && x.id === m.view) : undefined;
       if (cmd) out.menuBar.push(tag({ id: 'menubar-' + i, menu: m.menu, title: cmd.title, prompt: cmd.prompt }, 'menubar-' + i));
@@ -338,6 +348,13 @@ export function cleanColors(raw: unknown): Record<string, string> | null {
   for (const k of THEME_COLORS) if (typeof raw[k] === 'string' && HEX.test(raw[k])) out[k] = raw[k].toLowerCase();
   // text that would not read on the theme's own surface is dropped (the site's text stays)
   for (const [tx, bg] of [['text', 'surface'], ['text2', 'surface'], ['nightText', 'nightSurface'], ['nightText2', 'nightSurface']] as const) if (out[tx] && (!out[bg] || contrast(out[tx], out[bg]) < 4.5)) delete out[tx];
+  // background tokens must stay readable against either the theme's text or the workbench default foreground
+  const dayFg = out.text || '#1d1d1f';
+  for (const bg of ['surface', 'sunk', 'canvas', 'side'] as const) if (out[bg] && contrast(dayFg, out[bg]) < 4.5) delete out[bg];
+  if (!out.surface) { delete out.text; delete out.text2; }
+  const nightFg = out.nightText || '#f5f5f7';
+  for (const bg of ['nightSurface', 'nightSunk', 'nightCanvas', 'nightSide'] as const) if (out[bg] && contrast(nightFg, out[bg]) < 4.5) delete out[bg];
+  if (!out.nightSurface) { delete out.nightText; delete out.nightText2; }
   return Object.keys(out).length ? out : null;
 }
 export function cleanSteps(raw: unknown): Record<string, string> | null {
@@ -429,8 +446,9 @@ export function cleanCard(raw: unknown): Card | null {
   const img = typeof raw.image === 'string' ? raw.image : isObj(raw.image) && typeof raw.image.path === 'string' ? raw.image.path : '';
   const path = img.replace(/\\/g, '/').trim();
   const image = path && !path.startsWith('/') && !/^[a-z]:/i.test(path) && !path.split('/').includes('..') && !/^[a-z]+:/i.test(path) && path.length <= 300 ? path : null;
-  const pr = Number(raw.progress);
-  const progress = raw.progress !== undefined && Number.isFinite(pr) ? Math.max(0, Math.min(1, pr)) : null;
+  const prValid = typeof raw.progress === 'number' || (typeof raw.progress === 'string' && raw.progress.trim() !== '');
+  const pr = prValid ? Number(raw.progress) : NaN;
+  const progress = Number.isFinite(pr) ? Math.max(0, Math.min(1, pr)) : null;
   const actions = (Array.isArray(raw.actions) ? raw.actions : []).filter(isObj).map((a: any) => ({ label: line(a.label, 40), text: typeof a.text === 'string' ? a.text.replace(/\r\n?/g, '\n').slice(0, 2000) : '' })).filter((a: { label: string; text: string }) => a.label && a.text).slice(0, 3);
   const title = line(raw.title, 80);
   if (!title && !fields.length && !table && !image && progress === null && !actions.length) return null;

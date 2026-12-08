@@ -4,6 +4,7 @@
 // requests waiting for an answer.
 import { useMemo, useSyncExternalStore } from 'react';
 import { contributionsFor, featureOn, layoutFor, type Feature, type Contributions, type ManifestDiff, type Plugin, type PluginLayout, type PluginSetting, type Switch as PluginSwitch } from '../../../src/acp-plugin-core';
+import { canonicalAgent } from '../../../src/acp-team';
 export type { Contributions, ManifestDiff, Plugin, PluginSwitch, PluginLayout, PluginSetting };
 import { applyBatch, applyUpdate } from './sync';
 
@@ -57,6 +58,8 @@ export interface BridgeState {
   restoring: Set<string>;
   /** This page said hello and waits for the full state (a bridge also sends its state unasked when it reconnects). */
   asked: boolean;
+  askedId?: string | null;
+  restoringTimer?: number;
   /** The highest seq this page has of each session's transcript (web/src/workbench/sync.ts). */
   seqs: Map<string, number>;
 }
@@ -134,10 +137,18 @@ const revs = new WeakMap<Entry[], number>();
 export const transcriptRev = (entries: Entry[]) => revs.get(entries) || 0;
 
 type Listener = () => void;
-let ws: WebSocket | null = null, conn: Conn = 'closed', attempt = 0, users = 0, timer = 0, rid = 0, ver = 0, frame = 0;
+let ws: WebSocket | null = null, conn: Conn = 'closed', attempt = 0, users = 0, timer = 0, rid = 0, ver = 0, frame = 0, connGen = 0;
 let activeUid: string | null | undefined = undefined;
 const bridges = new Map<string, BridgeState>();
-const pending = new Map<string, { resolve: (v: any) => void; reject: (e: any) => void }>();
+const pending = new Map<string, { resolve: (v: any) => void; reject: (e: any) => void; timer?: number }>();
+function settlePending(key: string) {
+  const p = pending.get(key);
+  if (p) { pending.delete(key); if (p.timer) clearTimeout(p.timer); }
+  return p;
+}
+function rejectAllPending(why: string) {
+  for (const [k, p] of pending) { pending.delete(k); if (p.timer) clearTimeout(p.timer); p.reject(new Error(why)); }
+}
 const listeners = new Set<Listener>();
 let teams: Team[] = [];
 let templates: TeamTemplate[] = [];
@@ -172,7 +183,7 @@ function mcpView(x: any): McpView | null {
 function bridge(id: string): BridgeState {
   let b = bridges.get(id);
   if (!b) {
-    b = { info: { id, at: Date.now() }, ready: false, status: 'connecting', detail: '', since: null, progress: null, init: null, cwd: '', stderr: [], mcp: false, mcpServers: null, extensions: [], devMode: false, library: [], agent: null, sessions: new Map(), transcripts: new Map(), asks: new Map(), answered: new Map(), restoring: new Set(), asked: false, seqs: new Map() };
+    b = { info: { id, at: Date.now() }, ready: false, status: 'connecting', detail: '', since: null, progress: null, init: null, cwd: '', stderr: [], mcp: false, mcpServers: null, extensions: [], devMode: false, library: [], agent: null, sessions: new Map(), transcripts: new Map(), asks: new Map(), answered: new Map(), restoring: new Set(), asked: false, askedId: null, seqs: new Map() };
     bridges.set(id, b);
   }
   return b;
@@ -186,9 +197,14 @@ function onList(list: BridgeInfo[]) {
     b.info = info;
     // a folder's starter runs no agent and never answers hello: asking it on every list would only add traffic
     // with what it holds of each session, so the bridge sends only what is newer (Task 1.7)
-    if (!info.starter && (fresh || !b.ready)) { b.asked = true; send({ b: info.id, type: 'hello', since: Object.fromEntries(b.seqs) }); }
+    if (!info.starter && (fresh || !b.ready)) {
+      const helloId = 'h' + ++rid;
+      b.asked = true; b.askedId = helloId;
+      send({ b: info.id, type: 'hello', helloId, since: Object.fromEntries(b.seqs) });
+    }
   }
-  for (const id of [...bridges.keys()]) if (!seen.has(id)) {
+  for (const [id, b] of [...bridges.entries()]) if (!seen.has(id)) {
+    if (b.restoringTimer) clearTimeout(b.restoringTimer);
     bridges.delete(id);
     failPending(id, 'The agent disconnected.');
   }
@@ -197,7 +213,7 @@ function onList(list: BridgeInfo[]) {
 
 /** Calls waiting on bridge `id` end now with this error. */
 function failPending(id: string, why: string) {
-  for (const [k, p] of pending) if (k.startsWith(id + '|')) { pending.delete(k); p.reject(new Error(why)); }
+  for (const [k, p] of pending) if (k.startsWith(id + '|')) { pending.delete(k); if (p.timer) clearTimeout(p.timer); p.reject(new Error(why)); }
 }
 /** A message the relay could not pass on (too large, or for an agent that left): the page says so. */
 export type WorkbenchError = { b: string | null; error: string };
@@ -211,8 +227,10 @@ function resync(b: BridgeState, sid: string) {
 }
 
 function onMessage(m: any) {
-  if (m.type === 'welcome' || m.type === 'bridges') return onList(m.bridges || []);
   if (m.type === 'pong') return;
+  // hub-only control frames must never carry a bridge id (`m.b`)
+  if (m.b !== undefined && (m.type === 'welcome' || m.type === 'bridges' || m.type === 'teams' || m.type === 'templates' || m.type === 'plugins' || m.type === 'plugin_reply' || m.type === 'template_reply' || m.type === 'team_op_reply' || m.type === 'team_error')) return;
+  if (m.type === 'welcome' || m.type === 'bridges') return onList(m.bridges || []);
   if (m.type === 'error') { const e = { b: typeof m.b === 'string' ? m.b : null, error: String(m.message || 'The workbench could not pass that on.') }; errorFns.forEach((fn) => fn(e)); return; }
   // the agent this page wrote to has left: what waits on it ends, and the list catches up
   if (m.type === 'offline') { if (typeof m.b === 'string') { failPending(m.b, 'This agent is not connected any more.'); send({ type: 'list' }); } return; }
@@ -220,18 +238,18 @@ function onMessage(m: any) {
   if (m.type === 'templates') { templates = Array.isArray(m.templates) ? m.templates : []; changed(); return; }
   if (m.type === 'plugins') { setPlugins({ plugins: Array.isArray(m.plugins) ? m.plugins : [], switches: Array.isArray(m.switches) ? m.switches : [], proposals: Array.isArray(m.proposals) ? m.proposals : [], bundles: Array.isArray(m.bundles) ? m.bundles : [], prefs: m.prefs && typeof m.prefs === 'object' ? m.prefs : {}, settings: m.settings && typeof m.settings === 'object' ? m.settings : {}, known: true }); return; }
   if (m.type === 'plugin_reply') {
-    const p = pending.get('@plg|' + m.rid);
-    if (p) { pending.delete('@plg|' + m.rid); m.ok ? p.resolve(m) : p.reject(new Error(m.error || 'That did not work.')); }
+    const p = settlePending('@plg|' + m.rid);
+    if (p) m.ok ? p.resolve(m) : p.reject(new Error(m.error || 'That did not work.'));
     return;
   }
   if (m.type === 'template_reply') {
-    const p = pending.get('@tpl|' + m.rid);
-    if (p) { pending.delete('@tpl|' + m.rid); m.ok ? p.resolve(m) : p.reject(new Error(m.error || 'That did not work.')); }
+    const p = settlePending('@tpl|' + m.rid);
+    if (p) m.ok ? p.resolve(m) : p.reject(new Error(m.error || 'That did not work.'));
     return;
   }
   if (m.type === 'team_op_reply') {
-    const p = pending.get('@team|' + m.rid);
-    if (p) { pending.delete('@team|' + m.rid); m.ok ? p.resolve(m) : p.reject(Object.assign(new Error(m.error || 'That did not work.'), { code: m.code })); }
+    const p = settlePending('@team|' + m.rid);
+    if (p) m.ok ? p.resolve(m) : p.reject(Object.assign(new Error(m.error || 'That did not work.'), { code: m.code }));
     return;
   }
   if (m.type === 'team_error') { teamError = { place: String(m.place || ''), error: String(m.error || ''), at: Date.now() }; changed(); return; }
@@ -239,68 +257,69 @@ function onMessage(m: any) {
   if (!id) return;
   if (m.type === 'launch_failed') { const f = { b: id, agentId: String(m.agentId || ''), error: String(m.error || 'It did not start.') }; launchFails.forEach((fn) => fn(f)); return; }
   if (m.type === 'rpc_result') {
-    const p = pending.get(id + '|' + m.id);
-    if (p) { pending.delete(id + '|' + m.id); m.error ? p.reject(Object.assign(new Error(m.error.message || 'Error'), { code: m.error.code, data: m.error.data, log: m.error.log || [], recorded: !!m.error.recorded })) : p.resolve(m.result); }
+    const p = settlePending(id + '|' + m.id);
+    if (p) m.error ? p.reject(Object.assign(new Error(m.error.message || 'Error'), { code: m.error.code, data: m.error.data, log: m.error.log || [], recorded: !!m.error.recorded })) : p.resolve(m.result);
     return;
   }
   if (m.type === 'file_result') {
-    const p = pending.get(id + '|' + m.id);
-    if (p) { pending.delete(id + '|' + m.id); m.ok && m.file ? p.resolve(m.file) : p.reject(Object.assign(new Error(m.error || 'Could not read that file.'), { code: String(m.code || 'read') })); }
+    const p = settlePending(id + '|' + m.id);
+    if (p) m.ok && m.file ? p.resolve(m.file) : p.reject(Object.assign(new Error(m.error || 'Could not read that file.'), { code: String(m.code || 'read') }));
     return;
   }
   if (m.type === 'mcp_result') {
-    const p = pending.get(id + '|' + m.id);
-    if (p) { pending.delete(id + '|' + m.id); m.ok ? p.resolve(typeof m.url === 'string' ? { url: m.url, state: String(m.state || ''), local: !!m.local } : undefined) : p.reject(new Error(m.error || 'That could not be saved.')); }
+    const p = settlePending(id + '|' + m.id);
+    if (p) m.ok ? p.resolve(typeof m.url === 'string' ? { url: m.url, state: String(m.state || ''), local: !!m.local } : undefined) : p.reject(new Error(m.error || 'That could not be saved.'));
     return;
   }
   if (m.type === 'bundle_result') {
-    const p = pending.get(id + '|' + m.id);
-    if (p) { pending.delete(id + '|' + m.id); m.ok ? p.resolve(undefined) : p.reject(new Error(m.error || 'It was not installed.')); }
+    const p = settlePending(id + '|' + m.id);
+    if (p) m.ok ? p.resolve(undefined) : p.reject(new Error(m.error || 'It was not installed.'));
     return;
   }
   if (m.type === 'plugin_promote_result') {
-    const p = pending.get(id + '|' + m.id);
-    if (p) { pending.delete(id + '|' + m.id); m.ok ? p.resolve(undefined) : p.reject(new Error(m.error || 'It was not proposed.')); }
+    const p = settlePending(id + '|' + m.id);
+    if (p) m.ok ? p.resolve(undefined) : p.reject(new Error(m.error || 'It was not proposed.'));
     return;
   }
   if (m.type === 'plugin_command_result') {
-    const p = pending.get(id + '|' + m.id);
-    if (p) { pending.delete(id + '|' + m.id); m.ok ? p.resolve(String(m.text || '')) : p.reject(new Error(m.error || 'The command did not run.')); }
+    const p = settlePending(id + '|' + m.id);
+    if (p) m.ok ? p.resolve(String(m.text || '')) : p.reject(new Error(m.error || 'The command did not run.'));
     return;
   }
   if (m.type === 'plugin_ui_result') {
-    const p = pending.get(id + '|' + m.id);
-    if (p) { pending.delete(id + '|' + m.id); m.ok && typeof m.html === 'string' ? p.resolve({ html: m.html, hash: String(m.hash || ''), reads: Array.isArray(m.reads) ? m.reads.filter((x: unknown) => typeof x === 'string') : [] }) : p.reject(new Error(m.error || 'The page could not be read.')); }
+    const p = settlePending(id + '|' + m.id);
+    if (p) m.ok && typeof m.html === 'string' ? p.resolve({ html: m.html, hash: String(m.hash || ''), reads: Array.isArray(m.reads) ? m.reads.filter((x: unknown) => typeof x === 'string') : [], connect: Array.isArray(m.connect) ? m.connect.filter((x: unknown) => typeof x === 'string') : [] }) : p.reject(new Error(m.error || 'The page could not be read.'));
     return;
   }
   if (m.type === 'plugin_ui_call_result') {
-    const p = pending.get(id + '|' + m.id);
-    if (p) { pending.delete(id + '|' + m.id); m.ok ? p.resolve({ text: String(m.text || ''), data: m.data ?? null }) : p.reject(new Error(m.error || 'The tool failed.')); }
+    const p = settlePending(id + '|' + m.id);
+    if (p) m.ok ? p.resolve({ text: String(m.text || ''), data: m.data ?? null }) : p.reject(new Error(m.error || 'The tool failed.'));
     return;
   }
   if (m.type === 'plugin_view_push') { const k = `${id}|${String(m.plugin)}.${String(m.view)}`; viewPushes.forEach((f) => f(k)); return; }
   if (m.type === 'plugin_view_result') {
-    const p = pending.get(id + '|' + m.id);
-    if (p) { pending.delete(id + '|' + m.id); m.ok ? p.resolve(m.card ?? null) : p.reject(new Error(m.error || 'The view could not be read.')); }
+    const p = settlePending(id + '|' + m.id);
+    if (p) m.ok ? p.resolve(m.card ?? null) : p.reject(new Error(m.error || 'The view could not be read.'));
     return;
   }
   if (m.type === 'launch_result') {
-    const p = pending.get(id + '|' + m.id);
-    if (p) { pending.delete(id + '|' + m.id); m.ok ? p.resolve(undefined) : p.reject(new Error(m.error || 'Could not start it.')); }
+    const p = settlePending(id + '|' + m.id);
+    if (p) m.ok ? p.resolve(undefined) : p.reject(new Error(m.error || 'Could not start it.'));
     return;
   }
   if (!bridges.has(id)) return;
   const b = bridge(id);
   switch (m.type) {
-    case 'state':
+    case 'state': {
       b.ready = true; b.status = m.status; b.detail = m.detail || ''; b.since = m.since ?? null; b.progress = m.progress ?? null; b.init = m.init; b.cwd = m.cwd; b.stderr = m.stderr || []; b.mcp = !!m.mcp; b.mcpServers = mcpView(m.mcpServers); b.agent = m.agent; b.extensions = Array.isArray(m.extensions) ? m.extensions : []; b.devMode = m.devMode === true; b.library = Array.isArray(m.library) ? m.library : [];
       b.sessions = new Map((m.sessions || []).map((s: SessionInfo) => [s.sessionId, s]));
       b.asks = new Map((m.asks || []).map((a: Ask) => [a.key, a]));
       for (const sid of [...b.transcripts.keys()]) if (!b.sessions.has(sid)) { b.transcripts.delete(sid); b.seqs.delete(sid); }
-      if (b.asked) {
+      const isHelloReply = b.asked && ((typeof m.helloId === 'string' && m.helloId === b.askedId) || (m.helloId === undefined && m.unsolicited !== true));
+      if (isHelloReply) {
         // the answer to this page's hello: the bridge sends each session's history next; until it is all here, those
         // sessions are loading
-        b.asked = false;
+        b.asked = false; b.askedId = null;
         b.restoring = new Set(b.sessions.keys());
       } else {
         // sent unasked (the bridge reconnected): no history follows, and what it said while it was away never reached
@@ -308,8 +327,16 @@ function onMessage(m: any) {
         b.restoring = new Set([...b.restoring].filter((sid) => b.sessions.has(sid)));
         for (const sid of b.sessions.keys()) if (!b.restoring.has(sid)) resync(b, sid);
       }
-      if (b.restoring.size) { const keep = b.restoring; setTimeout(() => { if (b.restoring === keep && keep.size) { keep.clear(); changed(); } }, 120_000); }
+      if (b.restoringTimer) { clearTimeout(b.restoringTimer); b.restoringTimer = undefined; }
+      if (b.restoring.size) {
+        const keep = b.restoring;
+        b.restoringTimer = window.setTimeout(() => {
+          b.restoringTimer = undefined;
+          if (b.restoring === keep && keep.size) { keep.clear(); changed(); }
+        }, 120_000);
+      }
       break;
+    }
     case 'status':
       b.status = m.status; b.detail = m.detail || ''; b.since = m.since ?? b.since; b.progress = m.progress ?? null; if (m.init !== undefined) b.init = m.init; if (m.stderr) b.stderr = m.stderr;
       break;
@@ -359,17 +386,18 @@ function onMessage(m: any) {
 
 function open() {
   if (ws || !users) return;
+  const gen = ++connGen;
   conn = 'connecting'; changed();
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const sock = new WebSocket(`${proto}//${location.host}/api/acp/ws`);
   ws = sock;
   let opened = false;
-  sock.onopen = () => { opened = true; conn = 'open'; connWhy = ''; attempt = 0; changed(); };
-  sock.onmessage = (e) => { try { onMessage(JSON.parse(String(e.data))); } catch { /* ignore */ } };
+  sock.onopen = () => { if (ws !== sock || gen !== connGen) return; opened = true; conn = 'open'; connWhy = ''; attempt = 0; changed(); };
+  sock.onmessage = (e) => { if (ws !== sock || gen !== connGen) return; try { onMessage(JSON.parse(String(e.data))); } catch { /* ignore */ } };
   sock.onclose = (e) => {
     if (ws !== sock) return;
     ws = null;
-    for (const [k, p] of pending) { pending.delete(k); p.reject(new Error('The connection to the workbench dropped.')); }
+    rejectAllPending('The connection to the workbench dropped.');
     for (const b of bridges.values()) b.ready = false;
     // signed out (here or elsewhere), the account may not use the workbench, or this page was closed for a newer one:
     // trying again would only be turned away (S-01)
@@ -377,12 +405,17 @@ function open() {
     if (why) { conn = 'unavailable'; connWhy = why; changed(); return; }
     conn = 'closed';
     changed();
-    if (!users) return;
-    const again = () => { const wait = Math.min(20_000, 600 * 2 ** attempt++) + Math.random() * 400; timer = window.setTimeout(open, wait); };
+    if (!users || gen !== connGen) return;
+    const again = () => {
+      if (gen !== connGen || ws || !users || conn === 'unavailable') return;
+      clearTimeout(timer);
+      const wait = Math.min(20_000, 600 * 2 ** attempt++) + Math.random() * 400;
+      timer = window.setTimeout(open, wait);
+    };
     // a socket that never opened carries no reason: ask plainly whether this page may use the workbench at all (P-06)
     if (!opened) {
       fetch('/api/acp/overview', { credentials: 'same-origin', headers: { accept: 'application/json' } }).then((r) => {
-        if (ws || !users) return;
+        if (gen !== connGen || ws || !users) return;
         if (r.status === 401 || r.status === 403 || r.status === 501) { conn = 'unavailable'; connWhy = r.status === 401 ? TERMINAL[4001] : r.status === 403 ? TERMINAL[4403] : 'The workbench is not available here.'; changed(); return; }
         again();
       }, again);
@@ -412,7 +445,7 @@ function subscribe(f: Listener) {
     document.addEventListener('visibilitychange', onWake);
     window.addEventListener('online', onWake);
   }
-  if (!ws) { clearTimeout(timer); open(); }
+  if (!ws && conn !== 'unavailable') { clearTimeout(timer); open(); }
   if (!ping) ping = window.setInterval(() => send({ type: 'ping' }), 25_000);
   return () => {
     listeners.delete(f); users--;
@@ -420,6 +453,7 @@ function subscribe(f: Listener) {
     // a page that re-renders or moves between console tabs comes straight back: close only when it stays away
     closer = window.setTimeout(() => {
       if (users) return;
+      connGen++;
       clearTimeout(timer); clearInterval(ping); ping = 0;
       if (wakeBound && typeof window !== 'undefined') {
         wakeBound = false;
@@ -427,7 +461,8 @@ function subscribe(f: Listener) {
         window.removeEventListener('online', onWake);
       }
       const s = ws; ws = null; try { s?.close(); } catch { /* closed */ }
-      for (const [k, p] of pending) { pending.delete(k); p.reject(new Error('The workbench page closed.')); }
+      rejectAllPending('The workbench page closed.');
+      for (const b of bridges.values()) if (b.restoringTimer) clearTimeout(b.restoringTimer);
       bridges.clear(); teams = []; templates = []; starts = new Map(); teamsKnown = false; teamError = null; conn = 'closed'; setPlugins(NO_PLUGINS);
     }, 3000);
   };
@@ -437,9 +472,11 @@ export function syncWorkbenchUser(uid: string | null) {
   if (activeUid === undefined) { activeUid = uid; return; }
   if (activeUid === uid) return;
   activeUid = uid;
+  connGen++;
   clearTimeout(timer); attempt = 0;
   const s = ws; ws = null; try { s?.close(); } catch { /* closed */ }
-  for (const [k, p] of pending) { pending.delete(k); p.reject(new Error('Account changed.')); }
+  rejectAllPending('Account changed.');
+  for (const b of bridges.values()) if (b.restoringTimer) clearTimeout(b.restoringTimer);
   bridges.clear(); teams = []; templates = []; starts = new Map(); teamsKnown = false; teamError = null; connWhy = ''; conn = 'closed'; setPlugins(NO_PLUGINS);
   changed();
   if (users > 0 && uid) open();
@@ -474,10 +511,10 @@ export function rpc<T = any>(b: string, method: string, params: Record<string, u
     const msg = JSON.stringify({ b, type: 'rpc', id, method, params });
     // too large for the relay: said here, rather than sent and refused (B-04)
     if (msg.length > MAX_SEND) { reject(Object.assign(new Error('That message is too large to send. Attach fewer or smaller images.'), { tooLarge: true })); return; }
-    pending.set(key, { resolve, reject });
-    ws.send(msg);
     // a message's turn takes as long as the agent works; any other call that gets no answer ends (B-04)
-    if (method !== 'session/prompt') setTimeout(() => { const p = pending.get(key); if (p) { pending.delete(key); p.reject(new Error('The agent did not answer in time. Try again.')); } }, method === 'session/load' || method === 'session/new' || method === 'authenticate' ? RPC_TIMEOUT_MS * 2 : RPC_TIMEOUT_MS);
+    const t = method !== 'session/prompt' ? window.setTimeout(() => { if (settlePending(key)) reject(new Error('The agent did not answer in time. Try again.')); }, method === 'session/load' || method === 'session/new' || method === 'authenticate' ? RPC_TIMEOUT_MS * 2 : RPC_TIMEOUT_MS) : undefined;
+    pending.set(key, { resolve, reject, timer: t });
+    ws.send(msg);
   });
 }
 /** A file or folder in the agent's folder, as its bridge reads it (acp-bridge/files.mjs; bridge 2.2.0). */
@@ -487,13 +524,13 @@ export type FolderFile =
   | { kind: 'binary'; path: string; name: string; size: number; mtime: number }
   | { kind: 'dir'; path: string; name: string; entries: { name: string; dir: boolean; size: number }[]; more: number };
 /** Reads `path` (relative to the agent's folder, or a full path inside it) through bridge `b`, wherever it runs. */
-export function readFile(b: string, path: string): Promise<FolderFile> {
+export function readFile(b: string, path: string, pluginUi = false): Promise<FolderFile> {
   return new Promise((resolve, reject) => {
     if (!ws || ws.readyState !== 1) { reject(new Error('Not connected to the workbench.')); return; }
     const id = 'f' + ++rid, key = b + '|' + id;
-    pending.set(key, { resolve, reject });
-    send({ b, type: 'read_file', id, path });
-    setTimeout(() => { if (pending.delete(key)) reject(new Error('That computer did not answer.')); }, 45_000);
+    const t = window.setTimeout(() => { if (settlePending(key)) reject(new Error('That computer did not answer.')); }, 45_000);
+    pending.set(key, { resolve, reject, timer: t });
+    send({ b, type: 'read_file', id, path, ...(pluginUi ? { pluginUi: true } : {}) });
   });
 }
 /** Starts another agent from the catalog in the same folder, on the computer that runs bridge `b`. */
@@ -501,9 +538,9 @@ export function launchAgent(b: string, agentId: string): Promise<void> {
   return new Promise((resolve, reject) => {
     if (!ws || ws.readyState !== 1) { reject(new Error('Not connected to the workbench.')); return; }
     const id = 'l' + ++rid, key = b + '|' + id;
-    pending.set(key, { resolve, reject });
+    const t = window.setTimeout(() => { if (settlePending(key)) reject(new Error('That computer did not answer.')); }, 90_000);
+    pending.set(key, { resolve, reject, timer: t });
     send({ b, type: 'launch', id, agentId });
-    setTimeout(() => { if (pending.delete(key)) reject(new Error('That computer did not answer.')); }, 90_000);
   });
 }
 /** Lists or changes the creator's own MCP servers of an agent, on its computer (acp-bridge/mcp.mjs; bridge 2.4.0). */
@@ -511,9 +548,9 @@ export function mcpOp(b: string, op: 'list' | 'save' | 'remove' | 'toggle' | 'oa
   return new Promise((resolve, reject) => {
     if (!ws || ws.readyState !== 1) { reject(new Error('Not connected to the workbench.')); return; }
     const id = 'm' + ++rid, key = b + '|' + id;
-    pending.set(key, { resolve, reject });
+    const t = window.setTimeout(() => { if (settlePending(key)) reject(new Error('That computer did not answer.')); }, 30_000);
+    pending.set(key, { resolve, reject, timer: t });
     send({ b, type: 'mcp', id, op, ...args });
-    setTimeout(() => { if (pending.delete(key)) reject(new Error('That computer did not answer.')); }, 30_000);
   });
 }
 /** A plugin view's content, from the computer of agent `b` (acp-bridge/views.mjs; bridge 2.17.0): the card its tool
@@ -522,21 +559,21 @@ export function pluginView(b: string, plugin: string, view: string, force = fals
   return new Promise((resolve, reject) => {
     if (!ws || ws.readyState !== 1) { reject(new Error('Not connected to the workbench.')); return; }
     const id = 'v' + ++rid, key = b + '|' + id;
-    pending.set(key, { resolve, reject });
+    const t = window.setTimeout(() => { if (settlePending(key)) reject(Object.assign(new Error('That computer did not answer. Its bridge may need an update (2.17.0 or later).'), { code: 'timeout' })); }, 30_000);
+    pending.set(key, { resolve, reject, timer: t });
     send({ b, type: 'plugin_view', id, plugin, view, ...(force ? { force: true } : {}) });
-    setTimeout(() => { if (pending.delete(key)) reject(Object.assign(new Error('That computer did not answer. Its bridge may need an update (2.17.0 or later).'), { code: 'timeout' })); }, 30_000);
   });
 }
 /** A plugin's own page (a view drawn by a "ui" entry), from the computer of agent `b` (bridge 2.31.0): the HTML of the
  *  file confirmed there, which the page runs only in its isolated pane (PluginFrame). Only the plugin and the view are
  *  sent. */
-export function pluginUi(b: string, plugin: string, view: string): Promise<{ html: string; hash: string; reads: string[] }> {
+export function pluginUi(b: string, plugin: string, view: string): Promise<{ html: string; hash: string; reads: string[]; connect: string[] }> {
   return new Promise((resolve, reject) => {
     if (!ws || ws.readyState !== 1) { reject(new Error('Not connected to the workbench.')); return; }
     const id = 'u' + ++rid, key = b + '|' + id;
-    pending.set(key, { resolve, reject });
+    const t = window.setTimeout(() => { if (settlePending(key)) reject(Object.assign(new Error('That computer did not answer. Its bridge may need an update (2.31.0 or later).'), { code: 'timeout' })); }, 30_000);
+    pending.set(key, { resolve, reject, timer: t });
     send({ b, type: 'plugin_ui', id, plugin, view });
-    setTimeout(() => { if (pending.delete(key)) reject(Object.assign(new Error('That computer did not answer. Its bridge may need an update (2.31.0 or later).'), { code: 'timeout' })); }, 30_000);
   });
 }
 /** A plugin page calls one of its own plugin's tools (hc.call; bridge 2.32.0): its text and structured content. */
@@ -544,9 +581,9 @@ export function pluginUiCall(b: string, plugin: string, view: string, tool: stri
   return new Promise((resolve, reject) => {
     if (!ws || ws.readyState !== 1) { reject(new Error('Not connected to the workbench.')); return; }
     const id = 'uc' + ++rid, key = b + '|' + id;
-    pending.set(key, { resolve, reject });
+    const t = window.setTimeout(() => { if (settlePending(key)) reject(new Error('That computer did not answer. Its bridge may need an update (2.32.0 or later).')); }, 60_000);
+    pending.set(key, { resolve, reject, timer: t });
     send({ b, type: 'plugin_ui_call', id, plugin, view, tool, args });
-    setTimeout(() => { if (pending.delete(key)) reject(new Error('That computer did not answer. Its bridge may need an update (2.32.0 or later).')); }, 60_000);
   });
 }
 /** A plugin page's small store in the account (hc.state): read, or write (null clears it). */
@@ -563,18 +600,18 @@ export function promotePlugin(b: string, plugin: string): Promise<void> {
   return new Promise((resolve, reject) => {
     if (!ws || ws.readyState !== 1) { reject(new Error('Not connected to the workbench.')); return; }
     const id = 'pp' + ++rid, key = b + '|' + id;
-    pending.set(key, { resolve, reject });
+    const t = window.setTimeout(() => { if (settlePending(key)) reject(new Error('That computer did not answer.')); }, 30_000);
+    pending.set(key, { resolve, reject, timer: t });
     send({ b, type: 'plugin_promote', id, plugin });
-    setTimeout(() => { if (pending.delete(key)) reject(new Error('That computer did not answer.')); }, 30_000);
   });
 }
 export function pluginCommand(b: string, plugin: string, name: string, input: string): Promise<string> {
   return new Promise((resolve, reject) => {
     if (!ws || ws.readyState !== 1) { reject(new Error('Not connected to the workbench.')); return; }
     const id = 'x' + ++rid, key = b + '|' + id;
-    pending.set(key, { resolve, reject });
+    const t = window.setTimeout(() => { if (settlePending(key)) reject(new Error('That computer did not answer.')); }, 30_000);
+    pending.set(key, { resolve, reject, timer: t });
     send({ b, type: 'plugin_command', id, plugin, name, input: input.slice(0, 4000) });
-    setTimeout(() => { if (pending.delete(key)) reject(new Error('That computer did not answer.')); }, 30_000);
   });
 }
 /** A change to the account's team templates (src/acp.ts templateOp), answered by the hub. */
@@ -582,9 +619,9 @@ function templateCall<T>(op: string, args: Record<string, unknown>): Promise<T> 
   return new Promise((resolve, reject) => {
     if (!ws || ws.readyState !== 1) { reject(new Error('Not connected to the workbench.')); return; }
     const id = 't' + ++rid, key = '@tpl|' + id;
-    pending.set(key, { resolve, reject });
+    const t = window.setTimeout(() => { if (settlePending(key)) reject(new Error('The workbench did not answer. Try again.')); }, 30_000);
+    pending.set(key, { resolve, reject, timer: t });
     send({ type: 'template', op, rid: id, ...args });
-    setTimeout(() => { if (pending.delete(key)) reject(new Error('The workbench did not answer. Try again.')); }, 30_000);
   });
 }
 /** Saves a folder's team as a template (a template with the same name is replaced). `prefs`: each member's settings now. */
@@ -619,9 +656,9 @@ function pluginCall<T>(op: string, args: Record<string, unknown>): Promise<T> {
   return new Promise((resolve, reject) => {
     if (!ws || ws.readyState !== 1) { reject(new Error('Not connected to the workbench.')); return; }
     const id = 'p' + ++rid, key = '@plg|' + id;
-    pending.set(key, { resolve, reject });
+    const t = window.setTimeout(() => { if (settlePending(key)) reject(new Error('The workbench did not answer. Try again.')); }, 30_000);
+    pending.set(key, { resolve, reject, timer: t });
     send({ type: 'plugin', op, rid: id, ...args });
-    setTimeout(() => { if (pending.delete(key)) reject(new Error('The workbench did not answer. Try again.')); }, 30_000);
   });
 }
 export interface PluginCheck { plugin: Plugin; notes: string[]; installed?: string; diff?: ManifestDiff }
@@ -657,9 +694,9 @@ export function answerBundle(b: string, plugin: string, hash: string, install: b
   return new Promise((resolve, reject) => {
     if (!ws || ws.readyState !== 1) { reject(new Error('Not connected to the workbench.')); return; }
     const id = 'l' + ++rid, key = b + '|' + id;
-    pending.set(key, { resolve, reject });
+    const t = window.setTimeout(() => { if (settlePending(key)) reject(new Error('That computer did not answer.')); }, 30_000);
+    pending.set(key, { resolve, reject, timer: t });
     send({ b, type: install ? 'bundle_confirm' : 'bundle_decline', id, plugin, hash });
-    setTimeout(() => { if (pending.delete(key)) reject(new Error('That computer did not answer.')); }, 30_000);
   });
 }
 /** A plugin's board template onto a folder's board. */
@@ -678,18 +715,17 @@ const START_WAIT_MS = 4 * 60_000;
 export async function startMembers(place: string, launcher: string, list: { agentId: string; label: string }[], words = { timeout: 'it did not connect in time' }): Promise<StartRun> {
   const run: StartRun = { place, current: null, i: 0, n: list.length, started: 0, failed: [], done: false, at: Date.now() };
   const set = (x: Partial<StartRun>) => { Object.assign(run, x); starts = new Map(starts).set(place, { ...run }); changed(); };
-  const from = bridges.get(launcher)?.info;
-  const inFolder = (x: BridgeState) => x.info.link === from?.link && x.info.cwd === from?.cwd;
   for (const [i, m] of list.entries()) {
     set({ current: m.label, i: i + 1 });
+    const want = canonicalAgent(m.agentId);
     const before = new Set(bridges.keys());
     let why: string | null = null;
-    const off = onLaunchFail((f) => { if (f.agentId === m.agentId) why = f.error; });
+    const off = onLaunchFail((f) => { if (f.b === launcher && canonicalAgent(f.agentId) === want) why = f.error; });
     try {
       await launchAgent(launcher, m.agentId);
       const end = Date.now() + START_WAIT_MS;
       for (;;) {
-        const got = [...bridges.values()].find((x) => !before.has(x.info.id) && x.info.agentId === m.agentId && inFolder(x));
+        const got = [...bridges.values()].find((x) => !before.has(x.info.id) && canonicalAgent(x.info.agentId) === want && placeOf(x) === place);
         if (got && ['ready', 'failed', 'error', 'exited'].includes(got.status)) { if (got.status !== 'ready') why = got.detail || got.status; break; }
         if (why || Date.now() > end) { why ||= words.timeout; break; }
         await new Promise((r) => setTimeout(r, 400));
@@ -721,11 +757,8 @@ export function teamOpAck(place: string, op: string, args: Record<string, unknow
   return new Promise((resolve, reject) => {
     if (!ws || ws.readyState !== 1) { reject(new Error('Not connected to the workbench. Check connection and try again.')); return; }
     const id = 'to' + ++rid, key = '@team|' + id;
-    const t = window.setTimeout(() => { if (pending.delete(key)) reject(new Error('No reply from the workbench. Your text was kept; try again.')); }, 15_000);
-    pending.set(key, {
-      resolve: () => { clearTimeout(t); resolve(); },
-      reject: (e) => { clearTimeout(t); reject(e); },
-    });
+    const t = window.setTimeout(() => { if (settlePending(key)) reject(new Error('No reply from the workbench. Your text was kept; try again.')); }, 15_000);
+    pending.set(key, { resolve, reject, timer: t });
     ws.send(JSON.stringify({ type: 'team', place, op, rid: id, ...args }));
   });
 }
@@ -780,11 +813,11 @@ const planOf = (list: any[]): { content: string; priority: string; status: strin
 };
 
 /** A message as the agent read it, without the team's framing (acp-bridge/team.mjs): the briefing, notes and a task's wrapper. */
+const STRIP_FRAME_RE = /<(workbench_team|creator_note|member_report|team_news|consult_report|clarification_request|answer|recruit_report|plugin_guidance|plugin_check|plugin_report|plugin_context|handoff)\b[^>]*>[\s\S]*?<\/\1>\s*/gi;
 export function unframe(text: string): string {
-  if (!/<(workbench_team|creator_note|task|member_report|team_news)\b/.test(text)) return text;
-  return text.replace(/<workbench_team>[\s\S]*?<\/workbench_team>\s*/g, '').replace(/<creator_note>[\s\S]*?<\/creator_note>\s*/g, '')
-    .replace(/<member_report\b[^>]*>[\s\S]*?<\/member_report>\s*/g, '').replace(/<team_news>[\s\S]*?<\/team_news>\s*/g, '')
-    .replace(/<task\b[^>]*>\n?([\s\S]*?)\n?<\/task>/g, '$1').trim();
+  if (!/<(workbench_team|creator_note|member_report|team_news|consult_report|clarification_request|answer|recruit_report|plugin_guidance|plugin_check|plugin_report|plugin_context|handoff|task|consult)\b/i.test(text)) return text;
+  return text.replace(STRIP_FRAME_RE, '')
+    .replace(/<(task|consult)\b[^>]*>\n?([\s\S]*?)\n?<\/\1>/gi, '$2').trim();
 }
 
 export function fold(entries: Entry[]): { items: Item[]; plan: Plan | null; files: Map<string, string>; planStale: boolean } {

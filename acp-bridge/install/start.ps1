@@ -52,10 +52,13 @@
         Write-Host "Getting Node.js $NodeVersion (once, about 35 MB) from nodejs.org..."
         New-Item -ItemType Directory -Force -Path (Join-Path $Root 'runtime') | Out-Null
         $zip = Join-Path $Root "runtime\.$name.$PID.zip"
-        Get-Checked "https://nodejs.org/dist/$NodeVersion/$name.zip" $zip $NodeSha256[$arch]
-        if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
-        Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $Root 'runtime') -Force
-        Remove-Item -LiteralPath $zip -Force
+        try {
+          Get-Checked "https://nodejs.org/dist/$NodeVersion/$name.zip" $zip $NodeSha256[$arch]
+          if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+          Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $Root 'runtime') -Force
+        } finally {
+          if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue }
+        }
       }
       $node = Join-Path $dir 'node.exe'
       $env:Path = "$dir;$env:Path"   # so agents that start with npx find it too; put back when the bridge stops
@@ -67,13 +70,26 @@
       if (-not (Get-Command tar.exe -ErrorAction SilentlyContinue)) { Stop-With 'This needs tar.exe, which comes with Windows 10 (1803) and later.' }
       New-Item -ItemType Directory -Force -Path (Join-Path $Root 'bridge') | Out-Null
       $tgz = Join-Path $Root "bridge\.hearthcade-acp.$PID.tgz"
-      Get-Checked "$Server/acp/hearthcade-acp-$BridgeVersion.tgz" $tgz $BridgeSha256
-      if (Test-Path -LiteralPath $b) { Remove-Item -LiteralPath $b -Recurse -Force }
-      New-Item -ItemType Directory -Force -Path $b | Out-Null
-      & tar.exe -xzf $tgz -C $b --strip-components 1
-      if ($LASTEXITCODE -ne 0) { Stop-With 'Could not unpack the bridge.' }
-      Remove-Item -LiteralPath $tgz -Force
-      New-Item -ItemType File -Force -Path (Join-Path $b '.ok') | Out-Null
+      $part = "$b.part.$PID"
+      try {
+        Get-Checked "$Server/acp/hearthcade-acp-$BridgeVersion.tgz" $tgz $BridgeSha256
+        if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Recurse -Force }
+        New-Item -ItemType Directory -Force -Path $part | Out-Null
+        & tar.exe -xzf $tgz -C $part --strip-components 1
+        if ($LASTEXITCODE -ne 0) { Stop-With 'Could not unpack the bridge.' }
+        New-Item -ItemType File -Force -Path (Join-Path $part '.ok') | Out-Null
+        if (-not (Test-Path -LiteralPath (Join-Path $b '.ok'))) {
+          try {
+            if (Test-Path -LiteralPath $b) { Remove-Item -LiteralPath $b -Recurse -Force }
+            Move-Item -LiteralPath $part -Destination $b -Force
+          } catch {
+            if (-not (Test-Path -LiteralPath (Join-Path $b '.ok'))) { throw }
+          }
+        }
+      } finally {
+        if (Test-Path -LiteralPath $tgz) { Remove-Item -LiteralPath $tgz -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Recurse -Force -ErrorAction SilentlyContinue }
+      }
     }
     # older bridges unused for a month go (one may still run in another folder, so never the recent ones)
     (Get-Item -LiteralPath $b).LastWriteTime = Get-Date

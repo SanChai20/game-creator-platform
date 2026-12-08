@@ -199,13 +199,11 @@ const exchange: TokenExchange = async (env, ctx, origin, form) => {
 app.route('/oauth/device', deviceOAuth(exchange));
 // The ACP workbench's bridge: pairing, starting a run, and its end of the relay (src/acp.ts).
 app.route('/acp/v1', acpMachine(exchange));
-// The bridge itself, a tarball npx installs. Versioned names, so a cached copy is never a stale one.
+// The bridge itself, a tarball npx installs. Same-version rebuilds must stay coherent with no-cache installers.
 app.get('/acp/:file{hearthcade-acp-[0-9.]+\\.tgz}', async (c) => {
-  // An older version's name (a command copied before an update) gets the current bridge, never cached, so it updates.
-  const current = c.req.param('file') === BRIDGE_FILE;
   const r = await c.env.ASSETS.fetch(new Request(new URL(`/acp/${BRIDGE_FILE}`, c.req.url)));
   if (!r.ok) return c.text('Not found', 404);
-  return new Response(r.body, { headers: { 'content-type': 'application/gzip', 'cache-control': current ? 'public, max-age=86400' : 'no-cache', 'access-control-allow-origin': '*' } });
+  return new Response(r.body, { headers: { 'content-type': 'application/gzip', 'cache-control': 'no-cache', 'access-control-allow-origin': '*' } });
 });
 
 // The one command per system that starts the workbench on a creator's computer (acp-bridge/install, filled in by
@@ -823,6 +821,20 @@ const handler = {
     const moved = canonicalRedirect(env, url, request.method);
     if (moved) return moved;
 
+    // Reject OAuth DCR registering HearthCade's own platform origins as redirect URIs (prevents split-endpoint AS Mix-Up).
+    if (request.method === 'POST' && url.pathname === '/oauth/register') {
+      const reg = await request.clone().json<{ redirect_uris?: unknown[] }>().catch(() => null);
+      if (reg && Array.isArray(reg.redirect_uris)) {
+        const forbidden = new Set([origin, env.PUBLIC_ORIGIN, env.CREATOR_ORIGIN, env.ADMIN_ORIGIN].filter(Boolean).map((x) => { try { return new URL(x!).origin; } catch { return ''; } }).filter(Boolean));
+        const badUri = reg.redirect_uris.some((u) => {
+          if (typeof u !== 'string') return true;
+          try { const pu = new URL(u); return forbidden.has(pu.origin) || (!!gh && (pu.hostname.toLowerCase() === gh || pu.hostname.toLowerCase().endsWith('.' + gh))); } catch { return false; }
+        });
+        if (badUri) {
+          return new Response(JSON.stringify({ error: 'invalid_redirect_uri', error_description: 'Platform URLs cannot be registered as OAuth redirect URIs.' }), { status: 400, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+        }
+      }
+    }
     // Device-grant polls arrive at the standard token endpoint; the provider does not know that grant, so they are ours.
     if (request.method === 'POST' && url.pathname === '/oauth/token') {
       const body = await request.clone().text().catch(() => '');

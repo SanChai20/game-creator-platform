@@ -10,7 +10,7 @@
 // The hub (AcpHub in src/acp.ts) keeps them in its storage, one record each, so they follow the account everywhere. The
 // page can also download one as a JSON file and import it again. No Cloudflare imports, so tests run it in Node.
 import {
-  addDecision, cleanLimits, cleanLine, cleanPrefs, cleanScopes, cleanText, hasOpen, setContract,
+  addDecision, canonicalAgent, cleanLimits, cleanLine, cleanPrefs, cleanScopes, cleanText, hasOpen, setContract,
   MAX_CONTRACT_KEY, MAX_CONTRACT_VALUE, MAX_CONTRACTS, MAX_NAME, MAX_ROLE,
   type Fail, type Limits, type Live, type Prefs, type Team,
 } from './acp-team';
@@ -37,8 +37,14 @@ export const MAX_TEMPLATES = 30, MAX_TEMPLATE_NAME = 60, MAX_TEMPLATE_MEMBERS = 
 /** A member key as memberKey makes one: a registry id with an optional run number, or "custom:" and a custom agent's name. */
 const KEY = /^(?:custom:[^\u0000-\u001f|]{1,60}|[a-z0-9][a-z0-9._-]{0,63}(?:#[2-9])?)$/;
 
+function normalizeMemberKey(raw: string): string {
+  const s = raw.trim().slice(0, 70);
+  if (s.startsWith('custom:')) return s;
+  const m = /^([^#]+)(#[2-9])?$/.exec(s);
+  return m ? canonicalAgent(m[1]) + (m[2] || '') : s;
+}
 /** The agent a member key starts: "codex-acp#2" → "codex-acp"; null for a custom agent (the console cannot start one). */
-export const startableAgent = (key: string): string | null => (key.startsWith('custom:') ? null : key.replace(/#\d$/, ''));
+export const startableAgent = (key: string): string | null => (key.startsWith('custom:') ? null : canonicalAgent(key.replace(/#\d$/, '')));
 /** Which run of its agent a key is: 1, or the number after "#". */
 export const runOf = (key: string) => Number(/#(\d)$/.exec(key)?.[1] || 1);
 
@@ -54,7 +60,7 @@ export function cleanTemplate(raw: unknown, o: { id?: string; now?: number } = {
   const members: TemplateMember[] = [];
   for (const m of Array.isArray(r.members) ? r.members : []) {
     if (!m || typeof m !== 'object' || typeof m.key !== 'string') continue;
-    const key = m.key.trim().slice(0, 70);
+    const key = normalizeMemberKey(m.key);
     if (!KEY.test(key) || members.some((x) => x.key === key)) continue;
     const prefs = cleanPrefs(m.prefs);
     members.push({
@@ -64,10 +70,11 @@ export function cleanTemplate(raw: unknown, o: { id?: string; now?: number } = {
     if (members.length >= MAX_TEMPLATE_MEMBERS) break;
   }
   if (!members.length) return null;
+  const leadKey = typeof r.lead === 'string' ? normalizeMemberKey(r.lead) : '';
   const out: TeamTemplate = {
     v: 1, id: o.id || (typeof r.id === 'string' && /^tp[\w-]{1,40}$/.test(r.id) ? r.id : newId(o.now)), name,
     savedAt: Number.isFinite(r.savedAt) && r.savedAt > 0 ? Number(r.savedAt) : o.now || Date.now(),
-    lead: typeof r.lead === 'string' && members.some((m) => m.key === r.lead) ? r.lead : null,
+    lead: leadKey && members.some((m) => m.key === leadKey) ? leadKey : null,
     members, limits: cleanLimits(r.limits && typeof r.limits === 'object' ? r.limits : null),
   };
   if (r.board && typeof r.board === 'object') {

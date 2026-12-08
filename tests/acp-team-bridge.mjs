@@ -1059,6 +1059,8 @@ test('task_ask_lead (Task 2.3): cancelling the task, the hub ending it, or the a
   await assert.rejects(asked, /Task tk1 ended \(blocked\)/);
   assert.equal(m.clarifyWaiters.size, 0);
   // asked again on the same open question: it waits for the same answer, and an answer that came meanwhile is given at once
+  m.onHub({ type: 'team_state', you: 'codex', role: 'member', team: view([tk('tk1', 'running')]) });
+  m.current.ended = null;
   m.current.answers.set('cl9', { answer: 'Use src/', by: 'claude' });
   assert.match(await m.tool('task_ask_lead', { question: 'q again' }), /Answer from Claude \(cl9\):\nUse src\//);
   assert.equal(core.sent.filter((x) => x.type === 'task_clarify').length, 1, 'not asked twice');

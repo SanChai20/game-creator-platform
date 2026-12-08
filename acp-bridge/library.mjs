@@ -9,9 +9,11 @@
 //     the hash, the computer it came from, when). Nothing runs before that, and an update is shown as what changed and
 //     asked again. The confirmation is kept on this computer only (plugins.json), as every confirmation is.
 //   - Removed from the account: the computers that took it from the library (or gave it) remove it too.
-import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync, readdirSync, statSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { join, dirname, relative, isAbsolute } from 'node:path';
 import { folderHash, readManifest, contentHash, MANIFEST_FILE } from './plugins.mjs';
+import { hcHome } from './store.mjs';
 
 export const BUNDLE_MAX = 5 * 1024 * 1024, CHUNK = 256 * 1024, MAX_CHUNKS = 40;
 /** Files that look like secrets: a folder holding one is not uploaded. */
@@ -52,21 +54,55 @@ export function folderDiff(oldDir, newDir) {
   return { added: [...b.keys()].filter((k) => !a.has(k)), removed: [...a.keys()].filter((k) => !b.has(k)), changed: [...b.keys()].filter((k) => a.has(k) && a.get(k) !== b.get(k)) };
 }
 
-const showRun = (e) => (e.kind === 'extensions' ? ['node', e.moduleRel] : [e.run.command.startsWith('/') || /^[a-z]:/i.test(e.run.command) ? e.run.command.split(/[\\/]/).pop() : e.run.command, ...e.run.args.map((a) => (typeof a === 'string' && e.run.cwd && a.startsWith(e.run.cwd) ? '.' + a.slice(e.run.cwd.length).replace(/\\/g, '/') : a))]).join(' ');
+const showRun = (e) => {
+  const cmd = e.kind === 'extensions' ? ['node', e.moduleRel]
+    : e.kind === 'ui' ? ['page', e.fileRel, ...(e.reads || []).map((k) => `reads:${k}`), ...(e.connect || []).map((o) => `connect:${o}`)]
+    : [e.run.command, ...e.run.args.map((a) => {
+        if (typeof a !== 'string' || !e.run.cwd) return a;
+        const r = relative(e.run.cwd, a);
+        return r && !r.startsWith('..') && !isAbsolute(r) ? './' + r.replace(/\\/g, '/') : a;
+      })];
+  const line = cmd.map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ');
+  const env = e.run?.env?.length ? ' ' + e.run.env.map((x) => `${x.name}=${/[\s\u0000-\u001f]/.test(x.value) ? JSON.stringify(x.value) : x.value}`).join(' ') : '';
+  return line + env;
+};
 
 export class Library {
   /** `lp`: LocalPlugins. `send(m)`: to the hub. `onChange()`: what waits for the creator changed. */
   constructor({ lp, send, log = () => {}, onChange = () => {} }) {
     this.lp = lp; this.send = send; this.log = log; this.onChange = onChange;
     this.list = [];               // the account's bundles: { plugin, version, hash, size, from, at }
-    this.incoming = new Map();    // hash → { n, parts }
+    this.incoming = new Map();    // hash → { n, parts, timer }
     this.asked = new Set();       // hashes asked for this session
     this.pendingMap = new Map();  // plugin → { plugin, name, version, hash, from, at, commands, update, dir }
     this.uploaded = new Set();
+    try {
+      const cutoff = Date.now() - 86_400_000;
+      for (const e of readdirSync(this.inbox, { withFileTypes: true })) {
+        const full = join(this.inbox, e.name);
+        try { if (statSync(full).mtimeMs < cutoff) rmSync(full, { recursive: true, force: true }); } catch { /* ignore */ }
+      }
+    } catch { /* no inbox yet */ }
   }
-  get inbox() { return join(this.lp.home, '.hearthcade', 'plugin-inbox'); }
+  get inbox() { return join(this.lp.root || hcHome(this.lp.home), 'plugin-inbox'); }
   readAcct() { const t = this.lp.readTrust(); return { t, account: t.account && typeof t.account === 'object' ? t.account : {}, declined: t.declined && typeof t.declined === 'object' ? t.declined : {} }; }
-  writeAcct(fn) { const { t, account, declined } = this.readAcct(); fn(account, declined); this.lp.writeTrust({ ...t, account, declined }); }
+  writeAcct(fn) {
+    if (typeof this.lp.updateTrust === 'function') {
+      this.lp.updateTrust((t) => {
+        t.account = t.account && typeof t.account === 'object' ? t.account : {};
+        t.declined = t.declined && typeof t.declined === 'object' ? t.declined : {};
+        fn(t.account, t.declined);
+      });
+      return;
+    }
+    const { t, account, declined } = this.readAcct(); fn(account, declined); this.lp.writeTrust({ ...t, account, declined });
+  }
+  close() {
+    for (const cur of this.incoming.values()) clearTimeout(cur.timer);
+    this.incoming.clear();
+    for (const p of this.pendingMap.values()) try { rmSync(p.dir, { recursive: true, force: true }); } catch { /* ignore */ }
+    this.pendingMap.clear();
+  }
 
   /** The hub's list of the account's bundles: upload what only this computer has, ask about what it lacks, remove what
    *  the account removed. */
@@ -99,7 +135,7 @@ export class Library {
       if (!this.asked.has(b.hash)) { this.asked.add(b.hash); this.send({ type: 'bundle_get', hash: b.hash }); }
     }
     // a pending card for something no longer in the account goes
-    for (const [id, p] of this.pendingMap) if (!this.list.some((b) => b.plugin === id && b.hash === p.hash)) { this.pendingMap.delete(id); rmSync(p.dir, { recursive: true, force: true }); }
+    for (const [id, p] of this.pendingMap) if (!this.list.some((b) => b.plugin === id && b.hash === p.hash)) { this.pendingMap.delete(id); this.asked.delete(p.hash); rmSync(p.dir, { recursive: true, force: true }); }
     if (Object.keys(sync).length) this.writeAcct((acct) => { for (const [k, v] of Object.entries(sync)) { if (v) acct[k] = v; else delete acct[k]; } });
     this.onChange();
   }
@@ -124,13 +160,20 @@ export class Library {
   onData(m) {
     const hash = String(m.hash || ''), n = Number(m.n), i = Number(m.i);
     if (!HASH.test(hash) || !this.asked.has(hash) || !(n > 0 && n <= MAX_CHUNKS) || !(i >= 0 && i < n) || typeof m.data !== 'string') return;
-    const cur = this.incoming.get(hash) || { n, parts: new Array(n) };
-    cur.parts[i] = m.data; this.incoming.set(hash, cur);
+    let cur = this.incoming.get(hash);
+    if (!cur) {
+      cur = { n, parts: new Array(n), timer: null };
+      cur.timer = setTimeout(() => { if (this.incoming.get(hash) === cur) { this.incoming.delete(hash); this.asked.delete(hash); } }, 60_000);
+      cur.timer.unref?.();
+      this.incoming.set(hash, cur);
+    }
+    cur.parts[i] = m.data;
     if (cur.parts.filter((x) => typeof x === 'string').length < n) return;
+    clearTimeout(cur.timer);
     this.incoming.delete(hash);
     const b = this.list.find((x) => x.hash === hash);
     if (!b) return;
-    const dir = join(this.inbox, hash);
+    const dir = join(this.inbox, `${hash}-${process.pid}-${randomBytes(4).toString('hex')}`);
     try {
       unpack(cur.parts.join(''), dir);
       const fh = folderHash(dir);
@@ -147,6 +190,7 @@ export class Library {
       });
       this.onChange();
     } catch (e) {
+      this.asked.delete(hash);
       rmSync(dir, { recursive: true, force: true });
       this.log(`The plugin "${b.plugin}" from the account was not offered: ${e?.message || e}`);
     }

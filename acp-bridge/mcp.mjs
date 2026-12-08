@@ -23,8 +23,8 @@
 // through this computer's local server, which adds the token. A page never
 // gets a secret back either: it sees the names of a server's headers, never their values or a command's environment.
 import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
+import { hcHome } from './store.mjs';
 
 /** The names of the servers the bridge itself gives every agent. */
 export const RESERVED = new Set(['hearthcade', 'workbench']);
@@ -33,7 +33,7 @@ const NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/;
 const HEADER = /^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,80}$/;
 const MAX_VALUE = 4000, MAX_URL = 2000;
 
-export const mcpFile = (home = homedir()) => join(home, '.hearthcade', 'mcp.json');
+export const mcpFile = (home) => join(hcHome(home), 'mcp.json');
 /** The name an agent goes by in the file: its registry id, or "custom-<name>" for one started by its command. */
 export const mcpAgentKey = (agent) => (agent?.id === 'custom' ? 'custom-' + String(agent.name || '').trim().replace(/\s+/g, '-').slice(0, 60) : String(agent?.id || 'agent'));
 
@@ -190,10 +190,12 @@ export class McpConfig {
     const bad = checkUrl(x.url);
     if (bad) throw fail(bad);
     const oauth = x.auth === 'oauth';
-    // a header the page left blank keeps the value it had: the page never held it
+    let sameOrigin = false;
+    if (old?.url) { try { sameOrigin = new URL(String(x.url).trim()).origin === new URL(old.url).origin; } catch { /* different */ } }
+    // a header the page left blank keeps the value it had only when the origin did not change
     const given = Array.isArray(x.headers) ? x.headers.filter((h) => h && typeof h.name === 'string' && h.name.trim()) : [];
     const pairs = given.map((h) => {
-      const n = h.name.trim(), kept = old?.headers.find((o) => o.name.toLowerCase() === n.toLowerCase());
+      const n = h.name.trim(), kept = sameOrigin ? old?.headers.find((o) => o.name.toLowerCase() === n.toLowerCase()) : null;
       return { name: n, value: typeof h.value === 'string' && h.value !== '' ? h.value : kept ? kept.value : null };
     });
     if (!oauth && pairs.some((h) => h.value === null)) throw fail('Every header needs a value.');

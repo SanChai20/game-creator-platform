@@ -1258,10 +1258,10 @@ html[data-workbench="1"] .wb-pv-btn[aria-pressed="false"]:not(:hover, :focus-vis
 /* plugin themes (plugins.tsx usePluginTheme): colours only, day ones by day and night ones at night */
 html:not([data-theme="night"]) :is(.wb, .wb-pt-root).pt-accent { --accent: var(--pt-accent); --accent-rgb: var(--pt-accent-rgb); }
 html:not([data-theme="night"]) :is(.wb, .wb-pt-root).pt-canvas { --wb-canvas: var(--pt-canvas); }
-html:not([data-theme="night"]) :is(.wb, .wb-pt-root).pt-side .wb-side { background: var(--pt-side); }
+html:not([data-theme="night"]) :is(.wb, .wb-pt-root).pt-side .wb-side { background-color: var(--pt-side); }
 html[data-theme="night"] :is(.wb, .wb-pt-root).pt-accent-n { --accent: var(--pt-accent-n); --accent-rgb: var(--pt-accent-n-rgb); }
 html[data-theme="night"] :is(.wb, .wb-pt-root).pt-canvas-n { --wb-canvas: var(--pt-canvas-n); }
-html[data-theme="night"] :is(.wb, .wb-pt-root).pt-side-n .wb-side { background: var(--pt-side-n); }
+html[data-theme="night"] :is(.wb, .wb-pt-root).pt-side-n .wb-side { background-color: var(--pt-side-n); }
 .wb-plg-agent { display: flex; align-items: center; gap: 10px; padding: 8px 10px; min-width: 0; }
 .wb-check-out summary { cursor: pointer; }
 .wb-check-out pre { margin: 4px 0 0; max-height: 220px; overflow: auto; white-space: pre-wrap; }
@@ -1354,8 +1354,8 @@ html[data-theme="night"] :is(.wb, .wb-pt-root).pt-text-n { --edge: var(--pt-text
 /* the menu bar across the top (Workbench.tsx MenuBar): the workbench's own; the theme colours it like the canvas */
 .wb-menubar { flex: none; display: flex; align-items: center; gap: 2px; height: 34px; padding: 0 8px; background: var(--surface); border-bottom: 1px solid var(--line); font-size: 13px; }
 html[data-theme="night"] .wb-menubar { background: var(--paper); }
-html:not([data-theme="night"]) .wb-pt-root.pt-canvas .wb-menubar { background: var(--pt-canvas); }
-html[data-theme="night"] .wb-pt-root.pt-canvas-n .wb-menubar { background: var(--pt-canvas-n); }
+html:not([data-theme="night"]) .wb-pt-root.pt-canvas .wb-menubar { background-color: var(--pt-canvas); }
+html[data-theme="night"] .wb-pt-root.pt-canvas-n .wb-menubar { background-color: var(--pt-canvas-n); }
 .wb-menubar-side { position: relative; width: 28px; height: 28px; margin-right: 4px; }
 .wb-menubar > *, .wb-menubar .wb-prefs > * { flex: none; }
 .wb-menubar > .grow { flex: 1 1 0; min-width: 0; }

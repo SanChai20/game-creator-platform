@@ -38,7 +38,7 @@ const FINISHED_KEPT = 20;
 /** How long the lead's bridge waits after a report before it wakes the lead, so reports that end together come in one message. */
 export const WAKE_DELAY = 3000;
 /** How long a member waits for an agent to honour session/cancel before isolating the stuck execution. */
-export const CANCEL_GRACE_MS = 10_000;
+export const CANCEL_GRACE_MS = 10_000, STARTING_GRACE_MS = 30_000;
 const EDIT_KINDS = new Set(['edit', 'delete', 'move']);
 /** The only tool kinds a member may be asked to allow while it answers a consult (read-only). */
 const CONSULT_KINDS = new Set(['read', 'search', 'fetch', 'think']);
@@ -139,7 +139,7 @@ export const TEAM_TOOLS = [
 ];
 
 /** The markers the workbench writes around what it tells an agent. One list, so a new marker is defanged everywhere. */
-export const TAGS = Object.freeze(['workbench_team', 'member_report', 'task', 'handoff', 'creator_note', 'team_news', 'consult', 'consult_report', 'clarification_request', 'answer', 'recruit_report', 'plugin_guidance', 'plugin_check', 'plugin_report', 'plugin_context']);
+export const TAGS = Object.freeze(['workbench_team', 'member_report', 'task', 'handoff', 'creator_note', 'team_news', 'consult', 'consult_report', 'clarification_request', 'answer', 'recruit_report', 'plugin_guidance', 'plugin_check', 'plugin_report', 'plugin_context', 'attached_file']);
 const TAG_RE = new RegExp(`<\\s*(\\/?)\\s*(${TAGS.join('|')})\\b[^>]*>`, 'gi');
 /** Text from one agent (or a plugin) shown to another: the markers this file writes cannot be closed or forged from inside it. */
 export function defang(s) {
@@ -177,7 +177,7 @@ export function checkSubmit(a) {
   return {
     status, summary: summary.slice(0, 2000),
     files: [...new Set(a.files.map((f) => f.trim()).filter(Boolean))].slice(0, 40),
-    criteria: (a.criteria_check || []).slice(0, 12).map((c) => ({ criterion: c.criterion.slice(0, 200), met: c.met, note: typeof c.note === 'string' ? c.note.slice(0, 300) : '' })),
+    criteria: (a.criteria_check || []).slice(0, 12).map((c) => ({ criterion: c.criterion.slice(0, 300), met: c.met, note: typeof c.note === 'string' ? c.note.slice(0, 300) : '' })),
   };
 }
 
@@ -607,6 +607,8 @@ function roster(state) {
   return defang(lines.join('\n'));
 }
 
+const recruitKey = (rc) => `recruit:${rc.id}:${rc.endedAt || 0}`;
+
 export class TeamAgent {
   constructor(core, o = {}) {
     this.core = core;
@@ -622,11 +624,15 @@ export class TeamAgent {
     this.consultQueue = [];             // as a member: consult questions waiting (they go before tasks)
     this.currentConsult = null;         // the consult question being answered now
     this.consultSid = null;             // this member's consult session ("Consults with …"), read-only
-    this.clarifyWaiters = new Map();    // as a member: clarificationId → a task_ask_lead call waiting for its answer
+    this.clarifyWaiters = new Map();    // as a member: clarificationId → { taskId, waiters: Set<{ timer, resolve, reject }> }
     this.lastProgress = 0;              // when task_progress last went to the hub
     this.intervening = new Map();       // sessionId → { files: Set, text } while the creator steps in
     this.caps = new Set(); this.capsSent = '';
     this.seen = null;                   // as the lead: the news it was already given (task, consult turn and question ids, board keys)
+    this.seenInHub = new Set();         // task/turn ids observed in hub snapshots (for reverse cancellation detection)
+    this.awaitingReconcile = false;
+    this.lastCreatorTurn = null;
+    this.pendingChecks = new Map();     // taskId → task_checks payload kept until hub snapshot confirms checks
     this.finished = new Map();          // as a member: the last reports (task or consult turn id → update), sent again on reconnect
     this.making = null;                 // as a member: the task session being made
     this.makingConsult = null;          // and the consult session
@@ -635,6 +641,7 @@ export class TeamAgent {
     this.wakeDelay = o.wakeDelay ?? WAKE_DELAY;
     this.cancelGraceMs = o.cancelGraceMs ?? CANCEL_GRACE_MS;
     this.executorBlocked = null;        // { reason, taskId?, at } when a shared process has an unsettled cancelled turn
+    this.needClearBlocked = false;
     this.unsettledExecs = new Set();    // abandoned execIds whose old RPC has not settled yet
     this.recycling = false;             // true while recycling an unresponsive dedicated agent process
     this.held = null;                   // as the lead: news that was waiting when the creator stopped it (it wakes it no more)
@@ -648,6 +655,8 @@ export class TeamAgent {
     this.leadActiveAt = this.now();     // as the lead: when its own turn last started or ended
     this.patrolSig = '';                // what the tasks looked like at the last check-in
     this.patrolOff = false;             // the creator stopped the lead: no check-ins until they write again
+    this.startingSince = new Map();     // member key → first seen with ready === false (grace window for mayPrompt)
+    this.startingGraceMs = o.startingGraceMs ?? STARTING_GRACE_MS;
     if (o.patrol !== false) { this.patrolTimer = setInterval(() => { void this.patrol(); }, 60_000); this.patrolTimer.unref?.(); }
   }
   get role() { return this.state?.role || 'solo'; }
@@ -662,6 +671,18 @@ export class TeamAgent {
         if (m.teamOff) {
           // the Team plugin is off in this folder: this agent works on its own; whatever waited on the team ends
           this.state = { you: m.you, role: 'solo', team: null, teamOff: true, now: m.now, seenAt: this.now(), guidance: Array.isArray(m.guidance) ? m.guidance : [] };
+          clearTimeout(this.wakeTimer); this.wakeTimer = null;
+          this.patrolOff = true;
+          this.queue = [];
+          this.consultQueue = [];
+          if (this.current && !this.current.ended) {
+            this.current.ended = 'cancelled';
+            if (this.current.sid) this.requestCancel(this.current, 'The Team plugin was turned off in this folder.');
+          }
+          if (this.currentConsult && !this.currentConsult.ended) {
+            this.currentConsult.ended = 'cancelled';
+            if (this.currentConsult.sid) this.requestCancel(this.currentConsult, 'The Team plugin was turned off in this folder.');
+          }
           for (const [cid] of this.clarifyWaiters) this.release(cid, 'The Team plugin was turned off in this folder: stop working on this task.');
           for (const w of [...this.waiters]) w.check();
           this.prepare();
@@ -669,25 +690,86 @@ export class TeamAgent {
         }
         const was = this.state;
         this.state = { you: m.you, role: m.role, team: m.team, now: m.now, seenAt: this.now(), guidance: Array.isArray(m.guidance) ? m.guidance : [] };
+        if (m.team && !m.team.executorBlocked?.[m.you] && !this.executorBlocked) this.needClearBlocked = false;
         // what had ended is not news: tasks, consult answers, board notes (a question still open is: it waits for an answer)
-        const ended = () => [...m.team.tasks.filter((x) => !OPEN_ST.has(x.status)).map((x) => x.id), ...consultsOf(m.team).flatMap((c) => c.turns.filter((t) => !TURN_OPEN.has(t.status)).map((t) => t.id)), ...m.team.board.decisions.map(newsKey), ...(m.team.recruit && !RECRUIT_OPEN.has(m.team.recruit.status) ? ['recruit:' + m.team.recruit.id] : [])];
+        const ended = () => [...m.team.tasks.filter((x) => !OPEN_ST.has(x.status)).map((x) => x.id), ...consultsOf(m.team).flatMap((c) => c.turns.filter((t) => !TURN_OPEN.has(t.status)).map((t) => t.id)), ...m.team.board.decisions.map(newsKey), ...(m.team.recruit && !RECRUIT_OPEN.has(m.team.recruit.status) ? [recruitKey(m.team.recruit)] : [])];
         // what had ended before this bridge heard of the team is not news to team_wait
         if (!this.seen && m.team) this.seen = new Set(ended());
         // just made the lead, or a new lead term: what ended before is the earlier lead's, never news to wake this one
         // with (Task 1.5)
         else if (m.team && m.role === 'lead' && (was?.role !== 'lead' || (was?.team?.epoch ?? 0) < (m.team.epoch ?? 0))) { for (const k of ended()) if (!k.startsWith('recruit:') || m.team.recruit?.by !== m.you) this.seen.add(k); }
         // what the hub no longer lists cannot come back: forgotten, so the set stays small (P-07)
-        else if (this.seen && m.team && this.seen.size > 200) { const here = new Set([...m.team.tasks.flatMap((x) => [x.id, ...(x.clarifications || []).map((c) => c.id)]), ...consultsOf(m.team).flatMap((c) => c.turns.map((t) => t.id)), ...m.team.board.decisions.map(newsKey), ...(m.team.recruit ? ['recruit:' + m.team.recruit.id] : [])]); this.seen = new Set([...this.seen].filter((k) => here.has(k))); }
+        else if (this.seen && m.team && this.seen.size > 200) { const here = new Set([...m.team.tasks.flatMap((x) => [x.id, ...(x.clarifications || []).map((c) => c.id)]), ...consultsOf(m.team).flatMap((c) => c.turns.map((t) => t.id)), ...m.team.board.decisions.map(newsKey), ...(m.team.recruit ? [recruitKey(m.team.recruit)] : [])]); this.seen = new Set([...this.seen].filter((k) => here.has(k))); }
+        if (this.seen && m.team?.recruit?.status === 'starting') {
+          const pfx = `recruit:${m.team.recruit.id}:`;
+          for (const k of [...this.seen]) if (k.startsWith(pfx)) this.seen.delete(k);
+        }
+        // reverse cancellation against hub snapshot (in case task_cancel/consult_cancel was lost or reconnected)
+        if (m.team) {
+          for (const x of m.team.tasks) this.seenInHub.add(x.id);
+          for (const c of consultsOf(m.team)) for (const tr of c.turns) this.seenInHub.add(tr.id);
+          if (this.seenInHub.size > 400) {
+            const liveIds = new Set([...m.team.tasks.map((x) => x.id), ...consultsOf(m.team).flatMap((c) => c.turns.map((t) => t.id))]);
+            for (const id of [...this.seenInHub]) if (!liveIds.has(id)) this.seenInHub.delete(id);
+          }
+          const taskGone = (id) => {
+            const ht = m.team.tasks.find((x) => x.id === id);
+            if (ht) return !OPEN_ST.has(ht.status) ? ht.status : null;
+            return this.awaitingReconcile || this.seenInHub.has(id) ? 'cancelled' : null;
+          };
+          this.queue = this.queue.filter((q) => !taskGone(q.id));
+          if (this.current?.task?.id && !this.current.ended) {
+            const endSt = taskGone(this.current.task.id);
+            if (endSt) {
+              this.current.ended = endSt;
+              this.releaseTask(this.current.task.id, `Task ${this.current.task.id} ended (${STATUS_WORD[endSt] || endSt}): stop working on it.`);
+              if (this.current.sid) this.requestCancel(this.current, `Task ${this.current.task.id} was ${STATUS_WORD[endSt] || endSt} and the agent did not stop after cancel.`);
+            }
+          }
+          const allTurns = new Map(consultsOf(m.team).flatMap((c) => c.turns.map((tr) => [tr.id, tr])));
+          const turnGone = (id) => {
+            const tr = allTurns.get(id);
+            if (tr) return !TURN_OPEN.has(tr.status) ? tr.status : null;
+            return this.awaitingReconcile || this.seenInHub.has(id) ? 'cancelled' : null;
+          };
+          this.consultQueue = this.consultQueue.filter((item) => !turnGone(item.turn.id));
+          if (this.currentConsult?.turn?.id && !this.currentConsult.ended) {
+            const endSt = turnGone(this.currentConsult.turn.id);
+            if (endSt) {
+              this.currentConsult.ended = endSt;
+              if (this.currentConsult.sid) this.requestCancel(this.currentConsult, `Consult ${this.currentConsult.turn.id} was ${STATUS_WORD[endSt] || endSt} and the agent did not stop after cancel.`);
+            }
+          }
+          this.awaitingReconcile = false;
+        }
         // a question this member waits on whose task the hub no longer has open: the wait ends now
-        for (const [cid, w] of this.clarifyWaiters) { const t = m.team.tasks.find((x) => x.id === w.taskId); if (!t || !OPEN_ST.has(t.status)) this.release(cid, `Task ${w.taskId} ended (${t ? STATUS_WORD[t.status] || t.status : 'gone'}): stop working on it.`); }
+        for (const [cid, entry] of this.clarifyWaiters) { const t = m.team.tasks.find((x) => x.id === entry.taskId); if (!t || !OPEN_ST.has(t.status)) this.release(cid, `Task ${entry.taskId} ended (${t ? STATUS_WORD[t.status] || t.status : 'gone'}): stop working on it.`); }
+        // recover open question id if task_clarify ack was lost before hitting local state
+        if (this.current && !this.current.ended && !this.current.pendingQ && m.team) {
+          const t = m.team.tasks.find((x) => x.id === this.current.task.id);
+          if (t?.status === 'awaiting_clarification') {
+            const oq = openQ(t);
+            if (oq) {
+              this.current.pendingQ = oq.id;
+              clearTimeout(this.current.timer); this.current.timer = null;
+              this.current.pausedAt ??= this.now();
+              this.setDeadline(this.current, t.deadline, m.now);
+            }
+          }
+        }
         // recover a clarification answered while this member was offline from the authoritative snapshot
         if (this.current?.pendingQ && m.team) {
           const t = m.team.tasks.find((x) => x.id === this.current.task.id);
           const q = t?.clarifications?.find((c) => c.id === this.current.pendingQ && c.answer !== null);
           if (t && q) this.deliverClarification(this.current, q.id, q.answer, q.answeredBy, t.deadline, m.now);
         }
-        // this member's tasks approved since the last state: the plugins' task.approved checks run here, and their
-        // results go to the task as a note (it stays approved)
+        // prune pending task_checks once reflected in hub snapshot; send checks for newly approved tasks
+        if (m.team && this.pendingChecks.size) {
+          for (const tid of [...this.pendingChecks.keys()]) {
+            const ht = m.team.tasks.find((y) => y.id === tid);
+            if (!ht || ht.result?.checks?.length) this.pendingChecks.delete(tid);
+          }
+        }
         if (m.team && m.you && was?.team) {
           for (const x of m.team.tasks) {
             if (x.to !== m.you || x.status !== 'approved' || this.approvedChecked.has(x.id)) continue;
@@ -695,7 +777,13 @@ export class TeamAgent {
             if (!before || before.status === 'approved') continue;
             this.approvedChecked.add(x.id);
             void this.checks('task.approved', { task: { id: x.id, title: x.title, status: x.status, summary: x.result?.summary || '', files: x.result?.files || [] } })
-              .then((checks) => { if (checks.length) this.core.send({ type: 'task_checks', taskId: x.id, checks }); });
+              .then((checks) => {
+                if (checks.length) {
+                  const msg = { type: 'task_checks', taskId: x.id, checks };
+                  this.pendingChecks.set(x.id, msg);
+                  this.core.send(msg);
+                }
+              });
           }
         }
         for (const w of [...this.waiters]) w.check();
@@ -770,7 +858,15 @@ export class TeamAgent {
   /** After the connection to the hub (re)opened: the reports it may have missed, the tasks and consult questions this
    *  bridge holds, any open clarification waits, and blocked executor state. */
   resync() {
+    this.awaitingReconcile = true;
     for (const u of this.finished.values()) this.core.send(u);
+    if (this.lastCreatorTurn) this.core.send(this.lastCreatorTurn);
+    for (const chk of this.pendingChecks.values()) this.core.send(chk);
+    if (this.executorBlocked) {
+      this.core.send({ type: 'team_executor_state', blocked: true, reason: this.executorBlocked.reason, taskId: this.executorBlocked.taskId });
+    } else if (this.needClearBlocked || this.state?.team?.executorBlocked?.[this.state?.you]) {
+      this.core.send({ type: 'team_executor_state', blocked: false });
+    }
     const waitingClarifications = this.current?.pendingQ ? [{ taskId: this.current.task.id, clarificationId: this.current.pendingQ }] : [];
     this.core.send({
       type: 'tasks_held',
@@ -778,9 +874,6 @@ export class TeamAgent {
       consults: [...(this.currentConsult ? [this.currentConsult.turn.id] : []), ...this.consultQueue.map((x) => x.turn.id)],
       ...(this.current ? { waitingClarifications } : {}),
     });
-    if (this.executorBlocked) {
-      this.core.send({ type: 'team_executor_state', blocked: true, reason: this.executorBlocked.reason, taskId: this.executorBlocked.taskId });
-    }
   }
 
   /** A request the hub answers (team_reply, by id). */
@@ -901,12 +994,17 @@ export class TeamAgent {
         if (this.myReadonly()) throw new Error('A read-only member cannot propose plugins.');
         const d = readDraft(this.core.cwd, a.id);
         if (d.error) throw new Error(`Not valid: ${d.error}`);
-        const r = await this.hub('plugin_propose', { manifest: d.manifest, note: typeof a.note === 'string' ? a.note.slice(0, 300) : '', hash: d.hash, files: d.files, commands: d.commands });
+        if (d.localError) throw new Error(`Not valid: ${d.localError}`);
+        const r = await this.hub('plugin_propose', { manifest: d.manifest, note: typeof a.note === 'string' ? a.note.slice(0, 300) : '', hash: d.hash, files: d.files, commands: d.commands, from: d.from, at: d.at });
         const dropped = (r.notes || []).length ? ` Left out: ${r.notes.map(defang).join(' ')}` : '';
         return `Proposed ${r.proposal.id}: ${defang(r.proposal.name)} ${defang(r.proposal.version)}. It now waits for the creator on a card in the console.${dropped} Do not change ${defang(d.at || `${DRAFTS.replace(/\\/g, '/')}/${a.id}`)}/ until they decide: a changed draft cannot be installed. Their answer comes to you in a <plugin_report>, or call plugin_status.`;
       }
       case 'plugin_scaffold': {
+        if (this.currentConsult && !this.current) throw new Error('Not while you answer a consult question: a consult is read-only.');
         if (this.myReadonly()) throw new Error('A read-only member cannot write plugins.');
+        if (this.role === 'member' && this.myScope().length && !inScope(this.core.cwd, this.myScope(), joinNative(this.core.cwd, DEV_DIR, String(a.id || 'x')), this.ci)) {
+          throw new Error('Cannot write plugins outside your allowed folders.');
+        }
         const r = scaffold(this.core.cwd, a.id, { name: a.name, data: a.data === true, page: a.page === true });
         if (r.error) throw new Error(r.error);
         return `Wrote ${r.files.join(', ')}. Read plugin_guide, edit them, then call plugin_validate with "${defang(String(a.id))}". ${this.core.devMode ? 'Development mode ("Temporary plugins") is on in this folder: it loads within a few seconds of each change (plugin_reload, plugin_logs). It is only in this folder until it is installed: propose it with plugin_propose when it works.' : 'Development mode ("Temporary plugins" on the page) is off in this folder, so it does not run yet: the creator can turn it on in the workbench (Plugins); you cannot. Without it, propose it with plugin_propose when it is ready.'}`;
@@ -1004,13 +1102,22 @@ export class TeamAgent {
     }
     let cid = cur.pendingQ;
     if (!cid) {
-      const r = await this.request('task_clarify', { taskId: cur.task.id, question: a.question, options: a.options });
-      if (this.current !== cur || cur.ended) throw new Error(`Task ${cur.task.id} ended: stop working on it.`);
-      cid = cur.pendingQ = String(r.clarification.id);
-      // the task's clock stops while it waits: the hub ends a question nobody answers (the task is then blocked)
-      clearTimeout(cur.timer); cur.timer = null;
-      cur.pausedAt ??= this.now();
-      this.setDeadline(cur, r.deadline, r.now);
+      const snap = this.state?.team?.tasks?.find((x) => x.id === cur.task.id);
+      const oq = snap ? openQ(snap) : null;
+      if (oq) {
+        cid = cur.pendingQ = String(oq.id);
+        clearTimeout(cur.timer); cur.timer = null;
+        cur.pausedAt ??= this.now();
+        this.setDeadline(cur, snap.deadline, this.state?.now);
+      } else {
+        const r = await this.request('task_clarify', { taskId: cur.task.id, question: a.question, options: a.options });
+        if (this.current !== cur || cur.ended) throw new Error(`Task ${cur.task.id} ended: stop working on it.`);
+        cid = cur.pendingQ = String(r.clarification.id);
+        // the task's clock stops while it waits: the hub ends a question nobody answers (the task is then blocked)
+        clearTimeout(cur.timer); cur.timer = null;
+        cur.pausedAt ??= this.now();
+        this.setDeadline(cur, r.deadline, r.now);
+      }
     }
     // check authoritative snapshot in case the answer arrived while task_clarify was in flight
     const snapTask = this.state?.team?.tasks?.find((x) => x.id === cur.task.id);
@@ -1021,13 +1128,16 @@ export class TeamAgent {
       return this.answerText(cur, cid);
     }
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        if (this.clarifyWaiters.get(cid)?.timer !== timer) return;
-        this.clarifyWaiters.delete(cid);
+      let entry = this.clarifyWaiters.get(cid);
+      if (!entry) { entry = { taskId: cur.task.id, waiters: new Set() }; this.clarifyWaiters.set(cid, entry); }
+      const w = { timer: null, resolve, reject };
+      w.timer = setTimeout(() => {
+        if (!entry.waiters.delete(w)) return;
+        if (entry.waiters.size === 0 && this.clarifyWaiters.get(cid) === entry) this.clarifyWaiters.delete(cid);
         resolve(`No answer yet to your question (${cid}); it stays open. Call task_ask_lead again to keep waiting, or go on with what does not depend on it.`);
       }, WAIT_MAX_S * 1000);
-      timer.unref?.();
-      this.clarifyWaiters.set(cid, { taskId: cur.task.id, timer, resolve, reject });
+      w.timer.unref?.();
+      entry.waiters.add(w);
     });
   }
   /** Delivers a clarification answer at most once, strictly matching clarificationId so stale replies never unlock newer waits. */
@@ -1036,20 +1146,20 @@ export class TeamAgent {
     if (!cur || !id) return false;
     if (cur.resolvedClarifications.has(id)) return false;
     const isCurrent = cur.pendingQ === id;
-    const w = this.clarifyWaiters.get(id);
-    if (!isCurrent && !w) return false;
+    const entry = this.clarifyWaiters.get(id);
+    const snapOwns = !isCurrent && !entry && !!this.state?.team?.tasks?.find((t) => t.id === cur.task.id && t.clarifications?.some((c) => c.id === id));
+    if (!isCurrent && !entry && !snapOwns) return false;
     cur.resolvedClarifications.add(id);
     cur.answers.set(id, { answer: String(answer ?? ''), by });
-    if (isCurrent) {
+    if (isCurrent || snapOwns) {
       cur.pendingQ = null;
       this.resume(cur);
       this.moveDeadline(cur, deadline, hubNow);
     }
-    if (w) {
+    if (entry) {
       this.clarifyWaiters.delete(id);
-      clearTimeout(w.timer);
-      w.resolve(this.answerText(cur, id));
-    } else if (isCurrent) {
+      for (const w of entry.waiters) { clearTimeout(w.timer); w.resolve(this.answerText(cur, id)); }
+    } else if (isCurrent || snapOwns) {
       cur.unclaimedAnswer = id;
     }
     return true;
@@ -1061,12 +1171,12 @@ export class TeamAgent {
   }
   /** A task_ask_lead call stops waiting: the task ended, or the agent did. */
   release(cid, why) {
-    const w = this.clarifyWaiters.get(cid);
-    if (!w) return;
-    this.clarifyWaiters.delete(cid); clearTimeout(w.timer);
-    w.reject(new Error(why));
+    const entry = this.clarifyWaiters.get(cid);
+    if (!entry) return;
+    this.clarifyWaiters.delete(cid);
+    for (const w of entry.waiters) { clearTimeout(w.timer); w.reject(new Error(why)); }
   }
-  releaseTask(taskId, why) { for (const [cid, w] of [...this.clarifyWaiters]) if (w.taskId === taskId) this.release(cid, why); }
+  releaseTask(taskId, why) { for (const [cid, entry] of [...this.clarifyWaiters]) if (entry.taskId === taskId) this.release(cid, why); }
   /** The agent stopped (exited, restarted, or the bridge stops): nothing waits on it any more. */
   onExit(why = 'The agent stopped.') { for (const cid of [...this.clarifyWaiters.keys()]) this.release(cid, why); }
 
@@ -1117,6 +1227,7 @@ export class TeamAgent {
     if (!this.unsettledExecs.delete(execId)) return;
     if (this.unsettledExecs.size === 0 && this.executorBlocked) {
       this.executorBlocked = null;
+      this.needClearBlocked = true;
       this.core.send({ type: 'team_executor_state', blocked: false });
       void this.pump();
     }
@@ -1129,6 +1240,7 @@ export class TeamAgent {
     this.consultSid = null;
     if (this.executorBlocked) {
       this.executorBlocked = null;
+      this.needClearBlocked = true;
       this.core.send({ type: 'team_executor_state', blocked: false });
     }
   }
@@ -1144,6 +1256,7 @@ export class TeamAgent {
         taskId: taskOrTurnId,
         at: this.now(),
       };
+      this.needClearBlocked = false;
       this.core.send({ type: 'team_executor_state', blocked: true, reason: this.executorBlocked.reason, taskId: taskOrTurnId });
       return;
     }
@@ -1158,6 +1271,7 @@ export class TeamAgent {
           taskId: taskOrTurnId,
           at: this.now(),
         };
+        this.needClearBlocked = false;
         this.core.send({ type: 'team_executor_state', blocked: true, reason: this.executorBlocked.reason, taskId: taskOrTurnId });
       }
     } finally {
@@ -1237,10 +1351,11 @@ export class TeamAgent {
     const reviews = tasks.filter((x) => x.status === 'in_review').map((x) => x.id);
     // this lead's proposal of members: its result is news once, and while it waits or starts it is still open
     const rc = team.recruit && team.recruit.by === you ? team.recruit : null;
-    const recruits = rc && !ids && (rc.status === 'done' || rc.status === 'declined') && !seen.has('recruit:' + rc.id) ? [rc] : [];
+    const recruits = rc && !ids && (rc.status === 'done' || rc.status === 'declined') && !seen.has(recruitKey(rc)) ? [rc] : [];
     if (rc && !ids && RECRUIT_OPEN.has(rc.status)) open.push(`proposal ${rc.id} (${rc.status === 'proposed' ? 'waiting for the creator' : 'starting its agents'})`);
     const moving = tasks.some((x) => OPEN_ST.has(x.status) && x.status !== 'waiting_deps') || threads.some((c) => c.turns.some((t) => TURN_OPEN.has(t.status)))
       || tasks.some((x) => x.status === 'waiting_deps' && (x.dependsOn || []).some((id) => OPEN_ST.has(team.tasks.find((y) => y.id === id)?.status)))
+      || tasks.some((x) => x.status === 'waiting_deps' && x.waitReason === 'capacity' && team.tasks.some((y) => y.to === x.to && (y.status === 'queued' || y.status === 'running' || y.status === 'awaiting_clarification')))
       || (!!rc && !ids && RECRUIT_OPEN.has(rc.status));
     return { tasks, reports, answers, questions, news, recruits, open, reviews, moving, known: tasks.length > 0 || threads.length > 0 };
   }
@@ -1254,7 +1369,7 @@ export class TeamAgent {
       ...ev.news.map((d) => `<team_news>${defang(d.text)}</team_news>`),
     ];
   }
-  newsKeys(ev) { return [...(ev.recruits || []).map((r) => 'recruit:' + r.id), ...ev.reports.map((x) => x.id), ...ev.answers.flatMap((a) => a.turns.map((t) => t.id)), ...ev.questions.map((y) => y.q.id), ...ev.news.map(newsKey)]; }
+  newsKeys(ev) { return [...(ev.recruits || []).map((r) => recruitKey(r)), ...ev.reports.map((x) => x.id), ...ev.answers.flatMap((a) => a.turns.map((t) => t.id)), ...ev.questions.map((y) => y.q.id), ...ev.news.map(newsKey)]; }
   markSeen(ev) { for (const k of this.newsKeys(ev)) this.seen.add(k); }
 
   // ----- waking the lead ---------------------------------------------------------------------------------------------
@@ -1438,11 +1553,21 @@ export class TeamAgent {
     if (intervene) return null;
     return `This agent works for the lead now: give the lead the work, or choose "Step in" to message ${this.state?.team ? nameOf(this.state.team, this.state.you) : 'it'} directly.`;
   }
-  /** Members connected but whose agent has not started yet, by name (the lead aside). */
+  /** Members connected but whose agent has not started yet, by name (the lead aside; expires after startingGraceMs). */
   startingMembers() {
     const team = this.state?.team;
-    if (!team) return [];
-    return team.members.filter((m) => m.key !== team.lead && m.online && m.ready === false).map((m) => m.name || m.agent);
+    if (!team) { this.startingSince.clear(); return []; }
+    const now = this.now();
+    const active = team.members.filter((m) => m.key !== team.lead && m.online && m.ready === false);
+    const keys = new Set(active.map((m) => m.key));
+    for (const k of this.startingSince.keys()) if (!keys.has(k)) this.startingSince.delete(k);
+    const blocking = [];
+    for (const m of active) {
+      let since = this.startingSince.get(m.key);
+      if (since === undefined) { since = now; this.startingSince.set(m.key, since); }
+      if (now - since < this.startingGraceMs) blocking.push(m.name || m.agent);
+    }
+    return blocking;
   }
   /** The prompt the agent gets for a message from the creator: the lead's starts with the team briefing. */
   beforePrompt(sid, prompt, { intervene = false } = {}) {
@@ -1451,7 +1576,9 @@ export class TeamAgent {
       this.held = null;
       this.patrolOff = false; this.patrolGap = this.patrolMs; this.patrolSig = ''; this.leadActiveAt = this.now();
       // the lead term it is for and its place in this run's order: the hub ignores one sent again or from an older term
-      this.core.send({ type: 'creator_turn', epoch: this.state.team?.epoch ?? 0, turnSeq: ++this.turnSeq });
+      const ct = { type: 'creator_turn', epoch: this.state.team?.epoch ?? 0, turnSeq: ++this.turnSeq };
+      this.lastCreatorTurn = ct;
+      this.core.send(ct);
       // the hub starts a new budget for this message: the briefing says so now, not after its next team_state
       const team = { ...this.state.team, rounds: 0, consultRounds: 0, paused: null };
       // the board notes the briefing shows are not news to team_wait later
@@ -1467,7 +1594,9 @@ export class TeamAgent {
       return [{ type: 'text', text: soloBriefing(this.state, this.now()) }, ...prompt];
     }
     if (this.role === 'member' && intervene) {
-      this.intervening.set(sid, { calls: new Map(), rejected: new Set(), text: '', mid: null });
+      const asked = (Array.isArray(prompt) ? prompt : []).filter((c) => c?.type === 'text').map((c) => String(c.text || '')).join(' ').replace(/\s+/g, ' ').trim().slice(0, 200);
+      const gitBeforeP = typeof this.git === 'function' ? Promise.resolve(this.git(this.core.cwd)).catch(() => null) : Promise.resolve(null);
+      this.intervening.set(sid, { calls: new Map(), rejected: new Set(), text: '', mid: null, asked, gitBeforeP });
       return [{ type: 'text', text: `<creator_note>The creator is stepping in directly on your work (not through the lead). Do what they ask here; the lead is told what changed.</creator_note>` }, ...prompt];
     }
     return prompt;
@@ -1581,8 +1710,23 @@ export class TeamAgent {
     const iv = this.intervening.get(sid);
     if (iv) {
       this.intervening.delete(sid);
-      const files = [...new Set(this.written(iv).map((x) => x.shown))];
-      if (stopReason === 'end_turn' && (iv.text.trim() || files.length)) this.core.send({ type: 'intervened', summary: iv.text.trim().slice(-600), files: files.slice(0, 12) });
+      const toolFiles = [...new Set(this.written(iv).map((x) => x.shown))];
+      if (stopReason === 'end_turn' && (iv.text.trim() || iv.asked || toolFiles.length)) {
+        const finish = (files) => {
+          this.core.send({ type: 'intervened', summary: iv.text.trim().slice(-240), asked: iv.asked, files: files.slice(0, 12) });
+        };
+        if (typeof this.git === 'function') {
+          void Promise.resolve(iv.gitBeforeP).then(async (before) => {
+            if (!before) return finish(toolFiles);
+            const after = await Promise.resolve(this.git(this.core.cwd)).catch(() => null);
+            if (!after) return finish(toolFiles);
+            const gitFiles = gitChanged(before, after).map((p) => relPath(this.core.cwd, p, this.ci) ?? p);
+            finish([...new Set(gitFiles.length ? gitFiles : toolFiles)]);
+          });
+        } else {
+          finish(toolFiles);
+        }
+      }
     }
   }
 
@@ -1611,14 +1755,15 @@ export class TeamAgent {
     let status = 'failed', note = '', stopReason = null;
     try {
       const sid = await this.taskSession();
+      if (cur.ended || this.current !== cur) throw Object.assign(new Error('Cancelled.'), { quiet: true });
       // a session the creator is using right now (stepping in): wait for its turn to end (at most until the deadline).
       // Until then the task has no session: what the creator does there is not the task's, and cancelling the task
       // does not stop the creator's turn.
       while (this.core.sessions.get(sid)?.running && this.now() < cur.localDeadline && !cur.ended) await new Promise((r) => setTimeout(r, 500));
-      if (cur.ended) throw Object.assign(new Error('Cancelled.'), { quiet: true });
+      if (cur.ended || this.current !== cur) throw Object.assign(new Error('Cancelled.'), { quiet: true });
       // while it waited, this agent may have stopped being a member (made the lead, or the team stopped): the task goes
       // back to the queue, to run if it is a member again, or to end when the hub ends it (Task 1.6)
-      if (this.role !== 'member') { this.queue.unshift(task); this.current = null; return; }
+      if (this.role !== 'member') { this.queue.unshift(task); if (this.current === cur) this.current = null; return; }
       // and the lead may have changed, or the deadline moved on: the hub's latest word on the task counts (a deadline only
       // ever moves later)
       const latest = this.state?.team?.tasks?.find((x) => x.id === task.id);
@@ -1629,6 +1774,7 @@ export class TeamAgent {
       }
       // what git sees changed before the task starts, to find what the task itself changed (Task 1.3)
       cur.gitBefore = await this.git(this.core.cwd);
+      if (cur.ended || this.current !== cur) throw Object.assign(new Error('Cancelled.'), { quiet: true });
       cur.sid = sid;
       // the session it runs in: only output there counts as work on the task (the hub's stall check)
       this.core.send({ type: 'task_update', taskId: task.id, status: 'running', sessionId: sid });
@@ -1649,10 +1795,15 @@ export class TeamAgent {
       const ev = { task: { id: task.id, title: task.title, text: String(task.text || '').slice(0, 8000), by: task.by, attempt: task.attempt, criteria: task.acceptanceCriteria || [], writeScope: task.writeScope || [] } };
       if (typeof this.core.runGates === 'function') {
         const g = await this.core.runGates('task.dispatching', ev);
+        if (cur.ended || this.current !== cur) throw Object.assign(new Error('Cancelled.'), { quiet: true });
         if (g.blocked) { cur.gated = true; status = 'blocked'; note = `Stopped before it started by the plugin "${g.blocked.pluginName}" (its gate "${g.blocked.name}"): ${g.blocked.reason}`.slice(0, 2300); throw Object.assign(new Error(note), { quiet: true, gated: true }); }
       }
       let extra = '';
-      if (typeof this.core.runContext === 'function') { const c = await this.core.runContext('task.dispatching', ev); if (c.blocks.length) extra = contextBlocks(c.blocks, 'task.dispatching'); }
+      if (typeof this.core.runContext === 'function') {
+        const c = await this.core.runContext('task.dispatching', ev);
+        if (cur.ended || this.current !== cur) throw Object.assign(new Error('Cancelled.'), { quiet: true });
+        if (c.blocks.length) extra = contextBlocks(c.blocks, 'task.dispatching');
+      }
       const r = await this.core.prompt(sid, [{ type: 'text', text: task.text }], [{ type: 'text', text: taskPrompt(this.state, task) + (extra ? '\n\n' + extra : '') }], { by: 'lead', task: { id: task.id, title: task.title, from: leadName, attempt: task.attempt } });
       stopReason = r.stopReason;
       cur.usage = r.result?.usage || null;
@@ -1684,12 +1835,14 @@ export class TeamAgent {
     // command) count too. Another agent or the creator working at the same time shows up here as well, so these are
     // named apart in the note
     const named = new Set(wrote.map((x) => x.shown));
-    const seen = cur.gitBefore ? gitChanged(cur.gitBefore, await this.git(this.core.cwd)).map((p) => { const r = relPath(this.core.cwd, p, this.ci); return { p, shown: r === null ? p : r }; }) : [];
+    const gitAfter = cur.gitBefore ? await this.git(this.core.cwd) : null;
+    const seen = cur.gitBefore && gitAfter ? gitChanged(cur.gitBefore, gitAfter).map((p) => { const r = relPath(this.core.cwd, p, this.ci); return { p, shown: r === null ? p : r }; }) : [];
     const unnamed = seen.filter((x) => !named.has(x.shown));
     const all = [...wrote, ...seen];
     const files = [...new Set([...(sub?.files || []).map((f) => relPath(this.core.cwd, f, this.ci) ?? f), ...all.map((x) => x.shown)])].slice(0, 40);
     const outside = [...new Set([...all.filter((x) => !mine(x.p)).map((x) => x.shown), ...files.filter((f) => !mine(f))])].slice(0, 40);
     if (cur.blocked.size) note = (note ? note + ' ' : '') + (ro ? `Turned down (a read-only member): ${[...cur.blocked].slice(0, 8).join(', ')}.` : `Writes turned down (outside its folders): ${[...cur.blocked].join(', ')}.`);
+    if (cur.gitBefore && !gitAfter && (ro || scope.length)) note = (note ? note + ' ' : '') + 'Git file audit was unavailable.';
     const metrics = cur.startedAt != null ? taskMetrics({ durationMs: cur.stoppedAt - cur.startedAt - cur.pausedMs, usage: cur.usage, costBefore: cur.costBefore, costAfter: cur.sid ? this.core.sessions.get(cur.sid)?.usage?.cost : null }) : null;
     if (unnamed.length) note = (note ? note + ' ' : '') + `Changed on disk during the task without a tool call naming them (a command, or another agent or the creator at the same time): ${unnamed.slice(0, 12).map((x) => x.shown).join(', ')}${unnamed.length > 12 ? ` and ${unnamed.length - 12} more` : ''}.`;
     // the plugins' check hooks (plugins.mjs runChecks): handed in, before the review; or ended without it. They report and
@@ -1700,12 +1853,12 @@ export class TeamAgent {
     this.keep(task.id, { type: 'task_update', taskId: task.id, status, note, result: { summary, files, outside, stopReason, submitted: !!sub, criteria: sub?.criteria || [], ...(unnamed.length ? { unattributed: unnamed.map((x) => x.shown).slice(0, 40) } : {}), ...(metrics ? { metrics } : {}), ...(checks.length ? { checks } : {}) } });
     if (cur.abandoned) {
       if (!this.core.hasHumanSessions()) this.recycling = true;
-      this.current = null;
+      if (this.current === cur) this.current = null;
       await this.handleUnresponsiveExecution(cur, task.id);
       void this.pump();
       return;
     }
-    this.current = null;
+    if (this.current === cur) this.current = null;
     void this.pump();
   }
 
@@ -1728,9 +1881,10 @@ export class TeamAgent {
     let status = 'failed', note = '';
     try {
       const sid = await this.consultSession();
+      if (cur.ended || this.currentConsult !== cur) throw Object.assign(new Error('Cancelled.'), { quiet: true });
       while (this.core.sessions.get(sid)?.running && this.now() < item.localDeadline && !cur.ended) await new Promise((r) => setTimeout(r, 500));
-      if (cur.ended) throw Object.assign(new Error('Cancelled.'), { quiet: true });
-      if (this.role !== 'member') { this.consultQueue.unshift(item); this.currentConsult = null; return; }
+      if (cur.ended || this.currentConsult !== cur) throw Object.assign(new Error('Cancelled.'), { quiet: true });
+      if (this.role !== 'member') { this.consultQueue.unshift(item); if (this.currentConsult === cur) this.currentConsult = null; return; }
       cur.sid = sid;
       this.core.send({ type: 'consult_update', ...ids, status: 'running' });
       const left = item.localDeadline - this.now();
@@ -1767,12 +1921,12 @@ export class TeamAgent {
     this.keep(item.turn.id, { type: 'consult_update', ...ids, status, note, answer: a.answer, recommendations: a.recommendations, risks: a.risks });
     if (cur.abandoned) {
       if (!this.core.hasHumanSessions()) this.recycling = true;
-      this.currentConsult = null;
+      if (this.currentConsult === cur) this.currentConsult = null;
       await this.handleUnresponsiveExecution(cur, item.turn.id);
       void this.pump();
       return;
     }
-    this.currentConsult = null;
+    if (this.currentConsult === cur) this.currentConsult = null;
     void this.pump();
   }
 
@@ -1818,7 +1972,7 @@ export class TeamAgent {
     if (kind === 'consult') ns.consult = true;
     this.core.emitSession(ns);
     this[field] = r.sessionId;
-    await this.core.applyPrefs?.(r.sessionId);
+    if (kind !== 'consult') await this.core.applyPrefs?.(r.sessionId);
     this.core.persist?.();
     return r.sessionId;
   }

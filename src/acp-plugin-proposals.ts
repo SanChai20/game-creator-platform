@@ -32,7 +32,10 @@ export interface Proposal {
   files: DraftFile[];
   /** What its command entries run, as the bridge read them from the draft: shown to the creator word for word, never
    *  sent to any bridge (a bridge runs what its own copy of the files says, and only with this hash). */
-  commands: { entry: string; line: string }[];
+  commands: { entry: string; line: string; env?: { name: string; value: string }[] }[];
+  /** Where the draft came from in the game folder ('.hearthcade/plugin-drafts/<id>' or '.hearthcade/plugins/<id>'). */
+  at?: string;
+  sourceDir?: 'dev' | 'draft';
   /** The version installed when it was proposed (an update), if any. */
   installed: string | null;
   status: ProposalStatus;
@@ -43,8 +46,12 @@ export interface Proposal {
 }
 type Fail = { error: string; code?: string };
 
-/** A command and its arguments as one line to read, quoted where a word has spaces; control characters shown as spaces. */
-const cmdLine = (command: string, args: unknown[]) => [command, ...args.filter((a): a is string => typeof a === 'string')].map((a) => a.replace(/[\u0000-\u001f\u007f]/g, ' ')).map((a) => (/[\s"']/.test(a) || !a ? JSON.stringify(a) : a)).join(' ').slice(0, 2000);
+/** A command and its arguments as one line to read, quoted where a word has spaces or control chars (never folded silently). */
+const cmdLine = (command: string, args: unknown[]) => [command, ...args.filter((a): a is string => typeof a === 'string')].map((a) => (/[\s"'`\u0000-\u001f\u007f]/.test(a) || !a ? JSON.stringify(a) : a)).join(' ').slice(0, 2000);
+const cleanEnvList = (raw: unknown): { name: string; value: string }[] => (Array.isArray(raw) ? raw : [])
+  .filter((e: any) => e && typeof e.name === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,79}$/.test(e.name) && typeof e.value === 'string')
+  .slice(0, 30)
+  .map((e: any) => ({ name: e.name, value: e.value.slice(0, 2000) }));
 const cleanPath = (x: unknown) => {
   if (typeof x !== 'string') return '';
   const p = x.replace(/\\/g, '/');
@@ -64,11 +71,16 @@ export function cleanProposal(raw: unknown, o: { now: number; id: string; place:
   const files = (Array.isArray(r.files) ? r.files : []).slice(0, MAX_DRAFT_FILES).map((f: any) => ({ path: cleanPath(f?.path), size: Math.max(0, Math.floor(Number(f?.size) || 0)) })).filter((f) => f.path);
   const runs = new Set(c.plugin.pending.filter((x) => x.tier === 3).map((x) => `${x.kind} ${x.name}`));
   const commands = (Array.isArray(r.commands) ? r.commands : []).filter((x: any) => x && typeof x.entry === 'string' && runs.has(x.entry) && typeof x.command === 'string')
-    .slice(0, 30).map((x: any) => ({ entry: x.entry as string, line: cmdLine(x.command, Array.isArray(x.args) ? x.args : []) }));
+    .slice(0, 30).map((x: any) => {
+      const env = cleanEnvList(x.env);
+      return { entry: x.entry as string, line: cmdLine(x.command, Array.isArray(x.args) ? x.args : []), ...(env.length ? { env } : {}) };
+    });
+  const sourceDir: 'dev' | 'draft' = r.from === 'dev' || (typeof r.at === 'string' && r.at === `.hearthcade/plugins/${c.plugin.id}`) ? 'dev' : 'draft';
+  const at = `${sourceDir === 'dev' ? '.hearthcade/plugins' : '.hearthcade/plugin-drafts'}/${c.plugin.id}`;
   return {
     id: o.id, place: o.place, by: o.by, byName: cleanLine(o.byName, 60), bridge: o.bridge,
     plugin: { ...c.plugin, source: 'agent', by: o.byName ? cleanLine(o.byName, 60) : o.by },
-    notes: c.notes, note: cleanText(r.note, 300), hash: r.hash, files, commands, installed: o.installed,
+    notes: c.notes, note: cleanText(r.note, 300), hash: r.hash, files, commands, at, sourceDir, installed: o.installed,
     status: 'pending', dropped: [], comment: '', createdAt: o.now, expiresAt: o.now + PROPOSAL_TTL_MS, decidedAt: null,
   };
 }
@@ -85,19 +97,22 @@ export function expire(list: Proposal[], now: number): boolean {
 }
 
 /** Whether this agent may propose this plugin in this folder now: the limits of pending ones and of turned-down ids. */
-export function mayPropose(list: Proposal[], o: { place: string; by: string; plugin: string }): Fail | null {
-  const pending = list.filter((p) => p.status === 'pending' && p.place === o.place);
-  if (pending.some((p) => p.by === o.by)) return { error: 'You already have a plugin waiting for the creator. Wait for their answer (plugin_status), or ask them to decide on it first.', code: 'limit' };
-  if (pending.length >= MAX_PENDING_FOLDER) return { error: `${MAX_PENDING_FOLDER} plugins already wait for the creator in this folder. Propose this one once they have decided.`, code: 'limit' };
-  const rejected = list.filter((p) => p.place === o.place && p.plugin.id === o.plugin && p.status === 'rejected').length;
+export function mayPropose(list: Proposal[], o: { place: string; by: string; plugin: string }, rejectCounts?: Record<string, number>): Fail | null {
+  const active = list.filter((p) => (p.status === 'pending' || p.status === 'installing') && p.place === o.place);
+  if (active.some((p) => p.by === o.by)) return { error: 'You already have a plugin waiting for the creator. Wait for their answer (plugin_status), or ask them to decide on it first.', code: 'limit' };
+  if (active.length >= MAX_PENDING_FOLDER) return { error: `${MAX_PENDING_FOLDER} plugins already wait for the creator in this folder. Propose this one once they have decided.`, code: 'limit' };
+  const rejected = Math.max(
+    list.filter((p) => p.place === o.place && p.plugin.id === o.plugin && p.status === 'rejected').length,
+    rejectCounts?.[`${o.place}|${o.plugin}`] || 0,
+  );
   if (rejected >= MAX_REJECTS) return { error: `The creator turned "${o.plugin}" down ${rejected} times in this folder. Do not propose it again unless they ask you to.`, code: 'paused' };
   return null;
 }
 
-/** Adds one, dropping the oldest decided ones past MAX_PROPOSALS (pending ones are never dropped). */
+/** Adds one, dropping the oldest decided ones past MAX_PROPOSALS (pending and installing ones are never dropped). */
 export function add(list: Proposal[], p: Proposal): Proposal[] {
   const out = [...list, p];
-  while (out.length > MAX_PROPOSALS) { const i = out.findIndex((x) => x.status !== 'pending'); if (i < 0) break; out.splice(i, 1); }
+  while (out.length > MAX_PROPOSALS) { const i = out.findIndex((x) => x.status !== 'pending' && x.status !== 'installing'); if (i < 0) break; out.splice(i, 1); }
   return out;
 }
 
@@ -123,7 +138,9 @@ export function entryKeys(p: Plugin): string[] {
   return [
     ...c.roles.map((x) => 'roles ' + x.id), ...c.teamTemplates.map((x) => 'teamTemplates ' + templateEntry(x.id)),
     ...c.boardTemplates.map((x) => 'boardTemplates ' + x.id), ...c.limitPresets.map((x) => 'limitPresets ' + x.id),
-    ...c.commands.map((x) => 'commands ' + x.id), ...(c.briefing ? ['briefing'] : []), ...p.pending.map((x) => x.kind + ' ' + x.name),
+    ...c.commands.map((x) => 'commands ' + x.id), ...(c.briefing ? ['briefing'] : []),
+    ...(c.layout ? ['layout'] : []), ...(c.menuBar || []).map((_, i) => 'menubar ' + i),
+    ...(c.settings || []).map((x) => 'settings ' + x.id), ...p.pending.map((x) => x.kind + ' ' + x.name),
   ];
 }
 

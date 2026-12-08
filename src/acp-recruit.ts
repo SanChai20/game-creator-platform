@@ -237,6 +237,10 @@ export function decideRecruit(team: Team, live: Live[], args: { id?: unknown; pi
   const r = team.recruit;
   if (!r || r.id !== String(args.id || '')) return fail('unknown', 'That proposal is gone: the lead may have made a new one.');
   if (r.status !== 'proposed') return fail('bad', `That proposal is ${r.status} already.`);
+  if (team.lead !== r.by || team.epoch !== r.epoch) {
+    endRecruit(r, 'withdrawn', 'The lead changed.', now);
+    return fail('bad', 'The lead changed; this proposal is no longer valid.');
+  }
   r.decidedAt = now;
   if (args.decline === true) {
     for (const row of r.rows) { row.picked = false; row.state = 'skipped'; }
@@ -443,7 +447,7 @@ export function recruitDeadline(team: Team): number | null {
 
 /** The creator on a row that did not start: try it again (`retry`) or leave it (`skip`); or stop the agents not started
  *  yet (`stop`: the one starting now goes on to its end). */
-export function recruitRowOp(team: Team, live: Live[], op: 'retry' | 'skip' | 'stop', args: { id?: unknown; row?: unknown }, now: number): Recruit | Fail {
+export function recruitRowOp(team: Team, live: Live[], op: 'retry' | 'skip' | 'stop', args: { id?: unknown; row?: unknown }, now: number, ctx?: { accountAgents?: number; launcher?: boolean }): Recruit | Fail {
   const r = team.recruit;
   if (!r || r.id !== String(args.id || '')) return fail('unknown', 'That proposal is gone.');
   if (op === 'stop') {
@@ -457,6 +461,20 @@ export function recruitRowOp(team: Team, live: Live[], op: 'retry' | 'skip' | 's
   if (row.state !== 'failed') return fail('bad', `That agent is ${row.state}, not failed.`);
   if (r.status !== 'starting' && r.status !== 'done') return fail('bad', `That proposal is ${r.status}.`);
   if (op === 'skip') { row.state = 'skipped'; finishIfDone(team, live, r, now); return r; }
+  if (row.kind === 'start') {
+    if (ctx?.launcher === false) return fail('busy', NO_LAUNCHER);
+    const otherActive = r.rows.filter((x) => x !== row && x.kind === 'start' && (x.state === 'pending' || x.state === 'starting'));
+    const sameLive = live.filter((l) => canonicalAgent(l.agentId) === row.agentId).length;
+    const sameQueued = otherActive.filter((x) => x.agentId === row.agentId).length;
+    if (sameLive + sameQueued >= MAX_SAME_AGENT) return fail('limit', `${MAX_SAME_AGENT} of ${row.agent} already run or are starting in this folder, the most allowed.`);
+    if (ctx?.accountAgents !== undefined && ctx.accountAgents + otherActive.length >= MAX_ACCOUNT_AGENTS) {
+      return fail('limit', `The account has ${MAX_ACCOUNT_AGENTS} agents connected, the most at once.`);
+    }
+    const held = new Set<string>(otherActive.map((x) => keyFor(x.agentId, x.instance || 1)));
+    const takenByLive = row.instance ? live.some((l) => l.key === keyFor(row.agentId, row.instance!)) : true;
+    const takenByOther = row.instance ? held.has(keyFor(row.agentId, row.instance)) : true;
+    if (!row.instance || takenByLive || takenByOther) row.instance = pickRun(team, live, row.agentId, held);
+  }
   row.state = 'pending'; delete row.error; delete row.endedAt;
   if (r.status === 'done') { r.status = 'starting'; delete r.endedAt; }
   return r;

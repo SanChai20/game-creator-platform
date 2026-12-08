@@ -64,14 +64,25 @@ export function useMcpSignInReturn(conn: Conn, bridges: BridgeState[]) {
     return { state, code: q.get('code') || '', error: q.get('error_description') || q.get('error') || '' };
   });
   const [done, setDone] = useState(false);
-  const ready = conn === 'open' && bridges.some((b) => b.ready);
+  const [timedOut, setTimedOut] = useState(false);
+  const want = back ? oauthPending()[back.state]?.b : undefined;
+  const ready = conn === 'open' && bridges.some((b) => b.ready && !b.info.starter);
+  const wantReady = !want ? ready : bridges.some((b) => b.info.id === want && b.ready && !b.info.starter);
+  useEffect(() => {
+    if (!back || done || !want || wantReady || conn !== 'open') return;
+    const h = window.setTimeout(() => setTimedOut(true), 10_000);
+    return () => clearTimeout(h);
+  }, [back, done, want, wantReady, conn]);
   useEffect(() => {
     if (!back || done) return;
     if (back.error || !back.code) { setDone(true); toast(t('The sign-in was not completed: {why}', '登录未完成：{why}', { why: back.error || t('no code came back', '没有返回授权码') }), true); return; }
-    if (!ready) return;
+    if (conn !== 'open' || (!wantReady && !(timedOut && ready))) return;
+    const to = wantReady && want
+      ? bridges.filter((b) => b.info.id === want && b.ready && !b.info.starter)
+      : bridges.filter((b) => b.ready && !b.info.starter);
+    if (!to.length) return;
     setDone(true);
-    const want = oauthPending()[back.state]?.b;
-    const to = bridges.filter((b) => b.ready && !b.info.starter && (!want || !bridges.some((x) => x.info.id === want) || b.info.id === want));
+    try { const all = oauthPending(); delete all[back.state]; localStorage.setItem(OAUTH_KEY, JSON.stringify(all)); } catch { /* ignore */ }
     // the bridge that started it takes the code; any other says the sign-in is not its own
     void Promise.allSettled(to.map((b) => mcpOp(b.info.id, 'oauth_finish', { state: back.state, code: back.code }))).then((rs) => {
       const ok = rs.some((r) => r.status === 'fulfilled'), why = rs.find((r) => r.status === 'rejected') as PromiseRejectedResult | undefined;
@@ -80,7 +91,7 @@ export function useMcpSignInReturn(conn: Conn, bridges: BridgeState[]) {
       // the tab the sign-in opened: back to the one it came from
       if (window.opener) setTimeout(() => window.close(), 900);
     });
-  }, [back, done, ready]);
+  }, [back, done, conn, want, wantReady, timedOut, ready, bridges]);
 }
 
 type Draft = { was: string | null; name: string; type: 'http' | 'sse'; url: string; auth: 'headers' | 'oauth'; headers: { name: string; value: string; kept: boolean }[]; scope: 'agent' | 'all' };
@@ -106,6 +117,7 @@ export function McpEditor({ b }: { b: BridgeState }) {
   // the tab opens with the click (a browser lets a click open one), and goes to the sign-in once the bridge has found it
   const signIn = async (s: McpServer) => {
     const tab = window.open('', '_blank');
+    if (tab) tab.opener = null;
     setBusy('in' + s.name);
     try {
       const r = await mcpOp(id, 'oauth_start', { name: s.name });

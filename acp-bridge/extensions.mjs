@@ -8,26 +8,31 @@
 // computer with the hash they have now. The hub and the page only switch one off by name (`off`), ask for a view by
 // plugin and view id, and ask to run a command by plugin and command name.
 import { fork as nodeFork } from 'node:child_process';
-import { EXTENSION_HOST } from './plugins.mjs';
+import { lstatSync, realpathSync } from 'node:fs';
+import { isAbsolute, relative } from 'node:path';
+import { EXTENSION_HOST, killProcessTree } from './plugins.mjs';
 
 export const RESTARTS = 3, LOG_LINES = 200;
 /** How long each kind of call may take before it counts as not finished. */
 export const TIMEOUT = { gate: 30_000, context: 10_000, check: 60_000, command: 20_000, ready: 15_000 };
 const GATE_REASON_MAX = 2000, CONTEXT_MAX = 4000, CHECK_OUTPUT_MAX = 2000;
+const MAX_EXT_CALLS = 16, MAX_CMD_CALLS = 4;
 
 export class Extensions {
   /**
    * `lp`: LocalPlugins. `folder`: the game folder (HEARTHCADE_FOLDER). `log(text)`: the bridge's log. `onChange()`: an
    * extension's state, commands or a view changed (the pages are told). `fork`: for tests.
    */
-  constructor({ lp, folder, log = () => {}, onChange = () => {}, onView = () => {}, fork = nodeFork, backoff = 1000, settings = () => ({}) }) {
+  constructor({ lp, folder, log = () => {}, onChange = () => {}, onView = () => {}, fork = nodeFork, backoff = 1000, readyWaitMs = 5000, settings = () => ({}) }) {
     this.settings = settings;
     this.lp = lp; this.folder = folder || ''; this.log = log; this.onChange = onChange; this.onView = onView; this.fork = fork; this.backoff = backoff;
+    this.readyWaitMs = readyWaitMs;
     this.running = new Map();   // "<plugin> <name>" → extension
     this.off = [];
     this.seq = 0;
     this.closed = false;
   }
+  busy() { return [...this.running.values()].some((x) => x.calls.size > 0); }
 
   /** Starts the confirmed extensions not switched off, stops the others, and restarts one whose files changed. */
   sync(off = this.off) {
@@ -50,6 +55,19 @@ export class Extensions {
     if (this.closed) return;
     this.running.set(x.key, x);
     x.status = 'starting'; x.error = ''; x.stopping = false;
+    try {
+      if (!x.dir || !x.module) throw new Error('Missing extension path.');
+      if (lstatSync(x.dir).isSymbolicLink() || lstatSync(x.module).isSymbolicLink()) {
+        return this.failed(x, 'Extension module or folder is a link.');
+      }
+      const realDir = realpathSync(x.dir), realMod = realpathSync(x.module);
+      const rel = relative(realDir, realMod);
+      if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
+        return this.failed(x, 'Extension module points outside its plugin folder.');
+      }
+    } catch (e) {
+      return this.failed(x, `Extension module cannot be checked: ${e?.message || e}`);
+    }
     let child;
     try {
       child = this.fork(EXTENSION_HOST, [x.module], {
@@ -120,14 +138,36 @@ export class Extensions {
   stopOne(x, drop) {
     x.stopping = true;
     clearTimeout(x.readyTimer); clearTimeout(x.restartTimer);
+    for (const c of x.calls.values()) { clearTimeout(c.timer); c.reject(new Error('The extension stopped.')); }
+    x.calls.clear();
     try { x.child?.disconnect?.(); } catch { /* gone */ }
     const c = x.child;
-    if (c) { const t = setTimeout(() => { try { c.kill(); } catch { /* gone */ } }, 2000); t.unref?.(); }
+    if (c) {
+      x.stopTimer = setTimeout(() => { killProcessTree(c); }, 2000);
+      x.stopTimer.unref?.();
+    }
     if (drop) { this.running.delete(x.key); for (const id of x.views.keys()) this.onView(x.plugin, id, null); this.onChange(); }
   }
 
   /** Stops them all (the bridge is closing). */
   stop() { this.closed = true; for (const x of this.running.values()) this.stopOne(x, false); this.running.clear(); }
+  async stopAndWait(ms = 2000) {
+    this.closed = true;
+    const xs = [...this.running.values()];
+    const waiters = xs.map((x) => {
+      const c = x.child;
+      this.stopOne(x, false);
+      if (!c || c.exitCode !== null || c.signalCode !== null) return Promise.resolve();
+      return new Promise((resolve) => {
+        const done = () => { clearTimeout(x.stopTimer); clearTimeout(waitTimer); resolve(); };
+        c.once?.('exit', done);
+        const waitTimer = setTimeout(() => { c.off?.('exit', done); killProcessTree(c); resolve(); }, ms);
+        waitTimer.unref?.();
+      });
+    });
+    this.running.clear();
+    await Promise.all(waiters);
+  }
 
   addLog(x, level, text) {
     x.logs.push({ at: Date.now(), level, text: String(text).replace(/\x1b\[[0-9;]*m/g, '').slice(0, 2000) });
@@ -137,6 +177,7 @@ export class Extensions {
   call(x, method, params, ms) {
     return new Promise((resolve, reject) => {
       if (!x.child || x.status !== 'running') return reject(new Error('The extension is not running.'));
+      if (x.calls.size >= MAX_EXT_CALLS) return reject(new Error('The extension is busy with too many requests.'));
       const id = ++this.seq;
       const timer = setTimeout(() => { x.calls.delete(id); reject(Object.assign(new Error(`It did not answer within ${ms / 1000} s.`), { timeout: true })); }, ms);
       x.calls.set(id, { resolve, reject, timer });
@@ -149,6 +190,15 @@ export class Extensions {
   /** Gates: the first that stops the step. One that does not answer in time stops it too (a gate that is down never
    *  waves work through). { blocked, ran, notes }, as plugins.mjs runGates. */
   async gates(event, payload) {
+    const deadline = Date.now() + this.readyWaitMs;
+    while (!this.closed && Date.now() < deadline && [...this.running.values()].some((x) => x.status === 'starting')) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    const down = [...this.running.values()].find((x) => (x.status === 'failed' || x.status === 'starting') && (x.events.length === 0 || x.events.includes(`${event} gate`)));
+    if (down) {
+      const reason = down.error || (down.status === 'starting' ? `The extension "${down.name}" did not finish starting yet.` : `The extension "${down.name}" failed.`);
+      return { blocked: { plugin: down.plugin, pluginName: down.pluginName, name: down.name, reason: String(reason).slice(0, GATE_REASON_MAX) }, ran: [{ plugin: down.plugin, name: down.name, ok: false }], notes: [] };
+    }
     const out = { blocked: null, ran: [], notes: [] };
     for (const x of this.listening(event, 'gate')) {
       let r;
@@ -192,8 +242,14 @@ export class Extensions {
   async command(plugin, name, input) {
     const x = [...this.running.values()].find((y) => y.plugin === plugin && y.status === 'running' && y.commands.some((c) => c.name === name));
     if (!x) throw new Error('That command is not on here.');
-    const r = await this.call(x, 'command', { name, input: String(input || '').slice(0, 4000) }, TIMEOUT.command);
-    return typeof r?.text === 'string' ? r.text.slice(0, 4000) : '';
+    if ((x.cmdCalls || 0) >= MAX_CMD_CALLS) throw new Error('That command is already running too many times at once.');
+    x.cmdCalls = (x.cmdCalls || 0) + 1;
+    try {
+      const r = await this.call(x, 'command', { name, input: String(input || '').slice(0, 4000) }, TIMEOUT.command);
+      return typeof r?.text === 'string' ? r.text.slice(0, 4000) : '';
+    } finally {
+      x.cmdCalls = Math.max(0, (x.cmdCalls || 1) - 1);
+    }
   }
   /** What an extension set for a view (hc.setView), or undefined when none of them did. */
   view(plugin, id) {

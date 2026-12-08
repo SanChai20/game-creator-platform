@@ -17,12 +17,12 @@
 //
 // The page and the hub never send a command: they can only switch an entry off by its name (`off`, from the hub's team
 // state). What runs is read from the files here.
-import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync, readdirSync, rmSync, cpSync, statSync, lstatSync, realpathSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync, readdirSync, rmSync, cpSync, statSync, lstatSync, realpathSync, openSync, closeSync, unlinkSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawn as nodeSpawn } from 'node:child_process';
-import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { join, dirname, resolve, isAbsolute, relative, sep } from 'node:path';
+import { hcHome } from './store.mjs';
 
 export const PLUGIN_KIND = 'hearthcade-plugin', MANIFEST_FILE = 'hearthcade-plugin.json';
 export const MAX_MANIFEST = 256 * 1024;
@@ -52,13 +52,55 @@ export const MAX_UI_BYTES = 512 * 1024;
 export const EXTENSION_HOST = fileURLToPath(new URL('./extension-host.mjs', import.meta.url));
 const MODULE = /^\.\/[A-Za-z0-9_./-]{1,200}\.(mjs|js)$/;
 const NEED = { local: { mcpServers: 'mcp:local', agents: 'agents:local', hooks: 'hooks:local' } };
+const BARE_CMD = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+export const DANGEROUS_ENV = new Set([
+  'NODE_OPTIONS', 'NODE_EXTRA_CA_CERTS', 'LD_PRELOAD', 'LD_LIBRARY_PATH',
+  'DYLD_INSERT_LIBRARIES', 'DYLD_LIBRARY_PATH', 'DYLD_FRAMEWORK_PATH',
+  'PATH', 'PATHEXT', 'PYTHONPATH', 'PYTHONSTARTUP', 'RUBYOPT', 'PERL5OPT',
+  'BASH_ENV', 'ENV', 'GIT_EXTERNAL_DIFF', 'GIT_SSH_COMMAND', 'GIT_EXEC_PATH',
+  'IFS', 'COMSPEC',
+]);
+export const isDangerousEnvKey = (k) => {
+  const u = String(k || '').toUpperCase();
+  return DANGEROUS_ENV.has(u) || u.startsWith('LD_') || u.startsWith('DYLD_');
+};
+export function isPublicConnectOrigin(raw) {
+  let u = null;
+  try { u = new URL(String(raw)); } catch { return null; }
+  if (u.protocol !== 'https:' || u.username || u.password || u.origin === 'null') return null;
+  const h = u.hostname.toLowerCase();
+  if (!h.includes('.') || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) return null;
+  if (/^\d+(?:\.\d+){3}$/.test(h) || h.startsWith('[')) return null;
+  if (!/^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)+(:\d{1,5})?$/i.test(u.origin)) return null;
+  return u.origin.toLowerCase();
+}
+export function winCommandLine(command, args) {
+  const q = (a) => {
+    a = String(a);
+    if (/[\r\n"%]/.test(a) || /![^!\s]+!/.test(a)) throw new Error(`This argument cannot be passed through cmd.exe safely (it has a quote, a %, a !name! or a line break): ${a.replace(/[\r\n]/g, ' ').slice(0, 80)}`);
+    if (a && !/[\s"&|<>^!()=,;]/.test(a)) return a;
+    return '"' + a.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1') + '"';
+  };
+  return [q(command), ...args.map(q)].join(' ');
+}
+export function isDirectWinExe(command) {
+  const c = String(command || '').trim();
+  return c === process.execPath || /(?:^|[\\/])node(?:\.exe)?$/i.test(c) || /\.exe$/i.test(c);
+}
+export function killProcessTree(p, platform = process.platform, spawnFn = nodeSpawn) {
+  if (!p) return;
+  if (platform === 'win32' && p.pid) {
+    try { spawnFn('taskkill', ['/pid', String(p.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on?.('error', () => {}); } catch { /* gone */ }
+  }
+  try { p.kill(); } catch { /* gone */ }
+}
 
-export const pluginsDir = (home = homedir()) => join(home, '.hearthcade', 'plugins');
-export const trustFile = (home = homedir()) => join(home, '.hearthcade', 'plugins.json');
+export const pluginsDir = (home) => join(hcHome(home), 'plugins');
+export const trustFile = (home) => join(hcHome(home), 'plugins.json');
 
 const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
 const strings = (x) => (Array.isArray(x) ? x.filter((s) => typeof s === 'string').map((s) => s.slice(0, 2000)).slice(0, 40) : []);
-const envOf = (x) => (isObj(x) ? Object.entries(x).filter(([k, v]) => /^[A-Za-z_][A-Za-z0-9_]{0,79}$/.test(k) && ['string', 'number', 'boolean'].includes(typeof v)).map(([name, v]) => ({ name, value: String(v) })).slice(0, 30) : []);
+const envOf = (x) => (isObj(x) ? Object.entries(x).filter(([k, v]) => /^[A-Za-z_][A-Za-z0-9_]{0,79}$/.test(k) && !isDangerousEnvKey(k) && ['string', 'number', 'boolean'].includes(typeof v)).map(([name, v]) => ({ name, value: String(v) })).slice(0, 30) : []);
 const list = (raw) => (Array.isArray(raw) ? raw.map((x) => [isObj(x) && typeof x.id === 'string' ? x.id : isObj(x) && typeof x.name === 'string' ? x.name : null, x]) : isObj(raw) ? Object.entries(raw).map(([k, v]) => [isObj(v) && typeof v.id === 'string' ? v.id : k, v]) : []);
 
 /**
@@ -89,39 +131,102 @@ export function readManifest(raw, dir) {
   if (!isObj(raw) || raw.kind !== PLUGIN_KIND) return { error: 'This is not a HearthCade plugin ("kind" is not "hearthcade-plugin").' };
   if (raw.v !== 1) return { error: 'This plugin is written for another manifest format.' };
   const id = typeof raw.id === 'string' ? raw.id.trim() : '';
-  if (!ID.test(id) || RESERVED.has(id)) return { error: 'The plugin\'s "id" is not one the workbench can use.' };
+  if (!ID.test(id) || RESERVED.has(id) || id.startsWith('hearthcade-')) return { error: 'The plugin\'s "id" is not one the workbench can use.' };
   const perms = new Set(strings(raw.permissions));
   const c = isObj(raw.contributes) ? raw.contributes : {};
   const entries = [], problems = [];
-  let folder = null;
-  const inside = (p) => {
+  let folder = null, folderErr = null, realDir = null;
+  const ensureFolder = () => {
+    if (folder !== null) return true;
+    if (folderErr !== null) return false;
+    if (!dir || !existsSync(dir)) { folderErr = 'The plugin folder cannot be read.'; return false; }
+    try {
+      if (lstatSync(dir).isSymbolicLink()) { folderErr = 'The plugin folder is a link. Write it as a plain folder.'; return false; }
+      realDir = realpathSync(dir);
+    } catch { folderErr = 'The plugin folder cannot be read.'; return false; }
+    const fh = folderHash(realDir);
+    if (fh.error) { folderErr = fh.error; return false; }
+    folder = fh.hash;
+    return true;
+  };
+  const insideReal = (target) => {
+    if (!realDir) return false;
+    const r = relative(realDir, target);
+    return r === '' || (!!r && !r.startsWith('..') && !isAbsolute(r));
+  };
+  const insideDir = (target) => {
+    if (!dir) return false;
+    const r = relative(dir, target);
+    return r === '' || (!!r && !r.startsWith('..') && !isAbsolute(r));
+  };
+  const noSymlinkEscape = (abs) => {
+    try {
+      if (lstatSync(abs).isSymbolicLink()) return false;
+      return insideReal(realpathSync(abs));
+    } catch {
+      let cur = dirname(abs);
+      while (cur && cur.length >= realDir.length) {
+        if (existsSync(cur)) {
+          try { return !lstatSync(cur).isSymbolicLink() && insideReal(realpathSync(cur)); } catch { return false; }
+        }
+        const parent = dirname(cur);
+        if (parent === cur) break;
+        cur = parent;
+      }
+      return false;
+    }
+  };
+  const checkCommand = (p) => {
+    if (typeof p !== 'string') return null;
+    const s = p.trim();
+    if (!s) return null;
+    if (s === process.execPath) return s;
+    if (s.startsWith('./') || s.startsWith('.\\')) {
+      if (!realDir) return null;
+      const abs = resolve(dir, s);
+      if (!insideDir(abs) || !noSymlinkEscape(abs)) return null;
+      return abs;
+    }
+    if (BARE_CMD.test(s) && s !== '.' && s !== '..') return s;
+    return null;
+  };
+  const checkArg = (p) => {
     if (typeof p !== 'string') return p;
+    if (/^\.\.(?:[\\/]|$)/.test(p)) return null;
     if (!p.startsWith('./') && !p.startsWith('.\\')) return p;
+    if (!realDir) return null;
     const abs = resolve(dir, p);
-    return relative(dir, abs).split(sep).includes('..') ? null : abs;
+    if (!insideDir(abs) || !noSymlinkEscape(abs)) return null;
+    return abs;
   };
   for (const kind of ['mcpServers', 'agents', 'hooks']) {
     let n = 0;
+    const seen = new Set();
     for (const [eid, x] of list(c[kind])) {
       if (!isObj(x) || typeof eid !== 'string' || !ENTRY.test(eid)) { problems.push(`A ${kind} entry without a valid id was left out.`); continue; }
+      if (seen.has(eid)) { problems.push(`Duplicate ${kind} "${eid}" was left out.`); continue; }
+      seen.add(eid);
       if (++n > LIMITS[kind]) { problems.push(`Only the first ${LIMITS[kind]} ${kind} entries are used.`); break; }
       if (kind === 'mcpServers' && typeof x.command !== 'string') {
-        if (!perms.has('mcp:remote')) return { error: 'The plugin brings remote tools but does not ask for the "mcp:remote" permission.' };
         let url = null; try { const u = new URL(String(x.url)); if (u.protocol === 'https:' && !u.username && !u.password) url = u.href; } catch { /* not one */ }
         if (!url) { problems.push(`Tool server "${eid}" has neither a command nor an https address.`); continue; }
+        if (!perms.has('mcp:remote')) return { error: 'The plugin brings remote tools but does not ask for the "mcp:remote" permission.' };
         entries.push({ kind, name: eid, tier: 2, url, type: x.type === 'sse' ? 'sse' : 'http', headers: isObj(x.headers) ? Object.keys(x.headers).filter((h) => /^[A-Za-z0-9-]{1,80}$/.test(h)).slice(0, 12) : [] });
         continue;
       }
       if (!perms.has(NEED.local[kind])) return { error: `The plugin brings ${kind} that run on this computer but does not ask for the "${NEED.local[kind]}" permission.` };
       if (typeof x.command !== 'string' || !x.command.trim()) { problems.push(`"${eid}" has no command.`); continue; }
       if (kind === 'hooks' && !HOOK_KINDS[x.on]?.includes(x.kind ?? 'check')) { problems.push(`Hook "${eid}": "${String(x.kind ?? 'check').slice(0, 20)}" hooks do not run on ${HOOK_EVENTS.has(x.on) ? x.on : 'that event'} (${Object.entries(HOOK_KINDS).map(([ev, k]) => `${ev}: ${k.join('/')}`).join('; ')}).`); continue; }
-      const command = inside(x.command.trim()), args = strings(x.args).map(inside);
+      if (isObj(x.env)) {
+        const badEnv = Object.keys(x.env).find(isDangerousEnvKey);
+        if (badEnv) { problems.push(`"${eid}" sets restricted environment variable "${badEnv}" and was left out.`); continue; }
+      }
+      if (!ensureFolder()) return { error: folderErr };
+      const command = checkCommand(x.command.trim()), args = strings(x.args).map(checkArg);
       if (command === null || args.includes(null)) { problems.push(`"${eid}" points outside the plugin's folder and was left out.`); continue; }
       const run = { command, args, env: envOf(x.env), cwd: dir };
       // the files of the plugin's folder it names are part of what it runs: one edited is a new command to confirm
-      const files = [command, ...args].filter((a) => typeof a === 'string' && isAbsolute(a) && a.startsWith(dir)).map((f) => { try { return contentHash(readFileSync(f)); } catch { return 'missing'; } });
-      // and so is every other file of its folder (a script it loads, a config): one changed is a new command to confirm
-      folder ??= dir && existsSync(dir) ? (folderHash(dir).hash || 'unreadable') : 'none';
+      const files = [command, ...args].filter((a) => typeof a === 'string' && isAbsolute(a) && insideDir(a)).map((f) => { try { return contentHash(readFileSync(f)); } catch { return 'missing'; } });
       const e = { kind, name: eid, tier: 3, run, hash: runHash(kind, eid, { ...run, cwd: '.', command: x.command.trim(), args: [...strings(x.args), ...files, folder] }) };
       if (kind === 'hooks') { e.on = x.on; e.hook = x.kind ?? 'check'; e.timeoutSec = Math.min(300, Math.max(1, Math.round(Number(x.timeoutSec) || 60))); }
       if (kind === 'agents') e.title = typeof x.name === 'string' ? x.name.replace(/[\u0000-\u001f]/g, '').slice(0, 60) : eid;
@@ -132,14 +237,18 @@ export function readManifest(raw, dir) {
   // with this computer's Node. What runs is the module and every other file of the folder: one changed is a new
   // module to confirm.
   { let n = 0;
+    const seen = new Set();
     for (const [eid, x] of list(c.extensions)) {
       if (!isObj(x) || typeof eid !== 'string' || !ENTRY.test(eid)) { problems.push('An extensions entry without a valid id was left out.'); continue; }
+      if (seen.has(eid)) { problems.push(`Duplicate extensions "${eid}" was left out.`); continue; }
+      seen.add(eid);
       if (!perms.has('extensions:local')) return { error: 'The plugin brings extension modules but does not ask for the "extensions:local" permission.' };
       const mod = typeof x.module === 'string' ? x.module.trim() : '';
       if (!MODULE.test(mod) || mod.split('/').includes('..')) { problems.push(`Extension "${eid}" must name a module of the plugin's folder with a "./" path and forward slashes, like "./extension.mjs".`); continue; }
       if (++n > LIMITS.extensions) { problems.push(`Only the first ${LIMITS.extensions} extensions are used.`); break; }
+      if (!ensureFolder()) return { error: folderErr };
       const abs = resolve(dir, ...mod.slice(2).split('/'));
-      folder ??= dir && existsSync(dir) ? (folderHash(dir).hash || 'unreadable') : 'none';
+      if (!insideDir(abs) || !noSymlinkEscape(abs)) { problems.push(`Extension "${eid}" points outside the plugin's folder and was left out.`); continue; }
       let file = 'missing'; try { file = contentHash(readFileSync(abs)); } catch { /* not there */ }
       entries.push({ kind: 'extensions', name: eid, tier: 3, module: abs, moduleRel: mod, run: { command: process.execPath, args: [EXTENSION_HOST, abs], env: [], cwd: dir }, hash: runHash('extensions', eid, { command: 'node', args: [mod, file, folder], env: [], cwd: '.' }) });
     } }
@@ -147,19 +256,29 @@ export function readManifest(raw, dir) {
   // isolated pane (a sandboxed frame on another site, no network, no account). It is code: what is confirmed is the
   // file and every other file of the folder, as for an extension.
   { let n = 0;
+    const seen = new Set();
     for (const [eid, x] of list(c.ui)) {
       if (!isObj(x) || typeof eid !== 'string' || !ENTRY.test(eid)) { problems.push('A ui entry without a valid id was left out.'); continue; }
+      if (seen.has(eid)) { problems.push(`Duplicate ui "${eid}" was left out.`); continue; }
+      seen.add(eid);
       if (!perms.has('ui')) return { error: 'The plugin brings pages of its own ("ui") but does not ask for the "ui" permission.' };
       const rel = typeof x.file === 'string' ? x.file.trim() : '';
       if (!/^\.\/[A-Za-z0-9_./-]{1,200}\.html$/.test(rel) || rel.split('/').includes('..')) { problems.push(`Page "${eid}" must name an HTML file of the plugin's folder with a "./" path and forward slashes, like "./ui/page.html".`); continue; }
       if (++n > LIMITS.ui) { problems.push(`Only the first ${LIMITS.ui} ui entries are used.`); break; }
+      if (!ensureFolder()) return { error: folderErr };
       const abs = resolve(dir, ...rel.slice(2).split('/'));
-      folder ??= dir && existsSync(dir) ? (folderHash(dir).hash || 'unreadable') : 'none';
+      if (!insideDir(abs) || !noSymlinkEscape(abs)) { problems.push(`Page "${eid}" points outside the plugin's folder and was left out.`); continue; }
       let file = 'missing'; try { file = contentHash(readFileSync(abs)); } catch { /* not there */ }
-      // what its pages may read (permissions "ui:team", "ui:transcript", "ui:files"): confirmed with the page, so a
-      // page that starts reading more is a new page to confirm; none, the hash is what it was before reads existed
+      // what its pages may read (permissions "ui:team", "ui:transcript", "ui:files") and reach (connect): confirmed with
+      // the page, so a page that reads more or reaches new addresses is a new page to confirm; none, the hash matches
+      // what it was before reads/connect existed
       const reads = UI_READS.filter((k) => perms.has(`ui:${k}`));
-      entries.push({ kind: 'ui', name: eid, tier: 3, file: abs, fileRel: rel, reads, run: { command: 'page', args: [rel, ...reads.map((k) => `reads:${k}`)], env: [], cwd: dir }, hash: runHash('ui', eid, { command: 'html', args: [rel, file, folder, ...(reads.length ? ['reads', ...reads] : [])], env: [], cwd: '.' }) });
+      const connect = [];
+      for (const o of Array.isArray(x.connect) ? x.connect : []) {
+        const org = isPublicConnectOrigin(o);
+        if (org && !connect.includes(org) && connect.length < 8) connect.push(org);
+      }
+      entries.push({ kind: 'ui', name: eid, tier: 3, file: abs, fileRel: rel, reads, ...(connect.length ? { connect } : {}), run: { command: 'page', args: [rel, ...reads.map((k) => `reads:${k}`), ...connect.map((o) => `connect:${o}`)], env: [], cwd: dir }, hash: runHash('ui', eid, { command: 'html', args: [rel, file, folder, ...(reads.length ? ['reads', ...reads] : []), ...(connect.length ? ['connect', ...connect] : [])], env: [], cwd: '.' }) });
     } }
   const name = typeof raw.name === 'string' ? raw.name.replace(/[\u0000-\u001f]/g, '').trim().slice(0, 60) : id;
   const version = typeof raw.version === 'string' ? raw.version.slice(0, 40) : '0.0.0';
@@ -189,7 +308,7 @@ export function publicManifest(m) {
 
 /** The plugins installed on this computer and what was confirmed of them. `home` is for tests. */
 export class LocalPlugins {
-  constructor(o = {}) { this.home = o.home || homedir(); this.dir = o.dir || pluginsDir(this.home); this.file = o.file || trustFile(this.home); this.console = []; }
+  constructor(o = {}) { this.home = o.home; this.root = hcHome(o.home); this.dir = o.dir || pluginsDir(o.home); this.file = o.file || trustFile(o.home); this.console = []; }
 
   /**
    * What the console confirmed for this computer of the plugins agents wrote (from the hub: plugin, folder hash, entry
@@ -207,9 +326,37 @@ export class LocalPlugins {
   }
   writeTrust(t) {
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
-    const tmp = this.file + '.' + process.pid + '.tmp';
+    const tmp = this.file + '.' + process.pid + '.' + Math.random().toString(36).slice(2, 8) + '.tmp';
     writeFileSync(tmp, JSON.stringify(t, null, 2) + '\n', { mode: 0o600 });
     renameSync(tmp, this.file);
+  }
+  updateTrust(fn) {
+    mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
+    const lock = this.file + '.lock';
+    const deadline = Date.now() + 2000;
+    let acquired = false;
+    for (;;) {
+      try {
+        const fd = openSync(lock, 'wx', 0o600);
+        try { writeFileSync(fd, String(process.pid)); } finally { closeSync(fd); }
+        acquired = true;
+        break;
+      } catch (e) {
+        if (e?.code !== 'EEXIST') break;
+        try { if (Date.now() - statSync(lock).mtimeMs > 15_000) { unlinkSync(lock); continue; } } catch { /* raced */ }
+        if (Date.now() >= deadline) break;
+        const waitEnd = Date.now() + 5;
+        while (Date.now() < waitEnd) { /* short backoff */ }
+      }
+    }
+    try {
+      const t = this.readTrust();
+      const res = fn(t);
+      this.writeTrust(t);
+      return res;
+    } finally {
+      if (acquired) try { unlinkSync(lock); } catch { /* gone */ }
+    }
   }
 
   /** One installed plugin, or null. */
@@ -262,6 +409,8 @@ export class LocalPlugins {
       try {
         if (lstatSync(join(dir, id)).isSymbolicLink()) return { id, dev: true, error: 'Its folder is a link. Write the plugin as a plain folder.' };
         if (statSync(f).size > MAX_MANIFEST) return { id, dev: true, error: 'Its manifest is larger than 256 KB.' };
+        const fh = folderHash(join(dir, id));
+        if (fh.error) return { id, dev: true, error: fh.error };
         const m = readManifest(JSON.parse(readFileSync(f, 'utf8')), join(dir, id));
         if (m.error) return { id, dev: true, error: m.error };
         if (m.id !== id) return { id, dev: true, error: `Its folder is "${id}" but its id is "${m.id}".` };
@@ -308,7 +457,7 @@ export class LocalPlugins {
       if (relative(root, real).split(sep).includes('..')) return { error: 'The page is outside the plugin\'s folder.' };
       if (statSync(real).size > MAX_UI_BYTES) return { error: `The page is larger than ${MAX_UI_BYTES / 1024} KB. Keep it to one self-contained HTML file.` };
       const buf = readFileSync(real);
-      return { html: buf.toString('utf8'), hash: contentHash(buf), reads: e.reads || [] };
+      return { html: buf.toString('utf8'), hash: contentHash(buf), reads: e.reads || [], connect: e.connect || [] };
     } catch (x) { return { error: `The page cannot be read (${String(x?.code || x?.message || x).slice(0, 80)}).` }; }
   }
   /** Entries that run something and are not confirmed (new, or changed since). */
@@ -318,27 +467,28 @@ export class LocalPlugins {
   trust(id, keys) {
     const m = this.read(id);
     if (!m || m.error) throw new Error(m?.error || `No plugin "${id}" on this computer.`);
-    if (this.readTrust().agent[id]) throw new Error(`"${id}" was written by an agent: its commands are confirmed in the console, not here.`);
-    const t = this.readTrust(), mine = { ...(t.trusted[id] || {}) };
-    for (const e of m.entries) if (e.tier === 3 && keys.includes(`${e.kind} ${e.name}`)) mine[`${e.kind} ${e.name}`] = e.hash;
-    // a confirmation of an entry the plugin no longer has goes
-    for (const k of Object.keys(mine)) if (!m.entries.some((e) => `${e.kind} ${e.name}` === k)) delete mine[k];
-    t.trusted[id] = mine;
-    this.writeTrust(t);
+    this.updateTrust((t) => {
+      if (t.agent[id]) throw new Error(`"${id}" was written by an agent: its commands are confirmed in the console, not here.`);
+      const mine = { ...(t.trusted[id] || {}) };
+      for (const e of m.entries) if (e.tier === 3 && keys.includes(`${e.kind} ${e.name}`)) mine[`${e.kind} ${e.name}`] = e.hash;
+      // a confirmation of an entry the plugin no longer has goes
+      for (const k of Object.keys(mine)) if (!m.entries.some((e) => `${e.kind} ${e.name}` === k)) delete mine[k];
+      t.trusted[id] = mine;
+    });
   }
   setSecret(id, server, header, value) {
-    const t = this.readTrust();
-    t.secrets[id] ??= {}; t.secrets[id][server] ??= {};
-    if (value) t.secrets[id][server][header] = String(value).slice(0, 4000); else delete t.secrets[id][server][header];
-    this.writeTrust(t);
+    this.updateTrust((t) => {
+      t.secrets[id] ??= {}; t.secrets[id][server] ??= {};
+      if (value) t.secrets[id][server][header] = String(value).slice(0, 4000); else delete t.secrets[id][server][header];
+    });
   }
   /** A secret setting of a plugin, kept on this computer only (empty removes it). */
   setSecretSetting(id, setting, value) {
-    const t = this.readTrust();
-    t.settings[id] ??= {};
-    if (value) t.settings[id][setting] = String(value).slice(0, 4000); else delete t.settings[id][setting];
-    if (!Object.keys(t.settings[id]).length) delete t.settings[id];
-    this.writeTrust(t);
+    this.updateTrust((t) => {
+      t.settings[id] ??= {};
+      if (value) t.settings[id][setting] = String(value).slice(0, 4000); else delete t.settings[id][setting];
+      if (!Object.keys(t.settings[id]).length) delete t.settings[id];
+    });
   }
   /**
    * The settings a plugin's hooks and extension modules get (HEARTHCADE_SETTINGS, hc.settings): the account's values
@@ -353,37 +503,58 @@ export class LocalPlugins {
   }
   /** Installs a plugin's folder (or one manifest file) here, replacing the one with its id. Nothing is confirmed. */
   install(src, raw) {
-    const m = readManifest(raw, src || this.dir);
-    if (m.error) throw new Error(m.error);
+    let checkDir = src, tmpDir = null;
+    if (src) {
+      if (lstatSync(src).isSymbolicLink()) throw new Error('The plugin folder is a link. Write it as a plain folder.');
+      const fh = folderHash(src);
+      if (fh.error) throw new Error(fh.error);
+    } else {
+      mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+      tmpDir = join(this.dir, `.tmp-${process.pid}-${Date.now().toString(36)}`);
+      mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
+      writeFileSync(join(tmpDir, MANIFEST_FILE), JSON.stringify(raw, null, 2) + '\n');
+      checkDir = tmpDir;
+    }
+    let m;
+    try {
+      m = readManifest(raw, checkDir);
+      if (m.error) throw new Error(m.error);
+    } finally {
+      if (tmpDir && m?.error) rmSync(tmpDir, { recursive: true, force: true });
+    }
     const dest = join(this.dir, m.id);
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     rmSync(dest, { recursive: true, force: true });
-    if (src) cpSync(src, dest, { recursive: true, filter: (p) => !/[\\/](node_modules|\.git)([\\/]|$)/.test(p) });
-    else { mkdirSync(dest, { recursive: true }); writeFileSync(join(dest, MANIFEST_FILE), JSON.stringify(raw, null, 2) + '\n'); }
-    const t = this.readTrust();
-    if (t.agent[m.id]) { delete t.agent[m.id]; this.writeTrust(t); }
+    if (src) {
+      cpSync(src, dest, { recursive: true, dereference: false, filter: (p) => !/[\\/](node_modules|\.git)([\\/]|$)/.test(p) });
+      const copied = folderHash(dest);
+      if (copied.error) { rmSync(dest, { recursive: true, force: true }); throw new Error(copied.error); }
+    } else {
+      renameSync(tmpDir, dest);
+    }
+    this.updateTrust((t) => { if (t.agent[m.id]) delete t.agent[m.id]; });
     return this.read(m.id);
   }
   /**
    * An agent's draft the creator confirmed in the console: copied here when it still has the hash they saw, and marked
    * as confirmed there (the console's word is what runs it, never this computer's trust file). Returns the plugin.
    */
-  installDraft(cwd, id, hash) {
-    const d = readDraft(cwd, id);
+  installDraft(cwd, id, hash, from = null) {
+    const d = readDraft(cwd, id, from === 'dev' || from === 'draft' ? { from } : {});
     if (d.error) throw new Error(d.error);
     if (d.hash !== hash) throw new Error('The draft changed after it was proposed, so it was not installed. Propose it again.');
     const dest = join(this.dir, id);
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     rmSync(dest, { recursive: true, force: true });
-    cpSync(d.dir, dest, { recursive: true });
+    cpSync(d.dir, dest, { recursive: true, dereference: false });
     if (folderHash(dest).hash !== hash) { rmSync(dest, { recursive: true, force: true }); throw new Error('The copy does not match the draft the creator saw.'); }
-    const t = this.readTrust(); t.agent[id] = true; delete t.trusted[id]; this.writeTrust(t);
+    this.updateTrust((t) => { t.agent[id] = true; delete t.trusted[id]; });
     return this.read(id);
   }
   remove(id) {
     if (!ID.test(String(id)) || !existsSync(join(this.dir, id))) return false;
     rmSync(join(this.dir, id), { recursive: true, force: true });
-    const t = this.readTrust(); delete t.trusted[id]; delete t.secrets[id]; delete t.settings[id]; delete t.agent[id]; this.writeTrust(t);
+    this.updateTrust((t) => { delete t.trusted[id]; delete t.secrets[id]; delete t.settings[id]; delete t.agent[id]; });
     return true;
   }
 
@@ -393,7 +564,7 @@ export class LocalPlugins {
    * `off`: "<plugin> <kind> <name>" switched off for this agent on the page. A remote server whose headers have no value
    * set here is left out (its values are only ever kept on this computer).
    */
-  mcpServers({ off = [], remote = [], caps = {}, folder = '', hasTools = null, settings = null } = {}) {
+  mcpServers({ off = [], remote = [], caps = {}, folder = '', hasTools = null, settings = null, limit = 16 } = {}) {
     const out = [], t = this.readTrust(), skip = new Set(off);
     const withSettings = (id, env) => (settings ? [...env.filter((x) => x.name !== 'HEARTHCADE_SETTINGS'), { name: 'HEARTHCADE_SETTINGS', value: JSON.stringify(settings(id)) }] : env);
     const header = (plugin, name, hs) => { const v = t.secrets[plugin]?.[name] || {}; const got = hs.map((h) => ({ name: h, value: v[h] })); return got.every((h) => typeof h.value === 'string' && h.value) ? got : null; };
@@ -424,14 +595,14 @@ export class LocalPlugins {
       let url = null; try { const u = new URL(String(r.url)); if (u.protocol === 'https:' && !u.username && !u.password) url = u.href; } catch { /* not one */ }
       if (url) pushRemote(r.plugin, { name: r.name, url, type: r.type, headers: strings(r.headers).filter((h) => /^[A-Za-z0-9-]{1,80}$/.test(h)) });
     }
-    return out.slice(0, 16);
+    return Number.isFinite(limit) ? out.slice(0, limit) : out;
   }
   /** One plugin tool server as a view calls it (views.mjs): as agents get it, with its folder for a command. */
-  viewServer(plugin, server, { off = [], remote = [] } = {}) {
+  viewServer(plugin, server, { off = [], remote = [], settings = null, folder = '' } = {}) {
     const name = prefixed(plugin, server);
-    const s = this.mcpServers({ off, remote, caps: { mcpCapabilities: { http: true } } }).find((x) => x.name === name);
+    const s = this.mcpServers({ off, remote, caps: { mcpCapabilities: { http: true, sse: true } }, folder, settings, limit: Infinity }).find((x) => x.name === name);
     if (!s || s.url) return s || null;
-    const e = this.all().find((m) => m.id === plugin)?.entries.find((x) => x.kind === 'mcpServers' && x.name === server);
+    const e = this.all().find((m) => m.id === plugin)?.entries.find((x) => (x.kind === 'mcpServers' || x.kind === 'extensions') && x.name === server);
     return { ...s, cwd: e?.run?.cwd };
   }
   /** Confirmed extension modules not switched off: what extensions.mjs starts. */
@@ -467,7 +638,7 @@ function ask(q) {
     process.stdin.setEncoding('utf8'); process.stdin.on('data', on); process.stdin.once('end', end); process.stdin.resume();
   });
 }
-const showRun = (e) => (e.kind === 'extensions' ? ['node', e.module] : e.kind === 'ui' ? ['page', e.fileRel, ...(e.reads || []).map((k) => `reads:${k}`)] : [e.run.command, ...e.run.args]).map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ');
+const showRun = (e) => (e.kind === 'extensions' ? ['node', e.module] : e.kind === 'ui' ? ['page', e.fileRel, ...(e.reads || []).map((k) => `reads:${k}`), ...(e.connect || []).map((o) => `connect:${o}`)] : [e.run.command, ...e.run.args]).map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ');
 
 /** Asks about each unconfirmed entry of a plugin, one at a time; confirms those answered "y". */
 async function confirmEntries(lp, m, say) {
@@ -479,9 +650,10 @@ async function confirmEntries(lp, m, say) {
     say('');
     say(`  ${e.kind === 'mcpServers' ? 'Tool server' : e.kind === 'agents' ? 'Agent' : e.kind === 'extensions' ? 'Extension module (runs in the bridge, can listen to the team\'s events, add tools, commands and views)' : e.kind === 'ui' ? 'Page (shown in an isolated pane of the workbench)' : `Hook (on ${e.on})`} "${e.name}"`);
     if (e.kind === 'ui' && e.reads?.length) say(`    reads    ${e.reads.map((k) => READ_TEXT[k]).join('; ')}. Once the page has it, it can leave this computer.`);
+    if (e.kind === 'ui' && e.connect?.length) say(`    connect  ${e.connect.join(', ')}`);
     say(`    runs     ${showRun(e)}`);
     say(`    in       ${e.run.cwd}`);
-    if (e.run.env.length) say(`    with     ${e.run.env.map((x) => x.name + '=…').join(' ')}`);
+    if (e.run.env.length) say(`    with     ${e.run.env.map((x) => `${x.name}=${/[\s\u0000-\u001f]/.test(x.value) ? JSON.stringify(x.value) : x.value}`).join(' ')}`);
     const a = (await ask('    Allow it? [y/N] ')).toLowerCase();
     if (a === 'y' || a === 'yes') yes.push(`${e.kind} ${e.name}`);
   }
@@ -568,7 +740,12 @@ export async function pluginCli(argv, { say = console.log, home, fetchImpl = fet
 
 // ----- check hooks (phase 4) --------------------------------------------------------------------------------------------
 export const CHECK_OUTPUT_MAX = 2000;
-const winLine = (command, args) => [command, ...args].map((a) => (/[\s"&|<>^()]/.test(a) ? `"${String(a).replace(/"/g, '""')}"` : a)).join(' ');
+/** Spawns a command without a shell on POSIX or for direct .exe/node on Windows; .cmd/.bat uses winCommandLine. */
+export function spawnCommand(command, args, opts, { platform = process.platform, spawn = nodeSpawn } = {}) {
+  const win = platform === 'win32';
+  if (!win || isDirectWinExe(command)) return spawn(command, args, { ...opts, windowsHide: true });
+  return spawn(winCommandLine(command, args), [], { ...opts, shell: true, windowsHide: true });
+}
 /**
  * Runs the confirmed check hooks of an event, one after the other, each with the event as JSON on its standard input.
  * A check reports and nothing else: exit code 0 passed, anything else (or no exit within its time) did not, with at
@@ -651,14 +828,13 @@ function runCheck(h, event, payload, o) {
       done({ plugin: h.plugin, pluginName: h.pluginName, name: h.name, event, ok, output, ms: Date.now() - began, finished });
     };
     try {
-      p = win ? spawn(winLine(h.run.command, h.run.args), [], { cwd: h.run.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], shell: true, windowsHide: true })
-        : spawn(h.run.command, h.run.args, { cwd: h.run.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      p = spawnCommand(h.run.command, h.run.args, { cwd: h.run.cwd, env, stdio: ['pipe', 'pipe', 'pipe'] }, { platform: o.platform || process.platform, spawn });
     } catch (e) { finish(false, `It could not start: ${e?.message || e}`); return; }
     const take = (d) => { if (text.length < max * 2) text += String(d); };
     p.stdout?.on('data', take); p.stderr?.on('data', take);
     p.stdin?.on('error', () => {});
     try { p.stdin?.end(JSON.stringify({ event, ...payload })); } catch { /* it does not read it */ }
-    timer = setTimeout(() => { try { p.kill(); } catch { /* gone */ } finish(false, `It did not finish within ${ms / 1000} s.`); }, ms);
+    timer = setTimeout(() => { killProcessTree(p, o.platform || process.platform, spawn); finish(false, `It did not finish within ${ms / 1000} s.`); }, ms);
     p.on('error', (e) => finish(false, e?.code === 'ENOENT' ? `Command not found: ${h.run.command}` : `It could not start: ${e?.message || e}`));
     p.on('close', (code) => { finished = code !== null; finish(code === 0, code === 0 ? '' : `Exit code ${code}.`); });
   });
@@ -703,15 +879,20 @@ export function folderHash(dir) {
 }
 
 /** A draft in a game folder: its manifest, the whole folder's hash and files, and the entries that would run here. */
-export function readDraft(cwd, id) {
+export function readDraft(cwd, id, o = {}) {
   if (typeof id !== 'string' || !DRAFT_ID.test(id)) return { error: 'Name the draft by its plugin id: lower-case letters, digits and "-", 2 to 40 characters.' };
-  // a plugin in development (.hearthcade/plugins/<id>/) or a draft (.hearthcade/plugin-drafts/<id>/): the same check
-  const base = existsSync(join(cwd, DEV_DIR, id)) && resolve(cwd, DEV_DIR) !== resolve(pluginsDir()) ? DEV_DIR : DRAFTS;
-  const DR = base.replace(/\\/g, '/');
+  const hasDev = resolve(cwd, DEV_DIR) !== resolve(pluginsDir()) && existsSync(join(cwd, DEV_DIR, id));
+  const hasDraft = existsSync(join(cwd, DRAFTS, id));
+  let base;
+  if (o.from === 'dev') base = DEV_DIR;
+  else if (o.from === 'draft') base = DRAFTS;
+  else if (hasDev && hasDraft) return { error: `Both ${DEV_DIR.replace(/\\/g, '/')}/${id}/ and ${DRAFTS.replace(/\\/g, '/')}/${id}/ exist. Remove one so there is no ambiguity about which plugin is proposed.` };
+  else base = hasDev ? DEV_DIR : DRAFTS;
+  const DR = base.replace(/\\/g, '/'), from = base === DEV_DIR ? 'dev' : 'draft';
   const root = join(cwd, base), dir = join(root, id);
   let real;
   try { if (lstatSync(dir).isSymbolicLink()) return { error: `${DR}/${id} is a link. Write the draft as a plain folder.` }; real = realpathSync(dir); }
-  catch { return { error: `There is no plugin at ${DEV_DIR.replace(/\\/g, '/')}/${id}/ or ${DRAFTS.replace(/\\/g, '/')}/${id}/. Write the plugin there first, with its manifest in hearthcade-plugin.json.` }; }
+  catch { return { error: o.from ? `There is no plugin at ${DR}/${id}/. Write the plugin there first, with its manifest in hearthcade-plugin.json.` : `There is no plugin at ${DEV_DIR.replace(/\\/g, '/')}/${id}/ or ${DRAFTS.replace(/\\/g, '/')}/${id}/. Write the plugin there first, with its manifest in hearthcade-plugin.json.` }; }
   let realRoot; try { realRoot = realpathSync(root); } catch { realRoot = root; }
   if (relative(realRoot, real).split(sep).includes('..') || !statSync(real).isDirectory()) return { error: `The draft must be a folder inside ${DR}/.` };
   const f = join(real, 'hearthcade-plugin.json');
@@ -723,7 +904,16 @@ export function readDraft(cwd, id) {
   const fh = folderHash(real);
   if (fh.error) return { error: fh.error };
   const local = readManifest(manifest, real);
-  return { dir: real, at: `${DR}/${id}`, manifest, hash: fh.hash, files: fh.files, commands: local.error ? [] : local.entries.filter((e) => e.tier === 3).map((e) => ({ entry: `${e.kind} ${e.name}`, ...(e.kind === 'extensions' ? { command: 'node', args: [e.moduleRel] } : { command: e.run.command, args: e.run.args }) })), localError: local.error || null };
+  return {
+    dir: real, from, at: `${DR}/${id}`, manifest, hash: fh.hash, files: fh.files,
+    commands: local.error ? [] : local.entries.filter((e) => e.tier === 3).map((e) => ({
+      entry: `${e.kind} ${e.name}`,
+      ...(e.kind === 'extensions' ? { command: 'node', args: [e.moduleRel] }
+        : e.kind === 'ui' ? { command: 'page', args: [e.fileRel, ...(e.reads || []).map((k) => `reads:${k}`), ...(e.connect || []).map((c) => `connect:${c}`)] }
+        : { command: e.run.command, args: e.run.args, ...(e.run.env.length ? { env: e.run.env } : {}) }),
+    })),
+    localError: local.error || null,
+  };
 }
 
 /**
@@ -953,7 +1143,7 @@ settings (up to 20) · shows in: nothing on the page; each setting's "default" i
    { "id": "prefix", "type": "text", "title": {…}, "default": "" },
    { "id": "token", "type": "text", "secret": true, "title": {…} }]
   type: "toggle" (true/false), "select" (one of up to 20 options), "number" (min, max) or "text" (up to 200 characters, one line). A default that does not fit is replaced by the type's own (false, min or 0, the first option, ""). Hooks and tool servers get the values as JSON in HEARTHCADE_SETTINGS; extension modules in hc.settings (read only; a change starts the module again). A secret one (type "text" only) is never sent to the account or the page: the creator sets it on each computer with "hearthcade-acp plugin setting <plugin> <id>", and only that computer's hooks, tool servers and modules get it. Settings run nothing and need no permission.
-features (up to 8, the platform's own plugins only) · shows in: the whole workbench: a part of it the official plugin switches ("team", "plan", "mcp", "preview", "files", "games"), with its panels, its agents' tools and its logic in the hub; the right rail's sections belong to these features. Left out of any other plugin.
+features (up to 8, the platform's own plugins only) · shows in: the whole workbench: a part of it the official plugin switches ("team", "plan", "mcp", "preview", "files", "games", "panel"), with its panels, its agents' tools and its logic in the hub; the right rail's sections belong to these features. Left out of any other plugin.
 extensions (up to 2, permission "extensions:local") · shows in: Plugins, the plugin's detail (running, starting or failed); what it adds shows where those things do (agents' tools, the / menu, its views).
   { "id": "main", "module": "./extension.mjs" }   (a JavaScript ES module of the plugin's folder, a "./" path with forward slashes, .mjs or .js)
   The bridge runs it on the creator's computer, after confirmation, in a process of its own (never the bridge's), with that computer's Node.js 22 or later, and starts it again when it stops (at most 3 times, then it shows as failed). The module exports a function the bridge calls once with hc:

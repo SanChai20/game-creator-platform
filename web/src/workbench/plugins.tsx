@@ -12,8 +12,8 @@ import { Badge, Button, Code, Icon, Notice, RowMenu, SearchInput, Segmented, Swi
 import { onTheme, setTheme as setDayNight, theme as dayNight } from '../ui/theme';
 import { ThemeSwitch } from '../prefs-ui';
 import BRIDGE_PKG from '../../../acp-bridge/package.json';
-import { useWorkbench, pluginView, onViewPush, setAccountTheme, answerBundle, type LibraryPending, setDevMode, devModeIn, placeOf, usePanelLayout, promotePlugin, decideProposal, switchPlugin, uninstallPlugin, type PluginProposal, usePluginContributions, usePlugins, type BridgeState, type ExtensionInfo, type Plugin } from './store';
-import { cleanCard, isOn, templateEntry, txt as txtOf, type Card as PluginCardData, type Contributions, type Permission, type Txt } from '../../../src/acp-plugin-core';
+import { useWorkbench, pluginView, onViewPush, setAccountTheme, answerBundle, type LibraryPending, setDevMode, devModeIn, placeOf, usePanelLayout, useFeature, promotePlugin, decideProposal, switchPlugin, uninstallPlugin, type PluginProposal, usePluginContributions, usePlugins, type BridgeState, type ExtensionInfo, type Plugin } from './store';
+import { cleanCard, HEX, isOn, templateEntry, txt as txtOf, type Card as PluginCardData, type Contributions, type Permission, type Txt } from '../../../src/acp-plugin-core';
 import { FileOpen } from './files';
 import { PluginFrame } from './plugin-frame';
 import type { ToolCall } from './store';
@@ -47,7 +47,7 @@ export const PERMISSION_TEXT = (): Record<Permission, string> => ({
   cards: t('Shows cards of its own in the conversation', '会在对话里显示自己的卡片'),
   views: t('Shows views of its own on the workbench\'s panels', '会在工作台面板上显示自己的视图'),
   'extensions:local': t('Runs a JavaScript module of its own on your computer, which can listen to the team\'s events and add tools, commands and views (install it there)', '会在你的电脑上运行它自己的 JavaScript 模块，可监听团队事件并添加工具、命令和视图（需在那台电脑上安装）'),
-  ui: t('Shows pages of its own, in an isolated pane with no network and no access to your account (confirm them on your computer)', '会显示它自己的页面，运行在隔离窗格里，不能联网，也碰不到你的账户（需在你的电脑上确认）'),
+  ui: t('Shows pages of its own, in an isolated pane with no access to your account; reaches only addresses listed below and confirmed on your computer', '会显示它自己的页面，运行在隔离窗格里，碰不到你的账户；只能访问下方列出并在你电脑上确认过的地址'),
   'ui:team': t('Lets its pages read the plan and the team\'s tasks', '会让它的页面读取计划和团队任务'),
   'ui:transcript': t('Lets its pages read the conversation: everything you and the agents said in it', '会让它的页面读取对话：你和智能体说过的所有内容'),
   'ui:files': t('Lets its pages read the files of the workspace (not hidden files such as .env)', '会让它的页面读取工作区里的文件（不含 .env 这类隐藏文件）'),
@@ -82,13 +82,14 @@ const KIND_TEXT = (): Record<string, string> => ({
   commands: t('Slash commands', '斜杠命令'), briefing: t('Briefing', '简报附加说明'), mcpServers: t('Tools (MCP)', '工具（MCP）'), agents: t('Agents', '智能体'), hooks: t('Hooks', '钩子'), cards: t('Cards', '卡片'), themes: t('Themes', '主题'), views: t('Views', '视图'), extensions: t('Extensions', '扩展模块'), ui: t('Pages', '页面'),
   layout: t('Layout', '布局'), menuBar: t('Menu bar entries', '菜单栏条目'), settings: t('Settings', '设置'), features: t('Workbench features', '工作台功能'),
 });
-const FEATURE_TEXT = (): Record<string, [string, string]> => ({
+export const FEATURE_TEXT = (): Record<string, [string, string]> => ({
   games: [t('HearthCade game tools', 'HearthCade 游戏工具'), t('The hearthcade tool server agents get, what they are told about it, and the game examples on a new session. Off, agents here work without HearthCade\'s tools.', '智能体拿到的 hearthcade 工具服务器、告诉它们的相关说明，以及新会话里的游戏示例。关闭后，这里的智能体不使用 HearthCade 的工具。')],
   files: [t('Files in the agent\'s workspace', '智能体工作区里的文件'), t('Pictures under messages, opening the files and links agents name, and browsing the workspace from Environment. Off, paths show as plain text and the agent\'s computer serves no files to the page.', '消息下的图片、打开智能体提到的文件和链接，以及从「环境」浏览工作区。关闭后，路径显示为纯文本，智能体的电脑也不再向页面提供文件。')],
   preview: [t('Game preview', '游戏预览'), t('The Preview button above the conversation and the game preview pane.', '对话上方的「预览」按钮和游戏预览窗格。')],
   mcp: [t('MCP servers', 'MCP 服务器'), t('The MCP button at the bottom left, the server list and editor, and the servers agents get from it.', '左下角的 MCP 按钮、服务器列表和编辑器，以及智能体从中拿到的服务器。')],
   plan: [t('The agent\'s plan', '智能体的计划'), t('The Plan section in the side panel and the plan bar above the conversation.', '侧边面板里的「计划」区块和对话上方的计划条。')],
   team: [t('Teams: lead and members', '团队：主导与成员'), t('One agent leads, the others are members: tasks, consults, the studio board, recruiting, team templates and the team panels. Off, the agents here are flat and each is used on its own.', '一个智能体主导，其余是成员：任务、讨论、工作室看板、招募、团队模板和团队面板。关闭后，这里的智能体平铺，各自独立使用。')],
+  panel: [t('Right side panel', '右侧边栏面板'), t('The right side panel next to the conversation: this session\'s plan, team, Environment and views added by plugins. Off, its toggle and resizer are hidden and the workbench stays focused on the agent list and conversation.', '对话右侧的边栏面板：包含本会话的计划、团队、环境以及插件添加的视图。关闭后将隐藏其开关与分隔条，工作台仅保留智能体列表与对话。')],
 });
 
 /** The entries of a plugin as rows: their switch key ("roles pixel-artist"), kind and label. */
@@ -394,6 +395,7 @@ function PluginDetail({ p, place, folder, b, busy, onBack, onToggle, onFolder }:
   const [tab, setTab] = useState<'features' | 'permissions'>('features'), [del, setDel] = useState(false), [removing, setRemoving] = useState(false);
   const rows = rowsOf(p), kinds = [...new Set(rows.map((r) => r.kind))], where = WHERE();
   const here = isOn(switches, p.id, null, place), acct = isOn(switches, p.id, null, null);
+  const panelOn = useFeature(place, 'panel');
   // this folder's own switch, if it has one (null: it follows the account)
   const folderSet = place ? (switches.find((x) => x.plugin === p.id && x.entry === null && x.place === place && !x.member)?.on ?? null) : null;
   const host = b?.info.host || t('this computer', '这台电脑');
@@ -462,7 +464,7 @@ function PluginDetail({ p, place, folder, b, busy, onBack, onToggle, onFolder }:
                 <div className="wb-plg-feat-h">
                   <span className="grow">{KIND_TEXT()[k]} <span className="tnum">{list.length}</span></span>
                   {at && <span className="wb-plg-where clip" title={at}>{t('Shows in: {where}', '出现在：{where}', { where: at })}</span>}
-                  {go && here && <button type="button" className="linkish fs-xs" onClick={() => goTo(go)}>{t('Go there', '前往')}</button>}
+                  {go && here && (go !== 'env' || panelOn) && <button type="button" className="linkish fs-xs" onClick={() => goTo(go)}>{t('Go there', '前往')}</button>}
                 </div>
                 {k === 'hooks' && b && !atLeast(b.info.version, '2.18.0') && p.pending.some((x) => x.kind === 'hooks' && x.hook && x.hook !== 'check') && <p className="wb-mcp-warn fs-xs">{t('Gate and context hooks need the bridge 2.18.0 or later on {host}: until it is updated they do not run, and nothing is stopped or added.', '关卡和上下文钩子需要 {host} 上的桥接程序 2.18.0 或更高版本：更新之前它们不会运行，不会拦下也不会补充任何内容。', { host })}</p>}
                 {k === 'extensions' && b && !atLeast(b.info.version, '2.19.0') && <p className="wb-mcp-warn fs-xs">{t('Extension modules need the bridge 2.19.0 or later on {host}.', '扩展模块需要 {host} 上的桥接程序 2.19.0 或更高版本。', { host })}</p>}
@@ -471,7 +473,7 @@ function PluginDetail({ p, place, folder, b, busy, onBack, onToggle, onFolder }:
                   const off = !isOn(switches, p.id, r.entry, place), theme = k === 'themes' ? p.pending.find((x) => x.kind === 'themes' && `themes ${x.name}` === r.entry) : undefined;
                   return (
                     <div key={r.entry} className={`wb-plg-li${off ? ' off' : ''}`} title={r.detail || undefined}>
-                      {theme?.colors && <span className="wb-plg-dot" style={{ background: theme.colors.accent || theme.colors.nightAccent }} aria-hidden="true" />}
+                      {theme?.colors && (() => { const dot = theme.colors.accent || theme.colors.nightAccent; return dot && HEX.test(dot) ? <span className="wb-plg-dot" style={{ background: dot }} aria-hidden="true" /> : null; })()}
                       <span className="clip wb-plg-li-l">{r.label}</span>
                       {r.detail && k !== 'themes' && <span className="clip wb-plg-li-d">{r.detail}</span>}
                       {r.tier === 3 && b && <span className={`wb-plg-li-s ${confirmed(r.entry) ? 'good' : 'wb-mcp-warn'}`}>{confirmed(r.entry) ? t('Confirmed', '已确认') : t('Not confirmed', '未确认')}</span>}
@@ -626,13 +628,20 @@ export const cardLine = (c: PluginCardData | null) => !c ? '' : c.title || (c.fi
  */
 export function useViewData(b: string | undefined, v: PluginViewDecl, rev = '') {
   const [state, setState] = useState<{ card: PluginCardData | null; error: string; busy: boolean; at: number }>({ card: null, error: '', busy: false, at: 0 });
+  const reqRef = useRef(0);
   const load = (force = false) => {
     if (!b) return;
+    const req = ++reqRef.current;
     setState((x) => ({ ...x, busy: true }));
-    pluginView(b, v.plugin, v.id, force).then((raw) => setState({ card: cleanCard(raw), error: '', busy: false, at: Date.now() }))
-      .catch((e: Error) => setState((x) => ({ ...x, error: e.message, busy: false })));
+    pluginView(b, v.plugin, v.id, force)
+      .then((raw) => { if (reqRef.current === req) setState({ card: cleanCard(raw), error: '', busy: false, at: Date.now() }); })
+      .catch((e: Error) => { if (reqRef.current === req) setState((x) => ({ ...x, error: e.message, busy: false })); });
   };
-  useEffect(() => { load(); }, [b, v.key]);
+  useEffect(() => {
+    setState({ card: null, error: '', busy: !!b, at: 0 });
+    load();
+    return () => { reqRef.current++; };
+  }, [b, v.key]);
   useEffect(() => { if (v.refresh === 'task' && rev) load(); }, [rev]);
   // an extension's view is fetched again each time it redraws it (hc.setView)
   useEffect(() => (v.extension && b ? onViewPush((k) => { if (k === `${b}|${v.plugin}.${v.id}`) load(); }) : undefined), [b, v.key, v.extension]);
@@ -659,7 +668,7 @@ function RailView({ b, v, rev, onAction, context }: { b?: string; v: PluginViewD
   if (v.ui) return (
     <section className="wb-panel wb-plg-view" data-plugin-slot="rail">
       <h3><span className="grow clip">{name}</span><span className="wb-tag">{v.pluginName}</span></h3>
-      {b ? <div className="wb-plg-frame-box" style={{ height: v.height || 240 }}><PluginFrame b={b} v={v} context={context} /></div> : null}
+      {b ? <div className="wb-plg-frame-box" style={{ height: v.height || 240 }}><PluginFrame key={`${b}|${v.key}`} b={b} v={v} context={context} /></div> : null}
     </section>
   );
   return <RailCard b={b} v={v} rev={rev} onAction={onAction} />;
@@ -716,7 +725,7 @@ export function SideViewLinks({ place, onOpen }: { place: string | null; onOpen:
 }
 /** A plugin's panel at the side (the drawer): the whole card, or the plugin's own page filling it. */
 export function SideViewBody({ b, v, rev, onAction, onClose, context }: { b?: string; v: PluginViewDecl; rev: string; onAction?: (text: string) => void; onClose?: () => void; context?: FrameContext }) {
-  if (v.ui) return b ? <div className="wb-plg-frame-box is-fill"><PluginFrame b={b} v={v} onClose={onClose} context={context} /></div> : null;
+  if (v.ui) return b ? <div className="wb-plg-frame-box is-fill"><PluginFrame key={`${b}|${v.key}`} b={b} v={v} onClose={onClose} context={context} /></div> : null;
   return <SideCard b={b} v={v} rev={rev} onAction={onAction} />;
 }
 function SideCard({ b, v, rev, onAction }: { b?: string; v: PluginViewDecl; rev: string; onAction?: (text: string) => void }) {
@@ -747,6 +756,8 @@ export function BottomViews({ b, place, rev, onAction, context }: { b?: string; 
   const [st, setSt] = useState<BottomState>(readBottom);
   const save = (x: BottomState) => { const n = { ...st, ...x }; setSt(n); try { localStorage.setItem(BOTTOM_KEY, JSON.stringify(n)); } catch { /* private mode */ } };
   const [drag, setDrag] = useState<number | null>(null);
+  const dragCleanup = useRef<(() => void) | null>(null);
+  useEffect(() => () => dragCleanup.current?.(), []);
   if (!list.length) return null;
   const cur = list.find((v) => v.key === st.tab) || list[0], name = viewTitle(cur);
   const folded = st.folded ?? lay.bottom?.collapsed ?? false;
@@ -754,11 +765,14 @@ export function BottomViews({ b, place, rev, onAction, context }: { b?: string; 
   const h = Math.min(max, Math.max(80, drag ?? st.h ?? cur.height ?? lay.bottom?.height ?? 200));
   const grip = (e: ReactPointerEvent<HTMLDivElement>) => {
     e.preventDefault();
+    dragCleanup.current?.();
     const y0 = e.clientY, h0 = h; let last = h0;
     const move = (m: PointerEvent) => { last = Math.min(max, Math.max(80, h0 + (y0 - m.clientY))); setDrag(last); };
-    const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); document.body.classList.remove('wb-resizing-y'); setDrag(null); save({ h: last }); };
+    const cleanup = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); document.body.classList.remove('wb-resizing-y'); dragCleanup.current = null; };
+    const up = () => { cleanup(); setDrag(null); save({ h: last }); };
+    dragCleanup.current = cleanup;
     document.body.classList.add('wb-resizing-y');
-    addEventListener('pointermove', move); addEventListener('pointerup', up);
+    addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
   };
   return (
     <section className="surface-sub wb-plg-bottom" data-plugin-slot="bottom" aria-label={name}>
@@ -774,7 +788,7 @@ export function BottomViews({ b, place, rev, onAction, context }: { b?: string; 
         </button>
       </div>
       {!folded && <div className={`wb-plg-bottom-b${cur.ui ? ' is-frame' : ''}`} style={{ height: h }}>
-        {cur.ui ? (b ? <PluginFrame key={cur.key} b={b} v={cur} context={context} /> : null) : <BottomCard key={cur.key} b={b} v={cur} rev={rev} onAction={onAction} />}
+        {cur.ui ? (b ? <PluginFrame key={`${b}|${cur.key}`} b={b} v={cur} context={context} /> : null) : <BottomCard key={cur.key} b={b} v={cur} rev={rev} onAction={onAction} />}
       </div>}
     </section>
   );
@@ -849,7 +863,7 @@ export function usePluginTheme(place: string | null): { className: string; style
   const th = cur ? themes.find((x) => `${x.plugin} ${x.id}` === cur) : undefined;
   if (!th) return { className: '', style: {} };
   const c = th.colors, cls: string[] = [], st: Record<string, string> = {};
-  const put = (tok: string, name: string, rgb?: boolean) => { if (!c[tok]) return; cls.push('pt-' + name); st['--pt-' + name] = c[tok]; if (rgb) st['--pt-' + name + '-rgb'] = rgbOf(c[tok]); };
+  const put = (tok: string, name: string, rgb?: boolean) => { const val = c[tok]; if (!val || !HEX.test(val)) return; cls.push('pt-' + name); st['--pt-' + name] = val; if (rgb) st['--pt-' + name + '-rgb'] = rgbOf(val); };
   put('accent', 'accent', true); put('canvas', 'canvas'); put('side', 'side');
   put('nightAccent', 'accent-n', true); put('nightCanvas', 'canvas-n'); put('nightSide', 'side-n');
   // the panels' surfaces and text (design 14.3): the checker kept text only with its surface, at a contrast of 4.5
@@ -885,8 +899,9 @@ export function ThemeMenu({ place }: { place: string | null }) {
       const all = [...(list.current?.querySelectorAll('button') || [])] as HTMLButtonElement[], i = all.indexOf(document.activeElement as HTMLButtonElement);
       e.preventDefault(); all[(i + (e.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length]?.focus();
     };
-    document.addEventListener('mousedown', away); document.addEventListener('touchstart', away); addEventListener('keydown', key); addEventListener('resize', () => setPos(null), { once: true });
-    return () => { document.removeEventListener('mousedown', away); document.removeEventListener('touchstart', away); removeEventListener('keydown', key); };
+    const onResize = () => setPos(null);
+    document.addEventListener('mousedown', away); document.addEventListener('touchstart', away); addEventListener('keydown', key); addEventListener('resize', onResize);
+    return () => { document.removeEventListener('mousedown', away); document.removeEventListener('touchstart', away); removeEventListener('keydown', key); removeEventListener('resize', onResize); };
   }, [pos]);
   if (!themes.length) return <ThemeSwitch />;
   const inUse = themes.find((x) => `${x.plugin} ${x.id}` === cur);
@@ -902,7 +917,7 @@ export function ThemeMenu({ place }: { place: string | null }) {
   return <>
     <button ref={btn} type="button" className="icon-btn wb-tm-btn" aria-haspopup="menu" aria-expanded={!!pos} onClick={() => (pos ? setPos(null) : open())} aria-label={t('Theme', '主题')} title={name ? t('Theme: {name}', '主题：{name}', { name }) : t('Theme', '主题')}>
       <Icon kind={dn === 'night' ? 'moon' : 'sun'} />
-      {inUse && <span className="wb-tm-mark" style={{ background: (dn === 'night' ? inUse.colors.nightAccent : inUse.colors.accent) || inUse.colors.accent || inUse.colors.nightAccent }} aria-hidden="true" />}
+      {inUse && (() => { const dot = (dn === 'night' ? inUse.colors.nightAccent : inUse.colors.accent) || inUse.colors.accent || inUse.colors.nightAccent; return dot && HEX.test(dot) ? <span className="wb-tm-mark" style={{ background: dot }} aria-hidden="true" /> : null; })()}
     </button>
     {pos && createPortal(
       <div ref={list} className="pop row-menu hc-menu-portal wb-tm" role="menu" aria-label={t('Theme', '主题')} style={{ position: 'fixed', ...pos, overflow: 'auto' }}>
@@ -914,7 +929,7 @@ export function ThemeMenu({ place }: { place: string | null }) {
           const mine = themes.filter((x) => x.plugin === g);
           return <div key={g} role="group" aria-label={mine[0].pluginName} className="wb-tm-g">
             <span className="wb-tm-gh">{mine[0].pluginName}</span>
-            {mine.map((x) => item(inUse === x, tx(x.names) || x.name, () => setPluginTheme(`${x.plugin} ${x.id}`), (dn === 'night' ? x.colors.nightAccent : x.colors.accent) || x.colors.accent || x.colors.nightAccent || ''))}
+            {mine.map((x) => { const dot = (dn === 'night' ? x.colors.nightAccent : x.colors.accent) || x.colors.accent || x.colors.nightAccent || ''; return item(inUse === x, tx(x.names) || x.name, () => setPluginTheme(`${x.plugin} ${x.id}`), HEX.test(dot) ? dot : ''); })}
           </div>;
         })}
       </div>, document.fullscreenElement || document.body)}
@@ -990,7 +1005,10 @@ export function ProposalCard({ p, compact = false }: { p: PluginProposal; compac
   const { toast } = useApp();
   const pl = p.plugin, perms = PERMISSION_TEXT(), rows = rowsOf(pl).filter((r) => r.kind !== 'briefing' && r.tier !== 3);
   const [drop, setDrop] = useState<Set<string>>(() => new Set()), [comment, setComment] = useState(''), [busy, setBusy] = useState('');
-  const urls = pl.pending.filter((x) => x.url), runs = pl.pending.filter((x) => x.tier === 3), host = useBridgeHost(p.bridge);
+  const urls = pl.pending.filter((x) => x.url).map((x) => ({ key: `mcp:${x.name}`, label: `${x.name}: ${x.url}` }));
+  const connectUrls = pl.pending.filter((x) => x.kind === 'ui' && x.connect?.length).flatMap((x) => x.connect!.map((u) => ({ key: `ui:${x.name}:${u}`, label: `${x.name} (page): ${u}` })));
+  const allUrls = [...urls, ...connectUrls];
+  const runs = pl.pending.filter((x) => x.tier === 3), host = useBridgeHost(p.bridge);
   const go = async (decision: 'approve' | 'reject') => {
     setBusy(decision);
     try { await decideProposal(p.id, decision, [...drop], comment.trim()); toast(decision === 'approve' ? t('Installed {name}.', '已安装 {name}。', { name: pl.name }) : t('Turned down {name}.', '已拒绝 {name}。', { name: pl.name })); }
@@ -1018,7 +1036,7 @@ export function ProposalCard({ p, compact = false }: { p: PluginProposal; compac
         <span className="eyebrow">{t('It can', '它会')}</span>
         {pl.permissions.length ? <><ul className="wb-plg-perms">{pl.permissions.map((x) => <li key={x}><PermText p={x} /></li>)}</ul><ReadsNote perms={pl.permissions} /></>
           : <p className="dim fs-sm">{t('Nothing beyond adding the choices below. They only act when you pick them.', '只添加下面这些选项，只有在你选用时才起作用。')}</p>}
-        {urls.length > 0 && <ul className="wb-plg-perms mono fs-xs">{urls.map((x) => <li key={x.name}>{x.name}: {x.url}</li>)}</ul>}
+        {allUrls.length > 0 && <ul className="wb-plg-perms mono fs-xs">{allUrls.map((x) => <li key={x.key}>{x.label}</li>)}</ul>}
       </section>
       {pl.contributes.briefing && (
         <section className="stack s">
@@ -1041,10 +1059,15 @@ export function ProposalCard({ p, compact = false }: { p: PluginProposal; compac
         <section className="wb-plg-group">
           <span className="eyebrow">{t('It runs on {host} (read each command)', '它会在 {host} 上运行（请逐条查看命令）', { host: host || t('the agent\'s computer', '智能体所在的电脑') })}</span>
           {runs.map((x) => {
-            const key = `${x.kind} ${x.name}`, line = p.commands.find((c) => c.entry === key)?.line || '';
+            const key = `${x.kind} ${x.name}`, cmd = p.commands.find((c) => c.entry === key), line = cmd?.line || '';
             return (
               <label key={key} className="wb-plg-entry">
-                <div className="wb-plg-entry-main"><span className="fs-sm wb-plg-name">{KIND_TEXT()[x.kind]} · {x.title || x.name}{x.on ? ` · ${x.on}` : ''}</span><code className="wb-plg-cmd">{line || t('(no command found)', '（没有读到命令）')}</code></div>
+                <div className="wb-plg-entry-main">
+                  <span className="fs-sm wb-plg-name">{KIND_TEXT()[x.kind]} · {x.title || x.name}{x.on ? ` · ${x.on}` : ''}</span>
+                  <code className="wb-plg-cmd">{line || t('(no command found)', '（没有读到命令）')}</code>
+                  {cmd?.env?.length ? <code className="wb-plg-cmd">{cmd.env.map((e) => `${e.name}=${e.value}`).join(' ')}</code> : null}
+                  {x.kind === 'ui' && x.connect?.length ? <small className="dim mono">{t('Connect: {urls}', '外联地址：{urls}', { urls: x.connect.join(', ') })}</small> : null}
+                </div>
                 <Switch checked={!drop.has(key)} onChange={(e) => setDrop((d) => { const n = new Set(d); if (e.target.checked) n.delete(key); else n.add(key); return n; })} />
               </label>
             );
@@ -1056,7 +1079,7 @@ export function ProposalCard({ p, compact = false }: { p: PluginProposal; compac
       {p.files.length > 0 && (
         <details className="fs-sm">
           <summary className="dim">{t('Its files ({n})', '它的文件（{n}）', { n: p.files.length })}</summary>
-          <div className="wb-locs">{p.files.map((f) => <FileOpen key={f.path} path={`.hearthcade/plugin-drafts/${pl.id}/${f.path}`} className="wb-chip mono">{f.path}</FileOpen>)}</div>
+          <div className="wb-locs">{p.files.map((f) => <FileOpen key={f.path} path={`${p.at || `.hearthcade/plugin-drafts/${pl.id}`}/${f.path}`} className="wb-chip mono">{f.path}</FileOpen>)}</div>
         </details>
       )}
       <textarea className="input input-sm" rows={2} value={comment} onChange={(e) => setComment(e.target.value)} placeholder={t('A word for the agent (optional)', '给智能体的意见（可选）')} aria-label={t('A word for the agent', '给智能体的意见')} />

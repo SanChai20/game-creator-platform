@@ -57,7 +57,7 @@ export const MAX_CONSULTS_KEPT = 20, MAX_CONSULT_TARGETS = 5, MAX_CLARIFICATIONS
 export const MAX_QUESTION = 4000, MAX_ANSWER = 4000, MAX_OPTIONS = 6, MAX_POINTS = 8;
 /** Tasks a member may have waiting or running at once (`waiting_deps` ones aside: they wait on other tasks or a free
  *  slot, not on the member), and tasks a team keeps (older finished ones are dropped). */
-export const MAX_OPEN_PER_MEMBER = 3, MAX_TASKS_KEPT = 40, MAX_DECISIONS = 30, MAX_OPS_KEPT = 64;
+export const MAX_OPEN_PER_MEMBER = 3, MAX_TASKS_KEPT = 40, MAX_DECISIONS = 30, MAX_INTERVENTIONS = 5, MAX_INTERVENTIONS_PER_MEMBER = 2, MAX_OPS_KEPT = 64;
 /** Tasks one task may depend on, criteria a task lists, contracts and risks the board keeps, and a review's comment. */
 export const MAX_DEPS = 10, MAX_CRITERIA = 12, MAX_CONTRACTS = 20, MAX_RISKS = 20, MAX_COMMENT = 2000;
 export const MAX_CONTRACT_KEY = 60, MAX_CONTRACT_VALUE = 500, MAX_RISK_TEXT = 500;
@@ -68,6 +68,8 @@ export const OFFLINE_GRACE_MS = 90_000;
 export interface Member {
   name: string; role: string; preset: string; scope: string[]; joinedAt: number;
   /** its agent's name when last seen, for when it is away */ agent?: string;
+  /** When this member was last seen leaving/offline (for LEAD_GRACE_MS). */
+  offlineAt?: number;
   /** Changes no file: during a task its bridge turns down every request but read, search, fetch and think (as in a
    *  consult), and any change git sees is reported as outside its folders. Absent: false. */
   readonly?: boolean;
@@ -184,7 +186,7 @@ export interface Team {
    *  a reconnect) or late counts once (Task 1.5). Cleared when the lead changes. */
   lastTurn: { bridge: string; seq: number } | null;
   /** Members whose bridge isolated a stalled/unresponsive execution while keeping a shared human session alive: no new tasks until recovered. */
-  executorBlocked?: Record<string, { reason: string; since: number; taskId?: string }>;
+  executorBlocked?: Record<string, { reason: string; since: number; taskId?: string; bridge?: string }>;
   /** Bounded idempotency log for create operations (op_id -> OpRecord). */
   ops?: Record<string, OpRecord>;
   /** The lead's proposal of members (team_recruit, src/acp-recruit.ts): at most one, kept until the next one. */
@@ -247,8 +249,10 @@ export function cleanScopes(list: unknown): string[] {
 export function cleanLimits(x: Partial<Record<keyof Limits, unknown>> | null | undefined, base: Limits = DEFAULT_LIMITS): Limits {
   const out = { ...base };
   for (const k of Object.keys(LIMIT_RANGE) as (keyof Limits)[]) {
-    const v = Number(x?.[k]);
-    if (x && x[k] !== undefined && Number.isFinite(v)) out[k] = Math.min(LIMIT_RANGE[k][1], Math.max(LIMIT_RANGE[k][0], Math.round(v)));
+    const raw = x?.[k];
+    if (typeof raw !== 'number' && (typeof raw !== 'string' || !raw.trim())) continue;
+    const v = Number(raw);
+    if (Number.isFinite(v)) out[k] = Math.min(LIMIT_RANGE[k][1], Math.max(LIMIT_RANGE[k][0], Math.round(v)));
   }
   return out;
 }
@@ -263,7 +267,7 @@ export function loadTeam(raw: unknown): Team {
   if (typeof r.lead === 'string') t.lead = r.lead;
   if (Number.isFinite(r.epoch)) t.epoch = Number(r.epoch);
   if (Number.isFinite(r.seq)) t.seq = Number(r.seq);
-  if (r.members && typeof r.members === 'object') for (const [k, m] of Object.entries(r.members)) if (m && typeof m === 'object') t.members[k] = { name: cleanLine(m.name, MAX_NAME), role: cleanText(m.role, MAX_ROLE), preset: presetKey(cleanLine(m.preset, 90)), scope: cleanScopes(m.scope), joinedAt: Number(m.joinedAt) || 0, ...(typeof m.agent === 'string' && m.agent ? { agent: cleanLine(m.agent, 60) } : {}), ...(m.readonly === true ? { readonly: true } : {}), ...withPrefs(m.prefs) };
+  if (r.members && typeof r.members === 'object') for (const [k, m] of Object.entries(r.members)) if (m && typeof m === 'object') t.members[k] = { name: cleanLine(m.name, MAX_NAME), role: cleanText(m.role, MAX_ROLE), preset: presetKey(cleanLine(m.preset, 90)), scope: cleanScopes(m.scope), joinedAt: Number(m.joinedAt) || 0, ...(typeof m.agent === 'string' && m.agent ? { agent: cleanLine(m.agent, 60) } : {}), ...(Number.isFinite(m.offlineAt) ? { offlineAt: Number(m.offlineAt) } : {}), ...(m.readonly === true ? { readonly: true } : {}), ...withPrefs(m.prefs) };
   if (Array.isArray(r.order)) t.order = r.order.filter((k) => typeof k === 'string' && t.members[k]);
   for (const k of Object.keys(t.members)) if (!t.order.includes(k)) t.order.push(k);
   if (r.board && typeof r.board === 'object') {
@@ -297,7 +301,7 @@ export function loadTeam(raw: unknown): Team {
     const eb: NonNullable<Team['executorBlocked']> = {};
     for (const [k, v] of Object.entries(r.executorBlocked)) {
       if (v && typeof v === 'object' && typeof v.reason === 'string' && t.members[k]) {
-        eb[k] = { reason: cleanLine(v.reason, 300), since: Number(v.since) || 0, ...(typeof v.taskId === 'string' && v.taskId ? { taskId: cleanLine(v.taskId, 40) } : {}) };
+        eb[k] = { reason: cleanLine(v.reason, 300), since: Number(v.since) || 0, ...(typeof v.taskId === 'string' && v.taskId ? { taskId: cleanLine(v.taskId, 40) } : {}), ...(typeof v.bridge === 'string' && v.bridge ? { bridge: v.bridge.slice(0, 64) } : {}) };
       }
     }
     if (Object.keys(eb).length) t.executorBlocked = eb;
@@ -383,26 +387,69 @@ export function agentPlaceKey(link: unknown, meta: Record<string, unknown> | nul
 }
 
 // ----- who is in the team ---------------------------------------------------------------------------------------------
+/** Promotes `k` to lead and runs complete handoff: epoch bump, task ownership/cancellation, consult/recruit cleanup. */
+function promoteLead(team: Team, live: Live[], k: string, opts: { auto: boolean; reason?: string; decision?: string }, now: number) {
+  const prev = team.lead;
+  team.lead = k;
+  if (prev !== null) team.epoch++;
+  team.leadAuto = opts.auto;
+  team.leadSince = now;
+  team.lastTurn = null;
+  for (const x of team.tasks) if (OPEN.has(x.status)) {
+    if (x.to === k && x.status !== 'in_review') { x.status = 'cancelled'; x.endedAt = now; x.note = opts.reason || 'This agent became the lead.'; }
+    else x.by = k;
+  }
+  advanceDependencies(team, now, live);
+  for (const c of team.consults) if (c.status === 'open') endThread(c, 'cancelled', 'The lead changed.', now);
+  if (team.recruit) {
+    if (team.recruit.status === 'proposed' && (team.recruit.by !== k || team.recruit.epoch !== team.epoch)) {
+      team.recruit.status = 'withdrawn'; team.recruit.endedAt = now; team.recruit.note = 'The lead changed.';
+    } else if (team.recruit.status === 'starting') {
+      for (const row of team.recruit.rows) {
+        if ((row.kind === 'restart' || row.kind === 'remove') && row.key === k && row.state === 'pending') {
+          row.state = 'failed'; row.endedAt = now; row.error = 'This agent became the lead.';
+        }
+      }
+    }
+  }
+  team.rounds = 0; team.consultRounds = 0; team.paused = null; team.pausedRoot = null;
+  if (opts.decision) addDecision(team, { at: now, by: 'creator', kind: 'handoff', text: opts.decision });
+}
+
 /** Adds the agents connected now (in the order they joined) and picks a lead if there is none: the first that can lead. */
 export function join(team: Team, live: Live[], now: number): boolean {
   let changed = false;
   for (const l of [...live].sort((a, b) => a.at - b.at)) {
     if (!team.members[l.key]) { team.members[l.key] = { name: '', role: '', preset: '', scope: [], joinedAt: now }; team.order.push(l.key); changed = true; }
     if (l.agent && team.members[l.key].agent !== l.agent) { team.members[l.key].agent = cleanLine(l.agent, 60); changed = true; }
+    if (team.members[l.key].offlineAt !== undefined) { delete team.members[l.key].offlineAt; changed = true; }
     if (team.offlineSince[l.key]) { delete team.offlineSince[l.key]; changed = true; }
+    if (team.executorBlocked?.[l.key]?.bridge && team.executorBlocked[l.key].bridge !== l.bridge) {
+      delete team.executorBlocked[l.key];
+      if (!Object.keys(team.executorBlocked).length) delete team.executorBlocked;
+      advanceDependencies(team, now, live);
+      changed = true;
+    }
   }
-  for (const k of team.order) if (!live.some((l) => l.key === k) && !team.offlineSince[k] && hasOpenWork(team, k)) { team.offlineSince[k] = now; changed = true; }
+  for (const k of team.order) {
+    if (!live.some((l) => l.key === k)) {
+      if (team.members[k] && team.members[k].offlineAt === undefined) { team.members[k].offlineAt = now; changed = true; }
+      if (!team.offlineSince[k] && hasOpenWork(team, k)) { team.offlineSince[k] = now; changed = true; }
+    }
+  }
   // the first that can lead and has started; else the first that can lead (it may start in a moment)
   const canLead = (k: string, ready: boolean) => live.some((l) => l.key === k && l.team && (!ready || isReady(l)));
   const pick = () => team.order.find((k) => canLead(k, true)) || team.order.find((k) => canLead(k, false));
   if (!team.lead || !team.members[team.lead]) {
     const first = pick();
-    if (first && first !== team.lead) { team.lead = first; team.leadAuto = true; team.leadSince = now; team.lastTurn = null; changed = true; }
-  } else if (team.leadAuto && !canLead(team.lead, true) && now - (team.leadSince || 0) > LEAD_GRACE_MS && !team.tasks.some((x) => OPEN.has(x.status)) && !openTurns(team).length) {
-    // a lead the workbench picked that has not started (or left) for a while gives way to one that is running; one the
-    // creator picked stays theirs to change
-    const next = team.order.find((k) => k !== team.lead && canLead(k, true));
-    if (next) { team.lead = next; team.epoch++; team.leadSince = now; team.rounds = 0; team.lastTurn = null; changed = true; }
+    if (first && first !== team.lead) { promoteLead(team, live, first, { auto: true, reason: 'This agent became the lead.' }, now); changed = true; }
+  } else if (team.leadAuto && !canLead(team.lead, true) && !team.tasks.some((x) => OPEN.has(x.status)) && !openTurns(team).length) {
+    const leadOnline = live.some((l) => l.key === team.lead);
+    const awaySince = leadOnline ? (team.leadSince || 0) : (team.members[team.lead]?.offlineAt ?? now);
+    if (now - awaySince > LEAD_GRACE_MS) {
+      const next = team.order.find((k) => k !== team.lead && canLead(k, true));
+      if (next) { promoteLead(team, live, next, { auto: true, reason: 'This agent took over as lead.' }, now); changed = true; }
+    }
   }
   return changed;
 }
@@ -484,7 +531,7 @@ export function dispatch(
   if (!text) return fail('bad', 'The task is empty. Say what the member should do and what to hand back.');
   const opId = cleanLine(args.op_id ?? args.operation_id, 80);
   const reqCriteria = cleanList(args.required_criteria, MAX_CRITERIA, 300);
-  const criteria = cleanList([...(Array.isArray(args.acceptance_criteria) ? args.acceptance_criteria : args.acceptance_criteria ? [args.acceptance_criteria] : []), ...reqCriteria], MAX_CRITERIA, 300);
+  const criteria = cleanList([...reqCriteria, ...(Array.isArray(args.acceptance_criteria) ? args.acceptance_criteria : args.acceptance_criteria ? [args.acceptance_criteria] : [])], MAX_CRITERIA, 300);
   const rawDeps = cleanList(args.depends_on, MAX_DEPS, 40);
   const ws = args.write_scope === undefined || args.write_scope === null ? { scopes: [] as string[] } : parseScopes(args.write_scope);
   if ('error' in ws) return fail('bad', `write_scope: ${ws.error}`);
@@ -633,7 +680,7 @@ export function lockWarning(team: Team, live: Live[], task: Task): string | null
  *    capacity (`MAX_OPEN_PER_MEMBER = 3`, and only when its executor is not quarantined). Tasks beyond capacity remain
  *    in `waiting_deps` with `waitReason = 'capacity'` and do NOT start their execution countdown until a slot frees up.
  */
-export function advanceDependencies(team: Team, now: number): { ready: Task[]; blocked: Task[] } {
+export function advanceDependencies(team: Team, now: number, live?: Live[]): { ready: Task[]; blocked: Task[] } {
   const ready: Task[] = [], blocked: Task[] = [];
   for (let changed = true; changed;) {
     changed = false;
@@ -664,6 +711,8 @@ export function advanceDependencies(team: Team, now: number): { ready: Task[]; b
         x.deadline = now + team.limits.timeoutMin * 60_000;
         delete x.waitReason;
         if (x.note.startsWith('Waiting for a free slot') || x.note.startsWith('Waiting for member executor')) x.note = '';
+        const isOffline = live ? !live.some((l) => l.key === x.to) : !!team.members[x.to]?.offlineAt;
+        if (isOffline && !team.offlineSince[x.to]) team.offlineSince[x.to] = now;
         ready.push(x);
       } else {
         x.waitReason = 'capacity';
@@ -743,6 +792,8 @@ export function taskUpdate(team: Team, fromKey: string, u: { taskId?: unknown; s
   const r = u.result && typeof u.result === 'object' ? u.result : {};
   const submitted = r.submitted === true;
   const criteria = cleanCriteria(r.criteria);
+  const files = (Array.isArray(r.files) ? r.files : []).map((f: unknown) => cleanLine(f, 300)).filter(Boolean).slice(0, MAX_FILES);
+  const outside = (Array.isArray(r.outside) ? r.outside : []).map((f: unknown) => cleanLine(f, 300)).filter(Boolean).slice(0, MAX_FILES);
   // Check criteria for require_review=false auto-approval:
   // 1) Any criterion explicitly reported met=false routes to in_review.
   // 2) If requiredCriteria was declared by the dispatcher, every required criterion must be explicitly reported met=true.
@@ -762,6 +813,11 @@ export function taskUpdate(team: Team, fromKey: string, u: { taskId?: unknown; s
     const failed = checks.filter((c) => !c.ok).map((c) => `${c.plugin}/${c.name}`);
     if (failed.length) holdReason = `Sent to review because a plugin check did not pass: ${failed.slice(0, 4).join(', ')}.`;
   }
+  // a write outside allowed scope or any file written by a read-only member requires human review
+  if (st === 'done' && submitted && !task.requireReview && !holdReason) {
+    if (outside.length > 0) holdReason = `Sent to review because files outside allowed folders were written: ${outside.slice(0, 4).join(', ')}.`;
+    else if (team.members[fromKey]?.readonly && files.length > 0) holdReason = 'Sent to review because a read-only member changed files.';
+  }
   // a turn that ended without task_submit (or with unmet criteria) is never approved unchecked
   task.status = st === 'done' ? (task.requireReview || !submitted || holdReason ? 'in_review' : 'approved') : st as TaskStatus;
   task.endedAt = now;
@@ -770,8 +826,8 @@ export function taskUpdate(team: Team, fromKey: string, u: { taskId?: unknown; s
   const unattributed = cleanList(r.unattributed, MAX_FILES, 300);
   task.result = {
     summary: cleanText(r.summary, MAX_SUMMARY),
-    files: (Array.isArray(r.files) ? r.files : []).map((f: unknown) => cleanLine(f, 300)).filter(Boolean).slice(0, MAX_FILES),
-    outside: (Array.isArray(r.outside) ? r.outside : []).map((f: unknown) => cleanLine(f, 300)).filter(Boolean).slice(0, MAX_FILES),
+    files,
+    outside,
     stopReason: r.stopReason ? cleanLine(r.stopReason, 40) : null,
     submitted,
     criteria,
@@ -807,7 +863,7 @@ export function cleanMetrics(m: unknown): TaskMetrics | null {
 
 /** A member's check of its work against the task's criteria (task_submit criteria_check). */
 export function cleanCriteria(list: unknown): TaskResult['criteria'] {
-  return (Array.isArray(list) ? list : []).filter((c) => c && typeof c === 'object').map((c: any) => ({ criterion: cleanLine(c.criterion, 200), met: c.met === true, note: cleanLine(c.note, 300) })).filter((c) => c.criterion).slice(0, 12);
+  return (Array.isArray(list) ? list : []).filter((c) => c && typeof c === 'object').map((c: any) => ({ criterion: cleanLine(c.criterion, 300), met: c.met === true, note: cleanLine(c.note, 300) })).filter((c) => c.criterion).slice(0, 12);
 }
 
 /** Stops a task (waiting on others, with its member, or waiting for review): the lead's own, or any from the creator.
@@ -927,6 +983,9 @@ export function nextDeadline(team: Team): number | null {
     off(x.to);
   }
   for (const { turn } of openTurns(team)) { at = Math.min(at, turn.deadline + 1); off(turn.to); }
+  if (team.lead && team.leadAuto && team.members[team.lead]?.offlineAt) {
+    at = Math.min(at, team.members[team.lead].offlineAt! + LEAD_GRACE_MS + 1);
+  }
   at = Math.min(at, recruitDeadline(team) ?? Infinity);
   return Number.isFinite(at) ? at : null;
 }
@@ -1281,18 +1340,11 @@ export function setLead(team: Team, live: Live[], key: unknown, now: number): tr
   if (!l || !l.team) return fail('busy', 'Only a connected agent with an up-to-date bridge can lead.');
   if (!isReady(l)) return fail('busy', `${displayName(team, k, live)} has not started yet. Wait until it is running, then make it the lead.`);
   const from = team.lead;
-  team.lead = k; team.epoch++; team.leadAuto = false; team.lastTurn = null;
-  // tasks the new lead had as a member end (a lead takes no tasks), but work it handed in still waits for review; the
-  // others now report to it
-  for (const x of team.tasks) if (OPEN.has(x.status)) {
-    if (x.to === k && x.status !== 'in_review') { x.status = 'cancelled'; x.endedAt = now; x.note = 'The creator made this agent the lead.'; }
-    else x.by = k;
-  }
-  advanceDependencies(team, now);
-  // consults were the old lead's thinking: they end (what was answered stays to read)
-  for (const c of team.consults) if (c.status === 'open') endThread(c, 'cancelled', 'The lead changed.', now);
-  team.rounds = 0; team.consultRounds = 0; team.paused = null; team.pausedRoot = null;
-  addDecision(team, { at: now, by: 'creator', kind: 'handoff', text: `The creator made ${displayName(team, k, live)} the lead${from ? ` instead of ${displayName(team, from, live)}` : ''}.` });
+  promoteLead(team, live, k, {
+    auto: false,
+    reason: 'The creator made this agent the lead.',
+    decision: `The creator made ${displayName(team, k, live)} the lead${from ? ` instead of ${displayName(team, from, live)}` : ''}.`,
+  }, now);
   return true;
 }
 
@@ -1322,11 +1374,15 @@ export function configure(team: Team, live: Live[], op: Record<string, unknown>,
       if (!team.members[key]) return fail('unknown', 'That agent is not in this team.');
       if (live.some((l) => l.key === key)) return fail('busy', 'Stop the agent first.');
       delete team.members[key]; team.order = team.order.filter((k) => k !== key); delete team.offlineSince[key];
+      if (team.executorBlocked?.[key]) {
+        delete team.executorBlocked[key];
+        if (!Object.keys(team.executorBlocked).length) delete team.executorBlocked;
+      }
       // its open tasks have no one to do them any more (work it handed in still waits for review)
       for (const x of team.tasks) if (x.to === key && OPEN.has(x.status) && x.status !== 'in_review') { x.status = 'failed'; x.endedAt = now; x.note = 'The creator removed this agent from the team.'; }
-      advanceDependencies(team, now);
+      advanceDependencies(team, now, live);
       for (const { thread, turn } of openTurns(team)) if (turn.to === key) { turn.status = 'failed'; turn.endedAt = now; turn.note = 'The creator removed this agent from the team.'; thread.updatedAt = now; }
-      if (team.lead === key) { team.lead = null; team.leadAuto = false; }
+      if (team.lead === key) { team.lead = null; team.leadAuto = false; team.epoch++; }
       return true;
     }
     case 'limits': team.limits = cleanLimits(op.limits as any, team.limits); return true;
@@ -1351,7 +1407,7 @@ export function configure(team: Team, live: Live[], op: Record<string, unknown>,
 }
 
 /** Marks or clears a member's blocked executor state (e.g., when a shared process isolated an unresponsive cancel). */
-export function setExecutorBlocked(team: Team, fromKey: string, info: { reason: string; taskId?: string } | null, now: number): boolean {
+export function setExecutorBlocked(team: Team, fromKey: string, info: { reason: string; taskId?: string; bridge?: string } | null, now: number): boolean {
   if (!team.members[fromKey]) return false;
   if (!info) {
     if (!team.executorBlocked?.[fromKey]) return false;
@@ -1362,10 +1418,11 @@ export function setExecutorBlocked(team: Team, fromKey: string, info: { reason: 
   }
   const reason = cleanLine(info.reason, 300) || 'The agent did not stop after cancel.';
   const taskId = info.taskId ? cleanLine(info.taskId, 40) : undefined;
+  const bridge = info.bridge ? info.bridge.slice(0, 64) : undefined;
   team.executorBlocked ||= {};
   const prev = team.executorBlocked[fromKey];
-  if (prev && prev.reason === reason && prev.taskId === taskId) return false;
-  team.executorBlocked[fromKey] = { reason, since: now, ...(taskId ? { taskId } : {}) };
+  if (prev && prev.reason === reason && prev.taskId === taskId && prev.bridge === bridge) return false;
+  team.executorBlocked[fromKey] = { reason, since: now, ...(taskId ? { taskId } : {}), ...(bridge ? { bridge } : {}) };
   return true;
 }
 
@@ -1420,12 +1477,23 @@ export function reconcileClarifications(
 }
 
 /** The creator stepped in on a member: what changed goes on the board, where the lead reads it. */
-export function intervened(team: Team, live: Live[], fromKey: string, summary: unknown, files: unknown, now: number): Decision | null {
+export function intervened(team: Team, live: Live[], fromKey: string, summary: unknown, files: unknown, now: number, asked?: unknown): Decision | null {
   if (!team.members[fromKey] || fromKey === team.lead) return null;
-  const s = cleanText(summary, 800);
+  const s = cleanText(summary, 280);
   if (!s) return null;
+  const req = cleanLine(asked, 200);
   const f = (Array.isArray(files) ? files : []).map((x) => cleanLine(x, 200)).filter(Boolean).slice(0, 12);
-  const d: Decision = { at: now, by: fromKey, kind: 'intervention', text: `The creator worked with ${displayName(team, fromKey, live)} directly: ${s}${f.length ? ` (files: ${f.join(', ')})` : ''}` };
+  const d: Decision = { at: now, by: fromKey, kind: 'intervention', text: `The creator worked with ${displayName(team, fromKey, live)} directly: ${s}${req ? ` [creator asked: ${req}]` : ''}${f.length ? ` (files: ${f.join(', ')})` : ''}` };
+  while (team.board.decisions.filter((x) => x.kind === 'intervention' && x.by === fromKey).length >= MAX_INTERVENTIONS_PER_MEMBER) {
+    const idx = team.board.decisions.findIndex((x) => x.kind === 'intervention' && x.by === fromKey);
+    if (idx < 0) break;
+    team.board.decisions.splice(idx, 1);
+  }
+  while (team.board.decisions.filter((x) => x.kind === 'intervention').length >= MAX_INTERVENTIONS) {
+    const idx = team.board.decisions.findIndex((x) => x.kind === 'intervention');
+    if (idx < 0) break;
+    team.board.decisions.splice(idx, 1);
+  }
   addDecision(team, d);
   return d;
 }
@@ -1475,7 +1543,7 @@ export function view(place: string, team: Team, live: Live[]): TeamView {
     place, active: isActive(team, live), lead: team.lead, epoch: team.epoch,
     members: keys.map((k) => {
       const l = live.find((x) => x.key === k), m = team.members[k], blk = team.executorBlocked?.[k];
-      return { key: k, name: m.name, agent: agentName(team, k, live), agentId: l?.agentId || k, role: m.role, preset: m.preset, scope: m.scope, readonly: m.readonly === true, ...(m.prefs ? { prefs: m.prefs } : {}), caps: l?.caps || [], online: !!l, bridge: l?.bridge || null, canTeam: !!l?.team, ready: !!l && isReady(l), ...(blk ? { executorBlocked: blk } : {}) };
+      return { key: k, name: m.name, agent: agentName(team, k, live), agentId: l?.agentId || k, role: m.role, preset: m.preset, scope: m.scope, readonly: m.readonly === true, ...(m.prefs ? { prefs: m.prefs } : {}), caps: l?.caps || [], online: !!l, bridge: l?.bridge || null, canTeam: !!l?.team, ready: !!l && isReady(l), ...(blk ? { executorBlocked: { reason: blk.reason, since: blk.since, ...(blk.taskId ? { taskId: blk.taskId } : {}) } } : {}) };
     }),
     board: team.board, tasks: team.tasks, rounds: team.rounds, paused: team.paused, limits: team.limits,
     consults: team.consults, consultRounds: team.consultRounds,

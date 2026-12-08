@@ -3,6 +3,7 @@
 // pipelines are the agent's business. Descriptions say when to call a tool and what comes next.
 import { unzipSync } from 'fflate';
 import { AppError, bad, forbidden, type Env, type User } from '../env';
+import { isGrantRevoked } from '../grant-links';
 import { balanceOf, freeSkillShared, splitSale, splitSkillSale } from '../earnings';
 import { ENGLISH_FIRST, NO_CODE, SKILL_LANGS, setSkillPrice, skillForAgent, skillGate, storeItem, writeSkill } from '../skills';
 import { enqueue, waitForPublishJob } from '../pipeline';
@@ -1064,6 +1065,7 @@ export const TOOLS: Tool[] = [
     inputSchema: obj({ project: PROJECT, branch: BRANCH_ARG }, ['project']),
     run: async (a, c) => {
       const p = await scopedProject(c, a.project), w = await wsTarget(c, p, a.branch, 'write'), t = randomToken(24);
+      if (await isGrantRevoked(c.env, c.grant)) throw new AppError(401, 'This session access has been revoked.', 'grant_revoked');
       // the link ends with the agent's grant (src/grant-links.ts), not only after its 30 minutes
       await c.env.DB.prepare('INSERT INTO uploads (token_hash, project_id, user_id, expires_at, ws, grant_id) VALUES (?, ?, ?, ?, ?, ?)').bind(await sha256(t), p.id, c.user.id, now() + 30 * 60000, w.branch ? w.ws : null, c.grant ?? null).run();
       const base = `${c.origin}/api/upload/${t}`;
@@ -1386,6 +1388,7 @@ The whole set as one page: get_started {topic: "standards"}.`,
       const contents: Record<string, string> = {};
       for (const f of pick) { const o = await readSourceFile(c.env, p, source, f.path); if (o) contents[f.path] = await o.text(); }
       const tk = randomToken(24);
+      if (await isGrantRevoked(c.env, c.grant)) throw new AppError(401, 'This session access has been revoked.', 'grant_revoked');
       await c.env.DB.prepare('INSERT INTO downloads (token_hash, project_id, user_id, version, expires_at, ws, grant_id) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(await sha256(tk), p.id, c.user.id, v ? v.n : null, now() + 30 * 60000, !v && t.branch ? t.ws : null, c.grant ?? null).run();
       const url = `${c.origin}/api/download/${tk}`, base = v ? v.n : (line.base ?? newest);
       const folder = v ? `${p.slug}-v${v.n}` : `${p.slug}-workspace`;

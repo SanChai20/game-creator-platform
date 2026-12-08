@@ -9,6 +9,17 @@ export function grantOfRequest(req: Request): string | null {
   return m ? m[1].slice(0, 200) : null;
 }
 
+/** Authoritative D1 check: true when a grant has been revoked, stopped, unlinked, or is being revoked (prevents KV eventual-consistency races). */
+export async function isGrantRevoked(env: Env, grantId: string | null | undefined): Promise<boolean> {
+  if (!grantId) return false;
+  const bridge = await env.DB.prepare(
+    'SELECT 1 AS hit FROM acp_bridges b LEFT JOIN acp_links l ON l.id = b.link_id WHERE b.grant_id = ? AND (b.stopped_at IS NOT NULL OR b.grant_revoked_at IS NOT NULL OR l.revoked_at IS NOT NULL) LIMIT 1',
+  ).bind(grantId).first<{ hit: number }>();
+  if (bridge?.hit) return true;
+  const issue = await env.DB.prepare("SELECT 1 AS hit FROM acp_grant_issues WHERE grant_id = ? AND state IN ('revoking', 'revoked') LIMIT 1").bind(grantId).first<{ hit: number }>();
+  return !!issue?.hit;
+}
+
 /** Statements that end every upload and download link of a grant. */
 export const dropGrantLinksStmts = (env: Env, grantId: string) => [
   env.DB.prepare('DELETE FROM uploads WHERE grant_id = ?').bind(grantId),

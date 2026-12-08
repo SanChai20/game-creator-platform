@@ -24,6 +24,24 @@ export const MAX_TEXT = 512 * 1024;           // a text file shows this much, th
 export const MAX_ENTRIES = 500;               // a folder lists this many
 const FIND_LIMIT = 20000, FIND_DEPTH = 8;     // a search for a file named without its folder looks at this much
 const SKIP = new Set(['.git', 'node_modules', '.hg', '.svn']);
+const SENSITIVE_NAME = /^(?:id_[^/]+|authorized_keys|known_hosts|credentials(?:\.[^/]+)?|secrets?(?:\.[^/]+)?)$/i;
+const SENSITIVE_EXT = /\.(?:pem|key|p12|pfx|keystore|jks)$/i;
+const SENSITIVE_WORD = /secret|credential|password/i;
+
+/** Whether a workspace-relative path names a hidden segment, trailing-dot segment, or key/secret file. */
+export function isSensitivePath(raw) {
+  const p = String(raw || '').replace(/\\/g, '/').replace(/^\.\/+/, '').trim();
+  if (!p || p.length > 400 || p.startsWith('/') || /^[a-z]:/i.test(p) || /[\u0000-\u001f]/.test(p)) return true;
+  const parts = p.split('/').filter(Boolean);
+  if (!parts.length) return true;
+  for (const rawPart of parts) {
+    if (rawPart === '..' || rawPart.startsWith('.') || /[.\s]$/.test(rawPart)) return true;
+    const part = rawPart.replace(/[.\s]+$/, '');
+    if (!part || SENSITIVE_NAME.test(part) || SENSITIVE_EXT.test(part)) return true;
+  }
+  const clean = parts.map((s) => s.replace(/[.\s]+$/, '')).join('/');
+  return SENSITIVE_WORD.test(clean);
+}
 const IMAGE = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', ico: 'image/x-icon', avif: 'image/avif', svg: 'image/svg+xml' };
 const AUDIO = { mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', oga: 'audio/ogg', m4a: 'audio/mp4', aac: 'audio/aac', flac: 'audio/flac', weba: 'audio/webm' };
 const BINARY = /^(zip|7z|rar|gz|tgz|tar|exe|dll|so|dylib|bin|wasm|pdf|psd|blend|fbx|glb|gltf|mp4|mov|webm|avi|mkv|ttf|otf|woff2?|class|jar|pyc|o|a|lib|pak|unitypackage|asset|uasset)$/i;
@@ -55,7 +73,7 @@ async function find(root, tail) {
     for (const e of list) {
       if (++seen > FIND_LIMIT) return null;
       const p = join(dir, e.name);
-      if (e.isDirectory()) { if (!SKIP.has(e.name) && depth < FIND_DEPTH) queue.push([p, depth + 1]); continue; }
+      if (e.isDirectory()) { if (!SKIP.has(e.name) && !e.name.startsWith('.') && depth < FIND_DEPTH) queue.push([p, depth + 1]); continue; }
       const r = slashed(root, p).toLowerCase();
       if (r === want || r.endsWith('/' + want)) return p;
     }
@@ -66,6 +84,8 @@ async function find(root, tail) {
 /** Reads `path` in the folder `cwd` for a page. Throws an Error with a message for the creator when it cannot. */
 export async function readFolderFile(cwd, path, o = {}) {
   const platform = o.platform || process.platform;
+  const forPluginUi = o.forPluginUi === true;
+  if (forPluginUi && String(path ?? '').trim() && isSensitivePath(path)) throw fail('Hidden files and keys cannot be read.', 'forbidden');
   let root;
   try { root = await realpath(cwd); } catch { throw fail('The agent\'s folder is not there any more.', 'gone'); }
   let at = wanted(root, path, platform);
@@ -84,11 +104,13 @@ export async function readFolderFile(cwd, path, o = {}) {
   if (!inside(root, real)) throw fail('That file is outside the agent\'s folder (a link points out of it).', 'outside');
   const st = await stat(real);
   const rel = slashed(root, real), name = rel ? basename(real) : basename(root) || root;
+  if (forPluginUi && rel && isSensitivePath(rel)) throw fail('Hidden files and keys cannot be read.', 'forbidden');
   if (st.isDirectory()) {
     const list = await readdir(real, { withFileTypes: true });
     const entries = [];
     for (const e of list) {
       if (e.name === '.git') continue;
+      if (forPluginUi && (e.name.startsWith('.') || isSensitivePath(rel ? rel + '/' + e.name : e.name))) continue;
       let dir = e.isDirectory(), size = 0;
       if (e.isSymbolicLink() || (!dir && !e.isFile())) { try { const s = await stat(join(real, e.name)); dir = s.isDirectory(); size = s.size; } catch { continue; } }
       else if (!dir) { try { size = (await stat(join(real, e.name))).size; } catch { continue; } }
@@ -125,13 +147,33 @@ async function readSome(file, n) {
   } finally { await fh.close(); }
 }
 
+const MAX_READ_CONCURRENCY = 4, MAX_READ_QUEUE = 16;
+let activeReads = 0;
+const readWaiters = [];
+function acquireRead() {
+  if (activeReads < MAX_READ_CONCURRENCY) { activeReads++; return Promise.resolve(true); }
+  if (readWaiters.length >= MAX_READ_QUEUE) return Promise.resolve(false);
+  return new Promise((ok) => readWaiters.push(ok));
+}
+function releaseRead() {
+  const next = readWaiters.shift();
+  if (next) next(true);
+  else activeReads = Math.max(0, activeReads - 1);
+}
+
 /** Answers a page's read_file: `send` gets the file_result for that page alone. */
 export async function answerReadFile(cwd, m, send, o) {
   const id = m.id ?? null, to = m.from;
+  if (!(await acquireRead())) {
+    send({ type: 'file_result', to, id, ok: false, code: 'busy', error: 'Too many file requests at once.' });
+    return;
+  }
   try {
-    const file = await readFolderFile(cwd, m.path, o);
+    const file = await readFolderFile(cwd, m.path, { ...(o || {}), forPluginUi: m.pluginUi === true });
     send({ type: 'file_result', to, id, ok: true, file });
   } catch (e) {
     send({ type: 'file_result', to, id, ok: false, code: e?.shown ? e.why : 'read', error: e?.shown ? e.message : `Could not read that file: ${e?.code || e?.message || e}` });
+  } finally {
+    releaseRead();
   }
 }

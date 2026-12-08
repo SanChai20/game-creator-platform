@@ -84,7 +84,8 @@ export function makeApi({ plugin, folder, send, settings = readSettings() }) {
         const text = JSON.stringify(s);
         if (text.length > STATE_MAX) throw new Error(`The plugin's state would pass ${STATE_MAX / 1024} KB.`);
         mkdirSync(dirname(stateFile), { recursive: true });
-        writeFileSync(stateFile + '.tmp', text); renameSync(stateFile + '.tmp', stateFile);
+        const tmp = `${stateFile}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+        writeFileSync(tmp, text); renameSync(tmp, stateFile);
       },
     },
     log: log('info'),
@@ -129,7 +130,10 @@ async function main(argv) {
     let failed = null;
     try { await load(module, api); } catch (e) { failed = String(e?.message || e); err(`The extension did not load: ${failed}`); }
     const out = (m) => process.stdout.write(JSON.stringify(m) + '\n');
-    createInterface({ input: process.stdin }).on('line', async (line) => {
+    const rl = createInterface({ input: process.stdin });
+    rl.on('close', () => process.exit(0));
+    process.stdin.on('end', () => process.exit(0));
+    rl.on('line', async (line) => {
       let m; try { m = JSON.parse(line); } catch { return; }
       if (m.id === undefined) return;
       const ok = (result) => out({ jsonrpc: '2.0', id: m.id, result }), bad = (message) => out({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message } });

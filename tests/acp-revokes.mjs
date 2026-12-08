@@ -44,7 +44,7 @@ function env() {
   };
   const ACP = { idFromName: (n) => n, get: () => ({ dropLink: async (id) => { if (hubDown) throw new Error('hub unavailable'); dropped.push(id); return 1; } }) };
   const q = (s, ...a) => DB.sql.prepare(s).run(...a);
-  q("INSERT INTO users (id, email, name, pw_hash, created_at) VALUES ('u1', 'a@x.io', 'Ann', 'h', 0)");
+  q("INSERT INTO users (id, email, name, pw_hash, creator, created_at) VALUES ('u1', 'a@x.io', 'Ann', 'h', 1, 0)");
   q("INSERT INTO acp_links (id, user_id, secret_hash, host, created_at, expires_at) VALUES ('L1', 'u1', 's1', 'mac', 0, 9e15), ('L2', 'u1', 's2', 'pc', 0, 9e15)");
   q("INSERT INTO acp_bridges (id, link_id, user_id, grant_id, agent, created_at) VALUES ('b-mac', 'L1', 'u1', 'g1', 'Codex', 0), ('b-pc', 'L2', 'u1', 'g2', 'Claude', 0)");
   let clock = Date.now();
