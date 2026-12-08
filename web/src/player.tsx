@@ -652,7 +652,9 @@ export function Stage({ poster, seed, url, children, onTrialOver, onSessionEnded
     ? undefined
     : viewport
       ? { width: viewport.displayW, height: viewport.displayH, maxWidth: '100%', aspectRatio: 'auto', marginInline: 'auto' }
-      : { maxWidth: playWin.w, marginInline: 'auto' };
+      // a game in its play window: the stage has the window's shape (16:9), so no black band shows under the frame (the
+      // CSS default, 16:10, is for the poster before it starts)
+      : { maxWidth: playWin.w, marginInline: 'auto', ...(url ? { aspectRatio: `${playWin.w} / ${playWin.h}` } : {}) };
   return (
     <div>
       <div className={simulated ? 'pv-mat' : undefined}>
