@@ -913,3 +913,8 @@ button.pl-receipt:hover, button.pl-receipt[aria-current="true"] { background: va
    white for their look at 3.7 to 4.15:1, and fading it would drop small text well below that. */
 .pl-prof p, .pl-prof .nums span, .pl-gh > .buy p, .pl-gh > .buy .facts span, .pl-tile span, .pl-stage p, .pl-count span { opacity: 1; }
 .pl-continue .main small { color: #fff; }
+
+/* Help and support (/support) */
+.support-email { margin: 0; font: 700 clamp(var(--fs-lg), 5.2vw, var(--fs-2xl))/1.3 var(--font-sans); overflow-wrap: anywhere; }
+.support-list { margin: 0; padding-left: 1.2em; display: grid; gap: 8px; color: var(--text-2); }
+.support-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 20px; align-items: start; }
