@@ -1175,10 +1175,12 @@ html[data-workbench="1"] .wb-pv-btn[aria-pressed="false"]:not(:hover, :focus-vis
 .wb-plg-add .input { flex: 1; min-width: 0; }
 .wb-tm-btn { position: relative; }
 .wb-tm-mark { position: absolute; right: 3px; bottom: 3px; width: 7px; height: 7px; border-radius: 50%; box-shadow: 0 0 0 1.5px var(--wb-canvas, var(--surface)); }
-.pop.row-menu.wb-tm { min-width: 200px; padding: 6px; border-radius: var(--r-md); gap: 0; font-size: var(--wb-fs); }
-.pop.row-menu.wb-tm button { min-height: var(--wb-row-h); padding: 0 10px; gap: 8px; border-radius: var(--r-md); font-weight: 500; }
-.pop.row-menu.wb-tm button[aria-checked="true"] { background: rgb(var(--accent-rgb) / .1); }
-.wb-tm-check { width: 14px; text-align: center; color: var(--accent); }
+/* the menu bar's menus share one look: the theme menu and the language menu (prefs-ui.tsx LangPicker, popClassName) */
+.pop.row-menu.wb-tm, .lang-pop.wb-lang-pop { min-width: 200px; padding: 6px; border-radius: var(--r-md); gap: 0; font-size: var(--wb-fs); background: var(--high); box-shadow: var(--shadow-3); }
+.pop.row-menu.wb-tm button, .lang-pop.wb-lang-pop button { min-height: var(--wb-row-h); padding: 0 10px; gap: 8px; border-radius: var(--r-md); font-size: inherit; font-weight: 500; }
+.pop.row-menu.wb-tm button[aria-checked="true"], .lang-pop.wb-lang-pop button[aria-checked="true"] { background: rgb(var(--accent-rgb) / .1); color: inherit; font-weight: 500; }
+.lang-pop.wb-lang-pop button:focus-visible { outline: none; background: var(--fill); }
+.wb-tm-check, .lang-pop.wb-lang-pop .lang-chk { width: 14px; text-align: center; color: var(--accent); font-size: inherit; font-weight: 400; }
 .wb-tm-sep { height: 1px; margin: 5px 4px; background: var(--line); }
 .wb-tm-g { display: grid; }
 .wb-plg-view h3 { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -1402,3 +1404,4 @@ body.wb-resizing-y iframe { pointer-events: none; }
 .wb-page-b.is-frame > p { padding: 16px var(--wb-pad); }
 .wb-menubar .wb-back { height: 26px; margin-right: 2px; }
 .wb-plg-scope { padding: 6px 10px; align-items: center; }
+.lang-pop.wb-lang-pop { min-width: 0; }

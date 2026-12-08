@@ -7,7 +7,8 @@ import { Icon } from './ui/icons';
 import { onTheme, setTheme, theme } from './ui/theme';
 
 /** The language menu: a floating popover listing all platform languages with checkmark state and keyboard/outside-click close. */
-export function LangPicker({ short, className, up, portal }: { short?: boolean; className?: string; up?: boolean; portal?: boolean }) {
+/** `popClassName`: a class on the menu itself, for a page whose menus have a look of their own (the workbench's). */
+export function LangPicker({ short, className, up, portal, popClassName }: { short?: boolean; className?: string; up?: boolean; portal?: boolean; popClassName?: string }) {
   const lang = useLang(), cur = LANGS.find((l) => l.code === lang)!;
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState<{ left: number; top: number; width: number; maxHeight: number }>();
@@ -90,7 +91,7 @@ export function LangPicker({ short, className, up, portal }: { short?: boolean; 
   };
 
   const menu = open && (
-    <div ref={menuRef} id={menuId} className={'pop surface-float lang-pop' + (up ? ' is-up' : '') + (portal ? ' is-portaled' : '')}
+    <div ref={menuRef} id={menuId} className={'pop surface-float lang-pop' + (up ? ' is-up' : '') + (portal ? ' is-portaled' : '') + (popClassName ? ' ' + popClassName : '')}
       role="menu" aria-label={t('Language', '语言')} onKeyDown={portal ? onMenuKey : undefined} style={portal ? position : undefined}>
       {LANGS.map((l) => (
         <button key={l.code} type="button" role="menuitemradio" aria-checked={l.code === lang} lang={l.tag}

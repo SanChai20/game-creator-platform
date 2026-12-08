@@ -440,7 +440,7 @@ function IdleBench({ ov, ovError, conn, starters, pair, accountEmail, onPairDone
               <small className="dim clip wb-idle-stat">{connText}</small>
             </div>
             {accountEmail && <span className="wb-idle-acct dim clip" title={accountEmail}>{accountEmail}</span>}
-            <div className="wb-prefs wb-top-prefs"><LangPicker short portal /><ThemeSwitch /></div>
+            <div className="wb-prefs wb-top-prefs"><LangPicker short portal popClassName="wb-lang-pop" /><ThemeSwitch /></div>
             <button type="button" className="btn btn-sm btn-ghost" onClick={() => setHelpOpen(true)}>{t('How it works', '使用说明')}</button>
           </header>
 
@@ -1182,7 +1182,7 @@ function MenuBarIn({ plugins = [], otherAsks = 0, mcpOn = false, b, addFolder, o
       <span className="grow" />
       <div className="wb-prefs">
         {b ? <button type="button" className="btn btn-sm btn-ghost wb-side-btn wb-devices" onClick={() => openPage('devices')}>{t('Any device', '多设备')}</button> : <DevicesHint />}
-        <LangPicker short portal />
+        <LangPicker short portal popClassName="wb-lang-pop" />
         {b ? <><FootMcp b={b} /><PluginsButton place={placeOf(b)} /><ThemeMenu place={placeOf(b)} /></> : <ThemeSwitch />}
         {/* the right panel's toggle: there only while its official plugin (HearthCade Panel) is on */}
         {railShown != null && onRail && <button type="button" className={`wb-tog wb-menubar-side${railShown ? ' on' : ''}`} onClick={onRail} aria-pressed={railShown} title={railShown ? t('Hide plan, files and agent', '隐藏计划、文件与智能体') : t('Show plan, files and agent', '显示计划、文件与智能体')} aria-label={t('Side panel', '侧边面板')}><PanelIcon side="right" /></button>}
@@ -1510,7 +1510,7 @@ function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onS
           <b className="clip wb-title">{title}</b>{devOn && <span title={t('Temporary plugins: the plugins in .hearthcade/plugins run here as they are, in this workspace only. Turn it off in Plugins.', '临时插件：.hearthcade/plugins 里的插件在这里按原样运行，只在本工作区生效。可在“插件”中关闭。')}><Badge tone="warn" dot={false}>{t('Temporary plugins', '临时插件')}</Badge></span>}
           <small className="dim clip wb-title-sub" title={`${agentTitle(b)}${b.init?.agentInfo?.version ? ` ${b.init.agentInfo.version}` : ''} · ${b.info.cwd || b.cwd}`}>{tm?.role === 'lead' ? `${t('Leads the team', '团队主导')} · ` : tm?.role === 'member' ? `${t('Works for {lead}', '为 {lead} 工作', { lead: memberName(tm.lead) })} · ` : ''}{tm?.me.name ? `${tm.me.name} · ` : ''}{agentTitle(b)} · {base(b.info.cwd || b.cwd || '')}</small>
         </div>
-        <div className="wb-prefs wb-top-prefs"><LangPicker short portal /><ThemeSwitch /></div>
+        <div className="wb-prefs wb-top-prefs"><LangPicker short portal popClassName="wb-lang-pop" /><ThemeSwitch /></div>
         {onPreview && <button className={`wb-tog wb-pv-btn${previewOn ? ' on' : ''}`} onClick={onPreview} aria-pressed={previewOn} title={t('Game preview', '游戏预览')}>
           <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="4" width="15" height="11" rx="2" fill="none" stroke="currentColor" strokeWidth="1.5" /><path d="M8.5 7.5v4l3.5-2z" fill="currentColor" /><path d="M7 17.5h6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
           <span>{t('Preview', '预览')}</span>
