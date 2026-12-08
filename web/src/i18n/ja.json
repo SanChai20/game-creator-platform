@@ -5570,5 +5570,6 @@
   "Stripe cannot pay out to bank accounts in {country}. Change the country to one Stripe supports, or use another method.": "Stripe は {country} の銀行口座に送金できません。Stripe が対応している国に変更するか、別の方法を使ってください。",
   "Stripe can pay out to bank accounts in the US, the UK, the European Economic Area, Canada and Switzerland. If your bank is elsewhere, use another method below.": "Stripe は米国、英国、欧州経済領域、カナダ、スイスの銀行口座に送金できます。それ以外の国の銀行の場合は、下の別の方法を使ってください。",
   "Stripe can pay out to bank accounts in the US, the UK, the European Economic Area, Canada and Switzerland. Other countries are not supported yet; your balance keeps adding up.": "Stripe は米国、英国、欧州経済領域、カナダ、スイスの銀行口座に送金できます。その他の国にはまだ対応していません。残高はそのまま積み立てられます。",
+  "{time} left": "残り {time}",
   "This game was refunded, so it was closed. Buy it again to keep playing.": "このゲームは返金されたため、終了しました。続けて遊ぶには、もう一度購入してください。"
 }

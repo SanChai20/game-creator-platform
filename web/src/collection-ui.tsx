@@ -204,11 +204,11 @@ export function CollectionPage({ slug }: { slug: string }) {
 }
 
 /** The game page's "Add to list": tick the viewer's lists, or start a new one with this game. */
-export function AddToList({ slug }: { slug: string }) {
+export function AddToList({ slug, block = true }: { slug: string; block?: boolean }) {
   const { user, toast } = useApp(), { busy, act } = useAct();
   const [open, setOpen] = useState(false), [title, setTitle] = useState('');
   const { data, error, reload } = useData<{ lists: { id: string; slug: string; title: string; public: boolean; has: boolean }[] }>(open && user ? `/me/lists?game=${encodeURIComponent(slug)}` : null);
-  if (!user) return <Button variant="tint" block to={loginUrl(`/g/${encodeURIComponent(slug)}`)} icon={<Icon kind="plus" />}>{t('Add to list', '加入清单')}</Button>;
+  if (!user) return <Button variant="tint" block={block} to={loginUrl(`/g/${encodeURIComponent(slug)}`)} icon={<Icon kind="plus" />}>{t('Add to list', '加入清单')}</Button>;
   const toggle = (l: { slug: string; title: string; has: boolean }) => act('t' + l.slug, async () => {
     if (l.has) await api(`/collections/${l.slug}/games/${encodeURIComponent(slug)}`, { method: 'DELETE' }); else await api(`/collections/${l.slug}/games`, { body: { game: slug } });
     await reload(); toast(l.has ? t('Removed from {title}.', '已从「{title}」移除。', { title: l.title }) : t('Added to {title}.', '已加入「{title}」。', { title: l.title }));
@@ -216,7 +216,7 @@ export function AddToList({ slug }: { slug: string }) {
   const create = () => act('new', async () => { const r = await api<{ slug: string; title: string }>('/collections', { body: { title, game: slug } }); setTitle(''); await reload(); toast(t('Added to {title}.', '已加入「{title}」。', { title: r.title })); });
   return (
     <>
-      <Button variant="tint" block onClick={() => setOpen(true)} aria-haspopup="dialog" aria-expanded={open} icon={<Icon kind="plus" />}>{t('Add to list', '加入清单')}</Button>
+      <Button variant="tint" block={block} onClick={() => setOpen(true)} aria-haspopup="dialog" aria-expanded={open} icon={<Icon kind="plus" />}>{t('Add to list', '加入清单')}</Button>
       {open && (
         <Modal title={t('Add to list', '加入清单')} onClose={() => setOpen(false)}>
           <div className="hc-col" style={{ gap: 14 }}>

@@ -388,10 +388,19 @@
 .pl-gh > .buy .facts { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; font-size: var(--fs-sm); }
 .pl-gh > .buy .facts b { display: block; font-size: var(--fs-lg); }
 .pl-gh > .buy .facts span { opacity: .75; }
-/* The secondary actions under the main button share one height and fill the row together. */
-.pl-gh > .buy .hc-col > .hc-row > .hc-btn { height: var(--btn-h); }
-.pl-gh > .buy .hc-col > .hc-row > .hc-btn:not(.hc-btn--icon) { flex: 1 1 auto; }
-.pl-gh > .buy .hc-col > .hc-row > .hc-btn--icon { width: var(--btn-h); flex: none; }
+/* The secondary actions under the main button share one height and fill their row together; long labels wrap to a
+   new row whole, and the gift button stays beside the last text button (.buy-pair) so it is never alone on a row. */
+/* A running free trial: time left and a meter, right above the Buy button, in the panel's own colours. */
+.pl-gh > .buy .buy-trial { display: grid; gap: 10px; padding: 12px 16px; background: rgb(0 0 0 / .16); color: inherit; font-size: var(--fs-sm); }
+.pl-gh > .buy .buy-trial .hc-num { font-weight: 700; font-size: var(--fs-md); }
+.pl-gh > .buy .buy-trial .hc-meter { height: 6px; background: rgb(255 255 255 / .22); }
+.pl-gh > .buy .buy-trial .hc-meter > i { background: var(--on-key); transition: width 1s linear; }
+.pl-gh > .buy .buy-more, .pl-gh > .buy .buy-pair { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.pl-gh > .buy .buy-pair { flex: 1 1 auto; flex-wrap: nowrap; }
+.pl-gh > .buy .buy-more .hc-btn:not(.hc-btn--icon), .pl-gh > .buy > .hc-col > .hc-btn--block:not(.hc-btn--lg) { max-width: 100%; height: auto; min-height: var(--btn-h); padding-block: 8px; white-space: normal; text-align: center; line-height: 1.2; }
+.pl-gh > .buy .buy-more .hc-btn:not(.hc-btn--icon) { flex: 1 0 auto; font-size: var(--fs-base); gap: 10px; padding-inline: calc(var(--btn-h) * .46); }
+.pl-gh > .buy .buy-pair .hc-btn:not(.hc-btn--icon) { flex: 1 1 auto; min-width: 0; }
+.pl-gh > .buy .buy-more .hc-btn--icon { width: var(--btn-h); height: var(--btn-h); flex: none; align-self: center; }
 @media (max-width: 960px) { .pl-gh { grid-template-columns: minmax(0, 1fr); } }
 
 .pl-gtabs { position: sticky; top: 12px; z-index: var(--z-sticky); display: flex; flex-wrap: wrap; gap: 4px; padding: 6px; width: max-content; max-width: 100%; border-radius: 999px; background: var(--surface); box-shadow: var(--shadow-2); }
