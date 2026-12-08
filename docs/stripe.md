@@ -153,6 +153,15 @@ the chance.
 ## Before going live
 
 - Live-mode restricted key, live webhook endpoints and live secrets (steps 2 to 4 again).
+- Sandbox leftovers (`src/stripe-sandbox.ts`). Once the Worker runs on the live key, Admin, Overview, Sandbox data
+  checks for what a sandbox left in the database: orders paid with test cards (Checkout Session ids `cs_test_…`),
+  licenses bought with them, and payout accounts Stripe does not know under the live key, with their withdrawals. Clear
+  takes them out together with their ledger rows, so creators' balances come out as if the sandbox never happened and
+  no test sale is paid out in real money; every row is copied to `stripe_sandbox_archive` first. Creators whose payout
+  account was a sandbox one set up a live one from Earnings.
+- A webhook event whose `livemode` is not the key's mode (`rk_live_`/`sk_live_` against `rk_test_`/`sk_test_`) is
+  acknowledged and ignored, so a sandbox endpoint still pointing at the site cannot grant anything. The admin health
+  panel shows which mode the key is in.
 - Sales tax and VAT: HearthCade is the seller of record for game sales, so the tax obligation is the platform's. Stripe
   Tax can compute it, but turn on `automatic_tax` only after adding registrations; without one Stripe collects nothing.
 - Stripe Dashboard team: passkeys or an authenticator app for 2FA, not SMS.

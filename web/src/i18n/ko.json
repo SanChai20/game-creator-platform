@@ -5497,5 +5497,18 @@
   "When a game fails verification, include the project and the version number in your email.": "게임이 검증에 실패했다면 이메일에 프로젝트와 버전 번호를 적어 주세요.",
   "Legal notices and privacy requests go to": "법적 고지 및 개인정보 관련 요청은 다음 주소로 보내 주세요:",
   "Help for players": "플레이어용",
-  "Help for creators": "크리에이터용"
+  "Help for creators": "크리에이터용",
+  "Stripe mode": "Stripe 모드",
+  "live: real payments": "라이브: 실제 결제",
+  "test key: payments are sandbox only": "테스트 키: 샌드박스 결제만 가능",
+  "Sandbox data": "샌드박스 데이터",
+  "Check": "확인",
+  "Check again": "다시 확인",
+  "Sandbox data cleared.": "샌드박스 데이터를 정리했습니다.",
+  "Nothing left from the sandbox.": "샌드박스에서 남은 데이터가 없습니다.",
+  "Left over from the sandbox": "샌드박스에서 남은 데이터",
+  "Also take back licenses bought with test cards": "테스트 카드로 구매한 라이선스도 회수",
+  "Orders paid with test cards, licenses bought with them and payout accounts made in a Stripe sandbox are worth nothing in live mode, and their balances would be paid out in real money. Check for them once after going live.": "테스트 카드로 결제한 주문, 테스트 카드로 구매한 라이선스, Stripe 샌드박스에서 만든 정산 계정은 라이브에서 가치가 없으며, 그 잔액은 실제 돈으로 지급될 수 있습니다. 라이브로 전환한 뒤 한 번 확인하세요.",
+  "{g} game orders and {k} skill orders paid with test cards; {l} licenses ({u} accounts) bought with them; {a} payout accounts and {w} withdrawals from the sandbox. Creators' balances change by {c}. Rows are archived, not lost; creators with a sandbox payout account set up a live one from Earnings.": "테스트 카드로 결제한 게임 주문 {g}건과 스킬 주문 {k}건, 테스트 카드로 구매한 라이선스 {l}개({u}개 계정), 샌드박스 정산 계정 {a}개와 출금 {w}건. 크리에이터 잔액이 합계 {c} 바뀝니다. 데이터는 사라지지 않고 보관되며, 샌드박스 정산 계정이 있던 크리에이터는 수익 페이지에서 라이브 계정을 다시 설정합니다.",
+  "Stripe is not running on a live key yet. Put the live restricted key (rk_live_…) in STRIPE_SECRET_KEY first, so sandbox data can be told apart from live data.": "Stripe가 아직 라이브 키로 실행되고 있지 않습니다. 샌드박스와 라이브 데이터를 구분할 수 있도록 먼저 라이브 제한 키(rk_live_…)를 STRIPE_SECRET_KEY에 넣으세요."
 }

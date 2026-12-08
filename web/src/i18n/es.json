@@ -5496,5 +5496,18 @@
   "When a game fails verification, include the project and the version number in your email.": "Si un juego no pasa la verificación, incluye el proyecto y el número de versión en tu correo.",
   "Legal notices and privacy requests go to": "Los avisos legales y las solicitudes de privacidad van a",
   "Help for players": "Para jugadores",
-  "Help for creators": "Para creadores"
+  "Help for creators": "Para creadores",
+  "Stripe mode": "Modo de Stripe",
+  "live: real payments": "en vivo: pagos reales",
+  "test key: payments are sandbox only": "clave de prueba: solo pagos de sandbox",
+  "Sandbox data": "Datos de sandbox",
+  "Check": "Comprobar",
+  "Check again": "Comprobar de nuevo",
+  "Sandbox data cleared.": "Datos de sandbox eliminados.",
+  "Nothing left from the sandbox.": "No queda nada del sandbox.",
+  "Left over from the sandbox": "Restos del sandbox",
+  "Also take back licenses bought with test cards": "Retirar también las licencias compradas con tarjetas de prueba",
+  "Orders paid with test cards, licenses bought with them and payout accounts made in a Stripe sandbox are worth nothing in live mode, and their balances would be paid out in real money. Check for them once after going live.": "Los pedidos pagados con tarjetas de prueba, las licencias compradas con ellas y las cuentas de cobro creadas en un sandbox de Stripe no valen nada en modo en vivo, y sus saldos se pagarían con dinero real. Compruébalos una vez tras pasar a en vivo.",
+  "{g} game orders and {k} skill orders paid with test cards; {l} licenses ({u} accounts) bought with them; {a} payout accounts and {w} withdrawals from the sandbox. Creators' balances change by {c}. Rows are archived, not lost; creators with a sandbox payout account set up a live one from Earnings.": "{g} pedidos de juegos y {k} de skills pagados con tarjetas de prueba; {l} licencias ({u} cuentas) compradas con ellas; {a} cuentas de cobro y {w} retiros del sandbox. Los saldos de los creadores cambian en {c}. Las filas se archivan, no se pierden; los creadores con una cuenta de cobro de sandbox configuran una en vivo desde Ganancias.",
+  "Stripe is not running on a live key yet. Put the live restricted key (rk_live_…) in STRIPE_SECRET_KEY first, so sandbox data can be told apart from live data.": "Stripe todavía no usa una clave en vivo. Pon primero la clave restringida en vivo (rk_live_…) en STRIPE_SECRET_KEY para poder distinguir los datos de sandbox de los reales."
 }

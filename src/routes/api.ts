@@ -49,6 +49,7 @@ import { addFeedback, feedbackImage, feedbackProject, listFeedback, removeFeedba
 // @ts-ignore plain JS module
 import { FEEDBACK_LIMITS } from '../feedback-rules.js';
 import { payoutReady, stripe, stripeReady, stripeV2, verifyWebhook } from '../stripe';
+import { eventMatchesKey } from '../stripe-sandbox';
 import { startWithdrawal } from '../payouts';
 export { autoPayouts, retryTransfers, reverseWithdrawal, sendTransfer } from '../payouts';
 import { beginTrial, trialMinutes, trialState } from '../trials';
@@ -2125,6 +2126,8 @@ api.post('/billing/confirm', async (c) => {
 
 api.post('/stripe/webhook', async (c) => {
   const event = await verifyWebhook(c.env, await c.req.text(), c.req.header('stripe-signature') || null), o = event.data?.object;
+  // An event from the other mode than the key (a sandbox endpoint still pointing here after going live) changes nothing.
+  if (!eventMatchesKey(c.env, event)) return c.json({ received: true, ignored: 'mode' });
   // Creators' payout accounts (Accounts v2) report changes as thin events that carry only the account's id: the account is
   // read back from Stripe, so nothing in the event body is trusted beyond which account to look at.
   if (typeof event.type === 'string' && event.type.startsWith('v2.core.account')) {
