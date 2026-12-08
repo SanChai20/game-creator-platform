@@ -2,7 +2,7 @@
 // The rules live on the site (src/acp-team.ts) and next to each agent (acp-bridge/team.mjs); this is what the creator
 // sees and changes: who leads, what each member is called and is for, the folders it may write in, the limits, and the
 // tasks as they run.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ago, locale, num, t, useApp } from '../lib';
 import { limitsLine, TaskMenu, tx } from './plugins';
@@ -753,16 +753,29 @@ export function MemberBar({ team, me, lead, running, onStop, onStepIn, controls,
 /** Stepping in: a compact message line in the bar's place, with Send and the way to hand the agent back to its lead. */
 export function SteppingIn({ lead, running, onSend, onStop, onDone }: { lead: TeamMember | null; running: boolean; onSend: (text: string) => Promise<boolean>; onStop: () => void; onDone: () => void }) {
   const [text, setText] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   // one message at a time: while the agent works on the last one, Send waits (B-17)
-  const go = async () => { const v = text.trim(); if (!v || running) return; if (await onSend(v)) setText(''); };
+  const go = async () => {
+    const v = text.trim();
+    if (!v || running || submittingRef.current) return;
+    submittingRef.current = true;
+    setSubmitting(true);
+    try {
+      if (await onSend(v)) setText('');
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
+  };
   return (
     <div className="wb-stepbar wb-foot">
-      <textarea className="wb-stepbar-in" rows={1} autoFocus value={text} onChange={(e) => setText(e.target.value)}
+      <textarea className="wb-stepbar-in" rows={1} autoFocus value={text} readOnly={submitting} onChange={(e) => setText(e.target.value)}
         placeholder={t('Message this agent directly; {lead} gets a summary of what changed', '直接给这个智能体发消息；{lead} 会收到变更摘要', { lead: memberName(lead) })}
         onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void go(); } else if (e.key === 'Escape') { e.preventDefault(); if (running) onStop(); else onDone(); } }} />
       {running && <button className="btn btn-sm btn-ghost wb-bar-btn wb-stop" onClick={onStop}>{t('Stop', '停止')}</button>}
       <button className="btn btn-sm btn-ghost wb-bar-btn" onClick={onDone}>{t('Hand back to the lead', '交还主导')}</button>
-      <button className="btn btn-sm btn-primary wb-bar-btn" onClick={() => void go()} disabled={!text.trim() || running} title={running ? t('The agent is still working on your last message', '智能体仍在处理你的上一条消息') : undefined}>{t('Send', '发送')}</button>
+      <button className="btn btn-sm btn-primary wb-bar-btn" onClick={() => void go()} disabled={!text.trim() || running || submitting} title={running ? t('The agent is still working on your last message', '智能体仍在处理你的上一条消息') : submitting ? t('Waiting for the terminal…', '正在等待终端响应…') : undefined}>{submitting ? t('Sending…', '发送中…') : t('Send', '发送')}</button>
     </div>
   );
 }
