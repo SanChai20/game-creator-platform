@@ -2,6 +2,7 @@
 // (pull_version) the same way.
 import { Hono } from 'hono';
 import { AppError, bad, type Env } from '../env';
+import { dropGrantLinks, isGrantRevoked } from '../grant-links';
 import { userById } from '../auth';
 import { bumpWorkspaceRev, listFiles, workspaceRev } from '../projects';
 import { ZIP_MAX_BYTES, clearForPlan, commitSync, manifestSignature, planSync, putStream, type PlanFile } from '../upload-sync';
@@ -19,6 +20,7 @@ interface UploadGrantRow {
   user_id: string;
   expires_at: number;
   ws: string | null;
+  grant_id: string | null;
   plan_bytes: number | null;
   plan_files: number | null;
   plan_paths: string | null;
@@ -30,9 +32,13 @@ interface UploadGrantRow {
 async function grant(env: Env, token: string) {
   const hash = await sha256(token);
   const g = await env.DB.prepare(
-    'SELECT project_id, user_id, expires_at, ws, plan_bytes, plan_files, plan_paths, plan_rev, committed_rev, committed_sig FROM uploads WHERE token_hash = ?',
+    'SELECT project_id, user_id, expires_at, ws, grant_id, plan_bytes, plan_files, plan_paths, plan_rev, committed_rev, committed_sig FROM uploads WHERE token_hash = ?',
   ).bind(hash).first<UploadGrantRow>();
   if (!g || g.expires_at < now()) throw new AppError(401, 'This upload URL has expired. Call create_upload_url again.', 'expired');
+  if (g.grant_id && await isGrantRevoked(env, g.grant_id)) {
+    await dropGrantLinks(env, g.grant_id).catch(() => {});
+    throw new AppError(401, 'This upload URL was revoked.', 'expired');
+  }
   const user = await userById(env, g.user_id);
   if (!user || user.status !== 'active') throw new AppError(403, 'Account not active.');
   // the role is checked again on every upload: a collaborator removed since the URL was made cannot use it
@@ -163,8 +169,12 @@ upload.post('/:token/zip', async (c) => {
 export const download = new Hono<{ Bindings: Env }>();
 
 async function downloadGrant(env: Env, token: string) {
-  const g = await env.DB.prepare('SELECT project_id, user_id, version, expires_at, ws FROM downloads WHERE token_hash = ?').bind(await sha256(token)).first<{ project_id: string; user_id: string; version: number | null; expires_at: number; ws: string | null }>();
+  const g = await env.DB.prepare('SELECT project_id, user_id, version, expires_at, ws, grant_id FROM downloads WHERE token_hash = ?').bind(await sha256(token)).first<{ project_id: string; user_id: string; version: number | null; expires_at: number; ws: string | null; grant_id: string | null }>();
   if (!g || g.expires_at < now()) throw new AppError(401, 'This download URL has expired. Call pull_version again.', 'expired');
+  if (g.grant_id && await isGrantRevoked(env, g.grant_id)) {
+    await dropGrantLinks(env, g.grant_id).catch(() => {});
+    throw new AppError(401, 'This download URL was revoked.', 'expired');
+  }
   const user = await userById(env, g.user_id);
   if (!user || user.status !== 'active') throw new AppError(403, 'Account not active.');
   const { p: project } = await accessProject(env, user, g.project_id, 'read');

@@ -2,6 +2,8 @@
 // sign-in ended, the account was suspended or lost its license, or was deleted. Kept apart from src/acp.ts so the
 // account and admin routes do not load the workbench itself.
 import type { Env } from './env';
+import { dropGrantLinks } from './grant-links';
+import { now } from './util';
 
 export interface AcpHubControl {
   /** Closes the workbench pages of one sign-in (sessions.id). */
@@ -15,3 +17,66 @@ export interface AcpHubControl {
 }
 export const acpControl = (env: Env, uid: string): AcpHubControl | null =>
   env.ACP ? (env.ACP.get(env.ACP.idFromName(uid)) as unknown as AcpHubControl) : null;
+
+const BACKOFF_SQL = 'MIN(3600000, 60000 * (1 << MIN(retry_n, 6)))';
+async function oauthApiFor(env: Env) {
+  if (env.OAUTH_PROVIDER) return env.OAUTH_PROVIDER;
+  if (!env.OAUTH_KV) return null;
+  const { getOAuthApi } = await import('@cloudflare/workers-oauth-provider');
+  const noRoute = { fetch: () => new Response(null, { status: 404 }) };
+  return getOAuthApi<Env>({ apiRoute: '/mcp', apiHandler: noRoute as never, defaultHandler: noRoute as never, authorizeEndpoint: '/authorize', tokenEndpoint: '/oauth/token', resourceMetadata: { resource: 'https://hearthcade.com/mcp' } }, env);
+}
+
+/**
+ * Authoritative server-side revocation when an account is suspended, loses its creator license, or is deleted:
+ * stops all active bridges, accelerates pending grant issues, revokes every bridge grant and presigned upload/download
+ * link, and closes live workbench sockets. Any transient revocation failure remains queued for `retryAcpRevokes`.
+ */
+export async function revokeAccountAccess(env: Env, userId: string): Promise<boolean> {
+  const t = now();
+  await env.DB.batch([
+    env.DB.prepare('UPDATE acp_bridges SET stopped_at = COALESCE(stopped_at, ?1) WHERE user_id = ?2 AND stopped_at IS NULL').bind(t, userId),
+    env.DB.prepare("UPDATE acp_grant_issues SET next_at = 0 WHERE user_id = ?1 AND state IN ('issuing', 'revoking')").bind(userId),
+    env.DB.prepare('DELETE FROM uploads WHERE user_id = ? AND grant_id IS NOT NULL').bind(userId),
+    env.DB.prepare('DELETE FROM downloads WHERE user_id = ? AND grant_id IS NOT NULL').bind(userId),
+  ]);
+  const api = await oauthApiFor(env).catch(() => null);
+  let allOk = true;
+  if (api) {
+    const bs = await env.DB.prepare('SELECT id, grant_id FROM acp_bridges WHERE user_id = ? AND grant_id IS NOT NULL AND grant_revoked_at IS NULL').bind(userId).all<{ id: string; grant_id: string }>();
+    for (const b of bs.results) {
+      try {
+        await api.revokeGrant(b.grant_id, userId);
+        await dropGrantLinks(env, b.grant_id);
+        await env.DB.prepare('UPDATE acp_bridges SET grant_revoked_at = ? WHERE id = ? AND grant_id = ?').bind(now(), b.id, b.grant_id).run();
+      } catch {
+        allOk = false;
+        await env.DB.prepare(`UPDATE acp_bridges SET retry_n = retry_n + 1, retry_at = ?1 + ${BACKOFF_SQL} WHERE id = ?2`).bind(now(), b.id).run().catch(() => {});
+      }
+    }
+    const gs = await env.DB.prepare("SELECT id, grant_id FROM acp_grant_issues WHERE user_id = ? AND state IN ('issuing', 'revoking')").bind(userId).all<{ id: string; grant_id: string | null }>();
+    for (const g of gs.results) {
+      try {
+        const found = g.grant_id ? [g.grant_id] : [];
+        if (!found.length) {
+          let cursor: string | undefined;
+          do {
+            const res = await api.listUserGrants(userId, cursor ? { cursor } : undefined);
+            for (const item of res.items as Array<{ id: string; metadata?: { reg?: string } }>) if (item.metadata?.reg === g.id) found.push(item.id);
+            cursor = res.cursor;
+          } while (cursor);
+        }
+        for (const gid of found) { await api.revokeGrant(gid, userId); await dropGrantLinks(env, gid); }
+        if (found.length) {
+          await env.DB.prepare("UPDATE acp_grant_issues SET state = 'revoked', grant_id = COALESCE(grant_id, ?1), done_at = ?2 WHERE id = ?3").bind(found[0], now(), g.id).run();
+        } else {
+          await env.DB.prepare("UPDATE acp_grant_issues SET state = 'revoking', next_at = ?1 + 60000 WHERE id = ?2 AND state = 'issuing'").bind(now(), g.id).run();
+        }
+      } catch {
+        allOk = false;
+      }
+    }
+  }
+  await acpControl(env, userId)?.closeAccount().catch(() => {});
+  return allOk;
+}

@@ -22,7 +22,7 @@ import { addDays, dayOf, now, rid } from '../util';
 import { currentPicks, JOBS } from '../rankings';
 import { requireConfirmed, reverseWithdrawal, takeOffline } from './api';
 import { grantLicense, isPlan, revokeLicense } from '../license';
-import { acpControl } from '../acp-control';
+import { acpControl, revokeAccountAccess } from '../acp-control';
 import { RULES, RULESET, gateView, recordGate, releaseGate, unwaive, waive } from '../release-gate';
 import { reportQueuePage, reviewReports, type ReviewAction } from '../store-quality';
 import { pageMeta, parsePage } from '../paging';
@@ -171,7 +171,7 @@ admin.patch('/users/:id', async (c) => {
   // creator true / false are the older form of the same thing (true grants lifetime).
   const lic = b.license ?? (b.creator === true ? 'lifetime' : b.creator === false ? 'none' : undefined);
   if (lic !== undefined) {
-    if (lic === 'none') { await revokeLicense(c.env, id); await acpControl(c.env, id)?.closeAccount().catch(() => {}); }
+    if (lic === 'none') { await revokeLicense(c.env, id); await revokeAccountAccess(c.env, id).catch(() => {}); }
     else if (isPlan(lic)) { await revokeLicense(c.env, id); await grantLicense(c.env, await getSettings(c.env), id, lic, 'admin', 'grant:' + id + ':' + rid(6), 0, true); }
     else throw bad('license must be "term", "lifetime" or "none".');
   }
@@ -185,8 +185,8 @@ admin.patch('/users/:id', async (c) => {
       c.env.DB.prepare("UPDATE projects SET hidden_at = ?, hidden_reason = 'owner_suspended' WHERE owner_id = ? AND hidden_at IS NULL AND status != 'removed'").bind(now(), id),
     ]);
     else await c.env.DB.prepare("UPDATE projects SET hidden_at = NULL, hidden_reason = NULL WHERE owner_id = ? AND hidden_reason = 'owner_suspended'").bind(id).run();
-    // a suspended account's workbench pages and agents stop now (src/acp.ts)
-    if (b.status === 'suspended') await acpControl(c.env, id)?.closeAccount().catch(() => {});
+    // a suspended account's workbench pages, agents, and OAuth grants stop now (src/acp-control.ts)
+    if (b.status === 'suspended') await revokeAccountAccess(c.env, id).catch(() => {});
   }
   // For someone who lost both their authenticator and their recovery codes: after checking it is really them, an admin
   // turns two-factor off and they sign in with an email code alone (and can turn it on again from their account).
@@ -197,7 +197,10 @@ admin.patch('/users/:id', async (c) => {
   if (b.role === 'admin' || b.role === 'user') {
     if (id === me.id) throw bad('You cannot change your own role.');
     await c.env.DB.prepare('UPDATE users SET role = ? WHERE id = ?').bind(b.role, id).run();
-    if (b.role === 'user') await c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id).run();
+    if (b.role === 'user') {
+      await c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id).run();
+      await acpControl(c.env, id)?.endOtherLogins(null).catch(() => {});
+    }
   }
   if (typeof b.adjust_cents === 'number' && Number.isFinite(b.adjust_cents) && b.adjust_cents !== 0) {
     await c.env.DB.prepare("INSERT INTO ledger (user_id, kind, amount_cents, ref, note, available_at, created_at) VALUES (?, 'adjustment', ?, ?, ?, ?, ?)").bind(id, Math.round(b.adjust_cents), 'admin:' + me.id, String(b.note || 'Adjustment by admin').slice(0, 200), now(), now()).run();

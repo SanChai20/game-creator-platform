@@ -46,16 +46,20 @@ export class TeamStore<T> {
       const list = await this.loaded();
       if (list.includes(place)) return;
       const next = [...list, place];
-      const gone: string[] = [];
-      while (next.length > this.o.max) {
-        let i = 0;
-        for (; i < next.length - 1; i++) if (next[i] !== place && !(await this.o.busy(next[i]))) break;
-        if (next[i] === place) break;   // only the new one is free: it stays, the list is one over for now
-        gone.push(...next.splice(i, 1));
+      for (let i = 0; next.length > this.o.max && i < next.length; ) {
+        const g = next[i];
+        if (g === place) { i++; continue; }
+        const evicted = await this.locks.run(g, async () => {
+          if (await this.o.busy(g)) return false;
+          this.o.forget(g);
+          await this.storage.delete('team:' + g);
+          return true;
+        });
+        if (evicted) next.splice(i, 1);
+        else i++;
       }
       await this.storage.put('teams', next);
       this.list = next;
-      for (const g of gone) { this.o.forget(g); await this.locks.run(g, () => this.storage.delete('team:' + g)); }
     });
   }
 

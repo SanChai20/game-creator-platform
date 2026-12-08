@@ -4,6 +4,7 @@
 // back the card the tool returned. The page draws it with its own pieces (src/acp-plugin-core.ts cleanCard): no HTML,
 // no script, no style. A view never runs anything an agent could not run already.
 import { spawn as nodeSpawn } from 'node:child_process';
+import { killProcessTree, spawnCommand } from './plugins.mjs';
 
 export const VIEW_TIMEOUT_MS = 20_000, MAX_RESULT = 64 * 1024;
 const PROTOCOL = '2025-06-18';
@@ -24,14 +25,14 @@ export async function callTool(server, tool, args = {}, o = {}) {
 }
 
 function callStdio(server, tool, args, o) {
-  const spawn = o.spawn || nodeSpawn, ms = o.timeoutMs || VIEW_TIMEOUT_MS, win = (o.platform || process.platform) === 'win32';
+  const spawn = o.spawn || nodeSpawn, ms = o.timeoutMs || VIEW_TIMEOUT_MS, plat = o.platform || process.platform;
   const env = { ...process.env, ...Object.fromEntries((server.env || []).map((x) => [x.name, x.value])) };
   return new Promise((resolve, reject) => {
     let p, buf = '', done = false, size = 0;
-    const finish = (err, val) => { if (done) return; done = true; clearTimeout(timer); try { p?.kill(); } catch { /* gone */ } err ? reject(err) : resolve(val); };
+    const finish = (err, val) => { if (done) return; done = true; clearTimeout(timer); killProcessTree(p, plat, spawn); err ? reject(err) : resolve(val); };
     const timer = setTimeout(() => finish(new Error(`The tool did not answer within ${ms / 1000} s.`)), ms);
     try {
-      p = spawn(server.command, server.args || [], { cwd: server.cwd, env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, ...(win ? { shell: true } : {}) });
+      p = spawnCommand(server.command, server.args || [], { cwd: server.cwd, env, stdio: ['pipe', 'pipe', 'ignore'] }, { platform: plat, spawn });
     } catch (e) { finish(new Error(`The tool server could not start: ${e?.message || e}`)); return; }
     const write = (m) => { try { p.stdin.write(JSON.stringify(m) + '\n'); } catch { /* closed */ } };
     p.on('error', (e) => finish(new Error(e?.code === 'ENOENT' ? `Command not found: ${server.command}` : `The tool server could not start: ${e?.message || e}`)));

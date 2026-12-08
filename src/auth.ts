@@ -3,6 +3,7 @@ import { AppError, type Env, type User } from './env';
 import { hmacHex, now, rid, sha256, token, safeEqual } from './util';
 import { withLicense } from './license';
 import { resolveSiteOrigins, type Site, type SiteOrigins } from './sites';
+import { acpControl } from './acp-control';
 
 const SESSION_DAYS = 30;
 const ADMIN_SESSION_HOURS = 12;
@@ -121,10 +122,12 @@ export async function loginIdOf(req: Request, site?: Site): Promise<string | nul
   const t = sessionToken(req, site);
   return t ? sha256(t) : null;
 }
-/** Ends the sign-in this browser had before (signing in again, maybe as someone else): games still open on it stop. */
+/** Ends the sign-in this browser had before (signing in again, maybe as someone else): games and workbench pages still open on it stop. */
 export async function endPreviousLogin(env: Env, req: Request, site?: Site): Promise<void> {
   const id = await loginIdOf(req, site);
-  if (id) await env.DB.prepare('DELETE FROM sessions WHERE id = ?').bind(id).run();
+  if (!id) return;
+  const row = await env.DB.prepare('DELETE FROM sessions WHERE id = ? RETURNING user_id').bind(id).first<{ user_id: string }>().catch(() => null);
+  if (row?.user_id) await acpControl(env, row.user_id)?.closeLogin(id).catch(() => {});
 }
 
 export type AppVariables = { user: User | null; origin: string; reqOrigin: string; site: Site; sites: SiteOrigins };

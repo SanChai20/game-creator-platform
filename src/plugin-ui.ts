@@ -50,11 +50,12 @@ hr{border:0;height:1px;background:var(--line,rgb(0 0 0 / .08));margin:12px 0}
 // the document from it and runs the plugin's scripts, in order, with `window.hc` in place. Only the first hand-over
 // counts. Everything the plugin asks for goes through the port; the page decides.
 const BOOT = `(() => {
-  let started = false;
+  let started = false, retry = 0;
   const MAX = 8000;
   addEventListener('message', (e) => {
     if (started || e.source !== parent || !e.data || e.data.type !== 'hc-init' || !e.ports || !e.ports[0]) return;
     started = true;
+    clearInterval(retry);
     const port = e.ports[0], d = e.data, subs = { theme: new Set(), change: new Set() };
     const root = document.documentElement;
     const apply = (th) => {
@@ -116,7 +117,10 @@ const BOOT = `(() => {
     }
     port.postMessage({ type: 'ready' });
   });
-  parent.postMessage({ type: 'hc-ready' }, '*');
+  const ping = () => { if (!started) parent.postMessage({ type: 'hc-ready' }, '*'); };
+  ping();
+  retry = setInterval(() => { if (started) clearInterval(retry); else ping(); }, 60);
+  setTimeout(() => clearInterval(retry), 10000);
 })();`;
 
 const FRAME = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><style>${HC_UI_CSS}</style><script>${BOOT}</script></head><body></body></html>`;
@@ -127,8 +131,19 @@ const FRAME = `<!doctype html><html><head><meta charset="utf-8"><meta name="view
  */
 /** The https addresses a page may reach, as the frame's address carries them (?c=<origin> <origin>): the ones its
  *  manifest names, which the creator confirmed with the page. Anything else in it is dropped. */
+/** Whether `raw` is a public https origin safe for a sandboxed plugin frame to connect to (rejects loopback, private IPs, and IP literals). */
+export function isSafeConnectOrigin(raw: unknown): string | null {
+  let u: URL | null = null;
+  try { u = new URL(String(raw)); } catch { return null; }
+  if (u.protocol !== 'https:' || u.username || u.password || u.origin === 'null') return null;
+  const h = u.hostname.toLowerCase();
+  if (!h.includes('.') || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) return null;
+  if (/^\d+(?:\.\d+){3}$/.test(h) || h.startsWith('[')) return null;
+  if (!/^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)+(:\d{1,5})?$/i.test(u.origin)) return null;
+  return u.origin.toLowerCase();
+}
 export function connectOrigins(raw: string | null): string[] {
-  return [...new Set(String(raw || '').split(/\s+/).filter((o) => /^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)+(:\d{1,5})?$/i.test(o)).map((o) => o.toLowerCase()))].slice(0, 8);
+  return [...new Set(String(raw || '').split(/\s+/).map(isSafeConnectOrigin).filter((o): o is string => !!o))].slice(0, 8);
 }
 export function pluginUiFrame(ancestors: string[], connect: string[] = []): Response {
   const anc = [...new Set(ancestors.filter((o) => /^https?:\/\/[a-z0-9.:-]+$/i.test(o)))];

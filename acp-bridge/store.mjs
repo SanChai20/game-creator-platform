@@ -20,18 +20,37 @@ const KEEP_CHARS = 6_000_000;          // and at most about this much text
 const SAVE_MS = 1500;                  // writes are put together: at most one each SAVE_MS per file
 const LOCK_STALE_MS = 90_000;          // a workbench says every 20 s that it still runs; a lock older than this is left over
 
+/** Where HearthCade keeps its files on this computer: explicit test `home/.hearthcade`, else `HEARTHCADE_HOME`, else `~/.hearthcade`. */
+export function hcHome(home) {
+  if (home) return join(home, '.hearthcade');
+  const env = String(process.env.HEARTHCADE_HOME || '').trim();
+  return env || join(homedir(), '.hearthcade');
+}
+
+/** Normalizes a workspace path the same way as `src/acp-team.ts` `folderKey`. */
+export function normalizeStorePath(cwd, platform = process.platform) {
+  let p = String(cwd ?? '').trim().replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+  if (p.length > 1) p = p.replace(/\/+$/, '');
+  if (/^[a-z]:$/i.test(p)) p += '/';
+  return platform === 'win32' || platform === 'darwin' || /^[a-z]:\//i.test(p) ? p.toLowerCase() : p;
+}
+
 /** The folder this workspace keeps its things in. `home` is for tests. Windows and macOS ignore case, so a folder
  *  reached as ~/Games and ~/games is one (B-07). */
-export function storeDir({ server, cwd, platform = process.platform, home = homedir() }) {
-  const path = platform === 'win32' ? String(cwd).replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
-    : platform === 'darwin' ? String(cwd).replace(/\/+$/, '').toLowerCase() : String(cwd).replace(/\/+$/, '');
+export function storeDir({ server, cwd, platform = process.platform, home }) {
+  const path = normalizeStorePath(cwd, platform);
   const key = createHash('sha256').update(`${server}\n${path}`).digest('hex').slice(0, 24);
-  return join(home, '.hearthcade', 'workbench', key);
+  return join(hcHome(home), 'workbench', key);
 }
 /** Where bridges before 1.7.0 kept a macOS folder's things (its path as spelt), moved to storeDir on first use. */
-function oldDarwinDir({ server, cwd, home = homedir() }) {
+function oldDarwinDir({ server, cwd, home }) {
   const key = createHash('sha256').update(`${server}\n${String(cwd).replace(/\/+$/, '')}`).digest('hex').slice(0, 24);
-  return join(home, '.hearthcade', 'workbench', key);
+  return join(hcHome(home), 'workbench', key);
+}
+/** Where bridges before 2.35.0 kept a Windows folder's things (backslash path), moved to storeDir on first use. */
+function oldWin32Dir({ server, cwd, home }) {
+  const key = createHash('sha256').update(`${server}\n${String(cwd).replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()}`).digest('hex').slice(0, 24);
+  return join(hcHome(home), 'workbench', key);
 }
 
 const readJson = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
@@ -47,8 +66,9 @@ export class FolderStore {
   constructor(o) {
     this.dir = storeDir(o);
     this.cwd = o.cwd;
-    if ((o.platform || process.platform) === 'darwin') {
-      const old = oldDarwinDir(o);
+    const plat = o.platform || process.platform;
+    if (plat === 'darwin' || plat === 'win32') {
+      const old = plat === 'darwin' ? oldDarwinDir(o) : oldWin32Dir(o);
       if (old !== this.dir && existsSync(old) && !existsSync(this.dir)) try { renameSync(old, this.dir); } catch { /* starts empty */ }
     }
     this.timers = new Map();

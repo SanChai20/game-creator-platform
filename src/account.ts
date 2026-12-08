@@ -5,7 +5,7 @@
 import type { Env } from './env';
 import { balanceOf } from './earnings';
 import { now } from './util';
-import { acpControl } from './acp-control';
+import { acpControl, revokeAccountAccess } from './acp-control';
 // @ts-ignore plain JS module
 import { deleteAccountStmts as socialDeleteStmts } from './social-rules.js';
 // @ts-ignore plain JS module
@@ -34,6 +34,19 @@ export async function deleteAccount(env: Env, userId: string): Promise<void> {
   // the account's clips: their videos first, then their rows below
   const clipFiles = await clipKeys(db, userId).catch(() => [] as string[]);
   for (let i = 0; i < clipFiles.length; i += 100) await env.FILES.delete(clipFiles.slice(i, i + 100)).catch(() => {});
+  // Stop workbench runs and revoke all OAuth grants BEFORE deleting bridge/grant tracking rows (preserves retry indices if KV fails)
+  let grantsOk = await revokeAccountAccess(env, userId).catch(() => false);
+  try {
+    let cursor: string | undefined;
+    do {
+      const r = await env.OAUTH_PROVIDER.listUserGrants(userId, cursor ? { cursor } : undefined);
+      for (const g of r.items) await env.OAUTH_PROVIDER.revokeGrant(g.id, userId);
+      cursor = r.cursor;
+    } while (cursor);
+  } catch (e) {
+    grantsOk = false;
+    console.error('grants not revoked for deleted account', userId, (e as Error).message);
+  }
   await db.batch([
     // Reviews leave their games' ratings, unless they were already hidden (a hidden review is not counted).
     db.prepare(`UPDATE projects SET rating_sum = rating_sum - (SELECT r.rating FROM reviews r WHERE r.project_id = projects.id AND r.user_id = ?1),
@@ -63,7 +76,9 @@ export async function deleteAccount(env: Env, userId: string): Promise<void> {
     db.prepare('DELETE FROM device_codes WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM acp_pairs WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM acp_links WHERE user_id = ?').bind(userId),
-    db.prepare('DELETE FROM acp_bridges WHERE user_id = ?').bind(userId),
+    ...(grantsOk
+      ? [db.prepare('DELETE FROM acp_bridges WHERE user_id = ?').bind(userId), db.prepare('DELETE FROM acp_grant_issues WHERE user_id = ?').bind(userId)]
+      : [db.prepare('DELETE FROM acp_bridges WHERE user_id = ? AND (grant_id IS NULL OR grant_revoked_at IS NOT NULL)').bind(userId), db.prepare("DELETE FROM acp_grant_issues WHERE user_id = ? AND state IN ('revoked', 'none')").bind(userId)]),
     db.prepare('DELETE FROM password_resets WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM passkeys WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM passkey_challenges WHERE user_id = ?').bind(userId),
@@ -101,15 +116,6 @@ export async function deleteAccount(env: Env, userId: string): Promise<void> {
     db.prepare(`UPDATE users SET email = ?1, name = 'Deleted account', pw_hash = '!', email_verified_at = NULL, status = 'deleted', role = 'user', stripe_customer = NULL, totp_secret = NULL, totp_enabled_at = NULL, totp_pending = NULL, last_seen_at = ?2 WHERE id = ?3`)
       .bind(`deleted-${userId}@deleted.invalid`, t, userId),
   ]);
-  // MCP agents the person connected lose their access too
-  try {
-    let cursor: string | undefined;
-    do {
-      const r = await env.OAUTH_PROVIDER.listUserGrants(userId, cursor ? { cursor } : undefined);
-      for (const g of r.items) await env.OAUTH_PROVIDER.revokeGrant(g.id, userId);
-      cursor = r.cursor;
-    } while (cursor);
-  } catch (e) { console.error('grants not revoked for deleted account', userId, (e as Error).message); }
   // its workbench (src/acp.ts AcpHub) closes its pages and agents and forgets its teams
   try { await acpControl(env, userId)?.purge(); }
   catch (e) { console.error('workbench not purged for deleted account', userId, (e as Error).message); }

@@ -8,7 +8,7 @@ import { AppError, bad, forbidden, notFound, type Env, type Project, type User }
 import { guardCover } from '../originality-check';
 import { writingProblem } from '../text-rules.js';
 import { trustedVoter, VOTER_WAIT } from '../voter-trust.js';
-import { clearGuestCookie, clientNet, createSessionCookies, endPreviousLogin, existingGuestId, guestCookieId, guestIdentity, userFromRequest, isGuestId, loginIdOf, newUserId, rateLimit, setMark, hasMark, underLimit, requireUser, sessionCookies, sessionToken, type AppVariables, type Ctx } from '../auth';
+import { clearGuestCookie, clientNet, createSessionCookies, endPreviousLogin, existingGuestId, guestCookieId, guestIdentity, userById, userFromRequest, isGuestId, loginIdOf, newUserId, rateLimit, setMark, hasMark, underLimit, requireUser, sessionCookies, sessionToken, type AppVariables, type Ctx } from '../auth';
 import { CODE_TTL_MS, checkCode, cleanName, confirmedUntil, markConfirmed, newSignupLink, normEmail, peekSignupLink, publicDisplayName, safeNext, startCode, takeSignupLink, validEmail } from '../email-auth';
 import { ALGS, PASSKEY_CHALLENGE_TTL_MS, passkeyName, verifyAssertion, verifyRegistration, type AssertionJSON, type RegistrationJSON } from '../passkey';
 import { sendAuthMail } from '../auth-mail';
@@ -81,7 +81,7 @@ import { declaredFor, rarityOf, unlocksOf, viewOf } from '../achievements.js';
 // @ts-ignore plain JS module
 import { claimGuest, guestProgress } from '../session-binding.js';
 import { pushTo, socialHub } from '../social';
-import { acpControl } from '../acp-control';
+import { acpControl, revokeAccountAccess } from '../acp-control';
 import { askForGift, cancelGiftRequest, checkGift, declineGift, gameGiftState, giftDelivered, giftableFriends, giftOverview, giftsOn } from '../gifts';
 // @ts-ignore plain JS module
 import { ensureProfile, relation, renameStmt } from '../social-rules.js';
@@ -2002,6 +2002,8 @@ async function revokeCreatorFee(env: Env, paymentIntent: string, status: 'refund
   if (!pay) return;
   await env.DB.prepare("UPDATE payments SET status = ? WHERE id = ? AND status = 'paid'").bind(status, pay.id).run();
   await syncLicense(env, pay.user_id);   // any other paid grant (an admin grant, a later payment) still counts
+  const u = await userById(env, pay.user_id);
+  if (u && !u.creator) await revokeAccountAccess(env, pay.user_id).catch(() => {});
 }
 
 /** A disputed creator license payment that the platform won: the license comes back. */

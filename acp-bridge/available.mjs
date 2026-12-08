@@ -7,9 +7,9 @@
 //   download   it can start here, but the first start downloads it (and it may ask to sign in)
 //   (left out) it has no build for this computer, or it needs uv and uv is not installed
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { agentsHome, launchPlan } from './registry.mjs';
+import { hcHome } from './store.mjs';
 
 /** The command line tool each agent's own vendor ships, by registry id: on PATH means it is installed (and probably
  *  signed in). Only tools whose command name the vendor documents; an agent missing here is ranked by its download. */
@@ -30,7 +30,6 @@ export const CLI_HINTS = {
   'mistral-vibe': ['vibe'],
 };
 
-const hcHome = (home) => join(home || homedir(), '.hearthcade');
 const seenFile = (home) => join(hcHome(home), 'agents-seen.json');
 const readJson = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } };
 function writeJson(file, data) {

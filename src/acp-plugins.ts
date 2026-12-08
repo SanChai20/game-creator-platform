@@ -22,6 +22,7 @@
 // to every computer. No Cloudflare imports, so tests run it in Node.
 import { addDecision, cleanLimits, cleanLine, cleanScopes, cleanText, setContract, MAX_CONTRACT_KEY, MAX_CONTRACT_VALUE, MAX_CONTRACTS, MAX_NAME, MAX_ROLE, type Fail, type Limits, type Team } from './acp-team';
 import { cleanTemplate, type TeamTemplate } from './acp-templates';
+import { isSafeConnectOrigin } from './plugin-ui';
 import type { KeyStore } from './acp-store';
 import {
   cleanSwitch, cleanColors, cleanSteps, cleanLayout, cleanSettingValue, FEATURES, THEME_COLORS, THEME_STEPS, HEX, RAIL_SECTIONS, SIDE_GROUPS, setSwitch, txt, PERMISSIONS, TXT_LANGS, BUILTIN_PREFIX, THEME_TOKENS, MAX_BRIEFING, MAX_SWITCHES, templateEntry, VIEW_SLOTS, MENU_SLOTS, VIEWS_PER_SLOT, VIEW_MIN_REFRESH, UI_SLOTS, cleanUiHeight,
@@ -114,7 +115,7 @@ function cleanSetting(id: string, x: Record<string, any>): PluginSetting | strin
     if (typeof x.max === 'number' && Number.isFinite(x.max)) s.max = x.max;
     if (s.min !== undefined && s.max !== undefined && s.min > s.max) return 'has "min" above "max"';
   }
-  const fallback = type === 'toggle' ? false : type === 'number' ? (s.min ?? 0) : type === 'select' ? s.options![0].value : '';
+  const fallback = type === 'toggle' ? false : type === 'number' ? (s.min !== undefined ? s.min : (s.max !== undefined && s.max < 0 ? s.max : 0)) : type === 'select' ? s.options![0].value : '';
   s.default = fallback;
   s.default = x.default === undefined ? fallback : (cleanSettingValue(s, x.default) ?? fallback);
   return s;
@@ -304,9 +305,9 @@ export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 
       // the https addresses it may reach (the frame allows these and nothing else); none by default
       const connect: string[] = [];
       for (const o of Array.isArray(x.connect) ? x.connect : []) {
-        let u: URL | null = null; try { u = new URL(String(o)); } catch { /* not one */ }
-        if (!u || u.protocol !== 'https:' || u.username || u.password || u.origin === 'null' || /^(localhost|127\.|\[)/.test(u.hostname) || !u.hostname.includes('.')) { notes.push(`Page "${eid}": "${cleanLine(String(o), 80)}" is not an https address and was left out.`); continue; }
-        if (!connect.includes(u.origin) && connect.length < 8) connect.push(u.origin);
+        const org = isSafeConnectOrigin(o);
+        if (!org) { notes.push(`Page "${eid}": "${cleanLine(String(o), 80)}" is not an https address and was left out.`); continue; }
+        if (!connect.includes(org) && connect.length < 8) connect.push(org);
       }
       pending.push({ kind: 'ui', name: eid, tier: 3, file, ...(connect.length ? { connect } : {}), sig: sig([file, connect]) });
     } }
@@ -417,7 +418,9 @@ const keysOf = (p: Plugin): string[] => [
   ...p.contributes.roles.map((x) => 'roles ' + x.id), ...p.contributes.teamTemplates.map((x) => 'teamTemplates ' + templateEntry(x.id)),
   ...p.contributes.boardTemplates.map((x) => 'boardTemplates ' + x.id), ...p.contributes.limitPresets.map((x) => 'limitPresets ' + x.id),
   ...p.contributes.commands.map((x) => 'commands ' + x.id), ...(p.contributes.briefing ? ['briefing'] : []), ...(p.contributes.layout ? ['layout'] : []),
-  ...(p.contributes.settings || []).map((x) => 'settings ' + x.id), ...p.pending.map((x) => x.kind + ' ' + x.name),
+  ...(p.contributes.menuBar || []).map((_, i) => 'menubar ' + i),
+  ...(p.contributes.settings || []).map((x) => 'settings ' + x.id), ...(p.contributes.features || []).map((f) => 'features ' + f),
+  ...p.pending.map((x) => x.kind + ' ' + x.name),
 ];
 /** What an update (the same id installed again) changes. */
 export function diffManifest(old: Plugin, next: Plugin): ManifestDiff {
@@ -500,7 +503,7 @@ export class PluginStore {
       if (!ids.includes(p.id)) await this.storage.put('plgs', [...ids, p.id]);
       if (old) {
         // switches for entries the update took out go with them
-        const keep = new Set(keysOf(out).filter((k) => !k.startsWith('mcpServers ') && !k.startsWith('agents ') && !k.startsWith('hooks ') && !k.startsWith('extensions ') && !k.startsWith('ui ') && !k.startsWith('cards ') && !k.startsWith('themes ')));
+        const keep = new Set(keysOf(out));
         const sw = await this.sw();
         const next = sw.filter((s) => s.plugin !== p.id || s.entry === null || keep.has(s.entry));
         if (next.length !== sw.length) await this.storage.put('plg-on', next);

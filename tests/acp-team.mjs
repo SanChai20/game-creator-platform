@@ -342,7 +342,8 @@ test('the relay forwards only a page\'s own kinds of message to an agent, and ke
   assert.match(text, /if \(!VIEW_TO_BRIDGE\.has\(m\.type\)\) return;/);
   assert.match(require_('src/acp-team.ts'), /return String\(link\) \+ '\|' \+ folderKey\(meta\.cwd, meta\.os\)/);
   assert.match(text, /export const \{ teamPlace, memberKey, folderKey, agentPlaceKey \} = Team;/);
-  assert.match(text, /if \(m\.type === 'teams' \|\| m\.type === 'team_error' \|\| m\.type === 'welcome' \|\| m\.type === 'bridges'\) return;/);
+  assert.match(text, /const BRIDGE_TO_VIEW = new Set\(/);
+  assert.match(text, /if \(typeof m\.type !== 'string' \|\| !BRIDGE_TO_VIEW\.has\(m\.type\)\) return;/);
 });
 function require_(p) { return readFileSync(new URL('../' + p, import.meta.url), 'utf8'); }
 

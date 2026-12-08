@@ -351,7 +351,7 @@ export class BridgeCore {
     if (this.platform === 'win32' && p.pid) { try { this.spawn('taskkill', ['/pid', String(p.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on?.('error', () => {}); } catch { /* gone */ } }
     try { p.kill(); } catch { /* gone */ }
   }
-  stop() { this.closed = true; clearInterval(this.devTimer); this.ext?.stop(); this.endWatch(); this.kill(); this.team?.onExit('The workbench stopped.'); this.persist(true); }
+  stop() { this.closed = true; clearInterval(this.devTimer); this.library?.close?.(); this.ext?.stop(); this.endWatch(); this.kill(); this.team?.onExit('The workbench stopped.'); this.persist(true); }
   /** Start again; with force, also when the agent is still running (a start that looks stuck). */
   async restart(force = false) {
     // two presses of Retry (or two pages) start it once (B-13)
@@ -612,7 +612,7 @@ export class BridgeCore {
       case 'hello': {
         // a page that reconnects says what it holds of each session: it gets only what is newer
         const since = m.since && typeof m.since === 'object' ? m.since : {};
-        this.send({ ...this.state(), to: from });
+        this.send({ ...this.state(), to: from, ...(typeof m.helloId === 'string' ? { helloId: m.helloId } : {}) });
         for (const s of this.sessions.values()) this.sendTranscriptSince(from, s.sessionId, Number(since[s.sessionId]) || 0);
         return;
       }
@@ -665,7 +665,7 @@ export class BridgeCore {
     this.log('bridge', on ? `Development mode is on: the plugins in ${this.cwd}/.hearthcade/plugins run as they are until it is turned off or this bridge stops.` : 'Development mode is off.');
     if (on) {
       this.devStampNow = this.plugins.devStamp();
-      this.devTimer = setInterval(() => { const st = this.plugins.devStamp(); if (st !== this.devStampNow) { this.devStampNow = st; void this.reloadDev(); } }, DEV_POLL_MS);
+      this.devTimer = setInterval(() => { const st = this.plugins.devStamp(); if (st !== this.devStampNow) { if (this.ext?.busy?.()) return; this.devStampNow = st; void this.reloadDev(); } }, DEV_POLL_MS);
       this.devTimer.unref?.();
     }
     void this.reloadDev();
@@ -729,10 +729,10 @@ export class BridgeCore {
   async promoteDev(m, from) {
     const reply = (ok, more) => this.send({ type: 'plugin_promote_result', to: from, id: m.id ?? null, ok, ...more });
     if (!this.plugins || !this.team) return reply(false, { error: 'This agent cannot propose plugins (update the workbench on this computer).' });
-    const d = readDraft(this.cwd, String(m.plugin || ''));
+    const d = readDraft(this.cwd, String(m.plugin || ''), { from: 'dev' });
     if (d.error) return reply(false, { error: String(d.error).slice(0, 300) });
     try {
-      const r = await this.team.hub('plugin_propose', { manifest: d.manifest, note: 'You asked to install this plugin in development for every folder and computer.', hash: d.hash, files: d.files, commands: d.commands });
+      const r = await this.team.hub('plugin_propose', { manifest: d.manifest, note: 'You asked to install this plugin in development for every folder and computer.', hash: d.hash, files: d.files, commands: d.commands, from: d.from, at: d.at });
       reply(true, { proposal: r?.proposal?.id ?? null });
     } catch (e) { reply(false, { error: String(e?.message || e).slice(0, 300) }); }
   }
@@ -791,14 +791,24 @@ export class BridgeCore {
     const key = `${v.plugin}.${v.id}`, now = Date.now();
     this.viewCache ??= new Map();
     const hit = this.viewCache.get(key);
-    if (hit && (hit.pending || now - hit.at < 10_000) && !m.force) { try { return reply(true, { card: (await hit.pending) ?? hit.card }); } catch (e) { return reply(false, { error: String(e?.message || e).slice(0, 300) }); } }
+    if (hit?.pending) {
+      try { return reply(true, { card: await hit.pending }); }
+      catch (e) { return reply(false, { error: String(e?.message || e).slice(0, 300) }); }
+    }
+    if (hit && !m.force && now - hit.at < 10_000) return reply(true, { card: hit.card });
     const [server, tool] = v.tool.split('.');
-    const spec = this.plugins.viewServer(v.plugin, server, this.pluginState);
+    const spec = this.plugins.viewServer(v.plugin, server, { off: this.pluginState.off, remote: this.pluginState.remote, settings: this.pluginSettingsOf, folder: this.cwd });
     if (!spec) return reply(false, { error: 'Its tool server is not on this computer, or not confirmed here yet.' });
     const pending = callTool(spec.url ? spec : { ...spec, env: [...(spec.env || []), { name: 'HEARTHCADE_FOLDER', value: String(this.cwd || '') }] }, tool, {}).then((r) => cardOfResult(r, ''));
     this.viewCache.set(key, { pending, at: now });
-    try { const card = await pending; this.viewCache.set(key, { card, at: Date.now() }); reply(true, { card }); }
-    catch (e) { this.viewCache.delete(key); reply(false, { error: String(e?.message || e).slice(0, 300) }); }
+    try {
+      const card = await pending;
+      if (this.viewCache.get(key)?.pending === pending) this.viewCache.set(key, { card, at: Date.now() });
+      reply(true, { card });
+    } catch (e) {
+      if (this.viewCache.get(key)?.pending === pending) this.viewCache.delete(key);
+      reply(false, { error: String(e?.message || e).slice(0, 300) });
+    }
   }
 
   /**
@@ -812,7 +822,7 @@ export class BridgeCore {
     if (!v || !this.plugins) return reply(false, { error: 'This page is not on here.' });
     if ((this.pluginState.off || []).includes(`${v.plugin} ui ${v.ui}`)) return reply(false, { error: 'This page is switched off here.' });
     const r = this.plugins.uiPage(v.plugin, v.ui);
-    return r.error ? reply(false, { error: r.error }) : reply(true, { html: r.html, hash: r.hash, reads: r.reads });
+    return r.error ? reply(false, { error: r.error }) : reply(true, { html: r.html, hash: r.hash, reads: r.reads, connect: r.connect || [] });
   }
 
   /**
@@ -825,6 +835,9 @@ export class BridgeCore {
     const reply = (ok, more) => this.send({ type: 'plugin_ui_call_result', to: from, id: m.id ?? null, ok, ...more });
     const v = (this.pluginState.views || []).find((x) => x.plugin === m.plugin && x.id === m.view && typeof x.ui === 'string');
     if (!v || !this.plugins) return reply(false, { error: 'This page is not on here.' });
+    if ((this.pluginState.off || []).includes(`${v.plugin} ui ${v.ui}`)) return reply(false, { error: 'This page is switched off here.' });
+    const uiCheck = this.plugins.uiPage(v.plugin, v.ui);
+    if (uiCheck.error) return reply(false, { error: uiCheck.error });
     const tool = String(m.tool || '');
     if (!/^[a-z0-9][a-z0-9_-]{0,39}\.[A-Za-z0-9_-]{1,64}$/.test(tool)) return reply(false, { error: 'Name a tool of this plugin as "<server>.<tool>".' });
     const args = m.args && typeof m.args === 'object' && !Array.isArray(m.args) ? m.args : {};

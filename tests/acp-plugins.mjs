@@ -370,7 +370,7 @@ test('the hub: a computer\'s plugins are added from its report, without any comm
 test('cards and themes: a card names a tool of the plugin\'s own, a theme only colours; the page gets them where they are on', () => {
   const m = manifest({ contributes: {
     cards: [{ id: 'sheet-preview', tool: 'sprite-tools.preview' }, { id: 'foreign', tool: 'other.preview' }, { id: 'bare', tool: 'preview' }],
-    themes: [{ id: 'neon', name: 'Neon', colors: { accent: '#FF00aa', canvas: '#101010', nightSide: '#000000', font: 'Comic Sans', side: 'red; background:url(x)' } }, { id: 'empty', colors: { accent: 'blue' } }],
+    themes: [{ id: 'neon', name: 'Neon', colors: { accent: '#FF00aa', canvas: '#f4f4f4', nightSide: '#000000', font: 'Comic Sans', side: 'red; background:url(x)' } }, { id: 'empty', colors: { accent: 'blue' } }],
   } });
   const r = P.cleanManifest(m, { now: NOW });
   assert.ok(!('error' in r), r.error);
@@ -378,7 +378,7 @@ test('cards and themes: a card names a tool of the plugin\'s own, a theme only c
   assert.deepEqual(p.pending.filter((x) => x.kind === 'cards').map((x) => [x.name, x.tool]), [['sheet-preview', 'sprite-tools.preview']]);
   assert.ok(r.notes.some((n) => /foreign/.test(n)) && r.notes.some((n) => /bare/.test(n)) && r.notes.some((n) => /empty/.test(n)));
   const th = p.pending.find((x) => x.kind === 'themes');
-  assert.deepEqual(th.colors, { accent: '#ff00aa', canvas: '#101010', nightSide: '#000000' }, 'only known tokens, only hex colours');
+  assert.deepEqual(th.colors, { accent: '#ff00aa', canvas: '#f4f4f4', nightSide: '#000000' }, 'only known tokens, only hex colours');
   const c = P.contributionsFor([p], [], 'L|/a');
   assert.deepEqual(c.cards.map((x) => [x.id, x.server, x.tool]), [['sheet-preview', 'pixel-studio_sprite-tools', 'preview']], 'the server as agents know it');
   assert.equal(c.themes[0].name, 'Neon');
@@ -704,7 +704,7 @@ test('the hub, step B: commands are confirmed on the card, installed only by the
   await h.webSocketMessage(view, JSON.stringify({ type: 'plugin', op: 'proposal', rid: 'p1', id: r.proposal.id, decision: 'approve', drop: ['hooks sprite-lint', 'agents pixel-agent'] }));
   assert.equal(view.sent.find((x) => x.type === 'plugin_reply').installing, true);
   const ask = b2.sent.find((x) => x.type === 'plugin_install');
-  assert.deepEqual(ask, { type: 'plugin_install', proposal: r.proposal.id, plugin: 'pixel-studio', hash });
+  assert.deepEqual(ask, { type: 'plugin_install', proposal: r.proposal.id, plugin: 'pixel-studio', hash, from: 'draft' });
   assert.ok(!b1.sent.some((x) => x.type === 'plugin_install') && !other.sent.some((x) => x.type === 'plugin_install'), 'only the computer it was written on');
   for (const b of [b1, b2, other]) for (const x of b.sent) assert.ok(!JSON.stringify(x).includes(SECRET), `no command reaches a bridge (${x.type})`);
   assert.deepEqual(own(view.sent.filter((x) => x.type === 'plugins').at(-1).plugins), [], 'not installed until the computer says so');
@@ -1832,7 +1832,7 @@ test('data permissions: a page reads the team, the conversation or the files onl
   assert.deepEqual(plain.reads, []);
   // the page: hidden files, keys and paths out of the workspace are refused
   const fr = readFileSync(new URL('../web/src/workbench/plugin-frame.tsx', import.meta.url), 'utf8');
-  assert.match(fr, /const reads: string\[\] = \(v\.reads \|\| \[\]\)\.filter\(\(k\) => page\.reads\.includes\(k\)\)/, 'both the account and the computer');
+  assert.match(fr, /const reads: string\[\] = \((?:cur\.)?v\.reads \|\| \[\]\)\.filter\(\(k\) => page\.reads\.includes\(k\)\)/, 'both the account and the computer');
   const src2 = fr.slice(fr.indexOf('export function readablePath'), fr.indexOf('const READ_NAME'));
   const readablePath = new Function(`${src2.replace('export function readablePath(raw: string): string | null', 'return function (raw)')}`)();
   for (const bad of ['.env', 'a/.git/config', '../x', '/etc/passwd', 'C:/x', 'keys/server.pem', 'id_rsa', 'secrets.json', '']) assert.equal(readablePath(bad), null, bad);
@@ -1900,7 +1900,7 @@ test('plugin_scaffold page: a page plugin that validates, and hc.call / hc.state
   assert.match(core, /pluginUiCall\(m, from\) \{[\s\S]{0,400}x\.plugin === m\.plugin && x\.id === m\.view && typeof x\.ui === 'string'/);
   assert.match(core, /this\.plugins\.viewServer\(v\.plugin, server, this\.pluginState\)/);
   const hub = readFileSync(new URL('../src/acp.ts', import.meta.url), 'utf8');
-  assert.match(hub, /m\.op === 'ui_state'[\s\S]{0,400}p\.pending\.some\(\(x\) => x\.kind === 'ui'\)/);
+  assert.match(hub, /m\.op === 'ui_state'[\s\S]{0,700}p\.pending\.some\(\(x\) => x\.kind === 'ui'\)/);
   const fr = readFileSync(new URL('../web/src/workbench/plugin-frame.tsx', import.meta.url), 'utf8');
-  assert.match(fr, /pluginUiCall\(b, v\.plugin, v\.id,/); assert.match(fr, /uiStateGet\(v\.plugin\)/);
+  assert.match(fr, /pluginUiCall\((?:cNow\.)?b, (?:cNow\.)?v\.plugin, (?:cNow\.)?v\.id,/); assert.match(fr, /uiStateGet\((?:cNow\.)?v\.plugin\)/);
 });

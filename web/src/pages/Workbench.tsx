@@ -22,7 +22,7 @@ import { featureOn, RAIL_OWNER, teamOnIn } from '../../../src/acp-plugin-core';
 import { cardOf, fillCommand, PluginAgents, PluginCard, ProposalCard, PluginEnvRows, PluginsButton, ThemeMenu, PluginManager, popAt, openPage, useOpenPage, usePluginMenus, usePluginViews, type WbPage, tx, useGoTo, usePluginMcp, RailViews, EnvViews, BoardViews, SideViewLinks, SideViewBody, sideViewTitle, BottomViews, openDrawer, useDrawer, StatusViews, putInComposer, useComposerFill, MessageMenu, ComposerMenu, type PluginViewDecl, usePluginRoles, usePluginTheme, type Preset } from '../workbench/plugins';
 import { startLine, TeamTemplates, usePrefs } from '../workbench/templates';
 import { useSiteUpdate } from '../workbench/fresh';
-import { PluginFrame, setFrameSource } from '../workbench/plugin-frame';
+import { clearFrameSource, PluginFrame, setFrameSource } from '../workbench/plugin-frame';
 import { RecruitButton, RecruitCard, RecruitEmptyRow, RecruitTab, RecruitWelcome, askRecruit, canRecruit, leadOf, recruitPrompt, recruitTipDone, updateHint, useBenchEvents, useRecruitAsks } from '../workbench/recruit';
 import type { Recruit, RecruitSource } from '../workbench/store';
 import '../workbench/workbench.css';
@@ -723,9 +723,10 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
   const shown = shownTeams(teams), tm = teamOf(shown, b);
   // what plugin pages with a data permission read: this agent's plan and team, its conversation shown now (read when
   // a page asks, never before; pages that read them are told when they change)
-  useEffect(() => { const entries = (s && b.transcripts.get(s.sessionId)) || EMPTY;
+  useLayoutEffect(() => { const entries = (s && b.transcripts.get(s.sessionId)) || EMPTY;
     setFrameSource({ b: b.info.id, team: () => teamSnapshot(tm, entries), transcript: () => transcriptSnapshot(entries) },
       { team: b.info.id + (tm ? tm.team.tasks.map((x) => x.id + ':' + x.status + ':' + (x.progress?.updatedAt || 0)).join(',') : '') + '|' + (s?.sessionId || '') + ':' + transcriptRev(entries), transcript: b.info.id + '|' + (s?.sessionId || '') + ':' + entries.length + ':' + transcriptRev(entries) }); });
+  useEffect(() => () => clearFrameSource(b.info.id), [b.info.id]);
   // the lead's session the creator is looking at is where its members' reports wake it (Task 1.4)
   useEffect(() => { if (tm?.role === 'lead' && s && !s.team && s.attached) focusSession(b.info.id, s.sessionId); }, [b.info.id, s?.sessionId, s?.attached, tm?.role]);
   const grouped = teams.filter((x) => x.members.length >= 2 && x.members.some((m) => m.online && m.bridge && bridges.some((y) => y.info.id === m.bridge)));
@@ -748,7 +749,16 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
   // a page from the menu bar in the conversation's place (Plugins, MCP, devices) until closed
   const [page, setPage] = useState<WbPage | null>(null);
   useOpenPage((p) => { setPage(p); if (p) setDrawer(false); });
-  useGoTo((to) => { if (to === 'mcp') setPage('mcp'); });
+  useGoTo((to) => {
+    if (to === 'mcp') setPage('mcp');
+    else if (to === 'slash') { setPage(null); setDrawer(false); }
+    else if (to === 'env') {
+      if (!panelOn) return;
+      setPage(null); setDrawer(false);
+      if (isNarrow) { setPvTab(false); setRail(true); }
+      else { if (pvOn) setPvOn(false); setRailOff(false); }
+    }
+  });
   const addFolderNow = () => { setTeamSet(null); setTplAt(null); setAdding(false); setDrawer(false); setAddFolder((v) => !v); };
   return (<>
     <MenuBar b={b} otherAsks={otherAsks} addFolder={addFolder} onAddFolder={addFolderNow} sideShown={isPhone ? drawer : !sideOff} onSide={() => (isPhone ? setDrawer(!drawer) : setSideOff(!sideOff))} railShown={panelOn ? (isNarrow ? rail : !railOff && !pvOn) : null} onRail={toggleRail} previewShown={pvFeat ? pvShown : null} onPreview={togglePv} />
@@ -1206,8 +1216,9 @@ function BarMenu({ label, items, icon }: { label: string; items: MenuItem[]; ico
       const all = [...(list.current?.querySelectorAll('button') || [])] as HTMLButtonElement[], i = all.indexOf(document.activeElement as HTMLButtonElement);
       e.preventDefault(); all[(i + (e.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length]?.focus();
     };
-    document.addEventListener('mousedown', away); document.addEventListener('touchstart', away); addEventListener('keydown', key); addEventListener('resize', () => setPos(null), { once: true });
-    return () => { document.removeEventListener('mousedown', away); document.removeEventListener('touchstart', away); removeEventListener('keydown', key); };
+    const onResize = () => setPos(null);
+    document.addEventListener('mousedown', away); document.addEventListener('touchstart', away); addEventListener('keydown', key); addEventListener('resize', onResize);
+    return () => { document.removeEventListener('mousedown', away); document.removeEventListener('touchstart', away); removeEventListener('keydown', key); removeEventListener('resize', onResize); };
   }, [pos]);
   const open = () => { const r = btn.current?.getBoundingClientRect(); if (r) setPos({ left: Math.max(8, Math.min(r.left, innerWidth - 248)), top: r.bottom + 6 }); };
   return <>
@@ -2234,7 +2245,7 @@ function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled, hold, recr
   const extCmds = b.extensions.flatMap((x) => x.status === 'running' ? x.commands.map((c) => ({ name: c.name, description: c.description || c.title, input: null as any, ext: { plugin: x.plugin, name: c.name }, from: x.pluginName })) : []);
   const cmds = slash ? [...own, ...(s ? s.commands : []), ...plugCmds, ...extCmds].filter((c) => c.name.toLowerCase().startsWith(slash[1].toLowerCase())).slice(0, 8) as (SessionInfo['commands'][number] & { mine?: boolean; plugin?: string; from?: string; ext?: { plugin: string; name: string } })[] : [];
   // a plugin's detail asks to show its commands: the / menu opens
-  useGoTo((to) => { if (to === 'slash') { setText('/'); setMenu(0); box.current?.focus(); } });
+  useGoTo((to) => { if (to === 'slash') { setText('/'); setMenu(0); requestAnimationFrame(() => box.current?.focus()); } });
   // a plugin view's action or a menu command: its text goes in the box, to read and send
   useComposerFill((x) => { setText((cur) => (cur.trim() ? cur.replace(/\s*$/, '\n\n') + x : x)); setMenu(0); requestAnimationFrame(() => box.current?.focus()); });
   const pickCmd = (c: { name: string; mine?: boolean; plugin?: string; ext?: { plugin: string; name: string } }) => {
@@ -2386,7 +2397,7 @@ function CenterPage({ page, b, onClose }: { page: WbPage; b: BridgeState; onClos
         {page === 'plugins' && <PluginManager place={place} folder={base(b.info.cwd || b.cwd || '')} b={b} />}
         {page === 'mcp' && (mcpOn ? <McpPage b={b} plugins={plgMcp} /> : <p className="dim">{t('The MCP plugin is off in this workspace.', 'MCP 插件在这个工作区里已关闭。')}</p>)}
         {page === 'devices' && <p className="wb-page-text">{DEVICES_TEXT()}</p>}
-        {page.startsWith('view:') && (pv?.ui ? <PluginFrame b={b.info.id} v={pv} onClose={onClose} context={{ workspace: base(b.info.cwd || b.cwd || ''), agent: agentTitle(b) }} /> : pv ? <SideViewBody b={b.info.id} v={pv} rev="" onAction={(text) => { onClose(); putInComposer(text); }} onClose={onClose} /> : <p className="dim">{t('This plugin page is not on here.', '这里没有启用这个插件页面。')}</p>)}
+        {page.startsWith('view:') && (pv?.ui ? <PluginFrame key={`${b.info.id}|${pv.key}`} b={b.info.id} v={pv} onClose={onClose} context={{ workspace: base(b.info.cwd || b.cwd || ''), agent: agentTitle(b) }} /> : pv ? <SideViewBody b={b.info.id} v={pv} rev="" onAction={(text) => { onClose(); putInComposer(text); }} onClose={onClose} /> : <p className="dim">{t('This plugin page is not on here.', '这里没有启用这个插件页面。')}</p>)}
       </div>
     </div>
   );
@@ -2424,7 +2435,14 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
   const rev = tm ? tm.team.tasks.map((x) => x.id + ':' + x.status).join(',') : '';
   // a plugin's detail asks for the place its feature shows: this environment (the MCP list is its own bubble)
   useGoTo((to) => {
-    if (to === 'env') { env.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); env.current?.classList.add('wb-flash'); setTimeout(() => env.current?.classList.remove('wb-flash'), 1200); }
+    if (to === 'env') {
+      setFolds('env', false);
+      requestAnimationFrame(() => {
+        env.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        env.current?.classList.add('wb-flash');
+        setTimeout(() => env.current?.classList.remove('wb-flash'), 1200);
+      });
+    }
   });
   return (
     <>

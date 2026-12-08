@@ -18,25 +18,52 @@
 // each request and renews it when it runs out.
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
-import { readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { readFileSync, writeFileSync, renameSync, mkdirSync, openSync, closeSync, unlinkSync, statSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { checkUrl } from './mcp.mjs';
+import { hcHome } from './store.mjs';
 
-export const authFile = (home = homedir()) => join(home, '.hearthcade', 'mcp-auth.json');
+export const authFile = (home) => join(hcHome(home), 'mcp-auth.json');
 /** What every sign-in's `state` starts with, so the workbench page knows the code in its address is for a bridge. */
 export const STATE_PREFIX = 'hcmcp_';
-const PENDING_MS = 15 * 60_000, TIMEOUT_MS = 20_000, MAX_BODY = 32 * 1024 * 1024;
+const PENDING_MS = 15 * 60_000, TIMEOUT_MS = 20_000, MAX_BODY = 32 * 1024 * 1024, MAX_PENDING = 8, LOCK_STALE_MS = 15_000;
 
 const fail = (message) => Object.assign(new Error(message), { mcp: true });
 const b64 = (buf) => Buffer.from(buf).toString('base64url');
 const okUrl = (u) => typeof u === 'string' && !checkUrl(u);
+function isPrivateOrLoopbackHost(rawHost) {
+  const h = String(rawHost || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h) return true;
+  if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) return true;
+  if (h === '::1' || h === '::' || h.startsWith('fe80:') || h.startsWith('fc') || h.startsWith('fd')) return true;
+  const v4 = h.startsWith('::ffff:') ? h.slice(7) : h;
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(v4);
+  if (!m) return h.includes(':');
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+}
+function okEndpointUrl(raw, allowLoopbackOrigin, forbiddenOrigins) {
+  if (!okUrl(raw)) return false;
+  let u; try { u = new URL(raw); } catch { return false; }
+  if (forbiddenOrigins?.has(u.origin)) return false;
+  if (allowLoopbackOrigin && u.protocol === 'http:') return u.origin === allowLoopbackOrigin;
+  if (u.protocol !== 'https:') return false;
+  return !isPrivateOrLoopbackHost(u.hostname);
+}
 
 export class McpAuth {
   /** `redirect`: the workbench page the browser comes back to. `file` and `fetch` are for tests. */
   constructor(o = {}) {
     this.file = o.file || authFile();
     this.redirect = o.redirect || '';
+    this.forbiddenOrigins = new Set();
+    for (const raw of [o.platformOrigin, o.redirect]) {
+      if (!raw) continue;
+      try {
+        const u = new URL(raw);
+        if (u.protocol === 'https:' && !isPrivateOrLoopbackHost(u.hostname)) this.forbiddenOrigins.add(u.origin);
+      } catch { /* ignore */ }
+    }
     this.fetch = o.fetch || ((...a) => fetch(...a));
     this.clientName = o.clientName || 'HearthCade Workbench';
     this.userAgent = o.userAgent || 'hearthcade-acp';
@@ -53,11 +80,52 @@ export class McpAuth {
     writeFileSync(tmp, JSON.stringify(all, null, 1), { mode: 0o600 });
     renameSync(tmp, this.file);
   }
+  async withFileLock(fn) {
+    mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
+    const lock = this.file + '.lock';
+    const deadline = Date.now() + 5_000;
+    let acquired = false;
+    for (;;) {
+      try {
+        const fd = openSync(lock, 'wx', 0o600);
+        try { writeFileSync(fd, String(process.pid)); } finally { closeSync(fd); }
+        acquired = true;
+        break;
+      } catch (e) {
+        if (e?.code !== 'EEXIST') break;
+        try { if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) { unlinkSync(lock); continue; } } catch { /* raced */ }
+        if (Date.now() >= deadline) break;
+        await new Promise((r) => setTimeout(r, 15 + Math.floor(Math.random() * 25)));
+      }
+    }
+    try { return await fn(); }
+    finally { if (acquired) try { unlinkSync(lock); } catch { /* gone */ } }
+  }
+  async updateEntry(url, fn) {
+    return this.withFileLock(async () => {
+      const all = this.load();
+      const next = await fn(all[url]);
+      if (next === undefined) return;
+      if (next === null) delete all[url]; else all[url] = next;
+      this.save(all);
+    });
+  }
   signedIn(url) { return !!this.load()[url]?.tokens?.access_token; }
-  signOut(url) { const all = this.load(); if (all[url]) { delete all[url].tokens; this.save(all); } }
+  async signOut(url) {
+    await this.updateEntry(url, (cur) => {
+      if (!cur) return undefined;
+      const copy = { ...cur };
+      delete copy.tokens;
+      return copy;
+    });
+  }
+  close() {
+    for (const p of this.pending.values()) p.close?.();
+    this.pending.clear();
+  }
 
   async json(url, init) {
-    const r = await this.fetch(url, { ...init, headers: { accept: 'application/json', 'user-agent': this.userAgent, ...(init?.headers || {}) }, signal: AbortSignal.timeout(TIMEOUT_MS), redirect: 'follow' });
+    const r = await this.fetch(url, { ...init, headers: { accept: 'application/json', 'user-agent': this.userAgent, ...(init?.headers || {}) }, signal: AbortSignal.timeout(TIMEOUT_MS), redirect: 'error' });
     let j = null; try { j = await r.json(); } catch { /* not JSON */ }
     return { r, j };
   }
@@ -65,13 +133,15 @@ export class McpAuth {
   /** The authorization server of an MCP server: its endpoints, and the scopes the server names. */
   async discover(url) {
     const u = new URL(url);
+    const allowLoopbackOrigin = u.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname) ? u.origin : null;
+    if (!okEndpointUrl(url, allowLoopbackOrigin, this.forbiddenOrigins)) throw fail('That server\'s address cannot be used for OAuth.');
     let meta = null, scope = '';
     // the server says where its metadata is when asked without a token; otherwise the well-known places
     const tries = [];
     try {
-      const r = await this.fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'user-agent': this.userAgent }, body: JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: this.clientName, version: '1' } } }), signal: AbortSignal.timeout(TIMEOUT_MS) });
+      const r = await this.fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'user-agent': this.userAgent }, body: JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: this.clientName, version: '1' } } }), signal: AbortSignal.timeout(TIMEOUT_MS), redirect: 'error' });
       const www = r.headers.get('www-authenticate') || '';
-      const m = www.match(/resource_metadata="([^"]+)"/i); if (m && okUrl(m[1])) tries.push(m[1]);
+      const m = www.match(/resource_metadata="([^"]+)"/i); if (m && okEndpointUrl(m[1], allowLoopbackOrigin, this.forbiddenOrigins)) tries.push(m[1]);
       const sc = www.match(/scope="([^"]+)"/i); if (sc) scope = sc[1];
       try { await r.body?.cancel(); } catch { /* read already */ }
       if (r.ok) throw fail('This server answers without a sign-in: it does not use OAuth. Choose "Key or none" for it.');
@@ -81,18 +151,42 @@ export class McpAuth {
     tries.push(`${u.origin}/.well-known/oauth-protected-resource`);
     let issuer = u.origin;
     for (const t of tries) {
-      try { const { r, j } = await this.json(t); if (r.ok && j && Array.isArray(j.authorization_servers) && okUrl(j.authorization_servers[0])) { issuer = j.authorization_servers[0]; if (!scope && Array.isArray(j.scopes_supported)) scope = j.scopes_supported.filter((s) => typeof s === 'string').join(' '); break; } } catch { /* the next place */ }
+      try {
+        const { r, j } = await this.json(t);
+        if (!r.ok || !j || !Array.isArray(j.authorization_servers)) continue;
+        if (typeof j.resource === 'string') {
+          let ru; try { ru = new URL(j.resource); } catch { continue; }
+          if (ru.origin !== u.origin) continue;
+        }
+        if (okEndpointUrl(j.authorization_servers[0], allowLoopbackOrigin, this.forbiddenOrigins)) {
+          issuer = j.authorization_servers[0];
+          if (!scope && Array.isArray(j.scopes_supported)) scope = j.scopes_supported.filter((s) => typeof s === 'string').join(' ');
+          break;
+        }
+      } catch { /* the next place */ }
     }
-    const i = new URL(issuer), ipath = i.pathname.replace(/\/+$/, '');
+    if (!okEndpointUrl(issuer, allowLoopbackOrigin, this.forbiddenOrigins)) throw fail('This server\'s authorization server address cannot be used safely.');
+    const i = new URL(issuer), ipath = i.pathname.replace(/\/+$/, ''), normIssuer = issuer.replace(/\/+$/, '');
     const places = ipath
       ? [`${i.origin}/.well-known/oauth-authorization-server${ipath}`, `${i.origin}/.well-known/openid-configuration${ipath}`, `${i.origin}${ipath}/.well-known/openid-configuration`]
       : [`${i.origin}/.well-known/oauth-authorization-server`, `${i.origin}/.well-known/openid-configuration`];
     for (const p of places) {
-      try { const { r, j } = await this.json(p); if (r.ok && j && okUrl(j.authorization_endpoint) && okUrl(j.token_endpoint)) { meta = j; break; } } catch { /* the next place */ }
+      try {
+        const { r, j } = await this.json(p);
+        if (!r.ok || !j) continue;
+        if (typeof j.issuer !== 'string' || j.issuer.replace(/\/+$/, '') !== normIssuer) continue;
+        if (!okEndpointUrl(j.authorization_endpoint, allowLoopbackOrigin, this.forbiddenOrigins) || new URL(j.authorization_endpoint).origin !== i.origin) continue;
+        if (!okEndpointUrl(j.token_endpoint, allowLoopbackOrigin, this.forbiddenOrigins) || new URL(j.token_endpoint).origin !== i.origin) continue;
+        if (j.registration_endpoint !== undefined && j.registration_endpoint !== null) {
+          if (!okEndpointUrl(j.registration_endpoint, allowLoopbackOrigin, this.forbiddenOrigins) || new URL(j.registration_endpoint).origin !== i.origin) continue;
+        }
+        meta = j;
+        break;
+      } catch { /* the next place */ }
     }
     if (!meta) throw fail('This server does not say how to sign in with OAuth. If it takes a key, choose "Key or none" and add it as a header.');
-    if (Array.isArray(meta.code_challenge_methods_supported) && !meta.code_challenge_methods_supported.includes('S256')) throw fail('This server\'s sign-in does not support PKCE, so it cannot be used safely.');
-    return { as: { authorization_endpoint: meta.authorization_endpoint, token_endpoint: meta.token_endpoint, registration_endpoint: okUrl(meta.registration_endpoint) ? meta.registration_endpoint : null }, scope: scope.slice(0, 1000) };
+    if (!Array.isArray(meta.code_challenge_methods_supported) || !meta.code_challenge_methods_supported.includes('S256')) throw fail('This server\'s sign-in does not support PKCE, so it cannot be used safely.');
+    return { as: { authorization_endpoint: meta.authorization_endpoint, token_endpoint: meta.token_endpoint, registration_endpoint: meta.registration_endpoint || null }, scope: scope.slice(0, 1000) };
   }
 
   /** Registers the workbench with the authorization server for one callback address; null when it is turned down. */
@@ -157,10 +251,15 @@ export class McpAuth {
       if (!client) throw fail(`The server turned down the workbench's registration (${refused.refused}).`);
     }
     if (!redirect) throw fail('This workbench cannot take a sign-in back.');
-    all[url] = { ...(kept || {}), as, client, ...(listener ? { loopback: true } : {}) }; this.save(all);
     const verifier = b64(randomBytes(48)), state = STATE_PREFIX + b64(randomBytes(24));
-    for (const [k, p] of this.pending) if (Date.now() - p.at > PENDING_MS) { p.close?.(); this.pending.delete(k); }
-    this.pending.set(state, { url, verifier, client, as, redirect, at: Date.now(), close: listener?.close });
+    for (const [k, p] of this.pending) if (Date.now() - p.at > PENDING_MS || p.url === url) { p.close?.(); this.pending.delete(k); }
+    while (this.pending.size >= MAX_PENDING) {
+      const oldestKey = this.pending.keys().next().value;
+      const oldest = this.pending.get(oldestKey);
+      this.pending.delete(oldestKey);
+      oldest?.close?.();
+    }
+    this.pending.set(state, { url, verifier, client, as, redirect, loopback: !!listener || !!kept?.loopback, at: Date.now(), close: listener?.close });
     const a = new URL(as.authorization_endpoint);
     for (const [k, v] of Object.entries({ response_type: 'code', client_id: client.client_id, redirect_uri: redirect, state, code_challenge: b64(createHash('sha256').update(verifier).digest()), code_challenge_method: 'S256', resource: url, ...(scope ? { scope } : {}) })) a.searchParams.set(k, v);
     return { url: a.href, state, ...(listener ? { local: true } : {}) };
@@ -181,33 +280,48 @@ export class McpAuth {
     this.pending.delete(state);
     if (p.redirect !== this.redirect) setTimeout(() => p.close?.(), 2000).unref?.();   // its own callback has answered by then
     const tokens = await this.tokenCall(p.as, p.client, { grant_type: 'authorization_code', code, redirect_uri: p.redirect, code_verifier: p.verifier, resource: p.url });
-    const all = this.load(); all[p.url] = { ...(all[p.url]?.loopback ? { loopback: true } : {}), as: p.as, client: p.client, tokens }; this.save(all);
+    await this.updateEntry(p.url, (cur) => ({ ...(p.loopback || cur?.loopback ? { loopback: true } : {}), as: p.as, client: p.client, tokens }));
     return p.url;
   }
 
   /** The access token to use now, renewed when it has run out (or `force`); null when the creator must sign in again. */
-  async token(url, force = false) {
+  async token(url, force = false, failedAccessToken = null) {
     const e = this.load()[url];
     if (!e?.tokens?.access_token) return null;
+    if (force && failedAccessToken && e.tokens.access_token !== failedAccessToken) return e.tokens.access_token;
     if (!force && e.tokens.expires_at - Date.now() > 60_000) return e.tokens.access_token;
     if (!e.tokens.refresh_token) return force ? null : e.tokens.access_token;
     if (!this.renewing.has(url)) this.renewing.set(url, (async () => {
-      try {
-        const was = e.tokens.access_token;
-        const tokens = await this.tokenCall(e.as, e.client, { grant_type: 'refresh_token', refresh_token: e.tokens.refresh_token, resource: url });
-        const all = this.load();
-        // another agent's bridge renewed it meanwhile: both tokens work until theirs is used
-        if (all[url]) { all[url].tokens = { ...tokens, refresh_token: tokens.refresh_token || e.tokens.refresh_token }; this.save(all); }
-        return tokens.access_token || was;
-      } catch (err) {
-        // another agent's bridge on this computer may have renewed it first (a refresh token works once)
-        const now = this.load()[url]?.tokens;
-        if (now?.access_token && now.access_token !== e.tokens.access_token) return now.access_token;
-        // refused for good: signed out, so the page offers to sign in again; a network failure keeps the token
-        if (err?.oauth === 'invalid_grant' || err?.status === 400 || err?.status === 401) { this.signOut(url); return null; }
-        return force ? null : e.tokens.access_token;
-      } finally { this.renewing.delete(url); }
-    })());
+      return this.withFileLock(async () => {
+        const latest = this.load()[url];
+        if (!latest?.tokens?.access_token) return null;
+        if (failedAccessToken && latest.tokens.access_token !== failedAccessToken) return latest.tokens.access_token;
+        if (!force && latest.tokens.expires_at - Date.now() > 60_000) return latest.tokens.access_token;
+        if (!latest.tokens.refresh_token) return force ? null : latest.tokens.access_token;
+        const was = latest.tokens.access_token, usedRefresh = latest.tokens.refresh_token;
+        try {
+          const tokens = await this.tokenCall(latest.as, latest.client, { grant_type: 'refresh_token', refresh_token: usedRefresh, resource: url });
+          const all = this.load();
+          if (all[url]) { all[url].tokens = { ...tokens, refresh_token: tokens.refresh_token || usedRefresh }; this.save(all); }
+          return tokens.access_token || was;
+        } catch (err) {
+          // another agent's bridge on this computer may have renewed it first (a refresh token works once)
+          const now = this.load()[url]?.tokens;
+          if (now?.access_token && now.access_token !== was && now.refresh_token !== usedRefresh) return now.access_token;
+          if (now?.access_token && now.access_token !== was) return now.access_token;
+          // refused for good: signed out, so the page offers to sign in again; a network failure keeps the token
+          if (err?.oauth === 'invalid_grant' || err?.status === 400 || err?.status === 401) {
+            const all = this.load();
+            if (all[url]?.tokens?.access_token === was && all[url]?.tokens?.refresh_token === usedRefresh) {
+              delete all[url].tokens;
+              this.save(all);
+            }
+            return null;
+          }
+          return force ? null : was;
+        }
+      });
+    })().finally(() => { this.renewing.delete(url); }));
     return this.renewing.get(url);
   }
 
@@ -220,14 +334,18 @@ export class McpAuth {
     const say = (status, message) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: rid, error: { code: -32603, message } }));
     const pass = {};
     for (const h of ['content-type', 'accept', 'mcp-session-id', 'mcp-protocol-version', 'last-event-id']) if (req.headers[h]) pass[h] = String(req.headers[h]);
-    const go = (token) => this.fetch(url, { method: req.method, headers: { ...pass, 'user-agent': this.userAgent, authorization: `Bearer ${token}` }, body: req.method === 'GET' || req.method === 'HEAD' ? undefined : body });
+    const ac = new AbortController();
+    const onClose = () => { if (!res.writableEnded) ac.abort(); };
+    res.on?.('close', onClose);
+    const go = (token) => this.fetch(url, { method: req.method, headers: { ...pass, 'user-agent': this.userAgent, authorization: `Bearer ${token}` }, body: req.method === 'GET' || req.method === 'HEAD' ? undefined : body, redirect: 'error', signal: ac.signal });
     try {
       let token = await this.token(url);
       if (!token) return say(401, `Not signed in to ${name}. Sign in to it in the workbench (MCP servers), then start a new session.`);
       let r = await go(token);
       if (r.status === 401) {
+        const failedTok = token;
         try { await r.body?.cancel(); } catch { /* read already */ }
-        token = await this.token(url, true);
+        token = await this.token(url, true, failedTok);
         if (!token) return say(401, `The sign-in to ${name} ran out. Sign in to it again in the workbench (MCP servers).`);
         r = await go(token);
       }
@@ -237,8 +355,8 @@ export class McpAuth {
       if (r.body) for await (const ch of r.body) res.write(ch);
       res.end();
     } catch (e) {
-      if (res.headersSent) { res.destroy(); return; }
+      if (ac.signal.aborted || res.headersSent) { res.destroy(); return; }
       say(502, `${name} is not reachable: ${e?.message || e}`);
-    }
+    } finally { res.off?.('close', onClose); }
   }
 }
