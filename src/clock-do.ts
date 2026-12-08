@@ -123,6 +123,15 @@ export class PlayClock extends DurableObject<Env> {
     return { ok: true, seconds: s.seconds };
   }
 
+  /** Access to a game was taken back (a refund or a dispute): this player's sessions of it confirm their binding on their
+   *  next check-in or heartbeat instead of up to a minute later, so the game stops at once. */
+  async recheck(project: string): Promise<void> {
+    const book = await this.load();
+    let n = 0;
+    for (const s of Object.values(book.sessions)) if (s.project_id === project && s.bound_at) { s.bound_at = 0; n++; }
+    if (n) await this.persist(book, Date.now());
+  }
+
   /** Writes everything this player's clock holds to the database now (before a refund reads the play time). */
   async flush(t = Date.now()): Promise<void> {
     const book = await this.load();

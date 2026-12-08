@@ -5569,5 +5569,6 @@
   "Stripe payouts are not available for bank accounts in that country yet.": "해당 국가의 은행 계좌로는 아직 Stripe 정산을 받을 수 없습니다.",
   "Stripe cannot pay out to bank accounts in {country}. Change the country to one Stripe supports, or use another method.": "Stripe는 {country}의 은행 계좌로 송금할 수 없습니다. Stripe가 지원하는 국가로 바꾸거나 다른 방법을 사용하세요.",
   "Stripe can pay out to bank accounts in the US, the UK, the European Economic Area, Canada and Switzerland. If your bank is elsewhere, use another method below.": "Stripe는 미국, 영국, 유럽경제지역, 캐나다, 스위스의 은행 계좌로 송금할 수 있습니다. 다른 국가의 은행이라면 아래의 다른 방법을 사용하세요.",
-  "Stripe can pay out to bank accounts in the US, the UK, the European Economic Area, Canada and Switzerland. Other countries are not supported yet; your balance keeps adding up.": "Stripe는 미국, 영국, 유럽경제지역, 캐나다, 스위스의 은행 계좌로 송금할 수 있습니다. 다른 국가는 아직 지원되지 않으며, 잔액은 계속 쌓입니다."
+  "Stripe can pay out to bank accounts in the US, the UK, the European Economic Area, Canada and Switzerland. Other countries are not supported yet; your balance keeps adding up.": "Stripe는 미국, 영국, 유럽경제지역, 캐나다, 스위스의 은행 계좌로 송금할 수 있습니다. 다른 국가는 아직 지원되지 않으며, 잔액은 계속 쌓입니다.",
+  "This game was refunded, so it was closed. Buy it again to keep playing.": "이 게임은 환불되어 종료되었습니다. 계속 플레이하려면 다시 구매하세요."
 }
