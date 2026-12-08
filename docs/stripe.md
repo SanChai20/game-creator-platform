@@ -77,8 +77,13 @@ Do everything in a Stripe **sandbox** first, then repeat it in live mode with li
 - **Managed Payments** (Stripe as merchant of record) is on by default for new accounts and cannot be used by Connect
   platforms. The Worker turns it off on each Checkout Session; you can also turn off the default in Settings.
 - Onboarding: Express, with HearthCade branding (name, icon, colour).
-- If creators live outside the platform's country: enable cross-border payouts. Recipient-only accounts onboard under
-  the recipient service agreement.
+- Creators outside the US: a US platform can transfer only to connected accounts in the US, the UK, the EEA, Canada
+  and Switzerland ([cross-border payouts](https://docs.stripe.com/connect/connect-cross-border-payouts)). Those
+  accounts are on the full service agreement, and outside the US Stripe refuses `stripe_transfers` unless
+  `card_payments` is requested too, so the Worker requests both there (MCC 5816) and only `stripe_transfers` for US
+  creators (`src/payout-countries.js`). The creator never takes payments; HearthCade still charges every buyer. Other
+  countries are refused and the creator uses the manual withdrawal. Global Payouts, the route to the rest of the world,
+  needs a Treasury USD balance, which Stripe does not offer a US company with a non-US representative.
 
 ### 2. API key: a restricted key, not the secret key
 

@@ -5565,5 +5565,9 @@
   "Recruit team members for this workspace—check available agents on this computer and propose a lineup.": "이 워크스페이스의 팀원을 모집합니다. 이 컴퓨터에서 사용할 수 있는 에이전트를 확인하고 구성을 제안하세요.",
   "Build a custom Workbench plugin with a sidebar panel for this workspace and propose installing it.": "이 워크스페이스용 사이드바 패널이 있는 맞춤 워크벤치 플러그인을 만들고 설치를 제안하세요.",
   "Waiting for the terminal…": "터미널을 기다리는 중…",
-  "Waiting for the terminal to accept…": "터미널이 수락하기를 기다리는 중…"
+  "Waiting for the terminal to accept…": "터미널이 수락하기를 기다리는 중…",
+  "Stripe payouts are not available for bank accounts in that country yet.": "해당 국가의 은행 계좌로는 아직 Stripe 정산을 받을 수 없습니다.",
+  "Stripe cannot pay out to bank accounts in {country}. Change the country to one Stripe supports, or use another method.": "Stripe는 {country}의 은행 계좌로 송금할 수 없습니다. Stripe가 지원하는 국가로 바꾸거나 다른 방법을 사용하세요.",
+  "Stripe can pay out to bank accounts in the US, the UK, the European Economic Area, Canada and Switzerland. If your bank is elsewhere, use another method below.": "Stripe는 미국, 영국, 유럽경제지역, 캐나다, 스위스의 은행 계좌로 송금할 수 있습니다. 다른 국가의 은행이라면 아래의 다른 방법을 사용하세요.",
+  "Stripe can pay out to bank accounts in the US, the UK, the European Economic Area, Canada and Switzerland. Other countries are not supported yet; your balance keeps adding up.": "Stripe는 미국, 영국, 유럽경제지역, 캐나다, 스위스의 은행 계좌로 송금할 수 있습니다. 다른 국가는 아직 지원되지 않으며, 잔액은 계속 쌓입니다."
 }

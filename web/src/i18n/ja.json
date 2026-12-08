@@ -5565,5 +5565,9 @@
   "Recruit team members for this workspace—check available agents on this computer and propose a lineup.": "このワークスペースのチームメンバーを集めます。このコンピューターで使えるエージェントを確認し、編成を提案してください。",
   "Build a custom Workbench plugin with a sidebar panel for this workspace and propose installing it.": "このワークスペース用にサイドバーパネル付きのカスタムワークベンチプラグインを作成し、インストールを提案してください。",
   "Waiting for the terminal…": "ターミナルを待っています…",
-  "Waiting for the terminal to accept…": "ターミナルの受け付けを待っています…"
+  "Waiting for the terminal to accept…": "ターミナルの受け付けを待っています…",
+  "Stripe payouts are not available for bank accounts in that country yet.": "その国の銀行口座には、まだ Stripe で送金できません。",
+  "Stripe cannot pay out to bank accounts in {country}. Change the country to one Stripe supports, or use another method.": "Stripe は {country} の銀行口座に送金できません。Stripe が対応している国に変更するか、別の方法を使ってください。",
+  "Stripe can pay out to bank accounts in the US, the UK, the European Economic Area, Canada and Switzerland. If your bank is elsewhere, use another method below.": "Stripe は米国、英国、欧州経済領域、カナダ、スイスの銀行口座に送金できます。それ以外の国の銀行の場合は、下の別の方法を使ってください。",
+  "Stripe can pay out to bank accounts in the US, the UK, the European Economic Area, Canada and Switzerland. Other countries are not supported yet; your balance keeps adding up.": "Stripe は米国、英国、欧州経済領域、カナダ、スイスの銀行口座に送金できます。その他の国にはまだ対応していません。残高はそのまま積み立てられます。"
 }
