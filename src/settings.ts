@@ -17,6 +17,10 @@ export const SETTING_DEFS = {
   creator_fee_required: { v: true, type: 'bool', group: 'Creator license', label: 'Require a valid creator license to publish (preview stays free)', public: true },
   creator_fee_for_projects: { v: false, type: 'bool', group: 'Creator license', label: 'Require a valid creator license before creating projects at all', public: true },
 
+  // The creator assistant on the Creator site (src/assistant.ts, assistant/): only for accounts with a valid license.
+  assistant_enabled: { v: true, type: 'bool', group: 'Creator license', label: 'Show the creator assistant on the Creator site to accounts with a valid creator license', public: true },
+  assistant_daily_messages: { v: 80, type: 'int', group: 'Creator license', label: 'Messages each account can send the creator assistant per day (0: no limit)', public: false },
+
   auto_payouts: { v: true, type: 'bool', group: 'Withdrawals', label: 'Pay creators automatically each day once their available balance reaches the minimum (Stripe payout accounts only)', public: true },
   withdraw_min_cents: { v: 5000, type: 'cents', group: 'Withdrawals', label: 'Minimum balance to withdraw', public: true },
   allow_manual_withdrawals: { v: false, type: 'bool', group: 'Withdrawals', label: 'Allow manual withdrawals (paid by an admin outside Stripe)', public: true },

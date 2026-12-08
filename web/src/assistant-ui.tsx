@@ -1,0 +1,303 @@
+// The creator assistant on the Creator site: a round "ask" button in the corner and the conversation panel it opens.
+// Only accounts with a valid creator license see it (the Worker checks again on every request, src/assistant.ts).
+// The panel is a floating card on wide screens and a full-height sheet on phones. Conversations are kept on the server:
+// a new one, the list of earlier ones, and deleting one or all of them.
+import './assistant.css';
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { ago, api, getLang, t } from './lib';
+import { ask } from './ask';
+import { Button } from './ui';
+import { Icon } from './ui/icons';
+import { parseEvents, safeHref } from './assistant-links';
+
+interface Session { id: string; title: string; updated_at: number; messages: number; busy?: boolean }
+interface Msg { role: 'user' | 'assistant' | 'note'; text: string; tools?: string[]; error?: boolean; pending?: boolean }
+
+const TOOL_LABEL = (name: string) => ({
+  platform_docs_list: t('Looking through the docs', '查看文档目录'),
+  platform_docs_read: t('Reading the docs', '阅读文档'),
+  platform_docs_search: t('Searching the docs', '搜索文档'),
+  my_account: t('Checking your account', '查看你的账户'),
+  my_play: t('Checking what you play', '查看你的游玩记录'),
+  my_creator: t('Checking your Creator Console', '查看你的创作者控制台'),
+  my_game: t('Checking your game', '查看你的游戏'),
+  store_game: t('Checking the game page', '查看游戏页面'),
+  store: t('Checking the store', '查看商店'),
+} as Record<string, string>)[name] || t('Looking it up', '查询中');
+
+const STARTERS = () => [
+  t('How do refunds work for my paid game?', '我的付费游戏怎么处理退款？'),
+  t('How much have my games earned, and when can I withdraw?', '我的游戏一共赚了多少，什么时候能提现？'),
+  t('Which games have I played the most?', '我玩得最多的是哪些游戏？'),
+  t('What does a version need before I can publish it?', '一个版本要满足什么条件才能发布？'),
+];
+
+// ----- answers: a small Markdown reader that builds elements (never HTML), keeps only HearthCade links, no pictures -----
+function inline(text: string, key: string): ReactNode[] {
+  const out: ReactNode[] = [];
+  const re = /(`[^`\n]+`)|\*\*([^*]+)\*\*|(?<![\w*])\*([^*\n]+)\*(?![\w*])|!\[([^\]]*)\]\([^)]*\)|\[([^\]]+)\]\(([^)\s]+)\)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g;
+  let last = 0, m: RegExpExecArray | null, i = 0;
+  while ((m = re.exec(text))) {
+    if (m.index > last) out.push(text.slice(last, m.index));
+    const k = `${key}-${i++}`;
+    if (m[1]) out.push(<code key={k}>{m[1].slice(1, -1)}</code>);
+    else if (m[2]) out.push(<b key={k}>{inline(m[2], k)}</b>);
+    else if (m[3]) out.push(<i key={k}>{m[3]}</i>);
+    else if (m[4] !== undefined) out.push(m[4]);   // a picture: only its words
+    else if (m[5]) { const href = safeHref(m[6], location.href); out.push(href ? <a key={k} href={href} target={href.startsWith('/') ? undefined : '_blank'} rel="noreferrer">{m[5]}</a> : `${m[5]} (${m[6]})`); }
+    else if (m[7]) { const href = safeHref(m[7], location.href); out.push(href ? <a key={k} href={href} target="_blank" rel="noreferrer">{m[7]}</a> : m[7]); }
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+
+export function AnswerText({ text }: { text: string }) {
+  const lines = String(text || '').replace(/\r/g, '').split('\n');
+  const blocks: ReactNode[] = [];
+  let para: string[] = [], list: { ordered: boolean; items: string[] } | null = null;
+  const flush = () => {
+    if (para.length) { blocks.push(<p key={blocks.length}>{inline(para.join('\n'), 'p' + blocks.length)}</p>); para = []; }
+    if (list) { const L = list.ordered ? 'ol' : 'ul', n = blocks.length; blocks.push(<L key={n}>{list.items.map((x, i) => <li key={i}>{inline(x, `l${n}-${i}`)}</li>)}</L>); list = null; }
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^```/.test(line)) {
+      flush();
+      const code: string[] = [];
+      while (++i < lines.length && !/^```/.test(lines[i])) code.push(lines[i]);
+      blocks.push(<pre key={blocks.length}><code>{code.join('\n')}</code></pre>);
+      continue;
+    }
+    if (/^\s*\|.*\|\s*$/.test(line) && /^\s*\|?[\s:|-]+\|?\s*$/.test(lines[i + 1] || '') && (lines[i + 1] || '').includes('-')) {
+      flush();
+      const cells = (l: string) => l.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
+      const head = cells(line), rows: string[][] = [];
+      i++;
+      while (i + 1 < lines.length && /^\s*\|.*\|\s*$/.test(lines[i + 1])) rows.push(cells(lines[++i]));
+      const n = blocks.length;
+      blocks.push(<div key={n} className="as-table"><table><thead><tr>{head.map((h, j) => <th key={j}>{inline(h, `h${n}-${j}`)}</th>)}</tr></thead><tbody>{rows.map((r, ri) => <tr key={ri}>{r.map((c, j) => <td key={j}>{inline(c, `c${n}-${ri}-${j}`)}</td>)}</tr>)}</tbody></table></div>);
+      continue;
+    }
+    const h = line.match(/^(#{1,6})\s+(.*)$/);
+    if (h) { flush(); blocks.push(<p key={blocks.length} className="as-h">{inline(h[2], 'h' + blocks.length)}</p>); continue; }
+    const li = line.match(/^\s*(?:([-*•])|(\d+)[.)])\s+(.*)$/);
+    if (li) {
+      const ordered = !!li[2];
+      if (para.length || (list && list.ordered !== ordered)) flush();
+      if (!list) list = { ordered, items: [] };
+      list.items.push(li[3]);
+      continue;
+    }
+    if (!line.trim()) { flush(); continue; }
+    if (list && /^\s{2,}/.test(line)) { list.items[list.items.length - 1] += ' ' + line.trim(); continue; }
+    if (list) flush();
+    para.push(line);
+  }
+  flush();
+  return <div className="as-md">{blocks}</div>;
+}
+
+// ----- the panel ------------------------------------------------------------------------------------------------
+function Panel({ onClose }: { onClose: () => void }) {
+  const [view, setView] = useState<'chat' | 'history'>('chat');
+  const [sessions, setSessions] = useState<Session[] | null>(null);
+  const [usage, setUsage] = useState<{ used: number; limit: number } | null>(null);
+  const [current, setCurrent] = useState<Session | null>(null);
+  const [msgs, setMsgs] = useState<Msg[]>([]);
+  const [loadingChat, setLoadingChat] = useState(false);
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [activity, setActivity] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const scroller = useRef<HTMLDivElement>(null), input = useRef<HTMLTextAreaElement>(null), stop = useRef<AbortController | null>(null);
+  const stick = useRef(true);
+
+  const loadList = useCallback(async () => {
+    try {
+      const r = await api<{ sessions: Session[]; used_today: number; daily_limit: number }>('/assistant/sessions');
+      setSessions(r.sessions); setUsage({ used: r.used_today, limit: r.daily_limit });
+      return r.sessions;
+    } catch (e) { setError((e as Error).message); return []; }
+  }, []);
+
+  const open = useCallback(async (s: Session) => {
+    setCurrent(s); setView('chat'); setMsgs([]); setError(null); setLoadingChat(true);
+    try { const r = await api<{ messages: Msg[] }>(`/assistant/sessions/${s.id}`); setMsgs(r.messages); stick.current = true; }
+    catch (e) { setError((e as Error).message); }
+    finally { setLoadingChat(false); }
+    try { sessionStorage.setItem('gcp.assistant.session', s.id); } catch { /* private mode */ }
+  }, []);
+
+  const fresh = () => { setCurrent(null); setMsgs([]); setView('chat'); setError(null); try { sessionStorage.removeItem('gcp.assistant.session'); } catch { /* */ } setTimeout(() => input.current?.focus(), 0); };
+
+  useEffect(() => {
+    loadList().then((list) => {
+      let last: string | null = null;
+      try { last = sessionStorage.getItem('gcp.assistant.session'); } catch { /* */ }
+      const s = last && list.find((x) => x.id === last);
+      if (s) open(s);
+    });
+    setTimeout(() => input.current?.focus(), 50);
+    return () => stop.current?.abort();
+  }, [loadList, open]);
+
+  useEffect(() => {
+    const el = scroller.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  }, [msgs, activity]);
+
+  const send = async (raw: string) => {
+    const q = raw.trim();
+    if (!q || busy) return;
+    setError(null); setBusy(true); setText(''); stick.current = true;
+    let s = current;
+    try {
+      if (!s) { s = (await api<{ session: Session }>('/assistant/sessions', { method: 'POST' })).session; setCurrent(s); try { sessionStorage.setItem('gcp.assistant.session', s.id); } catch { /* */ } }
+    } catch (e) { setError((e as Error).message); setBusy(false); setText(q); return; }
+    setMsgs((m) => [...m, { role: 'user', text: q }, { role: 'assistant', text: '', pending: true, tools: [] }]);
+    const ctl = new AbortController(); stop.current = ctl;
+    const patch = (f: (a: Msg) => Msg) => setMsgs((m) => { const c = m.slice(), i = c.length - 1; if (c[i]?.role === 'assistant') c[i] = f(c[i]); return c; });
+    try {
+      const res = await fetch(`/api/assistant/sessions/${s.id}/messages?lang=${encodeURIComponent(getLang())}`, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: q }), signal: ctl.signal });
+      if (!res.ok || !res.body) {
+        const j = await res.json().catch(() => ({}));
+        throw new Error(res.status === 429 && j.code === 'daily_limit' ? t('You reached today\'s limit of assistant messages. It resets at midnight UTC.', '今天的助手提问次数已用完，UTC 零点重置。')
+          : res.status === 429 ? t('Too many messages at once. Wait a minute and try again.', '提问太频繁了，请稍等一分钟再试。')
+          : res.status === 409 ? t('This conversation is still answering. Wait a moment.', '这个对话还在回答上一条，请稍等。')
+          : j.error || t('The assistant could not answer just now. Try again in a moment.', '助手暂时无法回答，请稍后再试。'));
+      }
+      const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+      let buf = '';
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        const p = parseEvents(buf + value); buf = p.rest;
+        for (const { event, data } of p.events) {
+          if (event === 'delta') { setActivity(null); patch((a) => ({ ...a, text: a.text + String(data.t || '') })); }
+          else if (event === 'tool' && data.phase === 'start') { setActivity(TOOL_LABEL(String(data.name))); patch((a) => ({ ...a, tools: [...(a.tools || []), String(data.name)] })); }
+          else if (event === 'compact') setActivity(t('Summarizing the earlier conversation', '正在压缩较早的对话'));
+          else if (event === 'error') patch((a) => ({ ...a, error: true, text: a.text || String(data.error || '') }));
+          else if (event === 'done') { if (data.session) setCurrent(data.session); }
+        }
+      }
+      patch((a) => ({ ...a, pending: false }));
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') patch((a) => ({ ...a, pending: false, text: a.text || t('Stopped.', '已停止。') }));
+      else { setMsgs((m) => m.filter((x) => !(x.role === 'assistant' && x.pending && !x.text))); setError((e as Error).message); setText(q); }
+    } finally {
+      setBusy(false); setActivity(null); stop.current = null;
+      loadList();
+    }
+  };
+
+  const remove = async (s: Session) => {
+    if (!(await ask({ title: t('Delete this conversation?', '删除这个对话？'), body: s.title || undefined, confirm: t('Delete', '删除'), danger: true }))) return;
+    try { await api(`/assistant/sessions/${s.id}`, { method: 'DELETE' }); if (current?.id === s.id) fresh(); loadList(); }
+    catch (e) { setError((e as Error).message); }
+  };
+  const removeAll = async () => {
+    if (!(await ask({ title: t('Delete all conversations?', '删除全部对话？'), body: t('Every conversation with the assistant is deleted. This cannot be undone.', '与助手的所有对话都会被删除，无法恢复。'), confirm: t('Delete all', '全部删除'), danger: true }))) return;
+    try { await api('/assistant/sessions', { method: 'DELETE' }); fresh(); loadList(); }
+    catch (e) { setError((e as Error).message); }
+  };
+
+  const onKey = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(text); }
+  };
+  const left = usage && usage.limit > 0 ? Math.max(0, usage.limit - usage.used) : null;
+
+  return (
+    <section className="as-panel surface-float" role="dialog" aria-label={t('Creator assistant', '创作助手')}>
+      <header className="as-head">
+        <span className="as-mark" aria-hidden="true"><Icon kind="ask" /></span>
+        <div className="as-title">
+          <b>{view === 'history' ? t('Conversations', '对话记录') : current?.title || t('Creator assistant', '创作助手')}</b>
+          <small>{view === 'history' ? t('Kept until you delete them', '保留到你删除为止') : t('Answers from the docs and your account. Read-only.', '根据文档和你的账户回答，只读。')}</small>
+        </div>
+        <Button variant="ghost" size="sm" iconOnly aria-label={t('Conversations', '对话记录')} aria-pressed={view === 'history'} onClick={() => { setView(view === 'history' ? 'chat' : 'history'); loadList(); }}><Icon kind="history" /></Button>
+        <Button variant="ghost" size="sm" iconOnly aria-label={t('New conversation', '新对话')} onClick={fresh} disabled={busy}><Icon kind="plus" /></Button>
+        <Button variant="ghost" size="sm" iconOnly aria-label={t('Close', '关闭')} onClick={onClose}><Icon kind="x" /></Button>
+      </header>
+
+      {view === 'history' ? (
+        <div className="as-body as-history">
+          {!sessions ? <p className="mute as-empty-line">{t('Loading', '加载中')}…</p>
+            : !sessions.length ? <p className="mute as-empty-line">{t('No conversations yet.', '还没有对话。')}</p>
+            : <ul className="as-list">
+                {sessions.map((s) => (
+                  <li key={s.id} className={current?.id === s.id ? 'is-current' : undefined}>
+                    <button type="button" className="as-item" onClick={() => open(s)}>
+                      <b>{s.title || t('New conversation', '新对话')}</b>
+                      <small>{ago(s.updated_at)}</small>
+                    </button>
+                    <Button variant="ghost" size="sm" iconOnly aria-label={t('Delete', '删除')} onClick={() => remove(s)}><Icon kind="trash" /></Button>
+                  </li>
+                ))}
+              </ul>}
+          {!!sessions?.length && <div className="as-history-foot"><Button variant="danger" size="sm" onClick={removeAll}>{t('Delete all', '全部删除')}</Button></div>}
+        </div>
+      ) : (
+        <div className="as-body" ref={scroller} onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }} aria-live="polite">
+          {loadingChat ? <p className="mute as-empty-line">{t('Loading', '加载中')}…</p>
+            : !msgs.length ? (
+              <div className="as-welcome">
+                <p className="as-h">{t('Hi! Ask me anything about HearthCade.', '你好！关于 HearthCade 有什么都可以问我。')}</p>
+                <p className="mute">{t('I know the docs, the terms and the policies, and I can look at your own account: what you play, your games, players and earnings. I can only read, never change anything.', '我熟悉平台的文档、条款和政策，也能查看你自己账户里的信息：玩过的游戏、你的作品、玩家和收入。我只能读取，不会改动任何东西。')}</p>
+                <div className="as-starters">
+                  {STARTERS().map((q) => <button key={q} type="button" className="chip" onClick={() => send(q)}>{q}</button>)}
+                </div>
+              </div>
+            ) : msgs.map((m, i) => m.role === 'note' ? (
+              <p key={i} className="as-note mute">{t('Earlier messages were summarized to keep the conversation going.', '较早的消息已压缩成摘要，对话可以继续。')}</p>
+            ) : m.role === 'user' ? (
+              <div key={i} className="as-msg as-user"><div className="surface-sub">{m.text}</div></div>
+            ) : (
+              <div key={i} className={'as-msg as-bot' + (m.error ? ' is-error' : '')}>
+                {!!m.tools?.length && <div className="as-tools">{[...new Set(m.tools)].map((n) => <span key={n} className="chip">{TOOL_LABEL(n)}</span>)}</div>}
+                {m.text ? <AnswerText text={m.text} /> : m.pending ? <p className="mute as-typing">{activity || t('Thinking', '思考中')}<span aria-hidden="true">…</span></p> : null}
+                {m.pending && m.text && activity && <p className="mute as-typing">{activity}<span aria-hidden="true">…</span></p>}
+              </div>
+            ))}
+          {error && <p className="as-error" role="alert">{error}</p>}
+        </div>
+      )}
+
+      {view === 'chat' && (
+        <form className="as-compose" onSubmit={(e) => { e.preventDefault(); send(text); }}>
+          <textarea className="input hc-textarea" ref={input} rows={1} value={text} maxLength={4000} onChange={(e) => setText(e.target.value)} onKeyDown={onKey}
+            placeholder={t('Ask about the platform or your account…', '问问平台规则或你的账户…')} aria-label={t('Message', '消息')} />
+          {busy
+            ? <Button type="button" variant="secondary" iconOnly aria-label={t('Stop', '停止')} onClick={() => stop.current?.abort()}><Icon kind="stop" /></Button>
+            : <Button type="submit" variant="ink" iconOnly aria-label={t('Send', '发送')} disabled={!text.trim()}><Icon kind="send" /></Button>}
+        </form>
+      )}
+      {view === 'chat' && (
+        <p className="as-foot mute">
+          {t('The assistant can make mistakes. Check important details on the page it links.', '助手可能出错，重要信息请以它给出的页面为准。')}
+          {left !== null && <Fragment> {t('{n} messages left today.', '今天还能提问 {n} 次。', { n: left })}</Fragment>}
+        </p>
+      )}
+    </section>
+  );
+}
+
+/** The corner button and its panel. Mounted by the Creator shell only for accounts with a valid creator license. */
+export default function CreatorAssistant() {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    addEventListener('keydown', k);
+    document.documentElement.classList.add('as-open');
+    return () => { removeEventListener('keydown', k); document.documentElement.classList.remove('as-open'); };
+  }, [open]);
+  return (
+    <>
+      {open && <Panel onClose={() => setOpen(false)} />}
+      <button type="button" className={'as-fab surface-float' + (open ? ' is-open' : '')} aria-expanded={open} aria-label={open ? t('Close the assistant', '关闭助手') : t('Questions? Ask the creator assistant', '有疑问？问问创作助手')} title={t('Questions? Ask the creator assistant', '有疑问？问问创作助手')} onClick={() => setOpen(!open)}>
+        <Icon kind={open ? 'x' : 'ask'} />
+      </button>
+    </>
+  );
+}

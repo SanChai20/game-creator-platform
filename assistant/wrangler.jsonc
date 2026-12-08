@@ -1,0 +1,41 @@
+{
+  // The creator assistant (assistant/src/index.ts): the pi coding agent with a HearthCade extension, answering on
+  // creator.hearthcade.com. No route and no workers.dev address: only the platform Worker's service binding reaches it.
+  // Deploy before the platform Worker: npx wrangler deploy -c assistant/wrangler.jsonc
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "hearthcade-assistant",
+  "account_id": "a659b71fbdcc5e9023f24bd247b76933",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  // pi reads import.meta.url at start-up to find its own files; in one bundle there are none to find
+  "define": { "import.meta.url": "\"file:///assistant/index.js\"" },
+  // packages pi imports for features the assistant switches off (assistant/stub.cjs)
+  "alias": {
+    "jiti": "./stub.cjs",
+    "highlight.js": "./stub.cjs",
+    "@google/genai": "./stub.cjs",
+    "@anthropic-ai/sdk": "./stub.cjs",
+    "lovely-mermaid": "./stub.cjs",
+    "@aws-sdk/client-bedrock-runtime": "./stub.cjs",
+    "@aws-sdk/credential-provider-node": "./stub.cjs",
+    "@smithy/node-http-handler": "./stub.cjs",
+    "@silvia-odwyer/photon-node": "./stub.cjs",
+    "quickjs-wasi": "./stub.cjs"
+  },
+  "ai": { "binding": "AI" },
+  "browser": { "binding": "BROWSER" },
+  "d1_databases": [{ "binding": "DB", "database_name": "gcp-db", "database_id": "111e0b7d-ed5f-4e81-97bd-8ba0444e54bf" }],
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "gcp-games" }],
+  "services": [{ "binding": "PLATFORM", "service": "game-creator-platform" }],
+  "triggers": { "crons": ["23 * * * *"] },
+  "observability": { "enabled": true },
+  "limits": { "cpu_ms": 60000 },
+  "vars": {
+    "PLAY_ORIGIN": "https://hearthcade.com",
+    "CREATOR_ORIGIN": "https://creator.hearthcade.com",
+    "ASSISTANT_THINKING": "off"
+  }
+}

@@ -1,0 +1,99 @@
+// Conversations: a row each in D1 (assistant_sessions), pi's session entries in R2. Every query names the user, so a
+// conversation id from another account finds nothing. Pure of Cloudflare globals apart from the bindings passed in.
+export const MAX_SESSIONS = 100;
+export const BUSY_MS = 180_000;
+export const TITLE_MAX = 60;
+
+export interface Row { id: string; user_id: string; title: string; created_at: number; updated_at: number; messages: number; busy_until: number; tokens_in: number; tokens_out: number; compactions: number }
+type DB = Pick<D1Database, 'prepare'>;
+type Files = Pick<R2Bucket, 'get' | 'put' | 'delete'>;
+
+export const entriesKey = (userId: string, id: string) => `assistant/sessions/${userId}/${id}.json`;
+export const newId = () => 'as_' + [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(16).padStart(2, '0')).join('');
+export const titleOf = (text: string) => { const t = text.replace(/\s+/g, ' ').trim(); return Array.from(t).length > TITLE_MAX ? Array.from(t).slice(0, TITLE_MAX - 1).join('') + '…' : t; };
+
+export async function list(db: DB, userId: string): Promise<Row[]> {
+  return (await db.prepare('SELECT * FROM assistant_sessions WHERE user_id = ? ORDER BY updated_at DESC LIMIT ?').bind(userId, MAX_SESSIONS).all<Row>()).results;
+}
+export async function get(db: DB, userId: string, id: string): Promise<Row | null> {
+  return db.prepare('SELECT * FROM assistant_sessions WHERE id = ? AND user_id = ?').bind(id, userId).first<Row>();
+}
+export async function create(db: DB, files: Files, userId: string, at = Date.now()): Promise<Row> {
+  const id = newId();
+  await db.prepare('INSERT INTO assistant_sessions (id, user_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').bind(id, userId, '', at, at).run();
+  // past the cap, the oldest conversations go
+  const old = (await db.prepare('SELECT id FROM assistant_sessions WHERE user_id = ? ORDER BY updated_at DESC LIMIT -1 OFFSET ?').bind(userId, MAX_SESSIONS).all<{ id: string }>()).results;
+  for (const o of old) await remove(db, files, userId, o.id);
+  return (await get(db, userId, id))!;
+}
+export async function remove(db: DB, files: Files, userId: string, id: string): Promise<boolean> {
+  const r = await db.prepare('DELETE FROM assistant_sessions WHERE id = ? AND user_id = ?').bind(id, userId).run();
+  if (!r.meta.changes) return false;
+  await files.delete(entriesKey(userId, id));
+  return true;
+}
+/** Every conversation of an account (the account's own "delete all", and account deletion). */
+export async function removeAll(db: DB, files: Files, userId: string): Promise<number> {
+  const ids = (await db.prepare('SELECT id FROM assistant_sessions WHERE user_id = ?').bind(userId).all<{ id: string }>()).results;
+  for (const { id } of ids) await files.delete(entriesKey(userId, id));
+  await db.prepare('DELETE FROM assistant_sessions WHERE user_id = ?').bind(userId).run();
+  await db.prepare('DELETE FROM assistant_usage WHERE user_id = ?').bind(userId).run();
+  return ids.length;
+}
+/** Takes the conversation for one message; false while another message in it is still being answered. */
+export async function lock(db: DB, userId: string, id: string, at = Date.now()): Promise<boolean> {
+  const r = await db.prepare('UPDATE assistant_sessions SET busy_until = ? WHERE id = ? AND user_id = ? AND busy_until < ?').bind(at + BUSY_MS, id, userId, at).run();
+  return !!r.meta.changes;
+}
+export async function save(db: DB, userId: string, id: string, p: { title?: string; added: number; tokensIn: number; tokensOut: number; compacted: boolean }, at = Date.now()): Promise<void> {
+  await db.prepare(`UPDATE assistant_sessions SET title = CASE WHEN title = '' THEN ? ELSE title END, updated_at = ?, messages = messages + ?, tokens_in = tokens_in + ?, tokens_out = tokens_out + ?, compactions = compactions + ?, busy_until = 0 WHERE id = ? AND user_id = ?`)
+    .bind(p.title || '', at, p.added, p.tokensIn, p.tokensOut, p.compacted ? 1 : 0, id, userId).run();
+}
+export async function unlock(db: DB, userId: string, id: string): Promise<void> {
+  await db.prepare('UPDATE assistant_sessions SET busy_until = 0 WHERE id = ? AND user_id = ?').bind(id, userId).run();
+}
+
+export const day = (at = Date.now()) => new Date(at).toISOString().slice(0, 10);
+/** Counts one message against the account's daily limit; false when the limit is reached (nothing counted). */
+export async function spend(db: DB, userId: string, limit: number, at = Date.now()): Promise<boolean> {
+  if (limit <= 0) return true;
+  const r = await db.prepare(`INSERT INTO assistant_usage (user_id, day, messages) VALUES (?1, ?2, 1)
+      ON CONFLICT(user_id, day) DO UPDATE SET messages = messages + 1 WHERE messages < ?3`).bind(userId, day(at), limit).run();
+  return !!r.meta.changes;
+}
+export async function used(db: DB, userId: string, at = Date.now()): Promise<number> {
+  return (await db.prepare('SELECT messages FROM assistant_usage WHERE user_id = ? AND day = ?').bind(userId, day(at)).first<{ messages: number }>())?.messages ?? 0;
+}
+
+export interface Shown { role: 'user' | 'assistant' | 'note'; text: string; tools?: string[]; at?: number; error?: boolean }
+/** The conversation as the panel shows it, from pi's entries: what each side said, the tools used, and where pi summarized. */
+export function shown(entries: any[]): Shown[] {
+  const out: Shown[] = [];
+  for (const e of entries || []) {
+    if (e?.type === 'compaction') { out.push({ role: 'note', text: 'compacted', at: Date.parse(e.timestamp) || undefined }); continue; }
+    if (e?.type !== 'message' || !e.message) continue;
+    const m = e.message, at = Number(m.timestamp) || Date.parse(e.timestamp) || undefined;
+    const textOf = (c: any) => typeof c === 'string' ? c : Array.isArray(c) ? c.filter((x: any) => x?.type === 'text').map((x: any) => x.text).join('') : '';
+    if (m.role === 'user') out.push({ role: 'user', text: textOf(m.content), at });
+    else if (m.role === 'assistant') {
+      const tools = Array.isArray(m.content) ? m.content.filter((x: any) => x?.type === 'toolCall').map((x: any) => String(x.name)) : [];
+      const last = out[out.length - 1];
+      const t = textOf(m.content);
+      if (last && last.role === 'assistant') { last.text += (last.text && t ? '\n\n' : '') + t; if (tools.length) last.tools = [...(last.tools || []), ...tools]; if (m.stopReason === 'error') last.error = true; }
+      else out.push({ role: 'assistant', text: t, tools: tools.length ? tools : undefined, at, error: m.stopReason === 'error' || undefined });
+    }
+  }
+  return out;
+}
+
+/** Model calls a minute the assistant allows itself per model, under Workers AI's 300 per account. */
+export const MODEL_RPM = 270;
+/** Takes one call of a model's budget for this minute; false when the budget is spent (nothing taken). */
+export async function takeCall(db: DB, model: string, rpm = MODEL_RPM, at = Date.now()): Promise<boolean> {
+  const r = await db.prepare(`INSERT INTO assistant_load (model, minute, calls) VALUES (?1, ?2, 1)
+      ON CONFLICT(model, minute) DO UPDATE SET calls = calls + 1 WHERE calls < ?3`).bind(model, Math.floor(at / 60000), rpm).run();
+  return !!r.meta.changes;
+}
+export async function pruneLoad(db: DB, at = Date.now()): Promise<void> {
+  await db.prepare('DELETE FROM assistant_load WHERE minute < ?').bind(Math.floor(at / 60000) - 5).run();
+}
