@@ -100,7 +100,9 @@ export async function balanceOf(env: Env, userId: string): Promise<Balance> {
 export async function recordPurchase(env: Env, s: Settings, a: { userId: string; projectId: string; ownerId: string; title: string; priceCents: number; provider: 'stripe' | 'admin'; providerRef: string; paymentIntent?: string | null; openImplementation?: boolean; item?: Item; giftedBy?: string | null }): Promise<boolean> {
   const it = ITEM[a.item || 'game'];
   if (await env.DB.prepare(`SELECT 1 FROM ${it.table} WHERE provider_ref = ?`).bind(a.providerRef).first()) return false;
-  const { fee, net } = a.item === 'skill' ? splitSkillSale(a.priceCents, s) : splitSale(a.priceCents, s, !!a.openImplementation);
+  const { fee, net, cut } = a.item === 'skill' ? splitSkillSale(a.priceCents, s) : splitSale(a.priceCents, s, !!a.openImplementation);
+  // the processing fee actually taken (fee is capped at the price, so on a tiny price it can be less than the setting)
+  const processing = fee - Math.min(fee, cut);
   const t = now(), id = (a.item === 'skill' ? 'spur_' : 'pur_') + crypto.randomUUID().replace(/-/g, '').slice(0, 20);
   // A creator is new by how long they have been selling, not how long the account exists (audit M5): an old player
   // account that starts selling today gets the new creator's hold. The younger of the two counts.
@@ -109,10 +111,10 @@ export async function recordPurchase(env: Env, s: Settings, a: { userId: string;
   await env.DB.batch([
     // a gift (a game only) is the recipient's purchase, with the friend who paid in gifted_by
     a.giftedBy && a.item !== 'skill'
-      ? env.DB.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, gifted_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid', ?, ?)")
-        .bind(id, a.userId, a.projectId, a.ownerId, a.priceCents, fee, net, a.provider, a.providerRef, a.paymentIntent || null, t, a.giftedBy)
-      : env.DB.prepare(`INSERT INTO ${it.table} (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid', ?)`)
-        .bind(id, a.userId, a.projectId, a.ownerId, a.priceCents, fee, net, a.provider, a.providerRef, a.paymentIntent || null, t),
+      ? env.DB.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, processing_cents, provider, provider_ref, payment_intent, status, created_at, gifted_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid', ?, ?)")
+        .bind(id, a.userId, a.projectId, a.ownerId, a.priceCents, fee, net, processing, a.provider, a.providerRef, a.paymentIntent || null, t, a.giftedBy)
+      : env.DB.prepare(`INSERT INTO ${it.table} (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, processing_cents, provider, provider_ref, payment_intent, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid', ?)`)
+        .bind(id, a.userId, a.projectId, a.ownerId, a.priceCents, fee, net, processing, a.provider, a.providerRef, a.paymentIntent || null, t),
     env.DB.prepare('INSERT INTO ledger (user_id, kind, amount_cents, ref, note, available_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
       .bind(a.ownerId, it.kind, net, id, `${a.giftedBy && a.item !== 'skill' ? 'Gift sale of' : it.note} ${a.title}`, t + hold, t),
     env.DB.prepare(`UPDATE projects SET ${it.counter} = ${it.counter} + 1 WHERE id = ?`).bind(a.projectId),

@@ -5572,5 +5572,14 @@
   "{time} left": "Quedan {time}",
   "This game was refunded, so it was closed. Buy it again to keep playing.": "Este juego se reembolsó, así que se cerró. Cómpralo de nuevo para seguir jugando.",
   "Each day, send only the platform's own share of the Stripe balance to the bank, keeping what creators are owed in Stripe (set the Stripe payout schedule to Manual)": "Cada día, envía al banco solo la parte de la plataforma del saldo de Stripe y deja en Stripe lo que se debe a los creadores (pon el calendario de pagos de Stripe en Manual)",
-  "Extra kept in the Stripe balance on top of what creators are owed, for refunds and disputes": "Importe adicional que se mantiene en el saldo de Stripe, además de lo que se debe a los creadores, para reembolsos y disputas"
+  "Extra kept in the Stripe balance on top of what creators are owed, for refunds and disputes": "Importe adicional que se mantiene en el saldo de Stripe, además de lo que se debe a los creadores, para reembolsos y disputas",
+  "Payment processing fees ({pct}% + {fixed} per sale) are deducted from creator earnings.": "Las comisiones de procesamiento de pagos ({pct}% + {fixed} por venta) se descuentan de las ganancias del creador.",
+  "Standard game commission, plus payment processing": "Comisión estándar por venta de juegos, más procesamiento de pagos",
+  "{amount} platform fee": "{amount} de comisión de la plataforma",
+  "{amount} payment processing fee": "{amount} de comisión de procesamiento de pagos",
+  "Buyers paid": "Pagado por compradores",
+  "Processing fee": "Comisión de procesamiento",
+  "before payment processing fees": "antes de las comisiones de procesamiento de pagos",
+  "Payment processing fees are deducted from creator earnings: on top of the platform’s share, each sale (games and build skills alike) pays a payment processing fee of {pct}% of the price plus {fixed}. The fee and the platform’s share together never exceed the price. Earnings pages show both as their own lines.": "Las comisiones de procesamiento de pagos se descuentan de las ganancias del creador: además de la parte de la plataforma, cada venta (juegos y habilidades de construcción por igual) paga una comisión de procesamiento de pagos del {pct}% del precio más {fixed}. La comisión y la parte de la plataforma juntas nunca superan el precio. Las páginas de ganancias muestran ambas en líneas separadas.",
+  "Payment processing fee": "Comisión de procesamiento de pagos"
 }

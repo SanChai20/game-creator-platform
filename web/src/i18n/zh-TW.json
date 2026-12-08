@@ -5594,5 +5594,14 @@
   "{time} left": "剩餘 {time}",
   "This game was refunded, so it was closed. Buy it again to keep playing.": "這款遊戲已退款，遊戲已關閉。再次購買即可繼續遊玩。",
   "Each day, send only the platform's own share of the Stripe balance to the bank, keeping what creators are owed in Stripe (set the Stripe payout schedule to Manual)": "每天只把 Stripe 餘額中屬於平台自己的部分撥到銀行，創作者應得的錢留在 Stripe（需把 Stripe 撥款排程設為手動）",
-  "Extra kept in the Stripe balance on top of what creators are owed, for refunds and disputes": "在創作者應得金額之外，額外留在 Stripe 餘額中、用於退款和爭議的金額"
+  "Extra kept in the Stripe balance on top of what creators are owed, for refunds and disputes": "在創作者應得金額之外，額外留在 Stripe 餘額中、用於退款和爭議的金額",
+  "Payment processing fees ({pct}% + {fixed} per sale) are deducted from creator earnings.": "每筆銷售的支付手續費（{pct}% + {fixed}）從創作者收益中扣除。",
+  "Standard game commission, plus payment processing": "標準遊戲銷售抽成，另加支付手續費",
+  "{amount} platform fee": "平台抽成 {amount}",
+  "{amount} payment processing fee": "支付手續費 {amount}",
+  "Buyers paid": "買家支付",
+  "Processing fee": "支付手續費",
+  "before payment processing fees": "未扣支付手續費",
+  "Payment processing fees are deducted from creator earnings: on top of the platform’s share, each sale (games and build skills alike) pays a payment processing fee of {pct}% of the price plus {fixed}. The fee and the platform’s share together never exceed the price. Earnings pages show both as their own lines.": "支付手續費從創作者收益中扣除：除平台分成外，每筆銷售（遊戲和建構技能皆適用）還需支付價格的 {pct}% 加 {fixed} 的支付手續費。手續費與平台分成合計不會超過售價。收益頁面會將兩者分別列出。",
+  "Payment processing fee": "支付手續費"
 }

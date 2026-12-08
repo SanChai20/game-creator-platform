@@ -5573,5 +5573,14 @@
   "{time} left": "残り {time}",
   "This game was refunded, so it was closed. Buy it again to keep playing.": "このゲームは返金されたため、終了しました。続けて遊ぶには、もう一度購入してください。",
   "Each day, send only the platform's own share of the Stripe balance to the bank, keeping what creators are owed in Stripe (set the Stripe payout schedule to Manual)": "毎日、Stripe 残高のうちプラットフォーム自身の取り分だけを銀行に送金し、クリエイターへの支払い分は Stripe に残します（Stripe の入金スケジュールを手動にしてください）",
-  "Extra kept in the Stripe balance on top of what creators are owed, for refunds and disputes": "クリエイターへの支払い分とは別に、返金や不審請求に備えて Stripe 残高に残しておく金額"
+  "Extra kept in the Stripe balance on top of what creators are owed, for refunds and disputes": "クリエイターへの支払い分とは別に、返金や不審請求に備えて Stripe 残高に残しておく金額",
+  "Payment processing fees ({pct}% + {fixed} per sale) are deducted from creator earnings.": "決済手数料（1件あたり{pct}% + {fixed}）はクリエイターの収益から差し引かれます。",
+  "Standard game commission, plus payment processing": "標準のゲーム販売手数料、別途決済手数料",
+  "{amount} platform fee": "プラットフォーム手数料 {amount}",
+  "{amount} payment processing fee": "決済手数料 {amount}",
+  "Buyers paid": "購入者の支払額",
+  "Processing fee": "決済手数料",
+  "before payment processing fees": "決済手数料控除前",
+  "Payment processing fees are deducted from creator earnings: on top of the platform’s share, each sale (games and build skills alike) pays a payment processing fee of {pct}% of the price plus {fixed}. The fee and the platform’s share together never exceed the price. Earnings pages show both as their own lines.": "決済手数料はクリエイターの収益から差し引かれます。プラットフォームの取り分に加えて、各販売（ゲームとビルドスキルの両方）には価格の{pct}%と{fixed}の決済手数料がかかります。手数料とプラットフォームの取り分の合計が価格を超えることはありません。収益ページでは両方を別々の行で表示します。",
+  "Payment processing fee": "決済手数料"
 }

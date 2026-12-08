@@ -501,8 +501,8 @@ export async function skillForAgent(env: Env, origin: string, p: Project, versio
 /** Skill sales of one creator, apart from game sales. */
 export async function skillSalesOf(env: Env, ownerId: string) {
   const [total, byGame] = await Promise.all([
-    env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(price_cents), 0) AS gross, COALESCE(SUM(fee_cents), 0) AS fees, COALESCE(SUM(net_cents), 0) AS net FROM skill_purchases WHERE owner_id = ? AND status = 'paid'").bind(ownerId).first<{ n: number; gross: number; fees: number; net: number }>(),
-    env.DB.prepare("SELECT p.title, p.slug, p.skill_copies AS copies, COUNT(x.id) AS n, COALESCE(SUM(x.price_cents), 0) AS gross, COALESCE(SUM(x.fee_cents), 0) AS fees, COALESCE(SUM(x.net_cents), 0) AS net FROM projects p LEFT JOIN skill_purchases x ON x.project_id = p.id AND x.status = 'paid' WHERE p.owner_id = ? AND (p.open_implementation = 1 OR x.id IS NOT NULL) GROUP BY p.id ORDER BY net DESC, copies DESC").bind(ownerId).all<any>(),
+    env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(price_cents), 0) AS gross, COALESCE(SUM(fee_cents), 0) AS fees, COALESCE(SUM(fee_cents - processing_cents), 0) AS platform_fees, COALESCE(SUM(processing_cents), 0) AS processing, COALESCE(SUM(net_cents), 0) AS net FROM skill_purchases WHERE owner_id = ? AND status = 'paid'").bind(ownerId).first<{ n: number; gross: number; fees: number; net: number }>(),
+    env.DB.prepare("SELECT p.title, p.slug, p.skill_copies AS copies, COUNT(x.id) AS n, COALESCE(SUM(x.price_cents), 0) AS gross, COALESCE(SUM(x.fee_cents), 0) AS fees, COALESCE(SUM(x.fee_cents - x.processing_cents), 0) AS platform_fees, COALESCE(SUM(x.processing_cents), 0) AS processing, COALESCE(SUM(x.net_cents), 0) AS net FROM projects p LEFT JOIN skill_purchases x ON x.project_id = p.id AND x.status = 'paid' WHERE p.owner_id = ? AND (p.open_implementation = 1 OR x.id IS NOT NULL) GROUP BY p.id ORDER BY net DESC, copies DESC").bind(ownerId).all<any>(),
   ]);
   return { total: total || { n: 0, gross: 0, fees: 0, net: 0 }, by_game: byGame.results };
 }

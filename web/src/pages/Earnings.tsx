@@ -6,6 +6,7 @@ import { Badge, Button, Field, Help, ListPager, Modal, Notice, Select, Stat, Sta
 import { Skeleton, SkBtn, SkRows, SkT, SkTable } from '../ui/skeleton';
 import { useConfirmGate } from '../confirm';
 import { PAYOUT_COUNTRIES } from '../../../src/payout-countries.js';
+import { processingNote } from '../license-terms';
 
 // Stripe can pay creators only in the US, the UK, the EEA, Canada and Switzerland (src/payout-countries.js).
 const COUNTRIES = PAYOUT_COUNTRIES;
@@ -35,6 +36,17 @@ export function ledgerNote(note: string): string {
   return note;
 }
 
+/** How a sale's credit was reached: the price paid, minus the platform fee and the payment processing fee. */
+function saleBreakdown(l: { price_cents?: number | null; platform_fee_cents?: number | null; processing_cents?: number | null }): string {
+  if (!(Number(l.price_cents) > 0)) return '';
+  const parts = [usd(Number(l.price_cents)), t('{amount} platform fee', '平台抽成 {amount}', { amount: usd(Number(l.platform_fee_cents) || 0) })];
+  if (Number(l.processing_cents) > 0) parts.push(t('{amount} payment processing fee', '支付手续费 {amount}', { amount: usd(Number(l.processing_cents)) }));
+  return ' · ' + parts.join(' − ');
+}
+
+const hasProcessing = (d: any) => Number(d.processing_percent) > 0 || Number(d.processing_fixed_cents) > 0;
+const processingText = (d: any) => processingNote({ sale_processing_percent: d.processing_percent, sale_processing_fixed_cents: d.processing_fixed_cents }).replace(/^ /, '. ');
+
 function LedgerCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
   const [page, setPage] = useState(1);
   const { data, error, loading, stale, reload } = useData<any>(pending ? null : `/console/earnings/ledger?page=${page}&per_page=20`);
@@ -53,7 +65,7 @@ function LedgerCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
                 <tr key={`${page}-${i}`}>
                   <td className="hc-mute when">{dateTime(l.created_at)}</td>
                   <td className="what"><span className="hc-row" style={{ gap: 8, flexWrap: 'nowrap' }}>{kinds[l.kind] || l.kind}{l.amount_cents > 0 && l.available_at > Date.now() && <Badge tone="warn" dot={false}>{t('pending', '待结算')}</Badge>}</span></td>
-                  <td className="hc-mute note">{l.note ? <span title={ledgerNote(l.note)}>{ledgerNote(l.note)}</span> : null}</td>
+                  <td className="hc-mute note">{l.note ? <span title={ledgerNote(l.note) + saleBreakdown(l)}>{ledgerNote(l.note)}{saleBreakdown(l)}</span> : null}</td>
                   <td className="n" style={l.amount_cents >= 0 ? { color: 'var(--good)', fontWeight: 700 } : { fontWeight: 700 }}>{l.amount_cents > 0 ? '+' : ''}{usd(l.amount_cents)}</td>
                 </tr>
               ))}</tbody>
@@ -73,12 +85,12 @@ function ByGameCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
     <section className="ap-sec ap-earnings-sales">
       <header><h2>{t('Game sales by game', '按游戏统计游戏销售')}</h2></header>
       {error && !data ? <Fail error={error} retry={reload} />
-        : pending || (loading && !data) || stale ? <Skeleton><SkTable rows={stale ? data.by_game?.length || 3 : 3} head={[t('Game', '游戏'), t('Sales', '销量'), t('You earned', '你的收益')]} num={[1, 2]} /></Skeleton>
+        : pending || (loading && !data) || stale ? <Skeleton><SkTable rows={stale ? data.by_game?.length || 3 : 3} head={[t('Game', '游戏'), t('Sales', '销量'), t('Buyers paid', '买家支付'), t('Platform fee', '平台抽成'), t('Processing fee', '支付手续费'), t('You earned', '你的收益')]} num={[1, 2, 3, 4, 5]} /></Skeleton>
         : data?.by_game?.length ? (
           <>
             <Table>
-              <thead><tr><th>{t('Game', '游戏')}</th><th className="n">{t('Sales', '销量')}</th><th className="n">{t('You earned', '你的收益')}</th></tr></thead>
-              <tbody>{data.by_game.map((g: any) => <tr key={g.slug}><td><Link className="hc-link clip2" to={`/g/${g.slug}`} title={g.title}>{g.title}</Link></td><td className="n">{g.n}</td><td className="n">{usd(g.net)}</td></tr>)}</tbody>
+              <thead><tr><th>{t('Game', '游戏')}</th><th className="n">{t('Sales', '销量')}</th><th className="n">{t('Buyers paid', '买家支付')}</th><th className="n">{t('Platform fee', '平台抽成')}</th><th className="n">{t('Processing fee', '支付手续费')}</th><th className="n">{t('You earned', '你的收益')}</th></tr></thead>
+              <tbody>{data.by_game.map((g: any) => <tr key={g.slug}><td><Link className="hc-link clip2" to={`/g/${g.slug}`} title={g.title}>{g.title}</Link></td><td className="n">{g.n}</td><td className="n">{usd(g.gross || 0)}</td><td className="n">{usd(g.platform_fees ?? g.fees ?? 0)}</td><td className="n">{usd(g.processing || 0)}</td><td className="n">{usd(g.net)}</td></tr>)}</tbody>
             </Table>
             <ListPager flush compact page={page} total={data.total} perPage={data.per_page || 10} onPage={setPage} />
           </>
@@ -99,12 +111,12 @@ function BySkillCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
         <Link className="hc-link hc-small" to="/creator-store">{t('Creator Store', '创作者商店')} →</Link>
       </header>
       {error && !data ? <Fail error={error} retry={reload} />
-        : pending || (loading && !data) || stale ? <Skeleton><SkTable rows={stale ? data.by_skill?.length || 3 : 3} head={[t('Skill of', '技能所属游戏'), t('Copies', '复制次数'), t('Sales', '销量'), t('You earned', '你的收益')]} num={[1, 2, 3]} /></Skeleton>
+        : pending || (loading && !data) || stale ? <Skeleton><SkTable rows={stale ? data.by_skill?.length || 3 : 3} head={[t('Skill of', '技能所属游戏'), t('Copies', '复制次数'), t('Sales', '销量'), t('Platform fee', '平台抽成'), t('Processing fee', '支付手续费'), t('You earned', '你的收益')]} num={[1, 2, 3, 4, 5]} /></Skeleton>
         : data?.by_skill?.length ? (
           <>
             <Table>
-              <thead><tr><th>{t('Skill of', '技能所属游戏')}</th><th className="n">{t('Copies', '复制次数')}</th><th className="n">{t('Sales', '销量')}</th><th className="n">{t('You earned', '你的收益')}</th></tr></thead>
-              <tbody>{data.by_skill.map((g: any) => <tr key={g.slug}><td><Link className="hc-link clip2" to={`/creator-store/${g.slug}`} title={g.title}>{g.title}</Link></td><td className="n">{num(g.copies)}</td><td className="n">{g.n}</td><td className="n">{usd(g.net)}</td></tr>)}</tbody>
+              <thead><tr><th>{t('Skill of', '技能所属游戏')}</th><th className="n">{t('Copies', '复制次数')}</th><th className="n">{t('Sales', '销量')}</th><th className="n">{t('Platform fee', '平台抽成')}</th><th className="n">{t('Processing fee', '支付手续费')}</th><th className="n">{t('You earned', '你的收益')}</th></tr></thead>
+              <tbody>{data.by_skill.map((g: any) => <tr key={g.slug}><td><Link className="hc-link clip2" to={`/creator-store/${g.slug}`} title={g.title}>{g.title}</Link></td><td className="n">{num(g.copies)}</td><td className="n">{g.n}</td><td className="n">{usd(g.platform_fees ?? g.fees ?? 0)}</td><td className="n">{usd(g.processing || 0)}</td><td className="n">{usd(g.net)}</td></tr>)}</tbody>
             </Table>
             <ListPager flush compact page={page} total={data.total} perPage={data.per_page || 10} onPage={setPage} />
           </>
@@ -198,7 +210,7 @@ export function Earnings() {
           <h1>{t('Earnings', '收益')}</h1>
           <p>{data.fee_open_percent != null && data.fee_open_percent < data.fee_percent
             ? t('The platform keeps {cut}% of each game sale, {open}% on games that share their build skill for free', '平台从每笔游戏销售中收取 {cut}%，免费分享构建技能的游戏仅收取 {open}%', { cut: data.fee_percent, open: data.fee_open_percent })
-            : t('The platform keeps {cut}% of each sale', '平台从每笔销售中收取 {cut}%', { cut: data.fee_percent })}</p>
+            : t('The platform keeps {cut}% of each sale', '平台从每笔销售中收取 {cut}%', { cut: data.fee_percent })}{processingText(data)}</p>
         </div>
         <div className="acts">
           {data.payments && ready ? (
@@ -214,7 +226,7 @@ export function Earnings() {
       <div className="ap-stats">
         <Stat label={t('Available to withdraw', '可提现余额')} value={usd(b.available)} sub={`${t('Minimum', '最低提现额')} ${usd(data.min_cents)}`} />
         <Stat label={t('Pending', '待结算')} value={usd(b.pending)} sub={data.hold_days === 1 ? t('Sales clear after 1 day', '销售收入在 1 天后可提现') : t('Sales clear after {n} days', '销售收入在 {n} 天后可提现', { n: data.hold_days })} />
-        <Stat label={t('Your share', '你的分成')} value={`${100 - data.fee_percent}%`} />
+        <Stat label={t('Your share', '你的分成')} value={`${100 - data.fee_percent}%`} sub={hasProcessing(data) ? t('before payment processing fees', '未扣支付手续费') : undefined} />
         <Stat label={t('Game sales', '游戏销量')} value={num(data.game_sales?.n || 0)} sub={`${usd(data.game_sales?.net || 0)} ${t('to you', '归你所得')}`} />
         <Stat label={t('Skill sales', '技能销量')} value={num(data.skill_sales?.n || 0)} sub={`${usd(data.skill_sales?.net || 0)} ${t('to you', '归你所得')}`} />
       </div>
