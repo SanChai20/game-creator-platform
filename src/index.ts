@@ -558,7 +558,7 @@ app.get('/sitemap.xml', async (c) => {
 async function llmsBody(c: { env: Env; get: { (k: 'origin'): string; (k: 'sites'): SiteOrigins } }) {
   const s = await getSettings(c.env), games = await liveGames(c.env, 200), sites = c.get('sites');
   const stats = await c.env.DB.prepare("SELECT COUNT(*) AS games, COUNT(DISTINCT owner_id) AS creators FROM projects WHERE status = 'live'").first<{ games: number; creators: number }>();
-  return llmsTxt({ brand: s.brand_name || 'HearthCade', origin: sites.play, creatorOrigin: sites.creator, games: stats?.games || 0, creators: stats?.creators || 0, licenseTermCents: s.license_term_cents, licenseTermDays: s.license_term_days, licenseLifetimeCents: s.license_lifetime_cents, feePercent: s.platform_fee_percent, feeOpenPercent: s.platform_fee_open_percent },
+  return llmsTxt({ brand: s.brand_name || 'HearthCade', origin: sites.play, creatorOrigin: sites.creator, games: stats?.games || 0, creators: stats?.creators || 0, licenseTermCents: s.license_term_cents, licenseTermDays: s.license_term_days, licenseLifetimeCents: s.license_lifetime_cents, feePercent: s.platform_fee_percent, feeOpenPercent: s.platform_fee_open_percent, processingPercent: s.sale_processing_percent, processingFixedCents: s.sale_processing_fixed_cents },
     games.filter((g) => !((g.age || 0) >= 18)).slice(0, 100).map((g) => ({ slug: g.slug, title: g.title, tagline: g.tagline, genre: genreOf(g.tags), price_cents: g.price_cents, author: g.author, plays: g.plays })));
 }
 app.get('/llms.txt', async (c) => c.text(await llmsBody(c), 200, PUBLIC_TXT));

@@ -1,6 +1,6 @@
 // The legal pages linked from the footer: terms, privacy, cookies and storage, refunds.
 import { Fragment, type ReactNode } from 'react';
-import { Link, t, useApp } from '../lib';
+import { Link, t, usd, useApp } from '../lib';
 import { OPERATOR, DEFAULT_BRAND } from '../operator';
 import { currentSite } from '../site';
 import { SkT, SkText } from '../ui/skeleton';
@@ -12,7 +12,7 @@ export const legalTitle = (d: LegalDoc) => ({
 }[d]);
 
 /** The date each text takes effect. Change it whenever that text changes in a meaningful way. */
-const EFFECTIVE: Record<LegalDoc, string> = { terms: '2026-11-22', privacy: '2026-11-29', cookies: '2026-11-19', refunds: '2026-11-22' };
+const EFFECTIVE: Record<LegalDoc, string> = { terms: '2026-12-08', privacy: '2026-11-29', cookies: '2026-11-19', refunds: '2026-11-22' };
 
 const S = ({ h, children }: { h: string; children: ReactNode }) => (
   <section className="hc-col" style={{ gap: 12 }}>
@@ -32,6 +32,7 @@ const P = ({ children }: { children: string }) => <p>{linked(children)}</p>;
 export function Legal({ doc }: { doc: LegalDoc }) {
   const { config } = useApp(), s = config.settings, brand = String(s.brand_name || DEFAULT_BRAND);
   const hours = Number(s.refund_window_hours ?? 24), minutes = Number(s.refund_max_play_minutes ?? 10), limitN = Number(s.refund_limit_count ?? 3), limitDays = Number(s.refund_limit_days ?? 30), creatorFee = s.refund_fee_bearer === 'creator', cut = Number(s.platform_fee_percent ?? 10), openCut = Number(s.platform_fee_open_percent ?? cut), skillPct = Number(s.skill_fee_percent ?? 5);
+  const procPct = Number(s.sale_processing_percent) || 0, procFixed = Number(s.sale_processing_fixed_cents) || 0;
   const days = Math.max(Number(s.earnings_hold_days ?? 3), Math.ceil(hours / 24));
   const newDays = Number(s.new_creator_days ?? 90), newHold = Math.max(days, Number(s.new_creator_hold_days ?? 30));
   const op = OPERATOR.name, legal = OPERATOR.legalEmail, support = String(s.support_email || OPERATOR.supportEmail), state = OPERATOR.jurisdiction;
@@ -55,6 +56,7 @@ export function Legal({ doc }: { doc: LegalDoc }) {
         <P>{creatorFee
           ? t('When a buyer refunds a game, the platform gives back its share and the creator gives back theirs: from their balance, or from the payout it was sent in if it was already paid out. The payment processing fee Stripe keeps on a refund is taken from the creator’s balance. While a refund request waits for the platform’s decision, the money from that sale is not paid out.', '买家为游戏退款时，平台退回其分成，创作者退回自己的分成：从余额中扣除；若已打款，则从对应的打款中收回。Stripe 在退款时保留的支付手续费从创作者余额中扣除。退款申请等待平台处理期间，该笔销售的款项不会打款。')
           : t('When a buyer refunds a game, the platform gives back its share and the creator gives back theirs: from their balance, or from the payout it was sent in if it was already paid out. The platform bears the payment processing fee Stripe keeps on a refund. While a refund request waits for the platform’s decision, the money from that sale is not paid out.', '买家为游戏退款时，平台退回其分成，创作者退回自己的分成：从余额中扣除；若已打款，则从对应的打款中收回。Stripe 在退款时保留的支付手续费由平台承担。退款申请等待平台处理期间，该笔销售的款项不会打款。')}</P>
+        {(procPct > 0 || procFixed > 0) && <P>{t('Payment processing fees are deducted from creator earnings: on top of the platform’s share, each sale (games and build skills alike) pays a payment processing fee of {pct}% of the price plus {fixed}. The fee and the platform’s share together never exceed the price. Earnings pages show both as their own lines.', '支付手续费从创作者收益中扣除：除平台分成外，每笔销售（游戏和构建技能均适用）还需支付价格的 {pct}% 加 {fixed} 的支付手续费。手续费与平台分成合计不会超过售价。收益页面会将两者分别列出。', { pct: procPct, fixed: usd(procFixed) })}</P>}
         {openCut < cut && <P>{t('For a game that shares its build skill for free (Open Implementation), the platform’s share is {open}% instead, on sales made while it is shared for free.', '对免费分享构建技能（开放实现）的游戏，在免费分享期间产生的销售中，平台分成改为 {open}%。', { open: openCut })}</P>}
         <P>{t('Creators can also sell their game’s build skill in the Creator Store. A build skill is written guidance, never source code. Creators receive each skill sale’s price minus the platform’s skill commission ({pct}%), on the same terms as game sales; the game’s own sales then keep the standard share. Build skill purchases are final and non-refundable.', '创作者也可以在创作者商店出售游戏的构建技能。构建技能是文字指导，从不包含源代码。创作者可获得每笔技能销售额扣除平台技能佣金（{pct}%）后的部分，条款与游戏销售相同；此时游戏自身的销售按标准分成。构建技能的购买为最终交易，不可退款。', { pct: skillPct })}</P>
         {newDays > 0 && newHold > days && <P>{t('During a creator’s first {new_days} days of selling on the Service, the money from each sale becomes available {new_hold} days after the buyer paid instead.', '创作者在本服务开始销售后的前 {new_days} 天内，每笔销售的款项改为在买家付款 {new_hold} 天后可提取。', { new_days: newDays, new_hold: newHold })}</P>}

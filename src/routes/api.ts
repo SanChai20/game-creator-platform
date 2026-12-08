@@ -2612,19 +2612,19 @@ api.get('/console/earnings', async (c) => {
   const u = requireUser(c), s = await getSettings(c.env), db = c.env.DB;
   const summaryOnly = c.req.query('summary') === '1';
   const [ledger, withdrawals, byGame, gameTotal, skills, balance, pendingW] = await Promise.all([
-    summaryOnly ? Promise.resolve({ results: [] }) : db.prepare('SELECT kind, amount_cents, note, available_at, created_at FROM ledger WHERE user_id = ? ORDER BY id DESC LIMIT 100').bind(u.id).all(),
+    summaryOnly ? Promise.resolve({ results: [] }) : db.prepare("SELECT l.kind, l.amount_cents, l.note, l.available_at, l.created_at, COALESCE(gp.price_cents, sp.price_cents) AS price_cents, COALESCE(gp.fee_cents - gp.processing_cents, sp.fee_cents - sp.processing_cents) AS platform_fee_cents, COALESCE(gp.processing_cents, sp.processing_cents) AS processing_cents FROM ledger l LEFT JOIN purchases gp ON l.kind = 'sale' AND gp.id = l.ref LEFT JOIN skill_purchases sp ON l.kind = 'skill_sale' AND sp.id = l.ref WHERE l.user_id = ? ORDER BY l.id DESC LIMIT 100").bind(u.id).all(),
     summaryOnly ? Promise.resolve({ results: [] }) : db.prepare('SELECT id, amount_cents, method, status, error, created_at, settled_at FROM withdrawals WHERE user_id = ? ORDER BY created_at DESC LIMIT 50').bind(u.id).all(),
-    summaryOnly ? Promise.resolve({ results: [] }) : db.prepare("SELECT p.title, p.slug, COUNT(*) AS n, SUM(x.price_cents) AS gross, SUM(x.fee_cents) AS fees, SUM(x.net_cents) AS net FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ? AND x.status = 'paid' GROUP BY x.project_id ORDER BY net DESC").bind(u.id).all(),
-    db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(price_cents), 0) AS gross, COALESCE(SUM(fee_cents), 0) AS fees, COALESCE(SUM(net_cents), 0) AS net FROM purchases WHERE owner_id = ? AND status = 'paid'").bind(u.id).first(),
+    summaryOnly ? Promise.resolve({ results: [] }) : db.prepare("SELECT p.title, p.slug, COUNT(*) AS n, SUM(x.price_cents) AS gross, SUM(x.fee_cents) AS fees, SUM(x.fee_cents - x.processing_cents) AS platform_fees, SUM(x.processing_cents) AS processing, SUM(x.net_cents) AS net FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ? AND x.status = 'paid' GROUP BY x.project_id ORDER BY net DESC").bind(u.id).all(),
+    db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(price_cents), 0) AS gross, COALESCE(SUM(fee_cents), 0) AS fees, COALESCE(SUM(fee_cents - processing_cents), 0) AS platform_fees, COALESCE(SUM(processing_cents), 0) AS processing, COALESCE(SUM(net_cents), 0) AS net FROM purchases WHERE owner_id = ? AND status = 'paid'").bind(u.id).first(),
     summaryOnly
-      ? db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(price_cents), 0) AS gross, COALESCE(SUM(fee_cents), 0) AS fees, COALESCE(SUM(net_cents), 0) AS net FROM skill_purchases WHERE owner_id = ? AND status = 'paid'").bind(u.id).first().then((total) => ({ total, by_game: [] }))
+      ? db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(price_cents), 0) AS gross, COALESCE(SUM(fee_cents), 0) AS fees, COALESCE(SUM(fee_cents - processing_cents), 0) AS platform_fees, COALESCE(SUM(processing_cents), 0) AS processing, COALESCE(SUM(net_cents), 0) AS net FROM skill_purchases WHERE owner_id = ? AND status = 'paid'").bind(u.id).first().then((total) => ({ total, by_game: [] }))
       : skillSalesOf(c.env, u.id),
     balanceOf(c.env, u.id),
     db.prepare("SELECT 1 FROM withdrawals WHERE user_id = ? AND status = 'pending' LIMIT 1").bind(u.id).first(),
   ]);
   return c.json({
     balance, min_cents: s.withdraw_min_cents, hold_days: Math.ceil(holdMs(s, now() - u.created_at) / 86400000), fee_percent: s.platform_fee_percent, fee_open_percent: s.platform_fee_open_percent,
-    skill_fee_percent: s.skill_fee_percent, game_sales: gameTotal, skill_sales: skills.total, by_skill: skills.by_game,
+    skill_fee_percent: s.skill_fee_percent, processing_percent: s.sale_processing_percent, processing_fixed_cents: s.sale_processing_fixed_cents, game_sales: gameTotal, skill_sales: skills.total, by_skill: skills.by_game,
     has_pending_withdrawal: !!pendingW,
     payments: stripeReady(c.env), manual: s.allow_manual_withdrawals, auto: !!s.auto_payouts, user: pubUser(u), ledger: ledger.results, withdrawals: withdrawals.results, by_game: byGame.results,
   });
@@ -2633,7 +2633,7 @@ api.get('/console/earnings', async (c) => {
 api.get('/console/earnings/ledger', async (c) => {
   const u = requireUser(c), db = c.env.DB, pg = parsePage((k) => c.req.query(k), 20, 100);
   const [rows, tot] = await Promise.all([
-    db.prepare('SELECT kind, amount_cents, note, available_at, created_at FROM ledger WHERE user_id = ? ORDER BY id DESC LIMIT ? OFFSET ?').bind(u.id, pg.limit, pg.offset).all(),
+    db.prepare("SELECT l.kind, l.amount_cents, l.note, l.available_at, l.created_at, COALESCE(gp.price_cents, sp.price_cents) AS price_cents, COALESCE(gp.fee_cents - gp.processing_cents, sp.fee_cents - sp.processing_cents) AS platform_fee_cents, COALESCE(gp.processing_cents, sp.processing_cents) AS processing_cents FROM ledger l LEFT JOIN purchases gp ON l.kind = 'sale' AND gp.id = l.ref LEFT JOIN skill_purchases sp ON l.kind = 'skill_sale' AND sp.id = l.ref WHERE l.user_id = ? ORDER BY l.id DESC LIMIT ? OFFSET ?").bind(u.id, pg.limit, pg.offset).all(),
     db.prepare('SELECT COUNT(*) AS n FROM ledger WHERE user_id = ?').bind(u.id).first<{ n: number }>(),
   ]);
   return c.json({ ledger: rows.results, ...pageMeta(tot?.n || 0, pg.page, pg.per_page) });
@@ -2651,7 +2651,7 @@ api.get('/console/earnings/withdrawals', async (c) => {
 api.get('/console/earnings/by-game', async (c) => {
   const u = requireUser(c), db = c.env.DB, pg = parsePage((k) => c.req.query(k), 10, 100);
   const [rows, tot] = await Promise.all([
-    db.prepare("SELECT p.title, p.slug, COUNT(*) AS n, SUM(x.price_cents) AS gross, SUM(x.fee_cents) AS fees, SUM(x.net_cents) AS net FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ? AND x.status = 'paid' GROUP BY x.project_id ORDER BY net DESC, p.title ASC LIMIT ? OFFSET ?")
+    db.prepare("SELECT p.title, p.slug, COUNT(*) AS n, SUM(x.price_cents) AS gross, SUM(x.fee_cents) AS fees, SUM(x.fee_cents - x.processing_cents) AS platform_fees, SUM(x.processing_cents) AS processing, SUM(x.net_cents) AS net FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ? AND x.status = 'paid' GROUP BY x.project_id ORDER BY net DESC, p.title ASC LIMIT ? OFFSET ?")
       .bind(u.id, pg.limit, pg.offset).all(),
     db.prepare("SELECT COUNT(DISTINCT x.project_id) AS n FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ? AND x.status = 'paid'").bind(u.id).first<{ n: number }>(),
   ]);
@@ -2661,7 +2661,7 @@ api.get('/console/earnings/by-game', async (c) => {
 api.get('/console/earnings/by-skill', async (c) => {
   const u = requireUser(c), db = c.env.DB, pg = parsePage((k) => c.req.query(k), 10, 100);
   const [rows, tot] = await Promise.all([
-    db.prepare("SELECT p.title, p.slug, p.skill_copies AS copies, COUNT(x.id) AS n, COALESCE(SUM(x.price_cents), 0) AS gross, COALESCE(SUM(x.fee_cents), 0) AS fees, COALESCE(SUM(x.net_cents), 0) AS net FROM projects p LEFT JOIN skill_purchases x ON x.project_id = p.id AND x.status = 'paid' WHERE p.owner_id = ? AND (p.open_implementation = 1 OR x.id IS NOT NULL) GROUP BY p.id ORDER BY net DESC, copies DESC, p.title ASC LIMIT ? OFFSET ?")
+    db.prepare("SELECT p.title, p.slug, p.skill_copies AS copies, COUNT(x.id) AS n, COALESCE(SUM(x.price_cents), 0) AS gross, COALESCE(SUM(x.fee_cents), 0) AS fees, COALESCE(SUM(x.fee_cents - x.processing_cents), 0) AS platform_fees, COALESCE(SUM(x.processing_cents), 0) AS processing, COALESCE(SUM(x.net_cents), 0) AS net FROM projects p LEFT JOIN skill_purchases x ON x.project_id = p.id AND x.status = 'paid' WHERE p.owner_id = ? AND (p.open_implementation = 1 OR x.id IS NOT NULL) GROUP BY p.id ORDER BY net DESC, copies DESC, p.title ASC LIMIT ? OFFSET ?")
       .bind(u.id, pg.limit, pg.offset).all(),
     db.prepare("SELECT COUNT(DISTINCT p.id) AS n FROM projects p LEFT JOIN skill_purchases x ON x.project_id = p.id AND x.status = 'paid' WHERE p.owner_id = ? AND (p.open_implementation = 1 OR x.id IS NOT NULL)").bind(u.id).first<{ n: number }>(),
   ]);

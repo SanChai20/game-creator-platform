@@ -4,9 +4,26 @@ HearthCade is a marketplace on Stripe Connect with **separate charges and transf
 
 1. A player pays HearthCade through Stripe Checkout (`POST /api/games/:slug/buy`). HearthCade (Horylo LLC) is the seller
    of record; the card statement and the Checkout page say so.
-2. The signed webhook records the sale: the platform keeps its cut and credits the rest to the creator's ledger, where it
-   waits out the hold period (`earnings_hold_days`, default 3, never shorter than the refund window) so refunds can be
-   taken back first.
+2. The signed webhook records the sale: the platform keeps its cut and deducts the payment processing fee, and credits
+   the rest to the creator's ledger, where it waits out the hold period (`earnings_hold_days`, default 3, never shorter
+   than the refund window) so refunds can be taken back first.
+
+**Fees on a sale** (`src/earnings.ts` `splitSale`, `splitSkillSale`). In integer cents, rounded per sale:
+creator credit = price - platform cut - processing fee, never below zero (the two fees together are capped at the price).
+
+- Platform cut: `platform_fee_percent` (10%), or `platform_fee_open_percent` (5%) on sales made while the game shares its
+  build skill for free; a build skill sale pays `skill_fee_percent` instead.
+- Processing fee: `sale_processing_percent` + `sale_processing_fixed_cents`, set to Stripe's US card rate (2.9% + $0.30),
+  passed on to the creator like itch.io does. It is a flat rate written on the purchase when the sale is recorded
+  (`purchases.processing_cents`, `fee_cents` = cut + processing), not the fee Stripe actually took: the real fee is
+  higher on international cards (+1.5%), and the platform absorbs that difference. Adaptive Pricing adds no fee for the
+  platform (the buyer pays the conversion), and Stripe's Connect fees (per active account and per payout) stay the
+  platform's. Changing the settings changes only later sales.
+- The creator's Earnings page shows the platform fee and the processing fee as their own lines, per sale in History and
+  per game in the sales tables.
+
+Nothing in the Stripe Dashboard changes for this: with separate charges and transfers the platform is the merchant of
+record, Stripe takes its fee from the platform's balance, and the creator's Transfer is simply smaller.
 3. The creator onboards a payout account: an Accounts v2 connected account with the `recipient` configuration
    (`stripe_balance.stripe_transfers` capability), the Express Dashboard, and HearthCade as fees and losses collector,
    through Stripe-hosted onboarding. Once a
@@ -34,7 +51,8 @@ answering. A request is judged by when it was made; while it is open the sale's 
 The books of a refund (`src/refunds.ts` `settleRefund`, stored on its `refund_requests` row): the buyer gets the full
 price back; the creator's credit for the sale is taken back (ledger `refund`), and when their share was already paid out
 the shortfall is reversed from their latest Transfer (`POST /v1/transfers/:id/reversals`, ledger `transfer_reversal`);
-the platform gives back its own cut (`platform_fee_cents`); Stripe keeps its processing fee (read from the charge's
+the platform gives back its own cut (`platform_fee_cents`, which includes the processing fee passed on, so a creator
+refunded under the default setting ends at zero for that sale); Stripe keeps its processing fee (read from the charge's
 balance transaction), which the platform absorbs or the creator bears as a ledger `refund_fee` debit, by the admin
 setting `refund_fee_bearer` (platform by default). Sales are separate charges and transfers, so there is no application
 fee object to refund: the platform's cut lives in the purchase row. Stripe says a refund takes 5 to 10 business days to

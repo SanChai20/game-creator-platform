@@ -5573,5 +5573,14 @@
   "{time} left": "{time} 남음",
   "This game was refunded, so it was closed. Buy it again to keep playing.": "이 게임은 환불되어 종료되었습니다. 계속 플레이하려면 다시 구매하세요.",
   "Each day, send only the platform's own share of the Stripe balance to the bank, keeping what creators are owed in Stripe (set the Stripe payout schedule to Manual)": "매일 Stripe 잔액 중 플랫폼 몫만 은행으로 보내고, 크리에이터에게 줄 금액은 Stripe에 남겨 둡니다(Stripe 지급 일정을 수동으로 설정하세요)",
-  "Extra kept in the Stripe balance on top of what creators are owed, for refunds and disputes": "크리에이터에게 줄 금액 외에 환불과 분쟁에 대비해 Stripe 잔액에 남겨 두는 금액"
+  "Extra kept in the Stripe balance on top of what creators are owed, for refunds and disputes": "크리에이터에게 줄 금액 외에 환불과 분쟁에 대비해 Stripe 잔액에 남겨 두는 금액",
+  "Payment processing fees ({pct}% + {fixed} per sale) are deducted from creator earnings.": "결제 처리 수수료(판매 건당 {pct}% + {fixed})는 크리에이터 수익에서 차감됩니다.",
+  "Standard game commission, plus payment processing": "표준 게임 판매 수수료, 결제 처리 수수료 별도",
+  "{amount} platform fee": "플랫폼 수수료 {amount}",
+  "{amount} payment processing fee": "결제 처리 수수료 {amount}",
+  "Buyers paid": "구매자 결제액",
+  "Processing fee": "결제 처리 수수료",
+  "before payment processing fees": "결제 처리 수수료 차감 전",
+  "Payment processing fees are deducted from creator earnings: on top of the platform’s share, each sale (games and build skills alike) pays a payment processing fee of {pct}% of the price plus {fixed}. The fee and the platform’s share together never exceed the price. Earnings pages show both as their own lines.": "결제 처리 수수료는 크리에이터 수익에서 차감됩니다. 플랫폼 몫 외에도 모든 판매(게임과 빌드 스킬 모두)에는 가격의 {pct}%에 {fixed}를 더한 결제 처리 수수료가 부과됩니다. 수수료와 플랫폼 몫을 합한 금액은 가격을 넘지 않습니다. 수익 페이지에는 두 항목이 각각 따로 표시됩니다.",
+  "Payment processing fee": "결제 처리 수수료"
 }
