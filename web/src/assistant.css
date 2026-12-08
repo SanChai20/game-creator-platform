@@ -1,0 +1,86 @@
+/* The creator assistant (assistant-ui.tsx): the round "ask" button and its panel. Shared looks only: the panel is a
+   .surface-float, the user's messages a .surface-sub, buttons and chips the shared pills. No edge lines, no bars. */
+.as-fab {
+  position: fixed; z-index: calc(var(--z-modal) - 2);
+  right: max(20px, env(safe-area-inset-right, 0px) + 12px); bottom: max(20px, env(safe-area-inset-bottom, 0px) + 12px);
+  width: 56px; height: 56px; border-radius: 50%; display: grid; place-items: center; cursor: pointer;
+  background: var(--text); color: var(--on-text); transform-origin: center;
+  transition: transform var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+.as-fab svg { width: 28px; height: 28px; }
+.as-fab:hover { background: rgb(var(--text-rgb) / .86); }
+.as-fab:active { transform: scale(.94); }
+.as-fab:focus-visible { outline: 3px solid var(--focus-ring); outline-offset: 3px; }
+
+.as-panel {
+  position: fixed; z-index: calc(var(--z-modal) - 1);
+  right: max(20px, env(safe-area-inset-right, 0px) + 12px); bottom: calc(max(20px, env(safe-area-inset-bottom, 0px) + 12px) + 68px);
+  width: min(440px, calc(100vw - 40px)); height: min(680px, calc(100dvh - 120px));
+  display: grid; grid-template-rows: auto 1fr auto auto; overflow: hidden; transform-origin: bottom right;
+}
+.as-head { display: flex; align-items: center; gap: 6px; padding: 14px 10px 12px 16px; }
+.as-mark { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; flex: none; background: rgb(var(--accent-rgb) / .14); color: var(--accent-text, var(--accent)); }
+.as-mark svg { width: 20px; height: 20px; }
+.as-title { flex: 1; min-width: 0; display: grid; gap: 1px; margin-left: 4px; }
+.as-title b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.as-title small { color: var(--text-3); font-size: var(--fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.as-body { overflow-y: auto; overscroll-behavior: contain; padding: 6px 16px 12px; display: flex; flex-direction: column; gap: 14px; }
+.as-empty-line { margin: 24px 0; text-align: center; }
+.as-welcome { display: grid; gap: 10px; padding-top: 8px; }
+.as-welcome p { margin: 0; }
+.as-starters { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.as-starters .chip { text-align: left; white-space: normal; height: auto; min-height: 34px; padding: 7px 12px; line-height: 1.35; }
+
+.as-msg { display: flex; flex-direction: column; gap: 6px; max-width: 100%; }
+.as-user { align-items: flex-end; }
+.as-user .surface-sub { max-width: 86%; padding: 9px 13px; border-radius: 16px; white-space: pre-wrap; overflow-wrap: anywhere; background: rgb(var(--accent-rgb) / .1); }
+.as-bot { align-items: stretch; }
+.as-bot.is-error .as-md { color: var(--bad); }
+.as-tools { display: flex; flex-wrap: wrap; gap: 6px; }
+.as-tools .chip { height: 24px; padding: 0 10px; font-size: var(--fs-xs); color: var(--text-3); pointer-events: none; }
+.as-typing { margin: 0; font-size: var(--fs-sm); }
+.as-typing span { display: inline-block; animation: as-dots 1.2s steps(4) infinite; overflow: hidden; vertical-align: bottom; width: 1.2em; }
+@keyframes as-dots { from { width: 0; } to { width: 1.2em; } }
+@media (prefers-reduced-motion: reduce) { .as-typing span { animation: none; } }
+.as-note { text-align: center; font-size: var(--fs-xs); margin: 0; }
+.as-error { margin: 0; padding: 9px 12px; border-radius: 12px; background: rgb(var(--bad-rgb) / .1); color: var(--bad); font-size: var(--fs-sm); }
+
+.as-md { line-height: 1.6; overflow-wrap: anywhere; }
+.as-md > * { margin: 0 0 8px; }
+.as-md > *:last-child { margin-bottom: 0; }
+.as-md .as-h, .as-welcome .as-h { font-weight: 600; }
+.as-md ul, .as-md ol { padding-left: 1.3em; }
+.as-md li + li { margin-top: 3px; }
+.as-md code { font-family: var(--font-mono); font-size: .9em; padding: 1px 5px; border-radius: 6px; background: var(--fill); }
+.as-md pre { padding: 10px 12px; border-radius: 10px; background: var(--fill); overflow-x: auto; }
+.as-md pre code { padding: 0; background: none; }
+.as-md a { color: var(--accent-text, var(--accent)); text-decoration: underline; text-underline-offset: 2px; }
+.as-table { overflow-x: auto; }
+.as-md table { border-collapse: collapse; font-size: var(--fs-sm); width: 100%; }
+.as-md th { text-align: left; font-weight: 600; color: var(--text-2); }
+.as-md th, .as-md td { padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+
+.as-history { gap: 8px; }
+.as-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.as-list li { display: flex; align-items: center; gap: 4px; border-radius: 12px; padding-right: 4px; }
+.as-list li:hover, .as-list li.is-current { background: var(--fill); }
+.as-item { flex: 1; min-width: 0; text-align: left; display: grid; gap: 2px; padding: 9px 10px; background: none; border: 0; color: inherit; cursor: pointer; border-radius: 12px; font: inherit; }
+.as-item b { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.as-item small { color: var(--text-3); font-size: var(--fs-xs); }
+.as-item:focus-visible { outline: 3px solid var(--focus-ring); outline-offset: -3px; }
+.as-history-foot { display: flex; justify-content: flex-end; padding-top: 8px; }
+
+.as-compose { display: flex; align-items: flex-end; gap: 8px; padding: 10px 12px 6px; }
+.as-compose textarea { flex: 1; min-height: 44px; max-height: 160px; resize: none; field-sizing: content; padding-top: 11px; padding-bottom: 11px; }
+.as-foot { margin: 0; padding: 2px 16px 12px; font-size: var(--fs-xs); }
+
+/* phones: the panel is the whole screen, the button hides under it */
+@media (max-width: 640px) {
+  .as-panel { inset: 0; width: 100%; height: 100dvh; border-radius: 0; padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); animation: none; }
+  html.as-open .as-fab { display: none; }
+  html.as-open body { overflow: hidden; }
+  .as-fab { width: 52px; height: 52px; bottom: max(16px, env(safe-area-inset-bottom, 0px) + 12px); right: max(16px, env(safe-area-inset-right, 0px) + 8px); }
+  .as-compose textarea { font-size: 16px; }
+}
+@media print { .as-fab, .as-panel { display: none; } }

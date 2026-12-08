@@ -54,6 +54,7 @@ const Purchases = lazyNamed(() => import('./pages/Purchases'), 'Purchases');
 const Gifts = lazyNamed(() => import('./pages/Gifts'), 'Gifts');
 const Download = lazyNamed(() => import('./pages/Download'), 'Download');
 const Creator = lazyNamed(() => import('./pages/Creator'), 'Creator');
+const CreatorAssistant = lazy(() => import('./assistant-ui'));
 const Profile = lazyNamed(() => import('./pages/Profile'), 'Profile');
 const PlaytestPage = lazyNamed(() => import('./playtest-ui'), 'PlaytestPage');
 const RedeemPage = lazyNamed(() => import('./coupon-ui'), 'RedeemPage');
@@ -283,6 +284,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
   const [resolvedActive, setResolvedActive] = useState<ProjectItem | null>(null);
   const projMenu = useDropdown(loc);
   const userMenu = useDropdown(loc);
+  const assistantOn = useApp()?.config?.settings?.assistant_enabled !== false;   // the shell is also drawn before the app has its state
   const licensed = !pending && !!user?.creator;
   const showProjects = site === 'creator' && licensed && !!user?.makes_games;
   const openPal = useCallback(() => setPalOpen(true), []);
@@ -586,6 +588,11 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
           </footer>
         )}
       </div>
+
+      {/* the creator assistant: only with a valid license, and not over the workbench's own chat */}
+      {site === 'creator' && licensed && assistantOn && !path.startsWith('/workbench') && (
+        <Suspense fallback={null}><CreatorAssistant /></Suspense>
+      )}
 
       <CommandPalette
         open={palOpen}

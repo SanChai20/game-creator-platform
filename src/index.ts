@@ -45,6 +45,7 @@ import { download, upload } from './routes/upload';
 import { getSettings } from './settings';
 import { dayOf, esc, now, parseJson } from './util';
 import { GUIDES, adminRobotsTxt, creatorPage, creatorRobotsTxt, gamePage, homePage, injectMeta, isPrivatePath, llmsTxt, robotsTxt, siteJsonLd, sitemapXml, staticPage, type PageMeta, type SitemapEntry } from './seo';
+import { assistantApi } from './assistant';
 import { resolveSiteOrigins, siteOfUrl, siteRedirectUrl, type Site, type SiteOrigins } from './sites';
 import { GENRES } from '../web/src/gamemeta';
 import { embedHtml, embedLang, embedSize, oembed, shareDescription, slugFromUrl, type ShareGame } from './share';
@@ -186,6 +187,7 @@ app.route('/api/social', social);
 app.route('/api/push', push);
 app.route('/api/acp', acpApi);   // the ACP workbench in the console (src/acp.ts)
 app.route('/api/collab', collab);   // working together on a game: people, branches, change requests (src/routes/collab.ts)
+app.route('/api/assistant', assistantApi);   // the creator assistant on the Creator site (src/assistant.ts, assistant/)
 app.route('/api', follows);   // creator profiles, following, the notification bell (src/routes/follows.ts)
 app.route('/api', api);
 app.route('/download/desktop', desktop);   // the desktop app's installers and updater manifest (src/desktop.ts)

@@ -31,6 +31,15 @@ export async function deleteBlocker(env: Env, u: { id: string; role: string }): 
 /** Deletes the account's personal data and ends every sign-in. Call deleteBlocker first. */
 export async function deleteAccount(env: Env, userId: string): Promise<void> {
   const db = env.DB, t = now();
+  // its conversations with the creator assistant (assistant/src/store.ts keeps them under this prefix)
+  try {
+    let cur: string | undefined;
+    do {
+      const l = await env.FILES.list({ prefix: `assistant/sessions/${userId}/`, cursor: cur });
+      if (l.objects.length) await env.FILES.delete(l.objects.map((o) => o.key));
+      cur = l.truncated ? l.cursor : undefined;
+    } while (cur);
+  } catch { /* the rows go below; the daily cleanup has no assistant files to miss */ }
   // the account's clips: their videos first, then their rows below
   const clipFiles = await clipKeys(db, userId).catch(() => [] as string[]);
   for (let i = 0; i < clipFiles.length; i += 100) await env.FILES.delete(clipFiles.slice(i, i + 100)).catch(() => {});
@@ -86,6 +95,8 @@ export async function deleteAccount(env: Env, userId: string): Promise<void> {
     db.prepare('DELETE FROM recovery_codes WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM login_challenges WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(userId),
+    db.prepare('DELETE FROM assistant_sessions WHERE user_id = ?').bind(userId),
+    db.prepare('DELETE FROM assistant_usage WHERE user_id = ?').bind(userId),
     // friends lose the account; its chats, requests, invites and blocks go with it (reports about it stay for admins)
     ...(socialDeleteStmts(db, userId) as D1PreparedStatement[]),
     ...(followDeleteStmts(db, userId) as D1PreparedStatement[]),

@@ -59,6 +59,8 @@
   ],
   "browser": { "binding": "BROWSER" },
   "ai": { "binding": "AI" },
+  // the creator assistant (assistant/wrangler.jsonc): deploy it first; /api/assistant/* on the Creator site reaches it
+  "services": [{ "binding": "ASSISTANT", "service": "hearthcade-assistant" }],
   // Cloudflare Email Service: payout emails to creators (src/mail.ts). Sends nothing until the domain is onboarded under
   // Compute > Email Service > Email Sending; sending to any address needs the Workers Paid plan.
   "send_email": [{ "name": "EMAIL" }],
