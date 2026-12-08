@@ -67,11 +67,13 @@ export function siteOfUrl(url: URL, origins: SiteOrigins): Site | 'other' {
   return 'play';
 }
 
-const SHARED_PATH = /^\/(?:login|signup|verify|forgot|reset|account|device|offline)(?:\/|$)|^\/legal(?:\/|$)/;
+// The legal pages and help live on the play site only (hearthcade.com/legal, /support): the creator and admin sites
+// link and redirect there, so there is one copy of each.
+const SHARED_PATH = /^\/(?:login|signup|verify|forgot|reset|account|device|offline)(?:\/|$)/;
 const ADMIN_PATH = /^\/(?:admin|claim-admin)(?:\/|$)/;
 const ADMIN_SUB_PATH = /^\/(?:overview|settings|users|games|money|reports)(?:\/|$)/;
 const CREATOR_PATH = /^\/(?:console|create|creator-store|docs|team|license|workbench)(?:\/|$)/;
-const PLAY_ONLY_PATH = /^\/(?:browse|categories|queue|redeem|collections|clips|clip|tv|jams|library|purchases|gifts|download|playtest|bundles|u|c|g|creator)(?:\/|$)/;
+const PLAY_ONLY_PATH = /^\/(?:browse|categories|queue|redeem|collections|clips|clip|tv|jams|library|purchases|gifts|download|playtest|bundles|u|c|g|creator|legal|support)(?:\/|$)/;
 
 export function siteOfPath(pathname: string, currentSite?: Site): Site | 'shared' {
   const p = pathname.replace(/\/+$/, '') || '/';

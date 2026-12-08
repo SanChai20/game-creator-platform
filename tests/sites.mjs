@@ -188,6 +188,9 @@ describe('multi-subdomain routing (src/sites.ts)', () => {
     assert.equal(siteOfPath('/games', 'play'), 'play');
     assert.equal(siteOfPath('/login', 'creator'), 'shared');
     assert.equal(siteOfPath('/account', 'admin'), 'shared');
+    // one copy of the legal pages and help, on the play site
+    assert.equal(siteOfPath('/legal/terms', 'creator'), 'play');
+    assert.equal(siteOfPath('/support', 'admin'), 'play');
     assert.equal(siteOfPath('/', 'creator'), 'creator');
   });
 
@@ -201,6 +204,15 @@ describe('multi-subdomain routing (src/sites.ts)', () => {
   });
 
   it('computes cross-subdomain redirect URLs and respects shared & root paths', () => {
+    assert.equal(
+      siteRedirectUrl(new URL('https://creator.hearthcade.com/legal/privacy'), prodOrigins),
+      'https://hearthcade.com/legal/privacy',
+    );
+    assert.equal(
+      siteRedirectUrl(new URL('https://creator.hearthcade.com/support'), prodOrigins),
+      'https://hearthcade.com/support',
+    );
+    assert.equal(siteRedirectUrl(new URL('https://hearthcade.com/legal/terms'), prodOrigins), null);
     assert.equal(
       siteRedirectUrl(new URL('https://hearthcade.com/console?tab=1'), prodOrigins),
       'https://creator.hearthcade.com/console?tab=1',
@@ -478,7 +490,7 @@ describe('worker asset passthrough and SPA route completeness', () => {
       '/console/p/p1', '/console/projects/p1', '/console/p/p1/selling',
       '/console/p/p1/community', '/console/p/p1/analytics', '/console/p/p1/team',
       '/creator-store', '/creator-store/demo', '/docs', '/license',
-      '/team', '/team/p1', '/device', '/account', '/login', '/signup', '/legal/terms',
+      '/team', '/team/p1', '/device', '/account', '/login', '/signup',
     ]) {
       assert.ok(CREATOR_PATHS.test(r), `Expected CREATOR_PATHS to match ${r}`);
     }
@@ -487,7 +499,7 @@ describe('worker asset passthrough and SPA route completeness', () => {
     for (const r of [
       '/', '/overview', '/settings', '/users', '/games', '/money', '/reports',
       '/admin', '/admin/overview', '/admin/users', '/claim-admin',
-      '/login', '/account', '/legal/terms',
+      '/login', '/account',
     ]) {
       assert.ok(ADMIN_PATHS.test(r), `Expected ADMIN_PATHS to match ${r}`);
     }
