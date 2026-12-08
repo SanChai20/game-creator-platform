@@ -154,6 +154,9 @@ async function reversePurchase(env: Env, item: Item, where: { paymentIntent?: st
   // (a second purchase, a bundle or a kept free copy): the session binding refuses a play marked 'revoked'.
   if (upd.meta.changes && item === 'game' && (p as any).user_id && !(await owns(env, (p as any).user_id, p.project_id))) {
     await env.DB.prepare("UPDATE plays SET login_id = 'revoked' WHERE user_id = ? AND project_id = ? AND env = 'live' AND kind = 'player' AND last_beat_at > ?").bind((p as any).user_id, p.project_id, t - 7 * 3600_000).run().catch(() => {});
+    // At scale the player's clock confirms a session's binding once a minute: make it look again on the very next
+    // heartbeat or check-in, so a game left open is stopped within seconds, not a minute later.
+    if (env.PLAY_CLOCK) await import('./clock-do').then(({ playClock }) => playClock(env, (p as any).user_id).recheck(p.project_id)).catch(() => {});
   }
   return !!upd.meta.changes;
 }

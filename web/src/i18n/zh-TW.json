@@ -5592,6 +5592,7 @@
   "Stripe can pay out to bank accounts in the US, the UK, the European Economic Area, Canada and Switzerland. If your bank is elsewhere, use another method below.": "Stripe 可以撥款到美國、英國、歐洲經濟區、加拿大和瑞士的銀行帳戶。如果你的銀行在其他國家/地區，請使用下方的其他方式。",
   "Stripe can pay out to bank accounts in the US, the UK, the European Economic Area, Canada and Switzerland. Other countries are not supported yet; your balance keeps adding up.": "Stripe 可以撥款到美國、英國、歐洲經濟區、加拿大和瑞士的銀行帳戶。其他國家/地區暫不支援，你的餘額會繼續累計。",
   "{time} left": "剩餘 {time}",
+  "This game was refunded, so it was closed. Buy it again to keep playing.": "這款遊戲已退款，遊戲已關閉。再次購買即可繼續遊玩。",
   "Each day, send only the platform's own share of the Stripe balance to the bank, keeping what creators are owed in Stripe (set the Stripe payout schedule to Manual)": "每天只把 Stripe 餘額中屬於平台自己的部分撥到銀行，創作者應得的錢留在 Stripe（需把 Stripe 撥款排程設為手動）",
   "Extra kept in the Stripe balance on top of what creators are owed, for refunds and disputes": "在創作者應得金額之外，額外留在 Stripe 餘額中、用於退款和爭議的金額"
 }
