@@ -390,6 +390,11 @@
 .pl-gh > .buy .facts span { opacity: .75; }
 /* The secondary actions under the main button share one height and fill their row together; long labels wrap to a
    new row whole, and the gift button stays beside the last text button (.buy-pair) so it is never alone on a row. */
+/* A running free trial: time left and a meter, right above the Buy button, in the panel's own colours. */
+.pl-gh > .buy .buy-trial { display: grid; gap: 10px; padding: 12px 16px; background: rgb(0 0 0 / .16); color: inherit; font-size: var(--fs-sm); }
+.pl-gh > .buy .buy-trial .hc-num { font-weight: 700; font-size: var(--fs-md); }
+.pl-gh > .buy .buy-trial .hc-meter { height: 6px; background: rgb(255 255 255 / .22); }
+.pl-gh > .buy .buy-trial .hc-meter > i { background: var(--on-key); transition: width 1s linear; }
 .pl-gh > .buy .buy-more, .pl-gh > .buy .buy-pair { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .pl-gh > .buy .buy-pair { flex: 1 1 auto; flex-wrap: nowrap; }
 .pl-gh > .buy .buy-more .hc-btn:not(.hc-btn--icon), .pl-gh > .buy > .hc-col > .hc-btn--block:not(.hc-btn--lg) { max-width: 100%; height: auto; min-height: var(--btn-h); padding-block: 8px; white-space: normal; text-align: center; line-height: 1.2; }
