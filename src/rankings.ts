@@ -181,6 +181,7 @@ export const JOBS: { job: string; every: number; what: string }[] = [
   { job: 'rollout', every: 10, what: 'Game runtime rollout' },
   { job: 'mature', every: 10, what: 'Age rating backfill' },
   { job: 'payouts', every: 1440, what: 'Automatic payouts' },
+  { job: 'platform payout', every: 1440, what: 'Platform share of the Stripe balance to the bank' },
   { job: 'cleanup', every: 1440, what: 'Expired data cleanup' },
   { job: 'fingerprints', every: 1440, what: 'Originality fingerprint backfill' },
 ];

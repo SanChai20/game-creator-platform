@@ -33,9 +33,12 @@ export async function stripe<T = any>(env: Env, method: 'GET' | 'POST', path: st
     });
   } catch (e) { throw new AppError(502, `Stripe could not be reached: ${(e as Error).message}`, 'stripe_unknown'); }
   const j = await r.json<any>().catch(() => ({}));
-  if (!r.ok) throw new AppError(502, `Stripe: ${j?.error?.message || `HTTP ${r.status}`}`, r.status >= 500 || r.status === 409 || r.status === 429 ? 'stripe_unknown' : 'stripe_error');
+  if (!r.ok) throw Object.assign(new AppError(502, `Stripe: ${j?.error?.message || `HTTP ${r.status}`}`, r.status >= 500 || r.status === 409 || r.status === 429 ? 'stripe_unknown' : 'stripe_error'), { stripeCode: j?.error?.code as string | undefined });
   return j as T;
 }
+
+/** Stripe's own error code (balance_insufficient, …) on an error from stripe(), when it gave one. */
+export const stripeCode = (e: unknown): string | undefined => (e as { stripeCode?: string } | null)?.stripeCode;
 
 /**
  * Stripe's v2 API (Accounts v2 for creators' payout accounts): JSON bodies, the same key, version and error handling.

@@ -5571,5 +5571,7 @@
   "Stripe can pay out to bank accounts in the US, the UK, the European Economic Area, Canada and Switzerland. If your bank is elsewhere, use another method below.": "Stripe は米国、英国、欧州経済領域、カナダ、スイスの銀行口座に送金できます。それ以外の国の銀行の場合は、下の別の方法を使ってください。",
   "Stripe can pay out to bank accounts in the US, the UK, the European Economic Area, Canada and Switzerland. Other countries are not supported yet; your balance keeps adding up.": "Stripe は米国、英国、欧州経済領域、カナダ、スイスの銀行口座に送金できます。その他の国にはまだ対応していません。残高はそのまま積み立てられます。",
   "{time} left": "残り {time}",
-  "This game was refunded, so it was closed. Buy it again to keep playing.": "このゲームは返金されたため、終了しました。続けて遊ぶには、もう一度購入してください。"
+  "This game was refunded, so it was closed. Buy it again to keep playing.": "このゲームは返金されたため、終了しました。続けて遊ぶには、もう一度購入してください。",
+  "Each day, send only the platform's own share of the Stripe balance to the bank, keeping what creators are owed in Stripe (set the Stripe payout schedule to Manual)": "毎日、Stripe 残高のうちプラットフォーム自身の取り分だけを銀行に送金し、クリエイターへの支払い分は Stripe に残します（Stripe の入金スケジュールを手動にしてください）",
+  "Extra kept in the Stripe balance on top of what creators are owed, for refunds and disputes": "クリエイターへの支払い分とは別に、返金や不審請求に備えて Stripe 残高に残しておく金額"
 }

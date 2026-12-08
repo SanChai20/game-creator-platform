@@ -71,6 +71,7 @@ import { cleanupStmts as socialCleanupStmts } from './social-rules.js';
 import { recentStmt, refreshCatalog } from './catalog';
 import { giftCleanupStmts } from './gifts';
 import { ensurePicks, oldPicksStmt, runJob } from './rankings';
+import { platformPayout } from './platform-payouts';
 import { engagementStmt, graduate, tuneStmts } from './store-quality';
 import { desktop } from './desktop';
 import { acpApi, acpCleanupStmts, acpMachine, acpRegistry, BRIDGE_FILE, retryAcpRevokes } from './acp';
@@ -889,7 +890,8 @@ const handler = {
     // live games published before the identity index get their keys (a no-op once all have them; src/originality-check.ts)
     job('identity index', () => backfillIdentity(env, 10));
     if (event.cron !== DAILY_CRON) return;
-    job('payouts', () => autoPayouts(env));
+    // creators are paid first, then only what is left beyond what they are owed goes to the platform's bank (src/platform-payouts.ts)
+    job('payouts', async () => { await autoPayouts(env); await runJob(env, 'platform payout', () => platformPayout(env)); });
     const t = now();
     // Each statement runs on its own: they are independent, and one that runs out of time on a big table must not roll
     // back the others (a single batch is one transaction), or nothing would ever be cleaned up again.

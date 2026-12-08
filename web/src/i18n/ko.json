@@ -5571,5 +5571,7 @@
   "Stripe can pay out to bank accounts in the US, the UK, the European Economic Area, Canada and Switzerland. If your bank is elsewhere, use another method below.": "Stripe는 미국, 영국, 유럽경제지역, 캐나다, 스위스의 은행 계좌로 송금할 수 있습니다. 다른 국가의 은행이라면 아래의 다른 방법을 사용하세요.",
   "Stripe can pay out to bank accounts in the US, the UK, the European Economic Area, Canada and Switzerland. Other countries are not supported yet; your balance keeps adding up.": "Stripe는 미국, 영국, 유럽경제지역, 캐나다, 스위스의 은행 계좌로 송금할 수 있습니다. 다른 국가는 아직 지원되지 않으며, 잔액은 계속 쌓입니다.",
   "{time} left": "{time} 남음",
-  "This game was refunded, so it was closed. Buy it again to keep playing.": "이 게임은 환불되어 종료되었습니다. 계속 플레이하려면 다시 구매하세요."
+  "This game was refunded, so it was closed. Buy it again to keep playing.": "이 게임은 환불되어 종료되었습니다. 계속 플레이하려면 다시 구매하세요.",
+  "Each day, send only the platform's own share of the Stripe balance to the bank, keeping what creators are owed in Stripe (set the Stripe payout schedule to Manual)": "매일 Stripe 잔액 중 플랫폼 몫만 은행으로 보내고, 크리에이터에게 줄 금액은 Stripe에 남겨 둡니다(Stripe 지급 일정을 수동으로 설정하세요)",
+  "Extra kept in the Stripe balance on top of what creators are owed, for refunds and disputes": "크리에이터에게 줄 금액 외에 환불과 분쟁에 대비해 Stripe 잔액에 남겨 두는 금액"
 }

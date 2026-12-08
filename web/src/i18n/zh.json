@@ -16,6 +16,8 @@
  "Craft score (0 to 100) agents are told to reach before calling a game finished; publishing never depends on it": "智能体在宣布游戏完成前应达到的完成度分数（0 到 100）；是否能发布与此无关",
  "Creator fee": "创作者费用",
  "Days a sale is held before the creator can withdraw it (covers refunds)": "销售收入的冻结天数，期满后创作者才能提现（用于应对退款）",
+ "Each day, send only the platform's own share of the Stripe balance to the bank, keeping what creators are owed in Stripe (set the Stripe payout schedule to Manual)": "每天只把 Stripe 余额中属于平台自己的部分打到银行，创作者应得的钱留在 Stripe（需把 Stripe 打款计划设为手动）",
+ "Extra kept in the Stripe balance on top of what creators are owed, for refunds and disputes": "在创作者应得金额之外，额外留在 Stripe 余额中、用于退款和争议的金额",
  "Files per game bundle": "每个游戏包的文件数",
  "Frames that must render in the observation window (the check runs on a software GPU, so keep this low)": "观察窗口内必须渲染的帧数（检查运行在软件 GPU 上，请保持较低）",
  "Highest price a paid game can have": "付费游戏的最高价格",

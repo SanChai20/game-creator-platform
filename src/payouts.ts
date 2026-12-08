@@ -1,7 +1,7 @@
 // Creator payouts: moving available earnings from the platform's Stripe balance to creators' connected accounts.
 import { AppError, type Env } from './env';
 import { getSettings } from './settings';
-import { stripe, stripeReady } from './stripe';
+import { stripe, stripeCode, stripeReady } from './stripe';
 import { now, rid } from './util';
 import { payoutSentMail } from './mail';
 import { availableRow } from './earnings';
@@ -66,6 +66,14 @@ export async function sendTransfer(env: Env, w: { id: string; user_id: string; a
     if (r.meta.changes) await payoutSentMail(env, w.user_id, w.amount_cents);
     return 'paid';
   } catch (e) {
+    if (e instanceof AppError && e.code === 'stripe_error' && stripeCode(e) === 'balance_insufficient') {
+      // The platform's Stripe balance could not cover it (src/platform-payouts.ts keeps creator money in Stripe, so this
+      // should not happen). Nothing is wrong with the creator's account: the money goes back to their balance and the
+      // next daily payout tries again under a new withdrawal.
+      await reverseWithdrawal(env, w.id, w.user_id, w.amount_cents, 'failed', 'The platform balance could not cover this transfer yet. It is sent again with the next daily payout.');
+      console.error('creator transfer refused: platform balance insufficient', w.id, w.amount_cents);
+      return 'failed';
+    }
     if (e instanceof AppError && e.code === 'stripe_error') {
       await reverseWithdrawal(env, w.id, w.user_id, w.amount_cents, 'failed', e.message);
       // A clear refusal (a restricted or closed account) would fail again in every daily payout (audit M6): automatic
