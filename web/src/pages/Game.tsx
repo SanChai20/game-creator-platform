@@ -348,15 +348,6 @@ export function Game({ slug }: { slug: string }) {
             : t('The play session ended. Play again to start a new one.', '游玩会话已结束。重新开始即可开启新会话。')}
         </Notice>
       )}
-      {url && trialEnd !== null && trial && (
-        <div className="hc-surface hc-pad hc-row wrap" style={{ background: 'var(--text)', color: 'var(--on-text)' }} role="status">
-          <b>{t('Free trial', '免费试玩')}</b>
-          <b className="hc-num">{clock(left)} {t('left', '剩余')}</b>
-          <div className="hc-meter" style={{ flex: 1, minWidth: 120 }}><i style={{ '--w': `${Math.min(100, (left / (trial.minutes * 60)) * 100)}%`, background: 'var(--key)' } as CSSProperties} /></div>
-          <Button size="sm" variant="key" onClick={buy} disabled={busy === 'buy' || !config.payments}>{t('Buy', '购买')} · {price(payCents)}</Button>
-        </div>
-      )}
-
       {/* Key Colour Game Hero Split (.pl-gh) */}
       <section className="pl-gh" style={ks}>
         <div className={`shot${url || busy === 'play' ? ' is-playing' : ''}`}>
@@ -429,6 +420,15 @@ export function Game({ slug }: { slug: string }) {
           <div className="hc-col" style={{ gap: 10 }}>
             {live ? (
               <>
+                {url && trialEnd !== null && trial && (
+                  <div className="surface-sub buy-trial" role="status">
+                    <div className="hc-row">
+                      <b className="grow">{t('Free trial', '免费试玩')}</b>
+                      <span className="hc-num">{t('{time} left', '剩余 {time}', { time: clock(left) })}</span>
+                    </div>
+                    <div className="hc-meter"><i style={{ '--w': `${Math.min(100, (left / (trial.minutes * 60)) * 100)}%` } as CSSProperties} /></div>
+                  </div>
+                )}
                 {locked ? (
                   canGift ? (
                     <BuyMenu label={<>{t('Buy game', '购买并开始游玩')} · {price(payCents)}</>} price={price(payCents)} disabled={busy === 'buy' || !config.payments} onBuy={buy} onAsk={() => setGiftMode({ mode: 'ask' })} />
