@@ -5558,5 +5558,12 @@
   "The assistant is on the Creator site.": "アシスタントはクリエイターサイトにあります。",
   "The assistant is not available.": "アシスタントは利用できません。",
   "The creator assistant comes with a creator license.": "クリエイターアシスタントはクリエイターライセンスで使えます。",
-  "Method not allowed.": "このメソッドは使用できません。"
+  "Method not allowed.": "このメソッドは使用できません。",
+  "Reconnecting to the workbench — messages cannot be sent until it reconnects.": "ワークベンチに再接続しています。再接続するまでメッセージは送信できません。",
+  "Not connected to the workbench. Message was not sent.": "ワークベンチに接続されていません。メッセージは送信されませんでした。",
+  "No response from your terminal — message was not sent. Check the terminal connection and try again.": "ターミナルから応答がないため、メッセージは送信されませんでした。ターミナルの接続を確認してもう一度お試しください。",
+  "Recruit team members for this workspace—check available agents on this computer and propose a lineup.": "このワークスペースのチームメンバーを集めます。このコンピューターで使えるエージェントを確認し、編成を提案してください。",
+  "Build a custom Workbench plugin with a sidebar panel for this workspace and propose installing it.": "このワークスペース用にサイドバーパネル付きのカスタムワークベンチプラグインを作成し、インストールを提案してください。",
+  "Waiting for the terminal…": "ターミナルを待っています…",
+  "Waiting for the terminal to accept…": "ターミナルの受け付けを待っています…"
 }

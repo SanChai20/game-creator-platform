@@ -132,6 +132,14 @@ const MAX_SHOWN = 20000;
 export const MAX_SEND = 15 * 1024 * 1024;
 /** How long a call to an agent may take before the page stops waiting (a message's whole turn is not limited). */
 const RPC_TIMEOUT_MS = 180_000;
+/** How long `session/new` may wait for a terminal to confirm a new session before giving up. */
+const NEW_SESSION_TIMEOUT_MS = 25_000;
+/** How long the page waits for the terminal bridge to accept a `session/prompt` (record user message / start running). */
+export const PROMPT_ACK_MS = 12_000;
+/** Longer acceptance window when a `session/prompt` first triggers `session/load` on an earlier conversation. */
+const PROMPT_REOPEN_ACK_MS = 65_000;
+/** How long a `ping` waits for a response from the relay before treating the browser WebSocket as dead. */
+const PONG_TIMEOUT_MS = 10_000;
 /** A transcript changed in place (a streamed text chunk joined its message): what folds it reads this as well as its length. */
 const revs = new WeakMap<Entry[], number>();
 export const transcriptRev = (entries: Entry[]) => revs.get(entries) || 0;
@@ -141,12 +149,27 @@ let ws: WebSocket | null = null, conn: Conn = 'closed', attempt = 0, users = 0, 
 let activeUid: string | null | undefined = undefined;
 const bridges = new Map<string, BridgeState>();
 const pending = new Map<string, { resolve: (v: any) => void; reject: (e: any) => void; timer?: number }>();
+interface PromptAck { b: string; sid: string; key: string; confirm: () => void; fail: (e: any) => void; extend: (ms: number) => void }
+const promptAcks = new Map<string, PromptAck>();
+function confirmPromptAck(b: string, sid: string) {
+  for (const a of [...promptAcks.values()]) if (a.b === b && a.sid === sid) a.confirm();
+}
+function extendPromptAck(b: string, sid: string, ms: number) {
+  for (const a of [...promptAcks.values()]) if (a.b === b && a.sid === sid) a.extend(ms);
+}
+function failPromptAcksFor(b: string, why: string) {
+  for (const a of [...promptAcks.values()]) if (a.b === b) a.fail(new Error(why));
+}
+function failAllPromptAcks(why: string) {
+  for (const a of [...promptAcks.values()]) a.fail(new Error(why));
+}
 function settlePending(key: string) {
   const p = pending.get(key);
   if (p) { pending.delete(key); if (p.timer) clearTimeout(p.timer); }
   return p;
 }
 function rejectAllPending(why: string) {
+  failAllPromptAcks(why);
   for (const [k, p] of pending) { pending.delete(k); if (p.timer) clearTimeout(p.timer); p.reject(new Error(why)); }
 }
 const listeners = new Set<Listener>();
@@ -213,6 +236,7 @@ function onList(list: BridgeInfo[]) {
 
 /** Calls waiting on bridge `id` end now with this error. */
 function failPending(id: string, why: string) {
+  failPromptAcksFor(id, why);
   for (const [k, p] of pending) if (k.startsWith(id + '|')) { pending.delete(k); if (p.timer) clearTimeout(p.timer); p.reject(new Error(why)); }
 }
 /** A message the relay could not pass on (too large, or for an agent that left): the page says so. */
@@ -257,7 +281,13 @@ function onMessage(m: any) {
   if (!id) return;
   if (m.type === 'launch_failed') { const f = { b: id, agentId: String(m.agentId || ''), error: String(m.error || 'It did not start.') }; launchFails.forEach((fn) => fn(f)); return; }
   if (m.type === 'rpc_result') {
-    const p = settlePending(id + '|' + m.id);
+    const key = id + '|' + m.id;
+    const ack = promptAcks.get(key);
+    if (ack) {
+      if (!m.error || m.error.recorded) ack.confirm();
+      else ack.fail(Object.assign(new Error(m.error.message || 'Error'), { code: m.error.code, data: m.error.data, log: m.error.log || [], recorded: false }));
+    }
+    const p = settlePending(key);
     if (p) m.error ? p.reject(Object.assign(new Error(m.error.message || 'Error'), { code: m.error.code, data: m.error.data, log: m.error.log || [], recorded: !!m.error.recorded })) : p.resolve(m.result);
     return;
   }
@@ -339,6 +369,7 @@ function onMessage(m: any) {
     }
     case 'status':
       b.status = m.status; b.detail = m.detail || ''; b.since = m.since ?? b.since; b.progress = m.progress ?? null; if (m.init !== undefined) b.init = m.init; if (m.stderr) b.stderr = m.stderr;
+      if (m.status === 'exited' || m.status === 'failed') failPromptAcksFor(id, 'The agent is not running.');
       break;
     case 'mcp': b.mcpServers = mcpView(m.mcpServers); break;
     case 'extensions': b.extensions = Array.isArray(m.extensions) ? m.extensions : []; break;
@@ -346,10 +377,14 @@ function onMessage(m: any) {
     case 'library': b.library = Array.isArray(m.pending) ? m.pending : []; break;
     case 'progress': b.progress = m.progress ?? null; if (m.stderr) b.stderr = m.stderr; break;
     // a new Map each time, so the lists drawn from it (the side list's sessions) see the change
-    case 'session': b.sessions = new Map(b.sessions).set(m.session.sessionId, m.session); break;
+    case 'session':
+      b.sessions = new Map(b.sessions).set(m.session.sessionId, m.session);
+      if (m.session?.running === true) confirmPromptAck(id, m.session.sessionId);
+      break;
     case 'session_closed': b.sessions = new Map(b.sessions); b.sessions.delete(m.sessionId); b.transcripts.delete(m.sessionId); b.restoring.delete(m.sessionId); b.seqs.delete(m.sessionId); break;
     case 'transcript': {
       // reset: the whole transcript follows (a new list); else what changed since this page's seq, merged by _id
+      if (m.reset) extendPromptAck(id, m.sessionId, PROMPT_REOPEN_ACK_MS);
       const list = m.reset || !b.transcripts.has(m.sessionId) ? [] : [...b.transcripts.get(m.sessionId)!];
       const seq = applyBatch(list, Array.isArray(m.entries) ? m.entries : [], m.reset ? 0 : b.seqs.get(m.sessionId) || 0);
       b.transcripts.set(m.sessionId, list.length > MAX_SHOWN + 1000 ? list.slice(-MAX_SHOWN) : list);
@@ -358,6 +393,7 @@ function onMessage(m: any) {
       break;
     }
     case 'update': {
+      if (m.entry?.sessionUpdate === 'user_message_chunk') confirmPromptAck(id, m.sessionId);
       // waiting for the state or for what changed since (they carry this update too): it is not applied twice
       if (b.asked || b.restoring.has(m.sessionId)) return;
       let list = b.transcripts.get(m.sessionId) || [];
@@ -384,6 +420,35 @@ function onMessage(m: any) {
   changed();
 }
 
+let ping = 0, pongTimer = 0, closer = 0, wakeBound = false;
+function clearPongTimer() {
+  if (pongTimer) { clearTimeout(pongTimer); pongTimer = 0; }
+}
+function scheduleReconnect(gen: number) {
+  if (gen !== connGen || ws || !users || conn === 'unavailable') return;
+  clearTimeout(timer);
+  const wait = Math.min(20_000, 600 * 2 ** attempt++) + Math.random() * 400;
+  timer = window.setTimeout(open, wait);
+}
+function sendPing() {
+  if (!ws || ws.readyState !== 1) return;
+  send({ type: 'ping' });
+  if (pongTimer) return;
+  const gen = connGen;
+  pongTimer = window.setTimeout(() => {
+    pongTimer = 0;
+    const dead = ws;
+    if (!dead || gen !== connGen) return;
+    ws = null;
+    try { dead.close(4008, 'Ping timeout'); } catch { /* closed */ }
+    rejectAllPending('The connection to the workbench dropped.');
+    for (const b of bridges.values()) b.ready = false;
+    if (conn !== 'unavailable') conn = 'closed';
+    changed();
+    scheduleReconnect(gen);
+  }, PONG_TIMEOUT_MS);
+}
+
 function open() {
   if (ws || !users) return;
   const gen = ++connGen;
@@ -393,9 +458,10 @@ function open() {
   ws = sock;
   let opened = false;
   sock.onopen = () => { if (ws !== sock || gen !== connGen) return; opened = true; conn = 'open'; connWhy = ''; attempt = 0; changed(); };
-  sock.onmessage = (e) => { if (ws !== sock || gen !== connGen) return; try { onMessage(JSON.parse(String(e.data))); } catch { /* ignore */ } };
+  sock.onmessage = (e) => { if (ws !== sock || gen !== connGen) return; clearPongTimer(); try { onMessage(JSON.parse(String(e.data))); } catch { /* ignore */ } };
   sock.onclose = (e) => {
     if (ws !== sock) return;
+    clearPongTimer();
     ws = null;
     rejectAllPending('The connection to the workbench dropped.');
     for (const b of bridges.values()) b.ready = false;
@@ -406,22 +472,16 @@ function open() {
     conn = 'closed';
     changed();
     if (!users || gen !== connGen) return;
-    const again = () => {
-      if (gen !== connGen || ws || !users || conn === 'unavailable') return;
-      clearTimeout(timer);
-      const wait = Math.min(20_000, 600 * 2 ** attempt++) + Math.random() * 400;
-      timer = window.setTimeout(open, wait);
-    };
     // a socket that never opened carries no reason: ask plainly whether this page may use the workbench at all (P-06)
     if (!opened) {
       fetch('/api/acp/overview', { credentials: 'same-origin', headers: { accept: 'application/json' } }).then((r) => {
         if (gen !== connGen || ws || !users) return;
         if (r.status === 401 || r.status === 403 || r.status === 501) { conn = 'unavailable'; connWhy = r.status === 401 ? TERMINAL[4001] : r.status === 403 ? TERMINAL[4403] : 'The workbench is not available here.'; changed(); return; }
-        again();
-      }, again);
+        scheduleReconnect(gen);
+      }, () => scheduleReconnect(gen));
       return;
     }
-    again();
+    scheduleReconnect(gen);
   };
 }
 const TERMINAL: Record<number, string> = {
@@ -430,11 +490,10 @@ const TERMINAL: Record<number, string> = {
   4403: 'This account cannot use the workbench now.',
 };
 
-let ping = 0, closer = 0, wakeBound = false;
 function onWake() {
   if (!users) return;
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-  if (ws && ws.readyState === 1) send({ type: 'list' });
+  if (ws && ws.readyState === 1) { send({ type: 'list' }); sendPing(); }
   else if (!ws && conn !== 'unavailable') reconnectNow();
 }
 function subscribe(f: Listener) {
@@ -446,7 +505,7 @@ function subscribe(f: Listener) {
     window.addEventListener('online', onWake);
   }
   if (!ws && conn !== 'unavailable') { clearTimeout(timer); open(); }
-  if (!ping) ping = window.setInterval(() => send({ type: 'ping' }), 25_000);
+  if (!ping) ping = window.setInterval(sendPing, 25_000);
   return () => {
     listeners.delete(f); users--;
     if (users) return;
@@ -454,7 +513,7 @@ function subscribe(f: Listener) {
     closer = window.setTimeout(() => {
       if (users) return;
       connGen++;
-      clearTimeout(timer); clearInterval(ping); ping = 0;
+      clearTimeout(timer); clearInterval(ping); ping = 0; clearPongTimer();
       if (wakeBound && typeof window !== 'undefined') {
         wakeBound = false;
         document.removeEventListener('visibilitychange', onWake);
@@ -473,7 +532,7 @@ export function syncWorkbenchUser(uid: string | null) {
   if (activeUid === uid) return;
   activeUid = uid;
   connGen++;
-  clearTimeout(timer); attempt = 0;
+  clearTimeout(timer); clearPongTimer(); attempt = 0;
   const s = ws; ws = null; try { s?.close(); } catch { /* closed */ }
   rejectAllPending('Account changed.');
   for (const b of bridges.values()) if (b.restoringTimer) clearTimeout(b.restoringTimer);
@@ -512,10 +571,77 @@ export function rpc<T = any>(b: string, method: string, params: Record<string, u
     // too large for the relay: said here, rather than sent and refused (B-04)
     if (msg.length > MAX_SEND) { reject(Object.assign(new Error('That message is too large to send. Attach fewer or smaller images.'), { tooLarge: true })); return; }
     // a message's turn takes as long as the agent works; any other call that gets no answer ends (B-04)
-    const t = method !== 'session/prompt' ? window.setTimeout(() => { if (settlePending(key)) reject(new Error('The agent did not answer in time. Try again.')); }, method === 'session/load' || method === 'session/new' || method === 'authenticate' ? RPC_TIMEOUT_MS * 2 : RPC_TIMEOUT_MS) : undefined;
+    const timeoutMs = method === 'session/new' ? NEW_SESSION_TIMEOUT_MS
+      : (method === 'session/load' || method === 'authenticate') ? RPC_TIMEOUT_MS * 2
+      : RPC_TIMEOUT_MS;
+    const t = method !== 'session/prompt' ? window.setTimeout(() => {
+      if (settlePending(key)) {
+        send({ type: 'list' }); sendPing();
+        reject(new Error('The agent did not answer in time. Try again.'));
+      }
+    }, timeoutMs) : undefined;
     pending.set(key, { resolve, reject, timer: t });
     ws.send(msg);
   });
+}
+
+/**
+ * Sends a `session/prompt` and returns two promises:
+ * - `accepted`: resolves once the terminal bridge confirms receipt (records `user_message_chunk`, emits `session.running = true`, or finishes), or rejects if offline / rejected / timed out without terminal response.
+ * - `done`: resolves/rejects when the full turn ends.
+ */
+export function sendPrompt(b: string, sessionId: string, params: Record<string, unknown>): { accepted: Promise<void>; done: Promise<any> } {
+  const rejected = (err: any) => {
+    const accepted = Promise.reject(err);
+    const done = Promise.reject(err);
+    done.catch(() => {});
+    return { accepted, done };
+  };
+  if (!ws || ws.readyState !== 1) return rejected(new Error('Not connected to the workbench.'));
+  if (!bridges.has(b)) return rejected(new Error('This agent is not connected any more.'));
+  const id = 'q' + ++rid, key = b + '|' + id;
+  const msg = JSON.stringify({ b, type: 'rpc', id, method: 'session/prompt', params: { ...params, sessionId } });
+  if (msg.length > MAX_SEND) return rejected(Object.assign(new Error('That message is too large to send. Attach fewer or smaller images.'), { tooLarge: true }));
+
+  let resolveDone!: (v: any) => void, rejectDone!: (e: any) => void;
+  const done = new Promise<any>((resolve, reject) => { resolveDone = resolve; rejectDone = reject; });
+  done.catch(() => {});
+  pending.set(key, { resolve: resolveDone, reject: rejectDone });
+
+  let resolveAck!: () => void, rejectAck!: (e: any) => void;
+  const accepted = new Promise<void>((resolve, reject) => { resolveAck = resolve; rejectAck = reject; });
+
+  let ackTimer = 0;
+  let extended = false;
+  const arm = (ms: number) => {
+    clearTimeout(ackTimer);
+    ackTimer = window.setTimeout(() => {
+      if (!promptAcks.delete(key)) return;
+      const p = settlePending(key);
+      if (p) p.resolve(undefined);
+      send({ type: 'list' }); sendPing();
+      rejectAck(Object.assign(new Error('No response from your terminal — the message was not sent. Check the terminal connection and try again.'), { timeout: true }));
+    }, ms);
+  };
+  promptAcks.set(key, {
+    b,
+    sid: sessionId,
+    key,
+    confirm: () => { clearTimeout(ackTimer); promptAcks.delete(key); resolveAck(); },
+    fail: (e: any) => { clearTimeout(ackTimer); promptAcks.delete(key); rejectAck(e); },
+    extend: (ms: number) => { if (!extended && promptAcks.has(key)) { extended = true; arm(ms); } },
+  });
+  arm(PROMPT_ACK_MS);
+
+  try {
+    ws.send(msg);
+  } catch (e) {
+    const ack = promptAcks.get(key);
+    if (ack) ack.fail(e);
+    const p = settlePending(key);
+    if (p) p.reject(e);
+  }
+  return { accepted, done };
 }
 /** A file or folder in the agent's folder, as its bridge reads it (acp-bridge/files.mjs; bridge 2.2.0). */
 export type FolderFile =

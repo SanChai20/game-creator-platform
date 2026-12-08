@@ -7,7 +7,7 @@ import { ago, api, date, Fail, getLang, Link, navigate, num, query, t, useAct, u
 import { Badge, Button, Card, Code, Icon, Label, Modal, Notice, Segmented } from '../ui';
 import { Sk, Skeleton, SkBtn, SkRows, SkT, SkText } from '../ui/skeleton';
 import { StartCommand } from './Creators';
-import { agentTitle, answer, usePluginContributions, usePlugins, usePanelLayout, useFeature, cancel, connWhy, draftKey, getDraft, setDraft, focusSession, fold, requestTranscript, launchAgent, MAX_SEND, pluginCommand, folderKey, placeOf, devModeIn, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, syncWorkbenchUser, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTemplate, type StartRun, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
+import { agentTitle, answer, usePluginContributions, usePlugins, usePanelLayout, useFeature, cancel, connWhy, draftKey, getDraft, setDraft, focusSession, fold, requestTranscript, launchAgent, MAX_SEND, pluginCommand, folderKey, placeOf, devModeIn, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, sendPrompt, syncWorkbenchUser, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTemplate, type StartRun, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
 import { ClarifyCard, ConsultAsk, ConsultCard, MemberBar, ReadonlySwitch, ReviewCard, SteppingIn, StudioBoardPanel, TeamPanel, TeamPaused, TeamSettings, hasClarifyDraft, idleReason, memberLoad, memberName, shownTeams, teamOf } from '../workbench/team';
 import { Diff, diffLines, Markdown } from '../workbench/render';
 import { agentBooting, historyMissing } from '../workbench/booting';
@@ -1321,8 +1321,10 @@ function folded(entries: Parameters<typeof fold>[0]): ReturnType<typeof fold> {
 // ----- one conversation -------------------------------------------------------------------------------------------
 function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onSide, sideOff, otherAsks = 0, railOff, onPreview, previewOn }: { b: BridgeState; s: SessionInfo | null; tm: ReturnType<typeof teamOf>; lead?: ReturnType<typeof leadOf>; autoStart: boolean; onSession: (id: string) => void; onRail?: () => void; onSide: () => void; sideOff: boolean; otherAsks?: number; railOff: boolean; onPreview?: () => void; previewOn: boolean }) {
   const { toast } = useApp();
+  const wb = useWorkbench();
+  const offline = wb.conn !== 'open';
   // development mode in this folder (any of its agents): always said beside the title while it is on
-  const devOn = devModeIn(useWorkbench().bridges.values(), placeOf(b));
+  const devOn = devModeIn(wb.bridges.values(), placeOf(b));
   // the plan bar is the Plan plugin's (hearthcade-plan)
   const planOn = useFeature(placeOf(b), 'plan');
   const entries = (s && b.transcripts.get(s.sessionId)) || EMPTY;
@@ -1350,6 +1352,8 @@ function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onS
   const [authNeeded, setAuthNeeded] = useState<string | null>(null);
   const [failure, setFailure] = useState<AgentFail | null>(null);
   const [creating, setCreating] = useState(false);
+  const [sendingPrompt, setSendingPrompt] = useState(false);
+  const [queuePaused, setQueuePaused] = useState(false);
   const scroller = useRef<HTMLDivElement>(null), atBottom = useRef(true);
   useEffect(() => { const el = scroller.current; if (el && atBottom.current) el.scrollTop = el.scrollHeight; });
   const onScroll = () => { const el = scroller.current; if (el) atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60; };
@@ -1372,7 +1376,7 @@ function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onS
   if (pane.sid !== sid) setPane({ sid, n: born ? pane.n : pane.n + 1 });
   useEffect(() => {
     if (pane.n === 0) return;
-    setAuthNeeded(null); setFailure(null); setStepIn(false); started.current = false; atBottom.current = true;
+    setAuthNeeded(null); setFailure(null); setStepIn(false); setQueuePaused(false); started.current = false; atBottom.current = true;
   }, [pane.n]);
 
   // the session shown now: a new session that comes back after the creator opened another one does not take the pane
@@ -1408,26 +1412,41 @@ function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onS
   // the lead takes no message while a member is still starting: what it hands out would find that member not ready
   const starting = tm?.role === 'lead' ? tm.team.members.filter((m) => m.key !== tm.team.lead && m.online && m.ready === false) : [];
   const startingHold = starting.length ? t('Wait until {names} finish starting, then send.', '等 {names} 启动完成后再发送。', { names: starting.map(memberName).join(', ') }) : null;
+  const sendHold = offline ? t('Reconnecting to the workbench — messages cannot be sent until it reconnects.', '正在重新连接工作台，重连后才能发送消息。') : startingHold;
   useEffect(() => { if (!member) setStepIn(false); }, [member]);
   const send = async (blocks: any[]) => {
-    // every way in (the message box, the queue, the welcome page's suggestions) waits for the members to start
+    // every way in (the message box, the queue, the welcome page's suggestions) waits for the connection and members
+    if (offline) { toast(t('Not connected to the workbench. Message was not sent.', '未连接到工作台，消息未发送。'), true); return false; }
     if (startingHold) { toast(startingHold, true); return false; }
-    // an empty session kept from an earlier run (the bridge restarted before anything was said in it): a new one takes
-    // the message, since an agent may never reopen a session it has nothing of; the empty one goes
-    const stale = !!s && s.attached === false && !s.title && !s.running && !(b.transcripts.get(s.sessionId)?.length);
-    const id = (!stale && s?.sessionId) || await newSession();
-    if (!id) return false;
-    if (stale && s) rpc(b.info.id, 'session/close', { sessionId: s.sessionId }).catch(() => {});
-    atBottom.current = true;
-    // a failed turn shows in the conversation (the bridge records it); a message that never reached the agent (too large,
-    // the connection dropped) comes back into the message box, so nothing written is lost (B-04)
-    rpc(b.info.id, 'session/prompt', { sessionId: id, prompt: blocks, ...(member && stepIn ? { _intervene: true } : {}) }).catch((e) => {
-      sending.current = 0;
-      if (e?.recorded) return;
-      toast(e?.message || String(e), true);
-      if (fill.current) fill.current(blocks); else enqueue(blocks);
-    });
-    return true;
+    setSendingPrompt(true);
+    try {
+      // an empty session kept from an earlier run (the bridge restarted before anything was said in it): a new one takes
+      // the message, since an agent may never reopen a session it has nothing of; the empty one goes
+      const stale = !!s && s.attached === false && !s.title && !s.running && !(b.transcripts.get(s.sessionId)?.length);
+      const id = (!stale && s?.sessionId) || await newSession();
+      if (!id) return false;
+      if (stale && s) rpc(b.info.id, 'session/close', { sessionId: s.sessionId }).catch(() => {});
+      atBottom.current = true;
+      const { accepted, done } = sendPrompt(b.info.id, id, { prompt: blocks, ...(member && stepIn ? { _intervene: true } : {}) });
+      try {
+        await accepted;
+      } catch (e: any) {
+        sending.current = 0;
+        if (e?.recorded) return true;
+        toast(e?.timeout
+          ? t('No response from your terminal — message was not sent. Check the terminal connection and try again.', '终端没有响应，消息未发送。请检查终端连接后重试。')
+          : (e?.message || String(e)), true);
+        return false;
+      }
+      done.catch((e: any) => {
+        sending.current = 0;
+        if (e?.recorded) return;
+        toast(e?.message || String(e), true);
+      });
+      return true;
+    } finally {
+      setSendingPrompt(false);
+    }
   };
 
   // messages written while the agent works wait here, in order, and go out one by one as each turn ends. ACP v1 runs
@@ -1452,8 +1471,8 @@ function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onS
   const lastEnd = [...items].reverse().find((x) => x.kind === 'end') as Extract<Item, { kind: 'end' }> | undefined;
   // after a turn that you stopped or that failed, the queue waits for you instead of carrying on by itself
   // and while the team is paused at a limit: the next message would lift the pause, so it is the creator's to send
-  const paused = ((!!lastEnd && lastEnd.stopReason !== 'end_turn') || (tm?.role === 'lead' && !!tm.team.paused)) && !urgent.current;
-  useEffect(() => { if (s?.running) sending.current = 0; }, [s?.running]);
+  const paused = (queuePaused || (!!lastEnd && lastEnd.stopReason !== 'end_turn') || (tm?.role === 'lead' && !!tm.team.paused)) && !urgent.current;
+  useEffect(() => { if (s?.running) { sending.current = 0; setQueuePaused(false); } }, [s?.running]);
   // a turn ended (or failed) since the last send: the next one may go now; and a send the agent never started is
   // looked at again after a while, so the queue never stalls (B-17)
   useEffect(() => { sending.current = 0; }, [lastEnd?.key]);
@@ -1462,15 +1481,15 @@ function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onS
   useEffect(() => {
     // a member's pane is read-only: what was queued waits until the creator steps in (the bridge would refuse it)
     // and the lead's waits while a member is still starting: it goes out once they all have
-    if (!queue.length || s?.running || asks.length || b.status !== 'ready' || loading || readOnly || startingHold) return;
+    if (!queue.length || s?.running || asks.length || b.status !== 'ready' || loading || readOnly || startingHold || offline) return;
     if (sending.current && Date.now() - sending.current < 15000) return;
     const next = (urgent.current && queue.find((x) => x.id === urgent.current)) || (paused ? null : queue[0]);
     if (!next) return;
     urgent.current = null; sending.current = Date.now();
     setQueue((q) => q.filter((x) => x.id !== next.id));
-    void send(next.blocks);
-  }, [queue, sid, s?.running, asks.length, b.status, loading, readOnly, paused, tick, startingHold]);
-  const sendNow = (id: string) => { urgent.current = id; if (s?.running) cancel(b.info.id, s.sessionId); else setQueue((q) => [...q]); };
+    void send(next.blocks).then((ok) => { if (!ok) { sending.current = 0; setQueuePaused(true); setQueue((q) => [next, ...q]); } });
+  }, [queue, sid, s?.running, asks.length, b.status, loading, readOnly, paused, tick, startingHold, offline]);
+  const sendNow = (id: string) => { setQueuePaused(false); urgent.current = id; if (s?.running) cancel(b.info.id, s.sessionId); else setQueue((q) => [...q]); };
   // only with a message box to take it back into (a read-only member's pane has none)
   const editQueued = (it: Queued) => { if (!fill.current) return; setQueue((q) => q.filter((x) => x.id !== it.id)); fill.current(it.blocks); };
 
@@ -1537,7 +1556,7 @@ function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onS
           {!booting && loading && <HistoryLoading />}
           {!loading && (!s || !items.length) && b.status === 'ready' && authNeeded === null && !failure && (member
             ? <div className="wb-welcome"><AgentMark id={b.info.agentId || ''} name={agentTitle(b)} size="l" /><h2>{t('{name} works for {lead}', '{name} 为 {lead} 工作', { name: memberName(tm!.me), lead: memberName(tm!.lead) })}</h2><p className="mute">{t('Tasks from the lead show up here as they run. Talk to the lead to get work done; step in here to adjust something yourself.', '主导派发的任务会在这里实时显示。要推进工作请与主导对话；需要亲自调整时可在这里临时介入。')}</p></div>
-            : <Welcome b={b} onPick={(text) => void send([{ type: 'text', text }])} busy={creating || !!startingHold}
+            : <Welcome b={b} onPick={(text) => void send([{ type: 'text', text }])} busy={creating || !!startingHold || offline || sendingPrompt}
                 recruit={lead && lead.team.members.filter((m) => m.online).length < 2 ? <RecruitWelcome lead={agentTitle(b)} ok={recruitOk} onClick={() => recruitHere('welcome')} busy={creating} /> : null} />)}
           {!booting && !loading && rows.map((it, i) => (
             <Fragment key={it.key}>
@@ -1564,7 +1583,7 @@ function Conversation({ b, s, tm, lead = null, autoStart, onSession, onRail, onS
         ? <MemberBar booting={booting} team={tm!.team} me={tm!.me} lead={tm!.lead} running={!!s?.running} onStop={() => s && cancel(b.info.id, s.sessionId)} onStepIn={() => setStepIn(true)} controls={s ? <SessionControls b={b} s={s} /> : undefined} />
         : member && stepIn
           ? <SteppingIn lead={tm!.lead} running={!!s?.running} onSend={(text) => send([{ type: 'text', text }])} onStop={() => s && cancel(b.info.id, s.sessionId)} onDone={() => setStepIn(false)} />
-          : <Composer key={pane.n} b={b} s={s} onSend={send} onQueue={enqueue} fillRef={fill} queued={queue.length} disabled={booting || b.status !== 'ready' || (creating && !s)} hold={startingHold} recruitRef={lead ? recruitFill : undefined} onRecruit={lead ? recruitHere : undefined} />}
+          : <Composer key={pane.n} b={b} s={s} onSend={send} onQueue={enqueue} fillRef={fill} queued={queue.length} disabled={booting || b.status !== 'ready' || (creating && !s)} hold={sendHold} recruitRef={lead ? recruitFill : undefined} onRecruit={lead ? recruitHere : undefined} />}
     </>
   );
 }
@@ -1647,10 +1666,10 @@ function AuthCard({ b, detail, onDone }: { b: BridgeState; detail: string; onDon
   );
 }
 
-const SUGGEST = () => [
-  t('Make a small web game about a lighthouse keeper catching falling stars, deploy a preview and show me.', '做一款关于灯塔守护者接住坠落星星的网页小游戏，部署预览并给我看看。'),
-  t('Deploy a preview of the game in this workspace and fix whatever verification reports.', '为这个工作区里的游戏部署预览，并修复验证报告中的问题。'),
-  t('Check my game against the HearthCade game standards and list what to fix.', '按照 HearthCade 游戏标准检查我的游戏，列出需要修复的地方。'),
+const SUGGEST = (games: boolean) => [
+  t('Recruit team members for this workspace—check available agents on this computer and propose a lineup.', '为这个工作区招募团队成员，看看这台电脑上有哪些可用智能体并提出分工方案。'),
+  t('Build a custom Workbench plugin with a sidebar panel for this workspace and propose installing it.', '为这个工作区开发一个带侧边栏面板的定制化工作台插件，并提议安装到工作台。'),
+  ...(games ? [t('Make a small web game about a lighthouse keeper catching falling stars, deploy a preview and show me.', '做一款关于灯塔守护者接住坠落星星的网页小游戏，部署预览并给我看看。')] : []),
 ];
 /** Whether the page is still getting this session's history from the bridge (after a load or a reconnect). */
 const isRestoring = (b: BridgeState, s: SessionInfo | null) => !!s && (!b.ready || b.restoring.has(s.sessionId));
@@ -1669,7 +1688,7 @@ function HistoryLoading() {
 }
 
 function Welcome({ b, onPick, busy, recruit }: { b: BridgeState; onPick: (text: string) => void; busy: boolean; recruit?: ReactNode }) {
-  // HearthCade's tools and the game examples: the Games plugin's (plugins stage 7)
+  // HearthCade's tools and the game example depend on the Games plugin (plugins stage 7)
   const games = useFeature(placeOf(b), 'games');
   return (
     <div className="wb-welcome">
@@ -1678,7 +1697,7 @@ function Welcome({ b, onPick, busy, recruit }: { b: BridgeState; onPick: (text: 
       <p className="mute">{b.mcp && games ? t('It works in {folder} on your computer and has HearthCade\'s tools for your account.', '它在你电脑上的 {folder} 中工作，并可以使用你账户的 HearthCade 工具。', { folder: base(b.info.cwd || b.cwd) }) : t('It works in {folder} on your computer.', '它在你电脑上的 {folder} 中工作。', { folder: base(b.info.cwd || b.cwd) })}</p>
       {isSystemFolder(b.info.cwd || b.cwd) && <Notice tone="accent" title={t('This is a system folder', '这是一个系统文件夹')}>{t('The agent works in {folder}, where a terminal opened as administrator starts. Agents often cannot work there. Stop it with Ctrl+C, open a terminal in your game\'s folder, and run the command again.', '智能体在 {folder} 中工作，以管理员身份打开的终端会从这里开始。智能体通常无法在这里正常工作。请按 Ctrl+C 停止，在你的游戏文件夹中打开终端，然后重新运行命令。', { folder: b.info.cwd || b.cwd })}</Notice>}
       {recruit}
-      {games && <div className="wb-suggest">{SUGGEST().map((x) => <button key={x} onClick={() => onPick(x)} disabled={busy}>{x}</button>)}</div>}
+      <div className="wb-suggest">{SUGGEST(games).map((x) => <button key={x} onClick={() => onPick(x)} disabled={busy}>{x}</button>)}</div>
     </div>
   );
 }
@@ -2312,21 +2331,30 @@ function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled, hold, recr
       setImgs(imgsRef.current);
     }
   };
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => () => { mountedRef.current = false; }, []);
   const submit = async () => {
     const body = text.trim();
-    if ((!body && !imgs.length && !docs.length) || disabled || hold || reading) return;
+    if ((!body && !imgs.length && !docs.length) || disabled || hold || reading || submittingRef.current) return;
     const blocks: any[] = [];
     if (body) blocks.push({ type: 'text', text: body });
     for (const d of docs) blocks.push(docBlock(d, canCtx));
     for (const i of imgs) blocks.push({ type: 'image', mimeType: i.mimeType, data: i.data });
     if (JSON.stringify(blocks).length > MAX_SEND) { toast(t('That message is too large to send. Remove a picture or a file, or shorten the text.', '这条消息太大，无法发送。请移除一张图片或一个文件，或缩短文字。'), true); return; }
-    const kept = imgs, keptDocs = docs;
-    setText(''); setImgs([]); setDocs(docsRef.current = []);
     // while the agent works, the message joins the queue
-    if (busy) { onQueue(blocks); return; }
-    const ok = await onSend(blocks);
-    // not sent: the text and the pictures come back (B-04)
-    if (!ok) { setText(body); setImgs(kept); setDocs(docsRef.current = keptDocs); }
+    if (busy) { setText(''); setImgs([]); setDocs(docsRef.current = []); onQueue(blocks); return; }
+    // keep text and attachments in the box until the terminal confirms receipt
+    submittingRef.current = true;
+    setSubmitting(true);
+    try {
+      const ok = await onSend(blocks);
+      if (ok && mountedRef.current) { setText(''); setImgs([]); setDocs(docsRef.current = []); }
+    } finally {
+      submittingRef.current = false;
+      if (mountedRef.current) setSubmitting(false);
+    }
   };
   const key = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     // an input method choosing characters has the keys (P-05)
@@ -2355,7 +2383,7 @@ function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled, hold, recr
         </div>
       )}
       <div className="wb-box">
-      <textarea ref={box} rows={2} value={text} disabled={disabled} onChange={(e) => { setText(e.target.value); setMenu(0); }} onKeyDown={key} onPaste={paste}
+      <textarea ref={box} rows={2} value={text} disabled={disabled} readOnly={submitting} onChange={(e) => { setText(e.target.value); setMenu(0); }} onKeyDown={key} onPaste={paste}
         placeholder={disabled ? (agentBooting(b) ? t('Starting {name}…', '正在启动 {name}…', { name: agentTitle(b) }) : t('The agent is not ready.', '智能体尚未就绪。')) : s?.commands.length || onRecruit ? t('Message {name} · / for commands', '给 {name} 发消息 · 输入 / 查看命令', { name: agentTitle(b) }) : t('Message {name}', '给 {name} 发消息', { name: agentTitle(b) })} aria-label={t('Message', '消息')} />
       <div className="wb-compose-bar">
         <label className="wb-icon" title={canImg ? t('Attach pictures or files', '添加图片或文件') : t('Attach files', '添加文件')}><input type="file" accept={(canImg ? 'image/png,image/jpeg,image/gif,image/webp,' : '') + DOC_ACCEPT} multiple hidden onChange={(e) => { if (e.target.files) void addFiles(e.target.files); e.target.value = ''; }} /><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15.5 9.2 9.6 15.1a3.6 3.6 0 0 1-5.1-5.1l6.4-6.4a2.4 2.4 0 0 1 3.4 3.4l-6.3 6.3a1.2 1.2 0 0 1-1.7-1.7l5.7-5.7" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg><span className="sr-only">{canImg ? t('Attach pictures or files', '添加图片或文件') : t('Attach files', '添加文件')}</span></label>
@@ -2366,10 +2394,10 @@ function Composer({ b, s, onSend, onQueue, fillRef, queued, disabled, hold, recr
         {s?.running && (text.trim() || imgs.length > 0 || docs.length > 0) && <button className="wb-send queue" onClick={() => void submit()} disabled={disabled || !!hold} title={t('Queue: sends when the agent finishes', '排队：智能体完成后发送')} aria-label={t('Queue the message', '把消息加入队列')}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12M4 10h12M4 14h7" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /><path d="M14 12.5v4M12 14.5h4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg></button>}
         {s?.running
           ? <button className="wb-send stop" onClick={() => cancel(b.info.id, s.sessionId)} title={t('Stop', '停止')} aria-label={t('Stop', '停止')}><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="6" y="6" width="8" height="8" rx="1.5" fill="currentColor" /></svg></button>
-          : <button className="wb-send" onClick={() => void submit()} disabled={disabled || !!hold || reading > 0 || (!text.trim() && !imgs.length && !docs.length)} title={t('Send', '发送')} aria-label={t('Send', '发送')}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4M4.5 9.5L10 4l5.5 5.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg></button>}
+          : <button className={submitting ? 'wb-send sending' : 'wb-send'} onClick={() => void submit()} disabled={disabled || !!hold || reading > 0 || submitting || (!text.trim() && !imgs.length && !docs.length)} title={submitting ? t('Waiting for the terminal…', '正在等待终端响应…') : t('Send', '发送')} aria-label={submitting ? t('Waiting for the terminal…', '正在等待终端响应…') : t('Send', '发送')}>{submitting ? <span className="wb-spin" aria-hidden="true" /> : <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4M4.5 9.5L10 4l5.5 5.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>}</button>}
       </div>
       </div>
-      <p className="wb-hint" role={hold ? 'status' : undefined}>{hold ? hold : busy ? t('Enter to queue: it sends when the agent finishes · Esc to stop', 'Enter 加入队列，智能体完成后发送 · Esc 停止') : t('Enter to send · Shift+Enter for a new line', 'Enter 发送 · Shift+Enter 换行')}</p>
+      <p className="wb-hint" role={hold || submitting ? 'status' : undefined}>{hold ? hold : submitting ? t('Waiting for the terminal to accept…', '正在等待终端响应…') : busy ? t('Enter to queue: it sends when the agent finishes · Esc to stop', 'Enter 加入队列，智能体完成后发送 · Esc 停止') : t('Enter to send · Shift+Enter for a new line', 'Enter 发送 · Shift+Enter 换行')}</p>
     </div>
   );
 }

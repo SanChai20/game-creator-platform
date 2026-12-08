@@ -5579,5 +5579,12 @@
   "The assistant is on the Creator site.": "助手在創作站上。",
   "The assistant is not available.": "助手暫時無法使用。",
   "The creator assistant comes with a creator license.": "創作助手需要創作者授權才能使用。",
-  "Method not allowed.": "不支援此請求方式。"
+  "Method not allowed.": "不支援此請求方式。",
+  "Reconnecting to the workbench — messages cannot be sent until it reconnects.": "正在重新連線到工作台，重新連線前無法傳送訊息。",
+  "Not connected to the workbench. Message was not sent.": "未連線到工作台，訊息沒有送出。",
+  "No response from your terminal — message was not sent. Check the terminal connection and try again.": "終端機沒有回應，訊息沒有送出。請檢查終端機連線後再試一次。",
+  "Recruit team members for this workspace—check available agents on this computer and propose a lineup.": "為這個工作區招募團隊成員：檢查這台電腦上可用的代理並提出陣容。",
+  "Build a custom Workbench plugin with a sidebar panel for this workspace and propose installing it.": "為這個工作區製作一個帶側邊欄面板的自訂工作台外掛，並提議安裝。",
+  "Waiting for the terminal…": "正在等待終端機…",
+  "Waiting for the terminal to accept…": "正在等待終端機接受…"
 }

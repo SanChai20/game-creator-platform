@@ -5557,5 +5557,12 @@
   "The assistant is on the Creator site.": "El asistente está en el sitio Creator.",
   "The assistant is not available.": "El asistente no está disponible.",
   "The creator assistant comes with a creator license.": "El asistente para creadores viene con una licencia de creador.",
-  "Method not allowed.": "Método no permitido."
+  "Method not allowed.": "Método no permitido.",
+  "Reconnecting to the workbench — messages cannot be sent until it reconnects.": "Reconectando con el banco de trabajo: no se pueden enviar mensajes hasta que se reconecte.",
+  "Not connected to the workbench. Message was not sent.": "No hay conexión con el banco de trabajo. El mensaje no se envió.",
+  "No response from your terminal — message was not sent. Check the terminal connection and try again.": "Tu terminal no responde: el mensaje no se envió. Comprueba la conexión del terminal y vuelve a intentarlo.",
+  "Recruit team members for this workspace—check available agents on this computer and propose a lineup.": "Recluta miembros del equipo para este espacio de trabajo: revisa los agentes disponibles en este ordenador y propón una formación.",
+  "Build a custom Workbench plugin with a sidebar panel for this workspace and propose installing it.": "Crea un plugin personalizado del banco de trabajo con un panel lateral para este espacio de trabajo y propón instalarlo.",
+  "Waiting for the terminal…": "Esperando al terminal…",
+  "Waiting for the terminal to accept…": "Esperando a que el terminal acepte…"
 }

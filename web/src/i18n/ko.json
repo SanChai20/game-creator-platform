@@ -5558,5 +5558,12 @@
   "The assistant is on the Creator site.": "어시스턴트는 크리에이터 사이트에 있습니다.",
   "The assistant is not available.": "어시스턴트를 사용할 수 없습니다.",
   "The creator assistant comes with a creator license.": "크리에이터 어시스턴트는 크리에이터 라이선스로 이용할 수 있습니다.",
-  "Method not allowed.": "허용되지 않는 메서드입니다."
+  "Method not allowed.": "허용되지 않는 메서드입니다.",
+  "Reconnecting to the workbench — messages cannot be sent until it reconnects.": "워크벤치에 다시 연결하는 중입니다. 다시 연결될 때까지 메시지를 보낼 수 없습니다.",
+  "Not connected to the workbench. Message was not sent.": "워크벤치에 연결되어 있지 않습니다. 메시지를 보내지 못했습니다.",
+  "No response from your terminal — message was not sent. Check the terminal connection and try again.": "터미널이 응답하지 않아 메시지를 보내지 못했습니다. 터미널 연결을 확인하고 다시 시도하세요.",
+  "Recruit team members for this workspace—check available agents on this computer and propose a lineup.": "이 워크스페이스의 팀원을 모집합니다. 이 컴퓨터에서 사용할 수 있는 에이전트를 확인하고 구성을 제안하세요.",
+  "Build a custom Workbench plugin with a sidebar panel for this workspace and propose installing it.": "이 워크스페이스용 사이드바 패널이 있는 맞춤 워크벤치 플러그인을 만들고 설치를 제안하세요.",
+  "Waiting for the terminal…": "터미널을 기다리는 중…",
+  "Waiting for the terminal to accept…": "터미널이 수락하기를 기다리는 중…"
 }

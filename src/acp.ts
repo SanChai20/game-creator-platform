@@ -744,7 +744,22 @@ export class AcpHub extends DurableObject<Env> {
         }
         return;
       }
-      this.put(b.ws, JSON.stringify(m));
+      const open = (b.ws.readyState === undefined || b.ws.readyState === WebSocket.OPEN) && !this.stale(b.t);
+      if (open && this.put(b.ws, JSON.stringify(m))) return;
+      const gone = 'The connection to this agent dropped. Wait for it to reconnect and try again.';
+      const errReply = m.type === 'rpc' ? { type: 'rpc_result', b: target, id: m.id, error: { code: -32000, message: gone } }
+        : m.type === 'read_file' ? { type: 'file_result', b: target, id: m.id ?? null, ok: false, error: gone }
+        : m.type === 'mcp' ? { type: 'mcp_result', b: target, id: m.id ?? null, ok: false, error: gone }
+        : m.type === 'plugin_view' ? { type: 'plugin_view_result', b: target, id: m.id ?? null, ok: false, error: gone }
+        : m.type === 'plugin_ui' ? { type: 'plugin_ui_result', b: target, id: m.id ?? null, ok: false, error: gone }
+        : m.type === 'plugin_ui_call' ? { type: 'plugin_ui_call_result', b: target, id: m.id ?? null, ok: false, error: gone }
+        : m.type === 'plugin_command' ? { type: 'plugin_command_result', b: target, id: m.id ?? null, ok: false, error: gone }
+        : m.type === 'plugin_promote' ? { type: 'plugin_promote_result', b: target, id: m.id ?? null, ok: false, error: gone }
+        : m.type === 'bundle_confirm' || m.type === 'bundle_decline' ? { type: 'bundle_result', b: target, id: m.id ?? null, ok: false, error: gone }
+        : { type: 'offline', b: target };
+      this.put(ws, JSON.stringify(errReply));
+      this.retire(b.ws, 4008, 'Gone quiet');
+      this.announce();
       return;
     }
 
