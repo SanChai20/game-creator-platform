@@ -2,9 +2,9 @@
 import { useEffect, useState } from 'react';
 import { ago, api, date, Fail, Link, num, price, t, usd, useAct, useApp, useData, count } from '../lib';
 import { ConsoleJams, ConsoleJamsSkeleton } from '../jam-ui';
-import { Badge, Button, CheckRow, Code, Icon, ListPager, Notice, Segmented, Select, Stat, StatusBadge, keyStyle } from '../ui';
+import { Badge, Button, CheckRow, Icon, ListPager, Notice, Segmented, Select, Stat, StatusBadge, keyStyle } from '../ui';
 import { Skeleton, Sk, SkBtn, SkT } from '../ui/skeleton';
-import { ConnectChoice, starterPrompt } from './Creators';
+import { ConnectChoice } from './Creators';
 
 const PER = 20;
 const AGENT_PER = 8;
@@ -202,7 +202,6 @@ export function Console() {
           <div className="ap-panel" style={{ gap: 16 }}>
             <h3>{t('No games yet', '还没有游戏')}</h3>
             <p>{t('Games are made by your agent, not in this console. Connect it, then ask for a game. The platform hosts web games only: games that run in a browser page, not native, mobile, console or desktop builds.', '游戏由你的智能体创作，而不是在控制台里手动创建。先连接智能体，再让它为你做一款游戏。平台仅托管网页游戏，即在浏览器页面中运行的游戏，不接受原生、移动端、主机或桌面端构建。')}</p>
-            <Code text={starterPrompt()} />
             <div><Button to="/console/workbench" variant="primary"><Icon kind="wand" />{t('Open Web Workbench', '打开网页工作台')}</Button></div>
           </div>
         )}
