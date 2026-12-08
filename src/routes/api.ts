@@ -14,6 +14,7 @@ import { ALGS, PASSKEY_CHALLENGE_TTL_MS, passkeyName, verifyAssertion, verifyReg
 import { sendAuthMail } from '../auth-mail';
 import { authFeature } from '../auth-feature';
 import { pageLang } from '../consent-text';
+import { CHECKOUT_LOCALE, sellerNote } from '../checkout-text';
 import { GUEST_SESSION_S, PLAY_SESSION_S } from './rt';
 import { gameUrl, playKey, undeployGame } from '../deploy';
 import { ensurePreview } from '../cleanup';
@@ -1772,15 +1773,19 @@ async function checkout(c: Ctx, u: User, name: string, amount: number, metadata:
     if (o?.status !== 'active') throw new AppError(409, 'This game is not for sale right now.', 'not_for_sale');
   }
   const origin = c.get('origin'), backOrigin = returnOrigin || origin, brand = (await getSettings(c.env)).brand_name || DEFAULT_BRAND;
+  const lang = pageLang(c.req.raw);
   const session = await stripe<{ id: string; url: string }>(c.env, 'POST', '/checkout/sessions', {
     // HearthCade is the seller of record and pays creators through Connect, which Stripe's Managed Payments (Stripe as
     // merchant of record) does not support; new Stripe accounts turn it on by default, so it is turned off per session.
     managed_payments: { enabled: false },
+    // the page in the same language as the note under its Pay button
+    locale: CHECKOUT_LOCALE[lang],
     mode: 'payment', integration_identifier: 'hearthcade_checkout_kqzvmrtd', client_reference_id: u.id, customer_email: u.email, metadata, payment_intent_data: { metadata },
     line_items: { 0: { quantity: 1, price_data: { currency: 'usd', unit_amount: amount, product_data: { name, description: `Sold by ${OPERATOR.name} on ${brand}` } } } },
     // The seller of record, next to the Pay button, with the terms the purchase falls under.
     custom_text: {
-      submit: { message: `${brand} is developed and operated by ${OPERATOR.name}, the seller of this purchase.${skill ? ' Build skills are non-refundable.' : ''}${gift ? ` This is a gift for ${giftFor}: gifts are non-refundable.` : ''} Terms: ${origin}/legal/terms · Refunds: ${origin}/legal/refunds` },
+      // In the buyer's web app language, with the terms and refund policy as labelled links (src/checkout-text.ts).
+      submit: { message: sellerNote(lang, { brand, operator: OPERATOR.name, origin, skill, giftFor: gift ? giftFor : undefined }) },
       // A game is digital content delivered at once. EU and UK law gives buyers 14 days to cancel unless they ask for it
       // right away and accept losing that right, so the buyer ticks this before paying; Stripe records the consent.
       ...(digitalGoods ? { terms_of_service_acceptance: { message: gift
