@@ -443,28 +443,38 @@ export function Game({ slug }: { slug: string }) {
                   </Button>
                 )}
 
-                <div className="hc-row wrap" style={{ gap: 8 }}>
-                  {locked && canTry && !url && (
-                    <Button variant="tint" style={{ flex: 1 }} onClick={() => toStage()} disabled={busy === 'play'} icon={<Icon kind="play" />}>
-                      {tryLabel}
-                    </Button>
-                  )}
-                  {user && !paid && (
-                    <Button variant="tint" style={{ flex: 1 }} onClick={toggleLibrary} disabled={busy === 'lib'} icon={<Icon kind={inLibrary ? 'check' : 'plus'} />}>
-                      {inLibrary ? t('In library', '已在游戏库') : t('Add to library', '加入游戏库')}
-                    </Button>
-                  )}
-                  {user && paid && locked && !data.is_owner && (data.can_wish || wished) && (
-                    <WishButton slug={slug} wished={wished} onChange={setWished} />
-                  )}
-                  {canGift && (
-                    <Button variant="tint" iconOnly onClick={() => setGiftMode({ mode: 'give' })} aria-label={t('Gift to a friend', '赠送给好友')} title={t('Gift to a friend', '赠送给好友')}>
+                {locked && canTry && !url && (
+                  <Button variant="tint" block onClick={() => toStage()} disabled={busy === 'play'} icon={<Icon kind="play" />}>
+                    {tryLabel}
+                  </Button>
+                )}
+
+                {(() => {
+                  // Secondary actions: text buttons share the row and wrap when a locale runs long. The gift button
+                  // always rides with the last text button, so it never ends up alone on a row of its own.
+                  const more = [
+                    user && !paid && (
+                      <Button key="lib" variant="tint" onClick={toggleLibrary} disabled={busy === 'lib'} icon={<Icon kind={inLibrary ? 'check' : 'plus'} />}>
+                        {inLibrary ? t('In library', '已在游戏库') : t('Add to library', '加入游戏库')}
+                      </Button>
+                    ),
+                    user && paid && locked && !data.is_owner && (data.can_wish || wished) && <WishButton key="wish" slug={slug} wished={wished} onChange={setWished} />,
+                    data.can_collect !== false && <AddToList key="list" slug={g.slug} block={false} />,
+                  ].filter(Boolean) as ReactNode[];
+                  const gift = canGift && (
+                    <Button key="gift" variant="tint" iconOnly onClick={() => setGiftMode({ mode: 'give' })} aria-label={t('Gift to a friend', '赠送给好友')} title={t('Gift to a friend', '赠送给好友')}>
                       <Icon kind="gift" />
                     </Button>
-                  )}
-                </div>
-
-                {data.can_collect !== false && <AddToList slug={g.slug} />}
+                  );
+                  if (!more.length && !gift) return null;
+                  const last = more.pop();
+                  return (
+                    <div className="buy-more">
+                      {more}
+                      <div className="buy-pair">{last}{gift}</div>
+                    </div>
+                  );
+                })()}
                 {!locked && cont && !url && (
                   <button type="button" onClick={() => toStage(false)} style={{ fontSize: 13.5, opacity: 0.82, textDecoration: 'underline', justifySelf: 'start' }}>
                     {t('Start from the title screen', '从标题画面开始')}
