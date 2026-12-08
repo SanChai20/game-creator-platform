@@ -13,6 +13,7 @@ import { register } from 'node:module';
 register('./ts-hook.mjs', import.meta.url);
 const { owedToCreators, planPayout, platformPayout } = await import('../src/platform-payouts.ts');
 const { sendTransfer } = await import('../src/payouts.ts');
+const { getSettings } = await import('../src/settings.ts');
 
 function d1() {
   const sql = new DatabaseSync(':memory:');
@@ -39,12 +40,13 @@ function seed() {
   return DB;
 }
 
-function fakeStripe(available, answers = {}) {
+function fakeStripe(available, answers = {}, o = {}) {
   const calls = [];
   globalThis.fetch = async (url, init) => {
     const u = new URL(url), call = { method: init.method, path: u.pathname, body: String(init.body || ''), key: init.headers['idempotency-key'] };
     calls.push(call);
-    if (u.pathname === '/v1/balance') return Response.json({ available: [{ amount: available, currency: 'usd' }] });
+    if (u.pathname === '/v1/balance') { o.onBalance?.(); return Response.json({ available: [{ amount: available, currency: 'usd' }], pending: [{ amount: o.pending ?? 0, currency: 'usd' }] }); }
+    if (u.pathname === '/v1/payouts' && init.method === 'GET') return Response.json({ data: o.payouts ?? [] });
     const a = answers[u.pathname];
     if (a) return Response.json(a.body, { status: a.status });
     return Response.json({ id: 'po_1' });
@@ -53,6 +55,8 @@ function fakeStripe(available, answers = {}) {
 }
 
 const env = (DB) => ({ DB, STRIPE_SECRET_KEY: 'rk_live_x', STRIPE_API_BASE: 'https://stripe.test' });
+// each test's database has its own settings: drop the cached ones of the test before
+const fresh = async (DB) => { await getSettings(env(DB), true); return DB; };
 
 test('owed: positive creator balances plus Stripe withdrawals still in flight', async () => {
   assert.equal(await owedToCreators(env(seed())), 1350 + 1000);
@@ -68,15 +72,15 @@ test('pays out the platform share once a day, nothing under $1, off when the set
   let calls = fakeStripe(10000);
   const r = await platformPayout(env(DB), '2026-12-08');
   assert.equal(r.amount, 2650); assert.equal(r.payout, 'po_1');
-  const po = calls.find((c) => c.path === '/v1/payouts');
+  const po = calls.find((c) => c.path === '/v1/payouts' && c.method === 'POST');
   assert.match(po.body, /amount=2650/); assert.equal(po.key, 'platform-payout:2026-12-08');
 
   calls = fakeStripe(7400);  // 7400 - 2350 - 5000 = 50 cents: waits
   assert.equal((await platformPayout(env(DB), '2026-12-09')).amount, 50);
-  assert.equal(calls.some((c) => c.path === '/v1/payouts'), false);
+  assert.equal(calls.some((c) => c.path === '/v1/payouts' && c.method === 'POST'), false);
 
   DB.sql.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('platform_payouts', 'false', 0)").run();
-  const { getSettings } = await import('../src/settings.ts'); await getSettings(env(DB), true);
+  await getSettings(env(DB), true);
   calls = fakeStripe(100000);
   await platformPayout(env(DB), '2026-12-10');
   assert.equal(calls.length, 0);
@@ -94,4 +98,38 @@ test('a transfer refused for want of platform balance goes back without turning 
   fakeStripe(0, { '/v1/transfers': { status: 400, body: { error: { code: 'account_invalid', message: 'No such destination.' } } } });
   await sendTransfer(env(DB2), { id: 'wd_1', user_id: 'c2', amount_cents: 1000, stripe_account: 'acct_c2' });
   assert.equal(DB2.sql.prepare("SELECT stripe_payouts_enabled e FROM users WHERE id = 'c2'").get().e, 0);
+});
+
+test('a pending manual withdrawal stays owed until an admin settles it', async () => {
+  const DB = seed(), t = Date.now();
+  DB.sql.prepare("INSERT INTO ledger (user_id, kind, amount_cents, ref, note, available_at, created_at) VALUES ('c1', 'withdrawal', -1350, 'wd_m', '', ?, ?)").run(t, t);
+  DB.sql.prepare("INSERT INTO withdrawals (id, user_id, amount_cents, method, details, status, created_at) VALUES ('wd_m', 'c1', 1350, 'manual', 'paypal me', 'pending', ?)").run(t);
+  assert.equal(await owedToCreators(env(DB)), 1350 + 1000);
+});
+
+test('a creator transfer that settles between the balance read and the owed read is not paid to the platform', async () => {
+  const DB = await fresh(seed());
+  // wd_1 (10.00) is in flight when the job starts. Stripe answers the balance before the transfer leaves (10000), and the
+  // transfer is marked paid right after: read in that order alone, the owed money would drop to 13.50 and the platform
+  // would take the 10.00 that just went to the creator.
+  const calls = fakeStripe(10000, {}, { onBalance: () => DB.sql.prepare("UPDATE withdrawals SET status = 'paid' WHERE id = 'wd_1'").run() });
+  const r = await platformPayout(env(DB), '2026-12-11');
+  assert.equal(r.owed, 2350);
+  assert.equal(r.amount, 10000 - 2350 - 5000);
+  assert.match(calls.find((c) => c.path === '/v1/payouts' && c.method === 'POST').body, /amount=2650/);
+});
+
+test('an automatic payout schedule is refused: nothing is paid out and the job fails visibly', async () => {
+  const calls = fakeStripe(100000, {}, { payouts: [{ id: 'po_auto', automatic: true }] });
+  await assert.rejects(platformPayout(env(seed()), '2026-12-12'), /set the payout schedule to Manual/);
+  assert.equal(calls.some((c) => c.path === '/v1/payouts' && c.method === 'POST'), false);
+});
+
+test('a balance short of what creators are owed pays nothing and says so', async () => {
+  const calls = fakeStripe(1000, {}, { pending: 500 });   // 15.00 in Stripe, 23.50 owed
+  await assert.rejects(platformPayout(env(await fresh(seed())), '2026-12-13'), /\$8\.50 short of what creators are owed/);
+  assert.equal(calls.some((c) => c.path === '/v1/payouts' && c.method === 'POST'), false);
+  // pending sales count towards covering it: then it is only an amount too small to pay out
+  fakeStripe(1000, {}, { pending: 5000 });
+  assert.equal((await platformPayout(env(await fresh(seed())), '2026-12-13')).amount, 0);
 });

@@ -90,8 +90,14 @@ Do everything in a Stripe **sandbox** first, then repeat it in live mode with li
   automatic schedule that sweeps everything to the bank makes creator transfers fail with `balance_insufficient`
   ([transfer availability](https://docs.stripe.com/connect/separate-charges-and-transfers#transfer-availability)).
   With Manual, the daily job pays creators first, then sends the bank only the available balance beyond what creators
-  are owed and a reserve (admin settings "platform_payouts", "platform_payout_reserve_cents"). While the schedule is
-  still automatic, Stripe refuses that payout and the "platform payout" job shows as failed on the admin overview.
+  are owed and a reserve (admin settings "platform_payouts", "platform_payout_reserve_cents"). Stripe does *not* refuse
+  that payout on an automatic schedule (checked in a sandbox), so the job looks for automatic payouts in the last week
+  and, if it finds one, pays nothing and shows as failed on the admin overview. It also fails, paying nothing, when the
+  whole Stripe balance (pending included) is less than what creators are owed: add funds in Stripe then.
+  What creators are owed: every positive creator balance plus every withdrawal not yet settled (Stripe and manual).
+  The reserve covers what the platform loses after its share has gone to the bank: the platform's cut and Stripe's fee
+  on a refund, and a dispute's amount plus its fee where the creator's transfer is not reversed. Raise it as sales grow
+  (roughly the platform's share of a week of sales plus a few disputes).
 
 ### 2. API key: a restricted key, not the secret key
 
