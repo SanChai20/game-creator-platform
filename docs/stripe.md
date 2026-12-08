@@ -85,6 +85,14 @@ Do everything in a Stripe **sandbox** first, then repeat it in live mode with li
   countries are refused and the creator uses the manual withdrawal. Global Payouts, the route to the rest of the world,
   needs a Treasury USD balance, which Stripe does not offer a US company with a non-US representative.
 
+- **Payout schedule: Manual** (Settings → Business → Payouts / Balances → Payout schedule). Creators' shares wait in
+  the platform's Stripe balance until their hold ends, and a Transfer is paid from the *available* balance, so an
+  automatic schedule that sweeps everything to the bank makes creator transfers fail with `balance_insufficient`
+  ([transfer availability](https://docs.stripe.com/connect/separate-charges-and-transfers#transfer-availability)).
+  With Manual, the daily job pays creators first, then sends the bank only the available balance beyond what creators
+  are owed and a reserve (admin settings "platform_payouts", "platform_payout_reserve_cents"). While the schedule is
+  still automatic, Stripe refuses that payout and the "platform payout" job shows as failed on the admin overview.
+
 ### 2. API key: a restricted key, not the secret key
 
 Create a restricted key (`rk_…`) named "HearthCade Worker" with only these permissions, all **Write** unless noted:
@@ -94,6 +102,7 @@ Create a restricted key (`rk_…`) named "HearthCade Worker" with only these per
 | Checkout Sessions | Create sessions; retrieve and list them (Read is not enough) |
 | Refunds | Buyers' self-service refunds, admin refunds, automatic refund of a duplicate purchase |
 | Transfers | Creator withdrawals; reversing part of a Transfer when a sale already paid out is refunded |
+| Payouts | The platform's own daily payout of its share to the bank (`src/platform-payouts.ts`) |
 | PaymentIntents, Charges, Balance (**Read**) | The processing fee Stripe keeps on a refunded charge, for the refund's books and `refund_fee_bearer` (without them the fee is recorded as unknown and nothing is charged to the creator) |
 | Accounts v2 (`v2_account_storer_write` and account links) | Create a creator's payout account, read its status, onboarding links |
 
