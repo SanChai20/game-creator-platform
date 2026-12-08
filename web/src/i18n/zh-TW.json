@@ -5586,5 +5586,9 @@
   "Recruit team members for this workspace—check available agents on this computer and propose a lineup.": "為這個工作區招募團隊成員：檢查這台電腦上可用的代理並提出陣容。",
   "Build a custom Workbench plugin with a sidebar panel for this workspace and propose installing it.": "為這個工作區製作一個帶側邊欄面板的自訂工作台外掛，並提議安裝。",
   "Waiting for the terminal…": "正在等待終端機…",
-  "Waiting for the terminal to accept…": "正在等待終端機接受…"
+  "Waiting for the terminal to accept…": "正在等待終端機接受…",
+  "Stripe payouts are not available for bank accounts in that country yet.": "Stripe 暫不支援撥款到該國家/地區的銀行帳戶。",
+  "Stripe cannot pay out to bank accounts in {country}. Change the country to one Stripe supports, or use another method.": "Stripe 無法撥款到 {country} 的銀行帳戶。請改成 Stripe 支援的國家/地區，或使用其他方式。",
+  "Stripe can pay out to bank accounts in the US, the UK, the European Economic Area, Canada and Switzerland. If your bank is elsewhere, use another method below.": "Stripe 可以撥款到美國、英國、歐洲經濟區、加拿大和瑞士的銀行帳戶。如果你的銀行在其他國家/地區，請使用下方的其他方式。",
+  "Stripe can pay out to bank accounts in the US, the UK, the European Economic Area, Canada and Switzerland. Other countries are not supported yet; your balance keeps adding up.": "Stripe 可以撥款到美國、英國、歐洲經濟區、加拿大和瑞士的銀行帳戶。其他國家/地區暫不支援，你的餘額會繼續累計。"
 }

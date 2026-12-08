@@ -367,6 +367,7 @@ export const ERRORS = {
   "api.have_purchase_game_refund": "You have no purchase of this game to refund.",
   "api.bad_session_id": "Bad session id.",
   "api.choose_country_bank_account": "Choose the country of your bank account.",
+  "api.stripe_payouts_available_bank": "Stripe payouts are not available for bank accounts in that country yet.",
   "api.withdraw_once_available_balance": "You can withdraw once your available balance reaches ${withdraw_min_cents}.",
   "api.finish_setting_up_payout": "Finish setting up your payout account first.",
   "api.manual_withdrawals_turned_off": "Manual withdrawals are turned off.",

@@ -5564,5 +5564,9 @@
   "Recruit team members for this workspace—check available agents on this computer and propose a lineup.": "Recluta miembros del equipo para este espacio de trabajo: revisa los agentes disponibles en este ordenador y propón una formación.",
   "Build a custom Workbench plugin with a sidebar panel for this workspace and propose installing it.": "Crea un plugin personalizado del banco de trabajo con un panel lateral para este espacio de trabajo y propón instalarlo.",
   "Waiting for the terminal…": "Esperando al terminal…",
-  "Waiting for the terminal to accept…": "Esperando a que el terminal acepte…"
+  "Waiting for the terminal to accept…": "Esperando a que el terminal acepte…",
+  "Stripe payouts are not available for bank accounts in that country yet.": "Stripe todavía no puede pagar a cuentas bancarias de ese país.",
+  "Stripe cannot pay out to bank accounts in {country}. Change the country to one Stripe supports, or use another method.": "Stripe no puede pagar a cuentas bancarias de {country}. Cambia a un país que Stripe admita o usa otro método.",
+  "Stripe can pay out to bank accounts in the US, the UK, the European Economic Area, Canada and Switzerland. If your bank is elsewhere, use another method below.": "Stripe puede pagar a cuentas bancarias de Estados Unidos, el Reino Unido, el Espacio Económico Europeo, Canadá y Suiza. Si tu banco está en otro lugar, usa otro método más abajo.",
+  "Stripe can pay out to bank accounts in the US, the UK, the European Economic Area, Canada and Switzerland. Other countries are not supported yet; your balance keeps adding up.": "Stripe puede pagar a cuentas bancarias de Estados Unidos, el Reino Unido, el Espacio Económico Europeo, Canadá y Suiza. Otros países aún no son compatibles; tu saldo sigue acumulándose."
 }

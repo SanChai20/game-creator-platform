@@ -5,8 +5,10 @@ import { ask } from '../ask';
 import { Badge, Button, Field, Help, ListPager, Modal, Notice, Select, Stat, StatusBadge, Table, Textarea } from '../ui';
 import { Skeleton, SkBtn, SkRows, SkT, SkTable } from '../ui/skeleton';
 import { useConfirmGate } from '../confirm';
+import { PAYOUT_COUNTRIES } from '../../../src/payout-countries.js';
 
-const COUNTRIES = 'US United States,GB United Kingdom,CA Canada,AU Australia,NZ New Zealand,SG Singapore,HK Hong Kong,JP Japan,DE Germany,FR France,ES Spain,IT Italy,NL Netherlands,BE Belgium,AT Austria,CH Switzerland,IE Ireland,PT Portugal,SE Sweden,NO Norway,DK Denmark,FI Finland,PL Poland,CZ Czechia,RO Romania,BG Bulgaria,GR Greece,HU Hungary,HR Croatia,SK Slovakia,SI Slovenia,EE Estonia,LV Latvia,LT Lithuania,LU Luxembourg,MT Malta,CY Cyprus,MX Mexico,BR Brazil,TH Thailand,MY Malaysia,AE United Arab Emirates,IN India,ID Indonesia,PH Philippines,KR South Korea,TW Taiwan,VN Vietnam,TR Türkiye,ZA South Africa,IL Israel,CL Chile,CO Colombia,PE Peru,AR Argentina'.split(',').map((x) => [x.slice(0, 2), x.slice(3)]);
+// Stripe can pay creators only in the US, the UK, the EEA, Canada and Switzerland (src/payout-countries.js).
+const COUNTRIES = PAYOUT_COUNTRIES;
 
 // Ledger notes are written in English when the money moves (src/earnings.ts, src/refunds.ts, src/payouts.ts); the known
 // ones are shown in the creator's language, anything else (an admin's own note) as written.
@@ -242,6 +244,10 @@ export function Earnings() {
                   <div className="hc-col" style={{ gap: 12 }}>
                     <b>{u.has_payout_account ? t('Finish setting up your payout account', '完成收款账户设置') : t('Set up a payout account', '设置收款账户')}</b>
                     <p>{t('Payouts go to your bank account through Stripe, which verifies your identity. This takes a few minutes and is done once.', '款项将通过 Stripe 打入你的银行账户，Stripe 会核实你的身份。整个过程只需几分钟，且只需完成一次。')}</p>
+                    {u.has_payout_account && u.payout_country && !COUNTRIES.some(([c]) => c === u.payout_country) && <Notice tone="warn">{t('Stripe cannot pay out to bank accounts in {country}. Change the country to one Stripe supports, or use another method.', 'Stripe 无法打款到 {country} 的银行账户。请改成 Stripe 支持的国家/地区，或使用其他方式。', { country: u.payout_country })}</Notice>}
+                    {!u.has_payout_account && <p className="hc-small">{data.manual
+                      ? t('Stripe can pay out to bank accounts in the US, the UK, the European Economic Area, Canada and Switzerland. If your bank is elsewhere, use another method below.', 'Stripe 可以打款到美国、英国、欧洲经济区、加拿大和瑞士的银行账户。如果你的银行在其他国家/地区，请使用下方的其他方式。')
+                      : t('Stripe can pay out to bank accounts in the US, the UK, the European Economic Area, Canada and Switzerland. Other countries are not supported yet; your balance keeps adding up.', 'Stripe 可以打款到美国、英国、欧洲经济区、加拿大和瑞士的银行账户。其他国家/地区暂不支持，你的余额会继续累计。')}</p>}
                     <div className="hc-row wrap">
                       {!u.has_payout_account && <Select style={{ maxWidth: 260 }} value={country} onChange={(e) => setCountry(e.target.value)} aria-label={t('Country of your bank account', '银行账户所在国家/地区')}>{COUNTRIES.map(([c, n]) => <option key={c} value={c}>{n}</option>)}</Select>}
                       {!u.has_payout_account && <Help label={t('About the country', '关于国家/地区')} text={t('The country where your bank account is. Stripe uses it to ask for the right identity and bank details. You can change it until the setup is finished.', '你的银行账户所在的国家/地区。Stripe 会据此要求相应的身份和银行信息。在设置完成前可以更改。')} />}

@@ -49,6 +49,7 @@ import { addFeedback, feedbackImage, feedbackProject, listFeedback, removeFeedba
 // @ts-ignore plain JS module
 import { FEEDBACK_LIMITS } from '../feedback-rules.js';
 import { payoutReady, stripe, stripeReady, stripeV2, verifyWebhook } from '../stripe';
+import { payoutAccountConfiguration, payoutCountrySupported } from '../payout-countries.js';
 import { eventMatchesKey } from '../stripe-sandbox';
 import { startWithdrawal } from '../payouts';
 export { autoPayouts, retryTransfers, reverseWithdrawal, sendTransfer } from '../payouts';
@@ -2170,14 +2171,15 @@ api.post('/billing/payout-account', async (c) => {
   if (!acct) {
     const country = String(b.country || '').toUpperCase();
     if (!/^[A-Z]{2}$/.test(country)) throw bad('Choose the country of your bank account.');
-    // Accounts v2, marketplace recipient: the creator receives Transfers from the platform's balance and Stripe pays them
-    // out to their bank. HearthCade is the seller of record, so it collects Stripe's fees and carries negative balances.
-    // A recipient in another country than the platform accepts the recipient service agreement during onboarding.
+    if (!payoutCountrySupported(country)) throw bad('Stripe payouts are not available for bank accounts in that country yet.');
+    // Accounts v2, marketplace: the creator receives Transfers from the platform's balance and Stripe pays them out to
+    // their bank. HearthCade is the seller of record, so it collects Stripe's fees and carries negative balances. Outside
+    // the US the account also needs card_payments to be eligible for cross-border transfers (src/payout-countries.js).
     const a = await stripeV2<{ id: string }>(c.env, 'POST', '/core/accounts', {
       contact_email: u.email, display_name: u.name.slice(0, 100), dashboard: 'express',
       identity: { country: country.toLowerCase(), entity_type: 'individual' },
-      defaults: { responsibilities: { fees_collector: 'application', losses_collector: 'application' } },
-      configuration: { recipient: { capabilities: { stripe_balance: { stripe_transfers: { requested: true } } } } },
+      defaults: { responsibilities: { fees_collector: 'application', losses_collector: 'application' }, profile: { product_description: 'Games and game-making skills sold on HearthCade' } },
+      configuration: payoutAccountConfiguration(country),
       metadata: { user_id: u.id },
     }, 'acct2:' + u.id + ':' + country);
     acct = a.id;

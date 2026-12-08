@@ -363,6 +363,7 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "api.have_purchase_game_refund": (p) => t("You have no purchase of this game to refund.", "你没有可退款的这款游戏的购买记录。", p),
   "api.bad_session_id": (p) => t("Bad session id.", "会话 id 无效。", p),
   "api.choose_country_bank_account": (p) => t("Choose the country of your bank account.", "请选择你的银行账户所在国家/地区。", p),
+  "api.stripe_payouts_available_bank": (p) => t("Stripe payouts are not available for bank accounts in that country yet.", "Stripe 暂不支持打款到该国家/地区的银行账户。", p),
   "api.withdraw_once_available_balance": (p) => t("You can withdraw once your available balance reaches ${withdraw_min_cents}.", "可用余额达到 ${withdraw_min_cents} 后即可提现。", p),
   "api.finish_setting_up_payout": (p) => t("Finish setting up your payout account first.", "请先完成收款账户设置。", p),
   "api.manual_withdrawals_turned_off": (p) => t("Manual withdrawals are turned off.", "人工提现已关闭。", p),
