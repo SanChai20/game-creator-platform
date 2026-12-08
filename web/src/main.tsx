@@ -15,6 +15,7 @@ import { Auth, ClaimAdmin, Verify } from './pages/Auth';
 import { Account } from './pages/Account';
 import { adminTabs } from './pages/Admin';
 import { Legal, LEGAL_DOCS, legalTitle, type LegalDoc } from './pages/Legal';
+import { Support } from './pages/Support';
 import { LangPicker, ThemeSwitch } from './prefs-ui';
 import { useChromeless } from './chromeless';
 import { OPERATOR } from './operator';
@@ -161,6 +162,7 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
     { id: 'p-redeem', label: t('Redeem a key', '兑换码'), meta: t('Page', '页面'), to: '/redeem', icon: 'ticket', group: t('Go to', '前往') },
     { id: 'p-tv', label: t('Big screen', '大屏模式'), meta: t('Page', '页面'), to: '/tv', icon: 'tv', group: t('Go to', '前往') },
     { id: 'p-dl', label: t('Get the app', '下载应用'), meta: t('Page', '页面'), to: '/download', icon: 'download', group: t('Go to', '前往') },
+    { id: 'p-support', label: t('Help and support', '帮助与客服'), meta: t('Page', '页面'), to: '/support', icon: 'chat', group: t('Go to', '前往') },
     { id: 'p-creator', label: t('Open HearthCade Creator', '前往创作站'), meta: t('Creator', '创作'), href: siteUrl('creator', '/console'), icon: 'wand', group: t('Go to', '前往') },
   ], [user]);
 
@@ -213,6 +215,7 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
                   <hr />
                   <a role="menuitem" href={siteUrl('creator', '/console')}><Icon kind="wand" />{user.makes_games ? t('Creator Console', '创作者控制台') : t('Become a creator', '成为创作者')}</a>
                   <Link role="menuitem" to="/account"><Icon kind="gear" />{t('Account settings', '账户设置')}</Link>
+                  <Link role="menuitem" to="/support"><Icon kind="chat" />{t('Help and support', '帮助与客服')}</Link>
                   <hr />
                   <button role="menuitem" type="button" className="danger" onClick={onLogout}><Icon kind="logout" />{t('Sign out', '退出登录')}</button>
                 </div>
@@ -234,6 +237,7 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
           <Link to="/download">{t('Get the app', '下载应用')}</Link>
           <Link to="/tv">{t('Big screen', '大屏模式')}</Link>
           <Link to="/redeem">{t('Redeem a key', '兑换码')}</Link>
+          <Link to="/support">{t('Help and support', '帮助与客服')}</Link>
           <Link to="/legal/terms">{t('Terms and privacy', '条款与隐私')}</Link>
           <a href={siteUrl('creator', '/console')}>{t('Become a creator', '成为创作者')}</a>
           <InstallAppLink />
@@ -341,6 +345,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
       const tab = path === '/' || path === '/admin' ? 'overview' : (path.match(/^\/(?:admin\/)?([a-z]+)/)?.[1] || 'overview');
       const label = path === '/account' ? t('Account settings', '账户设置')
         : path.startsWith('/legal') ? t('Legal', '法律信息')
+        : path === '/support' ? t('Help and support', '帮助与客服')
         : (adminTabs().find(([k]) => k === tab)?.[1] || t('Overview', '概览'));
       return [
         { to: '/', label: t('Admin', '管理后台') },
@@ -362,6 +367,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
     else if (path === '/license') list.push(t('Creator license', '创作者许可证'));
     else if (path === '/account') list.push(t('Account settings', '账户设置'));
     else if (path.startsWith('/legal')) list.push(t('Legal', '法律信息'));
+    else if (path === '/support') list.push(t('Help and support', '帮助与客服'));
     return list;
   }, [site, path, licensed, activeProjectId, activeProject?.title]);
 
@@ -480,6 +486,9 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
               <Link to="/license" aria-current={path === '/license' ? 'page' : undefined}>
                 <Icon kind="key" /><span>{t('Creator license', '创作者许可证')}</span>
               </Link>
+              <a href={siteUrl('play', '/support')}>
+                <Icon kind="chat" /><span>{t('Help and support', '帮助与客服')}</span><Icon kind="ext" className="ext" />
+              </a>
               <a href={siteUrl('play', '/')}>
                 <Icon kind="play" /><span>{t('Play site', '游玩站')}</span><Icon kind="ext" className="ext" />
               </a>
@@ -488,7 +497,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
             <>
               <div className="cap">{t('Platform', '平台管理')}</div>
               {user?.role === 'admin' && adminTabs().map(([k, label]) => (
-                <Link key={k} to={k === 'overview' ? '/' : `/${k}`} aria-current={adminActiveTab === k && path !== '/account' && !path.startsWith('/legal') ? 'page' : undefined}>
+                <Link key={k} to={k === 'overview' ? '/' : `/${k}`} aria-current={adminActiveTab === k && path !== '/account' && path !== '/support' && !path.startsWith('/legal') ? 'page' : undefined}>
                   <Icon kind={adminIcons[k] || 'shield'} /><span>{label}</span>
                 </Link>
               ))}
@@ -499,9 +508,9 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
               <a href={siteUrl('creator', '/console')}>
                 <Icon kind="wand" /><span>{t('Creator', '创作站')}</span><Icon kind="ext" className="ext" />
               </a>
-              <Link to="/legal/terms" aria-current={path.startsWith('/legal') ? 'page' : undefined}>
-                <Icon kind="file" /><span>{t('Legal', '法律条款')}</span>
-              </Link>
+              <a href={siteUrl('play', '/legal/terms')}>
+                <Icon kind="file" /><span>{t('Legal', '法律条款')}</span><Icon kind="ext" className="ext" />
+              </a>
             </>
           )}
         </nav>
@@ -523,6 +532,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
                 <div className="hc-menu is-left is-up" role="menu">
                   <div className="cap">{user.name}</div>
                   <Link role="menuitem" to="/account"><Icon kind="gear" />{t('Account settings', '账户设置')}</Link>
+                  <Link role="menuitem" to="/support"><Icon kind="chat" />{t('Help and support', '帮助与客服')}</Link>
                   <a role="menuitem" href={siteUrl('play', '/')}><Icon kind="home" />{t('Open HearthCade Play', '前往游玩站')}</a>
                   <hr />
                   <button role="menuitem" type="button" className="danger" onClick={onLogout}><Icon kind="logout" />{t('Sign out', '退出登录')}</button>
@@ -567,6 +577,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
             <nav aria-label={t('Resources', '资源')}>
               <Link to="/docs">{t('Docs', '文档')}</Link>
               <Link to="/license">{t('License', '许可证')}</Link>
+              <Link to="/support">{t('Help and support', '帮助与客服')}</Link>
               <Link to="/legal/terms">{legalTitle('terms')}</Link>
               <Link to="/legal/privacy">{legalTitle('privacy')}</Link>
               <a href={siteUrl('play', '/')}>{t('Open HearthCade Play', '前往游玩站')}</a>
@@ -663,6 +674,7 @@ function SharedRoutes() {
   if (path === '/verify') return <Verify />;
   if (path === '/forgot' || path === '/reset') return <ToLogin />;
   if (path === '/account') return <Account />;
+  if (path === '/support') return <Support />;
   if (path === '/legal') return <Legal doc="terms" />;
   if ((m = path.match(/^\/legal\/([a-z]+)$/)) && (LEGAL_DOCS as string[]).includes(m[1])) return <Legal doc={m[1] as LegalDoc} />;
   return null;

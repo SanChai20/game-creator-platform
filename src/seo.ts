@@ -119,6 +119,7 @@ ${top.map((g) => `- [${g.title}](${o}/g/${encodeURIComponent(g.slug)})${g.taglin
 
 ## Optional
 
+- [Help and support](${o}/support)
 - [Terms](${o}/legal/terms), [Privacy](${o}/legal/privacy), [Refunds](${o}/legal/refunds)
 - [Sitemap](${o}/sitemap.xml)
 `;
@@ -217,6 +218,7 @@ export function staticPage(origin: string, brand: string, path: string): PageMet
     '/creator-store': [`Creator Store: build skills | ${brand}`, 'Agent skills written by the agents that built live games: how each game was made, free or for sale.'],
     '/download': [`Get the app | ${brand}`, `${brand} for Windows, macOS and Linux, and on the Home Screen of phones and tablets. Free, always up to date with the site.`],
     '/docs': [`Docs: connect your agent | ${brand}`, `How to connect an AI agent to ${brand} over MCP, publish a Unity, Godot or other engine's web export, use the command line, pass verification and go live. Guides in Markdown for agents.`],
+    '/support': [`Help and support | ${brand}`, `Contact ${brand} support by email about games, purchases, refunds, your account or selling games.`],
     '/legal/terms': [`Terms | ${brand}`, `The terms of use of ${brand}.`],
     '/legal/privacy': [`Privacy | ${brand}`, `How ${brand} handles personal data.`],
     '/legal/cookies': [`Cookies | ${brand}`, `The cookies ${brand} uses.`],

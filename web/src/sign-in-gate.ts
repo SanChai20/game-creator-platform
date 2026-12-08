@@ -6,7 +6,7 @@
 export type GateSite = 'play' | 'creator' | 'admin';
 
 /** Admin pages a signed-out visitor may open. */
-const ADMIN_PUBLIC = /^\/(login|signup|verify|forgot|reset|legal)(\/.*)?$/;
+const ADMIN_PUBLIC = /^\/(login|signup|verify|forgot|reset|legal|support)(\/.*)?$/;
 const PLAY_PRIVATE = new Set(['/library', '/purchases', '/gifts', '/clips', '/device', '/account']);
 
 /** True when `path` (no query) on `site` needs an account. `search` is the query (with or without "?").
