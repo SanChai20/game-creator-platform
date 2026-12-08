@@ -10,6 +10,7 @@ import { adminRefund, adminRefundRequests, adminRefundRequestsPage, decideRefund
 import { getProject, getVersion, logEvent } from '../projects';
 import { getSettings, putSettings, SETTING_DEFS } from '../settings';
 import { stripe, stripeReady } from '../stripe';
+import { clearSandbox, keyMode, sandboxSummary } from '../stripe-sandbox';
 import { rolloutRuntime, undeployGame } from '../deploy';
 import { auditFiles } from '../audit';
 import { disableTwoFactor } from '../two-factor';
@@ -31,7 +32,7 @@ export const admin = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 // Every admin change is on record (audit M7): who, what, the request and how it ended, in admin_log (GET /admin/log).
 // Changes need an admin account with two-factor sign-in or a passkey (setting admin_strong_auth), and the ones that move
 // money, grant access or change who can do what need a fresh proof it is the admin, as a withdrawal does for a creator.
-const CONFIRM = [/^\/withdrawals\//, /^\/purchases\/[^/]+\/refund$/, /^\/refunds\//, /^\/grant-game$/, /^\/settings$/, /^\/users\/[^/]+$/];
+const CONFIRM = [/^\/withdrawals\//, /^\/purchases\/[^/]+\/refund$/, /^\/refunds\//, /^\/grant-game$/, /^\/settings$/, /^\/users\/[^/]+$/, /^\/stripe-sandbox\/clear$/];
 admin.use('*', async (c, next) => {
   const me = requireAdmin(c as any);
   if (c.req.method === 'GET' || c.req.method === 'HEAD' || c.req.method === 'OPTIONS') return next();
@@ -111,8 +112,17 @@ admin.get('/overview', async (c) => {
   return c.json({
     users, games, plays, sales, skill_sales: skillSales, creator_fees: fees, owed_cents: owed?.c || 0, pending_withdrawals: pendingW, daily: daily.results, signups: signups.results, sales_daily: salesDaily.results, flags: flags.results, ai_calls_30d: ai.results,
     jobs, picks: picks.map((p) => ({ id: p.id, slug: p.slug, title: p.title, reason: p.pick })),
-    health: { payments: stripeReady(c.env), webhook: !!c.env.STRIPE_WEBHOOK_SECRET, accounts_webhook: !!c.env.STRIPE_ACCOUNTS_WEBHOOK_SECRET, deploy: (!!(c.env.CF_API_TOKEN && c.env.CF_ACCOUNT_ID) && !hostingProblems(c.env).length) || c.env.DEPLOY_DRIVER === 'local', hosting: hostId(c.env), hosting_problems: hostingProblems(c.env), browser: !!c.env.BROWSER || !!(c.env as any).VERIFIER_URL, driver: c.env.DEPLOY_DRIVER, db_bytes: await dbSize(c.env) },
+    health: { payments: stripeReady(c.env), stripe_mode: keyMode(c.env), webhook: !!c.env.STRIPE_WEBHOOK_SECRET, accounts_webhook: !!c.env.STRIPE_ACCOUNTS_WEBHOOK_SECRET, deploy: (!!(c.env.CF_API_TOKEN && c.env.CF_ACCOUNT_ID) && !hostingProblems(c.env).length) || c.env.DEPLOY_DRIVER === 'local', hosting: hostId(c.env), hosting_problems: hostingProblems(c.env), browser: !!c.env.BROWSER || !!(c.env as any).VERIFIER_URL, driver: c.env.DEPLOY_DRIVER, db_bytes: await dbSize(c.env) },
   });
+});
+
+// Going live with Stripe (src/stripe-sandbox.ts): what a sandbox left behind, previewed, then cleared once. Both need the
+// live key, which is what tells sandbox rows from live ones.
+admin.get('/stripe-sandbox', async (c) => c.json(await sandboxSummary(c.env)));
+admin.post('/stripe-sandbox/clear', async (c) => {
+  const b = await c.req.json<{ licenses?: boolean }>().catch(() => ({} as { licenses?: boolean }));
+  const cleared = await clearSandbox(c.env, { licenses: b.licenses !== false });
+  return c.json({ cleared, left: await sandboxSummary(c.env) });
 });
 
 // levels players reported (src/levels.js), for a look: show one again or delete it from its game page

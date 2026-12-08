@@ -433,6 +433,7 @@ export const ERRORS = {
   "stripe.webhook_secret_configured": "Webhook secret is not configured.",
   "stripe.bad_signature_timestamp": "Bad signature timestamp.",
   "stripe.bad_signature": "Bad signature.",
+  "stripe.stripe_not_running_live": "Stripe is not running on a live key yet. Put the live restricted key (rk_live_…) in STRIPE_SECRET_KEY first, so sandbox data can be told apart from live data.",
   "trials.buy_game_play": "Buy this game to play it.",
   "trials.minute_free_trial_used": "Your {minutes}-minute free trial is used up. Buy the game to keep playing.",
   "wishlist.wishlist_holds_most_games": "Your wishlist holds at most {wishlist_max} games. Take some off first.",

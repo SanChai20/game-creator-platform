@@ -1,7 +1,7 @@
 // Admin Console (admin.hearthcade.com): intentionally follows Creator's quiet-software design (.ap-head, .ap-stats, .ap-panel, .ap-split, .hc-table-wrap, .ap-savebar).
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ago, api, ApiError, bytes, date, dateTime, Fail, Link, num, playTime, series, t, tr, usd, useAct, useApp, useData, count } from '../lib';
-import { Badge, Bars, Button, ChartBlock, CheckRow, Input, ListPager, SearchInput, Stat, StatusBadge, Switch, RowMenu, Select, Table, keyStyle, useClientPage } from '../ui';
+import { Badge, Bars, Button, ChartBlock, CheckRow, Notice, Input, ListPager, SearchInput, Stat, StatusBadge, Switch, RowMenu, Select, Table, keyStyle, useClientPage } from '../ui';
 import { Sk, Skeleton, SkBars, SkLines, SkT, SkTable, SkText } from '../ui/skeleton';
 import { siteUrl } from '../site';
 
@@ -121,6 +121,7 @@ function Overview() {
     [t('Game deployment', '游戏部署'), h.deploy, h.deploy ? `${t('driver', '驱动')}: ${h.driver}` : t('CF_API_TOKEN and CF_ACCOUNT_ID are not set', '未设置 CF_API_TOKEN 与 CF_ACCOUNT_ID')],
     [t('Browser verification', '浏览器验证'), h.browser, h.browser ? t('ready', '就绪') : t('no browser binding', '缺少浏览器绑定')],
     [t('Payments (Stripe)', '支付（Stripe）'), h.payments, h.payments ? t('ready', '就绪') : t('STRIPE_SECRET_KEY is not set: the creator fee, game sales and Stripe payouts are off', '未设置 STRIPE_SECRET_KEY：创作者费用、游戏销售与 Stripe 提现均不可用')],
+    ...(h.payments && h.stripe_mode ? [[t('Stripe mode', 'Stripe 模式'), h.stripe_mode === 'live', h.stripe_mode === 'live' ? t('live: real payments', '正式环境：真实收款') : t('test key: payments are sandbox only', '测试密钥：只有沙盒支付')] as [string, boolean, string]] : []),
     [t('Stripe webhook', 'Stripe Webhook'), h.webhook, h.webhook ? t('ready', '就绪') : t('STRIPE_WEBHOOK_SECRET is not set: refunds and delayed payments will not sync', '未设置 STRIPE_WEBHOOK_SECRET：退款与延迟到账的支付无法同步')],
   ];
   return (
@@ -151,9 +152,32 @@ function Overview() {
         </section>
       </div>
 
+      {h.stripe_mode === 'live' && <StripeSandbox />}
       <Jobs jobs={data.jobs || []} picks={data.picks || []} />
       <FlaggedUploads />
     </div>
+  );
+}
+
+// Going live with Stripe (src/stripe-sandbox.ts): orders, licenses and payout accounts a sandbox left behind, looked up on
+// demand (each payout account is checked with Stripe), then cleared once. Every row taken out is archived.
+function StripeSandbox() {
+  const { busy, act } = useAct(), [s, setS] = useState<any>(null), [licenses, setLicenses] = useState(true);
+  const check = () => act('check', async () => setS(await api('/admin/stripe-sandbox')));
+  const clear = () => act('clear', async () => { const r = await api<any>('/admin/stripe-sandbox/clear', { body: { licenses } }); setS(r.left); }, t('Sandbox data cleared.', '沙盒数据已清理。'));
+  const found = s && (s.games + s.skills + s.licenses + s.accounts + s.withdrawals) > 0;
+  return (
+    <section className="ap-panel">
+      <header><h3>{t('Sandbox data', '沙盒数据')}</h3><span className="hc-spacer" /><Button size="sm" loading={busy === 'check'} onClick={check}>{s ? t('Check again', '重新检查') : t('Check', '检查')}</Button></header>
+      {!s ? <p className="hc-mute hc-small">{t('Orders paid with test cards, licenses bought with them and payout accounts made in a Stripe sandbox are worth nothing in live mode, and their balances would be paid out in real money. Check for them once after going live.', '用测试卡支付的订单、用测试卡买的许可证、在 Stripe 沙盒里开的收款账户，在正式环境里都没有价值，而且它们产生的余额会被真金白银地打款出去。切到正式环境后请检查一次。')}</p>
+        : !found ? <p className="hc-mute hc-small">{t('Nothing left from the sandbox.', '没有沙盒留下的数据。')}</p>
+        : (
+          <Notice tone="warn" title={t('Left over from the sandbox', '沙盒遗留数据')} actions={<Button variant="danger" size="sm" loading={busy === 'clear'} onClick={clear}>{t('Clear', '清理')}</Button>}>
+            <p className="hc-small">{t('{g} game orders and {k} skill orders paid with test cards; {l} licenses ({u} accounts) bought with them; {a} payout accounts and {w} withdrawals from the sandbox. Creators\' balances change by {c}. Rows are archived, not lost; creators with a sandbox payout account set up a live one from Earnings.', '{g} 笔游戏订单、{k} 笔技能订单用测试卡支付；{l} 个许可证（{u} 个账户）用测试卡购买；{a} 个沙盒收款账户、{w} 笔沙盒提现。创作者余额合计变动 {c}。数据会存档而不是直接丢失；沙盒收款账户的创作者需要在收益页重新开通正式账户。', { g: s.games, k: s.skills, l: s.licenses, u: s.license_users, a: s.accounts, w: s.withdrawals, c: usd(s.balance_change_cents) })}</p>
+            {s.licenses > 0 && <label className="hc-row hc-small" style={{ cursor: 'pointer' }}><Switch checked={licenses} onChange={(e) => setLicenses(e.target.checked)} /><span>{t('Also take back licenses bought with test cards', '同时收回用测试卡购买的许可证')}</span></label>}
+          </Notice>
+        )}
+    </section>
   );
 }
 

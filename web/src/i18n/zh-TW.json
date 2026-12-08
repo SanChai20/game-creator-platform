@@ -5494,5 +5494,18 @@
   "the plan and tasks": "計畫和任務",
   "the conversation": "對話內容",
   "the workspace's files": "工作區檔案",
-  "; reads {what}": "；讀取{what}"
+  "; reads {what}": "；讀取{what}",
+  "Stripe mode": "Stripe 模式",
+  "live: real payments": "正式環境：真實收款",
+  "test key: payments are sandbox only": "測試金鑰：只有沙盒付款",
+  "Sandbox data": "沙盒資料",
+  "Check": "檢查",
+  "Check again": "重新檢查",
+  "Sandbox data cleared.": "沙盒資料已清理。",
+  "Nothing left from the sandbox.": "沒有沙盒留下的資料。",
+  "Left over from the sandbox": "沙盒遺留資料",
+  "Also take back licenses bought with test cards": "同時收回用測試卡購買的授權",
+  "Orders paid with test cards, licenses bought with them and payout accounts made in a Stripe sandbox are worth nothing in live mode, and their balances would be paid out in real money. Check for them once after going live.": "用測試卡付款的訂單、用測試卡購買的授權、在 Stripe 沙盒開立的收款帳戶，在正式環境都沒有價值，而且它們產生的餘額會被以真實金額撥款出去。切換到正式環境後請檢查一次。",
+  "{g} game orders and {k} skill orders paid with test cards; {l} licenses ({u} accounts) bought with them; {a} payout accounts and {w} withdrawals from the sandbox. Creators' balances change by {c}. Rows are archived, not lost; creators with a sandbox payout account set up a live one from Earnings.": "{g} 筆遊戲訂單、{k} 筆技能訂單以測試卡付款；{l} 個授權（{u} 個帳戶）以測試卡購買；{a} 個沙盒收款帳戶、{w} 筆沙盒提領。創作者餘額合計變動 {c}。資料會封存而不是遺失；有沙盒收款帳戶的創作者需要在收益頁重新開通正式帳戶。",
+  "Stripe is not running on a live key yet. Put the live restricted key (rk_live_…) in STRIPE_SECRET_KEY first, so sandbox data can be told apart from live data.": "Stripe 尚未使用正式金鑰。請先把正式的受限金鑰（rk_live_…）填入 STRIPE_SECRET_KEY，才能區分沙盒資料與正式資料。"
 }

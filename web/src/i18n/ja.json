@@ -5473,5 +5473,18 @@
   "the plan and tasks": "計画とタスク",
   "the conversation": "会話",
   "the workspace's files": "ワークスペースのファイル",
-  "; reads {what}": "；{what}を読み取ります"
+  "; reads {what}": "；{what}を読み取ります",
+  "Stripe mode": "Stripe のモード",
+  "live: real payments": "本番：実際の決済",
+  "test key: payments are sandbox only": "テストキー：決済はサンドボックスのみ",
+  "Sandbox data": "サンドボックスのデータ",
+  "Check": "確認",
+  "Check again": "もう一度確認",
+  "Sandbox data cleared.": "サンドボックスのデータを削除しました。",
+  "Nothing left from the sandbox.": "サンドボックスのデータは残っていません。",
+  "Left over from the sandbox": "サンドボックスの残りデータ",
+  "Also take back licenses bought with test cards": "テストカードで購入したライセンスも取り消す",
+  "Orders paid with test cards, licenses bought with them and payout accounts made in a Stripe sandbox are worth nothing in live mode, and their balances would be paid out in real money. Check for them once after going live.": "テストカードで支払われた注文、テストカードで購入したライセンス、Stripe サンドボックスで作られた受取口座は本番環境では価値がなく、その残高は実際のお金で支払われてしまいます。本番に切り替えたら一度確認してください。",
+  "{g} game orders and {k} skill orders paid with test cards; {l} licenses ({u} accounts) bought with them; {a} payout accounts and {w} withdrawals from the sandbox. Creators' balances change by {c}. Rows are archived, not lost; creators with a sandbox payout account set up a live one from Earnings.": "テストカードで支払われたゲーム注文 {g} 件とスキル注文 {k} 件、テストカードで購入したライセンス {l} 件（{u} アカウント）、サンドボックスの受取口座 {a} 件と出金 {w} 件。クリエイターの残高は合計 {c} 変わります。データは失われずアーカイブされます。サンドボックスの受取口座を持つクリエイターは収益ページから本番の口座を設定し直します。",
+  "Stripe is not running on a live key yet. Put the live restricted key (rk_live_…) in STRIPE_SECRET_KEY first, so sandbox data can be told apart from live data.": "Stripe はまだ本番キーで動いていません。サンドボックスと本番のデータを区別できるよう、先に本番の制限付きキー（rk_live_…）を STRIPE_SECRET_KEY に設定してください。"
 }
