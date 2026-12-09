@@ -173,7 +173,7 @@ export async function giftOverview(env: Env, me: string, t = now(), paging?: Gif
   const reqCols = `r.id, r.note, r.created_at, r.expires_at, p.id AS project_id, p.slug, p.title, p.price_cents, p.sale_price_cents, p.sale_starts_at, p.sale_ends_at, p.status AS game_status`;
   const inWhere = "r.to_id = ?1 AND r.status = 'pending' AND r.expires_at > ?2 AND u.status = 'active' AND EXISTS(SELECT 1 FROM friendships f WHERE f.user_id = r.to_id AND f.friend_id = r.from_id)";
   const outWhere = "r.from_id = ?1 AND r.status = 'pending' AND r.expires_at > ?2 AND EXISTS(SELECT 1 FROM friendships f WHERE f.user_id = r.from_id AND f.friend_id = r.to_id)";
-  const recWhere = "x.user_id = ?1 AND x.gifted_by IS NOT NULL AND x.status != 'refunded'";
+  const recWhere = "x.user_id = ?1 AND x.gifted_by IS NOT NULL AND x.status NOT IN ('refunded', 'dispute_lost')";
   const sentWhere = "x.gifted_by = ?1 AND (x.status = 'paid' OR x.status = 'disputed')";
   const [incoming, outgoing, received, sent, tIn, tOut, tRec, tSent] = await Promise.all([
     env.DB.prepare(`SELECT ${reqCols}, u.id AS user_id, u.name AS user_name,

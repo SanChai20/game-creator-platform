@@ -136,6 +136,19 @@ async function disputeWonOf(env: Env, item: Item, paymentIntent: string): Promis
 }
 
 /**
+ * A dispute was decided for the buyer: the sale stays reversed for good, and the order shows it as lost instead of
+ * disputed. Access, sales counts and totals were already taken back when the dispute opened (reversePurchase), and every
+ * check that grants access reads status 'paid', so only the label changes. Idempotent.
+ */
+export async function disputeLost(env: Env, paymentIntent: string): Promise<boolean> {
+  for (const item of ['game', 'skill'] as Item[]) {
+    const r = await env.DB.prepare(`UPDATE ${ITEM[item].table} SET status = 'dispute_lost' WHERE payment_intent = ? AND status = 'disputed'`).bind(paymentIntent).run();
+    if (r.meta.changes) return true;
+  }
+  return false;
+}
+
+/**
  * Closes a play session that was started on a purchase refunded or disputed while it was starting (2026-12-09 review):
  * POST /play checks ownership, a refund then ends the open sessions, and only then is the new session written, so the
  * refund missed it. Called after the session is written: when the game is no longer owned, the session is marked
