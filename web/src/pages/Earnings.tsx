@@ -7,7 +7,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { api, dateTime, Fail, Link, navigate, num, query, t, usd, useAct, useApp, useData } from '../lib';
 import { ask } from '../ask';
 import { Badge, Button, Help, KeyValue, ListPager, Modal, Notice, Select, Stat, StatusBadge, Table, Ticks } from '../ui';
-import { CaseStatusBadge, CaseThread, topicLabel, type CaseData } from '../purchase-help-ui';
+import { CaseStatusBadge, ChatDialog, topicLabel } from '../purchase-help-ui';
 import { Skeleton, SkBtn, SkRows, SkT, SkTable } from '../ui/skeleton';
 import { useConfirmGate } from '../confirm';
 import { SELLER_COUNTRIES } from '../../../src/seller-countries.js';
@@ -135,15 +135,8 @@ export const EarningsSkeleton = () => (
 function BuyerMessages({ stamp, onRefund }: { stamp: number; onRefund: () => void }) {
   const [page, setPage] = useState(1);
   const [openId, setOpenId] = useState<string | null>(() => query().get('case'));
-  const [cur, setCur] = useState<CaseData | null>(null);
   const { data, error, reload } = useData<any>(`/console/purchase-help?page=${page}&per_page=10`);
   useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    if (!openId) { setCur(null); return; }
-    let live = true;
-    api<{ case: CaseData }>(`/console/purchase-help/${encodeURIComponent(openId)}`).then((r) => live && setCur(r.case), () => live && setOpenId(null));
-    return () => { live = false; };
-  }, [openId]);
   if (error && !data) return null;
   if (!data?.total) return null;
   return (
@@ -164,10 +157,9 @@ function BuyerMessages({ stamp, onRefund }: { stamp: number; onRefund: () => voi
         ))}
       </div>
       <ListPager flush page={page} total={data.total} perPage={data.per_page || 10} onPage={setPage} />
-      {openId && cur && (
-        <Modal title={cur.purchase?.title || t('Buyer message', '买家留言')} onClose={() => { setOpenId(null); void reload(); }}>
-          <CaseThread c={cur} viewer="creator" escalateHours={data.escalate_hours} onChange={(x) => { setCur(x); void reload(); if (x.resolution === 'refunded') onRefund(); }} />
-        </Modal>
+      {openId && (
+        <ChatDialog viewer="creator" caseId={openId} title={data.cases.find((x: any) => x.id === openId)?.title || t('Buyer message', '买家留言')} escalateHours={data.escalate_hours}
+          onClose={() => { setOpenId(null); void reload(); }} onChanged={(x) => { void reload(); if (x?.resolution === 'refunded') onRefund(); }} />
       )}
     </section>
   );

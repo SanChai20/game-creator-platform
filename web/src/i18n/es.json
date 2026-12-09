@@ -5658,5 +5658,11 @@
   "This case is already closed.": "Este caso ya está cerrado.",
   "The purchase is gone.": "La compra ya no existe.",
   "Build skills are non-refundable on the site. If a refund is required, refund the payment in the Stripe Dashboard: access follows it. Then close the case.": "Las skills de creación no se reembolsan en el sitio. Si hace falta, reembolsa el pago en el Dashboard de Stripe: el acceso lo sigue. Después cierra el caso.",
-  "action must be \"reply\", \"refund\" or \"close\".": "action debe ser \"reply\", \"refund\" o \"close\"."
+  "action must be \"reply\", \"refund\" or \"close\".": "action debe ser \"reply\", \"refund\" o \"close\".",
+  "Your purchase": "Tu compra",
+  "Your conversation with the creator": "Tu conversación con el creador",
+  "Open conversation · new reply": "Abrir conversación · nueva respuesta",
+  "Open conversation": "Abrir conversación",
+  "The creator": "El creador",
+  "To the platform": "Para la plataforma"
 }

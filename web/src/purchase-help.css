@@ -1,19 +1,42 @@
-/* Purchase help (purchase-help-ui.tsx): a conversation about one purchase. Messages are .surface-sub boxes; the viewer's
-   own are tinted, the platform's are on the sunk tone. No edge lines, no bars. Layout and spacing only. */
-.ph-thread { display: grid; gap: 14px; }
-.ph-msgs > li { flex: none; }
-.ph-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.ph-msgs { list-style: none; margin: 0; padding: 4px 4px 4px 0; display: flex; flex-direction: column; gap: 12px; height: clamp(220px, 42vh, 400px); overflow-y: auto; overscroll-behavior: contain; }
-.ph-msg { display: grid; gap: 4px; justify-items: start; }
-.ph-msg.mine { justify-items: end; }
-.ph-body { max-width: 92%; padding: 9px 13px; border-radius: 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.ph-msg.mine .ph-body { background: rgb(var(--accent-rgb) / .1); }
-.ph-body.platform { background: var(--sunk); }
-.ph-event { text-align: center; }
+/* Purchase help (purchase-help-ui.tsx): a standard chat panel. A fixed-height dialog in a column: the header and the
+   composer stay put and only the messages scroll. The viewer's own bubbles are on the right, tinted; the other side's on
+   the left; the platform's on the sunk tone. Boxes are .surface-sub; no edge lines, no bars. Layout and spacing only. */
+.modal > div.ph-chat { width: min(620px, 100%); height: min(720px, calc(100dvh - 40px)); max-height: none; padding: 0; overflow: hidden; display: flex; flex-direction: column; }
+.ph-chat-head { flex: none; display: flex; align-items: center; gap: 10px; padding: 18px 20px 14px 24px; border-bottom: 1px solid var(--line); }
+.ph-chat-title { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.ph-chat-title > b { font-size: var(--fs-lg, 18px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ph-chat-title > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ph-chat-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 12px; padding: 16px 24px; }
+.ph-chat-body > * { flex: none; }
+.ph-msg { display: grid; gap: 4px; justify-items: start; max-width: 82%; }
+.ph-msg.mine { align-self: flex-end; justify-items: end; }
+.ph-bubble { padding: 9px 13px; border-radius: 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ph-msg.mine .ph-bubble { background: rgb(var(--accent-rgb) / .14); }
+.ph-bubble.platform { background: rgb(var(--accent-rgb) / .06); }
+.ph-event { align-self: center; text-align: center; max-width: 90%; margin: 0; }
 .ph-event q { font-style: italic; }
-.ph-compose { display: grid; gap: 10px; }
-.ph-escalate { padding: 14px; }
-.ph-actions { gap: 8px; align-items: center; }
+.ph-empty { margin: auto 0; display: grid; gap: 10px; justify-items: center; text-align: center; padding: 12px; }
+.ph-topics { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+.ph-chat-foot { flex: none; display: grid; gap: 8px; padding: 12px 20px 14px; border-top: 1px solid var(--line); }
+.ph-hint { margin: 0; }
+.ph-tools { display: flex; flex-wrap: wrap; gap: 8px; }
+.ph-composer { display: flex; align-items: flex-end; gap: 8px; padding: 6px 6px 6px 14px; border-radius: 20px; }
+.ph-composer.escalate { background: rgb(var(--accent-rgb) / .1); flex-wrap: wrap; }
+.ph-composer.escalate .ph-to { flex-basis: 100%; font-weight: 600; padding-top: 4px; }
+.ph-composer textarea { flex: 1; min-width: 0; resize: none; border: 0; outline: none; background: transparent; color: inherit; font: inherit; line-height: 1.45; padding: 7px 0; max-height: 132px; overflow-y: auto; }
+.ph-send { flex: none; border-radius: 50%; }
+.ph-keys { margin: 0; text-align: right; }
+@media (max-width: 560px) {
+  .modal > div.ph-chat { height: calc(100dvh - 24px); }
+  .ph-chat-head { flex-wrap: wrap; padding: 16px 14px 12px 18px; }
+  .ph-chat-title { flex-basis: calc(100% - 72px); }
+  .ph-chat-title { order: 1; }
+  .ph-chat-head > button { order: 2; }
+  .ph-chat-head .hc-badge { order: 3; }
+  .ph-chat-body { padding: 14px 16px; }
+  .ph-msg { max-width: 88%; }
+  .ph-keys { display: none; }
+}
 .ph-list { display: grid; gap: 8px; }
 .ph-row { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; padding: 12px 14px; text-align: left; width: 100%; cursor: pointer; color: inherit; font: inherit; }
 .ph-row small { grid-column: 1 / -1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

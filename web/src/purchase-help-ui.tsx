@@ -1,10 +1,13 @@
-// Purchase help (src/purchase-help.ts): the conversation about one purchase, as the buyer (Purchases), the creator
-// (Sales) and an admin (Admin, Money) see it. The buyer writes to the creator; the creator answers and can refund the
-// sale; the buyer can ask the platform to step in; an admin writes to both, refunds or closes the case.
-import { useEffect, useRef, useState } from 'react';
+// Purchase help (src/purchase-help.ts): the conversation about one purchase, as a standard chat panel. The buyer opens it
+// from Purchases, the creator from Sales, an admin from Money. A fixed-height dialog: the header (what was bought, with
+// whom, the status) and the composer stay put, only the messages scroll, newest at the bottom. The viewer's own messages
+// are on the right, the other side's on the left with their name and time. Enter sends, Shift+Enter starts a new line.
+// While it is open the conversation is read again every few seconds, so replies appear without reopening it.
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { createPortal } from 'react-dom';
 import { api, dateTime, t, useAct, usd } from './lib';
 import { ask } from './ask';
-import { Badge, Button, Notice, Segmented, Textarea } from './ui';
+import { Badge, Button, Chip, Icon } from './ui';
 import './purchase-help.css';
 
 export type Viewer = 'buyer' | 'creator' | 'admin';
@@ -19,6 +22,7 @@ export interface CaseData {
   buyer: { name: string; email?: string | null }; creator: { name: string; email?: string | null };
   messages: CaseMsg[];
 }
+type Topic = 'not_working' | 'refund' | 'other';
 
 export const topicLabel = (k: string) => ({ not_working: t('It does not work', '无法正常使用'), refund: t('I want a refund', '我想退款'), other: t('Something else', '其他问题') } as Record<string, string>)[k] || k;
 
@@ -28,7 +32,7 @@ export function CaseStatusBadge({ c }: { c: Pick<CaseData, 'status' | 'resolutio
   return <Badge tone="info">{t('Open', '进行中')}</Badge>;
 }
 
-function event(m: CaseMsg, who: (a: CaseMsg['author']) => string) {
+function eventText(m: CaseMsg, who: (a: CaseMsg['author']) => string) {
   switch (m.kind) {
     case 'escalated': return t('{name} asked the platform to step in.', '{name} 请平台介入。', { name: who(m.author) });
     case 'refunded': return m.author === 'platform' && !m.body ? t('The purchase was refunded.', '该订单已退款。') : t('{name} refunded the purchase.', '{name} 已退款。', { name: who(m.author) });
@@ -39,52 +43,94 @@ function event(m: CaseMsg, who: (a: CaseMsg['author']) => string) {
   }
 }
 
-/** The conversation, and what this viewer can do next. */
-export function CaseThread({ c, viewer, onChange, escalateHours }: { c: CaseData; viewer: Viewer; onChange: (c: CaseData) => void; escalateHours?: number }) {
+const sig = (x: CaseData | null) => x ? `${x.status}|${x.resolution}|${x.updated_at}|${x.messages.length}|${x.purchase?.status}` : 'none';
+
+/**
+ * The chat panel. The buyer passes purchaseId (the conversation may not exist yet: the first message starts it); the
+ * creator and an admin pass caseId. onChanged runs after anything changes, so the list behind can refresh.
+ */
+export function ChatDialog({ viewer, purchaseId, caseId, title, onClose, onChanged, escalateHours }: {
+  viewer: Viewer; purchaseId?: string; caseId?: string; title: string; onClose: () => void; onChanged?: (c: CaseData | null) => void; escalateHours?: number;
+}) {
   const { busy, act } = useAct();
+  const [c, setC] = useState<CaseData | null | undefined>(undefined);
   const [text, setText] = useState('');
-  const [why, setWhy] = useState<string | null>(null);
-  // Live: while the conversation is open and the tab is visible, it is read again every few seconds, so the other side's
-  // messages appear without closing the dialog. Only a change (a new message, a new status) is passed on.
+  const [topic, setTopic] = useState<Topic>('not_working');
+  const [mode, setMode] = useState<'message' | 'escalate'>('message');
   const latest = useRef(c); latest.current = c;
-  const onChangeRef = useRef(onChange); onChangeRef.current = onChange;
-  const listRef = useRef<HTMLOListElement>(null);
-  const url = viewer === 'buyer' ? (c.purchase ? `/me/purchases/${c.purchase.id}/help` : null) : viewer === 'creator' ? `/console/purchase-help/${c.id}` : `/admin/cases/${c.id}`;
+  const changed = useRef(onChanged); changed.current = onChanged;
+  const closeRef = useRef(onClose); closeRef.current = onClose;
+  const list = useRef<HTMLDivElement>(null), input = useRef<HTMLTextAreaElement>(null), box = useRef<HTMLDivElement>(null);
+  const url = viewer === 'buyer' ? `/me/purchases/${encodeURIComponent(purchaseId || '')}/help` : viewer === 'creator' ? `/console/purchase-help/${encodeURIComponent(caseId || '')}` : `/admin/cases/${encodeURIComponent(caseId || '')}`;
+
+  const apply = (x: CaseData | null) => { const diff = sig(x) !== sig(latest.current ?? null); setC(x); if (diff) changed.current?.(x); };
+
+  // load, then read again every few seconds while the tab is visible (and at once when it comes back)
   useEffect(() => {
-    if (!url) return;
     let live = true, inFlight = false;
-    const sig = (x: CaseData) => `${x.status}|${x.resolution}|${x.updated_at}|${x.messages.length}|${x.purchase?.status}`;
-    const tick = async () => {
-      if (!live || inFlight || document.visibilityState !== 'visible') return;
+    const load = async (first = false) => {
+      if (!live || inFlight || (!first && document.visibilityState !== 'visible')) return;
       inFlight = true;
-      try {
-        const r = await api<{ case: CaseData | null }>(url);
-        if (live && r.case && sig(r.case) !== sig(latest.current)) onChangeRef.current(r.case);
-      } catch { /* a missed beat is retried on the next one */ } finally { inFlight = false; }
+      try { const r = await api<{ case: CaseData | null }>(url); if (live) { if (first) setC(r.case); else if (sig(r.case) !== sig(latest.current ?? null)) apply(r.case); } }
+      catch { if (first && live) setC(null); }
+      finally { inFlight = false; }
     };
-    const id = setInterval(tick, POLL_MS);
-    const onVis = () => { if (document.visibilityState === 'visible') void tick(); };
+    void load(true);
+    const id = setInterval(() => void load(), POLL_MS);
+    const onVis = () => { if (document.visibilityState === 'visible') void load(); };
     document.addEventListener('visibilitychange', onVis);
     return () => { live = false; clearInterval(id); document.removeEventListener('visibilitychange', onVis); };
-  }, [url]);
-  // a new message scrolls the conversation to the end
-  useEffect(() => { const el = listRef.current; if (el) el.scrollTop = el.scrollHeight; }, [c.messages.length]);
+  }, [url]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // a dialog: Escape closes it and the page behind does not scroll
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') closeRef.current(); };
+    addEventListener('keydown', k);
+    const html = document.documentElement, was = html.style.overflow, back = document.activeElement as HTMLElement | null;
+    html.style.overflow = 'hidden';
+    return () => { removeEventListener('keydown', k); html.style.overflow = was; back?.focus?.({ preventScroll: true }); };
+  }, []);
+  const loaded = c !== undefined;
+  useEffect(() => { if (loaded) (input.current || box.current)?.focus({ preventScroll: true }); }, [loaded]);
+
+  // the newest message is in view: on opening, and whenever one arrives
+  const count = c?.messages.length || 0;
+  useEffect(() => { const el = list.current; if (el) el.scrollTop = el.scrollHeight; }, [count, loaded]);
+
+  // the composer grows with its text, up to a few lines
+  useEffect(() => { const el = input.current; if (!el) return; el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight, 132) + 'px'; }, [text]);
+
   const who = (a: CaseMsg['author']) => a === 'platform' ? t('Platform', '平台') : a === 'creator'
-    ? (viewer === 'creator' ? t('You', '你') : t('{name} (creator)', '{name}（创作者）', { name: c.creator.name }))
-    : (viewer === 'buyer' ? t('You', '你') : t('{name} (buyer)', '{name}（买家）', { name: c.buyer.name }));
+    ? (viewer === 'creator' ? t('You', '你') : t('{name} (creator)', '{name}（创作者）', { name: c?.creator.name || '' }))
+    : (viewer === 'buyer' ? t('You', '你') : t('{name} (buyer)', '{name}（买家）', { name: c?.buyer.name || '' }));
   const mine = (a: CaseMsg['author']) => (viewer === 'buyer' && a === 'buyer') || (viewer === 'creator' && a === 'creator') || (viewer === 'admin' && a === 'platform');
-  const base = viewer === 'buyer' ? `/me/purchases/${c.purchase?.id}/help` : viewer === 'creator' ? `/console/purchase-help/${c.id}/reply` : `/admin/cases/${c.id}`;
-  const send = () => act('send', async () => {
-    const r = await api<{ case: CaseData }>(base, { body: viewer === 'admin' ? { action: 'reply', note: text } : { body: text } });
-    setText(''); onChange(r.case);
-  }, viewer === 'buyer' ? t('Sent to the creator.', '已发送给创作者。') : t('Sent.', '已发送。'));
-  const escalate = () => act('esc', async () => {
-    const r = await api<{ case: CaseData }>(`/me/purchase-help/${c.id}/escalate`, { body: { note: why || '' } });
-    setWhy(null); onChange(r.case);
-  }, t('The platform will look at it and write to you both.', '平台会查看并给你们双方回复。'));
-  const resolve = () => act('res', async () => { onChange((await api<{ case: CaseData }>(`/me/purchase-help/${c.id}/resolve`, { method: 'POST' })).case); }, t('Marked as sorted.', '已标记为已解决。'));
+
+  const open = !!c && c.status !== 'resolved', p = c?.purchase;
+  const canWrite = loaded && (viewer !== 'creator' || open);
+  const trimmed = text.trim();
+
+  const send = () => {
+    if (busy) return;
+    if (mode === 'escalate') {
+      if (!c) return;
+      act('esc', async () => {
+        apply((await api<{ case: CaseData }>(`/me/purchase-help/${c.id}/escalate`, { body: { note: text } })).case);
+        setText(''); setMode('message');
+      }, t('The platform will look at it and write to you both.', '平台会查看并给你们双方回复。'));
+      return;
+    }
+    if (trimmed.length < 2) return;
+    const body = viewer === 'admin' ? { action: 'reply', note: text } : viewer === 'buyer' && !c ? { body: text, topic } : { body: text };
+    const path = viewer === 'creator' ? `/console/purchase-help/${c!.id}/reply` : url;
+    act('send', async () => { const r = await api<{ case: CaseData }>(path, { body }); setText(''); apply(r.case); });
+  };
+  const onKey = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    // Enter sends; Shift+Enter is a new line; Enter that confirms an input method's candidate (Chinese, Japanese…) does not send
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
+  };
+  const resolve = () => act('res', async () => { apply((await api<{ case: CaseData }>(`/me/purchase-help/${c!.id}/resolve`, { method: 'POST' })).case); }, t('Marked as sorted.', '已标记为已解决。'));
   const refund = async () => {
-    const p = c.purchase!;
+    if (!c || !p) return;
     const ok = await ask({
       title: viewer === 'creator' ? t('Refund {price} to {name}?', '确定向 {name} 退款 {price} 吗？', { price: usd(p.price_cents), name: c.buyer.name }) : t('Refund {price} to the buyer?', '确定向买家退款 {price} 吗？', { price: usd(p.price_cents) }),
       body: viewer === 'creator'
@@ -95,118 +141,94 @@ export function CaseThread({ c, viewer, onChange, escalateHours }: { c: CaseData
     if (!ok) return;
     act('refund', async () => {
       const r = await api<{ case: CaseData }>(viewer === 'creator' ? `/console/purchase-help/${c.id}/refund` : `/admin/cases/${c.id}`, { body: viewer === 'creator' ? { note: text } : { action: 'refund', note: text } });
-      setText(''); onChange(r.case);
+      setText(''); apply(r.case);
     }, t('Refunded.', '已退款。'));
   };
   const close = async () => {
-    if (!(await ask({ title: t('Close this case without a refund?', '确定关闭此事项且不退款吗？'), body: t('Both sides are emailed, with your note. The buyer can open it again by writing.', '双方都会收到邮件和你的备注。买家再次留言即可重新打开。'), confirm: t('Close case', '关闭事项') }))) return;
-    act('close', async () => { onChange((await api<{ case: CaseData }>(`/admin/cases/${c.id}`, { body: { action: 'close', note: text } })).case); setText(''); }, t('Closed.', '已关闭。'));
+    if (!c || !(await ask({ title: t('Close this case without a refund?', '确定关闭此事项且不退款吗？'), body: t('Both sides are emailed, with your note. The buyer can open it again by writing.', '双方都会收到邮件和你的备注。买家再次留言即可重新打开。'), confirm: t('Close case', '关闭事项') }))) return;
+    act('close', async () => { apply((await api<{ case: CaseData }>(`/admin/cases/${c.id}`, { body: { action: 'close', note: text } })).case); setText(''); }, t('Closed.', '已关闭。'));
   };
 
-  const open = c.status !== 'resolved', p = c.purchase;
-  const canWrite = viewer === 'buyer' || open || viewer === 'admin';
-  return (
-    <div className="ph-thread">
-      <div className="ph-head">
-        <span className="hc-small hc-mute">{topicLabel(c.topic)} · {t('Started {when}', '发起于 {when}', { when: dateTime(c.created_at) })}</span>
-        <span className="hc-spacer" />
-        <CaseStatusBadge c={c} />
-      </div>
-      {viewer === 'admin' && <p className="hc-small hc-mute">{t('Buyer', '买家')}: {c.buyer.name} · {c.buyer.email || '—'} — {t('Creator', '创作者')}: {c.creator.name} · {c.creator.email || '—'}{p ? ` — ${p.title}, ${usd(p.price_cents)}, ${p.status}` : ''}</p>}
-      <ol className="ph-msgs" ref={listRef} aria-live="polite">
-        {c.messages.map((m) => m.kind === 'message' ? (
-          <li key={m.id} className={mine(m.author) ? 'ph-msg mine' : 'ph-msg'}>
-            <div className="ph-meta hc-small"><b>{who(m.author)}</b> <span className="hc-mute">{dateTime(m.created_at)}</span></div>
-            <div className={m.author === 'platform' ? 'surface-sub ph-body platform' : 'surface-sub ph-body'}>{m.body}</div>
-          </li>
-        ) : (
-          <li key={m.id} className="ph-event hc-small hc-mute">
-            {event(m, who)} {m.body && <q>{m.body}</q>} <span>{dateTime(m.created_at)}</span>
-          </li>
-        ))}
-      </ol>
+  const other = viewer === 'buyer' ? (c?.creator.name ? t('{name} (creator)', '{name}（创作者）', { name: c.creator.name }) : t('The creator', '创作者'))
+    : viewer === 'creator' ? t('{name} (buyer)', '{name}（买家）', { name: c?.buyer.name || '—' })
+    : c ? `${c.buyer.name} · ${c.creator.name}` : '';
 
-      {c.status === 'escalated' && viewer !== 'admin' && <Notice tone="info">{t('The platform is reviewing this conversation and will write to you both, usually within 2 business days.', '平台正在查看此对话，通常会在 2 个工作日内给你们双方回复。')}</Notice>}
-      {p && p.status !== 'paid' && p.status !== 'dispute_won' && open && <Notice tone="info">{t('This purchase is no longer active ({status}).', '该订单已不再有效（{status}）。', { status: p.status })}</Notice>}
+  // the quiet line above the composer: what happens next
+  const hint = !c ? null
+    : c.status === 'escalated' && viewer !== 'admin' ? t('The platform is reviewing this conversation and will write to you both, usually within 2 business days.', '平台正在查看此对话，通常会在 2 个工作日内给你们双方回复。')
+    : viewer === 'buyer' && c.status === 'open' && !c.can_escalate && c.escalate_from ? t('If the creator has not answered by {when}, you can ask the platform to step in.', '如果创作者在 {when} 前仍未回复，你可以请平台介入。', { when: dateTime(c.escalate_from) })
+    : viewer === 'creator' && c.status === 'open' && escalateHours != null && !c.messages.some((m) => m.author === 'creator') ? t('Answer within {h} hours, or the buyer can ask the platform to step in.', '请在 {h} 小时内回复，否则买家可以请平台介入。', { h: escalateHours })
+    : !open && viewer === 'buyer' ? t('Write again to open the conversation again…', '再次留言即可重新打开对话…')
+    : null;
 
-      {canWrite && (
-        <div className="ph-compose">
-          <Textarea rows={3} maxLength={2000} value={text} onChange={(e) => setText(e.target.value)}
-            placeholder={viewer === 'buyer' ? (open ? t('Write to the creator…', '给创作者留言…') : t('Write again to open the conversation again…', '再次留言即可重新打开对话…')) : viewer === 'creator' ? t('Answer the buyer…', '回复买家…') : t('A note to both sides (sent with Reply, Refund or Close)…', '给双方的备注（随回复、退款或关闭一起发送）…')} />
-          <div className="hc-row wrapx ph-actions">
-            <Button variant="primary" size="sm" disabled={text.trim().length < 2 || busy === 'send'} onClick={send}>{viewer === 'admin' ? t('Reply to both', '回复双方') : t('Send', '发送')}</Button>
-            {viewer === 'creator' && open && p?.refundable && <Button size="sm" disabled={busy === 'refund'} onClick={refund}>{t('Refund this sale', '退款此订单')}</Button>}
-            {viewer === 'admin' && open && p?.refundable && <Button size="sm" variant="danger" disabled={busy === 'refund'} onClick={refund}>{t('Refund', '退款')}</Button>}
-            {viewer === 'admin' && open && <Button size="sm" disabled={busy === 'close'} onClick={close}>{t('Close without refund', '关闭且不退款')}</Button>}
-            {viewer === 'buyer' && open && <Button size="sm" variant="ghost" disabled={busy === 'res'} onClick={resolve}>{t('It is sorted', '已解决')}</Button>}
+  return createPortal(
+    <div className="modal" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} ref={box} className="ph-chat">
+        <header className="ph-chat-head">
+          <div className="ph-chat-title">
+            <b>{title}</b>
+            <span className="hc-small hc-mute">{other}{c ? ` · ${topicLabel(c.topic)}` : ''}{p ? ` · ${usd(p.price_cents)}` : ''}</span>
+            {viewer === 'admin' && c && <span className="hc-small hc-mute">{c.buyer.email || '—'} → {c.creator.email || '—'}{p ? ` · ${p.status}` : ''}</span>}
           </div>
+          {c && <CaseStatusBadge c={c} />}
+          <button type="button" className="hc-btn hc-btn--sm hc-btn--icon hc-btn--ghost" onClick={onClose} aria-label={t('Close', '关闭')}><Icon kind="x" /></button>
+        </header>
+
+        <div className="ph-chat-body" ref={list} aria-live="polite">
+          {c === undefined ? <p className="ph-empty hc-small hc-mute">{t('Loading the conversation…', '正在加载对话…')}</p>
+            : !c ? (
+              <div className="ph-empty">
+                <b>{t('Write to the creator', '给创作者留言')}</b>
+                <p className="hc-small hc-mute">{t('The creator sold you this and answers questions about it first. Your email address is not shown to them. If you cannot agree, you can then ask the platform to step in.', '这件商品由创作者出售，相关问题由创作者先行处理。你的邮箱地址不会展示给对方。如果无法达成一致，你之后可以请平台介入。')}</p>
+                <div className="ph-topics" role="group" aria-label={t('What is it about?', '是关于什么的？')}>
+                  {(['not_working', 'refund', 'other'] as Topic[]).map((k) => (
+                    <Chip key={k} active={topic === k} onClick={() => setTopic(k)}>{topicLabel(k)}</Chip>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <>
+                <p className="ph-event hc-small hc-mute">{t('Started {when}', '发起于 {when}', { when: dateTime(c.created_at) })}</p>
+                {c.messages.map((m) => m.kind === 'message' ? (
+                  <div key={m.id} className={mine(m.author) ? 'ph-msg mine' : 'ph-msg'}>
+                    <div className="ph-meta hc-small"><b>{who(m.author)}</b> <span className="hc-mute">{dateTime(m.created_at)}</span></div>
+                    <div className={m.author === 'platform' && !mine(m.author) ? 'surface-sub ph-bubble platform' : 'surface-sub ph-bubble'}>{m.body}</div>
+                  </div>
+                ) : (
+                  <p key={m.id} className="ph-event hc-small hc-mute">{eventText(m, who)}{m.body ? <> <q>{m.body}</q></> : null} · {dateTime(m.created_at)}</p>
+                ))}
+              </>
+            )}
         </div>
-      )}
 
-      {viewer === 'buyer' && c.status === 'open' && (c.can_escalate ? (
-        why === null ? (
-          <div className="hc-row wrapx ph-actions">
-            <span className="hc-small hc-mute">{t('Cannot agree with the creator?', '与创作者无法达成一致？')}</span>
-            <Button size="sm" onClick={() => setWhy('')}>{t('Ask the platform to step in', '请平台介入')}</Button>
-          </div>
-        ) : (
-          <div className="ph-compose surface-sub ph-escalate">
-            <b>{t('Ask the platform to step in', '请平台介入')}</b>
-            <p className="hc-small hc-mute">{t('A person reads the whole conversation and can refund the purchase from the creator\'s account, even outside the refund policy. Say what you would like to happen.', '会有专人查看完整对话，即使超出退款政策，也可以从创作者账户为你退款。请说明你希望的处理方式。')}</p>
-            <Textarea rows={2} maxLength={1000} value={why} onChange={(e) => setWhy(e.target.value)} placeholder={t('What went wrong, and what you would like', '出了什么问题，你希望怎样处理')} />
-            <div className="hc-row wrapx ph-actions">
-              <Button variant="primary" size="sm" disabled={busy === 'esc'} onClick={escalate}>{t('Send to the platform', '提交给平台')}</Button>
-              <Button size="sm" variant="ghost" onClick={() => setWhy(null)}>{t('Cancel', '取消')}</Button>
+        <footer className="ph-chat-foot">
+          {hint && <p className="ph-hint hc-small hc-mute">{hint}</p>}
+          {c && (open || viewer === 'buyer') && (
+            <div className="ph-tools">
+              {viewer === 'buyer' && c.status === 'open' && c.can_escalate && (mode === 'escalate'
+                ? <Button size="sm" variant="ghost" onClick={() => setMode('message')}>{t('Cancel', '取消')}</Button>
+                : <Button size="sm" onClick={() => { setMode('escalate'); input.current?.focus(); }}><Icon kind="flag" />{t('Ask the platform to step in', '请平台介入')}</Button>)}
+              {viewer === 'buyer' && open && mode === 'message' && <Button size="sm" variant="ghost" disabled={busy === 'res'} onClick={resolve}><Icon kind="check" />{t('It is sorted', '已解决')}</Button>}
+              {viewer === 'creator' && open && p?.refundable && <Button size="sm" disabled={busy === 'refund'} onClick={refund}>{t('Refund this sale', '退款此订单')}</Button>}
+              {viewer === 'admin' && open && p?.refundable && <Button size="sm" variant="danger" disabled={busy === 'refund'} onClick={refund}>{t('Refund', '退款')}</Button>}
+              {viewer === 'admin' && open && <Button size="sm" disabled={busy === 'close'} onClick={close}>{t('Close without refund', '关闭且不退款')}</Button>}
             </div>
-          </div>
-        )
-      ) : c.escalate_from ? (
-        <p className="hc-small hc-mute">{t('If the creator has not answered by {when}, you can ask the platform to step in.', '如果创作者在 {when} 前仍未回复，你可以请平台介入。', { when: dateTime(c.escalate_from) })}</p>
-      ) : null)}
-      {viewer === 'creator' && open && c.last_from === 'buyer' && escalateHours != null && c.status === 'open' && !c.messages.some((m) => m.author === 'creator') && (
-        <p className="hc-small hc-mute">{t('Answer within {h} hours, or the buyer can ask the platform to step in.', '请在 {h} 小时内回复，否则买家可以请平台介入。', { h: escalateHours })}</p>
-      )}
-    </div>
-  );
-}
-
-/** The buyer's side in the purchase dialog: the conversation, or a short form to start one. */
-export function PurchaseHelp({ purchaseId, existing, creatorName, onChanged }: { purchaseId: string; existing: boolean; creatorName?: string; onChanged?: () => void }) {
-  const { busy, act } = useAct();
-  const [c, setC] = useState<CaseData | null | undefined>(existing ? undefined : null);
-  const [openForm, setOpenForm] = useState(false);
-  const [topic, setTopic] = useState<'not_working' | 'refund' | 'other'>('not_working');
-  const [text, setText] = useState('');
-  useEffect(() => {
-    if (!existing) return;
-    let live = true;
-    api<{ case: CaseData | null }>(`/me/purchases/${purchaseId}/help`).then((r) => live && setC(r.case), () => live && setC(null));
-    return () => { live = false; };
-  }, [purchaseId, existing]);
-  if (c === undefined) {
-    return <p className="hc-small hc-mute">{t('Loading the conversation…', '正在加载对话…')}</p>;
-  }
-  if (c) return <CaseThread c={c} viewer="buyer" onChange={(x) => { setC(x); onChanged?.(); }} />;
-  if (!openForm) return (
-    <div className="hc-row wrapx ph-actions">
-      <span className="hc-small hc-mute">{t('A problem with this purchase?', '这笔购买有问题？')}</span>
-      <Button size="sm" onClick={() => setOpenForm(true)}>{t('Contact the creator', '联系创作者')}</Button>
-    </div>
-  );
-  const start = () => act('start', async () => {
-    const r = await api<{ case: CaseData }>(`/me/purchases/${purchaseId}/help`, { body: { topic, body: text } });
-    setC(r.case); setText(''); onChanged?.();
-  }, t('Sent to the creator. You will get an email when they answer.', '已发送给创作者。对方回复时你会收到邮件。'));
-  return (
-    <div className="ph-compose">
-      <b>{creatorName ? t('Write to {name}', '给 {name} 留言', { name: creatorName }) : t('Write to the creator', '给创作者留言')}</b>
-      <p className="hc-small hc-mute">{t('The creator sold you this and answers questions about it first. Your email address is not shown to them. If you cannot agree, you can then ask the platform to step in.', '这件商品由创作者出售，相关问题由创作者先行处理。你的邮箱地址不会展示给对方。如果无法达成一致，你之后可以请平台介入。')}</p>
-      <Segmented label={t('What is it about?', '是关于什么的？')} value={topic} onChange={setTopic} wrap options={[['not_working', topicLabel('not_working')], ['refund', topicLabel('refund')], ['other', topicLabel('other')]]} />
-      <Textarea rows={4} maxLength={2000} value={text} onChange={(e) => setText(e.target.value)} placeholder={t('What happened? Your device and browser help if something does not work.', '发生了什么？如果无法正常使用，请写上你的设备和浏览器。')} />
-      <div className="hc-row wrapx ph-actions">
-        <Button variant="primary" size="sm" disabled={text.trim().length < 2 || busy === 'start'} onClick={start}>{t('Send', '发送')}</Button>
-        <Button size="sm" variant="ghost" onClick={() => setOpenForm(false)}>{t('Cancel', '取消')}</Button>
+          )}
+          {canWrite && (
+            <div className={mode === 'escalate' ? 'ph-composer surface-sub escalate' : 'ph-composer surface-sub'}>
+              {mode === 'escalate' && <span className="ph-to hc-small">{t('To the platform', '发给平台')}</span>}
+              <textarea ref={input} rows={1} maxLength={mode === 'escalate' ? 1000 : 2000} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={onKey}
+                aria-label={t('Message', '消息')}
+                placeholder={mode === 'escalate' ? t('What went wrong, and what you would like', '出了什么问题，你希望怎样处理')
+                  : viewer === 'buyer' ? t('Write to the creator…', '给创作者留言…') : viewer === 'creator' ? t('Answer the buyer…', '回复买家…') : t('A note to both sides (sent with Reply, Refund or Close)…', '给双方的备注（随回复、退款或关闭一起发送）…')} />
+              <button type="button" className="hc-btn hc-btn--sm hc-btn--icon hc-btn--primary ph-send" onClick={send}
+                disabled={!!busy || (mode !== 'escalate' && trimmed.length < 2)} aria-label={mode === 'escalate' ? t('Send to the platform', '提交给平台') : viewer === 'admin' ? t('Reply to both', '回复双方') : t('Send', '发送')}><Icon kind="send" /></button>
+            </div>
+          )}
+          {canWrite && <p className="ph-keys hc-small hc-mute">{t('Enter to send · Shift+Enter for a new line', 'Enter 发送 · Shift+Enter 换行')}</p>}
+        </footer>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

@@ -5680,5 +5680,11 @@
   "This case is already closed.": "此事項已關閉。",
   "The purchase is gone.": "該訂單已不存在。",
   "Build skills are non-refundable on the site. If a refund is required, refund the payment in the Stripe Dashboard: access follows it. Then close the case.": "建構技能在本站不可退款。如必須退款，請在 Stripe 後台退款：存取權限會隨之調整。然後關閉此事項。",
-  "action must be \"reply\", \"refund\" or \"close\".": "action 必須是 \"reply\"、\"refund\" 或 \"close\"。"
+  "action must be \"reply\", \"refund\" or \"close\".": "action 必須是 \"reply\"、\"refund\" 或 \"close\"。",
+  "Your purchase": "你的購買",
+  "Your conversation with the creator": "你與創作者的對話",
+  "Open conversation · new reply": "開啟對話 · 有新回覆",
+  "Open conversation": "開啟對話",
+  "The creator": "創作者",
+  "To the platform": "發給平台"
 }

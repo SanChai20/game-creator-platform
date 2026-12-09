@@ -5,7 +5,7 @@ import { Fail, Link, date, price, query, t, useData } from '../lib';
 import { Badge, Button, EmptyState, Icon, ListPager, Modal, Segmented, StatusBadge, keyStyle } from '../ui';
 import { Sk, Skeleton, SkT } from '../ui/skeleton';
 import { RefundBox, TIMELINE, policyLine, type RefundState } from '../refund-ui';
-import { PurchaseHelp } from '../purchase-help-ui';
+import { ChatDialog } from '../purchase-help-ui';
 
 const PER = 20;
 
@@ -57,7 +57,9 @@ export function Purchases() {
   const [page, setPage] = useState(1);
   const [statusF, setStatusF] = useState<'all' | 'paid' | 'refunded'>('all');
   // an email about a purchase conversation links here with ?case=<purchase id>: that purchase opens
-  const [selId, setSelId] = useState<string | null>(() => query().get('case'));
+  const [selId, setSelId] = useState<string | null>(null);
+  // the conversation with the creator about one purchase: an email about it links here with ?case=<purchase id>
+  const [chat, setChat] = useState<{ id: string; title: string } | null>(() => { const id = query().get('case'); return id ? { id, title: '' } : null; });
   const { data, error, loading, reload } = useData<Data>(`/me/purchases?page=${page}&per_page=${PER}`);
   useEffect(() => { if (data && page > data.pages) setPage(data.pages); }, [data, page]);
   if (error && !data) return <div className="pl-hero"><Fail error={error} retry={reload} /></div>;
@@ -106,6 +108,10 @@ export function Purchases() {
           {!rows.length && <p className="hc-mute">{t('No transactions match this filter.', '没有符合该筛选条件的交易。')}</p>}
           <ListPager flush page={page} total={d.total} perPage={d.per_page || PER} onPage={(p) => { setPage(p); setSelId(null); scrollTo({ top: 0 }); }} />
 
+          {chat && (
+            <ChatDialog viewer="buyer" purchaseId={chat.id} title={chat.title || d.purchases.find((x) => x.id === chat.id)?.title || t('Your purchase', '你的购买')}
+              onClose={() => { setChat(null); void reload(); }} onChanged={() => void reload()} />
+          )}
           {sel && (
             <Modal title={<span className="pl-dialog-title">{sel.title}</span>} onClose={() => setSelId(null)}>
               <div className="hc-col" style={{ gap: 20 }}>
@@ -120,7 +126,14 @@ export function Purchases() {
                 {sel.item === 'skill' ? <span className="hc-small">{t('Non-refundable', '不可退款')}</span>
                   : sel.status === 'refunded' ? (sel.refunded_at && Date.now() - sel.refunded_at < 14 * 86400000 ? <span className="hc-small">{TIMELINE()}</span> : null)
                   : sel.refund ? <RefundBox st={sel.refund} title={sel.title} onDone={reload} compact /> : null}
-                {!sel.gifted_by && <PurchaseHelp key={sel.id} purchaseId={sel.id} existing={!!sel.help} onChanged={reload} />}
+                {!sel.gifted_by && (
+                  <div className="hc-row wrapx" style={{ gap: 8 }}>
+                    <span className="hc-small hc-mute" style={{ flex: 1 }}>{sel.help ? t('Your conversation with the creator', '你与创作者的对话') : t('A problem with this purchase?', '这笔购买有问题？')}</span>
+                    <Button size="sm" onClick={() => { setChat({ id: sel.id, title: sel.title }); setSelId(null); }}>
+                      <Icon kind="send" />{sel.help ? (sel.help.status !== 'resolved' && sel.help.last_from !== 'buyer' ? t('Open conversation · new reply', '打开对话 · 有新回复') : t('Open conversation', '打开对话')) : t('Contact the creator', '联系创作者')}
+                    </Button>
+                  </div>
+                )}
                 <div><Link to={sel.item === 'skill' ? `/creator-store/${sel.slug}` : `/g/${sel.slug}`} className="hc-link" onClick={() => setSelId(null)}>
                   {sel.item === 'skill' ? t('Open build skill', '打开构建技能') : t('Open game page', '前往游戏详情')}
                 </Link></div>
