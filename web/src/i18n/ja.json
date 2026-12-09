@@ -5568,5 +5568,6 @@
   "Your selling account was set up in the other Stripe mode (test or live), so it cannot be used now. Choose Change country to set up a new one.": "販売アカウントは Stripe の別のモード（テストまたは本番）で設定されたため、現在は使用できません。「国/地域を変更」を選んで新しく設定してください。",
   "Take this game back from {buyer}? Nothing was paid, so nothing is refunded.": "{buyer} からこのゲームを取り消しますか？支払いはないため、返金はありません。",
   "Taken back.": "取り消しました。",
-  "When a buyer disputes a payment with their bank, the dispute and Stripe’s dispute fee are handled on the creator’s Stripe account. If the creator loses the dispute, {op} gives back its fee for that sale.": "購入者が銀行を通じて支払いに異議を申し立てた場合、その異議と Stripe の異議手数料はクリエイターの Stripe アカウントで処理されます。クリエイターが異議で負けた場合、{op} はその販売の手数料を返金します。"
+  "When a buyer disputes a payment with their bank, the dispute and Stripe’s dispute fee are handled on the creator’s Stripe account. If the creator loses the dispute, {op} gives back its fee for that sale.": "購入者が銀行を通じて支払いに異議を申し立てた場合、その異議と Stripe の異議手数料はクリエイターの Stripe アカウントで処理されます。クリエイターが異議で負けた場合、{op} はその販売の手数料を返金します。",
+  "Duplicate, refunded": "重複支払い・返金済み"
 }
