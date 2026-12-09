@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react';
 import { ago, api, date, Fail, Link, num, price, t, usd, useAct, useApp, useData, count } from '../lib';
 import { ConsoleJams, ConsoleJamsSkeleton } from '../jam-ui';
-import { Badge, Button, CheckRow, Icon, ListPager, Notice, Segmented, Select, Stat, StatusBadge, keyStyle } from '../ui';
+import { Badge, Button, Icon, ListPager, Notice, Segmented, Select, Stat, StatusBadge, keyStyle } from '../ui';
 import { Skeleton, Sk, SkBtn, SkT } from '../ui/skeleton';
 import { ConnectChoice } from './Creators';
 
@@ -210,14 +210,12 @@ export function Console() {
       {/* Secondary 2-column workspace panels */}
       <div className="ap-split even">
         <div className="hc-col" style={{ gap: 16 }}>
-          {projects.length > 0 && <PublishReadinessCard projects={projects} />}
+          <ConsoleConnectPanel />
           <ConsoleJams />
           <CreatorStoreCard shared={stats.skills_shared} />
         </div>
 
         <div className="hc-col" style={{ gap: 16 }}>
-          <ConsoleConnectPanel />
-
           <section className="ap-panel">
             <header>
               <h3>{AGENTS()}</h3>
@@ -295,89 +293,6 @@ export function Console() {
 
 const AGENTS = () => t('Connected agents', '已连接的智能体');
 
-function PublishReadinessCard({ projects }: { projects: any[] }) {
-  const target = projects.find((p) => p.preview_check && !p.preview_check.ok)
-    || projects.find((p) => p.status === 'draft' || (p.preview_version && p.preview_version !== p.live_version))
-    || projects[0];
-  if (!target) return null;
-  const pc = target.preview_check as { version: number; status: string; stage: string | null; ok: boolean; pending: boolean; summary: string | null } | null | undefined;
-  const hasCandidate = !!target.preview_version && (!target.live_version || target.preview_version !== target.live_version || !!pc);
-  const candOk = pc ? pc.ok : (!!target.live_version && !target.preview_version);
-  const candTitle = pc
-    ? (pc.ok
-      ? t('Candidate v{v} verified', '候选版本 v{v} 验证通过', { v: pc.version })
-      : pc.pending
-        ? t('Candidate v{v} verifying', '候选版本 v{v} 验证中', { v: pc.version })
-        : t('Candidate v{v} failed verification', '候选版本 v{v} 验证失败', { v: pc.version }))
-    : target.preview_version
-      ? t('Candidate v{v} deployed', '候选版本 v{v} 已部署', { v: target.preview_version })
-      : target.live_version
-        ? t('Browser build deployed', '已部署可预览版本')
-        : t('Browser build deployed', '已部署可预览版本');
-  const candDetail = pc
-    ? (pc.ok
-      ? t('Candidate v{v} passed verification checks', '候选版本 v{v} 已通过验证检查', { v: pc.version })
-      : pc.pending
-        ? (pc.summary || t('Running automated browser checks', '正在运行自动化浏览器验证'))
-        : (pc.summary || t('Verification failed; inspect the report before publishing', '验证失败，发布前请先查看验证报告')))
-    : target.preview_version
-      ? t('Preview v{v} uploaded; check verification status in project', '预览版本 v{v} 已上传，请在项目中查看验证状态', { v: target.preview_version })
-      : target.live_version
-        ? t('Live version v{v} verified', '线上版本 v{v} 已通过验证', { v: target.live_version })
-        : t('Deploy a preview build from your agent', '通过智能体部署预览版本');
-  const steps = [
-    { ok: !!target.cover, title: t('Cover artwork', '封面图'), detail: target.cover ? t('16:9 cover image attached', '已配置 16:9 封面图') : t('Add a 16:9 cover in project settings', '请在项目设置中添加 16:9 封面') },
-    { ok: candOk, title: candTitle, detail: candDetail, reportTo: hasCandidate ? `/console/p/${target.id}#versions` : undefined },
-    { ok: target.status === 'live' && !!target.live_version, title: t('Published to Play store', '已上架至游玩站'), detail: target.live_version ? t('Live at v{v}', '线上当前版本 v{v}', { v: target.live_version }) : t('Promote preview when checks pass', '验证通过后即可发布上线') },
-  ];
-  const doneCount = steps.filter((s) => s.ok).length;
-  return (
-    <section className="ap-panel">
-      <header>
-        <h3>{t('Publish readiness', '发布就绪度')}</h3>
-        <span className="hc-spacer" />
-        <Badge tone={doneCount === steps.length ? 'good' : pc && !pc.ok && !pc.pending ? 'bad' : 'warn'}>{doneCount} / {steps.length}</Badge>
-      </header>
-      <div className="hc-row wrap" style={{ justifyContent: 'space-between' }}>
-        <b style={{ overflowWrap: 'anywhere' }}>{target.title}</b>
-        <span className="hc-row wrap" style={{ gap: 6 }}>
-          {target.live_version && <Badge tone="good">{t('Live v{v}', '线上 v{v}', { v: target.live_version })}</Badge>}
-          {pc && target.preview_version && target.preview_version !== target.live_version && (
-            <Badge tone={pc.ok ? 'good' : pc.pending ? 'warn' : 'bad'}>
-              {pc.ok
-                ? t('Candidate v{v} verified', '候选 v{v} 通过', { v: pc.version })
-                : pc.pending
-                  ? t('Candidate v{v} verifying', '候选 v{v} 验证中', { v: pc.version })
-                  : t('Candidate v{v} failed', '候选 v{v} 失败', { v: pc.version })}
-            </Badge>
-          )}
-          <StatusBadge status={target.status} />
-        </span>
-      </div>
-      <div className="ap-steps">
-        {steps.map((s) => (
-          <div key={s.title} className={s.ok ? 'done' : 'todo'}>
-            <i>{s.ok ? <Icon kind="check" /> : '!'}</i>
-            <span>
-              <b style={{ display: 'block' }}>{s.title}</b>
-              <small className="hc-mute">{s.detail}</small>
-              {s.reportTo && (
-                <div style={{ marginTop: 4 }}>
-                  <Link to={s.reportTo} className="hc-link hc-small">{t('View verification report', '查看验证报告')} →</Link>
-                </div>
-              )}
-            </span>
-          </div>
-        ))}
-      </div>
-      <div className="hc-row wrap">
-        <Button size="sm" variant="primary" to={`/console/p/${target.id}`}>{t('Open project', '打开项目')} →</Button>
-        {hasCandidate && <Button size="sm" variant="ghost" to={`/console/p/${target.id}#versions`}>{t('Verification report', '验证报告')}</Button>}
-      </div>
-    </section>
-  );
-}
-
 function CreatorStoreCard({ shared }: { shared: number }) {
   return (
     <section className="ap-panel">
@@ -414,11 +329,11 @@ export const ConsoleSkeleton = ({ nag, name }: { nag?: boolean; name?: string })
     </section>
     <div className="ap-split even">
       <div className="hc-col" style={{ gap: 16 }}>
+        <ConsoleConnectPanel pending />
         <ConsoleJamsSkeleton />
         <CreatorStoreCard shared={0} />
       </div>
       <div className="hc-col" style={{ gap: 16 }}>
-        <ConsoleConnectPanel pending />
         <section className="ap-panel"><header><h3>{AGENTS()}</h3></header><ConsoleAgentRowsSkeleton /></section>
       </div>
     </div>
