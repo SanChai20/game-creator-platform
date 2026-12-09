@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ago, api, bytes, date, dateTime, Fail, Link, num, playTime, query, series, t, tr, usd, useAct, useApp, useData, count } from '../lib';
 import { Badge, Bars, Button, ChartBlock, CheckRow, Help, Modal, Notice, Input, ListPager, SearchInput, Segmented, Stat, StatusBadge, Switch, RowMenu, Select, Table, keyStyle, useClientPage } from '../ui';
-import { CaseStatusBadge, CaseThread, topicLabel, type CaseData } from '../purchase-help-ui';
+import { CaseStatusBadge, ChatDialog, topicLabel } from '../purchase-help-ui';
 import { Sk, Skeleton, SkBars, SkLines, SkT, SkTable, SkText } from '../ui/skeleton';
 import { siteUrl } from '../site';
 
@@ -569,14 +569,7 @@ function MoneyCases({ bump }: { bump: () => void }) {
   const [page, setPage] = useState(1);
   const [all, setAll] = useState(false);
   const [openId, setOpenId] = useState<string | null>(() => query().get('case'));
-  const [cur, setCur] = useState<CaseData | null>(null);
   const { data, error, loading, reload } = useData<any>(`/admin/money/cases?page=${page}&per_page=${ADMIN_PAGE_SIZE}${all ? '&all=1' : ''}`);
-  useEffect(() => {
-    if (!openId) { setCur(null); return; }
-    let live = true;
-    api<{ case: CaseData }>(`/admin/cases/${encodeURIComponent(openId)}`).then((r) => live && setCur(r.case), () => live && setOpenId(null));
-    return () => { live = false; };
-  }, [openId]);
   return (
     <section className="ap-sec">
       <header>
@@ -603,10 +596,9 @@ function MoneyCases({ bump }: { bump: () => void }) {
             <ListPager flush page={page} total={data.total} perPage={data.per_page || ADMIN_PAGE_SIZE} onPage={setPage} />
           </>
         ) : <div className="ap-panel"><p className="hc-mute">{t('No cases.', '暂无事项。')}</p></div>}
-      {openId && cur && (
-        <Modal wide title={cur.purchase?.title || t('Case', '事项')} onClose={() => { setOpenId(null); void reload(); }}>
-          <CaseThread c={cur} viewer="admin" onChange={(x) => { setCur(x); void reload(); if (x.resolution === 'refunded') bump(); }} />
-        </Modal>
+      {openId && (
+        <ChatDialog viewer="admin" caseId={openId} title={data?.cases?.find((x: any) => x.id === openId)?.title || t('Case', '事项')}
+          onClose={() => { setOpenId(null); void reload(); }} onChanged={(x) => { void reload(); if (x?.resolution === 'refunded') bump(); }} />
       )}
     </section>
   );

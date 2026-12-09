@@ -5659,5 +5659,11 @@
   "This case is already closed.": "이 건은 이미 종료되었습니다.",
   "The purchase is gone.": "구매 내역이 없습니다.",
   "Build skills are non-refundable on the site. If a refund is required, refund the payment in the Stripe Dashboard: access follows it. Then close the case.": "빌드 스킬은 사이트에서 환불할 수 없습니다. 환불이 필요하면 Stripe 대시보드에서 환불하세요. 접근 권한도 함께 조정됩니다. 그런 다음 건을 종료하세요.",
-  "action must be \"reply\", \"refund\" or \"close\".": "action은 \"reply\", \"refund\", \"close\" 중 하나여야 합니다."
+  "action must be \"reply\", \"refund\" or \"close\".": "action은 \"reply\", \"refund\", \"close\" 중 하나여야 합니다.",
+  "Your purchase": "구매",
+  "Your conversation with the creator": "크리에이터와의 대화",
+  "Open conversation · new reply": "대화 열기 · 새 답변",
+  "Open conversation": "대화 열기",
+  "The creator": "크리에이터",
+  "To the platform": "플랫폼에게"
 }

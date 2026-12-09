@@ -5659,5 +5659,11 @@
   "This case is already closed.": "この案件はすでに終了しています。",
   "The purchase is gone.": "この購入は存在しません。",
   "Build skills are non-refundable on the site. If a refund is required, refund the payment in the Stripe Dashboard: access follows it. Then close the case.": "ビルドスキルはサイト上では返金できません。返金が必要な場合は Stripe ダッシュボードで返金してください。アクセス権もそれに従います。その後、案件を終了してください。",
-  "action must be \"reply\", \"refund\" or \"close\".": "action は \"reply\"、\"refund\"、\"close\" のいずれかにしてください。"
+  "action must be \"reply\", \"refund\" or \"close\".": "action は \"reply\"、\"refund\"、\"close\" のいずれかにしてください。",
+  "Your purchase": "購入",
+  "Your conversation with the creator": "クリエイターとの会話",
+  "Open conversation · new reply": "会話を開く · 新しい返信",
+  "Open conversation": "会話を開く",
+  "The creator": "クリエイター",
+  "To the platform": "プラットフォームへ"
 }
