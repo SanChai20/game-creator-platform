@@ -41,6 +41,7 @@ export interface Env {
   ADMIN_CLAIM_TOKEN?: string;
   STRIPE_SECRET_KEY?: string;
   STRIPE_WEBHOOK_SECRET?: string;
+  STRIPE_CONNECT_WEBHOOK_SECRET?: string;   // signing secret of the endpoint for creators' connected accounts (their direct sales, snapshot)
   STRIPE_ACCOUNTS_WEBHOOK_SECRET?: string;  // signing secret of the event destination for creators' Accounts v2 events (thin)
   TEST_MAIL_TOKEN?: string;         // secret, optional: lets the live test scripts read their own sign-up links and codes for @example.com addresses (src/mail.ts testMailbox)
   DEV_MAIL?: string;                // "1" only in wrangler dev: emails are kept in memory for the tests (GET /api/dev/mail) instead of sent
@@ -55,8 +56,8 @@ export interface User {
   creator: number; creator_since: number | null;
   // creator is 1 only while the license is valid (src/license.ts); creator_licensed is the stored flag, set once granted
   creator_plan: string | null; creator_until: number | null; creator_licensed?: number;
-  stripe_account: string | null; stripe_payouts_enabled: number;
-  payout_country: string | null; created_at: number;
+  stripe_account: string | null; stripe_charges_enabled: number;   // the creator's selling account (Stripe Connect), and whether it can take payments
+  stripe_country: string | null; created_at: number;
   lang?: string | null; theme?: string | null;   // preferences that follow the account (migrations/0079_account_prefs.sql)
   totp_enabled_at: number | null;               // two-factor sign-in on since then (src/two-factor.ts); null while off
 }

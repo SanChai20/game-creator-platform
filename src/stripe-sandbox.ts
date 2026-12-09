@@ -6,12 +6,11 @@
 //
 // Once the Worker runs on a live key, what the sandbox wrote is worthless and partly dangerous:
 // - orders paid with test cards (Checkout Session ids start with cs_test_): the buyer got a game, build skill or license
-//   for nothing, and the creator a credit that automatic payouts would pay out in real money;
-// - creator payout accounts created in the sandbox (acct_… ids do not say their mode, so each one is looked up with the
-//   live key: Stripe answers 404 for a sandbox account), and the sandbox withdrawals made to them.
+//   for nothing, and the sale counts in the creator's figures;
+// - creator selling accounts created in the sandbox (acct_… ids do not say their mode, so each one is looked up with the
+//   live key: Stripe answers 404 for a sandbox account).
 // An admin previews and clears these once (Admin, Overview). Each row is copied to stripe_sandbox_archive before it goes,
-// the ledger rows that belong to it go with it (so balances come out as if the sandbox never happened), and a creator whose
-// payout account was a sandbox one sets up a live one from Earnings. Rows written in live mode are never touched: live
+// and a creator whose selling account was a sandbox one sets up a live one from Sales. Rows written in live mode are never touched: live
 // Checkout Sessions are cs_live_, and live accounts are found by the lookup.
 import { AppError, type Env } from './env';
 import { syncLicense } from './license';
@@ -43,7 +42,7 @@ export const stripeAccountMissing = (env: Env): AccountLookup => async (id) => {
   if (r.status === 404) return true;
   if (r.ok) return false;
   const j = await r.json<any>().catch(() => ({}));
-  throw new AppError(502, `Stripe: ${j?.error?.message || `HTTP ${r.status}`} (looking up payout account ${id})`, 'stripe_unknown');
+  throw new AppError(502, `Stripe: ${j?.error?.message || `HTTP ${r.status}`} (looking up selling account ${id})`, 'stripe_unknown');
 };
 
 const TEST_REF = "provider = 'stripe' AND provider_ref LIKE 'cs\\_test\\_%' ESCAPE '\\'";
@@ -57,7 +56,6 @@ interface Found {
   orders: (Order & { table: 'purchases' | 'skill_purchases'; counter: string })[];
   licenses: { id: string; user_id: string; amount_cents: number }[];
   accounts: { id: string; stripe_account: string }[];
-  withdrawals: { id: string; user_id: string; amount_cents: number; status: string }[];
 }
 
 async function find(env: Env, lookup: AccountLookup): Promise<Found> {
@@ -70,18 +68,7 @@ async function find(env: Env, lookup: AccountLookup): Promise<Found> {
   const linked = (await env.DB.prepare('SELECT id, stripe_account FROM users WHERE stripe_account IS NOT NULL ORDER BY id').all<{ id: string; stripe_account: string }>()).results;
   const accounts: Found['accounts'] = [];
   for (const u of linked) if (await lookup(u.stripe_account)) accounts.push(u);
-  const withdrawals: Found['withdrawals'] = [];
-  for (const u of accounts) {
-    const rows = await env.DB.prepare("SELECT id, user_id, amount_cents, status FROM withdrawals WHERE user_id = ? AND method = 'stripe'").bind(u.id).all<Found['withdrawals'][number]>();
-    withdrawals.push(...rows.results);
-  }
-  return { orders, licenses, accounts, withdrawals };
-}
-
-async function ledgerFor(env: Env, refs: string[]): Promise<{ n: number; cents: number }> {
-  if (!refs.length) return { n: 0, cents: 0 };
-  const r = await env.DB.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(amount_cents), 0) AS cents FROM ledger WHERE ref IN (SELECT value FROM json_each(?))').bind(JSON.stringify(refs)).first<{ n: number; cents: number }>();
-  return { n: r?.n || 0, cents: r?.cents || 0 };
+  return { orders, licenses, accounts };
 }
 
 export interface SandboxSummary {
@@ -89,9 +76,7 @@ export interface SandboxSummary {
   /** false while the key is not a live one: nothing can be told apart or cleared yet */
   ready: boolean;
   games: number; skills: number; licenses: number; license_users: number;
-  accounts: number; withdrawals: number;
-  /** ledger rows that go with them, and their sum: what creators' balances change by (negative: balances go down) */
-  ledger_rows: number; balance_change_cents: number;
+  accounts: number;
 }
 
 function guard(env: Env) {
@@ -102,16 +87,14 @@ function guard(env: Env) {
 /** What clearing would take out. Read-only. */
 export async function sandboxSummary(env: Env, lookup: AccountLookup = stripeAccountMissing(env)): Promise<SandboxSummary> {
   const mode = keyMode(env);
-  const empty = { games: 0, skills: 0, licenses: 0, license_users: 0, accounts: 0, withdrawals: 0, ledger_rows: 0, balance_change_cents: 0 };
+  const empty = { games: 0, skills: 0, licenses: 0, license_users: 0, accounts: 0 };
   if (mode !== 'live') return { mode, ready: false, ...empty };
   const f = await find(env, lookup);
-  const l = await ledgerFor(env, [...f.orders.map((o) => o.id), ...f.withdrawals.map((w) => w.id)]);
   return {
     mode, ready: true,
     games: f.orders.filter((o) => o.table === 'purchases').length, skills: f.orders.filter((o) => o.table === 'skill_purchases').length,
     licenses: f.licenses.length, license_users: new Set(f.licenses.map((x) => x.user_id)).size,
-    accounts: f.accounts.length, withdrawals: f.withdrawals.length,
-    ledger_rows: l.n, balance_change_cents: -l.cents,
+    accounts: f.accounts.length,
   };
 }
 
@@ -126,16 +109,13 @@ export async function clearSandbox(env: Env, opts: { licenses: boolean }, lookup
   const keep = (source: string, rows: Record<string, unknown>[]) => rows.map((r) =>
     db.prepare('INSERT INTO stripe_sandbox_archive (source, row_id, row, cleared_at) VALUES (?, ?, ?, ?)').bind(source, String(r.id ?? ''), JSON.stringify(r), t));
 
-  // Orders paid with test cards: the order, the ledger rows it made (sale, refund, dispute, fees, reversals), any refund
-  // request, and the game's sales counter it added to.
+  // Orders paid with test cards: the order, any refund request, and the game's sales counter it added to.
   for (const o of f.orders) {
     const row = await db.prepare(`SELECT * FROM ${o.table} WHERE id = ?`).bind(o.id).first<Record<string, unknown>>();
     if (!row) continue;
-    const ledger = (await db.prepare('SELECT * FROM ledger WHERE ref = ?').bind(o.id).all<Record<string, unknown>>()).results;
     const requests = o.table === 'purchases' ? (await db.prepare('SELECT * FROM refund_requests WHERE purchase_id = ?').bind(o.id).all<Record<string, unknown>>()).results : [];
     await db.batch([
-      ...keep(o.table, [row]), ...keep('ledger', ledger), ...keep('refund_requests', requests),
-      db.prepare('DELETE FROM ledger WHERE ref = ?').bind(o.id),
+      ...keep(o.table, [row]), ...keep('refund_requests', requests),
       ...(o.table === 'purchases' ? [db.prepare('DELETE FROM refund_requests WHERE purchase_id = ?').bind(o.id)] : []),
       db.prepare(`DELETE FROM ${o.table} WHERE id = ?`).bind(o.id),
       ...(o.duplicate ? [] : [db.prepare(`UPDATE projects SET ${o.counter} = MAX(0, ${o.counter} - 1) WHERE id = ?`).bind(o.project_id)]),
@@ -149,20 +129,12 @@ export async function clearSandbox(env: Env, opts: { licenses: boolean }, lookup
     for (const u of new Set(f.licenses.map((x) => x.user_id))) await syncLicense(env, u);
   }
 
-  // Sandbox payout accounts: their withdrawals (Transfers that moved only test money) and the ledger rows those made go,
-  // so the money they took off a balance comes back; then the account is unlinked and the creator sets up a live one.
+  // Sandbox selling accounts are unlinked, and the creator sets up a live one.
   for (const u of f.accounts) {
-    const ws = f.withdrawals.filter((w) => w.user_id === u.id).map((w) => w.id);
-    const wrows = ws.length ? (await db.prepare('SELECT * FROM withdrawals WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(ws)).all<Record<string, unknown>>()).results : [];
-    const ledger = ws.length ? (await db.prepare('SELECT * FROM ledger WHERE ref IN (SELECT value FROM json_each(?))').bind(JSON.stringify(ws)).all<Record<string, unknown>>()).results : [];
-    const acct = await db.prepare('SELECT id, stripe_account, payout_country, stripe_payouts_enabled FROM users WHERE id = ?').bind(u.id).first<Record<string, unknown>>();
+    const acct = await db.prepare('SELECT id, stripe_account, stripe_country, stripe_charges_enabled FROM users WHERE id = ?').bind(u.id).first<Record<string, unknown>>();
     await db.batch([
-      ...keep('withdrawals', wrows), ...keep('ledger', ledger), ...keep('users.stripe_account', acct ? [acct] : []),
-      ...(ws.length ? [
-        db.prepare('DELETE FROM ledger WHERE ref IN (SELECT value FROM json_each(?))').bind(JSON.stringify(ws)),
-        db.prepare('DELETE FROM withdrawals WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(ws)),
-      ] : []),
-      db.prepare('UPDATE users SET stripe_account = NULL, payout_country = NULL, stripe_payouts_enabled = 0 WHERE id = ? AND stripe_account = ?').bind(u.id, u.stripe_account),
+      ...keep('users.stripe_account', acct ? [acct] : []),
+      db.prepare('UPDATE users SET stripe_account = NULL, stripe_country = NULL, stripe_charges_enabled = 0 WHERE id = ? AND stripe_account = ?').bind(u.id, u.stripe_account),
     ]);
   }
   return before;

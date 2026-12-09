@@ -29,8 +29,8 @@ function d1() {
   const batch = async (list) => { sql.exec('BEGIN'); try { const out = []; for (const s of list) out.push(await s.run()); sql.exec('COMMIT'); return out; } catch (e) { sql.exec('ROLLBACK'); throw e; } };
   return { prepare: (q) => stmt(q), batch, sql };
 }
-const S = { ...Object.fromEntries(Object.entries(SETTING_DEFS).map(([k, d]) => [k, d.v])), earnings_hold_days: 0, new_creator_days: 0 };
-const pay = { async refund(_pi, id) { return 're_' + id; }, async fee() { return 30; }, async reverseTransfer() {} };
+const S = { ...Object.fromEntries(Object.entries(SETTING_DEFS).map(([k, d]) => [k, d.v])) };
+const pay = { async refund(_pi, id) { return { id: 're_' + id, status: 'succeeded' }; } };
 
 async function world() {
   const DB = d1(), env = { DB };

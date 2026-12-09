@@ -77,7 +77,7 @@ export const GUIDES: [string, string][] = [
 ];
 
 export interface LlmsGame { slug: string; title: string; tagline: string | null; genre: string | null; price_cents: number; author: string; plays: number }
-export interface LlmsFacts { brand: string; origin: string; creatorOrigin?: string; games: number; creators: number; licenseTermCents: number; licenseTermDays: number; licenseLifetimeCents: number; feePercent: number; feeOpenPercent: number; processingPercent?: number; processingFixedCents?: number }
+export interface LlmsFacts { brand: string; origin: string; creatorOrigin?: string; games: number; creators: number; licenseTermCents: number; licenseTermDays: number; licenseLifetimeCents: number; feePercent: number; feeOpenPercent: number }
 const usd = (c: number) => (c > 0 ? `$${(c / 100).toFixed(c % 100 ? 2 : 0)}` : 'free');
 
 export function llmsTxt(f: LlmsFacts, top: LlmsGame[]): string {
@@ -97,7 +97,7 @@ Key facts:
 - Every game runs on every device: the platform's runtime adds touch controls, fullscreen, sound unlocking and Safari fixes to every game.
 - Six languages: English, 简体中文, 繁體中文, 日本語, 한국어, Español. Store listings are shown in the player's language.
 - Players sign in with a code sent to their email or with a passkey; free games, paid games, free trials, refunds within a day of buying.
-- Creators: a creator license is ${usd(f.licenseTermCents)} for ${f.licenseTermDays} days or ${usd(f.licenseLifetimeCents)} for life (one-time payments). The platform keeps ${f.feePercent}% of a sale (${f.feeOpenPercent}% when the game shares its build skill for free)${f.processingPercent || f.processingFixedCents ? `, and payment processing fees (${f.processingPercent || 0}% + ${usd(f.processingFixedCents || 0)} per sale) are deducted from creator earnings` : ''}; payouts go through Stripe Connect.
+- Creators: a creator license is ${usd(f.licenseTermCents)} for ${f.licenseTermDays} days or ${usd(f.licenseLifetimeCents)} for life (one-time payments). The platform keeps ${f.feePercent}% of a sale (${f.feeOpenPercent}% when the game shares its build skill for free); game and skill sales are charged on the creator's own Stripe account (Stripe Connect direct charges), so players pay the creator, Stripe pays the creator out directly and charges its own processing fee there.
 - Copies of other creators' games are refused automatically; adult content is allowed only when declared, and is labelled 18+.
 
 ## Docs

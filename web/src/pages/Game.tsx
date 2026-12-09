@@ -24,6 +24,7 @@ import { OPERATOR } from '../operator';
 import { RefundBox, type RefundState } from '../refund-ui';
 import { VerifyEmailDialog } from '../confirm';
 import { GiftDialog, type GameGift } from '../gift-ui';
+import { useBuyConsent } from '../buy-consent';
 import { DevlogSection } from '../devlog-ui';
 import { ShareCard } from '../share-ui';
 import { ComingSoonPanel, WishButton } from '../wishlist-ui';
@@ -170,6 +171,7 @@ export function Game({ slug }: { slug: string }) {
   const [giftMode, setGiftMode] = useState<{ mode: 'give' | 'ask'; to?: string } | null>(null);
   const [verifyEmail, setVerifyEmail] = useState(false);
   const [coupon, setCoupon] = useState<Applied | null>(null);
+  const consent = useBuyConsent();
   const [take, setTake] = useState<ClipTake | null>(null);
   useInstallHold(!!url || busy === 'play');
 
@@ -318,9 +320,11 @@ export function Game({ slug }: { slug: string }) {
       rememberPlay({ slug: g.slug, title: g.title, cover: adult ? null : g.cover || g.screenshot || null, lang: g.lang, i18n: adult ? undefined : g.i18n });
     }).then((ok) => { if (!ok) stage.current?.exit(); });
   };
-  const buy = () => {
+  const buy = async () => {
     if (!user) return navigate(loginUrl());
-    void act('buy', async () => { const r = await api<{ url: string }>(`/games/${slug}/buy`, coupon ? { body: { coupon: coupon.code } } : { method: 'POST' }); location.href = r.url; });
+    // the buyer asks for access right away before Checkout opens (web/src/buy-consent.tsx)
+    if (!(await consent.ask('game', title, price(payCents)))) return;
+    void act('buy', async () => { const r = await api<{ url: string }>(`/games/${slug}/buy`, { body: { consent: true, ...(coupon ? { coupon: coupon.code } : {}) } }); location.href = r.url; });
   };
   const inLibrary = data.library as 'bought' | 'added' | null;
   const toggleLibrary = () => act('lib', async () => { await api(`/me/library/${slug}`, { method: inLibrary ? 'DELETE' : 'POST' }); await reload(); },
@@ -340,6 +344,8 @@ export function Game({ slug }: { slug: string }) {
   const canGift = !!user && !!data.gift && !data.is_owner && !!config.payments;
   const offer = data.bundle_offer as { title: string; slug: string; percent_off: number; price_cents: number } | null;
   const payCents = Math.min(g.price_cents, coupon ? coupon.price_cents : Infinity, offer ? offer.price_cents : Infinity);
+  // a paid game is for sale while its creator's selling account takes payments (players pay the creator directly)
+  const canBuy = !!config.payments && data.for_sale !== false;
   const sale = saleOn(g);
   const ks = keyStyle(g.slug);
 
@@ -401,7 +407,7 @@ export function Game({ slug }: { slug: string }) {
               ) : locked ? (
                 <>
                   {trial?.over && <b style={{ color: '#fff' }}>{trialDone ? t('Your free trial has ended', '免费试玩已结束') : t('Free trial used', '免费试玩已用完')}</b>}
-                  <PlayButton buy onClick={buy} disabled={busy === 'buy' || !config.payments}>{t('Buy', '购买')} · {price(payCents)}</PlayButton>
+                  <PlayButton buy onClick={() => void buy()} disabled={busy === 'buy' || !canBuy}>{canBuy ? <>{t('Buy', '购买')} · {price(payCents)}</> : t('Not for sale right now', '暂不出售')}</PlayButton>
                 </>
               ) : (
                 <>
@@ -454,11 +460,11 @@ export function Game({ slug }: { slug: string }) {
                   </div>
                 )}
                 {locked ? (
-                  canGift ? (
-                    <BuyMenu label={<>{t('Buy game', '购买并开始游玩')} · {price(payCents)}</>} price={price(payCents)} disabled={busy === 'buy' || !config.payments} onBuy={buy} onAsk={() => setGiftMode({ mode: 'ask' })} />
+                  canGift && canBuy ? (
+                    <BuyMenu label={<>{t('Buy game', '购买并开始游玩')} · {price(payCents)}</>} price={price(payCents)} disabled={busy === 'buy'} onBuy={() => void buy()} onAsk={() => setGiftMode({ mode: 'ask' })} />
                   ) : (
-                    <Button variant="onkey" size="lg" block onClick={buy} disabled={busy === 'buy' || !config.payments}>
-                      {t('Buy game', '购买并开始游玩')} · {price(payCents)}
+                    <Button variant="onkey" size="lg" block onClick={() => void buy()} disabled={busy === 'buy' || !canBuy}>
+                      {canBuy ? <>{t('Buy game', '购买并开始游玩')} · {price(payCents)}</> : t('Not for sale right now', '暂不出售')}
                     </Button>
                   )
                 ) : (
@@ -671,7 +677,7 @@ export function Game({ slug }: { slug: string }) {
               {data.refund && !data.is_owner && <RefundBox st={data.refund as RefundState} title={title} onDone={reload} compact />}
               {locked && config.payments && (
                 <p className="hc-faint fs-xs">
-                  {t('Sold by {op}. Payments by Stripe.', '由 {op} 销售，付款由 Stripe 处理。', { op: OPERATOR.name })} <Link to="/legal/terms" className="hc-link">{legalTitle('terms')}</Link> · <Link to="/legal/refunds" className="hc-link">{legalTitle('refunds')}</Link>
+                  {t('Sold by {seller}. Payments by Stripe.', '由 {seller} 销售，付款由 Stripe 处理。', { seller: g.author || OPERATOR.name })} <Link to="/legal/terms" className="hc-link">{legalTitle('terms')}</Link> · <Link to="/legal/refunds" className="hc-link">{legalTitle('refunds')}</Link>
                 </p>
               )}
             </div>
@@ -713,6 +719,7 @@ export function Game({ slug }: { slug: string }) {
       </div>
 
       {verifyEmail && <VerifyEmailDialog onClose={() => setVerifyEmail(false)} onVerified={() => { setVerifyEmail(false); void reload(); start(); }} />}
+      {consent.dialog}
       {giftMode && <GiftDialog mode={giftMode.mode} preselect={giftMode.to} slug={g.slug} title={title} cents={g.price_cents} gift={data.gift} onClose={() => setGiftMode(null)} onDone={reload} />}
 
       <div id="more" className="hc-col" style={{ gap: 'var(--section-gap)' }}>

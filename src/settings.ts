@@ -21,29 +21,18 @@ export const SETTING_DEFS = {
   assistant_enabled: { v: true, type: 'bool', group: 'Creator license', label: 'Show the creator assistant on the Creator site to accounts with a valid creator license', public: true },
   assistant_daily_messages: { v: 80, type: 'int', group: 'Creator license', label: 'Messages each account can send the creator assistant per day (0: no limit)', public: false },
 
-  auto_payouts: { v: true, type: 'bool', group: 'Withdrawals', label: 'Pay creators automatically each day once their available balance reaches the minimum (Stripe payout accounts only)', public: true },
-  withdraw_min_cents: { v: 5000, type: 'cents', group: 'Withdrawals', label: 'Minimum balance to withdraw', public: true },
-  platform_payouts: { v: true, type: 'bool', group: 'Withdrawals', label: 'Each day, send only the platform\'s own share of the Stripe balance to the bank, keeping what creators are owed in Stripe (set the Stripe payout schedule to Manual)', public: false },
-  platform_payout_reserve_cents: { v: 5000, type: 'cents', group: 'Withdrawals', label: 'Extra kept in the Stripe balance on top of what creators are owed, for refunds and disputes', public: false },
-  stripe_balance_floor_cents: { v: 500, type: 'cents', group: 'Withdrawals', label: 'Least kept in the Stripe available balance after a creator transfer, for Stripe fees billed before sales settle (a transfer that would go below it waits for the next daily payout)', public: false },
-  allow_manual_withdrawals: { v: false, type: 'bool', group: 'Withdrawals', label: 'Allow manual withdrawals (paid by an admin outside Stripe)', public: true },
-
+  // Paid games are sold by their creators, on their own Stripe account (docs/stripe.md): the platform takes its cut as an
+  // application fee, and Stripe takes its processing fee from the creator. Nothing here holds or pays out creator money.
   platform_fee_percent: { v: 10, type: 'number', group: 'Paid games', label: 'Platform cut of each game sale (percent)', public: true },
   platform_fee_open_percent: { v: 5, type: 'number', group: 'Paid games', label: 'Platform cut of each sale of a game that shares its build skill for free (percent; a game whose skill is sold pays the standard cut)', public: true },
-  sale_processing_percent: { v: 0, type: 'number', group: 'Paid games', label: 'Payment processing cost passed on to the creator (percent of price, on top of the cut)', public: true },
-  sale_processing_fixed_cents: { v: 0, type: 'cents', group: 'Paid games', label: 'Payment processing cost passed on to the creator (fixed, per sale)', public: true },
   game_price_min_cents: { v: 199, type: 'cents', group: 'Paid games', label: 'Lowest price a paid game can have', public: true },
   game_price_max_cents: { v: 9999, type: 'cents', group: 'Paid games', label: 'Highest price a paid game can have', public: true },
   paid_games_enabled: { v: true, type: 'bool', group: 'Paid games', label: 'Allow creators to sell games', public: true },
   trials_enabled: { v: true, type: 'bool', group: 'Paid games', label: 'Allow creators to offer a free trial of a paid game (minutes of play before buying)', public: true },
   trial_max_minutes: { v: 120, type: 'int', group: 'Paid games', label: 'Longest free trial a creator can offer (minutes)', public: true },
-  new_creator_days: { v: 90, type: 'int', group: 'Paid games', label: 'A creator counts as new for this many days after their first sale (0: nobody is new)', public: true },
-  new_creator_hold_days: { v: 30, type: 'int', group: 'Paid games', label: 'Days a new creator\'s sales are held before they can be withdrawn (card disputes can arrive weeks later)', public: true },
-  earnings_hold_days: { v: 3, type: 'int', group: 'Paid games', label: 'Days a sale is held before the creator can withdraw it (never shorter than the refund window)', public: true },
   refund_window_hours: { v: 24, type: 'int', group: 'Paid games', label: 'Hours after paying that a buyer can ask for a refund of a game, once per game (0 turns refund requests off)', public: true },
   refund_max_play_minutes: { v: 10, type: 'int', group: 'Paid games', label: 'Minutes of play (free trial included) from which a game can no longer be refunded', public: true },
   refund_auto: { v: true, type: 'bool', group: 'Paid games', label: 'Refund eligible games automatically when the buyer asks (off: every refund waits for an admin)', public: true },
-  refund_fee_bearer: { v: 'platform', type: 'select', options: ['platform', 'creator'], group: 'Paid games', label: 'Who bears the payment processing fee Stripe keeps when a game is refunded (platform or creator)', public: true },
   refund_limit_count: { v: 3, type: 'int', group: 'Paid games', label: 'Refunds within the period after which an account loses self-service refunds and its refunds wait for an admin (0: no limit)', public: true },
   // Gifts between friends (src/gifts.ts)
   gifts_enabled: { v: true, type: 'bool', group: 'Paid games', label: 'Let players buy a paid game for a friend, and ask friends to gift them one (gifts are non-refundable)', public: true },

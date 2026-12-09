@@ -241,25 +241,26 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 .ap-act-item { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; flex: 1 1 auto; min-width: 0; }
 .ap-act-item small { display: block; width: 100%; line-height: 1.45; }
 
-/* Earnings tables share the standard row heights. The title or note column takes the room that is left and wraps (two
-   lines at most, then an ellipsis); headings, dates, kinds and figures stay on one line so a table never scrolls. */
+/* Sales tables share the standard row heights. The title column takes the room that is left and wraps (two lines at
+   most, then an ellipsis); headings, dates, statuses and figures stay on one line so a table never scrolls. */
 .ap-earnings-sales .hc-table :is(th, td) { padding-inline: 10px; }
 .ap-earnings-sales .hc-table th, .ap-earnings-history .hc-table th { white-space: nowrap; }
 .ap-earnings-sales .hc-table td:first-child, .ap-earnings-history .hc-table td.note { white-space: normal; overflow-wrap: anywhere; width: 100%; max-width: 0; }
 .ap-earnings-history .hc-table td.note > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .ap-earnings-history .hc-table td:is(.when, .what, .n) { white-space: nowrap; }
 @media (max-width: 600px) {
-  /* a phone shows each entry as a small card: kind and amount on one line, the note under it, then the time */
+  /* a phone shows each order as a small card: the item and what went to the creator on one line, the status and the
+     time under it (the price and the platform fee are in the order's row on a wider screen) */
   .ap-earnings-history .hc-table thead { display: none; }
   .ap-earnings-history .hc-table, .ap-earnings-history .hc-table tbody { display: block; }
-  .ap-earnings-history .hc-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "what amt" "note note" "when when"; gap: 4px 12px; padding: 14px 16px; border-top: 1px solid var(--line); }
+  .ap-earnings-history .hc-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "note amt" "what when"; gap: 6px 12px; padding: 14px 16px; border-top: 1px solid var(--line); }
   .ap-earnings-history .hc-table tbody tr:first-child { border-top: 0; }
   .ap-earnings-history .hc-table td { display: block; height: auto; padding: 0; border: 0; max-width: none; width: auto; }
-  .ap-earnings-history .hc-table td.what { grid-area: what; font-weight: 650; }
-  .ap-earnings-history .hc-table td.n { grid-area: amt; }
-  .ap-earnings-history .hc-table td.note { grid-area: note; display: block; width: auto; max-width: none; }
-  .ap-earnings-history .hc-table td.note:empty { display: none; }
-  .ap-earnings-history .hc-table td.when { grid-area: when; font-size: 13px; }
+  .ap-earnings-history .hc-table td.what { grid-area: what; }
+  .ap-earnings-history .hc-table td.n { display: none; }
+  .ap-earnings-history .hc-table td.n.amt { display: block; grid-area: amt; }
+  .ap-earnings-history .hc-table td.note { grid-area: note; display: block; width: auto; max-width: none; font-weight: 650; }
+  .ap-earnings-history .hc-table td.when { grid-area: when; font-size: 13px; text-align: right; }
 }
 
 .ap-project-errors .hc-table td:first-child, .ap-team-data .hc-table :is(td:first-child, .ap-change-title) { white-space: normal; overflow-wrap: anywhere; }

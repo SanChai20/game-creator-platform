@@ -1,9 +1,9 @@
 // Account basics (security review, finding 8): deleting an account.
-// Deleting keeps what the platform must keep as a record (purchases, payments, the ledger, payouts) under the account's
-// id, and removes or blanks everything that is about the person: email, name, passkeys, sign-ins, saves, stats, scores
-// and reviews. The id stays, so purchase records and the creator's ledger still add up.
+// Deleting keeps what the platform must keep as a record (purchases and payments) under the account's id, and removes
+// or blanks everything that is about the person: email, name, passkeys, sign-ins, saves, stats, scores and reviews. The
+// id stays, so purchase records still add up. A creator's sales money was never held here: it is in their own Stripe
+// account, which stays theirs.
 import type { Env } from './env';
-import { balanceOf } from './earnings';
 import { now } from './util';
 import { acpControl, revokeAccountAccess } from './acp-control';
 // @ts-ignore plain JS module
@@ -22,9 +22,6 @@ export async function deleteBlocker(env: Env, u: { id: string; role: string }): 
   const games = await env.DB.prepare("SELECT COUNT(*) AS n FROM projects WHERE owner_id = ? AND status != 'removed'").bind(u.id).first<{ n: number }>();
   // a creator's games have buyers and players to look after, so deleting a creator account goes through the platform
   if (games?.n) return `You have ${games.n === 1 ? 'a game' : `${games.n} games`} on the platform. To delete a creator account, write to us, so the players of your games can be looked after.`;
-  const b = await balanceOf(env, u.id);
-  if (b.total !== 0) return 'You still have earnings on your account. Withdraw them first, or contact us.';
-  if (await env.DB.prepare("SELECT 1 FROM withdrawals WHERE user_id = ? AND status = 'pending'").bind(u.id).first()) return 'A withdrawal is still on its way. Wait for it to finish first.';
   return null;
 }
 
@@ -123,7 +120,7 @@ export async function deleteAccount(env: Env, userId: string): Promise<void> {
     db.prepare('DELETE FROM friend_shares WHERE user_id = ?').bind(userId),
     // gift requests to and from it (gifts already given stay: they are purchases)
     db.prepare('DELETE FROM gift_requests WHERE from_id = ?1 OR to_id = ?1').bind(userId),
-    // the address is freed for a new account; the row stays so purchases and the ledger keep their owner
+    // the address is freed for a new account; the row stays so purchases keep their owner
     db.prepare(`UPDATE users SET email = ?1, name = 'Deleted account', pw_hash = '!', email_verified_at = NULL, status = 'deleted', role = 'user', stripe_customer = NULL, totp_secret = NULL, totp_enabled_at = NULL, totp_pending = NULL, last_seen_at = ?2 WHERE id = ?3`)
       .bind(`deleted-${userId}@deleted.invalid`, t, userId),
   ]);

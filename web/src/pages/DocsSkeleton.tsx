@@ -25,7 +25,7 @@ export function docsGroups(): { cap: string; items: [string, string][] }[] {
         ['storage', t('Game storage', '游戏存储空间')],
       ],
     },
-    { cap: t('Selling', '售卖'), items: [['money', t('Pricing and payouts', '费用与收益')]] },
+    { cap: t('Selling', '售卖'), items: [['money', t('Pricing and selling', '费用与销售')]] },
   ];
 }
 

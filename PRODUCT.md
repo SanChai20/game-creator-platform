@@ -10,7 +10,7 @@ web
 
 - **Web game players (desktop and mobile browsers):** Discover, search, browse, try, purchase, gift, bookmark, and immediately play HTML5/WebGL browser games with zero installation.
 - **Indie and AI-native creators / studios:** Orchestrate coding agents inside the browser Web Workbench or connect external agents (Claude, Codex, Cursor, ChatGPT) over MCP/ACP to build, verify, publish, price, analyze, and roll back web games and reusable build skills.
-- **Operations administrators:** Manage platform settings, moderation reports, payouts, users, and catalog approvals on a separate admin origin.
+- **Operations administrators:** Manage platform settings, moderation reports, refunds, users, and catalog approvals on a separate admin origin.
 
 ## Product Purpose
 

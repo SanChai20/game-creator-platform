@@ -12,7 +12,7 @@ const zipf = (n) => Math.floor(n * Math.pow(rnd(), 3));   // most activity on fe
 const N = { users: +process.env.USERS || 20000, creators: +process.env.CREATORS || 3000, projects: +process.env.PROJECTS || 40000, plays: +process.env.PLAYS || 1000000 };
 const T = Date.now(), DAY = 86400000;
 db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF; BEGIN');
-const u = db.prepare('INSERT OR IGNORE INTO users (id, email, name, pw_hash, created_at, creator, creator_since, creator_plan, stripe_account, stripe_payouts_enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+const u = db.prepare('INSERT OR IGNORE INTO users (id, email, name, pw_hash, created_at, creator, creator_since, creator_plan, stripe_account, stripe_charges_enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
 for (let i = 0; i < N.users; i++) { const cr = i < N.creators; u.run('u_seed' + i, `seed${i}@example.com`, 'Seed ' + i, 'pbkdf2$100000$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', T - zipf(400) * DAY, cr ? 1 : 0, cr ? T - 300 * DAY : null, cr ? 'lifetime' : null, cr && i % 3 === 0 ? 'acct_seed' + i : null, cr && i % 3 === 0 ? 1 : 0); }
 const p = db.prepare(`INSERT OR IGNORE INTO projects (id, owner_id, slug, title, tagline, tags, status, live_version, preview_version, next_version, price_cents, plays, seconds, rating_sum, rating_count, created_at, updated_at, published_at, open_implementation, trial_minutes, recent, cover_key)
   VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, 2, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);

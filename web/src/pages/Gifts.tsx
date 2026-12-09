@@ -5,6 +5,7 @@ import { Fail, Link, ago, api, date, price, t, useAct, useData } from '../lib';
 import { Badge, Button, EmptyState, Icon, ListPager, Modal, Notice, keyStyle } from '../ui';
 import { Skeleton, Sk, SkBtn, SkT } from '../ui/skeleton';
 import { NON_REFUNDABLE, giveGift } from '../gift-ui';
+import { useBuyConsent } from '../buy-consent';
 
 const PER = 10;
 
@@ -62,6 +63,7 @@ export function Gifts() {
   const [selId, setSelId] = useState<string | null>(null);
   const path = `/me/gifts?incoming_page=${pg.incoming}&outgoing_page=${pg.outgoing}&received_page=${pg.received}&sent_page=${pg.sent}&per_page=${PER}`;
   const { data, error, loading, reload } = useData<Data>(path), { busy, act } = useAct();
+  const consent = useBuyConsent();
   useEffect(() => {
     if (!data?.totals) return;
     const clamp = (cur: number, tot: number) => Math.min(cur, Math.max(1, Math.ceil(tot / PER)));
@@ -79,7 +81,7 @@ export function Gifts() {
   const totals: Totals = d.totals || { incoming: d.incoming.length, outgoing: d.outgoing.length, received: d.received.length, sent: d.sent.length };
   const decline = (r: Req) => act('d' + r.id, async () => { await api(`/me/gifts/requests/${r.id}/decline`, { method: 'POST' }); await reload(); }, t('Declined. {name} was told.', '已拒绝，并已告知 {name}。', { name: r.friend.name }));
   const cancel = (r: Req) => act('c' + r.id, async () => { await api(`/me/gifts/requests/${r.id}`, { method: 'DELETE' }); await reload(); }, t('Request cancelled.', '请求已取消。'));
-  const gift = (r: Req) => act('g' + r.id, () => giveGift(r.game.slug, r.friend.id, r.id));
+  const gift = async (r: Req) => { if (await consent.ask('gift', r.game.title, price(priceNow(r.game)), r.friend.name)) void act('g' + r.id, () => giveGift(r.game.slug, r.friend.id, r.id)); };
   const empty = !totals.incoming && !totals.outgoing && !totals.received && !totals.sent;
   const activeList = tab === 'received' ? d.received : d.sent;
   const sel = activeList.find((x) => x.id === selId) || (tab === 'received' ? activeList[0] : null);
@@ -231,6 +233,7 @@ export function Gifts() {
           )}
         </div>
       )}
+      {consent.dialog}
     </div>
   );
 }

@@ -11,7 +11,7 @@ import { register } from 'node:module';
 
 register('./ts-hook.mjs', import.meta.url);
 const { saleOf, priceNow, planSale, setSale, saleView, nextSaleAt, checkoutExpiry, percentOff, PRICE_NOW_SQL, DAY_MS } = await import('../src/sales.ts');
-const { recordPurchase, balanceOf, splitSale } = await import('../src/earnings.ts');
+const { recordPurchase, splitSale } = await import('../src/earnings.ts');
 const { requestRefund } = await import('../src/refunds.ts');
 const { updateProjectMeta } = await import('../src/projects.ts');
 const { SETTING_DEFS } = await import('../src/settings.ts');
@@ -29,12 +29,13 @@ function d1() {
   const batch = async (list) => { sql.exec('BEGIN'); try { const out = []; for (const s of list) out.push(await s.run()); sql.exec('COMMIT'); return out; } catch (e) { sql.exec('ROLLBACK'); throw e; } };
   return { prepare: (q) => stmt(q), batch, sql };
 }
-const S = { ...Object.fromEntries(Object.entries(SETTING_DEFS).map(([k, d]) => [k, d.v])), earnings_hold_days: 0, new_creator_days: 0 };
+const S = { ...Object.fromEntries(Object.entries(SETTING_DEFS).map(([k, d]) => [k, d.v])) };
 const T = Date.UTC(2026, 10, 22, 12);
 
 function world(price = 1000) {
   const DB = d1();
-  DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_maker', 'm@x.test', 'Maker', '', 'user', 'active', 0), ('u_buyer', 'b@x.test', 'Buyer', '', 'user', 'active', 0)").run();
+  // the creator's selling account takes payments, so they can set prices (src/earnings.ts requireSeller)
+  DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at, stripe_account, stripe_charges_enabled) VALUES ('u_maker', 'm@x.test', 'Maker', '', 'user', 'active', 0, 'acct_maker', 1), ('u_buyer', 'b@x.test', 'Buyer', '', 'user', 'active', 0, NULL, 0)").run();
   DB.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g1', 'u_maker', 'g', 'Game', 'live', ?, 0, 0)").run(price);
   return { DB };
 }
@@ -118,6 +119,12 @@ test('the regular price is fixed during a sale, and raising it delays the next s
   const h = world(1500);
   await updateProjectMeta(h, row(h), { price_cents: 1000 });
   assert.equal(row(h).price_raised_at, null);
+  // a creator whose selling account is not ready cannot set or change a price; going free (or keeping it) needs none
+  h.DB.sql.prepare("UPDATE users SET stripe_charges_enabled = 0 WHERE id = 'u_maker'").run();
+  await assert.rejects(updateProjectMeta(h, row(h), { price_cents: 1200 }), (e) => e.code === 'seller_setup_required');
+  await updateProjectMeta(h, row(h), { price_cents: 1000 });
+  await updateProjectMeta(h, row(h), { price_cents: 0 });
+  assert.equal(row(h).price_cents, 0);
 });
 
 test('a sale checkout closes when the sale ends, within what Stripe allows', () => {
@@ -134,15 +141,13 @@ test('bought on sale: the purchase records the sale price, and a refund gives ba
   const p = env.DB.sql.prepare("SELECT * FROM purchases WHERE payment_intent = 'pi_sale'").get();
   const split = splitSale(600, S);
   assert.deepEqual([p.price_cents, p.fee_cents, p.net_cents], [600, split.fee, split.net]);
-  assert.equal((await balanceOf(env, 'u_maker')).total, 540, 'the creator is credited from the sale price');
   // the sale ends before the refund: the refund still follows what was paid
   await setSale(env, S, row(env), null);
   const calls = [];
-  const pay = { async refund(pi, id) { calls.push(pi); return 're_' + id; }, async fee() { return 47; }, async reverseTransfer() {} };
+  const pay = { async refund(pi, id) { calls.push(pi); return { id: 're_' + id, status: 'succeeded' }; } };
   const r = await requestRefund(env, S, 'u_buyer', p.id, '', pay);
   assert.equal(r.status, 'refunded');
   assert.deepEqual(calls, ['pi_sale'], 'Stripe refunds the whole charge, which was the sale price');
   const books = env.DB.sql.prepare('SELECT * FROM refund_requests WHERE id = ?').get(r.id);
   assert.deepEqual([books.price_cents, books.platform_fee_cents, books.creator_net_cents], [600, 60, 540]);
-  assert.equal((await balanceOf(env, 'u_maker')).total, 0, 'the creator gives back the credit of the sale, not of the regular price');
 });

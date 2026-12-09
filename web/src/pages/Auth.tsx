@@ -395,7 +395,7 @@ export function ClaimAdmin() {
         <h1>{state === 'done' ? t('You are the administrator', '你已成为管理员') : t('Claim the admin console', '认领管理后台')}</h1>
         {state === 'done' ? (
           <>
-            <p className="hc-mute">{t('This link no longer works for anyone else. Open the admin console to set prices, limits and payouts.', '该链接已对其他人失效。打开管理后台即可设置价格、限制与提现规则。')}</p>
+            <p className="hc-mute">{t('This link no longer works for anyone else. Open the admin console to set prices, limits and fees.', '该链接已对其他人失效。打开管理后台即可设置价格、限制与费率。')}</p>
             <Button to="/" variant="primary" size="lg" block>{t('Open admin console', '打开管理后台')}</Button>
           </>
         ) : (

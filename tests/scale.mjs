@@ -1,5 +1,5 @@
 // The platform at the size it is built for (scale review, 2026-11). Proves: the hot and the scheduled queries are read
-// through indexes on a seeded catalogue (no full scan of plays, saves, scores, reviews or the ledger, the Top sort read
+// through indexes on a seeded catalogue (no full scan of plays, saves, scores, reviews or sales, the Top sort read
 // from its index); the trending job writes only scores that change; the daily cleanup carries on past a statement that
 // fails; the guest and verifier cleanup still removes exactly their rows; request bodies are never read past their cap,
 // with or without a Content-Length; and the second step of signing in is limited per account, before the code is checked.
@@ -45,7 +45,7 @@ function seed(db, games = 3000) {
   const rv = s.prepare('INSERT OR IGNORE INTO reviews (project_id, user_id, rating, body, created_at, updated_at) VALUES (?, ?, ?, \'\', ?, ?)');
   const sc = s.prepare("INSERT OR IGNORE INTO scores (project_id, board, user_id, name, score, updated_at) VALUES (?, 'default', ?, 'n', ?, 0)");
   const sv = s.prepare("INSERT OR IGNORE INTO saves (project_id, user_id, k, v, updated_at) VALUES (?, ?, 'slot', '1', ?)");
-  const le = s.prepare("INSERT INTO ledger (user_id, kind, amount_cents, ref, available_at, created_at) VALUES (?, 'sale', 100, ?, 0, 0)");
+  const pu = s.prepare("INSERT OR IGNORE INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, stripe_account, status, created_at) VALUES (?1, ?2, ?3, ?4, 500, 50, 450, 'stripe', ?1, ?5, ?6, 'refunded', 0)");
   for (let i = 0; i < games; i++) {
     const id = 'g' + i;
     p.run(id, 'u' + (i % 500), id, 'G' + i, i % 4 === 3 ? 'offline' : 'live', i, (i % 5) * 7, i % 7, T - (i % 90) * DAY);
@@ -57,13 +57,13 @@ function seed(db, games = 3000) {
     rv.run(g, user, 1 + (i % 5), t, t);
     sc.run(g, user, i);
     sv.run(g, i % 9 ? user : 'verify:ps' + i, t);
-    le.run(user, 'pur' + i);
+    if (i % 4 === 0) pu.run('pur' + i, user, 'g' + (i % games), 'u' + (i % 500), 'pi' + i, i % 8 ? 'acct_' + (i % 500) : null);
   }
   s.exec('COMMIT');
 }
 
 const plan = (db, q) => db.sql.prepare('EXPLAIN QUERY PLAN ' + q).all().map((r) => r.detail);
-const scans = (db, q) => plan(db, q).filter((d) => /^SCAN (plays|saves|scores|reviews|ledger|player_stats|users|sessions|game_daily)\b/.test(d) && !/COVERING INDEX/.test(d));
+const scans = (db, q) => plan(db, q).filter((d) => /^SCAN (plays|saves|scores|reviews|purchases|refund_requests|player_stats|users|sessions|game_daily)\b/.test(d) && !/COVERING INDEX/.test(d));
 
 test('hot and scheduled queries are read through indexes', () => {
   const db = d1(); seed(db);
@@ -71,7 +71,8 @@ test('hot and scheduled queries are read through indexes', () => {
     'Top sort': "SELECT p.*, u.name AS author FROM projects p INDEXED BY projects_top JOIN users u ON u.id = p.owner_id WHERE p.status = 'live' ORDER BY (p.rating_sum + 3.5 * 3) * 1.0 / (p.rating_count + 3) DESC, p.rating_count DESC LIMIT 24 OFFSET 0",
     'game page reviews': "SELECT r.rating, r.body, r.created_at, r.updated_at, u.name, r.user_id FROM reviews r JOIN users u ON u.id = r.user_id WHERE r.project_id = 'g1' AND r.hidden = 0 ORDER BY r.updated_at DESC LIMIT 50",
     'rating distribution': "SELECT rating, COUNT(*) AS n FROM reviews WHERE project_id = 'g1' AND hidden = 0 GROUP BY rating",
-    'refund ledger check': "SELECT 1 FROM ledger WHERE ref = 'pur1' AND kind = 'refund'",
+    'refund update from Stripe': "SELECT 1 FROM refund_requests WHERE refund_ref = 're_1'",
+    'selling account has sales': "SELECT 1 FROM purchases WHERE stripe_account = 'acct_5'",
     'verifier plays cleanup': "DELETE FROM plays WHERE kind = 'verify' AND started_at < 5",
     'account deletion, scores': "DELETE FROM scores WHERE user_id = 'u1'",
     'account deletion, reviews': "DELETE FROM reviews WHERE user_id = 'u1'",

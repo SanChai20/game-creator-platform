@@ -21,8 +21,8 @@ import { ensurePreview } from '../cleanup';
 import { deleteAccount, deleteBlocker } from '../account';
 import { devMailOn, devOutbox, testMailbox } from '../mail';
 import { answerChallenge, beginSetup, confirmSetup, disableTwoFactor, replaceRecoveryCodes, startChallenge, twoFactorOn, twoFactorState, useCode } from '../two-factor';
-import { holdMs, balanceOf, disputePurchase, disputeWon, freeSkillShared, owns, ownsSkill, revokeIfUnowned, partialRefund, recordPurchase, refundPurchase, splitSale, splitSkillSale } from '../earnings';
-import { gameRefundState, purchaseHistory, requestRefund, stripePay } from '../refunds';
+import { disputePurchase, disputeWon, freeSkillShared, owns, ownsSkill, revokeIfUnowned, recordPurchase, refundPurchase, splitSale, splitSkillSale } from '../earnings';
+import { gameRefundState, purchaseHistory, requestRefund, stripePay, syncRefund } from '../refunds';
 import { liveSkill, setSkillPrice, skillCopied, skillCoverage, skillLangCodes, skillSalesOf, storeItem, storeList } from '../skills';
 import { enqueue } from '../pipeline';
 import { matureOf } from '../../web/src/gamemeta';
@@ -49,11 +49,9 @@ import { implementationCard, setOpenImplementation } from '../implementations';
 import { addFeedback, feedbackImage, feedbackProject, listFeedback, removeFeedback } from '../feedback';
 // @ts-ignore plain JS module
 import { FEEDBACK_LIMITS } from '../feedback-rules.js';
-import { payoutReady, stripe, stripeReady, stripeV2, verifyWebhook } from '../stripe';
-import { payoutAccountConfiguration, payoutCountrySupported } from '../payout-countries.js';
+import { isAccountId, sellerStatus, stripe, stripeReady, stripeV2, verifyWebhook } from '../stripe';
+import { sellerAccountConfiguration, sellerCountrySupported } from '../seller-countries.js';
 import { eventMatchesKey } from '../stripe-sandbox';
-import { startWithdrawal } from '../payouts';
-export { autoPayouts, retryTransfers, reverseWithdrawal, sendTransfer } from '../payouts';
 import { beginTrial, emailConfirmed, trialMinutes, trialState } from '../trials';
 import { addDays, b64u, dayOf, now, parseJson, readCapped, rid, safeEqual, sha256, token, unb64 } from '../util';
 // @ts-ignore plain JS module
@@ -98,7 +96,7 @@ export const api = new Hono<App>();
 
 const media = (origin: string, key: string | null) => (key ? `${origin}/api/media/${key}` : null);
 const pubUser = (u: User) => ({ id: u.id, email: u.email, name: u.name, role: u.role, creator: !!u.creator, creator_since: u.creator_since,
-  license: licenseOf({ ...u, creator: u.creator_licensed ?? u.creator }), payouts_enabled: !!u.stripe_payouts_enabled, has_payout_account: !!u.stripe_account, payout_country: u.payout_country, two_factor: !!u.totp_enabled_at,
+  license: licenseOf({ ...u, creator: u.creator_licensed ?? u.creator }), seller_ready: !!u.stripe_charges_enabled, has_seller_account: !!u.stripe_account, seller_country: u.stripe_country, two_factor: !!u.totp_enabled_at,
   prefs: { lang: u.lang ?? null, theme: u.theme ?? null } });
 
 function card(origin: string, r: Record<string, any>, at = now()) {
@@ -884,6 +882,8 @@ api.get('/games/:slug', async (c) => {
     reviews_total: revTot?.n || 0,
     rating_dist: [1, 2, 3, 4, 5].map((n) => dist.results.find((d) => d.rating === n)?.n || 0),
     my_review: mine, played, owned, is_owner: !!u && u.id === p.owner_id,
+    // a paid game can be bought only while its creator's selling account takes payments (sales are direct charges)
+    for_sale: p.price_cents > 0 && p.status === 'live' ? (await sellerOf(c.env, p.id)).ready : false,
     // the live version needs threads: the page must be cross-origin isolated to play it (web/src/lib.tsx useIsolation)
     isolated: p.live_isolation === 'require-corp',
     // a game announced before release (src/wishlist.js): its page has no Play button, and players wishlist it
@@ -1770,41 +1770,67 @@ api.get('/media/*', async (c) => {
 });
 
 // ----- purchases + billing ---------------------------------------------------------------------
-async function checkout(c: Ctx, u: User, name: string, amount: number, metadata: Record<string, string>, back: string, digitalGoods = false, closeBy?: number, giftFor?: string, returnOrigin?: string) {
-  // A build skill is final once bought: it shows in full the moment the payment succeeds and is never refunded. So is a
-  // gift (src/gifts.ts): the friend gets the game the moment the payment succeeds, and gifts are never refunded.
-  const skill = metadata.kind === 'skill', gift = metadata.kind === 'gift';
+/** Who sells a project, and whether they can take a payment now: an active account whose selling account is ready. */
+async function sellerOf(env: Env, projectId: string): Promise<{ name: string; account: string | null; ready: boolean }> {
+  const o = await env.DB.prepare('SELECT u.status, u.name, u.stripe_account, u.stripe_charges_enabled FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.id = ?').bind(projectId)
+    .first<{ status: string; name: string; stripe_account: string | null; stripe_charges_enabled: number }>();
   // nothing of a suspended creator is sold (audit H6): their games stay with the players who own them, unlisted
-  if (metadata.project_id) {
-    const o = await c.env.DB.prepare('SELECT u.status FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.id = ?').bind(metadata.project_id).first<{ status: string }>();
-    if (o?.status !== 'active') throw new AppError(409, 'This game is not for sale right now.', 'not_for_sale');
+  const ready = !!o && o.status === 'active' && !!o.stripe_charges_enabled && isAccountId(o.stripe_account);
+  return { name: o?.name || '', account: ready ? o!.stripe_account : null, ready };
+}
+
+
+type CheckoutOpts = {
+  /** the platform's cut, taken as the application fee on a creator's sale */
+  fee?: number;
+  /** digital content delivered at once (a game, a gift, a build skill): the buyer must have asked for it right away */
+  digitalGoods?: boolean; closeBy?: number; giftFor?: string; returnOrigin?: string;
+};
+
+/**
+ * Opens Stripe Checkout. A creator license (kind creator_fee) is the platform's own sale, on the platform's account. A
+ * game, a gift or a build skill is the creator's sale: a direct charge on their selling account (the Stripe-Account
+ * header), with the platform's cut as the application fee. The session's account is kept in checkout_sessions, which is
+ * how the return from Checkout finds it again.
+ */
+async function checkout(c: Ctx, u: User, name: string, amount: number, metadata: Record<string, string>, back: string, o: CheckoutOpts = {}) {
+  const kind = metadata.kind, skill = kind === 'skill', gift = kind === 'gift', platformSale = kind === 'creator_fee';
+  let account: string | null = null, sellerName = '';
+  if (!platformSale) {
+    const seller = await sellerOf(c.env, metadata.project_id);
+    if (!seller.ready || !seller.account) throw new AppError(409, 'This game is not for sale right now.', 'not_for_sale');
+    account = seller.account; sellerName = seller.name;
   }
-  const origin = c.get('origin'), backOrigin = returnOrigin || origin, brand = (await getSettings(c.env)).brand_name || DEFAULT_BRAND;
+  // EU and UK law gives buyers 14 days to cancel a purchase of digital content unless they ask for it right away and
+  // accept losing that right. The buyer ticks that on the site before Checkout opens (web/src/buy-consent.tsx): Stripe's
+  // own consent checkbox needs a terms URL on the seller's account, which a creator's Express account does not have.
+  let consentAt: number | null = null;
+  if (o.digitalGoods) {
+    const b = await c.req.json<{ consent?: unknown }>().catch(() => ({} as { consent?: unknown }));   // Hono keeps the parsed body, so the handler may have read it already
+    if (b.consent !== true) throw new AppError(400, 'Confirm that you want access right away and give up the 14-day right to cancel.', 'consent_required');
+    consentAt = now();
+  }
+  const origin = c.get('origin'), backOrigin = o.returnOrigin || origin, brand = (await getSettings(c.env)).brand_name || DEFAULT_BRAND;
   const lang = pageLang(c.req.raw);
+  const meta = { ...metadata, ...(consentAt ? { immediate_access_consent_at: new Date(consentAt).toISOString() } : {}) };
+  const fee = account && o.fee && o.fee > 0 && o.fee < amount ? Math.round(o.fee) : 0;
   const session = await stripe<{ id: string; url: string }>(c.env, 'POST', '/checkout/sessions', {
-    // HearthCade is the seller of record and pays creators through Connect, which Stripe's Managed Payments (Stripe as
-    // merchant of record) does not support; new Stripe accounts turn it on by default, so it is turned off per session.
-    managed_payments: { enabled: false },
+    // The platform's own sale: Stripe's Managed Payments (Stripe as merchant of record) cannot be used by a Connect
+    // platform, and new Stripe accounts turn it on by default, so it is turned off per session. A creator's account
+    // never has it.
+    ...(account ? {} : { managed_payments: { enabled: false } }),
     // the page in the same language as the note under its Pay button
     locale: CHECKOUT_LOCALE[lang],
-    mode: 'payment', integration_identifier: 'hearthcade_checkout_kqzvmrtd', client_reference_id: u.id, customer_email: u.email, metadata, payment_intent_data: { metadata },
-    line_items: { 0: { quantity: 1, price_data: { currency: 'usd', unit_amount: amount, product_data: { name, description: `Sold by ${OPERATOR.name} on ${brand}` } } } },
-    // The seller of record, next to the Pay button, with the terms the purchase falls under.
-    custom_text: {
-      // In the buyer's web app language, with the terms and refund policy as labelled links (src/checkout-text.ts).
-      submit: { message: sellerNote(lang, { brand, operator: OPERATOR.name, origin, skill, giftFor: gift ? giftFor : undefined }) },
-      // A game is digital content delivered at once. EU and UK law gives buyers 14 days to cancel unless they ask for it
-      // right away and accept losing that right, so the buyer ticks this before paying; Stripe records the consent.
-      ...(digitalGoods ? { terms_of_service_acceptance: { message: gift
-        ? `I agree to the [Terms](${origin}/legal/terms) and want ${giftFor} to get this game right away. I understand that gifts are non-refundable: neither of us can cancel or refund this purchase ([refund policy](${origin}/legal/refunds)).`
-        : skill
-        ? `I agree to the [Terms](${origin}/legal/terms) and want this build skill shown to me right away. I understand that I then lose my right to cancel within 14 days, and that build skills are non-refundable ([refund policy](${origin}/legal/refunds)).`
-        : `I agree to the [Terms](${origin}/legal/terms) and want access to this game right away. I understand that I then lose my right to cancel within 14 days; ${brand}'s own [refund policy](${origin}/legal/refunds) still applies.` } } : {}),
-    },
-    ...(digitalGoods ? { consent_collection: { terms_of_service: 'required' } } : {}),
+    mode: 'payment', integration_identifier: 'hearthcade_checkout_kqzvmrtd', client_reference_id: u.id, customer_email: u.email, metadata: meta,
+    payment_intent_data: { metadata: meta, ...(fee ? { application_fee_amount: fee } : {}) },
+    line_items: { 0: { quantity: 1, price_data: { currency: 'usd', unit_amount: amount, product_data: { name, description: account ? `Sold by ${sellerName.slice(0, 80)} on ${brand}` : `Sold by ${OPERATOR.name} on ${brand}` } } } },
+    // The seller, next to the Pay button, with the terms the purchase falls under, in the buyer's language (src/checkout-text.ts).
+    custom_text: { submit: { message: sellerNote(lang, { brand, operator: OPERATOR.name, origin, creator: account ? sellerName : undefined, waiver: !!consentAt, skill, giftFor: gift ? o.giftFor : undefined }) } },
     success_url: `${backOrigin}${back}${back.includes('?') ? '&' : '?'}paid={CHECKOUT_SESSION_ID}`, cancel_url: `${backOrigin}${back}`,
-    ...(closeBy ? { expires_at: checkoutExpiry(closeBy) } : {}),
-  });
+    ...(o.closeBy ? { expires_at: checkoutExpiry(o.closeBy) } : {}),
+  }, { account });
+  await c.env.DB.prepare('INSERT OR IGNORE INTO checkout_sessions (id, stripe_account, user_id, kind, consent_at, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .bind(session.id, account, u.id, kind, consentAt, now()).run();
   return c.json({ url: session.url });
 }
 
@@ -1822,7 +1848,7 @@ api.post('/billing/license', async (c) => {
   if (u.creator) throw new AppError(409, 'You already have a valid creator license.', 'already');
   const o = offerOf(s, b.plan);
   if (o.cents === 0) { await grantLicense(c.env, s, u.id, o.plan, 'admin', `free:${o.plan}:${u.id}:${now()}`, 0); return c.json({ ok: true, granted: o.plan }); }
-  return checkout(c, u, `${s.brand_name} ${planName(o.plan, o.days)}`, o.cents, { kind: 'creator_fee', user_id: u.id, plan: o.plan }, '/license', false, undefined, undefined, c.get('sites')?.creator);
+  return checkout(c, u, `${s.brand_name} ${planName(o.plan, o.days)}`, o.cents, { kind: 'creator_fee', user_id: u.id, plan: o.plan }, '/license', { returnOrigin: c.get('sites')?.creator });
 });
 
 // ----- the Creator Store: build skills, free or sold, each under its game (src/skills.ts) -------------------------------
@@ -1850,7 +1876,7 @@ api.post('/creator-store/:slug/buy', async (c) => {
   if (await ownsSkill(c.env, u.id, p.id)) throw new AppError(409, 'You already own this build skill.', 'already');
   const live = await liveSkill(c.env, p);
   if (!live || live.generated) throw new AppError(409, 'This build skill is not written yet.', 'not_ready');
-  return checkout(c, u, `Build skill: ${p.title}`, p.skill_price_cents, { kind: 'skill', user_id: u.id, project_id: p.id }, `/creator-store/${p.slug}`, true, undefined, undefined, c.get('sites')?.creator);
+  return checkout(c, u, `Build skill: ${p.title}`, p.skill_price_cents, { kind: 'skill', user_id: u.id, project_id: p.id }, `/creator-store/${p.slug}`, { fee: splitSkillSale(p.skill_price_cents, s).fee, digitalGoods: true, returnOrigin: c.get('sites')?.creator });
 });
 
 api.post('/games/:slug/buy', async (c) => {
@@ -1874,7 +1900,7 @@ api.post('/games/:slug/buy', async (c) => {
   // a checkout with a code closes within the hour its use is held for (src/coupons.js HOLD_MS), so a code switched off
   // meanwhile is honoured for at most that hour
   const closeBy = Math.min(sale ? sale.ends_at : Infinity, cp && !useBundle ? now() + COUPON_HOLD_MS : Infinity);
-  return checkout(c, u, p.title, amount, { kind: 'game', user_id: u.id, project_id: p.id, ...(sale ? { sale_regular_cents: String(sale.regular_cents), sale_ends_at: String(sale.ends_at) } : {}), ...(cp && !useBundle ? { coupon_id: cp.id } : {}), ...(useBundle ? { bundle_id: offer!.bundle_id } : {}) }, `/g/${p.slug}`, true, Number.isFinite(closeBy) ? closeBy : undefined);
+  return checkout(c, u, p.title, amount, { kind: 'game', user_id: u.id, project_id: p.id, ...(sale ? { sale_regular_cents: String(sale.regular_cents), sale_ends_at: String(sale.ends_at) } : {}), ...(cp && !useBundle ? { coupon_id: cp.id } : {}), ...(useBundle ? { bundle_id: offer!.bundle_id } : {}) }, `/g/${p.slug}`, { fee: splitSale(amount, await getSettings(c.env), freeSkillShared(p)).fee, digitalGoods: true, closeBy: Number.isFinite(closeBy) ? closeBy : undefined });
 });
 
 // ----- gifts between friends (src/gifts.ts) -------------------------------------------------------------------------------
@@ -1892,7 +1918,7 @@ api.post('/games/:slug/gift', async (c) => {
   const friend = (await c.env.DB.prepare('SELECT name FROM users WHERE id = ?').bind(to).first<{ name: string }>())!.name;
   const sale = saleOf(p), amount = sale ? sale.price_cents : p.price_cents;
   const request = typeof b.request === 'string' && /^gfr_[A-Za-z0-9]+$/.test(b.request) ? b.request : undefined;
-  return checkout(c, u, `Gift: ${p.title} for ${friend}`.slice(0, 250), amount, { kind: 'gift', user_id: u.id, recipient_id: to, project_id: p.id, ...(request ? { request_id: request } : {}), ...(sale ? { sale_regular_cents: String(sale.regular_cents), sale_ends_at: String(sale.ends_at) } : {}) }, `/g/${p.slug}?gift=1`, true, sale ? sale.ends_at : undefined, friend.slice(0, 60));
+  return checkout(c, u, `Gift: ${p.title} for ${friend}`.slice(0, 250), amount, { kind: 'gift', user_id: u.id, recipient_id: to, project_id: p.id, ...(request ? { request_id: request } : {}), ...(sale ? { sale_regular_cents: String(sale.regular_cents), sale_ends_at: String(sale.ends_at) } : {}) }, `/g/${p.slug}?gift=1`, { fee: splitSale(amount, s, freeSkillShared(p)).fee, digitalGoods: true, closeBy: sale ? sale.ends_at : undefined, giftFor: friend.slice(0, 60) });
 });
 // "Gift me this game": ask a friend to buy it for you.
 api.post('/games/:slug/gift-request', async (c) => {
@@ -2003,6 +2029,7 @@ api.get('/me/purchases', async (c) => {
 
 async function creatorFeeSession(env: Env, paymentIntent: string): Promise<string | null> {
   // A Stripe failure here must reach the webhook's caller, so Stripe retries the event instead of it being dropped.
+  // Creator licenses are the platform's own sales, so the session is on the platform's account.
   const list = await stripe<{ data: { id: string }[] }>(env, 'GET', '/checkout/sessions', { payment_intent: paymentIntent, limit: 1 });
   return list.data[0]?.id || null;
 }
@@ -2034,24 +2061,36 @@ async function restoreCreatorFee(env: Env, paymentIntent: string): Promise<void>
  * event order, and a chargeback on a fresh payment can arrive before checkout.session.completed; without this the dispute
  * would find nothing to reverse and the late sale would then grant the game anyway.
  */
-async function syncPayment(env: Env, paymentIntent: string): Promise<void> {
-  const list = await stripe<{ data: any[] }>(env, 'GET', '/checkout/sessions', { payment_intent: paymentIntent, limit: 1 });
-  if (list.data[0]) await applySession(env, list.data[0]);
+async function syncPayment(env: Env, paymentIntent: string, account: string | null): Promise<void> {
+  const list = await stripe<{ data: any[] }>(env, 'GET', '/checkout/sessions', { payment_intent: paymentIntent, limit: 1 }, { account });
+  if (list.data[0]) await applySession(env, list.data[0], account);
 }
 
-/** Applies a paid Checkout Session. Safe to call more than once for the same session. */
-async function applySession(env: Env, session: any): Promise<string> {
+/** Gives a second payment straight back (the buyer already owns it, or the license was already granted). On a creator's
+ *  account the platform's application fee goes back too. */
+async function refundDuplicate(env: Env, pi: string, sessionId: string, account: string | null): Promise<void> {
+  await stripe(env, 'POST', '/refunds', { payment_intent: pi, reason: 'duplicate', metadata: { session: sessionId }, ...(account ? { refund_application_fee: true } : {}) }, { idempotencyKey: 'dup:' + sessionId, account });
+}
+
+/**
+ * Applies a paid Checkout Session. Safe to call more than once for the same session. `account` is the Stripe account the
+ * session was paid on, as Stripe said it (the event's account, or the account the session was read back from): null for
+ * the platform's own. A creator license is only ever granted from the platform's account; a sale is recorded with the
+ * account it was paid to, which is where its refunds go.
+ */
+async function applySession(env: Env, session: any, account: string | null): Promise<string> {
   if (!session || session.payment_status !== 'paid') return 'unpaid';
   const m = session.metadata || {};
   const pi = typeof session.payment_intent === 'string' ? session.payment_intent : session.payment_intent?.id || null;
   if (m.kind === 'creator_fee' && m.user_id) {
+    if (account) return 'ignored';
     // Checkouts made before there were two licenses carry no plan: they bought the one-time unlimited license, now lifetime.
     const plan = isPlan(m.plan) ? m.plan : 'lifetime';
     const r = await grantLicense(env, await getSettings(env), m.user_id, plan, 'stripe', session.id, session.amount_total || 0);
     if (r === 'already_licensed') {
       // The account got a valid license while this checkout was open (another tab, the other kind): the payment is given
       // back at once and kept on record as refunded, so nobody pays for a license they cannot use.
-      if (pi) await stripe(env, 'POST', '/refunds', { payment_intent: pi, reason: 'duplicate', metadata: { session: session.id } }, 'dup:' + session.id);
+      if (pi) await refundDuplicate(env, pi, session.id, account);
       await env.DB.prepare("INSERT INTO payments (id, user_id, kind, amount_cents, provider, provider_ref, status, plan, created_at) VALUES (?, ?, 'creator_fee', ?, 'stripe', ?, 'refunded', ?, ?)")
         .bind('pay_' + rid(16), m.user_id, session.amount_total || 0, session.id, plan, now()).run();
       return 'duplicate_refunded';
@@ -2061,16 +2100,16 @@ async function applySession(env: Env, session: any): Promise<string> {
   if (m.kind === 'game' && m.user_id && m.project_id) {
     const p = await getProject(env, m.project_id);
     if (!p) return 'missing_project';
-    const sale = { userId: m.user_id, projectId: p.id, ownerId: p.owner_id, title: p.title, priceCents: session.amount_total || p.price_cents, provider: 'stripe' as const, providerRef: session.id, paymentIntent: pi };
+    const sale = { userId: m.user_id, projectId: p.id, ownerId: p.owner_id, title: p.title, priceCents: session.amount_total || p.price_cents, provider: 'stripe' as const, providerRef: session.id, paymentIntent: pi, stripeAccount: account };
     try { await recordPurchase(env, await getSettings(env), { ...sale, openImplementation: freeSkillShared(p) }); }
     catch (e) {
       // The buyer already owns the game (two checkouts open at once, or paid in two tabs): the second payment is given
       // back at once and kept on record as refunded, instead of failing and leaving the money taken.
       if (!/UNIQUE/i.test(String((e as Error).message))) throw e;
       if (await env.DB.prepare('SELECT 1 FROM purchases WHERE provider_ref = ?').bind(session.id).first()) return 'game';
-      if (pi) await stripe(env, 'POST', '/refunds', { payment_intent: pi, reason: 'duplicate', metadata: { session: session.id } }, 'dup:' + session.id);
-      await env.DB.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, duplicate) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, 1)")
-        .bind('pur_' + rid(20), m.user_id, p.id, p.owner_id, sale.priceCents, session.id, pi, now(), now()).run();
+      if (pi) await refundDuplicate(env, pi, session.id, account);
+      await env.DB.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, stripe_account, status, created_at, refunded_at, duplicate) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, ?, 'refunded', ?, ?, 1)")
+        .bind('pur_' + rid(20), m.user_id, p.id, p.owner_id, sale.priceCents, session.id, pi, account, now(), now()).run();
       return 'duplicate_refunded';
     }
     if (m.coupon_id) await countDiscountUse(env.DB, m.coupon_id, m.user_id, session.id);
@@ -2080,13 +2119,13 @@ async function applySession(env: Env, session: any): Promise<string> {
     // a gift: the purchase is the recipient's, the payer is gifted_by, the creator is credited as for any sale
     const p = await getProject(env, m.project_id);
     if (!p) return 'missing_project';
-    const sale = { userId: m.recipient_id, projectId: p.id, ownerId: p.owner_id, title: p.title, priceCents: session.amount_total || p.price_cents, provider: 'stripe' as const, providerRef: session.id, paymentIntent: pi, giftedBy: m.user_id };
+    const sale = { userId: m.recipient_id, projectId: p.id, ownerId: p.owner_id, title: p.title, priceCents: session.amount_total || p.price_cents, provider: 'stripe' as const, providerRef: session.id, paymentIntent: pi, stripeAccount: account, giftedBy: m.user_id };
     if (m.recipient_id === p.owner_id) {
       // the friend made the game (it changed hands while the checkout was open): nothing to give, the payment goes back
       if (await env.DB.prepare('SELECT 1 FROM purchases WHERE provider_ref = ?').bind(session.id).first()) return 'gift';
-      if (pi) await stripe(env, 'POST', '/refunds', { payment_intent: pi, reason: 'duplicate', metadata: { session: session.id } }, 'dup:' + session.id);
-      await env.DB.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, duplicate, gifted_by) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, 1, ?)")
-        .bind('pur_' + rid(20), m.recipient_id, p.id, p.owner_id, sale.priceCents, session.id, pi, now(), now(), m.user_id).run();
+      if (pi) await refundDuplicate(env, pi, session.id, account);
+      await env.DB.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, stripe_account, status, created_at, refunded_at, duplicate, gifted_by) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, ?, 'refunded', ?, ?, 1, ?)")
+        .bind('pur_' + rid(20), m.recipient_id, p.id, p.owner_id, sale.priceCents, session.id, pi, account, now(), now(), m.user_id).run();
       return 'duplicate_refunded';
     }
     try { await recordPurchase(env, await getSettings(env), { ...sale, openImplementation: freeSkillShared(p) }); }
@@ -2095,9 +2134,9 @@ async function applySession(env: Env, session: any): Promise<string> {
       // was open): the payment is given back to the payer at once and kept on record as refunded.
       if (!/UNIQUE/i.test(String((e as Error).message))) throw e;
       if (await env.DB.prepare('SELECT 1 FROM purchases WHERE provider_ref = ?').bind(session.id).first()) return 'gift';
-      if (pi) await stripe(env, 'POST', '/refunds', { payment_intent: pi, reason: 'duplicate', metadata: { session: session.id } }, 'dup:' + session.id);
-      await env.DB.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, duplicate, gifted_by) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, 1, ?)")
-        .bind('pur_' + rid(20), m.recipient_id, p.id, p.owner_id, sale.priceCents, session.id, pi, now(), now(), m.user_id).run();
+      if (pi) await refundDuplicate(env, pi, session.id, account);
+      await env.DB.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, stripe_account, status, created_at, refunded_at, duplicate, gifted_by) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, ?, 'refunded', ?, ?, 1, ?)")
+        .bind('pur_' + rid(20), m.recipient_id, p.id, p.owner_id, sale.priceCents, session.id, pi, account, now(), now(), m.user_id).run();
       return 'duplicate_refunded';
     }
     const row = await env.DB.prepare('SELECT id, status FROM purchases WHERE provider_ref = ?').bind(session.id).first<{ id: string; status: string }>();
@@ -2115,14 +2154,14 @@ async function applySession(env: Env, session: any): Promise<string> {
     // a build skill: its own table and sales count, the skill commission (src/earnings.ts splitSkillSale)
     const p = await getProject(env, m.project_id);
     if (!p) return 'missing_project';
-    const sale = { userId: m.user_id, projectId: p.id, ownerId: p.owner_id, title: p.title, priceCents: session.amount_total || p.skill_price_cents, provider: 'stripe' as const, providerRef: session.id, paymentIntent: pi, item: 'skill' as const };
+    const sale = { userId: m.user_id, projectId: p.id, ownerId: p.owner_id, title: p.title, priceCents: session.amount_total || p.skill_price_cents, provider: 'stripe' as const, providerRef: session.id, paymentIntent: pi, stripeAccount: account, item: 'skill' as const };
     try { await recordPurchase(env, await getSettings(env), sale); }
     catch (e) {
       if (!/UNIQUE/i.test(String((e as Error).message))) throw e;
       if (await env.DB.prepare('SELECT 1 FROM skill_purchases WHERE provider_ref = ?').bind(session.id).first()) return 'skill';
-      if (pi) await stripe(env, 'POST', '/refunds', { payment_intent: pi, reason: 'duplicate', metadata: { session: session.id } }, 'dup:' + session.id);
-      await env.DB.prepare("INSERT INTO skill_purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?)")
-        .bind('spur_' + rid(20), m.user_id, p.id, p.owner_id, sale.priceCents, session.id, pi, now(), now()).run();
+      if (pi) await refundDuplicate(env, pi, session.id, account);
+      await env.DB.prepare("INSERT INTO skill_purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, stripe_account, status, created_at, refunded_at) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, ?, 'refunded', ?, ?)")
+        .bind('spur_' + rid(20), m.user_id, p.id, p.owner_id, sale.priceCents, session.id, pi, account, now(), now()).run();
       return 'duplicate_refunded';
     }
     return 'skill';
@@ -2130,115 +2169,130 @@ async function applySession(env: Env, session: any): Promise<string> {
   return 'ignored';
 }
 
-// Called by the web app when Stripe sends the buyer back, so access does not wait for the webhook.
+// Called by the web app when Stripe sends the buyer back, so access does not wait for the webhook. The session is read
+// from the account it was created on (checkout_sessions), never from one the browser names.
 api.post('/billing/confirm', async (c) => {
   const u = requireUser(c), b = await c.req.json<{ session_id?: string }>().catch(() => ({} as any));
   if (!/^cs_[A-Za-z0-9_]+$/.test(String(b.session_id || ''))) throw bad('Bad session id.');
-  const session = await stripe(c.env, 'GET', `/checkout/sessions/${b.session_id}`);
+  const row = await c.env.DB.prepare('SELECT stripe_account, user_id FROM checkout_sessions WHERE id = ?').bind(b.session_id).first<{ stripe_account: string | null; user_id: string }>();
+  if (row && row.user_id !== u.id) throw forbidden();
+  const account = row?.stripe_account || null;
+  const session = await stripe(c.env, 'GET', `/checkout/sessions/${b.session_id}`, undefined, { account });
   if (session.client_reference_id !== u.id) throw forbidden();
-  return c.json({ result: await applySession(c.env, session) });
+  return c.json({ result: await applySession(c.env, session, account) });
 });
 
 api.post('/stripe/webhook', async (c) => {
-  const event = await verifyWebhook(c.env, await c.req.text(), c.req.header('stripe-signature') || null), o = event.data?.object;
+  const { event, source } = await verifyWebhook(c.env, await c.req.text(), c.req.header('stripe-signature') || null), o = event.data?.object;
   // An event from the other mode than the key (a sandbox endpoint still pointing here after going live) changes nothing.
   if (!eventMatchesKey(c.env, event)) return c.json({ received: true, ignored: 'mode' });
-  // Creators' payout accounts (Accounts v2) report changes as thin events that carry only the account's id: the account is
-  // read back from Stripe, so nothing in the event body is trusted beyond which account to look at.
+  // Creators' selling accounts (Accounts v2) report changes as thin events that carry only the account's id: the account
+  // is read back from Stripe, so nothing in the event body is trusted beyond which account to look at. A closed account
+  // stops selling at once.
   if (typeof event.type === 'string' && event.type.startsWith('v2.core.account')) {
+    if (source !== 'accounts') return c.json({ received: true, ignored: 'endpoint' });
     const id = event.related_object?.type === 'v2.core.account' ? String(event.related_object.id || '') : '';
-    if (/^acct_[A-Za-z0-9]+$/.test(id) && await c.env.DB.prepare('SELECT 1 FROM users WHERE stripe_account = ?').bind(id).first())
-      await c.env.DB.prepare('UPDATE users SET stripe_payouts_enabled = ? WHERE stripe_account = ?').bind((await payoutReady(c.env, id)) ? 1 : 0, id).run();
+    if (isAccountId(id) && await c.env.DB.prepare('SELECT 1 FROM users WHERE stripe_account = ?').bind(id).first()) {
+      const ready = event.type === 'v2.core.account.closed' ? false : (await sellerStatus(c.env, id)).ready;
+      await c.env.DB.prepare('UPDATE users SET stripe_charges_enabled = ? WHERE stripe_account = ?').bind(ready ? 1 : 0, id).run();
+    }
     return c.json({ received: true });
   }
-  // Snapshot events from a connected account (they name the account) are not the platform's money: ignored.
-  if (event.account) return c.json({ received: true, ignored: true });
-  if (event.type === 'checkout.session.completed' || event.type === 'checkout.session.async_payment_succeeded') await applySession(c.env, o);
+  // Snapshot events: a creator's sale comes from the connected-accounts endpoint and names the account it happened on;
+  // the platform's own (creator licenses, and sales made before direct charges) come from the platform endpoint and name
+  // none. Anything else is not ours to act on.
+  const account: string | null = event.account ? String(event.account) : null;
+  if (account ? source !== 'connect' || !isAccountId(account) : source !== 'platform') return c.json({ received: true, ignored: 'endpoint' });
+  if (account && !(await c.env.DB.prepare('SELECT 1 FROM users WHERE stripe_account = ?1 UNION ALL SELECT 1 FROM purchases WHERE stripe_account = ?1 UNION ALL SELECT 1 FROM skill_purchases WHERE stripe_account = ?1 LIMIT 1').bind(account).first()))
+    return c.json({ received: true, ignored: 'account' });
+  if (event.type === 'checkout.session.completed' || event.type === 'checkout.session.async_payment_succeeded') await applySession(c.env, o, account);
   else if (event.type === 'charge.refunded' && o?.payment_intent) {
     const pi = typeof o.payment_intent === 'string' ? o.payment_intent : o.payment_intent.id;
-    await syncPayment(c.env, pi);
-    // a refunded game sale takes back access and the creator's credit; a refunded creator fee takes back the license;
-    // a partial refund (Dashboard) takes back the same share of the creator's credit and leaves the game with the buyer
-    if (o.refunded) { if (!(await refundPurchase(c.env, { paymentIntent: pi }))) await revokeCreatorFee(c.env, pi); }
-    else if (Number(o.amount_refunded) > 0) await partialRefund(c.env, pi, Number(o.amount_refunded));
+    await syncPayment(c.env, pi, account);
+    // a full refund (by the buyer, an admin, or the creator from their Express Dashboard) takes back access; a refunded
+    // creator license takes back the license. A partial refund leaves the game with the buyer.
+    if (o.refunded) { if (!(await refundPurchase(c.env, { paymentIntent: pi })) && !account) await revokeCreatorFee(c.env, pi); }
+  } else if ((event.type === 'refund.updated' || event.type === 'refund.failed') && o?.object === 'refund') {
+    // a refund on a creator's account can wait for their balance, and rarely fail: its state is kept for the admin
+    await syncRefund(c.env, o);
   } else if ((event.type === 'charge.dispute.created' || event.type === 'charge.dispute.closed') && o?.payment_intent) {
-    // The platform is the seller of record, so a chargeback is debited from the platform's Stripe balance. The buyer loses
-    // access and the creator's credit is held back while it is open; winning (or an inquiry closing) gives both back.
+    // A chargeback on a creator's sale is debited from the creator's Stripe account, and they answer it from their
+    // Express Dashboard. The buyer loses access while it is open; winning (or an inquiry closing) gives it back.
     const pi = typeof o.payment_intent === 'string' ? o.payment_intent : o.payment_intent.id;
-    await syncPayment(c.env, pi);
-    if (event.type === 'charge.dispute.created') { if (!(await disputePurchase(c.env, pi))) await revokeCreatorFee(c.env, pi, 'disputed'); }
-    else if (o.status === 'won' || o.status === 'warning_closed') { if (!(await disputeWon(c.env, pi))) await restoreCreatorFee(c.env, pi); }
+    await syncPayment(c.env, pi, account);
+    if (event.type === 'charge.dispute.created') { if (!(await disputePurchase(c.env, pi)) && !account) await revokeCreatorFee(c.env, pi, 'disputed'); }
+    else if (o.status === 'won' || o.status === 'warning_closed') { if (!(await disputeWon(c.env, pi)) && !account) await restoreCreatorFee(c.env, pi); }
   }
   return c.json({ received: true });
 });
 
-// Where earnings go and taking them out are money moves: both need a fresh proof it is the owner (audit H2), as passkeys,
-// two-factor and deleting the account do.
-api.post('/billing/payout-account', async (c) => {
+// A creator's selling account: Stripe Connect (Accounts v2) with the Express Dashboard. The creator is the merchant of
+// record for their games and build skills; Stripe collects its fees from them and covers negative balances under Managed
+// Risk (fees_collector and losses_collector stripe, fixed when the account is created). Setting it up and opening its
+// dashboard need a fresh proof it is the owner (audit H2), as passkeys, two-factor and deleting the account do.
+api.post('/billing/seller-account', async (c) => {
   const u = requireUser(c), creatorOrigin = c.get('sites')?.creator || c.get('origin');
   await requireConfirmed(c);
-  await rateLimit(c.env, 'payoutacct:' + u.id, 10, 3600);
+  await rateLimit(c.env, 'selleracct:' + u.id, 10, 3600);
   const b = await c.req.json<{ country?: string }>().catch(() => ({} as any));
   let acct = u.stripe_account;
   if (!acct) {
     const country = String(b.country || '').toUpperCase();
-    if (!/^[A-Z]{2}$/.test(country)) throw bad('Choose the country of your bank account.');
-    if (!payoutCountrySupported(country)) throw bad('Stripe payouts are not available for bank accounts in that country yet.');
-    // Accounts v2, marketplace: the creator receives Transfers from the platform's balance and Stripe pays them out to
-    // their bank. HearthCade is the seller of record, so it collects Stripe's fees and carries negative balances. Outside
-    // the US the account also needs card_payments to be eligible for cross-border transfers (src/payout-countries.js).
+    if (!/^[A-Z]{2}$/.test(country)) throw bad('Choose the country you sell from.');
+    if (!sellerCountrySupported(country)) throw bad('Selling accounts are not available in that country yet.');
     const a = await stripeV2<{ id: string }>(c.env, 'POST', '/core/accounts', {
       contact_email: u.email, display_name: u.name.slice(0, 100), dashboard: 'express',
       identity: { country: country.toLowerCase(), entity_type: 'individual' },
-      defaults: { responsibilities: { fees_collector: 'application', losses_collector: 'application' }, profile: { product_description: 'Games and game-making skills sold on HearthCade' } },
-      configuration: payoutAccountConfiguration(country),
+      defaults: {
+        responsibilities: { fees_collector: 'stripe', losses_collector: 'stripe' },
+        profile: { product_description: 'Browser games and game-building guides sold on HearthCade', business_url: `${c.get('origin')}/u/${encodeURIComponent(u.id)}` },
+      },
+      configuration: sellerAccountConfiguration(),
       metadata: { user_id: u.id },
-    }, 'acct2:' + u.id + ':' + country);
+    }, 'seller:' + u.id + ':' + country + ':' + Math.floor(now() / 86400000));
     acct = a.id;
     // Only the first account sticks: two clicks at once cannot leave the user pointing at an account they did not onboard.
-    await c.env.DB.prepare('UPDATE users SET stripe_account = ?, payout_country = ? WHERE id = ? AND stripe_account IS NULL').bind(acct, country, u.id).run();
+    await c.env.DB.prepare('UPDATE users SET stripe_account = ?, stripe_country = ? WHERE id = ? AND stripe_account IS NULL').bind(acct, country, u.id).run();
     acct = (await c.env.DB.prepare('SELECT stripe_account FROM users WHERE id = ?').bind(u.id).first<{ stripe_account: string }>())!.stripe_account;
   }
   const link = await stripeV2<{ url: string }>(c.env, 'POST', '/core/account_links', {
     account: acct,
-    use_case: { type: 'account_onboarding', account_onboarding: { collection_options: { fields: 'eventually_due' }, refresh_url: `${creatorOrigin}/console/earnings?payout=retry`, return_url: `${creatorOrigin}/console/earnings?payout=done` } },
+    use_case: { type: 'account_onboarding', account_onboarding: { collection_options: { fields: 'eventually_due' }, refresh_url: `${creatorOrigin}/console/earnings?seller=retry`, return_url: `${creatorOrigin}/console/earnings?seller=done` } },
   });
   return c.json({ url: link.url });
 });
 
-// A payout account that never finished setting up can be dropped, so a creator who picked the wrong country (or moved)
-// starts again with the right one (audit D2). Once payouts are on, or money went to the account, it stays.
-api.post('/billing/payout-account/reset', async (c) => {
-  const u = requireUser(c);
+// The creator's Express Dashboard: balance, payouts to their bank, payments, refunds, disputes, tax forms. A single-use link
+// that lasts 5 minutes; an expired one comes back to Sales, which makes a new one.
+api.post('/billing/seller-account/dashboard', async (c) => {
+  const u = requireUser(c), creatorOrigin = c.get('sites')?.creator || c.get('origin');
   await requireConfirmed(c);
-  await rateLimit(c.env, 'payoutreset:' + u.id, 5, 86400);
-  const r = await c.env.DB.prepare(`UPDATE users SET stripe_account = NULL, payout_country = NULL WHERE id = ?1 AND stripe_account IS NOT NULL AND COALESCE(stripe_payouts_enabled, 0) = 0
-      AND NOT EXISTS (SELECT 1 FROM withdrawals WHERE user_id = ?1 AND method = 'stripe' AND status IN ('pending', 'paid'))`).bind(u.id).run();
-  if (!r.meta.changes) throw new AppError(409, 'This payout account is already in use, so its country cannot be changed. Contact support to move it.', 'payout_in_use');
-  return c.json({ ok: true });
-});
-api.post('/billing/payout-account/refresh', async (c) => {
-  const u = requireUser(c);
-  if (!u.stripe_account) return c.json({ payouts_enabled: false });
-  const on = (await payoutReady(c.env, u.stripe_account)) ? 1 : 0;
-  await c.env.DB.prepare('UPDATE users SET stripe_payouts_enabled = ? WHERE id = ?').bind(on, u.id).run();
-  return c.json({ payouts_enabled: !!on });
+  await rateLimit(c.env, 'sellerdash:' + u.id, 30, 3600);
+  if (!u.stripe_account) throw new AppError(409, 'Set up your selling account first.', 'seller_setup_required');
+  const link = await stripeV2<{ url: string }>(c.env, 'POST', '/core/account_links', {
+    account: u.stripe_account,
+    use_case: { type: 'account_dashboard', account_dashboard: { refresh_url: `${creatorOrigin}/console/earnings?dashboard=1` } },
+  });
+  return c.json({ url: link.url });
 });
 
-api.post('/billing/withdraw', async (c) => {
-  const u = requireUser(c), s = await getSettings(c.env), env = c.env;
+// A selling account that never sold anything can be dropped, so a creator who picked the wrong country (or moved) starts
+// again with the right one (audit D2). Once a sale was paid to it, it stays, so refunds always find it.
+api.post('/billing/seller-account/reset', async (c) => {
+  const u = requireUser(c);
   await requireConfirmed(c);
-  await rateLimit(env, 'withdraw:' + u.id, 5, 3600);
-  const b = await c.req.json<{ method?: string; details?: string }>().catch(() => ({} as any));
-  const method = b.method === 'manual' ? 'manual' : 'stripe';
-  const bal = await balanceOf(env, u.id), amount = bal.available;
-  if (amount <= 0 || amount < s.withdraw_min_cents) throw bad(`You can withdraw once your available balance reaches $${(Math.max(1, s.withdraw_min_cents) / 100).toFixed(2)}.`);
-  if (method === 'stripe' && !(u.stripe_account && u.stripe_payouts_enabled)) throw bad('Finish setting up your payout account first.');
-  if (method === 'manual') { if (!s.allow_manual_withdrawals) throw forbidden('Manual withdrawals are turned off.'); if (String(b.details || '').trim().length < 8) throw bad('Describe where the money should be sent.'); }
-  const w = await startWithdrawal(env, u.id, amount, method, String(b.details || ''));
-  if (w.result === 'failed') throw new AppError(502, 'The transfer did not go through and your balance was restored.', 'transfer_failed');
-  if (w.result === 'unknown') return c.json({ ok: true, id: w.id, amount_cents: amount, method, pending: true, note: 'Stripe did not confirm the transfer yet. It is checked again in a few minutes; your balance stays reserved meanwhile.' });
-  return c.json({ ok: true, id: w.id, amount_cents: amount, method });
+  await rateLimit(c.env, 'sellerreset:' + u.id, 5, 86400);
+  const r = await c.env.DB.prepare(`UPDATE users SET stripe_account = NULL, stripe_country = NULL, stripe_charges_enabled = 0 WHERE id = ?1 AND stripe_account IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM purchases WHERE stripe_account = users.stripe_account) AND NOT EXISTS (SELECT 1 FROM skill_purchases WHERE stripe_account = users.stripe_account)`).bind(u.id).run();
+  if (!r.meta.changes) throw new AppError(409, 'This selling account already has sales, so its country cannot be changed. Contact support to move it.', 'seller_in_use');
+  return c.json({ ok: true });
+});
+api.post('/billing/seller-account/refresh', async (c) => {
+  const u = requireUser(c);
+  if (!u.stripe_account) return c.json({ ready: false, requirements_due: false });
+  const st = await sellerStatus(c.env, u.stripe_account);
+  await c.env.DB.prepare('UPDATE users SET stripe_charges_enabled = ? WHERE id = ?').bind(st.ready ? 1 : 0, u.id).run();
+  return c.json(st);
 });
 
 // ----- creator console -------------------------------------------------------------------------
@@ -2280,7 +2334,7 @@ const consoleProjectCard = (origin: string, p: Record<string, any>) => ({
 api.get('/console/overview', async (c) => {
   const u = requireUser(c), origin = c.get('reqOrigin') || c.get('origin');
   const includeProjects = c.req.query('projects') !== '0';
-  const [agg, projects, sales, skillSales, balance] = await Promise.all([
+  const [agg, projects, sales, skillSales] = await Promise.all([
     c.env.DB.prepare(`SELECT COUNT(*) AS total_games,
         COALESCE(SUM(CASE WHEN status = 'live' THEN 1 ELSE 0 END), 0) AS live_games,
         COALESCE(SUM(plays), 0) AS total_plays,
@@ -2292,7 +2346,6 @@ api.get('/console/overview', async (c) => {
       : Promise.resolve({ results: [] as Record<string, any>[] }),
     c.env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(net_cents), 0) AS net FROM purchases WHERE owner_id = ? AND status = 'paid'").bind(u.id).first<{ n: number; net: number }>(),
     c.env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(net_cents), 0) AS net FROM skill_purchases WHERE owner_id = ? AND status = 'paid'").bind(u.id).first<{ n: number; net: number }>(),
-    balanceOf(c.env, u.id),
   ]);
   const stats = {
     total_games: agg?.total_games || 0,
@@ -2302,7 +2355,7 @@ api.get('/console/overview', async (c) => {
     skills_shared: agg?.skills_shared || 0,
   };
   return c.json({
-    user: pubUser(u), balance, sales: sales || { n: 0, net: 0 }, skill_sales: skillSales || { n: 0, net: 0 },
+    user: pubUser(u), sales: sales || { n: 0, net: 0 }, skill_sales: skillSales || { n: 0, net: 0 },
     skills_shared: stats.skills_shared,
     stats,
     projects: projects.results.map((p) => consoleProjectCard(origin, p)),
@@ -2615,50 +2668,53 @@ api.get('/console/projects/:id/implementation', async (c) => {
   return c.json({ card: await implementationCard(c.env, c.get('origin'), u, p.id) });
 });
 
+// Sales (/console/earnings): the creator's selling account and what they sold on HearthCade. The money itself is in their
+// own Stripe account, shown in their Express Dashboard (balance, payouts to their bank, Stripe's fees, refunds, disputes);
+// these figures are the platform's record of each sale: the price, the platform's cut and what went to the creator before
+// Stripe's processing fee.
+const ORDERS_SQL = `SELECT * FROM (
+    SELECT x.id, 'game' AS item, p.title, p.slug, x.price_cents, x.fee_cents, x.net_cents, x.status, x.created_at, x.refunded_at, (x.gifted_by IS NOT NULL) AS gift, x.duplicate,
+      (SELECT q.stripe_refund_status FROM refund_requests q WHERE q.purchase_id = x.id) AS refund_status
+    FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ?1 AND x.provider = 'stripe' AND x.duplicate = 0
+    UNION ALL
+    SELECT x.id, 'skill' AS item, p.title, p.slug, x.price_cents, x.fee_cents, x.net_cents, x.status, x.created_at, x.refunded_at, 0 AS gift, 0 AS duplicate, NULL AS refund_status
+    FROM skill_purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ?1 AND x.provider = 'stripe' AND x.fee_cents + x.net_cents > 0
+  ) ORDER BY created_at DESC, id DESC LIMIT ?2 OFFSET ?3`;
+const ORDERS_COUNT = `SELECT (SELECT COUNT(*) FROM purchases WHERE owner_id = ?1 AND provider = 'stripe' AND duplicate = 0)
+  + (SELECT COUNT(*) FROM skill_purchases WHERE owner_id = ?1 AND provider = 'stripe' AND fee_cents + net_cents > 0) AS n`;
+
 api.get('/console/earnings', async (c) => {
   const u = requireUser(c), s = await getSettings(c.env), db = c.env.DB;
   const summaryOnly = c.req.query('summary') === '1';
-  const [ledger, withdrawals, byGame, gameTotal, skills, balance, pendingW] = await Promise.all([
-    summaryOnly ? Promise.resolve({ results: [] }) : db.prepare("SELECT l.kind, l.amount_cents, l.note, l.available_at, l.created_at, COALESCE(gp.price_cents, sp.price_cents) AS price_cents, COALESCE(gp.fee_cents - gp.processing_cents, sp.fee_cents - sp.processing_cents) AS platform_fee_cents, COALESCE(gp.processing_cents, sp.processing_cents) AS processing_cents FROM ledger l LEFT JOIN purchases gp ON l.kind = 'sale' AND gp.id = l.ref LEFT JOIN skill_purchases sp ON l.kind = 'skill_sale' AND sp.id = l.ref WHERE l.user_id = ? ORDER BY l.id DESC LIMIT 100").bind(u.id).all(),
-    summaryOnly ? Promise.resolve({ results: [] }) : db.prepare('SELECT id, amount_cents, method, status, error, created_at, settled_at FROM withdrawals WHERE user_id = ? ORDER BY created_at DESC LIMIT 50').bind(u.id).all(),
-    summaryOnly ? Promise.resolve({ results: [] }) : db.prepare("SELECT p.title, p.slug, COUNT(*) AS n, SUM(x.price_cents) AS gross, SUM(x.fee_cents) AS fees, SUM(x.fee_cents - x.processing_cents) AS platform_fees, SUM(x.processing_cents) AS processing, SUM(x.net_cents) AS net FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ? AND x.status = 'paid' GROUP BY x.project_id ORDER BY net DESC").bind(u.id).all(),
-    db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(price_cents), 0) AS gross, COALESCE(SUM(fee_cents), 0) AS fees, COALESCE(SUM(fee_cents - processing_cents), 0) AS platform_fees, COALESCE(SUM(processing_cents), 0) AS processing, COALESCE(SUM(net_cents), 0) AS net FROM purchases WHERE owner_id = ? AND status = 'paid'").bind(u.id).first(),
+  const [orders, byGame, gameTotal, skills] = await Promise.all([
+    summaryOnly ? Promise.resolve({ results: [] }) : db.prepare(ORDERS_SQL).bind(u.id, 10, 0).all(),
+    summaryOnly ? Promise.resolve({ results: [] }) : db.prepare("SELECT p.title, p.slug, COUNT(*) AS n, SUM(x.price_cents) AS gross, SUM(x.fee_cents) AS fees, SUM(x.net_cents) AS net FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ? AND x.status = 'paid' GROUP BY x.project_id ORDER BY net DESC LIMIT 10").bind(u.id).all(),
+    db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(price_cents), 0) AS gross, COALESCE(SUM(fee_cents), 0) AS fees, COALESCE(SUM(net_cents), 0) AS net FROM purchases WHERE owner_id = ? AND status = 'paid'").bind(u.id).first(),
     summaryOnly
-      ? db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(price_cents), 0) AS gross, COALESCE(SUM(fee_cents), 0) AS fees, COALESCE(SUM(fee_cents - processing_cents), 0) AS platform_fees, COALESCE(SUM(processing_cents), 0) AS processing, COALESCE(SUM(net_cents), 0) AS net FROM skill_purchases WHERE owner_id = ? AND status = 'paid'").bind(u.id).first().then((total) => ({ total, by_game: [] }))
+      ? db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(price_cents), 0) AS gross, COALESCE(SUM(fee_cents), 0) AS fees, COALESCE(SUM(net_cents), 0) AS net FROM skill_purchases WHERE owner_id = ? AND status = 'paid'").bind(u.id).first().then((total) => ({ total, by_game: [] }))
       : skillSalesOf(c.env, u.id),
-    balanceOf(c.env, u.id),
-    db.prepare("SELECT 1 FROM withdrawals WHERE user_id = ? AND status = 'pending' LIMIT 1").bind(u.id).first(),
   ]);
+  // games of this creator with a price: they can only be bought once the selling account is ready
+  const priced = await db.prepare("SELECT COUNT(*) AS n FROM projects WHERE owner_id = ? AND status != 'removed' AND (price_cents > 0 OR skill_price_cents > 0)").bind(u.id).first<{ n: number }>();
   return c.json({
-    balance, min_cents: s.withdraw_min_cents, hold_days: Math.ceil(holdMs(s, now() - u.created_at) / 86400000), fee_percent: s.platform_fee_percent, fee_open_percent: s.platform_fee_open_percent,
-    skill_fee_percent: s.skill_fee_percent, processing_percent: s.sale_processing_percent, processing_fixed_cents: s.sale_processing_fixed_cents, game_sales: gameTotal, skill_sales: skills.total, by_skill: skills.by_game,
-    has_pending_withdrawal: !!pendingW,
-    payments: stripeReady(c.env), manual: s.allow_manual_withdrawals, auto: !!s.auto_payouts, user: pubUser(u), ledger: ledger.results, withdrawals: withdrawals.results, by_game: byGame.results,
+    seller: { has_account: !!u.stripe_account, ready: !!u.stripe_charges_enabled, country: u.stripe_country, priced_items: priced?.n || 0 },
+    fee_percent: s.platform_fee_percent, fee_open_percent: s.platform_fee_open_percent, skill_fee_percent: s.skill_fee_percent,
+    game_sales: gameTotal, skill_sales: skills.total, by_skill: skills.by_game, by_game: byGame.results, orders: orders.results,
+    payments: stripeReady(c.env), paid_games: !!s.paid_games_enabled, user: pubUser(u),
   });
 });
 
-api.get('/console/earnings/ledger', async (c) => {
-  const u = requireUser(c), db = c.env.DB, pg = parsePage((k) => c.req.query(k), 20, 100);
-  const [rows, tot] = await Promise.all([
-    db.prepare("SELECT l.kind, l.amount_cents, l.note, l.available_at, l.created_at, COALESCE(gp.price_cents, sp.price_cents) AS price_cents, COALESCE(gp.fee_cents - gp.processing_cents, sp.fee_cents - sp.processing_cents) AS platform_fee_cents, COALESCE(gp.processing_cents, sp.processing_cents) AS processing_cents FROM ledger l LEFT JOIN purchases gp ON l.kind = 'sale' AND gp.id = l.ref LEFT JOIN skill_purchases sp ON l.kind = 'skill_sale' AND sp.id = l.ref WHERE l.user_id = ? ORDER BY l.id DESC LIMIT ? OFFSET ?").bind(u.id, pg.limit, pg.offset).all(),
-    db.prepare('SELECT COUNT(*) AS n FROM ledger WHERE user_id = ?').bind(u.id).first<{ n: number }>(),
-  ]);
-  return c.json({ ledger: rows.results, ...pageMeta(tot?.n || 0, pg.page, pg.per_page) });
-});
-
-api.get('/console/earnings/withdrawals', async (c) => {
+// Every sale, refund and chargeback of this creator's games and build skills, newest first.
+api.get('/console/earnings/orders', async (c) => {
   const u = requireUser(c), db = c.env.DB, pg = parsePage((k) => c.req.query(k), 10, 100);
-  const [rows, tot] = await Promise.all([
-    db.prepare('SELECT id, amount_cents, method, status, error, created_at, settled_at FROM withdrawals WHERE user_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?').bind(u.id, pg.limit, pg.offset).all(),
-    db.prepare('SELECT COUNT(*) AS n FROM withdrawals WHERE user_id = ?').bind(u.id).first<{ n: number }>(),
-  ]);
-  return c.json({ withdrawals: rows.results, ...pageMeta(tot?.n || 0, pg.page, pg.per_page) });
+  const [rows, tot] = await Promise.all([db.prepare(ORDERS_SQL).bind(u.id, pg.limit, pg.offset).all(), db.prepare(ORDERS_COUNT).bind(u.id).first<{ n: number }>()]);
+  return c.json({ orders: rows.results, ...pageMeta(tot?.n || 0, pg.page, pg.per_page) });
 });
 
 api.get('/console/earnings/by-game', async (c) => {
   const u = requireUser(c), db = c.env.DB, pg = parsePage((k) => c.req.query(k), 10, 100);
   const [rows, tot] = await Promise.all([
-    db.prepare("SELECT p.title, p.slug, COUNT(*) AS n, SUM(x.price_cents) AS gross, SUM(x.fee_cents) AS fees, SUM(x.fee_cents - x.processing_cents) AS platform_fees, SUM(x.processing_cents) AS processing, SUM(x.net_cents) AS net FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ? AND x.status = 'paid' GROUP BY x.project_id ORDER BY net DESC, p.title ASC LIMIT ? OFFSET ?")
+    db.prepare("SELECT p.title, p.slug, COUNT(*) AS n, SUM(x.price_cents) AS gross, SUM(x.fee_cents) AS fees, SUM(x.net_cents) AS net FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ? AND x.status = 'paid' GROUP BY x.project_id ORDER BY net DESC, p.title ASC LIMIT ? OFFSET ?")
       .bind(u.id, pg.limit, pg.offset).all(),
     db.prepare("SELECT COUNT(DISTINCT x.project_id) AS n FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ? AND x.status = 'paid'").bind(u.id).first<{ n: number }>(),
   ]);
@@ -2668,7 +2724,7 @@ api.get('/console/earnings/by-game', async (c) => {
 api.get('/console/earnings/by-skill', async (c) => {
   const u = requireUser(c), db = c.env.DB, pg = parsePage((k) => c.req.query(k), 10, 100);
   const [rows, tot] = await Promise.all([
-    db.prepare("SELECT p.title, p.slug, p.skill_copies AS copies, COUNT(x.id) AS n, COALESCE(SUM(x.price_cents), 0) AS gross, COALESCE(SUM(x.fee_cents), 0) AS fees, COALESCE(SUM(x.fee_cents - x.processing_cents), 0) AS platform_fees, COALESCE(SUM(x.processing_cents), 0) AS processing, COALESCE(SUM(x.net_cents), 0) AS net FROM projects p LEFT JOIN skill_purchases x ON x.project_id = p.id AND x.status = 'paid' WHERE p.owner_id = ? AND (p.open_implementation = 1 OR x.id IS NOT NULL) GROUP BY p.id ORDER BY net DESC, copies DESC, p.title ASC LIMIT ? OFFSET ?")
+    db.prepare("SELECT p.title, p.slug, p.skill_copies AS copies, COUNT(x.id) AS n, COALESCE(SUM(x.price_cents), 0) AS gross, COALESCE(SUM(x.fee_cents), 0) AS fees, COALESCE(SUM(x.net_cents), 0) AS net FROM projects p LEFT JOIN skill_purchases x ON x.project_id = p.id AND x.status = 'paid' WHERE p.owner_id = ? AND (p.open_implementation = 1 OR x.id IS NOT NULL) GROUP BY p.id ORDER BY net DESC, copies DESC, p.title ASC LIMIT ? OFFSET ?")
       .bind(u.id, pg.limit, pg.offset).all(),
     db.prepare("SELECT COUNT(DISTINCT p.id) AS n FROM projects p LEFT JOIN skill_purchases x ON x.project_id = p.id AND x.status = 'paid' WHERE p.owner_id = ? AND (p.open_implementation = 1 OR x.id IS NOT NULL)").bind(u.id).first<{ n: number }>(),
   ]);

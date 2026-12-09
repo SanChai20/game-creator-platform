@@ -27,7 +27,7 @@ const TOOL_LABEL = (name: string) => ({
 
 const STARTERS = () => [
   t('How do refunds work for my paid game?', '我的付费游戏怎么处理退款？'),
-  t('How much have my games earned, and when can I withdraw?', '我的游戏一共赚了多少，什么时候能提现？'),
+  t('How much have my games sold, and how do players pay me?', '我的游戏卖了多少，玩家如何向我付款？'),
   t('Which games have I played the most?', '我玩得最多的是哪些游戏？'),
   t('What does a version need before I can publish it?', '一个版本要满足什么条件才能发布？'),
 ];

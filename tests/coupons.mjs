@@ -84,7 +84,6 @@ test('keys: a batch of single-use keys gives the game at no charge, once', async
   assert.equal(r.slug, 'g');
   const pur = db.sql.prepare("SELECT * FROM purchases WHERE user_id = 'u_a'").get();
   assert.equal(pur.provider, 'key'); assert.equal(pur.price_cents, 0); assert.equal(pur.net_cents, 0); assert.equal(pur.status, 'paid');
-  assert.equal(db.sql.prepare('SELECT COUNT(*) AS n FROM ledger').get().n, 0);
   await assert.rejects(redeemKey(db, codes[0], 'u_b', T), code('bad_code'));   // used
   await assert.rejects(redeemKey(db, codes[1], 'u_a', T), code('owned'));
   assert.equal(db.sql.prepare('SELECT uses FROM coupons WHERE code = ?').get(codes[1].replace(/-/g, '')).uses, 0);

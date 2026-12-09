@@ -1,6 +1,6 @@
 // Email to users through Cloudflare Email Service (the EMAIL send_email binding). Sending needs the site's domain onboarded
 // as a sending domain (Dashboard: Compute > Email Service > Email Sending). Without the binding or the domain, email is
-// skipped or fails quietly for courtesy emails (payouts, refunds). Signing up and signing in are emailed too
+// skipped or fails quietly for courtesy emails (refunds). Signing up and signing in are emailed too
 // (src/auth-mail.ts), so there a failed send is reported to the person instead of passed over.
 import type { Env } from './env';
 import { getSettings } from './settings';
@@ -41,23 +41,8 @@ export async function sendMail(env: Env, m: Mail): Promise<boolean> {
   }
 }
 
-/** Tells a creator that a payout was sent to their Stripe payout account. */
-export async function payoutSentMail(env: Env, userId: string, amountCents: number): Promise<boolean> {
-  const u = await env.DB.prepare('SELECT email, name FROM users WHERE id = ?').bind(userId).first<{ email: string; name: string }>();
-  if (!u?.email) return false;
-  const brand = (await getSettings(env)).brand_name || 'HearthCade';
-  const amount = usd(amountCents), link = `${creatorOriginOf(env)}/console/earnings`;
-  const body = `We sent ${amount} of your game sales to your payout account. Stripe pays it into your bank account on your payout schedule, usually within a few business days.`;
-  return sendMail(env, {
-    to: u.email,
-    subject: `${brand}: ${amount} is on its way to you`,
-    text: [`Hi ${u.name},`, body, `See the details on your Earnings page: ${link}`, `— ${brand}`].join('\n\n'),
-    html: `<p>Hi ${esc(u.name)},</p><p>${esc(body)}</p><p><a href="${esc(link)}">See the details on your Earnings page</a></p><p>— ${esc(brand)}</p>`,
-  });
-}
-
 // ---- refunds (src/refunds.ts) ---------------------------------------------------------------------------------------
-interface RefundRow { id: string; status: string; price_cents: number; decision_note: string | null; review_reason: string | null; buyer_email: string | null; buyer_name: string | null; creator_email: string | null; creator_name: string | null; title: string; slug: string; creator_net_cents: number | null; fee_bearer: string | null; stripe_fee_cents: number | null; transfer_reversal_cents: number }
+interface RefundRow { id: string; status: string; price_cents: number; decision_note: string | null; review_reason: string | null; buyer_email: string | null; buyer_name: string | null; creator_email: string | null; creator_name: string | null; title: string; slug: string; creator_net_cents: number | null; platform_fee_cents: number | null }
 async function refundRow(env: Env, id: string): Promise<RefundRow | null> {
   return env.DB.prepare(`SELECT q.*, b.email AS buyer_email, b.name AS buyer_name, o.email AS creator_email, o.name AS creator_name, p.title, p.slug
     FROM refund_requests q JOIN projects p ON p.id = q.project_id LEFT JOIN users b ON b.id = q.user_id LEFT JOIN users o ON o.id = q.owner_id WHERE q.id = ?`).bind(id).first<RefundRow>();
@@ -94,12 +79,11 @@ export async function refundDecidedMail(env: Env, id: string, origin?: string): 
     { href: `${origin || originOf(env)}/purchases`, label: 'See your purchases' });
 }
 
-/** Tells a creator a sale of their game was refunded and what it took off their balance. */
+/** Tells a creator a sale of their game was refunded from their Stripe account, and that the platform's fee came back. */
 export async function saleRefundedMail(env: Env, id: string, origin?: string): Promise<boolean> {
   const r = await refundRow(env, id);
   if (!r?.creator_email || r.status !== 'refunded') return false;
-  const net = r.creator_net_cents ?? 0, fee = r.fee_bearer === 'creator' ? (r.stripe_fee_cents || 0) : 0;
-  const lines = [`A sale of ${r.title} (${usd(r.price_cents)}) was refunded to its buyer. Your ${usd(net)} credit for that sale was taken back${fee ? `, with the ${usd(fee)} payment fee Stripe keeps on a refund` : ''}.`];
-  if (r.transfer_reversal_cents > 0) lines.push(`That share had already been paid out, so ${usd(r.transfer_reversal_cents)} was taken back from your payout account.`);
-  return simpleMail(env, r.creator_email, r.creator_name || '', `a sale of ${r.title} was refunded`, lines, { href: `${origin || creatorOriginOf(env)}/console/earnings`, label: 'See your Earnings page' });
+  const fee = r.platform_fee_cents || 0;
+  const lines = [`A sale of ${r.title} (${usd(r.price_cents)}) was refunded to its buyer from your Stripe account.${fee ? ` The platform fee for that sale (${usd(fee)}) went back to your Stripe account too.` : ''} Stripe does not return its own processing fee on a refund; your Stripe Dashboard shows the details.`];
+  return simpleMail(env, r.creator_email, r.creator_name || '', `a sale of ${r.title} was refunded`, lines, { href: `${origin || creatorOriginOf(env)}/console/earnings`, label: 'See your Sales page' });
 }

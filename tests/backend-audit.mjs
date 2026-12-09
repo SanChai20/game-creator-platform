@@ -5,7 +5,6 @@
 //
 // What it pins down (each was a bug before this audit):
 //   - IPv6 rate limits: every address of one /64 shares a key, however it is written ("2001:db8::1" vs "2001:db8:0:0::2")
-//   - a withdrawal is a positive whole number of cents (an admin minimum of 0 no longer withdraws an empty balance)
 //   - two license checkouts completing at once grant one license; the other is reported for a refund
 //   - a match result that names a player twice rates them once
 //   - an admin refund after a denied request no longer keeps the denial's time and note
@@ -17,8 +16,7 @@ import { register } from 'node:module';
 
 register('./ts-hook.mjs', import.meta.url);
 const { netOf, clientNet, rateLimit } = await import('../src/auth.ts');
-const { startWithdrawal, reverseWithdrawal } = await import('../src/payouts.ts');
-const { recordPurchase, refundPurchase, partialRefund, disputePurchase, disputeWon, balanceOf, splitSale, splitSkillSale, holdMs } = await import('../src/earnings.ts');
+const { recordPurchase, refundPurchase, disputePurchase, disputeWon, owns, splitSale, splitSkillSale } = await import('../src/earnings.ts');
 const { grantLicense, currentLicense, licenseFromGrants } = await import('../src/license.ts');
 const { requestRefund, decideRefund, adminRefund } = await import('../src/refunds.ts');
 const { SETTING_DEFS } = await import('../src/settings.ts');
@@ -52,14 +50,14 @@ function d1({ racy = false } = {}) {
   return { prepare: (q) => stmt(q), batch, sql };
 }
 const defaults = Object.fromEntries(Object.entries(SETTING_DEFS).map(([k, d]) => [k, d.v]));
-const S = { ...defaults, earnings_hold_days: 0, new_creator_days: 0, refund_window_hours: 0, sale_processing_percent: 0, sale_processing_fixed_cents: 0 };
+const S = { ...defaults, refund_window_hours: 0 };
 const user = (DB, id, extra = '') => DB.sql.prepare(`INSERT INTO users (id, email, name, pw_hash, role, status, created_at${extra ? ', ' + extra.split('=')[0] : ''}) VALUES (?, ?, ?, '', 'user', 'active', 0${extra ? ', ?' : ''})`)
   .run(...[id, id + '@x.test', 'N' + id, ...(extra ? [extra.split('=')[1]] : [])]);
 const game = (DB, id, owner, price = 1000) => DB.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, live_version, price_cents, created_at, updated_at) VALUES (?, ?, ?, ?, 'live', 1, ?, 0, 0)").run(id, owner, id, 'Game ' + id, price);
-const ledgerSum = (DB, uid) => DB.sql.prepare('SELECT COALESCE(SUM(amount_cents), 0) AS s FROM ledger WHERE user_id = ?').get(uid).s;
+const sales = (DB) => DB.sql.prepare("SELECT sales FROM projects WHERE id = 'g1'").get().sales;
 function stubPay() {
-  const calls = { refunds: 0, reversals: 0 };
-  return { calls, async refund(_pi, id) { calls.refunds++; return 're_' + id; }, async fee() { return 30; }, async reverseTransfer() { calls.reversals++; } };
+  const calls = { refunds: 0 };
+  return { calls, async refund(_pi, id) { calls.refunds++; return { id: 're_' + id, status: 'succeeded' }; } };
 }
 /** A tiny seeded PRNG, so a failing random case can be replayed. */
 function rng(seed) { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 2 ** 32; }; }
@@ -89,43 +87,6 @@ test('stress: 300 attempts at once against a limit of 100 let exactly 100 throug
   const out = await Promise.allSettled(Array.from({ length: 300 }, () => rateLimit(env, 'k:' + netOf('2001:db8::' + Math.floor(Math.random() * 65535).toString(16)), 100, 60)));
   assert.equal(out.filter((r) => r.status === 'fulfilled').length, 100);
   assert.ok(out.filter((r) => r.status === 'rejected').every((r) => r.reason.code === 'rate_limited'));
-});
-
-// ---- withdrawals -------------------------------------------------------------------------------------------------------
-async function creatorWithBalance(cents, { racy = false } = {}) {
-  const DB = d1({ racy }), env = { DB };
-  user(DB, 'u_maker'); user(DB, 'u_buyer'); game(DB, 'g1', 'u_maker', cents);
-  if (cents > 0) await recordPurchase(env, { ...S, platform_fee_percent: 0 }, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: cents, provider: 'stripe', providerRef: 'cs_1', paymentIntent: 'pi_1' });
-  return env;
-}
-
-test('boundary: a withdrawal is a positive whole number of cents', async () => {
-  const env = await creatorWithBalance(0);
-  for (const bad of [0, -1, -500, 0.5, NaN, Infinity]) await assert.rejects(startWithdrawal(env, 'u_maker', bad, 'manual'), (e) => e.status === 400, String(bad));
-  assert.equal(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM withdrawals').get().n, 0);
-  assert.equal(ledgerSum(env.DB, 'u_maker'), 0);   // a negative "withdrawal" used to write a credit
-});
-
-test('boundary: exactly the balance can be withdrawn, one cent more cannot', async () => {
-  const env = await creatorWithBalance(5000);
-  assert.equal((await balanceOf(env, 'u_maker')).available, 5000);
-  await assert.rejects(startWithdrawal(env, 'u_maker', 5001, 'manual'), (e) => e.code === 'conflict');
-  assert.equal((await startWithdrawal(env, 'u_maker', 5000, 'manual')).result, 'requested');
-  assert.deepEqual(await balanceOf(env, 'u_maker'), { total: 0, available: 0, pending: 0, held: 0 });
-});
-
-test('stress: 50 withdrawals of the whole balance at once take it once, and the balance never goes negative', async () => {
-  const env = await creatorWithBalance(10_000, { racy: true });
-  const out = await Promise.allSettled(Array.from({ length: 50 }, () => startWithdrawal(env, 'u_maker', 10_000, 'manual', 'IBAN DE00 0000')));
-  assert.equal(out.filter((r) => r.status === 'fulfilled').length, 1);
-  assert.ok(out.filter((r) => r.status === 'rejected').every((r) => ['pending', 'conflict'].includes(r.reason.code)), out.map((r) => r.reason?.message).join());
-  assert.equal(ledgerSum(env.DB, 'u_maker'), 0);
-  assert.equal(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM withdrawals').get().n, 1);
-  // rejecting it, twice at once, returns the money once
-  const w = env.DB.sql.prepare('SELECT * FROM withdrawals').get();
-  const back = await Promise.all([1, 2, 3].map(() => reverseWithdrawal(env, w.id, 'u_maker', w.amount_cents, 'rejected', 'no')));
-  assert.equal(back.filter(Boolean).length, 1);
-  assert.equal(ledgerSum(env.DB, 'u_maker'), 10_000);
 });
 
 // ---- licenses ----------------------------------------------------------------------------------------------------------
@@ -162,23 +123,23 @@ test('boundary: an expired term license can be bought again; admin grants always
 });
 
 // ---- refunds ---------------------------------------------------------------------------------------------------------
-test('stress: 15 refund clicks at once refund once, take the credit back once and call Stripe once', async () => {
+test('stress: 15 refund clicks at once refund once, take the sale off once and call Stripe once', async () => {
   const DB = d1({ racy: true }), env = { DB }, pay = stubPay();
   user(DB, 'u_maker'); user(DB, 'u_buyer'); game(DB, 'g1', 'u_maker');
-  const s = { ...defaults, earnings_hold_days: 0, new_creator_days: 0 };
+  const s = { ...defaults };
   await recordPurchase(env, s, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 1000, provider: 'stripe', providerRef: 'cs_1', paymentIntent: 'pi_1' });
   const pid = DB.sql.prepare('SELECT id FROM purchases').get().id;
   const out = await Promise.allSettled(Array.from({ length: 15 }, () => requestRefund(env, s, 'u_buyer', pid, '', pay)));
   assert.equal(out.filter((r) => r.status === 'fulfilled').length, 1);
   assert.equal(pay.calls.refunds, 1);
-  assert.equal(DB.sql.prepare("SELECT COUNT(*) AS n FROM ledger WHERE kind = 'refund'").get().n, 1);
-  assert.equal(ledgerSum(DB, 'u_maker'), 0);
+  assert.equal(DB.sql.prepare("SELECT COUNT(*) AS n FROM refund_requests WHERE status = 'refunded'").get().n, 1);
+  assert.equal(sales(DB), 0);
 });
 
 test('an admin refund after a denied request shows the refund, not the old denial', async () => {
   const DB = d1(), env = { DB }, pay = stubPay();
   user(DB, 'u_maker'); user(DB, 'u_buyer'); user(DB, 'u_adm'); game(DB, 'g1', 'u_maker');
-  const s = { ...defaults, earnings_hold_days: 0, new_creator_days: 0, refund_auto: false };
+  const s = { ...defaults, refund_auto: false };
   await recordPurchase(env, s, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 1000, provider: 'stripe', providerRef: 'cs_1', paymentIntent: 'pi_1' });
   const pid = DB.sql.prepare('SELECT id FROM purchases').get().id;
   const r = await requestRefund(env, s, 'u_buyer', pid, 'please', pay);
@@ -194,41 +155,35 @@ test('an admin refund after a denied request shows the refund, not the old denia
 });
 
 // ---- the books under random event orders -------------------------------------------------------------------------------
-test('property: whatever order Stripe sends partial refunds, a full refund and a dispute in, the credit is taken back at most once', async () => {
+test('property: whatever order Stripe sends a full refund, a dispute and its outcome in, the sale is counted at most once and access follows', async () => {
   const rand = rng(7);
   for (let trial = 0; trial < 120; trial++) {
     const DB = d1(), env = { DB };
     user(DB, 'u_maker'); user(DB, 'u_buyer'); game(DB, 'g1', 'u_maker');
-    const price = 100 + Math.floor(rand() * 9900);
-    await recordPurchase(env, { ...S, platform_fee_percent: Math.floor(rand() * 40) }, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: price, provider: 'stripe', providerRef: 'cs_1', paymentIntent: 'pi_1' });
-    const net = DB.sql.prepare('SELECT net_cents FROM purchases').get().net_cents;
+    await recordPurchase(env, { ...S, platform_fee_percent: Math.floor(rand() * 40) }, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 100 + Math.floor(rand() * 9900), provider: 'stripe', providerRef: 'cs_1', paymentIntent: 'pi_1', stripeAccount: 'acct_m' });
     const events = [];
-    let running = 0;
-    for (let i = 0, n = Math.floor(rand() * 4); i < n; i++) { running = Math.min(price, running + 1 + Math.floor(rand() * price / 3)); events.push(['partial', running]); }
     if (rand() < 0.5) events.push(['full']);
-    if (rand() < 0.3) events.push(['dispute']);
-    if (rand() < 0.2) events.push(['won']);
+    if (rand() < 0.5) events.push(['dispute']);
+    if (rand() < 0.3) events.push(['won']);
     for (let i = events.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [events[i], events[j]] = [events[j], events[i]]; }   // any order
     // and every event may arrive twice (Stripe retries)
     for (const e of events.flatMap((e) => (rand() < 0.4 ? [e, e] : [e]))) {
-      if (e[0] === 'partial') await partialRefund(env, 'pi_1', e[1]);
-      else if (e[0] === 'full') await refundPurchase(env, { paymentIntent: 'pi_1' });
+      if (e[0] === 'full') await refundPurchase(env, { paymentIntent: 'pi_1' });
       else if (e[0] === 'dispute') await disputePurchase(env, 'pi_1');
       else await disputeWon(env, 'pi_1');
-      const total = ledgerSum(DB, 'u_maker');
-      assert.ok(total >= 0 && total <= net, `trial ${trial}: total ${total} outside 0..${net} after ${JSON.stringify(events)}`);
+      assert.ok(sales(DB) === 0 || sales(DB) === 1, `trial ${trial}: sales ${sales(DB)} after ${JSON.stringify(events)}`);
     }
     const st = DB.sql.prepare('SELECT status FROM purchases').get().status;
-    if (st === 'refunded') assert.equal(ledgerSum(DB, 'u_maker'), 0, `trial ${trial}`);
-    for (const k of ['refund', 'dispute', 'dispute_won']) assert.ok(DB.sql.prepare('SELECT COUNT(*) AS n FROM ledger WHERE kind = ?').get(k).n <= 1, `${k} twice in trial ${trial}`);
+    assert.equal(await owns(env, 'u_buyer', 'g1'), st === 'paid' || st === 'dispute_won', `trial ${trial}: ${st}`);
+    assert.equal(sales(DB), st === 'paid' || st === 'dispute_won' ? 1 : 0, `trial ${trial}: ${st}`);
   }
 });
 
 test('boundary: a sale split never charges more than the price and never pays a negative net', () => {
-  for (const price of [0, 1, 49, 50, 51, 99, 100, 999, 1000, 99_999]) for (const pct of [0, 5, 10, 50, 99, 100]) for (const fixed of [0, 30, 500]) {
-    const s = { ...S, platform_fee_percent: pct, platform_fee_open_percent: pct, skill_fee_percent: pct, sale_processing_percent: 2.9, sale_processing_fixed_cents: fixed };
+  for (const price of [0, 1, 49, 50, 51, 99, 100, 999, 1000, 99_999]) for (const pct of [0, 5, 10, 50, 99, 100]) {
+    const s = { ...S, platform_fee_percent: pct, platform_fee_open_percent: pct, skill_fee_percent: pct };
     for (const x of [splitSale(price, s), splitSale(price, s, true), splitSkillSale(price, s)]) {
-      assert.ok(x.fee >= 0 && x.fee <= price && x.net >= 0 && x.fee + x.net === price, JSON.stringify({ price, pct, fixed, x }));
+      assert.ok(x.fee >= 0 && x.fee <= price && x.net >= 0 && x.fee + x.net === price, JSON.stringify({ price, pct, x }));
       assert.ok(Number.isInteger(x.fee) && Number.isInteger(x.net));
     }
   }
@@ -236,16 +191,6 @@ test('boundary: a sale split never charges more than the price and never pays a 
   const s = { ...S, platform_fee_percent: 20, platform_fee_open_percent: 10 };
   assert.deepEqual(splitSale(1000, s, true), splitSale(1000, { ...s, platform_fee_percent: 10 }, false));
   assert.equal(splitSkillSale(1000, { ...s, skill_fee_percent: 20 }).fee, splitSale(1000, s).fee);
-});
-
-test('boundary: the hold is never shorter than the refund window, and longer for a new creator', () => {
-  const D = 86400000, base = { earnings_hold_days: 7, refund_window_hours: 24, new_creator_hold_days: 30, new_creator_days: 60 };
-  assert.equal(holdMs(base), 7 * D);
-  assert.equal(holdMs({ ...base, earnings_hold_days: 0 }), D);
-  assert.equal(holdMs({ ...base, earnings_hold_days: 0, refund_window_hours: 0 }), 0);
-  assert.equal(holdMs(base, 60 * D - 1), 30 * D);
-  assert.equal(holdMs(base, 60 * D), 7 * D);   // the day the creator stops being new
-  assert.equal(holdMs({ ...base, new_creator_days: 0 }, 0), 7 * D);
 });
 
 // ---- match ratings -----------------------------------------------------------------------------------------------------
