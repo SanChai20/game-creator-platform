@@ -207,14 +207,24 @@ export function Game({ slug }: { slug: string }) {
 
   useEffect(() => {
     const paid = query().get('paid'); if (!paid) return;
+    const gift = query().get('gift') === '1';
     navigate(`/g/${slug}`, true);
     if (!user) return;
-    api<{ result: string }>('/billing/confirm', { body: { session_id: paid } }).then((r) => {
+    // A payment method that settles later (a bank payment, some wallets) comes back unpaid: the game unlocks when Stripe
+    // confirms it, so the page says so and asks again for a while instead of claiming the purchase is complete.
+    const confirm = (tries: number): void => void api<{ result: string }>('/billing/confirm', { body: { session_id: paid } }).then((r) => {
+      if (r.result === 'unpaid') {
+        if (tries === 0) toast(t('Your payment is still being processed. The game unlocks as soon as it goes through.', '你的付款仍在处理中，付款完成后游戏会立即解锁。'));
+        if (tries < 12) setTimeout(() => confirm(tries + 1), 10_000);
+        return;
+      }
       toast(r.result === 'gift' ? t('Gift sent. Your friend can play it now, and you both got a notification.', '礼物已送出。好友现在就能游玩，你们双方都收到了通知。')
-        : r.result === 'duplicate_refunded' ? t('Your friend already had this game, so your payment was refunded in full.', '好友已拥有这款游戏，你的付款已全额退回。')
+        : r.result === 'duplicate_refunded' ? (gift ? t('Your friend already had this game, so your payment was refunded in full.', '好友已拥有这款游戏，你的付款已全额退回。')
+          : t('You already own this game, so this second payment was refunded in full.', '你已拥有这款游戏，本次重复付款已全额退回。'))
         : t('Purchase complete. Enjoy the game.', '购买成功，祝你玩得开心。'));
       void reload();
     }, (e) => toast((e as Error).message, true));
+    confirm(0);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { markSeen(slug); }, [slug]);
 

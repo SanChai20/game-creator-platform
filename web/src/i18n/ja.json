@@ -5582,5 +5582,7 @@
   "Processing fee": "決済手数料",
   "before payment processing fees": "決済手数料控除前",
   "Payment processing fees are deducted from creator earnings: on top of the platform’s share, each sale (games and build skills alike) pays a payment processing fee of {pct}% of the price plus {fixed}. The fee and the platform’s share together never exceed the price. Earnings pages show both as their own lines.": "決済手数料はクリエイターの収益から差し引かれます。プラットフォームの取り分に加えて、各販売（ゲームとビルドスキルの両方）には価格の{pct}%と{fixed}の決済手数料がかかります。手数料とプラットフォームの取り分の合計が価格を超えることはありません。収益ページでは両方を別々の行で表示します。",
-  "Payment processing fee": "決済手数料"
+  "Payment processing fee": "決済手数料",
+  "Your payment is still being processed. The game unlocks as soon as it goes through.": "お支払いはまだ処理中です。完了するとすぐにゲームが解放されます。",
+  "You already own this game, so this second payment was refunded in full.": "このゲームはすでにお持ちのため、今回の重複したお支払いは全額返金されました。"
 }

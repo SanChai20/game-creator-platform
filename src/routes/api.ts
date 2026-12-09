@@ -21,7 +21,7 @@ import { ensurePreview } from '../cleanup';
 import { deleteAccount, deleteBlocker } from '../account';
 import { devMailOn, devOutbox, testMailbox } from '../mail';
 import { answerChallenge, beginSetup, confirmSetup, disableTwoFactor, replaceRecoveryCodes, startChallenge, twoFactorOn, twoFactorState, useCode } from '../two-factor';
-import { holdMs, balanceOf, disputePurchase, disputeWon, freeSkillShared, owns, ownsSkill, partialRefund, recordPurchase, refundPurchase, splitSale, splitSkillSale } from '../earnings';
+import { holdMs, balanceOf, disputePurchase, disputeWon, freeSkillShared, owns, ownsSkill, revokeIfUnowned, partialRefund, recordPurchase, refundPurchase, splitSale, splitSkillSale } from '../earnings';
 import { gameRefundState, purchaseHistory, requestRefund, stripePay } from '../refunds';
 import { liveSkill, setSkillPrice, skillCopied, skillCoverage, skillLangCodes, skillSalesOf, storeItem, storeList } from '../skills';
 import { enqueue } from '../pipeline';
@@ -1012,6 +1012,9 @@ api.post('/games/:slug/play', async (c) => {
     return c.json(await startPlay(c, p, 'live', p.live_version, u, tr.remaining_seconds, PLAY_SESSION_S, undefined, tr.play_id ? { playId: tr.play_id, startedAt: tr.started_at, trialUntil: tr.trial_until } : undefined));
   }
   const started = await startPlay(c, p, 'live', p.live_version, u);
+  // a refund or chargeback that landed while this session was being started did not see it: closed and refused here
+  if (p.price_cents > 0 && u.id !== p.owner_id && u.role !== 'admin' && await revokeIfUnowned(c.env, u.id, p.id, started.session))
+    throw new AppError(402, 'Buy this game to play it.', 'purchase_required');
   // today's daily challenge: starting it keeps the player's streak going (src/challenges.js)
   const streak = await recordDailyPlay(c.env.DB, p.id, u.id).catch(() => null);
   return c.json({ ...started, ...(streak ? { daily_streak: streak.streak } : {}) });
