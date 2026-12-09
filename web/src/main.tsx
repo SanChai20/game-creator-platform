@@ -276,6 +276,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
   site: 'creator' | 'admin'; user: Me | null; brand: string; onLogout: () => void; pending?: boolean; children: ReactNode;
 }) {
   const loc = useLocation(), path = loc.split('?')[0].replace(/\/+$/, '') || '/';
+  const lang = useLang(); // labels below are memoized: a language picked after load (the account's own) must redo them
   const [sideOpen, setSideOpen] = useState(false);
   const [palOpen, setPalOpen] = useState(false);
   const [projects, setProjects] = useState<ProjectItem[]>([]);
@@ -385,7 +386,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
     else if (path.startsWith('/legal')) list.push(t('Legal', '法律信息'));
     else if (path === '/support') list.push(t('Help and support', '帮助与客服'));
     return list;
-  }, [site, path, licensed, activeProjectId, activeProject?.title]);
+  }, [site, path, licensed, activeProjectId, activeProject?.title, lang]);
 
   const adminActiveTab = path === '/' || path === '/admin' ? 'overview' : (path.match(/^\/(?:admin\/)?([a-z]+)/)?.[1] || 'overview');
   const adminIcons: Record<string, IconKind> = { overview: 'chart', settings: 'gear', users: 'users', games: 'grid', money: 'coin', reports: 'flag' };
@@ -423,7 +424,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
       { id: 'c-lic', label: t('Creator license', '创作者许可证'), meta: t('Page', '页面'), to: '/license', icon: 'key', group: t('Resources', '资源') },
       { id: 'c-acct', label: t('Account settings', '账户设置'), meta: t('Page', '页面'), to: '/account', icon: 'gear', group: t('Resources', '资源') },
     ];
-  }, [site, projects, licensed, showProjects]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [site, projects, licensed, showProjects, lang]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const initial = Array.from(user?.name || user?.email || 'U')[0].toUpperCase();
 

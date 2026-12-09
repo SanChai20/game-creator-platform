@@ -592,7 +592,7 @@ function MoneyRefunds({ stamp, bump }: { stamp: number; bump: () => void }) {
                 <td className="n">{usd(r.price_cents)}</td>
                 <td className="hc-small">{t('{n} min', '{n} 分钟', { n: Math.floor((r.played_seconds || 0) / 60) })} · {t('bought {when}', '购买于 {when}', { when: dateTime(r.bought_at) })}</td>
                 <td className="hc-small">{dateTime(r.created_at)}</td>
-                <td><StatusBadge status={r.status} />{r.review_reason && REVIEW[r.review_reason] && <div className="hc-small">{REVIEW[r.review_reason]()}</div>}{r.decided_by && <div className="hc-small">{r.decided_by === 'auto' ? t('automatic', '自动') : r.decided_by.startsWith('admin:') ? t('by an admin', '由管理员') : t('from Stripe', '来自 Stripe')}</div>}{r.decision_note && <div className="hc-small">{r.decision_note}</div>}</td>
+                <td><StatusBadge status={r.status} />{r.review_reason && REVIEW[r.review_reason] && <div className="hc-small">{REVIEW[r.review_reason]()}</div>}{r.decided_by && !(r.review_reason === 'admin' && r.decided_by.startsWith('admin:')) && <div className="hc-small">{r.decided_by === 'auto' ? t('automatic', '自动') : r.decided_by.startsWith('admin:') ? t('by an admin', '由管理员') : t('from Stripe', '来自 Stripe')}</div>}{r.decision_note && <div className="hc-small">{r.decision_note}</div>}</td>
                 <td className="hc-small">{r.status === 'refunded' && r.creator_net_cents != null ? <>
                   {t('Creator −{amount}', '创作者 −{amount}', { amount: usd(r.creator_net_cents) })} · {t('Platform fee −{amount}', '平台抽成 −{amount}', { amount: usd(r.platform_fee_cents || 0) })}
                   {r.stripe_refund_status && r.stripe_refund_status !== 'succeeded' && <div style={r.stripe_refund_status === 'failed' ? { color: 'var(--bad)' } : undefined}>{r.stripe_refund_status === 'failed' ? t('Stripe refund failed: {why}. Follow up in the Stripe Dashboard.', 'Stripe 退款失败：{why}。请在 Stripe 后台跟进。', { why: r.failure_reason || '—' }) : t('Stripe refund {status}: waiting for the creator\'s balance', 'Stripe 退款状态 {status}：等待创作者余额', { status: r.stripe_refund_status })}</div>}
@@ -613,7 +613,7 @@ function MoneySales({ stamp, bump }: { stamp: number; bump: () => void }) {
   const { busy, act } = useAct();
   const { data, error, loading, reload } = useData<any>(`/admin/money/sales?page=${page}&per_page=${ADMIN_PAGE_SIZE}`);
   useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
-  const refund = (x: any) => { if (confirm(t('Refund {price} to {buyer}? Access is revoked; the money comes from the creator\'s Stripe balance and the platform gives back its fee.', '确定向 {buyer} 退款 {price} 吗？对方将失去访问权限；款项从创作者的 Stripe 余额中退出，平台也会退回其抽成。', { price: usd(x.price_cents), buyer: x.buyer }))) void act(x.id, async () => { await api(`/admin/purchases/${x.id}/refund`, { method: 'POST' }); await reload(); bump(); }, t('Refunded.', '已退款。')); };
+  const refund = (x: any) => { if (!x.price_cents ? confirm(t('Take this game back from {buyer}? Nothing was paid, so nothing is refunded.', '确定收回 {buyer} 的这款游戏吗？对方没有付款，所以不会退款。', { buyer: x.buyer })) : confirm(t('Refund {price} to {buyer}? Access is revoked; the money comes from the creator\'s Stripe balance and the platform gives back its fee.', '确定向 {buyer} 退款 {price} 吗？对方将失去访问权限；款项从创作者的 Stripe 余额中退出，平台也会退回其抽成。', { price: usd(x.price_cents), buyer: x.buyer }))) void act(x.id, async () => { await api(`/admin/purchases/${x.id}/refund`, { method: 'POST' }); await reload(); bump(); }, !x.price_cents ? t('Taken back.', '已收回。') : t('Refunded.', '已退款。')); };
   return (
     <section className="ap-sec">
       <header><h2>{t('Game sales', '游戏销售')}</h2></header>
@@ -629,7 +629,7 @@ function MoneySales({ stamp, bump }: { stamp: number; bump: () => void }) {
                 <td className="n">{usd(x.price_cents)}</td><td className="n">{usd(x.fee_cents)}</td><td className="n">{usd(x.net_cents)}</td>
                 <td><StatusBadge status={x.status} />{x.provider === 'admin' && <> <Badge dot={false}>{t('granted', '赠送')}</Badge></>}</td>
                 <td className="hc-small">{dateTime(x.created_at)}</td>
-                <td className="n">{x.status === 'paid' && x.gifted_by ? <span className="hc-small">{t('Gift · non-refundable', '礼物 · 不可退款')}</span> : x.status === 'paid' && x.item === 'skill' ? <span className="hc-small">{t('Non-refundable', '不可退款')}</span> : x.status === 'paid' && <Button size="sm" variant="danger" disabled={busy === x.id} onClick={() => refund(x)}>{x.provider === 'admin' ? t('Revoke', '撤销') : t('Refund', '退款')}</Button>}</td>
+                <td className="n">{x.status === 'paid' && x.gifted_by ? <span className="hc-small">{t('Gift · non-refundable', '礼物 · 不可退款')}</span> : x.status === 'paid' && x.item === 'skill' ? <span className="hc-small">{t('Non-refundable', '不可退款')}</span> : x.status === 'paid' && <Button size="sm" variant="danger" disabled={busy === x.id} onClick={() => refund(x)}>{x.provider === 'admin' || x.provider === 'kept' || !x.price_cents ? t('Revoke', '撤销') : t('Refund', '退款')}</Button>}</td>
               </tr>)}</tbody>
             </Table>
             <ListPager flush page={page} total={data.total} perPage={data.per_page || ADMIN_PAGE_SIZE} onPage={setPage} />
