@@ -73,18 +73,22 @@ export function refundReasons(s: RS, p: Pick<PurchaseRow, 'status' | 'provider' 
 /** Whether a buyer's refunds have reached the limit: `count` refunds within the period. 0 turns the limit off. */
 export const overRefundLimit = (s: Limits, recentRefunds: number) => (s.refund_limit_count || 0) > 0 && recentRefunds >= (s.refund_limit_count || 0);
 
-/** Sessions with no check-in and no heartbeat at all that make a refund's play time unconfirmed (audit D5). */
-export const SILENT_SESSIONS = 3;
+/** Sessions with no check-in and no heartbeat at all that make a refund's play time unconfirmed (audit D5). One is enough
+ *  (2026-12-09 review): the page checks in on its own every 30 seconds and once more when it closes, so a session that
+ *  never reported in had its check-ins blocked, and while it ran for hours it measured as zero. A session younger than
+ *  SILENT_GRACE_MS is still waiting for its first check-in and does not count. */
+export const SILENT_SESSIONS = 1;
+export const SILENT_GRACE_MS = 2 * 60_000;
 
 /** Play time per game for one player, measured by the platform alone (see earnings.ts playedSeconds): the sum of each
  *  session from its start to the last check-in of the page showing it, and how far the game's own heartbeats ran past
  *  those check-ins (which never adds play time, but means the platform could not confirm it). */
-async function playTimes(env: Env, userId: string, projectIds: string[]): Promise<Map<string, { played: number; unconfirmed: number }>> {
+async function playTimes(env: Env, userId: string, projectIds: string[], at = now()): Promise<Map<string, { played: number; unconfirmed: number }>> {
   const out = new Map<string, { played: number; unconfirmed: number }>();
   if (!projectIds.length) return out;
   const r = await env.DB.prepare(`SELECT project_id, COALESCE(SUM((COALESCE(seen_at, started_at) - started_at) / 1000), 0) AS played, COALESCE(SUM(MAX(0, last_beat_at - COALESCE(seen_at, started_at)) / 1000), 0) AS unconfirmed,
-      SUM(CASE WHEN seen_at IS NULL AND last_beat_at <= started_at THEN 1 ELSE 0 END) AS silent FROM plays WHERE user_id = ? AND env = 'live' AND project_id IN (${projectIds.map(() => '?').join(',')}) GROUP BY project_id`)
-    .bind(userId, ...projectIds).all<{ project_id: string; played: number; unconfirmed: number; silent: number }>();
+      SUM(CASE WHEN seen_at IS NULL AND last_beat_at <= started_at AND started_at < ? THEN 1 ELSE 0 END) AS silent FROM plays WHERE user_id = ? AND env = 'live' AND project_id IN (${projectIds.map(() => '?').join(',')}) GROUP BY project_id`)
+    .bind(at - SILENT_GRACE_MS, userId, ...projectIds).all<{ project_id: string; played: number; unconfirmed: number; silent: number }>();
   // Sessions that never reported in at all (the page and the game both blocked) cannot be measured, so a few of them make
   // the play time unconfirmed and the refund goes to a person instead of being automatic (audit D5).
   for (const x of r.results) out.set(x.project_id, { played: Math.round(x.played || 0), unconfirmed: (x.silent || 0) >= SILENT_SESSIONS ? Number.MAX_SAFE_INTEGER : Math.round(x.unconfirmed || 0) });
@@ -108,7 +112,7 @@ export async function refundStates(env: Env, s: RS & Limits, userId: string, pur
   if (!purchases.length) return out;
   const pids = [...new Set(purchases.map((p) => p.project_id))];
   const [times, reqs, refunded, acct] = await Promise.all([
-    playTimes(env, userId, pids),
+    playTimes(env, userId, pids, at),
     env.DB.prepare(`SELECT ${REQ_COLS} FROM refund_requests WHERE purchase_id IN (${purchases.map(() => '?').join(',')})`).bind(...purchases.map((p) => p.id)).all<RefundRequestInfo & { purchase_id: string }>(),
     // a gift that was given back (a friend's duplicate payment, a Stripe-side refund) is not this player's own refund, and
     // neither is a second payment given back at once (duplicate = 1, audit H3)

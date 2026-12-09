@@ -199,6 +199,19 @@ export async function partialRefund(env: Env, paymentIntent: string, refundedCen
   return !!r.meta.changes;
 }
 
+/**
+ * Closes a play session that was started on a purchase refunded or disputed while it was starting (2026-12-09 review):
+ * POST /play checks ownership, a refund then ends the open sessions, and only then is the new session written, so the
+ * refund missed it. Called after the session is written: when the game is no longer owned, the session is marked
+ * revoked like the refund's own sessions and true comes back (the start is then refused).
+ */
+export async function revokeIfUnowned(env: Env, userId: string, projectId: string, sessionId: string): Promise<boolean> {
+  if (await owns(env, userId, projectId)) return false;
+  await env.DB.prepare("UPDATE plays SET login_id = 'revoked' WHERE id = ? AND user_id = ?").bind(sessionId, userId).run();
+  if (env.PLAY_CLOCK) await import('./clock-do').then(({ playClock }) => playClock(env, userId).recheck(projectId)).catch(() => {});
+  return true;
+}
+
 export async function owns(env: Env, userId: string, projectId: string): Promise<boolean> {
   return !!(await env.DB.prepare("SELECT 1 FROM purchases WHERE user_id = ? AND project_id = ? AND status = 'paid'").bind(userId, projectId).first());
 }

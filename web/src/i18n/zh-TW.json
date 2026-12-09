@@ -5603,5 +5603,7 @@
   "Processing fee": "支付手續費",
   "before payment processing fees": "未扣支付手續費",
   "Payment processing fees are deducted from creator earnings: on top of the platform’s share, each sale (games and build skills alike) pays a payment processing fee of {pct}% of the price plus {fixed}. The fee and the platform’s share together never exceed the price. Earnings pages show both as their own lines.": "支付手續費從創作者收益中扣除：除平台分成外，每筆銷售（遊戲和建構技能皆適用）還需支付價格的 {pct}% 加 {fixed} 的支付手續費。手續費與平台分成合計不會超過售價。收益頁面會將兩者分別列出。",
-  "Payment processing fee": "支付手續費"
+  "Payment processing fee": "支付手續費",
+  "Your payment is still being processed. The game unlocks as soon as it goes through.": "你的付款仍在處理中，付款完成後遊戲會立即解鎖。",
+  "You already own this game, so this second payment was refunded in full.": "你已擁有這款遊戲，本次重複付款已全額退回。"
 }
