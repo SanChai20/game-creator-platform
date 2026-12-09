@@ -1,0 +1,137 @@
+// Purchase help (src/purchase-help.ts): a buyer writes to the creator about a purchase, the creator answers and can refund
+// the sale from their own Stripe account, and when they cannot agree the buyer asks the platform to step in, where an
+// admin writes to both, refunds (whatever the policy says) or closes the case. Real migrations, in-memory SQLite, Stripe
+// stubbed, email captured.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { register } from 'node:module';
+
+register('./ts-hook.mjs', import.meta.url);
+const { recordPurchase } = await import('../src/earnings.ts');
+const H = await import('../src/purchase-help.ts');
+const { SETTING_DEFS } = await import('../src/settings.ts');
+
+function d1() {
+  const sql = new DatabaseSync(':memory:');
+  const dir = new URL('../migrations/', import.meta.url);
+  for (const f of readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) sql.exec(readFileSync(new URL(f, dir), 'utf8'));
+  const stmt = (q, args = []) => ({
+    bind: (...a) => stmt(q, a),
+    first: async () => sql.prepare(q).get(...args) ?? null,
+    all: async () => ({ results: sql.prepare(q).all(...args) }),
+    run: async () => { const r = sql.prepare(q).run(...args); return { meta: { changes: Number(r.changes) } }; },
+  });
+  const batch = async (list) => { sql.exec('BEGIN'); try { const out = []; for (const s of list) out.push(await s.run()); sql.exec('COMMIT'); return out; } catch (e) { sql.exec('ROLLBACK'); throw e; } };
+  return { prepare: (q) => stmt(q), batch, sql };
+}
+const S = Object.fromEntries(Object.entries(SETTING_DEFS).map(([k, d]) => [k, d.v]));
+
+function stubPay() {
+  const calls = [];
+  return { calls, async refund(pi, purchaseId, by, account) { calls.push({ pi, purchaseId, account }); return { id: 're_' + purchaseId, status: 'succeeded' }; } };
+}
+
+async function world() {
+  const DB = d1(), mail = [];
+  DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_maker', 'm@x.test', 'Maker', '', 'user', 'active', 0), ('u_buyer', 'b@x.test', 'Buyer', '', 'user', 'active', 0), ('u_other', 'o@x.test', 'Other', '', 'user', 'active', 0), ('u_admin', 'a@x.test', 'Admin', '', 'admin', 'active', 0)").run();
+  DB.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g1', 'u_maker', 'g', 'Game G', 'live', 1000, 0, 0)").run();
+  const env = { DB, DEV_MAIL: '1', DEPLOY_DRIVER: 'local', PUBLIC_ORIGIN: 'https://hearthcade.test' };
+  await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 1000, provider: 'stripe', providerRef: 'cs_1', paymentIntent: 'pi_1', stripeAccount: 'acct_maker' });
+  const p = DB.sql.prepare('SELECT * FROM purchases').get();
+  // the purchase is old: outside the self-service refund window, which is what purchase help is for
+  DB.sql.prepare('UPDATE purchases SET created_at = ? WHERE id = ?').run(Date.now() - 10 * 86400000, p.id);
+  return { env, p };
+}
+const { devOutbox } = await import('../src/mail.ts');
+const mailsTo = (to) => devOutbox.filter((m) => m.to === to);
+
+test('the buyer writes to the creator; only the buyer of the purchase can, and the creator is emailed without the buyer\'s address', async () => {
+  const { env, p } = await world();
+  devOutbox.length = 0;
+  await assert.rejects(H.buyerWrite(env, 'u_other', p.id, { body: 'hello there' }), (e) => e.status === 404);
+  await assert.rejects(H.buyerWrite(env, 'u_buyer', p.id, { body: ' ' }), (e) => e.status === 400);
+  const c = await H.buyerWrite(env, 'u_buyer', p.id, { body: 'It does not start on my iPad.', topic: 'not_working' });
+  assert.equal(c.status, 'open'); assert.equal(c.topic, 'not_working'); assert.equal(c.owner_id, 'u_maker');
+  const m = mailsTo('m@x.test');
+  assert.equal(m.length, 1);
+  assert.match(m[0].text, /It does not start on my iPad/);
+  assert.doesNotMatch(m[0].text, /b@x\.test/, 'the creator never sees the buyer\'s email address');
+  assert.match(m[0].text, /console\/earnings\?case=pcs_/);
+  // a second message joins the same case
+  const c2 = await H.buyerWrite(env, 'u_buyer', p.id, { body: 'Also on my phone.' });
+  assert.equal(c2.id, c.id);
+  const v = await H.caseView(env, c2, 'creator', S);
+  assert.equal(v.messages.length, 2);
+  assert.equal(v.buyer.name, 'Buyer'); assert.equal(v.buyer.email, undefined);
+  assert.equal(v.purchase.refundable, true);
+});
+
+test('the creator answers; others cannot; the buyer can escalate at once after an answer, or after the wait without one', async () => {
+  const { env, p } = await world();
+  const c = await H.buyerWrite(env, 'u_buyer', p.id, { body: 'Please refund, it crashes.' });
+  assert.equal(H.canEscalate(c, 72).ok, false, 'no answer yet and the wait has not passed');
+  await assert.rejects(H.escalate(env, 'u_buyer', c.id, 'no answer'), (e) => e.code === 'too_soon');
+  await assert.rejects(H.creatorWrite(env, 'u_other', c.id, { body: 'not mine' }), (e) => e.status === 404);
+  devOutbox.length = 0;
+  const a = await H.creatorWrite(env, 'u_maker', c.id, { body: 'Works for me, sorry.' });
+  assert.ok(a.creator_replied_at);
+  assert.equal(mailsTo('b@x.test').length, 1);
+  assert.doesNotMatch(mailsTo('b@x.test')[0].text, /m@x\.test/);
+  assert.equal(H.canEscalate(a, 72).ok, true);
+  devOutbox.length = 0;
+  const e = await H.escalate(env, 'u_buyer', c.id, 'We cannot agree.');
+  assert.equal(e.status, 'escalated');
+  assert.equal(mailsTo(S.support_email).length, 1, 'the platform\'s support inbox hears about it');
+  assert.match(mailsTo(S.support_email)[0].text, /money\?case=/);
+  // without an answer: possible once the wait has passed
+  const old = { status: 'open', creator_replied_at: null, created_at: Date.now() - 73 * 3600000 };
+  assert.equal(H.canEscalate(old, 72).ok, true);
+  const list = await H.adminCases(env, { limit: 20, offset: 0 });
+  assert.equal(list.waiting, 1); assert.equal(list.cases[0].id, c.id);
+});
+
+test('the creator refunds from the case: on their Stripe account, the case closes refunded, and only their own sale', async () => {
+  const { env, p } = await world();
+  const c = await H.buyerWrite(env, 'u_buyer', p.id, { body: 'Refund please', topic: 'refund' });
+  const pay = stubPay();
+  await assert.rejects(H.creatorRefund(env, S, 'u_other', c.id, '', pay), (e) => e.status === 404);
+  const r = await H.creatorRefund(env, S, 'u_maker', c.id, 'Sorry about that.', pay);
+  assert.equal(r.status, 'resolved'); assert.equal(r.resolution, 'refunded'); assert.equal(r.resolved_by, 'creator:u_maker');
+  assert.deepEqual(pay.calls, [{ pi: 'pi_1', purchaseId: p.id, account: 'acct_maker' }]);
+  assert.equal(env.DB.sql.prepare('SELECT status FROM purchases WHERE id = ?').get(p.id).status, 'refunded');
+  const rq = env.DB.sql.prepare('SELECT status, decided_by, review_reason FROM refund_requests WHERE purchase_id = ?').get(p.id);
+  assert.deepEqual({ ...rq }, { status: 'refunded', decided_by: 'creator:u_maker', review_reason: 'creator' });
+  await assert.rejects(H.creatorRefund(env, S, 'u_maker', c.id, '', pay), (e) => e.code === 'not_paid');
+});
+
+test('the admin writes to both, refunds outside the policy, or closes; a closed case opens again when the buyer writes', async () => {
+  const { env, p } = await world();
+  const c = await H.buyerWrite(env, 'u_buyer', p.id, { body: 'Broken game' });
+  devOutbox.length = 0;
+  await H.adminAct(env, S, 'u_admin', c.id, 'reply', 'Looking into it.', stubPay());
+  assert.equal(mailsTo('b@x.test').length, 1); assert.equal(mailsTo('m@x.test').length, 1);
+  const closed = await H.adminAct(env, S, 'u_admin', c.id, 'close', 'The game works as described.', stubPay());
+  assert.equal(closed.resolution, 'closed');
+  await assert.rejects(H.adminAct(env, S, 'u_admin', c.id, 'refund', '', stubPay()), (e) => e.code === 'case_closed');
+  const re = await H.buyerWrite(env, 'u_buyer', p.id, { body: 'It really does not work.' });
+  assert.equal(re.status, 'open'); assert.equal(re.resolution, null);
+  const pay = stubPay();
+  const ref = await H.adminAct(env, S, 'u_admin', c.id, 'refund', 'Refunded after review.', pay);
+  assert.equal(ref.resolution, 'refunded'); assert.equal(pay.calls.length, 1); assert.equal(pay.calls[0].account, 'acct_maker');
+  const kinds = (await H.caseView(env, ref, 'admin', S)).messages.map((m) => m.kind);
+  assert.deepEqual(kinds, ['message', 'message', 'closed', 'reopened', 'message', 'refunded']);
+});
+
+test('build skills: the buyer can write about them, but they are not refunded from a case', async () => {
+  const { env } = await world();
+  env.DB.sql.prepare("INSERT INTO skill_purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, status, created_at) VALUES ('sp1', 'u_buyer', 'g1', 'u_maker', 300, 15, 285, 'stripe', 'cs_s', 'paid', 0)").run();
+  const c = await H.buyerWrite(env, 'u_buyer', 'sp1', { body: 'The skill file is empty.' });
+  assert.equal(c.item, 'skill');
+  assert.equal((await H.caseView(env, c, 'buyer', S)).purchase.refundable, false);
+  await assert.rejects(H.creatorRefund(env, S, 'u_maker', c.id, '', stubPay()), (e) => e.code === 'skill_non_refundable');
+  await assert.rejects(H.adminAct(env, S, 'u_admin', c.id, 'refund', '', stubPay()), (e) => e.code === 'skill_non_refundable');
+  const mine = await H.creatorCases(env, 'u_maker', { limit: 10, offset: 0 });
+  assert.equal(mine.total, 1); assert.equal(mine.waiting, 1);
+});

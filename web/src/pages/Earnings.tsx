@@ -6,7 +6,8 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { api, dateTime, Fail, Link, navigate, num, query, t, usd, useAct, useApp, useData } from '../lib';
 import { ask } from '../ask';
-import { Badge, Button, Help, KeyValue, ListPager, Notice, Select, Stat, StatusBadge, Table, Ticks } from '../ui';
+import { Badge, Button, Help, KeyValue, ListPager, Modal, Notice, Select, Stat, StatusBadge, Table, Ticks } from '../ui';
+import { CaseStatusBadge, CaseThread, topicLabel, type CaseData } from '../purchase-help-ui';
 import { Skeleton, SkBtn, SkRows, SkT, SkTable } from '../ui/skeleton';
 import { useConfirmGate } from '../confirm';
 import { SELLER_COUNTRIES } from '../../../src/seller-countries.js';
@@ -129,6 +130,49 @@ export const EarningsSkeleton = () => (
   </Skeleton>
 );
 
+/** Buyers' messages about their purchases (src/purchase-help.ts): the ones waiting for the creator's answer first. An
+ *  email about a new message links here with ?case=<id>, which opens that conversation. */
+function BuyerMessages({ stamp, onRefund }: { stamp: number; onRefund: () => void }) {
+  const [page, setPage] = useState(1);
+  const [openId, setOpenId] = useState<string | null>(() => query().get('case'));
+  const [cur, setCur] = useState<CaseData | null>(null);
+  const { data, error, reload } = useData<any>(`/console/purchase-help?page=${page}&per_page=10`);
+  useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!openId) { setCur(null); return; }
+    let live = true;
+    api<{ case: CaseData }>(`/console/purchase-help/${encodeURIComponent(openId)}`).then((r) => live && setCur(r.case), () => live && setOpenId(null));
+    return () => { live = false; };
+  }, [openId]);
+  if (error && !data) return null;
+  if (!data?.total) return null;
+  return (
+    <section className="ap-sec">
+      <header>
+        <h2>{t('Buyer messages', '买家留言')}</h2>
+        <Help label={t('About buyer messages', '关于买家留言')} text={t('You are the seller, so buyers write to you first about a game or skill they bought. Neither side sees the other\'s email address. If you cannot agree, the buyer can ask the platform to step in, and the platform may refund the sale from your Stripe account.', '你是卖家，所以买家会先就购买的游戏或技能联系你。双方都看不到对方的邮箱地址。如果无法达成一致，买家可以请平台介入，平台可能会从你的 Stripe 账户退款。')} />
+        <span className="hc-spacer" />
+        {data.waiting > 0 && <Badge tone="warn">{t('{n} waiting for you', '{n} 条待回复', { n: data.waiting })}</Badge>}
+      </header>
+      <div className="ph-list">
+        {data.cases.map((x: any) => (
+          <button key={x.id} type="button" className="surface-sub ph-row" onClick={() => setOpenId(x.id)} aria-haspopup="dialog">
+            <span><b>{x.title}</b> <span className="hc-mute">· {x.buyer_name || '—'} · {topicLabel(x.topic)}</span></span>
+            <span className="hc-row" style={{ gap: 6 }}>{x.status !== 'resolved' && x.last_from === 'buyer' && <Badge tone="warn">{t('Needs your answer', '待你回复')}</Badge>}<CaseStatusBadge c={x} /></span>
+            <small className="hc-mute">{dateTime(x.updated_at)} · {x.last_body || ''}</small>
+          </button>
+        ))}
+      </div>
+      <ListPager flush page={page} total={data.total} perPage={data.per_page || 10} onPage={setPage} />
+      {openId && cur && (
+        <Modal title={cur.purchase?.title || t('Buyer message', '买家留言')} onClose={() => { setOpenId(null); void reload(); }}>
+          <CaseThread c={cur} viewer="creator" escalateHours={data.escalate_hours} onChange={(x) => { setCur(x); void reload(); if (x.resolution === 'refunded') onRefund(); }} />
+        </Modal>
+      )}
+    </section>
+  );
+}
+
 export function Earnings() {
   const { toast, refresh } = useApp(), { busy, act } = useAct();
   const { data, error, loading, reload } = useData<any>('/console/earnings?summary=1');
@@ -238,6 +282,7 @@ export function Earnings() {
         <Stat label={t('To you', '归你所得')} value={usd((g.net || 0) + (k.net || 0))} sub={beforeStripe()} />
       </div>
 
+      <BuyerMessages stamp={stamp} onRefund={() => setStamp((n) => n + 1)} />
       <OrdersCard stamp={stamp} />
       <ByGameCard stamp={stamp} />
       <BySkillCard stamp={stamp} />
