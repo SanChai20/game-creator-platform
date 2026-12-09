@@ -54,7 +54,7 @@ import { payoutAccountConfiguration, payoutCountrySupported } from '../payout-co
 import { eventMatchesKey } from '../stripe-sandbox';
 import { startWithdrawal } from '../payouts';
 export { autoPayouts, retryTransfers, reverseWithdrawal, sendTransfer } from '../payouts';
-import { beginTrial, trialMinutes, trialState } from '../trials';
+import { beginTrial, emailConfirmed, trialMinutes, trialState } from '../trials';
 import { addDays, b64u, dayOf, now, parseJson, readCapped, rid, safeEqual, sha256, token, unb64 } from '../util';
 // @ts-ignore plain JS module
 import { signPlayToken } from '../runtime/game-worker.js';
@@ -493,6 +493,8 @@ api.post('/account/confirm', async (c) => {
     : new AppError(401, 'This code has expired or had too many wrong tries. Ask for a new code.', 'code_expired');
   const id = await loginIdOf(c.req.raw, c.get('site'));
   if (id) await markConfirmed(c.env, id);
+  // the code went to the account's email, so it proves the address too (a free trial needs that, src/trials.ts)
+  await c.env.DB.prepare('UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ? AND email = ?').bind(now(), u.id, r.email).run();
   return c.json({ ok: true, confirmed_until: await confirmedUntil(c.env, id) });
 });
 api.post('/account/confirm/passkey', async (c) => {
@@ -859,7 +861,9 @@ api.get('/games/:slug', async (c) => {
       })().catch(() => {}));
     }
   }
-  const s = await getSettings(c.env), trial = owned ? null : await trialState(c.env, p, s, u?.id || null);
+  const s = await getSettings(c.env), st = owned ? null : await trialState(c.env, p, s, u?.id || null);
+  // a free trial needs a confirmed email (src/trials.ts): the page asks for it before the player presses Try
+  const trial = st && u ? { ...st, email_confirmed: await emailConfirmed(c.env, u.id) } : st;
   // the buyer's refund: whether the Refund button is enabled, and every reason it is not (src/refunds.ts)
   const refund = u && p.price_cents > 0 && u.id !== p.owner_id ? await gameRefundState(c.env, s, u.id, p.id) : null;
   // gifts (src/gifts.ts): the friends this player asked for this game, and the friends who asked this player for it

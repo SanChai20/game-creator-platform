@@ -31,7 +31,14 @@ export function useConfirmGate(_hasPasskey?: boolean, _reload?: () => Promise<vo
   return { run: (fn: () => Promise<void>) => fn(), dialog: null };
 }
 
-function ConfirmDialog({ hasPasskey, onClose, onConfirmed }: { hasPasskey: boolean; onClose: () => void; onConfirmed: () => Promise<void> }) {
+/** Confirming the account's email with a code we send to it: a free trial needs a confirmed email (src/trials.ts). */
+export function VerifyEmailDialog({ onClose, onVerified }: { onClose: () => void; onVerified: () => void }) {
+  return <ConfirmDialog hasPasskey={false} onClose={onClose} onConfirmed={async () => onVerified()}
+    title={t('Confirm your email to try this game', '确认邮箱后即可试玩')}
+    text={t('Free trials are for accounts with a confirmed email. We will send a 6-digit code to your email; enter it here and the trial starts.', '免费试玩仅对已确认邮箱的账号开放。我们会向你的邮箱发送 6 位验证码，输入后即可开始试玩。')} />;
+}
+
+function ConfirmDialog({ hasPasskey, onClose, onConfirmed, title, text }: { hasPasskey: boolean; onClose: () => void; onConfirmed: () => Promise<void>; title?: string; text?: string }) {
   const { user } = useApp(), [handle, setHandle] = useState(''), [code, setCode] = useState(''), [err, setErr] = useState(''), [busy, setBusy] = useState('');
   const passkey = async () => {
     setErr(''); setBusy('passkey');
@@ -43,8 +50,8 @@ function ConfirmDialog({ hasPasskey, onClose, onConfirmed }: { hasPasskey: boole
   return (
     <Modal onClose={onClose}>
       <div className="stack">
-        <h2>{t('Confirm it is you', '确认是你本人')}</h2>
-        <p className="mute">{t('This change protects your account, so we check it is really you first. After that you can make changes for 10 minutes.', '此更改关系到账户安全，所以我们需要先确认是你本人。确认后 10 分钟内可以继续更改。')}</p>
+        <h2>{title ?? t('Confirm it is you', '确认是你本人')}</h2>
+        <p className="mute">{text ?? t('This change protects your account, so we check it is really you first. After that you can make changes for 10 minutes.', '此更改关系到账户安全，所以我们需要先确认是你本人。确认后 10 分钟内可以继续更改。')}</p>
         {handle ? <form onSubmit={check} className="stack">
           <Field label={t('Code we emailed to {email}', '我们发送到 {email} 的验证码', { email: user?.email || '' })}><Input value={code} onChange={(e) => setCode(e.target.value.replace(/[^\d]/g, '').slice(0, 6))} required mono autoFocus inputMode="numeric" autoComplete="one-time-code" pattern="\d{6}" placeholder="123456" className="otp" /></Field>
           {err && <Notice tone="bad" role="alert">{err}</Notice>}

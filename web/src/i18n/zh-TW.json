@@ -5605,5 +5605,9 @@
   "Payment processing fees are deducted from creator earnings: on top of the platform’s share, each sale (games and build skills alike) pays a payment processing fee of {pct}% of the price plus {fixed}. The fee and the platform’s share together never exceed the price. Earnings pages show both as their own lines.": "支付手續費從創作者收益中扣除：除平台分成外，每筆銷售（遊戲和建構技能皆適用）還需支付價格的 {pct}% 加 {fixed} 的支付手續費。手續費與平台分成合計不會超過售價。收益頁面會將兩者分別列出。",
   "Payment processing fee": "支付手續費",
   "Your payment is still being processed. The game unlocks as soon as it goes through.": "你的付款仍在處理中，付款完成後遊戲會立即解鎖。",
-  "You already own this game, so this second payment was refunded in full.": "你已擁有這款遊戲，本次重複付款已全額退回。"
+  "You already own this game, so this second payment was refunded in full.": "你已擁有這款遊戲，本次重複付款已全額退回。",
+  "Confirm your email to try this game": "確認郵箱後即可試玩",
+  "Free trials are for accounts with a confirmed email. We will send a 6-digit code to your email; enter it here and the trial starts.": "免費試玩僅對已確認郵箱的帳號開放。我們會向你的郵箱發送 6 位驗證碼，輸入後即可開始試玩。",
+  "Free trials need a confirmed email. We will email you a code when you start.": "免費試玩需要先確認郵箱，開始時我們會給你發送驗證碼。",
+  "Confirm your email to start the free trial.": "確認郵箱後即可開始免費試玩。"
 }

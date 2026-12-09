@@ -80,3 +80,24 @@ test('the game page does not call an unsettled payment a completed purchase', ()
   assert.match(page, /r\.result === 'unpaid'/);
   assert.match(page, /You already own this game, so this second payment was refunded in full\./);
 });
+
+test('a free trial starts only for an account whose email is confirmed (2026-12-09 policy)', async () => {
+  const { beginTrial } = await import('../src/trials.ts');
+  const { env, DB } = await world();
+  DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_new', 'n@x.test', 'New', '', 'user', 'active', 0)").run();
+  DB.sql.prepare("UPDATE projects SET trial_minutes = 30 WHERE id = 'g1'").run();
+  const p = DB.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get(), s = { ...S, trials_enabled: true, trial_max_minutes: 120 };
+  await assert.rejects(beginTrial(env, p, s, 'u_new', { launchKey: 'lk_abcdefgh1' }), (e) => e.code === 'email_unverified' && e.status === 403);
+  assert.equal(DB.sql.prepare("SELECT COUNT(*) AS n FROM trials WHERE user_id = 'u_new'").get().n, 0, 'nothing charged');
+  DB.sql.prepare("UPDATE users SET email_verified_at = 1 WHERE id = 'u_new'").run();
+  const st = await beginTrial(env, p, s, 'u_new', { launchKey: 'lk_abcdefgh2' });
+  assert.equal(st.over, false);
+});
+
+test('the page asks for the email code before a trial, and a confirm code proves the email', () => {
+  const page = readFileSync(new URL('../web/src/pages/Game.tsx', import.meta.url), 'utf8');
+  assert.match(page, /if \(needsEmail\) \{ setVerifyEmail\(true\); return; \}/);
+  assert.match(page, /e\.code === 'email_unverified'/);
+  const api = readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8');
+  assert.match(api, /markConfirmed\(c\.env, id\);\n[^\n]*\n\s*await c\.env\.DB\.prepare\('UPDATE users SET email_verified_at = COALESCE\(email_verified_at, \?\) WHERE id = \? AND email = \?'\)/);
+});
