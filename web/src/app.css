@@ -243,7 +243,6 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 
 /* Sales tables share the standard row heights. The title column takes the room that is left and wraps (two lines at
    most, then an ellipsis); headings, dates, statuses and figures stay on one line so a table never scrolls. */
-.ap-earnings-sales .hc-table :is(th, td) { padding-inline: 10px; }
 .ap-earnings-sales .hc-table th, .ap-earnings-history .hc-table th { white-space: nowrap; }
 .ap-earnings-sales .hc-table td:first-child, .ap-earnings-history .hc-table td.note { white-space: normal; overflow-wrap: anywhere; width: 100%; max-width: 0; }
 .ap-earnings-history .hc-table td.note > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }

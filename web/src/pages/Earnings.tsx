@@ -116,7 +116,7 @@ export const EarningsSkeleton = () => (
       <div><h1>{t('Sales', '销售')}</h1><p><SkT w={360} /></p></div>
       <div className="acts"><SkBtn w={170} /></div>
     </div>
-    <section className="ap-panel"><header><h3>{t('Your selling account', '你的收款商户账户')}</h3></header><SkRows n={2} thumb={false} /></section>
+    <section className="ap-sec"><header><h2>{t('Your selling account', '你的收款商户账户')}</h2></header><div className="ap-panel"><SkRows n={2} thumb={false} /></div></section>
     <div className="ap-stats">
       {[t('Game sales', '游戏销量'), t('Skill sales', '技能销量'), t('Buyers paid', '买家支付'), t('To you', '归你所得')].map((l, i) => <Stat key={i} label={l} value={<SkT w={72} />} sub={<SkT w={100} />} />)}
     </div>
@@ -176,12 +176,13 @@ export function Earnings() {
         </div>
       </div>
 
-      <section className="ap-panel">
+      <section className="ap-sec">
         <header>
-          <h3>{t('Your selling account', '你的收款商户账户')}</h3>
+          <h2>{t('Your selling account', '你的收款商户账户')}</h2>
           <span className="hc-spacer" />
           {ready ? <Badge tone="good">{t('Taking payments', '可以收款')}</Badge> : has ? <Badge tone="warn">{t('Setup not finished', '设置未完成')}</Badge> : <Badge>{t('Not set up', '未开通')}</Badge>}
         </header>
+        <div className="ap-panel">
         {!data.payments ? (
           <Notice>{t('Selling is not open yet on this platform. You can still publish free games.', '本平台暂未开放销售。你仍然可以发布免费游戏。')}</Notice>
         ) : ready ? (
@@ -215,6 +216,7 @@ export function Earnings() {
             </div>
           </div>
         )}
+        </div>
       </section>
 
       <div className="ap-stats">
