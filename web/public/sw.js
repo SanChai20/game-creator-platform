@@ -7,7 +7,7 @@
 // page preloads them, and a preload is not matched by an answer from a service worker). Never touched: the API, sign-in and
 // payment pages, the MCP server, the SDK and kits games load (games run on their own site, which this worker does not
 // control), and anything on another site.
-const VERSION = 'v2';
+const VERSION = 'v3';   // v3: drops build files that v2 may have kept as the app page (see kept)
 const PAGES = 'hc-pages-' + VERSION, FILES = 'hc-files-' + VERSION;
 const NEVER = /^\/(api|mcp|oauth|authorize|device|verify|sdk|kits|vendor|guides|templates|lab|plugin-ui|cdn-cgi)(\/|$)|^\/(sw\.js|robots\.txt|sitemap\.xml|llms\.txt|llms-full\.txt)$/;
 const KEPT = /^\/assets\//, REFRESHED = /^\/(icons|splash)\/|^\/(favicon\.svg|manifest\.webmanifest|offline)$/;
@@ -44,7 +44,9 @@ async function kept(req) {
   const hit = await caches.match(req);
   if (hit) return hit;
   const res = await fetch(req);
-  if (res.ok) { const c = await caches.open(FILES); await c.put(req, res.clone()); }
+  // A build file from before a deploy is gone, and the asset store answers its name with the app page: never keep that
+  // under the file's name, or the page stays blank until the cache is cleared.
+  if (res.ok && !(res.headers.get('content-type') || '').includes('text/html')) { const c = await caches.open(FILES); await c.put(req, res.clone()); }
   return res;
 }
 async function refreshed(e, req) {
