@@ -477,6 +477,7 @@ export const ERRORS = {
   "api.seller_country_required": "Choose the country you sell from.",
   "api.seller_country_unsupported": "Selling accounts are not available in that country yet.",
   "api.seller_setup_first": "Set up your selling account first.",
+  "api.seller_unavailable": "This creator cannot take payments right now. Please try again later.",
   "api.seller_other_mode": "Your selling account was set up in the other Stripe mode (test or live), so it cannot be used now. Choose Change country to set up a new one.",
   "api.seller_account_has_sales": "This selling account already has sales, so its country cannot be changed. Contact support to move it.",
   "api.voter_wait": "New accounts can rate and vote after 3 days, or after their first purchase. You can still play.",

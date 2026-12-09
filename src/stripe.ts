@@ -42,6 +42,10 @@ export async function stripe<T = any>(env: Env, method: 'GET' | 'POST', path: st
     });
   } catch (e) { throw new AppError(502, `Stripe could not be reached: ${(e as Error).message}`, 'stripe_unknown'); }
   const j = await r.json<any>().catch(() => ({}));
+  // A creator's account the key cannot reach (one from the other mode, such as a sandbox account under the live key, or a
+  // closed one): tell the buyer plainly instead of Stripe's text, which names the key
+  if (o.account && (r.status === 400 || r.status === 403) && /(does not have access to account|permission to access account)/i.test(String(j?.error?.message || '')))
+    throw new AppError(409, 'This creator cannot take payments right now. Please try again later.', 'seller_unavailable');
   if (!r.ok) throw Object.assign(new AppError(502, `Stripe: ${j?.error?.message || `HTTP ${r.status}`}`, r.status >= 500 || r.status === 409 || r.status === 429 ? 'stripe_unknown' : 'stripe_error'), { stripeCode: j?.error?.code as string | undefined });
   return j as T;
 }

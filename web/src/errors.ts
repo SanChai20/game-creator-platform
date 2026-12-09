@@ -473,6 +473,7 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "api.seller_country_required": (p) => t("Choose the country you sell from.", "请选择你开展销售的国家/地区。", p),
   "api.seller_country_unsupported": (p) => t("Selling accounts are not available in that country yet.", "该国家/地区暂不支持开通收款商户账户。", p),
   "api.seller_setup_first": (p) => t("Set up your selling account first.", "请先开通收款商户账户。", p),
+  "api.seller_unavailable": (p) => t("This creator cannot take payments right now. Please try again later.", "这位创作者暂时无法收款，请稍后再试。"),
   "api.seller_other_mode": (p) => t("Your selling account was set up in the other Stripe mode (test or live), so it cannot be used now. Choose Change country to set up a new one.", "你的收款商户账户是在另一个 Stripe 模式（测试或正式）下开通的，目前无法使用。请点“更改国家/地区”重新开通。", p),
   "api.seller_account_has_sales": (p) => t("This selling account already has sales, so its country cannot be changed. Contact support to move it.", "此收款商户账户已有销售记录，无法更改国家/地区。如需迁移，请联系客服。", p),
   "api.voter_wait": (p) => t("New accounts can rate and vote after 3 days, or after their first purchase. You can still play.", "新账户需满 3 天或完成首次购买后才能评分和投票。你仍然可以游玩。", p),
