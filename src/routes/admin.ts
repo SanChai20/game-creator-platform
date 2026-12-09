@@ -11,6 +11,7 @@ import { getProject, getVersion, logEvent } from '../projects';
 import { getSettings, putSettings, SETTING_DEFS } from '../settings';
 import { stripe, stripeReady } from '../stripe';
 import { clearSandbox, keyMode, sandboxSummary } from '../stripe-sandbox';
+import { stripeHealth } from '../stripe-health';
 import { rolloutRuntime, undeployGame } from '../deploy';
 import { auditFiles } from '../audit';
 import { disableTwoFactor } from '../two-factor';
@@ -116,6 +117,8 @@ admin.get('/overview', async (c) => {
 
 // Going live with Stripe (src/stripe-sandbox.ts): what a sandbox left behind, previewed, then cleared once. Both need the
 // live key, which is what tells sandbox rows from live ones.
+// Stripe health: what the key may read, the webhook endpoints and event destinations, recent events still undelivered.
+admin.get('/stripe/health', async (c) => c.json(await stripeHealth(c.env)));
 admin.get('/stripe-sandbox', async (c) => c.json(await sandboxSummary(c.env)));
 admin.post('/stripe-sandbox/clear', async (c) => {
   const b = await c.req.json<{ licenses?: boolean }>().catch(() => ({} as { licenses?: boolean }));
