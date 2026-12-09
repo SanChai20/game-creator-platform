@@ -2034,6 +2034,25 @@ async function creatorFeeSession(env: Env, paymentIntent: string): Promise<strin
   return list.data[0]?.id || null;
 }
 
+/**
+ * A dispute the creator lost: the platform gives back its fee on that sale, as it does for a refund (Legal, Creators).
+ * Stripe does not do this by itself on a direct charge. A fee already given back (fully refunded) is left as it is.
+ */
+async function refundFeeOnLostDispute(env: Env, dispute: any, account: string): Promise<void> {
+  const chargeId = typeof dispute.charge === 'string' ? dispute.charge : dispute.charge?.id;
+  if (!chargeId || !dispute.id) return;
+  const ch = await stripe<any>(env, 'GET', `/charges/${chargeId}`, undefined, { account });
+  const fee = typeof ch.application_fee === 'string' ? ch.application_fee : ch.application_fee?.id;
+  if (!fee) return;
+  try {
+    await stripe(env, 'POST', `/application_fees/${fee}/refunds`, { metadata: { dispute: dispute.id } }, { idempotencyKey: 'dispute-fee:' + dispute.id });
+  } catch (e) {
+    // already given back (by a refund before the dispute): nothing left to return; anything else is retried by Stripe
+    if (e instanceof AppError && e.code === 'stripe_error') { console.warn('dispute fee refund skipped', dispute.id, e.message); return; }
+    throw e;
+  }
+}
+
 /** Takes back a creator license whose payment was refunded or disputed. */
 async function revokeCreatorFee(env: Env, paymentIntent: string, status: 'refunded' | 'disputed' = 'refunded'): Promise<void> {
   const sid = await creatorFeeSession(env, paymentIntent);
@@ -2217,11 +2236,13 @@ api.post('/stripe/webhook', async (c) => {
     await syncRefund(c.env, o);
   } else if ((event.type === 'charge.dispute.created' || event.type === 'charge.dispute.closed') && o?.payment_intent) {
     // A chargeback on a creator's sale is debited from the creator's Stripe account, and they answer it from their
-    // Express Dashboard. The buyer loses access while it is open; winning (or an inquiry closing) gives it back.
+    // Express Dashboard. The buyer loses access while it is open; winning (or an inquiry closing) gives it back, and losing
+    // it gives the creator back the platform's fee on that sale.
     const pi = typeof o.payment_intent === 'string' ? o.payment_intent : o.payment_intent.id;
     await syncPayment(c.env, pi, account);
     if (event.type === 'charge.dispute.created') { if (!(await disputePurchase(c.env, pi)) && !account) await revokeCreatorFee(c.env, pi, 'disputed'); }
     else if (o.status === 'won' || o.status === 'warning_closed') { if (!(await disputeWon(c.env, pi)) && !account) await restoreCreatorFee(c.env, pi); }
+    else if (o.status === 'lost' && account) await refundFeeOnLostDispute(c.env, o, account);
   }
   return c.json({ received: true });
 });

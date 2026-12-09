@@ -5567,5 +5567,6 @@
   "Stripe is still checking your details. Come back to this page in a few minutes.": "Stripe가 아직 정보를 확인하고 있습니다. 몇 분 후에 이 페이지를 다시 확인하세요.",
   "Your selling account was set up in the other Stripe mode (test or live), so it cannot be used now. Choose Change country to set up a new one.": "판매 계정이 다른 Stripe 모드(테스트 또는 라이브)에서 설정되어 지금은 사용할 수 없습니다. '국가/지역 변경'을 선택해 새로 설정하세요.",
   "Take this game back from {buyer}? Nothing was paid, so nothing is refunded.": "{buyer}에게서 이 게임을 회수할까요? 결제가 없었으므로 환불되지 않습니다.",
-  "Taken back.": "회수했습니다."
+  "Taken back.": "회수했습니다.",
+  "When a buyer disputes a payment with their bank, the dispute and Stripe’s dispute fee are handled on the creator’s Stripe account. If the creator loses the dispute, {op} gives back its fee for that sale.": "구매자가 은행을 통해 결제에 이의를 제기하면 이의 제기와 Stripe의 이의 제기 수수료는 크리에이터의 Stripe 계정에서 처리됩니다. 크리에이터가 이의 제기에서 패소하면 {op}는 해당 판매의 수수료를 돌려줍니다."
 }
