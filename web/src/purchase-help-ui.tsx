@@ -1,13 +1,15 @@
 // Purchase help (src/purchase-help.ts): the conversation about one purchase, as the buyer (Purchases), the creator
 // (Sales) and an admin (Admin, Money) see it. The buyer writes to the creator; the creator answers and can refund the
 // sale; the buyer can ask the platform to step in; an admin writes to both, refunds or closes the case.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, dateTime, t, useAct, usd } from './lib';
 import { ask } from './ask';
 import { Badge, Button, Notice, Segmented, Textarea } from './ui';
 import './purchase-help.css';
 
 export type Viewer = 'buyer' | 'creator' | 'admin';
+/** How often an open conversation is read again. */
+const POLL_MS = 4000;
 export interface CaseMsg { id: string; author: 'buyer' | 'creator' | 'platform'; kind: string; body: string; created_at: number }
 export interface CaseData {
   id: string; item: 'game' | 'skill'; topic: string; status: 'open' | 'escalated' | 'resolved'; resolution: string | null;
@@ -42,6 +44,31 @@ export function CaseThread({ c, viewer, onChange, escalateHours }: { c: CaseData
   const { busy, act } = useAct();
   const [text, setText] = useState('');
   const [why, setWhy] = useState<string | null>(null);
+  // Live: while the conversation is open and the tab is visible, it is read again every few seconds, so the other side's
+  // messages appear without closing the dialog. Only a change (a new message, a new status) is passed on.
+  const latest = useRef(c); latest.current = c;
+  const onChangeRef = useRef(onChange); onChangeRef.current = onChange;
+  const listRef = useRef<HTMLOListElement>(null);
+  const url = viewer === 'buyer' ? (c.purchase ? `/me/purchases/${c.purchase.id}/help` : null) : viewer === 'creator' ? `/console/purchase-help/${c.id}` : `/admin/cases/${c.id}`;
+  useEffect(() => {
+    if (!url) return;
+    let live = true, inFlight = false;
+    const sig = (x: CaseData) => `${x.status}|${x.resolution}|${x.updated_at}|${x.messages.length}|${x.purchase?.status}`;
+    const tick = async () => {
+      if (!live || inFlight || document.visibilityState !== 'visible') return;
+      inFlight = true;
+      try {
+        const r = await api<{ case: CaseData | null }>(url);
+        if (live && r.case && sig(r.case) !== sig(latest.current)) onChangeRef.current(r.case);
+      } catch { /* a missed beat is retried on the next one */ } finally { inFlight = false; }
+    };
+    const id = setInterval(tick, POLL_MS);
+    const onVis = () => { if (document.visibilityState === 'visible') void tick(); };
+    document.addEventListener('visibilitychange', onVis);
+    return () => { live = false; clearInterval(id); document.removeEventListener('visibilitychange', onVis); };
+  }, [url]);
+  // a new message scrolls the conversation to the end
+  useEffect(() => { const el = listRef.current; if (el) el.scrollTop = el.scrollHeight; }, [c.messages.length]);
   const who = (a: CaseMsg['author']) => a === 'platform' ? t('Platform', '平台') : a === 'creator'
     ? (viewer === 'creator' ? t('You', '你') : t('{name} (creator)', '{name}（创作者）', { name: c.creator.name }))
     : (viewer === 'buyer' ? t('You', '你') : t('{name} (buyer)', '{name}（买家）', { name: c.buyer.name }));
@@ -86,7 +113,7 @@ export function CaseThread({ c, viewer, onChange, escalateHours }: { c: CaseData
         <CaseStatusBadge c={c} />
       </div>
       {viewer === 'admin' && <p className="hc-small hc-mute">{t('Buyer', '买家')}: {c.buyer.name} · {c.buyer.email || '—'} — {t('Creator', '创作者')}: {c.creator.name} · {c.creator.email || '—'}{p ? ` — ${p.title}, ${usd(p.price_cents)}, ${p.status}` : ''}</p>}
-      <ol className="ph-msgs">
+      <ol className="ph-msgs" ref={listRef} aria-live="polite">
         {c.messages.map((m) => m.kind === 'message' ? (
           <li key={m.id} className={mine(m.author) ? 'ph-msg mine' : 'ph-msg'}>
             <div className="ph-meta hc-small"><b>{who(m.author)}</b> <span className="hc-mute">{dateTime(m.created_at)}</span></div>
