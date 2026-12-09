@@ -417,6 +417,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
       })),
       ...creatorTools,
       { id: 'c-docs', label: t('Docs', '文档'), meta: t('Page', '页面'), to: '/docs', icon: 'book', group: t('Resources', '资源') },
+      { id: 'c-jams', label: t('Events', '活动'), meta: 'Play', href: siteUrl('play', '/jams'), icon: 'trophy', group: t('Resources', '资源') },
       { id: 'c-lic', label: t('Creator license', '创作者许可证'), meta: t('Page', '页面'), to: '/license', icon: 'key', group: t('Resources', '资源') },
       { id: 'c-acct', label: t('Account settings', '账户设置'), meta: t('Page', '页面'), to: '/account', icon: 'gear', group: t('Resources', '资源') },
     ];
@@ -509,6 +510,9 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
               </a>
               <a href={siteUrl('play', '/')}>
                 <Icon kind="play" /><span>{t('Play site', '游玩站')}</span><Icon kind="ext" className="ext" />
+              </a>
+              <a href={siteUrl('play', '/jams')}>
+                <Icon kind="trophy" /><span>{t('Events', '活动')}</span><Icon kind="ext" className="ext" />
               </a>
             </>
           ) : (

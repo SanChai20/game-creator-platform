@@ -1,7 +1,6 @@
 // Creator Console (/console): quiet software dashboard with .ap-head, .ap-stats, .ap-cards project grid, readiness & agents.
 import { useEffect, useState } from 'react';
 import { ago, api, date, Fail, Link, num, price, t, usd, useAct, useApp, useData, count } from '../lib';
-import { ConsoleJams, ConsoleJamsSkeleton } from '../jam-ui';
 import { Badge, Button, Icon, ListPager, Notice, Segmented, Select, Stat, StatusBadge, keyStyle } from '../ui';
 import { Skeleton, Sk, SkBtn, SkT } from '../ui/skeleton';
 import { ConnectChoice } from './Creators';
@@ -211,7 +210,6 @@ export function Console() {
       <div className="ap-split even">
         <div className="hc-col" style={{ gap: 16 }}>
           <ConsoleConnectPanel />
-          <ConsoleJams />
           <CreatorStoreCard shared={stats.skills_shared} />
         </div>
 
@@ -330,7 +328,6 @@ export const ConsoleSkeleton = ({ nag, name }: { nag?: boolean; name?: string })
     <div className="ap-split even">
       <div className="hc-col" style={{ gap: 16 }}>
         <ConsoleConnectPanel pending />
-        <ConsoleJamsSkeleton />
         <CreatorStoreCard shared={0} />
       </div>
       <div className="hc-col" style={{ gap: 16 }}>
