@@ -243,7 +243,7 @@ function BuildSkill({ id, p, skill, reload }: { id: string; p: any; skill: any; 
             <Button size="sm" variant="ghost" onClick={() => setPriceText(null)}>{t('Cancel', '取消')}</Button>
           </div>
         )}
-        {skill.split ? <KeyValue items={[[t('Skill commission', '技能佣金'), usd(skill.split.cut ?? skill.split.fee)], ...(skill.split.processing > 0 ? [[t('Payment processing fee', '支付手续费'), usd(skill.split.processing)] as [string, string]] : []), [t('You receive per skill sale', '每笔技能销售你获得'), usd(skill.split.net), 'good']]} />
+        {skill.split ? <KeyValue items={[[t('Platform fee', '平台抽成'), usd(skill.split.cut ?? skill.split.fee)], ...(skill.split.processing > 0 ? [[t('Payment processing fee', '支付手续费'), usd(skill.split.processing)] as [string, string]] : []), [t('You receive per skill sale', '每笔技能销售你获得'), usd(skill.split.net), 'good']]} />
           : <p className="hc-small">{s.paid_skills_enabled !== false ? t('Free skills show in full to everyone. To sell it, set a price from {min} to {max}; the platform keeps {skill}% of each skill sale, apart from game sales.', '免费技能对所有人完整展示。如需出售，可定价 {min} 至 {max}；平台从每笔技能销售中收取 {skill}%，与游戏销售分开计算。', { min: usd(s.skill_price_min_cents), max: usd(s.skill_price_max_cents), skill: skillCut }) : t('Selling skills is turned off on this platform.', '平台暂未开放技能销售。')}</p>}
       </div>
       <div className="hc-row wrap">
@@ -554,7 +554,7 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
             <div className="hc-col" style={{ gap: 20 }}>
               <section className="ap-panel">
                 <header>
-                  <h3><Label help={t('The regular price players pay to own the game, in US dollars. Free games can be played by anyone. The platform fee is taken from each sale.', '玩家购买这款游戏的原价（美元）。免费游戏任何人都能玩。平台服务费从每笔销售中扣除。')}>{t('Price', '价格')}</Label></h3>
+                  <h3><Label help={t('The regular price players pay to own the game, in US dollars. Free games can be played by anyone. The platform fee is taken from each sale.', '玩家购买这款游戏的原价（美元）。免费游戏任何人都能玩。平台抽成从每笔销售中扣除。')}>{t('Price', '价格')}</Label></h3>
                   <span className="hc-spacer" />
                   {priceText === null && s.paid_games_enabled && (
                     <Button size="sm" onClick={() => setPriceText((reg / 100).toFixed(2))} disabled={!!data.sale?.running} title={data.sale?.running ? t('End the sale to change the regular price.', '结束特价后才能修改原价。') : undefined}>
@@ -572,7 +572,7 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
                     <Button size="sm" variant="ghost" onClick={() => setPriceText(null)}>{t('Cancel', '取消')}</Button>
                   </div>
                 )}
-                {data.split ? <KeyValue items={[[t('Platform fee', '平台服务费'), usd(data.split.cut ?? data.split.fee)], [t('You receive per sale, before Stripe’s fee', '每笔销售你获得（未扣 Stripe 手续费）'), usd(data.split.net), 'good']]} />
+                {data.split ? <KeyValue items={[[t('Platform fee', '平台抽成'), usd(data.split.cut ?? data.split.fee)], [t('You receive per sale, before Stripe’s fee', '每笔销售你获得（未扣 Stripe 手续费）'), usd(data.split.net), 'good']]} />
                   : <p className="hc-small">{s.paid_games_enabled ? t('Free to play. Set a price between {min} and {max} to sell it; the platform keeps {cut}% of each sale.', '目前免费。可在 {min} 至 {max} 之间定价销售，平台从每笔销售中收取 {cut}%。', { min: usd(s.game_price_min_cents), max: usd(s.game_price_max_cents), cut: s.platform_fee_percent }) + processingNote(s) : t('Paid games are turned off on this platform.', '平台暂未开放付费游戏。')}</p>}
               </section>
               {s.paid_games_enabled && data.sale && <SaleCard id={id} regular={reg} sale={data.sale as SaleView} reload={reload} />}

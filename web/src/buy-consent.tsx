@@ -40,7 +40,7 @@ export function useBuyConsent() {
   const finish = (v: boolean) => { done.current?.(v); done.current = null; setOpen(null); setOk(false); };
   const ask = (kind: ConsentKind, title: string, price: string, giftFor?: string) => new Promise<boolean>((resolve) => { done.current = resolve; setOk(false); setOpen({ kind, title, price, giftFor }); });
   const dialog = open && (
-    <Modal onClose={() => finish(false)} title={open.kind === 'gift' ? t('Gift {title} to {name}', '将 {title} 赠送给 {name}', { title: open.title, name: open.giftFor || '' }) : t('Buy {title}', '购买 {title}', { title: open.title })}
+    <Modal onClose={() => finish(false)} title={open.kind === 'gift' ? t('Gift {title} to {name}', '将 {title} 赠送给 {name}', { title: open.title, name: open.giftFor || '' }) : open.kind === 'skill' ? t('Buy {title} build skill', '购买 {title} 构建技能', { title: open.title }) : t('Buy {title}', '购买 {title}', { title: open.title })}
       footer={<>
         <Button variant="ghost" onClick={() => finish(false)}>{t('Cancel', '取消')}</Button>
         <Button variant="primary" disabled={!ok} onClick={() => finish(true)}>{t('Continue to payment', '前往付款')} · {open.price}</Button>

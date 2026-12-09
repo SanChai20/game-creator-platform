@@ -11,7 +11,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
 
 register('./ts-hook.mjs', import.meta.url);
-const { recordPurchase, refundPurchase, disputePurchase, disputeWon, owns, playedSeconds, splitSale, splitSkillSale } = await import('../src/earnings.ts');
+const { recordPurchase, refundPurchase, disputePurchase, disputeWon, disputeLost, owns, playedSeconds, splitSale, splitSkillSale } = await import('../src/earnings.ts');
 const { gameRefundState } = await import('../src/refunds.ts');
 const { verifyWebhook, stripe, STRIPE_API_VERSION } = await import('../src/stripe.ts');
 const { hmacHex } = await import('../src/util.ts');
@@ -68,6 +68,18 @@ test('a chargeback revokes access; winning it gives it back once', async () => {
   assert.equal(await disputeWon(env, 'pi_1'), false);
   assert.equal(await owns(env, 'u_buyer', 'g1'), true);
   assert.equal(sales(env), 1);
+});
+
+test('a lost chargeback is marked lost once and stays revoked', async () => {
+  const env = await setup();
+  assert.equal(await disputeLost(env, 'pi_1'), false);   // nothing disputed yet
+  await disputePurchase(env, 'pi_1');
+  assert.equal(await disputeLost(env, 'pi_1'), true);
+  assert.equal(await disputeLost(env, 'pi_1'), false);
+  assert.equal(row(env).status, 'dispute_lost');
+  assert.equal(await owns(env, 'u_buyer', 'g1'), false);
+  assert.equal(sales(env), 0);
+  assert.equal(await disputeWon(env, 'pi_1'), false);    // a lost dispute is final
 });
 
 test('a won chargeback after a re-purchase does not clash', async () => {

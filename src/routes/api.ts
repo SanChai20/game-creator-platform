@@ -21,7 +21,7 @@ import { ensurePreview } from '../cleanup';
 import { deleteAccount, deleteBlocker } from '../account';
 import { devMailOn, devOutbox, testMailbox } from '../mail';
 import { answerChallenge, beginSetup, confirmSetup, disableTwoFactor, replaceRecoveryCodes, startChallenge, twoFactorOn, twoFactorState, useCode } from '../two-factor';
-import { disputePurchase, disputeWon, freeSkillShared, owns, ownsSkill, revokeIfUnowned, recordPurchase, refundPurchase, splitSale, splitSkillSale } from '../earnings';
+import { disputeLost, disputePurchase, disputeWon, freeSkillShared, owns, ownsSkill, revokeIfUnowned, recordPurchase, refundPurchase, splitSale, splitSkillSale } from '../earnings';
 import { gameRefundState, purchaseHistory, requestRefund, stripePay, syncRefund } from '../refunds';
 import { liveSkill, setSkillPrice, skillCopied, skillCoverage, skillLangCodes, skillSalesOf, storeItem, storeList } from '../skills';
 import { enqueue } from '../pipeline';
@@ -2242,7 +2242,7 @@ api.post('/stripe/webhook', async (c) => {
     await syncPayment(c.env, pi, account);
     if (event.type === 'charge.dispute.created') { if (!(await disputePurchase(c.env, pi)) && !account) await revokeCreatorFee(c.env, pi, 'disputed'); }
     else if (o.status === 'won' || o.status === 'warning_closed') { if (!(await disputeWon(c.env, pi)) && !account) await restoreCreatorFee(c.env, pi); }
-    else if (o.status === 'lost' && account) await refundFeeOnLostDispute(c.env, o, account);
+    else if (o.status === 'lost') { await disputeLost(c.env, pi); if (account) await refundFeeOnLostDispute(c.env, o, account); }
   }
   return c.json({ received: true });
 });
