@@ -156,7 +156,7 @@ export function WorkbenchSkeleton() {
             <Sk kind="btn" w={28} h={28} className="wb-idle-mob-tog" />
             <div className="grow row s" style={{ minWidth: 0 }}>
               <span className="wb-dot" />
-              <b className="clip">{t('HearthCade Workbench', 'HearthCade 网页工作台')}</b>
+              <b className="clip">{t('HearthCade Workbench', 'HearthCade 工作台')}</b>
               <SkT w={110} className="wb-idle-stat" />
             </div>
             <SkBtn size="sm" w={96} />
@@ -436,7 +436,7 @@ function IdleBench({ ov, ovError, conn, starters, pair, accountEmail, onPairDone
             <button className="wb-tog wb-idle-mob-tog" onClick={() => setSideOpen((v) => !v)} aria-label={t('Show agents and sessions', '显示智能体与会话')}><PanelIcon side="left" /></button>
             <div className="grow row s" style={{ minWidth: 0 }}>
               <span className={`wb-dot ${conn === 'open' ? 'pulse' : 'warn'}`} aria-hidden="true" />
-              <b className="clip">{t('HearthCade Workbench', 'HearthCade 网页工作台')}</b>
+              <b className="clip">{t('HearthCade Workbench', 'HearthCade 工作台')}</b>
               <small className="dim clip wb-idle-stat">{connText}</small>
             </div>
             {accountEmail && <span className="wb-idle-acct dim clip" title={accountEmail}>{accountEmail}</span>}

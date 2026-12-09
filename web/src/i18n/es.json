@@ -5590,5 +5590,8 @@
   "Confirm your email to start the free trial.": "Confirma tu correo para empezar la prueba gratuita.",
   "Payouts are catching up with the payment processor. Your earnings are safe and go out with the next daily payout.": "Los pagos se están poniendo al día con el procesador de pagos. Tus ganancias están seguras y se envían con el próximo pago diario.",
   "Least kept in the Stripe available balance after a creator transfer, for Stripe fees billed before sales settle (a transfer that would go below it waits for the next daily payout)": "Mínimo que queda en el saldo disponible de Stripe tras una transferencia a un creador, para comisiones de Stripe cobradas antes de que se liquiden las ventas (una transferencia que lo dejaría por debajo espera al próximo pago diario)",
-  "{n}/{max} projects": "{n}/{max} proyectos"
+  "{n}/{max} projects": "{n}/{max} proyectos",
+  "Open Workbench": "Abrir Banco de trabajo",
+  "Open Workbench or connect MCP": "Abre el Banco de trabajo o conecta MCP",
+  "The console and Workbench use a one-time license. Choose {term} for {len} or {life} for lifetime access.": "La consola y el Banco de trabajo usan una licencia de pago único. Elige {term} por {len} o {life} para acceso de por vida."
 }

@@ -248,7 +248,7 @@ export function Docs() {
         <section id="money" className="hc-col" style={{ gap: 14 }}>
           <h2>{t('Pricing and payouts', '费用与收益')}</h2>
           <Ticks items={[
-            t('The console and Web Workbench use a one-time license. Choose {term} for {len} or {life} for lifetime access.', '控制台和网页工作台使用一次性许可。{term} 有效 {len}，{life} 永久有效。', { term: price(s.license_term_cents), len: termLength(s.license_term_days), life: price(s.license_lifetime_cents) }),
+            t('The console and Workbench use a one-time license. Choose {term} for {len} or {life} for lifetime access.', '控制台和工作台使用一次性许可。{term} 有效 {len}，{life} 永久有效。', { term: price(s.license_term_cents), len: termLength(s.license_term_days), life: price(s.license_lifetime_cents) }),
             releaseTerms(s),
             ...(s.paid_games_enabled ? [
               t('Publish free, or set a price.', '可以免费发布，也可以自行定价。'),

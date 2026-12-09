@@ -530,7 +530,7 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
         <div className="acts">
           {p.status === 'live' && <Button to={`/g/${p.slug}`}><Icon kind="eye" />{t('Store page', '商店页面')}</Button>}
           {p.preview_version && <Button onClick={() => void playPreview()} disabled={!!pvOpen && !preview && !pvOpen.error}><Icon kind="play" />{t('Play preview', '试玩预览')} v{p.preview_version}</Button>}
-          <Button to="/console/workbench" variant="primary"><Icon kind="wand" />{t('Open Web Workbench', '打开网页工作台')}</Button>
+          <Button to="/console/workbench" variant="primary"><Icon kind="wand" />{t('Open Workbench', '打开工作台')}</Button>
           {p.status === 'live' && <Button variant="danger" onClick={offline} disabled={busy === 'off'}>{t('Take offline', '下线')}</Button>}
           {p.status === 'offline' && p.live_version && <Button variant="primary" onClick={online} disabled={busy === 'on'}>{t('Put back online', '重新上线')}</Button>}
         </div>

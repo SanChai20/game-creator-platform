@@ -51,8 +51,8 @@ export function CreatorHeroStage() {
     {
       icon: 'link',
       tab: t('Workbench', '工作台'),
-      title: t('Open Web Workbench or connect MCP', '打开网页工作台或接入 MCP'),
-      desc: t('Start in the browser or attach Claude, ChatGPT, and Cursor via MCP.', '在网页工作台发起创作，或通过 MCP 接入你的本地智能体。'),
+      title: t('Open Workbench or connect MCP', '打开工作台或接入 MCP'),
+      desc: t('Start in the browser or attach Claude, ChatGPT, and Cursor via MCP.', '在工作台发起创作，或通过 MCP 接入你的本地智能体。'),
       cmd: 'claude mcp add --transport http game-creator https://creator.hearthcade.com/mcp',
       checks: [t('Session ready', '会话就绪'), t('Branch isolated', '分支已隔离')],
     },
@@ -178,8 +178,8 @@ export function CreatorWorkflowChapters({ mcpUrl }: { mcpUrl: string }) {
   const steps: ChapterStep[] = [
     {
       code: '01',
-      title: t('Open Web Workbench or connect MCP', '打开网页工作台或接入 MCP'),
-      body: t('Start in the browser or attach Claude, ChatGPT, and Cursor via MCP.', '在网页工作台发起创作，或通过 MCP 接入你的本地智能体。'),
+      title: t('Open Workbench or connect MCP', '打开工作台或接入 MCP'),
+      body: t('Start in the browser or attach Claude, ChatGPT, and Cursor via MCP.', '在工作台发起创作，或通过 MCP 接入你的本地智能体。'),
       visual: (
         <div className="ch-chapter-stage">
           <div className="ch-cap-bar">

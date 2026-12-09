@@ -71,7 +71,7 @@ export function License() {
   const len = termLength(offers.term.days);
   const noPay = (cents: number) => cents > 0 && !offers.payments;
   const features = [
-    t('Web Workbench', '网页工作台'),
+    t('Workbench', '工作台'),
     ...(s.projects_per_user != null ? [t('Own up to {n} projects at once.', '同时最多可拥有 {n} 个项目。', { n: s.projects_per_user })] : []),
     releaseTerms(s),
     t('Team projects', '团队项目'),
@@ -137,7 +137,7 @@ function MyLicense() {
   const brand = String(config.settings.brand_name || 'HearthCade');
   const opens: [IconKind, string, string, string][] = [
     ['desk', '/console', t('Creator console', '创作者控制台'), t('Follow your games, previews and players.', '管理你的游戏、预览与玩家。')],
-    ['wand', '/console/workbench', t('Web Workbench', '网页工作台'), releaseTerms(config.settings)],
+    ['wand', '/console/workbench', t('Workbench', '工作台'), releaseTerms(config.settings)],
     ['coin', '/console/earnings', t('Sell and withdraw', '出售并提现'), t('Sell games and take out your earnings.', '出售游戏并提取你的收益。')],
     ['tag', '/creator-store', t('Creator Store', '创作者商店'), t('Share and sell the skills your agent builds.', '分享和出售你的智能体构建的技能。')],
   ];

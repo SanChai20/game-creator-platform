@@ -5591,5 +5591,8 @@
   "Confirm your email to start the free trial.": "무료 체험을 시작하려면 이메일을 확인하세요.",
   "Payouts are catching up with the payment processor. Your earnings are safe and go out with the next daily payout.": "결제 대행사의 정산을 기다리고 있습니다. 수익은 안전하며 다음 일일 지급 때 보내집니다.",
   "Least kept in the Stripe available balance after a creator transfer, for Stripe fees billed before sales settle (a transfer that would go below it waits for the next daily payout)": "크리에이터 송금 후 Stripe 사용 가능 잔액에 최소한 남겨 둘 금액. 판매 대금이 정산되기 전에 Stripe가 부과하는 수수료용입니다(이보다 낮아지는 송금은 다음 일일 지급까지 기다립니다)",
-  "{n}/{max} projects": "프로젝트 {n}/{max}개"
+  "{n}/{max} projects": "프로젝트 {n}/{max}개",
+  "Open Workbench": "워크벤치 열기",
+  "Open Workbench or connect MCP": "워크벤치 열기 또는 MCP 연결",
+  "The console and Workbench use a one-time license. Choose {term} for {len} or {life} for lifetime access.": "콘솔과 워크벤치는 일회성 라이선스로 이용합니다. {len} 이용권은 {term}, 평생 이용권은 {life}입니다."
 }

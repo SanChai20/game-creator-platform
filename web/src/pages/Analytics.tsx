@@ -146,7 +146,7 @@ export function Analytics({ id }: { id: string }) {
         <ProjectIdentity compact project={p} badge={<StatusBadge status={p.status} />} subtitle={t('Analytics', '数据分析')} />
         <div className="acts">
           {p.status === 'live' && <Button to={`/g/${p.slug}`}><Icon kind="eye" />{t('Store page', '商店页面')}</Button>}
-          <Button to="/console/workbench" variant="primary"><Icon kind="wand" />{t('Open Web Workbench', '打开网页工作台')}</Button>
+          <Button to="/console/workbench" variant="primary"><Icon kind="wand" />{t('Open Workbench', '打开工作台')}</Button>
         </div>
       </div>
 

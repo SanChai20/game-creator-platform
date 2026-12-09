@@ -402,7 +402,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
     }
     const creatorTools: PaletteItem[] = licensed ? [
       { id: 'c-con', label: t('Console', '控制台'), meta: t('Page', '页面'), to: '/console', icon: 'home', group: t('Work', '工作') },
-      { id: 'c-wb', label: t('Web Workbench', '网页工作台'), meta: t('Tool', '工具'), to: '/console/workbench', icon: 'wand', group: t('Work', '工作') },
+      { id: 'c-wb', label: t('Workbench', '工作台'), meta: t('Tool', '工具'), to: '/console/workbench', icon: 'wand', group: t('Work', '工作') },
       { id: 'c-earn', label: t('Earnings', '收益'), meta: t('Page', '页面'), to: '/console/earnings', icon: 'coin', group: t('Work', '工作') },
       { id: 'c-team', label: t('Team projects', '团队项目'), meta: t('Page', '页面'), to: '/team', icon: 'users', group: t('Work', '工作') },
       { id: 'c-store', label: t('Creator Store', '技能商店'), meta: t('Page', '页面'), to: '/creator-store', icon: 'spark', group: t('Resources', '资源') },
@@ -496,7 +496,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
 
               <div className="cap">{t('Tools & resources', '工具与资源')}</div>
               {licensed && <Link to="/console/workbench">
-                <Icon kind="wand" /><span>{t('Workbench', '网页工作台')}</span><Icon kind="ext" className="ext" />
+                <Icon kind="wand" /><span>{t('Workbench', '工作台')}</span><Icon kind="ext" className="ext" />
               </Link>}
               <Link to="/docs" aria-current={path.startsWith('/docs') ? 'page' : undefined}>
                 <Icon kind="book" /><span>{t('Docs', '文档')}</span>
