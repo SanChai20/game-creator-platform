@@ -372,11 +372,11 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
     else if (path === '/console/earnings') list.push(t('Sales', '销售'));
     else if (activeProjectId) {
       list.push(activeProject?.title || t('Project', '项目'));
-      if (path.endsWith('/selling')) list.push(t('Selling', '定价与促销'));
-      else if (path.endsWith('/community')) list.push(t('Community', '社区与评价'));
+      if (path.endsWith('/selling')) list.push(t('Sales and pricing', '销售与定价'));
+      else if (path.endsWith('/community')) list.push(t('Players and community', '玩家与社区'));
       else if (path.endsWith('/revenue')) list.push(t('Sales data', '销售数据'));
-      else if (path.endsWith('/analytics')) list.push(t('Analytics', '数据统计'));
-      else if (path.endsWith('/team')) list.push(t('Team', '协作成员'));
+      else if (path.endsWith('/analytics')) list.push(t('Analytics', '数据分析'));
+      else if (path.endsWith('/team')) list.push(t('Team', '团队'));
     } else if (path === '/team' || path.startsWith('/team/')) list.push(t('Team projects', '团队项目'));
     else if (path.startsWith('/creator-store')) list.push(t('Creator Store', '技能商店'));
     else if (path.startsWith('/docs')) list.push(t('Docs', '文档'));
