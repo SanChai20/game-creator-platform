@@ -231,6 +231,7 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "payouts.already_have_withdrawal_progress": (p) => t("You already have a withdrawal in progress.", "你已有一笔提现正在处理中。", p),
   "payouts.nothing_to_withdraw_yet": (p) => t("There is nothing to withdraw yet.", "暂时没有可提现的金额。", p),
   "payouts.balance_changed_try_again": (p) => t("Your balance changed. Try again.", "你的余额已变化，请重试。", p),
+  "payouts.catching_up_payment_processor": (p) => t("Payouts are catching up with the payment processor. Your earnings are safe and go out with the next daily payout.", "提现正在等待支付处理方结算。你的收益是安全的，会随下一次每日打款发出。", p),
   "playtests.give_playtest_title_such": (p) => t("Give the playtest a title, such as \"Level 2 balance\".", "请为试玩测试写一个标题，例如“第 2 关平衡”。", p),
   "playtests.ask_most_questions": (p) => t("Ask at most {questions} questions.", "最多提 {questions} 个问题。", p),
   "playtests.seats_must_1": (p) => t("seats must be 1 to {seats_max}.", "名额必须在 1 到 {seats_max} 之间。", p),

@@ -116,6 +116,12 @@ Do everything in a Stripe **sandbox** first, then repeat it in live mode with li
   The reserve covers what the platform loses after its share has gone to the bank: the platform's cut and Stripe's fee
   on a refund, and a dispute's amount plus its fee where the creator's transfer is not reversed. Raise it as sales grow
   (roughly the platform's share of a week of sales plus a few disputes).
+  Stripe bills some fees (Radar screening, dispute fees) against the *available* balance even while every sale is still
+  pending, which is how a new account with only pending sales went to -$0.18 on 2026-12-08. So a creator transfer only
+  goes out when it leaves at least "stripe_balance_floor_cents" (default $5) available, counting a negative pending
+  balance as already spent; otherwise it waits for the next daily payout and the creator keeps the money on their
+  HearthCade balance. The platform payout never goes below that floor either, and also holds back a negative pending
+  balance (refunds bigger than the sales still settling).
 
 ### 2. API key: a restricted key, not the secret key
 

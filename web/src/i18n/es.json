@@ -5587,5 +5587,7 @@
   "Confirm your email to try this game": "Confirma tu correo para probar este juego",
   "Free trials are for accounts with a confirmed email. We will send a 6-digit code to your email; enter it here and the trial starts.": "Las pruebas gratuitas son para cuentas con el correo confirmado. Te enviaremos un código de 6 dígitos; introdúcelo aquí y empezará la prueba.",
   "Free trials need a confirmed email. We will email you a code when you start.": "Las pruebas gratuitas requieren un correo confirmado. Te enviaremos un código al empezar.",
-  "Confirm your email to start the free trial.": "Confirma tu correo para empezar la prueba gratuita."
+  "Confirm your email to start the free trial.": "Confirma tu correo para empezar la prueba gratuita.",
+  "Payouts are catching up with the payment processor. Your earnings are safe and go out with the next daily payout.": "Los pagos se están poniendo al día con el procesador de pagos. Tus ganancias están seguras y se envían con el próximo pago diario.",
+  "Least kept in the Stripe available balance after a creator transfer, for Stripe fees billed before sales settle (a transfer that would go below it waits for the next daily payout)": "Mínimo que queda en el saldo disponible de Stripe tras una transferencia a un creador, para comisiones de Stripe cobradas antes de que se liquiden las ventas (una transferencia que lo dejaría por debajo espera al próximo pago diario)"
 }

@@ -25,6 +25,7 @@ export const SETTING_DEFS = {
   withdraw_min_cents: { v: 5000, type: 'cents', group: 'Withdrawals', label: 'Minimum balance to withdraw', public: true },
   platform_payouts: { v: true, type: 'bool', group: 'Withdrawals', label: 'Each day, send only the platform\'s own share of the Stripe balance to the bank, keeping what creators are owed in Stripe (set the Stripe payout schedule to Manual)', public: false },
   platform_payout_reserve_cents: { v: 5000, type: 'cents', group: 'Withdrawals', label: 'Extra kept in the Stripe balance on top of what creators are owed, for refunds and disputes', public: false },
+  stripe_balance_floor_cents: { v: 500, type: 'cents', group: 'Withdrawals', label: 'Least kept in the Stripe available balance after a creator transfer, for Stripe fees billed before sales settle (a transfer that would go below it waits for the next daily payout)', public: false },
   allow_manual_withdrawals: { v: false, type: 'bool', group: 'Withdrawals', label: 'Allow manual withdrawals (paid by an admin outside Stripe)', public: true },
 
   platform_fee_percent: { v: 10, type: 'number', group: 'Paid games', label: 'Platform cut of each game sale (percent)', public: true },
