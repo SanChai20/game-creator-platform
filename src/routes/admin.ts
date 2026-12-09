@@ -7,6 +7,7 @@ import { ChallengeError, clearDaily, schedule as dailySchedule, setDaily } from 
 import { requireAdmin, type AppVariables } from '../auth';
 import { freeSkillShared, recordPurchase } from '../earnings';
 import { adminRefund, adminRefundRequests, adminRefundRequestsPage, decideRefund, setRefundReview, stripePay } from '../refunds';
+import { adminAct, adminCases, caseById, caseView } from '../purchase-help';
 import { getProject, getVersion, logEvent } from '../projects';
 import { getSettings, putSettings, SETTING_DEFS } from '../settings';
 import { stripe, stripeReady } from '../stripe';
@@ -32,7 +33,7 @@ export const admin = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 // Every admin change is on record (audit M7): who, what, the request and how it ended, in admin_log (GET /admin/log).
 // Changes need an admin account with two-factor sign-in or a passkey (setting admin_strong_auth), and the ones that move
 // money, grant access or change who can do what need a fresh proof it is the admin, as a sign-in from a new place does.
-const CONFIRM = [/^\/purchases\/[^/]+\/refund$/, /^\/refunds\//, /^\/grant-game$/, /^\/settings$/, /^\/users\/[^/]+$/, /^\/stripe-sandbox\/clear$/];
+const CONFIRM = [/^\/purchases\/[^/]+\/refund$/, /^\/cases\//, /^\/refunds\//, /^\/grant-game$/, /^\/settings$/, /^\/users\/[^/]+$/, /^\/stripe-sandbox\/clear$/];
 admin.use('*', async (c, next) => {
   const me = requireAdmin(c as any);
   if (c.req.method === 'GET' || c.req.method === 'HEAD' || c.req.method === 'OPTIONS') return next();
@@ -396,6 +397,25 @@ admin.post('/purchases/:id/refund', async (c) => {
   const me = requireAdmin(c as any);
   await adminRefund(c.env, await getSettings(c.env), me.id, c.req.param('id'), stripePay(c.env), c.get('origin'));
   return c.json({ ok: true });
+});
+
+// Purchase help cases (src/purchase-help.ts): the ones a buyer asked the platform to step in on (all=1: every case).
+admin.get('/money/cases', async (c) => {
+  const pg = parsePage((k) => c.req.query(k), 20, 100);
+  const r = await adminCases(c.env, { limit: pg.limit, offset: pg.offset, all: c.req.query('all') === '1' });
+  return c.json({ cases: r.cases, waiting: r.waiting, ...pageMeta(r.total, pg.page, pg.per_page) });
+});
+admin.get('/cases/:id', async (c) => {
+  const k = await caseById(c.env, c.req.param('id'));
+  if (!k) throw notFound('No such case.');
+  return c.json({ case: await caseView(c.env, k, 'admin') });
+});
+// Write to both sides, refund the purchase (from the creator's Stripe account, whatever the refund policy says), or close.
+admin.post('/cases/:id', async (c) => {
+  const me = requireAdmin(c as any), b = await c.req.json<{ action?: string; note?: string }>().catch(() => ({} as any));
+  if (b.action !== 'reply' && b.action !== 'refund' && b.action !== 'close') throw bad('action must be "reply", "refund" or "close".');
+  const k = await adminAct(c.env, await getSettings(c.env), me.id, c.req.param('id'), b.action, b.note, stripePay(c.env), c.get('origin'));
+  return c.json({ case: await caseView(c.env, k, 'admin') });
 });
 
 // A refund waiting for the platform: approve (refund it) or deny (with a note the buyer reads).

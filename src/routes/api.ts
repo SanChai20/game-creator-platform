@@ -23,6 +23,7 @@ import { devMailOn, devOutbox, testMailbox } from '../mail';
 import { answerChallenge, beginSetup, confirmSetup, disableTwoFactor, replaceRecoveryCodes, startChallenge, twoFactorOn, twoFactorState, useCode } from '../two-factor';
 import { disputePurchase, disputeWon, freeSkillShared, owns, ownsSkill, revokeIfUnowned, recordPurchase, refundPurchase, splitSale, splitSkillSale } from '../earnings';
 import { gameRefundState, purchaseHistory, requestRefund, stripePay, syncRefund } from '../refunds';
+import { buyerCase, buyerResolve, buyerWrite, caseById, casesOfPurchases, caseView, creatorCases, creatorRefund, creatorWrite, escalate } from '../purchase-help';
 import { liveSkill, setSkillPrice, skillCopied, skillCoverage, skillLangCodes, skillSalesOf, storeItem, storeList } from '../skills';
 import { enqueue } from '../pipeline';
 import { matureOf } from '../../web/src/gamemeta';
@@ -2024,7 +2025,64 @@ api.get('/me/purchases', async (c) => {
   const q = (k: string) => c.req.query(k);
   const paged = ['page', 'per_page', 'limit', 'offset'].some((k) => q(k) != null && q(k) !== '');
   const pg = paged ? parsePage(q, 20, 100) : null;
-  return c.json(await purchaseHistory(c.env, s, u.id, c.get('origin'), pg ? { limit: pg.limit, offset: pg.offset } : undefined));
+  const h = await purchaseHistory(c.env, s, u.id, c.get('origin'), pg ? { limit: pg.limit, offset: pg.offset } : undefined);
+  const cases = await casesOfPurchases(c.env, u.id, h.purchases.map((x) => x.id));
+  return c.json({ ...h, purchases: h.purchases.map((x) => ({ ...x, help: cases.get(x.id) || null })), help_escalate_hours: s.purchase_help_escalate_hours });
+});
+
+// Purchase help (src/purchase-help.ts): the buyer writes to the creator about a purchase, on the site; the creator answers
+// from Sales and can refund the sale; when they cannot agree, the buyer asks the platform to step in (Admin, Money).
+api.get('/me/purchases/:id/help', async (c) => {
+  const u = requireUser(c);
+  c.header('cache-control', 'private, no-store');
+  const k = await buyerCase(c.env, u.id, c.req.param('id'));
+  return c.json({ case: k ? await caseView(c.env, k, 'buyer') : null });
+});
+api.post('/me/purchases/:id/help', async (c) => {
+  const u = requireUser(c);
+  await rateLimit(c.env, 'pchelp:' + u.id, 20, 3600);
+  const b = await c.req.json<{ body?: string; topic?: string }>().catch(() => ({} as any));
+  const k = await buyerWrite(c.env, u.id, c.req.param('id'), b, c.get('origin'));
+  return c.json({ case: await caseView(c.env, k, 'buyer') });
+});
+api.post('/me/purchase-help/:id/escalate', async (c) => {
+  const u = requireUser(c);
+  await rateLimit(c.env, 'pchelpesc:' + u.id, 10, 3600);
+  const b = await c.req.json<{ note?: string }>().catch(() => ({} as any));
+  return c.json({ case: await caseView(c.env, await escalate(c.env, u.id, c.req.param('id'), b.note, c.get('origin')), 'buyer') });
+});
+api.post('/me/purchase-help/:id/resolve', async (c) => {
+  const u = requireUser(c);
+  return c.json({ case: await caseView(c.env, await buyerResolve(c.env, u.id, c.req.param('id')), 'buyer') });
+});
+api.get('/console/purchase-help', async (c) => {
+  const u = requireUser(c);
+  c.header('cache-control', 'private, no-store');
+  const pg = parsePage((k) => c.req.query(k), 10, 50);
+  const [r, s] = await Promise.all([creatorCases(c.env, u.id, { limit: pg.limit, offset: pg.offset }), getSettings(c.env)]);
+  return c.json({ cases: r.cases, waiting: r.waiting, escalate_hours: s.purchase_help_escalate_hours, ...pageMeta(r.total, pg.page, pg.per_page) });
+});
+api.get('/console/purchase-help/:id', async (c) => {
+  const u = requireUser(c);
+  c.header('cache-control', 'private, no-store');
+  const k = await caseById(c.env, c.req.param('id'));
+  if (!k || k.owner_id !== u.id) throw notFound('No such conversation.');
+  return c.json({ case: await caseView(c.env, k, 'creator') });
+});
+api.post('/console/purchase-help/:id/reply', async (c) => {
+  const u = requireUser(c);
+  await rateLimit(c.env, 'pchelp:' + u.id, 60, 3600);
+  const b = await c.req.json<{ body?: string }>().catch(() => ({} as any));
+  return c.json({ case: await caseView(c.env, await creatorWrite(c.env, u.id, c.req.param('id'), b, c.get('origin')), 'creator') });
+});
+// The creator refunds the sale from their own Stripe account: money moves, so it needs a fresh proof it is them (audit H2).
+api.post('/console/purchase-help/:id/refund', async (c) => {
+  const u = requireUser(c);
+  await requireConfirmed(c);
+  await rateLimit(c.env, 'pchelpref:' + u.id, 20, 3600);
+  const b = await c.req.json<{ note?: string }>().catch(() => ({} as any));
+  const k = await creatorRefund(c.env, await getSettings(c.env), u.id, c.req.param('id'), b.note, stripePay(c.env), c.get('origin'));
+  return c.json({ case: await caseView(c.env, k, 'creator') });
 });
 
 async function creatorFeeSession(env: Env, paymentIntent: string): Promise<string | null> {

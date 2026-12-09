@@ -1,14 +1,15 @@
 // The buyer's purchase history: every game and build skill they bought, newest first. Each game purchase carries its
 // Refund button (enabled, or greyed out with every reason it cannot be refunded); build skills are final and say so.
 import { useEffect, useState } from 'react';
-import { Fail, Link, date, price, t, useData } from '../lib';
-import { Button, EmptyState, Icon, ListPager, Modal, Segmented, StatusBadge, keyStyle } from '../ui';
+import { Fail, Link, date, price, query, t, useData } from '../lib';
+import { Badge, Button, EmptyState, Icon, ListPager, Modal, Segmented, StatusBadge, keyStyle } from '../ui';
 import { Sk, Skeleton, SkT } from '../ui/skeleton';
 import { RefundBox, TIMELINE, policyLine, type RefundState } from '../refund-ui';
+import { PurchaseHelp } from '../purchase-help-ui';
 
 const PER = 20;
 
-interface Purchase { id: string; item: 'game' | 'skill'; title: string; slug: string; price_cents: number; status: string; gift: boolean; gifted_by?: { id: string; name: string } | null; created_at: number; refunded_at: number | null; refund: RefundState | null }
+interface Purchase { id: string; item: 'game' | 'skill'; title: string; slug: string; price_cents: number; status: string; gift: boolean; gifted_by?: { id: string; name: string } | null; created_at: number; refunded_at: number | null; refund: RefundState | null; help?: { id: string; status: 'open' | 'escalated' | 'resolved'; last_from: string } | null }
 interface Data { purchases: Purchase[]; total: number; page: number; per_page: number; pages: number; policy: { window_hours: number; max_play_minutes: number } }
 
 const PolicyRest = () => <>{t('Build skills are non-refundable.', '构建技能不可退款。')} {t('Gifts are non-refundable.', '赠送的游戏不可退款。')} <Link className="hc-link" to="/legal/refunds">{t('Refund policy', '退款政策')}</Link></>;
@@ -55,7 +56,8 @@ export const PurchasesSkeleton = () => (
 export function Purchases() {
   const [page, setPage] = useState(1);
   const [statusF, setStatusF] = useState<'all' | 'paid' | 'refunded'>('all');
-  const [selId, setSelId] = useState<string | null>(null);
+  // an email about a purchase conversation links here with ?case=<purchase id>: that purchase opens
+  const [selId, setSelId] = useState<string | null>(() => query().get('case'));
   const { data, error, loading, reload } = useData<Data>(`/me/purchases?page=${page}&per_page=${PER}`);
   useEffect(() => { if (data && page > data.pages) setPage(data.pages); }, [data, page]);
   if (error && !data) return <div className="pl-hero"><Fail error={error} retry={reload} /></div>;
@@ -96,7 +98,7 @@ export function Purchases() {
                     {x.gifted_by ? ` · ${t('Gift from {name}', '来自 {name} 的礼物', { name: x.gifted_by.name })}` : ''}
                   </small>
                 </div>
-                <StatusBadge status={x.status === 'dispute_won' ? 'paid' : x.status} />
+                {x.help && x.help.status !== 'resolved' && x.help.last_from !== 'buyer' ? <Badge tone="info">{t('New reply', '新回复')}</Badge> : <StatusBadge status={x.status === 'dispute_won' ? 'paid' : x.status} />}
                 <span className="amt">{x.gift ? t('Gift', '礼物') : (x.status === 'refunded' ? `-${price(x.price_cents)}` : price(x.price_cents))}</span>
               </button>
             ))}
@@ -118,6 +120,7 @@ export function Purchases() {
                 {sel.item === 'skill' ? <span className="hc-small">{t('Non-refundable', '不可退款')}</span>
                   : sel.status === 'refunded' ? (sel.refunded_at && Date.now() - sel.refunded_at < 14 * 86400000 ? <span className="hc-small">{TIMELINE()}</span> : null)
                   : sel.refund ? <RefundBox st={sel.refund} title={sel.title} onDone={reload} compact /> : null}
+                {!sel.gifted_by && <PurchaseHelp key={sel.id} purchaseId={sel.id} existing={!!sel.help} onChanged={reload} />}
                 <div><Link to={sel.item === 'skill' ? `/creator-store/${sel.slug}` : `/g/${sel.slug}`} className="hc-link" onClick={() => setSelId(null)}>
                   {sel.item === 'skill' ? t('Open build skill', '打开构建技能') : t('Open game page', '前往游戏详情')}
                 </Link></div>

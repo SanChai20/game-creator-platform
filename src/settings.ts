@@ -34,6 +34,7 @@ export const SETTING_DEFS = {
   refund_max_play_minutes: { v: 10, type: 'int', group: 'Paid games', label: 'Minutes of play (free trial included) from which a game can no longer be refunded', public: true },
   refund_auto: { v: true, type: 'bool', group: 'Paid games', label: 'Refund eligible games automatically when the buyer asks (off: every refund waits for an admin)', public: true },
   refund_limit_count: { v: 3, type: 'int', group: 'Paid games', label: 'Refunds within the period after which an account loses self-service refunds and its refunds wait for an admin (0: no limit)', public: true },
+  purchase_help_escalate_hours: { v: 72, type: 'int', group: 'Paid games', label: 'Hours a buyer waits for the creator to answer a purchase question before they can ask the platform to step in (they can at once after the creator answers)', public: true },
   // Gifts between friends (src/gifts.ts)
   gifts_enabled: { v: true, type: 'bool', group: 'Paid games', label: 'Let players buy a paid game for a friend, and ask friends to gift them one (gifts are non-refundable)', public: true },
   // Limited-time sales (src/sales.ts)

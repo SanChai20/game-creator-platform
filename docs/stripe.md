@@ -57,6 +57,28 @@ waits for the creator's balance (`pending`) or fails is kept on the `refund_requ
 A chargeback is debited from the creator's account and answered from their Express Dashboard; the buyer loses access
 while it is open and gets it back if the creator wins.
 
+## When a buyer and a creator disagree: purchase help
+
+The creator is the seller of record, so a buyer's question about a purchase goes to them first (`src/purchase-help.ts`).
+
+- **Buyer → creator.** In Purchases, each purchase has *Contact the creator*: a conversation on the site, one per
+  purchase. Neither side sees the other's email address; each new message is emailed to the other side with a link back.
+- **The creator** answers from Sales, *Buyer messages*, and can *Refund this sale* in one step: the same refund as any
+  other (`adminRefund` with `as: 'creator'`), on their own account with `refund_application_fee: true`. Games only:
+  build skills are non-refundable on the site.
+- **The platform steps in.** When they cannot agree, the buyer chooses *Ask the platform to step in*: at once after the
+  creator has answered, or after `purchase_help_escalate_hours` (72) without an answer. The support inbox
+  (`support_email`) is emailed, and the case waits under Admin, Money, *Purchase help*. An admin reads the conversation,
+  writes to both, **refunds** the purchase whatever the refund policy says (from the creator's Stripe balance, the
+  platform's fee given back), or **closes** the case without a refund. A buyer who writes again opens it again.
+- A bank chargeback is separate: Stripe debits the creator's account and the creator answers it in their Express
+  Dashboard (above).
+
+**Stripe's side (Dashboard, once):** Settings → Connect → Onboarding options → *Public details*: turn on *Collect public
+details* and tick the statement descriptor, customer support email and phone. Stripe then asks each creator for them
+during onboarding, and shows them on the buyer's card statement and on Stripe's receipts for their sales, so a buyer can
+also reach the creator from the receipt.
+
 ## Set up (sandbox first, then live)
 
 ### 1. Connect settings

@@ -272,8 +272,10 @@ export async function decideRefund(env: Env, s: RefundSettings, adminId: string,
   return 'refunded';
 }
 
-/** An admin refunds a game purchase directly (support cases, or where the law requires it), with the same books. */
-export async function adminRefund(env: Env, s: RefundSettings, adminId: string, purchaseId: string, pay: RefundPay, origin?: string): Promise<void> {
+/** An admin refunds a game purchase directly (support cases, or where the law requires it), with the same books. The
+ *  creator who sold it can do the same for their own sale from a purchase-help case (`as: 'creator'`, src/purchase-help.ts). */
+export async function adminRefund(env: Env, s: RefundSettings, adminId: string, purchaseId: string, pay: RefundPay, origin?: string, opts: { as?: 'admin' | 'creator' } = {}): Promise<void> {
+  const as = opts.as || 'admin';
   const p = await env.DB.prepare('SELECT x.*, g.title FROM purchases x JOIN projects g ON g.id = x.project_id WHERE x.id = ?').bind(purchaseId).first<PurchaseRow>();
   if (!p) {
     if (await env.DB.prepare('SELECT 1 FROM skill_purchases WHERE id = ?').bind(purchaseId).first()) throw new AppError(409, 'Build skills are non-refundable.', 'skill_non_refundable');
@@ -290,10 +292,10 @@ export async function adminRefund(env: Env, s: RefundSettings, adminId: string, 
     // a purchase whose earlier request was denied gets its row reused: one row per purchase
     const prev = await env.DB.prepare('SELECT id FROM refund_requests WHERE purchase_id = ?').bind(p.id).first<{ id: string }>();
     // (the denial's time and note are cleared, so the record shows when and why it was refunded, not the old denial)
-    if (prev) { id = prev.id; await env.DB.prepare("UPDATE refund_requests SET status = 'pending', decided_at = NULL, decision_note = NULL, review_reason = 'admin' WHERE id = ?").bind(id).run(); }
-    else await insertRequest(env, { id, p, status: 'pending', note: null, played: 0, review: 'admin', by: null, t: now() });
+    if (prev) { id = prev.id; await env.DB.prepare("UPDATE refund_requests SET status = 'pending', decided_at = NULL, decision_note = NULL, review_reason = ? WHERE id = ?").bind(as, id).run(); }
+    else await insertRequest(env, { id, p, status: 'pending', note: null, played: 0, review: as, by: null, t: now() });
   }
-  await env.DB.prepare('UPDATE refund_requests SET decided_by = ? WHERE id = ?').bind('admin:' + adminId, id).run();
+  await env.DB.prepare('UPDATE refund_requests SET decided_by = ? WHERE id = ?').bind(as + ':' + adminId, id).run();
   await settleRefund(env, s, p, id, 'admin', pay);
   if (p.provider === 'stripe') await Promise.all([refundDecidedMail(env, id, origin).catch(() => false), saleRefundedMail(env, id, origin).catch(() => false)]);
 }

@@ -1,7 +1,8 @@
 // Admin Console (admin.hearthcade.com): intentionally follows Creator's quiet-software design (.ap-head, .ap-stats, .ap-panel, .ap-split, .hc-table-wrap, .ap-savebar).
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { ago, api, bytes, date, dateTime, Fail, Link, num, playTime, series, t, tr, usd, useAct, useApp, useData, count } from '../lib';
-import { Badge, Bars, Button, ChartBlock, CheckRow, Notice, Input, ListPager, SearchInput, Stat, StatusBadge, Switch, RowMenu, Select, Table, keyStyle, useClientPage } from '../ui';
+import { ago, api, bytes, date, dateTime, Fail, Link, num, playTime, query, series, t, tr, usd, useAct, useApp, useData, count } from '../lib';
+import { Badge, Bars, Button, ChartBlock, CheckRow, Help, Modal, Notice, Input, ListPager, SearchInput, Segmented, Stat, StatusBadge, Switch, RowMenu, Select, Table, keyStyle, useClientPage } from '../ui';
+import { CaseStatusBadge, CaseThread, topicLabel, type CaseData } from '../purchase-help-ui';
 import { Sk, Skeleton, SkBars, SkLines, SkT, SkTable, SkText } from '../ui/skeleton';
 import { siteUrl } from '../site';
 
@@ -28,6 +29,7 @@ export function Admin({ tab }: { tab: string }) {
 // ---- Skeletons ------------------------------------------------------------------------------------------------------
 const HEADS = {
   flags: [[t('Game', '游戏'), t('Creator', '创作者'), t('Why', '原因'), t('When', '时间')], [3]],
+  cases: [[t('Purchase', '订单'), t('Buyer / creator', '买家 / 创作者'), t('Status', '状态'), t('Updated', '更新时间'), ''], [4]],
   refunds: [[t('Game', '游戏'), t('Buyer', '买家'), t('Price', '价格'), t('Played', '已游玩'), t('Asked', '申请时间'), t('Status', '状态'), t('Books', '账目'), ''], [2]],
   sales: [[t('Game', '游戏'), t('Buyer', '买家'), t('Creator', '创作者'), t('Price', '价格'), t('Platform', '平台'), t('Creator', '创作者'), t('Status', '状态'), t('When', '时间'), ''], [3, 4, 5]],
   pay: [[t('User', '用户'), t('Amount', '金额'), t('Source', '来源'), t('When', '时间')], [1]],
@@ -558,7 +560,57 @@ const REVIEW: Record<string, () => string> = {
   manual: () => t('Automatic refunds are off', '自动退款已关闭'),
   refund_failed: () => t('Stripe did not refund it: try again', 'Stripe 未能退款：请重试'),
   admin: () => t('Refunded by an admin', '由管理员退款'),
+  creator: () => t('Refunded by the creator', '由创作者退款'),
 };
+
+/** Purchase help cases (src/purchase-help.ts): a buyer and a creator who could not agree asked the platform to step in.
+ *  The admin reads the conversation, writes to both, refunds the purchase or closes the case. ?case=<id> opens one. */
+function MoneyCases({ bump }: { bump: () => void }) {
+  const [page, setPage] = useState(1);
+  const [all, setAll] = useState(false);
+  const [openId, setOpenId] = useState<string | null>(() => query().get('case'));
+  const [cur, setCur] = useState<CaseData | null>(null);
+  const { data, error, loading, reload } = useData<any>(`/admin/money/cases?page=${page}&per_page=${ADMIN_PAGE_SIZE}${all ? '&all=1' : ''}`);
+  useEffect(() => {
+    if (!openId) { setCur(null); return; }
+    let live = true;
+    api<{ case: CaseData }>(`/admin/cases/${encodeURIComponent(openId)}`).then((r) => live && setCur(r.case), () => live && setOpenId(null));
+    return () => { live = false; };
+  }, [openId]);
+  return (
+    <section className="ap-sec">
+      <header>
+        <h2>{t('Purchase help', '购买纠纷')}</h2>
+        <Help label={t('About purchase help', '关于购买纠纷')} text={t('Buyers write to the creator about a purchase first. When they cannot agree, the buyer asks the platform to step in and the case waits here. Refund takes the money from the creator\'s Stripe balance whatever the refund policy says, and gives back the platform fee.', '买家会先就购买问题联系创作者。双方无法达成一致时，买家可以请平台介入，事项会显示在这里。退款会从创作者的 Stripe 余额中扣款，不受退款政策限制，并退回平台抽成。')} />
+        <span className="hc-spacer" />
+        {data?.waiting > 0 && <Badge tone="warn">{t('{n} waiting', '{n} 条待处理', { n: data.waiting })}</Badge>}
+        <Segmented label={t('Which cases', '显示哪些事项')} value={all ? 'all' : 'platform'} onChange={(v) => { setAll(v === 'all'); setPage(1); }} options={[['platform', t('Sent to the platform', '已提交平台')], ['all', t('All conversations', '全部对话')]]} />
+      </header>
+      {error && !data ? <Fail error={error} retry={reload} />
+        : loading && !data ? <TableSk h={HEADS.cases} />
+        : data?.cases?.length ? (
+          <>
+            <Table>
+              <thead><tr>{HEADS.cases[0].map((h, i) => <th key={i}>{h}</th>)}</tr></thead>
+              <tbody>{data.cases.map((x: any) => <tr key={x.id}>
+                <td><b>{x.title}</b><div className="hc-small hc-mute">{x.item === 'skill' ? t('Build skill', '构建技能') : t('Game', '游戏')} · {topicLabel(x.topic)}</div></td>
+                <td className="hc-small">{x.buyer || '—'}<div className="hc-mute">{x.creator || '—'}</div></td>
+                <td><CaseStatusBadge c={x} /></td>
+                <td className="hc-small hc-mute">{dateTime(x.escalated_at || x.updated_at)}</td>
+                <td className="n"><Button size="sm" onClick={() => setOpenId(x.id)}>{t('Open', '打开')}</Button></td>
+              </tr>)}</tbody>
+            </Table>
+            <ListPager flush page={page} total={data.total} perPage={data.per_page || ADMIN_PAGE_SIZE} onPage={setPage} />
+          </>
+        ) : <div className="ap-panel"><p className="hc-mute">{t('No cases.', '暂无事项。')}</p></div>}
+      {openId && cur && (
+        <Modal wide title={cur.purchase?.title || t('Case', '事项')} onClose={() => { setOpenId(null); void reload(); }}>
+          <CaseThread c={cur} viewer="admin" onChange={(x) => { setCur(x); void reload(); if (x.resolution === 'refunded') bump(); }} />
+        </Modal>
+      )}
+    </section>
+  );
+}
 
 function MoneyRefunds({ stamp, bump }: { stamp: number; bump: () => void }) {
   const [page, setPage] = useState(1);
@@ -592,7 +644,7 @@ function MoneyRefunds({ stamp, bump }: { stamp: number; bump: () => void }) {
                 <td className="n">{usd(r.price_cents)}</td>
                 <td className="hc-small">{t('{n} min', '{n} 分钟', { n: Math.floor((r.played_seconds || 0) / 60) })} · {t('bought {when}', '购买于 {when}', { when: dateTime(r.bought_at) })}</td>
                 <td className="hc-small">{dateTime(r.created_at)}</td>
-                <td><StatusBadge status={r.status} />{r.review_reason && REVIEW[r.review_reason] && <div className="hc-small">{REVIEW[r.review_reason]()}</div>}{r.decided_by && !(r.review_reason === 'admin' && r.decided_by.startsWith('admin:')) && <div className="hc-small">{r.decided_by === 'auto' ? t('automatic', '自动') : r.decided_by.startsWith('admin:') ? t('by an admin', '由管理员') : t('from Stripe', '来自 Stripe')}</div>}{r.decision_note && <div className="hc-small">{r.decision_note}</div>}</td>
+                <td><StatusBadge status={r.status} />{r.review_reason && REVIEW[r.review_reason] && <div className="hc-small">{REVIEW[r.review_reason]()}</div>}{r.decided_by && !(r.review_reason === 'admin' && r.decided_by.startsWith('admin:')) && !(r.review_reason === 'creator' && r.decided_by.startsWith('creator:')) && <div className="hc-small">{r.decided_by === 'auto' ? t('automatic', '自动') : r.decided_by.startsWith('admin:') ? t('by an admin', '由管理员') : r.decided_by.startsWith('creator:') ? t('by the creator', '由创作者') : t('from Stripe', '来自 Stripe')}</div>}{r.decision_note && <div className="hc-small">{r.decision_note}</div>}</td>
                 <td className="hc-small">{r.status === 'refunded' && r.creator_net_cents != null ? <>
                   {t('Creator −{amount}', '创作者 −{amount}', { amount: usd(r.creator_net_cents) })} · {t('Platform fee −{amount}', '平台抽成 −{amount}', { amount: usd(r.platform_fee_cents || 0) })}
                   {r.stripe_refund_status && r.stripe_refund_status !== 'succeeded' && <div style={r.stripe_refund_status === 'failed' ? { color: 'var(--bad)' } : undefined}>{r.stripe_refund_status === 'failed' ? t('Stripe refund failed: {why}. Follow up in the Stripe Dashboard.', 'Stripe 退款失败：{why}。请在 Stripe 后台跟进。', { why: r.failure_reason || '—' }) : t('Stripe refund {status}: waiting for the creator\'s balance', 'Stripe 退款状态 {status}：等待创作者余额', { status: r.stripe_refund_status })}</div>}
@@ -669,6 +721,7 @@ function Money() {
   const doGrant = () => act('grant', async () => { await api('/admin/grant-game', { body: grant }); setGrant({ email: '', slug: '' }); bump(); }, t('Access granted.', '已授予访问权限。'));
   return (
     <div className="ap-flow">
+      <MoneyCases bump={bump} />
       <MoneyRefunds stamp={stamp} bump={bump} />
       <MoneySales stamp={stamp} bump={bump} />
       <div className="ap-split even">
