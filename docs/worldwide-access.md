@@ -48,7 +48,7 @@ it at all. Suggested:
 - **Sanctions.** HearthCade is operated by a US company. Stripe refuses payments from and payouts to sanctioned regions
   (such as Cuba, Iran, North Korea, Syria and occupied parts of Ukraine), and US export and sanctions rules can restrict
   providing paid services there. The site does not block these regions; whether it must is a legal question.
-- **Selling accounts.** Creators can sell from the 41 countries listed on the Sales page (`src/seller-countries.js`):
+- **Selling accounts.** Creators can sell from the 40 countries listed on the Sales page (`src/seller-countries.js`):
   each sells on their own Stripe account, so the money settles and is paid out in their own country. More countries
   depend on where Stripe offers Express accounts to a US platform, not on code.
 - **Payment methods.** Checkout uses the payment methods enabled in the Stripe Dashboard. Turning on Alipay and WeChat
