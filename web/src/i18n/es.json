@@ -5567,5 +5567,6 @@
   "Your selling account was set up in the other Stripe mode (test or live), so it cannot be used now. Choose Change country to set up a new one.": "Tu cuenta de ventas se configuró en el otro modo de Stripe (prueba o real), así que no se puede usar ahora. Elige Cambiar país para configurar una nueva.",
   "Take this game back from {buyer}? Nothing was paid, so nothing is refunded.": "¿Retirar este juego a {buyer}? No hubo pago, así que no se reembolsa nada.",
   "Taken back.": "Retirado.",
-  "When a buyer disputes a payment with their bank, the dispute and Stripe’s dispute fee are handled on the creator’s Stripe account. If the creator loses the dispute, {op} gives back its fee for that sale.": "Cuando un comprador disputa un pago con su banco, la disputa y la comisión por disputa de Stripe se gestionan en la cuenta de Stripe del creador. Si el creador pierde la disputa, {op} devuelve su comisión por esa venta."
+  "When a buyer disputes a payment with their bank, the dispute and Stripe’s dispute fee are handled on the creator’s Stripe account. If the creator loses the dispute, {op} gives back its fee for that sale.": "Cuando un comprador disputa un pago con su banco, la disputa y la comisión por disputa de Stripe se gestionan en la cuenta de Stripe del creador. Si el creador pierde la disputa, {op} devuelve su comisión por esa venta.",
+  "Duplicate, refunded": "Duplicado, reembolsado"
 }
