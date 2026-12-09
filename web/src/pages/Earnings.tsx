@@ -120,11 +120,9 @@ export const EarningsSkeleton = () => (
     <div className="ap-stats">
       {[t('Game sales', '游戏销量'), t('Skill sales', '技能销量'), t('Buyers paid', '买家支付'), t('To you', '归你所得')].map((l, i) => <Stat key={i} label={l} value={<SkT w={72} />} sub={<SkT w={100} />} />)}
     </div>
-    <div className="hc-col" style={{ gap: 16 }}>
-      <OrdersCard stamp={0} pending />
-      <ByGameCard stamp={0} pending />
-      <BySkillCard stamp={0} pending />
-    </div>
+    <OrdersCard stamp={0} pending />
+    <ByGameCard stamp={0} pending />
+    <BySkillCard stamp={0} pending />
   </Skeleton>
 );
 
@@ -226,11 +224,9 @@ export function Earnings() {
         <Stat label={t('To you', '归你所得')} value={usd((g.net || 0) + (k.net || 0))} sub={beforeStripe()} />
       </div>
 
-      <div className="hc-col" style={{ gap: 16 }}>
-        <OrdersCard stamp={stamp} />
-        <ByGameCard stamp={stamp} />
-        <BySkillCard stamp={stamp} />
-      </div>
+      <OrdersCard stamp={stamp} />
+      <ByGameCard stamp={stamp} />
+      <BySkillCard stamp={stamp} />
       {gate.dialog}
     </div>
   );
