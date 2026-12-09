@@ -5588,5 +5588,6 @@
   "Stripe is still checking your details. Come back to this page in a few minutes.": "Stripe 仍在核驗你的資訊，請幾分鐘後再回到此頁面查看。",
   "Your selling account was set up in the other Stripe mode (test or live), so it cannot be used now. Choose Change country to set up a new one.": "你的收款商戶帳戶是在另一個 Stripe 模式（測試或正式）下開通的，目前無法使用。請點「更改國家/地區」重新開通。",
   "Take this game back from {buyer}? Nothing was paid, so nothing is refunded.": "確定收回 {buyer} 的這款遊戲嗎？對方沒有付款，所以不會退款。",
-  "Taken back.": "已收回。"
+  "Taken back.": "已收回。",
+  "When a buyer disputes a payment with their bank, the dispute and Stripe’s dispute fee are handled on the creator’s Stripe account. If the creator loses the dispute, {op} gives back its fee for that sale.": "當買家向銀行對付款提出爭議時，爭議及 Stripe 的爭議費用在創作者的 Stripe 帳戶中處理。如果創作者敗訴，{op} 會退還該筆銷售的平台費用。"
 }
