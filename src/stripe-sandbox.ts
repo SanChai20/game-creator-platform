@@ -32,17 +32,31 @@ export function eventMatchesKey(env: Pick<Env, 'STRIPE_SECRET_KEY'>, event: { li
   return event.livemode === (m === 'live');
 }
 
-/** True when Stripe does not know the account under the current key (404), false when it does; anything else throws. */
+/**
+ * True when the account is not one of this key's (a sandbox account looked up with the live key), false when it is;
+ * anything else throws. Stripe answers an account from the other mode (or none at all) with "Permission denied" (403), the same answer a
+ * key without Connect access would get, so that answer counts as "not this mode's" only after the key has read its own
+ * connected accounts (once per lookup function): a broken key throws instead of making every account look missing.
+ */
 export type AccountLookup = (id: string) => Promise<boolean>;
-export const stripeAccountMissing = (env: Env): AccountLookup => async (id) => {
-  let r: Response;
-  try {
-    r = await fetch(`${env.STRIPE_API_BASE}/v2/core/accounts/${encodeURIComponent(id)}`, { headers: { authorization: `Bearer ${env.STRIPE_SECRET_KEY}`, 'stripe-version': STRIPE_API_VERSION } });
-  } catch (e) { throw new AppError(502, `Stripe could not be reached: ${(e as Error).message}`, 'stripe_unknown'); }
-  if (r.status === 404) return true;
-  if (r.ok) return false;
-  const j = await r.json<any>().catch(() => ({}));
-  throw new AppError(502, `Stripe: ${j?.error?.message || `HTTP ${r.status}`} (looking up selling account ${id})`, 'stripe_unknown');
+export const stripeAccountMissing = (env: Env): AccountLookup => {
+  const get = async (path: string) => {
+    try {
+      return await fetch(`${env.STRIPE_API_BASE}${path}`, { headers: { authorization: `Bearer ${env.STRIPE_SECRET_KEY}`, 'stripe-version': STRIPE_API_VERSION } });
+    } catch (e) { throw new AppError(502, `Stripe could not be reached: ${(e as Error).message}`, 'stripe_unknown'); }
+  };
+  let keyWorks: Promise<boolean> | null = null;
+  return async (id) => {
+    const r = await get(`/v2/core/accounts/${encodeURIComponent(id)}`);
+    if (r.status === 404) return true;
+    if (r.ok) return false;
+    const j = await r.json<any>().catch(() => ({}));
+    if (r.status === 401 || r.status === 403) {
+      keyWorks ||= get('/v2/core/accounts?limit=1').then((x) => x.ok);
+      if (await keyWorks) return true;
+    }
+    throw new AppError(502, `Stripe: ${j?.error?.message || `HTTP ${r.status}`} (looking up selling account ${id})`, 'stripe_unknown');
+  };
 };
 
 const TEST_REF = "provider = 'stripe' AND provider_ref LIKE 'cs\\_test\\_%' ESCAPE '\\'";

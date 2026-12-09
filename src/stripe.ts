@@ -70,6 +70,10 @@ export async function stripeV2<T = any>(env: Env, method: 'GET' | 'POST', path: 
     });
   } catch (e) { throw new AppError(502, `Stripe could not be reached: ${(e as Error).message}`, 'stripe_unknown'); }
   const j = await r.json<any>().catch(() => ({}));
+  // A creator's account from the other mode (a test account under the live key, or the reverse) answers "Permission
+  // denied": say what it means instead of Stripe's text
+  if (r.status === 403 && /\/core\/account/.test(path) && /permission to access account/i.test(String(j?.error?.message || '')))
+    throw new AppError(409, 'Your selling account was set up in the other Stripe mode (test or live), so it cannot be used now. Choose Change country to set up a new one.', 'seller_other_mode');
   if (!r.ok) throw new AppError(502, `Stripe: ${j?.error?.message || `HTTP ${r.status}`}`, r.status >= 500 || r.status === 409 || r.status === 429 ? 'stripe_unknown' : 'stripe_error');
   return j as T;
 }
