@@ -5,19 +5,23 @@ import type { Env } from './env';
 import { stripe, stripeV2 } from './stripe';
 import { keyMode } from './stripe-sandbox';
 
-type Probe = { name: string; ok: boolean; error?: string };
+type Probe = { name: string; ok: boolean; used_by?: 'site' | 'check'; error?: string };
 
-const errText = (e: unknown) => String((e as Error)?.message || e).replace(/(sk|rk|whsec)_[A-Za-z0-9_]+/g, '$1_…').slice(0, 300);
+const errText = (e: unknown) => String((e as Error)?.message || e).replace(/\b(sk|rk|whsec)_\S*/g, '$1_…').replace(/ You can edit permissions at \S+/, '').slice(0, 300);
 
-async function probe(name: string, run: () => Promise<unknown>): Promise<Probe> {
-  try { await run(); return { name, ok: true }; } catch (e) { return { name, ok: false, error: errText(e) }; }
+async function probe(name: string, run: () => Promise<unknown>, used_by?: 'site' | 'check'): Promise<Probe> {
+  try { await run(); return { name, used_by, ok: true }; } catch (e) { return { name, used_by, ok: false, error: errText(e) }; }
 }
 
-/** The read calls the site makes, each tried once with limit 1. Writes are not tried: they would change something. */
-const READS: [string, string][] = [
-  ['checkout_sessions', '/checkout/sessions'], ['payment_intents', '/payment_intents'], ['charges', '/charges'],
-  ['refunds', '/refunds'], ['disputes', '/disputes'], ['application_fees', '/application_fees'], ['events', '/events'],
-  ['webhook_endpoints', '/webhook_endpoints'], ['products', '/products'], ['prices', '/prices'], ['balance', '/balance'],
+/**
+ * The reads the site itself makes, each tried once with limit 1 (on the platform; the site makes them on creators'
+ * accounts too). Writes are not tried, as they would change something: the site's writes are Checkout Sessions, Refunds,
+ * Application Fee refunds, v2 Accounts and Account Links. `events` and `webhook_endpoints` are only for this check (Events
+ * read, Webhook read): without them the webhook sections below stay empty, and the site still works.
+ */
+const READS: [string, string, 'site' | 'check'][] = [
+  ['checkout_sessions', '/checkout/sessions', 'site'], ['charges', '/charges', 'site'],
+  ['events', '/events', 'check'], ['webhook_endpoints', '/webhook_endpoints', 'check'],
 ];
 
 export async function stripeHealth(env: Env) {
@@ -29,8 +33,8 @@ export async function stripeHealth(env: Env) {
   const sellers = (await env.DB.prepare("SELECT DISTINCT stripe_account AS a FROM purchases WHERE stripe_account IS NOT NULL UNION SELECT DISTINCT stripe_account FROM skill_purchases WHERE stripe_account IS NOT NULL").all<{ a: string }>().catch(() => ({ results: [] as { a: string }[] }))).results.map((r) => r.a).filter(Boolean).slice(0, 5);
 
   const [reads, v2accounts, endpoints, destinations, events] = await Promise.all([
-    Promise.all(READS.map(([n, p]) => probe(n, () => stripe(env, 'GET', p, { limit: 1 })))),
-    probe('v2_core_accounts', () => stripeV2(env, 'GET', '/core/accounts', { limit: 1 })),
+    Promise.all(READS.map(([n, p, u]) => probe(n, () => stripe(env, 'GET', p, { limit: 1 }), u))),
+    probe('v2_core_accounts', () => stripeV2(env, 'GET', '/core/accounts', { limit: 1 }), 'site'),
     stripe<any>(env, 'GET', '/webhook_endpoints', { limit: 20 }).then((r) => r.data.map((w: any) => ({ id: w.id, url: w.url, status: w.status, api_version: w.api_version, events: w.enabled_events }))).catch((e) => ({ error: errText(e) })),
     stripeV2<any>(env, 'GET', '/core/event_destinations', { limit: 20 }).then((r) => (r.data || []).map((d: any) => ({ id: d.id, name: d.name, status: d.status, type: d.type, events_from: d.events_from, payload: d.event_payload, url: d.webhook_endpoint?.url, events: d.enabled_events }))).catch((e) => ({ error: errText(e) })),
     Promise.all([
