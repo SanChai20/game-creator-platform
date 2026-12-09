@@ -5562,5 +5562,8 @@
   "By month": "月別の内訳",
   "By year": "年別の内訳",
   "Export CSV": "CSV をエクスポート",
-  "Export all orders (CSV)": "全注文をエクスポート (CSV)"
+  "Export all orders (CSV)": "全注文をエクスポート (CSV)",
+  "Stripe is checking your details. This page updates as soon as you can sell.": "Stripe があなたの情報を確認しています。販売できるようになるとこのページが自動で更新されます。",
+  "Stripe is still checking your details. Come back to this page in a few minutes.": "Stripe はまだ情報を確認中です。数分後にこのページをもう一度ご確認ください。",
+  "Your selling account was set up in the other Stripe mode (test or live), so it cannot be used now. Choose Change country to set up a new one.": "販売アカウントは Stripe の別のモード（テストまたは本番）で設定されたため、現在は使用できません。「国/地域を変更」を選んで新しく設定してください。"
 }

@@ -146,10 +146,21 @@ export function Earnings() {
     navigate('/console/earnings', true);
     if (seller === 'retry') { act('acct', () => openSetup()); return; }
     if (dash) { act('dash', openDashboard); return; }
-    api<{ ready: boolean; requirements_due: boolean }>('/billing/seller-account/refresh', { method: 'POST' }).then(async (r) => {
-      toast(r.ready ? t('Your selling account is ready. Players can buy your games now.', '收款商户账户已就绪，玩家现在可以购买你的游戏了。') : t('Stripe still needs a few details before you can sell.', 'Stripe 还需要一些信息，之后才能开始销售。'), !r.ready);
+    // Stripe often takes a few seconds to turn on payments after the last step: while nothing is asked of the creator, the
+    // page checks again for up to a minute instead of saying details are missing.
+    let stop = false;
+    const check = (tries: number): Promise<void> => api<{ ready: boolean; requirements_due: boolean }>('/billing/seller-account/refresh', { method: 'POST' }).then(async (r) => {
+      if (stop) return;
+      if (!r.ready && !r.requirements_due && tries > 0) {
+        if (tries === 12) toast(t('Stripe is checking your details. This page updates as soon as you can sell.', 'Stripe 正在核验你的信息，可以开始销售时此页面会自动更新。'));
+        await new Promise((ok) => setTimeout(ok, 5000));
+        return check(tries - 1);
+      }
+      toast(r.ready ? t('Your selling account is ready. Players can buy your games now.', '收款商户账户已就绪，玩家现在可以购买你的游戏了。') : r.requirements_due ? t('Stripe still needs a few details before you can sell.', 'Stripe 还需要一些信息，之后才能开始销售。') : t('Stripe is still checking your details. Come back to this page in a few minutes.', 'Stripe 仍在核验你的信息，请几分钟后再回到此页面查看。'), !r.ready && r.requirements_due);
       await refresh(); await reload(); setStamp((n) => n + 1);
     }, (e) => toast((e as Error).message, true));
+    void check(12);
+    return () => { stop = true; };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (error && !data) return <div className="ap-page"><Fail error={error} retry={reload} /></div>;
