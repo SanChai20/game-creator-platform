@@ -5,11 +5,12 @@
 //   BR  a platform outside Brazil cannot collect application fees from Brazilian accounts (docs.stripe.com/connect/direct-charges, Collect fees)
 //   IN  Stripe India is invite only, and Indian accounts cannot sell abroad through a foreign platform
 //   AE, TH  Stripe does not let platforms self-serve Express accounts there (support has to enable it)
+//   MY  not offered for Express onboarding to this platform (Settings, Connect, Onboarding options, Countries)
 // Each country here must also be turned on for onboarding in the Stripe Dashboard (Settings, Connect, Onboarding options,
 // Countries), or Stripe refuses to create the account.
 export const SELLER_COUNTRIES = [
   ['US', 'United States'], ['GB', 'United Kingdom'], ['CA', 'Canada'], ['AU', 'Australia'], ['NZ', 'New Zealand'],
-  ['HK', 'Hong Kong'], ['JP', 'Japan'], ['SG', 'Singapore'], ['MY', 'Malaysia'], ['MX', 'Mexico'],
+  ['HK', 'Hong Kong'], ['JP', 'Japan'], ['SG', 'Singapore'], ['MX', 'Mexico'],
   ['CH', 'Switzerland'], ['GI', 'Gibraltar'],
   ['AT', 'Austria'], ['BE', 'Belgium'], ['BG', 'Bulgaria'], ['HR', 'Croatia'], ['CY', 'Cyprus'], ['CZ', 'Czechia'],
   ['DK', 'Denmark'], ['EE', 'Estonia'], ['FI', 'Finland'], ['FR', 'France'], ['DE', 'Germany'], ['GR', 'Greece'],

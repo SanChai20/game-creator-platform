@@ -12,7 +12,7 @@ in the creator's Stripe balance, and Stripe pays it out to their bank on their o
 ## The selling account
 
 - **Accounts v2**, created by `POST /api/billing/seller-account` with the country the creator picks
-  (`src/seller-countries.js`, 41 countries; each one must also be on for onboarding in the Dashboard):
+  (`src/seller-countries.js`, 40 countries; each one must also be on for onboarding in the Dashboard):
   - `dashboard: 'express'`: the creator signs in to the Stripe Express Dashboard (balance, payouts, payments, refunds,
     disputes, tax forms), opened from Sales with an `account_dashboard` Account Link.
   - `defaults.responsibilities`: `fees_collector: 'stripe'`, `losses_collector: 'stripe'`. Stripe charges its fees to the
