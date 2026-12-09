@@ -5611,5 +5611,6 @@
   "Free trials need a confirmed email. We will email you a code when you start.": "免費試玩需要先確認郵箱，開始時我們會給你發送驗證碼。",
   "Confirm your email to start the free trial.": "確認郵箱後即可開始免費試玩。",
   "Payouts are catching up with the payment processor. Your earnings are safe and go out with the next daily payout.": "提領正在等待支付處理方結算。你的收益是安全的，會隨下一次每日撥款發出。",
-  "Least kept in the Stripe available balance after a creator transfer, for Stripe fees billed before sales settle (a transfer that would go below it waits for the next daily payout)": "創作者轉帳後 Stripe 可用餘額至少保留的金額，用於在銷售款結算前 Stripe 扣收的費用（會低於此金額的轉帳等到下一次每日撥款）"
+  "Least kept in the Stripe available balance after a creator transfer, for Stripe fees billed before sales settle (a transfer that would go below it waits for the next daily payout)": "創作者轉帳後 Stripe 可用餘額至少保留的金額，用於在銷售款結算前 Stripe 扣收的費用（會低於此金額的轉帳等到下一次每日撥款）",
+  "{n}/{max} projects": "{n}/{max} 款專案"
 }

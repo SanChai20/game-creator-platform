@@ -5590,5 +5590,6 @@
   "Free trials need a confirmed email. We will email you a code when you start.": "無料体験にはメールアドレスの確認が必要です。開始時にコードをメールでお送りします。",
   "Confirm your email to start the free trial.": "無料体験を始めるにはメールアドレスを確認してください。",
   "Payouts are catching up with the payment processor. Your earnings are safe and go out with the next daily payout.": "決済代行会社の入金処理を待っています。収益は安全に保管され、次回の毎日の支払いで送金されます。",
-  "Least kept in the Stripe available balance after a creator transfer, for Stripe fees billed before sales settle (a transfer that would go below it waits for the next daily payout)": "クリエイターへの送金後に Stripe の利用可能残高に最低限残す金額。売上の入金前に Stripe が差し引く手数料のため（これを下回る送金は次回の毎日の支払いまで待ちます）"
+  "Least kept in the Stripe available balance after a creator transfer, for Stripe fees billed before sales settle (a transfer that would go below it waits for the next daily payout)": "クリエイターへの送金後に Stripe の利用可能残高に最低限残す金額。売上の入金前に Stripe が差し引く手数料のため（これを下回る送金は次回の毎日の支払いまで待ちます）",
+  "{n}/{max} projects": "{n}/{max} 件のプロジェクト"
 }

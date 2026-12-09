@@ -284,7 +284,9 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
   const [resolvedActive, setResolvedActive] = useState<ProjectItem | null>(null);
   const projMenu = useDropdown(loc);
   const userMenu = useDropdown(loc);
-  const assistantOn = useApp()?.config?.settings?.assistant_enabled !== false;   // the shell is also drawn before the app has its state
+  const app = useApp();
+  const assistantOn = app?.config?.settings?.assistant_enabled !== false;   // the shell is also drawn before the app has its state
+  const projectLimit = Number(app?.config?.settings?.projects_per_user) || 0;
   const licensed = !pending && !!user?.creator;
   const showProjects = site === 'creator' && licensed && !!user?.makes_games;
   const openPal = useCallback(() => setPalOpen(true), []);
@@ -298,22 +300,32 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
     return () => removeEventListener('keydown', onKey);
   }, [sideOpen]);
 
+  const projLoadedRef = useRef(false);
+  useEffect(() => { projLoadedRef.current = false; }, [showProjects, user?.id]);
+  useEffect(() => {
+    const refresh = () => setProjTry((n) => n + 1);
+    window.addEventListener('hc:projects-changed', refresh);
+    return () => window.removeEventListener('hc:projects-changed', refresh);
+  }, []);
+
   // Fetch recent creator projects and true total count for the sidebar switcher and command palette
+  const onConsole = path === '/console';
   useEffect(() => {
     if (!showProjects) { setProjects([]); setProjectTotal(0); return; }
     let alive = true;
-    setProjState('loading');
+    if (!projLoadedRef.current) setProjState('loading');
     api<{ projects: ProjectItem[]; total?: number }>('/console/projects?per_page=12')
       .then((r) => {
         if (!alive) return;
+        projLoadedRef.current = true;
         const list = r.projects || [];
         setProjects(list);
         setProjectTotal(typeof r.total === 'number' ? r.total : list.length);
         setProjState('ok');
       })
-      .catch(() => { if (alive) setProjState('failed'); });
+      .catch(() => { if (alive && !projLoadedRef.current) setProjState('failed'); });
     return () => { alive = false; };
-  }, [showProjects, user?.id, projTry]);
+  }, [showProjects, user?.id, projTry, onConsole]);
 
   const activeProjectId = path.match(/^\/console\/(?:p|projects)\/([^/]+)/)?.[1] || null;
   const activeInRecent = projects.find((p) => p.id === activeProjectId) || null;
@@ -430,11 +442,15 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
                 {switcherProject?.cover && <img src={switcherProject.cover} alt="" loading="lazy" />}
               </span>
               {projState === 'loading' && !switcherProject ? (
-                <span><b><SkT w={110} /></b><small><SkT w={64} /></small></span>
+                <span><b><SkT w={110} /></b><small><SkT w={76} /></small></span>
               ) : (
                 <span title={switcherProject?.title}>
                   <b>{switcherProject ? switcherProject.title : (activeProjectId ? t('Project', '项目') : t('All projects', '全部项目'))}</b>
-                  <small>{projState === 'failed' ? t('Could not load. Press to retry', '加载失败，点按重试') : projectTotal ? count(projectTotal, 'project', 'projects', '款项目') : t('No projects yet', '暂无项目')}</small>
+                  <small>{projState === 'failed'
+                    ? t('Could not load. Press to retry', '加载失败，点按重试')
+                    : projectTotal
+                      ? (projectLimit ? t('{n}/{max} projects', '{n}/{max} 款项目', { n: projectTotal, max: projectLimit }) : count(projectTotal, 'project', 'projects', '款项目'))
+                      : t('No projects yet', '暂无项目')}</small>
                 </span>
               )}
               <Icon kind="chev" />

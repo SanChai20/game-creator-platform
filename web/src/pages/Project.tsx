@@ -4,7 +4,7 @@ import { usePlayClock } from '../play-clock';
 import { ago, api, bytes, needsIsolation, dateTime, Fail, genreName, navigate, num, playTime, series, Stars, t, usd, useAct, useApp, useData, count } from '../lib';
 import { withPlayLang, type Orientation, type StageCtl } from '../player';
 import { Badge, Bars, Button, Card, ChartBlock, CheckRow, EmptyState, Fold, Help, Icon, Input, KEY_COLORS, KeyValue, Label, ListPager, Modal, Notice, Stat, StatusBadge, Switch, Table, keyColorFor, setChosenKeyColor, setStoredProjectKeyColor } from '../ui';
-import { Sk, Skeleton, SkBars, SkBtn, SkLines, SkRows, SkT, SkTable, SkText } from '../ui/skeleton';
+import { Sk, Skeleton, SkBars, SkBtn, SkLines, SkT, SkTable, SkText } from '../ui/skeleton';
 import { eventDetail, eventKind, stageText } from '../event-text';
 import { ask } from '../ask';
 import { Stage } from './Game';
@@ -21,7 +21,7 @@ import { PlaytestCard } from '../playtest-ui';
 import { CouponsCard } from '../coupon-ui';
 import { BundlesCard } from '../bundle-ui';
 import { PublishElsewhereCard } from '../export-ui';
-import { CoverUpload, CoverUploadSkeleton } from '../cover-ui';
+import { CoverUpload } from '../cover-ui';
 import { UploadBuildCard } from '../upload-build';
 import { PlayerFeaturesCard } from '../player-features-ui';
 import { processingNote } from '../license-terms';
@@ -368,6 +368,20 @@ const SkVersion = ({ open }: { open?: boolean }) => (
   </div>
 );
 
+const SkActivityRows = ({ n = 3 }: { n?: number }) => (
+  <div className="ap-list">
+    {Array.from({ length: n }, (_, i) => (
+      <div key={i}>
+        <span className="ap-act-item">
+          <Sk kind="tag" className="sk-badge" w={68} />
+          <small><SkLines lines={2} w="90%" last="55%" /></small>
+        </span>
+        <span className="r hc-small"><SkT w={44} /></span>
+      </div>
+    ))}
+  </div>
+);
+
 export const ProjectSkeleton = ({ id, section = 'overview' }: { id: string; section?: 'overview' | 'selling' | 'community' }) => (
   <Skeleton className="ap-flow">
     <div className="ap-head">
@@ -426,11 +440,26 @@ export const ProjectSkeleton = ({ id, section = 'overview' }: { id: string; sect
                 <ChartBlock label={t('Minutes played per day', '每日游玩分钟数')} value={<SkT w={50} />}><SkBars /></ChartBlock>
               </div>
             </section>
+            <FeedbackQueueSkeleton />
+            <div className="hc-fold surface">
+              <div className="hc-fold-head" style={{ cursor: 'default' }}>
+                <span className="hc-fold-t">{t('Look', '外观')}</span>
+                <span className="hc-fold-s">{t('Cover and theme colour', '封面和主题色')}</span>
+                <span className="hc-fold-chev" aria-hidden="true" />
+              </div>
+            </div>
           </div>
           <aside className="hc-col" style={{ gap: 16 }}>
-            <FeedbackQueueSkeleton />
+            <section className="ap-panel"><header><h3>{t('In the store', '在商店中')}</h3></header><SkText lines={2} /></section>
+            <section className="ap-panel"><header><h3>{t('Store page metadata', '商店页面元数据')}</h3></header><SkText lines={2} /></section>
             <section className="ap-panel"><header><h3>{t('Upload build', '上传构建')}</h3></header><SkText lines={2} /><SkBtn w={135} /></section>
-            <section className="ap-panel"><header><h3>{t('Cover', '封面')}</h3></header><CoverUploadSkeleton /></section>
+            <div className="hc-fold surface">
+              <div className="hc-fold-head" style={{ cursor: 'default' }}>
+                <span className="hc-fold-t">{t('Project settings', '项目设置')}</span>
+                <span className="hc-fold-chev" aria-hidden="true" />
+              </div>
+            </div>
+            <section className="ap-panel"><header><h3>{t('Activity', '动态')}</h3></header><SkActivityRows n={3} /></section>
           </aside>
         </div>
       </div>
@@ -478,7 +507,7 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
       typedLabel: t('Type its address ({slug}) to confirm', '请输入它的地址（{slug}）确认', { slug: p.slug }),
     });
     if (!ok) return;
-    void act('del', async () => { await api(`/console/projects/${id}/delete`, { method: 'POST', body: { confirm: p.slug } }); navigate('/console', true); }, t('Project deleted.', '项目已删除。'));
+    void act('del', async () => { await api(`/console/projects/${id}/delete`, { method: 'POST', body: { confirm: p.slug } }); window.dispatchEvent(new Event('hc:projects-changed')); navigate('/console', true); }, t('Project deleted.', '项目已删除。'));
   };
   const online = () => act('on', async () => { await api(`/console/projects/${id}/online`, { method: 'POST' }); await reload(); }, t('Going back online. This takes a moment.', '正在重新上线，请稍候。'));
   const savePrice = () => act('price', async () => {
@@ -588,6 +617,8 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
                 </div>
               </section>
 
+              {s.feedback_enabled !== false && <FeedbackQueue projectId={id} stamp={fbStamp} />}
+
               <Fold className="surface" title={t('Look', '外观')} summary={t('Cover and theme colour', '封面和主题色')} open={!p.cover && p.status !== 'removed'}>
                 <div className="ap-split even ap-look">
                   {p.status !== 'removed' && (
@@ -604,7 +635,6 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
             </div>
 
             <aside className="hc-col" style={{ gap: 16 }}>
-              {s.feedback_enabled !== false && <FeedbackQueue projectId={id} stamp={fbStamp} />}
               {data.store && <StoreStanding st={data.store} live={data.project.status === 'live'} />}
               {data.metadata && <StoreMetadata m={data.metadata} />}
               {p.status !== 'removed' && (
@@ -613,7 +643,7 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
                   <UploadBuildCard id={id} onDeployed={() => void reload()} />
                 </section>
               )}
-              <Fold className="surface" title={t('Project settings', '项目设置')} summary={t('Address, storage, project id, delete', '地址、存储空间、项目 ID、删除')}>
+              <Fold className="surface" title={t('Project settings', '项目设置')}>
               <section className="ap-panel">
                 <header><h3>{t('Details', '详情')}</h3></header>
                 <KeyValue items={[
@@ -789,17 +819,20 @@ function ProjectActivityCard({ id, initial, total }: { id: string; initial: any[
     <section className="ap-panel">
       <header><h3>{t('Activity', '动态')}</h3></header>
       <div>
-        {loading ? <Skeleton><SkRows n={rows.length || 3} thumb={false} /></Skeleton> : rows.length ? (
+        {loading ? <Skeleton><SkActivityRows n={rows.length || 3} /></Skeleton> : rows.length ? (
           <div className="ap-list">
-            {rows.map((e: any, i: number) => (
-              <div key={`${page}-${i}`}>
-                <span>
-                  <Badge dot={false}>{eventKind(e.kind)}</Badge>
-                  <small style={{ marginTop: 4 }}>{e.version ? `v${e.version} ` : ''}{eventDetail(e.detail)}</small>
-                </span>
-                <span className="r hc-small">{ago(e.created_at)}</span>
-              </div>
-            ))}
+            {rows.map((e: any, i: number) => {
+              const detail = `${e.version ? `v${e.version} ` : ''}${eventDetail(e.detail)}`.trim();
+              return (
+                <div key={`${page}-${i}`}>
+                  <span className="ap-act-item">
+                    <Badge dot={false}>{eventKind(e.kind)}</Badge>
+                    {detail && <small>{detail}</small>}
+                  </span>
+                  <span className="r hc-small">{ago(e.created_at)}</span>
+                </div>
+              );
+            })}
           </div>
         ) : <span className="hc-mute">{t('Nothing yet.', '暂无动态。')}</span>}
       </div>

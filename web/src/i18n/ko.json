@@ -5590,5 +5590,6 @@
   "Free trials need a confirmed email. We will email you a code when you start.": "무료 체험을 하려면 이메일 확인이 필요합니다. 시작할 때 코드를 이메일로 보내 드립니다.",
   "Confirm your email to start the free trial.": "무료 체험을 시작하려면 이메일을 확인하세요.",
   "Payouts are catching up with the payment processor. Your earnings are safe and go out with the next daily payout.": "결제 대행사의 정산을 기다리고 있습니다. 수익은 안전하며 다음 일일 지급 때 보내집니다.",
-  "Least kept in the Stripe available balance after a creator transfer, for Stripe fees billed before sales settle (a transfer that would go below it waits for the next daily payout)": "크리에이터 송금 후 Stripe 사용 가능 잔액에 최소한 남겨 둘 금액. 판매 대금이 정산되기 전에 Stripe가 부과하는 수수료용입니다(이보다 낮아지는 송금은 다음 일일 지급까지 기다립니다)"
+  "Least kept in the Stripe available balance after a creator transfer, for Stripe fees billed before sales settle (a transfer that would go below it waits for the next daily payout)": "크리에이터 송금 후 Stripe 사용 가능 잔액에 최소한 남겨 둘 금액. 판매 대금이 정산되기 전에 Stripe가 부과하는 수수료용입니다(이보다 낮아지는 송금은 다음 일일 지급까지 기다립니다)",
+  "{n}/{max} projects": "프로젝트 {n}/{max}개"
 }

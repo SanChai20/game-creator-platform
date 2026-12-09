@@ -238,6 +238,8 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 .ap-list .r svg { width: 18px; height: 18px; transform: rotate(-90deg); color: var(--text-3); }
 .ap-list a:hover b { color: var(--accent-text); }
 .ap-creator-shell .ap-list > * > :not(.ap-ic):not(.r) { min-width: 0; overflow-wrap: anywhere; }
+.ap-act-item { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; flex: 1 1 auto; min-width: 0; }
+.ap-act-item small { display: block; width: 100%; line-height: 1.45; }
 
 /* Earnings tables share the standard row heights. The title or note column takes the room that is left and wraps (two
    lines at most, then an ellipsis); headings, dates, kinds and figures stay on one line so a table never scrolls. */
