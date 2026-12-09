@@ -235,6 +235,7 @@ export const ERRORS = {
   "payouts.already_have_withdrawal_progress": "You already have a withdrawal in progress.",
   "payouts.nothing_to_withdraw_yet": "There is nothing to withdraw yet.",
   "payouts.balance_changed_try_again": "Your balance changed. Try again.",
+  "payouts.catching_up_payment_processor": "Payouts are catching up with the payment processor. Your earnings are safe and go out with the next daily payout.",
   "playtests.give_playtest_title_such": "Give the playtest a title, such as \"Level 2 balance\".",
   "playtests.ask_most_questions": "Ask at most {questions} questions.",
   "playtests.seats_must_1": "seats must be 1 to {seats_max}.",

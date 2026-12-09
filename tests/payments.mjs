@@ -129,7 +129,10 @@ test('daily automatic payouts send each ready creator their available balance on
   db.prepare("INSERT INTO ledger (user_id, kind, amount_cents, ref, available_at, created_at) VALUES ('u_other', 'sale', 9000, 'x', 0, 0)").run();
   db.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('withdraw_min_cents', '500', 0)").run();
   const calls = [], real = globalThis.fetch;
-  globalThis.fetch = async (url, init) => { calls.push({ url: String(url), body: String(init.body), key: init.headers['idempotency-key'], version: init.headers['stripe-version'] }); return new Response(JSON.stringify({ id: 'tr_1' })); };
+  globalThis.fetch = async (url, init) => {
+    if (new URL(url).pathname === '/v1/balance') return Response.json({ available: [{ amount: 100000, currency: 'usd' }], pending: [] });
+    calls.push({ url: String(url), body: String(init.body), key: init.headers['idempotency-key'], version: init.headers['stripe-version'] }); return new Response(JSON.stringify({ id: 'tr_1' }));
+  };
   try {
     await autoPayouts(env);
     await autoPayouts(env);   // nothing left the second time

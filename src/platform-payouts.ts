@@ -22,9 +22,19 @@ export async function owedToCreators(env: Env): Promise<number> {
 
 export interface PlatformPayoutPlan { available: number; owed: number; reserve: number; amount: number }
 
-/** How much of the available USD balance is the platform's own to pay out now. */
-export function planPayout(available: number, owed: number, reserve: number): PlatformPayoutPlan {
-  return { available, owed, reserve, amount: Math.max(0, available - owed - reserve) };
+/** How much of the available USD balance is the platform's own to pay out now. A negative pending balance (refunds
+ *  bigger than the sales still settling) is taken off too: it lands on the available balance when it settles, and a
+ *  balance already paid out down to the reserve would go below it. */
+export function planPayout(available: number, owed: number, reserve: number, pending = 0): PlatformPayoutPlan {
+  return { available, owed, reserve, amount: Math.max(0, available + Math.min(0, pending) - owed - reserve) };
+}
+
+/** What a creator transfer may take from the Stripe balance and still leave the floor behind. Stripe bills some fees
+ *  (Radar, dispute fees, monthly Connect fees) against the *available* balance even while every sale is still pending,
+ *  so a transfer that empties it turns the balance negative with the next fee (2026-12-08: a $0.18 Radar fee on a new
+ *  account with only pending sales). A negative pending balance counts as already spent. */
+export function transferRoom(available: number, pending: number, floor: number): number {
+  return available + Math.min(0, pending) - Math.max(0, floor);
 }
 
 /** Payouts Stripe made on its own schedule lately: any means the account's payout schedule is not Manual. Stripe accepts
@@ -34,8 +44,8 @@ async function automaticPayoutsSince(env: Env, since: number): Promise<number> {
   return list.data.filter((p) => p.automatic).length;
 }
 
-type Bal = { available: { amount: number; currency: string }[]; pending?: { amount: number; currency: string }[] };
-const usd = (l: { amount: number; currency: string }[] | undefined) => l?.find((b) => b.currency === 'usd')?.amount ?? 0;
+export type Bal = { available: { amount: number; currency: string }[]; pending?: { amount: number; currency: string }[] };
+export const usd = (l: { amount: number; currency: string }[] | undefined) => l?.find((b) => b.currency === 'usd')?.amount ?? 0;
 
 /** Pays out the platform's share, once a day at most (the key is the day). Under $1 waits for the next day. */
 export async function platformPayout(env: Env, day = new Date().toISOString().slice(0, 10)): Promise<PlatformPayoutPlan & { payout?: string }> {
@@ -51,7 +61,8 @@ export async function platformPayout(env: Env, day = new Date().toISOString().sl
   const bal = await stripe<Bal>(env, 'GET', '/balance');
   const owed = Math.max(before, await owedToCreators(env));
   const available = usd(bal.available);
-  const plan = planPayout(available, owed, Math.max(0, s.platform_payout_reserve_cents));
+  // The reserve never drops below the floor creator transfers keep (src/payouts.ts), so a payout cannot undo it.
+  const plan = planPayout(available, owed, Math.max(0, s.platform_payout_reserve_cents, s.stripe_balance_floor_cents), usd(bal.pending));
   // Not even the whole balance (pending sales included) covers what creators are owed: refunds, disputes or Stripe fees
   // the platform absorbed went beyond its reserve. Nothing is paid out, and the admin overview shows it.
   if (available + usd(bal.pending) < owed)

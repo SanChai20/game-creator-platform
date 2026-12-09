@@ -190,5 +190,6 @@
  "Admins need two-factor sign-in or a passkey to make changes": "管理员需开启两步验证或使用通行密钥才能进行更改",
  "The country where your bank account is. Stripe uses it to ask for the right identity and bank details. You can change it until the setup is finished.": "你的银行账户所在的国家/地区。Stripe 会据此要求相应的身份和银行信息。在设置完成前可以更改。",
  "Show the creator assistant on the Creator site to accounts with a valid creator license": "在创作站向持有有效创作者许可的账户显示创作助手",
- "Messages each account can send the creator assistant per day (0: no limit)": "每个账户每天可以向创作助手发送的消息数（0：不限）"
+ "Messages each account can send the creator assistant per day (0: no limit)": "每个账户每天可以向创作助手发送的消息数（0：不限）",
+  "Least kept in the Stripe available balance after a creator transfer, for Stripe fees billed before sales settle (a transfer that would go below it waits for the next daily payout)": "创作者转账后 Stripe 可用余额至少保留的金额，用于在销售款结算前 Stripe 扣收的费用（会低于此金额的转账等到下一次每日打款）"
 }

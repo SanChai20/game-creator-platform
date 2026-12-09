@@ -5,6 +5,7 @@ import { stripe, stripeCode, stripeReady } from './stripe';
 import { now, rid } from './util';
 import { payoutSentMail } from './mail';
 import { availableRow } from './earnings';
+import { transferRoom, usd, type Bal } from './platform-payouts';
 
 /**
  * Takes `amount` off a creator's available balance and, for Stripe, sends the Transfer. Used by the Withdraw button and
@@ -15,6 +16,10 @@ export async function startWithdrawal(env: Env, userId: string, amount: number, 
   // negative amount would write a credit or an empty transfer instead of a withdrawal.
   if (!Number.isInteger(amount) || amount <= 0) throw new AppError(400, 'There is nothing to withdraw yet.', 'bad_request');
   if (await env.DB.prepare("SELECT 1 FROM withdrawals WHERE user_id = ? AND status = 'pending'").bind(userId).first()) throw new AppError(409, 'You already have a withdrawal in progress.', 'pending');
+  // A Stripe transfer waits while it would leave the platform's available balance under the floor: Stripe bills some
+  // fees against the available balance while sales are still pending, and an empty balance would go negative.
+  if (method === 'stripe' && !(await platformCanTransfer(env, amount)))
+    throw new AppError(409, 'Payouts are catching up with the payment processor. Your earnings are safe and go out with the next daily payout.', 'balance_waiting');
   const id = 'wd_' + rid(16), t = now();
   // One statement debits the ledger only if the available balance still covers it, so two requests cannot both succeed.
   // The debit and the withdrawal record are one transaction, so a failure between them cannot take money off the balance
@@ -31,6 +36,13 @@ export async function startWithdrawal(env: Env, userId: string, amount: number, 
   if (method !== 'stripe') return { id, result: 'requested' };
   const acct = await env.DB.prepare('SELECT stripe_account FROM users WHERE id = ?').bind(userId).first<{ stripe_account: string | null }>();
   return { id, result: await sendTransfer(env, { id, user_id: userId, amount_cents: amount, stripe_account: acct!.stripe_account! }) };
+}
+
+/** Whether the platform's Stripe balance can send `amount` now and keep the floor (settings stripe_balance_floor_cents). */
+export async function platformCanTransfer(env: Env, amount: number): Promise<boolean> {
+  const s = await getSettings(env);
+  const bal = await stripe<Bal>(env, 'GET', '/balance');
+  return transferRoom(usd(bal.available), usd(bal.pending), s.stripe_balance_floor_cents) >= amount;
 }
 
 /**

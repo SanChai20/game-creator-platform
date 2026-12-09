@@ -11,8 +11,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
 
 register('./ts-hook.mjs', import.meta.url);
-const { owedToCreators, planPayout, platformPayout } = await import('../src/platform-payouts.ts');
-const { sendTransfer } = await import('../src/payouts.ts');
+const { owedToCreators, planPayout, platformPayout, transferRoom } = await import('../src/platform-payouts.ts');
+const { sendTransfer, startWithdrawal, autoPayouts } = await import('../src/payouts.ts');
 const { getSettings } = await import('../src/settings.ts');
 
 function d1() {
@@ -65,6 +65,40 @@ test('owed: positive creator balances plus Stripe withdrawals still in flight', 
 test('plan: only what is beyond the owed money and the reserve', () => {
   assert.deepEqual(planPayout(10000, 2350, 5000), { available: 10000, owed: 2350, reserve: 5000, amount: 2650 });
   assert.equal(planPayout(3000, 2350, 5000).amount, 0);
+  // refunds bigger than the sales still settling land on the available balance later: kept back now
+  assert.equal(planPayout(10000, 2350, 5000, -400).amount, 2250);
+  assert.equal(planPayout(10000, 2350, 5000, 900).amount, 2650);
+});
+
+test('creator transfers keep the floor for fees Stripe bills before sales settle', () => {
+  assert.equal(transferRoom(1000, 0, 500), 500);
+  assert.equal(transferRoom(1000, -300, 500), 200);   // a negative pending balance is already spent
+  assert.equal(transferRoom(1000, 887, 500), 500);    // pending sales cannot be transferred yet
+  assert.equal(transferRoom(0, 887, 500), -500);      // 2026-12-08: all sales pending, a Radar fee took it to -$0.18
+});
+
+test('a creator transfer that would leave less than the floor waits, and nothing leaves the creator balance', async () => {
+  const DB = await fresh(seed());
+  let calls = fakeStripe(1500);                        // c1 is owed 13.50; 15.00 - 13.50 < the $5 floor
+  await assert.rejects(startWithdrawal(env(DB), 'c1', 1350, 'stripe'), (e) => e.status === 409 && /catching up/.test(e.message));
+  assert.equal(calls.some((c) => c.path === '/v1/transfers'), false);
+  assert.equal(DB.sql.prepare("SELECT SUM(amount_cents) AS b FROM ledger WHERE user_id = 'c1'").get().b, 1350);
+  assert.equal(DB.sql.prepare("SELECT COUNT(*) AS n FROM withdrawals WHERE user_id = 'c1'").get().n, 0);
+  await autoPayouts(env(DB));                          // the daily payout skips it the same way
+  assert.equal(calls.some((c) => c.path === '/v1/transfers'), false);
+
+  calls = fakeStripe(1850);                            // 18.50 - 13.50 = 5.00: goes
+  assert.equal((await startWithdrawal(env(DB), 'c1', 1350, 'stripe')).result, 'paid');
+  assert.match(calls.find((c) => c.path === '/v1/transfers').body, /amount=1350/);
+});
+
+test('the platform payout never goes under the floor, even with a smaller reserve', async () => {
+  const DB = await fresh(seed());
+  DB.sql.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('platform_payout_reserve_cents', '0', 0)").run();
+  await getSettings(env(DB), true);
+  fakeStripe(10000);
+  assert.equal((await platformPayout(env(DB), '2026-12-10')).amount, 10000 - 2350 - 500);
+  await fresh(seed());   // the tests after this one read the default settings
 });
 
 test('pays out the platform share once a day, nothing under $1, off when the setting is off', async () => {
