@@ -72,6 +72,7 @@ const Console = lazyNamed(() => import('./pages/Console'), 'Console');
 const License = lazyNamed(() => import('./pages/License'), 'License');
 const Project = lazyNamed(() => import('./pages/Project'), 'Project');
 const Analytics = lazyNamed(() => import('./pages/Analytics'), 'Analytics');
+const Revenue = lazyNamed(() => import('./pages/Revenue'), 'Revenue');
 const Team = lazyNamed(() => import('./pages/Team'), 'Team');
 const TeamProject = lazyNamed(() => import('./pages/Team'), 'TeamProject');
 const Earnings = lazyNamed(() => import('./pages/Earnings'), 'Earnings');
@@ -373,6 +374,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
       list.push(activeProject?.title || t('Project', '项目'));
       if (path.endsWith('/selling')) list.push(t('Selling', '定价与促销'));
       else if (path.endsWith('/community')) list.push(t('Community', '社区与评价'));
+      else if (path.endsWith('/revenue')) list.push(t('Sales data', '销售数据'));
       else if (path.endsWith('/analytics')) list.push(t('Analytics', '数据统计'));
       else if (path.endsWith('/team')) list.push(t('Team', '协作成员'));
     } else if (path === '/team' || path.startsWith('/team/')) list.push(t('Team projects', '团队项目'));
@@ -777,6 +779,7 @@ function CreatorRoutes({ user }: { user: Me | null }) {
   // one key for a project's tabs: switching tabs keeps its header and data instead of loading the page again
   if ((m = path.match(/^\/console\/p\/([^/]+)\/(selling|community)$/))) return <Project key={m[1]} id={m[1]} section={m[2] as 'selling' | 'community'} />;
   if ((m = path.match(/^\/console\/p\/([^/]+)\/analytics$/))) return <Analytics key={m[1]} id={m[1]} />;
+  if ((m = path.match(/^\/console\/p\/([^/]+)\/revenue$/))) return <Revenue key={m[1]} id={m[1]} />;
   if ((m = path.match(/^\/console\/p\/([^/]+)\/team$/))) return <TeamProject key={m[1]} id={m[1]} inConsole />;
   return <NotFound />;
 }

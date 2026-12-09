@@ -2672,23 +2672,24 @@ api.get('/console/projects/:id/implementation', async (c) => {
 // own Stripe account, shown in their Express Dashboard (balance, payouts to their bank, Stripe's fees, refunds, disputes);
 // these figures are the platform's record of each sale: the price, the platform's cut and what went to the creator before
 // Stripe's processing fee.
+// ?4 (orders) / ?2 (count): a project id to show one game's orders, or NULL for all of the creator's games
 const ORDERS_SQL = `SELECT * FROM (
-    SELECT x.id, 'game' AS item, p.title, p.slug, x.price_cents, x.fee_cents, x.net_cents, x.status, x.created_at, x.refunded_at, (x.gifted_by IS NOT NULL) AS gift, x.duplicate,
+    SELECT x.id, 'game' AS item, p.id AS project_id, p.title, p.slug, x.price_cents, x.fee_cents, x.net_cents, x.status, x.created_at, x.refunded_at, (x.gifted_by IS NOT NULL) AS gift, x.duplicate,
       (SELECT q.stripe_refund_status FROM refund_requests q WHERE q.purchase_id = x.id) AS refund_status
-    FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ?1 AND x.provider = 'stripe' AND x.duplicate = 0
+    FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ?1 AND x.provider = 'stripe' AND x.duplicate = 0 AND (?4 IS NULL OR x.project_id = ?4)
     UNION ALL
-    SELECT x.id, 'skill' AS item, p.title, p.slug, x.price_cents, x.fee_cents, x.net_cents, x.status, x.created_at, x.refunded_at, 0 AS gift, 0 AS duplicate, NULL AS refund_status
-    FROM skill_purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ?1 AND x.provider = 'stripe' AND x.fee_cents + x.net_cents > 0
+    SELECT x.id, 'skill' AS item, p.id AS project_id, p.title, p.slug, x.price_cents, x.fee_cents, x.net_cents, x.status, x.created_at, x.refunded_at, 0 AS gift, 0 AS duplicate, NULL AS refund_status
+    FROM skill_purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ?1 AND x.provider = 'stripe' AND x.fee_cents + x.net_cents > 0 AND (?4 IS NULL OR x.project_id = ?4)
   ) ORDER BY created_at DESC, id DESC LIMIT ?2 OFFSET ?3`;
-const ORDERS_COUNT = `SELECT (SELECT COUNT(*) FROM purchases WHERE owner_id = ?1 AND provider = 'stripe' AND duplicate = 0)
-  + (SELECT COUNT(*) FROM skill_purchases WHERE owner_id = ?1 AND provider = 'stripe' AND fee_cents + net_cents > 0) AS n`;
+const ORDERS_COUNT = `SELECT (SELECT COUNT(*) FROM purchases WHERE owner_id = ?1 AND provider = 'stripe' AND duplicate = 0 AND (?2 IS NULL OR project_id = ?2))
+  + (SELECT COUNT(*) FROM skill_purchases WHERE owner_id = ?1 AND provider = 'stripe' AND fee_cents + net_cents > 0 AND (?2 IS NULL OR project_id = ?2)) AS n`;
 
 api.get('/console/earnings', async (c) => {
   const u = requireUser(c), s = await getSettings(c.env), db = c.env.DB;
   const summaryOnly = c.req.query('summary') === '1';
   const [orders, byGame, gameTotal, skills] = await Promise.all([
-    summaryOnly ? Promise.resolve({ results: [] }) : db.prepare(ORDERS_SQL).bind(u.id, 10, 0).all(),
-    summaryOnly ? Promise.resolve({ results: [] }) : db.prepare("SELECT p.title, p.slug, COUNT(*) AS n, SUM(x.price_cents) AS gross, SUM(x.fee_cents) AS fees, SUM(x.net_cents) AS net FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ? AND x.status = 'paid' GROUP BY x.project_id ORDER BY net DESC LIMIT 10").bind(u.id).all(),
+    summaryOnly ? Promise.resolve({ results: [] }) : db.prepare(ORDERS_SQL).bind(u.id, 10, 0, null).all(),
+    summaryOnly ? Promise.resolve({ results: [] }) : db.prepare("SELECT p.id, p.title, p.slug, COUNT(*) AS n, SUM(x.price_cents) AS gross, SUM(x.fee_cents) AS fees, SUM(x.net_cents) AS net FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ? AND x.status = 'paid' GROUP BY x.project_id ORDER BY net DESC LIMIT 10").bind(u.id).all(),
     db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(price_cents), 0) AS gross, COALESCE(SUM(fee_cents), 0) AS fees, COALESCE(SUM(net_cents), 0) AS net FROM purchases WHERE owner_id = ? AND status = 'paid'").bind(u.id).first(),
     summaryOnly
       ? db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(price_cents), 0) AS gross, COALESCE(SUM(fee_cents), 0) AS fees, COALESCE(SUM(net_cents), 0) AS net FROM skill_purchases WHERE owner_id = ? AND status = 'paid'").bind(u.id).first().then((total) => ({ total, by_game: [] }))
@@ -2707,14 +2708,63 @@ api.get('/console/earnings', async (c) => {
 // Every sale, refund and chargeback of this creator's games and build skills, newest first.
 api.get('/console/earnings/orders', async (c) => {
   const u = requireUser(c), db = c.env.DB, pg = parsePage((k) => c.req.query(k), 10, 100);
-  const [rows, tot] = await Promise.all([db.prepare(ORDERS_SQL).bind(u.id, pg.limit, pg.offset).all(), db.prepare(ORDERS_COUNT).bind(u.id).first<{ n: number }>()]);
+  // ?project=<id>: one game's orders (its sales page); it must be the creator's own
+  const project = c.req.query('project') ? (await ownedProject(c.env, u, String(c.req.query('project')))).id : null;
+  const [rows, tot] = await Promise.all([db.prepare(ORDERS_SQL).bind(u.id, pg.limit, pg.offset, project).all(), db.prepare(ORDERS_COUNT).bind(u.id, project).first<{ n: number }>()]);
   return c.json({ orders: rows.results, ...pageMeta(tot?.n || 0, pg.page, pg.per_page) });
+});
+
+// One game's sales over time (the console's Sales data tab, /console/p/:id/revenue): its game sales (gifts included) and its
+// build skill sales, by the creator's local day, month or year. by: day (with days 7, 30, 90 or 365), month (the last 12)
+// or year (every year since the first sale). tz is the browser's getTimezoneOffset() in minutes (UTC-8 is 480). Sales
+// refunded or disputed since are left out, like every other sales total on the Sales page.
+api.get('/console/projects/:id/revenue', async (c) => {
+  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id')), db = c.env.DB;
+  const by = (['day', 'month', 'year'] as const).find((x) => x === c.req.query('by')) || 'day';
+  const days = [7, 30, 90, 365].includes(Number(c.req.query('days'))) ? Number(c.req.query('days')) : 30;
+  const tz = Math.max(-840, Math.min(840, Math.round(Number(c.req.query('tz')) || 0)));
+  const shift = tz * 60000, local = new Date(now() - shift), today = local.toISOString().slice(0, 10);
+  const Y = local.getUTCFullYear(), M = local.getUTCMonth();
+  const first = by === 'year' ? await db.prepare(`SELECT MIN(created_at) AS t FROM (SELECT created_at FROM purchases WHERE owner_id = ?1 AND project_id = ?2 AND status = 'paid' UNION ALL SELECT created_at FROM skill_purchases WHERE owner_id = ?1 AND project_id = ?2 AND status = 'paid')`).bind(u.id, p.id).first<{ t: number | null }>() : null;
+  const firstYear = first?.t ? new Date(first.t - shift).getUTCFullYear() : Y;
+  // the periods shown, oldest first, and the local midnight the first one starts at (as a UTC time)
+  const periods: string[] = by === 'day'
+    ? Array.from({ length: days }, (_, i) => new Date(Date.parse(today + 'T00:00:00Z') - (days - 1 - i) * 86400000).toISOString().slice(0, 10))
+    : by === 'month'
+      ? Array.from({ length: 12 }, (_, i) => new Date(Date.UTC(Y, M - 11 + i, 1)).toISOString().slice(0, 7))
+      : Array.from({ length: Math.min(10, Y - firstYear + 1) }, (_, i) => String(Y - Math.min(10, Y - firstYear + 1) + 1 + i));
+  const from = Date.parse(by === 'day' ? periods[0] + 'T00:00:00Z' : by === 'month' ? periods[0] + '-01T00:00:00Z' : periods[0] + '-01-01T00:00:00Z') + shift;
+  const KEY = `strftime('${by === 'day' ? '%Y-%m-%d' : by === 'month' ? '%Y-%m' : '%Y'}', (created_at - ?3) / 1000, 'unixepoch')`;
+  const totals = (table: string) => db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(price_cents), 0) AS gross, COALESCE(SUM(fee_cents), 0) AS fees, COALESCE(SUM(net_cents), 0) AS net,
+      (SELECT COUNT(*) FROM ${table} WHERE owner_id = ?1 AND project_id = ?2 AND provider = 'stripe' AND status != 'paid'${table === 'purchases' ? ' AND duplicate = 0' : ' AND fee_cents + net_cents > 0'}) AS refunded
+    FROM ${table} WHERE owner_id = ?1 AND project_id = ?2 AND status = 'paid'`).bind(u.id, p.id).first<{ n: number; gross: number; fees: number; net: number; refunded: number }>();
+  const perPeriod = (table: string) => db.prepare(`SELECT ${KEY} AS k, COUNT(*) AS n, SUM(price_cents) AS gross, SUM(fee_cents) AS fees, SUM(net_cents) AS net
+    FROM ${table} WHERE owner_id = ?1 AND project_id = ?2 AND status = 'paid' AND created_at >= ?4 GROUP BY k`).bind(u.id, p.id, shift, from).all<{ k: string; n: number; gross: number; fees: number; net: number }>();
+  const [game, skill, gameRows, skillRows] = await Promise.all([totals('purchases'), totals('skill_purchases'), perPeriod('purchases'), perPeriod('skill_purchases')]);
+  const g = new Map(gameRows.results.map((r) => [r.k, r])), k = new Map(skillRows.results.map((r) => [r.k, r]));
+  const rows = periods.map((period) => {
+    const a = g.get(period), b = k.get(period);
+    return { period, games: a?.n || 0, skills: b?.n || 0, gross: (a?.gross || 0) + (b?.gross || 0), fees: (a?.fees || 0) + (b?.fees || 0), net: (a?.net || 0) + (b?.net || 0) };
+  });
+  return c.json({
+    project: { id: p.id, title: p.title, slug: p.slug, status: p.status, price_cents: p.price_cents, skill_price_cents: p.skill_price_cents || 0, cover: media(c.get('reqOrigin') || c.get('origin'), p.cover_key) },
+    by, days, game, skill, rows,
+  });
+});
+
+// Every order of one game (game sales, gifts and build skill sales, refunded ones too), for the CSV export on its Sales data
+// tab. Times are milliseconds; the browser writes them in the creator's own time zone.
+api.get('/console/projects/:id/revenue/orders', async (c) => {
+  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
+  await rateLimit(c.env, 'revexport:' + u.id, 30, 3600);
+  const rows = await c.env.DB.prepare(ORDERS_SQL).bind(u.id, 20000, 0, p.id).all();
+  return c.json({ orders: rows.results });
 });
 
 api.get('/console/earnings/by-game', async (c) => {
   const u = requireUser(c), db = c.env.DB, pg = parsePage((k) => c.req.query(k), 10, 100);
   const [rows, tot] = await Promise.all([
-    db.prepare("SELECT p.title, p.slug, COUNT(*) AS n, SUM(x.price_cents) AS gross, SUM(x.fee_cents) AS fees, SUM(x.net_cents) AS net FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ? AND x.status = 'paid' GROUP BY x.project_id ORDER BY net DESC, p.title ASC LIMIT ? OFFSET ?")
+    db.prepare("SELECT p.id, p.title, p.slug, COUNT(*) AS n, SUM(x.price_cents) AS gross, SUM(x.fee_cents) AS fees, SUM(x.net_cents) AS net FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ? AND x.status = 'paid' GROUP BY x.project_id ORDER BY net DESC, p.title ASC LIMIT ? OFFSET ?")
       .bind(u.id, pg.limit, pg.offset).all(),
     db.prepare("SELECT COUNT(DISTINCT x.project_id) AS n FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ? AND x.status = 'paid'").bind(u.id).first<{ n: number }>(),
   ]);
@@ -2724,7 +2774,7 @@ api.get('/console/earnings/by-game', async (c) => {
 api.get('/console/earnings/by-skill', async (c) => {
   const u = requireUser(c), db = c.env.DB, pg = parsePage((k) => c.req.query(k), 10, 100);
   const [rows, tot] = await Promise.all([
-    db.prepare("SELECT p.title, p.slug, p.skill_copies AS copies, COUNT(x.id) AS n, COALESCE(SUM(x.price_cents), 0) AS gross, COALESCE(SUM(x.fee_cents), 0) AS fees, COALESCE(SUM(x.net_cents), 0) AS net FROM projects p LEFT JOIN skill_purchases x ON x.project_id = p.id AND x.status = 'paid' WHERE p.owner_id = ? AND (p.open_implementation = 1 OR x.id IS NOT NULL) GROUP BY p.id ORDER BY net DESC, copies DESC, p.title ASC LIMIT ? OFFSET ?")
+    db.prepare("SELECT p.id, p.title, p.slug, p.skill_copies AS copies, COUNT(x.id) AS n, COALESCE(SUM(x.price_cents), 0) AS gross, COALESCE(SUM(x.fee_cents), 0) AS fees, COALESCE(SUM(x.net_cents), 0) AS net FROM projects p LEFT JOIN skill_purchases x ON x.project_id = p.id AND x.status = 'paid' WHERE p.owner_id = ? AND (p.open_implementation = 1 OR x.id IS NOT NULL) GROUP BY p.id ORDER BY net DESC, copies DESC, p.title ASC LIMIT ? OFFSET ?")
       .bind(u.id, pg.limit, pg.offset).all(),
     db.prepare("SELECT COUNT(DISTINCT p.id) AS n FROM projects p LEFT JOIN skill_purchases x ON x.project_id = p.id AND x.status = 'paid' WHERE p.owner_id = ? AND (p.open_implementation = 1 OR x.id IS NOT NULL)").bind(u.id).first<{ n: number }>(),
   ]);

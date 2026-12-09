@@ -3,7 +3,7 @@
 // nothing to withdraw. The page sets up that account, opens its Stripe Express Dashboard (balance, payouts, refunds,
 // disputes, tax forms), and shows the platform's record of each sale. Quiet software: .ap-head + selling account panel +
 // .ap-stats + orders, with sales by game and by skill on the side.
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { api, dateTime, Fail, Link, navigate, num, query, t, usd, useAct, useApp, useData } from '../lib';
 import { ask } from '../ask';
 import { Badge, Button, Help, KeyValue, ListPager, Notice, Select, Stat, StatusBadge, Table, Ticks } from '../ui';
@@ -20,9 +20,10 @@ function orderStatus(o: any) {
   return <StatusBadge status={o.status} />;
 }
 
-function OrdersCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
+/** Orders, newest first: all of the creator's games, or one game's (project) on its Sales data tab. */
+export function OrdersCard({ stamp, pending, project, actions }: { stamp: number; pending?: boolean; project?: string; actions?: ReactNode }) {
   const [page, setPage] = useState(1);
-  const { data, error, loading, stale, reload } = useData<any>(pending ? null : `/console/earnings/orders?page=${page}&per_page=15`);
+  const { data, error, loading, stale, reload } = useData<any>(pending ? null : `/console/earnings/orders?page=${page}&per_page=15${project ? `&project=${encodeURIComponent(project)}` : ''}`);
   useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
   const head = [t('When', '时间'), t('Item', '商品'), t('Status', '状态'), t('Price', '售价'), t('Platform fee', '平台抽成'), t('To you', '归你所得')];
   return (
@@ -30,6 +31,7 @@ function OrdersCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
       <header>
         <h2>{t('Orders', '订单')}</h2>
         <Help label={t('About orders', '关于订单')} text={t('Every sale of your games, gifts and build skills on this platform. The money is in your Stripe account: your Stripe Dashboard shows each payment with Stripe’s processing fee, and your payouts.', '你的游戏、礼物和构建技能在本平台的每一笔销售。款项在你的 Stripe 账户中：Stripe 控制台会显示每笔付款及 Stripe 收取的手续费，以及你的打款记录。')} />
+        {actions && <><span className="hc-spacer" />{actions}</>}
       </header>
       {error && !data ? <Fail error={error} retry={reload} />
         : pending || (loading && !data) || stale ? <Skeleton><SkTable rows={stale ? data.orders?.length || 3 : 3} head={head} num={[3, 4, 5]} /></Skeleton>
@@ -41,7 +43,7 @@ function OrdersCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
                 <tr key={o.item + o.id}>
                   <td className="hc-mute when">{dateTime(o.created_at)}</td>
                   <td className="note"><span title={o.title}>
-                    <Link className="hc-link" to={o.item === 'skill' ? `/creator-store/${o.slug}` : `/g/${o.slug}`}>{o.title}</Link>
+                    {project ? <span>{o.title}</span> : <Link className="hc-link" to={`/console/p/${o.project_id}/revenue`}>{o.title}</Link>}
                     <span className="hc-mute"> · {o.item === 'skill' ? t('Build skill', '构建技能') : o.gift ? t('Gift', '礼物') : t('Game', '游戏')}</span>
                   </span></td>
                   <td className="what">{orderStatus(o)}</td>
@@ -72,7 +74,7 @@ function ByGameCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
           <>
             <Table>
               <thead><tr>{head.map((h, i) => <th key={i} className={i ? 'n' : undefined}>{h}</th>)}</tr></thead>
-              <tbody>{data.by_game.map((g: any) => <tr key={g.slug}><td><Link className="hc-link clip2" to={`/g/${g.slug}`} title={g.title}>{g.title}</Link></td><td className="n">{g.n}</td><td className="n">{usd(g.gross || 0)}</td><td className="n">{usd(g.fees || 0)}</td><td className="n">{usd(g.net)}</td></tr>)}</tbody>
+              <tbody>{data.by_game.map((g: any) => <tr key={g.slug}><td><Link className="hc-link clip2" to={`/console/p/${g.id}/revenue`} title={g.title}>{g.title}</Link></td><td className="n">{g.n}</td><td className="n">{usd(g.gross || 0)}</td><td className="n">{usd(g.fees || 0)}</td><td className="n">{usd(g.net)}</td></tr>)}</tbody>
             </Table>
             <ListPager flush compact page={page} total={data.total} perPage={data.per_page || 10} onPage={setPage} />
           </>
@@ -99,7 +101,7 @@ function BySkillCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
           <>
             <Table>
               <thead><tr>{head.map((h, i) => <th key={i} className={i ? 'n' : undefined}>{h}</th>)}</tr></thead>
-              <tbody>{data.by_skill.map((g: any) => <tr key={g.slug}><td><Link className="hc-link clip2" to={`/creator-store/${g.slug}`} title={g.title}>{g.title}</Link></td><td className="n">{num(g.copies)}</td><td className="n">{g.n}</td><td className="n">{usd(g.gross || 0)}</td><td className="n">{usd(g.fees || 0)}</td><td className="n">{usd(g.net)}</td></tr>)}</tbody>
+              <tbody>{data.by_skill.map((g: any) => <tr key={g.slug}><td><Link className="hc-link clip2" to={`/console/p/${g.id}/revenue`} title={g.title}>{g.title}</Link></td><td className="n">{num(g.copies)}</td><td className="n">{g.n}</td><td className="n">{usd(g.gross || 0)}</td><td className="n">{usd(g.fees || 0)}</td><td className="n">{usd(g.net)}</td></tr>)}</tbody>
             </Table>
             <ListPager flush compact page={page} total={data.total} perPage={data.per_page || 10} onPage={setPage} />
           </>

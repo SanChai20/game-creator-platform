@@ -12,10 +12,11 @@ const mins = (m: number) => (m >= 120 ? `${num(m / 60)} ${t('h', '小时')}` : `
 const pct = (v: number) => `${v}%`;
 
 /** A game's sub-navigation bar inside Creator workspace (.ap-subnav). */
-export const projectTabs = (id: string, on: 'overview' | 'analytics' | 'selling' | 'community' | 'team') => (
+export const projectTabs = (id: string, on: 'overview' | 'analytics' | 'selling' | 'revenue' | 'community' | 'team') => (
   <nav className="ap-subnav" aria-label={t('Project', '项目')}>
     <Link to={`/console/p/${id}`} aria-current={on === 'overview' ? 'page' : undefined}>{t('Overview', '概览')}</Link>
     <Link to={`/console/p/${id}/selling`} aria-current={on === 'selling' ? 'page' : undefined}>{t('Sales and pricing', '销售与定价')}</Link>
+    <Link to={`/console/p/${id}/revenue`} aria-current={on === 'revenue' ? 'page' : undefined}>{t('Sales data', '销售数据')}</Link>
     <Link to={`/console/p/${id}/community`} aria-current={on === 'community' ? 'page' : undefined}>{t('Players and community', '玩家与社区')}</Link>
     <Link to={`/console/p/${id}/analytics`} aria-current={on === 'analytics' ? 'page' : undefined}>{t('Analytics', '数据分析')}</Link>
     <Link to={`/console/p/${id}/team`} aria-current={on === 'team' ? 'page' : undefined}>{t('Team', '团队')}</Link>
