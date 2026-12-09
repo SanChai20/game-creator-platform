@@ -138,7 +138,7 @@ function MyLicense() {
   const opens: [IconKind, string, string, string][] = [
     ['desk', '/console', t('Creator console', '创作者控制台'), t('Follow your games, previews and players.', '管理你的游戏、预览与玩家。')],
     ['wand', '/console/workbench', t('Workbench', '工作台'), releaseTerms(config.settings)],
-    ['coin', '/console/earnings', t('Sell and withdraw', '出售并提现'), t('Sell games and take out your earnings.', '出售游戏并提取你的收益。')],
+    ['coin', '/console/earnings', t('Sell directly', '直接销售'), t('Sell games and get paid by players through your own Stripe account.', '出售游戏，玩家通过你自己的 Stripe 账户直接向你付款。')],
     ['tag', '/creator-store', t('Creator Store', '创作者商店'), t('Share and sell the skills your agent builds.', '分享和出售你的智能体构建的技能。')],
   ];
 

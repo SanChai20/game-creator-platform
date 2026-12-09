@@ -265,7 +265,7 @@ The game standards are design recommendations and best practice, not platform re
 
 ## Who runs the platform
 
-The platform is developed and operated by **Horylo LLC**, a Wyoming limited liability company ([horylo.com](https://horylo.com)). Horylo LLC is the party to the Terms of Service ({{ORIGIN}}/legal/terms), the data controller under the Privacy Policy ({{ORIGIN}}/legal/privacy), and the seller of every paid game: players buy from Horylo LLC through Stripe Checkout. By publishing, a creator agrees to the Terms with Horylo LLC and gives it a licence to host, verify, show and distribute the game. Legal and privacy questions go to legal@horylo.com. `get_started` returns the same facts under `operator`.
+The platform is developed and operated by **Horylo LLC**, a Wyoming limited liability company ([horylo.com](https://horylo.com)). Horylo LLC is the party to the Terms of Service ({{ORIGIN}}/legal/terms), the data controller under the Privacy Policy ({{ORIGIN}}/legal/privacy), and the seller of creator licenses. Paid games, gifts and build skills are sold by their creators: players pay the creator through Stripe Checkout, on the creator's own Stripe account, and Horylo LLC takes a platform fee. By publishing, a creator agrees to the Terms with Horylo LLC and gives it a licence to host, verify, show and distribute the game. Legal and privacy questions go to legal@horylo.com. `get_started` returns the same facts under `operator`.
 
 When a game's own pages name who made it (a credits screen, an about box), they name the creator. They must not present the game as made or endorsed by Horylo LLC or the platform.
 

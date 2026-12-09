@@ -5,6 +5,7 @@ import { LANGS } from '../i18n/langs';
 import { Badge, Button, EmptyState, Icon, KeyValue, ListPager, Notice, Segmented, Select, Stat, Steps, Ticks, keyStyle } from '../ui';
 import { Skeleton, Sk, SkBtn, SkLines, SkT, SkText } from '../ui/skeleton';
 import { SkillMarkdown } from '../skill-md';
+import { useBuyConsent } from '../buy-consent';
 
 const PER = 24;
 
@@ -161,7 +162,7 @@ export const SkillPageSkeleton = () => (
 
 export function SkillPage({ slug }: { slug: string }) {
   const lang = useLang();
-  const { user, toast } = useApp(), { busy, act } = useAct();
+  const { user, toast } = useApp(), { busy, act } = useAct(), consent = useBuyConsent();
   const countedView = useRef<string | null>(null);
   const countParam = countedView.current === slug ? '&count=0' : '';
   const { data, error, loading, reload } = useData<SkillItem>(`/creator-store/${encodeURIComponent(slug)}?lang=${encodeURIComponent(lang)}${countParam}`);
@@ -195,7 +196,9 @@ export function SkillPage({ slug }: { slug: string }) {
     const url = URL.createObjectURL(new Blob([d.skill_md || ''], { type: 'text/markdown' }));
     const a = document.createElement('a'); a.href = url; a.download = 'SKILL.md'; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); counted();
   };
-  const buy = () => act('buy', async () => { const r = await api<{ url: string }>(`/creator-store/${encodeURIComponent(slug)}/buy`, { method: 'POST' }); location.href = r.url; });
+  // the buyer asks to see the skill right away before Checkout opens (web/src/buy-consent.tsx)
+  const buy = async () => { if (await consent.ask('skill', g.title, usd(s.price_cents))) void act('buy', async () => { const r = await api<{ url: string }>(`/creator-store/${encodeURIComponent(slug)}/buy`, { body: { consent: true } }); location.href = r.url; }); };
+  const forSale = (d.buy as { for_sale?: boolean } | null)?.for_sale !== false;
 
   return (
     <div className="ap-flow ap-skill-detail">
@@ -221,7 +224,7 @@ export function SkillPage({ slug }: { slug: string }) {
           ) : d.buy?.sign_in ? (
             <Button variant="primary" to={loginUrl()}>{t('Sign in to buy', '登录后购买')}</Button>
           ) : (
-            <Button variant="primary" onClick={buy} disabled={busy === 'buy'}>{t('Buy skill', '购买技能')} · {usd(s.price_cents)}</Button>
+            <Button variant="primary" onClick={() => void buy()} disabled={busy === 'buy' || !forSale}>{forSale ? <>{t('Buy skill', '购买技能')} · {usd(s.price_cents)}</> : t('Not for sale right now', '暂不出售')}</Button>
           )}
         </div>
       </div>
@@ -286,6 +289,7 @@ export function SkillPage({ slug }: { slug: string }) {
           </section>
         </aside>
       </div>
+      {consent.dialog}
     </div>
   );
 }

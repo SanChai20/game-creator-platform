@@ -32,7 +32,7 @@ import { listSelectableProjects, resolveAllowedProjects, type McpAuthProps, type
 import { THREE_VERSION } from './generated/runtime-source';
 import { getProject, getVersion } from './projects';
 import { admin } from './routes/admin';
-import { api, autoPayouts, retryTransfers } from './routes/api';
+import { api } from './routes/api';
 import { DEVICE_GRANT, deviceApi, deviceOAuth, type TokenExchange } from './routes/device';
 import { rt } from './routes/rt';
 import { social } from './routes/social';
@@ -71,7 +71,6 @@ import { cleanupStmts as socialCleanupStmts } from './social-rules.js';
 import { recentStmt, refreshCatalog } from './catalog';
 import { giftCleanupStmts } from './gifts';
 import { ensurePicks, oldPicksStmt, runJob } from './rankings';
-import { platformPayout } from './platform-payouts';
 import { engagementStmt, graduate, tuneStmts } from './store-quality';
 import { desktop } from './desktop';
 import { acpApi, acpCleanupStmts, acpMachine, acpRegistry, BRIDGE_FILE, retryAcpRevokes } from './acp';
@@ -558,7 +557,7 @@ app.get('/sitemap.xml', async (c) => {
 async function llmsBody(c: { env: Env; get: { (k: 'origin'): string; (k: 'sites'): SiteOrigins } }) {
   const s = await getSettings(c.env), games = await liveGames(c.env, 200), sites = c.get('sites');
   const stats = await c.env.DB.prepare("SELECT COUNT(*) AS games, COUNT(DISTINCT owner_id) AS creators FROM projects WHERE status = 'live'").first<{ games: number; creators: number }>();
-  return llmsTxt({ brand: s.brand_name || 'HearthCade', origin: sites.play, creatorOrigin: sites.creator, games: stats?.games || 0, creators: stats?.creators || 0, licenseTermCents: s.license_term_cents, licenseTermDays: s.license_term_days, licenseLifetimeCents: s.license_lifetime_cents, feePercent: s.platform_fee_percent, feeOpenPercent: s.platform_fee_open_percent, processingPercent: s.sale_processing_percent, processingFixedCents: s.sale_processing_fixed_cents },
+  return llmsTxt({ brand: s.brand_name || 'HearthCade', origin: sites.play, creatorOrigin: sites.creator, games: stats?.games || 0, creators: stats?.creators || 0, licenseTermCents: s.license_term_cents, licenseTermDays: s.license_term_days, licenseLifetimeCents: s.license_lifetime_cents, feePercent: s.platform_fee_percent, feeOpenPercent: s.platform_fee_open_percent },
     games.filter((g) => !((g.age || 0) >= 18)).slice(0, 100).map((g) => ({ slug: g.slug, title: g.title, tagline: g.tagline, genre: genreOf(g.tags), price_cents: g.price_cents, author: g.author, plays: g.plays })));
 }
 app.get('/llms.txt', async (c) => c.text(await llmsBody(c), 200, PUBLIC_TXT));
@@ -876,7 +875,6 @@ const handler = {
       await runJob(env, 'engagement', async () => { await env.DB.batch([engagementStmt(env.DB)]); await env.DB.batch(tuneStmts(env.DB)); await graduate(env, await getSettings(env)); });
       await env.DB.batch([recentStmt(env.DB)]); await runJob(env, 'picks', () => ensurePicks(env));
     });
-    job('transfers', () => retryTransfers(env));
     // jam entrants hear when voting opens and when the results are out (src/jams.js)
     job('jams', () => jamNotices(env.DB));
     // buyers of games the platform removed get their money back, a few at a time (src/refunds.ts, audit H6)
@@ -890,8 +888,6 @@ const handler = {
     // live games published before the identity index get their keys (a no-op once all have them; src/originality-check.ts)
     job('identity index', () => backfillIdentity(env, 10));
     if (event.cron !== DAILY_CRON) return;
-    // creators are paid first, then only what is left beyond what they are owed goes to the platform's bank (src/platform-payouts.ts)
-    job('payouts', async () => { await autoPayouts(env); await runJob(env, 'platform payout', () => platformPayout(env)); });
     const t = now();
     // Each statement runs on its own: they are independent, and one that runs out of time on a big table must not roll
     // back the others (a single batch is one transaction), or nothing would ever be cleaned up again.
@@ -908,6 +904,8 @@ const handler = {
       env.DB.prepare('DELETE FROM signup_links WHERE expires_at < ?').bind(t),
       env.DB.prepare('DELETE FROM passkey_challenges WHERE expires_at < ?').bind(t),
       env.DB.prepare('DELETE FROM coupon_holds WHERE expires_at < ?').bind(t),
+      // which creator's Stripe account a Checkout Session ran on: only needed until it is paid or expires
+      env.DB.prepare('DELETE FROM checkout_sessions WHERE created_at < ?').bind(t - 30 * 86400000),
       env.DB.prepare("DELETE FROM plays WHERE kind = 'verify' AND started_at < ?").bind(t - 7 * 86400000),
       // preview test bots (src/bots.ts): a fleet removes its bots' sessions when it stops; these catch one that never did
       env.DB.prepare("DELETE FROM plays WHERE kind = 'bot' AND started_at < ?").bind(t - 86400000),

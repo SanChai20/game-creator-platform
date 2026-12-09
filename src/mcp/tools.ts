@@ -4,7 +4,7 @@
 import { unzipSync } from 'fflate';
 import { AppError, bad, forbidden, type Env, type User } from '../env';
 import { isGrantRevoked } from '../grant-links';
-import { balanceOf, freeSkillShared, splitSale, splitSkillSale } from '../earnings';
+import { freeSkillShared, splitSale, splitSkillSale } from '../earnings';
 import { ENGLISH_FIRST, NO_CODE, SKILL_LANGS, setSkillPrice, skillForAgent, skillGate, storeItem, writeSkill } from '../skills';
 import { enqueue, waitForPublishJob } from '../pipeline';
 import {
@@ -33,7 +33,7 @@ import { gameAnalytics, onlineNow } from '../analytics';
 import { DataError, serverStoreOp } from '../player-data.js';
 import { assertGameDataRoom } from '../db-guard';
 import { RULES, currentChecks, explainFrozenMeta, gateError, gateText, gateView, recordGate, releaseGate, storedGate, type GateResult } from '../release-gate';
-import { DISCOVERY, NOT_PROVIDED, openPerks, platformServices, processingFee } from './services';
+import { DISCOVERY, NOT_PROVIDED, openPerks, platformServices, PROCESSING_FEE } from './services';
 import { NEVER_SHARED, findImplementations, implementationCard, setOpenImplementation } from '../implementations';
 import { untrusted } from './untrusted';
 import { THREE_VERSION } from '../generated/runtime-source';
@@ -169,7 +169,6 @@ const sharing = (p: { open_implementation: number; skill_price_cents?: number })
 
 async function account(c: ToolCtx) {
   const s = await getSettings(c.env), u = c.user, scoped = c.allowedProjects !== null;
-  const bal = scoped ? null : await balanceOf(c.env, u.id);
   return {
     name: u.name, creator_license: !!u.creator,
     can_publish: !!u.creator || !s.creator_fee_required,
@@ -178,9 +177,9 @@ async function account(c: ToolCtx) {
     project_access: scoped
       ? { scope: 'selected', project_ids: c.allowedProjects, can_create_projects: false, note: 'This connection is limited to selected projects. Call list_projects to see them.' }
       : { scope: 'all', can_create_projects: true },
-    ...(bal ? { earnings: { available: usd(bal.available), pending: usd(bal.pending), withdraw_minimum: usd(s.withdraw_min_cents) } } : {}),
+    ...(scoped ? {} : { selling_account: u.stripe_account ? (u.stripe_charges_enabled ? 'ready: paid games and skills can be sold' : 'set up but not ready yet: Stripe needs more information; the owner finishes it from the console Sales page') : `not set up: needed before setting a price; the account owner sets it up at ${c.origin}/console/earnings` }),
     build_skills: { free_skill: `a game that shares its build skill for free pays a ${s.platform_fee_open_percent}% cut on its own sales instead of ${s.platform_fee_percent}%`, paid_skill: s.paid_skills_enabled ? `a skill can be sold for ${usd(s.skill_price_min_cents)} to ${usd(s.skill_price_max_cents)}; the platform keeps ${s.skill_fee_percent}% of each skill sale and the game keeps the standard ${s.platform_fee_percent}% cut; skill sales are final, build skills are non-refundable` : 'disabled', store: `${c.origin}/creator-store` },
-    paid_games: s.paid_games_enabled ? { platform_cut_percent: s.platform_fee_percent, platform_cut_percent_with_free_build_skill: s.platform_fee_open_percent, payment_processing_fee: processingFee(s), min_price_cents: s.game_price_min_cents, max_price_cents: s.game_price_max_cents, free_trial: s.trials_enabled ? { max_minutes: s.trial_max_minutes, how: 'update_project trial_minutes' } : 'disabled', sales: s.sales_enabled ? { max_days: s.sale_max_days, min_percent_off: s.sale_min_percent_off, min_sale_price_cents: s.sale_price_min_cents, days_between_sales: s.sale_gap_days, how: 'update_project sale {price_cents, days}; null ends it' } : 'disabled' } : 'disabled',
+    paid_games: s.paid_games_enabled ? { platform_cut_percent: s.platform_fee_percent, platform_cut_percent_with_free_build_skill: s.platform_fee_open_percent, payment_processing_fee: PROCESSING_FEE, min_price_cents: s.game_price_min_cents, max_price_cents: s.game_price_max_cents, free_trial: s.trials_enabled ? { max_minutes: s.trial_max_minutes, how: 'update_project trial_minutes' } : 'disabled', sales: s.sales_enabled ? { max_days: s.sale_max_days, min_percent_off: s.sale_min_percent_off, min_sale_price_cents: s.sale_price_min_cents, days_between_sales: s.sale_gap_days, how: 'update_project sale {price_cents, days}; null ends it' } : 'disabled' } : 'disabled',
     limits: { storage_per_game: mb(s.bundle_max_bytes), storage_per_game_bytes: s.bundle_max_bytes, largest_file: mb(s.file_max_bytes), files_per_game: s.bundle_max_files, more_storage: s.storage_requests_open ? `ask with game_storage, up to ${mb(s.storage_max_bytes)} per game` : 'closed', server_code: s.allow_server_code },
   };
 }
@@ -692,7 +691,7 @@ export const TOOLS: Tool[] = [
       const s = await getSettings(c.env);
       return {
         platform: s.brand_name,
-        operator: { name: OPERATOR.name, entity: `${OPERATOR.jurisdiction} limited liability company`, website: OPERATOR.url, legal_contact: OPERATOR.legalEmail, terms: `${c.origin}/legal/terms`, privacy: `${c.origin}/legal/privacy`, note: `${s.brand_name} is developed and operated by ${OPERATOR.name}. Publishing or selling a game here means the creator agrees to the Terms with ${OPERATOR.name}, which sells paid games to players. When the user asks who runs the platform, who the seller is, or where to send legal or privacy questions, answer from this.` },
+        operator: { name: OPERATOR.name, entity: `${OPERATOR.jurisdiction} limited liability company`, website: OPERATOR.url, legal_contact: OPERATOR.legalEmail, terms: `${c.origin}/legal/terms`, privacy: `${c.origin}/legal/privacy`, note: `${s.brand_name} is developed and operated by ${OPERATOR.name}. Publishing or selling a game here means the creator agrees to the Terms with ${OPERATOR.name}. Paid games, gifts and build skills are sold by their creator: each sale is charged on the creator's own Stripe account (Stripe Connect direct charges) and the platform takes a fee; creator licenses are sold by ${OPERATOR.name}. When the user asks who runs the platform, who the seller is, or where to send legal or privacy questions, answer from this.` },
         web_games_only: WEB_ONLY,
         scope: SCOPE,
         tools: toolMap(),

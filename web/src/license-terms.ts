@@ -22,10 +22,8 @@ export function gameCommission(s: Config['settings']) {
   return note ? [commission, note].join(' · ') : commission;
 }
 
-/** The payment processing fee every sale pays on top of the platform's cut (admin settings sale_processing_percent and
- *  sale_processing_fixed_cents), deducted from the creator's earnings. Empty when there is none. Starts with a space. */
-export function processingNote(s: { sale_processing_percent?: unknown; sale_processing_fixed_cents?: unknown }): string {
-  const pct = Number(s.sale_processing_percent) || 0, fixed = Number(s.sale_processing_fixed_cents) || 0;
-  if (!pct && !fixed) return '';
-  return ' ' + t('Payment processing fees ({pct}% + {fixed} per sale) are deducted from creator earnings.', '每笔销售的支付手续费（{pct}% + {fixed}）从创作者收益中扣除。', { pct, fixed: usd(fixed) });
+/** Who charges the payment processing fee: Stripe, on the creator's own Stripe account (sales are direct charges, so
+ *  the platform takes only its own fee). Starts with a space. */
+export function processingNote(_s?: unknown): string {
+  return ' ' + t('Stripe charges its own processing fee on your Stripe account.', 'Stripe 会在你的 Stripe 账户中收取其支付手续费。');
 }

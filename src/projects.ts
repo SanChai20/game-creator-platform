@@ -2,6 +2,7 @@
 import { guardListing, reindexTitle } from './originality-check';
 import { parse } from 'acorn';
 import { AppError, bad, forbidden, notFound, type Env, type Project, type User, type Version } from './env';
+import { requireSeller } from './earnings';
 import { getSettings } from './settings';
 import { saleOf } from './sales';
 import { assertFits, overBudget } from './storage';
@@ -177,6 +178,8 @@ async function updateProjectMetaOnce(env: Env, p: Project, input: Record<string,
     if (price > 0) {
       if (!s.paid_games_enabled) throw forbidden('Paid games are turned off on this platform. Set price_cents to 0.');
       if (price < s.game_price_min_cents || price > s.game_price_max_cents) throw bad(`A paid game must cost between ${s.game_price_min_cents} and ${s.game_price_max_cents} cents. Use 0 for a free game.`);
+      // players pay the creator directly (Stripe direct charges), so a price needs the creator's selling account
+      if (price !== p.price_cents) await requireSeller(env, p.owner_id);
     }
     if (price !== p.price_cents) {
       // The regular price is the struck-through "was" price of a running sale, so it stays put until the sale ends;

@@ -368,7 +368,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
     }
     const list: ({ to: string; label: ReactNode } | ReactNode)[] = licensed ? [{ to: '/console', label: t('Console', '控制台') }] : [];
     if (path === '/console') list.push(t('Overview', '概览'));
-    else if (path === '/console/earnings') list.push(t('Earnings', '收益'));
+    else if (path === '/console/earnings') list.push(t('Sales', '销售'));
     else if (activeProjectId) {
       list.push(activeProject?.title || t('Project', '项目'));
       if (path.endsWith('/selling')) list.push(t('Selling', '定价与促销'));
@@ -403,7 +403,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
     const creatorTools: PaletteItem[] = licensed ? [
       { id: 'c-con', label: t('Console', '控制台'), meta: t('Page', '页面'), to: '/console', icon: 'home', group: t('Work', '工作') },
       { id: 'c-wb', label: t('Workbench', '工作台'), meta: t('Tool', '工具'), to: '/console/workbench', icon: 'wand', group: t('Work', '工作') },
-      { id: 'c-earn', label: t('Earnings', '收益'), meta: t('Page', '页面'), to: '/console/earnings', icon: 'coin', group: t('Work', '工作') },
+      { id: 'c-earn', label: t('Sales', '销售'), meta: t('Page', '页面'), to: '/console/earnings', icon: 'coin', group: t('Work', '工作') },
       { id: 'c-team', label: t('Team projects', '团队项目'), meta: t('Page', '页面'), to: '/team', icon: 'users', group: t('Work', '工作') },
       { id: 'c-store', label: t('Creator Store', '技能商店'), meta: t('Page', '页面'), to: '/creator-store', icon: 'spark', group: t('Resources', '资源') },
     ] : [];
@@ -485,7 +485,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
                   <Icon kind="home" /><span>{t('Console', '控制台')}</span>
                 </Link>
                 <Link to="/console/earnings" aria-current={path === '/console/earnings' ? 'page' : undefined}>
-                  <Icon kind="coin" /><span>{t('Earnings', '收益')}</span>
+                  <Icon kind="coin" /><span>{t('Sales', '销售')}</span>
                 </Link>
                 <Link to="/team" aria-current={path === '/team' || path.startsWith('/team/') ? 'page' : undefined}>
                   <Icon kind="users" /><span>{t('Team projects', '团队项目')}</span>

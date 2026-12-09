@@ -1,6 +1,6 @@
 // Creator Docs (/docs): 3-column .ap-docs layout (left nav + prose article + right TOC).
 import { useEffect, useState } from 'react';
-import { bytes, price, t, usd, useApp } from '../lib';
+import { bytes, price, t, useApp } from '../lib';
 import { termLength } from './License';
 import { gameCommission, releaseTerms } from '../license-terms';
 import { Badge, Code, Table, Ticks } from '../ui';
@@ -218,7 +218,7 @@ export function Docs() {
                 [t('Display and devices', '显示与设备'), t('Fullscreen inside the frame and on iPhone, orientation lock, touch detection and declared requirements.', '框架内及 iPhone 上的全屏、屏幕方向锁定、触屏检测与声明的兼容性要求。'), 'GCP.fullscreen() · GCP.display · compatibility'],
                 [t('Verification', '验证'), t('A real browser plays every preview, and can run your own play-through and a two-player check.', '真实浏览器会试玩每个预览，并可运行你自己的通关脚本和双人检查。'), 'GCP.test.onPlaythrough · GCP.test.onTwoPlayers'],
                 ...(s.preview_bots_enabled !== false ? [[t('Test bots', '测试机器人'), t('Bot players join your preview over the real network path, as friends you can invite too. Every online game ships a server/bot.js: the platform does the connecting, matchmaking and invites, your game does its own logic.', '机器人玩家通过真实的网络路径加入你的预览，也能作为好友被你邀请。每款联网游戏都要附带 server/bot.js：连接、匹配与邀请由平台负责，游戏自身的逻辑由你的游戏负责。'), 'preview_bots · server/bot.js'] as [string, string, string]] : []),
-                [t('Sales and payouts', '销售与收益'), t('One-time prices, limited-time sales and free trials handled by the platform on Stripe. The game itself never takes payments.', '一次性定价、限时特价与免费试玩由平台通过 Stripe 处理，游戏本身从不收款。'), 'update_project'],
+                [t('Selling', '销售'), t('One-time prices, limited-time sales and free trials, with checkout run by the platform. Players pay you directly on your own Stripe account. The game itself never takes payments.', '一次性定价、限时特价与免费试玩，结账流程由平台运行。玩家通过你自己的 Stripe 账户直接向你付款。游戏本身从不收款。'), 'update_project'],
                 [t('Achievements', '成就'), t('Declare achievements in gcp.json and unlock them from the game, or let a player stat reach a goal. Players see them on the game page with how rare each one is.', '在 gcp.json 中声明成就，由游戏解锁，或在玩家统计达到目标时自动解锁。玩家可在游戏页面看到成就及其稀有度。'), 'GCP.achievements'],
                 [t('Analytics', '数据分析'), t('Players online, sessions, play time, devices, browsers, sales and the errors real players hit.', '在线玩家、游玩次数、时长、设备、浏览器、销量以及真实玩家遇到的错误。'), 'get_stats'],
               ] as [string, string, string][]).map(([title, text, reach]) => (
@@ -246,17 +246,16 @@ export function Docs() {
         </section>
 
         <section id="money" className="hc-col" style={{ gap: 14 }}>
-          <h2>{t('Pricing and payouts', '费用与收益')}</h2>
+          <h2>{t('Pricing and selling', '费用与销售')}</h2>
           <Ticks items={[
             t('The console and Workbench use a one-time license. Choose {term} for {len} or {life} for lifetime access.', '控制台和工作台使用一次性许可。{term} 有效 {len}，{life} 永久有效。', { term: price(s.license_term_cents), len: termLength(s.license_term_days), life: price(s.license_lifetime_cents) }),
             releaseTerms(s),
             ...(s.paid_games_enabled ? [
-              t('Publish free, or set a price.', '可以免费发布，也可以自行定价。'),
+              t('Publish free, or set a price. To sell, set up your selling account under Sales: a Stripe account in your name, so players pay you directly and Stripe pays you out to your bank.', '可以免费发布，也可以自行定价。要出售游戏，请在“销售”页开通收款商户账户：一个以你本人名义开设的 Stripe 账户，玩家直接向你付款，Stripe 会打款到你的银行账户。'),
               gameCommission(s),
               ...(s.sales_enabled ? [t('Run a limited-time sale for up to {days} days, at least {pct}% off. The store shows the regular price struck through.', '可举办最长 {days} 天、至少 {pct}% 折扣的限时特价。商店会显示被划掉的原价。', { days: Number(s.sale_max_days ?? 30), pct: Number(s.sale_min_percent_off ?? 10) })] : []),
-              ...(Number(s.refund_window_hours ?? 24) > 0 ? [t('Buyers can refund a game themselves within {hours} hours if they played it for less than {minutes} minutes. A refund takes back your share of that sale.', '买家在 {hours} 小时内且游玩不足 {minutes} 分钟时，可自行为游戏退款。退款会收回你在该笔销售中的分成。', { hours: Number(s.refund_window_hours ?? 24), minutes: Number(s.refund_max_play_minutes ?? 10) })] : []),
+              ...(Number(s.refund_window_hours ?? 24) > 0 ? [t('Buyers can refund a game themselves within {hours} hours if they played it for less than {minutes} minutes. The refund comes from your Stripe balance, and the platform gives back its fee.', '买家在 {hours} 小时内且游玩不足 {minutes} 分钟时，可自行为游戏退款。退款从你的 Stripe 余额中退出，平台会退回其费用。', { hours: Number(s.refund_window_hours ?? 24), minutes: Number(s.refund_max_play_minutes ?? 10) })] : []),
               ...(s.paid_skills_enabled !== false ? [t('Or sell the build skill: the game keeps the standard cut, and the platform keeps {pct}% of each skill sale. Skill sales are final: build skills are non-refundable.', '也可以出售构建技能：游戏按标准比例分成，平台从每笔技能销售中收取 {pct}%。技能销售为最终交易：构建技能不可退款。', { pct: Number(s.skill_fee_percent ?? 5) })] : []),
-              t('Withdraw once your balance reaches {amount}.', '余额达到 {amount} 即可提现。', { amount: usd(s.withdraw_min_cents) }),
             ] : []),
           ]} />
         </section>

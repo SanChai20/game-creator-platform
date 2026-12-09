@@ -58,11 +58,11 @@ test('deleting an account removes the person and keeps purchases and ratings con
   e.DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, created_at) VALUES ('u3', 'a@x.io', 'Ann', 'h', 0)").run();
 });
 
-test('an account with games, earnings or an admin role cannot be deleted yet', async () => {
+test('an account with games or an admin role cannot be deleted yet; a creator\'s sales money is in their own Stripe account', async () => {
   const e = env();
   assert.match(await deleteBlocker(e, { id: 'u2', role: 'user' }), /2 games on the platform/);
   assert.match(await deleteBlocker(e, { id: 'u1', role: 'admin' }), /admin/);
-  e.DB.sql.prepare("INSERT INTO ledger (user_id, kind, amount_cents, available_at, created_at) VALUES ('u1', 'adjustment', 100, 0, 0)").run();
-  assert.match(await deleteBlocker(e, { id: 'u1', role: 'user' }), /earnings/);
+  e.DB.sql.prepare("UPDATE users SET stripe_account = 'acct_1', stripe_charges_enabled = 1 WHERE id = 'u1'").run();
+  assert.equal(await deleteBlocker(e, { id: 'u1', role: 'user' }), null);
 });
 

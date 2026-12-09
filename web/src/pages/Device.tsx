@@ -181,7 +181,7 @@ export function Device() {
               t('Publish, roll back and take games offline', '发布、回滚与下线游戏'),
               t('Set listing details and prices, and read your game stats', '设置上架信息与价格，查看游戏数据'),
             ]} />
-            <p className="hc-mute hc-small">{t('It cannot withdraw money, change your sign-in settings or see payment details.', '它无法提现、修改登录设置或查看支付信息。')}</p>
+            <p className="hc-mute hc-small">{t('It cannot move money, change your sign-in settings or see payment details.', '它无法转移资金、修改登录设置或查看支付信息。')}</p>
             {err && <Notice tone="bad" role="alert">{err}</Notice>}
             <div className="device-actions">
               <Button type="button" size="lg" disabled={busy} onClick={() => void decide('deny')}>{t('Deny', '拒绝')}</Button>

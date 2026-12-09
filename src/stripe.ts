@@ -1,4 +1,5 @@
-// Minimal Stripe client: Checkout for the one-time creator fee, Connect (Express) for creator payouts.
+// Minimal Stripe client: Checkout for creator licenses (the platform's own sales) and for creators' direct sales on their
+// connected accounts (Connect, Accounts v2 with the Express Dashboard), plus webhook signatures.
 import { AppError, type Env } from './env';
 import { hmacHex, safeEqual } from './util';
 
@@ -7,7 +8,7 @@ export const stripeReady = (env: Env) => !!env.STRIPE_SECRET_KEY;
 // Every request names the API version it was written against, so a change to the account's default version in the
 // Dashboard cannot change response shapes under this code. The webhook endpoint is created with the same version
 // (docs/stripe.md), so event payloads match too. Upgrade both together.
-export const STRIPE_API_VERSION = '2026-10-28.endive';
+export const STRIPE_API_VERSION = '2026-11-18.endive';
 
 function encode(obj: Record<string, unknown>, prefix = '', out: string[] = []): string[] {
   for (const [k, v] of Object.entries(obj)) {
@@ -19,8 +20,16 @@ function encode(obj: Record<string, unknown>, prefix = '', out: string[] = []): 
   return out;
 }
 
-export async function stripe<T = any>(env: Env, method: 'GET' | 'POST', path: string, params?: Record<string, unknown>, idempotencyKey?: string): Promise<T> {
+/** Options of a v1 request: its idempotency key, and the connected account it acts on (a creator's direct sale). */
+export interface StripeOpts { idempotencyKey?: string; account?: string | null }
+const ACCT = /^acct_[A-Za-z0-9]+$/;
+export const isAccountId = (v: unknown): v is string => typeof v === 'string' && ACCT.test(v);
+
+export async function stripe<T = any>(env: Env, method: 'GET' | 'POST', path: string, params?: Record<string, unknown>, opts: StripeOpts | string = {}): Promise<T> {
   if (!env.STRIPE_SECRET_KEY) throw new AppError(503, 'Payments are not configured yet.', 'payments_unavailable');
+  const o: StripeOpts = typeof opts === 'string' ? { idempotencyKey: opts } : opts;
+  if (o.account != null && !isAccountId(o.account)) throw new Error('Bad connected account id.');
+  const idempotencyKey = o.idempotencyKey;
   const qs = params ? encode(params).join('&') : '';
   // 'stripe_error': Stripe answered and refused, so nothing happened. 'stripe_unknown': no answer, a server error or a
   // request still in flight, so it may have gone through; retry with the same idempotency key to learn which.
@@ -28,7 +37,7 @@ export async function stripe<T = any>(env: Env, method: 'GET' | 'POST', path: st
   try {
     r = await fetch(`${env.STRIPE_API_BASE}/v1${path}${method === 'GET' && qs ? '?' + qs : ''}`, {
       method,
-      headers: { authorization: `Bearer ${env.STRIPE_SECRET_KEY}`, 'stripe-version': STRIPE_API_VERSION, 'content-type': 'application/x-www-form-urlencoded', ...(idempotencyKey ? { 'idempotency-key': idempotencyKey } : {}) },
+      headers: { authorization: `Bearer ${env.STRIPE_SECRET_KEY}`, 'stripe-version': STRIPE_API_VERSION, 'content-type': 'application/x-www-form-urlencoded', ...(idempotencyKey ? { 'idempotency-key': idempotencyKey } : {}), ...(o.account ? { 'stripe-account': o.account } : {}) },
       body: method === 'POST' ? qs : undefined,
     });
   } catch (e) { throw new AppError(502, `Stripe could not be reached: ${(e as Error).message}`, 'stripe_unknown'); }
@@ -65,27 +74,37 @@ export async function stripeV2<T = any>(env: Env, method: 'GET' | 'POST', path: 
   return j as T;
 }
 
-/** Whether a creator's Accounts v2 payout account can receive Transfers from the platform. */
-export async function payoutReady(env: Env, account: string): Promise<boolean> {
-  const a = await stripeV2<any>(env, 'GET', `/core/accounts/${encodeURIComponent(account)}`, { include: ['configuration.recipient'] });
-  return a?.configuration?.recipient?.capabilities?.stripe_balance?.stripe_transfers?.status === 'active';
+/** What the platform needs to know about a creator's selling account (Accounts v2, merchant configuration). */
+export interface SellerStatus { ready: boolean; requirements_due: boolean; closed: boolean }
+
+/** Reads a creator's selling account back from Stripe: it can sell once card_payments is active. */
+export async function sellerStatus(env: Env, account: string): Promise<SellerStatus> {
+  const a = await stripeV2<any>(env, 'GET', `/core/accounts/${encodeURIComponent(account)}`, { include: ['configuration.merchant', 'requirements'] });
+  // something the creator must provide now (Stripe's own reviews are not theirs to act on)
+  const due = (a?.requirements?.entries || []).some((e: any) => e?.awaiting_action_from === 'user' && ['currently_due', 'past_due'].includes(String(e?.minimum_deadline?.status || '')));
+  return { ready: a?.configuration?.merchant?.capabilities?.card_payments?.status === 'active' && !a?.closed, requirements_due: due, closed: !!a?.closed };
 }
 
+/** Which endpoint signed a webhook: the platform's own payments, creators' connected accounts, or Accounts v2 changes. */
+export type WebhookSource = 'platform' | 'connect' | 'accounts';
+
 /**
- * Verifies a Stripe webhook signature (t=…,v1=…) and returns the parsed event. Two Stripe endpoints point at
- * /api/stripe/webhook, each with its own signing secret: the payments one (snapshot events) and the creator-accounts one
- * (Accounts v2 thin events). A signature from either secret is accepted.
+ * Verifies a Stripe webhook signature (t=…,v1=…) and returns the parsed event with the endpoint that signed it. Three
+ * Stripe endpoints point at /api/stripe/webhook, each with its own signing secret (docs/stripe.md): the platform's
+ * payments (creator licenses), creators' connected accounts (their direct sales) and creators' Accounts v2 changes (thin
+ * events). The caller only acts on an event the right endpoint signed.
  */
-export async function verifyWebhook(env: Env, payload: string, header: string | null): Promise<any> {
-  const secrets = [env.STRIPE_WEBHOOK_SECRET, env.STRIPE_ACCOUNTS_WEBHOOK_SECRET].filter((x): x is string => !!x);
+export async function verifyWebhook(env: Env, payload: string, header: string | null): Promise<{ event: any; source: WebhookSource }> {
+  const secrets = ([[env.STRIPE_WEBHOOK_SECRET, 'platform'], [env.STRIPE_CONNECT_WEBHOOK_SECRET, 'connect'], [env.STRIPE_ACCOUNTS_WEBHOOK_SECRET, 'accounts']] as [string | undefined, WebhookSource][])
+    .filter((x): x is [string, WebhookSource] => !!x[0]);
   if (!secrets.length) throw new AppError(503, 'Webhook secret is not configured.');
   const parts = Object.fromEntries((header || '').split(',').map((p) => p.split('=') as [string, string]).filter((p) => p.length === 2).map(([k, v]) => [k.trim(), v.trim()]));
   const t = Number(parts.t);
   const sigs = (header || '').split(',').filter((p) => p.trim().startsWith('v1=')).map((p) => p.trim().slice(3));
   if (!t || !sigs.length || Math.abs(Date.now() / 1000 - t) > 300) throw new AppError(400, 'Bad signature timestamp.');
-  for (const secret of secrets) {
+  for (const [secret, source] of secrets) {
     const expect = await hmacHex(secret, `${t}.${payload}`);
-    if (sigs.some((s) => safeEqual(s, expect))) return JSON.parse(payload);
+    if (sigs.some((s) => safeEqual(s, expect))) return { event: JSON.parse(payload), source };
   }
   throw new AppError(400, 'Bad signature.');
 }

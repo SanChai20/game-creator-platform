@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
 
 register('./ts-hook.mjs', import.meta.url);
-const { recordPurchase, balanceOf, owns, refundPurchase, splitSale } = await import('../src/earnings.ts');
+const { recordPurchase, owns, refundPurchase, splitSale } = await import('../src/earnings.ts');
 const { gameRefundState, requestRefund, adminRefund, purchaseHistory } = await import('../src/refunds.ts');
 const { askForGift, cancelGiftRequest, checkGift, declineGift, gameGiftState, giftDelivered, giftOverview, giftableFriends, giftCleanupStmts, GIFT_REQUEST_DAYS } = await import('../src/gifts.ts');
 const { noteFor } = await import('../src/push-core.ts');
@@ -31,8 +31,8 @@ function d1() {
 }
 
 const defaults = Object.fromEntries(Object.entries(SETTING_DEFS).map(([k, d]) => [k, d.v]));
-const S = { ...defaults, earnings_hold_days: 0, new_creator_days: 0 };
-const stubPay = () => { const calls = []; return { calls, async refund(pi, id) { calls.push(pi); return 're_' + id; }, async fee() { return 0; }, async reverseTransfer() {} }; };
+const S = { ...defaults };
+const stubPay = () => { const calls = []; return { calls, async refund(pi, id) { calls.push(pi); return { id: 're_' + id, status: 'succeeded' }; } }; };
 
 function world() {
   const DB = d1();
@@ -120,7 +120,7 @@ test('the asker can cancel; an unfriended request disappears; lapsed requests cl
   assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM gift_requests WHERE status = 'pending'").get().n, 0);
 });
 
-test('a paid gift lands with the recipient, credits the creator like a sale, and both sides are told once', async () => {
+test('a paid gift lands with the recipient, counts for the creator like a sale, and both sides are told once', async () => {
   const env = world();
   await askForGift(env, S, 'u_ana', 'u_ben', game(env));
   await askForGift(env, S, 'u_ana', 'u_dee', game(env));
@@ -135,9 +135,7 @@ test('a paid gift lands with the recipient, credits the creator like a sale, and
   const split = splitSale(1000, S);
   assert.equal(row.fee_cents, split.fee);
   assert.equal(row.net_cents, split.net);
-  assert.equal((await balanceOf(env, 'u_maker')).total, split.net);
   assert.equal(env.DB.sql.prepare("SELECT sales FROM projects WHERE id = 'g1'").get().sales, 1);
-  assert.match(env.DB.sql.prepare('SELECT note FROM ledger WHERE ref = ?').get(row.id).note, /^Gift sale of Star/);
   // requests: the one to Ben is gifted, the one to Dee closed (Ana has the game now)
   const reqs = env.DB.sql.prepare('SELECT to_id, status, purchase_id FROM gift_requests ORDER BY to_id').all();
   assert.deepEqual(reqs.map((r) => [r.to_id, r.status]), [['u_ben', 'gifted'], ['u_dee', 'closed']]);
@@ -148,10 +146,9 @@ test('a paid gift lands with the recipient, credits the creator like a sale, and
   // the webhook and the return page both apply the session: recorded and notified once
   assert.equal(await recordPurchase(env, S, { userId: 'u_ana', projectId: 'g1', ownerId: 'u_maker', title: 'Star', priceCents: 1000, provider: 'stripe', providerRef: 'cs_u_benu_ana', paymentIntent: 'pi_x', giftedBy: 'u_ben' }), false);
   assert.equal(await giftDelivered(env, { purchaseId: row.id, giver: 'u_ben', recipient: 'u_ana', project: game(env) }), false);
-  assert.equal((await balanceOf(env, 'u_maker')).total, split.net);
+  assert.equal(env.DB.sql.prepare("SELECT sales FROM projects WHERE id = 'g1'").get().sales, 1);
   // a second friend's gift paid at the same time cannot make a second paid row (api.ts refunds that payment)
   await assert.rejects(recordPurchase(env, S, { userId: 'u_ana', projectId: 'g1', ownerId: 'u_maker', title: 'Star', priceCents: 1000, provider: 'stripe', providerRef: 'cs_dee', paymentIntent: 'pi_dee', giftedBy: 'u_dee' }), /UNIQUE/);
-  assert.equal((await balanceOf(env, 'u_maker')).total, split.net);
   // the lists
   const ov = await giftOverview(env, 'u_ana');
   assert.deepEqual(ov.received.map((g) => g.friend.name), ['Ben']);
@@ -171,10 +168,10 @@ test('gifts are non-refundable for the recipient, the payer and the admin; a Str
   const h = await purchaseHistory(env, S, 'u_ana', 'https://x.test');
   assert.equal(h.purchases[0].gift, true);
   assert.equal(h.purchases[0].gifted_by.name, 'Ben');
-  // a refund made in the Stripe Dashboard (or a lost chargeback) still takes the game and the creator's credit back
+  // a refund made in the Stripe Dashboard (or a lost chargeback) still takes the game back and the sale off the creator's count
   assert.equal(await refundPurchase(env, { paymentIntent: row.payment_intent }), true);
   assert.equal(await owns(env, 'u_ana', 'g1'), false);
-  assert.equal((await balanceOf(env, 'u_maker')).total, 0);
+  assert.equal(env.DB.sql.prepare("SELECT sales FROM projects WHERE id = 'g1'").get().sales, 0);
 });
 
 test('push notifications for gifts', () => {

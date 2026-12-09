@@ -468,7 +468,7 @@ export const ProjectSkeleton = ({ id, section = 'overview' }: { id: string; sect
 );
 
 export function Project({ id, section = 'overview' }: { id: string; section?: 'overview' | 'selling' | 'community' }) {
-  const { config } = useApp(), { busy, act } = useAct(), s = config.settings;
+  const { config, user } = useApp(), { busy, act } = useAct(), s = config.settings;
   const { data, error, loading, reload } = useData<any>(`/console/projects/${id}`);
   const [pvOpen, setPvOpen] = useState<{ error?: string } | null>(null);
   const [open, setOpen] = useState<number | null>(null), [preview, setPreview] = useState<string | null>(null), [previewSession, setPreviewSession] = useState<string | null>(null), [previewClock, setPreviewClock] = useState<string | null>(null), [previewOrient, setPreviewOrient] = useState<Orientation>('any'), [priceText, setPriceText] = useState<string | null>(null);
@@ -543,6 +543,13 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
       {section === 'selling' ? (
         <div className="hc-col" style={{ gap: 24 }}>
           <p className="hc-mute">{SELLING_NOTE()}</p>
+          {s.paid_games_enabled && !user?.seller_ready && (
+            <Notice tone={p.price_cents > 0 || p.skill_price_cents > 0 ? 'warn' : 'info'} actions={<Button size="sm" variant="primary" to="/console/earnings">{user?.has_seller_account ? t('Finish setup', '完成设置') : t('Set up selling', '开通销售')}</Button>}>
+              {p.price_cents > 0 || p.skill_price_cents > 0
+                ? t('Players cannot buy this game or its skill until your selling account is ready. Players pay you directly through your own Stripe account.', '在你的收款商户账户就绪之前，玩家无法购买这款游戏或其技能。玩家会通过你自己的 Stripe 账户直接向你付款。')
+                : t('To set a price, first set up your selling account under Sales. Players pay you directly through your own Stripe account.', '要设置价格，请先在“销售”页开通收款商户账户。玩家会通过你自己的 Stripe 账户直接向你付款。')}
+            </Notice>
+          )}
           <div className="ap-split even">
             <div className="hc-col" style={{ gap: 20 }}>
               <section className="ap-panel">
@@ -565,7 +572,7 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
                     <Button size="sm" variant="ghost" onClick={() => setPriceText(null)}>{t('Cancel', '取消')}</Button>
                   </div>
                 )}
-                {data.split ? <KeyValue items={[[t('Platform fee', '平台服务费'), usd(data.split.cut ?? data.split.fee)], ...(data.split.processing > 0 ? [[t('Payment processing fee', '支付手续费'), usd(data.split.processing)] as [string, string]] : []), [t('You receive per sale', '每笔销售你获得'), usd(data.split.net), 'good']]} />
+                {data.split ? <KeyValue items={[[t('Platform fee', '平台服务费'), usd(data.split.cut ?? data.split.fee)], [t('You receive per sale, before Stripe’s fee', '每笔销售你获得（未扣 Stripe 手续费）'), usd(data.split.net), 'good']]} />
                   : <p className="hc-small">{s.paid_games_enabled ? t('Free to play. Set a price between {min} and {max} to sell it; the platform keeps {cut}% of each sale.', '目前免费。可在 {min} 至 {max} 之间定价销售，平台从每笔销售中收取 {cut}%。', { min: usd(s.game_price_min_cents), max: usd(s.game_price_max_cents), cut: s.platform_fee_percent }) + processingNote(s) : t('Paid games are turned off on this platform.', '平台暂未开放付费游戏。')}</p>}
               </section>
               {s.paid_games_enabled && data.sale && <SaleCard id={id} regular={reg} sale={data.sale as SaleView} reload={reload} />}

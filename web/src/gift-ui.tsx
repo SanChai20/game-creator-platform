@@ -1,10 +1,11 @@
 // Gifts between friends (src/gifts.ts), on the web. The game page offers "Gift to a friend" (pay for a friend; the game
 // lands in their library) and, on a paid game the player does not own, "Ask a friend to gift it". Both open GiftDialog,
-// which lists the player's friends. A gift goes through Stripe Checkout like any purchase, and is non-refundable: the
-// dialog says so before the player continues, and Checkout asks them to tick it.
+// which lists the player's friends. A gift goes through Stripe Checkout like any purchase, charged on the creator's own
+// Stripe account, and is non-refundable: the dialog says so and the player ticks it before continuing (buy-consent.tsx).
 import { useEffect, useMemo, useState } from 'react';
 import { api, price, t, useAct, useApp } from './lib';
 import { Button, Input, ListPager, Modal, Notice, Textarea, useClientPage } from './ui';
+import { ConsentCheck } from './buy-consent';
 
 interface GiftFriend { id: string; name: string; owned: boolean }
 export interface GameGift { asked: { request: string; friend: { id: string; name: string } }[]; asked_by: { request: string; friend: { id: string; name: string } }[] }
@@ -13,7 +14,8 @@ export const NON_REFUNDABLE = () => t('Gifts are non-refundable. Once you pay, t
 
 /** Opens Stripe Checkout to buy `slug` for friend `to` (answering gift request `request`, when there is one). */
 export async function giveGift(slug: string, to: string, request?: string) {
-  const r = await api<{ url: string }>(`/games/${encodeURIComponent(slug)}/gift`, { body: { to, ...(request ? { request } : {}) } });
+  // consent: the payer ticked the immediate-delivery and non-refundable box first (ConsentCheck)
+  const r = await api<{ url: string }>(`/games/${encodeURIComponent(slug)}/gift`, { body: { to, consent: true, ...(request ? { request } : {}) } });
   location.href = r.url;
 }
 
@@ -21,7 +23,7 @@ export async function giveGift(slug: string, to: string, request?: string) {
 export function GiftDialog({ mode, slug, title, cents, gift, preselect, onClose, onDone }: { mode: 'give' | 'ask'; slug: string; title: string; cents: number; gift: GameGift | null; preselect?: string; onClose: () => void; onDone?: () => unknown }) {
   const { toast } = useApp(), { busy, act } = useAct();
   const [friends, setFriends] = useState<GiftFriend[] | null>(null), [err, setErr] = useState('');
-  const [pick, setPick] = useState(preselect || ''), [note, setNote] = useState(''), [q, setQ] = useState('');
+  const [pick, setPick] = useState(preselect || ''), [note, setNote] = useState(''), [q, setQ] = useState(''), [agreed, setAgreed] = useState(false);
   useEffect(() => { api<{ friends: GiftFriend[] }>(`/games/${encodeURIComponent(slug)}/gift-friends`).then((r) => setFriends(r.friends), (e) => setErr((e as Error).message)); }, [slug]);
   const filtered = useMemo(() => {
     const s = q.trim().toLowerCase();
@@ -68,9 +70,10 @@ export function GiftDialog({ mode, slug, title, cents, gift, preselect, onClose,
           </div>}
         {mode === 'ask' && !!friends?.length && <Textarea rows={2} maxLength={200} placeholder={t('Add a note (optional)', '附言（可选）')} value={note} onChange={(e) => setNote(e.target.value)} />}
         {mode === 'give' && <Notice tone="info" title={t('Non-refundable', '不可退款')}>{NON_REFUNDABLE()}</Notice>}
+        {mode === 'give' && pick && <ConsentCheck kind="gift" giftFor={friends?.find((f) => f.id === pick)?.name} checked={agreed} onChange={setAgreed} />}
         <div className="row wrapx gift-actions">
           <Button onClick={onClose}>{t('Cancel', '取消')}</Button>
-          <Button variant="primary" onClick={go} disabled={!pick || !friends?.find((f) => f.id === pick && usable(f)) || !!busy}>
+          <Button variant="primary" onClick={go} disabled={!pick || !friends?.find((f) => f.id === pick && usable(f)) || !!busy || (mode === 'give' && !agreed)}>
             {mode === 'give' ? t('Continue to payment · {price}', '前往付款 · {price}', { price: price(cents) }) : t('Send request', '发送请求')}
           </Button>
         </div>

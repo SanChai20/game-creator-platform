@@ -1,6 +1,6 @@
 // End-to-end test against a running dev server (npm run dev + scripts/local-verifier.mjs).
 // Walks the whole product: accounts, OAuth, MCP authoring, static checks, deploy, browser verification,
-// publish, play counting, reviews, paid games through a mock Stripe, earnings, withdrawal, rooms.
+// publish, play counting, reviews, paid games through a mock Stripe (direct charges on the creator's selling account), sales, refunds, rooms.
 //   node tests/e2e.mjs            (expects http://127.0.0.1:8787)
 import { GOOD, ALL_TR } from './fixtures/build-skill.mjs';
 import { createServer } from 'node:http';
@@ -30,12 +30,10 @@ const mock = createServer(async (req, res) => {
   }
   if (req.method === 'GET' && url.pathname.startsWith('/v1/checkout/sessions/')) return send(sessions.get(url.pathname.split('/').pop()));
   if (url.pathname === '/v2/core/accounts') return send({ id: 'acct_test1' });
-  if (url.pathname === '/v2/core/accounts/acct_test1') return send({ id: 'acct_test1', configuration: { recipient: { capabilities: { stripe_balance: { stripe_transfers: { status: 'active' } } } } } });
+  if (url.pathname === '/v2/core/accounts/acct_test1') return send({ id: 'acct_test1', configuration: { merchant: { capabilities: { card_payments: { status: 'active' } } } }, requirements: { entries: [] } });
   if (url.pathname === '/v2/core/account_links') return send({ url: 'https://connect.stripe.test/onboard' });
-  if (url.pathname === '/v1/transfers') return send({ id: 'tr_test1', amount: Number(p.amount) });
-  if (url.pathname === '/v1/refunds') return send({ id: 're_test1' });
-  if (/^\/v1\/transfers\/[^/]+\/reversals$/.test(url.pathname)) return send({ id: 'trr_test1', amount: Number(p.amount) });
-  if (url.pathname.startsWith('/v1/payment_intents/')) return send({ id: url.pathname.split('/').pop(), latest_charge: { balance_transaction: { fee: 59 } } });
+  if (url.pathname === '/v1/refunds') return send({ id: 're_test1', status: 'succeeded' });
+  if (url.pathname.startsWith('/v1/payment_intents/')) return send({ id: url.pathname.split('/').pop(), status: 'succeeded' });
   res.writeHead(404); res.end('{}');
 }).listen(8798, '127.0.0.1');
 
@@ -111,7 +109,7 @@ async function main() {
     ADM = client(); await signIn(ADM, process.env.ADMIN_EMAIL || 'admin@example.com').catch(() => assert.fail('an admin from an earlier run exists; start from a clean local database (rm -rf .wrangler/state) or set ADMIN_EMAIL'));
   }
   assert.equal((await B.get('/api/admin/overview')).status, 403);
-  must(await ADM.put('/api/admin/settings', { play_min_seconds: 2, verify_human_min_seconds: 2, earnings_hold_days: 0, refund_window_hours: 0, withdraw_min_cents: 300, new_creator_days: 0, new_shelf: false, projects_per_user: 100 }));
+  must(await ADM.put('/api/admin/settings', { play_min_seconds: 2, verify_human_min_seconds: 2, refund_window_hours: 0, new_shelf: false, projects_per_user: 100 }));
   ok('first admin claimed; non-admin blocked; settings changed');
 
   // OAuth: dynamic registration + PKCE authorization code
@@ -532,7 +530,10 @@ GCP.ready();
   assert.equal((await svc('save', { op: 'set', key: 'acct', value: 1 })).ok, true);   // accounts are not affected
   ok('require login to play: on refuses visitors; off lets guests play free games with their own saves, short sessions, no reviews; back on ends every guest service at once');
 
-  // paid game: purchase required, checkout, webhook, split, refund path
+  // paid game: a price needs a selling account first; then purchase required, checkout, webhook, split, refund path
+  assert.equal((await A.patch(`/api/console/projects/${pid}`, { price_cents: 499 })).json.code, 'seller_setup_required');
+  must(await A.post('/api/billing/seller-account', { country: 'US' }));
+  assert.equal(must(await A.post('/api/billing/seller-account/refresh')).ready, true);
   const priced = await tool('update_project', { project: pid, price_cents: 499 });
   assert.equal(priced.creator_receives_per_sale, '$4.49');
   await tool('update_project', { project: pid, price_cents: 50 }, true);
@@ -574,11 +575,16 @@ GCP.ready();
   assert.equal((await tool('get_stats', { project: pid })).free_trial.players, 1);
   ok('free trial: creator sets it from the console or the agent, a player plays it, each session costs at least 30 s, the time is shared across sessions, saves and scores refused and no new session once it is used');
 
-  const buy = must(await B.post(`/api/games/${slug}/buy`));
+  assert.equal((await B.post(`/api/games/${slug}/buy`)).json.code, 'consent_required');   // the EU/UK waiver is ticked on the site first
+  const buy = must(await B.post(`/api/games/${slug}/buy`, { consent: true }));
   const sid = buy.url.split('/').pop(), session = sessions.get(sid);
   assert.equal(session.amount_total, 499);
-  const payload = JSON.stringify({ type: 'checkout.session.completed', data: { object: session } }), ts = Math.floor(Date.now() / 1000);
-  const sig = createHmac('sha256', 'whsec_local').update(`${ts}.${payload}`).digest('hex');
+  const co = stripeCalls.find((c) => c.path === '/v1/checkout/sessions' && c.p['payment_intent_data[application_fee_amount]']);
+  assert.equal(co.p['payment_intent_data[application_fee_amount]'], '50');
+  // the sale happens on the creator's account, so its event comes from the connected-accounts endpoint and names it
+  const payload = JSON.stringify({ type: 'checkout.session.completed', account: 'acct_test1', data: { object: session } }), ts = Math.floor(Date.now() / 1000);
+  assert.equal((await (await fetch(`${BASE}/api/stripe/webhook`, { method: 'POST', headers: { 'stripe-signature': `t=${ts},v1=${createHmac('sha256', 'whsec_local').update(`${ts}.${payload}`).digest('hex')}` }, body: payload })).json()).ignored, 'endpoint');
+  const sig = createHmac('sha256', 'whsec_connect_local').update(`${ts}.${payload}`).digest('hex');
   assert.equal((await fetch(`${BASE}/api/stripe/webhook`, { method: 'POST', headers: { 'stripe-signature': `t=${ts},v1=deadbeef` }, body: payload })).status, 400);
   assert.equal((await fetch(`${BASE}/api/stripe/webhook`, { method: 'POST', headers: { 'stripe-signature': `t=${ts},v1=${sig}` }, body: payload })).status, 200);
   assert.equal((await fetch(`${BASE}/api/stripe/webhook`, { method: 'POST', headers: { 'stripe-signature': `t=${ts},v1=${sig}` }, body: payload })).status, 200); // replay is harmless
@@ -587,34 +593,18 @@ GCP.ready();
   const bought = must(await B.post(`/api/games/${slug}/play`));
   assert.equal(bought.trial, undefined); assert.equal(must(await B.get(`/api/games/${slug}`)).trial, null);
   assert.equal(must(await A.get(`/api/console/projects/${pid}`)).trial.bought, 1);
-  let earn = must(await A.get('/api/console/earnings'));
-  assert.equal(earn.balance.available, 449); assert.equal(earn.by_game[0].n, 1); assert.equal(earn.by_game[0].fees, 50);
-  ok('paid game: play blocked, checkout for $4.99, signed webhook (bad signature refused, replay harmless), creator credited $4.49, platform keeps $0.50');
+  const earn = must(await A.get('/api/console/earnings'));
+  assert.deepEqual([earn.seller.ready, earn.game_sales.n, earn.game_sales.net, earn.by_game[0].fees], [true, 1, 449, 50]);
+  ok('paid game: selling account first, consent, checkout for $4.99 on the creator\'s account with a $0.50 application fee, connected-account webhook (wrong endpoint or bad signature refused, replay harmless), creator gets $4.49 before Stripe\'s fee');
 
-  // withdrawal through Stripe Connect
-  assert.equal((await A.post('/api/billing/withdraw', { method: 'stripe' })).status, 400); // no payout account yet
-  must(await A.post('/api/billing/payout-account', { country: 'US' }));
-  assert.equal(must(await A.post('/api/billing/payout-account/refresh')).payouts_enabled, true);
-  const wd = must(await A.post('/api/billing/withdraw', { method: 'stripe' }));
-  assert.equal(wd.amount_cents, 449);
-  const tr = stripeCalls.find((c) => c.path === '/v1/transfers');
-  assert.equal(tr.p.amount, '449'); assert.equal(tr.p.destination, 'acct_test1');
-  earn = must(await A.get('/api/console/earnings'));
-  assert.equal(earn.balance.available, 0); assert.equal(earn.withdrawals[0].status, 'paid');
-  assert.equal((await A.post('/api/billing/withdraw', { method: 'stripe' })).status, 400); // nothing left
-  ok('withdrawal: payout account onboarding, transfer of the full available balance, balance back to zero, second attempt refused');
-
-  // refund takes the credit back and revokes access
+  // refund: made on the creator's account, with the application fee given back
   const money = must(await ADM.get('/api/admin/money'));
   must(await ADM.post(`/api/admin/purchases/${money.purchases[0].id}/refund`));
   assert.equal(must(await B.get(`/api/games/${slug}`)).owned, false);
-  // the creator's share was already transferred, so that much of the Transfer is reversed: nothing is left owed
-  assert.equal(must(await A.get('/api/console/earnings')).balance.total, 0);
-  const rev = stripeCalls.find((c) => c.path === '/v1/transfers/tr_test1/reversals');
-  assert.equal(rev.p.amount, '449');
-  const books = must(await ADM.get('/api/admin/money')).refunds[0];
-  assert.deepEqual([books.status, books.transfer_reversal_cents, books.stripe_fee_cents, books.fee_bearer], ['refunded', 449, 59, 'platform']);
-  ok('refund: access revoked, creator credit reversed from the payout already sent, the platform absorbs the Stripe fee');
+  const rf = stripeCalls.filter((c) => c.path === '/v1/refunds').pop();
+  assert.equal(rf.p.refund_application_fee, 'true');
+  assert.equal(must(await A.get('/api/console/earnings')).game_sales.n, 0);
+  ok('refund: access revoked, refunded on the creator\'s account with the platform fee given back');
 
   // versions: a second version, rollback, unpublish, console views, admin views
   await tool('upload_files', { project: pid, edits: [{ path: 'index.html', old_string: '<title>Shard Island</title>', new_string: '<title>Shard Island II</title>' }] });

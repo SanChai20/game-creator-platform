@@ -386,8 +386,6 @@ function blockerText(b: string): string {
   let m: RegExpMatchArray | null;
   if (b.startsWith('An admin account cannot be deleted')) return t('An admin account cannot be deleted. Ask another admin to remove your admin role first.', '管理员账户无法删除。请先让其他管理员移除你的管理员角色。');
   if ((m = b.match(/^You have (a game|(\d+) games) on the platform\./))) return t('You have {n} games on the platform. To delete a creator account, write to us, so the players of your games can be looked after.', '你在平台上有 {n} 款游戏。删除创作者账户需要联系我们，以便妥善安排你游戏的玩家。', { n: m[2] || 1 });
-  if (b.startsWith('You still have earnings')) return t('You still have earnings on your account. Withdraw them first, or contact us.', '你的账户里还有收益。请先提现，或联系我们。');
-  if (b.startsWith('A withdrawal is still on its way')) return t('A withdrawal is still on its way. Wait for it to finish first.', '还有一笔提现正在处理中，请等它完成后再操作。');
   return b;
 }
 

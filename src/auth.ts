@@ -67,7 +67,7 @@ export async function createSessionCookies(env: Env, req: Request, userId: strin
   return sessionCookies(env, req, await insertSession(env, req, userId, method, ttlS * 1000), ttlS, site);
 }
 
-const USER_COLS = 'u.id, u.email, u.name, u.role, u.status, u.creator, u.creator_since, u.creator_plan, u.creator_until, u.stripe_account, u.stripe_payouts_enabled, u.payout_country, u.created_at, u.totp_enabled_at, u.lang, u.theme';
+const USER_COLS = 'u.id, u.email, u.name, u.role, u.status, u.creator, u.creator_since, u.creator_plan, u.creator_until, u.stripe_account, u.stripe_charges_enabled, u.stripe_country, u.created_at, u.totp_enabled_at, u.lang, u.theme';
 
 export async function userFromRequest(env: Env, req: Request, site?: Site): Promise<User | null> {
   const t = sessionToken(req, site);

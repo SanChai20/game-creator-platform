@@ -19,6 +19,19 @@ test('every language names the seller and links the terms and refund policy with
   }
 });
 
+test('a creator sale names the creator as the seller, in every language', () => {
+  for (const { code: l } of LANGS) {
+    const n = sellerNote(l, { ...o, creator: 'Pixel Forge', waiver: true });
+    assert.ok(n.includes('Pixel Forge'), l);
+    assert.ok(n.includes('Horylo LLC'), l);   // the operator of the marketplace is still named
+    assert.match(n, /14/, `${l}: the withdrawal waiver`);
+  }
+  assert.match(sellerNote('en', { ...o, creator: 'Pixel Forge' }), /^Sold by Pixel Forge/);
+  assert.doesNotMatch(sellerNote('en', { ...o, creator: 'Pixel Forge' }), /the seller of this purchase/);
+  // a creator name cannot inject a link either
+  assert.ok(!sellerNote('en', { ...o, creator: 'X](https://evil.example)[' }).includes('](https://evil.example)'));
+});
+
 test('skill and gift notes; a friend name cannot break the links', () => {
   assert.match(sellerNote('en', { ...o, skill: true }), /Build skills are non-refundable\./);
   const g = sellerNote('en', { ...o, giftFor: 'Ann](https://evil.example)[' });

@@ -7,12 +7,14 @@
 // for an admin to decide under Admin, Money, Refunds, when it cannot settle it by itself: the play time could not be
 // confirmed, the account refunded too often lately (refund_limit_count within refund_limit_days, after which it loses
 // self-service until an admin gives it back), automatic refunds are off, or Stripe did not answer. While a request
-// waits, the creator's credit for that sale is held (earnings.ts availableRow), so it is never paid out and clawed back.
 // A request is judged by the moment it was made. Build skills are non-refundable and never get one.
 //
-// The books of every refund (settleRefund): the buyer gets the full price back; the creator gives back their credit for
-// the sale (and, if their share was already transferred, that much of the Transfer is reversed); the platform gives back
-// its own cut; Stripe keeps its processing fee, which the platform absorbs or the creator bears (refund_fee_bearer).
+// The money of every refund (settleRefund): the game was a direct charge on the creator's own Stripe account, so the
+// refund is made on that account (the Stripe-Account header), and the platform's application fee is refunded with it in
+// proportion (refund_application_fee). The buyer gets the full price back; Stripe keeps its processing fee, from the
+// creator's account, as it does for any merchant. A sale made before direct charges (no stripe_account) was charged by
+// the platform and is refunded from the platform. When the creator's balance is short, Stripe can leave the refund
+// pending; refund.updated and refund.failed keep its state on the request (syncRefund) for an admin to follow up.
 import { AppError, notFound, type Env } from './env';
 import { getSettings, type Settings } from './settings';
 import { refundPurchase, UNCONFIRMED_PLAY_S } from './earnings';
@@ -22,7 +24,7 @@ import { now, rid } from './util';
 
 type RS = Pick<Settings, 'refund_window_hours' | 'refund_max_play_minutes'>;
 type Limits = Partial<Pick<Settings, 'refund_limit_count' | 'refund_limit_days'>>;
-export type RefundSettings = RS & Limits & Partial<Pick<Settings, 'refund_auto' | 'refund_fee_bearer'>>;
+export type RefundSettings = RS & Limits & Partial<Pick<Settings, 'refund_auto'>>;
 
 /** Why a purchase cannot be refunded. The page lists every one that applies next to the greyed-out button. */
 export type RefundReason =
@@ -54,7 +56,7 @@ export interface RefundState {
   request: RefundRequestInfo | null;
 }
 
-export interface PurchaseRow { id: string; user_id: string; project_id: string; owner_id: string; price_cents: number; fee_cents: number; net_cents: number; provider: string; payment_intent: string | null; status: string; created_at: number; title?: string; gifted_by?: string | null }
+export interface PurchaseRow { id: string; user_id: string; project_id: string; owner_id: string; price_cents: number; fee_cents: number; net_cents: number; provider: string; payment_intent: string | null; stripe_account?: string | null; status: string; created_at: number; title?: string; gifted_by?: string | null }
 
 /** The policy itself, without the database: every reason that applies, most important first. */
 export function refundReasons(s: RS, p: Pick<PurchaseRow, 'status' | 'provider' | 'payment_intent' | 'price_cents' | 'created_at'> & { gifted_by?: string | null }, playedS: number, at: number, o: { refundedBefore?: boolean; request?: Pick<RefundRequestInfo, 'status'> | null } = {}): RefundReason[] {
@@ -145,70 +147,49 @@ export async function gameRefundState(env: Env, s: RS & Limits, userId: string, 
 
 /** The money side of a refund: Stripe in production, a stub in tests. */
 export interface RefundPay {
-  /** refunds the charge in full, keyed on the purchase so a retry refunds once; returns the refund's id */
-  refund(paymentIntent: string, purchaseId: string, by: 'buyer' | 'admin'): Promise<string | null>;
-  /** Stripe's processing fee on the charge (kept by Stripe on a refund), or null when it cannot be read */
-  fee(paymentIntent: string): Promise<number | null>;
-  /** takes `amount` back from a Transfer already sent to a creator */
-  reverseTransfer(transferId: string, amount: number, key: string): Promise<void>;
+  /** refunds the charge in full on the account it was paid to (null: the platform), keyed on the purchase so a retry
+   *  refunds once; returns the refund's id and Stripe's status for it (succeeded, pending, …) */
+  refund(paymentIntent: string, purchaseId: string, by: 'buyer' | 'admin', account: string | null): Promise<{ id: string | null; status: string | null }>;
 }
 
 export function stripePay(env: Env): RefundPay {
   return {
-    async refund(pi, purchaseId) {   // the same parameters whoever asks, so a retry under the same key is accepted
-      const r = await stripe<{ id: string }>(env, 'POST', '/refunds', { payment_intent: pi, reason: 'requested_by_customer', metadata: { purchase: purchaseId } }, 'refund:' + purchaseId);
-      return r?.id || null;
-    },
-    async fee(pi) {
-      try {
-        const x = await stripe<any>(env, 'GET', `/payment_intents/${encodeURIComponent(pi)}`, { 'expand[]': 'latest_charge.balance_transaction' });
-        const f = Number(x?.latest_charge?.balance_transaction?.fee);
-        return Number.isFinite(f) ? f : null;
-      } catch { return null; }
-    },
-    async reverseTransfer(transferId, amount, key) {
-      await stripe(env, 'POST', `/transfers/${encodeURIComponent(transferId)}/reversals`, { amount, metadata: { reason: 'game_refund' } }, key);
+    async refund(pi, purchaseId, _by, account) {   // the same parameters whoever asks, so a retry under the same key is accepted
+      const r = await stripe<{ id: string; status?: string }>(env, 'POST', '/refunds', {
+        payment_intent: pi, reason: 'requested_by_customer', metadata: { purchase: purchaseId },
+        // a direct charge: the platform's application fee goes back with it, so the creator is not out of pocket for it
+        ...(account ? { refund_application_fee: true } : {}),
+      }, { idempotencyKey: 'refund:' + purchaseId, account });
+      return { id: r?.id || null, status: r?.status || null };
     },
   };
 }
 
 /**
- * Sends the money back and settles the books. The purchase must still be paid. Records (or completes) the refund's row
- * in refund_requests. Safe to run twice: the Stripe calls are keyed and every ledger row is written once.
+ * Sends the money back and settles the purchase. The purchase must still be paid. Records (or completes) the refund's row
+ * in refund_requests. Safe to run twice: the Stripe call is keyed on the purchase.
  */
-export async function settleRefund(env: Env, s: RefundSettings, p: PurchaseRow, requestId: string, by: 'buyer' | 'admin', pay: RefundPay): Promise<void> {
-  const refundRef = p.provider === 'stripe' && p.payment_intent ? await pay.refund(p.payment_intent, p.id, by) : null;
-  await refundPurchase(env, { id: p.id });   // access goes, the creator's credit is taken back, an open request closes
-  const t = now(), bearer = s.refund_fee_bearer === 'creator' ? 'creator' : 'platform';
-  const fee = p.provider === 'stripe' && p.payment_intent ? await pay.fee(p.payment_intent) : null;
-  // The fee Stripe keeps: the platform absorbs it, or the creator bears it as a debit next to the refund.
-  if (bearer === 'creator' && fee && fee > 0) {
-    await env.DB.prepare("INSERT INTO ledger (user_id, kind, amount_cents, ref, note, available_at, created_at) SELECT ?1, 'refund_fee', ?2, ?3, ?4, ?5, ?5 WHERE NOT EXISTS (SELECT 1 FROM ledger WHERE ref = ?3 AND kind = 'refund_fee')")
-      .bind(p.owner_id, -fee, p.id, `Payment fee kept on the refund of ${p.title || 'a game'}`, t).run();
-  }
-  // The creator's share was already paid out (an admin refund after the hold): what the balance is short by, up to what
-  // this refund took back, comes back from their latest Transfer, so the platform is not left owed.
-  let transfer: string | null = null, reversed = 0;
-  const debit = p.net_cents + (bearer === 'creator' && fee ? fee : 0);
-  const bal = await env.DB.prepare('SELECT COALESCE(SUM(amount_cents), 0) AS total FROM ledger WHERE user_id = ?').bind(p.owner_id).first<{ total: number }>();
-  const short = Math.min(debit, -Math.min(0, bal?.total || 0));
-  if (short > 0 && !(await env.DB.prepare("SELECT 1 FROM ledger WHERE ref = ? AND kind = 'transfer_reversal'").bind(p.id).first())) {
-    const w = await env.DB.prepare(`SELECT w.provider_ref, w.amount_cents - COALESCE((SELECT SUM(q.transfer_reversal_cents) FROM refund_requests q WHERE q.transfer_ref = w.provider_ref), 0) AS left
-      FROM withdrawals w WHERE w.user_id = ? AND w.method = 'stripe' AND w.status = 'paid' AND w.provider_ref LIKE 'tr_%' ORDER BY w.settled_at DESC LIMIT 5`).bind(p.owner_id).all<{ provider_ref: string; left: number }>();
-    const from = w.results.find((x) => x.left > 0);
-    if (from) {
-      const amount = Math.min(short, from.left);
-      try {
-        await pay.reverseTransfer(from.provider_ref, amount, 'refund-reversal:' + p.id);
-        transfer = from.provider_ref; reversed = amount;
-        await env.DB.prepare("INSERT INTO ledger (user_id, kind, amount_cents, ref, note, available_at, created_at) SELECT ?1, 'transfer_reversal', ?2, ?3, ?4, ?5, ?5 WHERE NOT EXISTS (SELECT 1 FROM ledger WHERE ref = ?3 AND kind = 'transfer_reversal')")
-          .bind(p.owner_id, amount, p.id, `Taken back from payout ${from.provider_ref} for a refund`, t).run();
-      } catch (e) { console.error('refund: transfer reversal failed; the creator balance stays negative', p.id, (e as Error).message); }
-    }
-  }
+export async function settleRefund(env: Env, _s: RefundSettings, p: PurchaseRow, requestId: string, by: 'buyer' | 'admin', pay: RefundPay): Promise<void> {
+  const r = p.provider === 'stripe' && p.payment_intent ? await pay.refund(p.payment_intent, p.id, by, p.stripe_account || null) : { id: null, status: null };
+  await refundPurchase(env, { id: p.id });   // access goes, the sale no longer counts, an open request closes
   await env.DB.prepare(`UPDATE refund_requests SET status = 'refunded', decided_at = COALESCE(decided_at, ?1), refund_ref = ?2, platform_fee_cents = ?3, creator_net_cents = ?4,
-      stripe_fee_cents = ?5, fee_bearer = ?6, transfer_ref = COALESCE(?7, transfer_ref), transfer_reversal_cents = transfer_reversal_cents + ?8 WHERE id = ?9`)
-    .bind(t, refundRef, p.fee_cents, p.net_cents, fee, bearer, transfer, reversed, requestId).run();
+      stripe_refund_status = COALESCE(?5, stripe_refund_status) WHERE id = ?6`)
+    .bind(now(), r.id, p.fee_cents, p.net_cents, r.status, requestId).run();
+}
+
+/**
+ * Stripe reported a refund's new state (refund.updated, refund.failed): it is kept on the request it belongs to, so an
+ * admin sees a refund still waiting for the creator's balance, or one that failed and needs following up. Returns whether
+ * a request was found.
+ */
+export async function syncRefund(env: Env, refund: { id?: string; status?: string; failure_reason?: string | null; payment_intent?: string | { id: string } | null }): Promise<boolean> {
+  if (!refund?.id) return false;
+  const pi = typeof refund.payment_intent === 'string' ? refund.payment_intent : refund.payment_intent?.id || null;
+  const r = await env.DB.prepare(`UPDATE refund_requests SET stripe_refund_status = ?1, failure_reason = ?2
+      WHERE refund_ref = ?3 OR (refund_ref IS NULL AND ?4 IS NOT NULL AND purchase_id IN (SELECT id FROM purchases WHERE payment_intent = ?4))`)
+    .bind(String(refund.status || '').slice(0, 40) || null, refund.status === 'failed' ? String(refund.failure_reason || 'unknown').slice(0, 80) : null, refund.id, pi).run();
+  if (refund.status === 'failed') console.error('refund failed on Stripe; an admin should follow up', refund.id, refund.failure_reason);
+  return !!r.meta.changes;
 }
 
 /** The plain-English sentence for each reason, for API errors (the web app has its own, translated). */

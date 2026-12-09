@@ -10,7 +10,7 @@ import { register } from 'node:module';
 import { SKILL_OUTLINE, checkSkill, headingsOf, normalizeSkill, skillMarkdown, skillName } from '../src/skill-rules.js';
 
 register('./ts-hook.mjs', import.meta.url);
-const { splitSale, splitSkillSale, freeSkillShared, recordPurchase, refundPurchase, partialRefund, disputePurchase, disputeWon, balanceOf, owns, ownsSkill } = await import('../src/earnings.ts');
+const { splitSale, splitSkillSale, freeSkillShared, recordPurchase, refundPurchase, disputePurchase, disputeWon, owns, ownsSkill } = await import('../src/earnings.ts');
 const { gameRefundState, adminRefund, requestRefund } = await import('../src/refunds.ts');
 const { writeSkill, skillGate, storeItem, storeList, liveSkill, setSkillPrice } = await import('../src/skills.ts');
 const { SETTING_DEFS } = await import('../src/settings.ts');
@@ -31,7 +31,7 @@ function d1() {
 }
 
 const defaults = Object.fromEntries(Object.entries(SETTING_DEFS).map(([k, d]) => [k, d.v]));
-const S = { ...defaults, earnings_hold_days: 0, refund_window_hours: 0, new_creator_days: 0 };
+const S = { ...defaults, refund_window_hours: 0 };
 
 test('defaults: the skill commission is 5%, its own admin setting, apart from the game cuts', () => {
   assert.equal(SETTING_DEFS.skill_fee_percent.v, 5);
@@ -87,7 +87,7 @@ test('commission: a free skill lowers the game cut to 5%; a sold skill keeps 10%
   assert.equal(freeSkillShared({ open_implementation: 0, skill_price_cents: 0 }), false);
   assert.equal(splitSale(1000, S, freeSkillShared({ open_implementation: 1, skill_price_cents: 0 })).cut, 50);
   assert.equal(splitSale(1000, S, freeSkillShared({ open_implementation: 1, skill_price_cents: 999 })).cut, 100);
-  assert.deepEqual(splitSkillSale(2000, S), { fee: 100, net: 1900, cut: 100, processing: 0, cut_percent: 5 });
+  assert.deepEqual(splitSkillSale(2000, S), { fee: 100, net: 1900, cut: 100, cut_percent: 5 });
   assert.equal(splitSkillSale(2000, { ...S, skill_fee_percent: 12 }).net, 1760);   // adjustable in the admin panel
 });
 
@@ -101,22 +101,18 @@ async function world() {
 const project = (env) => env.DB.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get();
 const user = (id, role = 'user') => ({ id, role });
 
-test('skill sales are their own: own table, own counter, own ledger kind; refunds and chargebacks follow the same rules', async () => {
+test('skill sales are their own: own table, own counter; refunds and chargebacks follow the same rules', async () => {
   const env = await world();
   await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'Bloom', priceCents: 1000, provider: 'stripe', providerRef: 'cs_game', paymentIntent: 'pi_game' });
   await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'Bloom', priceCents: 1500, provider: 'stripe', providerRef: 'cs_skill', paymentIntent: 'pi_skill', item: 'skill' });
   const p = project(env);
   assert.equal(p.sales, 1); assert.equal(p.skill_sales, 1);
-  assert.equal((await balanceOf(env, 'u_maker')).total, 900 + 1425);
+  assert.deepEqual({ ...env.DB.sql.prepare("SELECT fee_cents, net_cents FROM skill_purchases").get() }, { fee_cents: 75, net_cents: 1425 });
   assert.equal(await owns(env, 'u_buyer', 'g1'), true);
   assert.equal(await ownsSkill(env, 'u_buyer', 'g1'), true);
-  assert.equal(env.DB.sql.prepare("SELECT kind FROM ledger WHERE note LIKE 'Skill sale%'").get().kind, 'skill_sale');
-  // a partial refund of the skill, then a full refund: never more than it credited
-  assert.equal(await partialRefund(env, 'pi_skill', 750), true);
-  assert.equal((await balanceOf(env, 'u_maker')).total, 900 + 1425 - 713);
+  // a refund made in the Stripe Dashboard: once
   assert.equal(await refundPurchase(env, { paymentIntent: 'pi_skill' }), true);
   assert.equal(await refundPurchase(env, { paymentIntent: 'pi_skill' }), false);
-  assert.equal((await balanceOf(env, 'u_maker')).total, 900);
   assert.equal(await ownsSkill(env, 'u_buyer', 'g1'), false);
   assert.equal(await owns(env, 'u_buyer', 'g1'), true);   // the game is untouched
   assert.equal(project(env).skill_sales, 0); assert.equal(project(env).sales, 1);
@@ -127,7 +123,6 @@ test('skill sales are their own: own table, own counter, own ledger kind; refund
   assert.equal(await disputeWon(env, 'pi_skill2'), true);
   assert.equal(await disputeWon(env, 'pi_skill2'), false);
   assert.equal(await ownsSkill(env, 'u_other', 'g1'), true);
-  assert.equal((await balanceOf(env, 'u_maker')).total, 900 + 1425);
   assert.equal(project(env).skill_sales, 1);
 });
 
@@ -247,8 +242,14 @@ test('a skill price stays within the platform range, and cannot be set before a 
   await writeSkill(env, project(env), { content: GOOD }, 'agent');
   await assert.rejects(setSkillPrice(env, S, project(env), 50, 'c'), /from \$1\.99/);
   await assert.rejects(setSkillPrice(env, { ...S, paid_skills_enabled: false }, project(env), 999, 'c'), /turned off/);
+  // a price needs the creator's selling account to take payments (sales are charged on it); free needs none
+  await assert.rejects(setSkillPrice(env, S, project(env), 999, 'c'), (e) => e.code === 'seller_setup_required');
+  env.DB.sql.exec("UPDATE users SET stripe_account = 'acct_maker', stripe_charges_enabled = 1 WHERE id = 'u_maker'");
   await setSkillPrice(env, S, project(env), 999, 'c');
   assert.equal(project(env).skill_price_cents, 999);
+  env.DB.sql.exec("UPDATE users SET stripe_charges_enabled = 0 WHERE id = 'u_maker'");
+  await setSkillPrice(env, S, project(env), 0, 'c');
+  assert.equal(project(env).skill_price_cents, 0);
 });
 
 test('build skills are non-refundable: no self-serve refund, the admin refund refuses them, checkout says so', async () => {
@@ -256,13 +257,12 @@ test('build skills are non-refundable: no self-serve refund, the admin refund re
   const open = { refund_window_hours: 24, refund_max_play_minutes: 10 };
   await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'Bloom', priceCents: 1500, provider: 'stripe', providerRef: 'cs_skill', paymentIntent: 'pi_skill', item: 'skill' });
   assert.equal(await gameRefundState(env, open, 'u_buyer', 'g1'), null);   // the buyer has only the skill: nothing to refund
-  const skill = env.DB.sql.prepare('SELECT id FROM skill_purchases').get().id, pay = { refund: async () => 're', fee: async () => 0, reverseTransfer: async () => {} };
+  const skill = env.DB.sql.prepare('SELECT id FROM skill_purchases').get().id, pay = { refund: async () => ({ id: 're', status: 'succeeded' }) };
   await assert.rejects(requestRefund(env, open, 'u_buyer', skill, '', pay), (e) => e.code === 'skill_non_refundable');
   await assert.rejects(adminRefund(env, open, 'u_admin', skill, pay), (e) => e.code === 'skill_non_refundable');
   await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'Bloom', priceCents: 1000, provider: 'stripe', providerRef: 'cs_game', paymentIntent: 'pi_game' });
   const r = await gameRefundState(env, open, 'u_buyer', 'g1');
   assert.ok(r && r.refundable);                                               // games keep their refund rules
-  const api = readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8');
-  assert.match(api, /Build skills are non-refundable\./);
-  assert.match(api, /build skills are non-refundable \(\[refund policy\]/);
+  const { sellerNote } = await import('../src/checkout-text.ts');
+  assert.match(sellerNote('en', { brand: 'HearthCade', operator: 'Op', origin: 'https://x.test', creator: 'Maker', skill: true }), /Build skills are non-refundable\./);
 });

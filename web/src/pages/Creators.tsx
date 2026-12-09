@@ -203,7 +203,7 @@ export function Creators() {
         <div className="keys">
           <div><b>1</b><span>{t('prompt from an idea to a live game', '句话，从想法到上线')}</span></div>
           <div><b>0</b><span>{t('human review queues. Verified means live.', '人工审核排队。验证通过即上线。')}</span></div>
-          <div><b>{s.paid_games_enabled ? `${s.platform_fee_percent}%` : price(s.license_lifetime_cents)}</b><span>{s.paid_games_enabled ? (processingNote(s) ? t('Standard game commission, plus payment processing', '标准游戏销售抽成，另加支付手续费') : t('Standard game commission', '标准游戏销售抽成')) : t('Lifetime', '永久')}</span></div>
+          <div><b>{s.paid_games_enabled ? `${s.platform_fee_percent}%` : price(s.license_lifetime_cents)}</b><span>{s.paid_games_enabled ? t('Standard game commission', '标准游戏销售抽成') : t('Lifetime', '永久')}</span></div>
         </div>
 
         <section className="stack l">
