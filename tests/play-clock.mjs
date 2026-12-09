@@ -176,6 +176,8 @@ test('item 4: trial launch retries charge floor once on dropped response or fail
   const DB = d1();
   const env = { DB };
   DB.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, trial_minutes, live_version, created_at, updated_at) VALUES ('g_paid', 'u_maker', 'paid', 'Paid', 'live', 500, 2, 1, 0, 0)").run();
+  // a trial needs a confirmed email (src/trials.ts)
+  DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at, email_verified_at) VALUES ('u_p', 'p@x.test', 'P', '', 'user', 'active', 0, 1)").run();
   const proj = { id: 'g_paid', price_cents: 500, trial_minutes: 2, live_version: 1 };
   const settings = { trials_enabled: true, trial_max_minutes: 30 };
 

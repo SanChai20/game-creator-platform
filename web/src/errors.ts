@@ -436,6 +436,7 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "stripe.bad_signature": (p) => t("Bad signature.", "签名无效。", p),
   "stripe.stripe_not_running_live": (p) => t("Stripe is not running on a live key yet. Put the live restricted key (rk_live_…) in STRIPE_SECRET_KEY first, so sandbox data can be told apart from live data.", "Stripe 还没有使用正式密钥。请先把正式的受限密钥（rk_live_…）填入 STRIPE_SECRET_KEY，才能区分沙盒数据和正式数据。", p),
   "trials.buy_game_play": (p) => t("Buy this game to play it.", "购买这款游戏后即可游玩。", p),
+  "trials.confirm_email_trial": (p) => t("Confirm your email to start the free trial.", "确认邮箱后即可开始免费试玩。", p),
   "trials.minute_free_trial_used": (p) => t("Your {minutes}-minute free trial is used up. Buy the game to keep playing.", "你的 {minutes} 分钟免费试玩已用完。购买游戏即可继续游玩。", p),
   "wishlist.wishlist_holds_most_games": (p) => t("Your wishlist holds at most {wishlist_max} games. Take some off first.", "你的愿望单最多包含 {wishlist_max} 款游戏，请先移除一些。", p),
   "youtube_export.game_has_verified_version": (p) => t("This game has no verified version to export yet. Deploy it and let verification finish.", "这款游戏还没有可导出的已验证版本。请部署并等待验证完成。", p),

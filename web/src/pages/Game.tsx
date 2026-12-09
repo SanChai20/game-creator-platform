@@ -6,7 +6,7 @@
 //   bundles, wishlist, collections, devlogs, achievements, clips, levels, community board, and reporting.
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { usePlayClock } from '../play-clock';
-import { ago, api, blurb, needsIsolation, useIsolation, clock, count, date, Fail, genreName, Link, local, shown, loginUrl, markSeen, matureName, navigate, num, playTime, price, query, RARITY, rarity, rarityHint, rememberPlay, saleEnds, saleOn, t, getLang, trialLabel, useAct, useApp, useData, Verdict } from '../lib';
+import { ago, api, ApiError, blurb, needsIsolation, useIsolation, clock, count, date, Fail, genreName, Link, local, shown, loginUrl, markSeen, matureName, navigate, num, playTime, price, query, RARITY, rarity, rarityHint, rememberPlay, saleEnds, saleOn, t, getLang, trialLabel, useAct, useApp, useData, Verdict } from '../lib';
 import { Badge, BrandMark, Button, Card, EmptyState, Icon, keyColorFor, keyStyle, wordFit, KeyValue, ListPager, Notice, PlayButton, Select, setDocumentKeyColor, Textarea } from '../ui';
 import { SkShelf } from '../skeletons';
 import { Sk, SkBtn, SkLines, Skeleton, SkT } from '../ui/skeleton';
@@ -22,6 +22,7 @@ import { offeredListings } from '../languages';
 import { legalTitle } from './Legal';
 import { OPERATOR } from '../operator';
 import { RefundBox, type RefundState } from '../refund-ui';
+import { VerifyEmailDialog } from '../confirm';
 import { GiftDialog, type GameGift } from '../gift-ui';
 import { DevlogSection } from '../devlog-ui';
 import { ShareCard } from '../share-ui';
@@ -167,6 +168,7 @@ export function Game({ slug }: { slug: string }) {
   const [url, setUrl] = useState<string | null>(null), stage = useRef<StageCtl>(null), session = useRef<string | null>(null), ticket = useRef<string | null>(null);
   const pendingLaunch = useRef<{ slug: string; key: string; at: number } | null>(null);
   const [giftMode, setGiftMode] = useState<{ mode: 'give' | 'ask'; to?: string } | null>(null);
+  const [verifyEmail, setVerifyEmail] = useState(false);
   const [coupon, setCoupon] = useState<Applied | null>(null);
   const [take, setTake] = useState<ClipTake | null>(null);
   useInstallHold(!!url || busy === 'play');
@@ -276,7 +278,9 @@ export function Game({ slug }: { slug: string }) {
   const g = data.game, live = g.status === 'live', paid = g.price_cents > 0, locked = paid && !data.owned;
   const settingsTo = data.is_owner ? `/console/p/${g.id}/community` : undefined;
   const soon = (live ? null : data.coming_soon) as { release_note: string | null } | null;
-  const trial = locked ? data.trial as { minutes: number; used_seconds: number; remaining_seconds: number; over: boolean } | null : null;
+  const trial = locked ? data.trial as { minutes: number; used_seconds: number; remaining_seconds: number; over: boolean; email_confirmed?: boolean } | null : null;
+  // a free trial needs a confirmed email (src/trials.ts): the code dialog comes first, then the trial starts
+  const needsEmail = !!user && !!trial && !trial.over && trial.email_confirmed === false;
   const canTry = !!trial && !trial.over, leftMin = trial ? Math.max(1, Math.ceil(trial.remaining_seconds / 60)) : 0, fresh = !!trial && trial.used_seconds === 0;
   const left = trialEnd !== null ? Math.max(0, (trialEnd - Date.now()) / 1000) : 0; void tick;
 
@@ -286,6 +290,7 @@ export function Game({ slug }: { slug: string }) {
     if (!user && !guestOk) return navigate(loginUrl(`/g/${slug}?play=1`));
     if (adult && !confirmed) { setAdultGate(true); return; }
     if (user && cv?.verdict === 'no') { setGate(true); return; }
+    if (needsEmail) { setVerifyEmail(true); return; }
     start(confirmed);
   };
   startRef.current = () => play();
@@ -300,7 +305,9 @@ export function Game({ slug }: { slug: string }) {
       : 'lk_' + (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID().replace(/-/g, '') : Math.random().toString(36).slice(2) + Date.now().toString(36));
     pendingLaunch.current = { slug, key: launchKey, at: Date.now() };
     void act('play', async () => {
-      const r = await api<{ url: string; isolated?: boolean; session: string; clock?: string; trial?: { remaining_seconds: number }; player?: { id: string; name: string; guest: boolean } }>(`/games/${slug}/play`, { method: 'POST', body: { launch_key: launchKey, ...(adult ? { confirm_mature: confirmed } : {}) } });
+      const r = await api<{ url: string; isolated?: boolean; session: string; clock?: string; trial?: { remaining_seconds: number }; player?: { id: string; name: string; guest: boolean } }>(`/games/${slug}/play`, { method: 'POST', body: { launch_key: launchKey, ...(adult ? { confirm_mature: confirmed } : {}) } })
+        .catch((e) => { if (e instanceof ApiError && e.code === 'email_unverified') { pendingLaunch.current = null; stage.current?.exit(); setVerifyEmail(true); return null; } throw e; });
+      if (!r) return;
       pendingLaunch.current = null;
       if (needsIsolation(r.isolated)) return;
       session.current = r.session; ticket.current = r.clock || null; setTrialDone(false); setEnded(null); setPlayingAs(r.player || null);
@@ -464,6 +471,9 @@ export function Game({ slug }: { slug: string }) {
                   <Button variant="tint" block onClick={() => toStage()} disabled={busy === 'play'} icon={<Icon kind="play" />}>
                     {tryLabel}
                   </Button>
+                )}
+                {locked && canTry && !url && needsEmail && (
+                  <p className="mute small">{t('Free trials need a confirmed email. We will email you a code when you start.', '免费试玩需要先确认邮箱，开始时我们会给你发送验证码。')}</p>
                 )}
 
                 {(() => {
@@ -702,6 +712,7 @@ export function Game({ slug }: { slug: string }) {
         </aside>
       </div>
 
+      {verifyEmail && <VerifyEmailDialog onClose={() => setVerifyEmail(false)} onVerified={() => { setVerifyEmail(false); void reload(); start(); }} />}
       {giftMode && <GiftDialog mode={giftMode.mode} preselect={giftMode.to} slug={g.slug} title={title} cents={g.price_cents} gift={data.gift} onClose={() => setGiftMode(null)} onDone={reload} />}
 
       <div id="more" className="hc-col" style={{ gap: 'var(--section-gap)' }}>

@@ -10,7 +10,9 @@
 //    cannot stretch the trial;
 //  - a trial play token expires when the remaining time runs out, so the game document cannot be reopened and the
 //    platform services (saves, leaderboards, rooms) refuse it once the trial is over;
-//  - no new trial session starts once the minutes are used.
+//  - no new trial session starts once the minutes are used;
+//  - only an account whose email is confirmed (users.email_verified_at) starts one (2026-12-09), so a throwaway address
+//    that never received our mail cannot open a fresh trial; see emailConfirmed.
 import { AppError, type Env, type Project } from './env';
 import type { Settings } from './settings';
 import { now, rid } from './util';
@@ -40,6 +42,11 @@ export function cleanLaunchKey(raw: unknown): string | null {
   return /^[a-zA-Z0-9_-]{8,80}$/.test(s) ? s : null;
 }
 
+/** Whether this account has confirmed its email: the condition for starting a free trial. */
+export async function emailConfirmed(env: Env, userId: string): Promise<boolean> {
+  return !!(await env.DB.prepare('SELECT email_verified_at FROM users WHERE id = ?').bind(userId).first<{ email_verified_at: number | null }>())?.email_verified_at;
+}
+
 /** The trial a game offers right now, in minutes (0 when it offers none). */
 export function trialMinutes(p: Pick<Project, 'price_cents' | 'trial_minutes'>, s: Settings): number {
   if (!s.trials_enabled || !(p.price_cents > 0)) return 0;
@@ -60,6 +67,7 @@ export async function trialState(env: Env, p: Project, s: Settings, userId: stri
 export async function beginTrial(env: Env, p: Project, s: Settings, userId: string, opts: BeginTrialOptions = {}): Promise<TrialState> {
   const st = await trialState(env, p, s, userId);
   if (!st) throw new AppError(402, 'Buy this game to play it.', 'purchase_required');
+  if (!(await emailConfirmed(env, userId))) throw new AppError(403, 'Confirm your email to start the free trial.', 'email_unverified');
   const t = opts.now ?? now();
   const limit = st.minutes * 60;
   const key = cleanLaunchKey(opts.launchKey);

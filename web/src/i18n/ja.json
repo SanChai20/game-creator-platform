@@ -5584,5 +5584,9 @@
   "Payment processing fees are deducted from creator earnings: on top of the platform’s share, each sale (games and build skills alike) pays a payment processing fee of {pct}% of the price plus {fixed}. The fee and the platform’s share together never exceed the price. Earnings pages show both as their own lines.": "決済手数料はクリエイターの収益から差し引かれます。プラットフォームの取り分に加えて、各販売（ゲームとビルドスキルの両方）には価格の{pct}%と{fixed}の決済手数料がかかります。手数料とプラットフォームの取り分の合計が価格を超えることはありません。収益ページでは両方を別々の行で表示します。",
   "Payment processing fee": "決済手数料",
   "Your payment is still being processed. The game unlocks as soon as it goes through.": "お支払いはまだ処理中です。完了するとすぐにゲームが解放されます。",
-  "You already own this game, so this second payment was refunded in full.": "このゲームはすでにお持ちのため、今回の重複したお支払いは全額返金されました。"
+  "You already own this game, so this second payment was refunded in full.": "このゲームはすでにお持ちのため、今回の重複したお支払いは全額返金されました。",
+  "Confirm your email to try this game": "メールアドレスを確認して体験版をプレイ",
+  "Free trials are for accounts with a confirmed email. We will send a 6-digit code to your email; enter it here and the trial starts.": "無料体験はメールアドレスを確認済みのアカウントのみ利用できます。6桁のコードをメールでお送りしますので、ここに入力すると体験版が始まります。",
+  "Free trials need a confirmed email. We will email you a code when you start.": "無料体験にはメールアドレスの確認が必要です。開始時にコードをメールでお送りします。",
+  "Confirm your email to start the free trial.": "無料体験を始めるにはメールアドレスを確認してください。"
 }

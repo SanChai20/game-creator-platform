@@ -5584,5 +5584,9 @@
   "Payment processing fees are deducted from creator earnings: on top of the platform’s share, each sale (games and build skills alike) pays a payment processing fee of {pct}% of the price plus {fixed}. The fee and the platform’s share together never exceed the price. Earnings pages show both as their own lines.": "결제 처리 수수료는 크리에이터 수익에서 차감됩니다. 플랫폼 몫 외에도 모든 판매(게임과 빌드 스킬 모두)에는 가격의 {pct}%에 {fixed}를 더한 결제 처리 수수료가 부과됩니다. 수수료와 플랫폼 몫을 합한 금액은 가격을 넘지 않습니다. 수익 페이지에는 두 항목이 각각 따로 표시됩니다.",
   "Payment processing fee": "결제 처리 수수료",
   "Your payment is still being processed. The game unlocks as soon as it goes through.": "결제가 아직 처리 중입니다. 결제가 완료되는 즉시 게임이 열립니다.",
-  "You already own this game, so this second payment was refunded in full.": "이미 이 게임을 보유하고 있어 이번 중복 결제는 전액 환불되었습니다."
+  "You already own this game, so this second payment was refunded in full.": "이미 이 게임을 보유하고 있어 이번 중복 결제는 전액 환불되었습니다.",
+  "Confirm your email to try this game": "이메일을 확인하고 체험하기",
+  "Free trials are for accounts with a confirmed email. We will send a 6-digit code to your email; enter it here and the trial starts.": "무료 체험은 이메일이 확인된 계정만 이용할 수 있습니다. 이메일로 6자리 코드를 보내 드리니 여기에 입력하면 체험이 시작됩니다.",
+  "Free trials need a confirmed email. We will email you a code when you start.": "무료 체험을 하려면 이메일 확인이 필요합니다. 시작할 때 코드를 이메일로 보내 드립니다.",
+  "Confirm your email to start the free trial.": "무료 체험을 시작하려면 이메일을 확인하세요."
 }

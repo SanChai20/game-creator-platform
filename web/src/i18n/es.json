@@ -5583,5 +5583,9 @@
   "Payment processing fees are deducted from creator earnings: on top of the platform’s share, each sale (games and build skills alike) pays a payment processing fee of {pct}% of the price plus {fixed}. The fee and the platform’s share together never exceed the price. Earnings pages show both as their own lines.": "Las comisiones de procesamiento de pagos se descuentan de las ganancias del creador: además de la parte de la plataforma, cada venta (juegos y habilidades de construcción por igual) paga una comisión de procesamiento de pagos del {pct}% del precio más {fixed}. La comisión y la parte de la plataforma juntas nunca superan el precio. Las páginas de ganancias muestran ambas en líneas separadas.",
   "Payment processing fee": "Comisión de procesamiento de pagos",
   "Your payment is still being processed. The game unlocks as soon as it goes through.": "Tu pago todavía se está procesando. El juego se desbloqueará en cuanto se complete.",
-  "You already own this game, so this second payment was refunded in full.": "Ya tienes este juego, así que este segundo pago se te ha reembolsado por completo."
+  "You already own this game, so this second payment was refunded in full.": "Ya tienes este juego, así que este segundo pago se te ha reembolsado por completo.",
+  "Confirm your email to try this game": "Confirma tu correo para probar este juego",
+  "Free trials are for accounts with a confirmed email. We will send a 6-digit code to your email; enter it here and the trial starts.": "Las pruebas gratuitas son para cuentas con el correo confirmado. Te enviaremos un código de 6 dígitos; introdúcelo aquí y empezará la prueba.",
+  "Free trials need a confirmed email. We will email you a code when you start.": "Las pruebas gratuitas requieren un correo confirmado. Te enviaremos un código al empezar.",
+  "Confirm your email to start the free trial.": "Confirma tu correo para empezar la prueba gratuita."
 }
