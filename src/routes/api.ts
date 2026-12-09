@@ -21,7 +21,7 @@ import { ensurePreview } from '../cleanup';
 import { deleteAccount, deleteBlocker } from '../account';
 import { devMailOn, devOutbox, testMailbox } from '../mail';
 import { answerChallenge, beginSetup, confirmSetup, disableTwoFactor, replaceRecoveryCodes, startChallenge, twoFactorOn, twoFactorState, useCode } from '../two-factor';
-import { disputePurchase, disputeWon, freeSkillShared, owns, ownsSkill, revokeIfUnowned, recordPurchase, refundPurchase, splitSale, splitSkillSale } from '../earnings';
+import { disputeLost, disputePurchase, disputeWon, freeSkillShared, owns, ownsSkill, revokeIfUnowned, recordPurchase, refundPurchase, splitSale, splitSkillSale } from '../earnings';
 import { gameRefundState, purchaseHistory, requestRefund, stripePay, syncRefund } from '../refunds';
 import { buyerCase, buyerResolve, buyerWrite, caseById, casesOfPurchases, caseView, creatorCases, creatorRefund, creatorWrite, escalate } from '../purchase-help';
 import { liveSkill, setSkillPrice, skillCopied, skillCoverage, skillLangCodes, skillSalesOf, storeItem, storeList } from '../skills';
@@ -2300,7 +2300,7 @@ api.post('/stripe/webhook', async (c) => {
     await syncPayment(c.env, pi, account);
     if (event.type === 'charge.dispute.created') { if (!(await disputePurchase(c.env, pi)) && !account) await revokeCreatorFee(c.env, pi, 'disputed'); }
     else if (o.status === 'won' || o.status === 'warning_closed') { if (!(await disputeWon(c.env, pi)) && !account) await restoreCreatorFee(c.env, pi); }
-    else if (o.status === 'lost' && account) await refundFeeOnLostDispute(c.env, o, account);
+    else if (o.status === 'lost') { await disputeLost(c.env, pi); if (account) await refundFeeOnLostDispute(c.env, o, account); }
   }
   return c.json({ received: true });
 });
@@ -2752,15 +2752,17 @@ api.get('/console/projects/:id/implementation', async (c) => {
 // these figures are the platform's record of each sale: the price, the platform's cut and what went to the creator before
 // Stripe's processing fee.
 // ?4 (orders) / ?2 (count): a project id to show one game's orders, or NULL for all of the creator's games
+// Every payment on the creator's Stripe account is listed, a duplicate payment that was refunded at once included, so
+// the list matches the payments in their Express Dashboard.
 const ORDERS_SQL = `SELECT * FROM (
     SELECT x.id, 'game' AS item, p.id AS project_id, p.title, p.slug, x.price_cents, x.fee_cents, x.net_cents, x.status, x.created_at, x.refunded_at, (x.gifted_by IS NOT NULL) AS gift, x.duplicate,
       (SELECT q.stripe_refund_status FROM refund_requests q WHERE q.purchase_id = x.id) AS refund_status
-    FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ?1 AND x.provider = 'stripe' AND x.duplicate = 0 AND (?4 IS NULL OR x.project_id = ?4)
+    FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ?1 AND x.provider = 'stripe' AND (?4 IS NULL OR x.project_id = ?4)
     UNION ALL
     SELECT x.id, 'skill' AS item, p.id AS project_id, p.title, p.slug, x.price_cents, x.fee_cents, x.net_cents, x.status, x.created_at, x.refunded_at, 0 AS gift, 0 AS duplicate, NULL AS refund_status
     FROM skill_purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ?1 AND x.provider = 'stripe' AND x.fee_cents + x.net_cents > 0 AND (?4 IS NULL OR x.project_id = ?4)
   ) ORDER BY created_at DESC, id DESC LIMIT ?2 OFFSET ?3`;
-const ORDERS_COUNT = `SELECT (SELECT COUNT(*) FROM purchases WHERE owner_id = ?1 AND provider = 'stripe' AND duplicate = 0 AND (?2 IS NULL OR project_id = ?2))
+const ORDERS_COUNT = `SELECT (SELECT COUNT(*) FROM purchases WHERE owner_id = ?1 AND provider = 'stripe' AND (?2 IS NULL OR project_id = ?2))
   + (SELECT COUNT(*) FROM skill_purchases WHERE owner_id = ?1 AND provider = 'stripe' AND fee_cents + net_cents > 0 AND (?2 IS NULL OR project_id = ?2)) AS n`;
 
 api.get('/console/earnings', async (c) => {

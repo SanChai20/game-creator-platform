@@ -321,19 +321,20 @@ export async function purchaseHistory(env: Env, s: RS & Limits, userId: string, 
   const skillIds = slice.results.filter((r) => r.item === 'skill').map((r) => r.id);
   const [games, skills] = await Promise.all([
     gameIds.length
-      ? env.DB.prepare('SELECT x.*, p.title, p.slug FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(gameIds)).all<PurchaseRow & { title: string; slug: string; refunded_at: number | null }>()
-      : Promise.resolve({ results: [] as (PurchaseRow & { title: string; slug: string; refunded_at: number | null })[] }),
+      ? env.DB.prepare('SELECT x.*, p.title, p.slug, p.cover_key FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(gameIds)).all<PurchaseRow & { title: string; slug: string; cover_key: string | null; refunded_at: number | null }>()
+      : Promise.resolve({ results: [] as (PurchaseRow & { title: string; slug: string; cover_key: string | null; refunded_at: number | null })[] }),
     skillIds.length
-      ? env.DB.prepare('SELECT x.id, x.price_cents, x.status, x.provider, x.created_at, p.title, p.slug FROM skill_purchases x JOIN projects p ON p.id = x.project_id WHERE x.id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(skillIds)).all<{ id: string; price_cents: number; status: string; provider: string; created_at: number; title: string; slug: string }>()
-      : Promise.resolve({ results: [] as { id: string; price_cents: number; status: string; provider: string; created_at: number; title: string; slug: string }[] }),
+      ? env.DB.prepare('SELECT x.id, x.price_cents, x.status, x.provider, x.created_at, p.title, p.slug, p.cover_key FROM skill_purchases x JOIN projects p ON p.id = x.project_id WHERE x.id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(skillIds)).all<{ id: string; price_cents: number; status: string; provider: string; created_at: number; title: string; slug: string; cover_key: string | null }>()
+      : Promise.resolve({ results: [] as { id: string; price_cents: number; status: string; provider: string; created_at: number; title: string; slug: string; cover_key: string | null }[] }),
   ]);
   const states = await refundStates(env, s, userId, games.results);
+  const cover = (key: string | null) => (key ? `${origin}/api/media/${key}` : null);   // the game's cover, for the list's thumbnails
   // gifts: who gave each one
   const givers = [...new Set(games.results.map((g) => g.gifted_by).filter((x): x is string => !!x))];
   const names = new Map<string, { id: string; name: string }>();
   if (givers.length) for (const u of (await env.DB.prepare('SELECT id, name, status FROM users WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(givers)).all<{ id: string; name: string; status: string }>()).results) names.set(u.id, { id: u.id, name: u.status === 'active' ? u.name : 'Deleted account' });
-  const byGame = new Map(games.results.map((g) => [g.id, { id: g.id, item: 'game' as const, title: g.title, slug: g.slug, price_cents: g.price_cents, status: g.status, gift: g.provider !== 'stripe' || !!g.gifted_by, gifted_by: g.gifted_by ? names.get(g.gifted_by) ?? null : null, created_at: g.created_at, refunded_at: g.refunded_at ?? null, refund: pub(states.get(g.id)!) }]));
-  const bySkill = new Map(skills.results.map((k) => [k.id, { id: k.id, item: 'skill' as const, title: k.title, slug: k.slug, price_cents: k.price_cents, status: k.status, gift: k.provider !== 'stripe', created_at: k.created_at, refunded_at: null, refund: null }]));
+  const byGame = new Map(games.results.map((g) => [g.id, { id: g.id, item: 'game' as const, title: g.title, slug: g.slug, cover: cover(g.cover_key), price_cents: g.price_cents, status: g.status, gift: g.provider !== 'stripe' || !!g.gifted_by, gifted_by: g.gifted_by ? names.get(g.gifted_by) ?? null : null, created_at: g.created_at, refunded_at: g.refunded_at ?? null, refund: pub(states.get(g.id)!) }]));
+  const bySkill = new Map(skills.results.map((k) => [k.id, { id: k.id, item: 'skill' as const, title: k.title, slug: k.slug, cover: cover(k.cover_key), price_cents: k.price_cents, status: k.status, gift: k.provider !== 'stripe', created_at: k.created_at, refunded_at: null, refund: null }]));
   const list = slice.results.map((r) => (r.item === 'game' ? byGame.get(r.id) : bySkill.get(r.id))).filter((x): x is NonNullable<typeof x> => !!x);
   const total = tot?.n || 0;
   return { purchases: list, total, page, per_page: limit, pages: Math.max(1, Math.ceil(total / limit)), policy: { window_hours: s.refund_window_hours, max_play_minutes: s.refund_max_play_minutes } };
