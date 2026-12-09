@@ -5565,5 +5565,7 @@
   "Export all orders (CSV)": "전체 주문 내보내기 (CSV)",
   "Stripe is checking your details. This page updates as soon as you can sell.": "Stripe가 정보를 확인하고 있습니다. 판매할 수 있게 되면 이 페이지가 자동으로 업데이트됩니다.",
   "Stripe is still checking your details. Come back to this page in a few minutes.": "Stripe가 아직 정보를 확인하고 있습니다. 몇 분 후에 이 페이지를 다시 확인하세요.",
-  "Your selling account was set up in the other Stripe mode (test or live), so it cannot be used now. Choose Change country to set up a new one.": "판매 계정이 다른 Stripe 모드(테스트 또는 라이브)에서 설정되어 지금은 사용할 수 없습니다. '국가/지역 변경'을 선택해 새로 설정하세요."
+  "Your selling account was set up in the other Stripe mode (test or live), so it cannot be used now. Choose Change country to set up a new one.": "판매 계정이 다른 Stripe 모드(테스트 또는 라이브)에서 설정되어 지금은 사용할 수 없습니다. '국가/지역 변경'을 선택해 새로 설정하세요.",
+  "Take this game back from {buyer}? Nothing was paid, so nothing is refunded.": "{buyer}에게서 이 게임을 회수할까요? 결제가 없었으므로 환불되지 않습니다.",
+  "Taken back.": "회수했습니다."
 }

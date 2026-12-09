@@ -5586,5 +5586,7 @@
   "Export all orders (CSV)": "匯出全部訂單 (CSV)",
   "Stripe is checking your details. This page updates as soon as you can sell.": "Stripe 正在核驗你的資訊，可以開始銷售時此頁面會自動更新。",
   "Stripe is still checking your details. Come back to this page in a few minutes.": "Stripe 仍在核驗你的資訊，請幾分鐘後再回到此頁面查看。",
-  "Your selling account was set up in the other Stripe mode (test or live), so it cannot be used now. Choose Change country to set up a new one.": "你的收款商戶帳戶是在另一個 Stripe 模式（測試或正式）下開通的，目前無法使用。請點「更改國家/地區」重新開通。"
+  "Your selling account was set up in the other Stripe mode (test or live), so it cannot be used now. Choose Change country to set up a new one.": "你的收款商戶帳戶是在另一個 Stripe 模式（測試或正式）下開通的，目前無法使用。請點「更改國家/地區」重新開通。",
+  "Take this game back from {buyer}? Nothing was paid, so nothing is refunded.": "確定收回 {buyer} 的這款遊戲嗎？對方沒有付款，所以不會退款。",
+  "Taken back.": "已收回。"
 }
