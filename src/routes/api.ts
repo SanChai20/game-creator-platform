@@ -2694,15 +2694,17 @@ api.get('/console/projects/:id/implementation', async (c) => {
 // these figures are the platform's record of each sale: the price, the platform's cut and what went to the creator before
 // Stripe's processing fee.
 // ?4 (orders) / ?2 (count): a project id to show one game's orders, or NULL for all of the creator's games
+// Every payment on the creator's Stripe account is listed, a duplicate payment that was refunded at once included, so
+// the list matches the payments in their Express Dashboard.
 const ORDERS_SQL = `SELECT * FROM (
     SELECT x.id, 'game' AS item, p.id AS project_id, p.title, p.slug, x.price_cents, x.fee_cents, x.net_cents, x.status, x.created_at, x.refunded_at, (x.gifted_by IS NOT NULL) AS gift, x.duplicate,
       (SELECT q.stripe_refund_status FROM refund_requests q WHERE q.purchase_id = x.id) AS refund_status
-    FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ?1 AND x.provider = 'stripe' AND x.duplicate = 0 AND (?4 IS NULL OR x.project_id = ?4)
+    FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ?1 AND x.provider = 'stripe' AND (?4 IS NULL OR x.project_id = ?4)
     UNION ALL
     SELECT x.id, 'skill' AS item, p.id AS project_id, p.title, p.slug, x.price_cents, x.fee_cents, x.net_cents, x.status, x.created_at, x.refunded_at, 0 AS gift, 0 AS duplicate, NULL AS refund_status
     FROM skill_purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ?1 AND x.provider = 'stripe' AND x.fee_cents + x.net_cents > 0 AND (?4 IS NULL OR x.project_id = ?4)
   ) ORDER BY created_at DESC, id DESC LIMIT ?2 OFFSET ?3`;
-const ORDERS_COUNT = `SELECT (SELECT COUNT(*) FROM purchases WHERE owner_id = ?1 AND provider = 'stripe' AND duplicate = 0 AND (?2 IS NULL OR project_id = ?2))
+const ORDERS_COUNT = `SELECT (SELECT COUNT(*) FROM purchases WHERE owner_id = ?1 AND provider = 'stripe' AND (?2 IS NULL OR project_id = ?2))
   + (SELECT COUNT(*) FROM skill_purchases WHERE owner_id = ?1 AND provider = 'stripe' AND fee_cents + net_cents > 0 AND (?2 IS NULL OR project_id = ?2)) AS n`;
 
 api.get('/console/earnings', async (c) => {

@@ -90,7 +90,7 @@ export function Revenue({ id }: { id: string }) {
     const { orders } = await api<{ orders: any[] }>(`/console/projects/${id}/revenue/orders`);
     saveCsv(`${fileSlug(p.slug)}-orders.csv`, [
       ['order_id', 'date', 'time', 'item', 'gift', 'status', 'price_usd', 'platform_fee_usd', 'to_you_usd', 'refunded_date'],
-      ...orders.slice().reverse().map((o) => [o.id, ...localStamp(o.created_at), o.item, o.gift ? 'yes' : 'no', o.status, dollars(o.price_cents), dollars(o.fee_cents), dollars(o.net_cents), o.refunded_at ? localStamp(o.refunded_at)[0] : '']),
+      ...orders.slice().reverse().map((o) => [o.id, ...localStamp(o.created_at), o.item, o.gift ? 'yes' : 'no', o.duplicate ? 'duplicate_refunded' : o.status, dollars(o.price_cents), dollars(o.fee_cents), dollars(o.net_cents), o.refunded_at ? localStamp(o.refunded_at)[0] : '']),
     ]);
   });
 

@@ -39,6 +39,16 @@ document.addEventListener('load', seen, true); document.addEventListener('error'
 // Inject shared design tokens once at document head.
 document.head.insertAdjacentHTML('afterbegin', `<style id="tokens">${TOKENS_CSS}</style>`);
 
+// A page open across a deploy asks for build files that are gone (the asset store answers with the app page): load the
+// new version instead of leaving the page blank. Once per 30 s, so a real outage does not reload in a loop.
+window.addEventListener('vite:preloadError', (e) => {
+  const key = 'hc-stale-reload', last = Number(sessionStorage.getItem(key) || 0);
+  if (Date.now() - last < 30_000) return;
+  sessionStorage.setItem(key, String(Date.now()));
+  e.preventDefault();
+  location.reload();
+});
+
 const lazyNamed = <T, K extends keyof T>(loader: () => Promise<T>, key: K) =>
   lazy(() => loader().then((m) => ({ default: m[key] as unknown as ComponentType<any> })));
 

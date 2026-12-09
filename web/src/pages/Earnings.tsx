@@ -17,6 +17,7 @@ const beforeStripe = () => t('before Stripe’s fee', '未扣 Stripe 手续费')
 function orderStatus(o: any) {
   if (o.status === 'refunded' && o.refund_status === 'pending') return <Badge tone="warn">{t('Refund pending', '退款处理中')}</Badge>;
   if (o.status === 'refunded' && o.refund_status === 'failed') return <Badge tone="bad">{t('Refund failed', '退款失败')}</Badge>;
+  if (o.duplicate) return <Badge>{t('Duplicate, refunded', '重复付款·已退款')}</Badge>;
   return <StatusBadge status={o.status} />;
 }
 

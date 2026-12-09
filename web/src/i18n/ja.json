@@ -5567,6 +5567,7 @@
   "Your selling account was set up in the other Stripe mode (test or live), so it cannot be used now. Choose Change country to set up a new one.": "販売アカウントは Stripe の別のモード（テストまたは本番）で設定されたため、現在は使用できません。「国/地域を変更」を選んで新しく設定してください。",
   "Take this game back from {buyer}? Nothing was paid, so nothing is refunded.": "{buyer} からこのゲームを取り消しますか？支払いはないため、返金はありません。",
   "Taken back.": "取り消しました。",
+  "Duplicate, refunded": "重複支払い・返金済み",
   "Creators: refunds, disputes and negative balances": "クリエイター：返金、異議申し立て、マイナス残高",
   "Creators are responsible for their sales, including the taxes that apply to them. They bear the cost of refunds and disputes on their sales, including Stripe’s fees, and a sale that is refunded, or disputed by the buyer with their bank, no longer counts as sold.": "クリエイターは、適用される税金を含め、自身の販売に責任を負います。販売に関する返金と異議申し立ての費用は、Stripe の手数料を含めてクリエイターが負担します。返金された販売、または購入者が銀行を通じて異議を申し立てた販売は、販売済みとして数えられなくなります。",
   "{op} handles refunds for creators’ sales under the Refund policy. Buyers refund eligible games themselves, and {op} can also refund a sale itself: when it approves a refund request, when the law requires a refund, when a payment was made twice, or when a sale was unauthorised or fraudulent. Every refund is paid from the creator’s Stripe balance; {op} gives back its fee for that sale, and Stripe does not return its processing fee.": "{op} は返金ポリシーに基づき、クリエイターの販売の返金を処理します。条件を満たすゲームは購入者が自分で返金でき、{op} も自ら販売を返金できます：返金申請を承認したとき、法律で返金が求められるとき、支払いが二重に行われたとき、または販売が無断・不正なものだったときです。返金はすべてクリエイターの Stripe 残高から支払われます。{op} はその販売の手数料を返し、Stripe は決済手数料を返しません。",

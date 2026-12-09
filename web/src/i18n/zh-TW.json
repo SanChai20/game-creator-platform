@@ -5588,6 +5588,7 @@
   "Your selling account was set up in the other Stripe mode (test or live), so it cannot be used now. Choose Change country to set up a new one.": "你的收款商戶帳戶是在另一個 Stripe 模式（測試或正式）下開通的，目前無法使用。請點「更改國家/地區」重新開通。",
   "Take this game back from {buyer}? Nothing was paid, so nothing is refunded.": "確定收回 {buyer} 的這款遊戲嗎？對方沒有付款，所以不會退款。",
   "Taken back.": "已收回。",
+  "Duplicate, refunded": "重複付款·已退款",
   "Creators: refunds, disputes and negative balances": "創作者：退款、爭議與負餘額",
   "Creators are responsible for their sales, including the taxes that apply to them. They bear the cost of refunds and disputes on their sales, including Stripe’s fees, and a sale that is refunded, or disputed by the buyer with their bank, no longer counts as sold.": "創作者對其銷售負責，包括適用於其的稅費。創作者承擔其銷售產生的退款和爭議成本，包括 Stripe 的相關費用；被退款或被買家向銀行提出爭議的銷售不再計為已售。",
   "{op} handles refunds for creators’ sales under the Refund policy. Buyers refund eligible games themselves, and {op} can also refund a sale itself: when it approves a refund request, when the law requires a refund, when a payment was made twice, or when a sale was unauthorised or fraudulent. Every refund is paid from the creator’s Stripe balance; {op} gives back its fee for that sale, and Stripe does not return its processing fee.": "{op} 依《退款政策》處理創作者銷售的退款。買家可以自行為符合條件的遊戲退款，{op} 也可以自行為某筆銷售退款：核准退款申請時、法律要求退款時、重複付款時，或銷售未經授權或屬於詐欺時。每筆退款都從創作者的 Stripe 餘額中支付；{op} 會退回該筆銷售的平台費用，而 Stripe 不會退還其支付手續費。",
