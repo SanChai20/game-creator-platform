@@ -2,7 +2,7 @@
 // .pl-stage + .pl-picks colour-shifting hero, .pl-rail horizontal shelves with 56px arrows,
 // .pl-poster editor picks, .pl-rank big-numeral rankings, .pl-tiles category plates,
 // SearchBox, QueueBand, MoreLike, MoreFrom.
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { SkHits, SkShelf } from './skeletons';
 import { ago, api, blurb, shown, count, CoverImg, GameTile, genreHue, genreName, lastVisit, Link, navigate, num, price, PriceTag, recentPlays, SaleTag, seenGames, t, trialLabel, trialOf, MatureTag, useLang, Verdict, type GameCard } from './lib';
 import { Button, Icon, keyColorFor, coverFit, keyStyle, setDocumentKeyColor, wordFit } from './ui';
@@ -128,6 +128,43 @@ function pickLabel(g: GameCard, i: number): string {
   return g.featured ? t('Today\'s pick', '今日推荐') : i === 0 ? t('#1 this week', '本周第一') : t('Trending', '热门');
 }
 
+// The stage has a fixed height, so a long title can push the kicker or the buttons past its edges (three lines of a
+// big CJK title already do on a 1080p screen). The CSS sizes the title to the width; this then lowers it, only as far
+// as needed, until the kicker, title, blurb and buttons fit the copy block's height. Past the floor the line clamp ends
+// the title in an ellipsis.
+const TITLE_FLOOR = 22;
+function useFitTitle(box: RefObject<HTMLElement | null>, key: string) {
+  useLayoutEffect(() => {
+    const copy = box.current?.querySelector<HTMLElement>('.copy');
+    const h1 = copy?.querySelector<HTMLElement>('h1');
+    if (!copy || !h1) return;
+    const need = () => {
+      const kids = [...copy.children] as HTMLElement[];
+      const gap = parseFloat(getComputedStyle(copy).rowGap) || 0;
+      return kids.reduce((sum, k) => sum + k.offsetHeight, 0) + gap * Math.max(0, kids.length - 1);
+    };
+    const fit = () => {
+      h1.style.removeProperty('font-size');
+      const room = copy.clientHeight + 1;
+      if (need() <= room) return;
+      let hi = parseFloat(getComputedStyle(h1).fontSize), lo = Math.min(TITLE_FLOOR, hi);
+      for (let n = 0; n < 9 && hi - lo > 0.5; n++) {
+        const mid = (lo + hi) / 2;
+        h1.style.fontSize = `${mid}px`;
+        if (need() <= room) lo = mid; else hi = mid;
+      }
+      h1.style.fontSize = `${Math.floor(lo)}px`;
+    };
+    fit();
+    // the copy block's own size changes with the window, not with the title, so this never feeds itself
+    const ro = new ResizeObserver(fit);
+    ro.observe(copy);
+    let live = true;
+    document.fonts?.ready.then(() => { if (live) fit(); });
+    return () => { live = false; ro.disconnect(); };
+  }, [box, key]);
+}
+
 export function Spotlight({ games }: { games: GameCard[]; stats?: StoreStats }) {
   const lang = useLang();
   // shown() picks each game's title, blurb and cover in the reader's language, so a language switch redoes it
@@ -142,6 +179,7 @@ export function Spotlight({ games }: { games: GameCard[]; stats?: StoreStats }) 
   useEffect(() => { artBox.current = stage.current?.querySelector<HTMLElement>('.art') ?? null; });
   const tall = useTallFrame(artBox, !!g?.portrait);
   const kc = g ? keyColorFor(g.slug) : null;
+  useFitTitle(stage, g ? `${lang}\n${g.title}\n${blurb(g)}\n${g.price_cents}\n${i}` : '');
 
   // Recolour document :root (--key) so the floating dock's search orb matches the stage!
   useEffect(() => {

@@ -132,7 +132,7 @@
    three lines, the blurb to two or three, and the buttons sit on the block's floor. */
 /* Switching slides rearranges the text inside the stage; keep it out of scroll anchoring so the page never jumps. */
 .pl-stage { container-type: inline-size; --stage-pad: clamp(28px, 4.4vw, 72px); overflow-anchor: none; }
-.pl-stage .copy { display: flex; flex-direction: column; justify-content: center; overflow: hidden; }
+.pl-stage .copy { display: flex; flex-direction: column; justify-content: safe center; overflow: hidden; }
 .pl-stage .kicker { flex-wrap: nowrap; overflow: hidden; flex: none; }
 .pl-stage .kicker span { display: block; flex: 0 1 auto; min-width: 0; line-height: 34px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pl-stage .kicker span:first-child { flex-shrink: 0; max-width: 100%; }
@@ -149,6 +149,8 @@
      its 24px gap, and the dock's 88px plus a little air, so no pick sits under the dock on the first screen */
   .pl-stage { height: clamp(420px, calc(100svh - 300px), 720px); min-height: 0; }
   .pl-stage .art { min-height: 0; height: 100%; }
+  /* the copy block fills the card's height, so useFitTitle (store.tsx) can shrink a long title until everything fits */
+  .pl-stage .copy { align-self: stretch; min-height: 0; }
 }
 @media (max-width: 900px) {
   .pl-stage .copy {
