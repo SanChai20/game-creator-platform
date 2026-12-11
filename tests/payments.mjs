@@ -37,13 +37,13 @@ async function setup() {
   await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 1000, provider: 'stripe', providerRef: 'cs_1', paymentIntent: 'pi_1' });
   return env;
 }
-const row = (env, pi = 'pi_1') => env.DB.sql.prepare('SELECT price_cents, fee_cents, net_cents, status, currency FROM purchases WHERE payment_intent = ?').get(pi);
+const row = (env, pi = 'pi_1') => env.DB.sql.prepare('SELECT id, price_cents, fee_cents, net_cents, status, currency, dispute_open_at FROM purchases WHERE payment_intent = ?').get(pi);
 const ledger = (env) => env.DB.sql.prepare('SELECT kind, amount_cents FROM creator_ledger ORDER BY id').all().map((r) => [r.kind, r.amount_cents]);
 const sales = (env) => env.DB.sql.prepare("SELECT sales FROM projects WHERE id = 'g1'").get().sales;
 
 test('a sale on the platform account records the 15% commission and the creator\'s GBP share', async () => {
   const env = await setup();
-  assert.deepEqual({ ...row(env) }, { price_cents: 1000, fee_cents: 150, net_cents: 850, status: 'paid', currency: 'gbp' });
+  assert.deepEqual((({ id, dispute_open_at, ...r }) => r)(row(env)), { price_cents: 1000, fee_cents: 150, net_cents: 850, status: 'paid', currency: 'gbp' });
   assert.equal(sales(env), 1);
   assert.deepEqual(ledger(env), [['sale', 850]]);
   assert.deepEqual(splitSale(1000, S, true), { fee: 80, net: 920, cut: 80, cut_percent: 8, bps: 800 });
@@ -59,15 +59,20 @@ test('a full refund takes access away once', async () => {
   assert.equal(sales(env), 0);
 });
 
-test('a chargeback revokes access; winning it gives it back once', async () => {
-  const env = await setup();
+test('v7.5 §6: the buyer keeps access while a chargeback is open; its earnings are held, and winning gives them back once', async () => {
+  const env = await setup(), total = () => ledger(env).reduce((a, [, c]) => a + c, 0);
   assert.equal(await disputePurchase(env, 'pi_1'), true);
   assert.equal(await disputePurchase(env, 'pi_1'), false);
-  assert.equal(await owns(env, 'u_buyer', 'g1'), false);
-  assert.equal(sales(env), 0);
+  assert.equal(await owns(env, 'u_buyer', 'g1'), true, 'access stays while the dispute is open');
+  assert.equal(row(env).status, 'paid');
+  assert.ok(row(env).dispute_open_at);
+  assert.equal(total(), 0, 'the creator share is held');
+  assert.equal(await refundPurchase(env, { paymentIntent: 'pi_1' }), false, 'no refund on top of an open dispute');
   assert.equal(await disputeWon(env, 'pi_1'), true);
   assert.equal(await disputeWon(env, 'pi_1'), false);
   assert.equal(await owns(env, 'u_buyer', 'g1'), true);
+  assert.equal(row(env).dispute_open_at, null);
+  assert.equal(total(), 850);
   assert.equal(sales(env), 1);
 });
 
@@ -81,17 +86,20 @@ test('each dispute is its own event: disputed, won, then disputed again takes th
   assert.equal(total(), 850);
   assert.equal(await disputePurchase(env, 'pi_1', 'dp_2'), true, 'a second dispute after a win');
   assert.equal(total(), 0, 'the creator\'s share is held again while it is open');
-  assert.equal(await owns(env, 'u_buyer', 'g1'), false);
-  assert.equal(await disputeLost(env, 'pi_1'), true);
+  assert.equal(await owns(env, 'u_buyer', 'g1'), true);
+  assert.equal(await disputeLost(env, 'pi_1', 'dp_1'), false, 'the outcome of an earlier dispute changes nothing');
+  assert.equal(await disputeLost(env, 'pi_1', 'dp_2'), true);
+  assert.equal(await owns(env, 'u_buyer', 'g1'), false, 'a lost dispute ends access');
   assert.equal(total(), 0, 'and stays taken back when it is lost');
   assert.deepEqual(ledger(env).map(([k]) => k), ['sale', 'dispute', 'dispute_won', 'dispute']);
   for (const r of env.DB.sql.prepare('SELECT entry, SUM(amount) AS s FROM finance_journal GROUP BY entry').all()) assert.equal(r.s, 0, r.entry);
 });
 
-test('a lost chargeback is marked lost once and stays revoked', async () => {
+test('a lost chargeback is marked lost once, ends access and stops counting as a sale', async () => {
   const env = await setup();
   assert.equal(await disputeLost(env, 'pi_1'), false);   // nothing disputed yet
   await disputePurchase(env, 'pi_1');
+  assert.equal(sales(env), 1, 'still a sale while the dispute is open');
   assert.equal(await disputeLost(env, 'pi_1'), true);
   assert.equal(await disputeLost(env, 'pi_1'), false);
   assert.equal(row(env).status, 'dispute_lost');
@@ -100,14 +108,19 @@ test('a lost chargeback is marked lost once and stays revoked', async () => {
   assert.equal(await disputeWon(env, 'pi_1'), false);    // a lost dispute is final
 });
 
-test('a won chargeback after a re-purchase does not clash', async () => {
+test('a radar early fraud warning holds the sale like an open dispute until an admin releases it', async () => {
+  const { earlyFraudWarning } = await import('../src/earnings.ts');
+  const { releaseRiskHold, balanceOf, disputeExposure } = await import('../src/payouts.ts');
   const env = await setup();
-  await disputePurchase(env, 'pi_1');
-  // the buyer bought the game again while the dispute was open
-  await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 1000, provider: 'stripe', providerRef: 'cs_2', paymentIntent: 'pi_2' });
-  assert.equal(await disputeWon(env, 'pi_1'), true);
-  assert.equal(row(env).status, 'dispute_won');
+  env.DB.sql.exec('UPDATE creator_ledger SET available_at = 0');
+  assert.equal((await balanceOf(env, 'u_maker')).available, 850);
+  assert.equal(await earlyFraudWarning(env, 'pi_1', 'issfr_1'), true);
+  assert.equal((await balanceOf(env, 'u_maker')).available, 0, 'held');
   assert.equal(await owns(env, 'u_buyer', 'g1'), true);
+  assert.equal(await disputeExposure(env, { dispute_fee_cents: 2000 }), 1000 + 2000 - 850, 'counted in the reserve floor');
+  assert.equal(await releaseRiskHold(env, 'game', row(env).id, 'no dispute came'), true);
+  assert.equal((await balanceOf(env, 'u_maker')).available, 850);
+  assert.equal(await disputeExposure(env, { dispute_fee_cents: 2000 }), 0);
 });
 
 test('webhook signatures: only a fresh, correct signature is accepted', async () => {

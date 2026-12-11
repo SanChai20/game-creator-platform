@@ -8,10 +8,11 @@ import { AppError, bad, forbidden, notFound, type Env, type Project, type User }
 import { guardCover } from '../originality-check';
 import { writingProblem } from '../text-rules.js';
 import { trustedVoter, VOTER_WAIT } from '../voter-trust.js';
-import { clearGuestCookie, clientNet, createSessionCookies, endPreviousLogin, existingGuestId, guestCookieId, guestIdentity, userById, userFromRequest, isGuestId, loginIdOf, newUserId, rateLimit, setMark, hasMark, underLimit, requireUser, sessionCookies, sessionToken, type AppVariables, type Ctx } from '../auth';
-import { CODE_TTL_MS, checkCode, cleanName, confirmedUntil, markConfirmed, newSignupLink, normEmail, peekSignupLink, publicDisplayName, safeNext, startCode, takeSignupLink, validEmail } from '../email-auth';
+import { clearGuestCookie, clientNet, createSessionCookies, ipHash, endPreviousLogin, existingGuestId, guestCookieId, guestIdentity, userById, userFromRequest, isGuestId, loginIdOf, newUserId, rateLimit, setMark, hasMark, underLimit, requireUser, sessionCookies, sessionToken, type AppVariables, type Ctx } from '../auth';
+import { CODE_TTL_MS, CONFIRM_WINDOW_MS, checkCode, cleanName, confirmedUntil, markConfirmed, newSignupLink, normEmail, peekSignupLink, publicDisplayName, safeNext, startCode, takeSignupLink, validEmail } from '../email-auth';
 import { ALGS, PASSKEY_CHALLENGE_TTL_MS, passkeyName, verifyAssertion, verifyRegistration, type AssertionJSON, type RegistrationJSON } from '../passkey';
 import { sendAuthMail } from '../auth-mail';
+import { requireMfa } from '../mfa';
 import { authFeature } from '../auth-feature';
 import { pageLang } from '../consent-text';
 import { CHECKOUT_LOCALE, sellerNote } from '../checkout-text';
@@ -19,12 +20,12 @@ import { GUEST_SESSION_S, PLAY_SESSION_S } from './rt';
 import { gameUrl, playKey, undeployGame } from '../deploy';
 import { ensurePreview } from '../cleanup';
 import { deleteAccount, deleteBlocker } from '../account';
-import { devMailOn, devOutbox, testMailbox } from '../mail';
+import { devMailOn, devOutbox, payoutActionMail, testMailbox } from '../mail';
 import { answerChallenge, beginSetup, confirmSetup, disableTwoFactor, replaceRecoveryCodes, startChallenge, twoFactorOn, twoFactorState, useCode } from '../two-factor';
-import { disputeLost, disputePurchase, disputeWon, freeSkillShared, owns, ownsSkill, partialRefund, revokeIfUnowned, recordPurchase, refundPurchase, splitSale, splitSkillSale } from '../earnings';
-import { authorizePayout, bindRecipient, cancelPayout, confirmReceipt, payoutView, requestPayout, setProfile, wiseEvent } from '../payouts';
+import { disputeLost, disputePurchase, disputeWon, earlyFraudWarning, freeSkillShared, owns, ownsSkill, partialRefund, revokeIfUnowned, recordPurchase, refundPurchase, splitSale, splitSkillSale } from '../earnings';
+import { authorizePayout, bindRecipient, cancelPayout, confirmReceipt, payoutRequirements, payoutView, requestPayout, setProfile, wiseEvent } from '../payouts';
 import { verifyWiseSignature } from '../wise';
-import { CURRENCY, FEE_POLICY, MIN_CHARGE_PENCE, commissionBps, parsePounds, split } from '../money';
+import { CURRENCY, FEE_POLICY, MIN_CHARGE_PENCE, commissionBps, gbp, parsePounds, split } from '../money';
 import { gameRefundState, purchaseHistory, requestRefund, stripePay, syncRefund, syncStripeRefunds } from '../refunds';
 import { buyerCase, buyerResolve, buyerWrite, caseById, casesOfPurchases, caseView, creatorCases, creatorRefund, creatorWrite, escalate } from '../purchase-help';
 import { liveSkill, setSkillPrice, skillCopied, skillCoverage, skillLangCodes, skillSalesOf, storeItem, storeList } from '../skills';
@@ -504,7 +505,16 @@ api.post('/account/confirm/passkey', async (c) => {
   await rateLimit(c.env, 'confirmpk:' + u.id, 20, 900);
   await checkPasskey(c, b.credential as AssertionJSON, 'confirm', u.id);
   const id = await loginIdOf(c.req.raw, c.get('site'));
-  if (id) await markConfirmed(c.env, id);
+  if (id) await markConfirmed(c.env, id, now(), true);
+  return c.json({ ok: true, confirmed_until: await confirmedUntil(c.env, id) });
+});
+// Confirming with the authenticator app (or a recovery code): a second factor, so it also counts for requireMfa.
+api.post('/account/confirm/two-factor', async (c) => {
+  const u = requireUser(c), b = await c.req.json<{ code?: string }>().catch(() => ({} as { code?: string }));
+  await rateLimit(c.env, 'confirmtotp:' + u.id, 10, 900);
+  if (!(await useCode(c.env, u.id, String(b.code || '')))) throw new AppError(401, 'That code is not right. Use the code your authenticator app shows now.', 'bad_totp');
+  const id = await loginIdOf(c.req.raw, c.get('site'));
+  if (id) await markConfirmed(c.env, id, now(), true);
   return c.json({ ok: true, confirmed_until: await confirmedUntil(c.env, id) });
 });
 
@@ -529,6 +539,7 @@ api.post('/account/email/send', async (c) => {
   const email = normEmail(b.email);
   if (!validEmail(email)) throw new AppError(400, 'Enter a valid email address.', 'bad_email');
   if (email === u.email) throw new AppError(409, 'Your account already uses this email.', 'same_email');
+  await requireMfa(c);
   await rateLimit(c.env, 'emailchange:' + u.id, 5, 3600);
   if (await c.env.DB.prepare("SELECT 1 FROM users WHERE email = ? AND status != 'deleted'").bind(email).first()) throw new AppError(409, 'Another account uses this email.', 'email_taken');
   const { handle, code } = await startCode(c.env, 'email', email, u.id);
@@ -538,13 +549,14 @@ api.post('/account/email/send', async (c) => {
 api.post('/account/email', async (c) => {
   const u = requireUser(c), b = await c.req.json<{ challenge?: string; code?: string }>().catch(() => ({} as any));
   await requireConfirmed(c);
+  await requireMfa(c);
   await rateLimit(c.env, 'emailcheck:' + u.id, 20, 900);
   const r = await checkCode(c.env, 'email', String(b.challenge || ''), String(b.code || ''));
   if (!r.ok || r.userId !== u.id) throw r.ok || r.reason === 'bad_code'
     ? new AppError(401, 'That code is not right. Use the code in the latest email from us.', 'bad_email_code')
     : new AppError(401, 'This code has expired or had too many wrong tries. Ask for a new code.', 'code_expired');
   const t = now();
-  const upd = await c.env.DB.prepare("UPDATE users SET email = ?, email_verified_at = ? WHERE id = ? AND NOT EXISTS (SELECT 1 FROM users WHERE email = ? AND id != ?)").bind(r.email, t, u.id, r.email, u.id).run().catch(() => null);
+  const upd = await c.env.DB.prepare("UPDATE users SET email = ?, email_verified_at = ?, email_changed_at = ? WHERE id = ? AND NOT EXISTS (SELECT 1 FROM users WHERE email = ? AND id != ?)").bind(r.email, t, t, u.id, r.email, u.id).run().catch(() => null);
   if (!upd?.meta.changes) throw new AppError(409, 'Another account uses this email.', 'email_taken');
   // codes and links still on their way to the old address stop working
   await c.env.DB.batch([
@@ -552,6 +564,11 @@ api.post('/account/email', async (c) => {
     c.env.DB.prepare('DELETE FROM signup_links WHERE email = ?').bind(u.email),
   ]);
   await sendAuthMail(c.env, u.email, pageLang(c.req.raw), { kind: 'email_changed', name: u.name, email: r.email }).catch(() => false);
+  // a creator's withdrawals wait after the change (v7.5 §3.2), and both the old and the new address are told
+  if (await c.env.DB.prepare('SELECT 1 FROM payout_profiles WHERE user_id = ?').bind(u.id).first()) {
+    const until = t + Math.max(0, (await getSettings(c.env)).email_change_hold_hours) * 3600000;
+    await Promise.all([payoutActionMail(c.env, u.id, 'email_changed', { until, to: u.email }), payoutActionMail(c.env, u.id, 'email_changed', { until })].map((x) => x.catch(() => false)));
+  }
   return c.json({ ok: true, email: r.email });
 });
 
@@ -1829,6 +1846,9 @@ async function checkout(c: Ctx, u: User, name: string, amount: number, metadata:
   if (!platformSale) {
     const seller = await sellerOf(c.env, metadata.project_id);
     if (!seller.ready) throw new AppError(409, 'This game is not for sale right now.', 'not_for_sale');
+    // the owner-set minimum paid price, after every discount (v7.5 §4): unset keeps paid checkout closed
+    if (!(settings.min_paid_price_cents > 0)) throw new AppError(409, 'Paid games open soon: the store is not taking payments for games yet.', 'paid_checkout_closed');
+    if (amount < settings.min_paid_price_cents) throw new AppError(409, `This price is below the lowest price the store accepts (${gbp(settings.min_paid_price_cents)}).`, 'price_below_minimum', gbp(settings.min_paid_price_cents));
   }
   // EU and UK law gives buyers 14 days to cancel a purchase of digital content unless they ask for it right away and
   // accept losing that right. The buyer ticks that on the site before Checkout opens (web/src/buy-consent.tsx): Stripe's
@@ -1860,9 +1880,9 @@ async function checkout(c: Ctx, u: User, name: string, amount: number, metadata:
     if (old?.status === 'expired') await c.env.DB.prepare("UPDATE orders SET status = 'expired' WHERE id = ? AND status = 'open'").bind(prev.id).run();
     // complete (paid or processing) or unknown: it follows its own order; a new order is made for this request
   }
-  await c.env.DB.prepare(`INSERT INTO orders (id, user_id, kind, project_id, beneficiary_id, owner_id, currency, list_pence, amount_pence, discount, creator_discount_pence, platform_subsidy_pence, commission_bps, open_implementation, fee_policy, platform_pence, creator_pence, consent_at, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .bind(orderId, u.id, saleKind, metadata.project_id || null, o.beneficiary || u.id, platformSale ? null : o.owner || null, CURRENCY, o.listPence ?? amount, amount, discount ? JSON.stringify({ ...discount, funded_by: 'creator' }) : null, creatorDiscount, subsidy, bps, o.open ? 1 : 0, FEE_POLICY, sp.platform, sp.creator, consentAt, t0).run();
+  await c.env.DB.prepare(`INSERT INTO orders (id, user_id, kind, project_id, beneficiary_id, owner_id, currency, list_pence, amount_pence, discount, creator_discount_pence, platform_subsidy_pence, commission_bps, open_implementation, fee_policy, platform_pence, creator_pence, consent_at, created_at, buyer_ip_hash)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(orderId, u.id, saleKind, metadata.project_id || null, o.beneficiary || u.id, platformSale ? null : o.owner || null, CURRENCY, o.listPence ?? amount, amount, discount ? JSON.stringify({ ...discount, funded_by: 'creator' }) : null, creatorDiscount, subsidy, bps, o.open ? 1 : 0, FEE_POLICY, sp.platform, sp.creator, consentAt, t0, await ipHash(c.env, c.req.raw)).run();
   const meta = { ...metadata, order_id: orderId, ...(consentAt ? { immediate_access_consent_at: new Date(consentAt).toISOString() } : {}) };
   const session = await stripe<{ id: string; url: string }>(c.env, 'POST', '/checkout/sessions', {
     // Horylo LLC is the merchant of record itself, so Stripe's Managed Payments (Stripe as merchant of record), which new
@@ -2332,13 +2352,19 @@ api.post('/stripe/webhook', async (c) => {
     // each refund's state is recorded; the sale follows only what has succeeded, and a failure is sent to an admin
     await syncRefund(c.env, o);
   } else if ((event.type === 'charge.dispute.created' || event.type === 'charge.dispute.closed') && o?.payment_intent) {
-    // A chargeback takes the buyer's access and both shares of the sale while it is open; winning (or an inquiry closing)
-    // gives them back once. Each dispute is its own event: a sale won and disputed again is taken back again.
+    // A chargeback holds both shares of the sale while it is open and the buyer keeps access (v7.5 §6); losing it ends
+    // access from that purchase, winning (or an inquiry closing) gives the shares back once. Each dispute is its own
+    // event: a sale won and disputed again is held again.
     const pi = piOf(o.payment_intent)!;
     await syncPayment(c.env, pi);
-    if (event.type === 'charge.dispute.created') { if (!(await disputePurchase(c.env, pi, o.id))) await revokeCreatorFee(c.env, pi, 'disputed'); }
+    if (event.type === 'charge.dispute.created') await disputePurchase(c.env, pi, o.id);
     else if (o.status === 'won' || o.status === 'warning_closed') { if (!(await disputeWon(c.env, pi, o.id))) await restoreCreatorFee(c.env, pi); }
-    else if (o.status === 'lost') await disputeLost(c.env, pi);
+    else if (o.status === 'lost') { if (!(await disputeLost(c.env, pi, o.id))) await revokeCreatorFee(c.env, pi, 'disputed'); }
+  } else if (event.type === 'radar.early_fraud_warning.created' && o?.payment_intent) {
+    // an early fraud warning is treated as an open dispute for holds (v7.5 §3.1)
+    const pi = piOf(o.payment_intent)!;
+    await syncPayment(c.env, pi);
+    await earlyFraudWarning(c.env, pi, String(o.id || 'efw'));
   }
   return c.json({ received: true });
 });
@@ -2745,8 +2771,9 @@ api.get('/console/earnings', async (c) => {
   ]);
   // games of this creator with a price: they can only be bought once the creator has given their payout details
   const priced = await db.prepare("SELECT COUNT(*) AS n FROM projects WHERE owner_id = ? AND status != 'removed' AND (price_cents > 0 OR skill_price_cents > 0)").bind(u.id).first<{ n: number }>();
-  const pv = await payoutView(c.env, u.id);
+  const pv = await payoutView(c.env, u.id, s);
   return c.json({
+    gate: pv.gate, recipients: pv.recipients, mfa_ready: !!u.totp_enabled_at || !!(await db.prepare('SELECT 1 FROM passkeys WHERE user_id = ? LIMIT 1').bind(u.id).first()),
     seller: { has_account: !!pv.profile, ready: !!pv.profile, verified: pv.eligibility.ok, priced_items: priced?.n || 0 },
     balance: pv.balance, profile: pv.profile, eligibility: pv.eligibility, payouts: pv.payouts, ledger: pv.ledger, payouts_enabled: !!s.payouts_enabled, currency: CURRENCY,
     commission_change: s.commission_change_on ? { on: s.commission_change_on, cut: s.platform_fee_percent_next, open: s.platform_fee_open_percent_next, skill: s.skill_fee_percent_next } : null,
@@ -2765,11 +2792,26 @@ api.put('/console/payout-profile', async (c) => {
   await requireConfirmed(c);   // where the money goes: a fresh proof it is them
   await rateLimit(c.env, 'payoutprof:' + u.id, 10, 3600);
   const b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
-  return c.json({ profile: await setProfile(c.env, u.id, b) });
+  return c.json({ profile: await setProfile(c.env, u.id, b, await getSettings(c.env)) });
+});
+// The payout account form (v7.5 §7.1), built from Wise's account requirements for the creator's currency. POST asks again
+// with the values so far, after a field marked refresh changed. The values are passed to Wise and never stored or logged.
+api.get('/console/payout-requirements', async (c) => {
+  const u = requireUser(c);
+  await rateLimit(c.env, 'payoutreqs:' + u.id, 30, 3600);
+  c.header('cache-control', 'private, no-store');
+  return c.json(await payoutRequirements(c.env, await getSettings(c.env), u.id));
+});
+api.post('/console/payout-requirements', async (c) => {
+  const u = requireUser(c);
+  await rateLimit(c.env, 'payoutreqs:' + u.id, 60, 3600);
+  const b = await c.req.json<{ type?: unknown; details?: unknown }>().catch(() => ({} as { type?: unknown; details?: unknown }));
+  c.header('cache-control', 'private, no-store');
+  return c.json(await payoutRequirements(c.env, await getSettings(c.env), u.id, b));
 });
 api.put('/console/payout-recipient', async (c) => {
   const u = requireUser(c);
-  await requireConfirmed(c);
+  await requireMfa(c);
   await rateLimit(c.env, 'payoutrcpt:' + u.id, 10, 3600);
   const b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
   return c.json({ profile: await bindRecipient(c.env, await getSettings(c.env), u.id, b) });
@@ -2782,11 +2824,11 @@ api.post('/console/payouts', async (c) => {
   const amount = b.amount_pence != null ? Number(b.amount_pence) : parsePounds(b.amount);
   if (amount == null || !Number.isFinite(amount)) throw bad('Enter the amount to withdraw, in pounds.');
   const quote = await requestPayout(c.env, await getSettings(c.env), u.id, amount);
-  return c.json({ ok: true, quote, ...(await payoutView(c.env, u.id)) });
+  return c.json({ ok: true, quote, ...(await payoutView(c.env, u.id, await getSettings(c.env))) });
 });
 api.post('/console/payouts/:id/authorize', async (c) => {
   const u = requireUser(c);
-  await requireConfirmed(c);
+  await requireMfa(c);
   const r = await authorizePayout(c.env, u.id, c.req.param('id'));
   return c.json({ ok: true, ...r, ...(await payoutView(c.env, u.id)) });
 });

@@ -10,7 +10,7 @@ import { register } from 'node:module';
 import { SKILL_OUTLINE, checkSkill, headingsOf, normalizeSkill, skillMarkdown, skillName } from '../src/skill-rules.js';
 
 register('./ts-hook.mjs', import.meta.url);
-const { splitSale, splitSkillSale, freeSkillShared, recordPurchase, refundPurchase, disputePurchase, disputeWon, owns, ownsSkill } = await import('../src/earnings.ts');
+const { splitSale, splitSkillSale, freeSkillShared, recordPurchase, refundPurchase, disputePurchase, disputeWon, disputeLost, owns, ownsSkill } = await import('../src/earnings.ts');
 const { gameRefundState, adminRefund, requestRefund } = await import('../src/refunds.ts');
 const { writeSkill, skillGate, storeItem, storeList, liveSkill, setSkillPrice } = await import('../src/skills.ts');
 const { SETTING_DEFS } = await import('../src/settings.ts');
@@ -116,14 +116,19 @@ test('skill sales are their own: own table, own counter; refunds and chargebacks
   assert.equal(await ownsSkill(env, 'u_buyer', 'g1'), false);
   assert.equal(await owns(env, 'u_buyer', 'g1'), true);   // the game is untouched
   assert.equal(project(env).skill_sales, 0); assert.equal(project(env).sales, 1);
-  // a chargeback on a second skill purchase, then won
+  // a chargeback on a second skill purchase: access stays while it is open (v7.5), then won
   await recordPurchase(env, S, { userId: 'u_other', projectId: 'g1', ownerId: 'u_maker', title: 'Bloom', priceCents: 1500, provider: 'stripe', providerRef: 'cs_skill2', paymentIntent: 'pi_skill2', item: 'skill' });
   assert.equal(await disputePurchase(env, 'pi_skill2'), true);
-  assert.equal(await ownsSkill(env, 'u_other', 'g1'), false);
+  assert.equal(await ownsSkill(env, 'u_other', 'g1'), true);
   assert.equal(await disputeWon(env, 'pi_skill2'), true);
   assert.equal(await disputeWon(env, 'pi_skill2'), false);
   assert.equal(await ownsSkill(env, 'u_other', 'g1'), true);
   assert.equal(project(env).skill_sales, 1);
+  // a lost chargeback ends access and the sale
+  assert.equal(await disputePurchase(env, 'pi_skill2'), true);
+  assert.equal(await disputeLost(env, 'pi_skill2'), true);
+  assert.equal(await ownsSkill(env, 'u_other', 'g1'), false);
+  assert.equal(project(env).skill_sales, 0);
 });
 
 
