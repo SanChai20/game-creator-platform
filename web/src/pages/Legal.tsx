@@ -41,6 +41,7 @@ export function Legal({ doc }: { doc: LegalDoc }) {
     hours: Number(s.refund_window_hours ?? 24), minutes: Number(s.refund_max_play_minutes ?? 15),
     limitN: Number(s.refund_limit_count ?? 3), limitDays: Number(s.refund_limit_days ?? 30),
     chatDays: Math.max(7, Number(s.dm_keep_days) || 365),
+    payoutMin: Number(s.payout_min_cents ?? 10000) / 100, holdDays: Number(s.earnings_hold_days ?? 14),
   });
   return (
     <LegalFrame doc={doc} brand={brand}>

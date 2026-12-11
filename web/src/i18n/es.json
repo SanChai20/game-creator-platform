@@ -5675,5 +5675,7 @@
   "Creator agreement": "Acuerdo de creadores",
   "Creator payouts": "Pagos a creadores",
   "Copyright": "Derechos de autor",
-  "These legal documents are published in English, and the English text is the one that applies.": "Estos documentos legales se publican en inglés, y se aplica el texto en inglés."
+  "These legal documents are published in English, and the English text is the one that applies.": "Estos documentos legales se publican en inglés, y se aplica el texto en inglés.",
+  "Lowest amount of available earnings a creator can ask to be paid out (shown in the creator agreement and payout policy)": "Importe mínimo de ganancias disponibles que un creador puede pedir que se le pague (se muestra en el acuerdo de creadores y la política de pagos)",
+  "Days after a sale before a creator's earnings from it become available for payout (shown in the creator agreement and payout policy)": "Días tras una venta hasta que las ganancias del creador por ella están disponibles para el pago (se muestra en el acuerdo de creadores y la política de pagos)"
 }
