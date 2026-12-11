@@ -38,7 +38,7 @@ export function Legal({ doc }: { doc: LegalDoc }) {
     brand, op: OPERATOR.name, state: OPERATOR.jurisdiction, address: OPERATOR.address,
     support: String(s.support_email || OPERATOR.supportEmail), legal: OPERATOR.legalEmail,
     cut, openCut: Number(s.platform_fee_open_percent ?? cut), skillPct: Number(s.skill_fee_percent ?? 5),
-    hours: Number(s.refund_window_hours ?? 24), minutes: Number(s.refund_max_play_minutes ?? 10),
+    hours: Number(s.refund_window_hours ?? 24), minutes: Number(s.refund_max_play_minutes ?? 15),
     limitN: Number(s.refund_limit_count ?? 3), limitDays: Number(s.refund_limit_days ?? 30),
     chatDays: Math.max(7, Number(s.dm_keep_days) || 365),
   });
