@@ -486,6 +486,19 @@ export const ERRORS = {
   "api.cover_failed_validation": "The cover failed validation: {notes}",
   "api.unknown_language": "Unknown language.",
   "api.theme_day_or_night": "Theme must be day or night.",
+  "copyright.no_notice_reference": "No copyright notice has that reference.",
+  "copyright.only_creator_can_answer": "Only the creator of the game this notice is about can answer it, signed in to their account.",
+  "copyright.counter_waiting": "Your counter-notice {id} is waiting for our copyright agent.",
+  "copyright.no_such_notice": "No such notice.",
+  "copyright.notice_already": "This notice is already {status}.",
+  "copyright.names_no_game": "This notice names no game on the platform. Name the game, or reject the notice.",
+  "copyright.game_already_removed": "That game was already removed.",
+  "copyright.nothing_disabled": "This notice has not disabled anything.",
+  "copyright.court_needs_disabled": "Only a notice that disabled a game can be marked as taken to court.",
+  "copyright.counter_already": "This counter-notice is already {status}.",
+  "copyright.notice_no_longer_disables": "The notice it answers no longer disables the game.",
+  "copyright.not_about_your_games": "No copyright notice with that reference is about one of your games.",
+  "copyright.action_must_one": "action must be one of: {actions}.",
 };
 
 const esc = (s) => s.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&');

@@ -179,6 +179,7 @@ export const JOBS: { job: string; every: number; what: string }[] = [
   { job: 'picks', every: 10, what: 'Today\'s picks (chosen once a day)' },
   { job: 'rollout', every: 10, what: 'Game runtime rollout' },
   { job: 'mature', every: 10, what: 'Age rating backfill' },
+  { job: 'copyright restores', every: 10, what: 'Games restored after a copyright counter-notice' },
   { job: 'cleanup', every: 1440, what: 'Expired data cleanup' },
   { job: 'fingerprints', every: 1440, what: 'Originality fingerprint backfill' },
 ];

@@ -809,6 +809,90 @@ function ContentReports() {
   );
 }
 
+// ---- copyright notices (src/copyright.ts) ---------------------------------------------------------------------------
+const CR_STATUS = (): Record<string, string> => ({ received: t('Waiting for you', '待处理'), rejected: t('Rejected', '已驳回'), disabled: t('Access disabled', '已禁用访问'), countered: t('Counter-notice accepted', '已接受反通知'), court: t('Court action', '已起诉'), restored: t('Restored', '已恢复'), withdrawn: t('Withdrawn', '已撤回'), accepted: t('Forwarded', '已转交') });
+const CR_ACTIONS = (): Record<string, [string, 'primary' | 'secondary' | 'ghost' | 'danger']> => ({
+  disable: [t('Disable access', '禁用访问'), 'danger'], reject: [t('Reject', '驳回'), 'ghost'], withdraw: [t('Mark withdrawn', '标记为已撤回'), 'ghost'],
+  court: [t('Sender filed in court', '发送方已起诉'), 'secondary'], restore: [t('Restore now', '立即恢复'), 'secondary'],
+  accept_counter: [t('Accept and forward', '接受并转交'), 'primary'], reject_counter: [t('Reject', '驳回'), 'ghost'],
+});
+function crActions(n: any): string[] {
+  if (n.kind === 'counter') return n.status === 'received' ? ['accept_counter', 'reject_counter'] : [];
+  return n.status === 'received' ? ['disable', 'reject'] : n.status === 'disabled' ? ['restore', 'withdraw'] : n.status === 'countered' ? ['court', 'restore', 'withdraw'] : n.status === 'court' ? ['restore', 'withdraw'] : [];
+}
+
+function CopyrightNotices() {
+  const [closed, setClosed] = useState(false), [page, setPage] = useState(1), { busy, act } = useAct();
+  const [notes, setNotes] = useState<Record<string, string>>({}), [games, setGames] = useState<Record<string, string>>({});
+  useEffect(() => { setPage(1); }, [closed]);
+  const { data, error, loading, reload } = useData<any>(`/admin/copyright?page=${page}&per_page=${ADMIN_PAGE_SIZE}${closed ? '&status=closed' : ''}`);
+  useEffect(() => { if (data && page > data.pages) setPage(data.pages); }, [data, page]);
+  const decide = (n: any, action: string) => act(n.id, async () => {
+    const r = await api(`/admin/copyright/${n.id}`, { body: { action, note: notes[n.id] || '', project: games[n.id] || undefined } });
+    await reload();
+    if (r?.repeat_infringer) alert(t('This creator now has {n} copyright strikes in 12 months. Under the repeat infringer policy, consider terminating the account.', '该创作者 12 个月内已有 {n} 次版权警告。根据重复侵权政策，请考虑终止该账户。', { n: r.strikes }));
+  }, t('Done. The people concerned were emailed.', '已完成，并已邮件通知相关方。'));
+  const terminate = (n: any) => act(n.id, async () => { await api(`/admin/users/${n.owner_id}`, { method: 'PATCH', body: { status: 'suspended' } }); await reload(); }, t('Account terminated: suspended and its games taken off the store.', '账户已终止：已停用，其游戏已从商店下架。'));
+  return (
+    <section className="ap-sec">
+      <header>
+        <h2>{t('Copyright notices', '版权通知')}</h2>
+        <span className="hc-spacer" />
+        <label className="hc-row hc-small" style={{ cursor: 'pointer' }}>
+          <Switch checked={closed} onChange={(e) => setClosed(e.target.checked)} />
+          <span>{t('Show decided', '显示已处理')}</span>
+        </label>
+      </header>
+      {error && !data ? <Fail error={error} retry={reload} /> : loading && !data ? <ReportListSkeleton /> : !data.notices.length ? (
+        <div className="ap-panel"><p className="hc-mute">{closed ? t('No decided notices.', '没有已处理的通知。') : t('No notice or counter-notice is waiting.', '没有待处理的通知或反通知。')}</p></div>
+      ) : (
+        <div className="hc-col" style={{ gap: 12 }}>
+          {data.notices.map((n: any) => (
+            <article key={n.id} className="ap-thread">
+              <div className="hc-row wrap" style={{ justifyContent: 'space-between' }}>
+                <span className="hc-row wrap" style={{ gap: 8 }}>
+                  <Badge tone={n.kind === 'counter' ? 'accent' : undefined}>{n.kind === 'counter' ? t('Counter-notice', '反通知') : t('Notice', '通知')}</Badge>
+                  <b className="mono">{n.id}</b>
+                  {n.title ? (n.game_status === 'live' ? <Link className="hc-link" to={`/g/${n.slug}`}>{n.title}</Link> : <span>{n.title}</span>) : <span className="hc-mute">{t('No game matched', '未匹配到游戏')}</span>}
+                  {n.game_status && <StatusBadge status={n.game_status} />}
+                  <Badge tone={n.status === 'received' ? 'accent' : undefined}>{CR_STATUS()[n.status] || n.status}</Badge>
+                </span>
+                <span className="hc-small">{dateTime(n.created_at)}</span>
+              </div>
+              {n.owner_email && <div className="hc-row wrap hc-small" style={{ gap: 8 }}>
+                <span>{t('Creator: {name} · {email}', '创作者：{name} · {email}', { name: n.owner_name, email: n.owner_email })}</span>
+                <Badge tone={n.strikes >= 3 ? 'bad' : undefined}>{t('{n} strikes in 12 months', '12 个月内 {n} 次警告', { n: n.strikes })}</Badge>
+                {n.owner_status !== 'active' && <Badge tone="bad">{n.owner_status}</Badge>}
+                {n.strikes >= 3 && n.owner_status === 'active' && <Button size="sm" variant="danger" disabled={busy === n.id} onClick={() => { if (confirm(t('Terminate {name} as a repeat infringer? The account is suspended and its games leave the store.', '要将 {name} 作为重复侵权者终止账户吗？账户将被停用，其游戏将从商店下架。', { name: n.owner_name }))) void terminate(n); }}>{t('Terminate account', '终止账户')}</Button>}
+              </div>}
+              <div className="reply hc-small" style={{ whiteSpace: 'pre-wrap' }} lang="en">
+                <div><b>{n.name}</b>{n.organization ? ` (${n.organization})` : ''} · {n.email} · {n.phone}</div>
+                <div>{n.address}</div>
+                {n.work && <div><b>Work:</b> {n.work}</div>}
+                <div><b>{n.kind === 'counter' ? 'Material removed' : 'Material'}:</b> {n.material}</div>
+                {n.explanation && <div><b>Also:</b> {n.explanation}</div>}
+                <div><b>Signed:</b> {n.signature} · <b>Statements:</b> {Object.keys(n.statements || {}).join(', ')}</div>
+                {n.notice_id && <div><b>Answers:</b> {n.notice_id}</div>}
+                {n.restore_after && <div><b>Restores on:</b> {dateTime(n.restore_after)}</div>}
+                {n.note && <div><b>Note:</b> {n.note}</div>}
+              </div>
+              <details className="hc-small"><summary>{t('History ({n})', '处理记录（{n}）', { n: n.history.length })}</summary>
+                {n.history.map((h: any, i: number) => <div key={i}>{dateTime(h.created_at)} · <b>{h.action}</b> · {h.actor} · {h.detail}</div>)}
+              </details>
+              {crActions(n).length > 0 && <footer>
+                {n.kind === 'notice' && n.status === 'received' && !n.project_id && <Input style={{ maxWidth: 200 }} placeholder={t('Game address', '游戏地址')} value={games[n.id] || ''} onChange={(e) => setGames((o) => ({ ...o, [n.id]: e.target.value }))} />}
+                <Input style={{ maxWidth: 320 }} placeholder={t('Note to the people concerned (optional)', '给相关方的说明（可选）')} value={notes[n.id] || ''} onChange={(e) => setNotes((o) => ({ ...o, [n.id]: e.target.value }))} />
+                {crActions(n).map((a) => <Button key={a} size="sm" variant={CR_ACTIONS()[a][1]} disabled={busy === n.id} onClick={() => void decide(n, a)}>{CR_ACTIONS()[a][0]}</Button>)}
+              </footer>}
+            </article>
+          ))}
+          <ListPager page={page} total={data.total} perPage={data.per_page || ADMIN_PAGE_SIZE} onPage={setPage} />
+        </div>
+      )}
+    </section>
+  );
+}
+
 function Reports() {
   const [closed, setClosed] = useState(false), [page, setPage] = useState(1), { busy, act } = useAct();
   useEffect(() => { setPage(1); }, [closed]);
@@ -819,6 +903,7 @@ function Reports() {
 
   return (
     <div className="ap-flow">
+      <CopyrightNotices />
       <GameReports />
       <ContentReports />
       <section className="ap-sec">

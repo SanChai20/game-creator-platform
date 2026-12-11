@@ -29,6 +29,7 @@ import { RULES, RULESET, gateView, recordGate, releaseGate, unwaive, waive } fro
 import { reportQueuePage, reviewReports, type ReviewAction } from '../store-quality';
 import { pageMeta, parsePage } from '../paging';
 import { CollectionError, moderate as moderateList } from '../collections.js';
+import { adminList as copyrightList, decide as copyrightDecide, receiveNotice, type NoticeAction } from '../copyright';
 
 export const admin = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 // Every admin change is on record (audit M7): who, what, the request and how it ended, in admin_log (GET /admin/log).
@@ -465,6 +466,25 @@ admin.post('/game-reports/:id', async (c) => {
   if (b.action !== 'dismiss' && b.action !== 'hide' && b.action !== 'unhide') throw bad('action must be dismiss, hide or unhide.');
   await reviewReports(c.env, c.get('user')!.id, p, b.action as ReviewAction);
   return c.json({ ok: true });
+});
+
+// ----- copyright notices (src/copyright.ts) -------------------------------------------------------------------------
+// Open: notices and counter-notices waiting for a decision, and notices waiting out a counter-notice. Each has its
+// history from copyright_log. An admin can also enter a notice that reached the agent by post or email.
+const COPYRIGHT_ACTIONS: NoticeAction[] = ['disable', 'reject', 'withdraw', 'court', 'restore', 'accept_counter', 'reject_counter'];
+admin.get('/copyright', async (c) => {
+  const pg = parsePage((k) => c.req.query(k), 15, 100);
+  const { notices, total } = await copyrightList(c.env, c.req.query('status') !== 'closed', pg.limit, pg.offset);
+  return c.json({ notices, ...pageMeta(total, pg.page, pg.per_page) });
+});
+admin.post('/copyright', async (c) => {
+  const me = requireAdmin(c as any), b = await c.req.json<Record<string, unknown>>().catch(() => ({}));
+  return c.json(await receiveNotice(c.env, b, { userId: null, net: 'admin', actor: me.id }));
+});
+admin.post('/copyright/:id', async (c) => {
+  const me = requireAdmin(c as any), b = await c.req.json<{ action?: string; note?: string; project?: string }>().catch(() => ({} as { action?: string; note?: string; project?: string }));
+  if (!COPYRIGHT_ACTIONS.includes(b.action as NoticeAction)) throw bad(`action must be one of: ${COPYRIGHT_ACTIONS.join(', ')}.`);
+  return c.json(await copyrightDecide(c.env, me.id, c.req.param('id'), { action: b.action as NoticeAction, note: b.note, project: b.project }));
 });
 
 // ----- player reports (friends and chat, src/social-rules.js) -------------------------------------------------------
