@@ -6,7 +6,7 @@ import { getPasskey, passkeyCancelled, passkeysSupported } from './passkey';
 
 // ---- confirming it is you ------------------------------------------------------------------------------------------
 /**
- * Sensitive changes (two-factor, passkeys, deleting the account, the selling account, approving an agent,
+ * Sensitive changes (two-factor, passkeys, deleting the account, payout details, approving an agent,
  * changing the email, an admin's money actions) need a fresh proof that the person at this sign-in is its owner: signing
  * in counts for ten minutes, after that a passkey or a code we email. Any page asks for it the same way: when the server
  * answers confirm_required, api() (src/lib.tsx) waits for this dialog and tries the change again once it is given.

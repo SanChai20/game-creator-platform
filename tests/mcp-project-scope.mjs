@@ -189,13 +189,13 @@ test('handleMcp enforces project scope across list_projects, create_project, lis
   assert.equal(rStartScoped.parsed.account.project_access.scope, 'selected');
   assert.equal(rStartScoped.parsed.account.project_access.can_create_projects, false);
   assert.deepEqual(rStartScoped.parsed.account.project_access.project_ids, ['p1']);
-  assert.equal('selling_account' in rStartScoped.parsed.account, false, 'the account-wide selling account is hidden from a project-scoped agent');
+  assert.equal('payout_details' in rStartScoped.parsed.account, false, 'the account-wide payout details is hidden from a project-scoped agent');
 
   const rStartAll = await mcpCall(env, all, 'get_started', {});
   assert.equal(rStartAll.isError, false);
   assert.equal(rStartAll.parsed.account.project_access.scope, 'all');
   assert.equal(rStartAll.parsed.account.project_access.can_create_projects, true);
-  assert.equal('selling_account' in rStartAll.parsed.account, true);
+  assert.equal('payout_details' in rStartAll.parsed.account, true);
 
   // get_implementation: strips owner privilege for out-of-scope private project p2
   const rImplDeny = await mcpCall(env, scoped, 'get_implementation', { game: 'beta-game' });

@@ -56,7 +56,8 @@ export interface User {
   creator: number; creator_since: number | null;
   // creator is 1 only while the license is valid (src/license.ts); creator_licensed is the stored flag, set once granted
   creator_plan: string | null; creator_until: number | null; creator_licensed?: number;
-  stripe_account: string | null; stripe_charges_enabled: number;   // the creator's selling account (Stripe Connect), and whether it can take payments
+  stripe_account: string | null; stripe_charges_enabled: number;   // the creator's old selling account (Stripe Connect, before payments v5); sales no longer use it
+  payout_ready?: number;   // the creator has given their payout details (payout_profiles), so they can set prices
   stripe_country: string | null; created_at: number;
   lang?: string | null; theme?: string | null;   // preferences that follow the account (migrations/0079_account_prefs.sql)
   totp_enabled_at: number | null;               // two-factor sign-in on since then (src/two-factor.ts); null while off

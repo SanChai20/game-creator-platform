@@ -22,8 +22,8 @@ export function gameCommission(s: Config['settings']) {
   return note ? [commission, note].join(' · ') : commission;
 }
 
-/** Who charges the payment processing fee: Stripe, on the creator's own Stripe account (sales are direct charges, so
- *  the platform takes only its own fee). Starts with a space. */
+/** Who bears the payment processing fee: Stripe charges it on the platform's account, and it comes off each sale before
+ *  the creator's share is worked out (payments v5). Starts with a space. */
 export function processingNote(_s?: unknown): string {
-  return ' ' + t('Stripe charges its own processing fee on your Stripe account.', 'Stripe 会在你的 Stripe 账户中收取其支付手续费。');
+  return ' ' + t('Stripe’s processing fee comes off each sale first.', '每笔销售先扣除 Stripe 手续费。');
 }

@@ -28,6 +28,7 @@ import { acpControl, revokeAccountAccess } from '../acp-control';
 import { RULES, RULESET, gateView, recordGate, releaseGate, unwaive, waive } from '../release-gate';
 import { reportQueuePage, reviewReports, type ReviewAction } from '../store-quality';
 import { pageMeta, parsePage } from '../paging';
+import { adminPayouts, decidePayout, verifyProfile } from '../payouts';
 import { CollectionError, moderate as moderateList } from '../collections.js';
 import { adminList as copyrightList, decide as copyrightDecide, receiveNotice, type NoticeAction } from '../copyright';
 
@@ -35,7 +36,7 @@ export const admin = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 // Every admin change is on record (audit M7): who, what, the request and how it ended, in admin_log (GET /admin/log).
 // Changes need an admin account with two-factor sign-in or a passkey (setting admin_strong_auth), and the ones that move
 // money, grant access or change who can do what need a fresh proof it is the admin, as a sign-in from a new place does.
-const CONFIRM = [/^\/purchases\/[^/]+\/refund$/, /^\/cases\//, /^\/refunds\//, /^\/grant-game$/, /^\/settings$/, /^\/users\/[^/]+$/, /^\/stripe-sandbox\/clear$/];
+const CONFIRM = [/^\/purchases\/[^/]+\/refund$/, /^\/cases\//, /^\/refunds\//, /^\/grant-game$/, /^\/settings$/, /^\/users\/[^/]+$/, /^\/stripe-sandbox\/clear$/, /^\/payouts\//];
 admin.use('*', async (c, next) => {
   const me = requireAdmin(c as any);
   if (c.req.method === 'GET' || c.req.method === 'HEAD' || c.req.method === 'OPTIONS') return next();
@@ -365,6 +366,20 @@ admin.get('/money', async (c) => {
   return c.json({ purchases: [...purchases.results, ...skillPurchases.results].sort((a: any, b: any) => b.created_at - a.created_at).slice(0, 200), payments: payments.results, refunds: await adminRefundRequests(c.env) });
 });
 
+// Creator payouts (payments v5, src/payouts.ts): requested payouts to send through Wise, and payout details to check.
+admin.get('/payouts', async (c) => c.json(await adminPayouts(c.env)));
+admin.post('/payouts/:id', async (c) => {
+  const me = requireAdmin(c as any), b = await c.req.json<{ outcome?: string; wise_ref?: string; note?: string }>().catch(() => ({} as Record<string, string>));
+  const outcome = b.outcome === 'paid' || b.outcome === 'failed' || b.outcome === 'canceled' ? b.outcome : null;
+  if (!outcome) throw bad('Choose paid, failed or canceled.');
+  await decidePayout(c.env, me.id, c.req.param('id'), outcome, b.wise_ref || '', b.note || '');
+  return c.json({ ok: true });
+});
+admin.post('/payouts/profiles/:user', async (c) => {
+  const me = requireAdmin(c as any), b = await c.req.json<{ verified?: boolean }>().catch(() => ({} as { verified?: boolean }));
+  await verifyProfile(c.env, me.id, c.req.param('user'), b.verified !== false);
+  return c.json({ ok: true });
+});
 admin.get('/money/refunds', async (c) => {
   const pg = parsePage((k) => c.req.query(k), 20, 100);
   const { refunds, total, waiting } = await adminRefundRequestsPage(c.env, { limit: pg.limit, offset: pg.offset });
