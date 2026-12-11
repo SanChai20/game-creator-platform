@@ -25,7 +25,7 @@ export function shareFacts(g: ShareGame): string {
   return [
     g.playing > 0 ? `${nf(g.playing)} playing now` : g.plays > 0 ? `${nf(g.plays)} plays` : '',
     r ? `★ ${r.toFixed(1)} (${nf(g.rating_count)})` : '',
-    g.price_cents > 0 ? `$${(g.price_cents / 100).toFixed(2)}` : 'Free',
+    g.price_cents > 0 ? `£${(g.price_cents / 100).toFixed(2)}` : 'Free',
     `by ${g.author}`,
   ].filter(Boolean).join(' · ');
 }
@@ -99,7 +99,7 @@ export function embedHtml(origin: string, brand: string, g: ShareGame, lang = 'e
   const w = WORDS[lang] || WORDS.en, r = rating(g), playUrl = `${origin}/g/${encodeURIComponent(g.slug)}?play=1&ref=${encodeURIComponent(ref)}`;
   const pageUrl = `${origin}/g/${encodeURIComponent(g.slug)}?ref=${encodeURIComponent(ref)}`;
   const count = g.playing > 0 ? `<span class="live"><i></i>${h(nf(g.playing))} ${h(w.playing)}</span>` : g.plays > 0 ? `<span>${h(nf(g.plays))} ${h(w.plays)}</span>` : '';
-  const facts = [count, r ? `<span>★ ${r.toFixed(1)}</span>` : '', `<span>${g.price_cents > 0 ? `$${(g.price_cents / 100).toFixed(2)}` : h(w.free)}</span>`].filter(Boolean).join('');
+  const facts = [count, r ? `<span>★ ${r.toFixed(1)}</span>` : '', `<span>${g.price_cents > 0 ? `£${(g.price_cents / 100).toFixed(2)}` : h(w.free)}</span>`].filter(Boolean).join('');
   const art = adult(g) || !g.cover ? `<div class="art none">${adult(g) ? '<b>18+</b>' : ''}</div>` : `<img class="art" src="${h(g.cover)}" alt="" loading="lazy">`;
   return `<!doctype html><html lang="${h(lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${h(g.title)} · ${h(brand)}</title><meta name="robots" content="noindex">

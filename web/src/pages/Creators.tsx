@@ -1,6 +1,6 @@
 import { SkText } from '../ui/skeleton';
 import { useState } from 'react';
-import { price, t, usd, useApp } from '../lib';
+import { price, t, gbp, useApp } from '../lib';
 import { Button, Card, CelScene, Code, Eyebrow, Segmented, Steps } from '../ui';
 import BRIDGE_PKG from '../../../acp-bridge/package.json';
 import { processingNote } from '../license-terms';

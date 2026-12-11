@@ -11,14 +11,13 @@
 //
 // The money of every refund (settleRefund): since payments v5 every sale is charged on the platform's own Stripe account,
 // so the refund is made there, the buyer gets the full price back, and the creator's share of the sale is taken back from
-// their earnings ledger (src/earnings.ts); the processing fee Stripe keeps is the platform's. A sale made before v5 as a
-// direct charge on the creator's own Stripe account (stripe_account set) is refunded on that account (the Stripe-Account
-// header), with the platform's application fee refunded in proportion (refund_application_fee). Stripe can leave a refund
-// pending; refund.updated and refund.failed keep its state on the request (syncRefund) for an admin to follow up.
+// their earnings ledger (src/earnings.ts); the processing fee Stripe keeps is the platform's. Stripe can leave a refund
+// pending, and rarely fail it: every refund's state is kept in stripe_refunds and only what has succeeded reverses a sale
+// (see "the refund lifecycle" below).
 import { AppError, notFound, type Env } from './env';
 import { getSettings, type Settings } from './settings';
-import { refundPurchase, UNCONFIRMED_PLAY_S } from './earnings';
-import { refundDecidedMail, refundReceivedMail, saleRefundedMail } from './mail';
+import { partialRefund, refundPurchase, restoreRefund, UNCONFIRMED_PLAY_S } from './earnings';
+import { refundDecidedMail, refundFailedMail, refundReceivedMail, saleRefundedMail } from './mail';
 import { stripe } from './stripe';
 import { now, rid } from './util';
 
@@ -37,7 +36,7 @@ export type RefundReason =
   | 'denied'           // a request for this purchase was declined
   | 'not_paid';        // refunded or disputed already
 
-export interface RefundRequestInfo { id: string; status: 'pending' | 'refunded' | 'denied' | 'closed'; created_at: number; decided_at: number | null; decision_note: string | null }
+export interface RefundRequestInfo { id: string; status: 'pending' | 'refunding' | 'refunded' | 'denied' | 'closed'; created_at: number; decided_at: number | null; decision_note: string | null }
 
 export interface RefundState {
   purchase_id: string;
@@ -56,7 +55,7 @@ export interface RefundState {
   request: RefundRequestInfo | null;
 }
 
-export interface PurchaseRow { id: string; user_id: string; project_id: string; owner_id: string; price_cents: number; fee_cents: number; net_cents: number; provider: string; payment_intent: string | null; stripe_account?: string | null; status: string; created_at: number; title?: string; gifted_by?: string | null }
+export interface PurchaseRow { id: string; user_id: string; project_id: string; owner_id: string; price_cents: number; fee_cents: number; net_cents: number; provider: string; payment_intent: string | null; status: string; created_at: number; title?: string; gifted_by?: string | null }
 
 /** The policy itself, without the database: every reason that applies, most important first. */
 export function refundReasons(s: RS, p: Pick<PurchaseRow, 'status' | 'provider' | 'payment_intent' | 'price_cents' | 'created_at'> & { gifted_by?: string | null }, playedS: number, at: number, o: { refundedBefore?: boolean; request?: Pick<RefundRequestInfo, 'status'> | null } = {}): RefundReason[] {
@@ -147,48 +146,148 @@ export async function gameRefundState(env: Env, s: RS & Limits, userId: string, 
 
 /** The money side of a refund: Stripe in production, a stub in tests. */
 export interface RefundPay {
-  /** refunds the charge in full on the account it was paid to (null: the platform), keyed on the purchase so a retry
-   *  refunds once; returns the refund's id and Stripe's status for it (succeeded, pending, …) */
-  refund(paymentIntent: string, purchaseId: string, by: 'buyer' | 'admin', account: string | null): Promise<{ id: string | null; status: string | null }>;
+  /** refunds the charge in full on the platform's Stripe account, keyed on the purchase so a retry refunds once; returns
+   *  the refund's id and Stripe's status for it (succeeded, pending, …) */
+  refund(paymentIntent: string, purchaseId: string, by: 'buyer' | 'admin'): Promise<{ id: string | null; status: string | null }>;
 }
 
 export function stripePay(env: Env): RefundPay {
   return {
-    async refund(pi, purchaseId, _by, account) {   // the same parameters whoever asks, so a retry under the same key is accepted
-      const r = await stripe<{ id: string; status?: string }>(env, 'POST', '/refunds', {
-        payment_intent: pi, reason: 'requested_by_customer', metadata: { purchase: purchaseId },
-        // a direct charge: the platform's application fee goes back with it, so the creator is not out of pocket for it
-        ...(account ? { refund_application_fee: true } : {}),
-      }, { idempotencyKey: 'refund:' + purchaseId, account });
+    async refund(pi, purchaseId) {   // the same parameters whoever asks, so a retry under the same key is accepted
+      const r = await stripe<{ id: string; status?: string }>(env, 'POST', '/refunds', { payment_intent: pi, reason: 'requested_by_customer', metadata: { purchase: purchaseId } }, { idempotencyKey: 'refund:' + purchaseId });
       return { id: r?.id || null, status: r?.status || null };
     },
   };
 }
 
-/**
- * Sends the money back and settles the purchase. The purchase must still be paid. Records (or completes) the refund's row
- * in refund_requests. Safe to run twice: the Stripe call is keyed on the purchase.
- */
-export async function settleRefund(env: Env, _s: RefundSettings, p: PurchaseRow, requestId: string, by: 'buyer' | 'admin', pay: RefundPay): Promise<void> {
-  const r = p.provider === 'stripe' && p.payment_intent ? await pay.refund(p.payment_intent, p.id, by, p.stripe_account || null) : { id: null, status: null };
-  await refundPurchase(env, { id: p.id });   // access goes, the sale no longer counts, an open request closes
-  await env.DB.prepare(`UPDATE refund_requests SET status = 'refunded', decided_at = COALESCE(decided_at, ?1), refund_ref = ?2, platform_fee_cents = ?3, creator_net_cents = ?4,
-      stripe_refund_status = COALESCE(?5, stripe_refund_status) WHERE id = ?6`)
-    .bind(now(), r.id, p.fee_cents, p.net_cents, r.status, requestId).run();
+// ---- the refund lifecycle (payments v7.3 §6) -------------------------------------------------------------------------
+// Each Stripe refund is kept in stripe_refunds with its state: requested (pending, requires_action), then succeeded, or
+// failed / canceled. Only the amount that has succeeded reverses a sale: a partial amount takes back its share and the
+// buyer keeps the game; the whole amount ends access and reverses both shares. A refund that fails (even after it had
+// succeeded) gives the sale back and is listed for an admin, who is emailed.
+
+/** How far along a state is: a refund only moves forward (an older event arriving late never moves it back). */
+const RANK: Record<string, number> = { pending: 0, requires_action: 0, succeeded: 1, failed: 2, canceled: 2 };
+const FAILED = new Set(['failed', 'canceled']);
+export interface StripeRefund { id?: string; status?: string | null; amount?: number; failure_reason?: string | null; payment_intent?: string | { id: string } | null; metadata?: Record<string, string> | null }
+
+/** Records a refund's state (from our own call, a webhook, or Stripe's list). Returns true when it newly failed. */
+export async function recordStripeRefund(env: Env, r: StripeRefund, by?: 'buyer' | 'admin' | 'stripe'): Promise<{ pi: string | null; newlyFailed: boolean }> {
+  const pi = typeof r.payment_intent === 'string' ? r.payment_intent : r.payment_intent?.id || null;
+  const status = String(r.status || 'pending').slice(0, 20);
+  if (!r.id || !pi || !(status in RANK)) return { pi, newlyFailed: false };
+  const t = now(), cur = await env.DB.prepare('SELECT status FROM stripe_refunds WHERE id = ?').bind(r.id).first<{ status: string }>();
+  if (!cur) {
+    const purchase = r.metadata?.purchase || (await env.DB.prepare('SELECT id FROM purchases WHERE payment_intent = ?1 UNION ALL SELECT id FROM skill_purchases WHERE payment_intent = ?1 LIMIT 1').bind(pi).first<{ id: string }>())?.id || null;
+    await env.DB.prepare('INSERT OR IGNORE INTO stripe_refunds (id, payment_intent, purchase_id, amount, status, failure_reason, requested_by, created_at, updated_at, failed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(r.id, pi, purchase, Math.max(0, Math.round(r.amount || 0)), status, FAILED.has(status) ? String(r.failure_reason || status).slice(0, 80) : null, by || 'stripe', t, t, FAILED.has(status) ? t : null).run();
+    return { pi, newlyFailed: FAILED.has(status) };
+  }
+  if (RANK[status] <= (RANK[cur.status] ?? 0) && status !== cur.status) return { pi, newlyFailed: false };
+  if (status === cur.status) return { pi, newlyFailed: false };
+  await env.DB.prepare('UPDATE stripe_refunds SET status = ?, failure_reason = ?, updated_at = ?, failed_at = ?, amount = CASE WHEN ? > 0 THEN ? ELSE amount END WHERE id = ?')
+    .bind(status, FAILED.has(status) ? String(r.failure_reason || status).slice(0, 80) : null, t, FAILED.has(status) ? t : null, Math.round(r.amount || 0), Math.round(r.amount || 0), r.id).run();
+  return { pi, newlyFailed: FAILED.has(status) };
 }
 
 /**
- * Stripe reported a refund's new state (refund.updated, refund.failed): it is kept on the request it belongs to, so an
- * admin sees a refund still waiting for the creator's balance, or one that failed and needs following up. Returns whether
- * a request was found.
+ * Brings a sale in line with what Stripe has actually refunded on its payment: the succeeded total reverses the sale (in
+ * part or in full); if a refund counted before has since failed, a fully refunded sale is restored and the failure is
+ * left for an admin. Idempotent. `chargeAmount` is the charge's own total when it differs from the order's.
  */
-export async function syncRefund(env: Env, refund: { id?: string; status?: string; failure_reason?: string | null; payment_intent?: string | { id: string } | null }): Promise<boolean> {
+export async function settleStripeRefunds(env: Env, pi: string, chargeAmount?: number): Promise<'refunded' | 'partial' | 'restored' | 'none'> {
+  const done = (await env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM stripe_refunds WHERE payment_intent = ? AND status = 'succeeded'").bind(pi).first<{ n: number }>())?.n || 0;
+  const p = await env.DB.prepare("SELECT id, status, price_cents, refunded_cents, status = 'paid' AS live FROM purchases WHERE payment_intent = ?1 AND status IN ('paid', 'refunded') UNION ALL SELECT id, status, price_cents, refunded_cents, status = 'paid' FROM skill_purchases WHERE payment_intent = ?1 AND status IN ('paid', 'refunded') ORDER BY live DESC LIMIT 1")
+    .bind(pi).first<{ id: string; status: string; price_cents: number; refunded_cents: number }>();
+  if (!p) return 'none';
+  const total = chargeAmount && chargeAmount > 0 ? chargeAmount : p.price_cents;
+  if (p.status === 'refunded') {
+    if (done >= total) return 'none';
+    // the full refund did not stay successful: the money is still with the platform, so the sale counts again
+    if (!(await restoreRefund(env, p.id))) return 'none';
+    await env.DB.prepare("UPDATE refund_requests SET status = 'pending', review_reason = 'refund_failed', decided_by = NULL WHERE purchase_id = ? AND status IN ('refunded', 'refunding')").bind(p.id).run();
+    if (done > 0) await partialRefund(env, pi, done, chargeAmount);
+    return 'restored';
+  }
+  if (done >= total) return (await refundPurchase(env, { id: p.id })) ? 'refunded' : 'none';
+  if (done > 0 && (await partialRefund(env, pi, done, chargeAmount))) return 'partial';
+  return 'none';
+}
+
+/** Every refund on a payment, read from Stripe (the trusted record behind charge.refunded, whose total can include
+ *  refunds that have not succeeded yet). */
+export async function syncStripeRefunds(env: Env, pi: string, chargeAmount?: number): Promise<string> {
+  const list = await stripe<{ data?: StripeRefund[] }>(env, 'GET', '/refunds', { payment_intent: pi, limit: '100' });
+  let failed = 0;
+  for (const r of list?.data || []) if ((await recordStripeRefund(env, { ...r, payment_intent: pi })).newlyFailed) failed++;
+  if (failed) await refundFailedAlert(env);
+  return settleStripeRefunds(env, pi, chargeAmount);
+}
+
+/** Emails the admins when a refund failed; the Admin Money page lists failures until one is resolved. */
+async function refundFailedAlert(env: Env): Promise<void> {
+  await refundFailedMail(env).catch((e) => console.error('refund failure alert not sent', (e as Error).message));
+}
+
+/** Failed refunds not yet resolved, for Admin, Money. */
+export async function failedRefunds(env: Env) {
+  return (await env.DB.prepare('SELECT r.*, COALESCE(p.title, s.title) AS title FROM stripe_refunds r LEFT JOIN purchases x ON x.id = r.purchase_id LEFT JOIN projects p ON p.id = x.project_id LEFT JOIN skill_purchases y ON y.id = r.purchase_id LEFT JOIN projects s ON s.id = y.project_id WHERE r.failed_at IS NOT NULL AND r.resolved_at IS NULL ORDER BY r.failed_at LIMIT 200').all()).results;
+}
+export async function resolveFailedRefund(env: Env, id: string, note: string): Promise<boolean> {
+  if (!String(note || '').trim()) throw new AppError(400, 'Say how the failed refund was resolved.', 'note_required');
+  const r = await env.DB.prepare('UPDATE stripe_refunds SET resolved_at = ?, resolved_note = ? WHERE id = ? AND failed_at IS NOT NULL AND resolved_at IS NULL').bind(now(), String(note).trim().slice(0, 300), id).run();
+  return !!r.meta.changes;
+}
+
+/**
+ * Sends the money back through the original payment. The purchase must still be paid. Safe to run twice: the Stripe call
+ * is keyed on the purchase.
+ *
+ * A Stripe refund can stay pending. Until it succeeds the buyer keeps access, the request shows 'refunding', and the
+ * creator's earnings from that sale stay on hold (src/payouts.ts CLEARED). When Stripe reports success (the refund here,
+ * or refund.updated / charge.refunded later) access ends and both shares of the original split are reversed once.
+ */
+export async function settleRefund(env: Env, _s: RefundSettings, p: PurchaseRow, requestId: string, by: 'buyer' | 'admin', pay: RefundPay): Promise<'refunded' | 'refunding'> {
+  const stripePaid = p.provider === 'stripe' && !!p.payment_intent;
+  const r = stripePaid ? await pay.refund(p.payment_intent!, p.id, by) : { id: null, status: 'succeeded' };
+  await env.DB.prepare(`UPDATE refund_requests SET status = CASE WHEN status = 'pending' THEN 'refunding' ELSE status END, decided_at = COALESCE(decided_at, ?1), refund_ref = ?2, platform_fee_cents = ?3, creator_net_cents = ?4,
+      stripe_refund_status = COALESCE(?5, stripe_refund_status), currency = ?7 WHERE id = ?6`)
+    .bind(now(), r.id, p.fee_cents, p.net_cents, r.status, requestId, (p as { currency?: string }).currency || 'gbp').run();
+  if (stripePaid && r.id) {
+    await recordStripeRefund(env, { id: r.id, status: r.status, amount: p.price_cents, payment_intent: p.payment_intent, metadata: { purchase: p.id } }, by);
+    if (r.status !== 'succeeded') return 'refunding';
+    await settleStripeRefunds(env, p.payment_intent!);
+  } else {
+    if (r.status !== 'succeeded') return 'refunding';
+    await refundPurchase(env, { id: p.id });   // access goes, the sale no longer counts, the request is marked refunded
+  }
+  await env.DB.prepare("UPDATE refund_requests SET status = 'refunded' WHERE id = ? AND status = 'refunding'").bind(requestId).run();
+  return 'refunded';
+}
+
+/**
+ * Stripe reported a refund's new state (refund.created, refund.updated, refund.failed): it is recorded, the sale is
+ * brought in line with what has succeeded, and the request it belongs to follows. A failure sends the request back to an
+ * admin with the reason and emails the admins. Returns whether a request was found.
+ */
+export async function syncRefund(env: Env, refund: StripeRefund): Promise<boolean> {
   if (!refund?.id) return false;
-  const pi = typeof refund.payment_intent === 'string' ? refund.payment_intent : refund.payment_intent?.id || null;
+  const { pi, newlyFailed } = await recordStripeRefund(env, refund);
   const r = await env.DB.prepare(`UPDATE refund_requests SET stripe_refund_status = ?1, failure_reason = ?2
       WHERE refund_ref = ?3 OR (refund_ref IS NULL AND ?4 IS NOT NULL AND purchase_id IN (SELECT id FROM purchases WHERE payment_intent = ?4))`)
-    .bind(String(refund.status || '').slice(0, 40) || null, refund.status === 'failed' ? String(refund.failure_reason || 'unknown').slice(0, 80) : null, refund.id, pi).run();
-  if (refund.status === 'failed') console.error('refund failed on Stripe; an admin should follow up', refund.id, refund.failure_reason);
+    .bind(String(refund.status || '').slice(0, 40) || null, FAILED.has(String(refund.status)) ? String(refund.failure_reason || 'unknown').slice(0, 80) : null, refund.id, pi).run();
+  if (FAILED.has(String(refund.status))) {
+    // the money did not go back: the buyer keeps the game and the request goes back to an admin
+    await env.DB.prepare("UPDATE refund_requests SET status = 'pending', review_reason = 'refund_failed', decided_by = NULL WHERE refund_ref = ? AND status = 'refunding'").bind(refund.id).run();
+    if (newlyFailed) await refundFailedAlert(env);
+  }
+  if (pi) {
+    const out = await settleStripeRefunds(env, pi);
+    if (out === 'refunded') {
+      const q = await env.DB.prepare("SELECT id FROM refund_requests WHERE refund_ref = ? AND status = 'refunded'").bind(refund.id).first<{ id: string }>();
+      if (q) await Promise.all([refundDecidedMail(env, q.id).catch(() => false), saleRefundedMail(env, q.id).catch(() => false)]);
+    }
+  }
   return !!r.meta.changes;
 }
 
@@ -233,8 +332,9 @@ export async function requestRefund(env: Env, s: RefundSettings, userId: string,
   const ins = await insertRequest(env, { id, p, status: 'pending', note: note.trim().slice(0, 1000) || null, played: st.played_seconds, review, by: review ? null : 'auto', t });
   if (!ins.meta.changes) throw new AppError(409, 'A refund was already made or requested for this purchase.', 'refund_requested');
   if (!review) {
+    let done: 'refunded' | 'refunding';
     try {
-      await settleRefund(env, s, p, id, 'buyer', pay);
+      done = await settleRefund(env, s, p, id, 'buyer', pay);
     } catch (e) {
       // Stripe did not refund: nothing changed hands, so it waits for an admin, who can try again.
       console.error('refund: Stripe refund failed', p.id, (e as Error).message);
@@ -242,6 +342,7 @@ export async function requestRefund(env: Env, s: RefundSettings, userId: string,
       await refundReceivedMail(env, id, origin).catch(() => false);
       return { id, status: 'pending', review_reason: 'refund_failed' };
     }
+    if (done === 'refunding') return { id, status: 'pending', review_reason: 'processing' };
     await Promise.all([refundDecidedMail(env, id, origin).catch(() => false), saleRefundedMail(env, id, origin).catch(() => false)]);
     return { id, status: 'refunded', review_reason: null };
   }
@@ -267,8 +368,7 @@ export async function decideRefund(env: Env, s: RefundSettings, adminId: string,
     throw new AppError(409, 'That purchase was already refunded or disputed, so the request was closed.', 'not_paid');
   }
   await env.DB.prepare("UPDATE refund_requests SET decided_by = ?, decision_note = ? WHERE id = ? AND status = 'pending'").bind('admin:' + adminId, msg, r.id).run();
-  await settleRefund(env, s, p, r.id, 'admin', pay);
-  await Promise.all([refundDecidedMail(env, r.id, origin).catch(() => false), saleRefundedMail(env, r.id, origin).catch(() => false)]);
+  if (await settleRefund(env, s, p, r.id, 'admin', pay) === 'refunded') await Promise.all([refundDecidedMail(env, r.id, origin).catch(() => false), saleRefundedMail(env, r.id, origin).catch(() => false)]);
   return 'refunded';
 }
 
@@ -296,8 +396,7 @@ export async function adminRefund(env: Env, s: RefundSettings, adminId: string, 
     else await insertRequest(env, { id, p, status: 'pending', note: null, played: 0, review: as, by: null, t: now() });
   }
   await env.DB.prepare('UPDATE refund_requests SET decided_by = ? WHERE id = ?').bind(as + ':' + adminId, id).run();
-  await settleRefund(env, s, p, id, 'admin', pay);
-  if (p.provider === 'stripe') await Promise.all([refundDecidedMail(env, id, origin).catch(() => false), saleRefundedMail(env, id, origin).catch(() => false)]);
+  if (await settleRefund(env, s, p, id, 'admin', pay) === 'refunded' && p.provider === 'stripe') await Promise.all([refundDecidedMail(env, id, origin).catch(() => false), saleRefundedMail(env, id, origin).catch(() => false)]);
 }
 
 /** A buyer's purchase history: every game and build skill they bought, newest first, each game with its refund state. */

@@ -72,7 +72,7 @@ export type GrantResult = 'granted' | 'exists' | 'already_licensed';
  * Grants a license for a payment (or a free or admin grant). Idempotent on `ref`. A paid grant for an account that already
  * holds a valid license (two checkouts open at once) is not applied: the caller refunds it. Admin grants always apply.
  */
-export async function grantLicense(env: Env, s: Settings, userId: string, plan: Plan, provider: string, ref: string, amount: number, force = false): Promise<GrantResult> {
+export async function grantLicense(env: Env, s: Settings, userId: string, plan: Plan, provider: string, ref: string, amount: number, force = false, money: { currency?: string; orderId?: string | null; presentment?: { currency: string; amount: number } | null } = {}): Promise<GrantResult> {
   if (await env.DB.prepare('SELECT 1 FROM payments WHERE provider_ref = ?').bind(ref).first()) return 'exists';
   if (!force && (await currentLicense(env, userId)).active) return 'already_licensed';
   const at = now(), expires = plan === 'term' ? at + offerOf(s, 'term').days! * DAY : null;
@@ -81,10 +81,11 @@ export async function grantLicense(env: Env, s: Settings, userId: string, plan: 
   // record. The loser is reported as already licensed, and its payment is given back by the caller.
   let r: { meta: { changes?: number } };
   try {
-    r = await env.DB.prepare(`INSERT INTO payments (id, user_id, kind, amount_cents, provider, provider_ref, status, plan, expires_at, created_at)
-        SELECT ?1, ?2, 'creator_fee', ?3, ?4, ?5, 'paid', ?6, ?7, ?8
+    // a license is Horylo's own sale, in GBP (payments v7.3): no creator share
+    r = await env.DB.prepare(`INSERT INTO payments (id, user_id, kind, amount_cents, provider, provider_ref, status, plan, expires_at, created_at, currency, order_id, presentment_currency, presentment_amount)
+        SELECT ?1, ?2, 'creator_fee', ?3, ?4, ?5, 'paid', ?6, ?7, ?8, ?10, ?11, ?12, ?13
         WHERE ?9 = 1 OR NOT EXISTS (SELECT 1 FROM payments WHERE user_id = ?2 AND kind = 'creator_fee' AND status = 'paid' AND (plan IS NOT 'term' OR expires_at > ?8))`)
-      .bind('pay_' + rid(16), userId, amount, provider, ref, plan, expires, at, force ? 1 : 0).run();
+      .bind('pay_' + rid(16), userId, amount, provider, ref, plan, expires, at, force ? 1 : 0, (money.currency || 'gbp').toLowerCase(), money.orderId || null, money.presentment?.currency?.toLowerCase() || null, money.presentment?.amount ?? null).run();
   } catch (e) {
     // the same payment applied twice at once (webhook and return page): the other call recorded it
     if (/UNIQUE/i.test(String((e as Error).message))) return 'exists';

@@ -9,7 +9,7 @@ import { LEGAL_LANGS, loadLegalText } from '../web/src/legal/index.ts';
 
 const base = { brand: 'HearthCade', op: 'Horylo LLC', state: 'Wyoming', address: '30 N Gould St, Ste N, Sheridan, WY 82801, United States', support: 'support@example.com', legal: 'legal@example.com', agent: 'Copyright Agent, Horylo LLC', agentPhone: '+852 5274 7611', dmcaReg: 'DMCA-1089284' };
 const VARS = [
-  { ...base, cut: 10, openCut: 5, skillPct: 5, hours: 24, minutes: 15, limitN: 3, limitDays: 30, chatDays: 365, payoutMin: 100, holdDays: 14 },
+  { ...base, cut: 15, openCut: 8, skillPct: 15, hours: 24, minutes: 15, limitN: 3, limitDays: 30, chatDays: 365, payoutMin: 100, holdDays: 14 },
   { ...base, cut: 12, openCut: 12, skillPct: 6, hours: 36, minutes: 20, limitN: 0, limitDays: 45, chatDays: 90, payoutMin: 25.5, holdDays: 1 },
   { ...base, cut: 15, openCut: 8, skillPct: 7, hours: 72, minutes: 11, limitN: 4, limitDays: 60, chatDays: 7, payoutMin: 50, holdDays: 21 },
 ];

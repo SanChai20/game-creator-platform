@@ -1,6 +1,6 @@
 // Creator license purchase, status and console entry.
 import { useEffect, useState, type ReactNode } from 'react';
-import { api, date, Link, navigate, query, t, usd, useApp, type License as Lic } from '../lib';
+import { api, date, Link, navigate, query, t, gbp, useApp, type License as Lic } from '../lib';
 import { Badge, Button, Icon, Notice, Ticks, type IconKind } from '../ui';
 import { Skeleton, Sk, SkBtn, SkT, SkText } from '../ui/skeleton';
 import { gameCommission, releaseTerms } from '../license-terms';
@@ -107,7 +107,7 @@ export function License() {
           const { cents } = offers[plan];
           return (
             <PlanCard key={plan} title={title} duration={duration} features={features}
-              price={cents > 0 ? usd(cents) : t('Free', '免费')}
+              price={cents > 0 ? gbp(cents) : t('Free', '免费')}
               action={<Button variant="primary" size="lg" block loading={busy === plan}
                 onClick={() => void pick(plan)} disabled={!!busy || noPay(cents)}>
                 {cents > 0 ? choose : t('Get it free', '免费获取')}

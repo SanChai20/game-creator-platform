@@ -30,7 +30,7 @@ const S = Object.fromEntries(Object.entries(SETTING_DEFS).map(([k, d]) => [k, d.
 
 function stubPay() {
   const calls = [];
-  return { calls, async refund(pi, purchaseId, by, account) { calls.push({ pi, purchaseId, account }); return { id: 're_' + purchaseId, status: 'succeeded' }; } };
+  return { calls, async refund(pi, purchaseId) { calls.push({ pi, purchaseId }); return { id: 're_' + purchaseId, status: 'succeeded' }; } };
 }
 
 async function world() {
@@ -38,7 +38,7 @@ async function world() {
   DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_maker', 'm@x.test', 'Maker', '', 'user', 'active', 0), ('u_buyer', 'b@x.test', 'Buyer', '', 'user', 'active', 0), ('u_other', 'o@x.test', 'Other', '', 'user', 'active', 0), ('u_admin', 'a@x.test', 'Admin', '', 'admin', 'active', 0)").run();
   DB.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g1', 'u_maker', 'g', 'Game G', 'live', 1000, 0, 0)").run();
   const env = { DB, DEV_MAIL: '1', DEPLOY_DRIVER: 'local', PUBLIC_ORIGIN: 'https://hearthcade.test' };
-  await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 1000, provider: 'stripe', providerRef: 'cs_1', paymentIntent: 'pi_1', stripeAccount: 'acct_maker' });
+  await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 1000, provider: 'stripe', providerRef: 'cs_1', paymentIntent: 'pi_1' });
   const p = DB.sql.prepare('SELECT * FROM purchases').get();
   // the purchase is old: outside the self-service refund window, which is what purchase help is for
   DB.sql.prepare('UPDATE purchases SET created_at = ? WHERE id = ?').run(Date.now() - 10 * 86400000, p.id);
@@ -92,14 +92,14 @@ test('the creator answers; others cannot; the buyer can escalate at once after a
   assert.equal(list.waiting, 1); assert.equal(list.cases[0].id, c.id);
 });
 
-test('the creator refunds from the case: on their Stripe account, the case closes refunded, and only their own sale', async () => {
+test('the creator refunds from the case: on the platform\'s account, the case closes refunded, and only their own sale', async () => {
   const { env, p } = await world();
   const c = await H.buyerWrite(env, 'u_buyer', p.id, { body: 'Refund please', topic: 'refund' });
   const pay = stubPay();
   await assert.rejects(H.creatorRefund(env, S, 'u_other', c.id, '', pay), (e) => e.status === 404);
   const r = await H.creatorRefund(env, S, 'u_maker', c.id, 'Sorry about that.', pay);
   assert.equal(r.status, 'resolved'); assert.equal(r.resolution, 'refunded'); assert.equal(r.resolved_by, 'creator:u_maker');
-  assert.deepEqual(pay.calls, [{ pi: 'pi_1', purchaseId: p.id, account: 'acct_maker' }]);
+  assert.deepEqual(pay.calls, [{ pi: 'pi_1', purchaseId: p.id }]);
   assert.equal(env.DB.sql.prepare('SELECT status FROM purchases WHERE id = ?').get(p.id).status, 'refunded');
   const rq = env.DB.sql.prepare('SELECT status, decided_by, review_reason FROM refund_requests WHERE purchase_id = ?').get(p.id);
   assert.deepEqual({ ...rq }, { status: 'refunded', decided_by: 'creator:u_maker', review_reason: 'creator' });
@@ -119,7 +119,7 @@ test('the admin writes to both, refunds outside the policy, or closes; a closed 
   assert.equal(re.status, 'open'); assert.equal(re.resolution, null);
   const pay = stubPay();
   const ref = await H.adminAct(env, S, 'u_admin', c.id, 'refund', 'Refunded after review.', pay);
-  assert.equal(ref.resolution, 'refunded'); assert.equal(pay.calls.length, 1); assert.equal(pay.calls[0].account, 'acct_maker');
+  assert.equal(ref.resolution, 'refunded'); assert.equal(pay.calls.length, 1);
   const kinds = (await H.caseView(env, ref, 'admin', S)).messages.map((m) => m.kind);
   assert.deepEqual(kinds, ['message', 'message', 'closed', 'reopened', 'message', 'refunded']);
 });

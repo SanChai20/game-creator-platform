@@ -95,8 +95,6 @@
   //                           plus Workers Routes:Edit on GAME_ZONE_ID when that is set
   //   CF_ACCOUNT_ID           the account games are deployed into (required)
   //   ADMIN_CLAIM_TOKEN       one-time token for claiming the first admin account
-  //   STRIPE_SECRET_KEY       Stripe restricted key (rk_…; docs/stripe.md lists its permissions): licenses + creators' direct sales
-  //   STRIPE_WEBHOOK_SECRET   signing secret of the platform payments endpoint (creator licenses; snapshot events, "Your account")
-  //   STRIPE_CONNECT_WEBHOOK_SECRET   signing secret of the connected-accounts endpoint (creators' sales; snapshot, "Connected accounts")
-  //   STRIPE_ACCOUNTS_WEBHOOK_SECRET  signing secret of the creator-accounts event destination (Accounts v2 thin events)
+  //   STRIPE_SECRET_KEY       Stripe restricted key (rk_…; docs/stripe.md lists its permissions): every sale is on the platform's own account (no Connect)
+  //   STRIPE_WEBHOOK_SECRET   signing secret of the platform payments endpoint (snapshot events, "Your account")
 }

@@ -1,10 +1,10 @@
-// Creator Sales (/console/earnings): the creator's own sales and earnings (payments v5, docs/stripe.md). The platform
-// sells every game, gift and build skill on its own Stripe account and owes the creator their share as a royalty, kept in
-// US dollars in their earnings ledger (src/earnings.ts). The page shows that balance (available, and still in its review
-// period), the creator's payout details (needed before setting a price), payouts through Wise, and every sale.
+// Creator Sales (/console/earnings): the creator's own sales and earnings (payments v7.3, docs/payments-gbp.md). The
+// platform sells every game, gift and build skill on its own Stripe account, in GBP, and owes the creator their share
+// after one commission, kept in pounds in their earnings ledger (src/earnings.ts). The page shows that balance, the
+// creator's payee details and payout account, GBP withdrawals through Wise (quote, then authorisation), and every sale.
 // Quiet software: .ap-head + earnings panel + .ap-stats + orders, with sales by game and by skill on the side.
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { api, date, dateTime, Fail, Link, locale, navigate, num, query, t, usd, useAct, useApp, useData } from '../lib';
+import { api, date, dateTime, Fail, Link, locale, money, navigate, num, query, t, gbp, useAct, useApp, useData } from '../lib';
 import { ask } from '../ask';
 import { Badge, Button, Field, Fold, Help, Input, KeyValue, ListPager, Modal, Notice, Segmented, Select, Stat, StatusBadge, Table } from '../ui';
 import { CaseStatusBadge, ChatDialog, topicLabel } from '../purchase-help-ui';
@@ -27,7 +27,7 @@ export function OrdersCard({ stamp, pending, project, actions }: { stamp: number
     <section className="ap-sec ap-earnings-history">
       <header>
         <h2>{t('Orders', '订单')}</h2>
-        <Help label={t('About orders', '关于订单')} text={t('Every sale of your games, gifts and build skills. The platform fee column includes Stripe’s processing fee; To you is your share, credited to your earnings.', '你的游戏、礼物和构建技能的每一笔销售。平台抽成一栏包含 Stripe 手续费；“归你所得”是你的分成，会计入你的收益。')} />
+        <Help label={t('About orders', '关于订单')} text={t('Every sale of your games, gifts and build skills, in pounds. The platform fee is one commission on the price before tax, and it covers payment fees; To you is your share, credited to your earnings.', '你的游戏、礼物和构建技能的每一笔销售，以英镑计。平台抽成是对不含税售价收取的一次抽成，已涵盖支付手续费；“归你所得”是你的分成，会计入你的收益。')} />
         {actions && <><span className="hc-spacer" />{actions}</>}
       </header>
       {error && !data ? <Fail error={error} retry={reload} />
@@ -44,9 +44,9 @@ export function OrdersCard({ stamp, pending, project, actions }: { stamp: number
                     <span className="hc-mute"> · {o.item === 'skill' ? t('Build skill', '构建技能') : o.gift ? t('Gift', '礼物') : t('Game', '游戏')}</span>
                   </span></td>
                   <td className="what">{orderStatus(o)}</td>
-                  <td className="n">{usd(o.price_cents)}</td>
-                  <td className="n hc-mute">{usd(o.fee_cents)}</td>
-                  <td className="n amt" style={o.status === 'paid' || o.status === 'dispute_won' ? { color: 'var(--good)', fontWeight: 700 } : { fontWeight: 700, textDecoration: 'line-through' }}>{usd(o.net_cents)}</td>
+                  <td className="n">{gbp(o.price_cents)}</td>
+                  <td className="n hc-mute">{gbp(o.fee_cents)}</td>
+                  <td className="n amt" style={o.status === 'paid' || o.status === 'dispute_won' ? { color: 'var(--good)', fontWeight: 700 } : { fontWeight: 700, textDecoration: 'line-through' }}>{gbp(o.net_cents)}</td>
                 </tr>
               ))}</tbody>
             </Table>
@@ -71,7 +71,7 @@ function ByGameCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
           <>
             <Table>
               <thead><tr>{head.map((h, i) => <th key={i} className={i ? 'n' : undefined}>{h}</th>)}</tr></thead>
-              <tbody>{data.by_game.map((g: any) => <tr key={g.slug}><td><Link className="hc-link clip2" to={`/console/p/${g.id}/revenue`} title={g.title}>{g.title}</Link></td><td className="n">{g.n}</td><td className="n">{usd(g.gross || 0)}</td><td className="n">{usd(g.fees || 0)}</td><td className="n">{usd(g.net)}</td></tr>)}</tbody>
+              <tbody>{data.by_game.map((g: any) => <tr key={g.slug}><td><Link className="hc-link clip2" to={`/console/p/${g.id}/revenue`} title={g.title}>{g.title}</Link></td><td className="n">{g.n}</td><td className="n">{gbp(g.gross || 0)}</td><td className="n">{gbp(g.fees || 0)}</td><td className="n">{gbp(g.net)}</td></tr>)}</tbody>
             </Table>
             <ListPager flush compact page={page} total={data.total} perPage={data.per_page || 10} onPage={setPage} />
           </>
@@ -98,7 +98,7 @@ function BySkillCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
           <>
             <Table>
               <thead><tr>{head.map((h, i) => <th key={i} className={i ? 'n' : undefined}>{h}</th>)}</tr></thead>
-              <tbody>{data.by_skill.map((g: any) => <tr key={g.slug}><td><Link className="hc-link clip2" to={`/console/p/${g.id}/revenue`} title={g.title}>{g.title}</Link></td><td className="n">{num(g.copies)}</td><td className="n">{g.n}</td><td className="n">{usd(g.gross || 0)}</td><td className="n">{usd(g.fees || 0)}</td><td className="n">{usd(g.net)}</td></tr>)}</tbody>
+              <tbody>{data.by_skill.map((g: any) => <tr key={g.slug}><td><Link className="hc-link clip2" to={`/console/p/${g.id}/revenue`} title={g.title}>{g.title}</Link></td><td className="n">{num(g.copies)}</td><td className="n">{g.n}</td><td className="n">{gbp(g.gross || 0)}</td><td className="n">{gbp(g.fees || 0)}</td><td className="n">{gbp(g.net)}</td></tr>)}</tbody>
             </Table>
             <ListPager flush compact page={page} total={data.total} perPage={data.per_page || 10} onPage={setPage} />
           </>
@@ -111,7 +111,7 @@ function BySkillCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
 const ISO = 'AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW'.split(' ');
 /** Where a US business cannot send money (src/payouts.ts NO_PAYOUT_COUNTRIES). */
 const NO_PAYOUT = ['CU', 'IR', 'KP', 'SY', 'RU', 'BY'];
-const CURRENCIES = ['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'NZD', 'JPY', 'HKD', 'SGD', 'CNY', 'KRW', 'TWD', 'MXN', 'BRL', 'INR', 'CHF', 'SEK', 'NOK', 'DKK', 'PLN', 'CZK', 'HUF', 'RON', 'TRY', 'ZAR', 'IDR', 'MYR', 'PHP', 'THB', 'VND', 'AED', 'ILS'];
+const CURRENCIES = ['GBP', 'EUR', 'USD', 'CAD', 'AUD', 'NZD', 'JPY', 'HKD', 'SGD', 'CNY', 'KRW', 'MXN', 'BRL', 'INR', 'CHF', 'SEK', 'NOK', 'DKK', 'PLN', 'CZK', 'HUF', 'RON', 'TRY', 'ZAR', 'IDR', 'MYR', 'PHP', 'THB', 'VND', 'AED', 'ILS'];
 function countries(): [string, string][] {
   let dn: Intl.DisplayNames | null = null;
   try { dn = new Intl.DisplayNames([locale()], { type: 'region' }); } catch { /* older browser: codes only */ }
@@ -136,21 +136,22 @@ export const EarningsSkeleton = () => (
   </Skeleton>
 );
 
-/** The creator's payout details: where Wise pays them and which tax form they give. */
+/** The creator's payee details and their acceptance of the agreement. Identity and tax checks follow before a payout
+ *  account can be linked. */
 function ProfileDialog({ profile, onClose, onSaved }: { profile: any; onClose: () => void; onSaved: () => void }) {
   const { busy, act } = useAct();
-  const [f, setF] = useState(() => ({ legal_name: profile?.legal_name || '', entity: profile?.entity || 'individual', country: profile?.country || '', wise_email: profile?.wise_email || '', currency: profile?.currency || 'USD', confirm: false }));
+  const [f, setF] = useState(() => ({ legal_name: profile?.legal_name || '', entity: profile?.entity || 'individual', country: profile?.country || '', currency: profile?.currency || 'GBP', confirm: false, accept: false }));
   const list = useMemo(countries, []);
   const set = (k: string, v: unknown) => setF((x) => ({ ...x, [k]: v }));
   const form = f.country ? taxFormFor(f.country, f.entity) : '';
-  const save = () => act('save', async () => { await api('/console/payout-profile', { method: 'PUT', body: { ...f, tax_form: form } }); onSaved(); onClose(); }, t('Payout details saved. We check them before your first payout.', '打款资料已保存。我们会在首次打款前核对。'));
+  const save = () => act('save', async () => { await api('/console/payout-profile', { method: 'PUT', body: { ...f, tax_form: form } }); onSaved(); onClose(); }, t('Payout details saved. We check your identity and tax details before you can link a payout account.', '收款资料已保存。我们会先核对你的身份和税务资料，之后你才能绑定收款账户。'));
   return (
     <Modal onClose={onClose} title={t('Payout details', '打款资料')} footer={<>
       <Button variant="ghost" onClick={onClose}>{t('Cancel', '取消')}</Button>
-      <Button variant="primary" onClick={save} disabled={busy === 'save' || !f.confirm || !f.country}>{t('Save', '保存')}</Button>
+      <Button variant="primary" onClick={save} disabled={busy === 'save' || !f.confirm || !f.accept || !f.country}>{t('Save', '保存')}</Button>
     </>}>
       <div className="hc-col" style={{ gap: 14 }}>
-        <p className="hc-small hc-mute">{t('We pay your earnings through Wise, to the person or company named here. Changing these details means we check them again before your next payout.', '我们通过 Wise 向这里填写的个人或公司支付你的收益。修改这些资料后，我们会在下次打款前重新核对。')}</p>
+        <p className="hc-small hc-mute">{t('We pay your earnings through Wise, to the person or company named here. Changing who is paid means we check the details again.', '我们通过 Wise 向这里填写的个人或公司支付收益。更改收款人后，我们会重新核对资料。')}</p>
         <Field label={t('Paid as', '收款身份')}>
           <Segmented value={f.entity} onChange={(v) => set('entity', v)} options={[['individual', t('An individual', '个人')], ['company', t('A company', '公司')]]} />
         </Field>
@@ -163,87 +164,189 @@ function ProfileDialog({ profile, onClose, onSaved }: { profile: any; onClose: (
             {list.map(([c, n]) => <option key={c} value={c}>{n}</option>)}
           </Select>
         </Field>
-        <Field label={t('Email for Wise', '用于 Wise 收款的邮箱')} hint={t('Wise sends the money to this email. If you have no Wise account, Wise asks for your bank details there.', 'Wise 会把款项发到这个邮箱。如果你没有 Wise 账户，Wise 会通过该邮箱向你索取银行信息。')}>
-          <Input type="email" value={f.wise_email} maxLength={250} onChange={(e) => set('wise_email', e.target.value)} autoComplete="email" />
-        </Field>
-        <Field label={t('Currency to receive', '收款币种')} hint={t('Earnings are kept in US dollars; Wise converts them when it pays you.', '收益以美元记账；Wise 在打款时换算。')}>
+        <Field label={t('Currency to receive', '收款币种')} hint={t('Earnings are kept in pounds (GBP). Wise converts them when it pays you in another currency.', '收益以英镑（GBP）记账。以其他币种收款时由 Wise 换算。')}>
           <Select value={f.currency} onChange={(e) => set('currency', e.target.value)}>{CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}</Select>
         </Field>
-        {form && <Notice>{t('Your tax form is {form}. We email you a link to fill it in before your first payout; we cannot pay you without it.', '你需要提交的税表是 {form}。首次打款前，我们会通过邮件发送填写链接；没有税表我们无法向你打款。', { form })}</Notice>}
+        {form && <Notice>{t('Your tax form is {form}. We check it, with your identity, before you can link a payout account.', '你需要提交的税表是 {form}。绑定收款账户前，我们会连同你的身份一起核对。', { form })}</Notice>}
         <label className="hc-row" style={{ gap: 8, alignItems: 'flex-start' }}>
           <input type="checkbox" checked={f.confirm} onChange={(e) => set('confirm', e.target.checked)} />
-          <span className="hc-small">{t('These details are mine and true, and I accept the payout policy.', '以上资料属于我本人且真实无误，我接受打款政策。')} <Link className="hc-link" to="/legal/payouts">{t('Payout policy', '打款政策')}</Link></span>
+          <span className="hc-small">{t('These details are mine and true.', '以上资料属于我本人且真实无误。')}</span>
+        </label>
+        <label className="hc-row" style={{ gap: 8, alignItems: 'flex-start' }}>
+          <input type="checkbox" checked={f.accept} onChange={(e) => set('accept', e.target.checked)} />
+          <span className="hc-small">{t('I accept the Creator Distribution Agreement and the Earnings and Payout Policy.', '我接受《创作者分发协议》和《收益与打款政策》。')} <Link className="hc-link" to="/legal/creators">{t('Agreement', '协议')}</Link> · <Link className="hc-link" to="/legal/payouts">{t('Payout policy', '打款政策')}</Link></span>
         </label>
       </div>
     </Modal>
   );
 }
 
-const PAYOUT_TONE: Record<string, 'good' | 'warn' | 'bad' | undefined> = { paid: 'good', requested: 'warn', failed: 'bad' };
-const payoutStatus = (s: string) => ({ requested: t('On its way', '处理中'), paid: t('Sent', '已发送'), failed: t('Failed, returned', '失败，已退回'), canceled: t('Cancelled, returned', '已取消，已退回') } as Record<string, string>)[s] || s;
-const ledgerKind = (k: string) => ({ sale: t('Sale', '销售'), skill_sale: t('Skill sale', '技能销售'), processing_fee: t('Stripe processing fee', 'Stripe 手续费'), refund: t('Refund', '退款'), partial_refund: t('Partial refund', '部分退款'), dispute: t('Dispute', '争议'), dispute_won: t('Dispute won', '争议胜诉'), payout: t('Payout', '打款'), payout_returned: t('Payout returned', '打款退回'), adjustment: t('Adjustment', '调整') } as Record<string, string>)[k] || k;
-
-/** What the platform owes the creator, their payout details, and their payouts through Wise. */
-function EarningsPanel({ data, onChanged }: { data: any; onChanged: () => void }) {
+/** Links the creator's own bank or Wise account, once their checks have passed. Wise validates the details. */
+function RecipientDialog({ profile, alipay, onClose, onSaved }: { profile: any; alipay: boolean; onClose: () => void; onSaved: () => void }) {
   const { busy, act } = useAct();
-  const [edit, setEdit] = useState(false);
-  const b = data.balance || { available: 0, pending: 0, held: 0, total: 0 }, prof = data.profile, min = data.payout_min_cents || 0;
-  const open = (data.payouts || []).some((p: any) => p.status === 'requested');
-  const canAsk = !!prof?.verified_at && !open && b.available >= min && b.available > 0;
-  const request = async () => {
-    if (await ask({ title: t('Ask for a payout of {amt}? We send it through Wise to {email}.', '要申请打款 {amt} 吗？我们会通过 Wise 发送到 {email}。', { amt: usd(b.available), email: prof.wise_email }), confirm: t('Ask for payout', '申请打款') }))
-      act('payout', async () => { await api('/console/payouts', { body: {} }); onChanged(); }, t('Payout requested. We usually send it within a few business days.', '已申请打款。我们通常会在几个工作日内发出。'));
+  const types: [string, string][] = [
+    ...(profile.currency === 'GBP' ? [['sort_code', t('UK bank (sort code)', '英国银行（Sort code）')] as [string, string]] : []),
+    ['iban', t('Bank account (IBAN)', '银行账户（IBAN）')],
+    ['email', t('Wise account email', 'Wise 账户邮箱')],
+    ...(alipay && profile.currency === 'CNY' ? [['alipay', t('Alipay (mainland China)', '支付宝（中国大陆）')] as [string, string]] : []),
+  ];
+  const [type, setType] = useState(types[0][0]);
+  const [d, setD] = useState<Record<string, string>>({});
+  const fields: Record<string, [string, string][]> = {
+    sort_code: [['sortCode', t('Sort code', 'Sort code')], ['accountNumber', t('Account number', '账号')]],
+    iban: [['IBAN', 'IBAN']],
+    email: [['email', t('Email', '邮箱')]],
+    alipay: [['accountNumber', t('Alipay ID', '支付宝账号')]],
   };
+  const save = () => act('rcpt', async () => { await api('/console/payout-recipient', { method: 'PUT', body: { type, details: d } }); onSaved(); onClose(); }, t('Payout account linked.', '收款账户已绑定。'));
+  return (
+    <Modal onClose={onClose} title={t('Payout account', '收款账户')} footer={<>
+      <Button variant="ghost" onClick={onClose}>{t('Cancel', '取消')}</Button>
+      <Button variant="primary" onClick={save} disabled={busy === 'rcpt'}>{t('Link account', '绑定账户')}</Button>
+    </>}>
+      <div className="hc-col" style={{ gap: 14 }}>
+        <p className="hc-small hc-mute">{t('The account must be in the name of {name}. Wise pays it in {cur}.', '该账户必须属于 {name}。Wise 以 {cur} 付款至此账户。', { name: profile.legal_name, cur: profile.currency })}</p>
+        <Field label={t('Account type', '账户类型')}>
+          <Select value={type} onChange={(e) => { setType(e.target.value); setD({}); }}>{types.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select>
+        </Field>
+        {(fields[type] || []).map(([k, l]) => <Field key={k} label={l}><Input value={d[k] || ''} onChange={(e) => setD((x) => ({ ...x, [k]: e.target.value }))} /></Field>)}
+      </div>
+    </Modal>
+  );
+}
+
+/** Asks for a GBP withdrawal, shows Wise's quote, and takes the creator's authorisation. */
+function WithdrawDialog({ available, min, onClose, onDone }: { available: number; min: number; onClose: () => void; onDone: () => void }) {
+  const { busy, act } = useAct();
+  const [amount, setAmount] = useState((available / 100).toFixed(2));
+  const [q, setQ] = useState<any>(null);
+  const quote = () => act('quote', async () => { const r = await api<any>('/console/payouts', { body: { amount } }); setQ(r.quote); });
+  const authorize = () => act('auth', async () => {
+    const r = await api<any>(`/console/payouts/${q.id}/authorize`, { body: {} });
+    if (!r.authorized) { setQ(r.quote); throw new Error(t('The quote changed. Check the new amount and authorise again.', '报价已变化。请核对新金额后再次授权。')); }
+    onDone(); onClose();
+  }, t('Withdrawal authorised. Wise sends it automatically.', '提现已授权，Wise 将自动打款。'));
+  const cancel = () => { if (q) void api(`/console/payouts/${q.id}/cancel`, { body: {} }).catch(() => {}); onClose(); };
+  return (
+    <Modal onClose={cancel} title={t('Withdraw earnings', '提现收益')} footer={<>
+      <Button variant="ghost" onClick={cancel}>{t('Cancel', '取消')}</Button>
+      {q ? <Button variant="primary" onClick={authorize} disabled={busy === 'auth'}>{t('Authorise withdrawal', '授权提现')}</Button>
+        : <Button variant="primary" onClick={quote} disabled={busy === 'quote'}>{t('Get quote', '获取报价')}</Button>}
+    </>}>
+      <div className="hc-col" style={{ gap: 14 }}>
+        {!q ? (
+          <Field label={t('Amount in pounds', '金额（英镑）')} hint={t('From {min} to {max}.', '{min} 至 {max}。', { min: gbp(min), max: gbp(available) })}>
+            <Input mono inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
+          </Field>
+        ) : (
+          <KeyValue items={[
+            [t('You withdraw', '提现金额'), gbp(q.amount_pence)],
+            [t('Tax withheld by law', '依法预扣税款'), gbp(q.withholding_pence)],
+            [t('Sent', '发送金额'), gbp(q.net_pence)],
+            [t('You receive (estimate)', '预计到账'), money(q.estimated_receipt, q.receive_currency)],
+            [t('Receiving currency', '收款币种'), q.receive_currency],
+            [t('Wise fee', 'Wise 手续费'), t('Paid by HearthCade', '由 HearthCade 承担')],
+            [t('Timing', '到账时间'), t('Usually 1 to 2 business days once sent', '发出后通常 1 至 2 个工作日')],
+          ]} />
+        )}
+        {q && <p className="hc-small hc-mute">{t('Your bank or receiving institution may apply its own charges. The quote holds until {time}.', '你的银行或收款机构可能另行收费。报价有效期至 {time}。', { time: dateTime(q.quote_expires_at) })}</p>}
+      </div>
+    </Modal>
+  );
+}
+
+const PAYOUT_TONE: Record<string, 'good' | 'warn' | 'bad' | undefined> = { sent: 'good', delivered: 'good', authorized: 'warn', funding: 'warn', quoted: 'warn', reauth: 'warn', held: 'warn', unknown: 'warn', returned: 'bad', failed: 'bad' };
+const payoutStatus = (s: string) => ({
+  quoted: t('Waiting for your authorisation', '待你授权'), reauth: t('Quote changed: authorise again', '报价已变：请重新授权'), authorized: t('Authorised', '已授权'),
+  funding: t('Processing', '处理中'), unknown: t('Processing', '处理中'), held: t('On hold', '暂缓'), sent: t('Sent', '已发送'), delivered: t('Delivered', '已到账'),
+  returned: t('Returned to your balance', '已退回余额'), failed: t('Failed, returned', '失败，已退回'), canceled: t('Cancelled, returned', '已取消，已退回'),
+} as Record<string, string>)[s] || s;
+const ledgerKind = (k: string) => ({ sale: t('Sale', '销售'), skill_sale: t('Skill sale', '技能销售'), refund: t('Refund', '退款'), partial_refund: t('Partial refund', '部分退款'), dispute: t('Dispute', '争议'), dispute_won: t('Dispute won', '争议胜诉'), payout: t('Withdrawal', '提现'), payout_returned: t('Withdrawal returned', '提现退回'), adjustment: t('Adjustment', '调整') } as Record<string, string>)[k] || k;
+/** What a withdrawal on hold is waiting for, in the creator's words. */
+const holdText = (r?: string) => ({
+  payout_review_pending: t('It waits for your identity and tax checks.', '正在等待你的身份和税务审核。'),
+  agreement_required: t('It waits for you to accept the current agreement.', '正在等待你接受最新协议。'),
+  payout_profile_required: t('It waits for your payout details.', '正在等待你的收款资料。'),
+  payout_ineligible: t('Your payout checks did not pass. Contact support.', '你的收款审核未通过，请联系客服。'),
+  recipient_changed: t('Your payout account changed after you authorised it. Ask for a new withdrawal.', '授权后你的收款账户发生了变更，请重新申请提现。'),
+  recipient_invalid: t('Wise could not use your payout account. Correct it.', 'Wise 无法使用你的收款账户，请更正。'),
+  recipient_change_hold: t('Your new payout account is in its waiting period.', '你的新收款账户正处于等待期。'),
+  security_action: t('It needs a security step.', '需要完成一个安全步骤。'),
+} as Record<string, string>)[r || ''] || t('It is sent as soon as it can be.', '会尽快发出。');
+const checkText = (r?: string) => ({ payout_review_pending: t('Identity and tax checks pending', '身份和税务审核中'), agreement_required: t('Accept the agreement', '请接受协议'), payout_ineligible: t('Not eligible for payouts', '不符合收款条件') } as Record<string, string>)[r || ''] || t('Checks pending', '审核中');
+
+/** What the platform owes the creator in GBP, their payee details and payout account, and their withdrawals. */
+function EarningsPanel({ data, onChanged }: { data: any; onChanged: () => void }) {
+  const { act } = useAct();
+  const [dialog, setDialog] = useState<'' | 'profile' | 'recipient' | 'withdraw'>('');
+  const b = data.balance || { available: 0, pending: 0, held: 0, total: 0, reserved: 0, offset: 0 }, prof = data.profile, min = data.payout_min_cents || 0;
+  const ok = !!data.eligibility?.ok, linked = !!prof?.recipient_verified_at;
+  const open = (data.payouts || []).find((p: any) => ['quoted', 'reauth', 'authorized', 'funding', 'unknown', 'held'].includes(p.status));
+  const canAsk = !!data.payouts_enabled && ok && linked && !open && b.available >= min;
   return (
     <section className="ap-sec">
       <header>
         <h2>{t('Your earnings', '你的收益')}</h2>
-        <Help label={t('About earnings', '关于收益')} text={t('Your share of each sale, after Stripe’s processing fee and the platform fee, in US dollars. A sale’s share becomes available after a review period of {days} days (never shorter than the refund window). Refunds and disputes take the share of that sale back.', '你在每笔销售中的分成（已扣除 Stripe 手续费和平台抽成），以美元计。每笔销售的分成需经过 {days} 天的审核期后才可提现（不短于退款期限）。退款和争议会扣回该笔销售的分成。', { days: data.hold_days ?? 0 })} />
+        <Help label={t('About earnings', '关于收益')} text={t('Your share of each sale in pounds (GBP): the discounted price before tax, less one platform commission that covers Stripe and Wise fees. Nothing else is deducted. A sale’s share becomes available after a review period of {days} days. Refunds and disputes take the share of that sale back.', '你在每笔销售中的分成，以英镑（GBP）计：折后不含税售价扣除一次平台抽成，抽成已涵盖 Stripe 和 Wise 费用，不再另行扣除。每笔销售的分成需经过 {days} 天审核期后才可提现。退款和争议会扣回该笔销售的分成。', { days: data.hold_days ?? 0 })} />
         <span className="hc-spacer" />
-        {!prof ? <Badge>{t('No payout details', '未填写打款资料')}</Badge> : prof.verified_at ? <Badge tone="good">{t('Details checked', '资料已核对')}</Badge> : <Badge tone="warn">{t('Details being checked', '资料核对中')}</Badge>}
+        {!prof ? <Badge>{t('No payout details', '未填写打款资料')}</Badge> : ok ? <Badge tone="good">{t('Checks passed', '审核已通过')}</Badge> : <Badge tone="warn">{checkText(data.eligibility?.reason)}</Badge>}
       </header>
       <div className="ap-panel">
         {!data.payments ? <Notice>{t('Selling is not open yet on this platform. You can still publish free games.', '本平台暂未开放销售。你仍然可以发布免费游戏。')}</Notice> : (
           <div className="hc-col" style={{ gap: 16 }}>
             <div className="ap-split even">
               <KeyValue items={[
-                [t('Available', '可提现'), <b key="a" style={{ color: 'var(--good)' }}>{usd(b.available)}</b>],
-                [t('In review period', '审核期中'), usd(b.pending)],
-                [t('Lowest payout', '最低打款金额'), usd(min)],
+                [t('Available', '可提现'), <b key="a" style={{ color: 'var(--good)' }}>{gbp(b.available)}</b>],
+                [t('In review period', '审核期中'), gbp(b.pending)],
+                ...(b.reserved > 0 ? [[t('Being withdrawn', '提现中'), gbp(b.reserved)] as [string, string]] : []),
+                ...(b.offset > 0 ? [[t('Offset against future earnings', '将从未来收益中扣回'), gbp(b.offset)] as [string, string]] : []),
+                [t('Lowest withdrawal', '最低提现金额'), gbp(min)],
               ]} />
               <KeyValue items={prof ? [
                 [t('Paid to', '收款人'), prof.legal_name],
-                [t('Wise email', 'Wise 邮箱'), prof.wise_email],
+                [t('Payout account', '收款账户'), prof.recipient_summary || '—'],
                 [t('Currency', '币种'), prof.currency],
                 [t('Tax form', '税表'), prof.tax_form],
               ] : [[t('Paid to', '收款人'), '—']]} />
             </div>
             {!prof && <Notice tone="warn">{t('Add your payout details before you set a price. No Stripe account is needed: players pay the platform, and we pay your share through Wise.', '设置价格前，请先填写打款资料。无需 Stripe 账户：玩家向平台付款，我们通过 Wise 向你支付分成。')}</Notice>}
-            {prof && !prof.verified_at && <p className="hc-small hc-mute">{t('We check your details and your tax form before your first payout. Your games can be sold meanwhile.', '首次打款前，我们会核对你的资料和税表。在此期间你的游戏可以正常销售。')}</p>}
+            {data.commission_change && <Notice>{t('From {date}, new orders use a platform commission of {cut}% ({open}% for games that share their build skill for free, {skill}% on build skill sales). Orders before then, and the earnings you have, keep their rate.', '自 {date} 起，新订单的平台抽成为 {cut}%（免费分享构建技能的游戏为 {open}%，构建技能销售为 {skill}%）。此前的订单及你已有的收益保持原费率。', { date: data.commission_change.on, cut: data.commission_change.cut, open: data.commission_change.open, skill: data.commission_change.skill })}</Notice>}
+            {prof?.recipient_usable_at > Date.now() && <Notice tone="warn">{t('Your payout account was changed. For your safety, withdrawals use it from {time}.', '你的收款账户已变更。为了你的安全，自 {time} 起才会用于提现。', { time: dateTime(prof.recipient_usable_at) })}</Notice>}
+            {open?.status === 'held' && <Notice tone="warn">{holdText(open.hold_reason)}{open.action_due_at ? ' ' + t('If nothing changes by {time}, the withdrawal is cancelled and its amount returns to your available earnings.', '如果到 {time} 仍未处理，这笔提现将被取消，金额退回你的可提现收益。', { time: dateTime(open.action_due_at) }) : ''}</Notice>}
+            {!data.payouts_enabled && prof && <p className="hc-small hc-mute">{t('Withdrawals are not open yet. Your earnings keep adding up meanwhile.', '提现尚未开放。在此期间你的收益会继续累积。')}</p>}
             <div className="hc-row wrap">
-              {prof && <Button variant="primary" onClick={request} disabled={!canAsk || busy === 'payout'}>{t('Ask for payout', '申请打款')}</Button>}
-              <Button variant={prof ? 'ghost' : 'primary'} onClick={() => setEdit(true)}>{prof ? t('Edit payout details', '修改打款资料') : t('Add payout details', '填写打款资料')}</Button>
-              {open && <span className="hc-small hc-mute">{t('A payout is on its way.', '有一笔打款正在处理中。')}</span>}
-              {!open && prof?.verified_at && b.available < min && <span className="hc-small hc-mute">{t('You can ask for a payout once {min} is available.', '可提现金额达到 {min} 后即可申请打款。', { min: usd(min) })}</span>}
+              {prof && <Button variant="primary" onClick={() => setDialog('withdraw')} disabled={!canAsk}>{t('Withdraw', '提现')}</Button>}
+              {prof && ok && <Button variant="ghost" onClick={() => setDialog('recipient')}>{linked ? t('Change payout account', '更换收款账户') : t('Link payout account', '绑定收款账户')}</Button>}
+              <Button variant={prof ? 'ghost' : 'primary'} onClick={() => setDialog('profile')}>{prof ? t('Edit payout details', '修改打款资料') : t('Add payout details', '填写打款资料')}</Button>
+              {open?.status === 'quoted' || open?.status === 'reauth' ? <Button variant="ghost" onClick={() => act('auth', async () => { await api(`/console/payouts/${open.id}/authorize`, { body: {} }); onChanged(); })}>{t('Authorise withdrawal', '授权提现')}</Button> : null}
+              {!open && ok && linked && b.available < min && <span className="hc-small hc-mute">{t('You can withdraw once {min} is available.', '可提现金额达到 {min} 后即可提现。', { min: gbp(min) })}</span>}
             </div>
             {(data.payouts || []).length > 0 && (
               <Table dense>
-                <thead><tr><th>{t('Requested', '申请时间')}</th><th>{t('Status', '状态')}</th><th>{t('Wise transfer', 'Wise 转账')}</th><th className="n">{t('Amount', '金额')}</th></tr></thead>
-                <tbody>{data.payouts.map((p: any) => <tr key={p.id}><td className="hc-mute">{dateTime(p.requested_at)}</td><td><Badge tone={PAYOUT_TONE[p.status]}>{payoutStatus(p.status)}</Badge></td><td className="hc-mute">{p.wise_ref || '—'}</td><td className="n">{usd(p.amount_cents)}</td></tr>)}</tbody>
+                <thead><tr><th>{t('Requested', '申请时间')}</th><th>{t('Status', '状态')}</th><th>{t('You receive', '到账')}</th><th className="n">{t('Amount', '金额')}</th><th /></tr></thead>
+                <tbody>{data.payouts.map((p: any) => <tr key={p.id}>
+                  <td className="hc-mute">{dateTime(p.requested_at)}</td>
+                  <td><Badge tone={PAYOUT_TONE[p.status]}>{payoutStatus(p.status)}</Badge>{p.final ? <span className="hc-mute"> · {t('Final settlement', '最终结算')}</span> : null}</td>
+                  <td className="hc-mute">{p.target_sent != null ? money(p.target_sent, p.target_currency) : p.target_estimate != null ? `≈ ${money(p.target_estimate, p.target_currency)}` : '—'}</td>
+                  <td className="n">{gbp(p.amount_pence)}</td>
+                  <td>{p.status === 'sent' && <Button size="sm" variant="ghost" onClick={() => act('recv', async () => { await api(`/console/payouts/${p.id}/received`, { body: {} }); onChanged(); })}>{t('Mark as received', '确认已到账')}</Button>}</td>
+                </tr>)}</tbody>
               </Table>
             )}
             {(data.ledger || []).length > 0 && (
               <Fold title={t('Earnings history', '收益明细')}>
                 <Table dense>
                   <thead><tr><th>{t('When', '时间')}</th><th>{t('What', '内容')}</th><th>{t('Available from', '可提现时间')}</th><th className="n">{t('Amount', '金额')}</th></tr></thead>
-                  <tbody>{data.ledger.map((l: any, i: number) => <tr key={i}><td className="hc-mute">{dateTime(l.created_at)}</td><td>{ledgerKind(l.kind)}{l.kind === 'sale' || l.kind === 'skill_sale' ? <span className="hc-mute"> · {String(l.note || '').replace(/^(Gift sale|Skill sale|Sale) of /, '')}</span> : null}</td><td className="hc-mute">{l.amount_cents > 0 ? date(l.available_at) : '—'}</td><td className="n" style={{ color: l.amount_cents < 0 ? 'var(--bad)' : undefined }}>{usd(l.amount_cents)}</td></tr>)}</tbody>
+                  <tbody>{data.ledger.map((l: any, i: number) => <tr key={i}><td className="hc-mute">{dateTime(l.created_at)}</td><td>{ledgerKind(l.kind)}{l.kind === 'sale' || l.kind === 'skill_sale' ? <span className="hc-mute"> · {String(l.note || '').replace(/^(Gift sale|Skill sale|Sale) of /, '')}</span> : null}</td><td className="hc-mute">{l.amount_cents > 0 ? date(l.available_at) : '—'}</td><td className="n" style={{ color: l.amount_cents < 0 ? 'var(--bad)' : undefined }}>{money(l.amount_cents, l.currency)}</td></tr>)}</tbody>
                 </Table>
               </Fold>
             )}
           </div>
         )}
       </div>
-      {edit && <ProfileDialog profile={prof} onClose={() => setEdit(false)} onSaved={onChanged} />}
+      {dialog === 'profile' && <ProfileDialog profile={prof} onClose={() => setDialog('')} onSaved={onChanged} />}
+      {dialog === 'recipient' && <RecipientDialog profile={prof} alipay={!!data.alipay} onClose={() => setDialog('')} onSaved={onChanged} />}
+      {dialog === 'withdraw' && <WithdrawDialog available={b.available} min={min} onClose={() => setDialog('')} onDone={onChanged} />}
     </section>
   );
 }
@@ -300,7 +403,7 @@ export function Earnings() {
       <div className="ap-head">
         <div>
           <h1>{t('Sales', '销售')}</h1>
-          <p>{t('Players buy from the platform, and you earn a share of each sale: Stripe’s processing fee comes off first, then the platform keeps {cut}% of a game sale ({open}% while a game shares its build skill for free) or {skill}% of a skill sale. We pay your share through Wise.', '玩家向平台购买，你从每笔销售中获得分成：先扣除 Stripe 手续费，平台再保留游戏销售的 {cut}%（免费分享构建技能的游戏为 {open}%）或技能销售的 {skill}%。你的分成通过 Wise 支付给你。', { cut: data.fee_percent, open: data.fee_open_percent ?? data.fee_percent, skill: data.skill_fee_percent })}</p>
+          <p>{t('Players buy from the platform in pounds (GBP), and you earn a share of each sale. The platform keeps one commission of {cut}% of the discounted price before tax ({open}% while a game shares its build skill for free, {skill}% of a skill sale). It covers Stripe and Wise fees, so nothing else is deducted. You withdraw your share through Wise.', '玩家以英镑（GBP）向平台购买，你从每笔销售中获得分成。平台对折后不含税售价收取一次抽成：{cut}%（免费分享构建技能的游戏为 {open}%，技能销售为 {skill}%）。抽成已涵盖 Stripe 和 Wise 费用，不再另行扣除。你的分成通过 Wise 提现。', { cut: data.fee_percent, open: data.fee_open_percent ?? data.fee_percent, skill: data.skill_fee_percent })}</p>
         </div>
       </div>
 
@@ -308,10 +411,10 @@ export function Earnings() {
       {!data.profile && data.seller?.priced_items > 0 && <Notice tone="warn">{t('You have priced games or skills. Players cannot buy them until you add your payout details.', '你有已定价的游戏或技能。在你填写打款资料之前，玩家无法购买。')}</Notice>}
 
       <div className="ap-stats">
-        <Stat label={t('Game sales', '游戏销量')} value={num(g.n || 0)} sub={`${usd(g.gross || 0)} ${t('paid by buyers', '买家支付')}`} />
-        <Stat label={t('Skill sales', '技能销量')} value={num(k.n || 0)} sub={`${usd(k.gross || 0)} ${t('paid by buyers', '买家支付')}`} />
-        <Stat label={t('Platform and Stripe fees', '平台抽成和 Stripe 手续费')} value={usd((g.fees || 0) + (k.fees || 0))} sub={t('taken from each sale', '从每笔销售中扣除')} />
-        <Stat label={t('To you', '归你所得')} value={usd((g.net || 0) + (k.net || 0))} sub={t('your share of sales', '你的销售分成')} />
+        <Stat label={t('Game sales', '游戏销量')} value={num(g.n || 0)} sub={`${gbp(g.gross || 0)} ${t('paid by buyers', '买家支付')}`} />
+        <Stat label={t('Skill sales', '技能销量')} value={num(k.n || 0)} sub={`${gbp(k.gross || 0)} ${t('paid by buyers', '买家支付')}`} />
+        <Stat label={t('Platform commission', '平台抽成')} value={gbp((g.fees || 0) + (k.fees || 0))} sub={t('covers payment fees', '已涵盖支付手续费')} />
+        <Stat label={t('To you', '归你所得')} value={gbp((g.net || 0) + (k.net || 0))} sub={t('your share of sales', '你的销售分成')} />
       </div>
 
       <BuyerMessages stamp={stamp} onRefund={() => setStamp((n) => n + 1)} />

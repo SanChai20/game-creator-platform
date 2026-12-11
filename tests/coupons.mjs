@@ -43,12 +43,13 @@ test('discount codes: only for paid games, within limits, a code is taken once',
   assert.equal(cleanCode(' ab-cd 12 '), 'ABCD12');
 });
 
-test('the price with a discount: off the regular price, the sale when lower, never below 50 cents', () => {
+test('the price with a discount: off the regular price, the sale when lower, never below the 30p card minimum', () => {
   assert.equal(discounted(1000, 25), 750);
   assert.equal(discounted(1000, 25, 600), 600);
   assert.equal(discounted(1000, 25, 900), 750);
-  assert.equal(discounted(60, 90), 50);
-  assert.equal(discounted(40, 50), 40);
+  assert.equal(discounted(60, 90), 30);
+  assert.equal(discounted(40, 50), 30);
+  assert.equal(discounted(20, 50), 20);
 });
 
 test('a discount code works for its game, once per account, until it runs out or ends', async () => {

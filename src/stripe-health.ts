@@ -28,7 +28,7 @@ const READS: [string, string, 'site' | 'check'][] = [
 export async function stripeHealth(env: Env) {
   const k = env.STRIPE_SECRET_KEY || '';
   const key = { set: !!k, kind: k.startsWith('rk_') ? 'restricted' : k.startsWith('sk_') ? 'secret' : k ? 'unknown' : null, mode: keyMode(env) };
-  const secrets = { platform_webhook: !!env.STRIPE_WEBHOOK_SECRET, connect_webhook: !!env.STRIPE_CONNECT_WEBHOOK_SECRET, accounts_webhook: !!env.STRIPE_ACCOUNTS_WEBHOOK_SECRET };
+  const secrets = { platform_webhook: !!env.STRIPE_WEBHOOK_SECRET };
   if (!k) return { key, secrets };
 
   const [reads, endpoints, events] = await Promise.all([
