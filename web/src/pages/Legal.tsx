@@ -1,10 +1,13 @@
-// The legal pages linked from the footer. Their text lives in web/src/legal-text.ts (English, which governs).
-import { Fragment, type ReactNode } from 'react';
-import { getLang, Link, t, useApp } from '../lib';
+// The legal pages linked from the footer. The English text lives in web/src/legal-text.ts and prevails; readers in
+// another site language see the faithful translation in web/src/legal/<lang>.ts, and can switch to the English.
+import { Fragment, useEffect, useState, type ReactNode } from 'react';
+import { Link, t, useApp, useLang } from '../lib';
+import { langTag } from '../i18n/langs';
 import { OPERATOR, DEFAULT_BRAND } from '../operator';
 import { currentSite } from '../site';
 import { SkT, SkText } from '../ui/skeleton';
 import { LEGAL_DOCS, legalText, type Block, type LegalDoc } from '../legal-text';
+import { hasLegalText, loadLegalText, type LegalTextFn } from '../legal';
 export { LEGAL_DOCS, type LegalDoc };
 export const legalTitle = (d: LegalDoc) => ({
   terms: t('Terms of service', '服务条款'), purchases: t('Purchase terms', '购买条款'), refunds: t('Refund policy', '退款政策'),
@@ -32,9 +35,19 @@ function BlockView({ b }: { b: Block }) {
 }
 
 export function Legal({ doc }: { doc: LegalDoc }) {
-  const { config } = useApp(), s = config.settings, brand = String(s.brand_name || DEFAULT_BRAND);
+  const { config } = useApp(), s = config.settings, brand = String(s.brand_name || DEFAULT_BRAND), lang = useLang();
+  // The translation for the reader's language, loaded on demand; English while it loads fails, or when the reader asks.
+  const [tr, setTr] = useState<{ lang: string; fn: LegalTextFn } | null>(null), [english, setEnglish] = useState(false);
+  const translated = hasLegalText(lang) && !english;
+  useEffect(() => {
+    if (!hasLegalText(lang) || tr?.lang === lang) return;
+    let live = true;
+    loadLegalText(lang).then((fn) => live && setTr({ lang, fn }), () => live && setTr({ lang, fn: legalText }));
+    return () => { live = false; };
+  }, [lang, tr?.lang]);
+  const fn = !translated ? legalText : tr?.lang === lang ? tr.fn : null;
   const cut = Number(s.platform_fee_percent ?? 10);
-  const sections = legalText(doc, {
+  const sections = fn?.(doc, {
     brand, op: OPERATOR.name, state: OPERATOR.jurisdiction, address: OPERATOR.address,
     support: String(s.support_email || OPERATOR.supportEmail), legal: OPERATOR.legalEmail,
     cut, openCut: Number(s.platform_fee_open_percent ?? cut), skillPct: Number(s.skill_fee_percent ?? 5),
@@ -44,29 +57,40 @@ export function Legal({ doc }: { doc: LegalDoc }) {
     payoutMin: Number(s.payout_min_cents ?? 10000) / 100, holdDays: Number(s.earnings_hold_days ?? 14),
   });
   return (
-    <LegalFrame doc={doc} brand={brand}>
-      {getLang() !== 'en' && <p className="hc-small">{t('These legal documents are published in English, and the English text is the one that applies.', '这些法律文件以英文发布，以英文文本为准。')}</p>}
-      <div lang="en" className="hc-col" style={{ gap: 'inherit' }}>
-        {sections.map((sec) => (
-          <section className="hc-col" style={{ gap: 12 }} key={sec.h}>
-            <h2 className="hc-display">{sec.h}</h2>
-            {sec.body.map((b, i) => <BlockView key={i} b={b} />)}
-          </section>
-        ))}
-      </div>
+    <LegalFrame doc={doc} brand={brand} pending={!sections}>
+      {lang !== 'en' && (
+        <p className="hc-small">
+          {t('This is a translation of the English text and has the same meaning. If the two ever differ, the English text applies.', '本页为英文文本的译本，含义与英文文本相同。如两者有任何不一致，以英文文本为准。')}{' '}
+          <button type="button" className="hc-link hc-small" onClick={() => setEnglish(!english)}>{english ? t('Show the translation', '显示译文') : t('Show the English text', '显示英文原文')}</button>
+        </p>
+      )}
+      {sections ? (
+        <div lang={fn === legalText ? 'en' : langTag(lang)} className="hc-col" style={{ gap: 'inherit' }}>
+          {sections.map((sec) => (
+            <section className="hc-col" style={{ gap: 12 }} key={sec.h}>
+              <h2 className="hc-display">{sec.h}</h2>
+              {sec.body.map((b, i) => <BlockView key={i} b={b} />)}
+            </section>
+          ))}
+        </div>
+      ) : <LegalSections />}
     </LegalFrame>
   );
+}
+
+function LegalSections() {
+  return <>{[0, 1, 2].map((n) => (
+    <section className="hc-col" style={{ gap: 12 }} key={n}>
+      <h2 className="hc-display"><SkT w="min(260px, 70%)" /></h2>
+      <SkText lines={n === 0 ? 3 : 4} />
+    </section>
+  ))}</>;
 }
 
 export function LegalSkeleton({ doc, brand }: { doc: LegalDoc; brand?: string }) {
   return (
     <LegalFrame doc={doc} brand={brand || DEFAULT_BRAND} pending>
-      {[0, 1, 2].map((n) => (
-        <section className="hc-col" style={{ gap: 12 }} key={n}>
-          <h2 className="hc-display"><SkT w="min(260px, 70%)" /></h2>
-          <SkText lines={n === 0 ? 3 : 4} />
-        </section>
-      ))}
+      <LegalSections />
     </LegalFrame>
   );
 }

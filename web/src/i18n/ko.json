@@ -5676,7 +5676,9 @@
   "Creator agreement": "크리에이터 계약",
   "Creator payouts": "크리에이터 수익 및 지급",
   "Copyright": "저작권",
-  "These legal documents are published in English, and the English text is the one that applies.": "이 법률 문서는 영어로 게시되며, 영어 원문이 적용됩니다.",
   "Lowest amount of available earnings a creator can ask to be paid out (shown in the creator agreement and payout policy)": "크리에이터가 지급을 요청할 수 있는 사용 가능 수익의 최소 금액(크리에이터 계약 및 지급 정책에 표시)",
-  "Days after a sale before a creator's earnings from it become available for payout (shown in the creator agreement and payout policy)": "판매 후 해당 판매의 크리에이터 수익을 지급 요청할 수 있게 되기까지의 일수(크리에이터 계약 및 지급 정책에 표시)"
+  "Days after a sale before a creator's earnings from it become available for payout (shown in the creator agreement and payout policy)": "판매 후 해당 판매의 크리에이터 수익을 지급 요청할 수 있게 되기까지의 일수(크리에이터 계약 및 지급 정책에 표시)",
+  "This is a translation of the English text and has the same meaning. If the two ever differ, the English text applies.": "이 페이지는 영문의 번역본이며 영문과 같은 의미를 가집니다. 둘 사이에 차이가 있는 경우 영문이 우선합니다.",
+  "Show the English text": "영문 보기",
+  "Show the translation": "번역문 보기"
 }
