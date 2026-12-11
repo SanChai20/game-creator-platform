@@ -715,7 +715,11 @@ function MoneyPayouts({ stamp }: { stamp: number }) {
   // a final settlement when a creator's account or agreement ends: what is available, even below the minimum
   const settle = (f: any) => act('f' + f.user_id, async () => { await api(`/admin/payouts/final/${f.user_id}`, { body: {} }); await reload(); }, t('Final settlement quoted. The creator authorises it in their console.', '已生成最终结算报价，由创作者在控制台授权。'));
   const [note, setNote] = useState('');
-  const release = (h: any) => act('h' + h.id, async () => { await api(`/admin/payouts/settlement-holds/${h.item}/${h.id}/release`, { body: { note } }); setNote(''); await reload(); }, t('Settlement hold released.', '已解除结算暂扣。'));
+  const release = (h: any) => act('h' + h.id, async () => { await api(`/admin/payouts/${h.hold === 'risk' ? 'risk' : 'settlement'}-holds/${h.item}/${h.id}/release`, { body: { note } }); setNote(''); await reload(); }, t('Hold released.', '已解除暂扣。'));
+  // v7.5 review results on a creator's payout profile: references and results only
+  const [chk, setChk] = useState<{ f: any; form_ref: string; signed_on: string; treaty: string; tin_match: string; tier2: string; tier2_ref: string } | null>(null);
+  const checks = (body: Record<string, unknown>, msg: string) => chk && act('c' + chk.f.user_id, async () => { const r = await api<{ profile: any }>(`/admin/payouts/profiles/${chk.f.user_id}/checks`, { body }); setChk({ ...chk, f: { ...chk.f, ...r.profile } }); await reload(); }, msg);
+  const openChecks = (f: any) => setChk({ f, form_ref: f.tax_form_ref || '', signed_on: f.tax_signed_at ? new Date(f.tax_signed_at).toISOString().slice(0, 10) : '', treaty: f.tax_treaty || '', tin_match: f.tin_match || 'unchecked', tier2: f.tier2_status || 'none', tier2_ref: f.tier2_ref || '' });
   // a correction to a creator's earnings (signed pounds, with the reason), and a failed refund followed up
   const [adj, setAdj] = useState<{ user: string; name: string; amount: string; note: string } | null>(null);
   const adjust = () => adj && act('adj', async () => { await api(`/admin/payouts/adjust/${adj.user}`, { body: { amount: adj.amount, note: adj.note } }); setAdj(null); await reload(); }, t('Earnings adjusted.', '已调整收益。'));
@@ -752,17 +756,46 @@ function MoneyPayouts({ stamp }: { stamp: number }) {
                 <thead><tr><th>{t('Creator', '创作者')}</th><th>{t('Payout details', '打款资料')}</th><th>{t('Tax form', '税表')}</th><th>{t('Status', '状态')}</th><th /></tr></thead>
                 <tbody>{profiles.map((f: any) => <tr key={f.user_id}>
                   <td>{f.name || '—'}<div className="hc-small hc-mute">{f.email}</div></td>
-                  <td className="hc-small">{f.legal_name} · {f.entity === 'company' ? t('company', '公司') : t('individual', '个人')} · {f.country}<div className="hc-mute">{f.currency}{f.recipient_summary ? ` · ${f.recipient_summary}` : ''}</div></td>
+                  <td className="hc-small">{f.legal_name} · {f.entity === 'company' ? t('company', '公司') : t('individual', '个人')} · {f.country}<div className="hc-mute">{f.currency}{f.recipient_summary ? ` · ${f.recipient_summary}` : ''}{f.verification_status ? ` · ${f.verification_status}` : ''}</div></td>
                   <td>{f.tax_form}</td>
                   <td>{f.eligibility === 'approved' ? <Badge tone="good">{f.eligibility_source === 'fixture' ? t('Sandbox test creator', '沙盒测试创作者') : t('Checked', '已核对')}</Badge> : f.eligibility === 'rejected' ? <Badge tone="bad">{t('Not eligible', '不符合条件')}</Badge> : <Badge tone="warn">{t('To check', '待核对')}</Badge>}<div className="hc-small hc-mute">{dateTime(f.updated_at)}</div></td>
                   <td className="n"><div className="hc-row" style={{ justifyContent: 'flex-end' }}>
                     {f.eligibility !== 'approved' && <Button size="sm" variant="primary" disabled={busy === 'v' + f.user_id} onClick={() => review(f, true)}>{t('Mark checked', '标记已核对')}</Button>}
                     {f.eligibility !== 'rejected' && <Button size="sm" disabled={busy === 'v' + f.user_id} onClick={() => review(f, false)}>{t('Not eligible', '不符合条件')}</Button>}
                     {f.eligibility === 'approved' && f.recipient_verified_at && <Button size="sm" variant="ghost" disabled={busy === 'f' + f.user_id} onClick={() => settle(f)}>{t('Final settlement', '最终结算')}</Button>}
+                    <Button size="sm" variant="ghost" onClick={() => openChecks(f)}>{t('Checks', '审核')}</Button>
                     <Button size="sm" variant="ghost" onClick={() => setAdj({ user: f.user_id, name: f.name || f.email, amount: '', note: '' })}>{t('Adjust earnings', '调整收益')}</Button>
                   </div></td>
                 </tr>)}</tbody>
               </Table>
+            )}
+            {chk && (
+              <Notice title={t('Checks: {name}', '审核：{name}', { name: chk.f.name || chk.f.email || chk.f.legal_name })} actions={<Button size="sm" variant="ghost" onClick={() => setChk(null)}>{t('Close', '关闭')}</Button>}>
+                <div className="hc-col" style={{ gap: 10 }}>
+                  <p className="hc-small">{t('Payout name check: {s}. Wise result: {o} ({ty}). Name Wise resolved: {r}. Legal payee: {l}.', '收款户名核验：{s}。Wise 结果：{o}（{ty}）。Wise 解析的户名：{r}。法定收款人：{l}。', { s: chk.f.verification_status || '—', o: chk.f.verification_outcome || '—', ty: chk.f.verification_type || '—', r: chk.f.verification_resolved_name || '—', l: chk.f.legal_name })}</p>
+                  {chk.f.verification_status === 'review' && <div className="hc-row wrap" style={{ gap: 8 }}>
+                    <Button size="sm" variant="primary" onClick={() => checks({ recipient: 'approve' }, t('Name check approved.', '已通过户名核验。'))}>{t('Approve: a clear variant of the legal name', '通过：法定姓名的明显变体')}</Button>
+                    <Button size="sm" onClick={() => checks({ recipient: 'reject' }, t('Name check blocked.', '已拒绝户名核验。'))}>{t('Block: ask for new details', '拒绝：要求重新填写')}</Button>
+                  </div>}
+                  {chk.f.verification_status === 'fallback' && <Button size="sm" variant="primary" onClick={() => checks({ fallback_doc: true }, t('Fallback check complete.', '备用核验已完成。'))}>{t('Bank document reviewed (holder name and last four {l4} match)', '银行证明已审核（户名和末四位 {l4} 一致）', { l4: chk.f.recipient_last4 || '—' })}</Button>}
+                  <div className="hc-row wrap" style={{ gap: 8 }}>
+                    <Select value={chk.tier2} onChange={(e) => setChk({ ...chk, tier2: e.target.value })}>{['none', 'required', 'approved', 'rejected'].map((v) => <option key={v} value={v}>{t('Document and selfie check', '证件和自拍核验')}: {v}</option>)}</Select>
+                    <Input value={chk.tier2_ref} onChange={(e) => setChk({ ...chk, tier2_ref: e.target.value })} placeholder={t('Provider reference', '服务商参考号')} />
+                    <Button size="sm" onClick={() => checks({ tier2: { status: chk.tier2, ref: chk.tier2_ref } }, t('Identity check recorded.', '已记录身份核验。'))}>{t('Save', '保存')}</Button>
+                  </div>
+                  <div className="hc-row wrap" style={{ gap: 8 }}>
+                    <Input value={chk.form_ref} onChange={(e) => setChk({ ...chk, form_ref: e.target.value })} placeholder={t('Tax form id at the provider', '税表在服务商处的编号')} />
+                    <Input type="date" value={chk.signed_on} onChange={(e) => setChk({ ...chk, signed_on: e.target.value })} />
+                    <Input value={chk.treaty} onChange={(e) => setChk({ ...chk, treaty: e.target.value })} placeholder={t('Treaty claim summary', '税收协定摘要')} />
+                    {chk.f.tax_form === 'W-9' && <Select value={chk.tin_match} onChange={(e) => setChk({ ...chk, tin_match: e.target.value })}>{['unchecked', 'matched', 'mismatch', 'missing'].map((v) => <option key={v} value={v}>TIN: {v}</option>)}</Select>}
+                    <Button size="sm" onClick={() => checks({ tax: { form_ref: chk.form_ref, ...(chk.signed_on ? { signed_on: chk.signed_on } : {}), treaty: chk.treaty, ...(chk.f.tax_form === 'W-9' ? { tin_match: chk.tin_match } : {}) } }, t('Tax form recorded.', '已记录税表。'))}>{t('Save', '保存')}</Button>
+                  </div>
+                  {chk.f.tax_expires_at && <p className="hc-small hc-mute">{t('The tax form expires on {d}.', '税表于 {d} 到期。', { d: dateTime(chk.f.tax_expires_at) })}</p>}
+                  <div className="hc-row wrap" style={{ gap: 8 }}>
+                    <Button size="sm" disabled={!!chk.f.first_payout_reviewed_at} onClick={() => checks({ first_payout: true }, t('First withdrawal reviewed.', '已审核首笔提现。'))}>{chk.f.first_payout_reviewed_at ? t('First withdrawal reviewed', '首笔提现已审核') : t('Sales behind the first withdrawal reviewed', '首笔提现对应的销售已审核')}</Button>
+                  </div>
+                </div>
+              </Notice>
             )}
             {adj && (
               <Notice title={t('Adjust earnings: {name}', '调整收益：{name}', { name: adj.name })} actions={<><Button size="sm" variant="primary" disabled={!adj.amount.trim() || !adj.note.trim() || busy === 'adj'} onClick={adjust}>{t('Save', '保存')}</Button><Button size="sm" variant="ghost" onClick={() => setAdj(null)}>{t('Cancel', '取消')}</Button></>}>
@@ -786,8 +819,8 @@ function MoneyPayouts({ stamp }: { stamp: number }) {
             )}
             {holds.length > 0 && (
               <div className="hc-col" style={{ gap: 8 }}>
-                <Notice tone="warn">{t('These sales did not settle in GBP. Their earnings stay on hold until the settlement is reconciled.', '这些销售未以英镑结算。核对结算前，相关收益保持暂扣。')}</Notice>
-                <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder={t('How the settlement was reconciled', '结算的核对方式')} />
+                <Notice tone="warn">{t('These sales are on hold: they did not settle in GBP, or a risk check (buyer and creator linked, a velocity cap, an early fraud warning) flagged them. Their earnings stay on hold until you release them.', '这些销售处于暂扣中：未以英镑结算，或被风险检查标记（买家与创作者关联、超出速率上限、早期欺诈预警）。在你解除前，相关收益保持暂扣。')}</Notice>
+                <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder={t('What you checked', '核对情况')} />
                 <Table>
                   <thead><tr><th>{t('Sale', '销售')}</th><th>{t('Issue', '问题')}</th><th>{t('When', '时间')}</th><th /></tr></thead>
                   <tbody>{holds.map((h: any) => <tr key={h.id}><td className="hc-mono hc-small">{h.id}<div className="hc-mute">{money(h.price_cents, h.currency)}</div></td><td className="hc-small hc-mute">{h.settlement_issue}</td><td className="hc-small">{dateTime(h.created_at)}</td>

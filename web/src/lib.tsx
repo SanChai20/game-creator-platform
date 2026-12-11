@@ -123,7 +123,11 @@ export const bytes = (n: number) => (n > 1048576 ? (n / 1048576).toFixed(1) + ' 
 export const playTime = (seconds: number) => { const m = Math.round((seconds || 0) / 60); return m >= 120 ? `${num(m / 60)} ${t('h', '小时')}` : `${num(m)} ${t('min', '分钟')}`; };
 
 // ---- API --------------------------------------------------------------------------------------
-export class ApiError extends Error { constructor(msg: string, public status: number, public code?: string, public hint?: string, public key?: string, public params?: Record<string, string>) { super(msg); } }
+export class ApiError extends Error {
+  /** field errors from a provider form (Wise payout account details), by field key */
+  fields?: { path: string; message: string }[];
+  constructor(msg: string, public status: number, public code?: string, public hint?: string, public key?: string, public params?: Record<string, string>) { super(msg); }
+}
 /** An error response's message in the reader's language: the Worker sends a key and params (src/error-catalog.js) that
  * web/src/errors.ts translates, loaded only when something fails. Its English text when the key is unknown. */
 export async function errorMessage(j: { error?: string; key?: string; params?: Record<string, string> }, status: number): Promise<string> {
@@ -131,8 +135,8 @@ export async function errorMessage(j: { error?: string; key?: string; params?: R
   return j.error || `${t('Request failed', '请求失败')} (${status})`;
 }
 /** Opens the "Confirm it is you" dialog (src/confirm.tsx ConfirmHost) and says whether it was given. */
-let confirmHandler: null | (() => Promise<boolean>) = null;
-export const setConfirmHandler = (fn: () => Promise<boolean>) => { confirmHandler = fn; };
+let confirmHandler: null | ((mode?: 'mfa', hint?: string) => Promise<boolean>) = null;
+export const setConfirmHandler = (fn: (mode?: 'mfa', hint?: string) => Promise<boolean>) => { confirmHandler = fn; };
 /** The store's lists are of the games made for this kind of device (a computer-only game is not offered on a phone). */
 const storeDevice = (() => { try { return deviceKind(); } catch { return 'desktop'; } })();
 export function forDevice(path: string, device: string = storeDevice): string {
@@ -155,11 +159,13 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
     await new Promise((ok) => setTimeout(ok, (500 << attempt) * (0.5 + Math.random())));
   }
   // a sensitive change asks for a fresh proof it is the owner: once given, the same request is sent again
-  if (r.status === 403 && j.code === 'confirm_required' && confirmHandler && !opts.confirmed) {
-    if (await confirmHandler()) return api<T>(path, { ...opts, confirmed: true });
+  if (r.status === 403 && (j.code === 'confirm_required' || j.code === 'mfa_required') && confirmHandler && !opts.confirmed) {
+    // payout and email changes need a second factor (payments v7.5 §3.2): the dialog then offers only a passkey or the
+    // authenticator app
+    if (await confirmHandler(j.code === 'mfa_required' ? 'mfa' : undefined, j.hint)) return api<T>(path, { ...opts, confirmed: true });
     throw new ApiError(t('Not confirmed. Nothing was changed.', '未确认，未做任何更改。'), 403, 'not_confirmed');
   }
-  if (!r.ok) throw new ApiError(await errorMessage(j, r.status), r.status, j.code, j.hint, j.key, j.params);
+  if (!r.ok) { const e = new ApiError(await errorMessage(j, r.status), r.status, j.code, j.hint, j.key, j.params); if (Array.isArray(j.fields)) e.fields = j.fields; throw e; }
   return j as T;
 }
 export function useData<T = any>(path: string | null) {

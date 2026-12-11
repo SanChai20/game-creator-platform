@@ -1,0 +1,427 @@
+// Payments v7.5 (docs/payments-gbp.md): payout account setup without stored bank data, Wise recipient verification mapped
+// to an action (§7.1), fraud controls before chargebacks (§3.1), account takeover protection (§3.2), creator tax status
+// (§3), the reserve floor with dispute exposure and the FIFO wait alert (§7). Real migrations, in-memory SQLite, the
+// in-memory Wise (src/wise.ts mockWise).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { register } from 'node:module';
+
+register('./ts-hook.mjs', import.meta.url);
+const { recordPurchase, disputePurchase, cardLinkCheck } = await import('../src/earnings.ts');
+const P = await import('../src/payouts.ts');
+const { mockWise, redact, nest, parseRequirements } = await import('../src/wise.ts');
+const { SETTING_DEFS } = await import('../src/settings.ts');
+const { devOutbox } = await import('../src/mail.ts');
+
+function d1() {
+  const sql = new DatabaseSync(':memory:');
+  const dir = new URL('../migrations/', import.meta.url);
+  for (const f of readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) sql.exec(readFileSync(new URL(f, dir), 'utf8'));
+  const stmt = (q, args = []) => ({
+    bind: (...a) => stmt(q, a),
+    first: async () => sql.prepare(q).get(...args) ?? null,
+    all: async () => ({ results: sql.prepare(q).all(...args) }),
+    run: async () => { const r = sql.prepare(q).run(...args); return { meta: { changes: Number(r.changes) } }; },
+  });
+  const batch = async (list) => { sql.exec('BEGIN'); try { const out = []; for (const s of list) out.push(await s.run()); sql.exec('COMMIT'); return out; } catch (e) { sql.exec('ROLLBACK'); throw e; } };
+  return { prepare: (q) => stmt(q), batch, sql };
+}
+const DEFAULTS = Object.fromEntries(Object.entries(SETTING_DEFS).map(([k, d]) => [k, d.v]));
+const S = { ...DEFAULTS, payouts_enabled: true, payout_reserve_floor_set: true, payout_reserve_floor_cents: 100000, payout_first_review: false, new_creator_reserve_set: true };
+const DAY = 86400000;
+
+function world() {
+  const DB = d1();
+  DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_maker', 'm@studio.test', 'Maker', '', 'user', 'active', 0), ('u_admin', 'a@hc.test', 'Admin', '', 'admin', 'active', 0)");
+  DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g1', 'u_maker', 'g', 'Game', 'live', 1000, 0, 0)");
+  return { DB, WISE_API_BASE: 'mock', STRIPE_SECRET_KEY: 'sk_test_x', DEV_MAIL: '1', DEPLOY_DRIVER: 'local' };
+}
+let n = 0;
+const sell = (env, extra = {}, s = S) => {
+  ++n;
+  env.DB.sql.prepare("INSERT OR IGNORE INTO users (id, email, name, pw_hash, role, status, created_at) VALUES (?, ?, 'Buyer', '', 'user', 'active', 0)").run(extra.userId || 'u_b' + n, extra.email || 'b' + n + '@gmail.com');
+  const { email, ...rest } = extra;
+  return recordPurchase(env, s, { userId: 'u_b' + n, projectId: 'g1', ownerId: 'u_maker', title: 'Game', priceCents: 1000, currency: 'gbp', provider: 'stripe', providerRef: 'cs_' + n, paymentIntent: 'pi_' + n, ...rest });
+};
+const clear = (env) => env.DB.sql.exec('UPDATE creator_ledger SET available_at = 0');
+const prof = (env, u = 'u_maker') => env.DB.sql.prepare('SELECT * FROM payout_profiles WHERE user_id = ?').get(u);
+/** Every value stored anywhere in the database, as one text. */
+const dump = (env) => env.DB.sql.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(({ name }) => JSON.stringify(env.DB.sql.prepare(`SELECT * FROM "${name}"`).all())).join('\n');
+
+async function fixture(env, currency = 'GBP', user = 'u_maker') {
+  await P.seedFixtureCreator(env, 'admin', user);
+  if (currency !== 'GBP') env.DB.sql.prepare('UPDATE payout_profiles SET currency = ? WHERE user_id = ?').run(currency, user);
+}
+const GB = { type: 'sort_code', details: { sortCode: '040004', accountNumber: '87654321' } };
+
+// ---- §7.1 data rule and dynamic form --------------------------------------------------------------------------------
+
+test('no full account identifier is stored or logged after creating, changing and failing recipients', async () => {
+  const env = world(), wise = mockWise(true), logs = [];
+  const orig = { log: console.log, warn: console.warn, error: console.error };
+  for (const k of Object.keys(orig)) console[k] = (...a) => { logs.push(a.map(String).join(' ')); };
+  try {
+    await fixture(env);
+    const p1 = await P.bindRecipient(env, S, 'u_maker', GB, wise);
+    assert.equal(p1.recipient_last4, '4321');
+    assert.equal(p1.verification_status, 'passed');
+    assert.match(p1.recipient_summary, /••4321$/);
+    // a refused account: Wise's field errors come back, nothing is saved
+    await assert.rejects(P.bindRecipient(env, S, 'u_maker', { type: 'sort_code', details: { sortCode: '12-34', accountNumber: '11112222' } }, wise), (e) => e.code === 'wise_fields' && e.fields.some((f) => f.path === 'sortCode') && !JSON.stringify(e.fields).includes('12-34'));
+    assert.equal(prof(env).wise_recipient_id, p1.wise_recipient_id, 'nothing saved until Wise returns an id');
+    // a change: a new recipient, the old one kept in history and deactivated at Wise
+    const p2 = await P.bindRecipient(env, S, 'u_maker', { type: 'iban', details: { IBAN: 'GB29NWBK60161331926819' } }, wise);
+    assert.notEqual(p2.wise_recipient_id, p1.wise_recipient_id);
+    const hist = env.DB.sql.prepare('SELECT id, replaced_at, deactivated_at, last4 FROM payout_recipients ORDER BY created_at, id').all();
+    assert.equal(hist.length, 2);
+    assert.ok(hist.find((h) => h.id === p1.wise_recipient_id).replaced_at);
+    assert.ok(hist.find((h) => h.id === p1.wise_recipient_id).deactivated_at);
+    assert.equal(wise.recipients.get(p1.wise_recipient_id).active, false);
+    assert.ok(p2.recipient_usable_at > Date.now() + 47 * 3600000, 'the change waits 48 hours');
+  } finally { Object.assign(console, orig); }
+  const all = dump(env) + '\n' + logs.join('\n');
+  for (const secret of ['87654321', '040004', '11112222', 'GB29NWBK60161331926819', '60161331926819']) assert.ok(!all.includes(secret), `${secret} never stored or logged`);
+});
+
+test('the form follows Wise account requirements: a refreshing field adds fields, stale fields are never sent', async () => {
+  const env = world(), wise = mockWise(true);
+  await fixture(env, 'USD');
+  env.DB.sql.exec("UPDATE payout_profiles SET legal_name = 'Ann Example' WHERE user_id = 'u_maker'");
+  const first = await P.payoutRequirements(env, S, 'u_maker', null, wise);
+  const aba = first.types.find((t) => t.type === 'aba');
+  assert.ok(aba.fields.find((f) => f.key === 'address.country').refresh);
+  assert.ok(!aba.fields.some((f) => f.key === 'address.state'));
+  assert.ok(!aba.fields.some((f) => f.key === 'accountHolderName'), 'the holder is the legal payee name, filled by HearthCade');
+  assert.equal(first.holder, 'Ann Example');
+  // cached for the currency: the next form load does not ask Wise
+  let asked = 0; const spy = { ...wise, requirements: (...a) => { asked++; return wise.requirements(...a); }, quote: (...a) => wise.quote(...a) };
+  await P.payoutRequirements(env, S, 'u_maker', null, spy);
+  assert.equal(asked, 0);
+  const us = await P.payoutRequirements(env, S, 'u_maker', { type: 'aba', details: { 'address.country': 'US' } }, spy);
+  assert.equal(asked, 1, 'a refresh always asks Wise');
+  assert.ok(us.types.find((t) => t.type === 'aba').fields.some((f) => f.key === 'address.state'));
+  // the creator switched back to GB: the state field disappeared, and its old value is not sent to Wise
+  let sent = null; const spy2 = { ...wise, quote: (...a) => wise.quote(...a), requirements: (...a) => wise.requirements(...a), createRecipient: (a) => { sent = a; return wise.createRecipient(a); } };
+  const p = await P.bindRecipient(env, S, 'u_maker', { type: 'aba', details: { abaCode: '026009593', accountNumber: '12345678', accountType: 'CHECKING', 'address.country': 'GB', 'address.state': 'CA', 'address.city': 'London', 'address.firstLine': '1 High St', 'address.postCode': 'N1 1AA' } }, spy2);
+  assert.equal(sent.details['address.state'], undefined);
+  assert.equal(sent.holder, 'Ann Example');
+  assert.equal(p.verification_status, 'fallback', 'USD is not a route Wise verifies: the fallback check');
+  assert.deepEqual(nest({ 'address.country': 'GB', 'address.city': 'L', x: '1' }), { address: { country: 'GB', city: 'L' }, x: '1' });
+});
+
+test('Wise requirements are parsed into fields; recipient messages are redacted', () => {
+  const t = parseRequirements([{ type: 'iban', title: 'IBAN', fields: [{ name: 'Holder', group: [{ key: 'accountHolderName', type: 'text', required: true }] }, { name: 'IBAN', group: [{ key: 'IBAN', type: 'text', required: true, validationRegexp: '^[A-Z]{2}', refreshRequirementsOnChange: false }] }, { name: 'Country', group: [{ key: 'address.country', type: 'select', refreshRequirementsOnChange: true, valuesAllowed: [{ key: 'GB', name: 'UK' }] }] }] }]);
+  assert.deepEqual(t[0].fields.map((f) => [f.key, f.required, f.refresh]), [['IBAN', true, false], ['address.country', false, true]]);
+  assert.equal(t[0].fields[0].pattern, '^[A-Z]{2}');
+  assert.equal(redact('Account 12345678 and sort 04-00-04, IBAN GB29 NWBK 6016 1331 9268 19, alipay a.b@c.cn'), 'Account [redacted] and sort [redacted], IBAN [redacted], alipay [redacted]');
+  assert.equal(redact('within 2 days'), 'within 2 days');
+});
+
+test('each Wise verification result leads to its action', async () => {
+  const A = (v, type = 'sort_code', name = 'Ann Example') => P.verificationAction(v, type, name).status;
+  assert.equal(A([{ type: 'NAME_MATCHING', outcome: 'SUCCESS', resolvedName: 'ANN EXAMPLE' }]), 'passed');
+  assert.equal(A([{ type: 'NAME_RESOLUTION', outcome: 'SUCCESS', resolvedName: 'Someone Else' }], 'japanese'), 'review', 'a resolved name that is not the payee is reviewed');
+  assert.equal(A([{ type: 'NAME_MATCHING', outcome: 'PARTIAL_FAILURE', resolvedName: 'Ann B Example' }]), 'review');
+  assert.equal(A([{ type: 'NAME_MATCHING', outcome: 'FAILURE' }]), 'blocked');
+  assert.equal(A([{ type: 'NAME_MATCHING', outcome: 'COULD_NOT_CHECK' }]), 'retry');
+  assert.equal(A([{ type: 'ACCOUNT_EXISTENCE', outcome: 'SUCCESS' }], 'chinese_alipay'), 'passed', 'Alipay id and name checked as a pair');
+  assert.equal(A([{ type: 'ACCOUNT_EXISTENCE', outcome: 'SUCCESS' }], 'south_korean_paygate'), 'fallback', 'existence only');
+  assert.equal(A([], 'swift_code'), 'fallback');
+  assert.equal(A([], 'aba'), 'fallback');
+  assert.ok(P.sameName('José  O\'Neil-Smith', 'jose oneil smith') === false && P.sameName('José O\'Neil', 'JOSE O NEIL'));
+
+  // through binding: a mismatch blocks funding, a close match waits for review, COULD_NOT_CHECK retries then falls back
+  const env = world(), wise = mockWise(true), s = { ...S, payout_verification_retries: 2 };
+  await fixture(env);
+  for (let i = 0; i < 12; i++) await sell(env);
+  clear(env);
+  wise.verify = { outcome: 'FAILURE' };
+  await P.bindRecipient(env, s, 'u_maker', GB, wise);
+  assert.equal(prof(env).verification_status, 'blocked');
+  env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
+  await assert.rejects(P.requestPayout(env, s, 'u_maker', 10000, wise), (e) => e.code === 'recipient_invalid');
+  wise.verify = { outcome: 'PARTIAL_FAILURE', resolvedName: 'Sandbox T Creator' };
+  await P.bindRecipient(env, s, 'u_maker', GB, wise);
+  assert.equal(prof(env).verification_status, 'review');
+  assert.equal(prof(env).verification_resolved_name, 'Sandbox T Creator');
+  env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
+  await assert.rejects(P.requestPayout(env, s, 'u_maker', 10000, wise), (e) => e.code === 'recipient_review');
+  await P.recordChecks(env, 'u_admin', 'u_maker', { recipient: 'approve' });
+  assert.equal(prof(env).verification_status, 'passed');
+  wise.verify = { outcome: 'COULD_NOT_CHECK' };
+  for (const want of ['retry', 'retry', 'fallback']) { await P.bindRecipient(env, s, 'u_maker', GB, wise); assert.equal(prof(env).verification_status, want); }
+  env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
+  // the fallback check: Tier 2 first, then the operator's review of the bank document
+  await assert.rejects(P.recordChecks(env, 'u_admin', 'u_maker', { fallback_doc: true }), (e) => e.code === 'identity_check');
+  await P.recordChecks(env, 'u_admin', 'u_maker', { tier2: { status: 'approved', ref: 'idv_1' } });
+  await P.recordChecks(env, 'u_admin', 'u_maker', { fallback_doc: true });
+  assert.equal(prof(env).verification_status, 'fallback_passed');
+});
+
+test('a fallback recipient: its first withdrawal waits for review; Alipay only when enabled', async () => {
+  const env = world(), wise = mockWise(true);
+  await fixture(env, 'USD');
+  for (let i = 0; i < 15; i++) await sell(env);
+  clear(env);
+  await P.bindRecipient(env, S, 'u_maker', { type: 'swift_code', details: { swiftCode: 'CHASUS33', accountNumber: '000123456789', 'address.country': 'GB', 'address.city': 'L', 'address.firstLine': '1', 'address.postCode': 'N1' } }, wise);
+  await P.recordChecks(env, 'u_admin', 'u_maker', { tier2: { status: 'approved' }, fallback_doc: true });
+  env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
+  const q = await P.requestPayout(env, S, 'u_maker', 10000, wise);
+  await P.authorizePayout(env, 'u_maker', q.id, wise);
+  await P.runPayouts(env, S, wise);
+  assert.equal(env.DB.sql.prepare('SELECT hold_reason FROM payouts WHERE id = ?').get(q.id).hold_reason, 'first_payout_review');
+  await P.recordChecks(env, 'u_admin', 'u_maker', { first_payout: true });
+  await P.runPayouts(env, S, wise);
+  assert.equal(env.DB.sql.prepare('SELECT status FROM payouts WHERE id = ?').get(q.id).status, 'funding');
+
+  const env2 = world();
+  await fixture(env2, 'CNY');
+  const types = (await P.payoutRequirements(env2, S, 'u_maker', null, wise)).types;
+  assert.equal(types.length, 0, 'Alipay is offered only once enabled');
+  await assert.rejects(P.bindRecipient(env2, S, 'u_maker', { type: 'chinese_alipay', details: { accountNumber: 'a@b.cn' } }, wise), (e) => e.code === 'alipay_off');
+  const on = { ...S, payout_alipay_enabled: true };
+  const p = await P.bindRecipient(env2, on, 'u_maker', { type: 'chinese_alipay', details: { accountNumber: 'a@b.cn' } }, wise);
+  assert.equal(p.verification_status, 'passed');
+  assert.ok(!dump(env2).includes('a@b.cn'));
+});
+
+test('allowed recipient currencies limit routes', async () => {
+  const env = world(), wise = mockWise(true), s = { ...S, payout_recipient_currencies: 'GBP, EUR' };
+  assert.equal(P.currencyAllowed(s, 'eur'), true);
+  assert.equal(P.currencyAllowed(s, 'USD'), false);
+  assert.equal(P.currencyAllowed(S, 'USD'), true, 'empty allows every route');
+  await fixture(env, 'USD');
+  await assert.rejects(P.payoutRequirements(env, s, 'u_maker', null, wise), (e) => e.code === 'payout_currency_closed');
+  await assert.rejects(P.setProfile(env, 'u_maker', { legal_name: 'Ann', entity: 'individual', country: 'GB', tax_form: 'W-8BEN', currency: 'USD', confirm: true, accept: true }, s), (e) => e.code === 'payout_currency_closed');
+});
+
+// ---- §3.1 fraud controls ---------------------------------------------------------------------------------------------
+
+test('first-payout review: the first live withdrawal waits for the owner; later ones do not', async () => {
+  const env = world(), wise = mockWise(true), s = { ...S, payout_first_review: true };
+  await fixture(env);
+  await P.bindRecipient(env, s, 'u_maker', GB, wise);
+  env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
+  for (let i = 0; i < 30; i++) await sell(env);
+  clear(env);
+  const q = await P.requestPayout(env, s, 'u_maker', 10000, wise);
+  await P.authorizePayout(env, 'u_maker', q.id, wise);
+  await P.runPayouts(env, s, wise);
+  const row = env.DB.sql.prepare('SELECT status, hold_reason, action_due_at FROM payouts WHERE id = ?').get(q.id);
+  assert.deepEqual([row.status, row.hold_reason, row.action_due_at], ['held', 'first_payout_review', null], 'an owner step: no creator deadline');
+  await P.recordChecks(env, 'u_admin', 'u_maker', { first_payout: true });
+  await P.runPayouts(env, s, wise);
+  const t = env.DB.sql.prepare('SELECT wise_transfer_id FROM payouts WHERE id = ?').get(q.id).wise_transfer_id;
+  wise.simulate(t, 'outgoing_payment_sent');
+  await P.runPayouts(env, s, wise);
+  const q2 = await P.requestPayout(env, s, 'u_maker', 10000, wise);
+  await P.authorizePayout(env, 'u_maker', q2.id, wise);
+  await P.runPayouts(env, s, wise);
+  assert.equal(env.DB.sql.prepare('SELECT status FROM payouts WHERE id = ?').get(q2.id).status, 'funding');
+});
+
+test('buyer–creator links and velocity caps hold a sale\'s earnings until an admin releases them', async () => {
+  const env = world(), s = { ...S, velocity_sales_per_day: 3, velocity_buyer_sales_per_day: 1 };
+  const held = () => env.DB.sql.prepare('SELECT id, risk_hold FROM purchases WHERE risk_hold IS NOT NULL').all();
+  await sell(env, { userId: 'u_maker' }, s);                                     // the creator's own account
+  await sell(env, { email: 'x@studio.test' }, s);                                // a private domain shared with the creator
+  await sell(env, { email: 'y@gmail.com' }, s);                                  // a public mail domain is no link
+  assert.deepEqual(held().map((h) => h.risk_hold), ['buyer is the creator', 'buyer and creator share an email domain']);
+  await sell(env, {}, s);
+  assert.match(held()[2].risk_hold, /more than 3 sales for this creator/);
+  // the same buyer twice in a day (a gift counts against the payer)
+  const env2 = world();
+  env2.DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g9', 'u_maker', 'g9', 'G9', 'live', 1000, 0, 0)");
+  env2.DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, created_at) VALUES ('u_fan', 'fan@gmail.com', 'Fan', '', 0)");
+  await recordPurchase(env2, s, { userId: 'u_fan', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 1000, provider: 'stripe', providerRef: 'cs_a', paymentIntent: 'pi_a' });
+  await recordPurchase(env2, s, { userId: 'u_fan', projectId: 'g9', ownerId: 'u_maker', title: 'G9', priceCents: 1000, provider: 'stripe', providerRef: 'cs_b', paymentIntent: 'pi_b' });
+  assert.match(env2.DB.sql.prepare("SELECT risk_hold FROM purchases WHERE payment_intent = 'pi_b'").get().risk_hold, /from one buyer/);
+  // a held sale stays out of the available balance past its review period, until released
+  clear(env);
+  const before = (await P.balanceOf(env, 'u_maker')).available;
+  const h = held()[0];
+  assert.equal(await P.releaseRiskHold(env, 'game', h.id, 'checked: a test purchase by the creator'), true);
+  assert.equal((await P.balanceOf(env, 'u_maker')).available, before + 850);
+  assert.equal(await P.releaseRiskHold(env, 'game', h.id, 'again'), false);
+});
+
+test('the same network or card as the creator holds the sale', async () => {
+  const env = world();
+  env.DB.sql.exec("INSERT INTO sessions (id, user_id, created_at, expires_at, ip_hash) VALUES ('s_maker', 'u_maker', 0, 9e15, 'iphash1')");
+  env.DB.sql.exec("INSERT INTO orders (id, user_id, kind, project_id, beneficiary_id, owner_id, currency, list_pence, amount_pence, commission_bps, fee_policy, platform_pence, creator_pence, created_at, buyer_ip_hash) VALUES ('ord_1', 'u_x', 'game', 'g1', 'u_x', 'u_maker', 'gbp', 1000, 1000, 1500, 'v7', 150, 850, 0, 'iphash1')");
+  await sell(env, { userId: 'u_x', orderId: 'ord_1' });
+  assert.equal(env.DB.sql.prepare("SELECT risk_hold FROM purchases WHERE user_id = 'u_x'").get().risk_hold, 'buyer and creator share a network or device');
+  // the card: the creator once paid with the card a buyer now uses
+  env.DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g7', 'u_other', 'g7', 'G7', 'live', 1000, 0, 0)");
+  env.DB.sql.exec("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, status, provider, provider_ref, created_at, card_fp) VALUES ('pur_mine', 'u_maker', 'g7', 'u_other', 1000, 150, 850, 'paid', 'stripe', 'cs_mine', 0, 'fp_card1')");
+  await sell(env, { userId: 'u_y' });
+  const id = env.DB.sql.prepare("SELECT id FROM purchases WHERE user_id = 'u_y'").get().id;
+  assert.equal(await cardLinkCheck(env, 'game', id, 'fp_other'), false);
+  assert.equal(await cardLinkCheck(env, 'game', id, 'fp_card1'), true);
+  assert.equal(env.DB.sql.prepare('SELECT risk_hold FROM purchases WHERE id = ?').get(id).risk_hold, 'buyer and creator paid with the same card');
+});
+
+test('new creators: no withdrawals until the reserve is set; then a share of recent sales stays in reserve; a capped amount per period', async () => {
+  const env = world(), wise = mockWise(true);
+  await fixture(env);
+  await P.bindRecipient(env, S, 'u_maker', GB, wise);
+  env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
+  for (let i = 0; i < 20; i++) await sell(env);
+  clear(env);   // 20 × £8.50 = £170 available
+  const unset = { ...S, new_creator_reserve_set: false };
+  await assert.rejects(P.requestPayout(env, unset, 'u_maker', 10000, wise), (e) => e.code === 'new_creator_reserve_unset');
+  const s = { ...S, new_creator_reserve_percent: 20, new_creator_reserve_days: 30, velocity_payout_cents: 12000, velocity_payout_days: 30 };
+  const w = await P.withdrawable(env, s, 'u_maker');
+  assert.deepEqual([w.balance.available, w.reserve, w.available], [17000, 3400, 13600]);
+  await assert.rejects(P.requestPayout(env, s, 'u_maker', 13700, wise), (e) => e.code === 'payout_amount');
+  const q = await P.requestPayout(env, s, 'u_maker', 11000, wise);
+  await P.authorizePayout(env, 'u_maker', q.id, wise);
+  await P.cancelPayout(env, 'u_maker', q.id);
+  // past its period the reserve is released; past the new-creator window the cap no longer applies
+  env.DB.sql.exec(`UPDATE creator_ledger SET created_at = ${Date.now() - 31 * DAY}`);
+  assert.equal((await P.withdrawable(env, s, 'u_maker')).reserve, 0);
+  env.DB.sql.exec(`UPDATE creator_ledger SET created_at = ${Date.now() - 100 * DAY}`);
+  assert.equal((await P.newCreatorReserve(env, s, 'u_maker')).isNew, false);
+  assert.ok((await P.requestPayout(env, s, 'u_maker', 15000, wise)).id);
+});
+
+test('velocity cap on withdrawals in the first 90 days', async () => {
+  const env = world(), wise = mockWise(true), s = { ...S, velocity_payout_cents: 15000, velocity_payout_days: 30 };
+  await fixture(env);
+  await P.bindRecipient(env, S, 'u_maker', GB, wise);
+  env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
+  for (let i = 0; i < 40; i++) await sell(env);
+  clear(env);
+  const q = await P.requestPayout(env, s, 'u_maker', 10000, wise);
+  await P.authorizePayout(env, 'u_maker', q.id, wise);
+  await P.runPayouts(env, s, wise);
+  wise.simulate(env.DB.sql.prepare('SELECT wise_transfer_id FROM payouts WHERE id = ?').get(q.id).wise_transfer_id, 'outgoing_payment_sent');
+  await P.runPayouts(env, s, wise);
+  await assert.rejects(P.requestPayout(env, s, 'u_maker', 10000, wise), (e) => e.code === 'payout_velocity' && e.hint === '£50.00');
+});
+
+// ---- §3.2 account takeover ------------------------------------------------------------------------------------------
+
+test('withdrawals wait 48 hours after the sign-in email changes', async () => {
+  const env = world(), wise = mockWise(true);
+  await fixture(env);
+  await P.bindRecipient(env, S, 'u_maker', GB, wise);
+  env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
+  for (let i = 0; i < 12; i++) await sell(env);
+  clear(env);
+  env.DB.sql.prepare("UPDATE users SET email_changed_at = ? WHERE id = 'u_maker'").run(Date.now() - 47 * 3600000);
+  await assert.rejects(P.requestPayout(env, S, 'u_maker', 10000, wise), (e) => e.code === 'email_change_hold');
+  env.DB.sql.prepare("UPDATE users SET email_changed_at = ? WHERE id = 'u_maker'").run(Date.now() - 49 * 3600000);
+  assert.ok((await P.requestPayout(env, S, 'u_maker', 10000, wise)).id);
+});
+
+test('MFA: payout and email changes need a second factor used on this sign-in in the last ten minutes', async () => {
+  const { requireMfa } = await import('../src/mfa.ts');
+  const { markConfirmed } = await import('../src/email-auth.ts');
+  const env = world();
+  const token = 'tok_abc', id = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token)))).map((b) => b.toString(16).padStart(2, '0')).join('');
+  env.DB.sql.prepare("INSERT INTO sessions (id, user_id, created_at, expires_at, confirmed_at, method) VALUES (?, 'u_maker', ?, 9e15, ?, 'email')").run(id, Date.now(), Date.now());
+  const user = { id: 'u_maker', totp_enabled_at: null };
+  const c = { env, get: (k) => (k === 'user' ? user : k === 'site' ? 'main' : undefined), req: { raw: new Request('http://localhost/', { headers: { cookie: `gcp_session=${token}` } }) } };
+  await assert.rejects(requireMfa(c), (e) => e.code === 'mfa_setup_required', 'no second factor on the account');
+  env.DB.sql.exec("INSERT INTO passkeys (id, user_id, public_key, alg, name, created_at) VALUES ('pk1', 'u_maker', '{}', -7, 'Phone', 0)");
+  await assert.rejects(requireMfa(c), (e) => e.code === 'mfa_required', 'an emailed code or a fresh email sign-in is not enough');
+  await markConfirmed(env, id, Date.now());
+  await assert.rejects(requireMfa(c), (e) => e.code === 'mfa_required');
+  await markConfirmed(env, id, Date.now(), true);
+  await requireMfa(c);
+  await markConfirmed(env, id, Date.now() - 11 * 60000, true);
+  await assert.rejects(requireMfa(c), (e) => e.code === 'mfa_required', 'older than ten minutes');
+});
+
+// ---- §3 tax --------------------------------------------------------------------------------------------------------
+
+test('tax: a W-9 waits for TIN matching; a missing or mismatched TIN withholds 24% as tax; an expired W-8 blocks funding', async () => {
+  assert.equal(new Date(P.w8ExpiresAt(Date.UTC(2026, 2, 1))).toISOString(), '2029-12-31T23:59:59.999Z');
+  assert.equal(P.withholdingFor({ tax_form: 'W-9', tin_match: 'missing' }, 10000, S), 2400);
+  assert.equal(P.withholdingFor({ tax_form: 'W-9', tin_match: 'matched' }, 10000, S), 0);
+  assert.equal(P.withholdingFor({ tax_form: 'W-8BEN', tin_match: 'unchecked' }, 10000, S), 0);
+
+  const env = world(), wise = mockWise(true);
+  await P.setProfile(env, 'u_maker', { legal_name: 'Sandbox Test Creator', entity: 'individual', country: 'US', tax_form: 'W-9', currency: 'GBP', confirm: true, accept: true });
+  await P.reviewProfile(env, 'u_admin', 'u_maker', { identity: 'approved', tax: 'approved' });
+  await P.bindRecipient(env, S, 'u_maker', GB, wise);
+  env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
+  for (let i = 0; i < 15; i++) await sell(env);
+  clear(env);
+  await assert.rejects(P.requestPayout(env, S, 'u_maker', 10000, wise), (e) => e.code === 'tin_match_pending');
+  await P.recordChecks(env, 'u_admin', 'u_maker', { tax: { form_ref: 'tb_123', signed_on: '2026-01-05', tin_match: 'missing' } });
+  const q = await P.requestPayout(env, S, 'u_maker', 10000, wise);
+  assert.deepEqual([q.withholding_pence, q.net_pence], [2400, 7600]);
+  assert.equal(prof(env).tax_expires_at, null, 'a W-9 does not expire');
+  await assert.rejects(P.recordChecks(env, 'u_admin', 'u_maker', { tax: { tin_match: 'bogus' } }), (e) => e.status === 400);
+
+  const env2 = world();
+  await fixture(env2);
+  await P.bindRecipient(env2, S, 'u_maker', GB, wise);
+  env2.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
+  for (let i = 0; i < 12; i++) await sell(env2);
+  clear(env2);
+  await P.recordChecks(env2, 'u_admin', 'u_maker', { tax: { signed_on: '2021-06-01' } });
+  assert.equal(new Date(prof(env2).tax_expires_at).toISOString(), '2024-12-31T23:59:59.999Z');
+  await assert.rejects(P.requestPayout(env2, S, 'u_maker', 10000, wise), (e) => e.code === 'tax_form_expired');
+  await assert.rejects(P.recordChecks(env2, 'u_admin', 'u_maker', { tax: { tin_match: 'matched' } }), (e) => e.status === 400, 'TIN matching is for W-9');
+});
+
+test('a W-8 renewal is asked 90 days before it expires, once per form', async () => {
+  const env = world();
+  await fixture(env);
+  const soon = Date.now() + 60 * DAY;
+  env.DB.sql.prepare("UPDATE payout_profiles SET tax_signed_at = ?, tax_expires_at = ? WHERE user_id = 'u_maker'").run(Date.now() - 1000 * DAY, soon);
+  devOutbox.length = 0;
+  assert.equal(await P.taxRenewalNotices(env, S), 1);
+  assert.equal(await P.taxRenewalNotices(env, S), 0);
+  assert.ok(devOutbox.some((m) => /tax form expires/.test(m.subject || '')));
+});
+
+// ---- §7 reserve floor and FIFO alert ----------------------------------------------------------------------------------
+
+test('the reserve floor covers open disputes: the disputed amount and fee, less the creator share held back', async () => {
+  const env = world(), wise = mockWise(true);
+  await fixture(env);
+  await P.bindRecipient(env, S, 'u_maker', GB, wise);
+  env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
+  for (let i = 0; i < 13; i++) await sell(env);
+  clear(env);
+  const q = await P.requestPayout(env, S, 'u_maker', 10000, wise);
+  await P.authorizePayout(env, 'u_maker', q.id, wise);
+  // a dispute opens on another creator's sale; the floor rises by £10 + £20 fee − £8.50 share
+  env.DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, created_at) VALUES ('u_other', 'o@o.test', 'O', '', 0)");
+  env.DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g5', 'u_other', 'g5', 'G5', 'live', 1000, 0, 0)");
+  await recordPurchase(env, S, { userId: 'u_b_x', projectId: 'g5', ownerId: 'u_other', title: 'G5', priceCents: 1000, currency: 'gbp', provider: 'stripe', providerRef: 'cs_d', paymentIntent: 'pi_d' });
+  await disputePurchase(env, 'pi_d', 'dp_9');
+  assert.equal(await P.disputeExposure(env, S), 2150);
+  const debit = env.DB.sql.prepare('SELECT source_debit_pence FROM payouts WHERE id = ?').get(q.id).source_debit_pence;
+  wise.cash = 100000 + debit + 2000;   // enough above the plain floor, not above floor + dispute exposure
+  devOutbox.length = 0;
+  assert.equal((await P.runPayouts(env, S, wise)).insufficient_cash, 1);
+  wise.cash = 100000 + debit + 2150;
+  assert.equal((await P.runPayouts(env, S, wise)).funded, 1);
+});
+
+test('the oldest withdrawal waiting for cash alerts the owner once after N business days; the queue is not reordered', async () => {
+  assert.equal(P.businessDaysBetween(Date.UTC(2026, 11, 4), Date.UTC(2026, 11, 11)), 5);   // Fri → next Fri
+  assert.equal(P.businessDaysBetween(Date.UTC(2026, 11, 5), Date.UTC(2026, 11, 6, 23)), 0);   // a weekend
+  const env = world(), wise = mockWise(true);
+  await fixture(env);
+  await P.bindRecipient(env, S, 'u_maker', GB, wise);
+  env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
+  for (let i = 0; i < 12; i++) await sell(env);
+  clear(env);
+  const q = await P.requestPayout(env, S, 'u_maker', 10000, wise);
+  await P.authorizePayout(env, 'u_maker', q.id, wise);
+  env.DB.sql.prepare('UPDATE payouts SET authorized_at = ? WHERE id = ?').run(Date.now() - 10 * DAY, q.id);
+  wise.cash = 0;
+  devOutbox.length = 0;
+  await P.runPayouts(env, S, wise);
+  await P.runPayouts(env, S, wise);
+  assert.equal(devOutbox.filter((m) => /waiting for cash/.test(m.subject || '')).length, 1);
+  assert.ok(env.DB.sql.prepare('SELECT wait_alerted_at FROM payouts WHERE id = ?').get(q.id).wait_alerted_at);
+});

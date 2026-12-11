@@ -108,7 +108,7 @@ export function canonicalRedirect(env: Pick<Env, 'PUBLIC_ORIGIN' | 'CREATOR_ORIG
 app.onError((e, c) => {
   // key and params: which message this is and the values in it (src/error-catalog.js), so the web app can show it in
   // the reader's language; error stays the English text that agents and older pages read
-  if (e instanceof AppError) return c.json({ error: e.message, code: e.code, hint: e.hint, ...describeError(e.message) }, e.status as any);
+  if (e instanceof AppError) return c.json({ error: e.message, code: e.code, hint: e.hint, ...((e as AppError & { fields?: unknown }).fields ? { fields: (e as AppError & { fields?: unknown }).fields } : {}), ...describeError(e.message) }, e.status as any);
   // A burst the database cannot take right now (D1 refuses work over a 10-second window): the page retries in a moment
   // (web/src/lib.tsx api), so a rush of players turns into a short wait instead of an error.
   if (/D1 DB is overloaded|D1_ERROR: .*(overloaded|Too many requests)/i.test(String((e as Error)?.message || ''))) {

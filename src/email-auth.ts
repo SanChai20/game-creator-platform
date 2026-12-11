@@ -103,8 +103,9 @@ export async function checkCode(env: Env, purpose: CodePurpose, handle: string, 
 
 // ---- proof that the person at this sign-in is its owner -------------------------------------------------------------
 /** Records a fresh proof on this sign-in (sessions.id), so sensitive changes are allowed for CONFIRM_WINDOW_MS. */
-export async function markConfirmed(env: Env, loginId: string, at = now()): Promise<void> {
-  await env.DB.prepare('UPDATE sessions SET confirmed_at = ? WHERE id = ?').bind(at, loginId).run();
+export async function markConfirmed(env: Env, loginId: string, at = now(), mfa = false): Promise<void> {
+  // mfa: the proof was a second factor (a passkey or the authenticator app), which payout and email changes need
+  await env.DB.prepare(`UPDATE sessions SET confirmed_at = ?1${mfa ? ', mfa_at = ?1' : ''} WHERE id = ?2`).bind(at, loginId).run();
 }
 /** Until when this sign-in may make sensitive changes, or 0 when it has to prove it is its owner first. */
 export async function confirmedUntil(env: Env, loginId: string | null, at = now()): Promise<number> {

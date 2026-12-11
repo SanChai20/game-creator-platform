@@ -19,7 +19,18 @@ export interface WiseQuote {
   rate: number;
   expiresAt: number;
 }
-export interface WiseRecipient { id: string; currency: string; type: string; summary: string }
+/** One input of a Wise account type, from the account requirements (docs.wise.com, recipient account requirements). */
+export interface WiseField {
+  key: string; name: string; type: string; required: boolean;
+  /** a change to this field can change the other fields: the form asks Wise again with the current values */
+  refresh: boolean;
+  example?: string; minLength?: number; maxLength?: number; pattern?: string; values?: { key: string; name: string }[];
+}
+export interface WiseAccountType { type: string; title: string; fields: WiseField[] }
+/** One result of Wise's recipient verification (confirmations.outcomes[]). */
+export interface WiseVerification { type: string; outcome: string; resolvedName?: string | null }
+/** A recipient as HearthCade keeps it: Wise's id and what Wise checked, never the account details themselves. */
+export interface WiseRecipient { id: string; currency: string; type: string; country: string | null; verifications: WiseVerification[] }
 export interface WiseTransfer { id: string; status: string; customerTransactionId?: string; targetValue?: number; targetCurrency?: string }
 export type FundResult = { status: 'COMPLETED' } | { status: 'REJECTED'; errorCode: string };
 
@@ -27,7 +38,12 @@ export interface WiseApi {
   readonly mode: 'live' | 'sandbox' | 'mock';
   /** an authenticated quote funded from the GBP balance; exactly one of sourcePence / targetMinor */
   quote(a: { target: string; sourcePence?: number; targetMinor?: number; recipientId?: string }): Promise<WiseQuote>;
+  /** the account types and fields Wise needs to pay this quote; with values, asked again after a refreshing field changed */
+  requirements(quoteId: string, current?: { type: string; holder: string; details: Record<string, unknown> }): Promise<WiseAccountType[]>;
+  /** creates the recipient; the details pass straight through and are never kept. Field errors throw WiseFieldError. */
   createRecipient(a: { currency: string; type: string; holder: string; details: Record<string, unknown> }): Promise<WiseRecipient>;
+  /** deactivates a recipient that was replaced (it stays in Wise's history) */
+  deactivateRecipient(id: string): Promise<void>;
   /** idempotent on customerTransactionId */
   createTransfer(a: { recipientId: string; quoteId: string; customerTransactionId: string; reference: string }): Promise<WiseTransfer>;
   fund(transferId: string): Promise<FundResult>;
@@ -40,6 +56,66 @@ export interface WiseApi {
 
 /** Thrown when Wise gave no clear answer (network error, timeout, 5xx): the outcome must be looked up before any retry. */
 export class WiseUnknown extends AppError { constructor(m: string) { super(502, m, 'wise_unknown'); } }
+
+/** Wise refused the recipient's details: each error names the field (path) it is about. Messages are redacted. */
+export class WiseFieldError extends AppError {
+  constructor(public fields: { path: string; message: string }[]) { super(400, 'Check the payout account details marked below.', 'wise_fields'); }
+}
+
+/**
+ * Takes account identifiers out of a text before it is logged, stored or shown (v7.5 §7.1): runs of four or more digits
+ * (account numbers, sort codes, routing numbers, card numbers), IBAN-shaped strings and email addresses or phone numbers
+ * used as an Alipay id.
+ */
+export function redact(text: unknown): string {
+  return String(text ?? '')
+    .replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, '[redacted]')
+    .replace(/\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{2,4}){3,9}\b/gi, '[redacted]')
+    .replace(/\+?\d[\d\s-]{2,}\d/g, (m) => (m.replace(/\D/g, '').length >= 4 ? '[redacted]' : m));
+}
+
+/** The last four characters of the account identifier, for display: the first of the usual identifier fields present. */
+export function last4Of(details: Record<string, unknown>): string | null {
+  const flat = flatten(details);
+  for (const k of ['IBAN', 'iban', 'accountNumber', 'cardNumber', 'clabe', 'cardToken', 'email', 'phoneNumber']) {
+    const v = String(flat[k] ?? '').replace(/[\s-]/g, '');
+    if (v) return v.slice(-4);
+  }
+  return null;
+}
+
+/** Wise field keys are dotted paths (address.country); the account request nests them. */
+export function nest(flat: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(flat)) {
+    const parts = k.split('.');
+    let o = out;
+    for (const p of parts.slice(0, -1)) o = o[p] = o[p] && typeof o[p] === 'object' ? o[p] : {};
+    o[parts[parts.length - 1]] = v;
+  }
+  return out;
+}
+export function flatten(o: Record<string, unknown>, pre = ''): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(o || {})) {
+    if (v && typeof v === 'object' && !Array.isArray(v)) Object.assign(out, flatten(v as Record<string, unknown>, pre + k + '.'));
+    else out[pre + k] = v;
+  }
+  return out;
+}
+
+/** Wise's account requirements, as the form needs them. The holder name is HearthCade's to fill (the legal payee name). */
+export function parseRequirements(list: any[]): WiseAccountType[] {
+  return (Array.isArray(list) ? list : []).map((t) => ({
+    type: String(t.type), title: String(t.title || t.type),
+    fields: (t.fields || []).flatMap((f: any) => (f.group || []).map((g: any): WiseField => ({
+      key: String(g.key), name: String(f.name || g.name || g.key), type: String(g.type || 'text'), required: !!g.required, refresh: !!g.refreshRequirementsOnChange,
+      ...(g.example ? { example: String(g.example) } : {}), ...(g.minLength != null ? { minLength: Number(g.minLength) } : {}), ...(g.maxLength != null ? { maxLength: Number(g.maxLength) } : {}),
+      ...(g.validationRegexp ? { pattern: String(g.validationRegexp) } : {}),
+      ...(Array.isArray(g.valuesAllowed) ? { values: g.valuesAllowed.map((v: any) => ({ key: String(v.key), name: String(v.name ?? v.key) })) } : {}),
+    }))).filter((f: WiseField) => f.key !== 'accountHolderName'),
+  })).filter((t) => t.type && t.type !== 'undefined');
+}
 
 const DECIMALS: Record<string, number> = { JPY: 0, KRW: 0, VND: 0, IDR: 0, HUF: 2 };
 const toMinor = (v: number, cur: string) => Math.round(Number(v || 0) * 10 ** (DECIMALS[cur.toUpperCase()] ?? 2));
@@ -57,14 +133,19 @@ export function wise(env: Env): WiseApi {
   if (mode === 'mock') return mockWise();
   if (!mode || !env.WISE_API_TOKEN || !env.WISE_PROFILE_ID) throw new AppError(503, 'Payouts are not configured yet.', 'payouts_unavailable');
   const base = String(env.WISE_API_BASE).replace(/\/$/, ''), profile = env.WISE_PROFILE_ID;
-  const call = async <T>(method: string, path: string, body?: unknown): Promise<T> => {
+  // Recipient calls carry bank details: nothing of their bodies is logged, and Wise's messages about them are redacted.
+  const call = async <T>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<T> => {
     let r: Response;
     try {
-      r = await fetch(base + path, { method, headers: { authorization: `Bearer ${env.WISE_API_TOKEN}`, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(20000) });
-    } catch (e) { throw new WiseUnknown(`Wise could not be reached: ${(e as Error).message}`); }
+      r = await fetch(base + path, { method, headers: { authorization: `Bearer ${env.WISE_API_TOKEN}`, ...(body ? { 'content-type': 'application/json' } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(20000) });
+    } catch (e) { throw new WiseUnknown(`Wise could not be reached: ${redact((e as Error).message)}`); }
     const j = await r.json<any>().catch(() => ({}));
     if (r.status >= 500 || r.status === 429) throw new WiseUnknown(`Wise: HTTP ${r.status}`);
-    if (!r.ok) throw new AppError(502, `Wise: ${j?.errors?.[0]?.message || j?.message || j?.error || `HTTP ${r.status}`}`, 'wise_error', String(j?.errors?.[0]?.code || ''));
+    if (!r.ok) {
+      const errs = Array.isArray(j?.errors) ? j.errors : [];
+      if (/accounts|account-requirements/.test(path) && errs.some((e: any) => e?.path)) throw new WiseFieldError(errs.map((e: any) => ({ path: String(e.path || ''), message: redact(e.message || e.code || 'Not valid') })));
+      throw new AppError(502, `Wise: ${redact(errs[0]?.message || j?.message || j?.error || `HTTP ${r.status}`)}`, 'wise_error', String(errs[0]?.code || ''));
+    }
     return j as T;
   };
   const toQuote = (q: any): WiseQuote => {
@@ -79,9 +160,24 @@ export function wise(env: Env): WiseApi {
       if (a.targetMinor != null) body.targetAmount = fromMinor(a.targetMinor, a.target); else body.sourceAmount = fromMinor(a.sourcePence || 0, 'GBP');
       return toQuote(await call('POST', `/v3/profiles/${profile}/quotes`, body));
     },
+    async requirements(quoteId, current) {
+      const path = `/v1/quotes/${encodeURIComponent(quoteId)}/account-requirements`;
+      // minor version 1 includes the recipient name and email fields some currencies need
+      const list = current
+        ? await call<any[]>('POST', path, { type: current.type, accountHolderName: current.holder, details: nest(current.details) }, { 'Accept-Minor-Version': '1' })
+        : await call<any[]>('GET', path, undefined, { 'Accept-Minor-Version': '1' });
+      return parseRequirements(list);
+    },
     async createRecipient(a) {
-      const r = await call<any>('POST', '/v1/accounts', { profile: Number(profile), currency: a.currency.toUpperCase(), type: a.type, accountHolderName: a.holder, ownedByCustomer: false, details: a.details });
-      return { id: String(r.id), currency: String(r.currency), type: String(r.type), summary: String(r.accountSummary || r.longAccountSummary || r.type) };
+      const r = await call<any>('POST', '/v1/accounts', { profile: Number(profile), currency: a.currency.toUpperCase(), type: a.type, accountHolderName: a.holder, ownedByCustomer: false, details: nest(a.details) });
+      const outcomes = Array.isArray(r?.confirmations?.outcomes) ? r.confirmations.outcomes : [];
+      return {
+        id: String(r.id), currency: String(r.currency), type: String(r.type), country: r.country ? String(r.country) : null,
+        verifications: outcomes.map((o: any) => ({ type: String(o.type), outcome: String(o.outcome), resolvedName: o.resolvedName ?? null })),
+      };
+    },
+    async deactivateRecipient(id) {
+      await call('DELETE', `/v2/accounts/${encodeURIComponent(id)}`);
     },
     async createTransfer(a) {
       const r = await call<any>('POST', '/v1/transfers', { targetAccount: Number(a.recipientId), quoteUuid: a.quoteId, customerTransactionId: a.customerTransactionId, details: { reference: a.reference.slice(0, 18) } });
@@ -125,6 +221,10 @@ export interface MockWise extends WiseApi {
   simulate(id: string, status: string): void;
   /** quotes expire at this time from now (ms) */
   quoteLife: number;
+  /** the name check outcome the next recipients get (SUCCESS by default), and the name Wise resolves */
+  verify: { outcome: string; resolvedName?: string | null };
+  /** recipients created (masked: id, type, currency) and deactivated */
+  recipients: Map<string, { type: string; currency: string; active: boolean }>;
   rate: Record<string, number>;
 }
 let shared: MockWise | null = null;
@@ -133,6 +233,7 @@ export function mockWise(fresh = false): MockWise {
   let seq = 1000;
   const m: MockWise = {
     mode: 'mock', cash: 1_000_000_00, transfers: new Map(), quotes: new Map(), failNext: {}, quoteLife: 30 * 60000, rate: { ...RATES },
+    verify: { outcome: 'SUCCESS' }, recipients: new Map(),
     async quote(a) {
       fail('quote');
       const tc = a.target.toUpperCase(), rate = m.rate[tc] ?? 1, same = tc === 'GBP';
@@ -143,9 +244,35 @@ export function mockWise(fresh = false): MockWise {
       const q: WiseQuote = { id: crypto.randomUUID(), sourceCurrency: 'GBP', targetCurrency: tc, sourceAmount: source, targetAmount: target, fee, rate, expiresAt: Date.now() + m.quoteLife };
       m.quotes.set(q.id, q); return q;
     },
+    async requirements(quoteId, current) {
+      const q = m.quotes.get(quoteId);
+      if (!q) throw new AppError(400, 'Wise: quote not found', 'wise_error');
+      return mockRequirements(q.targetCurrency, current?.details || {});
+    },
     async createRecipient(a) {
-      if (a.type === 'sort_code' && !/^\d{6}$/.test(String(a.details.sortCode || ''))) throw new AppError(400, 'Wise: sort code is not valid', 'wise_error');
-      return { id: String(++seq), currency: a.currency.toUpperCase(), type: a.type, summary: `${a.type} ••${String(Object.values(a.details).join('')).slice(-4)}` };
+      const cur = a.currency.toUpperCase(), types = mockRequirements(cur, a.details), t = types.find((x) => x.type === a.type);
+      if (!t) throw new AppError(400, 'Wise: this account type is not available for the currency', 'wise_error');
+      const errs: { path: string; message: string }[] = [];
+      for (const f of t.fields) {
+        const v = String(a.details[f.key] ?? '');
+        if (f.required && !v) errs.push({ path: f.key, message: `${f.name} is required` });
+        else if (v && f.pattern && !new RegExp(f.pattern).test(v)) errs.push({ path: f.key, message: redact(`${f.name} ${v} is not valid`) });
+      }
+      if (errs.length) throw new WiseFieldError(errs);
+      const id = String(++seq), name = a.holder;
+      m.recipients.set(id, { type: a.type, currency: cur, active: true });
+      const pair = a.type === 'chinese_alipay', existence = a.type === 'south_korean_paygate';
+      const named = ['sort_code', 'iban', 'australian', 'brazil', 'indian', 'thailand', 'turkish_earthport', 'vietname_earthport', 'indonesian'].includes(a.type);
+      const resolving = ['japanese', 'malaysian'].includes(a.type);
+      const verifications: WiseVerification[] = pair || existence ? [{ type: 'ACCOUNT_EXISTENCE', outcome: m.verify.outcome }]
+        : named ? [{ type: 'NAME_MATCHING', outcome: m.verify.outcome, resolvedName: m.verify.resolvedName ?? (m.verify.outcome === 'SUCCESS' ? name : null) }]
+        : resolving ? [{ type: 'NAME_RESOLUTION', outcome: m.verify.outcome, resolvedName: m.verify.resolvedName ?? name }]
+        : [];
+      return { id, currency: cur, type: a.type, country: String(a.details['address.country'] || '') || null, verifications };
+    },
+    async deactivateRecipient(id) {
+      const r = m.recipients.get(id);
+      if (r) r.active = false;
     },
     async createTransfer(a) {
       for (const t of m.transfers.values()) if (t.customerTransactionId === a.customerTransactionId) return t;   // Wise's idempotency
@@ -195,6 +322,31 @@ export function mockWise(fresh = false): MockWise {
   }
   if (!fresh) shared = m;
   return m;
+}
+
+/** The mock's account requirements: a few routes, with a US address state that appears once the country is US. */
+function mockRequirements(currency: string, values: Record<string, unknown>): WiseAccountType[] {
+  const f = (key: string, name: string, o: Partial<WiseField> = {}): WiseField => ({ key, name, type: 'text', required: true, refresh: false, ...o });
+  const address = [
+    f('address.country', 'Country', { type: 'select', refresh: true, values: [{ key: 'GB', name: 'United Kingdom' }, { key: 'US', name: 'United States' }] }),
+    ...(String(values['address.country'] || '') === 'US' ? [f('address.state', 'State', { type: 'select', values: [{ key: 'CA', name: 'California' }, { key: 'NY', name: 'New York' }] })] : []),
+    f('address.city', 'City'), f('address.firstLine', 'Address'), f('address.postCode', 'Postcode'),
+  ];
+  const byCur: Record<string, WiseAccountType[]> = {
+    GBP: [
+      { type: 'sort_code', title: 'Local bank account', fields: [f('sortCode', 'Sort code', { pattern: '^\\d{6}$', example: '040075' }), f('accountNumber', 'Account number', { pattern: '^\\d{8}$', example: '12345678' })] },
+      { type: 'iban', title: 'IBAN', fields: [f('IBAN', 'IBAN', { pattern: '^GB\\d{2}[A-Z0-9]{18}$' })] },
+    ],
+    EUR: [{ type: 'iban', title: 'IBAN', fields: [f('IBAN', 'IBAN', { pattern: '^[A-Z]{2}\\d{2}[A-Z0-9]{10,30}$' })] }],
+    USD: [
+      { type: 'aba', title: 'Local bank account', fields: [f('abaCode', 'Routing number', { pattern: '^\\d{9}$' }), f('accountNumber', 'Account number', { pattern: '^\\d{4,17}$' }), f('accountType', 'Account type', { type: 'radio', values: [{ key: 'CHECKING', name: 'Checking' }, { key: 'SAVINGS', name: 'Savings' }] }), ...address] },
+      { type: 'swift_code', title: 'SWIFT', fields: [f('swiftCode', 'SWIFT / BIC', { pattern: '^[A-Z0-9]{8,11}$' }), f('accountNumber', 'Account number'), ...address] },
+    ],
+    CNY: [{ type: 'chinese_alipay', title: 'Alipay', fields: [f('accountNumber', 'Alipay ID')] }],
+    KRW: [{ type: 'south_korean_paygate', title: 'Bank account', fields: [f('bankCode', 'Bank'), f('accountNumber', 'Account number', { pattern: '^\\d{6,20}$' })] }],
+    JPY: [{ type: 'japanese', title: 'Bank account', fields: [f('bankCode', 'Bank'), f('branchCode', 'Branch'), f('accountNumber', 'Account number', { pattern: '^\\d{6,8}$' })] }],
+  };
+  return byCur[currency.toUpperCase()] || [];
 }
 
 /** Wise statuses that settle a payout, and what they mean for the creator's money. */

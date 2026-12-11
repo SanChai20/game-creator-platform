@@ -128,14 +128,32 @@ const PAYOUT_ACTIONS: Record<string, string> = {
   recipient_changed: 'Your payout account changed after you authorised a withdrawal, so it was not sent. Ask for a new withdrawal, or it is cancelled on {until} UTC and its amount returned to your available earnings.',
   recipient_invalid: 'Wise could not use your payout account details. Please correct them by {until} UTC, or the withdrawal is cancelled and its amount returned to your available earnings.',
   security_action: 'Your withdrawal needs a security step before it can be sent. Please complete it by {until} UTC, or the withdrawal is cancelled and its amount returned to your available earnings.',
+  tax_form_expired: 'Your tax form has expired, so withdrawals are paused. Please send a new form by {until} UTC, or the withdrawal is cancelled and its amount returned to your available earnings.',
+  identity_check: 'Your withdrawal is waiting for an identity check (a document and a selfie). Please complete it by {until} UTC, or the withdrawal is cancelled and its amount returned to your available earnings.',
+  tax_renewal: 'Your tax form expires on {until} UTC. Please send a new one before then: from that date withdrawals are paused until a valid form is on file.',
+  email_changed: 'The sign-in email of your account was changed. For your safety, withdrawals wait until {until} UTC. If you did not make this change, contact support at once.',
+};
+const PAYOUT_SUBJECTS: Record<string, string> = {
+  account_changed: 'your payout account was changed', tax_renewal: 'your tax form expires soon', email_changed: 'withdrawals wait after your email change',
 };
 
 /** Tells a creator about a step they need to take for a withdrawal, or that their payout account changed (v7.3 §7). */
-export async function payoutActionMail(env: Env, userId: string, reason: string, v: { until: number }, origin?: string): Promise<boolean> {
+export async function payoutActionMail(env: Env, userId: string, reason: string, v: { until: number; to?: string }, origin?: string): Promise<boolean> {
   const text = PAYOUT_ACTIONS[reason];
   const u = text ? await env.DB.prepare('SELECT email, name FROM users WHERE id = ?').bind(userId).first<{ email: string | null; name: string | null }>() : null;
   if (!u?.email) return false;
   const until = new Date(v.until).toISOString().slice(0, 16).replace('T', ' ');
-  return simpleMail(env, u.email, u.name || '', reason === 'account_changed' ? 'your payout account was changed' : 'your withdrawal needs a step from you',
+  return simpleMail(env, v.to || u.email, u.name || '', PAYOUT_SUBJECTS[reason] || 'your withdrawal needs a step from you',
     [text.replace('{until}', until)], { href: `${origin || originOf(env)}/console/earnings`, label: 'Open your earnings' });
+}
+
+/** Tells the admins that the oldest eligible withdrawal has waited for cash longer than the alert threshold (v7.5 §7): the
+ *  Wise GBP balance needs a top-up. The queue is never reordered. */
+export async function payoutWaitMail(env: Env, p: { id: string; amount_pence: number; since: number; days: number }, origin?: string): Promise<number> {
+  const admins = (await env.DB.prepare("SELECT email, name FROM users WHERE role = 'admin' AND status = 'active' LIMIT 20").all<{ email: string; name: string | null }>()).results;
+  const lines = [`The oldest withdrawal waiting to be funded (${p.id}, ${gbp(p.amount_pence)}) has waited ${p.days} business days for cash since ${new Date(p.since).toISOString().slice(0, 10)}.`,
+    'Top up the Wise GBP balance above the reserve floor. Later withdrawals wait behind it; the queue is not reordered.'];
+  let n = 0;
+  for (const a of admins) if (await simpleMail(env, a.email, a.name || '', 'a withdrawal is waiting for cash', lines, { href: `${origin || env.ADMIN_ORIGIN || originOf(env).replace('://', '://admin.')}/money`, label: 'Open Admin, Money' })) n++;
+  return n;
 }

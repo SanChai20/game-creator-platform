@@ -30,7 +30,7 @@ import { RULES, RULESET, gateView, recordGate, releaseGate, unwaive, waive } fro
 import { reportQueuePage, reviewReports, type ReviewAction } from '../store-quality';
 import { pageMeta, parsePage } from '../paging';
 import { parsePounds } from '../money';
-import { adjustEarnings, adminPayouts, balanceOf, confirmReceipt, releaseSettlementHold, requestPayout, reviewProfile, runPayouts, seedFixtureCreator } from '../payouts';
+import { adjustEarnings, adminPayouts, balanceOf, confirmReceipt, recordChecks, releaseRiskHold, releaseSettlementHold, requestPayout, reviewProfile, runPayouts, seedFixtureCreator } from '../payouts';
 import { CollectionError, moderate as moderateList } from '../collections.js';
 import { adminList as copyrightList, decide as copyrightDecide, receiveNotice, type NoticeAction } from '../copyright';
 
@@ -388,6 +388,12 @@ admin.post('/payouts/profiles/:user/review', async (c) => {
   await reviewProfile(c.env, me.id, c.req.param('user'), { identity: b.identity as 'approved', tax: b.tax as 'approved' });
   return c.json({ ok: true });
 });
+// v7.5 review results (src/payouts.ts recordChecks): the payout name check sent to review, the fallback check's bank
+// document, the Tier 2 identity check, the tax-form status and TIN match, and the first-payout review. References only.
+admin.post('/payouts/profiles/:user/checks', async (c) => {
+  const me = requireAdmin(c as any), b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
+  return c.json({ ok: true, profile: await recordChecks(c.env, me.id, c.req.param('user'), b) });
+});
 admin.post('/payouts/profiles/:user/fixture', async (c) => {
   const me = requireAdmin(c as any);
   return c.json({ ok: true, profile: await seedFixtureCreator(c.env, me.id, c.req.param('user')) });
@@ -421,6 +427,13 @@ admin.post('/payouts/settlement-holds/:item/:id/release', async (c) => {
   const item = c.req.param('item') === 'skill' ? 'skill' as const : 'game' as const, b = await c.req.json<{ note?: string }>().catch(() => ({} as { note?: string }));
   if (!String(b.note || '').trim()) throw bad('Say how the settlement was reconciled.');
   if (!(await releaseSettlementHold(c.env, item, c.req.param('id'), String(b.note)))) throw new AppError(409, 'This sale has no settlement hold.', 'not_found');
+  return c.json({ ok: true });
+});
+// Sales held for a risk reason (v7.5 §3.1: buyer–creator link, velocity, early fraud warning): released after review.
+admin.post('/payouts/risk-holds/:item/:id/release', async (c) => {
+  const item = c.req.param('item') === 'skill' ? 'skill' as const : 'game' as const, b = await c.req.json<{ note?: string }>().catch(() => ({} as { note?: string }));
+  if (!String(b.note || '').trim()) throw new AppError(400, 'Say why the hold can be released.', 'note_required');
+  if (!(await releaseRiskHold(c.env, item, c.req.param('id'), String(b.note)))) throw new AppError(409, 'This sale has no risk hold.', 'not_found');
   return c.json({ ok: true });
 });
 admin.get('/money/refunds', async (c) => {

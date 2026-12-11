@@ -181,35 +181,71 @@ function ProfileDialog({ profile, onClose, onSaved }: { profile: any; onClose: (
   );
 }
 
-/** Links the creator's own bank or Wise account, once their checks have passed. Wise validates the details. */
-function RecipientDialog({ profile, alipay, onClose, onSaved }: { profile: any; alipay: boolean; onClose: () => void; onSaved: () => void }) {
+type WiseField = { key: string; name: string; type: string; required: boolean; refresh: boolean; example?: string; minLength?: number; maxLength?: number; pattern?: string; values?: { key: string; name: string }[] };
+type WiseType = { type: string; title: string; fields: WiseField[] };
+
+/**
+ * Links the creator's own bank account, once their checks have passed (payments v7.5 §7.1). The form is built from Wise's
+ * account requirements for their currency; a field marked refresh asks Wise again with the values so far, and values for
+ * fields that disappear are dropped. The details go to Wise and are never stored by HearthCade; Wise's field errors are
+ * shown next to each field.
+ */
+function RecipientDialog({ profile, onClose, onSaved }: { profile: any; onClose: () => void; onSaved: () => void }) {
   const { busy, act } = useAct();
-  const types: [string, string][] = [
-    ...(profile.currency === 'GBP' ? [['sort_code', t('UK bank (sort code)', '英国银行（Sort code）')] as [string, string]] : []),
-    ['iban', t('Bank account (IBAN)', '银行账户（IBAN）')],
-    ['email', t('Wise account email', 'Wise 账户邮箱')],
-    ...(alipay && profile.currency === 'CNY' ? [['alipay', t('Alipay (mainland China)', '支付宝（中国大陆）')] as [string, string]] : []),
-  ];
-  const [type, setType] = useState(types[0][0]);
-  const [d, setD] = useState<Record<string, string>>({});
-  const fields: Record<string, [string, string][]> = {
-    sort_code: [['sortCode', t('Sort code', 'Sort code')], ['accountNumber', t('Account number', '账号')]],
-    iban: [['IBAN', 'IBAN']],
-    email: [['email', t('Email', '邮箱')]],
-    alipay: [['accountNumber', t('Alipay ID', '支付宝账号')]],
+  const [types, setTypes] = useState<WiseType[] | null>(null), [loadErr, setLoadErr] = useState('');
+  const [type, setType] = useState(''), [d, setD] = useState<Record<string, string>>({}), [errs, setErrs] = useState<Record<string, string>>({});
+  const [refreshing, setRefreshing] = useState(false);
+  useEffect(() => {
+    api<{ types: WiseType[] }>('/console/payout-requirements').then((r) => { setTypes(r.types); setType(r.types[0]?.type || ''); }, (e) => setLoadErr((e as Error).message));
+  }, []);
+  const cur = types?.find((x) => x.type === type);
+  // a refreshing field changed: ask Wise again, keep only the values of fields that are still asked for
+  const refresh = async (values: Record<string, string>) => {
+    setRefreshing(true);
+    try {
+      const r = await api<{ types: WiseType[] }>('/console/payout-requirements', { body: { type, details: values } });
+      setTypes(r.types);
+      const keys = new Set((r.types.find((x) => x.type === type)?.fields || []).map((f) => f.key));
+      setD(Object.fromEntries(Object.entries(values).filter(([k]) => keys.has(k))));
+    } catch (e) { setLoadErr((e as Error).message); }
+    setRefreshing(false);
   };
-  const save = () => act('rcpt', async () => { await api('/console/payout-recipient', { method: 'PUT', body: { type, details: d } }); onSaved(); onClose(); }, t('Payout account linked.', '收款账户已绑定。'));
+  const change = (f: WiseField, v: string) => {
+    const next = { ...d, [f.key]: v };
+    setD(next); setErrs((x) => ({ ...x, [f.key]: '' }));
+    if (f.refresh && v) void refresh(next);
+  };
+  const local = (f: WiseField, v: string) => {
+    if (f.required && !v) return t('Required.', '必填。');
+    if (v && f.pattern) { try { if (!new RegExp(f.pattern).test(v)) return t('Check the format.', '请检查格式。'); } catch { /* Wise checks it */ } }
+    return '';
+  };
+  const save = () => act('rcpt', async () => {
+    const mine = Object.fromEntries((cur?.fields || []).map((f) => [f.key, local(f, d[f.key] || '')]).filter(([, m]) => m));
+    if (Object.keys(mine).length) { setErrs(mine); throw new Error(t('Check the payout account details marked below.', '请检查下方标出的收款账户信息。')); }
+    try { await api('/console/payout-recipient', { method: 'PUT', body: { type, details: d } }); }
+    catch (e) { const f = (e as { fields?: { path: string; message: string }[] }).fields; if (f?.length) setErrs(Object.fromEntries(f.map((x) => [x.path, x.message]))); throw e; }
+    onSaved(); onClose();
+  }, t('Payout account linked.', '收款账户已绑定。'));
   return (
     <Modal onClose={onClose} title={t('Payout account', '收款账户')} footer={<>
       <Button variant="ghost" onClick={onClose}>{t('Cancel', '取消')}</Button>
-      <Button variant="primary" onClick={save} disabled={busy === 'rcpt'}>{t('Link account', '绑定账户')}</Button>
+      <Button variant="primary" onClick={save} disabled={busy === 'rcpt' || refreshing || !cur}>{t('Link account', '绑定账户')}</Button>
     </>}>
       <div className="hc-col" style={{ gap: 14 }}>
-        <p className="hc-small hc-mute">{t('The account must be in the name of {name}. Wise pays it in {cur}.', '该账户必须属于 {name}。Wise 以 {cur} 付款至此账户。', { name: profile.legal_name, cur: profile.currency })}</p>
-        <Field label={t('Account type', '账户类型')}>
-          <Select value={type} onChange={(e) => { setType(e.target.value); setD({}); }}>{types.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select>
-        </Field>
-        {(fields[type] || []).map(([k, l]) => <Field key={k} label={l}><Input value={d[k] || ''} onChange={(e) => setD((x) => ({ ...x, [k]: e.target.value }))} /></Field>)}
+        <p className="hc-small hc-mute">{t('The account must be in the name of {name}. Wise pays it in {cur}. Your details go straight to Wise: HearthCade keeps only the last four characters to show you.', '该账户必须属于 {name}。Wise 以 {cur} 付款至此账户。你的账户信息直接发送给 Wise，HearthCade 只保留最后四位用于显示。', { name: profile.legal_name, cur: profile.currency })}</p>
+        {loadErr && <Notice tone="bad">{loadErr}</Notice>}
+        {!types && !loadErr && <p className="hc-small hc-mute">{t('Loading the account details Wise needs…', '正在加载 Wise 需要的账户信息…')}</p>}
+        {types && !types.length && <Notice tone="warn">{t('Wise cannot pay {cur} to a new account right now. Choose another payout currency in your payout details.', 'Wise 目前无法向新账户支付 {cur}。请在打款资料中选择其他收款币种。', { cur: profile.currency })}</Notice>}
+        {types && types.length > 1 && <Field label={t('Account type', '账户类型')}>
+          <Select value={type} onChange={(e) => { setType(e.target.value); setD({}); setErrs({}); }}>{types.map((x) => <option key={x.type} value={x.type}>{x.title}</option>)}</Select>
+        </Field>}
+        {(cur?.fields || []).map((f) => <Field key={f.key} label={f.name} hint={f.example ? t('For example {x}', '例如 {x}', { x: f.example }) : undefined} error={errs[f.key] || undefined}>
+          {f.values?.length
+            ? <Select value={d[f.key] || ''} onChange={(e) => change(f, e.target.value)}><option value="">{t('Choose…', '请选择…')}</option>{f.values.map((v) => <option key={v.key} value={v.key}>{v.name}</option>)}</Select>
+            : <Input value={d[f.key] || ''} maxLength={f.maxLength} autoComplete="off" spellCheck={false} onChange={(e) => change(f, e.target.value)} onBlur={(e) => setErrs((x) => ({ ...x, [f.key]: local(f, e.target.value) }))} />}
+        </Field>)}
+        {refreshing && <p className="hc-small hc-mute">{t('Updating the form…', '正在更新表单…')}</p>}
       </div>
     </Modal>
   );
@@ -272,7 +308,24 @@ const holdText = (r?: string) => ({
   recipient_invalid: t('Wise could not use your payout account. Correct it.', 'Wise 无法使用你的收款账户，请更正。'),
   recipient_change_hold: t('Your new payout account is in its waiting period.', '你的新收款账户正处于等待期。'),
   security_action: t('It needs a security step.', '需要完成一个安全步骤。'),
+  recipient_review: t('Your payout account is being checked.', '你的收款账户正在核验中。'),
+  email_change_hold: t('Your sign-in email changed recently, so withdrawals wait 48 hours.', '你的登录邮箱最近有变更，提现需等待 48 小时。'),
+  tax_form_expired: t('Your tax form has expired. Send a new one.', '你的税表已过期，请提交新的税表。'),
+  tin_match_pending: t('Your taxpayer number is being matched with the IRS.', '你的纳税人识别号正在与美国国税局核对。'),
+  identity_check: t('It needs an identity check (a document and a selfie).', '需要完成身份核验（证件和自拍）。'),
+  new_creator_reserve_unset: t('Withdrawals for new creators open soon.', '新创作者的提现即将开放。'),
+  first_payout_review: t('Your first withdrawal is reviewed before it is sent. This usually takes a business day or two.', '你的首笔提现在发出前需要审核，通常需要一到两个工作日。'),
+  insufficient_cash: t('It is sent as soon as it can be, in the order withdrawals were asked for.', '会按申请先后顺序尽快发出。'),
 } as Record<string, string>)[r || ''] || t('It is sent as soon as it can be.', '会尽快发出。');
+/** The payout name check on the creator's account (payments v7.5 §7.1), as they read it. */
+const verifyText = (v?: string | null) => ({
+  passed: [t('Name confirmed by Wise', 'Wise 已确认户名'), 'good'],
+  fallback_passed: [t('Account confirmed', '账户已确认'), 'good'],
+  review: [t('Being checked', '核验中'), 'warn'],
+  fallback: [t('Needs a bank document', '需要银行证明'), 'warn'],
+  retry: [t('Wise could not check it: enter it again later', 'Wise 暂时无法核验：请稍后重新填写'), 'warn'],
+  blocked: [t('Name does not match: enter new details', '户名不符：请重新填写'), 'bad'],
+} as Record<string, [string, 'good' | 'warn' | 'bad']>)[v || ''] || null;
 const checkText = (r?: string) => ({ payout_review_pending: t('Identity and tax checks pending', '身份和税务审核中'), agreement_required: t('Accept the agreement', '请接受协议'), payout_ineligible: t('Not eligible for payouts', '不符合收款条件') } as Record<string, string>)[r || ''] || t('Checks pending', '审核中');
 
 /** What the platform owes the creator in GBP, their payee details and payout account, and their withdrawals. */
@@ -282,7 +335,8 @@ function EarningsPanel({ data, onChanged }: { data: any; onChanged: () => void }
   const b = data.balance || { available: 0, pending: 0, held: 0, total: 0, reserved: 0, offset: 0 }, prof = data.profile, min = data.payout_min_cents || 0;
   const ok = !!data.eligibility?.ok, linked = !!prof?.recipient_verified_at;
   const open = (data.payouts || []).find((p: any) => ['quoted', 'reauth', 'authorized', 'funding', 'unknown', 'held'].includes(p.status));
-  const canAsk = !!data.payouts_enabled && ok && linked && !open && b.available >= min;
+  const can = b.withdrawable ?? b.available;
+  const canAsk = !!data.payouts_enabled && ok && linked && !open && !data.gate && can >= min;
   return (
     <section className="ap-sec">
       <header>
@@ -299,12 +353,13 @@ function EarningsPanel({ data, onChanged }: { data: any; onChanged: () => void }
                 [t('Available', '可提现'), <b key="a" style={{ color: 'var(--good)' }}>{gbp(b.available)}</b>],
                 [t('In review period', '审核期中'), gbp(b.pending)],
                 ...(b.reserved > 0 ? [[t('Being withdrawn', '提现中'), gbp(b.reserved)] as [string, string]] : []),
+                ...(b.reserve > 0 ? [[t('New-creator reserve', '新创作者储备'), gbp(b.reserve)] as [string, string]] : []),
                 ...(b.offset > 0 ? [[t('Offset against future earnings', '将从未来收益中扣回'), gbp(b.offset)] as [string, string]] : []),
                 [t('Lowest withdrawal', '最低提现金额'), gbp(min)],
               ]} />
               <KeyValue items={prof ? [
                 [t('Paid to', '收款人'), prof.legal_name],
-                [t('Payout account', '收款账户'), prof.recipient_summary || '—'],
+                [t('Payout account', '收款账户'), prof.recipient_summary ? <span key="r">{prof.recipient_summary}{verifyText(prof.verification_status) ? <> <Badge tone={verifyText(prof.verification_status)![1]}>{verifyText(prof.verification_status)![0]}</Badge></> : null}</span> : '—'],
                 [t('Currency', '币种'), prof.currency],
                 [t('Tax form', '税表'), prof.tax_form],
               ] : [[t('Paid to', '收款人'), '—']]} />
@@ -313,6 +368,9 @@ function EarningsPanel({ data, onChanged }: { data: any; onChanged: () => void }
             {data.commission_change && <Notice>{t('From {date}, new orders use a platform commission of {cut}% ({open}% for games that share their build skill for free, {skill}% on build skill sales). Orders before then, and the earnings you have, keep their rate.', '自 {date} 起，新订单的平台抽成为 {cut}%（免费分享构建技能的游戏为 {open}%，构建技能销售为 {skill}%）。此前的订单及你已有的收益保持原费率。', { date: data.commission_change.on, cut: data.commission_change.cut, open: data.commission_change.open, skill: data.commission_change.skill })}</Notice>}
             {prof?.recipient_usable_at > Date.now() && <Notice tone="warn">{t('Your payout account was changed. For your safety, withdrawals use it from {time}.', '你的收款账户已变更。为了你的安全，自 {time} 起才会用于提现。', { time: dateTime(prof.recipient_usable_at) })}</Notice>}
             {open?.status === 'held' && <Notice tone="warn">{holdText(open.hold_reason)}{open.action_due_at ? ' ' + t('If nothing changes by {time}, the withdrawal is cancelled and its amount returns to your available earnings.', '如果到 {time} 仍未处理，这笔提现将被取消，金额退回你的可提现收益。', { time: dateTime(open.action_due_at) }) : ''}</Notice>}
+            {prof?.verification_status === 'fallback' && <Notice tone="warn">{t('Wise does not confirm account names for this payout route. Send support a recent bank statement or your bank\'s confirmation showing {name} and the last four characters {last4}; we also check your identity with a document and a selfie, and review your first withdrawal to this account.', 'Wise 不对这种收款方式核验户名。请向客服发送一份近期银行对账单或银行出具的证明，显示户名 {name} 和账号末四位 {last4}；我们还会通过证件和自拍核验你的身份，并审核你向此账户的首笔提现。', { name: prof.legal_name, last4: prof.recipient_last4 || '—' })}</Notice>}
+            {data.gate && !open && data.gate.reason !== 'recipient_invalid' && <Notice tone="warn">{holdText(data.gate.reason)}</Notice>}
+            {prof && ok && data.mfa_ready === false && <Notice>{t('Changing your payout account and withdrawing need two-factor sign-in or a passkey. Add one on your account page.', '更换收款账户和提现需要两步验证或通行密钥。请在账户页面添加。')} <Link to="/account">{t('Account', '账户')}</Link></Notice>}
             {!data.payouts_enabled && prof && <p className="hc-small hc-mute">{t('Withdrawals are not open yet. Your earnings keep adding up meanwhile.', '提现尚未开放。在此期间你的收益会继续累积。')}</p>}
             <div className="hc-row wrap">
               {prof && <Button variant="primary" onClick={() => setDialog('withdraw')} disabled={!canAsk}>{t('Withdraw', '提现')}</Button>}
@@ -345,8 +403,8 @@ function EarningsPanel({ data, onChanged }: { data: any; onChanged: () => void }
         )}
       </div>
       {dialog === 'profile' && <ProfileDialog profile={prof} onClose={() => setDialog('')} onSaved={onChanged} />}
-      {dialog === 'recipient' && <RecipientDialog profile={prof} alipay={!!data.alipay} onClose={() => setDialog('')} onSaved={onChanged} />}
-      {dialog === 'withdraw' && <WithdrawDialog available={b.available} min={min} onClose={() => setDialog('')} onDone={onChanged} />}
+      {dialog === 'recipient' && <RecipientDialog profile={prof} onClose={() => setDialog('')} onSaved={onChanged} />}
+      {dialog === 'withdraw' && <WithdrawDialog available={can} min={min} onClose={() => setDialog('')} onDone={onChanged} />}
     </section>
   );
 }
