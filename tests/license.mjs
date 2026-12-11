@@ -34,12 +34,12 @@ function env() {
 }
 const row = (e) => e.DB.sql.prepare("SELECT creator, creator_plan, creator_until FROM users WHERE id = 'u1'").get();
 
-test('defaults: $10 for 365 days, $50 lifetime, both one-time', () => {
+test('defaults: £10 for 365 days, £50 lifetime, both one-time, in GBP pence', () => {
   assert.equal(SETTING_DEFS.license_term_cents.v, 1000);
   assert.equal(SETTING_DEFS.license_term_days.v, 365);
   assert.equal(SETTING_DEFS.license_lifetime_cents.v, 5000);
   assert.deepEqual(offers(S), [{ plan: 'term', cents: 1000, days: 365 }, { plan: 'lifetime', cents: 5000, days: null }]);
-  assert.match(offersText(S), /\$10\.00, valid 365 days.*\$50\.00, never expires.*not subscriptions/);
+  assert.match(offersText(S), /£10\.00, valid 365 days.*£50\.00, never expires.*not subscriptions/);
 });
 
 test('a term license counts until it ends, then it is no license; lifetime never ends', () => {
@@ -67,7 +67,8 @@ test('a license an admin removed before 0026 stays removed: buying a one-year li
   ins('removed', 0); ins('claimed', 1);
   // the old Remove set users.creator = 0 and left the admin grant paid; the old claim set creator = 1 with no grant at all
   DB.sql.prepare("INSERT INTO payments (id, user_id, kind, amount_cents, provider, provider_ref, status, created_at) VALUES ('p1', 'removed', 'creator_fee', 0, 'admin', 'grant:removed', 'paid', 5)").run();
-  DB.run('0026_creator_licenses.sql'); DB.run('0027_license_grants_cleanup.sql');
+  // the rest of the migrations, so the grant is written as the current code writes it
+  for (const f of readdirSync(new URL('../migrations/', import.meta.url)).filter((f) => f.endsWith('.sql') && f > '0025_library.sql').sort()) DB.run(f);
   const e = { DB };
   assert.equal(await grantLicense(e, S, 'removed', 'term', 'stripe', 'cs_x', 1000), 'granted');
   assert.equal((await currentLicense(e, 'removed')).plan, 'term');

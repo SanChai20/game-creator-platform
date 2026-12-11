@@ -1,4 +1,4 @@
-import { t, usd, type Config } from './lib';
+import { t, gbp, type Config } from './lib';
 
 export function releaseTerms(s: Config['settings']) {
   const base = Number(s.publish_cap_base);
@@ -22,8 +22,7 @@ export function gameCommission(s: Config['settings']) {
   return note ? [commission, note].join(' · ') : commission;
 }
 
-/** Who bears the payment processing fee: Stripe charges it on the platform's account, and it comes off each sale before
- *  the creator's share is worked out (payments v5). Starts with a space. */
+/** Who bears the payment processing fee: the platform, out of its one commission (payments v7.3). Starts with a space. */
 export function processingNote(_s?: unknown): string {
-  return ' ' + t('Stripe’s processing fee comes off each sale first.', '每笔销售先扣除 Stripe 手续费。');
+  return ' ' + t('Prices are in pounds (GBP). The commission covers Stripe and Wise fees; nothing else is deducted.', '价格以英镑（GBP）计。抽成已涵盖 Stripe 和 Wise 费用，不再另行扣除。');
 }

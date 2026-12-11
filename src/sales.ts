@@ -106,7 +106,7 @@ export function checkoutExpiry(saleEndsAt: number, at = now()): number {
   return Math.floor(Math.max(at + 31 * 60_000, Math.min(saleEndsAt, at + 23 * 3_600_000)) / 1000);
 }
 
-const usd = (c: number) => '$' + (c / 100).toFixed(2);
+const gbp = (c: number) => '£' + (c / 100).toFixed(2);   // GBP pence (src/money.ts)
 
 /** The console and the agent's update_project: `raw` is {price_cents, days} to start or change a sale, null to end it. */
 export async function applySale(env: Env, p: Project, raw: unknown, actor: string): Promise<Sale | null> {
@@ -117,7 +117,7 @@ export async function applySale(env: Env, p: Project, raw: unknown, actor: strin
   // a new sale is news for the players who wished for the game (src/wishlist-news.ts)
   // (loaded on demand: it reaches players' open pages through the social Durable Object)
   if (sale && !before && p.status === 'live') await import('./wishlist-news').then((m) => m.wishSale(env, p.id, sale.starts_at)).catch((e) => console.warn('wishlist sale', String(e)));
-  if (sale) await insert(`${before ? 'Sale changed' : 'Sale started'}: ${usd(sale.price_cents)} (${sale.percent_off}% off ${usd(sale.regular_cents)}) until ${new Date(sale.ends_at).toISOString().slice(0, 16).replace('T', ' ')} UTC`);
+  if (sale) await insert(`${before ? 'Sale changed' : 'Sale started'}: ${gbp(sale.price_cents)} (${sale.percent_off}% off ${gbp(sale.regular_cents)}) until ${new Date(sale.ends_at).toISOString().slice(0, 16).replace('T', ' ')} UTC`);
   else if (before) await insert('Sale ended early');
   return sale;
 }

@@ -2,7 +2,7 @@
 // for the web app, the SDK, the kits and the vendored Three.js build.
 // @ts-ignore plain JS module
 import { removalRefunds } from './refunds';
-import { fillProcessingFees } from './payouts';
+import { fillProcessingFees, runPayouts } from './payouts';
 import { restoreDue } from './copyright';
 import { phaseNotices as jamNotices } from './jams.js';
 import { AuthorizationError, CimdFetchError, OAuthProvider, type ConsentDescription } from '@cloudflare/workers-oauth-provider';
@@ -44,7 +44,7 @@ import { creatorOf, followerCount } from './follows.js';
 import { push } from './routes/push';
 import { collab } from './routes/collab';
 import { download, upload } from './routes/upload';
-import { getSettings } from './settings';
+import { getSettings, applyCommissionChange } from './settings';
 import { dayOf, esc, now, parseJson } from './util';
 import { GUIDES, adminRobotsTxt, creatorPage, creatorRobotsTxt, gamePage, homePage, injectMeta, isPrivatePath, llmsTxt, robotsTxt, siteJsonLd, sitemapXml, staticPage, type PageMeta, type SitemapEntry } from './seo';
 import { assistantApi } from './assistant';
@@ -883,8 +883,12 @@ const handler = {
     job('copyright restores', () => restoreDue(env));
     // buyers of games the platform removed get their money back, a few at a time (src/refunds.ts, audit H6)
     job('removal refunds', () => removalRefunds(env));
-    // Stripe's processing fee on sales recorded before Stripe had it (src/payouts.ts)
+    // Stripe's processing fee on GBP sales, recorded as a platform expense (src/payouts.ts)
     job('processing fees', () => fillProcessingFees(env));
+    // authorised creator withdrawals: funded from the Wise GBP balance and followed until sent or returned
+    if (env.WISE_API_BASE) job('payouts', async () => runPayouts(env, await getSettings(env)));
+    // a scheduled commission change becomes the current rate once its date has come (orders lock their own rate)
+    job('commission change', () => applyCommissionChange(env));
     // bring game Workers deployed with an older runtime up to this build's (a no-op once all are current)
     job('rollout', () => rolloutRuntime(env));
     // live games published before adult games were labelled get their age rating on the project (a no-op once all have one)

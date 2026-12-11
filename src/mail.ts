@@ -9,7 +9,7 @@ import { resolveSiteOrigins } from './sites';
 export interface Mail { to: string; subject: string; text: string; html: string }
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]!));
-const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+const gbp = (pence: number) => `£${(pence / 100).toFixed(2)}`;   // GBP (src/money.ts)
 const originOf = (env: Env) => env.PUBLIC_ORIGIN || 'https://hearthcade.com';
 const creatorOriginOf = (env: Env) => resolveSiteOrigins({ ...env, PUBLIC_ORIGIN: originOf(env) }, new URL(originOf(env))).creator;
 
@@ -64,7 +64,7 @@ export async function refundReceivedMail(env: Env, id: string, origin?: string):
   const r = await refundRow(env, id);
   if (!r?.buyer_email) return false;
   return simpleMail(env, r.buyer_email, r.buyer_name || '', `we received your refund request for ${r.title}`,
-    [`We received your request to refund ${r.title} (${usd(r.price_cents)}). The platform reviews it, usually within 2 business days, and emails you the decision. You can keep playing meanwhile.`],
+    [`We received your request to refund ${r.title} (${gbp(r.price_cents)}). The platform reviews it, usually within 2 business days, and emails you the decision. You can keep playing meanwhile.`],
     { href: `${origin || originOf(env)}/purchases`, label: 'See your purchases' });
 }
 
@@ -73,8 +73,8 @@ export async function refundDecidedMail(env: Env, id: string, origin?: string): 
   const r = await refundRow(env, id);
   if (!r?.buyer_email || (r.status !== 'refunded' && r.status !== 'denied')) return false;
   const ok = r.status === 'refunded';
-  return simpleMail(env, r.buyer_email, r.buyer_name || '', ok ? `${usd(r.price_cents)} for ${r.title} is on its way back` : `your refund request for ${r.title}`,
-    ok ? [`We refunded ${r.title}: ${usd(r.price_cents)} goes back to the card or account you paid with. ${REFUND_TIMELINE}`, 'The game has left your library. Your saves are kept in case you buy it again; a game bought again after a refund cannot be refunded a second time.']
+  return simpleMail(env, r.buyer_email, r.buyer_name || '', ok ? `${gbp(r.price_cents)} for ${r.title} is on its way back` : `your refund request for ${r.title}`,
+    ok ? [`We refunded ${r.title}: ${gbp(r.price_cents)} goes back to the card or account you paid with. ${REFUND_TIMELINE}`, 'The game has left your library. Your saves are kept in case you buy it again; a game bought again after a refund cannot be refunded a second time.']
       : [`We looked at your request to refund ${r.title} and could not refund it under the refund policy.${r.decision_note ? ` ${r.decision_note}` : ''}`, 'The game stays in your library. If you think this is wrong, reply to this email.'],
     { href: `${origin || originOf(env)}/purchases`, label: 'See your purchases' });
 }
@@ -84,6 +84,45 @@ export async function saleRefundedMail(env: Env, id: string, origin?: string): P
   const r = await refundRow(env, id);
   if (!r?.creator_email || r.status !== 'refunded') return false;
   const fee = r.platform_fee_cents || 0;
-  const lines = [`A sale of ${r.title} (${usd(r.price_cents)}) was refunded to its buyer from your Stripe account.${fee ? ` The platform fee for that sale (${usd(fee)}) went back to your Stripe account too.` : ''} Stripe does not return its own processing fee on a refund; your Stripe Dashboard shows the details.`];
+  const lines = [`A sale of ${r.title} (${gbp(r.price_cents)}) was refunded to its buyer through the original payment. Your share of that sale is taken back from your earnings; no payment fee is charged to you for the refund. The console's Sales page shows the details.`];
   return simpleMail(env, r.creator_email, r.creator_name || '', `a sale of ${r.title} was refunded`, lines, { href: `${origin || creatorOriginOf(env)}/console/earnings`, label: 'See your Sales page' });
+}
+
+/** Tells each creator who sells, or has earnings, about a scheduled commission change (payments v7.3 §5: at least 30
+ *  days' notice, by email and in the console). Orders placed before the date keep their rate. */
+export async function commissionChangeMail(env: Env, origin?: string): Promise<number> {
+  const s = await getSettings(env, true), on = String(s.commission_change_on || '');
+  if (!on) return 0;
+  const rows = (await env.DB.prepare(`SELECT DISTINCT u.email, u.name FROM users u WHERE u.email IS NOT NULL AND (
+      EXISTS (SELECT 1 FROM projects p WHERE p.owner_id = u.id AND (p.price_cents > 0 OR p.skill_price_cents > 0))
+      OR EXISTS (SELECT 1 FROM creator_ledger l WHERE l.user_id = u.id))`).all<{ email: string; name: string }>()).results;
+  let n = 0;
+  for (const r of rows) {
+    if (await simpleMail(env, r.email, r.name || '', `the platform commission changes on ${on}`, [
+      `From ${on} (UTC), new orders for your games and build skills use a platform commission of ${s.platform_fee_percent_next}% (${s.platform_fee_open_percent_next}% for games that share their build skill for free, ${s.skill_fee_percent_next}% on paid build skill sales). Until then it stays ${s.platform_fee_percent}% (${s.platform_fee_open_percent}%, ${s.skill_fee_percent}% on skills).`,
+      'Orders placed before that date, and the earnings you already have, keep their original rate. The commission still covers the Stripe and Wise fees. If you do not want to sell at the new rate, you can stop selling before it applies.',
+    ], { href: `${origin || originOf(env)}/console/earnings`, label: 'See your earnings' })) n++;
+  }
+  return n;
+}
+
+const PAYOUT_ACTIONS: Record<string, string> = {
+  account_changed: 'Your payout account was changed. For your safety, withdrawals use the new account only from {until} UTC. If you did not make this change, contact support at once.',
+  payout_review_pending: 'Your withdrawal is waiting for your identity and tax checks. Please complete them by {until} UTC, or the withdrawal is cancelled and its amount returned to your available earnings.',
+  agreement_required: 'Your withdrawal is waiting for you to accept the current creator agreement and payout policy. Please accept them by {until} UTC, or the withdrawal is cancelled and its amount returned to your available earnings.',
+  payout_profile_required: 'Your withdrawal is waiting for your payout details. Please add them by {until} UTC, or the withdrawal is cancelled and its amount returned to your available earnings.',
+  payout_ineligible: 'Your withdrawal cannot be sent because your payout checks did not pass. Contact support by {until} UTC; otherwise the withdrawal is cancelled and its amount returned to your available earnings.',
+  recipient_changed: 'Your payout account changed after you authorised a withdrawal, so it was not sent. Ask for a new withdrawal, or it is cancelled on {until} UTC and its amount returned to your available earnings.',
+  recipient_invalid: 'Wise could not use your payout account details. Please correct them by {until} UTC, or the withdrawal is cancelled and its amount returned to your available earnings.',
+  security_action: 'Your withdrawal needs a security step before it can be sent. Please complete it by {until} UTC, or the withdrawal is cancelled and its amount returned to your available earnings.',
+};
+
+/** Tells a creator about a step they need to take for a withdrawal, or that their payout account changed (v7.3 §7). */
+export async function payoutActionMail(env: Env, userId: string, reason: string, v: { until: number }, origin?: string): Promise<boolean> {
+  const text = PAYOUT_ACTIONS[reason];
+  const u = text ? await env.DB.prepare('SELECT email, name FROM users WHERE id = ?').bind(userId).first<{ email: string | null; name: string | null }>() : null;
+  if (!u?.email) return false;
+  const until = new Date(v.until).toISOString().slice(0, 16).replace('T', ' ');
+  return simpleMail(env, u.email, u.name || '', reason === 'account_changed' ? 'your payout account was changed' : 'your withdrawal needs a step from you',
+    [text.replace('{until}', until)], { href: `${origin || originOf(env)}/console/earnings`, label: 'Open your earnings' });
 }

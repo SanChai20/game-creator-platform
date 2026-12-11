@@ -11,7 +11,7 @@ const G = { slug: 'star-hop', title: 'Star <Hop>', tagline: 'Jump between stars.
 
 test('the link card says who is playing, the rating and the price', () => {
   assert.equal(S.shareFacts(G), '12 playing now · ★ 4.6 (10) · Free · by Ada');
-  assert.equal(S.shareFacts({ ...G, playing: 0, rating_count: 0, price_cents: 499 }), '3.4k plays · $4.99 · by Ada');
+  assert.equal(S.shareFacts({ ...G, playing: 0, rating_count: 0, price_cents: 499 }), '3.4k plays · £4.99 · by Ada');
   assert.match(S.shareDescription(G, 'HearthCade'), /^Jump between stars\. 12 playing now/);
   assert.doesNotMatch(S.shareDescription({ ...G, age: 18 }, 'HearthCade'), /Jump between/);
 });

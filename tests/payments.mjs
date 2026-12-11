@@ -41,12 +41,13 @@ async function setup() {
 const row = (env, pi = 'pi_1') => env.DB.sql.prepare('SELECT price_cents, fee_cents, net_cents, status, stripe_account FROM purchases WHERE payment_intent = ?').get(pi);
 const sales = (env) => env.DB.sql.prepare("SELECT sales FROM projects WHERE id = 'g1'").get().sales;
 
-test('a sale records the application fee, the creator\'s share and the account it was charged on', async () => {
+test('a sale charged on a creator\'s own account (before v5) is kept as a record with the account, and credits no GBP share', async () => {
   const env = await setup();
-  assert.deepEqual({ ...row(env) }, { price_cents: 1000, fee_cents: 100, net_cents: 900, status: 'paid', stripe_account: 'acct_maker' });
+  assert.deepEqual({ ...row(env) }, { price_cents: 1000, fee_cents: 1000, net_cents: 0, status: 'paid', stripe_account: 'acct_maker' });
   assert.equal(sales(env), 1);
-  assert.deepEqual(splitSale(1000, S, true), { fee: 50, net: 950, cut: 50, cut_percent: 5 });
-  assert.deepEqual(splitSkillSale(1000, S), { fee: 200, net: 800, cut: 200, cut_percent: 20 });
+  assert.equal(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM creator_ledger').get().n, 0);
+  assert.deepEqual(splitSale(1000, S, true), { fee: 50, net: 950, cut: 50, cut_percent: 5, bps: 500 });
+  assert.deepEqual(splitSkillSale(1000, S), { fee: 200, net: 800, cut: 200, cut_percent: 20, bps: 2000 });
 });
 
 test('a full refund takes access away once', async () => {

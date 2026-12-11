@@ -3,10 +3,11 @@
 // change every translation in the same commit as the English. The pages tell readers the English prevails
 // (web/src/pages/Legal.tsx). Plain data with no t() calls, so the translation scanner leaves it alone.
 //
-// The model these texts describe (docs/payments-v5 in the owner's design): Horylo LLC is the seller of record for every
-// purchase on HearthCade. It takes payments on its own Stripe account (no Stripe Connect), with Stripe Adaptive Pricing
-// showing local currencies, and pays creators the royalties it owes them from its own funds through Wise Business.
-// Creator earnings are counted in USD. Explicit sexual content, gambling and cash-out are never allowed, which keeps the
+// The model these texts describe (the owner's Payment & Creator Payout Architecture v7.3, docs/payments-gbp.md): Horylo
+// LLC is the seller of record for every purchase on HearthCade. Every price, order, refund, earning and withdrawal is in
+// pounds sterling (GBP). It takes payments on its own Stripe account (no Stripe Connect), with Stripe Adaptive Pricing
+// showing local currencies, keeps one commission (15%, 8% for Open Implementation games) that covers the Stripe and Wise
+// fees, and pays creators the royalties it owes them from its own GBP funds through Wise Business. Explicit sexual content, gambling and cash-out are never allowed, which keeps the
 // catalogue inside Stripe's and Wise's rules for the business (src/content-check.js and src/release-gate.ts enforce the
 // sexual-content rule).
 //
@@ -32,7 +33,7 @@ export interface LegalVars {
   limitN: number; limitDays: number;
   /** days chat messages are kept */
   chatDays: number;
-  /** creator payouts: lowest payout in USD, and days before a sale's earnings become available */
+  /** creator payouts: lowest withdrawal in GBP (pounds), and days before a sale's earnings become available */
   payoutMin: number; holdDays: number;
   /** the designated copyright agent as registered with the US Copyright Office: name, phone and registration number */
   agent: string; agentPhone: string; dmcaReg: string;
@@ -40,7 +41,7 @@ export interface LegalVars {
 
 export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
   const { brand, op, state, address, support, legal, cut, openCut, skillPct, hours, minutes, limitN, limitDays, chatDays, payoutMin, holdDays, agent, agentPhone, dmcaReg } = v;
-  const minUsd = `USD ${Number.isInteger(payoutMin) ? payoutMin : payoutMin.toFixed(2)}`, hold = `${holdDays} day${holdDays === 1 ? '' : 's'}`;
+  const minGbp = `£${Number.isInteger(payoutMin) ? payoutMin : payoutMin.toFixed(2)}`, hold = `${holdDays} day${holdDays === 1 ? '' : 's'}`;
   const window = hours % 24 === 0 ? `${hours / 24} day${hours === 24 ? '' : 's'} (${hours} hours)` : `${hours} hours`;
   const share = 100 - cut, openShare = 100 - openCut, skillShare = 100 - skillPct;
 
@@ -76,7 +77,7 @@ export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
       ] },
       { h: '8. Warranties and liability', body: [
         'To the extent the law allows, free and experimental features are provided as available, without implied warranties beyond those that cannot be excluded. We do not promise that the Service will be uninterrupted or that every game will be free of errors. Nothing here excludes statutory guarantees about the quality or conformity of digital content you buy, or remedies that cannot be waived.',
-        `To the extent the law allows, neither party is liable for indirect or consequential losses that were not reasonably foreseeable. For business users, our total liability in any 12 months is limited to the greater of USD 100 or what you paid us for the affected service in that period, except for amounts we owe, refunds the law requires, and liability that cannot be limited. Nothing in these Terms limits liability for fraud, wilful misconduct, or death or personal injury caused by negligence.`,
+        `To the extent the law allows, neither party is liable for indirect or consequential losses that were not reasonably foreseeable. For business users, our total liability in any 12 months is limited to the greater of GBP 100 or what you paid us for the affected service in that period, except for amounts we owe, refunds the law requires, and liability that cannot be limited. Nothing in these Terms limits liability for fraud, wilful misconduct, or death or personal injury caused by negligence.`,
       ] },
       { h: '9. Changes, governing law and disputes', body: [
         'We will publish the effective date of each version and give reasonable notice before material changes take effect. Changes apply to the future: they do not reduce what creators have already earned or what you have already bought. If you do not accept a change, you can stop using the affected services.',
@@ -91,9 +92,9 @@ export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
         'Each listing describes the game, the devices it supports, whether it needs a connection or an account, and other material conditions. Please read them before buying. Your order is confirmed when the payment succeeds and we show a confirmation; returning to our site from the payment page is not confirmation on its own. Some payment methods take longer to confirm. If we cannot deliver a paid order, we refund it.',
       ] },
       { h: '2. Prices, currencies and payment fees', body: [
-        `Prices on ${brand} and the amounts we submit to Stripe Checkout are in US dollars (USD). Where available, Stripe Adaptive Pricing lets you pay in your local currency. Stripe includes a conversion charge in the exchange rate it offers, so the local amount can differ from a conversion at the market rate.`,
-        'Before you pay, Checkout shows the total and currency you will be charged, including any taxes and charges we must disclose. Where Stripe offers the choice, you can pay in US dollars. Your bank or card issuer may charge its own fees. Available currencies and payment methods depend on the purchase and what Stripe supports.',
-        'We may change the currency we settle payments in, or our payment provider, without changing what you already bought or the USD prices of games.',
+        `Prices on ${brand}, and the amounts we submit to Stripe Checkout, are in pounds sterling (GBP). Where available, Stripe Adaptive Pricing lets you pay in your local currency. Stripe includes a conversion charge in the exchange rate it offers, so the local amount can differ from a conversion at the market rate; that charge is Stripe's, not part of our price.`,
+        'Before you pay, Checkout shows the total and currency you will be charged, including any taxes and charges we must disclose. Where Stripe offers the choice, you can pay in pounds. Your bank or card issuer may charge its own fees under its own terms; they are not part of our price. Available currencies and payment methods depend on the purchase and what Stripe supports.',
+        'Your order, its price and any refund are recorded in GBP at the amounts confirmed at checkout. Changing our payment provider never changes what you already bought.',
       ] },
       { h: '3. Taxes, discounts and errors', body: [
         'We calculate and collect the sales tax, VAT or GST we are responsible for, and show it as the law of your country requires. Discounts and coupons follow the conditions shown with them and have no cash value. We may correct an obvious pricing or technical error before an order is accepted. We never raise the amount of a confirmed charge without asking you again.',
@@ -106,7 +107,7 @@ export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
         'Where the law gives you a period to cancel an online purchase (in the EU and UK usually 14 days), you keep that right unless a legal exception applies. Games, gifts and build skills are digital content supplied at once: before you pay, you tick a separate box asking for immediate access and confirming that you understand you then lose the right to cancel. That box is never pre-ticked, and accepting these Terms does not count as that request. For games, our own Refund Policy still applies.',
       ] },
       { h: '6. Support and refunds', body: [
-        `Contact ${support}, or use Purchases and refunds in your account. As the seller, we handle refunds and payment disputes ourselves. Refunds go back to the original payment method in the original payment currency, following Stripe's refund process. A change in our settlement currency or in exchange rates does not change the amount of your original purchase. See the Refund Policy.`,
+        `Contact ${support}, or use Purchases and refunds in your account. As the seller, we handle refunds and payment disputes ourselves. Refunds go back to the original payment method in the original payment currency, following Stripe's refund process. A later change in exchange rates does not change the amount of your original purchase. See the Refund Policy.`,
       ] },
     ];
 
@@ -119,7 +120,7 @@ export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
           'you have not refunded this game before: a game refunded once and bought again cannot be refunded a second time.',
         ] },
         `While signed in, press Refund on the game's page or under Purchases and refunds. No reason is needed. ${brand} checks these rules itself: when a purchase does not meet them, the Refund button is greyed out and the reasons are listed next to it. Play time is measured by ${brand}, not by the game: each session counts from the moment it starts until the page showing the game last checked in, which it does every 30 seconds while the game is open.`,
-        `We submit an approved refund to Stripe for the full amount you paid, using the original payment method and currency where possible. A refund can remain pending while Stripe processes it. When it succeeds, access from that purchase ends. Your bank may take additional time to post it. We deduct no payment fees from your refund. If the refund fails or does not arrive, contact ${support}.`,
+        `We submit an approved refund to Stripe for the full amount you paid, using the original payment method and currency where possible. A refund can remain pending while Stripe processes it. When a full refund succeeds, access from that purchase ends; a partial refund leaves your access in place. Your bank may take additional time to post it. We deduct no payment fees from your refund. If the refund fails or does not arrive, contact ${support}.`,
       ] },
       { h: '2. Refunds we review', body: [
         ...(limitN > 0 ? [`To keep refunds fair, an account that refunds ${limitN} games within ${limitDays} days loses self-service refunds. From then on its refunds are requests that ${brand} reviews.`] : []),
@@ -195,24 +196,24 @@ export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
       ] },
       { h: '3. Who sells, and who is responsible for what', body: [
         `${brand} sells licences to Products to players in its own name and for its own account. It is not Creator's payment agent and does not hold player money for Creator. ${brand} runs the checkout, delivery, receipts, customer support, transaction taxes, refunds and chargebacks. Creator supplies the Product, the rights to distribute it, accurate disclosures and reasonable technical help to fix problems players report.`,
-        `Creator sets the USD price of its Products within ${brand}'s price rules. ${brand} decides the payment currencies, methods and taxes of its own sales. Neither party may change the other's agreed compensation retroactively by changing a payment provider or settlement currency. Creator is an independent contractor, not an employee, agent or partner of ${brand}.`,
+        `Creator sets the GBP price of its Products within ${brand}'s price rules. ${brand} decides the payment currencies, methods and taxes of its own sales. Neither party may change the other's agreed compensation retroactively, including by changing a payment provider. Creator is an independent contractor, not an employee, agent or partner of ${brand}.`,
       ] },
       { h: '4. Submitting Products', body: [
         'Creator gives complete and accurate metadata: what the Product is, screenshots and description, supported devices, languages, genre and tags, content descriptors and age rating, and whether it needs a connection or an account. Creator identifies third-party components and complies with their licences. Products must follow the Content and Acceptable Use Policy and must not include hidden monetisation, their own payment collection, undisclosed data collection or malicious code.',
         `${brand} may test, review, reject, restrict, suspend or remove Products under its published rules and the law, and explains why where it can. Approval is not a certification that a Product is lawful or of good quality.`,
       ] },
       { h: '5. Revenue share', body: [
-        `For each sale, ${brand} owes Creator a share of the Product's net eligible sales, counted in US dollars whatever currency the player paid in:`,
+        `For each sale, ${brand} keeps one platform commission and owes Creator the rest of the Product's eligible sale, counted in pounds sterling (GBP) whatever currency the player paid in:`,
         { rows: [
-          ['Game sales', `Creator ${share}%, ${brand} ${cut}%`],
+          ['Game sales, including games bought as gifts', `Creator ${share}%, ${brand} ${cut}%`],
           ...(openCut < cut ? [['Game sales while its build skill is shared free (Open Implementation)', `Creator ${openShare}%, ${brand} ${openCut}%`] as [string, string]] : []),
           ['Build skill sales', `Creator ${skillShare}%, ${brand} ${skillPct}%`],
-          ['Deducted before the share is calculated', 'Stripe payment processing fees on the sale'],
-          ['Earnings and payout requests', 'US dollars'],
-          ['Minimum payout', minUsd],
-          ['Review period before earnings become available', `${hold} after the sale`],
+          ['Stripe and Wise fees', `Paid by ${brand} out of its commission`],
+          ['Earnings and withdrawals', 'Pounds sterling (GBP)'],
+          ['Minimum withdrawal', minGbp],
+          ['Review period before earnings become available', `${hold} after successful payment`],
         ] },
-        `Net eligible sales are the USD price of the Product sold after discounts, excluding transaction taxes and less the applicable Stripe payment processing fees for that sale. Refunds, chargebacks and other reversals adjust the earnings attributable to the affected amount. Stripe charges the player for local-currency conversion through Adaptive Pricing. ${brand} covers its settlement and payout costs and ordinary treasury exchange-rate costs. Those costs and the player's conversion charge do not reduce Creator earnings. The console shows sales, fees and earnings. Changes to the share or deductions apply to future sales after notice, and accrued earnings follow their original terms.`,
+        `The eligible sale is the GBP price of the Product sold after the discounts Creator funds, excluding transaction taxes; a discount or coupon funded by ${brand} does not reduce it. The commission is taken once and already includes the Stripe payment fees and Wise payout fees; they are not deducted again from Creator's earnings or withdrawals, and fees that arise after a sale never change its share. Required tax withholding is shown separately. The player's currency conversion and bank charges do not reduce Creator earnings. Creator licenses are ${brand}'s own sale and carry no creator share. The rate is fixed when the order is placed. Refunds, chargebacks and other reversals adjust the earnings attributable to the affected amount. The console shows sales, commission and earnings. Changes to the commission are announced at least 30 days ahead and apply only to orders placed from their effective date; accrued earnings follow their original terms.`,
         `The creator console shows Creator's sales, earnings, adjustments and payouts. Report suspected errors to ${support}; we investigate in good faith and correct errors with recorded adjustments.`,
       ] },
       { h: '6. Payouts', body: [
@@ -220,7 +221,7 @@ export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
         `${brand} may hold payment for a reasonable time for pending refunds, chargeback risk, fraud investigations, sanctions checks, missing tax forms, recipient verification or legal requirements, and tells Creator why and what to do where the law allows.`,
       ] },
       { h: '7. Refunds, disputes and tax', body: [
-        `${brand} handles player refunds and disputes. When a sale is refunded, reversed, charged back or found to be fraudulent, Creator's earnings from that sale are reversed; the processing fee Stripe keeps on a refunded sale and Stripe's dispute fees are borne by ${brand}. Amounts already paid out may be offset against Creator's future earnings, or recovered as the law allows; ${brand} never debits Creator's bank account without authorisation, and never deducts the same adjustment twice.`,
+        `${brand} handles player refunds and disputes. When a sale is refunded in full or in part, reversed, charged back or found to be fraudulent, both Creator's earnings and ${brand}'s commission from that sale are reversed in proportion to the amount refunded; the processing fee Stripe keeps on a refunded sale, Stripe's dispute fees and Wise fees are borne by ${brand}. Amounts already paid out may be offset against Creator's future earnings, or recovered as the law allows; ${brand} never debits Creator's bank account without authorisation, and never deducts the same adjustment twice.`,
         `Creator is responsible for its own income taxes and must provide a valid tax form as part of verification. The applicable form depends on tax status, including IRS Form W-9 for US persons and forms such as W-8BEN or W-8BEN-E for eligible non-US individuals and entities. ${brand} withholds and reports tax where required, including on royalties to non-US persons where applicable, and issues forms such as Form 1099 or 1042-S as required.`,
       ] },
       { h: '8. Data protection and security', body: [
@@ -228,43 +229,43 @@ export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
       ] },
       { h: '9. Warranties, indemnity and liability', body: [
         `Creator confirms that its Products and submissions are its own or properly licensed, accurately described, free of intentionally harmful code and lawful. Creator will cover reasonable third-party claims and direct costs caused by its breach of these promises, infringement or unlawful conduct; ${brand} will notify Creator promptly and cooperate.`,
-        'Neither party is liable for unforeseeable indirect losses. Each party\'s total liability is limited to the greater of USD 100 or the compensation paid or payable for the affected Products in the previous 12 months, except for amounts owed, required refunds, infringement, confidentiality and data-protection breaches, indemnified claims, fraud and liability that cannot be limited. Neither party guarantees sales, rankings or revenue.',
+        'Neither party is liable for unforeseeable indirect losses. Each party\'s total liability is limited to the greater of GBP 100 or the compensation paid or payable for the affected Products in the previous 12 months, except for amounts owed, required refunds, infringement, confidentiality and data-protection breaches, indemnified claims, fraud and liability that cannot be limited. Neither party guarantees sales, rankings or revenue.',
       ] },
       { h: '10. Confidentiality, term and termination', body: [
         'Each party keeps the other\'s non-public commercial terms, security information and personal data confidential.',
-        `This agreement lasts until it ends. Creator can stop selling a Product or end the agreement at any time from the console. ${brand} can end it for a material breach after notice and a chance to fix it, or at once for serious fraud, prohibited content, security or legal risks. Existing player licences, accrued earnings, refunds, taxes and records survive. On termination, ${brand} pays the valid balance after legitimate adjustments, even below the usual minimum payout where practicable; earnings are never forfeited for inactivity.`,
+        `This agreement lasts until it ends. Creator can stop selling a Product or end the agreement at any time from the console. ${brand} can end it for a material breach after notice and a chance to fix it, or at once for serious fraud, prohibited content, security or legal risks. Existing player licences, accrued earnings, refunds, taxes and records survive. On termination, ${brand} pays the valid balance after legitimate adjustments, even below the usual minimum withdrawal once the applicable checks are complete; earnings are never forfeited for inactivity.`,
       ] },
       { h: '11. Changes and disputes', body: [
-        `We give advance notice of material changes to commercial terms, with the option to stop selling before they apply. This agreement is governed by the laws of ${state} and applicable US federal law, subject to mandatory law. Contact ${support} first; unresolved disputes go to the competent courts in ${state}. Notices are sent to the account's verified email and shown in the console.`,
+        `We give at least 30 days' notice, by email and in the console, of a change to the commission or another material commercial term, with the option to stop selling before it applies. This agreement is governed by the laws of ${state} and applicable US federal law, subject to mandatory law. Contact ${support} first; unresolved disputes go to the competent courts in ${state}. Notices are sent to the account's verified email and shown in the console.`,
       ] },
     ];
 
     case 'payouts': return [
       { h: '1. How earnings are counted', body: [
-        `Creator earnings and payout requests are in US dollars, whatever currency players paid in and whatever currency ${brand} settles its sales in. The revenue share and the deduction of Stripe's processing fees are set out in the Creator Distribution Agreement. Changes to these terms are never applied to earnings you already have.`,
+        `Creator earnings and withdrawals are in pounds sterling (GBP), whatever currency players paid in. The commission, which already covers the Stripe and Wise fees, is set out in the Creator Distribution Agreement. Changes to these terms are never applied to earnings you already have.`,
         { rows: [
-          ['Earnings and payout requests', 'US dollars'],
+          ['Earnings and withdrawals', 'Pounds sterling (GBP)'],
           ['Review period', `${hold} from successful payment`],
-          ['Minimum payout', `${minUsd} of available earnings`],
-          ['Payout method', 'Wise Business transfer to a verified payout method'],
+          ['Minimum withdrawal', `${minGbp} of available earnings`],
+          ['Payout method', 'Wise transfer to a verified account in your name, in GBP or another currency Wise supports'],
         ] },
       ] },
       { h: '2. States of your earnings', body: [
         { list: [
           `Pending: provisional earnings or earnings within the ${hold} review period after successful payment. Earnings may stay on hold while a refund or dispute is unresolved.`,
-          `Available: past the review period and free to request once you have at least ${minUsd} available, subject to your verification.`,
+          `Available: past the review period and free to withdraw once you have at least ${minGbp} available, subject to your verification.`,
           'Reserved: allocated to a payout request being processed. The reserved amount is unavailable for another request until we resolve that payout.',
-          'Sent: Wise has dispatched the transfer. The recipient\'s bank or payout service may need more time to credit the funds. We mark it as delivered when we have confirmation of receipt.',
+          'Sent: Wise has dispatched the transfer. The recipient\'s bank or payout service may need more time to credit the funds. We mark it as delivered when we have confirmation of receipt; if the funds come back, the amount returns to your available earnings.',
         ] },
         'The review period does not stop later refunds or disputes from adjusting earnings. We may delay availability or payment for a proportionate reason, such as a risk review, a technical problem or a legal obligation, and tell you why; we remain responsible for paying what we owe.',
       ] },
       { h: '3. Before you are paid', body: [
         `To set up payouts, identify your legal payee as an individual or business and provide the relevant country information. Accept the Creator Distribution Agreement and this policy, complete identity verification and submit the required tax information. Once these checks pass, you can link and verify a payout method in your name or in the name of an entity you are authorised to represent. Countries, currencies, methods and limits depend on Wise and applicable law. We pay through Wise Business from our own funds.`,
-        'When payouts are available on your account, you can request part or all of your available USD balance, subject to the minimum and applicable limits. Before you authorise the transfer, we show the requested USD amount, any required withholding or fees you would bear, the payout currency, the exchange rate where applicable, the expected receipt and the estimated timing. We process eligible requests through Wise. If a new quote falls outside what you authorised, we ask you to accept it before proceeding. Your receiving institution may charge its own fees.',
-        'Do not give false information or split payouts to get around limits. New payout details are checked before they are used, and a payout already under way is never redirected to new details.',
+        'When payouts are available on your account, you can withdraw part or all of your available GBP balance, from the minimum up, subject to applicable limits. Before you authorise the transfer, we show the GBP amount, any required tax withholding, the receiving currency, the exchange rate where Wise converts, the estimated amount you will receive and the estimated timing. Authorised withdrawals are sent automatically through Wise. If a new quote would give you less than you authorised, we ask you to accept it before proceeding. Your receiving bank may charge its own fees.',
+        'Do not give false information or split payouts to get around limits. New payout details are checked before they are used and we tell you when they change; a changed payout account is used for withdrawals only 48 hours after the change. A payout already under way is never redirected to new details.',
       ] },
       { h: '4. Fees, failed payouts and adjustments', body: [
-        'We cover standard Wise transfer fees under the initial payout schedule. Any payout fee you would bear under a later schedule is disclosed before you authorise the transfer. We show required tax withholding separately. If a transfer fails, is returned or is cancelled, we reconcile the provider outcome and restore the amount we still owe you. We confirm the original outcome before sending a replacement. Refunds and chargebacks adjust the earnings from the affected sale. Any amount already paid may be offset against future earnings under the Creator Distribution Agreement.',
+        'Wise fees are paid by us out of our commission and are never deducted from your withdrawal. We show required tax withholding separately. If a transfer fails, is returned or is cancelled, we confirm the provider outcome and restore the amount we still owe you once, before sending a replacement. If a withdrawal needs a step from you, we tell you in the console and by email; if it is not completed within 7 days, a withdrawal not yet funded is cancelled and its amount returns to your available earnings. Refunds and chargebacks adjust the earnings from the affected sale. Any amount already paid may be offset against future earnings under the Creator Distribution Agreement.',
       ] },
       { h: '5. Suspension, termination and unclaimed amounts', body: [
         `We may suspend payouts for missing verification, credible fraud, sanctions, legal orders, material disputes, provider restrictions or recent changes to payout details, and tell you what to do as far as the law allows. When an account or the agreement ends, we pay the valid balance after legitimate adjustments, even below the minimum where practicable. Earnings never expire for inactivity. Amounts we cannot pay are handled under unclaimed-property law. Questions: ${support}.`,

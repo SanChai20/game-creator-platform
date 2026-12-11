@@ -5,7 +5,7 @@
 // While it is open the conversation is read again every few seconds, so replies appear without reopening it.
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { api, dateTime, t, useAct, usd } from './lib';
+import { api, dateTime, t, useAct, gbp } from './lib';
 import { ask } from './ask';
 import { Badge, Button, Chip, Icon } from './ui';
 import './purchase-help.css';
@@ -132,7 +132,7 @@ export function ChatDialog({ viewer, purchaseId, caseId, title, onClose, onChang
   const refund = async () => {
     if (!c || !p) return;
     const ok = await ask({
-      title: viewer === 'creator' ? t('Refund {price} to {name}?', '确定向 {name} 退款 {price} 吗？', { price: usd(p.price_cents), name: c.buyer.name }) : t('Refund {price} to the buyer?', '确定向买家退款 {price} 吗？', { price: usd(p.price_cents) }),
+      title: viewer === 'creator' ? t('Refund {price} to {name}?', '确定向 {name} 退款 {price} 吗？', { price: gbp(p.price_cents), name: c.buyer.name }) : t('Refund {price} to the buyer?', '确定向买家退款 {price} 吗？', { price: gbp(p.price_cents) }),
       body: viewer === 'creator'
         ? t('It comes from your Stripe balance, the platform gives back its fee on this sale, and the buyer loses the game.', '款项从你的 Stripe 余额中退出，平台退回这笔销售的抽成，买家将失去这款游戏。')
         : t('It comes from the creator\'s Stripe balance whatever the refund policy says, the platform gives back its fee, and the buyer loses the game.', '无论退款政策如何，款项都从创作者的 Stripe 余额中退出，平台退回抽成，买家将失去这款游戏。'),
@@ -167,7 +167,7 @@ export function ChatDialog({ viewer, purchaseId, caseId, title, onClose, onChang
         <header className="ph-chat-head">
           <div className="ph-chat-title">
             <b>{title}</b>
-            <span className="hc-small hc-mute">{other}{c ? ` · ${topicLabel(c.topic)}` : ''}{p ? ` · ${usd(p.price_cents)}` : ''}</span>
+            <span className="hc-small hc-mute">{other}{c ? ` · ${topicLabel(c.topic)}` : ''}{p ? ` · ${gbp(p.price_cents)}` : ''}</span>
             {viewer === 'admin' && c && <span className="hc-small hc-mute">{c.buyer.email || '—'} → {c.creator.email || '—'}{p ? ` · ${p.status}` : ''}</span>}
           </div>
           {c && <CaseStatusBadge c={c} />}

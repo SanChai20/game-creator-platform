@@ -59,8 +59,19 @@ export const onLang = (f: () => void) => { langSubs.add(f); return () => { langS
 export const chosenLang = (): Lang | null => urlLang || cookieLang || stored;
 export const useLang = () => useSyncExternalStore((f) => { langSubs.add(f); return () => langSubs.delete(f); }, getLang);
 
-export const usd = (cents: number) => `${cents < 0 ? '−' : ''}$${(Math.abs(cents || 0) / 100).toFixed(2)}`;
-export const price = (cents: number) => (cents > 0 ? usd(cents) : t('Free', '免费'));
+/** An amount of money in the reader's language. GBP is HearthCade's only business currency (payments v7.3): every price,
+ *  share, balance and withdrawal is whole pence, so `gbp(1000)` is £10.00. `money` formats provider evidence and old
+ *  records in their own currency (a buyer's local charge, a Wise receipt, a USD sale from before the switch). */
+const fmts = new Map<string, Intl.NumberFormat>();
+export function money(minor: number, currency = 'gbp'): string {
+  const c = String(currency || 'gbp').toUpperCase(), key = `${locale()}|${c}`;
+  let f = fmts.get(key);
+  if (!f) { try { f = new Intl.NumberFormat(locale(), { style: 'currency', currency: c }); } catch { f = new Intl.NumberFormat(locale(), { style: 'currency', currency: 'GBP' }); } fmts.set(key, f); }
+  const exp = f.resolvedOptions().maximumFractionDigits ?? 2, v = Math.round(Number(minor) || 0);
+  return `${v < 0 ? '−' : ''}${f.format(Math.abs(v) / 10 ** exp)}`;
+}
+export const gbp = (pence: number) => money(pence, 'gbp');
+export const price = (pence: number) => (pence > 0 ? gbp(pence) : t('Free', '免费'));
 /** A limited-time sale on a game card: the regular price (struck through), the percent off and when it ends. */
 export interface SaleInfo { regular_cents: number; percent_off: number; ends_at: number }
 /** A sale still running in this browser's clock (a cached card can outlive its sale by a few seconds). */
@@ -71,9 +82,9 @@ export function PriceTag({ g, className }: { g: { price_cents: number; sale?: Sa
   if (!sale) return <span className={className}>{price(g.price_cents)}</span>;
   return (
     <span className={(className ? className + ' ' : '') + 'on-sale'}>
-      <s className="was" aria-hidden="true">{usd(sale.regular_cents)}</s>
-      <span className="sr-only">{t('On sale: {price}, was {was}', '特价：{price}，原价 {was}', { price: usd(g.price_cents), was: usd(sale.regular_cents) })}</span>
-      <span aria-hidden="true">{usd(g.price_cents)}</span>
+      <s className="was" aria-hidden="true">{gbp(sale.regular_cents)}</s>
+      <span className="sr-only">{t('On sale: {price}, was {was}', '特价：{price}，原价 {was}', { price: gbp(g.price_cents), was: gbp(sale.regular_cents) })}</span>
+      <span aria-hidden="true">{gbp(g.price_cents)}</span>
     </span>
   );
 }

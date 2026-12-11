@@ -27,9 +27,9 @@ function d1() {
 
 const S = { platform_fee_percent: 10, platform_fee_open_percent: 5, refund_window_hours: 0, paid_games_enabled: true, open_impl_free_boost_percent: 50 };
 
-test('defaults: 10% standard, 5% with Open Implementation, a 50% free-game lift; all admin settings', () => {
-  assert.equal(SETTING_DEFS.platform_fee_percent.v, 10);
-  assert.equal(SETTING_DEFS.platform_fee_open_percent.v, 5);
+test('defaults (payments v7.3): 15% standard, 8% with Open Implementation, a 50% free-game lift; all admin settings', () => {
+  assert.equal(SETTING_DEFS.platform_fee_percent.v, 15);
+  assert.equal(SETTING_DEFS.platform_fee_open_percent.v, 8);
   assert.equal(SETTING_DEFS.open_impl_free_boost_percent.v, 50);
   for (const k of ['platform_fee_open_percent', 'open_impl_free_boost_percent']) assert.equal(SETTING_DEFS[k].public, true, k);
 });
@@ -37,9 +37,9 @@ test('defaults: 10% standard, 5% with Open Implementation, a 50% free-game lift;
 test('a paid game that shares pays the lower cut; one that does not pays the standard cut', () => {
   assert.equal(cutPercent(S, false), 10);
   assert.equal(cutPercent(S, true), 5);
-  // the platform's cut is the application fee; Stripe's processing fee is charged on the creator's own account, not here
-  assert.deepEqual(splitSale(999, S), { fee: 100, net: 899, cut: 100, cut_percent: 10 });
-  assert.deepEqual(splitSale(999, S, true), { fee: 50, net: 949, cut: 50, cut_percent: 5 });
+  // one commission, rounded half up to the penny; Stripe's fee is the platform's and never comes off the creator
+  assert.deepEqual(splitSale(999, S), { fee: 100, net: 899, cut: 100, cut_percent: 10, bps: 1000 });
+  assert.deepEqual(splitSale(999, S, true), { fee: 50, net: 949, cut: 50, cut_percent: 5, bps: 500 });
 });
 
 test('the sale keeps the fee it was charged, whatever sharing is later', async () => {

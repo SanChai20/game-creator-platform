@@ -1,6 +1,6 @@
 // Bundles (src/bundles.js): public bundle page (/bundles/:slug), game page bundle lines, and Creator console bundle editor.
 import { useEffect, useState } from 'react';
-import { api, Fail, GameTile, Link, loginUrl, num, price, t, useAct, useApp, useData, usd, type GameCard } from './lib';
+import { api, Fail, GameTile, Link, loginUrl, num, price, t, useAct, useApp, useData, gbp, type GameCard } from './lib';
 import { Badge, Button, Field, Input, Label, Notice, Textarea, keyStyle, setDocumentKeyColor } from './ui';
 import './follow.css';
 import { SkGame } from './skeletons';
@@ -57,8 +57,8 @@ export function BundlePage({ slug }: { slug: string }) {
             </span>
             {user && left > 0 ? (
               <div className="price">
-                {usd(data.rest_cents)}
-                {data.rest_cents < data.rest_regular_cents && <s>{usd(data.rest_regular_cents)}</s>}
+                {gbp(data.rest_cents)}
+                {data.rest_cents < data.rest_regular_cents && <s>{gbp(data.rest_regular_cents)}</s>}
               </div>
             ) : (
               <div className="price">-{b.percent_off}%</div>

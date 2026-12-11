@@ -47,11 +47,11 @@ export function Legal({ doc }: { doc: LegalDoc }) {
     return () => { live = false; };
   }, [lang, tr?.lang]);
   const fn = !translated ? legalText : tr?.lang === lang ? tr.fn : null;
-  const cut = Number(s.platform_fee_percent ?? 10);
+  const cut = Number(s.platform_fee_percent ?? 15);
   const sections = fn?.(doc, {
     brand, op: OPERATOR.name, state: OPERATOR.jurisdiction, address: OPERATOR.address,
     support: String(s.support_email || OPERATOR.supportEmail), legal: OPERATOR.legalEmail,
-    cut, openCut: Number(s.platform_fee_open_percent ?? cut), skillPct: Number(s.skill_fee_percent ?? 5),
+    cut, openCut: Number(s.platform_fee_open_percent ?? 8), skillPct: Number(s.skill_fee_percent ?? 15),
     hours: Number(s.refund_window_hours ?? 24), minutes: Number(s.refund_max_play_minutes ?? 15),
     limitN: Number(s.refund_limit_count ?? 3), limitDays: Number(s.refund_limit_days ?? 30),
     chatDays: Math.max(7, Number(s.dm_keep_days) || 365),

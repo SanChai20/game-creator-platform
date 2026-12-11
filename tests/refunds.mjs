@@ -108,8 +108,9 @@ test('an eligible refund goes through at once, on the creator\'s account, with t
   assert.equal(row.status, 'refunded');
   assert.equal(row.decided_by, 'auto');
   assert.equal(row.refund_ref, 're_' + p.id);
-  assert.equal(row.platform_fee_cents, 100);
-  assert.equal(row.creator_net_cents, 900);
+  // a sale charged on a creator's own account (before v5) is a record only: no GBP creator share was ever credited
+  assert.equal(row.platform_fee_cents, 1000);
+  assert.equal(row.creator_net_cents, 0);
   assert.equal(row.stripe_refund_status, 'succeeded');
   assert.equal(row.note, 'Not my kind of game');
   // once per purchase, and once per game: bought again, the second purchase is final

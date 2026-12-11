@@ -1,6 +1,6 @@
 // Admin Console (admin.hearthcade.com): intentionally follows Creator's quiet-software design (.ap-head, .ap-stats, .ap-panel, .ap-split, .hc-table-wrap, .ap-savebar).
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { ago, api, bytes, date, dateTime, Fail, Link, num, playTime, query, series, t, tr, usd, useAct, useApp, useData, count } from '../lib';
+import { ago, api, money, bytes, date, dateTime, Fail, Link, num, playTime, query, series, t, tr, gbp, useAct, useApp, useData, count } from '../lib';
 import { Badge, Bars, Button, ChartBlock, CheckRow, Help, Modal, Notice, Input, ListPager, SearchInput, Segmented, Stat, StatusBadge, Switch, RowMenu, Select, Table, keyStyle, useClientPage } from '../ui';
 import { CaseStatusBadge, ChatDialog, topicLabel } from '../purchase-help-ui';
 import { Sk, Skeleton, SkBars, SkLines, SkT, SkTable, SkText } from '../ui/skeleton';
@@ -131,9 +131,9 @@ function Overview() {
         <Stat label={t('Users', '用户')} value={num(data.users.n)} sub={<>+{num(data.users.new30 || 0)} {t('in 30 days', '近 30 天')} · {num(data.users.creators || 0)} {t('creators', '位创作者')}</>} />
         <Stat label={t('Games live', '在线游戏')} value={num(data.games.live || 0)} sub={<>{num(data.games.paid || 0)} {t('paid', '款付费')} · {num(data.games.draft || 0)} {t('drafts', '款草稿')} · {num(data.games.offline || 0)} {t('offline', '款下线')}</>} />
         <Stat label={t('Plays, 30 days', '近 30 天游玩')} value={num(data.plays.plays)} sub={<>{playTime(data.plays.seconds)} · {count(data.plays.sessions, 'session', 'sessions', '次会话')}</>} />
-        <Stat label={t('Platform revenue', '平台收入')} value={usd(data.sales.fees + (data.skill_sales?.fees || 0) + data.creator_fees.total)} sub={<>{usd(data.sales.fees)} {t('from sales', '来自销售分成')} · {usd(data.skill_sales?.fees || 0)} {t('from skills', '来自技能')} · {usd(data.creator_fees.total)} {t('creator fees', '创作者费用')}</>} />
-        <Stat label={t('Game sales', '游戏销售额')} value={usd(data.sales.gross)} sub={<>{count(data.sales.n, 'sale', 'sales', '笔')} · {usd(data.sales.gross30)} {t('in 30 days', '近 30 天')}</>} />
-        <Stat label={t('Skill sales', '技能销售额')} value={usd(data.skill_sales?.gross || 0)} sub={<>{count(data.skill_sales?.n || 0, 'sale', 'sales', '笔')} · {t('{n} skills shared, {paid} paid', '已分享 {n} 个技能，{paid} 个付费', { n: data.skill_sales?.shared || 0, paid: data.skill_sales?.paid || 0 })}</>} />
+        <Stat label={t('Platform revenue', '平台收入')} value={gbp(data.sales.fees + (data.skill_sales?.fees || 0) + data.creator_fees.total)} sub={<>{gbp(data.sales.fees)} {t('from sales', '来自销售分成')} · {gbp(data.skill_sales?.fees || 0)} {t('from skills', '来自技能')} · {gbp(data.creator_fees.total)} {t('creator fees', '创作者费用')}</>} />
+        <Stat label={t('Game sales', '游戏销售额')} value={gbp(data.sales.gross)} sub={<>{count(data.sales.n, 'sale', 'sales', '笔')} · {gbp(data.sales.gross30)} {t('in 30 days', '近 30 天')}</>} />
+        <Stat label={t('Skill sales', '技能销售额')} value={gbp(data.skill_sales?.gross || 0)} sub={<>{count(data.skill_sales?.n || 0, 'sale', 'sales', '笔')} · {t('{n} skills shared, {paid} paid', '已分享 {n} 个技能，{paid} 个付费', { n: data.skill_sales?.shared || 0, paid: data.skill_sales?.paid || 0 })}</>} />
       </div>
 
       <div className="ap-split even">
@@ -142,7 +142,7 @@ function Overview() {
           <div className="hc-col" style={{ gap: 20 }}>
             <ChartBlock label={t('Plays per day', '每日游玩次数')}><Bars data={series<any>(data.daily, 30, (r) => r.plays)} tip={(d) => `${d.label} · ${d.value}`} /></ChartBlock>
             <ChartBlock label={t('Sign-ups per day', '每日注册')}><Bars data={series<any>(data.signups, 30, (r) => r.n)} tip={(d) => `${d.label} · ${d.value}`} /></ChartBlock>
-            <ChartBlock label={t('Sales per day (USD)', '每日销售额（美元）')}><Bars data={series<any>(data.sales_daily, 30, (r) => r.gross / 100)} tip={(d) => `${d.label} · $${d.value.toFixed(2)}`} /></ChartBlock>
+            <ChartBlock label={t('Sales per day (GBP)', '每日销售额（英镑）')}><Bars data={series<any>(data.sales_daily, 30, (r) => r.gross / 100)} tip={(d) => `${d.label} · ${gbp(Math.round(d.value * 100))}`} /></ChartBlock>
           </div>
         </section>
 
@@ -254,7 +254,7 @@ function Settings() {
                     </Select>
                   ) : (
                     <div className="hc-row" style={{ gap: 8 }}>
-                      {d.type === 'cents' && <span className="hc-mute">$</span>}
+                      {d.type === 'cents' && <span className="hc-mute">£</span>}
                       <Input style={{ width: d.type === 'text' ? 'min(280px, 60vw)' : 160 }} mono={d.type !== 'text'} inputMode={d.type === 'text' ? 'text' : 'decimal'} value={v as string} onChange={(e) => setDraft({ ...draft, [k]: e.target.value })} />
                       {d.type === 'bytes' && <span className="hc-mute">MB</span>}
                     </div>
@@ -528,9 +528,9 @@ function Games() {
               <tr key={g.id}>
                 <td>{g.status === 'live' ? <Link className="hc-link" to={`/g/${g.slug}`}><b>{g.title}</b></Link> : <b>{g.title}</b>}<div className="hc-small">{g.author} · {g.author_email}</div>{g.removed_reason && <div className="hc-small" style={{ color: 'var(--bad)' }}>{g.removed_reason}</div>}</td>
                 <td><div className="hc-row wrap" style={{ gap: 6 }}><StatusBadge status={g.status} />{!!g.featured && <Badge tone="accent" dot={false}>{t('featured', '精选')}</Badge>}{g.status === 'live' && g.shelf === 'new' && <Badge dot={false}>{t('New shelf', '新品架')}</Badge>}{!!g.hidden_at && <Badge tone="bad" dot={false}>{t('hidden', '已隐藏')}</Badge>}</div><div className="hc-code hc-small" style={{ marginTop: 4 }}>{g.live_version ? `v${g.live_version}` : '—'}</div></td>
-                <td className="n">{g.price_cents > 0 ? usd(g.price_cents) : t('Free', '免费')}</td><td className="n">{num(g.plays)}</td><td className="n">{num(g.plays7)}</td><td className="n">{playTime(g.seconds)}</td>
+                <td className="n">{g.price_cents > 0 ? gbp(g.price_cents) : t('Free', '免费')}</td><td className="n">{num(g.plays)}</td><td className="n">{num(g.plays7)}</td><td className="n">{playTime(g.seconds)}</td>
                 <td className="n">{g.rating_count ? (g.rating_sum / g.rating_count).toFixed(1) : '—'} <span className="hc-mute">({g.rating_count})</span></td>
-                <td className="n">{g.sales}</td><td className="n">{usd(g.fees)}</td><td className="n" style={g.errors > 0 ? { color: 'var(--bad)' } : undefined}>{num(g.errors)}</td>
+                <td className="n">{g.sales}</td><td className="n">{gbp(g.fees)}</td><td className="n" style={g.errors > 0 ? { color: 'var(--bad)' } : undefined}>{num(g.errors)}</td>
                 <td className="n" style={g.used_bytes > (g.storage_bytes ?? defaultStorage) ? { color: 'var(--bad)' } : undefined}>{bytes(g.used_bytes)}<div className="hc-small">{t('of {size}', '共 {size}', { size: bytes(g.storage_bytes ?? defaultStorage) })}{g.storage_bytes != null && ` · ${t('set for this game', '单独设置')}`}</div></td>
                 <td className="n"><RowMenu label={t('Actions for {name}', '{name} 的操作', { name: g.title })} disabled={busy === g.id} actions={[
                   { label: t('Release requirements', '发布要求'), onClick: () => setRelease(g) },
@@ -610,7 +610,7 @@ function MoneyRefunds({ stamp, bump }: { stamp: number; bump: () => void }) {
   const decide = (r: any, action: 'approve' | 'deny') => {
     const note = action === 'deny' ? prompt(t('Reason shown to the buyer', '向买家显示的原因')) : '';
     if (note === null) return;
-    if (action === 'approve' && !confirm(t('Refund {price} to {buyer}?', '确定向 {buyer} 退款 {price} 吗？', { price: usd(r.price_cents), buyer: r.buyer || '—' }))) return;
+    if (action === 'approve' && !confirm(t('Refund {price} to {buyer}?', '确定向 {buyer} 退款 {price} 吗？', { price: gbp(r.price_cents), buyer: r.buyer || '—' }))) return;
     void act(r.id, async () => { await api(`/admin/refunds/${r.id}`, { body: { action, note } }); await reload(); bump(); }, action === 'approve' ? t('Refunded.', '已退款。') : t('Declined. The buyer was told why.', '已拒绝，并已告知买家原因。'));
   };
   const restore = (r: any) => act('rv' + r.user_id, async () => { await api(`/admin/users/${r.user_id}/refund-review`, { body: { on: false } }); await reload(); }, t('Self-service refunds are back on for this account.', '已为该账户恢复自助退款。'));
@@ -631,12 +631,12 @@ function MoneyRefunds({ stamp, bump }: { stamp: number; bump: () => void }) {
               <tbody>{data.refunds.map((r: any) => <tr key={r.id}>
                 <td><Link className="hc-link" to={`/g/${r.slug}`}>{r.title}</Link>{r.note && <div className="hc-small" style={{ maxWidth: 280, whiteSpace: 'pre-wrap' }}>“{r.note}”</div>}</td>
                 <td className="hc-mute">{r.buyer || '—'}{r.buyer_review_at && <div><Badge dot={false} tone="accent">{t('no self-service', '无自助退款')}</Badge></div>}</td>
-                <td className="n">{usd(r.price_cents)}</td>
+                <td className="n">{money(r.price_cents, r.currency)}</td>
                 <td className="hc-small">{t('{n} min', '{n} 分钟', { n: Math.floor((r.played_seconds || 0) / 60) })} · {t('bought {when}', '购买于 {when}', { when: dateTime(r.bought_at) })}</td>
                 <td className="hc-small">{dateTime(r.created_at)}</td>
                 <td><StatusBadge status={r.status} />{r.review_reason && REVIEW[r.review_reason] && <div className="hc-small">{REVIEW[r.review_reason]()}</div>}{r.decided_by && !(r.review_reason === 'admin' && r.decided_by.startsWith('admin:')) && !(r.review_reason === 'creator' && r.decided_by.startsWith('creator:')) && <div className="hc-small">{r.decided_by === 'auto' ? t('automatic', '自动') : r.decided_by.startsWith('admin:') ? t('by an admin', '由管理员') : r.decided_by.startsWith('creator:') ? t('by the creator', '由创作者') : t('from Stripe', '来自 Stripe')}</div>}{r.decision_note && <div className="hc-small">{r.decision_note}</div>}</td>
                 <td className="hc-small">{r.status === 'refunded' && r.creator_net_cents != null ? <>
-                  {t('Creator −{amount}', '创作者 −{amount}', { amount: usd(r.creator_net_cents) })} · {t('Platform fee −{amount}', '平台抽成 −{amount}', { amount: usd(r.platform_fee_cents || 0) })}
+                  {t('Creator −{amount}', '创作者 −{amount}', { amount: gbp(r.creator_net_cents) })} · {t('Platform fee −{amount}', '平台抽成 −{amount}', { amount: gbp(r.platform_fee_cents || 0) })}
                   {r.stripe_refund_status && r.stripe_refund_status !== 'succeeded' && <div style={r.stripe_refund_status === 'failed' ? { color: 'var(--bad)' } : undefined}>{r.stripe_refund_status === 'failed' ? t('Stripe refund failed: {why}. Follow up in the Stripe Dashboard.', 'Stripe 退款失败：{why}。请在 Stripe 后台跟进。', { why: r.failure_reason || '—' }) : t('Stripe refund {status}: waiting for the creator\'s balance', 'Stripe 退款状态 {status}：等待创作者余额', { status: r.stripe_refund_status })}</div>}
                 </> : '—'}</td>
                 <td className="n">{r.status === 'pending' ? <div className="hc-row" style={{ justifyContent: 'flex-end' }}><Button size="sm" variant="primary" disabled={busy === r.id} onClick={() => decide(r, 'approve')}>{t('Refund', '退款')}</Button><Button size="sm" variant="danger" disabled={busy === r.id} onClick={() => decide(r, 'deny')}>{t('Decline', '拒绝')}</Button></div>
@@ -655,7 +655,7 @@ function MoneySales({ stamp, bump }: { stamp: number; bump: () => void }) {
   const { busy, act } = useAct();
   const { data, error, loading, reload } = useData<any>(`/admin/money/sales?page=${page}&per_page=${ADMIN_PAGE_SIZE}`);
   useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
-  const refund = (x: any) => { if (!x.price_cents ? confirm(t('Take this game back from {buyer}? Nothing was paid, so nothing is refunded.', '确定收回 {buyer} 的这款游戏吗？对方没有付款，所以不会退款。', { buyer: x.buyer })) : confirm(t('Refund {price} to {buyer}? Access is revoked, and the creator\'s share of the sale is taken back from their earnings.', '确定向 {buyer} 退款 {price} 吗？对方将失去访问权限，创作者在该笔销售中的分成将从其收益中扣回。', { price: usd(x.price_cents), buyer: x.buyer }))) void act(x.id, async () => { await api(`/admin/purchases/${x.id}/refund`, { method: 'POST' }); await reload(); bump(); }, !x.price_cents ? t('Taken back.', '已收回。') : t('Refunded.', '已退款。')); };
+  const refund = (x: any) => { if (!x.price_cents ? confirm(t('Take this game back from {buyer}? Nothing was paid, so nothing is refunded.', '确定收回 {buyer} 的这款游戏吗？对方没有付款，所以不会退款。', { buyer: x.buyer })) : confirm(t('Refund {price} to {buyer}? Access is revoked, and the creator\'s share of the sale is taken back from their earnings.', '确定向 {buyer} 退款 {price} 吗？对方将失去访问权限，创作者在该笔销售中的分成将从其收益中扣回。', { price: gbp(x.price_cents), buyer: x.buyer }))) void act(x.id, async () => { await api(`/admin/purchases/${x.id}/refund`, { method: 'POST' }); await reload(); bump(); }, !x.price_cents ? t('Taken back.', '已收回。') : t('Refunded.', '已退款。')); };
   return (
     <section className="ap-sec">
       <header><h2>{t('Game sales', '游戏销售')}</h2></header>
@@ -668,7 +668,7 @@ function MoneySales({ stamp, bump }: { stamp: number; bump: () => void }) {
               <tbody>{data.purchases.map((x: any) => <tr key={x.id}>
                 <td>{x.item === 'skill' ? <><Link className="hc-link" to={`/creator-store/${x.slug}`}>{x.title}</Link> <Badge dot={false} tone="accent">{t('skill', '技能')}</Badge></> : <Link className="hc-link" to={`/g/${x.slug}`}>{x.title}</Link>}</td>
                 <td className="hc-mute">{x.buyer}</td><td className="hc-mute">{x.creator}</td>
-                <td className="n">{usd(x.price_cents)}</td><td className="n">{usd(x.fee_cents)}</td><td className="n">{usd(x.net_cents)}</td>
+                <td className="n">{money(x.price_cents, x.currency)}</td><td className="n">{money(x.fee_cents, x.currency)}</td><td className="n">{money(x.net_cents, x.currency)}</td>
                 <td><StatusBadge status={x.status} />{x.provider === 'admin' && <> <Badge dot={false}>{t('granted', '赠送')}</Badge></>}</td>
                 <td className="hc-small">{dateTime(x.created_at)}</td>
                 <td className="n">{x.status === 'paid' && x.gifted_by ? <span className="hc-small">{t('Gift · non-refundable', '礼物 · 不可退款')}</span> : x.status === 'paid' && x.item === 'skill' ? <span className="hc-small">{t('Non-refundable', '不可退款')}</span> : x.status === 'paid' && <Button size="sm" variant="danger" disabled={busy === x.id} onClick={() => refund(x)}>{x.provider === 'admin' || x.provider === 'kept' || !x.price_cents ? t('Revoke', '撤销') : t('Refund', '退款')}</Button>}</td>
@@ -694,7 +694,7 @@ function MoneyPayments({ stamp }: { stamp: number }) {
           <>
             <Table>
               <thead><tr><th>{t('User', '用户')}</th><th className="n">{t('Amount', '金额')}</th><th>{t('Source', '来源')}</th><th>{t('When', '时间')}</th></tr></thead>
-              <tbody>{data.payments.map((y: any) => <tr key={y.id}><td>{y.email}</td><td className="n">{usd(y.amount_cents)}</td><td className="hc-mute">{y.provider}</td><td className="hc-small">{dateTime(y.created_at)}</td></tr>)}</tbody>
+              <tbody>{data.payments.map((y: any) => <tr key={y.id}><td>{y.email}</td><td className="n">{money(y.amount_cents, y.currency)}</td><td className="hc-mute">{y.provider}</td><td className="hc-small">{dateTime(y.created_at)}</td></tr>)}</tbody>
             </Table>
             <ListPager flush page={page} total={data.total} perPage={data.per_page || ADMIN_PAGE_SIZE} onPage={setPage} />
           </>
@@ -703,45 +703,42 @@ function MoneyPayments({ stamp }: { stamp: number }) {
   );
 }
 
-/** Creator payouts (payments v5, src/payouts.ts): payouts to send through Wise, and payout details to check. */
+/** Creator withdrawals (payments v7.3, src/payouts.ts): authorised withdrawals are funded from the Wise GBP balance by the
+ *  scheduled job without an operator. Admins see the ones that need a look (held, outcome unknown, waiting for the
+ *  creator), record identity and tax review outcomes, and in a sandbox set up pre-approved test creators. */
 function MoneyPayouts({ stamp }: { stamp: number }) {
   const { busy, act } = useAct();
   const { data, error, loading, reload } = useData<any>('/admin/payouts');
   useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
-  const decide = (p: any, outcome: 'paid' | 'failed' | 'canceled') => {
-    const ref = outcome === 'paid' ? prompt(t('Wise transfer id for {amt} to {name}', '向 {name} 转账 {amt} 的 Wise 转账编号', { amt: usd(p.amount_cents), name: p.legal_name })) : '';
-    if (ref === null || (outcome === 'paid' && !ref.trim())) return;
-    const note = outcome === 'paid' ? '' : prompt(t('Reason shown to the creator', '向创作者显示的原因'));
-    if (note === null) return;
-    void act(p.id, async () => { await api(`/admin/payouts/${p.id}`, { body: { outcome, wise_ref: ref, note } }); await reload(); }, outcome === 'paid' ? t('Payout recorded as sent.', '已记录为已发送。') : t('Payout closed; the amount is back in the creator\'s earnings.', '打款已关闭，金额已退回创作者收益。'));
-  };
-  const verify = (f: any, on: boolean) => act('v' + f.user_id, async () => { await api(`/admin/payouts/profiles/${f.user_id}`, { body: { verified: on } }); await reload(); }, on ? t('Payout details marked as checked.', '打款资料已标记为已核对。') : t('Check taken back.', '已撤销核对。'));
-  const open = data?.open || [], profiles = data?.profiles || [];
+  const review = (f: any, on: boolean) => act('v' + f.user_id, async () => { await api(`/admin/payouts/profiles/${f.user_id}/review`, { body: on ? { identity: 'approved', tax: 'approved' } : { identity: 'rejected', tax: 'rejected' } }); await reload(); }, on ? t('Identity and tax checks recorded as passed.', '已记录身份与税务审核通过。') : t('Recorded as not eligible.', '已记录为不符合条件。'));
+  const run = () => act('run', async () => { await api('/admin/payouts/run', { body: {} }); await reload(); }, t('Withdrawals checked.', '已检查提现。'));
+  // a final settlement when a creator's account or agreement ends: what is available, even below the minimum
+  const settle = (f: any) => act('f' + f.user_id, async () => { await api(`/admin/payouts/final/${f.user_id}`, { body: {} }); await reload(); }, t('Final settlement quoted. The creator authorises it in their console.', '已生成最终结算报价，由创作者在控制台授权。'));
+  const [note, setNote] = useState('');
+  const release = (h: any) => act('h' + h.id, async () => { await api(`/admin/payouts/settlement-holds/${h.item}/${h.id}/release`, { body: { note } }); setNote(''); await reload(); }, t('Settlement hold released.', '已解除结算暂扣。'));
+  const open = data?.open || [], profiles = data?.profiles || [], holds = data?.settlement_holds || [];
   return (
     <section className="ap-sec">
       <header>
         <h2>{t('Creator payouts', '创作者打款')}</h2>
-        <Help label={t('About creator payouts', '关于创作者打款')} text={t('Creators ask for their available earnings here. Send each payout from Wise Business to the email and name shown, then record it with the Wise transfer id. Check a creator\'s details and tax form before their first payout.', '创作者在这里申请提现可用收益。请通过 Wise Business 按所示邮箱和姓名发送每笔打款，然后填写 Wise 转账编号进行记录。首次打款前，请核对创作者的资料和税表。')} />
+        <Help label={t('About creator payouts', '关于创作者打款')} text={t('Withdrawals are sent through Wise automatically once the creator authorises them. This list shows the ones that need a look: on hold, waiting for the creator, or with an outcome still being confirmed with Wise. Record each creator\'s identity and tax review before they can link a payout account.', '创作者授权后，提现会通过 Wise 自动发送。此列表显示需要关注的提现：暂缓、等待创作者，或仍在与 Wise 核实结果的。创作者绑定收款账户前，请先记录其身份与税务审核结果。')} />
         <span className="hc-spacer" />
         {open.length > 0 && <Badge tone="warn">{t('{n} waiting', '{n} 条待处理', { n: open.length })}</Badge>}
+        <Button size="sm" disabled={busy === 'run'} onClick={run}>{t('Run now', '立即运行')}</Button>
       </header>
       {error && !data ? <Fail error={error} retry={reload} />
         : loading && !data ? <TableSk h={HEADS.pay} />
         : (
           <div className="hc-col" style={{ gap: 16 }}>
             {open.length ? (
-              <Table stickyEnd>
-                <thead><tr><th>{t('Creator', '创作者')}</th><th>{t('Pay to', '收款信息')}</th><th className="n">{t('Amount', '金额')}</th><th>{t('Asked', '申请时间')}</th><th /></tr></thead>
+              <Table>
+                <thead><tr><th>{t('Creator', '创作者')}</th><th className="n">{t('Amount', '金额')}</th><th>{t('Status', '状态')}</th><th>{t('Why', '原因')}</th><th>{t('Updated', '更新时间')}</th></tr></thead>
                 <tbody>{open.map((p: any) => <tr key={p.id}>
                   <td>{p.name || '—'}<div className="hc-small hc-mute">{p.email}</div></td>
-                  <td className="hc-small">{p.legal_name}<div className="hc-mute">{p.wise_email} · {p.currency}</div></td>
-                  <td className="n">{usd(p.amount_cents)}</td>
-                  <td className="hc-small">{dateTime(p.requested_at)}</td>
-                  <td className="n"><div className="hc-row" style={{ justifyContent: 'flex-end' }}>
-                    <Button size="sm" variant="primary" disabled={busy === p.id} onClick={() => decide(p, 'paid')}>{t('Mark sent', '标记已发送')}</Button>
-                    <Button size="sm" disabled={busy === p.id} onClick={() => decide(p, 'failed')}>{t('Failed', '失败')}</Button>
-                    <Button size="sm" variant="danger" disabled={busy === p.id} onClick={() => decide(p, 'canceled')}>{t('Cancel', '取消')}</Button>
-                  </div></td>
+                  <td className="n">{gbp(p.amount_pence)}<div className="hc-small hc-mute">{p.target_currency}</div></td>
+                  <td><StatusBadge status={p.status} /></td>
+                  <td className="hc-small hc-mute">{p.hold_reason || p.wise_status || '—'}</td>
+                  <td className="hc-small">{dateTime(p.updated_at)}</td>
                 </tr>)}</tbody>
               </Table>
             ) : <div className="ap-panel"><p className="hc-mute">{t('No payouts waiting.', '暂无待处理的打款。')}</p></div>}
@@ -750,17 +747,32 @@ function MoneyPayouts({ stamp }: { stamp: number }) {
                 <thead><tr><th>{t('Creator', '创作者')}</th><th>{t('Payout details', '打款资料')}</th><th>{t('Tax form', '税表')}</th><th>{t('Status', '状态')}</th><th /></tr></thead>
                 <tbody>{profiles.map((f: any) => <tr key={f.user_id}>
                   <td>{f.name || '—'}<div className="hc-small hc-mute">{f.email}</div></td>
-                  <td className="hc-small">{f.legal_name} · {f.entity === 'company' ? t('company', '公司') : t('individual', '个人')} · {f.country}<div className="hc-mute">{f.wise_email} · {f.currency}</div></td>
+                  <td className="hc-small">{f.legal_name} · {f.entity === 'company' ? t('company', '公司') : t('individual', '个人')} · {f.country}<div className="hc-mute">{f.currency}{f.recipient_summary ? ` · ${f.recipient_summary}` : ''}</div></td>
                   <td>{f.tax_form}</td>
-                  <td>{f.verified_at ? <Badge tone="good">{t('Checked', '已核对')}</Badge> : <Badge tone="warn">{t('To check', '待核对')}</Badge>}<div className="hc-small hc-mute">{dateTime(f.updated_at)}</div></td>
-                  <td className="n">{f.verified_at ? <Button size="sm" disabled={busy === 'v' + f.user_id} onClick={() => verify(f, false)}>{t('Take back', '撤销')}</Button> : <Button size="sm" variant="primary" disabled={busy === 'v' + f.user_id} onClick={() => verify(f, true)}>{t('Mark checked', '标记已核对')}</Button>}</td>
+                  <td>{f.eligibility === 'approved' ? <Badge tone="good">{f.eligibility_source === 'fixture' ? t('Sandbox test creator', '沙盒测试创作者') : t('Checked', '已核对')}</Badge> : f.eligibility === 'rejected' ? <Badge tone="bad">{t('Not eligible', '不符合条件')}</Badge> : <Badge tone="warn">{t('To check', '待核对')}</Badge>}<div className="hc-small hc-mute">{dateTime(f.updated_at)}</div></td>
+                  <td className="n"><div className="hc-row" style={{ justifyContent: 'flex-end' }}>
+                    {f.eligibility !== 'approved' && <Button size="sm" variant="primary" disabled={busy === 'v' + f.user_id} onClick={() => review(f, true)}>{t('Mark checked', '标记已核对')}</Button>}
+                    {f.eligibility !== 'rejected' && <Button size="sm" disabled={busy === 'v' + f.user_id} onClick={() => review(f, false)}>{t('Not eligible', '不符合条件')}</Button>}
+                    {f.eligibility === 'approved' && f.recipient_verified_at && <Button size="sm" variant="ghost" disabled={busy === 'f' + f.user_id} onClick={() => settle(f)}>{t('Final settlement', '最终结算')}</Button>}
+                  </div></td>
                 </tr>)}</tbody>
               </Table>
+            )}
+            {holds.length > 0 && (
+              <div className="hc-col" style={{ gap: 8 }}>
+                <Notice tone="warn">{t('These sales did not settle in GBP. Their earnings stay on hold until the settlement is reconciled.', '这些销售未以英镑结算。核对结算前，相关收益保持暂扣。')}</Notice>
+                <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder={t('How the settlement was reconciled', '结算的核对方式')} />
+                <Table>
+                  <thead><tr><th>{t('Sale', '销售')}</th><th>{t('Issue', '问题')}</th><th>{t('When', '时间')}</th><th /></tr></thead>
+                  <tbody>{holds.map((h: any) => <tr key={h.id}><td className="hc-mono hc-small">{h.id}<div className="hc-mute">{money(h.price_cents, h.currency)}</div></td><td className="hc-small hc-mute">{h.settlement_issue}</td><td className="hc-small">{dateTime(h.created_at)}</td>
+                    <td className="n"><Button size="sm" disabled={!note.trim() || busy === 'h' + h.id} onClick={() => release(h)}>{t('Release', '解除')}</Button></td></tr>)}</tbody>
+                </Table>
+              </div>
             )}
             {(data?.recent || []).length > 0 && (
               <Table>
                 <thead><tr><th>{t('Creator', '创作者')}</th><th className="n">{t('Amount', '金额')}</th><th>{t('Status', '状态')}</th><th>{t('Wise transfer', 'Wise 转账')}</th><th>{t('When', '时间')}</th></tr></thead>
-                <tbody>{data.recent.map((p: any) => <tr key={p.id}><td>{p.legal_name}<div className="hc-small hc-mute">{p.email}</div></td><td className="n">{usd(p.amount_cents)}</td><td><StatusBadge status={p.status} /></td><td className="hc-mute">{p.wise_ref || p.note || '—'}</td><td className="hc-small">{dateTime(p.decided_at)}</td></tr>)}</tbody>
+                <tbody>{data.recent.map((p: any) => <tr key={p.id}><td>{p.name || '—'}<div className="hc-small hc-mute">{p.email}</div></td><td className="n">{gbp(p.amount_pence)}</td><td><StatusBadge status={p.status} /></td><td className="hc-mute">{p.wise_transfer_id || p.note || '—'}</td><td className="hc-small">{dateTime(p.updated_at)}</td></tr>)}</tbody>
               </Table>
             )}
           </div>

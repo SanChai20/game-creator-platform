@@ -42,7 +42,13 @@ export interface Env {
   STRIPE_SECRET_KEY?: string;
   STRIPE_WEBHOOK_SECRET?: string;
   STRIPE_CONNECT_WEBHOOK_SECRET?: string;   // signing secret of the endpoint for creators' connected accounts (their direct sales, snapshot)
-  STRIPE_ACCOUNTS_WEBHOOK_SECRET?: string;  // signing secret of the event destination for creators' Accounts v2 events (thin)
+  STRIPE_ACCOUNTS_WEBHOOK_SECRET?: string;
+  // Creator withdrawals through Wise (src/wise.ts): the API base (live, sandbox, or "mock"), a token for Horylo's business
+  // profile, its profile id, and Wise's public key (PEM) for webhook signatures. Unset: withdrawals are unavailable.
+  WISE_API_BASE?: string;
+  WISE_API_TOKEN?: string;
+  WISE_PROFILE_ID?: string;
+  WISE_WEBHOOK_PUBLIC_KEY?: string;  // signing secret of the event destination for creators' Accounts v2 events (thin)
   TEST_MAIL_TOKEN?: string;         // secret, optional: lets the live test scripts read their own sign-up links and codes for @example.com addresses (src/mail.ts testMailbox)
   DEV_MAIL?: string;                // "1" only in wrangler dev: emails are kept in memory for the tests (GET /api/dev/mail) instead of sent
   PUBLIC_ORIGIN?: string;           // set to pin the public origin (custom domain); otherwise taken from the request

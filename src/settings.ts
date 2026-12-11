@@ -1,5 +1,6 @@
 import { bad, type Env } from './env';
 import { now } from './util';
+import { COMMISSION_NOTICE_DAYS, commissionChangeAt } from './money';
 
 // Every product parameter the admin can change. `public` ones are sent to the web app.
 export const SETTING_DEFS = {
@@ -9,6 +10,10 @@ export const SETTING_DEFS = {
   signups_open: { v: true, type: 'bool', group: 'Access', label: 'Allow new sign-ups', public: true },
   require_login_to_play: { v: true, type: 'bool', group: 'Access', label: 'Require login to play', public: true },
   admin_strong_auth: { v: true, type: 'bool', group: 'Access', label: 'Admins need two-factor sign-in or a passkey to make changes', public: false },
+
+  // Money (payments v7.3, src/money.ts): every amount below is GBP pence, entered in pounds. GBP is the only business
+  // currency; checkout stays closed until an admin has confirmed the GBP prices (a USD number never becomes pence).
+  gbp_prices_confirmed: { v: false, type: 'bool', group: 'Money', label: 'GBP prices are confirmed: licenses, games, gifts and build skills can be bought (prices, sale and price limits below are in pounds)', public: true },
 
   // Creator licenses (src/license.ts): both one-time payments. 0 makes that license free: it is granted at once.
   license_term_cents: { v: 1000, type: 'cents', group: 'Creator license', label: 'Price of the time-limited creator license (one-time payment, not a subscription)', public: true },
@@ -21,10 +26,10 @@ export const SETTING_DEFS = {
   assistant_enabled: { v: true, type: 'bool', group: 'Creator license', label: 'Show the creator assistant on the Creator site to accounts with a valid creator license', public: true },
   assistant_daily_messages: { v: 80, type: 'int', group: 'Creator license', label: 'Messages each account can send the creator assistant per day (0: no limit)', public: false },
 
-  // Paid games are sold by their creators, on their own Stripe account (docs/stripe.md): the platform takes its cut as an
-  // application fee, and Stripe takes its processing fee from the creator. Nothing here holds or pays out creator money.
-  platform_fee_percent: { v: 10, type: 'number', group: 'Paid games', label: 'Platform cut of each game sale (percent)', public: true },
-  platform_fee_open_percent: { v: 5, type: 'number', group: 'Paid games', label: 'Platform cut of each sale of a game that shares its build skill for free (percent; a game whose skill is sold pays the standard cut)', public: true },
+  // Horylo LLC sells every game (payments v7.3, docs/payments-gbp.md). One commission comes off the discounted, pre-tax GBP
+  // sale and covers the Stripe and Wise fees Horylo pays; the rate is locked on each order when it is placed.
+  platform_fee_percent: { v: 15, type: 'number', group: 'Paid games', label: 'Platform commission on each game and gift sale (percent of the discounted price before tax; it covers Stripe and Wise fees, nothing else is deducted from the creator)', public: true },
+  platform_fee_open_percent: { v: 8, type: 'number', group: 'Paid games', label: 'Platform commission on each game and gift sale while the game shares its build skill for free (Open Implementation, percent)', public: true },
   game_price_min_cents: { v: 199, type: 'cents', group: 'Paid games', label: 'Lowest price a paid game can have', public: true },
   game_price_max_cents: { v: 9999, type: 'cents', group: 'Paid games', label: 'Highest price a paid game can have', public: true },
   paid_games_enabled: { v: true, type: 'bool', group: 'Paid games', label: 'Allow creators to sell games', public: true },
@@ -47,6 +52,16 @@ export const SETTING_DEFS = {
   // Creator payouts (/legal/creators, /legal/payouts): the legal pages read these, so changing them changes the terms
   payout_min_cents: { v: 10000, type: 'cents', group: 'Paid games', label: 'Lowest amount of available earnings a creator can ask to be paid out (shown in the creator agreement and payout policy)', public: true },
   earnings_hold_days: { v: 14, type: 'int', group: 'Paid games', label: "Days after a sale before a creator's earnings from it become available for payout (shown in the creator agreement and payout policy)", public: true },
+  // Automatic withdrawals through Wise (src/payouts.ts). Off until the live route has been verified end to end.
+  payouts_enabled: { v: false, type: 'bool', group: 'Payouts', label: 'Creators can withdraw available earnings; authorised withdrawals are sent through Wise automatically', public: true },
+  payout_fee_cap_percent: { v: 5, type: 'number', group: 'Payouts', label: 'Highest Wise fee, as a percent of the withdrawal, a route may cost before the withdrawal waits (the fee is always paid by HearthCade)' },
+  // Cash Horylo always keeps in its Wise GBP balance (payments v7.3 §7). A fresh deployment funds nothing until the owner
+  // has approved a floor and payout_reserve_floor_set says so.
+  payout_reserve_floor_cents: { v: 0, type: 'cents', group: 'Payouts', label: 'GBP operating reserve kept in the Wise balance: withdrawals are funded only from cash above it' },
+  payout_reserve_floor_set: { v: false, type: 'bool', group: 'Payouts', label: 'The owner has approved the GBP reserve floor above (until then no withdrawal is funded)' },
+  payout_account_hold_hours: { v: 48, type: 'int', group: 'Payouts', label: 'Hours a changed payout account waits before a withdrawal can use it' },
+  payout_action_days: { v: 7, type: 'int', group: 'Payouts', label: 'Days a creator has to complete a security or account step before an unfunded withdrawal is cancelled and its amount returned' },
+  payout_alipay_enabled: { v: false, type: 'bool', group: 'Payouts', label: 'Offer Alipay (mainland China, GBP to CNY) as a payout method; only after Wise has confirmed the purpose and recipient type', public: true },
 
   play_min_seconds: { v: 30, type: 'int', group: 'Play counting', label: 'Seconds before a session counts as a play', public: true },
   play_clock_do: { v: false, type: 'bool', group: 'Play counting', label: 'Run the play clock in Durable Objects (needed for tens of thousands of players online; numbers can lag up to a minute)' },
@@ -116,7 +131,13 @@ export const SETTING_DEFS = {
   report_hide_max: { v: 25, type: 'int', group: 'Store quality', label: 'Reports that always hide a game, however many players it has', public: true },
 
   // The Creator Store (src/skills.ts): each game's build skill, free or sold. Skill sales are counted apart from game sales.
-  skill_fee_percent: { v: 5, type: 'number', group: 'Creator Store', label: 'Platform commission on each build skill sale (percent; separate from the game\'s own cut)', public: true },
+  skill_fee_percent: { v: 15, type: 'number', group: 'Creator Store', label: 'Platform commission on each paid build skill sale (percent of the price before tax)', public: true },
+  // A commission change is scheduled, never sudden (payments v7.3 §5): the new rates apply to orders placed from a date at
+  // least 30 days after it is set, creators are told by email and in the console, and orders keep the rate they were placed at.
+  commission_change_on: { v: '', type: 'text', group: 'Commission change', label: 'Date (YYYY-MM-DD, UTC) from which new orders use the new commission rates below; at least 30 days ahead; empty: no change scheduled', public: true },
+  platform_fee_percent_next: { v: 15, type: 'number', group: 'Commission change', label: 'New platform commission on game and gift sales from that date (percent)', public: true },
+  platform_fee_open_percent_next: { v: 8, type: 'number', group: 'Commission change', label: 'New Open Implementation commission from that date (percent)', public: true },
+  skill_fee_percent_next: { v: 15, type: 'number', group: 'Commission change', label: 'New commission on paid build skill sales from that date (percent)', public: true },
   paid_skills_enabled: { v: true, type: 'bool', group: 'Creator Store', label: 'Allow creators to sell their game\'s build skill', public: true },
   skill_price_min_cents: { v: 199, type: 'cents', group: 'Creator Store', label: 'Lowest price a paid build skill can have', public: true },
   skill_price_max_cents: { v: 9999, type: 'cents', group: 'Creator Store', label: 'Highest price a paid build skill can have', public: true },
@@ -183,9 +204,45 @@ export async function putSettings(env: Env, patch: Record<string, unknown>): Pro
     else val = String(v ?? '').slice(0, 300);
     stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at').bind(k, JSON.stringify(val), now()));
   }
+  await checkCommissionChange(env, patch);
   if (stmts.length) await env.DB.batch(stmts);
   cache = null;
   return getSettings(env, true);
+}
+
+const RATE_KEYS = ['platform_fee_percent', 'platform_fee_open_percent', 'skill_fee_percent'];
+const NEXT_KEYS = ['commission_change_on', 'platform_fee_percent_next', 'platform_fee_open_percent_next', 'skill_fee_percent_next'];
+
+/** Commission changes follow notice (payments v7.3 §5): once anything has been sold in GBP the current rates are not
+ *  edited directly; a change is scheduled at least COMMISSION_NOTICE_DAYS ahead, and a scheduled change inside its notice
+ *  period cannot be altered once announced (only cancelled, by clearing the date, which keeps the current rates). */
+async function checkCommissionChange(env: Env, patch: Record<string, unknown>): Promise<void> {
+  const touched = Object.keys(patch);
+  if (!touched.some((k) => RATE_KEYS.includes(k) || NEXT_KEYS.includes(k))) return;
+  const cur = await getSettings(env, true);
+  const sold = !!(await env.DB.prepare("SELECT 1 FROM orders WHERE status != 'open' AND status != 'expired' AND commission_bps < 10000 LIMIT 1").first().catch(() => null));
+  if (sold && touched.some((k) => RATE_KEYS.includes(k) && Number(patch[k]) !== Number(cur[k as SettingKey])))
+    throw bad('Commission rates change with notice: set the new rates and the date they apply from (at least 30 days ahead) under Commission change.');
+  const date = String((patch.commission_change_on ?? cur.commission_change_on) || '').trim();
+  if (!date) return;
+  const at = commissionChangeAt({ commission_change_on: date });
+  if (at == null) throw bad('Enter the date the new commission applies from as YYYY-MM-DD.');
+  const existing = commissionChangeAt(cur), notice = COMMISSION_NOTICE_DAYS * 86400000;
+  // an announced change (creators were mailed when its date was set) keeps its terms; cancel it to schedule another
+  if (existing != null && touched.some((k) => NEXT_KEYS.includes(k) && k !== 'commission_change_on' && Number(patch[k]) !== Number(cur[k as SettingKey])))
+    throw bad('This commission change has already been announced. Clear the date to cancel it, then schedule a new one.');
+  if (patch.commission_change_on !== undefined && date !== cur.commission_change_on && at - now() < notice)
+    throw bad(`A commission change needs at least ${COMMISSION_NOTICE_DAYS} days' notice: choose a date from ${new Date(now() + notice + 86400000).toISOString().slice(0, 10)}.`);
+}
+
+/** Once a scheduled change has taken effect, its rates become the current ones (the scheduled job). */
+export async function applyCommissionChange(env: Env): Promise<boolean> {
+  const s = await getSettings(env, true), at = commissionChangeAt(s);
+  if (at == null || at > now()) return false;
+  const t = now(), put = (k: string, v: unknown) => env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at').bind(k, JSON.stringify(v), t);
+  await env.DB.batch([put('platform_fee_percent', s.platform_fee_percent_next), put('platform_fee_open_percent', s.platform_fee_open_percent_next), put('skill_fee_percent', s.skill_fee_percent_next), put('commission_change_on', '')]);
+  cache = null;
+  return true;
 }
 
 /** Internal key/value state that is not a product setting (cached workers.dev subdomain, …). */

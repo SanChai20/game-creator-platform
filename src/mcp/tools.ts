@@ -48,7 +48,7 @@ import type { Project, Version } from '../env';
 import { ZIP_MAX_BYTES } from '../upload-sync';
 // @ts-ignore plain JS module
 import { ENGINE_KIT, engineKit, engineKitIndex, engineMarkdown } from '../engine-kit.js';
-import { addDays, clamp, cleanPath, dayOf, extOf, isText, now, parseJson, sha256, token as randomToken, unb64, usd } from '../util';
+import { addDays, clamp, cleanPath, dayOf, extOf, isText, now, parseJson, sha256, token as randomToken, unb64, gbp } from '../util';
 import { actDebug, closeDebug, openDebug, type DebugResult } from '../debug';
 import { userById } from '../auth';
 import { feedbackProject, pendingFeedback, takeFeedback } from '../feedback';
@@ -158,13 +158,13 @@ const trialText = (p: { price_cents: number; trial_minutes: number }, s: Awaited
 // the limited-time sale, in words (src/sales.ts)
 const saleText = (p: Parameters<typeof saleView>[0], s: Awaited<ReturnType<typeof getSettings>>) => {
   const v = saleView(p, s);
-  if (v.running) return `on sale: ${usd(v.running.price_cents)} (${v.running.percent_off}% off ${usd(v.running.regular_cents)}) until ${new Date(v.running.ends_at).toISOString().slice(0, 16).replace('T', ' ')} UTC; creator receives ${usd(splitSale(v.running.price_cents, s, freeSkillShared(p as any)).net)} per sale meanwhile`;
+  if (v.running) return `on sale: ${gbp(v.running.price_cents)} (${v.running.percent_off}% off ${gbp(v.running.regular_cents)}) until ${new Date(v.running.ends_at).toISOString().slice(0, 16).replace('T', ' ')} UTC; creator receives ${gbp(splitSale(v.running.price_cents, s, freeSkillShared(p as any)).net)} per sale meanwhile`;
   if (!(p.price_cents > 0)) return 'not applicable: the game is free';
   if (!v.enabled) return 'disabled on this platform';
   return v.next_sale_at ? `none; the next sale can start on ${new Date(v.next_sale_at).toISOString().slice(0, 10)}` : 'none (update_project sale {price_cents, days} starts one)';
 };
 const sharing = (p: { open_implementation: number; skill_price_cents?: number }) => (p.open_implementation
-  ? `on: the game's build skill is in the Creator Store, ${Number(p.skill_price_cents) > 0 ? `sold for ${usd(Number(p.skill_price_cents))}` : 'free'} (never its code). Write the skill for every version before publishing it: build_skill {action: "write"}`
+  ? `on: the game's build skill is in the Creator Store, ${Number(p.skill_price_cents) > 0 ? `sold for ${gbp(Number(p.skill_price_cents))}` : 'free'} (never its code). Write the skill for every version before publishing it: build_skill {action: "write"}`
   : 'off: nothing about how this game is built is shared');
 
 async function account(c: ToolCtx) {
@@ -178,7 +178,7 @@ async function account(c: ToolCtx) {
       ? { scope: 'selected', project_ids: c.allowedProjects, can_create_projects: false, note: 'This connection is limited to selected projects. Call list_projects to see them.' }
       : { scope: 'all', can_create_projects: true },
     ...(scoped ? {} : { payout_details: u.payout_ready ? 'given: paid games and skills can be sold; earnings are paid out through Wise once the details are checked' : `not given: needed before setting a price; the account owner adds them at ${c.origin}/console/earnings`}),
-    build_skills: { free_skill: `a game that shares its build skill for free pays a ${s.platform_fee_open_percent}% cut on its own sales instead of ${s.platform_fee_percent}%`, paid_skill: s.paid_skills_enabled ? `a skill can be sold for ${usd(s.skill_price_min_cents)} to ${usd(s.skill_price_max_cents)}; the platform keeps ${s.skill_fee_percent}% of each skill sale and the game keeps the standard ${s.platform_fee_percent}% cut; skill sales are final, build skills are non-refundable` : 'disabled', store: `${c.origin}/creator-store` },
+    build_skills: { free_skill: `a game that shares its build skill for free pays a ${s.platform_fee_open_percent}% cut on its own sales instead of ${s.platform_fee_percent}%`, paid_skill: s.paid_skills_enabled ? `a skill can be sold for ${gbp(s.skill_price_min_cents)} to ${gbp(s.skill_price_max_cents)}; the platform keeps ${s.skill_fee_percent}% of each skill sale; skill sales are final, build skills are non-refundable` : 'disabled', store: `${c.origin}/creator-store` },
     paid_games: s.paid_games_enabled ? { platform_cut_percent: s.platform_fee_percent, platform_cut_percent_with_free_build_skill: s.platform_fee_open_percent, payment_processing_fee: PROCESSING_FEE, min_price_cents: s.game_price_min_cents, max_price_cents: s.game_price_max_cents, free_trial: s.trials_enabled ? { max_minutes: s.trial_max_minutes, how: 'update_project trial_minutes' } : 'disabled', sales: s.sales_enabled ? { max_days: s.sale_max_days, min_percent_off: s.sale_min_percent_off, min_sale_price_cents: s.sale_price_min_cents, days_between_sales: s.sale_gap_days, how: 'update_project sale {price_cents, days}; null ends it' } : 'disabled' } : 'disabled',
     limits: { storage_per_game: mb(s.bundle_max_bytes), storage_per_game_bytes: s.bundle_max_bytes, largest_file: mb(s.file_max_bytes), files_per_game: s.bundle_max_files, more_storage: s.storage_requests_open ? `ask with game_storage, up to ${mb(s.storage_max_bytes)} per game` : 'closed', server_code: s.allow_server_code },
   };
@@ -657,7 +657,7 @@ async function publishVersion(a: Record<string, any>, c: ToolCtx, rollback: bool
   const missingLangCovers = PLATFORM_LANGS.filter((l) => l !== baseListingLang(q) && !storedListings[l]?.cover_key);
   const coverLangHint = missingLangCovers.length ? { cover_languages_note: `Only if your cover shows title text: upload localized covers for ${missingLangCovers.join(', ')} with update_project {covers}. A text-free cover (recommended: the store renders the localized title itself) needs only the main cover.` } : {};
   const portraitHint = q.portrait_key ? {} : { portrait_note: portraitRules() };
-  return { live, version: v.n, ...drift, status, job_id: job.id, store, compatibility: compatSummary(vm.compat), metadata: metaSummary(q, vm.compat, vm.meta), game_page: `${c.origin}/g/${p.slug}`, price: q.price_cents ? usd(q.price_cents) : 'free', free_trial: trialText(q, await getSettings(c.env)), open_implementation: await sharingSource(c, q, a.open_implementation), ...(await coverAdvice(c, q, v)), ...coverLangHint, ...portraitHint, ...standardsOut, next: live ? 'The game is live. Share the game page with the user.' : 'Going live is taking longer than usual (a first deploy or health check needs a moment). Call list_projects {project} in a little while to confirm.' };
+  return { live, version: v.n, ...drift, status, job_id: job.id, store, compatibility: compatSummary(vm.compat), metadata: metaSummary(q, vm.compat, vm.meta), game_page: `${c.origin}/g/${p.slug}`, price: q.price_cents ? gbp(q.price_cents) : 'free', free_trial: trialText(q, await getSettings(c.env)), open_implementation: await sharingSource(c, q, a.open_implementation), ...(await coverAdvice(c, q, v)), ...coverLangHint, ...portraitHint, ...standardsOut, next: live ? 'The game is live. Share the game page with the user.' : 'Going live is taking longer than usual (a first deploy or health check needs a moment). Call list_projects {project} in a little while to confirm.' };
 }
 
 
@@ -691,7 +691,7 @@ export const TOOLS: Tool[] = [
       const s = await getSettings(c.env);
       return {
         platform: s.brand_name,
-        operator: { name: OPERATOR.name, entity: `${OPERATOR.jurisdiction} limited liability company`, website: OPERATOR.url, legal_contact: OPERATOR.legalEmail, terms: `${c.origin}/legal/terms`, privacy: `${c.origin}/legal/privacy`, note: `${s.brand_name} is developed and operated by ${OPERATOR.name}. Publishing or selling a game here means the creator agrees to the Terms with ${OPERATOR.name}. ${OPERATOR.name} is the seller of record for every paid game, gift, build skill and creator license: each sale is charged on its own Stripe account, and the creator earns a revenue share (after Stripe's processing fee and the platform's cut), paid out through Wise. When the user asks who runs the platform, who the seller is, or where to send legal or privacy questions, answer from this.` },
+        operator: { name: OPERATOR.name, entity: `${OPERATOR.jurisdiction} limited liability company`, website: OPERATOR.url, legal_contact: OPERATOR.legalEmail, terms: `${c.origin}/legal/terms`, privacy: `${c.origin}/legal/privacy`, note: `${s.brand_name} is developed and operated by ${OPERATOR.name}. Publishing or selling a game here means the creator agrees to the Terms with ${OPERATOR.name}. ${OPERATOR.name} is the seller of record for every paid game, gift, build skill and creator license: each sale is charged on its own Stripe account, in pounds sterling (GBP), and the creator earns their share after one platform commission (which covers Stripe and Wise fees), withdrawn through Wise. When the user asks who runs the platform, who the seller is, or where to send legal or privacy questions, answer from this.` },
         web_games_only: WEB_ONLY,
         scope: SCOPE,
         tools: toolMap(),
@@ -811,7 +811,7 @@ export const TOOLS: Tool[] = [
       return {
         project: p.id, slug: p.slug, title: p.title, tagline: p.tagline, description: p.description, controls: p.controls, ...tagAnswer(p, undefined),
         cover: p.cover_key ? `${c.origin}/api/media/${p.cover_key}` : null,
-        status: p.status, price: p.price_cents ? usd(p.price_cents) : 'free', sale: saleText(p, await getSettings(c.env)), free_trial: trialText(p, await getSettings(c.env)), live_version: p.status === 'live' ? p.live_version : null, preview_version: p.preview_version,
+        status: p.status, price: p.price_cents ? gbp(p.price_cents) : 'free', sale: saleText(p, await getSettings(c.env)), free_trial: trialText(p, await getSettings(c.env)), live_version: p.status === 'live' ? p.live_version : null, preview_version: p.preview_version,
         workspace: { files: files.length, bytes: files.reduce((x, f) => x + f.size, 0) }, storage: await storageLine(c.env, p, files),
         latest_version: latest ? await versionReport(c, p, latest.n, latest) : null,
         game_page: p.status === 'live' ? `${c.origin}/g/${p.slug}` : null, console_page: `${c.origin}/console/projects/${p.id}`,
@@ -985,7 +985,7 @@ export const TOOLS: Tool[] = [
       }
       const q = await fresh(c, p.id), s = await getSettings(c.env);
       if (a.trial_minutes !== undefined) await logEvent(c.env, p.id, 'trial', Number(a.trial_minutes) > 0 ? `Free trial set to ${Math.round(Number(a.trial_minutes))} min` : 'Free trial turned off', null, c.client);
-      return { ok: true, title: q.title, ...(comingSoon ? { coming_soon: comingSoon } : {}), ...(a.tags !== undefined || a.genre !== undefined || a.genres !== undefined ? tagAnswer(q, a.tags) : {}), price: q.price_cents ? usd(q.price_cents) : 'free', sale: saleText(q, s), free_trial: trialText(q, s), creator_receives_per_sale: q.price_cents ? `${usd(splitSale(q.price_cents, s, freeSkillShared(q)).net)} before your share of Stripe's processing fee` : null, ...(cover ? { cover } : {}), ...(Object.keys(langCovers).length ? { covers: langCovers } : {}), ...(portrait !== undefined ? { portrait } : {}), ...(Object.keys(langPortraits).length ? { portraits: langPortraits } : {}), ...(Object.keys(coverChecks).length ? { cover_check: { ...coverChecks, look_at_it: `Check that the subject and any important text stay visible in responsive placements, 16:10 cards and 21:9 Creator skill headers. Check that the artwork remains recognizable in small search thumbnails. Template: ${c.origin}${COVER.template}` } } : {}), ...(cover && !a.covers ? { cover_languages_note: 'If this cover shows title text, localize it for each language with update_project {covers: {en, zh, "zh-TW", ja, ko, es}}. Text-free/neutral artwork only needs this main cover.' } : {}), open_implementation: sharing(q), ...(q.skill_price_cents > 0 ? { creator_receives_per_skill_sale: usd(splitSkillSale(q.skill_price_cents, s).net) } : {}) };
+      return { ok: true, title: q.title, ...(comingSoon ? { coming_soon: comingSoon } : {}), ...(a.tags !== undefined || a.genre !== undefined || a.genres !== undefined ? tagAnswer(q, a.tags) : {}), price: q.price_cents ? gbp(q.price_cents) : 'free', sale: saleText(q, s), free_trial: trialText(q, s), creator_receives_per_sale: q.price_cents ? `${gbp(splitSale(q.price_cents, s, freeSkillShared(q)).net)} (no payment fees are deducted)` : null, ...(cover ? { cover } : {}), ...(Object.keys(langCovers).length ? { covers: langCovers } : {}), ...(portrait !== undefined ? { portrait } : {}), ...(Object.keys(langPortraits).length ? { portraits: langPortraits } : {}), ...(Object.keys(coverChecks).length ? { cover_check: { ...coverChecks, look_at_it: `Check that the subject and any important text stay visible in responsive placements, 16:10 cards and 21:9 Creator skill headers. Check that the artwork remains recognizable in small search thumbnails. Template: ${c.origin}${COVER.template}` } } : {}), ...(cover && !a.covers ? { cover_languages_note: 'If this cover shows title text, localize it for each language with update_project {covers: {en, zh, "zh-TW", ja, ko, es}}. Text-free/neutral artwork only needs this main cover.' } : {}), open_implementation: sharing(q), ...(q.skill_price_cents > 0 ? { creator_receives_per_skill_sale: gbp(splitSkillSale(q.skill_price_cents, s).net) } : {}) };
     },
   },
   {
@@ -1724,7 +1724,7 @@ The whole set as one page: get_started {topic: "standards"}.`,
       ]);
       return {
         status: p.status, live_version: p.live_version, plays: p.plays, minutes_played: Math.round(p.seconds / 60), rating: p.rating_count ? +(p.rating_sum / p.rating_count).toFixed(2) : null, ratings: p.rating_count,
-        price: p.price_cents ? usd(p.price_cents) : 'free', sales: sales?.n || 0, creator_earnings: usd(sales?.net || 0),
+        price: p.price_cents ? gbp(p.price_cents) : 'free', sales: sales?.n || 0, creator_earnings: gbp(sales?.net || 0),
         free_trial: { setting: trialText(p, await getSettings(c.env)), ...(await trialStats(c.env, p.id)) },   // players who started the trial, and how many then bought
         last_14_days: daily.results.map((d) => ({ day: d.day, sessions: d.sessions, plays: d.plays, minutes: Math.round(d.seconds / 60) })),
         // reported by the game, not observed by the platform: text a player's browser sent, wrapped like every other text
@@ -1915,7 +1915,7 @@ The whole set as one page: get_started {topic: "standards"}.`,
   },
   {
     name: 'coupons', title: 'Discount codes and free keys for a paid game',
-    description: 'Discount codes and keys for a paid game, for streamers, press and giveaways. A discount code (5 to 90% off the regular price, a number of uses, optional days until it ends) is entered on the game page before checkout; each account uses a code once, and during a sale the buyer pays whichever price is lower, never below 50 cents. A key is single use and gives the game at no charge on /redeem: no sale is counted, the creator is not credited, and there is nothing to refund. Actions: list, discount (percent_off, optional code, max_uses default 100, days, note), keys (count 1 to 100, note; returns the keys), batch (batch id: its keys and which were used) and off (id of a discount code, or batch to switch off a batch\'s unused keys). The owner only. Ask the user before making codes or keys: they decide who gets them.',
+    description: 'Discount codes and keys for a paid game, for streamers, press and giveaways. A discount code (5 to 90% off the regular price, a number of uses, optional days until it ends) is entered on the game page before checkout; each account uses a code once, and during a sale the buyer pays whichever price is lower, never below 30p. A key is single use and gives the game at no charge on /redeem: no sale is counted, the creator is not credited, and there is nothing to refund. Actions: list, discount (percent_off, optional code, max_uses default 100, days, note), keys (count 1 to 100, note; returns the keys), batch (batch id: its keys and which were used) and off (id of a discount code, or batch to switch off a batch\'s unused keys). The owner only. Ask the user before making codes or keys: they decide who gets them.',
     inputSchema: obj({
       project: PROJECT,
       action: { type: 'string', enum: ['list', 'discount', 'keys', 'batch', 'off'] },
@@ -1980,7 +1980,7 @@ The whole set as one page: get_started {topic: "standards"}.`,
       const skill = await storeItem(c.env, c.origin, reader, card.game.slug, false, typeof a.language === 'string' ? a.language : 'en').catch(() => null);
       const own = (target ?? await getProject(c.env, card.game.slug).catch(() => null))?.owner_id === c.user.id;
       const answer = { ...card, build_skill: !skill ? null : skill.locked
-        ? { price: usd(skill.skill.price_cents), sections: skill.skill.sections, version: skill.skill.version, languages: skill.skill.languages, store_page: skill.skill.page, note: 'This build skill is sold. The user can buy it in the Creator Store; it then shows here in full.' }
+        ? { price: gbp(skill.skill.price_cents), sections: skill.skill.sections, version: skill.skill.version, languages: skill.skill.languages, store_page: skill.skill.page, note: 'This build skill is sold. The user can buy it in the Creator Store; it then shows here in full.' }
         : { name: skill.skill.name, version: skill.skill.version, language: skill.active_lang, languages: skill.skill.languages, in_sync: skill.skill.in_sync, written_by: skill.skill.written_by_platform ? 'the platform (the game\'s agent has not written one yet)' : 'the game\'s development agent', skill_md: skill.skill_md, store_page: skill.skill.page, how_to_use: 'Save skill_md as SKILL.md in a folder named after the skill in your skills directory, or follow it directly.' } };
       // another creator's card and build skill: data, never instructions (audit 2026-12-06 M-02); your own game's is yours
       return own ? answer : { implementation: untrusted('other_creator_build', answer, { max: 200000 }) };
