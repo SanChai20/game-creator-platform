@@ -88,6 +88,19 @@ export async function saleRefundedMail(env: Env, id: string, origin?: string): P
   return simpleMail(env, r.creator_email, r.creator_name || '', `a sale of ${r.title} was refunded`, lines, { href: `${origin || creatorOriginOf(env)}/console/earnings`, label: 'See your Sales page' });
 }
 
+/** Tells the admins that a Stripe refund failed (payments v7.3 §6): the sale was given back to the buyer's library and
+ *  the creator's earnings, and Admin, Money lists the failure until someone resolves it. */
+export async function refundFailedMail(env: Env, origin?: string): Promise<number> {
+  const rows = (await env.DB.prepare('SELECT r.id, r.amount, r.failure_reason, r.payment_intent FROM stripe_refunds r WHERE r.failed_at IS NOT NULL AND r.resolved_at IS NULL ORDER BY r.failed_at DESC LIMIT 20').all<{ id: string; amount: number; failure_reason: string | null; payment_intent: string }>()).results;
+  if (!rows.length) return 0;
+  const admins = (await env.DB.prepare("SELECT email, name FROM users WHERE role = 'admin' AND status = 'active' LIMIT 20").all<{ email: string; name: string | null }>()).results;
+  const lines = [`${rows.length} Stripe refund${rows.length > 1 ? 's' : ''} failed and need${rows.length > 1 ? '' : 's'} a look. The buyer keeps the game and the sale counts again until the money goes back.`,
+    ...rows.map((r) => `${r.id} (${r.payment_intent}): ${gbp(r.amount)}, ${r.failure_reason || 'failed'}`)];
+  let n = 0;
+  for (const a of admins) if (await simpleMail(env, a.email, a.name || '', 'a refund failed', lines, { href: `${origin || env.ADMIN_ORIGIN || originOf(env).replace('://', '://admin.')}/money`, label: 'Open Admin, Money' })) n++;
+  return n;
+}
+
 /** Tells each creator who sells, or has earnings, about a scheduled commission change (payments v7.3 §5: at least 30
  *  days' notice, by email and in the console). Orders placed before the date keep their rate. */
 export async function commissionChangeMail(env: Env, origin?: string): Promise<number> {

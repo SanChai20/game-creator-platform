@@ -226,7 +226,7 @@ export async function authorizePayout(env: Env, userId: string, payoutId: string
   const ctid = p.customer_transaction_id || crypto.randomUUID();
   const [upd] = await env.DB.batch([
     env.DB.prepare("UPDATE payouts SET status = 'authorized', authorized_at = ?1, min_receipt = ?2, customer_transaction_id = ?3, updated_at = ?1 WHERE id = ?4 AND status IN ('quoted', 'reauth')").bind(t, p.target_estimate, ctid, p.id),
-    env.DB.prepare("INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency) SELECT ?1, 'payout', ?2, ?3, 'Withdrawal through Wise', ?4, ?4, ?5 WHERE EXISTS (SELECT 1 FROM payouts WHERE id = ?3 AND status = 'authorized' AND authorized_at = ?4)")
+    env.DB.prepare("INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) SELECT ?1, 'payout', ?2, ?3, 'Withdrawal through Wise', ?4, ?4, ?5, 'payout:' || ?3 WHERE EXISTS (SELECT 1 FROM payouts WHERE id = ?3 AND status = 'authorized' AND authorized_at = ?4)")
       .bind(userId, -p.amount_pence, p.id, t, CURRENCY),
     ...journal(env, p.id, 'payout_reserve', [['creator_payable', p.amount_pence], ['payout_payable', -p.net_pence], ['withholding', -p.withholding_pence]], { guard: { sql: 'EXISTS (SELECT 1 FROM payouts WHERE id = ? AND authorized_at = ?)', args: [p.id, t] }, at: t }),
   ]);
@@ -241,15 +241,16 @@ export async function cancelPayout(env: Env, userId: string, payoutId: string): 
   await restore(env, p, 'canceled', 'Cancelled by the creator');
 }
 
-/** Gives a withdrawal's reserved amount back once (cancelled, returned, failed, or conclusively unfunded). */
+/** Gives a withdrawal's reserved amount back once (cancelled, returned, failed, or conclusively unfunded). A transfer
+ *  Wise reports returned after it was sent, or after the creator confirmed it arrived, is returned the same way. */
 async function restore(env: Env, p: PayoutRow, status: 'canceled' | 'returned' | 'failed', note: string): Promise<boolean> {
   const t = now(), funded = !!p.funded_at;
   const guard = { sql: 'EXISTS (SELECT 1 FROM payouts WHERE id = ? AND closed_at = ?)', args: [p.id, t] };
-  const reserved = !!(await env.DB.prepare("SELECT 1 FROM creator_ledger WHERE ref = ? AND kind = 'payout'").bind(p.id).first());
+  const reserved = !!(await env.DB.prepare("SELECT 1 FROM creator_ledger WHERE event_key = 'payout:' || ?").bind(p.id).first());
   const [upd] = await env.DB.batch([
-    env.DB.prepare(`UPDATE payouts SET status = ?1, note = ?2, closed_at = ?3, updated_at = ?3 WHERE id = ?4 AND status NOT IN ('returned', 'failed', 'canceled', 'delivered')`).bind(status, note, t, p.id),
-    env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency) SELECT ?1, 'payout_returned', -amount_cents, ?2, ?3, ?4, ?4, currency FROM creator_ledger WHERE ref = ?2 AND kind = 'payout' AND ${guard.sql.replace('?', '?5').replace('?', '?4')}`)
-      .bind(p.user_id, p.id, `${note}: amount returned`, t, p.id),
+    env.DB.prepare(`UPDATE payouts SET status = ?1, note = ?2, closed_at = ?3, updated_at = ?3 WHERE id = ?4 AND status NOT IN ('returned', 'failed', 'canceled')`).bind(status, note, t, p.id),
+    env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) SELECT ?1, 'payout_returned', -amount_cents, ?2, ?3, ?4, ?4, currency, 'payout_returned:' || ?2 FROM creator_ledger WHERE event_key = 'payout:' || ?2 AND EXISTS (SELECT 1 FROM payouts WHERE id = ?2 AND closed_at = ?4)`)
+      .bind(p.user_id, p.id, `${note}: amount returned`, t),
     ...(reserved ? journal(env, p.id, 'payout_returned', funded
       ? [['wise_cash', p.net_pence], ['withholding', p.withholding_pence], ['creator_payable', -p.amount_pence]]
       : [['payout_payable', p.net_pence], ['withholding', p.withholding_pence], ['creator_payable', -p.amount_pence]], { guard, at: t }) : []),
@@ -411,6 +412,25 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: Pick<Settings, 'p
   if (WISE_FINAL_RETURNED.has(tr.status)) { await restore(env, { ...p, funded_at: p.funded_at || now() }, 'returned', 'Returned by the receiving bank'); return 'returned'; }
   if (tr.status === WISE_CANCELLED) { await restore(env, p, p.funded_at ? 'returned' : 'failed', 'Transfer cancelled'); return 'canceled'; }
   return 'processing';
+}
+
+/**
+ * An admin correction to a creator's earnings (a returned payment Wise could not report, a goodwill credit, a
+ * correction): one ledger row and one balanced journal entry, both keyed on the correction, with the admin and the
+ * reason kept on it. A credit is available at once; a debit can take the balance below zero, as an offset.
+ */
+export async function adjustEarnings(env: Env, adminId: string, userId: string, amountPence: number, note: string, key: string = crypto.randomUUID()): Promise<boolean> {
+  const amount = Math.round(amountPence), why = String(note || '').trim().slice(0, 300);
+  if (!Number.isFinite(amount) || amount === 0 || Math.abs(amount) > 10_000_000) throw new AppError(400, 'Enter a non-zero amount in pounds.', 'amount');
+  if (!why) throw new AppError(400, 'Add a note saying why.', 'note_required');
+  if (!(await env.DB.prepare('SELECT 1 FROM users WHERE id = ?').bind(userId).first())) throw new AppError(404, 'No such creator.', 'not_found');
+  const t = now(), ref = 'adj_' + String(key).replace(/[^\w-]/g, '').slice(0, 40);
+  const [ins] = await env.DB.batch([
+    env.DB.prepare("INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES (?1, 'adjustment', ?2, ?3, ?4, ?5, ?5, ?6, 'adjustment:' || ?3)")
+      .bind(userId, amount, ref, `${why} (admin ${adminId})`.slice(0, 400), t, CURRENCY),
+    ...journal(env, ref, 'adjustment', [['creator_payable', -amount], ['platform_adjustment', amount]], { evidence: `admin ${adminId}: ${why}`.slice(0, 400), at: t }),
+  ]);
+  return !!ins.meta.changes;
 }
 
 /** The creator (or an admin with the bank's confirmation) confirms the money arrived. */

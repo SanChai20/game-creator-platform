@@ -29,7 +29,8 @@ import { acpControl, revokeAccountAccess } from '../acp-control';
 import { RULES, RULESET, gateView, recordGate, releaseGate, unwaive, waive } from '../release-gate';
 import { reportQueuePage, reviewReports, type ReviewAction } from '../store-quality';
 import { pageMeta, parsePage } from '../paging';
-import { adminPayouts, balanceOf, confirmReceipt, releaseSettlementHold, requestPayout, reviewProfile, runPayouts, seedFixtureCreator } from '../payouts';
+import { parsePounds } from '../money';
+import { adjustEarnings, adminPayouts, balanceOf, confirmReceipt, releaseSettlementHold, requestPayout, reviewProfile, runPayouts, seedFixtureCreator } from '../payouts';
 import { CollectionError, moderate as moderateList } from '../collections.js';
 import { adminList as copyrightList, decide as copyrightDecide, receiveNotice, type NoticeAction } from '../copyright';
 
@@ -397,6 +398,14 @@ admin.post('/payouts/final/:user', async (c) => {
   const user = c.req.param('user'), bal = await balanceOf(c.env, user);
   if (bal.available <= 0) throw new AppError(409, 'Nothing is available to settle yet.', 'payout_amount');
   return c.json({ ok: true, quote: await requestPayout(c.env, await getSettings(c.env), user, bal.available, undefined, { final: true }) });
+});
+// A correction to a creator's earnings (for example a payment returned outside Wise's reports): signed pounds and a note,
+// kept with the admin's id. The same key twice counts once.
+admin.post('/payouts/adjust/:user', async (c) => {
+  const me = requireAdmin(c as any), b = await c.req.json<{ amount?: string; note?: string; key?: string }>().catch(() => ({} as { amount?: string; note?: string; key?: string }));
+  const raw = String(b.amount ?? '').trim(), neg = raw.startsWith('-'), pence = parsePounds(neg ? raw.slice(1) : raw);
+  if (pence == null) throw new AppError(400, 'Enter a non-zero amount in pounds.', 'amount');
+  return c.json({ ok: await adjustEarnings(c.env, me.id, c.req.param('user'), neg ? -pence : pence, String(b.note || ''), b.key || undefined) });
 });
 // Sales whose Stripe settlement was not in GBP: listed for investigation, released once reconciled.
 admin.get('/payouts/settlement-holds', async (c) => c.json({ holds: (await c.env.DB.prepare(`SELECT 'game' AS item, id, owner_id, price_cents, currency, settlement_issue, created_at FROM purchases WHERE settlement_issue IS NOT NULL AND settlement_issue NOT LIKE 'resolved:%'

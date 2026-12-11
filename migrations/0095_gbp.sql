@@ -212,3 +212,32 @@ ALTER TABLE purchases ADD COLUMN settlement_issue TEXT;
 ALTER TABLE skill_purchases ADD COLUMN settlement_issue TEXT;
 ALTER TABLE creator_ledger ADD COLUMN evidence_hold INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX payouts_queue ON payouts(requested_at, id) WHERE status IN ('authorized', 'held');
+
+-- Ledger rows are deduplicated by the event that caused them (a sale, a Stripe dispute id, a refunded total, a payout),
+-- not by (ref, kind): a sale can be disputed, won, and disputed again, and each of those moves money once.
+DROP INDEX IF EXISTS creator_ledger_once;
+ALTER TABLE creator_ledger ADD COLUMN event_key TEXT;
+CREATE UNIQUE INDEX creator_ledger_event ON creator_ledger(event_key);
+-- the Stripe dispute open on a sale, so its outcome reverses that dispute's own entries
+ALTER TABLE purchases ADD COLUMN dispute_ref TEXT;
+ALTER TABLE skill_purchases ADD COLUMN dispute_ref TEXT;
+
+-- Every Stripe refund and its state, in the order Stripe moves it: requested (pending or requires_action), then succeeded,
+-- or failed / canceled. Earnings are reversed and access ends only for the amount that has succeeded; a refund that
+-- fails after succeeding gives the sale back, and every failure is listed for an admin (payments v7.3 §6).
+CREATE TABLE stripe_refunds (
+  id TEXT PRIMARY KEY,                 -- Stripe's refund id
+  payment_intent TEXT NOT NULL,
+  purchase_id TEXT,                    -- purchases.id / skill_purchases.id, when it is a sale's refund
+  amount INTEGER NOT NULL,             -- in the charge's own currency (GBP pence for a GBP order)
+  status TEXT NOT NULL,                -- pending | requires_action | succeeded | failed | canceled
+  failure_reason TEXT,
+  requested_by TEXT,                   -- 'buyer' | 'admin' | 'stripe' (made in the Stripe Dashboard)
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  failed_at INTEGER,                   -- when it failed or was cancelled; listed for an admin until resolved_at
+  resolved_at INTEGER,
+  resolved_note TEXT
+);
+CREATE INDEX stripe_refunds_pi ON stripe_refunds(payment_intent);
+CREATE INDEX stripe_refunds_failed ON stripe_refunds(failed_at) WHERE failed_at IS NOT NULL AND resolved_at IS NULL;
