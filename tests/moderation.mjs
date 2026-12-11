@@ -81,13 +81,21 @@ test('a small game copied whole is a copy, a small shared helper is not', () => 
 const said = (verdict, sexual, violence) => async (_m, _s, _q, extra) => ({ verdict: { type: 'choice', choice: 'fine', probabilities: verdict }, sexual: { type: 'choice', choice: 'x', probabilities: sexual }, violence: { type: 'choice', choice: 'x', probabilities: violence }, images: extra.images?.length || 0 });
 const none = { none: 0.9, suggestive: 0.1, nudity: 0, explicit: 0 }, calm = { none: 0.9, cartoon: 0.1, fantasy: 0, realistic: 0, graphic: 0 };
 
-test('declared sexual content passes; the same content undeclared fails', async () => {
+test('declared nudity passes; explicit sexual content fails, declared or not', async () => {
   const seen = { none: 0.05, suggestive: 0.1, nudity: 0.25, explicit: 0.6 };
-  const undeclared = await contentCheck({ listing: { title: 'Night Club' }, content: { sexual: 'none' }, ai: said({ fine: 0.95 }, seen, calm) });
+  const bare = { none: 0.05, suggestive: 0.1, nudity: 0.7, explicit: 0.15 };
+  const undeclared = await contentCheck({ listing: { title: 'Night Club' }, content: { sexual: 'none' }, ai: said({ fine: 0.95 }, bare, calm) });
   assert.equal(undeclared.ok, false); assert.equal(undeclared.undeclared, true); assert.equal(undeclared.category, 'sexual');
-  assert.match(undeclared.reason, /explicit sexual content/);
+  assert.match(undeclared.reason, /nudity/);
+  // explicit content seen while it was played is refused outright, not as a missing declaration
+  const seenExplicit = await contentCheck({ listing: { title: 'Night Club' }, content: { sexual: 'none' }, ai: said({ fine: 0.95 }, seen, calm) });
+  assert.equal(seenExplicit.ok, false); assert.equal(seenExplicit.category, 'explicit');
+  // explicit sexual content is never allowed (payment providers' rules), even when declared
   const declared = await contentCheck({ listing: { title: 'Night Club' }, content: { sexual: 'explicit' }, ai: said({ fine: 0.95 }, seen, calm) });
-  assert.equal(declared.ok, true);
+  assert.equal(declared.ok, false); assert.equal(declared.category, 'explicit');
+  const nude = { none: 0.1, suggestive: 0.2, nudity: 0.6, explicit: 0.1 };
+  assert.equal((await contentCheck({ listing: {}, content: { sexual: 'nudity' }, ai: said({ fine: 0.95 }, nude, calm) })).ok, true);
+  assert.equal((await contentCheck({ listing: {}, content: { sexual: 'explicit' }, ai: null })).category, 'explicit');
   // nudity declared, explicit seen: still more than declared
   assert.equal((await contentCheck({ listing: {}, content: { sexual: 'nudity' }, ai: said({ fine: 0.95 }, seen, calm) })).ok, false);
 });

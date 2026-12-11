@@ -1,0 +1,355 @@
+// The text of the legal pages (/legal/...). English only, and the English text governs: the pages say so in the
+// reader's language (web/src/pages/Legal.tsx). Plain data with no t() calls, so the translation scanner leaves it alone.
+//
+// The model these texts describe (docs/payments-v5 in the owner's design): Horylo LLC is the seller of record for every
+// purchase on HearthCade. It takes payments on its own Stripe account (no Stripe Connect), with Stripe Adaptive Pricing
+// showing local currencies, and pays creators the royalties it owes them from its own funds through Wise Business.
+// Creator earnings are counted in USD. Explicit sexual content, gambling and cash-out are never allowed, which keeps the
+// catalogue inside Stripe's and Wise's rules for the business (src/content-check.js and src/release-gate.ts enforce the
+// sexual-content rule).
+//
+// Numbers that the admin console controls (fees, refund window) come in through LegalVars, so the pages always match
+// what the site does. Change EFFECTIVE in Legal.tsx when a text changes in a meaningful way.
+
+export type LegalDoc = 'terms' | 'purchases' | 'refunds' | 'content' | 'creators' | 'payouts' | 'privacy' | 'cookies' | 'copyright';
+export const LEGAL_DOCS: LegalDoc[] = ['terms', 'purchases', 'refunds', 'content', 'creators', 'payouts', 'privacy', 'cookies', 'copyright'];
+
+export type Block = string | { list: string[] } | { rows: [string, string][] };
+export interface Section { h: string; body: Block[] }
+
+export interface LegalVars {
+  brand: string;
+  /** the operator's legal name, its state and mailing address */
+  op: string; state: string; address: string;
+  support: string; legal: string;
+  /** platform fee on a game sale, on a game sold with Open Implementation, and on a build skill, in percent */
+  cut: number; openCut: number; skillPct: number;
+  /** self-service refund window and play limit */
+  hours: number; minutes: number;
+  /** refunds that turn self-service refunds into reviewed requests (0 = no limit) */
+  limitN: number; limitDays: number;
+  /** days chat messages are kept */
+  chatDays: number;
+}
+
+export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
+  const { brand, op, state, address, support, legal, cut, openCut, skillPct, hours, minutes, limitN, limitDays, chatDays } = v;
+  const window = hours % 24 === 0 ? `${hours / 24} day${hours === 24 ? '' : 's'} (${hours} hours)` : `${hours} hours`;
+  const share = 100 - cut, openShare = 100 - openCut, skillShare = 100 - skillPct;
+
+  switch (doc) {
+    case 'terms': return [
+      { h: '1. Who we are and what these Terms cover', body: [
+        `These Terms of Service govern your use of ${brand}, including its website, installed apps, game player, creator console, publishing tools, APIs and related features (the "Service"). ${brand} is operated by ${op}, a ${state} limited liability company in the United States ("${brand}", "we", "us"). By creating an account or using the Service you agree to these Terms. If you act for an organisation, you confirm you may bind it.`,
+        `Purchases are also governed by the Digital Purchase Terms and the Refund Policy. Creators who sell on ${brand} also accept the Creator Distribution Agreement and the Creator Earnings and Payout Policy. The Content and Acceptable Use Policy applies to everyone. The Privacy Policy explains how we handle personal information. Mandatory consumer law where you live prevails over anything in these documents that conflicts with it.`,
+      ] },
+      { h: '2. Accounts and age limits', body: [
+        'You must be at least 13 years old to use the Service, and older where the law where you live sets a higher minimum age. If you are under the age of majority where you live, a parent or guardian must agree to these Terms for you. Games rated 18+ may be opened only by users aged 18 or over.',
+        'Creators who publish or sell games must be at least 18 (or the age of majority where they live), or act for a legal entity that has authorised them.',
+        'Give accurate account details, keep your sign-in safe, and tell us at once if you think someone else is using your account. You are responsible for what you, and the tools and AI agents you authorise, do under your account. An automated agent cannot accept a contract for you unless you actually gave it that authority. Do not sell, rent or transfer accounts.',
+      ] },
+      { h: '3. What the Service is', body: [
+        `${brand} distributes independently made web games. Creators keep their intellectual property and grant us the right to distribute their games. For every purchase made through ${brand}'s checkout, ${op} is the seller and merchant of record: we enter into the purchase contract with you, take the payment, deliver the game, and handle support, refunds and payment disputes. The creator named on a listing is the game's developer, not the seller.`,
+        `We are not a bank, a wallet or a money-transfer service. ${brand} has no stored-value balance that players can top up, withdraw or send to other people. Virtual items, in-game currency, scores and progress have no cash value, cannot be exchanged for money or traded, and are not your property.`,
+        'Games run in the browser or in our installed apps. Each listing says what devices, connection and account a game needs. We do not promise offline play or support for devices a listing does not name.',
+      ] },
+      { h: '4. Licences and intellectual property', body: [
+        'We give you a limited, personal, non-exclusive, non-transferable right to use the Service and the games you can access, for their intended purpose. Buying a game gives you a licence to play it, not ownership of the game. Do not resell access, redistribute games, get around technical protections or extract protected assets, except where the law allows it regardless of this restriction.',
+        `You keep the rights to what you create or upload: games, files, listings, screenshots, reviews and your display name. You give ${op} a worldwide, non-exclusive, royalty-free licence to host, store, copy, run, verify, scan, display and transmit that material as needed to operate, secure and promote the Service. Commercial distribution of games is governed by the Creator Distribution Agreement. The licence lasts while the material is on the Service, and afterwards for backups and for players who already bought a game.`,
+      ] },
+      { h: '5. Acceptable use', body: [
+        'Follow the Content and Acceptable Use Policy. Do not cheat, exploit bugs, attack or overload the Service, scrape it, reach accounts or data that are not yours, upload malware, infringe rights, harass people, commit fraud, abuse payments or refunds, or get around age, region, verification or security controls. Automated access is allowed only through our documented interfaces and limits. Do not use bots to manipulate ratings, rankings, leaderboards, sales or creator earnings.',
+      ] },
+      { h: '6. Changes to the Service, suspension and termination', body: [
+        'We may update features, fix defects and end free or experimental features. We will not use this to take away games you bought; where continued access becomes impossible we will offer the remedies the law requires, such as a refund.',
+        'You can stop using the Service and delete your account at any time. We may suspend or close an account, or remove content, for a serious breach of these Terms, unlawful conduct, fraud, a security risk or when the law requires it. Where we can, we tell you why and how to appeal. Closing an account does not cancel valid refunds, amounts we owe creators, or statutory rights. Some records must be kept for tax, legal, fraud-prevention and dispute purposes.',
+      ] },
+      { h: '7. Third-party services', body: [
+        'The Service relies on providers such as Cloudflare (hosting), Stripe (payments) and Wise (payouts to creators). Their own terms apply to their services. We remain responsible for our own obligations to you. A link to another site, or a game that talks to one, is not an endorsement.',
+      ] },
+      { h: '8. Warranties and liability', body: [
+        'To the extent the law allows, free and experimental features are provided as available, without implied warranties beyond those that cannot be excluded. We do not promise that the Service will be uninterrupted or that every game will be free of errors. Nothing here excludes statutory guarantees about the quality or conformity of digital content you buy, or remedies that cannot be waived.',
+        `To the extent the law allows, neither party is liable for indirect or consequential losses that were not reasonably foreseeable. For business users, our total liability in any 12 months is limited to the greater of USD 100 or what you paid us for the affected service in that period, except for amounts we owe, refunds the law requires, and liability that cannot be limited. Nothing in these Terms limits liability for fraud, wilful misconduct, or death or personal injury caused by negligence.`,
+      ] },
+      { h: '9. Changes, governing law and disputes', body: [
+        'We will publish the effective date of each version and give reasonable notice before material changes take effect. Changes apply to the future: they do not reduce what creators have already earned or what you have already bought. If you do not accept a change, you can stop using the affected services.',
+        `These Terms are governed by the laws of ${state} and applicable United States federal law, but you keep the mandatory consumer protections of the country where you live. Please contact ${support} first so we can try to resolve a problem. Business disputes go to the competent courts in ${state} unless the law requires otherwise. Consumers keep their access to local courts, consumer authorities and alternative dispute resolution. We do not impose mandatory arbitration or a class-action waiver.`,
+        `If a provision is unenforceable, the rest still applies. Not enforcing a right is not a waiver. You may not assign your account or these Terms without our permission. We may transfer the Service to a successor only if your rights are preserved. Contact: ${support} · ${op}, ${address}.`,
+      ] },
+    ];
+
+    case 'purchases': return [
+      { h: '1. Who sells to you', body: [
+        `Everything you buy through ${brand}'s checkout is sold by ${op}: games, games bought as gifts, build skills and creator licenses. We license games from their creators and grant you access in our own name. The creator shown on a listing is the developer, not a separate merchant. ${op} is responsible for processing your order, delivering what you bought, customer support, refunds, payment disputes and the transaction taxes it is legally responsible for. Stripe processes the payment; it is not the seller.`,
+        'Each listing describes the game, the devices it supports, whether it needs a connection or an account, and other material conditions. Please read them before buying. Your order is confirmed when the payment succeeds and we show a confirmation; returning to our site from the payment page is not confirmation on its own. Some payment methods take longer to confirm. If we cannot deliver a paid order, we refund it.',
+      ] },
+      { h: '2. Prices, currencies and payment fees', body: [
+        `Prices on ${brand} are set in US dollars. The price on a listing or in your cart is the USD reference price. At checkout we convert it into the currency our payment integration uses, and Stripe may offer to charge you in your local currency instead (Stripe Adaptive Pricing). A local-currency amount includes Stripe's exchange rate and a conversion charge built into that rate, so it can differ from converting the USD price at a market rate yourself.`,
+        'Before you pay, the checkout page shows the total you will be charged and its currency, with any taxes and charges we must disclose. Where Stripe offers it, you can choose to pay in the original checkout currency instead of your local currency. Your bank or card issuer may add its own foreign-transaction or conversion fees, which we do not control. We do not guarantee a particular currency, payment method or exchange rate. The amount and currency confirmed at checkout are what you pay.',
+        'We may change the currency we settle payments in, or our payment provider, without changing what you already bought or the USD prices of games.',
+      ] },
+      { h: '3. Taxes, discounts and errors', body: [
+        'We calculate and collect the sales tax, VAT or GST we are responsible for, and show it as the law of your country requires. Discounts and coupons follow the conditions shown with them and have no cash value. We may correct an obvious pricing or technical error before an order is accepted. We never raise the amount of a confirmed charge without asking you again.',
+      ] },
+      { h: '4. What you get', body: [
+        'A game purchase gives you the licence described in the Terms of Service and on the listing, tied to your account. It is not ownership of the game\'s code or assets. Free trials, where offered, let you try part of a game before buying, under the limits shown on the game\'s page; trial time does not create a paid licence. A creator taking a game off sale does not take it away from people who bought it. If legal, security or technical reasons make a game unavailable, we tell you where we can and provide the remedies the law requires.',
+        'A game bought as a gift goes to your friend the moment you pay. Gifts can only be sent between friends. A build skill is written guidance about how a game was built, never source code, and is shown in full the moment you pay. A creator license lets its holder publish games for the period shown when it is bought.',
+      ] },
+      { h: '5. The right to cancel', body: [
+        'Where the law gives you a period to cancel an online purchase (in the EU and UK usually 14 days), you keep that right unless a legal exception applies. Games, gifts and build skills are digital content supplied at once: before you pay, you tick a separate box asking for immediate access and confirming that you understand you then lose the right to cancel. That box is never pre-ticked, and accepting these Terms does not count as that request. For games, our own Refund Policy still applies.',
+      ] },
+      { h: '6. Support and refunds', body: [
+        `Contact ${support}, or use Purchases and refunds in your account. As the seller, we handle refunds and payment disputes ourselves. Refunds go back to the original payment method in the original payment currency, following Stripe's refund process. A change in our settlement currency or in exchange rates does not change the amount of your original purchase. See the Refund Policy.`,
+      ] },
+    ];
+
+    case 'refunds': return [
+      { h: '1. Refunding a game yourself', body: [
+        `Games on ${brand} are sold by ${op}, which pays for every refund. You can refund a game yourself, and it is refunded at once, if all of these are true:`,
+        { list: [
+          `you bought it less than ${window} ago,`,
+          `you have played it for less than ${minutes} minutes in total, free trial included, and`,
+          'you have not refunded this game before: a game refunded once and bought again cannot be refunded a second time.',
+        ] },
+        `While signed in, press Refund on the game's page or under Purchases and refunds. No reason is needed. ${brand} checks these rules itself: when a purchase does not meet them, the Refund button is greyed out and the reasons are listed next to it. Play time is measured by ${brand}, not by the game: each session counts from the moment it starts until the page showing the game last checked in, which it does every 30 seconds while the game is open.`,
+        `You get back the full amount you paid, to the card or account you paid with, and the game leaves your library. It usually takes 5 to 10 business days to appear on your statement, depending on your bank. Payment fees are never taken from your refund.`,
+      ] },
+      { h: '2. Refunds we review', body: [
+        ...(limitN > 0 ? [`To keep refunds fair, an account that refunds ${limitN} games within ${limitDays} days loses self-service refunds. From then on its refunds are requests that ${brand} reviews.`] : []),
+        `A refund also becomes a request when ${brand} cannot confirm how long a game was played. We judge a request by when you made it, usually within 2 business days, and email you the decision. You keep the game while the request is open. Outside these limits you can still write to ${support}: we look at exceptional cases, and always at what the law entitles you to.`,
+      ] },
+      { h: '3. Games that do not work, and your statutory rights', body: [
+        `If you cannot access a game you bought, it is materially different from its description, or it has a defect that makes it unusable, write to ${support} and tell us which game and what went wrong. Depending on the law where you live, you may be entitled to a repair, a replacement, a price reduction or a refund. We will not send you to the creator instead of dealing with it ourselves.`,
+        'EU and UK law usually gives 14 days to cancel an online purchase. Games, gifts and build skills are digital content you receive as soon as you pay, so before paying you tick a box asking for immediate access and confirming that you lose that 14-day right. For a game, the refund described above still applies. Nothing in this policy limits the rights consumer law gives you where you live, including rights about defective or undelivered content and unauthorised payments.',
+      ] },
+      { h: '4. Purchases that are final', body: [
+        `Once ${window} have passed or you have played for ${minutes} minutes, a game purchase is final except where the law requires a refund or we decide otherwise under section 2.`,
+        'Games bought as a gift for a friend are non-refundable: the game goes to your friend the moment you pay, and before paying you confirm that neither of you can refund it. Build skills are non-refundable: a skill is shown in full the moment you pay. Creator licenses are refunded where the law requires it; write to support if something went wrong. Virtual items, in-game currency and progress are not refunded on their own unless the law requires it.',
+      ] },
+      { h: '5. Payment currency', body: [
+        'Refunds are made to the original payment method and in the original payment currency where possible. If you paid in your local currency through Stripe Adaptive Pricing, Stripe returns the money in that currency using its refund process for the original conversion. We do not recalculate a refund using a newer exchange rate or our settlement currency. Your bank\'s posting times and any fees your card issuer charged on its own are outside our control.',
+      ] },
+      { h: '6. Disputes with your bank', body: [
+        `If something is wrong with a purchase, use Refund or write to ${support} first: it is quicker than a dispute. If you dispute a payment with your bank instead, what you bought leaves your library while the dispute is open. It comes back if the dispute is decided in our favour, and stays gone if it is decided in yours. We may look into repeated deliberate refund or dispute abuse, but we never deny a right the law gives you because of it.`,
+      ] },
+    ];
+
+    case 'content': return [
+      { h: '1. Where this policy applies', body: [
+        `${brand} welcomes independent games, including AI-assisted games and non-pornographic mature themes. This policy applies to everything on the Service: games and their updates, listings, covers, screenshots, trailers, reviews, messages, links, downloadable files and anything a game generates while it runs. It applies to free and paid games alike. A content warning, an age gate, a free listing or an external link never makes prohibited content acceptable.`,
+      ] },
+      { h: '2. Mature themes and sexual content', body: [
+        'Non-sexual mature themes, fantasy or realistic combat, horror, strong language and non-exploitative romance are allowed when the game declares them accurately. Games whose declared content reaches 18+ are labelled 18+, their covers are blurred, and players confirm their age before playing. Non-sexual nudity in a legitimate narrative, artistic or educational context must be declared and is reviewed; it must not be pornographic or meant mainly to arouse.',
+        'Never allowed, declared or not, paid or free:',
+        { list: [
+          'pornography, explicit sexual activity, and interactive sexual content meant for sexual gratification;',
+          'sexual services or solicitation, including links to them;',
+          'non-consensual or exploitative sexual content, and sexual content involving real, identifiable people;',
+          'any sexualisation of minors or of characters presented as children, including fictional, drawn or AI-generated material.',
+        ] },
+      ] },
+      { h: '3. Gambling, prizes and money', body: [
+        'Not allowed: gambling, betting and wagering; lotteries and sweepstakes; real-money games of chance or skill; contests that award cash, crypto or other prizes of real value; selling chips, spins or coins for casino-style games; and randomised rewards that players pay real money for.',
+        'Games must not offer cash-out, stored value, currency or items that can be traded or sold for real money, crypto speculation, or sales of virtual items outside the game\'s own fictional economy. Ordinary in-game rewards, loot and progress with no monetary value are fine, including fictional card or dice mechanics that nothing of value can be bought for or won from.',
+      ] },
+      { h: '4. Other prohibited content and conduct', body: [
+        { list: [
+          'illegal content, threats, targeted harassment, hate against protected groups, and promotion of real-world violence, extremism, self-harm or suicide;',
+          'infringement of copyright, trademarks or likeness, impersonation, misleading listings and copies of other creators\' games;',
+          'privacy violations, doxxing and collecting personal data, passwords or payment details through a game;',
+          'malware, spyware, crypto-mining, hidden downloads, unauthorised network access and attempts to escape the game sandbox;',
+          'manipulating reviews, sales, rankings, achievements or leaderboards, coupon or referral abuse, fake orders, self-purchases meant to move money, and misleading payout requests;',
+          'selling regulated or prohibited goods or services through games or links, or taking payments inside a game outside the platform\'s checkout.',
+        ] },
+      ] },
+      { h: '5. AI-generated content and declarations', body: [
+        'AI-assisted creation is welcome. The creator stays responsible for what the game contains or generates, including rights in its assets. Declare content descriptors, languages, devices and other metadata accurately, and update them when a new version changes them. A game that generates content while it runs needs safeguards that keep it within this policy.',
+      ] },
+      { h: '6. Review, reports and appeals', body: [
+        `Every version is checked automatically before it goes live: it is played in a test browser, compared with its declared content, and refused if it breaks this policy. Admins can review, delist or remove games, restrict features, suspend sales or accounts, keep evidence and report to authorities where the law requires. Measures are proportionate; if there is imminent harm or a legal order, we may act without notice.`,
+        `Report a game with "Report this game" on its page, or write to ${legal} with where the content is and why it breaks this policy. Copyright complaints follow the Copyright Policy. Where the law requires it, we acknowledge reports, explain our decisions and let you ask for them to be reviewed by writing to ${legal}. Payout restrictions follow the Creator Distribution Agreement; they are never a penalty that takes away earnings that are validly owed.`,
+      ] },
+      { h: '7. Payment providers\' rules', body: [
+        'These rules are deliberately at least as strict as the rules of our payment and payout providers (Stripe and Wise) for the products we sell and the payments we make. If those rules change, we may restrict affected games, with notice where possible and without taking away what players already bought. Never try to route a prohibited sale through another currency, provider, donation, external link or a false description.',
+      ] },
+    ];
+
+    case 'creators': return [
+      { h: 'About this agreement', body: [
+        `This Creator Distribution Agreement is between ${op} ("${brand}") and the person or legal entity that holds a creator account and publishes games on ${brand} ("Creator"). It governs how ${brand} distributes and sells Creator's games and build skills ("Products") and what it pays Creator for them. The Terms of Service, the Content and Acceptable Use Policy and the Creator Earnings and Payout Policy also apply. Creator accepts this agreement by publishing a Product for sale.`,
+      ] },
+      { h: '1. Authority and eligibility', body: [
+        'Creator confirms that it can enter this agreement and has the rights needed to distribute each Product. Before a paid Product is sold or a payout is made, Creator provides accurate identity, tax residency, business and payout details and keeps them current. We may ask for reasonable verification. Creator is responsible for the collaborators, agents and automated publishing tools it authorises.',
+      ] },
+      { h: '2. Ownership and the rights you grant', body: [
+        `Creator keeps ownership of its Products. While a Product is listed, Creator grants ${brand} a worldwide, non-exclusive licence to host, cache, test, make available, market, distribute and sell licences to the Product to players through the Service, including in our apps; to use its name, screenshots, cover and description to promote it; and to make technical adaptations needed for delivery, compatibility, security and accessibility.`,
+        `${brand} may let its hosting and service providers use these rights only to provide services to it. We do not sell Creator's intellectual property, and this agreement does not allow us to train AI models on Creator's code or content. Creator remains free to publish elsewhere.`,
+        'The licence survives delisting or termination only as far as needed to honour licences players already bought, resolve disputes and keep required records.',
+      ] },
+      { h: '3. Who sells, and who is responsible for what', body: [
+        `${brand} sells licences to Products to players in its own name and for its own account. It is not Creator's payment agent and does not hold player money for Creator. ${brand} runs the checkout, delivery, receipts, customer support, transaction taxes, refunds and chargebacks. Creator supplies the Product, the rights to distribute it, accurate disclosures and reasonable technical help to fix problems players report.`,
+        `Creator sets the USD price of its Products within ${brand}'s price rules. ${brand} decides the payment currencies, methods and taxes of its own sales. Neither party may change the other's agreed compensation retroactively by changing a payment provider or settlement currency. Creator is an independent contractor, not an employee, agent or partner of ${brand}.`,
+      ] },
+      { h: '4. Submitting Products', body: [
+        'Creator gives complete and accurate metadata: what the Product is, screenshots and description, supported devices, languages, genre and tags, content descriptors and age rating, and whether it needs a connection or an account. Creator identifies third-party components and complies with their licences. Products must follow the Content and Acceptable Use Policy and must not include hidden monetisation, their own payment collection, undisclosed data collection or malicious code.',
+        `${brand} may test, review, reject, restrict, suspend or remove Products under its published rules and the law, and explains why where it can. Approval is not a certification that a Product is lawful or of good quality.`,
+      ] },
+      { h: '5. Revenue share', body: [
+        `For each sale, ${brand} owes Creator a share of the Product's net eligible sales, counted in US dollars whatever currency the player paid in:`,
+        { rows: [
+          ['Game sales', `Creator ${share}%, ${brand} ${cut}%`],
+          ...(openCut < cut ? [['Game sales while its build skill is shared free (Open Implementation)', `Creator ${openShare}%, ${brand} ${openCut}%`] as [string, string]] : []),
+          ['Build skill sales', `Creator ${skillShare}%, ${brand} ${skillPct}%`],
+          ['Earnings and payout requests', 'US dollars'],
+        ] },
+        `Net eligible sales are the USD price of the Product actually sold, after any discount, excluding transaction taxes, less refunds, chargebacks and reversals of that sale. ${brand} pays the payment processing fees of its own sales out of its share; currency conversion charges paid by the player, and the ordinary exchange-rate movements of ${brand}'s own money, are never deducted from Creator's earnings. Changes to the revenue share apply only to sales made after Creator is notified, never to earnings already accrued.`,
+        `The creator console shows Creator's sales, earnings, adjustments and payouts. Report suspected errors to ${support}; we investigate in good faith and correct errors with recorded adjustments.`,
+      ] },
+      { h: '6. Payouts', body: [
+        `Creator's earnings are amounts ${op} owes Creator under this agreement. They are not a deposit, an escrow, a wallet or money that can be sent to other users. ${brand} pays them from its own funds through Wise Business or another compliant business payment provider, to a verified payout method in Creator's own name, under the Creator Earnings and Payout Policy. Creator does not need a Stripe account. A provider failing to deliver a payment does not cancel what is owed.`,
+        `${brand} may hold payment for a reasonable time for pending refunds, chargeback risk, fraud investigations, sanctions checks, missing tax forms, recipient verification or legal requirements, and tells Creator why and what to do where the law allows.`,
+      ] },
+      { h: '7. Refunds, disputes and tax', body: [
+        `${brand} handles player refunds and disputes. When a sale is refunded, reversed, charged back or found to be fraudulent, Creator's earnings from that sale are reversed. Amounts already paid out may be offset against Creator's future earnings, or recovered as the law allows; ${brand} never debits Creator's bank account without authorisation, and never deducts the same adjustment twice.`,
+        `Creator is responsible for its own income taxes. Before payouts, Creator provides a valid tax form: IRS Form W-9 for US persons, or Form W-8BEN (individuals) or W-8BEN-E (entities) for others. ${brand} withholds and reports tax where US or other law requires, for example on royalties paid to non-US persons at the statutory or treaty rate, and issues the forms the law requires (such as Form 1099 or 1042-S). ${brand} does not give tax advice.`,
+      ] },
+      { h: '8. Data protection and security', body: [
+        'Creator uses player data it receives only to operate and support its Product, never sells it, and keeps it secure. Games must not collect payment details, passwords, sensitive data or children\'s data. Creator tells us promptly about a security problem that affects players or the Service.',
+      ] },
+      { h: '9. Warranties, indemnity and liability', body: [
+        `Creator confirms that its Products and submissions are its own or properly licensed, accurately described, free of intentionally harmful code and lawful. Creator will cover reasonable third-party claims and direct costs caused by its breach of these promises, infringement or unlawful conduct; ${brand} will notify Creator promptly and cooperate.`,
+        'Neither party is liable for unforeseeable indirect losses. Each party\'s total liability is limited to the greater of USD 100 or the compensation paid or payable for the affected Products in the previous 12 months, except for amounts owed, required refunds, infringement, confidentiality and data-protection breaches, indemnified claims, fraud and liability that cannot be limited. Neither party guarantees sales, rankings or revenue.',
+      ] },
+      { h: '10. Confidentiality, term and termination', body: [
+        'Each party keeps the other\'s non-public commercial terms, security information and personal data confidential.',
+        `This agreement lasts until it ends. Creator can stop selling a Product or end the agreement at any time from the console. ${brand} can end it for a material breach after notice and a chance to fix it, or at once for serious fraud, prohibited content, security or legal risks. Existing player licences, accrued earnings, refunds, taxes and records survive. On termination, ${brand} pays the valid balance after legitimate adjustments, even below the usual minimum payout where practicable; earnings are never forfeited for inactivity.`,
+      ] },
+      { h: '11. Changes and disputes', body: [
+        `We give advance notice of material changes to commercial terms, with the option to stop selling before they apply. This agreement is governed by the laws of ${state} and applicable US federal law, subject to mandatory law. Contact ${support} first; unresolved disputes go to the competent courts in ${state}. Notices are sent to the account's verified email and shown in the console.`,
+      ] },
+    ];
+
+    case 'payouts': return [
+      { h: '1. How earnings are counted', body: [
+        `Creator earnings and payout requests are in US dollars, whatever currency players paid in and whatever currency ${brand} settles its sales in. The revenue share is set out in the Creator Distribution Agreement. Before your first paid sale, the creator console shows the revenue share, the minimum payout, the review period and how payout fees are shared; those terms are not changed for earnings you already have.`,
+      ] },
+      { h: '2. States of your earnings', body: [
+        { list: [
+          'Pending: earned from a sale, during the review period after the sale while refunds and disputes are still likely.',
+          'Available: past the review period and free to request, subject to the minimum payout and your verification.',
+          'Reserved: included in a payout request that is being processed. It cannot be requested again until that payout succeeds or fails.',
+          'Paid: delivered to your payout method. A payout marked sent may still take time to reach your account.',
+        ] },
+        'The review period does not stop later refunds or disputes from adjusting earnings. We may delay availability or payment for a proportionate reason, such as a risk review, a technical problem or a legal obligation, and tell you why; we remain responsible for paying what we owe.',
+      ] },
+      { h: '3. Before you are paid', body: [
+        `To receive payouts you complete creator verification in the console: your legal name, country, tax form (W-9, W-8BEN or W-8BEN-E) and a payout method in your own name, or in the name of an entity you are authorised to act for. Available countries, currencies, methods and limits depend on what our payout provider supports and on the law. We pay through Wise Business, using our own business funds, to pay our own obligations to you.`,
+        'Before you confirm a payout, the console shows the USD amount being paid, any fee you bear, the payout currency, the exchange rate where conversion is needed, the estimated amount you receive and the expected timing. Quotes expire; if the amount or fees change beyond what you agreed, we ask you again. We never silently reduce an amount you authorised. Your own bank may charge its own fees.',
+        'Do not give false information or split payouts to get around limits. New payout details are checked before they are used, and a payout already under way is never redirected to new details.',
+      ] },
+      { h: '4. Fees, failed payouts and adjustments', body: [
+        'We only apply payout fees that were shown to you before you confirmed. Currency conversion charges paid by players are not creator fees. Tax we must withhold is shown separately. If a payout fails, is returned or is cancelled, we investigate, reconcile the returned money and restore your earnings; we never send a replacement before we know the outcome of the original. Refunds and chargebacks adjust earnings under the Creator Distribution Agreement.',
+      ] },
+      { h: '5. Suspension, termination and unclaimed amounts', body: [
+        `We may suspend payouts for missing verification, credible fraud, sanctions, legal orders, material disputes, provider restrictions or recent changes to payout details, and tell you what to do as far as the law allows. When an account or the agreement ends, we pay the valid balance after legitimate adjustments, even below the minimum where practicable. Earnings never expire for inactivity. Amounts we cannot pay are handled under unclaimed-property law. Questions: ${support}.`,
+      ] },
+    ];
+
+    case 'privacy': return [
+      { h: '1. Who we are', body: [
+        `This Privacy Policy explains how ${op} ("we") collects and uses information when you use ${brand} as a player, creator or visitor. ${op} is the data controller for the Service. Contact: ${legal}, ${op}, ${address}.`,
+      ] },
+      { h: '2. What we collect', body: [
+        { list: [
+          'Account: email address, display name, your role (player, creator, administrator), your age confirmation and how you sign in.',
+          'Gameplay: games you play and for how long, trial time, saves, stats and leaderboard entries that games keep with us, messages relayed in multiplayer rooms, purchases, refunds and reviews.',
+          'Friends: your friend code, your friends and friend requests, who you blocked, your status and privacy choices, your chat messages with friends, game invites, and reports you send.',
+          'Orders and payments: what you bought, the price, taxes, the currency and amount you paid, the payment status and references, and billing details and limited card information that Stripe returns to us (such as the card brand, last four digits and country). Stripe handles your full card details; we never see your full card number.',
+          'Creators: projects, uploaded files, versions, verification screenshots, listings and agent connections. For creators who sell: legal name, country, tax residency and tax form, payout details, earnings, payouts and their status. Some of these are provided to, or by, our payout provider Wise.',
+          'Device, coarsely: the kind of device and the browser family, plus IP addresses in short-lived security logs. No exact browser version and no fingerprinting.',
+          `What you send us: messages to support or to ${legal}, reports and appeals.`,
+        ] },
+      ] },
+      { h: '3. Why we use it', body: [
+        'To run your account; let you play and buy games; deliver purchases, handle refunds and disputes; calculate and pay creators what we owe them; show creators how their games are played; check games for safety and originality; prevent fraud and abuse; answer you; and meet legal, tax and accounting duties.',
+        'Where the GDPR or similar laws apply, we rely on: performing our contract with you (your account, purchases, creator payouts); legal obligations (tax, accounting, sanctions, consumer rights); our legitimate interests in security, fraud prevention, moderation, reliability and improving the Service, balanced against your rights; and your consent where it is required, which you can withdraw at any time.',
+        'We do not sell personal information, do not share it for targeted advertising, and do not show third-party ads. We do not use your content or data to train AI models unrelated to running the Service.',
+      ] },
+      { h: '4. Who we share it with', body: [
+        { list: [
+          'Hosting: Cloudflare runs the Service and the games, including the automated checks of uploaded games.',
+          'Payments: Stripe processes payments and refunds, checks for fraud, and shows local currencies at checkout, under its own Privacy Policy (stripe.com/privacy).',
+          'Creator payouts: Wise receives the payout and recipient details needed to pay creators, under its own privacy notice (wise.com).',
+          'Creators of games you buy: they see aggregated sales and play statistics for their own games, not your payment details or email address.',
+          'Games and other players: a game you play receives your player name and a player id; your reviews and leaderboard entries show your public name.',
+          'Friends: your friends see your status and, unless you hide it in your privacy settings, which game you are playing and for how long. People can find you by your friend code, and by your name if you allow it.',
+          'Advisers, authorities and successors: our professional advisers; authorities and rights holders when the law requires it or to protect people and the Service; and a buyer if the Service is sold, subject to this policy.',
+        ] },
+      ] },
+      { h: '5. How long we keep it', body: [
+        `We keep account and gameplay data while your account is open. When you delete your account on your Account page, your email, name, saves, stats, scores and reviews are deleted at once. Purchase, payment, payout and tax records are kept, no longer linked to your name or email where possible, as long as the law requires, usually up to 7 years. Security logs are kept for a short time.`,
+        `Chat messages are deleted ${chatDays} days after they are sent, and at once when you or the friend you chatted with deletes their account. Your friends, friend requests, blocks and invites are deleted with your account. Reports about abuse are kept so we can act on them.`,
+      ] },
+      { h: '6. Your rights', body: [
+        `Depending on where you live, you can ask to see, correct, export or delete your information, restrict or object to how we use it, and withdraw consent. You can delete your account yourself on your Account page. Send other requests to ${legal}. We may need to confirm it is you, we accept authorised agents where the law requires, and we answer within the time the law sets. We will not discriminate against you for using your rights. You can also complain to your local data protection authority.`,
+      ] },
+      { h: '7. Children', body: [
+        `The Service is not directed to children under 13, and we do not knowingly collect personal information from them. If we learn that a child under 13 has an account, we delete it and its data. A parent or guardian can write to ${legal}.`,
+      ] },
+      { h: '8. Where it is processed, and security', body: [
+        `${op} is based in the United States, and our providers process information in other countries too. Where the law requires it, we use safeguards such as standard contractual clauses; ask ${legal} for details. We protect information with encryption in transit and access limited to those who need it, but no service can guarantee absolute security.`,
+      ] },
+      { h: '9. Changes and contact', body: [
+        `We may update this policy. The effective date shows the current version, and we will tell you about important changes before they apply. Questions and requests: ${legal}.`,
+      ] },
+    ];
+
+    case 'cookies': return [
+      { h: 'Cookies', body: [
+        `${brand} is operated by ${op}. We use only the cookies the site needs to work: one that keeps you signed in, one that remembers your language so pages we send are in it, one that lets a game you opened know it may run for you, and, when you play without an account, one that keeps your guest progress in this browser. There are no advertising, analytics or tracking cookies, so there is nothing to opt in to. If we ever add optional cookies, we will ask first and update this page before they are used.`,
+        'When you pay, Stripe\'s checkout page sets its own cookies for payment security and fraud prevention, under Stripe\'s cookie policy.',
+      ] },
+      { h: 'Stored in your browser', body: [
+        'Some choices are kept in this browser only and never sent to us:',
+        { list: [
+          'whether visual effects are on or off, and whether they failed on this device during this visit;',
+          'games you played recently, games you have seen in the discovery queue, and when you last visited, so the store can say what is new.',
+        ] },
+        `Clearing your browser's site data removes all of it. Games may keep their own data in your browser; that belongs to each game. Questions: ${legal}.`,
+      ] },
+    ];
+
+    case 'copyright': return [
+      { h: 'Our approach', body: [
+        `${brand} respects intellectual property. Creators must own, or have permission for, everything they upload and sell. We respond to valid notices of infringement under the US Digital Millennium Copyright Act (17 U.S.C. §512) and other applicable law, and we end the accounts of repeat infringers in appropriate circumstances. This process does not decide ownership in place of a court.`,
+      ] },
+      { h: 'Copyright notices', body: [
+        'Send notices to our copyright agent:',
+        { rows: [['Copyright agent', `${op}, Attn: Copyright Agent`], ['Mailing address', address], ['Email', legal]] },
+        'A notice must include:',
+        { list: [
+          'a physical or electronic signature of a person authorised to act for the copyright owner;',
+          'the copyrighted work claimed to be infringed (or a representative list, for several works);',
+          'the material claimed to infringe and enough information to find it, such as the game\'s page address;',
+          'your name, address, telephone number and email address;',
+          'a statement that you believe in good faith that the use is not authorised by the copyright owner, its agent or the law;',
+          'a statement that the information in the notice is accurate and, under penalty of perjury, that you are authorised to act for the owner of the right claimed to be infringed.',
+        ] },
+        'Knowingly misrepresenting infringement can make you liable for damages. We may remove or disable the material, tell the creator, and share the notice with them.',
+      ] },
+      { h: 'Counter-notices', body: [
+        'If you believe material was removed by mistake or misidentification, send our copyright agent a counter-notice with:',
+        { list: [
+          'your physical or electronic signature;',
+          'the material removed and where it appeared before removal;',
+          'a statement under penalty of perjury that you believe in good faith it was removed by mistake or misidentification;',
+          'your name, address and telephone number, and a statement that you consent to the jurisdiction of the US federal district court for your address (or, outside the US, any district where we may be found) and will accept service of process from the person who sent the original notice.',
+        ] },
+        'We forward a valid counter-notice to the person who sent the original notice, and restore the material 10 to 14 business days later unless they tell us they have filed a court action. Other content rules may still apply.',
+      ] },
+      { h: 'Other complaints', body: [
+        `For trademark, impersonation, privacy or other legal complaints, write to ${legal} with the right concerned, where the content is and your evidence. We handle them under the Content and Acceptable Use Policy.`,
+      ] },
+    ];
+  }
+}

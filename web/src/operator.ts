@@ -7,6 +7,8 @@ export const OPERATOR = {
   /** Where it is organised; also the governing law of the Terms. */
   jurisdiction: 'Wyoming',
   url: 'https://horylo.com',
+  /** Mailing address for legal notices (privacy, copyright, contracts). */
+  address: '30 N Gould St, Ste N, Sheridan, WY 82801, United States',
   /** Legal notices, privacy requests and questions about the Terms. */
   legalEmail: 'legal@horylo.com',
   /** General contact shown in the footer. */

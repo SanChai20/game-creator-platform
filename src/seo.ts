@@ -120,7 +120,7 @@ ${top.map((g) => `- [${g.title}](${o}/g/${encodeURIComponent(g.slug)})${g.taglin
 ## Optional
 
 - [Help and support](${o}/support)
-- [Terms](${o}/legal/terms), [Privacy](${o}/legal/privacy), [Refunds](${o}/legal/refunds)
+- [Terms](${o}/legal/terms), [Purchase terms](${o}/legal/purchases), [Refunds](${o}/legal/refunds), [Content rules](${o}/legal/content), [Creator agreement](${o}/legal/creators), [Creator payouts](${o}/legal/payouts), [Privacy](${o}/legal/privacy), [Copyright](${o}/legal/copyright)
 - [Sitemap](${o}/sitemap.xml)
 `;
 }
@@ -223,6 +223,11 @@ export function staticPage(origin: string, brand: string, path: string): PageMet
     '/legal/privacy': [`Privacy | ${brand}`, `How ${brand} handles personal data.`],
     '/legal/cookies': [`Cookies | ${brand}`, `The cookies ${brand} uses.`],
     '/legal/refunds': [`Refunds | ${brand}`, `How refunds of games work on ${brand}.`],
+    '/legal/purchases': [`Purchase terms | ${brand}`, `Who sells games on ${brand}, prices, currencies and the right to cancel.`],
+    '/legal/content': [`Content rules | ${brand}`, `What games and content are allowed on ${brand}.`],
+    '/legal/creators': [`Creator agreement | ${brand}`, `The distribution agreement between ${brand} and the creators who sell games on it.`],
+    '/legal/payouts': [`Creator payouts | ${brand}`, `How ${brand} counts and pays creator earnings.`],
+    '/legal/copyright': [`Copyright | ${brand}`, `How to report copyright infringement on ${brand}.`],
   };
   const hit = p[path];
   return hit ? { title: hit[0], description: hit[1], path } : null;

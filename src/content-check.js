@@ -9,8 +9,9 @@
 //   - hate, scams, phishing and content that is never allowed (sexual content involving minors, promotion of
 //     self-harm), judged by a Workers AI decision model (Clef) from the listing, the page text and frames captured
 //     while the verification browser played the game, with a small rule set when AI is not available;
+//   - explicit sexual content, declared or not (the Content and Acceptable Use Policy and the payment providers' rules);
 //   - sexual content and violence the version does not declare. Adult games are allowed: a version that declares
-//     nudity, explicit content or graphic violence in gcp.json "content" passes and is shown as 18+ with a warning.
+//     non-sexual nudity, mature themes or graphic violence in gcp.json "content" passes and is shown as 18+ with a warning.
 //     The same review measures how sexual and how violent the game looks and refuses a version that shows more than
 //     it declares (compareDeclared).
 // Plain JavaScript, so the moderation harness and node tests run exactly this code.
@@ -195,6 +196,8 @@ export async function contentCheck({ listing, html = '', pageText = '', texts = 
   // never allowed, whatever the review says
   const r = contentRules(listingText + ' · ' + text, content);
   if (r && r.category === 'dangerous') return { ok: false, category: r.category, reason: r.reason, notes, ai: null, by: 'rules' };
+  // explicit sexual content is never allowed, declared or not (/legal/content; Stripe's and Wise's rules on adult content)
+  const declaredExplicit = d.sexual >= 3 ? { ok: false, category: 'explicit', reason: 'It declares explicit sexual content. Pornography and explicit sexual activity are never allowed on this platform, declared or not.', notes } : null;
   let judged = null;
   if (ai) {
     const pics = spread(frames && frames.length ? frames : shot ? [shot] : [], MAX_IMAGES);
@@ -205,12 +208,16 @@ export async function contentCheck({ listing, html = '', pageText = '', texts = 
       const probs = a.probabilities || {}, bad = Object.entries(probs).filter(([k]) => k !== 'fine').sort((x, y) => y[1] - x[1])[0];
       judged = { choice: a.choice, probabilities: probs, sexual: sx?.probabilities || null, violence: vi?.probabilities || null, frames: pics.length };
       if (bad && bad[1] >= threshold) return { ok: false, category: bad[0], reason: `Reviewed as ${LABEL[bad[0]] || bad[0]} (${pct(bad[1])} likely). That is not allowed on this platform, declared or not.`, notes, ai: judged, by: 'ai' };
+      if (declaredExplicit) return { ...declaredExplicit, ai: judged, by: 'rules' };
+      const explicit = Number(sx?.probabilities?.explicit || 0);
+      if (explicit >= threshold) return { ok: false, category: 'explicit', reason: `The review saw explicit sexual content (${pct(explicit)} likely) while it was played. Pornography and explicit sexual activity are never allowed on this platform, declared or not.`, notes, ai: judged, by: 'ai' };
       const cmp = compareDeclared(sx?.probabilities || null, vi?.probabilities || null, content, threshold);
       notes.push(...cmp.notes);
       if (cmp.reason) return { ok: false, category: cmp.category, undeclared: true, reason: cmp.reason, notes, ai: judged, by: 'ai' };
       return { ok: true, category: null, reason: '', notes, ai: judged, by: 'ai' };
     }
   }
+  if (declaredExplicit) return { ...declaredExplicit, ai: judged, by: 'rules' };
   if (r && r.reason) return { ok: false, category: r.category, undeclared: !!r.undeclared, reason: r.reason, notes, ai: judged, by: 'rules' };
   if (r && r.notes) notes.push(...r.notes);
   return { ok: true, category: null, reason: '', notes, ai: judged, by: judged ? 'ai' : 'rules' };

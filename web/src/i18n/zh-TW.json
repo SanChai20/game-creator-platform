@@ -5687,5 +5687,14 @@
   "Open conversation": "開啟對話",
   "The creator": "創作者",
   "To the platform": "發給平台",
-  "This creator cannot take payments right now. Please try again later.": "這位創作者暫時無法收款，請稍後再試。"
+  "This creator cannot take payments right now. Please try again later.": "這位創作者暫時無法收款，請稍後再試。",
+  "Declare violence, sexual content and other themes. Mature games are allowed when declared; adults-only games are shown as 18+. Explicit sexual content is never allowed.": "聲明暴力、性內容及其他主題。如實聲明的成人向遊戲可以發布；僅限成人的遊戲顯示為 18+。露骨的性內容一律不允許。",
+  "Violence, blood, language, fear, sexual content, drugs, gambling, adult themes, flashing lights, player chat. The platform works out the age rating from these. Mature games are allowed when declared: they are shown as 18+, blurred, behind a warning players confirm. Explicit sexual content (pornography, sexual activity) is never allowed, declared or not. The review plays the game and refuses undeclared sexual content or violence.": "暴力、血腥、粗口、恐怖、性內容、藥物、賭博、成人主題、閃爍畫面、玩家聊天。平台據此得出年齡分級。成人向遊戲在如實聲明後允許發布：顯示為 18+、封面模糊，並在玩家確認警告後才能開始。露骨的性內容（色情、性行為）無論是否聲明都不允許。審核會實際遊玩遊戲，未聲明的性內容或暴力將被拒絕。",
+  "Allow adult (18+) games that declare non-sexual nudity, mature themes or graphic violence (shown blurred, with a warning players confirm). Explicit sexual content is never allowed.": "允許聲明了非性意味裸露、成人主題或血腥暴力的成人（18+）遊戲（封面模糊顯示，玩家需確認警告）。露骨的性內容一律不允許。",
+  "Purchase terms": "購買條款",
+  "Content rules": "內容規範",
+  "Creator agreement": "創作者協議",
+  "Creator payouts": "創作者收益與付款",
+  "Copyright": "版權",
+  "These legal documents are published in English, and the English text is the one that applies.": "這些法律文件以英文發布，以英文文本為準。"
 }

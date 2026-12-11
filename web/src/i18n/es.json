@@ -5665,5 +5665,14 @@
   "Open conversation": "Abrir conversación",
   "The creator": "El creador",
   "To the platform": "Para la plataforma",
-  "This creator cannot take payments right now. Please try again later.": "Este creador no puede recibir pagos en este momento. Inténtalo de nuevo más tarde."
+  "This creator cannot take payments right now. Please try again later.": "Este creador no puede recibir pagos en este momento. Inténtalo de nuevo más tarde.",
+  "Declare violence, sexual content and other themes. Mature games are allowed when declared; adults-only games are shown as 18+. Explicit sexual content is never allowed.": "Declara la violencia, el contenido sexual y otros temas. Los juegos para adultos se permiten si se declaran; los que son solo para adultos se muestran como 18+. El contenido sexual explícito no se permite nunca.",
+  "Violence, blood, language, fear, sexual content, drugs, gambling, adult themes, flashing lights, player chat. The platform works out the age rating from these. Mature games are allowed when declared: they are shown as 18+, blurred, behind a warning players confirm. Explicit sexual content (pornography, sexual activity) is never allowed, declared or not. The review plays the game and refuses undeclared sexual content or violence.": "Violencia, sangre, lenguaje, miedo, contenido sexual, drogas, apuestas, temas para adultos, luces intermitentes y chat entre jugadores. La plataforma calcula la clasificación por edad a partir de esto. Los juegos para adultos se permiten si se declaran: se muestran como 18+, difuminados y tras un aviso que el jugador confirma. El contenido sexual explícito (pornografía, actividad sexual) no se permite nunca, se declare o no. La revisión juega al juego y rechaza el contenido sexual o la violencia no declarados.",
+  "Allow adult (18+) games that declare non-sexual nudity, mature themes or graphic violence (shown blurred, with a warning players confirm). Explicit sexual content is never allowed.": "Permitir juegos para adultos (18+) que declaren desnudez no sexual, temas para adultos o violencia explícita (se muestran difuminados, con un aviso que el jugador confirma). El contenido sexual explícito no se permite nunca.",
+  "Purchase terms": "Condiciones de compra",
+  "Content rules": "Normas de contenido",
+  "Creator agreement": "Acuerdo de creadores",
+  "Creator payouts": "Pagos a creadores",
+  "Copyright": "Derechos de autor",
+  "These legal documents are published in English, and the English text is the one that applies.": "Estos documentos legales se publican en inglés, y se aplica el texto en inglés."
 }
