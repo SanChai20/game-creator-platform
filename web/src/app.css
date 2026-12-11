@@ -521,7 +521,9 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 .set-row .switch { justify-self: end; }
 @media (max-width: 620px) { .set-row { grid-template-columns: minmax(0, 1fr); gap: 10px; } .set-row .switch { justify-self: start; } }
 
-.way-pick { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 12px; }
+.way-pick { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 12px; container-type: inline-size; }
+/* stacked in one column (a phone), the untagged card has no neighbour to line up with, so it drops the empty tag row */
+@container (max-width: 411px) { .way-pick .way-tag.none { display: none; } }
 .way-pick button { display: grid; align-content: start; gap: 4px; padding: 16px; border-radius: 16px; background: var(--fill); color: var(--text); text-align: left; cursor: pointer; transition: background-color var(--dur-fast); }
 .way-pick button:hover { background: var(--fill-2); }
 .way-pick button.on { background: var(--accent-wash); }
