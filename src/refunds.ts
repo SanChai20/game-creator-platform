@@ -9,11 +9,11 @@
 // self-service until an admin gives it back), automatic refunds are off, or Stripe did not answer. While a request
 // A request is judged by the moment it was made. Build skills are non-refundable and never get one.
 //
-// The money of every refund (settleRefund): the game was a direct charge on the creator's own Stripe account, so the
-// refund is made on that account (the Stripe-Account header), and the platform's application fee is refunded with it in
-// proportion (refund_application_fee). The buyer gets the full price back; Stripe keeps its processing fee, from the
-// creator's account, as it does for any merchant. A sale made before direct charges (no stripe_account) was charged by
-// the platform and is refunded from the platform. When the creator's balance is short, Stripe can leave the refund
+// The money of every refund (settleRefund): since payments v5 every sale is charged on the platform's own Stripe account,
+// so the refund is made there, the buyer gets the full price back, and the creator's share of the sale is taken back from
+// their earnings ledger (src/earnings.ts); the processing fee Stripe keeps is the platform's. A sale made before v5 as a
+// direct charge on the creator's own Stripe account (stripe_account set) is refunded on that account (the Stripe-Account
+// header), with the platform's application fee refunded in proportion (refund_application_fee). Stripe can leave a refund
 // pending; refund.updated and refund.failed keep its state on the request (syncRefund) for an admin to follow up.
 import { AppError, notFound, type Env } from './env';
 import { getSettings, type Settings } from './settings';

@@ -399,10 +399,11 @@ export async function storeList(env: Env, origin: string, user: User | null, q: 
   };
 }
 
-/** Whether a creator's selling account takes payments now (an active account whose Stripe account can charge cards). */
+/** Whether a creator's paid items can be sold now: an active creator who has given their payout details (payments v5:
+ *  the platform sells, and owes the creator their share). */
 async function sellerReady(env: Env, ownerId: string): Promise<boolean> {
-  const o = await env.DB.prepare('SELECT status, stripe_account, stripe_charges_enabled FROM users WHERE id = ?').bind(ownerId).first<{ status: string; stripe_account: string | null; stripe_charges_enabled: number }>();
-  return !!o && o.status === 'active' && !!o.stripe_account && !!o.stripe_charges_enabled;
+  const o = await env.DB.prepare('SELECT status, EXISTS (SELECT 1 FROM payout_profiles pp WHERE pp.user_id = users.id) AS ready FROM users WHERE id = ?').bind(ownerId).first<{ status: string; ready: number }>();
+  return !!o && o.status === 'active' && !!o.ready;
 }
 
 /** One game's skill: its listing, and its full content and SKILL.md in the requested platform language (default English). */

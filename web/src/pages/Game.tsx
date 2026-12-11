@@ -344,7 +344,7 @@ export function Game({ slug }: { slug: string }) {
   const canGift = !!user && !!data.gift && !data.is_owner && !!config.payments;
   const offer = data.bundle_offer as { title: string; slug: string; percent_off: number; price_cents: number } | null;
   const payCents = Math.min(g.price_cents, coupon ? coupon.price_cents : Infinity, offer ? offer.price_cents : Infinity);
-  // a paid game is for sale while its creator's selling account takes payments (players pay the creator directly)
+  // a paid game is for sale once its creator has given their payout details (payments v5: the platform sells it)
   const canBuy = !!config.payments && data.for_sale !== false;
   const sale = saleOn(g);
   const ks = keyStyle(g.slug);

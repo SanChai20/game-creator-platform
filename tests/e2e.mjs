@@ -530,12 +530,11 @@ GCP.ready();
   assert.equal((await svc('save', { op: 'set', key: 'acct', value: 1 })).ok, true);   // accounts are not affected
   ok('require login to play: on refuses visitors; off lets guests play free games with their own saves, short sessions, no reviews; back on ends every guest service at once');
 
-  // paid game: a price needs a selling account first; then purchase required, checkout, webhook, split, refund path
+  // paid game: a price needs payout details first (payments v5); then purchase required, checkout, webhook, split, refund path
   assert.equal((await A.patch(`/api/console/projects/${pid}`, { price_cents: 499 })).json.code, 'seller_setup_required');
-  must(await A.post('/api/billing/seller-account', { country: 'US' }));
-  assert.equal(must(await A.post('/api/billing/seller-account/refresh')).ready, true);
+  must(await A.put('/api/console/payout-profile', { legal_name: 'E2E Maker', entity: 'individual', country: 'US', tax_form: 'W-9', wise_email: 'maker@example.com', currency: 'USD', confirm: true }));
   const priced = await tool('update_project', { project: pid, price_cents: 499 });
-  assert.equal(priced.creator_receives_per_sale, '$4.49');
+  assert.match(priced.creator_receives_per_sale, /^\$4\.49 before/);
   await tool('update_project', { project: pid, price_cents: 50 }, true);
   assert.equal((await B.post(`/api/games/${slug}/play`)).status, 402);
   ok('paid game: playing without buying is refused');

@@ -242,12 +242,12 @@ test('a skill price stays within the platform range, and cannot be set before a 
   await writeSkill(env, project(env), { content: GOOD }, 'agent');
   await assert.rejects(setSkillPrice(env, S, project(env), 50, 'c'), /from \$1\.99/);
   await assert.rejects(setSkillPrice(env, { ...S, paid_skills_enabled: false }, project(env), 999, 'c'), /turned off/);
-  // a price needs the creator's selling account to take payments (sales are charged on it); free needs none
+  // a price needs the creator's payout details (payments v5: the platform sells it and pays their share); free needs none
   await assert.rejects(setSkillPrice(env, S, project(env), 999, 'c'), (e) => e.code === 'seller_setup_required');
-  env.DB.sql.exec("UPDATE users SET stripe_account = 'acct_maker', stripe_charges_enabled = 1 WHERE id = 'u_maker'");
+  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, wise_email, currency, submitted_at, updated_at) VALUES ('u_maker', 'Maker', 'individual', 'US', 'W-9', 'm@x.test', 'USD', 0, 0)");
   await setSkillPrice(env, S, project(env), 999, 'c');
   assert.equal(project(env).skill_price_cents, 999);
-  env.DB.sql.exec("UPDATE users SET stripe_charges_enabled = 0 WHERE id = 'u_maker'");
+  env.DB.sql.exec("DELETE FROM payout_profiles WHERE user_id = 'u_maker'");
   await setSkillPrice(env, S, project(env), 0, 'c');
   assert.equal(project(env).skill_price_cents, 0);
 });

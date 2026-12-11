@@ -2,6 +2,7 @@
 // for the web app, the SDK, the kits and the vendored Three.js build.
 // @ts-ignore plain JS module
 import { removalRefunds } from './refunds';
+import { fillProcessingFees } from './payouts';
 import { restoreDue } from './copyright';
 import { phaseNotices as jamNotices } from './jams.js';
 import { AuthorizationError, CimdFetchError, OAuthProvider, type ConsentDescription } from '@cloudflare/workers-oauth-provider';
@@ -882,6 +883,8 @@ const handler = {
     job('copyright restores', () => restoreDue(env));
     // buyers of games the platform removed get their money back, a few at a time (src/refunds.ts, audit H6)
     job('removal refunds', () => removalRefunds(env));
+    // Stripe's processing fee on sales recorded before Stripe had it (src/payouts.ts)
+    job('processing fees', () => fillProcessingFees(env));
     // bring game Workers deployed with an older runtime up to this build's (a no-op once all are current)
     job('rollout', () => rolloutRuntime(env));
     // live games published before adult games were labelled get their age rating on the project (a no-op once all have one)

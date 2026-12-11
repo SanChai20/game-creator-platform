@@ -64,7 +64,7 @@ export function Support() {
         <Card pad title={t('Help for creators', '创作者常见问题')}>
           <ul className="support-list">
             <li><Go site="creator" to="/docs">{t('Docs', '文档')}</Go>: {t('connecting your agent, uploading a build, verification and going live.', '连接智能体、上传构建、验证与上线。')}</li>
-            <li><Go site="creator" to="/console/earnings">{t('Sales', '销售')}</Go>: {t('your selling account, orders and your Stripe Dashboard.', '收款商户账户、订单与 Stripe 控制台。')}</li>
+            <li><Go site="creator" to="/console/earnings">{t('Sales', '销售')}</Go>: {t('your earnings, payout details, payouts and orders.', '收益、打款资料、打款记录与订单。')}</li>
             <li><Go site="creator" to="/license">{t('Creator license', '创作者许可证')}</Go>: {t('what the license covers and how to buy or renew it.', '许可证包含什么，以及如何购买或续期。')}</li>
             <li>{t('When a game fails verification, include the project and the version number in your email.', '如果游戏验证失败，请在邮件中写上项目和版本号。')}</li>
           </ul>

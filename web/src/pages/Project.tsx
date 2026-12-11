@@ -544,10 +544,10 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
         <div className="hc-col" style={{ gap: 24 }}>
           <p className="hc-mute">{SELLING_NOTE()}</p>
           {s.paid_games_enabled && !user?.seller_ready && (
-            <Notice tone={p.price_cents > 0 || p.skill_price_cents > 0 ? 'warn' : 'info'} actions={<Button size="sm" variant="primary" to="/console/earnings">{user?.has_seller_account ? t('Finish setup', '完成设置') : t('Set up selling', '开通销售')}</Button>}>
+            <Notice tone={p.price_cents > 0 || p.skill_price_cents > 0 ? 'warn' : 'info'} actions={<Button size="sm" variant="primary" to="/console/earnings">{t('Add payout details', '填写打款资料')}</Button>}>
               {p.price_cents > 0 || p.skill_price_cents > 0
-                ? t('Players cannot buy this game or its skill until your selling account is ready. Players pay you directly through your own Stripe account.', '在你的收款商户账户就绪之前，玩家无法购买这款游戏或其技能。玩家会通过你自己的 Stripe 账户直接向你付款。')
-                : t('To set a price, first set up your selling account under Sales. Players pay you directly through your own Stripe account.', '要设置价格，请先在“销售”页开通收款商户账户。玩家会通过你自己的 Stripe 账户直接向你付款。')}
+                ? t('Players cannot buy this game or its skill until you add your payout details under Sales. We pay your share of each sale through Wise.', '在你于“销售”页填写打款资料之前，玩家无法购买这款游戏或其技能。你在每笔销售中的分成将通过 Wise 支付给你。')
+                : t('To set a price, first add your payout details under Sales. Players buy from the platform, and we pay your share of each sale through Wise.', '要设置价格，请先在“销售”页填写打款资料。玩家向平台购买，你在每笔销售中的分成将通过 Wise 支付给你。')}
             </Notice>
           )}
           <div className="ap-split even">

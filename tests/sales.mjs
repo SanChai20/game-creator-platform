@@ -36,6 +36,8 @@ function world(price = 1000) {
   const DB = d1();
   // the creator's selling account takes payments, so they can set prices (src/earnings.ts requireSeller)
   DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at, stripe_account, stripe_charges_enabled) VALUES ('u_maker', 'm@x.test', 'Maker', '', 'user', 'active', 0, 'acct_maker', 1), ('u_buyer', 'b@x.test', 'Buyer', '', 'user', 'active', 0, NULL, 0)").run();
+  // payments v5: a creator can set a price once they have given their payout details
+  DB.sql.prepare("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, wise_email, currency, submitted_at, updated_at) VALUES ('u_maker', 'Maker Person', 'individual', 'GB', 'W-8BEN', 'm@x.test', 'GBP', 0, 0)").run();
   DB.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g1', 'u_maker', 'g', 'Game', 'live', ?, 0, 0)").run(price);
   return { DB };
 }
@@ -119,8 +121,8 @@ test('the regular price is fixed during a sale, and raising it delays the next s
   const h = world(1500);
   await updateProjectMeta(h, row(h), { price_cents: 1000 });
   assert.equal(row(h).price_raised_at, null);
-  // a creator whose selling account is not ready cannot set or change a price; going free (or keeping it) needs none
-  h.DB.sql.prepare("UPDATE users SET stripe_charges_enabled = 0 WHERE id = 'u_maker'").run();
+  // a creator without payout details cannot set or change a price; going free (or keeping it) needs none
+  h.DB.sql.prepare("DELETE FROM payout_profiles WHERE user_id = 'u_maker'").run();
   await assert.rejects(updateProjectMeta(h, row(h), { price_cents: 1200 }), (e) => e.code === 'seller_setup_required');
   await updateProjectMeta(h, row(h), { price_cents: 1000 });
   await updateProjectMeta(h, row(h), { price_cents: 0 });

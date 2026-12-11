@@ -180,6 +180,7 @@ export const JOBS: { job: string; every: number; what: string }[] = [
   { job: 'rollout', every: 10, what: 'Game runtime rollout' },
   { job: 'mature', every: 10, what: 'Age rating backfill' },
   { job: 'copyright restores', every: 10, what: 'Games restored after a copyright counter-notice' },
+  { job: 'processing fees', every: 10, what: 'Stripe processing fees on new sales' },
   { job: 'cleanup', every: 1440, what: 'Expired data cleanup' },
   { job: 'fingerprints', every: 1440, what: 'Originality fingerprint backfill' },
 ];
