@@ -5768,5 +5768,6 @@
   "This counter-notice is already {status}.": "這則反通知已經是 {status} 狀態。",
   "The notice it answers no longer disables the game.": "它所回應的通知已不再停用該遊戲。",
   "No copyright notice with that reference is about one of your games.": "沒有這個編號、且涉及你的遊戲的版權通知。",
-  "action must be one of: {actions}.": "action 必須是以下之一：{actions}。"
+  "action must be one of: {actions}.": "action 必須是以下之一：{actions}。",
+  "The counter-notice could not be emailed to the sender of the notice, so nothing changed. Try again in a few minutes.": "反通知未能寄給通知寄件人，因此沒有任何變更。請幾分鐘後再試。"
 }

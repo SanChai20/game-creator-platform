@@ -5746,5 +5746,6 @@
   "This counter-notice is already {status}.": "Este contraaviso ya está {status}.",
   "The notice it answers no longer disables the game.": "El aviso al que responde ya no desactiva el juego.",
   "No copyright notice with that reference is about one of your games.": "Ningún aviso de derechos de autor con esa referencia trata de uno de tus juegos.",
-  "action must be one of: {actions}.": "action debe ser uno de: {actions}."
+  "action must be one of: {actions}.": "action debe ser uno de: {actions}.",
+  "The counter-notice could not be emailed to the sender of the notice, so nothing changed. Try again in a few minutes.": "No se pudo enviar el contraaviso por correo a quien envió el aviso, así que no cambió nada. Inténtalo de nuevo en unos minutos."
 }

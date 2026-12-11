@@ -494,6 +494,7 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "copyright.counter_already": (p) => t("This counter-notice is already {status}.", "这条反通知已经是 {status} 状态。", p),
   "copyright.notice_no_longer_disables": (p) => t("The notice it answers no longer disables the game.", "它所回应的通知已不再禁用该游戏。", p),
   "copyright.not_about_your_games": (p) => t("No copyright notice with that reference is about one of your games.", "没有这个编号、且涉及你的游戏的版权通知。", p),
+  "copyright.counter_not_emailed": (p) => t("The counter-notice could not be emailed to the sender of the notice, so nothing changed. Try again in a few minutes.", "反通知未能发送给通知发送方，因此没有任何更改。请几分钟后重试。", p),
   "copyright.action_must_one": (p) => t("action must be one of: {actions}.", "action 必须是以下之一：{actions}。", p),
 };
 

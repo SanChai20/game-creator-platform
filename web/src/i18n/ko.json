@@ -5747,5 +5747,6 @@
   "This counter-notice is already {status}.": "이 이의 제기는 이미 {status} 상태입니다.",
   "The notice it answers no longer disables the game.": "답변 대상 신고가 더 이상 게임을 차단하지 않습니다.",
   "No copyright notice with that reference is about one of your games.": "그 참조 번호로 내 게임에 관한 저작권 신고가 없습니다.",
-  "action must be one of: {actions}.": "action은 다음 중 하나여야 합니다: {actions}."
+  "action must be one of: {actions}.": "action은 다음 중 하나여야 합니다: {actions}.",
+  "The counter-notice could not be emailed to the sender of the notice, so nothing changed. Try again in a few minutes.": "이의 제기를 신고자에게 이메일로 보내지 못해 아무것도 변경되지 않았습니다. 몇 분 뒤 다시 시도하세요."
 }
