@@ -193,5 +193,7 @@
  "Messages each account can send the creator assistant per day (0: no limit)": "每个账户每天可以向创作助手发送的消息数（0：不限）",
  "Least kept in the Stripe available balance after a creator transfer, for Stripe fees billed before sales settle (a transfer that would go below it waits for the next daily payout)": "创作者转账后 Stripe 可用余额至少保留的金额，用于在销售款结算前 Stripe 扣收的费用（会低于此金额的转账等到下一次每日打款）",
  "Hours a buyer waits for the creator to answer a purchase question before they can ask the platform to step in (they can at once after the creator answers)": "买家等待创作者回复购买问题的小时数，之后才能请平台介入（创作者回复后即可立即请求）",
- "Allow adult (18+) games that declare non-sexual nudity, mature themes or graphic violence (shown blurred, with a warning players confirm). Explicit sexual content is never allowed.": "允许声明了非性意味裸露、成人主题或血腥暴力的成人（18+）游戏（封面模糊显示，玩家需确认警告）。露骨的性内容一律不允许。"
+ "Allow adult (18+) games that declare non-sexual nudity, mature themes or graphic violence (shown blurred, with a warning players confirm). Explicit sexual content is never allowed.": "允许声明了非性意味裸露、成人主题或血腥暴力的成人（18+）游戏（封面模糊显示，玩家需确认警告）。露骨的性内容一律不允许。",
+ "Lowest amount of available earnings a creator can ask to be paid out (shown in the creator agreement and payout policy)": "创作者申请打款时可用收益的最低金额（显示在创作者协议和付款政策中）",
+ "Days after a sale before a creator's earnings from it become available for payout (shown in the creator agreement and payout policy)": "销售后多少天，创作者从该笔销售获得的收益才可申请打款（显示在创作者协议和付款政策中）"
 }
