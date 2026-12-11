@@ -83,6 +83,7 @@ export interface Project {
   age: number | null;                           // the live version's age rating (null until recorded)
   mature: string;                               // adults-only categories of the live version, comma-separated: sexual, violence, other ('' for everyone)
   storage_bytes?: number | null;                // storage this game may use; null: the platform default (bundle_max_bytes)
+  copyright_hold?: string | null;               // the copyright notice that disabled access to the game (src/copyright.ts)
 }
 
 export interface Version {

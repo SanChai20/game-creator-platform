@@ -2,6 +2,7 @@
 // for the web app, the SDK, the kits and the vendored Three.js build.
 // @ts-ignore plain JS module
 import { removalRefunds } from './refunds';
+import { restoreDue } from './copyright';
 import { phaseNotices as jamNotices } from './jams.js';
 import { AuthorizationError, CimdFetchError, OAuthProvider, type ConsentDescription } from '@cloudflare/workers-oauth-provider';
 import { Hono } from 'hono';
@@ -877,6 +878,8 @@ const handler = {
     });
     // jam entrants hear when voting opens and when the results are out (src/jams.js)
     job('jams', () => jamNotices(env.DB));
+    // games a copyright notice disabled come back 10 business days after an accepted counter-notice (src/copyright.ts)
+    job('copyright restores', () => restoreDue(env));
     // buyers of games the platform removed get their money back, a few at a time (src/refunds.ts, audit H6)
     job('removal refunds', () => removalRefunds(env));
     // bring game Workers deployed with an older runtime up to this build's (a no-op once all are current)

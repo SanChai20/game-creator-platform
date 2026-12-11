@@ -8,6 +8,7 @@ import { currentSite } from '../site';
 import { SkT, SkText } from '../ui/skeleton';
 import { LEGAL_DOCS, legalText, type Block, type LegalDoc } from '../legal-text';
 import { hasLegalText, loadLegalText, type LegalTextFn } from '../legal';
+import { CopyrightForms } from '../copyright-forms';
 export { LEGAL_DOCS, type LegalDoc };
 export const legalTitle = (d: LegalDoc) => ({
   terms: t('Terms of service', '服务条款'), purchases: t('Purchase terms', '购买条款'), refunds: t('Refund policy', '退款政策'),
@@ -54,6 +55,7 @@ export function Legal({ doc }: { doc: LegalDoc }) {
     hours: Number(s.refund_window_hours ?? 24), minutes: Number(s.refund_max_play_minutes ?? 15),
     limitN: Number(s.refund_limit_count ?? 3), limitDays: Number(s.refund_limit_days ?? 30),
     chatDays: Math.max(7, Number(s.dm_keep_days) || 365),
+    agent: OPERATOR.copyrightAgent, agentPhone: OPERATOR.copyrightPhone, dmcaReg: OPERATOR.dmcaRegistration,
     payoutMin: Number(s.payout_min_cents ?? 10000) / 100, holdDays: Number(s.earnings_hold_days ?? 14),
   });
   return (
@@ -74,6 +76,7 @@ export function Legal({ doc }: { doc: LegalDoc }) {
           ))}
         </div>
       ) : <LegalSections />}
+      {doc === 'copyright' && <CopyrightForms />}
     </LegalFrame>
   );
 }

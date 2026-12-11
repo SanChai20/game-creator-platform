@@ -4,7 +4,7 @@
 import type { LegalDoc, LegalVars, Section } from '../legal-text.ts';
 
 export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
-  const { brand, op, state, address, support, legal, cut, openCut, skillPct, hours, minutes, limitN, limitDays, chatDays, payoutMin, holdDays } = v;
+  const { brand, op, state, address, support, legal, cut, openCut, skillPct, hours, minutes, limitN, limitDays, chatDays, payoutMin, holdDays, agent, agentPhone, dmcaReg } = v;
   const minUsd = `USD ${Number.isInteger(payoutMin) ? payoutMin : payoutMin.toFixed(2)}`, hold = `${holdDays} día${holdDays === 1 ? '' : 's'}`;
   const window = hours % 24 === 0 ? `${hours / 24} día${hours === 24 ? '' : 's'} (${hours} horas)` : `${hours} horas`;
   const share = 100 - cut, openShare = 100 - openCut, skillShare = 100 - skillPct;
@@ -302,12 +302,15 @@ export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
 
     case 'copyright': return [
       { h: 'Nuestro enfoque', body: [
-        `${brand} respeta la propiedad intelectual. Los creadores deben ser titulares de todo lo que suben y venden, o tener permiso para ello. Respondemos a las notificaciones válidas de infracción conforme a la Digital Millennium Copyright Act de los EE. UU. (17 U.S.C. §512) y demás legislación aplicable, y cancelamos, en las circunstancias apropiadas, las cuentas de los infractores reincidentes. Este proceso no decide la titularidad en lugar de un tribunal.`,
+        `${brand} respeta la propiedad intelectual. Los creadores deben ser titulares de todo lo que suben y venden, o tener permiso para ello. ${op} es un proveedor de servicios en el sentido de la Digital Millennium Copyright Act de los EE. UU. (17 U.S.C. §512): respondemos a las notificaciones válidas de presunta infracción retirando el material o inhabilitando el acceso a él, permitimos a los creadores responder con contranotificaciones y cancelamos, en las circunstancias apropiadas, las cuentas de los infractores reincidentes. Este proceso no decide la titularidad en lugar de un tribunal.`,
+      ] },
+      { h: 'Agente designado', body: [
+        `Nuestro agente para recibir notificaciones de presunta infracción está inscrito en el Directorio de Agentes Designados DMCA de la Oficina de Derechos de Autor de los EE. UU. (DMCA Designated Agent Directory) con el número de registro ${dmcaReg}, para ${op} y los nombres alternativos ${brand}, hearthcade.com, hearthcade.app y horylo.com.`,
+        { rows: [['Agente designado', agent], ['Dirección postal', address], ['Teléfono', agentPhone], ['Correo electrónico', legal], ['Registro', dmcaReg]] },
+        'La forma más rápida de enviar una notificación o una contranotificación es el formulario de esta página, que pide todos los elementos que exige la ley. Las notificaciones enviadas al agente por correo postal o electrónico se tramitan de la misma manera. El agente solo tramita notificaciones de derechos de autor; es posible que otras solicitudes que se le envíen no reciban respuesta.',
       ] },
       { h: 'Notificaciones de derechos de autor', body: [
-        'Envíe las notificaciones a nuestro agente de derechos de autor:',
-        { rows: [['Agente de derechos de autor', `${op}, Attn: Copyright Agent (a la atención del agente de derechos de autor)`], ['Dirección postal', address], ['Correo electrónico', legal]] },
-        'Una notificación debe incluir:',
+        'Una notificación debe hacerse por escrito e incluir:',
         { list: [
           'la firma física o electrónica de una persona autorizada para actuar en nombre del titular de los derechos de autor;',
           'la obra protegida que se alega infringida (o una lista representativa, si son varias obras);',
@@ -316,17 +319,32 @@ export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
           'una declaración de que cree de buena fe que el uso no está autorizado por el titular de los derechos de autor, su agente o la ley;',
           'una declaración de que la información de la notificación es exacta y, bajo pena de perjurio, de que está autorizado para actuar en nombre del titular del derecho que se alega infringido.',
         ] },
-        'Tergiversar a sabiendas una infracción puede hacerle responsable de daños y perjuicios. Podemos retirar o inhabilitar el material, informar al creador y compartir con él la notificación.',
+        'Afirmar a sabiendas y falsamente que un material es infractor puede hacerle responsable de daños y perjuicios (17 U.S.C. §512(f)).',
+      ] },
+      { h: 'Qué ocurre con una notificación', body: [
+        { list: [
+          'Recibe por correo electrónico una copia de su notificación con su referencia en cuanto llega.',
+          'Nuestro agente de derechos de autor la revisa, normalmente en un plazo de dos días hábiles. Si a una notificación le falta un elemento obligatorio, se responde indicando lo que falta.',
+          `Cuando es válida, inhabilitamos de inmediato el acceso al juego: queda fuera de línea, no puede volver a ponerse en línea ni volver a publicarse por ninguna vía mientras la notificación siga vigente, y su ficha sale de la tienda. Los archivos y las compras se conservan.`,
+          'Informamos al creador, con una copia de la notificación (su nombre, organización, correo electrónico y las obras y el material que indicó; no su dirección ni su número de teléfono), y de cómo enviar una contranotificación.',
+          'Cada paso, correo electrónico y decisión queda registrado con su hora, y se conserva.',
+        ] },
       ] },
       { h: 'Contranotificaciones', body: [
-        'Si cree que un material se retiró por error o por una identificación errónea, envíe a nuestro agente de derechos de autor una contranotificación con:',
+        'Si cree que su juego se retiró o se inhabilitó por error o por una identificación errónea, puede enviar a nuestro agente de derechos de autor una contranotificación. El formulario de esta página es para el creador del juego, con la sesión iniciada; se abre desde el enlace del correo que le enviamos. Una contranotificación debe incluir:',
         { list: [
           'su firma física o electrónica;',
           'el material retirado y dónde aparecía antes de su retirada;',
           'una declaración, bajo pena de perjurio, de que cree de buena fe que se retiró por error o por una identificación errónea;',
-          'su nombre, dirección y número de teléfono, y una declaración de que acepta la jurisdicción del tribunal federal de distrito de los EE. UU. correspondiente a su dirección (o, fuera de los EE. UU., de cualquier distrito en el que se nos pueda encontrar) y de que aceptará la notificación de los actos procesales de la persona que envió la notificación original.',
+          'su nombre, dirección y número de teléfono, y una declaración de que acepta la jurisdicción del tribunal federal de distrito de los EE. UU. correspondiente a su dirección (o, fuera de los EE. UU., de cualquier distrito judicial en el que se nos pueda encontrar) y de que aceptará la notificación de los actos procesales de la persona que envió la notificación original o de su agente.',
         ] },
-        'Reenviamos una contranotificación válida a la persona que envió la notificación original y restablecemos el material entre 10 y 14 días hábiles después, salvo que esa persona nos informe de que ha presentado una acción judicial. Pueden seguir aplicándose otras normas de contenido.',
+        'Reenviamos una contranotificación válida, con sus datos, a la persona que envió la notificación original, y restablecemos el material 10 días hábiles después (y no más de 14), salvo que esa persona nos informe antes de que ha presentado una acción judicial para impedir la infracción. Afirmar a sabiendas y falsamente que un material se retiró por error puede hacerle responsable de daños y perjuicios. Pueden seguir aplicándose otras normas de contenido.',
+      ] },
+      { h: 'Infractores reincidentes', body: [
+        `Cada notificación válida que nos lleva a inhabilitar un juego de un creador supone una advertencia (strike) en su cuenta. Se retira si la notificación se retira o si el juego se restablece tras una contranotificación. Un creador con tres advertencias en un plazo de doce meses es un infractor reincidente: cancelamos su cuenta y dejamos de vender sus juegos, salvo que las circunstancias demuestren que las advertencias no correspondían a infracciones (por ejemplo, notificaciones retiradas posteriormente). Podemos actuar antes ante una infracción evidente o deliberada. Un creador cuya cuenta se haya cancelado no puede abrir una cuenta nueva.`,
+      ] },
+      { h: 'Medidas técnicas estándar', body: [
+        `${brand} admite las medidas técnicas estándar que los titulares de derechos de autor utilizan para identificar o proteger obras protegidas, en el sentido de 17 U.S.C. §512(i), y no interfiere con ellas. Los juegos se sirven tal como sus creadores los subieron: no eliminamos de sus archivos avisos de derechos de autor, marcas de agua, archivos de licencia ni metadatos de derechos. Cada nueva versión se comprueba antes de publicarse para detectar copias de otros juegos de la plataforma, y los jugadores pueden denunciar un juego que copie la obra de otra persona.`,
       ] },
       { h: 'Otras reclamaciones', body: [
         `Para reclamaciones sobre marcas, suplantación de identidad, privacidad u otras cuestiones legales, escriba a ${legal} indicando el derecho afectado, dónde está el contenido y sus pruebas. Las tramitamos conforme a la Política de contenido y uso aceptable.`,

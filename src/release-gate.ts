@@ -20,10 +20,11 @@ import { now, parseJson } from './util';
 import { hasDesignedCover, LANG_NAMES_EN, listingCoverage, missingBaseListing } from './listing';
 import { deviceProblems } from './platform-requirements.js';
 import { capGate } from './store-quality';
+import { holdReason } from './copyright-core';
 import { checkCover, coverRules } from './cover-spec.js';
 
 /** The ruleset's version. Bump it whenever a rule is added or tightened; each stored outcome names the one it used. */
-export const RULESET = '2026-12-11.1';
+export const RULESET = '2026-12-11.2';
 
 export type GateMode = 'publish' | 'rollback' | 'restore';
 export type RuleStatus = 'pass' | 'fail' | 'waived' | 'skipped';
@@ -43,6 +44,7 @@ export interface GateResult { ok: boolean; ruleset: string; mode: GateMode; proj
  */
 export const RULES: { id: string; title: string; modes: GateMode[]; waivable: boolean; what: string }[] = [
   { id: 'game_status', title: 'The game is allowed on the platform', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'A game the platform removed cannot go live again until an admin restores it.' },
+  { id: 'copyright', title: 'No copyright notice holds it offline', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'A game whose access was disabled after a valid copyright notice (/legal/copyright) stays offline, by any path, until the notice is withdrawn or the creator\'s counter-notice runs its course.' },
   { id: 'allowed_content', title: 'Its content is allowed on the platform', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'Explicit sexual content is never sold or hosted, declared or not (the Content and Acceptable Use Policy, and the rules of the platform\'s payment providers). A version that declares content.sexual "explicit" cannot go live.' },
   { id: 'account', title: 'The creator\'s account is in good standing', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'A suspended account cannot put games live.' },
   { id: 'license', title: 'The creator has a valid creator license', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'Publishing needs a creator license while the platform requires one.' },
@@ -185,6 +187,9 @@ export async function releaseGate(env: Env, p: Project, v: Version, input: GateI
   const has = (id: string) => RULE.get(id)!.modes.includes(mode);
 
   rule('game_status', p.status === 'removed' ? { code: 'removed', http: 403, reason: `This game was removed by the platform${p.removed_reason ? `: ${p.removed_reason}` : '.'}`, fix: 'Contact the platform. Only an admin can restore a removed game.' } : null);
+
+  const hold = holdReason(p);
+  rule('copyright', hold ? { code: 'copyright_hold', http: 403, reason: hold, fix: 'Answer the notice with a counter-notice at /legal/copyright if you believe it is a mistake, or remove the material and write to the platform\'s copyright agent.' } : null);
 
   // explicit sexual content is never allowed (/legal/content): this also stops a rollback to a version verified before the rule
   const declared = await ensureVersionMeta(env, v).then((m) => m.meta.meta.content).catch(() => null);

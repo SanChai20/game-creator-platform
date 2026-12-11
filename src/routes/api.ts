@@ -91,6 +91,7 @@ import { deleteFacts, deleteProject, deleteVerdict } from '../project-delete';
 import { pageMeta, parsePage } from '../paging';
 import { normalizeProjectIds } from '../mcp/scope';
 import { addSeen, clearSeen, seenList, setPrefs } from '../account-prefs';
+import { counterInfo, receiveCounter, receiveNotice, type NoticeInput } from '../copyright';
 
 type App = { Bindings: Env; Variables: AppVariables };
 export const api = new Hono<App>();
@@ -1713,6 +1714,23 @@ api.post('/games/:slug/report', async (c) => {
   await logEvent(c.env, p.id, 'player_report', detail ? `${reason}: ${detail}` : reason, p.live_version, 'user:' + u.id);
   await fileReport(c.env, await getSettings(c.env), p, u.id, reason as ReportReason, detail);
   return c.json({ ok: true });
+});
+
+// Copyright notices and counter-notices (src/copyright.ts, /legal/copyright). A notice needs no account: rights holders
+// are often not players. A counter-notice comes from the signed-in creator of the game the notice disabled.
+api.post('/copyright/notices', async (c) => {
+  const net = clientNet(c.req.raw);
+  await rateLimit(c.env, 'copyright:' + net, 5, 3600);
+  await rateLimit(c.env, 'copyright:all', 200, 86400);   // a flood cannot bury the agent's queue or mailbox
+  const b = await c.req.json<NoticeInput>().catch(() => ({} as NoticeInput));
+  return c.json(await receiveNotice(c.env, b, { userId: c.get('user')?.id ?? null, net }));
+});
+api.get('/copyright/notices/:id', async (c) => c.json(await counterInfo(c.env, requireUser(c).id, c.req.param('id'))));
+api.post('/copyright/counter', async (c) => {
+  const u = requireUser(c), net = clientNet(c.req.raw);
+  await rateLimit(c.env, 'copyrightcounter:' + u.id, 5, 86400);
+  const b = await c.req.json<NoticeInput>().catch(() => ({} as NoticeInput));
+  return c.json(await receiveCounter(c.env, b, { userId: u.id, net }));
 });
 
 api.post('/games/:slug/reviews', async (c) => {
