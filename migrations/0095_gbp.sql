@@ -241,3 +241,18 @@ CREATE TABLE stripe_refunds (
 );
 CREATE INDEX stripe_refunds_pi ON stripe_refunds(payment_intent);
 CREATE INDEX stripe_refunds_failed ON stripe_refunds(failed_at) WHERE failed_at IS NOT NULL AND resolved_at IS NULL;
+
+-- Stripe Connect is gone (every sale is on the platform's own Stripe account; creators are paid through Wise). A
+-- creator's old connected-account id is archived, then the columns go. Nothing is deleted at Stripe. Old Checkout
+-- Sessions keep their recorded account as evidence (checkout_sessions.stripe_account).
+INSERT INTO stripe_sandbox_archive (source, row_id, row, cleared_at)
+  SELECT 'users.stripe_account', id, json_object('id', id, 'stripe_account', stripe_account, 'stripe_country', stripe_country, 'stripe_charges_enabled', stripe_charges_enabled, 'reason', 'connect removed'), CAST(strftime('%s', 'now') AS INTEGER) * 1000
+  FROM users WHERE stripe_account IS NOT NULL;
+DROP INDEX IF EXISTS users_stripe_account;
+ALTER TABLE users DROP COLUMN stripe_account;
+ALTER TABLE users DROP COLUMN stripe_charges_enabled;
+ALTER TABLE users DROP COLUMN stripe_country;
+DROP INDEX IF EXISTS purchases_stripe_account;
+DROP INDEX IF EXISTS skill_purchases_stripe_account;
+ALTER TABLE purchases DROP COLUMN stripe_account;
+ALTER TABLE skill_purchases DROP COLUMN stripe_account;

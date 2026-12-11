@@ -121,7 +121,7 @@ function Overview() {
   const h = data.health, items: [string, boolean, string][] = [
     [t('Game deployment', '游戏部署'), h.deploy, h.deploy ? `${t('driver', '驱动')}: ${h.driver}` : t('CF_API_TOKEN and CF_ACCOUNT_ID are not set', '未设置 CF_API_TOKEN 与 CF_ACCOUNT_ID')],
     [t('Browser verification', '浏览器验证'), h.browser, h.browser ? t('ready', '就绪') : t('no browser binding', '缺少浏览器绑定')],
-    [t('Payments (Stripe)', '支付（Stripe）'), h.payments, h.payments ? t('ready', '就绪') : t('STRIPE_SECRET_KEY is not set: creator licenses, game sales and selling accounts are off', '未设置 STRIPE_SECRET_KEY：创作者许可证、游戏销售与收款商户账户均不可用')],
+    [t('Payments (Stripe)', '支付（Stripe）'), h.payments, h.payments ? t('ready', '就绪') : t('STRIPE_SECRET_KEY is not set: creator licenses and sales are off', '未设置 STRIPE_SECRET_KEY：创作者许可证和销售均不可用')],
     ...(h.payments && h.stripe_mode ? [[t('Stripe mode', 'Stripe 模式'), h.stripe_mode === 'live', h.stripe_mode === 'live' ? t('live: real payments', '正式环境：真实收款') : t('test key: payments are sandbox only', '测试密钥：只有沙盒支付')] as [string, boolean, string]] : []),
     [t('Stripe webhook', 'Stripe Webhook'), h.webhook, h.webhook ? t('ready', '就绪') : t('STRIPE_WEBHOOK_SECRET is not set: sales, refunds and disputes will not sync', '未设置 STRIPE_WEBHOOK_SECRET：销售、退款和争议无法同步')],
   ];
@@ -159,21 +159,21 @@ function Overview() {
   );
 }
 
-// Going live with Stripe (src/stripe-sandbox.ts): orders, licenses and selling accounts a sandbox left behind, looked up
-// on demand (each selling account is checked with Stripe), then cleared once. Every row taken out is archived.
+// Going live with Stripe (src/stripe-sandbox.ts): orders and licenses a sandbox left behind, looked up on demand, then
+// cleared once. Every row taken out is archived; nothing is deleted at Stripe.
 function StripeSandbox() {
   const { busy, act } = useAct(), [s, setS] = useState<any>(null), [licenses, setLicenses] = useState(true);
   const check = () => act('check', async () => setS(await api('/admin/stripe-sandbox')));
   const clear = () => act('clear', async () => { const r = await api<any>('/admin/stripe-sandbox/clear', { body: { licenses } }); setS(r.left); }, t('Sandbox data cleared.', '沙盒数据已清理。'));
-  const found = s && (s.games + s.skills + s.licenses + s.accounts) > 0;
+  const found = s && (s.games + s.skills + s.licenses) > 0;
   return (
     <section className="ap-panel">
       <header><h3>{t('Sandbox data', '沙盒数据')}</h3><span className="hc-spacer" /><Button size="sm" loading={busy === 'check'} onClick={check}>{s ? t('Check again', '重新检查') : t('Check', '检查')}</Button></header>
-      {!s ? <p className="hc-mute hc-small">{t('Orders paid with test cards, licenses bought with them and selling accounts made in a Stripe sandbox are worth nothing in live mode: the buyers own games nobody paid for, and the creators cannot sell. Check for them once after going live.', '用测试卡支付的订单、用测试卡买的许可证、在 Stripe 沙盒里开的收款商户账户，在正式环境里都没有价值：买家拥有无人付款的游戏，创作者也无法销售。切到正式环境后请检查一次。')}</p>
+      {!s ? <p className="hc-mute hc-small">{t('Orders paid with test cards and licenses bought with them are worth nothing in live mode: the buyers own games nobody paid for. Check for them once after going live.', '用测试卡支付的订单和用测试卡买的许可证在正式环境里没有价值：买家拥有无人付款的游戏。切到正式环境后请检查一次。')}</p>
         : !found ? <p className="hc-mute hc-small">{t('Nothing left from the sandbox.', '没有沙盒留下的数据。')}</p>
         : (
           <Notice tone="warn" title={t('Left over from the sandbox', '沙盒遗留数据')} actions={<Button variant="danger" size="sm" loading={busy === 'clear'} onClick={clear}>{t('Clear', '清理')}</Button>}>
-            <p className="hc-small">{t('{g} game orders and {k} skill orders paid with test cards; {l} licenses ({u} accounts) bought with them; {a} selling accounts from the sandbox. Rows are archived, not lost; creators with a sandbox selling account set up a live one from Sales.', '{g} 笔游戏订单、{k} 笔技能订单用测试卡支付；{l} 个许可证（{u} 个账户）用测试卡购买；{a} 个沙盒收款商户账户。数据会存档而不是直接丢失；沙盒收款商户账户的创作者需要在销售页重新开通正式账户。', { g: s.games, k: s.skills, l: s.licenses, u: s.license_users, a: s.accounts })}</p>
+            <p className="hc-small">{t('{g} game orders and {k} skill orders paid with test cards; {l} licenses ({u} accounts) bought with them. Rows are archived, not lost.', '{g} 笔游戏订单、{k} 笔技能订单用测试卡支付；{l} 个许可证（{u} 个账户）用测试卡购买。数据会存档而不是直接丢失。', { g: s.games, k: s.skills, l: s.licenses, u: s.license_users })}</p>
             {s.licenses > 0 && <label className="hc-row hc-small" style={{ cursor: 'pointer' }}><Switch checked={licenses} onChange={(e) => setLicenses(e.target.checked)} /><span>{t('Also take back licenses bought with test cards', '同时收回用测试卡购买的许可证')}</span></label>}
           </Notice>
         )}
@@ -716,7 +716,12 @@ function MoneyPayouts({ stamp }: { stamp: number }) {
   const settle = (f: any) => act('f' + f.user_id, async () => { await api(`/admin/payouts/final/${f.user_id}`, { body: {} }); await reload(); }, t('Final settlement quoted. The creator authorises it in their console.', '已生成最终结算报价，由创作者在控制台授权。'));
   const [note, setNote] = useState('');
   const release = (h: any) => act('h' + h.id, async () => { await api(`/admin/payouts/settlement-holds/${h.item}/${h.id}/release`, { body: { note } }); setNote(''); await reload(); }, t('Settlement hold released.', '已解除结算暂扣。'));
-  const open = data?.open || [], profiles = data?.profiles || [], holds = data?.settlement_holds || [];
+  // a correction to a creator's earnings (signed pounds, with the reason), and a failed refund followed up
+  const [adj, setAdj] = useState<{ user: string; name: string; amount: string; note: string } | null>(null);
+  const adjust = () => adj && act('adj', async () => { await api(`/admin/payouts/adjust/${adj.user}`, { body: { amount: adj.amount, note: adj.note } }); setAdj(null); await reload(); }, t('Earnings adjusted.', '已调整收益。'));
+  const [rnote, setRnote] = useState('');
+  const resolve = (r: any) => act('r' + r.id, async () => { await api(`/admin/payouts/failed-refunds/${r.id}/resolve`, { body: { note: rnote } }); setRnote(''); await reload(); }, t('Marked as resolved.', '已标记为已处理。'));
+  const open = data?.open || [], profiles = data?.profiles || [], holds = data?.settlement_holds || [], failed = data?.failed_refunds || [];
   return (
     <section className="ap-sec">
       <header>
@@ -754,9 +759,30 @@ function MoneyPayouts({ stamp }: { stamp: number }) {
                     {f.eligibility !== 'approved' && <Button size="sm" variant="primary" disabled={busy === 'v' + f.user_id} onClick={() => review(f, true)}>{t('Mark checked', '标记已核对')}</Button>}
                     {f.eligibility !== 'rejected' && <Button size="sm" disabled={busy === 'v' + f.user_id} onClick={() => review(f, false)}>{t('Not eligible', '不符合条件')}</Button>}
                     {f.eligibility === 'approved' && f.recipient_verified_at && <Button size="sm" variant="ghost" disabled={busy === 'f' + f.user_id} onClick={() => settle(f)}>{t('Final settlement', '最终结算')}</Button>}
+                    <Button size="sm" variant="ghost" onClick={() => setAdj({ user: f.user_id, name: f.name || f.email, amount: '', note: '' })}>{t('Adjust earnings', '调整收益')}</Button>
                   </div></td>
                 </tr>)}</tbody>
               </Table>
+            )}
+            {adj && (
+              <Notice title={t('Adjust earnings: {name}', '调整收益：{name}', { name: adj.name })} actions={<><Button size="sm" variant="primary" disabled={!adj.amount.trim() || !adj.note.trim() || busy === 'adj'} onClick={adjust}>{t('Save', '保存')}</Button><Button size="sm" variant="ghost" onClick={() => setAdj(null)}>{t('Cancel', '取消')}</Button></>}>
+                <p className="hc-small">{t('A credit in pounds (for example 12.50), or a debit with a minus sign (-12.50). The note is kept with your name.', '以英镑填写入账金额（例如 12.50），扣减请加负号（-12.50）。备注会和你的名字一起保存。')}</p>
+                <div className="hc-row wrap" style={{ gap: 8 }}>
+                  <Input value={adj.amount} onChange={(e) => setAdj({ ...adj, amount: e.target.value })} placeholder="12.50" />
+                  <Input value={adj.note} onChange={(e) => setAdj({ ...adj, note: e.target.value })} placeholder={t('Why', '原因')} />
+                </div>
+              </Notice>
+            )}
+            {failed.length > 0 && (
+              <div className="hc-col" style={{ gap: 8 }}>
+                <Notice tone="warn">{t('These Stripe refunds failed. The buyer keeps the game and the sale counts again; contact the buyer, then mark each one resolved.', '这些 Stripe 退款失败了。买家保留游戏，销售重新计入；请联系买家，然后逐一标记为已处理。')}</Notice>
+                <Input value={rnote} onChange={(e) => setRnote(e.target.value)} placeholder={t('How it was resolved', '处理方式')} />
+                <Table>
+                  <thead><tr><th>{t('Refund', '退款')}</th><th>{t('Why', '原因')}</th><th>{t('When', '时间')}</th><th /></tr></thead>
+                  <tbody>{failed.map((r: any) => <tr key={r.id}><td className="hc-mono hc-small">{r.id}<div className="hc-mute">{gbp(r.amount)} · {r.payment_intent}</div></td><td className="hc-small hc-mute">{r.failure_reason || r.status}</td><td className="hc-small">{dateTime(r.failed_at)}</td>
+                    <td className="n"><Button size="sm" disabled={!rnote.trim() || busy === 'r' + r.id} onClick={() => resolve(r)}>{t('Mark resolved', '标记已处理')}</Button></td></tr>)}</tbody>
+                </Table>
+              </div>
             )}
             {holds.length > 0 && (
               <div className="hc-col" style={{ gap: 8 }}>

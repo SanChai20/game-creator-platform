@@ -481,3 +481,36 @@ test('the creator\'s view: balance, eligibility and withdrawals in GBP', async (
   assert.equal(v.eligibility.ok, true);
   assert.ok(v.ledger.every((l) => l.currency === 'gbp'));
 });
+
+test('a transfer Wise returns after it was sent and confirmed delivered still gives the amount back, once', async () => {
+  const env = world(), wise = mockWise(true);
+  await ready(env, wise, 12);
+  const q = await P.requestPayout(env, S, 'u_maker', 10200, wise);
+  await P.authorizePayout(env, 'u_maker', q.id, wise);
+  await P.runPayouts(env, S, wise);
+  const t = payout(env, q.id).wise_transfer_id;
+  wise.simulate(t, 'outgoing_payment_sent');
+  await P.runPayouts(env, S, wise);
+  await P.confirmReceipt(env, 'u_maker', q.id);
+  assert.equal(payout(env, q.id).status, 'delivered');
+  assert.equal((await P.balanceOf(env, 'u_maker')).total, 0);
+  wise.simulate(t, 'funds_refunded');   // the receiving bank sent it back days later
+  assert.equal(await P.wiseEvent(env, S, 'dlv_late', t, 'funds_refunded', wise), 'returned');
+  assert.equal(await P.wiseEvent(env, S, 'dlv_late2', t, 'funds_refunded', wise), 'returned');
+  assert.equal(payout(env, q.id).status, 'returned');
+  assert.equal((await P.balanceOf(env, 'u_maker')).available, 10200);
+  assert.deepEqual(ledger(env).filter(([k]) => k.startsWith('payout')), [['payout', -10200], ['payout_returned', 10200]]);
+  balanced(env);
+});
+
+test('an admin adjustment is one ledger row and one balanced entry, with a note, and the same key counts once', async () => {
+  const env = world();
+  await assert.rejects(P.adjustEarnings(env, 'u_admin', 'u_maker', 1250, ''), (e) => e.code === 'note_required');
+  await assert.rejects(P.adjustEarnings(env, 'u_admin', 'u_maker', 0, 'x'), (e) => e.code === 'amount_nonzero');
+  assert.equal(await P.adjustEarnings(env, 'u_admin', 'u_maker', 1250, 'Returned outside Wise reports', 'k1'), true);
+  assert.equal(await P.adjustEarnings(env, 'u_admin', 'u_maker', 1250, 'Returned outside Wise reports', 'k1'), false);
+  assert.equal(await P.adjustEarnings(env, 'u_admin', 'u_maker', -250, 'Correction', 'k2'), true);
+  assert.deepEqual(ledger(env), [['adjustment', 1250], ['adjustment', -250]]);
+  assert.equal((await P.balanceOf(env, 'u_maker')).available, 1000);
+  balanced(env);
+});

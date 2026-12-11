@@ -55,7 +55,7 @@ export interface RefundState {
   request: RefundRequestInfo | null;
 }
 
-export interface PurchaseRow { id: string; user_id: string; project_id: string; owner_id: string; price_cents: number; fee_cents: number; net_cents: number; provider: string; payment_intent: string | null; stripe_account?: string | null; status: string; created_at: number; title?: string; gifted_by?: string | null }
+export interface PurchaseRow { id: string; user_id: string; project_id: string; owner_id: string; price_cents: number; fee_cents: number; net_cents: number; provider: string; payment_intent: string | null; status: string; created_at: number; title?: string; gifted_by?: string | null }
 
 /** The policy itself, without the database: every reason that applies, most important first. */
 export function refundReasons(s: RS, p: Pick<PurchaseRow, 'status' | 'provider' | 'payment_intent' | 'price_cents' | 'created_at'> & { gifted_by?: string | null }, playedS: number, at: number, o: { refundedBefore?: boolean; request?: Pick<RefundRequestInfo, 'status'> | null } = {}): RefundReason[] {
@@ -197,7 +197,7 @@ export async function recordStripeRefund(env: Env, r: StripeRefund, by?: 'buyer'
  */
 export async function settleStripeRefunds(env: Env, pi: string, chargeAmount?: number): Promise<'refunded' | 'partial' | 'restored' | 'none'> {
   const done = (await env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM stripe_refunds WHERE payment_intent = ? AND status = 'succeeded'").bind(pi).first<{ n: number }>())?.n || 0;
-  const p = await env.DB.prepare("SELECT id, status, price_cents, refunded_cents FROM purchases WHERE payment_intent = ?1 AND status IN ('paid', 'refunded') UNION ALL SELECT id, status, price_cents, refunded_cents FROM skill_purchases WHERE payment_intent = ?1 AND status IN ('paid', 'refunded') ORDER BY status = 'paid' DESC LIMIT 1")
+  const p = await env.DB.prepare("SELECT id, status, price_cents, refunded_cents, status = 'paid' AS live FROM purchases WHERE payment_intent = ?1 AND status IN ('paid', 'refunded') UNION ALL SELECT id, status, price_cents, refunded_cents, status = 'paid' FROM skill_purchases WHERE payment_intent = ?1 AND status IN ('paid', 'refunded') ORDER BY live DESC LIMIT 1")
     .bind(pi).first<{ id: string; status: string; price_cents: number; refunded_cents: number }>();
   if (!p) return 'none';
   const total = chargeAmount && chargeAmount > 0 ? chargeAmount : p.price_cents;

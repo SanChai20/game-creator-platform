@@ -37,15 +37,15 @@ const dayOf = (ms) => new Date(ms).toISOString().slice(0, 10);
 function seed(db, games = 3000) {
   const s = db.sql;
   s.exec('BEGIN');
-  const u = s.prepare("INSERT INTO users (id, email, name, pw_hash, created_at, stripe_account) VALUES (?, ?, ?, 'x', 0, ?)");
-  for (let i = 0; i < 500; i++) u.run('u' + i, `u${i}@x.io`, 'U' + i, i % 5 ? null : 'acct_' + i);
+  const u = s.prepare("INSERT INTO users (id, email, name, pw_hash, created_at) VALUES (?, ?, ?, 'x', 0)");
+  for (let i = 0; i < 500; i++) u.run('u' + i, `u${i}@x.io`, 'U' + i);
   const p = s.prepare("INSERT INTO projects (id, owner_id, slug, title, status, plays, rating_sum, rating_count, created_at, updated_at, published_at, recent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 0)");
   const d = s.prepare('INSERT INTO game_daily (project_id, day, sessions, plays, seconds) VALUES (?, ?, 1, ?, ?)');
   const pl = s.prepare("INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at, seen_at) VALUES (?, ?, 1, 'live', ?, ?, ?, ?, ?)");
   const rv = s.prepare('INSERT OR IGNORE INTO reviews (project_id, user_id, rating, body, created_at, updated_at) VALUES (?, ?, ?, \'\', ?, ?)');
   const sc = s.prepare("INSERT OR IGNORE INTO scores (project_id, board, user_id, name, score, updated_at) VALUES (?, 'default', ?, 'n', ?, 0)");
   const sv = s.prepare("INSERT OR IGNORE INTO saves (project_id, user_id, k, v, updated_at) VALUES (?, ?, 'slot', '1', ?)");
-  const pu = s.prepare("INSERT OR IGNORE INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, stripe_account, status, created_at) VALUES (?1, ?2, ?3, ?4, 500, 50, 450, 'stripe', ?1, ?5, ?6, 'refunded', 0)");
+  const pu = s.prepare("INSERT OR IGNORE INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at) VALUES (?1, ?2, ?3, ?4, 500, 50, 450, 'stripe', ?1, ?5, 'refunded', 0)");
   for (let i = 0; i < games; i++) {
     const id = 'g' + i;
     p.run(id, 'u' + (i % 500), id, 'G' + i, i % 4 === 3 ? 'offline' : 'live', i, (i % 5) * 7, i % 7, T - (i % 90) * DAY);
@@ -57,13 +57,13 @@ function seed(db, games = 3000) {
     rv.run(g, user, 1 + (i % 5), t, t);
     sc.run(g, user, i);
     sv.run(g, i % 9 ? user : 'verify:ps' + i, t);
-    if (i % 4 === 0) pu.run('pur' + i, user, 'g' + (i % games), 'u' + (i % 500), 'pi' + i, i % 8 ? 'acct_' + (i % 500) : null);
+    if (i % 4 === 0) pu.run('pur' + i, user, 'g' + (i % games), 'u' + (i % 500), 'pi' + i);
   }
   s.exec('COMMIT');
 }
 
 const plan = (db, q) => db.sql.prepare('EXPLAIN QUERY PLAN ' + q).all().map((r) => r.detail);
-const scans = (db, q) => plan(db, q).filter((d) => /^SCAN (plays|saves|scores|reviews|purchases|refund_requests|player_stats|users|sessions|game_daily)\b/.test(d) && !/COVERING INDEX/.test(d));
+const scans = (db, q) => plan(db, q).filter((d) => /^SCAN (plays|saves|scores|reviews|purchases|refund_requests|stripe_refunds|creator_ledger|player_stats|users|sessions|game_daily)\b/.test(d) && !/COVERING INDEX/.test(d));
 
 test('hot and scheduled queries are read through indexes', () => {
   const db = d1(); seed(db);
@@ -72,12 +72,13 @@ test('hot and scheduled queries are read through indexes', () => {
     'game page reviews': "SELECT r.rating, r.body, r.created_at, r.updated_at, u.name, r.user_id FROM reviews r JOIN users u ON u.id = r.user_id WHERE r.project_id = 'g1' AND r.hidden = 0 ORDER BY r.updated_at DESC LIMIT 50",
     'rating distribution': "SELECT rating, COUNT(*) AS n FROM reviews WHERE project_id = 'g1' AND hidden = 0 GROUP BY rating",
     'refund update from Stripe': "SELECT 1 FROM refund_requests WHERE refund_ref = 're_1'",
-    'selling account has sales': "SELECT 1 FROM purchases WHERE stripe_account = 'acct_5'",
+    'refunds of a payment': "SELECT COALESCE(SUM(amount), 0) FROM stripe_refunds WHERE payment_intent = 'pi_5' AND status = 'succeeded'",
+    'a sale by its payment': "SELECT id FROM purchases WHERE payment_intent = 'pi_5'",
     'verifier plays cleanup': "DELETE FROM plays WHERE kind = 'verify' AND started_at < 5",
     'account deletion, scores': "DELETE FROM scores WHERE user_id = 'u1'",
     'account deletion, reviews': "DELETE FROM reviews WHERE user_id = 'u1'",
     'account deletion, stats': "DELETE FROM player_stats WHERE user_id = 'u1'",
-    'Stripe account event': "SELECT 1 FROM users WHERE stripe_account = 'acct_5'",
+    'ledger by event': "SELECT 1 FROM creator_ledger WHERE event_key = 'sale:pur_5'",
     'sign-ins cleanup': 'DELETE FROM sessions WHERE expires_at < 5',
     'license payments': "SELECT plan, expires_at FROM payments WHERE user_id = 'u1' AND kind = 'creator_fee' AND status = 'paid'",
   };

@@ -5999,5 +5999,21 @@
   "Date (YYYY-MM-DD, UTC) from which new orders use the new commission rates below; at least 30 days ahead; empty: no change scheduled": "새 주문에 아래 새 수수료율을 적용하는 날짜(YYYY-MM-DD, UTC). 최소 30일 후. 비워 두면 예정된 변경 없음",
   "New platform commission on game and gift sales from that date (percent)": "그날부터 게임 및 선물 판매에 적용되는 새 플랫폼 수수료(%)",
   "New Open Implementation commission from that date (percent)": "그날부터 적용되는 새 Open Implementation 수수료(%)",
-  "New commission on paid build skill sales from that date (percent)": "그날부터 유료 빌드 스킬 판매에 적용되는 새 수수료(%)"
+  "New commission on paid build skill sales from that date (percent)": "그날부터 유료 빌드 스킬 판매에 적용되는 새 수수료(%)",
+  "Enter a non-zero amount in pounds.": "0이 아닌 금액을 파운드로 입력하세요.",
+  "Add a note saying why.": "사유를 메모로 남겨 주세요.",
+  "Say how the failed refund was resolved.": "실패한 환불을 어떻게 처리했는지 적어 주세요.",
+  "You have earnings with us, or a withdrawal on its way. Write to us to close your account: we pay a final settlement once the checks are complete.": "아직 남은 수익이 있거나 출금이 처리 중입니다. 계정을 닫으려면 문의해 주세요. 확인이 끝나면 최종 정산금을 지급합니다.",
+  "STRIPE_SECRET_KEY is not set: creator licenses and sales are off": "STRIPE_SECRET_KEY가 설정되지 않음: 크리에이터 라이선스와 판매를 사용할 수 없습니다",
+  "Orders paid with test cards and licenses bought with them are worth nothing in live mode: the buyers own games nobody paid for. Check for them once after going live.": "테스트 카드로 결제한 주문과 그것으로 산 라이선스는 실서비스에서 가치가 없습니다. 구매자가 아무도 결제하지 않은 게임을 갖게 됩니다. 실서비스로 전환한 뒤 한 번 확인하세요.",
+  "{g} game orders and {k} skill orders paid with test cards; {l} licenses ({u} accounts) bought with them. Rows are archived, not lost.": "테스트 카드로 결제한 게임 주문 {g}건과 스킬 주문 {k}건, 그것으로 산 라이선스 {l}개({u}개 계정). 행은 사라지지 않고 보관됩니다.",
+  "Earnings adjusted.": "수익을 조정했습니다.",
+  "Marked as resolved.": "해결됨으로 표시했습니다.",
+  "Adjust earnings": "수익 조정",
+  "Adjust earnings: {name}": "수익 조정: {name}",
+  "A credit in pounds (for example 12.50), or a debit with a minus sign (-12.50). The note is kept with your name.": "적립은 파운드로(예: 12.50), 차감은 마이너스 기호를 붙여(-12.50) 입력하세요. 메모는 이름과 함께 저장됩니다.",
+  "These Stripe refunds failed. The buyer keeps the game and the sale counts again; contact the buyer, then mark each one resolved.": "이 Stripe 환불은 실패했습니다. 구매자는 게임을 유지하고 판매는 다시 집계됩니다. 구매자에게 연락한 뒤 하나씩 해결됨으로 표시하세요.",
+  "How it was resolved": "처리 방법",
+  "Mark resolved": "해결됨으로 표시",
+  "This refund has no open failure.": "이 환불에는 처리 대기 중인 실패가 없습니다."
 }

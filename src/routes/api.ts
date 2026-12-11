@@ -1883,8 +1883,8 @@ async function checkout(c: Ctx, u: User, name: string, amount: number, metadata:
     ...(o.closeBy ? { expires_at: checkoutExpiry(o.closeBy) } : {}),
   }, { idempotencyKey: orderId });
   await c.env.DB.batch([
-    c.env.DB.prepare('INSERT OR IGNORE INTO checkout_sessions (id, stripe_account, user_id, kind, consent_at, created_at, order_id, currency) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .bind(session.id, null, u.id, kind, consentAt, now(), orderId, CURRENCY),
+    c.env.DB.prepare('INSERT OR IGNORE INTO checkout_sessions (id, user_id, kind, consent_at, created_at, order_id, currency) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .bind(session.id, u.id, kind, consentAt, now(), orderId, CURRENCY),
     c.env.DB.prepare('UPDATE orders SET session_id = ? WHERE id = ?').bind(session.id, orderId),
   ]);
   return c.json({ url: session.url });
@@ -2236,8 +2236,8 @@ async function applySession(env: Env, session: any): Promise<string> {
       if (!/UNIQUE/i.test(String((e as Error).message))) throw e;
       if (await env.DB.prepare('SELECT 1 FROM purchases WHERE provider_ref = ?').bind(session.id).first()) return 'game';
       if (pi) await refundDuplicate(env, pi, session.id);
-      await env.DB.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, stripe_account, status, created_at, refunded_at, duplicate, currency, order_id) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, ?, 'refunded', ?, ?, 1, ?, ?)")
-        .bind('pur_' + rid(20), m.user_id, p.id, p.owner_id, sale.priceCents, session.id, pi, null, now(), now(), sale.currency, sale.orderId).run();
+      await env.DB.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, duplicate, currency, order_id) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, 1, ?, ?)")
+        .bind('pur_' + rid(20), m.user_id, p.id, p.owner_id, sale.priceCents, session.id, pi, now(), now(), sale.currency, sale.orderId).run();
       return 'duplicate_refunded';
     }
     if (m.coupon_id) await countDiscountUse(env.DB, m.coupon_id, m.user_id, session.id);
@@ -2252,8 +2252,8 @@ async function applySession(env: Env, session: any): Promise<string> {
       // the friend made the game (it changed hands while the checkout was open): nothing to give, the payment goes back
       if (await env.DB.prepare('SELECT 1 FROM purchases WHERE provider_ref = ?').bind(session.id).first()) return 'gift';
       if (pi) await refundDuplicate(env, pi, session.id);
-      await env.DB.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, stripe_account, status, created_at, refunded_at, duplicate, gifted_by, currency, order_id) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, ?, 'refunded', ?, ?, 1, ?, ?, ?)")
-        .bind('pur_' + rid(20), m.recipient_id, p.id, p.owner_id, sale.priceCents, session.id, pi, null, now(), now(), m.user_id, sale.currency, sale.orderId).run();
+      await env.DB.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, duplicate, gifted_by, currency, order_id) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, 1, ?, ?, ?)")
+        .bind('pur_' + rid(20), m.recipient_id, p.id, p.owner_id, sale.priceCents, session.id, pi, now(), now(), m.user_id, sale.currency, sale.orderId).run();
       return 'duplicate_refunded';
     }
     try { await recordPurchase(env, await getSettings(env), { openImplementation: freeSkillShared(p), ...sale }); }
@@ -2263,8 +2263,8 @@ async function applySession(env: Env, session: any): Promise<string> {
       if (!/UNIQUE/i.test(String((e as Error).message))) throw e;
       if (await env.DB.prepare('SELECT 1 FROM purchases WHERE provider_ref = ?').bind(session.id).first()) return 'gift';
       if (pi) await refundDuplicate(env, pi, session.id);
-      await env.DB.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, stripe_account, status, created_at, refunded_at, duplicate, gifted_by, currency, order_id) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, ?, 'refunded', ?, ?, 1, ?, ?, ?)")
-        .bind('pur_' + rid(20), m.recipient_id, p.id, p.owner_id, sale.priceCents, session.id, pi, null, now(), now(), m.user_id, sale.currency, sale.orderId).run();
+      await env.DB.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, duplicate, gifted_by, currency, order_id) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, 1, ?, ?, ?)")
+        .bind('pur_' + rid(20), m.recipient_id, p.id, p.owner_id, sale.priceCents, session.id, pi, now(), now(), m.user_id, sale.currency, sale.orderId).run();
       return 'duplicate_refunded';
     }
     const row = await env.DB.prepare('SELECT id, status FROM purchases WHERE provider_ref = ?').bind(session.id).first<{ id: string; status: string }>();
@@ -2288,8 +2288,8 @@ async function applySession(env: Env, session: any): Promise<string> {
       if (!/UNIQUE/i.test(String((e as Error).message))) throw e;
       if (await env.DB.prepare('SELECT 1 FROM skill_purchases WHERE provider_ref = ?').bind(session.id).first()) return 'skill';
       if (pi) await refundDuplicate(env, pi, session.id);
-      await env.DB.prepare("INSERT INTO skill_purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, stripe_account, status, created_at, refunded_at, currency, order_id) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, ?, 'refunded', ?, ?, ?, ?)")
-        .bind('spur_' + rid(20), m.user_id, p.id, p.owner_id, sale.priceCents, session.id, pi, null, now(), now(), sale.currency, sale.orderId).run();
+      await env.DB.prepare("INSERT INTO skill_purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, currency, order_id) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, ?, ?)")
+        .bind('spur_' + rid(20), m.user_id, p.id, p.owner_id, sale.priceCents, session.id, pi, now(), now(), sale.currency, sale.orderId).run();
       return 'duplicate_refunded';
     }
     return 'skill';
@@ -2716,13 +2716,11 @@ api.get('/console/projects/:id/implementation', async (c) => {
   return c.json({ card: await implementationCard(c.env, c.get('origin'), u, p.id) });
 });
 
-// Sales (/console/earnings): the creator's selling account and what they sold on HearthCade. The money itself is in their
-// own Stripe account, shown in their Express Dashboard (balance, payouts to their bank, Stripe's fees, refunds, disputes);
-// these figures are the platform's record of each sale: the price, the platform's cut and what went to the creator before
-// Stripe's processing fee.
+// Sales (/console/earnings): what the creator sold on HearthCade and what they earned. Every sale is the platform's own
+// (on its Stripe account); these figures are the platform's record of each sale: the price, the commission and the
+// creator's share. Stripe's and Wise's fees are the platform's, never the creator's.
 // ?4 (orders) / ?2 (count): a project id to show one game's orders, or NULL for all of the creator's games
-// Every payment for the creator's games and skills is listed, a duplicate payment that was refunded at once included, so
-// the list matches the payments in their Express Dashboard.
+// Every payment for the creator's games and skills is listed, a duplicate payment that was refunded at once included.
 const ORDERS_SQL = `SELECT * FROM (
     SELECT x.id, 'game' AS item, p.id AS project_id, p.title, p.slug, x.price_cents, x.fee_cents, x.net_cents, x.status, x.created_at, x.refunded_at, (x.gifted_by IS NOT NULL) AS gift, x.duplicate,
       (SELECT q.stripe_refund_status FROM refund_requests q WHERE q.purchase_id = x.id) AS refund_status

@@ -79,7 +79,7 @@ export async function refundDecidedMail(env: Env, id: string, origin?: string): 
     { href: `${origin || originOf(env)}/purchases`, label: 'See your purchases' });
 }
 
-/** Tells a creator a sale of their game was refunded from their Stripe account, and that the platform's fee came back. */
+/** Tells a creator a sale of their game was refunded, and that their share of it comes off their earnings. */
 export async function saleRefundedMail(env: Env, id: string, origin?: string): Promise<boolean> {
   const r = await refundRow(env, id);
   if (!r?.creator_email || r.status !== 'refunded') return false;

@@ -6020,5 +6020,21 @@
   "Date (YYYY-MM-DD, UTC) from which new orders use the new commission rates below; at least 30 days ahead; empty: no change scheduled": "新訂單開始使用下方新佣金費率的日期（YYYY-MM-DD，UTC）；至少提前 30 天；留空表示沒有預定的變更",
   "New platform commission on game and gift sales from that date (percent)": "自該日期起，遊戲和禮物銷售的新平台抽成（百分比）",
   "New Open Implementation commission from that date (percent)": "自該日期起，開放實作的新抽成（百分比）",
-  "New commission on paid build skill sales from that date (percent)": "自該日期起，付費建構技能銷售的新抽成（百分比）"
+  "New commission on paid build skill sales from that date (percent)": "自該日期起，付費建構技能銷售的新抽成（百分比）",
+  "Enter a non-zero amount in pounds.": "請輸入不為零的英鎊金額。",
+  "Add a note saying why.": "請填寫原因備註。",
+  "Say how the failed refund was resolved.": "請說明失敗的退款是如何處理的。",
+  "You have earnings with us, or a withdrawal on its way. Write to us to close your account: we pay a final settlement once the checks are complete.": "你在平台上還有收益，或有一筆提現正在處理。請聯絡我們關閉帳戶：檢查完成後我們會支付最終結算款。",
+  "STRIPE_SECRET_KEY is not set: creator licenses and sales are off": "未設定 STRIPE_SECRET_KEY：創作者授權和銷售均不可用",
+  "Orders paid with test cards and licenses bought with them are worth nothing in live mode: the buyers own games nobody paid for. Check for them once after going live.": "用測試卡支付的訂單和用測試卡購買的授權在正式環境裡沒有價值：買家擁有無人付款的遊戲。切到正式環境後請檢查一次。",
+  "{g} game orders and {k} skill orders paid with test cards; {l} licenses ({u} accounts) bought with them. Rows are archived, not lost.": "{g} 筆遊戲訂單、{k} 筆技能訂單用測試卡支付；{l} 個授權（{u} 個帳戶）用測試卡購買。資料會存檔而不是直接遺失。",
+  "Earnings adjusted.": "收益已調整。",
+  "Marked as resolved.": "已標記為已處理。",
+  "Adjust earnings": "調整收益",
+  "Adjust earnings: {name}": "調整收益：{name}",
+  "A credit in pounds (for example 12.50), or a debit with a minus sign (-12.50). The note is kept with your name.": "以英鎊填寫入帳金額（例如 12.50），扣減請加負號（-12.50）。備註會和你的名字一起保存。",
+  "These Stripe refunds failed. The buyer keeps the game and the sale counts again; contact the buyer, then mark each one resolved.": "這些 Stripe 退款失敗了。買家保留遊戲，銷售重新計入；請聯絡買家，然後逐一標記為已處理。",
+  "How it was resolved": "處理方式",
+  "Mark resolved": "標記已處理",
+  "This refund has no open failure.": "這筆退款沒有待處理的失敗記錄。"
 }

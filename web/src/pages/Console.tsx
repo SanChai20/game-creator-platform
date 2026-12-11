@@ -111,7 +111,7 @@ export function Console() {
         <Stat label={t('Plays', '游玩次数')} value={num(stats.total_plays)} sub={`${num(stats.total_minutes)} ${t('minutes played', '分钟游玩时长')}`} />
         <Stat label={t('Game sales', '游戏销量')} value={num(data.sales.n)} sub={`${gbp(data.sales.net)} ${t('earned', '累计收益')}`} />
         <Stat to="/creator-store" label={t('Skill sales', '技能销量')} value={num(data.skill_sales?.n || 0)} sub={`${gbp(data.skill_sales?.net || 0)} ${t('earned', '累计收益')}`} />
-        <Stat to="/console/earnings" label={t('Selling', '销售')} value={data.user?.seller_ready ? t('Ready', '已就绪') : data.user?.has_seller_account ? t('Setup not finished', '设置未完成') : t('Not set up', '未开通')} sub={data.user?.seller_ready ? t('Players pay you directly', '玩家直接向你付款') : t('Set up to sell games', '开通后即可出售游戏')} />
+        <Stat to="/console/earnings" label={t('Selling', '销售')} value={data.user?.seller_ready ? t('Ready', '已就绪') : t('Not set up', '未开通')} sub={data.user?.seller_ready ? t('Payout details', '打款资料') : t('Add your payout details first.', '请先填写打款资料。')} />
       </div>
 
       {/* Projects grid */}

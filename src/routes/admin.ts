@@ -6,7 +6,7 @@ import { AppError, bad, notFound, type Env, type User } from '../env';
 import { ChallengeError, clearDaily, schedule as dailySchedule, setDaily } from '../challenges.js';
 import { requireAdmin, type AppVariables } from '../auth';
 import { freeSkillShared, recordPurchase } from '../earnings';
-import { adminRefund, adminRefundRequests, adminRefundRequestsPage, decideRefund, setRefundReview, stripePay } from '../refunds';
+import { adminRefund, adminRefundRequests, adminRefundRequestsPage, decideRefund, resolveFailedRefund, setRefundReview, stripePay } from '../refunds';
 import { adminAct, adminCases, caseById, caseView } from '../purchase-help';
 import { getProject, getVersion, logEvent } from '../projects';
 import { getSettings, putSettings, SETTING_DEFS } from '../settings';
@@ -116,7 +116,7 @@ admin.get('/overview', async (c) => {
   return c.json({
     users, games, plays, sales, skill_sales: skillSales, creator_fees: fees, daily: daily.results, signups: signups.results, sales_daily: salesDaily.results, flags: flags.results, ai_calls_30d: ai.results,
     jobs, picks: picks.map((p) => ({ id: p.id, slug: p.slug, title: p.title, reason: p.pick })),
-    health: { payments: stripeReady(c.env), stripe_mode: keyMode(c.env), webhook: !!c.env.STRIPE_WEBHOOK_SECRET, connect_webhook: !!c.env.STRIPE_CONNECT_WEBHOOK_SECRET, accounts_webhook: !!c.env.STRIPE_ACCOUNTS_WEBHOOK_SECRET, deploy: (!!(c.env.CF_API_TOKEN && c.env.CF_ACCOUNT_ID) && !hostingProblems(c.env).length) || c.env.DEPLOY_DRIVER === 'local', hosting: hostId(c.env), hosting_problems: hostingProblems(c.env), browser: !!c.env.BROWSER || !!(c.env as any).VERIFIER_URL, driver: c.env.DEPLOY_DRIVER, db_bytes: await dbSize(c.env) },
+    health: { payments: stripeReady(c.env), stripe_mode: keyMode(c.env), webhook: !!c.env.STRIPE_WEBHOOK_SECRET, deploy: (!!(c.env.CF_API_TOKEN && c.env.CF_ACCOUNT_ID) && !hostingProblems(c.env).length) || c.env.DEPLOY_DRIVER === 'local', hosting: hostId(c.env), hosting_problems: hostingProblems(c.env), browser: !!c.env.BROWSER || !!(c.env as any).VERIFIER_URL, driver: c.env.DEPLOY_DRIVER, db_bytes: await dbSize(c.env) },
   });
 });
 
@@ -166,7 +166,7 @@ admin.get('/users', async (c) => {
   const q = (c.req.query('q') || '').trim(), like = '%' + q.replace(/[\\%_]/g, '\\$&') + '%';
   const pg = parsePage((k) => c.req.query(k), ADMIN_PAGE, ADMIN_PAGE);
   const rows = await c.env.DB.prepare(
-    `SELECT u.id, u.email, u.name, u.role, u.status, u.creator, u.creator_plan, u.creator_until, u.created_at, u.last_seen_at, u.stripe_account, u.stripe_charges_enabled, u.stripe_country, (u.totp_enabled_at IS NOT NULL) AS two_factor,
+    `SELECT u.id, u.email, u.name, u.role, u.status, u.creator, u.creator_plan, u.creator_until, u.created_at, u.last_seen_at, (u.totp_enabled_at IS NOT NULL) AS two_factor,
        (SELECT COUNT(*) FROM projects p WHERE p.owner_id = u.id AND p.status != 'removed') AS projects,
        (SELECT COUNT(*) FROM projects p WHERE p.owner_id = u.id AND p.status = 'live') AS live,
        (SELECT COUNT(*) FROM purchases x WHERE x.user_id = u.id AND x.status = 'paid') AS bought,
@@ -404,8 +404,15 @@ admin.post('/payouts/final/:user', async (c) => {
 admin.post('/payouts/adjust/:user', async (c) => {
   const me = requireAdmin(c as any), b = await c.req.json<{ amount?: string; note?: string; key?: string }>().catch(() => ({} as { amount?: string; note?: string; key?: string }));
   const raw = String(b.amount ?? '').trim(), neg = raw.startsWith('-'), pence = parsePounds(neg ? raw.slice(1) : raw);
-  if (pence == null) throw new AppError(400, 'Enter a non-zero amount in pounds.', 'amount');
+  if (pence == null) throw new AppError(400, 'Enter a non-zero amount in pounds.', 'amount_nonzero');
   return c.json({ ok: await adjustEarnings(c.env, me.id, c.req.param('user'), neg ? -pence : pence, String(b.note || ''), b.key || undefined) });
+});
+// A Stripe refund that failed: the sale was given back automatically; an admin follows up with the buyer and marks it
+// resolved with a note.
+admin.post('/payouts/failed-refunds/:id/resolve', async (c) => {
+  const b = await c.req.json<{ note?: string }>().catch(() => ({} as { note?: string }));
+  if (!(await resolveFailedRefund(c.env, c.req.param('id'), String(b.note || '')))) throw new AppError(409, 'This refund has no open failure.', 'not_found');
+  return c.json({ ok: true });
 });
 // Sales whose Stripe settlement was not in GBP: listed for investigation, released once reconciled.
 admin.get('/payouts/settlement-holds', async (c) => c.json({ holds: (await c.env.DB.prepare(`SELECT 'game' AS item, id, owner_id, price_cents, currency, settlement_issue, created_at FROM purchases WHERE settlement_issue IS NOT NULL AND settlement_issue NOT LIKE 'resolved:%'

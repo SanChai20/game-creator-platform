@@ -5999,5 +5999,21 @@
   "Date (YYYY-MM-DD, UTC) from which new orders use the new commission rates below; at least 30 days ahead; empty: no change scheduled": "新しい注文に下記の新しい手数料率を適用する日付（YYYY-MM-DD、UTC）。30 日以上先。空欄の場合、変更の予定はありません",
   "New platform commission on game and gift sales from that date (percent)": "その日以降のゲームとギフトの販売に対する新しいプラットフォーム手数料（%）",
   "New Open Implementation commission from that date (percent)": "その日以降の Open Implementation の新しい手数料（%）",
-  "New commission on paid build skill sales from that date (percent)": "その日以降の有料ビルドスキルの販売に対する新しい手数料（%）"
+  "New commission on paid build skill sales from that date (percent)": "その日以降の有料ビルドスキルの販売に対する新しい手数料（%）",
+  "Enter a non-zero amount in pounds.": "0 以外の金額をポンドで入力してください。",
+  "Add a note saying why.": "理由をメモに書いてください。",
+  "Say how the failed refund was resolved.": "失敗した返金をどう解決したかを書いてください。",
+  "You have earnings with us, or a withdrawal on its way. Write to us to close your account: we pay a final settlement once the checks are complete.": "まだ収益が残っているか、出金の処理中です。アカウントを閉じるにはご連絡ください。確認が終わり次第、最終精算額をお支払いします。",
+  "STRIPE_SECRET_KEY is not set: creator licenses and sales are off": "STRIPE_SECRET_KEY が未設定です：クリエイターライセンスと販売は利用できません",
+  "Orders paid with test cards and licenses bought with them are worth nothing in live mode: the buyers own games nobody paid for. Check for them once after going live.": "テストカードで支払われた注文とそれで購入したライセンスは、本番では価値がありません。購入者は誰も支払っていないゲームを持つことになります。本番に切り替えたら一度確認してください。",
+  "{g} game orders and {k} skill orders paid with test cards; {l} licenses ({u} accounts) bought with them. Rows are archived, not lost.": "テストカードで支払われたゲーム注文 {g} 件とスキル注文 {k} 件、それで購入したライセンス {l} 件（{u} アカウント）。行は失われず、アーカイブされます。",
+  "Earnings adjusted.": "収益を調整しました。",
+  "Marked as resolved.": "解決済みにしました。",
+  "Adjust earnings": "収益を調整",
+  "Adjust earnings: {name}": "収益を調整：{name}",
+  "A credit in pounds (for example 12.50), or a debit with a minus sign (-12.50). The note is kept with your name.": "入金はポンドで（例：12.50）、差し引きはマイナス記号を付けて（-12.50）入力します。メモはあなたの名前と一緒に保存されます。",
+  "These Stripe refunds failed. The buyer keeps the game and the sale counts again; contact the buyer, then mark each one resolved.": "これらの Stripe 返金は失敗しました。購入者はゲームを保持し、販売は再び計上されます。購入者に連絡してから、それぞれを解決済みにしてください。",
+  "How it was resolved": "解決方法",
+  "Mark resolved": "解決済みにする",
+  "This refund has no open failure.": "この返金に未解決の失敗はありません。"
 }

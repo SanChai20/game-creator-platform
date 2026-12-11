@@ -5998,5 +5998,21 @@
   "Date (YYYY-MM-DD, UTC) from which new orders use the new commission rates below; at least 30 days ahead; empty: no change scheduled": "Fecha (AAAA-MM-DD, UTC) desde la que los nuevos pedidos usan las nuevas comisiones de abajo; al menos 30 días después; vacío: ningún cambio programado",
   "New platform commission on game and gift sales from that date (percent)": "Nueva comisión de la plataforma en ventas de juegos y regalos desde esa fecha (porcentaje)",
   "New Open Implementation commission from that date (percent)": "Nueva comisión de Open Implementation desde esa fecha (porcentaje)",
-  "New commission on paid build skill sales from that date (percent)": "Nueva comisión en ventas de habilidades de construcción de pago desde esa fecha (porcentaje)"
+  "New commission on paid build skill sales from that date (percent)": "Nueva comisión en ventas de habilidades de construcción de pago desde esa fecha (porcentaje)",
+  "Enter a non-zero amount in pounds.": "Introduce un importe distinto de cero, en libras.",
+  "Add a note saying why.": "Añade una nota con el motivo.",
+  "Say how the failed refund was resolved.": "Indica cómo se resolvió el reembolso fallido.",
+  "You have earnings with us, or a withdrawal on its way. Write to us to close your account: we pay a final settlement once the checks are complete.": "Tienes ganancias con nosotros o una retirada en curso. Escríbenos para cerrar tu cuenta: pagamos una liquidación final cuando terminen las comprobaciones.",
+  "STRIPE_SECRET_KEY is not set: creator licenses and sales are off": "STRIPE_SECRET_KEY no está configurada: las licencias de creador y las ventas están desactivadas",
+  "Orders paid with test cards and licenses bought with them are worth nothing in live mode: the buyers own games nobody paid for. Check for them once after going live.": "Los pedidos pagados con tarjetas de prueba y las licencias compradas con ellas no valen nada en modo real: los compradores tienen juegos que nadie pagó. Compruébalo una vez tras pasar a modo real.",
+  "{g} game orders and {k} skill orders paid with test cards; {l} licenses ({u} accounts) bought with them. Rows are archived, not lost.": "{g} pedidos de juegos y {k} pedidos de skills pagados con tarjetas de prueba; {l} licencias ({u} cuentas) compradas con ellas. Las filas se archivan, no se pierden.",
+  "Earnings adjusted.": "Ganancias ajustadas.",
+  "Marked as resolved.": "Marcado como resuelto.",
+  "Adjust earnings": "Ajustar ganancias",
+  "Adjust earnings: {name}": "Ajustar ganancias: {name}",
+  "A credit in pounds (for example 12.50), or a debit with a minus sign (-12.50). The note is kept with your name.": "Un abono en libras (por ejemplo 12.50) o un cargo con signo menos (-12.50). La nota se guarda con tu nombre.",
+  "These Stripe refunds failed. The buyer keeps the game and the sale counts again; contact the buyer, then mark each one resolved.": "Estos reembolsos de Stripe fallaron. El comprador conserva el juego y la venta vuelve a contar; contacta con el comprador y marca cada uno como resuelto.",
+  "How it was resolved": "Cómo se resolvió",
+  "Mark resolved": "Marcar como resuelto",
+  "This refund has no open failure.": "Este reembolso no tiene ningún fallo pendiente."
 }

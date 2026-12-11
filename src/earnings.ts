@@ -102,7 +102,6 @@ export interface Sale {
   provider: 'stripe' | 'admin';
   providerRef: string;
   paymentIntent?: string | null;
-  stripeAccount?: string | null;
   item?: Item;
   giftedBy?: string | null;
   /** what Stripe actually charged the buyer (Adaptive Pricing): evidence only */
@@ -123,8 +122,8 @@ export async function recordPurchase(env: Env, s: Settings, a: Sale): Promise<bo
   const { platform, creator } = gbp ? split(base, bps) : { platform: base, creator: 0 };
   const t = now(), id = (a.item === 'skill' ? 'spur_' : 'pur_') + crypto.randomUUID().replace(/-/g, '').slice(0, 20), until = t + holdMs(s);
   const note = `${a.giftedBy && a.item !== 'skill' ? 'Gift sale of' : it.note} ${a.title}`.slice(0, 200);
-  const cols = 'id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, processing_cents, provider, provider_ref, payment_intent, stripe_account, status, created_at, currency, order_id, commission_bps, fee_policy, tax_cents, presentment_currency, presentment_amount';
-  const vals = [id, a.userId, a.projectId, a.ownerId, price, platform, creator, null, a.provider, a.providerRef, a.paymentIntent || null, null, 'paid', t, currency, a.orderId || null, bps, gbp ? (a.feePolicy || FEE_POLICY) : 'legacy', tax, a.presentment?.currency?.toLowerCase() || null, a.presentment?.amount ?? null];
+  const cols = 'id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, processing_cents, provider, provider_ref, payment_intent, status, created_at, currency, order_id, commission_bps, fee_policy, tax_cents, presentment_currency, presentment_amount';
+  const vals = [id, a.userId, a.projectId, a.ownerId, price, platform, creator, null, a.provider, a.providerRef, a.paymentIntent || null, 'paid', t, currency, a.orderId || null, bps, gbp ? (a.feePolicy || FEE_POLICY) : 'legacy', tax, a.presentment?.currency?.toLowerCase() || null, a.presentment?.amount ?? null];
   const ev = [a.paymentIntent, a.presentment ? `presentment ${a.presentment.amount} ${a.presentment.currency}` : null].filter(Boolean).join(' ') || null;
   await env.DB.batch([
     // a gift (a game only) is the recipient's purchase, with the friend who paid in gifted_by
@@ -293,7 +292,7 @@ export async function disputeLost(env: Env, paymentIntent: string): Promise<bool
 export async function partialRefund(env: Env, paymentIntent: string, refundedCents: number, chargeAmount?: number): Promise<boolean> {
   for (const item of ['game', 'skill'] as Item[]) {
     const it = ITEM[item];
-    const p = await env.DB.prepare(`SELECT * FROM ${it.table} WHERE payment_intent = ? AND status = 'paid' AND stripe_account IS NULL`).bind(paymentIntent).first<SaleRow>();
+    const p = await env.DB.prepare(`SELECT * FROM ${it.table} WHERE payment_intent = ? AND status = 'paid'`).bind(paymentIntent).first<SaleRow>();
     if (!p) continue;
     // Stripe's charge is in the order's own GBP integration amount; if a charge ever reports another total, its refunded
     // part is applied in proportion

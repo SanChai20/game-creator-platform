@@ -421,7 +421,7 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: Pick<Settings, 'p
  */
 export async function adjustEarnings(env: Env, adminId: string, userId: string, amountPence: number, note: string, key: string = crypto.randomUUID()): Promise<boolean> {
   const amount = Math.round(amountPence), why = String(note || '').trim().slice(0, 300);
-  if (!Number.isFinite(amount) || amount === 0 || Math.abs(amount) > 10_000_000) throw new AppError(400, 'Enter a non-zero amount in pounds.', 'amount');
+  if (!Number.isFinite(amount) || amount === 0 || Math.abs(amount) > 10_000_000) throw new AppError(400, 'Enter a non-zero amount in pounds.', 'amount_nonzero');
   if (!why) throw new AppError(400, 'Add a note saying why.', 'note_required');
   if (!(await env.DB.prepare('SELECT 1 FROM users WHERE id = ?').bind(userId).first())) throw new AppError(404, 'No such creator.', 'not_found');
   const t = now(), ref = 'adj_' + String(key).replace(/[^\w-]/g, '').slice(0, 40);
@@ -467,7 +467,8 @@ export async function adminPayouts(env: Env) {
     env.DB.prepare(`SELECT 'game' AS item, id, owner_id, price_cents, currency, settlement_issue, created_at FROM purchases WHERE settlement_issue IS NOT NULL AND settlement_issue NOT LIKE 'resolved:%'
       UNION ALL SELECT 'skill', id, owner_id, price_cents, currency, settlement_issue, created_at FROM skill_purchases WHERE settlement_issue IS NOT NULL AND settlement_issue NOT LIKE 'resolved:%' ORDER BY created_at LIMIT 100`).all(),
   ]);
-  return { open: attention.results, recent: recent.results, profiles: profiles.results, settlement_holds: holds.results };
+  const failed = (await env.DB.prepare('SELECT id, payment_intent, purchase_id, amount, status, failure_reason, failed_at FROM stripe_refunds WHERE failed_at IS NOT NULL AND resolved_at IS NULL ORDER BY failed_at LIMIT 100').all()).results;
+  return { open: attention.results, recent: recent.results, profiles: profiles.results, settlement_holds: holds.results, failed_refunds: failed };
 }
 
 /**
@@ -484,8 +485,8 @@ export async function stripeProcessingCents(env: Env, paymentIntent: string): Pr
 
 /** Records Stripe's fee on recent GBP sales as a platform expense (a few each run, from the scheduled job). */
 export async function fillProcessingFees(env: Env, max = 10): Promise<number> {
-  const rows = (await env.DB.prepare(`SELECT 'game' AS item, id, payment_intent FROM purchases WHERE processing_cents IS NULL AND settlement_issue IS NULL AND currency = ?1 AND provider = 'stripe' AND stripe_account IS NULL AND payment_intent IS NOT NULL AND duplicate = 0 AND created_at > ?2
-      UNION ALL SELECT 'skill', id, payment_intent FROM skill_purchases WHERE processing_cents IS NULL AND settlement_issue IS NULL AND currency = ?1 AND provider = 'stripe' AND stripe_account IS NULL AND payment_intent IS NOT NULL AND created_at > ?2 LIMIT ?3`)
+  const rows = (await env.DB.prepare(`SELECT 'game' AS item, id, payment_intent FROM purchases WHERE processing_cents IS NULL AND settlement_issue IS NULL AND currency = ?1 AND provider = 'stripe' AND payment_intent IS NOT NULL AND duplicate = 0 AND created_at > ?2
+      UNION ALL SELECT 'skill', id, payment_intent FROM skill_purchases WHERE processing_cents IS NULL AND settlement_issue IS NULL AND currency = ?1 AND provider = 'stripe' AND payment_intent IS NOT NULL AND created_at > ?2 LIMIT ?3`)
     .bind(CURRENCY, now() - 30 * 86400000, max).all<{ item: Item; id: string; payment_intent: string }>()).results;
   let n = 0;
   for (const r of rows) {

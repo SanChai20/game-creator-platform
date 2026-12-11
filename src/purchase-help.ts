@@ -1,9 +1,9 @@
 // Purchase help: the buyer and the creator talk about a purchase, and the platform steps in when they cannot agree.
 //
-// The creator is the seller of record (a direct charge on their own Stripe account, docs/stripe.md), so a question about
-// a game or build skill someone bought goes to them first. The buyer writes from Purchases; the creator is emailed and
+// The creator made the game (the platform sells it on its own Stripe account, docs/stripe.md), so a question about a
+// game or build skill someone bought goes to them first. The buyer writes from Purchases; the creator is emailed and
 // answers from Sales. Neither sees the other's email address: everything goes through the site. The creator can refund
-// a game sale in one step (from their Stripe account, the platform's fee given back, as any refund: src/refunds.ts).
+// a game sale in one step (on the platform's account, taking back their share of it, as any refund: src/refunds.ts).
 //
 // When they cannot agree, the buyer asks the platform to step in ("escalate"): at once once the creator has answered, or
 // when the creator has not answered within purchase_help_escalate_hours. The case then waits under Admin, Money, where an
@@ -186,8 +186,8 @@ async function close(env: Env, c: CaseRow, resolution: 'resolved' | 'refunded' |
 }
 
 /**
- * The creator refunds the sale a case is about, from their own Stripe account (the platform's fee goes back to them with
- * it). Games only: build skills are non-refundable on the site, and gifts are refunded only by the platform.
+ * The creator refunds the sale a case is about (on the platform's Stripe account; their share of the sale comes off
+ * their earnings once the refund succeeds). Games only: build skills are non-refundable on the site, and gifts are refunded only by the platform.
  */
 export async function creatorRefund(env: Env, s: RefundSettings, creatorId: string, caseId: string, note: unknown, pay: RefundPay, origin?: string): Promise<CaseRow> {
   const c = await caseById(env, caseId);
@@ -307,7 +307,7 @@ async function notify(env: Env, c: CaseRow, from: CaseAuthor, what: 'opened' | '
       if (support) jobs.push(mailTo(env, support, 'support', `purchase case needs a decision: ${r.title}`, [`A buyer asked the platform to step in about a purchase of ${r.title}. Admin, Money, Purchase help has the conversation, a refund button and a close button.`], quote(body), { href: `${adminSite}/money?case=${encodeURIComponent(c.id)}`, label: 'Open the case' }));
     } else if (what === 'refunded') {
       buyer && jobs.push(buyer([`The platform decided to refund your purchase of ${r.title}. You get a separate email about the refund itself.`], quote(body)));
-      creator && jobs.push(creator(`the platform refunded a sale of ${r.title}`, [`After reading the conversation, the platform refunded a sale of ${r.title} from your Stripe account. The platform fee for it went back to you too.`], quote(body)));
+      creator && jobs.push(creator(`the platform refunded a sale of ${r.title}`, [`After reading the conversation, the platform refunded a sale of ${r.title} Your share of that sale comes off your earnings; no fee is charged to you for the refund.`], quote(body)));
     } else if (what === 'closed') {
       buyer && jobs.push(buyer([`The platform closed the conversation about ${r.title} without a refund.`, 'If you think this is wrong, write in the conversation again and it opens again.'], quote(body)));
       creator && jobs.push(creator(`the platform closed a buyer's case about ${r.title}`, [`The platform closed a buyer's case about ${r.title} without a refund.`], quote(body)));
