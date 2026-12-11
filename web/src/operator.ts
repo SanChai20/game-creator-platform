@@ -9,6 +9,11 @@ export const OPERATOR = {
   url: 'https://horylo.com',
   /** Mailing address for legal notices (privacy, copyright, contracts). */
   address: '30 N Gould St, Ste N, Sheridan, WY 82801, United States',
+  /** The designated agent for copyright notices (17 U.S.C. §512(c)(2)), as registered in the US Copyright Office's DMCA
+   *  Designated Agent Directory. Keep it the same as the directory: change both together, and renew every 3 years. */
+  copyrightAgent: 'Copyright Agent, Horylo LLC',
+  copyrightPhone: '+852 5274 7611',
+  dmcaRegistration: 'DMCA-1089284',
   /** Legal notices, privacy requests and questions about the Terms. */
   legalEmail: 'legal@horylo.com',
   /** General contact shown in the footer. */

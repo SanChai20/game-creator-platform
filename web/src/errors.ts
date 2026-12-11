@@ -481,6 +481,19 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "api.cover_failed_validation": (p) => t("The cover failed validation: {notes}", "封面未通过校验：{notes}", p),
   "api.unknown_language": (p) => t("Unknown language.", "未知的语言。", p),
   "api.theme_day_or_night": (p) => t("Theme must be day or night.", "主题只能是日间或夜间。", p),
+  "copyright.no_notice_reference": (p) => t("No copyright notice has that reference.", "没有这个编号的版权通知。", p),
+  "copyright.only_creator_can_answer": (p) => t("Only the creator of the game this notice is about can answer it, signed in to their account.", "只有这条通知所涉游戏的创作者登录账户后才能回应。", p),
+  "copyright.counter_waiting": (p) => t("Your counter-notice {id} is waiting for our copyright agent.", "你的反通知 {id} 正在等待版权代理人处理。", p),
+  "copyright.no_such_notice": (p) => t("No such notice.", "没有这条通知。", p),
+  "copyright.notice_already": (p) => t("This notice is already {status}.", "这条通知已经是 {status} 状态。", p),
+  "copyright.names_no_game": (p) => t("This notice names no game on the platform. Name the game, or reject the notice.", "这条通知没有指向平台上的游戏。请指定游戏，或驳回通知。", p),
+  "copyright.game_already_removed": (p) => t("That game was already removed.", "该游戏已被移除。", p),
+  "copyright.nothing_disabled": (p) => t("This notice has not disabled anything.", "这条通知没有禁用任何内容。", p),
+  "copyright.court_needs_disabled": (p) => t("Only a notice that disabled a game can be marked as taken to court.", "只有禁用了游戏的通知才能标记为已起诉。", p),
+  "copyright.counter_already": (p) => t("This counter-notice is already {status}.", "这条反通知已经是 {status} 状态。", p),
+  "copyright.notice_no_longer_disables": (p) => t("The notice it answers no longer disables the game.", "它所回应的通知已不再禁用该游戏。", p),
+  "copyright.not_about_your_games": (p) => t("No copyright notice with that reference is about one of your games.", "没有这个编号、且涉及你的游戏的版权通知。", p),
+  "copyright.action_must_one": (p) => t("action must be one of: {actions}.", "action 必须是以下之一：{actions}。", p),
 };
 
 /** The message for an error key in the current language, or null for a key this build does not know. */

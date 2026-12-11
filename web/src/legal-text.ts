@@ -30,10 +30,12 @@ export interface LegalVars {
   limitN: number; limitDays: number;
   /** days chat messages are kept */
   chatDays: number;
+  /** the designated copyright agent as registered with the US Copyright Office: name, phone and registration number */
+  agent: string; agentPhone: string; dmcaReg: string;
 }
 
 export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
-  const { brand, op, state, address, support, legal, cut, openCut, skillPct, hours, minutes, limitN, limitDays, chatDays } = v;
+  const { brand, op, state, address, support, legal, cut, openCut, skillPct, hours, minutes, limitN, limitDays, chatDays, agent, agentPhone, dmcaReg } = v;
   const window = hours % 24 === 0 ? `${hours / 24} day${hours === 24 ? '' : 's'} (${hours} hours)` : `${hours} hours`;
   const share = 100 - cut, openShare = 100 - openCut, skillShare = 100 - skillPct;
 
@@ -330,12 +332,15 @@ export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
 
     case 'copyright': return [
       { h: 'Our approach', body: [
-        `${brand} respects intellectual property. Creators must own, or have permission for, everything they upload and sell. We respond to valid notices of infringement under the US Digital Millennium Copyright Act (17 U.S.C. §512) and other applicable law, and we end the accounts of repeat infringers in appropriate circumstances. This process does not decide ownership in place of a court.`,
+        `${brand} respects intellectual property. Creators must own, or have permission for, everything they upload and sell. ${op} is a service provider under the US Digital Millennium Copyright Act (17 U.S.C. §512): we respond to valid notices of claimed infringement by removing or disabling access to the material, we let creators answer with counter-notices, and we terminate the accounts of repeat infringers in appropriate circumstances. This process does not decide ownership in place of a court.`,
+      ] },
+      { h: 'Designated agent', body: [
+        `Our agent to receive notices of claimed infringement is registered with the US Copyright Office's DMCA Designated Agent Directory under registration number ${dmcaReg}, for ${op} and the alternate names ${brand}, hearthcade.com, hearthcade.app and horylo.com.`,
+        { rows: [['Designated agent', agent], ['Mailing address', address], ['Telephone', agentPhone], ['Email', legal], ['Registration', dmcaReg]] },
+        'The quickest way to send a notice or a counter-notice is the form on this page, which asks for every element the law requires. Notices by post or email to the agent are handled the same way. The agent only handles copyright notices; other requests sent to it may not get an answer.',
       ] },
       { h: 'Copyright notices', body: [
-        'Send notices to our copyright agent:',
-        { rows: [['Copyright agent', `${op}, Attn: Copyright Agent`], ['Mailing address', address], ['Email', legal]] },
-        'A notice must include:',
+        'A notice must be in writing and include:',
         { list: [
           'a physical or electronic signature of a person authorised to act for the copyright owner;',
           'the copyrighted work claimed to be infringed (or a representative list, for several works);',
@@ -344,17 +349,32 @@ export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
           'a statement that you believe in good faith that the use is not authorised by the copyright owner, its agent or the law;',
           'a statement that the information in the notice is accurate and, under penalty of perjury, that you are authorised to act for the owner of the right claimed to be infringed.',
         ] },
-        'Knowingly misrepresenting infringement can make you liable for damages. We may remove or disable the material, tell the creator, and share the notice with them.',
+        'Knowingly misrepresenting that material infringes can make you liable for damages (17 U.S.C. §512(f)).',
+      ] },
+      { h: 'What happens to a notice', body: [
+        { list: [
+          'You get a copy of your notice with its reference by email as soon as it arrives.',
+          'Our copyright agent reviews it, usually within two business days. A notice that misses a required element is answered with what is missing.',
+          `When it is valid, we disable access to the game at once: it goes offline, cannot be put back online or republished by any path while the notice stands, and its listing leaves the store. Files and purchases are kept.`,
+          'We tell the creator, with a copy of the notice (your name, organisation, email and the works and material you named; not your address or telephone number), and how to send a counter-notice.',
+          'Every step, email and decision is recorded with its time, and kept.',
+        ] },
       ] },
       { h: 'Counter-notices', body: [
-        'If you believe material was removed by mistake or misidentification, send our copyright agent a counter-notice with:',
+        'If you believe your game was removed or disabled by mistake or misidentification, you can send our copyright agent a counter-notice. The form on this page is for the creator of the game, signed in; it opens from the link in the email we sent. A counter-notice must include:',
         { list: [
           'your physical or electronic signature;',
           'the material removed and where it appeared before removal;',
           'a statement under penalty of perjury that you believe in good faith it was removed by mistake or misidentification;',
-          'your name, address and telephone number, and a statement that you consent to the jurisdiction of the US federal district court for your address (or, outside the US, any district where we may be found) and will accept service of process from the person who sent the original notice.',
+          'your name, address and telephone number, and a statement that you consent to the jurisdiction of the US federal district court for your address (or, outside the US, any judicial district in which we may be found) and will accept service of process from the person who sent the original notice or their agent.',
         ] },
-        'We forward a valid counter-notice to the person who sent the original notice, and restore the material 10 to 14 business days later unless they tell us they have filed a court action. Other content rules may still apply.',
+        'We forward a valid counter-notice, with your details, to the person who sent the original notice, and restore the material 10 business days later (and no more than 14) unless they first tell us they have filed a court action to stop the infringement. Knowingly misrepresenting that material was removed by mistake can make you liable for damages. Other content rules may still apply.',
+      ] },
+      { h: 'Repeat infringers', body: [
+        `Each valid notice that leads us to disable a creator's game is a strike on their account. It is taken off if the notice is withdrawn or the game is restored after a counter-notice. A creator with three strikes within twelve months is a repeat infringer: we terminate their account and stop selling their games, unless the circumstances show the strikes were not infringement (for example, notices later withdrawn). We may act sooner for clear or deliberate infringement. A terminated creator may not open a new account.`,
+      ] },
+      { h: 'Standard technical measures', body: [
+        `${brand} accommodates and does not interfere with standard technical measures that copyright owners use to identify or protect copyrighted works, within the meaning of 17 U.S.C. §512(i). Games are served as their creators uploaded them: we do not remove copyright notices, watermarks, licence files or rights metadata from their files. Every new version is checked for copies of other games on the platform before it goes live, and players can report a game that copies someone else's work.`,
       ] },
       { h: 'Other complaints', body: [
         `For trademark, impersonation, privacy or other legal complaints, write to ${legal} with the right concerned, where the content is and your evidence. We handle them under the Content and Acceptable Use Policy.`,
