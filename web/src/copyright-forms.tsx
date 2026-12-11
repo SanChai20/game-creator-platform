@@ -35,7 +35,7 @@ function useForm(initial: Record<string, string>) {
   const field = (k: string) => ({ value: v[k] || '', onChange: (e: { target: { value: string } }) => setV((o) => ({ ...o, [k]: e.target.value })) });
   const tick = (k: string, text: string) => (
     <label key={k} className="hc-row fs-sm" style={{ alignItems: 'flex-start', gap: 10 }} lang="en">
-      <input type="checkbox" className="hc-check" checked={!!ticks[k]} onChange={(e) => setTicks((o) => ({ ...o, [k]: e.target.checked }))} required /> <span>{text}</span>
+      <input type="checkbox" className="hc-check" style={{ flexShrink: 0, marginTop: 2 }} checked={!!ticks[k]} onChange={(e) => setTicks((o) => ({ ...o, [k]: e.target.checked }))} required /> <span>{text}</span>
     </label>
   );
   return { v, ticks, field, tick };
