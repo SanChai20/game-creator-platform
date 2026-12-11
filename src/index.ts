@@ -550,7 +550,7 @@ app.get('/sitemap.xml', async (c) => {
     ...GUIDES.map(([f]) => ({ path: `/guides/${f}`, changefreq: 'monthly' as const, priority: 0.6 })),
     { path: '/llms.txt', lastmod: t, priority: 0.6 }, { path: '/llms-full.txt', lastmod: t, priority: 0.4 },
     { path: '/support', changefreq: 'monthly' as const, priority: 0.3 },
-    ...['terms', 'privacy', 'cookies', 'refunds'].map((d) => ({ path: `/legal/${d}`, changefreq: 'monthly' as const, priority: 0.2 })),
+    ...['terms', 'purchases', 'refunds', 'content', 'creators', 'payouts', 'privacy', 'cookies', 'copyright'].map((d) => ({ path: `/legal/${d}`, changefreq: 'monthly' as const, priority: 0.2 })),
   ];
   return c.body(sitemapXml(sites.play, entries), 200, { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'public, max-age=3600' });
 });

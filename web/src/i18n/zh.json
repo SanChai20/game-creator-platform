@@ -192,5 +192,6 @@
  "Show the creator assistant on the Creator site to accounts with a valid creator license": "在创作站向持有有效创作者许可的账户显示创作助手",
  "Messages each account can send the creator assistant per day (0: no limit)": "每个账户每天可以向创作助手发送的消息数（0：不限）",
  "Least kept in the Stripe available balance after a creator transfer, for Stripe fees billed before sales settle (a transfer that would go below it waits for the next daily payout)": "创作者转账后 Stripe 可用余额至少保留的金额，用于在销售款结算前 Stripe 扣收的费用（会低于此金额的转账等到下一次每日打款）",
- "Hours a buyer waits for the creator to answer a purchase question before they can ask the platform to step in (they can at once after the creator answers)": "买家等待创作者回复购买问题的小时数，之后才能请平台介入（创作者回复后即可立即请求）"
+ "Hours a buyer waits for the creator to answer a purchase question before they can ask the platform to step in (they can at once after the creator answers)": "买家等待创作者回复购买问题的小时数，之后才能请平台介入（创作者回复后即可立即请求）",
+ "Allow adult (18+) games that declare non-sexual nudity, mature themes or graphic violence (shown blurred, with a warning players confirm). Explicit sexual content is never allowed.": "允许声明了非性意味裸露、成人主题或血腥暴力的成人（18+）游戏（封面模糊显示，玩家需确认警告）。露骨的性内容一律不允许。"
 }

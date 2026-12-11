@@ -5666,5 +5666,14 @@
   "Open conversation": "대화 열기",
   "The creator": "크리에이터",
   "To the platform": "플랫폼에게",
-  "This creator cannot take payments right now. Please try again later.": "이 크리에이터는 지금 결제를 받을 수 없습니다. 잠시 후 다시 시도해 주세요."
+  "This creator cannot take payments right now. Please try again later.": "이 크리에이터는 지금 결제를 받을 수 없습니다. 잠시 후 다시 시도해 주세요.",
+  "Declare violence, sexual content and other themes. Mature games are allowed when declared; adults-only games are shown as 18+. Explicit sexual content is never allowed.": "폭력, 성적 콘텐츠 등 주제를 신고하세요. 신고하면 성인용 게임도 공개할 수 있으며, 성인 전용 게임은 18+로 표시됩니다. 노골적인 성적 콘텐츠는 허용되지 않습니다.",
+  "Violence, blood, language, fear, sexual content, drugs, gambling, adult themes, flashing lights, player chat. The platform works out the age rating from these. Mature games are allowed when declared: they are shown as 18+, blurred, behind a warning players confirm. Explicit sexual content (pornography, sexual activity) is never allowed, declared or not. The review plays the game and refuses undeclared sexual content or violence.": "폭력, 피, 언어, 공포, 성적 콘텐츠, 약물, 도박, 성인 주제, 깜빡이는 빛, 플레이어 채팅. 플랫폼은 이를 바탕으로 연령 등급을 정합니다. 성인 게임은 신고하면 허용됩니다. 18+로 표시되고 이미지가 흐리게 처리되며, 플레이어가 경고를 확인한 뒤에 시작됩니다. 노골적인 성적 콘텐츠(포르노, 성행위)는 신고 여부와 관계없이 허용되지 않습니다. 심사는 게임을 실제로 플레이하며, 신고하지 않은 성적 콘텐츠나 폭력이 있으면 거부합니다.",
+  "Allow adult (18+) games that declare non-sexual nudity, mature themes or graphic violence (shown blurred, with a warning players confirm). Explicit sexual content is never allowed.": "성적이지 않은 노출, 성인 주제 또는 잔혹한 폭력을 신고한 성인(18+) 게임 허용(흐리게 표시하고 플레이어가 경고를 확인). 노골적인 성적 콘텐츠는 허용되지 않습니다.",
+  "Purchase terms": "구매 약관",
+  "Content rules": "콘텐츠 규정",
+  "Creator agreement": "크리에이터 계약",
+  "Creator payouts": "크리에이터 수익 및 지급",
+  "Copyright": "저작권",
+  "These legal documents are published in English, and the English text is the one that applies.": "이 법률 문서는 영어로 게시되며, 영어 원문이 적용됩니다."
 }

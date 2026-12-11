@@ -394,3 +394,14 @@ test('store quality: the playability checks must be on every new release, and a 
   for (let i = 0; i < 3; i++) up.DB.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, created_at, updated_at, published_at) VALUES (?, 'u1', ?, 'x', 'live', 0, 0, ?)").run('o' + i, 'o' + i, Date.now() - 86400000);
   assert.equal(statusOf(await gate({ ...up, p: up.DB.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get() }), 'publish_cap'), 'pass', 'an update is never capped');
 });
+
+test('explicit sexual content never goes live, by any path, and cannot be waived', async () => {
+  const meta = (sexual) => JSON.stringify({ ...MANIFEST, meta: { v: 1, meta: { players: { min: 1, max: 1, modes: ['single'] }, content: { sexual } }, declared: ['players', 'content'], detected: { multiplayer: false, progress: {}, evidence: {} }, rating: { age: 18, reasons: [] } } });
+  const bad = world({ version: { manifest: meta('explicit'), published_at: 1500 }, project: { status: 'live', live_version: 3 } });
+  for (const mode of ['publish', 'rollback']) {
+    const g = await gate(bad, mode), r = g.rules.find((x) => x.id === 'allowed_content');
+    assert.equal(r.status, 'fail', mode); assert.equal(r.code, 'content_not_allowed'); assert.equal(r.waivable, false);
+  }
+  const nude = world({ version: { manifest: meta('nudity') } });
+  assert.equal(statusOf(await gate(nude), 'allowed_content'), 'pass');
+});

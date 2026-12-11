@@ -788,6 +788,9 @@ button.pl-receipt:hover, button.pl-receipt[aria-current="true"] { background: va
 .pl-legal { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 64px; align-items: start; }
 .pl-legal > * { min-width: 0; }
 .pl-legal article { overflow-wrap: anywhere; }
+.pl-legal-table { width: 100%; border-collapse: collapse; }
+.pl-legal-table th, .pl-legal-table td { padding: 10px 12px 10px 0; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
+.pl-legal-table th { font-weight: 600; width: 45%; }
 .pl-legal nav { position: sticky; top: 24px; display: grid; gap: 4px; }
 .pl-legal nav a { display: flex; align-items: center; height: 48px; padding: 0 18px; border-radius: 14px; color: var(--text-2); font-weight: 600; }
 .pl-legal nav a:hover { background: var(--fill); color: var(--text); }

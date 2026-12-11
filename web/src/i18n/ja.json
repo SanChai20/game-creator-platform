@@ -5666,5 +5666,14 @@
   "Open conversation": "会話を開く",
   "The creator": "クリエイター",
   "To the platform": "プラットフォームへ",
-  "This creator cannot take payments right now. Please try again later.": "このクリエイターは現在支払いを受け付けられません。しばらくしてからもう一度お試しください。"
+  "This creator cannot take payments right now. Please try again later.": "このクリエイターは現在支払いを受け付けられません。しばらくしてからもう一度お試しください。",
+  "Declare violence, sexual content and other themes. Mature games are allowed when declared; adults-only games are shown as 18+. Explicit sexual content is never allowed.": "暴力、性的表現などのテーマを申告します。申告すれば成人向けのゲームも公開でき、成人限定のゲームは 18+ と表示されます。露骨な性的コンテンツは一切認められません。",
+  "Violence, blood, language, fear, sexual content, drugs, gambling, adult themes, flashing lights, player chat. The platform works out the age rating from these. Mature games are allowed when declared: they are shown as 18+, blurred, behind a warning players confirm. Explicit sexual content (pornography, sexual activity) is never allowed, declared or not. The review plays the game and refuses undeclared sexual content or violence.": "暴力、流血、言葉づかい、恐怖、性的コンテンツ、薬物、ギャンブル、成人向けのテーマ、点滅する光、プレイヤー間チャット。年齢区分はこれらから決まります。成人向けゲームは申告すれば公開できます。18+と表示され、画像はぼかされ、プレイヤーが警告を確認してから始まります。露骨な性的コンテンツ（ポルノ、性行為）は申告の有無にかかわらず認められません。審査ではゲームを実際にプレイし、申告されていない性的コンテンツや暴力があれば却下します。",
+  "Allow adult (18+) games that declare non-sexual nudity, mature themes or graphic violence (shown blurred, with a warning players confirm). Explicit sexual content is never allowed.": "性的でないヌード、成人向けのテーマ、過激な暴力を申告した成人向け（18+）ゲームを許可する（ぼかして表示し、プレイヤーが警告を確認）。露骨な性的コンテンツは一切認められません。",
+  "Purchase terms": "購入規約",
+  "Content rules": "コンテンツ規約",
+  "Creator agreement": "クリエイター契約",
+  "Creator payouts": "クリエイターの収益と支払い",
+  "Copyright": "著作権",
+  "These legal documents are published in English, and the English text is the one that applies.": "これらの法的文書は英語で公開されており、英語の本文が適用されます。"
 }

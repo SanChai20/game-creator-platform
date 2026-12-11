@@ -96,7 +96,8 @@ export function ageRating(c: Content): { age: Age; reasons: (keyof Content | `${
 // ---------------------------------------------------------------------------------------------
 // Mature (adults only) games
 // ---------------------------------------------------------------------------------------------
-// Sexual content and graphic violence are allowed when the game declares them. A game whose descriptors reach 18+
+// Non-sexual nudity, mature themes and graphic violence are allowed when the game declares them; explicit sexual content
+// never is (src/content-check.js and the release gate refuse it). A game whose descriptors reach 18+
 // is "mature": the store blurs its cover, labels it, and asks every player to confirm before it starts. The content
 // review (src/content-check.js) plays the game and refuses a version that shows more than it declares.
 export type MatureCategory = 'sexual' | 'violence' | 'other';
