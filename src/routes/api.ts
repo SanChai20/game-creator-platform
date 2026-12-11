@@ -1902,6 +1902,8 @@ api.post('/games/:slug/buy', async (c) => {
   const u = requireUser(c), p = await liveGame(c, c.req.param('slug'));
   if (p.status !== 'live') throw new AppError(409, 'This game is offline.', 'offline');
   if (p.price_cents <= 0) throw bad('This game is free.');
+  // paid_games_enabled off stops new game sales, not only new prices: a game priced earlier is not sold either
+  if (!(await getSettings(c.env)).paid_games_enabled) throw new AppError(409, 'This game is not for sale right now.', 'not_for_sale');
   if (u.id === p.owner_id) throw bad('This is your own game.');
   if (await owns(c.env, u.id, p.id)) throw new AppError(409, 'You already own this game.', 'already');
   // During a sale the buyer pays the sale price. The checkout closes when the sale ends (Stripe keeps a session open at
@@ -2334,6 +2336,9 @@ api.post('/billing/seller-account', async (c) => {
   const b = await c.req.json<{ country?: string }>().catch(() => ({} as any));
   let acct = u.stripe_account;
   if (!acct) {
+    // no new selling account while neither games nor build skills can be sold
+    const ss = await getSettings(c.env);
+    if (!ss.paid_games_enabled && !ss.paid_skills_enabled) throw new AppError(409, 'Selling is turned off on this platform right now.', 'selling_off');
     const country = String(b.country || '').toUpperCase();
     if (!/^[A-Z]{2}$/.test(country)) throw bad('Choose the country you sell from.');
     if (!sellerCountrySupported(country)) throw bad('Selling accounts are not available in that country yet.');

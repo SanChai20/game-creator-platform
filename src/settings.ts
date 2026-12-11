@@ -44,6 +44,9 @@ export const SETTING_DEFS = {
   sale_price_min_cents: { v: 99, type: 'cents', group: 'Paid games', label: 'Lowest price a game can have on sale', public: true },
   sale_gap_days: { v: 30, type: 'int', group: 'Paid games', label: 'Days a game waits after a sale ends, or after its price goes up, before a new sale can start (0: no wait)', public: true },
   refund_limit_days: { v: 30, type: 'int', group: 'Paid games', label: 'Period for the refund limit (days)', public: true },
+  // Creator payouts (/legal/creators, /legal/payouts): the legal pages read these, so changing them changes the terms
+  payout_min_cents: { v: 10000, type: 'cents', group: 'Paid games', label: 'Lowest amount of available earnings a creator can ask to be paid out (shown in the creator agreement and payout policy)', public: true },
+  earnings_hold_days: { v: 14, type: 'int', group: 'Paid games', label: "Days after a sale before a creator's earnings from it become available for payout (shown in the creator agreement and payout policy)", public: true },
 
   play_min_seconds: { v: 30, type: 'int', group: 'Play counting', label: 'Seconds before a session counts as a play', public: true },
   play_clock_do: { v: false, type: 'bool', group: 'Play counting', label: 'Run the play clock in Durable Objects (needed for tens of thousands of players online; numbers can lag up to a minute)' },

@@ -43,6 +43,7 @@ export function Legal({ doc }: { doc: LegalDoc }) {
     limitN: Number(s.refund_limit_count ?? 3), limitDays: Number(s.refund_limit_days ?? 30),
     chatDays: Math.max(7, Number(s.dm_keep_days) || 365),
     agent: OPERATOR.copyrightAgent, agentPhone: OPERATOR.copyrightPhone, dmcaReg: OPERATOR.dmcaRegistration,
+    payoutMin: Number(s.payout_min_cents ?? 10000) / 100, holdDays: Number(s.earnings_hold_days ?? 14),
   });
   return (
     <LegalFrame doc={doc} brand={brand}>

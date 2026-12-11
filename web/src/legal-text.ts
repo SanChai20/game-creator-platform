@@ -30,12 +30,15 @@ export interface LegalVars {
   limitN: number; limitDays: number;
   /** days chat messages are kept */
   chatDays: number;
+  /** creator payouts: lowest payout in USD, and days before a sale's earnings become available */
+  payoutMin: number; holdDays: number;
   /** the designated copyright agent as registered with the US Copyright Office: name, phone and registration number */
   agent: string; agentPhone: string; dmcaReg: string;
 }
 
 export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
-  const { brand, op, state, address, support, legal, cut, openCut, skillPct, hours, minutes, limitN, limitDays, chatDays, agent, agentPhone, dmcaReg } = v;
+  const { brand, op, state, address, support, legal, cut, openCut, skillPct, hours, minutes, limitN, limitDays, chatDays, payoutMin, holdDays, agent, agentPhone, dmcaReg } = v;
+  const minUsd = `USD ${Number.isInteger(payoutMin) ? payoutMin : payoutMin.toFixed(2)}`, hold = `${holdDays} day${holdDays === 1 ? '' : 's'}`;
   const window = hours % 24 === 0 ? `${hours / 24} day${hours === 24 ? '' : 's'} (${hours} hours)` : `${hours} hours`;
   const share = 100 - cut, openShare = 100 - openCut, skillShare = 100 - skillPct;
 
@@ -204,8 +207,8 @@ export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
           ['Build skill sales', `Creator ${skillShare}%, ${brand} ${skillPct}%`],
           ['Deducted before the share is calculated', 'Stripe payment processing fees on the sale'],
           ['Earnings and payout requests', 'US dollars'],
-          ['Minimum payout', 'USD 100'],
-          ['Review period before earnings become available', '14 days after the sale'],
+          ['Minimum payout', minUsd],
+          ['Review period before earnings become available', `${hold} after the sale`],
         ] },
         `Net eligible sales are the USD price of the Product actually sold, after any discount, excluding transaction taxes, less the payment processing fees Stripe charges on that sale (including its international card and currency conversion fees on the sale), converted into USD at the exchange rate locked when the order was placed. Refunds, chargebacks and reversals of a sale reverse its earnings. Currency conversion charges paid by the player through Adaptive Pricing, Stripe's settlement and payout fees, and the ordinary exchange-rate movements of ${brand}'s own money are borne by ${brand} and never deducted from Creator's earnings. The console shows each sale's price, fees and earnings. Changes to the revenue share or deductions apply only to sales made after Creator is notified, never to earnings already accrued.`,
         `The creator console shows Creator's sales, earnings, adjustments and payouts. Report suspected errors to ${support}; we investigate in good faith and correct errors with recorded adjustments.`,
@@ -239,15 +242,15 @@ export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
         `Creator earnings and payout requests are in US dollars, whatever currency players paid in and whatever currency ${brand} settles its sales in. The revenue share and the deduction of Stripe's processing fees are set out in the Creator Distribution Agreement. Changes to these terms are never applied to earnings you already have.`,
         { rows: [
           ['Earnings and payout currency', 'US dollars'],
-          ['Review period', '14 days after the sale, then earnings become available'],
-          ['Minimum payout', 'USD 100 of available earnings'],
+          ['Review period', `${hold} after the sale, then earnings become available`],
+          ['Minimum payout', `${minUsd} of available earnings`],
           ['Payout method', 'Wise Business transfer to a verified account in your name'],
         ] },
       ] },
       { h: '2. States of your earnings', body: [
         { list: [
-          'Pending: earned from a sale, during the 14-day review period after the sale while refunds and disputes are still likely.',
-          'Available: past the review period and free to request once you have at least USD 100 available, subject to your verification.',
+          `Pending: earned from a sale, during the ${hold} review period after the sale while refunds and disputes are still likely.`,
+          `Available: past the review period and free to request once you have at least ${minUsd} available, subject to your verification.`,
           'Reserved: included in a payout request that is being processed. It cannot be requested again until that payout succeeds or fails.',
           'Paid: delivered to your payout method. A payout marked sent may still take time to reach your account.',
         ] },
