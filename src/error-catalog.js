@@ -472,6 +472,7 @@ export const ERRORS = {
   "api.same_email": "Your account already uses this email.",
   "api.email_taken": "Another account uses this email.",
   "api.not_for_sale": "This game is not for sale right now.",
+  "api.selling_off": "Selling is turned off on this platform right now.",
   "api.seller_setup_required": "Set up your selling account under Sales before you set a price. Free games and free build skills need none.",
   "api.consent_required": "Confirm that you want access right away and give up the 14-day right to cancel.",
   "api.seller_country_required": "Choose the country you sell from.",

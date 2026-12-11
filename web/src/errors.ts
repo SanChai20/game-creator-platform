@@ -468,6 +468,7 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "api.same_email": (p) => t("Your account already uses this email.", "你的账户已在使用这个邮箱。", p),
   "api.email_taken": (p) => t("Another account uses this email.", "另一个账户正在使用这个邮箱。", p),
   "api.not_for_sale": (p) => t("This game is not for sale right now.", "这款游戏目前不出售。", p),
+  "api.selling_off": (p) => t("Selling is turned off on this platform right now.", "本平台目前暂停销售。", p),
   "api.seller_setup_required": (p) => t("Set up your selling account under Sales before you set a price. Free games and free build skills need none.", "请先在“销售”页开通收款商户账户，再设置价格。免费游戏和免费构建技能不需要。", p),
   "api.consent_required": (p) => t("Confirm that you want access right away and give up the 14-day right to cancel.", "请确认你希望立即获得访问权限，并放弃 14 天撤销权。", p),
   "api.seller_country_required": (p) => t("Choose the country you sell from.", "请选择你开展销售的国家/地区。", p),
