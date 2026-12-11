@@ -1,5 +1,7 @@
-// The text of the legal pages (/legal/...). English only, and the English text governs: the pages say so in the
-// reader's language (web/src/pages/Legal.tsx). Plain data with no t() calls, so the translation scanner leaves it alone.
+// The text of the legal pages (/legal/...), in English, which prevails. Each other site language has a faithful
+// translation in web/src/legal/<lang>.ts with the same sections, paragraphs, lists and rows (tests/legal-i18n.mjs):
+// change every translation in the same commit as the English. The pages tell readers the English prevails
+// (web/src/pages/Legal.tsx). Plain data with no t() calls, so the translation scanner leaves it alone.
 //
 // The model these texts describe (docs/payments-v5 in the owner's design): Horylo LLC is the seller of record for every
 // purchase on HearthCade. It takes payments on its own Stripe account (no Stripe Connect), with Stripe Adaptive Pricing
