@@ -59,13 +59,13 @@ const play = (env, project, seconds, extra = 0) => {
 };
 const state = async (env, project = 'g1', s = S) => gameRefundState(env, s, 'u_buyer', project);
 
-test('the policy: within 1 day of buying and under 10 minutes played, every failing reason listed', () => {
+test('the policy: within 1 day of buying and under 15 minutes played, every failing reason listed', () => {
   assert.equal(SETTING_DEFS.refund_window_hours.v, 24);
-  assert.equal(SETTING_DEFS.refund_max_play_minutes.v, 10);
+  assert.equal(SETTING_DEFS.refund_max_play_minutes.v, 15);
   assert.equal(SETTING_DEFS.refund_fee_bearer, undefined, 'no fee bearer: refunds come from the creator\'s own Stripe account');
   const at = Date.now(), p = { status: 'paid', provider: 'stripe', payment_intent: 'pi', price_cents: 1000, created_at: at - 3600000 };
-  assert.deepEqual(refundReasons(S, p, 9 * 60 + 59, at), []);
-  assert.deepEqual(refundReasons(S, p, 10 * 60, at), ['played']);
+  assert.deepEqual(refundReasons(S, p, 14 * 60 + 59, at), []);
+  assert.deepEqual(refundReasons(S, p, 15 * 60, at), ['played']);
   assert.deepEqual(refundReasons(S, { ...p, created_at: at - 24 * 3600000 }, 0, at), ['window']);
   assert.deepEqual(refundReasons(S, { ...p, created_at: at - 25 * 3600000 }, 900, at, { refundedBefore: true }), ['window', 'played', 'refunded_before']);
   assert.deepEqual(refundReasons(S, { ...p, provider: 'admin', payment_intent: null }, 0, at), ['not_charged']);
@@ -82,19 +82,19 @@ test('the page gets the state: enabled, or greyed out with the reasons; play tim
   let st = await state(env);
   assert.equal(st.refundable, true);
   assert.deepEqual(st.reasons, []);
-  assert.equal(st.max_play_seconds, 600);
-  play(env, 'g1', 9 * 60);
+  assert.equal(st.max_play_seconds, 900);
+  play(env, 'g1', 14 * 60);
   assert.equal((await state(env)).refundable, true);
-  play(env, 'g1', 60);   // a second session: 10 minutes in all
+  play(env, 'g1', 60);   // a second session: 15 minutes in all
   st = await state(env);
   assert.equal(st.refundable, false);
   assert.deepEqual(st.reasons, ['played']);
-  assert.equal(st.played_seconds, 600);
+  assert.equal(st.played_seconds, 900);
   env.DB.sql.prepare("UPDATE purchases SET created_at = ? WHERE id = ?").run(Date.now() - 30 * 3600000, st.purchase_id);
   assert.deepEqual((await state(env)).reasons, ['window', 'played']);
   assert.equal(await state(env, 'g2'), null, 'not bought: no refund state');
   // the server refuses too, whatever the page shows
-  await assert.rejects(requestRefund(env, S, 'u_buyer', st.purchase_id, '', stubPay()), (e) => e.code === 'not_refundable' && /1 day|24 hours/.test(e.message) && /10 minutes/.test(e.message));
+  await assert.rejects(requestRefund(env, S, 'u_buyer', st.purchase_id, '', stubPay()), (e) => e.code === 'not_refundable' && /1 day|24 hours/.test(e.message) && /15 minutes/.test(e.message));
 });
 
 test('an eligible refund goes through at once, on the creator\'s account, with the platform\'s fee given back', async () => {

@@ -200,9 +200,12 @@ export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
           ['Game sales', `Creator ${share}%, ${brand} ${cut}%`],
           ...(openCut < cut ? [['Game sales while its build skill is shared free (Open Implementation)', `Creator ${openShare}%, ${brand} ${openCut}%`] as [string, string]] : []),
           ['Build skill sales', `Creator ${skillShare}%, ${brand} ${skillPct}%`],
+          ['Deducted before the share is calculated', 'Stripe payment processing fees on the sale'],
           ['Earnings and payout requests', 'US dollars'],
+          ['Minimum payout', 'USD 100'],
+          ['Review period before earnings become available', '14 days after the sale'],
         ] },
-        `Net eligible sales are the USD price of the Product actually sold, after any discount, excluding transaction taxes, less refunds, chargebacks and reversals of that sale. ${brand} pays the payment processing fees of its own sales out of its share; currency conversion charges paid by the player, and the ordinary exchange-rate movements of ${brand}'s own money, are never deducted from Creator's earnings. Changes to the revenue share apply only to sales made after Creator is notified, never to earnings already accrued.`,
+        `Net eligible sales are the USD price of the Product actually sold, after any discount, excluding transaction taxes, less the payment processing fees Stripe charges on that sale (including its international card and currency conversion fees on the sale), converted into USD at the exchange rate locked when the order was placed. Refunds, chargebacks and reversals of a sale reverse its earnings. Currency conversion charges paid by the player through Adaptive Pricing, Stripe's settlement and payout fees, and the ordinary exchange-rate movements of ${brand}'s own money are borne by ${brand} and never deducted from Creator's earnings. The console shows each sale's price, fees and earnings. Changes to the revenue share or deductions apply only to sales made after Creator is notified, never to earnings already accrued.`,
         `The creator console shows Creator's sales, earnings, adjustments and payouts. Report suspected errors to ${support}; we investigate in good faith and correct errors with recorded adjustments.`,
       ] },
       { h: '6. Payouts', body: [
@@ -210,7 +213,7 @@ export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
         `${brand} may hold payment for a reasonable time for pending refunds, chargeback risk, fraud investigations, sanctions checks, missing tax forms, recipient verification or legal requirements, and tells Creator why and what to do where the law allows.`,
       ] },
       { h: '7. Refunds, disputes and tax', body: [
-        `${brand} handles player refunds and disputes. When a sale is refunded, reversed, charged back or found to be fraudulent, Creator's earnings from that sale are reversed. Amounts already paid out may be offset against Creator's future earnings, or recovered as the law allows; ${brand} never debits Creator's bank account without authorisation, and never deducts the same adjustment twice.`,
+        `${brand} handles player refunds and disputes. When a sale is refunded, reversed, charged back or found to be fraudulent, Creator's earnings from that sale are reversed; the processing fee Stripe keeps on a refunded sale and Stripe's dispute fees are borne by ${brand}. Amounts already paid out may be offset against Creator's future earnings, or recovered as the law allows; ${brand} never debits Creator's bank account without authorisation, and never deducts the same adjustment twice.`,
         `Creator is responsible for its own income taxes. Before payouts, Creator provides a valid tax form: IRS Form W-9 for US persons, or Form W-8BEN (individuals) or W-8BEN-E (entities) for others. ${brand} withholds and reports tax where US or other law requires, for example on royalties paid to non-US persons at the statutory or treaty rate, and issues the forms the law requires (such as Form 1099 or 1042-S). ${brand} does not give tax advice.`,
       ] },
       { h: '8. Data protection and security', body: [
@@ -231,12 +234,18 @@ export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
 
     case 'payouts': return [
       { h: '1. How earnings are counted', body: [
-        `Creator earnings and payout requests are in US dollars, whatever currency players paid in and whatever currency ${brand} settles its sales in. The revenue share is set out in the Creator Distribution Agreement. Before your first paid sale, the creator console shows the revenue share, the minimum payout, the review period and how payout fees are shared; those terms are not changed for earnings you already have.`,
+        `Creator earnings and payout requests are in US dollars, whatever currency players paid in and whatever currency ${brand} settles its sales in. The revenue share and the deduction of Stripe's processing fees are set out in the Creator Distribution Agreement. Changes to these terms are never applied to earnings you already have.`,
+        { rows: [
+          ['Earnings and payout currency', 'US dollars'],
+          ['Review period', '14 days after the sale, then earnings become available'],
+          ['Minimum payout', 'USD 100 of available earnings'],
+          ['Payout method', 'Wise Business transfer to a verified account in your name'],
+        ] },
       ] },
       { h: '2. States of your earnings', body: [
         { list: [
-          'Pending: earned from a sale, during the review period after the sale while refunds and disputes are still likely.',
-          'Available: past the review period and free to request, subject to the minimum payout and your verification.',
+          'Pending: earned from a sale, during the 14-day review period after the sale while refunds and disputes are still likely.',
+          'Available: past the review period and free to request once you have at least USD 100 available, subject to your verification.',
           'Reserved: included in a payout request that is being processed. It cannot be requested again until that payout succeeds or fails.',
           'Paid: delivered to your payout method. A payout marked sent may still take time to reach your account.',
         ] },
