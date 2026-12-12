@@ -641,6 +641,41 @@ export async function dailyRisk(env: Env, st: RiskSettings, at = now()): Promise
   const overdue = (await env.DB.prepare('SELECT creator_id, level, review_due_at FROM risk_cases WHERE level >= 2 AND review_due_at IS NOT NULL AND review_due_at < ? ORDER BY review_due_at LIMIT 50').bind(at).all<{ creator_id: string; level: number; review_due_at: number }>()).results;
   if (overdue.length) await moneyAlertMail(env, `${overdue.length} risk case${overdue.length > 1 ? 's are' : ' is'} past the review deadline`, [...overdue.map((c) => `Creator ${c.creator_id}: L${c.level}, due ${new Date(c.review_due_at).toISOString().slice(0, 16).replace('T', ' ')} UTC.`), 'Held sales and paused withdrawals stay as they are until a decision.']).catch((e) => console.error('risk overdue mail failed', (e as Error).message));
   await env.DB.prepare('DELETE FROM account_signins WHERE at < ?').bind(at - 180 * DAY).run();
+  await platformGuard(env, st, at).catch((e) => console.error('platform guard failed', (e as Error).message));
+}
+
+export interface GuardWindow { payments: number; reported: number; ratio: number; failed: number; failedShare: number }
+/** Count-based ratios over card sales made in [from, to): early fraud warnings plus disputes (one per sale), and failed payments. */
+async function guardWindow(env: Env, from: number, to: number): Promise<GuardWindow> {
+  const one = (table: string) => env.DB.prepare(`SELECT COUNT(*) AS n, SUM(CASE WHEN efw_ref IS NOT NULL OR dispute_ref IS NOT NULL THEN 1 ELSE 0 END) AS bad FROM ${table} WHERE provider = 'stripe' AND price_cents > 0 AND created_at >= ? AND created_at < ?`).bind(from, to).first<{ n: number; bad: number | null }>();
+  const [g, k, f] = await Promise.all([one('purchases'), one('skill_purchases'), env.DB.prepare('SELECT COUNT(*) AS n FROM payment_failures WHERE created_at >= ? AND created_at < ?').bind(from, to).first<{ n: number }>()]);
+  const payments = (g?.n || 0) + (k?.n || 0), reported = (g?.bad || 0) + (k?.bad || 0), failed = f?.n || 0;
+  return { payments, reported, ratio: payments ? Math.round((reported / payments) * 10000) / 100 : 0, failed, failedShare: payments + failed ? Math.round((failed / (payments + failed)) * 10000) / 100 : 0 };
+}
+
+/**
+ * The platform guard (design §8.5): the VAMP-shaped count ratio of fraud reports plus disputes to card payments over the
+ * last 30 days and this month, and the share of failed card payments. Kept for the metrics page; the owner is emailed
+ * once a day while it is at the warning or alert level, with the creators contributing most. No action on any creator.
+ */
+export async function platformGuard(env: Env, st: RiskSettings, at = now()): Promise<{ last30: GuardWindow; month: GuardWindow; level: 'ok' | 'warn' | 'alert' }> {
+  const d = new Date(at), monthStart = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
+  const [last30, month] = await Promise.all([guardWindow(env, at - 30 * DAY, at + 1), guardWindow(env, monthStart, at + 1)]);
+  const worst = Math.max(last30.ratio, month.ratio);
+  const level = st.risk_platform_ratio_alert_percent > 0 && worst >= st.risk_platform_ratio_alert_percent ? 'alert' : st.risk_platform_ratio_warn_percent > 0 && worst >= st.risk_platform_ratio_warn_percent ? 'warn' : 'ok';
+  await env.DB.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('_risk_platform_guard', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")
+    .bind(JSON.stringify({ at, last30, month, level }), at).run();
+  if (level !== 'ok' && last30.payments >= 20) {
+    const top = (await env.DB.prepare(`SELECT owner_id, COUNT(*) AS n FROM (SELECT owner_id FROM purchases WHERE (efw_ref IS NOT NULL OR dispute_ref IS NOT NULL) AND created_at >= ?1
+        UNION ALL SELECT owner_id FROM skill_purchases WHERE (efw_ref IS NOT NULL OR dispute_ref IS NOT NULL) AND created_at >= ?1) GROUP BY owner_id ORDER BY n DESC LIMIT 5`).bind(at - 30 * DAY).all<{ owner_id: string; n: number }>()).results;
+    await moneyAlertMail(env, `platform guard: fraud reports and disputes at ${worst}% (${level})`, [
+      `Last 30 days: ${last30.reported} of ${last30.payments} card payments had an early fraud warning or a dispute (${last30.ratio}%). This month: ${month.reported} of ${month.payments} (${month.ratio}%).`,
+      `Failed card payments: ${last30.failedShare}% over the last 30 days.`,
+      `Warning at ${st.risk_platform_ratio_warn_percent}%, alert at ${st.risk_platform_ratio_alert_percent}% (Stripe lists 0.75% as excessive for disputes; Visa's VAMP counts fraud reports and disputes together).`,
+      `Creators contributing most: ${top.map((t) => `${t.owner_id} (${t.n})`).join(', ') || 'none'}. Review their cases; nothing was done automatically.`,
+    ]).catch(() => 0);
+  }
+  return { last30, month, level };
 }
 
 // ----- facts captured as events happen -----------------------------------------------------------------------------

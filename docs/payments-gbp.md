@@ -20,15 +20,19 @@ the model, where it lives in the code, the cutover, and what a person has to do 
 - **Holds.** Earnings become available 14 days after payment. An open refund request, refund or dispute keeps them on
   hold, and so does a sale whose Stripe settlement was not in GBP until an admin reconciles it.
 - **Sale risk checks** (`src/earnings.ts`, admin group "Sale risk checks"). They look for patterns healthy sales do not
-  show and hold only the sales that show them, until an admin releases each one; a game is never held for how much or
-  how fast it sells, and there is no per-period withdrawal cap. The checks: the buyer is linked to the creator (own
-  account, private email domain, a network the creator signed in from in the last 90 days, the creator's own card);
-  Stripe Radar rated the payment at `risk_radar_hold` or above, or put it in manual review; card testing, many cards
-  (`risk_buyer_cards_per_day`) or failed payments (`risk_buyer_failed_payments_per_day`, from
-  `payment_intent.payment_failed`) from one buyer in 24 hours, holding that buyer's sales of those 24 hours; one buyer
-  paying for at least `risk_one_buyer_percent` of a creator's sales in 7 days once there are `risk_one_buyer_min_sales`,
-  holding that buyer's sales; a creator whose disputes and early fraud warnings reach `risk_dispute_rate_percent` of
-  their sales in 90 days (at least `risk_dispute_min_count`), holding their new sales; an early fraud warning.
+  show and act on single sales only; a game is never held for how much or how fast it sells, and there is no per-period
+  withdrawal cap. Held: card testing, many cards (`risk_buyer_cards_per_day`) or failed payments
+  (`risk_buyer_failed_payments_per_day`, from `payment_intent.payment_failed`) from one buyer in 24 hours, holding that
+  buyer's sales of those 24 hours; Stripe Radar `risk_level` at `risk_radar_hold` (default `highest`) or a manual
+  review outcome; an early fraud warning; the buyer's account is the creator's own (and the checkout now refuses that
+  payment); a sale with two weak facts of different kinds (`risk_mode_sale_double_weak`). Flagged only, by default
+  (each has a mode setting, `risk_mode_sale_*`): the buyer on a network the creator signed in from in the last 90 days,
+  a private email domain shared with the creator, the creator's own card, one buyer behind most of a week's sales.
+  Flags feed the creator risk model.
+- **Creator risk model** (`src/risk.ts`, `src/risk-admin.ts`, admin Risk tab, [risk-model.md](risk-model.md)). It
+  combines signals across sales into a creator level. Only strong signals hold money, and only the sales they name; at
+  L3 withdrawals wait as `risk_review`. A likely account takeover makes withdrawals wait as `safety_hold` until the
+  creator answers "Was this you?" (`src/safety.ts`).
 - **Refunds** reverse both shares in proportion, cumulatively and deterministically (the creator's part and tax round
   down, the commission takes the rounding, so a completed refund reverses exactly). Only what Stripe reports as
   **succeeded** counts: a pending refund changes nothing, a partial one keeps access, a completed one ends it, and a

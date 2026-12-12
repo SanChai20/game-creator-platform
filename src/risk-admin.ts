@@ -7,13 +7,14 @@ import { now } from './util';
 import { stripe } from './stripe';
 import { recordStripeRefund, settleStripeRefunds } from './refunds';
 import { releaseRiskHold } from './payouts';
-import { evaluateCreator, logRisk, recipientKey, type RiskSettings, SIGNALS } from './risk';
+import { businessHours, evaluateCreator, logRisk, recipientKey, type RiskSettings, SIGNALS } from './risk';
 import { holdSale } from './earnings';
 import { logEvent } from './projects';
 import { undeployGame } from './deploy';
 import { suspendedRatingsStmts } from './store-quality';
 import { moneyAlertMail } from './mail';
 
+const DAY = 86400000;
 const TABLE = (item: string) => (item === 'skill' ? 'skill_purchases' : 'purchases');
 type SaleRef = { item: Item; id: string };
 
@@ -260,4 +261,59 @@ async function reverseGame(env: Env, creatorId: string, gameId: string, typed: s
   await env.DB.prepare('UPDATE projects SET removal_refunds = 1 WHERE id = ?').bind(g.id).run();
   await logEvent(env, g.id, 'removed', `sales reversed (risk review): ${note}`.slice(0, 300), null, 'admin');
   return { reversed: g.id };
+}
+
+const median = (xs: number[]) => { if (!xs.length) return null; const s = [...xs].sort((a, b) => a - b); return s[Math.floor((s.length - 1) / 2)]; };
+const p95 = (xs: number[]) => { if (!xs.length) return null; const s = [...xs].sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.ceil(s.length * 0.95) - 1)]; };
+
+/**
+ * Risk metrics (design §10.1): how often the model was right, who it touched who turned out legitimate, how fast people
+ * decided, appeals, red-line findings, and the platform guard. Computed from the case records; nothing here acts.
+ */
+export async function riskMetrics(env: Env, st: RiskSettings, at = now()) {
+  const DB = env.DB;
+  // signals that hold money (strong or conclusive, not shadow), as decided by a person
+  const sig = await DB.prepare("SELECT SUM(status = 'confirmed') AS confirmed, SUM(status = 'cleared') AS cleared FROM risk_signals WHERE shadow = 0 AND strength != 'weak' AND status IN ('confirmed', 'cleared')").first<{ confirmed: number | null; cleared: number | null }>();
+  const heldSales = await DB.prepare(`SELECT SUM(s.status = 'confirmed') AS confirmed, SUM(s.status = 'cleared') AS cleared FROM risk_signal_sales l JOIN risk_signals s ON s.id = l.signal_id
+      WHERE s.shadow = 0 AND s.strength != 'weak' AND s.status IN ('confirmed', 'cleared')`).first<{ confirmed: number | null; cleared: number | null }>();
+  // creators who reached review or restriction and were then cleared with nothing confirmed
+  const touched = (await DB.prepare(`SELECT c.creator_id, c.ever_restricted FROM risk_cases c WHERE EXISTS (SELECT 1 FROM risk_events e WHERE e.creator_id = c.creator_id AND e.type = 'level' AND CAST(json_extract(e.detail, '$.to') AS INTEGER) >= 2)
+      AND c.level < 2 AND NOT EXISTS (SELECT 1 FROM risk_signals s WHERE s.creator_id = c.creator_id AND s.status = 'confirmed')`).all<{ creator_id: string; ever_restricted: number }>()).results;
+  const restricted = await DB.prepare(`SELECT COUNT(*) AS n, SUM(EXISTS (SELECT 1 FROM risk_signals s WHERE s.creator_id = c.creator_id AND s.status = 'confirmed')) AS confirmed FROM risk_cases c WHERE c.ever_restricted = 1 AND (c.level < 3 OR EXISTS (SELECT 1 FROM risk_signals s WHERE s.creator_id = c.creator_id AND s.status = 'confirmed'))`).first<{ n: number; confirmed: number | null }>();
+  // review time: from a step up to L2 or L3 to the first person's decision on that creator
+  const ev = (await DB.prepare("SELECT creator_id, at, actor, type, detail FROM risk_events WHERE at > ? ORDER BY creator_id, at").bind(at - 180 * DAY).all<{ creator_id: string; at: number; actor: string; type: string; detail: string }>()).results;
+  const waits: number[] = []; let inside = 0, open: { at: number; level: number } | null = null, who = '';
+  for (const e of ev) {
+    if (e.creator_id !== who) { who = e.creator_id; open = null; }
+    if (e.type === 'level' && e.actor === 'system') { const to = Number(safeJson(e.detail).to) || 0; if (to >= 2 && !open) open = { at: e.at, level: to }; }
+    else if (open && e.actor !== 'system' && e.type !== 'appeal') {
+      waits.push(e.at - open.at);
+      if (e.at - open.at <= businessHours(open.at, open.level >= 3 ? st.risk_review_sla_hours_l3 : st.risk_review_sla_hours_l2)) inside++;
+      open = null;
+    }
+  }
+  const overdue = await DB.prepare('SELECT COUNT(*) AS n FROM risk_cases WHERE level >= 2 AND review_due_at IS NOT NULL AND review_due_at < ?').bind(at).first<{ n: number }>();
+  const appeals = (await DB.prepare('SELECT status, outcome, created_at, answered_at FROM risk_appeals').all<{ status: string; outcome: string | null; created_at: number; answered_at: number | null }>()).results;
+  const answered = appeals.filter((a) => a.answered_at);
+  const findings = (await DB.prepare("SELECT creator_id, detail FROM risk_events WHERE type = 'finding'").all<{ creator_id: string; detail: string }>()).results.map((r) => ({ c: r.creator_id, f: String(safeJson(r.detail).finding || '') }));
+  const byFinding: Record<string, number> = {}, perCreator: Record<string, number> = {};
+  for (const x of findings) { byFinding[x.f] = (byFinding[x.f] || 0) + 1; perCreator[x.c] = (perCreator[x.c] || 0) + 1; }
+  // negative creator balances older than 90 days: what could not be recovered
+  const unrecovered = (await DB.prepare(`SELECT user_id, SUM(amount_cents) AS bal, MIN(created_at) AS since FROM creator_ledger GROUP BY user_id HAVING bal < 0`).all<{ user_id: string; bal: number; since: number }>()).results
+    .filter((r) => (r.since || at) < at - 90 * DAY);
+  const shadow = (await DB.prepare("SELECT code, COUNT(*) AS n, COUNT(DISTINCT creator_id) AS creators FROM risk_signals WHERE shadow = 1 AND status = 'active' GROUP BY code ORDER BY n DESC").all<{ code: string; n: number; creators: number }>()).results;
+  const guard = safeJson((await DB.prepare("SELECT value FROM settings WHERE key = '_risk_platform_guard'").first<{ value: string }>())?.value);
+  const ratio = (a: number | null | undefined, b: number | null | undefined) => { const x = a || 0, y = (a || 0) + (b || 0); return y ? Math.round((x / y) * 1000) / 10 : null; };
+  return {
+    signal_precision: ratio(sig?.confirmed, sig?.cleared), signals_decided: (sig?.confirmed || 0) + (sig?.cleared || 0),
+    hold_precision: ratio(heldSales?.confirmed, heldSales?.cleared), held_sales_decided: (heldSales?.confirmed || 0) + (heldSales?.cleared || 0),
+    legitimate_affected: touched.length, legitimate_restricted: touched.filter((t) => t.ever_restricted).length,
+    restriction_precision: restricted?.n ? Math.round(((restricted.confirmed || 0) / restricted.n) * 1000) / 10 : null, restrictions_decided: restricted?.n || 0,
+    review: { decided: waits.length, median_h: waits.length ? Math.round(median(waits)! / 360000) / 10 : null, p95_h: waits.length ? Math.round(p95(waits)! / 360000) / 10 : null, inside_percent: waits.length ? Math.round((inside / waits.length) * 1000) / 10 : null },
+    overdue: overdue?.n || 0,
+    appeals: { total: appeals.length, open: appeals.filter((a) => a.status === 'open').length, overturned: answered.filter((a) => a.outcome === 'overturned').length, median_answer_h: answered.length ? Math.round(median(answered.map((a) => a.answered_at! - a.created_at))! / 360000) / 10 : null },
+    findings: byFinding, repeat_creators: Object.values(perCreator).filter((n) => n >= 2).length,
+    unrecovered: { creators: unrecovered.length, pence: -unrecovered.reduce((n, r) => n + r.bal, 0) },
+    shadow, guard: guard && guard.last30 ? guard : null,
+  };
 }
