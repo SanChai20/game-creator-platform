@@ -34,6 +34,7 @@ import { adminDraft as supportDraft, adminList as supportAdminList, adminReply a
 import { usageSummary as aiUsageSummary } from '../ai';
 import { parsePounds } from '../money';
 import { adjustEarnings, adminPayouts, balanceOf, confirmReceipt, recordChecks, releaseRiskHold, releaseSettlementHold, requestPayout, reviewProfile, runPayouts, seedFixtureCreator } from '../payouts';
+import { wiseWebhookSetup } from '../wise';
 import { CollectionError, moderate as moderateList } from '../collections.js';
 import { adminList as copyrightList, decide as copyrightDecide, receiveNotice, type NoticeAction } from '../copyright';
 import { riskAction, riskCase, riskMetrics, riskQueue } from '../risk-admin';
@@ -414,6 +415,11 @@ admin.get('/money', async (c) => {
 admin.get('/payouts', async (c) => c.json(await adminPayouts(c.env)));
 // Withdrawals run automatically (src/payouts.ts runPayouts). Admins see the ones that need a look, record phase 2 review
 // outcomes, set up sandbox test creators (refused on a live deployment), and can run the job or confirm a receipt.
+// Wise webhook subscriptions for this profile (src/wise.ts wiseWebhookSetup): GET shows them, POST adds the missing ones,
+// all to this deployment's public /api/wise/webhook (PUBLIC_ORIGIN, never the admin subdomain the request came from).
+const wiseHookUrl = (c: { env: Env; req: { url: string } }) => `${String(c.env.PUBLIC_ORIGIN || new URL(c.req.url).origin).replace(/\/$/, '')}/api/wise/webhook`;
+admin.get('/payouts/wise-webhooks', async (c) => c.json(await wiseWebhookSetup(c.env, wiseHookUrl(c), false)));
+admin.post('/payouts/wise-webhooks', async (c) => c.json(await wiseWebhookSetup(c.env, wiseHookUrl(c), true)));
 admin.post('/payouts/run', async (c) => c.json({ ok: true, result: await runPayouts(c.env, await getSettings(c.env)) }));
 admin.post('/payouts/:id/received', async (c) => { await confirmReceipt(c.env, null, c.req.param('id')); return c.json({ ok: true }); });
 admin.post('/payouts/profiles/:user/review', async (c) => {

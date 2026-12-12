@@ -6591,5 +6591,13 @@
   "Paid purchases are not available in the country of your billing address, so your payment is being refunded in full.": "請求先住所の国または地域では有料の購入をご利用いただけないため、お支払いは全額返金の手続き中です。",
   "Choose a currency": "通貨を選択",
   "We no longer pay in {cur}. Choose another currency to receive.": "{cur} での支払いは終了しました。受け取る通貨を別に選んでください。",
-  "This withdrawal could not be sent right now. We are looking into it and try again automatically.": "この出金は現在送金できません。確認中で、自動的に再試行します。"
+  "This withdrawal could not be sent right now. We are looking into it and try again automatically.": "この出金は現在送金できません。確認中で、自動的に再試行します。",
+  "Wise webhooks set up.": "Wise の Webhook を設定しました。",
+  "Wise webhooks": "Wise Webhook",
+  "Sent to {url}": "送信先：{url}",
+  "missing": "未登録",
+  "added": "追加済み",
+  "subscribed": "登録済み",
+  "Other subscriptions on this profile: {list}": "このプロフィールのその他の登録：{list}",
+  "Add the missing ones": "不足分を追加"
 }

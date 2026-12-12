@@ -851,3 +851,33 @@ test('sandbox F1: a payout failure event is kept with its reason on the payout',
   assert.ok(env.DB.sql.prepare("SELECT processed_at FROM wise_events WHERE id = 'd_f'").get().processed_at != null);
   assert.equal(await P.storeWiseEvent(env, 'd_f', t, '', { type: 'transfers#payout-failure', failureCode: 'ACCOUNT_CLOSED' }), false, 'a redelivery is a duplicate');
 });
+
+test('Wise webhooks: the missing profile subscriptions are listed, then added to the public webhook URL', async () => {
+  const env = { WISE_API_BASE: 'https://api.wise-sandbox.com', WISE_API_TOKEN: 't', WISE_PROFILE_ID: '42' };
+  const url = 'https://hearthcade.com/api/wise/webhook', real = globalThis.fetch, posts = [];
+  globalThis.fetch = async (u, init) => {
+    assert.equal(String(u), 'https://api.wise-sandbox.com/v3/profiles/42/subscriptions');
+    if (init.method === 'POST') { const b = JSON.parse(init.body); posts.push(b); return new Response(JSON.stringify({ id: 's_' + posts.length, ...b }), { status: 200 }); }
+    return new Response(JSON.stringify([{ id: 's0', trigger_on: 'transfers#state-change', delivery: { version: '4.0.0', url } }, { id: 'sx', trigger_on: 'balances#credit', delivery: { url: 'https://elsewhere.test/h' } }]), { status: 200 });
+  };
+  try {
+    const seen = await W.wiseWebhookSetup(env, url, false);
+    assert.deepEqual(seen.events.map((e) => e.status), ['subscribed', 'missing', 'missing', 'missing']);
+    assert.equal(posts.length, 0, 'a check changes nothing');
+    assert.deepEqual(seen.others, [{ event: 'balances#credit', url: 'https://elsewhere.test/h' }]);
+    const done = await W.wiseWebhookSetup(env, url, true);
+    assert.deepEqual(done.events.map((e) => e.status), ['subscribed', 'created', 'created', 'created']);
+    assert.deepEqual(posts.map((p) => p.trigger_on), ['transfers#refund', 'transfers#payout-failure', 'balances#update']);
+    assert.ok(posts.every((p) => p.delivery.url === url && p.delivery.version === '4.0.0'));
+  } finally { globalThis.fetch = real; }
+});
+
+test('Wise webhooks: a 429 is waited out once, then reported as too many requests', async () => {
+  const env = { WISE_API_BASE: 'https://api.wise-sandbox.com', WISE_API_TOKEN: 't', WISE_PROFILE_ID: '42' };
+  const real = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; return new Response('{}', { status: 429, headers: { 'retry-after': '0' } }); };
+  try { await assert.rejects(W.wiseWebhookSetup(env, 'https://hearthcade.com/api/wise/webhook', true), (e) => e.status === 429); }
+  finally { globalThis.fetch = real; }
+  assert.equal(calls, 2);
+});

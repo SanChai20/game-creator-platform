@@ -764,6 +764,10 @@ function MoneyPayouts({ stamp }: { stamp: number }) {
   const adjust = () => adj && act('adj', async () => { await api(`/admin/payouts/adjust/${adj.user}`, { body: { amount: adj.amount, note: adj.note } }); setAdj(null); await reload(); }, t('Earnings adjusted.', '已调整收益。'));
   const [rnote, setRnote] = useState('');
   const resolve = (r: any) => act('r' + r.id, async () => { await api(`/admin/payouts/failed-refunds/${r.id}/resolve`, { body: { note: rnote } }); setRnote(''); await reload(); }, t('Marked as resolved.', '已标记为已处理。'));
+  // Wise webhook subscriptions of the payout profile (src/wise.ts wiseWebhookSetup): checked, and the missing ones added
+  const [hooks, setHooks] = useState<{ url: string; events: { event: string; status: string }[]; others: { event: string; url: string }[] } | null>(null);
+  const checkHooks = () => act('hk', async () => { setHooks(await api('/admin/payouts/wise-webhooks')); });
+  const setupHooks = () => act('hk', async () => { setHooks(await api('/admin/payouts/wise-webhooks', { body: {} })); }, t('Wise webhooks set up.', '已设置 Wise webhook。'));
   const open = data?.open || [], profiles = data?.profiles || [], holds = data?.settlement_holds || [], failed = data?.failed_refunds || [];
   return (
     <section className="ap-sec">
@@ -772,8 +776,19 @@ function MoneyPayouts({ stamp }: { stamp: number }) {
         <Help label={t('About creator payouts', '关于创作者打款')} text={t('Withdrawals are sent through Wise automatically once the creator authorises them. This list shows the ones that need a look: on hold, waiting for the creator, or with an outcome still being confirmed with Wise. Record each creator\'s identity and tax review before they can link a payout account.', '创作者授权后，提现会通过 Wise 自动发送。此列表显示需要关注的提现：暂缓、等待创作者，或仍在与 Wise 核实结果的。创作者绑定收款账户前，请先记录其身份与税务审核结果。')} />
         <span className="hc-spacer" />
         {open.length > 0 && <Badge tone="warn">{t('{n} waiting', '{n} 条待处理', { n: open.length })}</Badge>}
+        <Button size="sm" disabled={busy === 'hk'} onClick={checkHooks}>{t('Wise webhooks', 'Wise webhook')}</Button>
         <Button size="sm" disabled={busy === 'run'} onClick={run}>{t('Run now', '立即运行')}</Button>
       </header>
+      {hooks && (
+        <div className="ap-panel surface hc-col" style={{ gap: 8, marginBottom: 16 }}>
+          <p className="hc-small hc-mute">{t('Sent to {url}', '发送到 {url}', { url: hooks.url })}</p>
+          <div className="hc-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            {hooks.events.map((e) => <Badge key={e.event} tone={e.status === 'missing' ? 'warn' : 'good'}>{e.event} · {e.status === 'missing' ? t('missing', '未订阅') : e.status === 'created' ? t('added', '已添加') : t('subscribed', '已订阅')}</Badge>)}
+          </div>
+          {hooks.others.length > 0 && <p className="hc-small hc-mute">{t('Other subscriptions on this profile: {list}', '该 profile 上的其他订阅：{list}', { list: hooks.others.map((o) => `${o.event} → ${o.url}`).join(', ') })}</p>}
+          {hooks.events.some((e) => e.status === 'missing') && <div><Button size="sm" variant="primary" disabled={busy === 'hk'} onClick={setupHooks}>{t('Add the missing ones', '补上缺少的订阅')}</Button></div>}
+        </div>
+      )}
       {error && !data ? <Fail error={error} retry={reload} />
         : loading && !data ? <TableSk h={HEADS.pay} />
         : (
