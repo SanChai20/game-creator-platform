@@ -689,6 +689,26 @@ test('sandbox F3: a funding Wise refuses outright alerts once, waits an hour, an
   assert.equal(calls, 1, 'not called again within the hour');
 });
 
+test('sandbox F5: a sale whose fee cannot be read goes to the settlement holds, and releasing it looks the fee up again', async () => {
+  const env = await sale();
+  Object.assign(env, { STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://stripe.test' });
+  const real = globalThis.fetch;
+  let good = false;
+  globalThis.fetch = async () => new Response(JSON.stringify({ id: 'pi_1', latest_charge: good ? { balance_transaction: { id: 'txn_1', amount: 1000, fee: 35, net: 965, currency: 'gbp', available_on: 0 } } : { balance_transaction: null } }), { status: 200 });
+  try {
+    for (let i = 0; i < 25; i++) await P.fillProcessingFees(env);
+    assert.equal(row(env).fee_attempts, 20, 'no more tries once out of them');
+    assert.match(row(env).settlement_issue, /^fee unreadable: /);
+    assert.ok((await P.adminPayouts(env)).settlement_holds.some((h) => h.id === row(env).id), 'shown to admins');
+    assert.equal(await P.releaseSettlementHold(env, 'game', row(env).id, 'checked in Stripe'), true);
+    assert.equal(row(env).settlement_issue, null);
+    assert.equal(row(env).fee_attempts, 0);
+    good = true;
+    assert.equal(await P.fillProcessingFees(env), 1);
+    assert.equal(row(env).processing_cents, 35);
+  } finally { globalThis.fetch = real; }
+});
+
 test('sandbox F7: a returned payout keeps no hold reason or next check', async () => {
   const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
   await P.runPayouts(env, S, wise);

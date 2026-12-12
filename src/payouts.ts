@@ -1136,9 +1136,9 @@ export async function stripeProcessingCents(env: Env, paymentIntent: string): Pr
   return { fee: Math.max(0, Math.round(bt.fee || 0)), evidence: `${bt.id} ${bt.currency} gross ${bt.amount} fee ${bt.fee} net ${bt.net} available ${bt.available_on}`, currency: String(bt.currency).toLowerCase(), card: pi?.latest_charge?.payment_method_details?.card?.fingerprint || null, riskLevel: pi?.latest_charge?.outcome?.risk_level || null, outcome: pi?.latest_charge?.outcome?.type || null, threeDs: pi?.latest_charge?.payment_method_details?.card?.three_d_secure?.result || null };
 }
 
+/** tries before a sale's processing fee is left for an admin, and the settlement-hold prefix it is left with */
+const FEE_ATTEMPTS = 20, FEE_UNREAD = 'fee unreadable: ';
 /** Records Stripe's fee on recent GBP sales as a platform expense (a few each run, from the scheduled job). */
-/** tries before a sale's processing fee is left for an admin */
-const FEE_ATTEMPTS = 20;
 export async function fillProcessingFees(env: Env, max = 50): Promise<number> {
   // oldest first, and a sale whose fee cannot be read stops taking a slot after FEE_ATTEMPTS tries (F5)
   const rows = (await env.DB.prepare(`SELECT * FROM (SELECT 'game' AS item, id, payment_intent, created_at FROM purchases WHERE processing_cents IS NULL AND settlement_issue IS NULL AND currency = ?1 AND provider = 'stripe' AND payment_intent IS NOT NULL AND duplicate = 0 AND created_at > ?2 AND fee_attempts < ?4
@@ -1147,7 +1147,17 @@ export async function fillProcessingFees(env: Env, max = 50): Promise<number> {
   let n = 0, s: Settings | undefined;
   for (const r of rows) {
     const fee = await stripeProcessingCents(env, r.payment_intent).catch((e) => { console.warn('processing fee lookup failed', r.id, e); return null; });
-    if (!fee) { await env.DB.prepare(`UPDATE ${r.item === 'skill' ? 'skill_purchases' : 'purchases'} SET fee_attempts = fee_attempts + 1 WHERE id = ?`).bind(r.id).run(); continue; }
+    if (!fee) {
+      const t = await env.DB.prepare(`UPDATE ${r.item === 'skill' ? 'skill_purchases' : 'purchases'} SET fee_attempts = fee_attempts + 1 WHERE id = ? RETURNING fee_attempts`).bind(r.id).first<{ fee_attempts: number }>();
+      // out of tries: the sale goes to the admins' settlement holds (its earnings wait) instead of dropping out silently;
+      // releasing that hold puts it back in this queue for a fresh set of tries (releaseSettlementHold)
+      if ((t?.fee_attempts ?? 0) >= FEE_ATTEMPTS) {
+        await holdForSettlement(env, r.item, r.id, `${FEE_UNREAD}Stripe's processing fee for ${r.payment_intent} could not be read after ${FEE_ATTEMPTS} tries`);
+        await moneyAlertMail(env, 'A sale\'s processing fee could not be read', [`${r.item === 'skill' ? 'Skill' : 'Game'} sale ${r.id} (${r.payment_intent}): Stripe's processing fee could not be read after ${FEE_ATTEMPTS} tries, so its earnings are held.`,
+          'Check the charge in Stripe, then release the settlement hold in the admin payouts page: the fee is looked up again.']).catch(() => 0);
+      }
+      continue;
+    }
     // the charge's card and Stripe Radar's rating of it (src/earnings.ts chargeRiskCheck)
     await chargeRiskCheck(env, s ??= await getSettings(env), r.item, r.id, fee).catch((e) => console.error('charge risk check failed', r.id, (e as Error).message));
     if (fee.currency !== CURRENCY) { await holdForSettlement(env, r.item, r.id, `settled in ${fee.currency.toUpperCase()}: ${fee.evidence}`); continue; }
@@ -1159,7 +1169,7 @@ export async function fillProcessingFees(env: Env, max = 50): Promise<number> {
 /** A sale whose Stripe settlement is not in GBP (v7.3 §4): its earnings stay on hold until an admin has investigated. */
 export async function holdForSettlement(env: Env, item: Item, id: string, issue: string): Promise<void> {
   const table = item === 'skill' ? 'skill_purchases' : 'purchases';
-  console.error('sale settled outside GBP; its earnings are held for investigation', item, id, issue);
+  console.error('sale settlement held for investigation', item, id, issue);
   await env.DB.batch([
     env.DB.prepare(`UPDATE ${table} SET settlement_issue = ? WHERE id = ? AND settlement_issue IS NULL`).bind(issue.slice(0, 300), id),
     env.DB.prepare("UPDATE creator_ledger SET evidence_hold = 1 WHERE ref = ? AND kind = ? AND amount_cents > 0").bind(id, item === 'skill' ? 'skill_sale' : 'sale'),
@@ -1169,11 +1179,13 @@ export async function holdForSettlement(env: Env, item: Item, id: string, issue:
 /** An admin has reconciled the settlement of a held sale: its earnings follow their normal review period again. */
 export async function releaseSettlementHold(env: Env, item: Item, id: string, note: string): Promise<boolean> {
   const table = item === 'skill' ? 'skill_purchases' : 'purchases';
-  const [u] = await env.DB.batch([
+  const [f, u] = await env.DB.batch([
+    // a sale held because its fee could not be read goes back to the fee lookup with fresh tries (fillProcessingFees)
+    env.DB.prepare(`UPDATE ${table} SET settlement_issue = NULL, fee_attempts = 0 WHERE id = ? AND settlement_issue LIKE '${FEE_UNREAD}%'`).bind(id),
     env.DB.prepare(`UPDATE ${table} SET settlement_issue = 'resolved: ' || substr(?, 1, 200) WHERE id = ? AND settlement_issue IS NOT NULL AND settlement_issue NOT LIKE 'resolved:%'`).bind(note, id),
     env.DB.prepare(`UPDATE creator_ledger SET evidence_hold = 0 WHERE ref = ? AND evidence_hold = 1 AND NOT EXISTS (SELECT 1 FROM ${table} WHERE id = ? AND risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%')`).bind(id, id),
   ]);
-  return !!u.meta.changes;
+  return !!(f.meta.changes || u.meta.changes);
 }
 
 /** An admin has reviewed a sale held for a risk reason (v7.5 §3.1): its earnings follow their normal review period again,
