@@ -1,8 +1,8 @@
 #!/bin/bash
 # Runs the sandbox suites against the payments test Worker and rewrites the results in docs/wise-sandbox-test-results.md.
 #   bash paytest/run.sh            every suite
-#   bash paytest/run.sh wise       the Wise suites (04 and up)
-#   bash paytest/run.sh stripe     the Stripe suites (01 to 03)
+#   bash paytest/run.sh wise       the Wise suites (04 to 09)
+#   bash paytest/run.sh stripe     the Stripe suites (01 to 03, 10 to 14; 14 is the 30-purchase load run)
 #   bash paytest/run.sh 05 07      the suites whose file names start with these numbers
 # Needs PAYTEST_KEY (or paytest/out/key, written by `PAYTEST_ROTATE_KEY=1 bash paytest/deploy.sh`). PAYTEST_URL defaults
 # to the test Worker. Suites run one after another: they share the payout queue, the settings and Wise's rate limits.
@@ -18,8 +18,8 @@ want="${*:-all}"
 pick() {
   case "$want" in
     all) ls paytest/tests/[0-9][0-9]-*.mjs paytest/tests/[0-9][0-9][a-z]-*.mjs 2>/dev/null | sort ;;
-    wise) ls paytest/tests/[0-9][0-9]-*.mjs paytest/tests/[0-9][0-9][a-z]-*.mjs 2>/dev/null | sort | grep -v '/0[123][a-z]\?-' ;;
-    stripe) ls paytest/tests/0[123]-*.mjs ;;
+    wise) ls paytest/tests/[0-9][0-9]-*.mjs paytest/tests/[0-9][0-9][a-z]-*.mjs 2>/dev/null | sort | grep -v '/0[123][a-z]\?-' | grep -v '/1[0-4][a-z]\?-' ;;
+    stripe) ls paytest/tests/0[123]-*.mjs paytest/tests/1[0-4]-*.mjs ;;
     *) for n in $want; do ls paytest/tests/"$n"-*.mjs; done ;;
   esac
 }

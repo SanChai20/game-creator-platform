@@ -1,0 +1,352 @@
+// Every kind of purchase besides a plain game: gifts, build skills, creator licenses, sale prices and the minimum price,
+// discount codes and keys, bundles, a second payment for something already owned, and the Open Implementation rate.
+// Each goes through the real routes and is paid with Stripe's test payment methods (as 01 does); the orders, purchases,
+// creator ledger, finance journal and Stripe's own objects are read back, with the amounts in pence at every step.
+// Settings switched for a case are put back in a finally, with the 16-second wait for the settings cache.
+import { t, user, buy, pay, sql, stripe, ledgerOf, journalOf, sum, fmt, waitFor, sleep, rid, check, note, finding, notTestable, done } from './lib.mjs';
+
+const admin = await user('admin');
+const cr = await user('creator', { games: { A: 499, B: 199, C: 1999, D: 2500, E: 999, F: 499 } }), G = cr.games;
+const patch = (u, path, body) => t('PATCH', `as/${u.id}${path}`, body);
+const jsum = async (ref) => sum(await journalOf(ref), 'amount');
+const jrow = (j) => j.map((x) => `${x.account}:${x.amount}`).join(' ');
+const refundsOf = async (pi) => (await stripe('GET', '/refunds', { payment_intent: pi })).data || [];
+const owned = async (b, g) => /"owned":true/.test((await b.get(`/api/games/${g.slug}`)).text);
+const orderOf = async (id) => (await sql('SELECT * FROM orders WHERE id = ?', [id]))[0];
+const lastOrder = async (uid, kind) => (await sql('SELECT * FROM orders WHERE user_id = ? AND kind = ? ORDER BY created_at DESC LIMIT 1', [uid, kind]))[0];
+/** The sale row of an order once its risk check has run (the sale's own write carries a "risk check pending" hold). */
+const saleOf = (orderId, table = 'purchases') => waitFor(async () => { const p = (await sql(`SELECT * FROM ${table} WHERE order_id = ?${table === 'purchases' ? ' AND duplicate = 0' : ''} ORDER BY created_at LIMIT 1`, [orderId]))[0]; return p && p.risk_hold !== 'risk check pending' ? p : null; }, 30000, 1000);
+const split = (base, bps) => { const platform = Math.min(base, Math.floor((base * bps + 5000) / 10000)); return { platform, creator: base - platform }; };
+const setting = async (patchObj) => { const r = await admin.put('/api/admin/settings', patchObj); if (r.status !== 200) throw new Error('settings: ' + r.text.slice(0, 200)); await sleep(16000); };
+const settingNow = async (k) => { const r = (await sql('SELECT value FROM settings WHERE key = ?', [k]))[0]; return r ? JSON.parse(r.value) : undefined; };
+const friends = async (a, b) => { await a.post('/api/social/requests', { to: b.id }); return (await b.post(`/api/social/requests/${a.id}/accept`, {})).status === 200; };
+/** The sale's three amounts and its journal, in one line of evidence. */
+const pence = async (p) => { const l = await ledgerOf(p.id), j = await journalOf(p.id); return { charged: p.price_cents, tax: p.tax_cents, commission: p.fee_cents, creator: p.net_cents, bps: p.commission_bps, ledger: fmt(l), journal: jrow(j), journal_sum: sum(j, 'amount') }; };
+const sale1 = async (p, price, bps) => { const s = split(price, bps); const l = await ledgerOf(p.id), j = await journalOf(p.id);
+  return p.status === 'paid' && p.price_cents === price && (p.tax_cents || 0) === 0 && p.fee_cents === s.platform && p.net_cents === s.creator && p.commission_bps === bps && p.currency === 'gbp'
+    && l.length === 1 && l[0].amount_cents === s.creator && sum(j, 'amount') === 0 && j.find((x) => x.account === 'stripe_clearing')?.amount === price && j.find((x) => x.account === 'creator_payable')?.amount === -s.creator && j.find((x) => x.account === 'platform_commission')?.amount === -s.platform; };
+
+// ======================================================================================================================
+let S = 'Gift';
+const g1 = await user('buyer'), g2 = await user('buyer'), g3 = await user('buyer'), stranger = await user('buyer');
+check(S, 'GF0 the payer and the recipients become friends through the real friend routes', await friends(g1, g2) && await friends(g1, g3) && await friends(g3, g2));
+let r = await stranger.post(`/api/games/${G.A.slug}/gift`, { to: g2.id, consent: true });
+check(S, 'GF1 a gift to someone who is not a friend is refused (403 not_friends)', r.status === 403 && r.json?.code === 'not_friends', [r.status, r.json?.code]);
+r = await cr.post(`/api/games/${G.A.slug}/gift`, { to: g2.id, consent: true });
+check(S, 'GF1b the creator cannot gift their own game (not friends here; refused before checkout either way)', r.status >= 400 && r.status < 500 && !(await sql("SELECT 1 FROM orders WHERE user_id = ? AND kind = 'gift'", [cr.id])).length, [r.status, r.json?.code]);
+r = await g1.post(`/api/games/${G.A.slug}/gift`, { to: g2.id, consent: false });
+check(S, 'GF1c a gift without the immediate-access consent is refused', r.status === 400 && r.json?.code === 'consent_required', [r.status, r.json?.code]);
+r = await g1.post(`/api/games/${G.A.slug}/gift`, { to: g2.id, consent: true });
+const go1 = await lastOrder(g1.id, 'gift');
+const gs1 = go1 && await stripe('GET', '/checkout/sessions/' + go1.session_id);
+check(S, 'GF2 the gift order: kind gift, the friend as beneficiary, the payer as buyer, £4.99 at 15%: commission 75p, creator 424p; the Checkout Session names the recipient in its metadata',
+  r.status === 200 && go1?.beneficiary_id === g2.id && go1.amount_pence === 499 && go1.commission_bps === 1500 && go1.platform_pence === 75 && go1.creator_pence === 424 && gs1?.metadata?.kind === 'gift' && gs1.metadata.recipient_id === g2.id && gs1.metadata.user_id === g1.id,
+  go1 && { status: r.status, kind: go1.kind, beneficiary: go1.beneficiary_id === g2.id, amount: go1.amount_pence, split: [go1.platform_pence, go1.creator_pence], session: gs1?.metadata && { kind: gs1.metadata.kind } });
+const gp1 = await pay(go1);
+const gsale = await saleOf(go1.id);
+check(S, 'GF3 paid: the purchase is the friend\'s (user_id = recipient, gifted_by = payer), charged 499, commission 75, creator 424, one ledger credit "Gift sale of", journal balanced',
+  !!gsale && gsale.user_id === g2.id && gsale.gifted_by === g1.id && await sale1(gsale, 499, 1500) && /^Gift sale of/.test((await ledgerOf(gsale.id))[0]?.note || ''),
+  gsale && { ...(await pence(gsale)), note: (await ledgerOf(gsale.id))[0]?.note, paid: gp1.paid });
+check(S, 'GF3 the friend owns the game, the payer does not', gsale && await owned(g2, G.A) && !(await owned(g1, G.A)), { friend: await owned(g2, G.A), payer: await owned(g1, G.A) });
+const gn = await sql("SELECT user_id, kind FROM notifications WHERE kind IN ('gift_received', 'gift_sent') AND json_extract(data, '$.purchase') = ?", [gsale?.id || '']);
+check(S, 'GF3 both sides are told: gift_received to the friend, gift_sent to the payer', gn.some((n) => n.user_id === g2.id && n.kind === 'gift_received') && gn.some((n) => n.user_id === g1.id && n.kind === 'gift_sent'), gn.map((n) => n.kind));
+const gb = await buy(g1, G.A);
+check(S, 'GF3 the payer can still buy the game for themselves (it is not theirs)', !!gb.order, gb.error || gb.order?.id);
+r = await g2.post(`/api/me/purchases/${gsale?.id}/refund`, { note: 'paytest' });
+const rs = await g2.get('/api/me/purchases');
+const hist = (rs.json?.purchases || rs.json?.items || []).find?.((x) => x.id === gsale?.id);
+check(S, 'GF4 the friend cannot refund a gift (409 gift_non_refundable, as the terms say: "Games bought as a gift for a friend are non-refundable")', r.status === 409 && r.json?.code === 'gift_non_refundable', [r.status, r.json?.code, hist?.refund?.reasons]);
+r = await g1.post(`/api/me/purchases/${gsale?.id}/refund`, {});
+check(S, 'GF4 the payer cannot refund it either (it is not their purchase)', r.status === 404 || r.status === 409, [r.status, r.json?.code]);
+r = await admin.post(`/api/admin/purchases/${gsale?.id}/refund`, {});
+check(S, 'GF4 the admin refund refuses a gift (409 gift_non_refundable); nothing is refunded at Stripe', r.status === 409 && r.json?.code === 'gift_non_refundable' && (await refundsOf(gp1.payment_intent)).length === 0, [r.status, r.json?.code]);
+r = await g3.post(`/api/games/${G.A.slug}/gift`, { to: g2.id, consent: true });
+check(S, 'GF5 a gift to a friend who already owns the game is refused before checkout (409 already_owned)', r.status === 409 && r.json?.code === 'already_owned', [r.status, r.json?.code]);
+// GF6 two friends gift the same game to the same friend at once: both checkouts open, both paid
+await g1.post(`/api/games/${G.B.slug}/gift`, { to: g3.id, consent: true }); const ga = await lastOrder(g1.id, 'gift');
+const g4 = await user('buyer'); await friends(g4, g3);
+await g4.post(`/api/games/${G.B.slug}/gift`, { to: g3.id, consent: true }); const gb2 = await lastOrder(g4.id, 'gift');
+const pa = await pay(ga), sa = await saleOf(ga.id);
+const pb = await pay(gb2);
+const dupRow = await waitFor(async () => (await sql('SELECT * FROM purchases WHERE order_id = ? AND duplicate = 1', [gb2.id]))[0], 30000, 1500);
+const dupRefunds = await waitFor(async () => { const l = await refundsOf(pb.payment_intent); return l.length ? l : null; }, 30000, 2000) || [];
+const g3rows = await sql('SELECT id, status, duplicate, gifted_by, net_cents FROM purchases WHERE user_id = ? AND project_id = ?', [g3.id, G.B.id]);
+check(S, 'GF6 two friends pay for the same gift: the first is granted (one paid purchase, one ledger credit), the second payment is refunded in full at Stripe (reason duplicate) and kept as a refunded duplicate with no share',
+  !!sa && sa.gifted_by === g1.id && !!dupRow && dupRow.status === 'refunded' && dupRow.net_cents === 0 && dupRow.gifted_by === g4.id && dupRefunds.length === 1 && dupRefunds[0].amount === 199 && dupRefunds[0].reason === 'duplicate'
+    && g3rows.filter((x) => x.status === 'paid').length === 1 && (await ledgerOf(dupRow.id)).length === 0 && (await journalOf(dupRow.id)).length === 0 && (await ledgerOf(sa.id)).length === 1,
+  { first: sa && { by: sa.gifted_by === g1.id, net: sa.net_cents }, second: dupRow && { status: dupRow.status, net: dupRow.net_cents }, stripe: dupRefunds.map((x) => [x.amount, x.status, x.reason]), recipient_rows: g3rows.map((x) => `${x.status}${x.duplicate ? ':dup' : ''}`) });
+note(S, `GF6 the duplicate gift's order stays ${(await orderOf(gb2.id))?.status} (the order of a refunded duplicate is not closed)`);
+// GF7 a gift refunded at Stripe itself (the way a refund the law requires is made): access and the credit follow it
+const sr = await stripe('POST', '/refunds', { payment_intent: gp1.payment_intent });
+const gref = await waitFor(async () => { const x = (await sql('SELECT * FROM purchases WHERE id = ?', [gsale?.id]))[0]; return x?.status === 'refunded' ? x : null; }, 90000, 3000);
+check(S, 'GF7 a gift refunded at Stripe (as the admin refund tells an admin to do when the law requires it): the sale ends, the creator\'s 424p comes back off the ledger, the journal balances, the friend loses the game',
+  !!gref && sum(await ledgerOf(gsale.id)) === 0 && (await jsum(gsale.id)) === 0 && !(await owned(g2, G.A)), { stripe: sr.status, sale: gref?.status, ledger: fmt(await ledgerOf(gsale?.id || '')) });
+
+// ======================================================================================================================
+S = 'Sale price';
+r = await patch(cr, `/api/console/projects/${G.D.id}`, { sale: { price_cents: 150, days: 2 } });
+check(S, 'SP1 a sale price below sale_price_min_cents (199p) is refused', r.status === 400, [r.status, r.json?.error]);
+r = await patch(cr, `/api/console/projects/${G.D.id}`, { sale: { price_cents: 2400, days: 2 } });
+check(S, 'SP2 a sale taking less than the minimum 10% off (£25.00 to £24.00) is refused', r.status === 400, [r.status, r.json?.error]);
+r = await patch(cr, `/api/console/projects/${G.D.id}`, { sale: { price_cents: 1499, days: 2 } });
+const dRow = (await sql('SELECT sale_price_cents, sale_ends_at FROM projects WHERE id = ?', [G.D.id]))[0];
+check(S, 'SP3 the creator puts game D (£25.00) on sale at £14.99 for 2 days', r.status === 200 && dRow.sale_price_cents === 1499 && dRow.sale_ends_at > Date.now(), [r.status, dRow]);
+const sb = await user('buyer'), sx = await buy(sb, G.D);
+const ss = sx.order && await stripe('GET', '/checkout/sessions/' + sx.order.session_id);
+const sp = split(1499, 1500);
+check(S, `SP4 the order charges the sale price: list 2500, amount 1499, creator-funded discount 1001 (sale), commission 15% of 1499 = ${sp.platform}, creator ${sp.creator}; the Checkout Session total is 1499 and closes when the sale ends`,
+  sx.order?.list_pence === 2500 && sx.order.amount_pence === 1499 && sx.order.creator_discount_pence === 1001 && JSON.parse(sx.order.discount || '{}').sale === true && JSON.parse(sx.order.discount).funded_by === 'creator' && sx.order.platform_subsidy_pence === 0 && sx.order.platform_pence === sp.platform && sx.order.creator_pence === sp.creator && ss?.amount_total === 1499 && ss.expires_at * 1000 <= dRow.sale_ends_at + 1000,
+  sx.order && { list: sx.order.list_pence, amount: sx.order.amount_pence, discount: sx.order.discount, creator_discount: sx.order.creator_discount_pence, subsidy: sx.order.platform_subsidy_pence, split: [sx.order.platform_pence, sx.order.creator_pence], session_total: ss?.amount_total });
+await pay(sx.order);
+const spS = await saleOf(sx.order.id);
+check(S, `SP5 paid: the sale is recorded at 1499 with commission ${sp.platform} and creator ${sp.creator} (the commission is taken on the sale price, not the list price); ledger and journal agree`, !!spS && await sale1(spS, 1499, 1500), spS && await pence(spS));
+// a gift during the sale is charged the sale price too
+const sg1 = await user('buyer'), sg2 = await user('buyer'); await friends(sg1, sg2);
+r = await sg1.post(`/api/games/${G.D.slug}/gift`, { to: sg2.id, consent: true }); const sgo = await lastOrder(sg1.id, 'gift');
+await pay(sgo); const sgS = await saleOf(sgo.id);
+check(S, 'SP6 a gift bought during the sale is charged the sale price (1499) and split on it', !!sgS && sgS.user_id === sg2.id && await sale1(sgS, 1499, 1500), sgS && await pence(sgS));
+r = await patch(cr, `/api/console/projects/${G.E.id}`, { price_cents: 150 });
+check(S, 'SP7 a game price below game_price_min_cents (199p) is refused', r.status === 400, [r.status, r.json?.error]);
+// SP8 the minimum paid price after every discount (min_paid_price_cents), A/B
+const minBefore = await settingNow('min_paid_price_cents');
+try {
+  await setting({ min_paid_price_cents: 500 });
+  const lo = await user('buyer'); const x = await lo.post(`/api/games/${G.B.slug}/buy`, { consent: true });
+  const x2 = await lo.post(`/api/games/${G.A.slug}/buy`, { consent: true });
+  check(S, 'SP8 A/B min_paid_price_cents 500: a £1.99 game is refused (409 price_below_minimum, nothing at Stripe), a £4.99 one is refused too (499 < 500)', x.status === 409 && x.json?.code === 'price_below_minimum' && x2.status === 409 && !(await sql('SELECT 1 FROM orders WHERE user_id = ?', [lo.id])).length, [x.status, x.json?.code, x2.status, x2.json?.code]);
+  await setting({ min_paid_price_cents: 0 });
+  const x3 = await lo.post(`/api/games/${G.C.slug}/buy`, { consent: true });
+  check(S, 'SP8 min_paid_price_cents 0 ("not set yet"): paid checkout stays closed (409 paid_checkout_closed)', x3.status === 409 && x3.json?.code === 'paid_checkout_closed', [x3.status, x3.json?.code]);
+} finally { await setting({ min_paid_price_cents: minBefore ?? 199 }); }
+const lo2 = await user('buyer'), back = await buy(lo2, G.B);
+check(S, `SP8 put back to ${minBefore}: the £1.99 game is sold again`, !!back.order && back.order.amount_pence === 199, back.error || back.order?.amount_pence);
+
+// ======================================================================================================================
+S = 'Coupon';
+r = await cr.post(`/api/console/projects/${G.C.id}/coupons`, { code: 'PT' + rid(4).toUpperCase(), percent_off: 20, max_uses: 1, note: 'paytest' });
+const c1 = r.json?.coupon;
+check(S, 'CP1 the creator makes a single-use 20% code for game C (£19.99)', r.status === 200 && c1?.percent_off === 20 && c1.max_uses === 1, [r.status, r.json?.error]);
+const cb1 = await user('buyer'), cx1 = await buy(cb1, G.C, { coupon: c1?.code });
+const cs = split(1599, 1500);
+check(S, `CP2 the order: list 1999, amount 1599 (round(1999 x 0.8)), creator-funded discount 400 (coupon), no platform subsidy, commission ${cs.platform}, creator ${cs.creator}`,
+  cx1.order?.amount_pence === 1599 && cx1.order.list_pence === 1999 && cx1.order.creator_discount_pence === 400 && cx1.order.platform_subsidy_pence === 0 && JSON.parse(cx1.order.discount || '{}').coupon === c1?.id && JSON.parse(cx1.order.discount).funded_by === 'creator' && cx1.order.platform_pence === cs.platform && cx1.order.creator_pence === cs.creator,
+  cx1.order ? { amount: cx1.order.amount_pence, list: cx1.order.list_pence, discount: cx1.order.discount, creator_discount: cx1.order.creator_discount_pence, subsidy: cx1.order.platform_subsidy_pence, split: [cx1.order.platform_pence, cx1.order.creator_pence] } : cx1);
+await pay(cx1.order);
+const cS = await saleOf(cx1.order.id);
+const cRow = (await sql('SELECT uses FROM coupons WHERE id = ?', [c1?.id]))[0], cUse = await sql('SELECT user_id, ref FROM coupon_uses WHERE coupon_id = ?', [c1?.id]);
+check(S, `CP3 paid: the creator-funded discount lowers the eligible sale (terms: "the GBP price ... after the discounts Creator funds"): sale 1599, commission ${cs.platform}, creator ${cs.creator}, journal without a subsidy line; the code's one use is counted once`,
+  !!cS && await sale1(cS, 1599, 1500) && !(await journalOf(cS.id)).some((x) => x.account === 'platform_subsidy') && cRow?.uses === 1 && cUse.length === 1 && cUse[0].user_id === cb1.id,
+  cS && { ...(await pence(cS)), uses: cRow?.uses, coupon_uses: cUse.length });
+const cb2 = await user('buyer'), cx2 = await buy(cb2, G.C, { coupon: c1?.code });
+check(S, 'CP4 single use: a second buyer is refused the used-up code (404 bad_code), nothing is opened at Stripe', cx2.error === 'bad_code' && cx2.status === 404, cx2);
+r = await cr.post(`/api/console/projects/${G.C.id}/coupons`, { percent_off: 10, max_uses: 5 });
+const c2 = r.json?.coupon;
+const cx3 = await buy(cb2, G.D, { coupon: c2?.code });
+check(S, 'CP5 a code for game C used on game D is refused (404 bad_code)', cx3.error === 'bad_code', cx3);
+r = await cr.post(`/api/console/projects/${G.C.id}/coupons`, { percent_off: 10, max_uses: 5, days: 1 });
+const c3 = r.json?.coupon;
+await sql('UPDATE coupons SET expires_at = ? WHERE id = ?', [Date.now() - 60000, c3?.id], true);
+const cx4 = await buy(cb2, G.C, { coupon: c3?.code });
+check(S, 'CP6 an expired code is refused (404 bad_code); its end date was moved a minute into the past with SQL (the route only sets whole days ahead)', cx4.error === 'bad_code', cx4);
+r = await cr.post(`/api/console/projects/${G.C.id}/coupons/off`, { id: c2?.id });
+const cx5 = await buy(cb2, G.C, { coupon: c2?.code });
+check(S, 'CP7 a code the creator switched off is refused (404 bad_code)', r.status === 200 && cx5.error === 'bad_code', [r.status, cx5]);
+// CP8 each account uses a code once: a buyer who refunded the game cannot use the same code again
+r = await cr.post(`/api/console/projects/${G.E.id}/coupons`, { percent_off: 10, max_uses: 5 });
+const c4 = r.json?.coupon, cb3 = await user('buyer'), cx6 = await buy(cb3, G.E, { coupon: c4?.code });
+await pay(cx6.order); const c6S = await saleOf(cx6.order.id);
+const rf6 = await cb3.post(`/api/me/purchases/${c6S?.id}/refund`, {});
+await waitFor(async () => (await sql('SELECT status FROM purchases WHERE id = ?', [c6S?.id]))[0]?.status === 'refunded', 60000, 2000);
+const cx7 = await buy(cb3, G.E, { coupon: c4?.code });
+check(S, 'CP8 each account uses a code once: after refunding the discounted purchase (899 refunded) the same buyer is refused the code again (409 used)', rf6.status === 200 && cx7.error === 'used', { refund: [rf6.status, rf6.json?.status], again: cx7, sale: c6S && c6S.price_cents });
+r = await cr.post(`/api/console/projects/${G.A.id}/coupons`, { percent_off: 90, max_uses: 5 });
+const cx8 = await buy(cb3, G.A, { coupon: r.json?.coupon?.code });
+check(S, 'CP9 a 90% code that takes £4.99 to 50p (below the minimum paid price 199p) is refused at checkout (409 price_below_minimum)', cx8.error === 'price_below_minimum', cx8);
+// coupon and sale together: the buyer pays the lower one (no stacking)
+r = await cr.post(`/api/console/projects/${G.D.id}/coupons`, { percent_off: 20, max_uses: 5 });
+const cb4 = await user('buyer'), cx9 = await buy(cb4, G.D, { coupon: r.json?.coupon?.code });
+check(S, 'CP10 a 20% code during the £14.99 sale: the buyer pays the lower price (1499: 20% off £25 is 2000), discounts do not stack', cx9.order?.amount_pence === 1499, cx9.order ? { amount: cx9.order.amount_pence, discount: cx9.order.discount } : cx9);
+notTestable(S, 'CP11 a platform-funded discount does not exist in the code: every order is written with funded_by "creator" and platform_subsidy_pence 0 (src/routes/api.ts checkout(): "Every discount on sale today (a sale, a coupon, a bundle) is the creator\'s own"; subsidy = 0). The Creator Distribution Agreement (web/src/legal-text.ts §5: "a discount or coupon funded by HearthCade does not reduce it") and docs/payments-gbp.md "Discounts" describe one, and the risk model has a signal for it (subsidy_extraction). Nothing to test: no route makes one, so the rule that it does not reduce the eligible sale cannot be exercised.');
+
+// ======================================================================================================================
+S = 'Keys';
+r = await cr.post(`/api/console/projects/${G.F.id}/coupons`, { kind: 'keys', count: 3, note: 'paytest press' });
+const keys = r.json?.codes || [];
+check(S, 'KY1 the creator makes a batch of 3 single-use keys for game F', r.status === 200 && keys.length === 3, [r.status, keys.length]);
+const kb1 = await user('buyer');
+r = await kb1.post('/api/redeem', { key: keys[0] });
+const kp = (await sql('SELECT * FROM purchases WHERE user_id = ? AND project_id = ?', [kb1.id, G.F.id]))[0];
+check(S, 'KY2 a key gives the game at no charge: purchase price 0, provider key, no creator credit, no journal entry, no order, nothing at Stripe', r.status === 200 && kp?.status === 'paid' && kp.price_cents === 0 && kp.provider === 'key' && kp.net_cents === 0 && (await ledgerOf(kp.id)).length === 0 && (await journalOf(kp.id)).length === 0 && !(await sql('SELECT 1 FROM orders WHERE user_id = ?', [kb1.id])).length && await owned(kb1, G.F),
+  kp && { status: kp.status, price: kp.price_cents, provider: kp.provider, net: kp.net_cents });
+const kb2 = await user('buyer');
+r = await kb2.post('/api/redeem', { key: keys[0] });
+check(S, 'KY3 a used key is refused (404 bad_code)', r.status === 404 && r.json?.code === 'bad_code', [r.status, r.json?.code]);
+r = await kb1.post('/api/redeem', { key: keys[1] });
+check(S, 'KY4 a key for a game the account already owns is refused (409 owned) and stays unused', r.status === 409 && r.json?.code === 'owned' && !(await sql('SELECT uses FROM coupons WHERE code = ?', [keys[1].replace(/-/g, '')]))[0]?.uses, [r.status, r.json?.code]);
+r = await cr.post('/api/redeem', { key: keys[1] });
+check(S, 'KY5 the creator cannot redeem a key for their own game (409 own_game)', r.status === 409 && r.json?.code === 'own_game', [r.status, r.json?.code]);
+r = await kb1.post(`/api/me/purchases/${kp?.id}/refund`, {});
+check(S, 'KY6 a key purchase is not refundable (nothing was charged)', r.status === 409, [r.status, r.json?.code, (r.text || '').slice(0, 120)]);
+const kk = await Promise.all([kb2, await user('buyer')].map((u) => u.post('/api/redeem', { key: keys[2] })));
+check(S, 'KY7 two accounts redeem the same key at the same moment: exactly one gets the game', kk.filter((x) => x.status === 200).length === 1 && (await sql("SELECT COUNT(*) AS n FROM purchases WHERE provider_ref = (SELECT 'key:' || id FROM coupons WHERE code = ?)", [keys[2].replace(/-/g, '')]))[0].n === 1, kk.map((x) => [x.status, x.json?.code]));
+
+// ======================================================================================================================
+S = 'Bundle';
+const crB = await user('creator', { games: { X: 1999, Y: 1999 } }), GB = crB.games;
+r = await crB.post('/api/console/bundles', { title: 'Paytest bundle ' + rid(3), percent_off: 20, games: [GB.X.id, GB.Y.id] });
+check(S, 'BD1 a creator groups two £19.99 games into a bundle at 20% off', r.status === 200 && !!r.json?.id, [r.status, r.json?.error]);
+notTestable(S, 'BD0 one payment for a whole bundle does not exist: "Each game is still bought on its own (one checkout, one purchase, refunded on its own), and a player who owns any other game of the bundle pays less for the rest" (src/bundles.js header). So there is no bundle payment to split between games or creators (a bundle has only one creator\'s games), and no bundle refund; what exists is tested below: the complete-the-set price, its split and the refund of a discounted purchase.');
+const kx = await crB.post(`/api/console/projects/${GB.X.id}/coupons`, { kind: 'keys', count: 1 });
+const bb1 = await user('buyer'); await bb1.post('/api/redeem', { key: kx.json?.codes?.[0] });
+const bx1 = await buy(bb1, GB.Y);
+const bsp = split(1599, 1500);
+check(S, `BD2 a player who owns game X (by key: not refundable, so it counts at once) pays 1599 for game Y: creator-funded discount 400 (bundle), commission ${bsp.platform}, creator ${bsp.creator}`,
+  bx1.order?.amount_pence === 1599 && JSON.parse(bx1.order.discount || '{}').bundle && bx1.order.creator_discount_pence === 400 && bx1.order.platform_subsidy_pence === 0 && bx1.order.platform_pence === bsp.platform && bx1.order.creator_pence === bsp.creator,
+  bx1.order ? { amount: bx1.order.amount_pence, discount: bx1.order.discount, creator_discount: bx1.order.creator_discount_pence, split: [bx1.order.platform_pence, bx1.order.creator_pence] } : bx1);
+await pay(bx1.order); const bS = await saleOf(bx1.order.id);
+check(S, `BD3 paid: sale 1599, commission ${bsp.platform}, creator ${bsp.creator}, ledger and journal agree`, !!bS && await sale1(bS, 1599, 1500), bS && await pence(bS));
+const bb2 = await user('buyer'), bxa = await buy(bb2, GB.X); await pay(bxa.order); await saleOf(bxa.order.id);
+const bx2 = await buy(bb2, GB.Y);
+check(S, 'BD4 a player who bought X through Checkout minutes ago (still refundable) pays the full 1999 for Y: the bundle price needs a game kept past the refund window (audit M13)', bx2.order?.amount_pence === 1999 && !bx2.order.discount, bx2.order ? { amount: bx2.order.amount_pence, discount: bx2.order.discount } : bx2);
+const rb = await bb1.post(`/api/me/purchases/${bS?.id}/refund`, {});
+const bR = await waitFor(async () => { const x = (await sql('SELECT * FROM purchases WHERE id = ?', [bS?.id]))[0]; return x?.status === 'refunded' ? x : null; }, 60000, 2000);
+const bRef = bS ? await refundsOf(bS.payment_intent) : [];
+check(S, `BD5 the discounted bundle purchase is refunded on its own: Stripe refunds 1599, the creator's ${bsp.creator} comes back off the ledger, journal balanced, game X (the key) is kept`,
+  rb.status === 200 && !!bR && bRef.length === 1 && bRef[0].amount === 1599 && sum(await ledgerOf(bS.id)) === 0 && (await jsum(bS.id)) === 0 && await owned(bb1, GB.X), { answer: [rb.status, rb.json?.status], stripe: bRef.map((x) => [x.amount, x.status]), ledger: fmt(await ledgerOf(bS?.id || '')) });
+
+// ======================================================================================================================
+S = 'Open Implementation';
+r = await patch(cr, `/api/console/projects/${G.A.id}`, { open_implementation: true });
+const oiRow = (await sql('SELECT open_implementation, skill_price_cents FROM projects WHERE id = ?', [G.A.id]))[0];
+check(S, 'OI1 the creator marks game A as Open Implementation through the console (build skill shared for free)', r.status === 200 && oiRow.open_implementation === 1 && !oiRow.skill_price_cents, [r.status, oiRow]);
+const ob = await user('buyer'), ox = await buy(ob, G.A);
+const osp = split(499, 800);
+check(S, `OI2 the order is placed at the Open Implementation rate: 800 bps, £4.99: commission ${osp.platform}, creator ${osp.creator}, open_implementation 1`, ox.order?.commission_bps === 800 && ox.order.open_implementation === 1 && ox.order.platform_pence === osp.platform && ox.order.creator_pence === osp.creator, ox.order && { bps: ox.order.commission_bps, open: ox.order.open_implementation, split: [ox.order.platform_pence, ox.order.creator_pence] });
+await pay(ox.order); const oS = await saleOf(ox.order.id);
+check(S, `OI3 paid: the sale is recorded at 8%: commission ${osp.platform}, creator ${osp.creator}`, !!oS && await sale1(oS, 499, 800), oS && await pence(oS));
+const og1 = await user('buyer'), og2 = await user('buyer'); await friends(og1, og2);
+await og1.post(`/api/games/${G.A.slug}/gift`, { to: og2.id, consent: true }); const ogo = await lastOrder(og1.id, 'gift');
+await pay(ogo); const ogS = await saleOf(ogo.id);
+check(S, 'OI4 a gift of the Open Implementation game is at 8% too (the rate table: "Game sales, including games bought as gifts")', !!ogS && await sale1(ogS, 499, 800), ogS && await pence(ogS));
+r = await patch(cr, `/api/console/projects/${G.A.id}`, { open_implementation: false });
+const ob2 = await user('buyer'), ox2 = await buy(ob2, G.A);
+check(S, 'OI5 turned off again, the next order is back at 15%; the order placed at 8% keeps its rate (locked on the order)', r.status === 200 && ox2.order?.commission_bps === 1500 && (await orderOf(ox.order.id)).commission_bps === 800, [ox2.order?.commission_bps, (await orderOf(ox.order.id)).commission_bps]);
+
+// ======================================================================================================================
+S = 'Build skill';
+// fixture: a written build skill for the live version (an agent writes it through build_skill; the row is the same)
+await sql("INSERT OR REPLACE INTO game_skills (project_id, version, description, content, written_by, created_at, updated_at) VALUES (?, 1, 'paytest skill', ?, 'paytest', ?, ?)", [G.E.id, '# How this game is built\n\nA paytest fixture: the layout, the loop and the scoring, in words. No code.', Date.now(), Date.now()], true);
+r = await patch(cr, `/api/console/projects/${G.E.id}`, { open_implementation: true, skill_price_cents: 299 });
+const eRow = (await sql('SELECT open_implementation, skill_price_cents FROM projects WHERE id = ?', [G.E.id]))[0];
+check(S, 'SK1 the creator shares game E\'s build skill and sells it for £2.99 (the skill row is a fixture: an agent writes it through build_skill)', r.status === 200 && eRow.open_implementation === 1 && eRow.skill_price_cents === 299, [r.status, r.json?.error, eRow]);
+const kbuyer = await user('buyer');
+r = await kbuyer.post(`/api/creator-store/${G.E.slug}/buy`, { consent: true });
+const ko = await lastOrder(kbuyer.id, 'skill');
+const ksp = split(299, 1500);
+check(S, `SK2 the skill order: kind skill, 299 at the skill rate 15%: commission ${ksp.platform}, creator ${ksp.creator}`, r.status === 200 && ko?.amount_pence === 299 && ko.commission_bps === 1500 && ko.platform_pence === ksp.platform && ko.creator_pence === ksp.creator, ko ? { amount: ko.amount_pence, bps: ko.commission_bps, split: [ko.platform_pence, ko.creator_pence] } : [r.status, r.text.slice(0, 160)]);
+// two orders for the same skill: the price changes in between, so the second checkout is a new order (same terms reuse the open one)
+await patch(cr, `/api/console/projects/${G.E.id}`, { skill_price_cents: 399 });
+r = await kbuyer.post(`/api/creator-store/${G.E.slug}/buy`, { consent: true });
+const ko2 = await lastOrder(kbuyer.id, 'skill');
+const kp1 = ko ? await pay(ko, 'pm_card_visa', { deliver: false }) : {};
+const kev = async (o, pi) => ({ id: 'evt_paytest_' + rid(10), object: 'event', api_version: '2026-11-18.endive', created: Math.floor(Date.now() / 1000), livemode: false, type: 'checkout.session.completed', data: { object: { ...(await stripe('GET', '/checkout/sessions/' + o.session_id)), status: 'complete', payment_status: 'paid', payment_intent: pi } } });
+const kw = kp1.paid ? await Promise.all((await Promise.all(Array.from({ length: 5 }, () => kev(ko, kp1.payment_intent)))).map((e) => t('POST', 'event', e).then((x) => x.json))) : [];
+await sleep(4000);
+const kS = await saleOf(ko?.id, 'skill_purchases');
+const kAll = await sql('SELECT * FROM skill_purchases WHERE user_id = ? AND project_id = ?', [kbuyer.id, G.E.id]);
+const kl = kS ? await ledgerOf(kS.id) : [], kj = kS ? await journalOf(kS.id) : [];
+check(S, `SK3 paid, its paid session delivered five times at once: one skill purchase at 299 (commission ${ksp.platform}, creator ${ksp.creator}), one skill_sale ledger credit, one balanced journal entry, nothing refunded`,
+  kw.length === 5 && kw.every((x) => x.status === 200) && kAll.length === 1 && kS?.status === 'paid' && kS.price_cents === 299 && kS.fee_cents === ksp.platform && kS.net_cents === ksp.creator && kl.length === 1 && kl[0].kind === 'skill_sale' && kl[0].amount_cents === ksp.creator && kj.length === 3 && sum(kj, 'amount') === 0 && (await refundsOf(kp1.payment_intent)).length === 0,
+  { answers: kw.map((x) => x.status), rows: kAll.length, sale: kS && { price: kS.price_cents, fee: kS.fee_cents, net: kS.net_cents }, ledger: kl.map((x) => `${x.kind}:${x.amount_cents}`), journal: jrow(kj) });
+r = await kbuyer.post(`/api/creator-store/${G.E.slug}/buy`, { consent: true });
+check(S, 'SK4 buying the skill again is refused (409 already)', r.status === 409 && r.json?.code === 'already', [r.status, r.json?.code]);
+const kp2 = ko2 && ko2.id !== ko?.id ? await pay(ko2) : { paid: false, note: 'no second order' };
+const kdup = await waitFor(async () => (await sql("SELECT * FROM skill_purchases WHERE order_id = ? AND status = 'refunded'", [ko2?.id]))[0], 30000, 1500);
+const kdupR = kp2.payment_intent ? await waitFor(async () => { const l = await refundsOf(kp2.payment_intent); return l.length ? l : null; }, 30000, 2000) || [] : [];
+check(S, 'SK5 the second checkout (opened before the first was paid, at £3.99) paid as well: refunded in full at Stripe (reason duplicate, 399), recorded as a refunded skill purchase with no share; the buyer has one paid skill',
+  !!kdup && kdup.net_cents === 0 && kdupR.length === 1 && kdupR[0].amount === 399 && kdupR[0].reason === 'duplicate' && (await sql("SELECT COUNT(*) AS n FROM skill_purchases WHERE user_id = ? AND project_id = ? AND status = 'paid'", [kbuyer.id, G.E.id]))[0].n === 1 && (await ledgerOf(kdup.id)).length === 0,
+  { second_order: ko2?.id !== ko?.id, row: kdup && { status: kdup.status, net: kdup.net_cents }, stripe: kdupR.map((x) => [x.amount, x.status, x.reason]) });
+r = await kbuyer.post(`/api/me/purchases/${kS?.id}/refund`, {});
+check(S, 'SK6 a build skill is not refundable by the buyer (409 skill_non_refundable; terms: "Build skills are non-refundable")', r.status === 409 && r.json?.code === 'skill_non_refundable', [r.status, r.json?.code]);
+r = await admin.post(`/api/admin/purchases/${kS?.id}/refund`, {});
+check(S, 'SK7 nor by the admin refund route (409 skill_non_refundable); nothing refunded at Stripe', r.status === 409 && r.json?.code === 'skill_non_refundable' && (await refundsOf(kp1.payment_intent)).length === 0, [r.status, r.json?.code]);
+r = await cr.post(`/api/creator-store/${G.E.slug}/buy`, { consent: true });
+check(S, 'SK8 the creator cannot buy their own game\'s skill', r.status === 400 || r.status === 409, [r.status, r.json?.code]);
+
+// ======================================================================================================================
+S = 'Duplicate payment';
+// two checkouts for the same game opened before either is paid (the second with a code, so it is a new order), both paid
+r = await cr.post(`/api/console/projects/${G.C.id}/coupons`, { percent_off: 20, max_uses: 5 });
+const dcode = r.json?.coupon, db1 = await user('buyer');
+const dx1 = await buy(db1, G.C), dx2 = await buy(db1, G.C, { coupon: dcode?.code });
+check(S, 'DP1 two open checkouts for one game: a plain one (1999) and one with a code (1599), separate orders and sessions', !!dx1.order && !!dx2.order && dx1.order.id !== dx2.order.id && dx1.order.session_id !== dx2.order.session_id, [dx1.order?.amount_pence, dx2.order?.amount_pence]);
+await pay(dx1.order); const dS = await saleOf(dx1.order.id);
+const dp2 = await pay(dx2.order);
+const ddup = await waitFor(async () => (await sql('SELECT * FROM purchases WHERE order_id = ? AND duplicate = 1', [dx2.order.id]))[0], 30000, 1500);
+const ddupR = await waitFor(async () => { const l = await refundsOf(dp2.payment_intent); return l.length ? l : null; }, 30000, 2000) || [];
+await sleep(3000);
+const dRows = await sql('SELECT id, status, duplicate, net_cents FROM purchases WHERE user_id = ? AND project_id = ?', [db1.id, G.C.id]);
+const dUses = (await sql('SELECT uses FROM coupons WHERE id = ?', [dcode?.id]))[0]?.uses;
+check(S, 'DP2 the second payment is refunded in full at Stripe (1599, reason duplicate) and grants nothing: one paid purchase, the duplicate kept as refunded with no share, one ledger credit (the first sale\'s), no journal entry for the duplicate, the code\'s use not counted',
+  !!dS && !!ddup && ddup.status === 'refunded' && ddup.net_cents === 0 && ddupR.length === 1 && ddupR[0].amount === 1599 && ddupR[0].reason === 'duplicate' && dRows.filter((x) => x.status === 'paid').length === 1 && (await ledgerOf(ddup.id)).length === 0 && (await journalOf(ddup.id)).length === 0 && (await ledgerOf(dS.id)).length === 1 && dUses === 0,
+  { first: dS && { status: dS.status, net: dS.net_cents }, rows: dRows.map((x) => `${x.status}${x.duplicate ? ':dup' : ''}:${x.net_cents}`), stripe: ddupR.map((x) => [x.amount, x.status, x.reason]), code_uses: dUses });
+const ddEv = await waitFor(async () => { const e = await sql("SELECT processed_at, error FROM stripe_events WHERE type IN ('charge.refunded', 'refund.updated', 'refund.created') AND received_at > ? AND processed_at IS NULL", [Date.now() - 600000]); return e.length === 0 ? true : null; }, 60000, 3000);
+check(S, 'DP3 Stripe\'s own events for the duplicate refund are processed and change nothing (the first sale is still paid with its credit)', !!ddEv && (await sql('SELECT status FROM purchases WHERE id = ?', [dS?.id]))[0]?.status === 'paid' && sum(await ledgerOf(dS?.id || '')) === split(1999, 1500).creator, fmt(await ledgerOf(dS?.id || '')));
+note(S, `DP2 the duplicate's order stays ${(await orderOf(dx2.order.id))?.status}`);
+
+// ======================================================================================================================
+S = 'Creator license';
+const lb = await user('buyer');
+const lic1 = await lb.post('/api/billing/license', { plan: 'lifetime' }), lo1 = await lastOrder(lb.id, 'license');
+const lic2 = await lb.post('/api/billing/license', { plan: 'term' }), lo2b = await lastOrder(lb.id, 'license');
+check(S, 'LC1 two license checkouts opened: lifetime (5000) and term (1000), each an order of kind license at 100% to the platform (commission 10000 bps, no creator share)',
+  lic1.status === 200 && lic2.status === 200 && lo1 && lo2b && lo1.id !== lo2b.id && [lo1, lo2b].every((o) => o.commission_bps === 10000 && o.creator_pence === 0 && !o.owner_id),
+  [lo1 && [lo1.amount_pence, lo1.commission_bps, lo1.creator_pence], lo2b && [lo2b.amount_pence, lo2b.commission_bps, lo2b.creator_pence]]);
+const big = lo1.amount_pence === 5000 ? lo1 : lo2b, small = big === lo1 ? lo2b : lo1;
+const lp1 = await pay(big, 'pm_card_visa', { deliver: false });
+const lkev = async (o, pi) => ({ id: 'evt_paytest_' + rid(10), object: 'event', api_version: '2026-11-18.endive', created: Math.floor(Date.now() / 1000), livemode: false, type: 'checkout.session.completed', data: { object: { ...(await stripe('GET', '/checkout/sessions/' + o.session_id)), status: 'complete', payment_status: 'paid', payment_intent: pi } } });
+const lw = lp1.paid ? await Promise.all((await Promise.all(Array.from({ length: 5 }, () => lkev(big, lp1.payment_intent)))).map((e) => t('POST', 'event', e).then((x) => x.json))) : [];
+await sleep(4000);
+const lpay = await sql("SELECT id, status, plan, amount_cents, provider_ref, order_id FROM payments WHERE user_id = ? AND kind = 'creator_fee'", [lb.id]);
+const lu = (await sql('SELECT creator, creator_plan, creator_until FROM users WHERE id = ?', [lb.id]))[0];
+check(S, 'LC2 the lifetime license paid, its paid session delivered five times at once: granted once (one paid payment of 5000, plan lifetime), the account licensed, nothing refunded at Stripe',
+  lw.length === 5 && lw.every((x) => x.status === 200) && lpay.length === 1 && lpay[0].status === 'paid' && lpay[0].plan === 'lifetime' && lpay[0].amount_cents === 5000 && lu.creator === 1 && lu.creator_plan === 'lifetime' && (await refundsOf(lp1.payment_intent)).length === 0,
+  { answers: lw.map((x) => x.status), payments: lpay.map((x) => [x.status, x.plan, x.amount_cents]), user: lu });
+const lp2 = await pay(small);
+const lr2 = await waitFor(async () => { const l = await refundsOf(lp2.payment_intent); return l.length ? l : null; }, 30000, 2000) || [];
+const lpay2 = await sql("SELECT status, plan, amount_cents FROM payments WHERE user_id = ? AND kind = 'creator_fee' ORDER BY created_at", [lb.id]);
+check(S, 'LC3 the term checkout paid afterwards: the account already holds a license, so the payment is refunded in full (1000, reason duplicate) and kept as a refunded payment; the lifetime license stands',
+  lp2.paid && lr2.length === 1 && lr2[0].amount === 1000 && lr2[0].reason === 'duplicate' && lpay2.filter((x) => x.status === 'paid').length === 1 && lpay2.some((x) => x.status === 'refunded' && x.amount_cents === 1000) && (await sql('SELECT creator_plan FROM users WHERE id = ?', [lb.id]))[0].creator_plan === 'lifetime',
+  { stripe: lr2.map((x) => [x.amount, x.status, x.reason]), payments: lpay2.map((x) => [x.status, x.plan, x.amount_cents]) });
+r = await lb.post('/api/billing/license', { plan: 'term' });
+check(S, 'LC4 a licensed account cannot open another license checkout (409 already)', r.status === 409 && r.json?.code === 'already', [r.status, r.json?.code]);
+const lj = await sql('SELECT entry, account, amount FROM finance_journal WHERE ref IN (?, ?, ?, ?)', [lpay[0]?.id || '', lpay[0]?.provider_ref || '', lp1.payment_intent || '', big.id]);
+if (lj.length === 0) finding(S, `LC5 a creator license sale (5000p) and the refunded duplicate (1000p) leave no finance_journal entry (no rows under the payment ${lpay[0]?.id}, its session, its payment intent or its order). docs/payments-gbp.md "Ledger": "every money movement has a balanced finance_journal entry", and a Stripe payout moves the whole Stripe balance out of stripe_clearing (src/cash.ts stripePayoutPaid), so stripe_clearing does not hold the license money it pays out. grantLicense (src/license.ts) writes only the payments row; recordPurchase (src/earnings.ts), the only sale journal, is not called for licenses; the processing fees job does not read license fees either.`);
+else check(S, 'LC5 the license sale is in the books', sum(lj, 'amount') === 0, jrow(lj));
+// the license refunded "where the law requires it" (terms): made at Stripe, as from the Dashboard; the license follows it
+const lsr = await stripe('POST', '/refunds', { payment_intent: lp1.payment_intent });
+const lrev = await waitFor(async () => { const p = (await sql('SELECT status FROM payments WHERE id = ?', [lpay[0]?.id]))[0]; return p?.status === 'refunded' ? p : null; }, 90000, 3000);
+const lu2 = (await sql('SELECT creator, creator_plan FROM users WHERE id = ?', [lb.id]))[0];
+const lsess = await stripe('GET', '/checkout/sessions/' + big.session_id);
+const lbyPi = await stripe('GET', '/checkout/sessions', { payment_intent: lp1.payment_intent, limit: 1 });
+if (!lrev && !lsess.payment_intent && !(lbyPi.data || []).length) {
+  // revokeCreatorFee (src/routes/api.ts) finds the license through Stripe's session list by payment intent; /t/pay pays a
+  // separate PaymentIntent and delivers the session as an event, so Stripe's own session is still open with no payment
+  // intent and the lookup finds nothing. Only a real hosted Checkout payment links them.
+  const lev = await sql("SELECT processed_at, error FROM stripe_events WHERE type = 'charge.refunded' AND received_at > ? ORDER BY received_at DESC LIMIT 5", [Date.now() - 180000]);
+  notTestable(S, `LC6 a refunded creator license taking the license back: Stripe refunded the payment (${lsr.status}) and its charge.refunded events were processed (${lev.map((e) => e.error ? 'error' : e.processed_at ? 'ok' : 'pending').join(',')}), but revokeCreatorFee looks the license up through GET /checkout/sessions?payment_intent=..., and the harness pays a separate PaymentIntent (/t/pay), so Stripe's session ${big.session_id ? 'is ' + lsess.status + ' with no payment intent' : 'is missing'} and the lookup returns nothing. Needs a payment through the hosted Checkout page. The account kept ${lu2.creator_plan}.`);
+} else check(S, 'LC6 the lifetime license refunded at Stripe (terms: "Creator licenses are refunded where the law requires it"; no self-service route exists): the payment is marked refunded and the account loses the license',
+  !!lrev && lu2.creator === 0, { stripe: lsr.status, payment: lrev?.status, user: lu2 });
+r = await lb.post('/api/me/purchases/' + (lpay[0]?.id || 'x') + '/refund', {});
+check(S, 'LC7 the buyer\'s refund route does not take a license (it is not a game purchase)', r.status === 404 || r.status === 409, [r.status, r.json?.code]);
+
+// ======================================================================================================================
+S = 'Tax';
+const taxOn = await settingNow('stripe_tax_enabled');
+notTestable(S, `TX1 tax at every step: stripe_tax_enabled is ${taxOn ? 'on' : 'off (no row: default off)'} on the test Worker, and turning it on needs tax registrations added in the Stripe Dashboard (the setting's own label), which is a change to the Stripe sandbox account itself that these tests may not make. Every sale above was recorded with tax_cents 0 and no tax_payable journal line. The split on a tax-inclusive price (base = price - tax) is covered by unit tests only.`);
+
+S = 'Stripe events';
+const left = await sql('SELECT id, type, error FROM stripe_events WHERE received_at > ? AND (processed_at IS NULL OR error IS NOT NULL)', [Date.now() - 3600000]);
+check(S, 'no Stripe event of this run is left unprocessed or in error', left.length === 0, left.slice(0, 5));
+note(S, `creator ${cr.id}, bundle creator ${crB.id}`);
+done();

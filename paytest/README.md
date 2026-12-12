@@ -52,7 +52,7 @@ run jobs, and read the events and the books.
 | `POST /t/pay` | Pays an order with a Stripe test payment method, then delivers Stripe's own Checkout Session as a signed `checkout.session.completed`. |
 | `POST /t/event` | Delivers a Stripe event signed with the deployment's webhook secret (optionally with a signature fault). |
 | `POST /t/wise-event` | Delivers a Wise event to the real webhook route, signed with a key pair made in the Worker (Wise's private key is Wise's; real Wise deliveries are still checked against Wise's key). |
-| `POST /t/job`, `POST /t/cron` | Runs one scheduled job, or a whole cron line, and waits for it. `{ job: 'payouts', wise: {...}, max }` runs the payout run with chosen Wise answers (below). |
+| `POST /t/job`, `POST /t/cron` | Runs one scheduled job, or a whole cron line, and waits for it. `{ job: 'payouts', wise: {...}, max }` runs the payout run with chosen Wise answers (below). `{ job: 'risk model', max: 2 }` runs the platform's risk queue for at most that many creators (the scheduled run takes 40, which a request cannot finish behind a large queue). |
 | `POST /t/lease` | Takes or drops the payouts lease (`{ action: 'take' \| 'drop', holder, ms }`), so a test can stage a payout without the scheduled run touching it. `POST /t/job` with `unhold: <holder>` passes that lease to its run and `rehold: { holder, ms }` has the run hand it back when it ends, inside the lease's own statements, so the scheduled run never finds it free in between. |
 | `GET /t/exposure` | What the payout run adds to the reserve floor for open disputes (`disputeExposure`). |
 | `POST /t/payout` | One payout step (`bind`, `request`, `authorize`) through the platform's own functions with chosen Wise answers. |
@@ -77,7 +77,8 @@ goes to the sandbox, and the code that reacts is the production code. The plan's
 
 ```sh
 PAYTEST_KEY=... bash paytest/run.sh            # every suite, one after another
-PAYTEST_KEY=... bash paytest/run.sh wise       # 04 and up
+PAYTEST_KEY=... bash paytest/run.sh wise       # 04 to 09
+PAYTEST_KEY=... bash paytest/run.sh stripe     # 01 to 03 and 10 to 14 (results by hand in docs/stripe-sandbox-test-results.md)
 PAYTEST_KEY=... bash paytest/run.sh 05 07      # these two
 cd paytest/tests && PAYTEST_URL=https://<worker> PAYTEST_KEY=... node 01-purchases.mjs   # one suite by hand
 ```
@@ -99,6 +100,11 @@ us and the issues these tests found.
 | `08-wise-quotes-funding` | Wise in depth: expired quotes and rate changes, the fee cap, no answer or a refusal at each step of creating and funding a transfer, webhooks out of order and under the lease, the payout queue and the rate limits; group PF: the checks read again before funding a transfer already made at Wise (pause, closed country, suspended account, risk review, safety check, earnings below the reserve), the reserve at funding, a missing funded entry repaired, racing authorisations, a Wise event whose lookup fails. `PAYTEST_ONLY=QA,FB,EC,PF,QD` runs some groups. |
 | `09-wise-accounts` | Wise in depth, payout accounts: every name-check result (put on a recipient Wise really creates), the acceptance of a result that needs it (F10), account changes and the 48-hour wait, two creators sharing one Wise recipient (F8), locked details, a closed currency, US backup withholding through funding, sending and a return, W-8 expiry and renewal. Holds the payouts lease between its runs, as 08 does. `PAYTEST_ONLY=NA,AC,WH` runs some groups. |
 | `09a-currency-gate` | The open payout currencies and countries: the code default against the open list in the results document, then, with the open list put in the test Worker's settings for the run, closed currencies and countries refused in payout details, the form's data, linking and withdrawing, and EUR still working to a quote. |
+| `10-purchase-kinds` | Every kind of purchase to the penny: gifts (friends only, own game refused, a duplicate gift refunded, a Stripe refund reversing it), sale prices and the minimum price (A/B), creator-funded coupons and their single use, keys, the complete-the-set bundle discount (each game a payment of its own), Open Implementation at 8%, paid build skills (delivered five times at once, a duplicate refunded), a second payment for the same order refunded, creator licenses (lifetime and term, a second license refunded). Stripe-side: results in `docs/stripe-sandbox-test-results.md`. |
+| `11-stripe-payout` | A real sandbox Stripe payout: sales with Stripe's bypass-pending card to lift the available balance over Stripe's £200 minimum, `POST /v1/payouts`, then `payout.created` / `payout.paid` as Stripe delivers them, the `stripe_payouts` row, the journal and the cash-in-transit job. `PAYTEST_PAYOUT=po_...` follows a payout made earlier instead of making one. |
+| `12-risk-model` | docs/risk-model.md rule by rule: the queue, modes and A/B settings, link (shared card), value transfer (red line), L2/L3, the creator's notice, review deadlines, appeals, a reviewer's pause, a shared Wise recipient and the "minors" ban feeding `closed_relink`, the sale facts (same network, Radar elevated, two weak facts, card testing, own game, refund as fraud), the platform guard. |
+| `13-scheduled-jobs` | The three cron lines through the platform's own scheduled handler (`/t/cron`): which payment jobs each runs, the Stripe event inbox retry and give-up, the scheduled commission change, lapsed gift requests. |
+| `14-load-purchases` | 30 purchases started at once through the buy route and the webhook (half delivered three times), Stripe calls metered under 20 a second; every order read back granted once, one ledger credit and one balanced journal entry each, no 5xx; Stripe 429s counted apart. `PAYTEST_LOAD_N`, `PAYTEST_LOAD_RPS`. |
 
 `07` and `08` open the payout countries closed with their currencies (JP, MX, IN, ID, AE) on the test Worker for their run
 (`CANDIDATE_COUNTRIES` in `tests/lib.mjs`), because their test creators live there, and put the setting back after.

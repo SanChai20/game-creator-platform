@@ -472,7 +472,11 @@ async function harness(req: Request, env: Env, ctx: Ctx, url: URL): Promise<Resp
     const rehold = name === 'payouts' && b.rehold?.holder ? { holder: String(b.rehold.holder), ms: Math.min(600000, Number(b.rehold.ms) || 180000) } : null;
     const hand = name === 'payouts' ? leaseHandover(env.DB, b.unhold ? String(b.unhold) : null, rehold) : null;
     const renv = hand ? { ...env, DB: hand.db } as Env : env;
-    const run = name === 'payouts' && (b.wise || b.max) ? async () => runPayouts(renv, await getSettings(env), b.wise ? faultyWise(renv, b.wise, faults) : wise(renv), Number(b.max) || 20) : () => fn(renv);
+    // { job: 'risk model', max: 2 }: the platform's own queue run, taking at most that many creators (the scheduled run
+    // takes 40, which a request cannot finish when the daily pass has queued hundreds)
+    const run = name === 'payouts' && (b.wise || b.max) ? async () => runPayouts(renv, await getSettings(env), b.wise ? faultyWise(renv, b.wise, faults) : wise(renv), Number(b.max) || 20)
+      : name === 'risk model' && b.max ? async () => runRiskQueue(renv, await getSettings(env), Math.max(1, Math.min(40, Number(b.max) || 1)))
+      : () => fn(renv);
     // the lease's statements in src/locks.ts changed: the old way (let go before, taken again after, with a short gap)
     if (name === 'payouts' && b.unhold && !hand?.ok) await env.DB.prepare('DELETE FROM job_locks WHERE name = ? AND holder = ?').bind(PAYOUT_LEASE, String(b.unhold)).run();
     await runJob(env, name, async () => { result = await run(); });
