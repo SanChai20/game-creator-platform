@@ -35,7 +35,10 @@ check(S, 'C1 the books carry the dispute: the sale\'s reversal and the dispute f
 const rq = await c1.b.post(`/api/me/purchases/${p1?.id}/refund`, {});
 const rqRow = (await sql('SELECT status, review_reason FROM refund_requests WHERE purchase_id = ?', [p1?.id]))[0];
 check(S, 'C7 a buyer\'s refund request during an open chargeback refunds nothing', (await refundsOf(c1.pi)).length === 0 && (await P(c1)).status === 'paid', { answer: [rq.status, rq.json?.status, rq.json?.review], request: rqRow });
-note(S, `C7 detail: the request is answered ${rq.status} ${rq.json?.status}/${rq.json?.review} and left ${JSON.stringify(rqRow)} (the platform tries Stripe, which refuses: charge_disputed)`);
+// F4 (fixed in #509, src/refunds.ts requestRefund): a chargeback in progress (read from Stripe) is refused up front with
+// refund_disputed, before any request is recorded or Stripe is asked; before the fix the request was sent to Stripe, which
+// refused (charge_disputed), and left pending/refund_failed in the admin queue
+check(S, 'C7b (F4) the request is refused up front (409 refund_disputed, the dispute decides): no refund request is recorded, nothing is sent to Stripe', rq.status === 409 && rq.json?.code === 'refund_disputed' && !rqRow && (await refundsOf(c1.pi)).length === 0, { answer: [rq.status, rq.json?.code, rq.json?.error], request: rqRow || null });
 await evidence(dd1.id, 'winning_evidence');
 p1 = await waitFor(async () => { const p = await P(c1); return p && !p.dispute_open_at ? p : null; }, 180000, 5000);
 const l1 = p1 ? await ledgerOf(p1.id) : [];

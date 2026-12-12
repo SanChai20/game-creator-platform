@@ -8,7 +8,8 @@ webhook route or the Stripe jobs (`src/earnings.ts`, `src/refunds.ts`, `src/stri
 [wise-sandbox-test-results.md](wise-sandbox-test-results.md).
 
 This document was put together on 2026-12-12 from the records listed under "Sources". No test was run to write it.
-Every section names the record it comes from. Where a record does not say something, this document says "not
+The same day the three Stripe suites were rerun on the test Worker built from main `1996c91` (15:07 to 15:13 UTC): "Results",
+"Cases", the state of F4 to F6 and "Test rounds" now come from that run. Every section names the record it comes from. Where a record does not say something, this document says "not
 recorded". Unlike the Wise document, no part of this one is written by `paytest/report.mjs`: that script skips the
 outputs of suites 01 to 03 (`!/^0[123]-/` in `paytest/report.mjs`), so update this document by hand after a run.
 
@@ -16,8 +17,10 @@ outputs of suites 01 to 03 (`!/^0[123]-/` in `paytest/report.mjs`), so update th
 
 | Record | Date | What it covers |
 | --- | --- | --- |
-| `paytest/out/01-purchases.out`, `02-refunds.out`, `03-disputes.out` (not committed) | Files written 2026-12-12 11:18 UTC; their content is byte for byte the same as `/tmp/sbx/01c.out` (10:16), `02b.out` (10:11) and `03b.out` (10:12) | The latest run of the three Stripe suites, on main `66b4726` (see "Test rounds") |
-| `paytest/out/env.json` (not committed) | Written 12:04 UTC by a later Wise run, not by the Stripe run | The test Worker's environment: Stripe test key, `livemode: false`, account `acct_1UljjyFQN3vs6qOu`, default currency GBP, `earnings_hold_days` 14, `platform_fee_percent` 15, `dispute_fee_cents` 2000 |
+| `paytest/out/01-purchases.out`, `02-refunds.out`, `03-disputes.out` (not committed) | 2026-12-12, written 15:09, 15:12 and 15:13 UTC | The latest run of the three Stripe suites, on main `1996c91` (see "Test rounds") |
+| `/tmp/sbx/old-01-purchases.out`, `old-02-refunds.out`, `old-03-disputes.out` (session scratch space, not kept) | Copies of the previous `paytest/out` files, taken before the rerun | The run on main `66b4726` (10:11 to 10:16 UTC), whose results stood in "Cases" until the rerun |
+| `paytest/out/env.json` (not committed) | Rewritten by every `paytest/run.sh` call | The test Worker's environment: Stripe test key, `livemode: false`, account `acct_1UljjyFQN3vs6qOu`, default currency GBP, `earnings_hold_days` 14, `platform_fee_percent` 15, `dispute_fee_cents` 2000 |
+| `/tmp/sbx/f6probe.mjs` and its output (session scratch space, not kept) | 2026-12-12, main `1996c91` | A one-off check of F6 on the test Worker (not a suite) |
 | `paytest/tests/01-purchases.mjs`, `02-refunds.mjs`, `03-disputes.mjs`, `paytest/README.md`, `paytest/run.sh` | In the repository | The suites, the test Worker and the runner |
 | `/tmp/sbx/` on the machine that ran the tests (session scratch space, not kept) | 2026-12-12, 06:40 to 11:26 UTC | Earlier outputs: `results.log`, `results-ca01f54.log`, `suite/a.out`, `b.out`, `c.out`, `paytest-dc49100.log`, `02.out`, `03.out`, `paytest-66b4726.log`, `01b.out`, `01c.out`, `02b.out`, `03b.out` |
 | `/mnt/project-files/payments-review-2026-12-12/sandbox-testing.md` | Updated 2026-12-12 | Coverage list: the hosted Checkout runs in a real browser, the three Stripe suites, the Wise suites, what is not testable, what is still to run |
@@ -83,14 +86,14 @@ PAYTEST_KEY=... bash paytest/run.sh stripe
 
 ## Findings and their state
 
-From `sandbox-findings.md` (Stripe side) and PR #509. "Fixed" below means fixed on main by the named PR; the Stripe
-suites have not been run since (their last run was at 10:16 UTC on `66b4726`; #509 was merged at 11:52 UTC).
+From `sandbox-findings.md` (Stripe side) and PR #509. "Fixed" below means fixed on main by the named PR; "verified" means
+the behaviour was read back on the test Worker built from main `1996c91` (2026-12-12, after #509).
 
 | Id | Finding | Seen in | State |
 | --- | --- | --- | --- |
-| F4 | A buyer's refund request during an open chargeback is sent to Stripe, which refuses (`charge_disputed`); the request is left `pending` / `refund_failed` in the admin queue. | `03-disputes` C7 | Fixed on main by PR #509 (refused up front with `refund_disputed`; an inquiry can still be refunded). Not rerun in the sandbox: the latest C7 output still shows the old answer. |
-| F5 | The "processing fees" job handles 10 sales per run in no order; with a backlog a new sale was not reached by a run of 50. | `01-purchases` A14 in `01b.out` (`"job":50,"processing_cents":null`) | Fixed on main by PR #509 (oldest first, 50 per run, a row stops after 20 failed lookups). Not rerun in the sandbox since. |
-| F6 | A withdrawal stopped because the risk model held the creator's sales says "a refund or dispute changed your earnings". | Payout run during the sandbox tests (`sandbox-findings.md`) | Fixed on main by PR #509 (new note). Not rerun since. |
+| F4 | A buyer's refund request during an open chargeback is sent to Stripe, which refuses (`charge_disputed`); the request is left `pending` / `refund_failed` in the admin queue. | `03-disputes` C7 | Fixed in #509. Verified: `03-disputes` C7b, the request is answered 409 `refund_disputed` before anything is recorded or sent to Stripe (no `refund_requests` row, no Stripe refund, the sale stays paid). The automatic refunds of small inquiries (`03-disputes` C3, C8) still go through; a buyer's own request during an inquiry, which the fix still lets through, is not exercised by the suites. |
+| F5 | The "processing fees" job handles 10 sales per run in no order; with a backlog a new sale was not reached by a run of 50. | `01-purchases` A14 in `01b.out` (`"job":50,"processing_cents":null`) | Fixed in #509. Verified as far as the sandbox's backlog allows: `01-purchases` A14b, with 10 older sales waiting for their fee the new sale's fee was read by the first run (14 rows handled). The backlog was below one batch of 50, so the order under a larger backlog and the stop after 20 failed lookups were not exercised. |
+| F6 | A withdrawal stopped because the risk model held the creator's sales says "a refund or dispute changed your earnings". | Payout run during the sandbox tests (`sandbox-findings.md`) | Fixed in #509. Verified by a one-off check (`/tmp/sbx/f6probe.mjs`): an authorised withdrawal whose sale was then held for review (the hold written with SQL the way `holdSale` writes it, because the risk model's own hold cannot be timed between authorisation and run) was cancelled by the payout run before anything went to Wise, with the note "Stopped before sending: your cleared earnings went down (a refund, a dispute, or sales placed under review)", and its amount came back once. Not part of a suite. |
 
 Findings F1 to F3 and F7 to F12 are Wise findings: see the Wise document.
 
@@ -123,10 +126,12 @@ Unit tests that cover the Stripe paths with a mock Stripe (named here, not rerun
   "Stripe sandbox payouts to its test GBP bank account", and lists that same payout under "Still to run". No record
   shows such a payout. The Wise document's line "the Stripe side in the Stripe suites" has the same gap: suites 01 to 03
   do not test payouts.
-- The latest Stripe results are from main `66b4726`. Since then seven files under `src/` changed (PRs #503, #484, #515, #509, #516, #518),
-  among them `src/refunds.ts` and `src/routes/api.ts`, with the F4 and F5 fixes. The latest `03-disputes` C7 note ("the platform tries Stripe, which refuses:
-  charge_disputed") describes the code before F4 was fixed.
-- `paytest/out/env.json` is from a later Wise run (12:04 UTC), not from the Stripe run.
+- The Stripe results are from main `1996c91`, so they include #509 (F4 to F6),
+  #516, #518 and #520. Before this rerun they were from `66b4726`, behind those changes; the `03-disputes` C7 note of
+  that run ("the platform tries Stripe, which refuses: charge_disputed") described the code before F4 was fixed.
+- Two checks were changed for the rerun to assert the fixed behaviour: `03-disputes` C7b (F4) is new, and the C7 note
+  that described the old behaviour was removed; `01-purchases` A14b (F5) is new and the A14 loop runs as many times as
+  the backlog needs (its comment said "in no particular order"). The other checks are as before.
 - Failures in earlier rounds that pass in later ones (`01b.out` A7, A14; `02.out` R3; `03.out` D2; `results.log` A5,
   B4, C1, C2, C5; `results-ca01f54.log` D1, D2): no file under `src/` changed between `dc49100` and `66b4726`, while
   the suite files were changed in between (02 and 03 at 10:03 UTC, 01 at 10:15 UTC; several checks were reworded or
@@ -139,18 +144,18 @@ Unit tests that cover the Stripe paths with a mock Stripe (named here, not rerun
 
 ## Results
 
-Latest run of each Stripe suite (`paytest/out/*.out`, the same as `/tmp/sbx/01c.out`, `02b.out`, `03b.out`), on the test
-Worker built from main `66b4726` (`sandbox-testing.md`; the run sits in `/tmp/sbx/paytest-66b4726.log`), 2026-12-12
-10:11 to 10:16 UTC, Stripe test key, account `acct_1UljjyFQN3vs6qOu`.
+Latest run of each Stripe suite (`paytest/out/*.out`), on the test Worker built from main `1996c91`, 2026-12-12 15:07 to
+15:13 UTC (`bash paytest/run.sh 01`, then `02`, then `03`), Stripe test key, account `acct_1UljjyFQN3vs6qOu`.
 
 | Suite | Passed | Failed | Findings | Not testable |
 | --- | --- | --- | --- | --- |
-| `01-purchases` | 38 | 0 | 0 | 0 |
+| `01-purchases` | 39 | 0 | 0 | 0 |
 | `02-refunds` | 36 | 0 | 0 | 0 |
-| `03-disputes` | 22 | 0 | 0 | 0 |
-| **Total** | **96** | **0** | **0** | **0** |
+| `03-disputes` | 23 | 0 | 0 | 0 |
+| **Total** | **98** | **0** | **0** | **0** |
 
-The suites print no FINDING lines; F4 and F5 were written up from these runs in `sandbox-findings.md`.
+The suites print no FINDING lines. The two new checks are A14b (F5) and C7b (F4); `03-disputes` found the sandbox's
+block lists already empty.
 
 ## Cases
 
@@ -170,8 +175,8 @@ fees.
 | pass | Buy gates | G4 a buyer in a prohibited country is refused (451) | `[451,"sale_prohibited"]` |
 | pass | Buy gates | G5 a buyer in a prohibited region (Crimea) is refused (451) | `[451,"sale_prohibited"]` |
 | pass | Buy gates | G6 an unknown game is 404 | `404` |
-| pass | Buy gates | G7 asking twice reuses the open order and its Checkout Session | `{"a":"ord_6e9887kus2fz85bppibb","b":"ord_6e9887kus2fz85bppibb"}` |
-| pass | Buy gates | G8 the Checkout Session is as designed: one-off payment in GBP, Adaptive Pricing on, Alipay excluded, automatic tax off, order metadata set | `{"mode":"payment","currency":"gbp","total":499,"adaptive":{"enabled":true},"excluded":["alipay"],"tax":false,"metadata":{"immediate_access_consent_at":"2026-12-12T10:1...` |
+| pass | Buy gates | G7 asking twice reuses the open order and its Checkout Session | `{"a":"ord_wbsdn29qef8qk7t9rze5","b":"ord_wbsdn29qef8qk7t9rze5"}` |
+| pass | Buy gates | G8 the Checkout Session is as designed: one-off payment in GBP, Adaptive Pricing on, Alipay excluded, automatic tax off, order metadata set | `{"mode":"payment","currency":"gbp","total":499,"adaptive":{"enabled":true},"excluded":["alipay"],"tax":false,"metadata":{"immediate_access_consent_at":"2026-12-12T15:0...` |
 | pass | Buy gates | G9 the order locks the split: 15% commission of £4.99 is 75p, creator 424p | `{"bps":1500,"platform":75,"creator":424,"status":"open"}` |
 | pass | Webhook signature | W1 no signature is refused | `[400,"error"]` |
 | pass | Webhook signature | W2 signed with another secret is refused | `[400,"error"]` |
@@ -182,9 +187,9 @@ fees.
 | pass | Webhook signature | W7 none of the refused deliveries recorded a sale |  |
 | pass | Purchase | A1 the paid event is answered 200 | `{"status":200,"json":{"received":true}}` |
 | pass | Purchase | A1 the sale is recorded as paid with the order split | `{"status":"paid","price":499,"fee":75,"net":424,"bps":1500}` |
-| pass | Purchase | A1 one ledger credit of 424p, available after the 14-day hold | `[{"kind":"sale","amount_cents":424,"available_at":1798280144009,"evidence_hold":0,"event_key":"sale:pur_65a4922dc7404ba392d8","note":"Sale of Creator 88mw game A"}]` |
+| pass | Purchase | A1 one ledger credit of 424p, available after the 14-day hold | `[{"kind":"sale","amount_cents":424,"available_at":1798297718621,"evidence_hold":0,"event_key":"sale:pur_e0dad8d915924adfb849","note":"Sale of Creator ny3i game A"}]` |
 | pass | Purchase | A1 the journal entry balances: clearing +499, creator payable -424, commission -75 | `stripe_clearing:499 creator_payable:-424 platform_commission:-75` |
-| pass | Purchase | A1 the order is marked paid | `{"status":"paid","paid_at":1797070544009}` |
+| pass | Purchase | A1 the order is marked paid | `{"status":"paid","paid_at":1797088118621}` |
 | pass | Purchase | A1 the buyer owns the game | `"owned":true` |
 | pass | Purchase | A2 the same event delivered again is answered as a duplicate | `{"status":200,"json":{"received":true,"duplicate":true}}` |
 | pass | Purchase | A3 a second event for the same session credits nothing more | `{"n":1,"ln":1,"jn":3}` |
@@ -192,16 +197,17 @@ fees.
 | pass | Purchase | A5 the return-page confirmation (billing/confirm) for a session not paid at Stripe grants nothing more | `[200,"{\"result\":\"unpaid\"}"]` |
 | pass | Purchase | A5 another account cannot confirm someone else's session | `403` |
 | pass | Purchase | A6 an unpaid session grants nothing |  |
-| pass | Purchase | A7 paid at another amount than the order: the buyer gets the game, the earnings are held for review | `{"price":150,"net":127,"risk_hold":"checkout amount 150 differs from order ord_zcsc794s2tic2acmt5jx (199)","ledger":[[127,1]]}` |
+| pass | Purchase | A7 paid at another amount than the order: the buyer gets the game, the earnings are held for review | `{"price":150,"net":127,"risk_hold":"checkout amount 150 differs from order ord_7eijenq9zr6z25sds9jn (199)","ledger":[[127,1]]}` |
 | pass | Purchase | A8 Adaptive Pricing: booked in GBP at the order amount; what the buyer paid in their currency is kept | `{"currency":"gbp","price":199,"pc":"eur","pa":239}` |
 | pass | Purchase | A9 a session settled in USD is never credited as pence | `{"currency":"usd","price":250,"net":0,"ledger":[]}` |
 | pass | Purchase | A10 a live-mode event is ignored by a test-key deployment | `{"status":200,"json":{"received":true,"ignored":"mode"}}` |
 | pass | Purchase | A11 an event that names an account is ignored | `{"status":200,"json":{"received":true,"ignored":"account"}}` |
-| pass | Purchase | A12 a paid session for an unknown game is processed without an error and records nothing | `{"processed_at":1797070567944,"error":null,"attempts":1}` |
+| pass | Purchase | A12 a paid session for an unknown game is processed without an error and records nothing | `{"processed_at":1797088143314,"error":null,"attempts":1}` |
 | pass | Purchase | A13 the genuine test-mode event for that payment records the sale, not held | `{"status":"paid","risk_hold":null}` |
-| pass | Purchase | A14 the "processing fees" job records Stripe's fee, the card fingerprint and the Radar level | `{"job":16,"processing_cents":34,"stripe_fee":34,"card_fp":true,"radar":"normal"}` |
+| pass | Purchase | A14b (F5) oldest first, 50 a run: with 10 older sales waiting for their fee, the new sale is reached within 1 run(s) | `{"older_waiting":10,"runs":1,"runs_allowed":1,"last_run":14}` |
+| pass | Purchase | A14 the "processing fees" job records Stripe's fee, the card fingerprint and the Radar level | `{"job":14,"processing_cents":34,"stripe_fee":34,"card_fp":true,"radar":"normal"}` |
 | pass | Purchase | A14 the fee is booked as a provider expense and the journal still balances | `sale/stripe_clearing:499 sale/creator_payable:-424 sale/platform_commission:-75 stripe_fee/provider_expense:34 stripe_fee/stripe_clearing:-34` |
-| pass | Purchase | A15 a declined card: not paid, no sale, and the failure is recorded for the buyer from Stripe's event | `{"pay":[false,"generic_decline"],"failure":{"code":"generic_decline","order_id":"ord_t9f6czbin9h7wv4dgqv2"}}` |
+| pass | Purchase | A15 a declined card: not paid, no sale, and the failure is recorded for the buyer from Stripe's event | `{"pay":[false,"generic_decline"],"failure":{"code":"generic_decline","order_id":"ord_gym5ub32mykx7g9c9ntm"}}` |
 
 ### 02-refunds
 
@@ -209,7 +215,7 @@ Buyer refunds and the refund policy, admin refunds, partial refunds, failed and 
 
 | Result | Area | Case | Evidence read back from the platform or from Stripe |
 | --- | --- | --- | --- |
-| pass | Refund | B1 the buyer's refund request is settled at once | `[200,"{\"ok\":true,\"status\":\"refunded\",\"id\":\"rfr_g7t9j9yt942ugwjy\",\"review\":null,\"timeline\":\"5-10 business days\"}"]` |
+| pass | Refund | B1 the buyer's refund request is settled at once | `[200,"{\"ok\":true,\"status\":\"refunded\",\"id\":\"rfr_tycqrp2mj7mmcshv\",\"review\":null,\"timeline\":\"5-10 business days\"}"]` |
 | pass | Refund | B1 the sale is refunded and Stripe holds exactly one full refund | `{"sale":"refunded","stripe":[[499,"succeeded","requested_by_customer"]]}` |
 | pass | Refund | B1 the creator's share is taken back in full and the journal balances | `["sale:424","refund:-424"]` |
 | pass | Refund | B1 the buyer no longer owns the game |  |
@@ -220,22 +226,22 @@ Buyer refunds and the refund policy, admin refunds, partial refunds, failed and 
 | pass | Refund | B3 a refund made at Stripe reverses the sale through the webhook | `{"stripe":"succeeded","sale":"refunded","ledger":["sale:169","refund:-169"]}` |
 | pass | Refund | B4 a partial refund of £5 on £19.99: the buyer keeps the game; the creator gives back floor(1699 x 500 / 1999) = 424p | `{"status":"paid","refunded":500,"ledger":["sale:1699","partial_refund:-424"]}` |
 | pass | Refund | B5 refunding the rest ends the sale; the two reversals add up to the whole share, journal balanced | `{"status":"refunded","ledger":["sale:1699","partial_refund:-424","refund:-1275"]}` |
-| pass | Refund | B7 a refund Stripe keeps pending: the request shows processing and the buyer keeps access meanwhile | `[200,"{\"ok\":true,\"status\":\"pending\",\"id\":\"rfr_2h8qbpau5a85e8z2\",\"review\":\"processing\",\"timeline\":\"5-10 business days\"}","paid"]` |
-| pass | Refund | B8 ten refund requests at once make exactly one Stripe refund and one reversal | `{"answers":"200,409,409,429,429,409,429,429,409,429","stripe":[[199,"succeeded"]],"ledger":["sale:169","refund:-169"]}` |
+| pass | Refund | B7 a refund Stripe keeps pending: the request shows processing and the buyer keeps access meanwhile | `[200,"{\"ok\":true,\"status\":\"pending\",\"id\":\"rfr_vpj3xze7hz4wt5nx\",\"review\":\"processing\",\"timeline\":\"5-10 business days\"}","paid"]` |
+| pass | Refund | B8 ten refund requests at once make exactly one Stripe refund and one reversal | `{"answers":"409,429,429,429,409,429,200,409,409,429","stripe":[[199,"succeeded"]],"ledger":["sale:169","refund:-169"]}` |
 | pass | Refund policy | P1 a purchase older than the 24-hour window is not refundable | `[409,"not_refundable","This game cannot be refunded: More than 24 hours have passed since you bought it."]` |
 | pass | Refund policy | P1 nothing was refunded at Stripe |  |
 | pass | Refund policy | P2 a game played for 15 minutes or more is not refundable | `[409,"not_refundable","This game cannot be refunded: You have played it for 15 minutes or more."]` |
-| pass | Refund policy | P2 one played just under the limit is refunded | `[200,"{\"ok\":true,\"status\":\"refunded\",\"id\":\"rfr_vugdb9vvsjz6sacq\",\"review\":null,\"timeline\":\"5-10 business days\"}"]` |
-| pass | Refund policy | P3 a play session that never checked in sends the refund to a person (play_unconfirmed), nothing refunded yet | `[200,"{\"ok\":true,\"status\":\"pending\",\"id\":\"rfr_f5xtaaivtrinufbb\",\"review\":\"play_unconfirmed\",\"timeline\":\"5-10 business days\"}"]` |
+| pass | Refund policy | P2 one played just under the limit is refunded | `[200,"{\"ok\":true,\"status\":\"refunded\",\"id\":\"rfr_ig2rnpiaq6ft3drh\",\"review\":null,\"timeline\":\"5-10 business days\"}"]` |
+| pass | Refund policy | P3 a play session that never checked in sends the refund to a person (play_unconfirmed), nothing refunded yet | `[200,"{\"ok\":true,\"status\":\"pending\",\"id\":\"rfr_y5hsk8hserbjvxuw\",\"review\":\"play_unconfirmed\",\"timeline\":\"5-10 business days\"}"]` |
 | pass | Refund policy | P3 an admin denies it: the sale stays, nothing is refunded | `[200,"{\"ok\":true,\"status\":\"denied\"}"]` |
 | pass | Refund policy | P3 a denied purchase cannot be asked again | `[409,"refund_requested"]` |
 | pass | Refund policy | P4 the first 3 refunds are automatic, the next waits for a person as "frequent" | `["200/refunded/","200/refunded/","200/refunded/","200/pending/frequent"]` |
 | pass | Refund policy | P4 the account has lost self-service refunds |  |
 | pass | Refund policy | P4 an admin approves the waiting request: refunded once at Stripe, share reversed | `[200,"{\"ok\":true,\"status\":\"refunded\"}","refunded"]` |
-| pass | Refund policy | P4 that account's later refunds wait for a person too (account) | `[200,"{\"ok\":true,\"status\":\"pending\",\"id\":\"rfr_h46t5dm6t7avvmhr\",\"review\":\"account\",\"timeline\":\"5-10 business days\"}"]` |
+| pass | Refund policy | P4 that account's later refunds wait for a person too (account) | `[200,"{\"ok\":true,\"status\":\"pending\",\"id\":\"rfr_aadhrz92wxspyxii\",\"review\":\"account\",\"timeline\":\"5-10 business days\"}"]` |
 | pass | Refund policy | P4 an admin can give self-service back | `200` |
-| pass | Refund policy | P5 with automatic refunds switched off an eligible refund waits for an admin (manual) | `[200,"{\"ok\":true,\"status\":\"pending\",\"id\":\"rfr_95ytqvvpv6fbn9gx\",\"review\":\"manual\",\"timeline\":\"5-10 business days\"}"]` |
-| pass | Refund policy | P5 switched on again, the same request is settled at once | `[200,"{\"ok\":true,\"status\":\"refunded\",\"id\":\"rfr_f7wsaacjcbz5hfkr\",\"review\":null,\"timeline\":\"5-10 business days\"}"]` |
+| pass | Refund policy | P5 with automatic refunds switched off an eligible refund waits for an admin (manual) | `[200,"{\"ok\":true,\"status\":\"pending\",\"id\":\"rfr_yt5s783abkzd7yrr\",\"review\":\"manual\",\"timeline\":\"5-10 business days\"}"]` |
+| pass | Refund policy | P5 switched on again, the same request is settled at once | `[200,"{\"ok\":true,\"status\":\"refunded\",\"id\":\"rfr_7sedy6vfq9rzhstb\",\"review\":null,\"timeline\":\"5-10 business days\"}"]` |
 | pass | Refund policy | P6 with the refund window set to 0, refund requests are off | `[409,"not_refundable"]` |
 | pass | Admin refund | R1 an admin refunds a purchase directly, outside the buyer's window: one Stripe refund, share reversed, journal balanced | `[200,"{\"ok\":true}","refunded"]` |
 | pass | Admin refund | R1 refunding it again does nothing more | `[400,"bad_request"]` |
@@ -254,30 +260,30 @@ Chargebacks won and lost, inquiries, early fraud warnings.
 | --- | --- | --- | --- |
 | note | Dispute | sandbox block lists emptied: [] |  |
 | pass | Dispute | every test charge went through (a failure here is the sandbox, not the platform) | `[]` |
-| pass | Dispute | C1 chargeback opened: the creator's share is held, the dispute is on the sale | `{"status":"paid","dispute_ref":"du_1UlnH3FQN3vs6qOuGGUSKhSn","amount":499,"reason":"fraudulent","ledger":["sale:424","dispute:-424"]}` |
+| pass | Dispute | C1 chargeback opened: the creator's share is held, the dispute is on the sale | `{"status":"paid","dispute_ref":"du_1UlryGFQN3vs6qOuyX3YSZby","amount":499,"reason":"fraudulent","ledger":["sale:424","dispute:-424"]}` |
 | pass | Dispute | C1 the buyer keeps access while the dispute is open |  |
 | pass | Dispute | C1 Stripe withdrew the amount and its dispute fee | `{"status":"needs_response","reason":"fraudulent","balance":[[-499,2000]]}` |
-| pass | Dispute | C1 the books carry the dispute: the sale's reversal and the dispute fee as a provider expense, each entry balanced | `dispute:du_1UlnH3FQN3vs6qOuGGUSKhSn/creator_payable:424 dispute:du_1UlnH3FQN3vs6qOuGGUSKhSn/platform_commission:75 dispute:du_1UlnH3FQN3vs6qOuGGUSKhSn/stripe_clearing:...` |
-| pass | Dispute | C7 a buyer's refund request during an open chargeback refunds nothing | `{"answer":[200,"pending","refund_failed"],"request":{"status":"pending","review_reason":"refund_failed"}}` |
-| note | Dispute | C7 detail: the request is answered 200 pending/refund_failed and left {"status":"pending","review_reason":"refund_failed"} (the platform tries Stripe, which refuses: charge_disputed) |  |
+| pass | Dispute | C1 the books carry the dispute: the sale's reversal and the dispute fee as a provider expense, each entry balanced | `dispute:du_1UlryGFQN3vs6qOuyX3YSZby/creator_payable:424 dispute:du_1UlryGFQN3vs6qOuyX3YSZby/platform_commission:75 dispute:du_1UlryGFQN3vs6qOuyX3YSZby/stripe_clearing:...` |
+| pass | Dispute | C7 a buyer's refund request during an open chargeback refunds nothing | `{"answer":[409,null,null]}` |
+| pass | Dispute | C7b (F4) the request is refused up front (409 refund_disputed, the dispute decides): no refund request is recorded, nothing is sent to Stripe | `{"answer":[409,"refund_disputed","This payment is being disputed with your card issuer, so the dispute decides whether you get your money back."],"request":null}` |
 | pass | Dispute | C1 dispute won: the share is given back once, the sale stays paid | `{"status":"paid","ledger":["sale:424","dispute:-424","dispute_won:424"]}` |
-| note | Dispute | C1 books after the win: dispute:du_1UlnH3FQN3vs6qOuGGUSKhSn/creator_payable:424 dispute:du_1UlnH3FQN3vs6qOuGGUSKhSn/platform_commission:75 dispute:du_1UlnH3FQN3vs6qOuGGUSKhSn/stripe_clearing:-499 dispute_fee:txn_1UlnHFFQN3vs6qOueeg2SXTR/provider_expense:2000 dispute_fee:txn_1UlnHFFQN3vs6qOueeg2SXTR/stripe_clearing:-2000 dispute_won:du_1UlnH3FQN3vs6qOuGGUSKhSn/creator_payable:-424 dispute_won:du_1UlnH3FQN3vs6qOuGGUSKhSn/platform_commission:-75 dispute_won:du_1UlnH3FQN3vs6qOuGGUSKhSn/stripe_clearing:499 |  |
+| note | Dispute | C1 books after the win: dispute:du_1UlryGFQN3vs6qOuyX3YSZby/creator_payable:424 dispute:du_1UlryGFQN3vs6qOuyX3YSZby/platform_commission:75 dispute:du_1UlryGFQN3vs6qOuyX3YSZby/stripe_clearing:-499 dispute_fee:txn_1UlryRFQN3vs6qOu1rAmwYgF/provider_expense:2000 dispute_fee:txn_1UlryRFQN3vs6qOu1rAmwYgF/stripe_clearing:-2000 dispute_won:du_1UlryGFQN3vs6qOuyX3YSZby/creator_payable:-424 dispute_won:du_1UlryGFQN3vs6qOuyX3YSZby/platform_commission:-75 dispute_won:du_1UlryGFQN3vs6qOuyX3YSZby/stripe_clearing:499 |  |
 | pass | Dispute | C2 dispute lost: the sale ends as dispute_lost and the creator's share stays taken back | `{"status":"dispute_lost","ledger":["sale:424","dispute:-424"]}` |
 | pass | Dispute | C2 access ends after a lost dispute |  |
-| pass | Dispute | C2 the journal balances after the loss | `sale/stripe_clearing:499 sale/creator_payable:-424 sale/platform_commission:-75 dispute:du_1UlnH3FQN3vs6qOuQYRMsQN2/creator_payable:424 dispute:du_1UlnH3FQN3vs6qOuQYRM...` |
-| pass | Dispute | C3 an inquiry on £1.99 (not above the dispute fee) is refunded in full automatically, once | `{"sale":"refunded","stripe":[[199,"succeeded","requested_by_customer",{"auto":"inquiry","purchase":"pur_2e73ec73c4c240858c83","ref":"du_1UlnH3FQN3vs6qOuu2xPv4bu"}]]}` |
+| pass | Dispute | C2 the journal balances after the loss | `sale/stripe_clearing:499 sale/creator_payable:-424 sale/platform_commission:-75 dispute:du_1UlryGFQN3vs6qOuMU8k1dK2/creator_payable:424 dispute:du_1UlryGFQN3vs6qOuMU8k...` |
+| pass | Dispute | C3 an inquiry on £1.99 (not above the dispute fee) is refunded in full automatically, once | `{"sale":"refunded","stripe":[[199,"succeeded","requested_by_customer",{"auto":"inquiry","purchase":"pur_cb158b454f944307a068","ref":"du_1UlryHFQN3vs6qOuvEl4MQdy"}]]}` |
 | pass | Dispute | C8 an inquiry on a sale of exactly the dispute fee (2000p) is refunded automatically | `{"sale":"refunded","refunds":1}` |
 | pass | Dispute | C9 an inquiry on a sale one penny above it (2001p) is held for an admin, not refunded | `{"status":"paid","refunds":0,"ledger":["sale:1701","dispute:-1701"]}` |
-| pass | Dispute | C4 an inquiry on £25 is held for an admin, with no automatic refund | `{"status":"paid","dispute_ref":"du_1UlnH3FQN3vs6qOuYFhiT95Y","ledger":["sale:2125","dispute:-2125"]}` |
+| pass | Dispute | C4 an inquiry on £25 is held for an admin, with no automatic refund | `{"status":"paid","dispute_ref":"du_1UlryGFQN3vs6qOuMiuv2nUS","ledger":["sale:2125","dispute:-2125"]}` |
 | pass | Dispute | C4 escalated to a chargeback: still held, sale still paid, counted once | `{"stripe":"needs_response","status":"paid","ledger":["sale:2125","dispute:-2125"]}` |
 | pass | Dispute | C5 a "product not received" dispute is held the same way | `{"status":"paid","reason":"product_not_received","ledger":["sale:1699","dispute:-1699"]}` |
-| pass | Fraud warning | D1 an early fraud warning on £1.99 is refunded in full automatically, as fraudulent | `{"sale":"refunded","efw":"issfr_1UlnH1FQN3vs6qOuPdtCCT09","stripe":[[199,"succeeded","fraudulent"]]}` |
-| pass | Fraud warning | D2 an early fraud warning on £25 holds the earnings, with no automatic refund | `{"status":"paid","efw":"issfr_1UlnH1FQN3vs6qOu779kL8Tl","ledger":["sale:2125(held)"]}` |
+| pass | Fraud warning | D1 an early fraud warning on £1.99 is refunded in full automatically, as fraudulent | `{"sale":"refunded","efw":"issfr_1UlryFFQN3vs6qOu5uAr2CmU","stripe":[[199,"succeeded","fraudulent"]]}` |
+| pass | Fraud warning | D2 an early fraud warning on £25 holds the earnings, with no automatic refund | `{"status":"paid","efw":"issfr_1UlryFFQN3vs6qOul6i0LUMf","ledger":["sale:2125(held)"]}` |
 | pass | Fraud warning | D2 nothing of the warned sale is available while its review period runs | `{"total":2549,"available":0,"pending":2549,"held":0,"reserved":0,"offset":0,"currency":"gbp","cleared":0}` |
 | pass | Fraud warning | D2 after the review period the warned sale is still not available: it is shown as held | `{"total":2549,"available":0,"pending":2549,"held":2125,"reserved":0,"offset":0,"currency":"gbp","cleared":0}` |
-| pass | Fraud warning | D3 the fraudulent refund put the card on Stripe's block list (as Stripe documents), so that card cannot buy again | `["card_fingerprint_blocklist:rsli_1UlnH3FQN3vs6qOuRSeVJUkL"]` |
+| pass | Fraud warning | D3 the fraudulent refund put the card on Stripe's block list (as Stripe documents), so that card cannot buy again | `["card_fingerprint_blocklist:rsli_1UlryHFQN3vs6qOuOzrp2qdq"]` |
 | pass | Fraud warning | no Stripe event is left unprocessed or in error | `[]` |
-| note | Fraud warning | Stripe's own events received in the last 30 minutes: charge.dispute.closed x8, charge.dispute.created x14, charge.dispute.funds_reinstated x2, charge.dispute.funds_withdrawn x8, charge.dispute.updated x8, charge.refunded x42, payment_intent.payment_failed x1, payment_intent.succeeded x80, radar.early_fraud_warning.created x4, refund.created x42, refund.failed x3, refund.updated x44 |  |
+| note | Fraud warning | Stripe's own events received in the last 30 minutes: charge.dispute.closed x4, charge.dispute.created x7, charge.dispute.funds_reinstated x1, charge.dispute.funds_withdrawn x4, charge.dispute.updated x4, charge.refunded x17, payment_intent.payment_failed x1, payment_intent.succeeded x56, radar.early_fraud_warning.created x2, refund.created x17, refund.failed x1, refund.updated x17 |  |
 
 ## Earlier rounds
 
@@ -340,7 +346,10 @@ failures:
 | fail | A14 the "processing fees" job records Stripe's fee, the card fingerprint and the Radar level | `{"job":50,"processing_cents":null,"stripe_fee":34,"card_fp":false,"radar":null}` (finding F5) |
 | fail | A14 the fee is booked as a provider expense and the journal still balances | `sale/stripe_clearing:499 sale/creator_payable:-424 sale/platform_commission:-75` |
 
-The results under "Cases" are this round's final outputs.
+This round's final outputs (`01c.out`, `02b.out`, `03b.out`: 38, 36 and 22 passed, 96 in all) stood under "Cases" until
+the rerun on `1996c91`. They differ from the rerun in two places: `03-disputes` C7 was answered 200 `pending/refund_failed`
+and left the request `{"status":"pending","review_reason":"refund_failed"}` (F4, before the fix), and `01-purchases` had
+no A14b.
 
 ### Stripe Connect era (before PR #461, 2026-12-11)
 
@@ -366,4 +375,5 @@ Reported in PR bodies only; no output files were found. The platform then sold t
 | 2026-12-12, before 07:28 | `6c8be6f` for the H lines; the rest not recorded | First scripted round and hosted Checkout in a real browser | `/tmp/sbx/results.log`; `sandbox-testing.md` |
 | 2026-12-12, 07:30 to 07:38 | `ca01f54` (file name) | Scripted round, 37 passed, 2 failed | `/tmp/sbx/results-ca01f54.log`, `suite/*.out` |
 | 2026-12-12, 09:56 to 09:57 | `dc49100` | Suites 01 to 03, 93 passed, 2 failed | `/tmp/sbx/paytest-dc49100.log`, `02.out`, `03.out` |
-| 2026-12-12, 10:11 to 10:16 | `66b4726` | Suites 01 to 03, final 96 passed, 0 failed | `/tmp/sbx/paytest-66b4726.log`, `01b.out`, `01c.out`, `02b.out`, `03b.out`; `paytest/out/0[123]-*.out`; `sandbox-testing.md` |
+| 2026-12-12, 10:11 to 10:16 | `66b4726` | Suites 01 to 03, final 96 passed, 0 failed | `/tmp/sbx/paytest-66b4726.log`, `01b.out`, `01c.out`, `02b.out`, `03b.out`; `sandbox-testing.md` |
+| 2026-12-12, 15:07 to 15:13 | `1996c91` | Suites 01 to 03 after #509: 98 passed, 0 failed; F4 and F5 verified (C7b, A14b); F6 checked once outside the suites | `paytest/out/0[123]-*.out`; `/tmp/sbx/f6probe.mjs` |

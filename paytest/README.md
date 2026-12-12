@@ -56,6 +56,7 @@ run jobs, and read the events and the books.
 | `POST /t/lease` | Takes or drops the payouts lease (`{ action: 'take' \| 'drop', holder, ms }`), so a test can stage a payout without the scheduled run touching it. `POST /t/job` with `unhold: <holder>` lets that lease go just before its run and `rehold: { holder, ms }` takes it back right after. |
 | `GET /t/exposure` | What the payout run adds to the reserve floor for open disputes (`disputeExposure`). |
 | `POST /t/payout` | One payout step (`bind`, `request`, `authorize`) through the platform's own functions with chosen Wise answers. |
+| `POST /t/checks` | An admin's review results through `recordChecks` (the function behind `POST /api/admin/payouts/profiles/:user/checks`) with chosen Wise answers to the acceptance call; `during` links another account inside that call. Bypasses only the admin sign-in and role check of the admin route. |
 | `GET /t/state` | Balance, ledger, sales, payouts, events, books. |
 | `POST /t/mature` | Moves a creator's unheld earnings to "available now" (saves waiting out the review period). |
 | `POST /t/sql` | Reads the test database (writes need `x-paytest-write: 1`). |
@@ -67,7 +68,8 @@ run jobs, and read the events and the books.
 The Wise sandbox always answers, never refuses a funding, returns no name-check result and keeps its rates still. For
 those cases `faultyWise` in `paytest/index.ts` wraps the real sandbox client and gives a chosen answer for one call: no
 answer before or after the call reached Wise, a refused or only-accepted funding, a transfer Wise refuses to create, a
-quote whose target amount is lower, a name-check result on a recipient that really is created, a 429. Every other call
+quote whose target amount is lower, a name-check result on a recipient that really is created (optionally one that needs acceptance), an acceptance call
+Wise accepts or refuses, a 429. Every other call
 goes to the sandbox, and the code that reacts is the production code. The plan's format is in the comment on
 `faultyWise`.
 
@@ -95,7 +97,7 @@ us and the issues these tests found.
 | `07-payout-currencies` | Every enabled payout currency besides GBP: requirements, a recipient of the local type, the quote, funding, sent or returned. `PAYTEST_CURRENCIES=EUR,USD` limits it. |
 | `07b-closed-currency-retest` | The currencies closed for payouts (JPY, MXN, IDR, HUF, AED) tried again with other recipient details Wise offers (another account type, other bank codes, a company), each to "sent and stays sent" or to where the sandbox stops it. The test Worker's settings are opened to every candidate for the run and put back. `PAYTEST_CURRENCIES` limits it. |
 | `08-wise-quotes-funding` | Wise in depth: expired quotes and rate changes, the fee cap, no answer or a refusal at each step of creating and funding a transfer, webhooks out of order and under the lease, the payout queue and the rate limits. `PAYTEST_ONLY=QA,FB,EC,QD` runs some groups. |
-
+| `09-wise-accounts` | Wise in depth, payout accounts: every name-check result (put on a recipient Wise really creates), the acceptance of a result that needs it (F10), account changes and the 48-hour wait, two creators sharing one Wise recipient (F8), locked details, a closed currency, US backup withholding through funding, sending and a return, W-8 expiry and renewal. Holds the payouts lease between its runs, as 08 does. `PAYTEST_ONLY=NA,AC,WH` runs some groups. |
 | `09a-currency-gate` | The open payout currencies and countries: the code default against the open list in the results document, then, with the open list put in the test Worker's settings for the run, closed currencies and countries refused in payout details, the form's data, linking and withdrawing, and EUR still working to a quote. |
 
 `07` and `08` open the payout countries closed with their currencies (JP, MX, IN, ID, AE) on the test Worker for their run
