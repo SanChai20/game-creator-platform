@@ -1,4 +1,5 @@
 // The web app's API: accounts, marketplace, play sessions, purchases, the creator console and billing.
+import { disputeFees, stripePayoutFailed, stripePayoutPaid, wiseBalanceUpdate } from '../cash';
 import { dropGrantLinks } from '../grant-links';
 import { deviceFilter } from '../go-live';
 import { consoleDeploy, consoleUploadUrl } from '../console-deploy';
@@ -2429,6 +2430,8 @@ async function handleStripeEvent(env: Env, event: any): Promise<void> {
     await syncStripeRefunds(env, pi);
     const d = await stripe<StripeDispute>(env, 'GET', `/disputes/${encodeURIComponent(o.id)}`).catch(() => o as StripeDispute);
     const r = await applyDispute(env, { ...d, payment_intent: pi });
+    // the dispute fee (and its return, if reinstated) is a provider expense in the books (W10)
+    await disputeFees(env, d);
     // an inquiry on a small sale is resolved by refunding it in full; a larger one is sent to an admin once, when it is new.
     // The refund is tried again on every event while the inquiry is open (keyed by the dispute, so it is made once), so a
     // refund that failed after the hold was recorded is not lost when the event is retried.
@@ -2438,6 +2441,11 @@ async function handleStripeEvent(env: Env, event: any): Promise<void> {
       if (d.status === 'won' || d.status === 'warning_closed') await restoreCreatorFee(env, pi);
       else if (d.status === 'lost') await revokeCreatorFee(env, pi, 'disputed');
     }
+  } else if (event.type === 'payout.paid' && o?.object === 'payout') {
+    // cash left the Stripe balance for the Wise GBP account: in transit until Wise reports the credit (src/cash.ts)
+    await stripePayoutPaid(env, o);
+  } else if (event.type === 'payout.failed' && o?.object === 'payout') {
+    await stripePayoutFailed(env, o);
   } else if (event.type === 'radar.early_fraud_warning.created' && o?.payment_intent) {
     // an early fraud warning is treated as an open dispute for holds (v7.5 §3.1)
     const pi = piOf(o.payment_intent)!;
@@ -2940,6 +2948,11 @@ api.post('/wise/webhook', async (c) => {
   const body = await c.req.text();
   if (!(await verifyWiseSignature(c.env.WISE_WEBHOOK_PUBLIC_KEY || '', body, c.req.header('x-signature-sha256') || null))) return c.json({ error: 'bad signature' }, 400);
   const e = JSON.parse(body || '{}'), transfer = String(e?.data?.resource?.id ?? ''), state = String(e?.data?.current_state || '');
+  if (e?.event_type === 'balances#update') {
+    // a credit on the GBP balance: matched to the Stripe payout it came from (src/cash.ts, W10)
+    const out = await wiseBalanceUpdate(c.env, c.req.header('x-delivery-id') || (await sha256(body)), e.data || {});
+    return c.json({ received: true, balance: out });
+  }
   if (!/^\d+$/.test(transfer)) return c.json({ received: true, ignored: 'resource' });
   const delivery = c.req.header('x-delivery-id') || (await sha256(body));
   // Wise wants an answer within 5 seconds and retries with the same X-Delivery-Id: the event is stored and answered at

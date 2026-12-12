@@ -1,6 +1,7 @@
 // HearthCade platform Worker: web API, OAuth authorization server, MCP server, and static hosting
 // for the web app, the SDK, the kits and the vendored Three.js build.
 // @ts-ignore plain JS module
+import { reconcileCash } from './cash';
 import { fillRefundFx, removalRefunds } from './refunds';
 import { fillProcessingFees, runPayouts } from './payouts';
 import { restoreDue } from './copyright';
@@ -890,6 +891,8 @@ const handler = {
     job('removal refunds', () => removalRefunds(env));
     // Stripe events stored but not processed (a failure, or a Worker stopped after answering): retried, one at a time
     job('stripe events', () => retryStripeEvents(env));
+    // Stripe payouts that have not reached the Wise balance a few days after their arrival date are sent to an admin (src/cash.ts)
+    job('cash in transit', () => reconcileCash(env));
     // Stripe's processing fee on GBP sales, recorded as a platform expense (src/payouts.ts)
     job('processing fees', () => fillProcessingFees(env));
     // the exchange difference on refunds paid in the buyer's own currency, booked as a platform expense (src/refunds.ts)
