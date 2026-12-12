@@ -76,6 +76,7 @@ export function Legal({ doc }: { doc: LegalDoc }) {
     agent: OPERATOR.copyrightAgent, agentPhone: OPERATOR.copyrightPhone, dmcaReg: OPERATOR.dmcaRegistration,
     payoutMin: Number(s.payout_min_cents ?? 10000) / 100, holdDays: Number(s.earnings_hold_days ?? 14),
     payoutCountries: countryNames(s.payout_countries, textLang, !!s.payout_alipay_enabled),
+    payoutCurrencies: String(s.payout_recipient_currencies || 'GBP').toUpperCase().split(/[\s,]+/).filter(Boolean).join(', '),
   });
   return (
     <LegalFrame doc={doc} brand={brand} pending={!sections}>

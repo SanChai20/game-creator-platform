@@ -4,7 +4,7 @@
 import type { LegalDoc, LegalVars, Section } from '../legal-text.ts';
 
 export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
-  const { brand, op, state, address, support, legal, cut, openCut, skillPct, hours, minutes, limitN, limitDays, chatDays, payoutMin, holdDays, payoutCountries, agent, agentPhone, dmcaReg } = v;
+  const { brand, op, state, address, support, legal, cut, openCut, skillPct, hours, minutes, limitN, limitDays, chatDays, payoutMin, holdDays, payoutCountries, payoutCurrencies, agent, agentPhone, dmcaReg } = v;
   const minGbp = `£${Number.isInteger(payoutMin) ? payoutMin : payoutMin.toFixed(2)}`, hold = `${holdDays}日`;
   const window = hours % 24 === 0 ? `${hours / 24}日（${hours}時間）` : `${hours}時間`;
   const share = 100 - cut, openShare = 100 - openCut, skillShare = 100 - skillPct;
@@ -215,7 +215,7 @@ export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
           ['収益および出金', '英ポンド（GBP）'],
           ['審査期間', `支払いの確定から ${hold}`],
           ['最低出金額', `利用可能な収益 ${minGbp}`],
-          [`支払い方法`, `ご本人名義の確認済み口座への銀行送金（英ポンドまたは当社の支払いプロバイダーが対応するその他の通貨）`],
+          [`支払い方法`, `ご本人名義の確認済み口座への銀行送金（対応通貨：${payoutCurrencies}）`],
         ] },
       ] },
       { h: '2. 収益の状態', body: [

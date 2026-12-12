@@ -4,7 +4,7 @@
 import type { LegalDoc, LegalVars, Section } from '../legal-text.ts';
 
 export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
-  const { brand, op, state, address, support, legal, cut, openCut, skillPct, hours, minutes, limitN, limitDays, chatDays, payoutMin, holdDays, payoutCountries, agent, agentPhone, dmcaReg } = v;
+  const { brand, op, state, address, support, legal, cut, openCut, skillPct, hours, minutes, limitN, limitDays, chatDays, payoutMin, holdDays, payoutCountries, payoutCurrencies, agent, agentPhone, dmcaReg } = v;
   const minGbp = `£${Number.isInteger(payoutMin) ? payoutMin : payoutMin.toFixed(2)}`, hold = `${holdDays} día${holdDays === 1 ? '' : 's'}`;
   const window = hours % 24 === 0 ? `${hours / 24} día${hours === 24 ? '' : 's'} (${hours} horas)` : `${hours} horas`;
   const share = 100 - cut, openShare = 100 - openCut, skillShare = 100 - skillPct;
@@ -215,7 +215,7 @@ export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
           ['Ganancias y retiros', 'Libras esterlinas (GBP)'],
           ['Período de revisión', `${hold} desde que se confirma el pago`],
           ['Retiro mínimo', `${minGbp} de ganancias disponibles`],
-          [`Método de pago`, `Transferencia bancaria a una cuenta verificada a su nombre, en GBP u otra moneda que admita nuestro proveedor de pagos a creadores`],
+          [`Método de pago`, `Transferencia bancaria a una cuenta verificada a su nombre, en una de estas monedas: ${payoutCurrencies}`],
         ] },
       ] },
       { h: '2. Estados de sus ganancias', body: [

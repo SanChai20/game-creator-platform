@@ -84,7 +84,7 @@ export const SETTING_DEFS = {
   // Launch default (2026-12-12, from the live Wise docs): every payout currency except BRL (needs transferNature on the
   // quote, not built) and CNY (Alipay, behind its own switch). Routes that need a transfer purpose (AED, INR, PHP, THB,
   // IDR, KRW) are filled by src/wise.ts transferDetails; a route asking for anything it cannot fill waits for an admin.
-  payout_recipient_currencies: { v: 'GBP,EUR,USD,CAD,AUD,NZD,JPY,HKD,SGD,KRW,MXN,INR,CHF,SEK,NOK,DKK,PLN,CZK,HUF,RON,TRY,ZAR,IDR,MYR,PHP,THB,VND,AED,ILS', type: 'text', group: 'Payouts', label: 'Currencies creators can be paid in, comma-separated ISO codes (empty: every route that passes the payout name check)' },
+  payout_recipient_currencies: { v: 'GBP,EUR,USD,CAD,AUD,NZD,HKD,SGD,KRW,CHF,SEK,NOK,DKK,PLN,CZK,RON,TRY,ZAR,MYR,PHP,THB,VND,ILS', type: 'text', group: 'Payouts', label: 'Currencies creators can be paid in, comma-separated ISO codes (empty: every route that passes the payout name check)', public: true },
   payout_requirements_cache_hours: { v: 24, type: 'int', group: 'Payouts', label: "Hours Wise's account requirements for a currency are reused when building the payout account form (always asked again before an account is created)" },
   payout_verification_retries: { v: 0, type: 'int', group: 'Payouts', label: 'Times a creator re-enters an account Wise could not check before the fallback check is used instead (0: not set, the creator keeps retrying)' },
   payout_first_review: { v: true, type: 'bool', group: 'Payouts', label: "Each creator's first withdrawal waits for an owner to review the sales behind it" },

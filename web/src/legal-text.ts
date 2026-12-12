@@ -37,12 +37,14 @@ export interface LegalVars {
   payoutMin: number; holdDays: number;
   /** where creator payouts are open: country names in the page language, already joined into a list */
   payoutCountries: string;
+  /** the currencies creators can be paid in (setting payout_recipient_currencies), ISO codes already joined into a list */
+  payoutCurrencies: string;
   /** the designated copyright agent as registered with the US Copyright Office: name, phone and registration number */
   agent: string; agentPhone: string; dmcaReg: string;
 }
 
 export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
-  const { brand, op, state, address, support, legal, cut, openCut, skillPct, hours, minutes, limitN, limitDays, chatDays, payoutMin, holdDays, payoutCountries, agent, agentPhone, dmcaReg } = v;
+  const { brand, op, state, address, support, legal, cut, openCut, skillPct, hours, minutes, limitN, limitDays, chatDays, payoutMin, holdDays, payoutCountries, payoutCurrencies, agent, agentPhone, dmcaReg } = v;
   const minGbp = `£${Number.isInteger(payoutMin) ? payoutMin : payoutMin.toFixed(2)}`, hold = `${holdDays} day${holdDays === 1 ? '' : 's'}`;
   const window = hours % 24 === 0 ? `${hours / 24} day${hours === 24 ? '' : 's'} (${hours} hours)` : `${hours} hours`;
   const share = 100 - cut, openShare = 100 - openCut, skillShare = 100 - skillPct;
@@ -253,7 +255,7 @@ export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
           ['Earnings and withdrawals', 'Pounds sterling (GBP)'],
           ['Review period', `${hold} from successful payment`],
           ['Minimum withdrawal', `${minGbp} of available earnings`],
-          ['Payout method', 'Bank transfer to a verified account in your own name, in GBP or another currency our payout provider supports'],
+          ['Payout method', `Bank transfer to a verified account in your own name, in one of these currencies: ${payoutCurrencies}`],
         ] },
       ] },
       { h: '2. States of your earnings', body: [
