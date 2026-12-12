@@ -639,7 +639,10 @@ async function pageMeta(env: Env, sites: SiteOrigins, siteKind: Site, path: stri
   }
   const m = path.match(/^\/g\/([^/]+)$/);
   if (m) {
-    const g = await shareGame(env, origin, decodeURIComponent(m[1]), false, true);
+    // a malformed escape in the path is a page that does not exist, not an error (audit R23)
+    let slug: string;
+    try { slug = decodeURIComponent(m[1]); } catch { return null; }
+    const g = await shareGame(env, origin, slug, false, true);
     if (!g) return null;
     const tags = normalizeStoredTags(parseJson<string[]>(g.tags, []));
     const meta = gamePage(origin, brand, { slug: g.slug, title: g.title, tagline: g.tagline, description: g.description, genre: tags[0] || null, tags: tags.slice(1), price_cents: g.price_cents, author: g.author,
