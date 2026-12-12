@@ -6612,5 +6612,6 @@
   "Your cleared earnings went down after you authorised this withdrawal.": "この出金を承認した後、確定済みの収益が減少しました。",
   "Messages each account can send the creator assistant per day (0: paused)": "各アカウントが1日にクリエイターアシスタントへ送信できるメッセージ数（0：停止）",
   "Messages each account can send the player assistant per day (0: paused)": "各アカウントが1日にプレイヤーアシスタントへ送信できるメッセージ数（0：停止）",
-  "The assistant is not taking messages right now. Try again later.": "アシスタントは現在メッセージを受け付けていません。しばらくしてからもう一度お試しください。"
+  "The assistant is not taking messages right now. Try again later.": "アシスタントは現在メッセージを受け付けていません。しばらくしてからもう一度お試しください。",
+  "Paused by a confirmed finding": "確認済みの違反により出金停止中"
 }

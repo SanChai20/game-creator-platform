@@ -529,6 +529,31 @@ test('findings: minors suspends the account at once and bans its payout details'
   assert.deepEqual(env.DB.sql.prepare('SELECT kind, value FROM risk_bans').all().map((x) => [x.kind, x.value]), [['recipient', 'h:hash1']]);
 });
 
+test('R04: a reviewer resuming withdrawals or overturning an appeal keeps the level a confirmed finding set', async () => {
+  const env = await world(2);
+  DB2(env);
+  await A.riskAction(env, PAY, 'admin', 'maker', { action: 'finding', finding: 'content_concealed', game: 'g1', note: 'hidden content' });
+  let r = await A.riskAction(env, PAY, 'admin', 'maker', { action: 'pause', note: 'also asked for documents' });
+  assert.equal(r.level, 3);
+  r = await A.riskAction(env, PAY, 'admin', 'maker', { action: 'resume', note: 'documents fine' });
+  assert.equal(r.level, 3, 'the finding still restricts after the reviewer takes their own pause off');
+  assert.equal(await R.withdrawalsPaused(env, PAY, 'maker'), true);
+  assert.equal(await R.withdrawalsPaused(env, { ...PAY, risk_model_enabled: false }, 'maker'), true, 'also with the model off');
+  const a = await R.fileAppeal(env, PAY, 'maker', 'Please look at my case again, the documents are in.');
+  r = await A.riskAction(env, PAY, 'admin', 'maker', { action: 'answer_appeal', appeal: a.id, outcome: 'overturned', note: 'signals were fine' });
+  assert.equal(r.level, 3, 'an appeal about the signals does not lift a confirmed finding');
+  const c = env.DB.sql.prepare("SELECT manual_level, finding_level FROM risk_cases WHERE creator_id = 'maker'").get();
+  assert.deepEqual([c.manual_level, c.finding_level], [null, 3]);
+});
+
+test('R04: a reviewer pause alone still comes off with resume (no finding)', async () => {
+  const env = await world(2);
+  await A.riskAction(env, PAY, 'admin', 'maker', { action: 'pause', note: 'asked for documents' });
+  const r = await A.riskAction(env, PAY, 'admin', 'maker', { action: 'resume', note: 'documents fine' });
+  assert.equal(r.level, 0);
+  assert.equal(env.DB.sql.prepare("SELECT finding_level FROM risk_cases WHERE creator_id = 'maker'").get().finding_level, null);
+});
+
 test('D7: reversing a game\'s sales needs the game removed and its title typed', async () => {
   const env = await world(2);
   await assert.rejects(A.riskAction(env, PAY, 'admin', 'maker', { action: 'reverse_game', game: 'g1', typed: 'G', note: 'fraud ring' }), /Remove the game first/);

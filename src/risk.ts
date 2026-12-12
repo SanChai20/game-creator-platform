@@ -510,10 +510,10 @@ async function signalId(creator: string, code: string, episode: number): Promise
 /** Recomputes the creator's case from the stored active signals. */
 export async function updateCase(env: Env, creatorId: string, facts: Facts | null, st: RiskSettings, at = now(), events: [string, Record<string, unknown>][] = []): Promise<{ level: number; shadowLevel: number }> {
   const live = (await env.DB.prepare("SELECT code, family, strength, shadow, redline FROM risk_signals WHERE creator_id = ? AND status IN ('active', 'confirmed')").bind(creatorId).all<{ code: string; family: Family; strength: Strength; shadow: number; redline: number }>()).results;
-  const prev = await env.DB.prepare('SELECT level, manual_level, review_due_at FROM risk_cases WHERE creator_id = ?').bind(creatorId).first<{ level: number; manual_level: number | null; review_due_at: number | null }>();
+  const prev = await env.DB.prepare('SELECT level, manual_level, finding_level, review_due_at FROM risk_cases WHERE creator_id = ?').bind(creatorId).first<{ level: number; manual_level: number | null; finding_level: number | null; review_due_at: number | null }>();
   const tier = facts ? trustTier(facts, st) : 'new';
   const counted = live.filter((s) => !s.shadow);
-  const level = Math.max(levelFor(counted, tier), prev?.manual_level ?? 0), shadowLevel = Math.max(levelFor(live, tier), level);
+  const level = Math.max(levelFor(counted, tier), prev?.manual_level ?? 0, prev?.finding_level ?? 0), shadowLevel = Math.max(levelFor(live, tier), level);
   const index = riskIndex(counted), redline = counted.some((s) => s.redline && s.strength !== 'weak');
   const sla = level >= 3 ? st.risk_review_sla_hours_l3 : redline ? st.risk_review_sla_hours_redline : st.risk_review_sla_hours_l2;
   const due = level >= 2 ? (prev && prev.level >= 2 && prev.review_due_at ? prev.review_due_at : at + businessHours(at, sla)) : null;
@@ -553,8 +553,8 @@ export function pauseReason(codes: string[]): 'unauthorised' | 'connected' | 'cl
  */
 export async function withdrawalsPaused(env: Env, st: RiskSettings, creatorId: string): Promise<boolean> {
   if (!st.risk_model_enabled) {
-    const m = await env.DB.prepare('SELECT manual_level FROM risk_cases WHERE creator_id = ?').bind(creatorId).first<{ manual_level: number | null }>();
-    return (m?.manual_level ?? 0) >= 3;
+    const m = await env.DB.prepare('SELECT manual_level, finding_level FROM risk_cases WHERE creator_id = ?').bind(creatorId).first<{ manual_level: number | null; finding_level: number | null }>();
+    return Math.max(m?.manual_level ?? 0, m?.finding_level ?? 0) >= 3;
   }
   return (await evaluateCreator(env, st, creatorId, 'payout')).level >= 3;
 }
