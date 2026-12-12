@@ -466,7 +466,7 @@ const PUBLIC_MAIL = new Set(['gmail.com', 'googlemail.com', 'outlook.com', 'hotm
 //   at the charge     Stripe Radar rated the payment risky; the buyer paid with the creator's card; card testing
 //   at a failure      card testing (many cards or failed payments from one buyer)
 
-type RiskSettings = Pick<Settings, 'risk_mode_sale_same_network' | 'risk_mode_sale_same_domain' | 'risk_mode_sale_one_buyer' | 'risk_mode_sale_same_card' | 'risk_buyer_cards_per_day' | 'risk_buyer_failed_payments_per_day' | 'risk_one_buyer_percent' | 'risk_one_buyer_min_sales' | 'risk_dispute_rate_percent' | 'risk_dispute_min_count'>;
+type RiskSettings = Pick<Settings, 'risk_mode_sale_same_network' | 'risk_mode_sale_same_domain' | 'risk_mode_sale_one_buyer' | 'risk_mode_sale_same_card' | 'risk_buyer_cards_per_day' | 'risk_buyer_failed_payments_per_day' | 'risk_one_buyer_percent' | 'risk_one_buyer_min_sales'>;
 const DAY_MS = 86400000;
 /** How far back a creator's sign-in network still links them to a buyer on the same network. */
 const LINK_NETWORK_DAYS = 90;
@@ -503,20 +503,10 @@ export async function riskCheck(env: Env, s: RiskSettings, item: Item, purchaseI
   if (p.buyer_ip_hash && await env.DB.prepare('SELECT 1 FROM sessions WHERE user_id = ? AND ip_hash = ? AND created_at > ? UNION ALL SELECT 1 FROM account_signins WHERE user_id = ? AND ip_hash = ? AND at > ? LIMIT 1').bind(p.owner_id, p.buyer_ip_hash, t - LINK_NETWORK_DAYS * DAY_MS, p.owner_id, p.buyer_ip_hash, t - LINK_NETWORK_DAYS * DAY_MS).first()) facts.push(['same_network', 'buyer and creator share a network or device', s.risk_mode_sale_same_network]);
   for (const [flag] of facts) await flagSale(env, item, p.id, flag);
   await enqueueRisk(env, p.owner_id, 'sale');
-  let reason: string | null = facts.find(([, , mode]) => mode === 'hold')?.[1] || null;
+  const reason: string | null = facts.find(([, , mode]) => mode === 'hold')?.[1] || null;
   if (reason) { await holdSale(env, item, p.id, reason); return reason; }
-  // A high dispute rate is the creator's own anomaly: their new sales wait until an admin has looked.
-  if (s.risk_dispute_rate_percent > 0) {
-    const r = await env.DB.prepare(`SELECT COUNT(*) AS sales, SUM(CASE WHEN x.efw_ref IS NOT NULL OR EXISTS (SELECT 1 FROM creator_ledger l WHERE l.ref = x.id AND l.kind = 'dispute') THEN 1 ELSE 0 END) AS bad
-        FROM (SELECT id, efw_ref FROM purchases WHERE owner_id = ?1 AND created_at > ?2 UNION ALL SELECT id, efw_ref FROM skill_purchases WHERE owner_id = ?1 AND created_at > ?2) x`)
-      .bind(p.owner_id, t - 90 * DAY_MS).first<{ sales: number; bad: number | null }>();
-    const bad = r?.bad || 0, sales = r?.sales || 0;
-    if (bad >= Math.max(1, s.risk_dispute_min_count) && sales > 0 && bad * 100 >= s.risk_dispute_rate_percent * sales) {
-      reason = `the creator's dispute rate is high: ${bad} disputes or fraud warnings in ${sales} sales over 90 days`;
-      await holdSale(env, item, p.id, reason);
-      return reason;
-    }
-  }
+  // A creator's fraud reports and disputes are the risk model's (fraud_watch, fraud_cluster in src/risk.ts): counted by
+  // different cards and payers, holding only the sales they name, never every new sale.
   return (await oneBuyerCheck(env, s, p.owner_id, buyer, t, p.id)) || (await buyerCardCheck(env, s, buyer, t, p.id));
 }
 

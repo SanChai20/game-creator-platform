@@ -34,12 +34,13 @@ import { parsePounds } from '../money';
 import { adjustEarnings, adminPayouts, balanceOf, confirmReceipt, recordChecks, releaseRiskHold, releaseSettlementHold, requestPayout, reviewProfile, runPayouts, seedFixtureCreator } from '../payouts';
 import { CollectionError, moderate as moderateList } from '../collections.js';
 import { adminList as copyrightList, decide as copyrightDecide, receiveNotice, type NoticeAction } from '../copyright';
+import { riskAction, riskCase, riskQueue } from '../risk-admin';
 
 export const admin = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 // Every admin change is on record (audit M7): who, what, the request and how it ended, in admin_log (GET /admin/log).
 // Changes need an admin account with two-factor sign-in or a passkey (setting admin_strong_auth), and the ones that move
 // money, grant access or change who can do what need a fresh proof it is the admin, as a sign-in from a new place does.
-const CONFIRM = [/^\/purchases\/[^/]+\/refund$/, /^\/cases\//, /^\/refunds\//, /^\/grant-game$/, /^\/settings$/, /^\/users\/[^/]+$/, /^\/stripe-sandbox\/clear$/, /^\/payouts\//];
+const CONFIRM = [/^\/purchases\/[^/]+\/refund$/, /^\/cases\//, /^\/refunds\//, /^\/grant-game$/, /^\/settings$/, /^\/users\/[^/]+$/, /^\/stripe-sandbox\/clear$/, /^\/payouts\//, /^\/risk\/cases\/[^/]+\/action$/];
 admin.use('*', async (c, next) => {
   const me = requireAdmin(c as any);
   if (c.req.method === 'GET' || c.req.method === 'HEAD' || c.req.method === 'OPTIONS') return next();
@@ -463,6 +464,13 @@ admin.post('/payouts/risk-holds/:item/:id/release', async (c) => {
   if (!String(b.note || '').trim()) throw new AppError(400, 'Say why the hold can be released.', 'note_required');
   if (!(await releaseRiskHold(c.env, item, c.req.param('id'), String(b.note)))) throw new AppError(409, 'This sale has no risk hold.', 'not_found');
   return c.json({ ok: true });
+});
+// The creator risk model (src/risk.ts, src/risk-admin.ts): the queue of cases, one case, and a reviewer's actions.
+admin.get('/risk/cases', async (c) => c.json(await riskQueue(c.env, { shadow: c.req.query('shadow') === '1' })));
+admin.get('/risk/cases/:id', async (c) => c.json(await riskCase(c.env, c.req.param('id'))));
+admin.post('/risk/cases/:id/action', async (c) => {
+  const me = requireAdmin(c as any);
+  return c.json(await riskAction(c.env, await getSettings(c.env), me.id, c.req.param('id'), await c.req.json<Record<string, unknown>>().catch(() => ({}))));
 });
 admin.get('/money/refunds', async (c) => {
   const pg = parsePage((k) => c.req.query(k), 20, 100);

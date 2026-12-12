@@ -5,11 +5,12 @@ import { Badge, Bars, Button, ChartBlock, CheckRow, Help, Modal, Notice, Input, 
 import { CaseStatusBadge, ChatDialog, topicLabel } from '../purchase-help-ui';
 import { Sk, Skeleton, SkBars, SkLines, SkT, SkTable, SkText } from '../ui/skeleton';
 import { siteUrl } from '../site';
+import { AdminRisk } from './AdminRisk';
 
 const MB = 1024 * 1024;
 const ADMIN_PAGE_SIZE = 15;
 
-export const adminTabs = (): [string, string][] => [['overview', t('Overview', '概览')], ['settings', t('Settings', '参数设置')], ['users', t('Users', '用户')], ['games', t('Games', '游戏')], ['money', t('Money', '资金')], ['reports', t('Reports', '举报')]];
+export const adminTabs = (): [string, string][] => [['overview', t('Overview', '概览')], ['settings', t('Settings', '参数设置')], ['users', t('Users', '用户')], ['games', t('Games', '游戏')], ['money', t('Money', '资金')], ['risk', t('Risk', '风控')], ['reports', t('Reports', '举报')]];
 const tabs = adminTabs;
 
 export function Admin({ tab }: { tab: string }) {
@@ -21,7 +22,7 @@ export function Admin({ tab }: { tab: string }) {
           <p>{t('Platform administration, moderation, payments, and system settings.', '平台运营管理、内容审核、支付与全局参数配置。')}</p>
         </div>
       </div>
-      {tab === 'overview' ? <Overview /> : tab === 'settings' ? <Settings /> : tab === 'users' ? <Users /> : tab === 'games' ? <Games /> : tab === 'money' ? <Money /> : tab === 'reports' ? <Reports /> : null}
+      {tab === 'overview' ? <Overview /> : tab === 'settings' ? <Settings /> : tab === 'users' ? <Users /> : tab === 'games' ? <Games /> : tab === 'money' ? <Money /> : tab === 'risk' ? <AdminRisk /> : tab === 'reports' ? <Reports /> : null}
     </div>
   );
 }
@@ -81,6 +82,7 @@ export function AdminSkeleton({ tab }: { tab: string }) {
         : tab === 'users' ? <div className="ap-flow"><SearchSk placeholder={USERS_SEARCH()} /><UsersTableSkeleton /></div>
         : tab === 'games' ? <div className="ap-flow"><DailyChallengesSkeleton /><SearchSk placeholder={GAMES_SEARCH()} /><GamesTableSkeleton /></div>
         : tab === 'money' ? <div className="ap-flow"><TableSk h={HEADS.refunds} /><TableSk h={HEADS.sales} /></div>
+        : tab === 'risk' ? <TableSk h={HEADS.flags} rows={4} />
         : tab === 'reports' ? <div className="ap-flow"><ReportListSkeleton /><PlayerReportsSkeleton /></div>
         : null}
     </div>
@@ -856,7 +858,7 @@ function MoneyPayouts({ stamp }: { stamp: number }) {
             )}
             {holds.length > 0 && (
               <div className="hc-col" style={{ gap: 8 }}>
-                <Notice tone="warn">{t('These sales are on hold: they did not settle in GBP, or a risk check found an abnormal pattern (buyer and creator linked, card testing, one buyer behind most sales, a high dispute rate, a risky Stripe Radar rating, an early fraud warning). The reason is shown on each sale. Their earnings stay on hold until you release them.', '这些销售处于暂扣中：未以英镑结算，或风险检查发现异常（买家与创作者关联、盗卡测试、大部分销售来自同一买家、争议率过高、Stripe Radar 评为高风险、早期欺诈预警）。每笔销售都标明了原因。在你解除前，相关收益保持暂扣。')}</Notice>
+                <Notice tone="warn">{t('These sales are on hold: they did not settle in GBP, or a risk check found an abnormal pattern on that sale (card testing, a highest Stripe Radar rating, an early fraud warning, a strong risk model signal, or two weak facts together). The reason is shown on each sale. Their earnings stay on hold until you release them; the Risk tab shows the full case.', '这些销售处于暂扣中：未以英镑结算，或风险检查在这笔销售上发现异常（盗卡测试、Stripe Radar 评为最高风险、早期欺诈预警、风控模型的强信号，或同时出现两个弱迹象）。每笔销售都标明了原因。在你解除前，相关收益保持暂扣；完整案件见“风控”标签页。')}</Notice>
                 <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder={t('What you checked', '核对情况')} />
                 <Table>
                   <thead><tr><th>{t('Sale', '销售')}</th><th>{t('Issue', '问题')}</th><th>{t('When', '时间')}</th><th /></tr></thead>
