@@ -335,6 +335,8 @@ export const recipientCleared = (p: Pick<PayoutProfile, 'verification_status'>) 
 
 /** The reason the recipient cannot be paid yet: one the creator fixes, or one an operator reviews. */
 function recipientBlock(p: PayoutProfile): string | null {
+  // a Wise check result that still needs acceptance is never paid, whatever the platform's own review says (R09/E11)
+  if ((p as PayoutProfile & { recipient_accept_required?: number }).recipient_accept_required) return 'recipient_review';
   if (recipientCleared(p)) return null;
   return p.verification_status === 'blocked' || p.verification_status === 'retry' ? 'recipient_invalid' : 'recipient_review';
 }
@@ -1122,6 +1124,13 @@ export async function recordChecks(env: Env, adminId: string, userId: string, b:
     if (p.verification_status !== 'fallback') throw new AppError(409, 'This payout account does not use the fallback check.', 'payout_state');
     if (!sameName(p.recipient_holder, p.legal_name)) throw new AppError(409, 'The account holder name does not match the legal payee name.', 'payout_name_mismatch');
     if (tier2 !== 'approved') throw new AppError(409, 'The fallback check needs the document and selfie check to pass first.', 'identity_check');
+    // a check result that needs acceptance is accepted at Wise first, as for an approved review (audit R09/E11): the
+    // platform's own fallback review never stands in for Wise's acceptance
+    const q = p as PayoutProfile & { recipient_accept_required?: number; recipient_accept_quote?: string | null };
+    if (q.recipient_accept_required && p.wise_recipient_id) {
+      await (api || wise(env)).acceptConfirmation(p.wise_recipient_id, q.recipient_accept_quote);
+      put('recipient_accept_required', 0);
+    }
     put('fallback_doc_reviewed_at', t); put('fallback_doc_reviewed_by', adminId); put('verification_status', 'fallback_passed');
   }
   if (b.tax && typeof b.tax === 'object') {
