@@ -65,6 +65,9 @@ const Gifts = lazyNamed(() => import('./pages/Gifts'), 'Gifts');
 const Download = lazyNamed(() => import('./pages/Download'), 'Download');
 const Creator = lazyNamed(() => import('./pages/Creator'), 'Creator');
 const CreatorAssistant = lazy(() => import('./assistant-ui'));
+const InboxDock = lazyNamed(() => import('./buyer-inbox'), 'InboxDock');
+const InboxNavCount = lazyNamed(() => import('./buyer-inbox'), 'InboxNavCount');
+const BuyerMessagesPage = lazyNamed(() => import('./buyer-inbox'), 'BuyerMessagesPage');
 const Profile = lazyNamed(() => import('./pages/Profile'), 'Profile');
 const PlaytestPage = lazyNamed(() => import('./playtest-ui'), 'PlaytestPage');
 const RedeemPage = lazyNamed(() => import('./coupon-ui'), 'RedeemPage');
@@ -408,6 +411,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
     const list: ({ to: string; label: ReactNode } | ReactNode)[] = licensed ? [{ to: '/console', label: t('Console', '控制台') }] : [];
     if (path === '/console') list.push(t('Overview', '概览'));
     else if (path === '/console/earnings') list.push(t('Sales', '销售'));
+    else if (path === '/console/messages') list.push(t('Buyer messages', '买家留言'));
     else if (activeProjectId) {
       list.push(activeProject?.title || t('Project', '项目'));
       if (path.endsWith('/selling')) list.push(t('Sales and pricing', '销售与定价'));
@@ -444,6 +448,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
       { id: 'c-con', label: t('Console', '控制台'), meta: t('Page', '页面'), to: '/console', icon: 'home', group: t('Work', '工作') },
       { id: 'c-wb', label: t('Workbench', '工作台'), meta: t('Tool', '工具'), to: '/console/workbench', icon: 'wand', group: t('Work', '工作') },
       { id: 'c-earn', label: t('Sales', '销售'), meta: t('Page', '页面'), to: '/console/earnings', icon: 'coin', group: t('Work', '工作') },
+      { id: 'c-msgs', label: t('Buyer messages', '买家留言'), meta: t('Page', '页面'), to: '/console/messages', icon: 'inbox', group: t('Work', '工作') },
       { id: 'c-team', label: t('Team projects', '团队项目'), meta: t('Page', '页面'), to: '/team', icon: 'users', group: t('Work', '工作') },
       { id: 'c-store', label: t('Creator Store', '技能商店'), meta: t('Page', '页面'), to: '/creator-store', icon: 'spark', group: t('Resources', '资源') },
     ] : [];
@@ -526,6 +531,9 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
                 </Link>
                 <Link to="/console/earnings" aria-current={path === '/console/earnings' ? 'page' : undefined}>
                   <Icon kind="coin" /><span>{t('Sales', '销售')}</span>
+                </Link>
+                <Link to="/console/messages" aria-current={path === '/console/messages' ? 'page' : undefined}>
+                  <Icon kind="inbox" /><span>{t('Buyer messages', '买家留言')}</span><Suspense fallback={null}><InboxNavCount /></Suspense>
                 </Link>
                 <Link to="/team" aria-current={path === '/team' || path.startsWith('/team/') ? 'page' : undefined}>
                   <Icon kind="users" /><span>{t('Team projects', '团队项目')}</span>
@@ -652,6 +660,10 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
       {/* the creator assistant: only with a valid license, and not over the workbench's own chat */}
       {site === 'creator' && licensed && assistantOn && !path.startsWith('/workbench') && (
         <Suspense fallback={null}><CreatorAssistant /></Suspense>
+      )}
+      {/* buyer messages: beside the assistant's button, on every creator page but the inbox page itself */}
+      {site === 'creator' && licensed && !path.startsWith('/workbench') && path !== '/console/messages' && (
+        <Suspense fallback={null}><InboxDock beside={assistantOn} /></Suspense>
       )}
 
       <CommandPalette
@@ -812,6 +824,7 @@ function CreatorRoutes({ user }: { user: Me | null }) {
   if ((m = path.match(/^\/team\/([^/]+)$/))) return <TeamProject key={m[1]} id={dec(m[1])} />;
   if (path === '/console') return <Console />;
   if (path === '/console/earnings') return <Earnings />;
+  if (path === '/console/messages') return <BuyerMessagesPage />;
   if (path === '/console/workbench' || path === '/workbench') return <Workbench />;
   if ((m = path.match(/^\/console\/(?:p|projects)\/([^/]+)$/))) return <Project key={m[1]} id={m[1]} />;
   // one key for a project's tabs: switching tabs keeps its header and data instead of loading the page again

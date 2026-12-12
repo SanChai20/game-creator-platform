@@ -28,7 +28,7 @@ import { authorizePayout, bindRecipient, cancelPayout, confirmReceipt, payoutReq
 import { verifyWiseSignature } from '../wise';
 import { CURRENCY, FEE_POLICY, MIN_CHARGE_PENCE, commissionBps, gbp, parsePounds, split } from '../money';
 import { autoRefundSmall, gameRefundState, purchaseHistory, requestRefund, stripePay, syncRefund, syncStripeRefunds } from '../refunds';
-import { buyerCase, buyerResolve, buyerWrite, caseById, casesOfPurchases, caseView, creatorCases, creatorRefund, creatorWrite, escalate } from '../purchase-help';
+import { buyerCase, buyerResolve, buyerWrite, caseById, casesOfPurchases, caseView, CASE_FILTERS, creatorCases, creatorRefund, type CaseFilter, creatorWrite, escalate } from '../purchase-help';
 import { liveSkill, setSkillPrice, skillCopied, skillCoverage, skillLangCodes, skillSalesOf, storeItem, storeList } from '../skills';
 import { enqueue } from '../pipeline';
 import { matureOf } from '../../web/src/gamemeta';
@@ -2142,8 +2142,10 @@ api.get('/console/purchase-help', async (c) => {
   const u = requireUser(c);
   c.header('cache-control', 'private, no-store');
   const pg = parsePage((k) => c.req.query(k), 10, 50);
-  const [r, s] = await Promise.all([creatorCases(c.env, u.id, { limit: pg.limit, offset: pg.offset }), getSettings(c.env)]);
-  return c.json({ cases: r.cases, waiting: r.waiting, escalate_hours: s.purchase_help_escalate_hours, ...pageMeta(r.total, pg.page, pg.per_page) });
+  const f = c.req.query('filter') as CaseFilter | undefined;
+  const filter = f && CASE_FILTERS.includes(f) ? f : null;
+  const [r, s] = await Promise.all([creatorCases(c.env, u.id, { limit: pg.limit, offset: pg.offset, filter }), getSettings(c.env)]);
+  return c.json({ cases: r.cases, waiting: r.waiting, counts: r.counts, all: r.all, escalate_hours: s.purchase_help_escalate_hours, ...pageMeta(r.total, pg.page, pg.per_page) });
 });
 api.get('/console/purchase-help/:id', async (c) => {
   const u = requireUser(c);

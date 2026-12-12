@@ -58,7 +58,7 @@ test('the buyer writes to the creator; only the buyer of the purchase can, and t
   assert.equal(m.length, 1);
   assert.match(m[0].text, /It does not start on my iPad/);
   assert.doesNotMatch(m[0].text, /b@x\.test/, 'the creator never sees the buyer\'s email address');
-  assert.match(m[0].text, /console\/earnings\?case=pcs_/);
+  assert.match(m[0].text, /console\/messages\?case=pcs_/);
   // a second message joins the same case
   const c2 = await H.buyerWrite(env, 'u_buyer', p.id, { body: 'Also on my phone.' });
   assert.equal(c2.id, c.id);
@@ -134,4 +134,14 @@ test('build skills: the buyer can write about them, but they are not refunded fr
   await assert.rejects(H.adminAct(env, S, 'u_admin', c.id, 'refund', '', stubPay()), (e) => e.code === 'skill_non_refundable');
   const mine = await H.creatorCases(env, 'u_maker', { limit: 10, offset: 0 });
   assert.equal(mine.total, 1); assert.equal(mine.waiting, 1);
+  assert.deepEqual(mine.counts, { pending: 1, handled: 0, closed: 0 });
+  // the inbox views: waiting for the creator, answered, closed
+  assert.equal((await H.creatorCases(env, 'u_maker', { limit: 10, offset: 0, filter: 'pending' })).cases.length, 1);
+  await H.creatorWrite(env, 'u_maker', c.id, { body: 'Re-download it from your library.' });
+  const handled = await H.creatorCases(env, 'u_maker', { limit: 10, offset: 0, filter: 'handled' });
+  assert.equal(handled.cases.length, 1); assert.equal(handled.total, 1); assert.deepEqual(handled.counts, { pending: 0, handled: 1, closed: 0 });
+  assert.equal((await H.creatorCases(env, 'u_maker', { limit: 10, offset: 0, filter: 'pending' })).cases.length, 0);
+  await H.buyerResolve(env, 'u_buyer', c.id);
+  const closed = await H.creatorCases(env, 'u_maker', { limit: 10, offset: 0, filter: 'closed' });
+  assert.equal(closed.cases.length, 1); assert.deepEqual(closed.counts, { pending: 0, handled: 0, closed: 1 });
 });

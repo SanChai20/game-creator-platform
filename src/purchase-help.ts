@@ -235,14 +235,31 @@ export async function adminAct(env: Env, s: RefundSettings, adminId: string, cas
 const LIST_COLS = `c.id, c.purchase_id, c.item, c.topic, c.status, c.resolution, c.last_from, c.escalated_at, c.created_at, c.updated_at, p.title, p.slug,
   (SELECT body FROM purchase_case_messages m WHERE m.case_id = c.id AND m.kind = 'message' ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_body`;
 
-/** A creator's cases: open ones first (the ones waiting for their answer at the top). */
-export async function creatorCases(env: Env, creatorId: string, opts: { limit: number; offset: number }) {
+/** The creator's inbox views: waiting for their answer, answered (still open or with the platform), and closed. */
+export type CaseFilter = 'pending' | 'handled' | 'closed';
+export const CASE_FILTERS: CaseFilter[] = ['pending', 'handled', 'closed'];
+const FILTER_SQL: Record<CaseFilter, string> = {
+  pending: "c.status != 'resolved' AND c.last_from = 'buyer'",
+  handled: "c.status != 'resolved' AND c.last_from != 'buyer'",
+  closed: "c.status = 'resolved'",
+};
+
+/** A creator's cases: open ones first (the ones waiting for their answer at the top), or one inbox view of them. The
+ *  counts of each view come back with every page, for the inbox's tabs and badge. */
+export async function creatorCases(env: Env, creatorId: string, opts: { limit: number; offset: number; filter?: CaseFilter | null }) {
+  const where = opts.filter && FILTER_SQL[opts.filter] ? ` AND ${FILTER_SQL[opts.filter]}` : '';
   const [rows, tot] = await Promise.all([
     env.DB.prepare(`SELECT ${LIST_COLS}, b.name AS buyer_name FROM purchase_cases c JOIN projects p ON p.id = c.project_id LEFT JOIN users b ON b.id = c.buyer_id
-      WHERE c.owner_id = ?1 ORDER BY (c.status != 'resolved') DESC, (c.status != 'resolved' AND c.last_from = 'buyer') DESC, c.updated_at DESC LIMIT ?2 OFFSET ?3`).bind(creatorId, opts.limit, opts.offset).all<Record<string, unknown>>(),
-    env.DB.prepare("SELECT COUNT(*) AS n, SUM(CASE WHEN status != 'resolved' AND last_from = 'buyer' THEN 1 ELSE 0 END) AS waiting FROM purchase_cases WHERE owner_id = ?").bind(creatorId).first<{ n: number; waiting: number | null }>(),
+      WHERE c.owner_id = ?1${where} ORDER BY (c.status != 'resolved') DESC, (c.status != 'resolved' AND c.last_from = 'buyer') DESC, c.updated_at DESC LIMIT ?2 OFFSET ?3`).bind(creatorId, opts.limit, opts.offset).all<Record<string, unknown>>(),
+    env.DB.prepare(`SELECT COUNT(*) AS n,
+        SUM(CASE WHEN ${FILTER_SQL.pending} THEN 1 ELSE 0 END) AS pending,
+        SUM(CASE WHEN ${FILTER_SQL.handled} THEN 1 ELSE 0 END) AS handled,
+        SUM(CASE WHEN ${FILTER_SQL.closed} THEN 1 ELSE 0 END) AS closed
+      FROM purchase_cases c WHERE c.owner_id = ?`).bind(creatorId).first<{ n: number; pending: number | null; handled: number | null; closed: number | null }>(),
   ]);
-  return { cases: rows.results, total: tot?.n || 0, waiting: tot?.waiting || 0 };
+  const counts = { pending: tot?.pending || 0, handled: tot?.handled || 0, closed: tot?.closed || 0 };
+  const total = opts.filter && FILTER_SQL[opts.filter] ? counts[opts.filter] : tot?.n || 0;
+  return { cases: rows.results, total, all: tot?.n || 0, waiting: counts.pending, counts };
 }
 
 /** Every case for the admin console: the ones the platform was asked to step in first. */
@@ -289,7 +306,7 @@ async function notify(env: Env, c: CaseRow, from: CaseAuthor, what: 'opened' | '
         LEFT JOIN users b ON b.id = c.buyer_id LEFT JOIN users o ON o.id = c.owner_id WHERE c.id = ?`).bind(c.id).first<{ title: string; be: string; bn: string; bs: string; oe: string; on_: string; os: string }>();
     if (!r) return;
     const toBuyer = { href: `${play}/purchases?case=${encodeURIComponent(c.purchase_id)}`, label: 'Open the conversation' };
-    const toCreator = { href: `${creatorSite}/console/earnings?case=${encodeURIComponent(c.id)}`, label: 'Answer on your Sales page' };
+    const toCreator = { href: `${creatorSite}/console/messages?case=${encodeURIComponent(c.id)}`, label: 'Open your buyer messages' };
     const buyer = r.bs === 'active' && r.be ? (lines: string[], q = '') => mailTo(env, r.be, r.bn || '', `about your purchase of ${r.title}`, lines, q, toBuyer) : null;
     const creator = r.os === 'active' && r.oe ? (subject: string, lines: string[], q = '') => mailTo(env, r.oe, r.on_ || '', subject, lines, q, toCreator) : null;
     const jobs: Promise<unknown>[] = [];
