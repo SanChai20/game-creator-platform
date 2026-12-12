@@ -383,7 +383,7 @@ export function Game({ slug }: { slug: string }) {
       <section className="pl-gh" style={ks}>
         <div className={`shot${url || busy === 'play' ? ' is-playing' : ''}`}>
           <Stage
-            social={!!user} ctl={stage} poster={shown(g).cover || g.screenshot} blur={adult && !adultOk}
+            social={!!user} ctl={stage} poster={shown(g).cover || g.screenshot} posterMotion={shown(g).cover ? g.cover_video : null} blur={adult && !adultOk}
             seed={g.slug} url={url} starting={busy === 'play'} onTrialOver={endTrial} onSessionEnded={onSessionEnded}
             onQuit={quitGame} orientation={data.compat?.requirements?.orientation} controls={data.controls}
             badge={url && trialEnd !== null ? clock(left) : undefined} bar={false} splashMark={<BrandMark />}

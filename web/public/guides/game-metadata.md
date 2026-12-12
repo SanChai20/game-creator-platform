@@ -232,6 +232,22 @@ update_project { "project": "…", "portrait": "cover-portrait.png" }
 - `portraits` sets one per platform language, only for a portrait that shows text; `null` removes one, and `portrait: null` removes the main one.
 - It is optional: without it, the tall frames show the 16:9 cover as they do now, and publishing never asks for it.
 
+### Cover video
+
+Optional: a game can also have a moving cover, a short, silent loop that plays over the still cover. The still cover shows first, while the video loads, and then the video fades in.
+
+```json
+update_project { "project": "…", "cover_video": "cover-loop.mp4" }
+```
+
+- **MP4 (H.264) or WebM video, or an animated GIF.** 16:9, 1920×1080 or 1280×720 (at least 640×360), 1 to 30 seconds, under 8 MB. Short loops of 6 to 15 seconds at 1280×720 load fastest.
+- Where it plays: the home spotlight and the game page while they are on screen, and a store card while the pointer is over it. Thumbnails, share previews and every other place keep the still cover.
+- It never plays sound. It pauses when it scrolls out of view.
+- Players who turn on reduced motion or data saving, and adults-only (18+) games, only ever show the still cover, so the still cover must work on its own. A cover image must be set before a cover video.
+- Keep the subject in the middle as on the cover, make the loop seamless, and show real play rather than a logo sting.
+- Every cover video is played in the platform's browser and reviewed from frames across it before it is kept, released game or not: no sexual content, gambling or anything else the content rules refuse. When the review cannot run, the upload is refused; try again later.
+- `cover_video: null` removes it. The console's cover panel uploads and removes it too.
+
 `update_project` answers with `cover_check`, which reports the image size and validation findings. The platform takes a verification screenshot for reports and for supported fallback art in older listings.
 
 ## Players
