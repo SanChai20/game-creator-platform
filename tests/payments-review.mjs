@@ -704,8 +704,9 @@ test('sandbox F5: a sale whose fee cannot be read goes to the settlement holds, 
     assert.equal(await P.releaseSettlementHold(env, 'game', row(env).id, 'checked in Stripe'), true);
     assert.equal(row(env).settlement_issue, null);
     assert.equal(row(env).fee_attempts, 0);
+    env.DB.sql.prepare('UPDATE purchases SET created_at = 0 WHERE id = ?').run(row(env).id); // older than the 30-day window
     good = true;
-    assert.equal(await P.fillProcessingFees(env), 1);
+    assert.equal(await P.fillProcessingFees(env), 1, 'a released sale is looked up whatever its age');
     assert.equal(row(env).processing_cents, 35);
   } finally { globalThis.fetch = real; }
 });

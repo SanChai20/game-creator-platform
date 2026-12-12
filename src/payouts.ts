@@ -1140,9 +1140,10 @@ export async function stripeProcessingCents(env: Env, paymentIntent: string): Pr
 const FEE_ATTEMPTS = 20, FEE_UNREAD = 'fee unreadable: ';
 /** Records Stripe's fee on recent GBP sales as a platform expense (a few each run, from the scheduled job). */
 export async function fillProcessingFees(env: Env, max = 50): Promise<number> {
-  // oldest first, and a sale whose fee cannot be read stops taking a slot after FEE_ATTEMPTS tries (F5)
-  const rows = (await env.DB.prepare(`SELECT * FROM (SELECT 'game' AS item, id, payment_intent, created_at FROM purchases WHERE processing_cents IS NULL AND settlement_issue IS NULL AND currency = ?1 AND provider = 'stripe' AND payment_intent IS NOT NULL AND duplicate = 0 AND created_at > ?2 AND fee_attempts < ?4
-      UNION ALL SELECT 'skill', id, payment_intent, created_at FROM skill_purchases WHERE processing_cents IS NULL AND settlement_issue IS NULL AND currency = ?1 AND provider = 'stripe' AND payment_intent IS NOT NULL AND created_at > ?2 AND fee_attempts < ?4) ORDER BY created_at LIMIT ?3`)
+  // oldest first, and a sale whose fee cannot be read stops taking a slot after FEE_ATTEMPTS tries (F5); one an admin
+  // released from that hold is tried again whatever its age
+  const rows = (await env.DB.prepare(`SELECT * FROM (SELECT 'game' AS item, id, payment_intent, created_at FROM purchases WHERE processing_cents IS NULL AND settlement_issue IS NULL AND currency = ?1 AND provider = 'stripe' AND payment_intent IS NOT NULL AND duplicate = 0 AND (created_at > ?2 OR fee_released_at IS NOT NULL) AND fee_attempts < ?4
+      UNION ALL SELECT 'skill', id, payment_intent, created_at FROM skill_purchases WHERE processing_cents IS NULL AND settlement_issue IS NULL AND currency = ?1 AND provider = 'stripe' AND payment_intent IS NOT NULL AND (created_at > ?2 OR fee_released_at IS NOT NULL) AND fee_attempts < ?4) ORDER BY created_at LIMIT ?3`)
     .bind(CURRENCY, now() - 30 * 86400000, max, FEE_ATTEMPTS).all<{ item: Item; id: string; payment_intent: string }>()).results;
   let n = 0, s: Settings | undefined;
   for (const r of rows) {
@@ -1183,7 +1184,7 @@ export async function releaseSettlementHold(env: Env, item: Item, id: string, no
   const table = item === 'skill' ? 'skill_purchases' : 'purchases';
   const [f, u] = await env.DB.batch([
     // a sale held because its fee could not be read goes back to the fee lookup with fresh tries (fillProcessingFees)
-    env.DB.prepare(`UPDATE ${table} SET settlement_issue = NULL, fee_attempts = 0 WHERE id = ? AND settlement_issue LIKE '${FEE_UNREAD}%'`).bind(id),
+    env.DB.prepare(`UPDATE ${table} SET settlement_issue = NULL, fee_attempts = 0, fee_released_at = ? WHERE id = ? AND settlement_issue LIKE '${FEE_UNREAD}%'`).bind(now(), id),
     env.DB.prepare(`UPDATE ${table} SET settlement_issue = 'resolved: ' || substr(?, 1, 200) WHERE id = ? AND settlement_issue IS NOT NULL AND settlement_issue NOT LIKE 'resolved:%'`).bind(note, id),
     env.DB.prepare(`UPDATE creator_ledger SET evidence_hold = 0 WHERE ref = ? AND evidence_hold = 1 AND NOT EXISTS (SELECT 1 FROM ${table} WHERE id = ? AND risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%')`).bind(id, id),
   ]);
