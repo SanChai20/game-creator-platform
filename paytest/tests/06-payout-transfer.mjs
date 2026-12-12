@@ -83,7 +83,15 @@ const pf = await wise('POST', `/v1/simulation/transfers/${T1}/payout-failure`, {
 await sleep(8000);
 const evPf = (await events(T1)).filter((e) => e.event_type === 'transfers#payout-failure');
 if (pf.status === 200 && !evPf.length) finding(S, `Wise's real transfers#payout-failure webhook (simulated for transfer ${T1}, reason ${pf.json?.failure_reason_code || 'ACCOUNT_CLOSED'}) is not stored: the route reads data.resource.id, the event carries data.transfer_id. The failure reason is lost`);
-else if (pf.status === 200) check(S, 'R2 the payout failure event is stored against the transfer', evPf.length >= 1, evPf);
+else if (pf.status === 200) {
+  check(S, 'R2 the payout failure event is stored against the transfer', evPf.length >= 1, evPf);
+  // F1 fix: the reason Wise gives is kept on the withdrawal and admins are alerted once
+  await waitFor(async () => { const e = (await events(T1)).filter((x) => x.event_type === 'transfers#payout-failure'); if (e.length && e.every((x) => x.processed_at)) return true; await run(); return false; }, 60000, 4000);
+  const pfp = await payout(id1), stored = (await sql("SELECT failure_code, failure_description FROM wise_events WHERE transfer_id = ? AND event_type = 'transfers#payout-failure'", [String(T1)]))[0];
+  check(S, 'R2b (F1) Wise\'s own payout-failure webhook is processed: its reason is kept on the withdrawal (wise_failure) and admins are alerted once (alerted_reason payout_failure:<code>)',
+    !!stored?.failure_code && (pfp.wise_failure || '').startsWith(stored.failure_code) && pfp.alerted_reason === `payout_failure:${stored.failure_code}`,
+    { event: stored, wise_failure: pfp.wise_failure, alerted_reason: pfp.alerted_reason, status: pfp.status });
+}
 else note(S, `payout-failure simulation answered ${pf.status}: ${JSON.stringify(pf.json || pf.text).slice(0, 200)}`);
 await sim(T1, 'funds_refunded');
 x = await reach(id1, (p) => p.status === 'returned', 30000); p1 = x.p;
@@ -111,6 +119,10 @@ x = await reach(id2, (p) => p.status === 'returned', 30000); p2 = x.p;
 const tr2 = (await wise('GET', '/v1/transfers/' + p2.wise_transfer_id)).json, l2 = await ledger(id2), ev2 = await events(p2.wise_transfer_id);
 // the sandbox refunds a cancelled, funded transfer at once (cancelled, then funds_refunded, with its refund event)
 check(S, 'X1 a funded transfer cancelled at Wise: nothing is given back for the cancellation itself; once Wise reports the refund the amount is returned once, books balanced', can.status === 200 && ev2.some((e) => e.state === 'cancelled') && tr2?.status === 'funds_refunded' && p2.status === 'returned' && p2.returned_pence === 10000 && l2.length === 2 && sum(l2) === 0 && balanced(await journal(id2)), { by: x.by, cancel: can.status, wise: tr2?.status, status: p2.status, returned_pence: p2.returned_pence, ledger: lf(l2), events: ev2.map((e) => e.state || e.event_type) });
+// F7 fix: a transfer cancelled before it was sent is not described as returned by the bank, and keeps no hold
+check(S, 'X1b (F7) the cancelled-before-sent return reads "Cancelled before it was sent, and refunded" and keeps no hold reason or next check',
+  p2.status === 'returned' && !p2.sent_at && p2.note === 'Cancelled before it was sent, and refunded' && p2.hold_reason == null && p2.next_check_at == null,
+  { status: p2.status, sent_at: p2.sent_at, note: p2.note, hold_reason: p2.hold_reason, next_check_at: p2.next_check_at });
 await run(); await run();
 check(S, 'X2 later runs change nothing more', (await ledger(id2)).length === 2 && (await payout(id2)).status === 'returned');
 const left = await sql('SELECT COUNT(*) AS n FROM wise_events WHERE processed_at IS NULL AND transfer_id IN (?, ?)', [String(T1), String(p2.wise_transfer_id)]);
