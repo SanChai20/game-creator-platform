@@ -735,6 +735,9 @@ test('a refund booked after a sale\'s earnings were held waits with them', async
   await P.holdForSettlement(env, 'game', row(env).id, 'test hold');
   env.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, currency, ref, note, available_at, created_at, event_key) VALUES ('u_maker', 'refund', -(SELECT SUM(amount_cents) FROM creator_ledger WHERE ref = ?1), 'gbp', ?1, 'refund', 0, 0, 'test:refund')").run(row(env).id);
   assert.equal((await P.balanceOf(env, 'u_maker')).available, 1000);
+  env.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, currency, ref, note, available_at, created_at, event_key) VALUES ('u_maker', 'dispute_won', -(SELECT amount_cents FROM creator_ledger WHERE event_key = 'test:refund'), 'gbp', ?1, 'won', 0, 0, 'test:won')").run(row(env).id);
+  assert.equal((await P.balanceOf(env, 'u_maker')).available, 1000, 'a restoration waits with the held sale too');
+  env.DB.sql.prepare("DELETE FROM creator_ledger WHERE event_key = 'test:won'").run();
   await P.releaseSettlementHold(env, 'game', row(env).id, 'checked');
   assert.equal((await P.balanceOf(env, 'u_maker')).available, 1000, 'released: the sale and its refund cancel out');
 });
