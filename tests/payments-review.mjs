@@ -625,3 +625,20 @@ test('F4: an outage during processing is not counted towards giving an event up'
   finally { globalThis.fetch = real; }
   assert.equal(env.DB.sql.prepare("SELECT failed_at FROM stripe_events WHERE id = 'evt_y'").get().failed_at, null);
 });
+
+test('F5: an event whose processing keeps meeting a Stripe error does not hold up the events behind it', async () => {
+  const { retryInbox } = await import('../src/stripe-inbox.ts');
+  const env = await sale();
+  Object.assign(env, { STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://stripe.test' });
+  env.DB.sql.exec("INSERT INTO stripe_events (id, type, received_at) VALUES ('evt_stuck', 'charge.refunded', 0), ('evt_next', 'charge.refunded', 1)");
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url) => new Response(JSON.stringify({ id: String(url).split('/').pop(), type: 'charge.refunded', data: { object: {} } }), { status: 200 });
+  const done = [];
+  try {
+    await retryInbox(env, async (env, ev) => {
+      if (ev.id === 'evt_stuck') throw Object.assign(new Error('Payment service: HTTP 500'), { code: 'stripe_unknown' });
+      done.push(ev.id); await env.DB.prepare('UPDATE stripe_events SET processed_at = 1 WHERE id = ?').bind(ev.id).run();
+    });
+  } finally { globalThis.fetch = real; }
+  assert.deepEqual(done, ['evt_next']);
+});
