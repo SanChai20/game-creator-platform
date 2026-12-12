@@ -641,3 +641,18 @@ test('safety track: after an admin unlock, the earlier "no" no longer cancels wi
   await Sf.unlockPayouts(env, 'u_maker');
   assert.equal(await Sf.safetyGate(env, 'u_maker'), null);
 });
+
+test('D6: the payout account hash (Wise loose hash) is stored and links two creators paid to one bank account', async () => {
+  const env = world(), wise = mockWise(true);
+  env.DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, creator, created_at) VALUES ('u_two', 't@x.test', 'Two', '', 'user', 'active', 1, 0)");
+  await fixture(env); await fixture(env, 'GBP', 'u_two');
+  env.DB.sql.exec("UPDATE payout_profiles SET legal_name = 'Someone Else' WHERE user_id = 'u_two'");
+  await P.bindRecipient(env, S, 'u_maker', GB, wise);
+  await P.bindRecipient(env, S, 'u_two', { type: 'sort_code', details: { sortCode: '040004', accountNumber: '87654321' } }, wise);
+  const h = env.DB.sql.prepare('SELECT user_id, recipient_hash FROM payout_recipients ORDER BY user_id').all();
+  assert.ok(h[0].recipient_hash);
+  assert.equal(h[0].recipient_hash, h[1].recipient_hash, 'same account, another holder name: same hash');
+  const R2 = await import('../src/risk.ts');
+  const f = await R2.loadFacts(env, 'u_two');
+  assert.deepEqual(f.sharedRecipient, ['u_maker']);
+});
