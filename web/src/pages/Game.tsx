@@ -54,6 +54,10 @@ function useWidePlay(): [boolean, (on: boolean) => void, boolean] {
   const set = useCallback((x: boolean) => { setOn(x); try { localStorage.setItem(WIDE_KEY, x ? '1' : '0'); } catch { /* private mode */ } }, []);
   return [on, set, roomy];
 }
+/** Record: a ring with a dot. */
+const RecIcon = () => (
+  <svg className="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><circle cx="12" cy="12" r="8" /><circle cx="12" cy="12" r="3.6" fill="currentColor" stroke="none" /></svg>
+);
 /** A window with its right-hand panel: filled when the panel shows, empty when it is folded away. */
 const PanelIcon = ({ open }: { open: boolean }) => (
   <svg className="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -199,6 +203,7 @@ export function Game({ slug }: { slug: string }) {
   const [take, setTake] = useState<ClipTake | null>(null);
   useInstallHold(!!url || busy === 'play');
   const [widePref, setWidePref, roomy] = useWidePlay();
+  const [recording, setRecording] = useState(false);
   const wide = widePref && roomy && !!url;
   const setWide = (x: boolean) => { setWidePref(x); requestAnimationFrame(() => document.querySelector('.pl-gh')?.scrollIntoView({ block: 'start', behavior: 'smooth' })); };
 
@@ -414,7 +419,7 @@ export function Game({ slug }: { slug: string }) {
             seed={g.slug} url={url} starting={busy === 'play'} onTrialOver={endTrial} onSessionEnded={onSessionEnded}
             onQuit={quitGame} orientation={data.compat?.requirements?.orientation} controls={data.controls}
             badge={url && trialEnd !== null ? clock(left) : undefined} bar={false} splashMark={<BrandMark />} wide={wide}
-            onClip={data.clips_open && user && !playingAs?.guest ? (c) => { stage.current?.exit(); setTake(c); } : undefined}
+            onClip={data.clips_open && user && !playingAs?.guest ? (c) => { stage.current?.exit(); setTake(c); } : undefined} onRecording={setRecording}
           >
             <div className="hc-col" style={{ justifyItems: 'center', textAlign: 'center', maxWidth: 380 }}>
               {adultGate ? (
@@ -449,7 +454,7 @@ export function Game({ slug }: { slug: string }) {
           </Stage>
         </div>
 
-        {/* Wide play: the card folded away; round buttons left in its place bring it back or go fullscreen. */}
+        {/* Wide play: the card folded away; round buttons left in its place bring it back, go fullscreen or record a clip. */}
         {wide && (
           <div className="buy-rail">
             <Button iconOnly onClick={() => setWide(false)} aria-label={t('Show game details', '显示游戏详情')} title={t('Show game details', '显示游戏详情')} aria-expanded={false}>
@@ -458,6 +463,15 @@ export function Game({ slug }: { slug: string }) {
             <Button iconOnly onClick={() => stage.current?.enter()} aria-label={t('Fullscreen', '全屏')} title={t('Fullscreen', '全屏')}>
               <Icon kind="expand" />
             </Button>
+            {data.clips_open && user && !playingAs?.guest && (recording ? (
+              <Button variant="danger" iconOnly onClick={() => stage.current?.clipStop()} aria-label={t('Stop recording', '停止录制')} title={t('Stop recording', '停止录制')}>
+                <Icon kind="stop" />
+              </Button>
+            ) : (
+              <Button iconOnly onClick={() => stage.current?.clipStart()} aria-label={t('Record a clip', '录制片段')} title={t('Record up to 30 seconds to share', '录制最长 30 秒的片段用于分享')}>
+                <RecIcon />
+              </Button>
+            ))}
           </div>
         )}
 

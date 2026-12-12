@@ -48,6 +48,9 @@ export interface StageCtl {
   capture(picture?: boolean): Promise<GameCapture>;
   /** Whether the stage fills the screen right now. */
   isActive(): boolean;
+  /** Start or stop a clip (only where the stage was given onClip), as the game menu's Record a clip does. */
+  clipStart(): void;
+  clipStop(): void;
 }
 /** What the SDK answers a capture with: the picture (a JPEG data URL, '' on error) and what it knew about the game. */
 export interface GameCapture {
@@ -264,7 +267,7 @@ export interface StageViewport {
 /** A recording of the game the player made (Record clip): the video and how long it is. */
 export interface ClipTake { blob: Blob; type: string; ms: number }
 
-export function Stage({ poster, posterMotion, seed, url, children, onTrialOver, onSessionEnded, onQuit, orientation = 'any', badge, ctl, blur, tools, controls, starting = false, onCaptureHook, social = false, viewport = null, onClip, bar = true, onActive, splashMark, wide = false }: {
+export function Stage({ poster, posterMotion, seed, url, children, onTrialOver, onSessionEnded, onQuit, orientation = 'any', badge, ctl, blur, tools, controls, starting = false, onCaptureHook, social = false, viewport = null, onClip, bar = true, onActive, splashMark, wide = false, onRecording }: {
   /** Players can record a clip of the game (at most 30 seconds); the recording is handed over here. */
   onClip?: (c: ClipTake) => void;
   /** Friends on the platform: the game's GCP.friends / GCP.presence messages reach the friends panel (the game page sets it). */
@@ -279,6 +282,8 @@ export function Stage({ poster, posterMotion, seed, url, children, onTrialOver, 
   /** Wide play on the game page: the stage takes the whole column, as tall as the screen allows, and the game's frame
    *  takes the stage's size (as in fullscreen) instead of the play window scaled to fit. Not fullscreen: the page stays. */
   wide?: boolean;
+  /** A clip started or stopped recording (the page can show its own record button's state). */
+  onRecording?: (on: boolean) => void;
   /** The stage started or stopped filling the screen (real fullscreen or the immersive viewport). */
   onActive?: (on: boolean) => void;
   /** Extra buttons in the bar under the game (the console's preview puts its feedback capture there). */
@@ -409,7 +414,7 @@ export function Stage({ poster, posterMotion, seed, url, children, onTrialOver, 
     addEventListener('message', done);
     win.postMessage({ gcp: 'capture', id, picture }, new URL(src, location.href).origin);
   }), []);
-  useImperativeHandle(ctl, () => ({ enter, exit, toggle, quit, enterOnPhone: () => { if (isHandheld()) enter(); }, capture, isActive: () => activeRef.current }), [enter, exit, toggle, quit, capture]);
+  useImperativeHandle(ctl, () => ({ enter, exit, toggle, quit, enterOnPhone: () => { if (isHandheld()) enter(); }, capture, isActive: () => activeRef.current, clipStart: () => { if (onClipRef.current) clipFns.current.clipStart(); }, clipStop: () => clipFns.current.clipStop() }), [enter, exit, toggle, quit, capture]);
   // Alt+Enter toggles fullscreen, the shortcut PC games use. Pressed in the game, the SDK passes it on (the key press
   // counts as the player's gesture for this page too).
   useEffect(() => {
@@ -512,6 +517,8 @@ export function Stage({ poster, posterMotion, seed, url, children, onTrialOver, 
   const toGame = (m: Record<string, unknown>) => { const win = frame.current?.contentWindow, src = urlRef.current; if (win && src) win.postMessage(m, new URL(src, location.href).origin); };
   const clipStart = () => { if (recRef.current) return; const id = Math.random().toString(36).slice(2, 12); setRec({ id, at: Date.now(), on: false }); setMenu(false); toGame({ gcp: 'clip_start', id, max: 30000 }); frame.current?.focus(); };
   const clipStop = () => { const r = recRef.current; if (r) toGame({ gcp: 'clip_stop', id: r.id }); };
+  const clipFns = useRef({ clipStart, clipStop }); clipFns.current = { clipStart, clipStop };
+  useEffect(() => { onRecording?.(!!rec); }, [!!rec]); // eslint-disable-line react-hooks/exhaustive-deps
   // a new game page starts with no join listener; the friends panel talks to this frame while it runs
   useEffect(() => { if (!social) return; attachFrame(url ? frame.current?.contentWindow || null : null, url); return () => attachFrame(null); }, [url, social]);
   const postLang = useCallback(() => { frame.current?.contentWindow?.postMessage({ gcp: 'lang', lang: getLang() }, '*'); }, []);
