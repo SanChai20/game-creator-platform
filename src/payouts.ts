@@ -622,7 +622,13 @@ async function runQueue(env: Env, s: RunSettings, api: WiseApi, max: number, lea
   }
   // New funding goes oldest request first. Requests that cannot go yet (a check, a changed account, a new quote) are
   // skipped; when the oldest fundable one does not fit in the spendable cash, it and every later one wait.
-  const queue = (await env.DB.prepare(`SELECT * FROM payouts WHERE status IN ('authorized', 'held') AND wise_transfer_id IS NULL ORDER BY requested_at, id LIMIT ?`).bind(max).all<PayoutRow>()).results;
+  // Withdrawals that can be funded (authorised, or held only for cash) are taken oldest first; the other holds (a check,
+  // a review, a refused route) are looked at separately, least recently touched first, so holds a run cannot clear never
+  // use up the window of fundable ones (re-verification F13). Both go through in request order.
+  const fundable = (await env.DB.prepare(`SELECT * FROM payouts WHERE wise_transfer_id IS NULL AND (status = 'authorized' OR (status = 'held' AND hold_reason IN ${CASH_WAITS})) ORDER BY requested_at, id LIMIT ?`).bind(max).all<PayoutRow>()).results;
+  const holds = (await env.DB.prepare(`SELECT * FROM payouts WHERE wise_transfer_id IS NULL AND status = 'held' AND COALESCE(hold_reason, '') NOT IN ${CASH_WAITS}
+      AND NOT (hold_reason IN ('transfer_refused', 'recipient_invalid') AND updated_at > ?1 - 3600000) ORDER BY updated_at LIMIT ?2`).bind(t0, max).all<PayoutRow>()).results;
+  const queue = [...fundable, ...holds].sort((a, b) => (a.requested_at || 0) - (b.requested_at || 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   let blocked = false;
   for (const p of queue) {
     if (blocked) { bump('queued'); continue; }
@@ -643,6 +649,8 @@ async function runQueue(env: Env, s: RunSettings, api: WiseApi, max: number, lea
 /** How long a sent transfer is still looked at for a bounce-back (Wise: most come back within 2 to 3 business days,
  *  some take weeks). After that only a Wise webhook reopens it. */
 const POLL_DAYS = 30;
+/** Hold reasons that only wait for cash: such withdrawals stay in the oldest-first funding order. */
+const CASH_WAITS = "('insufficient_cash', 'reserve_floor_unset')";
 /** Sets when a sent or delivered withdrawal is looked at next: hourly for its first 3 days, daily to 30 days, then never. */
 async function schedulePoll(env: Env, id: string): Promise<void> {
   const t = now();
@@ -891,6 +899,8 @@ async function fund(env: Env, api: WiseApi, p: PayoutRow, s: Pick<Settings, 'pay
     const cash = /insufficient/i.test(r.errorCode);
     const due = cash ? p.action_due_at ?? null : p.action_due_at || now() + Math.max(1, s.payout_action_days) * 86400000;
     await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: r.errorCode.slice(0, 80), action_due_at: due });
+    if (!cash) await alertOnce(env, p, 'fund_rejected', 'Wise did not fund a withdrawal', [`Withdrawal ${p.id} (Wise transfer ${p.wise_transfer_id}): the funding was answered REJECTED (${r.errorCode.slice(0, 80)}).`,
+      `It is tried again; if it is still not funded after ${Math.max(1, s.payout_action_days)} days the transfer is cancelled and the amount returns to the creator's available earnings. Check the Wise profile (security steps, Business Payment Approvals).`]);
     return cash ? 'insufficient_cash' : 'fund_rejected';
   }
   return funded(env, p);
@@ -898,7 +908,7 @@ async function fund(env: Env, api: WiseApi, p: PayoutRow, s: Pick<Settings, 'pay
 
 async function funded(env: Env, p: PayoutRow): Promise<string> {
   const t = now();
-  if (!(await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', funded_at: t, hold_reason: null }))) return 'raced';
+  if (!(await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', funded_at: t, hold_reason: null, action_due_at: null }))) return 'raced';
   const fee = Math.max(0, (p.source_debit_pence || p.net_pence) - p.net_pence);
   await env.DB.batch(journal(env, p.id, 'payout_funded', [['payout_payable', p.net_pence], ['provider_expense', fee], ['wise_cash', -(p.net_pence + fee)]], { evidence: `wise transfer ${p.wise_transfer_id}`, at: t }));
   return 'funded';

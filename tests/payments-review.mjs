@@ -881,3 +881,33 @@ test('Wise webhooks: a 429 is waited out once, then reported as too many request
   finally { globalThis.fetch = real; }
   assert.equal(calls, 2);
 });
+
+test('re-verification F13: older holds a run cannot clear do not starve a newer fundable withdrawal', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  // two older withdrawals held for a creator with no payout profile: every run holds them again
+  for (const h of ['po_old1', 'po_old2']) {
+    env.DB.sql.exec(`INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_${h}', '${h}@x.test', 'H', '', 'user', 'active', 0)`);
+    env.DB.sql.exec(`INSERT INTO payouts (id, user_id, amount_pence, withholding_pence, net_pence, status, recipient_id, target_currency, hold_reason, requested_at, updated_at)
+      VALUES ('${h}', 'u_${h}', 500, 0, 500, 'held', 'r_none', 'GBP', 'first_payout_review', 1, 1)`);
+  }
+  await P.runPayouts(env, S, wise, 2);
+  if (!payout(env, id).funded_at) await P.runPayouts(env, S, wise, 2);
+  assert.ok(payout(env, id).funded_at, 'funded within two runs');
+  assert.equal(payout(env, 'po_old1').status, 'held');
+  assert.equal(payout(env, 'po_old2').status, 'held');
+});
+
+test('re-verification observations: a non-cash REJECTED funding alerts once; a later funding clears its deadline', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  wise.fundAnswer = { status: 'REJECTED', errorCode: 'sca.required' };
+  assert.equal((await P.runPayouts(env, S, wise)).fund_rejected, 1);
+  let p = payout(env, id);
+  assert.equal(p.alerted_reason, 'fund_rejected');
+  assert.ok(p.action_due_at, 'the action period started');
+  delete wise.fundAnswer;
+  await P.runPayouts(env, S, wise);
+  p = payout(env, id);
+  assert.ok(p.funded_at);
+  assert.equal(p.action_due_at, null, 'no deadline left on a funded withdrawal');
+  balanced(env);
+});
