@@ -38,10 +38,13 @@ export async function takeoverPattern(env: Env, userId: string, at = now()): Pro
  */
 export async function safetyGate(env: Env, userId: string, at = now()): Promise<'safety_hold' | 'safety_no' | null> {
   if (await env.DB.prepare('SELECT 1 FROM payout_profiles WHERE user_id = ? AND payout_locked_at IS NOT NULL').bind(userId).first()) return 'safety_no';
+  // an open check keeps withdrawals waiting until it is answered or the step deadline cancels them, even once the events
+  // that raised it have left the 72-hour window
+  if (await openSafetyCheck(env, userId)) return 'safety_hold';
   const start = await takeoverPattern(env, userId, at);
   if (start == null) return null;
   const c = await env.DB.prepare('SELECT id, status FROM safety_checks WHERE user_id = ? AND created_at >= ? ORDER BY created_at DESC LIMIT 1').bind(userId, start).first<{ id: string; status: string }>();
-  if (c?.status === 'yes') return null;
+  if (c?.status === 'yes' || c?.status === 'unlocked') return null;
   if (c?.status === 'no') return 'safety_no';
   if (!c) {
     const id = `sc_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
@@ -70,4 +73,12 @@ export async function answerSafety(env: Env, userId: string, id: string, yes: bo
     await moneyAlertMail(env, 'a creator reported changes they did not make', [`Creator ${userId} answered "No" to "Was this you?" (${id}).`, 'Their payout details are locked, other sessions were ended and withdrawals not yet sent were cancelled. Check the account and unlock payout details in Admin, Money when it is safe.']).catch(() => 0);
   }
   return true;
+}
+
+/** An admin unlocked payout details: the creator's "no" is superseded (kept for the record as 'unlocked'). */
+export async function unlockPayouts(env: Env, userId: string, at = now()): Promise<void> {
+  await env.DB.batch([
+    env.DB.prepare('UPDATE payout_profiles SET payout_locked_at = NULL WHERE user_id = ?').bind(userId),
+    env.DB.prepare("UPDATE safety_checks SET status = 'unlocked', answered_at = COALESCE(answered_at, ?) WHERE user_id = ? AND status = 'no'").bind(at, userId),
+  ]);
 }

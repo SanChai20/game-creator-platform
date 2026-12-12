@@ -37,7 +37,7 @@ import { adjustEarnings, adminPayouts, balanceOf, confirmReceipt, recordChecks, 
 import { CollectionError, moderate as moderateList } from '../collections.js';
 import { adminList as copyrightList, decide as copyrightDecide, receiveNotice, type NoticeAction } from '../copyright';
 import { riskAction, riskCase, riskMetrics, riskQueue } from '../risk-admin';
-import { recordSecurity } from '../safety';
+import { recordSecurity, unlockPayouts } from '../safety';
 
 export const admin = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 // Every admin change is on record (audit M7): who, what, the request and how it ended, in admin_log (GET /admin/log).
@@ -473,7 +473,7 @@ admin.post('/payouts/risk-holds/:item/:id/release', async (c) => {
 // Account safety track (risk model §8.4): payout details locked after a creator said recent changes were not them.
 admin.post('/payouts/profiles/:id/unlock', async (c) => {
   requireAdmin(c as any);
-  await c.env.DB.prepare('UPDATE payout_profiles SET payout_locked_at = NULL WHERE user_id = ?').bind(c.req.param('id')).run();
+  await unlockPayouts(c.env, c.req.param('id'));
   return c.json({ ok: true });
 });
 admin.get('/risk/metrics', async (c) => c.json(await riskMetrics(c.env, await getSettings(c.env))));
