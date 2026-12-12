@@ -6165,5 +6165,9 @@
   "About games and skills buyers bought from you": "購入したゲームやスキルについて購入者から届いたメッセージ",
   "Open as a page": "ページで開く",
   "Buyer messages, {n} waiting for you": "購入者からのメッセージ、返信待ち {n} 件",
-  "Close buyer messages": "購入者からのメッセージを閉じる"
+  "Close buyer messages": "購入者からのメッセージを閉じる",
+  "Calculate tax at checkout with Stripe Tax (turn on only after the tax registrations are added in the Stripe Dashboard); prices include tax": "チェックアウトで Stripe Tax により税額を計算（Stripe ダッシュボードで税務登録を追加してから有効化）。価格は税込み",
+  "Stripe tax code for games and gifts (default: Video Games - downloaded - non subscription - with permanent rights)": "ゲームとギフトの Stripe 税コード（既定：Video Games - downloaded - non subscription - with permanent rights）",
+  "Stripe tax code for build skills (default: General - Electronically Supplied Services)": "ビルドスキルの Stripe 税コード（既定：General - Electronically Supplied Services）",
+  "Stripe tax code for creator licenses (default: Software as a service - business use)": "クリエイターライセンスの Stripe 税コード（既定：Software as a service - business use）"
 }

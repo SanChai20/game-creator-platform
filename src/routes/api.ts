@@ -1889,6 +1889,8 @@ async function checkout(c: Ctx, u: User, name: string, amount: number, metadata:
   await c.env.DB.prepare(`INSERT INTO orders (id, user_id, kind, project_id, beneficiary_id, owner_id, currency, list_pence, amount_pence, discount, creator_discount_pence, platform_subsidy_pence, commission_bps, open_implementation, fee_policy, platform_pence, creator_pence, consent_at, created_at, buyer_ip_hash)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .bind(orderId, u.id, saleKind, metadata.project_id || null, o.beneficiary || u.id, platformSale ? null : o.owner || null, CURRENCY, o.listPence ?? amount, amount, discount ? JSON.stringify({ ...discount, funded_by: 'creator' }) : null, creatorDiscount, subsidy, bps, o.open ? 1 : 0, FEE_POLICY, sp.platform, sp.creator, consentAt, t0, await ipHash(c.env, c.req.raw)).run();
+  const taxOn = !!settings.stripe_tax_enabled;
+  const taxCode = String((saleKind === 'license' ? settings.tax_code_license : saleKind === 'skill' ? settings.tax_code_skill : settings.tax_code_game) || '').trim();
   const meta = { ...metadata, order_id: orderId, ...(consentAt ? { immediate_access_consent_at: new Date(consentAt).toISOString() } : {}) };
   const session = await stripe<{ id: string; url: string }>(c.env, 'POST', '/checkout/sessions', {
     // Horylo LLC is the merchant of record itself, so Stripe's Managed Payments (Stripe as merchant of record), which new
@@ -1898,7 +1900,9 @@ async function checkout(c: Ctx, u: User, name: string, amount: number, metadata:
     locale: CHECKOUT_LOCALE[lang],
     mode: 'payment', integration_identifier: 'hearthcade_checkout_kqzvmrtd', client_reference_id: u.id, customer_email: u.email, metadata: meta,
     payment_intent_data: { metadata: meta },
-    line_items: { 0: { quantity: 1, price_data: { currency: CURRENCY, unit_amount: amount, product_data: { name, description: `Sold by ${OPERATOR.name} on ${brand}` } } } },
+    line_items: { 0: { quantity: 1, price_data: { currency: CURRENCY, unit_amount: amount, ...(taxOn ? { tax_behavior: 'inclusive' } : {}), product_data: { name, description: `Sold by ${OPERATOR.name} on ${brand}`, ...(taxOn && taxCode ? { tax_code: taxCode } : {}) } } } },
+    // Stripe Tax (setting stripe_tax_enabled): the listed price includes any tax; Checkout asks for the billing address it needs
+    ...(taxOn ? { automatic_tax: { enabled: true }, billing_address_collection: 'required' } : {}),
     // GBP is the integration currency; Adaptive Pricing may show an eligible buyer their own currency (kept as evidence
     // on the sale), and buyer Alipay is outside the launch payment methods.
     adaptive_pricing: { enabled: true },

@@ -6164,5 +6164,9 @@
   "About games and skills buyers bought from you": "Sobre juegos y skills que te compraron",
   "Open as a page": "Abrir como página",
   "Buyer messages, {n} waiting for you": "Mensajes de compradores, {n} esperan tu respuesta",
-  "Close buyer messages": "Cerrar mensajes de compradores"
+  "Close buyer messages": "Cerrar mensajes de compradores",
+  "Calculate tax at checkout with Stripe Tax (turn on only after the tax registrations are added in the Stripe Dashboard); prices include tax": "Calcular impuestos en el pago con Stripe Tax (actívelo solo después de añadir los registros fiscales en el panel de Stripe); los precios incluyen impuestos",
+  "Stripe tax code for games and gifts (default: Video Games - downloaded - non subscription - with permanent rights)": "Código fiscal de Stripe para juegos y regalos (predeterminado: Video Games - downloaded - non subscription - with permanent rights)",
+  "Stripe tax code for build skills (default: General - Electronically Supplied Services)": "Código fiscal de Stripe para habilidades de construcción (predeterminado: General - Electronically Supplied Services)",
+  "Stripe tax code for creator licenses (default: Software as a service - business use)": "Código fiscal de Stripe para licencias de creador (predeterminado: Software as a service - business use)"
 }

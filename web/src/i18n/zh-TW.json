@@ -6186,5 +6186,9 @@
   "About games and skills buyers bought from you": "買家就購買的遊戲和技能給你的留言",
   "Open as a page": "在頁面中開啟",
   "Buyer messages, {n} waiting for you": "買家留言，{n} 則待回覆",
-  "Close buyer messages": "關閉買家留言"
+  "Close buyer messages": "關閉買家留言",
+  "Calculate tax at checkout with Stripe Tax (turn on only after the tax registrations are added in the Stripe Dashboard); prices include tax": "結帳時用 Stripe Tax 計算稅款（在 Stripe 控制台新增稅務登記後再開啟）；價格含稅",
+  "Stripe tax code for games and gifts (default: Video Games - downloaded - non subscription - with permanent rights)": "遊戲和禮物的 Stripe 稅碼（預設：Video Games - downloaded - non subscription - with permanent rights）",
+  "Stripe tax code for build skills (default: General - Electronically Supplied Services)": "建構技能的 Stripe 稅碼（預設：General - Electronically Supplied Services）",
+  "Stripe tax code for creator licenses (default: Software as a service - business use)": "創作者授權的 Stripe 稅碼（預設：Software as a service - business use）"
 }

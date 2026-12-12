@@ -64,6 +64,13 @@ export const SETTING_DEFS = {
   payout_account_hold_hours: { v: 48, type: 'int', group: 'Payouts', label: 'Hours a changed payout account waits before a withdrawal can use it' },
   payout_action_days: { v: 7, type: 'int', group: 'Payouts', label: 'Days a creator has to complete a security or account step before an unfunded withdrawal is cancelled and its amount returned' },
   // Where paid purchases and payouts are open (src/regions.ts explains the defaults). Shown on the legal pages.
+  // Stripe Tax (Basic): off until the owner has added the UK VAT and EU non-Union OSS registrations in the Stripe
+  // Dashboard. On, Checkout calculates tax with prices treated as tax-inclusive, so a buyer pays the listed price and
+  // the tax comes out of it before the creator split (src/earnings.ts recordPurchase). Codes: docs.stripe.com/tax/tax-codes.
+  stripe_tax_enabled: { v: false, type: 'bool', group: 'Paid games', label: 'Calculate tax at checkout with Stripe Tax (turn on only after the tax registrations are added in the Stripe Dashboard); prices include tax' },
+  tax_code_game: { v: 'txcd_10201000', type: 'text', group: 'Paid games', label: 'Stripe tax code for games and gifts (default: Video Games - downloaded - non subscription - with permanent rights)' },
+  tax_code_skill: { v: 'txcd_10000000', type: 'text', group: 'Paid games', label: 'Stripe tax code for build skills (default: General - Electronically Supplied Services)' },
+  tax_code_license: { v: 'txcd_10103001', type: 'text', group: 'Paid games', label: 'Stripe tax code for creator licenses (default: Software as a service - business use)' },
   paid_sale_countries: { v: SALE_COUNTRIES_DEFAULT, type: 'text', group: 'Paid games', label: 'Countries where paid purchases are open, comma-separated ISO codes (UK and EU after VAT registration, and countries whose tax on digital sales starts above a threshold); empty opens every country except sanctioned ones', public: true },
   payout_countries: { v: PAYOUT_COUNTRIES_DEFAULT, type: 'text', group: 'Payouts', label: 'Countries where creators can be paid, comma-separated ISO codes (local-currency routes Wise sends to); empty opens every country except sanctioned ones', public: true },
   payout_alipay_enabled: { v: false, type: 'bool', group: 'Payouts', label: 'Offer Alipay (mainland China, GBP to CNY) as a payout method; only after Wise has confirmed the purpose and recipient type', public: true },

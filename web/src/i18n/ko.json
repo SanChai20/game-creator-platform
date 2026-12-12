@@ -6165,5 +6165,9 @@
   "About games and skills buyers bought from you": "구매자가 구매한 게임과 스킬에 대해 보낸 메시지",
   "Open as a page": "페이지로 열기",
   "Buyer messages, {n} waiting for you": "구매자 메시지, 답변 대기 {n}건",
-  "Close buyer messages": "구매자 메시지 닫기"
+  "Close buyer messages": "구매자 메시지 닫기",
+  "Calculate tax at checkout with Stripe Tax (turn on only after the tax registrations are added in the Stripe Dashboard); prices include tax": "결제 시 Stripe Tax로 세금 계산(Stripe 대시보드에 세무 등록을 추가한 후에 켜기). 가격은 세금 포함",
+  "Stripe tax code for games and gifts (default: Video Games - downloaded - non subscription - with permanent rights)": "게임과 선물의 Stripe 세금 코드(기본값: Video Games - downloaded - non subscription - with permanent rights)",
+  "Stripe tax code for build skills (default: General - Electronically Supplied Services)": "빌드 스킬의 Stripe 세금 코드(기본값: General - Electronically Supplied Services)",
+  "Stripe tax code for creator licenses (default: Software as a service - business use)": "크리에이터 라이선스의 Stripe 세금 코드(기본값: Software as a service - business use)"
 }
