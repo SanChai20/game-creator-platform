@@ -33,3 +33,9 @@ page rule to layout and spacing: `.surface` (a card or panel), `.surface-sub` (a
 menu or popover), `.surface-side` (a panel from an edge), and `Button`, `Segmented`, `Badge`, `Card`, `Stat`, `Notice`
 from `web/src/ui/components.tsx`. No hairline borders around boxes, no slanted shapes (`--skew` is 0), no uppercase
 display type outside page headings. See [web/src/ui/README.md](web/src/ui/README.md) "The look".
+
+**Exception: text fields have an outline (sanchai, 2026-12-12).** On the creator and admin sites, inputs, selects and
+textareas (`.hc-input`, `.hc-select`, `.hc-textarea`, `.input`) carry a thin inset outline (`1.5px`, `--ctrl-edge`)
+that turns the accent colour on focus, so a field stands out from the page at 3:1 or better in both themes. Keep it:
+it is a control's edge, not a box border. It covers fields you type into only, never cards, panels or buttons
+(`web/src/ui/ui.css`, next to `.hc-input`).

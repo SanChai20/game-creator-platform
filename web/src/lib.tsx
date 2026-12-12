@@ -186,6 +186,11 @@ export function useData<T = any>(path: string | null) {
 
 // ---- router -----------------------------------------------------------------------------------
 const navSubs = new Set<() => void>();
+// The page the visitor was on before this one, in this tab: sign-in's Close goes back there instead of to a page that
+// would only send a signed-out visitor straight back to sign-in.
+let prevPage: string | null = null, curPage = typeof location === 'undefined' ? '' : location.pathname + location.search;
+navSubs.add(() => { const now = location.pathname + location.search; if (now !== curPage) { prevPage = curPage; curPage = now; } });
+export const previousPage = () => prevPage;
 // A page that plays a game needing threads is cross-origin isolated (src/index.ts withIsolation), and an isolated page
 // can frame only isolated games and load only its own files. So the app never stays isolated past that page: leaving it
 // loads the next page afresh, with the headers it has.
