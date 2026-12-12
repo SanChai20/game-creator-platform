@@ -736,6 +736,24 @@ test('sandbox F11: a return refunded with Wise\'s fee books the fee back, and th
   balanced(env);
 });
 
+test('sandbox F10: a check result Wise wants accepted waits for an operator, and approving accepts it at Wise', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true);
+  await P.seedFixtureCreator(env, 'admin', 'u_maker');
+  wise.verify = { outcome: 'SUCCESS', requiresAcceptance: true, quoteId: 'q_conf' };
+  await P.bindRecipient(env, S, 'u_maker', { type: 'sort_code', details: { sortCode: '200000', accountNumber: '55779911' } }, wise);
+  let prof = env.DB.sql.prepare("SELECT * FROM payout_profiles WHERE user_id = 'u_maker'").get();
+  assert.equal(prof.verification_status, 'review', 'never passed automatically');
+  assert.equal(prof.recipient_accept_required, 1);
+  const refusing = Object.assign(Object.create(wise), { async acceptConfirmation() { throw new (await import('../src/env.ts')).AppError(502, 'Payout service: forbidden', 'wise_error'); } });
+  await assert.rejects(P.recordChecks(env, 'u_admin', 'u_maker', { recipient: 'approve' }, refusing), /forbidden/);
+  assert.equal(env.DB.sql.prepare("SELECT verification_status FROM payout_profiles WHERE user_id = 'u_maker'").get().verification_status, 'review', 'nothing approved when Wise refuses');
+  await P.recordChecks(env, 'u_admin', 'u_maker', { recipient: 'approve' }, wise);
+  prof = env.DB.sql.prepare("SELECT * FROM payout_profiles WHERE user_id = 'u_maker'").get();
+  assert.equal(prof.verification_status, 'passed');
+  assert.equal(prof.recipient_accept_required, 0);
+  assert.deepEqual(wise.accepted, [{ id: prof.wise_recipient_id, quoteId: 'q_conf' }]);
+});
+
 test('sandbox F5: a sale whose fee cannot be read goes to the settlement holds, and releasing it looks the fee up again', async () => {
   const env = await sale();
   Object.assign(env, { STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://stripe.test' });

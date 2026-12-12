@@ -166,8 +166,9 @@ export const sameName = (a: string | null | undefined, b: string | null | undefi
 };
 
 /**
- * HearthCade's action for Wise's recipient verification (v7.5 §7.1). Horylo is a non-EEA Wise customer, so Wise never
- * requires acceptance and HearthCade applies its own rule. The name submitted is always the legal payee name.
+ * HearthCade's action for Wise's recipient verification (v7.5 §7.1). The name submitted is always the legal payee name.
+ * A result Wise marks requiresCustomerAcceptance (for example a partial or failed name check on some routes) is never
+ * passed automatically: an operator compares it, and approving it accepts it at Wise (recordChecks, F10).
  */
 export function verificationAction(v: WiseVerification[], type: string, legalName: string): { status: VerificationStatus; type: string | null; outcome: string | null; resolved: string | null } {
   const name = v.find((x) => x.type === 'NAME_MATCHING' || x.type === 'NAME_RESOLUTION');
@@ -178,6 +179,7 @@ export function verificationAction(v: WiseVerification[], type: string, legalNam
     let status = by(pick.outcome);
     // a resolved name that is not the legal payee is compared by an operator, never passed automatically
     if (status === 'passed' && pick.resolvedName && !sameName(pick.resolvedName, legalName)) status = 'review';
+    if (status === 'passed' && pick.requiresAcceptance) status = 'review';
     return { status, type: pick.type, outcome: pick.outcome, resolved: pick.resolvedName ?? null };
   }
   // an account Wise says does not exist is blocked; an existence check alone (KRW) or no check (USD, SWIFT) uses the fallback
@@ -289,8 +291,9 @@ export async function bindRecipient(env: Env, s: RecipientSettings, userId: stri
   await env.DB.batch([
     env.DB.prepare(`UPDATE payout_profiles SET wise_recipient_id = ?, recipient_currency = ?, recipient_type = ?, recipient_summary = ?, recipient_verified_at = ?, recipient_usable_at = ?,
         recipient_country = ?, recipient_holder = ?, recipient_last4 = ?, verification_type = ?, verification_outcome = ?, verification_resolved_name = ?, verification_status = ?, verification_attempts = ?,
-        fallback_doc_reviewed_at = NULL, fallback_doc_reviewed_by = NULL, recipient_hash = ?, updated_at = ? WHERE user_id = ?`)
-      .bind(r.id, r.currency, r.type, summary.slice(0, 80), t, usable, r.country, p!.legal_name, last4, v.type, v.outcome, v.resolved, v.status, attempts, r.accountHash ?? null, t, userId),
+        fallback_doc_reviewed_at = NULL, fallback_doc_reviewed_by = NULL, recipient_hash = ?, recipient_accept_required = ?, recipient_accept_quote = ?, updated_at = ? WHERE user_id = ?`)
+      .bind(r.id, r.currency, r.type, summary.slice(0, 80), t, usable, r.country, p!.legal_name, last4, v.type, v.outcome, v.resolved, v.status, attempts, r.accountHash ?? null,
+        r.verifications.some((x) => x.requiresAcceptance) ? 1 : 0, r.confirmationQuoteId ?? null, t, userId),
     // keyed per creator: Wise returns the same recipient id for the same holder and account on another creator (F8)
     env.DB.prepare(`INSERT OR REPLACE INTO payout_recipients (id, user_id, currency, type, country, holder, last4, verification_type, verification_outcome, resolved_name, verification_status, recipient_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .bind(r.id, userId, r.currency, r.type, r.country, p!.legal_name, last4, v.type, v.outcome, v.resolved, v.status, r.accountHash ?? null, t),
@@ -1014,13 +1017,20 @@ export async function adjustEarnings(env: Env, adminId: string, userId: string, 
  *   claim summary and TIN-match result
  * - first_payout: the sales behind the creator's first withdrawal (or the first to a fallback recipient) were reviewed
  */
-export async function recordChecks(env: Env, adminId: string, userId: string, b: Record<string, any>): Promise<PayoutProfile> {
+export async function recordChecks(env: Env, adminId: string, userId: string, b: Record<string, any>, api?: WiseApi): Promise<PayoutProfile> {
   const p = await profileOf(env, userId);
   if (!p) throw new AppError(404, 'This creator has no payout details.', 'not_found');
   const t = now(), set: string[] = [], args: unknown[] = [];
   const put = (col: string, v: unknown) => { set.push(`${col} = ?`); args.push(v); };
   if (b.recipient === 'approve' || b.recipient === 'reject') {
     if (p.verification_status !== 'review') throw new AppError(409, 'This payout account is not waiting for review.', 'payout_state');
+    // Wise pays a recipient whose check result needs acceptance only once it is accepted (F10): accepted at Wise first;
+    // if Wise refuses, its answer goes back to the admin and nothing is approved
+    const q = p as PayoutProfile & { recipient_accept_required?: number; recipient_accept_quote?: string | null };
+    if (b.recipient === 'approve' && q.recipient_accept_required && p.wise_recipient_id) {
+      await (api || wise(env)).acceptConfirmation(p.wise_recipient_id, q.recipient_accept_quote);
+      put('recipient_accept_required', 0);
+    }
     put('verification_status', b.recipient === 'approve' ? 'passed' : 'blocked');
   }
   let tier2 = p.tier2_status;

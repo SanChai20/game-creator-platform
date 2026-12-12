@@ -242,6 +242,7 @@ function faultyWise(env: Env, plan: Record<string, string>, log: string[]): Wise
       return { ...r, verifications: [{ type, outcome, resolvedName: name.length ? name.join(':') : null }] };
     },
     async deactivateRecipient(id) { if (take('deactivateRecipient') === 'unknown') throw lost('deactivateRecipient'); return real.deactivateRecipient(id); },
+    async acceptConfirmation(id, quoteId) { return real.acceptConfirmation(id, quoteId); },
     async createTransfer(a) {
       const f = take('createTransfer');
       if (f === 'unknown_before') throw lost('createTransfer');
