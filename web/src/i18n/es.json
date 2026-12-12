@@ -6576,5 +6576,14 @@
   "Creators with a second finding": "Creadores con un segundo hallazgo",
   "In shadow: {code} ({n} creators)": "En sombra: {code} ({n} creadores)",
   "Show game details": "Mostrar detalles del juego",
-  "Hide details and widen the game": "Ocultar detalles y ampliar el juego"
+  "Hide details and widen the game": "Ocultar detalles y ampliar el juego",
+  "{s} · {mb} MB. It saves in the background while you keep playing. Anyone with the link can watch it, and it shows on the game's page.": "{s} · {mb} MB. Se guarda en segundo plano mientras sigues jugando. Cualquiera con el enlace puede verlo, y aparece en la página del juego.",
+  "Recorded in this game. Play it yourself.": "Grabado en este juego. Juégalo tú también.",
+  "The connection dropped. Try again.": "Se cortó la conexión. Inténtalo de nuevo.",
+  "The clip could not be saved.": "No se pudo guardar el clip.",
+  "Clip saved": "Clip guardado",
+  "Clip not saved": "Clip no guardado",
+  "Saving clip · {pct}%": "Guardando clip · {pct}%",
+  "Clip saved. Open it": "Clip guardado. Ábrelo",
+  "Your clip is saved. Its link is ready to share.": "Tu clip está guardado. Ya puedes compartir el enlace."
 }

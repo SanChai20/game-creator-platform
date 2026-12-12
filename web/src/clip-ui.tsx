@@ -1,9 +1,10 @@
 // Clips (src/clips.js): short recordings players make while playing, /clip/<id>, /clips, and game page clips rail.
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { ago, api, ApiError, errorMessage, Fail, Link, loginUrl, navigate, num, t, useAct, useApp, useData } from './lib';
+import { ago, api, Fail, Link, loginUrl, navigate, num, t, useAct, useApp, useData } from './lib';
 import { Badge, Button, EmptyState, Icon, Input, Modal, Notice, Select, keyStyle } from './ui';
 import { SectionHead } from './store';
 import type { ClipTake } from './player';
+import { saveClipInBackground } from './clip-uploads';
 import './follow.css';
 import { Sk, SkBtn, Skeleton, SkT } from './ui/skeleton';
 
@@ -18,38 +19,31 @@ const secs = (ms: number) => {
 };
 const clipUrl = (id: string) => `${location.origin}/clip/${encodeURIComponent(id)}`;
 
-async function upload(slug: string, take: ClipTake, title: string): Promise<Clip> {
-  const q = new URLSearchParams({ ms: String(Math.round(take.ms)) }); if (title.trim()) q.set('title', title.trim());
-  const r = await fetch(`/api/games/${encodeURIComponent(slug)}/clips?${q}`, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': take.type }, body: take.blob });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new ApiError(await errorMessage(j, r.status), r.status, j.code, j.hint, j.key, j.params);
-  return j.clip as Clip;
-}
-
-/** After Record clip: watch the recording, name it and save it (or throw it away). */
-export function ClipSaveDialog({ slug, take, onClose }: { slug: string; take: ClipTake; onClose: () => void }) {
-  const { user } = useApp(), { busy, act } = useAct(), [title, setTitle] = useState(''), [saved, setSaved] = useState<Clip | null>(null);
+/** After Record clip: watch the recording, name it and save it (or throw it away). Save closes the dialog at once; the
+ *  upload goes on in the background (ClipUploads). */
+export function ClipSaveDialog({ slug, game, take, onClose }: { slug: string; game: string; take: ClipTake; onClose: () => void }) {
+  const { user } = useApp(), [title, setTitle] = useState('');
   const src = useMemo(() => URL.createObjectURL(take.blob), [take.blob]);
   useEffect(() => () => URL.revokeObjectURL(src), [src]);
-  const save = () => act('save', async () => { setSaved(await upload(slug, take, title)); });
+  const save = () => { saveClipInBackground(slug, game, take, title); onClose(); };
   const guest = !user;
   return (
-    <Modal onClose={onClose} title={saved ? t('Your clip is saved', '片段已保存') : t('Your clip', '你的片段')}
-      footer={saved ? <Button variant="ink" onClick={onClose}>{t('Done', '完成')}</Button> : (
+    <Modal onClose={onClose} title={t('Your clip', '你的片段')}
+      footer={(
         <>
           <Button variant="ghost" onClick={onClose}>{t('Discard', '丢弃')}</Button>
-          {!guest && <Button variant="ink" onClick={() => void save()} disabled={busy === 'save'}>{busy === 'save' ? t('Saving…', '保存中…') : t('Save clip', '保存片段')}</Button>}
+          {!guest && <Button variant="ink" onClick={save}>{t('Save clip', '保存片段')}</Button>}
         </>
       )}
     >
       <div className="hc-col" style={{ gap: 14 }}>
         <video className="clip-video" style={{ width: '100%', borderRadius: 'var(--r-lg)', background: '#000' }} src={src} controls playsInline muted autoPlay loop />
-        {saved ? <ClipShare clip={saved} /> : guest ? (
+        {guest ? (
           <p className="hc-small">{t('Sign in to save and share clips.', '登录后即可保存和分享片段。')} <Link className="hc-link" to={loginUrl(location.pathname)}>{t('Sign in', '登录')}</Link></p>
         ) : (
           <>
             <Input value={title} maxLength={80} onChange={(e) => setTitle(e.target.value)} placeholder={t('Name it (optional)', '起个名字（可选）')} aria-label={t('Clip name', '片段名称')} />
-            <p className="hc-small">{t('{s} · {mb} MB. Anyone with the link can watch it, and it shows on the game\'s page.', '{s} · {mb} MB。拿到链接的人都能观看，它也会显示在游戏页面上。', { s: secs(take.ms), mb: (take.blob.size / 1048576).toFixed(1) })}</p>
+            <p className="hc-small">{t('{s} · {mb} MB. It saves in the background while you keep playing. Anyone with the link can watch it, and it shows on the game\'s page.', '{s} · {mb} MB。保存会在后台进行，你可以继续游玩。拿到链接的人都能观看，它也会显示在游戏页面上。', { s: secs(take.ms), mb: (take.blob.size / 1048576).toFixed(1) })}</p>
           </>
         )}
       </div>
