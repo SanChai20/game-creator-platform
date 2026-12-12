@@ -143,7 +143,7 @@ export const SkillPageSkeleton = () => (
     </div>
     <div className="ap-split side">
       <div className="hc-col" style={{ gap: 16 }}>
-        <span className="hc-cover is-wide sk" style={{ borderRadius: 'var(--r-xl)' }} />
+        <span className="hc-cover is-wide sk" style={{ borderRadius: 'var(--r-card)' }} />
         <section className="ap-panel ap-doc"><SkText lines={8} /></section>
       </div>
       <aside className="hc-col" style={{ gap: 16 }}>
@@ -234,7 +234,7 @@ export function SkillPage({ slug }: { slug: string }) {
       <div className="ap-split side">
         <div className="hc-col" style={{ gap: 16 }}>
           {g.cover && (
-            <span className="hc-cover is-wide" style={{ ...ks, borderRadius: 'var(--r-xl)' }}>
+            <span className="hc-cover is-wide" style={{ ...ks, borderRadius: 'var(--r-card)' }}>
               <img src={g.cover} alt="" loading="lazy" />
             </span>
           )}
