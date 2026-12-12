@@ -622,6 +622,8 @@ export const ERRORS = {
   "risk.type_title": "Type the game's title exactly to confirm.",
   "risk.appeal_more": "Tell us a little more (at least 10 characters).",
   "risk.appeal_open": "Your earlier request is still open. We will answer it first.",
+  "payouts.details_locked": "Your payout details are locked because you told us recent changes were not you. Contact support to unlock them.",
+  "safety.already_answered": "This check was already answered.",
 };
 
 const esc = (s) => s.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&');

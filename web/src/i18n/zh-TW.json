@@ -6549,5 +6549,16 @@
   "We are checking {n} of your sales": "我們正在核查你的 {n} 筆銷售",
   "This usually takes up to 5 business days. Your other earnings are not affected.": "通常最多需要 5 個工作天。你的其他收益不受影響。",
   "Ask for a review": "申請複核",
-  "What should we know about these sales?": "關於這些銷售，我們需要了解什麼？"
+  "What should we know about these sales?": "關於這些銷售，我們需要了解什麼？",
+  "Your payout details are locked because you told us recent changes were not you. Contact support to unlock them.": "你告訴我們最近的變更不是你本人操作的，因此你的收款資料已鎖定。請聯絡客服解鎖。",
+  "This check was already answered.": "這項確認已經回答過了。",
+  "Payout details unlocked.": "收款資料已解鎖。",
+  "Unlock payout details": "解鎖收款資料",
+  "Your sign-in details and payout account changed recently from a new device. Answer \"Was this you?\" above to continue.": "你的登入資訊和收款帳戶最近在新裝置上被變更。請在上方回答「是你本人操作的嗎？」以繼續。",
+  "Thanks. Your withdrawals continue.": "謝謝，你的提領會繼續進行。",
+  "Your payout details are locked and other devices are signed out. We will contact you.": "你的收款資料已鎖定，其他裝置已登出。我們會聯絡你。",
+  "Was this you?": "是你本人操作的嗎？",
+  "Yes, it was me": "是我本人",
+  "No, it wasn't me": "不是我",
+  "Your sign-in details and payout account were changed from a new device on {date}. Withdrawals not yet sent wait for your answer.": "{date} 你的登入資訊和收款帳戶在一台新裝置上被變更。尚未發出的提領會等待你的回答。"
 }

@@ -15,6 +15,7 @@ import { getSettings, type Settings } from './settings';
 import { stripe } from './stripe';
 import { chargeRiskCheck, journal, setProcessingFee, type Item } from './earnings';
 import { enqueueRisk, firstPayoutAutoPass, withdrawalsPaused, type RiskSettings } from './risk';
+import { safetyGate } from './safety';
 import { CURRENCY, gbp } from './money';
 import { TRANSFER_REFERENCE, transferDetails, WiseNoBalanceOption, WiseUnknown, WISE_CANCELLED, WISE_FINAL_RETURNED, WISE_SENT, last4Of, wise, wiseMode, type WiseAccountType, type WiseApi, type WiseVerification } from './wise';
 import { now, rid } from './util';
@@ -211,6 +212,7 @@ async function requirementsQuote(env: Env, s: Pick<Settings, 'payout_min_cents'>
 export async function payoutRequirements(env: Env, s: RecipientSettings, userId: string, current: { type?: unknown; details?: unknown } | null = null, api: WiseApi = wise(env)): Promise<{ currency: string; holder: string; types: WiseAccountType[] }> {
   const p = await profileOf(env, userId), e = eligible(env, p);
   if (!e.ok) throw new AppError(409, 'Your payout account can be linked once your identity, tax and agreement checks have passed.', e.reason);
+  if ((p as PayoutProfile & { payout_locked_at?: number | null })?.payout_locked_at) throw new AppError(403, 'Your payout details are locked because you told us recent changes were not you. Contact support to unlock them.', 'payout_details_locked');
   const currency = p!.currency.toUpperCase();
   if (!currencyAllowed(s, currency)) throw new AppError(409, 'Payouts in this currency are not available yet. Choose another payout currency.', 'payout_currency_closed');
   const t = now(), keep = Math.max(0, s.payout_requirements_cache_hours) * 3600000;
@@ -246,6 +248,7 @@ function cleanDetails(d: unknown): Record<string, string> {
 export async function bindRecipient(env: Env, s: RecipientSettings, userId: string, b: Record<string, unknown>, api: WiseApi = wise(env)): Promise<PayoutProfile> {
   const p = await profileOf(env, userId), e = eligible(env, p);
   if (!e.ok) throw new AppError(409, 'Your payout account can be linked once your identity, tax and agreement checks have passed.', e.reason);
+  if ((p as PayoutProfile & { payout_locked_at?: number | null })?.payout_locked_at) throw new AppError(403, 'Your payout details are locked because you told us recent changes were not you. Contact support to unlock them.', 'payout_details_locked');
   const type = String(b.type || ''), currency = p!.currency.toUpperCase();
   if (!currencyAllowed(s, currency)) throw new AppError(409, 'Payouts in this currency are not available yet. Choose another payout currency.', 'payout_currency_closed');
   if (!type) throw bad('Choose how you are paid.');
@@ -412,6 +415,7 @@ export async function requestPayout(env: Env, s: RequestSettings, userId: string
   if (!s.payouts_enabled) throw new AppError(409, 'Withdrawals are not open yet.', 'payouts_off');
   const prof = await profileOf(env, userId), e = eligible(env, prof);
   if (!e.ok) throw new AppError(409, 'Your payout checks are not complete yet.', e.reason);
+  if ((prof as PayoutProfile & { payout_locked_at?: number | null })?.payout_locked_at) throw new AppError(403, 'Your payout details are locked because you told us recent changes were not you. Contact support to unlock them.', 'payout_details_locked');
   if (!prof!.wise_recipient_id || !prof!.recipient_verified_at) throw new AppError(409, 'Link your payout account first.', 'recipient_required');
   if (!currencyAllowed(s, prof!.recipient_currency || prof!.currency)) throw new AppError(409, 'Payouts in this currency are not available yet. Choose another payout currency.', 'payout_currency_closed');
   const t = now();
@@ -472,6 +476,14 @@ export async function authorizePayout(env: Env, userId: string, payoutId: string
 }
 
 /** The creator cancels a withdrawal that has not been funded yet: the reserved amount comes back. */
+/** Cancels every withdrawal of the creator that has nothing at Wise yet (the safety track's "not me"). */
+export async function cancelUnfunded(env: Env, userId: string, note: string): Promise<number> {
+  const rows = (await env.DB.prepare(`SELECT * FROM payouts WHERE user_id = ? AND status IN ${CANCELLABLE} AND wise_transfer_id IS NULL AND funded_at IS NULL`).bind(userId).all<PayoutRow>()).results;
+  let n = 0;
+  for (const p of rows) if (await restore(env, p, 'canceled', note, { unfunded: true })) n++;
+  return n;
+}
+
 export async function cancelPayout(env: Env, userId: string, payoutId: string): Promise<void> {
   const p = await env.DB.prepare(`SELECT * FROM payouts WHERE id = ? AND user_id = ? AND status IN ${CANCELLABLE} AND wise_transfer_id IS NULL AND funded_at IS NULL`).bind(payoutId, userId).first<PayoutRow>();
   if (!p) throw new AppError(409, 'This withdrawal can no longer be cancelled.', 'payout_locked');
@@ -694,7 +706,7 @@ async function needsFirstReview(env: Env, s: Pick<Settings, 'payout_first_review
 }
 
 /** Reasons that need the creator to act (or Horylo, for its own Wise profile): the attempt waits payout_action_days. */
-const ACTION_REASONS = new Set(['payout_review_pending', 'agreement_required', 'payout_profile_required', 'payout_ineligible', 'recipient_changed', 'recipient_invalid', 'security_action', 'tax_form_expired', 'identity_check']);
+const ACTION_REASONS = new Set(['safety_hold', 'payout_review_pending', 'agreement_required', 'payout_profile_required', 'payout_ineligible', 'recipient_changed', 'recipient_invalid', 'security_action', 'tax_form_expired', 'identity_check']);
 /** Reasons the creator cannot act on that still end: the unfunded attempt is cancelled after payout_action_days and its
  *  amount returned (a route that needs details the platform cannot give, or has no usable balance option). */
 const ENDING_REASONS = new Set(['transfer_details_required', 'route_unavailable']);
@@ -723,6 +735,10 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
   if ((prof!.recipient_usable_at || 0) > now()) return hold(env, p, 'recipient_change_hold', s);
   const gate = await payoutGate(env, s, prof!);
   if (gate) return hold(env, p, gate.reason, s);
+  // account safety track (risk model §8.4): a likely takeover waits for the creator's answer; "not me" cancels
+  const safe = await safetyGate(env, p.user_id);
+  if (safe === 'safety_no') return (await restore(env, p, 'canceled', 'Cancelled: you told us recent changes to your account were not you', { unfunded: true })) ? 'safety_canceled' : 'raced';
+  if (safe) return hold(env, p, 'safety_hold', s);
   // the creator risk model (design §8.1): at L3, or paused by a reviewer, withdrawals wait; evaluated now, not from the queue
   if (await withdrawalsPaused(env, s, p.user_id)) {
     await alertOnce(env, p, 'risk_review', 'a withdrawal waits for a risk review', [`Withdrawal ${p.id} (${gbp(p.amount_pence)}) by creator ${p.user_id} is paused: their risk case is at L3. Review the case in Admin, Risk.`]);

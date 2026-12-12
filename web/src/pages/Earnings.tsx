@@ -321,6 +321,7 @@ const holdText = (r?: string) => ({
   insufficient_cash: t('It is sent as soon as it can be, in the order withdrawals were asked for.', '会按申请先后顺序尽快发出。'),
   transfer_details_required: t('We are checking what this payout route needs before we send it. You do not need to do anything; we will contact you if we need something from you.', '我们正在确认这种收款方式发出前需要的信息。你无需操作；如需你提供什么，我们会联系你。'),
   route_unavailable: t('This payout route is not available right now. It is tried again automatically.', '这种收款方式暂时不可用，系统会自动重试。'),
+  safety_hold: t('Your sign-in details and payout account changed recently from a new device. Answer "Was this you?" above to continue.', '你的登录信息和收款账户最近在新设备上被更改。请在上方回答“是你本人操作的吗？”以继续。'),
   risk_review: t('We are checking some recent sales on your account. Withdrawals wait until we finish; your earnings keep adding up.', '我们正在核查你账户近期的一些销售。核查结束前提现会等待；你的收益照常累计。'),
 } as Record<string, string>)[r || ''] || t('It is sent as soon as it can be.', '会尽快发出。');
 const RISK_REASON = (r?: string | null) => ({
@@ -328,6 +329,21 @@ const RISK_REASON = (r?: string | null) => ({
   connected: t('Some recent sales appear to come from accounts connected to yours.', '近期有些销售似乎来自与你有关联的账户。'),
   closed: t('Your payout details match an account we closed.', '你的收款资料与一个已被关闭的账户相同。'),
 } as Record<string, string>)[r || ''] || t('Some recent activity on your account needs a check.', '你账户近期的一些活动需要核查。');
+
+/** "Was this you?" after sign-in and payout changes from a new device (account safety track). */
+function SafetyCheck({ check, onChanged }: { check: any; onChanged: () => void }) {
+  const { busy, act } = useAct();
+  const answer = (yes: boolean) => act('safety', async () => { await api(`/console/safety/${check.id}`, { body: { answer: yes ? 'yes' : 'no' } }); onChanged(); },
+    yes ? t('Thanks. Your withdrawals continue.', '谢谢，你的提现会继续进行。') : t('Your payout details are locked and other devices are signed out. We will contact you.', '你的收款资料已锁定，其他设备已退出登录。我们会联系你。'));
+  return (
+    <Notice tone="warn" title={t('Was this you?', '是你本人操作的吗？')} actions={<>
+      <Button size="sm" variant="primary" disabled={busy === 'safety'} onClick={() => answer(true)}>{t('Yes, it was me', '是我本人')}</Button>
+      <Button size="sm" variant="danger" disabled={busy === 'safety'} onClick={() => answer(false)}>{t("No, it wasn't me", '不是我')}</Button>
+    </>}>
+      {t('Your sign-in details and payout account were changed from a new device on {date}. Withdrawals not yet sent wait for your answer.', '{date} 你的登录信息和收款账户在一台新设备上被更改。尚未发出的提现会等待你的回答。', { date: dateTime(check.created_at) })}
+    </Notice>
+  );
+}
 
 /** A pause of withdrawals while sales are checked, or sales being checked, and a way to ask for a review (risk model §9). */
 function RiskNotice({ risk, onChanged }: { risk: any; onChanged: () => void }) {
@@ -385,6 +401,7 @@ function EarningsPanel({ data, onChanged }: { data: any; onChanged: () => void }
         <span className="hc-spacer" />
         {!prof ? <Badge>{t('No payout details', '未填写打款资料')}</Badge> : ok ? <Badge tone="good">{t('Checks passed', '审核已通过')}</Badge> : <Badge tone="warn">{checkText(data.eligibility?.reason)}</Badge>}
       </header>
+      {data.safety && <SafetyCheck check={data.safety} onChanged={onChanged} />}
       {data.risk && <RiskNotice risk={data.risk} onChanged={onChanged} />}
       <div className="ap-panel">
         {!data.payments ? <Notice>{t('Selling is not open yet on this platform. You can still publish free games.', '本平台暂未开放销售。你仍然可以发布免费游戏。')}</Notice> : (

@@ -799,6 +799,7 @@ function MoneyPayouts({ stamp }: { stamp: number }) {
                   <td>{f.tax_form}</td>
                   <td>{f.eligibility === 'approved' ? <Badge tone="good">{f.eligibility_source === 'fixture' ? t('Sandbox test creator', '沙盒测试创作者') : t('Checked', '已核对')}</Badge> : f.eligibility === 'rejected' ? <Badge tone="bad">{t('Not eligible', '不符合条件')}</Badge> : <Badge tone="warn">{t('To check', '待核对')}</Badge>}<div className="hc-small hc-mute">{dateTime(f.updated_at)}</div></td>
                   <td className="n"><div className="hc-row" style={{ justifyContent: 'flex-end' }}>
+                    {f.payout_locked_at && <Button size="sm" disabled={busy === 'u' + f.user_id} onClick={() => act('u' + f.user_id, async () => { await api(`/admin/payouts/profiles/${f.user_id}/unlock`, { body: {} }); await reload(); }, t('Payout details unlocked.', '收款资料已解锁。'))}>{t('Unlock payout details', '解锁收款资料')}</Button>}
                     {f.eligibility !== 'approved' && <Button size="sm" variant="primary" disabled={busy === 'v' + f.user_id} onClick={() => review(f, true)}>{t('Mark checked', '标记已核对')}</Button>}
                     {f.eligibility !== 'rejected' && <Button size="sm" disabled={busy === 'v' + f.user_id} onClick={() => review(f, false)}>{t('Not eligible', '不符合条件')}</Button>}
                     {f.eligibility === 'approved' && f.recipient_verified_at && <Button size="sm" variant="ghost" disabled={busy === 'f' + f.user_id} onClick={() => settle(f)}>{t('Final settlement', '最终结算')}</Button>}

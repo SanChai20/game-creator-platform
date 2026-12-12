@@ -6527,5 +6527,16 @@
   "We are checking {n} of your sales": "Estamos revisando {n} de tus ventas",
   "This usually takes up to 5 business days. Your other earnings are not affected.": "Suele tardar hasta 5 días hábiles. El resto de tus ganancias no se ve afectado.",
   "Ask for a review": "Pedir una revisión",
-  "What should we know about these sales?": "¿Qué deberíamos saber sobre estas ventas?"
+  "What should we know about these sales?": "¿Qué deberíamos saber sobre estas ventas?",
+  "Your payout details are locked because you told us recent changes were not you. Contact support to unlock them.": "Tus datos de cobro están bloqueados porque nos dijiste que los cambios recientes no los hiciste tú. Contacta con soporte para desbloquearlos.",
+  "This check was already answered.": "Esta comprobación ya se respondió.",
+  "Payout details unlocked.": "Datos de cobro desbloqueados.",
+  "Unlock payout details": "Desbloquear datos de cobro",
+  "Your sign-in details and payout account changed recently from a new device. Answer \"Was this you?\" above to continue.": "Tus datos de inicio de sesión y tu cuenta de cobro cambiaron hace poco desde un dispositivo nuevo. Responde «¿Fuiste tú?» arriba para continuar.",
+  "Thanks. Your withdrawals continue.": "Gracias. Tus retiros continúan.",
+  "Your payout details are locked and other devices are signed out. We will contact you.": "Tus datos de cobro están bloqueados y los demás dispositivos han cerrado sesión. Nos pondremos en contacto contigo.",
+  "Was this you?": "¿Fuiste tú?",
+  "Yes, it was me": "Sí, fui yo",
+  "No, it wasn't me": "No, no fui yo",
+  "Your sign-in details and payout account were changed from a new device on {date}. Withdrawals not yet sent wait for your answer.": "El {date} se cambiaron tus datos de inicio de sesión y tu cuenta de cobro desde un dispositivo nuevo. Los retiros aún no enviados esperan tu respuesta."
 }
