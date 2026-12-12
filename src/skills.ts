@@ -304,7 +304,7 @@ export async function skillGate(env: Env, s: Pick<Settings, 'skill_required_to_p
 /** Sets the skill's price: 0 shares it for free; otherwise within the platform's range. */
 export async function setSkillPrice(env: Env, s: Settings, p: Project, cents: unknown, actor: string) {
   const c = Math.round(Number(cents));
-  if (!Number.isFinite(c) || c < 0) throw bad('skill_price_cents must be 0 (free) or a price in cents.');
+  if (!Number.isFinite(c) || c < 0) throw bad('skill_price_cents must be 0 (free) or a price in pence (GBP).');
   if (c > 0) {
     if (!s.paid_skills_enabled) throw forbidden('Selling build skills is turned off on this platform. Share it for free (0) instead.');
     if (c < s.skill_price_min_cents || c > s.skill_price_max_cents) throw bad(`A paid build skill costs from ${gbp(s.skill_price_min_cents)} to ${gbp(s.skill_price_max_cents)}.`);
