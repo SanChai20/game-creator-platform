@@ -53,7 +53,8 @@ check(S, 'K1 two sales of £80 at 15% give the creator 2 x 6800p, all available 
 const req0 = await c0.get('/api/console/payout-requirements');
 const types0 = (req0.json?.types || []).map((x) => x.type);
 check(S, 'K2 the payout account form comes from Wise\'s live requirements for the creator\'s currency', req0.status === 200 && req0.json.currency === 'GBP' && types0.includes('sort_code') && !types0.some((x) => /alipay/i.test(x)), { currency: req0.json?.currency, holder_is_legal_name: req0.json?.holder === c0.name || !!req0.json?.holder, types: types0 });
-if (types0.includes('email')) note(S, 'Wise offers an "email" recipient type for GBP (the money is claimed by whoever opens the email): the platform offers it too, with no bank account behind it');
+// F9 (owner's decision 2026-12-12): Wise's email recipient type is removed completely
+check(S, 'K2b (F9) the form offers no "email" recipient type (Wise offers one for every currency; the platform drops it)', req0.status === 200 && !types0.some((x) => String(x).toLowerCase() === 'email'), { types: types0 });
 const nb = await c0.put('/api/console/payout-recipient', { type: 'sort_code', details: details(0) });
 check(S, 'K3 linking a payout account without two-factor sign-in is refused', nb.status === 403 && nb.json?.code === 'mfa_setup_required', [nb.status, nb.json?.code]);
 const nr = await request(c0, MIN);
@@ -67,6 +68,17 @@ const c1 = await creator(2);
 const bad = await c1.put('/api/console/payout-recipient', { type: 'sort_code', details: { legalType: 'PRIVATE', sortCode: '000000', accountNumber: '1' } });
 const pBad = (await sql('SELECT wise_recipient_id FROM payout_profiles WHERE user_id = ?', [c1.id]))[0];
 check(S, 'K6 account details Wise rejects are refused with Wise\'s field errors and nothing is saved', bad.status >= 400 && bad.status < 500 && !pBad.wise_recipient_id, [bad.status, bad.json?.code, JSON.stringify(bad.json?.fields || bad.json?.error).slice(0, 200)]);
+// F9: a hand-built bind of the email type is refused before any Wise call (no quote, no recipient made at Wise)
+{
+  const em = { legalType: 'PRIVATE', email: `pt-${rid(4)}@example.com` };
+  const viaRoute = await c1.put('/api/console/payout-recipient', { type: 'email', details: em });
+  const viaFn = (await t('POST', 'payout', { user: c1.id, action: 'bind', type: 'email', details: em, wise: { quote: 'lower:0@always', createRecipient: 'verify:NONE:NONE@always' } })).json;
+  const name = (await sql('SELECT legal_name, wise_recipient_id FROM payout_profiles WHERE user_id = ?', [c1.id]))[0];
+  const atWise = ((await wise('GET', `/v2/accounts?profileId=${Number((await t('GET', 'env')).json?.wise?.profile)}&currency=GBP&size=100`)).json?.content || []).filter((a) => a.name?.fullName === name?.legal_name);
+  check(S, 'K2c (F9) linking an "email" account, through the route or the platform\'s own function, is refused with a 4xx before any Wise call: no quote or recipient call, nothing saved, no recipient in this name at Wise',
+    viaRoute.status >= 400 && viaRoute.status < 500 && viaFn?.ok === false && viaFn.status >= 400 && viaFn.status < 500 && (viaFn.faults || []).length === 0 && !name?.wise_recipient_id && atWise.length === 0,
+    { route: [viaRoute.status, viaRoute.json?.code], fn: [viaFn?.status, viaFn?.code], wise_calls: viaFn?.faults, saved: name?.wise_recipient_id || null, at_wise_in_this_name: atWise.length });
+}
 const b1 = await c1.put('/api/console/payout-recipient', { type: 'sort_code', details: details(0) });
 const prof1 = b1.json?.profile || {};
 const wr1 = prof1.wise_recipient_id ? (await wise('GET', '/v2/accounts/' + prof1.wise_recipient_id)).json : null;

@@ -35,6 +35,17 @@ export const job = async (name) => (await t('POST', 'job', { job: name })).json;
 export const cron = async (line) => (await t('POST', 'cron', { cron: line })).json;
 export const stripe = async (method, path, params) => (await t(method, 'stripe' + path + (method === 'GET' && params ? '?' + new URLSearchParams(params) : ''), method === 'GET' ? undefined : params || {})).json;
 export const wise = async (method, path, body) => (await t(method, 'wise' + path, method === 'GET' ? undefined : body || {})).json;
+/** Every country creators could be paid in before #516 closed JP, MX, IN, ID and AE with their currencies (src/regions.ts
+ *  PAYOUT_COUNTRIES_DEFAULT as it was): the suites that test the closed currencies give their test creators these
+ *  countries, so the test Worker opens them for the length of the suite and puts the setting back after. */
+export const CANDIDATE_COUNTRIES = ['GB', 'AT', 'BE', 'BG', 'HR', 'CY', 'CZ', 'DK', 'EE', 'FI', 'FR', 'DE', 'GR', 'HU', 'IE', 'IT', 'LV', 'LT', 'LU', 'MT', 'NL', 'PL', 'PT', 'RO', 'SK', 'SI', 'ES', 'SE', 'IS', 'LI', 'NO', 'CH', 'US', 'CA', 'AU', 'NZ', 'JP', 'HK', 'SG', 'KR', 'MX', 'IN', 'TR', 'ZA', 'ID', 'MY', 'PH', 'TH', 'VN', 'AE', 'IL'].join(',');
+/** Writes a setting row on the test Worker (value JSON-encoded, as the admin route stores it) or deletes it (undefined).
+ *  Settings are cached 15 s per isolate, so it waits 16 s after a change. */
+export async function putSettingRow(key, value) {
+  if (value === undefined) await sql('DELETE FROM settings WHERE key = ?', [key], true);
+  else await sql("INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at", [key, value, Date.now()], true);
+  await sleep(16000);
+}
 export const settings = async () => Object.fromEntries((await sql('SELECT key, value FROM settings')).map((r) => [r.key, r.value]));
 
 /** Buys a game as a buyer (the real route, with consent): { order, url } or { error, status }. */

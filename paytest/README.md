@@ -93,7 +93,15 @@ us and the issues these tests found.
 | `05-wise-webhooks` | The Wise webhook route: signatures, duplicates, refund amounts, payout failures, balance credits. |
 | `06-payout-transfer` | A transfer's life at Wise: funded, sent, received, bounced back, refunded, cancelled. |
 | `07-payout-currencies` | Every enabled payout currency besides GBP: requirements, a recipient of the local type, the quote, funding, sent or returned. `PAYTEST_CURRENCIES=EUR,USD` limits it. |
+| `07b-closed-currency-retest` | The currencies closed for payouts (JPY, MXN, IDR, HUF, AED) tried again with other recipient details Wise offers (another account type, other bank codes, a company), each to "sent and stays sent" or to where the sandbox stops it. The test Worker's settings are opened to every candidate for the run and put back. `PAYTEST_CURRENCIES` limits it. |
 | `08-wise-quotes-funding` | Wise in depth: expired quotes and rate changes, the fee cap, no answer or a refusal at each step of creating and funding a transfer, webhooks out of order and under the lease, the payout queue and the rate limits. `PAYTEST_ONLY=QA,FB,EC,QD` runs some groups. |
+
+| `09a-currency-gate` | The open payout currencies and countries: the code default against the open list in the results document, then, with the open list put in the test Worker's settings for the run, closed currencies and countries refused in payout details, the form's data, linking and withdrawing, and EUR still working to a quote. |
+
+`07` and `08` open the payout countries closed with their currencies (JP, MX, IN, ID, AE) on the test Worker for their run
+(`CANDIDATE_COUNTRIES` in `tests/lib.mjs`), because their test creators live there, and put the setting back after.
+A closed-currency rerun of `07` by hand (`PAYTEST_CURRENCIES=JPY,MXN,IDR,HUF,AED`) can be kept as
+`paytest/out/07a-closed-currencies-second-run.out`; the report picks up every `NN-` and `NNx-` output.
 
 A check passes only on what is read back from the platform, Stripe or Wise. `FINDING` lines are behaviour that differs
 from the design or the providers' documentation; `NOT TESTABLE` lines say what the sandbox cannot show, and why.

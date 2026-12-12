@@ -85,7 +85,18 @@ const d6 = 'paytest-' + rid(8), a6 = await ev({ event: fail, delivery: d6 });
 const e6 = (await rows(T)).find((r) => r.id === d6);
 check(S, 'V9 a payout-failure event is answered 200', a6.status === 200, a6.json);
 if (a6.json?.ignored || !e6) finding(S, `transfers#payout-failure is dropped: Wise documents its payload as data.transfer_id (no data.resource), the route reads data.resource.id, so it answers ${JSON.stringify(a6.json)} and stores nothing. The failure reason Wise gives (here ACCOUNT_CLOSED) is never recorded, and a failure that changes no transfer state goes unnoticed`);
-else check(S, 'V10 the payout failure is stored against its transfer', e6.event_type === 'transfers#payout-failure', e6);
+else {
+  check(S, 'V10 the payout failure is stored against its transfer', e6.event_type === 'transfers#payout-failure', e6);
+  // F1 fix: the reason is kept on the payout and admins are told once (followEvent > payoutFailure, src/payouts.ts)
+  const done6 = await waitFor(async () => { const r = (await rows(T)).find((x) => x.id === d6); if (r?.processed_at) return r; await job('payouts'); return null; }, 90000, 4000);
+  const pf = await payout(q.id);
+  const again = await ev({ event: fail, delivery: 'paytest-' + rid(8) });
+  await waitFor(async () => { const r = (await rows(T)).filter((x) => x.event_type === 'transfers#payout-failure' && !x.processed_at); if (!r.length) return true; await job('payouts'); return false; }, 90000, 4000);
+  const pf2 = await payout(q.id);
+  check(S, 'V10b (F1) the payout failure is processed: its reason (ACCOUNT_CLOSED: Recipient account is closed) is kept on the withdrawal and admins are alerted once (alerted_reason payout_failure:ACCOUNT_CLOSED); a second delivery of the same failure changes nothing',
+    !!done6?.processed_at && /ACCOUNT_CLOSED/.test(pf.wise_failure || '') && /closed/i.test(pf.wise_failure || '') && pf.alerted_reason === 'payout_failure:ACCOUNT_CLOSED' && again.status === 200 && pf2.alerted_reason === pf.alerted_reason && pf2.wise_failure === pf.wise_failure && pf2.status === pf.status,
+    { processed: !!done6?.processed_at, wise_failure: pf.wise_failure, alerted_reason: pf.alerted_reason, status: pf.status, second: { answer: again.json, alerted_reason: pf2.alerted_reason } });
+}
 
 // balances#update
 S = 'Wise balance';
@@ -105,7 +116,7 @@ S = 'Wise webhook';
 const o1 = await ev({ raw: 'not json' }), o2 = await ev({ raw: '{}' }), o3 = await ev({ event: event('transfers#state-change', {}) });
 check(S, 'V11 a signed body that is empty or names no transfer (Wise\'s test notification) is answered 200 and ignored', o2.status === 200 && o3.status === 200, [o2.json, o3.json]);
 if (o1.status >= 500) finding(S, `a correctly signed body that is not JSON makes the route fail with HTTP ${o1.status} (Wise would retry it); answering 400 would be cleaner`);
-else check(S, 'V12 a signed body that is not JSON is refused without an error', o1.status < 500, o1.status);
+else check(S, 'V12 (F2) a signed body that is not JSON is refused with 400 (bad body), so Wise does not retry it', o1.status === 400, [o1.status, o1.json]);
 
 await sleep(2000);
 note(S, `creator ${cr.id}, admin ${admin.id}`);

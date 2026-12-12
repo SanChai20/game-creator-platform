@@ -11,12 +11,15 @@ const ABOUT = {
   '05-wise-webhooks': 'The webhook route: signature, duplicates, events that claim more than Wise\'s record, refund amounts, balance credits. Exact events are signed by a key pair made in the test Worker; Wise\'s own deliveries are checked against Wise\'s key in 04 (U3) and 06 (T6).',
   '06-payout-transfer': 'A funded transfer through every state Wise\'s simulation offers: processing, funds converted, sent, bounced back, refunded, cancelled; delivery confirmation; the books at each step.',
   '07-payout-currencies': 'For each enabled currency besides GBP: Wise\'s requirements, a recipient of the local type, the quote (Wise\'s fee on top of the creator\'s amount), funding from the GBP balance, and "sent" (or the return path where the sandbox bounces the currency).',
+  '07a-closed-currencies-second-run': 'Suite 07 run again for the closed currencies only (PAYTEST_CURRENCIES=JPY,MXN,IDR,HUF,AED), with the same test account details, as the second attempt the owner asked for.',
+  '07b-closed-currency-retest': 'A second attempt at the currencies closed for payouts (all but INR, which the platform cannot link): for each, other recipient details Wise offers through the real form flow (another account type, other bank or branch codes from Wise\'s own lists, a company), each taken through linking, the quote, funding and Wise\'s simulation, to see whether any reaches "sent" and stays sent in the sandbox.',
   '08-wise-quotes-funding': 'Wise in depth: expired quotes and rate changes, the fee cap, Wise not answering or refusing at each step of creating and funding a transfer, webhooks out of order and while a run holds the lease, the queue (oldest first, cash, run size, one run at a time, cancel against the run) and the rate limits. Answers the sandbox cannot give are put at the edge of the real client (faultyWise); the suite holds the payouts lease between its own runs so the scheduled run never works on a staged payout.',
+  '09a-currency-gate': 'The open payout currencies and countries (#516): the code default of payout_recipient_currencies against the open list in this document, and, with the open list in force on the test Worker, the closed currencies and countries refused in payout details, the payout form\'s data, linking and withdrawing, a creator whose currency closed moving to EUR, and EUR still working to a quote.',
 };
 const esc = (s) => String(s).replace(/\|/g, '\\|').replace(/[\r\n]+/g, ' ');
 const env = existsSync(join(out, 'env.json')) ? JSON.parse(readFileSync(join(out, 'env.json'), 'utf8')) : null;
 let commit = ''; try { commit = execSync('git log -1 --format=%h%x20%s', { cwd: root }).toString().trim(); } catch { /* not a checkout */ }
-const files = existsSync(out) ? readdirSync(out).filter((f) => /^\d\d-.*\.out$/.test(f) && !/^0[123]-/.test(f)).sort() : [];
+const files = existsSync(out) ? readdirSync(out).filter((f) => /^\d\d[a-z]?-.*\.out$/.test(f) && !/^0[123][a-z]?-/.test(f)).sort() : [];
 let cases = '', totals = [];
 for (const f of files) {
   const name = f.replace(/\.out$/, ''), lines = readFileSync(join(out, f), 'utf8').split('\n');

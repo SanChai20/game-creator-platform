@@ -17,8 +17,8 @@ code=$(curl -s -o paytest/out/env.json -w '%{http_code}' -H "x-paytest-key: $PAY
 want="${*:-all}"
 pick() {
   case "$want" in
-    all) ls paytest/tests/[0-9][0-9]-*.mjs ;;
-    wise) ls paytest/tests/[0-9][0-9]-*.mjs | grep -v '/0[123]-' ;;
+    all) ls paytest/tests/[0-9][0-9]-*.mjs paytest/tests/[0-9][0-9][a-z]-*.mjs 2>/dev/null | sort ;;
+    wise) ls paytest/tests/[0-9][0-9]-*.mjs paytest/tests/[0-9][0-9][a-z]-*.mjs 2>/dev/null | sort | grep -v '/0[123][a-z]\?-' ;;
     stripe) ls paytest/tests/0[123]-*.mjs ;;
     *) for n in $want; do ls paytest/tests/"$n"-*.mjs; done ;;
   esac

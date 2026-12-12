@@ -7,12 +7,12 @@
 // suite holds the lease itself (/t/lease) and hands it to each run it makes (/t/job unhold), taking it back right after
 // (rehold). Wise's webhooks that arrive meanwhile are stored and processed by the suite's next run, as the platform
 // queues them while a run holds the lease. PAYTEST_ONLY=QA,FB,EC,QD runs some groups only.
-import { t, user, sale, sql, state, job, wise, settings, purchaseOf, sum, waitFor, sleep, rid, check, note, finding, notTestable, done } from './lib.mjs';
+import { t, user, sale, sql, state, job, wise, settings, purchaseOf, sum, waitFor, sleep, rid, check, note, finding, notTestable, done, CANDIDATE_COUNTRIES } from './lib.mjs';
 
 const ONLY = (process.env.PAYTEST_ONLY || '').toUpperCase().split(/[\s,]+/).filter(Boolean);
 const on = (g) => !ONLY.length || ONLY.includes(g);
 const S0 = await settings();
-const KEEP = ['payouts_enabled', 'payout_reserve_floor_cents', 'payout_fee_cap_percent', 'payout_recipient_currencies', 'backup_withholding_percent', 'payout_account_hold_hours'];
+const KEEP = ['payouts_enabled', 'payout_reserve_floor_cents', 'payout_fee_cap_percent', 'payout_recipient_currencies', 'payout_countries', 'backup_withholding_percent', 'payout_account_hold_hours'];
 const MIN = Number(S0.payout_min_cents ?? 10000), RESERVE = Number(S0.new_creator_reserve_percent ?? 10);
 const PROFILE = Number((await t('GET', 'env')).json?.wise?.profile);
 const admin = await user('admin');
@@ -105,7 +105,7 @@ async function sweep(keep = []) {
 let acct = 0;
 /** A creator with two-factor sign-in, an approved payout profile, two matured £80 sales (13600p), a linked account whose
  *  checks (and the first-withdrawal review) are done. cur: GBP (sort code) or a key of FX. */
-async function creator(cur = 'GBP') {
+async function creator(cur = 'GBP', o = {}) {
   const fx = FX[cur];
   const cr = await user('creator', { two_factor: true, games: { H: 8000 }, legal_name: legal(), ...(fx ? { currency: cur, country: fx.country } : {}) });
   const xs = await Promise.all([sale(cr.games.H), sale(cr.games.H)]);
@@ -115,7 +115,10 @@ async function creator(cur = 'GBP') {
   const b = await cr.put('/api/console/payout-recipient', fx ? { type: fx.type, details: fx.d } : { type: 'sort_code', details: { legalType: 'PRIVATE', sortCode: a[0], accountNumber: a[1] } });
   if (b.status !== 200) throw new Error(`bind ${cur} failed: ` + b.text.slice(0, 300));
   await admin.post(`/api/admin/payouts/profiles/${cr.id}/checks`, { tier2: { status: 'approved', ref: 'paytest' } });
-  const f = await admin.post(`/api/admin/payouts/profiles/${cr.id}/checks`, b.json.profile.verification_status === 'fallback' ? { fallback_doc: true, first_payout: true } : { first_payout: true });
+  // o.review === false: the first-withdrawal review is not recorded (only an admin can record it)
+  const fp = o.review === false ? {} : { first_payout: true };
+  const body = b.json.profile.verification_status === 'fallback' ? { fallback_doc: true, ...fp } : fp;
+  const f = Object.keys(body).length ? await admin.post(`/api/admin/payouts/profiles/${cr.id}/checks`, body) : { status: 200 };
   if (f.status !== 200) throw new Error('checks failed: ' + f.text.slice(0, 300));
   cr.cur = cur;
   return cr;
@@ -143,6 +146,7 @@ async function authorised(cr, amount = MIN) {
 /** Cancels whatever a creator has open without a transfer (after a case that stopped half way). */
 async function tidy(...crs) { for (const cr of crs) if (cr) for (const p of await openOf(cr.id)) await cancel(cr, p.id).catch(() => {}); }
 const funded = [];   // GBP payouts funded by the cases, for the webhook cases (C)
+const REFUSED_REASONS_SEEN = new Set(['recipient_invalid', 'transfer_refused']);   // src/payouts.ts REFUSED_REASONS (#518)
 /** Runs one case; an exception is a failed check, never a silent stop. */
 async function cse(S, id, fn, ...crs) {
   try { await hold(); await fn(); }
@@ -152,6 +156,13 @@ const short = (p) => p && { id: p.id, status: p.status, hold: p.hold_reason, due
 
 const settingsChanged = new Set();
 try {
+  // the JPY test creator lives in Japan, a payout country closed with JPY since #516: the candidate countries are opened
+  // for this suite (put back in the finally below)
+  if (S0.payout_countries !== JSON.stringify(CANDIDATE_COUNTRIES)) {
+    settingsChanged.add('payout_countries');
+    await sql("INSERT INTO settings (key, value, updated_at) VALUES ('payout_countries', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at", [JSON.stringify(CANDIDATE_COUNTRIES), Date.now()], true);
+    await sleep(16000);
+  }
   await hold();
   // the queue is drained first: Wise events queued earlier, and anything due
   await drain();
@@ -348,9 +359,44 @@ try {
       if (fixed) check(S, 'FB3 Wise refuses to create the transfer (bank not recognised): held recipient_invalid with a deadline, and the create call is not repeated every run', true, ev);
       else if (last.status === 'held' && last.hold_reason === 'transfer_refused') finding(S, `FB3 (F12, still open) Wise refused to create the transfer (validation.failure.bankDetails.missing, at the edge of the client, three runs): the payout is held "transfer_refused" with ${last.action_due_at ? 'a deadline' : 'no deadline'} and ${last.alerted_reason ? 'an alert' : 'no alert'}, the create call is repeated every run and attempts grows (${ps.map((p) => p.attempts).join(' > ')}); expected recipient_invalid with a deadline and no create call every run. ${JSON.stringify(ev)}`);
       else check(S, 'FB3 Wise refuses to create the transfer: the payout is held', false, ev);
-      const c = await cancel(c3, p0.id);
-      if (c.status === 200) spare.push(c3);
+      // #518 (F12): the refusal is asked again hourly (src/payouts.ts step: REFUSED_REASONS, updated_at older than an hour)
+      // and ends after the action period (ACTION_REASONS, action_expired). Both shown with SQL moving the clock.
+      if (last.status === 'held' && REFUSED_REASONS_SEEN.has(last.hold_reason)) {
+        await sql('UPDATE payouts SET updated_at = ? WHERE id = ?', [Date.now() - 3700000, p0.id], true);
+        const r4 = await frun(plan), p4 = await payout(p0.id), c4n = r4._faults.filter((f) => f.startsWith('createTransfer')).length;
+        check(S, 'FB3b (F12) an hour later (SQL: updated_at aged 1 h 2 min) the create call is made once more; still refused, the hold, its deadline and the attempts follow (deadline unchanged)',
+          c4n === 1 && p4.status === 'held' && p4.hold_reason === last.hold_reason && p4.action_due_at === last.action_due_at && p4.attempts === last.attempts + 1,
+          { run: (({ _faults, ...r }) => r)(r4), create_calls: c4n, ...short(p4) });
+        await sql('UPDATE payouts SET action_due_at = ? WHERE id = ?', [Date.now() - 1000, p0.id], true);
+        const r5 = await frun(plan), p5 = await payout(p0.id), l5 = await ledger(p0.id);
+        check(S, 'FB3c (F12) after the action period (SQL: action_due_at into the past) the withdrawal is cancelled with nothing at Wise and the amount back once',
+          p5.status === 'canceled' && !p5.wise_transfer_id && l5.length === 2 && sum(l5) === 0 && balanced(await journal(p0.id)) && (await wiseTransfersFor({ ctid: p0.customer_transaction_id })).length === 0,
+          { run: (({ _faults, ...r }) => r)(r5), status: p5.status, note: p5.note, ledger: lf(l5) });
+        if (p5.status === 'canceled') spare.push(c3);
+      } else {
+        const c = await cancel(c3, p0.id);
+        if (c.status === 200) spare.push(c3);
+      }
     }, c3);
+
+    await cse(S, 'FB3d', async () => {
+      // #518 (F12) second outcome: a refusal that is not about the payout account (code and message name no recipient,
+      // account or bank) is held transfer_refused, admins are alerted once, asked again hourly, ends after the action period
+      const [cr] = await spareCreators(1);
+      await drain(); const p0 = await authorised(cr);
+      const plan = { createTransfer: 'refuse:transfer.route.unavailable@always' }, rs = [], ps = [];
+      for (let i = 0; i < 3; i++) { rs.push(await frun(plan)); ps.push(await payout(p0.id)); }
+      const creates = rs.map((r) => r._faults.filter((f) => f.startsWith('createTransfer')).length), last = ps[2];
+      check(S, 'FB3d (F12) Wise refuses to create the transfer for a reason that is not the account (transfer.route.unavailable, at the edge of the client, three runs): held transfer_refused with a deadline, admins alerted once (alerted_reason transfer_refused), the create call made once and not repeated within the hour',
+        ps.every((p) => p.status === 'held' && p.hold_reason === 'transfer_refused') && last.alerted_reason === 'transfer_refused' && last.action_due_at > Date.now() && creates[0] === 1 && creates[1] === 0 && creates[2] === 0 && !last.wise_transfer_id,
+        { runs: rs.map(({ _faults, ...r }) => r), create_calls_per_run: creates, last: short(last) });
+      await sql('UPDATE payouts SET action_due_at = ? WHERE id = ?', [Date.now() - 1000, p0.id], true);
+      const r5 = await frun(plan), p5 = await payout(p0.id), l5 = await ledger(p0.id);
+      check(S, 'FB3e (F12) after the action period (SQL) the transfer_refused withdrawal ends: cancelled "this payout route could not be used in time", the amount back once',
+        p5.status === 'canceled' && /could not be used in time/.test(p5.note || '') && l5.length === 2 && sum(l5) === 0 && balanced(await journal(p0.id)),
+        { run: (({ _faults, ...r }) => r)(r5), status: p5.status, note: p5.note, ledger: lf(l5) });
+      if (p5.status === 'canceled') spare.push(cr); else await tidy(cr);
+    });
 
     await cse(S, 'FB4', async () => {
       await drain(); const p0 = await authorised(c4);
@@ -429,12 +475,15 @@ try {
       for (let i = 0; i < 3; i++) { rs.push(await frun(plan)); ps.push(await payout(p0.id)); }
       const calls = rs.map((r) => r._faults.filter((f) => f.startsWith('fund')).length), last = ps[2];
       const ev = { runs: rs.map(({ _faults, ...r }) => r), fund_calls_per_run: calls, last: short(last) };
-      const fixed = !!last.alerted_reason && calls[1] === 0 && calls[2] === 0;
-      if (fixed) check(S, 'FB9 the funding is refused with an HTTP error (403 forbidden) three runs: the admin is alerted once and the call is not repeated every run', true, ev);
+      const fixed = last.alerted_reason === 'fund_refused' && calls[1] === 0 && calls[2] === 0 && last.status === 'funding' && /^fund_refused:\d+$/.test(last.hold_reason || '') && last.action_due_at > Date.now() && !last.funded_at;
+      if (fixed) check(S, 'FB9 (F3) the funding is refused with an HTTP error (403 forbidden) three runs: the admin is alerted once (fund_refused), the action period starts (a deadline), and the call is not repeated within the hour', true, ev);
       else if (ps.every((p) => p.status === 'funding' && p.hold_reason === 'forbidden' && !p.funded_at) && calls.every((n) => n >= 1)) finding(S, `FB9 (F3, still open) a funding call Wise refuses with an HTTP error (403 forbidden, at the edge of the client) is repeated on every run (funding calls per run: ${calls.join(', ')}), result fund_refused each time, ${last.alerted_reason ? 'alerted' : 'no alert'} and ${last.action_due_at ? 'a deadline' : 'no deadline'}; expected an admin alert once and no call every run. ${JSON.stringify(ev)}`);
       else check(S, 'FB9 the funding refused with an HTTP error: the payout stays reserved in "funding"', false, ev);
+      // #509 (F3): a refused funding is asked again only hourly; the hour is moved with SQL (the fund_refused mark aged)
+      const mark = /^fund_refused:(\d+)$/.exec((await payout(p0.id)).hold_reason || '');
+      if (mark) await sql('UPDATE payouts SET hold_reason = ? WHERE id = ?', ['fund_refused:' + (Number(mark[1]) - 3700000), p0.id], true);
       const r4 = await frun(), p4 = await payout(p0.id);
-      check(S, 'FB9b once Wise accepts the call again, the next run funds it once', !!p4.funded_at && (await fundedRows(p0.id)).length === 1, { run: r4, ...short(p4) });
+      check(S, `FB9b once Wise accepts the call again, the next run${mark ? ' after the hour (SQL: the fund_refused mark aged 1 h 2 min)' : ''} funds it once`, !!p4.funded_at && (await fundedRows(p0.id)).length === 1, { run: r4, ...short(p4) });
       if (p4.funded_at) funded.push({ cr: c9, id: p0.id });
     }, c9);
 
@@ -688,6 +737,79 @@ try {
       const rs = await Promise.all(Array.from({ length: 60 }, () => wise('GET', '/v1/transfers/' + id)));
       const by = {}; for (const r of rs) by[r.status] = (by[r.status] || 0) + 1;
       note(S, `QD8 Wise's own limit (information): 60 parallel GET /v1/transfers/${id} answered ${JSON.stringify(by)} (${by[429] || 0} were 429)`);
+    });
+
+    await cse(S, 'QD9', async () => {
+      // runQueue's new-funding list: status IN ('authorized','held') AND wise_transfer_id IS NULL ORDER BY requested_at, id
+      // LIMIT max. Two older withdrawals held for a reason only an admin clears (first-payout review not recorded) and one
+      // newer, fully reviewed, authorised one; runs with max 2. Expected: the newer one is funded within a run or two.
+      const hs = await Promise.all([creator('GBP', { review: false }), creator('GBP', { review: false })]);
+      const [cn] = await spareCreators(1);
+      await drain();
+      const ph = [];
+      for (const h of hs) { ph.push(await authorised(h)); await sleep(1100); }
+      const pn = await authorised(cn);
+      const others = (await sql("SELECT COUNT(*) AS n FROM payouts WHERE status IN ('authorized','held') AND wise_transfer_id IS NULL AND requested_at < ? AND id NOT IN (?, ?)", [pn.requested_at, ph[0].id, ph[1].id]))[0].n;
+      const rounds = [];
+      let xs = [];
+      for (let i = 0; i < 3; i++) {
+        const window = (await sql("SELECT id FROM payouts WHERE status IN ('authorized','held') AND wise_transfer_id IS NULL ORDER BY requested_at, id LIMIT 2")).map((r) => r.id);
+        const r = await frun(null, { max: 2 });
+        xs = await Promise.all([...ph, pn].map((p) => payout(p.id)));
+        rounds.push({ window: window.map((id) => (id === pn.id ? 'newer' : ph.findIndex((p) => p.id === id) >= 0 ? 'held' + ph.findIndex((p) => p.id === id) : id)), run: r, held: xs.slice(0, 2).map((x) => `${x.status}:${x.hold_reason}`), newer: `${x2(xs[2])}` });
+        if (xs[2].funded_at) break;
+      }
+      function x2(x) { return `${x.status}${x.hold_reason ? ':' + x.hold_reason : ''}${x.funded_at ? ' funded' : ''}`; }
+      const ev = { other_older_unsent: others, rounds };
+      if (xs[2].funded_at) check(S, `QD9 two older withdrawals held for the first-payout review (only an admin clears it) and a newer fundable one, runs of max 2: the newer one is funded (run ${rounds.length})`, true, ev);
+      else if (xs.slice(0, 2).every((x) => x.status === 'held' && x.hold_reason === 'first_payout_review')) finding(S, `QD9 (F13) held withdrawals fill the run's window and starve fundable ones: two older withdrawals held for the first-payout review (only an admin clears it) take both places of a run of max 2 (runQueue: status IN ('authorized','held') AND wise_transfer_id IS NULL ORDER BY requested_at, id LIMIT max), so the newer, fully reviewed, authorised withdrawal is never looked at in ${rounds.length} runs (still ${x2(xs[2])}). With the default run size (20) the same happens behind 20 such holds. ${JSON.stringify(ev)}`);
+      else check(S, 'QD9 the staged withdrawals are as set up (two held first_payout_review, one authorised)', false, ev);
+      // the held ones are cancelled by their creators; the newer one is funded by a normal run (max 40)
+      for (let i = 0; i < 2; i++) await cancel(hs[i], ph[i].id);
+      if (!xs[2].funded_at) await frun();
+      const pf = await payout(pn.id);
+      if (pf.funded_at) funded.push({ cr: cn, id: pn.id }); else await tidy(cn);
+      note(S, `QD9 cleanup: held ones ${(await Promise.all(ph.map((p) => payout(p.id)))).map((x) => x.status).join(', ')}; newer ${x2(pf)} after a run of max ${MAX}`);
+    });
+
+    await cse(S, 'QD10', async () => {
+      // runQueue's follow-up list: status IN ('funding','unknown') OR (status = 'held' AND wise_transfer_id IS NOT NULL)
+      // ORDER BY updated_at LIMIT max. Three funded transfers stay "processing" at Wise; the newest is moved on to
+      // outgoing_payment_sent at Wise while the suite holds the lease and its queued Wise events are deleted with SQL (the
+      // webhook never arrived). Runs of max 2. Expected: it becomes "sent" by polling.
+      const cs = await spareCreators(3);
+      await drain();
+      const ps = [];
+      for (const c of cs) { ps.push(await authorised(c)); await sleep(1100); }
+      await frun();
+      let xs = await Promise.all(ps.map((p) => payout(p.id)));
+      if (!xs.every((x) => x.funded_at)) throw new Error('the three withdrawals were not funded: ' + JSON.stringify(xs.map(short)));
+      const T = xs.map((x) => x.wise_transfer_id);
+      for (const id of T) await wise('GET', `/v1/simulation/transfers/${id}/processing`);
+      await sleep(6500);
+      const sims = [await sim(T[2], 'funds_converted'), await sim(T[2], 'outgoing_payment_sent')];
+      await sleep(8000);
+      const atWise = await Promise.all(T.map((id) => wiseTransfer(id).then((w) => w?.status)));
+      const gone = async () => (await sql('SELECT COUNT(*) AS n FROM wise_events WHERE transfer_id = ? AND processed_at IS NULL', [String(T[2])]))[0].n
+        + ((await sql('DELETE FROM wise_events WHERE transfer_id = ? AND processed_at IS NULL', [String(T[2])], true)), 0);
+      let deleted = await gone();
+      const inflight = (await sql("SELECT COUNT(*) AS n FROM payouts WHERE status IN ('funding','unknown') OR (status = 'held' AND wise_transfer_id IS NOT NULL)"))[0].n;
+      const runs = Math.max(5, Math.ceil(inflight / 2) + 1), rounds = [];
+      for (let i = 0; i < runs; i++) {
+        deleted += await gone();
+        const before = await Promise.all(ps.map((p) => payout(p.id)));
+        const window = (await sql("SELECT id FROM payouts WHERE status IN ('funding','unknown') OR (status = 'held' AND wise_transfer_id IS NOT NULL) ORDER BY updated_at LIMIT 2")).map((r) => r.id);
+        const r = await frun(null, { max: 2 });
+        const after = await Promise.all(ps.map((p) => payout(p.id)));
+        rounds.push({ window: window.map((id) => { const k = ps.findIndex((p) => p.id === id); return k >= 0 ? 'ours' + k : 'other'; }), run: r,
+          ours: after.map((x, k) => `${x.status}${x.updated_at !== before[k].updated_at ? ' (updated_at moved' + (x.status === before[k].status && x.wise_status === before[k].wise_status ? ', nothing changed' : '') + ')' : ''}`) });
+        xs = after;
+        if (xs[2].status === 'sent') break;
+      }
+      const ev = { in_flight_at_start: inflight, wise_states: atWise, sims, deleted_events: deleted, rounds };
+      if (xs[2].status === 'sent') check(S, `QD10 three funded transfers in flight (with ${inflight} in the follow-up list in all), the newest sent at Wise and its webhook never arrived (SQL: its queued Wise events deleted), runs of max 2: it becomes "sent" by polling (run ${rounds.length})`, atWise[2] === 'outgoing_payment_sent', ev);
+      else finding(S, `QD10 (F14) follow-up polling starves when more than a run's size are in flight: the newest of three funded transfers was sent at Wise (${atWise[2]}) with its webhook gone, and ${rounds.length} runs of max 2 never reached it (runQueue: ... ORDER BY updated_at LIMIT max). ${JSON.stringify(ev)}`);
+      for (const x of xs) if (x.funded_at && x.status === 'funding') funded.push({ cr: cs[xs.indexOf(x)], id: x.id });
     });
   }
   await sweep();
