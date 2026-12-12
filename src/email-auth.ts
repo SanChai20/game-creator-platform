@@ -18,6 +18,9 @@ export const LINK_TTL_MS = 24 * 60 * 60 * 1000;         // a sign-up link works 
 export const CODE_TTL_MS = 10 * 60 * 1000;              // a code works for 10 minutes
 export const CODE_TRIES = 5;                            // wrong codes before the handle is gone and a new code is needed
 export const CONFIRM_WINDOW_MS = 10 * 60 * 1000;        // how long a proof (sign-in, code, passkey) allows sensitive changes
+export const ADMIN_CONFIRM_WINDOW_MS = 4 * 60 * 60 * 1000; // the same on the admin site (its own sign-ins), chosen by the owner
+/** How long a proof counts on this site: four hours on the admin site, ten minutes elsewhere. */
+export const confirmWindowFor = (site?: string | null): number => site === 'admin' ? ADMIN_CONFIRM_WINDOW_MS : CONFIRM_WINDOW_MS;
 export type CodePurpose = 'login' | 'confirm' | 'email';
 
 export const normEmail = (raw: unknown) => String(raw || '').trim().toLowerCase().slice(0, 254);
@@ -108,9 +111,9 @@ export async function markConfirmed(env: Env, loginId: string, at = now(), mfa =
   await env.DB.prepare(`UPDATE sessions SET confirmed_at = ?1${mfa ? ', mfa_at = ?1' : ''} WHERE id = ?2`).bind(at, loginId).run();
 }
 /** Until when this sign-in may make sensitive changes, or 0 when it has to prove it is its owner first. */
-export async function confirmedUntil(env: Env, loginId: string | null, at = now()): Promise<number> {
+export async function confirmedUntil(env: Env, loginId: string | null, at = now(), windowMs = CONFIRM_WINDOW_MS): Promise<number> {
   if (!loginId) return 0;
   const r = await env.DB.prepare('SELECT confirmed_at FROM sessions WHERE id = ?').bind(loginId).first<{ confirmed_at: number | null }>();
-  const until = (r?.confirmed_at || 0) + CONFIRM_WINDOW_MS;
+  const until = (r?.confirmed_at || 0) + windowMs;
   return until > at ? until : 0;
 }

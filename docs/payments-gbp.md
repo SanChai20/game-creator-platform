@@ -51,6 +51,22 @@ the model, where it lives in the code, the cutover, and what a person has to do 
   live Wise API. Phase 2 records identity, tax and sanctions reviews. Paying out to Alipay in mainland China is behind
   its own switch (`payout_alipay_enabled`, off).
 - **No Stripe Connect.** Every sale is on the platform's own Stripe account (`docs/stripe.md`).
+- **One consumer, guarded claims (migration 0098).** The payout run and Wise webhooks share one lease (`job_locks`,
+  `src/locks.ts`): a second run while one holds it does nothing, and a webhook that arrives then waits in `wise_events`
+  for the run. Inside a run each payout is claimed with a guarded status change before Wise is called, the transfer id is
+  saved before funding (nothing is funded if that write fails), and a payout left in `funding` without an id is settled
+  from Wise's own record (its `customerTransactionId` or quote) instead of making another transfer. A funding refused
+  with `transfer.invalid-state` is looked up, never treated as a failure or given back. A cancellation only closes a
+  payout that has nothing at Wise, checked in the statement that closes it.
+- **Refunds in the buyer's currency.** Stripe's refund amounts are in the charge's currency, so each refund is kept with
+  its currency and compared with the charge in that currency; the sale's GBP split is reversed in the same share, and the
+  exchange difference Stripe takes on the day of the refund (from the refund's balance transaction) is a platform
+  expense (`refund_fx:<refund>`). Each refund attempt has its own idempotency key (`refund:<purchase>:<attempt>`) and is
+  claimed before Stripe is called; a failed refund handed back again is never taken as a success.
+- **Rate limits.** Stripe (docs.stripe.com/rate-limits: 100 requests a second live, 25 per endpoint): a 429 is sent again
+  with the same idempotency key after an exponential backoff with jitter, twice at most. Wise (personal-token limits are
+  not guaranteed; a 429 carries Retry-After): one wait of up to 10 s, then the run stops calling Wise until its next turn.
+  The payout run is serial and handles at most 20 payouts, so normal volume stays far below either limit.
 
 ## Where it lives
 

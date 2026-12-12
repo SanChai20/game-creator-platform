@@ -101,6 +101,11 @@ test('a proof keeps a sign-in confirmed for ten minutes', async () => {
   await A.markConfirmed(e, 's1', T + A.CONFIRM_WINDOW_MS + 5);
   assert.ok(await A.confirmedUntil(e, 's1', T + A.CONFIRM_WINDOW_MS + 6) > 0);
   assert.equal(await A.confirmedUntil(e, null, T), 0);
+  // the admin site keeps a proof for four hours (confirmWindowFor)
+  assert.equal(A.confirmWindowFor('admin'), 4 * 3600_000);
+  assert.equal(A.confirmWindowFor('play'), A.CONFIRM_WINDOW_MS);
+  assert.ok(await A.confirmedUntil(e, 's1', T + A.CONFIRM_WINDOW_MS + 5 + 3 * 3600_000, A.confirmWindowFor('admin')) > 0);
+  assert.equal(await A.confirmedUntil(e, 's1', T + A.CONFIRM_WINDOW_MS + 5 + 4 * 3600_000 + 1, A.confirmWindowFor('admin')), 0);
 });
 
 test('the migration drops every password and open reset link', () => {
