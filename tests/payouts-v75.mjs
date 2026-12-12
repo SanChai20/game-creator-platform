@@ -764,3 +764,27 @@ test('E10 (R07): a refund after the authorisation: the withdrawal is stopped bef
   await P.runPayouts(c.env, RES, c.wise);
   assert.ok(c.env.DB.sql.prepare('SELECT funded_at FROM payouts WHERE id = ?').get(c.q.id).funded_at);
 });
+
+// ---- external audit acd110b, R10 (E12): an event whose lookup failed is not done ---------------------------------------
+test('E12 (R10): a Wise event whose transfer lookup fails stays unprocessed, is retried with a wait, and then followed once', async () => {
+  const { env, wise, q } = await readyToWithdraw(S);
+  await P.runPayouts(env, S, wise);
+  const tid = env.DB.sql.prepare('SELECT wise_transfer_id FROM payouts WHERE id = ?').get(q.id).wise_transfer_id;
+  wise.transfers.get(tid).status = 'outgoing_payment_sent';
+  wise.failNext.getTransfer = 'unknown';
+  assert.equal(await P.wiseEvent(env, S, 'dlv_1', tid, 'outgoing_payment_sent', wise), 'unknown');
+  const ev = () => env.DB.sql.prepare("SELECT processed_at, attempts, retry_at FROM wise_events WHERE id = 'dlv_1'").get();
+  assert.equal(ev().processed_at, null);
+  assert.equal(ev().attempts, 1);
+  assert.ok(ev().retry_at > Date.now());
+  // the same delivery again is a duplicate, and the run leaves it until its retry time
+  assert.equal(await P.wiseEvent(env, S, 'dlv_1', tid, 'outgoing_payment_sent', wise), 'duplicate');
+  const r1 = await P.runPayouts(env, S, wise);
+  assert.equal(r1.event_sent, undefined);
+  assert.equal(ev().processed_at, null);
+  env.DB.sql.exec("UPDATE wise_events SET retry_at = 0 WHERE id = 'dlv_1'");
+  const r2 = await P.runPayouts(env, S, wise);
+  assert.equal(r2.event_sent, 1);
+  assert.ok(ev().processed_at);
+  assert.equal(env.DB.sql.prepare('SELECT status FROM payouts WHERE id = ?').get(q.id).status, 'sent');
+});

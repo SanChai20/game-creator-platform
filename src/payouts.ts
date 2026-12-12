@@ -609,7 +609,8 @@ async function runQueue(env: Env, s: RunSettings, api: WiseApi, max: number, lea
     return true;
   };
   // Wise webhooks that arrived while a run held the lease were queued (wise_events.processed_at IS NULL): followed first.
-  const events = (await env.DB.prepare('SELECT id, transfer_id FROM wise_events WHERE processed_at IS NULL ORDER BY received_at LIMIT ?').bind(max).all<{ id: string; transfer_id: string }>()).results;
+  // One whose lookup failed waits for its retry time, so it never keeps newer events out (R10).
+  const events = (await env.DB.prepare('SELECT id, transfer_id FROM wise_events WHERE processed_at IS NULL AND (retry_at IS NULL OR retry_at <= ?) ORDER BY received_at LIMIT ?').bind(now(), max).all<{ id: string; transfer_id: string }>()).results;
   for (const ev of events) {
     if (!(await go())) return out;
     try { bump('event_' + (await followEvent(env, s, api, ev.id, ev.transfer_id))); }
@@ -1204,6 +1205,13 @@ async function followEvent(env: Env, s: RunSettings, api: WiseApi, deliveryId: s
   if (ev?.event_type === 'transfers#payout-failure') await payoutFailure(env, transferId, ev.failure_code, ev.failure_description);
   const p = await env.DB.prepare('SELECT * FROM payouts WHERE wise_transfer_id = ?').bind(transferId).first<PayoutRow>();
   const out = p ? await follow(env, api, p, s) : 'unknown_transfer';
+  if (out === 'unknown') {
+    // Wise did not answer the lookup (audit R10/E12): the event is not done. It is tried again by the run, waiting 2, 4,
+    // 8 … minutes up to an hour; admins are told once after a day of failed lookups.
+    const r = await env.DB.prepare('UPDATE wise_events SET attempts = attempts + 1, retry_at = ?2 + MIN(3600000, 60000 * (1 << MIN(attempts + 1, 6))) WHERE id = ?1 AND processed_at IS NULL RETURNING attempts').bind(deliveryId, now()).first<{ attempts: number }>();
+    if (r?.attempts === 30) await moneyAlertMail(env, 'a Wise event cannot be followed', [`Wise event ${deliveryId} (transfer ${transferId}): the transfer could not be looked up at Wise 30 times in a row.`, 'It keeps being tried hourly. Check the transfer in Wise and the API credentials.']).catch(() => 0);
+    return out;
+  }
   await env.DB.prepare('UPDATE wise_events SET processed_at = ? WHERE id = ?').bind(now(), deliveryId).run();
   return out;
 }
