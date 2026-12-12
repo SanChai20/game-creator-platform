@@ -21,6 +21,7 @@ import { withLease } from './locks';
 import { moneyAlertMail, refundDecidedMail, refundFailedMail, refundReceivedMail, saleRefundedMail } from './mail';
 import { stripe } from './stripe';
 import { now, rid } from './util';
+import { verifiedSeconds } from './play-clock';
 
 type RS = Pick<Settings, 'refund_window_hours' | 'refund_max_play_minutes'>;
 type Limits = Partial<Pick<Settings, 'refund_limit_count' | 'refund_limit_days'>>;
@@ -91,18 +92,24 @@ export const overRefundLimit = (s: Limits, recentRefunds: number) => (s.refund_l
 export const SILENT_SESSIONS = 1;
 export const SILENT_GRACE_MS = 2 * 60_000;
 
-/** Play time per game for one player, measured by the platform alone (see earnings.ts playedSeconds): the sum of each
- *  session from its start to the last check-in of the page showing it, and how far the game's own heartbeats ran past
- *  those check-ins (which never adds play time, but means the platform could not confirm it). */
+/** Play time per game for one player, measured by the platform alone (src/play-clock.ts verifiedSeconds): each session
+ *  from its start to the last check-in of the page showing it, without the stretches no check-in came (the computer slept,
+ *  the network dropped) and with time two sessions were open at once counted once (audit R17); and how far the game's own
+ *  heartbeats ran past those check-ins (which never adds play time, but means the platform could not confirm it). */
 async function playTimes(env: Env, userId: string, projectIds: string[], at = now()): Promise<Map<string, { played: number; unconfirmed: number }>> {
   const out = new Map<string, { played: number; unconfirmed: number }>();
   if (!projectIds.length) return out;
-  const r = await env.DB.prepare(`SELECT project_id, COALESCE(SUM((COALESCE(seen_at, started_at) - started_at) / 1000), 0) AS played, COALESCE(SUM(MAX(0, last_beat_at - COALESCE(seen_at, started_at)) / 1000), 0) AS unconfirmed,
-      SUM(CASE WHEN seen_at IS NULL AND last_beat_at <= started_at AND started_at < ? THEN 1 ELSE 0 END) AS silent FROM plays WHERE user_id = ? AND env = 'live' AND project_id IN (${projectIds.map(() => '?').join(',')}) GROUP BY project_id`)
-    .bind(at - SILENT_GRACE_MS, userId, ...projectIds).all<{ project_id: string; played: number; unconfirmed: number; silent: number }>();
-  // Sessions that never reported in at all (the page and the game both blocked) cannot be measured, so a few of them make
-  // the play time unconfirmed and the refund goes to a person instead of being automatic (audit D5).
-  for (const x of r.results) out.set(x.project_id, { played: Math.round(x.played || 0), unconfirmed: (x.silent || 0) >= SILENT_SESSIONS ? Number.MAX_SAFE_INTEGER : Math.round(x.unconfirmed || 0) });
+  const r = await env.DB.prepare(`SELECT project_id, started_at, seen_at, gap_ms, last_beat_at FROM plays WHERE user_id = ? AND env = 'live' AND project_id IN (${projectIds.map(() => '?').join(',')})`)
+    .bind(userId, ...projectIds).all<{ project_id: string; started_at: number; seen_at: number | null; gap_ms: number; last_beat_at: number }>();
+  const by = new Map<string, typeof r.results>();
+  for (const x of r.results) { const l = by.get(x.project_id); if (l) l.push(x); else by.set(x.project_id, [x]); }
+  for (const [pid, rows] of by) {
+    const unconfirmed = rows.reduce((n, x) => n + Math.max(0, x.last_beat_at - (x.seen_at ?? x.started_at)) / 1000, 0);
+    // Sessions that never reported in at all (the page and the game both blocked) cannot be measured, so a few of them make
+    // the play time unconfirmed and the refund goes to a person instead of being automatic (audit D5).
+    const silent = rows.filter((x) => x.seen_at === null && x.last_beat_at <= x.started_at && x.started_at < at - SILENT_GRACE_MS).length;
+    out.set(pid, { played: verifiedSeconds(rows), unconfirmed: silent >= SILENT_SESSIONS ? Number.MAX_SAFE_INTEGER : Math.round(unconfirmed) });
+  }
   return out;
 }
 
