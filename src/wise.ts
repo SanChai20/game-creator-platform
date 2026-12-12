@@ -174,14 +174,30 @@ export function quoteFromWise(q: any): WiseQuote {
   return { id: String(q.id), sourceCurrency: q.sourceCurrency, targetCurrency: tc, sourceAmount: toMinor(opt.sourceAmount ?? q.sourceAmount, 'GBP'), targetAmount: toMinor(opt.targetAmount ?? q.targetAmount, tc), fee: toMinor(opt.fee?.total ?? 0, 'GBP'), rate: Number(q.rate), expiresAt: Date.parse(q.expirationTime) || Date.now() + 30 * 60000 };
 }
 
-/** What a creator payout is, for Wise's transfer details: the first allowed value that fits, best first. A route that
- *  asks for a transfer purpose (THB, INR, AED, PHP, KRW, CNY's sub-purpose) or a source of funds gets HearthCade's own
- *  answer, never a guess at the creator's: these are earnings from selling games and build skills (services, royalties). */
-const PURPOSE_PREFERENCE = [/royalt/i, /software|it.?serv|computer|digital/i, /freelanc|self.?employ|consult|professional/i, /servic/i, /business|revenue|sales|income|earning/i, /other/i];
+/** What a creator payout is, for Wise's transfer details: the accepted answers, best first. A route that asks for a
+ *  transfer purpose (THB, INR, AED, PHP, KRW) or a source of funds gets HearthCade's own answer, never a guess at the
+ *  creator's: these are earnings from selling games and build skills (royalties, services, business income). A value is
+ *  taken only when its whole key (or the key's last part, or its whole name) is one of these, so "Rent or other property
+ *  expenses" is never read as "Other" (2026-12-12 re-verification, N2). When nothing on the list is offered the payout
+ *  is held for an admin (transfer_details_required): a purpose is a statement to Wise and must be true. */
+export const PURPOSE_ACCEPTED = ['royalties', 'royalty', 'royalty_payments', 'software_development_service', 'software_development_services', 'software_development', 'it_services', 'it_service', 'computer_services', 'software', 'software_services',
+  'professional_services', 'freelance', 'freelancing', 'services', 'service', 'business', 'business_income', 'business_revenue', 'sales', 'income', 'other'];
+const norm = (x: string) => String(x || '').trim().toLowerCase().replace(/[\s.\-/]+/g, '_');
+/** the accepted answer for one select field, or null: matched on whole normalised key, key tail or name */
+export function pickPurpose(values: { key: string; name: string }[]): { key: string; name: string } | null {
+  for (const want of PURPOSE_ACCEPTED) {
+    const hit = values.find((v) => {
+      const k = norm(v.key), parts = String(v.key || '').split('.');
+      return k === want || norm(parts[parts.length - 1]) === want || norm(parts.slice(-2).join('.')) === want || norm(v.name) === want;
+    });
+    if (hit) return hit;
+  }
+  return null;
+}
 
 /**
  * Wise: always call the transfer requirements before creating a transfer (2026-12-12 review, W3). Fills each required
- * select field from PURPOSE_PREFERENCE and asks again when a field refreshes the requirements (at most 3 rounds). Returns
+ * select field from PURPOSE_ACCEPTED and asks again when a field refreshes the requirements (at most 3 rounds). Returns
  * the details to send, the reference's maximum length on this route, and any required field it could not fill.
  */
 export async function transferDetails(api: WiseApi, a: { recipientId: string; quoteId: string; reference: string }): Promise<{ details: Record<string, string>; missing: string[]; referenceMax: number | null }> {
@@ -192,7 +208,7 @@ export async function transferDetails(api: WiseApi, a: { recipientId: string; qu
     let refresh = false;
     for (const f of fields) {
       if (!f.required || f.key === 'reference' || details[f.key] || !f.values?.length) continue;
-      const pick = PURPOSE_PREFERENCE.map((re) => f.values!.find((v) => re.test(`${v.key} ${v.name}`))).find(Boolean);
+      const pick = pickPurpose(f.values!);
       if (!pick) continue;
       details[f.key] = pick.key;
       if (f.refresh) refresh = true;

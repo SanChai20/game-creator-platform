@@ -6215,5 +6215,7 @@
   "Ask to move it to the main store": "메인 스토어 이동 신청",
   "An admin reads your note and decides. If they agree, the game moves to the main store at once; if not, they tell you why and it stays on the New shelf, where it still moves by itself once players stick with it.": "관리자가 메모를 읽고 결정합니다. 승인되면 게임이 바로 메인 스토어로 옮겨지고, 거절되면 이유를 알려 드리며 게임은 신작 진열대에 남습니다. 플레이어가 꾸준히 플레이하면 그곳에서 자동으로 옮겨집니다.",
   "Why does it belong on the main store? (at least 20 characters)": "메인 스토어에 어울리는 이유는 무엇인가요? (20자 이상)",
-  "{n} of at least 20 characters": "{n}자 입력(20자 이상)"
+  "{n} of at least 20 characters": "{n}자 입력(20자 이상)",
+  "We are checking what this payout route needs before we send it. You do not need to do anything; we will contact you if we need something from you.": "이 수령 방법으로 보내기 전에 필요한 정보를 확인하고 있습니다. 따로 하실 일은 없으며, 필요한 것이 있으면 연락드리겠습니다.",
+  "This payout route is not available right now. It is tried again automatically.": "이 수령 방법은 지금 사용할 수 없습니다. 자동으로 다시 시도합니다."
 }

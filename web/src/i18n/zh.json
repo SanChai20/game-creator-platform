@@ -243,5 +243,7 @@
   "Stripe tax code for build skills (default: General - Electronically Supplied Services)": "构建技能的 Stripe 税码（默认：General - Electronically Supplied Services）",
   "Stripe tax code for creator licenses (default: Software as a service - business use)": "创作者许可的 Stripe 税码（默认：Software as a service - business use）",
   "Let creators ask an admin to move a game from the New shelf to the main store": "允许创作者申请管理员将游戏从新品架移入主商店",
-  "Days after a declined request before the creator can ask again for the same game": "申请被拒绝后，创作者需等待多少天才能为同一款游戏再次申请"
+  "Days after a declined request before the creator can ask again for the same game": "申请被拒绝后，创作者需等待多少天才能为同一款游戏再次申请",
+  "We are checking what this payout route needs before we send it. You do not need to do anything; we will contact you if we need something from you.": "我们正在确认这种收款方式发出前需要的信息。你无需操作；如需你提供什么，我们会联系你。",
+  "This payout route is not available right now. It is tried again automatically.": "这种收款方式暂时不可用，系统会自动重试。"
 }

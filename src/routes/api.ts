@@ -23,6 +23,7 @@ import { gameUrl, playKey, undeployGame } from '../deploy';
 import { ensurePreview } from '../cleanup';
 import { deleteAccount, deleteBlocker } from '../account';
 import { devMailOn, devOutbox, payoutActionMail, testMailbox } from '../mail';
+import { retryInbox } from '../stripe-inbox';
 import { answerChallenge, beginSetup, confirmSetup, disableTwoFactor, replaceRecoveryCodes, startChallenge, twoFactorOn, twoFactorState, useCode } from '../two-factor';
 import { applyDispute, earlyFraudWarning, type StripeDispute, freeSkillShared, owns, ownsSkill, partialRefund, recordPaymentFailure, revokeIfUnowned, recordPurchase, refundPurchase, splitSale, splitSkillSale } from '../earnings';
 import { authorizePayout, bindRecipient, cancelPayout, confirmReceipt, payoutRequirements, payoutView, requestPayout, setProfile, processWiseEvent, storeWiseEvent } from '../payouts';
@@ -2425,18 +2426,8 @@ export async function processStripeEvent(env: Env, event: any): Promise<void> {
   if (id) await env.DB.prepare('UPDATE stripe_events SET processed_at = ?, attempts = attempts + 1, error = NULL WHERE id = ?').bind(now(), id).run();
 }
 
-/** The scheduled retry: Stripe events stored but not processed (a failure, or a Worker stopped after the answer), read back
- *  from Stripe by id (events are kept 30 days) and worked on one at a time. Stops on the first error. */
-export async function retryStripeEvents(env: Env, max = 10): Promise<number> {
-  const rows = (await env.DB.prepare('SELECT id FROM stripe_events WHERE processed_at IS NULL AND received_at < ? ORDER BY received_at LIMIT ?').bind(now() - 5 * 60000, max).all<{ id: string }>()).results;
-  let n = 0;
-  for (const r of rows) {
-    const event = await stripe<any>(env, 'GET', `/events/${encodeURIComponent(r.id)}`);
-    await processStripeEvent(env, event);
-    n++;
-  }
-  return n;
-}
+/** The scheduled retry of stored Stripe events (src/stripe-inbox.ts). */
+export const retryStripeEvents = (env: Env, max = 10): Promise<number> => retryInbox(env, processStripeEvent, max);
 
 async function handleStripeEvent(env: Env, event: any): Promise<void> {
   const o = event.data?.object;

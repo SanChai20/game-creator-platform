@@ -6214,5 +6214,7 @@
   "Ask to move it to the main store": "Pedir pasar a la tienda principal",
   "An admin reads your note and decides. If they agree, the game moves to the main store at once; if not, they tell you why and it stays on the New shelf, where it still moves by itself once players stick with it.": "Un administrador lee tu nota y decide. Si está de acuerdo, el juego pasa a la tienda principal al momento; si no, te dirá por qué y se quedará en el estante de novedades, desde donde sigue pasando solo cuando los jugadores se quedan con él.",
   "Why does it belong on the main store? (at least 20 characters)": "¿Por qué merece estar en la tienda principal? (al menos 20 caracteres)",
-  "{n} of at least 20 characters": "{n} de al menos 20 caracteres"
+  "{n} of at least 20 characters": "{n} de al menos 20 caracteres",
+  "We are checking what this payout route needs before we send it. You do not need to do anything; we will contact you if we need something from you.": "Estamos comprobando lo que necesita esta forma de cobro antes de enviarlo. No tienes que hacer nada; te contactaremos si necesitamos algo de ti.",
+  "This payout route is not available right now. It is tried again automatically.": "Esta forma de cobro no está disponible ahora mismo. Se vuelve a intentar automáticamente."
 }

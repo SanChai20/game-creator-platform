@@ -6236,5 +6236,7 @@
   "Ask to move it to the main store": "申請移入主商店",
   "An admin reads your note and decides. If they agree, the game moves to the main store at once; if not, they tell you why and it stays on the New shelf, where it still moves by itself once players stick with it.": "管理員會閱讀你的說明並做出決定。同意的話，遊戲會立即進入主商店；不同意的話，會告訴你原因，遊戲留在新品架上，玩家願意持續遊玩後仍會自動進入主商店。",
   "Why does it belong on the main store? (at least 20 characters)": "為什麼它應該進入主商店？（至少 20 個字元）",
-  "{n} of at least 20 characters": "已輸入 {n} 個字元（至少 20 個）"
+  "{n} of at least 20 characters": "已輸入 {n} 個字元（至少 20 個）",
+  "We are checking what this payout route needs before we send it. You do not need to do anything; we will contact you if we need something from you.": "我們正在確認這種收款方式發出前需要的資訊。你無需操作；如需你提供什麼，我們會聯絡你。",
+  "This payout route is not available right now. It is tried again automatically.": "這種收款方式暫時無法使用，系統會自動重試。"
 }

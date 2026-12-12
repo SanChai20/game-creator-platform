@@ -6215,5 +6215,7 @@
   "Ask to move it to the main store": "メインストアへの移動を申請",
   "An admin reads your note and decides. If they agree, the game moves to the main store at once; if not, they tell you why and it stays on the New shelf, where it still moves by itself once players stick with it.": "管理者があなたのメモを読んで判断します。承認されるとゲームはすぐにメインストアへ移動します。却下された場合は理由が伝えられ、ゲームは新着棚に残ります。プレイヤーが遊び続けてくれれば、そこから自動で移動します。",
   "Why does it belong on the main store? (at least 20 characters)": "メインストアにふさわしい理由は？（20 文字以上）",
-  "{n} of at least 20 characters": "{n} 文字（20 文字以上）"
+  "{n} of at least 20 characters": "{n} 文字（20 文字以上）",
+  "We are checking what this payout route needs before we send it. You do not need to do anything; we will contact you if we need something from you.": "この受取方法で送金する前に必要な情報を確認しています。操作は不要です。必要なことがあればご連絡します。",
+  "This payout route is not available right now. It is tried again automatically.": "この受取方法は現在利用できません。自動で再試行します。"
 }

@@ -319,6 +319,8 @@ const holdText = (r?: string) => ({
   new_creator_reserve_unset: t('Withdrawals for new creators open soon.', '新创作者的提现即将开放。'),
   first_payout_review: t('Your first withdrawal is reviewed before it is sent. This usually takes a business day or two.', '你的首笔提现在发出前需要审核，通常需要一到两个工作日。'),
   insufficient_cash: t('It is sent as soon as it can be, in the order withdrawals were asked for.', '会按申请先后顺序尽快发出。'),
+  transfer_details_required: t('We are checking what this payout route needs before we send it. You do not need to do anything; we will contact you if we need something from you.', '我们正在确认这种收款方式发出前需要的信息。你无需操作；如需你提供什么，我们会联系你。'),
+  route_unavailable: t('This payout route is not available right now. It is tried again automatically.', '这种收款方式暂时不可用，系统会自动重试。'),
 } as Record<string, string>)[r || ''] || t('It is sent as soon as it can be.', '会尽快发出。');
 /** The payout name check on the creator's account (payments v7.5 §7.1), as they read it. */
 const verifyText = (v?: string | null) => ({
