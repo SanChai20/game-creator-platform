@@ -1148,14 +1148,16 @@ export async function fillProcessingFees(env: Env, max = 50): Promise<number> {
   for (const r of rows) {
     const fee = await stripeProcessingCents(env, r.payment_intent).catch((e) => { console.warn('processing fee lookup failed', r.id, e); return null; });
     if (!fee) {
-      const t = await env.DB.prepare(`UPDATE ${r.item === 'skill' ? 'skill_purchases' : 'purchases'} SET fee_attempts = fee_attempts + 1 WHERE id = ? RETURNING fee_attempts`).bind(r.id).first<{ fee_attempts: number }>();
-      // out of tries: the sale goes to the admins' settlement holds (its earnings wait) instead of dropping out silently;
-      // releasing that hold puts it back in this queue for a fresh set of tries (releaseSettlementHold)
-      if ((t?.fee_attempts ?? 0) >= FEE_ATTEMPTS) {
-        await holdForSettlement(env, r.item, r.id, `${FEE_UNREAD}Stripe's processing fee for ${r.payment_intent} could not be read after ${FEE_ATTEMPTS} tries`);
-        await moneyAlertMail(env, 'A sale\'s processing fee could not be read', [`${r.item === 'skill' ? 'Skill' : 'Game'} sale ${r.id} (${r.payment_intent}): Stripe's processing fee could not be read after ${FEE_ATTEMPTS} tries, so its earnings are held.`,
-          'Check the charge in Stripe, then release the settlement hold in the admin payouts page: the fee is looked up again.']).catch(() => 0);
-      }
+      // out of tries: in the same batch as the last try, the sale goes to the admins' settlement holds (its earnings
+      // wait) instead of dropping out silently; releasing that hold puts it back here for fresh tries (releaseSettlementHold)
+      const table = r.item === 'skill' ? 'skill_purchases' : 'purchases';
+      const [, held] = await env.DB.batch([
+        env.DB.prepare(`UPDATE ${table} SET fee_attempts = fee_attempts + 1 WHERE id = ?`).bind(r.id),
+        env.DB.prepare(`UPDATE ${table} SET settlement_issue = ? WHERE id = ? AND settlement_issue IS NULL AND fee_attempts >= ?`).bind(`${FEE_UNREAD}Stripe's processing fee for ${r.payment_intent} could not be read after ${FEE_ATTEMPTS} tries`, r.id, FEE_ATTEMPTS),
+        env.DB.prepare(`UPDATE creator_ledger SET evidence_hold = 1 WHERE ref = ? AND kind = ? AND amount_cents > 0 AND EXISTS (SELECT 1 FROM ${table} WHERE id = ? AND settlement_issue LIKE '${FEE_UNREAD}%')`).bind(r.id, r.item === 'skill' ? 'skill_sale' : 'sale', r.id),
+      ]);
+      if (held.meta.changes) await moneyAlertMail(env, 'A sale\'s processing fee could not be read', [`${r.item === 'skill' ? 'Skill' : 'Game'} sale ${r.id} (${r.payment_intent}): Stripe's processing fee could not be read after ${FEE_ATTEMPTS} tries, so its earnings are held.`,
+        'Check the charge in Stripe, then release the settlement hold in the admin payouts page: the fee is looked up again.']).catch(() => 0);
       continue;
     }
     // the charge's card and Stripe Radar's rating of it (src/earnings.ts chargeRiskCheck)

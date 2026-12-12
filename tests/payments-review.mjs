@@ -700,6 +700,7 @@ test('sandbox F5: a sale whose fee cannot be read goes to the settlement holds, 
     assert.equal(row(env).fee_attempts, 20, 'no more tries once out of them');
     assert.match(row(env).settlement_issue, /^fee unreadable: /);
     assert.ok((await P.adminPayouts(env)).settlement_holds.some((h) => h.id === row(env).id), 'shown to admins');
+    assert.equal(env.DB.sql.prepare("SELECT evidence_hold FROM creator_ledger WHERE ref = ? AND kind = 'sale'").get(row(env).id).evidence_hold, 1, 'its earnings wait');
     assert.equal(await P.releaseSettlementHold(env, 'game', row(env).id, 'checked in Stripe'), true);
     assert.equal(row(env).settlement_issue, null);
     assert.equal(row(env).fee_attempts, 0);
