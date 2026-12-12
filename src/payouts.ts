@@ -497,7 +497,7 @@ export async function authorizePayout(env: Env, userId: string, payoutId: string
   const ctid = p.customer_transaction_id || crypto.randomUUID();
   const [upd] = await env.DB.batch([
     // the quote the creator saw is the one authorised: a refresh in between makes this write miss (audit R11)
-    env.DB.prepare("UPDATE payouts SET status = 'authorized', authorized_at = ?1, min_receipt = ?2, customer_transaction_id = ?3, updated_at = ?1 WHERE id = ?4 AND status IN ('quoted', 'reauth') AND quote_id IS ?5").bind(t, p.target_estimate, ctid, p.id, p.quote_id),
+    env.DB.prepare("UPDATE payouts SET status = 'authorized', authorized_at = ?1, min_receipt = ?2, customer_transaction_id = ?3, hold_reason = NULL, action_due_at = NULL, updated_at = ?1 WHERE id = ?4 AND status IN ('quoted', 'reauth') AND quote_id IS ?5").bind(t, p.target_estimate, ctid, p.id, p.quote_id),
     env.DB.prepare("INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) SELECT ?1, 'payout', ?2, ?3, 'Withdrawal', ?4, ?4, ?5, 'payout:' || ?3 WHERE EXISTS (SELECT 1 FROM payouts WHERE id = ?3 AND status = 'authorized' AND authorized_at = ?4)")
       .bind(userId, -p.amount_pence, p.id, t, CURRENCY),
     ...journal(env, p.id, 'payout_reserve', [['creator_payable', p.amount_pence], ['payout_payable', -p.net_pence], ['withholding', -p.withholding_pence]], { guard: { sql: 'EXISTS (SELECT 1 FROM payouts WHERE id = ? AND authorized_at = ?)', args: [p.id, t] }, at: t }),
@@ -627,7 +627,8 @@ async function runQueue(env: Env, s: RunSettings, api: WiseApi, max: number, lea
   // funded (or whose outcome is unknown) come first; sent and delivered ones are looked at again only when their next
   // check is due (W4, R1): hourly for 3 days, daily to 30 days, then only through Wise's webhooks.
   const t0 = now();
-  const urgent = (await env.DB.prepare(`SELECT * FROM payouts WHERE status IN ('funding', 'unknown') OR (status = 'held' AND wise_transfer_id IS NOT NULL) ORDER BY updated_at LIMIT ?`).bind(max).all<PayoutRow>()).results;
+  const urgent = (await env.DB.prepare(`SELECT * FROM payouts WHERE status IN ('funding', 'unknown') OR (status = 'held' AND wise_transfer_id IS NOT NULL)
+      OR (status = 'reauth' AND action_due_at IS NOT NULL AND action_due_at < ?2) ORDER BY updated_at LIMIT ?1`).bind(max, t0).all<PayoutRow>()).results;
   const polled = (await env.DB.prepare(`SELECT * FROM payouts WHERE status IN ('sent', 'delivered') AND wise_transfer_id IS NOT NULL AND (next_check_at <= ?1 OR (next_check_at IS NULL AND COALESCE(sent_at, updated_at) > ?1 - ?2)) ORDER BY next_check_at LIMIT ?3`)
     .bind(t0, POLL_DAYS * 86400000, max).all<PayoutRow>()).results;
   for (const p of [...urgent, ...polled]) {
@@ -799,6 +800,9 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
   // Something already happened (or may have happened) at Wise: look it up before anything else is decided. A payout in
   // 'funding' without a transfer id is one whose create call was made by a run that stopped before saving the id.
   if (p.wise_transfer_id || p.status === 'unknown' || p.status === 'funding') return follow(env, api, p, s);
+  // a lower quote the creator did not confirm in its action period (audit R12): cancelled, the amount returned once
+  if (p.status === 'reauth' && p.action_due_at && p.action_due_at < now())
+    return (await restore(env, p, 'canceled', 'Cancelled: the new amount was not confirmed in time', { unfunded: true })) ? 'action_expired' : 'raced';
   if (p.status !== 'authorized' && p.status !== 'held') return 'skipped';
   if (!s.payouts_enabled) return 'paused';
   // A step the creator had to take and did not: the unfunded attempt is cancelled and its amount returned once.
@@ -865,7 +869,14 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
     }
     if (!(await setStatus(env, p.id, [p.status], { quote_id: q.id, quote_expires_at: q.expiresAt, rate: q.rate, wise_fee_pence: q.fee, source_debit_pence: q.sourceAmount, target_estimate: q.targetAmount }, true))) return 'raced';
     quoteId = q.id; debit = q.sourceAmount; p = { ...p, quote_id: q.id, source_debit_pence: q.sourceAmount };
-    if (q.targetAmount < (p.min_receipt || 0)) { await setStatus(env, p.id, [p.status], { status: 'reauth', hold_reason: 'quote_changed' }, true); return 'reauth'; }
+    if (q.targetAmount < (p.min_receipt || 0)) {
+      // the creator would receive less than they authorised: it waits for them to confirm the new amount, with the action
+      // period and an email (audit R12), and ends with the amount returned if they do not; nothing is at Wise yet
+      const due = now() + Math.max(1, s.payout_action_days) * 86400000;
+      if (await setStatus(env, p.id, [p.status], { status: 'reauth', hold_reason: 'quote_changed', action_due_at: due }, true))
+        await payoutActionMail(env, p.user_id, 'quote_changed', { until: due }).catch((e) => console.error('payout action mail failed', e));
+      return 'reauth';
+    }
   }
   // Cash: Horylo's GBP balance, less the owner-approved reserve floor and what other withdrawals being funded have
   // claimed but Wise has not debited yet. Without an approved floor nothing is funded.
