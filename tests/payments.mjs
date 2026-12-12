@@ -67,7 +67,6 @@ test('v7.5 §6: the buyer keeps access while a chargeback is open; its earnings 
   assert.equal(row(env).status, 'paid');
   assert.ok(row(env).dispute_open_at);
   assert.equal(total(), 0, 'the creator share is held');
-  assert.equal(await refundPurchase(env, { paymentIntent: 'pi_1' }), false, 'no refund on top of an open dispute');
   assert.equal(await disputeWon(env, 'pi_1'), true);
   assert.equal(await disputeWon(env, 'pi_1'), false);
   assert.equal(await owns(env, 'u_buyer', 'g1'), true);
@@ -105,7 +104,13 @@ test('a lost chargeback is marked lost once, ends access and stops counting as a
   assert.equal(row(env).status, 'dispute_lost');
   assert.equal(await owns(env, 'u_buyer', 'g1'), false);
   assert.equal(sales(env), 0);
-  assert.equal(await disputeWon(env, 'pi_1'), false);    // a lost dispute is final
+  // a late win (the issuer reverses its decision, docs.stripe.com/disputes/how-disputes-work): the sale counts again
+  assert.equal(await disputeWon(env, 'pi_1'), true);
+  assert.equal(await disputeWon(env, 'pi_1'), false);
+  assert.equal(row(env).status, 'paid');
+  assert.equal(await owns(env, 'u_buyer', 'g1'), true);
+  assert.equal(sales(env), 1);
+  assert.deepEqual(ledger(env), [['sale', 850], ['dispute', -850], ['dispute_won', 850]]);
 });
 
 test('a radar early fraud warning holds the sale like an open dispute until an admin releases it', async () => {

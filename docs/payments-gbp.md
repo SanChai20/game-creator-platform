@@ -59,14 +59,45 @@ the model, where it lives in the code, the cutover, and what a person has to do 
   with `transfer.invalid-state` is looked up, never treated as a failure or given back. A cancellation only closes a
   payout that has nothing at Wise, checked in the statement that closes it.
 - **Refunds in the buyer's currency.** Stripe's refund amounts are in the charge's currency, so each refund is kept with
-  its currency and compared with the charge in that currency; the sale's GBP split is reversed in the same share, and the
-  exchange difference Stripe takes on the day of the refund (from the refund's balance transaction) is a platform
-  expense (`refund_fx:<refund>`). Each refund attempt has its own idempotency key (`refund:<purchase>:<attempt>`) and is
+  its currency and compared with the charge in that currency; the sale's GBP split is reversed in the same share. With
+  Adaptive Pricing, Stripe refunds the buyer in the currency they paid at the same exchange rate as the original payment,
+  so there is no extra cost (docs.stripe.com/payments/currencies/localize-prices/adaptive-pricing). As a check, the GBP
+  the refund's balance transaction actually took is compared with the share it reverses, and any difference is booked
+  as a platform expense (`refund_fx:<refund>`); none is expected. Each refund attempt has its own idempotency key (`refund:<purchase>:<attempt>`) and is
   claimed before Stripe is called; a failed refund handed back again is never taken as a success.
 - **Rate limits.** Stripe (docs.stripe.com/rate-limits: 100 requests a second live, 25 per endpoint): a 429 is sent again
   with the same idempotency key after an exponential backoff with jitter, twice at most. Wise (personal-token limits are
   not guaranteed; a 429 carries Retry-After): one wait of up to 10 s, then the run stops calling Wise until its next turn.
-  The payout run is serial and handles at most 20 payouts, so normal volume stays far below either limit.
+  The payout run is serial and handles at most 20 payouts, so normal volume stays far below either limit. Sent and
+  delivered transfers are looked at again only on a decaying schedule (hourly for 3 days, daily to 30 days), the GBP
+  balance id is read once per run, a lost transfer is looked for in at most 5 pages, and the creator-triggered routes
+  that ask Wise for a quote share a platform-wide cap (120 a minute) on top of each creator's own limits. A Wise 429 on a
+  creator's request is shown as "try again in a moment". Stripe requests time out after 30 s (treated as unknown, retried
+  with the same idempotency key) and honour `Stripe-Should-Retry: false`.
+- **Disputes (2026-12-12 review).** See `docs/stripe.md`: every dispute status is handled from the dispute Stripe has now,
+  a refund during an inquiry ends the sale once, a close in the seller's favour gives back only what was not refunded,
+  a late win restores the sale, and second or partial disputes go to an admin. A checkout paid at another amount than
+  its order is granted with its earnings held for an admin.
+- **Early fraud warnings and inquiries (owner's decision, 2026-12-12).** A sale whose remaining amount is at or below the
+  dispute fee (`dispute_fee_cents`, £20) is refunded in full at once when an early fraud warning or a new inquiry
+  arrives (Stripe: refunding is most worthwhile at or below the dispute fee, and a full refund can resolve an inquiry);
+  a larger one stays held and an admin is emailed.
+- **Payout currencies at launch (owner's decision, 2026-12-12).** Every payout currency except BRL (needs
+  `transferNature` on the quote, not built) and CNY (Alipay, behind its own switch) is open by default
+  (`payout_recipient_currencies`). Routes that need a transfer purpose (AED, INR, PHP, THB, IDR, KRW) get the
+  platform's own answer from `src/wise.ts` `transferDetails` (royalties, software or IT services, other, best first);
+  a route asking for anything it cannot fill (an invoice number) waits as `transfer_details_required` and an admin is
+  emailed. Wise's requirements change over time, so the live requirements call is the real gate.
+- **Withdrawal safety (2026-12-12 review).** A quote is read only from Wise's BALANCE pay-in option (a missing or
+  disabled one means no quote, and a payout being refreshed waits as `route_unavailable`). Transfer requirements are
+  called before every transfer; the reference is `HearthCade` (fits ACH's 10 characters). A funding answered `CREATED` stays in funding and is not
+  funded again; `payment.exists` (or HTTP 409) is looked up like `transfer.invalid-state`. Before funding, the creator's
+  cleared earnings (with this withdrawal's reservation taken off) must not be below zero, or the unfunded attempt is
+  cancelled; every authorisation that creates the reservation checks what is available. A funded transfer that Wise
+  cancels is booked back only at `funds_refunded`, at the amount Wise's `transfers#refund` event reports; by the owner's
+  decision (2026-12-12) a shortfall (fees the banks kept on a bounce-back) is the creator's, so they get back what came
+  back. With no amount from Wise the whole net amount is given back and an admin is told to check the statement. Wise webhooks are stored and answered at once, then followed. The reserve floor counts a
+  dispute's creator share as covered only while it is still held, not when it was already paid out.
 
 ## Where it lives
 
@@ -118,13 +149,18 @@ owner's own approval.
 
 1. **Stripe, live GBP Checkout**: one real purchase with Adaptive Pricing on and Alipay excluded; confirm the charge
    settles in GBP and the processing fee is booked.
-2. **Stripe webhook**: on the live endpoint add `refund.created` and `payment_intent.payment_failed` (and keep `refund.updated`, `refund.failed`,
-   `charge.refunded`, the dispute and Checkout events); delete the old connected-accounts and Accounts v2 endpoints, and
+2. **Stripe webhook**: on the live endpoint add `refund.created`, `payment_intent.payment_failed`, `charge.dispute.updated`,
+   `charge.dispute.funds_withdrawn` and `charge.dispute.funds_reinstated` (and keep `refund.updated`, `refund.failed`,
+   `charge.refunded`, the other dispute events and the Checkout events); delete the old connected-accounts and Accounts v2 endpoints, and
    remove the `STRIPE_CONNECT_WEBHOOK_SECRET` and `STRIPE_ACCOUNTS_WEBHOOK_SECRET` Worker secrets.
 3. **Stripe → Wise**: GBP settlement → Stripe payout → credit to the Wise GBP balance (balance 183450371 is £0 today),
    and confirm Stripe's payout minimum and fee for this route (£200 and 0.5% are unverified).
-4. **Wise API**: live token, profile 160531788, webhook public key and subscription (transfer state changes), SCA and
-   Business Payment Approvals for funding from the API, and the dated API base.
+4. **Wise API**: live token, profile 160531788, webhook public key and subscriptions (`transfers#state-change`,
+   `transfers#refund`, `transfers#payout-failure`). Business Payment Approvals must be **off** for this profile: they
+   are not compatible with creating transfers over the API with a personal token (the quote is refused for a missing
+   approval). Keep the undated base `https://api.wise.com`: the client calls the versioned `/v1`, `/v3` and `/v4` paths
+   itself, so a dated base would break it. SCA applies only to profiles outside US, AU, NZ, SG, CA and MY (Horylo's is a
+   US profile). The sandbox is `https://api.wise-sandbox.com`.
 5. **Prices**: the owner sets GBP prices and limits, then turns on `gbp_prices_confirmed`.
 6. **Reserve floor**: the owner approves an amount, sets `payout_reserve_floor_cents`, then `payout_reserve_floor_set`.
 7. **Payouts**: turn on `payouts_enabled` only after steps 3, 4 and 6.

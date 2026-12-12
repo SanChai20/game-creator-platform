@@ -176,12 +176,13 @@ test('a fallback recipient: its first withdrawal waits for review; Alipay only w
   await P.runPayouts(env, S, wise);
   assert.equal(env.DB.sql.prepare('SELECT status FROM payouts WHERE id = ?').get(q.id).status, 'funding');
 
-  const env2 = world();
+  // CNY is closed in the launch default currency list (2026-12-12); with every currency open, Alipay still waits for its switch
+  const env2 = world(), all = { ...S, payout_recipient_currencies: '' };
   await fixture(env2, 'CNY');
-  const types = (await P.payoutRequirements(env2, S, 'u_maker', null, wise)).types;
+  const types = (await P.payoutRequirements(env2, all, 'u_maker', null, wise)).types;
   assert.equal(types.length, 0, 'Alipay is offered only once enabled');
-  await assert.rejects(P.bindRecipient(env2, S, 'u_maker', { type: 'chinese_alipay', details: { accountNumber: 'a@b.cn' } }, wise), (e) => e.code === 'alipay_off');
-  const on = { ...S, payout_alipay_enabled: true };
+  await assert.rejects(P.bindRecipient(env2, all, 'u_maker', { type: 'chinese_alipay', details: { accountNumber: 'a@b.cn' } }, wise), (e) => e.code === 'alipay_off');
+  const on = { ...all, payout_alipay_enabled: true };
   const p = await P.bindRecipient(env2, on, 'u_maker', { type: 'chinese_alipay', details: { accountNumber: 'a@b.cn' } }, wise);
   assert.equal(p.verification_status, 'passed');
   assert.ok(!dump(env2).includes('a@b.cn'));

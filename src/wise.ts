@@ -3,8 +3,9 @@
 // customerTransactionId (Wise treats a repeat with the same id as the same transfer), and funding from the balance.
 // References: docs.wise.com quote create, transfer create, fund a transfer, transfer statuses, webhook event handling.
 //
-// WISE_API_BASE picks the environment: https://api.wise.com (live), https://api.wise-sandbox.com or
-// https://api.sandbox.transferwise.tech (sandbox), or "mock" for the in-memory Wise used by tests and local dev.
+// WISE_API_BASE picks the environment: https://api.wise.com (live, undated: the client calls /v1, /v3, /v4 itself),
+// https://api.wise-sandbox.com (sandbox; the old api.sandbox.transferwise.tech was retired on 30 June 2026), or "mock"
+// for the in-memory Wise used by tests and local dev.
 import { AppError, type Env } from './env';
 
 export interface WiseQuote {
@@ -31,8 +32,14 @@ export interface WiseAccountType { type: string; title: string; fields: WiseFiel
 export interface WiseVerification { type: string; outcome: string; resolvedName?: string | null }
 /** A recipient as HearthCade keeps it: Wise's id and what Wise checked, never the account details themselves. */
 export interface WiseRecipient { id: string; currency: string; type: string; country: string | null; verifications: WiseVerification[] }
+/** One field of Wise's transfer requirements. */
+export interface WiseTransferField { key: string; required: boolean; maxLength?: number; refresh?: boolean; values?: { key: string; name: string }[] }
+/** The reference on every payout transfer: short enough for the strictest route (ACH allows 10 characters). */
+export const TRANSFER_REFERENCE = 'HearthCade';
 export interface WiseTransfer { id: string; status: string; customerTransactionId?: string; targetValue?: number; targetCurrency?: string }
-export type FundResult = { status: 'COMPLETED' } | { status: 'REJECTED'; errorCode: string };
+/** Wise's answer to a funding call (POST /v3/profiles/{profileId}/transfers/{transferId}/payments): COMPLETED, CREATED (a
+ *  payment exists and is being processed: not a refusal) or REJECTED with an errorCode. */
+export type FundResult = { status: 'COMPLETED' } | { status: 'CREATED' } | { status: 'REJECTED'; errorCode: string };
 
 export interface WiseApi {
   readonly mode: 'live' | 'sandbox' | 'mock';
@@ -45,8 +52,11 @@ export interface WiseApi {
   /** deactivates a recipient that was replaced (it stays in Wise's history) */
   deactivateRecipient(id: string): Promise<void>;
   /** idempotent on customerTransactionId: a retry with the same id returns the transfer already made */
-  createTransfer(a: { recipientId: string; quoteId: string; customerTransactionId: string; reference: string }): Promise<WiseTransfer>;
+  createTransfer(a: { recipientId: string; quoteId: string; customerTransactionId: string; reference: string; details?: Record<string, string> }): Promise<WiseTransfer>;
   fund(transferId: string): Promise<FundResult>;
+  /** The transfer-specific requirements for this quote and recipient (POST /v1/transfer-requirements): which details a
+   *  transfer must carry on this route (a transfer purpose, a source of funds) and the reference's maximum length. */
+  transferRequirements(a: { recipientId: string; quoteId: string; details: Record<string, string> }): Promise<WiseTransferField[]>;
   getTransfer(transferId: string): Promise<WiseTransfer>;
   /** Looks up the transfer made for this customerTransactionId (or, as Wise allows one transfer per quote, this quote)
    *  among the profile's transfers created since `since`. null when Wise has none. Used to settle a payout whose create
@@ -71,7 +81,10 @@ export function retryAfterMs(h: string | null, at = Date.now()): number {
   return Number.isFinite(d) ? Math.max(0, d - at) : 2000;
 }
 /** Wise kept answering 429 (too many requests) after one wait of its Retry-After. Nothing was done by the call. */
-export class WiseRateLimited extends WiseUnknown { constructor(m: string) { super(m); } }
+export class WiseRateLimited extends WiseUnknown {
+  // shown to a creator whose request met Wise's rate limit (R2): a plain "try again", never a 502 or a vendor name
+  constructor(m: string) { super('Too many requests right now. Try again in a moment.'); this.status = 429; this.hint = m; }
+}
 
 /** Wise refused the recipient's details: each error names the field (path) it is about. Messages are redacted. */
 export class WiseFieldError extends AppError {
@@ -137,6 +150,61 @@ const DECIMALS: Record<string, number> = { JPY: 0, KRW: 0, VND: 0, IDR: 0, HUF: 
 const toMinor = (v: number, cur: string) => Math.round(Number(v || 0) * 10 ** (DECIMALS[cur.toUpperCase()] ?? 2));
 const fromMinor = (v: number, cur: string) => v / 10 ** (DECIMALS[cur.toUpperCase()] ?? 2);
 
+/** Thrown when Wise's quote has no usable BALANCE pay-in option (missing, or disabled with a reason): the payout cannot be
+ *  funded from the balance on this route now, so no quote is taken (2026-12-12 review, W1). */
+export class WiseNoBalanceOption extends AppError {
+  constructor(reason: string) { super(409, 'This payout route is not available right now. Try again later or use another payout account.', 'payout_route_unavailable', reason.slice(0, 120)); }
+}
+
+/** Reads Wise's quote answer: the amounts and fee come only from the BALANCE pay-in option for the quote's payOut
+ *  (docs.wise.com quote create: payIn BALANCE; paymentOptions[].disabled with disabledReason). Never another pay-in. */
+export function quoteFromWise(q: any): WiseQuote {
+  const opts: any[] = Array.isArray(q?.paymentOptions) ? q.paymentOptions : [];
+  const balance = opts.filter((o) => o?.payIn === 'BALANCE' && (!q.payOut || o.payOut === q.payOut));
+  // A balance option disabled only because the balance is short today still prices the right route: its numbers are used
+  // and funding waits for cash (the payout run holds it as insufficient_cash). Any other reason means no quote.
+  // (seen live, 2026-12-12: code error.payInmethod.disabled, "You don't have any GBP in your account.")
+  const short = (o: any) => /insufficient|not.?enough|low.?balance|don.?t have any|no (gbp|money|funds)/i.test(`${o?.disabledReason?.code || ''} ${o?.disabledReason?.message || ''}`);
+  const opt = balance.find((o) => !o.disabled) || balance.find(short);
+  if (!opt) {
+    const why = balance[0]?.disabledReason;
+    throw new WiseNoBalanceOption(String(why?.code || why?.message || (balance.length ? 'balance option disabled' : 'no balance option')));
+  }
+  const tc = String(q.targetCurrency);
+  return { id: String(q.id), sourceCurrency: q.sourceCurrency, targetCurrency: tc, sourceAmount: toMinor(opt.sourceAmount ?? q.sourceAmount, 'GBP'), targetAmount: toMinor(opt.targetAmount ?? q.targetAmount, tc), fee: toMinor(opt.fee?.total ?? 0, 'GBP'), rate: Number(q.rate), expiresAt: Date.parse(q.expirationTime) || Date.now() + 30 * 60000 };
+}
+
+/** What a creator payout is, for Wise's transfer details: the first allowed value that fits, best first. A route that
+ *  asks for a transfer purpose (THB, INR, AED, PHP, KRW, CNY's sub-purpose) or a source of funds gets HearthCade's own
+ *  answer, never a guess at the creator's: these are earnings from selling games and build skills (services, royalties). */
+const PURPOSE_PREFERENCE = [/royalt/i, /software|it.?serv|computer|digital/i, /freelanc|self.?employ|consult|professional/i, /servic/i, /business|revenue|sales|income|earning/i, /other/i];
+
+/**
+ * Wise: always call the transfer requirements before creating a transfer (2026-12-12 review, W3). Fills each required
+ * select field from PURPOSE_PREFERENCE and asks again when a field refreshes the requirements (at most 3 rounds). Returns
+ * the details to send, the reference's maximum length on this route, and any required field it could not fill.
+ */
+export async function transferDetails(api: WiseApi, a: { recipientId: string; quoteId: string; reference: string }): Promise<{ details: Record<string, string>; missing: string[]; referenceMax: number | null }> {
+  const details: Record<string, string> = { reference: a.reference };
+  let fields: WiseTransferField[] = [];
+  for (let round = 0; round < 3; round++) {
+    fields = await api.transferRequirements({ recipientId: a.recipientId, quoteId: a.quoteId, details });
+    let refresh = false;
+    for (const f of fields) {
+      if (!f.required || f.key === 'reference' || details[f.key] || !f.values?.length) continue;
+      const pick = PURPOSE_PREFERENCE.map((re) => f.values!.find((v) => re.test(`${v.key} ${v.name}`))).find(Boolean);
+      if (!pick) continue;
+      details[f.key] = pick.key;
+      if (f.refresh) refresh = true;
+    }
+    if (!refresh) break;
+  }
+  const missing = fields.filter((f) => f.required && f.key !== 'reference' && !details[f.key]).map((f) => f.key);
+  const ref = fields.find((f) => f.key === 'reference');
+  const { reference: _r, ...rest } = details;
+  return { details: rest, missing, referenceMax: ref?.maxLength ?? null };
+}
+
 export function wiseMode(env: Pick<Env, 'WISE_API_BASE'>): 'live' | 'sandbox' | 'mock' | null {
   const b = String(env.WISE_API_BASE || '');
   if (!b) return null;
@@ -172,15 +240,11 @@ export function wise(env: Env): WiseApi {
     if (!r.ok) {
       const errs = Array.isArray(j?.errors) ? j.errors : [];
       if (/accounts|account-requirements/.test(path) && errs.some((e: any) => e?.path)) throw new WiseFieldError(errs.map((e: any) => ({ path: String(e.path || ''), message: redact(e.message || e.code || 'Not valid') })));
-      throw new AppError(502, `Payout service: ${redact(errs[0]?.message || j?.message || j?.error || `HTTP ${r.status}`)}`, 'wise_error', String(errs[0]?.code || ''));
+      throw Object.assign(new AppError(502, `Payout service: ${redact(errs[0]?.message || j?.message || j?.error || `HTTP ${r.status}`)}`, 'wise_error', String(errs[0]?.code || j?.errorCode || '')), { httpStatus: r.status });
     }
     return j as T;
   };
-  const toQuote = (q: any): WiseQuote => {
-    const opt = (q.paymentOptions || []).find((o: any) => o.payIn === 'BALANCE' && o.payOut === q.payOut && !o.disabled) || (q.paymentOptions || [])[0] || {};
-    const tc = String(q.targetCurrency);
-    return { id: String(q.id), sourceCurrency: q.sourceCurrency, targetCurrency: tc, sourceAmount: toMinor(opt.sourceAmount ?? q.sourceAmount, 'GBP'), targetAmount: toMinor(opt.targetAmount ?? q.targetAmount, tc), fee: toMinor(opt.fee?.total ?? 0, 'GBP'), rate: Number(q.rate), expiresAt: Date.parse(q.expirationTime) || Date.now() + 30 * 60000 };
-  };
+  const toQuote = quoteFromWise;
   const api: WiseApi = {
     mode,
     async quote(a) {
@@ -208,13 +272,29 @@ export function wise(env: Env): WiseApi {
       await call('DELETE', `/v2/accounts/${encodeURIComponent(id)}`);
     },
     async createTransfer(a) {
-      const r = await call<any>('POST', '/v1/transfers', { targetAccount: Number(a.recipientId), quoteUuid: a.quoteId, customerTransactionId: a.customerTransactionId, details: { reference: a.reference.slice(0, 18) } });
+      const r = await call<any>('POST', '/v1/transfers', { targetAccount: Number(a.recipientId), quoteUuid: a.quoteId, customerTransactionId: a.customerTransactionId, details: { ...(a.details || {}), reference: a.reference } });
       return { id: String(r.id), status: String(r.status), customerTransactionId: r.customerTransactionId };
+    },
+    async transferRequirements(a) {
+      const list = await call<any[]>('POST', '/v1/transfer-requirements', { targetAccount: Number(a.recipientId), quoteUuid: a.quoteId, details: a.details });
+      return (Array.isArray(list) ? list : []).flatMap((t: any) => (t.fields || []).flatMap((f: any) => (f.group || []).map((g: any): WiseTransferField => ({
+        key: String(g.key), required: !!g.required, refresh: !!g.refreshRequirementsOnChange, ...(g.maxLength != null ? { maxLength: Number(g.maxLength) } : {}),
+        ...(Array.isArray(g.valuesAllowed) ? { values: g.valuesAllowed.map((v: any) => ({ key: String(v.key), name: String(v.name ?? v.key) })) } : {}),
+      }))));
     },
     async fund(id) {
       const balanceId = await gbpBalanceId();
-      const r = await call<any>('POST', `/v3/profiles/${profile}/transfers/${id}/payments`, { type: 'BALANCE', ...(balanceId ? { balanceId } : {}) });
-      return r.status === 'COMPLETED' ? { status: 'COMPLETED' } : { status: 'REJECTED', errorCode: String(r.errorCode || 'rejected') };
+      let r: any;
+      try { r = await call<any>('POST', `/v3/profiles/${profile}/transfers/${id}/payments`, { type: 'BALANCE', ...(balanceId ? { balanceId } : {}) }); }
+      catch (err) {
+        // HTTP 409: a payment already exists for this transfer (docs.wise.com, fund a transfer). Never a reason to fund
+        // again or to give the amount back: the caller looks the transfer up.
+        if (err instanceof AppError && ((err as any).httpStatus === 409 || err.hint === 'payment.exists') && !(err instanceof WiseUnknown)) return { status: 'REJECTED', errorCode: 'payment.exists' };
+        throw err;
+      }
+      if (r.status === 'COMPLETED') return { status: 'COMPLETED' };
+      if (r.status === 'CREATED') return { status: 'CREATED' };
+      return { status: 'REJECTED', errorCode: String(r.errorCode || 'rejected') };
     },
     async getTransfer(id) {
       const r = await call<any>('GET', `/v1/transfers/${id}`);
@@ -224,7 +304,7 @@ export function wise(env: Env): WiseApi {
       // Wise's transfer list has no filter by customerTransactionId: the transfers created since the payout was
       // authorised are read (newest first, a few pages) and matched on it, or on the quote (one transfer per quote).
       const start = new Date(a.since - 86400000).toISOString().slice(0, 10);
-      for (let offset = 0; offset < 1000; offset += 100) {
+      for (let offset = 0; offset < 500; offset += 100) {   // at most 5 pages per lookup (R1)
         const list = await call<any[]>('GET', `/v1/transfers?profile=${profile}&createdDateStart=${start}&limit=100&offset=${offset}`);
         for (const r of list || []) {
           if ((r.customerTransactionId && r.customerTransactionId === a.customerTransactionId) || (a.quoteId && r.quoteUuid === a.quoteId))
@@ -245,9 +325,14 @@ export function wise(env: Env): WiseApi {
     },
   };
   return api;
+  // the GBP balance id does not change: read once per client (one payout run), not once per funding (R1)
+  let balanceIdCache: number | null | undefined;
   async function gbpBalanceId(): Promise<number | null> {
-    const list = await call<any[]>('GET', `/v4/profiles/${profile}/balances?types=STANDARD`).catch(() => []);
-    return (list || []).find((x) => x.currency === 'GBP')?.id ?? null;
+    if (balanceIdCache !== undefined) return balanceIdCache;
+    const list = await call<any[]>('GET', `/v4/profiles/${profile}/balances?types=STANDARD`).catch(() => null);
+    const id = (list || []).find((x: any) => x.currency === 'GBP')?.id ?? null;
+    if (list) balanceIdCache = id;
+    return id;
   }
 }
 
@@ -269,6 +354,10 @@ export interface MockWise extends WiseApi {
   /** recipients created (masked: id, type, currency) and deactivated */
   recipients: Map<string, { type: string; currency: string; active: boolean }>;
   rate: Record<string, number>;
+  /** extra transfer requirements by target currency (a route that needs a transfer purpose, say) */
+  transferFields: Record<string, (WiseTransferField & { when?: string })[]>;
+  /** the next funding answer, instead of the mock's own (once) */
+  fundAnswer?: FundResult | null;
 }
 let shared: MockWise | null = null;
 export function mockWise(fresh = false): MockWise {
@@ -276,7 +365,7 @@ export function mockWise(fresh = false): MockWise {
   let seq = 1000;
   const m: MockWise = {
     mode: 'mock', cash: 1_000_000_00, transfers: new Map(), quotes: new Map(), failNext: {}, quoteLife: 30 * 60000, rate: { ...RATES },
-    verify: { outcome: 'SUCCESS' }, recipients: new Map(),
+    verify: { outcome: 'SUCCESS' }, recipients: new Map(), transferFields: {},
     async quote(a) {
       fail('quote');
       const tc = a.target.toUpperCase(), rate = m.rate[tc] ?? 1, same = tc === 'GBP';
@@ -327,10 +416,16 @@ export function mockWise(fresh = false): MockWise {
       if (m.failNext.createTransfer === 'unknown') { delete m.failNext.createTransfer; throw new WiseUnknown('Wise: timeout'); }   // created, answer lost
       return t;
     },
+    async transferRequirements(a) {
+      const q = m.quotes.get(a.quoteId);
+      const extra = (m.transferFields[q?.targetCurrency || ''] || []).filter((f: WiseTransferField & { when?: string }) => !f.when || a.details[f.when]);
+      return [{ key: 'reference', required: false, maxLength: q?.targetCurrency === 'USD' ? 10 : 35 }, ...extra];
+    },
     async fund(id) {
       const t = m.transfers.get(id);
       if (!t) throw new AppError(404, 'Payout service: transfer not found', 'wise_error');
       if (t.funded) throw new AppError(409, 'Payout service: transfer is not in a state that can be funded', 'wise_error', 'transfer.invalid-state');   // as Wise answers a second funding
+      if (m.fundAnswer) { const r = m.fundAnswer; m.fundAnswer = null; if (r.status !== 'REJECTED') { m.cash -= t.source; t.funded = true; t.status = r.status === 'COMPLETED' ? 'processing' : t.status; } return r; }
       if (m.cash < t.source) return { status: 'REJECTED', errorCode: 'balance.insufficient-funds' };
       m.cash -= t.source; t.funded = true; t.status = 'processing';
       if (m.failNext.fund === 'unknown') { delete m.failNext.fund; throw new WiseUnknown('Wise: timeout'); }   // funded, answer lost

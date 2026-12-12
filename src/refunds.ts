@@ -18,7 +18,7 @@ import { AppError, notFound, type Env } from './env';
 import { getSettings, type Settings } from './settings';
 import { journal, partialRefund, refundPurchase, restoreRefund, UNCONFIRMED_PLAY_S } from './earnings';
 import { withLease } from './locks';
-import { refundDecidedMail, refundFailedMail, refundReceivedMail, saleRefundedMail } from './mail';
+import { moneyAlertMail, refundDecidedMail, refundFailedMail, refundReceivedMail, saleRefundedMail } from './mail';
 import { stripe } from './stripe';
 import { now, rid } from './util';
 
@@ -270,11 +270,11 @@ export async function syncStripeRefunds(env: Env, pi: string, chargeAmount?: num
 }
 
 /**
- * The exchange difference on refunds paid in another currency than the order's (v7.5 §6). Stripe refunds the buyer the
- * exact amount they paid, in their currency, converted at the rate of the day of the refund, so the GBP it takes from the
- * balance can differ from the GBP share the sale gives back (docs.stripe.com/payments/currencies/localize-prices,
- * "Conversions on disputes and refunds"). The sale's own split is reversed in proportion (settleStripeRefunds); the
- * difference, read from the refund's balance transaction, is the platform's expense (or gain). A few each run.
+ * A check on refunds paid in another currency than the order's (v7.5 §6). Under Adaptive Pricing Stripe refunds the
+ * buyer in the currency they used at the same exchange rate as the original payment, "so there are no extra costs"
+ * (docs.stripe.com/payments/currencies/localize-prices/adaptive-pricing). The sale's own split is reversed in proportion
+ * (settleStripeRefunds); the GBP the refund's balance transaction actually took is compared with that share, and any
+ * difference (none is expected) is booked as the platform's expense (or gain) so the books match Stripe. A few each run.
  */
 export async function fillRefundFx(env: Env, max = 10): Promise<number> {
   const rows = (await env.DB.prepare(`SELECT r.id, r.amount, lower(r.currency) AS currency, r.purchase_id, COALESCE(x.price_cents, y.price_cents) AS price_cents, lower(COALESCE(x.currency, y.currency)) AS own,
@@ -621,4 +621,29 @@ async function removalRefundsRun(env: Env, pay: RefundPay, max: number, origin?:
     if (n >= max) break;
   }
   return n;
+}
+
+/**
+ * An early fraud warning or a new inquiry on a sale (the owner's decision, 2026-12-12, following Stripe's guidance in
+ * docs.stripe.com/disputes/how-disputes-work: refunding is most worthwhile on charges at or below the dispute fee, and a
+ * full refund can resolve an inquiry). What is left of the sale, when it is no more than the dispute fee, is refunded in
+ * full at once (the refund then ends the sale through the usual refund records); a larger sale stays held and an admin
+ * is told. Once per warning or dispute (the Stripe call is keyed on it).
+ */
+export async function autoRefundSmall(env: Env, pi: string, why: 'early_fraud_warning' | 'inquiry', ref: string, maxPence: number): Promise<'refunded' | 'alerted' | 'none'> {
+  const p = await env.DB.prepare("SELECT id, price_cents, COALESCE(refunded_cents, 0) AS refunded, currency FROM purchases WHERE payment_intent = ?1 AND status = 'paid' UNION ALL SELECT id, price_cents, COALESCE(refunded_cents, 0), currency FROM skill_purchases WHERE payment_intent = ?1 AND status = 'paid' LIMIT 1")
+    .bind(pi).first<{ id: string; price_cents: number; refunded: number; currency: string }>();
+  if (!p) return 'none';
+  const left = p.price_cents - p.refunded;
+  if (left <= 0) return 'none';
+  if (p.currency !== 'gbp' || left > Math.max(0, maxPence)) {
+    await moneyAlertMail(env, why === 'inquiry' ? 'a dispute inquiry needs a response' : 'an early fraud warning on a sale', [
+      `Sale ${p.id} (${pi}, ${left} pence left) has ${why === 'inquiry' ? `inquiry ${ref}` : `early fraud warning ${ref}`}. Its earnings are held.`,
+      why === 'inquiry' ? 'Respond to the inquiry in Stripe with evidence, or refund it in full to resolve it.' : 'Decide in Stripe whether to refund it; about 40% of warnings become fraud disputes.']).catch(() => 0);
+    return 'alerted';
+  }
+  const r = await stripe<StripeRefund>(env, 'POST', '/refunds', { payment_intent: pi, reason: why === 'early_fraud_warning' ? 'fraudulent' : 'requested_by_customer', metadata: { purchase: p.id, auto: why, ref } }, { idempotencyKey: `auto:${why}:${ref}` });
+  await recordStripeRefund(env, { ...r, payment_intent: pi }, 'admin');
+  await settleStripeRefunds(env, pi);
+  return 'refunded';
 }

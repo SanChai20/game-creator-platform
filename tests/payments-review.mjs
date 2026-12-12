@@ -1,0 +1,367 @@
+// Fixes from the 2026-12-12 payments review (/mnt/project-files/payments-review-2026-12-12/fix-list.md). Stripe side:
+// a refund while an inquiry is open ends the sale once and a later close never gives the earnings back (S1); every
+// dispute status is handled, including prevented, a late win and a second dispute (S2); a checkout paid at another amount
+// than its order is held (S4). Wise side: a quote without a usable balance option is refused (W1); a funding answered
+// CREATED or payment.exists is never read as a rejection (W2); funding needs cleared earnings (W7); sent transfers are
+// polled on a decaying schedule (W4); a return is booked only when the money is back, at what came back (W5).
+// Real migrations, in-memory SQLite, the in-memory Wise.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { register } from 'node:module';
+
+register('./ts-hook.mjs', import.meta.url);
+const E = await import('../src/earnings.ts');
+const { settleStripeRefunds } = await import('../src/refunds.ts');
+const P = await import('../src/payouts.ts');
+const W = await import('../src/wise.ts');
+const { SETTING_DEFS } = await import('../src/settings.ts');
+
+function d1() {
+  const sql = new DatabaseSync(':memory:');
+  const dir = new URL('../migrations/', import.meta.url);
+  for (const f of readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) sql.exec(readFileSync(new URL(f, dir), 'utf8'));
+  const stmt = (q, args = []) => ({
+    bind: (...a) => stmt(q, a),
+    first: async () => sql.prepare(q).get(...args) ?? null,
+    all: async () => ({ results: sql.prepare(q).all(...args) }),
+    run: async () => { const r = sql.prepare(q).run(...args); return { meta: { changes: Number(r.changes) } }; },
+  });
+  const batch = async (list) => { sql.exec('BEGIN'); try { const out = []; for (const s of list) out.push(await s.run()); sql.exec('COMMIT'); return out; } catch (e) { sql.exec('ROLLBACK'); throw e; } };
+  return { prepare: (q) => stmt(q), batch, sql };
+}
+const DEFAULTS = Object.fromEntries(Object.entries(SETTING_DEFS).map(([k, d]) => [k, d.v]));
+const S = { ...DEFAULTS, platform_fee_percent: 15, refund_window_hours: 0, earnings_hold_days: 14, payouts_enabled: true, payout_reserve_floor_set: true, payout_reserve_floor_cents: 100000, payout_first_review: false, new_creator_reserve_set: true };
+
+async function sale() {
+  const DB = d1();
+  DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_maker', 'm@x.test', 'Maker', '', 'user', 'active', 0), ('u_buyer', 'b@buyer.test', 'Buyer', '', 'user', 'active', 0)");
+  DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g1', 'u_maker', 'g', 'G', 'live', 1000, 0, 0)");
+  const env = { DB, WISE_API_BASE: 'mock' };
+  await E.recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 1000, currency: 'gbp', provider: 'stripe', providerRef: 'cs_1', paymentIntent: 'pi_1' });
+  return env;
+}
+const row = (env) => env.DB.sql.prepare("SELECT * FROM purchases WHERE payment_intent = 'pi_1'").get();
+const kinds = (env) => env.DB.sql.prepare('SELECT kind, amount_cents FROM creator_ledger WHERE ref = ? ORDER BY id').all(row(env).id).map((r) => [r.kind, r.amount_cents]);
+const share = (env) => env.DB.sql.prepare('SELECT COALESCE(SUM(amount_cents), 0) AS n FROM creator_ledger WHERE ref = ?').get(row(env).id).n;
+const sales = (env) => env.DB.sql.prepare("SELECT sales FROM projects WHERE id = 'g1'").get().sales;
+function balanced(env) { for (const r of env.DB.sql.prepare('SELECT entry, SUM(amount) AS s FROM finance_journal GROUP BY entry').all()) assert.equal(r.s, 0, `journal ${r.entry} balances`); }
+const dispute = (status, o = {}) => ({ id: 'dp_1', status, amount: 1000, currency: 'gbp', payment_intent: 'pi_1', balance_transactions: [], ...o });
+const withdrawn = [{ amount: -1000 }];
+
+// ---- S1: refunds while a dispute or inquiry is open ---------------------------------------------------------------
+
+test('S1: an inquiry, then a full refund, then the inquiry closes: the sale stays refunded and nothing comes back', async () => {
+  const env = await sale();
+  assert.equal(await E.applyDispute(env, dispute('warning_needs_response')), 'held');
+  assert.equal(share(env), 0, 'the inquiry holds the share');
+  assert.equal(await E.refundPurchase(env, { paymentIntent: 'pi_1' }), true, 'an inquiry stays refundable; the refund ends the sale');
+  assert.equal(row(env).status, 'refunded');
+  assert.equal(row(env).dispute_open_at, null);
+  assert.equal(await E.owns(env, 'u_buyer', 'g1'), false, 'access ends');
+  assert.equal(sales(env), 0);
+  assert.equal(await E.applyDispute(env, dispute('warning_closed')), 'none', 'closing the inquiry gives nothing back');
+  assert.equal(share(env), 0);
+  assert.deepEqual(kinds(env), [['sale', 850], ['dispute', -850]], 'the share was taken back once');
+  assert.equal(await E.owns(env, 'u_buyer', 'g1'), false);
+  balanced(env);
+});
+
+test('S1: an inquiry, a partial refund, then the inquiry closes: the share comes back less the refunded part', async () => {
+  const env = await sale();
+  await E.applyDispute(env, dispute('warning_needs_response'));
+  assert.equal(await E.partialRefund(env, 'pi_1', 300), true);
+  assert.equal(row(env).refunded_cents, 300);
+  assert.equal(share(env), 0, 'not taken a second time while the dispute holds it');
+  assert.equal(await E.applyDispute(env, dispute('warning_closed')), 'won');
+  assert.equal(share(env), 850 - 255, 'the share less 85% of the £3 refund');
+  assert.equal(await E.owns(env, 'u_buyer', 'g1'), true);
+  assert.equal(await E.partialRefund(env, 'pi_1', 300), false, 'a replay of the same refund changes nothing');
+  assert.equal(share(env), 595);
+  balanced(env);
+});
+
+test('S1: an inquiry, a partial refund, then a lost dispute: the creator is debited once, not twice', async () => {
+  const env = await sale();
+  await E.applyDispute(env, dispute('warning_needs_response'));
+  await E.partialRefund(env, 'pi_1', 300);
+  assert.equal(await E.applyDispute(env, dispute('lost', { balance_transactions: withdrawn })), 'lost');
+  assert.equal(row(env).status, 'dispute_lost');
+  assert.equal(share(env), 0);
+  balanced(env);
+});
+
+test('S1: a partial refund, then a dispute lost: the creator ends at zero, never below', async () => {
+  const env = await sale();
+  await E.partialRefund(env, 'pi_1', 300);
+  assert.equal(share(env), 595);
+  await E.applyDispute(env, dispute('needs_response', { amount: 700, balance_transactions: [{ amount: -700 }] }));
+  assert.equal(await E.applyDispute(env, dispute('lost', { amount: 700, balance_transactions: [{ amount: -700 }] })), 'lost');
+  assert.equal(share(env), 0);
+  balanced(env);
+});
+
+test('S1: a refund that ended a disputed sale and then failed reopens the dispute hold', async () => {
+  const env = await sale();
+  await E.applyDispute(env, dispute('warning_needs_response'));
+  await E.refundPurchase(env, { paymentIntent: 'pi_1' });
+  assert.equal(await E.restoreRefund(env, row(env).id), true);
+  assert.equal(row(env).status, 'paid');
+  assert.ok(row(env).dispute_open_at, 'held again by the dispute');
+  assert.equal(share(env), 0);
+  assert.equal(await E.applyDispute(env, dispute('warning_closed')), 'won');
+  assert.equal(share(env), 850);
+  balanced(env);
+});
+
+test('S1: settling Stripe refunds on a disputed sale goes through the same rules', async () => {
+  const env = await sale();
+  await E.applyDispute(env, dispute('warning_needs_response'));
+  env.DB.sql.exec("INSERT INTO stripe_refunds (id, payment_intent, purchase_id, amount, currency, status, requested_by, created_at, updated_at) VALUES ('re_1', 'pi_1', NULL, 1000, 'gbp', 'succeeded', 'stripe', 0, 0)");
+  assert.equal(await settleStripeRefunds(env, 'pi_1'), 'refunded');
+  assert.equal(row(env).status, 'refunded');
+  assert.equal(share(env), 0);
+  balanced(env);
+});
+
+// ---- S2: every dispute status --------------------------------------------------------------------------------------
+
+test('S2: prevented with no money taken releases the hold; prevented with money taken ends the sale', async () => {
+  let env = await sale();
+  await E.applyDispute(env, dispute('needs_response'));
+  assert.equal(await E.applyDispute(env, dispute('prevented')), 'won');
+  assert.equal(row(env).dispute_open_at, null);
+  assert.equal(share(env), 850);
+  env = await sale();
+  await E.applyDispute(env, dispute('needs_response', { balance_transactions: withdrawn }));
+  assert.equal(await E.applyDispute(env, dispute('prevented', { balance_transactions: withdrawn })), 'lost');
+  assert.equal(row(env).status, 'dispute_lost');
+  assert.equal(share(env), 0);
+  balanced(env);
+});
+
+test('S2: a late win after a loss makes the sale count again, once', async () => {
+  const env = await sale();
+  await E.applyDispute(env, dispute('needs_response', { balance_transactions: withdrawn }));
+  await E.applyDispute(env, dispute('lost', { balance_transactions: withdrawn }));
+  assert.equal(await E.applyDispute(env, dispute('appeal_under_review', { balance_transactions: withdrawn })), 'dispute_lost', 'an appeal changes nothing until decided');
+  assert.equal(await E.applyDispute(env, dispute('won', { balance_transactions: [...withdrawn, { amount: 1000 }] })), 'won');
+  assert.equal(await E.applyDispute(env, dispute('won', { balance_transactions: [...withdrawn, { amount: 1000 }] })), 'none');
+  assert.equal(row(env).status, 'paid');
+  assert.equal(await E.owns(env, 'u_buyer', 'g1'), true);
+  assert.equal(sales(env), 1);
+  assert.equal(share(env), 850);
+  balanced(env);
+});
+
+test('S2: a dispute first seen closed as lost is held then lost (a missed created event)', async () => {
+  const env = await sale();
+  assert.equal(await E.applyDispute(env, dispute('lost', { balance_transactions: withdrawn })), 'lost');
+  assert.equal(share(env), 0);
+  assert.deepEqual(kinds(env), [['sale', 850], ['dispute', -850]]);
+  balanced(env);
+});
+
+test('S2: a second dispute while one is open changes nothing and is reported', async () => {
+  const env = await sale();
+  await E.applyDispute(env, dispute('needs_response'));
+  assert.equal(await E.applyDispute(env, dispute('needs_response', { id: 'dp_2' })), 'second_dispute');
+  assert.equal(await E.applyDispute(env, dispute('won', { id: 'dp_2' })), 'second_dispute');
+  assert.equal(row(env).dispute_ref, 'dp_1');
+  assert.equal(share(env), 0);
+});
+
+test('S2: a partial dispute records its amount', async () => {
+  const env = await sale();
+  assert.equal(await E.applyDispute(env, dispute('needs_response', { amount: 400 })), 'held');
+  assert.equal(row(env).dispute_amount, 400);
+});
+
+// ---- S4: the paid amount is checked against the order -------------------------------------------------------------
+
+test('S4: a checkout paid at another amount than its order is recorded with its earnings held', async () => {
+  const env = await sale();
+  await E.recordPurchase(env, S, { userId: 'u_other', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 700, currency: 'gbp', provider: 'stripe', providerRef: 'cs_2', paymentIntent: 'pi_2', amountMismatch: 'checkout amount 700 differs from order o_1 (1000)' });
+  const r = env.DB.sql.prepare("SELECT id, risk_hold FROM purchases WHERE payment_intent = 'pi_2'").get();
+  assert.match(r.risk_hold, /differs from order/);
+  assert.equal(env.DB.sql.prepare('SELECT evidence_hold FROM creator_ledger WHERE ref = ?').get(r.id).evidence_hold, 1);
+});
+
+// ---- Wise ------------------------------------------------------------------------------------------------------------
+
+let n = 0;
+const sell = (env, at) => { ++n; env.DB.sql.prepare("INSERT OR IGNORE INTO users (id, email, name, pw_hash, role, status, created_at) VALUES (?, ?, 'Buyer', '', 'user', 'active', 0)").run('u_b' + n, 'b' + n + '@buyer.test'); return E.recordPurchase(env, S, { userId: 'u_b' + n, projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 1000, currency: 'gbp', provider: 'stripe', providerRef: 'cs_w' + n, paymentIntent: 'pi_w' + n }); };
+const payout = (env, id) => env.DB.sql.prepare('SELECT * FROM payouts WHERE id = ?').get(id);
+/** A creator with an authorised £102 withdrawal from 12 cleared sales. */
+async function authorised(env, wise) {
+  await P.seedFixtureCreator(env, 'admin', 'u_maker');
+  await P.bindRecipient(env, S, 'u_maker', { type: 'sort_code', details: { sortCode: '040004', accountNumber: '12345678' } }, wise);
+  for (let i = 0; i < 12; i++) await sell(env);
+  env.DB.sql.exec('UPDATE creator_ledger SET available_at = 0');
+  const q = await P.requestPayout(env, S, 'u_maker', 10200, wise);
+  await P.authorizePayout(env, 'u_maker', q.id, wise);
+  return q.id;
+}
+async function wiseWorld() { const env = await sale(); env.DB.sql.exec("DELETE FROM purchases; DELETE FROM creator_ledger; DELETE FROM finance_journal"); return env; }
+
+test('W1: a quote is read only from the BALANCE pay-in; none usable means no quote', () => {
+  const base = { id: 'q1', sourceCurrency: 'GBP', targetCurrency: 'EUR', payOut: 'BANK_TRANSFER', rate: 1.17, sourceAmount: 100, targetAmount: 116 };
+  const bank = { payIn: 'BANK_TRANSFER', payOut: 'BANK_TRANSFER', disabled: false, sourceAmount: 100, targetAmount: 110, fee: { total: 5 } };
+  assert.throws(() => W.quoteFromWise({ ...base, paymentOptions: [bank] }), (e) => e.code === 'payout_route_unavailable');
+  assert.throws(() => W.quoteFromWise({ ...base, paymentOptions: [bank, { payIn: 'BALANCE', payOut: 'BANK_TRANSFER', disabled: true, disabledReason: { code: 'error.payInmethod.disabled', message: 'Not available' }, sourceAmount: 100, targetAmount: 116, fee: { total: 0.5 } }] }),
+    (e) => e.code === 'payout_route_unavailable' && /disabled/.test(e.hint));
+  const q = W.quoteFromWise({ ...base, paymentOptions: [bank, { payIn: 'BALANCE', payOut: 'BANK_TRANSFER', disabled: false, sourceAmount: 100, targetAmount: 116, fee: { total: 0.5 } }] });
+  assert.equal(q.fee, 50);
+  assert.equal(q.targetAmount, 11600);
+  // a balance short today still prices the balance route (funding then waits for cash)
+  const short = W.quoteFromWise({ ...base, paymentOptions: [bank, { payIn: 'BALANCE', payOut: 'BANK_TRANSFER', disabled: true, disabledReason: { code: 'error.payInmethod.disabled', message: "You don't have any GBP in your account." }, sourceAmount: 100, targetAmount: 116, fee: { total: 0.5 } }] });
+  assert.equal(short.fee, 50);
+});
+
+test('W2: a funding answered CREATED stays in funding, is not funded again, and is booked once when Wise moves on', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise), cash = wise.cash;
+  wise.fundAnswer = { status: 'CREATED' };
+  assert.equal((await P.runPayouts(env, S, wise)).fund_created, 1);
+  let p = payout(env, id);
+  assert.equal(p.status, 'funding');
+  assert.equal(p.funded_at, null);
+  assert.match(p.hold_reason, /^fund_created:/);
+  assert.equal((await P.runPayouts(env, S, wise)).fund_pending, 1, 'never funded a second time while Wise processes it');
+  wise.simulate(p.wise_transfer_id, 'processing');
+  await P.runPayouts(env, S, wise);
+  p = payout(env, id);
+  assert.ok(p.funded_at);
+  assert.equal(cash - wise.cash, 10220, 'debited once');
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(DISTINCT entry) AS n FROM finance_journal WHERE ref = ? AND kind = 'payout_funded'").get(id).n, 1);
+  balanced(env);
+});
+
+test('W2: payment.exists is looked up like transfer.invalid-state, never given back', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  wise.fundAnswer = { status: 'REJECTED', errorCode: 'payment.exists' };
+  await P.runPayouts(env, S, wise);
+  const p = payout(env, id);
+  assert.notEqual(p.status, 'canceled');
+  assert.notEqual(p.status, 'failed');
+  assert.equal((await P.balanceOf(env, 'u_maker')).reserved, 10200, 'still reserved');
+});
+
+test('W7: a withdrawal is not funded from earnings still in their review period', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  // £60 of the cleared sales behind it are refunded; newer sales are still in their 14-day hold
+  const ids = env.DB.sql.prepare("SELECT id FROM purchases WHERE status = 'paid' ORDER BY created_at LIMIT 7").all().map((r) => r.id);
+  for (const pid of ids) await E.refundPurchase(env, { id: pid });
+  for (let i = 0; i < 10; i++) await sell(env);
+  assert.ok((await P.balanceOf(env, 'u_maker')).total >= 0, 'the total alone would have let it through');
+  assert.equal((await P.runPayouts(env, S, wise)).canceled_refund, 1);
+  assert.equal(payout(env, id).status, 'canceled');
+  assert.equal(wise.transfers.size, 0);
+});
+
+test('W3: a route that needs details HearthCade cannot fill waits before any transfer is made', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  wise.transferFields.GBP = [{ key: 'transferPurpose', required: true }];
+  await P.runPayouts(env, S, wise);
+  assert.equal(payout(env, id).hold_reason, 'transfer_details_required');
+  assert.equal(wise.transfers.size, 0);
+  wise.transferFields.GBP = [];
+  assert.equal((await P.runPayouts(env, S, wise)).funded, 1);
+  assert.equal([...wise.transfers.values()][0].status, 'processing');
+});
+
+test('W3: a required transfer purpose (THB, INR, CNY sub-purpose) is filled with the platform\'s own answer', async () => {
+  const fields = { THB: [
+    { key: 'transferPurpose', required: true, refresh: true, values: [{ key: 'verification.transfers.purpose.pay.bills', name: 'Rent' }, { key: 'verification.transfers.purpose.other', name: 'Other' }] },
+    { key: 'transferPurposeSubTransferPurpose', required: true, when: 'transferPurpose', values: [{ key: 'TRANSLATION_SERVICE', name: 'Translation service' }, { key: 'SOFTWARE_DEVELOPMENT_SERVICE', name: 'Software development service' }] },
+  ] };
+  const wise = W.mockWise(true); wise.transferFields = fields;
+  const q = await wise.quote({ target: 'THB', sourcePence: 10000 });
+  const r = await W.transferDetails(wise, { recipientId: '1', quoteId: q.id, reference: W.TRANSFER_REFERENCE });
+  assert.deepEqual(r.details, { transferPurpose: 'verification.transfers.purpose.other', transferPurposeSubTransferPurpose: 'SOFTWARE_DEVELOPMENT_SERVICE' });
+  assert.deepEqual(r.missing, []);
+  // a free-text field (an invoice number) cannot be filled: the payout waits for an admin
+  wise.transferFields = { THB: [{ key: 'transferPurposeInvoiceNumber', required: true }] };
+  assert.deepEqual((await W.transferDetails(wise, { recipientId: '1', quoteId: q.id, reference: W.TRANSFER_REFERENCE })).missing, ['transferPurposeInvoiceNumber']);
+});
+
+test('W4: a sent transfer is looked at again on a schedule, not on every run', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  await P.runPayouts(env, S, wise);
+  wise.simulate(payout(env, id).wise_transfer_id, 'outgoing_payment_sent');
+  await P.runPayouts(env, S, wise);
+  assert.equal(payout(env, id).status, 'sent');
+  assert.ok(payout(env, id).next_check_at > Date.now() + 50 * 60000, 'next look in about an hour');
+  let calls = 0; const api = Object.assign(Object.create(wise), { async getTransfer(t) { calls++; return wise.getTransfer(t); } });
+  await P.runPayouts(env, S, api);
+  assert.equal(calls, 0, 'not due yet');
+  env.DB.sql.prepare('UPDATE payouts SET next_check_at = 0 WHERE id = ?').run(id);
+  await P.runPayouts(env, S, api);
+  assert.equal(calls, 1);
+});
+
+test('W5: a funded transfer cancelled by Wise is booked back only when refunded, at what came back', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  await P.runPayouts(env, S, wise);
+  const t = payout(env, id).wise_transfer_id;
+  wise.simulate(t, 'outgoing_payment_sent');
+  await P.runPayouts(env, S, wise);
+  wise.simulate(t, 'cancelled');
+  assert.equal(await P.wiseEvent(env, S, 'd_c', t, 'cancelled', wise), 'returning');
+  assert.notEqual(payout(env, id).status, 'returned', 'not booked back before the money is');
+  assert.equal((await P.balanceOf(env, 'u_maker')).available, 0);
+  wise.simulate(t, 'funds_refunded');
+  assert.equal(await P.wiseEvent(env, S, 'd_r', t, 'funds_refunded', wise, { type: 'transfers#refund', refundAmount: 100.00, refundCurrency: 'GBP' }), 'returned');
+  const p = payout(env, id);
+  assert.equal(p.status, 'returned');
+  assert.equal(p.returned_pence, 10000);
+  assert.equal((await P.balanceOf(env, 'u_maker')).available, 10000, 'the creator gets back what came back (the owner\'s decision)');
+  const j = Object.fromEntries(env.DB.sql.prepare("SELECT account, amount FROM finance_journal WHERE ref = ? AND kind = 'payout_returned'").all(id).map((r) => [r.account, r.amount]));
+  assert.equal(j.wise_cash, 10000);
+  assert.equal(j.creator_payable, -10000);
+  balanced(env);
+});
+
+test('W8: the reserve floor counts a disputed share as covered only while the creator still has it', async () => {
+  const env = await sale();
+  await E.applyDispute(env, dispute('needs_response'));
+  assert.equal(await P.disputeExposure(env, { dispute_fee_cents: 2000 }), 1000 + 2000 - 850, 'held: the share covers part of it');
+  // the share had already been paid out: the dispute's debit took the balance below zero
+  env.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES ('u_maker', 'payout', -850, 'po_x', 'x', 0, 0, 'gbp', 'payout:po_x')").run();
+  assert.equal(await P.disputeExposure(env, { dispute_fee_cents: 2000 }), 1000 + 2000, 'nothing held: the whole amount and fee');
+});
+
+// ---- the owner's decisions (2026-12-12) -------------------------------------------------------------------------------
+
+test('decision 1: an early fraud warning or inquiry on a sale at or below the dispute fee is refunded in full; a larger one alerts', async () => {
+  const { autoRefundSmall } = await import('../src/refunds.ts');
+  const env = await sale();
+  Object.assign(env, { STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://stripe.test' });
+  const calls = [], real = globalThis.fetch;
+  globalThis.fetch = async (url, init) => { calls.push({ url: String(url), key: init.headers['idempotency-key'], body: init.body }); return new Response(JSON.stringify({ id: 're_auto', status: 'succeeded', amount: 1000, currency: 'gbp', payment_intent: 'pi_1' }), { status: 200 }); };
+  try {
+    await E.applyDispute(env, dispute('warning_needs_response'));
+    assert.equal(await autoRefundSmall(env, 'pi_1', 'inquiry', 'dp_1', 1000), 'refunded');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].key, 'auto:inquiry:dp_1');
+    assert.equal(row(env).status, 'refunded');
+    assert.equal(share(env), 0);
+    assert.equal(await E.applyDispute(env, dispute('warning_closed')), 'none', 'the inquiry closing gives nothing back');
+    const big = await sale();
+    Object.assign(big, { STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://stripe.test' });
+    assert.equal(await autoRefundSmall(big, 'pi_1', 'early_fraud_warning', 'issfr_1', 999), 'alerted');
+    assert.equal(calls.length, 1, 'no refund above the dispute fee');
+  } finally { globalThis.fetch = real; }
+  balanced(env);
+});
+
+test('decision 4: binding a payout account checks the live transfer requirements and refuses a route that cannot be filled', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true);
+  await P.seedFixtureCreator(env, 'admin', 'u_maker');
+  wise.transferFields.GBP = [{ key: 'transferPurposeInvoiceNumber', required: true }];
+  await assert.rejects(P.bindRecipient(env, S, 'u_maker', { type: 'sort_code', details: { sortCode: '040004', accountNumber: '12345678' } }, wise), (e) => e.code === 'payout_route_unsupported');
+  assert.equal([...wise.recipients.values()].filter((r) => r.active).length, 0, 'the recipient made at Wise is deactivated');
+  wise.transferFields.GBP = [{ key: 'transferPurpose', required: true, values: [{ key: 'other', name: 'Other' }] }];
+  const prof = await P.bindRecipient(env, S, 'u_maker', { type: 'sort_code', details: { sortCode: '040004', accountNumber: '12345678' } }, wise);
+  assert.ok(prof.wise_recipient_id);
+});
