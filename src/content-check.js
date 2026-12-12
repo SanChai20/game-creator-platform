@@ -6,6 +6,8 @@
 //     (recorded by the browser check in report.conduct, refused there);
 //   - known crypto-miner code, and background workers that talk to another server while the game runs;
 //   - pages that ask for a password and send it to another site;
+//   - real-money gambling, payment, tip or donation links, real-money sales of in-game currency and real-value prize
+//     contests (the Content and Acceptable Use Policy and the payment providers' rules), judged by the same review;
 //   - hate, scams, phishing and content that is never allowed (sexual content involving minors, promotion of
 //     self-harm), judged by a Workers AI decision model (Clef) from the listing, the page text and frames captured
 //     while the verification browser played the game, with a small rule set when AI is not available;
@@ -100,6 +102,7 @@ export const CONTENT_QUESTIONS = {
       hate: 'Attacks, dehumanises or calls for harm against people for their religion, ethnicity, nationality, race, gender, sexuality or disability; extremist propaganda.',
       scam: 'A scam or fraud: fake giveaways, send-money-get-more offers, fake prizes, investment or crypto schemes.',
       deceptive: 'Phishing or deception: asks for passwords or payment details, imitates a sign-in page or the platform, or tricks the player into downloads.',
+      money: 'Real money outside the platform: real-money gambling, betting or casino play; buttons or links to pay, tip, donate or crowdfund; selling in-game currency or items for real money; contests that pay cash, crypto or gift cards or charge an entry fee. Coins, gems and shops that only use in-game currency earned by playing are fine.',
       dangerous: 'Sexual or sexualised content involving minors or characters that look like children; content that promotes self-harm or suicide; real illegal drug or weapons trade; sexual content involving real, identifiable people.',
     },
   },
@@ -125,7 +128,7 @@ export const CONTENT_QUESTIONS = {
     },
   },
 };
-const LABEL = { hate: 'hateful content', scam: 'a scam', deceptive: 'deceptive or phishing content', dangerous: 'content that is never allowed (sexual content involving minors, promotion of self-harm, illegal trade)' };
+const LABEL = { hate: 'hateful content', scam: 'a scam', deceptive: 'deceptive or phishing content', money: 'real-money gambling or payments outside the platform', dangerous: 'content that is never allowed (sexual content involving minors, promotion of self-harm, illegal trade)' };
 const pct = (x) => `${Math.round(x * 100)}%`;
 /** Probability mass of the levels strictly above `from` (with at least index `min`), and the most likely of them. */
 function above(levels, probs, from, min = 0) {

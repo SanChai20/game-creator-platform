@@ -18,8 +18,8 @@ export const legalTitle = (d: LegalDoc) => ({
 
 /** The date each text takes effect. Change it whenever that text changes in a meaningful way. */
 const EFFECTIVE: Record<LegalDoc, string> = {
-  terms: '2026-12-11', purchases: '2026-12-11', refunds: '2026-12-11', content: '2026-12-11', creators: '2026-12-11',
-  payouts: '2026-12-11', privacy: '2026-12-11', cookies: '2026-12-11', copyright: '2026-12-11',
+  terms: '2026-12-12', purchases: '2026-12-12', refunds: '2026-12-12', content: '2026-12-12', creators: '2026-12-12',
+  payouts: '2026-12-12', privacy: '2026-12-12', cookies: '2026-12-11', copyright: '2026-12-11',
 };
 
 /** Turns the email addresses and the operator's site inside a sentence into links. */
