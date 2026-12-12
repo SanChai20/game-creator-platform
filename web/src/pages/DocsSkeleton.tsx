@@ -1,5 +1,4 @@
 import { t } from '../lib';
-import { Badge } from '../ui';
 import { Skeleton, SkText } from '../ui/skeleton';
 import { ConnectChoice } from './Creators';
 
@@ -45,7 +44,6 @@ export function DocsSkeleton() {
         </div>
       </nav>
       <article className="ap-doc">
-        <Badge tone="accent" style={{ width: 'max-content' }}>{t('Docs', '文档')}</Badge>
         <h1>{t('Make a game here', '在这里发布游戏')}</h1>
         <p>{t('Everything you need to go from a connected agent to a live web game.', '从连接智能体到网页游戏上线，你需要知道的一切。')}</p>
         <section id="connect" className="hc-col" style={{ gap: 14 }}>
@@ -55,10 +53,6 @@ export function DocsSkeleton() {
           <SkText lines={4} />
         </section>
       </article>
-      <aside className="toc">
-        <b>{t('On this page', '本页')}</b>
-        {groups.flatMap(({ items }) => items).map(([id, label]) => <a key={id} href={`#${id}`} className={active === id ? 'on' : undefined}>{label}</a>)}
-      </aside>
     </Skeleton>
   );
 }

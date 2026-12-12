@@ -346,7 +346,8 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 .ap-skill-facts dt { font-weight: 620; }
 .ap-skill-facts dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; font-weight: 650; }
 
-.ap-docs { display: grid; grid-template-columns: 240px minmax(0, 1fr) 200px; gap: 48px; align-items: start; }
+/* Two columns: the section list (it marks the section in view) and the article. One list, never a second "on this page". */
+.ap-docs { display: grid; grid-template-columns: 240px minmax(0, 760px); gap: 48px; align-items: start; }
 .ap-docs > * { min-width: 0; }
 .ap-docs nav { position: sticky; top: 16px; max-height: calc(100svh - 32px); overflow-y: auto; }
 .ap-doc-points strong { display: block; color: var(--text); }
@@ -356,35 +357,50 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 .ap-docs nav a { display: flex; align-items: center; min-height: 38px; padding: 6px 12px; border-radius: 10px; color: var(--text-2); font-weight: 550; font-size: 14.5px; overflow-wrap: anywhere; }
 .ap-docs nav a:hover { background: var(--fill); color: var(--text); }
 .ap-docs nav a[aria-current="page"], .ap-docs nav a.on { background: var(--accent-wash); color: var(--accent-text); font-weight: 650; }
-.ap-docs .toc { position: sticky; top: 16px; display: grid; gap: 8px; font-size: 13.5px; color: var(--text-3); }
-.ap-docs .toc b { color: var(--text-2); font-weight: 650; }
-.ap-docs .toc a:hover { color: var(--text); }
-.ap-docs .toc a.on { color: var(--accent-text); font-weight: 650; }
-.ap-doc { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; font-size: 16px; line-height: 1.7; max-width: 72ch; overflow-wrap: anywhere; }
+.ap-doc { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; font-size: 16px; line-height: 1.7; max-width: 760px; overflow-wrap: break-word; }
 .ap-doc > section { scroll-margin-block-start: 20px; }
 .ap-doc h1 { font: 760 40px/1.08 var(--font-sans); letter-spacing: -.03em; }
 .ap-doc h2 { font: 700 24px/1.25 var(--font-sans); letter-spacing: -.015em; margin-top: 18px; }
 .ap-doc p, .ap-doc li { color: var(--text-2); }
 .ap-doc ol, .ap-doc ul:not(.ticks) { margin: 0; padding-inline-start: 1.3em; display: grid; gap: 8px; }
-.ap-doc .hc-table { table-layout: fixed; }
+/* Doc tables size their columns to the words in them and scroll sideways in their box when too wide: a word, a field
+   name or an API name is never split across lines. */
+.ap-doc .hc-table { table-layout: auto; }
 .ap-doc .hc-table th, .ap-doc .hc-table td { white-space: normal; }
 .ap-doc .hc-table th { line-height: 1.3; }
-.ap-doc-engines th:first-child, .ap-doc-cli th:first-child { width: 30%; }
-.ap-doc-engines th:nth-child(2) { width: 22%; }
+.ap-doc .hc-table td:is(.hc-code, .req) { white-space: nowrap; }
+.ap-doc :is(code, .hc-code) { overflow-wrap: normal; }
 .ap-doc-mobile-label { display: none; }
-.ap-doc-meta th:first-child { width: 26%; }
-.ap-doc-meta th:last-child { width: 23%; }
-.ap-doc .ap-list > div { justify-content: space-between; align-items: start; }
-.ap-doc .ap-list .r { flex: 0 1 38%; min-width: 0; }
+.ap-doc-meta th:nth-child(2) { width: 100%; }
+/* Platform services: name and text first, the API names on a line of their own below, each one kept whole. */
+.ap-doc .ap-list > div { display: grid; gap: 6px; align-items: start; }
+.ap-doc .ap-list small { font-size: 15px; line-height: 1.55; color: var(--text-2); }
+.ap-doc .ap-list b { font-size: 15px; margin-bottom: 4px; }
+.ap-doc .ap-list .r { margin-inline-start: 0; text-align: start; display: flex; flex-wrap: wrap; gap: 4px 14px; font-weight: 500; color: var(--text-3); }
+.ap-doc .ap-list .r > span { white-space: nowrap; }
+.ap-creator-shell .ap-doc .ap-list > * > :not(.ap-ic) { overflow-wrap: break-word; }
 .ap-pre { margin: 0; padding: 20px 22px; border-radius: 16px; background: #15161a; color: #e6e7ea; font: 450 14px/1.7 var(--font-mono); overflow-x: auto; }
-@media (max-width: 1200px) { .ap-docs { grid-template-columns: 220px minmax(0, 1fr); } .ap-docs .toc { display: none; } }
+@media (max-width: 1200px) {
+  .ap-docs { grid-template-columns: 220px minmax(0, 1fr); gap: 40px; }
+  /* Metadata, wherever the article is narrower than its full 760px: one card per field, like the engines table on a phone: the field name, then what it says, then a small badge. */
+  .ap-doc-meta thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .ap-doc-meta tbody { display: block; }
+  .ap-doc-meta tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; padding: 14px; align-items: center; }
+  .ap-doc-meta tbody tr + tr { border-top: 1px solid var(--line); }
+  .ap-doc-meta.dense .hc-table td { height: auto; padding: 0; border: 0; }
+  .ap-doc-meta td:nth-child(2) { grid-column: 1 / -1; grid-row: 2; }
+  .ap-doc-meta td:last-child { grid-row: 1; grid-column: 2; font-size: var(--fs-sm); font-weight: 600; color: var(--text-3); }
+}
 @media (max-width: 860px) {
   .ap-docs { grid-template-columns: minmax(0, 1fr); gap: 28px; }
-  .ap-docs nav { position: static; max-height: none; overflow: visible; }
-  .ap-doc-links { display: flex; flex-wrap: wrap; padding: 4px; margin: -4px; }
+  /* Narrow: the section list is one row that scrolls sideways and stays at the top while reading, instead of a
+     cloud of wrapped pills that pushes the article down. */
+  .ap-docs nav { position: sticky; top: 0; z-index: 2; max-height: none; overflow: visible; margin-inline: -4px; padding-block: 6px; background: var(--paper); }
+  .ap-doc-links { display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 4px; padding: 0 32px 0 4px; scrollbar-width: none; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent); }
+  .ap-doc-links::-webkit-scrollbar { display: none; }
   .ap-doc-links > div { display: contents; }
   .ap-docs nav .cap { display: none; }
-  .ap-docs nav a { flex: none; max-width: 100%; }
+  .ap-docs nav a { flex: none; white-space: nowrap; overflow-wrap: normal; background: var(--fill); }
 }
 @media (max-width: 560px) {
   .ap-docs .hc-table-wrap.dense .hc-table :is(th, td) { padding-inline: 8px; }
@@ -395,8 +411,6 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
   .ap-doc-engines.dense .hc-table td { height: auto; padding: 0; border: 0; }
   .ap-doc-engines td:first-child { grid-column: 1 / -1; }
   .ap-doc-mobile-label { display: block; font-size: var(--fs-sm); font-weight: 600; color: var(--text-3); }
-  .ap-doc .ap-list > div { display: grid; gap: 6px; }
-  .ap-doc .ap-list .r { margin-inline-start: 0; text-align: start; }
 }
 
 .ap-skill { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr auto; min-width: 0; gap: 16px; padding: 24px; border-radius: var(--r-xl); background: var(--surface); transition: transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease); }
