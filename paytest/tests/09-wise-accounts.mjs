@@ -39,7 +39,7 @@ const today = () => new Date(Date.now() - 86400000).toISOString().slice(0, 10);
 /** Wise's own transfers on the profile (created since yesterday) that carry this customerTransactionId (as in 08). */
 async function wiseTransfersFor(ctid) {
   const hits = [];
-  for (let offset = 0; offset < 400; offset += 100) {
+  for (let offset = 0; offset < 5000; offset += 100) {   // Wise lists oldest first: read every page (400 was passed on 2026-12-12)
     const list = (await wise('GET', `/v1/transfers?profile=${PROFILE}&createdDateStart=${today()}&limit=100&offset=${offset}`)).json || [];
     for (const x of list) if (x.customerTransactionId === ctid) hits.push({ id: x.id, status: x.status });
     if (list.length < 100) break;
@@ -91,7 +91,7 @@ async function creator(n = 0, o = {}) {
   const cr = await user('creator', { two_factor: true, games: { H: 8000 }, legal_name: o.legal_name || legal(), ...(o.cur === 'USD' ? { currency: 'USD', country: 'US' } : {}), ...o });
   if (n) {
     const xs = await Promise.all(Array.from({ length: n }, () => sale(cr.games.H)));
-    for (const x of xs) if (!x.paid || !(await waitFor(() => purchaseOf(x.order.id), 30000, 1000))) throw new Error('fixture sale failed: ' + JSON.stringify(x.pay).slice(0, 200));
+    for (const x of xs) if (!x.paid || !(await waitFor(async () => { const p = await purchaseOf(x.order.id); return p && p.risk_hold !== 'risk check pending' ? p : null; }, 30000, 1000))) throw new Error('fixture sale failed: ' + JSON.stringify(x.pay).slice(0, 200));
     await t('POST', 'mature', { creator: cr.id });
   }
   cr.legal = o.legal_name || (await prof(cr.id))?.legal_name;
@@ -282,6 +282,33 @@ try {
       check(S, `NA8f (F10) the real admin route calls Wise's sandbox to accept (PATCH /v1/accounts/{id}/confirmations): ${accepted ? 'the sandbox accepted, the account passed' : 'the sandbox refused, the admin sees the refusal and nothing is approved'}`,
         b6.ok && (accepted || refused), { route: [real.status, real.json?.code, String(real.json?.error || '').slice(0, 160)], after: vs(p6b), sandbox_direct: [direct.json?.status, JSON.stringify(direct.json?.json ?? direct.json?.text ?? '').slice(0, 200)] });
       if (refused) notTestable(S, `NA8f a real acceptance in the sandbox: the sandbox has no confirmation on its recipients (confirmations: null), so its answer to the accept call is a refusal (${String(real.json?.error || '').slice(0, 120)}); the accepted path is shown with the answer put at the edge of the client (NA8c)`);
+    });
+
+    // ---- NA9, #536 (audit R09/E11): a fallback account whose check result needs acceptance at Wise ----
+    await cse(S, 'NA9', async () => {
+      const QID = crypto.randomUUID();
+      const c = await creator(0), c2 = await creator(0); made.push(c, c2);
+      // no name check, only an account-existence result (as for USD or SWIFT): the fallback check; Wise asks for acceptance
+      const b = await bindv(c, `verify:ACCOUNT_EXISTENCE:SUCCESS|accept=${QID}`), p = await prof(c.id);
+      await checks(c.id, { tier2: { status: 'approved', ref: 'paytest' } });
+      const rf = await tchecks(c, { fallback_doc: true }, { acceptConfirmation: 'refuse:recipient.confirmation.rejected' }), pr = await prof(c.id), rr = await request(c);
+      check(S, 'NA9a (#536) the fallback review of an account whose result needs acceptance calls Wise\'s accept first, with the confirmation\'s quote; Wise refuses: nothing is approved (still fallback, acceptance still owed, no review recorded), the admin sees the refusal, withdrawals stay refused',
+        b.ok && p.verification_status === 'fallback' && p.recipient_accept_required === 1 && rf.ok === false && rf.status === 502 && (rf.faults || []).some((f) => f === `acceptConfirmation:${p.wise_recipient_id}:${QID}:refused`)
+          && pr.verification_status === 'fallback' && pr.recipient_accept_required === 1 && !pr.fallback_doc_reviewed_at && rr.json?.code === 'recipient_review',
+        { bound: vs(p), answer: [rf.status, rf.code, rf.error], calls: rf.faults, after: vs(pr), reviewed_at: pr.fallback_doc_reviewed_at, request: [rr.status, rr.json?.code] });
+      const ok = await tchecks(c, { fallback_doc: true }, { acceptConfirmation: 'ok' }), po = await prof(c.id), ro = await request(c);
+      check(S, 'NA9b (#536) Wise accepts: the accept call is made once, for this recipient with the quote, before the review passes; then fallback_passed, nothing more owed, and the next request gets past the account check',
+        ok.ok === true && (ok.faults || []).filter((f) => /^acceptConfirmation:\d/.test(f)).join() === `acceptConfirmation:${p.wise_recipient_id}:${QID}:ok` && po.verification_status === 'fallback_passed' && po.recipient_accept_required === 0 && !!po.fallback_doc_reviewed_at && ro.json?.code === 'payout_below_minimum',
+        { calls: ok.faults, after: vs(po), request: [ro.status, ro.json?.code] });
+      // c2: an account cleared by the platform's own review while Wise's acceptance is still owed (SQL: fallback_passed with
+      // recipient_accept_required = 1, as a review made before #536 left it): never paid
+      const b2 = await bindv(c2, 'verify:ACCOUNT_EXISTENCE:SUCCESS|accept');
+      await checks(c2.id, { tier2: { status: 'approved', ref: 'paytest' } });
+      await sql("UPDATE payout_profiles SET verification_status = 'fallback_passed', fallback_doc_reviewed_at = ?, fallback_doc_reviewed_by = 'paytest' WHERE user_id = ?", [Date.now(), c2.id], true);
+      const p2 = await prof(c2.id), r2 = await request(c2), g2 = await gateOf(c2);
+      check(S, 'NA9c (#536) while Wise\'s acceptance is pending, a withdrawal is refused whatever the platform\'s own review says (SQL: fallback_passed with the acceptance owed): recipient_review on the request and on the earnings page',
+        b2.ok && p2.verification_status === 'fallback_passed' && p2.recipient_accept_required === 1 && r2.status === 409 && r2.json?.code === 'recipient_review' && g2 === 'recipient_review',
+        { profile: vs(p2), request: [r2.status, r2.json?.code], gate: g2 });
     });
   }
 

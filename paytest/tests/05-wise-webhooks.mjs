@@ -111,6 +111,59 @@ const dR = 'paytest-' + rid(8), b5 = await ev({ event: balEv({ amount: 100, ref:
 const c5 = (await sql('SELECT amount, settlement, reference FROM wise_credits WHERE id = ?', [dR]))[0];
 check(S, 'B3 a credit that names one of our own transfers is that transfer coming back, never counted as a Stripe settlement', b5.json?.balance === 'returned_transfer' && c5?.settlement === 0, { answer: b5.json, stored: c5 });
 
+// cash matching (#546, audit R13): a Wise GBP credit is matched to a Stripe payout only when the pair is the one answer
+// near the arrival (same amount, within 5 days of the payout's expected arrival, no other open payout or unclaimed credit
+// of that amount in the window). Stripe's payout.paid and payout.failed are delivered signed to the real Stripe webhook
+// (/t/event); each case uses an amount no other row has.
+S = 'Cash matching';
+{
+  const spo = (id) => sql('SELECT id, status, wise_credit, arrival_date FROM stripe_payouts WHERE id = ?', [id]).then((r) => r[0]);
+  const cred = (id) => sql('SELECT id, payout_id, settlement FROM wise_credits WHERE id = ?', [id]).then((r) => r[0]);
+  // the webhook answers once the event is stored and handles it just after (stripe_events.processed_at): each delivery
+  // is waited for until it is processed, so the next step sees its effect
+  const stripeEv = async (type, o) => {
+    const id = 'evt_paytest_' + rid(10);
+    const r = (await t('POST', 'event', { event: { id, object: 'event', type, livemode: false, created: Math.floor(Date.now() / 1000), data: { object: { object: 'payout', currency: 'gbp', status: type === 'payout.paid' ? 'paid' : 'failed', ...o } } } })).json;
+    const done = await waitFor(async () => (await sql('SELECT processed_at FROM stripe_events WHERE id = ?', [id]))[0]?.processed_at, 20000, 300);
+    return { ...r, processed: !!done };
+  };
+  const paid = (amount, arrivalDays = 0) => { const id = 'po_paytest_' + rid(8); return stripeEv('payout.paid', { id, amount, arrival_date: Math.floor((Date.now() + arrivalDays * 86400000) / 1000) }).then((r) => ({ id, r })); };
+  const credit = async (pence) => { const d = 'paytest-' + rid(8); const r = await ev({ event: balEv({ amount: pence / 100 }), delivery: d }); return { id: d, r }; };
+  const amt = () => 600000 + Math.floor(Math.random() * 300000);   // £6,000 to £9,000 and odd pence: no other row has it
+  const tidy = [];
+  // M1 one payout and one credit of its amount near the arrival: matched
+  const a1 = amt(), p1 = await paid(a1), c1m = await credit(a1), sp1 = await spo(p1.id), cr1 = await cred(c1m.id);
+  check(S, 'M1 (#546) a credit with exactly one open payout of its amount near the arrival (and no other credit) is matched: payout arrived, credit claimed',
+    p1.r?.status === 200 && p1.r?.processed && c1m.r?.json?.balance === 'matched' && sp1?.status === 'arrived' && sp1.wise_credit === c1m.id && cr1?.payout_id === p1.id, { webhook: p1.r?.status, credit: c1m.r?.json, payout: sp1, stored: cr1 });
+  // M2 the credit first, then the payout (webhooks are not ordered): matched when the payout arrives
+  const a2 = amt(), c2m = await credit(a2), p2 = await paid(a2), sp2 = await spo(p2.id), cr2 = await cred(c2m.id);
+  check(S, 'M2 (#546) a credit that lands before Stripe\'s payout.paid is left unmatched, then matched when the payout of its amount is reported',
+    c2m.r?.json?.balance === 'unmatched' && sp2?.status === 'arrived' && sp2.wise_credit === c2m.id && cr2?.payout_id === p2.id, { credit: c2m.r?.json, payout: sp2, stored: cr2 });
+  // M3 two open payouts of the same amount: a credit of that amount is not matched to either
+  const a3 = amt(), p3a = await paid(a3), p3b = await paid(a3), c3m = await credit(a3), s3 = [await spo(p3a.id), await spo(p3b.id)], cr3 = await cred(c3m.id);
+  check(S, 'M3 (#546) two open payouts of the same amount near the arrival: a credit of that amount is matched to neither (left for an admin); both stay in transit',
+    c3m.r?.json?.balance === 'unmatched' && s3.every((x) => x?.status === 'paid' && !x.wise_credit) && !cr3?.payout_id, { credit: c3m.r?.json, payouts: s3, stored: cr3 });
+  tidy.push(p3a, p3b);
+  // M4 a payout expected 10 days ago: a credit of its amount today is outside the 5-day window (an owner's top-up, say)
+  const a4 = amt(), p4 = await paid(a4, -10), c4m = await credit(a4), sp4 = await spo(p4.id), cr4 = await cred(c4m.id);
+  check(S, 'M4 (#546) a credit of the same amount 10 days from the payout\'s expected arrival is not taken for it (outside the 5-day window)',
+    c4m.r?.json?.balance === 'unmatched' && sp4?.status === 'paid' && !sp4.wise_credit && !cr4?.payout_id, { credit: c4m.r?.json, payout: sp4, stored: cr4 });
+  tidy.push(p4);
+  // M5 two unclaimed credits of the same amount, then one payout: matched to neither
+  const a5 = amt(), c5a = await credit(a5), c5b = await credit(a5), p5 = await paid(a5), sp5 = await spo(p5.id), cr5 = [await cred(c5a.id), await cred(c5b.id)];
+  check(S, 'M5 (#546) two unclaimed credits of the same amount, then one payout of it: the payout is matched to neither',
+    [c5a, c5b].every((x) => x.r?.json?.balance === 'unmatched') && sp5?.status === 'paid' && !sp5.wise_credit && cr5.every((x) => !x?.payout_id), { payout: sp5, credits: cr5 });
+  tidy.push(p5);
+  // M6 a run of the cash job (reconcileCash first retries open matches) still matches none of the ambiguous ones
+  const jr = await job('cash in transit');
+  const s6 = await Promise.all(tidy.map((x) => spo(x.id)));
+  check(S, 'M6 (#546) the reconcile job\'s retry of open matches leaves the ambiguous and out-of-window payouts unmatched', !jr?.error && s6.every((x) => x?.status === 'paid' && !x.wise_credit), { run: jr?.result ?? jr, payouts: s6.map((x) => [x?.id, x?.status]) });
+  // the payouts left in transit are failed (payout.failed), so no late-payout alert is made for them later
+  for (const x of tidy) { const { amount } = (await sql('SELECT amount FROM stripe_payouts WHERE id = ?', [x.id]))[0]; await stripeEv('payout.failed', { id: x.id, amount }); }
+  const left = await Promise.all(tidy.map((x) => spo(x.id)));
+  note(S, `M3-M5 payouts closed with payout.failed after the cases: ${left.map((x) => x?.status).join(', ')}`);
+}
+
 // odd bodies
 S = 'Wise webhook';
 const o1 = await ev({ raw: 'not json' }), o2 = await ev({ raw: '{}' }), o3 = await ev({ event: event('transfers#state-change', {}) });

@@ -27,7 +27,8 @@ async function creator(n = 2, o = {}) {
   const cr = await user('creator', { two_factor: o.two_factor !== false, games: { H: 8000 }, legal_name: o.legal_name || legal(), ...o });
   if (n) {
     const xs = await Promise.all(Array.from({ length: n }, () => sale(cr.games.H)));
-    for (const x of xs) if (!x.paid || !(await waitFor(() => purchaseOf(x.order.id), 30000, 1000))) throw new Error('fixture sale failed: ' + JSON.stringify(x.pay).slice(0, 200));
+    // #533: a sale is written with a "risk check pending" hold that its risk check then clears; the fixture waits for it
+    for (const x of xs) if (!x.paid || !(await waitFor(async () => { const p = await purchaseOf(x.order.id); return p && p.risk_hold !== 'risk check pending' ? p : null; }, 30000, 1000))) throw new Error('fixture sale failed: ' + JSON.stringify(x.pay).slice(0, 200));
     cr.sales = xs;
     await t('POST', 'mature', { creator: cr.id });
   }
@@ -153,7 +154,14 @@ if (!funded) {
   check(S, 'U4 the run funds the transfer from the GBP balance once and books it: payout payable cleared, Wise\'s fee as an expense, Wise cash down by what Wise debits, balanced', p3.status === 'funding' && balanced(j3f) && j3f.some((x) => x.kind === 'payout_funded' && x.account === 'wise_cash' && x.amount === -debit) && j3f.some((x) => x.kind === 'payout_funded' && x.account === 'payout_payable' && x.amount === MIN) && (fee === 0 || j3f.some((x) => x.account === 'provider_expense' && x.amount === fee)), { run: r3, status: p3.status, wise_fee: fee, journal: jf(j3f) });
 }
 const r3b = await run(), r3c = await run();
-const list3 = (await wise('GET', `/v1/transfers?profile=${tr3?.business}&limit=50&offset=0&createdDateStart=${new Date(Date.now() - 86400000).toISOString().slice(0, 10)}`)).json || [];
+// every page of the profile's transfers since yesterday (the sandbox profile makes well over 50 a day: one page missed it)
+const list3 = [];
+for (let offset = 0; offset < 5000; offset += 100) {
+  const page = (await wise('GET', `/v1/transfers?profile=${tr3?.business}&limit=100&offset=${offset}&createdDateStart=${new Date(Date.now() - 86400000).toISOString().slice(0, 10)}`)).json;
+  if (!Array.isArray(page)) { list3.push(page); break; }
+  list3.push(...page);
+  if (page.length < 100) break;
+}
 check(S, 'U5 two more runs make no second transfer for the same withdrawal', !r3b?.locked && !r3c?.locked && Array.isArray(list3) && list3.filter((x) => x.customerTransactionId === p3.customer_transaction_id).length === 1 && (await payout(q3.id)).attempts === 1, { runs: [r3b, r3c], transfers_for_this_withdrawal: Array.isArray(list3) ? list3.filter((x) => x.customerTransactionId === p3.customer_transaction_id).length : list3 });
 const cl = await c1.post(`/api/console/payouts/${q3.id}/cancel`, {});
 check(S, 'U6 a withdrawal that has a transfer at Wise can no longer be cancelled by the creator', cl.status === 409 && cl.json?.code === 'payout_locked' && (await payout(q3.id)).status === 'funding', [cl.status, cl.json?.code]);
@@ -194,31 +202,37 @@ const q5 = (await request(c3, MIN)).json?.quote; await authorize(c3, q5.id);
 await setting({ payouts_enabled: false });
 const off = await request(c0, MIN), r5 = await run(), p5 = await payout(q5.id);
 check(S, 'H2 with payouts switched off, new requests are refused and the run sends nothing', off.status === 409 && off.json?.code === 'payouts_off' && p5.status === 'authorized' && !p5.wise_transfer_id, { request: [off.status, off.json?.code], run: r5, status: p5.status });
+// From here to H11 the suite holds the payouts lease and hands it to each of its own runs (as 08 does), so the scheduled
+// run (every minute) cannot fund the staged withdrawal between two steps (it did once, between H2 and H3)
+const HL = 'paytest-04-h-' + rid(4);
+const takeLease = async () => { for (let i = 0; i < 90; i++) { if ((await t('POST', 'lease', { action: 'take', holder: HL, ms: 300000 })).json?.held) return; await sleep(2000); } throw new Error('could not take the payouts lease in 3 minutes'); };
+const hrun = async () => { await takeLease(); return (await t('POST', 'job', { job: 'payouts', unhold: HL, rehold: { holder: HL, ms: 300000 } })).json?.result; };
+await takeLease();
 await setting({ payouts_enabled: true });
 
 // not enough cash at Wise above the reserve floor
 const floor0 = num('payout_reserve_floor_cents', 0);
 await setting({ payout_reserve_floor_cents: 1000000000 });   // £10 million: more than the sandbox balance
-const r6 = await run(), p6 = await payout(q5.id);
+const r6 = await hrun(), p6 = await payout(q5.id);
 check(S, 'H3 when the Wise balance less the reserve floor cannot cover it, the withdrawal waits (insufficient_cash) with no deadline, and nothing is sent', p6.status === 'held' && p6.hold_reason === 'insufficient_cash' && !p6.wise_transfer_id && !p6.action_due_at, { run: r6, status: p6.status, hold_reason: p6.hold_reason });
 await setting({ payout_reserve_floor_cents: floor0 });
 
 // the sign-in email changed
 await sql('UPDATE users SET email_changed_at = ? WHERE id = ?', [Date.now(), c3.id], true);
-const r7 = await run(), p7 = await payout(q5.id);
+const r7 = await hrun(), p7 = await payout(q5.id);
 check(S, 'H4 after the sign-in email changed, an authorised withdrawal waits 48 hours (email_change_hold)', p7.status === 'held' && p7.hold_reason === 'email_change_hold' && !p7.wise_transfer_id, { run: r7, hold_reason: p7.hold_reason });
 await sql('UPDATE users SET email_changed_at = ? WHERE id = ?', [Date.now() - 49 * 3600000, c3.id], true);
 
 // the identity check is asked for again
 await checks(c3.id, { tier2: { status: 'required' } });
-const r8 = await run(), p8 = await payout(q5.id);
+const r8 = await hrun(), p8 = await payout(q5.id);
 check(S, 'H5 when the identity check is required again, the withdrawal waits (identity_check) and the creator gets a deadline', p8.status === 'held' && p8.hold_reason === 'identity_check' && p8.action_due_at > Date.now(), { run: r8, hold_reason: p8.hold_reason, due_in_days: p8.action_due_at ? Math.round((p8.action_due_at - Date.now()) / 86400000) : null });
 await checks(c3.id, { tier2: { status: 'approved', ref: 'paytest' } });
 
 // the payout account is changed while a withdrawal waits
 const ch = await c3.put('/api/console/payout-recipient', { type: 'sort_code', details: details(0) }, { 'x-paytest-fresh': '1' });
 const prof3 = ch.json?.profile || {};
-const r9 = await run(), p9 = await payout(q5.id);
+const r9 = await hrun(), p9 = await payout(q5.id);
 check(S, 'H6 a changed payout account can be used only after 48 hours, and its checks start again', ch.status === 200 && prof3.recipient_usable_at > Date.now() + 47 * 3600000 && prof3.verification_status === 'fallback' && String(prof3.wise_recipient_id) !== String(p9.recipient_id), { usable_in_hours: Math.round((prof3.recipient_usable_at - Date.now()) / 3600000), verification_status: prof3.verification_status });
 check(S, 'H7 the withdrawal authorised for the old account is not sent to the new one: it waits (recipient_changed)', p9.status === 'held' && p9.hold_reason === 'recipient_changed' && !p9.wise_transfer_id, { run: r9, hold_reason: p9.hold_reason });
 const oldRec = (await sql('SELECT replaced_at, deactivated_at FROM payout_recipients WHERE id = ?', [String(p9.recipient_id)]))[0];
@@ -227,9 +241,10 @@ const nw = await request(c3, MIN);
 check(S, 'H9 a new withdrawal is refused while one is open', nw.status === 409, [nw.status, nw.json?.code]);
 // the deadline passes: cancelled and returned
 await sql('UPDATE payouts SET action_due_at = ? WHERE id = ?', [Date.now() - 1000, q5.id], true);
-const r10 = await run(), p10 = await payout(q5.id), l10 = await ledger(q5.id);
+const r10 = await hrun(), p10 = await payout(q5.id), l10 = await ledger(q5.id);
 check(S, 'H10 when the creator\'s step is not taken in time, the unsent withdrawal is cancelled and its amount returned once', p10.status === 'canceled' && sum(l10) === 0 && l10.length === 2 && balanced(await journal(q5.id)), { run: r10, note: p10.note, ledger: lf(l10) });
-await run();
+await hrun();
+await t('POST', 'lease', { action: 'drop', holder: HL });
 const oldRec2 = (await sql('SELECT deactivated_at FROM payout_recipients WHERE id = ?', [String(p9.recipient_id)]))[0];
 check(S, 'H11 once nothing uses it, the replaced account is deactivated at Wise', !!oldRec2?.deactivated_at && (await wise('GET', '/v2/accounts/' + p9.recipient_id)).json?.active === false, oldRec2);
 const hold = await request(c3, MIN);
@@ -241,8 +256,34 @@ const eNew = (await c2.get('/api/console/earnings?summary=1')).json, eOld = (awa
 const pick = (e) => e?.payouts?.balance || e?.balance || e?.payout?.balance || null;
 check(S, 'H13 the earnings page shows the reserve: a new creator keeps 10% of recent sales, one whose first sale is older than the new-creator period keeps none', pick(eNew)?.reserve === Math.round(6800 * RESERVE / 100) && pick(eOld)?.reserve === 0 && pick(eOld)?.withdrawable === 13600, { new_creator: pick(eNew), established: pick(eOld), keys: Object.keys(eOld || {}) });
 
+// ---- #531 (audit R07/E10): the new-creator reserve is kept at authorisation, as at the request --------------------
+S = 'Reserve';
+const c5 = await creator(2); await linked(c5, 2);
+const adj5 = (amount) => admin.post(`/api/admin/payouts/adjust/${c5.id}`, { amount, note: 'paytest N1 (#531)', key: 'pt-n1-' + rid(4) });
+const w50 = (await state({ creator: c5.id })).withdrawable;
+const q51 = (await request(c5, w50.available)).json?.quote;
+const a51 = await adj5('-5.00');
+const w51 = (await state({ creator: c5.id })).withdrawable, b51 = await bal(c5.id);
+const z51 = await authorize(c5, q51?.id), p51 = await payout(q51?.id);
+check(S, `N1 (#531) a new creator asks for all they can withdraw (${w50.available}p, ${w50.reserve}p reserve kept back), then an admin debit of 500p: the amount still fits what is available (${b51.available}p) but not with the reserve (${w51.available}p withdrawable): the authorisation is refused (409 payout_amount), nothing reserved`,
+  !!q51 && a51.status === 200 && b51.available >= w50.available && w51.available < w50.available && z51.status === 409 && z51.json?.code === 'payout_amount' && p51.status === 'quoted' && (await ledger(q51.id)).length === 0,
+  { withdrawable_before: w50, adjust: a51.status, available_after: b51.available, withdrawable_after: w51, answer: [z51.status, z51.json?.code], status: p51?.status });
+await c5.post(`/api/console/payouts/${q51?.id}/cancel`, {});
+await adj5('5.00');
+const w52 = (await state({ creator: c5.id })).withdrawable;
+const q52 = (await request(c5, w52.available)).json?.quote;
+// the payouts lease is held from the authorisation to the cancel, so the scheduled run cannot fund this control meanwhile
+const H5 = 'paytest-04-' + rid(4);
+for (let i = 0; i < 60 && !(await t('POST', 'lease', { action: 'take', holder: H5, ms: 120000 })).json?.held; i++) await sleep(2000);
+const z52 = await authorize(c5, q52?.id), l52 = await ledger(q52?.id);
+check(S, 'N1b control: with the 500p credited back, the same whole withdrawable amount authorises (reserved once)', !!q52 && w52.available === w50.available && z52.status === 200 && z52.json?.authorized === true && l52.length === 1 && l52[0].amount_cents === -w50.available,
+  { withdrawable: w52, answer: [z52.status, z52.json?.authorized], ledger: lf(l52) });
+const cn52 = await c5.post(`/api/console/payouts/${q52?.id}/cancel`, {});
+await t('POST', 'lease', { action: 'drop', holder: H5 });
+note(S, `N1b withdrawal ${q52?.id} cancelled by the creator (${cn52.status}) before any run could fund it; ledger ${lf(await ledger(q52?.id)).join(' ')}`);
+
 await sleep(3000);
 const stuck = await sql("SELECT id, state, event_type FROM wise_events WHERE processed_at IS NULL AND received_at < ?", [Date.now() - 120000]);
 note(S, `Wise events still waiting after two minutes: ${stuck.length}`);
-note(S, `creators: ${[c0, c1, c2, c3].map((c) => c.id).join(', ')}; admin ${admin.id}; first transfer ${p3.wise_transfer_id}`);
+note(S, `creators: ${[c0, c1, c2, c3, c5].map((c) => c.id).join(', ')}; admin ${admin.id}; first transfer ${p3.wise_transfer_id}`);
 done();

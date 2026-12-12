@@ -1,5 +1,5 @@
 // Buying a game: the gates before Checkout, the webhook's signature checks, and what a paid session records.
-import { t, user, as, buy, pay, sale, sql, stripe, purchaseOf, ledgerOf, journalOf, sum, waitFor, sleep, rid, raw, BASE, check, note, done } from './lib.mjs';
+import { t, user, as, buy, pay, sale, sql, stripe, purchaseOf, ledgerOf, journalOf, sum, fmt, waitFor, sleep, rid, raw, BASE, check, note, done } from './lib.mjs';
 
 const cr = await user('creator');
 const G = cr.games;
@@ -121,5 +121,28 @@ check(S, 'A14 the fee is booked as a provider expense and the journal still bala
 const b15 = await user('buyer'), x15 = await buy(b15, G.B), p15 = await pay(x15.order, 'pm_card_chargeDeclined');
 const f15 = await waitFor(async () => (await sql('SELECT code, order_id FROM payment_failures WHERE buyer_id = ?', [b15.id]))[0], 40000, 2500);
 check(S, 'A15 a declined card: not paid, no sale, and the failure is recorded for the buyer from Stripe\'s event', p15.paid === false && !(await purchaseOf(x15.order.id)) && !!f15, { pay: [p15.paid, p15.code || p15.error], failure: f15 });
+// A16 / A17 (#527, audit R03/E01-E02): the same paid session applied several times at the same moment (the webhook and
+// the return page, or Stripe's retries): five deliveries of the paid session at once, each its own event id. A2/A3 cover
+// the same deliveries one after another; these are concurrent.
+const refundsOf = async (pi) => (await stripe('GET', '/refunds', { payment_intent: pi })).data || [];
+const burst = async (order, pi) => { const evs = await Promise.all(Array.from({ length: 5 }, () => sessionEvent(order, { status: 'complete', payment_status: 'paid', payment_intent: pi }))); return Promise.all(evs.map((e) => t('POST', 'event', e).then((r) => r.json))); };
+const b16 = await user('buyer'), x16 = await buy(b16, G.C), p16 = await pay(x16.order, 'pm_card_visa', { deliver: false });
+const w16 = p16.paid ? await burst(x16.order, p16.payment_intent) : [];
+await sleep(4000);
+const s16 = await sql('SELECT id, status FROM purchases WHERE order_id = ?', [x16.order.id]);
+const l16 = s16[0] ? await ledgerOf(s16[0].id) : [], j16 = s16[0] ? await journalOf(s16[0].id) : [], r16 = p16.paid ? await refundsOf(p16.payment_intent) : [];
+check(S, 'A16 (#527) a game\'s paid session delivered five times at once (five event ids): every delivery answered 200, one sale, one ledger credit, one journal entry, nothing refunded at Stripe',
+  p16.paid && w16.length === 5 && w16.every((w) => w.status === 200) && s16.length === 1 && s16[0].status === 'paid' && l16.length === 1 && j16.length === 3 && sum(j16, 'amount') === 0 && r16.length === 0,
+  { answers: w16.map((w) => `${w.status}${w.json?.duplicate ? ':dup' : ''}${w.json?.error ? ':' + w.json.error : ''}`), sales: s16, ledger: fmt(l16), journal_rows: j16.length, stripe_refunds: r16.length });
+const b17 = await user('buyer'), lic = await b17.post('/api/billing/license', { plan: 'term' });
+const o17 = (await sql("SELECT * FROM orders WHERE user_id = ? AND kind = 'license' ORDER BY created_at DESC LIMIT 1", [b17.id]))[0];
+const p17 = o17 ? await pay(o17, 'pm_card_visa', { deliver: false }) : { paid: false, error: 'no license order: ' + lic.status + ' ' + lic.text.slice(0, 120) };
+const w17 = p17.paid ? await burst(o17, p17.payment_intent) : [];
+await sleep(4000);
+const pay17 = o17 ? await sql('SELECT status, provider_ref, plan FROM payments WHERE user_id = ?', [b17.id]) : [];
+const r17 = p17.paid ? await refundsOf(p17.payment_intent) : [], u17 = (await sql('SELECT creator FROM users WHERE id = ?', [b17.id]))[0];
+check(S, 'A17 (#527) a creator license\'s paid session delivered five times at once: every delivery answered 200, one paid license payment, none recorded as a refunded duplicate, nothing refunded at Stripe, the account licensed',
+  p17.paid && w17.length === 5 && w17.every((w) => w.status === 200) && pay17.length === 1 && pay17[0].status === 'paid' && r17.length === 0 && u17?.creator === 1,
+  { order: o17 && { kind: o17.kind, amount: o17.amount_pence }, pay: p17.paid ?? p17, answers: w17.map((w) => `${w.status}${w.json?.duplicate ? ':dup' : ''}${w.json?.error ? ':' + w.json.error : ''}`), payments: pay17, stripe_refunds: r17.map((x) => [x.amount, x.status]), creator: u17?.creator });
 note(S, `creator ${cr.id}; first sale ${p.id}`);
 done();
