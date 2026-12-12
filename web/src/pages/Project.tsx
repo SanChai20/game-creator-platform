@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { usePlayClock } from '../play-clock';
 import { ago, api, bytes, needsIsolation, dateTime, Fail, genreName, navigate, num, playTime, series, Stars, t, gbp, useAct, useApp, useData, count } from '../lib';
 import { withPlayLang, type Orientation, type StageCtl } from '../player';
-import { Badge, Bars, Button, Card, ChartBlock, CheckRow, EmptyState, Fold, Help, Icon, Input, KEY_COLORS, KeyValue, Label, ListPager, Modal, Notice, Stat, StatusBadge, Switch, Table, keyColorFor, setChosenKeyColor, setStoredProjectKeyColor } from '../ui';
+import { Badge, Bars, Button, Card, ChartBlock, CheckRow, EmptyState, Fold, Help, Icon, Input, KEY_COLORS, KeyValue, Label, ListPager, Modal, Notice, Stat, StatusBadge, Switch, Table, Textarea, keyColorFor, setChosenKeyColor, setStoredProjectKeyColor } from '../ui';
 import { Sk, Skeleton, SkBars, SkBtn, SkLines, SkT, SkTable, SkText } from '../ui/skeleton';
 import { eventDetail, eventKind, stageText } from '../event-text';
 import { ask } from '../ask';
@@ -131,7 +131,36 @@ const NEED_LABEL = {
   rating: (have: number, need: number) => t('Average rating: {have} (at least {need})', '平均评分：{have}（至少 {need}）', { have, need }),
 };
 
-function StoreStanding({ st, live }: { st: any; live: boolean }) {
+/** The creator's request to move the game from the New shelf to the main store (src/shelf-requests.ts). */
+function ShelfRequest({ id, st, live, onChange }: { id: string; st: any; live: boolean; onChange: () => void }) {
+  const r = st.request, last = r?.last, [open, setOpen] = useState(false), [note, setNote] = useState('');
+  const { busy, act } = useAct();
+  if (!r) return null;
+  const send = () => act('shelf', async () => { await api(`/console/projects/${id}/shelf-request`, { body: { note } }); setOpen(false); setNote(''); onChange(); }, t('Request sent. The platform will email you its decision.', '申请已提交，平台会通过邮件告知结果。'));
+  const onNew = st.shelf === 'new';
+  return (
+    <>
+      {last?.status === 'pending' && <Notice tone="info" title={t('Waiting for the platform', '等待平台处理')}>{t('You asked {when} for it to move to the main store. An admin will decide and you will get an email.', '你在{when}申请将它移入主商店。管理员处理后会通过邮件通知你。', { when: ago(last.created_at) })}</Notice>}
+      {last?.status === 'declined' && onNew && <Notice tone="warn" title={t('Your request was declined', '你的申请未通过')}>{last.answer ? <span>{last.answer}</span> : null}{r.why === 'cooldown' && r.from ? <div>{t('You can ask again from {date}.', '{date} 起可以再次申请。', { date: dateTime(r.from) })}</div> : null}</Notice>}
+      {last?.status === 'approved' && !onNew && <p className="hc-small">{t('Moved to the main store after your request.', '已根据你的申请移入主商店。')}{last.answer ? ` ${last.answer}` : ''}</p>}
+      {live && onNew && r.can_ask && <div><Button size="sm" variant="secondary" onClick={() => setOpen(true)}>{t('Ask to move it to the main store', '申请移入主商店')}</Button></div>}
+      {open && (
+        <Modal title={t('Ask to move it to the main store', '申请移入主商店')} onClose={() => setOpen(false)} footer={<>
+          <Button variant="ghost" onClick={() => setOpen(false)}>{t('Cancel', '取消')}</Button>
+          <Button variant="primary" disabled={note.trim().length < 20 || busy === 'shelf'} onClick={() => void send()}>{t('Send request', '提交申请')}</Button>
+        </>}>
+          <div className="hc-col" style={{ gap: 12 }}>
+            <p>{t('An admin reads your note and decides. If they agree, the game moves to the main store at once; if not, they tell you why and it stays on the New shelf, where it still moves by itself once players stick with it.', '管理员会阅读你的说明并做出决定。同意的话，游戏会立即进入主商店；不同意的话，会告诉你原因，游戏留在新品架上，玩家愿意持续游玩后仍会自动进入主商店。')}</p>
+            <Textarea value={note} onChange={(e) => setNote(e.target.value)} maxLength={1000} rows={5} autoFocus placeholder={t('Why does it belong on the main store? (at least 20 characters)', '为什么它应该进入主商店？（至少 20 个字符）')} />
+            <p className="hc-small hc-mute">{t('{n} of at least 20 characters', '已输入 {n} 个字符（至少 20 个）', { n: note.trim().length })}</p>
+          </div>
+        </Modal>
+      )}
+    </>
+  );
+}
+
+function StoreStanding({ id, st, live, onChange }: { id: string; st: any; live: boolean; onChange: () => void }) {
   const left = st.graduation ? st.graduation.needs.filter((n: any) => !n.ok) : [];
   const cap = st.new_game_cap;
   return (
@@ -154,6 +183,7 @@ function StoreStanding({ st, live }: { st: any; live: boolean }) {
           {live && !left.length && <p className="hc-small">{t('It meets every condition and moves within 10 minutes.', '已满足所有条件，10 分钟内会移入主商店。')}</p>}
         </>
       )}
+      <ShelfRequest id={id} st={st} live={live} onChange={onChange} />
       {st.reports_open > 0 && <p className="hc-small">{t('{n} open player reports.', '{n} 条待处理的玩家举报。', { n: st.reports_open })}</p>}
       {cap && cap.limited && <p className="hc-small">{t('New games you put live in the last 7 days: {used} of {cap}.', '过去 7 天你上线的新游戏：{used} / {cap}。', { used: cap.used, cap: cap.cap })}{cap.next_at ? ' ' + t('The next slot opens {when}.', '下一个名额将于 {when} 开放。', { when: dateTime(cap.next_at) }) : ''}</p>}
     </section>
@@ -642,7 +672,7 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
             </div>
 
             <aside className="hc-col" style={{ gap: 16 }}>
-              {data.store && <StoreStanding st={data.store} live={data.project.status === 'live'} />}
+              {data.store && <StoreStanding id={id} st={data.store} live={data.project.status === 'live'} onChange={() => void reload()} />}
               {data.metadata && <StoreMetadata m={data.metadata} />}
               {p.status !== 'removed' && (
                 <section className="ap-panel">

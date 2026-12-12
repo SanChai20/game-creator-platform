@@ -165,6 +165,8 @@ export const SETTING_DEFS = {
   graduate_max_quit_percent: { v: 50, type: 'int', group: 'Store quality', label: 'Most of its players (percent) who left within their first minute and never came back', public: true },
   graduate_min_ratings: { v: 3, type: 'int', group: 'Store quality', label: 'Ratings it needs', public: true },
   graduate_min_rating: { v: 3, type: 'number', group: 'Store quality', label: 'Average rating it needs (with the store\'s prior)', public: true },
+  shelf_requests_open: { v: true, type: 'bool', group: 'Store quality', label: 'Let creators ask an admin to move a game from the New shelf to the main store', public: true },
+  shelf_request_cooldown_days: { v: 14, type: 'int', group: 'Store quality', label: 'Days after a declined request before the creator can ask again for the same game', public: true },
   report_hide_min: { v: 5, type: 'int', group: 'Store quality', label: 'Reports from different players that hide a game from the store until a new version goes live or an admin reviews it (0: reports never hide a game)', public: true },
   report_hide_percent: { v: 10, type: 'int', group: 'Store quality', label: 'For games with many players: reports must also come from this share of its players (percent)', public: true },
   report_hide_max: { v: 25, type: 'int', group: 'Store quality', label: 'Reports that always hide a game, however many players it has', public: true },
