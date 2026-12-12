@@ -386,3 +386,49 @@ test('a Stripe 429 is sent again with the same idempotency key after a short bac
   finally { globalThis.fetch = real; }
   assert.deepEqual(seen, ['refund:pur_1:1', 'refund:pur_1:1']);
 });
+
+// ---- external audit acd110b, R15: refund jobs per order, with backoff and a dead letter -------------------------------
+test('R15: a removal refund that keeps failing waits and is set aside; it never holds back the other buyers', async () => {
+  const env = world();
+  for (let i = 0; i < 6; i++) await sell(env);
+  env.DB.sql.exec("UPDATE projects SET status = 'removed', removal_refunds = 1 WHERE id = 'g1'");
+  const bad = new Set(env.DB.sql.prepare("SELECT id FROM purchases ORDER BY rowid LIMIT 3").all().map((r) => r.id));
+  const stub = { calls: 0, async refund(pi, purchaseId) { this.calls++; if (bad.has(purchaseId)) throw new Error('Stripe: charge_disputed'); return { id: 're_' + purchaseId, status: 'succeeded', amount: 1000, currency: 'gbp' }; } };
+  assert.equal(await R.removalRefunds(env, stub, 3), 0, 'the first three fail');
+  assert.equal(await R.removalRefunds(env, stub, 3), 3, 'the next run refunds the healthy ones instead of retrying the failures at once');
+  const paid = () => env.DB.sql.prepare("SELECT COUNT(*) AS n FROM purchases WHERE status = 'paid'").get().n;
+  assert.equal(paid(), 3);
+  // they come due again and, past the attempts, are set aside: the game is done and an admin is told
+  env.DB.sql.prepare(`UPDATE purchases SET refund_job_attempts = ?, refund_job_retry_at = 0 WHERE status = 'paid'`).run(R.REFUND_JOB_TRIES - 1);
+  await R.removalRefunds(env, stub, 10);
+  assert.equal(paid(), 3, 'still unrefunded, for an admin');
+  assert.equal(env.DB.sql.prepare("SELECT removal_refunds FROM projects WHERE id = 'g1'").get().removal_refunds, 0);
+  const calls = stub.calls;
+  await R.removalRefunds(env, stub, 10);
+  assert.equal(stub.calls, calls, 'set-aside purchases are not tried again');
+  assert.ok(R.refundJobWait(1) < R.refundJobWait(5) && R.refundJobWait(30) === 6 * 3600000);
+});
+
+test('R15: an exchange check that cannot be done waits; one that never can is set aside, and others still run', async () => {
+  const env = world();
+  const ids = [];
+  for (let i = 0; i < 3; i++) {
+    env.DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES (?, ?, 'B', '', 'user', 'active', 0)").run('u_fx' + i, `fx${i}@buyer.test`);
+    await recordPurchase(env, S, { userId: 'u_fx' + i, projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 1000, currency: 'gbp', provider: 'stripe', providerRef: 'cs_fx' + i, paymentIntent: 'pi_fx' + i, presentment: { currency: 'USD', amount: 1270 } });
+    ids.push(env.DB.sql.prepare('SELECT id FROM purchases WHERE payment_intent = ?').get('pi_fx' + i).id);
+  }
+  // a refund in a currency that is neither the order's nor the buyer's: can never be checked
+  env.DB.sql.prepare("INSERT INTO stripe_refunds (id, purchase_id, payment_intent, status, amount, currency, created_at, updated_at) VALUES ('re_odd', ?, 'pi_fx0', 'succeeded', 900, 'eur', 0, 0)").run(ids[0]);
+  // one not settled yet, and one that settles
+  env.DB.sql.prepare("INSERT INTO stripe_refunds (id, purchase_id, payment_intent, status, amount, currency, created_at, updated_at) VALUES ('re_wait', ?, 'pi_fx1', 'succeeded', 1270, 'usd', 0, 0)").run(ids[1]);
+  env.DB.sql.prepare("INSERT INTO stripe_refunds (id, purchase_id, payment_intent, status, amount, currency, created_at, updated_at) VALUES ('re_ok', ?, 'pi_fx2', 'succeeded', 1270, 'usd', 0, 0)").run(ids[2]);
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url) => String(url).includes('re_ok') ? Response.json({ id: 're_ok', balance_transaction: { id: 'txn_ok', amount: -1000, currency: 'gbp' } }) : Response.json({ id: 're_wait', balance_transaction: null });
+  try {
+    assert.equal(await R.fillRefundFx(env, 2), 0, 'the first two cannot be checked now');
+    assert.equal(await R.fillRefundFx(env, 2), 1, 'the next run reaches the third');
+  } finally { globalThis.fetch = real; }
+  const row = (id) => env.DB.sql.prepare('SELECT fx_attempts, fx_retry_at FROM stripe_refunds WHERE id = ?').get(id);
+  assert.ok(row('re_odd').fx_retry_at > Date.now() + 365 * 86400000, 'set aside');
+  assert.ok(row('re_wait').fx_retry_at > Date.now() && row('re_wait').fx_retry_at < Date.now() + 86400000, 'waits a little');
+});
