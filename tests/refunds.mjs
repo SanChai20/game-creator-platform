@@ -133,11 +133,11 @@ test('the Stripe refund is made on the platform\'s account, keyed on the purchas
   const calls = [], real = globalThis.fetch;
   globalThis.fetch = async (url, init) => { calls.push({ body: String(init.body), headers: init.headers }); return Response.json({ id: 're_1', status: 'pending' }); };
   try {
-    assert.deepEqual(await stripePay(env).refund('pi_1', 'pur_1', 'buyer'), { id: 're_1', status: 'pending' });
+    assert.deepEqual(await stripePay(env).refund('pi_1', 'pur_1', 'buyer', 1), { id: 're_1', status: 'pending' });
   } finally { globalThis.fetch = real; }
   assert.doesNotMatch(calls[0].body, /refund_application_fee/);
   assert.equal(calls[0].headers['stripe-account'], undefined);
-  assert.equal(calls[0].headers['idempotency-key'], 'refund:pur_1');
+  assert.equal(calls[0].headers['idempotency-key'], 'refund:pur_1:1', 'each attempt has its own key');
 });
 
 test('a pending refund changes nothing until it succeeds; one that fails leaves access and earnings and goes to an admin', async () => {

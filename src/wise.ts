@@ -44,10 +44,16 @@ export interface WiseApi {
   createRecipient(a: { currency: string; type: string; holder: string; details: Record<string, unknown> }): Promise<WiseRecipient>;
   /** deactivates a recipient that was replaced (it stays in Wise's history) */
   deactivateRecipient(id: string): Promise<void>;
-  /** idempotent on customerTransactionId */
+  /** idempotent on customerTransactionId: a retry with the same id returns the transfer already made */
   createTransfer(a: { recipientId: string; quoteId: string; customerTransactionId: string; reference: string }): Promise<WiseTransfer>;
   fund(transferId: string): Promise<FundResult>;
   getTransfer(transferId: string): Promise<WiseTransfer>;
+  /** Looks up the transfer made for this customerTransactionId (or, as Wise allows one transfer per quote, this quote)
+   *  among the profile's transfers created since `since`. null when Wise has none. Used to settle a payout whose create
+   *  call was made but whose transfer id was never saved. */
+  findTransfer(a: { customerTransactionId: string; quoteId: string | null; since: number }): Promise<WiseTransfer | null>;
+  /** set once Wise kept answering 429 after waiting its Retry-After: the run stops calling Wise until next time */
+  rateLimited?: boolean;
   /** cancels a transfer that has not been funded; returns Wise's status afterwards */
   cancelTransfer(transferId: string): Promise<WiseTransfer>;
   /** GBP pence available in Horylo's GBP balance */
@@ -56,6 +62,16 @@ export interface WiseApi {
 
 /** Thrown when Wise gave no clear answer (network error, timeout, 5xx): the outcome must be looked up before any retry. */
 export class WiseUnknown extends AppError { constructor(m: string) { super(502, m, 'wise_unknown'); } }
+/** How long Wise asks us to wait, from a Retry-After header (seconds or an HTTP date); 2 s when it gives none. */
+export function retryAfterMs(h: string | null, at = Date.now()): number {
+  if (!h) return 2000;
+  const n = Number(h);
+  if (Number.isFinite(n)) return Math.max(0, n * 1000);
+  const d = Date.parse(h);
+  return Number.isFinite(d) ? Math.max(0, d - at) : 2000;
+}
+/** Wise kept answering 429 (too many requests) after one wait of its Retry-After. Nothing was done by the call. */
+export class WiseRateLimited extends WiseUnknown { constructor(m: string) { super(m); } }
 
 /** Wise refused the recipient's details: each error names the field (path) it is about. Messages are redacted. */
 export class WiseFieldError extends AppError {
@@ -135,12 +151,24 @@ export function wise(env: Env): WiseApi {
   const base = String(env.WISE_API_BASE).replace(/\/$/, ''), profile = env.WISE_PROFILE_ID;
   // Recipient calls carry bank details: nothing of their bodies is logged, and Wise's messages about them are redacted.
   const call = async <T>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<T> => {
-    let r: Response;
-    try {
-      r = await fetch(base + path, { method, headers: { authorization: `Bearer ${env.WISE_API_TOKEN}`, ...(body ? { 'content-type': 'application/json' } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(20000) });
-    } catch (e) { throw new WiseUnknown(`Wise could not be reached: ${redact((e as Error).message)}`); }
+    let r: Response | null = null;
+    // A 429 means Wise did nothing with the call: wait what Retry-After asks (at most 10 s) and try once more; if it is
+    // still refused, the run stops calling Wise until its next turn (api.rateLimited).
+    for (let tries = 0; tries < 2; tries++) {
+      try {
+        r = await fetch(base + path, { method, headers: { authorization: `Bearer ${env.WISE_API_TOKEN}`, ...(body ? { 'content-type': 'application/json' } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(20000) });
+      } catch (e) { throw new WiseUnknown(`Wise could not be reached: ${redact((e as Error).message)}`); }
+      if (r.status !== 429) break;
+      // Wise: wait at least Retry-After before trying again (docs.wise.com, handle API errors, rate limiting). A wait
+      // longer than 10 s is left to the next run instead of holding this one.
+      const wait = retryAfterMs(r.headers.get('retry-after'));
+      if (tries > 0 || wait > 10000) break;
+      await new Promise((ok) => setTimeout(ok, wait));
+    }
+    if (r!.status === 429) { api.rateLimited = true; throw new WiseRateLimited('Wise: HTTP 429'); }
+    r = r!;
     const j = await r.json<any>().catch(() => ({}));
-    if (r.status >= 500 || r.status === 429) throw new WiseUnknown(`Wise: HTTP ${r.status}`);
+    if (r.status >= 500) throw new WiseUnknown(`Wise: HTTP ${r.status}`);
     if (!r.ok) {
       const errs = Array.isArray(j?.errors) ? j.errors : [];
       if (/accounts|account-requirements/.test(path) && errs.some((e: any) => e?.path)) throw new WiseFieldError(errs.map((e: any) => ({ path: String(e.path || ''), message: redact(e.message || e.code || 'Not valid') })));
@@ -153,7 +181,7 @@ export function wise(env: Env): WiseApi {
     const tc = String(q.targetCurrency);
     return { id: String(q.id), sourceCurrency: q.sourceCurrency, targetCurrency: tc, sourceAmount: toMinor(opt.sourceAmount ?? q.sourceAmount, 'GBP'), targetAmount: toMinor(opt.targetAmount ?? q.targetAmount, tc), fee: toMinor(opt.fee?.total ?? 0, 'GBP'), rate: Number(q.rate), expiresAt: Date.parse(q.expirationTime) || Date.now() + 30 * 60000 };
   };
-  return {
+  const api: WiseApi = {
     mode,
     async quote(a) {
       const body: Record<string, unknown> = { sourceCurrency: 'GBP', targetCurrency: a.target.toUpperCase(), payIn: 'BALANCE', preferredPayIn: 'BALANCE', ...(a.recipientId ? { targetAccount: Number(a.recipientId) } : {}) };
@@ -192,6 +220,20 @@ export function wise(env: Env): WiseApi {
       const r = await call<any>('GET', `/v1/transfers/${id}`);
       return { id: String(r.id), status: String(r.status), customerTransactionId: r.customerTransactionId, targetValue: r.targetValue != null ? toMinor(r.targetValue, String(r.targetCurrency)) : undefined, targetCurrency: r.targetCurrency };
     },
+    async findTransfer(a) {
+      // Wise's transfer list has no filter by customerTransactionId: the transfers created since the payout was
+      // authorised are read (newest first, a few pages) and matched on it, or on the quote (one transfer per quote).
+      const start = new Date(a.since - 86400000).toISOString().slice(0, 10);
+      for (let offset = 0; offset < 1000; offset += 100) {
+        const list = await call<any[]>('GET', `/v1/transfers?profile=${profile}&createdDateStart=${start}&limit=100&offset=${offset}`);
+        for (const r of list || []) {
+          if ((r.customerTransactionId && r.customerTransactionId === a.customerTransactionId) || (a.quoteId && r.quoteUuid === a.quoteId))
+            return { id: String(r.id), status: String(r.status), customerTransactionId: r.customerTransactionId, targetValue: r.targetValue != null ? toMinor(r.targetValue, String(r.targetCurrency)) : undefined, targetCurrency: r.targetCurrency };
+        }
+        if (!list || list.length < 100) break;
+      }
+      return null;
+    },
     async cancelTransfer(id) {
       const r = await call<any>('PUT', `/v1/transfers/${id}/cancel`);
       return { id: String(r.id ?? id), status: String(r.status || 'cancelled') };
@@ -202,6 +244,7 @@ export function wise(env: Env): WiseApi {
       return b ? toMinor(b.amount?.value ?? 0, 'GBP') : 0;
     },
   };
+  return api;
   async function gbpBalanceId(): Promise<number | null> {
     const list = await call<any[]>('GET', `/v4/profiles/${profile}/balances?types=STANDARD`).catch(() => []);
     return (list || []).find((x) => x.currency === 'GBP')?.id ?? null;
@@ -287,7 +330,7 @@ export function mockWise(fresh = false): MockWise {
     async fund(id) {
       const t = m.transfers.get(id);
       if (!t) throw new AppError(404, 'Wise: transfer not found', 'wise_error');
-      if (t.funded) throw new AppError(409, 'Wise: transfer already funded', 'wise_error', 'transfer.already.funded');
+      if (t.funded) throw new AppError(409, 'Wise: transfer is not in a state that can be funded', 'wise_error', 'transfer.invalid-state');   // as Wise answers a second funding
       if (m.cash < t.source) return { status: 'REJECTED', errorCode: 'balance.insufficient-funds' };
       m.cash -= t.source; t.funded = true; t.status = 'processing';
       if (m.failNext.fund === 'unknown') { delete m.failNext.fund; throw new WiseUnknown('Wise: timeout'); }   // funded, answer lost
@@ -298,6 +341,11 @@ export function mockWise(fresh = false): MockWise {
       const t = m.transfers.get(id);
       if (!t) throw new AppError(404, 'Wise: transfer not found', 'wise_error');
       return { ...t };
+    },
+    async findTransfer(a) {
+      fail('getTransfer');
+      for (const t of m.transfers.values()) if (t.customerTransactionId === a.customerTransactionId || (a.quoteId && t.quoteId === a.quoteId)) return { ...t };
+      return null;
     },
     async cancelTransfer(id) {
       const t = m.transfers.get(id);
