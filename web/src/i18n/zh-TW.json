@@ -6636,5 +6636,6 @@
   "The assistant is not taking messages right now. Try again later.": "助理暫時不接收訊息，請稍後再試。",
   "Paused by a confirmed finding": "已確認的違規使提領保持暫停",
   "This withdrawal changed meanwhile. Reload and try again.": "這筆提款在此期間已變更，請重新整理後再試。",
-  "This adjustment has no request key. Reload the page and try again.": "這次調整缺少請求鍵，請重新整理頁面後再試。"
+  "This adjustment has no request key. Reload the page and try again.": "這次調整缺少請求鍵，請重新整理頁面後再試。",
+  "The exchange rate moved, so this withdrawal would now arrive as less than you authorised. Authorise the new amount by {time}, or it is cancelled and its amount returns to your available earnings.": "匯率變動後，這筆提款的到帳金額將低於你授權的金額。請在 {time} 前授權新金額，否則提款將被取消，金額退回你的可提領收益。"
 }

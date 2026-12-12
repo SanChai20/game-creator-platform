@@ -6614,5 +6614,6 @@
   "The assistant is not taking messages right now. Try again later.": "El asistente no acepta mensajes en este momento. Inténtalo más tarde.",
   "Paused by a confirmed finding": "Pausado por una infracción confirmada",
   "This withdrawal changed meanwhile. Reload and try again.": "Este retiro cambió mientras tanto. Recarga e inténtalo de nuevo.",
-  "This adjustment has no request key. Reload the page and try again.": "Este ajuste no tiene clave de solicitud. Recarga la página e inténtalo de nuevo."
+  "This adjustment has no request key. Reload the page and try again.": "Este ajuste no tiene clave de solicitud. Recarga la página e inténtalo de nuevo.",
+  "The exchange rate moved, so this withdrawal would now arrive as less than you authorised. Authorise the new amount by {time}, or it is cancelled and its amount returns to your available earnings.": "El tipo de cambio se movió, así que este retiro llegaría ahora por menos de lo que autorizaste. Autoriza el nuevo importe antes de {time} o se cancelará y su importe volverá a tus ganancias disponibles."
 }

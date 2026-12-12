@@ -14,6 +14,7 @@ register('./ts-hook.mjs', import.meta.url);
 const { recordPurchase, splitSale, splitSkillSale, holdMs, setProcessingFee, refundPurchase, disputePurchase, disputeWon, partialRefund, owns } = await import('../src/earnings.ts');
 const P = await import('../src/payouts.ts');
 const { mockWise } = await import('../src/wise.ts');
+const { devOutbox } = await import('../src/mail.ts');
 const M = await import('../src/money.ts');
 const { SETTING_DEFS, putSettings, applyCommissionChange } = await import('../src/settings.ts');
 
@@ -337,6 +338,57 @@ test('an expired quote is refreshed; one that now gives less waits for the creat
   assert.equal(r.authorized, false); assert.equal(r.reason, 'quote_changed');
   assert.equal(payout(env, q.id).status, 'reauth');
   assert.deepEqual(await P.authorizePayout(env, 'u_maker', q.id, wise), { authorized: true, id: q.id }, 'accepted on the second look');
+});
+
+test('R12: a quote that drops after the authorisation waits for the creator with an email and a deadline, then ends with the amount back', async () => {
+  const env = { ...world(), DEV_MAIL: '1', DEPLOY_DRIVER: 'local' }, wise = mockWise(true);
+  await P.seedFixtureCreator(env, 'admin', 'u_maker');
+  env.DB.sql.exec("UPDATE payout_profiles SET currency = 'EUR'");
+  await P.bindRecipient(env, S, 'u_maker', { type: 'iban', details: { IBAN: 'DE89370400440532013000' } }, wise);
+  env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
+  for (let i = 0; i < 12; i++) await sell(env);
+  clear(env);
+  const q = await P.requestPayout(env, S, 'u_maker', 10200, wise);
+  await P.authorizePayout(env, 'u_maker', q.id, wise);
+  const before = (await P.balanceOf(env, 'u_maker')).available;
+  env.DB.sql.prepare('UPDATE payouts SET quote_expires_at = 0 WHERE id = ?').run(q.id);
+  wise.rate.EUR = 1.10;
+  const sent = devOutbox.length;
+  await P.runPayouts(env, S, wise);
+  let row = payout(env, q.id);
+  assert.deepEqual([row.status, row.hold_reason], ['reauth', 'quote_changed']);
+  assert.ok(row.action_due_at > Date.now(), 'the action period starts');
+  assert.ok(devOutbox.slice(sent).some((m) => /confirm the new amount/.test(m.text)), 'the creator is emailed');
+  assert.equal(wise.transfers.size, 0);
+  // a later run before the deadline leaves it alone
+  await P.runPayouts(env, S, wise);
+  assert.equal(payout(env, q.id).status, 'reauth');
+  // past the deadline: cancelled, the reservation returned once
+  env.DB.sql.prepare('UPDATE payouts SET action_due_at = 1 WHERE id = ?').run(q.id);
+  await P.runPayouts(env, S, wise);
+  await P.runPayouts(env, S, wise);
+  row = payout(env, q.id);
+  assert.equal(row.status, 'canceled');
+  assert.equal((await P.balanceOf(env, 'u_maker')).available, before + 10200);
+});
+
+test('R12: authorising the new amount clears the action period', async () => {
+  const env = world(), wise = mockWise(true);
+  await P.seedFixtureCreator(env, 'admin', 'u_maker');
+  env.DB.sql.exec("UPDATE payout_profiles SET currency = 'EUR'");
+  await P.bindRecipient(env, S, 'u_maker', { type: 'iban', details: { IBAN: 'DE89370400440532013000' } }, wise);
+  env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
+  for (let i = 0; i < 12; i++) await sell(env);
+  clear(env);
+  const q = await P.requestPayout(env, S, 'u_maker', 10200, wise);
+  await P.authorizePayout(env, 'u_maker', q.id, wise);
+  env.DB.sql.prepare('UPDATE payouts SET quote_expires_at = 0 WHERE id = ?').run(q.id);
+  wise.rate.EUR = 1.10;
+  await P.runPayouts(env, S, wise);
+  assert.equal(payout(env, q.id).status, 'reauth');
+  await P.authorizePayout(env, 'u_maker', q.id, wise);
+  const row = payout(env, q.id);
+  assert.deepEqual([row.status, row.action_due_at, row.hold_reason], ['authorized', null, null]);
 });
 
 test('oldest request first: when it does not fit in the cash above the floor, it and every later one wait', async () => {

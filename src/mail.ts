@@ -131,6 +131,7 @@ const PAYOUT_ACTIONS: Record<string, string> = {
   agreement_required: 'Your withdrawal is waiting for you to accept the current creator agreement and payout policy. Please accept them by {until} UTC, or the withdrawal is cancelled and its amount returned to your available earnings.',
   payout_profile_required: 'Your withdrawal is waiting for your payout details. Please add them by {until} UTC, or the withdrawal is cancelled and its amount returned to your available earnings.',
   payout_ineligible: 'Your withdrawal cannot be sent because your payout checks did not pass. Contact support by {until} UTC; otherwise the withdrawal is cancelled and its amount returned to your available earnings.',
+  quote_changed: 'The exchange rate moved, so your withdrawal would now arrive as less than the amount you authorised. Please confirm the new amount by {until} UTC, or the withdrawal is cancelled and its amount returned to your available earnings.',
   recipient_changed: 'Your payout account changed after you authorised a withdrawal, so it was not sent. Ask for a new withdrawal, or it is cancelled on {until} UTC and its amount returned to your available earnings.',
   recipient_invalid: 'We could not use your payout account details. Please correct them by {until} UTC, or the withdrawal is cancelled and its amount returned to your available earnings.',
   security_action: 'Your withdrawal needs a security step before it can be sent. Please complete it by {until} UTC, or the withdrawal is cancelled and its amount returned to your available earnings.',

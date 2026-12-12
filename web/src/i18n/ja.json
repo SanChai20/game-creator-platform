@@ -6615,5 +6615,6 @@
   "The assistant is not taking messages right now. Try again later.": "アシスタントは現在メッセージを受け付けていません。しばらくしてからもう一度お試しください。",
   "Paused by a confirmed finding": "確認済みの違反により出金停止中",
   "This withdrawal changed meanwhile. Reload and try again.": "この出金は処理中に変更されました。再読み込みしてもう一度お試しください。",
-  "This adjustment has no request key. Reload the page and try again.": "この調整にはリクエストキーがありません。ページを再読み込みしてもう一度お試しください。"
+  "This adjustment has no request key. Reload the page and try again.": "この調整にはリクエストキーがありません。ページを再読み込みしてもう一度お試しください。",
+  "The exchange rate moved, so this withdrawal would now arrive as less than you authorised. Authorise the new amount by {time}, or it is cancelled and its amount returns to your available earnings.": "為替レートが変動したため、この出金の受取額は承認した金額より少なくなります。{time} までに新しい金額を承認してください。承認がない場合、出金はキャンセルされ、金額は出金可能な収益に戻ります。"
 }
