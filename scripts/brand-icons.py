@@ -1,4 +1,5 @@
-"""HearthCade's logo files, drawn from the four master pictures in brand/source/ (2048px glossy spheres on #1a1921).
+"""HearthCade's logo files, drawn from the four master pictures in brand/source/: glossy spheres on transparency,
+1240px square (the owner's 2048px originals, cropped to the sphere with a few pixels to spare).
 
 Which colour belongs to which site:
   red    hearthcade.com (Play): the platform's own mark, also the emails, the desktop app and Stripe
@@ -6,9 +7,9 @@ Which colour belongs to which site:
   yellow admin.hearthcade.com (Admin)
   green  spare, not used yet
 
-Every file is the master scaled down proportionally. Where a picture sits on a tile (app icons, the Home Screen, the
-desktop app) it keeps the master's own dark background; where the page shows through (the mark beside the site name,
-favicons, the email header) the dark background is cut away along the sphere's edge.
+Every file is the master scaled down proportionally. Where the page shows through (the mark beside the site name,
+favicons, the email header) the sphere stands alone on transparency; app icons put it on the dark tile (#1a1921) at
+the size the originals had it, 60% of the tile, which also keeps it inside the maskable safe zone.
 
 Run after changing a master: python3 scripts/brand-icons.py
 Then node scripts/splash.mjs for the iPhone and iPad launch screens and the share images, which draw favicon.svg.
@@ -17,7 +18,6 @@ import base64
 import io
 import pathlib
 
-import numpy as np
 from PIL import Image, ImageDraw
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -28,27 +28,13 @@ DESKTOP = ROOT / 'desktop' / 'src-tauri' / 'icons'
 OUT = ROOT / 'brand'
 
 SITES = {'play': 'red', 'creator': 'blue', 'admin': 'yellow'}
-# The sphere in every master: a circle centred on the picture, 1230px across (measured, the same in all four).
-CENTER, RADIUS = 1023.5, 614.5
-
-
-def master(colour):
-    return Image.open(SRC / f'{colour}.jpg').convert('RGB')
+TILE_BG = (26, 25, 33)   # #1a1921, the background the logos were drawn on
+SPHERE_SHARE = 1230 / 2048  # the sphere's width as a share of the tile, as in the originals
 
 
 def cutout(colour):
-    """The sphere alone on transparency, cropped to its circle (square, 1230px)."""
-    im = master(colour).convert('RGBA')
-    n = im.width
-    yy, xx = np.mgrid[0:n, 0:n].astype(np.float32) + 0.5
-    dist = np.sqrt((xx - CENTER - 0.5) ** 2 + (yy - CENTER - 0.5) ** 2)
-    # Pull the edge in by a pixel so no dark fringe of the background is left on the rim; soft over 1.5px.
-    alpha = np.clip((RADIUS - 1 - dist) / 1.5 + 0.5, 0, 1)
-    a = np.asarray(im).copy()
-    a[..., 3] = (alpha * 255).astype(np.uint8)
-    out = Image.fromarray(a, 'RGBA')
-    lo, hi = int(CENTER - RADIUS), int(CENTER + RADIUS) + 1
-    return out.crop((lo, lo, hi, hi))
+    """The sphere alone on transparency, square."""
+    return Image.open(SRC / f'{colour}.png').convert('RGBA')
 
 
 def scaled(im, size):
@@ -56,13 +42,18 @@ def scaled(im, size):
 
 
 def tile(colour, size, round_corners):
-    """The master as an app icon: the whole square scaled down, with corners rounded like the old icons (rx 18/64)."""
-    im = scaled(master(colour), size).convert('RGBA')
+    """The sphere as an app icon on the dark tile, with corners rounded like the old icons (rx 18/64) where asked."""
+    k = 4  # draw large and shrink, for smooth edges
+    big = size * k
+    im = Image.new('RGBA', (big, big), TILE_BG + (255,))
+    sphere = cutout(colour)
+    d = round(big * SPHERE_SHARE * sphere.width / 1230)
+    im.alpha_composite(sphere.resize((d, d), Image.LANCZOS), ((big - d) // 2, (big - d) // 2))
+    im = im.resize((size, size), Image.LANCZOS)
     if not round_corners:
         return im.convert('RGB')
-    k = 4  # draw the corner mask large and shrink it, for smooth corners
-    mask = Image.new('L', (size * k, size * k), 0)
-    ImageDraw.Draw(mask).rounded_rectangle((0, 0, size * k - 1, size * k - 1), radius=round(size * k * 18 / 64), fill=255)
+    mask = Image.new('L', (big, big), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, big - 1, big - 1), radius=round(big * 18 / 64), fill=255)
     im.putalpha(mask.resize((size, size), Image.LANCZOS))
     return im
 
@@ -102,9 +93,8 @@ def main():
     big.save(DESKTOP / 'icon.ico', sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
     big.save(DESKTOP / 'icon.icns')
 
-    # Stripe branding (Settings > Branding): a square icon and a logo, uploaded once by hand or through the API
+    # Stripe branding (Settings > Branding): the square icon (the logo with the name is drawn by scripts/splash.mjs)
     save_png(tile('red', 512, False), OUT / 'stripe' / 'icon-512.png')
-    save_png(scaled(cutout('red'), 512), OUT / 'stripe' / 'logo-512.png')
     print('brand files written')
 
 
