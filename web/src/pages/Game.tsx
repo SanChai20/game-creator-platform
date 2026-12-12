@@ -461,7 +461,7 @@ export function Game({ slug }: { slug: string }) {
         {/* Right Key Colour Buy / Play Panel */}
         <div className="buy" hidden={wide}>
           <div className="hc-col" style={{ gap: 14 }}>
-            <div className="hc-row wrap buy-top" style={{ gap: 6 }}>
+            <div className="hc-row wrap" style={{ gap: 6 }}>
               {g.tags.slice(0, 3).map((x: string) => (
                 <Link key={x} to={`/c/${encodeURIComponent(x)}`} className="hc-badge" style={{ background: 'rgb(0 0 0 / .18)', color: 'inherit' }}>
                   {genreName(x)}
@@ -469,11 +469,6 @@ export function Game({ slug }: { slug: string }) {
               ))}
               {meta?.rating && <AgeBadge age={meta.rating.age} />}
               {paid && data.owned && !data.is_owner && <span className="hc-badge" style={{ background: 'rgb(0 0 0 / .22)', color: 'inherit' }}>✓ {t('Owned', '已拥有')}</span>}
-              {url && roomy && (
-                <Button className="buy-fold" variant="tint" size="sm" iconOnly onClick={() => setWide(true)} aria-label={t('Hide details and widen the game', '收起详情，加宽游戏')} title={t('Hide details and widen the game', '收起详情，加宽游戏')} aria-expanded>
-                  <PanelIcon open />
-                </Button>
-              )}
             </div>
             <h1 className="hc-display" data-long-title={title.length + (title.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu)?.length || 0) > 44 || undefined} style={wordFit(title)}>{title}</h1>
             <p>{tagline ? `${tagline} · ${g.author}` : g.author}</p>
@@ -501,19 +496,27 @@ export function Game({ slug }: { slug: string }) {
                     <div className="hc-meter"><i style={{ '--w': `${Math.min(100, (left / (trial.minutes * 60)) * 100)}%` } as CSSProperties} /></div>
                   </div>
                 )}
-                {locked ? (
-                  canGift && canBuy ? (
-                    <BuyMenu label={<>{t('Buy game', '购买并开始游玩')} · {price(payCents)}</>} price={price(payCents)} disabled={busy === 'buy'} onBuy={() => void buy()} onAsk={() => setGiftMode({ mode: 'ask' })} />
+                <div className="buy-play">
+                  {locked ? (
+                    canGift && canBuy ? (
+                      <BuyMenu label={<>{t('Buy game', '购买并开始游玩')} · {price(payCents)}</>} price={price(payCents)} disabled={busy === 'buy'} onBuy={() => void buy()} onAsk={() => setGiftMode({ mode: 'ask' })} />
+                    ) : (
+                      <Button variant="onkey" size="lg" block onClick={() => void buy()} disabled={busy === 'buy' || !canBuy}>
+                        {canBuy ? <>{t('Buy game', '购买并开始游玩')} · {price(payCents)}</> : t('Not for sale right now', '暂不出售')}
+                      </Button>
+                    )
                   ) : (
-                    <Button variant="onkey" size="lg" block onClick={() => void buy()} disabled={busy === 'buy' || !canBuy}>
-                      {canBuy ? <>{t('Buy game', '购买并开始游玩')} · {price(payCents)}</> : t('Not for sale right now', '暂不出售')}
+                    <Button variant="onkey" size="lg" block onClick={() => toStage()} disabled={busy === 'play' || !!url} icon={<Icon kind="play" />}>
+                      {busy === 'play' ? t('Starting…', '启动中…') : url ? t('Playing', '游玩中') : cont ? t('Continue playing', '继续游玩') : t('Play now', '立即游玩')}
                     </Button>
-                  )
-                ) : (
-                  <Button variant="onkey" size="lg" block onClick={() => toStage()} disabled={busy === 'play' || !!url} icon={<Icon kind="play" />}>
-                    {busy === 'play' ? t('Starting…', '启动中…') : url ? t('Playing', '游玩中') : cont ? t('Continue playing', '继续游玩') : t('Play now', '立即游玩')}
-                  </Button>
-                )}
+                  )}
+                  {/* Wide play: fold the card away so the game takes the page's width. */}
+                  {url && roomy && (
+                    <Button className="buy-fold" variant="tint" size="lg" iconOnly onClick={() => setWide(true)} aria-label={t('Hide details and widen the game', '收起详情，加宽游戏')} title={t('Hide details and widen the game', '收起详情，加宽游戏')} aria-expanded>
+                      <PanelIcon open />
+                    </Button>
+                  )}
+                </div>
 
                 {locked && canTry && !url && (
                   <Button variant="tint" block onClick={() => toStage()} disabled={busy === 'play'} icon={<Icon kind="play" />}>

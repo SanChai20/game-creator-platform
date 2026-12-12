@@ -424,10 +424,12 @@
 .pl-gh > .buy .buy-more .hc-btn--icon { width: var(--btn-h); height: var(--btn-h); flex: none; align-self: center; }
 @media (max-width: 960px) { .pl-gh { grid-template-columns: minmax(0, 1fr); } }
 /* Wide play (Game.tsx useWidePlay): the card folds away to one neutral round button beside the game's top corner and the game takes the column, 16:9 until
-   the screen's height runs out (under the header, above the dock), then wider. The fold button sits at the end of the
-   tag row; the rail holds the one button that brings the card back. Wide screens only. */
-.pl-gh > .buy .buy-top { align-items: flex-start; }
-.pl-gh > .buy .buy-fold { margin-left: auto; flex: none; }
+   the screen's height runs out (under the header, above the dock), then wider. The fold button sits beside "Playing" (the
+   only time it shows); the rail holds the one button that brings the card back. Wide screens only. */
+.pl-gh > .buy .buy-play { display: flex; gap: 8px; min-width: 0; }
+.pl-gh > .buy .buy-play > :first-child { flex: 1 1 auto; min-width: 0; }
+.pl-gh > .buy .buy-fold .ico { width: 22px; height: 22px; }
+.pl-gh > .buy .buy-fold { flex: none; width: auto; aspect-ratio: 1; padding: 0; }
 .pl-gh.is-wide { grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; }
 .pl-gh.is-wide > .buy { display: none; }
 .pl-gh > .buy-rail { display: flex; flex-direction: column; align-items: center; }
