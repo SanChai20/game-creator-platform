@@ -6633,5 +6633,6 @@
   "Your cleared earnings went down after you authorised this withdrawal.": "授權後你的已結算收益減少了。",
   "Messages each account can send the creator assistant per day (0: paused)": "每個帳戶每天可向創作者助理發送的訊息數（0：暫停）",
   "Messages each account can send the player assistant per day (0: paused)": "每個帳戶每天可向玩家助理發送的訊息數（0：暫停）",
-  "The assistant is not taking messages right now. Try again later.": "助理暫時不接收訊息，請稍後再試。"
+  "The assistant is not taking messages right now. Try again later.": "助理暫時不接收訊息，請稍後再試。",
+  "Paused by a confirmed finding": "已確認的違規使提領保持暫停"
 }

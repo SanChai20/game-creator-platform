@@ -136,7 +136,8 @@ export async function riskAction(env: Env, st: RiskSettings, adminId: string, cr
   } else if (action === 'allow_remove') {
     await env.DB.prepare('DELETE FROM risk_allow WHERE creator_id = ? AND kind = ? AND value = ?').bind(creatorId, String(b.kind), String(b.value)).run();
   } else if (action === 'pause' || action === 'resume') {
-    // a reviewer pauses withdrawals (the case counts as L3) or takes their own pause off; the signals still decide the rest
+    // a reviewer pauses withdrawals (the case counts as L3) or takes their own pause off; the signals and any confirmed
+    // finding (finding_level) still decide the rest
     await env.DB.prepare(`INSERT INTO risk_cases (creator_id, level, level_since, manual_level, updated_at) VALUES (?1, 0, ?2, ?3, ?2)
         ON CONFLICT(creator_id) DO UPDATE SET manual_level = ?3, updated_at = ?2`).bind(creatorId, at, action === 'pause' ? 3 : null).run();
     out = { paused: action === 'pause' };
@@ -148,7 +149,8 @@ export async function riskAction(env: Env, st: RiskSettings, adminId: string, cr
     const outcome = b.outcome === 'overturned' ? 'overturned' : 'upheld';
     const r = await env.DB.prepare("UPDATE risk_appeals SET status = 'answered', answered_at = ?, outcome = ?, note = ? WHERE id = ? AND creator_id = ? AND status = 'open'").bind(at, outcome, note.slice(0, 1000), String(b.appeal || ''), creatorId).run();
     if (!r.meta.changes) throw bad('That request for a review is not open.');
-    // overturned: every active signal is cleared as legitimate and the reviewer's pause comes off (design §9)
+    // overturned: every active signal is cleared as legitimate and the reviewer's pause comes off (design §9); a level set
+    // by a confirmed finding stays, because the appeal answers the signals and the pause, not the finding (audit R04)
     if (outcome === 'overturned') {
       const live = (await env.DB.prepare("SELECT * FROM risk_signals WHERE creator_id = ? AND status = 'active'").bind(creatorId).all<Record<string, any>>()).results;
       for (const sg of live) {
@@ -225,8 +227,10 @@ async function confirmFinding(env: Env, adminId: string, creatorId: string, find
     env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(creatorId),
     env.DB.prepare("UPDATE projects SET hidden_at = ?, hidden_reason = 'owner_suspended' WHERE owner_id = ? AND hidden_at IS NULL AND status != 'removed'").bind(at, creatorId),
   ]);
-  if (level != null) await env.DB.prepare(`INSERT INTO risk_cases (creator_id, level, level_since, manual_level, updated_at) VALUES (?1, 0, ?2, ?3, ?2)
-      ON CONFLICT(creator_id) DO UPDATE SET manual_level = MAX(COALESCE(manual_level, 0), ?3), updated_at = ?2`).bind(creatorId, at, level).run();
+  // a finding's level has its own column: a reviewer taking their pause off, or an overturned appeal about the signals,
+  // never lowers it (audit R04)
+  if (level != null) await env.DB.prepare(`INSERT INTO risk_cases (creator_id, level, level_since, finding_level, updated_at) VALUES (?1, 0, ?2, ?3, ?2)
+      ON CONFLICT(creator_id) DO UPDATE SET finding_level = MAX(COALESCE(finding_level, 0), ?3), updated_at = ?2`).bind(creatorId, at, level).run();
   const banned = ban ? await banCreator(env, creatorId, `finding: ${f}`, at) : 0;
   await logRisk(env, creatorId, adminId, 'finding', { finding: f, game: game?.id, second, level, suspended: suspend, banned, removed, hidden, held, note }, at);
   if (f === 'minors' || f === 'sanctions' || level === 4) await moneyAlertMail(env, `risk finding confirmed: ${f}`, [`Creator ${creatorId}: ${f} confirmed by ${adminId}.`, f === 'minors' ? 'The account is suspended and withdrawals stop. Close the account today and report where the law requires (D8).' : 'No payment in any form. Follow counsel\'s instructions on blocking and reporting (D8).', `Note: ${note}`]).catch(() => 0);

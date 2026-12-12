@@ -275,6 +275,7 @@ function Decisions({ data, busy, noNote, run }: { data: any; busy: string; noNot
       <header>
         <h2>{t('Decisions', '处理决定')}</h2>
         <span className="hc-spacer" />
+        {k.finding_level >= 3 && <Badge tone="bad">{t('Paused by a confirmed finding', '已确认的违规使提现保持暂停')}</Badge>}
         {k.manual_level >= 3
           ? <Button size="sm" disabled={noNote || busy === 'resume'} onClick={() => run('resume', { action: 'resume' }, t('Withdrawals resumed.', '已恢复提现。'))}>{t('Resume withdrawals', '恢复提现')}</Button>
           : <Button size="sm" variant="danger" disabled={noNote || busy === 'pause'} onClick={() => run('pause', { action: 'pause' }, t('Withdrawals paused.', '已暂停提现。'))}>{t('Pause withdrawals', '暂停提现')}</Button>}
