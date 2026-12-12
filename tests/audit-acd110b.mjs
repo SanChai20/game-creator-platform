@@ -249,3 +249,10 @@ test('R18: migration numbers are unique from 0102 on (the three historic pairs s
   assert.deepEqual(dup, ['0099', '0100', '0101'], 'wrangler records each applied file by its full name, so the old pairs are not renamed');
   assert.ok(names.every((f) => /^\d{4}_[a-z0-9_]+\.sql$/.test(f)));
 });
+
+test('R22: the refused admin sign-in log masks the address', () => {
+  const api = readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8');
+  const line = api.split('\n').find((l) => l.includes("event: 'admin_login_refused'"));
+  assert.match(line, /email: email\.replace\(\/\^\(\.\)\[\^@\]\*\/, '\$1\*\*\*'\)/);
+  assert.equal('alice@example.com'.replace(/^(.)[^@]*/, '$1***'), 'a***@example.com');
+});
