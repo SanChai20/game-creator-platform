@@ -1,0 +1,707 @@
+// Wise in depth: quotes and rate changes, creating and funding the transfer, webhooks out of order and under the lease, and
+// the payout queue (design: payments-review-2026-12-12/wise-depth-test-design.md, suite 08). Answers the sandbox cannot
+// give (no answer, a refused or only-accepted funding, a lower rate, a 429) are put at the edge of the real sandbox client
+// (faultyWise in paytest/index.ts); everything else is the sandbox and the platform's own code.
+//
+// The scheduled run (every minute) shares the payouts lease. So that it never works on a payout a case has staged, the
+// suite holds the lease itself (/t/lease) and hands it to each run it makes (/t/job unhold), taking it back right after
+// (rehold). Wise's webhooks that arrive meanwhile are stored and processed by the suite's next run, as the platform
+// queues them while a run holds the lease. PAYTEST_ONLY=QA,FB,EC,QD runs some groups only.
+import { t, user, sale, sql, state, job, wise, settings, purchaseOf, sum, waitFor, sleep, rid, check, note, finding, notTestable, done } from './lib.mjs';
+
+const ONLY = (process.env.PAYTEST_ONLY || '').toUpperCase().split(/[\s,]+/).filter(Boolean);
+const on = (g) => !ONLY.length || ONLY.includes(g);
+const S0 = await settings();
+const KEEP = ['payouts_enabled', 'payout_reserve_floor_cents', 'payout_fee_cap_percent', 'payout_recipient_currencies', 'backup_withholding_percent', 'payout_account_hold_hours'];
+const MIN = Number(S0.payout_min_cents ?? 10000), RESERVE = Number(S0.new_creator_reserve_percent ?? 10);
+const PROFILE = Number((await t('GET', 'env')).json?.wise?.profile);
+const admin = await user('admin');
+const HOLDER = 'paytest-08-' + rid(4);
+const MAX = 40;   // run size for the suite's own runs (production default 20): every funded test transfer stays in the run's follow-up list until it is sent
+
+// ---- helpers --------------------------------------------------------------------------------------------------------
+const legal = () => 'Paytest ' + rid(5).replace(/\d/g, (d) => 'abcdefghij'[d]).replace(/^./, (c) => c.toUpperCase());
+const ACCOUNTS = [['231470', '28821822'], ['200000', '55779911'], ['404784', '70872490']];
+const FX = {
+  EUR: { country: 'DE', type: 'iban', d: { legalType: 'PRIVATE', IBAN: 'DE89370400440532013000' } },
+  USD: { country: 'US', type: 'aba', d: { legalType: 'PRIVATE', abartn: '111000025', accountNumber: '12345678', accountType: 'CHECKING', 'address.country': 'US', 'address.state': 'NY', 'address.city': 'New York', 'address.firstLine': '1 Test Street', 'address.postCode': '10001' } },
+  JPY: { country: 'JP', type: 'japanese', d: { legalType: 'PRIVATE', bankCode: '0005', branchCode: '001', accountType: 'SAVINGS', accountNumber: '1234567' } },
+};
+const payout = async (id) => (await sql('SELECT * FROM payouts WHERE id = ?', [id]))[0];
+const ledger = (id) => sql('SELECT kind, amount_cents FROM creator_ledger WHERE ref = ? ORDER BY id', [id]);
+const journal = (id) => sql('SELECT kind, account, amount FROM finance_journal WHERE ref = ? ORDER BY id', [id]);
+const balanced = (rows) => { const by = {}; for (const r of rows) by[r.kind] = (by[r.kind] || 0) + r.amount; return rows.length > 0 && Object.values(by).every((v) => v === 0); };
+const jf = (rows) => rows.map((r) => `${r.kind}/${r.account}:${r.amount}`).join(' ');
+const lf = (rows) => rows.map((r) => `${r.kind}:${r.amount_cents}`);
+const fundedRows = async (id) => (await journal(id)).filter((x) => x.kind === 'payout_funded' && x.account === 'wise_cash');
+const openOf = async (uid) => sql("SELECT id, status FROM payouts WHERE user_id = ? AND status IN ('quoted','reauth','authorized','funding','unknown','held')", [uid]);
+const rowsOf = async (uid) => (await sql('SELECT COUNT(*) AS n FROM payouts WHERE user_id = ?', [uid]))[0].n;
+const gbpAtWise = async () => { const r = (await wise('GET', `/v4/profiles/${PROFILE}/balances?types=STANDARD`)).json; return Math.round((r.find((x) => x.currency === 'GBP')?.amount?.value || 0) * 100); };
+const wiseTransfer = async (id) => (await wise('GET', '/v1/transfers/' + id)).json;
+const today = () => new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+/** Wise's own transfers on the profile (created since yesterday) that carry this customerTransactionId or quote. */
+async function wiseTransfersFor({ ctid, quote }) {
+  const hits = [];
+  for (let offset = 0; offset < 400; offset += 100) {
+    const list = (await wise('GET', `/v1/transfers?profile=${PROFILE}&createdDateStart=${today()}&limit=100&offset=${offset}`)).json || [];
+    for (const x of list) if ((ctid && x.customerTransactionId === ctid) || (quote && x.quoteUuid === quote)) hits.push({ id: x.id, status: x.status, ctid: x.customerTransactionId, quote: x.quoteUuid });
+    if (list.length < 100) break;
+  }
+  return hits;
+}
+const evRows = (id) => sql('SELECT id, state, event_type, refund_amount, refund_currency, received_at, processed_at FROM wise_events WHERE transfer_id = ? ORDER BY received_at', [String(id)]);
+const event = (type, data) => ({ data, subscription_id: '01234567-89ab-cdef-0123-456789abcdef', event_type: type, schema_version: '4.0.0', sent_at: new Date().toISOString() });
+const stateChange = (id, st, prev) => event('transfers#state-change', { resource: { type: 'transfer', id: Number(id), profile_id: PROFILE, account_id: 1 }, current_state: st, previous_state: prev, occurred_at: new Date().toISOString() });
+const refundEvent = (id, amount, cur) => event('transfers#refund', { resource: { type: 'transfer', id: Number(id), profile_id: PROFILE, account_id: 1, refund_amount: amount, refund_currency: cur }, occurred_at: new Date().toISOString() });
+const deliver = async (ev, delivery = 'paytest-08-' + rid(8)) => ({ delivery, r: (await t('POST', 'wise-event', { raw: JSON.stringify(ev), delivery })).json });
+const sim = async (id, st) => { const r = await wise('GET', `/v1/simulation/transfers/${id}/${st}`); await sleep(6500); return r.status; };
+const setting = async (patch) => { const r = await admin.put('/api/admin/settings', patch); if (r.status !== 200) throw new Error('settings: ' + r.text.slice(0, 200)); await sleep(16000); };
+/** Puts a setting back as it was at the start: its old value, or no row at all when it had none. */
+async function restoreSetting(k) {
+  if (S0[k] === undefined) await sql('DELETE FROM settings WHERE key = ?', [k], true);
+  else await sql('UPDATE settings SET value = ? WHERE key = ?', [S0[k], k], true);
+  await sleep(16000);
+}
+const expire = (id) => sql('UPDATE payouts SET quote_expires_at = ? WHERE id = ?', [Date.now() - 1000, id], true);
+
+// ---- the payouts lease ------------------------------------------------------------------------------------------------
+async function hold(ms = 300000) {
+  for (let i = 0; i < 90; i++) { const r = (await t('POST', 'lease', { action: 'take', holder: HOLDER, ms })).json; if (r?.held) return true; await sleep(2000); }
+  throw new Error('could not take the payouts lease in 3 minutes');
+}
+const drop = () => t('POST', 'lease', { action: 'drop', holder: HOLDER });
+let lostLease = 0;
+/** One payout run with chosen Wise answers (none: the real sandbox), the lease handed over by the suite and taken back. */
+async function frun(plan = null, o = {}) {
+  await hold();
+  for (let i = 0; ; i++) {
+    const r = (await t('POST', 'job', { job: 'payouts', ...(plan ? { wise: plan } : {}), max: o.max || MAX, unhold: HOLDER, rehold: { holder: HOLDER, ms: 300000 } })).json;
+    if (!r?.result?.locked || i >= 5) {
+      if (r && r.held === false) { lostLease++; note('Lease', `the scheduled run took the lease right after a suite run (${lostLease}); the suite waits for it`); await hold(); }
+      // the faults the run used, kept off the evidence printed with the result
+      return Object.defineProperty({ ...(r?.result || {}) }, '_faults', { value: r?.faults || [], enumerable: false });
+    }
+    await hold();
+  }
+}
+const drain = () => frun(null);
+/** Funded GBP transfers still being processed at Wise (this suite's and earlier suites') are moved on to "sent" with Wise's
+ *  simulation, so that every run's follow-up list stays short and a payout a case left "unknown" is followed on the next
+ *  run (the run follows at most MAX of them, least recently looked at first). The cases' own transfers are left alone. */
+async function sweep(keep = []) {
+  const rows = (await sql("SELECT id, wise_transfer_id FROM payouts WHERE status = 'funding' AND funded_at IS NOT NULL AND target_currency = 'GBP' AND wise_transfer_id IS NOT NULL")).filter((r) => !keep.includes(r.id));
+  if (!rows.length) return 0;
+  for (const st of ['processing', 'funds_converted', 'outgoing_payment_sent']) {
+    for (let i = 0; i < rows.length; i += 10) await Promise.all(rows.slice(i, i + 10).map((r) => wise('GET', `/v1/simulation/transfers/${r.wise_transfer_id}/${st}`)));
+    await sleep(6500);
+  }
+  await frun();
+  const gone = new Set(rows.map((r) => r.id));
+  funded.splice(0, funded.length, ...funded.filter((x) => !gone.has(x.id)));
+  return rows.length;
+}
+
+// ---- creators -------------------------------------------------------------------------------------------------------
+let acct = 0;
+/** A creator with two-factor sign-in, an approved payout profile, two matured £80 sales (13600p), a linked account whose
+ *  checks (and the first-withdrawal review) are done. cur: GBP (sort code) or a key of FX. */
+async function creator(cur = 'GBP') {
+  const fx = FX[cur];
+  const cr = await user('creator', { two_factor: true, games: { H: 8000 }, legal_name: legal(), ...(fx ? { currency: cur, country: fx.country } : {}) });
+  const xs = await Promise.all([sale(cr.games.H), sale(cr.games.H)]);
+  for (const x of xs) if (!x.paid || !(await waitFor(() => purchaseOf(x.order.id), 30000, 1000))) throw new Error('fixture sale failed: ' + JSON.stringify(x.pay).slice(0, 200));
+  await t('POST', 'mature', { creator: cr.id });
+  const a = ACCOUNTS[acct++ % ACCOUNTS.length];
+  const b = await cr.put('/api/console/payout-recipient', fx ? { type: fx.type, details: fx.d } : { type: 'sort_code', details: { legalType: 'PRIVATE', sortCode: a[0], accountNumber: a[1] } });
+  if (b.status !== 200) throw new Error(`bind ${cur} failed: ` + b.text.slice(0, 300));
+  await admin.post(`/api/admin/payouts/profiles/${cr.id}/checks`, { tier2: { status: 'approved', ref: 'paytest' } });
+  const f = await admin.post(`/api/admin/payouts/profiles/${cr.id}/checks`, b.json.profile.verification_status === 'fallback' ? { fallback_doc: true, first_payout: true } : { first_payout: true });
+  if (f.status !== 200) throw new Error('checks failed: ' + f.text.slice(0, 300));
+  cr.cur = cur;
+  return cr;
+}
+/** n creators, made three at a time (each needs two card payments and a few Wise calls). */
+async function creators(n, cur = 'GBP') {
+  const out = [];
+  for (let i = 0; i < n; i += 3) out.push(...await Promise.all(Array.from({ length: Math.min(3, n - i) }, () => creator(cur))));
+  return out;
+}
+// creators whose withdrawal was cancelled or returned: they have their 13600p again and can be used by a later case
+const spare = [];
+async function spareCreators(n) { const got = spare.splice(0, n); if (got.length < n) got.push(...await creators(n - got.length)); return got; }
+const request = (cr, amount = MIN) => cr.post('/api/console/payouts', { amount_pence: amount });
+const authorize = (cr, id) => cr.post(`/api/console/payouts/${id}/authorize`, {});
+const cancel = (cr, id) => cr.post(`/api/console/payouts/${id}/cancel`, {});
+/** A quote and its authorisation through the real routes: the payout row. */
+async function authorised(cr, amount = MIN) {
+  const q = await request(cr, amount);
+  if (q.status !== 200) throw new Error('request failed: ' + q.text.slice(0, 300));
+  const a = await authorize(cr, q.json.quote.id);
+  if (a.status !== 200 || !a.json?.authorized) throw new Error('authorize failed: ' + a.text.slice(0, 300));
+  return payout(q.json.quote.id);
+}
+/** Cancels whatever a creator has open without a transfer (after a case that stopped half way). */
+async function tidy(...crs) { for (const cr of crs) if (cr) for (const p of await openOf(cr.id)) await cancel(cr, p.id).catch(() => {}); }
+const funded = [];   // GBP payouts funded by the cases, for the webhook cases (C)
+/** Runs one case; an exception is a failed check, never a silent stop. */
+async function cse(S, id, fn, ...crs) {
+  try { await hold(); await fn(); }
+  catch (e) { check(S, `${id} ran to the end`, false, String(e?.stack || e).slice(0, 400)); await tidy(...crs).catch(() => {}); }
+}
+const short = (p) => p && { id: p.id, status: p.status, hold: p.hold_reason, due: p.action_due_at ? Math.round((p.action_due_at - Date.now()) / 3600000) + 'h' : null, alerted: p.alerted_reason, transfer: p.wise_transfer_id, wise: p.wise_status, funded: !!p.funded_at, attempts: p.attempts };
+
+const settingsChanged = new Set();
+try {
+  await hold();
+  // the queue is drained first: Wise events queued earlier, and anything due
+  await drain();
+
+  // ==== A. Quotes and rate changes ======================================================================================
+  if (on('QA')) {
+    let S = 'Quotes';
+    note('Suite', `moved ${await sweep()} funded GBP transfers on to "sent" (Wise simulation) before the cases`);
+    const [cA, q5a, q5b, q10a, q10b] = await creators(5);
+    const [e1] = await creators(1, 'EUR'), [u1] = await creators(1, 'USD'), [j1] = await creators(1, 'JPY');
+
+    await cse(S, 'QA1', async () => {
+      const r1 = await request(cA), id1 = r1.json.quote.id;
+      await sql('UPDATE payouts SET quote_expires_at = ? WHERE id = ?', [Date.now() - 1000, id1], true);
+      const r2 = await request(cA), p1 = await payout(id1), p2 = r2.json?.quote?.id ? await payout(r2.json.quote.id) : null;
+      check(S, 'QA1 a quote nobody authorised in its life is dropped (SQL: its expiry moved into the past): the old one is cancelled "Quote not authorised" with nothing booked, the new request is quoted',
+        r1.status === 200 && p1.status === 'canceled' && p1.note === 'Quote not authorised' && (await ledger(id1)).length === 0 && r2.status === 200 && p2?.status === 'quoted',
+        { old: { status: p1.status, note: p1.note, ledger: lf(await ledger(id1)) }, new: [r2.status, p2?.status] });
+      cA.q = p2;
+    }, cA);
+
+    await cse(S, 'QA2', async () => {
+      const id = cA.q.id, before = await payout(id);
+      await expire(id);
+      const a = await authorize(cA, id), p = await payout(id), l = await ledger(id);
+      check(S, 'QA2 authorising an expired quote (SQL expiry) when the new quote gives no less: authorised on the new quote, reserved once, the amount to receive fixed at the new estimate',
+        a.status === 200 && a.json?.authorized === true && p.status === 'authorized' && p.quote_id !== before.quote_id && l.length === 1 && l[0].kind === 'payout' && l[0].amount_cents === -MIN && p.min_receipt === p.target_estimate,
+        { answer: [a.status, a.json?.authorized, a.json?.reason], status: p.status, quote_changed: p.quote_id !== before.quote_id, ledger: lf(l), min_receipt: p.min_receipt, target_estimate: p.target_estimate });
+    }, cA);
+
+    await cse(S, 'QA4', async () => {
+      const id = cA.q.id, before = await payout(id);
+      await expire(id);
+      const r = await frun(), p = await payout(id), tr = p.wise_transfer_id ? await wiseTransfer(p.wise_transfer_id) : null;
+      check(S, 'QA4 the run refreshes an expired quote (SQL expiry) and funds on the new one: a new quote id, the Wise transfer is made on that quote, funded once',
+        p.quote_id !== before.quote_id && !!tr && tr.quoteUuid === p.quote_id && !!p.funded_at && (await fundedRows(id)).length === 1,
+        { run: r, old_quote: before.quote_id, new_quote: p.quote_id, wise_quote: tr?.quoteUuid, transfer: p.wise_transfer_id, wise_state: tr?.status, funded_rows: (await fundedRows(id)).length });
+      if (p.funded_at) funded.push({ cr: cA, id });
+    }, cA);
+
+    await cse(S, 'QA3', async () => {
+      const q = (await request(e1)).json.quote, before = await payout(q.id);
+      await expire(q.id);
+      const r = (await t('POST', 'payout', { user: e1.id, action: 'authorize', id: q.id, wise: { quote: 'lower:3@always' } })).json;
+      const p = await payout(q.id), l = await ledger(q.id);
+      check(S, 'QA3 authorising an expired EUR quote (SQL expiry) when the rate fell (new quote 3% lower): not authorised (quote_changed), waits as "reauth", nothing reserved, the lower estimate is what the creator sees',
+        r.ok === true && r.result?.authorized === false && r.result?.reason === 'quote_changed' && p.status === 'reauth' && l.length === 0 && p.target_estimate < before.target_estimate && r.result?.quote?.estimated_receipt === p.target_estimate,
+        { answer: r.result && { authorized: r.result.authorized, reason: r.result.reason, shown: r.result.quote?.estimated_receipt }, faults: r.faults, status: p.status, before: before.target_estimate, after: p.target_estimate, ledger: lf(l) });
+      const a = await authorize(e1, q.id), p2 = await payout(q.id), l2 = await ledger(q.id);
+      check(S, 'QA3b authorising again (real route): reserved once, and the amount to receive is the lower figure the creator saw',
+        a.status === 200 && p2.status === 'authorized' && l2.length === 1 && l2[0].amount_cents === -MIN && p2.min_receipt === p.target_estimate,
+        { answer: a.status, status: p2.status, ledger: lf(l2), min_receipt: p2.min_receipt, lower: p.target_estimate });
+      await cancel(e1, q.id);
+    }, e1);
+
+    await cse(S, 'QA5', async () => {
+      await drain();
+      const pa = await authorised(q5a), pb = await authorised(q5b);
+      await expire(pa.id); await expire(pb.id);
+      const r = await frun({ quote: 'lower:3@always' });
+      const xa = await payout(pa.id), xb = await payout(pb.id), la = await ledger(pa.id), lb = await ledger(pb.id);
+      const wa = await wiseTransfersFor({ ctid: xa.customer_transaction_id }), wb = await wiseTransfersFor({ ctid: xb.customer_transaction_id });
+      check(S, 'QA5 the run\'s new quote (SQL expiry; 3% lower) gives less than authorised: "reauth" with quote_changed, nothing made at Wise, the reservation stays (one ledger row)',
+        (r.reauth || 0) >= 2 && [xa, xb].every((x) => x.status === 'reauth' && x.hold_reason === 'quote_changed' && !x.wise_transfer_id) && wa.length === 0 && wb.length === 0 && la.length === 1 && lb.length === 1,
+        { run: r, a: short(xa), b: short(xb), at_wise: [wa.length, wb.length], ledger: [lf(la), lf(lb)] });
+      const a2 = await authorize(q5a, pa.id), ya = await payout(pa.id), la2 = await ledger(pa.id), ja = await journal(pa.id);
+      check(S, 'QA5b the creator authorises again: "authorized", still one ledger row and one reservation entry in the books',
+        a2.status === 200 && ya.status === 'authorized' && la2.length === 1 && ja.filter((x) => x.kind === 'payout_reserve').length === 2,
+        { answer: [a2.status, a2.json?.authorized], status: ya.status, ledger: lf(la2), journal: jf(ja) });
+      const c = await cancel(q5b, pb.id), yb = await payout(pb.id), lb2 = await ledger(pb.id);
+      check(S, 'QA5c cancelling from "reauth" gives the amount back once',
+        c.status === 200 && yb.status === 'canceled' && lb2.length === 2 && sum(lb2) === 0 && balanced(await journal(pb.id)),
+        { answer: c.status, status: yb.status, ledger: lf(lb2) });
+      if (yb.status === 'canceled') spare.push(q5b);
+      const r2 = await frun(), za = await payout(pa.id);
+      check(S, 'QA5d the next run funds the re-authorised withdrawal once', !!za.funded_at && (await fundedRows(pa.id)).length === 1 && (await wiseTransfersFor({ ctid: za.customer_transaction_id })).length === 1, { run: r2, ...short(za) });
+      if (za.funded_at) funded.push({ cr: q5a, id: pa.id });
+    }, q5a, q5b);
+
+    await cse(S, 'QA6', async () => {
+      const at = async (cr) => { const r = await request(cr), id = r.json?.quote?.id, p = id ? await payout(id) : null; if (id) await cancel(cr, id); return { status: r.status, code: r.json?.code, fee: p?.wise_fee_pence ?? null }; };
+      const u5 = await at(u1), e5 = await at(e1);
+      settingsChanged.add('payout_fee_cap_percent');
+      await setting({ payout_fee_cap_percent: 0 });
+      let u0, e0, uRows0, uRows1;
+      try {
+        uRows0 = await rowsOf(u1.id);
+        u0 = await at(u1); e0 = await at(e1);
+        uRows1 = await rowsOf(u1.id);
+      } finally { await restoreSetting('payout_fee_cap_percent'); settingsChanged.delete('payout_fee_cap_percent'); }
+      check(S, 'QA6 fee cap at 5%: the USD and EUR quotes are accepted', u5.status === 200 && e5.status === 200, { usd: u5, eur: e5 });
+      check(S, 'QA6b fee cap at 0% (the cap becomes 100p): USD, whose fee is above 100p, is refused (payout_route_cost) with no payout row; EUR, below 100p, is still accepted',
+        u0.status === 409 && u0.code === 'payout_route_cost' && uRows1 === uRows0 && e0.status === 200 && e5.fee <= 100 && u5.fee > 100,
+        { usd: u0, eur: e0, usd_fee_at_5: u5.fee, eur_fee_at_5: e5.fee, usd_rows: [uRows0, uRows1] });
+    }, u1, e1);
+
+    await cse(S, 'QA7', async () => {
+      const most = async (cr) => (await state({ creator: cr.id })).withdrawable?.available;
+      for (const cr of [e1, j1]) {
+        const top = await most(cr), res = [];
+        for (const amount of [MIN, MIN + 1, 11111, top]) {
+          const r = await request(cr, amount), id = r.json?.quote?.id, p = id ? await payout(id) : null, l = id ? await ledger(id) : [];
+          if (id) await cancel(cr, id);
+          const conv = p ? p.source_debit_pence - p.wise_fee_pence : null;
+          res.push({ amount, status: r.status, code: r.json?.code, net: p?.net_pence, debit: p?.source_debit_pence, fee: p?.wise_fee_pence, converted: conv, receive: r.json?.quote?.receive_currency, ok: r.status === 200 && conv >= p.net_pence && conv <= p.net_pence + 2 && p.target_currency === cr.cur && r.json.quote.receive_currency === cr.cur && l.length === 0 });
+        }
+        check(S, `QA7 ${cr.cur}: Wise's fee on top at ${MIN}p, ${MIN + 1}p, 11111p and the most withdrawable (${top}p): the converted amount is the net amount to 2p, in ${cr.cur}, nothing booked`, res.every((x) => x.ok), res.map(({ ok, ...x }) => x));
+      }
+    }, e1, j1);
+
+    await cse(S, 'QA8', async () => {
+      const n0 = await rowsOf(e1.id);
+      const r = (await t('POST', 'payout', { user: e1.id, action: 'request', amount_pence: MIN, wise: { quote: 'no_balance' } })).json;
+      check(S, 'QA8 Wise offers no usable balance option when the creator asks: 409 payout_route_unavailable, no payout row', r.ok === false && r.status === 409 && r.code === 'payout_route_unavailable' && (await rowsOf(e1.id)) === n0, { answer: [r.status, r.code], faults: r.faults });
+    }, e1);
+
+    await cse(S, 'QA9', async () => {
+      const n0 = await rowsOf(e1.id);
+      const r = (await t('POST', 'payout', { user: e1.id, action: 'request', amount_pence: MIN, wise: { quote: 'unknown' } })).json;
+      check(S, 'QA9 Wise does not answer the quote when the creator asks: an error, no payout row', r.ok === false && r.status >= 500 && (await rowsOf(e1.id)) === n0, { answer: [r.status, r.code], faults: r.faults });
+      const q = (await request(e1)).json.quote; await expire(q.id);
+      const before = await payout(q.id);
+      const a = (await t('POST', 'payout', { user: e1.id, action: 'authorize', id: q.id, wise: { quote: 'unknown' } })).json, p = await payout(q.id);
+      check(S, 'QA9b Wise does not answer the new quote when an expired one is authorised: an error, the status and quote unchanged, nothing reserved',
+        a.ok === false && p.status === before.status && p.quote_id === before.quote_id && (await ledger(q.id)).length === 0, { answer: [a.status, a.code], status: [before.status, p.status], ledger: lf(await ledger(q.id)) });
+      await cancel(e1, q.id);
+    }, e1);
+
+    await cse(S, 'QA10', async () => {
+      await drain();
+      const pa = await authorised(q10a), pb = await authorised(q10b);
+      await expire(pa.id); await expire(pb.id);
+      const r1 = await frun({ quote: 'no_balance@always' });
+      const a1 = await payout(pa.id), b1 = await payout(pb.id);
+      const r2 = await frun({ quote: 'no_balance@always' });
+      const a2 = await payout(pa.id), b2 = await payout(pb.id);
+      check(S, 'QA10 no usable balance option at the run (SQL expiry): held route_unavailable with a deadline, the admin alerted once (alerted_reason set, unchanged by a second run)',
+        [a1, b1].every((x) => x.status === 'held' && x.hold_reason === 'route_unavailable' && x.action_due_at > Date.now() && x.alerted_reason === 'route_unavailable') && a2.action_due_at === a1.action_due_at && a2.alerted_reason === 'route_unavailable' && a2.status === 'held' && !a2.wise_transfer_id,
+        { runs: [r1, r2], first: short(a1), second: short(a2) });
+      note(S, 'QA10: "alerted once" is read from alerted_reason, the guard the code uses (alertOnce); the mails themselves are not recorded anywhere the suite can read');
+      await sql('UPDATE payouts SET action_due_at = ? WHERE id = ?', [Date.now() - 1000, pa.id], true);
+      const r3 = await frun({ quote: 'no_balance@always' }), a3 = await payout(pa.id), l3 = await ledger(pa.id);
+      await frun({ quote: 'no_balance@always' });
+      const l4 = await ledger(pa.id);
+      check(S, 'QA10b the deadline passes (SQL: action_due_at into the past): cancelled "this payout route could not be used in time", the amount back once',
+        a3.status === 'canceled' && /could not be used in time/.test(a3.note || '') && l4.length === 2 && sum(l4) === 0 && balanced(await journal(pa.id)) && !a3.wise_transfer_id,
+        { run: r3, status: a3.status, note: a3.note, ledger: lf(l4) });
+      if (a3.status === 'canceled') spare.push(q10a);
+      const r4 = await frun(), b4 = await payout(pb.id);
+      check(S, 'QA10c a normal run after the hold funds the other one', !!b4.funded_at && b4.status === 'funding' && (await fundedRows(pb.id)).length === 1, { run: r4, ...short(b4) });
+      if (b4.funded_at) funded.push({ cr: q10b, id: pb.id });
+    }, q10a, q10b);
+    for (const c of [e1, u1, j1]) if (!(await openOf(c.id)).length) spare.push(c);
+  }
+
+  // ==== B. Creating and funding the transfer ============================================================================
+  if (on('FB')) {
+    let S = 'Funding';
+    await sweep();
+    const C = await creators(15);
+    const [c1, c2, c3, c4, c5, c6, c7, c8, c9, c11, c12, c13a, c13b, c14] = C;
+    const fb = {};
+
+    await cse(S, 'FB1', async () => {
+      await drain(); const p0 = await authorised(c1);
+      const r1 = await frun({ createTransfer: 'unknown_before' }), p1 = await payout(p0.id), w1 = await wiseTransfersFor({ ctid: p0.customer_transaction_id });
+      check(S, 'FB1 the create call got no answer and made nothing: "unknown" (create_unknown), Wise has no transfer with its customerTransactionId',
+        r1.unknown >= 1 && p1.status === 'unknown' && p1.hold_reason === 'create_unknown' && !p1.wise_transfer_id && w1.length === 0, { run: r1, faults: r1._faults, ...short(p1), at_wise: w1 });
+      const r2 = await frun(), p2 = await payout(p0.id), w2 = await wiseTransfersFor({ ctid: p0.customer_transaction_id });
+      check(S, 'FB1b the next run creates the transfer and funds it once', !!p2.funded_at && w2.length === 1 && String(w2[0].id) === String(p2.wise_transfer_id) && (await fundedRows(p0.id)).length === 1, { run: r2, ...short(p2), at_wise: w2 });
+      if (p2.funded_at) funded.push({ cr: c1, id: p0.id });
+    }, c1);
+
+    await cse(S, 'FB2', async () => {
+      await drain(); const p0 = await authorised(c2); const b0 = await gbpAtWise();
+      const r1 = await frun({ createTransfer: 'unknown_after' }), p1 = await payout(p0.id), w1 = await wiseTransfersFor({ ctid: p0.customer_transaction_id });
+      check(S, 'FB2 the create call made the transfer but its answer was lost: "unknown", and Wise has exactly one transfer with its customerTransactionId',
+        p1.status === 'unknown' && !p1.wise_transfer_id && w1.length === 1, { run: r1, faults: r1._faults, ...short(p1), at_wise: w1 });
+      const r2 = await frun(), p2 = await payout(p0.id), b1 = await gbpAtWise();
+      const wq = await wiseTransfersFor({ ctid: p0.customer_transaction_id, quote: p2.quote_id });
+      check(S, 'FB2b the next run finds it and funds it: still one transfer for the quote, funded once in the books, the Wise balance fell once',
+        !!p2.funded_at && String(p2.wise_transfer_id) === String(w1[0]?.id) && wq.length === 1 && (await fundedRows(p0.id)).length === 1 && b0 - b1 === p2.source_debit_pence,
+        { run: r2, ...short(p2), transfers_for_quote_or_id: wq, balance_fell: b0 - b1, debit: p2.source_debit_pence });
+      if (p2.funded_at) funded.push({ cr: c2, id: p0.id });
+    }, c2);
+
+    await cse(S, 'FB3', async () => {
+      await drain(); const p0 = await authorised(c3);
+      const plan = { createTransfer: 'refuse:validation.failure.bankDetails.missing@always' }, rs = [], ps = [];
+      for (let i = 0; i < 3; i++) { rs.push(await frun(plan)); ps.push(await payout(p0.id)); }
+      const last = ps[2], creates = rs.map((r) => r._faults.filter((f) => f.startsWith('createTransfer')).length);
+      const ev = { runs: rs.map(({ _faults, ...r }) => r), create_calls_per_run: creates, attempts: ps.map((p) => p.attempts), last: short(last) };
+      const fixed = last.status === 'held' && last.hold_reason === 'recipient_invalid' && !!last.action_due_at && creates[1] === 0 && creates[2] === 0;
+      if (fixed) check(S, 'FB3 Wise refuses to create the transfer (bank not recognised): held recipient_invalid with a deadline, and the create call is not repeated every run', true, ev);
+      else if (last.status === 'held' && last.hold_reason === 'transfer_refused') finding(S, `FB3 (F12, still open) Wise refused to create the transfer (validation.failure.bankDetails.missing, at the edge of the client, three runs): the payout is held "transfer_refused" with ${last.action_due_at ? 'a deadline' : 'no deadline'} and ${last.alerted_reason ? 'an alert' : 'no alert'}, the create call is repeated every run and attempts grows (${ps.map((p) => p.attempts).join(' > ')}); expected recipient_invalid with a deadline and no create call every run. ${JSON.stringify(ev)}`);
+      else check(S, 'FB3 Wise refuses to create the transfer: the payout is held', false, ev);
+      const c = await cancel(c3, p0.id);
+      if (c.status === 200) spare.push(c3);
+    }, c3);
+
+    await cse(S, 'FB4', async () => {
+      await drain(); const p0 = await authorised(c4);
+      const r1 = await frun({ fund: 'unknown_before' }), p1 = await payout(p0.id), w1 = p1.wise_transfer_id ? await wiseTransfer(p1.wise_transfer_id) : null;
+      check(S, 'FB4 the funding call got no answer and did nothing: "unknown" (fund_unknown), the transfer still waits for its money at Wise',
+        p1.status === 'unknown' && p1.hold_reason === 'fund_unknown' && !p1.funded_at && w1?.status === 'incoming_payment_waiting', { run: r1, faults: r1._faults, ...short(p1), wise: w1?.status });
+      const r2 = await frun(), p2 = await payout(p0.id), w2 = await wiseTransfer(p2.wise_transfer_id);
+      check(S, 'FB4b the next run funds it once', !!p2.funded_at && p2.status === 'funding' && w2?.status !== 'incoming_payment_waiting' && (await fundedRows(p0.id)).length === 1, { run: r2, ...short(p2), wise: w2?.status });
+      if (p2.funded_at) { fb.fb4 = p0.id; funded.push({ cr: c4, id: p0.id }); }
+    }, c4);
+
+    await cse(S, 'FB5', async () => {
+      await drain(); const p0 = await authorised(c5); const b0 = await gbpAtWise();
+      const r1 = await frun({ fund: 'unknown_after' }), p1 = await payout(p0.id), w1 = p1.wise_transfer_id ? await wiseTransfer(p1.wise_transfer_id) : null;
+      check(S, 'FB5 the funding went through but its answer was lost: "unknown", and at Wise the transfer is past incoming_payment_waiting',
+        p1.status === 'unknown' && !p1.funded_at && !!w1 && w1.status !== 'incoming_payment_waiting', { run: r1, faults: r1._faults, ...short(p1), wise: w1?.status });
+      const r2 = await frun(), p2 = await payout(p0.id), b1 = await gbpAtWise();
+      check(S, 'FB5b the next run books the funding once and does not fund again: the Wise balance fell once',
+        !!p2.funded_at && (await fundedRows(p0.id)).length === 1 && b0 - b1 === p2.source_debit_pence, { run: r2, ...short(p2), balance_fell: b0 - b1, debit: p2.source_debit_pence });
+      if (p2.funded_at) { fb.fb5 = p0.id; funded.push({ cr: c5, id: p0.id }); }
+    }, c5);
+
+    await cse(S, 'FB6', async () => {
+      await drain(); const p0 = await authorised(c6);
+      const r1 = await frun({ fund: 'created' }), p1 = await payout(p0.id);
+      check(S, 'FB6 Wise answers the funding call CREATED: stays "funding" with the fund_created mark, not booked as funded',
+        r1.fund_created >= 1 && p1.status === 'funding' && /^fund_created:\d+$/.test(p1.hold_reason || '') && !p1.funded_at, { run: r1, faults: r1._faults, ...short(p1) });
+      const b0 = await gbpAtWise(), r2 = await frun(), p2 = await payout(p0.id), b1 = await gbpAtWise(), w2 = await wiseTransfer(p2.wise_transfer_id);
+      check(S, 'FB6b the next run makes no funding call while the payment settles (fund_pending; the balance unchanged, the transfer still waiting)',
+        ((r2.fund_pending || 0) + (r2.event_fund_pending || 0)) >= 1 && !p2.funded_at && b0 === b1 && w2.status === 'incoming_payment_waiting', { run: r2, ...short(p2), balance_change: b1 - b0, wise: w2.status });
+      const mark = Number(/^fund_created:(\d+)$/.exec(p1.hold_reason || '')?.[1] || Date.now());
+      await sql('UPDATE payouts SET hold_reason = ? WHERE id = ?', ['fund_created:' + (mark - 25 * 3600000), p0.id], true);
+      const r3 = await frun(), p3 = await payout(p0.id);
+      const r4 = await frun(), p4 = await payout(p0.id);
+      check(S, 'FB6c a day later (SQL: the fund_created mark aged 25 h) the admin is alerted once (fund_created_stale) and the call is repeated: funded once',
+        p3.alerted_reason === 'fund_created_stale' && !!p3.funded_at && (await fundedRows(p0.id)).length === 1 && p4.alerted_reason === 'fund_created_stale', { runs: [r3, r4], ...short(p4) });
+      if (p3.funded_at) funded.push({ cr: c6, id: p0.id });
+    }, c6);
+
+    await cse(S, 'FB7', async () => {
+      await drain(); const p0 = await authorised(c7);
+      const r1 = await frun({ fund: 'rejected:balance.insufficient_funds' }), p1 = await payout(p0.id);
+      check(S, 'FB7 the funding is refused for lack of funds: insufficient_cash, stays "funding" with no deadline',
+        r1.insufficient_cash >= 1 && p1.status === 'funding' && !p1.action_due_at && !p1.funded_at, { run: r1, faults: r1._faults, ...short(p1) });
+      const r2 = await frun(), p2 = await payout(p0.id);
+      check(S, 'FB7b the next run funds it', !!p2.funded_at && (await fundedRows(p0.id)).length === 1, { run: r2, ...short(p2) });
+      if (p2.funded_at) { fb.fb7 = p0.id; funded.push({ cr: c7, id: p0.id }); }
+    }, c7);
+
+    await cse(S, 'FB8', async () => {
+      await drain(); const p8 = await authorised(c8), p14 = await authorised(c14);
+      const r1 = await frun({ fund: 'rejected:sca.required@always' }), a1 = await payout(p8.id), b1 = await payout(p14.id);
+      check(S, 'FB8 the funding is refused for another reason (sca.required): stays "funding" with the code as its hold reason and a deadline (fund_rejected)',
+        r1.fund_rejected >= 1 && [a1, b1].every((x) => x.status === 'funding' && x.hold_reason === 'sca.required' && x.action_due_at > Date.now() && !x.funded_at), { run: r1, a: short(a1), b: short(b1) });
+      // FB14: the other one is cancelled at Wise while it waits unfunded
+      const can = await wise('PUT', `/v1/transfers/${b1.wise_transfer_id}/cancel`, {});
+      await sql('UPDATE payouts SET action_due_at = ? WHERE id = ?', [Date.now() - 1000, p8.id], true);
+      const cash0 = await gbpAtWise();
+      const r2 = await frun(), a2 = await payout(p8.id), b2 = await payout(p14.id), cash1 = await gbpAtWise();
+      const wa = await wiseTransfer(a2.wise_transfer_id), la = await ledger(p8.id), lb = await ledger(p14.id);
+      check(S, 'FB8b after the deadline (SQL: action_due_at into the past) the transfer is cancelled at Wise, the payout cancelled, the amount back once, nothing debited at Wise',
+        a2.status === 'canceled' && wa.status === 'cancelled' && la.length === 2 && sum(la) === 0 && balanced(await journal(p8.id)) && cash1 === cash0 && !a2.funded_at,
+        { run: r2, ...short(a2), note: a2.note, wise: wa.status, ledger: lf(la), balance_change: cash1 - cash0 });
+      note(S, `FB8: admin alert for a funding refused with sca.required: ${a2.alerted_reason || a1.alerted_reason ? 'alerted_reason ' + (a2.alerted_reason || a1.alerted_reason) : 'none (alerted_reason empty from the refusal to the cancellation): an operator is not told that Horylo\'s Wise profile needs a security step; belongs with F3'}`);
+      check(S, 'FB14 an unfunded transfer cancelled at Wise (PUT /v1/transfers/{id}/cancel after FB8\'s first step): "failed", "Transfer cancelled", the amount back once',
+        can.status === 200 && b2.status === 'failed' && b2.note === 'Transfer cancelled' && lb.length === 2 && sum(lb) === 0 && balanced(await journal(p14.id)),
+        { cancel: can.status, wise: can.json?.status, ...short(b2), note: b2.note, ledger: lf(lb) });
+      if (a2.hold_reason || b2.hold_reason) note(S, `FB8/FB14: the closed payouts keep their funding hold reason (${a2.status}: "${a2.hold_reason}", ${b2.status}: "${b2.hold_reason}"${b2.action_due_at ? ', and the failed one its deadline' : ''}), as F7 describes for a cancelled transfer`);
+      if (a2.status === 'canceled') spare.push(c8);
+      if (b2.status === 'failed') spare.push(c14);
+    }, c8, c14);
+
+    await cse(S, 'FB9', async () => {
+      await drain(); const p0 = await authorised(c9);
+      const plan = { fund: 'throw:forbidden@always' }, rs = [], ps = [];
+      for (let i = 0; i < 3; i++) { rs.push(await frun(plan)); ps.push(await payout(p0.id)); }
+      const calls = rs.map((r) => r._faults.filter((f) => f.startsWith('fund')).length), last = ps[2];
+      const ev = { runs: rs.map(({ _faults, ...r }) => r), fund_calls_per_run: calls, last: short(last) };
+      const fixed = !!last.alerted_reason && calls[1] === 0 && calls[2] === 0;
+      if (fixed) check(S, 'FB9 the funding is refused with an HTTP error (403 forbidden) three runs: the admin is alerted once and the call is not repeated every run', true, ev);
+      else if (ps.every((p) => p.status === 'funding' && p.hold_reason === 'forbidden' && !p.funded_at) && calls.every((n) => n >= 1)) finding(S, `FB9 (F3, still open) a funding call Wise refuses with an HTTP error (403 forbidden, at the edge of the client) is repeated on every run (funding calls per run: ${calls.join(', ')}), result fund_refused each time, ${last.alerted_reason ? 'alerted' : 'no alert'} and ${last.action_due_at ? 'a deadline' : 'no deadline'}; expected an admin alert once and no call every run. ${JSON.stringify(ev)}`);
+      else check(S, 'FB9 the funding refused with an HTTP error: the payout stays reserved in "funding"', false, ev);
+      const r4 = await frun(), p4 = await payout(p0.id);
+      check(S, 'FB9b once Wise accepts the call again, the next run funds it once', !!p4.funded_at && (await fundedRows(p0.id)).length === 1, { run: r4, ...short(p4) });
+      if (p4.funded_at) funded.push({ cr: c9, id: p0.id });
+    }, c9);
+
+    await cse(S, 'FB10', async () => {
+      const id = fb.fb4 || funded[0]?.id;
+      if (!id) throw new Error('no funded payout to look up');
+      const cols = 'status, wise_status, funded_at, sent_at, hold_reason, action_due_at, updated_at';
+      const before = (await sql(`SELECT ${cols} FROM payouts WHERE id = ?`, [id]))[0];
+      const r1 = await frun({ getTransfer: 'unknown@always' }), after = (await sql(`SELECT ${cols} FROM payouts WHERE id = ?`, [id]))[0];
+      check(S, 'FB10 Wise does not answer when a funded transfer is looked up: result "unknown", nothing about the payout changes', r1.unknown >= 1 && JSON.stringify(before) === JSON.stringify(after), { run: r1, before, after });
+      const r2 = await frun(), p2 = await payout(id);
+      check(S, 'FB10b the next run carries on from Wise\'s record', p2.updated_at > after.updated_at && !!p2.wise_status && p2.status === 'funding', { run: r2, ...short(p2) });
+    });
+
+    await cse(S, 'FB11', async () => {
+      await drain(); const p0 = await authorised(c11);
+      const r1 = await frun({ transferRequirements: 'unknown' }), p1 = await payout(p0.id);
+      check(S, 'FB11 the transfer requirements are not answered: requirements_unknown, stays "authorized", nothing at Wise',
+        r1.requirements_unknown >= 1 && p1.status === 'authorized' && !p1.wise_transfer_id && (await wiseTransfersFor({ ctid: p0.customer_transaction_id })).length === 0, { run: r1, ...short(p1) });
+      const r2 = await frun(), p2 = await payout(p0.id);
+      check(S, 'FB11b the next run funds it', !!p2.funded_at && (await fundedRows(p0.id)).length === 1, { run: r2, ...short(p2) });
+      if (p2.funded_at) funded.push({ cr: c11, id: p0.id });
+    }, c11);
+
+    await cse(S, 'FB12', async () => {
+      await drain(); const p0 = await authorised(c12);
+      const r1 = await frun({ transferRequirements: 'purpose' }), p1 = await payout(p0.id);
+      check(S, 'FB12 the transfer requirements ask for something the platform cannot state (a source of funds: gift or loan): held transfer_details_required, a deadline, the admin alerted once, nothing at Wise',
+        p1.status === 'held' && p1.hold_reason === 'transfer_details_required' && p1.action_due_at > Date.now() && p1.alerted_reason === 'transfer_details_required' && !p1.wise_transfer_id && (await wiseTransfersFor({ ctid: p0.customer_transaction_id })).length === 0,
+        { run: r1, faults: r1._faults, ...short(p1) });
+      const r2 = await frun(), p2 = await payout(p0.id);
+      check(S, 'FB12b the next normal run funds it (the deadline and the hold are cleared)', !!p2.funded_at && !p2.action_due_at && !p2.hold_reason && (await fundedRows(p0.id)).length === 1, { run: r2, ...short(p2) });
+      if (p2.funded_at) funded.push({ cr: c12, id: p0.id });
+    }, c12);
+
+    await cse(S, 'FB13', async () => {
+      await drain(); const pa = await authorised(c13a), pb = await authorised(c13b);
+      await expire(pa.id); await expire(pb.id);
+      const r1 = await frun({ quote: 'rate_limited' }), a1 = await payout(pa.id), b1 = await payout(pb.id);
+      check(S, 'FB13 Wise says slow down (429) on the quote refresh (SQL expiry on two authorised payouts): the run reports rate_limited and stops; neither is funded or sent to Wise',
+        r1.rate_limited === 1 && [a1, b1].every((x) => x.status === 'authorized' && !x.wise_transfer_id && !x.funded_at), { run: r1, faults: r1._faults, a: short(a1), b: short(b1) });
+      const r2 = await frun(), a2 = await payout(pa.id), b2 = await payout(pb.id);
+      const wa = await wiseTransfersFor({ ctid: a2.customer_transaction_id }), wb = await wiseTransfersFor({ ctid: b2.customer_transaction_id });
+      check(S, 'FB13b the next normal run funds both, once each', [a2, b2].every((x) => !!x.funded_at) && wa.length === 1 && wb.length === 1 && (await fundedRows(pa.id)).length === 1 && (await fundedRows(pb.id)).length === 1, { run: r2, a: short(a2), b: short(b2) });
+      for (const [c, x] of [[c13a, a2], [c13b, b2]]) if (x.funded_at) funded.push({ cr: c, id: x.id });
+    }, c13a, c13b);
+    // the 15th creator is a spare for group D
+    spare.push(C[14]);
+  }
+
+  // ==== C. Webhooks out of order and under the lease ====================================================================
+  if (on('EC')) {
+    let S = 'Webhooks';
+    /** a funded GBP payout from the cases above, or a new one */
+    const take = async () => {
+      const x = funded.shift();
+      if (x) return x;
+      const [cr] = await spareCreators(1); await drain(); const p = await authorised(cr); await frun();
+      if (!(await payout(p.id)).funded_at) throw new Error('could not fund a payout for the webhook cases');
+      return { cr, id: p.id };
+    };
+    let sent = null, ret = null;
+
+    await cse(S, 'EC1', async () => {
+      const x = await take(), p0 = await payout(x.id), T = p0.wise_transfer_id;
+      const sims = [await sim(T, 'processing'), await sim(T, 'funds_converted'), await sim(T, 'outgoing_payment_sent')];
+      const r0 = await frun(), p1 = await payout(x.id);
+      if (p1.status !== 'sent') throw new Error('the transfer did not reach "sent": ' + JSON.stringify({ sims, run: r0, ...short(p1) }));
+      sent = { ...x, T };
+      const d1 = await deliver(stateChange(T, 'processing', 'outgoing_payment_sent')), d2 = await deliver(stateChange(T, 'incoming_payment_waiting', 'processing'));
+      const r1 = await frun(), p2 = await payout(x.id), ev = (await evRows(T)).filter((e) => e.id === d1.delivery || e.id === d2.delivery);
+      check(S, 'EC1 old states ("processing", "incoming_payment_waiting") delivered after "sent" are stored and processed; the payout stays "sent"',
+        d1.r.status === 200 && d2.r.status === 200 && ev.length === 2 && ev.every((e) => !!e.processed_at) && p2.status === 'sent' && p2.sent_at === p1.sent_at,
+        { sims, run: r1, events: ev.map((e) => ({ state: e.state, processed: !!e.processed_at })), status: p2.status });
+    });
+
+    await cse(S, 'EC2', async () => {
+      if (!sent) throw new Error('needs EC1\'s sent transfer');
+      // the lease is held by the suite (/t/lease writes job_locks as a run does): this is a run holding the queue
+      const d = await deliver(stateChange(sent.T, 'outgoing_payment_sent', 'funds_converted'));
+      const row0 = (await evRows(sent.T)).find((e) => e.id === d.delivery);
+      const locked = await job('payouts');
+      const row1 = (await evRows(sent.T)).find((e) => e.id === d.delivery);
+      const r = await frun(), row2 = (await evRows(sent.T)).find((e) => e.id === d.delivery);
+      const ev = Object.entries(r).filter(([k]) => k.startsWith('event_'));
+      check(S, 'EC2 an event that arrives while a run holds the lease (held by the suite through /t/lease, the job_locks row a run writes) is stored unprocessed; a run that finds the lease taken does nothing; the next run processes it',
+        d.r.status === 200 && !!row0 && !row0.processed_at && locked?.result?.locked === 1 && !row1.processed_at && !!row2?.processed_at && ev.length > 0,
+        { answer: d.r.json, stored_unprocessed: !!row0 && !row0.processed_at, locked_run: locked?.result, next_run: r });
+    });
+
+    // EC3 and EC4: a funded transfer bounced and refunded by Wise's simulation while the suite holds the lease, so Wise's
+    // state change and refund events both wait for the run
+    const bounce = async (T) => {
+      const sims = [];
+      for (const st of ['processing', 'funds_converted', 'outgoing_payment_sent', 'bounced_back', 'funds_refunded']) sims.push(await sim(T, st));
+      const both = await waitFor(async () => { const e = await evRows(T); const st = e.find((x) => x.state === 'funds_refunded' && x.event_type === 'transfers#state-change'), rf = e.find((x) => x.event_type === 'transfers#refund'); return st && rf ? { st, rf, all: e } : null; }, 90000, 3000);
+      return { sims, both };
+    };
+    await cse(S, 'EC3', async () => {
+      const x = await take(), p0 = await payout(x.id), T = p0.wise_transfer_id;
+      const { sims, both } = await bounce(T);
+      if (!both) { notTestable(S, `EC3 Wise's simulation did not deliver both the funds_refunded state change and the refund event within 90 s (simulation answers ${sims.join(', ')}; events ${(await evRows(T)).map((e) => e.state || e.event_type).join(', ')})`); return; }
+      const first = both.st.received_at <= both.rf.received_at ? 'state change first' : 'refund event first';
+      const unprocessed = both.all.filter((e) => !e.processed_at).length;
+      const r = await frun(), p1 = await payout(x.id), l = await ledger(x.id);
+      check(S, `EC3 the refund amount and the state change both queued (${first}): the payout is "returned" with Wise's refund figure, once`,
+        p1.status === 'returned' && p1.returned_pence === both.rf.refund_amount && l.filter((y) => y.kind === 'payout_returned').length === 1 && balanced(await journal(x.id)),
+        { sims, queued: unprocessed, order: both.all.map((e) => e.event_type === 'transfers#refund' ? `refund ${e.refund_amount} ${e.refund_currency}` : e.state).join(' > '), run: r, status: p1.status, returned: p1.returned_pence });
+      note(S, 'EC3: only the order Wise delivered could be seen in this run (' + first + '); the other order is covered when Wise sends them the other way (seen in 07 JPY)');
+      ret = { ...x, T };
+    });
+
+    await cse(S, 'EC4', async () => {
+      const x = await take(), p0 = await payout(x.id), T = p0.wise_transfer_id;
+      const { sims, both } = await bounce(T);
+      if (!both) { notTestable(S, `EC4 Wise's simulation did not deliver both events within 90 s (simulation answers ${sims.join(', ')})`); return; }
+      // the refund event is taken out before any run sees it (SQL: a crash state), as if it never arrived
+      await sql("DELETE FROM wise_events WHERE transfer_id = ? AND event_type = 'transfers#refund'", [String(T)], true);
+      const r1 = await frun(), p1 = await payout(x.id);
+      check(S, 'EC4 the refund amount never arrives (SQL: the transfers#refund row deleted): the first run waits for it (refund_pending, refund_wait mark), nothing returned yet',
+        ((r1.refund_pending || 0) + (r1.event_refund_pending || 0)) >= 1 && /^refund_wait:\d+$/.test(p1.hold_reason || '') && p1.status !== 'returned' && (await ledger(x.id)).length === 1, { run: r1, ...short(p1) });
+      const mark = Number(/^refund_wait:(\d+)$/.exec(p1.hold_reason || '')?.[1] || Date.now());
+      await sql('UPDATE payouts SET hold_reason = ? WHERE id = ?', ['refund_wait:' + (mark - 3700000), x.id], true);
+      const r2 = await frun(), p2 = await payout(x.id), l2 = await ledger(x.id);
+      check(S, 'EC4b after the hour (SQL: the refund_wait mark aged 1 h 2 min) the payout is "returned" with the whole net amount, once',
+        p2.status === 'returned' && p2.returned_pence === p2.net_pence && l2.filter((y) => y.kind === 'payout_returned').length === 1 && sum(l2) === 0 && balanced(await journal(x.id)), { run: r2, status: p2.status, returned: p2.returned_pence, ledger: lf(l2) });
+    });
+
+    await cse(S, 'EC5', async () => {
+      if (!ret) throw new Error('needs EC3\'s returned transfer');
+      const p0 = await payout(ret.id), l0 = await ledger(ret.id), j0 = await journal(ret.id);
+      const d1 = await deliver(stateChange(ret.T, 'funds_refunded', 'bounced_back')), d2 = await deliver(refundEvent(ret.T, p0.returned_pence / 100, 'GBP'));
+      const r = await frun(), p1 = await payout(ret.id), l1 = await ledger(ret.id), j1 = await journal(ret.id);
+      const ev = (await evRows(ret.T)).filter((e) => e.id === d1.delivery || e.id === d2.delivery);
+      check(S, 'EC5 a duplicate final event (funds_refunded and its refund, delivered again after "returned"): processed, nothing changes, one payout_returned ledger row',
+        ev.length === 2 && ev.every((e) => !!e.processed_at) && p1.status === 'returned' && p1.returned_pence === p0.returned_pence && l1.length === l0.length && l1.filter((y) => y.kind === 'payout_returned').length === 1 && j1.length === j0.length,
+        { run: r, status: p1.status, returned: p1.returned_pence, ledger: lf(l1), journal_rows: [j0.length, j1.length] });
+    });
+  }
+
+  // ==== D. Queue, concurrency and limits ================================================================================
+  if (on('QD')) {
+    let S = 'Queue';
+    await sweep();
+    await cse(S, 'QD1', async () => {
+      const cs = await creators(3);
+      await drain();
+      const ps = [];
+      for (const c of cs) { ps.push(await authorised(c)); await sleep(1100); }
+      const B = await gbpAtWise(), E = (await t('GET', 'exposure')).json?.exposure;
+      if (typeof E !== 'number') throw new Error('no dispute exposure from /t/exposure');
+      const floor = B - E - 15000;   // cash for one withdrawal of 10000p, not two
+      settingsChanged.add('payout_reserve_floor_cents');
+      try {
+        await setting({ payout_reserve_floor_cents: floor });
+        const r1 = await frun(), x1 = await Promise.all(ps.map((p) => payout(p.id)));
+        check(S, 'QD1 oldest first, and cash blocks the queue (floor set so one fits): the oldest is funded, the next waits (insufficient_cash), the third is not looked at',
+          !!x1[0].funded_at && x1[1].status === 'held' && x1[1].hold_reason === 'insufficient_cash' && !x1[1].wise_transfer_id && x1[2].status === 'authorized' && r1.insufficient_cash === 1 && r1.queued >= 1,
+          { run: r1, floor, balance: B, exposure: E, payouts: x1.map(short) });
+        // QD2: the blocked one has waited ten days (SQL: authorized_at moved back)
+        await sql('UPDATE payouts SET authorized_at = ? WHERE id = ?', [Date.now() - 10 * 86400000, ps[1].id], true);
+        const r2 = await frun(), w1 = (await payout(ps[1].id)).wait_alerted_at;
+        const r3 = await frun(), w2 = (await payout(ps[1].id)).wait_alerted_at;
+        check(S, 'QD2 the oldest waiting withdrawal (SQL: authorised ten days ago) alerts the owner once: wait_alerted_at set, unchanged by a second run', !!w1 && w1 === w2, { runs: [r2, r3], wait_alerted_at: [w1, w2] });
+      } finally { await restoreSetting('payout_reserve_floor_cents'); settingsChanged.delete('payout_reserve_floor_cents'); }
+      const r4 = await frun(), x2 = await Promise.all(ps.map((p) => payout(p.id)));
+      check(S, 'QD1b with the floor back, the next run funds the rest, in request order',
+        x2.every((x) => !!x.funded_at) && x2[1].funded_at <= x2[2].funded_at && x2.every((x, i) => i === 0 || x.requested_at > x2[i - 1].requested_at), { run: r4, funded_at: x2.map((x) => x.funded_at), requested_at: x2.map((x) => x.requested_at) });
+    });
+
+    await cse(S, 'QD3', async () => {
+      const cs = await spareCreators(5);
+      await drain();
+      const ps = [];
+      for (const c of cs) { ps.push(await authorised(c)); await sleep(1100); }
+      const rounds = [];
+      for (let i = 0; i < 3; i++) { const r = await frun(null, { max: 2 }); rounds.push({ run: r, funded: (await Promise.all(ps.map((p) => payout(p.id)))).map((x) => !!x.funded_at) }); }
+      const n = rounds.map((x) => x.funded.filter(Boolean).length);
+      check(S, 'QD3 run size: five authorised, max 2: two funded per run, oldest first (2, 4, 5 after three runs)',
+        n[0] === 2 && n[1] === 4 && n[2] === 5 && rounds[0].funded[0] && rounds[0].funded[1] && rounds[1].funded[2] && rounds[1].funded[3], rounds.map((x) => ({ run: x.run, funded: x.funded.map((f) => (f ? 1 : 0)).join('') })));
+    });
+
+    await cse(S, 'QD4', async () => {
+      const cs = spare.splice(0, 3);
+      if (cs.length < 3) cs.push(...await creators(3 - cs.length));
+      await drain();
+      const ps = [];
+      for (const c of cs) ps.push(await authorised(c));
+      let rs = [];
+      for (let attempt = 0; attempt < 3; attempt++) {
+        await drop();
+        rs = await Promise.all(Array.from({ length: 5 }, () => job('payouts')));
+        if (rs.some((r) => !r?.result?.locked)) break;
+        await sleep(5000);
+      }
+      await hold();
+      const ran = rs.filter((r) => !r?.result?.locked).length, locked = rs.length - ran;
+      const xs = await Promise.all(ps.map((p) => payout(p.id)));
+      const counts = await Promise.all(xs.map((x) => wiseTransfersFor({ ctid: x.customer_transaction_id }).then((w) => w.length)));
+      check(S, 'QD4 one run at a time: five runs at once, one works and the others answer "locked"; no payout has two transfers at Wise',
+        ran === 1 && locked === 4 && xs.every((x, i) => counts[i] <= 1 && (!x.funded_at || counts[i] === 1)),
+        { answers: rs.map((r) => r?.result), transfers_per_payout: counts, payouts: xs.map((x) => ({ cur: x.target_currency, ...short(x) })) });
+      if (ran > 1) note(S, `QD4: ${ran} of the five runs took the lease one after another (a run that finished released it before a later request arrived)`);
+    });
+
+    await cse(S, 'QD5', async () => {
+      // the cancel is sent around the moment the run reaches its queue of new withdrawals: before that it follows every
+      // transfer already at Wise, so a run's length (timed on a drain run) sets the delays
+      const t0 = Date.now(); await drain(); const T = Date.now() - t0;
+      const out = [];
+      for (const f of [0.5, 0.8, 0.9, 1.0, 1.15]) {
+        const delay = Math.round(T * f);
+        const [c] = await spareCreators(1);
+        await drain();
+        const p = await authorised(c);
+        const [r, cn] = await Promise.all([frun(), sleep(delay).then(() => cancel(c, p.id))]);
+        const x = await payout(p.id), l = await ledger(p.id), w = await wiseTransfersFor({ ctid: x.customer_transaction_id });
+        const canceled = cn.status === 200 && x.status === 'canceled' && !x.wise_transfer_id && w.length === 0 && l.length === 2 && sum(l) === 0;
+        const fundedOk = cn.status === 409 && cn.json?.code === 'payout_locked' && !!x.funded_at && w.length === 1 && l.length === 1;
+        out.push({ delay, cancel: `${cn.status}${cn.json?.code ? ':' + cn.json.code : ''}`, status: x.status, at_wise: w.length, ledger: lf(l).join(' '), outcome: canceled ? 'canceled' : fundedOk ? 'funded' : 'neither' });
+        if (canceled) spare.push(c);
+      }
+      check(S, 'QD5 cancel against the run, five times: each time exactly one of "cancelled, nothing at Wise, amount back" or "funded, the cancel refused (payout_locked)"', out.every((o) => o.outcome !== 'neither'), `run ${T} ms; ` + out.map((o) => `${o.delay}ms ${o.outcome} (cancel ${o.cancel}, ${o.status}, at Wise ${o.at_wise}, ${o.ledger})`).join('; '));
+    });
+
+    await cse(S, 'QD6', async () => {
+      const [c] = await creators(1);   // a new creator, so its own limit of 10 requests an hour is not what answers
+      const rs = await Promise.all(Array.from({ length: 8 }, () => request(c)));
+      const open = await openOf(c.id);
+      check(S, 'QD6 eight withdrawal requests at once: one open payout; the others 409 payout_open (or 429)',
+        open.length === 1 && rs.filter((r) => r.status === 200).length === 1 && rs.filter((r) => r.status !== 200).every((r) => (r.status === 409 && r.json?.code === 'payout_open') || r.status === 429),
+        { answers: rs.map((r) => `${r.status}${r.json?.code ? ':' + r.json.code : ''}`).join(','), open: open.length });
+      for (const o of open) await cancel(c, o.id);
+      spare.push(c);
+    });
+
+    await cse(S, 'QD7', async () => {
+      const c = await user('creator', { two_factor: true, games: { H: 8000 }, legal_name: legal() });
+      const pace = () => sleep(700);   // under Wise's quote limit the platform keeps for all creators together (120 a minute)
+      const reqs = [], binds = [], reads = [];
+      for (let i = 0; i < 11; i++) { reqs.push((await request(c)).status); await pace(); }
+      for (let i = 0; i < 11; i++) { binds.push((await c.put('/api/console/payout-recipient', { type: 'sort_code', details: { legalType: 'PRIVATE', sortCode: '000000', accountNumber: '1' } })).status); await pace(); }
+      for (let i = 0; i < 31; i++) { reads.push((await c.get('/api/console/payout-requirements')).status); await pace(); }
+      check(S, 'QD7 the platform\'s own limits per creator: the 11th withdrawal request, the 11th account link and the 31st requirements read within the hour answer 429',
+        reqs[10] === 429 && reqs.slice(0, 10).every((s) => s !== 429) && binds[10] === 429 && binds.slice(0, 10).every((s) => s !== 429) && reads[30] === 429 && reads.slice(0, 30).every((s) => s !== 429),
+        { requests: reqs.join(','), binds: binds.join(','), reads: reads.join(',') });
+    });
+
+    await cse(S, 'QD8', async () => {
+      const id = (await sql('SELECT wise_transfer_id FROM payouts WHERE wise_transfer_id IS NOT NULL ORDER BY updated_at DESC LIMIT 1'))[0]?.wise_transfer_id;
+      const rs = await Promise.all(Array.from({ length: 60 }, () => wise('GET', '/v1/transfers/' + id)));
+      const by = {}; for (const r of rs) by[r.status] = (by[r.status] || 0) + 1;
+      note(S, `QD8 Wise's own limit (information): 60 parallel GET /v1/transfers/${id} answered ${JSON.stringify(by)} (${by[429] || 0} were 429)`);
+    });
+  }
+  await sweep();
+} catch (e) {
+  check('Suite', 'the suite ran to the end', false, String(e?.stack || e).slice(0, 500));
+} finally {
+  for (const k of settingsChanged) await restoreSetting(k).catch(() => {});
+  await drop().catch(() => {});
+}
+
+// ---- settings as they were -------------------------------------------------------------------------------------------
+const S1 = await settings();
+check('Suite', 'the settings the cases change are as they were at the start', KEEP.every((k) => S1[k] === S0[k]), Object.fromEntries(KEEP.map((k) => [k, S1[k] === S0[k] ? 'same' : `${S0[k]} -> ${S1[k]}`])));
+if (lostLease) note('Suite', `the scheduled run took the lease ${lostLease} time(s) between a suite run and the suite taking it back`);
+const stuck = await sql('SELECT COUNT(*) AS n FROM wise_events WHERE processed_at IS NULL AND received_at < ?', [Date.now() - 120000]);
+note('Suite', `Wise events still waiting after two minutes: ${stuck[0].n}`);
+done();

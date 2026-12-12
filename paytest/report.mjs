@@ -11,6 +11,7 @@ const ABOUT = {
   '05-wise-webhooks': 'The webhook route: signature, duplicates, events that claim more than Wise\'s record, refund amounts, balance credits. Exact events are signed by a key pair made in the test Worker; Wise\'s own deliveries are checked against Wise\'s key in 04 (U3) and 06 (T6).',
   '06-payout-transfer': 'A funded transfer through every state Wise\'s simulation offers: processing, funds converted, sent, bounced back, refunded, cancelled; delivery confirmation; the books at each step.',
   '07-payout-currencies': 'For each enabled currency besides GBP: Wise\'s requirements, a recipient of the local type, the quote (Wise\'s fee on top of the creator\'s amount), funding from the GBP balance, and "sent" (or the return path where the sandbox bounces the currency).',
+  '08-wise-quotes-funding': 'Wise in depth: expired quotes and rate changes, the fee cap, Wise not answering or refusing at each step of creating and funding a transfer, webhooks out of order and while a run holds the lease, the queue (oldest first, cash, run size, one run at a time, cancel against the run) and the rate limits. Answers the sandbox cannot give are put at the edge of the real client (faultyWise); the suite holds the payouts lease between its own runs so the scheduled run never works on a staged payout.',
 };
 const esc = (s) => String(s).replace(/\|/g, '\\|').replace(/[\r\n]+/g, ' ');
 const env = existsSync(join(out, 'env.json')) ? JSON.parse(readFileSync(join(out, 'env.json'), 'utf8')) : null;

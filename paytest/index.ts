@@ -19,7 +19,8 @@ import { keyMode } from '../src/stripe-sandbox';
 import { wise, wiseMode, WiseNoBalanceOption, WiseRateLimited, WiseUnknown, type WiseApi } from '../src/wise';
 import { getSettings } from '../src/settings';
 import { runJob } from '../src/rankings';
-import { authorizePayout, balanceOf, bindRecipient, fillProcessingFees, requestPayout, runPayouts, seedFixtureCreator, withdrawable } from '../src/payouts';
+import { authorizePayout, balanceOf, bindRecipient, disputeExposure, fillProcessingFees, PAYOUT_LEASE, requestPayout, runPayouts, seedFixtureCreator, withdrawable } from '../src/payouts';
+import { acquire, release } from '../src/locks';
 import { retryStripeEvents } from '../src/routes/api';
 import { reconcileCash } from '../src/cash';
 import { fillRefundFx, removalRefunds } from '../src/refunds';
@@ -417,8 +418,13 @@ async function harness(req: Request, env: Env, ctx: Ctx, url: URL): Promise<Resp
     // { job: 'payouts', wise: { fund: 'unknown_after' }, max: 5 }: the payout run with chosen Wise answers (faultyWise)
     const faults: string[] = [];
     const run = name === 'payouts' && (b.wise || b.max) ? async () => runPayouts(env, await getSettings(env), b.wise ? faultyWise(env, b.wise, faults) : wise(env), Number(b.max) || 20) : () => fn(env);
+    // { unhold: '<holder>' }: a payouts lease a test staged with /t/lease is let go just before the run takes it, so no
+    // scheduled run can work on the staged payouts in between; { rehold: { holder, ms } } takes it again right after the
+    // run, so the test can stage the next step before any scheduled run sees it.
+    if (name === 'payouts' && b.unhold) await env.DB.prepare('DELETE FROM job_locks WHERE name = ? AND holder = ?').bind(PAYOUT_LEASE, String(b.unhold)).run();
     await runJob(env, name, async () => { result = await run(); });
-    return J({ job: name, result, faults, run: await env.DB.prepare('SELECT * FROM job_runs WHERE job = ?').bind(name).first() });
+    const held = name === 'payouts' && b.rehold?.holder ? !!(await acquire(env, PAYOUT_LEASE, Math.min(600000, Number(b.rehold.ms) || 180000), String(b.rehold.holder))) : undefined;
+    return J({ job: name, result, faults, held, run: await env.DB.prepare('SELECT * FROM job_runs WHERE job = ?').bind(name).first() });
   }
   if (p === 'payout' && m === 'POST') {
     // A payout step with chosen Wise answers (faultyWise), through the platform's own functions. The routes' own guards
@@ -439,6 +445,16 @@ async function harness(req: Request, env: Env, ctx: Ctx, url: URL): Promise<Resp
       return J({ ok: false, status: a.status, code: a.code, error: a.message, hint: a.hint ?? null, fields: a.fields ?? null, faults }, 200);
     }
   }
+  if (p === 'lease' && m === 'POST') {
+    // Holds the payouts lease for a test (src/locks.ts, the same lease every payout run and Wise webhook takes), so a
+    // payout can be staged without the scheduled run touching it: { action: 'take' | 'drop', holder, ms }.
+    const b = await body(), holder = String(b.holder || 'paytest');
+    if (b.action === 'drop') { await release(env, { name: PAYOUT_LEASE, holder, ttlMs: 0 }); return J({ held: false }); }
+    const l = await acquire(env, PAYOUT_LEASE, Math.min(600000, Number(b.ms) || 180000), holder);
+    return J({ held: !!l, lock: await env.DB.prepare('SELECT holder, expires_at FROM job_locks WHERE name = ?').bind(PAYOUT_LEASE).first() });
+  }
+  // what the payout run adds to the reserve floor for open disputes and early fraud warnings (src/payouts.ts disputeExposure)
+  if (p === 'exposure') return J({ exposure: await disputeExposure(env, await getSettings(env)) });
   if (p === 'state') return J(await state(env, url.searchParams));
   if (p === 'mature' && m === 'POST') {
     // moves the creator's unheld earnings to "available now": the hold period itself is asserted by the tests on
