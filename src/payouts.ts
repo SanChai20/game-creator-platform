@@ -512,6 +512,10 @@ async function restore(env: Env, p: PayoutRow, status: 'canceled' | 'returned' |
   const t = now(), funded = !!p.funded_at;
   // what Wise gave back for a funded transfer (GBP pence); unknown means the whole net amount (and an admin is told)
   const back = funded ? Math.max(0, Math.min(p.net_pence, o.returned ?? p.net_pence)) : 0, short = funded ? p.net_pence - back : 0;
+  // Wise refunds a returned transfer with its own fee (F11): the part above net is back in Wise cash and takes back the
+  // fee booked as an expense at funding (never more than that fee). The creator still gets at most their net.
+  const feeBooked = funded ? Math.max(0, (p.source_debit_pence || p.net_pence) - p.net_pence) : 0;
+  const feeBack = funded && o.returned != null ? Math.max(0, Math.min(feeBooked, o.returned - p.net_pence)) : 0;
   // A cancellation on our side (the creator, an expired step, a refund before funding) only closes a withdrawal that has
   // nothing at Wise: still in a cancellable status, no transfer and never funded, checked in the closing statement itself.
   // A return or failure is only ever recorded from Wise's own record of the transfer.
@@ -523,7 +527,7 @@ async function restore(env: Env, p: PayoutRow, status: 'canceled' | 'returned' |
     env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) SELECT ?1, 'payout_returned', -amount_cents - ?5, ?2, ?3, ?4, ?4, currency, 'payout_returned:' || ?2 FROM creator_ledger WHERE event_key = 'payout:' || ?2 AND EXISTS (SELECT 1 FROM payouts WHERE id = ?2 AND closed_at = ?4)`)
       .bind(p.user_id, p.id, short > 0 ? `${note}: amount returned, less ${gbp(short)} the banks kept` : `${note}: amount returned`, t, short),
     ...(reserved ? journal(env, p.id, 'payout_returned', funded
-      ? [['wise_cash', back], ['withholding', p.withholding_pence], ['creator_payable', -(p.amount_pence - short)]]
+      ? [['wise_cash', back + feeBack], ...(feeBack ? [['provider_expense', -feeBack] as [string, number]] : []), ['withholding', p.withholding_pence], ['creator_payable', -(p.amount_pence - short)]]
       : [['payout_payable', p.net_pence], ['withholding', p.withholding_pence], ['creator_payable', -p.amount_pence]], { guard, at: t }) : []),
   ]);
   // The owner's decision (2026-12-12): a shortfall on a returned transfer (fees the banks kept on a bounce-back) is the

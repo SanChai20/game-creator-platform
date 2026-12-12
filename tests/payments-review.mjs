@@ -713,6 +713,29 @@ test('sandbox F12: a bank-details refusal asks the creator to correct the payout
   assert.ok(p.action_due_at > Date.now());
 });
 
+test('sandbox F11: a return refunded with Wise\'s fee books the fee back, and the creator gets their net', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  await P.runPayouts(env, S, wise);
+  const p0 = payout(env, id), t = p0.wise_transfer_id;
+  env.DB.sql.prepare('UPDATE payouts SET source_debit_pence = net_pence + 145 WHERE id = ?').run(id);
+  env.DB.sql.prepare("UPDATE finance_journal SET amount = amount + (CASE account WHEN 'provider_expense' THEN 145 WHEN 'wise_cash' THEN -145 ELSE 0 END) WHERE ref = ? AND kind = 'payout_funded'").run(id);
+  balanced(env);
+  const expense0 = env.DB.sql.prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM finance_journal WHERE ref = ? AND account = 'provider_expense'").get(id).n;
+  assert.ok(expense0 >= 145);
+  wise.simulate(t, 'outgoing_payment_sent');
+  await P.runPayouts(env, S, wise);
+  wise.simulate(t, 'cancelled');
+  await P.wiseEvent(env, S, 'd_c', t, 'cancelled', wise);
+  wise.simulate(t, 'funds_refunded');
+  assert.equal(await P.wiseEvent(env, S, 'd_r', t, 'funds_refunded', wise, { type: 'transfers#refund', refundAmount: (p0.net_pence + 145) / 100, refundCurrency: 'GBP' }), 'returned');
+  const j = Object.fromEntries(env.DB.sql.prepare("SELECT account, amount FROM finance_journal WHERE ref = ? AND kind = 'payout_returned'").all(id).map((r) => [r.account, r.amount]));
+  assert.equal(j.wise_cash, p0.net_pence + 145, 'everything Wise refunded is in Wise cash');
+  assert.equal(j.provider_expense, -145, 'the refunded fee is no longer an expense');
+  assert.equal(payout(env, id).returned_pence, p0.net_pence);
+  assert.equal((await P.balanceOf(env, 'u_maker')).available, p0.amount_pence, 'the creator gets back their own amount, not the fee');
+  balanced(env);
+});
+
 test('sandbox F5: a sale whose fee cannot be read goes to the settlement holds, and releasing it looks the fee up again', async () => {
   const env = await sale();
   Object.assign(env, { STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://stripe.test' });
