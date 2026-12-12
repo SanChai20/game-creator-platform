@@ -538,6 +538,17 @@ export async function updateCase(env: Env, creatorId: string, facts: Facts | nul
   return { level, shadowLevel };
 }
 
+/** Hidden reasons that also stop new sales of a game; the others (reports, an admin) only take it out of the store's lists. */
+export const STOP_SALE_REASONS = ['risk_sanctions', 'risk_offplatform', 'owner_suspended'] as const;
+
+/**
+ * Whether a game may not be sold now, also through a direct link (audit R04): its hiding stops the sale, or its creator
+ * has an L4 finding (sanctions, minors), for whom no payment in any form is made, so nothing of theirs is sold either.
+ */
+export function saleStopped(hiddenReason: string | null | undefined, findingLevel: number | null | undefined): boolean {
+  return (STOP_SALE_REASONS as readonly string[]).includes(hiddenReason || '') || (findingLevel ?? 0) >= 4;
+}
+
 /** The reason category a paused creator is told (design §9): never which check fired. */
 export function pauseReason(codes: string[]): 'unauthorised' | 'connected' | 'closed' | 'review' {
   if (codes.some((c) => c === 'closed_relink' || c === 'closed_relink_soft')) return 'closed';
