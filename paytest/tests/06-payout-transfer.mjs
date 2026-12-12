@@ -63,6 +63,7 @@ await sim(T1, 'outgoing_payment_sent');
 let x = await reach(id1, (p) => p.status === 'sent'); p1 = x.p;
 const b1 = await bal(c1.id);
 check(S, 'T5 Wise sends the money: the withdrawal is "sent" with the amount Wise sent; the creator\'s balance is down by it and nothing is reserved any more', p1.status === 'sent' && !!p1.sent_at && p1.target_sent === 10000 && b1.total === 13600 - 10000 && b1.reserved === 0, { by: x.by, status: p1.status, target_sent: p1.target_sent, balance: b1 });
+await run();   // an event that arrived while a run held the queue is worked on by the next run
 const ev1 = await events(T1);
 check(S, 'T6 every state change arrived as a webhook from Wise, signed by Wise, and each was processed', ['incoming_payment_waiting', 'processing', 'funds_converted', 'outgoing_payment_sent'].every((st) => ev1.some((e) => e.state === st)) && ev1.every((e) => e.processed_at), ev1.map((e) => `${e.state}${e.processed_at ? '' : ' (waiting)'}`));
 const other = await creator(0, 1).catch(() => null);
@@ -106,14 +107,14 @@ const id2 = await withdraw(c2); await run();
 let p2 = await payout(id2);
 const can = await wise('PUT', `/v1/transfers/${p2.wise_transfer_id}/cancel`, {});
 await sleep(6000);
-x = await reach(id2, (p) => p.status !== 'funding' || p.hold_reason === 'returning', 12000); p2 = x.p;
-const tr2 = (await wise('GET', '/v1/transfers/' + p2.wise_transfer_id)).json, l2 = await ledger(id2);
-if (can.status === 200 && tr2?.status === 'cancelled') {
-  check(S, 'X1 a funded transfer cancelled at Wise is not given back at once: it waits ("returning") until Wise confirms the refund', p2.status === 'funding' && p2.hold_reason === 'returning' && l2.length === 1, { by: x.by, status: p2.status, hold_reason: p2.hold_reason, wise: tr2.status, ledger: lf(l2) });
-  const rs = await sim(p2.wise_transfer_id, 'funds_refunded');
-  if (rs !== 200) notTestable(S, `the sandbox cannot move a cancelled transfer to funds_refunded (HTTP ${rs}), so the final return of a transfer cancelled at Wise cannot be shown here; withdrawal ${id2} stays "returning" in the test data`);
-  else { x = await reach(id2, (p) => p.status === 'returned', 30000); check(S, 'X2 once Wise refunds the cancelled transfer the amount is returned once', x.p.status === 'returned' && sum(await ledger(id2)) === 0 && balanced(await journal(id2)), { status: x.p.status, ledger: lf(await ledger(id2)) }); }
-} else notTestable(S, `the sandbox did not cancel the funded transfer (HTTP ${can.status}, state ${tr2?.status}): ${JSON.stringify(can.json || can.text).slice(0, 200)}`);
+x = await reach(id2, (p) => p.status === 'returned', 30000); p2 = x.p;
+const tr2 = (await wise('GET', '/v1/transfers/' + p2.wise_transfer_id)).json, l2 = await ledger(id2), ev2 = await events(p2.wise_transfer_id);
+// the sandbox refunds a cancelled, funded transfer at once (cancelled, then funds_refunded, with its refund event)
+check(S, 'X1 a funded transfer cancelled at Wise: nothing is given back for the cancellation itself; once Wise reports the refund the amount is returned once, books balanced', can.status === 200 && ev2.some((e) => e.state === 'cancelled') && tr2?.status === 'funds_refunded' && p2.status === 'returned' && p2.returned_pence === 10000 && l2.length === 2 && sum(l2) === 0 && balanced(await journal(id2)), { by: x.by, cancel: can.status, wise: tr2?.status, status: p2.status, returned_pence: p2.returned_pence, ledger: lf(l2), events: ev2.map((e) => e.state || e.event_type) });
+await run(); await run();
+check(S, 'X2 later runs change nothing more', (await ledger(id2)).length === 2 && (await payout(id2)).status === 'returned');
+const left = await sql('SELECT COUNT(*) AS n FROM wise_events WHERE processed_at IS NULL AND transfer_id IN (?, ?)', [String(T1), String(p2.wise_transfer_id)]);
+check(S, 'X3 no Wise event for these transfers is left unprocessed after the runs', left[0].n === 0, left[0]);
 
 notTestable('Transfer', 'Wise answering the funding call with "insufficient funds": the platform checks the Wise balance (less the reserve floor) before funding, so the sandbox cannot be brought to refuse; covered by the unit tests with the mock Wise');
 note(S, `creators ${c1.id}, ${c2.id}; transfers ${T1}, ${p2.wise_transfer_id}`);
