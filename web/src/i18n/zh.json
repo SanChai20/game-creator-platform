@@ -241,5 +241,7 @@
   "Calculate tax at checkout with Stripe Tax (turn on only after the tax registrations are added in the Stripe Dashboard); prices include tax": "结账时用 Stripe Tax 计算税款（在 Stripe 控制台添加税务登记后再开启）；价格含税",
   "Stripe tax code for games and gifts (default: Video Games - downloaded - non subscription - with permanent rights)": "游戏和礼物的 Stripe 税码（默认：Video Games - downloaded - non subscription - with permanent rights）",
   "Stripe tax code for build skills (default: General - Electronically Supplied Services)": "构建技能的 Stripe 税码（默认：General - Electronically Supplied Services）",
-  "Stripe tax code for creator licenses (default: Software as a service - business use)": "创作者许可的 Stripe 税码（默认：Software as a service - business use）"
+  "Stripe tax code for creator licenses (default: Software as a service - business use)": "创作者许可的 Stripe 税码（默认：Software as a service - business use）",
+  "We are checking what this payout route needs before we send it. You do not need to do anything; we will contact you if we need something from you.": "我们正在确认这种收款方式发出前需要的信息。你无需操作；如需你提供什么，我们会联系你。",
+  "This payout route is not available right now. It is tried again automatically.": "这种收款方式暂时不可用，系统会自动重试。"
 }

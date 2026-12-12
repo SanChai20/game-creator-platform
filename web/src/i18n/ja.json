@@ -6185,5 +6185,7 @@
   "The assistant can only read, and draft replies for you to send.": "アシスタントは読み取りと、あなたが送信する返信の下書きしかできません。",
   "This conversation is closed, so there is nothing to reply to.": "この会話は終了しているため、返信は不要です。",
   "Paid purchases are not available in your country or region.": "お住まいの国または地域では有料の購入をご利用いただけません。",
-  "Paid purchases are not available in the country of your billing address, so your payment was refunded in full.": "請求先住所の国または地域では有料の購入をご利用いただけないため、お支払いは全額返金されました。"
+  "Paid purchases are not available in the country of your billing address, so your payment was refunded in full.": "請求先住所の国または地域では有料の購入をご利用いただけないため、お支払いは全額返金されました。",
+  "We are checking what this payout route needs before we send it. You do not need to do anything; we will contact you if we need something from you.": "この受取方法で送金する前に必要な情報を確認しています。操作は不要です。必要なことがあればご連絡します。",
+  "This payout route is not available right now. It is tried again automatically.": "この受取方法は現在利用できません。自動で再試行します。"
 }

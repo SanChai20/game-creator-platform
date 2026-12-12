@@ -689,6 +689,15 @@ async function needsFirstReview(env: Env, s: Pick<Settings, 'payout_first_review
 
 /** Reasons that need the creator to act (or Horylo, for its own Wise profile): the attempt waits payout_action_days. */
 const ACTION_REASONS = new Set(['payout_review_pending', 'agreement_required', 'payout_profile_required', 'payout_ineligible', 'recipient_changed', 'recipient_invalid', 'security_action', 'tax_form_expired', 'identity_check']);
+/** Reasons the creator cannot act on that still end: the unfunded attempt is cancelled after payout_action_days and its
+ *  amount returned (a route that needs details the platform cannot give, or has no usable balance option). */
+const ENDING_REASONS = new Set(['transfer_details_required', 'route_unavailable']);
+
+/** Tells the admins about a payout once per reason: a payout held or waiting on every run is not reported every run. */
+async function alertOnce(env: Env, p: PayoutRow, reason: string, subject: string, lines: string[]): Promise<void> {
+  const r = await env.DB.prepare('UPDATE payouts SET alerted_reason = ? WHERE id = ? AND COALESCE(alerted_reason, \'\') != ?').bind(reason, p.id, reason).run();
+  if (r.meta.changes) await moneyAlertMail(env, subject, lines).catch(() => 0);
+}
 
 async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo: boolean): Promise<string> {
   // Something already happened (or may have happened) at Wise: look it up before anything else is decided. A payout in
@@ -741,14 +750,16 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
   catch (err) { if (err instanceof WiseUnknown) return 'requirements_unknown'; throw err; }
   if (need.missing.length || (need.referenceMax != null && need.referenceMax < TRANSFER_REFERENCE.length)) {
     console.warn('payout route needs transfer details', p.id, need.missing.join(','), need.referenceMax);
-    await moneyAlertMail(env, 'a withdrawal needs transfer details', [`Withdrawal ${p.id} (${p.target_currency}) waits: Wise asks for ${need.missing.join(', ') || 'a shorter reference'}, which the platform cannot fill on its own.`]).catch(() => 0);
+    await alertOnce(env, p, 'transfer_details_required', 'a withdrawal needs transfer details', [`Withdrawal ${p.id} (${p.target_currency}) waits: Wise asks for ${need.missing.join(', ') || 'a shorter reference'}, and none of the values it offers is on the platform's accepted list.`,
+      `If nothing changes it is cancelled after ${Math.max(1, s.payout_action_days)} days and the amount returns to the creator's available earnings.`]);
     return hold(env, p, 'transfer_details_required', s);
   }
   const details = need.details;
   // Claimed with a guarded status change (still the status we read, nothing at Wise yet): if it changed meanwhile (the
   // creator cancelled, another run took it) nothing is sent. The transfer is created with the customerTransactionId fixed
   // at authorisation, and its id is saved before it is funded (v7.5 §7 steps 3 and 4).
-  if (!(await setStatus(env, p.id, [p.status], { status: 'funding', hold_reason: null, action_due_at: null, attempts: p.attempts + 1 }, true))) return 'raced';
+  // the details declared to Wise (a transfer purpose, a source of funds) are kept on the payout for audit (N2)
+  if (!(await setStatus(env, p.id, [p.status], { status: 'funding', hold_reason: null, action_due_at: null, attempts: p.attempts + 1, transfer_details: Object.keys(details).length ? JSON.stringify(details) : null }, true))) return 'raced';
   let tr;
   try { tr = await api.createTransfer({ recipientId: p.recipient_id, quoteId, customerTransactionId: p.customer_transaction_id!, reference: TRANSFER_REFERENCE, details }); }
   catch (err) {
@@ -767,7 +778,7 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
 
 /** Pauses a withdrawal. A reason that needs someone to act starts the action period once and tells the creator. */
 async function hold(env: Env, p: PayoutRow, reason: string, s: Pick<Settings, 'payout_action_days'>): Promise<string> {
-  const due = ACTION_REASONS.has(reason) ? (p.action_due_at || now() + Math.max(1, s.payout_action_days) * 86400000) : (p.action_due_at ?? null);
+  const due = ACTION_REASONS.has(reason) || ENDING_REASONS.has(reason) ? (p.action_due_at || now() + Math.max(1, s.payout_action_days) * 86400000) : (p.action_due_at ?? null);
   // only a payout that has nothing at Wise is held; one being funded is never moved back
   if (p.status !== 'authorized' && p.status !== 'held') return 'raced';
   if (!(await setStatus(env, p.id, [p.status], { status: 'held', hold_reason: reason, action_due_at: due }, true))) return 'raced';
@@ -858,6 +869,9 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: Pick<Settings, 'p
     // the call is repeated, which Wise answers with payment.exists if that payment still stands (never a second debit).
     const created = /^fund_created:(\d+)$/.exec(String((p as PayoutRow & { hold_reason?: string | null }).hold_reason || ''));
     if (created && Number(created[1]) > now() - 86400000) return 'fund_pending';
+    if (created) await alertOnce(env, p, 'fund_created_stale', 'a withdrawal has not been funded a day after Wise accepted the payment', [
+      `Withdrawal ${p.id} (Wise transfer ${p.wise_transfer_id}): Wise answered the funding with CREATED on ${new Date(Number(created[1])).toISOString().slice(0, 16)} UTC and the transfer still waits for its payment.`,
+      'The funding call is repeated each run (Wise answers payment.exists while that payment stands, never a second debit). Check the transfer in Wise.']);
     // not funded: safe to fund now (Wise refuses a second funding of the same transfer)
     return fund(env, api, { ...p, status: p.status === 'unknown' ? 'unknown' : 'funding' }, s);
   }
@@ -867,6 +881,17 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: Pick<Settings, 'p
     // The money is back in the balance only now (W5). What came back is Wise's own figure from its transfers#refund event
     // (a SWIFT bounce-back can lose intermediary fees); the creator is given back what came back (the owner's decision).
     const back = await refundedPence(env, p.wise_transfer_id!);
+    // Wise sends transfers#state-change and transfers#refund together; when the state change is handled first the refund
+    // amount is not stored yet. It is waited for up to an hour (the refund event follows the payout at once) before the
+    // whole net amount is given back with an admin alert (2026-12-12 re-verification, N3).
+    if (back == null) {
+      const hr = String((p as PayoutRow & { hold_reason?: string | null }).hold_reason || ''), w = /^refund_wait:(\d+)$/.exec(hr);
+      if (!w) {
+        await env.DB.prepare("UPDATE payouts SET hold_reason = ?, next_check_at = ?, updated_at = ? WHERE id = ? AND status NOT IN ('returned', 'failed', 'canceled')").bind(`refund_wait:${now()}`, now() + 600000, now(), p.id).run();
+        return 'refund_pending';
+      }
+      if (Number(w[1]) > now() - 3600000) return 'refund_pending';
+    }
     await restore(env, { ...p, funded_at: p.funded_at || now() }, 'returned', 'Returned by the receiving bank', { returned: back });
     return 'returned';
   }

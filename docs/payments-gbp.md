@@ -150,7 +150,7 @@ owner's own approval.
 1. **Stripe, live GBP Checkout**: one real purchase with Adaptive Pricing on and Alipay excluded; confirm the charge
    settles in GBP and the processing fee is booked.
 2. **Stripe webhook**: on the live endpoint add `refund.created`, `payment_intent.payment_failed`, `charge.dispute.updated`,
-   `charge.dispute.funds_withdrawn`, `charge.dispute.funds_reinstated`, `payout.paid` and `payout.failed` (and keep `refund.updated`, `refund.failed`,
+   `charge.dispute.funds_withdrawn`, `charge.dispute.funds_reinstated`, `radar.early_fraud_warning.created` (the automatic refund of small sales depends on it), `payout.paid` and `payout.failed` (and keep `refund.updated`, `refund.failed`,
    `charge.refunded`, the other dispute events and the Checkout events); delete the old connected-accounts and Accounts v2 endpoints, and
    remove the `STRIPE_CONNECT_WEBHOOK_SECRET` and `STRIPE_ACCOUNTS_WEBHOOK_SECRET` Worker secrets.
 3. **Stripe → Wise**: GBP settlement → Stripe payout → credit to the Wise GBP balance (balance 183450371 is £0 today),

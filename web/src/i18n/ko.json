@@ -6185,5 +6185,7 @@
   "The assistant can only read, and draft replies for you to send.": "어시스턴트는 읽기와, 직접 보낼 답장 초안 작성만 할 수 있습니다.",
   "This conversation is closed, so there is nothing to reply to.": "이 대화는 종료되어 답장할 내용이 없습니다.",
   "Paid purchases are not available in your country or region.": "귀하의 국가 또는 지역에서는 유료 구매를 이용할 수 없습니다.",
-  "Paid purchases are not available in the country of your billing address, so your payment was refunded in full.": "청구지 주소의 국가 또는 지역에서는 유료 구매를 이용할 수 없어 결제 금액이 전액 환불되었습니다."
+  "Paid purchases are not available in the country of your billing address, so your payment was refunded in full.": "청구지 주소의 국가 또는 지역에서는 유료 구매를 이용할 수 없어 결제 금액이 전액 환불되었습니다.",
+  "We are checking what this payout route needs before we send it. You do not need to do anything; we will contact you if we need something from you.": "이 수령 방법으로 보내기 전에 필요한 정보를 확인하고 있습니다. 따로 하실 일은 없으며, 필요한 것이 있으면 연락드리겠습니다.",
+  "This payout route is not available right now. It is tried again automatically.": "이 수령 방법은 지금 사용할 수 없습니다. 자동으로 다시 시도합니다."
 }

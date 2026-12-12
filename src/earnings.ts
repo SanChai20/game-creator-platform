@@ -360,6 +360,8 @@ export interface StripeDispute {
   payment_intent?: string | { id: string } | null;
   /** funds withdrawn from and reinstated to the balance because of this dispute (negative: withdrawn) */
   balance_transactions?: { id?: string; amount?: number; fee?: number; currency?: string }[];
+  /** a prevented dispute's outcome: block (the seller keeps the payment) or resolution (the cardholder was refunded) */
+  payment_method_details?: { card?: { case_type?: string | null } | null } | null;
 }
 /** Dispute statuses while it is undecided (inquiries are the warning_ ones; appeals follow a loss). */
 const DISPUTE_OPEN = new Set(['warning_needs_response', 'warning_under_review', 'needs_response', 'under_review', 'appeal_needs_response', 'appeal_under_review']);
@@ -398,9 +400,14 @@ export async function applyDispute(env: Env, d: StripeDispute): Promise<string> 
       await moneyAlertMail(env, 'a partial dispute', [`Dispute ${d.id} on sale ${sale.id} (${pi}) is for ${d.amount} of the ${left} pence left on the charge.`, 'The whole of the creator\'s remaining share is held until it is decided. Adjust by hand if the outcome calls for it.']).catch(() => 0);
     return held ? 'held' : 'open';
   }
+  // A prevented dispute says how it ended (docs.stripe.com/disputes/prevention, payment_method_details.card.case_type):
+  // block keeps the payment (released like a win), resolution refunded the cardholder (ended like a loss). Without a
+  // case type the money decides: funds still withdrawn end the sale, none released it; an admin is told either way.
+  const caseType = String(d.payment_method_details?.card?.case_type || '');
+  const preventedLost = status === 'prevented' && (caseType === 'resolution' || (caseType !== 'block' && withdrawn > 0));
   if (status === 'prevented')
-    await moneyAlertMail(env, 'a dispute was prevented', [`Dispute ${d.id} on sale ${sale.id} (${pi}) was prevented (${withdrawn > 0 ? `${withdrawn} still withdrawn: booked as lost` : 'no funds withdrawn: released'}).`, 'Check the payment in Stripe: a prevention can come with a refund, which the refund records follow on their own.']).catch(() => 0);
-  if (status === 'won' || status === 'warning_closed' || (status === 'prevented' && withdrawn <= 0)) return (await disputeWon(env, pi, d.id)) ? 'won' : 'none';
+    await moneyAlertMail(env, 'a dispute was prevented', [`Dispute ${d.id} on sale ${sale.id} (${pi}) was prevented (${caseType ? `case type ${caseType}` : 'no case type'}; ${withdrawn} withdrawn): ${preventedLost ? 'booked as lost' : 'released'}.`, 'Check the payment in Stripe if this does not match what happened.']).catch(() => 0);
+  if (status === 'won' || status === 'warning_closed' || (status === 'prevented' && !preventedLost)) return (await disputeWon(env, pi, d.id)) ? 'won' : 'none';
   if (status === 'lost' || status === 'prevented') {
     // the dispute was never seen open (a missed event): it is held first, so its earnings are taken back once
     if (!ours && sale.status === 'paid') await disputePurchase(env, pi, d.id);

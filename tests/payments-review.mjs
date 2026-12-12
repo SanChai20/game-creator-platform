@@ -492,3 +492,82 @@ test('W10: a credit stored before its match failed is matched on redelivery, and
   assert.equal(acct(env, 'wise_cash'), 10000);
   balanced(env);
 });
+
+// ---- 2026-12-12 re-verification follow-ups (N1 to N9) -----------------------------------------------------------------
+
+test('N1: a Stripe event that keeps failing does not block the others, and is given up after a few attempts', async () => {
+  const { retryInbox } = await import('../src/stripe-inbox.ts');
+  const processed = [];
+  const retryStripeEvents = (env) => retryInbox(env, async (env, ev) => { processed.push(ev.id); await env.DB.prepare('UPDATE stripe_events SET processed_at = 1, attempts = attempts + 1 WHERE id = ?').bind(ev.id).run(); });
+  const env = await sale();
+  Object.assign(env, { STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://stripe.test' });
+  env.DB.sql.exec("INSERT INTO stripe_events (id, type, received_at) VALUES ('evt_bad', 'charge.dispute.created', 0), ('evt_ok', 'customer.created', 1)");
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url) => String(url).includes('evt_bad')
+    ? new Response(JSON.stringify({ error: { message: 'No such event' } }), { status: 404 })
+    : new Response(JSON.stringify({ id: 'evt_ok', type: 'customer.created', data: { object: {} } }), { status: 200 });
+  try {
+    assert.equal(await retryStripeEvents(env), 1, 'the good event is processed behind the bad one');
+    assert.ok(env.DB.sql.prepare("SELECT processed_at FROM stripe_events WHERE id = 'evt_ok'").get().processed_at);
+    for (let i = 0; i < 10; i++) await retryStripeEvents(env);
+    const bad = env.DB.sql.prepare("SELECT attempts, failed_at FROM stripe_events WHERE id = 'evt_bad'").get();
+    assert.equal(bad.attempts, 8);
+    assert.ok(bad.failed_at, 'given up');
+  } finally { globalThis.fetch = real; }
+});
+
+test('N2: a transfer purpose is taken only on a whole match, never "Rent or other property expenses" for "Other"', () => {
+  const guide = [['buy.property', 'Buying property abroad'], ['rent.property', 'Rent or other property expenses'], ['mortgage', 'Mortgage payment'],
+    ['tuition', 'Tuition fees or studying expenses'], ['family', 'Sending money home to family'], ['living', 'General monthly living expenses'], ['other', 'Other']]
+    .map(([k, n]) => ({ key: `verification.transfers.purpose.${k}`, name: n }));
+  assert.equal(W.pickPurpose(guide).key, 'verification.transfers.purpose.other');
+  assert.equal(W.pickPurpose([{ key: 'GOODS', name: 'Goods' }, { key: 'SERVICES', name: 'Services' }]).key, 'SERVICES');
+  assert.equal(W.pickPurpose([{ key: 'x', name: 'Interpretation service' }, { key: 'y', name: 'Financial services' }]), null);
+  assert.equal(W.pickPurpose(guide.slice(0, 6)), null, 'nothing accepted: the payout is held');
+});
+
+test('N3: a refund state handled before the refund event waits for the amount, then books what came back', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  await P.runPayouts(env, S, wise);
+  const t = payout(env, id).wise_transfer_id;
+  wise.simulate(t, 'outgoing_payment_sent');
+  await P.runPayouts(env, S, wise);
+  wise.simulate(t, 'funds_refunded');
+  assert.equal(await P.wiseEvent(env, S, 'd_s', t, 'funds_refunded', wise, { type: 'transfers#state-change' }), 'refund_pending');
+  assert.notEqual(payout(env, id).status, 'returned');
+  assert.equal(await P.wiseEvent(env, S, 'd_r', t, 'funds_refunded', wise, { type: 'transfers#refund', refundAmount: 95.00, refundCurrency: 'GBP' }), 'returned');
+  assert.equal(payout(env, id).returned_pence, 9500);
+  balanced(env);
+});
+
+test('N4: a payout whose route needs details the platform cannot give is held with an end, and admins are told once', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  wise.transferFields.GBP = [{ key: 'transferPurpose', name: 'Purpose', type: 'select', required: true, refresh: false, values: [{ key: 'rent', name: 'Rent or other property expenses' }] }];
+  await P.runPayouts(env, S, wise);
+  let p = payout(env, id);
+  assert.equal(p.hold_reason, 'transfer_details_required');
+  assert.ok(p.action_due_at > Date.now(), 'the hold has an end');
+  assert.equal(p.alerted_reason, 'transfer_details_required');
+  await P.runPayouts(env, S, wise);
+  env.DB.sql.exec(`UPDATE payouts SET action_due_at = 1 WHERE id = '${id}'`);
+  await P.runPayouts(env, S, wise);
+  p = payout(env, id);
+  assert.equal(p.status, 'canceled', 'cancelled at the end, its amount returned');
+  balanced(env);
+});
+
+test('N2: the purpose declared to Wise is kept on the payout', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  wise.transferFields.GBP = [{ key: 'transferPurpose', name: 'Purpose', type: 'select', required: true, refresh: false, values: [{ key: 'rent', name: 'Rent or other property expenses' }, { key: 'SERVICES', name: 'Services' }] }];
+  await P.runPayouts(env, S, wise);
+  assert.deepEqual(JSON.parse(payout(env, id).transfer_details), { transferPurpose: 'SERVICES' });
+});
+
+test('N7: a prevented dispute follows its case type: block releases, resolution ends the sale', async () => {
+  const a = await sale();
+  await E.applyDispute(a, dispute('needs_response', { balance_transactions: withdrawn }));
+  assert.equal(await E.applyDispute(a, dispute('prevented', { balance_transactions: withdrawn, payment_method_details: { card: { case_type: 'block' } } })), 'won');
+  const b = await sale();
+  await E.applyDispute(b, dispute('needs_response'));
+  assert.equal(await E.applyDispute(b, dispute('prevented', { payment_method_details: { card: { case_type: 'resolution' } } })), 'lost');
+});
