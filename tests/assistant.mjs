@@ -128,14 +128,37 @@ test('one message at a time per conversation; the lock lapses if a run dies', as
   assert.equal(Array.from(store.titleOf('长'.repeat(200))).length, store.TITLE_MAX);
 });
 
-test('the daily limit holds under a burst, and 0 means no limit', async () => {
+test('the daily limit holds under a burst, and 0 pauses the assistant (audit R19/E13)', async () => {
   const db = d1(), t = Date.UTC(2026, 11, 8, 12);
   const got = await Promise.all(Array.from({ length: 30 }, () => store.spend(db, 'u_a', 10, t)));
   assert.equal(got.filter(Boolean).length, 10);
   assert.equal(await store.used(db, 'u_a', t), 10);
   assert.equal(await store.spend(db, 'u_a', 10, t + 86400000), true, 'a new UTC day starts again');
   assert.equal(await store.spend(db, 'u_b', 10, t), true, 'per account');
-  assert.equal(await store.spend(db, 'u_c', 0, t), true);
+  assert.equal(await store.spend(db, 'u_c', 0, t), false, 'there is always a limit: 0 is no messages, not unlimited');
+  assert.equal(await store.spend(db, 'u_c', NaN, t), false);
+  assert.equal(await store.used(db, 'u_c', t), 0);
+});
+
+test('audit R19/E13: deleting every conversation does not reset the day\'s count, for either assistant', async () => {
+  const db = d1(), files = r2(), t = Date.now();
+  for (const role of ['player', 'creator']) {
+    const key = store.usageKey('u_a', role);
+    await store.create(db, files, 'u_a', role);
+    assert.equal(await store.spend(db, key, 1, t), true);
+    assert.equal(await store.spend(db, key, 1, t), false, 'the limit of 1 is used');
+    await store.removeAll(db, files, 'u_a', role);
+    assert.equal(await store.used(db, key, t), 1, 'still used after deleting the history');
+    assert.equal(await store.spend(db, key, 1, t), false);
+  }
+});
+
+test('audit R19/E13: 1,000 messages at once against the default limits accept exactly 30 and 80', async () => {
+  const db = d1(), t = Date.now();
+  for (const [role, limit] of [['player', 30], ['creator', 80]]) {
+    const got = await Promise.all(Array.from({ length: 1000 }, () => store.spend(db, store.usageKey('u_x', role), limit, t)));
+    assert.equal(got.filter(Boolean).length, limit);
+  }
 });
 
 test('the platform-wide model budget: hundreds of callers at once take at most the budget per minute', async () => {
@@ -214,4 +237,17 @@ test('deleting an account deletes its conversations', () => {
   assert.match(acc, /DELETE FROM assistant_sessions WHERE user_id/);
   assert.match(acc, /DELETE FROM assistant_usage WHERE user_id/);
   assert.match(acc, /prefix: `assistant\/sessions\/\$\{userId\}\/`/);
+});
+
+test('audit R19: every page the assistants read is a route the platform serves (no tool that can only 404)', async () => {
+  const { readFileSync, readdirSync } = await import('node:fs');
+  const files = (dir) => readdirSync(new URL(dir, import.meta.url)).filter((f) => f.endsWith('.ts')).map((f) => readFileSync(new URL(dir + f, import.meta.url), 'utf8'));
+  const src = [...files('../src/'), ...files('../src/routes/')].join('\n');
+  const gets = new Set([...src.matchAll(/\.get\('([^']+)'/g)].map((m) => m[1]));
+  const mounts = ['/api', ...[...src.matchAll(/app\.route\('([^']+)'/g)].map((m) => m[1])];
+  const missing = [];
+  for (const [tool, g] of Object.entries(READS)) for (const [name, path] of Object.entries(g.sections)) {
+    if (!mounts.some((m) => path.startsWith(m + '/') && gets.has(path.slice(m.length)))) missing.push(`${tool}.${name} ${path}`);
+  }
+  assert.deepEqual(missing, []);
 });

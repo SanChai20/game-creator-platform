@@ -185,9 +185,11 @@ const dataUrl = (u8) => `data:${u8[0] === 0xff && u8[1] === 0xd8 ? 'image/jpeg' 
  * `content` is the version's declared content descriptors (gcp.json "content"); `frames` are pictures taken while the
  * verification browser played the game (the screenshot `shot` is used when there are none).
  * Returns { ok, reason, category, undeclared, notes, ai: { choice, probabilities, sexual, violence } | null, by: 'rules' | 'ai' }.
- * @param {{ listing: any, html?: string, pageText?: string, texts?: { path: string, text: string }[], report?: any, shot?: Uint8Array | null, frames?: Uint8Array[], content?: any, ai?: ((model: string, state: unknown, questions: any, extra: any) => Promise<any>) | null, threshold?: number, matureAllowed?: boolean }} args
+ * `aiRequired`: when `ai` is given and gives no usable answer, the result is a retry (category review_unavailable), not a
+ * pass on the rules alone.
+ * @param {{ listing: any, html?: string, pageText?: string, texts?: { path: string, text: string }[], report?: any, shot?: Uint8Array | null, frames?: Uint8Array[], content?: any, ai?: ((model: string, state: unknown, questions: any, extra: any) => Promise<any>) | null, threshold?: number, matureAllowed?: boolean, aiRequired?: boolean }} args
  */
-export async function contentCheck({ listing, html = '', pageText = '', texts = [], report = {}, shot = null, frames = [], content = null, ai = null, threshold = 0.5, matureAllowed = true }) {
+export async function contentCheck({ listing, html = '', pageText = '', texts = [], report = {}, shot = null, frames = [], content = null, ai = null, threshold = 0.5, matureAllowed = true, aiRequired = false }) {
   const conduct = conductRules({ texts, report });
   if (conduct.reason) return { ok: false, category: 'conduct', reason: conduct.reason, notes: conduct.notes, ai: null, by: 'rules' };
   const notes = [...conduct.notes];
@@ -219,6 +221,10 @@ export async function contentCheck({ listing, html = '', pageText = '', texts = 
       if (cmp.reason) return { ok: false, category: cmp.category, undeclared: true, reason: cmp.reason, notes, ai: judged, by: 'ai' };
       return { ok: true, category: null, reason: '', notes, ai: judged, by: 'ai' };
     }
+    // The review was asked and gave no usable answer (every model failed, timed out or answered without its
+    // probabilities): that is not a pass (audit R19/E14). The version is not refused for its content either; it is
+    // reviewed again on the next deploy.
+    if (aiRequired) return { ok: false, category: 'review_unavailable', retry: true, reason: 'The content review could not run just now. Nothing is wrong with the game for that reason: deploy the preview again in a few minutes and it is reviewed again.', notes, ai: null, by: 'rules' };
   }
   if (declaredExplicit) return { ...declaredExplicit, ai: judged, by: 'rules' };
   if (r && r.reason) return { ok: false, category: r.category, undeclared: !!r.undeclared, reason: r.reason, notes, ai: judged, by: 'rules' };

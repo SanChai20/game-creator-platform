@@ -193,3 +193,37 @@ test('E06 (R14): a clean sale is payable at once after its check, as before', as
   assert.equal(saleRow(DB).risk_hold, null);
   assert.equal(ledgerHold(DB), 0);
 });
+
+// ---- R19: the AI layer never treats a fault as a pass --------------------------------------------------------------------
+const AI = await import('../src/ai.ts');
+const { contentCheck } = await import('../src/content-check.js');
+const Q = { verdict: { type: 'choice', instructions: 'x', criteria: { fine: 'ok', money: 'real-money gambling' } }, risky: { type: 'noul', instructions: 'y' } };
+
+test('E14 (R19): a decision answer without its probabilities is not usable', () => {
+  const full = { verdict: { type: 'choice', choice: 'fine', probabilities: { fine: 0.9, money: 0.1 }, confidence: 0.9 }, risky: { type: 'noul', noul: 0.1 } };
+  assert.ok(AI.validAnswers(Q, full));
+  assert.equal(AI.validAnswers(Q, { ...full, verdict: { type: 'choice', choice: 'money', confidence: 0.9 } }), null);
+  assert.equal(AI.validAnswers(Q, { ...full, verdict: { type: 'choice', choice: 'fine', probabilities: { fine: 0.9 }, confidence: 0.9 } }), null, 'one category missing');
+  assert.equal(AI.validAnswers(Q, { ...full, verdict: { type: 'choice', choice: 'fine', probabilities: { fine: 0.9, money: 1.7 }, confidence: 0.9 } }), null);
+});
+
+test('E14 (R19): when the budget table fails, no model is called', async () => {
+  const { DB } = world();
+  faulty(DB, /ai_usage/);
+  let calls = 0;
+  const env = { DB, DEPLOY_DRIVER: 'shared', AI: { run: async () => { calls++; return { answers: {} }; } } };
+  assert.equal(await AI.decide(env, 'report_triage', { text: 'x' }, Q), null);
+  assert.equal(calls, 0);
+});
+
+test('E14 (R19): a content review that was asked and gave no usable answer is a retry, never a pass', async () => {
+  const listing = { title: 'Dice Puzzle', tagline: 'Roll and match', description: 'A puzzle with dice.' };
+  const down = await contentCheck({ listing, ai: async () => null, aiRequired: true });
+  assert.deepEqual([down.ok, down.category, down.retry], [false, 'review_unavailable', true]);
+  // without a model at all (local runs, AI switched off) the rules decide as before
+  const rules = await contentCheck({ listing, ai: null });
+  assert.equal(rules.ok, true);
+  // a usable answer still decides
+  const fine = { verdict: { type: 'choice', choice: 'fine', probabilities: { fine: 0.95 } } };
+  assert.equal((await contentCheck({ listing, ai: async () => fine, aiRequired: true })).ok, true);
+});

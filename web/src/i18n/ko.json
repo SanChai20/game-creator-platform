@@ -5414,7 +5414,6 @@
   "The right side panel next to the conversation: this session's plan, team, Environment and views added by plugins. Off, its toggle and resizer are hidden and the workbench stays focused on the agent list and conversation.": "대화 오른쪽의 사이드 패널: 이 세션의 계획, 팀, 환경, 플러그인이 추가한 보기. 끄면 토글과 크기 조절 손잡이가 숨겨지고 워크벤치에는 에이전트 목록과 대화만 남습니다.",
   "Connect: {urls}": "연결: {urls}",
   "Show the creator assistant on the Creator site to accounts with a valid creator license": "유효한 크리에이터 라이선스가 있는 계정에 크리에이터 사이트에서 크리에이터 어시스턴트 표시",
-  "Messages each account can send the creator assistant per day (0: no limit)": "각 계정이 하루에 크리에이터 어시스턴트에게 보낼 수 있는 메시지 수 (0: 제한 없음)",
   "The assistant is on the Creator site.": "어시스턴트는 크리에이터 사이트에 있습니다.",
   "The assistant is not available.": "어시스턴트를 사용할 수 없습니다.",
   "The creator assistant comes with a creator license.": "크리에이터 어시스턴트는 크리에이터 라이선스로 이용할 수 있습니다.",
@@ -6309,7 +6308,6 @@
   "from the assistant": "어시스턴트에서 전달",
   "AI": "AI",
   "Show the player assistant on the Play site to signed-in players": "Play 사이트에서 로그인한 플레이어에게 플레이어 어시스턴트 표시",
-  "Messages each account can send the player assistant per day (0: no limit)": "계정당 하루에 플레이어 어시스턴트에게 보낼 수 있는 메시지 수(0: 제한 없음)",
   "Models per AI task, as \"task=model,model; task=model\" (empty: the defaults; tasks and their defaults are listed under Helpdesk, AI usage)": "AI 작업별 모델, 형식 \"task=model,model; task=model\" (비우면 기본값, 작업과 기본값은 헬프데스크 → AI 사용량에 있음)",
   "Sort new support requests and reports with AI (topic, urgency, likely rule-breaking): hints for the queue, never a decision": "새 고객지원 문의와 신고를 AI로 분류(주제, 긴급도, 위반 가능성): 대기열 정렬용 힌트일 뿐 결정은 하지 않음",
   "The player assistant cannot read that.": "플레이어 어시스턴트는 이 내용을 읽을 수 없어요.",
@@ -6611,5 +6609,8 @@
   "We cannot pay out to your country at the moment. If that does not change, the withdrawal is cancelled and its amount returns to your available earnings.": "현재 귀하의 국가로는 지급할 수 없습니다. 상황이 바뀌지 않으면 이 출금은 취소되고 금액은 출금 가능한 수익으로 돌아갑니다.",
   "Withdrawals are paused for a moment. It is sent when they resume.": "출금이 잠시 중단되었습니다. 재개되면 송금됩니다.",
   "Payouts in this currency are no longer available. Choose another payout currency.": "이 통화로는 더 이상 지급할 수 없습니다. 다른 수령 통화를 선택하세요.",
-  "Your cleared earnings went down after you authorised this withdrawal.": "이 출금을 승인한 후 확정된 수익이 줄었습니다."
+  "Your cleared earnings went down after you authorised this withdrawal.": "이 출금을 승인한 후 확정된 수익이 줄었습니다.",
+  "Messages each account can send the creator assistant per day (0: paused)": "계정별 하루 크리에이터 어시스턴트 메시지 수 (0: 일시 중지)",
+  "Messages each account can send the player assistant per day (0: paused)": "계정별 하루 플레이어 어시스턴트 메시지 수 (0: 일시 중지)",
+  "The assistant is not taking messages right now. Try again later.": "어시스턴트가 지금은 메시지를 받지 않습니다. 나중에 다시 시도하세요."
 }

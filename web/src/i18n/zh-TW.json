@@ -5435,7 +5435,6 @@
   "The right side panel next to the conversation: this session's plan, team, Environment and views added by plugins. Off, its toggle and resizer are hidden and the workbench stays focused on the agent list and conversation.": "對話右側的邊欄面板：包含本工作階段的計畫、團隊、環境以及外掛新增的檢視。關閉後會隱藏其開關與分隔條，工作台只保留智慧體列表與對話。",
   "Connect: {urls}": "外連位址：{urls}",
   "Show the creator assistant on the Creator site to accounts with a valid creator license": "在創作站向持有有效創作者授權的帳戶顯示創作助手",
-  "Messages each account can send the creator assistant per day (0: no limit)": "每個帳戶每天可向創作助手發送的訊息數（0：不限）",
   "The assistant is on the Creator site.": "助手在創作站上。",
   "The assistant is not available.": "助手暫時無法使用。",
   "The creator assistant comes with a creator license.": "創作助手需要創作者授權才能使用。",
@@ -6330,7 +6329,6 @@
   "from the assistant": "由助手轉來",
   "AI": "AI",
   "Show the player assistant on the Play site to signed-in players": "在遊玩站向已登入玩家顯示玩家助手",
-  "Messages each account can send the player assistant per day (0: no limit)": "每個帳戶每天可向玩家助手傳送的訊息數（0：不限）",
   "Models per AI task, as \"task=model,model; task=model\" (empty: the defaults; tasks and their defaults are listed under Helpdesk, AI usage)": "每個 AI 任務使用的模型，格式為 \"task=model,model; task=model\"（留空：使用預設；任務及其預設模型見「客服 → AI 用量」）",
   "Sort new support requests and reports with AI (topic, urgency, likely rule-breaking): hints for the queue, never a decision": "用 AI 為新的客服請求和檢舉分類（主題、緊急度、是否可能違規）：僅作為佇列排序提示，從不做決定",
   "The player assistant cannot read that.": "玩家助手無法讀取這些內容。",
@@ -6632,5 +6630,8 @@
   "We cannot pay out to your country at the moment. If that does not change, the withdrawal is cancelled and its amount returns to your available earnings.": "我們目前無法向你所在的國家付款。如果情況不變，這筆提領將被取消，金額退回你的可提領收益。",
   "Withdrawals are paused for a moment. It is sent when they resume.": "提領暫時暫停，恢復後會發出。",
   "Payouts in this currency are no longer available. Choose another payout currency.": "這種幣別已不再支援提領，請選擇其他收款幣別。",
-  "Your cleared earnings went down after you authorised this withdrawal.": "授權後你的已結算收益減少了。"
+  "Your cleared earnings went down after you authorised this withdrawal.": "授權後你的已結算收益減少了。",
+  "Messages each account can send the creator assistant per day (0: paused)": "每個帳戶每天可向創作者助理發送的訊息數（0：暫停）",
+  "Messages each account can send the player assistant per day (0: paused)": "每個帳戶每天可向玩家助理發送的訊息數（0：暫停）",
+  "The assistant is not taking messages right now. Try again later.": "助理暫時不接收訊息，請稍後再試。"
 }

@@ -25,10 +25,10 @@ export const SETTING_DEFS = {
 
   // The creator assistant on the Creator site (src/assistant.ts, assistant/): only for accounts with a valid license.
   assistant_enabled: { v: true, type: 'bool', group: 'Creator license', label: 'Show the creator assistant on the Creator site to accounts with a valid creator license', public: true },
-  assistant_daily_messages: { v: 80, type: 'int', group: 'Creator license', label: 'Messages each account can send the creator assistant per day (0: no limit)', public: false },
+  assistant_daily_messages: { v: 80, type: 'int', group: 'Creator license', label: 'Messages each account can send the creator assistant per day (0: paused)', public: false },
   // The player assistant on the Play site (src/assistant.ts, assistant/): any signed-in account.
   player_assistant_enabled: { v: true, type: 'bool', group: 'AI', label: 'Show the player assistant on the Play site to signed-in players', public: true },
-  player_assistant_daily_messages: { v: 30, type: 'int', group: 'AI', label: 'Messages each account can send the player assistant per day (0: no limit)', public: false },
+  player_assistant_daily_messages: { v: 30, type: 'int', group: 'AI', label: 'Messages each account can send the player assistant per day (0: paused)', public: false },
   // The AI layer (src/ai.ts): which models each task tries, in order. Empty: the defaults shown under Admin, Support.
   ai_models: { v: '', type: 'text', group: 'AI', label: 'Models per AI task, as "task=model,model; task=model" (empty: the defaults; tasks and their defaults are listed under Helpdesk, AI usage)', public: false },
   support_ai_triage: { v: true, type: 'bool', group: 'AI', label: 'Sort new support requests and reports with AI (topic, urgency, likely rule-breaking): hints for the queue, never a decision', public: false },

@@ -5414,7 +5414,6 @@
   "The right side panel next to the conversation: this session's plan, team, Environment and views added by plugins. Off, its toggle and resizer are hidden and the workbench stays focused on the agent list and conversation.": "会話の右側にあるサイドパネル：このセッションの計画、チーム、環境、プラグインが追加したビュー。オフにすると切り替えとリサイズのつまみが隠れ、ワークベンチはエージェント一覧と会話だけになります。",
   "Connect: {urls}": "接続先：{urls}",
   "Show the creator assistant on the Creator site to accounts with a valid creator license": "有効なクリエイターライセンスを持つアカウントに、クリエイターサイトでクリエイターアシスタントを表示する",
-  "Messages each account can send the creator assistant per day (0: no limit)": "各アカウントが 1 日にクリエイターアシスタントへ送れるメッセージ数（0：無制限）",
   "The assistant is on the Creator site.": "アシスタントはクリエイターサイトにあります。",
   "The assistant is not available.": "アシスタントは利用できません。",
   "The creator assistant comes with a creator license.": "クリエイターアシスタントはクリエイターライセンスで使えます。",
@@ -6309,7 +6308,6 @@
   "from the assistant": "アシスタントから",
   "AI": "AI",
   "Show the player assistant on the Play site to signed-in players": "Play サイトでログイン中のプレイヤーにプレイヤーアシスタントを表示する",
-  "Messages each account can send the player assistant per day (0: no limit)": "各アカウントが 1 日にプレイヤーアシスタントへ送れるメッセージ数（0：無制限）",
   "Models per AI task, as \"task=model,model; task=model\" (empty: the defaults; tasks and their defaults are listed under Helpdesk, AI usage)": "AI タスクごとのモデル。\"task=model,model; task=model\" の形式（空欄：既定値。タスクと既定値は「ヘルプデスク → AI 使用量」に一覧があります）",
   "Sort new support requests and reports with AI (topic, urgency, likely rule-breaking): hints for the queue, never a decision": "新しいお問い合わせと報告を AI で分類する（トピック、緊急度、違反の可能性）：キューの並べ替えのヒントであり、判断はしません",
   "The player assistant cannot read that.": "プレイヤーアシスタントはこの内容を読み取れません。",
@@ -6611,5 +6609,8 @@
   "We cannot pay out to your country at the moment. If that does not change, the withdrawal is cancelled and its amount returns to your available earnings.": "現在、お住まいの国への支払いはできません。状況が変わらない場合、この出金はキャンセルされ、金額は出金可能な収益に戻ります。",
   "Withdrawals are paused for a moment. It is sent when they resume.": "出金は一時的に停止しています。再開され次第送金されます。",
   "Payouts in this currency are no longer available. Choose another payout currency.": "この通貨での支払いは利用できなくなりました。別の受取通貨を選択してください。",
-  "Your cleared earnings went down after you authorised this withdrawal.": "この出金を承認した後、確定済みの収益が減少しました。"
+  "Your cleared earnings went down after you authorised this withdrawal.": "この出金を承認した後、確定済みの収益が減少しました。",
+  "Messages each account can send the creator assistant per day (0: paused)": "各アカウントが1日にクリエイターアシスタントへ送信できるメッセージ数（0：停止）",
+  "Messages each account can send the player assistant per day (0: paused)": "各アカウントが1日にプレイヤーアシスタントへ送信できるメッセージ数（0：停止）",
+  "The assistant is not taking messages right now. Try again later.": "アシスタントは現在メッセージを受け付けていません。しばらくしてからもう一度お試しください。"
 }

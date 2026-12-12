@@ -39,7 +39,7 @@ export async function removeAll(db: DB, files: Files, userId: string, role: Role
   const ids = (await db.prepare('SELECT id FROM assistant_sessions WHERE user_id = ? AND role = ?').bind(userId, role).all<{ id: string }>()).results;
   for (const { id } of ids) await files.delete(entriesKey(userId, id));
   await db.prepare('DELETE FROM assistant_sessions WHERE user_id = ? AND role = ?').bind(userId, role).run();
-  await db.prepare('DELETE FROM assistant_usage WHERE user_id = ?').bind(usageKey(userId, role)).run();
+  // the day's count is metering, not the conversation: deleting conversations never resets it (audit R19/E13)
   return ids.length;
 }
 
@@ -68,9 +68,10 @@ export async function unlock(db: DB, userId: string, id: string): Promise<void> 
 export const day = (at = Date.now()) => new Date(at).toISOString().slice(0, 10);
 /** Each assistant has its own daily limit: the player assistant's count is kept under "p:" + the account id. */
 export const usageKey = (userId: string, role: Role = 'creator') => role === 'player' ? 'p:' + userId : userId;
-/** Counts one message against the account's daily limit; false when the limit is reached (nothing counted). */
+/** Counts one message against the account's daily limit; false when the limit is reached (nothing counted). A limit of 0
+ *  (or none sent) pauses the assistant: there is always a limit (audit R19/E13). */
 export async function spend(db: DB, userId: string, limit: number, at = Date.now()): Promise<boolean> {
-  if (limit <= 0) return true;
+  if (!(limit > 0)) return false;
   const r = await db.prepare(`INSERT INTO assistant_usage (user_id, day, messages) VALUES (?1, ?2, 1)
       ON CONFLICT(user_id, day) DO UPDATE SET messages = messages + 1 WHERE messages < ?3`).bind(userId, day(at), limit).run();
   return !!r.meta.changes;
