@@ -26,9 +26,12 @@ body.ap { min-height: 100svh; }
 .ap-side > * { min-width: 0; }
 .ap-side .hc-mark { padding: 8px 12px; font-size: 17px; gap: 8px; }
 .ap-side .hc-mark small { padding: 5px 8px; font-size: 12px; }
+.ap-side-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ap-side-head > .hc-mark { flex: 1 1 auto; min-width: 0; }
+.ap-side-close, .ap-top-mark { display: none; }
 @media (width > 960px) {
   .ap-creator-shell .ap-side { padding-block-start: calc((var(--ap-top-height) - var(--btn-h)) / 2); }
-  .ap-creator-shell .ap-side > .hc-mark { height: var(--btn-h); margin-block-end: 4px; }
+  .ap-creator-shell .ap-side-head > .hc-mark { height: var(--btn-h); margin-block-end: 4px; }
 }
 
 .ap-proj-wrap { position: relative; }
@@ -52,7 +55,7 @@ body.ap { min-height: 100svh; }
 .ap-nav { display: grid; gap: 2px; align-content: start; }
 .ap-nav .cap { padding: 18px 12px 8px; font-size: 12.5px; font-weight: 600; color: var(--text-3); }
 .ap-nav a {
-  display: flex; align-items: center; gap: 12px; height: 42px; padding: 0 12px; border-radius: var(--r-ctrl);
+  display: flex; align-items: center; gap: 12px; height: 40px; padding: 0 12px; border-radius: var(--r-ctrl);
   color: var(--text-2); font-weight: 560; transition: background-color var(--dur-fast), color var(--dur-fast);
 }
 .ap-nav a svg { width: 19px; height: 19px; flex: none; }
@@ -86,7 +89,7 @@ body.ap { min-height: 100svh; }
 .ap-creator-shell .ap-crumbs a { overflow: hidden; text-overflow: ellipsis; }
 .ap-creator-shell .ap-crumbs > :first-child { flex: none; }
 .ap-creator-shell .ap-crumbs > :nth-child(n+3):last-child { flex-shrink: 0; max-width: 55%; }
-.ap-cmd { display: flex; flex: none; align-items: center; gap: 10px; height: 42px; width: min(300px, 30vw); margin-left: auto; padding: 0 8px 0 14px; border: 0; border-radius: var(--r-ctrl); background: var(--fill); color: var(--text-3); font-weight: 550; font-size: 14px; cursor: pointer; transition: background-color var(--dur-fast); }
+.ap-cmd { display: flex; flex: none; align-items: center; gap: 10px; height: var(--btn-h); width: min(300px, 30vw); margin-left: auto; padding: 0 8px 0 14px; border: 0; border-radius: var(--r-ctrl); background: var(--fill); color: var(--text-3); font-weight: 550; font-size: 14px; cursor: pointer; transition: background-color var(--dur-fast); }
 .ap-cmd:hover { background: var(--fill-2); color: var(--text-2); }
 .ap-cmd svg { width: 17px; height: 17px; flex: none; }
 .ap-cmd .hc-kbd { margin-left: auto; height: 24px; }
@@ -145,7 +148,7 @@ body.ap { min-height: 100svh; }
 .ap-creator-shell :is(.ap-subnav a, .hc-seg button) {
   height: auto; max-width: 100%; padding-block: 6px; white-space: normal; overflow-wrap: anywhere; line-height: 1.3;
 }
-.ap-creator-shell .ap-subnav a { min-height: 38px; }
+.ap-creator-shell .ap-subnav a { min-height: 40px; }
 .ap-creator-shell .hc-seg button { min-height: var(--btn-h-sm); }
 @media (max-width: 600px) {
   /* Phones: page tabs stay one tidy row that scrolls sideways, instead of wrapping into ragged lines. */
@@ -379,7 +382,7 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 .ap-doc-links { display: grid; gap: 2px; }
 .ap-docs nav .cap { padding: 16px 12px 6px; font-size: 12.5px; color: var(--text-3); font-weight: 600; }
 .ap-doc-links > div:first-child .cap { padding-top: 4px; }
-.ap-docs nav a { display: flex; align-items: center; min-height: 38px; padding: 6px 12px; border-radius: var(--r-ctrl); color: var(--text-2); font-weight: 550; font-size: 14.5px; overflow-wrap: anywhere; }
+.ap-docs nav a { display: flex; align-items: center; min-height: 40px; padding: 6px 12px; border-radius: var(--r-ctrl); color: var(--text-2); font-weight: 550; font-size: 15px; overflow-wrap: anywhere; }
 .ap-docs nav a:hover { background: var(--fill); color: var(--text); }
 .ap-docs nav a[aria-current="page"], .ap-docs nav a.on { background: var(--accent-wash); color: var(--accent-text); font-weight: 650; }
 .ap-doc { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; font-size: 16px; line-height: 1.7; max-width: 760px; overflow-wrap: break-word; }
@@ -530,8 +533,13 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
   .ap-side { position: fixed; z-index: var(--z-modal); left: 0; top: 0; bottom: 0; width: min(300px, 86vw); background: var(--paper); box-shadow: var(--shadow-3); transform: translateX(-105%); transition: transform var(--dur-slow) var(--ease-drawer); }
   .ap-side.open { transform: none; }
   .ap-creator-shell .ap-side:not(.open) { visibility: hidden; }
+  /* phone top bar: menu, brand and search; both buttons are the same 40px rounded square on the same fill */
   .ap-menu-btn { display: inline-flex; }
-  .ap-cmd { width: 42px; padding: 0; justify-content: center; }
+  :is(.ap-menu-btn, .ap-side-close).hc-btn, .ap-cmd { width: 40px; height: 40px; min-height: 40px; padding: 0; justify-content: center; border-radius: var(--r-ctrl); background: var(--fill); color: var(--text-2); flex: none; }
+  .ap-side-close { display: inline-flex; }
+  .ap-top-mark { display: inline-flex; align-items: center; flex: none; }
+  .ap-top-mark svg, .ap-top-mark > * { width: 28px; height: 28px; }
+  .ap-me > .hc-btn { height: var(--btn-h); }
   .ap-cmd .t, .ap-cmd .hc-kbd { display: none; }
   .ap-head .acts { margin-left: 0; }
 }

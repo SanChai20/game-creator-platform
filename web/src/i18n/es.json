@@ -2932,6 +2932,7 @@
   "Sign-in codes go to the new address once it is confirmed. We tell the old address about the change.": "Cuando se confirme, los códigos para iniciar sesión irán a la dirección nueva. Avisamos del cambio a la dirección anterior.",
   "{title} build skill": "Skill de construcción de {title}",
   "Sections": "Secciones",
+  "Close menu": "Cerrar menú",
   "Sign-ups are closed": "Los registros están cerrados",
   "New accounts cannot be created right now. If you already have an account, sign in with it.": "Ahora mismo no se pueden crear cuentas nuevas. Si ya tienes una cuenta, inicia sesión con ella.",
   "Go to sign in": "Ir a iniciar sesión",
