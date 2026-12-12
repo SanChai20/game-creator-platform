@@ -2,7 +2,7 @@
 // another site language see the faithful translation in web/src/legal/<lang>.ts, and can switch to the English.
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { Link, t, useApp, useLang } from '../lib';
-import { langTag } from '../i18n/langs';
+import { langTag, type Lang } from '../i18n/langs';
 import { OPERATOR, DEFAULT_BRAND } from '../operator';
 import { currentSite } from '../site';
 import { SkT, SkText } from '../ui/skeleton';
@@ -21,6 +21,23 @@ const EFFECTIVE: Record<LegalDoc, string> = {
   terms: '2026-12-12', purchases: '2026-12-12', refunds: '2026-12-12', content: '2026-12-12', creators: '2026-12-12',
   payouts: '2026-12-12', privacy: '2026-12-12', cookies: '2026-12-11', copyright: '2026-12-11',
 };
+
+/** What an empty country list means (every country except sanctioned ones), in each legal text language. */
+const ALL_COUNTRIES: Record<string, string> = {
+  en: 'every country and region not excluded above', zh: '上文未排除的所有国家和地区', 'zh-TW': '上文未排除的所有國家和地區',
+  ja: '上記で除外されていないすべての国と地域', ko: '위에서 제외되지 않은 모든 국가 및 지역', es: 'todos los países y regiones no excluidos más arriba',
+};
+/** A country setting (comma-separated ISO codes, src/regions.ts) as names in the text's language, joined into a list. */
+function countryNames(v: unknown, lang: Lang, alipay = false): string {
+  const codes = String(v ?? '').toUpperCase().split(/[\s,]+/).filter((c) => /^[A-Z]{2}$/.test(c));
+  if (alipay && codes.length && !codes.includes('CN')) codes.push('CN');
+  if (!codes.length) return ALL_COUNTRIES[lang] || ALL_COUNTRIES.en;
+  const tag = langTag(lang);
+  let names = codes;
+  try { const dn = new Intl.DisplayNames([tag], { type: 'region' }); names = codes.map((c) => dn.of(c) || c); } catch { /* codes */ }
+  names = [...names].sort((a, b) => a.localeCompare(b, tag));
+  try { return new Intl.ListFormat(tag, { style: 'long', type: 'conjunction' }).format(names); } catch { return names.join(', '); }
+}
 
 /** Turns the email addresses and the operator's site inside a sentence into links. */
 function linked(text: string): ReactNode {
@@ -47,6 +64,7 @@ export function Legal({ doc }: { doc: LegalDoc }) {
     return () => { live = false; };
   }, [lang, tr?.lang]);
   const fn = !translated ? legalText : tr?.lang === lang ? tr.fn : null;
+  const textLang: Lang = fn === legalText ? 'en' : lang;
   const cut = Number(s.platform_fee_percent ?? 15);
   const sections = fn?.(doc, {
     brand, op: OPERATOR.name, state: OPERATOR.jurisdiction, address: OPERATOR.address,
@@ -57,6 +75,7 @@ export function Legal({ doc }: { doc: LegalDoc }) {
     chatDays: Math.max(7, Number(s.dm_keep_days) || 365),
     agent: OPERATOR.copyrightAgent, agentPhone: OPERATOR.copyrightPhone, dmcaReg: OPERATOR.dmcaRegistration,
     payoutMin: Number(s.payout_min_cents ?? 10000) / 100, holdDays: Number(s.earnings_hold_days ?? 14),
+    saleCountries: countryNames(s.paid_sale_countries, textLang), payoutCountries: countryNames(s.payout_countries, textLang, !!s.payout_alipay_enabled),
   });
   return (
     <LegalFrame doc={doc} brand={brand} pending={!sections}>

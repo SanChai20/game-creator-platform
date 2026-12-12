@@ -108,13 +108,16 @@ function BySkillCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
 
 /** Every ISO 3166 country code; names come from the browser in the reader's language. */
 const ISO = 'AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW'.split(' ');
-/** Where a US business cannot send money (src/payouts.ts NO_PAYOUT_COUNTRIES). */
+/** Where a US business cannot send money (src/regions.ts SANCTIONED). */
 const NO_PAYOUT = ['CU', 'IR', 'KP', 'SY', 'RU', 'BY'];
 const CURRENCIES = ['GBP', 'EUR', 'USD', 'CAD', 'AUD', 'NZD', 'JPY', 'HKD', 'SGD', 'CNY', 'KRW', 'MXN', 'BRL', 'INR', 'CHF', 'SEK', 'NOK', 'DKK', 'PLN', 'CZK', 'HUF', 'RON', 'TRY', 'ZAR', 'IDR', 'MYR', 'PHP', 'THB', 'VND', 'AED', 'ILS'];
-function countries(): [string, string][] {
+/** The countries creators can be paid in (setting payout_countries, src/payouts.ts payoutCountryOpen). */
+function countries(settings: Record<string, unknown>): [string, string][] {
   let dn: Intl.DisplayNames | null = null;
   try { dn = new Intl.DisplayNames([locale()], { type: 'region' }); } catch { /* older browser: codes only */ }
-  return ISO.filter((c) => !NO_PAYOUT.includes(c)).map((c): [string, string] => [c, dn?.of(c) || c]).sort((a, b) => a[1].localeCompare(b[1], locale()));
+  const open = String(settings.payout_countries ?? '').toUpperCase().split(/[\s,]+/).filter(Boolean);
+  const ok = (c: string) => !NO_PAYOUT.includes(c) && (!open.length || open.includes(c) || (c === 'CN' && !!settings.payout_alipay_enabled));
+  return ISO.filter(ok).map((c): [string, string] => [c, dn?.of(c) || c]).sort((a, b) => a[1].localeCompare(b[1], locale()));
 }
 /** The tax form for a country and type (src/payouts.ts setProfile checks the same). */
 const taxFormFor = (country: string, entity: string) => (country === 'US' ? 'W-9' : entity === 'company' ? 'W-8BEN-E' : 'W-8BEN');
@@ -140,7 +143,8 @@ export const EarningsSkeleton = () => (
 function ProfileDialog({ profile, onClose, onSaved }: { profile: any; onClose: () => void; onSaved: () => void }) {
   const { busy, act } = useAct();
   const [f, setF] = useState(() => ({ legal_name: profile?.legal_name || '', entity: profile?.entity || 'individual', country: profile?.country || '', currency: profile?.currency || 'GBP', confirm: false, accept: false }));
-  const list = useMemo(countries, []);
+  const { config } = useApp();
+  const list = useMemo(() => countries(config.settings), [config.settings]);
   const set = (k: string, v: unknown) => setF((x) => ({ ...x, [k]: v }));
   const form = f.country ? taxFormFor(f.country, f.entity) : '';
   const save = () => act('save', async () => { await api('/console/payout-profile', { method: 'PUT', body: { ...f, tax_form: form } }); onSaved(); onClose(); }, t('Payout details saved. We check your identity and tax details before you can link a payout account.', '收款资料已保存。我们会先核对你的身份和税务资料，之后你才能绑定收款账户。'));
