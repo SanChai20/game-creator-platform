@@ -241,5 +241,7 @@
   "Calculate tax at checkout with Stripe Tax (turn on only after the tax registrations are added in the Stripe Dashboard); prices include tax": "结账时用 Stripe Tax 计算税款（在 Stripe 控制台添加税务登记后再开启）；价格含税",
   "Stripe tax code for games and gifts (default: Video Games - downloaded - non subscription - with permanent rights)": "游戏和礼物的 Stripe 税码（默认：Video Games - downloaded - non subscription - with permanent rights）",
   "Stripe tax code for build skills (default: General - Electronically Supplied Services)": "构建技能的 Stripe 税码（默认：General - Electronically Supplied Services）",
-  "Stripe tax code for creator licenses (default: Software as a service - business use)": "创作者许可的 Stripe 税码（默认：Software as a service - business use）"
+  "Stripe tax code for creator licenses (default: Software as a service - business use)": "创作者许可的 Stripe 税码（默认：Software as a service - business use）",
+  "Let creators ask an admin to move a game from the New shelf to the main store": "允许创作者申请管理员将游戏从新品架移入主商店",
+  "Days after a declined request before the creator can ask again for the same game": "申请被拒绝后，创作者需等待多少天才能为同一款游戏再次申请"
 }

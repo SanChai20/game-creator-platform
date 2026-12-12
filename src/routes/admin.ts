@@ -28,6 +28,7 @@ import { grantLicense, isPlan, revokeLicense } from '../license';
 import { acpControl, revokeAccountAccess } from '../acp-control';
 import { RULES, RULESET, gateView, recordGate, releaseGate, unwaive, waive } from '../release-gate';
 import { reportQueuePage, reviewReports, suspendedRatingsStmts, type ReviewAction } from '../store-quality';
+import { closeShelfRequestsStmt, decideShelf } from '../shelf-requests';
 import { pageMeta, parsePage } from '../paging';
 import { parsePounds } from '../money';
 import { adjustEarnings, adminPayouts, balanceOf, confirmReceipt, recordChecks, releaseRiskHold, releaseSettlementHold, requestPayout, reviewProfile, runPayouts, seedFixtureCreator } from '../payouts';
@@ -248,6 +249,7 @@ admin.patch('/games/:id', async (c) => {
   if (b.shelf === 'main' || b.shelf === 'new') {
     await c.env.DB.prepare('UPDATE projects SET shelf = ?, shelf_at = ? WHERE id = ?').bind(b.shelf, b.shelf === 'main' ? now() : null, p.id).run();
     await logEvent(c.env, p.id, 'shelf', b.shelf === 'main' ? 'Moved to the main store by a platform admin.' : 'Moved back to the New shelf by a platform admin.', null, 'admin');
+    if (b.shelf === 'main') await closeShelfRequestsStmt(c.env, p.id).run();
   }
   if (b.action === 'offline' && p.status === 'live') await takeOffline(c.env, p, 'admin');
   if (b.action === 'remove') {
@@ -332,6 +334,28 @@ admin.post('/storage-requests/:id', async (c) => {
   const me = requireAdmin(c as any), b = await c.req.json<{ action?: string; megabytes?: number | string; note?: string }>().catch(() => ({} as any));
   if (b.action !== 'approve' && b.action !== 'deny') throw bad('action must be "approve" or "deny".');
   await decideRequest(c.env, me, c.req.param('id'), b.action === 'approve', b.megabytes, b.note);
+  return c.json({ ok: true });
+});
+
+// Creators' requests to move a game from the New shelf to the main store (src/shelf-requests.ts): waiting first, then
+// the last 30 days' decisions, each with what the platform measured for the game.
+admin.get('/shelf-requests', async (c) => {
+  const pg = parsePage((k) => c.req.query(k), 20, 100), since = now() - 30 * 86400000;
+  const where = "r.status = 'pending' OR r.decided_at > ?1";
+  const [rows, tot] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT r.id, r.project_id, r.note, r.status, r.answer, r.decided_at, r.created_at, p.title, p.slug, p.status AS game_status, p.shelf,
+         p.eng_players, p.eng_avg_s, p.eng_quit, p.rating_count, p.rating_sum, u.name AS author, u.email AS author_email
+       FROM shelf_requests r JOIN projects p ON p.id = r.project_id JOIN users u ON u.id = r.user_id
+       WHERE ${where} ORDER BY (r.status = 'pending') DESC, r.created_at DESC LIMIT ?2 OFFSET ?3`).bind(since, pg.limit, pg.offset).all(),
+    c.env.DB.prepare(`SELECT COUNT(*) AS n, SUM(CASE WHEN r.status = 'pending' THEN 1 ELSE 0 END) AS waiting FROM shelf_requests r WHERE ${where}`).bind(since).first<{ n: number; waiting: number | null }>(),
+  ]);
+  return c.json({ requests: rows.results, waiting: tot?.waiting || 0, ...pageMeta(tot?.n || 0, pg.page, pg.per_page) });
+});
+admin.post('/shelf-requests/:id', async (c) => {
+  const me = requireAdmin(c as any), b = await c.req.json<{ action?: string; answer?: string }>().catch(() => ({} as { action?: string; answer?: string }));
+  if (b.action !== 'approve' && b.action !== 'decline') throw bad('action must be "approve" or "decline".');
+  await decideShelf(c.env, me, c.req.param('id'), b.action === 'approve', b.answer);
   return c.json({ ok: true });
 });
 
