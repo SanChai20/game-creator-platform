@@ -31,7 +31,9 @@ export interface WiseAccountType { type: string; title: string; fields: WiseFiel
 /** One result of Wise's recipient verification (confirmations.outcomes[]). */
 export interface WiseVerification { type: string; outcome: string; resolvedName?: string | null }
 /** A recipient as HearthCade keeps it: Wise's id and what Wise checked, never the account details themselves. */
-export interface WiseRecipient { id: string; currency: string; type: string; country: string | null; verifications: WiseVerification[] }
+/** accountHash: Wise's details.hashedByLooseHashAlgorithm (GET /v2/accounts/{id}); the same for the same bank account whatever
+ *  the holder name (verified in the Wise sandbox, risk model D6), so it links creators paid to one account. */
+export interface WiseRecipient { id: string; currency: string; type: string; country: string | null; verifications: WiseVerification[]; accountHash?: string | null }
 /** One field of Wise's transfer requirements. */
 export interface WiseTransferField { key: string; required: boolean; maxLength?: number; refresh?: boolean; values?: { key: string; name: string }[] }
 /** The reference on every payout transfer: short enough for the strictest route (ACH allows 10 characters). */
@@ -290,6 +292,7 @@ export function wise(env: Env): WiseApi {
       return {
         id: String(r.id), currency: String(r.currency), type: String(r.type), country: r.country ? String(r.country) : null,
         verifications: outcomes.map((o: any) => ({ type: String(o.type), outcome: String(o.outcome), resolvedName: o.resolvedName ?? null })),
+        accountHash: await call<any>('GET', `/v2/accounts/${encodeURIComponent(String(r.id))}`).then((a) => (a?.details?.hashedByLooseHashAlgorithm ? String(a.details.hashedByLooseHashAlgorithm).slice(0, 128) : null)).catch(() => null),
       };
     },
     async deactivateRecipient(id) {
@@ -424,7 +427,10 @@ export function mockWise(fresh = false): MockWise {
         : named ? [{ type: 'NAME_MATCHING', outcome: m.verify.outcome, resolvedName: m.verify.resolvedName ?? (m.verify.outcome === 'SUCCESS' ? name : null) }]
         : resolving ? [{ type: 'NAME_RESOLUTION', outcome: m.verify.outcome, resolvedName: m.verify.resolvedName ?? name }]
         : [];
-      return { id, currency: cur, type: a.type, country: String(a.details['address.country'] || '') || null, verifications };
+      // like Wise's loose hash: the account details only, never the holder name
+      const loose = Object.entries(a.details).filter(([k]) => !k.startsWith('address.')).sort(([x], [y]) => x.localeCompare(y)).map(([k, v]) => `${k}=${String(v).replace(/[\s-]/g, '').toUpperCase()}`).join('&');
+      const accountHash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${cur}|${a.type}|${loose}`)))].slice(0, 16).map((b) => b.toString(16).padStart(2, '0')).join('');
+      return { id, currency: cur, type: a.type, country: String(a.details['address.country'] || '') || null, verifications, accountHash };
     },
     async deactivateRecipient(id) {
       const r = m.recipients.get(id);
