@@ -697,12 +697,41 @@
 .pl-authform .top { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
 @media (max-width: 900px) {
   .pl-authgrid { grid-template-columns: minmax(0, 1fr); }
+  /* stacked: the panel and the form sit together at the top, not spread down the page */
+  .pl-authgrid { align-content: start; }
   .pl-authart { position: relative; top: auto; height: auto; min-height: 240px; padding: clamp(24px, 5vw, 40px); }
   .pl-authform { min-height: 0; }
 }
 @media (max-width: 480px) {
   .pl-authform { padding: 16px 8px 32px; }
   .pl-authform .top { gap: 6px; }
+}
+/* The cover fades in once it has loaded instead of popping over the plain panel. */
+.pl-authart.has-art img { opacity: 0; transition: opacity 200ms var(--ease); }
+.pl-authart.has-art.art-ready img { opacity: 1; }
+
+/* Creator site: the same layout in the creator site's own look (sanchai, 2026-12-12): indigo, Mona Sans at normal
+   width, the creator radii and control heights, no play-site key colour or wide display type. */
+:root[data-site="creator"] .pl-authgrid {
+  --font-display: var(--font-sans);
+  --wdth-display: 100%;
+  --fs-base: 15px;
+  --btn-h: 44px;
+  --btn-h-sm: 36px;
+  --btn-h-lg: 52px;
+  --ctrl-h: 48px;
+  --r-btn: 12px;
+  --r-ctrl: 12px;
+}
+:root[data-site="creator"] .pl-authart { border-radius: var(--r-card); background: linear-gradient(160deg, var(--accent), var(--c-wine)); color: #fff; }
+:root[data-site="creator"] .pl-authart.has-art :is(h2, .hc-mark) { background: var(--accent); color: #fff; border-radius: 12px; }
+:root[data-site="creator"] .pl-authart h2, :root[data-site="creator"] .pl-authform h1 { font-weight: 760; letter-spacing: -.03em; line-height: 1.08; }
+:root[data-site="creator"] .pl-authart h2 { font-size: clamp(32px, 3.4vw, 48px); max-width: 16ch; }
+:root[data-site="creator"] .pl-authform h1 { font-size: 40px; }
+@media (max-width: 900px) {
+  :root[data-site="creator"] .pl-authart { min-height: 160px; }
+  :root[data-site="creator"] .pl-authform { padding-top: 8px; }
+  :root[data-site="creator"] .pl-authform h1 { font-size: 32px; }
 }
 
 /* ---- Centered task pages (Redeem, Device, Playtest, 404) & responsive code input ------- */

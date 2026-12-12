@@ -208,6 +208,17 @@ a.hc-surface:hover, button.hc-surface:hover, a.surface:hover, button.surface:hov
 .hc-input:focus-visible, .hc-select:focus-visible, .hc-textarea:focus-visible, .input:focus {
   outline: none; background: var(--surface); box-shadow: 0 0 0 2px var(--focus-ring), 0 0 0 6px rgb(var(--accent-rgb) / .12);
 }
+/* Creator and admin sites: text fields carry a thin outline (1.5px) that turns the accent colour on focus, so a field
+   stands out from the page at 3:1 or better in both themes (WCAG 1.4.11). This is the one deliberate exception to "no
+   hairline borders" (CLAUDE.md, sanchai 2026-12-12): it outlines a control you type into, never a box or a card. */
+:root[data-site="creator"]:not([data-workbench="1"]), :root[data-site="admin"] { --ctrl-edge: rgb(var(--text-rgb) / .46); }
+:root[data-site="creator"]:not([data-workbench="1"])[data-theme="night"], :root[data-site="admin"][data-theme="night"] { --ctrl-edge: rgb(var(--text-rgb) / .36); }
+:is(:root[data-site="creator"]:not([data-workbench="1"]), :root[data-site="admin"]) :is(.hc-input, .hc-select, .hc-textarea, .input) { box-shadow: inset 0 0 0 1.5px var(--ctrl-edge); }
+:is(:root[data-site="creator"]:not([data-workbench="1"]), :root[data-site="admin"]) :is(.hc-input:focus-visible, .hc-select:focus-visible, .hc-textarea:focus-visible, .input:focus) {
+  box-shadow: inset 0 0 0 1.5px var(--accent), 0 0 0 4px rgb(var(--accent-rgb) / .16);
+}
+:is(:root[data-site="creator"]:not([data-workbench="1"]), :root[data-site="admin"]) :is(.hc-field.is-error :is(.hc-input, .hc-select, .hc-textarea), .hc-input[aria-invalid="true"], .input[aria-invalid="true"]) { box-shadow: inset 0 0 0 1.5px var(--bad); }
+:is(:root[data-site="creator"]:not([data-workbench="1"]), :root[data-site="admin"]) .hc-palette-dialog :is(.hc-input, .hc-input:focus-visible) { box-shadow: none; }
 .hc-input:disabled, .hc-select:disabled, .hc-textarea:disabled, .input:disabled { opacity: .5; cursor: not-allowed; }
 .hc-field.is-error .hc-input, .hc-field.is-error .hc-select, .hc-field.is-error .hc-textarea, .hc-input[aria-invalid="true"], .input[aria-invalid="true"] {
   background: rgb(var(--bad-rgb) / .08); box-shadow: 0 0 0 2px var(--bad);

@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { announceAuth } from '../account-sync';
 import { DisplayNameField } from '../profile-fields';
 import { validDisplayName } from '../../../src/public-text.js';
-import { api, ApiError, shown, Link, navigate, num, query, t, useApp, useData, type GameCard } from '../lib';
+import { api, ApiError, shown, Link, navigate, num, previousPage, query, t, useApp, useData, type GameCard } from '../lib';
 import { currentSite, siteUrl } from '../site';
 import { BrandMark, Button, Eyebrow, Field, Icon, Input, keyStyle, Notice } from '../ui';
 import { Skeleton, SkBtn, SkLines, SkT } from '../ui/skeleton';
@@ -50,13 +50,21 @@ function AuthShell({ brand, mode, tools, pending, children }: { brand: string; m
   const feat = feature?.game ? shown(feature.game) : null;
   // the tall desktop panel shows the game's portrait cover when it has one (web/src/portrait.ts)
   const art = useRef<HTMLElement>(null), tall = useTallFrame(art, !!feat?.portrait);
+  const [artReady, setArtReady] = useState(false);
+  const creator = site === 'creator';
+  // Close returns to the page the visitor came from; with none, to a page a signed-out visitor can read (on the
+  // creator site "/" is the console, which would only open sign-in again).
+  const close = () => {
+    const back = previousPage();
+    navigate(back && !/^\/(login|signup)(\?|$)/.test(back) ? back : creator ? '/docs' : '/');
+  };
 
   if (site !== 'admin') {
     return (
       <div className="pl-authgrid">
-        <aside ref={art} className={`pl-authart${feat?.cover ? ' has-art' : ''}`} style={keyStyle(feat?.slug || 'hearthcade')}>
-          <Link to="/" className="hc-mark"><BrandMark /><span>{brand}</span></Link>
-          {feat?.cover && <img src={tall && feat.portrait ? feat.portrait : feat.cover} alt={feat.title} />}
+        <aside ref={art} className={`pl-authart${feat?.cover ? ' has-art' : ''}${artReady ? ' art-ready' : ''}`} style={creator ? undefined : keyStyle(feat?.slug || 'hearthcade')}>
+          <Link to={creator ? '/docs' : '/'} className="hc-mark"><BrandMark /><span>{brand}</span></Link>
+          {feat?.cover && <img src={tall && feat.portrait ? feat.portrait : feat.cover} alt={feat.title} onLoad={() => setArtReady(true)} ref={(el) => { if (el?.complete && el.naturalWidth) setArtReady(true); }} />}
           <h2 className="hc-display">
             {mode === 'login' ? t('Welcome back', '欢迎回来') : feature?.games
               ? t('{games} games, one account', '{games} 款游戏，一个账号', { games: num(feature.games) })
@@ -65,7 +73,7 @@ function AuthShell({ brand, mode, tools, pending, children }: { brand: string; m
         </aside>
         <div className="pl-authform">
           <div className="top">
-            <Button to="/" variant="ghost" size="sm" icon={<Icon kind="x" />}>{t('Close', '关闭')}</Button>
+            <Button type="button" onClick={close} variant="ghost" size="sm" icon={<Icon kind="x" />}>{t('Close', '关闭')}</Button>
             <span className="hc-spacer" />
             {tools}
           </div>
@@ -133,7 +141,7 @@ export function Auth({ mode, tools }: { mode: 'login' | 'signup'; tools?: ReactN
 }
 
 function SignIn({ next, forAgent }: { next: string; forAgent: boolean }) {
-  const { refresh } = useApp(), site = currentSite();
+  const { refresh, config } = useApp(), site = currentSite();
   const [email, setEmail] = useState(query().get('email') || ''), [code, setCode] = useState(''), [handle, setHandle] = useState(''), [challenge, setChallenge] = useState('');
   const [err, setErr] = useState(''), [busy, setBusy] = useState(''), [wait, startWait] = useCooldown(), [resent, setResent] = useState(false);
   const auto = useRef<AbortController | null>(null);
@@ -229,7 +237,7 @@ function SignIn({ next, forAgent }: { next: string; forAgent: boolean }) {
           </>
         )}
       </div>
-      {site !== 'admin' && (
+      {site !== 'admin' && config.settings.signups_open && (
         <p className="hc-mute center hc-small">
           {t('New here?', '还没有账户？')} <Link to={`/signup?next=${encodeURIComponent(next)}${email ? `&email=${encodeURIComponent(email)}` : ''}`} className="hc-link">{t('Create an account', '立即注册')}</Link>
         </p>
@@ -264,6 +272,16 @@ function SignUp({ next, forAgent }: { next: string; forAgent: boolean }) {
       </div>
     </div>
   );
+  // Sign-ups closed: say so and point to sign-in, with no form to fill in that could only be refused.
+  if (!config.settings.signups_open) return (
+    <div className="hc-col" style={{ gap: 20 }}>
+      <div className="hc-col" style={{ gap: 8 }}>
+        <h1 className="hc-display">{t('Sign-ups are closed', '暂未开放注册')}</h1>
+        <p className="hc-mute">{t('New accounts cannot be created right now. If you already have an account, sign in with it.', '目前无法创建新账户。如果你已经有账户，请直接登录。')}</p>
+      </div>
+      <Button to={`/login?next=${encodeURIComponent(next)}`} variant={primaryVariant} size="lg" block>{t('Go to sign in', '去登录')}</Button>
+    </div>
+  );
   return (
     <form onSubmit={submit} className="hc-col" style={{ gap: 20 }}>
       <div className="hc-col" style={{ gap: 8 }}>
@@ -271,7 +289,6 @@ function SignUp({ next, forAgent }: { next: string; forAgent: boolean }) {
         <p className="hc-mute">{forAgent ? t('Create an account to connect your agent. You will confirm what it may do after you open the link we email you.', '创建账户以连接你的智能体。打开我们发送的邮件链接后，你将确认它可以执行的操作。') : t('One account for playing and for making games.', '一个账户，既能玩游戏，也能做游戏。')}</p>
       </div>
       <div className="hc-col auth-fields">
-        {!config.settings.signups_open && <Notice tone="warn">{t('Sign-ups are closed right now.', '目前暂未开放注册。')}</Notice>}
         <DisplayNameField value={name} onChange={setName} autoFocus />
         <Field label={t('Email', '邮箱')} hint={t('We email you a link to confirm it. There are no passwords.', '我们会通过邮件发送确认链接，无需密码。')}><Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" /></Field>
         {err && <Notice tone="bad" role="alert">{err}</Notice>}
