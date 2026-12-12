@@ -4,7 +4,8 @@ import { reportedClips } from '../clips.js';
 import { Hono } from 'hono';
 import { AppError, bad, notFound, type Env, type User } from '../env';
 import { ChallengeError, clearDaily, schedule as dailySchedule, setDaily } from '../challenges.js';
-import { requireAdmin, type AppVariables } from '../auth';
+import { loginIdOf, requireAdmin, type AppVariables } from '../auth';
+import { requireMfa } from '../mfa';
 import { freeSkillShared, recordPurchase } from '../earnings';
 import { adminRefund, adminRefundRequests, adminRefundRequestsPage, decideRefund, resolveFailedRefund, setRefundReview, stripePay } from '../refunds';
 import { adminAct, adminCases, caseById, caseView } from '../purchase-help';
@@ -44,7 +45,10 @@ export const admin = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 // Every admin change is on record (audit M7): who, what, the request and how it ended, in admin_log (GET /admin/log).
 // Changes need an admin account with two-factor sign-in or a passkey (setting admin_strong_auth), and the ones that move
 // money, grant access or change who can do what need a fresh proof it is the admin, as a sign-in from a new place does.
-const CONFIRM = [/^\/purchases\/[^/]+\/refund$/, /^\/cases\//, /^\/refunds\//, /^\/grant-game$/, /^\/settings$/, /^\/users\/[^/]+$/, /^\/stripe-sandbox\/clear$/, /^\/payouts\//, /^\/risk\/cases\/[^/]+\/action$/];
+// Also releases (publishing past a review or waiving a release rule), a game's status (removing or restoring it) and a
+// user's refund review (audit R01: every action that moves money, grants access or lifts a restriction).
+const CONFIRM = [/^\/purchases\/[^/]+\/refund$/, /^\/cases\//, /^\/refunds\//, /^\/grant-game$/, /^\/settings$/, /^\/users\/[^/]+$/, /^\/users\/[^/]+\/refund-review$/, /^\/stripe-sandbox\/clear$/, /^\/payouts\//, /^\/risk\/cases\/[^/]+\/action$/,
+  /^\/games\/[^/]+$/, /^\/games\/[^/]+\/release\//, /^\/reviews\//];
 admin.use('*', async (c, next) => {
   const me = requireAdmin(c as any);
   if (c.req.method === 'GET' || c.req.method === 'HEAD' || c.req.method === 'OPTIONS') return next();
@@ -52,7 +56,18 @@ admin.use('*', async (c, next) => {
   const s = await getSettings(c.env);
   if (s.admin_strong_auth && !me.totp_enabled_at && !(await c.env.DB.prepare('SELECT 1 FROM passkeys WHERE user_id = ? LIMIT 1').bind(me.id).first()))
     throw new AppError(403, 'Admin changes need two-factor sign-in or a passkey on your account. Add one on your account page, then try again.', 'admin_strong_auth');
-  if (CONFIRM.some((re) => re.test(path))) await requireConfirmed(c as any);
+  const sensitive = CONFIRM.some((re) => re.test(path));
+  if (s.admin_strong_auth) {
+    // Having a second factor on the account is not proof this sign-in used it (audit R01): every admin change needs a
+    // sign-in that passed two-factor or a passkey at some point, and the sensitive ones a fresh one (ten minutes). The
+    // web app answers mfa_required with the confirm dialog and retries.
+    if (sensitive) await requireMfa(c as any);
+    else {
+      const id = await loginIdOf(c.req.raw, c.get('site'));
+      const r = id ? await c.env.DB.prepare('SELECT mfa_at FROM sessions WHERE id = ?').bind(id).first<{ mfa_at: number | null }>() : null;
+      if (!r?.mfa_at) throw new AppError(403, 'Confirm it is you with your authenticator app or a passkey.', 'mfa_required', me.totp_enabled_at ? 'totp' : 'passkey');
+    }
+  } else if (sensitive) await requireConfirmed(c as any);
   const body = (await c.req.text().catch(() => '')).slice(0, 4000);
   let status = 500;
   try { await next(); status = c.res.status; }
